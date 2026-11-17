@@ -6813,28 +6813,32 @@ TEST_F(NativeSpecialOverworldEditorTest,
   EXPECT_EQ(cli_out.find("Invalid Lyra descriptor"), std::string::npos);
 
   // Group policy test: Apply on child $B1 of Large group $B0/$B1/$B8/$B9
-  // propagates across all 4 group members and syncs 6/31/410/411; conflicting
-  // sibling draft on $B8 is refused first without mutation.
+  // merges pending field deltas across sibling group drafts without refusing
+  // (non-overlapping field edits from $B8 merge in; same-field conflicts give
+  // precedence to the clicked target map $B1), propagates across all 4 group
+  // members, clears all group pending drafts, and reverts in one Undo step.
   constexpr int kB1Index = 0xB1 - 0xA0;
   constexpr int kB8Index = 0xB8 - 0xA0;
   auto& b1_draft = editor::NativePropertySaveTestPeer::Draft(*editor, kB1Index);
-  b1_draft = *copied;
+  b1_draft = *copied;  // edits slots 4 & 5 -> 0x2B/0x2C and palette_set -> 0x1A
   auto& b8_draft = editor::NativePropertySaveTestPeer::Draft(*editor, kB8Index);
-  b8_draft.palette_set = 0x05;
-  const auto rom_pre_conflict = rom->vector();
-  const auto conflict_status =
-      editor::NativePropertySaveTestPeer::ApplyDraft(*editor, kB1Index);
-  EXPECT_FALSE(conflict_status.ok());
-  EXPECT_EQ(rom->vector(), rom_pre_conflict);
+  b8_draft.graphics_sheets[7] = 0x5A;  // distinct field edit on sibling $B8
+  b8_draft.palette_set = 0x05;         // same-field edit overridden by $B1
+  const auto rom_pre_merge = rom->vector();
 
-  editor::NativePropertySaveTestPeer::RevertDraft(*editor, kB8Index);
-  ASSERT_TRUE(
-      editor::NativePropertySaveTestPeer::ApplyDraft(*editor, kB1Index).ok());
+  const auto merge_status =
+      editor::NativePropertySaveTestPeer::ApplyDraft(*editor, kB1Index);
+  ASSERT_TRUE(merge_status.ok()) << merge_status;
+  EXPECT_EQ(
+      editor::NativePropertySaveTestPeer::Draft(*editor, kB8Index).palette_set,
+      0x1A);
   const std::string group_toast =
       editor::NativePropertySaveTestPeer::Canvas(*editor).last_toast_message();
   EXPECT_NE(group_toast.find("$B0, $B1, $B8, $B9"), std::string::npos)
       << group_toast;
 
+  const std::array<uint8_t, 8> kMergedSheets = {0x3A, 0x3B, 0x3C, 0x3D,
+                                                0x2B, 0x2C, 0x3E, 0x5A};
   const auto group_layout = rom->InspectLyraLayout();
   ASSERT_EQ(group_layout.presence, rom::LyraLayoutPresence::kValid);
   for (uint8_t m : {0xB0, 0xB1, 0xB8, 0xB9}) {
@@ -6847,13 +6851,17 @@ TEST_F(NativeSpecialOverworldEditorTest,
     const auto rec411 = rom::LyraLayoutRecord(group_layout, rom->data(),
                                               rom->size(), 411, m - 0x80);
     ASSERT_TRUE(rec6 && rec31 && rec410 && rec411);
-    EXPECT_TRUE(std::equal(kExpectedSheets.begin(), kExpectedSheets.end(),
-                           rec6->begin()));
+    EXPECT_TRUE(
+        std::equal(kMergedSheets.begin(), kMergedSheets.end(), rec6->begin()));
     EXPECT_EQ((*rec31)[0], 0x1A);
     EXPECT_EQ((*rec410)[0], 0x03);
     EXPECT_EQ(static_cast<uint16_t>((*rec411)[4] | ((*rec411)[5] << 8)),
               0x2222);
   }
+
+  ASSERT_TRUE(editor->Undo().ok());
+  EXPECT_EQ(rom->vector(), rom_pre_merge);
+  ASSERT_TRUE(editor->Redo().ok());
 }
 
 TEST_F(NativeSpecialOverworldEditorTest,

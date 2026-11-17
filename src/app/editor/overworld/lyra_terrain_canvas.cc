@@ -957,23 +957,78 @@ absl::Status LyraTerrainCanvas::ApplyPropertyDraft(int map_index,
         Document::kFirstMap + map_index));
 
   const int target_map_id = Document::kFirstMap + map_index;
-  const core::LyraMapProperties draft = PropertyDraftFor(map_index, &overworld);
+  const core::LyraMapProperties initial_draft =
+      PropertyDraftFor(map_index, &overworld);
+
+  auto merge_group_drafts = [&](const std::vector<int>& group_map_ids)
+      -> absl::StatusOr<core::LyraMapProperties> {
+    core::LyraMapProperties merged = LivePropertiesFor(map_index, &overworld);
+    auto apply_delta = [&](int idx) {
+      if (!PropertyPending(idx, &overworld)) {
+        return;
+      }
+      const auto& base = property_drafts_[idx]->baseline;
+      const auto& d = property_drafts_[idx]->draft;
+      for (size_t s = 0; s < d.graphics_sheets.size(); ++s) {
+        if (d.graphics_sheets[s] != base.graphics_sheets[s]) {
+          merged.graphics_sheets[s] = d.graphics_sheets[s];
+        }
+      }
+      if (d.main_palette != base.main_palette) {
+        merged.main_palette = d.main_palette;
+      }
+      if (d.palette_set != base.palette_set) {
+        merged.palette_set = d.palette_set;
+      }
+      if (d.background_palette != base.background_palette) {
+        merged.background_palette = d.background_palette;
+      }
+      if (d.animated_sheet != base.animated_sheet) {
+        merged.animated_sheet = d.animated_sheet;
+      }
+      for (size_t s = 0; s < d.sprite_graphics.size(); ++s) {
+        if (d.sprite_graphics[s] != base.sprite_graphics[s]) {
+          merged.sprite_graphics[s] = d.sprite_graphics[s];
+        }
+      }
+      for (size_t s = 0; s < d.sprite_palettes.size(); ++s) {
+        if (d.sprite_palettes[s] != base.sprite_palettes[s]) {
+          merged.sprite_palettes[s] = d.sprite_palettes[s];
+        }
+      }
+      for (size_t s = 0; s < d.music.size(); ++s) {
+        if (d.music[s] != base.music[s]) {
+          merged.music[s] = d.music[s];
+        }
+      }
+      if (d.message_id != base.message_id) {
+        merged.message_id = d.message_id;
+      }
+    };
+    for (int m : group_map_ids) {
+      const int idx = m - Document::kFirstMap;
+      if (PropertyConflict(idx, &overworld)) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Map $%02X properties changed after these edits began; Revert "
+            "Properties to load the current values, then edit again. Edits "
+            "retained.",
+            m));
+      }
+      if (idx != map_index) {
+        apply_delta(idx);
+      }
+    }
+    apply_delta(map_index);
+    return merged;
+  };
 
   if (!has_native_rom) {
     std::vector<int> group_map_ids = {target_map_id};
     if (const auto* area = document_->GameplayAreaForMap(target_map_id)) {
       group_map_ids = area->maps;
     }
-    for (int m : group_map_ids) {
-      const int idx = m - Document::kFirstMap;
-      if (idx != map_index && PropertyPending(idx, &overworld) &&
-          PropertyDraftFor(idx, &overworld) != draft) {
-        return absl::FailedPreconditionError(absl::StrFormat(
-            "Group map $%02X has conflicting unapplied property edits; Revert "
-            "or Apply $%02X first.",
-            m, m));
-      }
-    }
+    ASSIGN_OR_RETURN(const core::LyraMapProperties draft,
+                     merge_group_drafts(group_map_ids));
     core::LyraAuthoringState next_state = document_->authoring();
     for (int m : group_map_ids) {
       next_state.maps[m - Document::kFirstMap].properties = draft;
@@ -1001,18 +1056,20 @@ absl::Status LyraTerrainCanvas::ApplyPropertyDraft(int map_index,
   ASSIGN_OR_RETURN(auto sealed,
                    rom::SealTailMapGraphicsProperties(
                        rom->vector(), static_cast<uint8_t>(target_map_id),
-                       draft.graphics_sheets, draft.palette_set,
+                       initial_draft.graphics_sheets, initial_draft.palette_set,
                        rom->experimental_page_tile16()));
 
-  for (uint8_t member : sealed.group_maps) {
-    const int idx = static_cast<int>(member) - Document::kFirstMap;
-    if (idx != map_index && PropertyPending(idx, &overworld) &&
-        PropertyDraftFor(idx, &overworld) != draft) {
-      return absl::FailedPreconditionError(absl::StrFormat(
-          "Group parent $%02X member $%02X has conflicting unapplied property "
-          "edits; Revert Properties on $%02X first.",
-          sealed.parent_map_id, member, member));
-    }
+  std::vector<int> group_map_ints(sealed.group_maps.begin(),
+                                  sealed.group_maps.end());
+  ASSIGN_OR_RETURN(const core::LyraMapProperties draft,
+                   merge_group_drafts(group_map_ints));
+  if (draft.graphics_sheets != initial_draft.graphics_sheets ||
+      draft.palette_set != initial_draft.palette_set) {
+    ASSIGN_OR_RETURN(sealed,
+                     rom::SealTailMapGraphicsProperties(
+                         rom->vector(), static_cast<uint8_t>(target_map_id),
+                         draft.graphics_sheets, draft.palette_set,
+                         rom->experimental_page_tile16()));
   }
 
   core::LyraAuthoringState before_authoring{};
@@ -1102,8 +1159,6 @@ absl::Status LyraTerrainCanvas::ApplyPropertyDraft(int map_index,
     on_maps_changed_(sealed.group_maps);
   }
 
-  std::vector<int> group_map_ints(sealed.group_maps.begin(),
-                                  sealed.group_maps.end());
   const std::string maps_label = FormatMapIds(group_map_ints);
   if (!rom_patches.empty() || sidecar_changed || native_store_changed) {
     history.Push(std::make_unique<TailMapGraphicsApplyAction>(
