@@ -196,10 +196,11 @@ void OverworldSidebar::DrawQuickProperties(int current_map,
   }
   project_ = project;
   const int parent = selected->parent();
-  const int property_map = parent >= 0 && parent < zelda3::kNumOverworldMaps &&
-                                   overworld_->overworld_map(parent)
-                               ? parent
-                               : current_map;
+  const int property_map =
+      parent >= 0 && parent < overworld_->materialized_map_count() &&
+              overworld_->overworld_map(parent)
+          ? parent
+          : current_map;
   const auto* map = overworld_->overworld_map(property_map);
   if (edit_error_map_ != property_map) {
     edit_error_map_ = property_map;
@@ -227,8 +228,10 @@ void OverworldSidebar::DrawQuickProperties(int current_map,
   const float input_width =
       ImGui::CalcTextSize("FF").x + ImGui::GetStyle().FramePadding.x * 2.0f;
   bool first_field = true;
+  const bool tail_map = property_map >= 0xA0 && property_map < 0xC0;
   const auto field = [&](const char* label, const char* tip,
-                         OverworldPropertyField kind, uint8_t value) {
+                         OverworldPropertyField kind, uint8_t value,
+                         const char* disabled_reason = nullptr) {
     const float width = ImGui::CalcTextSize(label).x + input_width +
                         ImGui::GetStyle().ItemInnerSpacing.x;
     if (compact ? !first_field
@@ -247,15 +250,30 @@ void OverworldSidebar::DrawQuickProperties(int current_map,
             : label);
     ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
     ImGui::PushID(label);
-    if (gui::InputHexByte("##Value", &value, input_width, /*no_step=*/true)) {
+    const bool is_disabled = disabled_reason != nullptr;
+    if (is_disabled) {
+      ImGui::BeginDisabled();
+    }
+    if (gui::InputHexByte("##Value", &value, input_width, /*no_step=*/true) &&
+        !is_disabled) {
       Apply(kind, 0, property_map, value);
     }
     gui::WidgetIdRegistry::Instance().RegisterWidget(
         std::string("OverworldToolbar/field:") + label, "input",
         ImGui::GetItemID());
+    if (is_disabled) {
+      ImGui::EndDisabled();
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", disabled_reason);
+      }
+    }
     ImGui::PopID();
     ImGui::EndGroup();
-    if (ImGui::IsItemHovered()) {
+    if (is_disabled) {
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", disabled_reason);
+      }
+    } else if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
           "%s\nHexadecimal ID. Changes refresh the canvas and "
           "Tile16 preview; undo restores the previous value.%s%s",
@@ -264,7 +282,9 @@ void OverworldSidebar::DrawQuickProperties(int current_map,
     }
   };
   field("Graphics", "Tile graphics group assigned to this area",
-        OverworldPropertyField::kAreaGraphics, map->area_graphics());
+        OverworldPropertyField::kAreaGraphics, map->area_graphics(),
+        tail_map ? tr("Tail maps use Lyra Map Properties > Custom GFX Slots")
+                 : nullptr);
   field("Palette", "Area palette set assigned to this area",
         OverworldPropertyField::kAreaPalette, map->area_palette());
   const auto version = zelda3::OverworldVersionHelper::GetVersion(*rom_);
@@ -361,12 +381,28 @@ bool OverworldSidebar::HexByteField(const char* id, const char* label,
                                     const char* tooltip,
                                     OverworldPropertyField field, int index,
                                     int property_map, uint8_t value,
-                                    const LabelTarget* label_target) {
-  FieldLabel(label, tooltip);
+                                    const LabelTarget* label_target,
+                                    const char* disabled_reason) {
+  const bool is_disabled = disabled_reason != nullptr;
+  FieldLabel(label, is_disabled ? disabled_reason : tooltip);
   ImGui::PushID(id);
+  if (is_disabled) {
+    ImGui::BeginDisabled();
+  }
   const bool changed =
       gui::InputHexByte("##Value", &value, ImGui::GetContentRegionAvail().x,
-                        /*no_step=*/true);
+                        /*no_step=*/true) &&
+      !is_disabled;
+  gui::WidgetIdRegistry::Instance().RegisterWidget(
+      std::string("OverworldSidebar/field:") + id, "input", ImGui::GetItemID());
+  if (is_disabled) {
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", disabled_reason);
+    }
+    ImGui::PopID();
+    return false;
+  }
   if (changed) {
     Apply(field, index, property_map, value);
   }
@@ -508,11 +544,15 @@ void OverworldSidebar::DrawGraphicsSection(int property_map, int game_state) {
   const auto rom_version = zelda3::OverworldVersionHelper::GetVersion(*rom_);
   const int state = std::clamp(game_state, 0, 2);
 
+  const bool tail_map = property_map >= 0xA0 && property_map < 0xC0;
   const LabelTarget area_gfx{"Area graphics", "graphics", map->area_graphics()};
   HexByteField("AreaGfx", tr("Area graphics"),
                tr("Tile graphics group for this area (hex)"),
                OverworldPropertyField::kAreaGraphics, 0, property_map,
-               map->area_graphics(), &area_gfx);
+               map->area_graphics(), &area_gfx,
+               tail_map
+                   ? tr("Tail maps use Lyra Map Properties > Custom GFX Slots")
+                   : nullptr);
 
   const std::string sprite_tip = absl::StrFormat(
       "Sprite graphics group while in \"%s\" (hex)", kGameStateNames[state]);

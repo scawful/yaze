@@ -1557,6 +1557,230 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
   return candidate;
 }
 
+absl::StatusOr<TailMapGraphicsSealResult> SealTailMapGraphicsProperties(
+    const std::vector<uint8_t>& baseline, uint8_t map_id,
+    const std::array<uint8_t, 8>& graphics_sheets, uint8_t palette_set,
+    bool allow_experimental_page_tile16) {
+  if (map_id < 0xA0 || map_id >= 0xC0) {
+    return absl::InvalidArgumentError(
+        "Tail map graphics sealing requires a tail map in $A0-$BF");
+  }
+  const auto layout = InspectLyraLayout(baseline.data(), baseline.size());
+  if (layout.presence != LyraLayoutPresence::kValid ||
+      !IsNativeSpecialOverworldLayout(layout)) {
+    return absl::FailedPreconditionError(
+        "Tail map graphics sealing requires a valid native Lyra descriptor");
+  }
+  if (map_id >= layout.capacity) {
+    return absl::OutOfRangeError(
+        "Tail map index exceeds native Lyra descriptor capacity");
+  }
+  if (baseline.size() < 0x8000) {
+    return absl::FailedPreconditionError("ROM image is too small for LoROM");
+  }
+
+  const auto parent_rec =
+      LyraLayoutRecord(layout, baseline.data(), baseline.size(), 7, map_id);
+  if (!parent_rec || parent_rec->size() != 1) {
+    return absl::FailedPreconditionError(
+        "Native parent table record is unavailable");
+  }
+  const uint8_t parent_map_id = (*parent_rec)[0];
+  if (parent_map_id < 0xA0 || parent_map_id >= 0xC0 ||
+      parent_map_id >= layout.capacity) {
+    return absl::FailedPreconditionError(
+        "Tail map parent is outside the $A0-$BF tail range");
+  }
+
+  std::vector<uint8_t> group_maps;
+  for (uint16_t candidate_map = 0xA0;
+       candidate_map < std::min<uint16_t>(0xC0, layout.capacity);
+       ++candidate_map) {
+    const auto rec = LyraLayoutRecord(layout, baseline.data(), baseline.size(),
+                                      7, candidate_map);
+    if (!rec || rec->size() != 1) {
+      return absl::FailedPreconditionError(
+          "Native parent table record is incomplete");
+    }
+    if ((*rec)[0] == parent_map_id) {
+      group_maps.push_back(static_cast<uint8_t>(candidate_map));
+    }
+  }
+  if (std::find(group_maps.begin(), group_maps.end(), parent_map_id) ==
+          group_maps.end() ||
+      std::find(group_maps.begin(), group_maps.end(), map_id) ==
+          group_maps.end()) {
+    return absl::FailedPreconditionError(
+        "Tail map group membership does not contain parent and target page");
+  }
+
+  std::vector<NativeOverworldPropertyEdit> edits;
+  std::vector<std::pair<size_t, size_t>> allowed_payload_ranges;
+  auto record_span_range =
+      [&](uint16_t table_id, size_t row_index,
+          size_t expected_stride) -> absl::StatusOr<std::span<const uint8_t>> {
+    const auto rec = LyraLayoutRecord(layout, baseline.data(), baseline.size(),
+                                      table_id, row_index);
+    if (!rec || rec->size() != expected_stride) {
+      return absl::FailedPreconditionError(
+          "Required Lyra descriptor property record is unavailable");
+    }
+    const size_t begin = static_cast<size_t>(rec->data() - baseline.data());
+    allowed_payload_ranges.emplace_back(begin, begin + rec->size());
+    return *rec;
+  };
+
+  for (uint8_t member : group_maps) {
+    RETURN_IF_ERROR(record_span_range(6, member, 8).status());
+    RETURN_IF_ERROR(record_span_range(31, member, 1).status());
+    edits.push_back(
+        {6, member,
+         std::vector<uint8_t>(graphics_sheets.begin(), graphics_sheets.end())});
+    edits.push_back({31, member, {palette_set}});
+  }
+
+  if (layout.revision >= 4 && group_maps.size() > 1) {
+    const auto parent_410 = LyraLayoutRecord(
+        layout, baseline.data(), baseline.size(), 410, parent_map_id);
+    const auto parent_411 = LyraLayoutRecord(
+        layout, baseline.data(), baseline.size(), 411, parent_map_id - 0x80);
+    if (!parent_410 || parent_410->size() != 1 || !parent_411 ||
+        parent_411->size() != 256) {
+      return absl::FailedPreconditionError(
+          "Native appearance records 410/411 are unavailable on group parent");
+    }
+    for (uint8_t member : group_maps) {
+      if (member == parent_map_id)
+        continue;
+      const auto member_410 = LyraLayoutRecord(layout, baseline.data(),
+                                               baseline.size(), 410, member);
+      const auto member_411 = LyraLayoutRecord(
+          layout, baseline.data(), baseline.size(), 411, member - 0x80);
+      if (!member_410 || member_410->size() != 1 || !member_411 ||
+          member_411->size() != 256) {
+        return absl::FailedPreconditionError(
+            "Native appearance records 410/411 are unavailable on group child");
+      }
+      if ((*member_410)[0] != (*parent_410)[0]) {
+        RETURN_IF_ERROR(record_span_range(410, member, 1).status());
+        edits.push_back({410, member, {(*parent_410)[0]}});
+      }
+      if (!std::equal(member_411->begin(), member_411->end(),
+                      parent_411->begin())) {
+        RETURN_IF_ERROR(record_span_range(411, member - 0x80, 256).status());
+        edits.push_back(
+            {411, member,
+             std::vector<uint8_t>(parent_411->begin(), parent_411->end())});
+      }
+    }
+  }
+
+  ASSIGN_OR_RETURN(auto sealed,
+                   SealNativeOverworldTerrain(
+                       baseline, baseline, edits, {}, nullptr, nullptr, nullptr,
+                       nullptr, nullptr, allow_experimental_page_tile16));
+
+  // Reseal LoROM SNES internal header checksum + complement at PC 0x7FDC..0x7FDF.
+  uint32_t sum = 0x1FE;
+  for (size_t pc = 0; pc < sealed.size(); ++pc) {
+    if (pc < 0x7FDC || pc >= 0x7FE0) {
+      sum += sealed[pc];
+    }
+  }
+  const uint16_t checksum = static_cast<uint16_t>(sum & 0xFFFF);
+  const uint16_t complement = static_cast<uint16_t>(checksum ^ 0xFFFF);
+  sealed[0x7FDC] = static_cast<uint8_t>(complement);
+  sealed[0x7FDD] = static_cast<uint8_t>(complement >> 8);
+  sealed[0x7FDE] = static_cast<uint8_t>(checksum);
+  sealed[0x7FDF] = static_cast<uint8_t>(checksum >> 8);
+
+  const auto verified = InspectLyraLayout(sealed.data(), sealed.size());
+  if (verified.presence != LyraLayoutPresence::kValid ||
+      !IsNativeSpecialOverworldLayout(verified)) {
+    return absl::FailedPreconditionError(
+        "Resealed tail graphics image failed descriptor validation: " +
+        verified.error);
+  }
+
+  // Verify group consistency across entries 6, 31, 410, and 411.
+  const auto ref_6 = LyraLayoutRecord(verified, sealed.data(), sealed.size(), 6,
+                                      parent_map_id);
+  const auto ref_31 = LyraLayoutRecord(verified, sealed.data(), sealed.size(),
+                                       31, parent_map_id);
+  if (!ref_6 || !ref_31 ||
+      !std::equal(graphics_sheets.begin(), graphics_sheets.end(),
+                  ref_6->begin()) ||
+      (*ref_31)[0] != palette_set) {
+    return absl::InternalError(
+        "Resealed tail graphics image failed readback on parent map");
+  }
+  for (uint8_t member : group_maps) {
+    const auto m6 =
+        LyraLayoutRecord(verified, sealed.data(), sealed.size(), 6, member);
+    const auto m31 =
+        LyraLayoutRecord(verified, sealed.data(), sealed.size(), 31, member);
+    if (!m6 || !m31 || !std::equal(ref_6->begin(), ref_6->end(), m6->begin()) ||
+        (*m31)[0] != (*ref_31)[0]) {
+      return absl::InternalError(
+          "Resealed tail graphics group entries 6/31 do not match");
+    }
+    if (verified.revision >= 4) {
+      const auto p410 = LyraLayoutRecord(verified, sealed.data(), sealed.size(),
+                                         410, parent_map_id);
+      const auto m410 =
+          LyraLayoutRecord(verified, sealed.data(), sealed.size(), 410, member);
+      const auto p411 = LyraLayoutRecord(verified, sealed.data(), sealed.size(),
+                                         411, parent_map_id - 0x80);
+      const auto m411 = LyraLayoutRecord(verified, sealed.data(), sealed.size(),
+                                         411, member - 0x80);
+      if (!p410 || !m410 || !p411 || !m411 || (*p410)[0] != (*m410)[0] ||
+          !std::equal(p411->begin(), p411->end(), m411->begin())) {
+        return absl::InternalError(
+            "Resealed tail graphics group entries 410/411 do not match");
+      }
+    }
+  }
+
+  // Protected maps ($4B, $4C, $53, $54, $9C) must stay byte-identical.
+  for (uint8_t prot : std::array<uint8_t, 5>{0x4B, 0x4C, 0x53, 0x54, 0x9C}) {
+    for (uint16_t tid : std::array<uint16_t, 4>{6, 20, 21, 31}) {
+      const auto before_rec =
+          LyraLayoutRecord(layout, baseline.data(), baseline.size(), tid, prot);
+      const auto after_rec =
+          LyraLayoutRecord(verified, sealed.data(), sealed.size(), tid, prot);
+      if (!before_rec || !after_rec ||
+          !std::equal(before_rec->begin(), before_rec->end(),
+                      after_rec->begin())) {
+        return absl::PermissionDeniedError(
+            "Protected overworld map bytes changed during tail seal");
+      }
+    }
+  }
+
+  // Strict byte-diff guard: only edited group records, descriptor CRCs, and
+  // SNES internal checksum 0x7FDC..0x7FE0 may differ from baseline.
+  for (size_t pc = 0; pc < sealed.size(); ++pc) {
+    if (sealed[pc] == baseline[pc])
+      continue;
+    const bool in_checksum = (pc >= 0x7FDC && pc < 0x7FE0);
+    const bool in_descriptor =
+        (pc >= kDescriptorPc && pc < kDescriptorPc + kDescriptorSize);
+    const bool in_payload = std::any_of(
+        allowed_payload_ranges.begin(), allowed_payload_ranges.end(),
+        [pc](const auto& r) { return pc >= r.first && pc < r.second; });
+    if (!in_checksum && !in_descriptor && !in_payload) {
+      return absl::PermissionDeniedError(
+          "Tail graphics seal modified an unowned byte");
+    }
+  }
+
+  return TailMapGraphicsSealResult{
+      .image = std::move(sealed),
+      .parent_map_id = parent_map_id,
+      .group_maps = std::move(group_maps),
+  };
+}
+
 absl::StatusOr<std::vector<uint8_t>> SerializeLyraA0Terrain(
     const std::vector<uint8_t>& baseline,
     const std::array<uint16_t, 256>& tiles) {

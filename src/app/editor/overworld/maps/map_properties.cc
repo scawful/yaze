@@ -339,18 +339,25 @@ void MapPropertiesSystem::DrawCustomBackgroundColorEditor(
   // Read enable flag from ROM (not static - must reflect current ROM state)
   bool use_area_specific_bg_color =
       (*rom_)[zelda3::OverworldCustomAreaSpecificBGEnabled] != 0x00;
-  ImGui::BeginDisabled(rom::IsNativeSpecialOverworldLayout(
-      overworld_->resolved_layout().lyra_layout));
+  const bool native_layout = rom::IsNativeSpecialOverworldLayout(
+      overworld_->resolved_layout().lyra_layout);
+  ImGui::BeginDisabled(native_layout);
   if (ImGui::Checkbox(tr("Use Area-Specific Background Color"),
                       &use_area_specific_bg_color)) {
     // Update ROM data when checkbox is toggled
-    if (!rom::IsNativeSpecialOverworldLayout(
-            overworld_->resolved_layout().lyra_layout))
+    if (!native_layout)
       (*rom_)[zelda3::OverworldCustomAreaSpecificBGEnabled] =
           use_area_specific_bg_color ? 0x01 : 0x00;
   }
 
   ImGui::EndDisabled();
+  if (native_layout &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "%s",
+        tr("Native special-overworld layouts keep global ASM feature flags "
+           "fixed."));
+  }
 
   if (use_area_specific_bg_color) {
     // The edit targets the area parent; display that same persistent value.
@@ -431,18 +438,24 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
   // Read enable flag from ROM (not static - must reflect current ROM state)
   bool use_subscreen_overlay =
       (*rom_)[zelda3::OverworldCustomSubscreenOverlayEnabled] != 0x00;
-  ImGui::BeginDisabled(rom::IsNativeSpecialOverworldLayout(
-      overworld_->resolved_layout().lyra_layout));
+  const bool native_overlay_layout = rom::IsNativeSpecialOverworldLayout(
+      overworld_->resolved_layout().lyra_layout);
+  ImGui::BeginDisabled(native_overlay_layout);
   if (ImGui::Checkbox(ICON_MD_VISIBILITY " Enable Visual Effect for This Area",
                       &use_subscreen_overlay)) {
     // Update ROM data when checkbox is toggled
-    if (!rom::IsNativeSpecialOverworldLayout(
-            overworld_->resolved_layout().lyra_layout))
+    if (!native_overlay_layout)
       (*rom_)[zelda3::OverworldCustomSubscreenOverlayEnabled] =
           use_subscreen_overlay ? 0x01 : 0x00;
   }
   ImGui::EndDisabled();
-  if (ImGui::IsItemHovered()) {
+  if (native_overlay_layout &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "%s",
+        tr("Native special-overworld layouts keep global ASM feature flags "
+           "fixed."));
+  } else if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         tr("Enable/disable visual effect overlay for this map area"));
   }

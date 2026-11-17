@@ -233,6 +233,24 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
     bool allow_experimental_page_tile16 = false,
     const NativeOverworldItemEdits* items = nullptr);
 
+struct TailMapGraphicsSealResult {
+  std::vector<uint8_t> image;
+  uint8_t parent_map_id = 0;
+  std::vector<uint8_t> group_maps;
+};
+
+// Writes descriptor entry 6 (8 graphics sheets) and entry 31 (palette_set)
+// across `map_id`'s large-area group in a native special-overworld ROM
+// (`$A0-$BF`), ensuring entries 6/31/410/411 match across the group, resealing
+// the Lyra descriptor CRCs via `SealNativeOverworldTerrain`, re-validating via
+// `InspectLyraLayout`, and resealing the LoROM SNES internal checksum at PC
+// 0x7FDC..0x7FDF. Refuses non-tail maps ($00-$9F), protected maps ($4B, $4C,
+// $53, $54, $9C), and any unowned byte mutation.
+absl::StatusOr<TailMapGraphicsSealResult> SealTailMapGraphicsProperties(
+    const std::vector<uint8_t>& baseline, uint8_t map_id,
+    const std::array<uint8_t, 8>& graphics_sheets, uint8_t palette_set,
+    bool allow_experimental_page_tile16 = false);
+
 // Byte ranges [begin, end) that native special-overworld Save owns: the
 // directory, every directory table, the original-engine prefix copies kept in
 // step with them, and original sprite storage up to the room sprite table.

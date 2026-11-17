@@ -283,9 +283,35 @@ void OverworldEditor::Initialize() {
     SetPreviewStoryState(state);
   };
   sidebar_->on_story_changed = toolbar_->on_story_changed;
+  lyra_canvas_.SetToastManager(dependencies_.toast_manager);
+  lyra_canvas_.SetMapsChangedCallback([this](const std::vector<uint8_t>& maps) {
+    for (uint8_t m : maps) {
+      if (auto* map = overworld_.mutable_overworld_map(m)) {
+        map->set_game_state(std::clamp(game_state_, 0, 2));
+        map->LoadAreaGraphics();
+      }
+      this->ForceRefreshGraphics(m);
+      (void)this->RefreshMapPalette(m);
+      if (m < maps_bmp_.size()) {
+        maps_bmp_[m].set_modified(true);
+      }
+      this->RefreshOverworldMapOnDemand(m);
+    }
+    if (all_gfx_loaded_) {
+      (void)this->RefreshTile16Blockset();
+    }
+    this->RefreshOverworldMap();
+  });
   sidebar_->draw_project_tools = [this](int map_id, int& state) {
-    if (lyra_canvas_.loaded())
+    lyra_canvas_.SetToastManager(dependencies_.toast_manager);
+    if (lyra_canvas_.loaded() ||
+        (map_id >= 0xA0 && map_id < 0xC0 && overworld_.is_loaded() &&
+         rom::IsNativeSpecialOverworldLayout(
+             overworld_.resolved_layout().lyra_layout))) {
+      ImGui::Spacing();
+      ImGui::Separator();
       lyra_canvas_.DrawProperties(map_id, state, overworld_, undo_manager_);
+    }
     if (lyra_canvas_.entity_placement_active())
       show_entities_ = true;
   };

@@ -105,7 +105,8 @@ class OverworldSidebar {
   void FieldLabel(const char* label, const char* tooltip);
   bool HexByteField(const char* id, const char* label, const char* tooltip,
                     OverworldPropertyField field, int index, int property_map,
-                    uint8_t value, const LabelTarget* label_target = nullptr);
+                    uint8_t value, const LabelTarget* label_target = nullptr,
+                    const char* disabled_reason = nullptr);
   void LabelContextMenu(const LabelTarget& target);
   void DrawLabelPopup();
   void Apply(OverworldPropertyField field, int index, int property_map,

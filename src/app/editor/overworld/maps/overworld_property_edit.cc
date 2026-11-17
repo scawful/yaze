@@ -111,8 +111,10 @@ std::vector<OverworldPropertyEdit> BuildOverworldMetadataPasteEdits(
 
   if (requested_scope == OverworldMapMetadataClipboardScope::kAll ||
       requested_scope == OverworldMapMetadataClipboardScope::kGraphics) {
-    edits.push_back({target_map_id, OverworldPropertyField::kAreaGraphics, 0,
-                     clipboard.area_graphics});
+    if (target_map_id < 0xA0) {
+      edits.push_back({target_map_id, OverworldPropertyField::kAreaGraphics, 0,
+                       clipboard.area_graphics});
+    }
     edits.push_back({target_map_id, OverworldPropertyField::kAnimatedGraphics,
                      0, clipboard.animated_graphics});
     for (int i = 0; i < 3; ++i) {

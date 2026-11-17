@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_OVERWORLD_LYRA_TERRAIN_CANVAS_H_
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -19,6 +20,8 @@
 #include "zelda3/overworld/overworld.h"
 
 namespace yaze::editor {
+
+class ToastManager;
 
 // Publishes a validated sidecar while retaining the exact loaded bytes as the
 // compare-and-swap baseline. The caller keeps project draft state until the
@@ -100,8 +103,21 @@ class LyraTerrainCanvas {
       UndoManager& history,
       const OverworldCanvasLayout& layout = OverworldCanvasLayout());
 
+  using MapsChangedCallback = std::function<void(const std::vector<uint8_t>&)>;
+  void SetToastManager(ToastManager* toast_manager) {
+    toast_manager_ = toast_manager;
+  }
+  void SetMapsChangedCallback(MapsChangedCallback callback) {
+    on_maps_changed_ = std::move(callback);
+  }
+  const std::string& last_toast_message() const { return last_toast_message_; }
+
  private:
   friend class LyraTerrainCanvasTestPeer;
+  friend class NativePropertySaveTestPeer;
+
+  using NativePropertyStore = std::array<std::optional<core::LyraMapProperties>,
+                                         core::LyraTerrainDocument::kMapCount>;
 
   // A map's unapplied property edits. `baseline` is the live value the edits
   // started from; pending drafts differ from both baseline and current live.
@@ -109,19 +125,26 @@ class LyraTerrainCanvas {
     core::LyraMapProperties draft;
     core::LyraMapProperties baseline;
   };
+  core::LyraMapProperties LivePropertiesFor(
+      int map_index, const zelda3::Overworld* overworld = nullptr) const;
   // Creates or reconciles the entry: clean drafts follow live properties and a
   // pending draft that now equals live becomes clean.
-  core::LyraMapProperties& PropertyDraftFor(int map_index);
-  bool PropertyPending(int map_index) const;
+  core::LyraMapProperties& PropertyDraftFor(
+      int map_index, const zelda3::Overworld* overworld = nullptr);
+  bool PropertyPending(int map_index,
+                       const zelda3::Overworld* overworld = nullptr) const;
   // Live properties changed after a pending draft started.
-  bool PropertyConflict(int map_index) const;
-  std::vector<int> PendingPropertyMaps() const;
+  bool PropertyConflict(int map_index,
+                        const zelda3::Overworld* overworld = nullptr) const;
+  std::vector<int> PendingPropertyMaps(
+      const zelda3::Overworld* overworld = nullptr) const;
   static std::string FormatMapIds(const std::vector<int>& map_ids);
   // Refuses a conflicting draft; success and validation failure both leave
   // other maps untouched.
   absl::Status ApplyPropertyDraft(int map_index, zelda3::Overworld& overworld,
                                   UndoManager& history);
-  void RevertPropertyDraft(int map_index);
+  void RevertPropertyDraft(int map_index,
+                           const zelda3::Overworld* overworld = nullptr);
   // Every control edits live authoring directly; no draft outlives a frame.
   void DrawEdgeConnections(int map_id, zelda3::Overworld& overworld,
                            UndoManager& history);
@@ -203,6 +226,11 @@ class LyraTerrainCanvas {
   int selected_kind_ = 0;
   std::optional<core::LyraAuthoringState> drag_before_;
   int drag_map_ = -1;
+  std::shared_ptr<NativePropertyStore> native_live_properties_ =
+      std::make_shared<NativePropertyStore>();
+  ToastManager* toast_manager_ = nullptr;
+  MapsChangedCallback on_maps_changed_;
+  std::string last_toast_message_;
 };
 
 }  // namespace yaze::editor

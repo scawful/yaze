@@ -30,6 +30,7 @@
 #include "app/gui/automation/widget_id_registry.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/rom/rom_commands.h"
+#include "cli/handlers/tools/overworld_validate_commands.h"
 #include "core/gfx_sheet_source.h"
 #include "core/project.h"
 #include "core/rom_settings.h"
@@ -65,6 +66,43 @@ class NativePropertySaveTestPeer {
   static absl::Status Apply(OverworldEditor& editor,
                             const OverworldPropertyEdit& edit) {
     return editor.map_properties_system_->ApplyPropertyEdit(edit);
+  }
+  static absl::Status CheckSupported(OverworldEditor& editor,
+                                     const OverworldPropertyEdit& edit) {
+    return editor.map_properties_system_->CheckPropertyEditSupported(edit);
+  }
+  static LyraTerrainCanvas& Canvas(OverworldEditor& editor) {
+    return editor.lyra_canvas_;
+  }
+  static UndoManager& History(OverworldEditor& editor) {
+    return editor.undo_manager_;
+  }
+  static void DrawQuickProperties(OverworldEditor& editor, int map_id,
+                                  bool compact) {
+    editor.sidebar_->DrawQuickProperties(map_id, editor.map_pinned(),
+                                         editor.TerrainProject(), compact);
+  }
+  static core::LyraMapProperties& Draft(OverworldEditor& editor,
+                                        int map_index) {
+    return editor.lyra_canvas_.PropertyDraftFor(map_index, &editor.overworld());
+  }
+  static absl::StatusOr<core::LyraMapProperties> CopyNativeGraphics(
+      OverworldEditor& editor, int source_map,
+      core::LyraMapProperties candidate) {
+    return editor.lyra_canvas_.CopyNativeGraphicsSettings(
+        editor.overworld(), source_map, std::move(candidate));
+  }
+  static absl::Status ApplyDraft(OverworldEditor& editor, int map_index) {
+    return editor.lyra_canvas_.ApplyPropertyDraft(map_index, editor.overworld(),
+                                                  editor.undo_manager_);
+  }
+  static void RevertDraft(OverworldEditor& editor, int map_index) {
+    editor.lyra_canvas_.RevertPropertyDraft(map_index, &editor.overworld());
+  }
+  static void InstallSidecar(
+      OverworldEditor& editor,
+      std::shared_ptr<core::LyraTerrainDocument> document) {
+    editor.lyra_canvas_.document_ = std::move(document);
   }
 };
 }  // namespace yaze::editor
@@ -6415,6 +6453,601 @@ TEST_F(NativeSpecialOverworldEditorTest,
     EXPECT_TRUE(found_a0);
     EXPECT_TRUE(found_be);
     EXPECT_TRUE(found_bd);
+  }
+}
+
+namespace {
+NativeDirectoryFixture MakeTailGraphicsTestFixture(const char* rom_path) {
+  Rom legacy;
+  EXPECT_TRUE(legacy.LoadFromData(ReadBytes(rom_path)).ok());
+  zelda3::Overworld reference(&legacy);
+  EXPECT_TRUE(reference.Load(&legacy).ok());
+  NativeDirectoryFixture fixture;
+  fixture.SeedLoadedLegacyForModelTest(legacy, reference);
+  fixture.UpgradeToRevision4();
+  fixture.AddAuthoringMetadata();
+
+  const auto us_tables = zelda3::kVersionConstantsMap.at(zelda3_version::US);
+  // Ensure palette set 0x1A and sprite palette 0x03 have valid non-0xFF rows.
+  fixture.bytes[us_tables.kOverworldMapPaletteGroup + 0x1A * 4 + 0] = 0x02;
+  fixture.bytes[us_tables.kOverworldMapPaletteGroup + 0x1A * 4 + 1] = 0x03;
+  fixture.bytes[us_tables.kOverworldMapPaletteGroup + 0x1A * 4 + 2] = 0x01;
+  fixture.bytes[us_tables.kOverworldMapPaletteGroup + 0x1A * 4 + 3] = 0xFF;
+  fixture.bytes[zelda3::kOverworldSpritePaletteGroup + 0x03 * 2 + 0] = 0x01;
+  fixture.bytes[zelda3::kOverworldSpritePaletteGroup + 0x03 * 2 + 1] = 0x02;
+
+  // Configure donor $3A and native source $2F with distinct custom sheets.
+  const std::array<uint8_t, 8> kLoomSheets = {0x3A, 0x3B, 0x3C, 0x3D,
+                                              0x47, 0x48, 0x3E, 0x5B};
+  const std::array<uint8_t, 8> kCoastSheets = {0x3A, 0x3B, 0x3C, 0x3D,
+                                               0x2B, 0x2C, 0x3E, 0x5B};
+  std::copy(kLoomSheets.begin(), kLoomSheets.end(),
+            fixture.bytes.begin() + fixture.Entry(6).pc_address + 0x3A * 8);
+  fixture.bytes[fixture.Entry(31).pc_address + 0x3A] = 0x01;
+  fixture.bytes[fixture.Entry(4).pc_address + 0x3A] = 0x5B;
+
+  fixture.bytes[fixture.Entry(7).pc_address + 0x2F] = 0x2F;
+  fixture.bytes[0x140998 + 0x2F] = 0x2F;
+  fixture.bytes[fixture.Entry(30).pc_address + 0x2F] = 0x00;
+  fixture.bytes[0x12844 + 0x2F] = 0x00;
+  std::copy(kCoastSheets.begin(), kCoastSheets.end(),
+            fixture.bytes.begin() + fixture.Entry(6).pc_address + 0x2F * 8);
+  std::copy(kCoastSheets.begin(), kCoastSheets.end(),
+            fixture.bytes.begin() + 0x140480 + 0x2F * 8);
+  fixture.bytes[fixture.Entry(31).pc_address + 0x2F] = 0x1A;
+  fixture.bytes[0x7D1C + 0x2F] = 0x1A;
+  fixture.bytes[fixture.Entry(4).pc_address + 0x2F] = 0x5B;
+  fixture.bytes[0x1402A0 + 0x2F] = 0x5B;
+  fixture.bytes[fixture.Entry(2).pc_address + 0x2F] = 0x00;
+  fixture.bytes[0x140160 + 0x2F] = 0x00;
+  for (int phase = 0; phase < 3; ++phase) {
+    fixture.bytes[zelda3::kOverworldSpriteset + phase * 64 + 0x2F] = 0x01;
+    fixture.bytes[zelda3::kOverworldSpritePaletteIds + phase * 64 + 0x2F] =
+        0x03;
+  }
+
+  // Seed Small tail map $B6 with Loom defaults.
+  fixture.bytes[fixture.Entry(7).pc_address + 0xB6] = 0xB6;
+  fixture.bytes[fixture.Entry(30).pc_address + 0xB6] = 0x00;
+  std::copy(kLoomSheets.begin(), kLoomSheets.end(),
+            fixture.bytes.begin() + fixture.Entry(6).pc_address + 0xB6 * 8);
+  fixture.bytes[fixture.Entry(31).pc_address + 0xB6] = 0x01;
+  fixture.bytes[fixture.Entry(410).pc_address + 0xB6] = 0x01;
+
+  // Seed Large 2x2 tail group $B0/$B1/$B8/$B9 with intentional child 410/411
+  // drift on $B1 so group Apply verifies 6/31/410/411 group synchronization.
+  for (int member : {0xB0, 0xB1, 0xB8, 0xB9}) {
+    fixture.bytes[fixture.Entry(7).pc_address + member] = 0xB0;
+    fixture.bytes[fixture.Entry(30).pc_address + member] = 0x01;
+    std::copy(kLoomSheets.begin(), kLoomSheets.end(),
+              fixture.bytes.begin() + fixture.Entry(6).pc_address + member * 8);
+    fixture.bytes[fixture.Entry(31).pc_address + member] = 0x01;
+    fixture.bytes[fixture.Entry(410).pc_address + member] =
+        (member == 0xB1) ? 0x00 : 0x03;
+    fixture.Word(fixture.Entry(411).pc_address + (member - 0x80) * 256 + 4,
+                 (member == 0xB1) ? 0x1111 : 0x2222);
+  }
+
+  // Seed distinct marker values on protected maps ($4B $4C $53 $54, $9C).
+  for (uint8_t prot : {0x4B, 0x4C, 0x53, 0x54, 0x9C}) {
+    for (int slot = 0; slot < 8; ++slot) {
+      const uint8_t v = static_cast<uint8_t>(0x10 + slot + (prot & 0x0F));
+      fixture.bytes[fixture.Entry(6).pc_address + prot * 8 + slot] = v;
+      if (prot < 160) {
+        fixture.bytes[0x140480 + prot * 8 + slot] = v;
+      }
+    }
+    fixture.bytes[fixture.Entry(31).pc_address + prot] = 0x07;
+    if (prot < 160) {
+      fixture.bytes[0x7D1C + prot] = 0x07;
+    }
+    if (prot >= 0x80) {
+      fixture.bytes[fixture.Entry(410).pc_address + prot] = 0x03;
+      fixture.Word(fixture.Entry(411).pc_address + (prot - 0x80) * 256 + 2,
+                   0x3ABC);
+    }
+  }
+
+  fixture.Seal();
+  return fixture;
+}
+}  // namespace
+
+TEST(LyraLayoutDescriptorTest,
+     SealTailMapGraphicsPropertiesByteDiffGroupAndProtectedMaps) {
+  NativeDirectoryFixture fixture;
+  fixture.UpgradeToRevision4();
+  fixture.AddAuthoringMetadata();
+
+  const std::array<uint8_t, 8> kLoomSheets = {0x3A, 0x3B, 0x3C, 0x3D,
+                                              0x47, 0x48, 0x3E, 0x5B};
+  const std::array<uint8_t, 8> kCoastSheets = {0x3A, 0x3B, 0x3C, 0x3D,
+                                               0x2B, 0x2C, 0x3E, 0x5B};
+
+  fixture.bytes[fixture.Entry(7).pc_address + 0xB6] = 0xB6;
+  fixture.bytes[fixture.Entry(30).pc_address + 0xB6] = 0x00;
+  std::copy(kLoomSheets.begin(), kLoomSheets.end(),
+            fixture.bytes.begin() + fixture.Entry(6).pc_address + 0xB6 * 8);
+  fixture.bytes[fixture.Entry(31).pc_address + 0xB6] = 0x01;
+
+  for (int member : {0xB0, 0xB1, 0xB8, 0xB9}) {
+    fixture.bytes[fixture.Entry(7).pc_address + member] = 0xB0;
+    fixture.bytes[fixture.Entry(30).pc_address + member] = 0x01;
+    std::copy(kLoomSheets.begin(), kLoomSheets.end(),
+              fixture.bytes.begin() + fixture.Entry(6).pc_address + member * 8);
+    fixture.bytes[fixture.Entry(31).pc_address + member] = 0x01;
+    fixture.bytes[fixture.Entry(410).pc_address + member] =
+        (member == 0xB1) ? 0x00 : 0x03;
+    fixture.Word(fixture.Entry(411).pc_address + (member - 0x80) * 256 + 4,
+                 (member == 0xB1) ? 0x1111 : 0x2222);
+  }
+  for (uint8_t prot : {0x4B, 0x4C, 0x53, 0x54, 0x9C}) {
+    fixture.bytes[fixture.Entry(6).pc_address + prot * 8] = prot;
+    if (prot < 160) {
+      fixture.bytes[0x140480 + prot * 8] = prot;
+    }
+    fixture.bytes[fixture.Entry(31).pc_address + prot] = 0x07;
+    if (prot < 160) {
+      fixture.bytes[0x7D1C + prot] = 0x07;
+    }
+  }
+  fixture.Seal();
+  const std::vector<uint8_t> before = fixture.bytes;
+
+  // Reject non-tail maps without mutation.
+  EXPECT_FALSE(
+      rom::SealTailMapGraphicsProperties(before, 0x2F, kCoastSheets, 0x1A)
+          .ok());
+  EXPECT_FALSE(
+      rom::SealTailMapGraphicsProperties(before, 0x9C, kCoastSheets, 0x1A)
+          .ok());
+
+  // Seal single tail map $B6 and verify exact byte diff + valid descriptor + SNES checksum.
+  const auto sealed_b6 =
+      rom::SealTailMapGraphicsProperties(before, 0xB6, kCoastSheets, 0x1A);
+  ASSERT_TRUE(sealed_b6.ok()) << sealed_b6.status();
+  EXPECT_EQ(sealed_b6->parent_map_id, 0xB6);
+  EXPECT_EQ(sealed_b6->group_maps, (std::vector<uint8_t>{0xB6}));
+
+  const auto verified =
+      rom::InspectLyraLayout(sealed_b6->image.data(), sealed_b6->image.size());
+  ASSERT_EQ(verified.presence, rom::LyraLayoutPresence::kValid)
+      << verified.error;
+
+  const size_t e6_pc = fixture.Entry(6).pc_address + 0xB6 * 8;
+  const size_t e31_pc = fixture.Entry(31).pc_address + 0xB6;
+  const size_t crc6 = fixture.EntryPc(6) + 12;
+  const size_t crc31 = fixture.EntryPc(31) + 12;
+  for (size_t pc = 0; pc < before.size(); ++pc) {
+    if (before[pc] == sealed_b6->image[pc])
+      continue;
+    const bool allowed =
+        (pc >= e6_pc && pc < e6_pc + 8) || (pc == e31_pc) ||
+        (pc >= crc6 && pc < crc6 + 4) || (pc >= crc31 && pc < crc31 + 4) ||
+        (pc >= 0x14701C && pc < 0x147020) || (pc >= 0x7FDC && pc < 0x7FE0);
+    EXPECT_TRUE(allowed) << absl::StrFormat("Unowned write at 0x%06X", pc);
+  }
+  const uint16_t comp = static_cast<uint16_t>(sealed_b6->image[0x7FDC] |
+                                              (sealed_b6->image[0x7FDD] << 8));
+  const uint16_t chk = static_cast<uint16_t>(sealed_b6->image[0x7FDE] |
+                                             (sealed_b6->image[0x7FDF] << 8));
+  EXPECT_EQ(static_cast<uint16_t>(comp ^ chk), 0xFFFF);
+
+  // Seal multi-page group via child $B1 and verify all 4 group pages match.
+  const auto sealed_group = rom::SealTailMapGraphicsProperties(
+      sealed_b6->image, 0xB1, kCoastSheets, 0x1A);
+  ASSERT_TRUE(sealed_group.ok()) << sealed_group.status();
+  EXPECT_EQ(sealed_group->parent_map_id, 0xB0);
+  EXPECT_EQ(sealed_group->group_maps,
+            (std::vector<uint8_t>{0xB0, 0xB1, 0xB8, 0xB9}));
+  const auto verified_grp = rom::InspectLyraLayout(sealed_group->image.data(),
+                                                   sealed_group->image.size());
+  ASSERT_EQ(verified_grp.presence, rom::LyraLayoutPresence::kValid);
+  for (uint8_t m : {0xB0, 0xB1, 0xB8, 0xB9}) {
+    const auto r6 =
+        rom::LyraLayoutRecord(verified_grp, sealed_group->image.data(),
+                              sealed_group->image.size(), 6, m);
+    const auto r31 =
+        rom::LyraLayoutRecord(verified_grp, sealed_group->image.data(),
+                              sealed_group->image.size(), 31, m);
+    const auto r410 =
+        rom::LyraLayoutRecord(verified_grp, sealed_group->image.data(),
+                              sealed_group->image.size(), 410, m);
+    const auto r411 =
+        rom::LyraLayoutRecord(verified_grp, sealed_group->image.data(),
+                              sealed_group->image.size(), 411, m - 0x80);
+    ASSERT_TRUE(r6 && r31 && r410 && r411);
+    EXPECT_TRUE(
+        std::equal(kCoastSheets.begin(), kCoastSheets.end(), r6->begin()));
+    EXPECT_EQ((*r31)[0], 0x1A);
+    EXPECT_EQ((*r410)[0], 0x03);
+    EXPECT_EQ(static_cast<uint16_t>((*r411)[4] | ((*r411)[5] << 8)), 0x2222);
+  }
+}
+
+TEST_F(NativeSpecialOverworldEditorTest,
+       TailMapGraphicsApplyWritesOnlyOwnedRecordsAndValidatesForZ3ed) {
+  const char* rom_path = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!rom_path || !std::filesystem::exists(rom_path))
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS for full editor tail graphics test";
+  auto fixture = MakeTailGraphicsTestFixture(rom_path);
+  const auto root = test::UniqueTempPath("q226_apply");
+  std::filesystem::create_directories(root);
+  auto cleanup = absl::MakeCleanup([&] { std::filesystem::remove_all(root); });
+  const auto source = root / "in.sfc";
+  const auto saved_path = root / "out.sfc";
+  WriteBytes(source, fixture.bytes);
+
+  auto manager = std::make_unique<editor::EditorManager>();
+  test::InitializeWithIsolatedSettings(*manager, renderer_.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  manager->user_settings().prefs().backup_before_save = false;
+  ASSERT_TRUE(manager->OpenRomOrProject(source.string()).ok());
+  ASSERT_TRUE(
+      manager->EnsureEditorAssetsLoaded(editor::EditorType::kOverworld).ok());
+  auto* editor = manager->GetCurrentEditorSet()->GetOverworldEditor();
+  ASSERT_NE(editor, nullptr);
+  auto* rom = manager->GetCurrentRom();
+  ASSERT_NE(rom, nullptr);
+  EXPECT_FALSE(editor::NativePropertySaveTestPeer::Canvas(*editor).loaded());
+
+  const std::vector<uint8_t> rom_before = rom->vector();
+  const auto layout_before = rom->InspectLyraLayout();
+  ASSERT_EQ(layout_before.presence, rom::LyraLayoutPresence::kValid);
+
+  // Copy $2F graphics settings into $B6 draft and Apply.
+  constexpr int kB6Index = 0xB6 - 0xA0;
+  auto& draft = editor::NativePropertySaveTestPeer::Draft(*editor, kB6Index);
+  auto copied = editor::NativePropertySaveTestPeer::CopyNativeGraphics(
+      *editor, 0x2F, draft);
+  ASSERT_TRUE(copied.ok()) << copied.status();
+  draft = *copied;
+  const std::array<uint8_t, 8> kExpectedSheets = {0x3A, 0x3B, 0x3C, 0x3D,
+                                                  0x2B, 0x2C, 0x3E, 0x5B};
+  EXPECT_EQ(draft.graphics_sheets, kExpectedSheets);
+  EXPECT_EQ(draft.palette_set, 0x1A);
+
+  const auto apply_status =
+      editor::NativePropertySaveTestPeer::ApplyDraft(*editor, kB6Index);
+  ASSERT_TRUE(apply_status.ok()) << apply_status;
+  EXPECT_TRUE(rom->dirty());
+
+  const auto& rom_after = rom->vector();
+  const auto layout_after = rom->InspectLyraLayout();
+  ASSERT_EQ(layout_after.presence, rom::LyraLayoutPresence::kValid)
+      << layout_after.error;
+
+  const auto b6_gfx = rom::LyraLayoutRecord(layout_after, rom_after.data(),
+                                            rom_after.size(), 6, 0xB6);
+  const auto b6_pal = rom::LyraLayoutRecord(layout_after, rom_after.data(),
+                                            rom_after.size(), 31, 0xB6);
+  ASSERT_TRUE(b6_gfx.has_value() && b6_pal.has_value());
+  EXPECT_TRUE(std::equal(kExpectedSheets.begin(), kExpectedSheets.end(),
+                         b6_gfx->begin()));
+  EXPECT_EQ((*b6_pal)[0], 0x1A);
+
+  // (a) Strict byte-diff check: ONLY $B6 entry 6 (8B), $B6 entry 31 (1B),
+  // descriptor CRCs (entries 6 & 31 + header CRC), and SNES checksum 0x7FDC..7FDF.
+  const size_t b6_e6_pc =
+      static_cast<size_t>(b6_gfx->data() - rom_after.data());
+  const size_t b6_e31_pc =
+      static_cast<size_t>(b6_pal->data() - rom_after.data());
+  const size_t crc_e6_pc = fixture.EntryPc(6) + 12;
+  const size_t crc_e31_pc = fixture.EntryPc(31) + 12;
+  size_t diff_bytes = 0;
+  for (size_t pc = 0; pc < rom_before.size(); ++pc) {
+    if (rom_before[pc] == rom_after[pc])
+      continue;
+    ++diff_bytes;
+    const bool in_b6_e6 = (pc >= b6_e6_pc && pc < b6_e6_pc + 8);
+    const bool in_b6_e31 = (pc == b6_e31_pc);
+    const bool in_crc_e6 = (pc >= crc_e6_pc && pc < crc_e6_pc + 4);
+    const bool in_crc_e31 = (pc >= crc_e31_pc && pc < crc_e31_pc + 4);
+    const bool in_hdr_crc = (pc >= 0x14701C && pc < 0x147020);
+    const bool in_snes_chk = (pc >= 0x7FDC && pc < 0x7FE0);
+    EXPECT_TRUE(in_b6_e6 || in_b6_e31 || in_crc_e6 || in_crc_e31 ||
+                in_hdr_crc || in_snes_chk)
+        << absl::StrFormat("Unexpected modified byte at PC 0x%06X", pc);
+  }
+  EXPECT_GT(diff_bytes, 0u);
+
+  // SNES LoROM internal checksum + complement invariant.
+  const uint16_t complement =
+      static_cast<uint16_t>(rom_after[0x7FDC] | (rom_after[0x7FDD] << 8));
+  const uint16_t checksum =
+      static_cast<uint16_t>(rom_after[0x7FDE] | (rom_after[0x7FDF] << 8));
+  EXPECT_EQ(static_cast<uint16_t>(complement ^ checksum), 0xFFFF);
+
+  // Protected maps ($4B $4C $53 $54, $9C) stay byte-identical across all tables.
+  for (uint8_t prot : {0x4B, 0x4C, 0x53, 0x54, 0x9C}) {
+    for (const auto& entry : layout_before.entries) {
+      if (entry.kind != 1 && entry.id != 410 && entry.id != 411)
+        continue;
+      if (entry.id == 411 && prot < 0x80)
+        continue;
+      const size_t row = entry.id == 411 ? (prot - 0x80) : prot;
+      if (row >= entry.count)
+        continue;
+      const size_t pc = entry.pc_address + row * entry.stride;
+      EXPECT_TRUE(std::equal(rom_before.begin() + pc,
+                             rom_before.begin() + pc + entry.stride,
+                             rom_after.begin() + pc))
+          << absl::StrFormat("Protected map $%02X table %u mutated", prot,
+                             entry.id);
+    }
+  }
+
+  // Toast feedback names $B6, entries 6 & 31, and resealed descriptor/checksum.
+  const std::string toast_b6 =
+      editor::NativePropertySaveTestPeer::Canvas(*editor).last_toast_message();
+  EXPECT_NE(toast_b6.find("$B6"), std::string::npos) << toast_b6;
+  EXPECT_NE(toast_b6.find("entries 6"), std::string::npos) << toast_b6;
+  EXPECT_NE(toast_b6.find("31"), std::string::npos) << toast_b6;
+
+  // (b) Save ROM and verify cold reload + z3ed CLI validation/render succeed
+  // with zero "Invalid Lyra descriptor" errors.
+  ASSERT_TRUE(manager->SaveRomAs(saved_path.string()).ok());
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(saved_path.string()).ok());
+  EXPECT_EQ(reopened.InspectLyraLayout().presence,
+            rom::LyraLayoutPresence::kValid);
+  zelda3::Overworld reopened_ow(&reopened);
+  ASSERT_TRUE(reopened_ow.Load(&reopened).ok());
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_EQ(reopened_ow.overworld_map(0xB6)->custom_tileset(i),
+              kExpectedSheets[i]);
+  }
+  EXPECT_EQ(reopened_ow.overworld_map(0xB6)->area_palette(), 0x1A);
+
+  cli::handlers::RomInfoCommandHandler rom_info;
+  std::string cli_out;
+  ASSERT_TRUE(rom_info.Run({"--format=json"}, &reopened, &cli_out).ok());
+  EXPECT_TRUE(
+      nlohmann::json::parse(cli_out).at("overworld_format_valid").get<bool>());
+
+  cli::OverworldValidateCommandHandler ow_validate;
+  cli_out.clear();
+  const auto val_status =
+      ow_validate.Run({"--include-tail", "--format=json"}, &reopened, &cli_out);
+  ASSERT_TRUE(val_status.ok()) << val_status << "\n" << cli_out;
+  EXPECT_EQ(cli_out.find("Invalid Lyra descriptor"), std::string::npos);
+
+  // Group policy test: Apply on child $B1 of Large group $B0/$B1/$B8/$B9
+  // propagates across all 4 group members and syncs 6/31/410/411; conflicting
+  // sibling draft on $B8 is refused first without mutation.
+  constexpr int kB1Index = 0xB1 - 0xA0;
+  constexpr int kB8Index = 0xB8 - 0xA0;
+  auto& b1_draft = editor::NativePropertySaveTestPeer::Draft(*editor, kB1Index);
+  b1_draft = *copied;
+  auto& b8_draft = editor::NativePropertySaveTestPeer::Draft(*editor, kB8Index);
+  b8_draft.palette_set = 0x05;
+  const auto rom_pre_conflict = rom->vector();
+  const auto conflict_status =
+      editor::NativePropertySaveTestPeer::ApplyDraft(*editor, kB1Index);
+  EXPECT_FALSE(conflict_status.ok());
+  EXPECT_EQ(rom->vector(), rom_pre_conflict);
+
+  editor::NativePropertySaveTestPeer::RevertDraft(*editor, kB8Index);
+  ASSERT_TRUE(
+      editor::NativePropertySaveTestPeer::ApplyDraft(*editor, kB1Index).ok());
+  const std::string group_toast =
+      editor::NativePropertySaveTestPeer::Canvas(*editor).last_toast_message();
+  EXPECT_NE(group_toast.find("$B0, $B1, $B8, $B9"), std::string::npos)
+      << group_toast;
+
+  const auto group_layout = rom->InspectLyraLayout();
+  ASSERT_EQ(group_layout.presence, rom::LyraLayoutPresence::kValid);
+  for (uint8_t m : {0xB0, 0xB1, 0xB8, 0xB9}) {
+    const auto rec6 =
+        rom::LyraLayoutRecord(group_layout, rom->data(), rom->size(), 6, m);
+    const auto rec31 =
+        rom::LyraLayoutRecord(group_layout, rom->data(), rom->size(), 31, m);
+    const auto rec410 =
+        rom::LyraLayoutRecord(group_layout, rom->data(), rom->size(), 410, m);
+    const auto rec411 = rom::LyraLayoutRecord(group_layout, rom->data(),
+                                              rom->size(), 411, m - 0x80);
+    ASSERT_TRUE(rec6 && rec31 && rec410 && rec411);
+    EXPECT_TRUE(std::equal(kExpectedSheets.begin(), kExpectedSheets.end(),
+                           rec6->begin()));
+    EXPECT_EQ((*rec31)[0], 0x1A);
+    EXPECT_EQ((*rec410)[0], 0x03);
+    EXPECT_EQ(static_cast<uint16_t>((*rec411)[4] | ((*rec411)[5] << 8)),
+              0x2222);
+  }
+}
+
+TEST_F(NativeSpecialOverworldEditorTest,
+       TailMapGraphicsUndoRedoRestoresExactRomAndSidecarTogether) {
+  const char* rom_path = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!rom_path || !std::filesystem::exists(rom_path))
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS for full editor tail graphics test";
+  auto fixture = MakeTailGraphicsTestFixture(rom_path);
+  const auto root = test::UniqueTempPath("q226_undo");
+  std::filesystem::create_directories(root);
+  auto cleanup = absl::MakeCleanup([&] { std::filesystem::remove_all(root); });
+  const auto source = root / "in.sfc";
+  WriteBytes(source, fixture.bytes);
+
+  auto manager = std::make_unique<editor::EditorManager>();
+  test::InitializeWithIsolatedSettings(*manager, renderer_.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  manager->user_settings().prefs().backup_before_save = false;
+  ASSERT_TRUE(manager->OpenRomOrProject(source.string()).ok());
+  ASSERT_TRUE(
+      manager->EnsureEditorAssetsLoaded(editor::EditorType::kOverworld).ok());
+  auto* editor = manager->GetCurrentEditorSet()->GetOverworldEditor();
+  auto* rom = manager->GetCurrentRom();
+  ASSERT_NE(editor, nullptr);
+  ASSERT_NE(rom, nullptr);
+
+  constexpr int kB6Index = 0xB6 - 0xA0;
+  auto& history = editor::NativePropertySaveTestPeer::History(*editor);
+
+  // 1. Native ROM without sidecar: 1 Undo entry restores exact ROM bytes + dirty.
+  const std::vector<uint8_t> rom_before_1 = rom->vector();
+  ASSERT_FALSE(rom->dirty());
+  ASSERT_EQ(history.UndoStackSize(), 0u);
+
+  auto& draft1 = editor::NativePropertySaveTestPeer::Draft(*editor, kB6Index);
+  const auto copied1 = editor::NativePropertySaveTestPeer::CopyNativeGraphics(
+      *editor, 0x2F, draft1);
+  ASSERT_TRUE(copied1.ok()) << copied1.status();
+  draft1 = *copied1;
+  ASSERT_TRUE(
+      editor::NativePropertySaveTestPeer::ApplyDraft(*editor, kB6Index).ok());
+  EXPECT_EQ(history.UndoStackSize(), 1u);
+  EXPECT_TRUE(rom->dirty());
+  const std::vector<uint8_t> rom_after_1 = rom->vector();
+  EXPECT_NE(rom_after_1, rom_before_1);
+
+  ASSERT_TRUE(editor->Undo().ok());
+  EXPECT_EQ(rom->vector(), rom_before_1);
+  EXPECT_FALSE(rom->dirty());
+  EXPECT_EQ(editor->overworld().overworld_map(0xB6)->area_palette(), 0x01);
+  EXPECT_EQ(editor->overworld().overworld_map(0xB6)->custom_tileset(4), 0x47);
+
+  ASSERT_TRUE(editor->Redo().ok());
+  EXPECT_EQ(rom->vector(), rom_after_1);
+  EXPECT_TRUE(rom->dirty());
+  EXPECT_EQ(editor->overworld().overworld_map(0xB6)->area_palette(), 0x1A);
+  EXPECT_EQ(editor->overworld().overworld_map(0xB6)->custom_tileset(4), 0x2B);
+
+  ASSERT_TRUE(editor->Undo().ok());
+  EXPECT_EQ(rom->vector(), rom_before_1);
+  history.Clear();
+
+  // 2. Native ROM WITH sidecar document attached: 1 Undo entry restores BOTH
+  // exact ROM bytes and LyraTerrainDocument authoring state together.
+  core::LyraTerrainProfile profile;
+  ASSERT_TRUE(
+      zelda3::BindLyraTerrainSource(editor->overworld(), &profile).ok());
+  auto created_doc = core::LyraTerrainDocument::Create(profile);
+  ASSERT_TRUE(created_doc.ok()) << created_doc.status();
+  auto sidecar = std::make_shared<core::LyraTerrainDocument>(*created_doc);
+  sidecar->MarkSaved();
+  editor::NativePropertySaveTestPeer::InstallSidecar(*editor, sidecar);
+
+  const std::vector<uint8_t> rom_before_2 = rom->vector();
+  const core::LyraAuthoringState authoring_before = sidecar->authoring();
+  editor::NativePropertySaveTestPeer::RevertDraft(*editor, kB6Index);
+
+  auto& draft2 = editor::NativePropertySaveTestPeer::Draft(*editor, kB6Index);
+  const auto copied2 = editor::NativePropertySaveTestPeer::CopyNativeGraphics(
+      *editor, 0x2F, draft2);
+  ASSERT_TRUE(copied2.ok()) << copied2.status();
+  draft2 = *copied2;
+  draft2.message_id = 0x0142;
+
+  ASSERT_TRUE(
+      editor::NativePropertySaveTestPeer::ApplyDraft(*editor, kB6Index).ok());
+  EXPECT_EQ(history.UndoStackSize(), 1u);
+  const std::vector<uint8_t> rom_after_2 = rom->vector();
+  const core::LyraAuthoringState authoring_after = sidecar->authoring();
+  EXPECT_NE(rom_after_2, rom_before_2);
+  EXPECT_NE(authoring_after, authoring_before);
+  EXPECT_EQ(authoring_after.maps[kB6Index].properties.palette_set, 0x1A);
+  EXPECT_EQ(authoring_after.maps[kB6Index].properties.graphics_sheets[4], 0x2B);
+  EXPECT_EQ(authoring_after.maps[kB6Index].properties.message_id, 0x0142);
+  EXPECT_NE(editor::NativePropertySaveTestPeer::Canvas(*editor)
+                .last_toast_message()
+                .find("updated Lyra sidecar"),
+            std::string::npos);
+
+  ASSERT_TRUE(editor->Undo().ok());
+  EXPECT_EQ(rom->vector(), rom_before_2);
+  EXPECT_EQ(sidecar->authoring(), authoring_before);
+
+  ASSERT_TRUE(editor->Redo().ok());
+  EXPECT_EQ(rom->vector(), rom_after_2);
+  EXPECT_EQ(sidecar->authoring(), authoring_after);
+}
+
+TEST_F(NativeSpecialOverworldEditorTest,
+       AreaGraphicsDisabledOnTailMapsAndUnchangedOnNativePrefix) {
+  const char* rom_path = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!rom_path || !std::filesystem::exists(rom_path))
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS for full editor tail graphics test";
+  auto fixture = MakeTailGraphicsTestFixture(rom_path);
+  const auto root = test::UniqueTempPath("q226_areagfx");
+  std::filesystem::create_directories(root);
+  auto cleanup = absl::MakeCleanup([&] { std::filesystem::remove_all(root); });
+  const auto source = root / "in.sfc";
+  WriteBytes(source, fixture.bytes);
+
+  auto manager = std::make_unique<editor::EditorManager>();
+  test::InitializeWithIsolatedSettings(*manager, renderer_.get());
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  manager->user_settings().prefs().backup_before_save = false;
+  ASSERT_TRUE(manager->OpenRomOrProject(source.string()).ok());
+  ASSERT_TRUE(
+      manager->EnsureEditorAssetsLoaded(editor::EditorType::kOverworld).ok());
+  auto* editor = manager->GetCurrentEditorSet()->GetOverworldEditor();
+  auto* rom = manager->GetCurrentRom();
+  ASSERT_NE(editor, nullptr);
+  ASSERT_NE(rom, nullptr);
+
+  // ImGui widget disabled-state check across native prefix ($00-$9F) vs tail
+  // ($A0-$BF), plus metadata paste omission of kAreaGraphics on tail maps.
+  editor::OverworldMapMetadataClipboard clipboard;
+  clipboard.valid = true;
+  clipboard.area_graphics = 0x40;
+  const auto prefix_paste = editor::BuildOverworldMetadataPasteEdits(
+      0x2F, clipboard, editor::OverworldMapMetadataClipboardScope::kGraphics);
+  const auto tail_paste = editor::BuildOverworldMetadataPasteEdits(
+      0xA8, clipboard, editor::OverworldMapMetadataClipboardScope::kGraphics);
+  EXPECT_TRUE(std::any_of(
+      prefix_paste.begin(), prefix_paste.end(), [](const auto& edit) {
+        return edit.field == editor::OverworldPropertyField::kAreaGraphics;
+      }));
+  EXPECT_FALSE(
+      std::any_of(tail_paste.begin(), tail_paste.end(), [](const auto& edit) {
+        return edit.field == editor::OverworldPropertyField::kAreaGraphics;
+      }));
+
+  auto render_for_map = [&](int map_id) {
+    editor->SelectMapForEditing(map_id, true);
+    for (int i = 0; i < 2; ++i) {
+      ImGui::EndFrame();
+      ImGui::GetIO().DisplaySize = ImVec2(1920, 2400);
+      gui::WidgetIdRegistry::Instance().Clear();
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(1400, 2200), ImGuiCond_Always);
+      ImGui::Begin("OwAreaGfxUiCheck", nullptr,
+                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+      editor::NativePropertySaveTestPeer::DrawQuickProperties(*editor, map_id,
+                                                              false);
+      editor->DrawMapProperties();
+      ImGui::End();
+    }
+  };
+
+  for (int prefix_map : {0x00, 0x2F, 0x40, 0x80, 0x9F}) {
+    render_for_map(prefix_map);
+    const auto prefix_sidebar = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
+        "OverworldSidebar/field:AreaGfx");
+    const auto prefix_toolbar = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
+        "OverworldToolbar/field:Graphics");
+    ASSERT_TRUE(prefix_sidebar.has_value()) << std::hex << prefix_map;
+    ASSERT_TRUE(prefix_toolbar.has_value()) << std::hex << prefix_map;
+    EXPECT_TRUE(prefix_sidebar->enabled) << std::hex << prefix_map;
+    EXPECT_TRUE(prefix_toolbar->enabled) << std::hex << prefix_map;
+  }
+
+  for (int tail_map = 0xA0; tail_map < 0xC0; ++tail_map) {
+    render_for_map(tail_map);
+    const auto tail_sidebar = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
+        "OverworldSidebar/field:AreaGfx");
+    const auto tail_toolbar = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
+        "OverworldToolbar/field:Graphics");
+    const auto lyra_apply = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
+        "LyraMapProperties/button:Apply");
+    ASSERT_TRUE(tail_sidebar.has_value()) << std::hex << tail_map;
+    ASSERT_TRUE(tail_toolbar.has_value()) << std::hex << tail_map;
+    ASSERT_TRUE(lyra_apply.has_value()) << std::hex << tail_map;
+    EXPECT_FALSE(tail_sidebar->enabled) << std::hex << tail_map;
+    EXPECT_FALSE(tail_toolbar->enabled) << std::hex << tail_map;
+    EXPECT_TRUE(lyra_apply->enabled) << std::hex << tail_map;
   }
 }
 

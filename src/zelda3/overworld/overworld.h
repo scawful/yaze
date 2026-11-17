@@ -724,6 +724,7 @@ class Overworld {
   absl::Status ConfigureMultiAreaMap(int parent_index, AreaSizeEnum size);
   absl::StatusOr<OverworldAreaSnapshot> CaptureNativeAreaSnapshot() const;
   absl::Status RestoreNativeAreaSnapshot(const OverworldAreaSnapshot& snapshot);
+  absl::Status SyncTailMapGraphicsFromRom(std::span<const uint8_t> group_maps);
 
   auto rom() const { return rom_; }
   auto mutable_rom() { return rom_; }

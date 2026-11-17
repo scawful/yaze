@@ -570,4 +570,104 @@ absl::Status Overworld::ValidateNativeGeometrySaveFlags() const {
   }
   return absl::OkStatus();
 }
+
+absl::Status Overworld::SyncTailMapGraphicsFromRom(
+    std::span<const uint8_t> group_maps) {
+  if (!is_loaded_ || !rom_ || !rom_->is_loaded()) {
+    return absl::FailedPreconditionError(
+        "Overworld must be loaded before syncing tail map graphics");
+  }
+  const auto layout = rom_->InspectLyraLayout();
+  if (layout.presence != rom::LyraLayoutPresence::kValid ||
+      !rom::IsNativeSpecialOverworldLayout(layout)) {
+    return absl::FailedPreconditionError(
+        "ROM Lyra descriptor is invalid after tail map graphics update");
+  }
+  descriptor_layout_ = layout;
+  ReResolveLayoutFromRom();
+
+  std::set<uint8_t> target_set(group_maps.begin(), group_maps.end());
+  for (uint8_t m : group_maps) {
+    if (m < 0xA0 || m >= 0xC0 || m >= overworld_maps_.size() ||
+        m >= native_area_profiles_.size() ||
+        m >= native_effective_area_profiles_.size()) {
+      return absl::OutOfRangeError(
+          absl::StrFormat("Tail map $%02X is outside model capacity", m));
+    }
+    const auto gfx_rec = rom::LyraLayoutRecord(descriptor_layout_, rom_->data(),
+                                               rom_->size(), 6, m);
+    const auto pal_rec = rom::LyraLayoutRecord(descriptor_layout_, rom_->data(),
+                                               rom_->size(), 31, m);
+    if (!gfx_rec || gfx_rec->size() != 8 || !pal_rec || pal_rec->size() != 1) {
+      return absl::FailedPreconditionError(
+          "Tail map descriptor records 6/31 are unavailable");
+    }
+    auto& map = overworld_maps_[m];
+    for (int slot = 0; slot < 8; ++slot) {
+      map.set_custom_tileset(slot, (*gfx_rec)[slot]);
+    }
+    map.set_area_palette((*pal_rec)[0]);
+    native_area_profiles_[m].palette = (*pal_rec)[0];
+
+    if (descriptor_layout_.revision >= 4) {
+      const auto app_rec = rom::LyraLayoutRecord(
+          descriptor_layout_, rom_->data(), rom_->size(), 410, m);
+      const auto row_rec = rom::LyraLayoutRecord(
+          descriptor_layout_, rom_->data(), rom_->size(), 411, m - 0x80);
+      if (!app_rec || app_rec->size() != 1 || !row_rec ||
+          row_rec->size() != 256) {
+        return absl::FailedPreconditionError(
+            "Tail map descriptor records 410/411 are unavailable");
+      }
+      map.set_native_appearance_flags((*app_rec)[0]);
+      std::array<uint16_t, 128> bg_row{};
+      for (size_t c = 0; c < 128; ++c) {
+        bg_row[c] = static_cast<uint16_t>((*row_rec)[c * 2] |
+                                          ((*row_rec)[c * 2 + 1] << 8));
+      }
+      map.set_native_appearance_bg_palette(bg_row);
+    }
+  }
+
+  for (uint8_t m : group_maps) {
+    auto& map = overworld_maps_[m];
+    if (map.parent() != m && !map.uses_native_screen_appearance() &&
+        map.parent() >= 0 &&
+        static_cast<size_t>(map.parent()) < native_area_profiles_.size()) {
+      map.set_area_palette(native_area_profiles_[map.parent()].palette);
+    }
+    native_effective_area_profiles_[m] = ProfileFromMap(map);
+    SyncAreaProperties(m);
+    map.SetNotBuilt();
+    std::erase(built_map_lru_, static_cast<int>(m));
+    InvalidateMapCache(m);
+  }
+  ClearGraphicsConfigCache();
+
+  // Keep native_nonterrain_baseline_[0] aligned with the ROM on the updated
+  // tail records (6, 31, 410, 411) without disturbing unrelated pending edits.
+  auto& baseline = native_nonterrain_baseline_[0];
+  size_t cursor = 0;
+  for (const auto& record : CaptureNativePropertyRecords()) {
+    const size_t length = record.value.size();
+    if (cursor + 3 + length > baseline.size() ||
+        baseline[cursor] != record.table_id ||
+        baseline[cursor + 1] != record.map_id ||
+        baseline[cursor + 2] != static_cast<int64_t>(length)) {
+      break;
+    }
+    cursor += 3;
+    if (record.map_id < 256 &&
+        target_set.count(static_cast<uint8_t>(record.map_id)) > 0 &&
+        (record.table_id == 6 || record.table_id == 31 ||
+         record.table_id == 410 || record.table_id == 411)) {
+      for (size_t i = 0; i < length; ++i) {
+        baseline[cursor + i] = record.value[i];
+      }
+    }
+    cursor += length;
+  }
+
+  return absl::OkStatus();
+}
 }  // namespace yaze::zelda3

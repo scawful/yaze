@@ -4599,8 +4599,20 @@ absl::Status EditorManager::SaveProject() {
           "raw project, or independent project-source drafts; nothing "
           "published and all edits retained");
     RETURN_IF_ERROR(PrepareActiveProjectContextForSave().status());
+    project::YazeProject layout_project = current_project_;
+    if (save_session->rom.dirty() && save_session->rom_baseline &&
+        !layout_project.rom_metadata.expected_hash.empty() &&
+        save_session->rom_baseline->hashes.Match(
+            layout_project.rom_metadata.expected_hash) !=
+            util::RomHashMatch::kMismatch) {
+      // Pending in-session ROM edits (e.g. resealed tail-map graphics) change
+      // save_session->rom's live hash before PrepareRomSave runs; verify
+      // expected_hash against the loaded/committed session baseline while
+      // still validating the live ROM's graphics layout and role.
+      layout_project.rom_metadata.expected_hash.clear();
+    }
     RETURN_IF_ERROR(
-        core::ResolveGfxSheetLayout(save_session->rom, current_project_)
+        core::ResolveGfxSheetLayout(save_session->rom, layout_project)
             .status());
     if (save_session->game_data.gfx_sheet_source) {
       graphics_source = &*save_session->game_data.gfx_sheet_source;

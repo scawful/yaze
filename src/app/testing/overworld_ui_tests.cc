@@ -4054,6 +4054,425 @@ static void RegisterUnifiedCanvasPhase2ReopenTest(ImGuiTestEngine* engine) {
   ImGuiTestEngine_QueueTest(engine, test, ImGuiTestRunFlags_RunFromCommandLine);
 }
 
+static void RegisterLyraNativePropsSaveTest(ImGuiTestEngine* engine) {
+  const char* out_dir_env = std::getenv("YAZE_LYRA_NATIVE_PROPS_SAVE");
+  if (!out_dir_env || !*out_dir_env)
+    return;
+  ImGuiTestEngine_GetIO(engine).ConfigLogToTTY = true;
+  ImGuiTest* test = IM_REGISTER_TEST(engine, "lyra_native_props_save",
+                                     "copy_2f_apply_b7_save");
+  test->TestFunc = [](ImGuiTestContext* ctx) {
+    namespace fs = std::filesystem;
+    ctx->EngineIO->ConfigWatchdogKillTest = 600.0f;
+    const char* out_dir_env = std::getenv("YAZE_LYRA_NATIVE_PROPS_SAVE");
+    IM_CHECK(out_dir_env && *out_dir_env);
+    std::error_code ec;
+    const fs::path out_dir(out_dir_env);
+    fs::create_directories(out_dir, ec);
+    IM_CHECK(!ec);
+
+    const auto read_file =
+        [](const fs::path& path) -> std::optional<std::string> {
+      std::ifstream file(path, std::ios::binary);
+      if (!file)
+        return std::nullopt;
+      std::string bytes{std::istreambuf_iterator<char>(file), {}};
+      return file.bad() ? std::nullopt
+                        : std::optional<std::string>(std::move(bytes));
+    };
+
+    Controller* controller = nullptr;
+    editor::EditorManager* manager = nullptr;
+    project::YazeProject* current_project = nullptr;
+    editor::OverworldEditor* overworld = nullptr;
+    for (int frame = 0; frame < 300; ++frame) {
+      controller = Application::Instance().GetController();
+      manager = controller ? controller->editor_manager() : nullptr;
+      current_project = manager ? manager->GetCurrentProject() : nullptr;
+      auto* editors = manager ? manager->GetCurrentEditorSet() : nullptr;
+      overworld = editors ? editors->GetEditorAs<editor::OverworldEditor>(
+                                editor::EditorType::kOverworld)
+                          : nullptr;
+      if (current_project && current_project->project_opened() && overworld &&
+          overworld->overworld().is_loaded() && ctx->ItemExists("**/OwMap")) {
+        break;
+      }
+      ctx->Yield(1);
+    }
+    IM_CHECK(controller && manager && current_project &&
+             current_project->project_opened());
+    IM_CHECK(overworld && overworld->overworld().is_loaded());
+    IM_CHECK(current_project->filepath.find("oracle-of-secrets-scratch") !=
+             std::string::npos);
+
+    auto* rom = manager->GetCurrentRom();
+    IM_CHECK(rom && rom->is_loaded());
+    const auto rom_path = fs::canonical(
+        current_project->GetAbsolutePath(current_project->rom_filename), ec);
+    IM_CHECK(!ec);
+    const auto rom_bytes_before = read_file(rom_path);
+    IM_CHECK(rom_bytes_before.has_value());
+    const std::string rom_sha256_before =
+        core::ComputeSourceArtifactSha256(*rom_bytes_before);
+
+    struct ShotState {
+      bool done = false;
+      absl::StatusOr<test::ScreenshotArtifact> result =
+          absl::InternalError("uninitialized");
+    };
+    const auto take_shot = [&](const std::string& filename) -> fs::path {
+      const fs::path dest = out_dir / filename;
+      auto state = std::make_shared<ShotState>();
+      Controller::ScreenshotRequest req;
+      req.preferred_path = dest.string();
+      req.window_title = "";
+      req.format = test::ScreenshotFormat::kPng;
+      req.reveal_to_user = false;
+      req.callback = [state](absl::StatusOr<test::ScreenshotArtifact> res) {
+        state->result = std::move(res);
+        state->done = true;
+      };
+      controller->RequestScreenshot(req);
+      for (int i = 0; i < 60 && !state->done && !ctx->IsError(); ++i) {
+        ctx->Yield(1);
+      }
+      if (!state->done || !state->result.ok()) {
+        IM_ERRORF("Screenshot %s failed", filename.c_str());
+        return fs::path{};
+      }
+      return fs::path(state->result->file_path);
+    };
+
+    manager->OpenEditorAndPanelsFromFlags(
+        "Overworld",
+        "overworld.canvas,overworld.properties,overworld.tile16_selector");
+    ctx->Yield(10);
+    if (!overworld->map_pinned()) {
+      overworld->ToggleMapLock();
+    }
+
+    auto& widgets = gui::WidgetIdRegistry::Instance();
+
+    // 1. Control check on $2F (native prefix $00-$9F): Area Graphics enabled.
+    overworld->JumpToMap(0x2F);
+    ctx->Yield(20);
+    const auto prefix_sidebar_gfx =
+        widgets.GetWidgetInfo("OverworldSidebar/field:AreaGfx");
+    const auto prefix_toolbar_gfx =
+        widgets.GetWidgetInfo("OverworldToolbar/field:Graphics");
+    IM_CHECK(prefix_sidebar_gfx.has_value() && prefix_sidebar_gfx->enabled);
+    IM_CHECK(prefix_toolbar_gfx.has_value() && prefix_toolbar_gfx->enabled);
+    const fs::path shot_prefix_2f = take_shot("prefix_2F_control.png");
+
+    // 2. Select free Small tail map $B7 (34 unique island/shore tiles; not in {$A0, $A1, $A8, $A9}).
+    constexpr int kTargetMap = 0xB7;
+    overworld->JumpToMap(kTargetMap);
+    ctx->Yield(20);
+
+    const auto tail_sidebar_gfx =
+        widgets.GetWidgetInfo("OverworldSidebar/field:AreaGfx");
+    const auto tail_toolbar_gfx =
+        widgets.GetWidgetInfo("OverworldToolbar/field:Graphics");
+    IM_CHECK(tail_sidebar_gfx.has_value() && !tail_sidebar_gfx->enabled);
+    IM_CHECK(tail_toolbar_gfx.has_value() && !tail_toolbar_gfx->enabled);
+
+    const auto* target_map = overworld->overworld().overworld_map(kTargetMap);
+    const auto* a8_map = overworld->overworld().overworld_map(0xA8);
+    IM_CHECK(target_map != nullptr && a8_map != nullptr);
+    std::array<int, 8> target_sheets_before{};
+    std::array<int, 8> a8_sheets{};
+    for (int i = 0; i < 8; ++i) {
+      target_sheets_before[i] = target_map->custom_tileset(i);
+      a8_sheets[i] = a8_map->custom_tileset(i);
+    }
+    const int target_palette_before = target_map->area_palette();
+    const int a8_palette = a8_map->area_palette();
+    const fs::path shot_target_before = take_shot("tail_B7_before.png");
+
+    // 3. Native source map 2F -> Copy graphics settings -> Apply Properties.
+    const auto properties_window =
+        manager->window_manager().GetWorkspaceWindowName(
+            manager->GetCurrentSessionId(), "overworld.properties");
+    ctx->SetRef(properties_window.c_str());
+    IM_CHECK(ctx->GetWindowByRef("") != nullptr);
+    ctx->WindowFocus("");
+    ctx->Yield(4);
+
+    const ImGuiID src_input_id =
+        widgets.GetWidgetId("LyraMapProperties/input:NativeSourceMap");
+    const ImGuiID copy_btn_id =
+        widgets.GetWidgetId("LyraMapProperties/button:CopyGraphics");
+    const ImGuiID apply_btn_id =
+        widgets.GetWidgetId("LyraMapProperties/button:Apply");
+    IM_CHECK(src_input_id != 0 && copy_btn_id != 0 && apply_btn_id != 0);
+
+    const auto src_item = ctx->ItemInfo(src_input_id);
+    IM_CHECK(src_item.Window != nullptr);
+    ctx->SetRef(src_item.Window);
+    ctx->WindowFocus("");
+    ctx->Yield(2);
+
+    ctx->ItemInputValue(src_input_id, "2F");
+    ctx->Yield(4);
+    ctx->ItemClick(copy_btn_id);
+    ctx->Yield(4);
+    ctx->ItemClick(apply_btn_id);
+    ctx->Yield(12);
+
+    const std::string toast_msg = overworld->lyra_canvas_.last_toast_message();
+    IM_CHECK(toast_msg.find("$B7") != std::string::npos);
+    IM_CHECK(toast_msg.find("entries 6") != std::string::npos);
+    IM_CHECK(toast_msg.find("31") != std::string::npos);
+
+    std::array<int, 8> target_sheets_after{};
+    for (int i = 0; i < 8; ++i) {
+      target_sheets_after[i] = target_map->custom_tileset(i);
+    }
+    const int target_palette_after = target_map->area_palette();
+    const std::array<int, 8> kExpected2F = {0x3A, 0x3B, 0x3C, 0x3D,
+                                            0x2B, 0x2C, 0x3E, 0x5B};
+    IM_CHECK(target_sheets_after == kExpected2F);
+    IM_CHECK_EQ(target_palette_after, 0x1A);
+    IM_CHECK(target_sheets_after == a8_sheets);
+    IM_CHECK_EQ(target_palette_after, a8_palette);
+    IM_CHECK(rom->dirty());
+
+    const fs::path shot_target_after = take_shot("tail_B7_after_apply.png");
+
+    // Verify Undo/Redo round-trip in live GUI session before saving.
+    IM_CHECK(overworld->Undo().ok());
+    ctx->Yield(4);
+    IM_CHECK_EQ(target_map->custom_tileset(4), target_sheets_before[4]);
+    IM_CHECK_EQ(target_map->area_palette(), target_palette_before);
+    IM_CHECK(!rom->dirty());
+
+    IM_CHECK(overworld->Redo().ok());
+    ctx->Yield(6);
+    IM_CHECK_EQ(target_map->custom_tileset(4), 0x2B);
+    IM_CHECK_EQ(target_map->custom_tileset(5), 0x2C);
+    IM_CHECK_EQ(target_map->area_palette(), 0x1A);
+    IM_CHECK(rom->dirty());
+
+    // 4. Save through real EditorManager session save path.
+    manager->ConfirmRomWrite();
+    const auto save_status =
+        manager->SaveCurrentSession(/*allow_dialogs=*/false);
+    ctx->Yield(4);
+    if (!save_status.ok()) {
+      IM_ERRORF("SaveCurrentSession failed: %s",
+                save_status.ToString().c_str());
+      return;
+    }
+    IM_CHECK(!rom->dirty());
+
+    const auto rom_bytes_after = read_file(rom_path);
+    IM_CHECK(rom_bytes_after.has_value());
+    const std::string rom_sha256_after =
+        core::ComputeSourceArtifactSha256(*rom_bytes_after);
+    IM_CHECK_NE(rom_sha256_after, rom_sha256_before);
+
+    nlohmann::json receipt = {
+        {"result", "PASS"},
+        {"project_path", current_project->filepath},
+        {"rom_path", rom_path.string()},
+        {"rom_sha256_before", rom_sha256_before},
+        {"rom_sha256_after", rom_sha256_after},
+        {"target_map", kTargetMap},
+        {"source_map", 0x2F},
+        {"area_gfx_enabled_on_2F",
+         prefix_sidebar_gfx->enabled && prefix_toolbar_gfx->enabled},
+        {"area_gfx_disabled_on_B7",
+         !tail_sidebar_gfx->enabled && !tail_toolbar_gfx->enabled},
+        {"b7_before",
+         {{"sheets", target_sheets_before},
+          {"palette_set", target_palette_before}}},
+        {"b7_after",
+         {{"sheets", target_sheets_after},
+          {"palette_set", target_palette_after}}},
+        {"a8_reference", {{"sheets", a8_sheets}, {"palette_set", a8_palette}}},
+        {"matches_a8_hand_write", target_sheets_after == a8_sheets &&
+                                      target_palette_after == a8_palette},
+        {"toast_message", toast_msg},
+        {"screenshots",
+         {{"prefix_2f", shot_prefix_2f.string()},
+          {"b7_before", shot_target_before.string()},
+          {"b7_after", shot_target_after.string()}}},
+    };
+    const fs::path receipt_path = out_dir / "q226_save_receipt.json";
+    const fs::path tmp_receipt = out_dir / "q226_save_receipt.json.part";
+    {
+      std::ofstream out(tmp_receipt, std::ios::binary);
+      out << receipt.dump(2) << '\n';
+      IM_CHECK(out.good());
+    }
+    fs::rename(tmp_receipt, receipt_path, ec);
+    IM_CHECK(!ec);
+    ctx->LogInfo("QUEUE226 save PASS; receipt: %s",
+                 receipt_path.string().c_str());
+    manager->Quit();
+  };
+  ImGuiTestEngine_QueueTest(engine, test, ImGuiTestRunFlags_RunFromCommandLine);
+}
+
+static void RegisterLyraNativePropsReopenTest(ImGuiTestEngine* engine) {
+  const char* out_dir_env = std::getenv("YAZE_LYRA_NATIVE_PROPS_REOPEN");
+  if (!out_dir_env || !*out_dir_env)
+    return;
+  ImGuiTestEngine_GetIO(engine).ConfigLogToTTY = true;
+  ImGuiTest* test = IM_REGISTER_TEST(engine, "lyra_native_props_reopen",
+                                     "cold_reopen_readback_b7_vs_a8");
+  test->TestFunc = [](ImGuiTestContext* ctx) {
+    namespace fs = std::filesystem;
+    ctx->EngineIO->ConfigWatchdogKillTest = 600.0f;
+    const char* out_dir_env = std::getenv("YAZE_LYRA_NATIVE_PROPS_REOPEN");
+    IM_CHECK(out_dir_env && *out_dir_env);
+    std::error_code ec;
+    const fs::path out_dir(out_dir_env);
+
+    const auto read_file =
+        [](const fs::path& path) -> std::optional<std::string> {
+      std::ifstream file(path, std::ios::binary);
+      if (!file)
+        return std::nullopt;
+      std::string bytes{std::istreambuf_iterator<char>(file), {}};
+      return file.bad() ? std::nullopt
+                        : std::optional<std::string>(std::move(bytes));
+    };
+
+    const auto save_receipt_bytes =
+        read_file(out_dir / "q226_save_receipt.json");
+    IM_CHECK(save_receipt_bytes.has_value());
+    const auto expected = nlohmann::json::parse(*save_receipt_bytes);
+
+    Controller* controller = nullptr;
+    editor::EditorManager* manager = nullptr;
+    project::YazeProject* current_project = nullptr;
+    editor::OverworldEditor* overworld = nullptr;
+    for (int frame = 0; frame < 300; ++frame) {
+      controller = Application::Instance().GetController();
+      manager = controller ? controller->editor_manager() : nullptr;
+      current_project = manager ? manager->GetCurrentProject() : nullptr;
+      auto* editors = manager ? manager->GetCurrentEditorSet() : nullptr;
+      overworld = editors ? editors->GetEditorAs<editor::OverworldEditor>(
+                                editor::EditorType::kOverworld)
+                          : nullptr;
+      if (current_project && current_project->project_opened() && overworld &&
+          overworld->overworld().is_loaded() && ctx->ItemExists("**/OwMap")) {
+        break;
+      }
+      ctx->Yield(1);
+    }
+    IM_CHECK(controller && manager && current_project &&
+             current_project->project_opened());
+    IM_CHECK(overworld && overworld->overworld().is_loaded());
+    IM_CHECK(current_project->filepath.find("oracle-of-secrets-scratch") !=
+             std::string::npos);
+
+    auto* rom = manager->GetCurrentRom();
+    IM_CHECK(rom && rom->is_loaded());
+    IM_CHECK_EQ(rom->InspectLyraLayout().presence,
+                rom::LyraLayoutPresence::kValid);
+
+    const auto rom_path = fs::canonical(
+        current_project->GetAbsolutePath(current_project->rom_filename), ec);
+    IM_CHECK(!ec);
+    const auto rom_bytes = read_file(rom_path);
+    IM_CHECK(rom_bytes.has_value());
+    const std::string rom_sha256_reopened =
+        core::ComputeSourceArtifactSha256(*rom_bytes);
+    IM_CHECK_EQ(rom_sha256_reopened,
+                expected.at("rom_sha256_after").get<std::string>());
+
+    const auto* target_map = overworld->overworld().overworld_map(0xB7);
+    const auto* a8_map = overworld->overworld().overworld_map(0xA8);
+    IM_CHECK(target_map != nullptr && a8_map != nullptr);
+    std::array<int, 8> target_sheets{};
+    std::array<int, 8> a8_sheets{};
+    for (int i = 0; i < 8; ++i) {
+      target_sheets[i] = target_map->custom_tileset(i);
+      a8_sheets[i] = a8_map->custom_tileset(i);
+    }
+    const int target_palette = target_map->area_palette();
+    const int a8_palette = a8_map->area_palette();
+    const std::array<int, 8> kExpected2F = {0x3A, 0x3B, 0x3C, 0x3D,
+                                            0x2B, 0x2C, 0x3E, 0x5B};
+    IM_CHECK(target_sheets == kExpected2F);
+    IM_CHECK_EQ(target_palette, 0x1A);
+    IM_CHECK(target_sheets == a8_sheets);
+    IM_CHECK_EQ(target_palette, a8_palette);
+
+    struct ShotState {
+      bool done = false;
+      absl::StatusOr<test::ScreenshotArtifact> result =
+          absl::InternalError("uninitialized");
+    };
+    const auto take_shot = [&](const std::string& filename) -> fs::path {
+      const fs::path dest = out_dir / filename;
+      auto state = std::make_shared<ShotState>();
+      Controller::ScreenshotRequest req;
+      req.preferred_path = dest.string();
+      req.window_title = "";
+      req.format = test::ScreenshotFormat::kPng;
+      req.reveal_to_user = false;
+      req.callback = [state](absl::StatusOr<test::ScreenshotArtifact> res) {
+        state->result = std::move(res);
+        state->done = true;
+      };
+      controller->RequestScreenshot(req);
+      for (int i = 0; i < 60 && !state->done && !ctx->IsError(); ++i) {
+        ctx->Yield(1);
+      }
+      if (!state->done || !state->result.ok()) {
+        IM_ERRORF("Screenshot %s failed", filename.c_str());
+        return fs::path{};
+      }
+      return fs::path(state->result->file_path);
+    };
+
+    manager->OpenEditorAndPanelsFromFlags(
+        "Overworld",
+        "overworld.canvas,overworld.properties,overworld.tile16_selector");
+    ctx->Yield(10);
+    if (!overworld->map_pinned()) {
+      overworld->ToggleMapLock();
+    }
+
+    overworld->JumpToMap(0xB7);
+    ctx->Yield(25);
+    const fs::path shot_target = take_shot("reopen_tail_B7.png");
+
+    overworld->JumpToMap(0xA8);
+    ctx->Yield(25);
+    const fs::path shot_a8 = take_shot("reopen_tail_A8_ref.png");
+
+    nlohmann::json receipt = {
+        {"result", "PASS"},
+        {"rom_sha256_reopened", rom_sha256_reopened},
+        {"b7_reopened",
+         {{"sheets", target_sheets}, {"palette_set", target_palette}}},
+        {"a8_reopened", {{"sheets", a8_sheets}, {"palette_set", a8_palette}}},
+        {"matches_a8_hand_write",
+         target_sheets == a8_sheets && target_palette == a8_palette},
+        {"screenshots",
+         {{"b7_reopened", shot_target.string()},
+          {"a8_reference", shot_a8.string()}}},
+    };
+    const fs::path receipt_path = out_dir / "q226_reopen_receipt.json";
+    const fs::path tmp_receipt = out_dir / "q226_reopen_receipt.json.part";
+    {
+      std::ofstream out(tmp_receipt, std::ios::binary);
+      out << receipt.dump(2) << '\n';
+      IM_CHECK(out.good());
+    }
+    fs::rename(tmp_receipt, receipt_path, ec);
+    IM_CHECK(!ec);
+    ctx->LogInfo("QUEUE226 reopen PASS; receipt: %s",
+                 receipt_path.string().c_str());
+    manager->Quit();
+  };
+  ImGuiTestEngine_QueueTest(engine, test, ImGuiTestRunFlags_RunFromCommandLine);
+}
+
 void RegisterOverworldUITests(ImGuiTestEngine* engine) {
   if (engine == nullptr)
     return;
@@ -4071,6 +4490,8 @@ void RegisterOverworldUITests(ImGuiTestEngine* engine) {
   RegisterUnifiedCanvasPhase1AcceptanceTest(engine);
   RegisterUnifiedCanvasPhase2SaveTest(engine);
   RegisterUnifiedCanvasPhase2ReopenTest(engine);
+  RegisterLyraNativePropsSaveTest(engine);
+  RegisterLyraNativePropsReopenTest(engine);
 }
 
 }  // namespace yaze::test

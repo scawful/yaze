@@ -9,8 +9,10 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/core/undo_action.h"
+#include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "core/source_artifact_publisher.h"
+#include "rom/lyra_layout_descriptor.h"
 #include "util/macro.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/lyra_terrain_source.h"
@@ -126,6 +128,190 @@ class AuthoringAction final : public UndoAction {
   std::shared_ptr<Document> document_;
   core::LyraAuthoringState before_, after_;
 };
+
+struct RomBytePatch {
+  uint32_t pc = 0;
+  std::vector<uint8_t> before;
+  std::vector<uint8_t> after;
+};
+
+std::vector<RomBytePatch> CollectRomBytePatches(
+    const std::vector<uint8_t>& before, const std::vector<uint8_t>& after) {
+  std::vector<RomBytePatch> patches;
+  const size_t n = std::min(before.size(), after.size());
+  for (size_t pc = 0; pc < n;) {
+    if (before[pc] == after[pc]) {
+      ++pc;
+      continue;
+    }
+    const size_t begin = pc++;
+    while (pc < n && before[pc] != after[pc]) {
+      ++pc;
+    }
+    patches.push_back({
+        .pc = static_cast<uint32_t>(begin),
+        .before =
+            std::vector<uint8_t>(before.begin() + begin, before.begin() + pc),
+        .after =
+            std::vector<uint8_t>(after.begin() + begin, after.begin() + pc),
+    });
+  }
+  return patches;
+}
+
+using NativeStore =
+    std::array<std::optional<core::LyraMapProperties>, Document::kMapCount>;
+
+class TailMapGraphicsApplyAction final : public UndoAction {
+ public:
+  TailMapGraphicsApplyAction(
+      zelda3::Overworld* overworld, std::vector<uint8_t> group_maps,
+      std::vector<RomBytePatch> rom_patches, bool dirty_before,
+      std::shared_ptr<Document> document,
+      core::LyraAuthoringState before_authoring,
+      core::LyraAuthoringState after_authoring,
+      std::shared_ptr<NativeStore> native_store, NativeStore before_native,
+      NativeStore after_native,
+      LyraTerrainCanvas::MapsChangedCallback on_maps_changed,
+      std::string description)
+      : overworld_(overworld),
+        group_maps_(std::move(group_maps)),
+        rom_patches_(std::move(rom_patches)),
+        dirty_before_(dirty_before),
+        document_(std::move(document)),
+        before_authoring_(std::move(before_authoring)),
+        after_authoring_(std::move(after_authoring)),
+        native_store_(std::move(native_store)),
+        before_native_(std::move(before_native)),
+        after_native_(std::move(after_native)),
+        on_maps_changed_(std::move(on_maps_changed)),
+        description_(std::move(description)) {}
+
+  absl::Status Undo() override {
+    if (!overworld_ || !overworld_->mutable_rom() ||
+        !overworld_->mutable_rom()->is_loaded()) {
+      return absl::FailedPreconditionError(
+          "Overworld ROM is unavailable for tail graphics Undo");
+    }
+    if (document_ && document_->authoring() != after_authoring_) {
+      return absl::FailedPreconditionError(
+          "Lyra sidecar authoring changed outside Undo history");
+    }
+    auto& image = overworld_->mutable_rom()->mutable_vector();
+    for (const auto& patch : rom_patches_) {
+      if (patch.pc + patch.after.size() > image.size() ||
+          !std::equal(patch.after.begin(), patch.after.end(),
+                      image.begin() + patch.pc)) {
+        return absl::FailedPreconditionError(
+            "ROM bytes changed outside tail graphics Undo history");
+      }
+    }
+    for (const auto& patch : rom_patches_) {
+      std::copy(patch.before.begin(), patch.before.end(),
+                image.begin() + patch.pc);
+    }
+    overworld_->mutable_rom()->set_dirty(dirty_before_);
+    RETURN_IF_ERROR(overworld_->SyncTailMapGraphicsFromRom(group_maps_));
+    if (document_) {
+      RETURN_IF_ERROR(
+          document_->SetAuthoring(after_authoring_, before_authoring_));
+    } else if (native_store_) {
+      *native_store_ = before_native_;
+    }
+    if (on_maps_changed_) {
+      on_maps_changed_(group_maps_);
+    }
+    return absl::OkStatus();
+  }
+
+  absl::Status Redo() override {
+    if (!overworld_ || !overworld_->mutable_rom() ||
+        !overworld_->mutable_rom()->is_loaded()) {
+      return absl::FailedPreconditionError(
+          "Overworld ROM is unavailable for tail graphics Redo");
+    }
+    if (document_ && document_->authoring() != before_authoring_) {
+      return absl::FailedPreconditionError(
+          "Lyra sidecar authoring changed outside Redo history");
+    }
+    auto& image = overworld_->mutable_rom()->mutable_vector();
+    for (const auto& patch : rom_patches_) {
+      if (patch.pc + patch.before.size() > image.size() ||
+          !std::equal(patch.before.begin(), patch.before.end(),
+                      image.begin() + patch.pc)) {
+        return absl::FailedPreconditionError(
+            "ROM bytes changed outside tail graphics Redo history");
+      }
+    }
+    for (const auto& patch : rom_patches_) {
+      std::copy(patch.after.begin(), patch.after.end(),
+                image.begin() + patch.pc);
+    }
+    if (!rom_patches_.empty()) {
+      overworld_->mutable_rom()->set_dirty(true);
+    }
+    RETURN_IF_ERROR(overworld_->SyncTailMapGraphicsFromRom(group_maps_));
+    if (document_) {
+      RETURN_IF_ERROR(
+          document_->SetAuthoring(before_authoring_, after_authoring_));
+    } else if (native_store_) {
+      *native_store_ = after_native_;
+    }
+    if (on_maps_changed_) {
+      on_maps_changed_(group_maps_);
+    }
+    return absl::OkStatus();
+  }
+
+  std::string Description() const override { return description_; }
+  size_t MemoryUsage() const override {
+    size_t total = sizeof(*this);
+    for (const auto& p : rom_patches_) {
+      total += p.before.size() + p.after.size();
+    }
+    return total;
+  }
+
+ private:
+  zelda3::Overworld* overworld_ = nullptr;
+  std::vector<uint8_t> group_maps_;
+  std::vector<RomBytePatch> rom_patches_;
+  bool dirty_before_ = false;
+  std::shared_ptr<Document> document_;
+  core::LyraAuthoringState before_authoring_, after_authoring_;
+  std::shared_ptr<NativeStore> native_store_;
+  NativeStore before_native_, after_native_;
+  LyraTerrainCanvas::MapsChangedCallback on_maps_changed_;
+  std::string description_;
+};
+
+core::LyraMapProperties BuildLivePropertiesFromOverworld(
+    const zelda3::Overworld& overworld, int map_id) {
+  core::LyraMapProperties props;
+  if (!overworld.is_loaded() || map_id < 0 ||
+      map_id >= overworld.materialized_map_count()) {
+    return props;
+  }
+  const auto* map = overworld.overworld_map(map_id);
+  if (!map) {
+    return props;
+  }
+  for (int slot = 0; slot < 8; ++slot) {
+    props.graphics_sheets[slot] = map->custom_tileset(slot);
+  }
+  props.main_palette = map->main_palette();
+  props.palette_set = map->area_palette();
+  props.animated_sheet = map->animated_gfx();
+  for (int s = 0; s < 3; ++s) {
+    props.sprite_graphics[s] = map->sprite_graphics(s);
+    props.sprite_palettes[s] = map->sprite_palette(s);
+  }
+  for (int m = 0; m < 4; ++m) {
+    props.music[m] = map->area_music(m);
+  }
+  props.message_id = map->message_id();
+  return props;
+}
 
 }  // namespace
 
@@ -681,30 +867,63 @@ bool LyraTerrainCanvas::dirty() const {
                        document_->dirty() || !PendingPropertyMaps().empty());
 }
 
-core::LyraMapProperties& LyraTerrainCanvas::PropertyDraftFor(int map_index) {
-  const auto& live = document_->authoring().maps[map_index].properties;
+core::LyraMapProperties LyraTerrainCanvas::LivePropertiesFor(
+    int map_index, const zelda3::Overworld* overworld) const {
+  if (document_) {
+    return document_->authoring().maps[map_index].properties;
+  }
+  core::LyraMapProperties props =
+      overworld != nullptr ? BuildLivePropertiesFromOverworld(
+                                 *overworld, Document::kFirstMap + map_index)
+                           : core::LyraMapProperties{};
+  if (native_live_properties_ && (*native_live_properties_)[map_index]) {
+    core::LyraMapProperties stored = *(*native_live_properties_)[map_index];
+    if (overworld != nullptr && overworld->is_loaded()) {
+      stored.graphics_sheets = props.graphics_sheets;
+      stored.palette_set = props.palette_set;
+    }
+    return stored;
+  }
+  return props;
+}
+
+core::LyraMapProperties& LyraTerrainCanvas::PropertyDraftFor(
+    int map_index, const zelda3::Overworld* overworld) {
+  const auto live = LivePropertiesFor(map_index, overworld);
   auto& entry = property_drafts_[map_index];
   if (!entry || entry->draft == entry->baseline || entry->draft == live)
     entry = PropertyDraft{live, live};
   return entry->draft;
 }
 
-bool LyraTerrainCanvas::PropertyPending(int map_index) const {
+bool LyraTerrainCanvas::PropertyPending(
+    int map_index, const zelda3::Overworld* overworld) const {
+  const bool has_context =
+      document_ != nullptr ||
+      (overworld != nullptr && overworld->is_loaded()) ||
+      (native_live_properties_ && (*native_live_properties_)[map_index]);
   const auto& entry = property_drafts_[map_index];
-  return document_ && entry && entry->draft != entry->baseline &&
-         entry->draft != document_->authoring().maps[map_index].properties;
+  if (!has_context || !entry) {
+    return false;
+  }
+  const auto live = LivePropertiesFor(map_index, overworld);
+  return entry->draft != entry->baseline && entry->draft != live;
 }
 
-bool LyraTerrainCanvas::PropertyConflict(int map_index) const {
-  return PropertyPending(map_index) &&
-         property_drafts_[map_index]->baseline !=
-             document_->authoring().maps[map_index].properties;
+bool LyraTerrainCanvas::PropertyConflict(
+    int map_index, const zelda3::Overworld* overworld) const {
+  if (!PropertyPending(map_index, overworld)) {
+    return false;
+  }
+  return property_drafts_[map_index]->baseline !=
+         LivePropertiesFor(map_index, overworld);
 }
 
-std::vector<int> LyraTerrainCanvas::PendingPropertyMaps() const {
+std::vector<int> LyraTerrainCanvas::PendingPropertyMaps(
+    const zelda3::Overworld* overworld) const {
   std::vector<int> map_ids;
   for (int i = 0; i < Document::kMapCount; ++i) {
-    if (PropertyPending(i))
+    if (PropertyPending(i, overworld))
       map_ids.push_back(Document::kFirstMap + i);
   }
   return map_ids;
@@ -720,24 +939,202 @@ std::string LyraTerrainCanvas::FormatMapIds(const std::vector<int>& map_ids) {
 absl::Status LyraTerrainCanvas::ApplyPropertyDraft(int map_index,
                                                    zelda3::Overworld& overworld,
                                                    UndoManager& history) {
-  if (!document_)
+  if (map_index < 0 || map_index >= Document::kMapCount) {
+    return absl::OutOfRangeError("Lyra map index must be in 0..31");
+  }
+  const bool has_native_rom =
+      overworld.is_loaded() && overworld.rom() != nullptr &&
+      overworld.rom()->is_loaded() &&
+      rom::IsNativeSpecialOverworldLayout(overworld.rom()->InspectLyraLayout());
+  if (!document_ && !has_native_rom)
     return absl::FailedPreconditionError("Lyra project is unavailable");
   // A whole-map draft would silently replace the newer live fields.
-  if (PropertyConflict(map_index))
+  if (PropertyConflict(map_index, &overworld))
     return absl::FailedPreconditionError(absl::StrFormat(
         "Map $%02X properties changed after these edits began; Revert "
         "Properties to load the current values, then edit again. Edits "
         "retained.",
         Document::kFirstMap + map_index));
-  core::LyraAuthoringState next_state = document_->authoring();
-  next_state.maps[map_index].properties = PropertyDraftFor(map_index);
-  RETURN_IF_ERROR(EditAuthoring(std::move(next_state), overworld, history));
-  RevertPropertyDraft(map_index);
+
+  const int target_map_id = Document::kFirstMap + map_index;
+  const core::LyraMapProperties draft = PropertyDraftFor(map_index, &overworld);
+
+  if (!has_native_rom) {
+    std::vector<int> group_map_ids = {target_map_id};
+    if (const auto* area = document_->GameplayAreaForMap(target_map_id)) {
+      group_map_ids = area->maps;
+    }
+    for (int m : group_map_ids) {
+      const int idx = m - Document::kFirstMap;
+      if (idx != map_index && PropertyPending(idx, &overworld) &&
+          PropertyDraftFor(idx, &overworld) != draft) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Group map $%02X has conflicting unapplied property edits; Revert "
+            "or Apply $%02X first.",
+            m, m));
+      }
+    }
+    core::LyraAuthoringState next_state = document_->authoring();
+    for (int m : group_map_ids) {
+      next_state.maps[m - Document::kFirstMap].properties = draft;
+    }
+    RETURN_IF_ERROR(EditAuthoring(std::move(next_state), overworld, history));
+    for (int m : group_map_ids) {
+      RevertPropertyDraft(m - Document::kFirstMap, &overworld);
+    }
+    last_toast_message_ = absl::StrFormat(
+        "Applied Lyra properties to %s: updated Lyra sidecar draft",
+        FormatMapIds(group_map_ids));
+    if (toast_manager_) {
+      toast_manager_->Show(last_toast_message_, ToastType::kSuccess);
+    }
+    return absl::OkStatus();
+  }
+
+  FinishStroke(history);
+  if (document_) {
+    RETURN_IF_ERROR(CheckAssetSources(overworld));
+  }
+  Rom* rom = overworld.mutable_rom();
+  RETURN_IF_ERROR(rom->CheckLayoutSaveable());
+
+  ASSIGN_OR_RETURN(auto sealed,
+                   rom::SealTailMapGraphicsProperties(
+                       rom->vector(), static_cast<uint8_t>(target_map_id),
+                       draft.graphics_sheets, draft.palette_set,
+                       rom->experimental_page_tile16()));
+
+  for (uint8_t member : sealed.group_maps) {
+    const int idx = static_cast<int>(member) - Document::kFirstMap;
+    if (idx != map_index && PropertyPending(idx, &overworld) &&
+        PropertyDraftFor(idx, &overworld) != draft) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Group parent $%02X member $%02X has conflicting unapplied property "
+          "edits; Revert Properties on $%02X first.",
+          sealed.parent_map_id, member, member));
+    }
+  }
+
+  core::LyraAuthoringState before_authoring{};
+  core::LyraAuthoringState after_authoring{};
+  bool sidecar_changed = false;
+  if (document_) {
+    before_authoring = document_->authoring();
+    after_authoring = before_authoring;
+    for (uint8_t member : sealed.group_maps) {
+      after_authoring.maps[member - Document::kFirstMap].properties = draft;
+    }
+    for (int i = 0; i < Document::kMapCount; ++i) {
+      if (before_authoring.maps[i].properties ==
+          after_authoring.maps[i].properties) {
+        continue;
+      }
+      for (int state = 0; state < 3; ++state) {
+        ASSIGN_OR_RETURN(
+            auto assets,
+            ResolveMapAssets(overworld, after_authoring.maps[i].properties,
+                             state, false));
+        after_authoring.maps[i].asset_bindings[state] = assets->binding;
+      }
+    }
+    sidecar_changed = (before_authoring != after_authoring);
+  } else {
+    for (int state = 0; state < 3; ++state) {
+      RETURN_IF_ERROR(
+          ResolveMapAssets(overworld, draft, state, false).status());
+    }
+  }
+
+  const bool dirty_before = rom->dirty();
+  std::vector<RomBytePatch> rom_patches =
+      CollectRomBytePatches(rom->vector(), sealed.image);
+
+  if (!native_live_properties_) {
+    native_live_properties_ = std::make_shared<NativePropertyStore>();
+  }
+  const NativePropertyStore before_native = *native_live_properties_;
+  NativePropertyStore after_native = before_native;
+  bool native_store_changed = false;
+  if (!document_) {
+    for (uint8_t member : sealed.group_maps) {
+      const int idx = static_cast<int>(member) - Document::kFirstMap;
+      if (LivePropertiesFor(idx, &overworld) != draft) {
+        native_store_changed = true;
+      }
+      after_native[idx] = draft;
+    }
+  }
+
+  // Commit ROM image, Overworld model, and sidecar/native store atomically.
+  std::vector<uint8_t> previous_rom = rom->vector();
+  rom->mutable_vector() = std::move(sealed.image);
+  if (!rom_patches.empty()) {
+    rom->set_dirty(true);
+  }
+  const auto sync_status =
+      overworld.SyncTailMapGraphicsFromRom(sealed.group_maps);
+  if (!sync_status.ok()) {
+    rom->mutable_vector() = std::move(previous_rom);
+    rom->set_dirty(dirty_before);
+    return sync_status;
+  }
+
+  if (document_) {
+    if (sidecar_changed) {
+      const auto doc_status =
+          document_->SetAuthoring(before_authoring, after_authoring);
+      if (!doc_status.ok()) {
+        rom->mutable_vector() = std::move(previous_rom);
+        rom->set_dirty(dirty_before);
+        (void)overworld.SyncTailMapGraphicsFromRom(sealed.group_maps);
+        return doc_status;
+      }
+    }
+  } else {
+    *native_live_properties_ = after_native;
+  }
+
+  for (uint8_t member : sealed.group_maps) {
+    RevertPropertyDraft(static_cast<int>(member) - Document::kFirstMap,
+                        &overworld);
+  }
+  if (on_maps_changed_) {
+    on_maps_changed_(sealed.group_maps);
+  }
+
+  std::vector<int> group_map_ints(sealed.group_maps.begin(),
+                                  sealed.group_maps.end());
+  const std::string maps_label = FormatMapIds(group_map_ints);
+  if (!rom_patches.empty() || sidecar_changed || native_store_changed) {
+    history.Push(std::make_unique<TailMapGraphicsApplyAction>(
+        &overworld, sealed.group_maps, std::move(rom_patches), dirty_before,
+        document_, std::move(before_authoring), std::move(after_authoring),
+        native_live_properties_, before_native, after_native, on_maps_changed_,
+        absl::StrFormat("Apply Lyra graphics properties (%s)", maps_label)));
+  }
+
+  if (document_) {
+    last_toast_message_ = absl::StrFormat(
+        "Applied Lyra graphics to %s: wrote ROM entries 6 (sheets) & 31 "
+        "(palette $%02X), resealed descriptor + SNES checksum, and updated "
+        "Lyra sidecar",
+        maps_label, draft.palette_set);
+  } else {
+    last_toast_message_ = absl::StrFormat(
+        "Applied Lyra graphics to %s: wrote ROM entries 6 (sheets) & 31 "
+        "(palette $%02X) and resealed descriptor + SNES checksum (no sidecar "
+        "configured)",
+        maps_label, draft.palette_set);
+  }
+  if (toast_manager_) {
+    toast_manager_->Show(last_toast_message_, ToastType::kSuccess);
+  }
   return absl::OkStatus();
 }
 
-void LyraTerrainCanvas::RevertPropertyDraft(int map_index) {
-  const auto& live = document_->authoring().maps[map_index].properties;
+void LyraTerrainCanvas::RevertPropertyDraft(
+    int map_index, const zelda3::Overworld* overworld) {
+  const auto live = LivePropertiesFor(map_index, overworld);
   property_drafts_[map_index] = PropertyDraft{live, live};
 }
 
@@ -976,6 +1373,8 @@ void LyraTerrainCanvas::Reset() {
   displayed_assets_.fill(nullptr);
   map_assets_.clear();
   property_drafts_.fill(std::nullopt);
+  native_live_properties_ = std::make_shared<NativePropertyStore>();
+  last_toast_message_.clear();
   copy_source_map_ = 0x3A;
   copy_message_.clear();
   copy_failed_ = false;

@@ -15,7 +15,12 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/overworld/entity/overworld_entity_renderer.h"
 #include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
+#include "rom/lyra_layout_descriptor.h"
+#include "util/i18n/tr.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/sprite/sprite.h"
 
@@ -212,7 +217,11 @@ void LyraTerrainCanvas::DrawGameplayArea(int map_id,
 void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
                                        zelda3::Overworld& overworld,
                                        UndoManager& history) {
-  if (!document_) {
+  const bool has_native_rom =
+      overworld.is_loaded() && overworld.rom() != nullptr &&
+      overworld.rom()->is_loaded() &&
+      rom::IsNativeSpecialOverworldLayout(overworld.rom()->InspectLyraLayout());
+  if (!document_ && !has_native_rom) {
     return;
   }
 
@@ -220,6 +229,9 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
     placement_kind_ = 0;
   const bool is_lyra = (map_id >= Document::kFirstMap &&
                         map_id < Document::kFirstMap + Document::kMapCount);
+  if (!document_ && !is_lyra) {
+    return;
+  }
 
   if (is_lyra) {
     const int map_index = map_id - Document::kFirstMap;
@@ -228,17 +240,38 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
       copy_message_.clear();
       copy_failed_ = false;
     }
-    core::LyraMapProperties& draft = PropertyDraftFor(map_index);
+    core::LyraMapProperties& draft = PropertyDraftFor(map_index, &overworld);
 
     ImGui::PushID("LyraProperties");
     ImGui::Text("Lyra Map Properties ($%02X)", map_id);
-    ImGui::TextWrapped(
-        "Project draft; saved with project; build/runtime unavailable");
+    if (has_native_rom && document_) {
+      ImGui::TextWrapped(
+          "%s",
+          tr("Apply Properties writes ROM descriptor entries 6 (8 GFX sheets) "
+             "& 31 (palette set), reseals the descriptor and SNES checksum, "
+             "and updates the Lyra sidecar draft. Save ROM / Save Project to "
+             "persist."));
+    } else if (has_native_rom) {
+      ImGui::TextWrapped(
+          "%s",
+          tr("Apply Properties writes ROM descriptor entries 6 (8 GFX sheets) "
+             "& 31 (palette set) and reseals the descriptor and SNES checksum. "
+             "Save ROM to persist."));
+    } else {
+      ImGui::TextWrapped(
+          "%s",
+          tr("Apply Properties updates the Lyra terrain sidecar draft; Save "
+             "Project to persist."));
+    }
 
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.3f, 1.0f));
-    if (ImGui::CollapsingHeader(ICON_MD_INFO " Tail Map Limitations ($A0-$BF)",
-                                ImGuiTreeNodeFlags_DefaultOpen)) {
-      ImGui::PopStyleColor();
+    bool limitations_open = false;
+    {
+      gui::StyleColorGuard header_color(ImGuiCol_Text, gui::GetWarningColor());
+      limitations_open = ImGui::CollapsingHeader(
+          ICON_MD_INFO " Tail Map Limitations ($A0-$BF)",
+          ImGuiTreeNodeFlags_DefaultOpen);
+    }
+    if (limitations_open) {
       ImGui::TextWrapped(
           "• Items & Bomb Doors: Disabled (pending SRAM event allocation in "
           "save file)\n"
@@ -247,10 +280,10 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
           "• Entrances: Light-world trigger links v2 in development (Phase "
           "P2)\n"
           "• Sprites: Draft state only (requires actor compilation for ROM)");
-    } else {
-      ImGui::PopStyleColor();
     }
-    DrawGameplayArea(map_id, overworld, history);
+    if (document_) {
+      DrawGameplayArea(map_id, overworld, history);
+    }
 
     // Game state selector combo 0..2
     const char* state_names[] = {"State 0", "State 1", "State 2"};
@@ -277,6 +310,9 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
     if (ImGui::InputInt("Area palette", &area_pal)) {
       draft.palette_set = static_cast<uint8_t>(std::clamp(area_pal, 0, 255));
     }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "LyraMapProperties/input:AreaPalette", "input",
+        ImGui::GetID("Area palette"));
 
     if (draft.background_palette) {
       ImGui::TextUnformatted(
@@ -313,6 +349,9 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
           draft.graphics_sheets[i] =
               static_cast<uint8_t>(std::clamp(sheet_val, 0, 255));
         }
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            absl::StrFormat("LyraMapProperties/input:CustomGfxSlot%d", i),
+            "input_scalar", ImGui::GetItemID());
         ImGui::PopID();
       }
       ImGui::TreePop();
@@ -370,6 +409,9 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
                            ImGuiInputTextFlags_CharsHexadecimal)) {
       copy_source_map_ = std::clamp(copy_source, 0, 0x9F);
     }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "LyraMapProperties/input:NativeSourceMap", "input_scalar",
+        ImGui::GetItemID());
     if (const auto* source = overworld.overworld_map(copy_source_map_)) {
       ImGui::Text("Source $%02X, area parent $%02X", copy_source_map_,
                   source->parent());
@@ -388,13 +430,14 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
         copy_message_ = copied.status().ToString();
       }
     }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "LyraMapProperties/button:CopyGraphics", "button", ImGui::GetItemID());
     ImGui::TextWrapped(
         "Copies native sheets, palettes, animation and sprite sets. Background "
         "colors, overlays and runtime graphics are not copied. Apply "
         "Properties to keep these settings.");
     if (copy_failed_) {
-      ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s",
-                         copy_message_.c_str());
+      ImGui::TextColored(gui::GetErrorColor(), "%s", copy_message_.c_str());
     } else if (!copy_message_.empty()) {
       ImGui::TextWrapped("%s", copy_message_.c_str());
     }
@@ -411,25 +454,27 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
         "LyraMapProperties/button:Apply", "button", ImGui::GetItemID());
     ImGui::SameLine();
     if (ImGui::Button("Revert Properties")) {
-      RevertPropertyDraft(map_index);
+      RevertPropertyDraft(map_index, &overworld);
       status_ = absl::OkStatus();
       copy_message_.clear();
       copy_failed_ = false;
     }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "LyraMapProperties/button:Revert", "button", ImGui::GetItemID());
 
     ImGui::PushTextWrapPos(0.0f);
-    if (PropertyConflict(map_index)) {
+    if (PropertyConflict(map_index, &overworld)) {
       ImGui::TextColored(
-          ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+          gui::GetErrorColor(),
           "$%02X properties changed after these edits began (for example by "
           "Undo). Apply is refused; Revert Properties to load the current "
           "values, then edit again.",
           map_id);
-    } else if (PropertyPending(map_index)) {
-      ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.2f, 1.0f),
+    } else if (PropertyPending(map_index, &overworld)) {
+      ImGui::TextColored(gui::GetWarningColor(),
                          "$%02X has unapplied property edits.", map_id);
     }
-    std::vector<int> other_pending = PendingPropertyMaps();
+    std::vector<int> other_pending = PendingPropertyMaps(&overworld);
     std::erase(other_pending, map_id);
     if (!other_pending.empty()) {
       ImGui::TextWrapped(
@@ -438,11 +483,16 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
           FormatMapIds(other_pending).c_str());
     }
 
-    if (!status_.ok() && !PropertyConflict(map_index)) {
-      ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s",
+    if (!status_.ok() && !PropertyConflict(map_index, &overworld)) {
+      ImGui::TextColored(gui::GetErrorColor(), "%s",
                          status_.ToString().c_str());
     }
     ImGui::PopTextWrapPos();
+
+    if (!document_) {
+      ImGui::PopID();
+      return;
+    }
 
     ImGui::Separator();
 
