@@ -302,5 +302,21 @@ TEST(OverworldGraphicsContextRomTest, SlotZeroRawZeroUsesAreaBackdrop) {
             map.current_palette()[2 * 16 + 9].snes());
 }
 
+TEST_F(OverworldGraphicsContextTest, ResolvesExpandedBank23SheetsInQuadrants) {
+  data_.graphics_buffer.assign(zelda3::kNumGfxSheets * 4096, 0);
+  data_.sheet_store.MarkAllSheetsChanged();
+  *map_.mutable_static_graphics(2) = 0xF7;
+  const auto tile = Tile(2 * 64 + 7, 3);
+  auto resolved = ResolveOverworldQuadrantTarget(map_, tile, 0x45, 1, &data_);
+  ASSERT_TRUE(resolved.ok()) << resolved.status();
+  EXPECT_EQ(resolved->sheet_id, 0xF7);
+  EXPECT_EQ(resolved->tile_index, 7);
+
+  auto context = MakeOverworldGraphicsEditContext(map_, tile, 0x45, 1, &data_);
+  ASSERT_TRUE(context.ok()) << context.status();
+  ASSERT_FALSE(context->targets.empty());
+  EXPECT_EQ(context->targets.front().sheet_id, 0xF7);
+}
+
 }  // namespace
 }  // namespace yaze::editor

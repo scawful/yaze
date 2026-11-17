@@ -30,12 +30,14 @@
 #include "app/editor/overworld/tile16_editor.h"
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
+#include "app/editor/overworld/ui/tiles/area_graphics_controls.h"
 #include "app/editor/overworld/ui/ui_constants.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/render/tilemap.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gfx/types/snes_tile.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/canvas/canvas.h"
@@ -50,6 +52,7 @@
 #include "rom/rom.h"
 #include "util/log.h"
 #include "zelda3/common.h"
+#include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/resource_labels.h"
 
@@ -1428,37 +1431,202 @@ void OverworldCanvasRenderer::DrawTile16AreaPicker() {
 }
 
 void OverworldCanvasRenderer::DrawTile8Selector() {
-  // Configure canvas frame options for graphics bin
+  if (!editor_->all_gfx_loaded_) {
+    ImGui::TextDisabled(tr("Graphics sheets not loaded yet."));
+    return;
+  }
+
+  const float available_width = ImGui::GetContentRegionAvail().x;
+  DrawSheetScaleControl("##Tile8Scale", &tile8_scale_mode_);
+  const gui::AdaptiveSheetLayout sheet_layout = gui::ResolveAdaptiveSheetLayout(
+      available_width, gfx::kTilesheetWidth, gfx::kTilesheetHeight,
+      tile8_scale_mode_, 0.5f, 4.0f, ImGui::GetStyle().ScrollbarSize);
+  ImGui::SameLine();
+  ImGui::TextDisabled("%.2fx", sheet_layout.display_scale);
+  ImGui::SameLine();
+  ImGui::Checkbox(tr("Active Slots"), &tile8_mapped_only_);
+
+  const float scale = sheet_layout.display_scale;
+  const float sheet_w = sheet_layout.displayed_width;
+  const float sheet_h = sheet_layout.displayed_height;
+
+  std::array<int, zelda3::kNumGfxSheets> slot_for_sheet{};
+  slot_for_sheet.fill(-1);
+  if (editor_->overworld_.is_loaded()) {
+    if (const auto* map =
+            editor_->overworld_.overworld_map(editor_->current_map_)) {
+      for (int slot = 0; slot < 8; ++slot) {
+        const uint16_t sheet_id = map->static_graphics(slot);
+        if (sheet_id < zelda3::kNumGfxSheets && slot_for_sheet[sheet_id] < 0) {
+          slot_for_sheet[sheet_id] = slot;
+        }
+      }
+    }
+  }
+
+  auto* sheets = gfx::Arena::Get().mutable_gfx_sheets();
+  const size_t limit = std::min<size_t>(sheets->size(), zelda3::kNumGfxSheets);
+  size_t highest_active = 0;
+  for (size_t i = 0; i < limit; ++i) {
+    if ((*sheets)[i].is_active()) {
+      highest_active = i;
+    }
+  }
+  const size_t full_row_count = std::min<size_t>(
+      limit, std::max<size_t>(zelda3::kGfxSheetCount, highest_active + 1));
+
+  std::vector<int> visible_sheets;
+  if (tile8_mapped_only_ && editor_->overworld_.is_loaded()) {
+    if (const auto* map =
+            editor_->overworld_.overworld_map(editor_->current_map_)) {
+      for (int slot = 0; slot < 8; ++slot) {
+        const uint16_t sheet_id = map->static_graphics(slot);
+        if (sheet_id < limit &&
+            std::find(visible_sheets.begin(), visible_sheets.end(),
+                      static_cast<int>(sheet_id)) == visible_sheets.end()) {
+          visible_sheets.push_back(static_cast<int>(sheet_id));
+        }
+      }
+    }
+  }
+  if (visible_sheets.empty() && !tile8_mapped_only_) {
+    visible_sheets.reserve(full_row_count);
+    for (size_t i = 0; i < full_row_count; ++i) {
+      visible_sheets.push_back(static_cast<int>(i));
+    }
+  }
+
+  editor_->graphics_bin_canvas_.SetShowBuiltinContextMenu(false);
+  editor_->graphics_bin_canvas_.SetContextMenuOpenCallback(
+      [this](const ImVec2& /*pos*/) {
+        editor_->graphics_bin_canvas_.ClearContextMenuItems();
+        const int sheet = context_tile8_sheet_;
+        if (sheet < 0 || sheet >= static_cast<int>(zelda3::kNumGfxSheets)) {
+          return false;
+        }
+        gui::CanvasMenuItem open_item;
+        open_item.label =
+            absl::StrFormat("Open Sheet $%02X in Graphics", sheet);
+        open_item.icon = ICON_MD_IMAGE;
+        open_item.callback = [this, sheet]() {
+          editor_->status_.Update(editor_->OpenSheetInGraphicsEditor(sheet));
+        };
+        editor_->graphics_bin_canvas_.AddContextMenuItem(std::move(open_item));
+        return true;
+      });
+
   gui::CanvasFrameOptions frame_opts;
-  frame_opts.canvas_size = kGraphicsBinCanvasSize;
+  frame_opts.canvas_size = ImVec2(
+      sheet_w + 4.0f,
+      std::max(sheet_h, static_cast<float>(visible_sheets.size()) * sheet_h) +
+          4.0f);
   frame_opts.draw_grid = true;
-  frame_opts.grid_step = 16.0f;  // Tile8 grid
+  frame_opts.grid_step = 8.0f * scale;
   frame_opts.draw_context_menu = true;
   frame_opts.draw_overlay = true;
   frame_opts.render_popups = true;
   frame_opts.use_child_window = false;
 
-  auto canvas_rt = gui::BeginCanvas(editor_->graphics_bin_canvas_, frame_opts);
+  gui::BeginPadding(3);
+  ImGui::BeginGroup();
+  gui::BeginChildWithScrollbar("##Tile8SelectorScrollRegion", ImVec2(0, 0),
+                               /*horizontal_scroll=*/true);
 
-  if (editor_->all_gfx_loaded_) {
-    int key = 0;
-    for (auto& value : gfx::Arena::Get().gfx_sheets()) {
-      int offset = 0x40 * (key + 1);
-      int top_left_y = canvas_rt.canvas_p0.y + 2;
-      if (key >= 1) {
-        top_left_y = canvas_rt.canvas_p0.y + 0x40 * key;
+  auto canvas_rt = gui::BeginCanvas(editor_->graphics_bin_canvas_, frame_opts);
+  gui::EndPadding();
+
+  const ImVec2 origin(canvas_rt.canvas_p0.x + 2.0f,
+                      canvas_rt.canvas_p0.y + 2.0f);
+  const auto& theme = AgentUI::GetTheme();
+  const ImU32 mapped_border_col = ImGui::GetColorU32(theme.status_active);
+  const ImU32 unclaimed_fill_col =
+      ImGui::GetColorU32(ImVec4(0.15f, 0.15f, 0.18f, 0.45f));
+  const ImU32 unclaimed_text_col =
+      ImGui::GetColorU32(ImVec4(0.7f, 0.7f, 0.75f, 0.8f));
+
+  for (size_t row = 0; row < visible_sheets.size(); ++row) {
+    const int sheet_id = visible_sheets[row];
+    const ImVec2 p0(origin.x, origin.y + static_cast<float>(row) * sheet_h);
+    const ImVec2 p1(p0.x + sheet_w, p0.y + sheet_h);
+    if (!ImGui::IsRectVisible(p0, p1)) {
+      continue;
+    }
+
+    auto& sheet = (*sheets)[sheet_id];
+    if (sheet.is_active()) {
+      if (!sheet.texture()) {
+        gfx::Arena::Get().QueueTextureCommand(
+            gfx::Arena::TextureCommandType::CREATE, &sheet);
       }
-      auto texture = value.texture();
-      canvas_rt.draw_list->AddImage(
-          (ImTextureID)(intptr_t)texture,
-          ImVec2(canvas_rt.canvas_p0.x + 2, top_left_y),
-          ImVec2(canvas_rt.canvas_p0.x + 0x100, canvas_rt.canvas_p0.y + offset),
-          ImVec2(0, 0), ImVec2(1, 1), ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
-      key++;
+      if (auto* tex = sheet.texture()) {
+        canvas_rt.draw_list->AddImage((ImTextureID)(intptr_t)tex, p0, p1);
+      } else {
+        canvas_rt.draw_list->AddRectFilled(p0, p1, unclaimed_fill_col);
+      }
+    } else {
+      canvas_rt.draw_list->AddRectFilled(p0, p1, unclaimed_fill_col);
+      const std::string label =
+          absl::StrFormat("%s $%02X", tr("Unclaimed"), sheet_id);
+      canvas_rt.draw_list->AddText(ImVec2(p0.x + 6.0f, p0.y + 4.0f),
+                                   unclaimed_text_col, label.c_str());
+    }
+
+    if (slot_for_sheet[sheet_id] >= 0) {
+      canvas_rt.draw_list->AddRect(p0, p1, mapped_border_col, 0.0f, 0, 1.5f);
     }
   }
 
+  if (canvas_rt.hovered && !visible_sheets.empty()) {
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const float rel_x = mouse.x - origin.x;
+    const float rel_y = mouse.y - origin.y;
+    const int hovered_row = static_cast<int>(rel_y / sheet_h);
+    if (rel_x >= 0.0f && rel_x < sheet_w && rel_y >= 0.0f && hovered_row >= 0 &&
+        hovered_row < static_cast<int>(visible_sheets.size())) {
+      const int hovered_sheet = visible_sheets[hovered_row];
+      context_tile8_sheet_ = hovered_sheet;
+
+      const float tile_px = 8.0f * scale;
+      const int local_x = std::clamp(static_cast<int>(rel_x / tile_px), 0, 15);
+      const int local_y = std::clamp(
+          static_cast<int>((rel_y - hovered_row * sheet_h) / tile_px), 0, 3);
+      const ImVec2 tile_p0(
+          origin.x + local_x * tile_px,
+          origin.y + hovered_row * sheet_h + local_y * tile_px);
+      const ImVec2 tile_p1(tile_p0.x + tile_px, tile_p0.y + tile_px);
+      canvas_rt.draw_list->AddRect(tile_p0, tile_p1,
+                                   ImGui::GetColorU32(theme.accent_color), 0.0f,
+                                   0, 2.0f);
+
+      const int mapped_slot = slot_for_sheet[hovered_sheet];
+      const int local_tile = local_y * 16 + local_x;
+      if (mapped_slot >= 0) {
+        const int tile8_id = mapped_slot * 64 + local_tile;
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+          editor_->status_.Update(
+              editor_->tile16_editor_.SelectTile8(tile8_id));
+        }
+        ImGui::BeginTooltip();
+        ImGui::Text(tr("Sheet $%02X | Local %02X | Slot %d -> Tile8 0x%03X"),
+                    hovered_sheet, local_tile, mapped_slot, tile8_id);
+        ImGui::TextDisabled(tr("Click to select for Tile16 brush"));
+        ImGui::EndTooltip();
+      } else {
+        ImGui::BeginTooltip();
+        ImGui::Text(tr("Sheet $%02X | Local %02X"), hovered_sheet, local_tile);
+        ImGui::TextDisabled(
+            tr("Not in current map slots (right-click to open in Graphics)"));
+        ImGui::EndTooltip();
+      }
+    }
+  } else if (visible_sheets.empty()) {
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + 8.0f, origin.y + 8.0f));
+    ImGui::TextDisabled(tr("No active sheets in current map."));
+  }
+
   gui::EndCanvas(editor_->graphics_bin_canvas_, canvas_rt, frame_opts);
+  ImGui::EndChild();
+  ImGui::EndGroup();
 }
 
 absl::Status OverworldCanvasRenderer::DrawAreaGraphics() {
@@ -1492,6 +1660,11 @@ absl::Status OverworldCanvasRenderer::DrawAreaGraphics() {
           gfx::Arena::TextureCommandType::CREATE,
           editor_->current_graphics_set_[graphics_map].get());
     }
+  }
+
+  if (!project_graphics) {
+    DrawAreaGraphicsControls(editor_);
+    ImGui::Separator();
   }
 
   DrawSheetScaleControl("##AreaGraphicsScale", &area_graphics_scale_mode_);

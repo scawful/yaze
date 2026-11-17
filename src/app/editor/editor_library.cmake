@@ -213,6 +213,7 @@ set(
   app/editor/overworld/tile16_editor.cc
   app/editor/overworld/tile16/tile16_edit_session.cc
   app/editor/overworld/tile16/tile16_edit_history.cc
+  app/editor/overworld/ui/tiles/area_graphics_controls.cc
   app/editor/overworld/ui/tiles/tile16_workbench.cc
   app/editor/overworld/ui/canvas/overworld_canvas_view.cc
   app/editor/overworld/ui/debug/debug_window_card.cc

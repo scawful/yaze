@@ -933,6 +933,10 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
                                     category_transition_speed);
   }
 
+  if (pre_panel_draw_hook_) {
+    pre_panel_draw_hook_();
+  }
+
   for (const auto& prefixed_panel_id : session_it->second) {
     auto descriptor_it = cards_.find(prefixed_panel_id);
     if (descriptor_it == cards_.end()) {
@@ -1041,6 +1045,10 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
     std::optional<gui::StyleVarGuard> alpha_guard;
     if (current_alpha < 1.0f) {
       alpha_guard.emplace(ImGuiStyleVar_Alpha, current_alpha);
+    }
+
+    if (pre_panel_draw_hook_) {
+      pre_panel_draw_hook_();
     }
 
     animator.ApplyPanelTransitionPre(prefixed_panel_id);

@@ -534,19 +534,18 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     };
     item(ICON_MD_TUNE " Map Properties", OverworldPanelIds::kMapProperties,
          nullptr);
-    item(ICON_MD_GRID_ON " Tile16 Selector", OverworldPanelIds::kTile16Selector,
+    item(ICON_MD_GRID_ON " Tile16", OverworldPanelIds::kTile16Selector,
          nullptr);
     item(ICON_MD_EDIT " Tile16 Editor", OverworldPanelIds::kTile16Editor,
          "overworld.toggle_tile16_editor");
-    item(ICON_MD_GRID_VIEW " Tile8 Selector", OverworldPanelIds::kTile8Selector,
+    item(ICON_MD_GRID_VIEW " Tile8", OverworldPanelIds::kTile8Selector,
          nullptr);
-    item(ICON_MD_IMAGE " Area Graphics", OverworldPanelIds::kAreaGraphics,
-         nullptr);
+    item(ICON_MD_IMAGE " Graphics", OverworldPanelIds::kAreaGraphics, nullptr);
     item(ICON_MD_LAYERS " GFX Groups", OverworldPanelIds::kGfxGroups, nullptr);
     item(ICON_MD_LIST " Item List", OverworldPanelIds::kItemList,
          "overworld.toggle_item_list");
-    item(ICON_MD_AUTO_FIX_HIGH " Scratch Workspace",
-         OverworldPanelIds::kScratchSpace, nullptr);
+    item(ICON_MD_AUTO_FIX_HIGH " Scratch", OverworldPanelIds::kScratchSpace,
+         nullptr);
     item(ICON_MD_ANALYTICS " Usage Statistics", OverworldPanelIds::kUsageStats,
          nullptr);
     const auto rom_version = zelda3::OverworldVersionHelper::GetVersion(*rom);

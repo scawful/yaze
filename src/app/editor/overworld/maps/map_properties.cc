@@ -1014,6 +1014,7 @@ absl::Status MapPropertiesSystem::ApplyPropertyEditDirect(
       if (maps_bmp_) {
         (*maps_bmp_)[map_id].set_modified(true);
       }
+      ForceRefreshGraphics(map_id);
       PrepareMapForGraphicsRefresh(map_id);
       map->LoadAreaGraphics();
       RefreshSiblingMapGraphics(map_id);

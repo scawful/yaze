@@ -147,13 +147,17 @@ absl::Status Tile16Editor::UpdateAsPanel() {
   if (!status_.ok()) {
     ImGui::TextWrapped("Tile16 edit failed: %s", status_.message().data());
   }
-  DrawPaletteSettings();
   RETURN_IF_ERROR(UpdateLivePreview());
 
   return absl::OkStatus();
 }
 
 absl::Status Tile16Editor::UpdateBlockset() {
+  if (session_.tile16_blockset_bmp() == nullptr) {
+    return absl::FailedPreconditionError(
+        "Tile16 blockset bitmap not initialized");
+  }
+
   gui::BeginPadding(2);
   gui::BeginChildWithScrollbar("##Tile16EditorBlocksetScrollRegion");
 
@@ -177,11 +181,6 @@ absl::Status Tile16Editor::UpdateBlockset() {
   // Ensure selector is synced with current selection
   if (blockset_selector_.GetSelectedTileID() != session_.current_tile16()) {
     blockset_selector_.SetSelectedTile(session_.current_tile16());
-  }
-
-  if (session_.tile16_blockset_bmp() == nullptr) {
-    return absl::FailedPreconditionError(
-        "Tile16 blockset bitmap not initialized");
   }
 
   // Render the selector widget (handles bitmap, grid, highlights, interaction)

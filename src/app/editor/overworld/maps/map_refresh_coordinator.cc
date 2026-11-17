@@ -457,6 +457,9 @@ absl::Status MapRefreshCoordinator::RefreshPaletteUsers(
                            : gfx::Arena::TextureCommandType::CREATE,
           &bitmap);
     }
+    if (ctx_.current_graphics_set) {
+      ctx_.current_graphics_set->erase(id);
+    }
     refreshed = true;
   }
   // This path updates display colors only. Do not invalidate/reload sheets or
@@ -521,6 +524,9 @@ absl::Status MapRefreshCoordinator::RefreshMapPalette(int map_id) {
         RETURN_IF_ERROR(sibling_map->LoadPalette());
         (*ctx_.maps_bmp)[sibling_index].SetPalette(
             sibling_map->current_palette());
+        if (ctx_.current_graphics_set) {
+          ctx_.current_graphics_set->erase(sibling_index);
+        }
       }
     } else {
       // Small area - only update current map
@@ -549,6 +555,9 @@ absl::Status MapRefreshCoordinator::RefreshMapPalette(int map_id) {
           (*ctx_.maps_bmp)[sibling_index].SetPalette(
               sibling_map->current_palette());
         }
+        if (ctx_.current_graphics_set) {
+          ctx_.current_graphics_set->erase(sibling_index);
+        }
       }
     }
 
@@ -557,6 +566,10 @@ absl::Status MapRefreshCoordinator::RefreshMapPalette(int map_id) {
         (*ctx_.maps_bmp)[target_map].surface()) {
       (*ctx_.maps_bmp)[target_map].SetPalette(current_map_palette);
     }
+  }
+
+  if (ctx_.current_graphics_set) {
+    ctx_.current_graphics_set->erase(target_map);
   }
 
   // The area above is the edit target; the selector and Tile16 preview still
@@ -571,6 +584,9 @@ void MapRefreshCoordinator::ForceRefreshGraphics(int map_index) {
 
     // Clear blockset cache
     *ctx_.current_blockset = 0xFF;
+    if (ctx_.current_graphics_set) {
+      ctx_.current_graphics_set->erase(map_index);
+    }
 
     // Invalidate Overworld's tileset cache for this map and siblings
     // This ensures stale cached tilesets aren't reused after property changes
@@ -585,6 +601,9 @@ void MapRefreshCoordinator::RefreshSiblingMapGraphics(int map_index,
                                                       bool include_self) {
   if (map_index < 0 || map_index >= ctx_.overworld->materialized_map_count()) {
     return;
+  }
+  if (ctx_.current_graphics_set) {
+    ctx_.current_graphics_set->erase(map_index);
   }
 
   auto* map = ctx_.overworld->mutable_overworld_map(map_index);
@@ -618,6 +637,9 @@ void MapRefreshCoordinator::RefreshSiblingMapGraphics(int map_index,
 
       // Mark as modified FIRST before loading
       (*ctx_.maps_bmp)[sibling].set_modified(true);
+      if (ctx_.current_graphics_set) {
+        ctx_.current_graphics_set->erase(sibling);
+      }
 
       // Load graphics from ROM
       auto* sibling_map = ctx_.overworld->mutable_overworld_map(sibling);
@@ -761,6 +783,11 @@ absl::Status MapRefreshCoordinator::RefreshTile16Blockset() {
   *ctx_.current_blockset = current_map->area_graphics();
 
   *ctx_.palette = current_map->current_palette();
+  std::array<uint16_t, 8> slot_sheets{};
+  for (int slot = 0; slot < 8; ++slot) {
+    slot_sheets[slot] = current_map->static_graphics(slot);
+  }
+  ctx_.tile16_editor->SetSlotSheetIds(slot_sheets);
   // The Tile16 editor rebuilds selected-tile previews from current_gfx_bmp.
   // Keep that source data aligned with the current map before set_palette()
   // reloads Tile8s and remaps the sheet to the selected brush row.

@@ -159,6 +159,15 @@ class Tile16EditSession {
 
   int GetActualPaletteSlot(int palette_button, int sheet_index) const;
   int GetSheetIndexForTile8(int tile8_id) const;
+  void SetSlotSheetIds(const std::array<uint16_t, 8>& slot_sheet_ids) {
+    slot_sheet_ids_ = slot_sheet_ids;
+  }
+  uint16_t GetSlotSheetId(int slot) const {
+    if (slot < 0 || slot >= 8) {
+      return 0xFF;
+    }
+    return slot_sheet_ids_[slot];
+  }
   int GetActualPaletteSlotForCurrentTile16() const;
   gfx::SnesPalette CreateRemappedPaletteForViewing(
       const gfx::SnesPalette& source, int target_row) const;
@@ -447,6 +456,8 @@ class Tile16EditSession {
   bool has_rom_write_history_ = false;
   bool scroll_to_current_ = false;
   std::array<uint8_t, 0x200> all_tiles_types_{};
+  std::array<uint16_t, 8> slot_sheet_ids_{0xFF, 0xFF, 0xFF, 0xFF,
+                                          0xFF, 0xFF, 0xFF, 0xFF};
   bool collision_types_valid_ = false;
 };
 

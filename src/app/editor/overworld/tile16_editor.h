@@ -178,6 +178,10 @@ class Tile16Editor : public gfx::GfxContext {
   absl::Status UpdateTile8Palette(int tile8_id) {
     return session_.UpdateTile8Palette(tile8_id);
   }
+  absl::Status SelectTile8(int tile8_id) {
+    session_.set_current_tile8(tile8_id);
+    return session_.UpdateTile8Palette(tile8_id);
+  }
   absl::Status RefreshAllPalettes() { return session_.RefreshAllPalettes(); }
   void DrawPaletteSettings();
 
@@ -186,6 +190,12 @@ class Tile16Editor : public gfx::GfxContext {
   }
   int GetSheetIndexForTile8(int tile8_id) const {
     return session_.GetSheetIndexForTile8(tile8_id);
+  }
+  void SetSlotSheetIds(const std::array<uint16_t, 8>& slot_sheet_ids) {
+    session_.SetSlotSheetIds(slot_sheet_ids);
+  }
+  uint16_t GetSlotSheetId(int slot) const {
+    return session_.GetSlotSheetId(slot);
   }
   int GetActualPaletteSlotForCurrentTile16() const {
     return session_.GetActualPaletteSlotForCurrentTile16();

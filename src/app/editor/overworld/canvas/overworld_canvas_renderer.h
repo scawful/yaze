@@ -177,11 +177,15 @@ class OverworldCanvasRenderer {
   bool entity_drag_moved_ = false;
   gui::AdaptiveSheetScaleMode tile16_scale_mode_ =
       gui::AdaptiveSheetScaleMode::kFit;
+  gui::AdaptiveSheetScaleMode tile8_scale_mode_ =
+      gui::AdaptiveSheetScaleMode::kFit;
   gui::AdaptiveSheetScaleMode area_graphics_scale_mode_ =
       gui::AdaptiveSheetScaleMode::kFit;
   std::unique_ptr<gui::TileSelectorWidget> area_graphics_selector_;
   // Collision types for the current map's Tile8s; empty when unavailable.
   std::vector<uint8_t> area_tile8_types_;
+  bool tile8_mapped_only_ = false;
+  int context_tile8_sheet_ = -1;
 
   zelda3::Tile16SortMode tile16_sort_ = zelda3::Tile16SortMode::kUsage;
   Tile16UsageScope tile16_scope_ = Tile16UsageScope::kAllMaps;

@@ -14,6 +14,7 @@
 #include "rom/rom.h"
 #include "util/indexed_png.h"
 #include "util/macro.h"
+#include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/graphics_sheet_store.h"
 
@@ -27,7 +28,7 @@ constexpr size_t kSheetPixels = 128 * 32;
 // round-trip through the 3bpp encoder without losing bits.
 absl::Status CheckSheetPixels(uint16_t sheet_id,
                               const std::vector<uint8_t>& indexed_pixels) {
-  if (sheet_id >= zelda3::kGfxSheetCount) {
+  if (sheet_id >= zelda3::kNumGfxSheets) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Sheet 0x%02X is out of range", sheet_id));
   }

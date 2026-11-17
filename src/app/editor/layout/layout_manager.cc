@@ -131,6 +131,7 @@ std::string ResolveProfilePresetName(const std::string& profile_id,
 
 void LayoutManager::DisableLazyDefaultDocking() {
   lazy_default_dock_state_ = LazyDefaultDockState{};
+  pending_panel_open_docks_.clear();
 }
 
 void LayoutManager::RefreshLazyDefaultDockingContext(EditorType type,
@@ -1413,6 +1414,23 @@ bool LayoutManager::DockPresetPositionOnPanelOpen(size_t session_id,
                                        /*include_default_visible=*/true);
 }
 
+void LayoutManager::FlushPendingPanelOpenDocks() {
+  if (pending_panel_open_docks_.empty()) {
+    return;
+  }
+  if (ImGuiContext* ctx = ImGui::GetCurrentContext();
+      ctx != nullptr && ctx->CurrentWindowStack.Size > 1) {
+    return;
+  }
+  auto pending = std::move(pending_panel_open_docks_);
+  pending_panel_open_docks_.clear();
+  for (const auto& entry : pending) {
+    DockPresetPositionOnFirstOpen(entry.session_id, entry.panel_id,
+                                  entry.include_default_visible,
+                                  /*allow_redock=*/false);
+  }
+}
+
 bool LayoutManager::DockPresetPositionOnFirstOpen(size_t session_id,
                                                   const std::string& panel_id,
                                                   bool include_default_visible,
@@ -1424,6 +1442,24 @@ bool LayoutManager::DockPresetPositionOnFirstOpen(size_t session_id,
       panel_id.empty() || session_id != state.session_id ||
       !ImGui::DockBuilderGetNode(state.dockspace)) {
     return false;
+  }
+  if (!allow_redock) {
+    if (ImGuiContext* ctx = ImGui::GetCurrentContext();
+        ctx != nullptr && ctx->CurrentWindowStack.Size > 1) {
+      auto it = std::find_if(
+          pending_panel_open_docks_.begin(), pending_panel_open_docks_.end(),
+          [&](const PendingPanelOpenDock& entry) {
+            return entry.session_id == session_id && entry.panel_id == panel_id;
+          });
+      if (it != pending_panel_open_docks_.end()) {
+        it->include_default_visible =
+            it->include_default_visible || include_default_visible;
+      } else {
+        pending_panel_open_docks_.push_back(
+            {session_id, panel_id, include_default_visible});
+      }
+      return false;
+    }
   }
 
   const PanelLayoutPreset preset =

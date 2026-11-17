@@ -103,7 +103,7 @@ struct OverworldItemsSnapshot;
 constexpr unsigned int k4BPP = 4;
 constexpr unsigned int kByteSize = 3;
 constexpr unsigned int kMessageIdSize = 5;
-constexpr unsigned int kNumSheetsToLoad = 223;
+constexpr unsigned int kNumSheetsToLoad = zelda3::kNumGfxSheets;
 constexpr ImVec2 kOverworldCanvasSize(kOverworldMapSize * 8,
                                       kOverworldMapSize * 8);
 constexpr ImVec2 kCurrentGfxCanvasSize(0x100 + 1, 0x10 * 0x40 + 1);
@@ -556,6 +556,18 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   bool PickTile16FromHoveredCanvas();
 
+  /// Open the Graphics editor focused on a single sheet (`0x00..0xFE`).
+  absl::Status OpenSheetInGraphicsEditor(int sheet_id);
+
+  /// Undoable Area Graphics / ZSCustomOverworld flag & group slot edits.
+  absl::Status SetZSCustomTileGfxGroupsEnabled(bool enabled,
+                                               bool record_undo = true);
+  absl::Status SetZSCustomMainPaletteEnabled(bool enabled,
+                                             bool record_undo = true);
+  absl::Status EditVanillaAreaGfxGroupSlot(int area_gfx_id, int slot_0_to_3,
+                                           uint8_t sheet_id,
+                                           bool record_undo = true);
+
   // ===========================================================================
   // WindowContent View Hooks
   // ===========================================================================
@@ -657,6 +669,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   friend class ProjectGraphicsImportWorkflowTestPeer;
   friend class NativePropertySaveTestPeer;
   friend class OverworldEditorStateTestPeer;
+  friend void DrawAreaGraphicsControls(OverworldEditor* editor);
   void DrawProjectGraphicsSource();
   void DrawProjectGraphicsImport();
   std::string ProjectGraphicsPath() const;

@@ -40,6 +40,25 @@ class OverworldEditorStateTestPeer {
     tiles.special_world.assign(256, std::vector<uint16_t>(256, 0));
     editor.InitTilePaintingManager();
   }
+  static void AttachGameData(OverworldEditor& editor, zelda3::GameData* gd) {
+    editor.game_data_ = gd;
+    for (int id = 0; id < editor.overworld_.materialized_map_count(); ++id) {
+      if (auto* map = editor.overworld_.mutable_overworld_map(id)) {
+        map->SetGameData(gd);
+      }
+    }
+  }
+  static void SeedGraphicsCache(OverworldEditor& editor, int map_id) {
+    auto bmp = std::make_unique<gfx::Bitmap>();
+    bmp->Create(128, 32, 8, std::vector<uint8_t>(128 * 32, 1));
+    editor.current_graphics_set_[map_id] = std::move(bmp);
+  }
+  static bool HasGraphicsCache(const OverworldEditor& editor, int map_id) {
+    return editor.current_graphics_set_.contains(map_id);
+  }
+  static void ForceRefresh(OverworldEditor& editor, int map_id) {
+    editor.ForceRefreshGraphics(map_id);
+  }
 };
 
 namespace {
@@ -938,6 +957,59 @@ TEST_F(OverworldRecordEditLifecycleTest,
 
     ImGui::DestroyContext(context);
   }
+}
+
+TEST_F(OverworldRecordEditLifecycleTest,
+       ZSCustomTogglesAndVanillaGroupSlotEditInvalidateCacheAndUndoRedo) {
+  editor_->Initialize();
+  zelda3::GameData game_data;
+  game_data.gfx_groups_loaded = true;
+  game_data.graphics_buffer.assign(zelda3::kNumGfxSheets * 4096, 0);
+  game_data.sheet_store.MarkAllSheetsChanged();
+  game_data.room_blockset_ids[0x05] = {0x3A, 0x3B, 0x3C, 0x3D};
+  OverworldEditorStateTestPeer::AttachGameData(*editor_, &game_data);
+
+  // Check ZSCustom toggles write the v3 flag bytes, invalidate the Area Graphics
+  // cache, and round-trip cleanly through Undo/Redo.
+  EXPECT_EQ(rom_[zelda3::OverworldCustomTileGFXGroupEnabled], 0);
+  OverworldEditorStateTestPeer::SeedGraphicsCache(*editor_, 0);
+  ASSERT_TRUE(editor_->SetZSCustomTileGfxGroupsEnabled(true).ok());
+  EXPECT_EQ(rom_[zelda3::OverworldCustomTileGFXGroupEnabled], 1);
+  EXPECT_FALSE(OverworldEditorStateTestPeer::HasGraphicsCache(*editor_, 0));
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(rom_[zelda3::OverworldCustomTileGFXGroupEnabled], 0);
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(rom_[zelda3::OverworldCustomTileGFXGroupEnabled], 1);
+  ASSERT_TRUE(editor_->Undo().ok());
+
+  EXPECT_EQ(rom_[zelda3::OverworldCustomMainPaletteEnabled], 0);
+  OverworldEditorStateTestPeer::SeedGraphicsCache(*editor_, 0);
+  ASSERT_TRUE(editor_->SetZSCustomMainPaletteEnabled(true).ok());
+  EXPECT_EQ(rom_[zelda3::OverworldCustomMainPaletteEnabled], 1);
+  EXPECT_FALSE(OverworldEditorStateTestPeer::HasGraphicsCache(*editor_, 0));
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(rom_[zelda3::OverworldCustomMainPaletteEnabled], 0);
+
+  // ForceRefreshGraphics must erase stale entries in current_graphics_set_.
+  OverworldEditorStateTestPeer::SeedGraphicsCache(*editor_, 0);
+  OverworldEditorStateTestPeer::ForceRefresh(*editor_, 0);
+  EXPECT_FALSE(OverworldEditorStateTestPeer::HasGraphicsCache(*editor_, 0));
+
+  // Shared vanilla/group slot edit rejects 2bpp sheets, invalidates cache, and
+  // supports Undo/Redo.
+  EXPECT_FALSE(
+      editor_->EditVanillaAreaGfxGroupSlot(0x05, 1, /*2bpp=*/113).ok());
+  OverworldEditorStateTestPeer::SeedGraphicsCache(*editor_, 0);
+  rom_.set_dirty(false);
+  ASSERT_TRUE(editor_->EditVanillaAreaGfxGroupSlot(0x05, 1, 0x42).ok());
+  EXPECT_EQ(game_data.room_blockset_ids[0x05][1], 0x42);
+  EXPECT_TRUE(rom_.dirty());
+  EXPECT_FALSE(OverworldEditorStateTestPeer::HasGraphicsCache(*editor_, 0));
+
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(game_data.room_blockset_ids[0x05][1], 0x3B);
+  ASSERT_TRUE(editor_->Redo().ok());
+  EXPECT_EQ(game_data.room_blockset_ids[0x05][1], 0x42);
 }
 
 }  // namespace

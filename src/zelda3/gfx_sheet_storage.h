@@ -46,6 +46,8 @@ struct GfxSheetPointerTables {
   uint32_t bank = 0x4F80;
   uint32_t high = 0x505F;
   uint32_t low = 0x513E;
+  size_t usable_rows = kGfxSheetCount;
+  size_t physical_rows = kGfxSheetCount;
 };
 
 /// A reader layout resolved for one ROM identity. Physical rows include the

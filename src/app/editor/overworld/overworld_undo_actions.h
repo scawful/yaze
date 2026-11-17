@@ -620,6 +620,90 @@ class OverworldProjectLabelEditAction : public UndoAction {
   std::string description_;
 };
 
+class OverworldBoolSettingAction : public UndoAction {
+ public:
+  using ApplyFn = std::function<absl::Status(bool)>;
+
+  OverworldBoolSettingAction(bool before, bool after, ApplyFn apply,
+                             std::string description)
+      : before_(before),
+        after_(after),
+        apply_(std::move(apply)),
+        description_(std::move(description)) {}
+
+  absl::Status Undo() override {
+    if (!apply_) {
+      return absl::InternalError(
+          "OverworldBoolSettingAction: no apply callback");
+    }
+    return apply_(before_);
+  }
+
+  absl::Status Redo() override {
+    if (!apply_) {
+      return absl::InternalError(
+          "OverworldBoolSettingAction: no apply callback");
+    }
+    return apply_(after_);
+  }
+
+  std::string Description() const override { return description_; }
+
+  size_t MemoryUsage() const override {
+    return sizeof(*this) + description_.size();
+  }
+
+  bool CanMergeWith(const UndoAction& /*prev*/) const override { return false; }
+
+ private:
+  bool before_;
+  bool after_;
+  ApplyFn apply_;
+  std::string description_;
+};
+
+class OverworldAreaGfxSlotAction : public UndoAction {
+ public:
+  using ApplyFn = std::function<absl::Status(uint8_t)>;
+
+  OverworldAreaGfxSlotAction(uint8_t before, uint8_t after, ApplyFn apply,
+                             std::string description)
+      : before_(before),
+        after_(after),
+        apply_(std::move(apply)),
+        description_(std::move(description)) {}
+
+  absl::Status Undo() override {
+    if (!apply_) {
+      return absl::InternalError(
+          "OverworldAreaGfxSlotAction: no apply callback");
+    }
+    return apply_(before_);
+  }
+
+  absl::Status Redo() override {
+    if (!apply_) {
+      return absl::InternalError(
+          "OverworldAreaGfxSlotAction: no apply callback");
+    }
+    return apply_(after_);
+  }
+
+  std::string Description() const override { return description_; }
+
+  size_t MemoryUsage() const override {
+    return sizeof(*this) + description_.size();
+  }
+
+  bool CanMergeWith(const UndoAction& /*prev*/) const override { return false; }
+
+ private:
+  uint8_t before_;
+  uint8_t after_;
+  ApplyFn apply_;
+  std::string description_;
+};
+
 }  // namespace editor
 }  // namespace yaze
 

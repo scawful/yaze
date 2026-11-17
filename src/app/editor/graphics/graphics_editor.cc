@@ -62,6 +62,27 @@ using ImGui::InputInt;
 using ImGui::InputText;
 using ImGui::SameLine;
 
+namespace {
+
+zelda3::GfxSheetPointerTables ResolveVanillaGfxPointerTables(
+    const zelda3::GameData* game_data) {
+  const auto version_constants =
+      zelda3::kVersionConstantsMap.at(game_data->version);
+  zelda3::GfxSheetPointerTables tables;
+  tables.bank = core::RomSettings::Get().GetAddressOr(
+      core::RomAddressKey::kOverworldGfxPtr1,
+      version_constants.kOverworldGfxPtr1);
+  tables.high = core::RomSettings::Get().GetAddressOr(
+      core::RomAddressKey::kOverworldGfxPtr2,
+      version_constants.kOverworldGfxPtr2);
+  tables.low = core::RomSettings::Get().GetAddressOr(
+      core::RomAddressKey::kOverworldGfxPtr3,
+      version_constants.kOverworldGfxPtr3);
+  return tables;
+}
+
+}  // namespace
+
 void GraphicsEditor::Initialize() {
   if (!dependencies_.window_manager)
     return;
@@ -453,15 +474,31 @@ GraphicsEditor::PrepareGraphicsSave() {
     ASSIGN_OR_RETURN(prepared.policy, core::BuildGfxSheetWritePolicy(*project));
   }
 
+  const auto& sheet_table = game_data()->gfx_sheet_table;
+  const bool expanded_rom_table =
+      sheet_table.expanded_from_rom_data && !game_data()->gfx_sheet_source;
+  if (expanded_rom_table) {
+    prepared.tables.bank = sheet_table.bank_pc;
+    prepared.tables.high = sheet_table.high_pc;
+    prepared.tables.low = sheet_table.low_pc;
+    prepared.tables.usable_rows = zelda3::kNumGfxSheets;
+    prepared.tables.physical_rows = zelda3::kMaxGfxSheets;
+  } else {
+    prepared.tables = ResolveVanillaGfxPointerTables(game_data());
+  }
+
   auto& sheets = gfx::Arena::Get().gfx_sheets();
   for (uint16_t sheet_id : state_.modified_sheets) {
     if (sheet_id >= zelda3::kNumGfxSheets) {
       prepared.refusals[sheet_id] = "out of range";
-    } else if (sheet_id >= zelda3::kGfxSheetCount) {
+    } else if (sheet_id >= prepared.tables.usable_rows) {
       // Rows $DF+ exist only in the bank $23 table; the writer packs through
       // the vanilla arrays.
       prepared.refusals[sheet_id] =
           "bank $23 table row; edit it in the Oracle sources";
+    } else if (sheet_id >= zelda3::kGfxSheetCount &&
+               game_data()->IsUnclaimedGraphicsSheet(sheet_id)) {
+      prepared.refusals[sheet_id] = "unclaimed bank $23 table row";
     } else if (prepared.policy.reserved_sheets.count(sheet_id) != 0) {
       prepared.refusals[sheet_id] = "reserved by the project";
     } else if (zelda3::GetGfxSheetStorageKind(sheet_id) ==
@@ -479,17 +516,6 @@ GraphicsEditor::PrepareGraphicsSave() {
     }
   }
 
-  const auto version_constants =
-      zelda3::kVersionConstantsMap.at(game_data()->version);
-  prepared.tables.bank = core::RomSettings::Get().GetAddressOr(
-      core::RomAddressKey::kOverworldGfxPtr1,
-      version_constants.kOverworldGfxPtr1);
-  prepared.tables.high = core::RomSettings::Get().GetAddressOr(
-      core::RomAddressKey::kOverworldGfxPtr2,
-      version_constants.kOverworldGfxPtr2);
-  prepared.tables.low = core::RomSettings::Get().GetAddressOr(
-      core::RomAddressKey::kOverworldGfxPtr3,
-      version_constants.kOverworldGfxPtr3);
   return prepared;
 }
 
@@ -744,18 +770,35 @@ absl::Status GraphicsEditor::SaveRomData() {
                           absl::StrFormat("Graphics sheet 0x%02X not saved: %s",
                                           sheet_id, result.status().message()));
     }
-    // Keep the bank $23 copy of a relocated vanilla row equal to the vanilla
-    // row, or the next load no longer finds a valid table.
+    // Keep the bank $23 and vanilla copies of a relocated vanilla row equal
+    // so DetectBank23TableInRomData continues to recognize the table. Never
+    // touch vanilla arrays for expanded rows $DF-$FE.
     if (const auto& table = game_data()->gfx_sheet_table;
         table.expanded_from_rom_data &&
-        result->placement == zelda3::GfxSheetPlacement::kRelocated) {
+        result->placement == zelda3::GfxSheetPlacement::kRelocated &&
+        sheet_id < zelda3::kGfxSheetCount) {
+      const zelda3::GfxSheetPointerTables vanilla =
+          ResolveVanillaGfxPointerTables(game_data());
+      const bool write_to_bank23 = !game_data()->gfx_sheet_source;
+      const auto& src = write_to_bank23 ? prepared.tables : vanilla;
+      const auto& dst = write_to_bank23
+                            ? vanilla
+                            : zelda3::GfxSheetPointerTables{
+                                  table.bank_pc, table.high_pc, table.low_pc,
+                                  zelda3::kNumGfxSheets, zelda3::kMaxGfxSheets};
       const auto& bytes = rom_->vector();
       const std::pair<uint32_t, uint32_t> rows[] = {
-          {table.bank_pc, prepared.tables.bank},
-          {table.high_pc, prepared.tables.high},
-          {table.low_pc, prepared.tables.low}};
-      for (const auto& [mirror, vanilla] : rows) {
-        const uint8_t value = bytes[vanilla + sheet_id];
+          {dst.bank, src.bank}, {dst.high, src.high}, {dst.low, src.low}};
+      for (const auto& [mirror, source] : rows) {
+        if (prepared.policy.check_write) {
+          if (auto s = prepared.policy.check_write(mirror + sheet_id,
+                                                   mirror + sheet_id + 1);
+              !s.ok()) {
+            restore();
+            return s;
+          }
+        }
+        const uint8_t value = bytes[source + sheet_id];
         if (auto status =
                 rom_->WriteVector(static_cast<int>(mirror + sheet_id), {value});
             !status.ok()) {

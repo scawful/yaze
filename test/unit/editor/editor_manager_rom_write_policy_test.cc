@@ -5267,6 +5267,110 @@ TEST(GraphicsSaveStoplossTest, RelocatedSheetIsPlannedSavedAndReopened) {
                                    0xF0000);
 }
 
+TEST(GraphicsSaveStoplossTest,
+     ExpandedRomTableSavesExpandedSheetAndMirrorsRelocatedVanillaSheet) {
+  FeatureFlagsGuard guard;
+  ScopedImGuiContext imgui;
+
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  manager->Initialize(renderer.get(), "");
+  manager->SetAssetLoadMode(AssetLoadMode::kLazy);
+  manager->user_settings().prefs().backup_before_save = false;
+
+  constexpr uint16_t kVanillaSheet = 0x20;
+  constexpr uint16_t kExpandedSheet = 0xF7;
+  auto fixture = test::BuildOracleGfxSheetTestRom();
+  const std::string title = "BANK23 SAVE";
+  std::copy(title.begin(), title.end(), fixture.bytes.begin() + 0x7FC0);
+  fixture.bytes[0x7FD9] = 0x01;
+  const auto rom_path = MakeTempFilePath("yaze_graphics_bank23_save.sfc");
+  ScopedFileCleanup cleanup{rom_path};
+  {
+    std::ofstream out(rom_path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(fixture.bytes.data()),
+              static_cast<std::streamsize>(fixture.bytes.size()));
+    ASSERT_TRUE(out.good());
+  }
+  ASSERT_OK(manager->OpenRomOrProject(rom_path.string()));
+  DisableRomWritesForTest();
+  core::FeatureFlags::get().kSaveGraphicsSheet = true;
+  auto* project = manager->GetCurrentProject();
+  ASSERT_NE(project, nullptr);
+  project->workspace_settings.backup_on_save = false;
+  project->rom_metadata.expected_hash.clear();
+
+  constexpr char kManifest[] =
+      R"json({"manifest_version": 3, "graphics_sheet_regions":
+          {"allocation_regions": [{"start": "0x1C8000", "end": "0x1E8000"}]}})json";
+  ASSERT_OK(project->hack_manifest.LoadFromString(kManifest));
+
+  ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
+  auto* editor_set = manager->GetCurrentEditorSet();
+  ASSERT_NE(editor_set, nullptr);
+  auto* graphics =
+      editor_set->GetEditorAs<GraphicsEditor>(EditorType::kGraphics);
+  ASSERT_NE(graphics, nullptr);
+  ASSERT_NE(graphics->project(), nullptr);
+  ASSERT_OK(graphics->project()->hack_manifest.LoadFromString(kManifest));
+  ASSERT_TRUE(graphics->game_data()->gfx_sheet_table.expanded_from_rom_data);
+  EXPECT_FALSE(graphics->game_data()->gfx_sheet_table.oracle_expanded);
+
+  auto& vanilla_sheet =
+      gfx::Arena::Get().mutable_gfx_sheets()->at(kVanillaSheet);
+  ScopedGraphicsSheetRestore restore_vanilla(&vanilla_sheet);
+  const auto vanilla_edited = WithNoisyBlock0(
+      gfx::SnesTo8bppSheet(fixture.sheets.at(kVanillaSheet), /*bpp=*/3),
+      /*seed=*/0x1111);
+  vanilla_sheet.Create(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
+                       gfx::kTilesheetDepth, vanilla_edited);
+
+  auto& expanded_sheet =
+      gfx::Arena::Get().mutable_gfx_sheets()->at(kExpandedSheet);
+  ScopedGraphicsSheetRestore restore_expanded(&expanded_sheet);
+  const auto expanded_edited = WithNoisyBlock0(
+      gfx::SnesTo8bppSheet(fixture.sheets.at(kExpandedSheet), /*bpp=*/3),
+      /*seed=*/0x2222);
+  expanded_sheet.Create(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
+                        gfx::kTilesheetDepth, expanded_edited);
+  gfx::Arena::Get().set_gfx_sheets_owner(graphics->game_data());
+  GraphicsEditorSaveStoplossTestPeer::FillStoreFromArena(graphics);
+  GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics,
+                                                        kVanillaSheet);
+  GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics,
+                                                        kExpandedSheet);
+
+  auto plan = graphics->PlanGraphicsSave();
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  ASSERT_EQ(plan->size(), 2u);
+  for (const auto& entry : *plan) {
+    EXPECT_TRUE(entry.refusal.empty()) << entry.refusal;
+    EXPECT_EQ(entry.placement, zelda3::GfxSheetPlacement::kRelocated);
+  }
+
+  ASSERT_OK(manager->SaveRom());
+  EXPECT_FALSE(editor_set->HasPendingGraphicsChanges());
+
+  Rom reopened;
+  ASSERT_OK(reopened.LoadFromFile(rom_path.string()));
+  zelda3::GameData reopened_data;
+  ASSERT_OK(zelda3::LoadGameData(reopened, reopened_data));
+  EXPECT_TRUE(reopened_data.gfx_sheet_table.expanded_from_rom_data);
+
+  auto vanilla_readback = zelda3::ReadGfxSheetData(reopened, kVanillaSheet);
+  ASSERT_TRUE(vanilla_readback.ok()) << vanilla_readback.status();
+  EXPECT_EQ(gfx::SnesTo8bppSheet(*vanilla_readback, /*bpp=*/3), vanilla_edited);
+
+  auto expanded_tables = test::OracleGfxSheetTables();
+  expanded_tables.usable_rows = zelda3::kNumGfxSheets;
+  expanded_tables.physical_rows = zelda3::kMaxGfxSheets;
+  auto expanded_readback =
+      zelda3::ReadGfxSheetData(reopened, kExpandedSheet, expanded_tables);
+  ASSERT_TRUE(expanded_readback.ok()) << expanded_readback.status();
+  EXPECT_EQ(gfx::SnesTo8bppSheet(*expanded_readback, /*bpp=*/3),
+            expanded_edited);
+}
+
 // A sheet that does not read back as edited stops the save: the ROM bytes
 // in memory (including the relocation target) and the file on disk stay as
 // they were, and the edit stays pending.

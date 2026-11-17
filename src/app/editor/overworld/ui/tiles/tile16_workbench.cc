@@ -206,13 +206,6 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
 
   DrawPaletteSettings();
 
-  blockset_canvas_.ShowAdvancedCanvasProperties();
-  blockset_canvas_.ShowScalingControls();
-  tile8_source_canvas_.ShowAdvancedCanvasProperties();
-  tile8_source_canvas_.ShowScalingControls();
-  tile16_edit_canvas_.ShowAdvancedCanvasProperties();
-  tile16_edit_canvas_.ShowScalingControls();
-
   return draw_status;
 }
 
@@ -512,12 +505,24 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     }
 
     const int sheet_idx = GetSheetIndexForTile8(session_.current_tile8());
+    const uint16_t resolved_sheet = GetSlotSheetId(sheet_idx);
     ImGui::SameLine();
-    ImGui::TextDisabled(tr("G%d"), sheet_idx);
-    if (ImGui::IsItemHovered()) {
-      ImGui::BeginTooltip();
-      ImGui::Text(tr("Graphics chunk: %d"), sheet_idx);
-      ImGui::EndTooltip();
+    if (sheet_idx >= 0 && sheet_idx < 8 &&
+        resolved_sheet < zelda3::kNumGfxSheets) {
+      ImGui::TextDisabled("Slot %d ($%02X)", sheet_idx, resolved_sheet);
+      if (ImGui::IsItemHovered()) {
+        ImGui::BeginTooltip();
+        ImGui::Text(tr("Graphics slot %d -> Sheet $%02X"), sheet_idx,
+                    resolved_sheet);
+        ImGui::EndTooltip();
+      }
+    } else {
+      ImGui::TextDisabled(tr("G%d"), sheet_idx);
+      if (ImGui::IsItemHovered()) {
+        ImGui::BeginTooltip();
+        ImGui::Text(tr("Graphics chunk: %d"), sheet_idx);
+        ImGui::EndTooltip();
+      }
     }
   }
 

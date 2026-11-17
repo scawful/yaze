@@ -8,6 +8,7 @@
 #include "rom/transaction.h"
 #include "util/i18n/tr.h"
 #include "util/rom_hash.h"
+#include "zelda3/gfx_sheet_storage.h"
 
 #ifndef IM_PI
 #define IM_PI 3.14159265358979323846f
@@ -2131,6 +2132,185 @@ absl::Status OverworldEditor::RenameProjectResourceLabelWithUndo(
   return absl::OkStatus();
 }
 
+absl::Status OverworldEditor::SetZSCustomTileGfxGroupsEnabled(
+    bool enabled, bool record_undo) {
+  if (is_lyra_preview()) {
+    return absl::FailedPreconditionError("Lyra preview is read-only");
+  }
+  if (!rom_ || !rom_->is_loaded() ||
+      (!overworld_.is_loaded() && overworld_.overworld_maps().empty())) {
+    return absl::FailedPreconditionError("Overworld ROM is not loaded");
+  }
+  const auto version = zelda3::OverworldVersionHelper::GetVersion(*rom_);
+  if (!zelda3::OverworldVersionHelper::SupportsCustomTileGFX(version)) {
+    return absl::FailedPreconditionError(
+        "Custom tile GFX groups require ZSCustomOverworld v3");
+  }
+  if (rom_->size() <= zelda3::OverworldCustomTileGFXGroupEnabled) {
+    return absl::OutOfRangeError("ROM too small for ZSCustom tile GFX flag");
+  }
+  const bool before = (*rom_)[zelda3::OverworldCustomTileGFXGroupEnabled] != 0;
+  if (before == enabled) {
+    return absl::OkStatus();
+  }
+  if (record_undo) {
+    FinalizePaintOperation();
+  }
+
+  RETURN_IF_ERROR(rom_->WriteByte(zelda3::OverworldCustomTileGFXGroupEnabled,
+                                  enabled ? 1 : 0));
+  current_graphics_set_.clear();
+  for (int id = 0; id < overworld_.materialized_map_count(); ++id) {
+    if (auto* map = overworld_.mutable_overworld_map(id)) {
+      map->LoadAreaGraphics();
+      ForceRefreshGraphics(id);
+    }
+  }
+  if (all_gfx_loaded_) {
+    RefreshOverworldMap();
+    RETURN_IF_ERROR(RefreshTile16Blockset());
+  }
+
+  if (record_undo) {
+    undo_manager_.Push(std::make_unique<OverworldBoolSettingAction>(
+        before, enabled,
+        [this](bool val) {
+          return SetZSCustomTileGfxGroupsEnabled(val, /*record_undo=*/false);
+        },
+        enabled ? "Enable ZSCustom tile GFX groups"
+                : "Disable ZSCustom tile GFX groups"));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::SetZSCustomMainPaletteEnabled(bool enabled,
+                                                            bool record_undo) {
+  if (is_lyra_preview()) {
+    return absl::FailedPreconditionError("Lyra preview is read-only");
+  }
+  if (!rom_ || !rom_->is_loaded() ||
+      (!overworld_.is_loaded() && overworld_.overworld_maps().empty())) {
+    return absl::FailedPreconditionError("Overworld ROM is not loaded");
+  }
+  const auto version = zelda3::OverworldVersionHelper::GetVersion(*rom_);
+  if (!zelda3::OverworldVersionHelper::SupportsCustomBGColors(version)) {
+    return absl::FailedPreconditionError(
+        "Custom main palette requires ZSCustomOverworld v2 or v3");
+  }
+  if (rom_->size() <= zelda3::OverworldCustomMainPaletteEnabled) {
+    return absl::OutOfRangeError(
+        "ROM too small for ZSCustom main palette flag");
+  }
+  const bool before = (*rom_)[zelda3::OverworldCustomMainPaletteEnabled] != 0;
+  if (before == enabled) {
+    return absl::OkStatus();
+  }
+  if (record_undo) {
+    FinalizePaintOperation();
+  }
+
+  RETURN_IF_ERROR(rom_->WriteByte(zelda3::OverworldCustomMainPaletteEnabled,
+                                  enabled ? 1 : 0));
+  current_graphics_set_.clear();
+  const bool can_reload_palette =
+      game_data_ != nullptr && !game_data_->palette_groups.empty();
+  for (int id = 0; id < overworld_.materialized_map_count(); ++id) {
+    if (auto* map = overworld_.mutable_overworld_map(id)) {
+      if (can_reload_palette) {
+        RETURN_IF_ERROR(map->LoadPalette());
+        if (maps_bmp_[id].is_active() && maps_bmp_[id].surface()) {
+          maps_bmp_[id].SetPalette(map->current_palette());
+        }
+      }
+      ForceRefreshGraphics(id);
+    }
+  }
+  if (all_gfx_loaded_) {
+    RETURN_IF_ERROR(RefreshMapPalette(current_map_));
+    RefreshOverworldMap();
+  }
+
+  if (record_undo) {
+    undo_manager_.Push(std::make_unique<OverworldBoolSettingAction>(
+        before, enabled,
+        [this](bool val) {
+          return SetZSCustomMainPaletteEnabled(val, /*record_undo=*/false);
+        },
+        enabled ? "Enable ZSCustom main palette"
+                : "Disable ZSCustom main palette"));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::EditVanillaAreaGfxGroupSlot(int area_gfx_id,
+                                                          int slot_0_to_3,
+                                                          uint8_t sheet_id,
+                                                          bool record_undo) {
+  if (is_lyra_preview()) {
+    return absl::FailedPreconditionError("Lyra preview is read-only");
+  }
+  if (!rom_ || !rom_->is_loaded() ||
+      (!overworld_.is_loaded() && overworld_.overworld_maps().empty()) ||
+      !game_data_ || !game_data_->gfx_groups_loaded) {
+    return absl::FailedPreconditionError("Graphics groups are not loaded");
+  }
+  if (area_gfx_id < 0 ||
+      area_gfx_id >= static_cast<int>(game_data_->room_blockset_ids.size()) ||
+      slot_0_to_3 < 0 || slot_0_to_3 >= 4 ||
+      sheet_id >= zelda3::kNumGfxSheets) {
+    return absl::InvalidArgumentError(
+        "Invalid area graphics group, slot, or sheet ID");
+  }
+  if (sheet_id != 0) {
+    if (zelda3::GetGfxSheetStorageKind(sheet_id) ==
+        zelda3::GfxSheetStorageKind::kCompressed2bpp) {
+      return absl::InvalidArgumentError(
+          "Area graphics slots require a 3bpp sheet (or $00 to inherit)");
+    }
+    if (!game_data_->sheet_store.HasSheet(sheet_id)) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Graphics sheet $%02X is not loaded in this ROM", sheet_id));
+    }
+  }
+
+  const uint8_t before =
+      game_data_->room_blockset_ids[area_gfx_id][slot_0_to_3];
+  if (before == sheet_id) {
+    return absl::OkStatus();
+  }
+  if (record_undo) {
+    FinalizePaintOperation();
+  }
+
+  game_data_->room_blockset_ids[area_gfx_id][slot_0_to_3] = sheet_id;
+  rom_->set_dirty(true);
+  current_graphics_set_.clear();
+  for (int id = 0; id < overworld_.materialized_map_count(); ++id) {
+    if (auto* map = overworld_.mutable_overworld_map(id)) {
+      if (map->area_graphics() == area_gfx_id) {
+        map->LoadAreaGraphics();
+        ForceRefreshGraphics(id);
+      }
+    }
+  }
+  if (all_gfx_loaded_) {
+    RefreshOverworldMap();
+    RETURN_IF_ERROR(RefreshTile16Blockset());
+  }
+
+  if (record_undo) {
+    undo_manager_.Push(std::make_unique<OverworldAreaGfxSlotAction>(
+        before, sheet_id,
+        [this, area_gfx_id, slot_0_to_3](uint8_t value) {
+          return EditVanillaAreaGfxGroupSlot(area_gfx_id, slot_0_to_3, value,
+                                             /*record_undo=*/false);
+        },
+        absl::StrFormat("Edit GFX group $%02X slot %d", area_gfx_id,
+                        slot_0_to_3 + 3)));
+  }
+  return absl::OkStatus();
+}
+
 absl::Status OverworldEditor::Undo() {
   FinishScratchEdit("Edit scratch layout");
   lyra_canvas_.FinishStroke(undo_manager_);
@@ -2523,6 +2703,25 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(int tile16_id,
   RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
   RETURN_IF_ERROR(
       editor_set->GetGraphicsEditor()->OpenInContext(std::move(*context)));
+  manager->SwitchToEditor(EditorType::kGraphics, true);
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::OpenSheetInGraphicsEditor(int sheet_id) {
+  if (sheet_id < 0 || sheet_id >= static_cast<int>(zelda3::kNumGfxSheets)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid graphics sheet 0x%02X", sheet_id));
+  }
+  auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
+  if (manager == nullptr) {
+    return absl::FailedPreconditionError("Editor manager is unavailable");
+  }
+  auto* editor_set = manager->GetCurrentEditorSet();
+  if (editor_set == nullptr || editor_set->GetGraphicsEditor() == nullptr) {
+    return absl::FailedPreconditionError("Graphics editor is unavailable");
+  }
+  RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
+  editor_set->GetGraphicsEditor()->SelectSheet(static_cast<uint16_t>(sheet_id));
   manager->SwitchToEditor(EditorType::kGraphics, true);
   return absl::OkStatus();
 }
@@ -3039,7 +3238,7 @@ EditorContextSnapshot OverworldEditor::BuildContextSnapshot() const {
        .label = "Entity Workbench",
        .target = "overworld.entity_workbench"},
       {.id = "open_tile16",
-       .label = "Tile16 Selector",
+       .label = "Tile16",
        .target = "overworld.tile16_selector"},
   };
   if (const auto* map = overworld_.overworld_map(current_map_)) {

@@ -114,6 +114,11 @@ class LayoutManager {
                                      const std::string& panel_id);
 
   /**
+   * @brief Flush panel-open docks deferred while another ImGui window was open.
+   */
+  void FlushPendingPanelOpenDocks();
+
+  /**
    * @brief Save the current layout with a custom name
    * @param name The name to save the layout under
    * @param persist Whether to write the layout to disk
@@ -509,6 +514,13 @@ class LayoutManager {
     int applied_frame = 0;
   };
   std::vector<PendingDockTabSelection> pending_dock_tab_selections_;
+
+  struct PendingPanelOpenDock {
+    size_t session_id = 0;
+    std::string panel_id;
+    bool include_default_visible = false;
+  };
+  std::vector<PendingPanelOpenDock> pending_panel_open_docks_;
 
   // Panel manager for window title lookups
   WorkspaceWindowManager* window_manager_ = nullptr;

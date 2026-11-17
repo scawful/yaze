@@ -640,6 +640,11 @@ void EditorManager::InitializeSubsystems() {
   // STEP 4.5: Initialize LayoutManager (DockBuilder layouts for editors)
   layout_manager_ = std::make_unique<LayoutManager>();
   layout_manager_->SetWindowManager(&window_manager_);
+  window_manager_.set_pre_panel_draw_hook([this]() {
+    if (layout_manager_) {
+      layout_manager_->FlushPendingPanelOpenDocks();
+    }
+  });
   layout_manager_->UseGlobalLayouts();
   // Expose to cross-editor panels that drive the live dockspace (Layout
   // Designer). Must land after the unique_ptr is constructed.

@@ -42,7 +42,7 @@ absl::StatusOr<GraphicsEditTarget> ResolveOverworldQuadrantTarget(
         "Animated slot 7 tiles need an explicit frame source");
   }
   const uint16_t sheet = map.static_graphics(slot);
-  if (sheet == 0 || sheet >= zelda3::kGfxSheetCount ||
+  if (sheet == 0 || sheet >= zelda3::kNumGfxSheets ||
       zelda3::GetGfxSheetStorageKind(sheet) ==
           zelda3::GfxSheetStorageKind::kCompressed2bpp ||
       !owner->sheet_store.HasSheet(sheet)) {

@@ -202,5 +202,43 @@ TEST(SheetPngTransferTest, RejectsPngsThatDoNotFitTheSheet) {
           .ok());
 }
 
+TEST(SheetPngTransferTest, ExpandedSheetRoundTripsThroughPngImport) {
+  constexpr uint16_t kExpandedSheet = 0xF7;
+  const auto pixels = PatternSheet();
+  auto data = std::make_unique<zelda3::GameData>();
+  data->graphics_buffer.assign(zelda3::kNumGfxSheets * 4096, 0);
+  std::copy(pixels.begin(), pixels.end(),
+            data->graphics_buffer.begin() + kExpandedSheet * 4096);
+  data->sheet_store.MarkAllSheetsChanged();
+
+  gfx::Bitmap* sheet =
+      &gfx::Arena::Get().mutable_gfx_sheets()->at(kExpandedSheet);
+  gfx::Bitmap original = std::move(*sheet);
+  const void* original_owner = gfx::Arena::Get().gfx_sheets_owner();
+  sheet->Create(128, 32, 8, pixels);
+  gfx::Arena::Get().set_gfx_sheets_owner(data.get());
+
+  const auto palette = zelda3::GrayscaleSheetPalette();
+  auto png = ExportSheetPixelsPng(kExpandedSheet, pixels, palette);
+  ASSERT_TRUE(png.ok()) << png.status();
+  const uint8_t new_index = (pixels[0] + 3) % 8;
+  auto preview = PreviewSheetPngImport(
+      kExpandedSheet, pixels, WithPixel(*png, 0, 0, new_index), palette);
+  ASSERT_TRUE(preview.ok()) << preview.status();
+
+  GraphicsEditorState state;
+  AttachSheetStore(state, data.get());
+  UndoManager undo;
+  ASSERT_TRUE(ApplySheetPngImport(*preview, state, &undo).ok());
+  EXPECT_EQ(sheet->vector()[0], new_index);
+  EXPECT_EQ(state.modified_sheets.count(kExpandedSheet), 1u);
+  ASSERT_TRUE(undo.CanUndo());
+  ASSERT_TRUE(undo.Undo().ok());
+  EXPECT_EQ(sheet->vector(), pixels);
+
+  *sheet = std::move(original);
+  gfx::Arena::Get().set_gfx_sheets_owner(original_owner);
+}
+
 }  // namespace
 }  // namespace yaze::editor

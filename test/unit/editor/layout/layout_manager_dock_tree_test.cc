@@ -1167,5 +1167,80 @@ TEST_F(LayoutManagerDockTreeTest, StartupReapplyIsIdempotent) {
          "when the persisted layout has been corrupted post-apply.";
 }
 
+TEST_F(LayoutManagerDockTreeTest,
+       MidWindowPanelOpenDefersSplitUntilFlushedBetweenWindows) {
+  bool vis_canvas = true;
+  bool vis_tile16 = true;
+  bool vis_tile8 = false;
+  auto reg = [&](const char* id, bool* visible) {
+    WindowDescriptor desc{};
+    desc.card_id = id;
+    desc.display_name = id;
+    desc.icon = "ICON_MD_GRID_VIEW";
+    desc.category = "Overworld";
+    desc.priority = 1;
+    desc.visibility_flag = visible;
+    window_manager_.RegisterWindow(0, desc);
+  };
+  reg(LayoutPresets::Panels::kOverworldCanvas, &vis_canvas);
+  reg(LayoutPresets::Panels::kOverworldTile16Selector, &vis_tile16);
+  reg(LayoutPresets::Panels::kOverworldTile8Selector, &vis_tile8);
+
+  layout_manager_.InitializeEditorLayout(EditorType::kOverworld, kDockspaceId);
+  ImGui::EndFrame();
+  ImGui::Render();
+
+  const std::string canvas_title = window_manager_.GetWorkspaceWindowName(
+      0, LayoutPresets::Panels::kOverworldCanvas);
+  const std::string tile16_title = window_manager_.GetWorkspaceWindowName(
+      0, LayoutPresets::Panels::kOverworldTile16Selector);
+  const std::string tile8_title = window_manager_.GetWorkspaceWindowName(
+      0, LayoutPresets::Panels::kOverworldTile8Selector);
+
+  ImGui::NewFrame();
+  ImGui::Begin("DockHost");
+  ImGui::DockSpace(kDockspaceId, ImVec2(kDockspaceWidth, kDockspaceHeight));
+  ImGui::End();
+
+  if (ImGui::Begin(canvas_title.c_str())) {
+    vis_tile8 = true;
+    // Opening an optional left-dock panel while overworld.canvas is mid-Begin
+    // must defer the DockBuilderSplitNode until CurrentWindowStack clears.
+    EXPECT_FALSE(layout_manager_.DockPresetPositionOnPanelOpen(
+        0, LayoutPresets::Panels::kOverworldTile8Selector));
+  }
+  ImGui::End();
+
+  // Flushing between panels runs outside any active window Begin/End pair.
+  layout_manager_.FlushPendingPanelOpenDocks();
+
+  if (ImGui::Begin(tile16_title.c_str())) {}
+  ImGui::End();
+  if (ImGui::Begin(tile8_title.c_str())) {}
+  ImGui::End();
+  ImGui::EndFrame();
+  ImGui::Render();
+
+  ImGui::NewFrame();
+  ImGui::Begin("DockHost");
+  ImGui::DockSpace(kDockspaceId, ImVec2(kDockspaceWidth, kDockspaceHeight));
+  ImGui::End();
+  if (ImGui::Begin(canvas_title.c_str())) {}
+  ImGui::End();
+  if (ImGui::Begin(tile8_title.c_str())) {}
+  ImGui::End();
+  ImGui::EndFrame();
+  ImGui::Render();
+
+  ImGui::NewFrame();  // Fixture TearDown expects an open frame.
+  const ImGuiID canvas_dock =
+      GetPanelDockId(LayoutPresets::Panels::kOverworldCanvas);
+  const ImGuiID tile8_dock =
+      GetPanelDockId(LayoutPresets::Panels::kOverworldTile8Selector);
+  EXPECT_NE(canvas_dock, 0u);
+  EXPECT_NE(tile8_dock, 0u);
+  EXPECT_NE(tile8_dock, canvas_dock);
+}
+
 }  // namespace
 }  // namespace yaze::editor

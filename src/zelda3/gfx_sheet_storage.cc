@@ -28,6 +28,34 @@ size_t ExpectedDecodedSize(GfxSheetStorageKind kind) {
                                                       : kGfxSheet3bppBytes;
 }
 
+size_t TableUsableRows(const GfxSheetPointerTables& tables) {
+  return tables.usable_rows > 0 ? tables.usable_rows : kGfxSheetCount;
+}
+
+size_t TablePhysicalRows(const GfxSheetPointerTables& tables) {
+  const size_t usable = TableUsableRows(tables);
+  return std::max(
+      usable, tables.physical_rows > 0 ? tables.physical_rows : kGfxSheetCount);
+}
+
+bool IsUnclaimedPointerRow(const Rom& rom, uint16_t sheet_id,
+                           const GfxSheetPointerTables& tables) {
+  if (sheet_id < kGfxSheetCount) {
+    return false;
+  }
+  const size_t physical = TablePhysicalRows(tables);
+  for (uint32_t table : {tables.bank, tables.high, tables.low}) {
+    if (static_cast<size_t>(table) + physical > rom.size()) {
+      return false;
+    }
+  }
+  const uint32_t snes =
+      (static_cast<uint32_t>(rom.data()[tables.bank + sheet_id]) << 16) |
+      (static_cast<uint32_t>(rom.data()[tables.high + sheet_id]) << 8) |
+      rom.data()[tables.low + sheet_id];
+  return snes == 0x000000 || snes == 0xFFFFFF;
+}
+
 // Callers validate their own table dimensions and sheet bounds first. Keep
 // pointer decoding shared without changing the legacy reader's admission.
 absl::StatusOr<uint32_t> ReadSheetPcAt(const Rom& rom, uint16_t sheet_id,
@@ -162,8 +190,9 @@ struct OtherSheetExtents {
 OtherSheetExtents CollectOtherExtents(const Rom& rom, uint16_t skip_sheet,
                                       const GfxSheetPointerTables& tables) {
   OtherSheetExtents result;
-  for (uint16_t sheet = 0; sheet < kGfxSheetCount; ++sheet) {
-    if (sheet == skip_sheet) {
+  const size_t usable = TableUsableRows(tables);
+  for (uint16_t sheet = 0; sheet < usable; ++sheet) {
+    if (sheet == skip_sheet || IsUnclaimedPointerRow(rom, sheet, tables)) {
       continue;
     }
     auto extent = ReadGfxSheetExtent(rom, sheet, tables);
@@ -187,8 +216,9 @@ absl::StatusOr<uint32_t> FindFreeSpace(const Rom& rom,
     occupied.push_back(
         {extent.pc, static_cast<uint32_t>(extent.pc + extent.stored_size)});
   }
+  const size_t physical = TablePhysicalRows(tables);
   for (uint32_t table : {tables.bank, tables.high, tables.low}) {
-    occupied.push_back({table, static_cast<uint32_t>(table + kGfxSheetCount)});
+    occupied.push_back({table, static_cast<uint32_t>(table + physical)});
   }
   std::sort(
       occupied.begin(), occupied.end(),
@@ -312,16 +342,21 @@ const char* GfxSheetStorageKindName(GfxSheetStorageKind kind) {
 
 absl::StatusOr<uint32_t> ReadGfxSheetPc(const Rom& rom, uint16_t sheet_id,
                                         const GfxSheetPointerTables& tables) {
-  if (sheet_id >= kGfxSheetCount) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Graphics sheet %d is out of range (0-%zu)", sheet_id,
-                        kGfxSheetCount - 1));
+  const size_t usable = TableUsableRows(tables);
+  const size_t physical = TablePhysicalRows(tables);
+  if (sheet_id >= usable) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Graphics sheet %d is out of range (0-%zu)", sheet_id, usable - 1));
   }
   for (uint32_t table : {tables.bank, tables.high, tables.low}) {
-    if (static_cast<size_t>(table) + kGfxSheetCount > rom.size()) {
+    if (static_cast<size_t>(table) + physical > rom.size()) {
       return absl::OutOfRangeError(absl::StrFormat(
           "Graphics pointer table at 0x%06X is past the ROM end", table));
     }
+  }
+  if (IsUnclaimedPointerRow(rom, sheet_id, tables)) {
+    return absl::NotFoundError(absl::StrFormat(
+        "Graphics sheet 0x%02X has an unclaimed expanded table row", sheet_id));
   }
   return ReadSheetPcAt(rom, sheet_id, tables, /*reject_wram=*/false);
 }
@@ -445,10 +480,10 @@ absl::Status ValidateGfxSheetWrite(const Rom& rom, uint16_t sheet_id,
   if (!rom.is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
-  if (sheet_id >= kGfxSheetCount) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Graphics sheet %d is out of range (0-%zu)", sheet_id,
-                        kGfxSheetCount - 1));
+  const size_t usable = TableUsableRows(tables);
+  if (sheet_id >= usable) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Graphics sheet %d is out of range (0-%zu)", sheet_id, usable - 1));
   }
   if (policy.reserved_sheets.count(sheet_id) != 0) {
     return absl::FailedPreconditionError(absl::StrFormat(

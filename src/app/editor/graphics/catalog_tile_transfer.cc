@@ -20,6 +20,7 @@
 #include "nlohmann/json.hpp"
 #include "util/indexed_png.h"
 #include "util/macro.h"
+#include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/graphics_sheet_store.h"
 
@@ -44,7 +45,7 @@ absl::Status ValidatePixels(const std::vector<uint8_t>& pixels) {
 }
 
 absl::Status ValidateDestination(uint16_t sheet) {
-  if (sheet >= zelda3::kGfxSheetCount) {
+  if (sheet >= zelda3::kNumGfxSheets) {
     return absl::InvalidArgumentError("Destination sheet is out of range");
   }
   if (zelda3::GetGfxSheetStorageKind(sheet) ==

@@ -295,6 +295,9 @@ class WorkspaceWindowManager {
    */
   void DrawAllVisiblePanels();
   void DrawVisibleWindows() { DrawAllVisiblePanels(); }
+  void set_pre_panel_draw_hook(std::function<void()> hook) {
+    pre_panel_draw_hook_ = std::move(hook);
+  }
 
   /**
    * @brief Update the active category and start panel transitions.
@@ -1112,6 +1115,7 @@ class WorkspaceWindowManager {
   // State change callbacks
   std::function<void(const std::string&, const std::string&)> on_file_clicked_;
   std::function<Editor*(const std::string&)> editor_resolver_;
+  std::function<void()> pre_panel_draw_hook_;
 
   // Helper methods
   void UpdateSessionCount();
