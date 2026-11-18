@@ -24,6 +24,9 @@ class OverworldCanvasView : public WindowContent {
   std::string GetDisplayName() const override { return "Overworld Canvas"; }
   std::string GetIcon() const override { return ICON_MD_MAP; }
   std::string GetEditorCategory() const override { return "Overworld"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::CoreWorkspace();
+  }
   std::string GetShortcutHint() const override { return "Ctrl+Shift+O"; }
   int GetPriority() const override { return 5; }
   std::string GetWorkflowGroup() const override {

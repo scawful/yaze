@@ -77,6 +77,9 @@ absl::StatusOr<std::vector<DungeonMap>> LoadDungeonMaps(
     nbr_floor_d &= 0xF0;
     nbr_floor_d = nbr_floor_d >> 4;
 
+    ASSIGN_OR_RETURN(uint8_t backdrop_flags_d,
+                     rom.ReadByte(kDungeonMapFloors + (d * 2) + 1));
+
     total_floors_d = nbr_basement_d + nbr_floor_d;
 
     // for each floor in the dungeon
@@ -102,7 +105,8 @@ absl::StatusOr<std::vector<DungeonMap>> LoadDungeonMaps(
     }
 
     dungeon_maps.emplace_back(boss_room_d, nbr_floor_d, nbr_basement_d,
-                              current_floor_rooms_d, current_floor_gfx_d);
+                              current_floor_rooms_d, current_floor_gfx_d,
+                              backdrop_flags_d);
   }
 
   return dungeon_maps;
@@ -233,7 +237,9 @@ absl::StatusOr<DungeonMapWritePlan> BuildDungeonMapWritePlan(
     word(kDungeonMapRoomsPtr + 2 * d, room_pointers[d]);
     word(kDungeonMapGfxPtr + 2 * d, gfx_pointers[d]);
     word(kDungeonMapFloors + 2 * d,
-         (map.nbr_of_floor << 4) | map.nbr_of_basement);
+         static_cast<uint16_t>(
+             (static_cast<uint16_t>(map.floor_backdrop_flags) << 8) |
+             ((map.nbr_of_floor & 0x0F) << 4) | (map.nbr_of_basement & 0x0F)));
     word(kDungeonMapBossRooms + 2 * d, map.boss_room);
     word(kDungeonMapBossFloors + 2 * d, boss_floors[d]);
   }

@@ -31,7 +31,6 @@ mapfile -t new_files < <(git diff --name-status "$base_ref" "$head_ref" | awk '$
 # docs/internal/plans/0.7.1-release-plan.md (Theme 0: editor source layout).
 panel_allowed_prefixes=(
   "src/app/editor/shell/windows/"
-  "src/app/editor/hack/oracle/ui/"
   "src/app/editor/hack/workflow/"
   "src/app/editor/system/workspace/"
   "src/app/editor/code/"
@@ -111,6 +110,19 @@ $panel_audit_output")
   fi
 else
   echo "python3 not found; skipping panel admission audit" >&2
+fi
+
+# ImGui color literal & raw PushStyleColor budget: prevent new literal/style
+# regressions above the measured baselines in scripts/agents/imgui-literal-audit.sh.
+if [[ -f "$repo_root/scripts/agents/imgui-literal-audit.sh" ]]; then
+  if command -v rg >/dev/null 2>&1; then
+    if ! literal_audit_output="$(bash "$repo_root/scripts/agents/imgui-literal-audit.sh" 2>&1)"; then
+      failures+=("ImGui color literal audit failed (scripts/agents/imgui-literal-audit.sh):
+$literal_audit_output")
+    fi
+  else
+    echo "rg not found; skipping ImGui literal audit" >&2
+  fi
 fi
 
 if (( ${#failures[@]} > 0 )); then

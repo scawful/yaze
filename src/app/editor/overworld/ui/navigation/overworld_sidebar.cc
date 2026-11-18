@@ -17,6 +17,7 @@
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "cli/handlers/game/overworld_tile_reference.h"
@@ -107,9 +108,11 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
           "Use the Tile16 selector to paint terrain across neighboring maps. "
           "Save Project keeps these terrain edits.");
       ImGui::Spacing();
-      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.3f, 1.0f));
-      ImGui::Text(ICON_MD_INFO " Tail Map Limitations ($A0-$BF)");
-      ImGui::PopStyleColor();
+      {
+        gui::StyleColorGuard info_text_guard(ImGuiCol_Text,
+                                             gui::GetWarningColor());
+        ImGui::Text(ICON_MD_INFO " Tail Map Limitations ($A0-$BF)");
+      }
       ImGui::TextWrapped(
           "• Items & Bomb Doors: Disabled (pending SRAM event allocation in "
           "save file)\n"

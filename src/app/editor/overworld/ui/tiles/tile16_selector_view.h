@@ -26,6 +26,9 @@ class Tile16SelectorView : public WindowContent {
   std::string GetDisplayName() const override { return "Tile16"; }
   std::string GetIcon() const override { return ICON_MD_GRID_ON; }
   std::string GetEditorCategory() const override { return "Overworld"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::OptionalPopOut();
+  }
   // Starting width for the right column. The grid scales with the dock
   // after that, so this is not an exact lock.
   float GetPreferredWidth() const override;

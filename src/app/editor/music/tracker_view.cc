@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 
@@ -256,7 +257,7 @@ void TrackerView::DrawGrid(MusicSong* song, const MusicBank* bank) {
 
           // Handle cell click for selection
           // Invisible button to capture clicks
-          ImGui::PushID(row * 100 + ch);
+          gui::IdScope cell_id(row * 100 + ch);
           if (ImGui::Selectable("##cell", false,
                                 ImGuiSelectableFlags_SpanAllColumns |
                                     ImGuiSelectableFlags_AllowOverlap,
@@ -273,7 +274,6 @@ void TrackerView::DrawGrid(MusicSong* song, const MusicBank* bank) {
             selected_row_ = row;
             selected_col_ = ch + 1;
           }
-          ImGui::PopID();
         }
       }
     }
@@ -382,6 +382,10 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
   const std::string popup_id =
       absl::StrFormat("EditEvent##%d_%d_%d", channel_idx, tick, event_index);
   if ((double_clicked || right_clicked) && has_event) {
+    if (event_ptr->type == TrackEvent::Type::Note) {
+      edit_pitch_ = event_ptr->note.pitch;
+      edit_duration_ = event_ptr->note.duration;
+    }
     ImGui::OpenPopup(popup_id.c_str());
   }
 
@@ -394,11 +398,6 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
 
     auto& event = *event_ptr;
     if (event.type == TrackEvent::Type::Note) {
-      static int edit_pitch = kNoteMinPitch + 36;
-      static int edit_duration = kDurationSixteenth;
-      edit_pitch = event.note.pitch;
-      edit_duration = event.note.duration;
-
       static std::vector<std::string> note_labels;
       if (note_labels.empty()) {
         for (int p = kNoteMinPitch; p <= kNoteMaxPitch; ++p) {
@@ -407,7 +406,7 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
           note_labels.push_back(n.GetNoteName());
         }
       }
-      int idx = edit_pitch - kNoteMinPitch;
+      int idx = edit_pitch_ - kNoteMinPitch;
       idx = std::clamp(idx, 0, static_cast<int>(note_labels.size()) - 1);
 
       ImGui::Text(tr("Edit Note"));
@@ -416,7 +415,7 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
           bool sel = (i == idx);
           if (ImGui::Selectable(note_labels[i].c_str(), sel)) {
             idx = i;
-            edit_pitch = kNoteMinPitch + i;
+            edit_pitch_ = kNoteMinPitch + i;
           }
           if (sel)
             ImGui::SetItemDefaultFocus();
@@ -424,16 +423,16 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
         ImGui::EndCombo();
       }
 
-      if (ImGui::SliderInt(tr("Duration"), &edit_duration, 1, 0xFF)) {
-        edit_duration = std::clamp(edit_duration, 1, 0xFF);
+      if (ImGui::SliderInt(tr("Duration"), &edit_duration_, 1, 0xFF)) {
+        edit_duration_ = std::clamp(edit_duration_, 1, 0xFF);
       }
 
       if (ImGui::Button(tr("Apply"))) {
         if (on_edit_) {
           on_edit_();
         }
-        event.note.pitch = static_cast<uint8_t>(edit_pitch);
-        event.note.duration = static_cast<uint8_t>(edit_duration);
+        event.note.pitch = static_cast<uint8_t>(edit_pitch_);
+        event.note.duration = static_cast<uint8_t>(edit_duration_);
         ImGui::CloseCurrentPopup();
       }
     } else if (event.type == TrackEvent::Type::Command) {
@@ -515,6 +514,12 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
 }
 
 void TrackerView::HandleNavigation() {
+  if (ImGui::GetIO().WantTextInput ||
+      ImGui::IsPopupOpen(
+          "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+    return;
+  }
+
   if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
     if (ImGui::GetIO().KeyShift && selection_anchor_row_ == -1) {
       selection_anchor_row_ = selected_row_;
@@ -574,6 +579,11 @@ void TrackerView::HandleNavigation() {
 void TrackerView::HandleKeyboardInput(MusicSong* song) {
   if (!song || song->segments.empty())
     return;
+  if (ImGui::GetIO().WantTextInput ||
+      ImGui::IsPopupOpen(
+          "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+    return;
+  }
 
   if (selected_row_ < 0 || selected_col_ < 1 || selected_col_ > 8)
     return;
@@ -606,48 +616,50 @@ void TrackerView::HandleKeyboardInput(MusicSong* song) {
       {ImGuiKey_5, 6, 1}, {ImGuiKey_T, 7, 1},  {ImGuiKey_6, 8, 1},
       {ImGuiKey_Y, 9, 1}, {ImGuiKey_7, 10, 1}, {ImGuiKey_U, 11, 1}};
 
-  static int base_octave = 4;  // Default octave
-
   // Octave Control
   if (ImGui::IsKeyPressed(ImGuiKey_F1))
-    base_octave = std::max(1, base_octave - 1);
+    base_octave_ = std::max(1, base_octave_ - 1);
   if (ImGui::IsKeyPressed(ImGuiKey_F2))
-    base_octave = std::min(6, base_octave + 1);
+    base_octave_ = std::min(6, base_octave_ + 1);
 
-  // Check note keys
-  for (const auto& kn : key_map) {
-    if (ImGui::IsKeyPressed(kn.key)) {
-      TriggerEdit();
+  // Check note keys (skip when Ctrl/Alt/Super modifiers are held so shortcuts
+  // like Ctrl+Z never enter notes).
+  const auto& io = ImGui::GetIO();
+  if (!(io.KeyCtrl || io.KeyAlt || io.KeySuper)) {
+    for (const auto& kn : key_map) {
+      if (ImGui::IsKeyPressed(kn.key)) {
+        TriggerEdit();
 
-      int octave = base_octave + kn.octave_offset;
-      if (octave > 6)
-        octave = 6;
+        int octave = base_octave_ + kn.octave_offset;
+        if (octave > 6)
+          octave = 6;
 
-      uint8_t pitch = kNoteMinPitch + (octave - 1) * 12 + kn.semitone;
+        uint8_t pitch = kNoteMinPitch + (octave - 1) * 12 + kn.semitone;
 
-      // Check for existing event at this tick
-      bool found = false;
-      for (auto& evt : track.events) {
-        if (evt.tick == tick) {
-          if (evt.type == TrackEvent::Type::Note) {
-            evt.note.pitch = pitch;  // Update pitch, keep duration
-          } else {
-            // Replace command/other with note
-            evt = TrackEvent::MakeNote(tick, pitch, kDurationSixteenth);
+        // Check for existing event at this tick
+        bool found = false;
+        for (auto& evt : track.events) {
+          if (evt.tick == tick) {
+            if (evt.type == TrackEvent::Type::Note) {
+              evt.note.pitch = pitch;  // Update pitch, keep duration
+            } else {
+              // Replace command/other with note
+              evt = TrackEvent::MakeNote(tick, pitch, kDurationSixteenth);
+            }
+            found = true;
+            break;
           }
-          found = true;
-          break;
         }
-      }
 
-      if (!found) {
-        track.InsertEvent(
-            TrackEvent::MakeNote(tick, pitch, kDurationSixteenth));
-      }
+        if (!found) {
+          track.InsertEvent(
+              TrackEvent::MakeNote(tick, pitch, kDurationSixteenth));
+        }
 
-      // Auto-advance
-      selected_row_++;
-      return;
+        // Auto-advance
+        selected_row_++;
+        return;
+      }
     }
   }
 
@@ -740,6 +752,11 @@ void TrackerView::HandleKeyboardInput(MusicSong* song) {
 void TrackerView::HandleEditShortcuts(MusicSong* song) {
   if (!song || song->segments.empty())
     return;
+  if (ImGui::GetIO().WantTextInput ||
+      ImGui::IsPopupOpen(
+          "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+    return;
+  }
   if (selected_row_ < 0 || selected_col_ < 1 || selected_col_ > 8)
     return;
 

@@ -8,8 +8,8 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
-#include "imgui/imgui.h"
 #include "app/gui/imgui_memory_editor.h"
+#include "imgui/imgui.h"
 #include "util/log.h"
 
 namespace yaze {
@@ -63,17 +63,18 @@ void RenderModernCpuDebugger(Emulator* emu) {
       cpu.RunOpcode();
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Execute single instruction (F10)");
+      ImGui::SetTooltip("Execute single instruction");
     }
 
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_FAST_FORWARD " Run to BP",
-                      ImVec2(120, kButtonHeight))) {
-      // Run until breakpoint
-      emu->set_running(true);
+    {
+      gui::DisabledScope disabled_run_to_bp(true);
+      ImGui::Button(ICON_MD_FAST_FORWARD " Run to BP",
+                    ImVec2(120, kButtonHeight));
     }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Run until next breakpoint (F5)");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "CPU execution does not currently hook interactive breakpoints");
     }
   }
 
@@ -172,42 +173,38 @@ void RenderModernCpuDebugger(Emulator* emu) {
   // Breakpoint Management
   if (ImGui::CollapsingHeader(ICON_MD_STOP_CIRCLE " Breakpoints")) {
     static char bp_input[10] = "";
+    auto breakpoints = emu->GetBreakpoints();
 
-    ImGui::SetNextItemWidth(150);
-    if (ImGui::InputTextWithHint("##BP", "Address (hex)", bp_input,
-                                 sizeof(bp_input),
-                                 ImGuiInputTextFlags_CharsHexadecimal |
-                                     ImGuiInputTextFlags_EnterReturnsTrue)) {
-      if (strlen(bp_input) > 0) {
-        uint32_t addr = std::stoi(bp_input, nullptr, 16);
-        emu->SetBreakpoint(addr);
-        memset(bp_input, 0, sizeof(bp_input));
-      }
+    {
+      gui::DisabledScope disabled_add_bp(true);
+      ImGui::SetNextItemWidth(150);
+      ImGui::InputTextWithHint("##BP", "Address (hex)", bp_input,
+                               sizeof(bp_input),
+                               ImGuiInputTextFlags_CharsHexadecimal);
+      ImGui::SameLine();
+      ImGui::Button(ICON_MD_ADD " Add Breakpoint");
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "CPU execution does not currently hook interactive breakpoints");
     }
 
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_ADD " Add", ImVec2(80, 0))) {
-      if (strlen(bp_input) > 0) {
-        uint32_t addr = std::stoi(bp_input, nullptr, 16);
-        emu->SetBreakpoint(addr);
-        memset(bp_input, 0, sizeof(bp_input));
+    {
+      gui::DisabledScope disabled_clear(breakpoints.empty());
+      if (ImGui::Button(ICON_MD_CLEAR_ALL " Clear All", ImVec2(100, 0))) {
+        emu->ClearAllBreakpoints();
       }
-    }
-
-    ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_CLEAR_ALL " Clear All", ImVec2(100, 0))) {
-      emu->ClearAllBreakpoints();
     }
 
     AddSpacing();
 
     // List breakpoints
-    auto breakpoints = emu->GetBreakpoints();
     if (!breakpoints.empty()) {
       ImGui::BeginChild("##BPList", ImVec2(0, 150), true);
       for (size_t i = 0; i < breakpoints.size(); ++i) {
         uint32_t bp = breakpoints[i];
-        ImGui::PushID(i);
+        gui::IdScope bp_id(static_cast<int>(i));
 
         ImGui::TextColored(ConvertColorToImVec4(theme.accent),
                            ICON_MD_STOP " $%06X", bp);
@@ -216,8 +213,6 @@ void RenderModernCpuDebugger(Emulator* emu) {
         if (ImGui::SmallButton(ICON_MD_DELETE " Remove")) {
           cpu.ClearBreakpoint(bp);
         }
-
-        ImGui::PopID();
       }
       ImGui::EndChild();
     } else {
@@ -225,7 +220,6 @@ void RenderModernCpuDebugger(Emulator* emu) {
                          "No breakpoints set");
     }
   }
-
 }
 
 void RenderBreakpointList(Emulator* emu) {
@@ -242,10 +236,17 @@ void RenderBreakpointList(Emulator* emu) {
                      ICON_MD_STOP_CIRCLE " Breakpoint Manager");
   AddSectionSpacing();
 
-  // Same content as in RenderModernCpuDebugger but with more detail
   auto breakpoints = emu->GetBreakpoints();
 
   ImGui::Text("Active Breakpoints: %zu", breakpoints.size());
+  {
+    gui::DisabledScope disabled_add_bp(true);
+    ImGui::Button(ICON_MD_ADD " Add Breakpoint");
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "CPU execution does not currently hook interactive breakpoints");
+  }
   AddSpacing();
 
   if (!breakpoints.empty()) {
@@ -267,11 +268,10 @@ void RenderBreakpointList(Emulator* emu) {
                            breakpoints[i]);
 
         ImGui::TableNextColumn();
-        ImGui::PushID(i);
+        gui::IdScope bp_id(static_cast<int>(i));
         if (ImGui::SmallButton(ICON_MD_DELETE " Remove")) {
           emu->snes().cpu().ClearBreakpoint(breakpoints[i]);
         }
-        ImGui::PopID();
       }
 
       ImGui::EndTable();
@@ -280,7 +280,6 @@ void RenderBreakpointList(Emulator* emu) {
     ImGui::TextColored(ConvertColorToImVec4(theme.text_disabled),
                        ICON_MD_INFO " No breakpoints set");
   }
-
 }
 
 void RenderMemoryViewer(Emulator* emu) {
@@ -301,14 +300,20 @@ void RenderMemoryViewer(Emulator* emu) {
   AddSectionSpacing();
 
   // Memory region selector
-  static int region = 0;
+  static int region = 2;
   const char* regions[] = {"RAM ($0000-$1FFF)", "ROM Bank 0",
                            "WRAM ($7E0000-$7FFFFF)", "SRAM"};
 
-  ImGui::SetNextItemWidth(250);
-  if (ImGui::Combo(ICON_MD_MAP " Region", &region, regions,
-                   IM_ARRAYSIZE(regions))) {
-    // Region changed
+  {
+    gui::DisabledScope disabled_region(true);
+    ImGui::SetNextItemWidth(250);
+    ImGui::Combo(ICON_MD_MAP " Region", &region, regions,
+                 IM_ARRAYSIZE(regions));
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "Region switching is not yet implemented (showing WRAM "
+        "$7E0000-$7FFFFF)");
   }
 
   AddSpacing();
@@ -318,7 +323,6 @@ void RenderMemoryViewer(Emulator* emu) {
   size_t memory_size = 0x20000;
 
   mem_edit.DrawContents(memory_base, memory_size, 0x0000);
-
 }
 
 void RenderCpuInstructionLog(Emulator* emu, uint32_t log_size) {
@@ -348,11 +352,16 @@ void RenderCpuInstructionLog(Emulator* emu, uint32_t log_size) {
 
   AddSpacing();
 
-  if (ImGui::Button(ICON_MD_OPEN_IN_NEW " Open Disassembly Viewer",
-                    ImVec2(-1, kLargeButtonHeight))) {
-    // TODO: Open disassembly viewer window
+  {
+    gui::DisabledScope disabled_open(true);
+    ImGui::Button(ICON_MD_OPEN_IN_NEW " Open Disassembly Viewer",
+                  ImVec2(-1, kLargeButtonHeight));
   }
-
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "Disassembly Viewer cannot be opened from here; open it from the "
+        "Window menu");
+  }
 }
 
 void RenderApuDebugger(Emulator* emu) {
@@ -532,7 +541,7 @@ void RenderApuDebugger(Emulator* emu) {
       static uint8_t port_values[4] = {0xCC, 0x01, 0x00, 0x02};
 
       for (int i = 0; i < 4; ++i) {
-        ImGui::PushID(i);
+        gui::IdScope port_id(i);
         ImGui::Text("F%d ($214%d):", i + 4, i);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(80);
@@ -543,7 +552,6 @@ void RenderApuDebugger(Emulator* emu) {
           emu->snes().Write(0x002140 + i, port_values[i]);
           LOG_INFO("APU_DEBUG", "Wrote $%02X to F%d", port_values[i], i + 4);
         }
-        ImGui::PopID();
       }
 
       ImGui::TreePop();
@@ -577,7 +585,6 @@ void RenderApuDebugger(Emulator* emu) {
     emu->snes().apu().dsp().interpolation_type =
         static_cast<InterpolationType>(current_item);
   }
-
 }
 
 void RenderAIAgentPanel(Emulator* emu) {
@@ -621,16 +628,23 @@ void RenderAIAgentPanel(Emulator* emu) {
 
   // Agent controls
   if (ImGui::CollapsingHeader(ICON_MD_PLAY_CIRCLE " Agent Controls")) {
-    if (ImGui::Button(ICON_MD_PLAY_ARROW " Start Agent Session",
-                      ImVec2(-1, kLargeButtonHeight))) {
-      // TODO: Start agent
+    {
+      gui::DisabledScope disabled_start(true);
+      ImGui::Button(ICON_MD_PLAY_ARROW " Start Agent Session",
+                    ImVec2(-1, kLargeButtonHeight));
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("Emulator agent session controls are not yet wired");
     }
 
-    if (ImGui::Button(ICON_MD_STOP " Stop Agent", ImVec2(-1, kButtonHeight))) {
-      // TODO: Stop agent
+    {
+      gui::DisabledScope disabled_stop(true);
+      ImGui::Button(ICON_MD_STOP " Stop Agent", ImVec2(-1, kButtonHeight));
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("Emulator agent session controls are not yet wired");
     }
   }
-
 }
 
 }  // namespace ui

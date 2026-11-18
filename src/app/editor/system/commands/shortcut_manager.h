@@ -35,6 +35,9 @@ struct Shortcut {
   std::function<bool()> enabled;
   // Keys as first registered; ResetShortcutKeys() restores them.
   std::vector<ImGuiKey> default_keys;
+  // Optional static or dynamic reason explaining why the action is disabled.
+  std::string disabled_reason;
+  std::function<std::string()> disabled_reason_provider;
 };
 
 std::vector<ImGuiKey> ParseShortcut(const std::string& shortcut);
@@ -104,6 +107,13 @@ class ShortcutManager {
   /// Attach an applicability predicate. Returns false if unknown.
   bool SetShortcutEnabled(const std::string& name,
                           std::function<bool()> enabled);
+  /// Attach a static disabled reason. Returns false if unknown.
+  bool SetShortcutDisabledReason(const std::string& name, std::string reason);
+  /// Attach a dynamic disabled-reason provider. Returns false if unknown.
+  bool SetShortcutDisabledReasonProvider(const std::string& name,
+                                         std::function<std::string()> provider);
+  /// Returns the dynamic disabled reason (if a provider is set) or static reason.
+  std::string GetDisabledReason(const std::string& name) const;
 
   /// Supplies the active editor used to filter editor-owned shortcuts. When
   /// unset, editor-owned shortcuts are treated as applicable.

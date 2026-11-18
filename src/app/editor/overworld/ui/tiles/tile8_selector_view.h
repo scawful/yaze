@@ -23,6 +23,10 @@ class Tile8SelectorView : public WindowContent {
   std::string GetDisplayName() const override { return "Tile8"; }
   std::string GetIcon() const override { return ICON_MD_GRID_3X3; }
   std::string GetEditorCategory() const override { return "Overworld"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::EmbeddedTool().WithHost(
+        "Tile16 Editor source pane");
+  }
   float GetPreferredWidth() const override {
     // Graphics bin width (256px) + padding = 276px
     return 256.0f + 20.0f;

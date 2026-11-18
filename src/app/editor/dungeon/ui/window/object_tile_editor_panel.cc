@@ -900,15 +900,13 @@ void ObjectTileEditorPanel::DrawTileGridCanvas() {
   // Draw 8px grid overlay
   for (int gx = 0; gx <= current_layout_.bounds_width; ++gx) {
     float line_x = canvas_pos.x + gx * 8 * kScale;
-    draw_list->AddLine(ImVec2(line_x, canvas_pos.y),
-                       ImVec2(line_x, canvas_pos.y + grid_height),
-                       IM_COL32(128, 128, 128, 80));
+    draw_list->AddLineV(line_x, canvas_pos.y, canvas_pos.y + grid_height,
+                        IM_COL32(128, 128, 128, 80));
   }
   for (int gy = 0; gy <= current_layout_.bounds_height; ++gy) {
     float line_y = canvas_pos.y + gy * 8 * kScale;
-    draw_list->AddLine(ImVec2(canvas_pos.x, line_y),
-                       ImVec2(canvas_pos.x + grid_width, line_y),
-                       IM_COL32(128, 128, 128, 80));
+    draw_list->AddLineH(canvas_pos.x, canvas_pos.x + grid_width, line_y,
+                        IM_COL32(128, 128, 128, 80));
   }
 
   // Highlight selected cell
@@ -918,7 +916,7 @@ void ObjectTileEditorPanel::DrawTileGridCanvas() {
     ImVec2 cell_min(canvas_pos.x + cell.rel_x * 8 * kScale,
                     canvas_pos.y + cell.rel_y * 8 * kScale);
     ImVec2 cell_max(cell_min.x + 8 * kScale, cell_min.y + 8 * kScale);
-    draw_list->AddRect(cell_min, cell_max, IM_COL32(255, 255, 0, 255), 0, 0,
+    draw_list->AddRect(cell_min, cell_max, IM_COL32(255, 255, 0, 255), 0.0f,
                        2.0f);
   }
 
@@ -1021,15 +1019,13 @@ void ObjectTileEditorPanel::DrawSourceSheet() {
   // Draw 8px grid
   for (int gx = 0; gx <= zelda3::ObjectTileEditor::kAtlasTilesPerRow; ++gx) {
     float line_x = atlas_pos.x + gx * 8 * kAtlasScale;
-    draw_list->AddLine(ImVec2(line_x, atlas_pos.y),
-                       ImVec2(line_x, atlas_pos.y + display_height),
-                       IM_COL32(64, 64, 64, 60));
+    draw_list->AddLineV(line_x, atlas_pos.y, atlas_pos.y + display_height,
+                        IM_COL32(64, 64, 64, 60));
   }
   for (int gy = 0; gy <= zelda3::ObjectTileEditor::kAtlasTileRows; ++gy) {
     float line_y = atlas_pos.y + gy * 8 * kAtlasScale;
-    draw_list->AddLine(ImVec2(atlas_pos.x, line_y),
-                       ImVec2(atlas_pos.x + display_width, line_y),
-                       IM_COL32(64, 64, 64, 60));
+    draw_list->AddLineH(atlas_pos.x, atlas_pos.x + display_width, line_y,
+                        IM_COL32(64, 64, 64, 60));
   }
 
   // Highlight selected source tile
@@ -1041,7 +1037,7 @@ void ObjectTileEditorPanel::DrawSourceSheet() {
     ImVec2 sel_min(atlas_pos.x + src_col * 8 * kAtlasScale,
                    atlas_pos.y + src_row * 8 * kAtlasScale);
     ImVec2 sel_max(sel_min.x + 8 * kAtlasScale, sel_min.y + 8 * kAtlasScale);
-    draw_list->AddRect(sel_min, sel_max, IM_COL32(0, 255, 255, 255), 0, 0,
+    draw_list->AddRect(sel_min, sel_max, IM_COL32(0, 255, 255, 255), 0.0f,
                        2.0f);
   }
 

@@ -26,6 +26,9 @@ class AreaGraphicsPanel : public EditorPanel {
   std::string GetDisplayName() const override { return "Graphics"; }
   std::string GetIcon() const override { return ICON_MD_IMAGE; }
   std::string GetEditorCategory() const override { return "Overworld"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::OptionalPopOut();
+  }
   float GetPreferredWidth() const override {
     // 128px × 2.0 scale + padding = 276px
     return 128 * 2.0f + 20.0f;

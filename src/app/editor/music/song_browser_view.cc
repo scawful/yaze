@@ -20,6 +20,28 @@ using yaze::gui::GetSuccessColor;
 using yaze::gui::GetWarningColor;
 using yaze::zelda3::music::MusicBank;
 
+namespace {
+
+gui::MenuItemSpec MakeSongCallbackMenuItem(
+    const char* label, const char* icon,
+    const std::function<void(int)>& callback, int song_index,
+    const char* unavailable_reason) {
+  gui::MenuItemSpec item(label, icon, [callback, song_index]() {
+    if (callback) {
+      callback(song_index);
+    }
+  });
+  item.enabled_condition = [has_cb = static_cast<bool>(callback)]() {
+    return has_cb;
+  };
+  if (!callback) {
+    item.tooltip = unavailable_reason;
+  }
+  return item;
+}
+
+}  // namespace
+
 void SongBrowserView::Draw(MusicBank& bank) {
   // Search filter
   ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
@@ -120,8 +142,12 @@ void SongBrowserView::Draw(MusicBank& bank) {
     }
   }
   ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_FILE_UPLOAD " Import")) {
-    // TODO: Implement SPC/MML import
+  {
+    gui::DisabledScope disabled_import(true);
+    ImGui::Button(ICON_MD_FILE_UPLOAD " Import");
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr("SPC/MML import is not yet implemented"));
   }
 
   ImGui::Separator();
@@ -152,7 +178,7 @@ void SongBrowserView::Draw(MusicBank& bank) {
         bool is_selected = (selected_song_index_ == i);
 
         // Push ID to avoid conflicts with same-named items across filter resets
-        ImGui::PushID(i);
+        gui::IdScope row_id(i);
         if (ImGui::Selectable(label.c_str(), is_selected)) {
           selected_song_index_ = i;
           if (on_song_selected_) {
@@ -170,14 +196,12 @@ void SongBrowserView::Draw(MusicBank& bank) {
         // Context menu for vanilla songs
         gui::ItemContextMenu(nullptr, [&, i]() {
           std::vector<gui::MenuItemSpec> items;
-          items.emplace_back("Open Tracker", ICON_MD_MUSIC_NOTE, [this, i]() {
-            if (on_open_tracker_)
-              on_open_tracker_(i);
-          });
-          items.emplace_back("Open Piano Roll", ICON_MD_PIANO, [this, i]() {
-            if (on_open_piano_roll_)
-              on_open_piano_roll_(i);
-          });
+          items.push_back(MakeSongCallbackMenuItem(
+              "Open Tracker", ICON_MD_MUSIC_NOTE, on_open_tracker_, i,
+              "Tracker view callback is not wired"));
+          items.push_back(MakeSongCallbackMenuItem(
+              "Open Piano Roll", ICON_MD_PIANO, on_open_piano_roll_, i,
+              "Piano roll callback is not wired"));
           items.back().separator_after = true;
           items.emplace_back("Duplicate as Custom", ICON_MD_FILE_COPY,
                              [this, &bank, i]() {
@@ -188,14 +212,11 @@ void SongBrowserView::Draw(MusicBank& bank) {
                                last_search_buffer_.clear();
                              });
           items.back().separator_after = true;
-          items.emplace_back("Export to ASM...", ICON_MD_FILE_DOWNLOAD,
-                             [this, i]() {
-                               if (on_export_asm_)
-                                 on_export_asm_(i);
-                             });
+          items.push_back(MakeSongCallbackMenuItem(
+              "Export to ASM...", ICON_MD_FILE_DOWNLOAD, on_export_asm_, i,
+              "ASM export is not wired in this view"));
           return items;
         });
-        ImGui::PopID();
       }
     }
   }
@@ -228,7 +249,7 @@ void SongBrowserView::Draw(MusicBank& bank) {
           bool is_selected = (selected_song_index_ == i);
 
           gui::StyleColorGuard text_guard(ImGuiCol_Text, GetSuccessColor());
-          ImGui::PushID(i);
+          gui::IdScope row_id(i);
           if (ImGui::Selectable(label.c_str(), is_selected)) {
             selected_song_index_ = i;
             if (on_song_selected_) {
@@ -246,14 +267,12 @@ void SongBrowserView::Draw(MusicBank& bank) {
           // Context menu for custom songs (includes delete/rename)
           gui::ItemContextMenu(nullptr, [&, i]() {
             std::vector<gui::MenuItemSpec> items;
-            items.emplace_back("Open Tracker", ICON_MD_MUSIC_NOTE, [this, i]() {
-              if (on_open_tracker_)
-                on_open_tracker_(i);
-            });
-            items.emplace_back("Open Piano Roll", ICON_MD_PIANO, [this, i]() {
-              if (on_open_piano_roll_)
-                on_open_piano_roll_(i);
-            });
+            items.push_back(MakeSongCallbackMenuItem(
+                "Open Tracker", ICON_MD_MUSIC_NOTE, on_open_tracker_, i,
+                "Tracker view callback is not wired"));
+            items.push_back(MakeSongCallbackMenuItem(
+                "Open Piano Roll", ICON_MD_PIANO, on_open_piano_roll_, i,
+                "Piano roll callback is not wired"));
             items.back().separator_after = true;
             items.emplace_back("Duplicate", ICON_MD_FILE_COPY,
                                [this, &bank, i]() {
@@ -275,16 +294,12 @@ void SongBrowserView::Draw(MusicBank& bank) {
                   }
                 });
             items.back().separator_after = true;
-            items.emplace_back("Export to ASM...", ICON_MD_FILE_DOWNLOAD,
-                               [this, i]() {
-                                 if (on_export_asm_)
-                                   on_export_asm_(i);
-                               });
-            items.emplace_back("Import from ASM...", ICON_MD_FILE_UPLOAD,
-                               [this, i]() {
-                                 if (on_import_asm_)
-                                   on_import_asm_(i);
-                               });
+            items.push_back(MakeSongCallbackMenuItem(
+                "Export to ASM...", ICON_MD_FILE_DOWNLOAD, on_export_asm_, i,
+                "ASM export is not wired in this view"));
+            items.push_back(MakeSongCallbackMenuItem(
+                "Import from ASM...", ICON_MD_FILE_UPLOAD, on_import_asm_, i,
+                "ASM import is not wired in this view"));
             items.back().separator_after = true;
             // Deleting a custom song has no undo; require confirmation.
             items.push_back(gui::MenuItemSpec::Destructive(
@@ -299,7 +314,6 @@ void SongBrowserView::Draw(MusicBank& bank) {
                 }));
             return items;
           });
-          ImGui::PopID();
         }
       }
     }

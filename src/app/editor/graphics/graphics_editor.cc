@@ -1288,10 +1288,12 @@ absl::Status GraphicsEditor::DrawCgxImport() {
 
   if (ImGui::Button(tr("Open CGX"))) {
     auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    cgx_file_name_ = filename;
-    cgx_file_path_ = std::filesystem::absolute(filename).string();
-    is_open_ = true;
-    cgx_loaded_ = true;
+    if (!filename.empty()) {
+      cgx_file_name_ = filename;
+      cgx_file_path_ = std::filesystem::absolute(filename).string();
+      is_open_ = true;
+      cgx_loaded_ = true;
+    }
   }
 
   if (ImGui::Button(tr("Copy CGX Path"))) {
@@ -1323,10 +1325,12 @@ absl::Status GraphicsEditor::DrawScrImport() {
 
   if (ImGui::Button(tr("Open SCR"))) {
     auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    scr_file_name_ = filename;
-    scr_file_path_ = std::filesystem::absolute(filename).string();
-    is_open_ = true;
-    scr_loaded_ = true;
+    if (!filename.empty()) {
+      scr_file_name_ = filename;
+      scr_file_path_ = std::filesystem::absolute(filename).string();
+      is_open_ = true;
+      scr_loaded_ = true;
+    }
   }
 
   InputInt(tr("SCR Mod"), &scr_mod_value_);
@@ -1366,24 +1370,26 @@ absl::Status GraphicsEditor::DrawPaletteControls() {
 
   if (ImGui::Button(tr("Open COL"))) {
     auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    col_file_name_ = filename;
-    col_file_path_ = std::filesystem::absolute(filename).string();
-    status_ = temp_rom_.LoadFromFile(col_file_path_);
-    auto col_data_ = gfx::GetColFileData(temp_rom_.mutable_data());
-    if (col_file_palette_group_.size() != 0) {
-      col_file_palette_group_.clear();
-    }
-    auto col_file_palette_group_status =
-        gfx::CreatePaletteGroupFromColFile(col_data_);
-    if (col_file_palette_group_status.ok()) {
-      col_file_palette_group_ = col_file_palette_group_status.value();
-    }
-    col_file_palette_ = gfx::SnesPalette(col_data_);
+    if (!filename.empty()) {
+      col_file_name_ = filename;
+      col_file_path_ = std::filesystem::absolute(filename).string();
+      status_ = temp_rom_.LoadFromFile(col_file_path_);
+      auto col_data_ = gfx::GetColFileData(temp_rom_.mutable_data());
+      if (col_file_palette_group_.size() != 0) {
+        col_file_palette_group_.clear();
+      }
+      auto col_file_palette_group_status =
+          gfx::CreatePaletteGroupFromColFile(col_data_);
+      if (col_file_palette_group_status.ok()) {
+        col_file_palette_group_ = col_file_palette_group_status.value();
+      }
+      col_file_palette_ = gfx::SnesPalette(col_data_);
 
-    // gigaleak dev format based code
-    decoded_col_ = gfx::DecodeColFile(col_file_path_);
-    col_file_ = true;
-    is_open_ = true;
+      // gigaleak dev format based code
+      decoded_col_ = gfx::DecodeColFile(col_file_path_);
+      col_file_ = true;
+      is_open_ = true;
+    }
   }
   HOVER_HINT(".COL, .BAK");
 
@@ -1414,10 +1420,12 @@ absl::Status GraphicsEditor::DrawObjImport() {
 
   if (ImGui::Button(tr("Open OBJ"))) {
     auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    obj_file_path_ = std::filesystem::absolute(filename).string();
-    status_ = temp_rom_.LoadFromFile(obj_file_path_);
-    is_open_ = true;
-    obj_loaded_ = true;
+    if (!filename.empty()) {
+      obj_file_path_ = std::filesystem::absolute(filename).string();
+      status_ = temp_rom_.LoadFromFile(obj_file_path_);
+      is_open_ = true;
+      obj_loaded_ = true;
+    }
   }
   HOVER_HINT(".OBJ, .BAK");
 
@@ -1432,16 +1440,17 @@ absl::Status GraphicsEditor::DrawTilemapImport() {
 
   if (ImGui::Button(tr("Open Tilemap"))) {
     auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    tilemap_file_path_ = std::filesystem::absolute(filename).string();
-    status_ = tilemap_rom_.LoadFromFile(tilemap_file_path_);
-    status_ = tilemap_rom_.LoadFromFile(tilemap_file_path_);
+    if (!filename.empty()) {
+      tilemap_file_path_ = std::filesystem::absolute(filename).string();
+      status_ = tilemap_rom_.LoadFromFile(tilemap_file_path_);
 
-    // Extract the high and low bytes from the file.
-    auto decomp_sheet = gfx::lc_lz2::DecompressV2(tilemap_rom_.data(), 0, 0x800,
-                                                  gfx::lc_lz2::kNintendoMode1,
-                                                  tilemap_rom_.size());
-    tilemap_loaded_ = true;
-    is_open_ = true;
+      // Extract the high and low bytes from the file.
+      auto decomp_sheet = gfx::lc_lz2::DecompressV2(
+          tilemap_rom_.data(), 0, 0x800, gfx::lc_lz2::kNintendoMode1,
+          tilemap_rom_.size());
+      tilemap_loaded_ = true;
+      is_open_ = true;
+    }
   }
   HOVER_HINT(".DAT, .BIN, .HEX");
 
@@ -1456,9 +1465,11 @@ absl::Status GraphicsEditor::DrawFileImport() {
 
   if (ImGui::Button(tr("Open BIN"))) {
     auto filename = util::FileDialogWrapper::ShowOpenFileDialog();
-    file_path_ = filename;
-    status_ = temp_rom_.LoadFromFile(file_path_);
-    is_open_ = true;
+    if (!filename.empty()) {
+      file_path_ = filename;
+      status_ = temp_rom_.LoadFromFile(file_path_);
+      is_open_ = true;
+    }
   }
   HOVER_HINT(".BIN, .HEX");
 

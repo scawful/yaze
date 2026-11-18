@@ -2,6 +2,7 @@
 #define YAZE_APP_ZELDA3_SCREEN_DUNGEON_MAP_H
 
 #include <array>
+#include <cstdint>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -67,16 +68,19 @@ struct DungeonMap {
   unsigned short boss_room = 0xFFFF;
   unsigned char nbr_of_floor = 0;
   unsigned char nbr_of_basement = 0;
+  uint8_t floor_backdrop_flags = 0;
   std::vector<std::array<uint8_t, kNumRooms>> floor_rooms;
   std::vector<std::array<uint8_t, kNumRooms>> floor_gfx;
 
   DungeonMap(unsigned short boss_room, unsigned char nbr_of_floor,
              unsigned char nbr_of_basement,
              const std::vector<std::array<uint8_t, kNumRooms>>& floor_rooms,
-             const std::vector<std::array<uint8_t, kNumRooms>>& floor_gfx)
+             const std::vector<std::array<uint8_t, kNumRooms>>& floor_gfx,
+             uint8_t floor_backdrop_flags = 0)
       : boss_room(boss_room),
         nbr_of_floor(nbr_of_floor),
         nbr_of_basement(nbr_of_basement),
+        floor_backdrop_flags(floor_backdrop_flags),
         floor_rooms(floor_rooms),
         floor_gfx(floor_gfx) {}
 };

@@ -458,12 +458,11 @@ void TileSelectorWidget::DrawGridLines(float tile_display_size) const {
   const float bottom = grid_min.y + last_row * tile_display_size;
   for (int column = 0; column <= config_.tiles_per_row; ++column) {
     const float x = grid_min.x + column * tile_display_size;
-    draw_list->AddLine(ImVec2(x, top), ImVec2(x, bottom), kGridColor);
+    draw_list->AddLineV(x, top, bottom, kGridColor);
   }
   for (int row = first_row; row <= last_row; ++row) {
     const float y = grid_min.y + row * tile_display_size;
-    draw_list->AddLine(ImVec2(grid_min.x, y), ImVec2(grid_max.x, y),
-                       kGridColor);
+    draw_list->AddLineH(grid_min.x, grid_max.x, y, kGridColor);
   }
 }
 
@@ -483,7 +482,7 @@ void TileSelectorWidget::DrawHighlight(float tile_display_size) const {
                         tile_min.y + tile_display_size);
   draw_list->AddRect(tile_min, tile_max,
                      ImGui::ColorConvertFloat4ToU32(config_.highlight_color),
-                     0.0f, 0, 1.5f);
+                     0.0f, 1.5f);
 }
 
 void TileSelectorWidget::DrawTileIdLabels(float) const {

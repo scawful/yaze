@@ -134,7 +134,7 @@ int DrawSheet(const char* id, const std::vector<uint8_t>& pixels,
     const ImVec2 a(origin.x + (tile % 16) * 8 * scale,
                    origin.y + (tile / 16) * 8 * scale);
     draw->AddRect(a, ImVec2(a.x + 8 * scale, a.y + 8 * scale),
-                  IM_COL32(255, 210, 55, 255), 0.f, 0, 2.f);
+                  IM_COL32(255, 210, 55, 255), 0.f, 2.f);
   }
   if (ImGui::IsItemHovered()) {
     const auto mouse = ImGui::GetIO().MousePos;

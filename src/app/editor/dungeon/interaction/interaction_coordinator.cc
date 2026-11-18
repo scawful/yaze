@@ -1198,7 +1198,7 @@ void InteractionCoordinator::DrawMultiEntitySelectionHighlights() {
     border.w = (i == 0) ? 0.95f : 0.72f;
 
     draw_list->AddRectFilled(start, end, ImGui::GetColorU32(fill));
-    draw_list->AddRect(start, end, ImGui::GetColorU32(border), 0.0f, 0,
+    draw_list->AddRect(start, end, ImGui::GetColorU32(border), 0.0f,
                        (i == 0) ? 2.2f : 1.6f);
     draw_list->AddText(ImVec2(start.x, start.y - 14.0f * scale),
                        ImGui::GetColorU32(theme.text_primary),

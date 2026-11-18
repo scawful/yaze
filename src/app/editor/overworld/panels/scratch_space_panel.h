@@ -26,6 +26,9 @@ class ScratchSpacePanel : public EditorPanel {
   std::string GetDisplayName() const override { return "Scratch"; }
   std::string GetIcon() const override { return ICON_MD_DRAW; }
   std::string GetEditorCategory() const override { return "Overworld"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::OptionalPopOut();
+  }
   void Draw(bool* p_open) override;
 };
 

@@ -1117,9 +1117,8 @@ void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,
         navigator_tools_fraction_ = std::clamp(
             navigator_tools_fraction_ + ImGui::GetIO().MouseDelta.y / available,
             .20f, .65f);
-      ImGui::GetWindowDrawList()->AddLine(
-          ImVec2(divider.x, divider.y + 3),
-          ImVec2(ImGui::GetItemRectMax().x, divider.y + 3),
+      ImGui::GetWindowDrawList()->AddLineH(
+          divider.x, ImGui::GetItemRectMax().x, divider.y + 3,
           ImGui::GetColorU32(ImGuiCol_Separator));
     }
     const auto header = [](const char* id, const char* label, bool& expanded) {

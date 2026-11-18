@@ -455,7 +455,7 @@ void EditorSelectionDialog::DrawEditorPanel(const EditorInfo& info, int index,
   draw_list->AddRect(
       cursor_pos,
       ImVec2(cursor_pos.x + card_size.x, cursor_pos.y + card_size.y),
-      border_color, rounding, 0, border_thickness);
+      border_color, rounding, border_thickness);
 
   // Recent indicator badge
   if (is_recent) {

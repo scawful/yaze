@@ -1053,7 +1053,10 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
 
     animator.ApplyPanelTransitionPre(prefixed_panel_id);
     if (window.Begin(visibility_flag)) {
+      ImGuiErrorRecoveryState error_state{};
+      ImGui::ErrorRecoveryStoreState(&error_state);
       panel->DrawWithLazyInit(visibility_flag);
+      ImGui::ErrorRecoveryTryToRecoverWindowState(&error_state);
     }
     window.End();
     animator.ApplyPanelTransitionPost(prefixed_panel_id);

@@ -54,9 +54,9 @@ void GroupSeparator() {
   ImGui::SameLine(0, 6.0f);
   const ImVec2 pos = ImGui::GetCursorScreenPos();
   const float height = ImGui::GetFrameHeight();
-  ImGui::GetWindowDrawList()->AddLine(ImVec2(pos.x, pos.y + 3.0f),
-                                      ImVec2(pos.x, pos.y + height - 3.0f),
-                                      ImGui::GetColorU32(ImGuiCol_Separator));
+  ImGui::GetWindowDrawList()->AddLineV(pos.x, pos.y + 3.0f,
+                                       pos.y + height - 3.0f,
+                                       ImGui::GetColorU32(ImGuiCol_Separator));
   ImGui::Dummy(ImVec2(1.0f, 0.0f));
   ImGui::SameLine(0, 6.0f);
 }

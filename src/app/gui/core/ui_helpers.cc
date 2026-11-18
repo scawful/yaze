@@ -1,11 +1,15 @@
 #include "app/gui/core/ui_helpers.h"
 #include "util/i18n/tr.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdarg>
+#include <cstdio>
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -707,6 +711,238 @@ bool IconCombo(const char* icon, const char* label, int* current,
 
 std::string MakePanelTitle(const std::string& title) {
   return title;
+}
+
+// ============================================================================
+// Shared UX Micro-Primitives
+// ============================================================================
+
+void DisabledTooltip(const char* reason) {
+  if (reason && reason[0] != '\0' &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", reason);
+  }
+}
+
+bool EditorKeyGuard::CanProcessShortcuts(bool require_window_focused) {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return false;
+  }
+  if (ImGui::GetIO().WantTextInput) {
+    return false;
+  }
+  if (ImGui::IsPopupOpen(
+          "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+    return false;
+  }
+  if (require_window_focused) {
+    if (ImGui::GetCurrentWindowRead() == nullptr ||
+        !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool EditorKeyGuard::IsModifierHeld() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return false;
+  }
+  const ImGuiIO& io = ImGui::GetIO();
+  return io.KeyCtrl || io.KeyAlt || io.KeySuper;
+}
+
+bool SearchBox(const char* id, char* buffer, size_t buffer_size,
+               const char* hint, float width) {
+  if (!buffer || buffer_size == 0) {
+    return false;
+  }
+
+  IdScope scope(id && id[0] != '\0' ? id : "##SearchBox");
+  ImGui::BeginGroup();
+
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const bool has_text = buffer[0] != '\0';
+  const float button_size = ImGui::GetFrameHeight();
+  const float clear_reserve =
+      has_text ? (button_size + style.ItemInnerSpacing.x) : 0.0f;
+
+  if (width > 0.0f) {
+    ImGui::SetNextItemWidth(width);
+  } else {
+    const float avail = ImGui::GetContentRegionAvail().x;
+    if (avail > clear_reserve + 1.0f) {
+      ImGui::SetNextItemWidth(avail - clear_reserve);
+    }
+  }
+
+  bool changed = ImGui::InputTextWithHint("##input", hint ? hint : "", buffer,
+                                          buffer_size);
+
+  if (has_text) {
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    if (ImGui::Button(ICON_MD_CLOSE "##clear", ImVec2(button_size, 0.0f))) {
+      buffer[0] = '\0';
+      changed = true;
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Clear");
+    }
+  }
+
+  ImGui::EndGroup();
+  return changed;
+}
+
+bool ZoomControl(const char* id, float* zoom, float min_zoom, float max_zoom,
+                 float step, float default_zoom) {
+  if (!zoom) {
+    return false;
+  }
+
+  const float lo = std::min(min_zoom, max_zoom);
+  const float hi = std::max(min_zoom, max_zoom);
+  const float effective_step = step > 0.0f ? step : 0.25f;
+  const float reset_zoom = std::clamp(default_zoom, lo, hi);
+  const float previous_zoom = *zoom;
+  const float clamped_current = std::clamp(previous_zoom, lo, hi);
+  constexpr float kEps = 1e-5f;
+
+  float next_zoom = previous_zoom;
+  bool interacted = false;
+
+  IdScope scope(id && id[0] != '\0' ? id : "##ZoomControl");
+  ImGui::BeginGroup();
+
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float button_w = ImGui::GetFrameHeight();
+  const bool at_min = clamped_current <= lo + kEps;
+  const bool at_max = clamped_current >= hi - kEps;
+
+  {
+    DisabledScope min_guard(at_min);
+    if (ImGui::Button("-", ImVec2(button_w, 0.0f))) {
+      next_zoom = std::clamp(clamped_current - effective_step, lo, hi);
+      interacted = true;
+    }
+  }
+  DisabledTooltip(at_min ? "Minimum zoom" : "Zoom out");
+
+  ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+  char pct_text[32];
+  std::snprintf(pct_text, sizeof(pct_text), "%d%%",
+                static_cast<int>(std::lround(clamped_current * 100.0f)));
+  char reset_label[48];
+  std::snprintf(reset_label, sizeof(reset_label), "%s###reset", pct_text);
+  const float pct_w =
+      std::max(ImGui::CalcTextSize("800%").x, ImGui::CalcTextSize(pct_text).x) +
+      style.FramePadding.x * 2.0f;
+  if (ImGui::Button(reset_label, ImVec2(pct_w, 0.0f))) {
+    next_zoom = reset_zoom;
+    interacted = true;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Reset zoom to %d%%",
+                      static_cast<int>(std::lround(reset_zoom * 100.0f)));
+  }
+
+  ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+  {
+    DisabledScope max_guard(at_max);
+    if (ImGui::Button("+", ImVec2(button_w, 0.0f))) {
+      next_zoom = std::clamp(clamped_current + effective_step, lo, hi);
+      interacted = true;
+    }
+  }
+  DisabledTooltip(at_max ? "Maximum zoom" : "Zoom in");
+
+  ImGui::EndGroup();
+
+  if (interacted && std::fabs(next_zoom - previous_zoom) > kEps) {
+    *zoom = next_zoom;
+    return true;
+  }
+  return false;
+}
+
+void SaveScopeBanner(const char* scope_label, const char* detail) {
+  if (!ImGui::GetCurrentContext() || !scope_label || scope_label[0] == '\0') {
+    return;
+  }
+
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const ImVec4 bg = GetSurfaceContainerVec4();
+  ImVec4 border = ResolveSemanticColor(SemanticColor::Info);
+  border.w *= 0.45f;
+  const ImVec4 icon_color = ResolveSemanticColor(SemanticColor::Info);
+  const ImVec4 label_color = ResolveSemanticColor(SemanticColor::OnSurface);
+  const ImVec4 detail_color =
+      ResolveSemanticColor(SemanticColor::OnSurfaceVariant);
+
+  const ImVec2 pad(style.FramePadding.x * 1.5f, style.FramePadding.y);
+  const float avail_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+  const float inner_w = std::max(1.0f, avail_w - pad.x * 2.0f);
+  const float gap = style.ItemInnerSpacing.x;
+  const ImVec2 icon_size = ImGui::CalcTextSize(ICON_MD_SAVE);
+  const ImVec2 label_size = ImGui::CalcTextSize(scope_label);
+  const float header_w = icon_size.x + gap + label_size.x;
+  const float line_h = std::max(icon_size.y, label_size.y);
+
+  const bool has_detail = detail != nullptr && detail[0] != '\0';
+  bool inline_detail = false;
+  float detail_h = 0.0f;
+  if (has_detail) {
+    const ImVec2 detail_size = ImGui::CalcTextSize(detail);
+    if (header_w + style.ItemSpacing.x + detail_size.x <= inner_w) {
+      inline_detail = true;
+      detail_h = detail_size.y;
+    } else {
+      detail_h = ImGui::CalcTextSize(detail, nullptr, false, inner_w).y;
+    }
+  }
+
+  const float content_h =
+      has_detail
+          ? (inline_detail ? std::max(line_h, detail_h)
+                           : line_h + style.ItemSpacing.y * 0.5f + detail_h)
+          : line_h;
+  const float total_h = content_h + pad.y * 2.0f;
+
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  ImGui::Dummy(ImVec2(avail_w, total_h));
+  const ImVec2 rect_max(origin.x + avail_w, origin.y + total_h);
+  if (!ImGui::IsRectVisible(origin, rect_max)) {
+    return;
+  }
+
+  ImDrawList* draw_list = ImGui::GetWindowDrawList();
+  draw_list->AddRectFilled(origin, rect_max, ImGui::GetColorU32(bg),
+                           style.FrameRounding);
+  draw_list->AddRect(origin, rect_max, ImGui::GetColorU32(border),
+                     style.FrameRounding, 1.0f);
+
+  ImFont* font = ImGui::GetFont();
+  const float font_size = ImGui::GetFontSize();
+  const ImVec2 icon_pos(origin.x + pad.x, origin.y + pad.y);
+  const ImVec2 label_pos(icon_pos.x + icon_size.x + gap, origin.y + pad.y);
+  draw_list->AddText(font, font_size, icon_pos, ImGui::GetColorU32(icon_color),
+                     ICON_MD_SAVE);
+  draw_list->AddText(font, font_size, label_pos,
+                     ImGui::GetColorU32(label_color), scope_label);
+  if (has_detail) {
+    if (inline_detail) {
+      const ImVec2 detail_pos(label_pos.x + label_size.x + style.ItemSpacing.x,
+                              origin.y + pad.y);
+      draw_list->AddText(font, font_size, detail_pos,
+                         ImGui::GetColorU32(detail_color), detail);
+    } else {
+      const ImVec2 detail_pos(origin.x + pad.x, origin.y + pad.y + line_h +
+                                                    style.ItemSpacing.y * 0.5f);
+      draw_list->AddText(font, font_size, detail_pos,
+                         ImGui::GetColorU32(detail_color), detail, nullptr,
+                         inner_w);
+    }
+  }
 }
 
 }  // namespace gui

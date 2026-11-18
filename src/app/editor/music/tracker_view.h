@@ -3,8 +3,8 @@
 
 #include <functional>
 
-#include "zelda3/music/song_data.h"
 #include "zelda3/music/music_bank.h"
+#include "zelda3/music/song_data.h"
 
 namespace yaze {
 namespace editor {
@@ -33,20 +33,28 @@ class TrackerView {
   /**
    * @brief Set callback for when edits occur (to trigger undo save)
    */
-  void SetOnEditCallback(std::function<void()> callback) { on_edit_ = callback; }
+  void SetOnEditCallback(std::function<void()> callback) {
+    on_edit_ = callback;
+  }
 
  private:
   // UI Helper methods
   void DrawToolbar(MusicSong* song);
   void DrawGrid(MusicSong* song, const MusicBank* bank);
   void DrawChannelHeader(int channel_idx);
-  void DrawEventCell(MusicTrack& track, int event_index, int channel_idx, uint16_t tick, const MusicBank* bank);
+  void DrawEventCell(MusicTrack& track, int event_index, int channel_idx,
+                     uint16_t tick, const MusicBank* bank);
 
   // State
   int current_tick_ = 0;
   float row_height_ = 20.0f;
   bool follow_playback_ = false;
   int ticks_per_row_ = 18;
+  int base_octave_ = 4;
+
+  // Edit popup state (seeded when opening popup, not overwritten each frame)
+  int edit_pitch_ = kNoteMinPitch + 36;
+  int edit_duration_ = kDurationSixteenth;
 
   // Selection
   int selected_row_ = 0;
@@ -58,7 +66,7 @@ class TrackerView {
   void HandleKeyboardInput(MusicSong* song);
   void HandleNavigation();
   void HandleEditShortcuts(MusicSong* song);
-  
+
   // Editing callbacks
   std::function<void()> on_edit_;
 };

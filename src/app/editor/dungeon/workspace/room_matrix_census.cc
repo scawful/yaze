@@ -238,8 +238,7 @@ bool RoomMatrixCensusOverlay::DrawChip(const char* id,
                                      : ImGuiCol_FrameBg];
   draw_list->AddRectFilled(pos, max, ImGui::ColorConvertFloat4ToU32(bg), 4.0f);
   if (active) {
-    draw_list->AddRect(pos, max, ImGui::GetColorU32(ImGuiCol_Text), 4.0f, 0,
-                       1.5f);
+    draw_list->AddRect(pos, max, ImGui::GetColorU32(ImGuiCol_Text), 4.0f, 1.5f);
   }
   const float fitted_pad = std::min(pad_x, size.x * 0.5f);
   const float fitted_swatch =
@@ -252,7 +251,7 @@ bool RoomMatrixCensusOverlay::DrawChip(const char* id,
     draw_list->AddRectFilled(swatch_min, swatch_max,
                              ImGui::ColorConvertFloat4ToU32(kUnownedColor));
     draw_list->AddRect(swatch_min, swatch_max,
-                       ImGui::ColorConvertFloat4ToU32(swatch), 0.0f, 0, 2.0f);
+                       ImGui::ColorConvertFloat4ToU32(swatch), 0.0f, 2.0f);
   } else {
     draw_list->AddRectFilled(swatch_min, swatch_max,
                              ImGui::ColorConvertFloat4ToU32(swatch), 2.0f);

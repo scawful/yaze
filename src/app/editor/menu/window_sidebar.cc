@@ -816,10 +816,10 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
 
   ImVec4 handle_color = gui::GetOutlineVec4();
   handle_color.w = handle_active ? 0.95f : (handle_hovered ? 0.72f : 0.35f);
-  ImGui::GetWindowDrawList()->AddLine(
-      ImVec2(panel_pos.x + panel_width - 1.0f, panel_pos.y),
-      ImVec2(panel_pos.x + panel_width - 1.0f, panel_pos.y + panel_draw_height),
-      ImGui::GetColorU32(handle_color), handle_active ? 2.0f : 1.0f);
+  ImGui::GetWindowDrawList()->AddLineV(
+      panel_pos.x + panel_width - 1.0f, panel_pos.y,
+      panel_pos.y + panel_draw_height, ImGui::GetColorU32(handle_color),
+      handle_active ? 2.0f : 1.0f);
 }
 
 }  // namespace editor

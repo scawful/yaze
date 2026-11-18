@@ -482,7 +482,7 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
       draw_list->AddRect(
           card_pos,
           ImVec2(card_pos.x + card_width, card_pos.y + kDoorCardHeight),
-          ImGui::GetColorU32(theme.selection_primary), 4.0f, 0, 2.0f);
+          ImGui::GetColorU32(theme.selection_primary), 4.0f, 2.0f);
     }
 
     if (ImGui::IsItemHovered()) {

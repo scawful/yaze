@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_SCREEN_EDITOR_H
 
 #include <array>
+#include <cstdint>
 #include <memory>
 
 #include "absl/status/status.h"
@@ -145,6 +146,8 @@ class ScreenEditor : public Editor {
   bool HasValidDungeonFloorSelection(int floor) const;
 
   absl::Status ChangeDungeonMapFloorCount(bool basement, bool add);
+  absl::Status CopyCurrentDungeonFloor();
+  absl::Status PasteDungeonFloor();
 
   // Undo/redo helpers
   ScreenSnapshot CaptureDungeonMapSnapshot() const;
@@ -181,8 +184,9 @@ class ScreenEditor : public Editor {
   int floor_number = 1;
   bool select_floor_tab_ = true;
 
-  bool copy_button_pressed = false;
-  bool paste_button_pressed = false;
+  std::array<uint8_t, zelda3::kNumRooms> copied_floor_rooms_{};
+  std::array<uint8_t, zelda3::kNumRooms> copied_floor_gfx_{};
+  bool has_copied_floor_ = false;
 
   zelda3::DungeonMapLabels dungeon_map_labels_;
 

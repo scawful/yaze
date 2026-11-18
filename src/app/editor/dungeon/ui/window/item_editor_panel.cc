@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "absl/strings/str_format.h"
@@ -208,14 +209,16 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
     ImGui::PushID(static_cast<int>(i));
 
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    if (is_selected) {
-      ImGui::PushStyleColor(ImGuiCol_Button, theme.dungeon_selection_primary);
-    }
-    const bool picked =
-        ImGui::Button("##item_btn", ImVec2(item_size, item_size));
-    gui::AutoRegisterLastItem("button", absl::StrFormat("place_item_%02X", i));
-    if (is_selected) {
-      ImGui::PopStyleColor();
+    bool picked = false;
+    {
+      std::optional<gui::StyleColorGuard> selected_guard;
+      if (is_selected) {
+        selected_guard.emplace(ImGuiCol_Button,
+                               theme.dungeon_selection_primary);
+      }
+      picked = ImGui::Button("##item_btn", ImVec2(item_size, item_size));
+      gui::AutoRegisterLastItem("button",
+                                absl::StrFormat("place_item_%02X", i));
     }
     if (picked && can_edit) {
       selected_item_id_ = static_cast<int>(i);
@@ -271,7 +274,7 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
       ImVec2 max = ImVec2(p0.x + item_size, p0.y + item_size);
       ImU32 sel_color =
           ImGui::ColorConvertFloat4ToU32(theme.dungeon_selection_primary);
-      draw_list->AddRect(min, max, sel_color, 2.0f, 0, 2.0f);
+      draw_list->AddRect(min, max, sel_color, 2.0f, 2.0f);
     }
 
     ImGui::PopID();

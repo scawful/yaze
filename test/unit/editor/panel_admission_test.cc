@@ -263,9 +263,9 @@ TEST(PanelAdmissionAllowlistTest, EntriesAreUniqueAndExplained) {
 }
 
 TEST(PanelAdmissionAuditTest, DeferredDeclarationsAreToleratedOnlyForTheirIds) {
-  // Frozen-directory panels (Overworld) may stay undeclared for now.
-  ASSERT_TRUE(IsPolicyDeclarationDeferred("overworld.tile16_editor"));
-  EXPECT_TRUE(AuditOne("overworld.tile16_editor", std::nullopt).empty());
+  EXPECT_TRUE(DeferredPolicyDeclarations().empty());
+  EXPECT_FALSE(IsPolicyDeclarationDeferred("overworld.tile16_editor"));
+  EXPECT_EQ(AuditOne("overworld.tile16_editor", std::nullopt).size(), 1u);
   // Any other undeclared window is still reported.
   EXPECT_EQ(AuditOne("test.not_deferred", std::nullopt).size(), 1u);
 }

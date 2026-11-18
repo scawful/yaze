@@ -18,6 +18,10 @@ class OverworldItemListPanel : public EditorPanel {
   std::string GetDisplayName() const override { return "Item List"; }
   std::string GetIcon() const override { return ICON_MD_LIST; }
   std::string GetEditorCategory() const override { return "Overworld"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::EmbeddedTool().WithHost(
+        "Overworld canvas entity context menu");
+  }
   std::string GetShortcutHint() const override { return "Ctrl+Shift+I"; }
   int GetPriority() const override { return 26; }
   std::string GetWorkflowGroup() const override { return "Editors"; }

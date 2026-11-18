@@ -1041,9 +1041,8 @@ void RightDrawerManager::Draw() {
 
       ImVec4 handle_color = gui::GetOutlineVec4();
       handle_color.w = handle_active ? 0.95f : (handle_hovered ? 0.72f : 0.35f);
-      ImGui::GetWindowDrawList()->AddLine(
-          ImVec2(win_pos.x, win_pos.y),
-          ImVec2(win_pos.x, win_pos.y + win_height),
+      ImGui::GetWindowDrawList()->AddLineV(
+          win_pos.x, win_pos.y, win_pos.y + win_height,
           ImGui::GetColorU32(handle_color), handle_active ? 2.0f : 1.0f);
     }
   }
@@ -1345,8 +1344,8 @@ void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   draw_list->AddRectFilled(nav_min, nav_max,
                            ImGui::GetColorU32(gui::GetSurfaceContainerVec4()));
-  draw_list->AddLine(ImVec2(nav_min.x, nav_max.y), ImVec2(nav_max.x, nav_max.y),
-                     ImGui::GetColorU32(gui::GetOutlineVec4()), 1.0f);
+  draw_list->AddLineH(nav_min.x, nav_max.x, nav_max.y,
+                      ImGui::GetColorU32(gui::GetOutlineVec4()));
 
   const auto catalog = GetDrawerCatalog();
   const size_t count = catalog.size();
@@ -1872,8 +1871,6 @@ void RightDrawerManager::DrawEditorSpecificShortcuts() {
                       absl::StrFormat("%s+V", ctrl));
       DrawShortcutRow("dungeon.object.delete", "Delete selection", "Delete");
       DrawPanelValue("Arrow Keys", "Move Object");
-      DrawPanelValue("G", "Toggle Grid");
-      DrawPanelValue("L", "Cycle Layers");
       ImGui::Unindent(8.0f);
       break;
 

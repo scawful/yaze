@@ -26,6 +26,9 @@ class MapPropertiesPanel : public EditorPanel {
   std::string GetDisplayName() const override { return "Map Properties"; }
   std::string GetIcon() const override { return ICON_MD_TUNE; }
   std::string GetEditorCategory() const override { return "Overworld"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::OptionalPopOut();
+  }
   std::string GetShortcutHint() const override { return "M"; }
   bool PrefersFloating() const override { return true; }
   float GetPreferredWidth() const override { return 360.0f; }

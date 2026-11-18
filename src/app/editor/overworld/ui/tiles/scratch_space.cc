@@ -20,6 +20,7 @@
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 #include "util/macro.h"
@@ -461,20 +462,23 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   const ImVec2 grid_max(grid_min.x + page.width * cell_size,
                         grid_min.y + page.height * cell_size);
 
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+
   // Draw grid lines
   if (map_blockset_loaded_) {
-    constexpr ImU32 kGridColor = IM_COL32(200, 200, 200, 45);
+    const ImU32 grid_color = ImGui::GetColorU32(
+        static_cast<ImVec4>(theme.editor_grid.WithAlpha(45.0f / 255.0f)));
     for (int col = 0; col <= page.width; ++col) {
       const float x = grid_min.x + col * cell_size;
-      canvas.draw_list->AddLine(ImVec2(x, grid_min.y), ImVec2(x, grid_max.y),
-                                kGridColor);
+      canvas.draw_list->AddLineV(x, grid_min.y, grid_max.y, grid_color);
     }
     for (int row = 0; row <= page.height; ++row) {
       const float y = grid_min.y + row * cell_size;
-      canvas.draw_list->AddLine(ImVec2(grid_min.x, y), ImVec2(grid_max.x, y),
-                                kGridColor);
+      canvas.draw_list->AddLineH(grid_min.x, grid_max.x, y, grid_color);
     }
-    canvas.draw_list->AddRect(grid_min, grid_max, IM_COL32(255, 255, 255, 60));
+    canvas.draw_list->AddRect(grid_min, grid_max,
+                              ImGui::GetColorU32(static_cast<ImVec4>(
+                                  theme.border.WithAlpha(60.0f / 255.0f))));
   }
 
   // Render existing selection rectangle if active
@@ -483,10 +487,15 @@ absl::Status OverworldEditor::DrawScratchSpace() {
     const float y0 = grid_min.y + scratch_select_min_.y * cell_size;
     const float x1 = grid_min.x + (scratch_select_max_.x + 1.0f) * cell_size;
     const float y1 = grid_min.y + (scratch_select_max_.y + 1.0f) * cell_size;
-    canvas.draw_list->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1),
-                                    IM_COL32(80, 140, 240, 50));
-    canvas.draw_list->AddRect(ImVec2(x0, y0), ImVec2(x1, y1),
-                              IM_COL32(255, 255, 255, 220), 0.0f, 0, 2.0f);
+    canvas.draw_list->AddRectFilled(
+        ImVec2(x0, y0), ImVec2(x1, y1),
+        ImGui::GetColorU32(static_cast<ImVec4>(
+            theme.editor_selection.WithAlpha(50.0f / 255.0f))));
+    canvas.draw_list->AddRect(
+        ImVec2(x0, y0), ImVec2(x1, y1),
+        ImGui::GetColorU32(
+            static_cast<ImVec4>(theme.text_primary.WithAlpha(220.0f / 255.0f))),
+        0.0f, 2.0f);
   }
 
   if (scratch_selecting_ || (canvas.hovered && map_blockset_loaded_)) {
@@ -519,10 +528,14 @@ absl::Status OverworldEditor::DrawScratchSpace() {
       const float y0 = grid_min.y + min_y * cell_size;
       const float x1 = grid_min.x + (max_x + 1.0f) * cell_size;
       const float y1 = grid_min.y + (max_y + 1.0f) * cell_size;
-      canvas.draw_list->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1),
-                                      IM_COL32(100, 160, 255, 70));
-      canvas.draw_list->AddRect(ImVec2(x0, y0), ImVec2(x1, y1),
-                                IM_COL32(255, 255, 255, 255), 0.0f, 0, 2.0f);
+      canvas.draw_list->AddRectFilled(
+          ImVec2(x0, y0), ImVec2(x1, y1),
+          ImGui::GetColorU32(
+              static_cast<ImVec4>(theme.info.WithAlpha(70.0f / 255.0f))));
+      canvas.draw_list->AddRect(
+          ImVec2(x0, y0), ImVec2(x1, y1),
+          ImGui::GetColorU32(static_cast<ImVec4>(theme.text_primary)), 0.0f,
+          2.0f);
     }
 
     if (scratch_selecting_ && !IsMouseDown(ImGuiMouseButton_Right)) {
@@ -574,6 +587,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
             const float atlas_h =
                 static_cast<float>(tile16_blockset_.atlas.height());
             if (atlas_w > 0.0f && atlas_h > 0.0f) {
+              const ImU32 preview_tint = ImGui::GetColorU32(static_cast<ImVec4>(
+                  gui::Color{1.0f, 1.0f, 1.0f, 170.0f / 255.0f}));
               for (int by = 0; by < active_brush->height; ++by) {
                 for (int bx = 0; bx < active_brush->width; ++bx) {
                   if (x + bx < 0 || x + bx >= page.width || y + by < 0 ||
@@ -603,14 +618,16 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                       (ImTextureID)(intptr_t)tile16_blockset_.atlas.texture(),
                       ImVec2(tx0, ty0),
                       ImVec2(tx0 + cell_size, ty0 + cell_size),
-                      ImVec2(uv0_x, uv0_y), ImVec2(uv1_x, uv1_y),
-                      IM_COL32(255, 255, 255, 170));
+                      ImVec2(uv0_x, uv0_y), ImVec2(uv1_x, uv1_y), preview_tint);
                 }
               }
             }
           }
-          canvas.draw_list->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1),
-                                    IM_COL32(255, 220, 50, 220), 0.0f, 0, 2.0f);
+          canvas.draw_list->AddRect(
+              ImVec2(bx0, by0), ImVec2(bx1, by1),
+              ImGui::GetColorU32(static_cast<ImVec4>(
+                  theme.selection_primary.WithAlpha(220.0f / 255.0f))),
+              0.0f, 2.0f);
 
           if (IsMouseClicked(ImGuiMouseButton_Left)) {
             BeginScratchEdit();
@@ -627,7 +644,9 @@ absl::Status OverworldEditor::DrawScratchSpace() {
           const float hy0 = grid_min.y + y * cell_size;
           canvas.draw_list->AddRect(
               ImVec2(hx0, hy0), ImVec2(hx0 + cell_size, hy0 + cell_size),
-              IM_COL32(255, 255, 255, 180), 0.0f, 0, 1.5f);
+              ImGui::GetColorU32(static_cast<ImVec4>(
+                  theme.editor_cursor.WithAlpha(180.0f / 255.0f))),
+              0.0f, 1.5f);
 
           if (IsMouseClicked(ImGuiMouseButton_Left)) {
             BeginScratchEdit();

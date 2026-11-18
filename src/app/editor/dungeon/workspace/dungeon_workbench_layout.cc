@@ -62,10 +62,10 @@ bool DrawDungeonWorkbenchVerticalSplitter(const char* id, float height,
 
   ImVec4 splitter_color = gui::GetOutlineVec4();
   splitter_color.w = active ? 0.95f : (hovered ? 0.72f : 0.35f);
-  ImGui::GetWindowDrawList()->AddLine(
-      ImVec2(splitter_pos.x + splitter_width * 0.5f, splitter_pos.y),
-      ImVec2(splitter_pos.x + splitter_width * 0.5f, splitter_pos.y + height),
-      ImGui::GetColorU32(splitter_color), active ? 2.0f : 1.0f);
+  ImGui::GetWindowDrawList()->AddLineV(splitter_pos.x + splitter_width * 0.5f,
+                                       splitter_pos.y, splitter_pos.y + height,
+                                       ImGui::GetColorU32(splitter_color),
+                                       active ? 2.0f : 1.0f);
   return collapse_requested;
 }
 

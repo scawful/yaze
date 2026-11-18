@@ -221,11 +221,10 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
     ImVec4 splitter_color = gui::GetOutlineVec4();
     splitter_color.w =
         splitter_active ? 0.95f : (splitter_hovered ? 0.72f : 0.35f);
-    ImGui::GetWindowDrawList()->AddLine(
-        ImVec2(splitter_pos.x + splitter_width * 0.5f, splitter_pos.y),
-        ImVec2(splitter_pos.x + splitter_width * 0.5f,
-               splitter_pos.y + content_height),
-        ImGui::GetColorU32(splitter_color), splitter_active ? 2.0f : 1.0f);
+    ImGui::GetWindowDrawList()->AddLineV(
+        splitter_pos.x + splitter_width * 0.5f, splitter_pos.y,
+        splitter_pos.y + content_height, ImGui::GetColorU32(splitter_color),
+        splitter_active ? 2.0f : 1.0f);
 
     ImGui::SameLine(0.0f, 0.0f);
 

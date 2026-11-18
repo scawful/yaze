@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <vector>
 
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -754,11 +755,12 @@ void SheetBrowserPanel::DrawSearchBar() {
   ImGui::TextUnformatted(tr("Palette:"));
   HOVER_HINT("Show every sheet in this palette; display only");
   ImGui::SameLine();
-  ImGui::PushID("BrowserPalette");
-  DrawGraphicsPreviewPaletteSelector(*state_,
-                                     GraphicsPaletteSelectorLayout::kInline,
-                                     GraphicsPaletteSelectorScope::kAllSheets);
-  ImGui::PopID();
+  {
+    gui::IdScope palette_scope("BrowserPalette");
+    DrawGraphicsPreviewPaletteSelector(
+        *state_, GraphicsPaletteSelectorLayout::kInline,
+        GraphicsPaletteSelectorScope::kAllSheets);
+  }
 }
 
 void SheetBrowserPanel::DrawBatchOperations() {
@@ -802,29 +804,44 @@ void SheetBrowserPanel::DrawSheetGrid() {
   columns_ = std::max(
       1, static_cast<int>(available_width / (thumb_width + padding * 2)));
 
-  int col = 0;
+  std::vector<int> visible_sheets;
+  visible_sheets.reserve(zelda3::kNumGfxSheets);
   for (int i = filter_min_; i <= filter_max_ && i < zelda3::kNumGfxSheets;
-       i++) {
-    if (!sheets[i].is_active())
+       ++i) {
+    if (!sheets[i].is_active()) {
       continue;
+    }
     // Filter by modification state if enabled
     if (show_only_modified_ &&
         state_->modified_sheets.find(static_cast<uint16_t>(i)) ==
             state_->modified_sheets.end()) {
       continue;
     }
+    visible_sheets.push_back(i);
+  }
 
-    if (col > 0) {
-      ImGui::SameLine();
-    }
-
-    ImGui::PushID(i);
-    DrawSheetThumbnail(i, sheets[i]);
-    ImGui::PopID();
-
-    col++;
-    if (col >= columns_) {
-      col = 0;
+  if (!visible_sheets.empty()) {
+    const int total_rows =
+        (static_cast<int>(visible_sheets.size()) + columns_ - 1) / columns_;
+    const float row_height =
+        thumb_height + 24.0f + ImGui::GetStyle().ItemSpacing.y;
+    ImGuiListClipper clipper;
+    clipper.Begin(total_rows, row_height);
+    while (clipper.Step()) {
+      for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+        for (int col = 0; col < columns_; ++col) {
+          const size_t idx = static_cast<size_t>(row) * columns_ + col;
+          if (idx >= visible_sheets.size()) {
+            break;
+          }
+          if (col > 0) {
+            ImGui::SameLine();
+          }
+          const int sheet_id = visible_sheets[idx];
+          gui::IdScope id_scope(sheet_id);
+          DrawSheetThumbnail(sheet_id, sheets[sheet_id]);
+        }
+      }
     }
   }
 

@@ -612,7 +612,7 @@ void TilePaintingManager::DrawMapCellsGhost(int map_id,
     if (cell.fill_color != 0)
       draw->AddRectFilled(start, end, cell.fill_color);
     if (cell.outline_color != 0)
-      draw->AddRect(start, end, cell.outline_color, 0.0f, 0, 2.0f);
+      draw->AddRect(start, end, cell.outline_color, 0.0f, 2.0f);
   }
   draw->PopClipRect();
 }

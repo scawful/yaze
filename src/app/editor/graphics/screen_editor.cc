@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -23,6 +24,7 @@
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
@@ -747,11 +749,18 @@ void ScreenEditor::DrawDungeonMapsTabs() {
   }
 
   if (gui::AutoButton(tr("Copy Floor"), button_size)) {
-    copy_button_pressed = true;
+    status_ = CopyCurrentDungeonFloor();
   }
   ImGui::SameLine();
-  if (gui::AutoButton(tr("Paste Floor"), button_size)) {
-    paste_button_pressed = true;
+  {
+    gui::DisabledScope disabled(!has_copied_floor_);
+    if (gui::AutoButton(tr("Paste Floor"), button_size)) {
+      status_ = PasteDungeonFloor();
+    }
+  }
+  if (!has_copied_floor_ &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(tr("Copy a floor first before pasting."));
   }
 }
 
@@ -978,13 +987,26 @@ void ScreenEditor::DrawDungeonMapsEditor() {
     return;
   }
 
-  // Enhanced editing mode controls with visual feedback
-  if (gui::ToolbarIconButton(ICON_MD_DRAW, "Draw Mode")) {
-    current_mode_ = EditingMode::DRAW;
+  // Dungeon map editing uses the floor room grid and Tile16 palette directly;
+  // title/overworld mode toggles do not apply here.
+  {
+    gui::DisabledScope disabled(true);
+    gui::ToolbarIconButton(ICON_MD_DRAW);
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        tr("Dungeon map tiles are edited via the grid and Tile16 palette "
+           "below."));
   }
   ImGui::SameLine();
-  if (gui::ToolbarIconButton(ICON_MD_EDIT, "Edit Mode")) {
-    current_mode_ = EditingMode::EDIT;
+  {
+    gui::DisabledScope disabled(true);
+    gui::ToolbarIconButton(ICON_MD_EDIT);
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        tr("Dungeon map tiles are edited via the grid and Tile16 palette "
+           "below."));
   }
   ImGui::SameLine();
   ImGui::BeginDisabled();
@@ -996,12 +1018,12 @@ void ScreenEditor::DrawDungeonMapsEditor() {
            "the coordinated ROM save transaction."));
   }
 
-  static std::vector<std::string> dungeon_names = {
-      "Sewers/Sanctuary",   "Hyrule Castle", "Eastern Palace",
-      "Desert Palace",      "Tower of Hera", "Agahnim's Tower",
-      "Palace of Darkness", "Swamp Palace",  "Skull Woods",
-      "Thieves' Town",      "Ice Palace",    "Misery Mire",
-      "Turtle Rock",        "Ganon's Tower"};
+  static constexpr std::array<const char*, zelda3::kNumDungeons> kDungeonNames =
+      {"Sewers/Sanctuary",   "Hyrule Castle", "Eastern Palace",
+       "Desert Palace",      "Tower of Hera", "Agahnim's Tower",
+       "Palace of Darkness", "Swamp Palace",  "Skull Woods",
+       "Thieves' Town",      "Ice Palace",    "Misery Mire",
+       "Turtle Rock",        "Ganon's Tower"};
 
   if (ImGui::BeginTable("DungeonMapsTable", 4,
                         ImGuiTableFlags_Resizable |
@@ -1015,11 +1037,11 @@ void ScreenEditor::DrawDungeonMapsEditor() {
 
     ImGui::TableNextColumn();
     const size_t dungeon_count =
-        std::min(dungeon_names.size(), dungeon_maps_.size());
+        std::min(kDungeonNames.size(), dungeon_maps_.size());
     for (size_t i = 0; i < dungeon_count; i++) {
       rom()->resource_label()->SelectableLabelWithNameEdit(
           selected_dungeon == static_cast<int>(i), "Dungeon Names",
-          absl::StrFormat("%d", i), dungeon_names[i]);
+          absl::StrFormat("%d", i), kDungeonNames[i]);
       if (ImGui::IsItemClicked()) {
         selected_dungeon = static_cast<int>(i);
       }
@@ -1686,6 +1708,40 @@ absl::Status ScreenEditor::ChangeDungeonMapFloorCount(bool basement, bool add) {
   return absl::OkStatus();
 }
 
+absl::Status ScreenEditor::CopyCurrentDungeonFloor() {
+  if (!rom_backed_state_valid_ ||
+      !HasValidDungeonFloorSelection(floor_number)) {
+    return absl::FailedPreconditionError(
+        "No valid dungeon map floor is selected");
+  }
+  const auto& current_dungeon = dungeon_maps_[selected_dungeon];
+  copied_floor_rooms_ = current_dungeon.floor_rooms[floor_number];
+  copied_floor_gfx_ = current_dungeon.floor_gfx[floor_number];
+  has_copied_floor_ = true;
+  return absl::OkStatus();
+}
+
+absl::Status ScreenEditor::PasteDungeonFloor() {
+  if (!has_copied_floor_) {
+    return absl::FailedPreconditionError("Copy a floor first before pasting");
+  }
+  if (!rom_backed_state_valid_ ||
+      !HasValidDungeonFloorSelection(floor_number) ||
+      has_pending_dungeon_undo_ || has_pending_tile16_undo_) {
+    return absl::FailedPreconditionError("Dungeon map paste is unavailable");
+  }
+  auto& current_dungeon = dungeon_maps_[selected_dungeon];
+  SaveDungeonMapUndoState("Paste floor");
+  current_dungeon.floor_rooms[floor_number] = copied_floor_rooms_;
+  current_dungeon.floor_gfx[floor_number] = copied_floor_gfx_;
+  for (int r = 0; r < zelda3::kNumRooms; ++r) {
+    dungeon_map_labels_[selected_dungeon][floor_number][r] =
+        util::HexByte(copied_floor_rooms_[r]);
+  }
+  CommitDungeonMapUndo();
+  return absl::OkStatus();
+}
+
 ScreenSnapshot ScreenEditor::CaptureDungeonMapSnapshot() const {
   ScreenSnapshot snap;
   snap.edit_type = ScreenEditType::kDungeonMap;
@@ -1884,8 +1940,9 @@ void ScreenEditor::ResetRomBackedStateForLoad() {
   selected_tile8_ = 0;
   selected_dungeon = 0;
   floor_number = 0;
-  copy_button_pressed = false;
-  paste_button_pressed = false;
+  copied_floor_rooms_.fill(0x0F);
+  copied_floor_gfx_.fill(0xFF);
+  has_copied_floor_ = false;
   current_mode_ = EditingMode::DRAW;
   selected_title_tile16_ = 0;
   title_h_flip_ = false;

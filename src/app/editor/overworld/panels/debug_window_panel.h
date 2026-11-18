@@ -23,6 +23,9 @@ class DebugWindowPanel : public EditorPanel {
   std::string GetDisplayName() const override { return "Debug Window"; }
   std::string GetIcon() const override { return ICON_MD_BUG_REPORT; }
   std::string GetEditorCategory() const override { return "Overworld"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::Diagnostic().WithHost("Command palette");
+  }
   void Draw(bool* p_open) override;
 };
 

@@ -111,6 +111,7 @@ class PixelEditorPanel : public WindowContent {
   gfx::Bitmap context_sheet_;
   bool fit_canvas_requested_ = false;
   bool show_source_preview_ = true;
+  bool show_pixel_tooltip_ = true;
   std::function<void()> draw_source_preview_;
   std::function<void()> open_scratch_;
   std::function<bool()> sheet_browser_visible_;
