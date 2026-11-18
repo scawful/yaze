@@ -1065,6 +1065,8 @@ void SettingsPanel::DrawAppearanceSettings() {
     if (ImGui::SliderFloat("##global_font_scale", &scale, 0.5f, 2.0f, "%.2f")) {
       user_settings_->prefs().font_global_scale = scale;
       ImGui::GetIO().FontGlobalScale = scale;
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
       user_settings_->Save();
     }
   }
@@ -1294,6 +1296,8 @@ void SettingsPanel::DrawEditorBehavior() {
     int interval = static_cast<int>(user_settings_->prefs().autosave_interval);
     if (ImGui::SliderInt(tr("Interval (sec)"), &interval, 60, 600)) {
       user_settings_->prefs().autosave_interval = static_cast<float>(interval);
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
       user_settings_->Save();
     }
     ImGui::Unindent();
@@ -1309,8 +1313,9 @@ void SettingsPanel::DrawEditorBehavior() {
   ImGui::Text(tr("%s Recent Files"), ICON_MD_HISTORY);
   ImGui::Separator();
 
-  if (ImGui::SliderInt(tr("Limit"), &user_settings_->prefs().recent_files_limit,
-                       5, 50)) {
+  ImGui::SliderInt(tr("Limit"), &user_settings_->prefs().recent_files_limit, 5,
+                   50);
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
     user_settings_->Save();
   }
 
@@ -1376,8 +1381,9 @@ void SettingsPanel::DrawPerformanceSettings() {
     user_settings_->Save();
   }
 
-  if (ImGui::SliderInt(tr("Target FPS"), &user_settings_->prefs().target_fps,
-                       30, 144)) {
+  ImGui::SliderInt(tr("Target FPS"), &user_settings_->prefs().target_fps, 30,
+                   144);
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
     user_settings_->Save();
   }
 
@@ -1385,13 +1391,15 @@ void SettingsPanel::DrawPerformanceSettings() {
   ImGui::Text(tr("%s Memory"), ICON_MD_MEMORY);
   ImGui::Separator();
 
-  if (ImGui::SliderInt(tr("Cache Size (MB)"),
-                       &user_settings_->prefs().cache_size_mb, 128, 2048)) {
+  ImGui::SliderInt(tr("Cache Size (MB)"),
+                   &user_settings_->prefs().cache_size_mb, 128, 2048);
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
     user_settings_->Save();
   }
 
-  if (ImGui::SliderInt(tr("Undo History"),
-                       &user_settings_->prefs().undo_history_size, 10, 200)) {
+  ImGui::SliderInt(tr("Undo History"),
+                   &user_settings_->prefs().undo_history_size, 10, 200);
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
     user_settings_->Save();
   }
 
@@ -1803,14 +1811,16 @@ void SettingsPanel::DrawAIAgentSettings() {
   ImGui::Text(tr("%s Parameters"), ICON_MD_TUNE);
   ImGui::Separator();
 
-  if (ImGui::SliderFloat(tr("Temperature"),
-                         &user_settings_->prefs().ai_temperature, 0.0f, 2.0f)) {
+  ImGui::SliderFloat(tr("Temperature"), &user_settings_->prefs().ai_temperature,
+                     0.0f, 2.0f);
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
     user_settings_->Save();
   }
   ImGui::TextDisabled(tr("Higher = more creative"));
 
-  if (ImGui::SliderInt(tr("Max Tokens"), &user_settings_->prefs().ai_max_tokens,
-                       256, 8192)) {
+  ImGui::SliderInt(tr("Max Tokens"), &user_settings_->prefs().ai_max_tokens,
+                   256, 8192);
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
     user_settings_->Save();
   }
 

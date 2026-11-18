@@ -17,6 +17,8 @@
 #include "app/editor/overworld/panels/overworld_panel_access.h"
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/popup_id.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
@@ -546,10 +548,12 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
   }
 
   if (editor->current_map_id() >= 0xA0 && editor->current_map_id() < 0xC0) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.3f, 1.0f));
-    ImGui::Text(ICON_MD_INFO " Special Map $%02X Entities",
-                editor->current_map_id());
-    ImGui::PopStyleColor();
+    {
+      gui::StyleColorGuard header_text_guard(ImGuiCol_Text,
+                                             gui::GetWarningColor());
+      ImGui::Text(ICON_MD_INFO " Special Map $%02X Entities",
+                  editor->current_map_id());
+    }
     if (rom::IsNativeSpecialOverworldLayout(
             editor->overworld().resolved_layout().lyra_layout)) {
       ImGui::TextWrapped(

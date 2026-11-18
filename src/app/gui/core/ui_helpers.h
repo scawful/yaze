@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_GUI_UI_HELPERS_H
 #define YAZE_APP_GUI_UI_HELPERS_H
 
+#include <cstddef>
 #include <functional>
 #include <string>
 
@@ -244,6 +245,34 @@ bool IconCombo(const char* icon, const char* label, int* current,
 
 // Helper to create consistent card titles
 std::string MakePanelTitle(const std::string& title);
+
+// ============================================================================
+// Shared UX Micro-Primitives
+// ============================================================================
+
+// Show a tooltip on the previous item even when it is disabled.
+void DisabledTooltip(const char* reason);
+
+// Guard for editor-level keyboard shortcuts so active text inputs, open
+// popups, or unfocused windows do not hijack keystrokes.
+struct EditorKeyGuard {
+  static bool CanProcessShortcuts(bool require_window_focused = true);
+  static bool IsModifierHeld();
+};
+
+// Search input with hint text and an inline clear button when non-empty.
+// Safe inside tables and toolbars. Returns true when text changed or cleared.
+bool SearchBox(const char* id, char* buffer, size_t buffer_size,
+               const char* hint = "Search...", float width = -1.0f);
+
+// Compact "-", "<pct>%", "+" zoom cluster inside IdScope(id).
+// Clamps to [min_zoom, max_zoom] and returns true when *zoom changes.
+bool ZoomControl(const char* id, float* zoom, float min_zoom = 0.25f,
+                 float max_zoom = 8.0f, float step = 0.25f,
+                 float default_zoom = 1.0f);
+
+// Compact themed status strip showing save scope and optional secondary detail.
+void SaveScopeBanner(const char* scope_label, const char* detail = nullptr);
 
 }  // namespace gui
 }  // namespace yaze

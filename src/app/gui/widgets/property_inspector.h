@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "app/gui/core/color.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -96,6 +97,36 @@ bool DrawPropertyCombo(const char* label, EnumT* value,
                        const char* const* items,
                        const PropertyOptions& opts = {});
 
+// Deactivation-committed edit transaction result for undoable property edits.
+template <typename T>
+struct PropertyEditTransactionResult {
+  bool changed = false;
+  bool committed = false;
+  bool cancelled = false;
+  T before_value{};
+  T after_value{};
+};
+
+// Property editors that capture an initial snapshot on activation, restore the
+// snapshot on Escape, and set committed = (*value != snapshot) on deactivation
+// after edit (or immediately on toggle for bool).
+PropertyEditTransactionResult<bool> DrawPropertyTransaction(
+    const char* label, bool* value, const PropertyOptions& opts = {});
+PropertyEditTransactionResult<int> DrawPropertyTransaction(
+    const char* label, int* value, const PropertyOptions& opts = {});
+PropertyEditTransactionResult<std::uint8_t> DrawPropertyTransaction(
+    const char* label, std::uint8_t* value, const PropertyOptions& opts = {});
+PropertyEditTransactionResult<std::uint16_t> DrawPropertyTransaction(
+    const char* label, std::uint16_t* value, const PropertyOptions& opts = {});
+PropertyEditTransactionResult<std::uint32_t> DrawPropertyTransaction(
+    const char* label, std::uint32_t* value, const PropertyOptions& opts = {});
+PropertyEditTransactionResult<float> DrawPropertyTransaction(
+    const char* label, float* value, const PropertyOptions& opts = {});
+PropertyEditTransactionResult<double> DrawPropertyTransaction(
+    const char* label, double* value, const PropertyOptions& opts = {});
+PropertyEditTransactionResult<std::string> DrawPropertyTransaction(
+    const char* label, std::string* value, const PropertyOptions& opts = {});
+
 // ---------------------------------------------------------------------------
 // Internal helpers exposed for tests and for template instantiations below.
 // ---------------------------------------------------------------------------
@@ -111,6 +142,9 @@ void BeginRow(const char* label, const char* tooltip);
 // Construct the ImGui widget ID. Inside a table we hide the label ("##") so
 // the label cell is the only visible label; otherwise we pass it through.
 std::string ResolveWidgetId(const char* label);
+
+// Display tooltip when hovering the previous widget, including when disabled.
+void ShowWidgetTooltip(const char* tooltip);
 
 }  // namespace property_inspector_internal
 
@@ -132,9 +166,12 @@ bool DrawPropertyCombo(const char* label, EnumT* value,
   property_inspector_internal::BeginRow(label, opts.tooltip);
   const std::string id = property_inspector_internal::ResolveWidgetId(label);
 
-  ImGui::BeginDisabled(opts.read_only);
-  const bool changed = ImGui::Combo(id.c_str(), &current, items, count);
-  ImGui::EndDisabled();
+  bool changed = false;
+  {
+    DisabledScope disabled(opts.read_only);
+    changed = ImGui::Combo(id.c_str(), &current, items, count);
+  }
+  property_inspector_internal::ShowWidgetTooltip(opts.tooltip);
 
   if (changed && !opts.read_only) {
     *value = static_cast<EnumT>(current);

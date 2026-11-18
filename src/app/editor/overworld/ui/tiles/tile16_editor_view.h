@@ -26,6 +26,10 @@ class Tile16EditorView : public WindowContent {
   std::string GetDisplayName() const override { return "Tile16 Editor"; }
   std::string GetIcon() const override { return ICON_MD_EDIT; }
   std::string GetEditorCategory() const override { return "Overworld"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::EmbeddedTool().WithHost(
+        "Overworld canvas context menu");
+  }
   int GetPriority() const override { return 15; }  // After selector (10)
   std::string GetWorkflowGroup() const override { return "Editors"; }
   float GetPreferredWidth() const override { return 1180.0f; }

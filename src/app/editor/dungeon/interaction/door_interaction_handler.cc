@@ -15,6 +15,7 @@
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_connection_edit.h"
 #include "app/editor/dungeon/interaction/ghost_preview_feedback.h"
+#include "app/gui/core/theme_manager.h"
 #include "zelda3/dungeon/dungeon_limits.h"
 
 namespace yaze::editor {
@@ -268,7 +269,11 @@ void DoorInteractionHandler::DrawGhostPreview() {
   std::string label = type_name + " (" + dir_name + ")";
 
   ImVec2 text_pos(preview_start.x, preview_start.y - 16 * scale);
-  draw_list->AddText(text_pos, IM_COL32(255, 255, 255, 200), label.c_str());
+  const auto& ui_theme = gui::ThemeManager::Get().GetCurrentTheme();
+  draw_list->AddText(text_pos,
+                     ImGui::GetColorU32(static_cast<ImVec4>(
+                         ui_theme.text_primary.WithAlpha(200.0f / 255.0f))),
+                     label.c_str());
 
   const std::string badge_text =
       absl::StrFormat("Doors %zu/%zu", current_door_count, zelda3::kMaxDoors);
@@ -354,9 +359,11 @@ void DoorInteractionHandler::DrawSelectionHighlight() {
   pulse += ImGui::GetIO().DeltaTime * 3.0f;
   float alpha = 0.5f + 0.3f * sinf(pulse);
 
-  ImU32 color = IM_COL32(255, 165, 0, 180);  // Orange
-  ImU32 fill_color =
-      (color & 0x00FFFFFF) | (static_cast<ImU32>(alpha * 100) << 24);
+  const auto& ui_theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 color = ImGui::GetColorU32(
+      static_cast<ImVec4>(ui_theme.warning.WithAlpha(180.0f / 255.0f)));
+  const ImU32 fill_color = ImGui::GetColorU32(
+      static_cast<ImVec4>(ui_theme.warning.WithAlpha(alpha * 0.39f)));
 
   draw_list->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y),
                            fill_color);
@@ -364,7 +371,10 @@ void DoorInteractionHandler::DrawSelectionHighlight() {
                      2.0f);
 
   ImVec2 label_pos(pos.x, pos.y - 14 * scale);
-  draw_list->AddText(label_pos, IM_COL32(255, 255, 255, 220), "Door");
+  draw_list->AddText(label_pos,
+                     ImGui::GetColorU32(static_cast<ImVec4>(
+                         ui_theme.text_primary.WithAlpha(220.0f / 255.0f))),
+                     "Door");
 
   if (auto badge = BuildPairBadgeOverlay(door, pos, size, scale)) {
     const ImVec2 badge_max(badge->screen_pos.x + badge->screen_size.x,
@@ -400,6 +410,16 @@ DoorInteractionHandler::BuildPairBadgeOverlay(const zelda3::Room::Door& door,
     return std::nullopt;
   }
 
+  const auto& ui_theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 neutral_badge = ImGui::ColorConvertFloat4ToU32(
+      static_cast<ImVec4>(ui_theme.text_secondary.WithAlpha(220.0f / 255.0f)));
+  const ImU32 warning_badge = ImGui::ColorConvertFloat4ToU32(
+      static_cast<ImVec4>(ui_theme.warning.WithAlpha(235.0f / 255.0f)));
+  const ImU32 error_badge = ImGui::ColorConvertFloat4ToU32(
+      static_cast<ImVec4>(ui_theme.error.WithAlpha(235.0f / 255.0f)));
+  const ImU32 success_badge = ImGui::ColorConvertFloat4ToU32(
+      static_cast<ImVec4>(ui_theme.success.WithAlpha(235.0f / 255.0f)));
+
   PairBadgeOverlay badge;
   const bool ordinary = door.type == zelda3::DoorType::NormalDoor ||
                         door.type == zelda3::DoorType::NormalDoorLower;
@@ -424,7 +444,7 @@ DoorInteractionHandler::BuildPairBadgeOverlay(const zelda3::Room::Door& door,
     if (!source_room || !target_room || !source_room->AreObjectsLoaded() ||
         !target_room->AreObjectsLoaded() || !selected_door_index_) {
       badge.label = absl::StrFormat("inspect 0x%03X", neighbor);
-      badge.color = IM_COL32(170, 170, 170, 220);
+      badge.color = neutral_badge;
     } else {
       const auto layer = door.type == zelda3::DoorType::NormalDoorLower
                              ? DungeonConnectionLayer::kLower
@@ -434,18 +454,18 @@ DoorInteractionHandler::BuildPairBadgeOverlay(const zelda3::Room::Door& door,
           {ctx_->current_room_id, *selected_door_index_, layer});
       if (!plan.ok()) {
         badge.label = absl::StrFormat("blocked 0x%03X", neighbor);
-        badge.color = IM_COL32(255, 200, 90, 235);
+        badge.color = warning_badge;
       } else if (plan->creates_return) {
         badge.label = absl::StrFormat("no pair 0x%03X", neighbor);
-        badge.color = IM_COL32(255, 130, 90, 235);
+        badge.color = error_badge;
       } else {
         badge.target_door_index = plan->target_door_index;
         if (plan->changed()) {
           badge.label = absl::StrFormat("layer mismatch 0x%03X", neighbor);
-          badge.color = IM_COL32(255, 200, 90, 235);
+          badge.color = warning_badge;
         } else {
           badge.label = absl::StrFormat("pair 0x%03X", neighbor);
-          badge.color = IM_COL32(120, 220, 150, 235);
+          badge.color = success_badge;
         }
       }
     }
@@ -453,7 +473,7 @@ DoorInteractionHandler::BuildPairBadgeOverlay(const zelda3::Room::Door& door,
                  NeighborRoomId(ctx_->current_room_id, door.direction);
              neighbor < 0) {
     badge.label = "edge";
-    badge.color = IM_COL32(170, 170, 170, 220);
+    badge.color = neutral_badge;
   } else {
     badge.target_room_id = neighbor;
     const auto opposite = OppositeDir(door.direction);
@@ -492,13 +512,13 @@ DoorInteractionHandler::BuildPairBadgeOverlay(const zelda3::Room::Door& door,
     if (badge.target_door_index.has_value() &&
         neighbor_doors[*badge.target_door_index].position == door.position) {
       badge.label = absl::StrFormat("nearby 0x%03X", neighbor);
-      badge.color = IM_COL32(255, 200, 90, 235);  // Unverified special door
+      badge.color = warning_badge;  // Unverified special door
     } else if (any_on_opposite) {
       badge.label = absl::StrFormat("~0x%03X", neighbor);
-      badge.color = IM_COL32(255, 200, 90, 235);  // amber
+      badge.color = warning_badge;  // amber
     } else {
       badge.label = absl::StrFormat("no pair 0x%03X", neighbor);
-      badge.color = IM_COL32(255, 130, 90, 235);  // red-orange
+      badge.color = error_badge;  // red-orange
     }
   }
 

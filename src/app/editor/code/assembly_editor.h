@@ -141,6 +141,9 @@ class AssemblyEditor : public Editor {
   void DrawSymbolPanel();
 
   void ClearSymbolJumpCache();
+  void ReportActionFailure(const std::string& context,
+                           const absl::Status& status,
+                           std::string* status_out = nullptr);
   absl::Status NavigateDisassemblyQuery();
   absl::Status GenerateZ3Disassembly();
   void PollZ3DisassemblyTask();

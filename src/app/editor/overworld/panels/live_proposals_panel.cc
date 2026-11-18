@@ -9,6 +9,8 @@
 #include "app/editor/overworld/live_proposal.h"
 #include "app/editor/overworld/panels/overworld_panel_access.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor {
@@ -251,9 +253,10 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
   if (now && !now->last_result.empty() && !failed)
     ImGui::TextWrapped("%s", now->last_result.c_str());
   if (failed) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
-    ImGui::TextWrapped("%s", error_.c_str());
-    ImGui::PopStyleColor();
+    {
+      gui::StyleColorGuard error_guard(ImGuiCol_Text, gui::GetErrorColor());
+      ImGui::TextWrapped("%s", error_.c_str());
+    }
     ImGui::TextDisabled("Nothing changed. Fix the cause, then try again.");
   }
 

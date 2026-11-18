@@ -14,6 +14,7 @@
 #include "app/editor/dungeon/dungeon_proposal_overlay.h"
 #include "app/editor/dungeon/ui_constants.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor {
@@ -39,9 +40,18 @@ void DrawOutlinedText(ImDrawList* draw_list, ImVec2 pos, ImU32 color,
     return;
   }
   const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const gui::Color& backdrop_source =
+      (theme.background.red + theme.background.green + theme.background.blue) <=
+              (theme.text_primary.red + theme.text_primary.green +
+               theme.text_primary.blue)
+          ? theme.background
+          : theme.text_primary;
   draw_list->AddRectFilled(ImVec2(pos.x - 2, pos.y - 1),
                            ImVec2(pos.x + size.x + 2, pos.y + size.y + 1),
-                           IM_COL32(0, 0, 0, 170), 3.0f);
+                           ImGui::GetColorU32(static_cast<ImVec4>(
+                               backdrop_source.WithAlpha(170.0f / 255.0f))),
+                           3.0f);
   draw_list->AddText(pos, color, text.c_str());
 }
 
@@ -115,7 +125,9 @@ void DrawProposalShape(ImDrawList* draw_list, const ProposalShape& shape,
                        float scale) {
   const ImU32 stroke = ToImColor(layer.color_rgba);
   const ImU32 fill = ToImColor(layer.color_rgba, 0.30f);
-  const ImU32 text = IM_COL32(255, 255, 255, 255);
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 text =
+      ImGui::GetColorU32(static_cast<ImVec4>(theme.text_primary));
   auto to_screen = [&](float x, float y) {
     return ImVec2(room_origin.x + x * scale, room_origin.y + y * scale);
   };
@@ -128,7 +140,7 @@ void DrawProposalShape(ImDrawList* draw_list, const ProposalShape& shape,
           to_screen((r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f);
       // Deliberately abstract: do not imply loaded NPC art or collision bounds.
       draw_list->AddRectFilled(p0, p1, fill, 3.0f * scale);
-      draw_list->AddRect(p0, p1, stroke, 3.0f * scale, 0, 2.0f);
+      draw_list->AddRect(p0, p1, stroke, 3.0f * scale, 2.0f);
       ImVec2 direction(0, 0);
       switch (shape.facing) {
         case ProposalFacing::kNorth:
@@ -213,7 +225,10 @@ void DrawProposalShape(ImDrawList* draw_list, const ProposalShape& shape,
       const ImVec2 c = to_screen(x, y);
       const float radius = std::max(5.0f, 5.0f * scale);
       draw_list->AddCircleFilled(c, radius, stroke);
-      draw_list->AddCircle(c, radius, IM_COL32(255, 255, 255, 230), 0, 1.5f);
+      draw_list->AddCircle(c, radius,
+                           ImGui::GetColorU32(static_cast<ImVec4>(
+                               theme.text_primary.WithAlpha(230.0f / 255.0f))),
+                           0, 1.5f);
       DrawOutlinedText(draw_list, ImVec2(c.x + radius + 3, c.y - 7), text,
                        shape.label);
       break;
@@ -300,16 +315,22 @@ void DungeonCanvasViewer::DrawProposalPreview(
     draw_list->AddText(ImVec2(x, origin.y + 2),
                        ImGui::GetColorU32(ImGuiCol_Text), title.c_str());
 
+    const auto& ui_theme = gui::ThemeManager::Get().GetCurrentTheme();
     if (bitmaps[i] && bitmaps[i]->texture()) {
       draw_list->AddImage((ImTextureID)(intptr_t)bitmaps[i]->texture(),
-                          room_min, room_max, ImVec2(0, 0), ImVec2(1, 1),
-                          ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+                          room_min, room_max);
     } else {
-      draw_list->AddRectFilled(room_min, room_max, IM_COL32(40, 40, 48, 255));
-      draw_list->AddText(ImVec2(room_min.x + 8, room_min.y + 8),
-                         IM_COL32(200, 200, 200, 255), tr("Rendering room..."));
+      draw_list->AddRectFilled(
+          room_min, room_max,
+          ImGui::GetColorU32(static_cast<ImVec4>(ui_theme.editor_background)));
+      draw_list->AddText(
+          ImVec2(room_min.x + 8, room_min.y + 8),
+          ImGui::GetColorU32(static_cast<ImVec4>(ui_theme.text_secondary)),
+          tr("Rendering room..."));
     }
-    draw_list->AddRect(room_min, room_max, IM_COL32(255, 255, 255, 90));
+    draw_list->AddRect(room_min, room_max,
+                       ImGui::GetColorU32(static_cast<ImVec4>(
+                           ui_theme.border.WithAlpha(90.0f / 255.0f))));
 
     const bool mouse_in_room = surface_hovered && mouse.x >= room_min.x &&
                                mouse.x < room_max.x && mouse.y >= room_min.y &&

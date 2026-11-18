@@ -110,28 +110,22 @@ std::pair<ImVec2, ImVec2> GetConnectedLinkEndpoints(
       GetConnectedRoomAnchor(to_col, to_row, to_dir, min_col, min_row)};
 }
 
+ImVec4 WithAlpha(ImVec4 color, float alpha) {
+  color.w = alpha;
+  return color;
+}
+
 ImU32 GetConnectedLinkColor(const AgentUITheme& theme,
                             DungeonConnectedLinkType type) {
   switch (type) {
     case DungeonConnectedLinkType::Door:
-      return ImGui::GetColorU32(ImVec4(theme.dungeon_object_door.x,
-                                       theme.dungeon_object_door.y,
-                                       theme.dungeon_object_door.z, 0.72f));
+      return ImGui::GetColorU32(WithAlpha(theme.dungeon_object_door, 0.72f));
     case DungeonConnectedLinkType::Staircase:
-      return ImGui::GetColorU32(ImVec4(theme.dungeon_object_stairs.x,
-                                       theme.dungeon_object_stairs.y,
-                                       theme.dungeon_object_stairs.z, 0.78f));
+      return ImGui::GetColorU32(WithAlpha(theme.dungeon_object_stairs, 0.78f));
     case DungeonConnectedLinkType::Holewarp:
-      return ImGui::GetColorU32(ImVec4(theme.transport_color.x,
-                                       theme.transport_color.y,
-                                       theme.transport_color.z, 0.82f));
+      return ImGui::GetColorU32(WithAlpha(theme.transport_color, 0.82f));
   }
   return ImGui::GetColorU32(theme.selection_primary);
-}
-
-ImVec4 WithAlpha(ImVec4 color, float alpha) {
-  color.w = alpha;
-  return color;
 }
 
 ImVec4 GetConnectedFloorBaseColor(
@@ -623,11 +617,14 @@ ConnectedCanvasOverviewActions DrawConnectedCanvasOverview(
       const ImVec2 label_max(label_min.x + label_size.x,
                              label_min.y + label_size.y);
       draw_list->AddRectFilled(label_min, label_max, fill_color, 2.0f);
-      draw_list->AddRect(label_min, label_max, IM_COL32(255, 255, 255, 235),
+      draw_list->AddRect(label_min, label_max,
+                         ImGui::GetColorU32(static_cast<ImVec4>(
+                             theme.text_primary.WithAlpha(235.0f / 255.0f))),
                          2.0f);
-      draw_list->AddText(ImGui::GetFont(), font_size,
-                         ImVec2(label_min.x + 4.0f, label_min.y + 3.0f),
-                         IM_COL32(255, 255, 255, 255), label);
+      draw_list->AddText(
+          ImGui::GetFont(), font_size,
+          ImVec2(label_min.x + 4.0f, label_min.y + 3.0f),
+          ImGui::GetColorU32(static_cast<ImVec4>(theme.text_primary)), label);
     };
 
     draw_room_tag(center_room_id, ImGui::GetColorU32(theme.selection_primary));
@@ -648,10 +645,15 @@ ConnectedCanvasOverviewActions DrawConnectedCanvasOverview(
         (viewport_size.y / content_scale) * overview_scale);
     const ImVec2 viewport_rect_max(viewport_min.x + viewport_rect_size.x,
                                    viewport_min.y + viewport_rect_size.y);
-    draw_list->AddRectFilled(viewport_min, viewport_rect_max,
-                             IM_COL32(255, 255, 255, 20), 2.0f);
+    draw_list->AddRectFilled(
+        viewport_min, viewport_rect_max,
+        ImGui::GetColorU32(static_cast<ImVec4>(
+            theme.selection_primary.WithAlpha(20.0f / 255.0f))),
+        2.0f);
     draw_list->AddRect(viewport_min, viewport_rect_max,
-                       IM_COL32(255, 255, 255, 220), 2.0f, 0, 1.5f);
+                       ImGui::GetColorU32(static_cast<ImVec4>(
+                           theme.text_primary.WithAlpha(220.0f / 255.0f))),
+                       2.0f, 1.5f);
 
     if (map_hovered) {
       actions.hovered = true;
@@ -1240,34 +1242,30 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
   }
 
   const auto& theme = AgentUI::GetTheme();
-  const ImU32 outline_color = ImGui::GetColorU32(
-      ImVec4(gui::GetOutlineVec4().x, gui::GetOutlineVec4().y,
-             gui::GetOutlineVec4().z, 0.55f));
+  const auto& ui_theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 outline_color =
+      ImGui::GetColorU32(WithAlpha(gui::GetOutlineVec4(), 0.55f));
   const ImU32 active_outline = ImGui::GetColorU32(theme.selection_primary);
   const ImU32 hover_outline = ImGui::GetColorU32(theme.status_warning);
-  const ImU32 label_bg = ImGui::GetColorU32(ImVec4(0.05f, 0.08f, 0.06f, 0.88f));
-  const ImU32 placeholder_fill = ImGui::GetColorU32(
-      ImVec4(theme.editor_background.x, theme.editor_background.y,
-             theme.editor_background.z, 0.95f));
-  const ImU32 link_shadow = ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.32f));
+  const ImU32 label_bg =
+      ImGui::GetColorU32(WithAlpha(theme.panel_bg_darker, 0.88f));
+  const ImU32 placeholder_fill =
+      ImGui::GetColorU32(WithAlpha(theme.editor_background, 0.95f));
+  const ImU32 link_shadow = ImGui::GetColorU32(
+      static_cast<ImVec4>(ui_theme.background.WithAlpha(0.32f)));
   const float link_thickness =
       std::clamp(1.1f + (canvas_rt.scale * 3.4f), 1.35f, 3.0f);
   const float transport_node_radius =
       std::clamp(2.4f + (canvas_rt.scale * 7.0f), 3.0f, 6.0f);
 
   if (using_connected_side_panel) {
-    canvas_rt.draw_list->AddRectFilled(side_panel_screen_min,
-                                       side_panel_screen_max,
-                                       IM_COL32(10, 14, 12, 232), 6.0f);
-    canvas_rt.draw_list->AddLine(
-        ImVec2(side_panel_screen_min.x - (kConnectedSidePanelGap * 0.5f),
-               side_panel_screen_min.y),
-        ImVec2(side_panel_screen_min.x - (kConnectedSidePanelGap * 0.5f),
-               side_panel_screen_max.y),
-        ImGui::GetColorU32(ImVec4(gui::GetOutlineVec4().x,
-                                  gui::GetOutlineVec4().y,
-                                  gui::GetOutlineVec4().z, 0.4f)),
-        1.0f);
+    canvas_rt.draw_list->AddRectFilled(
+        side_panel_screen_min, side_panel_screen_max,
+        ImGui::GetColorU32(WithAlpha(theme.panel_bg_darker, 0.91f)), 6.0f);
+    canvas_rt.draw_list->AddLineV(
+        side_panel_screen_min.x - (kConnectedSidePanelGap * 0.5f),
+        side_panel_screen_min.y, side_panel_screen_max.y,
+        ImGui::GetColorU32(WithAlpha(gui::GetOutlineVec4(), 0.4f)));
   }
 
   for (const auto& link : connected_graph.links) {
@@ -1308,10 +1306,8 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
 
     if (gfx::Bitmap* composite = PrepareConnectedRoomCompositeBitmap(room_id);
         composite && composite->texture()) {
-      canvas_rt.draw_list->AddImage(
-          (ImTextureID)(intptr_t)composite->texture(), screen_min, screen_max,
-          ImVec2(0, 0), ImVec2(1, 1),
-          ImGui::GetColorU32(IM_COL32(255, 255, 255, 255)));
+      canvas_rt.draw_list->AddImage((ImTextureID)(intptr_t)composite->texture(),
+                                    screen_min, screen_max);
     } else {
       canvas_rt.draw_list->AddRectFilled(screen_min, screen_max,
                                          placeholder_fill, 6.0f);
@@ -1347,7 +1343,7 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
     const float border_thickness = room_id == center_room_id
                                        ? kConnectedRoomHighlightThickness
                                        : kConnectedRoomOutlineThickness;
-    canvas_rt.draw_list->AddRect(screen_min, screen_max, border_color, 6.0f, 0,
+    canvas_rt.draw_list->AddRect(screen_min, screen_max, border_color, 6.0f,
                                  border_thickness);
 
     char room_label[192];

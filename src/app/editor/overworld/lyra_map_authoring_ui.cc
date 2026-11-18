@@ -15,6 +15,9 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/overworld/entity/overworld_entity_renderer.h"
 #include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/sprite/sprite.h"
@@ -235,10 +238,15 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
     ImGui::TextWrapped(
         "Project draft; saved with project; build/runtime unavailable");
 
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.3f, 1.0f));
-    if (ImGui::CollapsingHeader(ICON_MD_INFO " Tail Map Limitations ($A0-$BF)",
-                                ImGuiTreeNodeFlags_DefaultOpen)) {
-      ImGui::PopStyleColor();
+    bool limitations_open = false;
+    {
+      gui::StyleColorGuard header_text_guard(ImGuiCol_Text,
+                                             gui::GetWarningColor());
+      limitations_open = ImGui::CollapsingHeader(
+          ICON_MD_INFO " Tail Map Limitations ($A0-$BF)",
+          ImGuiTreeNodeFlags_DefaultOpen);
+    }
+    if (limitations_open) {
       ImGui::TextWrapped(
           "• Items & Bomb Doors: Disabled (pending SRAM event allocation in "
           "save file)\n"
@@ -247,8 +255,6 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
           "• Entrances: Light-world trigger links v2 in development (Phase "
           "P2)\n"
           "• Sprites: Draft state only (requires actor compilation for ROM)");
-    } else {
-      ImGui::PopStyleColor();
     }
     DrawGameplayArea(map_id, overworld, history);
 
@@ -393,8 +399,7 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
         "colors, overlays and runtime graphics are not copied. Apply "
         "Properties to keep these settings.");
     if (copy_failed_) {
-      ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s",
-                         copy_message_.c_str());
+      ImGui::TextColored(gui::GetErrorColor(), "%s", copy_message_.c_str());
     } else if (!copy_message_.empty()) {
       ImGui::TextWrapped("%s", copy_message_.c_str());
     }
@@ -420,13 +425,13 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
     ImGui::PushTextWrapPos(0.0f);
     if (PropertyConflict(map_index)) {
       ImGui::TextColored(
-          ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+          gui::GetErrorColor(),
           "$%02X properties changed after these edits began (for example by "
           "Undo). Apply is refused; Revert Properties to load the current "
           "values, then edit again.",
           map_id);
     } else if (PropertyPending(map_index)) {
-      ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.2f, 1.0f),
+      ImGui::TextColored(gui::GetWarningColor(),
                          "$%02X has unapplied property edits.", map_id);
     }
     std::vector<int> other_pending = PendingPropertyMaps();
@@ -439,7 +444,7 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
     }
 
     if (!status_.ok() && !PropertyConflict(map_index)) {
-      ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s",
+      ImGui::TextColored(gui::GetErrorColor(), "%s",
                          status_.ToString().c_str());
     }
     ImGui::PopTextWrapPos();
@@ -451,7 +456,7 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
 
     if (placement_kind_ != 0) {
       ImGui::TextColored(
-          ImVec4(1.0f, 0.9f, 0.2f, 1.0f),
+          gui::GetWarningColor(),
           "Placement mode active (Click canvas to place, Esc to cancel)");
     }
 
@@ -812,7 +817,7 @@ void LyraTerrainCanvas::DrawEdgeConnections(int map_id,
 
   ImGui::PushID("EdgeConnectionsSection");
   ImGui::PushTextWrapPos(0.0f);
-  ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.2f, 1.0f),
+  ImGui::TextColored(gui::GetWarningColor(),
                      "Saved with project; does not open the route in the game");
   ImGui::TextDisabled("Tile16 positions 0–31 along the edge");
 
@@ -939,6 +944,25 @@ void LyraTerrainCanvas::DrawEntities(const gui::CanvasRuntime& canvas,
 
   const float marker_size = 16.0f * scale;
   const bool draw_labels = ShouldRenderEntityLabels(scale);
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 exit_fill = ImGui::GetColorU32(
+      static_cast<ImVec4>(theme.warning.WithAlpha(180.0f / 255.0f)));
+  const ImU32 entrance_fill = ImGui::GetColorU32(
+      static_cast<ImVec4>(theme.success.WithAlpha(180.0f / 255.0f)));
+  const ImU32 flight_fill = ImGui::GetColorU32(
+      static_cast<ImVec4>(theme.info.WithAlpha(180.0f / 255.0f)));
+  const ImU32 marker_border = ImGui::GetColorU32(
+      static_cast<ImVec4>(theme.text_primary.WithAlpha(220.0f / 255.0f)));
+  const gui::Color& dark_ink_source =
+      (theme.background.red + theme.background.green + theme.background.blue) <=
+              (theme.text_primary.red + theme.text_primary.green +
+               theme.text_primary.blue)
+          ? theme.background
+          : theme.text_primary;
+  const ImU32 dark_label =
+      ImGui::GetColorU32(static_cast<ImVec4>(dark_ink_source));
+  const ImU32 light_label =
+      ImGui::GetColorU32(static_cast<ImVec4>(theme.text_primary));
 
   // Draw project map entities (sprites, doors, exits)
   for (int map_idx = 0; map_idx < Document::kMapCount; ++map_idx) {
@@ -953,11 +977,10 @@ void LyraTerrainCanvas::DrawEntities(const gui::CanvasRuntime& canvas,
     for (const auto& exit : map_auth.exits) {
       const ImVec2 p_min = ToScreen(map_id, exit.x, exit.y);
       const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
-      draw->AddRectFilled(p_min, p_max, IM_COL32(230, 190, 40, 180));
-      draw->AddRect(p_min, p_max, IM_COL32(255, 255, 255, 220));
+      draw->AddRectFilled(p_min, p_max, exit_fill);
+      draw->AddRect(p_min, p_max, marker_border);
       if (draw_labels) {
-        draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), IM_COL32(0, 0, 0, 255),
-                      "exit");
+        draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), dark_label, "exit");
       }
     }
 
@@ -965,11 +988,10 @@ void LyraTerrainCanvas::DrawEntities(const gui::CanvasRuntime& canvas,
     for (const auto& door : map_auth.doors) {
       const ImVec2 p_min = ToScreen(map_id, door.x, door.y);
       const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
-      draw->AddRectFilled(p_min, p_max, IM_COL32(50, 190, 80, 180));
-      draw->AddRect(p_min, p_max, IM_COL32(255, 255, 255, 220));
+      draw->AddRectFilled(p_min, p_max, entrance_fill);
+      draw->AddRect(p_min, p_max, marker_border);
       if (draw_labels) {
-        draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), IM_COL32(0, 0, 0, 255),
-                      "entrance");
+        draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), dark_label, "entrance");
       }
     }
 
@@ -982,10 +1004,9 @@ void LyraTerrainCanvas::DrawEntities(const gui::CanvasRuntime& canvas,
       const ImVec2 p_min = ToScreen(map_id, sprite.x, sprite.y);
       const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
 
-      draw->AddRect(p_min, p_max, IM_COL32(255, 255, 255, 220));
+      draw->AddRect(p_min, p_max, marker_border);
       if (draw_labels) {
-        draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2),
-                      IM_COL32(255, 255, 255, 255), "S");
+        draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), light_label, "S");
       }
     }
   }
@@ -998,11 +1019,10 @@ void LyraTerrainCanvas::DrawEntities(const gui::CanvasRuntime& canvas,
     }
     const ImVec2 p_min = ToScreen(flight.map_id, flight.x, flight.y);
     const ImVec2 p_max(p_min.x + marker_size, p_min.y + marker_size);
-    draw->AddRectFilled(p_min, p_max, IM_COL32(40, 160, 220, 180));
-    draw->AddRect(p_min, p_max, IM_COL32(255, 255, 255, 220));
+    draw->AddRectFilled(p_min, p_max, flight_fill);
+    draw->AddRect(p_min, p_max, marker_border);
     if (draw_labels) {
-      draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), IM_COL32(0, 0, 0, 255),
-                    "flight");
+      draw->AddText(ImVec2(p_min.x + 2, p_min.y + 2), dark_label, "flight");
     }
   }
 }

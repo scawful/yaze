@@ -24,6 +24,8 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "util/log.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/track_collision_generator.h"
@@ -1056,7 +1058,7 @@ void MinecartTrackEditorPanel::set_canvas_editing(bool enabled) {
 
 void MinecartTrackEditorPanel::Draw(bool* p_open) {
   if (project_ == nullptr) {
-    ImGui::TextColored(ImVec4(1, 0, 0, 1),
+    ImGui::TextColored(gui::GetErrorColor(),
                        tr("Open a project to edit minecart tracks."));
     return;
   }
@@ -1067,7 +1069,7 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
     show_success_ = false;
   }
   if (bound_project_filepath_.empty()) {
-    ImGui::TextColored(ImVec4(1, 0, 0, 1),
+    ImGui::TextColored(gui::GetErrorColor(),
                        tr("Open a project to edit minecart tracks."));
     return;
   }
@@ -1121,7 +1123,7 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
         CancelCoordinatePicking();
       }
       ImGui::SameLine();
-      ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f),
+      ImGui::TextColored(gui::GetWarningColor(),
                          ICON_MD_MY_LOCATION " Picking for Track %d...",
                          picking_track_index_);
     }
@@ -1233,6 +1235,14 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
                               60.0f);
       ImGui::TableHeadersRow();
 
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+      const ImU32 missing_row_bg = ImGui::GetColorU32(
+          static_cast<ImVec4>(theme.error.WithAlpha(120.0f / 255.0f)));
+      const ImU32 default_row_bg = ImGui::GetColorU32(
+          static_cast<ImVec4>(theme.text_disabled.WithAlpha(80.0f / 255.0f)));
+      const ImU32 picking_row_bg = ImGui::GetColorU32(
+          static_cast<ImVec4>(theme.warning.WithAlpha(100.0f / 255.0f)));
+
       for (auto& track : tracks_) {
         ImGui::TableNextRow();
 
@@ -1244,17 +1254,14 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
         const bool missing_start = used_in_rooms && is_default;
 
         if (missing_start) {
-          ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
-                                 IM_COL32(120, 40, 40, 120));
+          ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, missing_row_bg);
         } else if (is_default) {
-          ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
-                                 IM_COL32(60, 60, 60, 80));
+          ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, default_row_bg);
         }
 
         // Highlight the row being picked
         if (picking_mode_ && track.id == picking_track_index_) {
-          ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
-                                 IM_COL32(80, 80, 0, 100));
+          ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, picking_row_bg);
         }
 
         ImGui::TableNextColumn();
@@ -1304,7 +1311,7 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
         {
           std::optional<gui::StyleColorGuard> pick_guard;
           if (is_picking_this) {
-            pick_guard.emplace(ImGuiCol_Button, ImVec4(0.8f, 0.6f, 0.0f, 1.0f));
+            pick_guard.emplace(ImGuiCol_Button, gui::GetWarningColor());
           }
           if (ImGui::SmallButton(ICON_MD_MY_LOCATION)) {
             if (is_picking_this) {
@@ -1336,13 +1343,11 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
         // Status column
         ImGui::TableNextColumn();
         if (missing_start) {
-          ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.1f, 1.0f),
-                             ICON_MD_WARNING_AMBER);
+          ImGui::TextColored(gui::GetWarningColor(), ICON_MD_WARNING_AMBER);
         } else if (is_default) {
-          ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), ICON_MD_INFO);
+          ImGui::TextColored(gui::GetDisabledColor(), ICON_MD_INFO);
         } else if (used_in_rooms) {
-          ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f),
-                             ICON_MD_CHECK_CIRCLE);
+          ImGui::TextColored(gui::GetSuccessColor(), ICON_MD_CHECK_CIRCLE);
         } else {
           ImGui::Text("-");
         }
@@ -1350,7 +1355,7 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
         if (ImGui::IsItemHovered()) {
           ImGui::BeginTooltip();
           if (missing_start) {
-            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.1f, 1.0f),
+            ImGui::TextColored(gui::GetWarningColor(),
                                tr("Referenced by a cart but still default"));
           } else if (is_default) {
             ImGui::Text(tr("Default filler slot"));
@@ -1515,20 +1520,20 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
       // Status icon
       if (!audit.has_track_collision && audit.has_any_custom_collision) {
         ImGui::TextColored(
-            ImVec4(1.0f, 0.6f, 0.1f, 1.0f),
+            gui::GetWarningColor(),
             ICON_MD_WARNING_AMBER
             " Room 0x%03X (existing custom collision; protected)",
             room_id);
       } else if (!audit.has_track_collision) {
-        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.1f, 1.0f),
+        ImGui::TextColored(gui::GetErrorColor(),
                            ICON_MD_ERROR " Room 0x%03X (no collision)",
                            room_id);
       } else if (!audit.has_minecart_on_stop) {
         ImGui::TextColored(
-            ImVec4(1.0f, 0.6f, 0.1f, 1.0f),
+            gui::GetWarningColor(),
             ICON_MD_WARNING_AMBER " Room 0x%03X (no cart on stop)", room_id);
       } else {
-        ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f),
+        ImGui::TextColored(gui::GetSuccessColor(),
                            ICON_MD_CHECK_CIRCLE " Room 0x%03X", room_id);
       }
 
@@ -1574,8 +1579,9 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
 
   if (!status_message_.empty() && !picking_mode_) {
     ImGui::Separator();
-    ImGui::TextColored(show_success_ ? ImVec4(0, 1, 0, 1) : ImVec4(1, 0, 0, 1),
-                       "%s", status_message_.c_str());
+    ImGui::TextColored(
+        show_success_ ? gui::GetSuccessColor() : gui::GetErrorColor(), "%s",
+        status_message_.c_str());
   }
 }
 

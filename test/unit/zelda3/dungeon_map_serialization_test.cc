@@ -3,8 +3,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <cstdlib>
-
+#include <utility>
 #include <vector>
 #include "app/gfx/resource/arena.h"
 #include "rom/snes.h"
@@ -66,6 +68,7 @@ TEST(DungeonMapSerializationTest, SignedFloorLowByteAndNoBossRoundTrip) {
     EXPECT_EQ((*loaded)[d].boss_room, maps[d].boss_room);
     EXPECT_EQ((*loaded)[d].nbr_of_basement, maps[d].nbr_of_basement);
     EXPECT_EQ((*loaded)[d].nbr_of_floor, maps[d].nbr_of_floor);
+    EXPECT_EQ((*loaded)[d].floor_backdrop_flags, maps[d].floor_backdrop_flags);
     EXPECT_EQ((*loaded)[d].floor_rooms, maps[d].floor_rooms);
     EXPECT_EQ((*loaded)[d].floor_gfx, maps[d].floor_gfx);
   }
@@ -594,6 +597,57 @@ TEST(DungeonMapSerializationTest, OracleArtifactRoundTripKeepsEveryMapRecord) {
                                0xFE,   2,      0xFF, 5, 1, 0xFF, 6};
   for (int d = 0; d < kNumDungeons; ++d)
     EXPECT_EQ(*rom.ReadWord(kDungeonMapBossFloors + d * 2), expected[d]) << d;
+}
+
+TEST(DungeonMapSerializationTest,
+     FloorBackdropFlagsRoundTripAcrossLoadAndSave) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(MapRomBytes()).ok());
+  auto initial_maps = FullMaps();
+  initial_maps[0] = MakeMap(1, 2);
+  initial_maps[1] = MakeMap(0, 3);
+  ASSERT_TRUE(SaveDungeonMaps(rom, initial_maps).ok());
+
+  const std::array<std::pair<int, uint8_t>, 4> expected_flags = {{
+      {0, 0x01},
+      {1, 0x02},
+      {5, 0x80},
+      {kNumDungeons - 1, 0x3F},
+  }};
+  for (const auto& [d, flags] : expected_flags) {
+    ASSERT_TRUE(rom.WriteByte(kDungeonMapFloors + (d * 2) + 1, flags).ok());
+  }
+
+  DungeonMapLabels labels;
+  auto loaded = LoadDungeonMaps(rom, labels);
+  ASSERT_TRUE(loaded.ok());
+  ASSERT_EQ(loaded->size(), static_cast<size_t>(kNumDungeons));
+  EXPECT_EQ((*loaded)[0].floor_backdrop_flags, 0x01);
+  EXPECT_EQ((*loaded)[1].floor_backdrop_flags, 0x02);
+  EXPECT_EQ((*loaded)[5].floor_backdrop_flags, 0x80);
+  EXPECT_EQ((*loaded)[kNumDungeons - 1].floor_backdrop_flags, 0x3F);
+  EXPECT_EQ((*loaded)[2].floor_backdrop_flags, 0x00);
+
+  // Save after mutating a room and verify the high bytes at $0A:F5D9+1 survive.
+  (*loaded)[0].floor_rooms[0][0] = 0x42;
+  ASSERT_TRUE(SaveDungeonMaps(rom, *loaded).ok());
+
+  for (const auto& [d, flags] : expected_flags) {
+    auto byte = rom.ReadByte(kDungeonMapFloors + (d * 2) + 1);
+    ASSERT_TRUE(byte.ok());
+    EXPECT_EQ(*byte, flags) << "dungeon " << d;
+  }
+  auto d0_word = rom.ReadWord(kDungeonMapFloors);
+  ASSERT_TRUE(d0_word.ok());
+  EXPECT_EQ(*d0_word, static_cast<uint16_t>((0x01 << 8) | (2 << 4) | 1));
+
+  DungeonMapLabels reloaded_labels;
+  auto reloaded = LoadDungeonMaps(rom, reloaded_labels);
+  ASSERT_TRUE(reloaded.ok());
+  for (const auto& [d, flags] : expected_flags) {
+    EXPECT_EQ((*reloaded)[d].floor_backdrop_flags, flags) << "dungeon " << d;
+  }
+  EXPECT_EQ((*reloaded)[0].floor_rooms[0][0], 0x42);
 }
 }  // namespace
 }  // namespace yaze::zelda3

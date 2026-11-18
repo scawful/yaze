@@ -101,28 +101,7 @@ const std::vector<PanelAdmissionEntry> kFirstClassAllowlist = {
 };
 
 // panel-admission: deferred-begin
-// The Overworld panels are Codex-coordinated: src/app/editor/overworld/* is
-// frozen for edits until scawful approves, and Codex has in-flight branches
-// there (codex/overworld-large-selection-preview, codex/terrain-catalog).
-// Proposals for each window are in the audit document.
-constexpr char kOverworldFrozen[] =
-    "Overworld panels are Codex-coordinated; src/app/editor/overworld/* needs "
-    "scawful's approval before edits.";
-const std::vector<PanelAdmissionEntry> kDeferredDeclarations = {
-    {"overworld.canvas", kOverworldFrozen},
-    {"overworld.tile16_selector", kOverworldFrozen},
-    {"overworld.properties", kOverworldFrozen},
-    {"overworld.tile16_editor", kOverworldFrozen},
-    {"overworld.tile8_selector", kOverworldFrozen},
-    {"overworld.area_graphics", kOverworldFrozen},
-    {"overworld.scratch", kOverworldFrozen},
-    {"overworld.gfx_groups", kOverworldFrozen},
-    {"overworld.usage_stats", kOverworldFrozen},
-    {"overworld.item_list", kOverworldFrozen},
-    {"overworld.v3_settings", kOverworldFrozen},
-    {"overworld.debug", kOverworldFrozen},
-    {"overworld.entity_workbench", kOverworldFrozen},
-};
+const std::vector<PanelAdmissionEntry> kDeferredDeclarations = {};
 // panel-admission: deferred-end
 
 // Fix texts carry no window id so identical failures group into one block.

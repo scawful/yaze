@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "absl/strings/str_format.h"
@@ -17,6 +18,7 @@
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
 #include "core/project_plan_agent.h"
@@ -479,16 +481,16 @@ void PlanningEditor::DrawRouteStrip() {
     }
     ImGui::PushID(static_cast<int>(i));
     const bool selected = selected_step_ == static_cast<int>(i);
-    if (selected) {
-      ImGui::PushStyleColor(ImGuiCol_Button,
-                            ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-    }
-    if (ImGui::Button(StepLabel(step).c_str())) {
-      selected_step_ = static_cast<int>(i);
-      selected_item_ = -1;
-    }
-    if (selected) {
-      ImGui::PopStyleColor();
+    {
+      std::optional<gui::StyleColorGuard> selected_guard;
+      if (selected) {
+        selected_guard.emplace(ImGuiCol_Button,
+                               ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+      }
+      if (ImGui::Button(StepLabel(step).c_str())) {
+        selected_step_ = static_cast<int>(i);
+        selected_item_ = -1;
+      }
     }
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s\n%s", step.title.c_str(), step.note.c_str());
@@ -528,11 +530,14 @@ void PlanningEditor::DrawDecisionQueue() {
     if (!is_open) {
       header += absl::StrFormat(" (%s)", d.status);
     }
-    ImGui::PushStyleColor(ImGuiCol_Text,
-                          is_open ? ImGui::GetStyleColorVec4(ImGuiCol_Text)
-                                  : gui::GetDisabledColor());
-    const bool expanded = ImGui::TreeNode("##decision", "%s", header.c_str());
-    ImGui::PopStyleColor();
+    bool expanded = false;
+    {
+      std::optional<gui::StyleColorGuard> disabled_text_guard;
+      if (!is_open) {
+        disabled_text_guard.emplace(ImGuiCol_Text, gui::GetDisabledColor());
+      }
+      expanded = ImGui::TreeNode("##decision", "%s", header.c_str());
+    }
     if (expanded) {
       if (!d.recommendation.empty()) {
         ImGui::TextWrapped("Recommendation: %s", d.recommendation.c_str());

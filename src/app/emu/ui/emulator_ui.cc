@@ -109,7 +109,7 @@ void RenderNavBar(Emulator* emu) {
     LOG_INFO("Emulator", "System reset");
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Reset SNES (Ctrl+R)");
+    ImGui::SetTooltip("Reset SNES");
   }
 
   ImGui::SameLine();
@@ -640,7 +640,6 @@ void RenderKeyboardShortcuts(bool* show) {
 
       AddRow("Space", "Play/Pause emulation");
       AddRow("F10", "Step one frame");
-      AddRow("Ctrl+R", "Reset SNES");
       AddRow("Tab (hold)", "Turbo mode (fast forward)");
       AddRow("F1", "Show/hide this help");
 
@@ -766,7 +765,7 @@ void RenderVirtualController(Emulator* emu) {
   // Helper lambda for controller buttons - press on mouse down, release on up
   auto ControllerButton = [&](const char* label, input::SnesButton button,
                               ImVec2 size = ImVec2(50, 40)) {
-    ImGui::PushID(static_cast<int>(button));
+    gui::IdScope button_id(static_cast<int>(button));
 
     uint16_t button_mask = 1 << static_cast<uint8_t>(button);
     bool was_pressed = (virtual_buttons_pressed & button_mask) != 0;
@@ -793,8 +792,6 @@ void RenderVirtualController(Emulator* emu) {
       virtual_buttons_pressed &= ~button_mask;
       input_mgr.ReleaseButton(button);
     }
-
-    ImGui::PopID();
   };
 
   // D-Pad layout

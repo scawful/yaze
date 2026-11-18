@@ -43,6 +43,10 @@ class OverworldEntityWorkbench : public WindowContent {
   std::string GetDisplayName() const override { return "Entity Properties"; }
   std::string GetIcon() const override { return ICON_MD_EDIT; }
   std::string GetEditorCategory() const override { return "Overworld"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::EmbeddedTool().WithHost(
+        "Overworld canvas entity context menu");
+  }
   void Draw(bool* p_open) override;
 
   // Authoritative Edit State

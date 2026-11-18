@@ -254,9 +254,13 @@ class RoomMatrixContent : public WindowContent {
                 is_current ? ImGui::ColorConvertFloat4ToU32(
                                  theme.dungeon_selection_primary)
                            : IM_COL32(255, 255, 255, matches_filter ? 130 : 45);
-            draw_list->AddRect(ImVec2(cell_min.x + 1, cell_min.y + 1),
-                               ImVec2(cell_max.x - 1, cell_max.y - 1), outline,
-                               0, 0, is_current ? 2.0f : 1.0f);
+            const bool can_inset = cell_size > 2.0f;
+            const ImVec2 outline_min =
+                can_inset ? ImVec2(cell_min.x + 1, cell_min.y + 1) : cell_min;
+            const ImVec2 outline_max =
+                can_inset ? ImVec2(cell_max.x - 1, cell_max.y - 1) : cell_max;
+            draw_list->AddRect(outline_min, outline_max, outline, 0.0f,
+                               is_current ? 2.0f : 1.0f);
           }
 
           if (census_on) {
@@ -590,16 +594,20 @@ class RoomMatrixContent : public WindowContent {
           ImVec2(cell_min.x - 1.5f, cell_min.y - 1.5f),
           ImVec2(cell_max.x + 1.5f, cell_max.y + 1.5f),
           RoomMatrixCensusOverlay::BlockHaloColor(matches_filter ? 0.5f : 0.2f),
-          0.0f, 0, 2.0f);
+          0.0f, 2.0f);
     }
     if (auto outline = census_.StatusOutline(room_id); outline.has_value()) {
       ImU32 color = *outline;
       if (!matches_filter) {
         color = BlendRoomColor(color, dim_target, 0.55f);
       }
-      draw_list->AddRect(ImVec2(cell_min.x + 1.0f, cell_min.y + 1.0f),
-                         ImVec2(cell_max.x - 1.0f, cell_max.y - 1.0f), color,
-                         0.0f, 0, 2.0f);
+      const bool can_inset =
+          (cell_max.x - cell_min.x > 2.0f) && (cell_max.y - cell_min.y > 2.0f);
+      const ImVec2 outline_min =
+          can_inset ? ImVec2(cell_min.x + 1.0f, cell_min.y + 1.0f) : cell_min;
+      const ImVec2 outline_max =
+          can_inset ? ImVec2(cell_max.x - 1.0f, cell_max.y - 1.0f) : cell_max;
+      draw_list->AddRect(outline_min, outline_max, color, 0.0f, 2.0f);
     }
     if (census_.IsOrphan(room_id)) {
       const float corner = std::max(4.0f, (cell_max.x - cell_min.x) * 0.3f);

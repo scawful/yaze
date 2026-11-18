@@ -9,6 +9,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/time/time.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 
@@ -36,9 +37,8 @@ void ProposalDrawer::DrawContent() {
   ImGui::SameLine();
   DrawStatusFilter();
   if (!action_status_.ok()) {
-    ImGui::PushStyleColor(ImGuiCol_Text, gui::GetErrorColor());
+    gui::StyleColorGuard error_guard(ImGuiCol_Text, gui::GetErrorColor());
     ImGui::TextWrapped("%s", std::string(action_status_.message()).c_str());
-    ImGui::PopStyleColor();
   } else if (!action_feedback_.empty()) {
     ImGui::TextWrapped("%s", tr(action_feedback_.c_str()));
   }

@@ -47,6 +47,11 @@ class TrackerView {
   float row_height_ = 20.0f;
   bool follow_playback_ = false;
   int ticks_per_row_ = 18;
+  int base_octave_ = 4;
+
+  // Edit popup state (seeded when opening popup, not overwritten each frame)
+  int edit_pitch_ = kNoteMinPitch + 36;
+  int edit_duration_ = kDurationSixteenth;
 
   // Selection
   int selected_row_ = 0;

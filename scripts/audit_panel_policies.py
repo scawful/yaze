@@ -51,10 +51,7 @@ ADMISSION_SOURCE = "src/app/editor/system/workspace/panel_admission.cc"
 # Sources that are not compiled (stale duplicates of compiled panels). They
 # still define WindowContent classes, but nothing registers or links them.
 # Delete the directory instead of growing this list.
-IGNORED_PATH_PREFIXES = (
-    # Duplicate of src/app/editor/oracle/panels/; not in editor_library.cmake.
-    "src/app/editor/hack/oracle/ui/",
-)
+IGNORED_PATH_PREFIXES: tuple[str, ...] = ()
 
 FIX_TEXT = (
     "Override GetPresentationPolicy() in the class and return one of:\n"
@@ -418,14 +415,17 @@ def deferred_window_ids(sources: dict[str, str]) -> set[str]:
     return ids
 
 
-def audit_sources(sources: dict[str, str]) -> Report:
+def audit_sources(
+    sources: dict[str, str],
+    ignored_prefixes: tuple[str, ...] = IGNORED_PATH_PREFIXES,
+) -> Report:
     """Audit `sources` (relative path -> text) and return findings."""
     report = Report()
     deferred_ids = deferred_window_ids(sources)
     sources = {
         path: text
         for path, text in sources.items()
-        if not path.startswith(IGNORED_PATH_PREFIXES)
+        if not path.startswith(ignored_prefixes)
     }
     by_name: dict[str, list[ClassInfo]] = {}
     registered: set[str] = set()
@@ -659,8 +659,11 @@ def run_self_test() -> int:
         "the same class without a deferral is reported",
         len(audit_sources({"o.h": deferred_class}).findings) == 1,
     )
-    stale = {"src/app/editor/hack/oracle/ui/x.h": "class Old : public WindowContent {};\nREGISTER_PANEL(Old);"}
-    check("stale duplicate directories are ignored", not audit_sources(stale).findings)
+    stale = {"src/app/editor/stale/x.h": "class Old : public WindowContent {};\nREGISTER_PANEL(Old);"}
+    check(
+        "stale duplicate directories are ignored",
+        not audit_sources(stale, ignored_prefixes=("src/app/editor/stale/",)).findings,
+    )
 
     if failures:
         for label in failures:

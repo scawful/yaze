@@ -29,6 +29,7 @@
 #include "app/emu/debug/disassembler.h"
 #include "app/emu/mesen/mesen_client_registry.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/text_editor.h"
@@ -40,6 +41,7 @@
 #include "rom/snes.h"
 #include "util/file_util.h"
 #include "util/json.h"
+#include "util/log.h"
 
 namespace yaze::editor {
 
@@ -931,6 +933,22 @@ void AssemblyEditor::ClearSymbolJumpCache() {
   symbol_jump_negative_cache_.clear();
 }
 
+void AssemblyEditor::ReportActionFailure(const std::string& context,
+                                         const absl::Status& status,
+                                         std::string* status_out) {
+  if (status.ok()) {
+    return;
+  }
+  const std::string message = absl::StrCat(context, ": ", status.message());
+  LOG_WARN("AssemblyEditor", "%s", message.c_str());
+  if (status_out) {
+    *status_out = message;
+  }
+  if (dependencies_.toast_manager) {
+    dependencies_.toast_manager->Show(message, ToastType::kError);
+  }
+}
+
 // =============================================================================
 // Panel Content Drawing (WindowContent System)
 // =============================================================================
@@ -1015,13 +1033,12 @@ void AssemblyEditor::DrawSymbolsContent() {
         continue;
       }
 
-      ImGui::PushID(name.c_str());
+      gui::IdScope symbol_id(name.c_str());
       if (ImGui::Selectable(name.c_str())) {
         // Could jump to symbol definition if line info is available
       }
       ImGui::SameLine(ImGui::GetContentRegionAvail().x - 60);
       ImGui::TextDisabled("$%06X", symbol.address);
-      ImGui::PopID();
     }
   }
   ImGui::EndChild();
@@ -1040,22 +1057,32 @@ void AssemblyEditor::DrawBuildOutput() {
   if (gui::ThemedButton(ICON_MD_CHECK_CIRCLE " Validate", ImVec2(120, 0))) {
     if (has_active_file) {
       auto status = ValidateCurrentFile();
-      if (status.ok() && dependencies_.toast_manager) {
-        dependencies_.toast_manager->Show("Validation passed!",
-                                          ToastType::kSuccess);
+      if (status.ok()) {
+        if (dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show("Validation passed!",
+                                            ToastType::kSuccess);
+        }
+      } else {
+        ReportActionFailure("Validation failed", status);
       }
     }
   }
   ImGui::SameLine();
   bool apply_disabled = !has_rom || !has_active_file;
-  ImGui::BeginDisabled(apply_disabled);
-  if (gui::PrimaryButton(ICON_MD_BUILD " Apply to ROM", ImVec2(140, 0))) {
-    auto status = ApplyPatchToRom();
-    if (status.ok() && dependencies_.toast_manager) {
-      dependencies_.toast_manager->Show("Patch applied!", ToastType::kSuccess);
+  {
+    gui::DisabledScope disable_apply(apply_disabled);
+    if (gui::PrimaryButton(ICON_MD_BUILD " Apply to ROM", ImVec2(140, 0))) {
+      auto status = ApplyPatchToRom();
+      if (status.ok()) {
+        if (dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show("Patch applied!",
+                                            ToastType::kSuccess);
+        }
+      } else {
+        ReportActionFailure("Apply patch failed", status);
+      }
     }
   }
-  ImGui::EndDisabled();
   if (apply_disabled &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     if (!has_rom)
@@ -1221,18 +1248,21 @@ absl::Status AssemblyEditor::RunProjectGraphQueryInDrawer(
 
   RightDrawerManager::ToolOutputActions actions;
   actions.on_open_reference = [this](const std::string& reference) {
-    JumpToReference(reference).IgnoreError();
+    ReportActionFailure("Failed to open reference", JumpToReference(reference),
+                        &z3disasm_status_);
   };
   actions.on_open_address = [this](uint32_t address) {
     disasm_query_ = absl::StrFormat("0x%06X", address);
-    NavigateDisassemblyQuery().IgnoreError();
+    ReportActionFailure("Failed to navigate disassembly",
+                        NavigateDisassemblyQuery(), &disasm_status_);
   };
   actions.on_open_lookup = [this](uint32_t address) {
-    RunProjectGraphQueryInDrawer(
+    auto lookup_status = RunProjectGraphQueryInDrawer(
         {"--query=lookup", absl::StrFormat("--address=%06X", address),
          "--format=json"},
-        absl::StrFormat("Project Graph Lookup $%06X", address))
-        .IgnoreError();
+        absl::StrFormat("Project Graph Lookup $%06X", address));
+    ReportActionFailure("Project graph lookup failed", lookup_status,
+                        &z3disasm_status_);
   };
 
   editor_manager->right_drawer_manager()->SetToolOutput(
@@ -1427,8 +1457,18 @@ void AssemblyEditor::PollZ3DisassemblyTask() {
     z3disasm_status_ =
         absl::StrCat("z3disasm failed: ", snapshot.status.message(), "\n",
                      snapshot.output_tail);
+    LOG_WARN("AssemblyEditor", "z3disasm task failed: %s",
+             std::string(snapshot.status.message()).c_str());
+    if (dependencies_.toast_manager) {
+      dependencies_.toast_manager->Show(
+          absl::StrCat("z3disasm failed: ", snapshot.status.message()),
+          ToastType::kError);
+    }
   }
-  z3disasm_task_.Wait().IgnoreError();
+  if (auto wait_status = z3disasm_task_.Wait();
+      !wait_status.ok() && snapshot.status.ok()) {
+    ReportActionFailure("z3disasm wait failed", wait_status, &z3disasm_status_);
+  }
 }
 
 absl::Status AssemblyEditor::GenerateZ3Disassembly() {
@@ -1558,17 +1598,16 @@ void AssemblyEditor::DrawDisassemblyContent() {
 
   const auto task_snapshot = z3disasm_task_.GetSnapshot();
   const bool can_generate = !rom_path.empty();
-  ImGui::BeginDisabled(!can_generate || task_snapshot.running);
-  if (gui::ThemedButton(ICON_MD_REFRESH " Generate / Refresh Banks")) {
-    auto status = GenerateZ3Disassembly();
-    if (!status.ok()) {
-      z3disasm_status_ = std::string(status.message());
-      if (dependencies_.toast_manager) {
-        dependencies_.toast_manager->Show(z3disasm_status_, ToastType::kError);
+  {
+    gui::DisabledScope disable_generate(!can_generate || task_snapshot.running);
+    if (gui::ThemedButton(ICON_MD_REFRESH " Generate / Refresh Banks")) {
+      auto status = GenerateZ3Disassembly();
+      if (!status.ok()) {
+        ReportActionFailure("Failed to start z3disasm", status,
+                            &z3disasm_status_);
       }
     }
   }
-  ImGui::EndDisabled();
   if (task_snapshot.running) {
     ImGui::SameLine();
     if (gui::ThemedButton(ICON_MD_CANCEL " Cancel")) {
@@ -1643,7 +1682,8 @@ void AssemblyEditor::DrawDisassemblyContent() {
                   absl::StrFormat("Project Graph Bank $%02X",
                                   SelectedZ3DisasmBankIndex()));
               if (!status.ok()) {
-                z3disasm_status_ = std::string(status.message());
+                ReportActionFailure("Project graph bank query failed", status,
+                                    &z3disasm_status_);
               }
             }
             ImGui::SameLine();
@@ -1657,7 +1697,7 @@ void AssemblyEditor::DrawDisassemblyContent() {
               ImGui::CollapsingHeader(tr("Source Map Jumps"),
                                       ImGuiTreeNodeFlags_DefaultOpen)) {
             for (const auto& jump : z3disasm_source_jumps_) {
-              ImGui::PushID(static_cast<int>(jump.address) ^ jump.line);
+              gui::IdScope jump_id(static_cast<int>(jump.address) ^ jump.line);
               const std::string source_label =
                   absl::StrFormat("Source##source_jump_%06X", jump.address);
               const std::string graph_label =
@@ -1667,8 +1707,10 @@ void AssemblyEditor::DrawDisassemblyContent() {
               const std::string addr_label =
                   absl::StrFormat("Addr##source_addr_%06X", jump.address);
               if (ImGui::SmallButton(source_label.c_str())) {
-                JumpToReference(absl::StrCat(jump.file, ":", jump.line))
-                    .IgnoreError();
+                ReportActionFailure(
+                    "Failed to open source location",
+                    JumpToReference(absl::StrCat(jump.file, ":", jump.line)),
+                    &z3disasm_status_);
               }
               ImGui::SameLine();
               if (ImGui::SmallButton(graph_label.c_str())) {
@@ -1679,7 +1721,8 @@ void AssemblyEditor::DrawDisassemblyContent() {
                     absl::StrFormat("Project Graph Lookup $%06X",
                                     jump.address));
                 if (!status.ok()) {
-                  z3disasm_status_ = std::string(status.message());
+                  ReportActionFailure("Project graph lookup failed", status,
+                                      &z3disasm_status_);
                 }
               }
               ImGui::SameLine();
@@ -1691,20 +1734,21 @@ void AssemblyEditor::DrawDisassemblyContent() {
               ImGui::SameLine();
               if (ImGui::SmallButton(addr_label.c_str())) {
                 disasm_query_ = absl::StrFormat("0x%06X", jump.address);
-                NavigateDisassemblyQuery().IgnoreError();
+                ReportActionFailure("Failed to navigate disassembly",
+                                    NavigateDisassemblyQuery(),
+                                    &disasm_status_);
               }
               ImGui::SameLine();
               ImGui::TextWrapped("$%06X  %s:%d", jump.address,
                                  jump.file.c_str(), jump.line);
-              ImGui::PopID();
             }
           }
           if (!z3disasm_hook_jumps_.empty() &&
               ImGui::CollapsingHeader(tr("Hook Jumps"),
                                       ImGuiTreeNodeFlags_DefaultOpen)) {
             for (const auto& hook : z3disasm_hook_jumps_) {
-              ImGui::PushID(static_cast<int>(hook.address) ^ hook.size ^
-                            0x4000);
+              gui::IdScope hook_id(static_cast<int>(hook.address) ^ hook.size ^
+                                   0x4000);
               const std::string source_label =
                   absl::StrFormat("Source##hook_jump_%06X", hook.address);
               const std::string graph_label =
@@ -1715,7 +1759,9 @@ void AssemblyEditor::DrawDisassemblyContent() {
                   absl::StrFormat("Addr##hook_addr_%06X", hook.address);
               if (!hook.source.empty() &&
                   ImGui::SmallButton(source_label.c_str())) {
-                JumpToReference(hook.source).IgnoreError();
+                ReportActionFailure("Failed to open hook source",
+                                    JumpToReference(hook.source),
+                                    &z3disasm_status_);
               }
               if (!hook.source.empty()) {
                 ImGui::SameLine();
@@ -1728,7 +1774,8 @@ void AssemblyEditor::DrawDisassemblyContent() {
                     absl::StrFormat("Project Graph Lookup $%06X",
                                     hook.address));
                 if (!status.ok()) {
-                  z3disasm_status_ = std::string(status.message());
+                  ReportActionFailure("Project graph lookup failed", status,
+                                      &z3disasm_status_);
                 }
               }
               ImGui::SameLine();
@@ -1740,13 +1787,14 @@ void AssemblyEditor::DrawDisassemblyContent() {
               ImGui::SameLine();
               if (ImGui::SmallButton(addr_label.c_str())) {
                 disasm_query_ = absl::StrFormat("0x%06X", hook.address);
-                NavigateDisassemblyQuery().IgnoreError();
+                ReportActionFailure("Failed to navigate disassembly",
+                                    NavigateDisassemblyQuery(),
+                                    &disasm_status_);
               }
               ImGui::SameLine();
               ImGui::TextWrapped("$%06X  %s %s (+%d) %s", hook.address,
                                  hook.kind.c_str(), hook.name.c_str(),
                                  hook.size, hook.source.c_str());
-              ImGui::PopID();
             }
           }
           ImGui::Separator();
@@ -1848,7 +1896,7 @@ void AssemblyEditor::DrawDisassemblyContent() {
     ImGui::TableHeadersRow();
 
     for (const auto& instruction : instructions) {
-      ImGui::PushID(static_cast<int>(instruction.address));
+      gui::IdScope instr_id(static_cast<int>(instruction.address));
       ImGui::TableNextRow();
 
       ImGui::TableSetColumnIndex(0);
@@ -1869,7 +1917,9 @@ void AssemblyEditor::DrawDisassemblyContent() {
         auto target_it = symbols_by_address.find(instruction.branch_target);
         if (target_it != symbols_by_address.end()) {
           if (ImGui::SmallButton(target_it->second.c_str())) {
-            JumpToSymbolDefinition(target_it->second).IgnoreError();
+            ReportActionFailure("Failed to jump to symbol",
+                                JumpToSymbolDefinition(target_it->second),
+                                &disasm_status_);
           }
         } else {
           ImGui::Text("$%06X", instruction.branch_target);
@@ -1877,7 +1927,6 @@ void AssemblyEditor::DrawDisassemblyContent() {
       } else {
         ImGui::TextDisabled("-");
       }
-      ImGui::PopID();
     }
     ImGui::EndTable();
   }
@@ -1905,33 +1954,52 @@ void AssemblyEditor::DrawToolbarContent() {
 
   ImGui::SameLine();
   bool can_save = HasActiveFile();
-  ImGui::BeginDisabled(!can_save);
-  if (gui::ThemedIconButton(ICON_MD_SAVE, tr("Save File"),
-                            ImVec2(button_size, button_size))) {
-    Save();
+  {
+    gui::DisabledScope disable_save(!can_save);
+    if (gui::ThemedIconButton(ICON_MD_SAVE, tr("Save File"),
+                              ImVec2(button_size, button_size))) {
+      ReportActionFailure("Save failed", Save());
+    }
   }
-  ImGui::EndDisabled();
 
   ImGui::SameLine();
   ImGui::Text("|");  // Visual separator
   ImGui::SameLine();
 
   // Build actions
-  ImGui::BeginDisabled(!can_save);
-  if (gui::ThemedIconButton(ICON_MD_CHECK_CIRCLE, tr("Validate (Ctrl+B)"),
-                            ImVec2(button_size, button_size))) {
-    ValidateCurrentFile();
+  {
+    gui::DisabledScope disable_validate(!can_save);
+    if (gui::ThemedIconButton(ICON_MD_CHECK_CIRCLE, tr("Validate Current File"),
+                              ImVec2(button_size, button_size))) {
+      auto status = ValidateCurrentFile();
+      if (status.ok()) {
+        if (dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show("Validation passed!",
+                                            ToastType::kSuccess);
+        }
+      } else {
+        ReportActionFailure("Validation failed", status);
+      }
+    }
   }
-  ImGui::EndDisabled();
 
   ImGui::SameLine();
   bool can_apply = can_save && rom_ && rom_->is_loaded();
-  ImGui::BeginDisabled(!can_apply);
-  if (gui::ThemedIconButton(ICON_MD_BUILD, tr("Apply to ROM (Ctrl+Shift+B)"),
-                            ImVec2(button_size, button_size))) {
-    ApplyPatchToRom();
+  {
+    gui::DisabledScope disable_apply(!can_apply);
+    if (gui::ThemedIconButton(ICON_MD_BUILD, tr("Apply to ROM (Ctrl+Shift+B)"),
+                              ImVec2(button_size, button_size))) {
+      auto status = ApplyPatchToRom();
+      if (status.ok()) {
+        if (dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show("Patch applied!",
+                                            ToastType::kSuccess);
+        }
+      } else {
+        ReportActionFailure("Apply patch failed", status);
+      }
+    }
   }
-  ImGui::EndDisabled();
 }
 
 void AssemblyEditor::DrawFileTabView() {
@@ -2060,7 +2128,7 @@ void AssemblyEditor::DrawToolset() {
     current_folder_ = LoadFolder(FileDialogWrapper::ShowOpenFolderDialog());
   }
   if (toolbar.AddAction(ICON_MD_SAVE, "Save File")) {
-    Save();
+    ReportActionFailure("Save failed", Save());
   }
 
   toolbar.End();
@@ -2080,8 +2148,10 @@ void AssemblyEditor::DrawCurrentFolder() {
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_Resizable |
                               ImGuiTableFlags_Sortable)) {
-      ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthFixed, 256.0f);
-      ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch);
+      ImGui::TableSetupColumn(gui::ColumnLabel(tr("Name"), "name").c_str(),
+                              ImGuiTableColumnFlags_WidthFixed, 256.0f);
+      ImGui::TableSetupColumn(gui::ColumnLabel(tr("Type"), "type").c_str(),
+                              ImGuiTableColumnFlags_WidthStretch);
 
       ImGui::TableHeadersRow();
 
@@ -2131,7 +2201,7 @@ void AssemblyEditor::DrawFileMenu() {
       }
     }
     if (ImGui::MenuItem(ICON_MD_SAVE " Save", "Ctrl+S")) {
-      Save();
+      ReportActionFailure("Save failed", Save());
     }
     ImGui::EndMenu();
   }
@@ -2156,8 +2226,12 @@ void AssemblyEditor::DrawEditMenu() {
       GetActiveEditor()->Paste();
     }
     ImGui::Separator();
-    if (ImGui::MenuItem(ICON_MD_SEARCH " Find", "Ctrl+F")) {
-      // TODO: Implement this.
+    {
+      gui::DisabledScope disable_find(true);
+      ImGui::MenuItem(ICON_MD_SEARCH " Find", "Ctrl+F");
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", tr("Find in files is not yet implemented"));
     }
     ImGui::EndMenu();
   }
@@ -2344,7 +2418,12 @@ void AssemblyEditor::ExportZ3dkArtifacts(const core::AsarPatchResult& result,
 
   auto client = emu::mesen::MesenClientRegistry::GetOrCreate();
   if (!client->IsConnected()) {
-    client->Connect().IgnoreError();
+    if (auto connect_status = client->Connect(); !connect_status.ok()) {
+      LOG_WARN("AssemblyEditor",
+               "Mesen2 symbol sync skipped (connect failed): %s",
+               std::string(connect_status.message()).c_str());
+      return;
+    }
   }
   if (!client->IsConnected()) {
     return;
@@ -2584,11 +2663,16 @@ void AssemblyEditor::DrawAssembleMenu() {
     bool has_active_file = HasActiveFile();
     bool has_rom = (rom_ && rom_->is_loaded());
 
-    if (ImGui::MenuItem(ICON_MD_CHECK_CIRCLE " Validate", "Ctrl+B", false,
+    if (ImGui::MenuItem(ICON_MD_CHECK_CIRCLE " Validate", nullptr, false,
                         has_active_file)) {
       auto status = ValidateCurrentFile();
       if (status.ok()) {
-        // Show success notification (could add toast notification here)
+        if (dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show("Validation passed!",
+                                            ToastType::kSuccess);
+        }
+      } else {
+        ReportActionFailure("Validation failed", status);
       }
     }
 
@@ -2596,7 +2680,12 @@ void AssemblyEditor::DrawAssembleMenu() {
                         has_active_file && has_rom)) {
       auto status = ApplyPatchToRom();
       if (status.ok()) {
-        // Show success notification
+        if (dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show("Patch applied!",
+                                            ToastType::kSuccess);
+        }
+      } else {
+        ReportActionFailure("Apply patch failed", status);
       }
     }
 
@@ -2730,14 +2819,13 @@ void AssemblyEditor::DrawSymbolPanel() {
             continue;
           }
 
-          ImGui::PushID(name.c_str());
+          gui::IdScope symbol_id(name.c_str());
           if (ImGui::Selectable(name.c_str())) {
             // Could jump to symbol definition if line info is available
             // For now, just select it
           }
           ImGui::SameLine(200);
           ImGui::TextDisabled("$%06X", symbol.address);
-          ImGui::PopID();
         }
       }
       ImGui::EndChild();

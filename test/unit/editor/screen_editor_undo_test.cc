@@ -35,6 +35,18 @@ class ScreenFloorMutationTestPeer {
     return editor.undo_manager_.CanUndo();
   }
   static int Floor(const ScreenEditor& editor) { return editor.floor_number; }
+  static void SetFloor(ScreenEditor& editor, int floor) {
+    editor.floor_number = floor;
+  }
+  static absl::Status CopyFloor(ScreenEditor& editor) {
+    return editor.CopyCurrentDungeonFloor();
+  }
+  static absl::Status PasteFloor(ScreenEditor& editor) {
+    return editor.PasteDungeonFloor();
+  }
+  static bool HasCopiedFloor(const ScreenEditor& editor) {
+    return editor.has_copied_floor_;
+  }
 };
 namespace {
 
@@ -128,6 +140,46 @@ TEST(ScreenFloorMutationTest, InvalidShapeAndLastFloorRemovalRefuse) {
   ASSERT_TRUE(ScreenFloorMutationTestPeer::Change(editor, false, false).ok());
   EXPECT_FALSE(ScreenFloorMutationTestPeer::Change(editor, true, false).ok());
   EXPECT_EQ(editor.dungeon_maps_[0].floor_rooms.size(), 1u);
+}
+
+TEST(ScreenFloorMutationTest, CopyAndPasteFloorPreservesRoomsGfxLabelsAndUndo) {
+  ScreenEditor editor;
+  ScreenFloorMutationTestPeer::Seed(editor);
+  EXPECT_FALSE(ScreenFloorMutationTestPeer::HasCopiedFloor(editor));
+  EXPECT_FALSE(ScreenFloorMutationTestPeer::PasteFloor(editor).ok());
+  EXPECT_FALSE(ScreenFloorMutationTestPeer::CanUndo(editor));
+  EXPECT_FALSE(editor.HasPendingDungeonMapChanges());
+
+  ScreenFloorMutationTestPeer::SetFloor(editor, 0);
+  editor.dungeon_maps_[0].floor_rooms[0][3] = 0x7A;
+  editor.dungeon_maps_[0].floor_gfx[0][3] = 0x19;
+  ASSERT_TRUE(ScreenFloorMutationTestPeer::CopyFloor(editor).ok());
+  EXPECT_TRUE(ScreenFloorMutationTestPeer::HasCopiedFloor(editor));
+
+  ScreenFloorMutationTestPeer::SetFloor(editor, 1);
+  ASSERT_TRUE(ScreenFloorMutationTestPeer::PasteFloor(editor).ok());
+  EXPECT_TRUE(editor.HasPendingDungeonMapChanges());
+  EXPECT_TRUE(ScreenFloorMutationTestPeer::CanUndo(editor));
+  EXPECT_EQ(editor.dungeon_maps_[0].floor_rooms[1][0], 0x22);
+  EXPECT_EQ(editor.dungeon_maps_[0].floor_rooms[1][3], 0x7A);
+  EXPECT_EQ(editor.dungeon_maps_[0].floor_gfx[1][0], 0x42);
+  EXPECT_EQ(editor.dungeon_maps_[0].floor_gfx[1][3], 0x19);
+  const auto pasted = ScreenFloorMutationTestPeer::Snapshot(editor);
+  EXPECT_EQ(pasted.dungeon_map.labels[1][0], "$22");
+  EXPECT_EQ(pasted.dungeon_map.labels[1][3], "$7A");
+
+  ASSERT_TRUE(editor.Undo().ok());
+  EXPECT_EQ(editor.dungeon_maps_[0].floor_rooms[1][0], 0x33);
+  EXPECT_EQ(editor.dungeon_maps_[0].floor_rooms[1][3], 0x33);
+  EXPECT_EQ(editor.dungeon_maps_[0].floor_gfx[1][0], 0x43);
+  EXPECT_EQ(
+      ScreenFloorMutationTestPeer::Snapshot(editor).dungeon_map.labels[1][0],
+      "33");
+
+  ASSERT_TRUE(editor.Redo().ok());
+  EXPECT_EQ(editor.dungeon_maps_[0].floor_rooms[1][0], 0x22);
+  EXPECT_EQ(editor.dungeon_maps_[0].floor_rooms[1][3], 0x7A);
+  EXPECT_EQ(editor.dungeon_maps_[0].floor_gfx[1][3], 0x19);
 }
 
 // ---------------------------------------------------------------------------

@@ -1280,9 +1280,8 @@ void MessageEditor::DrawMessageList() {
   if (!message_bundle_status_.empty()) {
     const ImVec4 color = message_bundle_status_error_ ? gui::GetErrorColor()
                                                       : gui::GetSuccessColor();
-    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    gui::StyleColorGuard status_guard(ImGuiCol_Text, color);
     ImGui::TextWrapped("%s", message_bundle_status_.c_str());
-    ImGui::PopStyleColor();
   }
 
   const std::vector<MessageRow> rows = CollectMessageRows(true);

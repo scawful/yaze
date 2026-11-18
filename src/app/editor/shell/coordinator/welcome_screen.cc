@@ -1273,7 +1273,7 @@ void WelcomeScreen::DrawProjectPanel(const RecentProject& project, int index,
                         ? ImVec4(kHeartRed.x, kHeartRed.y, kHeartRed.z, 0.7f)
                         : ImGui::GetStyleColorVec4(ImGuiCol_Border);
     draw_list->AddRect(cursor_pos, item_max, ImGui::GetColorU32(border),
-                       kCardRounding, 0, 1.0f);
+                       kCardRounding, 1.0f);
     // Accent rail on the left edge for type identity without covering hover.
     draw_list->AddRectFilled(cursor_pos,
                              ImVec2(cursor_pos.x + 3.0f, item_max.y),

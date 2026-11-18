@@ -489,6 +489,37 @@ bool ShortcutManager::SetShortcutEnabled(const std::string& name,
   return true;
 }
 
+bool ShortcutManager::SetShortcutDisabledReason(const std::string& name,
+                                                std::string reason) {
+  auto it = shortcuts_.find(name);
+  if (it == shortcuts_.end()) {
+    return false;
+  }
+  it->second.disabled_reason = std::move(reason);
+  return true;
+}
+
+bool ShortcutManager::SetShortcutDisabledReasonProvider(
+    const std::string& name, std::function<std::string()> provider) {
+  auto it = shortcuts_.find(name);
+  if (it == shortcuts_.end()) {
+    return false;
+  }
+  it->second.disabled_reason_provider = std::move(provider);
+  return true;
+}
+
+std::string ShortcutManager::GetDisabledReason(const std::string& name) const {
+  auto it = shortcuts_.find(name);
+  if (it == shortcuts_.end()) {
+    return "";
+  }
+  if (it->second.disabled_reason_provider) {
+    return it->second.disabled_reason_provider();
+  }
+  return it->second.disabled_reason;
+}
+
 bool ShortcutManager::IsShortcutApplicable(const Shortcut& shortcut) const {
   if (shortcut.editor_type.has_value() && active_editor_provider_) {
     const std::optional<EditorType> active = active_editor_provider_();

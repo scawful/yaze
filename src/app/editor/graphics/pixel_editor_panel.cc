@@ -82,6 +82,23 @@ absl::Status PixelEditorPanel::Update() {
     DrawClipboardControls();
     ImGui::EndPopup();
   }
+  ImGui::SameLine();
+  {
+    const bool tooltip_active =
+        show_pixel_tooltip_ && state_->show_pixel_info_tooltip;
+    std::optional<gui::StyleColorGuard> tooltip_selected;
+    if (tooltip_active) {
+      tooltip_selected.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (gui::CenteredIconButton(ICON_MD_INFO_OUTLINE "##PixelTooltipToggle",
+                                button_size)) {
+      const bool next = !tooltip_active;
+      show_pixel_tooltip_ = next;
+      state_->show_pixel_info_tooltip = next;
+    }
+  }
+  gui::AutoRegisterLastItem("button", "Pixel info tooltip");
+  HOVER_HINT("Toggle pixel coordinate and color hover tooltip");
   ImGui::PopStyleVar();
   if (state_->selection.is_floating) {
     DrawClipboardControls();
@@ -328,10 +345,10 @@ void PixelEditorPanel::DrawToolbar() {
   const bool uses_brush = state_->current_tool == PixelTool::kPencil ||
                           state_->current_tool == PixelTool::kBrush ||
                           state_->current_tool == PixelTool::kEraser;
-  // Nine tools, Undo/Redo, View and Edit. Only collapse on genuinely narrow
-  // detached panels; normal laptop workspaces keep the drawing tools visible.
+  // Nine tools, Undo/Redo, View, Edit, and Tooltip toggle. Only collapse on
+  // genuinely narrow detached panels; normal laptop workspaces keep tools visible.
   const float toolbar_width =
-      13 * button_size + 12 * ImGui::GetStyle().ItemSpacing.x +
+      14 * button_size + 13 * ImGui::GetStyle().ItemSpacing.x +
       (uses_brush ? 60 + ImGui::GetStyle().ItemSpacing.x : 0);
   if (ImGui::GetContentRegionAvail().x < toolbar_width) {
     ImGui::SetNextItemWidth(125);
@@ -403,6 +420,11 @@ void PixelEditorPanel::DrawViewControls() {
   ImGui::Checkbox(tr("Cursor crosshair"), &state_->show_cursor_crosshair);
   ImGui::Checkbox(tr("Brush preview"), &state_->show_brush_preview);
   ImGui::Checkbox(tr("Transparency grid"), &state_->show_transparency_grid);
+  bool tooltip_enabled = show_pixel_tooltip_ && state_->show_pixel_info_tooltip;
+  if (ImGui::Checkbox(tr("Pixel info tooltip"), &tooltip_enabled)) {
+    show_pixel_tooltip_ = tooltip_enabled;
+    state_->show_pixel_info_tooltip = tooltip_enabled;
+  }
   if (ImGui::CollapsingHeader(tr("Sheet overview"))) {
     DrawMiniMap();
   }
@@ -550,7 +572,8 @@ void PixelEditorPanel::DrawCanvas() {
         HandleCanvasInput();
 
         // Show pixel info tooltip if enabled
-        if (state_->show_pixel_info_tooltip && cursor_in_canvas_) {
+        if (show_pixel_tooltip_ && state_->show_pixel_info_tooltip &&
+            cursor_in_canvas_) {
           DrawPixelInfoTooltip(sheet);
         }
 

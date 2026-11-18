@@ -23,6 +23,10 @@ class V3SettingsPanel : public EditorPanel {
   std::string GetDisplayName() const override { return "v3 Settings"; }
   std::string GetIcon() const override { return ICON_MD_SETTINGS; }
   std::string GetEditorCategory() const override { return "Overworld"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::EmbeddedTool().WithHost(
+        "Map Properties Area Size");
+  }
   void Draw(bool* p_open) override;
 };
 
