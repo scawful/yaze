@@ -119,6 +119,13 @@ void AddWrite(OverworldTerrainSavePlan* plan, std::vector<uint8_t>* staged,
 
 absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
     const OverworldMapTiles& tiles, int map_count, size_t definition_capacity) {
+  return PlanOverworldTile32Packing(tiles, map_count, definition_capacity,
+                                    nullptr);
+}
+
+absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
+    const OverworldMapTiles& tiles, int map_count, size_t definition_capacity,
+    std::vector<gfx::Tile32>* overflow_definitions) {
   if ((map_count != 160 && map_count != 192) || definition_capacity < 4 ||
       definition_capacity > 65536)
     return absl::InvalidArgumentError("Invalid Tile32 packing capacity");
@@ -152,8 +159,20 @@ absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
       }
   }
   const std::set<uint64_t> unique(packed.begin(), packed.end());
-  if ((unique.size() + 3) / 4 * 4 > definition_capacity)
+  const size_t aligned_count = (unique.size() + 3) / 4 * 4;
+  if (aligned_count > definition_capacity) {
+    // Callers such as CreateTile32Tilemap report the refused dictionary size
+    // without writing the ROM. Padding matches the stored group alignment.
+    if (overflow_definitions != nullptr) {
+      overflow_definitions->clear();
+      overflow_definitions->reserve(aligned_count);
+      for (uint64_t value : unique)
+        overflow_definitions->emplace_back(value);
+      while (overflow_definitions->size() % 4)
+        overflow_definitions->emplace_back(0, 0, 0, 0);
+    }
     return absl::ResourceExhaustedError("Tile32 dictionary is full");
+  }
   OverworldTile32Packing plan;
   std::map<uint64_t, uint16_t> ids;
   for (uint64_t value : unique) {

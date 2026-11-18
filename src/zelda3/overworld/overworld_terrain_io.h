@@ -27,6 +27,13 @@ struct OverworldTile32Packing {
 };
 absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
     const OverworldMapTiles& tiles, int map_count, size_t definition_capacity);
+// When the dictionary exceeds definition_capacity, the status is
+// kResourceExhausted and overflow_definitions receives the aligned definitions
+// the caller would have stored. Tile16 bounds and grid errors still return
+// before any definitions are produced.
+absl::StatusOr<OverworldTile32Packing> PlanOverworldTile32Packing(
+    const OverworldMapTiles& tiles, int map_count, size_t definition_capacity,
+    std::vector<gfx::Tile32>* overflow_definitions);
 
 struct OverworldTerrainPointerTables {
   uint32_t high_table_pc = 0;
