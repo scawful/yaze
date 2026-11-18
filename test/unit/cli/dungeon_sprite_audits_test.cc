@@ -1,0 +1,167 @@
+#include "cli/handlers/game/dungeon_sprite_audits.h"
+
+#include <gtest/gtest.h>
+
+#include "cli/service/command_registry.h"
+
+namespace yaze::cli::handlers {
+namespace {
+
+SpriteProperty Prop(uint8_t hp, uint8_t bump, uint8_t prize) {
+  return SpriteProperty{hp, bump, prize};
+}
+
+TEST(DungeonSpriteAuditTest, CommandsAreRegistered) {
+  auto& registry = CommandRegistry::Instance();
+  EXPECT_TRUE(registry.HasCommand("dungeon-encounter-census"));
+  EXPECT_TRUE(registry.HasCommand("dungeon-sprite-load-audit"));
+}
+
+TEST(DungeonSpriteAuditTest, EncounterSpikesByCountAndDungeonHp) {
+  std::array<SpriteProperty, 256> properties{};
+  properties[0x0B] = Prop(20, 0x13, 0x82);
+  properties[0x01] = Prop(4, 0x01, 0x06);
+  properties[0x08] = Prop(0, 0x01, 0x02);
+  properties[0x0C] = Prop(255, 0x01, 0x80);
+
+  EncounterRoom heavy;
+  heavy.room_id = 0x09;
+  heavy.owner_id = "D1";
+  heavy.owner_name = "Eastern";
+  for (int i = 0; i < 5; ++i) {
+    heavy.sprites.push_back(EncounterSprite{0x0B, i, 3, false, i == 0 ? 1 : 0});
+  }
+  heavy.sprites.push_back(EncounterSprite{0x08, 1, 1, false, 0});
+  heavy.sprites.push_back(EncounterSprite{0x0C, 2, 2, true, 0});
+
+  EncounterRoom light;
+  light.room_id = 0x0A;
+  light.owner_id = "D1";
+  light.owner_name = "Eastern";
+  light.sprites.push_back(EncounterSprite{0x01, 4, 4, false, 0});
+
+  EncounterRoom other;
+  other.room_id = 0x0B;
+  other.owner_id = "D1";
+  other.owner_name = "Eastern";
+  other.sprites.push_back(EncounterSprite{0x01, 1, 1, false, 0});
+
+  EncounterRoom unowned;
+  unowned.room_id = 0x20;
+  unowned.sprites.push_back(EncounterSprite{0x01, 0, 0, false, 0});
+
+  EncounterArea crowded;
+  crowded.map_id = 0xB2;
+  crowded.game_state = 1;
+  for (int i = 0; i < 5; ++i) {
+    crowded.sprites.push_back(EncounterSprite{0x0B, i, 0, false, 0});
+  }
+  EncounterArea quiet;
+  quiet.map_id = 0xB2;
+  quiet.game_state = 0;
+  quiet.sprites.push_back(EncounterSprite{0x01, 2, 2, false, 0});
+
+  const EncounterCensus census = BuildEncounterCensus(
+      {heavy, light, other, unowned}, {crowded, quiet}, properties, {});
+
+  ASSERT_EQ(census.rooms.size(), 4u);
+  const RoomEncounterReport& room = census.rooms[0];
+  EXPECT_EQ(room.room_id, 0x09);
+  EXPECT_EQ(room.enemy_count, 5);
+  EXPECT_EQ(room.hp_sum, 100);
+  EXPECT_EQ(room.damage_sum, 15);
+  EXPECT_EQ(room.max_hp, 20);
+  EXPECT_EQ(room.max_damage, 3);
+  EXPECT_TRUE(room.spike);
+  ASSERT_EQ(room.enemies.size(), 1u);
+  EXPECT_EQ(room.enemies[0].sprite_id, 0x0B);
+  EXPECT_EQ(room.enemies[0].prize_pack, 2);
+  EXPECT_EQ(room.enemies[0].key_drop_count, 1);
+  EXPECT_EQ(room.enemies[0].placements.size(), 5u);
+
+  ASSERT_EQ(census.dungeons.size(), 1u);
+  EXPECT_EQ(census.dungeons[0].owner_id, "D1");
+  EXPECT_EQ(census.dungeons[0].enemy_count, 7);
+  EXPECT_EQ(census.dungeons[0].hp_sum, 108);
+  EXPECT_EQ(census.dungeons[0].max_room_id, 0x09);
+  EXPECT_EQ(census.dungeons[0].spike_rooms.size(), 1u);
+  EXPECT_TRUE(census.rooms[0].spike);
+  bool hp_spike = false;
+  for (const std::string& reason : census.rooms[0].spike_reasons) {
+    if (reason == "hp_sum>=2x_dungeon_mean")
+      hp_spike = true;
+  }
+  EXPECT_TRUE(hp_spike);
+
+  ASSERT_EQ(census.areas.size(), 2u);
+  EXPECT_EQ(census.areas[0].game_state, 0);
+  EXPECT_FALSE(census.areas[0].spike);
+  EXPECT_EQ(census.areas[1].game_state, 1);
+  EXPECT_TRUE(census.areas[1].spike);
+  EXPECT_EQ(census.areas[1].enemy_count, 5);
+  EXPECT_EQ(census.areas[1].hp_sum, 100);
+}
+
+TEST(DungeonSpriteAuditTest, SpriteLoadFlagsMissingSheetsAndSlowRooms) {
+  RoomSpriteLoadInput slow;
+  slow.room_id = 0x09;
+  slow.spriteset = 0x12;
+  slow.spriteset_values = {0x52, 0x53, 0x00, 0x00};
+  slow.sheets = {0x73, 0x7D, 0x79, 0x7A, 0xC5, 0xC6, 0x73, 0x73};
+  slow.sprite_ids.assign(8, 0x0B);
+
+  RoomSpriteLoadInput quiet;
+  quiet.room_id = 0x0A;
+  quiet.spriteset = 0x01;
+  quiet.spriteset_values = {0x52, 0x00, 0x00, 0x00};
+  quiet.sprite_ids = {0x01};
+
+  RoomSpriteLoadInput unread;
+  unread.room_id = 0x0B;
+  unread.spriteset_ok = false;
+  unread.sprite_ids = {0x02};
+
+  const auto lookup = [](int sprite_id) {
+    SpriteDrawCost cost;
+    if (sprite_id == 0x0B) {
+      cost.oam = 2;
+      cost.cost = 4;
+      cost.required_sheets = {0x56};
+    } else if (sprite_id == 0x01) {
+      cost.oam = 1;
+      cost.cost = 1;
+      cost.required_sheets = {0x52};
+    } else {
+      cost.oam = 1;
+      cost.cost = 1;
+      cost.required_sheets = {0x58};
+    }
+    return cost;
+  };
+
+  const auto reports = AuditSpriteLoads({slow, quiet, unread}, lookup, {});
+  ASSERT_EQ(reports.size(), 3u);
+
+  EXPECT_EQ(reports[0].sprite_count, 8);
+  EXPECT_EQ(reports[0].oam_estimate, 16);
+  EXPECT_EQ(reports[0].cost_weight, 32);
+  EXPECT_TRUE(reports[0].missing_gfx);
+  EXPECT_TRUE(reports[0].slow_risk);
+  ASSERT_EQ(reports[0].missing_sheets.size(), 1u);
+  EXPECT_EQ(reports[0].missing_sheets[0], 0x56);
+  EXPECT_EQ(reports[0].types[0].oam_each, 2);
+  EXPECT_EQ(reports[0].types[0].cost_each, 4);
+
+  EXPECT_FALSE(reports[1].missing_gfx);
+  EXPECT_FALSE(reports[1].slow_risk);
+  EXPECT_TRUE(reports[1].missing_sheets.empty());
+
+  EXPECT_FALSE(reports[2].spriteset_ok);
+  EXPECT_TRUE(reports[2].missing_gfx);
+  EXPECT_FALSE(reports[2].slow_risk);
+  ASSERT_EQ(reports[2].missing_sheets.size(), 1u);
+  EXPECT_EQ(reports[2].missing_sheets[0], 0x58);
+}
+
+}  // namespace
+}  // namespace yaze::cli::handlers

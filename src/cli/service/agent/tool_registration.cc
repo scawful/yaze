@@ -7,11 +7,13 @@
 #include "cli/handlers/game/dungeon_edit_commands.h"
 #include "cli/handlers/game/dungeon_find_commands.h"
 #include "cli/handlers/game/dungeon_map_commands.h"
+#include "cli/handlers/game/dungeon_sprite_audits.h"
 #include "cli/handlers/game/dungeon_tile_type_commands.h"
 #include "cli/handlers/game/message_commands.h"
 #include "cli/handlers/game/minecart_commands.h"
 #include "cli/handlers/game/music_commands.h"
 #include "cli/handlers/game/overworld_commands.h"
+#include "cli/handlers/game/overworld_structure_audits.h"
 #include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/handlers/game/overworld_tile16_reuse_audit.h"
 #include "cli/handlers/game/overworld_tile_catalog_commands.h"
@@ -152,6 +154,16 @@ void RegisterBuiltinAgentTools(ToolRegistry& registry) {
                               "List sprites in a dungeon room",
                               "dungeon-list-sprites --room=<id>", {}, true,
                               false, DungeonListSpritesCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
+      "dungeon-encounter-census", "dungeon",
+      "Census encounters with HP, damage, prize, and difficulty spikes",
+      "dungeon-encounter-census [--room=<hex>] [--no-overworld]", {}, true,
+      false, DungeonEncounterCensusCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
+      "dungeon-sprite-load-audit", "dungeon",
+      "Audit room sprite counts, spriteset sheets, OAM, and missing gfx",
+      "dungeon-sprite-load-audit [--room=<hex>]", {}, true, false,
+      DungeonSpriteLoadAuditCommandHandler)
   REGISTER_BUILTIN_AGENT_TOOL("dungeon-describe-room", "dungeon",
                               "Describe a room",
                               "dungeon-describe-room --room=<id>", {}, true,
@@ -432,6 +444,26 @@ void RegisterBuiltinAgentTools(ToolRegistry& registry) {
       "overworld-tile16-refs [--overlay-asm=<file>] [--free] "
       "[--asm-root=<dir>] [--pins=<json>]",
       {}, true, false, OverworldTile16RefsCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
+      "overworld-sky-cliff-rim-grammar", "overworld",
+      "Flag sky-cliff rims broken by flat fill and leftover vanilla tiles",
+      "overworld-sky-cliff-rim-grammar [--map=<hex>]", {}, true, false,
+      OverworldSkyCliffRimCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
+      "overworld-waterfall-anatomy", "overworld",
+      "Flag crestless waterfall tops, dry stubs and dry-cliff splash",
+      "overworld-waterfall-anatomy [--map=<hex>]", {}, true, false,
+      OverworldWaterfallAnatomyCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
+      "overworld-water-edge-silhouette", "overworld",
+      "Flag diagonal water waves, speckles and cross-map water-edge seams",
+      "overworld-water-edge-silhouette [--map=<hex>]", {}, true, false,
+      OverworldWaterEdgeSilhouetteCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
+      "overworld-sheet-context-tile-leak", "overworld",
+      "Flag Tile16 cells whose sheet or palette disagrees with their home",
+      "overworld-sheet-context-tile-leak [--map=<hex>]", {}, true, false,
+      OverworldSheetContextLeakCommandHandler)
   REGISTER_BUILTIN_AGENT_TOOL(
       "overworld-tile-catalog", "overworld",
       "Inspect L0-L4 tile usage catalog (sheets, Tile8, Tile16, Tile32 pool, "

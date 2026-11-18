@@ -13,6 +13,7 @@
 #include "cli/handlers/game/dungeon_group_commands.h"
 #include "cli/handlers/game/dungeon_map_commands.h"
 #include "cli/handlers/game/dungeon_render_commands.h"
+#include "cli/handlers/game/dungeon_sprite_audits.h"
 #include "cli/handlers/game/dungeon_stream_plan_commands.h"
 #include "cli/handlers/game/dungeon_tile_type_commands.h"
 #include "cli/handlers/game/dungeon_wall_profile_commands.h"
@@ -26,6 +27,7 @@
 #include "cli/handlers/game/overworld_graph_commands.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
+#include "cli/handlers/game/overworld_structure_audits.h"
 #include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/handlers/game/overworld_tile16_reuse_audit.h"
 #include "cli/handlers/game/overworld_tile_catalog_commands.h"
@@ -171,6 +173,8 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonListEntrancesCommandHandler>());
   handlers.push_back(std::make_unique<DungeonKeyBalanceCommandHandler>());
   handlers.push_back(std::make_unique<ProgressionAuditCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonEncounterCensusCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonSpriteLoadAuditCommandHandler>());
   handlers.push_back(std::make_unique<DungeonGraphCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomGraphCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomCensusCommandHandler>());
@@ -230,6 +234,13 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldTileConnectCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldTile16ReuseAuditCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldSkyCliffRimCommandHandler>());
+  handlers.push_back(
+      std::make_unique<OverworldWaterfallAnatomyCommandHandler>());
+  handlers.push_back(
+      std::make_unique<OverworldWaterEdgeSilhouetteCommandHandler>());
+  handlers.push_back(
+      std::make_unique<OverworldSheetContextLeakCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldTileReferenceInspectCommandHandler>());
   handlers.push_back(std::make_unique<OverworldExportGraphCommandHandler>());
