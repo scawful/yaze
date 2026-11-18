@@ -564,8 +564,11 @@ inside an Oracle of Secrets checkout (`Roms/` next to `Oracle_main.asm`) unless
   state, and the blocksets, spritesets, overworld areas and rooms that use
   each sheet. Reserved and flagged sheets also come from the project's
   `[graphics_sheets]` section (`--project-context`) and the hack manifest.
-- `graphics-doctor [--sheet <id>] [--verbose]` checks pointers, decoded sizes,
-  overlapping sheets and group-table references.
+- `graphics-doctor [--sheet <id>] [--verbose] [--headroom] [--manifest <path>]`
+  checks pointers, decoded sizes, overlapping sheets and group-table references;
+  `--headroom` reports per-sheet stored/slot/slack bytes, sheets at `>= 90%` of
+  the 1,541-byte LC-LZ2 ceiling, and free bytes / largest gap per
+  `graphics_sheet_regions.allocation_regions`.
 
 Example:
 ```bash

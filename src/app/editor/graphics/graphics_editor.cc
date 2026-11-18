@@ -48,6 +48,7 @@
 #include "core/project.h"
 #include "core/rom_settings.h"
 #include "rom/rom.h"
+#include "rom/rom_diff.h"
 #include "rom/snes.h"
 #include "util/file_util.h"
 #include "util/log.h"
@@ -635,6 +636,58 @@ void GraphicsEditor::ProjectSourceSaveCommitted(core::GfxSheetSource::Plan plan,
 namespace {
 // Source-authored global sheets start here; IDs below are vanilla sheets.
 constexpr uint16_t kFirstSourceGlobalSheet = 0xDF;
+
+// Keep the bank $23 copy of a relocated vanilla row equal to the vanilla row
+// on unpatched project ROMs, or the next load no longer finds a valid table.
+absl::Status MirrorBank23PointerRow(
+    Rom& rom, const zelda3::GfxSheetPointerTable& table,
+    const zelda3::GfxSheetPointerTables& vanilla_tables, uint16_t sheet_id) {
+  if (!table.expanded_from_rom_data || sheet_id >= zelda3::kGfxSheetCount) {
+    return absl::OkStatus();
+  }
+  const auto& bytes = rom.vector();
+  const std::pair<uint32_t, uint32_t> rows[] = {
+      {table.bank_pc, vanilla_tables.bank},
+      {table.high_pc, vanilla_tables.high},
+      {table.low_pc, vanilla_tables.low}};
+  for (const auto& [mirror, vanilla] : rows) {
+    const uint8_t value = bytes[vanilla + sheet_id];
+    RETURN_IF_ERROR(
+        rom.WriteVector(static_cast<int>(mirror + sheet_id), {value}));
+  }
+  return absl::OkStatus();
+}
+
+absl::StatusOr<std::vector<uint8_t>> ReadBank23ExpandedRow(
+    const Rom& rom, const zelda3::GfxSheetPointerTable& table,
+    uint16_t sheet_id) {
+  const auto& data = rom.vector();
+  if (static_cast<size_t>(table.bank_pc) + sheet_id >= data.size() ||
+      static_cast<size_t>(table.high_pc) + sheet_id >= data.size() ||
+      static_cast<size_t>(table.low_pc) + sheet_id >= data.size()) {
+    return absl::OutOfRangeError("Bank $23 sheet pointer table out of range");
+  }
+  const uint32_t snes =
+      (static_cast<uint32_t>(data[table.bank_pc + sheet_id]) << 16) |
+      (static_cast<uint32_t>(data[table.high_pc + sheet_id]) << 8) |
+      data[table.low_pc + sheet_id];
+  if (snes == 0x000000 || snes == 0xFFFFFF) {
+    return absl::NotFoundError("Unclaimed bank $23 sheet row");
+  }
+  const uint8_t snes_bank = static_cast<uint8_t>(snes >> 16);
+  if ((snes & 0xFFFF) < 0x8000 || snes_bank == 0x7E || snes_bank == 0x7F) {
+    return absl::DataLossError("Invalid bank $23 sheet pointer");
+  }
+  const uint32_t pc = SnesToPc(snes);
+  if (pc >= data.size()) {
+    return absl::OutOfRangeError("Bank $23 sheet pointer past ROM end");
+  }
+  ASSIGN_OR_RETURN(auto decoded,
+                   gfx::lc_lz2::DecompressExact(data.data(), data.size(), pc,
+                                                /*max_output=*/0x8000,
+                                                /*big_endian_copy=*/false));
+  return std::move(decoded.data);
+}
 }  // namespace
 
 bool GraphicsEditor::IsSharedRomSheet(uint16_t sheet_id) const {
@@ -690,63 +743,119 @@ absl::Status GraphicsEditor::SaveRomOwnedSheetsInPlace() {
         "the rest.",
         absl::StrJoin(refused, ", ")));
 
-  // Plan every sheet against the unchanged ROM, then verify the combined
-  // image on a scratch copy before the ROM changes.
+  // Capture every readable unaffected sheet before writing so we can prove
+  // sequential relocations on scratch never corrupt another sheet.
+  std::map<uint16_t, std::vector<uint8_t>> unaffected_legacy;
+  for (uint16_t id = 0; id < zelda3::kGfxSheetCount; ++id) {
+    if (sheet_ids.contains(id))
+      continue;
+    if (auto data = zelda3::ReadGfxSheetData(*rom_, id, prepared.tables);
+        data.ok()) {
+      unaffected_legacy.emplace(id, std::move(*data));
+    }
+  }
+  const auto& sheet_table = game_data()->gfx_sheet_table;
+  std::map<uint16_t, std::vector<uint8_t>> unaffected_expanded;
+  if (sheet_table.expanded_from_rom_data) {
+    for (uint16_t id = zelda3::kGfxSheetCount; id < zelda3::kNumGfxSheets;
+         ++id) {
+      if (auto data = ReadBank23ExpandedRow(*rom_, sheet_table, id);
+          data.ok()) {
+        unaffected_expanded.emplace(id, std::move(*data));
+      }
+    }
+  }
+
+  // Write every modified shared sheet sequentially onto a scratch ROM so
+  // relocated sheets allocate non-overlapping regions, then verify and commit
+  // the exact byte diff.
   const std::vector<uint8_t> baseline = rom_->vector();
-  std::vector<uint8_t> candidate = baseline;
-  std::vector<std::pair<uint32_t, uint32_t>> ranges;
+  Rom scratch;
+  RETURN_IF_ERROR(scratch.LoadFromData(baseline));
+  scratch.AdoptExperimentalPageTile16(*rom_);
   std::map<uint16_t, std::vector<uint8_t>> pixels_by_id;
   for (uint16_t id : sheet_ids) {
     const auto stored = game_data()->sheet_store.Sheet(id);
     std::vector<uint8_t> pixels(stored.begin(), stored.end());
-    auto plan = zelda3::PlanGfxSheetInPlaceWrite(
-        *rom_, id, gfx::IndexedToSnesSheet(pixels, /*bpp=*/3), prepared.policy,
-        prepared.tables);
-    if (!plan.ok())
-      return absl::Status(plan.status().code(),
+    const auto snes_data = gfx::IndexedToSnesSheet(pixels, /*bpp=*/3);
+    auto result = zelda3::WriteGfxSheet(scratch, id, snes_data, prepared.policy,
+                                        prepared.tables);
+    if (!result.ok()) {
+      return absl::Status(result.status().code(),
                           absl::StrFormat("Graphics sheet 0x%02X not saved: %s",
-                                          id, plan.status().message()));
-    if (!plan->bytes.empty()) {
-      std::copy(plan->bytes.begin(), plan->bytes.end(),
-                candidate.begin() + plan->pc);
-      ranges.emplace_back(plan->pc,
-                          plan->pc + static_cast<uint32_t>(plan->bytes.size()));
-      LOG_INFO("GraphicsEditor",
-               "Sheet %02X planned in place at 0x%06X (%zu of %zu bytes)", id,
-               plan->pc, plan->bytes.size(), plan->old_stored_size);
+                                          id, result.status().message()));
     }
+    if (result->placement == zelda3::GfxSheetPlacement::kRelocated) {
+      RETURN_IF_ERROR(
+          MirrorBank23PointerRow(scratch, sheet_table, prepared.tables, id));
+    }
+    LOG_INFO("GraphicsEditor", "Sheet %02X saved (%zu bytes, %s) at 0x%06X", id,
+             result->new_stored_size,
+             result->placement == zelda3::GfxSheetPlacement::kRelocated
+                 ? "relocated"
+                 : "in place",
+             result->new_pc);
     pixels_by_id.emplace(id, std::move(pixels));
   }
-  if (ranges.empty()) {
+
+  const auto diff = rom::ComputeDiffRanges(baseline, scratch.vector());
+  if (diff.ranges.empty()) {
     state_.ClearModifiedSheets(sheet_ids);
     return absl::OkStatus();
   }
 
-  Rom scratch;
-  RETURN_IF_ERROR(scratch.LoadFromData(candidate));
-  scratch.AdoptExperimentalPageTile16(*rom_);
+  const zelda3::GfxSheetPointerTables bank23_tables{
+      sheet_table.bank_pc, sheet_table.high_pc, sheet_table.low_pc};
   for (const auto& [id, pixels] : pixels_by_id) {
     const absl::Status verified =
         verify_written_sheet_(scratch, id, pixels, prepared.tables);
-    if (!verified.ok())
+    if (!verified.ok()) {
       return absl::Status(
           verified.code(),
           absl::StrFormat("Graphics save stopped; nothing was written: %s",
                           verified.message()));
+    }
+    if (sheet_table.expanded_from_rom_data) {
+      const absl::Status mirrored =
+          verify_written_sheet_(scratch, id, pixels, bank23_tables);
+      if (!mirrored.ok()) {
+        return absl::Status(
+            mirrored.code(),
+            absl::StrFormat("Graphics save stopped; nothing was written: %s",
+                            mirrored.message()));
+      }
+    }
+  }
+  for (const auto& [id, expected] : unaffected_legacy) {
+    auto after = zelda3::ReadGfxSheetData(scratch, id, prepared.tables);
+    if (!after.ok() || *after != expected) {
+      return absl::DataLossError(absl::StrFormat(
+          "Graphics save stopped; unaffected sheet 0x%02X changed or broke",
+          id));
+    }
+  }
+  for (const auto& [id, expected] : unaffected_expanded) {
+    auto after = ReadBank23ExpandedRow(scratch, sheet_table, id);
+    if (!after.ok() || *after != expected) {
+      return absl::DataLossError(absl::StrFormat(
+          "Graphics save stopped; unaffected expanded sheet 0x%02X changed or "
+          "broke",
+          id));
+    }
   }
 
   // Native layouts refuse generic writes; their commit checks every changed
   // byte against these ranges and the native overworld storage.
   if (rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout())) {
-    RETURN_IF_ERROR(
-        rom_->CommitNativeNonOverworldImage(baseline, candidate, ranges));
+    RETURN_IF_ERROR(rom_->CommitNativeNonOverworldImage(
+        baseline, scratch.vector(), diff.ranges));
   } else {
     const bool rom_was_dirty = rom_->dirty();
-    for (const auto& [begin, end] : ranges) {
-      const absl::Status written =
-          rom_->WriteVector(static_cast<int>(begin),
-                            std::vector<uint8_t>(candidate.begin() + begin,
-                                                 candidate.begin() + end));
+    for (const auto& [begin, end] : diff.ranges) {
+      const absl::Status written = rom_->WriteVector(
+          static_cast<int>(begin),
+          std::vector<uint8_t>(scratch.vector().begin() + begin,
+                               scratch.vector().begin() + end));
       if (!written.ok()) {
         rom_->mutable_vector() = baseline;
         rom_->set_dirty(rom_was_dirty);
@@ -919,6 +1028,7 @@ GraphicsEditor::PlanGraphicsSave() {
   if (game_data() && game_data()->gfx_sheet_source) {
     ASSIGN_OR_RETURN(auto plan, PrepareSourceProjectSave());
     std::optional<PreparedGraphicsSave> rom_prepared;
+    std::optional<Rom> scratch;
     std::vector<GraphicsSavePlanEntry> entries;
     for (uint16_t id : state_.modified_sheets) {
       GraphicsSavePlanEntry entry;
@@ -930,27 +1040,37 @@ GraphicsEditor::PlanGraphicsSave() {
       } else {
         if (!rom_prepared) {
           ASSIGN_OR_RETURN(rom_prepared, PrepareGraphicsSave());
+          scratch.emplace();
+          RETURN_IF_ERROR(scratch->LoadFromData(rom_->vector()));
+          scratch->AdoptExperimentalPageTile16(*rom_);
         }
         if (auto refusal = rom_prepared->refusals.find(id);
             refusal != rom_prepared->refusals.end()) {
           entry.refusal = refusal->second;
         } else {
           const auto stored = game_data()->sheet_store.Sheet(id);
-          auto in_place = zelda3::PlanGfxSheetInPlaceWrite(
-              *rom_, id,
-              gfx::IndexedToSnesSheet(
-                  std::vector<uint8_t>(stored.begin(), stored.end()),
-                  /*bpp=*/3),
+          std::vector<uint8_t> pixels(stored.begin(), stored.end());
+          auto result = zelda3::WriteGfxSheet(
+              *scratch, id, gfx::IndexedToSnesSheet(pixels, /*bpp=*/3),
               rom_prepared->policy, rom_prepared->tables);
-          if (!in_place.ok()) {
-            entry.refusal = std::string(in_place.status().message());
+          if (!result.ok()) {
+            entry.refusal = std::string(result.status().message());
           } else {
-            entry.placement = zelda3::GfxSheetPlacement::kInPlace;
-            entry.old_pc = entry.new_pc = in_place->pc;
-            entry.old_stored_size = in_place->old_stored_size;
-            entry.new_stored_size = in_place->bytes.empty()
-                                        ? in_place->old_stored_size
-                                        : in_place->bytes.size();
+            if (result->placement == zelda3::GfxSheetPlacement::kRelocated) {
+              RETURN_IF_ERROR(
+                  MirrorBank23PointerRow(*scratch, game_data()->gfx_sheet_table,
+                                         rom_prepared->tables, id));
+            }
+            entry.placement = result->placement;
+            entry.old_pc = result->old_pc;
+            entry.new_pc = result->new_pc;
+            entry.old_stored_size = result->old_stored_size;
+            entry.new_stored_size = result->new_stored_size;
+            const absl::Status verified = verify_written_sheet_(
+                *scratch, id, pixels, rom_prepared->tables);
+            if (!verified.ok()) {
+              entry.refusal = std::string(verified.message());
+            }
           }
         }
       }

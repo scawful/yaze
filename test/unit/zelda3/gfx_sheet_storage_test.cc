@@ -15,6 +15,7 @@
 
 #include "absl/status/status.h"
 #include "rom/rom.h"
+#include "rom/snes.h"
 #include "unique_temp_path.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/rom_hash.h"
@@ -681,6 +682,111 @@ TEST(GfxSheetStorageRomTest, OracleSheetGrowsRelocatesAndReopens) {
   std::filesystem::remove(path);
   EXPECT_EQ(*zelda3::ReadGfxSheetData(reopened, kSheet), edited);
   ExpectOtherSheetsUnchanged(reopened, before, {kSheet});
+}
+
+TEST(GfxSheetStorageTest,
+     Bank23RelocationSyncsUnpatchedVanillaTablesAndRespectsPatchedHook) {
+  auto fixture = BuildOracleGfxSheetTestRom();
+  const zelda3::GfxSheetPointerTables vanilla;
+  const auto bank23 = OracleGfxSheetTables();
+  ASSERT_EQ(bank23.bank, SnesToPc(0x23FD00));
+  ASSERT_EQ(bank23.high, SnesToPc(0x23FE00));
+  ASSERT_EQ(bank23.low, SnesToPc(0x23FF00));
+
+  GfxSheetWritePolicy policy;
+  policy.allocation_regions.push_back({0x118000, 0x11C000});
+
+  // 1. Unpatched ROM ($00:E772 and $00:E78F != 0x22): relocating a legacy sheet
+  // through bank $23 syncs the matching row in bank $00 inside the journal.
+  {
+    Rom rom = LoadTestRom(fixture.bytes);
+    const std::vector<uint8_t> edited = IncompressibleSheet(0x1020);
+    auto result = zelda3::WriteGfxSheet(rom, 0x20, edited, policy, bank23);
+    ASSERT_TRUE(result.ok()) << result.status();
+    EXPECT_EQ(result->placement, GfxSheetPlacement::kRelocated);
+    EXPECT_GE(result->new_pc, 0x118000u);
+    EXPECT_LT(result->new_pc + result->new_stored_size, 0x11C000u);
+
+    EXPECT_EQ(rom.data()[vanilla.bank + 0x20], rom.data()[bank23.bank + 0x20]);
+    EXPECT_EQ(rom.data()[vanilla.high + 0x20], rom.data()[bank23.high + 0x20]);
+    EXPECT_EQ(rom.data()[vanilla.low + 0x20], rom.data()[bank23.low + 0x20]);
+
+    EXPECT_EQ(*zelda3::ReadGfxSheetData(rom, 0x20, vanilla), edited);
+    EXPECT_EQ(*zelda3::ReadGfxSheetData(rom, 0x20, bank23), edited);
+  }
+
+  // 2. If bank $00 pointer tables are protected, the journal rolls back cleanly
+  // without leaving bank $23 or the new stream modified.
+  {
+    Rom rom = LoadTestRom(fixture.bytes);
+    const auto before = rom.vector();
+    GfxSheetWritePolicy protected_policy = policy;
+    protected_policy.check_write = [&](uint32_t begin, uint32_t end) {
+      if (begin < vanilla.low + zelda3::kGfxSheetCount && end > vanilla.bank) {
+        return absl::PermissionDeniedError("protected bank $00 table");
+      }
+      return absl::OkStatus();
+    };
+    const auto status = zelda3::WriteGfxSheet(
+        rom, 0x20, IncompressibleSheet(0x1021), protected_policy, bank23);
+    EXPECT_EQ(status.status().code(), absl::StatusCode::kPermissionDenied);
+    EXPECT_EQ(rom.vector(), before);
+  }
+
+  // 3. Once $00:E78F has the reader JSL opcode (0x22), bank $23 writes must not
+  // mutate bank $00.
+  {
+    auto patched_bytes = fixture.bytes;
+    patched_bytes[SnesToPc(0x00E78F)] = 0x22;
+    Rom rom = LoadTestRom(patched_bytes);
+    const std::vector<uint8_t> edited = IncompressibleSheet(0x1022);
+    auto result = zelda3::WriteGfxSheet(rom, 0x20, edited, policy, bank23);
+    ASSERT_TRUE(result.ok()) << result.status();
+    EXPECT_EQ(result->placement, GfxSheetPlacement::kRelocated);
+
+    EXPECT_EQ(rom.data()[vanilla.bank + 0x20],
+              patched_bytes[vanilla.bank + 0x20]);
+    EXPECT_EQ(rom.data()[vanilla.high + 0x20],
+              patched_bytes[vanilla.high + 0x20]);
+    EXPECT_EQ(rom.data()[vanilla.low + 0x20],
+              patched_bytes[vanilla.low + 0x20]);
+    EXPECT_NE(rom.data()[bank23.low + 0x20], patched_bytes[bank23.low + 0x20]);
+    EXPECT_EQ(*zelda3::ReadGfxSheetData(rom, 0x20, bank23), edited);
+  }
+}
+
+TEST(GfxSheetStorageTest,
+     RelocationProtectsBank23ExpandedStreamsInsideAllocationRegion) {
+  auto fixture = BuildOracleGfxSheetTestRom();
+  const auto bank23 = OracleGfxSheetTables();
+  const auto ec_data = MakeTestSheetContents(0x2EC, zelda3::kGfxSheet3bppBytes);
+  int ec_size = 0;
+  auto ec_encoded = gfx::HyruleMagicCompress(
+      ec_data.data(), static_cast<int>(ec_data.size()), &ec_size, /*flag=*/0);
+  ec_encoded.resize(ec_size);
+
+  // Place expanded sheet $EC directly at the start of the allocation region.
+  constexpr uint32_t kEcPc = 0x118000;
+  std::copy(ec_encoded.begin(), ec_encoded.end(),
+            fixture.bytes.begin() + kEcPc);
+  SetTestSheetPointer(fixture.bytes, 0xEC, kEcPc, /*fast_rom=*/true, bank23);
+
+  Rom rom = LoadTestRom(fixture.bytes);
+  GfxSheetWritePolicy policy;
+  policy.allocation_regions.push_back({0x118000, 0x11C000});
+
+  const std::vector<uint8_t> edited = IncompressibleSheet(0x2020);
+  // Relocate via vanilla bank $00 tables: FindFreeSpace must still avoid $EC.
+  auto result = zelda3::WriteGfxSheet(rom, 0x20, edited, policy);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_EQ(result->placement, GfxSheetPlacement::kRelocated);
+  EXPECT_GE(result->new_pc, kEcPc + static_cast<uint32_t>(ec_size));
+
+  const auto ec_readback = gfx::lc_lz2::DecompressExact(
+      rom.data(), rom.size(), kEcPc, zelda3::kGfxSheet3bppBytes,
+      /*big_endian_copy=*/false);
+  ASSERT_TRUE(ec_readback.ok()) << ec_readback.status();
+  EXPECT_EQ(ec_readback->data, ec_data);
 }
 
 }  // namespace

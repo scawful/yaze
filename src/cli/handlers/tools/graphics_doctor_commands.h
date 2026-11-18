@@ -20,7 +20,8 @@ class GraphicsDoctorCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "graphics-doctor"; }
 
   std::string GetUsage() const override {
-    return "graphics-doctor [--sheet <id>] [--all] [--verbose] [--format json|text]";
+    return "graphics-doctor [--sheet <id>] [--all] [--verbose] [--headroom] "
+           "[--manifest <path>] [--format json|text]";
   }
 
   std::string GetDefaultFormat() const override { return "text"; }
@@ -37,8 +38,7 @@ class GraphicsDoctorCommandHandler : public resources::CommandHandler {
     return desc;
   }
 
-  absl::Status ValidateArgs(
-      const resources::ArgumentParser& parser) override {
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
     return absl::OkStatus();
   }
 

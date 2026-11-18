@@ -187,6 +187,46 @@ struct OtherSheetExtents {
   std::vector<uint16_t> unreadable;
 };
 
+constexpr size_t kOracleExpandedSheetCount = 255;
+constexpr size_t kOracleExpandedTableRows = 256;
+constexpr uint32_t kVanillaBankTablePc = 0x4F80;
+constexpr uint32_t kVanillaHighTablePc = 0x505F;
+constexpr uint32_t kVanillaLowTablePc = 0x513E;
+
+bool HasOracleBank23Table(const Rom& rom, const GfxSheetPointerTables& tables) {
+  const uint32_t bank23 = SnesToPc(0x23FD00);
+  const uint32_t high23 = SnesToPc(0x23FE00);
+  const uint32_t low23 = SnesToPc(0x23FF00);
+  if (static_cast<size_t>(low23) + kOracleExpandedTableRows > rom.size()) {
+    return false;
+  }
+  if (tables.bank == bank23 && tables.high == high23 && tables.low == low23) {
+    return true;
+  }
+  const uint32_t bg_reader_pc = SnesToPc(0x00E78F);
+  if (bg_reader_pc < rom.size() && rom.data()[bg_reader_pc] == 0x22) {
+    return true;
+  }
+  if (static_cast<size_t>(tables.bank) + kGfxSheetCount > rom.size() ||
+      static_cast<size_t>(tables.high) + kGfxSheetCount > rom.size() ||
+      static_cast<size_t>(tables.low) + kGfxSheetCount > rom.size()) {
+    return false;
+  }
+  // Core/gfx_sheet_table.asm requires >= $C0 (192) of the 223 rows 0..$DE
+  // to match the base table; use the same floor so in-flight relocations or
+  // slight mismatches still guard claimed $DF-$FE streams.
+  const auto& data = rom.vector();
+  size_t matches = 0;
+  for (size_t i = 0; i < kGfxSheetCount; ++i) {
+    if (data[bank23 + i] == data[tables.bank + i] &&
+        data[high23 + i] == data[tables.high + i] &&
+        data[low23 + i] == data[tables.low + i]) {
+      ++matches;
+    }
+  }
+  return matches >= 0xC0;
+}
+
 OtherSheetExtents CollectOtherExtents(const Rom& rom, uint16_t skip_sheet,
                                       const GfxSheetPointerTables& tables) {
   OtherSheetExtents result;
@@ -200,6 +240,34 @@ OtherSheetExtents CollectOtherExtents(const Rom& rom, uint16_t skip_sheet,
       result.extents.push_back(*extent);
     } else {
       result.unreadable.push_back(sheet);
+    }
+  }
+  if (usable < kOracleExpandedSheetCount && HasOracleBank23Table(rom, tables)) {
+    const GfxSheetPointerTables bank23_tables{
+        SnesToPc(0x23FD00), SnesToPc(0x23FE00), SnesToPc(0x23FF00)};
+    const auto& data = rom.vector();
+    for (uint16_t sheet =
+             std::max<uint16_t>(kGfxSheetCount, static_cast<uint16_t>(usable));
+         sheet < kOracleExpandedSheetCount; ++sheet) {
+      if (sheet == skip_sheet) {
+        continue;
+      }
+      const uint32_t snes =
+          (static_cast<uint32_t>(data[bank23_tables.bank + sheet]) << 16) |
+          (static_cast<uint32_t>(data[bank23_tables.high + sheet]) << 8) |
+          data[bank23_tables.low + sheet];
+      if (snes == 0x000000 || snes == 0xFFFFFF) {
+        continue;
+      }
+      auto pc = ReadSheetPcAt(rom, sheet, bank23_tables, /*reject_wram=*/true);
+      if (!pc.ok()) {
+        continue;
+      }
+      auto extent =
+          ReadSheetExtentAt(rom, sheet, *pc, /*require_3bpp_size=*/false);
+      if (extent.ok()) {
+        result.extents.push_back(*extent);
+      }
     }
   }
   return result;
@@ -216,7 +284,12 @@ absl::StatusOr<uint32_t> FindFreeSpace(const Rom& rom,
     occupied.push_back(
         {extent.pc, static_cast<uint32_t>(extent.pc + extent.stored_size)});
   }
-  const size_t physical = TablePhysicalRows(tables);
+  const size_t physical = std::max<size_t>(
+      TablePhysicalRows(tables),
+      (tables.bank == SnesToPc(0x23FD00) && tables.high == SnesToPc(0x23FE00) &&
+       tables.low == SnesToPc(0x23FF00))
+          ? kOracleExpandedTableRows
+          : 0);
   for (uint32_t table : {tables.bank, tables.high, tables.low}) {
     occupied.push_back({table, static_cast<uint32_t>(table + physical)});
   }
@@ -667,6 +740,28 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
     for (const auto& [pc, value] : pointer_bytes) {
       RETURN_IF_ERROR(CheckPolicyWrite(policy, pc, pc + 1));
       RETURN_IF_ERROR(journal.Write(pc, {value}));
+    }
+    // Unpatched Oracle project ROMs have no reader JSL at $00:E772 / $00:E78F,
+    // so the game still reads Bank $00 ($00:CF80/D05F/D13E) and build-time
+    // Core/gfx_sheet_table.asm copies rows 0..$DE from Bank $00 while
+    // DetectBank23TableInRomData requires Bank $23 rows 0..$DE to match it.
+    const uint32_t oracle_bank_pc = SnesToPc(0x23FD00);
+    const uint32_t oracle_high_pc = SnesToPc(0x23FE00);
+    const uint32_t oracle_low_pc = SnesToPc(0x23FF00);
+    const uint32_t spr_reader_pc = SnesToPc(0x00E772);
+    const uint32_t bg_reader_pc = SnesToPc(0x00E78F);
+    if (sheet_id < kGfxSheetCount && tables.bank == oracle_bank_pc &&
+        tables.high == oracle_high_pc && tables.low == oracle_low_pc &&
+        !UsesJapaneseGfxSheetTables(rom) && rom.size() > bg_reader_pc &&
+        rom.data()[spr_reader_pc] != 0x22 && rom.data()[bg_reader_pc] != 0x22) {
+      const std::pair<uint32_t, uint8_t> vanilla_bytes[] = {
+          {kVanillaBankTablePc + sheet_id, bank},
+          {kVanillaHighTablePc + sheet_id, static_cast<uint8_t>(addr >> 8)},
+          {kVanillaLowTablePc + sheet_id, static_cast<uint8_t>(addr & 0xFF)}};
+      for (const auto& [pc, value] : vanilla_bytes) {
+        RETURN_IF_ERROR(CheckPolicyWrite(policy, pc, pc + 1));
+        RETURN_IF_ERROR(journal.Write(pc, {value}));
+      }
     }
     result.placement = GfxSheetPlacement::kRelocated;
   }

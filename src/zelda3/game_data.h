@@ -322,9 +322,10 @@ uint32_t GetGraphicsAddress(const uint8_t* data, uint8_t addr, uint32_t ptr1,
  * Without the hook (an unbuilt project ROM), returns the bank $23 arrays
  * with expanded_from_rom_data when they are valid: rows $00-$DE equal the
  * vanilla arrays, and every row $DF-$FE is empty ($000000 or $FFFFFF) or a
- * LoROM pointer into the ROM whose data decodes as LZ2. Row $FF is the
- * sentinel and is not checked. Otherwise returns the given vanilla arrays
- * with kLegacyNumGfxSheets rows.
+ * LoROM pointer inside the ROM; undecodable $DF-$FE streams are skipped per
+ * row rather than discarding the table. Row $FF is the sentinel and is not
+ * checked. Otherwise returns the given vanilla arrays with
+ * kLegacyNumGfxSheets rows.
  */
 GfxSheetPointerTable ResolveGfxSheetPointerTable(const Rom& rom, uint32_t ptr1,
                                                  uint32_t ptr2, uint32_t ptr3);
