@@ -16,6 +16,7 @@
 #include "util/file_util.h"
 #include "util/i18n/tr.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/room_collision.h"
 #include "zelda3/zelda3_labels.h"
 
 namespace yaze::editor {
@@ -215,7 +216,9 @@ void CustomCollisionPanel::Draw(bool* p_open) {
                "momentarily."));
       }
 
-      const auto& tile_types = zelda3::Zelda3Labels::GetTileTypeNames();
+      // Oracle of Secrets ROMs (hooked $0E:942A) name Oracle's own types.
+      const auto& tile_types = zelda3::Zelda3Labels::GetTileTypeNames(
+          zelda3::DetectTileTypeNameSet(*viewer_->rom()));
 
       ImGui::BeginDisabled(state.paint_collision_erase);
       if (ImGui::BeginCombo(tr("Collision Type"),
@@ -261,9 +264,9 @@ void CustomCollisionPanel::Draw(bool* p_open) {
       quick_button("D.Water (08)", "quick_collision_dwater_08", 0x08);
       quick_button("S.Water (09)", "quick_collision_swater_09", 0x09);
       ImGui::SameLine();
-      quick_button("Pit (1B)", "quick_collision_pit_1b", 0x1B);
+      quick_button("Pit (20)", "quick_collision_pit_20", 0x20);
       ImGui::SameLine();
-      quick_button("Spikes (0E)", "quick_collision_spikes_0e", 0x0E);
+      quick_button("Spikes (0D)", "quick_collision_spikes_0d", 0x0D);
     }
 
     ImGui::Separator();
