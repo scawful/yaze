@@ -4958,6 +4958,7 @@ TEST(ExpandedEntranceLayoutTest,
   EXPECT_EQ(loaded.music_, 0x17);
   EXPECT_EQ(loaded.camera_boundary_qn_, 0x21);
   EXPECT_EQ(loaded.camera_boundary_fe_, 0x28);
+  EXPECT_TRUE(loaded.faces_down());
   EXPECT_EQ(loaded.extra_ & 0x01, 0x01);
   EXPECT_EQ(reopened.vector(), rom.vector());
 }
