@@ -165,7 +165,9 @@ TEST(CatalogTileTransferTest, RejectsIndicesBoundsDuplicatesAndTwoBpp) {
   }
   EXPECT_FALSE(
       PreviewCatalogTileTransfer(kSheet, valid, valid, {0, 1}, 63).ok());
-  for (uint16_t sheet : {113, 114, 218, 222, 223}) {
+  for (uint16_t sheet :
+       {uint16_t{113}, uint16_t{114}, uint16_t{218}, uint16_t{222},
+        static_cast<uint16_t>(zelda3::kNumGfxSheets)}) {
     EXPECT_FALSE(PreviewCatalogTileTransfer(sheet, valid, valid, {0}, 0).ok());
   }
   auto bad = valid;
