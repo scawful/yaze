@@ -726,12 +726,25 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
     ImGui::Text(tr("Tile16 0x%03X"), session_.current_tile16());
     ImGui::SameLine();
-    ImGui::TextDisabled("| %s | Live edits",
-                        EditModeLabel(session_.edit_mode()));
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "Edits update every use of this Tile16 in the document.\n"
-          "Use Undo/Redo to revise edits and Save to write the ROM.");
+    if (const auto page_map = session_.ActivePageOverrideMapId();
+        page_map.has_value()) {
+      ImGui::TextDisabled("| %s | Editing page override for map $%02X",
+                          EditModeLabel(session_.edit_mode()), *page_map);
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Edits update this Tile16 override on map $%02X only.\n"
+            "Global Tile16 definitions on other maps remain unchanged.\n"
+            "Use Undo/Redo to revise edits and Save to write the ROM.",
+            *page_map);
+      }
+    } else {
+      ImGui::TextDisabled("| %s | Global | Live edits",
+                          EditModeLabel(session_.edit_mode()));
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Edits update every use of this global Tile16 in the document.\n"
+            "Use Undo/Redo to revise edits and Save to write the ROM.");
+      }
     }
 
     if (ImGui::BeginTable("##Tile16CompactActions", columns,

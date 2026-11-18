@@ -29,6 +29,7 @@
 namespace yaze {
 namespace zelda3 {
 struct GameData;
+class Overworld;
 }  // namespace zelda3
 
 namespace editor {
@@ -64,7 +65,18 @@ class Tile16EditSession {
     document_definitions_ = definitions;
     history_ = history ? history : &undo_manager_;
     before_edit_ = std::move(before_edit);
+    if (!document_definitions_) {
+      page_overworld_ = nullptr;
+      active_map_provider_ = {};
+    }
   }
+  void BindPageOverrides(zelda3::Overworld* overworld,
+                         std::function<int()> active_map_provider) {
+    page_overworld_ = overworld;
+    active_map_provider_ = std::move(active_map_provider);
+  }
+  std::optional<int> ActivePageOverrideMapId() const;
+  std::optional<int> ActivePageOverrideMapIdFor(int tile_id) const;
   bool has_shared_history() const { return history_ != &undo_manager_; }
   // Edits passing the same non-zero group merge into one Undo step while that
   // step is still the newest history entry. Allocate one group per user
@@ -78,11 +90,13 @@ class Tile16EditSession {
   // Empty/no-op imports return nullptr. The session must outlive the action.
   absl::StatusOr<std::unique_ptr<UndoAction>> PrepareDefinitionImport(
       const std::vector<Tile16Commit>& definitions,
-      std::string description = "Import Tile16 definitions");
+      std::string description = "Import Tile16 definitions",
+      bool route_active_page_overrides = false);
   // Standalone import: apply the prepared batch and push one shared Undo step.
   absl::Status ImportDefinitions(
       const std::vector<Tile16Commit>& definitions,
-      std::string description = "Import Tile16 definitions");
+      std::string description = "Import Tile16 definitions",
+      bool route_active_page_overrides = false);
 
   absl::Status LoadTile8();
   absl::Status SetCurrentTile(int id);
@@ -374,6 +388,10 @@ class Tile16EditSession {
   absl::Status ApplyDefinitions(const std::vector<Tile16Commit>& definitions);
   absl::Status ValidateDefinitionImport(
       const std::vector<Tile16Commit>& definitions) const;
+  std::optional<int> ResolveCommitTargetMapId(
+      const Tile16Commit& edit, bool route_active_page_overrides) const;
+  absl::StatusOr<gfx::Tile16> ReadTargetTile(
+      int id, std::optional<int> target_map_id) const;
   absl::StatusOr<gfx::Tile16> ReadDocumentTile(int id) const;
   absl::Status PasteTile16FromClipboardImpl();
   absl::Status LoadTile16FromScratchSpaceImpl(int slot);
@@ -395,6 +413,8 @@ class Tile16EditSession {
 
   // Keep naturally aligned document/history data before small UI flags.
   std::vector<gfx::Tile16>* document_definitions_ = nullptr;
+  zelda3::Overworld* page_overworld_ = nullptr;
+  std::function<int()> active_map_provider_;
   UndoManager* history_ = &undo_manager_;
   uint64_t last_edit_group_ = 0;
   Rom* rom_ = nullptr;

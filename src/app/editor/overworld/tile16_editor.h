@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,6 +24,7 @@
 namespace yaze {
 namespace zelda3 {
 struct GameData;
+class Overworld;
 }  // namespace zelda3
 
 namespace editor {
@@ -130,6 +132,19 @@ class Tile16Editor : public gfx::GfxContext {
                     std::function<void()> before_edit = {}) {
     session_.BindDocument(definitions, history, std::move(before_edit));
   }
+  void BindPageOverrides(zelda3::Overworld* overworld,
+                         std::function<int()> active_map_provider) {
+    session_.BindPageOverrides(overworld, std::move(active_map_provider));
+  }
+  std::optional<int> ActivePageOverrideMapId() const {
+    return session_.ActivePageOverrideMapId();
+  }
+  std::optional<int> ActivePageOverrideMapIdFor(int tile_id) const {
+    return session_.ActivePageOverrideMapIdFor(tile_id);
+  }
+  void set_tile8_usage_cache_dirty(bool dirty) {
+    session_.set_tile8_usage_cache_dirty(dirty);
+  }
   absl::Status ReplaceCurrentTile(const gfx::Tile16& data,
                                   uint64_t edit_group = 0) {
     return session_.ReplaceCurrentTile(data, edit_group);
@@ -137,8 +152,11 @@ class Tile16Editor : public gfx::GfxContext {
   absl::Status Undo() { return session_.Undo(); }
   absl::Status Redo() { return session_.Redo(); }
   absl::StatusOr<std::unique_ptr<UndoAction>> PrepareDefinitionImport(
-      const std::vector<Tile16Commit>& definitions) {
-    return session_.PrepareDefinitionImport(definitions);
+      const std::vector<Tile16Commit>& definitions,
+      std::string description = "Import Tile16 definitions",
+      bool route_active_page_overrides = false) {
+    return session_.PrepareDefinitionImport(definitions, std::move(description),
+                                            route_active_page_overrides);
   }
 
   void EnableLivePreview(bool enable) { session_.EnableLivePreview(enable); }

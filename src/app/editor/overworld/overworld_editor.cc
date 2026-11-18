@@ -716,17 +716,17 @@ absl::Status OverworldEditor::Load() {
     all_gfx_loaded_ = true;
     return absl::OkStatus();
   }
-  // Ownership: the Tile16 editor still binds the shared global table. Page-
-  // local overrides (Tiles16ForMap) are applied only when painting/refreshing
-  // a map's canvas. Editing a definition that a page overrides must not be
-  // mistaken for editing that page's private row; a later owner should bind
-  // the active map's effective table or an explicit page-edit mode.
+  // Bind the shared global table plus page-local override routing so edits to
+  // a Tile16 ID overridden by the active map update `page_tile16_` while all
+  // other IDs continue editing global `tiles16_`.
   tile16_editor_.BindDocument(overworld_.mutable_tiles16(), &undo_manager_,
                               [this]() {
                                 FinishScratchEdit("Edit scratch layout");
                                 lyra_canvas_.FinishStroke(undo_manager_);
                                 FinalizePaintOperation();
                               });
+  tile16_editor_.BindPageOverrides(&overworld_,
+                                   [this]() { return current_map_; });
   RETURN_IF_ERROR(
       tile16_editor_.Initialize(tile16_blockset_bmp_, current_gfx_bmp_,
                                 *overworld_.mutable_all_tiles_types()));
@@ -1201,6 +1201,12 @@ void OverworldEditor::SelectMapForEditing(int map_id, bool respect_pin) {
   if (all_gfx_loaded_) {
     PRINT_IF_ERROR(RefreshTile16Blockset());
     RefreshMapProperties();
+    if (map_blockset_loaded_ && tile16_editor_.blockset_loaded() &&
+        !tile16_editor_.has_pending_changes()) {
+      tile16_editor_.set_tile8_usage_cache_dirty(true);
+      PRINT_IF_ERROR(
+          tile16_editor_.SetCurrentTile(tile16_editor_.current_tile16()));
+    }
   }
 }
 
@@ -2781,6 +2787,7 @@ absl::Status OverworldEditor::Clear() {
     palette_listener_id_ = -1;
   }
 
+  tile16_editor_.BindPageOverrides(nullptr, {});
   overworld_.Destroy();
   current_graphics_set_.clear();
   all_gfx_loaded_ = false;

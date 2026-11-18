@@ -7,6 +7,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -830,6 +831,13 @@ class Overworld {
 
   // Global definitions stay authoritative on every page without an override.
   std::vector<gfx::Tile16> Tiles16ForMap(int map_id) const;
+  bool HasPageTile16Override(int map_id, uint16_t tile_id) const;
+  std::optional<gfx::Tile16> FindPageTile16Definition(int map_id,
+                                                      uint16_t tile_id) const;
+  absl::Status ValidatePageTile16DefinitionEdit(int map_id,
+                                                uint16_t tile_id) const;
+  absl::Status SetPageTile16Definition(int map_id, uint16_t tile_id,
+                                       const gfx::Tile16& tile);
   const std::vector<rom::NativePageTile16Definition>& page_tile16() const {
     return page_tile16_;
   }

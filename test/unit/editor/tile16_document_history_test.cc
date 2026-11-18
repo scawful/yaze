@@ -6,11 +6,16 @@
 #include <string>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
 #include "app/editor/graphics/usage_preview.h"
 #include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
 #include "app/gfx/resource/arena.h"
+#include "core/features.h"
+#include "fixtures/lyra/native_directory_fixture.h"
 #include "gtest/gtest.h"
+#include "rom/lyra_layout_descriptor.h"
+#include "unique_temp_path.h"
 #include "zelda3/common.h"
 #include "zelda3/overworld/tile16_metadata.h"
 
@@ -791,6 +796,229 @@ TEST_F(Tile16DocumentHistoryTest, StampPreviewUsesRefreshedGraphicsSource) {
 TEST_F(Tile16DocumentHistoryTest, StampPreviewRejectsMissingOutput) {
   EXPECT_FALSE(session_.BuildStampPreview({0, 0}, nullptr).ok());
   EXPECT_EQ(history_.UndoStackSize(), 0u);
+}
+
+class Tile16PageOverrideTest : public testing::Test {
+ protected:
+  static gfx::Tile16 MakeWordTile(uint16_t w0, uint16_t w1, uint16_t w2,
+                                  uint16_t w3) {
+    return gfx::Tile16(gfx::WordToTileInfo(w0), gfx::WordToTileInfo(w1),
+                       gfx::WordToTileInfo(w2), gfx::WordToTileInfo(w3));
+  }
+
+  void SetUp() override {
+    saved_flags_ = core::FeatureFlags::get();
+    auto& save = core::FeatureFlags::get().overworld;
+    save.kSaveOverworldMaps = true;
+    save.kSaveOverworldSprites = false;
+    save.kSaveOverworldProperties = false;
+    save.kSaveOverworldEntrances = false;
+    save.kSaveOverworldExits = false;
+    save.kSaveOverworldItems = false;
+
+    test::native_overworld::NativeDirectoryFixture fixture;
+    fixture.SeedNativeSpritePrefix();
+    fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+    fixture.Word(0xD8000, 0xFFFF);
+    for (int map = 0; map < 192; ++map) {
+      fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+    }
+    fixture.UpgradeToRevision4();
+    fixture.AddAuthoringMetadata();
+    fixture.AddPageTile16();
+
+    // Global Tile16 $0003 and $0034 start distinct from map $87's override.
+    const size_t t16_pc = fixture.Entry(400).pc_address;
+    for (int q = 0; q < 4; ++q) {
+      fixture.Word(t16_pc + 3 * 8 + q * 2, static_cast<uint16_t>(0x0001 + q));
+      fixture.Word(t16_pc + 0x34 * 8 + q * 2,
+                   static_cast<uint16_t>(0x0005 + q));
+    }
+    global_tile3_ = MakeWordTile(0x0001, 0x0002, 0x0003, 0x0004);
+    global_tile34_ = MakeWordTile(0x0005, 0x0006, 0x0007, 0x0008);
+    override_initial_ = MakeWordTile(0x0011, 0x0012, 0x0013, 0x0014);
+
+    const std::vector<rom::NativePageTile16Definition> rows = {
+        {0x0087, 0x0003, {0x0011, 0x0012, 0x0013, 0x0014}}};
+    const auto encoded = rom::EncodeNativePageTile16(
+        rows, fixture.Entry(1).count,
+        fixture.Entry(rom::kNativePageTile16TableId).count);
+    ASSERT_TRUE(encoded.ok()) << encoded.status();
+    std::copy(encoded->begin(), encoded->end(),
+              fixture.bytes.begin() +
+                  fixture.Entry(rom::kNativePageTile16TableId).pc_address);
+    fixture.Seal();
+    baseline_bytes_ = fixture.bytes;
+
+    ASSERT_TRUE(rom_.LoadFromData(fixture.bytes).ok());
+    rom_.EnableExperimentalPageTile16();
+    overworld_ = std::make_unique<zelda3::Overworld>(&rom_);
+    ASSERT_TRUE(overworld_->Load(&rom_).ok());
+
+    std::vector<gfx::SnesColor> colors(256);
+    gfx::SnesPalette palette(colors);
+    atlas_.Create(128, 8192, 8, std::vector<uint8_t>(128 * 8192, 0));
+    atlas_.SetPalette(palette);
+    tilemap_.atlas.Create(128, 8192, 8, atlas_.vector());
+    tilemap_.atlas.SetPalette(palette);
+    std::vector<uint8_t> source(128 * 512);
+    for (size_t i = 0; i < source.size(); ++i) {
+      source[i] = (i / 8) % 16;
+    }
+    graphics_.Create(128, 512, 8, source);
+    graphics_.SetPalette(palette);
+
+    session_ = std::make_unique<Tile16EditSession>(&rom_, &tilemap_);
+    session_->BindDocument(overworld_->mutable_tiles16(), &history_, {});
+    session_->BindPageOverrides(overworld_.get(),
+                                [this]() { return active_map_; });
+    ASSERT_TRUE(session_->InitializeBitmaps(atlas_, graphics_, types_).ok());
+    session_->set_palette(palette);
+    rom_.set_dirty(false);
+  }
+
+  void TearDown() override {
+    gfx::Arena::Get().ClearTextureQueue();
+    core::FeatureFlags::get() = saved_flags_;
+  }
+
+  core::FeatureFlags::Flags saved_flags_;
+  std::vector<uint8_t> baseline_bytes_;
+  Rom rom_;
+  std::unique_ptr<zelda3::Overworld> overworld_;
+  UndoManager history_;
+  gfx::Tilemap tilemap_;
+  gfx::Bitmap atlas_, graphics_;
+  std::array<uint8_t, 0x200> types_{};
+  std::unique_ptr<Tile16EditSession> session_;
+  int active_map_ = 0x87;
+  gfx::Tile16 global_tile3_;
+  gfx::Tile16 global_tile34_;
+  gfx::Tile16 override_initial_;
+};
+
+TEST_F(Tile16PageOverrideTest,
+       OverriddenTile16RoutesEditsToPageTableAndPersistsAcrossSaveReopen) {
+  ASSERT_EQ(session_->ActivePageOverrideMapIdFor(3), std::optional<int>(0x87));
+  ASSERT_TRUE(session_->SetCurrentTile(3).ok());
+  EXPECT_EQ(session_->ActivePageOverrideMapId(), std::optional<int>(0x87));
+  ExpectDefinition(session_->current_tile16_data(), override_initial_);
+
+  const auto edited = MakeWordTile(0x0415, 0x0416, 0x0417, 0x0418);
+  ASSERT_TRUE(session_->ReplaceCurrentTile(edited).ok());
+  EXPECT_FALSE(session_->has_pending_changes());
+  EXPECT_TRUE(rom_.dirty());
+
+  const auto page_def = overworld_->FindPageTile16Definition(0x87, 3);
+  ASSERT_TRUE(page_def.has_value());
+  ExpectDefinition(*page_def, edited);
+  ExpectDefinition(overworld_->Tiles16ForMap(0x87)[3], edited);
+  ExpectDefinition(overworld_->tiles16()[3], global_tile3_);
+  ExpectDefinition(overworld_->Tiles16ForMap(0x00)[3], global_tile3_);
+
+  const auto root = test::UniqueTempPath("tile16_page_override_persist");
+  auto cleanup = absl::MakeCleanup([&] { std::filesystem::remove_all(root); });
+  std::filesystem::create_directories(root);
+  const auto target = root / "source.sfc";
+  test::native_overworld::WriteBytes(target, baseline_bytes_);
+
+  ASSERT_TRUE(overworld_->SaveNativeTerrain().ok());
+  ASSERT_TRUE(rom_.SaveToFile({.filename = target.string()}).ok());
+  overworld_->CommitSavedMapTiles();
+
+  Rom reopened_rom;
+  ASSERT_TRUE(reopened_rom.LoadFromFile(target.string()).ok());
+  reopened_rom.EnableExperimentalPageTile16();
+  zelda3::Overworld reopened(&reopened_rom);
+  ASSERT_TRUE(reopened.Load(&reopened_rom).ok());
+
+  const auto reopened_override = reopened.FindPageTile16Definition(0x87, 3);
+  ASSERT_TRUE(reopened_override.has_value());
+  ExpectDefinition(*reopened_override, edited);
+  ExpectDefinition(reopened.Tiles16ForMap(0x87)[3], edited);
+  ExpectDefinition(reopened.tiles16()[3], global_tile3_);
+  ExpectDefinition(reopened.Tiles16ForMap(0x00)[3], global_tile3_);
+}
+
+TEST_F(Tile16PageOverrideTest, NonOverriddenTile16OnPageStillEditsGlobalTable) {
+  ASSERT_EQ(session_->ActivePageOverrideMapIdFor(0x34), std::nullopt);
+  ASSERT_TRUE(session_->SetCurrentTile(0x34).ok());
+  EXPECT_EQ(session_->ActivePageOverrideMapId(), std::nullopt);
+  ExpectDefinition(session_->current_tile16_data(), global_tile34_);
+
+  const auto edited = MakeWordTile(0x0421, 0x0422, 0x0423, 0x0424);
+  ASSERT_TRUE(session_->ReplaceCurrentTile(edited).ok());
+
+  ExpectDefinition(overworld_->tiles16()[0x34], edited);
+  ExpectDefinition(overworld_->Tiles16ForMap(0x00)[0x34], edited);
+  ExpectDefinition(overworld_->Tiles16ForMap(0x87)[0x34], edited);
+  ASSERT_EQ(overworld_->page_tile16().size(), 1u);
+  ExpectDefinition(*overworld_->FindPageTile16Definition(0x87, 3),
+                   override_initial_);
+}
+
+TEST_F(Tile16PageOverrideTest,
+       UndoRedoRoutesToCapturedOwnerAfterMapSwitchAndClipboardReadsActiveMap) {
+  ASSERT_TRUE(session_->SetCurrentTile(3).ok());
+  const auto edited = MakeWordTile(0x0431, 0x0432, 0x0433, 0x0434);
+  ASSERT_TRUE(session_->ReplaceCurrentTile(edited).ok());
+  ExpectDefinition(*overworld_->FindPageTile16Definition(0x87, 3), edited);
+
+  active_map_ = 0x00;
+  ASSERT_TRUE(session_->SetCurrentTile(3).ok());
+  EXPECT_EQ(session_->ActivePageOverrideMapId(), std::nullopt);
+  ExpectDefinition(session_->current_tile16_data(), global_tile3_);
+
+  ASSERT_TRUE(session_->CopyTile16ToClipboard(3).ok());
+  EXPECT_TRUE(session_->clipboard().has_data);
+  ExpectDefinition(session_->clipboard().tile_data, global_tile3_);
+
+  ASSERT_TRUE(history_.Undo().ok());
+  ExpectDefinition(*overworld_->FindPageTile16Definition(0x87, 3),
+                   override_initial_);
+  ExpectDefinition(overworld_->tiles16()[3], global_tile3_);
+  ExpectDefinition(session_->current_tile16_data(), global_tile3_);
+
+  ASSERT_TRUE(history_.Redo().ok());
+  ExpectDefinition(*overworld_->FindPageTile16Definition(0x87, 3), edited);
+  ExpectDefinition(overworld_->tiles16()[3], global_tile3_);
+  ExpectDefinition(session_->current_tile16_data(), global_tile3_);
+}
+
+TEST_F(Tile16PageOverrideTest,
+       PasteTile16RangeAndDefaultGlobalImportPreservePageOwnership) {
+  ASSERT_TRUE(session_->SetCurrentTile(2).ok());
+  const auto pasted_global = MakeWordTile(0x0021, 0x0022, 0x0023, 0x0024);
+  const auto pasted_page = MakeWordTile(0x0025, 0x0026, 0x0027, 0x0028);
+  (*overworld_->mutable_tiles16())[0x40] = pasted_global;
+  (*overworld_->mutable_tiles16())[0x41] = pasted_page;
+
+  ASSERT_TRUE(session_->CopyTile16RangeToClipboard(0x40, 2).ok());
+  ASSERT_TRUE(session_->PasteTile16RangeAt(2).ok());
+
+  ExpectDefinition(overworld_->tiles16()[2], pasted_global);
+  ExpectDefinition(*overworld_->FindPageTile16Definition(0x87, 3), pasted_page);
+  ExpectDefinition(overworld_->tiles16()[3], global_tile3_);
+
+  ASSERT_TRUE(history_.Undo().ok());
+  ExpectDefinition(overworld_->tiles16()[2], gfx::Tile16{});
+  ExpectDefinition(*overworld_->FindPageTile16Definition(0x87, 3),
+                   override_initial_);
+  ExpectDefinition(overworld_->tiles16()[3], global_tile3_);
+
+  // Explicit global definition imports (route_active_page_overrides = false)
+  // still target global tiles16_ even when map $87 overrides ID 3.
+  const auto global_import = MakeWordTile(0x0031, 0x0032, 0x0033, 0x0034);
+  ASSERT_TRUE(session_->ImportDefinitions({{3, global_import}}).ok());
+  ExpectDefinition(overworld_->tiles16()[3], global_import);
+  ExpectDefinition(*overworld_->FindPageTile16Definition(0x87, 3),
+                   override_initial_);
+
+  EXPECT_EQ(
+      overworld_->SetPageTile16Definition(0x87, 0x34, global_import).code(),
+      absl::StatusCode::kNotFound);
+  EXPECT_EQ(overworld_->SetPageTile16Definition(-1, 3, global_import).code(),
+            absl::StatusCode::kOutOfRange);
 }
 
 }  // namespace
