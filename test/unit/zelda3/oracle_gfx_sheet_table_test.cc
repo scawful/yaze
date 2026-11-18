@@ -258,7 +258,8 @@ TEST(OracleGfxSheetTableTest,
   ASSERT_TRUE(zelda3::LoadGraphics(rom, *data).ok());
   EXPECT_TRUE(data->gfx_sheet_table.expanded_from_rom_data);
   EXPECT_EQ(data->graphics_buffer.size(), zelda3::kNumGfxSheets * 4096u);
-  EXPECT_EQ(BufferSheet(*data, kReplacedSheet), Pixels(fixture.replaced));
+  EXPECT_EQ(BufferSheet(*data, kReplacedSheet),
+            Pixels(BuildGfxSheetTestRom().sheets.at(kReplacedSheet)));
   EXPECT_EQ(BufferSheet(*data, kLastSheet), Pixels(fixture.last));
   EXPECT_EQ(BufferSheet(*data, kNewSheet), std::vector<uint8_t>(4096, 0));
   EXPECT_FALSE(data->diagnostics.sheets[kNewSheet].decompression_succeeded);

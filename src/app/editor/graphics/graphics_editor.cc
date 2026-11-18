@@ -637,6 +637,40 @@ namespace {
 // Source-authored global sheets start here; IDs below are vanilla sheets.
 constexpr uint16_t kFirstSourceGlobalSheet = 0xDF;
 
+absl::Status CopyPointerRow(
+    Rom& rom, const std::pair<uint32_t, uint32_t> (&rows)[3], uint16_t sheet_id,
+    const std::function<absl::Status(uint32_t, uint32_t)>& check_write = {}) {
+  const auto& bytes = rom.vector();
+  for (const auto& [mirror, source] : rows) {
+    if (static_cast<size_t>(mirror) + sheet_id >= bytes.size() ||
+        static_cast<size_t>(source) + sheet_id >= bytes.size()) {
+      return absl::OutOfRangeError(
+          "Sheet pointer mirror offset out of ROM bounds");
+    }
+    if (check_write) {
+      RETURN_IF_ERROR(check_write(mirror + sheet_id, mirror + sheet_id + 1));
+    }
+  }
+  if (rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout())) {
+    const std::vector<uint8_t> baseline = bytes;
+    std::vector<uint8_t> candidate = baseline;
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    for (const auto& [mirror, source] : rows) {
+      const uint32_t pc = mirror + sheet_id;
+      candidate[pc] = baseline[source + sheet_id];
+      ranges.emplace_back(pc, pc + 1);
+    }
+    return rom.CommitNativeNonOverworldImage(baseline, std::move(candidate),
+                                             ranges);
+  }
+  for (const auto& [mirror, source] : rows) {
+    const uint8_t value = bytes[source + sheet_id];
+    RETURN_IF_ERROR(
+        rom.WriteVector(static_cast<int>(mirror + sheet_id), {value}));
+  }
+  return absl::OkStatus();
+}
+
 // Keep the bank $23 copy of a relocated vanilla row equal to the vanilla row
 // on unpatched project ROMs, or the next load no longer finds a valid table.
 absl::Status MirrorBank23PointerRow(
@@ -645,17 +679,11 @@ absl::Status MirrorBank23PointerRow(
   if (!table.expanded_from_rom_data || sheet_id >= zelda3::kGfxSheetCount) {
     return absl::OkStatus();
   }
-  const auto& bytes = rom.vector();
   const std::pair<uint32_t, uint32_t> rows[] = {
       {table.bank_pc, vanilla_tables.bank},
       {table.high_pc, vanilla_tables.high},
       {table.low_pc, vanilla_tables.low}};
-  for (const auto& [mirror, vanilla] : rows) {
-    const uint8_t value = bytes[vanilla + sheet_id];
-    RETURN_IF_ERROR(
-        rom.WriteVector(static_cast<int>(mirror + sheet_id), {value}));
-  }
-  return absl::OkStatus();
+  return CopyPointerRow(rom, rows, sheet_id);
 }
 
 absl::StatusOr<std::vector<uint8_t>> ReadBank23ExpandedRow(
@@ -947,25 +975,13 @@ absl::Status GraphicsEditor::SaveRomData() {
                             : zelda3::GfxSheetPointerTables{
                                   table.bank_pc, table.high_pc, table.low_pc,
                                   zelda3::kNumGfxSheets, zelda3::kMaxGfxSheets};
-      const auto& bytes = rom_->vector();
       const std::pair<uint32_t, uint32_t> rows[] = {
           {dst.bank, src.bank}, {dst.high, src.high}, {dst.low, src.low}};
-      for (const auto& [mirror, source] : rows) {
-        if (prepared.policy.check_write) {
-          if (auto s = prepared.policy.check_write(mirror + sheet_id,
-                                                   mirror + sheet_id + 1);
-              !s.ok()) {
-            restore();
-            return s;
-          }
-        }
-        const uint8_t value = bytes[source + sheet_id];
-        if (auto status =
-                rom_->WriteVector(static_cast<int>(mirror + sheet_id), {value});
-            !status.ok()) {
-          restore();
-          return status;
-        }
+      if (auto status = CopyPointerRow(*rom_, rows, sheet_id,
+                                       prepared.policy.check_write);
+          !status.ok()) {
+        restore();
+        return status;
       }
     }
     LOG_INFO("GraphicsEditor", "Saved sheet %02X (%zu bytes, %s) at 0x%06X",

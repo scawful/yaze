@@ -6,6 +6,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "app/gfx/util/compression.h"
+#include "rom/lyra_layout_descriptor.h"
 #include "rom/snes.h"
 #include "util/log.h"
 #include "util/macro.h"
@@ -139,12 +140,21 @@ bool Overlaps(uint32_t a_begin, uint32_t a_end, uint32_t b_begin,
 // ROM buffer exactly as it was.
 class RomWriteJournal {
  public:
-  explicit RomWriteJournal(Rom& rom) : rom_(rom) {}
+  explicit RomWriteJournal(Rom& rom)
+      : rom_(rom),
+        native_layout_(
+            rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout())) {}
   RomWriteJournal(const RomWriteJournal&) = delete;
   RomWriteJournal& operator=(const RomWriteJournal&) = delete;
 
   ~RomWriteJournal() {
     if (committed_) {
+      return;
+    }
+    if (native_layout_) {
+      if (!baseline_.empty()) {
+        rom_.mutable_vector() = std::move(baseline_);
+      }
       return;
     }
     auto& bytes = rom_.mutable_vector();
@@ -159,6 +169,15 @@ class RomWriteJournal {
       return absl::OutOfRangeError(absl::StrFormat(
           "Write of %zu bytes at 0x%06X is past the ROM end", data.size(), pc));
     }
+    if (native_layout_) {
+      if (baseline_.empty()) {
+        baseline_ = rom_.vector();
+      }
+      auto& bytes = rom_.mutable_vector();
+      std::copy(data.begin(), data.end(), bytes.begin() + pc);
+      ranges_.emplace_back(pc, pc + static_cast<uint32_t>(data.size()));
+      return absl::OkStatus();
+    }
     std::vector<uint8_t> original(rom_.vector().begin() + pc,
                                   rom_.vector().begin() + pc + data.size());
     RETURN_IF_ERROR(rom_.WriteVector(static_cast<int>(pc), data));
@@ -166,10 +185,23 @@ class RomWriteJournal {
     return absl::OkStatus();
   }
 
-  void Commit() { committed_ = true; }
+  absl::Status Commit() {
+    if (native_layout_ && !ranges_.empty()) {
+      std::vector<uint8_t> candidate = rom_.vector();
+      rom_.mutable_vector() = baseline_;
+      RETURN_IF_ERROR(rom_.CommitNativeNonOverworldImage(
+          baseline_, std::move(candidate), ranges_));
+      baseline_.clear();
+    }
+    committed_ = true;
+    return absl::OkStatus();
+  }
 
  private:
   Rom& rom_;
+  bool native_layout_ = false;
+  std::vector<uint8_t> baseline_;
+  std::vector<std::pair<uint32_t, uint32_t>> ranges_;
   std::vector<std::pair<uint32_t, std::vector<uint8_t>>> entries_;
   bool committed_ = false;
 };
@@ -650,7 +682,7 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
           "Raw sheet 0x%02X read-back differs from the edited sheet",
           sheet_id));
     }
-    journal.Commit();
+    RETURN_IF_ERROR(journal.Commit());
     result.new_pc = old_pc;
     result.old_stored_size = kGfxSheet3bppBytes;
     result.new_stored_size = kGfxSheet3bppBytes;
@@ -769,7 +801,7 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
 
   RETURN_IF_ERROR(VerifyCompressedSheet(rom, sheet_id, target, snes_3bpp,
                                         encoded.size(), tables));
-  journal.Commit();
+  RETURN_IF_ERROR(journal.Commit());
   LOG_INFO("GfxSheetStorage", "Wrote sheet %02X: %zu bytes %s at 0x%06X",
            sheet_id, encoded.size(),
            result.placement == GfxSheetPlacement::kRelocated ? "relocated"
