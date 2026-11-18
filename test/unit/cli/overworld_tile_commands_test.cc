@@ -3603,12 +3603,12 @@ TEST(OverworldSetMosaicCommandTest, MissingAdmissionFlagNamesTheFlag) {
       saved ? std::optional<std::string>(saved) : std::nullopt;
   auto restore = absl::MakeCleanup([&] {
     if (previous.has_value()) {
-      setenv(rom::kExperimentalPageTile16EnvVar, previous->c_str(), 1);
+      SetTestEnv(rom::kExperimentalPageTile16EnvVar, previous->c_str());
     } else {
-      unsetenv(rom::kExperimentalPageTile16EnvVar);
+      UnsetTestEnv(rom::kExperimentalPageTile16EnvVar);
     }
   });
-  unsetenv(rom::kExperimentalPageTile16EnvVar);
+  UnsetTestEnv(rom::kExperimentalPageTile16EnvVar);
   test::native_overworld::NativeDirectoryFixture fixture;
   Rom rom = LoadRevision5MosaicRom(&fixture);
   const auto before = rom.vector();
