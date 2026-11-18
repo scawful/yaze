@@ -300,6 +300,32 @@ class OverworldTileStatsCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+/**
+ * @brief Set per-map mosaic (....udlr) including Lyra tail maps $A0-$BF.
+ * Dry-run by default. --write requires --output as a new ROM path and seals
+ * via SealNativeOverworldTerrain (table id 3 + CRC refresh; ZS pool mirror
+ * for $00-$9F only).
+ */
+class OverworldSetMosaicCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const { return "overworld-set-mosaic"; }
+  std::string GetDescription() const {
+    return "Set one overworld map mosaic byte (....udlr). Supports Lyra tail "
+           "maps $A0-$BF via directory table id 3 with CRC-safe seal. Dry-run "
+           "unless --write; --output must be a new file";
+  }
+  std::string GetUsage() const {
+    return "overworld-set-mosaic --map <hex> --value <hex> --output <new-rom> "
+           "[--write] [--allow-lyra-layout-writes|--experimental-page-tile16] "
+           "[--format <json|text>]";
+  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    return parser.RequireArgs({"map", "value", "output"});
+  }
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze

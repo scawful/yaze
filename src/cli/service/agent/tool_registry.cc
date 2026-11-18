@@ -57,6 +57,7 @@ ToolAccess InferToolAccess(const std::string& tool_name) {
       "gui-place-tile",
       "gui-type",
       "message-source-sync",
+      "overworld-set-mosaic",
       "overworld-set-tile",
       "overworld-import-maps",
       "overworld-apply-endpoint-plan",

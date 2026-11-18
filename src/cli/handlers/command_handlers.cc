@@ -212,6 +212,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(
       std::make_unique<OverworldInspectSpecialEntrancesCommandHandler>());
   handlers.push_back(std::make_unique<OverworldSetTileCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldSetMosaicCommandHandler>());
   handlers.push_back(std::make_unique<OverworldImportMapsCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldApplyEndpointPlanCommandHandler>());

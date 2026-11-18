@@ -357,6 +357,14 @@ void RegisterBuiltinAgentTools(ToolRegistry& registry) {
       "overworld-get-tile --map=<hex> --x=<area_tile_x> --y=<area_tile_y>", {},
       true, false, OverworldGetTileCommandHandler)
   REGISTER_BUILTIN_AGENT_TOOL(
+      "overworld-set-mosaic", "overworld",
+      "Set one overworld map mosaic byte (....udlr), including Lyra tail "
+      "maps $A0-$BF via directory table id 3 with CRC-safe seal. Dry-run "
+      "unless write is set; output must be a new file",
+      "overworld-set-mosaic --map=<hex> --value=<hex> --output=<new-rom> "
+      "[--write]",
+      {}, true, true, OverworldSetMosaicCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
       "overworld-set-tile", "overworld",
       "Set one tile16 id at an overworld area position (coordinates as "
       "overworld-get-tile). Dry-run unless write is set",

@@ -3372,5 +3372,242 @@ TEST_F(OverworldTileRomTest, ReferenceInspectAppliesKalyxoPolicyToOccurrence) {
             "observed");
 }
 
+nlohmann::json RunMosaicJson(const std::vector<std::string>& args, Rom* rom,
+                             absl::Status* status) {
+  handlers::OverworldSetMosaicCommandHandler handler;
+  std::string output;
+  auto all = args;
+  all.push_back("--format=json");
+  *status = handler.Run(all, rom, &output);
+  auto json = nlohmann::json::parse(output, nullptr, false);
+  EXPECT_TRUE(json.is_object()) << output;
+  return json;
+}
+
+Rom LoadRevision5MosaicRom(
+    test::native_overworld::NativeDirectoryFixture* fixture) {
+  fixture->UpgradeToRevision4();
+  fixture->AddPageTile16();
+  fixture->bytes[fixture->Entry(3).pc_address + 0xB0] = 0x01;
+  fixture->Seal();
+  Rom rom;
+  EXPECT_TRUE(rom.LoadFromData(fixture->bytes).ok());
+  return rom;
+}
+
+TEST(OverworldSetMosaicCommandTest, DryRunReportsTailByteAndWritesNothing) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const auto before = rom.vector();
+  const size_t dir_at = fixture.Entry(3).pc_address + 0xB0;
+  const auto expected_pc = absl::StrFormat("0x%06X", dir_at);
+  const auto out = test::UniqueTempPath("mosaic_dry", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+  absl::Status status;
+  const auto json =
+      RunMosaicJson({"--map=B0", "--value=09", "--output=" + out.string(),
+                     "--allow-lyra-layout-writes"},
+                    &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Mosaic Write"];
+  EXPECT_EQ(body["status"], "dry-run");
+  EXPECT_EQ(body["map"], "0xB0");
+  EXPECT_EQ(body["value"], "0x09");
+  EXPECT_EQ(body["before"], "0x01");
+  EXPECT_EQ(body["entry_pc"], expected_pc);
+  EXPECT_EQ(body["game_reads_pc"], expected_pc);
+  EXPECT_EQ(body["pool_slot"], false);
+  EXPECT_FALSE(body.contains("pool_pc"));
+  EXPECT_FALSE(body.contains("pool_before"));
+  EXPECT_FALSE(body.contains("warning"));
+  EXPECT_EQ(body["write"], false);
+  EXPECT_FALSE(body.contains("after"));
+  EXPECT_FALSE(body.contains("pool_after"));
+  EXPECT_EQ(rom.vector(), before);
+  std::error_code ec;
+  EXPECT_FALSE(std::filesystem::exists(out, ec));
+}
+
+// Native Lyra_ReadMosaic ($46:C70C) reads directory entry id=3 directly for
+// tail maps $A0-$BF and never touches $288200+X (AnimatedTable[map-$A0]).
+TEST(OverworldSetMosaicCommandTest, WriteTailWritesDirectoryOnly) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  fixture.bytes[0x1402A0 + 0x10] = 0x5B;
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const auto before = rom.vector();
+  const size_t dir_at = fixture.Entry(3).pc_address + 0xB0;
+  const size_t pool_at = 0x140200 + 0xB0;
+  const auto expected_pc = absl::StrFormat("0x%06X", dir_at);
+  ASSERT_EQ(before[pool_at], 0x5B);
+  const auto out = test::UniqueTempPath("mosaic_tail_dir_only", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+  absl::Status status;
+  const auto json =
+      RunMosaicJson({"--map=B0", "--value=09", "--output=" + out.string(),
+                     "--allow-lyra-layout-writes", "--write"},
+                    &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Mosaic Write"];
+  EXPECT_EQ(body["status"], "written");
+  EXPECT_EQ(body["before"], "0x01");
+  EXPECT_EQ(body["after"], "0x09");
+  EXPECT_EQ(body["entry_pc"], expected_pc);
+  EXPECT_EQ(body["game_reads_pc"], expected_pc);
+  EXPECT_EQ(body["pool_slot"], false);
+  EXPECT_FALSE(body.contains("pool_pc"));
+  EXPECT_FALSE(body.contains("pool_before"));
+  EXPECT_FALSE(body.contains("pool_after"));
+  EXPECT_FALSE(body.contains("warning"));
+  EXPECT_EQ(rom.vector(), before);
+  std::ifstream in(out, std::ios::binary);
+  ASSERT_TRUE(in);
+  std::vector<uint8_t> written((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+  ASSERT_EQ(written.size(), before.size());
+  EXPECT_EQ(written[dir_at], 0x09);
+  EXPECT_EQ(written[pool_at], 0x5B);
+  for (size_t pc = 0x140200; pc < 0x140340; ++pc) {
+    EXPECT_EQ(written[pc], before[pc])
+        << "legacy pool/animated altered at " << pc;
+  }
+}
+
+TEST(OverworldSetMosaicCommandTest, WriteGoronVillageTailGatesDirectoryOnly) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  for (size_t i = 0; i < 0x20; ++i) {
+    fixture.bytes[0x1402A0 + i] = 0x5B;
+  }
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const auto initial = rom.vector();
+  auto current = initial;
+  const std::pair<const char*, uint8_t> gates[] = {
+      {"B0", 0x09}, {"A8", 0x04}, {"A9", 0x04}, {"BA", 0x02}};
+  for (const auto& [map_hex, want] : gates) {
+    ASSERT_TRUE(rom.LoadFromData(current).ok());
+    const auto step_out =
+        test::UniqueTempPath(std::string("mosaic_gate_") + map_hex, ".sfc");
+    auto cleanup = absl::MakeCleanup([&] {
+      std::error_code ec;
+      std::filesystem::remove(step_out, ec);
+    });
+    absl::Status status;
+    const auto json = RunMosaicJson(
+        {std::string("--map=") + map_hex, absl::StrFormat("--value=%02X", want),
+         "--output=" + step_out.string(), "--allow-lyra-layout-writes",
+         "--write"},
+        &rom, &status);
+    ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+    std::ifstream in(step_out, std::ios::binary);
+    ASSERT_TRUE(in);
+    current.assign((std::istreambuf_iterator<char>(in)),
+                   std::istreambuf_iterator<char>());
+  }
+  ASSERT_TRUE(rom.LoadFromData(current).ok());
+  const auto dry_out = test::UniqueTempPath("mosaic_dry_check", ".sfc");
+  absl::Status dry_status;
+  RunMosaicJson({"--map=B0", "--value=09", "--output=" + dry_out.string(),
+                 "--allow-lyra-layout-writes"},
+                &rom, &dry_status);
+  ASSERT_TRUE(dry_status.ok()) << dry_status;
+  EXPECT_EQ(rom.InspectLyraLayout().presence, rom::LyraLayoutPresence::kValid);
+  const size_t base = fixture.Entry(3).pc_address;
+  EXPECT_EQ(current[base + 0xB0], 0x09);
+  EXPECT_EQ(current[base + 0xA8], 0x04);
+  EXPECT_EQ(current[base + 0xA9], 0x04);
+  EXPECT_EQ(current[base + 0xBA], 0x02);
+  for (size_t pc = 0x140200; pc < 0x140340; ++pc) {
+    EXPECT_EQ(current[pc], initial[pc]) << "pool altered at " << pc;
+  }
+}
+
+// Maps $00-$9F have a real pool slot; the seal mirrors the directory byte.
+TEST(OverworldSetMosaicCommandTest, WriteMainMapMirrorsZsPool) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const size_t pool_at = 0x140200 + 0x10;
+  const auto out = test::UniqueTempPath("mosaic_main_pool", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+  absl::Status status;
+  const auto json =
+      RunMosaicJson({"--map=10", "--value=03", "--output=" + out.string(),
+                     "--allow-lyra-layout-writes", "--write"},
+                    &rom, &status);
+  ASSERT_TRUE(status.ok()) << status << "\n" << json.dump();
+  const auto& body = json["Overworld Mosaic Write"];
+  EXPECT_EQ(body["pool_slot"], true);
+  EXPECT_EQ(body["pool_pc"], "0x140200");
+  EXPECT_EQ(body["game_reads_pc"], "0x140210");
+  EXPECT_FALSE(body.contains("warning"));
+  EXPECT_EQ(body["pool_after"], "0x03");
+  std::ifstream in(out, std::ios::binary);
+  ASSERT_TRUE(in);
+  std::vector<uint8_t> written((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+  ASSERT_GT(written.size(), pool_at);
+  EXPECT_EQ(written[pool_at], 0x03);
+}
+
+TEST(OverworldSetMosaicCommandTest, MissingAdmissionFlagNamesTheFlag) {
+  const char* saved = std::getenv(rom::kExperimentalPageTile16EnvVar);
+  const std::optional<std::string> previous =
+      saved ? std::optional<std::string>(saved) : std::nullopt;
+  auto restore = absl::MakeCleanup([&] {
+    if (previous.has_value()) {
+      setenv(rom::kExperimentalPageTile16EnvVar, previous->c_str(), 1);
+    } else {
+      unsetenv(rom::kExperimentalPageTile16EnvVar);
+    }
+  });
+  unsetenv(rom::kExperimentalPageTile16EnvVar);
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const auto before = rom.vector();
+  const auto out = test::UniqueTempPath("mosaic_noflag", ".sfc");
+  absl::Status status;
+  RunMosaicJson({"--map=B0", "--value=09", "--output=" + out.string()}, &rom,
+                &status);
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_THAT(std::string(status.message()),
+              HasSubstr("--allow-lyra-layout-writes"));
+  EXPECT_EQ(rom.vector(), before);
+  std::error_code ec;
+  EXPECT_FALSE(std::filesystem::exists(out, ec));
+}
+
+TEST(OverworldSetMosaicCommandTest, WriteRefusesExistingOutput) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom = LoadRevision5MosaicRom(&fixture);
+  const auto before = rom.vector();
+  const auto out = test::UniqueTempPath("mosaic_overwrite", ".sfc");
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove(out, ec);
+  });
+  {
+    std::ofstream existing(out, std::ios::binary);
+    existing << "keep";
+  }
+  absl::Status status;
+  RunMosaicJson({"--map=B0", "--value=09", "--output=" + out.string(),
+                 "--allow-lyra-layout-writes", "--write"},
+                &rom, &status);
+  EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+  EXPECT_THAT(std::string(status.message()), HasSubstr("refusing overwrite"));
+  EXPECT_EQ(rom.vector(), before);
+  std::ifstream kept(out);
+  std::string text;
+  kept >> text;
+  EXPECT_EQ(text, "keep");
+}
+
 }  // namespace
 }  // namespace yaze::cli

@@ -1345,6 +1345,42 @@ TEST(LyraLayoutDescriptorTest, NativePropertyCapabilityKeepsPublicationGuards) {
   EXPECT_EQ(loaded.vector(), committed);
 }
 
+TEST(LyraLayoutDescriptorTest, NativeMosaicTailWriteSealsWithoutZsPoolAlias) {
+  NativeDirectoryFixture fixture;
+  Rom loaded;
+  ASSERT_TRUE(loaded.LoadFromData(fixture.bytes).ok());
+  const auto original = loaded.vector();
+  const std::vector<rom::NativeOverworldPropertyEdit> edits = {
+      {3, 0xB0, {0x09}}};
+  auto sealed = rom::SealNativeOverworldTerrain(original, original, edits);
+  ASSERT_TRUE(sealed.ok()) << sealed.status();
+  const auto& mosaic = fixture.Entry(3);
+  EXPECT_EQ((*sealed)[mosaic.pc_address + 0xB0], 0x09);
+  // Tail maps must not poke the ZS pool animated/mosaic collision zone.
+  EXPECT_EQ((*sealed)[0x140200 + 0xB0], original[0x140200 + 0xB0]);
+  EXPECT_EQ(rom::InspectLyraLayout(sealed->data(), sealed->size()).presence,
+            rom::LyraLayoutPresence::kValid);
+}
+
+TEST(LyraLayoutDescriptorTest, NativeMosaicLightWorldWriteMirrorsZsPool) {
+  NativeDirectoryFixture fixture;
+  Rom loaded;
+  ASSERT_TRUE(loaded.LoadFromData(fixture.bytes).ok());
+  const auto original = loaded.vector();
+  constexpr uint16_t kMap = 0x42;
+  const std::vector<rom::NativeOverworldPropertyEdit> edits = {
+      {3, kMap, {0x08}}};
+  auto sealed = rom::SealNativeOverworldTerrain(original, original, edits);
+  ASSERT_TRUE(sealed.ok()) << sealed.status();
+  const auto& mosaic = fixture.Entry(3);
+  EXPECT_NE(mosaic.pc_address, 0x140200u);
+  EXPECT_EQ((*sealed)[mosaic.pc_address + kMap], 0x08);
+  EXPECT_EQ((*sealed)[0x140200 + kMap], 0x08);
+  EXPECT_NE((*sealed)[0x140200 + kMap], original[0x140200 + kMap]);
+  EXPECT_EQ(rom::InspectLyraLayout(sealed->data(), sealed->size()).presence,
+            rom::LyraLayoutPresence::kValid);
+}
+
 TEST(LyraLayoutDescriptorTest, NativePropertyTailCannotAliasNativePrefix) {
   NativeDirectoryFixture fixture;
   auto& palette = fixture.Entry(2);

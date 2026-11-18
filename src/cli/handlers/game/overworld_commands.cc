@@ -2497,6 +2497,144 @@ absl::Status OverworldTileStatsCommandHandler::Execute(
   return absl::OkStatus();
 }
 
+absl::Status OverworldSetMosaicCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  if (rom == nullptr) {
+    return absl::InvalidArgumentError("ROM is required");
+  }
+  uint32_t map_id = 0;
+  uint32_t value = 0;
+  if (!ParseHexString(parser.GetString("map").value(), &map_id)) {
+    return absl::InvalidArgumentError("Invalid --map hex value");
+  }
+  if (!ParseHexString(parser.GetString("value").value(), &value)) {
+    return absl::InvalidArgumentError("Invalid --value hex value");
+  }
+  if (map_id > 0xBF) {
+    return absl::InvalidArgumentError("map must be $00-$BF");
+  }
+  if (value > 0x0F) {
+    return absl::InvalidArgumentError(
+        "value must be ....udlr in the low nibble ($00-$0F)");
+  }
+  const std::string output_path = parser.GetString("output").value();
+  const bool write = parser.HasFlag("write");
+  const auto layout = rom->InspectLyraLayout();
+  if (layout.presence != rom::LyraLayoutPresence::kValid ||
+      !rom::IsNativeSpecialOverworldLayout(layout)) {
+    // Revision 5 without admission makes InspectLyraLayout report invalid.
+    // Name the flag; a missing descriptor is a different failure.
+    if (layout.error.find("explicit source-only prototype admission") !=
+        std::string::npos) {
+      return absl::FailedPreconditionError(
+          "Revision5 mosaic requires --allow-lyra-layout-writes (or "
+          "--experimental-page-tile16)");
+    }
+    return absl::FailedPreconditionError(
+        "Native Lyra special-overworld descriptor required for mosaic "
+        "writes");
+  }
+  const rom::LyraLayoutEntry* mosaic = nullptr;
+  for (const auto& e : layout.entries) {
+    if (e.id == 3) {
+      mosaic = &e;
+      break;
+    }
+  }
+  if (mosaic == nullptr || mosaic->count < map_id + 1 || mosaic->stride != 1) {
+    return absl::FailedPreconditionError(
+        "Lyra directory entry id=3 (mosaic) missing or too small");
+  }
+  // Native builds route $02:AAD4 through Lyra_ReadMosaic ($46:C70C):
+  //   - Maps $00-$9F branch to legacy Pool_MosaicTable ($28:8200, PC 0x140200),
+  //     which SealNativeOverworldTerrain mirrors from directory entry id=3.
+  //   - Tail maps $A0-$BF read directory entry id=3 directly ($46:8240 + map).
+  //     PC 0x1402A0-0x1402BF belongs to Pool_AnimatedTable and is never read or
+  //     written as mosaic on native builds.
+  constexpr size_t kZsMosaicPoolPc = 0x140200;
+  constexpr uint32_t kZsMosaicPoolCount = 0xA0;
+  const bool pool_has_slot = map_id < kZsMosaicPoolCount;
+  const size_t at = mosaic->pc_address + map_id;
+  const size_t pool_at = kZsMosaicPoolPc + map_id;
+  if (at >= rom->size() || (pool_has_slot && pool_at >= rom->size())) {
+    return absl::OutOfRangeError("mosaic byte is outside the ROM");
+  }
+  const uint8_t before = rom->data()[at];
+  const std::optional<uint8_t> pool_before =
+      pool_has_slot ? std::optional<uint8_t>(rom->data()[pool_at])
+                    : std::nullopt;
+  // Fail before BeginObject so an error leaves the caller's JSON balanced.
+  std::optional<uint8_t> after;
+  std::optional<uint8_t> pool_after;
+  const char* status_text = "dry-run";
+  if (write) {
+    if (!rom->experimental_page_tile16()) {
+      return absl::FailedPreconditionError(
+          "Revision5 mosaic writes require --allow-lyra-layout-writes (or "
+          "--experimental-page-tile16)");
+    }
+    if (std::filesystem::exists(output_path)) {
+      return absl::InvalidArgumentError(
+          "--output must be a new file path (refusing overwrite)");
+    }
+    const auto baseline = rom->vector();
+    std::vector<rom::NativeOverworldPropertyEdit> edits = {
+        {3, static_cast<uint16_t>(map_id), {static_cast<uint8_t>(value)}}};
+    // Pass admission through: free SealNativeOverworldTerrain does not read
+    // Rom::experimental_page_tile16_ on its own.
+    ASSIGN_OR_RETURN(auto sealed,
+                     rom::SealNativeOverworldTerrain(
+                         baseline, baseline, edits, /*sprites=*/{},
+                         /*baseline_metadata=*/nullptr,
+                         /*publish_metadata=*/nullptr, /*palettes=*/nullptr,
+                         /*endpoints=*/nullptr, /*page_tile16=*/nullptr,
+                         /*allow_experimental_page_tile16=*/true));
+    if (pool_has_slot && pool_at >= sealed.size()) {
+      return absl::OutOfRangeError("ZS mosaic pool byte is outside the ROM");
+    }
+    {
+      std::ofstream out(output_path, std::ios::binary);
+      if (!out) {
+        return absl::InternalError("failed to open --output for write");
+      }
+      out.write(reinterpret_cast<const char*>(sealed.data()),
+                static_cast<std::streamsize>(sealed.size()));
+      if (!out) {
+        return absl::InternalError("failed to write --output");
+      }
+    }
+    after = sealed[at];
+    if (pool_has_slot) {
+      pool_after = sealed[pool_at];
+    }
+    status_text = "written";
+  }
+  formatter.BeginObject("Overworld Mosaic Write");
+  formatter.AddHexField("map", map_id, 2);
+  formatter.AddHexField("value", value, 2);
+  formatter.AddHexField("before", before, 2);
+  formatter.AddHexField("table_pc", mosaic->pc_address, 6);
+  formatter.AddHexField("entry_pc", at, 6);
+  formatter.AddHexField("game_reads_pc", pool_has_slot ? pool_at : at, 6);
+  formatter.AddField("pool_slot", pool_has_slot);
+  if (pool_has_slot) {
+    formatter.AddHexField("pool_pc", kZsMosaicPoolPc, 6);
+    formatter.AddHexField("pool_before", *pool_before, 2);
+  }
+  formatter.AddField("write", write);
+  formatter.AddField("output", output_path);
+  if (after.has_value()) {
+    formatter.AddHexField("after", *after, 2);
+  }
+  if (pool_after.has_value()) {
+    formatter.AddHexField("pool_after", *pool_after, 2);
+  }
+  formatter.AddField("status", status_text);
+  formatter.EndObject();
+  return absl::OkStatus();
+}
+
 }  // namespace handlers
 }  // namespace cli
 }  // namespace yaze
