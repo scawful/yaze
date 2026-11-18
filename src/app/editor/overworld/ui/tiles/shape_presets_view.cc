@@ -26,6 +26,7 @@
 #include "app/gfx/render/tilemap.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 #include "util/macro.h"
@@ -79,10 +80,15 @@ void DrawTransparentCellOverlay(ImDrawList* draw_list, ImVec2 min_pt,
                                 ImVec2 max_pt) {
   if (!draw_list)
     return;
-  draw_list->AddRectFilled(min_pt, max_pt, IM_COL32(36, 40, 48, 175));
-  draw_list->AddLine(min_pt, max_pt, IM_COL32(200, 210, 230, 120), 1.0f);
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 fill_col = ImGui::GetColorU32(
+      static_cast<ImVec4>(theme.surface.WithAlpha(175.0f / 255.0f)));
+  const ImU32 cross_col = ImGui::GetColorU32(
+      static_cast<ImVec4>(theme.text_secondary.WithAlpha(120.0f / 255.0f)));
+  draw_list->AddRectFilled(min_pt, max_pt, fill_col);
+  draw_list->AddLine(min_pt, max_pt, cross_col, 1.0f);
   draw_list->AddLine(ImVec2(max_pt.x, min_pt.y), ImVec2(min_pt.x, max_pt.y),
-                     IM_COL32(200, 210, 230, 120), 1.0f);
+                     cross_col, 1.0f);
 }
 
 void DrawPresetThumbnailWithTransparency(ImDrawList* draw_list,
@@ -91,8 +97,11 @@ void DrawPresetThumbnailWithTransparency(ImDrawList* draw_list,
                                          ImVec2 top_left, ImVec2 draw_size) {
   if (!draw_list || preset.width <= 0 || preset.height <= 0)
     return;
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec2 bottom_right(top_left.x + draw_size.x, top_left.y + draw_size.y);
-  draw_list->AddRectFilled(top_left, bottom_right, IM_COL32(24, 26, 32, 220),
+  draw_list->AddRectFilled(top_left, bottom_right,
+                           ImGui::GetColorU32(static_cast<ImVec4>(
+                               theme.background.WithAlpha(220.0f / 255.0f))),
                            2.0f);
   if (bitmap && bitmap->is_active() && bitmap->texture()) {
     draw_list->AddImage((ImTextureID)(intptr_t)bitmap->texture(), top_left,
@@ -109,7 +118,10 @@ void DrawPresetThumbnailWithTransparency(ImDrawList* draw_list,
       DrawTransparentCellOverlay(draw_list, c0, c1);
     }
   }
-  draw_list->AddRect(top_left, bottom_right, IM_COL32(255, 255, 255, 55), 2.0f);
+  draw_list->AddRect(top_left, bottom_right,
+                     ImGui::GetColorU32(static_cast<ImVec4>(
+                         theme.border.WithAlpha(55.0f / 255.0f))),
+                     2.0f);
 }
 
 class ShapePresetUndoAction final : public UndoAction {
@@ -638,16 +650,17 @@ void OverworldEditor::DrawSaveShapePresetModal() {
       shape_preset_draft_bitmap_.get(), top_left, canvas_sz);
 
   // Grid lines and click-to-toggle cell transparency
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 grid_col = ImGui::GetColorU32(
+      static_cast<ImVec4>(theme.editor_grid.WithAlpha(50.0f / 255.0f)));
   auto* dl = ImGui::GetWindowDrawList();
   for (int x = 1; x < draft.width; ++x) {
     const float px = top_left.x + x * cell_px;
-    dl->AddLine(ImVec2(px, top_left.y), ImVec2(px, top_left.y + canvas_sz.y),
-                IM_COL32(255, 255, 255, 50));
+    dl->AddLineV(px, top_left.y, top_left.y + canvas_sz.y, grid_col);
   }
   for (int y = 1; y < draft.height; ++y) {
     const float py = top_left.y + y * cell_px;
-    dl->AddLine(ImVec2(top_left.x, py), ImVec2(top_left.x + canvas_sz.x, py),
-                IM_COL32(255, 255, 255, 50));
+    dl->AddLineH(top_left.x, top_left.x + canvas_sz.x, py, grid_col);
   }
   if (ImGui::IsItemHovered()) {
     const ImVec2 mouse = ImGui::GetIO().MousePos;
@@ -659,7 +672,9 @@ void OverworldEditor::DrawSaveShapePresetModal() {
     const int idx = cy * draft.width + cx;
     const ImVec2 h0(top_left.x + cx * cell_px, top_left.y + cy * cell_px);
     dl->AddRect(h0, ImVec2(h0.x + cell_px, h0.y + cell_px),
-                IM_COL32(255, 220, 60, 220), 0.0f, 0, 2.0f);
+                ImGui::GetColorU32(static_cast<ImVec4>(
+                    theme.selection_primary.WithAlpha(220.0f / 255.0f))),
+                0.0f, 2.0f);
     if (TileBrush::IsTransparent(draft.tiles[idx])) {
       ImGui::SetTooltip("(%d, %d): Transparent (click to restore 0x%03X)", cx,
                         cy, draft.original_tiles[idx]);
@@ -691,8 +706,7 @@ void OverworldEditor::DrawSaveShapePresetModal() {
   }
 
   if (!draft.error_message.empty()) {
-    ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s",
-                       draft.error_message.c_str());
+    ImGui::TextColored(gui::GetErrorVec4(), "%s", draft.error_message.c_str());
   }
 
   ImGui::Separator();
@@ -852,14 +866,12 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
        {ShapePresetScope::kProject, ShapePresetScope::kGlobal}) {
     if (!shape_presets_.load_status(scope).ok()) {
       TextColored(
-          ImVec4(1.0f, 0.45f, 0.45f, 1.0f), "%s load error: %s",
-          ScopeBadge(scope).c_str(),
+          gui::GetErrorVec4(), "%s load error: %s", ScopeBadge(scope).c_str(),
           std::string(shape_presets_.load_status(scope).message()).c_str());
     }
     if (!shape_presets_.save_status(scope).ok()) {
       TextColored(
-          ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "%s save error: %s",
-          ScopeBadge(scope).c_str(),
+          gui::GetWarningVec4(), "%s save error: %s", ScopeBadge(scope).c_str(),
           std::string(shape_presets_.save_status(scope).message()).c_str());
       SameLine();
       if (SmallButton(scope == ShapePresetScope::kProject
@@ -1013,7 +1025,7 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
         if (compat_matches) {
           TextDisabled("Compat: %s", summary.c_str());
         } else {
-          TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f),
+          TextColored(gui::GetWarningVec4(),
                       ICON_MD_WARNING_AMBER " Expected: %s", summary.c_str());
         }
       }
@@ -1043,7 +1055,7 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
                 GetColorU32(ImGuiCol_TextDisabled), meta.c_str());
     if (!compat_matches) {
       dl->AddText(ImVec2(row_pos.x + avail_w - 20.0f, row_pos.y + 5.0f),
-                  IM_COL32(255, 200, 70, 255), ICON_MD_WARNING_AMBER);
+                  GetColorU32(gui::GetWarningVec4()), ICON_MD_WARNING_AMBER);
     }
 
     PopID();

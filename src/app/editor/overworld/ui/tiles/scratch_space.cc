@@ -605,7 +605,9 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                     canvas.draw_list->AddRect(
                         ImVec2(tx0, ty0),
                         ImVec2(tx0 + cell_size, ty0 + cell_size),
-                        IM_COL32(255, 220, 50, 90));
+                        ImGui::GetColorU32(static_cast<ImVec4>(
+                            theme.selection_primary.WithAlpha(90.0f /
+                                                              255.0f))));
                     continue;
                   }
                   const int tile_col = tile_id % cols;

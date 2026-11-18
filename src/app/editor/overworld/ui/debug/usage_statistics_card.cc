@@ -13,6 +13,7 @@
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
@@ -126,19 +127,20 @@ void UsageStatisticsCard::DrawUsageGrid() {
           continue;
         }
 
-        ImVec4 area_color = ImVec4(0.35f, 0.55f, 0.35f, 1.0f);  // Small
+        const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+        ImVec4 area_color = gui::GetSuccessVec4();  // Small
         const char* area_label = "Small";
         switch (map->area_size()) {
           case zelda3::AreaSizeEnum::LargeArea:
-            area_color = ImVec4(0.65f, 0.52f, 0.28f, 1.0f);
+            area_color = gui::GetWarningVec4();
             area_label = "Large";
             break;
           case zelda3::AreaSizeEnum::WideArea:
-            area_color = ImVec4(0.30f, 0.50f, 0.72f, 1.0f);
+            area_color = gui::ConvertColorToImVec4(theme.info);
             area_label = "Wide";
             break;
           case zelda3::AreaSizeEnum::TallArea:
-            area_color = ImVec4(0.55f, 0.40f, 0.72f, 1.0f);
+            area_color = gui::ConvertColorToImVec4(theme.accent);
             area_label = "Tall";
             break;
           case zelda3::AreaSizeEnum::SmallArea:

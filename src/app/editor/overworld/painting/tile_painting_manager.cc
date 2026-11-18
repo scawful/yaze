@@ -10,6 +10,7 @@
 #include "app/editor/overworld/tile16_editor.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/canvas/canvas_usage_tracker.h"
+#include "app/gui/core/color.h"
 #include "util/log.h"
 
 namespace yaze::editor {
@@ -962,9 +963,11 @@ void TilePaintingManager::DrawBrushPieces(
                        static_cast<float>(source_y) / atlas.height());
       const ImVec2 uv1(uv0.x + 16.0f / atlas.width(),
                        uv0.y + 16.0f / atlas.height());
-      draw->AddImage((ImTextureID)(intptr_t)atlas.texture(), start,
-                     ImVec2(start.x + size, start.y + size), uv0, uv1,
-                     ImGui::GetColorU32(IM_COL32(255, 255, 255, alpha)));
+      draw->AddImage(
+          (ImTextureID)(intptr_t)atlas.texture(), start,
+          ImVec2(start.x + size, start.y + size), uv0, uv1,
+          ImGui::GetColorU32(static_cast<ImVec4>(gui::Color{
+              1.0f, 1.0f, 1.0f, static_cast<float>(alpha) / 255.0f})));
     }
   }
   draw->PopClipRect();
