@@ -1,0 +1,209 @@
+#ifndef YAZE_SRC_CLI_HANDLERS_GAME_OVERWORLD_STRUCTURE_AUDITS_H_
+#define YAZE_SRC_CLI_HANDLERS_GAME_OVERWORLD_STRUCTURE_AUDITS_H_
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "absl/status/status.h"
+#include "cli/service/resources/command_handler.h"
+
+namespace yaze::cli::handlers {
+
+// One overworld screen. `cells` is row-major, y * kOwMapSide + x.
+inline constexpr int kOwMapSide = 32;
+inline constexpr int kOwMapCells = kOwMapSide * kOwMapSide;
+
+// Sky cliff rim grammar (A15).
+inline constexpr uint16_t kSkyRimWest = 0x8F8;
+inline constexpr uint16_t kSkyRimEast = 0x8F9;
+inline constexpr uint16_t kSkyFlatFillA = 0x931;
+inline constexpr uint16_t kSkyFlatFillB = 0xA0B;
+inline constexpr uint16_t kSkyCap = 0xA07;
+inline constexpr uint16_t kVanillaTile16Limit = 0x400;
+
+// Waterfall anatomy (A16).
+inline constexpr uint16_t kOpenWaterA = 0x2C3;
+inline constexpr uint16_t kOpenWaterB = 0x2BC;
+inline constexpr uint16_t kFallBodyA = 0x2C5;
+inline constexpr uint16_t kFallBodyB = 0x2CD;
+inline constexpr uint16_t kFallCrest = 0x313;
+inline constexpr uint16_t kFallSplashA = 0x31D;
+inline constexpr uint16_t kFallSplashB = 0x2D1;
+inline constexpr uint16_t kDryCliffA = 0x116;
+inline constexpr uint16_t kDryCliffB = 0x117;
+inline constexpr uint16_t kDryCliffC = 0x345;
+
+// Water-edge silhouette (A17). 0x2F6 is the south horizontal wave.
+inline constexpr uint16_t kSouthWave = 0x2F6;
+inline constexpr uint16_t kWaveNorth = 0x2BC;
+inline constexpr uint16_t kWaveSouth = 0x2C3;
+inline constexpr uint16_t kWaterSpeckleA = 0xB04;
+inline constexpr uint16_t kWaterSpeckleB = 0xB12;
+
+inline int OverworldWorld(int map_id) {
+  if (map_id >= 0x80)
+    return 2;
+  if (map_id >= 0x40)
+    return 1;
+  return 0;
+}
+
+inline uint32_t PageTileKey(int map_id, uint16_t tile_id) {
+  return (static_cast<uint32_t>(map_id) << 16) | tile_id;
+}
+
+struct MapGrid {
+  int map_id = 0;
+  std::array<uint8_t, 8> static_graphics{};
+  uint8_t area_palette = 0;
+  std::vector<uint16_t> cells;
+};
+
+// Tile8 slots a Tile16 references. `index_bits[slot]` marks local indexes.
+struct SlotUse {
+  uint8_t mask = 0;
+  std::array<uint64_t, 8> index_bits{};
+  std::array<uint8_t, 8> palette{};
+};
+
+// Base definitions plus per-map page_tile16 overrides. The override wins.
+struct SheetLeakCatalog {
+  std::vector<SlotUse> base;
+  struct Override {
+    int map_id = 0;
+    uint16_t tile_id = 0;
+    SlotUse use;
+  };
+  std::vector<Override> page_overrides;
+};
+
+struct GrammarFinding {
+  std::string kind;
+  int map_id = 0;
+  int x = 0;
+  int y = 0;
+  int x1 = -1;
+  int y1 = -1;
+  uint16_t tile = 0;
+  int neighbor_map = -1;
+  uint16_t neighbor_tile = 0;
+  std::string edge;
+  std::string detail;
+  int slot = -1;
+  int home_sheet = -1;
+  int here_sheet = -1;
+  int home_palette = -1;
+  int here_palette = -1;
+};
+
+struct GrammarReport {
+  int maps_scanned = 0;
+  std::vector<GrammarFinding> findings;
+};
+
+struct GrammarOptions {
+  // -1 scans every world. 0 light, 1 dark, 2 special.
+  int world = -1;
+  std::optional<int> only_map;
+};
+
+// Flat fill 0x931/0xA0B between cap 0xA07 and a vertical rim, plus vanilla
+// tiles left beside that vocabulary with no page_tile16 row.
+GrammarReport AuditSkyCliffRim(const std::vector<MapGrid>& maps,
+                               const std::set<uint32_t>& page_tiles,
+                               const GrammarOptions& options = {});
+
+// Crestless tops, columns that end on dry ground, and splash under dry cliffs.
+GrammarReport AuditWaterfallAnatomy(const std::vector<MapGrid>& maps,
+                                    const GrammarOptions& options = {});
+
+// Misused 0x2F6 waves, one-cell speckles, and water-edge seams.
+GrammarReport AuditWaterEdgeSilhouette(const std::vector<MapGrid>& maps,
+                                       const GrammarOptions& options = {});
+
+// Same Tile16 drawn where the referenced static sheet or area palette
+// disagrees with the context that uses it most.
+GrammarReport AuditSheetContextLeaks(const std::vector<MapGrid>& maps,
+                                     const SheetLeakCatalog& catalog,
+                                     const GrammarOptions& options = {});
+
+class OverworldSkyCliffRimCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override {
+    return "overworld-sky-cliff-rim-grammar";
+  }
+  std::string GetOutputTitle() const override {
+    return "Overworld Sky Cliff Rim";
+  }
+  std::string GetUsage() const override {
+    return "overworld-sky-cliff-rim-grammar [--map <hex>] "
+           "[--world <light|dark|special|all>] [--format <json|text>]";
+  }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+class OverworldWaterfallAnatomyCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "overworld-waterfall-anatomy"; }
+  std::string GetOutputTitle() const override {
+    return "Overworld Waterfall Anatomy";
+  }
+  std::string GetUsage() const override {
+    return "overworld-waterfall-anatomy [--map <hex>] "
+           "[--world <light|dark|special|all>] [--format <json|text>]";
+  }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+class OverworldWaterEdgeSilhouetteCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const override {
+    return "overworld-water-edge-silhouette";
+  }
+  std::string GetOutputTitle() const override {
+    return "Overworld Water Edge Silhouette";
+  }
+  std::string GetUsage() const override {
+    return "overworld-water-edge-silhouette [--map <hex>] "
+           "[--world <light|dark|special|all>] [--format <json|text>]";
+  }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+class OverworldSheetContextLeakCommandHandler
+    : public resources::CommandHandler {
+ public:
+  std::string GetName() const override {
+    return "overworld-sheet-context-tile-leak";
+  }
+  std::string GetOutputTitle() const override {
+    return "Overworld Sheet Context Tile Leak";
+  }
+  std::string GetUsage() const override {
+    return "overworld-sheet-context-tile-leak [--map <hex>] "
+           "[--world <light|dark|special|all>] [--format <json|text>]";
+  }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+}  // namespace yaze::cli::handlers
+
+#endif  // YAZE_SRC_CLI_HANDLERS_GAME_OVERWORLD_STRUCTURE_AUDITS_H_
