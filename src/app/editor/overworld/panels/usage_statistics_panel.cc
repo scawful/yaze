@@ -17,7 +17,12 @@ void UsageStatisticsPanel::Draw(bool* p_open) {
 
   // Delegate to the existing UsageStatisticsCard
   if (auto* card = ow_editor->usage_stats_card()) {
-    card->Draw(p_open);
+    UsageStatisticsActions actions{ow_editor->current_map_id(),
+                                   ow_editor->current_tile16_id(),
+                                   [ow_editor](int tile_id) {
+                                     ow_editor->RequestTile16Selection(tile_id);
+                                   }};
+    card->Draw(p_open, &actions);
   }
 }
 

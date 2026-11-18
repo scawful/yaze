@@ -94,6 +94,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/overworld_graph_commands.cc
   cli/handlers/game/overworld_inspect.cc
   cli/handlers/game/overworld_tile16_refs.cc
+  cli/handlers/game/overworld_tile_catalog_commands.cc
   cli/handlers/game/overworld_tile_reference.cc
   cli/handlers/game/overworld_render_commands.cc
   cli/handlers/game/overworld_copy_writer_commands.cc

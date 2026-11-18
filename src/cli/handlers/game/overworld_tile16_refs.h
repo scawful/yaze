@@ -44,6 +44,11 @@ void AddOverlayAsmTile16Refs(const std::string& asm_text,
 // conservative "may be a Tile16 constant" exclusion for --free.
 std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text);
 
+// Recursively scans `.asm` files under `root` (skipping dot-prefixed entries)
+// and merges CollectAsmTile16Constants results.
+absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
+    const std::string& root, int* files_scanned = nullptr);
+
 // Lowercase hex of the ID's 8-byte definition (pin file format).
 absl::StatusOr<std::string> Tile16DefinitionHex(const Rom& rom, uint16_t id);
 

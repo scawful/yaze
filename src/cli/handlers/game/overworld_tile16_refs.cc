@@ -205,19 +205,16 @@ absl::StatusOr<Tile16PinReport> CompareTile16Pins(
   return report;
 }
 
-}  // namespace overworld
-
-namespace handlers {
-
-namespace {
-
-absl::StatusOr<std::set<uint16_t>> CollectAsmTreeConstants(
+absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
     const std::string& root, int* files_scanned) {
   namespace fs = std::filesystem;
   std::error_code ec;
   if (!fs::is_directory(root, ec)) {
     return absl::NotFoundError(
         absl::StrFormat("--asm-root %s is not a directory", root));
+  }
+  if (files_scanned != nullptr) {
+    *files_scanned = 0;
   }
   std::set<uint16_t> ids;
   fs::recursive_directory_iterator it(
@@ -235,10 +232,11 @@ absl::StatusOr<std::set<uint16_t>> CollectAsmTreeConstants(
     }
     if (it->path().extension() != ".asm")
       continue;
-    ASSIGN_OR_RETURN(std::string text,
-                     overworld::ReadTextFile(it->path().string()));
-    ids.merge(overworld::CollectAsmTile16Constants(text));
-    ++*files_scanned;
+    ASSIGN_OR_RETURN(std::string text, ReadTextFile(it->path().string()));
+    ids.merge(CollectAsmTile16Constants(text));
+    if (files_scanned != nullptr) {
+      ++*files_scanned;
+    }
   }
   if (ec) {
     return absl::InternalError(
@@ -246,6 +244,12 @@ absl::StatusOr<std::set<uint16_t>> CollectAsmTreeConstants(
   }
   return ids;
 }
+
+}  // namespace overworld
+
+namespace handlers {
+
+namespace {
 
 std::string Hex3(uint16_t id) {
   return absl::StrFormat("0x%03X", id);
@@ -314,8 +318,9 @@ absl::Status OverworldTile16RefsCommandHandler::Execute(
     std::set<uint16_t> asm_constants;
     int asm_files = 0;
     if (asm_root.has_value()) {
-      ASSIGN_OR_RETURN(asm_constants,
-                       CollectAsmTreeConstants(*asm_root, &asm_files));
+      ASSIGN_OR_RETURN(
+          asm_constants,
+          overworld::CollectAsmTile16ConstantsFromDir(*asm_root, &asm_files));
     }
     std::vector<uint16_t> free_ids;
     for (int id = 0; id < overworld::kExpandedTile16Count; ++id) {

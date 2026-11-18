@@ -712,6 +712,8 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/tile16_stamp_test.cc
     unit/zelda3/tile16_renderer_test.cc
     unit/zelda3/tile16_usage_index_test.cc
+    unit/zelda3/tile_abstraction_catalog_test.cc
+    unit/zelda3/tile_connection_graph_test.cc
     unit/zelda3/object_parser_test.cc
     unit/zelda3/object_parser_structs_test.cc
     unit/zelda3/sprite_builder_test.cc

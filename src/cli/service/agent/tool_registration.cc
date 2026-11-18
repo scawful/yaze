@@ -13,6 +13,7 @@
 #include "cli/handlers/game/music_commands.h"
 #include "cli/handlers/game/overworld_commands.h"
 #include "cli/handlers/game/overworld_tile16_refs.h"
+#include "cli/handlers/game/overworld_tile_catalog_commands.h"
 #include "cli/handlers/game/progression_commands.h"
 #include "cli/handlers/graphics/sprite_commands.h"
 #include "cli/handlers/tools/test_helpers_commands.h"
@@ -430,6 +431,21 @@ void RegisterBuiltinAgentTools(ToolRegistry& registry) {
       "overworld-tile16-refs [--overlay-asm=<file>] [--free] "
       "[--asm-root=<dir>] [--pins=<json>]",
       {}, true, false, OverworldTile16RefsCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
+      "overworld-tile-catalog", "overworld",
+      "Inspect L0-L4 tile usage catalog (sheets, Tile8, Tile16, Tile32 pool, "
+      "and formation presets)",
+      "overworld-tile-catalog [--map=<hex>] [--world=<0|1|2>] "
+      "[--sheet=<hex>] [--tile8=<id>] [--tile16=<hex>] [--tile32=<hex>] "
+      "[--presets=<json>] [--unused-only] [--top=<n>]",
+      {}, true, false, OverworldTileCatalogCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
+      "overworld-tile-connect", "overworld",
+      "Rank connecting Tile16 candidates from an anchor tile+dir or cell "
+      "neighbors using resolved Tile8 seams",
+      "overworld-tile-connect --map=<hex> [--tile=<hex> --dir=<n|e|s|w>] "
+      "[--at=<x,y>] [--top=<n>]",
+      {}, true, false, OverworldTileConnectCommandHandler)
 
   // Message & Dialogue commands
   REGISTER_BUILTIN_AGENT_TOOL("message-list", "message", "List messages",
