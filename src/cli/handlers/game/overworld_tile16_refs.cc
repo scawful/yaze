@@ -1,0 +1,357 @@
+#include "cli/handlers/game/overworld_tile16_refs.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <regex>
+#include <sstream>
+#include <system_error>
+
+#include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
+#include "cli/handlers/game/overworld_inspect.h"
+#include "nlohmann/json.hpp"
+#include "util/macro.h"
+#include "zelda3/overworld/overworld.h"
+
+namespace yaze {
+namespace cli {
+namespace overworld {
+
+namespace {
+
+constexpr uint8_t kOpLdaImm = 0xA9;
+constexpr uint8_t kOpStaAbs = 0x8D;
+constexpr uint8_t kOpStaAbsX = 0x9D;
+constexpr uint8_t kOpIncA = 0x1A;
+constexpr uint8_t kOpRtl = 0x6B;
+
+// LoROM, mirror bit ignored: the same mapping the Oracle build check uses.
+uint32_t LoRomToPc(uint32_t snes) {
+  return ((snes & 0x7F0000) >> 1) | (snes & 0x7FFF);
+}
+
+std::string OverlayUser(int map_id) {
+  return absl::StrFormat("ov%02X", map_id);
+}
+
+absl::StatusOr<std::string> ReadTextFile(const std::string& path) {
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    return absl::NotFoundError(absl::StrFormat("cannot read %s", path));
+  }
+  return std::string(std::istreambuf_iterator<char>(file),
+                     std::istreambuf_iterator<char>());
+}
+
+std::string PinKey(uint16_t id) {
+  return absl::StrFormat("%03X", id);
+}
+
+}  // namespace
+
+absl::StatusOr<Tile16Users> CollectOverlayStreamTile16Refs(const Rom& rom) {
+  const auto& data = rom.vector();
+  const size_t size = data.size();
+  if (size < static_cast<size_t>(kOverlayStreamPointerPc) +
+                 kOverlayStreamMapCount * 3) {
+    return absl::FailedPreconditionError(
+        "ROM is too small for the overlay stream pointer table");
+  }
+  Tile16Users refs;
+  for (int map = 0; map < kOverlayStreamMapCount; ++map) {
+    const size_t ptr = kOverlayStreamPointerPc + map * 3;
+    const uint32_t snes =
+        data[ptr] | (data[ptr + 1] << 8) | (data[ptr + 2] << 16);
+    size_t pc = LoRomToPc(snes);
+    uint16_t value = 0;
+    int stores = 0;
+    while (true) {
+      if (pc >= size) {
+        return absl::OutOfRangeError(absl::StrFormat(
+            "overlay stream %s: runs past the ROM end at PC $%06X (pointer "
+            "$%06X)",
+            OverlayUser(map), pc, snes));
+      }
+      const uint8_t op = data[pc];
+      if (op == kOpRtl)
+        break;
+      const size_t operand_end = pc + (op == kOpIncA ? 1 : 3);
+      if (operand_end > size) {
+        return absl::OutOfRangeError(absl::StrFormat(
+            "overlay stream %s: operand past the ROM end at PC $%06X",
+            OverlayUser(map), pc));
+      }
+      if (op == kOpLdaImm) {
+        value = static_cast<uint16_t>(data[pc + 1] | (data[pc + 2] << 8));
+      } else if (op == kOpStaAbs || op == kOpStaAbsX) {
+        refs[value].insert(OverlayUser(map));
+        if (++stores > kOverlayStreamMaxStores) {
+          return absl::FailedPreconditionError(
+              absl::StrFormat("overlay stream %s: no RTL after %d stores",
+                              OverlayUser(map), kOverlayStreamMaxStores));
+        }
+      } else if (op == kOpIncA) {
+        value = static_cast<uint16_t>(value + 1);
+      } else {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "overlay stream %s: unexpected opcode $%02X at PC $%06X",
+            OverlayUser(map), op, pc));
+      }
+      pc = operand_end;
+    }
+  }
+  return refs;
+}
+
+void AddOverlayAsmTile16Refs(const std::string& asm_text,
+                             const std::string& fallback_user,
+                             Tile16Users* refs) {
+  static const std::regex kLabel(R"(^([A-Za-z_][A-Za-z0-9_]*):)");
+  static const std::regex kImmediate(R"(LDA\.w #\$([0-9A-Fa-f]{4}))");
+  std::string label;
+  std::istringstream lines(asm_text);
+  std::string line;
+  while (std::getline(lines, line)) {
+    std::smatch label_match;
+    if (std::regex_search(line, label_match, kLabel)) {
+      label = label_match[1].str();
+    }
+    for (auto it = std::sregex_iterator(line.begin(), line.end(), kImmediate);
+         it != std::sregex_iterator(); ++it) {
+      const int id = std::stoi((*it)[1].str(), nullptr, 16);
+      if (id < kExpandedTile16Count) {
+        (*refs)[static_cast<uint16_t>(id)].insert(label.empty() ? fallback_user
+                                                                : label);
+      }
+    }
+  }
+}
+
+std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text) {
+  static const std::regex kConstant(R"(#\$0([0-9A-Fa-f]{3}))");
+  std::set<uint16_t> ids;
+  for (auto it =
+           std::sregex_iterator(asm_text.begin(), asm_text.end(), kConstant);
+       it != std::sregex_iterator(); ++it) {
+    ids.insert(static_cast<uint16_t>(std::stoi((*it)[1].str(), nullptr, 16)));
+  }
+  return ids;
+}
+
+absl::StatusOr<std::string> Tile16DefinitionHex(const Rom& rom, uint16_t id) {
+  const size_t start = kExpandedTile16Pc + static_cast<size_t>(id) * 8;
+  if (start + 8 > rom.vector().size()) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Tile16 $%03X definition is outside the ROM (PC $%06X)", id, start));
+  }
+  std::string hex;
+  for (size_t i = 0; i < 8; ++i) {
+    hex += absl::StrFormat("%02x", rom.vector()[start + i]);
+  }
+  return hex;
+}
+
+absl::StatusOr<Tile16PinReport> CompareTile16Pins(
+    const Rom& rom, const Tile16Users& refs, const std::string& pins_json) {
+  nlohmann::json root = nlohmann::json::parse(pins_json, nullptr, false);
+  if (root.is_discarded() || !root.is_object() || !root.contains("tile16") ||
+      !root["tile16"].is_object()) {
+    return absl::InvalidArgumentError(
+        "pin file is not a JSON object with a \"tile16\" object");
+  }
+  const auto& pins = root["tile16"];
+  Tile16PinReport report;
+  report.pinned = static_cast<int>(pins.size());
+  for (const auto& [id, users] : refs) {
+    auto pin = pins.find(PinKey(id));
+    if (pin == pins.end()) {
+      report.unpinned.push_back(id);
+      continue;
+    }
+    if (!pin->is_object() || !pin->contains("def") ||
+        !(*pin)["def"].is_string()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("pin %s has no \"def\" string", PinKey(id)));
+    }
+    ASSIGN_OR_RETURN(std::string current, Tile16DefinitionHex(rom, id));
+    const std::string pinned = (*pin)["def"].get<std::string>();
+    if (pinned == current) {
+      ++report.matched;
+    } else {
+      report.changed.push_back({id, pinned, current, users});
+    }
+  }
+  return report;
+}
+
+}  // namespace overworld
+
+namespace handlers {
+
+namespace {
+
+absl::StatusOr<std::set<uint16_t>> CollectAsmTreeConstants(
+    const std::string& root, int* files_scanned) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (!fs::is_directory(root, ec)) {
+    return absl::NotFoundError(
+        absl::StrFormat("--asm-root %s is not a directory", root));
+  }
+  std::set<uint16_t> ids;
+  fs::recursive_directory_iterator it(
+      root, fs::directory_options::skip_permission_denied, ec);
+  for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    const std::string name = it->path().filename().string();
+    if (it->is_directory(ec)) {
+      // Skip .git, .context, .claude and similar tool directories.
+      if (!name.empty() && name[0] == '.')
+        it.disable_recursion_pending();
+      continue;
+    }
+    if (it->path().extension() != ".asm")
+      continue;
+    ASSIGN_OR_RETURN(std::string text,
+                     overworld::ReadTextFile(it->path().string()));
+    ids.merge(overworld::CollectAsmTile16Constants(text));
+    ++*files_scanned;
+  }
+  if (ec) {
+    return absl::InternalError(
+        absl::StrFormat("walking %s: %s", root, ec.message()));
+  }
+  return ids;
+}
+
+std::string Hex3(uint16_t id) {
+  return absl::StrFormat("0x%03X", id);
+}
+
+}  // namespace
+
+absl::Status OverworldTile16RefsCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  const bool want_free = parser.HasFlag("free");
+  const auto overlay_asm = parser.GetString("overlay-asm");
+  const auto asm_root = parser.GetString("asm-root");
+  const auto pins_path = parser.GetString("pins");
+  if (asm_root.has_value() && !want_free) {
+    return absl::InvalidArgumentError("--asm-root only applies with --free");
+  }
+
+  ASSIGN_OR_RETURN(overworld::Tile16Users refs,
+                   overworld::CollectOverlayStreamTile16Refs(*rom));
+  const int stream_ids = static_cast<int>(refs.size());
+  int asm_ids = 0;
+  if (overlay_asm.has_value()) {
+    ASSIGN_OR_RETURN(std::string text, overworld::ReadTextFile(*overlay_asm));
+    overworld::Tile16Users asm_refs;
+    overworld::AddOverlayAsmTile16Refs(
+        text, std::filesystem::path(*overlay_asm).filename().string(),
+        &asm_refs);
+    asm_ids = static_cast<int>(asm_refs.size());
+    for (auto& [id, users] : asm_refs)
+      refs[id].merge(users);
+  }
+
+  formatter.AddField("overlay_maps_scanned", overworld::kOverlayStreamMapCount);
+  formatter.AddField("stream_ids", stream_ids);
+  if (overlay_asm.has_value()) {
+    formatter.AddField("overlay_asm", *overlay_asm);
+    formatter.AddField("asm_ids", asm_ids);
+  }
+  formatter.AddField("referenced_ids", static_cast<int>(refs.size()));
+
+  if (!want_free) {
+    formatter.BeginArray("references");
+    for (const auto& [id, users] : refs) {
+      formatter.BeginObject();
+      formatter.AddField("tile16", Hex3(id));
+      auto def = overworld::Tile16DefinitionHex(*rom, id);
+      formatter.AddField("definition", def.ok() ? *def : std::string());
+      formatter.BeginArray("users");
+      for (const auto& user : users)
+        formatter.AddArrayItem(user);
+      formatter.EndArray();
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+  } else {
+    zelda3::Overworld ow(rom);
+    RETURN_IF_ERROR(ow.Load(rom));
+    ASSIGN_OR_RETURN(const auto usage, overworld::CollectTileUsage(
+                                           ow, overworld::TileUsageQuery{}));
+    std::set<uint16_t> map_used;
+    for (const auto& tile : usage.tiles) {
+      if (tile.count > 0)
+        map_used.insert(tile.tile_id);
+    }
+    std::set<uint16_t> asm_constants;
+    int asm_files = 0;
+    if (asm_root.has_value()) {
+      ASSIGN_OR_RETURN(asm_constants,
+                       CollectAsmTreeConstants(*asm_root, &asm_files));
+    }
+    std::vector<uint16_t> free_ids;
+    for (int id = 0; id < overworld::kExpandedTile16Count; ++id) {
+      const auto t = static_cast<uint16_t>(id);
+      if (map_used.count(t) || refs.count(t) || asm_constants.count(t)) {
+        continue;
+      }
+      free_ids.push_back(t);
+    }
+    formatter.AddField("screens_scanned", usage.screens_scanned);
+    formatter.AddField("map_used_ids", static_cast<int>(map_used.size()));
+    if (asm_root.has_value()) {
+      formatter.AddField("asm_root", *asm_root);
+      formatter.AddField("asm_files_scanned", asm_files);
+      formatter.AddField("asm_constant_ids",
+                         static_cast<int>(asm_constants.size()));
+    }
+    formatter.AddField("free_count", static_cast<int>(free_ids.size()));
+    formatter.BeginArray("free");
+    for (uint16_t id : free_ids)
+      formatter.AddArrayItem(Hex3(id));
+    formatter.EndArray();
+  }
+
+  absl::Status result = absl::OkStatus();
+  if (pins_path.has_value()) {
+    ASSIGN_OR_RETURN(std::string pins_text,
+                     overworld::ReadTextFile(*pins_path));
+    ASSIGN_OR_RETURN(auto report,
+                     overworld::CompareTile16Pins(*rom, refs, pins_text));
+    formatter.BeginObject("pins");
+    formatter.AddField("path", *pins_path);
+    formatter.AddField("pinned", report.pinned);
+    formatter.AddField("matched", report.matched);
+    formatter.BeginArray("changed");
+    for (const auto& change : report.changed) {
+      formatter.BeginObject();
+      formatter.AddField("tile16", Hex3(change.id));
+      formatter.AddField("pinned", change.pinned);
+      formatter.AddField("current", change.current);
+      formatter.AddField("users", absl::StrJoin(change.users, " "));
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+    formatter.BeginArray("unpinned");
+    for (uint16_t id : report.unpinned)
+      formatter.AddArrayItem(Hex3(id));
+    formatter.EndArray();
+    formatter.EndObject();
+    if (!report.changed.empty()) {
+      result = absl::FailedPreconditionError(absl::StrFormat(
+          "%d Tile16 IDs drawn by overlays changed definition; give new art "
+          "free IDs (--free) or re-pin an intended change",
+          report.changed.size()));
+    }
+  }
+  return result;
+}
+
+}  // namespace handlers
+}  // namespace cli
+}  // namespace yaze

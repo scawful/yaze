@@ -26,6 +26,7 @@
 #include "cli/handlers/game/overworld_graph_commands.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
+#include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/handlers/game/overworld_tile_reference.h"
 #include "cli/handlers/game/progression_commands.h"
 #include "cli/handlers/game/terrain_catalog_commands.h"
@@ -221,6 +222,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldListItemsCommandHandler>());
   handlers.push_back(std::make_unique<OverworldGetEntranceCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTileStatsCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldTile16RefsCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldTileReferenceInspectCommandHandler>());
   handlers.push_back(std::make_unique<OverworldExportGraphCommandHandler>());

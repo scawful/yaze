@@ -402,6 +402,7 @@ commands that name the flag explicitly, such as `--native-source` imports and
 - `overworld-list-items --map <hex>`
 - `overworld-get-entrance --entrance <hex> [--experimental-page-tile16]` (read-only; the flag admits a revision-5 native page Tile16 ROM for inspection)
 - `overworld-tile-stats [--map <hex>] [--world <light|dark|special>] [--tile <hex> [--details]] [--top <n>]`
+- `overworld-tile16-refs [--overlay-asm <file.asm>] [--free [--asm-root <dir>]] [--pins <pins.json>]`
 - `overworld-render --screen <hex> --out <file.png> [--overlays <list>] [--phase <0|1|2>] [--scale <float>]`
 - `overworld-add-sprite --screen <hex> --phase <0|1|2> --id <hex> --x <tile> --y <tile> [--replace-index <n>] [--write]`
 - `overworld-move-sprite --screen <hex> --phase <0|1|2> --index <n> --x <tile> --y <tile> [--expect-id <hex>] [--write]`
@@ -467,6 +468,31 @@ parent area. Sources are ROM sheets: `graphics_preview` is `not_applied`; use
 
 ```bash
 z3ed overworld-tile-stats --tile=0x0422 --details --world=light --rom=copy.sfc --format=json
+```
+
+`overworld-tile16-refs` lists the Tile16 IDs that overworld overlays draw by
+number. It decodes the ZSCustomOverworld overlay stream of each map `$00`-`$9F`
+(24-bit pointers at PC `$077677`; `LDA #imm16`, `STA abs`, `STA abs,X`, `INC A`,
+ending in `RTL`) and fails on any other opcode. `--overlay-asm` adds the
+`LDA.w #$hhhh` immediates below `$1000` from overlay ASM source, attributed to
+the preceding label. Output: `stream_ids`, `asm_ids`, `referenced_ids` and
+`references` (each `tile16`, its 8-byte `definition` from PC `$1E8000`, and
+`users` such as `ov1B`).
+
+`--free` replaces `references` with `free`: IDs `$000`-`$FFF` that no
+overworld screen places (the same scan as `overworld-tile-stats`) and no
+overlay references. `--asm-root` also excludes every `#$0hhh` constant in the
+`.asm` files under a directory (dot-directories skipped), a conservative guard
+for IDs that code writes by number. Pick new Tile16 art IDs from this list.
+
+`--pins` compares each referenced ID with a pin file in the Oracle of Secrets
+`Data/overlay_tile16_pins.json` format (`{"tile16": {"611": {"def": "<16 hex>"}}}`)
+and reports `pins.matched`, `pins.changed` and `pins.unpinned`. The command
+exits non-zero when a pinned definition changed.
+
+```bash
+z3ed overworld-tile16-refs --overlay-asm=Overworld/overlays.asm --pins=Data/overlay_tile16_pins.json --rom=copy.sfc --format=json
+z3ed overworld-tile16-refs --overlay-asm=Overworld/overlays.asm --free --asm-root=. --rom=copy.sfc --format=json
 ```
 
 `overworld-set-tile` is dry-run by default. Both modes rebuild the tile32 table

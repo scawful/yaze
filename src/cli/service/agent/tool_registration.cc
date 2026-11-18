@@ -12,6 +12,7 @@
 #include "cli/handlers/game/minecart_commands.h"
 #include "cli/handlers/game/music_commands.h"
 #include "cli/handlers/game/overworld_commands.h"
+#include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/handlers/game/progression_commands.h"
 #include "cli/handlers/graphics/sprite_commands.h"
 #include "cli/handlers/tools/test_helpers_commands.h"
@@ -414,6 +415,13 @@ void RegisterBuiltinAgentTools(ToolRegistry& registry) {
       "overworld-tile-stats [--map=<hex>] [--world=<light|dark|special>] "
       "[--tile=<hex>] [--top=<n>]",
       {}, true, false, OverworldTileStatsCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
+      "overworld-tile16-refs", "overworld",
+      "List Tile16 IDs drawn by overlay streams, IDs free of maps and "
+      "overlays, or overlay IDs whose definition changed vs a pin file",
+      "overworld-tile16-refs [--overlay-asm=<file>] [--free] "
+      "[--asm-root=<dir>] [--pins=<json>]",
+      {}, true, false, OverworldTile16RefsCommandHandler)
 
   // Message & Dialogue commands
   REGISTER_BUILTIN_AGENT_TOOL("message-list", "message", "List messages",

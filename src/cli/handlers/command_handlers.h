@@ -74,6 +74,7 @@ class OverworldListSpritesCommandHandler;
 class OverworldListItemsCommandHandler;
 class OverworldGetEntranceCommandHandler;
 class OverworldTileStatsCommandHandler;
+class OverworldTile16RefsCommandHandler;
 
 class GuiPlaceTileCommandHandler;
 class GuiClickCommandHandler;
