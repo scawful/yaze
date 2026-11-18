@@ -3041,11 +3041,18 @@ absl::Status Overworld::CreateTile32Tilemap() {
                    ResolveMap32StorageLayout(*rom(), version_constants(),
                                              layout_inspect_options_));
 
-  ASSIGN_OR_RETURN(auto packing, PlanOverworldTile32Packing(
-                                     map_tiles_, materialized_map_count(),
-                                     storage_layout.definition_capacity));
-  tiles32_unique_ = std::move(packing.definitions);
-  for (const auto& page : packing.pages)
+  std::vector<gfx::Tile32> overflow_definitions;
+  auto packing = PlanOverworldTile32Packing(
+      map_tiles_, materialized_map_count(), storage_layout.definition_capacity,
+      &overflow_definitions);
+  if (!packing.ok()) {
+    if (packing.status().code() == absl::StatusCode::kResourceExhausted) {
+      tiles32_unique_ = std::move(overflow_definitions);
+    }
+    return packing.status();
+  }
+  tiles32_unique_ = std::move(packing->definitions);
+  for (const auto& page : packing->pages)
     tiles32_list_.insert(tiles32_list_.end(), page.begin(), page.end());
 
   RETURN_IF_ERROR(

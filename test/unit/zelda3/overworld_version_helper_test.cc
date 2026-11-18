@@ -17,6 +17,7 @@
 #include "rom/transaction.h"
 #include "test_utils/overworld_model_test_peer.h"
 #include "unit/zelda3/overworld_allocation_test_rom.h"
+#include "util/platform_paths.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_allocation.h"
 #include "zelda3/overworld/overworld_layout.h"
@@ -91,15 +92,18 @@ void PopulateUniqueTile32Maps(OverworldMapTiles* maps,
   maps->dark_world = make_world();
   maps->special_world = make_world();
 
-  uint16_t tile16_id = 1;
   int definition_index = 0;
-  const auto fill = [&tile16_id, &definition_index, unique_definition_count](
+  const auto fill = [&definition_index, unique_definition_count](
                         OverworldBlockset* world, int width, int height) {
     for (int y = 0; y < height; y += 2) {
       for (int x = 0; x < width; x += 2) {
-        // A distinct top-left Tile16 makes each packed Tile32 unique.
+        // Spread the id across Tile16 slots so each Tile32 is unique while
+        // every slot stays inside the 12-bit Tile16 space.
         if (definition_index < unique_definition_count) {
-          (*world)[x][y] = tile16_id++;
+          const uint32_t id = static_cast<uint32_t>(definition_index) + 1;
+          (*world)[x][y] = static_cast<uint16_t>(id & 0x0FFF);
+          (*world)[x + 1][y] = static_cast<uint16_t>((id >> 12) & 0x0FFF);
+          (*world)[x][y + 1] = static_cast<uint16_t>((id >> 24) & 0x0FFF);
         }
         ++definition_index;
       }
@@ -339,6 +343,41 @@ TEST(OverworldRomProfileTest, CustomLayoutsRejectBundledAsmBeforeMutation) {
 namespace {
 
 std::filesystem::path UpgradeAsmDirectory() {
+  // __FILE__ is relative to the CMake binary dir on this build, so a path
+  // built only from it resolves when ctest's cwd is that dir and misses when
+  // the same binary is launched from the source tree.
+  const auto has_patch = [](const std::filesystem::path& dir) {
+    std::error_code ec;
+    return std::filesystem::is_regular_file(dir / "yaze.asm", ec);
+  };
+  const auto walk = [&](std::filesystem::path dir) -> std::filesystem::path {
+    for (int i = 0; i < 8 && !dir.empty(); ++i) {
+      const auto candidate = dir / "assets" / "asm";
+      if (has_patch(candidate))
+        return candidate;
+      const auto parent = dir.parent_path();
+      if (parent == dir)
+        break;
+      dir = parent;
+    }
+    return {};
+  };
+
+  std::error_code ec;
+  if (const auto from_cwd = walk(std::filesystem::current_path(ec));
+      !from_cwd.empty())
+    return from_cwd;
+  if (const auto executable = util::PlatformPaths::GetExecutablePath();
+      executable.ok()) {
+    if (const auto from_exe = walk(executable->parent_path());
+        !from_exe.empty())
+      return from_exe;
+  }
+  auto file = std::filesystem::path(__FILE__);
+  if (!file.is_absolute())
+    file = std::filesystem::current_path(ec) / file;
+  if (const auto from_file = walk(file.parent_path()); !from_file.empty())
+    return from_file;
   return std::filesystem::path(__FILE__)
              .parent_path()
              .parent_path()
