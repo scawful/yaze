@@ -25,6 +25,7 @@
 #include "app/editor/graphics/panels/graphics_editor_panels.h"
 #include "app/editor/graphics/resolved_graphics_context_view.h"
 #include "app/editor/menu/status_bar.h"
+#include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/debug/performance/performance_profiler.h"
@@ -81,7 +82,62 @@ zelda3::GfxSheetPointerTables ResolveVanillaGfxPointerTables(
   return tables;
 }
 
+bool IsOracleAsmOwnedGfxSheet(uint16_t sheet_id) {
+  return sheet_id == 0xB3 || sheet_id == 0xB6 || sheet_id == 0xBA ||
+         sheet_id == 0xD7 || (sheet_id >= 0xDF && sheet_id <= 0xF6) ||
+         sheet_id == 0xFD || sheet_id == 0xFE;
+}
+
 }  // namespace
+
+absl::Status GraphicsEditor::BeginSaveTransaction() {
+  // A floating paste has visible pixels but no committed sheet diff. Do not
+  // report it saved or choose its placement on the user's behalf.
+  if (state_.selection.is_floating)
+    return absl::FailedPreconditionError(
+        "Commit or cancel the floating paste in Graphics before saving "
+        "(Enter to commit, Esc to cancel)");
+  if (pixel_editor_panel_) {
+    pixel_editor_panel_->FinishReleasedGesture();
+    if (pixel_editor_panel_->HasActiveStroke())
+      return absl::FailedPreconditionError(
+          "Finish the pixel stroke before saving");
+  }
+  save_transaction_modified_sheets_ = state_.modified_sheets;
+  if (auto* data = game_data()) {
+    save_transaction_unclaimed_sheets_ = data->unclaimed_gfx_sheets;
+  } else {
+    save_transaction_unclaimed_sheets_.reset();
+  }
+  save_transaction_asm_owned_warning_.clear();
+  return absl::OkStatus();
+}
+
+void GraphicsEditor::RollbackSaveTransaction() {
+  if (save_transaction_modified_sheets_.has_value()) {
+    state_.modified_sheets = std::move(*save_transaction_modified_sheets_);
+    save_transaction_modified_sheets_.reset();
+  }
+  if (save_transaction_unclaimed_sheets_.has_value()) {
+    if (auto* data = game_data()) {
+      data->unclaimed_gfx_sheets =
+          std::move(*save_transaction_unclaimed_sheets_);
+    }
+    save_transaction_unclaimed_sheets_.reset();
+  }
+  save_transaction_asm_owned_warning_.clear();
+}
+
+void GraphicsEditor::CommitSaveTransaction() {
+  if (!save_transaction_asm_owned_warning_.empty() &&
+      dependencies_.toast_manager != nullptr) {
+    dependencies_.toast_manager->Show(save_transaction_asm_owned_warning_,
+                                      ToastType::kWarning);
+  }
+  save_transaction_modified_sheets_.reset();
+  save_transaction_unclaimed_sheets_.reset();
+  save_transaction_asm_owned_warning_.clear();
+}
 
 void GraphicsEditor::Initialize() {
   if (!dependencies_.window_manager)
@@ -492,13 +548,9 @@ GraphicsEditor::PrepareGraphicsSave() {
     if (sheet_id >= zelda3::kNumGfxSheets) {
       prepared.refusals[sheet_id] = "out of range";
     } else if (sheet_id >= prepared.tables.usable_rows) {
-      // Rows $DF+ exist only in the bank $23 table; the writer packs through
-      // the vanilla arrays.
       prepared.refusals[sheet_id] =
-          "bank $23 table row; edit it in the Oracle sources";
-    } else if (sheet_id >= zelda3::kGfxSheetCount &&
-               game_data()->IsUnclaimedGraphicsSheet(sheet_id)) {
-      prepared.refusals[sheet_id] = "unclaimed bank $23 table row";
+          "bank $23 table row; edit it in Core/gfx_sheet_table.asm or "
+          "the Oracle sources";
     } else if (prepared.policy.reserved_sheets.count(sheet_id) != 0) {
       prepared.refusals[sheet_id] = "reserved by the project";
     } else if (zelda3::GetGfxSheetStorageKind(sheet_id) ==
@@ -833,6 +885,32 @@ absl::Status GraphicsEditor::SaveRomData() {
 
   // Clear modified tracking after successful save
   state_.ClearModifiedSheets(saved_sheets);
+  if (auto* data = game_data()) {
+    for (uint16_t sheet_id : saved_sheets) {
+      data->unclaimed_gfx_sheets.erase(sheet_id);
+    }
+    if (data->gfx_sheet_table.expanded_from_rom_data &&
+        !data->gfx_sheet_source && dependencies_.toast_manager != nullptr) {
+      std::vector<std::string> asm_owned_hex;
+      for (uint16_t sheet_id : saved_sheets) {
+        if (IsOracleAsmOwnedGfxSheet(sheet_id)) {
+          asm_owned_hex.push_back(absl::StrFormat("0x%02X", sheet_id));
+        }
+      }
+      if (!asm_owned_hex.empty()) {
+        std::string warning = absl::StrFormat(
+            "Saved ASM-owned graphics sheet(s) %s to ROM; Oracle ASM build "
+            "overrides these rows unless updated in sheet_overrides.asm "
+            "or Dungeons/Data/kits/kits.asm",
+            absl::StrJoin(asm_owned_hex, ", "));
+        if (save_transaction_modified_sheets_.has_value()) {
+          save_transaction_asm_owned_warning_ = std::move(warning);
+        } else {
+          dependencies_.toast_manager->Show(warning, ToastType::kWarning);
+        }
+      }
+    }
+  }
   return absl::OkStatus();
 }
 

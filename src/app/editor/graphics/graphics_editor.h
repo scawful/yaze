@@ -167,31 +167,9 @@ class GraphicsEditor : public Editor {
 
   // Coordinated ROM save: Save() clears the modified-sheet set, so a failed
   // save elsewhere must put it back (the ROM bytes are restored separately).
-  absl::Status BeginSaveTransaction() override {
-    // A floating paste has visible pixels but no committed sheet diff. Do not
-    // report it saved or choose its placement on the user's behalf.
-    if (state_.selection.is_floating)
-      return absl::FailedPreconditionError(
-          "Commit or cancel the floating paste in Graphics before saving "
-          "(Enter to commit, Esc to cancel)");
-    if (pixel_editor_panel_) {
-      pixel_editor_panel_->FinishReleasedGesture();
-      if (pixel_editor_panel_->HasActiveStroke())
-        return absl::FailedPreconditionError(
-            "Finish the pixel stroke before saving");
-    }
-    save_transaction_modified_sheets_ = state_.modified_sheets;
-    return absl::OkStatus();
-  }
-  void RollbackSaveTransaction() override {
-    if (save_transaction_modified_sheets_.has_value()) {
-      state_.modified_sheets = std::move(*save_transaction_modified_sheets_);
-      save_transaction_modified_sheets_.reset();
-    }
-  }
-  void CommitSaveTransaction() override {
-    save_transaction_modified_sheets_.reset();
-  }
+  absl::Status BeginSaveTransaction() override;
+  void RollbackSaveTransaction() override;
+  void CommitSaveTransaction() override;
 
   // Set the ROM pointer (propagates to panels that cache `Rom*`.)
   void set_rom(Rom* rom) {
@@ -301,6 +279,8 @@ class GraphicsEditor : public Editor {
   // --- Panel-Based Architecture ---
   GraphicsEditorState state_;
   std::optional<std::set<uint16_t>> save_transaction_modified_sheets_;
+  std::optional<std::set<uint16_t>> save_transaction_unclaimed_sheets_;
+  std::string save_transaction_asm_owned_warning_;
   std::unique_ptr<SheetBrowserPanel> sheet_browser_panel_;
   std::unique_ptr<PixelEditorPanel> pixel_editor_panel_;
   std::unique_ptr<PaletteControlsPanel> palette_controls_panel_;

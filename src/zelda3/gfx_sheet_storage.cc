@@ -539,23 +539,29 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
   RETURN_IF_ERROR(
       ValidateGfxSheetWrite(rom, sheet_id, snes_3bpp, policy, tables));
   const GfxSheetStorageKind kind = GetGfxSheetStorageKind(sheet_id);
-  ASSIGN_OR_RETURN(const uint32_t old_pc,
-                   ReadGfxSheetPc(rom, sheet_id, tables));
+  const bool unclaimed_row = kind == GfxSheetStorageKind::kCompressed3bpp &&
+                             IsUnclaimedPointerRow(rom, sheet_id, tables);
+  uint32_t old_pc = 0;
+  if (!unclaimed_row) {
+    ASSIGN_OR_RETURN(old_pc, ReadGfxSheetPc(rom, sheet_id, tables));
+  }
   GfxSheetWriteResult result;
   result.sheet_id = sheet_id;
   result.old_pc = old_pc;
 
   // Unchanged pixels leave the ROM alone. Re-encoding would produce a
   // different (valid) stream and churn every byte of the sheet.
-  if (auto extent = ReadGfxSheetExtent(rom, sheet_id, tables); extent.ok()) {
-    auto current = ReadGfxSheetData(rom, sheet_id, tables);
-    if (current.ok() && current->size() >= kGfxSheet3bppBytes &&
-        extent->decoded_size == kGfxSheet3bppBytes &&
-        std::equal(snes_3bpp.begin(), snes_3bpp.end(), current->begin())) {
-      result.new_pc = old_pc;
-      result.old_stored_size = extent->stored_size;
-      result.new_stored_size = extent->stored_size;
-      return result;
+  if (!unclaimed_row) {
+    if (auto extent = ReadGfxSheetExtent(rom, sheet_id, tables); extent.ok()) {
+      auto current = ReadGfxSheetData(rom, sheet_id, tables);
+      if (current.ok() && current->size() >= kGfxSheet3bppBytes &&
+          extent->decoded_size == kGfxSheet3bppBytes &&
+          std::equal(snes_3bpp.begin(), snes_3bpp.end(), current->begin())) {
+        result.new_pc = old_pc;
+        result.old_stored_size = extent->stored_size;
+        result.new_stored_size = extent->stored_size;
+        return result;
+      }
     }
   }
 
@@ -599,19 +605,21 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
   result.new_stored_size = encoded.size();
 
   const OtherSheetExtents others = CollectOtherExtents(rom, sheet_id, tables);
-  auto old_extent = ReadGfxSheetExtent(rom, sheet_id, tables);
   bool fits_in_place = false;
-  if (old_extent.ok()) {
-    result.old_stored_size = old_extent->stored_size;
-    fits_in_place = encoded.size() <= old_extent->stored_size;
-    const uint32_t old_end =
-        old_pc + static_cast<uint32_t>(old_extent->stored_size);
-    for (const auto& other : others.extents) {
-      // Another sheet sharing these bytes would change with this write.
-      if (Overlaps(old_pc, old_end, other.pc,
-                   other.pc + static_cast<uint32_t>(other.stored_size))) {
-        fits_in_place = false;
-        break;
+  if (!unclaimed_row) {
+    auto old_extent = ReadGfxSheetExtent(rom, sheet_id, tables);
+    if (old_extent.ok()) {
+      result.old_stored_size = old_extent->stored_size;
+      fits_in_place = encoded.size() <= old_extent->stored_size;
+      const uint32_t old_end =
+          old_pc + static_cast<uint32_t>(old_extent->stored_size);
+      for (const auto& other : others.extents) {
+        // Another sheet sharing these bytes would change with this write.
+        if (Overlaps(old_pc, old_end, other.pc,
+                     other.pc + static_cast<uint32_t>(other.stored_size))) {
+          fits_in_place = false;
+          break;
+        }
       }
     }
   }
@@ -642,11 +650,13 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
       policy, target, target + static_cast<uint32_t>(encoded.size())));
   RETURN_IF_ERROR(journal.Write(target, encoded));
 
-  if (target != old_pc) {
-    const uint8_t old_bank = rom.data()[tables.bank + sheet_id];
+  if (unclaimed_row || target != old_pc) {
+    const uint8_t reference_bank = unclaimed_row
+                                       ? rom.data()[tables.bank]
+                                       : rom.data()[tables.bank + sheet_id];
     uint8_t bank = static_cast<uint8_t>(target >> 15);
     // Keep the sheet's FastROM form, and never point into the WRAM banks.
-    if ((old_bank & 0x80) != 0 || bank >= 0x7E) {
+    if ((reference_bank & 0x80) != 0 || bank >= 0x7E) {
       bank |= 0x80;
     }
     const uint16_t addr = static_cast<uint16_t>(0x8000 | (target & 0x7FFF));

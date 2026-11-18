@@ -5268,7 +5268,7 @@ TEST(GraphicsSaveStoplossTest, RelocatedSheetIsPlannedSavedAndReopened) {
 }
 
 TEST(GraphicsSaveStoplossTest,
-     ExpandedRomTableSavesExpandedSheetAndMirrorsRelocatedVanillaSheet) {
+     ExpandedRomTableSavesExpandedAndUnclaimedRowsAndWarnsOnlyOnAsmOwned) {
   FeatureFlagsGuard guard;
   ScopedImGuiContext imgui;
 
@@ -5280,7 +5280,15 @@ TEST(GraphicsSaveStoplossTest,
 
   constexpr uint16_t kVanillaSheet = 0x20;
   constexpr uint16_t kExpandedSheet = 0xF7;
+  constexpr uint16_t kUnclaimedFreeSheet = 0xF9;
+  constexpr uint16_t kAsmOwnedVanillaSheet = 0xB3;
+  constexpr uint16_t kAsmOwnedExpandedSheet = 0xDF;
   auto fixture = test::BuildOracleGfxSheetTestRom();
+  const auto oracle_tables = test::OracleGfxSheetTables();
+  // Leave row $F9 unclaimed ($000000) in bank $23 before opening.
+  fixture.bytes[oracle_tables.bank + kUnclaimedFreeSheet] = 0x00;
+  fixture.bytes[oracle_tables.high + kUnclaimedFreeSheet] = 0x00;
+  fixture.bytes[oracle_tables.low + kUnclaimedFreeSheet] = 0x00;
   const std::string title = "BANK23 SAVE";
   std::copy(title.begin(), title.end(), fixture.bytes.begin() + 0x7FC0);
   fixture.bytes[0x7FD9] = 0x01;
@@ -5315,6 +5323,8 @@ TEST(GraphicsSaveStoplossTest,
   ASSERT_OK(graphics->project()->hack_manifest.LoadFromString(kManifest));
   ASSERT_TRUE(graphics->game_data()->gfx_sheet_table.expanded_from_rom_data);
   EXPECT_FALSE(graphics->game_data()->gfx_sheet_table.oracle_expanded);
+  EXPECT_TRUE(
+      graphics->game_data()->IsUnclaimedGraphicsSheet(kUnclaimedFreeSheet));
 
   auto& vanilla_sheet =
       gfx::Arena::Get().mutable_gfx_sheets()->at(kVanillaSheet);
@@ -5333,23 +5343,87 @@ TEST(GraphicsSaveStoplossTest,
       /*seed=*/0x2222);
   expanded_sheet.Create(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
                         gfx::kTilesheetDepth, expanded_edited);
+
+  auto& unclaimed_sheet =
+      gfx::Arena::Get().mutable_gfx_sheets()->at(kUnclaimedFreeSheet);
+  ScopedGraphicsSheetRestore restore_unclaimed(&unclaimed_sheet);
+  const auto unclaimed_edited = WithNoisyBlock0(
+      gfx::SnesTo8bppSheet(fixture.sheets.at(kExpandedSheet), /*bpp=*/3),
+      /*seed=*/0x3333);
+  unclaimed_sheet.Create(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
+                         gfx::kTilesheetDepth, unclaimed_edited);
+
   gfx::Arena::Get().set_gfx_sheets_owner(graphics->game_data());
   GraphicsEditorSaveStoplossTestPeer::FillStoreFromArena(graphics);
   GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics,
                                                         kVanillaSheet);
   GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics,
                                                         kExpandedSheet);
+  GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics,
+                                                        kUnclaimedFreeSheet);
 
   auto plan = graphics->PlanGraphicsSave();
   ASSERT_TRUE(plan.ok()) << plan.status();
-  ASSERT_EQ(plan->size(), 2u);
+  ASSERT_EQ(plan->size(), 3u);
   for (const auto& entry : *plan) {
     EXPECT_TRUE(entry.refusal.empty()) << entry.refusal;
     EXPECT_EQ(entry.placement, zelda3::GfxSheetPlacement::kRelocated);
   }
 
+  const size_t toast_before_free = manager->toast_manager()->pending_count();
   ASSERT_OK(manager->SaveRom());
   EXPECT_FALSE(editor_set->HasPendingGraphicsChanges());
+  EXPECT_FALSE(
+      graphics->game_data()->IsUnclaimedGraphicsSheet(kUnclaimedFreeSheet));
+  for (size_t i = toast_before_free;
+       i < manager->toast_manager()->pending_count(); ++i) {
+    const Toast* toast = manager->toast_manager()->GetPendingToast(i);
+    ASSERT_NE(toast, nullptr);
+    EXPECT_NE(toast->type, ToastType::kError) << toast->message;
+    EXPECT_NE(toast->type, ToastType::kWarning) << toast->message;
+  }
+
+  // Now edit two ASM-owned rows ($B3 and $DF): SaveRom must still succeed
+  // and persist them, while emitting a non-blocking kWarning toast.
+  auto& asm_vanilla =
+      gfx::Arena::Get().mutable_gfx_sheets()->at(kAsmOwnedVanillaSheet);
+  ScopedGraphicsSheetRestore restore_asm_vanilla(&asm_vanilla);
+  const auto asm_vanilla_edited = WithNoisyBlock0(
+      gfx::SnesTo8bppSheet(fixture.sheets.at(kAsmOwnedVanillaSheet), /*bpp=*/3),
+      /*seed=*/0x4444);
+  asm_vanilla.Create(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
+                     gfx::kTilesheetDepth, asm_vanilla_edited);
+
+  auto& asm_expanded =
+      gfx::Arena::Get().mutable_gfx_sheets()->at(kAsmOwnedExpandedSheet);
+  ScopedGraphicsSheetRestore restore_asm_expanded(&asm_expanded);
+  const auto asm_expanded_edited = WithNoisyBlock0(
+      gfx::SnesTo8bppSheet(fixture.sheets.at(kAsmOwnedExpandedSheet),
+                           /*bpp=*/3),
+      /*seed=*/0x5555);
+  asm_expanded.Create(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
+                      gfx::kTilesheetDepth, asm_expanded_edited);
+
+  GraphicsEditorSaveStoplossTestPeer::FillStoreFromArena(graphics);
+  GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics,
+                                                        kAsmOwnedVanillaSheet);
+  GraphicsEditorSaveStoplossTestPeer::MarkSheetModified(graphics,
+                                                        kAsmOwnedExpandedSheet);
+
+  const size_t toast_before_asm = manager->toast_manager()->pending_count();
+  ASSERT_OK(manager->SaveRom());
+  EXPECT_FALSE(editor_set->HasPendingGraphicsChanges());
+  bool saw_asm_warning_toast = false;
+  for (size_t i = toast_before_asm;
+       i < manager->toast_manager()->pending_count(); ++i) {
+    const Toast* toast = manager->toast_manager()->GetPendingToast(i);
+    if (toast && toast->type == ToastType::kWarning &&
+        toast->message.find("0xB3") != std::string::npos &&
+        toast->message.find("0xDF") != std::string::npos) {
+      saw_asm_warning_toast = true;
+    }
+  }
+  EXPECT_TRUE(saw_asm_warning_toast);
 
   Rom reopened;
   ASSERT_OK(reopened.LoadFromFile(rom_path.string()));
@@ -5361,14 +5435,21 @@ TEST(GraphicsSaveStoplossTest,
   ASSERT_TRUE(vanilla_readback.ok()) << vanilla_readback.status();
   EXPECT_EQ(gfx::SnesTo8bppSheet(*vanilla_readback, /*bpp=*/3), vanilla_edited);
 
-  auto expanded_tables = test::OracleGfxSheetTables();
+  auto expanded_tables = oracle_tables;
   expanded_tables.usable_rows = zelda3::kNumGfxSheets;
   expanded_tables.physical_rows = zelda3::kMaxGfxSheets;
-  auto expanded_readback =
-      zelda3::ReadGfxSheetData(reopened, kExpandedSheet, expanded_tables);
-  ASSERT_TRUE(expanded_readback.ok()) << expanded_readback.status();
-  EXPECT_EQ(gfx::SnesTo8bppSheet(*expanded_readback, /*bpp=*/3),
-            expanded_edited);
+  for (const auto& [sheet_id, expected_pixels] : {
+           std::pair{kExpandedSheet, &expanded_edited},
+           std::pair{kUnclaimedFreeSheet, &unclaimed_edited},
+           std::pair{kAsmOwnedVanillaSheet, &asm_vanilla_edited},
+           std::pair{kAsmOwnedExpandedSheet, &asm_expanded_edited},
+       }) {
+    auto readback =
+        zelda3::ReadGfxSheetData(reopened, sheet_id, expanded_tables);
+    ASSERT_TRUE(readback.ok()) << sheet_id << ": " << readback.status();
+    EXPECT_EQ(gfx::SnesTo8bppSheet(*readback, /*bpp=*/3), *expected_pixels)
+        << "sheet 0x" << std::hex << sheet_id;
+  }
 }
 
 // A sheet that does not read back as edited stops the save: the ROM bytes
