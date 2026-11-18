@@ -591,6 +591,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/overworld_agent_commands_test.cc
     unit/cli/overworld_tile_commands_test.cc
     unit/cli/overworld_tile16_refs_test.cc
+    unit/cli/overworld_tile16_reuse_audit_test.cc
     unit/cli/overworld_copy_writer_commands_test.cc
     unit/cli/terrain_catalog_command_test.cc
     unit/cli/rom_write_commands_test.cc
@@ -712,6 +713,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/tile16_stamp_test.cc
     unit/zelda3/tile16_renderer_test.cc
     unit/zelda3/tile16_usage_index_test.cc
+    unit/zelda3/tile16_reuse_analyzer_test.cc
     unit/zelda3/tile_abstraction_catalog_test.cc
     unit/zelda3/tile_connection_graph_test.cc
     unit/zelda3/object_parser_test.cc
