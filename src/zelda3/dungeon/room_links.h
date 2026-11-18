@@ -49,7 +49,8 @@ class PitDamageTable;
 class Room;
 
 inline constexpr int kDungeonRoomCount = 0x128;
-// Entrance table rows 0x00-0x84 (vanilla and ZScream's bank $0F copy).
+// Legacy regular-entrance count (IDs 0x00-0x84). Expanded layouts use
+// ActiveRegularEntranceCount, which is 0x100.
 inline constexpr int kDungeonEntranceCount = 0x85;
 // Door type 0x46: tile attribute 0x89 on east and west walls.
 inline constexpr uint8_t kTeleportDoorType = 0x46;

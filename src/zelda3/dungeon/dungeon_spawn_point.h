@@ -116,6 +116,10 @@ class DungeonSpawnPoint;
 absl::Status ValidateDungeonSpawnPointForSave(const Rom& rom,
                                               const DungeonSpawnPoint& spawn,
                                               int spawn_id);
+// Expanded layouts accept entrance IDs through 0xFF. Legacy layouts stay at
+// kNumRegularDungeonEntrances.
+absl::Status ValidateSpawnEntranceId(const Rom& rom, int spawn_id,
+                                     uint16_t entrance_id);
 
 class DungeonSpawnPoint {
  public:
@@ -223,12 +227,7 @@ inline absl::Status ValidateDungeonSpawnPointForSave(
         "runtime range",
         spawn_id, spawn.room_id));
   }
-  if (spawn.entrance_id >= kNumRegularDungeonEntrances) {
-    return absl::OutOfRangeError(absl::StrFormat(
-        "Dungeon spawn point 0x%02X entrance ID 0x%04X is outside [0, "
-        "0x%02X)",
-        spawn_id, spawn.entrance_id, kNumRegularDungeonEntrances));
-  }
+  RETURN_IF_ERROR(ValidateSpawnEntranceId(rom, spawn_id, spawn.entrance_id));
   for (const auto& [begin, end] : DungeonSpawnPointWriteRanges(spawn_id)) {
     if (end > rom.size()) {
       return absl::FailedPreconditionError(absl::StrFormat(
