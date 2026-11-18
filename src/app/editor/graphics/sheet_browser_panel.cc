@@ -336,9 +336,9 @@ void SheetBrowserPanel::DrawSharedSheetWarning() {
                      sheet_id);
   HOVER_HINT(
       "The project's graphics source does not own this vanilla sheet, so Save "
-      "Project writes it into the ROM in place. Every area that loads it "
-      "changes too. An edit that compresses larger than the stored sheet is "
-      "refused.");
+      "Project writes it directly into the ROM (in place when it fits, or "
+      "relocated into manifest-registered free space when it grows). Every "
+      "area that loads it changes too.");
 }
 
 void SheetBrowserPanel::DrawPendingSave() {

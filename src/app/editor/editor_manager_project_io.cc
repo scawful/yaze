@@ -57,6 +57,7 @@
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
 #include "rom/rom_diff.h"
+#include "rom/snes.h"
 #include "rom/transaction.h"
 #include "util/file_util.h"
 #include "util/json.h"
@@ -66,6 +67,7 @@
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/game_data.h"
+#include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_version_helper.h"
@@ -1167,6 +1169,7 @@ EditorManager::PrepareRomSave(
   if (save_project->project_opened() && save_project->hack_manifest.loaded()) {
     if (!rom_lifecycle_.ShouldBypassWriteConflict()) {
       std::vector<std::pair<uint32_t, uint32_t>> write_ranges;
+      std::vector<uint8_t> disk_data;
       bool diff_computed = false;
 
       if (!current_rom->filename().empty()) {
@@ -1175,7 +1178,7 @@ EditorManager::PrepareRomSave(
           file.seekg(0, std::ios::end);
           const std::streampos end = file.tellg();
           if (end >= 0) {
-            std::vector<uint8_t> disk_data(static_cast<size_t>(end));
+            disk_data.resize(static_cast<size_t>(end));
             file.seekg(0, std::ios::beg);
             file.read(reinterpret_cast<char*>(disk_data.data()),
                       static_cast<std::streamsize>(disk_data.size()));
@@ -1203,6 +1206,75 @@ EditorManager::PrepareRomSave(
         write_ranges.insert(write_ranges.end(),
                             predicted_screen_write_ranges.begin(),
                             predicted_screen_write_ranges.end());
+      }
+
+      if (!write_ranges.empty() && diff_computed && save_session != nullptr &&
+          save_session->game_data.gfx_sheet_table.expanded_from_rom_data &&
+          !zelda3::UsesJapaneseGfxSheetTables(*current_rom) &&
+          save_session->game_data.version != zelda3_version::SD &&
+          save_session->game_data.version != zelda3_version::RANDO) {
+        const auto& rom_bytes = current_rom->vector();
+        const auto& table = save_session->game_data.gfx_sheet_table;
+        const uint32_t spr_reader_pc = SnesToPc(0x00E772);
+        const uint32_t bg_reader_pc = SnesToPc(zelda3::kOracleSheetReaderSnes);
+        const auto vc = zelda3::kVersionConstantsMap.at(zelda3_version::US);
+        const uint32_t vanilla_tables[3] = {
+            core::RomSettings::Get().GetAddressOr(
+                core::RomAddressKey::kOverworldGfxPtr1, vc.kOverworldGfxPtr1),
+            core::RomSettings::Get().GetAddressOr(
+                core::RomAddressKey::kOverworldGfxPtr2, vc.kOverworldGfxPtr2),
+            core::RomSettings::Get().GetAddressOr(
+                core::RomAddressKey::kOverworldGfxPtr3, vc.kOverworldGfxPtr3)};
+        const uint32_t mirror_tables[3] = {table.bank_pc, table.high_pc,
+                                           table.low_pc};
+        const size_t min_len = std::min(disk_data.size(), rom_bytes.size());
+        if (min_len > bg_reader_pc && disk_data[spr_reader_pc] != 0x22 &&
+            disk_data[bg_reader_pc] != 0x22 &&
+            rom_bytes[spr_reader_pc] != 0x22 &&
+            rom_bytes[bg_reader_pc] != 0x22) {
+          auto is_synced_mirror_byte = [&](uint32_t pc) -> bool {
+            if (pc >= min_len) {
+              return false;
+            }
+            for (int t = 0; t < 3; ++t) {
+              const uint32_t m = mirror_tables[t];
+              const uint32_t v = vanilla_tables[t];
+              if (pc >= m && pc < m + zelda3::kLegacyNumGfxSheets) {
+                const uint32_t row = pc - m;
+                if (v + row >= min_len) {
+                  return false;
+                }
+                return disk_data[pc] == disk_data[v + row] &&
+                       rom_bytes[pc] == rom_bytes[v + row] &&
+                       save_project->hack_manifest
+                           .AnalyzePcWriteRanges({{v + row, v + row + 1}})
+                           .empty();
+              }
+            }
+            return false;
+          };
+          std::vector<std::pair<uint32_t, uint32_t>> filtered;
+          filtered.reserve(write_ranges.size());
+          for (const auto& [range_begin, range_end] : write_ranges) {
+            uint32_t seg_start = range_begin;
+            bool in_seg = false;
+            for (uint32_t pc = range_begin; pc < range_end; ++pc) {
+              if (is_synced_mirror_byte(pc)) {
+                if (in_seg) {
+                  filtered.emplace_back(seg_start, pc);
+                  in_seg = false;
+                }
+              } else if (!in_seg) {
+                seg_start = pc;
+                in_seg = true;
+              }
+            }
+            if (in_seg) {
+              filtered.emplace_back(seg_start, range_end);
+            }
+          }
+          write_ranges = std::move(filtered);
+        }
       }
 
       if (!write_ranges.empty()) {

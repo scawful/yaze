@@ -159,6 +159,46 @@ struct OtherSheetExtents {
   std::vector<uint16_t> unreadable;
 };
 
+constexpr size_t kOracleExpandedSheetCount = 255;
+constexpr size_t kOracleExpandedTableRows = 256;
+constexpr uint32_t kVanillaBankTablePc = 0x4F80;
+constexpr uint32_t kVanillaHighTablePc = 0x505F;
+constexpr uint32_t kVanillaLowTablePc = 0x513E;
+
+bool HasOracleBank23Table(const Rom& rom, const GfxSheetPointerTables& tables) {
+  const uint32_t bank23 = SnesToPc(0x23FD00);
+  const uint32_t high23 = SnesToPc(0x23FE00);
+  const uint32_t low23 = SnesToPc(0x23FF00);
+  if (static_cast<size_t>(low23) + kOracleExpandedTableRows > rom.size()) {
+    return false;
+  }
+  if (tables.bank == bank23 && tables.high == high23 && tables.low == low23) {
+    return true;
+  }
+  const uint32_t bg_reader_pc = SnesToPc(0x00E78F);
+  if (bg_reader_pc < rom.size() && rom.data()[bg_reader_pc] == 0x22) {
+    return true;
+  }
+  if (static_cast<size_t>(tables.bank) + kGfxSheetCount > rom.size() ||
+      static_cast<size_t>(tables.high) + kGfxSheetCount > rom.size() ||
+      static_cast<size_t>(tables.low) + kGfxSheetCount > rom.size()) {
+    return false;
+  }
+  // Core/gfx_sheet_table.asm requires >= $C0 (192) of the 223 rows 0..$DE
+  // to match the base table; use the same floor so in-flight relocations or
+  // slight mismatches still guard claimed $DF-$FE streams.
+  const auto& data = rom.vector();
+  size_t matches = 0;
+  for (size_t i = 0; i < kGfxSheetCount; ++i) {
+    if (data[bank23 + i] == data[tables.bank + i] &&
+        data[high23 + i] == data[tables.high + i] &&
+        data[low23 + i] == data[tables.low + i]) {
+      ++matches;
+    }
+  }
+  return matches >= 0xC0;
+}
+
 OtherSheetExtents CollectOtherExtents(const Rom& rom, uint16_t skip_sheet,
                                       const GfxSheetPointerTables& tables) {
   OtherSheetExtents result;
@@ -171,6 +211,33 @@ OtherSheetExtents CollectOtherExtents(const Rom& rom, uint16_t skip_sheet,
       result.extents.push_back(*extent);
     } else {
       result.unreadable.push_back(sheet);
+    }
+  }
+  if (HasOracleBank23Table(rom, tables)) {
+    const GfxSheetPointerTables bank23_tables{
+        SnesToPc(0x23FD00), SnesToPc(0x23FE00), SnesToPc(0x23FF00)};
+    const auto& data = rom.vector();
+    for (uint16_t sheet = kGfxSheetCount; sheet < kOracleExpandedSheetCount;
+         ++sheet) {
+      if (sheet == skip_sheet) {
+        continue;
+      }
+      const uint32_t snes =
+          (static_cast<uint32_t>(data[bank23_tables.bank + sheet]) << 16) |
+          (static_cast<uint32_t>(data[bank23_tables.high + sheet]) << 8) |
+          data[bank23_tables.low + sheet];
+      if (snes == 0x000000 || snes == 0xFFFFFF) {
+        continue;
+      }
+      auto pc = ReadSheetPcAt(rom, sheet, bank23_tables, /*reject_wram=*/true);
+      if (!pc.ok()) {
+        continue;
+      }
+      auto extent =
+          ReadSheetExtentAt(rom, sheet, *pc, /*require_3bpp_size=*/false);
+      if (extent.ok()) {
+        result.extents.push_back(*extent);
+      }
     }
   }
   return result;
@@ -187,8 +254,11 @@ absl::StatusOr<uint32_t> FindFreeSpace(const Rom& rom,
     occupied.push_back(
         {extent.pc, static_cast<uint32_t>(extent.pc + extent.stored_size)});
   }
+  const uint32_t table_rows = tables.bank == SnesToPc(0x23FD00)
+                                  ? kOracleExpandedTableRows
+                                  : kGfxSheetCount;
   for (uint32_t table : {tables.bank, tables.high, tables.low}) {
-    occupied.push_back({table, static_cast<uint32_t>(table + kGfxSheetCount)});
+    occupied.push_back({table, static_cast<uint32_t>(table + table_rows)});
   }
   std::sort(
       occupied.begin(), occupied.end(),
@@ -498,15 +568,16 @@ absl::Status ValidateGfxSheetWrite(const Rom& rom, uint16_t sheet_id,
 
 }  // namespace
 
-absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
-    Rom& rom, uint16_t sheet_id, const std::vector<uint8_t>& snes_3bpp,
+absl::StatusOr<GfxSheetWritePlan> PlanGfxSheetWrite(
+    const Rom& rom, uint16_t sheet_id, const std::vector<uint8_t>& snes_3bpp,
     const GfxSheetWritePolicy& policy, const GfxSheetPointerTables& tables) {
   RETURN_IF_ERROR(
       ValidateGfxSheetWrite(rom, sheet_id, snes_3bpp, policy, tables));
   const GfxSheetStorageKind kind = GetGfxSheetStorageKind(sheet_id);
   ASSIGN_OR_RETURN(const uint32_t old_pc,
                    ReadGfxSheetPc(rom, sheet_id, tables));
-  GfxSheetWriteResult result;
+  GfxSheetWritePlan plan;
+  GfxSheetWriteResult& result = plan.result;
   result.sheet_id = sheet_id;
   result.old_pc = old_pc;
 
@@ -520,27 +591,24 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
       result.new_pc = old_pc;
       result.old_stored_size = extent->stored_size;
       result.new_stored_size = extent->stored_size;
-      return result;
+      return plan;
     }
   }
 
-  RomWriteJournal journal(rom);
-
   if (kind == GfxSheetStorageKind::kRaw3bpp) {
-    const uint32_t end = old_pc + static_cast<uint32_t>(kGfxSheet3bppBytes);
-    RETURN_IF_ERROR(CheckPolicyWrite(policy, old_pc, end));
-    RETURN_IF_ERROR(journal.Write(old_pc, snes_3bpp));
-    ASSIGN_OR_RETURN(auto readback, ReadGfxSheetData(rom, sheet_id, tables));
-    if (readback != snes_3bpp) {
-      return absl::DataLossError(absl::StrFormat(
-          "Raw sheet 0x%02X read-back differs from the edited sheet",
-          sheet_id));
+    const uint64_t end = static_cast<uint64_t>(old_pc) + kGfxSheet3bppBytes;
+    if (end > rom.size()) {
+      return absl::OutOfRangeError(
+          absl::StrFormat("Write of %zu bytes at 0x%06X is past the ROM end",
+                          kGfxSheet3bppBytes, old_pc));
     }
-    journal.Commit();
+    RETURN_IF_ERROR(
+        CheckPolicyWrite(policy, old_pc, static_cast<uint32_t>(end)));
+    plan.writes.push_back({old_pc, snes_3bpp});
     result.new_pc = old_pc;
     result.old_stored_size = kGfxSheet3bppBytes;
     result.new_stored_size = kGfxSheet3bppBytes;
-    return result;
+    return plan;
   }
 
   // Graphics streams use little-endian LZ source addresses (flag 0); the
@@ -603,9 +671,14 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
         target, FindFreeSpace(rom, policy, others, tables, encoded.size()));
   }
 
+  if (static_cast<uint64_t>(target) + encoded.size() > rom.size()) {
+    return absl::OutOfRangeError(
+        absl::StrFormat("Write of %zu bytes at 0x%06X is past the ROM end",
+                        encoded.size(), target));
+  }
   RETURN_IF_ERROR(CheckPolicyWrite(
       policy, target, target + static_cast<uint32_t>(encoded.size())));
-  RETURN_IF_ERROR(journal.Write(target, encoded));
+  plan.writes.push_back({target, std::move(encoded)});
 
   if (target != old_pc) {
     const uint8_t old_bank = rom.data()[tables.bank + sheet_id];
@@ -615,27 +688,82 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
       bank |= 0x80;
     }
     const uint16_t addr = static_cast<uint16_t>(0x8000 | (target & 0x7FFF));
+    auto queue_byte = [&](uint32_t pc, uint8_t value) -> absl::Status {
+      if (static_cast<size_t>(pc) + 1 > rom.size()) {
+        return absl::OutOfRangeError(absl::StrFormat(
+            "Write of 1 byte at 0x%06X is past the ROM end", pc));
+      }
+      RETURN_IF_ERROR(CheckPolicyWrite(policy, pc, pc + 1));
+      plan.writes.push_back({pc, {value}});
+      return absl::OkStatus();
+    };
     const std::pair<uint32_t, uint8_t> pointer_bytes[] = {
         {tables.bank + sheet_id, bank},
         {tables.high + sheet_id, static_cast<uint8_t>(addr >> 8)},
         {tables.low + sheet_id, static_cast<uint8_t>(addr & 0xFF)}};
     for (const auto& [pc, value] : pointer_bytes) {
-      RETURN_IF_ERROR(CheckPolicyWrite(policy, pc, pc + 1));
-      RETURN_IF_ERROR(journal.Write(pc, {value}));
+      RETURN_IF_ERROR(queue_byte(pc, value));
+    }
+    // Unpatched Oracle project ROMs have no reader JSL at $00:E772 / $00:E78F,
+    // so the game still reads Bank $00 ($00:CF80/D05F/D13E) and build-time
+    // Core/gfx_sheet_table.asm copies rows 0..$DE from Bank $00 while
+    // DetectBank23TableInRomData requires Bank $23 rows 0..$DE to match it.
+    const uint32_t oracle_bank_pc = SnesToPc(0x23FD00);
+    const uint32_t oracle_high_pc = SnesToPc(0x23FE00);
+    const uint32_t oracle_low_pc = SnesToPc(0x23FF00);
+    const uint32_t spr_reader_pc = SnesToPc(0x00E772);
+    const uint32_t bg_reader_pc = SnesToPc(0x00E78F);
+    if (sheet_id < kGfxSheetCount && tables.bank == oracle_bank_pc &&
+        tables.high == oracle_high_pc && tables.low == oracle_low_pc &&
+        !UsesJapaneseGfxSheetTables(rom) && rom.size() > bg_reader_pc &&
+        rom.data()[spr_reader_pc] != 0x22 && rom.data()[bg_reader_pc] != 0x22) {
+      const std::pair<uint32_t, uint8_t> vanilla_bytes[] = {
+          {kVanillaBankTablePc + sheet_id, bank},
+          {kVanillaHighTablePc + sheet_id, static_cast<uint8_t>(addr >> 8)},
+          {kVanillaLowTablePc + sheet_id, static_cast<uint8_t>(addr & 0xFF)}};
+      for (const auto& [pc, value] : vanilla_bytes) {
+        RETURN_IF_ERROR(queue_byte(pc, value));
+      }
     }
     result.placement = GfxSheetPlacement::kRelocated;
   }
   result.new_pc = target;
+  return plan;
+}
 
-  RETURN_IF_ERROR(VerifyCompressedSheet(rom, sheet_id, target, snes_3bpp,
-                                        encoded.size(), tables));
+absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
+    Rom& rom, uint16_t sheet_id, const std::vector<uint8_t>& snes_3bpp,
+    const GfxSheetWritePolicy& policy, const GfxSheetPointerTables& tables) {
+  ASSIGN_OR_RETURN(GfxSheetWritePlan plan,
+                   PlanGfxSheetWrite(rom, sheet_id, snes_3bpp, policy, tables));
+  if (plan.writes.empty()) {
+    return plan.result;
+  }
+
+  RomWriteJournal journal(rom);
+  for (const auto& write : plan.writes) {
+    RETURN_IF_ERROR(journal.Write(write.pc, write.bytes));
+  }
+
+  if (GetGfxSheetStorageKind(sheet_id) == GfxSheetStorageKind::kRaw3bpp) {
+    ASSIGN_OR_RETURN(auto readback, ReadGfxSheetData(rom, sheet_id, tables));
+    if (readback != snes_3bpp) {
+      return absl::DataLossError(absl::StrFormat(
+          "Raw sheet 0x%02X read-back differs from the edited sheet",
+          sheet_id));
+    }
+  } else {
+    RETURN_IF_ERROR(VerifyCompressedSheet(rom, sheet_id, plan.result.new_pc,
+                                          snes_3bpp,
+                                          plan.result.new_stored_size, tables));
+  }
   journal.Commit();
   LOG_INFO("GfxSheetStorage", "Wrote sheet %02X: %zu bytes %s at 0x%06X",
-           sheet_id, encoded.size(),
-           result.placement == GfxSheetPlacement::kRelocated ? "relocated"
-                                                             : "in place",
-           target);
-  return result;
+           sheet_id, plan.result.new_stored_size,
+           plan.result.placement == GfxSheetPlacement::kRelocated ? "relocated"
+                                                                  : "in place",
+           plan.result.new_pc);
+  return plan.result;
 }
 
 absl::StatusOr<GfxSheetInPlaceWrite> PlanGfxSheetInPlaceWrite(

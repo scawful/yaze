@@ -134,10 +134,11 @@ class GraphicsEditor : public Editor {
                                   std::string descriptor);
   // With a graphics source bound, edits to vanilla sheets (IDs below the
   // source global range) that the source does not own are written into the
-  // ROM in place. A sheet whose stream would grow is refused, never moved.
+  // ROM in place when they fit, or relocated into manifest-registered free
+  // space when they grow.
   absl::Status SaveRomOwnedSheetsInPlace();
-  // True when `sheet_id` would save into the ROM in place under a bound
-  // graphics source; those sheets are shared with every area that loads them.
+  // True when `sheet_id` saves directly into the ROM under a bound graphics
+  // source; those sheets are shared with every area that loads them.
   bool IsSharedRomSheet(uint16_t sheet_id) const;
   // True when a modified sheet is not owned by the bound graphics source.
   bool HasPendingSharedRomSheets() const;

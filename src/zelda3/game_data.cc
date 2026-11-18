@@ -166,12 +166,18 @@ std::optional<GfxSheetPointerTable> DetectBank23TableInRomData(const Rom& rom,
       return std::nullopt;
     }
     const uint32_t pc = SnesToPc(snes);
-    if (pc >= data.size() ||
-        !gfx::lc_lz2::DecompressExact(data.data(), data.size(), pc,
+    if (pc >= data.size()) {
+      return std::nullopt;
+    }
+    if (!gfx::lc_lz2::DecompressExact(data.data(), data.size(), pc,
                                       /*max_output=*/0x8000,
                                       /*big_endian_copy=*/false)
              .ok()) {
-      return std::nullopt;
+      LOG_WARN("Graphics",
+               "Skipping undecodable bank $23 sheet 0x%02X at $%06X "
+               "(PC 0x%06X)",
+               i, snes, pc);
+      continue;
     }
   }
   GfxSheetPointerTable table;

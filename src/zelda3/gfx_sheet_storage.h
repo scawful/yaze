@@ -181,6 +181,32 @@ absl::StatusOr<GfxSheetWriteResult> WriteGfxSheet(
     const GfxSheetWritePolicy& policy,
     const GfxSheetPointerTables& tables = {});
 
+/// One contiguous ROM byte range produced by planning a sheet write.
+struct GfxSheetWriteRange {
+  uint32_t pc = 0;
+  std::vector<uint8_t> bytes;
+};
+
+/// Planned writes for one edited 3bpp sheet without mutating the ROM.
+struct GfxSheetWritePlan {
+  GfxSheetWriteResult result;
+  std::vector<GfxSheetWriteRange> writes;
+};
+
+/**
+ * @brief Plans writing one edited 3bpp sheet without mutating the ROM.
+ *
+ * Applies the same validation, encoding, in-place vs free-space relocation,
+ * pointer-table updates (including Bank $00 dual-sync when writing Bank $23
+ * on an unpatched US project ROM), and policy checks as WriteGfxSheet,
+ * returning byte writes that callers can apply through WriteGfxSheet or
+ * Rom::CommitNativeNonOverworldImage.
+ */
+absl::StatusOr<GfxSheetWritePlan> PlanGfxSheetWrite(
+    const Rom& rom, uint16_t sheet_id, const std::vector<uint8_t>& snes_3bpp,
+    const GfxSheetWritePolicy& policy,
+    const GfxSheetPointerTables& tables = {});
+
 /// Bytes that store an edited 3bpp sheet in its current ROM location.
 struct GfxSheetInPlaceWrite {
   uint16_t sheet_id = 0;

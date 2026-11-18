@@ -1260,13 +1260,146 @@ TEST_F(CoordinatedSourceSaveTest, SharedRomSheetGrowthIsRefused) {
   const auto status = manager_->SaveCurrentSession();
   EXPECT_FALSE(status.ok());
   EXPECT_THAT(std::string(status.message()),
-              ::testing::HasSubstr("can only be saved in place"));
+              ::testing::HasSubstr("no graphics free space is registered"));
   EXPECT_EQ(ReadText(source_), before);
   EXPECT_EQ(ReadText(spec_), spec);
   EXPECT_FALSE(std::filesystem::exists(receipt_));
   EXPECT_TRUE(graphics_->HasPendingRomGraphicsChanges());
   EXPECT_TRUE(graphics_->HasPendingSourceChanges());
   EXPECT_EQ(graphics_->game_data()->sheet_store.Sheet(kShared)[1], noise[1]);
+}
+
+TEST_F(CoordinatedSourceSaveTest,
+       SharedRomSheetGrowsAndRelocatesSyncingBank23AndPreservingDfPlus) {
+  ASSERT_NO_FATAL_FAILURE(OpenSources(/*native=*/true));
+  auto project = *manager_->GetCurrentProject();
+  auto bytes = manager_->GetCurrentRom()->vector();
+  graphics_ = nullptr;
+  manager_.reset();
+
+  // Turn the native fixture ROM into an unpatched Bank $23 project ROM
+  // (rows 0..$DE mirrored from Bank $00, no JSL at $00:E772/$00:E78F), with
+  // extended sheet $EC inside graphics_sheet_regions.allocation_regions.
+  const zelda3::GfxSheetPointerTables vanilla;
+  const uint32_t bank23 = SnesToPc(0x23FD00);
+  const uint32_t high23 = SnesToPc(0x23FE00);
+  const uint32_t low23 = SnesToPc(0x23FF00);
+  for (uint16_t row = 0; row < zelda3::kGfxSheetCount; ++row) {
+    bytes[bank23 + row] = bytes[vanilla.bank + row];
+    bytes[high23 + row] = bytes[vanilla.high + row];
+    bytes[low23 + row] = bytes[vanilla.low + row];
+  }
+  const auto ec_data =
+      test::MakeTestSheetContents(0x2EC, zelda3::kGfxSheet3bppBytes);
+  int ec_size = 0;
+  auto ec_encoded = gfx::HyruleMagicCompress(
+      ec_data.data(), static_cast<int>(ec_data.size()), &ec_size, /*flag=*/0);
+  ec_encoded.resize(ec_size);
+  constexpr uint32_t kEcPc = 0x118000;
+  std::copy(ec_encoded.begin(), ec_encoded.end(), bytes.begin() + kEcPc);
+  test::SetTestSheetPointer(bytes, 0xEC, kEcPc, /*fast_rom=*/true,
+                            {bank23, high23, low23});
+  Write(source_, std::string(bytes.begin(), bytes.end()));
+
+  // Include Core/gfx_sheet_table.asm reservation over Bank $23 tables so
+  // PrepareRomSave also exercises verified Bank $00 <-> Bank $23 stripping.
+  std::filesystem::create_directories(cleanup_.path / "Roms");
+  Write(cleanup_.path / "Roms/hack_manifest.json", R"json({
+  "manifest_version": 3,
+  "protected_regions": {
+    "regions": [
+      {
+        "start": "0x23FC00",
+        "end": "0x248000",
+        "size": 1024,
+        "hook_count": 0,
+        "module": "Core/gfx_sheet_table.asm reservation"
+      }
+    ]
+  },
+  "graphics_sheet_regions": {
+    "allocation_regions": [
+      {"start": "0x238000", "end": "0x23C000"}
+    ]
+  }
+})json");
+  project.hack_manifest_file = "Roms/hack_manifest.json";
+  project.rom_metadata.expected_hash =
+      util::ComputeRomHash(bytes.data(), bytes.size());
+  ASSERT_OK(project.Save());
+
+  manager_ = std::make_unique<EditorManager>();
+  InitializeWithIsolatedSettings(*manager_, &renderer_);
+  manager_->SetAssetLoadMode(AssetLoadMode::kLazy);
+  manager_->user_settings().prefs().backup_before_save = false;
+  ASSERT_OK(manager_->OpenRomOrProject(project.filepath));
+  DisableRomWritesForTest();
+  ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kGraphics));
+  graphics_ = manager_->GetCurrentEditorSet()->GetGraphicsEditor();
+  ASSERT_NE(graphics_, nullptr);
+  ASSERT_TRUE(graphics_->game_data()->gfx_sheet_table.expanded_from_rom_data);
+  core::FeatureFlags::get().kSaveGraphicsSheet = true;
+
+  constexpr uint16_t kShared = 0x07;
+  constexpr uint16_t kUnaffected = 0x20;
+  const auto unaffected_before =
+      zelda3::ReadGfxSheetData(*manager_->GetCurrentRom(), kUnaffected);
+  ASSERT_TRUE(unaffected_before.ok()) << unaffected_before.status();
+
+  std::vector<uint8_t> noise(4096);
+  uint32_t state = 0x12345678u;
+  for (auto& px : noise) {
+    state = state * 1664525u + 1013904223u;
+    px = static_cast<uint8_t>(state >> 29);
+  }
+  ASSERT_OK(GraphicsEditorSaveStoplossTestPeer::PaintSheet(graphics_, kShared,
+                                                           noise));
+  ASSERT_OK(GraphicsEditorSaveStoplossTestPeer::PaintPixel(graphics_, 7, 0xFE));
+  ASSERT_OK(manager_->SaveCurrentSession());
+
+  EXPECT_FALSE(manager_->GetCurrentRom()->dirty());
+  EXPECT_FALSE(graphics_->HasPendingSourceChanges());
+  EXPECT_FALSE(graphics_->HasPendingRomGraphicsChanges());
+
+  Rom reopened;
+  ASSERT_OK(reopened.LoadFromFile(source_.string()));
+  EXPECT_TRUE(
+      rom::IsNativeSpecialOverworldLayout(reopened.InspectLyraLayout()));
+
+  // Relocated stream stays inside allocation_regions past $EC and syncs both
+  // Bank $00 and Bank $23 pointer rows identically.
+  auto extent0 = zelda3::ReadGfxSheetExtent(reopened, kShared, vanilla);
+  ASSERT_TRUE(extent0.ok()) << extent0.status();
+  auto extent23 =
+      zelda3::ReadGfxSheetExtent(reopened, kShared, {bank23, high23, low23});
+  ASSERT_TRUE(extent23.ok()) << extent23.status();
+  EXPECT_EQ(extent0->pc, extent23->pc);
+  EXPECT_GE(extent0->pc, kEcPc + static_cast<uint32_t>(ec_size));
+  EXPECT_LT(extent0->pc + extent0->stored_size, 0x11C000u);
+  for (uint16_t row = 0; row < zelda3::kGfxSheetCount; ++row) {
+    EXPECT_EQ(reopened.data()[bank23 + row],
+              reopened.data()[vanilla.bank + row]);
+    EXPECT_EQ(reopened.data()[high23 + row],
+              reopened.data()[vanilla.high + row]);
+    EXPECT_EQ(reopened.data()[low23 + row], reopened.data()[vanilla.low + row]);
+  }
+
+  // Cold GameData::LoadGraphics sees the relocated sheet, preserved $EC, and
+  // untouched sheet 0x20.
+  auto reloaded = std::make_unique<zelda3::GameData>();
+  ASSERT_TRUE(zelda3::LoadGraphics(reopened, *reloaded).ok());
+  EXPECT_TRUE(reloaded->gfx_sheet_table.expanded_from_rom_data);
+  EXPECT_EQ(*zelda3::ReadGfxSheetData(reopened, kShared, vanilla),
+            gfx::IndexedToSnesSheet(noise, /*bpp=*/3));
+  EXPECT_EQ(*zelda3::ReadGfxSheetData(reopened, kUnaffected, vanilla),
+            *unaffected_before);
+  const auto ec_span = reloaded->sheet_store.Sheet(0xEC);
+  EXPECT_EQ(std::vector<uint8_t>(ec_span.begin(), ec_span.end()),
+            gfx::SnesTo8bppSheet(ec_data, /*bpp=*/3));
+
+  auto source = core::GfxSheetSource::Load(*manager_->GetCurrentProject());
+  ASSERT_TRUE(source.ok()) << source.status();
+  EXPECT_EQ(source->sheets().at(0xFE).pixels[0], 7);
 }
 
 TEST_F(CoordinatedSourceSaveTest, ExternalRomConflictRetainsEveryDraft) {

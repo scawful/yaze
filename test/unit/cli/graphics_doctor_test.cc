@@ -11,6 +11,8 @@
 #include "cli/handlers/tools/graphics_doctor_commands.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
+#include "rom/snes.h"
+#include "unique_temp_path.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 
@@ -156,6 +158,152 @@ TEST(GraphicsDoctorRomTest, OracleRomHasNoGraphicsErrors) {
   EXPECT_EQ(report["overlapping_sheets"], 0);
   std::cout << "graphics-doctor warnings: " << report["warning_count"]
             << ", invalid group refs: " << report["invalid_group_refs"] << "\n";
+}
+
+TEST(GraphicsDoctorTest, HeadroomReportComputesSlotSlackCeilingAndRegions) {
+  auto fixture = BuildGfxSheetTestRom();
+  fixture.bytes.resize(0x128000, 0x00);
+  fixture.bytes[0x7FD9] = 0x01;  // US pointer tables
+
+  const zelda3::GfxSheetPointerTables vanilla;
+  const uint32_t bank23 = SnesToPc(0x23FD00);
+  const uint32_t high23 = SnesToPc(0x23FE00);
+  const uint32_t low23 = SnesToPc(0x23FF00);
+  for (uint16_t row = 0; row < zelda3::kGfxSheetCount; ++row) {
+    fixture.bytes[bank23 + row] = fixture.bytes[vanilla.bank + row];
+    fixture.bytes[high23 + row] = fixture.bytes[vanilla.high + row];
+    fixture.bytes[low23 + row] = fixture.bytes[vanilla.low + row];
+  }
+
+  // Place one expanded row $EC at 0x118000 (leaving 31 unclaimed $DF+ rows).
+  const auto ec_data =
+      test::MakeTestSheetContents(0x2EC, zelda3::kGfxSheet3bppBytes);
+  const auto ec_encoded = Encode(ec_data);
+  constexpr uint32_t kEcPc = 0x118000;
+  std::copy(ec_encoded.begin(), ec_encoded.end(),
+            fixture.bytes.begin() + kEcPc);
+  test::SetTestSheetPointer(fixture.bytes, 0xEC, kEcPc, /*fast_rom=*/true,
+                            {bank23, high23, low23});
+
+  // Move sheet 0x10 to 0x11A000 with an incompressible 3bpp stream (>= 1387).
+  std::vector<uint8_t> noisy(zelda3::kGfxSheet3bppBytes);
+  uint32_t state = 0xCAFEBABEu;
+  for (auto& byte : noisy) {
+    state = state * 1664525u + 1013904223u;
+    byte = static_cast<uint8_t>(state >> 24);
+  }
+  const auto s10_encoded = Encode(noisy);
+  ASSERT_GE(s10_encoded.size(), 1387u);
+  constexpr uint32_t kS10Pc = 0x11A000;
+  std::copy(s10_encoded.begin(), s10_encoded.end(),
+            fixture.bytes.begin() + kS10Pc);
+  test::SetTestSheetPointer(fixture.bytes, 0x10, kS10Pc, /*fast_rom=*/true,
+                            vanilla);
+  test::SetTestSheetPointer(fixture.bytes, 0x10, kS10Pc, /*fast_rom=*/true,
+                            {bank23, high23, low23});
+
+  const auto manifest_path =
+      test::UniqueTempPath("gfx_headroom_manifest", ".json");
+  {
+    std::ofstream out(manifest_path, std::ios::trunc);
+    out << R"json({
+  "manifest_version": 3,
+  "graphics_sheet_regions": {
+    "allocation_regions": [
+      {"start": "0x238000", "end": "0x23C000"}
+    ]
+  }
+})json";
+  }
+
+  Rom rom = LoadRom(fixture.bytes);
+  GraphicsDoctorCommandHandler handler;
+  std::string json_out;
+  const absl::Status json_status = handler.Run(
+      {"--headroom", "--manifest=" + manifest_path.string(), "--format=json"},
+      &rom, &json_out);
+  ASSERT_TRUE(json_status.ok()) << json_status;
+  const auto begin = json_out.find('{');
+  ASSERT_NE(begin, std::string::npos) << json_out;
+  const nlohmann::json report = nlohmann::json::parse(
+      json_out.substr(begin), nullptr, /*allow_exceptions=*/false);
+  ASSERT_FALSE(report.is_discarded()) << json_out;
+
+  EXPECT_EQ(report["mode"], "headroom");
+  EXPECT_EQ(report["table_mode"], "expanded_from_rom_data");
+  EXPECT_EQ(report["total_sheets"], 255);
+  EXPECT_EQ(report["active_sheets"], 224);
+  EXPECT_EQ(report["unclaimed_sheets"], 31);
+  EXPECT_EQ(report["failed_decompressions"], 0);
+  EXPECT_EQ(report["lz2_ceiling_bytes"], 1541);
+  EXPECT_EQ(report["near_ceiling_threshold_bytes"], 1387);
+  EXPECT_GE(report["near_ceiling_count"].get<int>(), 1);
+  EXPECT_EQ(report["total_region_bytes"], 0x4000);
+  const size_t expected_used = ec_encoded.size() + s10_encoded.size();
+  const size_t gap1 = kS10Pc - (kEcPc + ec_encoded.size());
+  const size_t gap2 = 0x11C000u - (kS10Pc + s10_encoded.size());
+  EXPECT_EQ(report["total_region_used_bytes"], expected_used);
+  EXPECT_EQ(report["total_region_free_bytes"], 0x4000u - expected_used);
+  EXPECT_EQ(report["largest_region_gap_bytes"], std::max(gap1, gap2));
+
+  bool saw_s10_near_ceiling = false;
+  for (const auto& entry : report["near_ceiling_sheets"]) {
+    if (entry["sheet"] == "0x10") {
+      saw_s10_near_ceiling = true;
+      EXPECT_EQ(entry["stored_size"], s10_encoded.size());
+      EXPECT_EQ(entry["slack_bytes"], gap2);
+    }
+  }
+  EXPECT_TRUE(saw_s10_near_ceiling) << report.dump(2);
+
+  bool saw_ec_sheet = false;
+  for (const auto& entry : report["sheets"]) {
+    if (entry["sheet"] == "0xEC") {
+      saw_ec_sheet = true;
+      EXPECT_EQ(entry["pc"], "0x118000");
+      EXPECT_EQ(entry["stored_size"], ec_encoded.size());
+      EXPECT_EQ(entry["slack_bytes"], gap1);
+      EXPECT_EQ(entry["slot_size"], kS10Pc - kEcPc);
+    }
+  }
+  EXPECT_TRUE(saw_ec_sheet);
+
+  std::string text_out;
+  const absl::Status text_status = handler.Run(
+      {"--headroom", "--manifest=" + manifest_path.string(), "--format=text"},
+      &rom, &text_out);
+  std::filesystem::remove(manifest_path);
+  ASSERT_TRUE(text_status.ok()) << text_status;
+  EXPECT_NE(text_out.find("Graphics Headroom Report (expanded_from_rom_data)"),
+            std::string::npos)
+      << text_out;
+  EXPECT_NE(text_out.find("largest_gap="), std::string::npos) << text_out;
+}
+
+TEST(GraphicsDoctorRomTest, OracleHeadroomReportWhenProvided) {
+  const char* env = std::getenv("YAZE_TEST_ROM_OOS");
+  if (env == nullptr || !std::filesystem::exists(env)) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM";
+  }
+  std::ifstream file(env, std::ios::binary);
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)),
+                             std::istreambuf_iterator<char>());
+  Rom rom = LoadRom(bytes);
+  std::vector<std::string> args = {"--headroom", "--format=json"};
+  if (const char* manifest_env = std::getenv("YAZE_TEST_MANIFEST_OOS");
+      manifest_env != nullptr && std::filesystem::exists(manifest_env)) {
+    args.push_back(std::string("--manifest=") + manifest_env);
+  }
+  GraphicsDoctorCommandHandler handler;
+  std::string out;
+  ASSERT_TRUE(handler.Run(args, &rom, &out).ok());
+  const auto begin = out.find('{');
+  ASSERT_NE(begin, std::string::npos);
+  const auto report = nlohmann::json::parse(out.substr(begin), nullptr,
+                                            /*allow_exceptions=*/false);
+  ASSERT_FALSE(report.is_discarded());
+  EXPECT_EQ(report["mode"], "headroom");
+  EXPECT_EQ(report["failed_decompressions"], 0);
 }
 
 }  // namespace
