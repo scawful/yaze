@@ -1,4 +1,5 @@
 #include "app/editor/overworld/overworld_undo_actions.h"
+#include "app/editor/overworld/entity/entity_mutation_service.h"
 
 #include <functional>
 #include <memory>
@@ -151,6 +152,30 @@ TEST_F(OverworldTilePaintActionTest, ExplicitStrokeBoundariesNeverMerge) {
   EXPECT_EQ(overworld_->GetMapTiles(0)[0][0], 1);
   ASSERT_TRUE(history.Undo().ok());
   EXPECT_EQ(overworld_->GetMapTiles(0)[0][0], 0);
+}
+
+TEST_F(OverworldTilePaintActionTest, EntranceDeleteRestoresTheRow) {
+  auto& markers = *overworld_->mutable_entrances();
+  markers.emplace_back(0x100, 0x200, 0x3D, 0x03, 0x098C, false);
+  UndoManager history;
+  EntityMutationService service(*overworld_, &history);
+  const auto before = markers[0];
+
+  const auto deleted = service.DeleteEntrance(&markers[0]);
+  ASSERT_TRUE(deleted.ok()) << deleted.status;
+  EXPECT_TRUE(markers[0].deleted);
+  EXPECT_EQ(markers[0].map_pos_, 0xFFFF);
+  EXPECT_EQ(history.GetUndoDescription(), "Delete overworld entrance");
+
+  ASSERT_TRUE(history.Undo().ok());
+  EXPECT_FALSE(markers[0].deleted);
+  EXPECT_EQ(markers[0].map_pos_, before.map_pos_);
+  EXPECT_EQ(markers[0].x_, before.x_);
+  EXPECT_EQ(markers[0].entrance_id_, before.entrance_id_);
+
+  ASSERT_TRUE(history.Redo().ok());
+  EXPECT_TRUE(markers[0].deleted);
+  EXPECT_EQ(markers[0].map_pos_, 0xFFFF);
 }
 
 TEST_F(OverworldTilePaintActionTest, DifferentWorldsAndModelsDoNotMerge) {

@@ -438,10 +438,20 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
         entity_drag_moved_ = false;
         editor_->is_dragging_entity_ = true;
         editor_->drag_item_snapshot_.reset();
+        entity_drag_entrance_.reset();
+        entity_drag_exit_.reset();
         if (hovered_entity->entity_type_ ==
             zelda3::GameEntity::EntityType::kItem) {
           // Items have snapshot undo; capture before the drag moves it.
           editor_->drag_item_snapshot_ = editor_->CaptureItemUndoSnapshot();
+        } else if (hovered_entity->entity_type_ ==
+                   zelda3::GameEntity::EntityType::kEntrance) {
+          entity_drag_entrance_ =
+              *static_cast<zelda3::OverworldEntrance*>(hovered_entity);
+        } else if (hovered_entity->entity_type_ ==
+                   zelda3::GameEntity::EntityType::kExit) {
+          entity_drag_exit_ =
+              *static_cast<zelda3::OverworldExit*>(hovered_entity);
         }
         if (editor_->dragged_entity_->entity_type_ ==
             zelda3::GameEntity::EntityType::kExit) {
@@ -574,15 +584,36 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
               editor_->dragged_entity_->UpdateMapProperties(
                   EntityMapId(*editor_->dragged_entity_), &editor_->overworld_);
             }
-            if (editor_->drag_item_snapshot_) {
+            bool endpoint_drag = false;
+            if (entity_drag_entrance_ &&
+                editor_->dragged_entity_->entity_type_ ==
+                    zelda3::GameEntity::EntityType::kEntrance) {
+              auto* entrance = static_cast<zelda3::OverworldEntrance*>(
+                  editor_->dragged_entity_);
+              const auto after = *entrance;
+              *entrance = *entity_drag_entrance_;
+              editor_->status_.Update(
+                  editor_->ApplyEntranceEdit(entrance, after));
+              endpoint_drag = true;
+            } else if (entity_drag_exit_ &&
+                       editor_->dragged_entity_->entity_type_ ==
+                           zelda3::GameEntity::EntityType::kExit) {
+              auto* exit =
+                  static_cast<zelda3::OverworldExit*>(editor_->dragged_entity_);
+              const auto after = *exit;
+              *exit = *entity_drag_exit_;
+              editor_->status_.Update(editor_->ApplyExitEdit(exit, after));
+              endpoint_drag = true;
+            } else if (editor_->drag_item_snapshot_) {
               // No-op if the item ended where it started.
               editor_->PushItemUndoAction(
                   std::move(*editor_->drag_item_snapshot_),
                   "Move overworld item");
             }
-            // TODO(overworld): entrances and exits have no undo action
-            // yet; their drags only mark the ROM dirty.
-            editor_->rom_->set_dirty(true);
+            // Entrance and exit release goes through Apply*Edit, which records
+            // one Undo step and marks the ROM dirty only when the row changes.
+            if (!endpoint_drag && editor_->rom_)
+              editor_->rom_->set_dirty(true);
           }
         }
         editor_->drag_item_snapshot_.reset();

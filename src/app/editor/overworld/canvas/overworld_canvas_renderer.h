@@ -16,6 +16,8 @@
 #include "app/gui/layout/adaptive_sheet_layout.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "imgui/imgui.h"
+#include "zelda3/overworld/overworld_entrance.h"
+#include "zelda3/overworld/overworld_exit.h"
 #include "zelda3/overworld/tile16_usage_index.h"
 
 namespace yaze {
@@ -103,6 +105,8 @@ class OverworldCanvasRenderer {
   void CancelEntityDrag() {
     entity_drag_origin_.reset();
     entity_drag_position_.reset();
+    entity_drag_entrance_.reset();
+    entity_drag_exit_.reset();
     entity_drag_world_ = 0;
     entity_drag_moved_ = false;
   }
@@ -175,6 +179,9 @@ class OverworldCanvasRenderer {
   OverworldEditor* editor_;  ///< Non-owning pointer to the parent editor
   std::optional<ImVec2> entity_drag_origin_;
   std::optional<ImVec2> entity_drag_position_;
+  // Full row before a canvas drag, so release can commit one Undo action.
+  std::optional<zelda3::OverworldEntrance> entity_drag_entrance_;
+  std::optional<zelda3::OverworldExit> entity_drag_exit_;
   int entity_drag_world_ = 0;
   bool entity_drag_moved_ = false;
   gui::AdaptiveSheetScaleMode tile16_scale_mode_ =

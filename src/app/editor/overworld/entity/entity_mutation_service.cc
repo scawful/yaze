@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/overworld/entity/entity_operations.h"
@@ -183,6 +186,47 @@ EntityMutationService::MutationResult EntityMutationService::DeleteSprite(
   return result;
 }
 
+namespace {
+
+template <typename Record>
+std::optional<size_t> FindRecordRow(const std::vector<Record>& records,
+                                    const Record* target) {
+  for (size_t i = 0; i < records.size(); ++i) {
+    if (&records[i] == target)
+      return i;
+  }
+  return std::nullopt;
+}
+
+template <typename Record>
+absl::Status CommitRecordHistory(std::vector<Record>& records, size_t row,
+                                 const Record& after, UndoManager* history,
+                                 const char* description) {
+  if (row >= records.size())
+    return absl::FailedPreconditionError("The edited table row is gone");
+  const Record before = records[row];
+  auto restore = [&records, row](const Record& value) -> absl::Status {
+    if (row >= records.size())
+      return absl::FailedPreconditionError("The edited table row is gone");
+    if constexpr (std::is_same_v<Record, zelda3::OverworldEntrance> ||
+                  std::is_same_v<Record, zelda3::OverworldExit>) {
+      if (records[row].authoring_placement_id != value.authoring_placement_id)
+        return absl::FailedPreconditionError(
+            "Endpoint history identity changed");
+    }
+    records[row] = value;
+    return absl::OkStatus();
+  };
+  RETURN_IF_ERROR(restore(after));
+  if (history) {
+    history->Push(std::make_unique<OverworldRecordEditAction<Record>>(
+        before, after, std::move(restore), description));
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
+
 EntityMutationService::MutationResult EntityMutationService::DeleteEntrance(
     zelda3::OverworldEntrance* entrance) {
   MutationResult result;
@@ -190,7 +234,38 @@ EntityMutationService::MutationResult EntityMutationService::DeleteEntrance(
     result.status = absl::InvalidArgumentError("Entrance is null");
     return result;
   }
-  entrance->deleted = true;
+  auto* records = overworld_.mutable_entrances();
+  bool legacy_holes = false;
+  auto row = records ? FindRecordRow(*records, entrance) : std::nullopt;
+  if (!row) {
+    records = overworld_.mutable_holes();
+    legacy_holes = true;
+    row = records ? FindRecordRow(*records, entrance) : std::nullopt;
+  }
+  if (!records || !row) {
+    result.status = absl::NotFoundError("Entrance row is no longer available");
+    return result;
+  }
+  if (legacy_holes && overworld_.rom() &&
+      zelda3::DetectOverworldRomProfile(*overworld_.rom())
+          .has_expanded_entrances) {
+    result.status = absl::FailedPreconditionError(
+        "Select the hole's row in the expanded entrance table");
+    return result;
+  }
+  auto draft = *entrance;
+  draft.deleted = true;
+  auto built = BuildOverworldEntranceEdit(overworld_, *records, *row, draft,
+                                          legacy_holes);
+  if (!built.ok()) {
+    result.status = built.status();
+    result.error_message = std::string(built.status().message());
+    return result;
+  }
+  result.status = CommitRecordHistory(*records, *row, *built, history_,
+                                      "Delete overworld entrance");
+  if (result.status.ok() && overworld_.rom())
+    overworld_.rom()->set_dirty(true);
   return result;
 }
 
@@ -201,7 +276,24 @@ EntityMutationService::MutationResult EntityMutationService::DeleteExit(
     result.status = absl::InvalidArgumentError("Exit is null");
     return result;
   }
-  exit->deleted_ = true;
+  auto* records = overworld_.mutable_exits();
+  const auto row = records ? FindRecordRow(*records, exit) : std::nullopt;
+  if (!records || !row) {
+    result.status = absl::NotFoundError("Return row is no longer available");
+    return result;
+  }
+  auto draft = *exit;
+  draft.deleted_ = true;
+  auto built = BuildOverworldExitEdit(overworld_, *records, *row, draft);
+  if (!built.ok()) {
+    result.status = built.status();
+    result.error_message = std::string(built.status().message());
+    return result;
+  }
+  result.status = CommitRecordHistory(*records, *row, *built, history_,
+                                      "Delete overworld return");
+  if (result.status.ok() && overworld_.rom())
+    overworld_.rom()->set_dirty(true);
   return result;
 }
 
