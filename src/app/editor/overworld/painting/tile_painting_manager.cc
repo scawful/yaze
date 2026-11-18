@@ -410,8 +410,12 @@ absl::Status TilePaintingManager::PaintPatternForWorld(int world,
   ChangedMaps changed_maps{};
   for (int y = 0; y < height; ++y) {
     for (int x = 0; x < width; ++x) {
-      PaintWorldTile(world, {anchor.x + x, anchor.y + y},
-                     brush.at(x % brush.width, y % brush.height), changed_maps);
+      const int tile_id = brush.at(x % brush.width, y % brush.height);
+      if (TileBrush::IsTransparent(tile_id)) {
+        continue;
+      }
+      PaintWorldTile(world, {anchor.x + x, anchor.y + y}, tile_id,
+                     changed_maps);
     }
   }
   if (std::none_of(changed_maps.begin(), changed_maps.end(),
@@ -853,6 +857,17 @@ void TilePaintingManager::DrawBrushPreview(const TileBrush& brush,
     points->push_back(ImVec2(
         block_origin_px.x + (anchor.x + brush.width - 1) * kTile16Size,
         block_origin_px.y + (anchor.y + brush.height - 1) * kTile16Size));
+  }
+  if (brush.HasTransparentTile()) {
+    std::vector<bool> mask(brush.tile_ids.size(), true);
+    for (size_t i = 0; i < brush.tile_ids.size(); ++i) {
+      if (TileBrush::IsTransparent(brush.tile_ids[i])) {
+        mask[i] = false;
+      }
+    }
+    DrawBrushPieces(brush, anchor, alpha, map_brush_previews_, &mask,
+                    target_world, block_origin_px);
+    return;
   }
   DrawBrushPieces(brush, anchor, alpha, map_brush_previews_, nullptr,
                   target_world, block_origin_px);

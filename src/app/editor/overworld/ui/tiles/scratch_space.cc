@@ -314,6 +314,20 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
   SameLine();
 
+  const bool can_save_preset = scratch_select_active_ || page.in_use;
+  BeginDisabled(!can_save_preset);
+  if (Button(ICON_MD_BOOKMARK_ADD "##ScratchSavePreset")) {
+    RequestSavePresetFromScratch();
+  }
+  EndDisabled();
+  if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    SetTooltip(can_save_preset
+                   ? "Save scratch selection or layout as a shape preset"
+                   : "Draw or select a region in scratch first");
+  }
+
+  SameLine();
+
   DrawSheetScaleControl("##ScratchScale", &scratch_scale_mode_);
 
   SameLine();
@@ -395,6 +409,15 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
     if (MenuItem("Copy layout as brush", nullptr, false, page.in_use)) {
       report(LoadScratchToSelection());
+    }
+
+    if (MenuItem("Save as shape preset...", nullptr, false,
+                 scratch_select_active_ || page.in_use)) {
+      RequestSavePresetFromScratch();
+    }
+
+    if (MenuItem("Shape Presets...")) {
+      OpenShapePresetsWindow();
     }
 
     if (MenuItem("Refresh preview")) {
@@ -561,14 +584,21 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                       static_cast<int>(active_brush->tile_ids.size()))
                     continue;
                   const int tile_id = active_brush->tile_ids[brush_idx];
+                  const float tx0 = grid_min.x + (x + bx) * cell_size;
+                  const float ty0 = grid_min.y + (y + by) * cell_size;
+                  if (TileBrush::IsTransparent(tile_id)) {
+                    canvas.draw_list->AddRect(
+                        ImVec2(tx0, ty0),
+                        ImVec2(tx0 + cell_size, ty0 + cell_size),
+                        IM_COL32(255, 220, 50, 90));
+                    continue;
+                  }
                   const int tile_col = tile_id % cols;
                   const int tile_row = tile_id / cols;
                   const float uv0_x = (tile_col * 16.0f) / atlas_w;
                   const float uv0_y = (tile_row * 16.0f) / atlas_h;
                   const float uv1_x = ((tile_col + 1) * 16.0f) / atlas_w;
                   const float uv1_y = ((tile_row + 1) * 16.0f) / atlas_h;
-                  const float tx0 = grid_min.x + (x + bx) * cell_size;
-                  const float ty0 = grid_min.y + (y + by) * cell_size;
                   canvas.draw_list->AddImage(
                       (ImTextureID)(intptr_t)tile16_blockset_.atlas.texture(),
                       ImVec2(tx0, ty0),
@@ -734,7 +764,8 @@ absl::Status OverworldEditor::LoadScratchToSelection() {
   const auto brush = page.AsBrush();
   if (overworld_.is_loaded() &&
       std::any_of(brush.tile_ids.begin(), brush.tile_ids.end(), [this](int id) {
-        return id >= static_cast<int>(overworld_.tiles16().size());
+        return !TileBrush::IsTransparent(id) &&
+               id >= static_cast<int>(overworld_.tiles16().size());
       }))
     return absl::FailedPreconditionError(
         "Scratch layout references Tile16 IDs absent from this ROM");

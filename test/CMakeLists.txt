@@ -474,6 +474,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/scratch_bin_roundtrip_test.cc
     unit/editor/scratch_sprite_preview_test.cc
     unit/editor/scratch_workspace_test.cc
+    unit/editor/shape_presets_test.cc
     unit/editor/graphics_usage_preview_test.cc
     unit/editor/overworld_graphics_context_test.cc
     unit/editor/sprite_graphics_context_test.cc

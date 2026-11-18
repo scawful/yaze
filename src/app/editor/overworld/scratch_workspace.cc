@@ -213,10 +213,18 @@ absl::Status ScratchWorkspace::Stamp(const TileBrush& brush, int x, int y) {
   if (x < 0 || y < 0 || x >= current().width || y >= current().height)
     return absl::OutOfRangeError("Scratch stamp anchor is outside the page");
   auto& page = current();
-  for (int sy = 0; sy < brush.height && y + sy < page.height; ++sy)
-    for (int sx = 0; sx < brush.width && x + sx < page.width; ++sx)
-      page.tile_data[x + sx][y + sy] = brush.at(sx, sy);
-  page.in_use = true;
+  bool stamped = false;
+  for (int sy = 0; sy < brush.height && y + sy < page.height; ++sy) {
+    for (int sx = 0; sx < brush.width && x + sx < page.width; ++sx) {
+      const int tile_id = brush.at(sx, sy);
+      if (TileBrush::IsTransparent(tile_id))
+        continue;
+      page.tile_data[x + sx][y + sy] = tile_id;
+      stamped = true;
+    }
+  }
+  if (stamped)
+    page.in_use = true;
   return absl::OkStatus();
 }
 

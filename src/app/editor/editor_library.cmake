@@ -100,6 +100,7 @@ set(
   app/editor/graphics/ui/scratch/graphics_scratch_view.cc
   app/editor/graphics/graphics_scratch_storage.cc
   app/editor/overworld/scratch_workspace.cc
+  app/editor/overworld/shape_presets.cc
   app/editor/graphics/link_sprite_panel.cc
   app/editor/graphics/palette_controls_panel.cc
   app/editor/graphics/paletteset_editor_panel.cc
@@ -207,6 +208,7 @@ set(
   app/editor/overworld/panels/map_properties_panel.cc
   app/editor/overworld/panels/overworld_item_list_panel.cc
   app/editor/overworld/panels/scratch_space_panel.cc
+  app/editor/overworld/panels/shape_presets_panel.cc
   app/editor/overworld/panels/live_proposals_panel.cc
   app/editor/overworld/panels/usage_statistics_panel.cc
   app/editor/overworld/panels/v3_settings_panel.cc
@@ -221,6 +223,7 @@ set(
   app/editor/overworld/ui/navigation/overworld_sidebar.cc
   app/editor/overworld/ui/navigation/overworld_toolbar.cc
   app/editor/overworld/ui/tiles/scratch_space.cc
+  app/editor/overworld/ui/tiles/shape_presets_view.cc
   app/editor/overworld/ui/tiles/tile16_editor_view.cc
   app/editor/overworld/ui/tiles/tile16_selector_view.cc
   app/editor/overworld/ui/tiles/tile8_selector_view.cc

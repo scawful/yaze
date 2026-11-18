@@ -43,6 +43,8 @@ inline MapBrushPreview BuildMapBrushPreview(const TileBrush& brush,
   for (int y = top; y < bottom; ++y) {
     for (int x = left; x < right; ++x) {
       const int id = brush.at(x - anchor_x, y - anchor_y);
+      if (TileBrush::IsTransparent(id))
+        continue;
       const size_t source =
           (id / columns * 16) * atlas_width + (id % columns * 16);
       if (source + 15 * atlas_width + 16 > atlas.size())

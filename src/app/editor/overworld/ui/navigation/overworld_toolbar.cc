@@ -546,6 +546,8 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
          "overworld.toggle_item_list");
     item(ICON_MD_AUTO_FIX_HIGH " Scratch", OverworldPanelIds::kScratchSpace,
          nullptr);
+    item(ICON_MD_WIDGETS " Shape Presets", OverworldPanelIds::kShapePresets,
+         nullptr);
     item(ICON_MD_ANALYTICS " Usage Statistics", OverworldPanelIds::kUsageStats,
          nullptr);
     const auto rom_version = zelda3::OverworldVersionHelper::GetVersion(*rom);

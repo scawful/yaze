@@ -83,6 +83,7 @@ absl::Status ValidateProposalProjectBindings(
                               &project.symbols_filename,
                               &project.cutscene_shots,
                               &project.overworld_graphics_preview,
+                              &project.overworld_shape_presets,
                               &project.dungeon_tile_patterns,
                               &project.custom_collision_json,
                               &project.custom_objects_folder,

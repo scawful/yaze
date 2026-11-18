@@ -1271,6 +1271,9 @@ absl::Status LyraTerrainCanvas::PaintPattern(const TileBrush& brush, int x,
       y >= Document::kHeight)
     return absl::InvalidArgumentError("Invalid Lyra terrain brush footprint");
   for (const int tile : brush.tile_ids) {
+    if (TileBrush::IsTransparent(tile)) {
+      continue;
+    }
     if (tile >= document_->profile().tile_count)
       return absl::InvalidArgumentError(
           "Brush contains a Tile16 outside the Lyra graphics profile");
@@ -1305,8 +1308,11 @@ absl::Status LyraTerrainCanvas::PaintPattern(const TileBrush& brush, int x,
 void LyraTerrainCanvas::PaintStamp(int x, int y) {
   for (int dy = 0; dy < pattern_height_ && y + dy < Document::kHeight; ++dy) {
     for (int dx = 0; dx < pattern_width_ && x + dx < Document::kWidth; ++dx) {
-      status_ = document_->Paint(
-          x + dx, y + dy, brush_.at(dx % brush_.width, dy % brush_.height));
+      const int tile = brush_.at(dx % brush_.width, dy % brush_.height);
+      if (TileBrush::IsTransparent(tile)) {
+        continue;
+      }
+      status_ = document_->Paint(x + dx, y + dy, tile);
       if (!status_.ok())
         return;
     }

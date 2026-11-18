@@ -154,6 +154,7 @@ bool ItemSnapshotsEqual(const OverworldItemsSnapshot& lhs,
 }  // namespace
 
 OverworldEditor::~OverworldEditor() {
+  RetireShapePresetThumbnails();
   if (palette_listener_id_ >= 0) {
     gfx::Arena::Get().UnregisterPaletteListener(palette_listener_id_);
     palette_listener_id_ = -1;
@@ -787,6 +788,12 @@ absl::Status OverworldEditor::Load() {
         [this](const OverworldContextTarget& target) {
           status_ = OpenGraphicsForContextTile16(target);
         });
+    map_properties_system_->SetSelectionPresetCallbacks(
+        [this]() {
+          const auto* brush = selection_brush();
+          return brush != nullptr && brush->valid();
+        },
+        [this]() { RequestSavePresetFromSelection(); });
   }
 
   ASSIGN_OR_RETURN(entrance_tiletypes_, zelda3::LoadEntranceTileTypes(rom_));
@@ -829,6 +836,12 @@ absl::Status OverworldEditor::Load() {
   if (!scratch_status.ok()) {
     LOG_WARN("OverworldEditor", "Failed to load scratch pad: %s",
              std::string(scratch_status.message()).c_str());
+  }
+
+  auto presets_status = LoadShapePresets();
+  if (!presets_status.ok()) {
+    LOG_WARN("OverworldEditor", "Failed to load shape presets: %s",
+             std::string(presets_status.message()).c_str());
   }
 
   if (pending_tile16_selection_after_gfx_) {
@@ -917,6 +930,8 @@ absl::Status OverworldEditor::Update() {
 
   // Show unsaved shared assignments and pixels in maps using those sources.
   RefreshMapsForSheetEdits();
+
+  DrawSaveShapePresetModal();
 
   // Early return if window_manager is not available
   // (panels won't be drawn without it, so no point continuing)
@@ -1056,6 +1071,7 @@ absl::Status OverworldEditor::PrepareProjectSave() {
         "Publish project graphics before Save Project");
   FinishScratchEdit("Edit scratch layout");
   RETURN_IF_ERROR(FlushScratchPadIfDirty());
+  RETURN_IF_ERROR(SaveShapePresetAssets());
   lyra_canvas_.FinishStroke(undo_manager_);
   return lyra_canvas_.Save(TerrainProject(), overworld_);
 }
@@ -1666,7 +1682,8 @@ absl::Status OverworldEditor::Save() {
 
 absl::Status OverworldEditor::SaveScratchAssets() {
   FinishScratchEdit("Edit scratch layout");
-  return FlushScratchPadIfDirty();
+  RETURN_IF_ERROR(FlushScratchPadIfDirty());
+  return SaveShapePresetAssets();
 }
 
 absl::Status OverworldEditor::SaveRomData() {
@@ -2762,6 +2779,11 @@ void OverworldEditor::RequestTile16Selection(int tile_id) {
 
 absl::Status OverworldEditor::Clear() {
   CancelScreenColorEdit();
+  RetireShapePresetThumbnails();
+  shape_presets_.ClearScope(ShapePresetScope::kProject);
+  shape_presets_project_path_.clear();
+  shape_presets_initialized_ = false;
+  active_shape_preset_.reset();
   if (sidebar_)
     sidebar_->InvalidateTile16ReferenceContext();
   graphics_source_.reset();
@@ -3057,6 +3079,9 @@ void OverworldEditor::DrawEditorMenu() {
     if (ImGui::MenuItem("Tile16 Editor", nullptr, false)) {
       ToggleTile16EditorWindow();
     }
+    if (ImGui::MenuItem("Shape Presets", nullptr, false)) {
+      OpenShapePresetsWindow();
+    }
     if (ImGui::MenuItem("Item List", nullptr, false)) {
       ToggleItemListWindow();
     }
@@ -3260,6 +3285,7 @@ EditorContextSnapshot OverworldEditor::BuildContextSnapshot() const {
 }
 
 void OverworldEditor::SetSelectionBrush(TileBrush brush) {
+  active_shape_preset_.reset();
   if (tile_painting_) {
     tile_painting_->SetSelectionBrush(brush);
   }
@@ -3272,6 +3298,7 @@ void OverworldEditor::SetSelectionBrush(TileBrush brush) {
 }
 
 void OverworldEditor::ClearSelectionBrush() {
+  active_shape_preset_.reset();
   if (tile_painting_) {
     tile_painting_->ClearSelectionBrush();
   }

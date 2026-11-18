@@ -593,7 +593,20 @@ void MapPropertiesSystem::SetupCanvasContextMenu(
           [this, has_tile]() {
             return bool(edit_graphics_callback_) && has_tile;
           }),
-      ICON_MD_IMAGE, true);
+      ICON_MD_IMAGE, !bool(save_selection_preset_callback_));
+  if (save_selection_preset_callback_) {
+    add(gui::CanvasMenuItem::Conditional(
+            "Save Selection as Preset...",
+            [this]() {
+              if (save_selection_preset_callback_) {
+                save_selection_preset_callback_();
+              }
+            },
+            [this]() {
+              return bool(has_selection_brush_) && has_selection_brush_();
+            }),
+        ICON_MD_BOOKMARK_ADD, true);
+  }
 
   // --- Map -------------------------------------------------------------------
   auto select_item = gui::CanvasMenuItem::Conditional(

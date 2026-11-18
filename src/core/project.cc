@@ -1821,6 +1821,10 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
     file << "overworld_graphics_preview="
          << GetRelativePath(overworld_graphics_preview) << "\n";
   }
+  if (!overworld_shape_presets.empty()) {
+    file << "overworld_shape_presets="
+         << GetRelativePath(GetAbsolutePath(overworld_shape_presets)) << "\n";
+  }
   if (!dungeon_tile_patterns.empty()) {
     file << "dungeon_tile_patterns="
          << GetRelativePath(GetAbsolutePath(dungeon_tile_patterns)) << "\n";
@@ -2247,6 +2251,7 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
   native_save_transfer_proof_file.clear();
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
+  overworld_shape_presets.clear();
   dungeon_tile_patterns.clear();
   file_passthrough = ProjectFilePassthrough{};
   atlas = AtlasSettings{};
@@ -2337,6 +2342,8 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
         symbols_filename = value;
       else if (key == "overworld_graphics_preview")
         overworld_graphics_preview = value;
+      else if (key == "overworld_shape_presets")
+        overworld_shape_presets = value;
       else if (key == "dungeon_tile_patterns")
         dungeon_tile_patterns = value;
       else if (key == "cutscene_shots")
@@ -3060,6 +3067,7 @@ void YazeProject::NormalizePathsToAbsolute() {
   normalize(&sprite_catalog_file);
   normalize(&sprite_source_root);
   normalize(&overworld_graphics_preview);
+  normalize(&overworld_shape_presets);
   normalize(&dungeon_tile_patterns);
   normalize(&custom_collision_json);
   normalize(&terrain_catalog_file);
@@ -3101,6 +3109,21 @@ std::string YazeProject::AtlasSymbolsPath() const {
 
 std::string YazeProject::PlanningFilePath() const {
   return GetAbsolutePath(planning.file);
+}
+
+std::string YazeProject::OverworldShapePresetsPath() const {
+  if (!overworld_shape_presets.empty()) {
+    return GetAbsolutePath(overworld_shape_presets);
+  }
+  if (filepath.empty()) {
+    return {};
+  }
+  std::filesystem::path default_path =
+      std::filesystem::path(filepath).parent_path() /
+      "overworld_shape_presets.json";
+  default_path = default_path.lexically_normal();
+  default_path.make_preferred();
+  return default_path.string();
 }
 
 bool YazeProject::IsEmpty() const {
@@ -3456,6 +3479,7 @@ void YazeProject::InitializeDefaults() {
   native_save_transfer_proof_file.clear();
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
+  overworld_shape_presets.clear();
   dungeon_tile_patterns.clear();
   if (metadata.project_id.empty()) {
     metadata.project_id = GenerateProjectId();
@@ -4111,6 +4135,7 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
   native_save_transfer_proof_file.clear();
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
+  overworld_shape_presets.clear();
   dungeon_tile_patterns.clear();
 #ifdef __EMSCRIPTEN__
   return absl::UnimplementedError(
@@ -4168,6 +4193,9 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
       if (proj.contains("dungeon_tile_patterns"))
         dungeon_tile_patterns =
             proj["dungeon_tile_patterns"].get<std::string>();
+      if (proj.contains("overworld_shape_presets"))
+        overworld_shape_presets =
+            proj["overworld_shape_presets"].get<std::string>();
       if (proj.contains("palette_catalog_file"))
         palette_catalog_file = proj["palette_catalog_file"].get<std::string>();
       if (proj.contains("terrain_catalog_file"))
@@ -4516,6 +4544,10 @@ absl::Status YazeProject::SaveToJsonFormat() {
   proj["symbols_filename"] = symbols_filename;
   proj["dungeon_tile_patterns"] =
       GetRelativePath(GetAbsolutePath(dungeon_tile_patterns));
+  if (!overworld_shape_presets.empty()) {
+    proj["overworld_shape_presets"] =
+        GetRelativePath(GetAbsolutePath(overworld_shape_presets));
+  }
   proj["palette_catalog_file"] =
       GetRelativePath(GetAbsolutePath(palette_catalog_file));
   proj["terrain_catalog_file"] =

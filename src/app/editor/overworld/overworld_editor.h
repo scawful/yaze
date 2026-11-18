@@ -1,9 +1,12 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLDEDITOR_H
 #define YAZE_APP_EDITOR_OVERWORLDEDITOR_H
 
+#include <array>
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
@@ -28,6 +31,7 @@
 #include "app/editor/overworld/project_graphics_import.h"
 #include "app/editor/overworld/project_graphics_source.h"
 #include "app/editor/overworld/scratch_workspace.h"
+#include "app/editor/overworld/shape_presets.h"
 #include "app/editor/overworld/tile16_editor.h"
 #include "app/editor/overworld/ui/debug/debug_window_card.h"
 #include "app/editor/overworld/ui/debug/usage_statistics_card.h"
@@ -616,6 +620,15 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       map_refresh_->InvalidateGraphicsCache(map_id);
   }
   absl::Status DrawScratchSpace();
+  absl::Status DrawShapePresetsPanel();
+  absl::Status LoadShapePresets();
+  absl::Status SaveShapePresetAssets();
+  absl::Status ActivateShapePreset(ShapePresetScope scope,
+                                   absl::string_view id);
+  void RequestSavePresetFromSelection();
+  void RequestSavePresetFromScratch();
+  void RequestEditShapePreset(ShapePresetScope scope, absl::string_view id);
+  void OpenShapePresetsWindow();
   void DrawTile8Selector() {
     if (is_lyra_preview()) {
       ImGui::TextDisabled("Lyra preview: Tile8 editing unavailable");
@@ -669,6 +682,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   friend class ProjectGraphicsImportWorkflowTestPeer;
   friend class NativePropertySaveTestPeer;
   friend class OverworldEditorStateTestPeer;
+  friend class ShapePresetsTestPeer;
   friend void DrawAreaGraphicsControls(OverworldEditor* editor);
   void DrawProjectGraphicsSource();
   void DrawProjectGraphicsImport();
@@ -1025,6 +1039,69 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   ImVec2 scratch_drag_start_{-1, -1};
   gui::AdaptiveSheetScaleMode scratch_scale_mode_ =
       gui::AdaptiveSheetScaleMode::kFit;
+
+  // ===========================================================================
+  // Shape Presets System
+  // ===========================================================================
+
+  struct ShapePresetThumbnail {
+    std::unique_ptr<gfx::Bitmap> bitmap;
+    uint64_t revision = 0;
+  };
+
+  struct ShapePresetDraft {
+    bool open_requested = false;
+    bool open = false;
+    bool editing_existing = false;
+    std::string original_id;
+    ShapePresetScope original_scope = ShapePresetScope::kProject;
+    ShapePresetScope target_scope = ShapePresetScope::kProject;
+    int width = 0;
+    int height = 0;
+    std::vector<int> original_tiles;
+    std::vector<int> tiles;
+    std::array<char, 129> name_buf{};
+    std::array<char, 256> tags_buf{};
+    bool restrict_world = false;
+    int compat_world = 0;
+    bool restrict_area_gfx = false;
+    int compat_area_gfx = 0;
+    std::array<char, 256> note_buf{};
+    int mask_tile_idx = 0;
+    std::string error_message;
+  };
+
+  void DrawSaveShapePresetModal();
+  void RetireShapePresetThumbnails();
+  gfx::Bitmap* EnsureShapePresetThumbnail(const ShapePreset& preset,
+                                          const std::string& cache_key);
+  absl::Status RebuildShapePresetBitmap(const ShapePreset& preset,
+                                        gfx::Bitmap& bitmap,
+                                        uint64_t& revision);
+  absl::Status FlushShapePresetsIfDirty();
+  absl::Status RestoreShapePresetState(const ShapePresetLibraryState& state);
+  absl::Status ApplyShapePresetMutation(
+      const std::string& description, const std::function<absl::Status()>& fn);
+  void BeginSavePresetDraft(
+      const TileBrush& brush, std::string suggested_name,
+      std::vector<std::string> tags, ShapePresetCompatibility compat,
+      bool editing_existing = false,
+      ShapePresetScope existing_scope = ShapePresetScope::kProject,
+      std::string existing_id = "");
+
+  ShapePresetLibrary shape_presets_;
+  bool shape_presets_initialized_ = false;
+  std::filesystem::path shape_presets_project_path_;
+  absl::Status shape_preset_action_status_;
+  int shape_preset_scope_filter_ = 0;
+  std::string shape_preset_tag_filter_;
+  std::array<char, 128> shape_preset_search_buf_{};
+  std::optional<std::pair<ShapePresetScope, std::string>> active_shape_preset_;
+  std::unordered_map<std::string, ShapePresetThumbnail>
+      shape_preset_thumbnails_;
+  std::unique_ptr<gfx::Bitmap> shape_preset_draft_bitmap_;
+  uint64_t shape_preset_draft_revision_ = 0;
+  ShapePresetDraft shape_preset_draft_;
 
   // ===========================================================================
   // Core Data References

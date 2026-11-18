@@ -350,6 +350,10 @@ struct YazeProject {
   std::string cutscene_shots;
   // Optional read-only raw DMA graphics preview manifest, relative to project.
   std::string overworld_graphics_preview;
+  // Optional project-scoped overworld shape presets JSON ([files]
+  // overworld_shape_presets). Empty defaults to `overworld_shape_presets.json`
+  // beside the project file.
+  std::string overworld_shape_presets;
   // Read-only literal ASM tile patterns for the standard dungeon renderer.
   std::string dungeon_tile_patterns;
   // Tracked custom collision source kept in step with the ROM on every save
@@ -591,6 +595,10 @@ struct YazeProject {
   std::string AtlasSymbolsPath() const;
   // [planning] file resolved against the project file; empty when unset.
   std::string PlanningFilePath() const;
+  // Overworld shape presets JSON path. Honors [files] overworld_shape_presets
+  // when set; otherwise defaults to `overworld_shape_presets.json` beside the
+  // project file. Empty when no project file path is known.
+  std::string OverworldShapePresetsPath() const;
   bool IsEmpty() const;
   std::string MakeStorageKey(absl::string_view suffix) const;
 
