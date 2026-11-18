@@ -13,6 +13,7 @@
 #include "cli/handlers/game/music_commands.h"
 #include "cli/handlers/game/overworld_commands.h"
 #include "cli/handlers/game/overworld_tile16_refs.h"
+#include "cli/handlers/game/overworld_tile16_reuse_audit.h"
 #include "cli/handlers/game/progression_commands.h"
 #include "cli/handlers/graphics/sprite_commands.h"
 #include "cli/handlers/tools/test_helpers_commands.h"
@@ -430,6 +431,16 @@ void RegisterBuiltinAgentTools(ToolRegistry& registry) {
       "overworld-tile16-refs [--overlay-asm=<file>] [--free] "
       "[--asm-root=<dir>] [--pins=<json>]",
       {}, true, false, OverworldTile16RefsCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
+      "overworld-tile16-reuse-audit", "overworld",
+      "Audit overworld Tile16 pixel duplicates, H/V mirrors, sheet "
+      "compatibility, page_tile16_ overrides, and rank compatible reuse "
+      "candidates for a map role",
+      "overworld-tile16-reuse-audit [--map=<hex>] "
+      "[--find-for-map=<hex> --role=<cliff|stair|water-edge>] "
+      "[--reference-map=<hex>] [--pins=<json>] [--overlay-asm=<file>] "
+      "[--limit=<n>] [--json]",
+      {}, true, false, OverworldTile16ReuseAuditCommandHandler)
 
   // Message & Dialogue commands
   REGISTER_BUILTIN_AGENT_TOOL("message-list", "message", "List messages",

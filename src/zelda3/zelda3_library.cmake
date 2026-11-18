@@ -87,6 +87,7 @@ set(
   zelda3/overworld/tile16_metadata.cc
   zelda3/overworld/tile16_renderer.cc
   zelda3/overworld/tile16_stamp.cc
+  zelda3/overworld/tile16_reuse_analyzer.cc
   zelda3/overworld/tile16_usage_index.cc
   zelda3/palette_constants.cc
   zelda3/resource_labels.cc
