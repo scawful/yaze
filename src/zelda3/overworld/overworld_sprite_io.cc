@@ -5,9 +5,12 @@
 #include "absl/strings/str_format.h"
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
+#include "rom/snes.h"
 #include "rom/transaction.h"
 #include "rom/write_fence.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/room.h"
 #include "zelda3/overworld/overworld_layout.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 
@@ -82,14 +85,23 @@ absl::StatusOr<ListSpan> ReadListSpan(const std::vector<uint8_t>& data,
   }
   const int pointer = data[pointer_address] | (data[pointer_address + 1] << 8);
   const int start = bank_base + pointer;
-  if (pointer < 0x8000 || start < data_start || start >= region_end) {
+  // Bank-$09 dungeon sprite tail. Save relocates lists here when the reserved
+  // overworld region cannot hold the repacked streams. 16-bit pointers can
+  // address it; the room pointer table below kSpritesData stays rejected.
+  const bool relocated_tail = bank_base == 0x40000 && start >= kSpritesData &&
+                              start < kSpritesDataEndExclusive &&
+                              start < static_cast<int>(data.size());
+  int limit = region_end;
+  if (relocated_tail) {
+    limit = std::min(kSpritesDataEndExclusive, static_cast<int>(data.size()));
+  } else if (pointer < 0x8000 || start < data_start || start >= region_end) {
     return absl::FailedPreconditionError(
         "Overworld sprite pointer outside reserved region");
   }
-  for (int pos = start; pos < region_end;) {
+  for (int pos = start; pos < limit;) {
     if (data[pos] == 0xFF)
       return ListSpan{start, pos - start + 1};
-    if (pos + 3 > region_end)
+    if (pos + 3 > limit)
       break;
     pos += 3;
   }
@@ -101,12 +113,27 @@ absl::StatusOr<ListSpan> ReadListSpan(const std::vector<uint8_t>& data,
 absl::StatusOr<OverworldSpriteBytes> ReadOverworldSpriteList(
     const Rom& rom, int pointer_address) {
   const auto layout = GetOverworldSpriteLayout(rom);
-  ASSIGN_OR_RETURN(
-      auto span, ReadListSpan(rom.vector(), pointer_address, layout.data_start,
-                              GetOverworldSpriteRegionEnd(rom)));
   const auto& data = rom.vector();
-  return OverworldSpriteBytes(data.begin() + span.start,
-                              data.begin() + span.start + span.size);
+  // The reserved overworld region is the repack target. A list that did not
+  // fit is stored in the bank-$09 sprite tail, the same free space
+  // RelocateSpriteData appends to, and must still read back.
+  auto span = ReadListSpan(data, pointer_address, layout.data_start,
+                           GetOverworldSpriteRegionEnd(rom));
+  if (!span.ok() && pointer_address >= 0 &&
+      pointer_address + 1 < static_cast<int>(data.size())) {
+    const int pointer =
+        data[pointer_address] | (data[pointer_address + 1] << 8);
+    const int start = 0x40000 + pointer;
+    const int tail_end =
+        std::min(kSpritesDataEndExclusive, static_cast<int>(data.size()));
+    if (pointer >= 0x8000 && start >= kSpritesData && start < tail_end) {
+      span = ReadListSpan(data, pointer_address, kSpritesData, tail_end);
+    }
+  }
+  if (!span.ok())
+    return span.status();
+  return OverworldSpriteBytes(data.begin() + span->start,
+                              data.begin() + span->start + span->size);
 }
 
 absl::StatusOr<OverworldSpriteBytes> ReadOverworldSpriteList(
@@ -195,8 +222,10 @@ absl::StatusOr<OverworldSpriteListEditPlan> PlanOverworldSpriteListEdit(
     for (int m = 0; m < layout.counts[s]; ++m) {
       ASSIGN_OR_RETURN(auto span, ReadListSpan(data, layout.tables[s] + m * 2,
                                                region_start, region_end));
-      for (int i = span.start; i < span.start + span.size; ++i)
-        referenced[i - region_start] = 1;
+      for (int i = span.start; i < span.start + span.size; ++i) {
+        if (i >= region_start && i < region_end)
+          referenced[i - region_start] = 1;
+      }
       spans.push_back({{s, m}, span});
     }
   }
@@ -321,6 +350,51 @@ absl::StatusOr<OverworldSpriteListEditPlan> PlanOverworldSpriteListEdit(
   return plan;
 }
 
+namespace {
+int MeasureOverworldListBytes(const std::vector<uint8_t>& data, int start,
+                              int hard_end) {
+  if (start < 0 || start >= hard_end ||
+      start >= static_cast<int>(data.size())) {
+    return 0;
+  }
+  for (int pos = start; pos < hard_end;) {
+    if (data[pos] == 0xFF)
+      return pos - start + 1;
+    if (pos + 3 > hard_end)
+      return 0;
+    pos += 3;
+  }
+  return 0;
+}
+
+// Lists already stored at or after the dungeon sprite data start. A repack may
+// overwrite them; bytes outside these spans must be unused tail slack.
+std::vector<std::pair<int, int>> OverworldTailListSpans(
+    const Rom& rom, const OverworldSpriteLayout& layout) {
+  std::vector<std::pair<int, int>> spans;
+  const auto& data = rom.vector();
+  const int hard_end =
+      std::min(static_cast<int>(data.size()), kSpritesDataEndExclusive);
+  for (int state = 0; state < 3; ++state) {
+    for (int map = 0; map < layout.counts[state]; ++map) {
+      const int slot = layout.tables[state] + map * 2;
+      if (slot < 0 || slot + 1 >= static_cast<int>(data.size()))
+        continue;
+      const int pointer = data[slot] | (data[slot + 1] << 8);
+      if (pointer < 0x8000)
+        continue;
+      const int start = 0x40000 + pointer;
+      if (start < kSpritesData || start >= hard_end)
+        continue;
+      const int size = MeasureOverworldListBytes(data, start, hard_end);
+      if (size > 0)
+        spans.emplace_back(start, start + size);
+    }
+  }
+  return spans;
+}
+}  // namespace
+
 absl::StatusOr<OverworldSpriteSavePlan> PlanOverworldSpriteSave(
     const Rom& rom, const OverworldSpriteEdits& edits,
     const rom::NativeOverworldAuthoringMetadata* placement_witness) {
@@ -371,33 +445,78 @@ absl::StatusOr<OverworldSpriteSavePlan> PlanOverworldSpriteSave(
   }
   if (!changed)
     return OverworldSpriteSavePlan{};
+  const int region_capacity = region_end - layout.data_start;
+  if (region_capacity < 0) {
+    return absl::FailedPreconditionError(
+        "Overworld sprite region is truncated");
+  }
+  const auto tail_lists = OverworldTailListSpans(rom, layout);
   std::map<OverworldSpriteBytes, uint16_t> shared;
   std::vector<uint8_t> payload;
+  std::vector<uint8_t> tail_bytes;
+  int tail_pc = -1;
+  auto place =
+      [&](const OverworldSpriteBytes& bytes) -> absl::StatusOr<uint16_t> {
+    if (const auto it = shared.find(bytes); it != shared.end())
+      return it->second;
+    if (static_cast<int>(payload.size() + bytes.size()) <= region_capacity) {
+      const auto pointer = static_cast<uint16_t>(
+          layout.data_start + static_cast<int>(payload.size()) - 0x40000);
+      payload.insert(payload.end(), bytes.begin(), bytes.end());
+      return shared.emplace(bytes, pointer).first->second;
+    }
+    if (tail_pc < 0) {
+      tail_pc = FindMaxUsedSpriteAddress(const_cast<Rom*>(&rom));
+      if (tail_pc < kSpritesData || tail_pc >= kSpritesDataEndExclusive) {
+        return absl::ResourceExhaustedError(
+            "Overworld sprite data exceeds reserved region and bank $09 has "
+            "no free sprite tail; no bytes written");
+      }
+    }
+    const int pc = tail_pc + static_cast<int>(tail_bytes.size());
+    const int end = pc + static_cast<int>(bytes.size());
+    if (end > kSpritesDataEndExclusive ||
+        end > static_cast<int>(rom.vector().size())) {
+      return absl::ResourceExhaustedError(
+          "Overworld sprite data exceeds reserved region and bank $09 sprite "
+          "tail; no bytes written");
+    }
+    for (int i = pc; i < end; ++i) {
+      const uint8_t byte = rom.vector()[static_cast<size_t>(i)];
+      const bool slack = byte == 0x00 || byte == 0xFF;
+      const bool owned = std::any_of(
+          tail_lists.begin(), tail_lists.end(),
+          [i](const auto& span) { return i >= span.first && i < span.second; });
+      if (!slack && !owned) {
+        return absl::ResourceExhaustedError(
+            "Overworld sprite data exceeds reserved region and bank $09 "
+            "sprite tail is not free; no bytes written");
+      }
+    }
+    const auto pointer = static_cast<uint16_t>(pc - 0x40000);
+    if (pointer < 0x8000) {
+      return absl::FailedPreconditionError(
+          "Overworld sprite tail crossed bank $09; no bytes written");
+    }
+    tail_bytes.insert(tail_bytes.end(), bytes.begin(), bytes.end());
+    return shared.emplace(bytes, pointer).first->second;
+  };
+
   OverworldSpriteSavePlan plan;
   size_t list_index = 0;
   for (int state = 0; state < 3; ++state) {
     std::vector<uint8_t> pointers;
     for (int map = 0; map < layout.counts[state]; ++map) {
-      const auto& bytes = lists[list_index++];
-      auto it = shared.find(bytes);
-      if (it == shared.end()) {
-        if (payload.size() + bytes.size() >
-            static_cast<size_t>(region_end - layout.data_start)) {
-          return absl::ResourceExhaustedError(
-              "Overworld sprite data exceeds reserved region; no bytes "
-              "written");
-        }
-        const auto pointer =
-            static_cast<uint16_t>(layout.data_start + payload.size() - 0x40000);
-        it = shared.emplace(bytes, pointer).first;
-        payload.insert(payload.end(), bytes.begin(), bytes.end());
-      }
-      pointers.push_back(it->second & 0xFF);
-      pointers.push_back(it->second >> 8);
+      ASSIGN_OR_RETURN(const uint16_t pointer, place(lists[list_index++]));
+      pointers.push_back(static_cast<uint8_t>(pointer & 0xFF));
+      pointers.push_back(static_cast<uint8_t>(pointer >> 8));
     }
     plan.push_back({layout.tables[state], std::move(pointers)});
   }
-  plan.push_back({layout.data_start, std::move(payload)});
+  if (!payload.empty())
+    plan.push_back({layout.data_start, std::move(payload)});
+  if (!tail_bytes.empty())
+    plan.push_back({tail_pc, std::move(tail_bytes)});
   return plan;
 }
 
@@ -419,6 +538,28 @@ absl::Status ApplyOverworldSpriteSave(Rom& rom,
     RETURN_IF_ERROR(fence.Allow(layout.tables[state],
                                 layout.tables[state] + layout.counts[state] * 2,
                                 "overworld sprite pointers"));
+  }
+  const int sprite_region_end = GetOverworldSpriteRegionEnd(rom);
+  for (const auto& write : plan) {
+    const int begin = write.address;
+    const int end = begin + static_cast<int>(write.bytes.size());
+    if (end <= begin)
+      continue;
+    const bool in_region =
+        begin >= layout.data_start && end <= sprite_region_end;
+    bool in_pointers = false;
+    for (int state = 0; state < 3; ++state) {
+      const int table = layout.tables[state];
+      const int table_end = table + layout.counts[state] * 2;
+      in_pointers = in_pointers || (begin >= table && end <= table_end);
+    }
+    if (in_region || in_pointers)
+      continue;
+    if (begin >= kSpritesData && end <= kSpritesDataEndExclusive) {
+      RETURN_IF_ERROR(fence.Allow(static_cast<uint32_t>(begin),
+                                  static_cast<uint32_t>(end),
+                                  "overworld sprite free tail"));
+    }
   }
   ScopedRomTransaction transaction(rom);
   rom::ScopedWriteFence scope(&rom, &fence);

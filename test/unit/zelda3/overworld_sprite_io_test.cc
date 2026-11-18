@@ -8,6 +8,7 @@
 #include "core/features.h"
 #include "gtest/gtest.h"
 #include "rom/write_fence.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/overworld/overworld.h"
 
 namespace yaze::zelda3 {
@@ -443,6 +444,126 @@ TEST(OverworldSpritePlacementTest, FreeMovementStillUsesRepresentableGrid) {
   ImGui::DestroyContext(context);
   ImGui::SetCurrentContext(previous);
 }
+TEST(OverworldSpriteTailRelocationTest,
+     OverflowRepacksIntoBank09TailAndReopens) {
+  std::vector<uint8_t> data(0x200000, 0x00);
+  data[0x140145] = 0xFF;
+  for (int map = 0; map < 64; ++map)
+    data[kOverworldMapParentId + map] = static_cast<uint8_t>(map);
+  for (int map = 0; map < kNumOverworldMaps; ++map)
+    data[kOverworldMapParentIdExpanded + map] = static_cast<uint8_t>(map);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  ASSERT_TRUE(rom.WriteWord(kRoomsSpritePointer, 0x8000).ok());
+  const int sprite_table = 0x48000;
+  const uint16_t stream_ptr = static_cast<uint16_t>(kSpritesData - 0x40000);
+  for (int room = 0; room < kNumberOfRooms; ++room) {
+    ASSERT_TRUE(rom.WriteWord(sprite_table + room * 2, stream_ptr).ok());
+  }
+  ASSERT_TRUE(rom.WriteByte(kSpritesData, 0x00).ok());
+  ASSERT_TRUE(rom.WriteByte(kSpritesData + 1, 0xFF).ok());
+
+  const auto layout = GetOverworldSpriteLayout(rom);
+  ASSERT_LT(layout.data_start, kSpritesData);
+  ASSERT_TRUE(rom.WriteByte(layout.data_start, 0xFF).ok());
+  const uint16_t empty_ptr = static_cast<uint16_t>(layout.data_start - 0x40000);
+  for (int state = 0; state < 3; ++state) {
+    for (int map = 0; map < layout.counts[state]; ++map) {
+      ASSERT_TRUE(
+          rom.WriteWord(layout.tables[state] + map * 2, empty_ptr).ok());
+    }
+  }
+  const int capacity = GetOverworldSpriteRegionEnd(rom) - layout.data_start;
+  ASSERT_GT(capacity, 4);
+  int big = capacity + 3;
+  while (big % 3 != 1)
+    ++big;
+  OverworldSpriteBytes overflow(static_cast<size_t>(big - 1), 0x11);
+  overflow.push_back(0xFF);
+  OverworldSpriteEdits edits;
+  edits[0][1] = overflow;
+  auto plan = PlanOverworldSpriteSave(rom, edits);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  ASSERT_TRUE(ApplyOverworldSpriteSave(rom, *plan).ok());
+  const auto pointer = rom.ReadWord(layout.tables[0] + 2);
+  ASSERT_TRUE(pointer.ok());
+  const int list_pc = 0x40000 + pointer.value();
+  EXPECT_GE(list_pc, kSpritesData);
+  EXPECT_LT(list_pc + static_cast<int>(overflow.size()),
+            kSpritesDataEndExclusive);
+  EXPECT_EQ(*ReadOverworldSpriteList(rom, layout.tables[0]),
+            OverworldSpriteBytes{0xFF});
+  EXPECT_EQ(*ReadOverworldSpriteList(rom, layout.tables[0] + 2), overflow);
+  EXPECT_EQ(rom.data()[kSpritesData], 0x00);
+  EXPECT_EQ(rom.data()[kSpritesData + 1], 0xFF);
+
+  const auto path =
+      std::filesystem::temp_directory_path() /
+      ("ow_sprite_tail_" +
+       std::to_string(::testing::UnitTest::GetInstance()->random_seed()) +
+       ".sfc");
+  ASSERT_TRUE(rom.SaveToFile({.filename = path.string()}).ok());
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(path.string()).ok());
+  EXPECT_EQ(*ReadOverworldSpriteList(reopened, layout.tables[0] + 2), overflow);
+  EXPECT_EQ(*ReadOverworldSpriteList(reopened, layout.tables[0]),
+            OverworldSpriteBytes{0xFF});
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+
+  overflow.insert(overflow.end() - 1, {0x12, 0x13, 0x14});
+  edits = {};
+  edits[0][1] = overflow;
+  plan = PlanOverworldSpriteSave(rom, edits);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  ASSERT_TRUE(ApplyOverworldSpriteSave(rom, *plan).ok());
+  EXPECT_EQ(*ReadOverworldSpriteList(rom, layout.tables[0] + 2), overflow);
+  EXPECT_EQ(rom.data()[kSpritesData], 0x00);
+  EXPECT_EQ(rom.data()[kSpritesData + 1], 0xFF);
+}
+
+TEST(OverworldSpriteTailRelocationTest, OccupiedTailFailsBeforeAnyWrite) {
+  std::vector<uint8_t> data(0x200000, 0x00);
+  data[0x140145] = 0xFF;
+  for (int map = 0; map < 64; ++map)
+    data[kOverworldMapParentId + map] = static_cast<uint8_t>(map);
+  for (int map = 0; map < kNumOverworldMaps; ++map)
+    data[kOverworldMapParentIdExpanded + map] = static_cast<uint8_t>(map);
+  std::fill(data.begin() + kSpritesData + 2,
+            data.begin() + kSpritesDataEndExclusive, 0xA5);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  ASSERT_TRUE(rom.WriteWord(kRoomsSpritePointer, 0x8000).ok());
+  const uint16_t stream_ptr = static_cast<uint16_t>(kSpritesData - 0x40000);
+  for (int room = 0; room < kNumberOfRooms; ++room) {
+    ASSERT_TRUE(rom.WriteWord(0x48000 + room * 2, stream_ptr).ok());
+  }
+  ASSERT_TRUE(rom.WriteByte(kSpritesData, 0x00).ok());
+  ASSERT_TRUE(rom.WriteByte(kSpritesData + 1, 0xFF).ok());
+  const auto layout = GetOverworldSpriteLayout(rom);
+  ASSERT_TRUE(rom.WriteByte(layout.data_start, 0xFF).ok());
+  const uint16_t empty_ptr = static_cast<uint16_t>(layout.data_start - 0x40000);
+  for (int state = 0; state < 3; ++state) {
+    for (int map = 0; map < layout.counts[state]; ++map) {
+      ASSERT_TRUE(
+          rom.WriteWord(layout.tables[state] + map * 2, empty_ptr).ok());
+    }
+  }
+  const int capacity = GetOverworldSpriteRegionEnd(rom) - layout.data_start;
+  int big = capacity + 3;
+  while (big % 3 != 1)
+    ++big;
+  OverworldSpriteEdits edits;
+  edits[0][1] = OverworldSpriteBytes(static_cast<size_t>(big - 1), 0x11);
+  edits[0][1]->push_back(0xFF);
+  rom.set_dirty(false);
+  const auto before = rom.vector();
+  const auto plan = PlanOverworldSpriteSave(rom, edits);
+  EXPECT_EQ(plan.status().code(), absl::StatusCode::kResourceExhausted);
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
 INSTANTIATE_TEST_SUITE_P(VanillaAndExpanded, OverworldSpriteIoTest,
                          ::testing::Bool());
 }  // namespace

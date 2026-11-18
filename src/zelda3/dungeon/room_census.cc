@@ -305,7 +305,8 @@ absl::StatusOr<RoomCensusInput> CollectRoomCensusInput(
                    hole.map_id_ & 0xFF);
     }
   }
-  for (int entrance_id = 0; entrance_id < kDungeonEntranceCount;
+  for (int entrance_id = 0;
+       entrance_id < ActiveRegularEntranceCount(entrance_layout);
        ++entrance_id) {
     if (!placed_entrances.contains(entrance_id)) {
       add_entrance(entrance_id, RoomReferenceKind::kUnplacedEntrance, "", -1);

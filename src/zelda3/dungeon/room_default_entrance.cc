@@ -87,7 +87,8 @@ std::vector<RoomDefaultEntrance> ComputeRoomDefaultEntrances(Rom& rom) {
   if (!rom.is_loaded()) {
     return result;
   }
-  if (!ResolveEntranceLayout(rom.vector()).ok()) {
+  const auto layout = ResolveEntranceLayout(rom.vector());
+  if (!layout.ok()) {
     // Do not infer defaults from the populated but inactive legacy tables.
     return result;
   }
@@ -99,8 +100,9 @@ std::vector<RoomDefaultEntrance> ComputeRoomDefaultEntrances(Rom& rom) {
     uint8_t dungeon_id;
   };
   std::vector<EntranceInfo> entrances;
-  entrances.reserve(kNumRegularDungeonEntrances);
-  for (int id = 0; id < kNumRegularDungeonEntrances; ++id) {
+  const int entrance_count = ActiveRegularEntranceCount(*layout);
+  entrances.reserve(entrance_count);
+  for (int id = 0; id < entrance_count; ++id) {
     RoomEntrance entrance(&rom, static_cast<uint8_t>(id), false);
     if (!entrance.load_status().ok()) {
       continue;

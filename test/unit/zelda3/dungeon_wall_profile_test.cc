@@ -206,7 +206,7 @@ TEST(DungeonWallProfileTest, EnforcesBindingRangesAndExistingProfiles) {
     auto source = ValidSource();
     source["bindings"][0][field] = std::string(field) == "room"    ? 0x128
                                    : std::string(field) == "world" ? 2
-                                                                   : 0x85;
+                                                                   : 0x100;
     EXPECT_FALSE(ParseDungeonWallProfiles(source.dump()).ok());
   }
   auto source = ValidSource();
@@ -301,7 +301,7 @@ TEST(DungeonWallProfileTest, RejectsInvalidResolutionContext) {
   ASSERT_TRUE(parsed.ok());
   for (auto context :
        {WallProfileContext{-1}, WallProfileContext{0x128},
-        WallProfileContext{0, 2}, WallProfileContext{0, std::nullopt, 0x85}}) {
+        WallProfileContext{0, 2}, WallProfileContext{0, std::nullopt, 0x100}}) {
     EXPECT_FALSE(ResolveWallProfile(**parsed, context, {}).ok());
   }
 }

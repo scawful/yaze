@@ -52,15 +52,20 @@ using DungeonEntranceWriteRange = std::pair<uint32_t, uint32_t>;
 // those safety surfaces cannot drift apart.
 inline std::vector<DungeonEntranceWriteRange> RegularDungeonEntranceWriteRanges(
     const EntranceLayout& layout, int entrance_id) {
-  if (entrance_id < 0 || entrance_id >= kNumRegularDungeonEntrances) {
+  if (entrance_id < 0 || entrance_id >= ActiveRegularEntranceCount(layout)) {
     return {};
   }
   std::vector<DungeonEntranceWriteRange> ranges;
-  ranges.reserve(layout.tables.size());
+  ranges.reserve(layout.tables.size() + 1);
   for (const auto& [table_pc, record_width] : layout.tables) {
     const uint32_t begin =
         table_pc + static_cast<uint32_t>(entrance_id) * record_width;
     ranges.emplace_back(begin, begin + record_width);
+  }
+  if (layout.extra_table != 0) {
+    const uint32_t begin =
+        layout.extra_table + static_cast<uint32_t>(entrance_id);
+    ranges.emplace_back(begin, begin + 1);
   }
   return ranges;
 }
@@ -68,7 +73,7 @@ inline std::vector<DungeonEntranceWriteRange> RegularDungeonEntranceWriteRanges(
 inline absl::StatusOr<std::vector<DungeonEntranceWriteRange>>
 RegularDungeonEntranceWriteRanges(const Rom& rom, int entrance_id) {
   ASSIGN_OR_RETURN(auto layout, ResolveEntranceLayout(rom.vector()));
-  if (entrance_id < 0 || entrance_id >= kNumRegularDungeonEntrances) {
+  if (entrance_id < 0 || entrance_id >= ActiveRegularEntranceCount(layout)) {
     return absl::OutOfRangeError("Regular dungeon entrance ID is out of range");
   }
   return RegularDungeonEntranceWriteRanges(layout, entrance_id);
@@ -166,7 +171,7 @@ class RoomEntrance {
     }
 
     const auto layout = ResolveEntranceLayout(rom->vector());
-    if (!layout.ok() || entrance_id >= kNumRegularDungeonEntrances) {
+    if (!layout.ok() || entrance_id >= ActiveRegularEntranceCount(*layout)) {
       load_status_ = !layout.ok()
                          ? layout.status()
                          : absl::OutOfRangeError(
@@ -239,6 +244,9 @@ class RoomEntrance {
                      1]
          << 8) +
         rom->data()[layout->table(EntranceField::kExit) + (entrance_id * 2)]);
+    if (layout->extra_table != 0) {
+      extra_ = rom->data()[layout->extra_table + entrance_id];
+    }
 
     camera_boundary_qn_ =
         rom->data()[layout->table(EntranceField::kScrollEdge) + 0 +
@@ -274,6 +282,11 @@ class RoomEntrance {
   void MarkDirty() { dirty_ = true; }
   void ClearDirty() { dirty_ = false; }
   bool is_spawn_point() const { return is_spawn_point_; }
+  // Bit 0 of ZScream `.entranceExtra`. Other bits are preserved.
+  bool faces_down() const { return (extra_ & 0x01) != 0; }
+  void set_faces_down(bool down) {
+    extra_ = static_cast<uint8_t>((extra_ & 0xFE) | (down ? 0x01 : 0));
+  }
 
   absl::Status Save(Rom* rom, int entrance_id, bool is_spawn_point = false) {
     if (!rom || !rom->is_loaded()) {
@@ -362,6 +375,10 @@ class RoomEntrance {
     RETURN_IF_ERROR(rom->WriteByte(
         layout->table(EntranceField::kScrollEdge) + 7 + (entrance_id * 8),
         camera_boundary_fe_));
+    if (layout->extra_table != 0) {
+      RETURN_IF_ERROR(
+          rom->WriteByte(layout->extra_table + entrance_id, extra_));
+    }
     ClearDirty();
     return absl::OkStatus();
   }
@@ -384,6 +401,9 @@ class RoomEntrance {
   int16_t exit_ = 0;
   uint8_t music_ = 0;
   uint8_t door_ = 0;
+  // Expanded layouts only. Bit 0 is ZScream's "faces down" flag
+  // (EntranceData_entranceExtra at PC 0x7A000). Other bits round-trip.
+  uint8_t extra_ = 0;
 
   uint8_t camera_boundary_qn_ = 0;
   uint8_t camera_boundary_fn_ = 0;
@@ -422,10 +442,13 @@ CollectDirtyRegularDungeonEntranceWriteRanges(
 
 inline absl::Status ValidateRegularDungeonEntranceForSave(
     const Rom& rom, const RoomEntrance& entrance, int entrance_id) {
-  if (entrance_id < 0 || entrance_id >= kNumRegularDungeonEntrances) {
+  ASSIGN_OR_RETURN(const auto active_layout,
+                   ResolveEntranceLayout(rom.vector()));
+  const int active_count = ActiveRegularEntranceCount(active_layout);
+  if (entrance_id < 0 || entrance_id >= active_count) {
     return absl::OutOfRangeError(
         absl::StrFormat("Regular dungeon entrance ID %d is outside [0, %d)",
-                        entrance_id, kNumRegularDungeonEntrances));
+                        entrance_id, active_count));
   }
   if (entrance.is_spawn_point()) {
     return absl::InvalidArgumentError(absl::StrFormat(
@@ -439,7 +462,7 @@ inline absl::Status ValidateRegularDungeonEntranceForSave(
         static_cast<int>(entrance.entrance_id_), entrance_id));
   }
   RETURN_IF_ERROR(entrance.load_status());
-  ASSIGN_OR_RETURN(auto layout, ResolveEntranceLayout(rom.vector()));
+  const auto& layout = active_layout;
   if (entrance.loaded_layout_kind().has_value() &&
       *entrance.loaded_layout_kind() != layout.kind) {
     return absl::FailedPreconditionError(

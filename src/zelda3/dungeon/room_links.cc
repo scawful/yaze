@@ -296,12 +296,10 @@ bool UsesExpandedEntranceTables(const Rom& rom) {
 
 std::optional<DungeonEntranceTarget> ReadDungeonEntranceTarget(
     const Rom& rom, int entrance_id) {
-  if (entrance_id < 0 || entrance_id >= kDungeonEntranceCount) {
-    return std::nullopt;
-  }
   const auto& data = rom.vector();
   const auto layout = ResolveEntranceLayout(data);
-  if (!layout.ok()) {
+  if (!layout.ok() || entrance_id < 0 ||
+      entrance_id >= ActiveRegularEntranceCount(*layout)) {
     return std::nullopt;
   }
   const int room_pc = layout->address(EntranceField::kRoom, entrance_id);
@@ -728,6 +726,19 @@ RoomLinkFactsLookup RoomLinkFactsCache::AsLookup() {
   return [this](int room_id) {
     return Get(room_id);
   };
+}
+
+absl::Status ValidateSpawnEntranceId(const Rom& rom, int spawn_id,
+                                     uint16_t entrance_id) {
+  ASSIGN_OR_RETURN(const auto layout, ResolveEntranceLayout(rom.vector()));
+  const int active_count = ActiveRegularEntranceCount(layout);
+  if (entrance_id >= active_count) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Dungeon spawn point 0x%02X entrance ID 0x%04X is outside [0, "
+        "0x%02X)",
+        spawn_id, entrance_id, active_count));
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace yaze::zelda3

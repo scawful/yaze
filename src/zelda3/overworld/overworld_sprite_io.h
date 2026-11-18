@@ -43,7 +43,11 @@ absl::StatusOr<OverworldSpriteBytes> ReadOverworldSpriteList(
     const Rom& rom, const rom::LyraLayoutInspection& layout, int state,
     int map);
 // Preserve every untouched list, including entries outside the editor's loaded
-// maps. Deduplicate exact ordered streams; reject overflow before any mutation.
+// maps. Deduplicate exact ordered streams inside the reserved overworld
+// region. A pack that does not fit is relocated to the free bank-$09 sprite
+// tail after FindMaxUsed-style room streams (the same tail RelocateSpriteData
+// appends to). Tail bytes must be 0x00/0xFF or already belong to these lists.
+// Overflow that cannot be placed is rejected before any mutation.
 absl::StatusOr<OverworldSpriteSavePlan> PlanOverworldSpriteSave(
     const Rom& rom, const OverworldSpriteEdits& edits,
     const rom::NativeOverworldAuthoringMetadata* placement_witness = nullptr);
