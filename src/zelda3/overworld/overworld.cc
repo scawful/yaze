@@ -2723,6 +2723,66 @@ std::vector<gfx::Tile16> Overworld::Tiles16ForMap(int map_id) const {
   return definitions;
 }
 
+bool Overworld::HasPageTile16Override(int map_id, uint16_t tile_id) const {
+  return FindPageTile16Definition(map_id, tile_id).has_value();
+}
+
+std::optional<gfx::Tile16> Overworld::FindPageTile16Definition(
+    int map_id, uint16_t tile_id) const {
+  if (map_id < 0 || map_id >= materialized_map_count() ||
+      tile_id >= tiles16_.size()) {
+    return std::nullopt;
+  }
+  std::optional<gfx::Tile16> found;
+  for (const auto& row : page_tile16_) {
+    if (row.map_id == map_id && row.tile_id == tile_id) {
+      found = gfx::Tile16(
+          gfx::WordToTileInfo(row.words[0]), gfx::WordToTileInfo(row.words[1]),
+          gfx::WordToTileInfo(row.words[2]), gfx::WordToTileInfo(row.words[3]));
+    }
+  }
+  return found;
+}
+
+absl::Status Overworld::ValidatePageTile16DefinitionEdit(
+    int map_id, uint16_t tile_id) const {
+  if (!rom_ || !is_loaded_ || descriptor_layout_.revision != 5) {
+    return absl::FailedPreconditionError(
+        "Load a revision-5 source prototype first");
+  }
+  RETURN_IF_ERROR(rom_->CheckLayoutSaveable());
+  if (map_id < 0 || map_id >= materialized_map_count() ||
+      tile_id >= tiles16_.size()) {
+    return absl::OutOfRangeError("Native page Tile16 target is out of range");
+  }
+  if (!HasPageTile16Override(map_id, tile_id)) {
+    return absl::NotFoundError("Native page Tile16 override does not exist");
+  }
+  return absl::OkStatus();
+}
+
+absl::Status Overworld::SetPageTile16Definition(int map_id, uint16_t tile_id,
+                                                const gfx::Tile16& tile) {
+  RETURN_IF_ERROR(ValidatePageTile16DefinitionEdit(map_id, tile_id));
+  const std::array<uint16_t, 4> words = {
+      gfx::TileInfoToWord(tile.tile0_), gfx::TileInfoToWord(tile.tile1_),
+      gfx::TileInfoToWord(tile.tile2_), gfx::TileInfoToWord(tile.tile3_)};
+  bool changed = false;
+  for (auto& row : page_tile16_) {
+    if (row.map_id == map_id && row.tile_id == tile_id) {
+      if (row.words != words) {
+        row.words = words;
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    overworld_maps_[map_id].SetNotBuilt();
+    rom_->set_dirty(true);
+  }
+  return absl::OkStatus();
+}
+
 absl::Status Overworld::ImportPageTile16(
     std::span<const uint16_t> maps,
     std::span<const rom::NativePageTile16Definition> definitions) {

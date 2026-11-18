@@ -22,9 +22,10 @@ bool SameDefinition(const gfx::Tile16& a, const gfx::Tile16& b) {
   return true;
 }
 
-bool ContainsTile(const std::vector<Tile16Commit>& edits, int tile_id) {
-  return std::any_of(edits.begin(), edits.end(), [tile_id](const auto& edit) {
-    return edit.tile_id == tile_id;
+bool ContainsTile(const std::vector<Tile16Commit>& edits,
+                  const Tile16Commit& target) {
+  return std::any_of(edits.begin(), edits.end(), [&target](const auto& edit) {
+    return edit.tile_id == target.tile_id && edit.map_id == target.map_id;
   });
 }
 
@@ -63,11 +64,11 @@ class Tile16DefinitionEditAction final : public UndoAction {
     auto& previous = static_cast<Tile16DefinitionEditAction&>(prev);
     std::vector<Tile16Commit> before = std::move(previous.before_);
     for (auto& edit : before_) {
-      if (!ContainsTile(before, edit.tile_id))
+      if (!ContainsTile(before, edit))
         before.push_back(std::move(edit));
     }
     for (auto& edit : previous.after_) {
-      if (!ContainsTile(after_, edit.tile_id))
+      if (!ContainsTile(after_, edit))
         after_.push_back(std::move(edit));
     }
     before_ = std::move(before);
@@ -82,7 +83,52 @@ class Tile16DefinitionEditAction final : public UndoAction {
 };
 }  // namespace
 
-absl::StatusOr<gfx::Tile16> Tile16EditSession::ReadDocumentTile(int id) const {
+std::optional<int> Tile16EditSession::ActivePageOverrideMapId() const {
+  return ActivePageOverrideMapIdFor(current_tile16_);
+}
+
+std::optional<int> Tile16EditSession::ActivePageOverrideMapIdFor(
+    int tile_id) const {
+  if (!document_definitions_ || !page_overworld_ || !active_map_provider_ ||
+      tile_id < 0 || tile_id >= zelda3::kNumTile16Individual) {
+    return std::nullopt;
+  }
+  const int map_id = active_map_provider_();
+  if (page_overworld_->HasPageTile16Override(map_id,
+                                             static_cast<uint16_t>(tile_id))) {
+    return map_id;
+  }
+  return std::nullopt;
+}
+
+std::optional<int> Tile16EditSession::ResolveCommitTargetMapId(
+    const Tile16Commit& edit, bool route_active_page_overrides) const {
+  if (edit.map_id.has_value()) {
+    return edit.map_id;
+  }
+  if (route_active_page_overrides) {
+    return ActivePageOverrideMapIdFor(edit.tile_id);
+  }
+  return std::nullopt;
+}
+
+absl::StatusOr<gfx::Tile16> Tile16EditSession::ReadTargetTile(
+    int id, std::optional<int> target_map_id) const {
+  if (target_map_id.has_value()) {
+    if (!document_definitions_ || !page_overworld_) {
+      return absl::FailedPreconditionError(
+          "No page-override Overworld document");
+    }
+    if (id < 0 || id >= static_cast<int>(document_definitions_->size())) {
+      return absl::OutOfRangeError("Tile16 is outside the document");
+    }
+    const auto overridden = page_overworld_->FindPageTile16Definition(
+        *target_map_id, static_cast<uint16_t>(id));
+    if (!overridden.has_value()) {
+      return absl::NotFoundError("Native page Tile16 override does not exist");
+    }
+    return *overridden;
+  }
   if (document_definitions_) {
     if (id < 0 || id >= static_cast<int>(document_definitions_->size())) {
       return absl::OutOfRangeError("Tile16 is outside the document");
@@ -97,8 +143,14 @@ absl::StatusOr<gfx::Tile16> Tile16EditSession::ReadDocumentTile(int id) const {
   return rom_->ReadTile16(id, zelda3::kTile16Ptr);
 }
 
+absl::StatusOr<gfx::Tile16> Tile16EditSession::ReadDocumentTile(int id) const {
+  return ReadTargetTile(id, ActivePageOverrideMapIdFor(id));
+}
+
 absl::Status Tile16EditSession::ApplyDefinitions(
     const std::vector<Tile16Commit>& definitions) {
+  if (definitions.empty())
+    return absl::OkStatus();
   // Validate and render the complete batch before publishing any definition.
   // History stores metadata, not pixels tied to the map's graphics/palette.
   std::vector<gfx::Bitmap> bitmaps(definitions.size());
@@ -109,17 +161,35 @@ absl::Status Tile16EditSession::ApplyDefinitions(
          edit.tile_id >= static_cast<int>(document_definitions_->size()))) {
       return absl::OutOfRangeError("Tile16 edit is outside the document");
     }
+    if (edit.map_id.has_value()) {
+      if (!document_definitions_ || !page_overworld_) {
+        return absl::FailedPreconditionError(
+            "No page-override Overworld document");
+      }
+      RETURN_IF_ERROR(page_overworld_->ValidatePageTile16DefinitionEdit(
+          *edit.map_id, static_cast<uint16_t>(edit.tile_id)));
+    }
     RETURN_IF_ERROR(BuildTile16BitmapFromData(edit.tile_data, &bitmaps[i]));
     bitmaps[i].SetPalette(current_tile16_bmp_.palette());
   }
   for (size_t i = 0; i < definitions.size(); ++i) {
     const auto& edit = definitions[i];
-    document_edits_[edit.tile_id] = edit.tile_data;
-    edited_tile_bitmaps_[edit.tile_id] = bitmaps[i];
     if (document_definitions_) {
-      (*document_definitions_)[edit.tile_id] = edit.tile_data;
+      document_edits_.erase(edit.tile_id);
+      edited_tile_bitmaps_.erase(edit.tile_id);
+      if (edit.map_id.has_value()) {
+        RETURN_IF_ERROR(page_overworld_->SetPageTile16Definition(
+            *edit.map_id, static_cast<uint16_t>(edit.tile_id), edit.tile_data));
+      } else {
+        (*document_definitions_)[edit.tile_id] = edit.tile_data;
+      }
+    } else {
+      document_edits_[edit.tile_id] = edit.tile_data;
+      edited_tile_bitmaps_[edit.tile_id] = bitmaps[i];
     }
-    CopyTileBitmapToBlockset(edit.tile_id, bitmaps[i]);
+    if (edit.map_id == ActivePageOverrideMapIdFor(edit.tile_id)) {
+      CopyTileBitmapToBlockset(edit.tile_id, bitmaps[i]);
+    }
   }
   tile8_usage_cache_dirty_ = true;
   preview_dirty_ = true;
@@ -147,18 +217,27 @@ absl::Status Tile16EditSession::ValidateDefinitionImport(
     return absl::FailedPreconditionError(
         "Tile16 blockset or ROM not initialized");
   }
-  std::set<int> destinations;
+  std::set<std::pair<std::optional<int>, int>> destinations;
   for (const auto& edit : definitions) {
     if (edit.tile_id < 0 || edit.tile_id >= zelda3::kNumTile16Individual ||
         (document_definitions_ &&
          edit.tile_id >= static_cast<int>(document_definitions_->size()))) {
       return absl::OutOfRangeError("Tile16 import is outside the document");
     }
-    if (!destinations.insert(edit.tile_id).second) {
+    if (!destinations.insert({edit.map_id, edit.tile_id}).second) {
       return absl::InvalidArgumentError(
           "Tile16 import contains a duplicate destination");
     }
-    ASSIGN_OR_RETURN(const auto original, ReadDocumentTile(edit.tile_id));
+    if (edit.map_id.has_value()) {
+      if (!document_definitions_ || !page_overworld_) {
+        return absl::FailedPreconditionError(
+            "No page-override Overworld document");
+      }
+      RETURN_IF_ERROR(page_overworld_->ValidatePageTile16DefinitionEdit(
+          *edit.map_id, static_cast<uint16_t>(edit.tile_id)));
+    }
+    ASSIGN_OR_RETURN(const auto original,
+                     ReadTargetTile(edit.tile_id, edit.map_id));
     for (int q = 0; q < 4; ++q) {
       const auto& info = zelda3::Tile16QuadrantInfo(edit.tile_data, q);
       if (info.id_ >= 1024 ||
@@ -182,16 +261,25 @@ absl::Status Tile16EditSession::ValidateDefinitionImport(
 
 absl::StatusOr<std::unique_ptr<UndoAction>>
 Tile16EditSession::PrepareDefinitionImport(
-    const std::vector<Tile16Commit>& definitions, std::string description) {
-  RETURN_IF_ERROR(ValidateDefinitionImport(definitions));
-  std::vector<Tile16Commit> before, after;
+    const std::vector<Tile16Commit>& definitions, std::string description,
+    bool route_active_page_overrides) {
+  std::vector<Tile16Commit> resolved;
+  resolved.reserve(definitions.size());
   for (const auto& edit : definitions) {
-    ASSIGN_OR_RETURN(auto original, ReadDocumentTile(edit.tile_id));
+    Tile16Commit targeted = edit;
+    targeted.map_id =
+        ResolveCommitTargetMapId(edit, route_active_page_overrides);
+    resolved.push_back(std::move(targeted));
+  }
+  RETURN_IF_ERROR(ValidateDefinitionImport(resolved));
+  std::vector<Tile16Commit> before, after;
+  for (const auto& edit : resolved) {
+    ASSIGN_OR_RETURN(auto original, ReadTargetTile(edit.tile_id, edit.map_id));
     auto normalized = edit.tile_data;
     zelda3::SyncTile16TilesInfo(&normalized);
     if (!SameDefinition(original, normalized)) {
-      before.push_back({edit.tile_id, std::move(original)});
-      after.push_back({edit.tile_id, std::move(normalized)});
+      before.push_back({edit.tile_id, std::move(original), edit.map_id});
+      after.push_back({edit.tile_id, std::move(normalized), edit.map_id});
     }
   }
   if (after.empty())
@@ -207,9 +295,11 @@ Tile16EditSession::PrepareDefinitionImport(
 }
 
 absl::Status Tile16EditSession::ImportDefinitions(
-    const std::vector<Tile16Commit>& definitions, std::string description) {
-  ASSIGN_OR_RETURN(auto action, PrepareDefinitionImport(
-                                    definitions, std::move(description)));
+    const std::vector<Tile16Commit>& definitions, std::string description,
+    bool route_active_page_overrides) {
+  ASSIGN_OR_RETURN(auto action,
+                   PrepareDefinitionImport(definitions, std::move(description),
+                                           route_active_page_overrides));
   if (!action)
     return absl::OkStatus();
   // Match RunEdit's chronological ordering without finalizing pending painting
@@ -235,14 +325,15 @@ absl::Status Tile16EditSession::RunEdit(
 
   std::vector<Tile16Commit> before, after;
   for (const auto& [id, data] : proposed) {
-    auto original = ReadDocumentTile(id);
+    const auto target_map_id = ActivePageOverrideMapIdFor(id);
+    auto original = ReadTargetTile(id, target_map_id);
     if (!original.ok()) {
       (void)SetCurrentTile(current_tile16_);
       return original.status();
     }
     if (!SameDefinition(*original, data)) {
-      before.push_back({id, *original});
-      after.push_back({id, data});
+      before.push_back({id, *original, target_map_id});
+      after.push_back({id, data, target_map_id});
     }
   }
   if (!result.ok()) {

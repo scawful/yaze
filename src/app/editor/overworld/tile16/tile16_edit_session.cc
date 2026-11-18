@@ -527,7 +527,8 @@ absl::Status Tile16EditSession::SetCurrentTile(int tile_id) {
   current_tile16_ = tile_id;
   jump_to_tile_id_ = tile_id;
   current_tile16_data_ = definition;
-  const bool loaded_pending_metadata = document_edits_.contains(tile_id);
+  const bool loaded_pending_metadata =
+      !document_definitions_ && document_edits_.contains(tile_id);
   SyncTilesInfoArray(&current_tile16_data_);
 
   RETURN_IF_ERROR(RegenerateTile16BitmapFromROM());
@@ -581,9 +582,10 @@ absl::Status Tile16EditSession::CopyTile16ToClipboard(int tile_id) {
   }
 
   auto pending_tile_it = document_edits_.find(tile_id);
-  if (tile_id == current_tile16_) {
+  if (!document_definitions_ && tile_id == current_tile16_) {
     clipboard_tile16_.tile_data = current_tile16_data_;
-  } else if (pending_tile_it != document_edits_.end()) {
+  } else if (!document_definitions_ &&
+             pending_tile_it != document_edits_.end()) {
     clipboard_tile16_.tile_data = pending_tile_it->second;
   } else {
     ASSIGN_OR_RETURN(clipboard_tile16_.tile_data, ReadDocumentTile(tile_id));
@@ -591,25 +593,37 @@ absl::Status Tile16EditSession::CopyTile16ToClipboard(int tile_id) {
   SyncTilesInfoArray(&clipboard_tile16_.tile_data);
 
   bool bitmap_copied = false;
+  const bool matches_current_tile =
+      tile_id == current_tile16_ && current_tile16_bmp_.is_active() &&
+      (!document_definitions_ ||
+       current_tile16_data_ == clipboard_tile16_.tile_data);
   auto pending_bitmap_it = edited_tile_bitmaps_.find(tile_id);
-  if (tile_id == current_tile16_ && current_tile16_bmp_.is_active()) {
+  if (matches_current_tile) {
     clipboard_tile16_.bitmap.Create(kTile16Size, kTile16Size, 8,
                                     current_tile16_bmp_.vector());
     clipboard_tile16_.bitmap.SetPalette(current_tile16_bmp_.palette());
     bitmap_copied = true;
-  } else if (pending_bitmap_it != edited_tile_bitmaps_.end() &&
+  } else if (!document_definitions_ &&
+             pending_bitmap_it != edited_tile_bitmaps_.end() &&
              pending_bitmap_it->second.is_active()) {
     clipboard_tile16_.bitmap.Create(kTile16Size, kTile16Size, 8,
                                     pending_bitmap_it->second.vector());
     clipboard_tile16_.bitmap.SetPalette(pending_bitmap_it->second.palette());
     bitmap_copied = true;
-  } else if (tile16_blockset_) {
+  } else if (tile16_blockset_ &&
+             (!document_definitions_ || tile_id != current_tile16_ ||
+              current_tile16_data_ == clipboard_tile16_.tile_data)) {
     auto tile_pixels = gfx::GetTilemapData(*tile16_blockset_, tile_id);
     if (!tile_pixels.empty()) {
       clipboard_tile16_.bitmap.Create(kTile16Size, kTile16Size, 8, tile_pixels);
       clipboard_tile16_.bitmap.SetPalette(tile16_blockset_->atlas.palette());
       bitmap_copied = true;
     }
+  } else if (BuildTile16BitmapFromData(clipboard_tile16_.tile_data,
+                                       &clipboard_tile16_.bitmap)
+                 .ok()) {
+    clipboard_tile16_.bitmap.SetPalette(current_tile16_bmp_.palette());
+    bitmap_copied = true;
   }
 
   if (bitmap_copied) {
@@ -656,7 +670,7 @@ absl::Status Tile16EditSession::CopyTile16RangeToClipboard(int first,
   std::vector<gfx::Tile16> tiles;
   tiles.reserve(count);
   for (int id = first; id < first + count; ++id) {
-    if (id == current_tile16_) {
+    if (!document_definitions_ && id == current_tile16_) {
       tiles.push_back(current_tile16_data_);
     } else {
       ASSIGN_OR_RETURN(auto tile, ReadDocumentTile(id));
@@ -684,7 +698,8 @@ absl::Status Tile16EditSession::PasteTile16RangeAt(int dest) {
     definitions.push_back({dest + i, range_clipboard_.tiles[i]});
   }
   return ImportDefinitions(
-      definitions, absl::StrFormat("Paste %d Tile16 definitions", count));
+      definitions, absl::StrFormat("Paste %d Tile16 definitions", count),
+      /*route_active_page_overrides=*/true);
 }
 
 absl::Status Tile16EditSession::SaveTile16ToScratchSpace(int slot) {
@@ -1266,9 +1281,11 @@ absl::Status Tile16EditSession::RebuildTile8UsageCache() {
 
   const int total_tiles = zelda3::ComputeTile16Count(tile16_blockset_);
   auto tile_provider = [this](int tile_id) -> absl::StatusOr<gfx::Tile16> {
-    auto pending_it = document_edits_.find(tile_id);
-    if (pending_it != document_edits_.end()) {
-      return pending_it->second;
+    if (!document_definitions_) {
+      auto pending_it = document_edits_.find(tile_id);
+      if (pending_it != document_edits_.end()) {
+        return pending_it->second;
+      }
     }
     return ReadDocumentTile(tile_id);
   };

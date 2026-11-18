@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_OVERWORLD_TILE16_TILE16_EDIT_TYPES_H_
 
 #include <array>
+#include <optional>
 #include <string>
 
 #include "app/gfx/core/bitmap.h"
@@ -42,6 +43,7 @@ struct Tile16ScratchData {
 struct Tile16Commit {
   int tile_id = -1;
   gfx::Tile16 tile_data;
+  std::optional<int> map_id;
 };
 
 /// Logical pixel position within a Tile16 (origin top-left, units = source
