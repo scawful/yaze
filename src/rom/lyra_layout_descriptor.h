@@ -150,6 +150,13 @@ absl::StatusOr<LyraCrcReport> CheckLyraLayoutCrcs(const uint8_t* image,
 absl::StatusOr<std::vector<uint8_t>> RefreshLyraLayoutCrcs(
     const std::vector<uint8_t>& image, LyraCrcReport* before = nullptr);
 
+// Reseals only `entry_id` (e.g. 400 for the Tile16 blockset table) and the
+// descriptor CRC after a raw write to that entry's payload. Returns false
+// without modifying `image` when no OOSOW192 descriptor is present. Refuses if
+// the descriptor is invalid, `entry_id` is absent, or another entry is stale.
+absl::StatusOr<bool> ResealLyraDirectoryEntryCrc(std::vector<uint8_t>& image,
+                                                 uint16_t entry_id);
+
 // Checked, session-local reads from an already validated descriptor. The
 // descriptor owns table addresses; ordinary ROM settings are not consulted.
 std::optional<std::span<const uint8_t>> LyraLayoutRecord(

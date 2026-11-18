@@ -293,6 +293,10 @@ OverworldTile16RemapCommandHandler::Describe() const {
       {"--map", "Repeatable rule PAL:CHAR[,CHAR..]=NEWCHAR (hex chars)", ""},
       {"--tiles", "Optional hex tile16 range A-B (default: whole table)", ""},
       {"--out", "Write the remapped image to this new file", ""},
+      {"--allow-lyra-layout-writes",
+       "Admit revision-5 Lyra layout writes; alias of "
+       "--experimental-page-tile16",
+       ""},
   };
   return descriptor;
 }
@@ -342,10 +346,20 @@ absl::Status OverworldTile16RemapCommandHandler::ExecuteWithContext(
                                                         invocation_context));
   }
 
+  if (parser.HasLyraWriteAdmission()) {
+    rom->EnableExperimentalPageTile16();
+  }
+
   // Session attribution: an image loaded as Lyra stays protected even if its
   // descriptor was damaged in memory (Rom::InspectLyraLayout reports kInvalid).
   const auto layout = rom->InspectLyraLayout();
   if (layout.presence == rom::LyraLayoutPresence::kInvalid) {
+    if (layout.revision == 5 && !rom->experimental_page_tile16()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Lyra revision-5 layout writes require --allow-lyra-layout-writes "
+          "(or --experimental-page-tile16): %s",
+          layout.error));
+    }
     return absl::FailedPreconditionError(absl::StrFormat(
         "Lyra layout is invalid (%s). Run `z3ed lyra-crc-check --rom=<image>`; "
         "if only CRCs are stale, `z3ed lyra-crc-refresh --rom=<image> "
@@ -397,6 +411,12 @@ absl::Status OverworldTile16RemapCommandHandler::ExecuteWithContext(
     // from the remap. Refresh through the shared writer and prove it.
     rom::LyraCrcReport before;
     ASSIGN_OR_RETURN(staged, rom::RefreshLyraLayoutCrcs(staged, &before));
+    ASSIGN_OR_RETURN(const auto after,
+                     rom::CheckLyraLayoutCrcs(staged.data(), staged.size()));
+    if (after.stale()) {
+      return absl::InternalError(
+          "Remapped Lyra image still has stale directory CRCs");
+    }
     const size_t table_end =
         table_pc + static_cast<size_t>(tile_count) * kTile16Bytes;
     for (const auto& entry : before.entries) {

@@ -297,52 +297,27 @@ absl::StatusOr<std::vector<zelda3::Sprite>> ReopenRoomSprites(
   return room.GetSprites();
 }
 
-// Use the same manifest-backed room plan as editor Save, staging both payload
-// and pointer changes before checking native storage and reopening the result.
-absl::Status SaveNativeRoomSprites(
-    Rom* rom, int room_id, const zelda3::Room& room,
-    const StreamSaveManifestContext* manifest_context, bool do_write,
-    resources::OutputFormatter& formatter) {
-  formatter.AddField("layout", "native");
-  const auto fail = [&formatter](const absl::Status& status) {
-    formatter.AddField("preflight_status", "failed");
-    formatter.AddField("preflight_error", std::string(status.message()));
-    return status;
-  };
-  const auto source = zelda3::ReadDungeonSpriteStream(*rom, room_id);
-  if (!source.ok())
-    return fail(source.status());
-  const auto baseline = rom->vector();
-  auto candidate = baseline;
-  const auto ranges = room.StageSpriteSave(
-      manifest_context != nullptr ? &manifest_context->allocator_layout
-                                  : nullptr,
-      candidate);
-  if (!ranges.ok())
-    return fail(ranges.status());
-  auto scratch_rom = LoadScratchRom(candidate);
-  if (!scratch_rom.ok())
-    return fail(scratch_rom.status());
-  const auto planned = zelda3::ReadDungeonSpriteStream(**scratch_rom, room_id);
-  if (!planned.ok())
-    return fail(planned.status());
-  formatter.AddHexField("source_data_pc", source->data_pc, 6);
-  formatter.AddHexField("planned_data_pc", planned->data_pc, 6);
-  formatter.AddField("planned_stream_bytes",
-                     static_cast<int>(planned->encoded_stream.size()));
-  formatter.AddField("storage_strategy", planned->data_pc == source->data_pc
-                                             ? "native_in_place"
-                                             : "native_copy_on_write");
-  return CommitNativeDungeonCandidate(
-      rom, baseline, std::move(candidate), *ranges,
-      manifest_context != nullptr ? &manifest_context->manifest : nullptr,
-      do_write, formatter, [&](const std::vector<uint8_t>& image) {
-        ASSIGN_OR_RETURN(const auto sprites, ReopenRoomSprites(image, room_id));
-        if (!SameSprites(sprites, room.GetSprites()))
-          return absl::FailedPreconditionError(
-              "Sprite placement does not survive save/reopen");
-        return absl::OkStatus();
-      });
+int TotalWriteRangeBytes(
+    const std::vector<std::pair<uint32_t, uint32_t>>& ranges) {
+  int total = 0;
+  for (const auto& [begin, end] : ranges) {
+    if (end > begin) {
+      total += static_cast<int>(end - begin);
+    }
+  }
+  return total;
+}
+
+void EmitWriteRanges(resources::OutputFormatter& formatter,
+                     const std::vector<std::pair<uint32_t, uint32_t>>& ranges) {
+  formatter.BeginArray("write_ranges");
+  for (const auto& [begin, end] : ranges) {
+    formatter.BeginObject();
+    formatter.AddHexField("begin", begin, 6);
+    formatter.AddHexField("end", end, 6);
+    formatter.EndObject();
+  }
+  formatter.EndArray();
 }
 
 // In place when the stream fits; with a manifest, the allocator may move it
@@ -1890,6 +1865,208 @@ absl::Status CommitNativeDungeonCandidate(
   return absl::OkStatus();
 }
 
+namespace {
+
+// Persist a room's edited sprite list using the manifest-backed COW allocator
+// when provided, in-place saves when they fit, or bank-$09 vanilla-tail
+// relocation when no manifest was supplied and the ROM inhabits that region.
+absl::Status SaveRoomSprites(Rom* rom, int room_id, zelda3::Room& room,
+                             const StreamSaveManifestContext* manifest_context,
+                             bool do_write,
+                             resources::OutputFormatter& formatter) {
+  RETURN_IF_ERROR(RefuseInvalidDungeonLayout(*rom));
+  const bool native = IsNativeDungeonLayout(*rom);
+  const auto* layout = manifest_context != nullptr
+                           ? &manifest_context->allocator_layout
+                           : nullptr;
+  const auto fail = [&formatter](const absl::Status& status) {
+    formatter.AddField("preflight_status", "failed");
+    formatter.AddField("preflight_error", std::string(status.message()));
+    return status;
+  };
+  const auto reopen_check = [&](const std::vector<uint8_t>& image) {
+    ASSIGN_OR_RETURN(const auto sprites, ReopenRoomSprites(image, room_id));
+    if (!SameSprites(sprites, room.GetSprites())) {
+      return absl::FailedPreconditionError(
+          "Sprite placement does not survive save/reopen");
+    }
+    return absl::OkStatus();
+  };
+
+  absl::Status primary_status;
+  if (native) {
+    const auto source = zelda3::ReadDungeonSpriteStream(*rom, room_id);
+    if (!source.ok()) {
+      formatter.AddField("allocator_capability",
+                         layout != nullptr ? "copy_on_write" : "none");
+      formatter.AddField("layout", "native");
+      return fail(source.status());
+    }
+    const auto baseline = rom->vector();
+    auto candidate = baseline;
+    const auto ranges = room.StageSpriteSave(layout, candidate);
+    if (ranges.ok()) {
+      auto scratch_rom = LoadScratchRom(candidate);
+      if (!scratch_rom.ok()) {
+        formatter.AddField("allocator_capability",
+                           layout != nullptr ? "copy_on_write" : "none");
+        formatter.AddField("layout", "native");
+        return fail(scratch_rom.status());
+      }
+      const auto planned =
+          zelda3::ReadDungeonSpriteStream(**scratch_rom, room_id);
+      if (!planned.ok()) {
+        formatter.AddField("allocator_capability",
+                           layout != nullptr ? "copy_on_write" : "none");
+        formatter.AddField("layout", "native");
+        return fail(planned.status());
+      }
+      formatter.AddField("allocator_capability",
+                         layout != nullptr ? "copy_on_write" : "none");
+      formatter.AddField("layout", "native");
+      formatter.AddHexField("source_data_pc", source->data_pc, 6);
+      formatter.AddHexField("planned_data_pc", planned->data_pc, 6);
+      formatter.AddHexField("source_snes_address", PcToSnes(source->data_pc),
+                            6);
+      formatter.AddHexField("planned_snes_address", PcToSnes(planned->data_pc),
+                            6);
+      formatter.AddField("planned_stream_bytes",
+                         static_cast<int>(planned->encoded_stream.size()));
+      formatter.AddField("bytes_written", TotalWriteRangeBytes(*ranges));
+      formatter.AddField("storage_strategy", planned->data_pc == source->data_pc
+                                                 ? "native_in_place"
+                                                 : "native_copy_on_write");
+      return CommitNativeDungeonCandidate(
+          rom, baseline, std::move(candidate), *ranges,
+          manifest_context != nullptr ? &manifest_context->manifest : nullptr,
+          do_write, formatter, reopen_check);
+    }
+    primary_status = ranges.status();
+  } else {
+    const auto preview =
+        PreflightSpriteSave(*rom, room_id, room, manifest_context);
+    if (preview.ok()) {
+      const int stream_bytes =
+          1 + static_cast<int>(room.EncodeSprites().size());
+      formatter.AddField("allocator_capability",
+                         layout != nullptr ? "copy_on_write" : "none");
+      formatter.AddField("preflight_status", "passed");
+      formatter.AddField("storage_strategy",
+                         preview->source_data_pc == preview->planned_data_pc
+                             ? "in_place"
+                             : "relocate");
+      formatter.AddHexField("source_data_pc", preview->source_data_pc, 6);
+      formatter.AddHexField("planned_data_pc", preview->planned_data_pc, 6);
+      formatter.AddHexField("source_snes_address",
+                            PcToSnes(preview->source_data_pc), 6);
+      formatter.AddHexField("planned_snes_address",
+                            PcToSnes(preview->planned_data_pc), 6);
+      formatter.AddField("planned_stream_bytes", stream_bytes);
+      formatter.AddField("bytes_written",
+                         TotalWriteRangeBytes(preview->write_ranges));
+      EmitWriteRanges(formatter, preview->write_ranges);
+      if (do_write) {
+        return MutateAndSaveRomWithBackup(rom, formatter, [&room, layout]() {
+          return room.SaveSprites(layout);
+        });
+      }
+      return absl::OkStatus();
+    }
+    primary_status = preview.status();
+  }
+
+  const bool eligible_for_tail_relocation =
+      layout == nullptr && (absl::IsResourceExhausted(primary_status) ||
+                            absl::IsFailedPrecondition(primary_status));
+  if (!eligible_for_tail_relocation) {
+    formatter.AddField("allocator_capability",
+                       layout != nullptr ? "copy_on_write" : "none");
+    if (native) {
+      formatter.AddField("layout", "native");
+    }
+    return fail(primary_status);
+  }
+
+  const auto encoded_sprites = room.EncodeSprites();
+  const auto reloc = zelda3::PlanBank09SpriteRelocation(
+      rom->vector(), room_id, encoded_sprites,
+      /*require_inhabited_vanilla_region=*/true);
+  if (!reloc.ok()) {
+    formatter.AddField("allocator_capability", "none");
+    if (native) {
+      formatter.AddField("layout", "native");
+    }
+    return fail(reloc.status());
+  }
+
+  const auto baseline = rom->vector();
+  auto candidate = baseline;
+  std::copy(reloc->relocated_stream.begin(), reloc->relocated_stream.end(),
+            candidate.begin() + reloc->target_data_pc);
+  std::copy(reloc->pointer_bytes.begin(), reloc->pointer_bytes.end(),
+            candidate.begin() + reloc->pointer_slot_pc);
+  if (const auto status = reopen_check(candidate); !status.ok()) {
+    formatter.AddField("allocator_capability", "bank09_tail");
+    if (native) {
+      formatter.AddField("layout", "native");
+    }
+    return fail(status);
+  }
+
+  formatter.AddField("allocator_capability", "bank09_tail");
+  if (native) {
+    formatter.AddField("layout", "native");
+  }
+  formatter.AddField("storage_strategy",
+                     native ? "native_relocate" : "relocate");
+  formatter.AddHexField("source_data_pc", reloc->source_data_pc, 6);
+  formatter.AddHexField("planned_data_pc", reloc->target_data_pc, 6);
+  formatter.AddHexField("source_snes_address", reloc->source_snes_address, 6);
+  formatter.AddHexField("planned_snes_address", reloc->target_snes_address, 6);
+  formatter.AddField("planned_stream_bytes",
+                     static_cast<int>(reloc->relocated_stream.size()));
+  formatter.AddField("bytes_written",
+                     TotalWriteRangeBytes(reloc->write_ranges));
+
+  if (native) {
+    return CommitNativeDungeonCandidate(rom, baseline, std::move(candidate),
+                                        reloc->write_ranges, nullptr, do_write,
+                                        formatter, reopen_check);
+  }
+
+  // Enforce WriteFence / read-only policy on dry-run as well as --write.
+  {
+    ScopedRomTransaction dry_tx(*rom);
+    const auto write_check =
+        zelda3::RelocateSpriteData(rom, room_id, encoded_sprites);
+    if (!write_check.ok()) {
+      return fail(write_check);
+    }
+  }
+  formatter.AddField("preflight_status", "passed");
+  EmitWriteRanges(formatter, reloc->write_ranges);
+  if (!do_write) {
+    return absl::OkStatus();
+  }
+
+  RETURN_IF_ERROR(MutateAndSaveRomWithBackup(rom, formatter, [&]() {
+    return zelda3::RelocateSpriteData(rom, room_id, encoded_sprites);
+  }));
+  Rom disk;
+  RETURN_IF_ERROR(disk.LoadFromFile(rom->filename()));
+  if (disk.vector() != rom->vector()) {
+    return absl::DataLossError("Saved ROM differs from the committed image");
+  }
+  if (const absl::Status saved = reopen_check(disk.vector()); !saved.ok()) {
+    return absl::DataLossError(absl::StrCat(
+        "Saved ROM does not reopen to the edited room: ", saved.message()));
+  }
+  formatter.AddField("verified_reload", true);
+  return absl::OkStatus();
+}
+
+}  // namespace
+
 absl::Status DungeonApplyObjectPlanCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
   RETURN_IF_ERROR(parser.RequireArgs({"room", "object-plan"}));
@@ -2062,9 +2239,6 @@ absl::Status DungeonPlaceSpriteCommandHandler::Execute(
   ASSIGN_OR_RETURN(
       manifest_context,
       LoadStreamSaveManifestContext(parser, core::DungeonStreamType::kSprites));
-  const auto* layout = manifest_context.has_value()
-                           ? &manifest_context->allocator_layout
-                           : nullptr;
 
   // Load room and its sprites
   zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
@@ -2097,56 +2271,12 @@ absl::Status DungeonPlaceSpriteCommandHandler::Execute(
     formatter.AddField("manifest", *manifest_path);
     formatter.AddField("manifest_write_policy", "block");
   }
-  RETURN_IF_ERROR(RefuseInvalidDungeonLayout(*rom));
-  if (IsNativeDungeonLayout(*rom)) {
-    formatter.AddField("allocator_capability",
-                       layout != nullptr ? "copy_on_write" : "none");
-    const auto status = SaveNativeRoomSprites(
-        rom, room_id, room,
-        manifest_context.has_value() ? &*manifest_context : nullptr, do_write,
-        formatter);
-    formatter.EndObject();
-    return status;
-  }
-  formatter.AddField("allocator_capability",
-                     layout != nullptr ? "copy_on_write" : "none");
-  const auto preview = PreflightSpriteSave(
-      *rom, room_id, room,
-      manifest_context.has_value() ? &*manifest_context : nullptr);
-  if (!preview.ok()) {
-    formatter.AddField("preflight_status", "failed");
-    formatter.AddField("preflight_error",
-                       std::string(preview.status().message()));
-    formatter.EndObject();
-    return preview.status();
-  }
-  formatter.AddField("preflight_status", "passed");
-  formatter.AddField("storage_strategy",
-                     preview->source_data_pc == preview->planned_data_pc
-                         ? "in_place"
-                         : "relocate");
-  formatter.AddHexField("source_data_pc", preview->source_data_pc, 6);
-  formatter.AddHexField("planned_data_pc", preview->planned_data_pc, 6);
-  formatter.BeginArray("write_ranges");
-  for (const auto& [begin, end] : preview->write_ranges) {
-    formatter.BeginObject();
-    formatter.AddHexField("begin", begin, 6);
-    formatter.AddHexField("end", end, 6);
-    formatter.EndObject();
-  }
-  formatter.EndArray();
-
-  if (do_write) {
-    auto save_status = MutateAndSaveRomWithBackup(
-        rom, formatter, [&room, layout]() { return room.SaveSprites(layout); });
-    if (!save_status.ok()) {
-      formatter.EndObject();
-      return save_status;
-    }
-  }
-
+  const absl::Status status = SaveRoomSprites(
+      rom, room_id, room,
+      manifest_context.has_value() ? &*manifest_context : nullptr, do_write,
+      formatter);
   formatter.EndObject();
-  return absl::OkStatus();
+  return status;
 }
 
 // ---------------------------------------------------------------------------
@@ -2237,6 +2367,11 @@ absl::Status DungeonRemoveSpriteCommandHandler::Execute(
                         remove_index, count_before));
   }
 
+  std::optional<StreamSaveManifestContext> manifest_context;
+  ASSIGN_OR_RETURN(
+      manifest_context,
+      LoadStreamSaveManifestContext(parser, core::DungeonStreamType::kSprites));
+
   // Report which sprite we're removing
   const auto& target = sprites[remove_index];
   formatter.BeginObject("Remove Sprite");
@@ -2253,25 +2388,17 @@ absl::Status DungeonRemoveSpriteCommandHandler::Execute(
   room.MarkSpritesDirty();
   formatter.AddField("sprites_after", static_cast<int>(sprites.size()));
   formatter.AddField("mode", do_write ? "write" : "dry-run");
-
-  RETURN_IF_ERROR(RefuseInvalidDungeonLayout(*rom));
-  if (IsNativeDungeonLayout(*rom)) {
-    const auto status =
-        SaveNativeRoomSprites(rom, room_id, room, nullptr, do_write, formatter);
-    formatter.EndObject();
-    return status;
+  if (const auto manifest_path = parser.GetString("manifest");
+      manifest_path.has_value()) {
+    formatter.AddField("manifest", *manifest_path);
+    formatter.AddField("manifest_write_policy", "block");
   }
-  if (do_write) {
-    auto save_status = MutateAndSaveRomWithBackup(
-        rom, formatter, [&room]() { return room.SaveSprites(); });
-    if (!save_status.ok()) {
-      formatter.EndObject();
-      return save_status;
-    }
-  }
-
+  const absl::Status status = SaveRoomSprites(
+      rom, room_id, room,
+      manifest_context.has_value() ? &*manifest_context : nullptr, do_write,
+      formatter);
   formatter.EndObject();
-  return absl::OkStatus();
+  return status;
 }
 
 // ---------------------------------------------------------------------------
@@ -2294,6 +2421,11 @@ absl::Status DungeonMoveSpriteCommandHandler::Execute(
   RETURN_IF_ERROR(ValidateSpriteCoord(x, 'X'));
   RETURN_IF_ERROR(ValidateSpriteCoord(y, 'Y'));
   const bool do_write = parser.HasFlag("write");
+
+  std::optional<StreamSaveManifestContext> manifest_context;
+  ASSIGN_OR_RETURN(
+      manifest_context,
+      LoadStreamSaveManifestContext(parser, core::DungeonStreamType::kSprites));
 
   zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);
   room.LoadSprites();
@@ -2320,34 +2452,17 @@ absl::Status DungeonMoveSpriteCommandHandler::Execute(
   sprite.set_x(x);
   sprite.set_y(y);
   room.MarkSpritesDirty();
-
-  RETURN_IF_ERROR(RefuseInvalidDungeonLayout(*rom));
-  if (IsNativeDungeonLayout(*rom)) {
-    const auto status =
-        SaveNativeRoomSprites(rom, room_id, room, nullptr, do_write, formatter);
-    formatter.EndObject();
-    return status;
+  if (const auto manifest_path = parser.GetString("manifest");
+      manifest_path.has_value()) {
+    formatter.AddField("manifest", *manifest_path);
+    formatter.AddField("manifest_write_policy", "block");
   }
-  const auto preview = PreflightSpriteSave(*rom, room_id, room, nullptr);
-  if (!preview.ok()) {
-    formatter.AddField("preflight_status", "failed");
-    formatter.AddField("preflight_error",
-                       std::string(preview.status().message()));
-    formatter.EndObject();
-    return preview.status();
-  }
-  formatter.AddField("preflight_status", "passed");
-  if (do_write) {
-    auto save_status = MutateAndSaveRomWithBackup(
-        rom, formatter, [&room]() { return room.SaveSprites(); });
-    if (!save_status.ok()) {
-      formatter.EndObject();
-      return save_status;
-    }
-  }
-
+  const absl::Status status = SaveRoomSprites(
+      rom, room_id, room,
+      manifest_context.has_value() ? &*manifest_context : nullptr, do_write,
+      formatter);
   formatter.EndObject();
-  return absl::OkStatus();
+  return status;
 }
 
 // ---------------------------------------------------------------------------

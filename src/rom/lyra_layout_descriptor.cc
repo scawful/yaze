@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -1924,18 +1925,35 @@ absl::StatusOr<LyraCrcReport> CheckLyraLayoutCrcs(const uint8_t* image,
   return report;
 }
 
-absl::StatusOr<std::vector<uint8_t>> RefreshLyraLayoutCrcs(
-    const std::vector<uint8_t>& image, LyraCrcReport* before) {
-  ASSIGN_OR_RETURN(auto report,
-                   CheckLyraLayoutCrcs(image.data(), image.size()));
-  auto staged = image;
+namespace {
+
+absl::Status WriteAndVerifyLyraDescriptorCrcs(
+    const std::vector<uint8_t>& baseline, std::vector<uint8_t>& staged,
+    const LyraCrcReport& report, std::optional<uint16_t> single_entry_id) {
   const auto put32 = [&staged](size_t at, uint32_t value) {
     for (int i = 0; i < 4; ++i)
       staged[at + i] = static_cast<uint8_t>(value >> (i * 8));
   };
-  for (const auto& entry : report.entries)
+  bool found_target = !single_entry_id.has_value();
+  for (const auto& entry : report.entries) {
+    if (single_entry_id.has_value() && entry.id != *single_entry_id) {
+      if (entry.stale()) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Cannot reseal Lyra entry %u while entry %u CRC is stale",
+            *single_entry_id, entry.id));
+      }
+      continue;
+    }
+    if (single_entry_id.has_value() && entry.id == *single_entry_id) {
+      found_target = true;
+    }
     put32(kDescriptorPc + kHeaderSize + entry.index * kEntrySize + 12,
           entry.computed);
+  }
+  if (!found_target) {
+    return absl::NotFoundError(absl::StrFormat(
+        "OOSOW192 directory has no entry %u", *single_entry_id));
+  }
   put32(kDescriptorPc + 0x1C, 0);
   put32(kDescriptorPc + 0x1C,
         Crc32(staged.data() + kDescriptorPc, kDescriptorSize));
@@ -1944,21 +1962,47 @@ absl::StatusOr<std::vector<uint8_t>> RefreshLyraLayoutCrcs(
   // still match the input.
   const size_t rows_end =
       kDescriptorPc + kHeaderSize + report.entries.size() * kEntrySize;
-  for (size_t pc = 0; pc < image.size(); ++pc) {
+  for (size_t pc = 0; pc < baseline.size(); ++pc) {
     const bool crc_field =
         (pc >= kDescriptorPc + 0x1C && pc < kDescriptorPc + 0x20) ||
         (pc >= kDescriptorPc + kHeaderSize && pc < rows_end &&
          (pc - kDescriptorPc - kHeaderSize) % kEntrySize >= 12);
-    if (!crc_field && staged[pc] != image[pc])
+    if (!crc_field && staged[pc] != baseline[pc])
       return absl::InternalError("Lyra CRC refresh changed a non-CRC byte");
   }
   const auto checked = InspectLyraLayout(staged.data(), staged.size());
   if (checked.presence != LyraLayoutPresence::kValid)
     return absl::InternalError("Lyra CRC refresh failed readback: " +
                                checked.error);
+  return absl::OkStatus();
+}
+
+}  // namespace
+
+absl::StatusOr<std::vector<uint8_t>> RefreshLyraLayoutCrcs(
+    const std::vector<uint8_t>& image, LyraCrcReport* before) {
+  ASSIGN_OR_RETURN(auto report,
+                   CheckLyraLayoutCrcs(image.data(), image.size()));
+  auto staged = image;
+  RETURN_IF_ERROR(
+      WriteAndVerifyLyraDescriptorCrcs(image, staged, report, std::nullopt));
   if (before != nullptr)
     *before = std::move(report);
   return staged;
+}
+
+absl::StatusOr<bool> ResealLyraDirectoryEntryCrc(std::vector<uint8_t>& image,
+                                                 uint16_t entry_id) {
+  auto report = CheckLyraLayoutCrcs(image.data(), image.size());
+  if (absl::IsNotFound(report.status())) {
+    return false;
+  }
+  RETURN_IF_ERROR(report.status());
+  auto staged = image;
+  RETURN_IF_ERROR(
+      WriteAndVerifyLyraDescriptorCrcs(image, staged, *report, entry_id));
+  image.swap(staged);
+  return true;
 }
 
 }  // namespace yaze::rom

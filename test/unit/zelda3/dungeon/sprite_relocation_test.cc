@@ -302,6 +302,52 @@ TEST_F(SpriteRelocationTest, FindMaxUsedSpriteAddress_LastRoom) {
   EXPECT_EQ(FindMaxUsedSpriteAddress(rom_.get()), kSpritesData + 0x60 + 11);
 }
 
+TEST_F(SpriteRelocationTest,
+       FindMaxUsedSpriteAddress_IncludesStreamCrossingSpritesDataStart) {
+  // Mirror Oracle room $3A starting before kSpritesData (0x4D8AF) and extending
+  // past kSpritesData without other rooms still pointing into the middle of it.
+  SetAllRoomPointers(kSpritesData - 1);
+  WriteSpriteStream(kSpritesData - 1, 0x00, EncodeSpritePayload(2));
+
+  EXPECT_EQ(FindMaxUsedSpriteAddress(rom_.get()), (kSpritesData - 1) + 8);
+}
+
+TEST_F(SpriteRelocationTest,
+       PlanBank09SpriteRelocation_ChecksSlackInhabitedRegionAndBounds) {
+  SetAllRoomPointers(kSpritesData + 0x20);
+  SetRoomPointer(0, kSpritesData);
+  WriteSpriteStream(kSpritesData, 0x02, EncodeSpritePayload(0));
+  WriteSpriteStream(kSpritesData + 0x20, 0x00, EncodeSpritePayload(1));
+
+  const auto payload = EncodeSpritePayload(2, 0x40);
+  auto plan =
+      PlanBank09SpriteRelocation(rom_->vector(), 0, payload,
+                                 /*require_inhabited_vanilla_region=*/true);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  EXPECT_EQ(plan->source_data_pc, static_cast<uint32_t>(kSpritesData));
+  EXPECT_EQ(plan->target_data_pc, static_cast<uint32_t>(kSpritesData + 0x25));
+  EXPECT_EQ(plan->source_snes_address, PcToSnes(kSpritesData));
+  EXPECT_EQ(plan->target_snes_address, PcToSnes(kSpritesData + 0x25));
+  EXPECT_EQ(plan->relocated_stream.size(), 1u + payload.size());
+  EXPECT_EQ(plan->relocated_stream.front(), 0x02);
+  EXPECT_EQ(plan->relocated_stream.back(), 0xFF);
+
+  // Non-empty non-slack bytes at the tail must refuse cleanly.
+  rom_->mutable_data()[kSpritesData + 0x26] = 0x22;
+  auto non_slack = PlanBank09SpriteRelocation(
+      rom_->vector(), 0, payload, /*require_inhabited_vanilla_region=*/true);
+  EXPECT_EQ(non_slack.status().code(), absl::StatusCode::kPermissionDenied);
+  rom_->mutable_data()[kSpritesData + 0x26] = 0x00;
+
+  // When all rooms live outside [kSpritesDataEmptyRoom, kSpritesDataEndExclusive),
+  // inhabited check fails closed without --manifest.
+  SetAllRoomPointers(0x048400);
+  WriteSpriteStream(0x048400, 0x00, EncodeSpritePayload(0));
+  auto outside = PlanBank09SpriteRelocation(
+      rom_->vector(), 0, payload, /*require_inhabited_vanilla_region=*/true);
+  EXPECT_EQ(outside.status().code(), absl::StatusCode::kResourceExhausted);
+}
+
 }  // namespace test
 }  // namespace zelda3
 }  // namespace yaze

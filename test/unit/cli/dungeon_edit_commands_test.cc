@@ -1232,6 +1232,84 @@ TEST_F(DungeonNativePlaceSpriteStorageTest,
   EXPECT_EQ(ReadFile(backups.front()), baseline.disk_bytes);
 }
 
+TEST_F(DungeonNativePlaceSpriteStorageTest,
+       TailRelocatesWithoutManifestWhenVanillaRegionHasSpace) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  auto& bytes = fixture.bytes;
+  // Move sprite pointer table to $09:D2B2 (pc 0x04D2B2, like Oracle) and
+  // streams inside [kSpritesData, kSpritesDataEndExclusive) so tail space at
+  // 0x04D8C0..0x04EC9F is inhabited and free of NativeOverworldOwnedRanges.
+  bytes[zelda3::kRoomsSpritePointer] = 0xB2;
+  bytes[zelda3::kRoomsSpritePointer + 1] = 0xD2;
+  constexpr int kTablePc = 0x04D2B2;
+  const auto point = [&bytes](int room_id, int pc) {
+    const uint32_t snes = PcToSnes(pc);
+    bytes[kTablePc + room_id * 2] = snes & 0xFF;
+    bytes[kTablePc + room_id * 2 + 1] = (snes >> 8) & 0xFF;
+  };
+  constexpr int kRoom9aPc = 0x04D8B0;
+  constexpr int kNeighborPc = 0x04D8B8;
+  constexpr int kEmptyPc = 0x04D8C0;
+  for (int r = 0; r < zelda3::kNumberOfRooms; ++r) {
+    point(r, kEmptyPc);
+  }
+  point(0x9A, kRoom9aPc);
+  point(0x9B, kNeighborPc);
+  const auto p9a = EncodeSpritePayload(2);
+  bytes[kRoom9aPc] = 0x01;
+  std::copy(p9a.begin(), p9a.end(), bytes.begin() + kRoom9aPc + 1);
+  bytes[kNeighborPc] = 0x00;
+  bytes[kNeighborPc + 1] = 0xFF;
+  bytes[kEmptyPc] = 0x00;
+  bytes[kEmptyPc + 1] = 0xFF;
+
+  ASSERT_TRUE(rom_.LoadFromData(bytes).ok());
+  PersistFixture();
+  const auto baseline = CaptureRomFailClosedBaseline(rom_, cleanup_.rom_path);
+
+  handlers::DungeonPlaceSpriteCommandHandler handler;
+  const std::vector<std::string> base_args = {
+      "--room=0x9A", "--id=0xB8", "--x=16", "--y=10", "--format=json"};
+  std::string dry_output;
+  ASSERT_TRUE(handler.Run(base_args, &rom_, &dry_output).ok()) << dry_output;
+  const auto dry_json = nlohmann::json::parse(dry_output).at("Place Sprite");
+  EXPECT_EQ(dry_json.at("layout"), "native");
+  EXPECT_EQ(dry_json.at("allocator_capability"), "bank09_tail");
+  EXPECT_EQ(dry_json.at("storage_strategy"), "native_relocate");
+  EXPECT_EQ(dry_json.at("source_snes_address"), "0x09D8B0");
+  EXPECT_EQ(dry_json.at("planned_snes_address"), "0x09D8C2");
+  EXPECT_EQ(dry_json.at("planned_stream_bytes"), 11);
+  EXPECT_EQ(dry_json.at("bytes_written"), 13);
+  EXPECT_EQ(dry_json.at("preflight_status"), "passed");
+  ExpectUnchanged(baseline);
+
+  auto write_args = base_args;
+  write_args.push_back("--write");
+  std::string write_output;
+  ASSERT_TRUE(handler.Run(write_args, &rom_, &write_output).ok())
+      << write_output;
+  const auto write_json =
+      nlohmann::json::parse(write_output).at("Place Sprite");
+  EXPECT_EQ(write_json.at("storage_strategy"), "native_relocate");
+  EXPECT_EQ(write_json.at("planned_snes_address"), "0x09D8C2");
+  EXPECT_EQ(write_json.at("verified_reload"), true);
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(cleanup_.rom_path.string()).ok());
+  EXPECT_EQ(ReadRoomSpritePointerPc(reopened, kTablePc, 0x9A), 0x04D8C2);
+  EXPECT_EQ(ReadRoomSpritePointerPc(reopened, kTablePc, 0x9B), kNeighborPc);
+  auto room9a = zelda3::LoadRoomHeaderFromRom(&reopened, 0x9A);
+  room9a.LoadSprites();
+  ASSERT_EQ(room9a.GetSprites().size(), 3u);
+  EXPECT_EQ(room9a.GetSprites()[2].id(), 0xB8);
+  EXPECT_EQ(room9a.GetSprites()[2].x(), 16);
+  EXPECT_EQ(room9a.GetSprites()[2].y(), 10);
+  EXPECT_EQ(reopened.data()[0x04D8C2], 0x01);  // Preserved sort byte.
+  auto room9b = zelda3::LoadRoomHeaderFromRom(&reopened, 0x9B);
+  room9b.LoadSprites();
+  EXPECT_TRUE(room9b.GetSprites().empty());
+}
+
 nlohmann::json RunNativeMove(Rom* rom, int x, int y, bool write,
                              absl::Status* status) {
   handlers::DungeonMoveSpriteCommandHandler handler;
@@ -3909,7 +3987,7 @@ TEST(DungeonEditCommandsTest,
   const int table_pc = SnesToPc(0x098000);
 
   for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
-    SetRoomSpritePointer(&rom, table_pc, room_id, zelda3::kSpritesData + 0x20);
+    SetRoomSpritePointer(&rom, table_pc, room_id, zelda3::kSpritesEndData - 2);
   }
   SetRoomSpritePointer(&rom, table_pc, 0, zelda3::kSpritesData);
   SetRoomSpritePointer(&rom, table_pc, 1, zelda3::kSpritesData + 0x02);
@@ -3917,7 +3995,7 @@ TEST(DungeonEditCommandsTest,
   const std::vector<uint8_t> empty_payload = {0xFF};
   WriteSpriteStream(&rom, zelda3::kSpritesData, 0x00, empty_payload);
   WriteSpriteStream(&rom, zelda3::kSpritesData + 0x02, 0x00, empty_payload);
-  WriteSpriteStream(&rom, zelda3::kSpritesData + 0x20, 0x00, empty_payload);
+  WriteSpriteStream(&rom, zelda3::kSpritesEndData - 2, 0x00, empty_payload);
 
   EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
 
@@ -3948,6 +4026,129 @@ TEST(DungeonEditCommandsTest,
   EXPECT_EQ(rom.vector(), before);
   EXPECT_EQ(ReadRoomSpritePointerPc(rom, table_pc, 0), zelda3::kSpritesData);
   EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+}
+
+TEST(DungeonEditCommandsTest,
+     PlaceSpriteWriteRelocatesWhenTailFitsAndRoundTrips) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0x00)).ok());
+
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  rom.mutable_data()[zelda3::kRoomsSpritePointer] = 0x00;
+  rom.mutable_data()[zelda3::kRoomsSpritePointer + 1] = 0x80;
+  const int table_pc = SnesToPc(0x098000);
+  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    SetRoomSpritePointer(&rom, table_pc, room_id, zelda3::kSpritesData + 0x20);
+  }
+  SetRoomSpritePointer(&rom, table_pc, 0, zelda3::kSpritesData);
+  SetRoomSpritePointer(&rom, table_pc, 1, zelda3::kSpritesData + 0x02);
+  WriteSpriteStream(&rom, zelda3::kSpritesData, 0x01, {0xFF});
+  WriteSpriteStream(&rom, zelda3::kSpritesData + 0x02, 0x00, {0xFF});
+  WriteSpriteStream(&rom, zelda3::kSpritesData + 0x20, 0x00, {0xFF});
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+  handlers::DungeonPlaceSpriteCommandHandler place_handler;
+
+  std::string dry_output;
+  ASSERT_TRUE(place_handler
+                  .Run({"--room=0x00", "--id=0xA3", "--x=16", "--y=21",
+                        "--subtype=4", "--format=json"},
+                       &rom, &dry_output)
+                  .ok())
+      << dry_output;
+  const auto dry_json = nlohmann::json::parse(dry_output).at("Place Sprite");
+  EXPECT_EQ(dry_json.at("allocator_capability"), "bank09_tail");
+  EXPECT_EQ(dry_json.at("storage_strategy"), "relocate");
+  EXPECT_EQ(dry_json.at("source_snes_address"), "0x09D8B0");
+  EXPECT_EQ(dry_json.at("planned_snes_address"), "0x09D8D2");
+  EXPECT_EQ(dry_json.at("bytes_written"), 7);
+  EXPECT_EQ(rom.vector(), baseline.bytes);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
+
+  std::string write_output;
+  ASSERT_TRUE(place_handler
+                  .Run({"--room=0x00", "--id=0xA3", "--x=16", "--y=21",
+                        "--subtype=4", "--write", "--format=json"},
+                       &rom, &write_output)
+                  .ok())
+      << write_output;
+  const auto write_json =
+      nlohmann::json::parse(write_output).at("Place Sprite");
+  EXPECT_EQ(write_json.at("storage_strategy"), "relocate");
+  EXPECT_EQ(write_json.at("planned_snes_address"), "0x09D8D2");
+  EXPECT_EQ(write_json.at("verified_reload"), true);
+  EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 1);
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(cleanup.rom_path.string()).ok());
+  EXPECT_EQ(ReadRoomSpritePointerPc(reopened, table_pc, 0),
+            zelda3::kSpritesData + 0x22);
+  EXPECT_EQ(ReadRoomSpritePointerPc(reopened, table_pc, 1),
+            zelda3::kSpritesData + 0x02);
+  EXPECT_EQ(reopened.data()[zelda3::kSpritesData + 0x22], 0x01);
+  auto room0 = zelda3::LoadRoomHeaderFromRom(&reopened, 0);
+  room0.LoadSprites();
+  ASSERT_EQ(room0.GetSprites().size(), 1u);
+  EXPECT_EQ(room0.GetSprites()[0].id(), 0xA3);
+}
+
+TEST(DungeonEditCommandsTest,
+     RemoveAndMoveSpriteSharedStreamRelocateWhenTailFits) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0x00)).ok());
+
+  ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+  rom.mutable_data()[zelda3::kRoomsSpritePointer] = 0x00;
+  rom.mutable_data()[zelda3::kRoomsSpritePointer + 1] = 0x80;
+  const int table_pc = SnesToPc(0x098000);
+  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    SetRoomSpritePointer(&rom, table_pc, room_id, zelda3::kSpritesData + 0x30);
+  }
+  SetRoomSpritePointer(&rom, table_pc, 0, zelda3::kSpritesData);
+  SetRoomSpritePointer(&rom, table_pc, 1, zelda3::kSpritesData);  // Shared!
+  WriteSpriteStream(&rom, zelda3::kSpritesData, 0x00, EncodeSpritePayload(2));
+  WriteSpriteStream(&rom, zelda3::kSpritesData + 0x30, 0x00, {0xFF});
+  WriteRomFile(rom, cleanup.rom_path);
+  rom.set_filename(cleanup.rom_path.string());
+  rom.set_dirty(false);
+
+  handlers::DungeonMoveSpriteCommandHandler move_handler;
+  std::string move_out;
+  ASSERT_TRUE(move_handler
+                  .Run({"--room=0x00", "--index=0", "--x=15", "--y=16",
+                        "--write", "--format=json"},
+                       &rom, &move_out)
+                  .ok())
+      << move_out;
+  EXPECT_EQ(
+      nlohmann::json::parse(move_out).at("Move Sprite").at("storage_strategy"),
+      "relocate");
+  EXPECT_EQ(ReadRoomSpritePointerPc(rom, table_pc, 0),
+            zelda3::kSpritesData + 0x32);
+  EXPECT_EQ(ReadRoomSpritePointerPc(rom, table_pc, 1), zelda3::kSpritesData);
+
+  handlers::DungeonRemoveSpriteCommandHandler remove_handler;
+  SetRoomSpritePointer(&rom, table_pc, 2, zelda3::kSpritesData);
+  WriteRomFile(rom, cleanup.rom_path);
+  std::string rm_out;
+  ASSERT_TRUE(remove_handler
+                  .Run({"--room=0x01", "--index=0", "--write", "--format=json"},
+                       &rom, &rm_out)
+                  .ok())
+      << rm_out;
+  EXPECT_EQ(
+      nlohmann::json::parse(rm_out).at("Remove Sprite").at("storage_strategy"),
+      "relocate");
+  EXPECT_EQ(ReadRoomSpritePointerPc(rom, table_pc, 2), zelda3::kSpritesData);
+  auto room2 = zelda3::LoadRoomHeaderFromRom(&rom, 2);
+  room2.LoadSprites();
+  EXPECT_EQ(room2.GetSprites().size(), 2u);
+  auto room1 = zelda3::LoadRoomHeaderFromRom(&rom, 1);
+  room1.LoadSprites();
+  EXPECT_EQ(room1.GetSprites().size(), 1u);
 }
 
 TEST(DungeonEditCommandsTest,

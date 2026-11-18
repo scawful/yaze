@@ -1,5 +1,6 @@
 #include "cli/handlers/game/overworld_tile16_refs.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -11,6 +12,7 @@
 #include "absl/strings/str_join.h"
 #include "cli/handlers/game/overworld_inspect.h"
 #include "nlohmann/json.hpp"
+#include "rom/lyra_layout_descriptor.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"
 
@@ -140,7 +142,25 @@ std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text) {
 }
 
 absl::StatusOr<std::string> Tile16DefinitionHex(const Rom& rom, uint16_t id) {
-  const size_t start = kExpandedTile16Pc + static_cast<size_t>(id) * 8;
+  size_t table_pc = kExpandedTile16Pc;
+  int tile_count = kExpandedTile16Count;
+  const auto layout = rom::InspectLyraLayout(rom.data(), rom.size());
+  if (rom::IsNativeSpecialOverworldLayout(layout)) {
+    const auto entry =
+        std::find_if(layout.entries.begin(), layout.entries.end(),
+                     [](const auto& e) { return e.id == 400; });
+    if (entry == layout.entries.end() || entry->stride != 8) {
+      return absl::FailedPreconditionError(
+          "Lyra directory has no 8-byte tile16 table (entry 400)");
+    }
+    table_pc = entry->pc_address;
+    tile_count = entry->count;
+  }
+  if (id >= tile_count) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Tile16 $%03X is outside table count %d", id, tile_count));
+  }
+  const size_t start = table_pc + static_cast<size_t>(id) * 8;
   if (start + 8 > rom.vector().size()) {
     return absl::OutOfRangeError(absl::StrFormat(
         "Tile16 $%03X definition is outside the ROM (PC $%06X)", id, start));
@@ -204,10 +224,13 @@ absl::StatusOr<std::set<uint16_t>> CollectAsmTreeConstants(
       root, fs::directory_options::skip_permission_denied, ec);
   for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
     const std::string name = it->path().filename().string();
-    if (it->is_directory(ec)) {
-      // Skip .git, .context, .claude and similar tool directories.
-      if (!name.empty() && name[0] == '.')
+    if (!name.empty() && name[0] == '.') {
+      // Skip .git, .context, Emacs .#* lockfiles and similar tool entries.
+      if (it->is_directory(ec))
         it.disable_recursion_pending();
+      continue;
+    }
+    if (it->is_directory(ec)) {
       continue;
     }
     if (it->path().extension() != ".asm")

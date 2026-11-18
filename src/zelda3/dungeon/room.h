@@ -1423,6 +1423,28 @@ absl::Status SaveAllCollision(Rom* rom, int room_count,
 // Scan all room sprite pointers and return the highest used PC address end.
 int FindMaxUsedSpriteAddress(Rom* rom);
 
+struct SpriteRelocationPlan {
+  uint32_t source_data_pc = 0;
+  uint32_t target_data_pc = 0;
+  uint32_t source_snes_address = 0;
+  uint32_t target_snes_address = 0;
+  uint32_t pointer_slot_pc = 0;
+  std::vector<uint8_t> relocated_stream;
+  std::vector<uint8_t> pointer_bytes;
+  std::vector<std::pair<uint32_t, uint32_t>> write_ranges;
+};
+
+// Plan relocating `room_id`'s sprite stream (preserving its SortSprites header
+// byte) to FindMaxUsedSpriteAddress inside bank-$09 sprite storage
+// [kSpritesData, kSpritesDataEndExclusive). When
+// `require_inhabited_vanilla_region` is true, refuses unless the ROM's sprite
+// streams already inhabit that region and the target tail bytes are empty slack
+// (0x00 or 0xFF).
+absl::StatusOr<SpriteRelocationPlan> PlanBank09SpriteRelocation(
+    const std::vector<uint8_t>& rom_data, int room_id,
+    const std::vector<uint8_t>& encoded_bytes,
+    bool require_inhabited_vanilla_region = true);
+
 // Legacy compatibility helper: relocate a room's sprite payload into free tail
 // space and update its pointer. The old stream is deliberately preserved;
 // manifest-backed saves should use DungeonStreamAllocator instead.

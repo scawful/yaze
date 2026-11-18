@@ -126,7 +126,7 @@ class DungeonRemoveSpriteCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "dungeon-remove-sprite --room <hex> "
-           "[--index <int> | --x <int> --y <int>] "
+           "[--index <int> | --x <int> --y <int>] [--manifest <path>] "
            "[--write] [--allow-lyra-layout-writes|--experimental-page-tile16] "
            "[--format <json|text>]";
   }
@@ -152,7 +152,7 @@ class DungeonMoveSpriteCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "dungeon-move-sprite --room <hex> --index <int> --x <int> "
-           "--y <int> [--write] "
+           "--y <int> [--manifest <path>] [--write] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] "
            "[--format <json|text>]";
   }

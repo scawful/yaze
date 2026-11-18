@@ -2,9 +2,11 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,10 +14,12 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/strings/str_format.h"
 #include "cli/service/resources/command_context.h"
 #include "fixtures/lyra/native_directory_fixture.h"
 #include "rom/lyra_layout_descriptor.h"
+#include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
 #include "unique_temp_path.h"
 #include "zelda3/overworld/overworld.h"
@@ -451,6 +455,105 @@ TEST_F(CopyWriterCommandTest, CrcCheckFailsWhenStaleAndRefreshWritesOnlyACopy) {
   RunJson(refresh, rom, {"--out=" + input.string()}, &status);
   EXPECT_FALSE(status.ok());
   EXPECT_EQ(ReadFile(input), stale);
+}
+
+TEST_F(CopyWriterCommandTest,
+       ResealLyraDirectoryEntry400CoversRawWriteAndIsNoOpOnNonLyra) {
+  NativeDirectoryFixture fixture;
+  const size_t table = fixture.Entry(400).pc_address;
+  SetWord(fixture.bytes, table + 0x12 * 8, 0x1DC2);  // raw Tile16 table write
+  // Entry 400 is now stale before resealing.
+  auto before =
+      rom::CheckLyraLayoutCrcs(fixture.bytes.data(), fixture.bytes.size());
+  ASSERT_TRUE(before.ok()) << before.status();
+  EXPECT_TRUE(before->stale());
+
+  auto resealed = rom::ResealLyraDirectoryEntryCrc(fixture.bytes, 400);
+  ASSERT_TRUE(resealed.ok()) << resealed.status();
+  EXPECT_TRUE(*resealed);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  handlers::LyraCrcCheckCommandHandler check;
+  absl::Status status;
+  auto clean = RunJson(check, rom, {}, &status);
+  EXPECT_TRUE(status.ok()) << status << clean.dump();
+  EXPECT_EQ(clean["stale"], false);
+
+  // If another entry is also stale, single-entry reseal refuses cleanly.
+  fixture.bytes[fixture.Entry(401).pc_address] ^= 0x01;
+  EXPECT_TRUE(absl::IsFailedPrecondition(
+      rom::ResealLyraDirectoryEntryCrc(fixture.bytes, 400).status()));
+
+  // Non-Lyra ROMs return false without changing any byte.
+  std::vector<uint8_t> plain(0x200000, 0x5A);
+  const auto plain_before = plain;
+  auto plain_reseal = rom::ResealLyraDirectoryEntryCrc(plain, 400);
+  ASSERT_TRUE(plain_reseal.ok()) << plain_reseal.status();
+  EXPECT_FALSE(*plain_reseal);
+  EXPECT_EQ(plain, plain_before);
+}
+
+TEST_F(CopyWriterCommandTest,
+       RemapOnRevision5LyraRequiresAdmissionAndResealsEntry400) {
+  const char* saved_env = std::getenv(rom::kExperimentalPageTile16EnvVar);
+  const std::optional<std::string> previous_env =
+      saved_env ? std::optional<std::string>(saved_env) : std::nullopt;
+  auto set_env = [](const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value != nullptr ? value : "");
+#else
+    if (value != nullptr) {
+      setenv(name, value, 1);
+    } else {
+      unsetenv(name);
+    }
+#endif
+  };
+  auto restore_env = absl::MakeCleanup([&] {
+    set_env(rom::kExperimentalPageTile16EnvVar,
+            previous_env.has_value() ? previous_env->c_str() : nullptr);
+  });
+  set_env(rom::kExperimentalPageTile16EnvVar, nullptr);
+
+  NativeDirectoryFixture fixture;
+  const size_t table = fixture.Entry(400).pc_address;
+  SetWord(fixture.bytes, table + 0x14 * 8 + 4, 0x5DC2);  // pal 7, char 1C2
+  fixture.Seal();
+  fixture.UpgradeToRevision4();
+  fixture.AddPageTile16();
+
+  const auto input = Save("rev5.sfc", fixture.bytes);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(input.string()).ok());
+  handlers::OverworldTile16RemapCommandHandler remap;
+  const auto out = dir_ / "rev5_copy.sfc";
+  absl::Status status;
+
+  // Without admission, rev-5 refuses with admission instructions.
+  RunJson(remap, rom, {"--map=7:1C2=1B4", "--out=" + out.string()}, &status);
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_NE(std::string(status.message()).find("--allow-lyra-layout-writes"),
+            std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(out));
+
+  // With --allow-lyra-layout-writes, entry 400 is remapped and resealed.
+  auto copy = RunJson(remap, rom,
+                      {"--map=7:1C2=1B4", "--out=" + out.string(),
+                       "--allow-lyra-layout-writes"},
+                      &status);
+  ASSERT_TRUE(status.ok()) << status << copy.dump();
+  EXPECT_EQ(copy["tile16_table_source"], "lyra_directory_entry_400");
+  ASSERT_EQ(copy["lyra_crc_refreshed"].size(), 1u);
+  EXPECT_EQ(copy["lyra_crc_refreshed"][0]["id"], 400);
+
+  Rom written_rom;
+  ASSERT_TRUE(written_rom.LoadFromFile(out.string()).ok());
+  EXPECT_EQ(Word(written_rom.vector(), table + 0x14 * 8 + 4), 0x5DB4);
+  handlers::LyraCrcCheckCommandHandler check;
+  auto crc_report = RunJson(check, written_rom, {}, &status);
+  EXPECT_TRUE(status.ok()) << status << crc_report.dump();
+  EXPECT_EQ(crc_report["stale"], false);
 }
 
 }  // namespace

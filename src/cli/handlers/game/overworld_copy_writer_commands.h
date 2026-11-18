@@ -69,7 +69,8 @@ class OverworldTile16RemapCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "overworld-tile16-remap --rom=<image> "
            "--map=PAL:CHAR[,CHAR..]=NEWCHAR [--map=...] [--tiles=A-B] "
-           "[--out=<copy.sfc>]";
+           "[--out=<copy.sfc>] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16]";
   }
   Descriptor Describe() const override;
 

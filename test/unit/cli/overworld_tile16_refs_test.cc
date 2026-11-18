@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "fixtures/lyra/native_directory_fixture.h"
 #include "rom/rom.h"
 
 namespace yaze::cli {
@@ -165,6 +166,23 @@ TEST(OverworldTile16RefsTest, CommandListsRefsAndFailsOnChangedPin) {
   EXPECT_FALSE(status.ok());
   EXPECT_THAT(output, HasSubstr("\"changed\""));
   EXPECT_THAT(output, HasSubstr("0x612"));
+}
+
+TEST(OverworldTile16RefsTest, ReadsTile16DefinitionFromLyraEntry400) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  const uint32_t table_pc = fixture.Entry(400).pc_address;
+  ASSERT_NE(table_pc, static_cast<uint32_t>(overworld::kExpandedTile16Pc));
+  const std::vector<uint8_t> def = {0x11, 0x22, 0x33, 0x44,
+                                    0x55, 0x66, 0x77, 0x88};
+  std::copy(def.begin(), def.end(),
+            fixture.bytes.begin() + table_pc + 0x05 * 8);
+  fixture.Seal();
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  auto hex = overworld::Tile16DefinitionHex(rom, 0x005);
+  ASSERT_TRUE(hex.ok()) << hex.status();
+  EXPECT_EQ(*hex, "1122334455667788");
 }
 
 }  // namespace

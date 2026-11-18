@@ -2323,12 +2323,9 @@ std::vector<uint8_t> Room::EncodeSprites() const {
   return bytes;
 }
 
-int FindMaxUsedSpriteAddress(Rom* rom) {
-  if (!rom || !rom->is_loaded()) {
-    return kSpritesDataEndExclusive;
-  }
+namespace {
 
-  const auto& rom_data = rom->vector();
+int FindMaxUsedSpriteAddressInData(const std::vector<uint8_t>& rom_data) {
   int sprite_pointer = 0;
   if (!GetSpritePointerTablePc(rom_data, &sprite_pointer).ok()) {
     return kSpritesDataEndExclusive;
@@ -2340,21 +2337,24 @@ int FindMaxUsedSpriteAddress(Rom* rom) {
     return kSpritesDataEndExclusive;
   }
 
-  int max_used = std::min(hard_end, kSpritesData);
+  const int sprite_table_end = sprite_pointer + (kNumberOfRooms * 2);
+  int max_used = std::min(hard_end, std::max(kSpritesData, sprite_table_end));
   std::unordered_set<int> visited_addresses;
   for (int room_id = 0; room_id < kNumberOfRooms; ++room_id) {
-    int sprite_address =
+    const int sprite_address =
         ReadRoomSpriteAddressPc(rom_data, sprite_pointer, room_id);
-    if (sprite_address < kSpritesData || sprite_address >= hard_end) {
+    if (sprite_address < 0 || sprite_address >= hard_end ||
+        (sprite_address >= sprite_pointer &&
+         sprite_address < sprite_table_end)) {
       continue;
     }
     if (!visited_addresses.insert(sprite_address).second) {
       continue;
     }
 
-    int stream_size =
+    const int stream_size =
         MeasureSpriteStreamSize(rom_data, sprite_address, hard_end);
-    int stream_end = sprite_address + stream_size;
+    const int stream_end = sprite_address + stream_size;
     if (stream_end > max_used) {
       max_used = stream_end;
     }
@@ -2363,11 +2363,19 @@ int FindMaxUsedSpriteAddress(Rom* rom) {
   return max_used;
 }
 
-absl::Status RelocateSpriteData(Rom* rom, int room_id,
-                                const std::vector<uint8_t>& encoded_bytes) {
+}  // namespace
+
+int FindMaxUsedSpriteAddress(Rom* rom) {
   if (!rom || !rom->is_loaded()) {
-    return absl::InvalidArgumentError("ROM not loaded");
+    return kSpritesDataEndExclusive;
   }
+  return FindMaxUsedSpriteAddressInData(rom->vector());
+}
+
+absl::StatusOr<SpriteRelocationPlan> PlanBank09SpriteRelocation(
+    const std::vector<uint8_t>& rom_data, int room_id,
+    const std::vector<uint8_t>& encoded_bytes,
+    bool require_inhabited_vanilla_region) {
   if (room_id < 0 || room_id >= kNumberOfRooms) {
     return absl::OutOfRangeError("Room ID out of range");
   }
@@ -2377,27 +2385,62 @@ absl::Status RelocateSpriteData(Rom* rom, int room_id,
         "Encoded sprite payload must be N*3 bytes plus 0xFF terminator");
   }
 
-  const auto& rom_data = rom->vector();
   int sprite_pointer = 0;
   RETURN_IF_ERROR(GetSpritePointerTablePc(rom_data, &sprite_pointer));
+  const int sprite_table_end = sprite_pointer + (kNumberOfRooms * 2);
+  constexpr int kBank09PcStart = 0x48000;
+  constexpr int kBank09PcEnd = 0x50000;
+  if (sprite_pointer < kBank09PcStart || sprite_table_end > kBank09PcEnd) {
+    return absl::FailedPreconditionError(
+        "Sprite pointer table crosses LoROM bank $09 bounds");
+  }
 
-  int old_sprite_address =
+  const int old_sprite_address =
       ReadRoomSpriteAddressPc(rom_data, sprite_pointer, room_id);
   if (old_sprite_address < 0 ||
-      old_sprite_address >= static_cast<int>(rom_data.size())) {
+      old_sprite_address >= static_cast<int>(rom_data.size()) ||
+      (old_sprite_address >= sprite_pointer &&
+       old_sprite_address < sprite_table_end)) {
     return absl::OutOfRangeError("Sprite address out of range");
   }
 
-  const uint8_t sort_mode = rom_data[old_sprite_address];
+  if (require_inhabited_vanilla_region) {
+    const int hard_end =
+        std::min(static_cast<int>(rom_data.size()), kSpritesDataEndExclusive);
+    bool inhabited = old_sprite_address >= kSpritesDataEmptyRoom &&
+                     old_sprite_address < hard_end;
+    if (!inhabited) {
+      for (int r = 0; r < kNumberOfRooms; ++r) {
+        const int addr = ReadRoomSpriteAddressPc(rom_data, sprite_pointer, r);
+        if (addr < 0 || addr >= hard_end ||
+            (addr >= sprite_pointer && addr < sprite_table_end)) {
+          continue;
+        }
+        const int stream_end =
+            addr + MeasureSpriteStreamSize(rom_data, addr, hard_end);
+        if (stream_end > kSpritesData) {
+          inhabited = true;
+          break;
+        }
+      }
+    }
+    if (!inhabited) {
+      return absl::ResourceExhaustedError(absl::StrFormat(
+          "Room %d sprite stream at PC 0x%06X uses storage outside bank-$09 "
+          "vanilla bounds without --manifest; repacking is required",
+          room_id, old_sprite_address));
+    }
+  }
 
-  const int write_pos = FindMaxUsedSpriteAddress(rom);
+  const uint8_t sort_mode = rom_data[old_sprite_address];
+  const int write_pos = FindMaxUsedSpriteAddressInData(rom_data);
   const size_t required_size = 1u + encoded_bytes.size();
-  if (write_pos < kSpritesData ||
+  if (write_pos < kSpritesData || write_pos < sprite_table_end ||
       static_cast<size_t>(write_pos) + required_size >
           static_cast<size_t>(kSpritesDataEndExclusive)) {
     return absl::ResourceExhaustedError(absl::StrFormat(
         "Not enough sprite data space. Need %d bytes at 0x%06X, "
-        "region ends at 0x%06X",
+        "region ends at 0x%06X; repacking is required",
         static_cast<int>(required_size), write_pos, kSpritesDataEndExclusive));
   }
   if (static_cast<size_t>(write_pos) + required_size > rom_data.size()) {
@@ -2408,17 +2451,70 @@ absl::Status RelocateSpriteData(Rom* rom, int room_id,
                         required_end, static_cast<int>(rom_data.size())));
   }
 
-  std::vector<uint8_t> relocated;
-  relocated.reserve(required_size);
-  relocated.push_back(sort_mode);
-  relocated.insert(relocated.end(), encoded_bytes.begin(), encoded_bytes.end());
-  RETURN_IF_ERROR(rom->WriteVector(write_pos, std::move(relocated)));
+  if (require_inhabited_vanilla_region) {
+    for (size_t i = 0; i < required_size; ++i) {
+      const uint8_t byte = rom_data[write_pos + i];
+      if (byte != 0x00 && byte != 0xFF) {
+        return absl::PermissionDeniedError(absl::StrFormat(
+            "Sprite relocation target 0x%06X-0x%06X overlaps non-empty ROM "
+            "bytes at PC 0x%06X; repacking is required",
+            write_pos, static_cast<int>(write_pos + required_size),
+            static_cast<int>(write_pos + i)));
+      }
+    }
+  }
 
-  const uint32_t snes_addr = PcToSnes(write_pos);
+  const uint32_t target_snes = PcToSnes(static_cast<uint32_t>(write_pos));
+  const uint32_t target_end_snes =
+      PcToSnes(static_cast<uint32_t>(write_pos + required_size - 1));
+  if ((target_snes >> 16) != 0x09u || (target_snes & 0xFFFFu) < 0x8000u ||
+      (target_end_snes >> 16) != 0x09u) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Sprite relocation target PC 0x%06X crosses LoROM bank $09 bounds",
+        write_pos));
+  }
+
   const int ptr_off = sprite_pointer + (room_id * 2);
-  RETURN_IF_ERROR(rom->WriteByte(ptr_off, snes_addr & 0xFF));
-  RETURN_IF_ERROR(rom->WriteByte(ptr_off + 1, (snes_addr >> 8) & 0xFF));
+  const uint32_t source_snes =
+      0x090000u | static_cast<uint32_t>(rom_data[ptr_off]) |
+      (static_cast<uint32_t>(rom_data[ptr_off + 1]) << 8);
 
+  SpriteRelocationPlan plan;
+  plan.source_data_pc = static_cast<uint32_t>(old_sprite_address);
+  plan.target_data_pc = static_cast<uint32_t>(write_pos);
+  plan.source_snes_address = source_snes;
+  plan.target_snes_address = target_snes;
+  plan.pointer_slot_pc = static_cast<uint32_t>(ptr_off);
+  plan.relocated_stream.reserve(required_size);
+  plan.relocated_stream.push_back(sort_mode);
+  plan.relocated_stream.insert(plan.relocated_stream.end(),
+                               encoded_bytes.begin(), encoded_bytes.end());
+  plan.pointer_bytes = {static_cast<uint8_t>(target_snes & 0xFFu),
+                        static_cast<uint8_t>((target_snes >> 8) & 0xFFu)};
+  plan.write_ranges = {
+      {plan.target_data_pc,
+       plan.target_data_pc + static_cast<uint32_t>(required_size)},
+      {plan.pointer_slot_pc, plan.pointer_slot_pc + 2u},
+  };
+  return plan;
+}
+
+absl::Status RelocateSpriteData(Rom* rom, int room_id,
+                                const std::vector<uint8_t>& encoded_bytes) {
+  if (!rom || !rom->is_loaded()) {
+    return absl::InvalidArgumentError("ROM not loaded");
+  }
+  ASSIGN_OR_RETURN(auto plan, PlanBank09SpriteRelocation(
+                                  rom->vector(), room_id, encoded_bytes,
+                                  /*require_inhabited_vanilla_region=*/false));
+  ScopedRomTransaction transaction(*rom);
+  RETURN_IF_ERROR(rom->WriteVector(static_cast<int>(plan.target_data_pc),
+                                   std::move(plan.relocated_stream)));
+  RETURN_IF_ERROR(rom->WriteByte(static_cast<int>(plan.pointer_slot_pc),
+                                 plan.pointer_bytes[0]));
+  RETURN_IF_ERROR(rom->WriteByte(static_cast<int>(plan.pointer_slot_pc + 1),
+                                 plan.pointer_bytes[1]));
+  transaction.Commit();
   return absl::OkStatus();
 }
 
