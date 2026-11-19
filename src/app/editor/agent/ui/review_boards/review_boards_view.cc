@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <optional>
 #include <set>
@@ -891,6 +892,8 @@ bool ReviewBoardsView::HasUnsavedDraft(const ReviewBoard& board) const {
   if (!absl::StripAsciiWhitespace(draft.comment).empty())
     return true;
   if (draft.decision != draft.baseline_decision)
+    return true;
+  if (!absl::StripAsciiWhitespace(draft.play_id).empty())
     return true;
   return !AnswerMapsSemanticallyEqual(draft.answers, draft.baseline_answers);
 }
@@ -2266,6 +2269,46 @@ void ReviewBoardsView::DrawReply(ReviewBoard& board) {
     ImGui::Text("%s %s: %s", look.icon, tr("Saved"), tr(look.label));
   }
 
+  EnsurePlayCatalog();
+  ImGui::TextUnformatted(tr("In-play jump"));
+  static const char* kPlayKindLabels[] = {"None", "Checkpoint", "Entrance",
+                                          "Area", "Savestate"};
+  ImGui::SetNextItemWidth(160.0f);
+  ImGui::Combo("##play_kind", &draft.play_kind, kPlayKindLabels,
+               IM_ARRAYSIZE(kPlayKindLabels));
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(220.0f);
+  ImGui::InputTextWithHint("##play_id", tr("checkpoint, warp, or savestate id"),
+                           draft.play_id, sizeof(draft.play_id));
+  if (draft.play_kind == 1 && !play_catalog_.checkpoints.empty()) {
+    const PlayJump* selected = FindPlayJump(
+        play_catalog_, "checkpoint", absl::StripAsciiWhitespace(draft.play_id));
+    const char* preview =
+        selected != nullptr ? selected->label.c_str() : tr("Story checkpoint");
+    if (ImGui::BeginCombo("##play_checkpoint", preview)) {
+      for (const PlayJump& jump : play_catalog_.checkpoints) {
+        if (jump.todo) {
+          continue;
+        }
+        const bool current = selected != nullptr && selected->id == jump.id;
+        if (ImGui::Selectable(jump.label.c_str(), current)) {
+          std::snprintf(draft.play_id, sizeof(draft.play_id), "%s",
+                        jump.id.c_str());
+        }
+        if (jump.unsupported() && ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("%s", jump.reason.c_str());
+        }
+      }
+      ImGui::EndCombo();
+    }
+    if (selected != nullptr && selected->unsupported()) {
+      ImGui::TextDisabled("%s", selected->reason.c_str());
+    }
+  }
+  if (!play_catalog_status_.empty()) {
+    ImGui::TextDisabled("%s", play_catalog_status_.c_str());
+  }
+
   ImGui::InputTextMultiline(
       "##board_comment", draft.comment, sizeof(draft.comment),
       ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 2.4f));
@@ -2311,6 +2354,53 @@ void ReviewBoardsView::DrawReply(ReviewBoard& board) {
   }
 }
 
+void ReviewBoardsView::EnsurePlayCatalog() {
+  if (play_catalog_tried_) {
+    return;
+  }
+  play_catalog_tried_ = true;
+  namespace fs = std::filesystem;
+  fs::path dir;
+  if (const char* debug_data = std::getenv("OOS_DEBUG_DATA");
+      debug_data != nullptr && debug_data[0] != '\0') {
+    dir = debug_data;
+  } else if (const char* root = std::getenv("OOS_ROOT");
+             root != nullptr && root[0] != '\0') {
+    dir = fs::path(root) / "Data" / "debug";
+  } else if (const char* root = std::getenv("ORACLE_OF_SECRETS_ROOT");
+             root != nullptr && root[0] != '\0') {
+    dir = fs::path(root) / "Data" / "debug";
+  } else if (const char* home = std::getenv("HOME")) {
+    dir = fs::path(home) / "src" / "hobby" / "oracle-of-secrets" / "Data" /
+          "debug";
+  }
+  const fs::path checkpoints = dir / "checkpoints.json";
+  const fs::path warps = dir / "warps.json";
+  std::error_code error;
+  if (dir.empty() || !fs::is_regular_file(checkpoints, error) ||
+      !fs::is_regular_file(warps, error)) {
+    play_catalog_status_ =
+        "Shared checkpoints were not found. Set OOS_DEBUG_DATA to Data/debug.";
+    return;
+  }
+  std::ifstream checkpoints_in(checkpoints, std::ios::binary);
+  std::ifstream warps_in(warps, std::ios::binary);
+  const std::string checkpoints_text(
+      (std::istreambuf_iterator<char>(checkpoints_in)),
+      std::istreambuf_iterator<char>());
+  const std::string warps_text((std::istreambuf_iterator<char>(warps_in)),
+                               std::istreambuf_iterator<char>());
+  play_catalog_ = ParsePlayCatalog(checkpoints_text, warps_text);
+  if (!play_catalog_.error.empty()) {
+    play_catalog_status_ = play_catalog_.error;
+    return;
+  }
+  play_catalog_status_ = absl::StrFormat(
+      "%s: %d checkpoints, %d entrances, %d areas", dir.string(),
+      play_catalog_.checkpoints.size(), play_catalog_.entrances.size(),
+      play_catalog_.areas.size());
+}
+
 void ReviewBoardsView::SubmitFeedback(ReviewBoard& board, BoardDraft& draft) {
   ReviewBoardFeedbackEntry entry;
   entry.decision = draft.decision;
@@ -2318,6 +2408,19 @@ void ReviewBoardsView::SubmitFeedback(ReviewBoard& board, BoardDraft& draft) {
   entry.comment = draft.comment;
   entry.at_utc =
       absl::FormatTime("%Y-%m-%dT%H:%M:%SZ", absl::Now(), absl::UTCTimeZone());
+  static constexpr const char* kPlayKinds[] = {
+      "", "checkpoint", "warp-entrance", "warp-area", "savestate"};
+  const std::string play_id =
+      std::string(absl::StripAsciiWhitespace(draft.play_id));
+  if (draft.play_kind > 0 && draft.play_kind < 5 && !play_id.empty()) {
+    entry.play.source = std::string(kPlaySourceYaze);
+    entry.play.kind = kPlayKinds[draft.play_kind];
+    entry.play.id = play_id;
+    if (const PlayJump* jump =
+            FindPlayJump(play_catalog_, entry.play.kind, play_id)) {
+      entry.play.label = jump->label;
+    }
+  }
   entry.answers = board.questions.empty() ? ReviewBoardAnswerMap{}
                                           : FilterReviewBoardAnswersToQuestions(
                                                 board, draft.answers);
@@ -2357,6 +2460,8 @@ void ReviewBoardsView::SubmitFeedback(ReviewBoard& board, BoardDraft& draft) {
       "%s \"%s\" -> %s", tr("Submitted"),
       tr(DecisionLook(entry.decision).label), fb_path.filename().string());
   NotifyToast(saved, /*is_error=*/false);
+  draft.play_kind = 0;
+  draft.play_id[0] = '\0';
 
   RefreshVisible(id);
   status_for_ = id;

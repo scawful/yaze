@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "absl/time/time.h"
+#include "app/editor/agent/play_catalog.h"
 #include "app/editor/agent/review_board.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
@@ -128,6 +129,8 @@ class ReviewBoardsView : public WindowContent {
     std::string draft_board_sha256;
     int category = 0;  // 0 general, 1 layout
     char comment[2048] = {};
+    int play_kind = 0;  // 0 none, 1 checkpoint, 2 entrance, 3 area, 4 savestate
+    char play_id[96] = {};
     bool initialized = false;
     bool stale_after_republish = false;
   };
@@ -169,6 +172,7 @@ class ReviewBoardsView : public WindowContent {
   void DrawConversation(const ReviewBoard& board);
   void DrawReply(ReviewBoard& board);
   void SubmitFeedback(ReviewBoard& board, BoardDraft& draft);
+  void EnsurePlayCatalog();
   void NotifyToast(const std::string& message, bool is_error);
 
   std::filesystem::path dir_;
@@ -214,6 +218,10 @@ class ReviewBoardsView : public WindowContent {
   std::string status_for_;
   std::string status_;
   bool status_is_error_ = false;
+
+  bool play_catalog_tried_ = false;
+  PlayCatalog play_catalog_;
+  std::string play_catalog_status_;
 };
 
 }  // namespace yaze::editor

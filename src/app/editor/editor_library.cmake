@@ -1,6 +1,8 @@
 set(
   YAZE_APP_EDITOR_SRC
   app/editor/cutscene/ui/window/cutscene_camera_panel.cc
+  app/editor/agent/play_session.cc
+  app/editor/agent/play_catalog.cc
   app/editor/agent/review_board.cc
   app/editor/agent/ui/review_boards/review_boards_view.cc
   app/editor/code/assembly_editor.cc
