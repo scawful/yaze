@@ -359,6 +359,15 @@ class Tile16Editor : public gfx::GfxContext {
   std::function<absl::Status(int, int)> open_graphics_for_quadrant_;
   // One shared Undo step per open session of the manual properties dialog.
   uint64_t manual_edit_group_ = 0;
+
+  // Per-instance workbench and palette UI state.
+  bool show_advanced_controls_ = false;
+  bool show_debug_info_ = false;
+  bool fix_sheet_0_ = true;
+  bool fix_sprite_sheets_ = true;
+  bool use_transparent_for_terrain_ = false;
+  int quick_group_ = 0;
+  int quick_index_ = 0;
 };
 
 }  // namespace editor

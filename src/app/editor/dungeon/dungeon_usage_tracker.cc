@@ -5,6 +5,8 @@
 #include <vector>
 
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor {
@@ -158,11 +160,14 @@ void DungeonUsageTracker::DrawUsageGrid() {
       ImVec2 cell_size(48.0f, 36.0f);
       ImVec2 cell_max(cell_min.x + cell_size.x, cell_min.y + cell_size.y);
       ImDrawList* draw_list = ImGui::GetWindowDrawList();
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
       draw_list->AddRectFilled(cell_min, cell_max, bg_color);
 
       if (is_selected) {
-        draw_list->AddRect(cell_min, cell_max, IM_COL32(255, 255, 255, 255),
-                           0.0f, 2.0f);
+        draw_list->AddRect(
+            cell_min, cell_max,
+            ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.text_primary)),
+            0.0f, 2.0f);
       }
 
       // Invisible button to handle selection.
@@ -172,16 +177,21 @@ void DungeonUsageTracker::DrawUsageGrid() {
         selected_blockset_ = bs_id;
       }
 
-      // Overlay text: blockset ID and count.
+      // Overlay text: blockset ID and count (high-contrast dark ink over
+      // green/yellow/red heatmap fill).
+      const ImU32 dark_ink = ImGui::GetColorU32(
+          gui::ConvertColorToImVec4(theme.border_shadow.WithAlpha(1.0f)));
+      const ImU32 dark_ink_muted = ImGui::GetColorU32(
+          gui::ConvertColorToImVec4(theme.border_shadow.WithAlpha(0.78f)));
       char label[16];
       snprintf(label, sizeof(label), "%02X", bs_id);
       ImVec2 text_pos(cell_min.x + 2.0f, cell_min.y + 2.0f);
-      draw_list->AddText(text_pos, IM_COL32(0, 0, 0, 255), label);
+      draw_list->AddText(text_pos, dark_ink, label);
 
       char count_label[16];
       snprintf(count_label, sizeof(count_label), "%d", count);
       ImVec2 count_pos(cell_min.x + 2.0f, cell_min.y + 18.0f);
-      draw_list->AddText(count_pos, IM_COL32(0, 0, 0, 200), count_label);
+      draw_list->AddText(count_pos, dark_ink_muted, count_label);
 
       // Tooltip on hover.
       if (ImGui::IsItemHovered()) {
@@ -231,7 +241,7 @@ void DungeonUsageTracker::RenderSetUsage(
   // Table with ID, usage count, and visual bar.
   // Scope table IDs by usage_map address so multiple calls in one frame
   // (spriteset + palette sections) do not collide in ImGui state.
-  ImGui::PushID(static_cast<const void*>(&usage_map));
+  gui::IdScope id_scope(static_cast<const void*>(&usage_map));
   if (ImGui::BeginTable("SetUsageTable", 3,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                             ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
@@ -279,9 +289,11 @@ void DungeonUsageTracker::RenderSetUsage(
                        bar_pos.y + bar_height);
         ImVec2 bar_bg_end(bar_pos.x + bar_width, bar_pos.y + bar_height);
 
+        const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
         ImDrawList* draw_list = ImGui::GetWindowDrawList();
         draw_list->AddRectFilled(bar_pos, bar_bg_end,
-                                 IM_COL32(40, 40, 40, 100));
+                                 ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                                     theme.surface.WithAlpha(0.4f))));
         draw_list->AddRectFilled(bar_pos, bar_end, bar_color);
 
         // Advance cursor past the bar.
@@ -291,7 +303,6 @@ void DungeonUsageTracker::RenderSetUsage(
 
     ImGui::EndTable();
   }
-  ImGui::PopID();
 }
 
 void DungeonUsageTracker::ClearUsageStats() {

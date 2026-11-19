@@ -28,6 +28,13 @@ class OverworldItemListPanel : public EditorPanel {
   float GetPreferredWidth() const override { return 420.0f; }
 
   void Draw(bool* p_open) override;
+
+ private:
+  bool was_focused_ = false;
+  char filter_buffer_[64] = "";
+  bool current_world_only_ = true;
+  bool current_map_only_ = false;
+  int sort_mode_ = 0;  // 0=Map+Pos, 1=ID, 2=Name
 };
 
 }  // namespace yaze::editor

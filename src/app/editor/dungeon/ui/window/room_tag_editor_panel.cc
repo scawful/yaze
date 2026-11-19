@@ -15,6 +15,7 @@
 // Project headers
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/ui_helpers.h"
 #include "core/hack_manifest.h"
 #include "core/project.h"
 #include "zelda3/dungeon/room.h"
@@ -136,9 +137,9 @@ void RoomTagEditorPanel::DrawTagTable() {
     ImGui::TableNextColumn();
     if (manifest_tag.has_value() && !manifest_tag->feature_flag.empty()) {
       if (manifest_tag->enabled) {
-        ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f), ICON_MD_CIRCLE);
+        ImGui::TextColored(gui::GetSuccessColor(), ICON_MD_CIRCLE);
       } else {
-        ImGui::TextColored(ImVec4(0.8f, 0.3f, 0.3f, 1.0f), ICON_MD_CIRCLE);
+        ImGui::TextColored(gui::GetErrorColor(), ICON_MD_CIRCLE);
       }
       ImGui::SameLine(0, 4);
       ImGui::TextUnformatted(manifest_tag->feature_flag.c_str());
@@ -149,13 +150,13 @@ void RoomTagEditorPanel::DrawTagTable() {
     // Column: Status
     ImGui::TableNextColumn();
     if (manifest_tag.has_value() && manifest_tag->enabled) {
-      ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f), tr("Active"));
+      ImGui::TextColored(gui::GetSuccessColor(), tr("Active"));
     } else if (manifest_tag.has_value() && !manifest_tag->enabled) {
-      ImGui::TextColored(ImVec4(0.8f, 0.3f, 0.3f, 1.0f), tr("Disabled"));
+      ImGui::TextColored(gui::GetErrorColor(), tr("Disabled"));
     } else if (vanilla_name == "Nothing") {
-      ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), tr("Available"));
+      ImGui::TextColored(gui::GetDisabledColor(), tr("Available"));
     } else {
-      ImGui::TextColored(ImVec4(0.4f, 0.6f, 0.9f, 1.0f), tr("Vanilla"));
+      ImGui::TextColored(gui::GetInfoColor(), tr("Vanilla"));
     }
 
     // Column: Rooms

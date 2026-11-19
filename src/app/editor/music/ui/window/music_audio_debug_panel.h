@@ -8,6 +8,7 @@
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/emu/emulator.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -50,7 +51,7 @@ class MusicAudioDebugPanel : public WindowContent {
 
     emu::Emulator* debug_emu = player_->emulator();
     if (!debug_emu || !debug_emu->is_snes_initialized()) {
-      ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1.0f),
+      ImGui::TextColored(gui::GetWarningColor(),
                          ICON_MD_INFO " Play a song to initialize audio");
       ImGui::Separator();
       ImGui::TextDisabled(tr("Audio emulator not initialized"));
@@ -59,7 +60,7 @@ class MusicAudioDebugPanel : public WindowContent {
 
     auto* audio_backend = debug_emu->audio_backend();
     if (!audio_backend) {
-      ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
+      ImGui::TextColored(gui::GetErrorColor(),
                          ICON_MD_ERROR " No audio backend!");
       return;
     }
@@ -98,16 +99,16 @@ class MusicAudioDebugPanel : public WindowContent {
     ImGui::Indent();
 
     if (status.is_playing) {
-      ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.3f, 1.0f), tr("Status: Playing"));
+      ImGui::TextColored(gui::GetSuccessColor(), tr("Status: Playing"));
     } else {
-      ImGui::TextColored(ImVec4(0.9f, 0.9f, 0.3f, 1.0f), tr("Status: Stopped"));
+      ImGui::TextColored(gui::GetWarningColor(), tr("Status: Stopped"));
     }
 
     ImGui::Text(tr("Queued Frames: %u"), status.queued_frames);
     ImGui::Text(tr("Queued Bytes: %u"), status.queued_bytes);
 
     if (status.has_underrun) {
-      ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
+      ImGui::TextColored(gui::GetErrorColor(),
                          ICON_MD_WARNING " Underrun detected!");
     }
 
@@ -123,20 +124,19 @@ class MusicAudioDebugPanel : public WindowContent {
 
     if (resampling_enabled) {
       float ratio = static_cast<float>(config.sample_rate) / 32040.0f;
-      ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.3f, 1.0f),
+      ImGui::TextColored(gui::GetSuccessColor(),
                          tr("Status: ENABLED (32040 -> %d Hz)"),
                          config.sample_rate);
       ImGui::Text(tr("Ratio: %.3f"), ratio);
 
       // Check for correct ratio (should be ~1.498 for 32040->48000)
       if (ratio < 1.4f || ratio > 1.6f) {
-        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.0f, 1.0f),
+        ImGui::TextColored(gui::GetWarningColor(),
                            ICON_MD_WARNING " Unexpected ratio!");
       }
     } else {
-      ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
-                         tr("Status: DISABLED"));
-      ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.0f, 1.0f),
+      ImGui::TextColored(gui::GetErrorColor(), tr("Status: DISABLED"));
+      ImGui::TextColored(gui::GetWarningColor(),
                          ICON_MD_WARNING " Audio will play at 1.5x speed!");
     }
 
@@ -161,10 +161,10 @@ class MusicAudioDebugPanel : public WindowContent {
                 dsp_status.master_vol_r);
 
     if (dsp_status.mute) {
-      ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.0f, 1.0f), tr("Muted"));
+      ImGui::TextColored(gui::GetWarningColor(), tr("Muted"));
     }
     if (dsp_status.reset) {
-      ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), tr("Reset"));
+      ImGui::TextColored(gui::GetErrorColor(), tr("Reset"));
     }
 
     ImGui::Text(tr("Echo: %s (delay: %u)"),

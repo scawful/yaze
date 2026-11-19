@@ -17,6 +17,7 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/graphics_sheet_labels.h"
@@ -157,37 +158,38 @@ void SheetBrowserPanel::DrawSheetLabelEditor(uint16_t sheet_id) {
     label_buffer_ = SheetLabel(sheet_id);
   }
   const bool can_edit = static_cast<bool>(label_setter_);
-  ImGui::BeginDisabled(!can_edit);
-  ImGui::SetNextItemWidth(-1);
-  const bool submitted = ImGui::InputTextWithHint(
-      "##SheetLabel", tr("Sheet label (stored in the project)"), &label_buffer_,
-      ImGuiInputTextFlags_EnterReturnsTrue);
-  if ((submitted || ImGui::IsItemDeactivatedAfterEdit()) && can_edit) {
-    const absl::Status status = label_setter_(sheet_id, label_buffer_);
-    label_status_ = status.ok() ? "Label set; save the project to keep it"
-                                : std::string(status.message());
-  }
-  if (ImGui::SmallButton(ICON_MD_UPLOAD_FILE " Import Spritesets CSV") &&
-      label_importer_) {
-    const std::string path = util::FileDialogWrapper::ShowOpenFileDialog();
-    if (!path.empty()) {
-      std::ifstream file(path);
-      std::stringstream text;
-      text << file.rdbuf();
-      auto imported = label_importer_(text.str());
-      label_status_ = imported.ok()
-                          ? absl::StrFormat(
-                                "Imported %d sheet label(s); existing labels "
-                                "were kept",
-                                *imported)
-                          : std::string(imported.status().message());
-      label_edit_sheet_ = -1;  // reload the field
+  {
+    gui::DisabledScope disabled_edit(!can_edit);
+    ImGui::SetNextItemWidth(-1);
+    const bool submitted = ImGui::InputTextWithHint(
+        "##SheetLabel", tr("Sheet label (stored in the project)"),
+        &label_buffer_, ImGuiInputTextFlags_EnterReturnsTrue);
+    if ((submitted || ImGui::IsItemDeactivatedAfterEdit()) && can_edit) {
+      const absl::Status status = label_setter_(sheet_id, label_buffer_);
+      label_status_ = status.ok() ? "Label set; save the project to keep it"
+                                  : std::string(status.message());
     }
+    if (ImGui::SmallButton(ICON_MD_UPLOAD_FILE " Import Spritesets CSV") &&
+        label_importer_) {
+      const std::string path = util::FileDialogWrapper::ShowOpenFileDialog();
+      if (!path.empty()) {
+        std::ifstream file(path);
+        std::stringstream text;
+        text << file.rdbuf();
+        auto imported = label_importer_(text.str());
+        label_status_ = imported.ok()
+                            ? absl::StrFormat(
+                                  "Imported %d sheet label(s); existing labels "
+                                  "were kept",
+                                  *imported)
+                            : std::string(imported.status().message());
+        label_edit_sheet_ = -1;  // reload the field
+      }
+    }
+    HOVER_HINT(
+        "Label sprite sheets from Oracle's \"Spritesets\" CSV: a cell like "
+        "\"0x46 Cannon Soldiers\" names sheet 0x46 + 0x73.");
   }
-  HOVER_HINT(
-      "Label sprite sheets from Oracle's \"Spritesets\" CSV: a cell like "
-      "\"0x46 Cannon Soldiers\" names sheet 0x46 + 0x73.");
-  ImGui::EndDisabled();
   if (!can_edit) {
     ImGui::TextDisabled(
         tr("Open the project that owns this ROM to edit "
@@ -466,20 +468,21 @@ void SheetBrowserPanel::DrawPngTransfer(uint16_t sheet_id) {
   ImGui::SetNextItemWidth(180.0f);
   ImGui::Combo(tr("Palette##png"), &png_palette_mode_, modes,
                IM_ARRAYSIZE(modes));
-  ImGui::BeginDisabled(png_palette_mode_ == 4);
-  ImGui::SetNextItemWidth(90.0f);
-  ImGui::InputInt(tr("Room##png"), &png_room_, 1, 16,
-                  ImGuiInputTextFlags_CharsHexadecimal);
-  png_room_ = std::clamp(png_room_, 0, 295);
-  if (png_palette_mode_ != 0) {
-    ImGui::SameLine();
+  {
+    gui::DisabledScope disabled_room(png_palette_mode_ == 4);
     ImGui::SetNextItemWidth(90.0f);
-    ImGui::SliderInt(tr("Row##png"), &png_palette_row_, 0, 7);
+    ImGui::InputInt(tr("Room##png"), &png_room_, 1, 16,
+                    ImGuiInputTextFlags_CharsHexadecimal);
+    png_room_ = std::clamp(png_room_, 0, 295);
+    if (png_palette_mode_ != 0) {
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(90.0f);
+      ImGui::SliderInt(tr("Row##png"), &png_palette_row_, 0, 7);
+    }
+    HOVER_HINT(
+        "The room picks the palette rows and, for room PNGs, the room's 8 "
+        "background sheets.");
   }
-  HOVER_HINT(
-      "The room picks the palette rows and, for room PNGs, the room's 8 "
-      "background sheets.");
-  ImGui::EndDisabled();
   if (png_palette_mode_ == 4) {
     const auto* target = state_->SourceTarget();
     ImGui::TextWrapped(
@@ -597,76 +600,76 @@ void SheetBrowserPanel::DrawPngTransfer(uint16_t sheet_id) {
     }
   }
 
-  ImGui::BeginDisabled(png_palette_mode_ >= 3);
-  if (ImGui::Button(ICON_MD_FILE_DOWNLOAD " Export room PNG")) {
-    auto palette = PngPalette();
-    if (!palette.ok()) {
-      SetPngStatus(std::string(palette.status().message()), true);
-    } else if (rom_ != nullptr && game_data_ != nullptr) {
-      const auto sets =
-          zelda3::ResolveAllRoomBackgroundSets(*rom_, *game_data_);
-      auto png =
-          zelda3::ExportRoomBackgroundPng(*rom_, sets[png_room_], *palette);
-      if (!png.ok()) {
-        SetPngStatus(std::string(png.status().message()), true);
-      } else {
-        const std::string path =
-            save_path(absl::StrFormat("room_%03X_background", png_room_));
-        if (!path.empty()) {
-          const absl::Status status = util::WriteBinaryFile(path, *png);
-          SetPngStatus(
-              status.ok() ? "Exported " + path + " (sheets as saved in the ROM)"
-                          : std::string(status.message()),
-              !status.ok());
-        }
-      }
-    }
-  }
-  HOVER_HINT(
-      "128x256: the room's 8 background sheets in slot order, read from the "
-      "ROM (save pixel edits first to include them). This legacy layout uses "
-      "one uniform palette for all slots.");
-  ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_FILE_UPLOAD " Import room PNG")) {
-    auto palette = PngPalette();
-    const std::string path = palette.ok() ? open_path() : std::string();
-    if (!palette.ok()) {
-      SetPngStatus(std::string(palette.status().message()), true);
-    } else if (!path.empty() && rom_ != nullptr && game_data_ != nullptr) {
-      const auto sets =
-          zelda3::ResolveAllRoomBackgroundSets(*rom_, *game_data_);
-      auto bytes = util::ReadBinaryFile(path);
-      auto previews =
-          bytes.ok()
-              ? PreviewRoomPngImport(*rom_, sets[png_room_], *bytes, *palette)
-              : absl::StatusOr<std::vector<SheetPngImportPreview>>(
-                    bytes.status());
-      png_pending_.clear();
-      if (!previews.ok()) {
-        SetPngStatus(std::string(previews.status().message()), true);
-      } else {
-        // The room preview starts from the ROM's sheets, so it would discard
-        // unsaved pixel edits to the same sheets.
-        std::vector<std::string> unsaved;
-        for (const auto& preview : *previews) {
-          if (state_->modified_sheets.count(preview.sheet_id) != 0) {
-            unsaved.push_back(absl::StrFormat("0x%02X", preview.sheet_id));
+  {
+    gui::DisabledScope disabled_room_png(png_palette_mode_ >= 3);
+    if (ImGui::Button(ICON_MD_FILE_DOWNLOAD " Export room PNG")) {
+      auto palette = PngPalette();
+      if (!palette.ok()) {
+        SetPngStatus(std::string(palette.status().message()), true);
+      } else if (rom_ != nullptr && game_data_ != nullptr) {
+        const auto sets =
+            zelda3::ResolveAllRoomBackgroundSets(*rom_, *game_data_);
+        auto png =
+            zelda3::ExportRoomBackgroundPng(*rom_, sets[png_room_], *palette);
+        if (!png.ok()) {
+          SetPngStatus(std::string(png.status().message()), true);
+        } else {
+          const std::string path =
+              save_path(absl::StrFormat("room_%03X_background", png_room_));
+          if (!path.empty()) {
+            const absl::Status status = util::WriteBinaryFile(path, *png);
+            SetPngStatus(status.ok() ? "Exported " + path +
+                                           " (sheets as saved in the ROM)"
+                                     : std::string(status.message()),
+                         !status.ok());
           }
         }
-        if (!unsaved.empty()) {
-          SetPngStatus(absl::StrFormat("Save or discard the pixel edits to "
-                                       "sheet(s) %s before a room import",
-                                       absl::StrJoin(unsaved, ", ")),
-                       true);
+      }
+    }
+    HOVER_HINT(
+        "128x256: the room's 8 background sheets in slot order, read from the "
+        "ROM (save pixel edits first to include them). This legacy layout uses "
+        "one uniform palette for all slots.");
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MD_FILE_UPLOAD " Import room PNG")) {
+      auto palette = PngPalette();
+      const std::string path = palette.ok() ? open_path() : std::string();
+      if (!palette.ok()) {
+        SetPngStatus(std::string(palette.status().message()), true);
+      } else if (!path.empty() && rom_ != nullptr && game_data_ != nullptr) {
+        const auto sets =
+            zelda3::ResolveAllRoomBackgroundSets(*rom_, *game_data_);
+        auto bytes = util::ReadBinaryFile(path);
+        auto previews =
+            bytes.ok()
+                ? PreviewRoomPngImport(*rom_, sets[png_room_], *bytes, *palette)
+                : absl::StatusOr<std::vector<SheetPngImportPreview>>(
+                      bytes.status());
+        png_pending_.clear();
+        if (!previews.ok()) {
+          SetPngStatus(std::string(previews.status().message()), true);
         } else {
-          png_pending_ = *previews;
-          SetPngStatus("Preview of " + path, false);
+          // The room preview starts from the ROM's sheets, so it would discard
+          // unsaved pixel edits to the same sheets.
+          std::vector<std::string> unsaved;
+          for (const auto& preview : *previews) {
+            if (state_->modified_sheets.count(preview.sheet_id) != 0) {
+              unsaved.push_back(absl::StrFormat("0x%02X", preview.sheet_id));
+            }
+          }
+          if (!unsaved.empty()) {
+            SetPngStatus(absl::StrFormat("Save or discard the pixel edits to "
+                                         "sheet(s) %s before a room import",
+                                         absl::StrJoin(unsaved, ", ")),
+                         true);
+          } else {
+            png_pending_ = *previews;
+            SetPngStatus("Preview of " + path, false);
+          }
         }
       }
     }
   }
-
-  ImGui::EndDisabled();
   if (png_palette_mode_ >= 3) {
     ImGui::TextWrapped(
         "Room slot colors apply to one sheet. Use Export sheet "
@@ -685,23 +688,25 @@ void SheetBrowserPanel::DrawPngTransfer(uint16_t sheet_id) {
     ImGui::BulletText("%s", DescribeSheetPngImport(preview).c_str());
     any_change = any_change || !preview.changed_tiles.empty();
   }
-  ImGui::BeginDisabled(!any_change);
-  if (ImGui::Button(ICON_MD_CHECK " Apply import")) {
-    std::vector<std::string> errors;
-    for (const auto& preview : png_pending_) {
-      const absl::Status status =
-          ApplySheetPngImport(preview, *state_, undo_manager_);
-      if (!status.ok()) {
-        errors.push_back(std::string(status.message()));
+  {
+    gui::DisabledScope disabled_apply(!any_change);
+    if (ImGui::Button(ICON_MD_CHECK " Apply import")) {
+      std::vector<std::string> errors;
+      for (const auto& preview : png_pending_) {
+        const absl::Status status =
+            ApplySheetPngImport(preview, *state_, undo_manager_);
+        if (!status.ok()) {
+          errors.push_back(std::string(status.message()));
+        }
       }
+      SetPngStatus(
+          errors.empty()
+              ? std::string("Imported; save the ROM to write the sheets")
+              : absl::StrJoin(errors, "; "),
+          !errors.empty());
+      png_pending_.clear();
     }
-    SetPngStatus(errors.empty() ? std::string("Imported; save the ROM to write "
-                                              "the sheets")
-                                : absl::StrJoin(errors, "; "),
-                 !errors.empty());
-    png_pending_.clear();
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
   if (ImGui::Button(ICON_MD_CLOSE " Cancel")) {
     png_pending_.clear();
@@ -906,17 +911,18 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap) {
     }
 
     // Draw label with background
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     ImVec2 text_pos = ImGui::GetCursorScreenPos();
     ImVec2 text_size = ImGui::CalcTextSize(label.c_str());
+    const gui::Color badge_tone = is_modified ? theme.warning : theme.success;
     thumbnail_canvas_.AddRectFilledAt(
         ImVec2(2, 2), ImVec2(text_size.x + 4, text_size.y + 2),
-        is_modified ? ImGui::GetColorU32(IM_COL32(180, 100, 0, 200))
-                    : ImGui::GetColorU32(IM_COL32(0, 100, 0, 180)));
+        ImGui::GetColorU32(gui::ConvertColorToImVec4(
+            badge_tone.Darker(0.15f).WithAlpha(is_modified ? 0.78f : 0.71f))));
 
-    thumbnail_canvas_.AddTextAt(
-        ImVec2(4, 2), label,
-        is_modified ? ImGui::GetColorU32(IM_COL32(255, 200, 100, 255))
-                    : ImGui::GetColorU32(IM_COL32(150, 255, 150, 255)));
+    thumbnail_canvas_.AddTextAt(ImVec2(4, 2), label,
+                                ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                                    badge_tone.Lighter(0.25f))));
     if (is_modified) {
       // Dirty dot: unsaved pixel edits in this sheet.
       const ImVec2 dot =
@@ -932,13 +938,15 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap) {
       const float block_w = preview_opts.dest_size.x / 8.0f;
       const float block_h = preview_opts.dest_size.y / 2.0f;
       if (show_free_blocks_) {
+        const ImU32 free_block_color =
+            ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                (entry.flagged ? theme.warning : theme.success)
+                    .WithAlpha(0.27f)));
         for (int block : entry.FreeBlocks()) {
           thumbnail_canvas_.AddRectFilledAt(
               ImVec2(preview_opts.dest_pos.x + (block % 8) * block_w,
                      preview_opts.dest_pos.y + (block / 8) * block_h),
-              ImVec2(block_w, block_h),
-              entry.flagged ? ImGui::GetColorU32(IM_COL32(230, 180, 40, 70))
-                            : ImGui::GetColorU32(IM_COL32(60, 200, 90, 70)));
+              ImVec2(block_w, block_h), free_block_color);
         }
       }
       const char* badge =
@@ -946,13 +954,15 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap) {
       if (badge != nullptr) {
         const ImVec2 badge_size = ImGui::CalcTextSize(badge);
         const ImVec2 badge_pos(thumb_width - badge_size.x - 4, 2);
+        const gui::Color status_tone =
+            entry.reserved ? theme.error : theme.warning;
         thumbnail_canvas_.AddRectFilledAt(
             badge_pos, ImVec2(badge_size.x + 4, badge_size.y + 2),
-            entry.reserved ? ImGui::GetColorU32(IM_COL32(170, 30, 30, 220))
-                           : ImGui::GetColorU32(IM_COL32(170, 120, 20, 220)));
+            ImGui::GetColorU32(
+                gui::ConvertColorToImVec4(status_tone.WithAlpha(0.86f))));
         thumbnail_canvas_.AddTextAt(
             ImVec2(badge_pos.x + 2, badge_pos.y), badge,
-            ImGui::GetColorU32(IM_COL32(255, 255, 255, 255)));
+            ImGui::GetColorU32(gui::GetOnPrimaryVec4()));
       }
     }
     gui::EndCanvas(thumbnail_canvas_, rt, frame_opts);

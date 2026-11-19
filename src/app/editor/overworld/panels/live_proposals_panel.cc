@@ -173,7 +173,7 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
 
   auto classification = editor->ClassifyLiveProposalCells(*selected);
   if (!classification.ok()) {
-    ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s",
+    ImGui::TextColored(gui::GetErrorColor(), "%s",
                        std::string(classification.status().message()).c_str());
     return;
   }
@@ -181,14 +181,13 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
       "Map 0x%02X: %s", selected->map_id,
       CountLabel(static_cast<int>(selected->cells.size()), "cell", "cells")
           .c_str());
-  ImGui::TextColored(ImVec4(0.0f, 0.78f, 1.0f, 1.0f), "%d ready",
-                     classification->ready);
+  ImGui::TextColored(gui::GetInfoColor(), "%d ready", classification->ready);
   ImGui::SameLine();
   ImGui::TextColored(
-      ImVec4(1.0f, 0.25f, 0.25f, 1.0f), "%s",
+      gui::GetErrorColor(), "%s",
       CountLabel(classification->conflicts, "conflict", "conflicts").c_str());
   ImGui::SameLine();
-  ImGui::TextColored(ImVec4(0.25f, 0.86f, 0.38f, 1.0f), "%d already applied",
+  ImGui::TextColored(gui::GetSuccessColor(), "%d already applied",
                      classification->already_applied);
 
   int view = static_cast<int>(inbox.view);

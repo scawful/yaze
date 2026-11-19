@@ -930,11 +930,14 @@ void MenuTilemapEditorUI::DrawTilePicker() {
   ImGui::SameLine();
   ImGui::TextDisabled("%.2fx", layout.display_scale);
 
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-  const bool grid_visible = ImGui::BeginChild(
-      "##MenuTilemapPickerGrid", ImVec2(0.0f, 220.0f), ImGuiChildFlags_None,
-      ImGuiWindowFlags_AlwaysVerticalScrollbar);
-  ImGui::PopStyleVar();
+  bool grid_visible = false;
+  {
+    gui::StyleVarGuard padding_guard(ImGuiStyleVar_WindowPadding,
+                                     ImVec2(0.0f, 0.0f));
+    grid_visible = ImGui::BeginChild("##MenuTilemapPickerGrid",
+                                     ImVec2(0.0f, 220.0f), ImGuiChildFlags_None,
+                                     ImGuiWindowFlags_AlwaysVerticalScrollbar);
+  }
   if (grid_visible) {
     auto result =
         tile_picker_widget_.Render(picker_bitmap_, picker_bitmap_.is_active());

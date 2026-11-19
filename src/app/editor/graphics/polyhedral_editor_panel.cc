@@ -11,6 +11,8 @@
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/gui/plots/implot_support.h"
 #include "imgui/imgui.h"
 #include "implot.h"
@@ -178,8 +180,7 @@ void PolyhedralEditorPanel::Draw(bool* p_open) {
   if (!data_loaded_) {
     auto status = LoadShapes();
     if (!status.ok()) {
-      ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
-                         tr("Failed to load shapes: %s"),
+      ImGui::TextColored(gui::GetErrorColor(), tr("Failed to load shapes: %s"),
                          status.message().data());
       return;
     }
@@ -211,8 +212,8 @@ void PolyhedralEditorPanel::Draw(bool* p_open) {
   if (ImGui::Button(ICON_MD_REFRESH " Reload from ROM")) {
     auto status = LoadShapes();
     if (!status.ok()) {
-      ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
-                         tr("Reload failed: %s"), status.message().data());
+      ImGui::TextColored(gui::GetErrorColor(), tr("Reload failed: %s"),
+                         status.message().data());
     }
   }
   ImGui::SameLine();
@@ -220,7 +221,7 @@ void PolyhedralEditorPanel::Draw(bool* p_open) {
   if (ImGui::Button(ICON_MD_SAVE " Save 3D objects")) {
     auto status = SaveShapes();
     if (!status.ok()) {
-      ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), tr("Save failed: %s"),
+      ImGui::TextColored(gui::GetErrorColor(), tr("Save failed: %s"),
                          status.message().data());
     }
   }
@@ -541,7 +542,9 @@ void PolyhedralEditorPanel::DrawPreview(PolyShape& shape) {
     ImPlot::SetupAxisLimits(ImAxis_Y1, -120, 120, ImGuiCond_Always);
 
     ImDrawList* dl = ImPlot::GetPlotDrawList();
-    ImVec4 base_color = ImVec4(0.8f, 0.9f, 1.0f, 0.55f);
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    ImVec4 base_color =
+        gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.55f));
 
     for (const auto& fd : order) {
       const auto& face = shape.faces[fd.idx];
@@ -565,7 +568,8 @@ void PolyhedralEditorPanel::DrawPreview(PolyShape& shape) {
       }
 
       ImU32 fill_col = ImGui::GetColorU32(base_color);
-      ImU32 line_col = ImGui::GetColorU32(ImVec4(0.2f, 0.4f, 0.6f, 1.0f));
+      ImU32 line_col = ImGui::GetColorU32(
+          gui::ConvertColorToImVec4(theme.accent.Darker(0.25f)));
       dl->AddConvexPolyFilled(pts.data(), static_cast<int>(pts.size()),
                               fill_col);
       dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), line_col, 2.0f,

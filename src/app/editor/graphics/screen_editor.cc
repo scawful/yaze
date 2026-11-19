@@ -451,17 +451,19 @@ void ScreenEditor::DrawInventoryToolset() {
     ImGui::TableSetupColumn("#itemTool");
 
     ImGui::TableNextColumn();
-    ImGui::BeginDisabled(!undo_manager_.CanUndo());
-    if (gui::ToolbarIconButton(ICON_MD_UNDO, "Undo")) {
-      status_ = Undo();
+    {
+      gui::DisabledScope disabled_undo(!undo_manager_.CanUndo());
+      if (gui::ToolbarIconButton(ICON_MD_UNDO, "Undo")) {
+        status_ = Undo();
+      }
     }
-    ImGui::EndDisabled();
     ImGui::TableNextColumn();
-    ImGui::BeginDisabled(!undo_manager_.CanRedo());
-    if (gui::ToolbarIconButton(ICON_MD_REDO, "Redo")) {
-      status_ = Redo();
+    {
+      gui::DisabledScope disabled_redo(!undo_manager_.CanRedo());
+      if (gui::ToolbarIconButton(ICON_MD_REDO, "Redo")) {
+        status_ = Redo();
+      }
     }
-    ImGui::EndDisabled();
     ImGui::TableNextColumn();
     ImGui::Text(ICON_MD_MORE_VERT);
     ImGui::TableNextColumn();
@@ -1010,9 +1012,10 @@ void ScreenEditor::DrawDungeonMapsEditor() {
            "below."));
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled();
-  gui::ToolbarIconButton(ICON_MD_SAVE, "Save dungeon map tiles");
-  ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled_save;
+    gui::ToolbarIconButton(ICON_MD_SAVE, "Save dungeon map tiles");
+  }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
         tr("Dungeon-map Tile16 saving is disabled until it can participate in "
@@ -1157,11 +1160,12 @@ void ScreenEditor::DrawTitleScreenEditor() {
     current_mode_ = EditingMode::DRAW;
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled();
-  if (ImGui::Button(ICON_MD_SAVE)) {
-    status_ = SaveTitleScreenToRom();
+  {
+    gui::DisabledScope disabled_save;
+    if (ImGui::Button(ICON_MD_SAVE)) {
+      status_ = SaveTitleScreenToRom();
+    }
   }
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
         tr("Title-screen ROM saving is disabled until write/reopen/readback "
@@ -1466,11 +1470,12 @@ void ScreenEditor::DrawOverworldMapEditor() {
         "click Map Canvas."));
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled();
-  if (ImGui::Button(tr("Save World Map"))) {
-    status_ = SaveOverworldMapToRom();
+  {
+    gui::DisabledScope disabled_save;
+    if (ImGui::Button(tr("Save World Map"))) {
+      status_ = SaveOverworldMapToRom();
+    }
   }
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(tr(
         "Pause-map ROM saving is disabled until Light World, Dark World, and "
@@ -1623,26 +1628,6 @@ void ScreenEditor::DrawOverworldMapEditor() {
 
     ImGui::EndTable();
   }
-}
-
-void ScreenEditor::DrawDungeonMapToolset() {
-  static bool show_bg1 = true;
-  static bool show_bg2 = true;
-  static bool show_bg3 = true;
-
-  static bool drawing_bg1 = true;
-  static bool drawing_bg2 = false;
-  static bool drawing_bg3 = false;
-
-  ImGui::Checkbox(tr("Show BG1"), &show_bg1);
-  ImGui::SameLine();
-  ImGui::Checkbox(tr("Show BG2"), &show_bg2);
-
-  ImGui::Checkbox(tr("Draw BG1"), &drawing_bg1);
-  ImGui::SameLine();
-  ImGui::Checkbox(tr("Draw BG2"), &drawing_bg2);
-  ImGui::SameLine();
-  ImGui::Checkbox(tr("Draw BG3"), &drawing_bg3);
 }
 
 // ---------------------------------------------------------------------------

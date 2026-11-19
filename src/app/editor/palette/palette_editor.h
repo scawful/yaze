@@ -74,8 +74,6 @@ class PaletteEditorHistory {
 };
 }  // namespace palette_internal
 
-absl::Status DisplayPalette(gfx::SnesPalette& palette, bool loaded);
-
 /**
  * @class PaletteEditor
  * @brief Allows the user to view and edit in game palettes.

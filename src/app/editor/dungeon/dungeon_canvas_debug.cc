@@ -341,12 +341,13 @@ void DungeonCanvasViewer::DrawRoomCanvasOverlays(const gui::CanvasRuntime& rt,
   if (show_custom_objects_overlay_) {
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     const ImVec2 canvas_pos = room_origin;
-    const ImVec4 info = gui::GetInfoColor();
-    const ImU32 fill_color =
-        ImGui::GetColorU32(ImVec4(info.x, info.y, info.z, 0.25f));
-    const ImU32 border_color =
-        ImGui::GetColorU32(ImVec4(info.x, info.y, info.z, 0.8f));
-    const ImU32 text_bg_color = ImGui::GetColorU32(ImVec4(0, 0, 0, 0.6f));
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    const ImU32 fill_color = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.info.WithAlpha(0.25f)));
+    const ImU32 border_color = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.info.WithAlpha(0.8f)));
+    const ImU32 text_bg_color = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.border_shadow.WithAlpha(0.6f)));
 
     auto is_custom = [](int id) {
       return zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(id) > 0;
@@ -412,8 +413,9 @@ void DungeonCanvasViewer::DrawRoomCanvasOverlays(const gui::CanvasRuntime& rt,
         draw_list->AddCircleFilled(center, radius,
                                    ImGui::GetColorU32(marker_color));
         draw_list->AddCircle(center, radius + 2.0f,
-                             ImGui::GetColorU32(ImVec4(0, 0, 0, 0.6f)), 0,
-                             2.0f);
+                             ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                                 theme.border_shadow.WithAlpha(0.6f))),
+                             0, 2.0f);
 
         std::string label = absl::StrFormat("T%d", track.id);
         draw_list->AddText(
@@ -439,14 +441,14 @@ void DungeonCanvasViewer::DrawRoomCanvasOverlays(const gui::CanvasRuntime& rt,
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     const auto validation = ValidateDungeonEntranceCamera(camera);
-    const ImVec4 diagnostic_color =
+    const gui::Color diagnostic_color =
         !validation.geometry_valid()    ? theme.agent.status_error
         : !validation.matches_derived() ? theme.agent.status_warning
                                         : theme.selection_primary;
-    const ImU32 camera_fill = ImGui::GetColorU32(ImVec4(
-        diagnostic_color.x, diagnostic_color.y, diagnostic_color.z, 0.10f));
-    const ImU32 camera_border = ImGui::GetColorU32(ImVec4(
-        diagnostic_color.x, diagnostic_color.y, diagnostic_color.z, 0.90f));
+    const ImU32 camera_fill = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(diagnostic_color.WithAlpha(0.10f)));
+    const ImU32 camera_border = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(diagnostic_color.WithAlpha(0.90f)));
     const ImU32 marker_color = ImGui::GetColorU32(theme.agent.status_warning);
     const ImVec2 room_max(room_origin.x + 512.0f * scale,
                           room_origin.y + 512.0f * scale);
@@ -463,7 +465,9 @@ void DungeonCanvasViewer::DrawRoomCanvasOverlays(const gui::CanvasRuntime& rt,
     const float marker_radius = std::max(4.0f, 6.0f * scale);
     draw_list->AddCircleFilled(player, marker_radius, marker_color);
     draw_list->AddCircle(player, marker_radius + 2.0f,
-                         ImGui::GetColorU32(ImVec4(0, 0, 0, 0.8f)), 0, 2.0f);
+                         ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                             theme.border_shadow.WithAlpha(0.8f))),
+                         0, 2.0f);
     const std::string label = absl::StrFormat(
         "Entrance %02X camera · Q%02X%s", camera_overlay_entrance_slot_,
         camera.quadrant, validation.matches_derived() ? "" : " · check");

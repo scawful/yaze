@@ -18,7 +18,10 @@
 #include "app/editor/oracle/story_event_graph_navigation.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/emu/mesen/mesen_client_registry.h"
+#include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "core/hack_manifest.h"
 #include "core/oracle_progression_loader.h"
 #include "core/project.h"
@@ -154,7 +157,7 @@ class StoryEventGraphPanel : public WindowContent {
     }
 
     if (!last_srm_error_.empty()) {
-      ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), tr("SRM error: %s"),
+      ImGui::TextColored(gui::GetErrorColor(), tr("SRM error: %s"),
                          last_srm_error_.c_str());
     }
 
@@ -203,6 +206,21 @@ class StoryEventGraphPanel : public WindowContent {
     }
 
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    const ImU32 edge_color = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.text_secondary.WithAlpha(0.71f)));
+    const ImU32 arrow_color = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.text_secondary.WithAlpha(0.78f)));
+    const ImU32 selected_border =
+        ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.selection_primary));
+    const ImU32 query_border =
+        ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.text_primary));
+    const ImU32 default_border =
+        ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.border));
+    const ImU32 id_text_color =
+        ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.text_secondary));
+    const ImU32 title_text_color =
+        ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.text_primary));
 
     // Clip to canvas
     draw_list->PushClipRect(
@@ -235,8 +253,7 @@ class StoryEventGraphPanel : public WindowContent {
       ImVec2 cp1(p1.x + ctrl_dx, p1.y);
       ImVec2 cp2(p2.x - ctrl_dx, p2.y);
 
-      draw_list->AddBezierCubic(p1, cp1, cp2, p2, IM_COL32(150, 150, 150, 180),
-                                1.5f * zoom_);
+      draw_list->AddBezierCubic(p1, cp1, cp2, p2, edge_color, 1.5f * zoom_);
 
       // Arrow head
       ImVec2 dir(p2.x - cp2.x, p2.y - cp2.y);
@@ -249,8 +266,7 @@ class StoryEventGraphPanel : public WindowContent {
                       p2.y - dir.y * arrow_size - dir.x * arrow_size * 0.4f);
         ImVec2 arrow2(p2.x - dir.x * arrow_size - dir.y * arrow_size * 0.4f,
                       p2.y - dir.y * arrow_size + dir.x * arrow_size * 0.4f);
-        draw_list->AddTriangleFilled(p2, arrow1, arrow2,
-                                     IM_COL32(150, 150, 150, 200));
+        draw_list->AddTriangleFilled(p2, arrow1, arrow2, arrow_color);
       }
     }
 
@@ -276,9 +292,8 @@ class StoryEventGraphPanel : public WindowContent {
       const bool query_match =
           (HasNonEmptyQuery() && IsNodeQueryMatch(node.id));
       ImU32 border_color = selected
-                               ? IM_COL32(255, 255, 100, 255)
-                               : (query_match ? IM_COL32(220, 220, 220, 255)
-                                              : IM_COL32(60, 60, 60, 255));
+                               ? selected_border
+                               : (query_match ? query_border : default_border);
 
       draw_list->AddRectFilled(node_min, node_max, fill_color, 8.0f * zoom_);
       draw_list->AddRect(node_min, node_max, border_color, 8.0f * zoom_,
@@ -290,7 +305,7 @@ class StoryEventGraphPanel : public WindowContent {
         // ID label
         draw_list->AddText(nullptr, font_size,
                            ImVec2(nx + 6 * zoom_, ny + 4 * zoom_),
-                           IM_COL32(200, 200, 200, 255), node.id.c_str());
+                           id_text_color, node.id.c_str());
         // Name (truncated)
         std::string display_name = node.name;
         if (display_name.length() > 25) {
@@ -298,7 +313,7 @@ class StoryEventGraphPanel : public WindowContent {
         }
         draw_list->AddText(nullptr, font_size,
                            ImVec2(nx + 6 * zoom_, ny + 18 * zoom_),
-                           IM_COL32(255, 255, 255, 255), display_name.c_str());
+                           title_text_color, display_name.c_str());
       }
 
       // Click detection
@@ -326,16 +341,21 @@ class StoryEventGraphPanel : public WindowContent {
   static constexpr float kNodeHeight = 40.0f;
 
   static ImU32 GetStatusColor(core::StoryNodeStatus status) {
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     switch (status) {
       case core::StoryNodeStatus::kCompleted:
-        return IM_COL32(40, 120, 40, 220);
+        return ImGui::GetColorU32(
+            gui::ConvertColorToImVec4(theme.success.WithAlpha(0.86f)));
       case core::StoryNodeStatus::kAvailable:
-        return IM_COL32(180, 160, 40, 220);
+        return ImGui::GetColorU32(
+            gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.86f)));
       case core::StoryNodeStatus::kBlocked:
-        return IM_COL32(160, 40, 40, 220);
+        return ImGui::GetColorU32(
+            gui::ConvertColorToImVec4(theme.error.WithAlpha(0.86f)));
       case core::StoryNodeStatus::kLocked:
       default:
-        return IM_COL32(60, 60, 60, 220);
+        return ImGui::GetColorU32(
+            gui::ConvertColorToImVec4(theme.surface.WithAlpha(0.86f)));
     }
   }
 
@@ -713,8 +733,7 @@ class StoryEventGraphPanel : public WindowContent {
 
     if (!live_sync_error_.empty()) {
       ImGui::SameLine();
-      ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.35f, 1.0f),
-                         tr("Live sync error"));
+      ImGui::TextColored(gui::GetWarningColor(), tr("Live sync error"));
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", live_sync_error_.c_str());
       }

@@ -501,7 +501,7 @@ void CutsceneCameraPanel::DrawCanvas(zelda3::CutsceneShot& shot) {
     }
   }
   // Arrow keys nudge the camera: 1 pixel, 8 with Shift.
-  if (hovered) {
+  if (hovered && gui::EditorKeyGuard::CanProcessShortcuts(false)) {
     const int step = ImGui::GetIO().KeyShift ? 8 : 1;
     int nx = shot.camera_x;
     int ny = shot.camera_y;

@@ -12,6 +12,7 @@
 #include "app/editor/core/content_registry.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "nlohmann/json.hpp"
@@ -217,14 +218,15 @@ class AnnotationOverlayPanel : public WindowContent {
   }
 
   static ImU32 GetPriorityColor(AnnotationPriority priority) {
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     switch (priority) {
       case AnnotationPriority::kBlocker:
-        return IM_COL32(220, 50, 50, 255);  // Red
+        return ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.error));
       case AnnotationPriority::kBug:
-        return IM_COL32(220, 150, 30, 255);  // Orange
+        return ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.warning));
       case AnnotationPriority::kNote:
       default:
-        return IM_COL32(60, 120, 220, 255);  // Blue
+        return ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.info));
     }
   }
 

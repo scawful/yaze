@@ -5,6 +5,7 @@
 
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -21,12 +22,12 @@ struct SeverityStyle {
 SeverityStyle StyleFor(core::AssemblyDiagnosticSeverity severity) {
   switch (severity) {
     case core::AssemblyDiagnosticSeverity::kWarning:
-      return {ICON_MD_WARNING, ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "warning"};
+      return {ICON_MD_WARNING, gui::GetWarningColor(), "warning"};
     case core::AssemblyDiagnosticSeverity::kNote:
-      return {ICON_MD_INFO, ImVec4(0.6f, 0.8f, 1.0f, 1.0f), "note"};
+      return {ICON_MD_INFO, gui::GetInfoColor(), "note"};
     case core::AssemblyDiagnosticSeverity::kError:
     default:
-      return {ICON_MD_ERROR, ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "error"};
+      return {ICON_MD_ERROR, gui::GetErrorColor(), "error"};
   }
 }
 

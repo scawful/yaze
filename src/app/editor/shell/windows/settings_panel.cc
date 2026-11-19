@@ -23,6 +23,7 @@
 #include "app/gui/app/feature_flags_menu.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
@@ -463,7 +464,7 @@ void SettingsPanel::DrawCategoryContent(const std::string& category_id) {
 
 void SettingsPanel::DrawGeneralSettings() {
   // Refactored from table to vertical list for sidebar
-  static gui::FlagsMenu flags;
+  gui::FlagsMenu flags;
 
   ImGui::TextDisabled(tr("Feature Flags configuration"));
   ImGui::Spacing();
@@ -769,11 +770,12 @@ void SettingsPanel::DrawProjectSettings() {
       core::FeatureFlags::get().kEnableCustomObjects;
   const bool can_open = custom_objects_enabled &&
                         static_cast<bool>(open_minecart_tracks_callback_);
-  ImGui::BeginDisabled(!can_open);
-  if (ImGui::Button(ICON_MD_TRAIN " Open Minecart Tracks")) {
-    (void)RequestOpenMinecartTracks();
+  {
+    gui::DisabledScope disabled_open(!can_open);
+    if (ImGui::Button(ICON_MD_TRAIN " Open Minecart Tracks")) {
+      (void)RequestOpenMinecartTracks();
+    }
   }
-  ImGui::EndDisabled();
 
   if (!custom_objects_enabled) {
     ImGui::TextDisabled(
@@ -795,8 +797,6 @@ void SettingsPanel::DrawFilesystemSettings() {
 
   auto& prefs = user_settings_->prefs();
   auto& roots = prefs.project_root_paths;
-  static int selected_root_index = -1;
-  static std::string new_root_path;
 
   ImGui::Text(tr("%s Project Roots"), ICON_MD_FOLDER_OPEN);
   ImGui::Separator();
@@ -818,32 +818,32 @@ void SettingsPanel::DrawFilesystemSettings() {
         label += " (default)";
       }
       if (ImGui::Selectable(label.c_str(),
-                            selected_root_index == static_cast<int>(i))) {
-        selected_root_index = static_cast<int>(i);
+                            selected_root_index_ == static_cast<int>(i))) {
+        selected_root_index_ = static_cast<int>(i);
       }
     }
   }
   ImGui::EndChild();
 
   const bool has_selection =
-      selected_root_index >= 0 &&
-      selected_root_index < static_cast<int>(roots.size());
+      selected_root_index_ >= 0 &&
+      selected_root_index_ < static_cast<int>(roots.size());
   if (has_selection) {
     if (ImGui::Button(tr("Set Default"))) {
-      prefs.default_project_root = roots[selected_root_index];
+      prefs.default_project_root = roots[selected_root_index_];
       user_settings_->Save();
     }
     ImGui::SameLine();
     if (ImGui::Button(ICON_MD_DELETE " Remove")) {
-      const std::string removed = roots[selected_root_index];
-      roots.erase(roots.begin() + selected_root_index);
+      const std::string removed = roots[selected_root_index_];
+      roots.erase(roots.begin() + selected_root_index_);
       if (prefs.default_project_root == removed) {
         prefs.default_project_root = roots.empty() ? "" : roots.front();
       }
-      selected_root_index = roots.empty()
-                                ? -1
-                                : std::min(selected_root_index,
-                                           static_cast<int>(roots.size() - 1));
+      selected_root_index_ = roots.empty()
+                                 ? -1
+                                 : std::min(selected_root_index_,
+                                            static_cast<int>(roots.size() - 1));
       user_settings_->Save();
     }
   }
@@ -853,10 +853,10 @@ void SettingsPanel::DrawFilesystemSettings() {
   ImGui::Separator();
 
   ImGui::InputTextWithHint("##project_root_add", "Add folder path...",
-                           &new_root_path);
+                           &new_root_path_);
   if (ImGui::Button(ICON_MD_ADD " Add Path")) {
     const std::string trimmed =
-        std::string(absl::StripAsciiWhitespace(new_root_path));
+        std::string(absl::StripAsciiWhitespace(new_root_path_));
     if (!trimmed.empty()) {
       if (AddUniquePath(&roots, trimmed) &&
           prefs.default_project_root.empty()) {
@@ -970,18 +970,20 @@ void SettingsPanel::DrawAppearanceSettings() {
   const float swatch_size = std::max(12.0f, ImGui::GetFrameHeight() * 0.62f);
   ImGui::TextDisabled("%s", tr("Palette"));
   ImGui::SameLine(0.0f, 6.0f);
-  ImGui::PushID("CurrentThemeSwatches");
-  ImGui::ColorButton("Primary",
-                     gui::ConvertColorToImVec4(current_theme.primary),
-                     swatch_flags, ImVec2(swatch_size, swatch_size));
-  ImGui::SameLine(0.0f, 3.0f);
-  ImGui::ColorButton("Surface",
-                     gui::ConvertColorToImVec4(current_theme.surface),
-                     swatch_flags, ImVec2(swatch_size, swatch_size));
-  ImGui::SameLine(0.0f, 3.0f);
-  ImGui::ColorButton("Accent", gui::ConvertColorToImVec4(current_theme.accent),
-                     swatch_flags, ImVec2(swatch_size, swatch_size));
-  ImGui::PopID();
+  {
+    gui::IdScope swatches_id("CurrentThemeSwatches");
+    ImGui::ColorButton("Primary",
+                       gui::ConvertColorToImVec4(current_theme.primary),
+                       swatch_flags, ImVec2(swatch_size, swatch_size));
+    ImGui::SameLine(0.0f, 3.0f);
+    ImGui::ColorButton("Surface",
+                       gui::ConvertColorToImVec4(current_theme.surface),
+                       swatch_flags, ImVec2(swatch_size, swatch_size));
+    ImGui::SameLine(0.0f, 3.0f);
+    ImGui::ColorButton("Accent",
+                       gui::ConvertColorToImVec4(current_theme.accent),
+                       swatch_flags, ImVec2(swatch_size, swatch_size));
+  }
   if (!current_theme.description.empty()) {
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("%s", current_theme.description.c_str());
@@ -1155,12 +1157,13 @@ void SettingsPanel::DrawWorkspaceSettings() {
     }
 
     ImGui::SameLine();
-    ImGui::BeginDisabled(active.empty() ||
-                         prefs.named_layouts.count(active) == 0);
-    if (ImGui::SmallButton(tr("Re-apply"))) {
-      ApplyNamedLayoutToDockspace(active);
+    {
+      gui::DisabledScope disabled_reapply(
+          active.empty() || prefs.named_layouts.count(active) == 0);
+      if (ImGui::SmallButton(tr("Re-apply"))) {
+        ApplyNamedLayoutToDockspace(active);
+      }
     }
-    ImGui::EndDisabled();
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
           tr("Re-apply the active layout (useful after closing or rearranging "
@@ -1416,11 +1419,10 @@ void SettingsPanel::DrawAIAgentSettings() {
 
   auto& prefs = user_settings_->prefs();
   auto& hosts = prefs.ai_hosts;
-  static int selected_host_index = -1;
 
   auto draw_key_row = [&](const char* label, std::string* key,
                           const char* env_var, const char* id) {
-    ImGui::PushID(id);
+    gui::IdScope row_id(id);
     ImGui::Text("%s", label);
     const ImVec2 button_size = ImGui::CalcTextSize(ICON_MD_SYNC " Env");
     float env_button_width =
@@ -1444,7 +1446,6 @@ void SettingsPanel::DrawAIAgentSettings() {
       }
     }
     ImGui::Spacing();
-    ImGui::PopID();
   };
 
   ImGui::Text(tr("%s Provider Keys"), ICON_MD_VPN_KEY);
@@ -1521,19 +1522,19 @@ void SettingsPanel::DrawAIAgentSettings() {
   ImGui::Text(tr("%s AI Hosts"), ICON_MD_STORAGE);
   ImGui::Separator();
 
-  if (selected_host_index >= static_cast<int>(hosts.size())) {
-    selected_host_index = hosts.empty() ? -1 : 0;
+  if (selected_host_index_ >= static_cast<int>(hosts.size())) {
+    selected_host_index_ = hosts.empty() ? -1 : 0;
   }
-  if (selected_host_index < 0 && !hosts.empty()) {
+  if (selected_host_index_ < 0 && !hosts.empty()) {
     for (size_t i = 0; i < hosts.size(); ++i) {
       if (!prefs.active_ai_host_id.empty() &&
           hosts[i].id == prefs.active_ai_host_id) {
-        selected_host_index = static_cast<int>(i);
+        selected_host_index_ = static_cast<int>(i);
         break;
       }
     }
-    if (selected_host_index < 0) {
-      selected_host_index = 0;
+    if (selected_host_index_ < 0) {
+      selected_host_index_ = 0;
     }
   }
 
@@ -1543,7 +1544,7 @@ void SettingsPanel::DrawAIAgentSettings() {
   ImGui::BeginChild("##ai_host_list", ImVec2(0, hosts_height),
                     ImGuiChildFlags_Borders);
   for (size_t i = 0; i < hosts.size(); ++i) {
-    const bool is_selected = static_cast<int>(i) == selected_host_index;
+    const bool is_selected = static_cast<int>(i) == selected_host_index_;
     std::string label = hosts[i].label;
     if (hosts[i].id == prefs.active_ai_host_id) {
       label += " (active)";
@@ -1552,7 +1553,7 @@ void SettingsPanel::DrawAIAgentSettings() {
       label += " (build)";
     }
     if (ImGui::Selectable(label.c_str(), is_selected)) {
-      selected_host_index = static_cast<int>(i);
+      selected_host_index_ = static_cast<int>(i);
     }
     std::string tags = BuildHostTagString(hosts[i]);
     if (!tags.empty()) {
@@ -1567,7 +1568,7 @@ void SettingsPanel::DrawAIAgentSettings() {
       host.id = absl::StrFormat("host-%zu", hosts.size() + 1);
     }
     hosts.push_back(host);
-    selected_host_index = static_cast<int>(hosts.size() - 1);
+    selected_host_index_ = static_cast<int>(hosts.size() - 1);
     if (prefs.active_ai_host_id.empty()) {
       prefs.active_ai_host_id = host.id;
     }
@@ -1585,20 +1586,20 @@ void SettingsPanel::DrawAIAgentSettings() {
     add_host(host);
   }
   ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_DELETE " Remove") && selected_host_index >= 0 &&
-      selected_host_index < static_cast<int>(hosts.size())) {
-    const std::string removed_id = hosts[selected_host_index].id;
-    hosts.erase(hosts.begin() + selected_host_index);
+  if (ImGui::Button(ICON_MD_DELETE " Remove") && selected_host_index_ >= 0 &&
+      selected_host_index_ < static_cast<int>(hosts.size())) {
+    const std::string removed_id = hosts[selected_host_index_].id;
+    hosts.erase(hosts.begin() + selected_host_index_);
     if (prefs.active_ai_host_id == removed_id) {
       prefs.active_ai_host_id = hosts.empty() ? "" : hosts.front().id;
     }
     if (prefs.remote_build_host_id == removed_id) {
       prefs.remote_build_host_id = prefs.active_ai_host_id;
     }
-    selected_host_index =
-        hosts.empty()
-            ? -1
-            : std::min(selected_host_index, static_cast<int>(hosts.size() - 1));
+    selected_host_index_ = hosts.empty()
+                               ? -1
+                               : std::min(selected_host_index_,
+                                          static_cast<int>(hosts.size() - 1));
     user_settings_->Save();
   }
 
@@ -1633,13 +1634,12 @@ void SettingsPanel::DrawAIAgentSettings() {
     add_host(host);
   }
 
-  static std::string tailscale_host;
   ImGui::InputTextWithHint("##tailscale_host", "host.ts.net:1234",
-                           &tailscale_host);
+                           &tailscale_host_);
   ImGui::SameLine();
   if (ImGui::Button(tr("Add Tailscale Host"))) {
     std::string trimmed =
-        std::string(absl::StripAsciiWhitespace(tailscale_host));
+        std::string(absl::StripAsciiWhitespace(tailscale_host_));
     if (!trimmed.empty()) {
       UserSettings::Preferences::AiHost host;
       host.label = "Tailscale Host";
@@ -1653,13 +1653,13 @@ void SettingsPanel::DrawAIAgentSettings() {
       host.supports_streaming = true;
       host.allow_insecure = true;
       add_host(host);
-      tailscale_host.clear();
+      tailscale_host_.clear();
     }
   }
 
-  if (selected_host_index >= 0 &&
-      selected_host_index < static_cast<int>(hosts.size())) {
-    auto& host = hosts[static_cast<size_t>(selected_host_index)];
+  if (selected_host_index_ >= 0 &&
+      selected_host_index_ < static_cast<int>(hosts.size())) {
+    auto& host = hosts[static_cast<size_t>(selected_host_index_)];
     ImGui::Spacing();
     ImGui::Text(tr("Host Details"));
     ImGui::Separator();
@@ -1722,8 +1722,6 @@ void SettingsPanel::DrawAIAgentSettings() {
   ImGui::Separator();
 
   auto& model_paths = prefs.ai_model_paths;
-  static int selected_model_path = -1;
-  static std::string new_model_path;
 
   if (model_paths.empty()) {
     ImGui::TextDisabled(tr("No model paths configured."));
@@ -1738,23 +1736,23 @@ void SettingsPanel::DrawAIAgentSettings() {
       std::string label =
           util::PlatformPaths::NormalizePathForDisplay(model_paths[i]);
       if (ImGui::Selectable(label.c_str(),
-                            selected_model_path == static_cast<int>(i))) {
-        selected_model_path = static_cast<int>(i);
+                            selected_model_path_ == static_cast<int>(i))) {
+        selected_model_path_ = static_cast<int>(i);
       }
     }
   }
   ImGui::EndChild();
 
   const bool has_model_selection =
-      selected_model_path >= 0 &&
-      selected_model_path < static_cast<int>(model_paths.size());
+      selected_model_path_ >= 0 &&
+      selected_model_path_ < static_cast<int>(model_paths.size());
   if (has_model_selection) {
     if (ImGui::Button(ICON_MD_DELETE " Remove")) {
-      model_paths.erase(model_paths.begin() + selected_model_path);
-      selected_model_path =
+      model_paths.erase(model_paths.begin() + selected_model_path_);
+      selected_model_path_ =
           model_paths.empty()
               ? -1
-              : std::min(selected_model_path,
+              : std::min(selected_model_path_,
                          static_cast<int>(model_paths.size() - 1));
       user_settings_->Save();
     }
@@ -1762,13 +1760,13 @@ void SettingsPanel::DrawAIAgentSettings() {
 
   ImGui::Spacing();
   ImGui::InputTextWithHint("##model_path_add", "Add folder path...",
-                           &new_model_path);
+                           &new_model_path_);
   if (ImGui::Button(ICON_MD_ADD " Add Path")) {
     const std::string trimmed =
-        std::string(absl::StripAsciiWhitespace(new_model_path));
+        std::string(absl::StripAsciiWhitespace(new_model_path_));
     if (!trimmed.empty() && AddUniquePath(&model_paths, trimmed)) {
       user_settings_->Save();
-      new_model_path.clear();
+      new_model_path_.clear();
     }
   }
   ImGui::SameLine();
@@ -1905,7 +1903,7 @@ void DrawShortcutBindingRow(
     const Shortcut& sc, std::string& value, ShortcutManager* shortcut_manager,
     UserSettings* user_settings,
     std::unordered_map<std::string, std::string>& overrides) {
-  ImGui::PushID(sc.name.c_str());
+  gui::IdScope row_id(sc.name.c_str());
   ImGui::Text("%s", sc.name.c_str());
   ImGui::SameLine();
   ImGui::SetNextItemWidth(std::clamp(ImGui::GetContentRegionAvail().x * 0.45f,
@@ -1954,7 +1952,6 @@ void DrawShortcutBindingRow(
       }
     }
   }
-  ImGui::PopID();
 }
 
 }  // namespace
@@ -1975,8 +1972,6 @@ void SettingsPanel::DrawGlobalShortcuts() {
       shortcuts.begin(), shortcuts.end(),
       [](const Shortcut& a, const Shortcut& b) { return a.name < b.name; });
 
-  static std::unordered_map<std::string, std::string> editing;
-
   bool has_match = false;
   for (const auto& sc : shortcuts) {
     if (sc.keys.empty() && sc.default_keys.empty()) {
@@ -1987,9 +1982,9 @@ void SettingsPanel::DrawGlobalShortcuts() {
       continue;
     }
     has_match = true;
-    auto it = editing.find(sc.name);
-    if (it == editing.end()) {
-      it = editing.emplace(sc.name, keys).first;
+    auto it = global_shortcut_editing_.find(sc.name);
+    if (it == global_shortcut_editing_.end()) {
+      it = global_shortcut_editing_.emplace(sc.name, keys).first;
     }
     DrawShortcutBindingRow(sc, it->second, shortcut_manager_, user_settings_,
                            user_settings_->prefs().global_shortcuts);
@@ -2008,7 +2003,6 @@ void SettingsPanel::DrawEditorShortcuts() {
   auto shortcuts =
       shortcut_manager_->GetShortcutsByScope(Shortcut::Scope::kEditor);
   std::map<std::string, std::vector<Shortcut>> grouped;
-  static std::unordered_map<std::string, std::string> editing;
 
   for (const auto& sc : shortcuts) {
     if (sc.keys.empty() && sc.default_keys.empty()) {
@@ -2038,9 +2032,10 @@ void SettingsPanel::DrawEditorShortcuts() {
     has_match = true;
     if (ImGui::TreeNode(group.c_str())) {
       for (const auto& sc : filtered) {
-        auto it = editing.find(sc.name);
-        if (it == editing.end()) {
-          it = editing.emplace(sc.name, PrintShortcut(sc.keys)).first;
+        auto it = editor_shortcut_editing_.find(sc.name);
+        if (it == editor_shortcut_editing_.end()) {
+          it = editor_shortcut_editing_.emplace(sc.name, PrintShortcut(sc.keys))
+                   .first;
         }
         DrawShortcutBindingRow(sc, it->second, shortcut_manager_,
                                user_settings_,
@@ -2081,7 +2076,7 @@ void SettingsPanel::DrawPanelShortcuts() {
     if (ImGui::TreeNode(category.c_str())) {
 
       for (const auto& card : filtered_cards) {
-        ImGui::PushID(card.card_id.c_str());
+        gui::IdScope card_id(card.card_id.c_str());
 
         ImGui::Text("%s %s", card.icon.c_str(), card.display_name.c_str());
 
@@ -2137,8 +2132,6 @@ void SettingsPanel::DrawPanelShortcuts() {
             ImGui::SetTooltip(tr("Click to edit shortcut"));
           }
         }
-
-        ImGui::PopID();
       }
 
       ImGui::TreePop();
@@ -2293,7 +2286,7 @@ void SettingsPanel::DrawPatchList(const std::string& folder) {
   if (ImGui::BeginChild("##PatchList", ImVec2(0, available_height),
                         ImGuiChildFlags_Borders)) {
     for (auto* patch : patches) {
-      ImGui::PushID(patch->filename().c_str());
+      gui::IdScope patch_id(patch->filename().c_str());
 
       bool enabled = patch->enabled();
       if (ImGui::Checkbox("##Enabled", &enabled)) {
@@ -2307,8 +2300,6 @@ void SettingsPanel::DrawPatchList(const std::string& folder) {
       if (ImGui::Selectable(patch->name().c_str(), is_selected)) {
         selected_patch_ = patch;
       }
-
-      ImGui::PopID();
     }
   }
   ImGui::EndChild();
@@ -2352,7 +2343,7 @@ void SettingsPanel::DrawParameterWidget(core::PatchParameter* param) {
   if (!param)
     return;
 
-  ImGui::PushID(param->define_name.c_str());
+  gui::IdScope param_id(param->define_name.c_str());
 
   switch (param->type) {
     case core::PatchParameterType::kByte:
@@ -2425,7 +2416,6 @@ void SettingsPanel::DrawParameterWidget(core::PatchParameter* param) {
     }
   }
 
-  ImGui::PopID();
   ImGui::Spacing();
 }
 

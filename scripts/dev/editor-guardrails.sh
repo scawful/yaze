@@ -125,8 +125,8 @@ $literal_audit_output")
   fi
 fi
 
-# ImGui 1.93 API hygiene: forbid bool child_flags in BeginChild and obsolete
-# io.FontGlobalScale accesses across src/ and test/.
+# ImGui 1.93 API hygiene: forbid bool child_flags in BeginChild, obsolete
+# io.FontGlobalScale accesses, and legacy ImGui::Columns across src/ and test/.
 if command -v rg >/dev/null 2>&1; then
   if legacy_begin_child="$(rg -n '(ImGui::|\b)BeginChild\([^;]*,\s*(true|false)\s*[,)]' "$repo_root/src" "$repo_root/test" 2>&1)"; then
     failures+=("obsolete bool BeginChild borders arg found (use ImGuiChildFlags_*):
@@ -135,6 +135,10 @@ $legacy_begin_child")
   if legacy_font_scale="$(rg -n '(\.|->)FontGlobalScale\b' "$repo_root/src" "$repo_root/test" 2>&1)"; then
     failures+=("obsolete FontGlobalScale access found (use ImGui::GetStyle().FontScaleMain):
 $legacy_font_scale")
+  fi
+  if legacy_columns="$(rg -n '\bImGui::Columns\(' "$repo_root/src" "$repo_root/test" 2>&1)"; then
+    failures+=("legacy ImGui::Columns found (use ImGui::BeginTable):
+$legacy_columns")
   fi
 fi
 

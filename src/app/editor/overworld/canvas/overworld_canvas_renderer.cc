@@ -43,6 +43,7 @@
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
@@ -1049,11 +1050,14 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
 
   // Padding is read at BeginChild; pop it right away so the grid's tooltip
   // and context menu keep normal popup padding.
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-  const bool grid_visible = ImGui::BeginChild(
-      "##Tile16Grid", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None,
-      ImGuiWindowFlags_AlwaysVerticalScrollbar);
-  ImGui::PopStyleVar();
+  bool grid_visible = false;
+  {
+    gui::StyleVarGuard padding_guard(ImGuiStyleVar_WindowPadding,
+                                     ImVec2(0.0f, 0.0f));
+    grid_visible = ImGui::BeginChild("##Tile16Grid", ImVec2(0.0f, 0.0f),
+                                     ImGuiChildFlags_None,
+                                     ImGuiWindowFlags_AlwaysVerticalScrollbar);
+  }
   if (!grid_visible) {
     ImGui::EndChild();
     return absl::OkStatus();
@@ -1840,12 +1844,15 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
 
   // Padding is read at BeginChild; pop it right away so the grid's tooltip
   // and context menu keep normal popup padding.
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-  const bool grid_visible = ImGui::BeginChild(
-      "##AreaGraphicsGrid", ImVec2(0.0f, grid_height), ImGuiChildFlags_None,
-      ImGuiWindowFlags_AlwaysVerticalScrollbar |
-          ImGuiWindowFlags_HorizontalScrollbar);
-  ImGui::PopStyleVar();
+  bool grid_visible = false;
+  {
+    gui::StyleVarGuard padding_guard(ImGuiStyleVar_WindowPadding,
+                                     ImVec2(0.0f, 0.0f));
+    grid_visible = ImGui::BeginChild(
+        "##AreaGraphicsGrid", ImVec2(0.0f, grid_height), ImGuiChildFlags_None,
+        ImGuiWindowFlags_AlwaysVerticalScrollbar |
+            ImGuiWindowFlags_HorizontalScrollbar);
+  }
   if (grid_visible) {
     const ImVec2 grid_size = selector->GetGridContentSize();
     const float canvas_scale = editor_->current_gfx_canvas_.global_scale();

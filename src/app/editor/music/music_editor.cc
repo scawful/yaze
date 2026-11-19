@@ -837,47 +837,44 @@ void MusicEditor::DrawSongTrackerWindow(int song_index) {
       state.is_paused && (state.playing_song_index == song_index);
 
   // === Row 1: Playback Transport ===
-  if (!can_play)
-    ImGui::BeginDisabled();
+  {
+    gui::DisabledScope disabled_playback(!can_play);
 
-  // Play/Pause button with status indication
-  if (is_playing_this_song && !is_paused_this_song) {
-    auto sc = gui::GetSuccessButtonColors();
-    gui::StyleColorGuard btn_guard(
-        {{ImGuiCol_Button, sc.button}, {ImGuiCol_ButtonHovered, sc.hovered}});
-    if (ImGui::Button(ICON_MD_PAUSE " Pause")) {
-      music_player_->Pause();
+    // Play/Pause button with status indication
+    if (is_playing_this_song && !is_paused_this_song) {
+      auto sc = gui::GetSuccessButtonColors();
+      gui::StyleColorGuard btn_guard(
+          {{ImGuiCol_Button, sc.button}, {ImGuiCol_ButtonHovered, sc.hovered}});
+      if (ImGui::Button(ICON_MD_PAUSE " Pause")) {
+        music_player_->Pause();
+      }
+    } else if (is_paused_this_song) {
+      auto wc = gui::GetWarningButtonColors();
+      gui::StyleColorGuard btn_guard(
+          {{ImGuiCol_Button, wc.button}, {ImGuiCol_ButtonHovered, wc.hovered}});
+      if (ImGui::Button(ICON_MD_PLAY_ARROW " Resume")) {
+        music_player_->Resume();
+      }
+    } else {
+      if (ImGui::Button(ICON_MD_PLAY_ARROW " Play")) {
+        music_player_->PlaySong(song_index);
+      }
     }
-  } else if (is_paused_this_song) {
-    auto wc = gui::GetWarningButtonColors();
-    gui::StyleColorGuard btn_guard(
-        {{ImGuiCol_Button, wc.button}, {ImGuiCol_ButtonHovered, wc.hovered}});
-    if (ImGui::Button(ICON_MD_PLAY_ARROW " Resume")) {
-      music_player_->Resume();
+
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MD_STOP)) {
+      music_player_->Stop();
     }
-  } else {
-    if (ImGui::Button(ICON_MD_PLAY_ARROW " Play")) {
-      music_player_->PlaySong(song_index);
-    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(tr("Stop playback"));
   }
 
-  ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_STOP)) {
-    music_player_->Stop();
-  }
-  if (ImGui::IsItemHovered())
-    ImGui::SetTooltip(tr("Stop playback"));
-
-  if (!can_play) {
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip(tr("Audio not ready - initialize music player first"));
-    }
+  if (!can_play && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(tr("Audio not ready - initialize music player first"));
   }
 
   // Keyboard shortcuts (when window is focused)
-  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-      can_play) {
+  if (can_play && gui::EditorKeyGuard::CanProcessShortcuts()) {
     // Focused-window shortcuts remain as fallbacks; also registered with ShortcutManager.
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
       TogglePlayPause();
@@ -1152,28 +1149,26 @@ void MusicEditor::DrawToolset() {
   // Row 1: Transport controls and song info
   auto* song = music_bank_.GetSong(current_song_index_);
 
-  if (!can_play)
-    ImGui::BeginDisabled();
+  {
+    gui::DisabledScope disabled_playback(!can_play);
 
-  if (state.is_playing && !state.is_paused) {
-    if (gui::ThemedIconButton(ICON_MD_PAUSE, tr("Pause (Space)"), ImVec2(0, 0),
-                              true))
-      music_player_->Pause();
-  } else if (state.is_paused) {
-    if (gui::ThemedIconButton(ICON_MD_PLAY_ARROW, tr("Resume (Space)"),
-                              ImVec2(0, 0), true))
-      music_player_->Resume();
-  } else {
-    if (gui::ThemedIconButton(ICON_MD_PLAY_ARROW, tr("Play (Space)")))
-      music_player_->PlaySong(current_song_index_);
+    if (state.is_playing && !state.is_paused) {
+      if (gui::ThemedIconButton(ICON_MD_PAUSE, tr("Pause (Space)"),
+                                ImVec2(0, 0), true))
+        music_player_->Pause();
+    } else if (state.is_paused) {
+      if (gui::ThemedIconButton(ICON_MD_PLAY_ARROW, tr("Resume (Space)"),
+                                ImVec2(0, 0), true))
+        music_player_->Resume();
+    } else {
+      if (gui::ThemedIconButton(ICON_MD_PLAY_ARROW, tr("Play (Space)")))
+        music_player_->PlaySong(current_song_index_);
+    }
+
+    ImGui::SameLine();
+    if (gui::ThemedIconButton(ICON_MD_STOP, tr("Stop (Escape)")))
+      music_player_->Stop();
   }
-
-  ImGui::SameLine();
-  if (gui::ThemedIconButton(ICON_MD_STOP, tr("Stop (Escape)")))
-    music_player_->Stop();
-
-  if (!can_play)
-    ImGui::EndDisabled();
 
   // Song label with animated playing indicator
   ImGui::SameLine();
@@ -1241,15 +1236,12 @@ void MusicEditor::DrawToolset() {
 
   ImGui::SameLine();
   const bool rom_loaded = rom_ && rom_->is_loaded();
-  if (!rom_loaded) {
-    ImGui::BeginDisabled();
-  }
-  if (ImGui::Button(ICON_MD_REFRESH)) {
-    music_bank_.LoadFromRom(*rom_);
-    song_names_.clear();
-  }
-  if (!rom_loaded) {
-    ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled_reload(!rom_loaded);
+    if (ImGui::Button(ICON_MD_REFRESH)) {
+      music_bank_.LoadFromRom(*rom_);
+      song_names_.clear();
+    }
   }
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip(tr("Reload from ROM"));
@@ -1683,18 +1675,15 @@ void MusicEditor::DrawAsmPopups() {
     }
 
     bool can_import = asm_import_target_index_ >= 0 && !asm_buffer_.empty();
-    if (!can_import) {
-      ImGui::BeginDisabled();
-    }
-    if (ImGui::Button(tr("Import"))) {
-      if (ImportAsmBufferToSong(asm_import_target_index_)) {
-        show_asm_import_popup_ = false;
-        asm_import_target_index_ = -1;
-        ImGui::CloseCurrentPopup();
+    {
+      gui::DisabledScope disabled_import(!can_import);
+      if (ImGui::Button(tr("Import"))) {
+        if (ImportAsmBufferToSong(asm_import_target_index_)) {
+          show_asm_import_popup_ = false;
+          asm_import_target_index_ = -1;
+          ImGui::CloseCurrentPopup();
+        }
       }
-    }
-    if (!can_import) {
-      ImGui::EndDisabled();
     }
 
     ImGui::SameLine();

@@ -396,16 +396,17 @@ bool PlanningEditor::DrawPlanHeader() {
   }
   ImGui::TextDisabled("%s", plan_path_.c_str());
   ImGui::SameLine();
-  ImGui::BeginDisabled(!dirty_);
-  if (ImGui::SmallButton(ICON_MD_SAVE " Save plan")) {
-    absl::Status status = Save();
-    if (dependencies_.toast_manager) {
-      dependencies_.toast_manager->Show(
-          status.ok() ? "Plan saved" : std::string(status.message()),
-          status.ok() ? ToastType::kSuccess : ToastType::kError);
+  {
+    gui::DisabledScope save_disabled(!dirty_);
+    if (ImGui::SmallButton(ICON_MD_SAVE " Save plan")) {
+      absl::Status status = Save();
+      if (dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(
+            status.ok() ? "Plan saved" : std::string(status.message()),
+            status.ok() ? ToastType::kSuccess : ToastType::kError);
+      }
     }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
   if (ImGui::SmallButton(ICON_MD_REFRESH " Reload")) {
     if (dirty_) {
@@ -502,7 +503,7 @@ void PlanningEditor::DrawMilestones() {
     ImGui::TableHeadersRow();
     for (size_t i = 0; i < plan_->milestones.size(); ++i) {
       auto& m = plan_->milestones[i];
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope row_id(static_cast<int>(i));
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
       ImGui::SetNextItemWidth(-1);
@@ -524,7 +525,6 @@ void PlanningEditor::DrawMilestones() {
       if (StatusCombo("##status", &m.status, kMilestoneStatuses)) {
         MarkDirty();
       }
-      ImGui::PopID();
     }
     ImGui::EndTable();
   }
@@ -555,7 +555,7 @@ void PlanningEditor::DrawRouteStrip() {
       ImGui::TextDisabled(ICON_MD_CHEVRON_RIGHT);
       ImGui::SameLine(0, 2);
     }
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope step_id(static_cast<int>(i));
     const bool selected = selected_step_ == static_cast<int>(i);
     {
       std::optional<gui::StyleColorGuard> selected_guard;
@@ -571,7 +571,6 @@ void PlanningEditor::DrawRouteStrip() {
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s\n%s", step.title.c_str(), step.note.c_str());
     }
-    ImGui::PopID();
   }
   ImGui::EndChild();
   if (selected_step_ >= 0 &&
@@ -598,7 +597,7 @@ void PlanningEditor::DrawDecisionQueue() {
           .c_str());
   for (size_t i = 0; i < plan_->decisions.size(); ++i) {
     auto& d = plan_->decisions[i];
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope decision_id(static_cast<int>(i));
     const bool is_open = d.status.empty() || d.status == "open";
     std::string header = d.priority > 0
                              ? absl::StrFormat("%d. %s", d.priority, d.title)
@@ -634,7 +633,6 @@ void PlanningEditor::DrawDecisionQueue() {
       DrawAgentObservation("decision:" + d.id);
       ImGui::TreePop();
     }
-    ImGui::PopID();
   }
   if (ImGui::SmallButton(ICON_MD_ADD " Decision")) {
     core::PlanDecision d;
@@ -653,7 +651,7 @@ void PlanningEditor::DrawReferences() {
   ImGui::SeparatorText(ICON_MD_EVENT_NOTE " References");
   for (size_t i = 0; i < plan_->references.size(); ++i) {
     const auto& r = plan_->references[i];
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope ref_id(static_cast<int>(i));
     ImGui::BulletText("%s", r.label.c_str());
     if (!r.author.empty() || !r.date.empty()) {
       ImGui::SameLine();
@@ -668,7 +666,6 @@ void PlanningEditor::DrawReferences() {
         ImGui::SetTooltip("Copy path: %s", r.path.c_str());
       }
     }
-    ImGui::PopID();
   }
 }
 
@@ -705,7 +702,7 @@ void PlanningEditor::DrawStepList() {
       ImGui::SeparatorText(step.group.c_str());
       last_group = step.group;
     }
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope step_id(static_cast<int>(i));
     if (ImGui::Selectable(absl::StrFormat("%zu. %s  %s", i + 1, StepLabel(step),
                                           step.code.empty() ? "" : step.title)
                               .c_str(),
@@ -726,7 +723,6 @@ void PlanningEditor::DrawStepList() {
       }
       ImGui::EndDragDropTarget();
     }
-    ImGui::PopID();
   }
   ImGui::EndChild();
   if (move_from >= 0 && move_to >= 0 && move_from != move_to) {
@@ -830,7 +826,7 @@ void PlanningEditor::DrawStepDetail() {
     return;
   }
   auto& step = steps[selected_step_];
-  ImGui::PushID("step_detail");
+  gui::IdScope detail_id("step_detail");
   if (step_id_edit_for_ != step.id) {
     // A different step is selected. Commit an edit still pending on the old
     // one (focus left the field by selecting another step), then reseed.
@@ -884,7 +880,6 @@ void PlanningEditor::DrawStepDetail() {
     ImGui::OpenPopup(kRemoveConfirmPopupId);
   }
   DrawRemovalConfirm();
-  ImGui::PopID();
 }
 
 void PlanningEditor::DrawItems() {
@@ -924,7 +919,7 @@ void PlanningEditor::DrawItems() {
       if (items_at_step_only_ && !step_id.empty() && item.step != step_id) {
         continue;
       }
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope row_id(static_cast<int>(i));
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
       if (ImGui::Selectable(item.name.c_str(),
@@ -943,7 +938,6 @@ void PlanningEditor::DrawItems() {
       gui::ColoredText(item.status.c_str(), StatusColor(item.status));
       ImGui::TableNextColumn();
       ImGui::TextUnformatted(item.where.c_str());
-      ImGui::PopID();
     }
     ImGui::EndTable();
   }
@@ -953,7 +947,7 @@ void PlanningEditor::DrawItems() {
   }
   auto& item = items[selected_item_];
   ImGui::SeparatorText(item.name.c_str());
-  ImGui::PushID("item_detail");
+  gui::IdScope item_detail_id("item_detail");
   if (ImGui::InputText("Name", &item.name)) {
     MarkDirty();
   }
@@ -999,7 +993,6 @@ void PlanningEditor::DrawItems() {
     ImGui::OpenPopup(kRemoveConfirmPopupId);
   }
   DrawRemovalConfirm();
-  ImGui::PopID();
 }
 
 void PlanningEditor::DrawAgentStatus() {
@@ -1042,7 +1035,7 @@ void PlanningEditor::DrawAgentObservation(const std::string& key) {
   if (obs == nullptr) {
     return;
   }
-  ImGui::PushID(key.c_str());
+  gui::IdScope obs_id(key.c_str());
   ImGui::SeparatorText(ICON_MD_SMART_TOY " Agent status");
   const std::string state = JsonString(*obs, "state", "");
   if (!state.empty()) {
@@ -1075,7 +1068,6 @@ void PlanningEditor::DrawAgentObservation(const std::string& key) {
       "yours",
       JsonString(*obs, "agent", "").c_str(),
       JsonString(*obs, "observed_utc", "").c_str());
-  ImGui::PopID();
 }
 
 void PlanningEditor::DrawTargets(const std::vector<std::string>& targets,
@@ -1083,12 +1075,12 @@ void PlanningEditor::DrawTargets(const std::vector<std::string>& targets,
   if (targets.empty()) {
     return;
   }
-  ImGui::PushID(id);
+  gui::IdScope targets_id(id);
   for (size_t i = 0; i < targets.size(); ++i) {
     if (i > 0) {
       ImGui::SameLine();
     }
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope item_id(static_cast<int>(i));
     const core::PlanTarget target = core::PlanTarget::Parse(targets[i]);
     if (target.NumericId() >= 0) {
       if (ImGui::SmallButton(targets[i].c_str())) {
@@ -1097,9 +1089,7 @@ void PlanningEditor::DrawTargets(const std::vector<std::string>& targets,
     } else {
       ImGui::TextDisabled("%s", targets[i].c_str());
     }
-    ImGui::PopID();
   }
-  ImGui::PopID();
 }
 
 void PlanningEditor::OpenTarget(const std::string& text) {
@@ -1322,7 +1312,7 @@ void PlanningEditor::DrawOpsQueueTable(
 
     for (int index : visible) {
       const auto& item = snapshot.queue_items[static_cast<size_t>(index)];
-      ImGui::PushID(index);
+      gui::IdScope row_id(index);
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
       ImGui::TextUnformatted(item.id.c_str());
@@ -1347,7 +1337,6 @@ void PlanningEditor::DrawOpsQueueTable(
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Seed Agent Runner with this queue item");
       }
-      ImGui::PopID();
     }
     ImGui::EndTable();
   }
@@ -1409,13 +1398,12 @@ void PlanningEditor::DrawOpsPlanHealth(
                         val.issues.size())) {
       for (size_t i = 0; i < val.issues.size(); ++i) {
         const auto& issue = val.issues[i];
-        ImGui::PushID(static_cast<int>(i));
+        gui::IdScope issue_id(static_cast<int>(i));
         const ImVec4 col = issue.severity == "error" ? gui::GetErrorColor()
                                                      : gui::GetWarningColor();
         gui::ColoredTextF(col, "[%s/%s] %s: %s", issue.severity.c_str(),
                           issue.code.c_str(), issue.target.c_str(),
                           issue.message.c_str());
-        ImGui::PopID();
       }
       ImGui::TreePop();
     }

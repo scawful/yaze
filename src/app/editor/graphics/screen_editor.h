@@ -121,7 +121,6 @@ class ScreenEditor : public Editor {
   void DrawInventoryItemIcons();
   void DrawMenuTilemapEditor();
   void DrawToolset();
-  void DrawDungeonMapToolset();
   void DrawInventoryToolset();
 
   // Title screen layer editing

@@ -69,13 +69,12 @@ void OverworldItemListPanel::Draw(bool* p_open) {
   }
   // Selecting this right-hand window starts item placement. Insert Item uses
   // the catalog popup instead.
-  static bool was_focused = false;
   const bool focused =
       ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-  if (focused && !was_focused) {
+  if (focused && !was_focused_) {
     ow_editor->SetEntityEditMode(EntityEditMode::ITEMS);
   }
-  was_focused = focused;
+  was_focused_ = focused;
 
   auto* items = ow_editor->overworld().mutable_all_items();
   if (!items) {
@@ -83,23 +82,18 @@ void OverworldItemListPanel::Draw(bool* p_open) {
     return;
   }
 
-  static char filter_buffer[64] = "";
-  static bool current_world_only = true;
-  static bool current_map_only = false;
-  static int sort_mode = 0;  // 0=Map+Pos, 1=ID, 2=Name
-
   ImGui::InputTextWithHint("##ItemFilter", ICON_MD_FILTER_ALT " Filter items",
-                           filter_buffer, sizeof(filter_buffer));
+                           filter_buffer_, sizeof(filter_buffer_));
   ImGui::SameLine();
-  ImGui::Checkbox(tr("World"), &current_world_only);
+  ImGui::Checkbox(tr("World"), &current_world_only_);
   ImGui::SameLine();
-  ImGui::Checkbox(tr("Map"), &current_map_only);
+  ImGui::Checkbox(tr("Map"), &current_map_only_);
 
   const char* sort_modes[] = {"Map + Position", "Item ID", "Name"};
   ImGui::SetNextItemWidth(180.0f);
-  ImGui::Combo(tr("Sort"), &sort_mode, sort_modes, IM_ARRAYSIZE(sort_modes));
+  ImGui::Combo(tr("Sort"), &sort_mode_, sort_modes, IM_ARRAYSIZE(sort_modes));
 
-  const std::string lowered_filter = ToLower(std::string(filter_buffer));
+  const std::string lowered_filter = ToLower(std::string(filter_buffer_));
   std::vector<size_t> filtered_indices;
   filtered_indices.reserve(items->size());
 
@@ -111,10 +105,10 @@ void OverworldItemListPanel::Draw(bool* p_open) {
     if (item.deleted) {
       continue;
     }
-    if (current_world_only && (item.room_map_id_ / 0x40) != current_world) {
+    if (current_world_only_ && (item.room_map_id_ / 0x40) != current_world) {
       continue;
     }
-    if (current_map_only && item.room_map_id_ != current_map) {
+    if (current_map_only_ && item.room_map_id_ != current_map) {
       continue;
     }
     if (!MatchesItemFilter(item, lowered_filter)) {
@@ -156,7 +150,7 @@ void OverworldItemListPanel::Draw(bool* p_open) {
     return sort_by_map_pos(lhs, rhs);
   };
 
-  switch (sort_mode) {
+  switch (sort_mode_) {
     case 1:
       std::sort(filtered_indices.begin(), filtered_indices.end(), sort_by_id);
       break;

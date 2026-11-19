@@ -138,15 +138,13 @@ void Tile16Editor::DrawOverworldMenuItems() {
 
 absl::Status Tile16Editor::UpdateTile16Edit() {
   absl::Status draw_status;
-  static bool show_advanced_controls = false;
-  static bool show_debug_info = false;
 
   gui::StyleVarGuard header_var_guard(
       {{ImGuiStyleVar_FramePadding, ImVec2(8, 4)},
        {ImGuiStyleVar_ItemSpacing, ImVec2(8, 4)}});
 
   draw_status.Update(
-      DrawCompactActionStatusRow(&show_debug_info, &show_advanced_controls));
+      DrawCompactActionStatusRow(&show_debug_info_, &show_advanced_controls_));
 
   ImGui::Separator();
 
@@ -177,7 +175,7 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
       gui::LayoutHelpers::SectionHeader(tr("Tile16 Editor"));
       draw_status.Update(DrawTile16NavigationHeader(total_tiles));
       draw_status.Update(DrawTile16EditorWorkbenchColumn(
-          show_debug_info, show_advanced_controls));
+          show_debug_info_, show_advanced_controls_));
       ImGui::EndGroup();
 
       ImGui::TableNextRow();
@@ -199,7 +197,7 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
       gui::LayoutHelpers::SectionHeader(tr("Tile16 Editor"));
       draw_status.Update(DrawTile16NavigationHeader(total_tiles));
       draw_status.Update(DrawTile16EditorWorkbenchColumn(
-          show_debug_info, show_advanced_controls));
+          show_debug_info_, show_advanced_controls_));
       ImGui::EndGroup();
     }
 
@@ -279,7 +277,7 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip(tr("Last page"));
 
-  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+  if (gui::EditorKeyGuard::CanProcessShortcuts()) {
     if (ImGui::IsKeyPressed(ImGuiKey_PageUp)) {
       int new_tile = std::max(
           0, session_.current_tile16() - Tile16EditSession::kTilesPerPage);
@@ -302,7 +300,7 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
       session_.set_scroll_to_current(true);
     }
 
-    if (!ImGui::GetIO().KeyCtrl) {
+    if (!gui::EditorKeyGuard::IsModifierHeld()) {
       if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) &&
           session_.current_tile16() > 0) {
         RequestTileSwitch(session_.current_tile16() - 1);
@@ -769,28 +767,30 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
       next_action_cell();
       const bool can_undo = session_.CanUndo();
       const std::string undo_step = session_.UndoDescription();
-      ImGui::BeginDisabled(!can_undo);
-      if (ImGui::Button(tr("Undo"),
-                        ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-        action_status = Undo();
+      {
+        gui::DisabledScope undo_disabled(!can_undo);
+        if (ImGui::Button(tr("Undo"),
+                          ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+          action_status = Undo();
+        }
+        if (can_undo && ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("Undo: %s", undo_step.c_str());
+        }
       }
-      if (can_undo && ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Undo: %s", undo_step.c_str());
-      }
-      ImGui::EndDisabled();
 
       next_action_cell();
       const bool can_redo = session_.CanRedo();
       const std::string redo_step = session_.RedoDescription();
-      ImGui::BeginDisabled(!can_redo);
-      if (ImGui::Button(tr("Redo"),
-                        ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-        action_status = Redo();
+      {
+        gui::DisabledScope redo_disabled(!can_redo);
+        if (ImGui::Button(tr("Redo"),
+                          ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+          action_status = Redo();
+        }
+        if (can_redo && ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("Redo: %s", redo_step.c_str());
+        }
       }
-      if (can_redo && ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Redo: %s", redo_step.c_str());
-      }
-      ImGui::EndDisabled();
 
       next_action_cell();
       const char* advanced_label = *show_advanced_controls
@@ -849,37 +849,37 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
       bool is_current = (session_.current_palette() == i);
 
       // Modern button styling with better visual hierarchy
-      ImGui::PushID(i);
+      {
+        gui::IdScope palette_btn_id(i);
 
-      const gui::ButtonColorSet& palette_button_colors =
-          is_current ? selected_button_colors : default_button_colors;
-      const ImVec4 palette_button_border =
-          is_current ? gui::GetSuccessColor()
-                     : gui::GetThemeColor(ImGuiCol_Border);
-      gui::StyleColorGuard palette_btn_colors(
-          {{ImGuiCol_Button, palette_button_colors.button},
-           {ImGuiCol_ButtonHovered, palette_button_colors.hovered},
-           {ImGuiCol_ButtonActive, palette_button_colors.active},
-           {ImGuiCol_Border, palette_button_border}});
-      gui::StyleVarGuard palette_btn_border(ImGuiStyleVar_FrameBorderSize,
-                                            1.0f);
+        const gui::ButtonColorSet& palette_button_colors =
+            is_current ? selected_button_colors : default_button_colors;
+        const ImVec4 palette_button_border =
+            is_current ? gui::GetSuccessColor()
+                       : gui::GetThemeColor(ImGuiCol_Border);
+        gui::StyleColorGuard palette_btn_colors(
+            {{ImGuiCol_Button, palette_button_colors.button},
+             {ImGuiCol_ButtonHovered, palette_button_colors.hovered},
+             {ImGuiCol_ButtonActive, palette_button_colors.active},
+             {ImGuiCol_Border, palette_button_border}});
+        gui::StyleVarGuard palette_btn_border(ImGuiStyleVar_FrameBorderSize,
+                                              1.0f);
 
-      if (ImGui::Button(absl::StrFormat("%d", i).c_str(),
-                        ImVec2(button_size, button_size))) {
-        if (session_.current_palette() != i) {
-          session_.set_current_palette(i);
-          auto status = RefreshAllPalettes();
-          if (!status.ok()) {
-            util::logf("Failed to refresh palettes: %s",
-                       status.message().data());
-          } else {
-            util::logf("Palette successfully changed to %d",
-                       session_.current_palette());
+        if (ImGui::Button(absl::StrFormat("%d", i).c_str(),
+                          ImVec2(button_size, button_size))) {
+          if (session_.current_palette() != i) {
+            session_.set_current_palette(i);
+            auto status = RefreshAllPalettes();
+            if (!status.ok()) {
+              util::logf("Failed to refresh palettes: %s",
+                         status.message().data());
+            } else {
+              util::logf("Palette successfully changed to %d",
+                         session_.current_palette());
+            }
           }
         }
       }
-
-      ImGui::PopID();
 
       // Right-click menu. Applying to all quadrants rewrites the tile's
       // per-quadrant palettes, so it confirms instead of firing on RMB.
@@ -966,7 +966,7 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
       const bool matches_brush =
           (quadrant_palette == session_.current_palette());
 
-      ImGui::PushID(100 + q);
+      gui::IdScope quadrant_btn_id(100 + q);
       const gui::ButtonColorSet& quadrant_button_colors =
           is_active_quadrant ? active_quadrant_colors
                              : (matches_brush ? selected_button_colors
@@ -1020,8 +1020,6 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
         ImGui::TextDisabled(tr("Keys 1..4: focus TL/TR/BL/BR"));
         ImGui::EndTooltip();
       }
-
-      ImGui::PopID();
     }
 
     const gfx::TileInfo& active_info =
@@ -1268,11 +1266,7 @@ void Tile16Editor::DrawPaletteSettings() {
       Text(tr("Sheet-Specific Fixes:"));
 
       // Sheet-specific palette fixes
-      static bool fix_sheet_0 = true;
-      static bool fix_sprite_sheets = true;
-      static bool use_transparent_for_terrain = false;
-
-      if (Checkbox(tr("Fix Sheet 0 (Trees)"), &fix_sheet_0)) {
+      if (Checkbox(tr("Fix Sheet 0 (Trees)"), &fix_sheet_0_)) {
         auto reload_result = LoadTile8();
         if (!reload_result.ok()) {
           Text(tr("Error reloading: %s"), reload_result.message().data());
@@ -1281,7 +1275,7 @@ void Tile16Editor::DrawPaletteSettings() {
       HOVER_HINT(
           "Use direct palette for sheet 0 instead of transparent palette");
 
-      if (Checkbox(tr("Fix Sprite Sheets"), &fix_sprite_sheets)) {
+      if (Checkbox(tr("Fix Sprite Sheets"), &fix_sprite_sheets_)) {
         auto reload_result = LoadTile8();
         if (!reload_result.ok()) {
           Text(tr("Error reloading: %s"), reload_result.message().data());
@@ -1290,7 +1284,7 @@ void Tile16Editor::DrawPaletteSettings() {
       HOVER_HINT("Use direct palette for sprite graphics sheets");
 
       if (Checkbox(tr("Transparent for Terrain"),
-                   &use_transparent_for_terrain)) {
+                   &use_transparent_for_terrain_)) {
         auto reload_result = LoadTile8();
         if (!reload_result.ok()) {
           Text(tr("Error reloading: %s"), reload_result.message().data());
@@ -1362,24 +1356,22 @@ void Tile16Editor::DrawPaletteSettings() {
         }
 
         // Quick palette application
-        static int quick_group = 0;
-        static int quick_index = 0;
-
-        SliderInt(tr("ROM Group"), &quick_group, 0, 6);
-        SliderInt(tr("Palette Index"), &quick_index, 0, 7);
+        SliderInt(tr("ROM Group"), &quick_group_, 0, 6);
+        SliderInt(tr("Palette Index"), &quick_index_, 0, 7);
 
         if (Button(tr("Apply to Tile8 Source"))) {
-          if (tile8_source_canvas_.ApplyROMPalette(quick_group, quick_index)) {
+          if (tile8_source_canvas_.ApplyROMPalette(quick_group_,
+                                                   quick_index_)) {
             util::logf("Applied ROM palette group %d, index %d to Tile8 source",
-                       quick_group, quick_index);
+                       quick_group_, quick_index_);
           }
         }
         SameLine();
         if (Button(tr("Apply to Tile16 Editor"))) {
-          if (tile16_edit_canvas_.ApplyROMPalette(quick_group, quick_index)) {
+          if (tile16_edit_canvas_.ApplyROMPalette(quick_group_, quick_index_)) {
             util::logf(
                 "Applied ROM palette group %d, index %d to Tile16 editor",
-                quick_group, quick_index);
+                quick_group_, quick_index_);
           }
         }
       }
@@ -1391,7 +1383,7 @@ void Tile16Editor::DrawPaletteSettings() {
 void Tile16Editor::DrawScratchSpace() {
   Text(tr("Layout Scratch:"));
   for (int i = 0; i < 4; ++i) {
-    ImGui::PushID(i);
+    gui::IdScope slot_id(i);
     std::string slot_name = "S" + std::to_string(i + 1);
 
     if (Button((slot_name + " Save").c_str(), ImVec2(70, 20))) {
@@ -1400,18 +1392,14 @@ void Tile16Editor::DrawScratchSpace() {
     SameLine();
 
     bool can_load = session_.layout_scratch(i).in_use;
-    if (!can_load) {
-      ImGui::BeginDisabled();
-    }
-    if (Button((slot_name + " Load").c_str(), ImVec2(70, 20)) && can_load) {
-      status_ = LoadLayoutFromScratch(i);
-    }
-    if (!can_load) {
-      ImGui::EndDisabled();
+    {
+      gui::DisabledScope load_disabled(!can_load);
+      if (Button((slot_name + " Load").c_str(), ImVec2(70, 20)) && can_load) {
+        status_ = LoadLayoutFromScratch(i);
+      }
     }
     SameLine();
     TextDisabled("%s", session_.layout_scratch(i).name.c_str());
-    ImGui::PopID();
   }
 }
 
@@ -1427,7 +1415,7 @@ void Tile16Editor::DrawManualTile8Inputs() {
     const char* names[] = {"Top left", "Top right", "Bottom left",
                            "Bottom right"};
     for (int q = 0; q < 4; ++q) {
-      ImGui::PushID(q);
+      gui::IdScope quadrant_id(q);
       ImGui::SeparatorText(names[q]);
       auto& info = TileInfoForQuadrant(&edited, q);
       int id = info.id_;
@@ -1445,7 +1433,6 @@ void Tile16Editor::DrawManualTile8Inputs() {
       changed |= ImGui::Checkbox("Y Flip", &info.vertical_mirror_);
       ImGui::SameLine();
       changed |= ImGui::Checkbox("Priority", &info.over_);
-      ImGui::PopID();
     }
     if (changed)
       status_ = ReplaceCurrentTile(edited, manual_edit_group_);

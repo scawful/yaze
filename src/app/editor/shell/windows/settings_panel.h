@@ -4,6 +4,7 @@
 #include <array>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -195,6 +196,16 @@ class SettingsPanel : public Editor {
   Scope active_scope_ = Scope::kApplication;
   std::string active_category_ = "appearance";
   std::array<char, 128> settings_search_{};
+
+  // Transient UI state (isolated per SettingsPanel instance).
+  int selected_root_index_ = -1;
+  std::string new_root_path_;
+  int selected_host_index_ = -1;
+  std::string tailscale_host_;
+  int selected_model_path_ = -1;
+  std::string new_model_path_;
+  std::unordered_map<std::string, std::string> global_shortcut_editing_;
+  std::unordered_map<std::string, std::string> editor_shortcut_editing_;
 };
 
 }  // namespace editor

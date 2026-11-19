@@ -17,6 +17,7 @@
 #include "app/editor/system/session/user_settings.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/background_renderer.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
@@ -993,13 +994,16 @@ void LayoutManager::DrawEditorHost() {
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
       ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus |
       ImGuiWindowFlags_NoNavFocus;
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-  if (ImGui::Begin(kEditorHostWindowName, nullptr, kHostFlags)) {
-    editor_host_size_ = ImGui::GetContentRegionAvail();
+  {
+    gui::StyleVarGuard host_vars({
+        {ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f)},
+        {ImGuiStyleVar_WindowBorderSize, 0.0f},
+        {ImGuiStyleVar_WindowRounding, 0.0f},
+    });
+    if (ImGui::Begin(kEditorHostWindowName, nullptr, kHostFlags)) {
+      editor_host_size_ = ImGui::GetContentRegionAvail();
+    }
   }
-  ImGui::PopStyleVar(3);
 
   // Inactive editor trees stay alive so their panels keep their nodes.
   const ImGuiID active_id = ActiveEditorDockspaceId();

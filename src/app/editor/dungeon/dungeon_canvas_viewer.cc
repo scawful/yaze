@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "app/editor/dungeon/dungeon_connection_edit.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "zelda3/dungeon/dimension_service.h"
 
@@ -434,11 +435,13 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
 
   // Workbench, Standalone, and Compare share one fitted, centered viewport.
   // Free navigation belongs to Overview, not an ImGui bitmap scrollbar.
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-  const bool viewport_visible = ImGui::BeginChild(
-      "##DungeonRoomViewport", ImVec2(0, 0), ImGuiChildFlags_None,
-      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-  ImGui::PopStyleVar();
+  bool viewport_visible = false;
+  {
+    gui::StyleVarGuard padding_guard(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    viewport_visible = ImGui::BeginChild(
+        "##DungeonRoomViewport", ImVec2(0, 0), ImGuiChildFlags_None,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+  }
   if (!viewport_visible) {
     ImGui::EndChild();
     return;

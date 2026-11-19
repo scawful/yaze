@@ -10,6 +10,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "zelda3/music/song_data.h"
 
@@ -1227,14 +1228,18 @@ void PianoRollView::DrawNotes(ImDrawList* draw_list, const MusicSong* song,
         // Draw resize handles for larger notes
         if (w > 10) {
           float handle_w = 4.0f;
+          const ImU32 handle_color = ImGui::GetColorU32(
+              gui::ConvertColorToImVec4(gui::ThemeManager::Get()
+                                            .GetCurrentTheme()
+                                            .text_primary.WithAlpha(0.16f)));
           // Left handle indicator
           draw_list->AddRectFilled(ImVec2(p_min.x, p_min.y),
                                    ImVec2(p_min.x + handle_w, p_max.y),
-                                   IM_COL32(255, 255, 255, 40), 2.0f);
+                                   handle_color, 2.0f);
           // Right handle indicator
           draw_list->AddRectFilled(ImVec2(p_max.x - handle_w, p_min.y),
-                                   ImVec2(p_max.x, p_max.y),
-                                   IM_COL32(255, 255, 255, 40), 2.0f);
+                                   ImVec2(p_max.x, p_max.y), handle_color,
+                                   2.0f);
         }
 
         if (hovered) {
@@ -1264,16 +1269,12 @@ void PianoRollView::DrawPlaybackCursor(ImDrawList* draw_list,
   float cursor_x = grid_origin.x + local_tick * pixels_per_tick_;
 
   // Different colors for playing vs paused state
-  ImU32 cursor_color, glow_color;
-  if (is_paused_) {
-    // Orange/amber for paused state
-    cursor_color = IM_COL32(255, 180, 50, 255);
-    glow_color = IM_COL32(255, 180, 50, 80);
-  } else {
-    // Bright red for active playback
-    cursor_color = IM_COL32(255, 100, 100, 255);
-    glow_color = IM_COL32(255, 100, 100, 80);
-  }
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const gui::Color cursor_base = is_paused_ ? theme.warning : theme.error;
+  const ImU32 cursor_color =
+      ImGui::GetColorU32(gui::ConvertColorToImVec4(cursor_base));
+  const ImU32 glow_color = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(cursor_base.WithAlpha(0.31f)));
 
   // Glow layer (thicker, semi-transparent)
   draw_list->AddLine(ImVec2(cursor_x, grid_origin.y),

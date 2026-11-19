@@ -145,11 +145,11 @@ absl::Status SpriteEditor::Update() {
 
 void SpriteEditor::HandleEditorShortcuts() {
   // These keys are editor-wide, so they act only while one of this editor's
-  // panels has focus and no text field is taking input.
+  // panels has focus and no text field or popup is taking input.
   const bool panel_focused = shortcut_focus_;
   shortcut_focus_ = false;
   const ImGuiIO& io = ImGui::GetIO();
-  if (!panel_focused || io.WantTextInput) {
+  if (!panel_focused || !gui::EditorKeyGuard::CanProcessShortcuts(false)) {
     return;
   }
 
@@ -159,7 +159,7 @@ void SpriteEditor::HandleEditorShortcuts() {
   }
 
   // Frame navigation
-  const bool bare_keys = !io.KeyCtrl && !io.KeyAlt && !io.KeySuper;
+  const bool bare_keys = !gui::EditorKeyGuard::IsModifierHeld();
   if (const auto* sprite = current_custom_sprite(); sprite && bare_keys) {
     const int frame_count = static_cast<int>(sprite->editor.Frames.size());
     int step = 0;

@@ -13,8 +13,11 @@
 #include "app/editor/hack/workflow/hack_workflow_backend.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/emu/mesen/mesen_client_registry.h"
+#include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "core/hack_manifest.h"
 #include "core/oracle_progression.h"
 #include "core/oracle_progression_loader.h"
@@ -163,7 +166,7 @@ class ProgressionDashboardPanel : public WindowContent {
     }
 
     if (!last_srm_error_.empty()) {
-      ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), tr("Error: %s"),
+      ImGui::TextColored(gui::GetErrorColor(), tr("Error: %s"),
                          last_srm_error_.c_str());
     }
 
@@ -177,7 +180,7 @@ class ProgressionDashboardPanel : public WindowContent {
     ImGui::Text(tr("Live SRAM (Mesen2)"));
     ImGui::SameLine();
     if (connected) {
-      ImGui::TextColored(ImVec4(0.25f, 0.85f, 0.35f, 1.0f), tr("Connected"));
+      ImGui::TextColored(gui::GetSuccessColor(), tr("Connected"));
     } else {
       ImGui::TextDisabled(tr("Disconnected"));
     }
@@ -200,7 +203,7 @@ class ProgressionDashboardPanel : public WindowContent {
     }
 
     if (!live_sync_error_.empty()) {
-      ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.35f, 1.0f), tr("Live sync: %s"),
+      ImGui::TextColored(gui::GetWarningColor(), tr("Live sync: %s"),
                          live_sync_error_.c_str());
     }
   }
@@ -231,20 +234,21 @@ class ProgressionDashboardPanel : public WindowContent {
     ImGui::Text(tr("Crystal Tracker"));
     ImGui::Spacing();
 
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     float item_width = 44.0f;
 
     for (int d = 1; d <= 7; ++d) {
       uint8_t mask = core::OracleProgressionState::GetCrystalMask(d);
       bool complete = (state_.crystal_bitfield & mask) != 0;
 
-      ImVec4 color = complete ? ImVec4(0.2f, 0.8f, 0.3f, 1.0f)   // green
-                              : ImVec4(0.3f, 0.3f, 0.3f, 0.6f);  // gray
+      const gui::Color color =
+          complete ? theme.success : theme.surface.WithAlpha(0.6f);
 
       {
         gui::StyleColorGuard crystal_guard(
-            {{ImGuiCol_Button, color},
+            {{ImGuiCol_Button, gui::ConvertColorToImVec4(color)},
              {ImGuiCol_ButtonHovered,
-              ImVec4(color.x + 0.1f, color.y + 0.1f, color.z + 0.1f, 1.0f)}});
+              gui::ConvertColorToImVec4(color.Lighter(0.1f))}});
 
         char label[8];
         snprintf(label, sizeof(label), "D%d", d);
@@ -265,6 +269,16 @@ class ProgressionDashboardPanel : public WindowContent {
     ImGui::Text(tr("Game State"));
     ImGui::Spacing();
 
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    const ImU32 active_fill = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.info.WithAlpha(0.86f)));
+    const ImU32 inactive_fill = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.surface.WithAlpha(0.71f)));
+    const ImU32 border_col =
+        ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.border));
+    const ImU32 text_col =
+        ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.text_primary));
+
     // Phase labels
     const char* phases[] = {"Start", "Loom Beach", "Kydrog Complete",
                             "Farore Rescued"};
@@ -280,15 +294,14 @@ class ProgressionDashboardPanel : public WindowContent {
       ImVec2 seg_min(bar_pos.x + segment * i, bar_pos.y);
       ImVec2 seg_max(bar_pos.x + segment * (i + 1), bar_pos.y + 24.0f);
 
-      ImU32 fill = (i <= state_.game_state) ? IM_COL32(60, 140, 200, 220)
-                                            : IM_COL32(50, 50, 50, 180);
+      ImU32 fill = (i <= state_.game_state) ? active_fill : inactive_fill;
 
       draw_list->AddRectFilled(seg_min, seg_max, fill, 3.0f);
-      draw_list->AddRect(seg_min, seg_max, IM_COL32(80, 80, 80, 255), 3.0f);
+      draw_list->AddRect(seg_min, seg_max, border_col, 3.0f);
 
       // Label
       ImVec2 text_pos(seg_min.x + 4, seg_min.y + 4);
-      draw_list->AddText(text_pos, IM_COL32(220, 220, 220, 255), phases[i]);
+      draw_list->AddText(text_pos, text_col, phases[i]);
     }
 
     ImGui::Dummy(ImVec2(0, 30));
@@ -298,6 +311,8 @@ class ProgressionDashboardPanel : public WindowContent {
   void DrawDungeonGrid() {
     ImGui::Text(tr("Dungeon Completion"));
     ImGui::Spacing();
+
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
     struct DungeonInfo {
       const char* label;
@@ -312,24 +327,26 @@ class ProgressionDashboardPanel : public WindowContent {
         {"SOP Shrine of Power", 0}, {"SOW Shrine of Wisdom", 0},
     };
 
-    ImGui::Columns(2, "dungeon_grid", false);
-    for (const auto& dungeon : dungeons) {
-      bool complete = false;
-      if (dungeon.number >= 1 && dungeon.number <= 7) {
-        complete = state_.IsDungeonComplete(dungeon.number);
-      }
+    if (ImGui::BeginTable("dungeon_grid", 2,
+                          ImGuiTableFlags_SizingStretchSame)) {
+      for (const auto& dungeon : dungeons) {
+        bool complete = false;
+        if (dungeon.number >= 1 && dungeon.number <= 7) {
+          complete = state_.IsDungeonComplete(dungeon.number);
+        }
 
-      ImVec4 color = complete ? ImVec4(0.1f, 0.6f, 0.2f, 1.0f)      // green
-                              : ImVec4(0.25f, 0.25f, 0.25f, 1.0f);  // dark
+        const ImVec4 color =
+            gui::ConvertColorToImVec4(complete ? theme.success : theme.surface);
 
-      {
-        gui::StyleColorGuard header_guard(ImGuiCol_Header, color);
-        ImGui::Selectable(dungeon.label, complete,
-                          ImGuiSelectableFlags_Disabled);
+        ImGui::TableNextColumn();
+        {
+          gui::StyleColorGuard header_guard(ImGuiCol_Header, color);
+          ImGui::Selectable(dungeon.label, complete,
+                            ImGuiSelectableFlags_Disabled);
+        }
       }
-      ImGui::NextColumn();
+      ImGui::EndTable();
     }
-    ImGui::Columns(1);
   }
 
   void DrawStoryFlags() {
@@ -356,10 +373,11 @@ class ProgressionDashboardPanel : public WindowContent {
 
   static void DrawBitGrid(const char* id_prefix, uint8_t value,
                           const char* const* labels) {
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     for (int bit = 0; bit < 8; ++bit) {
       bool set = (value & (1 << bit)) != 0;
-      ImVec4 color =
-          set ? ImVec4(0.3f, 0.7f, 0.3f, 1.0f) : ImVec4(0.2f, 0.2f, 0.2f, 0.6f);
+      const ImVec4 color = gui::ConvertColorToImVec4(
+          set ? theme.success : theme.surface.WithAlpha(0.6f));
 
       char buf[64];
       snprintf(buf, sizeof(buf), "%s##%s_%d", labels[bit], id_prefix, bit);

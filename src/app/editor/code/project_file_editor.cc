@@ -11,6 +11,8 @@
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
 #include "core/project_sections.h"
 #include "imgui/imgui.h"
@@ -183,11 +185,13 @@ void ProjectFileEditor::Draw() {
 
   // Validation errors panel
   if (show_validation_ && !validation_errors_.empty()) {
-    gui::StyledChild errors_child("ValidationErrors", ImVec2(0, 100),
-                                  {.bg = ImVec4(0.3f, 0.2f, 0.2f, 0.5f)}, true);
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    gui::StyledChild errors_child(
+        "ValidationErrors", ImVec2(0, 100),
+        {.bg = gui::ConvertColorToImVec4(theme.error.WithAlpha(0.2f))}, true);
     if (errors_child) {
-      ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
-                         tr("%s Validation Errors:"), ICON_MD_ERROR);
+      ImGui::TextColored(gui::GetErrorColor(), tr("%s Validation Errors:"),
+                         ICON_MD_ERROR);
       for (const auto& error : validation_errors_) {
         ImGui::BulletText("%s", error.c_str());
       }
@@ -536,7 +540,7 @@ void ProjectFileEditor::ShowValidationErrors() {
   if (validation_errors_.empty())
     return;
 
-  ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), tr("Validation Errors:"));
+  ImGui::TextColored(gui::GetErrorColor(), tr("Validation Errors:"));
   for (const auto& error : validation_errors_) {
     ImGui::BulletText("%s", error.c_str());
   }

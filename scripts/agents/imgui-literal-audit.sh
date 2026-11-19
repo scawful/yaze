@@ -17,15 +17,16 @@ fi
 
 # pattern|baseline
 CHECKS=(
-  "ImVec4(|280"
-  "IM_COL32(|105"
-  "ImGui::PushStyleColor|0"
+  "\\bImVec4\\(|45"
+  "\\bIM_COL32\\(|43"
+  "\\bImGui::PushStyleColor\\(|0"
+  "\\bImGui::PushStyleVar\\(|0"
 )
 
 count_pattern() {
   local pattern="$1"
   local matches status
-  if matches="$(rg -F --count-matches "$pattern" src/app/editor --glob '*.cc' --glob '*.h')"; then
+  if matches="$(rg --count-matches "$pattern" src/app/editor --glob '*.cc' --glob '*.h')"; then
     printf '%s\n' "$matches" | awk -F: '{s+=$NF} END {print s+0}'
   else
     status=$?
@@ -44,7 +45,7 @@ for entry in "${CHECKS[@]}"; do
   count="$(count_pattern "$pattern")"
   if [[ "$count" -gt "$baseline" ]]; then
     echo "imgui-literal-audit: ${pattern} count ${count} exceeds baseline ${baseline}"
-    rg -F --count-matches "$pattern" src/app/editor --glob '*.cc' --glob '*.h' \
+    rg --count-matches "$pattern" src/app/editor --glob '*.cc' --glob '*.h' \
       | sort -t: -k2 -nr | awk 'NR <= 15'
     failed=1
   else

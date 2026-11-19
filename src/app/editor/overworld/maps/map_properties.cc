@@ -397,14 +397,14 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
 
   auto rom_version = zelda3::OverworldVersionHelper::GetVersion(*rom_);
 
-  ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f),
+  ImGui::TextColored(gui::GetInfoColor(),
                      ICON_MD_LAYERS " Visual Effects Configuration");
   ImGui::Text(tr("Map: 0x%02X"), current_map);
   Separator();
 
   if (rom_version == zelda3::OverworldVersion::kVanilla) {
     ImGui::TextColored(
-        ImVec4(1.0f, 0.8f, 0.4f, 1.0f), ICON_MD_INFO
+        gui::GetWarningColor(), ICON_MD_INFO
         " Enhanced overlay editing requires ZSCustomOverworld v1+");
     ImGui::Separator();
     ImGui::TextWrapped(tr(
@@ -478,7 +478,7 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
 
     // Show description
     std::string overlay_desc = GetOverlayDescription(current_overlay);
-    ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), ICON_MD_INFO " %s",
+    ImGui::TextColored(gui::GetSuccessColor(), ICON_MD_INFO " %s",
                        overlay_desc.c_str());
 
     ImGui::Separator();
@@ -499,7 +499,7 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
     }
   } else {
     ImGui::Spacing();
-    ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), ICON_MD_BLOCK
+    ImGui::TextColored(gui::GetDisabledColor(), ICON_MD_BLOCK
                        " No visual effects enabled for this area");
   }
 }

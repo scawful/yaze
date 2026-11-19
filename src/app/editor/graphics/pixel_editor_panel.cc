@@ -45,61 +45,62 @@ absl::Status PixelEditorPanel::Update() {
 
   // Match every control to the current font/frame size. Mixing toolbar icon
   // presets and normal buttons made Undo taller than the drawing tools.
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
-                      ImVec2(4, ImGui::GetStyle().ItemSpacing.y));
-  if (sheet_browser_visible_ && set_sheet_browser_visible_) {
-    const bool visible = sheet_browser_visible_();
-    std::optional<gui::StyleColorGuard> selected;
-    if (visible)
-      selected.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
-    if (ImGui::Button(tr("Sheets")))
-      set_sheet_browser_visible_(!visible);
-    gui::AutoRegisterLastItem("button", "Toggle Sheet Browser");
-    HOVER_HINT(visible ? "Hide Sheet Browser to expand the canvas"
-                       : "Show Sheet Browser in its previous position");
-    ImGui::SameLine();
-  }
-  DrawToolbar();
-  ImGui::SameLine();
-  const float button_size = ImGui::GetFrameHeight();
-  if (gui::CenteredIconButton(ICON_MD_TUNE "##ViewOptions", button_size)) {
-    ImGui::OpenPopup("View options");
-  }
-  gui::AutoRegisterLastItem("button", "View options");
-  HOVER_HINT("Display overlays and sheet overview");
-  if (ImGui::BeginPopup("View options")) {
-    DrawViewControls();
-    ImGui::EndPopup();
-  }
-  ImGui::SameLine();
-  if (gui::CenteredIconButton(ICON_MD_MORE_HORIZ "##PixelEditOptions",
-                              button_size)) {
-    ImGui::OpenPopup("Edit options");
-  }
-  gui::AutoRegisterLastItem("button", "Edit options");
-  HOVER_HINT("Copy and paste a PNG");
-  if (ImGui::BeginPopup("Edit options")) {
-    DrawClipboardControls();
-    ImGui::EndPopup();
-  }
-  ImGui::SameLine();
   {
-    const bool tooltip_active =
-        show_pixel_tooltip_ && state_->show_pixel_info_tooltip;
-    std::optional<gui::StyleColorGuard> tooltip_selected;
-    if (tooltip_active) {
-      tooltip_selected.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    gui::StyleVarGuard spacing_guard(
+        ImGuiStyleVar_ItemSpacing, ImVec2(4, ImGui::GetStyle().ItemSpacing.y));
+    if (sheet_browser_visible_ && set_sheet_browser_visible_) {
+      const bool visible = sheet_browser_visible_();
+      std::optional<gui::StyleColorGuard> selected;
+      if (visible)
+        selected.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+      if (ImGui::Button(tr("Sheets")))
+        set_sheet_browser_visible_(!visible);
+      gui::AutoRegisterLastItem("button", "Toggle Sheet Browser");
+      HOVER_HINT(visible ? "Hide Sheet Browser to expand the canvas"
+                         : "Show Sheet Browser in its previous position");
+      ImGui::SameLine();
     }
-    if (gui::CenteredIconButton(ICON_MD_INFO_OUTLINE "##PixelTooltipToggle",
+    DrawToolbar();
+    ImGui::SameLine();
+    const float button_size = ImGui::GetFrameHeight();
+    if (gui::CenteredIconButton(ICON_MD_TUNE "##ViewOptions", button_size)) {
+      ImGui::OpenPopup("View options");
+    }
+    gui::AutoRegisterLastItem("button", "View options");
+    HOVER_HINT("Display overlays and sheet overview");
+    if (ImGui::BeginPopup("View options")) {
+      DrawViewControls();
+      ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    if (gui::CenteredIconButton(ICON_MD_MORE_HORIZ "##PixelEditOptions",
                                 button_size)) {
-      const bool next = !tooltip_active;
-      show_pixel_tooltip_ = next;
-      state_->show_pixel_info_tooltip = next;
+      ImGui::OpenPopup("Edit options");
     }
+    gui::AutoRegisterLastItem("button", "Edit options");
+    HOVER_HINT("Copy and paste a PNG");
+    if (ImGui::BeginPopup("Edit options")) {
+      DrawClipboardControls();
+      ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    {
+      const bool tooltip_active =
+          show_pixel_tooltip_ && state_->show_pixel_info_tooltip;
+      std::optional<gui::StyleColorGuard> tooltip_selected;
+      if (tooltip_active) {
+        tooltip_selected.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+      }
+      if (gui::CenteredIconButton(ICON_MD_INFO_OUTLINE "##PixelTooltipToggle",
+                                  button_size)) {
+        const bool next = !tooltip_active;
+        show_pixel_tooltip_ = next;
+        state_->show_pixel_info_tooltip = next;
+      }
+    }
+    gui::AutoRegisterLastItem("button", "Pixel info tooltip");
+    HOVER_HINT("Toggle pixel coordinate and color hover tooltip");
   }
-  gui::AutoRegisterLastItem("button", "Pixel info tooltip");
-  HOVER_HINT("Toggle pixel coordinate and color hover tooltip");
-  ImGui::PopStyleVar();
   if (state_->selection.is_floating) {
     DrawClipboardControls();
   }
@@ -213,10 +214,12 @@ void PixelEditorPanel::DrawSourceContext() {
     return;
   }
   auto& context = *state_->source_context;
-  ImGui::BeginDisabled(!context.return_to_source);
-  const bool return_to_source = ImGui::SmallButton(tr("Return to source"));
-  gui::AutoRegisterLastItem("button", "Return to source");
-  ImGui::EndDisabled();
+  bool return_to_source = false;
+  {
+    gui::DisabledScope disabled(!context.return_to_source);
+    return_to_source = ImGui::SmallButton(tr("Return to source"));
+    gui::AutoRegisterLastItem("button", "Return to source");
+  }
   if (return_to_source) {
     // Copy before invoking: navigation may replace editor state.
     auto navigate = context.return_to_source;
@@ -255,10 +258,12 @@ void PixelEditorPanel::DrawSourceContext() {
     }
     ImGui::PopTextWrapPos();
     ImGui::Separator();
-    ImGui::BeginDisabled(state_->selection.is_floating);
-    const bool manual = ImGui::SmallButton(tr("Use manual palette"));
-    gui::AutoRegisterLastItem("button", "Use manual palette");
-    ImGui::EndDisabled();
+    bool manual = false;
+    {
+      gui::DisabledScope disabled(state_->selection.is_floating);
+      manual = ImGui::SmallButton(tr("Use manual palette"));
+      gui::AutoRegisterLastItem("button", "Use manual palette");
+    }
     if (manual)
       ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
@@ -299,24 +304,22 @@ void PixelEditorPanel::DrawSourceContext() {
   if (context.targets.empty())
     return;
   const auto& target = context.targets[context.selected_target];
-  ImGui::BeginDisabled(state_->selection.is_floating);
+  gui::DisabledScope disabled(state_->selection.is_floating);
   ImGui::SetNextItemWidth(-1);
   const bool open = ImGui::BeginCombo("##SourceTile", target.label.c_str());
   gui::AutoRegisterLastItem("combo", "Source tile");
   if (open) {
     for (size_t i = 0; i < context.targets.size(); ++i) {
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope target_id(static_cast<int>(i));
       if (ImGui::Selectable(context.targets[i].label.c_str(),
                             i == context.selected_target)) {
         state_->SelectSourceTarget(i);
       }
       gui::AutoRegisterLastItem("selectable",
                                 absl::StrFormat("Source tile %zu", i));
-      ImGui::PopID();
     }
     ImGui::EndCombo();
   }
-  ImGui::EndDisabled();
 }
 
 void PixelEditorPanel::DrawToolbar() {
@@ -392,27 +395,29 @@ void PixelEditorPanel::DrawToolbar() {
   }
 
   // Undo/Redo buttons
-  ImGui::BeginDisabled(HasActiveStroke() || !undo_manager_ ||
-                       !undo_manager_->CanUndo());
-  if (gui::CenteredIconButton(ICON_MD_UNDO, button_size) && undo_manager_) {
-    const auto status = undo_ ? undo_() : undo_manager_->Undo();
-    history_error_ = status.ok() ? "" : std::string(status.message());
+  {
+    gui::DisabledScope undo_disabled(HasActiveStroke() || !undo_manager_ ||
+                                     !undo_manager_->CanUndo());
+    if (gui::CenteredIconButton(ICON_MD_UNDO, button_size) && undo_manager_) {
+      const auto status = undo_ ? undo_() : undo_manager_->Undo();
+      history_error_ = status.ok() ? "" : std::string(status.message());
+    }
+    gui::AutoRegisterLastItem("button", "Undo pixels");
+    HOVER_HINT("Undo (Cmd/Ctrl+Z)");
   }
-  gui::AutoRegisterLastItem("button", "Undo pixels");
-  HOVER_HINT("Undo (Cmd/Ctrl+Z)");
-  ImGui::EndDisabled();
 
   ImGui::SameLine();
 
-  ImGui::BeginDisabled(HasActiveStroke() || !undo_manager_ ||
-                       !undo_manager_->CanRedo());
-  if (gui::CenteredIconButton(ICON_MD_REDO, button_size) && undo_manager_) {
-    const auto status = redo_ ? redo_() : undo_manager_->Redo();
-    history_error_ = status.ok() ? "" : std::string(status.message());
+  {
+    gui::DisabledScope redo_disabled(HasActiveStroke() || !undo_manager_ ||
+                                     !undo_manager_->CanRedo());
+    if (gui::CenteredIconButton(ICON_MD_REDO, button_size) && undo_manager_) {
+      const auto status = redo_ ? redo_() : undo_manager_->Redo();
+      history_error_ = status.ok() ? "" : std::string(status.message());
+    }
+    gui::AutoRegisterLastItem("button", "Redo pixels");
+    HOVER_HINT("Redo (Cmd/Ctrl+Shift+Z)");
   }
-  gui::AutoRegisterLastItem("button", "Redo pixels");
-  HOVER_HINT("Redo (Cmd/Ctrl+Shift+Z)");
-  ImGui::EndDisabled();
 }
 
 void PixelEditorPanel::DrawViewControls() {
@@ -504,8 +509,7 @@ void PixelEditorPanel::DrawCanvas() {
               (ImTextureID)(intptr_t)sheet.texture(), canvas_.zero_point(),
               ImVec2(canvas_.zero_point().x + canvas_width,
                      canvas_.zero_point().y + canvas_height),
-              ImVec2(0, 0), ImVec2(1, 1),
-              ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+              ImVec2(0, 0), ImVec2(1, 1), ImGui::GetColorU32(IM_COL32_WHITE));
         }
 
         // Draw grid if enabled
@@ -519,18 +523,23 @@ void PixelEditorPanel::DrawCanvas() {
 
         // Draw selection rectangle if active
         if (state_->selection.is_active) {
+          const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
           ImVec2 sel_min =
               PixelToScreen(state_->selection.x, state_->selection.y);
           ImVec2 sel_max =
               PixelToScreen(state_->selection.x + state_->selection.width,
                             state_->selection.y + state_->selection.height);
           canvas_.draw_list()->AddRect(
-              sel_min, sel_max, ImGui::GetColorU32(IM_COL32(255, 255, 0, 255)),
+              sel_min, sel_max,
+              ImGui::GetColorU32(
+                  gui::ConvertColorToImVec4(theme.selection_primary)),
               0.0f, 2.0f);
 
           // Marching ants effect (simplified)
           canvas_.draw_list()->AddRect(
-              sel_min, sel_max, ImGui::GetColorU32(IM_COL32(0, 0, 0, 128)),
+              sel_min, sel_max,
+              ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                  theme.border_shadow.WithAlpha(0.5f))),
               0.0f, 1.0f);
         }
 
@@ -538,21 +547,22 @@ void PixelEditorPanel::DrawCanvas() {
 
         // Draw tool preview (line/rectangle)
         if (show_tool_preview_ && is_drawing_) {
+          const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+          const ImU32 preview_line_color =
+              ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                  theme.selection_primary.WithAlpha(0.78f)));
           ImVec2 start = PixelToScreen(static_cast<int>(tool_start_pixel_.x),
                                        static_cast<int>(tool_start_pixel_.y));
           ImVec2 end = PixelToScreen(static_cast<int>(preview_end_.x),
                                      static_cast<int>(preview_end_.y));
 
           if (state_->current_tool == PixelTool::kLine) {
-            canvas_.draw_list()->AddLine(
-                start, end, ImGui::GetColorU32(IM_COL32(255, 255, 0, 200)),
-                2.0f);
+            canvas_.draw_list()->AddLine(start, end, preview_line_color, 2.0f);
           } else if (state_->current_tool == PixelTool::kRectangle) {
             // Dragging up or left puts end before start; ImGui 1.93 draws
             // nothing for an inverted rect.
-            canvas_.draw_list()->AddRect(
-                ImMin(start, end), ImMax(start, end),
-                ImGui::GetColorU32(IM_COL32(255, 255, 0, 200)), 0.0f, 2.0f);
+            canvas_.draw_list()->AddRect(ImMin(start, end), ImMax(start, end),
+                                         preview_line_color, 0.0f, 2.0f);
           }
         }
 
@@ -599,8 +609,13 @@ void PixelEditorPanel::DrawCanvas() {
 void PixelEditorPanel::DrawTransparencyGrid(float canvas_width,
                                             float canvas_height) {
   const float cell_size = 8.0f;  // Checkerboard cell size
-  const ImU32 color1 = ImGui::GetColorU32(IM_COL32(180, 180, 180, 255));
-  const ImU32 color2 = ImGui::GetColorU32(IM_COL32(220, 220, 220, 255));
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const bool light_surface = theme.surface.ToHSL().l > 0.5f;
+  const gui::Color base_cell = theme.surface;
+  const gui::Color alt_cell =
+      light_surface ? base_cell.Darker(0.10f) : base_cell.Lighter(0.10f);
+  const ImU32 color1 = ImGui::GetColorU32(gui::ConvertColorToImVec4(base_cell));
+  const ImU32 color2 = ImGui::GetColorU32(gui::ConvertColorToImVec4(alt_cell));
 
   ImVec2 origin = canvas_.zero_point();
   int cols = static_cast<int>(canvas_width / cell_size) + 1;
@@ -621,26 +636,28 @@ void PixelEditorPanel::DrawTransparencyGrid(float canvas_width,
 void PixelEditorPanel::DrawCursorCrosshair() {
   ImVec2 cursor_screen = PixelToScreen(cursor_x_, cursor_y_);
   float pixel_size = state_->zoom_level;
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 crosshair_color = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.error.WithAlpha(0.39f)));
 
   // Vertical line through cursor pixel
   ImVec2 v_start(cursor_screen.x + pixel_size / 2, canvas_.zero_point().y);
   ImVec2 v_end(cursor_screen.x + pixel_size / 2,
                canvas_.zero_point().y + canvas_.canvas_size().y);
-  canvas_.draw_list()->AddLine(
-      v_start, v_end, ImGui::GetColorU32(IM_COL32(255, 100, 100, 100)), 1.0f);
+  canvas_.draw_list()->AddLine(v_start, v_end, crosshair_color, 1.0f);
 
   // Horizontal line through cursor pixel
   ImVec2 h_start(canvas_.zero_point().x, cursor_screen.y + pixel_size / 2);
   ImVec2 h_end(canvas_.zero_point().x + canvas_.canvas_size().x,
                cursor_screen.y + pixel_size / 2);
-  canvas_.draw_list()->AddLine(
-      h_start, h_end, ImGui::GetColorU32(IM_COL32(255, 100, 100, 100)), 1.0f);
+  canvas_.draw_list()->AddLine(h_start, h_end, crosshair_color, 1.0f);
 
   // Highlight current pixel with a bright outline
   ImVec2 pixel_min = cursor_screen;
   ImVec2 pixel_max(cursor_screen.x + pixel_size, cursor_screen.y + pixel_size);
   canvas_.draw_list()->AddRect(pixel_min, pixel_max,
-                               ImGui::GetColorU32(IM_COL32(255, 255, 255, 200)),
+                               ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                                   theme.text_primary.WithAlpha(0.78f))),
                                0.0f, 2.0f);
 }
 
@@ -657,15 +674,17 @@ void PixelEditorPanel::DrawBrushPreview() {
                    cursor_screen.y + (brush - half) * pixel_size);
 
   // Fill with semi-transparent color preview
-  ImU32 preview_color = (state_->current_tool == PixelTool::kEraser)
-                            ? ImGui::GetColorU32(IM_COL32(255, 0, 0, 50))
-                            : ImGui::GetColorU32(IM_COL32(0, 255, 0, 50));
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const gui::Color tone = (state_->current_tool == PixelTool::kEraser)
+                              ? theme.error
+                              : theme.success;
+  ImU32 preview_color =
+      ImGui::GetColorU32(gui::ConvertColorToImVec4(tone.WithAlpha(0.20f)));
   canvas_.draw_list()->AddRectFilled(brush_min, brush_max, preview_color);
 
   // Outline
-  ImU32 outline_color = (state_->current_tool == PixelTool::kEraser)
-                            ? ImGui::GetColorU32(IM_COL32(255, 100, 100, 200))
-                            : ImGui::GetColorU32(IM_COL32(100, 255, 100, 200));
+  ImU32 outline_color =
+      ImGui::GetColorU32(gui::ConvertColorToImVec4(tone.WithAlpha(0.78f)));
   canvas_.draw_list()->AddRect(brush_min, brush_max, outline_color, 0.0f, 1.0f);
 }
 
@@ -685,9 +704,8 @@ void PixelEditorPanel::DrawPixelInfoTooltip(const gfx::Bitmap& sheet) {
 
   if (color_index < palette.size()) {
     ImGui::Text(tr("SNES: $%04X"), palette[color_index].snes());
-    ImVec4 color(palette[color_index].rgb().x / 255.0f,
-                 palette[color_index].rgb().y / 255.0f,
-                 palette[color_index].rgb().z / 255.0f, 1.0f);
+    ImVec4 color = gui::ConvertSnesColorToImVec4(palette[color_index]);
+    color.w = 1.0f;
     ImGui::ColorButton("##ColorPreview", color, ImGuiColorEditFlags_NoTooltip,
                        ImVec2(24, 24));
     if (color_index == 0) {
@@ -749,96 +767,97 @@ void PixelEditorPanel::DrawTileHighlight(const gfx::Bitmap& sheet) {
 }
 
 void PixelEditorPanel::DrawColorPicker() {
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
-                      ImVec2(4, ImGui::GetStyle().ItemSpacing.y));
-  const float right =
-      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-  ImGui::BeginGroup();
-  DrawPaletteRowPicker();
-  ImGui::EndGroup();
-  const float swatch_size = ImGui::GetFrameHeight();
-  const float swatch_width =
-      9 * swatch_size + 9 * ImGui::GetStyle().ItemSpacing.x;
-  if (ImGui::GetItemRectMax().x + swatch_width +
-          ImGui::GetStyle().ItemSpacing.x <=
-      right) {
-    ImGui::SameLine();
-  }
-  ImGui::BeginGroup();
-  if (state_->open_sheets.empty()) {
-    ImGui::TextDisabled(tr("No sheet"));
+  {
+    gui::StyleVarGuard spacing_guard(
+        ImGuiStyleVar_ItemSpacing, ImVec2(4, ImGui::GetStyle().ItemSpacing.y));
+    const float right =
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    ImGui::BeginGroup();
+    DrawPaletteRowPicker();
     ImGui::EndGroup();
-    ImGui::PopStyleVar();
-    return;
-  }
-
-  const auto& palette = DisplayPalette();
-
-  // Selection is an index, not a cached RGB value. Resolve it again when the
-  // sheet, palette row, or source context changes. Index zero stays transparent.
-  const auto display_color = [&palette](int index) {
-    ImVec4 color = gui::ConvertSnesColorToImVec4(palette[index]);
-    color.w = index == 0 ? 0.0f : 1.0f;
-    return color;
-  };
-  constexpr auto kSwatchFlags =
-      ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder;
-
-  // Sheet editing is indexed 3bpp; rendered 4bpp expansion is not authored.
-  for (int i = 0; i < static_cast<int>(palette.size()) && i < 8; i++) {
-    if (i > 0) {
+    const float swatch_size = ImGui::GetFrameHeight();
+    const float swatch_width =
+        9 * swatch_size + 9 * ImGui::GetStyle().ItemSpacing.x;
+    if (ImGui::GetItemRectMax().x + swatch_width +
+            ImGui::GetStyle().ItemSpacing.x <=
+        right) {
       ImGui::SameLine();
     }
-
-    std::string id = absl::StrFormat("##Color%d", i);
-    if (ImGui::ColorButton(id.c_str(), display_color(i), kSwatchFlags,
-                           ImVec2(swatch_size, swatch_size))) {
-      state_->current_color_index = static_cast<uint8_t>(i);
-    }
-    gui::AutoRegisterLastItem("color", absl::StrFormat("Palette index %d", i));
-
-    if (state_->current_color_index == i) {
-      const auto min = ImGui::GetItemRectMin();
-      const auto max = ImGui::GetItemRectMax();
-      ImGui::GetWindowDrawList()->AddRect(
-          ImVec2(min.x - 1, min.y - 1), ImVec2(max.x + 1, max.y + 1),
-          ImGui::GetColorU32(gui::GetSelectedColor()),
-          ImGui::GetStyle().FrameRounding, 1.5f);
+    ImGui::BeginGroup();
+    if (state_->open_sheets.empty()) {
+      ImGui::TextDisabled(tr("No sheet"));
+      ImGui::EndGroup();
+      return;
     }
 
-    if (ImGui::IsItemHovered()) {
-      ImGui::BeginTooltip();
-      ImGui::Text(tr("Index: %d"), i);
-      ImGui::Text(tr("SNES: $%04X"), palette[i].snes());
-      ImGui::Text(tr("RGB: %d, %d, %d"), static_cast<int>(palette[i].rgb().x),
-                  static_cast<int>(palette[i].rgb().y),
-                  static_cast<int>(palette[i].rgb().z));
-      if (i == 0) {
-        ImGui::Text(tr("(Transparent)"));
+    const auto& palette = DisplayPalette();
+
+    // Selection is an index, not a cached RGB value. Resolve it again when the
+    // sheet, palette row, or source context changes. Index zero stays
+    // transparent.
+    const auto display_color = [&palette](int index) {
+      ImVec4 color = gui::ConvertSnesColorToImVec4(palette[index]);
+      color.w = index == 0 ? 0.0f : 1.0f;
+      return color;
+    };
+    constexpr auto kSwatchFlags =
+        ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder;
+
+    // Sheet editing is indexed 3bpp; rendered 4bpp expansion is not authored.
+    for (int i = 0; i < static_cast<int>(palette.size()) && i < 8; i++) {
+      if (i > 0) {
+        ImGui::SameLine();
       }
-      ImGui::EndTooltip();
-    }
-  }
 
-  // Keep the foreground swatch adjacent to the indexed colors.
-  ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x * 2);
-  const int index = state_->current_color_index;
-  if (index >= 8 || index >= palette.size()) {
-    ImGui::TextDisabled("?");
-    HOVER_HINT("Selected palette index is unavailable");
+      std::string id = absl::StrFormat("##Color%d", i);
+      if (ImGui::ColorButton(id.c_str(), display_color(i), kSwatchFlags,
+                             ImVec2(swatch_size, swatch_size))) {
+        state_->current_color_index = static_cast<uint8_t>(i);
+      }
+      gui::AutoRegisterLastItem("color",
+                                absl::StrFormat("Palette index %d", i));
+
+      if (state_->current_color_index == i) {
+        const auto min = ImGui::GetItemRectMin();
+        const auto max = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddRect(
+            ImVec2(min.x - 1, min.y - 1), ImVec2(max.x + 1, max.y + 1),
+            ImGui::GetColorU32(gui::GetSelectedColor()),
+            ImGui::GetStyle().FrameRounding, 1.5f);
+      }
+
+      if (ImGui::IsItemHovered()) {
+        ImGui::BeginTooltip();
+        ImGui::Text(tr("Index: %d"), i);
+        ImGui::Text(tr("SNES: $%04X"), palette[i].snes());
+        ImGui::Text(tr("RGB: %d, %d, %d"), static_cast<int>(palette[i].rgb().x),
+                    static_cast<int>(palette[i].rgb().y),
+                    static_cast<int>(palette[i].rgb().z));
+        if (i == 0) {
+          ImGui::Text(tr("(Transparent)"));
+        }
+        ImGui::EndTooltip();
+      }
+    }
+
+    // Keep the foreground swatch adjacent to the indexed colors.
+    ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x * 2);
+    const int index = state_->current_color_index;
+    if (index >= 8 || index >= palette.size()) {
+      ImGui::TextDisabled("?");
+      HOVER_HINT("Selected palette index is unavailable");
+      ImGui::EndGroup();
+      return;
+    }
+    ImGui::ColorButton("##CurrentColor", display_color(index), kSwatchFlags,
+                       ImVec2(swatch_size, swatch_size));
+    gui::AutoRegisterLastItem("color", "Current color");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(tr("Current color: %d%s"), index,
+                        index == 0 ? tr(" (transparent)") : "");
+    }
     ImGui::EndGroup();
-    ImGui::PopStyleVar();
-    return;
   }
-  ImGui::ColorButton("##CurrentColor", display_color(index), kSwatchFlags,
-                     ImVec2(swatch_size, swatch_size));
-  gui::AutoRegisterLastItem("color", "Current color");
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(tr("Current color: %d%s"), index,
-                      index == 0 ? tr(" (transparent)") : "");
-  }
-  ImGui::EndGroup();
-  ImGui::PopStyleVar();
   palette_reorder_.Draw(*state_, apply_palette_reorder_, HasActiveStroke());
   DrawIndexSwapControls();
 }
@@ -871,36 +890,37 @@ void PixelEditorPanel::DrawIndexSwapControls() {
   const bool ready = undo_manager_ && !state_->selection.is_floating &&
                      !HasActiveStroke() && swap_from_id_ != swap_to_id_ &&
                      (swap_scope_ == 0 ? has_selection : has_source);
-  ImGui::BeginDisabled(!ready);
-  if (ImGui::Button(tr("Swap selected color IDs"))) {
-    std::vector<PixelIndexTarget> targets;
-    absl::Status status;
-    if (swap_scope_ == 0) {
-      const auto& selection = state_->selection;
-      auto selected = MakePixelIndexRectangleSelection(
-          state_->current_sheet_id, selection.x, selection.y, selection.width,
-          selection.height);
-      if (selected.ok())
-        targets = std::move(*selected);
-      else
-        status = selected.status();
-    } else {
-      for (const auto& target : state_->source_context->targets) {
-        targets.push_back({target.sheet_id, target.tile_index});
+  {
+    gui::DisabledScope swap_disabled(!ready);
+    if (ImGui::Button(tr("Swap selected color IDs"))) {
+      std::vector<PixelIndexTarget> targets;
+      absl::Status status;
+      if (swap_scope_ == 0) {
+        const auto& selection = state_->selection;
+        auto selected = MakePixelIndexRectangleSelection(
+            state_->current_sheet_id, selection.x, selection.y, selection.width,
+            selection.height);
+        if (selected.ok())
+          targets = std::move(*selected);
+        else
+          status = selected.status();
+      } else {
+        for (const auto& target : state_->source_context->targets) {
+          targets.push_back({target.sheet_id, target.tile_index});
+        }
       }
+      if (status.ok()) {
+        PixelIndexPermutation permutation{0, 1, 2, 3, 4, 5, 6, 7};
+        std::swap(permutation[swap_from_id_], permutation[swap_to_id_]);
+        status = ApplyPixelIndexPermutation(*state_, *undo_manager_, targets,
+                                            permutation);
+      }
+      index_swap_status_ =
+          status.ok() ? tr("Color IDs swapped. Undo restores the pixels.")
+                      : std::string(status.message());
     }
-    if (status.ok()) {
-      PixelIndexPermutation permutation{0, 1, 2, 3, 4, 5, 6, 7};
-      std::swap(permutation[swap_from_id_], permutation[swap_to_id_]);
-      status = ApplyPixelIndexPermutation(*state_, *undo_manager_, targets,
-                                          permutation);
-    }
-    index_swap_status_ =
-        status.ok() ? tr("Color IDs swapped. Undo restores the pixels.")
-                    : std::string(status.message());
+    gui::AutoRegisterLastItem("button", "Swap selected color IDs");
   }
-  gui::AutoRegisterLastItem("button", "Swap selected color IDs");
-  ImGui::EndDisabled();
   ImGui::TextWrapped("%s", tr("These are shared sheet pixels. Other objects "
                               "using the same tiles also use the edited art."));
   if (!index_swap_status_.empty())
@@ -937,8 +957,8 @@ void PixelEditorPanel::DrawMiniMap() {
 
 void PixelEditorPanel::DrawStatusBar() {
   ImGui::Separator();
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
-                      ImVec2(4, ImGui::GetStyle().ItemSpacing.y));
+  gui::StyleVarGuard spacing_guard(ImGuiStyleVar_ItemSpacing,
+                                   ImVec2(4, ImGui::GetStyle().ItemSpacing.y));
   const float button_size = ImGui::GetFrameHeight();
   if (gui::CenteredIconButton(ICON_MD_ZOOM_OUT, button_size)) {
     state_->ZoomOut();
@@ -998,7 +1018,6 @@ void PixelEditorPanel::DrawStatusBar() {
     ImGui::SetTooltip("%s", status.c_str());
   }
   ImGui::EndChild();
-  ImGui::PopStyleVar();
 }
 
 void PixelEditorPanel::HandleCanvasInput() {
@@ -1476,7 +1495,11 @@ void PixelEditorPanel::DrawPixelGrids(float canvas_width, float canvas_height) {
     }
   };
   if (state_->show_pixel_grid && zoom >= 6.0f) {
-    lines(zoom, ImGui::GetColorU32(IM_COL32(255, 255, 255, 28)), 1.0f);
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    lines(zoom,
+          ImGui::GetColorU32(
+              gui::ConvertColorToImVec4(theme.editor_grid.WithAlpha(0.11f))),
+          1.0f);
   }
   if (state_->show_tile_boundaries) {
     lines(16.0f * zoom, ImGui::GetColorU32(gui::GetInfoColor()), 1.5f);
@@ -1515,8 +1538,7 @@ SheetColors PixelEditorPanel::CurrentSheetColors() const {
 // handled here.
 void PixelEditorPanel::HandleFloatingPasteKeys() {
   if (!state_->selection.is_floating ||
-      !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
-      ImGui::GetIO().WantTextInput) {
+      !gui::EditorKeyGuard::CanProcessShortcuts()) {
     return;
   }
   if (ImGui::IsKeyPressed(ImGuiKey_Enter) ||
@@ -1543,19 +1565,20 @@ void PixelEditorPanel::HandleFloatingPasteKeys() {
 
 void PixelEditorPanel::DrawClipboardControls() {
   const bool image_clipboard = util::ImageClipboardSupported();
-  ImGui::BeginDisabled(!image_clipboard);
-  if (gui::ToolbarIconButton(ICON_MD_CONTENT_COPY,
-                             "Copy selection, or the whole sheet, as a PNG "
-                             "(Cmd+C)")) {
-    CopyToSystemClipboard();
+  {
+    gui::DisabledScope disabled(!image_clipboard);
+    if (gui::ToolbarIconButton(ICON_MD_CONTENT_COPY,
+                               "Copy selection, or the whole sheet, as a PNG "
+                               "(Cmd+C)")) {
+      CopyToSystemClipboard();
+    }
+    ImGui::SameLine();
+    if (gui::ToolbarIconButton(ICON_MD_CONTENT_PASTE,
+                               "Paste a PNG from the clipboard as a floating "
+                               "selection (Cmd+V)")) {
+      PasteFromSystemClipboard();
+    }
   }
-  ImGui::SameLine();
-  if (gui::ToolbarIconButton(ICON_MD_CONTENT_PASTE,
-                             "Paste a PNG from the clipboard as a floating "
-                             "selection (Cmd+V)")) {
-    PasteFromSystemClipboard();
-  }
-  ImGui::EndDisabled();
   if (!image_clipboard) {
     ImGui::SameLine();
     ImGui::TextDisabled("%s", tr("(image clipboard: macOS only)"));

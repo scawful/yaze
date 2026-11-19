@@ -13,6 +13,7 @@
 #include "absl/status/status.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/system/commands/shortcut_manager.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "core/features.h"
 #include "core/project.h"
@@ -40,6 +41,22 @@ class SettingsPanelTestPeer {
   static void ApplyDisplayDensity(SettingsPanel& panel,
                                   gui::DensityPreset preset) {
     panel.ApplyDisplayDensity(preset);
+  }
+
+  static void DrawGlobalShortcuts(SettingsPanel& panel) {
+    panel.DrawGlobalShortcuts();
+  }
+
+  static auto& GlobalShortcutEditing(SettingsPanel& panel) {
+    return panel.global_shortcut_editing_;
+  }
+
+  static int& SelectedRootIndex(SettingsPanel& panel) {
+    return panel.selected_root_index_;
+  }
+
+  static std::string& NewRootPath(SettingsPanel& panel) {
+    return panel.new_root_path_;
   }
 };
 
@@ -325,6 +342,46 @@ TEST(SettingsPanelTest,
             nullptr);
   EXPECT_TRUE(manager->window_manager().IsWindowOpen(
       session_id, DungeonEditorV2::kMinecartTrackEditorId));
+}
+
+TEST(SettingsPanelTest, TransientUiStateIsIsolatedPerInstance) {
+  ScopedImGuiContext imgui;
+  UserSettings settings;
+  ShortcutManager shortcuts;
+  shortcuts.RegisterShortcut("Save", {ImGuiMod_Ctrl, ImGuiKey_S},
+                             Shortcut::Scope::kGlobal);
+
+  SettingsPanel panel_a;
+  panel_a.SetUserSettings(&settings);
+  panel_a.SetShortcutManager(&shortcuts);
+
+  SettingsPanel panel_b;
+  panel_b.SetUserSettings(&settings);
+  panel_b.SetShortcutManager(&shortcuts);
+
+  SettingsPanelTestPeer::SelectedRootIndex(panel_a) = 2;
+  SettingsPanelTestPeer::NewRootPath(panel_a) = "/tmp/project-a";
+  EXPECT_EQ(SettingsPanelTestPeer::SelectedRootIndex(panel_b), -1);
+  EXPECT_TRUE(SettingsPanelTestPeer::NewRootPath(panel_b).empty());
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(800.0f, 600.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  ImGui::NewFrame();
+  if (ImGui::Begin("SettingsTestHost")) {
+    SettingsPanelTestPeer::DrawGlobalShortcuts(panel_a);
+    SettingsPanelTestPeer::DrawGlobalShortcuts(panel_b);
+  }
+  ImGui::End();
+  ImGui::EndFrame();
+
+  ASSERT_TRUE(
+      SettingsPanelTestPeer::GlobalShortcutEditing(panel_a).contains("Save"));
+  ASSERT_TRUE(
+      SettingsPanelTestPeer::GlobalShortcutEditing(panel_b).contains("Save"));
+  SettingsPanelTestPeer::GlobalShortcutEditing(panel_a)["Save"] = "Ctrl+Alt+S";
+  EXPECT_NE(SettingsPanelTestPeer::GlobalShortcutEditing(panel_b)["Save"],
+            "Ctrl+Alt+S");
 }
 
 }  // namespace

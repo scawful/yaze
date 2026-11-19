@@ -9,6 +9,7 @@
 #include "app/gfx/debug/performance/performance_profiler.h"
 #include "app/gui/canvas/bpp_format_ui.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/palette_editor_widget.h"
 #include "imgui/imgui.h"
 
@@ -140,37 +141,41 @@ void CanvasModals::RenderAdvancedPropertiesModal(const std::string& canvas_id,
     // Canvas Information Section
     if (ImGui::CollapsingHeader(ICON_MD_ANALYTICS " Canvas Information",
                                 ImGuiTreeNodeFlags_DefaultOpen)) {
-      ImGui::Columns(2, "CanvasInfo");
+      if (ImGui::BeginTable("CanvasInfo", 2,
+                            ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
 
-      RenderMetricPanel(
-          "Canvas Size",
-          std::to_string(static_cast<int>(config.canvas_size.x)) + " x " +
-              std::to_string(static_cast<int>(config.canvas_size.y)),
-          ICON_MD_STRAIGHTEN, ImVec4(0.2F, 0.8F, 1.0F, 1.0F));
+        RenderMetricPanel(
+            "Canvas Size",
+            std::to_string(static_cast<int>(config.canvas_size.x)) + " x " +
+                std::to_string(static_cast<int>(config.canvas_size.y)),
+            ICON_MD_STRAIGHTEN, gui::GetInfoColor());
 
-      RenderMetricPanel(
-          "Content Size",
-          std::to_string(static_cast<int>(config.content_size.x)) + " x " +
-              std::to_string(static_cast<int>(config.content_size.y)),
-          ICON_MD_IMAGE, ImVec4(0.8F, 0.2F, 1.0F, 1.0F));
+        RenderMetricPanel(
+            "Content Size",
+            std::to_string(static_cast<int>(config.content_size.x)) + " x " +
+                std::to_string(static_cast<int>(config.content_size.y)),
+            ICON_MD_IMAGE, gui::GetAccentColor());
 
-      ImGui::NextColumn();
+        ImGui::TableSetColumnIndex(1);
 
-      RenderMetricPanel(
-          "Global Scale",
-          std::to_string(static_cast<int>(config.global_scale * 100)) + "%",
-          ICON_MD_ZOOM_IN, ImVec4(1.0F, 0.8F, 0.2F, 1.0F));
+        RenderMetricPanel(
+            "Global Scale",
+            std::to_string(static_cast<int>(config.global_scale * 100)) + "%",
+            ICON_MD_ZOOM_IN, gui::GetWarningColor());
 
-      RenderMetricPanel(
-          "Grid Step",
-          std::to_string(static_cast<int>(config.grid_step)) + "px",
-          ICON_MD_GRID_ON, ImVec4(0.2F, 1.0F, 0.2F, 1.0F));
+        RenderMetricPanel(
+            "Grid Step",
+            std::to_string(static_cast<int>(config.grid_step)) + "px",
+            ICON_MD_GRID_ON, gui::GetSuccessColor());
 
-      ImGui::Columns(1);
+        ImGui::EndTable();
+      }
     }
 
     // View Settings Section
-    if (ImGui::CollapsingHeader(tr("👁️ View Settings"),
+    if (ImGui::CollapsingHeader(ICON_MD_VISIBILITY " View Settings",
                                 ImGuiTreeNodeFlags_DefaultOpen)) {
       ImGui::Checkbox(tr("Show Grid"), &config.enable_grid);
       ImGui::SameLine();

@@ -222,28 +222,32 @@ void BppFormatUI::RenderConversionPreview(const gfx::Bitmap& bitmap,
       gfx::BppFormatManager::Get().GetFormatInfo(current_format).name.c_str(),
       gfx::BppFormatManager::Get().GetFormatInfo(target_format).name.c_str());
 
-  ImGui::Columns(2, "PreviewColumns");
+  if (ImGui::BeginTable("PreviewColumns", 2,
+                        ImGuiTableFlags_SizingStretchSame)) {
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
 
-  // Original
-  ImGui::Text(tr("Original"));
-  if (bitmap.texture()) {
-    ScopedNearestSampling nearest_sampling(ImGui::GetWindowDrawList());
-    ImGui::Image((ImTextureID)(intptr_t)bitmap.texture(),
-                 ImVec2(256, 256 * bitmap.height() / bitmap.width()));
+    // Original
+    ImGui::Text(tr("Original"));
+    if (bitmap.texture()) {
+      ScopedNearestSampling nearest_sampling(ImGui::GetWindowDrawList());
+      ImGui::Image((ImTextureID)(intptr_t)bitmap.texture(),
+                   ImVec2(256, 256 * bitmap.height() / bitmap.width()));
+    }
+
+    ImGui::TableSetColumnIndex(1);
+
+    // Converted
+    ImGui::Text(tr("Converted"));
+    if (preview_bitmap.texture()) {
+      ScopedNearestSampling nearest_sampling(ImGui::GetWindowDrawList());
+      ImGui::Image(
+          (ImTextureID)(intptr_t)preview_bitmap.texture(),
+          ImVec2(256, 256 * preview_bitmap.height() / preview_bitmap.width()));
+    }
+
+    ImGui::EndTable();
   }
-
-  ImGui::NextColumn();
-
-  // Converted
-  ImGui::Text(tr("Converted"));
-  if (preview_bitmap.texture()) {
-    ScopedNearestSampling nearest_sampling(ImGui::GetWindowDrawList());
-    ImGui::Image(
-        (ImTextureID)(intptr_t)preview_bitmap.texture(),
-        ImVec2(256, 256 * preview_bitmap.height() / preview_bitmap.width()));
-  }
-
-  ImGui::Columns(1);
 
   // Conversion statistics
   ImGui::Separator();
@@ -630,29 +634,29 @@ void BppComparisonTool::RenderComparisonGrid() {
   ImGui::Text(tr("Format Comparison (Scale: %.1fx)"), comparison_scale_);
   ImGui::SliderFloat("##Scale", &comparison_scale_, 0.5f, 3.0f);
 
-  ImGui::Columns(2, "ComparisonColumns");
+  if (ImGui::BeginTable("ComparisonColumns", 2,
+                        ImGuiTableFlags_SizingStretchSame)) {
+    for (auto format : gfx::BppFormatManager::Get().GetAvailableFormats()) {
+      auto it = comparison_bitmaps_.find(format);
+      if (it == comparison_bitmaps_.end() || !comparison_valid_[format])
+        continue;
 
-  for (auto format : gfx::BppFormatManager::Get().GetAvailableFormats()) {
-    auto it = comparison_bitmaps_.find(format);
-    if (it == comparison_bitmaps_.end() || !comparison_valid_[format])
-      continue;
+      const auto& bitmap = it->second;
+      const auto& format_info =
+          gfx::BppFormatManager::Get().GetFormatInfo(format);
 
-    const auto& bitmap = it->second;
-    const auto& format_info =
-        gfx::BppFormatManager::Get().GetFormatInfo(format);
+      ImGui::TableNextColumn();
+      ImGui::Text("%s", format_info.name.c_str());
 
-    ImGui::Text("%s", format_info.name.c_str());
-
-    if (bitmap.texture()) {
-      ScopedNearestSampling nearest_sampling(ImGui::GetWindowDrawList());
-      ImGui::Image((ImTextureID)(intptr_t)bitmap.texture(),
-                   ImVec2(128 * comparison_scale_, 128 * comparison_scale_));
+      if (bitmap.texture()) {
+        ScopedNearestSampling nearest_sampling(ImGui::GetWindowDrawList());
+        ImGui::Image((ImTextureID)(intptr_t)bitmap.texture(),
+                     ImVec2(128 * comparison_scale_, 128 * comparison_scale_));
+      }
     }
 
-    ImGui::NextColumn();
+    ImGui::EndTable();
   }
-
-  ImGui::Columns(1);
 }
 
 void BppComparisonTool::RenderMetrics() {

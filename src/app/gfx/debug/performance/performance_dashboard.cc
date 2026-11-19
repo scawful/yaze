@@ -177,58 +177,66 @@ std::string PerformanceDashboard::ExportReport() const {
 void PerformanceDashboard::RenderMetricsPanel() const {
   ImGui::Text("Performance Metrics");
 
-  ImGui::Columns(2, "MetricsColumns");
+  if (ImGui::BeginTable("MetricsColumns", 2,
+                        ImGuiTableFlags_SizingStretchSame)) {
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
 
-  ImGui::Text("Frame Time: %.2f ms", current_metrics_.frame_time_ms);
-  ImGui::Text("Palette Lookup: %s",
-              FormatTime(current_metrics_.palette_lookup_time_us).c_str());
-  ImGui::Text("Texture Updates: %s",
-              FormatTime(current_metrics_.texture_update_time_us).c_str());
-  ImGui::Text("Batch Operations: %s",
-              FormatTime(current_metrics_.batch_operation_time_us).c_str());
+    ImGui::Text("Frame Time: %.2f ms", current_metrics_.frame_time_ms);
+    ImGui::Text("Palette Lookup: %s",
+                FormatTime(current_metrics_.palette_lookup_time_us).c_str());
+    ImGui::Text("Texture Updates: %s",
+                FormatTime(current_metrics_.texture_update_time_us).c_str());
+    ImGui::Text("Batch Operations: %s",
+                FormatTime(current_metrics_.batch_operation_time_us).c_str());
 
-  ImGui::NextColumn();
+    ImGui::TableSetColumnIndex(1);
 
-  ImGui::Text("Memory Usage: %.2f MB", current_metrics_.memory_usage_mb);
-  ImGui::Text("Cache Hit Ratio: %.1f%%",
-              current_metrics_.cache_hit_ratio * 100.0);
-  ImGui::Text("Draw Calls/Frame: %d", current_metrics_.draw_calls_per_frame);
-  ImGui::Text("Texture Updates/Frame: %d",
-              current_metrics_.texture_updates_per_frame);
+    ImGui::Text("Memory Usage: %.2f MB", current_metrics_.memory_usage_mb);
+    ImGui::Text("Cache Hit Ratio: %.1f%%",
+                current_metrics_.cache_hit_ratio * 100.0);
+    ImGui::Text("Draw Calls/Frame: %d", current_metrics_.draw_calls_per_frame);
+    ImGui::Text("Texture Updates/Frame: %d",
+                current_metrics_.texture_updates_per_frame);
 
-  ImGui::Columns(1);
+    ImGui::EndTable();
+  }
 }
 
 void PerformanceDashboard::RenderOptimizationStatus() const {
   ImGui::Text("Optimization Status");
 
-  ImGui::Columns(2, "OptimizationColumns");
+  if (ImGui::BeginTable("OptimizationColumns", 2,
+                        ImGuiTableFlags_SizingStretchSame)) {
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
 
-  ImGui::Text("Palette Lookup: %s",
-              optimization_status_.palette_lookup_optimized
-                  ? "✓ Optimized"
-                  : "✗ Not Optimized");
-  ImGui::Text("Dirty Regions: %s",
-              optimization_status_.dirty_region_tracking_enabled
-                  ? "✓ Enabled"
-                  : "✗ Disabled");
-  ImGui::Text(
-      "Resource Pooling: %s",
-      optimization_status_.resource_pooling_active ? "✓ Active" : "✗ Inactive");
+    ImGui::Text("Palette Lookup: %s",
+                optimization_status_.palette_lookup_optimized
+                    ? "✓ Optimized"
+                    : "✗ Not Optimized");
+    ImGui::Text("Dirty Regions: %s",
+                optimization_status_.dirty_region_tracking_enabled
+                    ? "✓ Enabled"
+                    : "✗ Disabled");
+    ImGui::Text("Resource Pooling: %s",
+                optimization_status_.resource_pooling_active ? "✓ Active"
+                                                             : "✗ Inactive");
 
-  ImGui::NextColumn();
+    ImGui::TableSetColumnIndex(1);
 
-  ImGui::Text("Batch Operations: %s",
-              optimization_status_.batch_operations_enabled ? "✓ Enabled"
-                                                            : "✗ Disabled");
-  ImGui::Text("Atlas Rendering: %s",
-              optimization_status_.atlas_rendering_enabled ? "✓ Enabled"
-                                                           : "✗ Disabled");
-  ImGui::Text("Memory Pool: %s", optimization_status_.memory_pool_active
-                                     ? "✓ Active"
-                                     : "✗ Inactive");
+    ImGui::Text("Batch Operations: %s",
+                optimization_status_.batch_operations_enabled ? "✓ Enabled"
+                                                              : "✗ Disabled");
+    ImGui::Text("Atlas Rendering: %s",
+                optimization_status_.atlas_rendering_enabled ? "✓ Enabled"
+                                                             : "✗ Disabled");
+    ImGui::Text("Memory Pool: %s", optimization_status_.memory_pool_active
+                                       ? "✓ Active"
+                                       : "✗ Inactive");
 
-  ImGui::Columns(1);
+    ImGui::EndTable();
+  }
 
   // Optimization score
   auto summary = GetSummary();

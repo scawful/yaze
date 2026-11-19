@@ -301,15 +301,19 @@ void DungeonRenderingHelpers::DrawTrackCollisionOverlay(
     bool direction_map_enabled, const std::vector<uint16_t>& track_tile_order,
     const std::vector<uint16_t>& switch_tile_order, bool show_legend) {
 
-  const ImU32 track_color = ImGui::GetColorU32(ImVec4(0.2f, 0.8f, 0.4f, 0.35f));
-  const ImU32 stop_color = ImGui::GetColorU32(ImVec4(0.9f, 0.3f, 0.2f, 0.45f));
-  const ImU32 switch_color =
-      ImGui::GetColorU32(ImVec4(0.95f, 0.8f, 0.2f, 0.45f));
-  const ImU32 outline_color = ImGui::GetColorU32(ImVec4(0, 0, 0, 0.4f));
-  const ImU32 arrow_color =
-      ImGui::GetColorU32(ImVec4(0.05f, 0.05f, 0.05f, 0.75f));
-  const ImU32 arrow_color_dim =
-      ImGui::GetColorU32(ImVec4(0.05f, 0.05f, 0.05f, 0.4f));
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 track_color = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.success.WithAlpha(0.35f)));
+  const ImU32 stop_color = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.error.WithAlpha(0.45f)));
+  const ImU32 switch_color = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.45f)));
+  const ImU32 outline_color = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.border_shadow.WithAlpha(0.4f)));
+  const ImU32 arrow_color = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.border_shadow.WithAlpha(0.75f)));
+  const ImU32 arrow_color_dim = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.border_shadow.WithAlpha(0.4f)));
 
   for (const auto& entry : cache.entries) {
     const float px = static_cast<float>(entry.x * 8) * scale;
@@ -340,8 +344,8 @@ void DungeonRenderingHelpers::DrawTrackCollisionOverlay(
         dir_label = "R";
 
       if (dir_label) {
-        const ImU32 label_color =
-            ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 0.9f));
+        const ImU32 label_color = ImGui::GetColorU32(
+            gui::ConvertColorToImVec4(theme.text_primary.WithAlpha(0.9f)));
         ImVec2 text_size = ImGui::CalcTextSize(dir_label);
         ImVec2 text_pos(min.x + (tile_size - text_size.x) * 0.5f,
                         min.y + (tile_size - text_size.y) * 0.5f);
@@ -367,7 +371,8 @@ void DungeonRenderingHelpers::DrawTrackCollisionOverlay(
     ImVec2 legend_pos(canvas_pos.x + 8.0f, canvas_pos.y + 8.0f);
     const float swatch = 10.0f;
     const float pad = 6.0f;
-    const ImU32 text_color = ImGui::GetColorU32(ImVec4(1, 1, 1, 0.85f));
+    const ImU32 text_color = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.text_primary.WithAlpha(0.85f)));
 
     struct LegendItem {
       const char* label;

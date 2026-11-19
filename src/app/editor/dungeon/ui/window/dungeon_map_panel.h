@@ -246,11 +246,14 @@ class DungeonMapPanel : public WindowContent {
               from, to, ImGui::ColorConvertFloat4ToU32(connection_color), 1.5f);
           break;
         case DungeonConnectedLinkType::Staircase:
-          DrawDashedLine(draw_list, from, to, IM_COL32(100, 149, 237, 200),
+          DrawDashedLine(draw_list, from, to,
+                         ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                             theme.info.WithAlpha(0.78f))),
                          1.5f, 6.0f);
           break;
         case DungeonConnectedLinkType::Holewarp: {
-          const ImU32 red = IM_COL32(220, 60, 60, 200);
+          const ImU32 red = ImGui::GetColorU32(
+              gui::ConvertColorToImVec4(theme.error.WithAlpha(0.78f)));
           draw_list->AddLine(from, to, red, 2.0f);
           DrawArrowhead(draw_list, from, to, red, 6.0f);
           break;
@@ -302,7 +305,7 @@ class DungeonMapPanel : public WindowContent {
             // Draw room thumbnail
             draw_list->AddImage((ImTextureID)(intptr_t)preview_bitmap.texture(),
                                 room_min, room_max, ImVec2(0, 0), ImVec2(1, 1),
-                                ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+                                ImGui::GetColorU32(IM_COL32_WHITE));
           } else {
             // Placeholder for loaded but no texture
             draw_list->AddRectFilled(
@@ -373,11 +376,14 @@ class DungeonMapPanel : public WindowContent {
       if (type_it != room_types_.end()) {
         ImU32 badge_color = 0;
         if (type_it->second == "entrance") {
-          badge_color = IM_COL32(76, 175, 80, 220);  // Green
+          badge_color = ImGui::GetColorU32(
+              gui::ConvertColorToImVec4(theme.success.WithAlpha(0.86f)));
         } else if (type_it->second == "boss") {
-          badge_color = IM_COL32(244, 67, 54, 220);  // Red
+          badge_color = ImGui::GetColorU32(
+              gui::ConvertColorToImVec4(theme.error.WithAlpha(0.86f)));
         } else if (type_it->second == "mini_boss") {
-          badge_color = IM_COL32(255, 152, 0, 220);  // Orange
+          badge_color = ImGui::GetColorU32(
+              gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.86f)));
         }
         if (badge_color != 0) {
           ImVec2 badge_center(room_min.x + 6.0f, room_min.y + 6.0f);
