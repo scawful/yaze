@@ -135,7 +135,7 @@ TEST(DungeonWorkbenchEntranceBadgeTest, ResolvedBoundsAndSpawnPrecedence) {
   Rom rom;
   std::vector<uint8_t> data(0x200000, 0);
   yaze::test::InstallExpandedEntranceLoader(data);
-  std::fill_n(data.begin() + 0x78000, 2 * zelda3::kNumRegularDungeonEntrances,
+  std::fill_n(data.begin() + 0x78000, 2 * zelda3::kMaxRegularDungeonEntrances,
               0xFF);
   std::fill_n(data.begin() + zelda3::kStartingEntranceroom,
               2 * zelda3::kNumDungeonSpawnPoints, 0xFF);

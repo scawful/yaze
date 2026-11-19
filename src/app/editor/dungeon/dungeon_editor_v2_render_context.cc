@@ -1,5 +1,6 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <utility>
@@ -11,6 +12,7 @@
 #include "util/log.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
+#include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/room.h"
 
 namespace yaze::editor {
@@ -30,8 +32,17 @@ DungeonEditorV2::BuildDungeonRenderEntranceCandidates() const {
         .main_gfx = spawn.main_gfx,
     });
   }
-  for (int slot = zelda3::kNumDungeonSpawnPoints;
-       slot < static_cast<int>(entrances_.size()); ++slot) {
+  int active_entrances = zelda3::kNumRegularDungeonEntrances;
+  if (rom_ && rom_->is_loaded()) {
+    if (auto layout = zelda3::ResolveEntranceLayout(rom_->vector());
+        layout.ok()) {
+      active_entrances = zelda3::ActiveRegularEntranceCount(*layout);
+    }
+  }
+  const int total_slots =
+      std::min(static_cast<int>(entrances_.size()),
+               zelda3::kNumDungeonSpawnPoints + active_entrances);
+  for (int slot = zelda3::kNumDungeonSpawnPoints; slot < total_slots; ++slot) {
     const auto& entrance = entrances_[slot];
     candidates.push_back({
         .slot = slot,

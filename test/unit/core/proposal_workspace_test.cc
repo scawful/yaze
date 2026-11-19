@@ -6,6 +6,7 @@
 
 #include "core/source_artifact_publisher.h"
 #include "gtest/gtest.h"
+#include "zelda3/dungeon/dungeon_spawn_point.h"
 
 #if defined(YAZE_WITH_JSON)
 #include "nlohmann/json.hpp"
@@ -92,7 +93,7 @@ TEST_F(ProposalWorkspaceTest, RefusesInvalidRoomAndEntrance) {
   Publish();
   EXPECT_FALSE(LoadProposalWorkspace(root_).ok());
   packet_["target"] = 0x25;
-  packet_["graphics_entrance_slot"] = 140;
+  packet_["graphics_entrance_slot"] = zelda3::kNumDungeonEntranceSlots;
   Publish();
   EXPECT_FALSE(LoadProposalWorkspace(root_).ok());
 }

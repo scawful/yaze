@@ -229,7 +229,7 @@ TEST_F(DungeonWallProfileCommandsTest,
        RejectsInvalidContextsWithoutCreatingOutput) {
   for (const std::string& field :
        {"--room=-1", "--room=0x128", "--room=2junk", "--world=2",
-        "--world=true", "--entrance=0x85"}) {
+        "--world=true", "--entrance=0x100"}) {
     handlers::DungeonWallProfileCommandHandler handler;
     std::vector<std::string> args{"--source=" + source_.string(),
                                   "--output=" + output_.string(), "--mock-rom"};
