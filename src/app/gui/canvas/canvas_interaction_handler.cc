@@ -178,8 +178,6 @@ bool CanvasInteractionHandler::DrawSolidTilePainter(
   const ImVec2 mouse_pos(imgui_io.MousePos.x - origin.x,
                          imgui_io.MousePos.y - origin.y);
   auto scaled_tile_size = tile_size * global_scale;
-  static bool is_dragging = false;
-  static ImVec2 start_drag_pos;
 
   if (!is_hovered) {
     hover_points_.clear();
@@ -207,13 +205,13 @@ bool CanvasInteractionHandler::DrawSolidTilePainter(
   }
 
   if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-    is_dragging = true;
-    start_drag_pos = paint_pos;
+    is_dragging_tile_ = true;
+    start_drag_pos_ = paint_pos;
   }
 
-  if (is_dragging && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-    is_dragging = false;
-    drawn_tile_pos_ = start_drag_pos;
+  if (is_dragging_tile_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+    is_dragging_tile_ = false;
+    drawn_tile_pos_ = start_drag_pos_;
     return true;
   }
 

@@ -108,13 +108,12 @@ absl::Status ImageImportView::Update() {
           : "The image clipboard is only available on macOS.");
 
   if (!status_.empty()) {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     if (status_is_error_) {
       ImGui::TextColored(gui::GetErrorColor(), "%s", status_.c_str());
     } else {
       ImGui::TextDisabled("%s", status_.c_str());
     }
-    ImGui::PopTextWrapPos();
   }
   if (!image_) {
     return absl::OkStatus();

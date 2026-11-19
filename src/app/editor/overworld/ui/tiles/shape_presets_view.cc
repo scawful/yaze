@@ -844,15 +844,13 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
   if (!tags.empty()) {
     auto chip = [&](const char* label, const std::string& tag_value) {
       const bool selected = (shape_preset_tag_filter_ == tag_value);
+      std::optional<gui::StyleColorGuard> selected_guard;
       if (selected) {
-        PushStyleColor(ImGuiCol_Button,
-                       GetStyleColorVec4(ImGuiCol_ButtonActive));
+        selected_guard.emplace(ImGuiCol_Button,
+                               GetStyleColorVec4(ImGuiCol_ButtonActive));
       }
       if (SmallButton(label)) {
         shape_preset_tag_filter_ = selected ? std::string() : tag_value;
-      }
-      if (selected) {
-        PopStyleColor();
       }
     };
     chip("All", "");
@@ -913,7 +911,7 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
     const ShapePreset& preset = *filtered[i].preset;
     const std::string cache_key = absl::StrCat(
         scope == ShapePresetScope::kProject ? "p:" : "g:", preset.id);
-    PushID(cache_key.c_str());
+    gui::IdScope preset_scope(cache_key.c_str());
 
     const bool is_active = active_shape_preset_.has_value() &&
                            active_shape_preset_->first == scope &&
@@ -1061,8 +1059,6 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
       dl->AddText(ImVec2(row_pos.x + avail_w - 20.0f, row_pos.y + 5.0f),
                   GetColorU32(gui::GetWarningVec4()), ICON_MD_WARNING_AMBER);
     }
-
-    PopID();
   }
   if (deferred_action) {
     (*deferred_action)();

@@ -1458,9 +1458,8 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
 
     ImGui::Spacing();
     gui::StyleColorGuard status_text(ImGuiCol_Text, status_color);
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextUnformatted(action_status_message_.c_str());
-    ImGui::PopTextWrapPos();
   }
 }
 

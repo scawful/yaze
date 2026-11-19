@@ -204,7 +204,7 @@ void WindowSidebar::DrawEditorContextDetails(
 
   if (!snapshot.diagnostics.empty()) {
     ImGui::SeparatorText(tr("Attention"));
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     for (const EditorContextDiagnostic& diagnostic : snapshot.diagnostics) {
       switch (diagnostic.severity) {
         case EditorContextDiagnosticSeverity::kError:
@@ -222,7 +222,6 @@ void WindowSidebar::DrawEditorContextDetails(
           break;
       }
     }
-    ImGui::PopTextWrapPos();
   }
 
   if (!snapshot.actions.empty()) {

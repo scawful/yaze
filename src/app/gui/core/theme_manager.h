@@ -429,6 +429,27 @@ class ThemeManager {
   Theme preview_original_theme_;
   std::string preview_original_name_;
 
+  // Transient theme selector / simple editor UI state
+  struct ThemeEditorUiState {
+    float theme_animation_time = 0.0f;
+    std::string hovered_theme_name;
+    bool show_simple_editor = false;
+    float editor_animation_time = 0.0f;
+    Theme edit_theme;
+    bool edit_theme_initialized = false;
+    char theme_name[128] = {};
+    char theme_description[256] = {};
+    char theme_author[128] = {};
+    bool live_preview = true;
+    Theme original_theme;
+    bool theme_backup_made = false;
+    bool prev_live_preview = true;
+    bool first_frame = true;
+    Color accent_picker_color = {0.4f, 0.6f, 0.9f, 1.0f};
+    bool dark_mode_generate = true;
+  };
+  ThemeEditorUiState editor_ui_;
+
   // Smooth transition state (lerps ImGui colors per-frame)
   bool transitioning_ = false;
   float transition_progress_ = 0.0f;

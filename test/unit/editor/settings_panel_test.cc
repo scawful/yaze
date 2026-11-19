@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -15,6 +16,7 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/system/commands/shortcut_manager.h"
 #include "app/gfx/backend/null_renderer.h"
+#include "app/gui/automation/widget_id_registry.h"
 #include "core/features.h"
 #include "core/project.h"
 #include "editor_test_support.h"
@@ -426,6 +428,70 @@ TEST(SettingsPanelTest,
   EXPECT_EQ(project.name, "Transaction Test Project");
   EXPECT_EQ(project.output_folder, "build");
   EXPECT_EQ(project.workspace_settings.backup_retention_count, 10);
+}
+
+TEST(SettingsPanelTest,
+     WideLayoutProjectSettingsKeepsActionButtonsWithinViewport) {
+  ScopedImGuiContext imgui;
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1200.0f, 700.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+
+  UserSettings settings;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(1024, 0)).ok());
+  ASSERT_TRUE(rom.is_loaded());
+
+  ScopedManagerProject temp;
+  project::YazeProject project;
+  project.name = "Wide Layout Project";
+  project.filepath = temp.project_path().string();
+
+  SettingsPanel panel;
+  panel.SetUserSettings(&settings);
+  panel.SetRom(&rom);
+  panel.SetProject(&project);
+  panel.SetAdoptRomHashCallback([]() { return absl::OkStatus(); });
+
+  const auto draw_frame = [&](std::function<void(ImGuiIO&)> events = {}) {
+    if (events) {
+      events(ImGui::GetIO());
+    }
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(1200.0f, 700.0f), ImGuiCond_Always);
+    if (ImGui::Begin("SettingsWideHost", nullptr,
+                     ImGuiWindowFlags_NoSavedSettings)) {
+      panel.Draw();
+    }
+    ImGui::End();
+    ImGui::Render();
+  };
+
+  draw_frame({});
+  draw_frame({});
+
+  const auto tab =
+      gui::WidgetIdRegistry::Instance().GetWidgetInfo("Settings/tab:Project");
+  ASSERT_TRUE(tab.has_value());
+  ASSERT_TRUE(tab->bounds.valid);
+  draw_frame([&](ImGuiIO& frame_io) {
+    frame_io.AddMousePosEvent((tab->bounds.min_x + tab->bounds.max_x) * 0.5f,
+                              (tab->bounds.min_y + tab->bounds.max_y) * 0.5f);
+  });
+  draw_frame([](ImGuiIO& frame_io) { frame_io.AddMouseButtonEvent(0, true); });
+  draw_frame([](ImGuiIO& frame_io) { frame_io.AddMouseButtonEvent(0, false); });
+  draw_frame({});
+
+  const auto info = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
+      "Settings/button:Use Current ROM Hash");
+  ASSERT_TRUE(info.has_value());
+  EXPECT_TRUE(info->bounds.valid);
+  EXPECT_GT(info->bounds.min_x, 150.0f);
+  EXPECT_LT(info->bounds.max_y, 700.0f);
+  gui::WidgetIdRegistry::Instance().Clear();
 }
 
 }  // namespace

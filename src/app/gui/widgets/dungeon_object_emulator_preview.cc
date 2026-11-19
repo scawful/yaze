@@ -657,6 +657,7 @@ void DungeonObjectEmulatorPreview::TriggerEmulatedRender() {
   // Check for STP opcode BEFORE executing to catch the return trap
   int max_opcodes = 100000;
   int opcodes = 0;
+  int apu_loop_count = 0;
   while (opcodes < max_opcodes) {
     // Check for STP trap - handler has returned
     uint32_t current_addr = (cpu.PB << 16) | cpu.PC;
@@ -680,7 +681,6 @@ void DungeonObjectEmulatorPreview::TriggerEmulatedRender() {
     if (cpu.PB == 0x00 && cpu.PC == 0x8891) {
       // We're stuck in APU handshake - this shouldn't happen with the mock
       // but if it does, force the check to pass by setting accumulator
-      static int apu_loop_count = 0;
       if (++apu_loop_count > 100) {
         printf("[EMU] WARNING: Stuck in APU loop at $00:8891, forcing skip\n");
         // Skip past the loop by advancing PC (typical pattern is ~6 bytes)

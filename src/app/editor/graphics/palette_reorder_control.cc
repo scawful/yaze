@@ -84,106 +84,109 @@ void PaletteReorderControl::Draw(GraphicsEditorState& state, const Apply& apply,
       ImVec2(29 * ImGui::GetFontSize(), ImGui::GetIO().DisplaySize.y * 0.85f));
   if (!ImGui::BeginPopup("Reorder source colors"))
     return;
-  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 25 * ImGui::GetFontSize());
-  const bool changed = SourceChanged(state);
-  if (changed) {
-    ImGui::TextWrapped("%s", tr("Source changed. Close and reopen Reorder."));
-  } else {
-    ImGui::TextUnformatted(tr("Remap pixels in:"));
-    if (ImGui::RadioButton(tr("Current tile"), !whole_pattern_))
-      whole_pattern_ = false;
-    gui::AutoRegisterLastItem("radio", "Reorder current tile");
-    ImGui::SameLine();
-    if (ImGui::RadioButton(tr("Source pattern"), whole_pattern_))
-      whole_pattern_ = true;
-    gui::AutoRegisterLastItem("radio", "Reorder source pattern");
-    ImGui::TextWrapped("%s", tr("Click two colors below to swap their slots. "
-                                "Slot 0 stays transparent."));
-    const auto& palette = source_->targets[source_->selected_target].palette;
-    const float size = ImGui::GetFrameHeight();
-    for (int row = 0; row < 2; ++row) {
-      ImGui::TextUnformatted(row == 0 ? tr("Before") : tr("After"));
-      for (int slot = 0; slot < 8 && palette.size() == 8; ++slot) {
-        if (slot != 0)
-          ImGui::SameLine();
-        auto color = gui::ConvertSnesColorToImVec4(
-            palette[row == 0 ? slot : order_[slot]]);
-        color.w = slot == 0 ? 0.0f : 1.0f;
-        gui::IdScope slot_scope(row * 8 + slot);
-        const bool clicked = ImGui::ColorButton(
-            "##Slot", color, ImGuiColorEditFlags_NoTooltip, ImVec2(size, size));
-        gui::AutoRegisterLastItem(
-            "color", absl::StrFormat("Reorder %s slot %d",
-                                     row == 0 ? "before" : "after", slot));
-        if (clicked && row == 1 && slot != 0) {
-          if (selected_slot_ < 0) {
-            selected_slot_ = slot;
+  {
+    gui::TextWrapScope wrap_scope(ImGui::GetCursorPosX() +
+                                  25 * ImGui::GetFontSize());
+    const bool changed = SourceChanged(state);
+    if (changed) {
+      ImGui::TextWrapped("%s", tr("Source changed. Close and reopen Reorder."));
+    } else {
+      ImGui::TextUnformatted(tr("Remap pixels in:"));
+      if (ImGui::RadioButton(tr("Current tile"), !whole_pattern_))
+        whole_pattern_ = false;
+      gui::AutoRegisterLastItem("radio", "Reorder current tile");
+      ImGui::SameLine();
+      if (ImGui::RadioButton(tr("Source pattern"), whole_pattern_))
+        whole_pattern_ = true;
+      gui::AutoRegisterLastItem("radio", "Reorder source pattern");
+      ImGui::TextWrapped("%s", tr("Click two colors below to swap their slots. "
+                                  "Slot 0 stays transparent."));
+      const auto& palette = source_->targets[source_->selected_target].palette;
+      const float size = ImGui::GetFrameHeight();
+      for (int row = 0; row < 2; ++row) {
+        ImGui::TextUnformatted(row == 0 ? tr("Before") : tr("After"));
+        for (int slot = 0; slot < 8 && palette.size() == 8; ++slot) {
+          if (slot != 0)
+            ImGui::SameLine();
+          auto color = gui::ConvertSnesColorToImVec4(
+              palette[row == 0 ? slot : order_[slot]]);
+          color.w = slot == 0 ? 0.0f : 1.0f;
+          gui::IdScope slot_scope(row * 8 + slot);
+          const bool clicked =
+              ImGui::ColorButton("##Slot", color, ImGuiColorEditFlags_NoTooltip,
+                                 ImVec2(size, size));
+          gui::AutoRegisterLastItem(
+              "color", absl::StrFormat("Reorder %s slot %d",
+                                       row == 0 ? "before" : "after", slot));
+          if (clicked && row == 1 && slot != 0) {
+            if (selected_slot_ < 0) {
+              selected_slot_ = slot;
+            } else {
+              std::swap(order_[selected_slot_], order_[slot]);
+              selected_slot_ = -1;
+              error_.clear();
+            }
+          }
+          if (row == 1 && slot == selected_slot_) {
+            ImGui::GetWindowDrawList()->AddRect(
+                ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                ImGui::GetColorU32(ImGuiCol_Text), 0.0f, 2.0f);
+          }
+          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(tr("Slot %d"), slot);
+        }
+      }
+      if (ImGui::SmallButton(tr("Reset order"))) {
+        order_ = {0, 1, 2, 3, 4, 5, 6, 7};
+        selected_slot_ = -1;
+        error_.clear();
+      }
+      gui::AutoRegisterLastItem("button", "Reset palette order");
+
+      std::vector<size_t> targets{source_->selected_target};
+      if (whole_pattern_) {
+        targets.resize(source_->targets.size());
+        std::iota(targets.begin(), targets.end(), 0);
+      }
+      PalettePermutation permutation{};
+      for (int slot = 0; slot < 8; ++slot)
+        permutation[order_[slot]] = slot;
+      const auto plan =
+          PlanPalettePixelPermutation(*source_, targets, permutation);
+      const bool supported = source_->resolve_live_source && plan.ok();
+      if (supported) {
+        ImGui::Text(tr("%zu source tiles; %zu changed colors"),
+                    plan->physical_tiles, plan->colors.size());
+        ImGui::TextWrapped("%s", tr("Selected artwork keeps its appearance. "
+                                    "Other uses of these shared tiles or "
+                                    "palette slots can change."));
+      } else {
+        ImGui::TextWrapped(
+            "%s", plan.ok() ? tr("This source cannot resolve live edits.")
+                            : std::string(plan.status().message()).c_str());
+      }
+      if (!error_.empty())
+        ImGui::TextWrapped("%s", error_.c_str());
+      {
+        gui::DisabledScope disabled(
+            !supported || busy || state.selection.is_floating || !apply ||
+            (plan->colors.empty() && plan->sheets.empty()));
+        if (ImGui::Button(tr("Apply"))) {
+          const auto status = apply(targets, permutation);
+          if (status.ok()) {
+            ImGui::CloseCurrentPopup();
           } else {
-            std::swap(order_[selected_slot_], order_[slot]);
-            selected_slot_ = -1;
-            error_.clear();
+            error_ = std::string(status.message());
           }
         }
-        if (row == 1 && slot == selected_slot_) {
-          ImGui::GetWindowDrawList()->AddRect(
-              ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
-              ImGui::GetColorU32(ImGuiCol_Text), 0.0f, 2.0f);
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-          ImGui::SetTooltip(tr("Slot %d"), slot);
+        gui::AutoRegisterLastItem("button", "Apply palette reorder");
       }
+      ImGui::SameLine();
     }
-    if (ImGui::SmallButton(tr("Reset order"))) {
-      order_ = {0, 1, 2, 3, 4, 5, 6, 7};
-      selected_slot_ = -1;
-      error_.clear();
-    }
-    gui::AutoRegisterLastItem("button", "Reset palette order");
-
-    std::vector<size_t> targets{source_->selected_target};
-    if (whole_pattern_) {
-      targets.resize(source_->targets.size());
-      std::iota(targets.begin(), targets.end(), 0);
-    }
-    PalettePermutation permutation{};
-    for (int slot = 0; slot < 8; ++slot)
-      permutation[order_[slot]] = slot;
-    const auto plan =
-        PlanPalettePixelPermutation(*source_, targets, permutation);
-    const bool supported = source_->resolve_live_source && plan.ok();
-    if (supported) {
-      ImGui::Text(tr("%zu source tiles; %zu changed colors"),
-                  plan->physical_tiles, plan->colors.size());
-      ImGui::TextWrapped("%s", tr("Selected artwork keeps its appearance. "
-                                  "Other uses of these shared tiles or "
-                                  "palette slots can change."));
-    } else {
-      ImGui::TextWrapped(
-          "%s", plan.ok() ? tr("This source cannot resolve live edits.")
-                          : std::string(plan.status().message()).c_str());
-    }
-    if (!error_.empty())
-      ImGui::TextWrapped("%s", error_.c_str());
-    {
-      gui::DisabledScope disabled(
-          !supported || busy || state.selection.is_floating || !apply ||
-          (plan->colors.empty() && plan->sheets.empty()));
-      if (ImGui::Button(tr("Apply"))) {
-        const auto status = apply(targets, permutation);
-        if (status.ok()) {
-          ImGui::CloseCurrentPopup();
-        } else {
-          error_ = std::string(status.message());
-        }
-      }
-      gui::AutoRegisterLastItem("button", "Apply palette reorder");
-    }
-    ImGui::SameLine();
+    if (ImGui::Button(tr("Cancel")))
+      ImGui::CloseCurrentPopup();
+    gui::AutoRegisterLastItem("button", "Cancel palette reorder");
   }
-  if (ImGui::Button(tr("Cancel")))
-    ImGui::CloseCurrentPopup();
-  gui::AutoRegisterLastItem("button", "Cancel palette reorder");
-  ImGui::PopTextWrapPos();
   ImGui::EndPopup();
 }
 

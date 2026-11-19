@@ -458,32 +458,33 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
     gui::WidgetIdRegistry::Instance().RegisterWidget(
         "LyraMapProperties/button:Revert", "button", ImGui::GetItemID());
 
-    ImGui::PushTextWrapPos(0.0f);
-    if (PropertyConflict(map_index, &overworld)) {
-      ImGui::TextColored(
-          gui::GetErrorColor(),
-          "$%02X properties changed after these edits began (for example by "
-          "Undo). Apply is refused; Revert Properties to load the current "
-          "values, then edit again.",
-          map_id);
-    } else if (PropertyPending(map_index, &overworld)) {
-      ImGui::TextColored(gui::GetWarningColor(),
-                         "$%02X has unapplied property edits.", map_id);
-    }
-    std::vector<int> other_pending = PendingPropertyMaps(&overworld);
-    std::erase(other_pending, map_id);
-    if (!other_pending.empty()) {
-      ImGui::TextWrapped(
-          "Unapplied properties on %s. Visit each map and Apply or Revert "
-          "before saving the project.",
-          FormatMapIds(other_pending).c_str());
-    }
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      if (PropertyConflict(map_index, &overworld)) {
+        ImGui::TextColored(
+            gui::GetErrorColor(),
+            "$%02X properties changed after these edits began (for example by "
+            "Undo). Apply is refused; Revert Properties to load the current "
+            "values, then edit again.",
+            map_id);
+      } else if (PropertyPending(map_index, &overworld)) {
+        ImGui::TextColored(gui::GetWarningColor(),
+                           "$%02X has unapplied property edits.", map_id);
+      }
+      std::vector<int> other_pending = PendingPropertyMaps(&overworld);
+      std::erase(other_pending, map_id);
+      if (!other_pending.empty()) {
+        ImGui::TextWrapped(
+            "Unapplied properties on %s. Visit each map and Apply or Revert "
+            "before saving the project.",
+            FormatMapIds(other_pending).c_str());
+      }
 
-    if (!status_.ok() && !PropertyConflict(map_index, &overworld)) {
-      ImGui::TextColored(gui::GetErrorColor(), "%s",
-                         status_.ToString().c_str());
+      if (!status_.ok() && !PropertyConflict(map_index, &overworld)) {
+        ImGui::TextColored(gui::GetErrorColor(), "%s",
+                           status_.ToString().c_str());
+      }
     }
-    ImGui::PopTextWrapPos();
 
     if (!document_) {
       return;
@@ -840,7 +841,7 @@ void LyraTerrainCanvas::DrawEdgeConnections(int map_id,
   }
 
   gui::IdScope connections_scope("EdgeConnectionsSection");
-  ImGui::PushTextWrapPos(0.0f);
+  gui::TextWrapScope wrap_scope(0.0f);
   ImGui::TextColored(gui::GetWarningColor(),
                      "Saved with project; does not open the route in the game");
   ImGui::TextDisabled("Tile16 positions 0–31 along the edge");
@@ -938,8 +939,6 @@ void LyraTerrainCanvas::DrawEdgeConnections(int map_id,
   }
   if (!any)
     ImGui::TextDisabled("No connections drafted for $%02X.", map_id);
-
-  ImGui::PopTextWrapPos();
 }
 
 void LyraTerrainCanvas::DrawEntities(const gui::CanvasRuntime& canvas,

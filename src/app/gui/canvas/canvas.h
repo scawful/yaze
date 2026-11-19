@@ -555,6 +555,8 @@ class Canvas {
   ImVec2 canvas_p1_;
   ImVec2 drawn_tile_pos_;
   ImVec2 mouse_pos_in_canvas_;
+  bool is_dragging_tile_ = false;
+  ImVec2 start_drag_pos_ = ImVec2(0, 0);
 
   // Drawing and labeling
   // NOTE: points_ synchronized from interaction_handler_ for backward

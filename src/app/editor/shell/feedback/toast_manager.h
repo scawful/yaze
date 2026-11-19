@@ -188,9 +188,10 @@ class ToastManager {
         // Constrain width so long migrant tips wrap instead of spanning the
         // display.
         const float max_width = std::min(360.f, io.DisplaySize.x * 0.4f);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + max_width);
-        ImGui::TextUnformatted(t.message.c_str());
-        ImGui::PopTextWrapPos();
+        {
+          gui::TextWrapScope wrap_scope(ImGui::GetCursorPos().x + max_width);
+          ImGui::TextUnformatted(t.message.c_str());
+        }
         const bool show_copy =
             (t.type == ToastType::kError || t.type == ToastType::kWarning);
         if (!t.action_label.empty() || show_copy) {

@@ -9,6 +9,7 @@
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
@@ -128,9 +129,8 @@ void DungeonCanvasViewer::DrawHeaderHiddenMetadataHud(int room_id) {
 
   gui::DrawCanvasHUD(hud_id.c_str(), hud_pos, hud_size, [&]() {
     ImGui::TextWrapped("%s", text1);
-    ImGui::PushTextWrapPos(0);
+    gui::TextWrapScope wrap_scope(0);
     ImGui::TextDisabled("%s", metadata.c_str());
-    ImGui::PopTextWrapPos();
   });
 }
 

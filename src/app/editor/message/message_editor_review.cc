@@ -395,9 +395,8 @@ void MessageEditor::DrawReviewCell(int display_id) {
   if (entry) {
     ImGui::TextUnformatted(ReviewStatusLabel(entry->status));
     if (!entry->comment.empty()) {
-      ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+      gui::TextWrapScope wrap_scope(ImGui::GetFontSize() * 24.0f);
       ImGui::TextUnformatted(entry->comment.c_str());
-      ImGui::PopTextWrapPos();
     }
     if (stale) {
       ImGui::TextColored(gui::GetInfoColor(), "%s",
@@ -412,10 +411,9 @@ void MessageEditor::DrawReviewCell(int display_id) {
 void MessageEditor::DrawReviewerPicker() {
   const auto directory = ReviewDirectory();
   if (!directory.ok()) {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetWarningColor(), "%s",
                        std::string(directory.status().message()).c_str());
-    ImGui::PopTextWrapPos();
     return;
   }
   bool open_new_popup = false;
@@ -509,9 +507,8 @@ void MessageEditor::DrawMessageContext(int display_id) {
                          range->status.c_str(), range->start, range->end);
     }
     if (!range->purpose.empty()) {
-      ImGui::PushTextWrapPos(0.0f);
+      gui::TextWrapScope wrap_scope(0.0f);
       ImGui::TextDisabled("%s", range->purpose.c_str());
-      ImGui::PopTextWrapPos();
     }
   }
 }
@@ -627,9 +624,10 @@ void MessageEditor::DrawReviewPanel() {
             ToastType::kSuccess);
       }
     }
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("%s", joined.c_str());
-    ImGui::PopTextWrapPos();
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::TextDisabled("%s", joined.c_str());
+    }
   }
 
   const bool can_export = current_parse_errors_.empty();
@@ -647,12 +645,11 @@ void MessageEditor::DrawReviewPanel() {
                   : tr("Resolve message parse errors before exporting."));
   }
   if (!message_bundle_status_.empty()) {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(message_bundle_status_error_
                            ? gui::GetErrorColor()
                            : gui::GetTextSecondaryVec4(),
                        "%s", message_bundle_status_.c_str());
-    ImGui::PopTextWrapPos();
   }
   if (!catalog_status_.empty()) {
     ImGui::TextDisabled("%s", catalog_status_.c_str());

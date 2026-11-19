@@ -1164,8 +1164,6 @@ bool Canvas::DrawSolidTilePainter(const ImVec4& color, int tile_size) {
   const ImVec2 origin(canvas_p0_.x + scrolling_.x, canvas_p0_.y + scrolling_.y);
   const ImVec2 mouse_pos(io.MousePos.x - origin.x, io.MousePos.y - origin.y);
   auto scaled_tile_size = tile_size * global_scale_;
-  static bool is_dragging = false;
-  static ImVec2 start_drag_pos;
 
   // Erase the hover when the mouse is not in the canvas window.
   if (!is_hovered) {
@@ -1197,13 +1195,13 @@ bool Canvas::DrawSolidTilePainter(const ImVec4& color, int tile_size) {
       IM_COL32(color.x * 255, color.y * 255, color.z * 255, 255));
 
   if (IsMouseClicked(ImGuiMouseButton_Left)) {
-    is_dragging = true;
-    start_drag_pos = paint_pos;
+    is_dragging_tile_ = true;
+    start_drag_pos_ = paint_pos;
   }
 
-  if (is_dragging && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-    is_dragging = false;
-    drawn_tile_pos_ = start_drag_pos;
+  if (is_dragging_tile_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+    is_dragging_tile_ = false;
+    drawn_tile_pos_ = start_drag_pos_;
     return true;
   }
 

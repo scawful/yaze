@@ -20,6 +20,7 @@
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -242,14 +243,15 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   }
 
   // --- Compact 26px Toolbar Header ---
-  BeginDisabled(current_page_idx <= 0);
-  if (Button(ICON_MD_CHEVRON_LEFT "##ScratchPrev")) {
-    FinishScratchEdit("Switch scratch layout");
-    scratch_workspace_.Select(pages[current_page_idx - 1].id);
-    MarkScratchSpaceDirty();
-    report(RebuildScratchBitmapFromTileData());
+  {
+    gui::DisabledScope disabled(current_page_idx <= 0);
+    if (Button(ICON_MD_CHEVRON_LEFT "##ScratchPrev")) {
+      FinishScratchEdit("Switch scratch layout");
+      scratch_workspace_.Select(pages[current_page_idx - 1].id);
+      MarkScratchSpaceDirty();
+      report(RebuildScratchBitmapFromTileData());
+    }
   }
-  EndDisabled();
   if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
     SetTooltip("Previous layout");
   }
@@ -259,7 +261,7 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   SetNextItemWidth(std::max(100.0f, GetContentRegionAvail().x - 220.0f));
   if (BeginCombo("##ScratchLayout", page.name.c_str())) {
     for (const auto& p : pages) {
-      PushID(std::to_string(p.id).c_str());
+      gui::IdScope page_scope(std::to_string(p.id).c_str());
       if (Selectable(p.name.c_str(),
                      p.id == scratch_workspace_.state().selected_id)) {
         FinishScratchEdit("Switch scratch layout");
@@ -267,35 +269,37 @@ absl::Status OverworldEditor::DrawScratchSpace() {
         MarkScratchSpaceDirty();
         report(RebuildScratchBitmapFromTileData());
       }
-      PopID();
     }
     EndCombo();
   }
 
   SameLine();
 
-  BeginDisabled(current_page_idx >= static_cast<int>(pages.size()) - 1);
-  if (Button(ICON_MD_CHEVRON_RIGHT "##ScratchNext")) {
-    FinishScratchEdit("Switch scratch layout");
-    scratch_workspace_.Select(pages[current_page_idx + 1].id);
-    MarkScratchSpaceDirty();
-    report(RebuildScratchBitmapFromTileData());
+  {
+    gui::DisabledScope disabled(current_page_idx >=
+                                static_cast<int>(pages.size()) - 1);
+    if (Button(ICON_MD_CHEVRON_RIGHT "##ScratchNext")) {
+      FinishScratchEdit("Switch scratch layout");
+      scratch_workspace_.Select(pages[current_page_idx + 1].id);
+      MarkScratchSpaceDirty();
+      report(RebuildScratchBitmapFromTileData());
+    }
   }
-  EndDisabled();
   if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
     SetTooltip("Next layout");
   }
 
   SameLine();
 
-  BeginDisabled(pages.size() >= ScratchWorkspace::kMaxPages);
-  if (Button(ICON_MD_ADD "##ScratchNew")) {
-    BeginScratchEdit();
-    const auto status = scratch_workspace_.AddPage();
-    FinishScratchEdit("New scratch layout");
-    report(status.ok() ? RebuildScratchBitmapFromTileData() : status);
+  {
+    gui::DisabledScope disabled(pages.size() >= ScratchWorkspace::kMaxPages);
+    if (Button(ICON_MD_ADD "##ScratchNew")) {
+      BeginScratchEdit();
+      const auto status = scratch_workspace_.AddPage();
+      FinishScratchEdit("New scratch layout");
+      report(status.ok() ? RebuildScratchBitmapFromTileData() : status);
+    }
   }
-  EndDisabled();
   if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
     SetTooltip("New layout");
   }
@@ -304,11 +308,13 @@ absl::Status OverworldEditor::DrawScratchSpace() {
 
   const auto* active_brush = selection_brush();
   const bool can_capture = (active_brush && active_brush->valid());
-  BeginDisabled(pages.size() >= ScratchWorkspace::kMaxPages || !can_capture);
-  if (Button(ICON_MD_FILE_DOWNLOAD "##ScratchCapture")) {
-    report(SaveCurrentSelectionToScratch());
+  {
+    gui::DisabledScope disabled(pages.size() >= ScratchWorkspace::kMaxPages ||
+                                !can_capture);
+    if (Button(ICON_MD_FILE_DOWNLOAD "##ScratchCapture")) {
+      report(SaveCurrentSelectionToScratch());
+    }
   }
-  EndDisabled();
   if (IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
     SetTooltip("Capture selection from map to scratch");
   }
@@ -316,11 +322,12 @@ absl::Status OverworldEditor::DrawScratchSpace() {
   SameLine();
 
   const bool can_save_preset = scratch_select_active_ || page.in_use;
-  BeginDisabled(!can_save_preset);
-  if (Button(ICON_MD_BOOKMARK_ADD "##ScratchSavePreset")) {
-    RequestSavePresetFromScratch();
+  {
+    gui::DisabledScope disabled(!can_save_preset);
+    if (Button(ICON_MD_BOOKMARK_ADD "##ScratchSavePreset")) {
+      RequestSavePresetFromScratch();
+    }
   }
-  EndDisabled();
   if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     SetTooltip(can_save_preset
                    ? "Save scratch selection or layout as a shape preset"

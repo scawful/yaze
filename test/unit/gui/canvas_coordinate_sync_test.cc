@@ -282,5 +282,28 @@ TEST_F(CanvasCoordinateSyncTest, MapBoundaries_1024x1024) {
   }
 }
 
+TEST_F(CanvasCoordinateSyncTest,
+       CanvasSelectionClearResetsDragAndInstancesStayIndependent) {
+  gui::CanvasSelection a;
+  gui::CanvasSelection b;
+
+  a.dragging = true;
+  a.drag_start_pos = ImVec2(128.0f, 256.0f);
+  a.select_rect_active = true;
+  a.selected_tile_pos = ImVec2(4.0f, 5.0f);
+
+  EXPECT_FALSE(b.dragging);
+  EXPECT_FLOAT_EQ(b.drag_start_pos.x, 0.0f);
+  EXPECT_FLOAT_EQ(b.drag_start_pos.y, 0.0f);
+
+  a.Clear();
+  EXPECT_FALSE(a.dragging);
+  EXPECT_FLOAT_EQ(a.drag_start_pos.x, 0.0f);
+  EXPECT_FLOAT_EQ(a.drag_start_pos.y, 0.0f);
+  EXPECT_FALSE(a.select_rect_active);
+  EXPECT_FLOAT_EQ(a.selected_tile_pos.x, -1.0f);
+  EXPECT_FLOAT_EQ(a.selected_tile_pos.y, -1.0f);
+}
+
 }  // namespace test
 }  // namespace yaze

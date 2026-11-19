@@ -993,9 +993,8 @@ void SettingsPanel::DrawAppearanceSettings() {
                        swatch_flags, ImVec2(swatch_size, swatch_size));
   }
   if (!current_theme.description.empty()) {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("%s", current_theme.description.c_str());
-    ImGui::PopTextWrapPos();
   }
 
   if (ImGui::SmallButton(ICON_MD_REFRESH " Reload themes")) {

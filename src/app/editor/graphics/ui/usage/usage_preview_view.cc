@@ -8,6 +8,7 @@
 #include "app/gfx/util/palette_manager.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -897,11 +898,10 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
       render_now = true;
     }
   } else {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled(
         "%s", tr("Vanilla sprites have one catalog pose; load a .zsm to "
                  "play its animations."));
-    ImGui::PopTextWrapPos();
   }
 
   if (render_now || !sprite_bitmap_.is_active()) {

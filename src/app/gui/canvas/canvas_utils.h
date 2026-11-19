@@ -71,13 +71,17 @@ struct CanvasSelection {
   std::vector<ImVec2> selected_tiles;
   std::vector<ImVec2> selected_points;
   ImVec2 selected_tile_pos = ImVec2(-1, -1);
+  ImVec2 drag_start_pos = ImVec2(0, 0);
   bool select_rect_active = false;
+  bool dragging = false;
 
   void Clear() {
     selected_tiles.clear();
     selected_points.clear();
     selected_tile_pos = ImVec2(-1, -1);
+    drag_start_pos = ImVec2(0, 0);
     select_rect_active = false;
+    dragging = false;
   }
 };
 

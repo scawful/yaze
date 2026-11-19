@@ -7,6 +7,7 @@
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/widgets/empty_state.h"
 #include "imgui/imgui.h"
 
@@ -21,8 +22,6 @@ using ImGui::EndGroup;
 using ImGui::EndTable;
 using ImGui::GetContentRegionAvail;
 using ImGui::GetStyle;
-using ImGui::PopID;
-using ImGui::PushID;
 using ImGui::SameLine;
 using ImGui::Selectable;
 using ImGui::Separator;
@@ -74,7 +73,7 @@ absl::Status PalettesetEditorPanel::Update() {
 void PalettesetEditorPanel::DrawPalettesetList() {
   if (BeginChild("##PalettesetListChild", ImVec2(0, 400))) {
     for (uint8_t idx = 0; idx < 72; idx++) {
-      PushID(idx);
+      gui::IdScope paletteset_scope(idx);
 
       std::string label = absl::StrFormat("0x%02X", idx);
       bool is_selected = (selected_paletteset_ == idx);
@@ -90,8 +89,6 @@ void PalettesetEditorPanel::DrawPalettesetList() {
       if (Selectable(display_name.c_str(), is_selected)) {
         selected_paletteset_ = idx;
       }
-
-      PopID();
     }
   }
   EndChild();
@@ -145,7 +142,7 @@ void PalettesetEditorPanel::DrawPalettesetEditor() {
       &game_data()->palette_groups.sprites_aux3};
 
   for (int slot = 0; slot < 3; slot++) {
-    PushID(slot);
+    gui::IdScope slot_scope(slot);
     BeginGroup();
 
     Text("%s %s", sprite_icons[slot], sprite_labels[slot]);
@@ -164,16 +161,13 @@ void PalettesetEditorPanel::DrawPalettesetEditor() {
     if (slot < 2) {
       Separator();
     }
-
-    PopID();
   }
 }
 
 void PalettesetEditorPanel::DrawPalettePreview(gfx::SnesPalette& palette,
                                                const char* label) {
-  PushID(label);
+  gui::IdScope preview_scope(label);
   DrawPaletteGrid(palette, false);
-  PopID();
 }
 
 void PalettesetEditorPanel::DrawPaletteGrid(gfx::SnesPalette& palette,
@@ -187,7 +181,7 @@ void PalettesetEditorPanel::DrawPaletteGrid(gfx::SnesPalette& palette,
   colors_to_show = std::min(colors_to_show, palette.size());
 
   for (size_t color_idx = 0; color_idx < colors_to_show; color_idx++) {
-    PushID(static_cast<int>(color_idx));
+    gui::IdScope color_scope(static_cast<int>(color_idx));
 
     if ((color_idx % 8) != 0) {
       SameLine(0.0f, GetStyle().ItemSpacing.y);
@@ -211,8 +205,6 @@ void PalettesetEditorPanel::DrawPaletteGrid(gfx::SnesPalette& palette,
                         color.rom_color().green, color.rom_color().blue,
                         color.snes());
     }
-
-    PopID();
   }
 
   if (!show_all_colors_ && palette.size() > 8) {

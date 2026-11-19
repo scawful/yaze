@@ -240,9 +240,7 @@ void DrawSelectRect(const CanvasRuntime& rt, int current_map, int tile_size,
   const ImVec2 origin(rt.canvas_p0.x + rt.scrolling.x,
                       rt.canvas_p0.y + rt.scrolling.y);
   const ImVec2 mouse_pos(io.MousePos.x - origin.x, io.MousePos.y - origin.y);
-  static ImVec2 drag_start_pos;
   const float scaled_size = tile_size * scale;
-  static bool dragging = false;
   constexpr int small_map_size = 0x200;
   constexpr uint32_t kWhite = IM_COL32(255, 255, 255, 255);
 
@@ -277,32 +275,34 @@ void DrawSelectRect(const CanvasRuntime& rt, int current_map, int tile_size,
     selection.selected_points.clear();
     selection.select_rect_active = false;
 
-    drag_start_pos = AlignPosToGridHelper(mouse_pos, scaled_size);
+    selection.drag_start_pos = AlignPosToGridHelper(mouse_pos, scaled_size);
   }
 
   ImVec2 drag_end_pos = AlignPosToGridHelper(mouse_pos, scaled_size);
   if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
     // Order the tile corners before adding the tile size: dragging up or left
     // otherwise inverts the rect, and ImGui 1.93 draws nothing for it.
-    const float min_x = std::min(drag_start_pos.x, drag_end_pos.x);
-    const float min_y = std::min(drag_start_pos.y, drag_end_pos.y);
-    const float max_x = std::max(drag_start_pos.x, drag_end_pos.x);
-    const float max_y = std::max(drag_start_pos.y, drag_end_pos.y);
+    const float min_x = std::min(selection.drag_start_pos.x, drag_end_pos.x);
+    const float min_y = std::min(selection.drag_start_pos.y, drag_end_pos.y);
+    const float max_x = std::max(selection.drag_start_pos.x, drag_end_pos.x);
+    const float max_y = std::max(selection.drag_start_pos.y, drag_end_pos.y);
     auto start = ImVec2(origin.x + min_x, origin.y + min_y);
     auto end =
         ImVec2(origin.x + max_x + scaled_size, origin.y + max_y + scaled_size);
     rt.draw_list->AddRect(start, end, kWhite);
-    dragging = true;
+    selection.dragging = true;
   }
 
-  if (dragging && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
-    dragging = false;
+  if (selection.dragging && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+    selection.dragging = false;
 
     constexpr int tile16_size = 16;
-    int start_x = static_cast<int>(std::floor(drag_start_pos.x / scaled_size)) *
-                  tile16_size;
-    int start_y = static_cast<int>(std::floor(drag_start_pos.y / scaled_size)) *
-                  tile16_size;
+    int start_x =
+        static_cast<int>(std::floor(selection.drag_start_pos.x / scaled_size)) *
+        tile16_size;
+    int start_y =
+        static_cast<int>(std::floor(selection.drag_start_pos.y / scaled_size)) *
+        tile16_size;
     int end_x = static_cast<int>(std::floor(drag_end_pos.x / scaled_size)) *
                 tile16_size;
     int end_y = static_cast<int>(std::floor(drag_end_pos.y / scaled_size)) *
@@ -335,7 +335,8 @@ void DrawSelectRect(const CanvasRuntime& rt, int current_map, int tile_size,
 
     selection.selected_points.clear();
     selection.selected_points.push_back(
-        ImVec2(drag_start_pos.x / scale, drag_start_pos.y / scale));
+        ImVec2(selection.drag_start_pos.x / scale,
+               selection.drag_start_pos.y / scale));
     selection.selected_points.push_back(
         ImVec2(drag_end_pos.x / scale, drag_end_pos.y / scale));
     selection.select_rect_active = true;

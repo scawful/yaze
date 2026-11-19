@@ -24,8 +24,7 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
           absl::StrFormat("%s Theme Selector", ICON_MD_PALETTE).c_str(),
           p_open)) {
     // Add subtle particle effects to theme selector
-    static float theme_animation_time = 0.0f;
-    theme_animation_time += ImGui::GetIO().DeltaTime;
+    editor_ui_.theme_animation_time += ImGui::GetIO().DeltaTime;
 
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     ImVec2 window_pos = ImGui::GetWindowPos();
@@ -35,14 +34,14 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
     for (int i = 0; i < 4; ++i) {
       float corner_offset = i * 1.57f;  // 90 degrees apart
       float x = window_pos.x + window_size.x * 0.5f +
-                cosf(theme_animation_time * 0.8f + corner_offset) *
+                cosf(editor_ui_.theme_animation_time * 0.8f + corner_offset) *
                     (window_size.x * 0.4f);
       float y = window_pos.y + window_size.y * 0.5f +
-                sinf(theme_animation_time * 0.8f + corner_offset) *
+                sinf(editor_ui_.theme_animation_time * 0.8f + corner_offset) *
                     (window_size.y * 0.4f);
 
-      float alpha =
-          0.1f + 0.1f * sinf(theme_animation_time * 1.2f + corner_offset);
+      float alpha = 0.1f + 0.1f * sinf(editor_ui_.theme_animation_time * 1.2f +
+                                       corner_offset);
       auto current_theme = GetCurrentTheme();
       ImU32 particle_color = ImGui::ColorConvertFloat4ToU32(
           ImVec4(current_theme.accent.red, current_theme.accent.green,
@@ -92,12 +91,12 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
 
     // Track if any theme item is hovered for live preview
     bool any_theme_hovered = false;
-    static std::string hovered_theme_name;
 
     for (const auto& name : sorted_theme_names) {
       const auto& theme = themes_.at(name);
-      bool is_current = (name == current_theme_name_) ||
-                        (IsPreviewActive() && name == hovered_theme_name);
+      bool is_current =
+          (name == current_theme_name_) ||
+          (IsPreviewActive() && name == editor_ui_.hovered_theme_name);
 
       bool button_hovered = false;
       {
@@ -148,7 +147,7 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
 
       if (row_hovered) {
         any_theme_hovered = true;
-        hovered_theme_name = name;
+        editor_ui_.hovered_theme_name = name;
 
         // Start preview if not already previewing this theme
         if (!IsPreviewActive() || current_theme_name_ != name) {
@@ -167,7 +166,7 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
     // End preview if no theme is hovered
     if (!any_theme_hovered && IsPreviewActive()) {
       EndPreview();
-      hovered_theme_name.clear();
+      editor_ui_.hovered_theme_name.clear();
     }
 
     ImGui::Separator();
@@ -193,10 +192,9 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
     }
 
     ImGui::SameLine();
-    static bool show_simple_editor = false;
     if (ImGui::Button(
             absl::StrFormat("%s Theme Editor", ICON_MD_EDIT).c_str())) {
-      show_simple_editor = true;
+      editor_ui_.show_simple_editor = true;
     }
 
     if (ImGui::IsItemHovered()) {
@@ -206,8 +204,8 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
       ImGui::EndTooltip();
     }
 
-    if (show_simple_editor) {
-      ShowSimpleThemeEditor(&show_simple_editor);
+    if (editor_ui_.show_simple_editor) {
+      ShowSimpleThemeEditor(&editor_ui_.show_simple_editor);
     }
   }
   ImGui::End();
@@ -222,8 +220,7 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
   if (ImGui::Begin(absl::StrFormat("%s Theme Editor", ICON_MD_PALETTE).c_str(),
                    p_open, ImGuiWindowFlags_MenuBar)) {
     // Add gentle particle effects to theme editor background
-    static float editor_animation_time = 0.0f;
-    editor_animation_time += ImGui::GetIO().DeltaTime;
+    editor_ui_.editor_animation_time += ImGui::GetIO().DeltaTime;
 
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     ImVec2 window_pos = ImGui::GetWindowPos();
@@ -239,18 +236,22 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
       float time_offset = i * 1.0f;
       float orbit_radius = 60.0f + i * 8.0f;
       float x = window_pos.x + window_size.x * 0.8f +
-                cosf(editor_animation_time * 0.3f + time_offset) * orbit_radius;
+                cosf(editor_ui_.editor_animation_time * 0.3f + time_offset) *
+                    orbit_radius;
       float y = window_pos.y + window_size.y * 0.3f +
-                sinf(editor_animation_time * 0.3f + time_offset) * orbit_radius;
+                sinf(editor_ui_.editor_animation_time * 0.3f + time_offset) *
+                    orbit_radius;
 
       float alpha =
-          0.15f + 0.1f * sinf(editor_animation_time * 1.5f + time_offset);
+          0.15f +
+          0.1f * sinf(editor_ui_.editor_animation_time * 1.5f + time_offset);
       ImU32 orb_color = ImGui::ColorConvertFloat4ToU32(
           ImVec4(theme_colors[i].red, theme_colors[i].green,
                  theme_colors[i].blue, alpha));
 
       float radius =
-          4.0f + sinf(editor_animation_time * 2.0f + time_offset) * 1.0f;
+          4.0f +
+          sinf(editor_ui_.editor_animation_time * 2.0f + time_offset) * 1.0f;
       draw_list->AddCircleFilled(ImVec2(x, y), radius, orb_color);
     }
 
@@ -356,13 +357,17 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
       ImGui::EndMenuBar();
     }
 
-    static Theme edit_theme = current_theme_;
-    static char theme_name[128];
-    static char theme_description[256];
-    static char theme_author[128];
-    static bool live_preview = true;
-    static Theme original_theme;  // Store original theme for restoration
-    static bool theme_backup_made = false;
+    if (!editor_ui_.edit_theme_initialized) {
+      editor_ui_.edit_theme = current_theme_;
+      editor_ui_.edit_theme_initialized = true;
+    }
+    Theme& edit_theme = editor_ui_.edit_theme;
+    auto& theme_name = editor_ui_.theme_name;
+    auto& theme_description = editor_ui_.theme_description;
+    auto& theme_author = editor_ui_.theme_author;
+    bool& live_preview = editor_ui_.live_preview;
+    Theme& original_theme = editor_ui_.original_theme;
+    bool& theme_backup_made = editor_ui_.theme_backup_made;
 
     // Helper lambda for live preview application
     auto apply_live_preview = [&]() {
@@ -383,7 +388,7 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
     ImGui::Text(tr("| Changes apply immediately when enabled"));
 
     // If live preview was just disabled, restore original theme
-    static bool prev_live_preview = live_preview;
+    bool& prev_live_preview = editor_ui_.prev_live_preview;
     if (prev_live_preview && !live_preview && theme_backup_made) {
       ReapplyTheme(original_theme);
       theme_backup_made = false;
@@ -436,7 +441,7 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
     // Enhanced theme editing with tabs for better organization
     if (ImGui::BeginTabBar("ThemeEditorTabs", ImGuiTabBarFlags_None)) {
       // Apply live preview on first frame if enabled
-      static bool first_frame = true;
+      bool& first_frame = editor_ui_.first_frame;
       if (first_frame && live_preview) {
         apply_live_preview();
         first_frame = false;
@@ -458,8 +463,8 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
                              ICON_MD_AUTO_FIX_HIGH);
           ImGui::Separator();
 
-          static Color accent_picker_color = {0.4f, 0.6f, 0.9f, 1.0f};
-          static bool dark_mode_generate = true;
+          Color& accent_picker_color = editor_ui_.accent_picker_color;
+          bool& dark_mode_generate = editor_ui_.dark_mode_generate;
 
           ImGui::Text(tr("Accent Color:"));
           ImGui::SameLine();

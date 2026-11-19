@@ -471,9 +471,10 @@ void PopupManager::DrawSaveAsPopup() {
                "session path without altering the project file.")
           : tr("Writes the open ROM to a new .sfc or .smc file on disk."));
   TextUnformatted(tr("Folder:"));
-  PushTextWrapPos(GetCursorPosX() + 480.0f);
-  TextUnformatted(save_as_.folder.c_str());
-  PopTextWrapPos();
+  {
+    gui::TextWrapScope wrap_scope(GetCursorPosX() + 480.0f);
+    TextUnformatted(save_as_.folder.c_str());
+  }
   SetNextItemWidth(360.0f);
   InputText(tr("Filename"), &save_as_.filename);
   register_widget("Filename", "input");
@@ -717,35 +718,37 @@ void PopupManager::DrawRomBackupManagerPopup() {
       TextUnformatted(backup.filename.c_str());
 
       TableNextColumn();
-      PushID(static_cast<int>(i));
-      if (Button(ICON_MD_RESTORE " Restore")) {
-        auto status = editor_manager_->RestoreRomBackup(backup.path);
-        if (!status.ok()) {
-          if (auto* toast = editor_manager_->toast_manager()) {
-            toast->Show(absl::StrFormat("Restore failed: %s", status.message()),
-                        ToastType::kError);
-          }
-        } else if (auto* toast = editor_manager_->toast_manager()) {
-          toast->Show("Backup loaded; inspect it, then save ROM to commit",
-                      ToastType::kSuccess);
-        }
-      }
-      SameLine();
-      if (Button(ICON_MD_OPEN_IN_NEW " Open")) {
-        auto status = editor_manager_->OpenRomOrProject(
-            backup.path, EditorManager::LoadOptionsPrompt::kAskBackupCopy);
-        if (!status.ok()) {
-          if (auto* toast = editor_manager_->toast_manager()) {
-            toast->Show(absl::StrFormat("Open failed: %s", status.message()),
-                        ToastType::kError);
+      {
+        gui::IdScope backup_scope(static_cast<int>(i));
+        if (Button(ICON_MD_RESTORE " Restore")) {
+          auto status = editor_manager_->RestoreRomBackup(backup.path);
+          if (!status.ok()) {
+            if (auto* toast = editor_manager_->toast_manager()) {
+              toast->Show(
+                  absl::StrFormat("Restore failed: %s", status.message()),
+                  ToastType::kError);
+            }
+          } else if (auto* toast = editor_manager_->toast_manager()) {
+            toast->Show("Backup loaded; inspect it, then save ROM to commit",
+                        ToastType::kSuccess);
           }
         }
+        SameLine();
+        if (Button(ICON_MD_OPEN_IN_NEW " Open")) {
+          auto status = editor_manager_->OpenRomOrProject(
+              backup.path, EditorManager::LoadOptionsPrompt::kAskBackupCopy);
+          if (!status.ok()) {
+            if (auto* toast = editor_manager_->toast_manager()) {
+              toast->Show(absl::StrFormat("Open failed: %s", status.message()),
+                          ToastType::kError);
+            }
+          }
+        }
+        SameLine();
+        if (Button(ICON_MD_CONTENT_COPY " Copy")) {
+          SetClipboardText(backup.path.c_str());
+        }
       }
-      SameLine();
-      if (Button(ICON_MD_CONTENT_COPY " Copy")) {
-        SetClipboardText(backup.path.c_str());
-      }
-      PopID();
     }
     EndTable();
   }
@@ -1474,7 +1477,7 @@ void PopupManager::DrawSessionManagerPopup() {
 
       // Actions
       TableSetColumnIndex(3);
-      PushID(static_cast<int>(i));
+      gui::IdScope session_scope(static_cast<int>(i));
 
       if (i != active_session) {
         if (SmallButton(tr("Switch"))) {
@@ -1483,13 +1486,12 @@ void PopupManager::DrawSessionManagerPopup() {
         SameLine();
       }
 
-      BeginDisabled(session_count <= 1);
-      if (SmallButton(tr("Close"))) {
-        editor_manager_->RemoveSession(i);
+      {
+        gui::DisabledScope disabled(session_count <= 1);
+        if (SmallButton(tr("Close"))) {
+          editor_manager_->RemoveSession(i);
+        }
       }
-      EndDisabled();
-
-      PopID();
     }
 
     EndTable();
@@ -1887,9 +1889,8 @@ void PopupManager::DrawProjectNeedsAttentionPopup() {
     Text("%s %s", tr("Project:"), att.project_name.c_str());
   }
   if (!att.project_filepath.empty()) {
-    PushTextWrapPos(GetCursorPos().x + modal_content_width);
+    gui::TextWrapScope wrap_scope(GetCursorPos().x + modal_content_width);
     TextDisabled("%s", att.project_filepath.c_str());
-    PopTextWrapPos();
   }
   Spacing();
 
@@ -1964,10 +1965,9 @@ void PopupManager::DrawProjectNeedsAttentionPopup() {
 
   if (!att.can_adopt && !att.adopt_disabled_reason.empty()) {
     Spacing();
-    PushTextWrapPos(GetCursorPos().x + modal_content_width);
+    gui::TextWrapScope wrap_scope(GetCursorPos().x + modal_content_width);
     TextColored(gui::GetErrorColor(), "%s %s", ICON_MD_ERROR,
                 att.adopt_disabled_reason.c_str());
-    PopTextWrapPos();
   }
 
   Spacing();
@@ -1982,10 +1982,12 @@ void PopupManager::DrawProjectNeedsAttentionPopup() {
   const char* primary_widget_name =
       is_rom_case ? "AdoptThisRom" : "UseSpecOnDisk";
 
-  BeginDisabled(!att.can_adopt);
-  const bool clicked_primary = Button(primary_label);
-  register_widget(primary_widget_name, "button");
-  EndDisabled();
+  bool clicked_primary = false;
+  {
+    gui::DisabledScope disabled(!att.can_adopt);
+    clicked_primary = Button(primary_label);
+    register_widget(primary_widget_name, "button");
+  }
   if (!att.can_adopt && !att.adopt_disabled_reason.empty() &&
       IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     SetTooltip("%s", att.adopt_disabled_reason.c_str());
@@ -2042,9 +2044,8 @@ void PopupManager::DrawProjectDescriptorChangedPopup() {
          "from memory was stopped so external edits are not overwritten."));
   Spacing();
   if (!conflict.project_filepath.empty()) {
-    PushTextWrapPos(GetCursorPos().x + modal_content_width);
+    gui::TextWrapScope wrap_scope(GetCursorPos().x + modal_content_width);
     Text("%s %s", tr("File:"), conflict.project_filepath.c_str());
-    PopTextWrapPos();
   }
   if (!conflict.disk_mtime.empty()) {
     TextDisabled("%s %s", tr("Disk modified:"), conflict.disk_mtime.c_str());
@@ -2052,10 +2053,9 @@ void PopupManager::DrawProjectDescriptorChangedPopup() {
 
   if (!conflict.can_reload && !conflict.reload_disabled_reason.empty()) {
     Spacing();
-    PushTextWrapPos(GetCursorPos().x + modal_content_width);
+    gui::TextWrapScope wrap_scope(GetCursorPos().x + modal_content_width);
     TextColored(gui::GetWarningColor(), "%s %s", ICON_MD_INFO,
                 conflict.reload_disabled_reason.c_str());
-    PopTextWrapPos();
   }
 
   Spacing();
@@ -2063,10 +2063,12 @@ void PopupManager::DrawProjectDescriptorChangedPopup() {
   Spacing();
 
   if (!conflict.confirming_overwrite) {
-    BeginDisabled(!conflict.can_reload);
-    const bool clicked_reload = Button(tr("Reload project"));
-    register_widget("ReloadProject", "button");
-    EndDisabled();
+    bool clicked_reload = false;
+    {
+      gui::DisabledScope disabled(!conflict.can_reload);
+      clicked_reload = Button(tr("Reload project"));
+      register_widget("ReloadProject", "button");
+    }
     if (!conflict.can_reload && !conflict.reload_disabled_reason.empty() &&
         IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       SetTooltip("%s", conflict.reload_disabled_reason.c_str());

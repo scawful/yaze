@@ -417,13 +417,14 @@ void RomLoadOptionsDialog::DrawProjectOptions() {
         tr("Project file stores settings, labels, and preferences."));
     // Same resolution FinalizeNewProject uses for this ROM, so the path shown
     // is the file Continue writes.
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(
-        gui::GetTextSecondaryVec4(), tr("Writes %s"),
-        ProjectManager::ProjectCreationPathFor(
-            options_.project_name, options_.project_path, rom_filename_)
-            .c_str());
-    ImGui::PopTextWrapPos();
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::TextColored(
+          gui::GetTextSecondaryVec4(), tr("Writes %s"),
+          ProjectManager::ProjectCreationPathFor(
+              options_.project_name, options_.project_path, rom_filename_)
+              .c_str());
+    }
 
     ImGui::Unindent();
   }
@@ -439,11 +440,10 @@ void RomLoadOptionsDialog::DrawActionButtons() {
            "Forgotten when the ROM's ZSCustomOverworld version changes."));
   }
   if (options_.remember_for_rom) {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(
         gui::GetTextSecondaryVec4(), "%s",
         tr("Next open skips this dialog. Undo with ROM Load Options…"));
-    ImGui::PopTextWrapPos();
   }
   ImGui::Spacing();
 

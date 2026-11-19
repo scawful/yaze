@@ -949,7 +949,7 @@ void DungeonObjectSelector::DrawObjectContextMenu(int object_id, int subtype) {
 
 void DungeonObjectSelector::DrawObjectDetails(int object_id, int subtype) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 260.0f);
+  gui::TextWrapScope wrap_scope(ImGui::GetCursorPosX() + 260.0f);
   if (subtype >= 0) {
     auto& manager = zelda3::CustomObjectManager::Get();
     const auto binding = manager.ResolveSlotBinding(object_id, subtype);
@@ -1024,7 +1024,6 @@ void DungeonObjectSelector::DrawObjectDetails(int object_id, int subtype) {
       }
     }
   }
-  ImGui::PopTextWrapPos();
 }
 
 bool DungeonObjectSelector::MatchesRoomUsage(int obj_id) const {
@@ -1458,14 +1457,15 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
 
   ImGui::TextColored(theme.primary,
                      ICON_MD_PRECISION_MANUFACTURING " Custom Assets");
-  ImGui::PushTextWrapPos(0.0f);
-  ImGui::TextColored(
-      theme.text_secondary,
-      tr("Manage the 21 fixed runtime assets used by Oracle custom objects."));
-  ImGui::TextDisabled(
-      "%s", tr("New subtypes require an ASM dispatch-table change; this "
-               "browser edits or places existing slots only."));
-  ImGui::PopTextWrapPos();
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextColored(theme.text_secondary,
+                       tr("Manage the 21 fixed runtime assets used by Oracle "
+                          "custom objects."));
+    ImGui::TextDisabled(
+        "%s", tr("New subtypes require an ASM dispatch-table change; this "
+                 "browser edits or places existing slots only."));
+  }
   ImGui::Separator();
 
   if (ImGui::BeginTable(
@@ -1516,12 +1516,13 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
                kObjectGridDensityLabels,
                IM_ARRAYSIZE(kObjectGridDensityLabels));
 
-  ImGui::PushTextWrapPos(0.0f);
-  ImGui::TextColored(
-      theme.text_secondary, ICON_MD_INFO
-      " Track tile layouts are assets here; routes and collision are managed "
-      "in Minecart Tracks.");
-  ImGui::PopTextWrapPos();
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextColored(
+        theme.text_secondary, ICON_MD_INFO
+        " Track tile layouts are assets here; routes and collision are managed "
+        "in Minecart Tracks.");
+  }
   ImGui::Spacing();
 
   struct CustomAssetFamily {
@@ -1561,9 +1562,10 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
     }
     ImGui::EndCombo();
   }
-  ImGui::PushTextWrapPos(0.0f);
-  ImGui::TextDisabled("%s", tr(selected_family->description));
-  ImGui::PopTextWrapPos();
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled("%s", tr(selected_family->description));
+  }
 
   const auto name_strip = ReserveBrowserNameStrip();
   std::string browser_name = absl::StrFormat(
@@ -1732,30 +1734,31 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
     ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR " %s",
                        selected_asset_status.message().data());
   }
-  ImGui::PushTextWrapPos(0.0f);
-  if (custom_asset_family_id_ == 0x31 && custom_asset_subtype_ == 13) {
-    ImGui::TextDisabled(
-        "%s", tr("Custom 0x31 wall object; separate from vanilla wall and "
-                 "corner tile tables"));
-  } else if (IsMinecartGraphicsRuntimeSlot(custom_asset_family_id_,
-                                           custom_asset_subtype_)) {
-    ImGui::TextDisabled("%s", tr("Tile layout only; behavior is separate"));
-  }
-  if (custom_asset_family_id_ == 0x54) {
-    ImGui::TextColored(theme.warning, ICON_MD_WARNING
-                       " Tilemap editing is available; external boss pixels "
-                       "are not loaded into the room preview yet.");
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "%s",
-          tr("Oracle forces nonzero body tiles into graphics page 0x300 and "
-             "DMA-loads separate Kydreeok or Manhandla graphics at runtime. "
-             "Yaze currently preserves the correct tilemap geometry and raw "
-             "source words, but the displayed pixels are not visual-parity "
-             "evidence."));
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    if (custom_asset_family_id_ == 0x31 && custom_asset_subtype_ == 13) {
+      ImGui::TextDisabled(
+          "%s", tr("Custom 0x31 wall object; separate from vanilla wall and "
+                   "corner tile tables"));
+    } else if (IsMinecartGraphicsRuntimeSlot(custom_asset_family_id_,
+                                             custom_asset_subtype_)) {
+      ImGui::TextDisabled("%s", tr("Tile layout only; behavior is separate"));
+    }
+    if (custom_asset_family_id_ == 0x54) {
+      ImGui::TextColored(theme.warning, ICON_MD_WARNING
+                         " Tilemap editing is available; external boss pixels "
+                         "are not loaded into the room preview yet.");
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "%s",
+            tr("Oracle forces nonzero body tiles into graphics page 0x300 and "
+               "DMA-loads separate Kydreeok or Manhandla graphics at runtime. "
+               "Yaze currently preserves the correct tilemap geometry and raw "
+               "source words, but the displayed pixels are not visual-parity "
+               "evidence."));
+      }
     }
   }
-  ImGui::PopTextWrapPos();
   if (!custom_object_action_error_.empty()) {
     ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR " %s",
                        custom_object_action_error_.c_str());

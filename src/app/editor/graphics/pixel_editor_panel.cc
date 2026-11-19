@@ -239,24 +239,26 @@ void PixelEditorPanel::DrawSourceContext() {
   gui::AutoRegisterLastItem("button", "Source details");
   HOVER_HINT("Source, drawing pattern and palette details");
   if (ImGui::BeginPopup("Source details")) {
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 28 * ImGui::GetFontSize());
-    ImGui::TextWrapped("%s", context.label.c_str());
-    if (!context.drawing_description.empty()) {
-      ImGui::TextWrapped(tr("Drawing: %s"),
-                         context.drawing_description.c_str());
+    {
+      gui::TextWrapScope wrap_scope(ImGui::GetCursorPosX() +
+                                    28 * ImGui::GetFontSize());
+      ImGui::TextWrapped("%s", context.label.c_str());
+      if (!context.drawing_description.empty()) {
+        ImGui::TextWrapped(tr("Drawing: %s"),
+                           context.drawing_description.c_str());
+      }
+      if (const auto* target = state_->SourceTarget();
+          target && target->source_orientation_mask != 0) {
+        ImGui::TextWrapped(tr("Pattern orientations: %s"),
+                           target->SourceOrientationLabel().c_str());
+        ImGui::TextWrapped("%s",
+                           tr("Paint the unflipped source; all uses of this "
+                              "sheet share its pixels."));
+      }
+      if (!context.limitation.empty()) {
+        ImGui::TextWrapped("%s", context.limitation.c_str());
+      }
     }
-    if (const auto* target = state_->SourceTarget();
-        target && target->source_orientation_mask != 0) {
-      ImGui::TextWrapped(tr("Pattern orientations: %s"),
-                         target->SourceOrientationLabel().c_str());
-      ImGui::TextWrapped("%s",
-                         tr("Paint the unflipped source; all uses of this "
-                            "sheet share its pixels."));
-    }
-    if (!context.limitation.empty()) {
-      ImGui::TextWrapped("%s", context.limitation.c_str());
-    }
-    ImGui::PopTextWrapPos();
     ImGui::Separator();
     bool manual = false;
     {

@@ -1004,9 +1004,10 @@ void DungeonCanvasViewer::DrawIssueReportStatusMessage() const {
   ImGui::Dummy(size);
   if (ImGui::IsItemHovered()) {
     ImGui::BeginTooltip();
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35.0f);
-    ImGui::TextUnformatted(message.data(), message.data() + message.size());
-    ImGui::PopTextWrapPos();
+    {
+      gui::TextWrapScope wrap_scope(ImGui::GetFontSize() * 35.0f);
+      ImGui::TextUnformatted(message.data(), message.data() + message.size());
+    }
     ImGui::EndTooltip();
   }
 }

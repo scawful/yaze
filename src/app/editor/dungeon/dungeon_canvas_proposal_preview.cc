@@ -396,11 +396,12 @@ void DungeonCanvasViewer::DrawProposalPreview(
         std::min(360.0f, ImGui::GetWindowViewport()->WorkSize.x -
                              2.0f * ImGui::GetStyle().WindowPadding.x - 16.0f));
     ImGui::BeginTooltip();
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap_width);
-    for (const auto& line : hover_lines) {
-      ImGui::TextUnformatted(line.c_str());
+    {
+      gui::TextWrapScope wrap_scope(ImGui::GetCursorPosX() + wrap_width);
+      for (const auto& line : hover_lines) {
+        ImGui::TextUnformatted(line.c_str());
+      }
     }
-    ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
   }
 }

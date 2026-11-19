@@ -1416,9 +1416,10 @@ void UICoordinator::DrawPanelFinder() {
 
     // B5: Touch-aware item sizing
     const bool is_touch = gui::LayoutHelpers::IsTouchDevice();
+    std::optional<gui::StyleVarGuard> touch_spacing_guard;
     if (is_touch) {
-      PushStyleVar(ImGuiStyleVar_ItemSpacing,
-                   ImVec2(GetStyle().ItemSpacing.x, 10.0f));
+      touch_spacing_guard.emplace(ImGuiStyleVar_ItemSpacing,
+                                  ImVec2(GetStyle().ItemSpacing.x, 10.0f));
     }
 
     // Draw panel list
@@ -1478,10 +1479,6 @@ void UICoordinator::DrawPanelFinder() {
       }
     }
     EndChild();
-
-    if (is_touch) {
-      PopStyleVar();
-    }
   }
   End();
 

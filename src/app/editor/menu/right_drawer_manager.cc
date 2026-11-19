@@ -1449,9 +1449,8 @@ void RightDrawerManager::DrawPanelValue(const char* label, const char* value) {
 
 void RightDrawerManager::DrawPanelDescription(const char* text) {
   gui::StyleColorGuard desc_color(ImGuiCol_Text, gui::GetTextDisabledVec4());
-  ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
+  gui::TextWrapScope wrap_scope(ImGui::GetContentRegionAvail().x);
   ImGui::TextWrapped("%s", text);
-  ImGui::PopTextWrapPos();
 }
 
 std::string RightDrawerManager::GetShortcutLabel(

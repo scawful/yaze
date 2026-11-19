@@ -16,6 +16,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
@@ -37,8 +38,6 @@ using ImGui::EndTable;
 using ImGui::GetContentRegionAvail;
 using ImGui::GetStyle;
 using ImGui::IsItemClicked;
-using ImGui::PopID;
-using ImGui::PushID;
 using ImGui::SameLine;
 using ImGui::Selectable;
 using ImGui::Separator;
@@ -73,7 +72,7 @@ float SlotInputsColumnWidth() {
 // Draw a single sheet with proper scaling and unique ID
 void DrawScaledSheet(gui::Canvas& canvas, gfx::Bitmap& sheet, int unique_id,
                      float scale = kDefaultScale) {
-  PushID(unique_id);
+  gui::IdScope sheet_scope(unique_id);
 
   // Each sheet viewer is read-only; declare it so future canvas surfaces
   // (cursors, hover hints, context-menu items) can default appropriately
@@ -94,8 +93,6 @@ void DrawScaledSheet(gui::Canvas& canvas, gfx::Bitmap& sheet, int unique_id,
   // Draw grid at scaled tile size
   canvas.DrawGrid(static_cast<int>(8 * scale));
   canvas.DrawOverlay();
-
-  PopID();
 }
 
 }  // namespace
@@ -236,7 +233,7 @@ void GfxGroupEditor::DrawBlocksetViewer(bool sheet_only) {
     Text("Main graphics group is unavailable");
     return;
   }
-  PushID("BlocksetViewer");
+  gui::IdScope viewer_scope("BlocksetViewer");
   auto& ws = Ws();
 
   if (BeginTable("##BlocksetTable", sheet_only ? 1 : 2,
@@ -275,8 +272,6 @@ void GfxGroupEditor::DrawBlocksetViewer(bool sheet_only) {
     EndGroup();
     EndTable();
   }
-
-  PopID();
 }
 
 void GfxGroupEditor::DrawRoomsetViewer() {
@@ -289,7 +284,7 @@ void GfxGroupEditor::DrawRoomsetViewer() {
     ImGui::TextUnformatted("Roomset is unavailable");
     return;
   }
-  PushID("RoomsetViewer");
+  gui::IdScope viewer_scope("RoomsetViewer");
   auto& ws = Ws();
   Text(tr("Roomsets overwrite slots 3-6 of the main blockset"));
 
@@ -307,13 +302,12 @@ void GfxGroupEditor::DrawRoomsetViewer() {
     TableNextColumn();
     if (BeginChild("##RoomsetListChild", ImVec2(0, 300))) {
       for (int idx = 0; idx < 0x52; idx++) {
-        PushID(idx);
+        gui::IdScope roomset_scope(idx);
         std::string roomset_label = absl::StrFormat("0x%02X", idx);
         bool is_selected = (ws.selected_roomset == static_cast<uint8_t>(idx));
         if (Selectable(roomset_label.c_str(), is_selected)) {
           ws.selected_roomset = static_cast<uint8_t>(idx);
         }
-        PopID();
       }
     }
     EndChild();
@@ -344,8 +338,6 @@ void GfxGroupEditor::DrawRoomsetViewer() {
     EndGroup();
     EndTable();
   }
-
-  PopID();
 }
 
 void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
@@ -354,7 +346,7 @@ void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
     return;
   }
 
-  PushID("SpritesetViewer");
+  gui::IdScope viewer_scope("SpritesetViewer");
   auto& ws = Ws();
 
   if (BeginTable("##SpritesTable", sheet_only ? 1 : 2,
@@ -400,8 +392,6 @@ void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
     EndGroup();
     EndTable();
   }
-
-  PopID();
 }
 
 namespace {
@@ -410,7 +400,7 @@ void DrawPaletteFromPaletteGroup(gfx::SnesPalette& palette) {
     return;
   }
   for (size_t color_idx = 0; color_idx < palette.size(); color_idx++) {
-    PushID(static_cast<int>(color_idx));
+    gui::IdScope color_scope(static_cast<int>(color_idx));
     if ((color_idx % 8) != 0) {
       SameLine(0.0f, GetStyle().ItemSpacing.y);
     }
@@ -420,8 +410,6 @@ void DrawPaletteFromPaletteGroup(gfx::SnesPalette& palette) {
                          ImGuiColorEditFlags_NoAlpha |
                              ImGuiColorEditFlags_NoPicker |
                              ImGuiColorEditFlags_NoTooltip);
-
-    PopID();
   }
 }
 }  // namespace

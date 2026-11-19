@@ -317,40 +317,40 @@ void RoomMatrixCensusOverlay::DrawControls(Rom* rom) {
     return;
   }
   if (!error_.empty()) {
-    ImGui::PushTextWrapPos(0.0f);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetErrorColor(), "Census failed: %s",
                        error_.c_str());
-    ImGui::PopTextWrapPos();
   }
   if (!census_.has_value()) {
     return;
   }
   const auto& census = *census_;
-  ImGui::PushTextWrapPos(0.0f);
-  // Info icon first: after wrapped text it could land past the right edge.
-  ImGui::TextDisabled(ICON_MD_INFO_OUTLINE);
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Owners: %s\nVanilla baseline: %s\nEntrance table: %s",
-                      census.owners_from_project ? "project dungeons.json"
-                                                 : "derived from entrances",
-                      census.has_vanilla_baseline
-                          ? census.vanilla_baseline_source.c_str()
-                          : "none",
-                      census.expanded_entrance_tables ? "ZScream bank $0F"
-                                                      : "vanilla $02:C813");
-  }
-  ImGui::SameLine(0.0f, 4.0f);
-  ImGui::TextWrapped("%d free, %d reclaimable, %d in use (%d orphan)%s",
-                     census.free_count, census.reclaimable_count,
-                     census.in_use_count, census.orphan_count,
-                     computing() ? " - refreshing..." : "");
-  if (!census.free_clusters.empty()) {
-    ImGui::TextColored(FreeColor(), ICON_MD_CROP_FREE);
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    // Info icon first: after wrapped text it could land past the right edge.
+    ImGui::TextDisabled(ICON_MD_INFO_OUTLINE);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Owners: %s\nVanilla baseline: %s\nEntrance table: %s",
+                        census.owners_from_project ? "project dungeons.json"
+                                                   : "derived from entrances",
+                        census.has_vanilla_baseline
+                            ? census.vanilla_baseline_source.c_str()
+                            : "none",
+                        census.expanded_entrance_tables ? "ZScream bank $0F"
+                                                        : "vanilla $02:C813");
+    }
     ImGui::SameLine(0.0f, 4.0f);
-    ImGui::TextWrapped("Largest free block: %s",
-                       census.free_clusters.front().summary.c_str());
+    ImGui::TextWrapped("%d free, %d reclaimable, %d in use (%d orphan)%s",
+                       census.free_count, census.reclaimable_count,
+                       census.in_use_count, census.orphan_count,
+                       computing() ? " - refreshing..." : "");
+    if (!census.free_clusters.empty()) {
+      ImGui::TextColored(FreeColor(), ICON_MD_CROP_FREE);
+      ImGui::SameLine(0.0f, 4.0f);
+      ImGui::TextWrapped("Largest free block: %s",
+                         census.free_clusters.front().summary.c_str());
+    }
   }
-  ImGui::PopTextWrapPos();
 
   ImGui::SeparatorText("Census legend (click to filter)");
   bool first = true;
@@ -483,7 +483,7 @@ void RoomMatrixCensusOverlay::DrawTooltip(int room_id) const {
   }
   const auto& census = *census_;
   const auto& entry = census.rooms[room_id];
-  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kTooltipWrapWidth);
+  gui::TextWrapScope wrap_scope(ImGui::GetCursorPosX() + kTooltipWrapWidth);
   ImVec4 status_color = ImGui::GetStyleColorVec4(ImGuiCol_Text);
   const char* status_label = "In use";
   switch (entry.status) {
@@ -516,7 +516,6 @@ void RoomMatrixCensusOverlay::DrawTooltip(int room_id) const {
   for (const auto& reason : entry.reasons) {
     ImGui::BulletText("%s", reason.c_str());
   }
-  ImGui::PopTextWrapPos();
 }
 
 }  // namespace yaze::editor

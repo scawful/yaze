@@ -749,17 +749,18 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
     }
     const bool is_custom_name =
         dungeon_project_labels::HasCustomRoomLabel(viewer.project(), room_id);
-    ImGui::PushTextWrapPos(0.0f);
-    if (group_name) {
-      ImGui::TextDisabled("%s – %s", group_name, room_label.c_str());
-    } else {
-      ImGui::TextDisabled("%s", room_label.c_str());
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      if (group_name) {
+        ImGui::TextDisabled("%s – %s", group_name, room_label.c_str());
+      } else {
+        ImGui::TextDisabled("%s", room_label.c_str());
+      }
+      if (is_custom_name) {
+        ImGui::SameLine();
+        ImGui::TextColored(theme.primary, "(custom)");
+      }
     }
-    if (is_custom_name) {
-      ImGui::SameLine();
-      ImGui::TextColored(theme.primary, "(custom)");
-    }
-    ImGui::PopTextWrapPos();
   } else {
     ImGui::TextUnformatted(tr("Room: None"));
   }

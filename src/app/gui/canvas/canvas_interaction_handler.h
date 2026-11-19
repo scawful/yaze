@@ -195,6 +195,8 @@ class CanvasInteractionHandler {
   ImVec2 mouse_pos_in_canvas_ = ImVec2(0, 0);  // Current mouse in canvas space
   ImVec2 selected_tile_pos_ = ImVec2(-1, -1);  // Single tile selection
   bool rect_select_active_ = false;
+  bool is_dragging_tile_ = false;
+  ImVec2 start_drag_pos_ = ImVec2(0, 0);
 
   // Helper methods
   ImVec2 AlignPosToGrid(ImVec2 pos, float grid_step);

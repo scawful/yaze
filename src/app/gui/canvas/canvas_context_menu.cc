@@ -484,7 +484,7 @@ void CanvasContextMenu::RenderPerformanceMenu() {
 void CanvasContextMenu::RenderMaterialIcon(const std::string& icon_name,
                                            const ImVec4& color) {
   // Simple material icon rendering using Unicode symbols
-  static std::unordered_map<std::string, const char*> icon_map = {
+  static const std::unordered_map<std::string, const char*> icon_map = {
       {"grid_on", ICON_MD_GRID_ON},
       {"label", ICON_MD_LABEL},
       {"edit", ICON_MD_EDIT},
