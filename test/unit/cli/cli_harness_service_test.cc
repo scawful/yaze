@@ -29,6 +29,7 @@
 #include "cli/service/ai/provider_ids.h"
 #include "cli/service/ai/subprocess_runner.h"
 #include "nlohmann/json.hpp"
+#include "rom/rom.h"
 
 namespace yaze::cli {
 namespace {
@@ -778,6 +779,48 @@ TEST(CliHarnessServiceTest,
   EXPECT_EQ(resp_or->parameters.at("input_tokens"), "3");
 }
 #endif  // !_WIN32
+
+TEST(CliHarnessServiceTest,
+     SinglePromptIncludesSystemInstructionAndRomSummary) {
+  EXPECT_EQ(BuildCliHarnessPrompt("", "", "List rooms"), "List rooms");
+  EXPECT_EQ(BuildCliHarnessPrompt("Be concise.", "", "List rooms"),
+            "Be concise.\n\nList rooms");
+
+  std::string history = "User: Where is the castle?\n";
+  const std::string with_rom = BuildCliHarnessPrompt(
+      "Be concise.", "ROM context: title=Zelda; file=zelda3.sfc; size=32 bytes",
+      history);
+  EXPECT_EQ(with_rom.find("Be concise."), 0u);
+  EXPECT_LT(with_rom.find("ROM context:"), with_rom.find("User:"));
+  EXPECT_EQ(with_rom.find("Be concise.", 1), std::string::npos);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(32, 0)).ok());
+  rom.set_filename("zelda3.sfc");
+  CliHarnessConfig config;
+  config.provider = kProviderGeminiCli;
+  config.system_instruction = "Be concise.";
+  CliHarnessService service(config);
+  service.SetRomContext(nullptr);
+  EXPECT_TRUE(service.rom_context_summary().empty());
+  service.SetRomContext(&rom);
+  EXPECT_THAT(service.rom_context_summary(), testing::HasSubstr("zelda3.sfc"));
+  EXPECT_THAT(service.rom_context_summary(), testing::HasSubstr("32"));
+  EXPECT_THAT(
+      BuildCliHarnessPrompt(service.config().system_instruction,
+                            service.rom_context_summary(), "List rooms"),
+      testing::HasSubstr("Be concise."));
+}
+
+TEST(CliHarnessServiceTest, ListsFiveCanonicalProfiles) {
+  const auto profiles = ListAllCliHarnessProfiles();
+  ASSERT_EQ(profiles.size(), 5u);
+  EXPECT_EQ(profiles[0].provider_id, kProviderClaudeCode);
+  EXPECT_EQ(profiles[1].provider_id, kProviderCodex);
+  EXPECT_EQ(profiles[2].provider_id, kProviderCursorAgent);
+  EXPECT_EQ(profiles[3].provider_id, kProviderAgy);
+  EXPECT_EQ(profiles[4].provider_id, kProviderGeminiCli);
+}
 
 }  // namespace
 }  // namespace yaze::cli

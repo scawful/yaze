@@ -1,14 +1,16 @@
 set(_YAZE_NEEDS_AGENT FALSE)
 
-# yaze_agent keeps the external CLI harness (SubprocessRunner), the editor
-# control HTTP server, and the proposal registry used by the proposal drawer.
-# In-app Ollama/Gemini/OpenAI clients and the conversational agent loop are
-# gone.
+# yaze_agent keeps the external CLI harness (SubprocessRunner), one
+# OpenAI-compatible local server client, the editor control HTTP server, and
+# the proposal registry used by the proposal drawer.
 
 set(YAZE_AGENT_CORE_SOURCES
   cli/service/ai/ai_service.cc
   cli/service/ai/subprocess_runner.cc
   cli/service/ai/cli_harness_service.cc
+  cli/service/ai/openai_compatible_client.cc
+  cli/service/ai/agent_backend_registry.cc
+  cli/handlers/agent/agent_backend_commands.cc
   cli/service/planning/proposal_registry.cc
   cli/service/planning/tile16_proposal_generator.cc
   cli/service/api/http_server.cc

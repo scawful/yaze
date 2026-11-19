@@ -56,7 +56,7 @@ TEST(HttpApiHandlersTest, CorsPreflightReturnsNoContent) {
   EXPECT_EQ(it->second, "*");
 }
 
-TEST(HttpApiHandlersTest, ListModelsReturnsEmptyArray) {
+TEST(HttpApiHandlersTest, ListModelsReturnsDiscoveredBackends) {
   httplib::Request req;
   httplib::Response res;
 
@@ -64,9 +64,10 @@ TEST(HttpApiHandlersTest, ListModelsReturnsEmptyArray) {
 
   EXPECT_EQ(res.status, 200);
   auto body = json::parse(res.body);
-  EXPECT_EQ(body["count"], 0);
   EXPECT_TRUE(body["models"].is_array());
-  EXPECT_TRUE(body["models"].empty());
+  EXPECT_TRUE(body["backends"].is_array());
+  EXPECT_GE(body["backends"].size(), 8);
+  EXPECT_EQ(body["count"], body["models"].size());
   auto it = res.headers.find("Access-Control-Allow-Origin");
   ASSERT_NE(it, res.headers.end());
   EXPECT_EQ(it->second, "*");

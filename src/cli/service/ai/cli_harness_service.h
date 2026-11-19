@@ -62,6 +62,15 @@ std::vector<ModelInfo> ParseCursorAgentModelsOutput(absl::string_view output);
 // Returns current curated fallback models for a CLI harness provider.
 std::vector<ModelInfo> GetFallbackCliModels(absl::string_view provider);
 
+// The five canonical harness profiles, in stable order.
+std::vector<CliHarnessProfile> ListAllCliHarnessProfiles();
+
+// Prepends a non-empty system instruction and ROM summary to a prompt body.
+// Single-prompt and history generation both go through this helper.
+std::string BuildCliHarnessPrompt(absl::string_view system_instruction,
+                                  absl::string_view rom_summary,
+                                  absl::string_view body);
+
 class CliHarnessService : public AIService {
  public:
   explicit CliHarnessService(CliHarnessConfig config);
@@ -76,11 +85,15 @@ class CliHarnessService : public AIService {
 
   absl::Status CheckAvailability();
   const CliHarnessConfig& config() const { return config_; }
+  const std::string& rom_context_summary() const {
+    return rom_context_summary_;
+  }
 
  private:
   absl::StatusOr<AgentResponse> ExecuteHarness(const std::string& prompt);
 
   CliHarnessConfig config_;
+  std::string rom_context_summary_;
 };
 
 }  // namespace yaze::cli

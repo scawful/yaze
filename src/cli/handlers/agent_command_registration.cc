@@ -2,16 +2,28 @@
 
 #include "absl/status/status.h"
 
+#ifndef __EMSCRIPTEN__
+#include "cli/handlers/agent/agent_backend_commands.h"
+#endif
+
 namespace yaze {
 namespace cli {
 namespace handlers {
 
-void RegisterAgentCommandHandlers() {}
+void RegisterAgentCommandHandlers() {
+#ifndef __EMSCRIPTEN__
+  RegisterAgentBackendCommands();
+#endif
+}
 
-absl::Status HandleAgentCommand(const std::vector<std::string>&) {
+absl::Status HandleAgentCommand(const std::vector<std::string>& args) {
+#ifndef __EMSCRIPTEN__
+  return DispatchAgentSubcommand(args);
+#else
+  (void)args;
   return absl::UnimplementedError(
-      "In-app z3ed agent chat was removed. ROM commands stay on z3ed; "
-      "external CLIs run through SubprocessRunner.");
+      "Agent backends are unavailable in the browser build.");
+#endif
 }
 
 }  // namespace handlers

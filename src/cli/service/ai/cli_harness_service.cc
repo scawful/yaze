@@ -11,9 +11,11 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/strip.h"
 #include "cli/service/ai/subprocess_runner.h"
+#include "rom/rom.h"
 
 #ifdef YAZE_WITH_JSON
 #include "nlohmann/json.hpp"
@@ -613,6 +615,33 @@ std::vector<ModelInfo> GetFallbackCliModels(absl::string_view provider) {
   return {};
 }
 
+std::vector<CliHarnessProfile> ListAllCliHarnessProfiles() {
+  std::vector<CliHarnessProfile> profiles;
+  for (const char* provider :
+       {kProviderClaudeCode, kProviderCodex, kProviderCursorAgent, kProviderAgy,
+        kProviderGeminiCli}) {
+    if (auto profile_or = GetCliHarnessProfile(provider); profile_or.ok()) {
+      profiles.push_back(*std::move(profile_or));
+    }
+  }
+  return profiles;
+}
+
+std::string BuildCliHarnessPrompt(absl::string_view system_instruction,
+                                  absl::string_view rom_summary,
+                                  absl::string_view body) {
+  std::string full(body);
+  const std::string rom(absl::StripAsciiWhitespace(rom_summary));
+  if (!rom.empty()) {
+    full = absl::StrCat(rom, "\n\n", full);
+  }
+  const std::string system(absl::StripAsciiWhitespace(system_instruction));
+  if (!system.empty()) {
+    full = absl::StrCat(system, "\n\n", full);
+  }
+  return full;
+}
+
 CliHarnessService::CliHarnessService(CliHarnessConfig config)
     : config_(std::move(config)) {
   config_.provider = NormalizeCliHarnessProviderId(config_.provider);
@@ -623,7 +652,13 @@ CliHarnessService::CliHarnessService(CliHarnessConfig config)
 }
 
 void CliHarnessService::SetRomContext(Rom* rom) {
-  (void)rom;
+  rom_context_summary_.clear();
+  if (rom == nullptr || !rom->is_loaded()) {
+    return;
+  }
+  rom_context_summary_ = absl::StrCat(
+      "ROM context: title=", rom->title(), "; file=", rom->filename(),
+      "; size=", absl::StrFormat("%lu", rom->size()), " bytes");
 }
 
 std::string CliHarnessService::GetProviderName() const {
@@ -734,21 +769,20 @@ absl::StatusOr<AgentResponse> CliHarnessService::ExecuteHarness(
 
 absl::StatusOr<AgentResponse> CliHarnessService::GenerateResponse(
     const std::string& prompt) {
-  return ExecuteHarness(prompt);
+  return ExecuteHarness(BuildCliHarnessPrompt(config_.system_instruction,
+                                              rom_context_summary_, prompt));
 }
 
 absl::StatusOr<AgentResponse> CliHarnessService::GenerateResponse(
     const std::vector<agent::ChatMessage>& history) {
-  std::string full_prompt;
+  std::string body;
   for (const agent::ChatMessage& message : history) {
     const char* role =
         message.sender == agent::ChatMessage::Sender::kUser ? "User" : "Agent";
-    absl::StrAppend(&full_prompt, role, ": ", message.message, "\n");
+    absl::StrAppend(&body, role, ": ", message.message, "\n");
   }
-  if (!config_.system_instruction.empty()) {
-    full_prompt = absl::StrCat(config_.system_instruction, "\n\n", full_prompt);
-  }
-  return ExecuteHarness(full_prompt);
+  return ExecuteHarness(BuildCliHarnessPrompt(config_.system_instruction,
+                                              rom_context_summary_, body));
 }
 
 }  // namespace yaze::cli

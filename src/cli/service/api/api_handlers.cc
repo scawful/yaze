@@ -8,6 +8,7 @@
 #include "absl/status/status.h"
 #include "app/emu/debug/symbol_provider.h"
 #include "app/service/render_service.h"
+#include "cli/service/ai/agent_backend_registry.h"
 #include "cli/service/api/bonjour_publisher.h"
 #include "cli/service/command_registry.h"
 #include "httplib.h"
@@ -95,11 +96,42 @@ void HandleHealth(const httplib::Request& req, httplib::Response& res,
 void HandleListModels(const httplib::Request& req, httplib::Response& res) {
   (void)req;
   ApplyCorsHeaders(res);
-  // In-app model providers (Ollama, Gemini, OpenAI, Anthropic) were removed.
-  // External CLIs are launched by SubprocessRunner, not listed here.
+  AgentBackendProbeOptions options;
+  options.timeout_ms = 250;
+  const std::vector<AgentBackendStatus> backends = ProbeAgentBackends(options);
   json response;
   response["models"] = json::array();
-  response["count"] = 0;
+  response["backends"] = json::array();
+  for (const AgentBackendStatus& backend : backends) {
+    json item;
+    item["provider_id"] = backend.provider_id;
+    item["display_name"] = backend.display_name;
+    item["kind"] = AgentBackendKindName(backend.kind);
+    item["available"] = backend.available;
+    item["reachable"] = backend.reachable;
+    item["endpoint_or_binary"] = backend.endpoint_or_binary;
+    item["active_model"] = backend.active_model;
+    item["detail"] = backend.detail;
+    item["model_count"] = backend.models.size();
+    response["backends"].push_back(std::move(item));
+    if (!backend.available) {
+      continue;
+    }
+    for (const ModelInfo& model : backend.models) {
+      json listed;
+      listed["name"] = model.name;
+      listed["display_name"] = model.display_name;
+      listed["provider"] =
+          model.provider.empty() ? backend.provider_id : model.provider;
+      listed["family"] = model.family;
+      listed["parameter_size"] = model.parameter_size;
+      listed["quantization"] = model.quantization;
+      listed["is_local"] = model.is_local ||
+                           backend.kind == AgentBackendKind::kLocalOpenAiServer;
+      response["models"].push_back(std::move(listed));
+    }
+  }
+  response["count"] = response["models"].size();
   res.status = 200;
   res.set_content(response.dump(), "application/json");
 }

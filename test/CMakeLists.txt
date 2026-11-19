@@ -825,6 +825,8 @@ if(YAZE_BUILD_TESTS)
   if(YAZE_ENABLE_AGENT_CLI OR YAZE_BUILD_TESTS)
     list(APPEND STABLE_UNIT_TEST_SOURCES
       unit/cli/cli_harness_service_test.cc
+      unit/cli/openai_compatible_client_test.cc
+      unit/cli/agent_backend_registry_test.cc
       unit/cli/http_api_handlers_test.cc
       unit/cli/api_handlers_test.cc
       unit/tools/project_graph_tool_test.cc
