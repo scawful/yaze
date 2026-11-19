@@ -1,20 +1,17 @@
 #include "cli/handlers/agent_command_registration.h"
 
-#include <utility>
-
-#include "cli/handlers/command_handlers_agent.h"
-#include "cli/service/command_registry.h"
+#include "absl/status/status.h"
 
 namespace yaze {
 namespace cli {
 namespace handlers {
 
-void RegisterAgentCommandHandlers() {
-  auto handlers = CreateAgentCommandHandlers();
-  if (handlers.empty()) {
-    return;
-  }
-  CommandRegistry::Instance().RegisterHandlers(std::move(handlers));
+void RegisterAgentCommandHandlers() {}
+
+absl::Status HandleAgentCommand(const std::vector<std::string>&) {
+  return absl::UnimplementedError(
+      "In-app z3ed agent chat was removed. ROM commands stay on z3ed; "
+      "external CLIs run through SubprocessRunner.");
 }
 
 }  // namespace handlers

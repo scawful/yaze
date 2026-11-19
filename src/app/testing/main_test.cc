@@ -1,4 +1,3 @@
-#include "app/testing/agent_tools_test.h"
 #include "app/testing/test_manager.h"
 #include "app/testing/z3ed_test_suite.h"
 #include "util/log.h"
@@ -28,9 +27,6 @@ int main(int argc, char** argv) {
 
   LOG_INFO("Test", "Registering test suites...");
   yaze::test::RegisterZ3edTestSuites();
-
-  // Register our new agent tools test suite
-  yaze::test::RegisterAgentToolsTestSuite();
 
 #if YAZE_ENABLE_EXPERIMENTAL_APP_TEST_SUITES
   // Optional WIP suites. Off by default so they don't block baseline builds.

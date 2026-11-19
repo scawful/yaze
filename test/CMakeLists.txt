@@ -575,7 +575,6 @@ if(YAZE_BUILD_TESTS)
     unit/util/ui_thread_queue_test.cc
     unit/deps/dependency_smoke_test.cc
     unit/cli/resource_catalog_test.cc
-    unit/cli/replay_output_test.cc
     unit/cli/tile16_proposal_generator_test.cc
     unit/cli/command_registry_test.cc
     unit/cli/cli_test.cc
@@ -814,54 +813,24 @@ if(YAZE_BUILD_TESTS)
     integration/object_selection_integration_test.cc
     integration/interaction_delegation_test.cc
   )
-  # rom_debug_agent.cc is only compiled with YAZE_ENABLE_REMOTE_AUTOMATION, and
-  # its header pulls in app/service/emulator_service_impl.h, which needs the
-  # gRPC headers. Registering it unconditionally breaks presets built without
-  # them.
+  # The emulator screenshot test pulls in app/service/emulator_service_impl.h,
+  # which needs the gRPC headers. Registering it unconditionally breaks
+  # presets built without them.
   if(YAZE_ENABLE_REMOTE_AUTOMATION AND YAZE_ENABLE_GRPC)
     list(APPEND STABLE_UNIT_TEST_SOURCES
-      unit/cli/rom_debug_agent_test.cc
       unit/emu/emulator_service_screenshot_test.cc
     )
   endif()
 
-  if(YAZE_ENABLE_AGENT_CLI)
+  if(YAZE_ENABLE_AGENT_CLI OR YAZE_BUILD_TESTS)
     list(APPEND STABLE_UNIT_TEST_SOURCES
-      unit/cli/conversational_agent_service_test.cc
-      unit/cli/ai_config_utils_test.cc
-      unit/cli/ai_service_factory_test.cc
       unit/cli/cli_harness_service_test.cc
-      unit/cli/model_registry_test.cc
-      unit/cli/tool_dispatcher_test.cc
-      unit/cli/tool_schema_builder_test.cc
-      unit/cli/agent_tool_schema_consistency_test.cc
       unit/cli/http_api_handlers_test.cc
       unit/cli/api_handlers_test.cc
-      unit/cli/vision_action_refiner_test.cc
-      unit/tools/build_tool_test.cc
-      unit/tools/filesystem_tool_test.cc
-      unit/tools/memory_inspector_tool_test.cc
-      unit/tools/visual_analysis_tool_test.cc
-      unit/tools/project_tool_test.cc
       unit/tools/project_graph_tool_test.cc
-      unit/tools/code_gen_tool_test.cc
-      # agent tool_dispatcher integration test requires agent backend symbols.
-      # Only the "Windows Agent (Full Stack)" CI job configures an agent-enabled
-      # preset (ci-windows-ai), and that job runs with
-      # `if: github.event_name != 'pull_request'`, so this suite is exercised
-      # after merge rather than on pull requests.
-      integration/agent/tool_dispatcher_test.cc
     )
   else()
     message(STATUS "Skipping agent CLI/tool tests (YAZE_ENABLE_AGENT_CLI=OFF)")
-  endif()
-
-  if(YAZE_BUILD_AGENT_UI)
-    list(APPEND STABLE_UNIT_TEST_SOURCES
-      unit/editor/agent_chat_test.cc
-    )
-  else()
-    message(STATUS "Skipping agent UI tests (YAZE_BUILD_AGENT_UI=OFF)")
   endif()
 
   if(YAZE_ENABLE_ASAR)
@@ -1187,22 +1156,14 @@ if(YAZE_BUILD_TESTS)
     e2e/dungeon_editor_smoke_test.cc
     e2e/canvas_selection_test.cc
     e2e/dungeon_e2e_tests.cc
-    e2e/dungeon_visual_verification_test.cc
     e2e/dungeon_object_drawing_test.cc
     e2e/dungeon_canvas_interaction_test.cc
     e2e/dungeon_layer_rendering_test.cc
     e2e/editor_smoke_tests.cc
     e2e/workflow_activity_widgets_test.cc
-    # AI Multimodal Testing Framework
     e2e/ai_multimodal_test.cc
     e2e/emulator_stepping_test.cc
   )
-
-  if(YAZE_ENABLE_AI_RUNTIME)
-    list(APPEND GUI_TEST_SOURCES integration/ai/ai_gui_controller_test.cc)
-  else()
-    message(STATUS "Skipping AI GUI controller tests (YAZE_ENABLE_AI_RUNTIME=OFF)")
-  endif()
 
   yaze_add_test_suite(yaze_test_gui "gui;experimental" ON ${GUI_TEST_SOURCES})
   # REGISTER_PANEL objects (overworld canvas, map properties, ...) live in
@@ -1269,15 +1230,6 @@ if(YAZE_BUILD_TESTS)
     TIMEOUT 300
   )
 
-  if(YAZE_ENABLE_AI_RUNTIME)
-    set(EXPERIMENTAL_TEST_SOURCES
-      integration/ai/test_ai_tile_placement.cc
-      integration/ai/test_gemini_vision.cc
-    )
-    yaze_add_test_suite(yaze_test_experimental "experimental" OFF ${EXPERIMENTAL_TEST_SOURCES})
-  else()
-    message(STATUS "Skipping experimental AI suites (YAZE_ENABLE_AI_RUNTIME=OFF)")
-  endif()
 
   # --- Benchmark Test Suite ---
   set(BENCHMARK_TEST_SOURCES

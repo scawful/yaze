@@ -20,7 +20,6 @@ set(YAZE_TEST_SOURCES
   app/testing/graphics_ui_tests.cc
   app/testing/overworld_ui_tests.cc
   app/testing/z3ed_test_suite.cc
-  app/testing/agent_tools_test.cc
   app/testing/ai_vision_verifier.cc
 )
 

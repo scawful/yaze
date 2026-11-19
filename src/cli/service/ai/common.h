@@ -53,6 +53,16 @@ struct ModelInfo {
   bool is_local = false;  // true if running locally
 };
 
+// Minimal chat turn used by the external CLI harness. The in-app conversational
+// agent that used to own the richer message type has been removed.
+namespace agent {
+struct ChatMessage {
+  enum class Sender { kUser, kAgent };
+  Sender sender = Sender::kUser;
+  std::string message;
+};
+}  // namespace agent
+
 }  // namespace cli
 }  // namespace yaze
 

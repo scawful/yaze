@@ -1,7 +1,5 @@
 #include "cli/service/api/api_handlers.h"
 
-#include <algorithm>
-#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -10,7 +8,6 @@
 #include "absl/status/status.h"
 #include "app/emu/debug/symbol_provider.h"
 #include "app/service/render_service.h"
-#include "cli/service/ai/model_registry.h"
 #include "cli/service/api/bonjour_publisher.h"
 #include "cli/service/command_registry.h"
 #include "httplib.h"
@@ -33,18 +30,6 @@ constexpr const char* kCorsAllowOrigin = "*";
 constexpr const char* kCorsAllowHeaders = "Content-Type, Authorization, Accept";
 constexpr const char* kCorsAllowMethods = "GET, POST, OPTIONS";
 constexpr const char* kCorsMaxAge = "86400";
-
-bool IsTruthyParam(const std::string& value, bool param_present) {
-  if (value.empty()) {
-    return param_present;
-  }
-  std::string normalized = value;
-  std::transform(
-      normalized.begin(), normalized.end(), normalized.begin(),
-      [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return normalized == "1" || normalized == "true" || normalized == "yes" ||
-         normalized == "on";
-}
 
 }  // namespace
 
@@ -108,40 +93,13 @@ void HandleHealth(const httplib::Request& req, httplib::Response& res,
 }
 
 void HandleListModels(const httplib::Request& req, httplib::Response& res) {
-  auto& registry = ModelRegistry::GetInstance();
-  const bool force_refresh =
-      IsTruthyParam(req.get_param_value("refresh"), req.has_param("refresh"));
-  auto models_or = registry.ListAllModels(force_refresh);
-
+  (void)req;
   ApplyCorsHeaders(res);
-
-  if (!models_or.ok()) {
-    json j;
-    j["error"] = models_or.status().message();
-    res.status = 500;
-    res.set_content(j.dump(), "application/json");
-    return;
-  }
-
-  json j_models = json::array();
-  for (const auto& info : *models_or) {
-    json j_model;
-    j_model["name"] = info.name;
-    j_model["display_name"] = info.display_name;
-    j_model["provider"] = info.provider;
-    j_model["description"] = info.description;
-    j_model["family"] = info.family;
-    j_model["parameter_size"] = info.parameter_size;
-    j_model["quantization"] = info.quantization;
-    j_model["size_bytes"] = info.size_bytes;
-    j_model["is_local"] = info.is_local;
-    j_models.push_back(j_model);
-  }
-
+  // In-app model providers (Ollama, Gemini, OpenAI, Anthropic) were removed.
+  // External CLIs are launched by SubprocessRunner, not listed here.
   json response;
-  response["models"] = j_models;
-  response["count"] = j_models.size();
-
+  response["models"] = json::array();
+  response["count"] = 0;
   res.status = 200;
   res.set_content(response.dump(), "application/json");
 }

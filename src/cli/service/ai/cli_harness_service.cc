@@ -623,11 +623,7 @@ CliHarnessService::CliHarnessService(CliHarnessConfig config)
 }
 
 void CliHarnessService::SetRomContext(Rom* rom) {
-#ifdef YAZE_AI_RUNTIME_AVAILABLE
-  prompt_builder_.SetRom(rom);
-#else
   (void)rom;
-#endif
 }
 
 std::string CliHarnessService::GetProviderName() const {
@@ -743,16 +739,16 @@ absl::StatusOr<AgentResponse> CliHarnessService::GenerateResponse(
 
 absl::StatusOr<AgentResponse> CliHarnessService::GenerateResponse(
     const std::vector<agent::ChatMessage>& history) {
-#ifdef YAZE_AI_RUNTIME_AVAILABLE
-  std::string full_prompt = prompt_builder_.BuildPromptFromHistory(history);
+  std::string full_prompt;
+  for (const agent::ChatMessage& message : history) {
+    const char* role =
+        message.sender == agent::ChatMessage::Sender::kUser ? "User" : "Agent";
+    absl::StrAppend(&full_prompt, role, ": ", message.message, "\n");
+  }
   if (!config_.system_instruction.empty()) {
     full_prompt = absl::StrCat(config_.system_instruction, "\n\n", full_prompt);
   }
   return ExecuteHarness(full_prompt);
-#else
-  (void)history;
-  return absl::UnimplementedError("AI Runtime disabled");
-#endif
 }
 
 }  // namespace yaze::cli

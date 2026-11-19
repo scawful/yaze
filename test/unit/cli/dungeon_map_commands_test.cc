@@ -11,7 +11,6 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include "cli/service/agent/tool_registry.h"
 #include "cli/service/command_registry.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
@@ -401,21 +400,11 @@ TEST(DungeonMapCommandsTest,
   EXPECT_THAT(bad_status.message(), HasSubstr("not present"));
 }
 
-TEST(DungeonMapCommandsTest, RegisteredInCommandAndAgentToolRegistries) {
+TEST(DungeonMapCommandsTest, RegisteredInCommandRegistry) {
   EXPECT_TRUE(
       CommandRegistry::Instance().HasCommand("dungeon-pause-map-export"));
   EXPECT_TRUE(
       CommandRegistry::Instance().HasCommand("dungeon-pause-map-apply"));
-
-  const auto export_def =
-      agent::ToolRegistry::Get().GetToolDefinition("dungeon-pause-map-export");
-  ASSERT_TRUE(export_def.has_value());
-  EXPECT_EQ(export_def->access, agent::ToolAccess::kReadOnly);
-
-  const auto apply_def =
-      agent::ToolRegistry::Get().GetToolDefinition("dungeon-pause-map-apply");
-  ASSERT_TRUE(apply_def.has_value());
-  EXPECT_EQ(apply_def->access, agent::ToolAccess::kMutating);
 }
 
 }  // namespace

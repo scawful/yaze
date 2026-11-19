@@ -8,7 +8,6 @@
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
-#include "cli/service/agent/conversational_agent_service.h"
 #include "cli/service/ai/provider_ids.h"
 
 namespace yaze {

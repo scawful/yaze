@@ -26,9 +26,7 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
-#include "cli/service/ai/ai_http_client.h"
 #include "cli/service/ai/provider_ids.h"
-#include "cli/service/ai/service_factory.h"
 #include "cli/service/ai/subprocess_runner.h"
 #include "nlohmann/json.hpp"
 
@@ -721,21 +719,6 @@ TEST(CliHarnessServiceTest, FallsBackToRawTextAndDetectsEnvelopeErrors) {
   EXPECT_EQ(codex_err.status().code(), absl::StatusCode::kInternal);
 }
 
-TEST(CliHarnessServiceTest, DisablesHttpRedirectFollowWhenAuthHeadersPresent) {
-  EXPECT_TRUE(ShouldFollowAiHttpRedirects({}));
-  EXPECT_TRUE(
-      ShouldFollowAiHttpRedirects({{"Content-Type", "application/json"}}));
-  EXPECT_TRUE(ShouldFollowAiHttpRedirects({{"Authorization", ""}}));
-
-  EXPECT_FALSE(ShouldFollowAiHttpRedirects({{"x-api-key", "secret"}}));
-  EXPECT_FALSE(ShouldFollowAiHttpRedirects({{"X-Api-Key", "secret"}}));
-  EXPECT_FALSE(ShouldFollowAiHttpRedirects({{"x-goog-api-key", "secret"}}));
-  EXPECT_FALSE(
-      ShouldFollowAiHttpRedirects({{"Authorization", "Bearer token"}}));
-  EXPECT_FALSE(
-      ShouldFollowAiHttpRedirects({{"Proxy-Authorization", "Basic abc"}}));
-}
-
 TEST(CliHarnessServiceTest, ParsesAgyAndCursorModelListingsCleanly) {
   const std::string agy_out =
       "Fetching available models...\n"
@@ -795,56 +778,6 @@ TEST(CliHarnessServiceTest,
   EXPECT_EQ(resp_or->parameters.at("input_tokens"), "3");
 }
 #endif  // !_WIN32
-
-#ifdef YAZE_AI_RUNTIME_AVAILABLE
-TEST(CliHarnessServiceTest, OptionalLiveProbeRoundTrip) {
-  if (std::getenv("YAZE_RUN_LIVE_AI_PROBES") == nullptr) {
-    GTEST_SKIP()
-        << "Set YAZE_RUN_LIVE_AI_PROBES=1 to run live agy/local probes";
-  }
-
-  AIServiceConfig agy_cfg;
-  agy_cfg.provider = kProviderAgy;
-  agy_cfg.model = "gemini-4-argon-low";
-  agy_cfg.cli_timeout_seconds = 45;
-  auto agy_service_or = CreateAIServiceStrict(agy_cfg);
-  ASSERT_TRUE(agy_service_or.ok()) << agy_service_or.status().message();
-  auto agy_resp = (*agy_service_or)->GenerateResponse("Reply PROBE OK");
-  ASSERT_TRUE(agy_resp.ok()) << agy_resp.status().message();
-  EXPECT_FALSE(agy_resp->text_response.empty());
-  std::cout << "[LIVE_PROBE] agy (" << agy_cfg.model
-            << ") latency=" << agy_resp->latency_seconds
-            << "s text=" << absl::StripAsciiWhitespace(agy_resp->text_response)
-            << std::endl;
-
-  AIServiceConfig lms_cfg;
-  lms_cfg.provider = kProviderLmStudio;
-  auto lms_service_or = CreateAIServiceStrict(lms_cfg);
-  ASSERT_TRUE(lms_service_or.ok()) << lms_service_or.status().message();
-  auto lms_models_or = (*lms_service_or)->ListAvailableModels();
-  if (lms_models_or.ok() && !lms_models_or->empty()) {
-    std::string chat_model;
-    for (const auto& m : *lms_models_or) {
-      if (m.name.find("embedding") == std::string::npos) {
-        chat_model = m.name;
-        break;
-      }
-    }
-    if (!chat_model.empty()) {
-      lms_cfg.model = chat_model;
-      auto lms_chat_or = CreateAIServiceStrict(lms_cfg);
-      ASSERT_TRUE(lms_chat_or.ok()) << lms_chat_or.status().message();
-      auto lms_resp = (*lms_chat_or)->GenerateResponse("Reply PROBE OK");
-      ASSERT_TRUE(lms_resp.ok()) << lms_resp.status().message();
-      EXPECT_FALSE(lms_resp->text_response.empty());
-      std::cout << "[LIVE_PROBE] lmstudio (" << chat_model
-                << ") latency=" << lms_resp->latency_seconds << "s text="
-                << absl::StripAsciiWhitespace(lms_resp->text_response)
-                << std::endl;
-    }
-  }
-}
-#endif
 
 }  // namespace
 }  // namespace yaze::cli

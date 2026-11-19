@@ -7,7 +7,6 @@
 #include <emscripten/bind.h>
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_editor.h"
 #include "app/editor/editor.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/session_types.h"
@@ -2258,170 +2257,37 @@ std::string WasmControlApi::GetPlatformInfo() {
 // ============================================================================
 
 bool WasmControlApi::AgentIsReady() {
-  if (!initialized_ || !editor_manager_) {
-    return false;
-  }
-  // Check if agent editor is available
-  auto* agent_editor = editor_manager_->GetAgentEditor();
-  return agent_editor != nullptr;
+  (void)initialized_;
+  (void)editor_manager_;
+  return false;
 }
 
-std::string WasmControlApi::AgentSendMessage(const std::string& message) {
+std::string WasmControlApi::AgentSendMessage(const std::string&) {
   nlohmann::json result;
-
-  if (!initialized_ || !editor_manager_) {
-    result["success"] = false;
-    result["error"] = "API not initialized";
-    return result.dump();
-  }
-
-  auto* agent_editor = editor_manager_->GetAgentEditor();
-  if (!agent_editor) {
-    result["success"] = false;
-    result["error"] = "Agent editor not available";
-    return result.dump();
-  }
-
-  auto* agent_chat = agent_editor->GetAgentChat();
-  if (!agent_chat) {
-    result["success"] = false;
-    result["error"] = "Agent chat not available";
-    return result.dump();
-  }
-
-  // Queue the message for the agent
-  // The actual processing happens asynchronously
-  result["success"] = true;
-  result["status"] = "queued";
-  result["message"] = message;
-
-  // Note: Actual message sending will be handled by the agent chat
-  // This API provides the interface for web-based agents to interact
-
+  result["success"] = false;
+  result["error"] = "In-app AI chat was removed";
   return result.dump();
 }
 
 std::string WasmControlApi::AgentGetChatHistory() {
-  nlohmann::json result = nlohmann::json::array();
-
-  if (!initialized_ || !editor_manager_) {
-    return result.dump();
-  }
-
-  auto* agent_editor = editor_manager_->GetAgentEditor();
-  if (!agent_editor) {
-    return result.dump();
-  }
-
-  auto* agent_chat = agent_editor->GetAgentChat();
-  if (!agent_chat) {
-    return result.dump();
-  }
-
-  // Get chat history from the agent chat
-  // For now, return empty array - full implementation requires
-  // AgentChat to expose history via a public method
-
-  return result.dump();
+  return nlohmann::json::array().dump();
 }
 
 std::string WasmControlApi::AgentGetConfig() {
   nlohmann::json result;
-
-  if (!initialized_ || !editor_manager_) {
-    result["error"] = "API not initialized";
-    return result.dump();
-  }
-
-  auto* agent_editor = editor_manager_->GetAgentEditor();
-  if (!agent_editor) {
-    result["error"] = "Agent editor not available";
-    return result.dump();
-  }
-
-  auto config = agent_editor->GetCurrentConfig();
-  result["provider"] = config.provider;
-  result["model"] = config.model;
-  result["ollama_host"] = config.ollama_host;
-  result["verbose"] = config.verbose;
-  result["show_reasoning"] = config.show_reasoning;
-  result["max_tool_iterations"] = config.max_tool_iterations;
-
+  result["error"] = "In-app AI chat was removed";
   return result.dump();
 }
 
-std::string WasmControlApi::AgentSetConfig(const std::string& config_json) {
+std::string WasmControlApi::AgentSetConfig(const std::string&) {
   nlohmann::json result;
-
-  if (!initialized_ || !editor_manager_) {
-    result["success"] = false;
-    result["error"] = "API not initialized";
-    return result.dump();
-  }
-
-  auto* agent_editor = editor_manager_->GetAgentEditor();
-  if (!agent_editor) {
-    result["success"] = false;
-    result["error"] = "Agent editor not available";
-    return result.dump();
-  }
-
-  try {
-    auto config_data = nlohmann::json::parse(config_json);
-
-    editor::AgentEditor::AgentConfig config;
-    if (config_data.contains("provider")) {
-      config.provider = config_data["provider"].get<std::string>();
-    }
-    if (config_data.contains("model")) {
-      config.model = config_data["model"].get<std::string>();
-    }
-    if (config_data.contains("ollama_host")) {
-      config.ollama_host = config_data["ollama_host"].get<std::string>();
-    }
-    if (config_data.contains("verbose")) {
-      config.verbose = config_data["verbose"].get<bool>();
-    }
-    if (config_data.contains("show_reasoning")) {
-      config.show_reasoning = config_data["show_reasoning"].get<bool>();
-    }
-    if (config_data.contains("max_tool_iterations")) {
-      config.max_tool_iterations = config_data["max_tool_iterations"].get<int>();
-    }
-
-    agent_editor->ApplyConfig(config);
-    result["success"] = true;
-  } catch (const std::exception& e) {
-    result["success"] = false;
-    result["error"] = e.what();
-  }
-
+  result["success"] = false;
+  result["error"] = "In-app AI chat was removed";
   return result.dump();
 }
 
 std::string WasmControlApi::AgentGetProviders() {
-  nlohmann::json result = nlohmann::json::array();
-
-  // List available AI providers
-  result.push_back({
-    {"id", "mock"},
-    {"name", "Mock Provider"},
-    {"description", "Testing provider that echoes messages"}
-  });
-  result.push_back({
-    {"id", "ollama"},
-    {"name", "Ollama"},
-    {"description", "Local Ollama server"},
-    {"requires_host", true}
-  });
-  result.push_back({
-    {"id", "gemini"},
-    {"name", "Google Gemini"},
-    {"description", "Google's Gemini API"},
-    {"requires_api_key", true}
-  });
-
-  return result.dump();
+  return nlohmann::json::array().dump();
 }
 
 std::string WasmControlApi::AgentGetProposals() {
@@ -2488,47 +2354,15 @@ std::string WasmControlApi::AgentGetProposalDetails(const std::string& proposal_
 
 std::string WasmControlApi::AgentOpenSidebar() {
   nlohmann::json result;
-
-  if (!initialized_ || !editor_manager_) {
-    result["success"] = false;
-    result["error"] = "API not initialized";
-    return result.dump();
-  }
-
-  auto* agent_editor = editor_manager_->GetAgentEditor();
-  if (!agent_editor) {
-    result["success"] = false;
-    result["error"] = "Agent editor not available";
-    return result.dump();
-  }
-
-  agent_editor->SetChatActive(true);
-  result["success"] = true;
-  result["sidebar_open"] = true;
-
+  result["success"] = false;
+  result["error"] = "In-app AI chat was removed";
   return result.dump();
 }
 
 std::string WasmControlApi::AgentCloseSidebar() {
   nlohmann::json result;
-
-  if (!initialized_ || !editor_manager_) {
-    result["success"] = false;
-    result["error"] = "API not initialized";
-    return result.dump();
-  }
-
-  auto* agent_editor = editor_manager_->GetAgentEditor();
-  if (!agent_editor) {
-    result["success"] = false;
-    result["error"] = "Agent editor not available";
-    return result.dump();
-  }
-
-  agent_editor->SetChatActive(false);
-  result["success"] = true;
-  result["sidebar_open"] = false;
-
+  result["success"] = false;
+  result["error"] = "In-app AI chat was removed";
   return result.dump();
 }
 

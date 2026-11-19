@@ -1,8 +1,8 @@
 set(
   YAZE_APP_EDITOR_SRC
   app/editor/cutscene/ui/window/cutscene_camera_panel.cc
-  app/editor/agent/agent_chat_history_codec.cc
   app/editor/agent/review_board.cc
+  app/editor/agent/ui/review_boards/review_boards_view.cc
   app/editor/code/assembly_editor.cc
   app/editor/code/diagnostics_panel.cc
   app/editor/code/memory_editor.cc
@@ -364,37 +364,8 @@ target_link_libraries(yaze_editor_system_shortcuts PUBLIC
   ImGui
 )
 
-if(YAZE_BUILD_AGENT_UI)
-  list(APPEND YAZE_APP_EDITOR_SRC
-    app/editor/agent/agent_chat.cc
-    app/editor/agent/agent_collaboration_coordinator.cc
-    app/editor/agent/agent_editor.cc
-    app/editor/agent/agent_editor_collaboration.cc
-    app/editor/agent/agent_editor_dashboard.cc
-    app/editor/agent/agent_editor_models.cc
-    app/editor/agent/agent_editor_profile.cc
-    app/editor/agent/agent_proposals_panel.cc
-    app/editor/agent/agent_session.cc
-    app/editor/agent/agent_ui_controller.cc
-    app/editor/agent/asm_follow_service.cc
-    app/editor/agent/automation_bridge.cc
-    app/editor/agent/network_collaboration_coordinator.cc
-    app/editor/agent/oracle_ram_panel.cc
-    app/editor/agent/panels/agent_automation_panel.cc
-    app/editor/agent/panels/agent_configuration_panel.cc
-    app/editor/agent/panels/agent_editor_panels.cc
-    app/editor/agent/panels/feature_flag_editor_panel.cc
-    app/editor/agent/panels/manifest_panel.cc
-    app/editor/agent/panels/agent_knowledge_panel.cc
-    app/editor/agent/panels/agent_rom_sync_panel.cc
-    app/editor/agent/panels/agent_z3ed_command_panel.cc
-    app/editor/agent/panels/mesen_debug_panel.cc
-    app/editor/agent/panels/mesen_screenshot_panel.cc
-    app/editor/agent/panels/oracle_state_library_panel.cc
-    app/editor/agent/ui/review_boards/review_boards_view.cc
-    app/editor/agent/panels/sram_viewer_panel.cc
-  )
-endif()
+# In-app agent chat, collaboration, and configuration panels were removed.
+# Review boards stay in YAZE_APP_EDITOR_SRC above.
 
 # ============================================================================
 # Yaze Editor Library
