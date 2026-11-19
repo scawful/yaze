@@ -106,7 +106,7 @@ void WindowSidebar::DrawEditorContext(size_t session_id,
     return;
   }
 
-  ImGui::PushID(category.c_str());
+  gui::IdScope context_id(category.c_str());
   ImGui::SeparatorText(tr("Context"));
   if (!snapshot.title.empty())
     ImGui::TextWrapped("%s", snapshot.title.c_str());
@@ -127,7 +127,6 @@ void WindowSidebar::DrawEditorContext(size_t session_id,
   }
   if (ImGui::Button(tr("Context details")))
     context_details_category_ = category;
-  ImGui::PopID();
 }
 
 void WindowSidebar::DrawContextDetailsWindow(size_t session_id) {
@@ -229,17 +228,17 @@ void WindowSidebar::DrawEditorContextDetails(
   if (!snapshot.actions.empty()) {
     ImGui::SeparatorText(tr("Quick Actions"));
     for (const EditorContextAction& action : snapshot.actions) {
-      ImGui::PushID(action.id.c_str());
-      ImGui::BeginDisabled(!action.enabled);
-      if (ImGui::Button(action.label.c_str(), ImVec2(-1.0f, 0.0f))) {
-        DispatchContextAction(session_id, action);
+      gui::IdScope action_id(action.id.c_str());
+      {
+        gui::DisabledScope disabled(!action.enabled);
+        if (ImGui::Button(action.label.c_str(), ImVec2(-1.0f, 0.0f))) {
+          DispatchContextAction(session_id, action);
+        }
       }
       if (!action.enabled && !action.disabled_reason.empty() &&
           ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("%s", action.disabled_reason.c_str());
       }
-      ImGui::EndDisabled();
-      ImGui::PopID();
     }
   }
 }
@@ -368,17 +367,14 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
                            sidebar_search_, sizeof(sidebar_search_));
   ImGui::SameLine(0.0f, search_spacing);
   const bool filter_empty = sidebar_search_[0] == '\0';
-  if (filter_empty) {
-    ImGui::BeginDisabled();
-  }
-  if (gui::TransparentIconButton(ICON_MD_CLEAR, search_button_size,
-                                 "Clear filter", false,
-                                 gui::GetTextSecondaryVec4(), "window_sidebar",
-                                 "clear_sidebar_filter")) {
-    sidebar_search_[0] = '\0';
-  }
-  if (filter_empty) {
-    ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled(filter_empty);
+    if (gui::TransparentIconButton(ICON_MD_CLEAR, search_button_size,
+                                   "Clear filter", false,
+                                   gui::GetTextSecondaryVec4(),
+                                   "window_sidebar", "clear_sidebar_filter")) {
+      sidebar_search_[0] = '\0';
+    }
   }
   ImGui::SameLine(0.0f, search_spacing);
   if (gui::TransparentIconButton(ICON_MD_MORE_HORIZ, search_button_size,
@@ -548,10 +544,6 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
     ImGui::Spacing();
   }
 
-  if (disable_windows) {
-    ImGui::BeginDisabled();
-  }
-
   const auto pinned_windows = window_manager_.GetPinnedWindows();
   const ImVec4 disabled_text = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
   auto window_text_color = [&](bool visible) -> ImVec4 {
@@ -563,22 +555,21 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
   const ImVec2 pin_button_size = gui::ScaledSize(30.0f, 30.0f);
   auto draw_pin_toggle_button = [&](const std::string& widget_id,
                                     bool pinned) -> bool {
-    ImGui::PushID(widget_id.c_str());
+    gui::IdScope pin_id(widget_id.c_str());
     ImVec4 pin_col = pinned ? gui::ConvertColorToImVec4(theme.primary)
                             : gui::GetTextSecondaryVec4();
     if (!pinned) {
       pin_col.w *= 0.72f;
     }
-    const bool clicked = gui::TransparentIconButton(
-        ICON_MD_PUSH_PIN, pin_button_size,
-        pinned ? "Unpin window" : "Pin window", pinned, pin_col,
-        "window_sidebar", widget_id.c_str());
-    ImGui::PopID();
-    return clicked;
+    return gui::TransparentIconButton(ICON_MD_PUSH_PIN, pin_button_size,
+                                      pinned ? "Unpin window" : "Pin window",
+                                      pinned, pin_col, "window_sidebar",
+                                      widget_id.c_str());
   };
 
   bool pinned_section_open = false;
   if (sidebar_search_[0] == '\0' && !pinned_windows.empty()) {
+    gui::DisabledScope pinned_disabled(disable_windows);
     bool has_pinned_in_category = false;
     for (const auto& window_id : pinned_windows) {
       const auto* window =
@@ -609,9 +600,9 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
           const float selectable_width =
               std::max(1.0f, ImGui::GetContentRegionAvail().x -
                                  pin_button_size.x - compact_spacing);
-          ImGui::PushID(
-              (std::string("pinned_select_") + window->card_id).c_str());
           {
+            gui::IdScope pinned_row_id(
+                (std::string("pinned_select_") + window->card_id).c_str());
             gui::StyleColorGuard text_color(ImGuiCol_Text,
                                             window_text_color(visible));
             ImVec2 item_size(selectable_width, pin_button_size.y);
@@ -637,7 +628,6 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
               }
             }
           }
-          ImGui::PopID();
           ImGui::SameLine(0.0f, compact_spacing);
           if (draw_pin_toggle_button("pin_" + window->card_id, true)) {
             window_manager_.SetWindowPinned(session_id, window->card_id, false);
@@ -716,8 +706,9 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
         std::max(1.0f, ImGui::GetContentRegionAvail().x - pin_button_size.x -
                            compact_spacing);
     bool window_row_hovered = false;
-    ImGui::PushID((std::string("window_select_") + window.card_id).c_str());
     {
+      gui::IdScope select_scope(
+          (std::string("window_select_") + window.card_id).c_str());
       gui::StyleColorGuard text_color(ImGuiCol_Text,
                                       window_text_color(visible));
       ImVec2 item_size(selectable_width, pin_button_size.y);
@@ -745,7 +736,6 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
       }
       window_row_hovered = ImGui::IsItemHovered();
     }
-    ImGui::PopID();
     ImGui::SameLine(0.0f, compact_spacing);
     if (draw_pin_toggle_button("pin_" + window.card_id, is_pinned)) {
       window_manager_.SetWindowPinned(session_id, window.card_id, !is_pinned);
@@ -759,12 +749,10 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
   const EditorContextSnapshot context_snapshot =
       context_provider_ ? context_provider_(category) : EditorContextSnapshot{};
   const bool has_context = HasRenderableContext(context_snapshot);
-  if (disable_windows)
-    ImGui::EndDisabled();
   const bool window_content_open = ImGui::BeginChild(
       "##WindowContent", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
   if (window_content_open) {
-    ImGui::BeginDisabled(disable_windows);
+    gui::DisabledScope windows_disabled(disable_windows);
     for (const std::string& section_name : section_order) {
       auto it = sections.find(section_name);
       if (it == sections.end() || it->second.empty()) {
@@ -786,7 +774,6 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
       for (const auto& window : it->second)
         draw_window_row(window);
     }
-    ImGui::EndDisabled();
   }
   if (window_content_open && has_context)
     DrawEditorContext(session_id, category, context_snapshot);

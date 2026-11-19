@@ -6,6 +6,7 @@
 #include "absl/strings/str_format.h"
 #include "app/gui/core/style.h"  // For ColorsYaze function
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "util/log.h"
 
 namespace yaze {
@@ -208,8 +209,21 @@ void ThemeManager::InitializeBuiltInThemes() {
   // Always create fallback theme first
   CreateFallbackYazeClassic();
 
-  // Create the Classic YAZE theme during initialization
-  ApplyClassicYazeTheme();
+  // Apply Classic YAZE directly to ImGui only when a context exists and is not
+  // mid-frame. Lazy initialization triggered during frame rendering must not
+  // overwrite ImGui::GetStyle() / Colors mid-frame.
+  ImGuiContext* ctx = ImGui::GetCurrentContext();
+  if (ctx != nullptr && !ctx->WithinFrameScope) {
+    ApplyClassicYazeTheme();
+  } else {
+    current_theme_name_ = "Classic YAZE";
+    Theme classic_theme = BuildClassicYazeTheme();
+    ApplySmartDefaults(classic_theme);
+    classic_theme.ApplyDensityPreset(current_theme_.density_preset);
+    current_theme_ = classic_theme;
+    transitioning_ = false;
+    transition_progress_ = 0.0f;
+  }
 
   // Load all available theme files dynamically
   auto status = LoadAllAvailableThemes();

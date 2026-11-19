@@ -456,23 +456,18 @@ void PolyhedralEditorPanel::DrawPreview(PolyShape& shape) {
     return;
   }
 
-  static float rot_x = 0.35f;
-  static float rot_y = -0.4f;
-  static float rot_z = 0.0f;
-  static float zoom = 1.0f;
-
   ImGui::TextUnformatted(tr("Preview (orthographic)"));
   ImGui::SetNextItemWidth(gui::LayoutHelpers::GetComboWidth());
-  ImGui::SliderFloat(tr("Rot X"), &rot_x, -3.14f, 3.14f, "%.2f");
+  ImGui::SliderFloat(tr("Rot X"), &preview_rot_x_, -3.14f, 3.14f, "%.2f");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(gui::LayoutHelpers::GetComboWidth());
-  ImGui::SliderFloat(tr("Rot Y"), &rot_y, -3.14f, 3.14f, "%.2f");
+  ImGui::SliderFloat(tr("Rot Y"), &preview_rot_y_, -3.14f, 3.14f, "%.2f");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(gui::LayoutHelpers::GetComboWidth());
-  ImGui::SliderFloat(tr("Rot Z"), &rot_z, -3.14f, 3.14f, "%.2f");
+  ImGui::SliderFloat(tr("Rot Z"), &preview_rot_z_, -3.14f, 3.14f, "%.2f");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(gui::LayoutHelpers::GetSliderWidth());
-  ImGui::SliderFloat(tr("Zoom"), &zoom, 0.5f, 3.0f, "%.2f");
+  ImGui::SliderFloat(tr("Zoom"), &preview_zoom_, 0.5f, 3.0f, "%.2f");
 
   // Precompute rotated vertices
   struct RotV {
@@ -482,12 +477,12 @@ void PolyhedralEditorPanel::DrawPreview(PolyShape& shape) {
   };
   std::vector<RotV> rotated(shape.vertices.size());
 
-  const double cx = std::cos(rot_x);
-  const double sx = std::sin(rot_x);
-  const double cy = std::cos(rot_y);
-  const double sy = std::sin(rot_y);
-  const double cz = std::cos(rot_z);
-  const double sz = std::sin(rot_z);
+  const double cx = std::cos(preview_rot_x_);
+  const double sx = std::sin(preview_rot_x_);
+  const double cy = std::cos(preview_rot_y_);
+  const double sy = std::sin(preview_rot_y_);
+  const double cz = std::cos(preview_rot_z_);
+  const double sz = std::sin(preview_rot_z_);
 
   for (size_t i = 0; i < shape.vertices.size(); ++i) {
     const auto& v = shape.vertices[i];
@@ -505,7 +500,7 @@ void PolyhedralEditorPanel::DrawPreview(PolyShape& shape) {
     double x3 = x2 * cz - y1 * sz;
     double y3 = x2 * sz + y1 * cz;
 
-    rotated[i] = {x3 * zoom, y3 * zoom, z2 * zoom};
+    rotated[i] = {x3 * preview_zoom_, y3 * preview_zoom_, z2 * preview_zoom_};
   }
 
   struct FaceDepth {

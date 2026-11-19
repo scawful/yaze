@@ -1,7 +1,9 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_ENTITY_H
 #define YAZE_APP_EDITOR_OVERWORLD_ENTITY_H
 
+#include <algorithm>
 #include <array>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -53,13 +55,61 @@ void MoveEntityOnGrid(zelda3::GameEntity* entity, ImVec2 canvas_p0,
                       ImVec2 scrolling, bool free_movement = false,
                       float scale = 1.0f);
 
-bool DrawEntranceInserterPopup();
+struct ExitEditorPopupState {
+  // Normal door: None = 0, Wooden = 1, Bombable = 2
+  int door_type = 0;
+  // Fancy door: None = 0, Sanctuary = 1, Palace = 2
+  int fancy_door_type = 0;
+
+  int x_pos = 0;
+  int y_pos = 0;
+
+  // Special overworld exit properties
+  int center_y = 0;
+  int center_x = 0;
+  int unk1 = 0;
+  int unk2 = 0;
+  int link_posture = 0;
+  int sprite_gfx = 0;
+  int bg_gfx = 0;
+  int palette = 0;
+  int spr_pal = 0;
+  int top = 0;
+  int bottom = 0;
+  int left = 0;
+  int right = 0;
+  int left_edge_of_map = 0;
+  bool special_exit = false;
+  bool show_properties = false;
+
+  void ResetFrom(const zelda3::OverworldExit& exit) {
+    door_type = exit.door_type_1_;
+    fancy_door_type = exit.door_type_2_;
+    x_pos = 0;
+    y_pos = 0;
+    center_y = 0;
+    center_x = 0;
+    unk1 = 0;
+    unk2 = 0;
+    link_posture = 0;
+    sprite_gfx = 0;
+    bg_gfx = 0;
+    palette = 0;
+    spr_pal = 0;
+    top = 0;
+    bottom = 0;
+    left = 0;
+    right = 0;
+    left_edge_of_map = 0;
+    special_exit = false;
+    show_properties = false;
+  }
+};
+
 bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance);
 
-void DrawExitInserterPopup();
-bool DrawExitEditorPopup(zelda3::OverworldExit& exit);
-
-void DrawItemInsertPopup();
+bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
+                         ExitEditorPopupState* state);
 
 bool DrawItemEditorPopup(zelda3::OverworldItem& item);
 
@@ -76,21 +126,22 @@ enum SpriteItemColumnID {
 struct SpriteItem {
   int id;
   std::string name;
-  static const ImGuiTableSortSpecs* s_current_sort_specs;
 
-  static void SortWithSortSpecs(ImGuiTableSortSpecs* sort_specs,
+  static void SortWithSortSpecs(const ImGuiTableSortSpecs* sort_specs,
                                 std::vector<SpriteItem>& items) {
-    s_current_sort_specs =
-        sort_specs;  // Store for access by the compare function.
-    if (items.size() > 1)
-      std::sort(items.begin(), items.end(), SpriteItem::CompareWithSortSpecs);
-    s_current_sort_specs = nullptr;
+    if (!sort_specs || items.size() <= 1) {
+      return;
+    }
+    std::sort(items.begin(), items.end(),
+              [sort_specs](const SpriteItem& a, const SpriteItem& b) {
+                return CompareWithSortSpecs(sort_specs, a, b);
+              });
   }
 
-  static bool CompareWithSortSpecs(const SpriteItem& a, const SpriteItem& b) {
-    for (int n = 0; n < s_current_sort_specs->SpecsCount; n++) {
-      const ImGuiTableColumnSortSpecs* sort_spec =
-          &s_current_sort_specs->Specs[n];
+  static bool CompareWithSortSpecs(const ImGuiTableSortSpecs* sort_specs,
+                                   const SpriteItem& a, const SpriteItem& b) {
+    for (int n = 0; n < sort_specs->SpecsCount; n++) {
+      const ImGuiTableColumnSortSpecs* sort_spec = &sort_specs->Specs[n];
       int delta = 0;
       switch (sort_spec->ColumnUserID) {
         case SpriteItemColumnID_ID:
@@ -109,6 +160,27 @@ struct SpriteItem {
   }
 };
 
+struct SpriteTableState {
+  ImGuiTextFilter filter;
+  std::vector<SpriteItem> items;
+};
+
+struct SpriteEditorPopupState {
+  int selected_id = 0;
+  SpriteTableState table;
+};
+
+struct DiggableTilesEditorPopupState {
+  ImGuiTextFilter filter;
+  int patch_mode = 0;  // 0=Vanilla, 1=ZS Compatible, 2=Custom
+  zelda3::DiggableTilesPatchConfig patch_config;
+  std::string export_message;
+  int hook_addr = 0;
+  int table_addr = 0;
+  int freespace_addr = 0;
+  bool custom_addrs_initialized = false;
+};
+
 /**
  * @brief Build the 256-row sprite picker list from the project-aware label
  * provider (project/registry labels first, then HMagic or vanilla). Entries
@@ -116,9 +188,10 @@ struct SpriteItem {
  */
 std::vector<SpriteItem> BuildSpriteTableItems(
     const zelda3::ResourceLabelProvider& labels);
-void DrawSpriteTable(std::function<void(int)> onSpriteSelect, int& selected_id);
-void DrawSpriteInserterPopup();
-bool DrawSpriteEditorPopup(zelda3::Sprite& sprite);
+void DrawSpriteTable(std::function<void(int)> onSpriteSelect, int& selected_id,
+                     SpriteTableState* state);
+bool DrawSpriteEditorPopup(zelda3::Sprite& sprite,
+                           SpriteEditorPopupState* state);
 
 /**
  * @brief Draw popup dialog for editing diggable tiles configuration.
@@ -131,12 +204,14 @@ bool DrawSpriteEditorPopup(zelda3::Sprite& sprite);
  * @param diggable_tiles Pointer to the DiggableTiles instance to edit
  * @param tiles16 Vector of Map16 tile definitions
  * @param all_tiles_types Array of tile type bytes for auto-detection
+ * @param state Per-instance popup UI state
  * @return true if changes were saved, false otherwise
  */
 bool DrawDiggableTilesEditorPopup(
     zelda3::DiggableTiles* diggable_tiles,
     const std::vector<gfx::Tile16>& tiles16,
-    const std::array<uint8_t, 0x200>& all_tiles_types);
+    const std::array<uint8_t, 0x200>& all_tiles_types,
+    DiggableTilesEditorPopupState* state);
 
 }  // namespace editor
 }  // namespace yaze

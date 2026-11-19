@@ -11,6 +11,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
@@ -70,26 +71,27 @@ void CustomCollisionPanel::Draw(bool* p_open) {
   auto& room = (*rooms)[room_id];
   bool has_collision = room.has_custom_collision();
 
-  ImGui::BeginDisabled(!collision_save_supported);
-  if (ImGui::Button(has_collision ? "Disable Custom Collision"
-                                  : "Enable Custom Collision")) {
-    if (interaction_) {
-      interaction_->BeginCustomCollisionMutation();
+  {
+    gui::DisabledScope disabled(!collision_save_supported);
+    if (ImGui::Button(has_collision ? "Disable Custom Collision"
+                                    : "Enable Custom Collision")) {
+      if (interaction_) {
+        interaction_->BeginCustomCollisionMutation();
+      }
+      room.set_has_custom_collision(!has_collision);
+      if (!room.has_custom_collision() && interaction_ &&
+          interaction_->mode_manager().GetMode() ==
+              InteractionMode::PaintCollision) {
+        interaction_->mode_manager().SetMode(InteractionMode::Select);
+      }
+      if (interaction_) {
+        interaction_->EndCustomCollisionMutation();
+      }
+      viewer_->set_show_custom_collision_overlay(room.has_custom_collision());
+      has_collision = room.has_custom_collision();
     }
-    room.set_has_custom_collision(!has_collision);
-    if (!room.has_custom_collision() && interaction_ &&
-        interaction_->mode_manager().GetMode() ==
-            InteractionMode::PaintCollision) {
-      interaction_->mode_manager().SetMode(InteractionMode::Select);
-    }
-    if (interaction_) {
-      interaction_->EndCustomCollisionMutation();
-    }
-    viewer_->set_show_custom_collision_overlay(room.has_custom_collision());
-    has_collision = room.has_custom_collision();
+    gui::AutoRegisterLastItem("button", "toggle_custom_collision");
   }
-  gui::AutoRegisterLastItem("button", "toggle_custom_collision");
-  ImGui::EndDisabled();
 
   ImGui::Separator();
 
@@ -99,35 +101,36 @@ void CustomCollisionPanel::Draw(bool* p_open) {
   json_options.filters.push_back({"Custom Collision", "json"});
   json_options.filters.push_back({"All Files", "*"});
 
-  ImGui::BeginDisabled(!collision_save_supported);
-  if (ImGui::Button(ICON_MD_UPLOAD " Import Collision...")) {
-    std::string path =
-        util::FileDialogWrapper::ShowOpenFileDialog(json_options);
-    if (!path.empty()) {
-      try {
-        std::string contents = util::LoadFile(path);
-        (void)ImportCollisionJson(contents, path);
-      } catch (const std::exception& e) {
-        last_io_error_ = e.what();
-        last_io_status_.clear();
-      }
-    }
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_DOWNLOAD " Export Collision...")) {
-    auto exported_or = CollectRoomEntries(*rooms);
-    if (!exported_or.ok()) {
-      last_io_error_ = std::string(exported_or.status().message());
-      last_io_status_.clear();
-    } else {
-      std::string path = util::FileDialogWrapper::ShowSaveFileDialog(
-          "custom_collision.json", "json");
+  {
+    gui::DisabledScope disabled(!collision_save_supported);
+    if (ImGui::Button(ICON_MD_UPLOAD " Import Collision...")) {
+      std::string path =
+          util::FileDialogWrapper::ShowOpenFileDialog(json_options);
       if (!path.empty()) {
-        (void)ExportCollisionToFile(*rooms, path);
+        try {
+          std::string contents = util::LoadFile(path);
+          (void)ImportCollisionJson(contents, path);
+        } catch (const std::exception& e) {
+          last_io_error_ = e.what();
+          last_io_status_.clear();
+        }
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MD_DOWNLOAD " Export Collision...")) {
+      auto exported_or = CollectRoomEntries(*rooms);
+      if (!exported_or.ok()) {
+        last_io_error_ = std::string(exported_or.status().message());
+        last_io_status_.clear();
+      } else {
+        std::string path = util::FileDialogWrapper::ShowSaveFileDialog(
+            "custom_collision.json", "json");
+        if (!path.empty()) {
+          (void)ExportCollisionToFile(*rooms, path);
+        }
       }
     }
   }
-  ImGui::EndDisabled();
 
   if (!last_io_error_.empty()) {
     ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR " %s",
@@ -175,17 +178,18 @@ void CustomCollisionPanel::Draw(bool* p_open) {
 
     bool is_painting = (interaction_->mode_manager().GetMode() ==
                         InteractionMode::PaintCollision);
-    ImGui::BeginDisabled(!collision_save_supported);
-    if (ImGui::Checkbox(tr("Paint Mode"), &is_painting)) {
-      if (is_painting) {
-        interaction_->mode_manager().SetMode(InteractionMode::PaintCollision);
-        viewer_->set_show_custom_collision_overlay(true);
-      } else {
-        interaction_->mode_manager().SetMode(InteractionMode::Select);
+    {
+      gui::DisabledScope disabled(!collision_save_supported);
+      if (ImGui::Checkbox(tr("Paint Mode"), &is_painting)) {
+        if (is_painting) {
+          interaction_->mode_manager().SetMode(InteractionMode::PaintCollision);
+          viewer_->set_show_custom_collision_overlay(true);
+        } else {
+          interaction_->mode_manager().SetMode(InteractionMode::Select);
+        }
       }
+      gui::AutoRegisterLastItem("checkbox", "collision_paint_mode");
     }
-    gui::AutoRegisterLastItem("checkbox", "collision_paint_mode");
-    ImGui::EndDisabled();
 
     if (is_painting) {
       ImGui::TextColored(
@@ -220,26 +224,27 @@ void CustomCollisionPanel::Draw(bool* p_open) {
       const auto& tile_types = zelda3::Zelda3Labels::GetTileTypeNames(
           zelda3::DetectTileTypeNameSet(*viewer_->rom()));
 
-      ImGui::BeginDisabled(state.paint_collision_erase);
-      if (ImGui::BeginCombo(tr("Collision Type"),
-                            absl::StrFormat("%02X: %s", current_val,
-                                            (current_val < tile_types.size()
-                                                 ? tile_types[current_val]
-                                                 : "Unknown"))
-                                .c_str())) {
-        for (int i = 0; i < static_cast<int>(tile_types.size()); ++i) {
-          bool selected = (current_val == i);
-          if (ImGui::Selectable(
-                  absl::StrFormat("%02X: %s", i, tile_types[i]).c_str(),
-                  selected)) {
-            state.paint_collision_value = static_cast<uint8_t>(i);
-            state.paint_collision_erase = false;
+      {
+        gui::DisabledScope erase_disabled(state.paint_collision_erase);
+        if (ImGui::BeginCombo(tr("Collision Type"),
+                              absl::StrFormat("%02X: %s", current_val,
+                                              (current_val < tile_types.size()
+                                                   ? tile_types[current_val]
+                                                   : "Unknown"))
+                                  .c_str())) {
+          for (int i = 0; i < static_cast<int>(tile_types.size()); ++i) {
+            bool selected = (current_val == i);
+            if (ImGui::Selectable(
+                    absl::StrFormat("%02X: %s", i, tile_types[i]).c_str(),
+                    selected)) {
+              state.paint_collision_value = static_cast<uint8_t>(i);
+              state.paint_collision_erase = false;
+            }
           }
+          ImGui::EndCombo();
         }
-        ImGui::EndCombo();
+        gui::AutoRegisterLastItem("combo", "collision_tile_type");
       }
-      gui::AutoRegisterLastItem("combo", "collision_tile_type");
-      ImGui::EndDisabled();
 
       ImGui::Separator();
       ImGui::Text(tr("Quick Select:"));
@@ -270,25 +275,26 @@ void CustomCollisionPanel::Draw(bool* p_open) {
     }
 
     ImGui::Separator();
-    ImGui::BeginDisabled(!collision_save_supported);
-    if (ImGui::Button(tr("Clear All Custom Collision"))) {
-      if (interaction_) {
-        interaction_->BeginCustomCollisionMutation();
+    {
+      gui::DisabledScope disabled(!collision_save_supported);
+      if (ImGui::Button(tr("Clear All Custom Collision"))) {
+        if (interaction_) {
+          interaction_->BeginCustomCollisionMutation();
+        }
+        // Clearing should remove the override (room falls back to vanilla).
+        room.custom_collision() = {};
+        room.MarkCustomCollisionDirty();
+        if (interaction_ && interaction_->mode_manager().GetMode() ==
+                                InteractionMode::PaintCollision) {
+          interaction_->mode_manager().SetMode(InteractionMode::Select);
+        }
+        if (interaction_) {
+          interaction_->EndCustomCollisionMutation();
+        }
+        viewer_->set_show_custom_collision_overlay(false);
       }
-      // Clearing should remove the override (room falls back to vanilla).
-      room.custom_collision() = {};
-      room.MarkCustomCollisionDirty();
-      if (interaction_ && interaction_->mode_manager().GetMode() ==
-                              InteractionMode::PaintCollision) {
-        interaction_->mode_manager().SetMode(InteractionMode::Select);
-      }
-      if (interaction_) {
-        interaction_->EndCustomCollisionMutation();
-      }
-      viewer_->set_show_custom_collision_overlay(false);
+      gui::AutoRegisterLastItem("button", "clear_all_custom_collision");
     }
-    gui::AutoRegisterLastItem("button", "clear_all_custom_collision");
-    ImGui::EndDisabled();
   } else {
     ImGui::TextWrapped(
         tr("Custom collision allows you to override the physics of individual "

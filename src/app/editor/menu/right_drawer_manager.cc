@@ -267,10 +267,10 @@ void DrawJsonObjectArraySection(
   if (!ImGui::CollapsingHeader(label, ImGuiTreeNodeFlags_DefaultOpen)) {
     return;
   }
-  ImGui::PushID(label);
+  gui::IdScope array_id(label);
   for (size_t i = 0; i < array.size(); ++i) {
     const auto& entry = array[i];
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope entry_id(static_cast<int>(i));
     if (entry.is_object()) {
       const std::string title = BuildToolOutputEntryTitle(entry);
       if (!title.empty()) {
@@ -287,9 +287,7 @@ void DrawJsonObjectArraySection(
     if (i + 1 < array.size()) {
       ImGui::Separator();
     }
-    ImGui::PopID();
   }
-  ImGui::PopID();
 }
 
 std::string BuildSelectionContextSummary(const SelectionContext& selection) {
@@ -1963,9 +1961,10 @@ void RightDrawerManager::DrawNotificationsPanel() {
       const auto preview_entries =
           workflow::SelectWorkflowPreviewEntries(workflow_history, 3);
       for (size_t i = 0; i < preview_entries.size(); ++i) {
-        ImGui::PushID(static_cast<int>(i));
-        DrawWorkflowPreviewEntry(preview_entries[i], workflow_callbacks);
-        ImGui::PopID();
+        {
+          gui::IdScope entry_id(static_cast<int>(i));
+          DrawWorkflowPreviewEntry(preview_entries[i], workflow_callbacks);
+        }
         if (i + 1 < preview_entries.size()) {
           ImGui::Separator();
         }
@@ -2042,65 +2041,65 @@ void RightDrawerManager::DrawNotificationsPanel() {
       }
 
       // Notification item
-      ImGui::PushID(&entry);
+      {
+        gui::IdScope entry_id(&entry);
 
-      // Icon and color based on type
-      const char* icon;
-      ImVec4 color;
-      switch (entry.type) {
-        case ToastType::kSuccess:
-          icon = ICON_MD_CHECK_CIRCLE;
-          color = gui::ConvertColorToImVec4(theme.success);
-          break;
-        case ToastType::kWarning:
-          icon = ICON_MD_WARNING;
-          color = gui::ConvertColorToImVec4(theme.warning);
-          break;
-        case ToastType::kError:
-          icon = ICON_MD_ERROR;
-          color = gui::ConvertColorToImVec4(theme.error);
-          break;
-        default:
-          icon = ICON_MD_INFO;
-          color = gui::ConvertColorToImVec4(theme.info);
-          break;
-      }
+        // Icon and color based on type
+        const char* icon;
+        ImVec4 color;
+        switch (entry.type) {
+          case ToastType::kSuccess:
+            icon = ICON_MD_CHECK_CIRCLE;
+            color = gui::ConvertColorToImVec4(theme.success);
+            break;
+          case ToastType::kWarning:
+            icon = ICON_MD_WARNING;
+            color = gui::ConvertColorToImVec4(theme.warning);
+            break;
+          case ToastType::kError:
+            icon = ICON_MD_ERROR;
+            color = gui::ConvertColorToImVec4(theme.error);
+            break;
+          default:
+            icon = ICON_MD_INFO;
+            color = gui::ConvertColorToImVec4(theme.info);
+            break;
+        }
 
-      // Unread indicator
-      if (!entry.read) {
-        gui::ColoredText(ICON_MD_FIBER_MANUAL_RECORD, gui::GetPrimaryVec4());
+        // Unread indicator
+        if (!entry.read) {
+          gui::ColoredText(ICON_MD_FIBER_MANUAL_RECORD, gui::GetPrimaryVec4());
+          ImGui::SameLine();
+        }
+
+        // Icon
+        gui::ColoredTextF(color, "%s", icon);
         ImGui::SameLine();
+
+        // Message
+        ImGui::TextWrapped("%s", entry.message.c_str());
+
+        // Timestamp
+        auto diff_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                            now - entry.timestamp)
+                            .count();
+        std::string time_str;
+        if (diff_sec < 60) {
+          time_str = "just now";
+        } else if (diff_sec < 3600) {
+          time_str = absl::StrFormat("%dm ago", diff_sec / 60);
+        } else if (diff_sec < 86400) {
+          time_str = absl::StrFormat("%dh ago", diff_sec / 3600);
+        } else {
+          time_str = absl::StrFormat("%dd ago", diff_sec / 86400);
+        }
+
+        gui::ColoredTextF(gui::GetTextDisabledVec4(), "  %s", time_str.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Copy"))) {
+          ImGui::SetClipboardText(entry.message.c_str());
+        }
       }
-
-      // Icon
-      gui::ColoredTextF(color, "%s", icon);
-      ImGui::SameLine();
-
-      // Message
-      ImGui::TextWrapped("%s", entry.message.c_str());
-
-      // Timestamp
-      auto diff_sec = std::chrono::duration_cast<std::chrono::seconds>(
-                          now - entry.timestamp)
-                          .count();
-      std::string time_str;
-      if (diff_sec < 60) {
-        time_str = "just now";
-      } else if (diff_sec < 3600) {
-        time_str = absl::StrFormat("%dm ago", diff_sec / 60);
-      } else if (diff_sec < 86400) {
-        time_str = absl::StrFormat("%dh ago", diff_sec / 3600);
-      } else {
-        time_str = absl::StrFormat("%dd ago", diff_sec / 86400);
-      }
-
-      gui::ColoredTextF(gui::GetTextDisabledVec4(), "  %s", time_str.c_str());
-      ImGui::SameLine();
-      if (ImGui::SmallButton(tr("Copy"))) {
-        ImGui::SetClipboardText(entry.message.c_str());
-      }
-
-      ImGui::PopID();
       ImGui::Spacing();
     }
   }
@@ -2155,24 +2154,26 @@ void RightDrawerManager::DrawToolOutputPanel() {
 
   if (has_json) {
     if (BeginPanelSection("Summary", ICON_MD_INFO, true)) {
-      ImGui::PushID("summary");
-      DrawToolOutputEntryActions(parsed, tool_output_actions_);
-      if (!parsed.empty()) {
-        ImGui::Spacing();
+      {
+        gui::IdScope summary_id("summary");
+        DrawToolOutputEntryActions(parsed, tool_output_actions_);
+        if (!parsed.empty()) {
+          ImGui::Spacing();
+        }
+        DrawJsonObjectFields(parsed);
       }
-      DrawJsonObjectFields(parsed);
-      ImGui::PopID();
       EndPanelSection();
     }
     if (parsed.contains("source") && parsed["source"].is_object() &&
         BeginPanelSection("Resolved Source", ICON_MD_CODE, true)) {
-      ImGui::PushID("resolved_source");
-      DrawToolOutputEntryActions(parsed["source"], tool_output_actions_);
-      if (!parsed["source"].empty()) {
-        ImGui::Spacing();
+      {
+        gui::IdScope source_id("resolved_source");
+        DrawToolOutputEntryActions(parsed["source"], tool_output_actions_);
+        if (!parsed["source"].empty()) {
+          ImGui::Spacing();
+        }
+        DrawJsonObjectFields(parsed["source"]);
       }
-      DrawJsonObjectFields(parsed["source"]);
-      ImGui::PopID();
       EndPanelSection();
     }
     DrawJsonObjectArraySection("Matching Symbols", parsed["matching_symbols"],

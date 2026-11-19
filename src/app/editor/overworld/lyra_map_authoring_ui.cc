@@ -150,7 +150,7 @@ bool DrawSpriteTypePicker(const char* label, int& type,
         absl::AsciiStrToLower(option).find(query) == std::string::npos) {
       continue;
     }
-    ImGui::PushID(id);
+    gui::IdScope id_scope(id);
     const bool selected = id == type;
     if (ImGui::Selectable(option.c_str(), selected) && !selected) {
       type = id;
@@ -158,7 +158,6 @@ bool DrawSpriteTypePicker(const char* label, int& type,
     }
     if (selected)
       ImGui::SetItemDefaultFocus();
-    ImGui::PopID();
   }
   ImGui::EndCombo();
   return changed;
@@ -189,7 +188,7 @@ void LyraTerrainCanvas::DrawGameplayArea(int map_id,
   if (child) {
     ImGui::TextWrapped("Select the parent page to change this area's size.");
   }
-  ImGui::BeginDisabled(child);
+  gui::DisabledScope area_disabled(child);
   if (ImGui::BeginCombo("Assign this page as parent", "Choose footprint")) {
     using Size = core::LyraGameplayAreaSize;
     const std::array<std::pair<Size, const char*>, 4> options = {{
@@ -200,19 +199,17 @@ void LyraTerrainCanvas::DrawGameplayArea(int map_id,
     }};
     for (const auto& [size, label] : options) {
       const bool valid = core::LyraGameplayAreaFootprint(map_id, size).ok();
-      ImGui::BeginDisabled(!valid);
+      gui::DisabledScope option_disabled(!valid);
       const bool selected = area && area->size == size;
       if (ImGui::Selectable(label, selected) && !selected) {
         status_ = SetGameplayArea(map_id, size, overworld, history);
       }
-      ImGui::EndDisabled();
     }
     ImGui::EndCombo();
   }
   gui::WidgetIdRegistry::Instance().RegisterWidget(
       "LyraMapProperties/combo:GameplayFootprint", "combo",
       ImGui::GetID("Assign this page as parent"));
-  ImGui::EndDisabled();
 }
 
 void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
@@ -243,7 +240,7 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
     }
     core::LyraMapProperties& draft = PropertyDraftFor(map_index, &overworld);
 
-    ImGui::PushID("LyraProperties");
+    gui::IdScope properties_scope("LyraProperties");
     ImGui::Text("Lyra Map Properties ($%02X)", map_id);
     if (has_native_rom && document_) {
       ImGui::TextWrapped(
@@ -342,7 +339,7 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
     // Custom GFX slots 0..7
     if (ImGui::TreeNode("Custom GFX Slots")) {
       for (int i = 0; i < 8; ++i) {
-        ImGui::PushID(i);
+        gui::IdScope slot_scope(i);
         int sheet_val = draft.graphics_sheets[i];
         std::string label = absl::StrFormat("Custom GFX slot %d", i);
         if (ImGui::InputScalar(label.c_str(), ImGuiDataType_S32, &sheet_val,
@@ -354,7 +351,6 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
         gui::WidgetIdRegistry::Instance().RegisterWidget(
             absl::StrFormat("LyraMapProperties/input:CustomGfxSlot%d", i),
             "input_scalar", ImGui::GetItemID());
-        ImGui::PopID();
       }
       ImGui::TreePop();
     }
@@ -362,7 +358,7 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
     // Sprite set / palette for states 0..2 (-1 inherit)
     if (ImGui::TreeNode("Sprite Graphics & Palettes")) {
       for (int s = 0; s < 3; ++s) {
-        ImGui::PushID(s);
+        gui::IdScope state_scope(s);
         std::string gfx_label =
             absl::StrFormat("Sprite set (State %d, -1 inherit)", s);
         int gfx_val = draft.sprite_graphics[s];
@@ -376,7 +372,6 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
         if (ImGui::InputInt(pal_label.c_str(), &pal_val)) {
           draft.sprite_palettes[s] = std::clamp(pal_val, -1, 255);
         }
-        ImGui::PopID();
       }
       ImGui::TreePop();
     }
@@ -387,11 +382,10 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
         "tree", ImGui::GetItemID());
     if (music_open) {
       for (int i = 0; i < 4; ++i) {
-        ImGui::PushID(i);
+        gui::IdScope music_scope(i);
         int value = draft.music[i];
         if (ImGui::InputInt("Music", &value))
           draft.music[i] = std::clamp(value, 0, 255);
-        ImGui::PopID();
       }
       int value = draft.message_id;
       if (ImGui::InputScalar("Message ID", ImGuiDataType_S32, &value, nullptr,
@@ -492,7 +486,6 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
     ImGui::PopTextWrapPos();
 
     if (!document_) {
-      ImGui::PopID();
       return;
     }
 
@@ -534,7 +527,7 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
       const auto& sprites = document_->authoring().maps[map_index].sprites;
       for (size_t i = 0; i < sprites.size(); ++i) {
         const auto& s = sprites[i];
-        ImGui::PushID(static_cast<int>(s.id + 0x100000));
+        gui::IdScope sprite_scope(static_cast<int>(s.id + 0x100000));
         std::string header_label =
             absl::StrFormat("Sprite #%u (ID: %u, State: %d) - %s", i, s.id,
                             s.state, SpriteTypeLabel(s.sprite_id));
@@ -577,17 +570,14 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
             next_state.maps[map_index].sprites.erase(
                 next_state.maps[map_index].sprites.begin() + i);
             (void)EditAuthoring(next_state, overworld, history);
-            ImGui::PopID();
             break;
           }
 
           if (changed) {
             (void)EditAuthoring(next_state, overworld, history);
-            ImGui::PopID();
             break;
           }
         }
-        ImGui::PopID();
       }
     }
 
@@ -616,7 +606,7 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
       const auto& doors = document_->authoring().maps[map_index].doors;
       for (size_t i = 0; i < doors.size(); ++i) {
         const auto& d = doors[i];
-        ImGui::PushID(static_cast<int>(d.id + 0x200000));
+        gui::IdScope door_scope(static_cast<int>(d.id + 0x200000));
         std::string header_label =
             absl::StrFormat("Entrance #%u (ID: %u)", i, d.id);
         if (ImGui::CollapsingHeader((header_label + "###entity").c_str())) {
@@ -648,17 +638,14 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
             next_state.maps[map_index].doors.erase(
                 next_state.maps[map_index].doors.begin() + i);
             (void)EditAuthoring(next_state, overworld, history);
-            ImGui::PopID();
             break;
           }
 
           if (changed) {
             (void)EditAuthoring(next_state, overworld, history);
-            ImGui::PopID();
             break;
           }
         }
-        ImGui::PopID();
       }
     }
 
@@ -687,7 +674,7 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
       const auto& exits = document_->authoring().maps[map_index].exits;
       for (size_t i = 0; i < exits.size(); ++i) {
         const auto& e = exits[i];
-        ImGui::PushID(static_cast<int>(e.id + 0x300000));
+        gui::IdScope exit_scope(static_cast<int>(e.id + 0x300000));
         std::string header_label =
             absl::StrFormat("Exit #%u (ID: %u)", i, e.id);
         if (ImGui::CollapsingHeader((header_label + "###entity").c_str())) {
@@ -726,27 +713,22 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
             next_state.maps[map_index].exits.erase(
                 next_state.maps[map_index].exits.begin() + i);
             (void)EditAuthoring(next_state, overworld, history);
-            ImGui::PopID();
             break;
           }
 
           if (changed) {
             (void)EditAuthoring(next_state, overworld, history);
-            ImGui::PopID();
             break;
           }
         }
-        ImGui::PopID();
       }
     }
-
-    ImGui::PopID();
   }
 
   // Flight points section for ANY map 0..BF when document is loaded
   if (ImGui::CollapsingHeader("Flight Points",
                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::PushID("FlightPointsSection");
+    gui::IdScope flight_section_scope("FlightPointsSection");
 
     if (ImGui::Button("Add flight point")) {
       core::LyraAuthoringState next_state = document_->authoring();
@@ -775,7 +757,7 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
       if (f.map_id != map_id) {
         continue;
       }
-      ImGui::PushID(static_cast<int>(f.id + 0x400000));
+      gui::IdScope flight_scope(static_cast<int>(f.id + 0x400000));
       std::string header_label =
           absl::StrFormat("Flight Point #%u (%s)", i, f.name.c_str());
       if (ImGui::CollapsingHeader((header_label + "###entity").c_str())) {
@@ -815,20 +797,15 @@ void LyraTerrainCanvas::DrawProperties(int map_id, int& state,
         if (ImGui::Button("Remove")) {
           next_state.flight_points.erase(next_state.flight_points.begin() + i);
           (void)EditAuthoring(next_state, overworld, history);
-          ImGui::PopID();
           break;
         }
 
         if (changed) {
           (void)EditAuthoring(next_state, overworld, history);
-          ImGui::PopID();
           break;
         }
       }
-      ImGui::PopID();
     }
-
-    ImGui::PopID();
   }
 
   DrawEdgeConnections(map_id, overworld, history);
@@ -862,7 +839,7 @@ void LyraTerrainCanvas::DrawEdgeConnections(int map_id,
     return;
   }
 
-  ImGui::PushID("EdgeConnectionsSection");
+  gui::IdScope connections_scope("EdgeConnectionsSection");
   ImGui::PushTextWrapPos(0.0f);
   ImGui::TextColored(gui::GetWarningColor(),
                      "Saved with project; does not open the route in the game");
@@ -873,28 +850,28 @@ void LyraTerrainCanvas::DrawEdgeConnections(int map_id,
                         : open_neighbors.empty() ? "All neighbors drafted"
                                                  : "Choose neighbor";
   ImGui::TextUnformatted("Add connection");
-  ImGui::BeginDisabled(full || open_neighbors.empty());
-  ImGui::SetNextItemWidth(-FLT_MIN);
-  if (ImGui::BeginCombo("##AddConnection", preview)) {
-    for (const int other : open_neighbors) {
-      ImGui::PushID(other);
-      const std::string option = absl::StrFormat(
-          "%s edge: %s", FacingEdge(map_id, other), NamedMap(other));
-      if (ImGui::Selectable(option.c_str())) {
-        core::LyraAuthoringState next_state = document_->authoring();
-        next_state.edge_connections.push_back({
-            .id = AllocateEdgeConnectionId(next_state),
-            .map_a = std::min(map_id, other),
-            .map_b = std::max(map_id, other),
-            .passage = std::nullopt,
-        });
-        (void)EditAuthoring(next_state, overworld, history);
+  {
+    gui::DisabledScope add_disabled(full || open_neighbors.empty());
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##AddConnection", preview)) {
+      for (const int other : open_neighbors) {
+        gui::IdScope neighbor_scope(other);
+        const std::string option = absl::StrFormat(
+            "%s edge: %s", FacingEdge(map_id, other), NamedMap(other));
+        if (ImGui::Selectable(option.c_str())) {
+          core::LyraAuthoringState next_state = document_->authoring();
+          next_state.edge_connections.push_back({
+              .id = AllocateEdgeConnectionId(next_state),
+              .map_a = std::min(map_id, other),
+              .map_b = std::max(map_id, other),
+              .passage = std::nullopt,
+          });
+          (void)EditAuthoring(next_state, overworld, history);
+        }
       }
-      ImGui::PopID();
+      ImGui::EndCombo();
     }
-    ImGui::EndCombo();
   }
-  ImGui::EndDisabled();
   gui::WidgetIdRegistry::Instance().RegisterWidget(
       "LyraMapProperties/combo:AddConnection", "combo",
       ImGui::GetID("##AddConnection"));
@@ -905,7 +882,7 @@ void LyraTerrainCanvas::DrawEdgeConnections(int map_id,
     if (connection.map_a != map_id && connection.map_b != map_id)
       continue;
     any = true;
-    ImGui::PushID(static_cast<int>(connection.id));
+    gui::IdScope conn_scope(static_cast<int>(connection.id));
     ImGui::Separator();
     ImGui::Text("$%02X %s ↔ $%02X %s", connection.map_a,
                 FacingEdge(connection.map_a, connection.map_b),
@@ -947,7 +924,6 @@ void LyraTerrainCanvas::DrawEdgeConnections(int map_id,
       core::LyraAuthoringState next_state = document_->authoring();
       next_state.edge_connections[i] = std::move(edited);
       (void)EditAuthoring(next_state, overworld, history);
-      ImGui::PopID();
       break;
     }
 
@@ -956,16 +932,13 @@ void LyraTerrainCanvas::DrawEdgeConnections(int map_id,
       next_state.edge_connections.erase(next_state.edge_connections.begin() +
                                         i);
       (void)EditAuthoring(next_state, overworld, history);
-      ImGui::PopID();
       break;
     }
-    ImGui::PopID();
   }
   if (!any)
     ImGui::TextDisabled("No connections drafted for $%02X.", map_id);
 
   ImGui::PopTextWrapPos();
-  ImGui::PopID();
 }
 
 void LyraTerrainCanvas::DrawEntities(const gui::CanvasRuntime& canvas,

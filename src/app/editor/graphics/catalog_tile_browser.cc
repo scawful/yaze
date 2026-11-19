@@ -16,6 +16,9 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/style.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/platform/asset_loader.h"
 #include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
@@ -28,6 +31,23 @@
 namespace yaze::editor {
 namespace {
 using Colors = std::array<ImU32, 16>;
+
+struct CheckerPair {
+  ImU32 light;
+  ImU32 dark;
+};
+
+CheckerPair ThemeCheckerColors() {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const bool light_surface = theme.surface.ToHSL().l > 0.5f;
+  const gui::Color base_cell = theme.surface;
+  const gui::Color alt_cell =
+      light_surface ? base_cell.Darker(0.10f) : base_cell.Lighter(0.10f);
+  return {
+      ImGui::GetColorU32(gui::ConvertColorToImVec4(base_cell)),
+      ImGui::GetColorU32(gui::ConvertColorToImVec4(alt_cell)),
+  };
+}
 
 bool SameRect(const CatalogArtRect& a, const CatalogArtRect& b) {
   return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
@@ -117,12 +137,12 @@ int DrawSheet(const char* id, const std::vector<uint8_t>& pixels,
   ImGui::InvisibleButton(id, ImVec2(128 * scale, 32 * scale));
   gui::AutoRegisterLastItem("canvas", id);
   auto* draw = ImGui::GetWindowDrawList();
+  const CheckerPair checker = ThemeCheckerColors();
   for (int y = 0; y < 32; ++y) {
     for (int x = 0; x < 128; ++x) {
       const uint8_t index = pixels[y * 128 + x];
       const ImU32 color =
-          index == 0 ? (((x / 4 + y / 4) % 2) ? IM_COL32(60, 60, 60, 255)
-                                              : IM_COL32(38, 38, 38, 255))
+          index == 0 ? (((x / 4 + y / 4) % 2) ? checker.light : checker.dark)
                      : colors[index & 15];
       draw->AddRectFilled(
           ImVec2(origin.x + x * scale, origin.y + y * scale),
@@ -130,11 +150,12 @@ int DrawSheet(const char* id, const std::vector<uint8_t>& pixels,
           color);
     }
   }
+  const ImU32 selected_col = ImGui::GetColorU32(gui::GetSelectedColor());
   for (int tile : selected) {
     const ImVec2 a(origin.x + (tile % 16) * 8 * scale,
                    origin.y + (tile / 16) * 8 * scale);
-    draw->AddRect(a, ImVec2(a.x + 8 * scale, a.y + 8 * scale),
-                  IM_COL32(255, 210, 55, 255), 0.f, 2.f);
+    draw->AddRect(a, ImVec2(a.x + 8 * scale, a.y + 8 * scale), selected_col,
+                  0.f, 2.f);
   }
   if (ImGui::IsItemHovered()) {
     const auto mouse = ImGui::GetIO().MousePos;
@@ -167,13 +188,14 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
                          ImVec2(image.width * scale, image.height * scale));
   gui::AutoRegisterLastItem("canvas", "Logical asset pixels");
   auto* draw = ImGui::GetWindowDrawList();
+  const CheckerPair checker = ThemeCheckerColors();
   for (int y = 0; y < image.height; ++y) {
     for (int x = 0; x < image.width;) {
       const auto index = image.indexed_pixels[y * image.width + x];
       const auto color_at = [&](int px) {
-        return index == 0 ? ((px / 4 + y / 4) % 2 ? IM_COL32(60, 60, 60, 255)
-                                                  : IM_COL32(38, 38, 38, 255))
-                          : colors[index & 15];
+        return index == 0
+                   ? ((px / 4 + y / 4) % 2 ? checker.light : checker.dark)
+                   : colors[index & 15];
       };
       const auto color = color_at(x);
       int end = x + 1;
@@ -217,7 +239,8 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
       ImVec2(origin.x + selected.x * scale, origin.y + selected.y * scale),
       ImVec2(origin.x + (selected.x + selected.width) * scale,
              origin.y + (selected.y + selected.height) * scale),
-      IM_COL32(255, 210, 55, 255), 0.0f, 2.0f, ImDrawFlags_None);
+      ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 2.0f,
+      ImDrawFlags_None);
   ImGui::EndChild();
   int crop_x = selected.x / 8, crop_y = selected.y / 8;
   int crop_width = selected.width / 8, crop_height = selected.height / 8;
@@ -337,7 +360,7 @@ void DrawPaletteSwatches(const std::vector<uint16_t>& palette) {
                         Bgr555Color(palette[i]));
     if (i == 0)
       draw->AddLine(a, ImVec2(a.x + size, a.y + size),
-                    IM_COL32(200, 60, 60, 255), 2.f);
+                    ImGui::GetColorU32(gui::GetErrorColor()), 2.f);
   }
   ImGui::Dummy(ImVec2(palette.size() * (size + 2), size));
   if (ImGui::IsItemHovered())
@@ -640,7 +663,7 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       const auto& source = browser.sources[i];
       if (source.page != 0 || !CatalogSourceMatches(source, filter))
         continue;
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope source_id(static_cast<int>(i));
       const auto* current_source = SelectedSource(browser);
       const bool selected =
           current_source && (source.asset_id.empty()
@@ -657,7 +680,6 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
         browser.palette = source.palette.empty() ? -1 : -3;
       }
       gui::AutoRegisterLastItem("selectable", name);
-      ImGui::PopID();
     }
     ImGui::EndListBox();
   }
@@ -693,27 +715,28 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   const bool palette_open = ImGui::BeginCombo("Preview colors", palette_label);
   gui::AutoRegisterLastItem("combo", "Preview colors");
   if (palette_open) {
-    ImGui::BeginDisabled(!source_colors_available);
-    if (ImGui::Selectable("Source asset palette", browser.palette == -3))
-      browser.palette = -3;
-    ImGui::EndDisabled();
+    {
+      gui::DisabledScope source_disabled(!source_colors_available);
+      if (ImGui::Selectable("Source asset palette", browser.palette == -3))
+        browser.palette = -3;
+    }
     if (ImGui::Selectable("Grayscale", browser.palette == -1))
       browser.palette = -1;
-    ImGui::BeginDisabled(!eight_color_preview);
-    if (ImGui::Selectable("Destination palette", browser.palette == -2))
-      browser.palette = -2;
-    for (size_t i = 0; i < browser.palettes.size(); ++i) {
-      if (!Matches(
-              browser.palettes[i].label + " " + browser.palettes[i].source_path,
-              browser.palette_search))
-        continue;
-      ImGui::PushID(static_cast<int>(i));
-      if (ImGui::Selectable(browser.palettes[i].label.c_str(),
-                            browser.palette == int(i)))
-        browser.palette = static_cast<int>(i);
-      ImGui::PopID();
+    {
+      gui::DisabledScope preview_disabled(!eight_color_preview);
+      if (ImGui::Selectable("Destination palette", browser.palette == -2))
+        browser.palette = -2;
+      for (size_t i = 0; i < browser.palettes.size(); ++i) {
+        if (!Matches(browser.palettes[i].label + " " +
+                         browser.palettes[i].source_path,
+                     browser.palette_search))
+          continue;
+        gui::IdScope palette_id(static_cast<int>(i));
+        if (ImGui::Selectable(browser.palettes[i].label.c_str(),
+                              browser.palette == int(i)))
+          browser.palette = static_cast<int>(i);
+      }
     }
-    ImGui::EndDisabled();
     ImGui::EndCombo();
   }
   if (!eight_color_preview)
@@ -800,29 +823,33 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
         "Open an object's graphics source to try this art on its existing "
         "pattern.");
   }
-  ImGui::BeginDisabled(!rom_sheet_depth.ok() || !destination.source_context ||
-                       !destination.source_context->render_staged_preview);
-  if (gui::AutoButton("Try on selected object")) {
-    const auto status = TryCatalogArtOnObject(browser, destination);
-    browser.status =
-        status.ok()
-            ? "Detached candidate ready. Apply changes pixel indices only."
-            : std::string(status.message());
+  {
+    gui::DisabledScope try_disabled(
+        !rom_sheet_depth.ok() || !destination.source_context ||
+        !destination.source_context->render_staged_preview);
+    if (gui::AutoButton("Try on selected object")) {
+      const auto status = TryCatalogArtOnObject(browser, destination);
+      browser.status =
+          status.ok()
+              ? "Detached candidate ready. Apply changes pixel indices only."
+              : std::string(status.message());
+    }
   }
-  ImGui::EndDisabled();
   if (browser.object_pending) {
     DrawStagedPreview(browser);
-    ImGui::BeginDisabled(!undo_manager || destination.selection.is_floating);
-    if (gui::AutoButton("Apply imported art")) {
-      const bool changed = !browser.object_pending->sheets.empty();
-      const auto status =
-          ApplyCatalogArtToObject(browser, destination, *undo_manager);
-      browser.status = !status.ok() ? std::string(status.message())
-                       : changed
-                           ? "Applied imported art. Undo restores prior pixels."
-                           : "No pixels changed; no Undo step was added.";
+    {
+      gui::DisabledScope apply_disabled(!undo_manager ||
+                                        destination.selection.is_floating);
+      if (gui::AutoButton("Apply imported art")) {
+        const bool changed = !browser.object_pending->sheets.empty();
+        const auto status =
+            ApplyCatalogArtToObject(browser, destination, *undo_manager);
+        browser.status =
+            !status.ok() ? std::string(status.message())
+            : changed    ? "Applied imported art. Undo restores prior pixels."
+                         : "No pixels changed; no Undo step was added.";
+      }
     }
-    ImGui::EndDisabled();
     ImGui::SameLine();
     if (gui::AutoButton("Cancel imported art")) {
       CancelCatalogArtPreview(browser);
@@ -949,27 +976,29 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
   ImGui::Text("%zu selected tiles; %s", browser.selected.size(),
               browser.preserve_layout ? "source layout preserved"
                                       : "packed in row-major order");
-  ImGui::BeginDisabled(!rom_sheet_depth.ok() || browser.selected.empty() ||
-                       !undo_manager || destination.selection.is_floating);
-  if (gui::AutoButton("Preview tile copy")) {
-    const std::vector<int> selected(browser.selected.begin(),
-                                    browser.selected.end());
-    auto plan = PreviewCatalogTileTransfer(
-        destination.current_sheet_id, before,
-        SelectedSource(browser)->indexed_pixels, selected,
-        browser.first_destination_tile, browser.preserve_layout);
-    browser.pending.reset();
-    if (!plan.ok())
-      browser.status = std::string(plan.status().message());
-    else {
-      plan->destination_owner = destination.game_data;
-      plan->destination_revision =
-          store->Revision(destination.current_sheet_id);
-      browser.pending = std::move(*plan);
-      browser.status = "Ready to apply one undoable tile copy.";
+  {
+    gui::DisabledScope preview_disabled(
+        !rom_sheet_depth.ok() || browser.selected.empty() || !undo_manager ||
+        destination.selection.is_floating);
+    if (gui::AutoButton("Preview tile copy")) {
+      const std::vector<int> selected(browser.selected.begin(),
+                                      browser.selected.end());
+      auto plan = PreviewCatalogTileTransfer(
+          destination.current_sheet_id, before,
+          SelectedSource(browser)->indexed_pixels, selected,
+          browser.first_destination_tile, browser.preserve_layout);
+      browser.pending.reset();
+      if (!plan.ok())
+        browser.status = std::string(plan.status().message());
+      else {
+        plan->destination_owner = destination.game_data;
+        plan->destination_revision =
+            store->Revision(destination.current_sheet_id);
+        browser.pending = std::move(*plan);
+        browser.status = "Ready to apply one undoable tile copy.";
+      }
     }
   }
-  ImGui::EndDisabled();
   if (browser.pending) {
     if (browser.pending->destination_revision !=
             store->Revision(destination.current_sheet_id) ||

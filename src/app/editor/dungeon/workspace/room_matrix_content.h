@@ -251,10 +251,13 @@ class RoomMatrixContent : public WindowContent {
           draw_list->AddRectFilled(cell_min, cell_max, bg_color);
           // An inset outline stays inside the cell, including the last row.
           if (is_current || is_open) {
+            ImVec4 open_outline = gui::ConvertColorToImVec4(theme.text_primary);
+            open_outline.w =
+                matches_filter ? (130.0f / 255.0f) : (45.0f / 255.0f);
             const ImU32 outline =
                 is_current ? ImGui::ColorConvertFloat4ToU32(
                                  theme.dungeon.selection_primary)
-                           : IM_COL32(255, 255, 255, matches_filter ? 130 : 45);
+                           : ImGui::ColorConvertFloat4ToU32(open_outline);
             const bool can_inset = cell_size > 2.0f;
             const ImVec2 outline_min =
                 can_inset ? ImVec2(cell_min.x + 1, cell_min.y + 1) : cell_min;
@@ -282,8 +285,9 @@ class RoomMatrixContent : public WindowContent {
             const ImVec4 color = ImGui::ColorConvertU32ToFloat4(bg_color);
             const float luminance =
                 color.x * 0.2126f + color.y * 0.7152f + color.z * 0.0722f;
-            const ImU32 ink = luminance > 0.55f ? IM_COL32(15, 15, 15, 255)
-                                                : IM_COL32(245, 245, 245, 255);
+            const ImU32 ink = luminance > 0.55f
+                                  ? ImGui::GetColorU32(IM_COL32_BLACK)
+                                  : ImGui::GetColorU32(IM_COL32_WHITE);
             draw_list->AddText(ImGui::GetFont(), ImGui::GetFontSize() * scale,
                                text_pos, ink, label.c_str());
           }

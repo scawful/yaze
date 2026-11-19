@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_SPRITE_EDITOR_H
 #define YAZE_APP_EDITOR_SPRITE_EDITOR_H
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -322,6 +323,7 @@ class SpriteEditor : public Editor {
   std::string tile_check_key_;
   std::vector<zelda3::SpriteTileIssue> tile_issues_;
   size_t tile_check_count_ = 0;
+  std::array<char, 16384> routine_code_buffer_{};
 
   // ============================================================
   // Canvas

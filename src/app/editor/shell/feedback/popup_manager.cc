@@ -461,6 +461,15 @@ void PopupManager::DrawSaveAsPopup() {
 
   Text(tr("%s Save ROM to new location"), ICON_MD_SAVE_AS);
   Separator();
+  const auto* project = editor_manager_->GetCurrentProject();
+  const bool has_project = project && project->project_opened();
+  gui::SaveScopeBanner(
+      has_project ? tr("Standalone ROM copy (project path unchanged)")
+                  : tr("Standalone ROM copy"),
+      has_project
+          ? tr("Writes the open ROM to the chosen file and switches the active "
+               "session path without altering the project file.")
+          : tr("Writes the open ROM to a new .sfc or .smc file on disk."));
   TextUnformatted(tr("Folder:"));
   PushTextWrapPos(GetCursorPosX() + 480.0f);
   TextUnformatted(save_as_.folder.c_str());
@@ -533,10 +542,10 @@ void PopupManager::DrawSaveScopePopup() {
 
   Text(tr("%s Save Scope"), ICON_MD_SAVE);
   Separator();
-  TextWrapped(
-      tr("Controls which data is written during File > Save ROM. Dungeon "
-         "choices also control Apply Room. "
-         "Changes apply immediately."));
+  gui::SaveScopeBanner(
+      tr("Save ROM & Apply Room scope"),
+      tr("Choose which data writes during File > Save ROM. Dungeon flags "
+         "also gate Apply Room; changes apply immediately."));
   Separator();
 
   if (CollapsingHeader(tr("Overworld"), ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -750,87 +759,89 @@ void PopupManager::DrawRomBackupManagerPopup() {
 void PopupManager::DrawNewProjectPopup() {
   using namespace ImGui;
 
-  static std::string project_name = "";
-  static std::string project_filepath = "";
-  static std::string rom_filename = "";
-  static std::string labels_filename = "";
-  static std::string code_folder = "";
-
-  InputText(tr("Project Name"), &project_name);
+  InputText(tr("Project Name"), &new_project_.project_name);
 
   if (Button(absl::StrFormat("%s Destination Folder", ICON_MD_FOLDER).c_str(),
              ::yaze::gui::kDefaultModalSize)) {
-    project_filepath = util::FileDialogWrapper::ShowOpenFolderDialog();
+    new_project_.project_filepath =
+        util::FileDialogWrapper::ShowOpenFolderDialog();
   }
   SameLine();
-  Text("%s", project_filepath.empty() ? "(Not set)" : project_filepath.c_str());
+  Text("%s", new_project_.project_filepath.empty()
+                 ? "(Not set)"
+                 : new_project_.project_filepath.c_str());
 
   if (Button(absl::StrFormat("%s ROM File", ICON_MD_VIDEOGAME_ASSET).c_str(),
              ::yaze::gui::kDefaultModalSize)) {
-    rom_filename = util::FileDialogWrapper::ShowOpenFileDialog(
+    new_project_.rom_filename = util::FileDialogWrapper::ShowOpenFileDialog(
         util::MakeRomFileDialogOptions(false));
   }
   SameLine();
-  Text("%s", rom_filename.empty() ? "(Not set)" : rom_filename.c_str());
+  Text("%s", new_project_.rom_filename.empty()
+                 ? "(Not set)"
+                 : new_project_.rom_filename.c_str());
 
   if (Button(absl::StrFormat("%s Labels File", ICON_MD_LABEL).c_str(),
              ::yaze::gui::kDefaultModalSize)) {
-    labels_filename = util::FileDialogWrapper::ShowOpenFileDialog();
+    new_project_.labels_filename =
+        util::FileDialogWrapper::ShowOpenFileDialog();
   }
   SameLine();
-  Text("%s", labels_filename.empty() ? "(Not set)" : labels_filename.c_str());
+  Text("%s", new_project_.labels_filename.empty()
+                 ? "(Not set)"
+                 : new_project_.labels_filename.c_str());
 
   if (Button(absl::StrFormat("%s Code Folder", ICON_MD_CODE).c_str(),
              ::yaze::gui::kDefaultModalSize)) {
-    code_folder = util::FileDialogWrapper::ShowOpenFolderDialog();
+    new_project_.code_folder = util::FileDialogWrapper::ShowOpenFolderDialog();
   }
   SameLine();
-  Text("%s", code_folder.empty() ? "(Not set)" : code_folder.c_str());
+  Text("%s", new_project_.code_folder.empty()
+                 ? "(Not set)"
+                 : new_project_.code_folder.c_str());
 
   Separator();
 
   if (Button(absl::StrFormat("%s Choose Project File Location", ICON_MD_SAVE)
                  .c_str(),
              ::yaze::gui::kDefaultModalSize)) {
-    auto project_file_path =
-        util::FileDialogWrapper::ShowSaveFileDialog(project_name, "yaze");
+    auto project_file_path = util::FileDialogWrapper::ShowSaveFileDialog(
+        new_project_.project_name, "yaze");
     if (!project_file_path.empty()) {
       if (!(absl::EndsWith(project_file_path, ".yaze") ||
             absl::EndsWith(project_file_path, ".yazeproj"))) {
         project_file_path += ".yaze";
       }
-      project_filepath = project_file_path;
+      new_project_.project_filepath = project_file_path;
     }
   }
 
   if (Button(absl::StrFormat("%s Create Project", ICON_MD_ADD).c_str(),
              ::yaze::gui::kDefaultModalSize)) {
-    if (!project_filepath.empty() && !project_name.empty() &&
-        !rom_filename.empty()) {
+    if (!new_project_.project_filepath.empty() &&
+        !new_project_.project_name.empty() &&
+        !new_project_.rom_filename.empty()) {
       auto status = editor_manager_->CreateNewProjectFromRom(
-          "Basic ROM Hack", rom_filename, project_name, project_filepath);
+          "Basic ROM Hack", new_project_.rom_filename,
+          new_project_.project_name, new_project_.project_filepath);
       if (status.ok()) {
         auto* project = editor_manager_->GetCurrentProject();
         if (project) {
-          if (!labels_filename.empty()) {
-            project->labels_filename = labels_filename;
+          if (!new_project_.labels_filename.empty()) {
+            project->labels_filename = new_project_.labels_filename;
           }
-          if (!code_folder.empty()) {
-            project->code_folder = code_folder;
+          if (!new_project_.code_folder.empty()) {
+            project->code_folder = new_project_.code_folder;
           }
-          if (!labels_filename.empty() || !code_folder.empty()) {
+          if (!new_project_.labels_filename.empty() ||
+              !new_project_.code_folder.empty()) {
             editor_manager_->MarkCurrentProjectDirty();
             status = editor_manager_->SaveProject();
           }
         }
       }
       if (status.ok()) {
-        // Clear fields
-        project_name = "";
-        project_filepath = "";
-        rom_filename = "";
-        labels_filename = "";
-        code_folder = "";
+        new_project_ = {};
         Hide(PopupID::kNewProject);
       } else {
         SetStatus(status);
@@ -840,12 +851,7 @@ void PopupManager::DrawNewProjectPopup() {
   SameLine();
   if (Button(absl::StrFormat("%s Cancel", ICON_MD_CANCEL).c_str(),
              ::yaze::gui::kDefaultModalSize)) {
-    // Clear fields
-    project_name = "";
-    project_filepath = "";
-    rom_filename = "";
-    labels_filename = "";
-    code_folder = "";
+    new_project_ = {};
     Hide(PopupID::kNewProject);
   }
 }
@@ -1559,7 +1565,7 @@ void PopupManager::DrawFeatureFlagsPopup() {
   BeginChild("##FlagsContent", ImVec2(0, -30), ImGuiChildFlags_Borders);
 
   // Use the feature flags menu system
-  static gui::FlagsMenu flags_menu;
+  gui::FlagsMenu flags_menu;
 
   if (BeginTabBar("FlagCategories")) {
     if (BeginTabItem(tr("Overworld"))) {

@@ -753,7 +753,7 @@ void OverworldEntityWorkbench::DrawPopups() {
     ImGui::EndPopup();
   }
 
-  if (DrawExitEditorPopup(editor->edit_exit())) {
+  if (DrawExitEditorPopup(editor->edit_exit(), &exit_popup_state_)) {
     if (editing_entity &&
         editing_entity->entity_type_ == zelda3::GameEntity::EntityType::kExit) {
       const auto status = editor->ApplyExitEdit(
@@ -789,7 +789,7 @@ void OverworldEntityWorkbench::DrawPopups() {
       }
     }
   }
-  if (DrawSpriteEditorPopup(editor->edit_sprite())) {
+  if (DrawSpriteEditorPopup(editor->edit_sprite(), &sprite_popup_state_)) {
     if (editing_entity && editing_entity->entity_type_ ==
                               zelda3::GameEntity::EntityType::kSprite) {
       const auto status = editor->ApplySpriteEdit(

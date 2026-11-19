@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_ASSEMBLY_EDITOR_H
 #define YAZE_APP_EDITOR_ASSEMBLY_EDITOR_H
 
+#include <array>
 #include <map>
 #include <optional>
 #include <string>
@@ -225,6 +226,9 @@ class AssemblyEditor : public Editor {
   std::string symbol_jump_root_;
   absl::flat_hash_map<std::string, AsmSymbolLocation> symbol_jump_cache_;
   absl::flat_hash_set<std::string> symbol_jump_negative_cache_;
+  std::array<char, 256> symbol_filter_buf_{};
+  std::array<char, 256> snapshot_message_buf_{};
+  std::array<char, 256> patch_symbol_filter_buf_{};
 };
 
 }  // namespace editor

@@ -209,7 +209,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   gui::StyleVarGuard toolbar_style_guard(
       {{ImGuiStyleVar_FramePadding, ImVec2(4.0f, 3.0f)},
        {ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f)}});
-  ImGui::PushID("OverworldToolbar");
+  gui::IdScope toolbar_id("OverworldToolbar");
 
   // --- World -----------------------------------------------------------------
   const OverworldCanvasLayoutMode layout_mode =
@@ -274,7 +274,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   }
   if (current_map >= 0xA0 && current_map < 0xC0) {
     ImGui::SameLine(0, 2);
-    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), ICON_MD_INFO);
+    ImGui::TextColored(gui::GetWarningColor(), ICON_MD_INFO);
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
           "Tail Map ($A0-$BF) • Entity Limits:\n"
@@ -309,39 +309,40 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   }
 
   // Keep frequent map properties visible even when secondary tools overflow.
-  ImGui::BeginDisabled(project_terrain);
-  ImGui::SameLine(0, 4);
-  const std::string story_label = absl::StrFormat("Story %d", game_state);
-  ImGui::SetNextItemWidth(ImGui::CalcTextSize("Story 0").x +
-                          ImGui::GetFrameHeight() + 8.0f);
-  const bool story_open = ImGui::BeginCombo("##Story", story_label.c_str());
-  gui::WidgetIdRegistry::Instance().RegisterWidget(
-      "OverworldToolbar/combo:Story", "combobox", ImGui::GetItemID());
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        "Story part to preview. Changes the active sprite set, "
-        "sprite graphics and sprite palettes. "
-        "Shared item placements stay the same.");
-  }
-  if (story_open) {
-    for (int state = 0; state < 3; ++state) {
-      const std::string label =
-          absl::StrFormat("%d — %s", state, kGameStateNames[state]);
-      if (ImGui::Selectable(label.c_str(), game_state == state) &&
-          on_story_changed) {
-        on_story_changed(state);
-      }
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          absl::StrFormat("OverworldToolbar/story:%d", state), "selectable",
-          ImGui::GetItemID());
-    }
-    ImGui::EndCombo();
-  }
-  if (draw_appearance) {
+  {
+    gui::DisabledScope story_disabled(project_terrain);
     ImGui::SameLine(0, 4);
-    draw_appearance();
+    const std::string story_label = absl::StrFormat("Story %d", game_state);
+    ImGui::SetNextItemWidth(ImGui::CalcTextSize("Story 0").x +
+                            ImGui::GetFrameHeight() + 8.0f);
+    const bool story_open = ImGui::BeginCombo("##Story", story_label.c_str());
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "OverworldToolbar/combo:Story", "combobox", ImGui::GetItemID());
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Story part to preview. Changes the active sprite set, "
+          "sprite graphics and sprite palettes. "
+          "Shared item placements stay the same.");
+    }
+    if (story_open) {
+      for (int state = 0; state < 3; ++state) {
+        const std::string label =
+            absl::StrFormat("%d — %s", state, kGameStateNames[state]);
+        if (ImGui::Selectable(label.c_str(), game_state == state) &&
+            on_story_changed) {
+          on_story_changed(state);
+        }
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            absl::StrFormat("OverworldToolbar/story:%d", state), "selectable",
+            ImGui::GetItemID());
+      }
+      ImGui::EndCombo();
+    }
+    if (draw_appearance) {
+      ImGui::SameLine(0, 4);
+      draw_appearance();
+    }
   }
-  ImGui::EndDisabled();
 
   const char* entity_label = "Entities";
   for (const auto& button : kEntityModeButtons) {
@@ -376,7 +377,6 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       ImGui::OpenPopup("ToolsOverflow");
     }
     if (!ImGui::BeginPopup("ToolsOverflow")) {
-      ImGui::PopID();
       return;
     }
     if (tiny) {
@@ -436,69 +436,68 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
                  current_mode == EditingMode::FILL_TILE, "Fill")) {
     set_mode(EditingMode::FILL_TILE);
   }
-  ImGui::BeginDisabled(project_terrain);
-  ImGui::SameLine(0, 2);
-  if (ToolButton(ICON_MD_GRASS " Insert Item",
-                 "Pick an item from the list, then click the map to place it",
-                 false, "Insert Item")) {
-    if (on_insert_item) {
-      on_insert_item();
+  {
+    gui::DisabledScope insert_disabled(project_terrain);
+    ImGui::SameLine(0, 2);
+    if (ToolButton(ICON_MD_GRASS " Insert Item",
+                   "Pick an item from the list, then click the map to place it",
+                   false, "Insert Item")) {
+      if (on_insert_item) {
+        on_insert_item();
+      }
     }
   }
-  ImGui::EndDisabled();
-  ImGui::BeginDisabled(project_terrain);
+  {
+    gui::DisabledScope entity_disabled(project_terrain);
 
-  // --- Entity modes ------------------------------------------------------------
-  GroupSeparator();
-  if (ImGui::Button(compact ? ICON_MD_PLACE : entity_label)) {
-    ImGui::OpenPopup("EntityTools");
-  }
-  gui::WidgetIdRegistry::Instance().RegisterWidget(
-      "OverworldToolbar/button:Entities", "button", ImGui::GetItemID());
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        "Choose which entities respond to hover and drag.\n"
-        "Entrances (3), exits (4), items (5), sprites (6).");
-  }
-  if (ImGui::BeginPopup("EntityTools")) {
-    const auto choose = [&](EntityEditMode mode) {
-      if (on_set_entity_mode) {
-        on_set_entity_mode(mode);
-      } else {
-        entity_edit_mode = mode;
-      }
-    };
-    if (ImGui::MenuItem("All entities", nullptr,
-                        entity_edit_mode == EntityEditMode::NONE)) {
-      choose(EntityEditMode::NONE);
+    // --- Entity modes --------------------------------------------------------
+    GroupSeparator();
+    if (ImGui::Button(compact ? ICON_MD_PLACE : entity_label)) {
+      ImGui::OpenPopup("EntityTools");
     }
-    for (const auto& button : kEntityModeButtons) {
-      const bool disabled_for_tail =
-          (current_map >= 0xA0 && current_map < 0xC0) &&
-          button.mode == EntityEditMode::ITEMS;
-      if (disabled_for_tail) {
-        ImGui::BeginDisabled();
-      }
-      if (ImGui::MenuItem(button.label, nullptr,
-                          entity_edit_mode == button.mode)) {
-        choose(button.mode);
-      }
-      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        if (disabled_for_tail) {
-          ImGui::SetTooltip(
-              "Items unavailable on Tail Maps (SRAM event storage "
-              "unallocated)");
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "OverworldToolbar/button:Entities", "button", ImGui::GetItemID());
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Choose which entities respond to hover and drag.\n"
+          "Entrances (3), exits (4), items (5), sprites (6).");
+    }
+    if (ImGui::BeginPopup("EntityTools")) {
+      const auto choose = [&](EntityEditMode mode) {
+        if (on_set_entity_mode) {
+          on_set_entity_mode(mode);
         } else {
-          ImGui::SetTooltip("%s", button.tooltip);
+          entity_edit_mode = mode;
+        }
+      };
+      if (ImGui::MenuItem("All entities", nullptr,
+                          entity_edit_mode == EntityEditMode::NONE)) {
+        choose(EntityEditMode::NONE);
+      }
+      for (const auto& button : kEntityModeButtons) {
+        const bool disabled_for_tail =
+            (current_map >= 0xA0 && current_map < 0xC0) &&
+            button.mode == EntityEditMode::ITEMS;
+        {
+          gui::DisabledScope tail_disabled(disabled_for_tail);
+          if (ImGui::MenuItem(button.label, nullptr,
+                              entity_edit_mode == button.mode)) {
+            choose(button.mode);
+          }
+          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            if (disabled_for_tail) {
+              ImGui::SetTooltip(
+                  "Items unavailable on Tail Maps (SRAM event storage "
+                  "unallocated)");
+            } else {
+              ImGui::SetTooltip("%s", button.tooltip);
+            }
+          }
         }
       }
-      if (disabled_for_tail) {
-        ImGui::EndDisabled();
-      }
+      ImGui::EndPopup();
     }
-    ImGui::EndPopup();
   }
-  ImGui::EndDisabled();
 
   // Secondary display controls stay in a named menu, leaving space for tools.
   GroupSeparator();
@@ -564,7 +563,6 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   if (overflow) {
     ImGui::EndPopup();
   }
-  ImGui::PopID();
 }
 
 }  // namespace yaze::editor

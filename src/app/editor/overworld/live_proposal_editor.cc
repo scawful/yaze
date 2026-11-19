@@ -10,6 +10,7 @@
 #include "absl/time/time.h"
 #include "app/editor/overworld/live_proposal.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor {
@@ -20,13 +21,13 @@ std::string NowUtc() {
                           absl::UTCTimeZone());
 }
 
-constexpr uint32_t kReadyColor = IM_COL32(0, 200, 255, 255);
-constexpr uint32_t kConflictColor = IM_COL32(255, 64, 64, 255);
-constexpr uint32_t kAppliedColor = IM_COL32(64, 220, 96, 255);
-
-uint32_t WithAlpha(uint32_t color, int alpha) {
-  return (color & ~IM_COL32_A_MASK) |
-         (static_cast<uint32_t>(alpha) << IM_COL32_A_SHIFT);
+uint32_t StateColor(LiveProposalCellState state, int alpha) {
+  ImVec4 c = state == LiveProposalCellState::kReady ? gui::GetInfoColor()
+             : state == LiveProposalCellState::kConflict
+                 ? gui::GetErrorColor()
+                 : gui::GetSuccessColor();
+  c.w = static_cast<float>(alpha) / 255.0f;
+  return ImGui::ColorConvertFloat4ToU32(c);
 }
 
 }  // namespace
@@ -196,23 +197,19 @@ void OverworldEditor::DrawLiveProposalGhost() {
   for (size_t i = 0; i < proposal->cells.size(); ++i) {
     const auto& cell = proposal->cells[i];
     const auto state = classification->states[i];
-    const uint32_t color = state == LiveProposalCellState::kReady ? kReadyColor
-                           : state == LiveProposalCellState::kConflict
-                               ? kConflictColor
-                               : kAppliedColor;
     GhostCell ghost{cell.x, cell.y, cell.proposed, false, 0, 0};
     switch (view) {
       case LiveProposalView::kAfter:
         ghost.draw_tile = state == LiveProposalCellState::kReady;
-        ghost.outline_color = WithAlpha(color, 140);
+        ghost.outline_color = StateColor(state, 140);
         break;
       case LiveProposalView::kBefore:
-        ghost.outline_color = WithAlpha(color, 200);
+        ghost.outline_color = StateColor(state, 200);
         break;
       case LiveProposalView::kDiff:
         ghost.draw_tile = state == LiveProposalCellState::kReady;
-        ghost.fill_color = WithAlpha(color, 70);
-        ghost.outline_color = WithAlpha(color, 255);
+        ghost.fill_color = StateColor(state, 70);
+        ghost.outline_color = StateColor(state, 255);
         break;
     }
     cells.push_back(ghost);

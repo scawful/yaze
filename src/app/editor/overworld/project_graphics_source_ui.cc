@@ -6,6 +6,8 @@
 #include <string>
 
 #include "absl/strings/str_format.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 
@@ -99,24 +101,24 @@ void OverworldEditor::DrawProjectGraphicsSource() {
   if (ImGui::BeginChild("Resource",
                         ImVec2(0, -ImGui::GetFrameHeightWithSpacing()),
                         ImGuiChildFlags_Borders)) {
-    ImGui::BeginDisabled(!bound);
+    gui::DisabledScope bound_disabled(!bound);
     const auto* resource = source.selected_resource();
-    ImGui::BeginDisabled(graphics_import_applied_);
-    if (resource &&
-        ImGui::BeginCombo("Resource", resource->source_path.c_str())) {
-      for (const auto& choice : source.resources()) {
-        ImGui::PushID(choice.id.c_str());
-        const std::string label =
-            choice.source_path + (choice.dirty() ? " *" : "");
-        if (ImGui::Selectable(label.c_str(), choice.id == resource->id)) {
-          show_status(source.SelectResource(choice.id));
-          graphics_source_tile_ = 0;
+    {
+      gui::DisabledScope import_disabled(graphics_import_applied_);
+      if (resource &&
+          ImGui::BeginCombo("Resource", resource->source_path.c_str())) {
+        for (const auto& choice : source.resources()) {
+          gui::IdScope choice_id(choice.id.c_str());
+          const std::string label =
+              choice.source_path + (choice.dirty() ? " *" : "");
+          if (ImGui::Selectable(label.c_str(), choice.id == resource->id)) {
+            show_status(source.SelectResource(choice.id));
+            graphics_source_tile_ = 0;
+          }
         }
-        ImGui::PopID();
+        ImGui::EndCombo();
       }
-      ImGui::EndCombo();
     }
-    ImGui::EndDisabled();
     resource = source.selected_resource();
     if (resource) {
       ImGui::TextWrapped("Content ID: %s", resource->id.c_str());
@@ -147,7 +149,7 @@ void OverworldEditor::DrawProjectGraphicsSource() {
         return ImVec4(value, value, value, 1);
       };
       for (int index = 0; index < 16; ++index) {
-        ImGui::PushID(index);
+        gui::IdScope index_id(index);
         if (index % 8)
           ImGui::SameLine(0, 2);
         if (ImGui::ColorButton("Index", color(index),
@@ -159,8 +161,7 @@ void OverworldEditor::DrawProjectGraphicsSource() {
         if (index == graphics_source_index_)
           ImGui::GetWindowDrawList()->AddRect(
               ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
-              IM_COL32(255, 255, 255, 255), 0.0f, 2.0f);
-        ImGui::PopID();
+              ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 2.0f);
       }
       ImGui::Text("Paint index: %d", graphics_source_index_);
       graphics_source_tile_ =
@@ -199,7 +200,7 @@ void OverworldEditor::DrawProjectGraphicsSource() {
                 break;
               if (column)
                 ImGui::SameLine(0, 4);
-              ImGui::PushID(tile);
+              gui::IdScope tile_id(tile);
               const auto origin = ImGui::GetCursorScreenPos();
               if (ImGui::InvisibleButton("Tile", ImVec2(24, 24)))
                 graphics_source_tile_ = tile;
@@ -207,45 +208,50 @@ void OverworldEditor::DrawProjectGraphicsSource() {
               if (tile == graphics_source_tile_)
                 ImGui::GetWindowDrawList()->AddRect(
                     origin, ImVec2(origin.x + 24, origin.y + 24),
-                    IM_COL32(255, 255, 255, 255), 0.0f, 2.0f);
-              ImGui::PopID();
+                    ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 2.0f);
             }
           }
         }
       }
       ImGui::EndChild();
       const auto origin = ImGui::GetCursorScreenPos();
-      ImGui::BeginDisabled(graphics_import_applied_);
-      ImGui::InvisibleButton("Paint resource tile", ImVec2(160, 160));
-      draw_tile(graphics_source_tile_, origin, 20);
-      if (ImGui::IsItemHovered() &&
-          ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        const auto mouse = ImGui::GetIO().MousePos;
-        refresh_after_edit(source.SetPixel(
-            graphics_source_tile_, static_cast<int>((mouse.x - origin.x) / 20),
-            static_cast<int>((mouse.y - origin.y) / 20),
-            graphics_source_index_));
+      {
+        gui::DisabledScope paint_disabled(graphics_import_applied_);
+        ImGui::InvisibleButton("Paint resource tile", ImVec2(160, 160));
+        draw_tile(graphics_source_tile_, origin, 20);
+        if (ImGui::IsItemHovered() &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+          const auto mouse = ImGui::GetIO().MousePos;
+          refresh_after_edit(
+              source.SetPixel(graphics_source_tile_,
+                              static_cast<int>((mouse.x - origin.x) / 20),
+                              static_cast<int>((mouse.y - origin.y) / 20),
+                              graphics_source_index_));
+        }
+        {
+          gui::DisabledScope undo_disabled(!source.can_undo());
+          if (ImGui::Button("Undo Pixel"))
+            refresh_after_edit(source.Undo());
+        }
+        ImGui::SameLine();
+        {
+          gui::DisabledScope redo_disabled(!source.can_redo());
+          if (ImGui::Button("Redo Pixel"))
+            refresh_after_edit(source.Redo());
+        }
       }
-      ImGui::BeginDisabled(!source.can_undo());
-      if (ImGui::Button("Undo Pixel"))
-        refresh_after_edit(source.Undo());
-      ImGui::EndDisabled();
-      ImGui::SameLine();
-      ImGui::BeginDisabled(!source.can_redo());
-      if (ImGui::Button("Redo Pixel"))
-        refresh_after_edit(source.Redo());
-      ImGui::EndDisabled();
-      ImGui::EndDisabled();
       if (graphics_import_applied_)
         ImGui::TextWrapped(
             "Use the main Undo and Redo commands to revert or restore the "
             "combined graphics import, palette, definitions and placement.");
-      ImGui::BeginDisabled(!source.dirty() || !source.backend_available());
-      if (ImGui::Button("Review Source Publish")) {
-        const auto preview = source.Preview();
-        show_status(preview.status());
+      {
+        gui::DisabledScope publish_disabled(!source.dirty() ||
+                                            !source.backend_available());
+        if (ImGui::Button("Review Source Publish")) {
+          const auto preview = source.Preview();
+          show_status(preview.status());
+        }
       }
-      ImGui::EndDisabled();
       if (!source.backend_available()) {
 #if defined(_WIN32) || defined(__EMSCRIPTEN__)
         ImGui::TextWrapped(
@@ -287,7 +293,6 @@ void OverworldEditor::DrawProjectGraphicsSource() {
         }
       }
     }
-    ImGui::EndDisabled();
   }
   ImGui::EndChild();
   if (ImGui::Button("Close (keep draft)")) {

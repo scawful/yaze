@@ -53,10 +53,17 @@ using ImGui::TableSetupColumn;
 using ImGui::Text;
 
 namespace {
+void CopyStringToBuffer(const std::string& src, char* dest, size_t size) {
+  if (!dest || size == 0) {
+    return;
+  }
+  std::strncpy(dest, src.c_str(), size - 1);
+  dest[size - 1] = '\0';
+}
+
 template <size_t N>
 void CopyStringToBuffer(const std::string& src, char (&dest)[N]) {
-  std::strncpy(dest, src.c_str(), N - 1);
-  dest[N - 1] = '\0';
+  CopyStringToBuffer(src, dest, N);
 }
 
 int ParseIntOrDefault(const std::string& text, int fallback = 0) {
@@ -1050,7 +1057,7 @@ void SpriteEditor::DrawSpritePropertiesPanel() {
   Text(tr("Sprite Info"));
   Separator();
 
-  static char name_buf[256];
+  char name_buf[256];
   CopyStringToBuffer(sprite.sprName, name_buf);
   if (ImGui::InputText(tr("Name"), name_buf, sizeof(name_buf))) {
     sprite.sprName = name_buf;
@@ -1058,7 +1065,7 @@ void SpriteEditor::DrawSpritePropertiesPanel() {
     MarkSpriteMutated();
   }
 
-  static char id_buf[32];
+  char id_buf[32];
   CopyStringToBuffer(sprite.property_sprid.Text, id_buf);
   if (ImGui::InputText(tr("Sprite ID"), id_buf, sizeof(id_buf))) {
     sprite.property_sprid.Text = id_buf;
@@ -1266,7 +1273,7 @@ void SpriteEditor::DrawAnimationPanel() {
     Separator();
     Text(tr("Animation Properties"));
 
-    static char anim_name[128];
+    char anim_name[128];
     CopyStringToBuffer(anim.frame_name, anim_name);
     if (ImGui::InputText(tr("Name##Anim"), anim_name, sizeof(anim_name))) {
       anim.frame_name = anim_name;
@@ -1537,7 +1544,7 @@ void SpriteEditor::DrawUserRoutinesPanel() {
 
     Separator();
 
-    static char routine_name[128];
+    char routine_name[128];
     CopyStringToBuffer(routine.name, routine_name);
     if (ImGui::InputText(tr("Routine Name"), routine_name,
                          sizeof(routine_name))) {
@@ -1548,11 +1555,12 @@ void SpriteEditor::DrawUserRoutinesPanel() {
     Text(tr("ASM Code:"));
 
     // Multiline text input for code
-    static char code_buffer[16384];
-    CopyStringToBuffer(routine.code, code_buffer);
-    if (ImGui::InputTextMultiline("##RoutineCode", code_buffer,
-                                  sizeof(code_buffer), ImVec2(-1, 200))) {
-      routine.code = code_buffer;
+    CopyStringToBuffer(routine.code, routine_code_buffer_.data(),
+                       routine_code_buffer_.size());
+    if (ImGui::InputTextMultiline("##RoutineCode", routine_code_buffer_.data(),
+                                  routine_code_buffer_.size(),
+                                  ImVec2(-1, 200))) {
+      routine.code = routine_code_buffer_.data();
       MarkSpriteMutated();
     }
 

@@ -56,7 +56,7 @@ bool IntegerProperty(const char* label, const char* id, int& value, int maximum,
                      int step, gui::InputScalarTargetIdentity identity,
                      bool hexadecimal = false) {
   PropertyLabel(label);
-  ImGui::PushID(id);
+  gui::IdScope property_id(id);
   const float button_width = ImGui::GetFrameHeight();
   const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
   ImGui::SetNextItemWidth(std::max(
@@ -68,22 +68,23 @@ bool IntegerProperty(const char* label, const char* id, int& value, int maximum,
       identity);
   gui::AutoRegisterLastItem("input_int", id);
   ImGui::SameLine(0, spacing);
-  ImGui::BeginDisabled(value <= 0);
-  if (ImGui::Button("-", ImVec2(button_width, button_width))) {
-    value -= step;
-    changed = true;
+  {
+    gui::DisabledScope disabled(value <= 0);
+    if (ImGui::Button("-", ImVec2(button_width, button_width))) {
+      value -= step;
+      changed = true;
+    }
+    gui::AutoRegisterLastItem("button", std::string(id) + "Decrease");
   }
-  gui::AutoRegisterLastItem("button", std::string(id) + "Decrease");
-  ImGui::EndDisabled();
   ImGui::SameLine(0, spacing);
-  ImGui::BeginDisabled(value >= maximum);
-  if (ImGui::Button("+", ImVec2(button_width, button_width))) {
-    value += step;
-    changed = true;
+  {
+    gui::DisabledScope disabled(value >= maximum);
+    if (ImGui::Button("+", ImVec2(button_width, button_width))) {
+      value += step;
+      changed = true;
+    }
+    gui::AutoRegisterLastItem("button", std::string(id) + "Increase");
   }
-  gui::AutoRegisterLastItem("button", std::string(id) + "Increase");
-  ImGui::EndDisabled();
-  ImGui::PopID();
   if (changed) {
     value = std::clamp(value, 0, maximum);
     value -= value % step;
@@ -133,67 +134,72 @@ void DrawDoor(DungeonCanvasViewer& viewer, size_t index,
                      std::string(zelda3::GetDoorTypeName(door.type)).c_str());
   bool changed = false;
   bool deleted = false;
-  ImGui::BeginDisabled(viewer.header_read_only() ||
-                       !viewer.IsObjectInteractionEnabled());
-  if (BeginProperties()) {
-    if (BeginChoice("Type", "DoorType",
-                    std::string(zelda3::GetDoorTypeName(door.type)).c_str())) {
-      for (auto type : zelda3::GetPlaceableDoorTypes()) {
-        const auto label =
-            absl::StrFormat("%02X  %s", static_cast<int>(type),
-                            std::string(zelda3::GetDoorTypeName(type)));
-        if (ImGui::Selectable(label.c_str(), door.type == type)) {
-          door.type = type;
-          changed = true;
+  {
+    gui::DisabledScope disabled(viewer.header_read_only() ||
+                                !viewer.IsObjectInteractionEnabled());
+    if (BeginProperties()) {
+      if (BeginChoice(
+              "Type", "DoorType",
+              std::string(zelda3::GetDoorTypeName(door.type)).c_str())) {
+        for (auto type : zelda3::GetPlaceableDoorTypes()) {
+          const auto label =
+              absl::StrFormat("%02X  %s", static_cast<int>(type),
+                              std::string(zelda3::GetDoorTypeName(type)));
+          if (ImGui::Selectable(label.c_str(), door.type == type)) {
+            door.type = type;
+            changed = true;
+          }
         }
+        ImGui::EndCombo();
       }
-      ImGui::EndCombo();
-    }
-    if (BeginChoice("Direction", "DoorDirection",
-                    std::string(zelda3::GetDoorDirectionName(door.direction))
-                        .c_str())) {
-      for (int i = 0; i < 4; ++i) {
-        const auto direction = static_cast<zelda3::DoorDirection>(i);
-        if (ImGui::Selectable(
-                std::string(zelda3::GetDoorDirectionName(direction)).c_str(),
-                door.direction == direction)) {
-          door.direction = direction;
-          changed = true;
+      if (BeginChoice("Direction", "DoorDirection",
+                      std::string(zelda3::GetDoorDirectionName(door.direction))
+                          .c_str())) {
+        for (int i = 0; i < 4; ++i) {
+          const auto direction = static_cast<zelda3::DoorDirection>(i);
+          if (ImGui::Selectable(
+                  std::string(zelda3::GetDoorDirectionName(direction)).c_str(),
+                  door.direction == direction)) {
+            door.direction = direction;
+            changed = true;
+          }
         }
+        ImGui::EndCombo();
       }
-      ImGui::EndCombo();
-    }
-    auto position_label = [&](uint8_t position) {
-      const auto [x, y] =
-          zelda3::DoorPositionManager::PositionToRenderTileCoords(
-              position, door.direction);
-      return absl::StrFormat("%02X · tile %d, %d", position, x, y);
-    };
-    if (BeginChoice("Slot", "DoorPosition",
-                    position_label(door.position).c_str())) {
-      for (int i = 0; i < zelda3::DoorPositionManager::kMaxDoorPositions; ++i) {
-        if (!zelda3::DoorPositionManager::IsValidPosition(i, door.direction)) {
-          continue;
+      auto position_label = [&](uint8_t position) {
+        const auto [x, y] =
+            zelda3::DoorPositionManager::PositionToRenderTileCoords(
+                position, door.direction);
+        return absl::StrFormat("%02X · tile %d, %d", position, x, y);
+      };
+      if (BeginChoice("Slot", "DoorPosition",
+                      position_label(door.position).c_str())) {
+        for (int i = 0; i < zelda3::DoorPositionManager::kMaxDoorPositions;
+             ++i) {
+          if (!zelda3::DoorPositionManager::IsValidPosition(i,
+                                                            door.direction)) {
+            continue;
+          }
+          if (ImGui::Selectable(position_label(i).c_str(),
+                                door.position == i)) {
+            door.position = static_cast<uint8_t>(i);
+            changed = true;
+          }
         }
-        if (ImGui::Selectable(position_label(i).c_str(), door.position == i)) {
-          door.position = static_cast<uint8_t>(i);
-          changed = true;
-        }
+        ImGui::EndCombo();
       }
-      ImGui::EndCombo();
+      ImGui::EndTable();
     }
-    ImGui::EndTable();
+    deleted = DrawEntityActionRow(
+        [&]() {
+          viewer.object_interaction().SetDoorPlacementMode(true, door.type);
+        },
+        [&]() {
+          (void)viewer.object_interaction()
+              .entity_coordinator()
+              .DeleteSelectedEntity();
+        });
   }
-  deleted = DrawEntityActionRow(
-      [&]() {
-        viewer.object_interaction().SetDoorPlacementMode(true, door.type);
-      },
-      [&]() {
-        (void)viewer.object_interaction()
-            .entity_coordinator()
-            .DeleteSelectedEntity();
-      });
-  ImGui::EndDisabled();
   if (deleted) {
     return;
   }
@@ -206,21 +212,24 @@ void DrawDoor(DungeonCanvasViewer& viewer, size_t index,
   const bool normal_door =
       (*viewer.rooms())[viewer.current_room_id()].GetDoors()[index].type ==
       zelda3::DoorType::NormalDoor;
-  ImGui::BeginDisabled(viewer.header_read_only() ||
-                       !viewer.IsObjectInteractionEnabled() || !normal_door);
-  if (ImGui::Button("Complete stone surround", ImVec2(-1, 0))) {
-    viewer.object_interaction().entity_coordinator().CompleteDoorTrim(index);
+  {
+    gui::DisabledScope disabled(viewer.header_read_only() ||
+                                !viewer.IsObjectInteractionEnabled() ||
+                                !normal_door);
+    if (ImGui::Button("Complete stone surround", ImVec2(-1, 0))) {
+      viewer.object_interaction().entity_coordinator().CompleteDoorTrim(index);
+    }
+    gui::AutoRegisterLastItem("button", "CompleteDoorTrim");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", normal_door
+                    ? "Add missing stone trim on the selected side and select "
+                      "it "
+                      "with the door.\n"
+                      "Existing matching trim is reused. One Undo step."
+                    : "Stone surrounds are available for ordinary doors.");
+    }
   }
-  gui::AutoRegisterLastItem("button", "CompleteDoorTrim");
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip(
-        "%s", normal_door
-                  ? "Add missing stone trim on the selected side and select it "
-                    "with the door.\n"
-                    "Existing matching trim is reused. One Undo step."
-                  : "Stone surrounds are available for ordinary doors.");
-  }
-  ImGui::EndDisabled();
   const auto& trim_status =
       viewer.object_interaction().entity_coordinator().selection_edit_status();
   if (!trim_status.ok()) {
@@ -416,9 +425,9 @@ void DrawDungeonEntityInspector(
   }
   const auto entity = selection.entity;
   gui::AutoWidgetScope scope("Dungeon/EntityInspector");
-  ImGui::PushID("DungeonEntityInspector");
-  ImGui::PushID(viewer.current_room_id());
-  ImGui::PushID(static_cast<int>(entity.index));
+  gui::IdScope inspector_id("DungeonEntityInspector");
+  gui::IdScope room_id_scope(viewer.current_room_id());
+  gui::IdScope index_scope(static_cast<int>(entity.index));
   const gui::InputScalarTargetIdentity identity{
       reinterpret_cast<uintptr_t>(&viewer),
       static_cast<uint64_t>(viewer.current_room_id()), entity.index,
@@ -427,24 +436,21 @@ void DrawDungeonEntityInspector(
     case EntityType::Door:
       DrawDoor(viewer, entity.index, jump_to_reciprocal);
       break;
-    case EntityType::Sprite:
-      ImGui::BeginDisabled(viewer.header_read_only() ||
-                           !viewer.IsObjectInteractionEnabled());
+    case EntityType::Sprite: {
+      gui::DisabledScope disabled(viewer.header_read_only() ||
+                                  !viewer.IsObjectInteractionEnabled());
       DrawSprite(viewer, entity.index, identity);
-      ImGui::EndDisabled();
       break;
-    case EntityType::Item:
-      ImGui::BeginDisabled(viewer.header_read_only() ||
-                           !viewer.IsObjectInteractionEnabled());
+    }
+    case EntityType::Item: {
+      gui::DisabledScope disabled(viewer.header_read_only() ||
+                                  !viewer.IsObjectInteractionEnabled());
       DrawItem(viewer, entity.index, identity);
-      ImGui::EndDisabled();
       break;
+    }
     default:
       break;
   }
-  ImGui::PopID();
-  ImGui::PopID();
-  ImGui::PopID();
 }
 
 }  // namespace yaze::editor

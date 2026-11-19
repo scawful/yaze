@@ -166,7 +166,7 @@ void ImageImportView::DrawImage() {
   }
   const ImVec2 size(image.width * scale, image.height * scale);
   draw->AddRect(origin, ImVec2(origin.x + size.x, origin.y + size.y),
-                IM_COL32(128, 128, 128, 255));
+                ImGui::GetColorU32(ImGuiCol_Border));
   ImGui::Dummy(size);
 }
 

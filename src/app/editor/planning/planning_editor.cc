@@ -19,12 +19,14 @@
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
 #include "core/project_plan_agent.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
+#include "util/i18n/tr.h"
 
 namespace yaze::editor {
 namespace {
@@ -496,10 +498,15 @@ void PlanningEditor::DrawMilestones() {
   if (ImGui::BeginTable("##milestone_table", 4,
                         ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                             ImGuiTableFlags_SizingStretchProp)) {
-    ImGui::TableSetupColumn("Milestone", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("Start", ImGuiTableColumnFlags_WidthFixed, 90);
-    ImGui::TableSetupColumn("End", ImGuiTableColumnFlags_WidthFixed, 90);
-    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 110);
+    ImGui::TableSetupColumn(
+        gui::ColumnLabel(tr("Milestone"), "milestone").c_str(),
+        ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Start"), "start").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 90);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("End"), "end").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 90);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Status"), "status").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 110);
     ImGui::TableHeadersRow();
     for (size_t i = 0; i < plan_->milestones.size(); ++i) {
       auto& m = plan_->milestones[i];
@@ -676,9 +683,10 @@ void PlanningEditor::DrawRoute() {
   if (ImGui::BeginTable(
           "##route_layout", 2,
           ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
-    ImGui::TableSetupColumn("Steps", ImGuiTableColumnFlags_WidthStretch, 0.45f);
-    ImGui::TableSetupColumn("Detail", ImGuiTableColumnFlags_WidthStretch,
-                            0.55f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Steps"), "steps").c_str(),
+                            ImGuiTableColumnFlags_WidthStretch, 0.45f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Detail"), "detail").c_str(),
+                            ImGuiTableColumnFlags_WidthStretch, 0.55f);
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     DrawStepList();
@@ -908,11 +916,17 @@ void PlanningEditor::DrawItems() {
                             ImGuiTableFlags_BordersInnerH,
                         ImVec2(0, 220))) {
     ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("Item", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("Step", ImGuiTableColumnFlags_WidthFixed, 80);
-    ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed, 80);
-    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 90);
-    ImGui::TableSetupColumn("Where", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Item"), "item").c_str(),
+                            ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Step"), "step").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableSetupColumn(
+        gui::ColumnLabel(tr("Category"), "category").c_str(),
+        ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Status"), "status").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 90);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Where"), "where").c_str(),
+                            ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableHeadersRow();
     for (size_t i = 0; i < items.size(); ++i) {
       const auto& item = items[i];
@@ -1301,13 +1315,18 @@ void PlanningEditor::DrawOpsQueueTable(
                             ImGuiTableFlags_Resizable,
                         ImVec2(0.0f, 220.0f))) {
     ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 72.0f);
-    ImGui::TableSetupColumn("Work", ImGuiTableColumnFlags_WidthStretch, 0.44f);
-    ImGui::TableSetupColumn("Owner", ImGuiTableColumnFlags_WidthFixed, 92.0f);
-    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 96.0f);
-    ImGui::TableSetupColumn("Targets", ImGuiTableColumnFlags_WidthStretch,
-                            0.28f);
-    ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed, 88.0f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("ID"), "id").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 72.0f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Work"), "work").c_str(),
+                            ImGuiTableColumnFlags_WidthStretch, 0.44f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Owner"), "owner").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 92.0f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Status"), "status").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 96.0f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Targets"), "targets").c_str(),
+                            ImGuiTableColumnFlags_WidthStretch, 0.28f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Actions"), "actions").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 88.0f);
     ImGui::TableHeadersRow();
 
     for (int index : visible) {

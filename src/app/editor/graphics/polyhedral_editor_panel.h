@@ -87,6 +87,10 @@ class PolyhedralEditorPanel : public WindowContent {
   bool dirty_ = false;
   int selected_shape_ = 0;
   int selected_vertex_ = 0;
+  float preview_rot_x_ = 0.35f;
+  float preview_rot_y_ = -0.4f;
+  float preview_rot_z_ = 0.0f;
+  float preview_zoom_ = 1.0f;
 
   std::vector<PolyShape> shapes_;
 };

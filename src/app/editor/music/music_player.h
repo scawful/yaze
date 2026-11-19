@@ -360,6 +360,17 @@ class MusicPlayer {
   bool spc_initialized_ = false;
   bool preview_initialized_ = false;
   uint8_t current_spc_bank_ = 0xFF;
+  std::array<int16_t, 2048> prime_buffer_{};
+  int update_count_ = 0;
+  bool first_update_ = true;
+  int speed_log_counter_ = 0;
+  int frame_exec_count_ = 0;
+  int debug_counter_ = 0;
+  uint64_t last_apu_cycles_ = 0;
+  std::chrono::steady_clock::time_point last_log_time_ =
+      std::chrono::steady_clock::now();
+  uint8_t direct_play_trigger_ = 0x00;
+  uint8_t preview_segment_trigger_ = 0x00;
 
   // === Timing ===
   std::chrono::steady_clock::time_point playback_start_time_;

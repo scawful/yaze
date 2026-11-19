@@ -26,6 +26,7 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/platform_keys.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/platform/sdl_compat.h"
 #include "core/features.h"
@@ -898,7 +899,7 @@ void MenuOrchestrator::AddLayoutSubmenu() {
       if (!named.empty()) {
         ImGui::Separator();
         for (const auto& name : named) {
-          ImGui::PushID(name.c_str());
+          gui::IdScope snapshot_id(name.c_str());
           if (ImGui::MenuItem(
                   absl::StrFormat("%s %s", ICON_MD_RESTORE, name).c_str(),
                   nullptr, false, layout_enabled)) {
@@ -910,7 +911,6 @@ void MenuOrchestrator::AddLayoutSubmenu() {
             if (editor_manager_)
               editor_manager_->DeleteLayoutSnapshot(name);
           }
-          ImGui::PopID();
         }
       }
 
@@ -1071,13 +1071,12 @@ void MenuOrchestrator::AddSidebarSubmenu() {
       ImGui::TextDisabled("(none)");
     } else {
       for (const auto& cat : pinned_list) {
-        ImGui::PushID(cat.c_str());
+        gui::IdScope cat_id(cat.c_str());
         if (ImGui::MenuItem(
                 absl::StrFormat("%s Unpin %s", ICON_MD_CLOSE, cat).c_str())) {
           prefs.sidebar_pinned.erase(cat);
           persist();
         }
-        ImGui::PopID();
       }
     }
     ImGui::EndMenu();
@@ -1089,14 +1088,13 @@ void MenuOrchestrator::AddSidebarSubmenu() {
       ImGui::TextDisabled("(none)");
     } else {
       for (const auto& cat : hidden_list) {
-        ImGui::PushID(cat.c_str());
+        gui::IdScope cat_id(cat.c_str());
         if (ImGui::MenuItem(
                 absl::StrFormat("%s Show %s", ICON_MD_VISIBILITY, cat)
                     .c_str())) {
           prefs.sidebar_hidden.erase(cat);
           persist();
         }
-        ImGui::PopID();
       }
     }
     ImGui::EndMenu();
@@ -1113,7 +1111,7 @@ void MenuOrchestrator::AddSidebarSubmenu() {
       for (const auto& cat : categories) {
         if (cat == WorkspaceWindowManager::kDashboardCategory)
           continue;
-        ImGui::PushID(cat.c_str());
+        gui::IdScope cat_id(cat.c_str());
         const bool pinned = prefs.sidebar_pinned.count(cat) > 0;
         const bool hidden = prefs.sidebar_hidden.count(cat) > 0;
         if (ImGui::BeginMenu(cat.c_str())) {
@@ -1137,7 +1135,6 @@ void MenuOrchestrator::AddSidebarSubmenu() {
           }
           ImGui::EndMenu();
         }
-        ImGui::PopID();
       }
     }
     ImGui::EndMenu();

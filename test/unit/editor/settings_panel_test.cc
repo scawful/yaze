@@ -47,6 +47,10 @@ class SettingsPanelTestPeer {
     panel.DrawGlobalShortcuts();
   }
 
+  static void DrawProjectSettings(SettingsPanel& panel) {
+    panel.DrawProjectSettings();
+  }
+
   static auto& GlobalShortcutEditing(SettingsPanel& panel) {
     return panel.global_shortcut_editing_;
   }
@@ -382,6 +386,46 @@ TEST(SettingsPanelTest, TransientUiStateIsIsolatedPerInstance) {
   SettingsPanelTestPeer::GlobalShortcutEditing(panel_a)["Save"] = "Ctrl+Alt+S";
   EXPECT_NE(SettingsPanelTestPeer::GlobalShortcutEditing(panel_b)["Save"],
             "Ctrl+Alt+S");
+}
+
+TEST(SettingsPanelTest,
+     ProjectSettingsUsesDeferredTransactionsWithoutEagerSaves) {
+  ScopedImGuiContext imgui;
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(800.0f, 600.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+
+  // Null project renders the empty-state notice without crashing.
+  SettingsPanel panel;
+  ImGui::NewFrame();
+  if (ImGui::Begin("SettingsProjectNullHost")) {
+    SettingsPanelTestPeer::DrawProjectSettings(panel);
+  }
+  ImGui::End();
+  ImGui::EndFrame();
+
+  ScopedManagerProject temp;
+  project::YazeProject project;
+  project.name = "Transaction Test Project";
+  project.filepath = temp.project_path().string();
+  project.output_folder = "build";
+  project.workspace_settings.backup_retention_count = 10;
+  ASSERT_FALSE(std::filesystem::exists(temp.project_path()));
+
+  panel.SetProject(&project);
+  for (int frame = 0; frame < 2; ++frame) {
+    ImGui::NewFrame();
+    if (ImGui::Begin("SettingsProjectHost")) {
+      SettingsPanelTestPeer::DrawProjectSettings(panel);
+    }
+    ImGui::End();
+    ImGui::EndFrame();
+  }
+
+  EXPECT_FALSE(std::filesystem::exists(temp.project_path()));
+  EXPECT_EQ(project.name, "Transaction Test Project");
+  EXPECT_EQ(project.output_folder, "build");
+  EXPECT_EQ(project.workspace_settings.backup_retention_count, 10);
 }
 
 }  // namespace

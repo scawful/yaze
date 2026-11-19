@@ -216,6 +216,14 @@ class PopupManager {
     std::string error;
   } save_as_;
 
+  struct NewProjectState {
+    std::string project_name;
+    std::string project_filepath;
+    std::string rom_filename;
+    std::string labels_filename;
+    std::string code_folder;
+  } new_project_;
+
   EditorManager* editor_manager_;
   std::unordered_map<std::string, PopupParams> popups_;
   uint64_t next_shown_order_ = 1;

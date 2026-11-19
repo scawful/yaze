@@ -10,6 +10,7 @@
 #include "app/editor/dungeon/dungeon_room_transfer.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/input.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/file_util.h"
@@ -126,17 +127,14 @@ void DrawDungeonRoomTransferEditor(DungeonCanvasViewer& viewer) {
     state.popup_open = popup_open;
   }
   gui::AutoWidgetScope scope("Dungeon/RoomTransfer");
-  ImGui::PushID("DungeonRoomTransfer");
-  ImGui::PushID(&viewer);
-  ImGui::PushID(target);
+  gui::IdScope transfer_id("DungeonRoomTransfer");
+  gui::IdScope viewer_id(&viewer);
+  gui::IdScope target_id(target);
   const bool valid_target =
       viewer.rooms() && viewer.rooms()->GetIfLoaded(target);
   if (!valid_target) {
     ImGui::TextWrapped(
         "Open a room in the canvas to clone or import its contents.");
-    ImGui::PopID();
-    ImGui::PopID();
-    ImGui::PopID();
     return;
   }
   ImGui::TextWrapped("Replace contents of room %03X", target);
@@ -174,96 +172,102 @@ void DrawDungeonRoomTransferEditor(DungeonCanvasViewer& viewer) {
 
   const bool editable =
       !viewer.header_read_only() && viewer.IsObjectInteractionEnabled();
-  ImGui::BeginDisabled(!editable);
-  if (ImGui::RadioButton("Clone", !state.import_json)) {
-    state.import_json = false;
-    InvalidatePreview(state);
-  }
-  gui::AutoRegisterLastItem("radio", "TransferCloneMode");
-  ImGui::SameLine();
-  if (ImGui::RadioButton("Import JSON", state.import_json)) {
-    state.import_json = true;
-    InvalidatePreview(state);
-  }
-  gui::AutoRegisterLastItem("radio", "TransferImportMode");
-  if (state.import_json) {
+  bool valid_source = false;
+  {
+    gui::DisabledScope edit_disabled(!editable);
+    if (ImGui::RadioButton("Clone", !state.import_json)) {
+      state.import_json = false;
+      InvalidatePreview(state);
+    }
+    gui::AutoRegisterLastItem("radio", "TransferCloneMode");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Import JSON", state.import_json)) {
+      state.import_json = true;
+      InvalidatePreview(state);
+    }
+    gui::AutoRegisterLastItem("radio", "TransferImportMode");
+    if (state.import_json) {
 #ifndef __EMSCRIPTEN__
-    if (ImGui::Button("Open Room File...", ImVec2(-1, 0))) {
-      util::FileDialogOptions options;
-      options.filters.push_back({"Yaze room template", "json"});
-      LoadDungeonRoomTransferFile(
-          state, util::FileDialogWrapper::ShowOpenFileDialog(options));
-    }
-    gui::AutoRegisterLastItem("button", "TransferOpenFile");
+      if (ImGui::Button("Open Room File...", ImVec2(-1, 0))) {
+        util::FileDialogOptions options;
+        options.filters.push_back({"Yaze room template", "json"});
+        LoadDungeonRoomTransferFile(
+            state, util::FileDialogWrapper::ShowOpenFileDialog(options));
+      }
+      gui::AutoRegisterLastItem("button", "TransferOpenFile");
 #endif
-    if (ImGui::Button("Paste JSON", ImVec2(-1, 0))) {
-      const char* clipboard = ImGui::GetClipboardText();
-      InvalidatePreview(state);
-      if (!clipboard) {
-        state.error = "The clipboard contains no text.";
-      } else if (strnlen(clipboard, kMaxDungeonRoomDocumentBytes + 1) >
-                 kMaxDungeonRoomDocumentBytes) {
-        state.error = "Room JSON exceeds the 1 MiB document limit.";
-      } else {
-        state.json = clipboard;
+      if (ImGui::Button("Paste JSON", ImVec2(-1, 0))) {
+        const char* clipboard = ImGui::GetClipboardText();
+        InvalidatePreview(state);
+        if (!clipboard) {
+          state.error = "The clipboard contains no text.";
+        } else if (strnlen(clipboard, kMaxDungeonRoomDocumentBytes + 1) >
+                   kMaxDungeonRoomDocumentBytes) {
+          state.error = "Room JSON exceeds the 1 MiB document limit.";
+        } else {
+          state.json = clipboard;
+        }
       }
+      gui::AutoRegisterLastItem("button", "TransferPaste");
+      if (ImGui::InputTextMultiline("##RoomJSON", &state.json,
+                                    ImVec2(-1, 130))) {
+        InvalidatePreview(state);
+      }
+      gui::AutoRegisterLastItem("input_text", "TransferJSON");
+    } else {
+      ImGui::TextUnformatted("Source room (hex)");
+      ImGui::SetNextItemWidth(-1);
+      if (gui::InputScalarDeferred("##TransferSource", ImGuiDataType_S32,
+                                   &state.source_room_id, "%03X",
+                                   ImGuiInputTextFlags_CharsHexadecimal,
+                                   {reinterpret_cast<uintptr_t>(&viewer),
+                                    static_cast<uint64_t>(target)})) {
+        InvalidatePreview(state);
+      }
+      gui::AutoRegisterLastItem("input_int", "TransferSource");
     }
-    gui::AutoRegisterLastItem("button", "TransferPaste");
-    if (ImGui::InputTextMultiline("##RoomJSON", &state.json, ImVec2(-1, 130))) {
-      InvalidatePreview(state);
-    }
-    gui::AutoRegisterLastItem("input_text", "TransferJSON");
-  } else {
-    ImGui::TextUnformatted("Source room (hex)");
-    ImGui::SetNextItemWidth(-1);
-    if (gui::InputScalarDeferred("##TransferSource", ImGuiDataType_S32,
-                                 &state.source_room_id, "%03X",
-                                 ImGuiInputTextFlags_CharsHexadecimal,
-                                 {reinterpret_cast<uintptr_t>(&viewer),
-                                  static_cast<uint64_t>(target)})) {
-      InvalidatePreview(state);
-    }
-    gui::AutoRegisterLastItem("input_int", "TransferSource");
-  }
 
-  ImGui::TextUnformatted("Replace these domains");
-  for (const auto& domain : kDomains) {
-    bool enabled = (state.domains & domain.bit) != 0;
-    if (ImGui::Checkbox(domain.label, &enabled)) {
-      if (enabled) {
-        state.domains |= domain.bit;
-      } else {
-        state.domains &= ~domain.bit;
+    ImGui::TextUnformatted("Replace these domains");
+    for (const auto& domain : kDomains) {
+      bool enabled = (state.domains & domain.bit) != 0;
+      if (ImGui::Checkbox(domain.label, &enabled)) {
+        if (enabled) {
+          state.domains |= domain.bit;
+        } else {
+          state.domains &= ~domain.bit;
+        }
+        if ((state.domains & kTransferMetadata) == 0) {
+          state.copy_destinations = false;
+        }
+        InvalidatePreview(state);
       }
-      if ((state.domains & kTransferMetadata) == 0) {
-        state.copy_destinations = false;
-      }
-      InvalidatePreview(state);
+      gui::AutoRegisterLastItem("checkbox", domain.widget);
     }
-    gui::AutoRegisterLastItem("checkbox", domain.widget);
+    {
+      gui::DisabledScope dest_disabled((state.domains & kTransferMetadata) ==
+                                       0);
+      if (ImGui::Checkbox("Copy destination links", &state.copy_destinations)) {
+        InvalidatePreview(state);
+      }
+      gui::AutoRegisterLastItem("checkbox", "TransferDestinations");
+    }
+    ImGui::TextWrapped(
+        "Destinations are preserved by default. Copied links may need changes "
+        "for the new room.");
+    valid_source = state.import_json
+                       ? !state.json.empty() &&
+                             state.json.size() <= kMaxDungeonRoomDocumentBytes
+                       : state.source_room_id >= 0 &&
+                             state.source_room_id < zelda3::kNumberOfRooms &&
+                             state.source_room_id != target;
+    {
+      gui::DisabledScope preview_disabled(!valid_source || state.domains == 0);
+      if (ImGui::Button("Preview Replacement", ImVec2(-1, 0))) {
+        PreviewReplacement(viewer, state);
+      }
+      gui::AutoRegisterLastItem("button", "TransferPreview");
+    }
   }
-  ImGui::BeginDisabled((state.domains & kTransferMetadata) == 0);
-  if (ImGui::Checkbox("Copy destination links", &state.copy_destinations)) {
-    InvalidatePreview(state);
-  }
-  gui::AutoRegisterLastItem("checkbox", "TransferDestinations");
-  ImGui::EndDisabled();
-  ImGui::TextWrapped(
-      "Destinations are preserved by default. Copied links may need changes "
-      "for the new room.");
-  const bool valid_source =
-      state.import_json ? !state.json.empty() &&
-                              state.json.size() <= kMaxDungeonRoomDocumentBytes
-                        : state.source_room_id >= 0 &&
-                              state.source_room_id < zelda3::kNumberOfRooms &&
-                              state.source_room_id != target;
-  ImGui::BeginDisabled(!valid_source || state.domains == 0);
-  if (ImGui::Button("Preview Replacement", ImVec2(-1, 0))) {
-    PreviewReplacement(viewer, state);
-  }
-  gui::AutoRegisterLastItem("button", "TransferPreview");
-  ImGui::EndDisabled();
-  ImGui::EndDisabled();
 
   if (state.preview) {
     ImGui::Separator();
@@ -272,10 +276,12 @@ void DrawDungeonRoomTransferEditor(DungeonCanvasViewer& viewer) {
     if (!state.preview->changed()) {
       ImGui::TextWrapped("Selected contents already match.");
     }
-    ImGui::BeginDisabled(!editable || !state.preview->changed());
-    const bool apply = ImGui::Button("Apply Replacement", ImVec2(-1, 0));
-    gui::AutoRegisterLastItem("button", "TransferApply");
-    ImGui::EndDisabled();
+    bool apply = false;
+    {
+      gui::DisabledScope apply_disabled(!editable || !state.preview->changed());
+      apply = ImGui::Button("Apply Replacement", ImVec2(-1, 0));
+      gui::AutoRegisterLastItem("button", "TransferApply");
+    }
     if (apply) {
       // Publication can refresh this viewer; retain the reviewed plan during
       // its callback rather than borrowing it from presentation state.
@@ -310,26 +316,24 @@ void DrawDungeonRoomTransferEditor(DungeonCanvasViewer& viewer) {
     ImGui::TextWrapped(
         "Keep this room's shared properties and preview the other selected "
         "contents instead.");
-    ImGui::BeginDisabled(!editable || !valid_source);
-    if (ImGui::Button("Preview without room properties", ImVec2(-1, 0))) {
-      state.domains &= ~kTransferMetadata;
-      state.copy_destinations = false;
-      PreviewReplacement(viewer, state);
+    {
+      gui::DisabledScope retry_disabled(!editable || !valid_source);
+      if (ImGui::Button("Preview without room properties", ImVec2(-1, 0))) {
+        state.domains &= ~kTransferMetadata;
+        state.copy_destinations = false;
+        PreviewReplacement(viewer, state);
+      }
+      gui::AutoRegisterLastItem("button", "TransferPreviewWithoutProperties");
     }
-    gui::AutoRegisterLastItem("button", "TransferPreviewWithoutProperties");
-    ImGui::EndDisabled();
   }
   if (!state.status.empty()) {
     ImGui::TextWrapped("%s", state.status.c_str());
   }
-  ImGui::PopID();
-  ImGui::PopID();
-  ImGui::PopID();
 }
 
 void DrawDungeonRoomTransferPopup(DungeonCanvasViewer& viewer) {
   auto& state = viewer.room_transfer_state();
-  ImGui::PushID(&viewer);
+  gui::IdScope popup_id(&viewer);
   constexpr const char* kPopup = "Clone / Import Room##RoomTransfer";
   if (state.request_popup) {
     state.request_popup = false;
@@ -352,7 +356,6 @@ void DrawDungeonRoomTransferPopup(DungeonCanvasViewer& viewer) {
   } else {
     state.popup_open = false;
   }
-  ImGui::PopID();
 }
 
 }  // namespace yaze::editor

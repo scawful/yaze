@@ -21,6 +21,8 @@
 #include "app/editor/system/session/user_settings.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -223,51 +225,57 @@ void LayoutDesignerPanel::DrawFileRow() {
     status_is_error_ = false;
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(!has_named_layouts);
-  if (ImGui::SmallButton(tr("Open..."))) {
-    open_popup_requested_ = true;
+  {
+    gui::DisabledScope disabled(!has_named_layouts);
+    if (ImGui::SmallButton(tr("Open..."))) {
+      open_popup_requested_ = true;
+    }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
-  ImGui::BeginDisabled(!can_save);
-  if (ImGui::SmallButton(tr("Save"))) {
-    SaveOrSaveAs();
+  {
+    gui::DisabledScope disabled(!can_save);
+    if (ImGui::SmallButton(tr("Save"))) {
+      SaveOrSaveAs();
+    }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
-  ImGui::BeginDisabled(settings == nullptr);
-  if (ImGui::SmallButton(tr("Save As..."))) {
-    save_as_buffer_ = tree_.name.empty() ? kUntitledName : tree_.name;
-    save_as_popup_requested_ = true;
+  {
+    gui::DisabledScope disabled(settings == nullptr);
+    if (ImGui::SmallButton(tr("Save As..."))) {
+      save_as_buffer_ = tree_.name.empty() ? kUntitledName : tree_.name;
+      save_as_popup_requested_ = true;
+    }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
-  ImGui::BeginDisabled(!can_apply);
-  if (ImGui::SmallButton(tr("Apply"))) {
-    ApplyCurrentTreeToLiveDockspace();
+  {
+    gui::DisabledScope disabled(!can_apply);
+    if (ImGui::SmallButton(tr("Apply"))) {
+      ApplyCurrentTreeToLiveDockspace();
+    }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
   ImGui::TextDisabled("|");
   ImGui::SameLine();
-  ImGui::BeginDisabled(!undo_.CanUndo());
-  if (ImGui::SmallButton(tr("Undo"))) {
-    // Phase 8.5: selection is by stable id, so undo no longer needs to
-    // force-clear it. If the post-undo tree still contains the
-    // selected id, FindNode finds it and the cursor stays put;
-    // otherwise FindNode returns nullptr and Draw quietly renders no
-    // outline.
-    undo_.Undo(&tree_);
-    drag_ = ActiveDrag{};
+  {
+    gui::DisabledScope disabled(!undo_.CanUndo());
+    if (ImGui::SmallButton(tr("Undo"))) {
+      // Phase 8.5: selection is by stable id, so undo no longer needs to
+      // force-clear it. If the post-undo tree still contains the
+      // selected id, FindNode finds it and the cursor stays put;
+      // otherwise FindNode returns nullptr and Draw quietly renders no
+      // outline.
+      undo_.Undo(&tree_);
+      drag_ = ActiveDrag{};
+    }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
-  ImGui::BeginDisabled(!undo_.CanRedo());
-  if (ImGui::SmallButton(tr("Redo"))) {
-    undo_.Redo(&tree_);
-    drag_ = ActiveDrag{};
+  {
+    gui::DisabledScope disabled(!undo_.CanRedo());
+    if (ImGui::SmallButton(tr("Redo"))) {
+      undo_.Redo(&tree_);
+      drag_ = ActiveDrag{};
+    }
   }
-  ImGui::EndDisabled();
 }
 
 void LayoutDesignerPanel::DrawOpenPopup() {
@@ -310,12 +318,13 @@ void LayoutDesignerPanel::DrawOpenPopup() {
 
   const bool can_open = !open_selection_.empty() &&
                         settings->prefs().named_layouts.count(open_selection_);
-  ImGui::BeginDisabled(!can_open);
-  if (ImGui::Button(tr("Open"))) {
-    LoadNamedLayoutIntoTree(open_selection_);
-    ImGui::CloseCurrentPopup();
+  {
+    gui::DisabledScope disabled(!can_open);
+    if (ImGui::Button(tr("Open"))) {
+      LoadNamedLayoutIntoTree(open_selection_);
+      ImGui::CloseCurrentPopup();
+    }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
   if (ImGui::Button(tr("Cancel")))
     ImGui::CloseCurrentPopup();
@@ -334,9 +343,11 @@ void LayoutDesignerPanel::DrawSaveAsPopup() {
                        ImGuiInputTextFlags_EnterReturnsTrue);
   const bool name_empty =
       save_as_buffer_.find_first_not_of(" \t") == std::string::npos;
-  ImGui::BeginDisabled(name_empty);
-  const bool save_clicked = ImGui::Button(tr("Save"));
-  ImGui::EndDisabled();
+  bool save_clicked = false;
+  {
+    gui::DisabledScope disabled(name_empty);
+    save_clicked = ImGui::Button(tr("Save"));
+  }
   ImGui::SameLine();
   if (ImGui::Button(tr("Cancel"))) {
     ImGui::CloseCurrentPopup();
@@ -431,10 +442,10 @@ void LayoutDesignerPanel::Draw(bool* p_open) {
             const ImRect preview =
                 ComputeDropPreviewRect(leaf_rect, suggestion);
             if (preview.GetWidth() > 0.0f && preview.GetHeight() > 0.0f) {
+              ImVec4 drop_preview = gui::GetAccentColor();
+              drop_preview.w = 0.25f;
               ImGui::GetWindowDrawList()->AddRectFilled(
-                  preview.Min, preview.Max,
-                  ImGui::ColorConvertFloat4ToU32(
-                      ImVec4(0.25f, 0.55f, 0.95f, 0.25f)));
+                  preview.Min, preview.Max, ImGui::GetColorU32(drop_preview));
             }
             gui::PanelDragPayload payload;
             if (gui::AcceptPanelDropWithinTarget(&payload)) {
@@ -544,8 +555,7 @@ void LayoutDesignerPanel::Draw(bool* p_open) {
     ImGui::TextDisabled("|");
     ImGui::SameLine();
     if (status_is_error_) {
-      ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.35f, 1.0f), "%s",
-                         status_message_.c_str());
+      ImGui::TextColored(gui::GetErrorColor(), "%s", status_message_.c_str());
     } else {
       ImGui::TextUnformatted(status_message_.c_str());
     }
@@ -625,7 +635,7 @@ void LayoutDesignerPanel::DrawPropertiesColumn() {
   ImGui::Separator();
   // Panel list with reorder + remove actions.
   for (int i = 0; i < panel_count; ++i) {
-    ImGui::PushID(i);
+    gui::IdScope panel_id(i);
     const auto& entry = node->panels[i];
     const std::string label = entry.icon.empty()
                                   ? entry.display_name
@@ -633,28 +643,30 @@ void LayoutDesignerPanel::DrawPropertiesColumn() {
     ImGui::TextUnformatted(label.c_str());
     ImGui::SameLine();
 
-    ImGui::BeginDisabled(i == 0);
-    if (ImGui::SmallButton(tr("Up"))) {
-      PushUndoSnapshot();
-      std::swap(node->panels[i], node->panels[i - 1]);
-      if (node->active_tab_index == i)
-        --node->active_tab_index;
-      else if (node->active_tab_index == i - 1)
-        ++node->active_tab_index;
+    {
+      gui::DisabledScope disabled(i == 0);
+      if (ImGui::SmallButton(tr("Up"))) {
+        PushUndoSnapshot();
+        std::swap(node->panels[i], node->panels[i - 1]);
+        if (node->active_tab_index == i)
+          --node->active_tab_index;
+        else if (node->active_tab_index == i - 1)
+          ++node->active_tab_index;
+      }
     }
-    ImGui::EndDisabled();
 
     ImGui::SameLine();
-    ImGui::BeginDisabled(i + 1 >= panel_count);
-    if (ImGui::SmallButton(tr("Down"))) {
-      PushUndoSnapshot();
-      std::swap(node->panels[i], node->panels[i + 1]);
-      if (node->active_tab_index == i)
-        ++node->active_tab_index;
-      else if (node->active_tab_index == i + 1)
-        --node->active_tab_index;
+    {
+      gui::DisabledScope disabled(i + 1 >= panel_count);
+      if (ImGui::SmallButton(tr("Down"))) {
+        PushUndoSnapshot();
+        std::swap(node->panels[i], node->panels[i + 1]);
+        if (node->active_tab_index == i)
+          ++node->active_tab_index;
+        else if (node->active_tab_index == i + 1)
+          --node->active_tab_index;
+      }
     }
-    ImGui::EndDisabled();
 
     ImGui::SameLine();
     if (ImGui::SmallButton(tr("Remove"))) {
@@ -672,11 +684,8 @@ void LayoutDesignerPanel::DrawPropertiesColumn() {
       } else {
         node->active_tab_index = 0;
       }
-      ImGui::PopID();
       break;
     }
-
-    ImGui::PopID();
   }
 }
 

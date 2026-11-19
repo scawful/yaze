@@ -102,11 +102,11 @@ void MusicPlayer::PrepareAudioPlayback() {
 
   // Queue initial samples to prime the audio buffer
   constexpr int kInitialSamples = 533;  // ~1 frame worth
-  static int16_t prime_buffer[2048];
-  std::memset(prime_buffer, 0, sizeof(prime_buffer));
-  emulator_->snes().SetSamples(prime_buffer, kInitialSamples);
+  prime_buffer_.fill(0);
+  emulator_->snes().SetSamples(prime_buffer_.data(), kInitialSamples);
 
-  bool queued = audio->QueueSamplesNative(prime_buffer, kInitialSamples, 2, kNativeSampleRate);
+  bool queued = audio->QueueSamplesNative(prime_buffer_.data(), kInitialSamples,
+                                          2, kNativeSampleRate);
 
   // TRACE: Log queue result and verify resampling is still active
   LOG_INFO("MusicPlayer", "PrepareAudioPlayback: queued=%s, samples=%d, "
@@ -148,18 +148,16 @@ void MusicPlayer::TogglePlayPause() {
 
 void MusicPlayer::Update() {
   // DIAGNOSTIC: Log Update() entry to verify it's being called
-  static int update_count = 0;
-  static bool first_update = true;
-  if (first_update || update_count % 300 == 0) {
-    LOG_INFO("MusicPlayer", "Update() #%d: emu=%p, init=%d, running=%d, focus=%d",
-             update_count,
-             static_cast<void*>(emulator_),
+  if (first_update_ || update_count_ % 300 == 0) {
+    LOG_INFO("MusicPlayer",
+             "Update() #%d: emu=%p, init=%d, running=%d, focus=%d",
+             update_count_, static_cast<void*>(emulator_),
              emulator_ ? emulator_->is_snes_initialized() : false,
              emulator_ ? emulator_->running() : false,
              emulator_ ? emulator_->is_audio_focus_mode() : false);
-    first_update = false;
+    first_update_ = false;
   }
-  update_count++;
+  update_count_++;
 
   // Run audio frame if we're playing and have an initialized emulator
   if (emulator_ && emulator_->is_snes_initialized() &&
@@ -186,8 +184,7 @@ void MusicPlayer::Update() {
 
     if (elapsed >= frame_time) {
       // DIAGNOSTIC: Check for timing anomalies
-      static int speed_log_counter = 0;
-      if (++speed_log_counter % 60 == 0) {
+      if (++speed_log_counter_ % 60 == 0) {
         double current_fps = 1.0 / elapsed;
         LOG_INFO("MusicPlayer", "Playback Speed: %.2f FPS (Target: %.2f), FrameTime: %.4fms, Wanted: %.4fms",
                  current_fps, 1.0/frame_time, elapsed*1000.0, frame_time*1000.0);
@@ -196,12 +193,11 @@ void MusicPlayer::Update() {
       last_frame_time_ = now;
 
       // DIAGNOSTIC: Log which path we're taking
-      static int frame_exec_count = 0;
-      if (frame_exec_count < 5 || frame_exec_count % 300 == 0) {
+      if (frame_exec_count_ < 5 || frame_exec_count_ % 300 == 0) {
         LOG_INFO("MusicPlayer", "Executing frame #%d: focus_mode=%d",
-                 frame_exec_count, emulator_->is_audio_focus_mode());
+                 frame_exec_count_, emulator_->is_audio_focus_mode());
       }
-      frame_exec_count++;
+      frame_exec_count_++;
 
       // Use simplified audio frame execution (RunAudioFrame processes exactly 1 frame)
       if (emulator_->is_audio_focus_mode()) {
@@ -212,24 +208,21 @@ void MusicPlayer::Update() {
     }
 
     // Debug: log APU cycle rate periodically
-    static int debug_counter = 0;
-    static uint64_t last_apu_cycles = 0;
-    static auto last_log_time = std::chrono::steady_clock::now();
-
-    if (++debug_counter % 60 == 0) {
+    if (++debug_counter_ % 60 == 0) {
       uint64_t apu_cycles = emulator_->snes().apu().GetCycles();
       auto now_log = std::chrono::steady_clock::now();
-      auto log_elapsed = std::chrono::duration<double>(now_log - last_log_time).count();
+      auto log_elapsed =
+          std::chrono::duration<double>(now_log - last_log_time_).count();
 
-      uint64_t cycle_delta = apu_cycles - last_apu_cycles;
+      uint64_t cycle_delta = apu_cycles - last_apu_cycles_;
       double cycles_per_sec = cycle_delta / log_elapsed;
       double rate_ratio = cycles_per_sec / 1024000.0;
 
       LOG_INFO("MusicPlayer", "APU: %llu cycles in %.2fs = %.0f/sec (%.2fx expected)",
                cycle_delta, log_elapsed, cycles_per_sec, rate_ratio);
 
-      last_apu_cycles = apu_cycles;
-      last_log_time = now_log;
+      last_apu_cycles_ = apu_cycles;
+      last_log_time_ = now_log;
 
       if (auto* audio = emulator_->audio_backend()) {
         auto status = audio->GetStatus();
@@ -531,11 +524,10 @@ void MusicPlayer::PlaySongDirect(int song_id) {
   }
 
   // Trigger song playback via APU ports
-  static uint8_t trigger_byte = 0x00;
-  trigger_byte ^= 0x01;
+  direct_play_trigger_ ^= 0x01;
 
   apu.in_ports_[0] = spc_song_index;
-  apu.in_ports_[1] = trigger_byte;
+  apu.in_ports_[1] = direct_play_trigger_;
 
   // Run APU cycles to let the driver start the song
   // This also generates initial audio samples
@@ -563,11 +555,11 @@ void MusicPlayer::PlaySongDirect(int song_id) {
   // Prime the audio queue with initial samples
   constexpr int kNativeSampleRate = 32040;
   constexpr int kInitialSamples = 533;  // ~1 frame worth
-  static int16_t prime_buffer[2048];
-  std::memset(prime_buffer, 0, sizeof(prime_buffer));
-  emulator_->snes().SetSamples(prime_buffer, kInitialSamples);
+  prime_buffer_.fill(0);
+  emulator_->snes().SetSamples(prime_buffer_.data(), kInitialSamples);
   if (auto* audio = emulator_->audio_backend()) {
-    bool queued = audio->QueueSamplesNative(prime_buffer, kInitialSamples, 2, kNativeSampleRate);
+    bool queued = audio->QueueSamplesNative(
+        prime_buffer_.data(), kInitialSamples, 2, kNativeSampleRate);
     LOG_INFO("MusicPlayer", "Initial samples queued: %s", queued ? "YES" : "NO (RESAMPLING FAILED!)");
   }
 
@@ -925,11 +917,10 @@ void MusicPlayer::PreviewSegment(const zelda3::music::MusicSong& song, int segme
   UploadSongToAram(result->data, result->base_address);
 
   auto& apu = emulator_->snes().apu();
-  static uint8_t trigger = 0x00;
-  trigger ^= 0x01;
+  preview_segment_trigger_ ^= 0x01;
 
   apu.in_ports_[0] = 1;
-  apu.in_ports_[1] = trigger;
+  apu.in_ports_[1] = preview_segment_trigger_;
 
   PrepareAudioPlayback();
 

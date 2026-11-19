@@ -12,6 +12,7 @@
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/input.h"
+#include "app/gui/core/style_guard.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -51,32 +52,34 @@ void DrawChestPlacement(int room_id, bool has_mapping,
                         DungeonCanvasViewer& viewer,
                         DungeonChestEditorState& state) {
   const bool active_room = viewer.current_room_id() == room_id;
-  ImGui::BeginDisabled(viewer.header_read_only() || !active_room ||
-                       !has_mapping);
-  const bool inline_buttons =
-      ImGui::GetContentRegionAvail().x >=
-      ImGui::CalcTextSize("Add small chestAdd big chest").x +
-          ImGui::GetStyle().FramePadding.x * 4 +
-          ImGui::GetStyle().ItemSpacing.x;
-  const float width = inline_buttons ? (ImGui::GetContentRegionAvail().x -
-                                        ImGui::GetStyle().ItemSpacing.x) /
-                                           2
-                                     : -1;
-  for (int big = 0; big <= 1; ++big) {
-    if (big && inline_buttons) {
-      ImGui::SameLine();
+  {
+    gui::DisabledScope disabled(viewer.header_read_only() || !active_room ||
+                                !has_mapping);
+    const bool inline_buttons =
+        ImGui::GetContentRegionAvail().x >=
+        ImGui::CalcTextSize("Add small chestAdd big chest").x +
+            ImGui::GetStyle().FramePadding.x * 4 +
+            ImGui::GetStyle().ItemSpacing.x;
+    const float width = inline_buttons ? (ImGui::GetContentRegionAvail().x -
+                                          ImGui::GetStyle().ItemSpacing.x) /
+                                             2
+                                       : -1;
+    for (int big = 0; big <= 1; ++big) {
+      if (big && inline_buttons) {
+        ImGui::SameLine();
+      }
+      if (ImGui::Button(big ? "Add big chest" : "Add small chest",
+                        ImVec2(width, 0))) {
+        const int id = big ? 0xFB1 : 0xF99;
+        viewer.SetPreviewObject(zelda3::RoomObject(
+            id, 0, 0, zelda3::CanonicalRoomObjectSize(id, 0)));
+        viewer.SetObjectInteractionEnabled(true);
+        state.error.clear();
+      }
+      gui::AutoRegisterLastItem("button",
+                                big ? "ChestAddBig" : "ChestAddSmall");
     }
-    if (ImGui::Button(big ? "Add big chest" : "Add small chest",
-                      ImVec2(width, 0))) {
-      const int id = big ? 0xFB1 : 0xF99;
-      viewer.SetPreviewObject(
-          zelda3::RoomObject(id, 0, 0, zelda3::CanonicalRoomObjectSize(id, 0)));
-      viewer.SetObjectInteractionEnabled(true);
-      state.error.clear();
-    }
-    gui::AutoRegisterLastItem("button", big ? "ChestAddBig" : "ChestAddSmall");
   }
-  ImGui::EndDisabled();
   const auto* preview = viewer.object_interaction().GetPlacementPreview();
   if (active_room && preview && zelda3::IsStatefulChestObjectId(preview->id_)) {
     ImGui::TextWrapped(
@@ -96,30 +99,33 @@ bool DrawChestActions(int room_id, size_t index, bool has_mapping,
                       DungeonChestEditorState& state) {
   const auto object_index =
       has_mapping ? FindChestObject(room, index) : std::nullopt;
-  ImGui::BeginDisabled(!object_index || viewer.current_room_id() != room_id);
-  if (ImGui::Button("Select in canvas", ImVec2(-1, 0))) {
-    const auto& object = room.GetTileObjects()[*object_index];
-    viewer.object_interaction().CancelPlacement();
-    viewer.object_interaction().SetSelectedObjects({*object_index});
-    viewer.ScrollToTile(object.x_, object.y_);
-    viewer.TriggerCanvasPingRect(object.x_ * 8, object.y_ * 8, object.width_,
-                                 object.height_);
+  {
+    gui::DisabledScope disabled(!object_index ||
+                                viewer.current_room_id() != room_id);
+    if (ImGui::Button("Select in canvas", ImVec2(-1, 0))) {
+      const auto& object = room.GetTileObjects()[*object_index];
+      viewer.object_interaction().CancelPlacement();
+      viewer.object_interaction().SetSelectedObjects({*object_index});
+      viewer.ScrollToTile(object.x_, object.y_);
+      viewer.TriggerCanvasPingRect(object.x_ * 8, object.y_ * 8, object.width_,
+                                   object.height_);
+    }
+    gui::AutoRegisterLastItem("button", "ChestSelect");
   }
-  gui::AutoRegisterLastItem("button", "ChestSelect");
-  ImGui::EndDisabled();
-  ImGui::BeginDisabled(viewer.header_read_only() || !object_index);
   bool deleted = false;
-  if (ImGui::Button("Delete chest", ImVec2(-1, 0))) {
-    const auto status = viewer.DeleteChest(room_id, index);
-    state.error = status.ok() ? "" : std::string(status.message());
-    deleted = status.ok();
+  {
+    gui::DisabledScope disabled(viewer.header_read_only() || !object_index);
+    if (ImGui::Button("Delete chest", ImVec2(-1, 0))) {
+      const auto status = viewer.DeleteChest(room_id, index);
+      state.error = status.ok() ? "" : std::string(status.message());
+      deleted = status.ok();
+    }
+    gui::AutoRegisterLastItem("button", "ChestDelete");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Remove the chest object and its reward. Undo restores both.");
+    }
   }
-  gui::AutoRegisterLastItem("button", "ChestDelete");
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        "Remove the chest object and its reward. Undo restores both.");
-  }
-  ImGui::EndDisabled();
   return deleted;
 }
 
@@ -305,50 +311,54 @@ void DungeonCanvasViewer::DrawChestEditorPopup() {
       gui::AutoWidgetScope scope("Dungeon/ChestDialog");
       ImGui::Text("Room %03X · Chest %zu", state.room_id, state.index + 1);
       const auto target_status = ValidateChestDialogTarget(*this, state);
-      ImGui::BeginDisabled(!target_status.ok());
-      DrawItemChoice(static_cast<uint8_t>(state.item_id), *this, state.search,
-                     [&](uint8_t id) { state.item_id = id; });
-      ImGui::BeginDisabled(!state.mapping_valid);
-      ImGui::Checkbox("Big chest", &state.big_chest);
-      gui::AutoRegisterLastItem("checkbox", "ChestBig");
-      ImGui::EndDisabled();
-      if (!state.mapping_valid) {
-        ImGui::TextWrapped(
-            "Chest records do not match their objects. Only the reward can be "
-            "changed.");
+      {
+        gui::DisabledScope disabled(!target_status.ok());
+        DrawItemChoice(static_cast<uint8_t>(state.item_id), *this, state.search,
+                       [&](uint8_t id) { state.item_id = id; });
+        {
+          gui::DisabledScope mapping_disabled(!state.mapping_valid);
+          ImGui::Checkbox("Big chest", &state.big_chest);
+          gui::AutoRegisterLastItem("checkbox", "ChestBig");
+        }
+        if (!state.mapping_valid) {
+          ImGui::TextWrapped(
+              "Chest records do not match their objects. Only the reward can "
+              "be changed.");
+        }
+        ImGui::SetNextItemWidth(ImGui::CalcTextSize("000").x +
+                                ImGui::GetStyle().FramePadding.x * 2);
+        ImGui::InputScalar("Item ID", ImGuiDataType_S32, &state.item_id,
+                           nullptr, nullptr, "%02X",
+                           ImGuiInputTextFlags_CharsHexadecimal);
+        gui::AutoRegisterLastItem("input_int", "ChestItemId");
       }
-      ImGui::SetNextItemWidth(ImGui::CalcTextSize("000").x +
-                              ImGui::GetStyle().FramePadding.x * 2);
-      ImGui::InputScalar("Item ID", ImGuiDataType_S32, &state.item_id, nullptr,
-                         nullptr, "%02X", ImGuiInputTextFlags_CharsHexadecimal);
-      gui::AutoRegisterLastItem("input_int", "ChestItemId");
-      ImGui::EndDisabled();
       if (!target_status.ok()) {
         ImGui::TextWrapped("%s", std::string(target_status.message()).c_str());
       } else if (!state.error.empty()) {
         ImGui::TextWrapped("Edit not applied: %s", state.error.c_str());
       }
       ImGui::Separator();
-      ImGui::BeginDisabled(!target_status.ok());
-      if (ImGui::Button("OK")) {
-        const auto status = ValidateChestDialogTarget(*this, state);
-        if (!status.ok()) {
-          state.error = std::string(status.message());
-        } else if (state.item_id < 0 || state.item_id > 0xFF) {
-          state.error = "Item ID must fit one byte (00-FF).";
-        } else {
-          const auto status =
-              EditChest(state.room_id, state.index,
-                        static_cast<uint8_t>(state.item_id), state.big_chest);
-          state.error = status.ok() ? "" : std::string(status.message());
-          if (status.ok()) {
-            state.open = false;
-            ImGui::CloseCurrentPopup();
+      {
+        gui::DisabledScope ok_disabled(!target_status.ok());
+        if (ImGui::Button("OK")) {
+          const auto status = ValidateChestDialogTarget(*this, state);
+          if (!status.ok()) {
+            state.error = std::string(status.message());
+          } else if (state.item_id < 0 || state.item_id > 0xFF) {
+            state.error = "Item ID must fit one byte (00-FF).";
+          } else {
+            const auto status =
+                EditChest(state.room_id, state.index,
+                          static_cast<uint8_t>(state.item_id), state.big_chest);
+            state.error = status.ok() ? "" : std::string(status.message());
+            if (status.ok()) {
+              state.open = false;
+              ImGui::CloseCurrentPopup();
+            }
           }
         }
+        gui::AutoRegisterLastItem("button", "ChestOK");
       }
-      gui::AutoRegisterLastItem("button", "ChestOK");
-      ImGui::EndDisabled();
       ImGui::SameLine();
       const bool cancel = ImGui::Button("Cancel");
       gui::AutoRegisterLastItem("button", "ChestCancel");
@@ -387,8 +397,8 @@ void DrawDungeonChestEditor(int room_id, zelda3::Room& room,
     state.room_id = room_id;
   }
   gui::AutoWidgetScope scope("Dungeon/ChestEditor");
-  ImGui::PushID("DungeonChestEditor");
-  ImGui::PushID(room_id);
+  gui::IdScope editor_id("DungeonChestEditor");
+  gui::IdScope room_scope(room_id);
   const auto& chests = room.GetChests();
   size_t chest_objects = 0;
   for (const auto& object : room.GetTileObjects()) {
@@ -416,8 +426,6 @@ void DrawDungeonChestEditor(int room_id, zelda3::Room& room,
     state.selected_index = 0;
     state.last_canvas_selection.reset();
     state.error.clear();
-    ImGui::PopID();
-    ImGui::PopID();
     return;
   }
   if (viewer.current_room_id() == room_id) {
@@ -464,53 +472,52 @@ void DrawDungeonChestEditor(int room_id, zelda3::Room& room,
   const size_t index = static_cast<size_t>(state.selected_index);
   if (DrawChestActions(room_id, index, has_mapping, room, viewer, state)) {
     state.search.fill(0);
-    ImGui::PopID();
-    ImGui::PopID();
     return;
   }
-  ImGui::PushID(state.selected_index);
+  gui::IdScope chest_scope(state.selected_index);
   // The mutation callback may replace the vector. Do not keep a record
   // reference across calls into the editor's undo-backed mutation path.
   const auto chest = chests[index];
-  ImGui::BeginDisabled(viewer.header_read_only());
-  DrawItemChoice(chest.id, viewer, state.search, [&](uint8_t id) {
-    ApplyEdit(viewer, state, room_id, index, id, chest.size);
-  });
-  bool big = room.GetChests()[index].size;
-  ImGui::BeginDisabled(!has_mapping);
-  if (ImGui::Checkbox("Big chest", &big)) {
-    ApplyEdit(viewer, state, room_id, index, room.GetChests()[index].id, big);
-  }
-  gui::AutoRegisterLastItem("checkbox", "ChestBig");
-  ImGui::EndDisabled();
-  if (ImGui::TreeNode("Advanced##ChestAdvanced")) {
-    int item_id = room.GetChests()[index].id;
-    ImGui::SetNextItemWidth(-1);
-    const bool changed =
-        gui::InputScalarDeferred("##ChestItemId", ImGuiDataType_S32, &item_id,
-                                 "%02X", ImGuiInputTextFlags_CharsHexadecimal,
-                                 {reinterpret_cast<uintptr_t>(&viewer),
-                                  static_cast<uint64_t>(room_id), index});
-    gui::AutoRegisterLastItem("input_int", "ChestItemId");
-    if (changed) {
-      if (item_id < 0 || item_id > 0xFF) {
-        state.error = "Item ID must fit one byte (00-FF).";
-      } else {
-        ApplyEdit(viewer, state, room_id, index, static_cast<uint8_t>(item_id),
-                  room.GetChests()[index].size);
+  {
+    gui::DisabledScope header_disabled(viewer.header_read_only());
+    DrawItemChoice(chest.id, viewer, state.search, [&](uint8_t id) {
+      ApplyEdit(viewer, state, room_id, index, id, chest.size);
+    });
+    bool big = room.GetChests()[index].size;
+    {
+      gui::DisabledScope mapping_disabled(!has_mapping);
+      if (ImGui::Checkbox("Big chest", &big)) {
+        ApplyEdit(viewer, state, room_id, index, room.GetChests()[index].id,
+                  big);
       }
+      gui::AutoRegisterLastItem("checkbox", "ChestBig");
     }
-    ImGui::TextWrapped(
-        "Raw item ID (hex). Unknown hack-specific values are kept.");
-    ImGui::TreePop();
+    if (ImGui::TreeNode("Advanced##ChestAdvanced")) {
+      int item_id = room.GetChests()[index].id;
+      ImGui::SetNextItemWidth(-1);
+      const bool changed =
+          gui::InputScalarDeferred("##ChestItemId", ImGuiDataType_S32, &item_id,
+                                   "%02X", ImGuiInputTextFlags_CharsHexadecimal,
+                                   {reinterpret_cast<uintptr_t>(&viewer),
+                                    static_cast<uint64_t>(room_id), index});
+      gui::AutoRegisterLastItem("input_int", "ChestItemId");
+      if (changed) {
+        if (item_id < 0 || item_id > 0xFF) {
+          state.error = "Item ID must fit one byte (00-FF).";
+        } else {
+          ApplyEdit(viewer, state, room_id, index,
+                    static_cast<uint8_t>(item_id),
+                    room.GetChests()[index].size);
+        }
+      }
+      ImGui::TextWrapped(
+          "Raw item ID (hex). Unknown hack-specific values are kept.");
+      ImGui::TreePop();
+    }
   }
-  ImGui::EndDisabled();
   if (!state.error.empty()) {
     ImGui::TextWrapped("Edit not applied: %s", state.error.c_str());
   }
-  ImGui::PopID();
-  ImGui::PopID();
-  ImGui::PopID();
 }
 
 }  // namespace yaze::editor

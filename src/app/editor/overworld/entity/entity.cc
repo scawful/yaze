@@ -7,9 +7,11 @@
 
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
+#include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/popup_id.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui.h"
 #include "util/hex.h"
 #include "zelda3/common.h"
@@ -89,34 +91,6 @@ void MoveEntityOnGrid(zelda3::GameEntity* entity, ImVec2 canvas_p0,
   entity->set_y(new_y);
 }
 
-bool DrawEntranceInserterPopup() {
-  bool set_done = false;
-  if (set_done) {
-    set_done = false;
-  }
-  if (ImGui::BeginPopup("Entrance Inserter")) {
-    static int entrance_id = 0;
-    if (ImGui::IsWindowAppearing()) {
-      entrance_id = 0;
-    }
-
-    gui::InputHex("Entrance ID", &entrance_id);
-
-    if (Button(ICON_MD_DONE)) {
-      set_done = true;
-      ImGui::CloseCurrentPopup();
-    }
-
-    SameLine();
-    if (Button(ICON_MD_CANCEL)) {
-      ImGui::CloseCurrentPopup();
-    }
-
-    ImGui::EndPopup();
-  }
-  return set_done;
-}
-
 bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance) {
   bool set_done = false;
 
@@ -161,98 +135,17 @@ bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance) {
   return set_done;
 }
 
-void DrawExitInserterPopup() {
-  if (ImGui::BeginPopup("Exit Inserter")) {
-    static int exit_id = 0;
-    static int room_id = 0;
-    static int x_pos = 0;
-    static int y_pos = 0;
-
-    if (ImGui::IsWindowAppearing()) {
-      exit_id = 0;
-      room_id = 0;
-      x_pos = 0;
-      y_pos = 0;
-    }
-
-    ImGui::Text(tr("Insert New Exit"));
-    ImGui::Separator();
-
-    gui::InputHex("Exit ID", &exit_id);
-    gui::InputHex("Room ID", &room_id);
-    gui::InputHex("X Position", &x_pos);
-    gui::InputHex("Y Position", &y_pos);
-
-    if (Button(tr("Create Exit"))) {
-      // This would need to be connected to the overworld editor to actually
-      // create the exit
-      ImGui::CloseCurrentPopup();
-    }
-
-    SameLine();
-    if (Button(tr("Cancel"))) {
-      ImGui::CloseCurrentPopup();
-    }
-
-    ImGui::EndPopup();
+bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
+                         ExitEditorPopupState* state) {
+  if (!state) {
+    return false;
   }
-}
-
-bool DrawExitEditorPopup(zelda3::OverworldExit& exit) {
   bool set_done = false;
   if (ImGui::BeginPopupModal(
           gui::MakePopupId(gui::EditorNames::kOverworld, "Exit Editor").c_str(),
           NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
-    // Normal door: None = 0, Wooden = 1, Bombable = 2
-    static int doorType = 0;
-    // Fancy door: None = 0, Sanctuary = 1, Palace = 2
-    static int fancyDoorType = 0;
-
-    static int xPos = 0;
-    static int yPos = 0;
-
-    // Special overworld exit properties
-    static int centerY = 0;
-    static int centerX = 0;
-    static int unk1 = 0;
-    static int unk2 = 0;
-    static int linkPosture = 0;
-    static int spriteGFX = 0;
-    static int bgGFX = 0;
-    static int palette = 0;
-    static int sprPal = 0;
-    static int top = 0;
-    static int bottom = 0;
-    static int left = 0;
-    static int right = 0;
-    static int leftEdgeOfMap = 0;
-    static bool special_exit = false;
-    static bool show_properties = false;
-
     if (ImGui::IsWindowAppearing()) {
-      // Reset state from entity
-      doorType = exit.door_type_1_;
-      fancyDoorType = exit.door_type_2_;
-      xPos = 0;  // Unknown mapping
-      yPos = 0;  // Unknown mapping
-
-      // Reset other static vars to avoid pollution
-      centerY = 0;
-      centerX = 0;
-      unk1 = 0;
-      unk2 = 0;
-      linkPosture = 0;
-      spriteGFX = 0;
-      bgGFX = 0;
-      palette = 0;
-      sprPal = 0;
-      top = 0;
-      bottom = 0;
-      left = 0;
-      right = 0;
-      leftEdgeOfMap = 0;
-      special_exit = false;
-      show_properties = false;
+      state->ResetFrom(exit);
     }
 
     gui::InputHexWord("Room", &exit.room_id_);
@@ -262,24 +155,25 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit) {
     SameLine();
     Checkbox(tr("Automatic"), &exit.is_automatic_);
 
-    gui::InputHex("X Positon", &exit.x_);
+    gui::InputHex("X Position", &exit.x_);
     SameLine();
     gui::InputHex("Y Position", &exit.y_);
 
-    ImGui::BeginDisabled(exit.is_automatic_);
-    gui::InputHexWord("X Camera", &exit.x_camera_);
-    SameLine();
-    gui::InputHexWord("Y Camera", &exit.y_camera_);
+    {
+      gui::DisabledScope disabled(exit.is_automatic_);
+      gui::InputHexWord("X Camera", &exit.x_camera_);
+      SameLine();
+      gui::InputHexWord("Y Camera", &exit.y_camera_);
 
-    gui::InputHexWord("X Scroll", &exit.x_scroll_);
-    SameLine();
-    gui::InputHexWord("Y Scroll", &exit.y_scroll_);
-    ImGui::EndDisabled();
+      gui::InputHexWord("X Scroll", &exit.x_scroll_);
+      SameLine();
+      gui::InputHexWord("Y Scroll", &exit.y_scroll_);
+    }
 
     ImGui::Separator();
 
-    Checkbox(tr("Show properties"), &show_properties);
-    if (show_properties) {
+    Checkbox(tr("Show properties"), &state->show_properties);
+    if (state->show_properties) {
       Text(tr("Deleted? %s"), exit.deleted_ ? "true" : "false");
       Text(tr("Hole? %s"), exit.is_hole_ ? "true" : "false");
       Text(tr("Auto-calc scroll/camera? %s"),
@@ -290,58 +184,58 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit) {
 
     gui::TextWithSeparators("Advanced Door/Exit Controls");
 
-    if (ImGui::RadioButton(tr("None"), &doorType, 0))
-      exit.door_type_1_ = doorType;
+    if (ImGui::RadioButton(tr("None"), &state->door_type, 0))
+      exit.door_type_1_ = state->door_type;
     SameLine();
-    if (ImGui::RadioButton(tr("Wooden"), &doorType, 1))
-      exit.door_type_1_ = doorType;
+    if (ImGui::RadioButton(tr("Wooden"), &state->door_type, 1))
+      exit.door_type_1_ = state->door_type;
     SameLine();
-    if (ImGui::RadioButton(tr("Bombable"), &doorType, 2))
-      exit.door_type_1_ = doorType;
+    if (ImGui::RadioButton(tr("Bombable"), &state->door_type, 2))
+      exit.door_type_1_ = state->door_type;
 
     // If door type is not None, input positions
-    if (doorType != 0) {
-      gui::InputHex("Door X pos", &xPos);
-      gui::InputHex("Door Y pos", &yPos);
+    if (state->door_type != 0) {
+      gui::InputHex("Door X pos", &state->x_pos);
+      gui::InputHex("Door Y pos", &state->y_pos);
     }
 
-    if (ImGui::RadioButton(tr("None##Fancy"), &fancyDoorType, 0))
-      exit.door_type_2_ = fancyDoorType;
+    if (ImGui::RadioButton(tr("None##Fancy"), &state->fancy_door_type, 0))
+      exit.door_type_2_ = state->fancy_door_type;
     SameLine();
-    if (ImGui::RadioButton(tr("Sanctuary"), &fancyDoorType, 1))
-      exit.door_type_2_ = fancyDoorType;
+    if (ImGui::RadioButton(tr("Sanctuary"), &state->fancy_door_type, 1))
+      exit.door_type_2_ = state->fancy_door_type;
     SameLine();
-    if (ImGui::RadioButton(tr("Palace"), &fancyDoorType, 2))
-      exit.door_type_2_ = fancyDoorType;
+    if (ImGui::RadioButton(tr("Palace"), &state->fancy_door_type, 2))
+      exit.door_type_2_ = state->fancy_door_type;
 
     // If fancy door type is not None, input positions
-    if (fancyDoorType != 0) {
+    if (state->fancy_door_type != 0) {
       // Placeholder for fancy door's X position
-      gui::InputHex("Fancy Door X pos", &xPos);
+      gui::InputHex("Fancy Door X pos", &state->x_pos);
       // Placeholder for fancy door's Y position
-      gui::InputHex("Fancy Door Y pos", &yPos);
+      gui::InputHex("Fancy Door Y pos", &state->y_pos);
     }
 
-    Checkbox(tr("Special exit"), &special_exit);
-    if (special_exit) {
-      gui::InputHex("Center X", &centerX);
+    Checkbox(tr("Special exit"), &state->special_exit);
+    if (state->special_exit) {
+      gui::InputHex("Center X", &state->center_x);
 
-      gui::InputHex("Center Y", &centerY);
-      gui::InputHex("Unk1", &unk1);
-      gui::InputHex("Unk2", &unk2);
+      gui::InputHex("Center Y", &state->center_y);
+      gui::InputHex("Unk1", &state->unk1);
+      gui::InputHex("Unk2", &state->unk2);
 
-      gui::InputHex("Link's posture", &linkPosture);
-      gui::InputHex("Sprite GFX", &spriteGFX);
-      gui::InputHex("BG GFX", &bgGFX);
-      gui::InputHex("Palette", &palette);
-      gui::InputHex("Spr Pal", &sprPal);
+      gui::InputHex("Link's posture", &state->link_posture);
+      gui::InputHex("Sprite GFX", &state->sprite_gfx);
+      gui::InputHex("BG GFX", &state->bg_gfx);
+      gui::InputHex("Palette", &state->palette);
+      gui::InputHex("Spr Pal", &state->spr_pal);
 
-      gui::InputHex("Top", &top);
-      gui::InputHex("Bottom", &bottom);
-      gui::InputHex("Left", &left);
-      gui::InputHex("Right", &right);
+      gui::InputHex("Top", &state->top);
+      gui::InputHex("Bottom", &state->bottom);
+      gui::InputHex("Left", &state->left);
+      gui::InputHex("Right", &state->right);
 
-      gui::InputHex("Left edge of map", &leftEdgeOfMap);
+      gui::InputHex("Left edge of map", &state->left_edge_of_map);
     }
 
     if (Button(ICON_MD_DONE)) {
@@ -367,35 +261,6 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit) {
   }
 
   return set_done;
-}
-
-void DrawItemInsertPopup() {
-  // Contents of the Context Menu
-  if (ImGui::BeginPopup("Item Inserter")) {
-    static size_t new_item_id = 0;
-    Text(tr("Add Item"));
-    BeginChild("ScrollRegion", ImVec2(150, 150), ImGuiChildFlags_Borders,
-               ImGuiWindowFlags_AlwaysVerticalScrollbar);
-    for (size_t i = 0; i < zelda3::kSecretItemNames.size(); i++) {
-      if (Selectable(zelda3::kSecretItemNames[i].c_str(), i == new_item_id)) {
-        new_item_id = i;
-      }
-    }
-    EndChild();
-
-    if (Button(ICON_MD_DONE)) {
-      // Add the new item to the overworld
-      new_item_id = 0;
-      ImGui::CloseCurrentPopup();
-    }
-    SameLine();
-
-    if (Button(ICON_MD_CANCEL)) {
-      ImGui::CloseCurrentPopup();
-    }
-
-    ImGui::EndPopup();
-  }
 }
 
 bool DrawItemEditorPopup(zelda3::OverworldItem& item) {
@@ -436,8 +301,6 @@ bool DrawItemEditorPopup(zelda3::OverworldItem& item) {
   return set_done;
 }
 
-const ImGuiTableSortSpecs* SpriteItem::s_current_sort_specs = nullptr;
-
 std::vector<SpriteItem> BuildSpriteTableItems(
     const zelda3::ResourceLabelProvider& labels) {
   std::vector<SpriteItem> items;
@@ -454,47 +317,50 @@ std::vector<SpriteItem> BuildSpriteTableItems(
   return items;
 }
 
-void DrawSpriteTable(std::function<void(int)> onSpriteSelect,
-                     int& selected_id) {
-  static ImGuiTextFilter filter;
-  static std::vector<SpriteItem> items;
+void DrawSpriteTable(std::function<void(int)> onSpriteSelect, int& selected_id,
+                     SpriteTableState* state) {
+  if (!state) {
+    return;
+  }
 
-  // Names come from the label provider so Oracle project/registry labels show
-  // up here (this table used to read the vanilla kSpriteDefaultNames array and
-  // cache it forever). Refresh names in place on every draw so a project
-  // switch or label edit is picked up without losing the user's sort order.
+  // Names come from the label provider so project/registry labels show up here
+  // (this table used to read the vanilla kSpriteDefaultNames array and cache it
+  // forever). Refresh names in place on every draw so a project switch or
+  // label edit is picked up without losing the user's sort order.
   {
     const auto fresh = BuildSpriteTableItems(zelda3::GetResourceLabels());
-    if (items.size() != fresh.size()) {
-      items = fresh;
+    if (state->items.size() != fresh.size()) {
+      state->items = fresh;
     } else {
-      for (auto& item : items) {
+      for (auto& item : state->items) {
         item.name = fresh[item.id].name;
       }
     }
   }
 
   ImGui::SetNextItemWidth(180);
-  filter.Draw("Filter");
+  state->filter.Draw("Filter");
 
   if (ImGui::BeginTable("##sprites", 2,
                         ImGuiTableFlags_Sortable | ImGuiTableFlags_Resizable)) {
-    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_DefaultSort, 0.0f,
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("ID"), "id").c_str(),
+                            ImGuiTableColumnFlags_DefaultSort, 0.0f,
                             SpriteItemColumnID_ID);
-    ImGui::TableSetupColumn("Name", 0, 0.0f, SpriteItemColumnID_Name);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Name"), "name").c_str(), 0,
+                            0.0f, SpriteItemColumnID_Name);
     ImGui::TableHeadersRow();
 
     // Handle sorting
     if (ImGuiTableSortSpecs* sort_specs = ImGui::TableGetSortSpecs()) {
       if (sort_specs->SpecsDirty) {
-        SpriteItem::SortWithSortSpecs(sort_specs, items);
+        SpriteItem::SortWithSortSpecs(sort_specs, state->items);
         sort_specs->SpecsDirty = false;
       }
     }
 
     // Display filtered and sorted items
-    for (const auto& item : items) {
-      if (filter.PassFilter(item.name.c_str())) {
+    for (const auto& item : state->items) {
+      if (state->filter.PassFilter(item.name.c_str())) {
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         Text("%d", item.id);
@@ -511,63 +377,18 @@ void DrawSpriteTable(std::function<void(int)> onSpriteSelect,
   }
 }
 
-void DrawSpriteInserterPopup() {
-  if (ImGui::BeginPopup("Sprite Inserter")) {
-    static int new_sprite_id = 0;
-    static int x_pos = 0;
-    static int y_pos = 0;
-
-    if (ImGui::IsWindowAppearing()) {
-      new_sprite_id = 0;
-      x_pos = 0;
-      y_pos = 0;
-    }
-
-    ImGui::Text(tr("Add New Sprite"));
-    ImGui::Separator();
-
-    BeginChild("ScrollRegion", ImVec2(250, 200), ImGuiChildFlags_Borders,
-               ImGuiWindowFlags_AlwaysVerticalScrollbar);
-    DrawSpriteTable([](int selected_id) { new_sprite_id = selected_id; },
-                    new_sprite_id);
-    EndChild();
-
-    ImGui::Separator();
-    ImGui::Text(tr("Position:"));
-    gui::InputHex("X Position", &x_pos);
-    gui::InputHex("Y Position", &y_pos);
-
-    if (Button(tr("Add Sprite"))) {
-      // This would need to be connected to the overworld editor to actually
-      // create the sprite
-      new_sprite_id = 0;
-      x_pos = 0;
-      y_pos = 0;
-      ImGui::CloseCurrentPopup();
-    }
-    SameLine();
-
-    if (Button(tr("Cancel"))) {
-      ImGui::CloseCurrentPopup();
-    }
-
-    ImGui::EndPopup();
+bool DrawSpriteEditorPopup(zelda3::Sprite& sprite,
+                           SpriteEditorPopupState* state) {
+  if (!state) {
+    return false;
   }
-}
-
-bool DrawSpriteEditorPopup(zelda3::Sprite& sprite) {
-  static bool set_done = false;
-  if (set_done) {
-    set_done = false;
-    return true;
-  }
+  bool set_done = false;
   if (ImGui::BeginPopupModal(
           gui::MakePopupId(gui::EditorNames::kOverworld, "Sprite Editor")
               .c_str(),
           NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
-    static int selected_id = 0;
     if (ImGui::IsWindowAppearing()) {
-      selected_id = sprite.id();
+      state->selected_id = sprite.id();
     }
 
     BeginChild("ScrollRegion", ImVec2(350, 350), ImGuiChildFlags_Borders,
@@ -580,7 +401,7 @@ bool DrawSpriteEditorPopup(zelda3::Sprite& sprite) {
           sprite.set_id(id);
           sprite.UpdateMapProperties(sprite.map_id(), nullptr);
         },
-        selected_id);
+        state->selected_id, &state->table);
     ImGui::EndGroup();
     EndChild();
 
@@ -608,21 +429,21 @@ bool DrawSpriteEditorPopup(zelda3::Sprite& sprite) {
 bool DrawDiggableTilesEditorPopup(
     zelda3::DiggableTiles* diggable_tiles,
     const std::vector<gfx::Tile16>& tiles16,
-    const std::array<uint8_t, 0x200>& all_tiles_types) {
-  static bool set_done = false;
-  if (set_done) {
-    set_done = false;
-    return true;
+    const std::array<uint8_t, 0x200>& all_tiles_types,
+    DiggableTilesEditorPopupState* state) {
+  if (!diggable_tiles || !state) {
+    return false;
   }
+  bool set_done = false;
 
   if (ImGui::BeginPopupModal(gui::MakePopupId(gui::EditorNames::kOverworld,
                                               "Diggable Tiles Editor")
                                  .c_str(),
                              NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
-    static ImGuiTextFilter filter;
-    static int patch_mode = 0;  // 0=Vanilla, 1=ZS Compatible, 2=Custom
-    static zelda3::DiggableTilesPatchConfig patch_config;
-    static std::string export_message;
+    if (ImGui::IsWindowAppearing()) {
+      state->export_message.clear();
+      state->custom_addrs_initialized = false;
+    }
 
     // Stats header
     int diggable_count = diggable_tiles->GetDiggableCount();
@@ -631,10 +452,10 @@ bool DrawDiggableTilesEditorPopup(
 
     // Filter
     ImGui::SetNextItemWidth(200);
-    filter.Draw("Filter by Tile ID");
+    state->filter.Draw("Filter by Tile ID");
     SameLine();
     if (Button(tr("Clear Filter"))) {
-      filter.Clear();
+      state->filter.Clear();
     }
 
     // Scrollable tile list
@@ -650,7 +471,7 @@ bool DrawDiggableTilesEditorPopup(
       char id_str[16];
       snprintf(id_str, sizeof(id_str), "$%03X", tile_id);
 
-      if (!filter.PassFilter(id_str)) {
+      if (!state->filter.PassFilter(id_str)) {
         continue;
       }
 
@@ -661,11 +482,9 @@ bool DrawDiggableTilesEditorPopup(
       // Color coding: green if auto-detected, yellow if manually set
       std::optional<gui::StyleColorGuard> dig_color;
       if (is_diggable) {
-        if (would_be_diggable) {
-          dig_color.emplace(ImGuiCol_Text, ImVec4(0.2f, 0.8f, 0.2f, 1.0f));
-        } else {
-          dig_color.emplace(ImGuiCol_Text, ImVec4(0.8f, 0.8f, 0.2f, 1.0f));
-        }
+        dig_color.emplace(ImGuiCol_Text, would_be_diggable
+                                             ? gui::GetSuccessColor()
+                                             : gui::GetWarningColor());
       }
 
       if (Checkbox(id_str, &is_diggable)) {
@@ -733,44 +552,47 @@ bool DrawDiggableTilesEditorPopup(
       ImGui::Indent();
 
       Text(tr("Patch Mode:"));
-      ImGui::RadioButton(tr("Vanilla"), &patch_mode, 0);
+      ImGui::RadioButton(tr("Vanilla"), &state->patch_mode, 0);
       SameLine();
-      ImGui::RadioButton(tr("ZS Compatible"), &patch_mode, 1);
+      ImGui::RadioButton(tr("ZS Compatible"), &state->patch_mode, 1);
       SameLine();
-      ImGui::RadioButton(tr("Custom"), &patch_mode, 2);
+      ImGui::RadioButton(tr("Custom"), &state->patch_mode, 2);
 
-      patch_config.use_zs_compatible_mode = (patch_mode == 1);
+      state->patch_config.use_zs_compatible_mode = (state->patch_mode == 1);
 
-      if (patch_mode == 2) {
+      if (state->patch_mode == 2) {
         // Custom address inputs
-        static int hook_addr = patch_config.hook_address;
-        static int table_addr = patch_config.table_address;
-        static int freespace_addr = patch_config.freespace_address;
+        if (!state->custom_addrs_initialized) {
+          state->hook_addr = state->patch_config.hook_address;
+          state->table_addr = state->patch_config.table_address;
+          state->freespace_addr = state->patch_config.freespace_address;
+          state->custom_addrs_initialized = true;
+        }
 
-        gui::InputHex("Hook Address", &hook_addr);
-        gui::InputHex("Table Address", &table_addr);
-        gui::InputHex("Freespace", &freespace_addr);
+        gui::InputHex("Hook Address", &state->hook_addr);
+        gui::InputHex("Table Address", &state->table_addr);
+        gui::InputHex("Freespace", &state->freespace_addr);
 
-        patch_config.hook_address = hook_addr;
-        patch_config.table_address = table_addr;
-        patch_config.freespace_address = freespace_addr;
+        state->patch_config.hook_address = state->hook_addr;
+        state->patch_config.table_address = state->table_addr;
+        state->patch_config.freespace_address = state->freespace_addr;
       }
 
       if (Button(ICON_MD_FILE_DOWNLOAD " Export .asm Patch")) {
         std::string patch_content = zelda3::DiggableTilesPatch::GeneratePatch(
-            *diggable_tiles, patch_config);
+            *diggable_tiles, state->patch_config);
         const std::string out_path = "diggable_tiles_patch.asm";
         std::ofstream out(out_path, std::ios::trunc);
         if (out.good()) {
           out << patch_content;
           out.close();
-          export_message = "Exported patch to " + out_path;
+          state->export_message = "Exported patch to " + out_path;
         } else {
-          export_message = "Failed to write " + out_path;
+          state->export_message = "Failed to write " + out_path;
         }
       }
-      if (!export_message.empty()) {
-        ImGui::TextWrapped("%s", export_message.c_str());
+      if (!state->export_message.empty()) {
+        ImGui::TextWrapped("%s", state->export_message.c_str());
       }
 
       ImGui::Unindent();

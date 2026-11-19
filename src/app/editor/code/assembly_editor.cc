@@ -1018,18 +1018,18 @@ void AssemblyEditor::DrawSymbolsContent() {
   }
 
   // Search filter
-  static char filter[256] = "";
   ImGui::SetNextItemWidth(-1);
-  ImGui::InputTextWithHint("##symbol_filter",
-                           ICON_MD_SEARCH " Filter symbols...", filter,
-                           sizeof(filter));
+  ImGui::InputTextWithHint(
+      "##symbol_filter", ICON_MD_SEARCH " Filter symbols...",
+      symbol_filter_buf_.data(), symbol_filter_buf_.size());
   ImGui::Separator();
 
   // Symbol list
   if (ImGui::BeginChild("##symbol_list", ImVec2(0, 0), ImGuiChildFlags_None)) {
     for (const auto& [name, symbol] : symbols_) {
       // Apply filter
-      if (filter[0] != '\0' && name.find(filter) == std::string::npos) {
+      if (symbol_filter_buf_[0] != '\0' &&
+          name.find(symbol_filter_buf_.data()) == std::string::npos) {
         continue;
       }
 
@@ -2123,7 +2123,7 @@ absl::Status AssemblyEditor::Save() {
 }
 
 void AssemblyEditor::DrawToolset() {
-  static gui::Toolset toolbar;
+  gui::Toolset toolbar;
   toolbar.Begin();
 
   if (toolbar.AddAction(ICON_MD_FOLDER_OPEN, "Open Folder")) {
@@ -2763,11 +2763,12 @@ void AssemblyEditor::DrawAssembleMenu() {
     // Snapshot Dialog
     if (ImGui::BeginPopupModal("Create Snapshot", nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize)) {
-      static char message[256] = "";
-      ImGui::InputText(tr("Message"), message, sizeof(message));
+      ImGui::InputText(tr("Message"), snapshot_message_buf_.data(),
+                       snapshot_message_buf_.size());
 
       if (gui::PrimaryButton(tr("Create"), ImVec2(120, 0))) {
-        auto result = dependencies_.version_manager->CreateSnapshot(message);
+        auto result = dependencies_.version_manager->CreateSnapshot(
+            snapshot_message_buf_.data());
         if (result.ok() && result->success) {
           if (dependencies_.toast_manager) {
             dependencies_.toast_manager->Show(
@@ -2784,7 +2785,7 @@ void AssemblyEditor::DrawAssembleMenu() {
           }
         }
         ImGui::CloseCurrentPopup();
-        message[0] = '\0';  // Reset
+        snapshot_message_buf_[0] = '\0';  // Reset
       }
       ImGui::SameLine();
       if (gui::ThemedButton(tr("Cancel"), ImVec2(120, 0))) {
@@ -2809,9 +2810,9 @@ void AssemblyEditor::DrawSymbolPanel() {
       ImGui::TextDisabled(tr("Apply a patch to load symbols."));
     } else {
       // Search filter
-      static char filter[256] = "";
-      ImGui::InputTextWithHint("##symbol_filter", "Filter symbols...", filter,
-                               sizeof(filter));
+      ImGui::InputTextWithHint("##symbol_filter", "Filter symbols...",
+                               patch_symbol_filter_buf_.data(),
+                               patch_symbol_filter_buf_.size());
 
       ImGui::Separator();
 
@@ -2819,7 +2820,8 @@ void AssemblyEditor::DrawSymbolPanel() {
                             ImGuiChildFlags_Borders)) {
         for (const auto& [name, symbol] : symbols_) {
           // Apply filter
-          if (filter[0] != '\0' && name.find(filter) == std::string::npos) {
+          if (patch_symbol_filter_buf_[0] != '\0' &&
+              name.find(patch_symbol_filter_buf_.data()) == std::string::npos) {
             continue;
           }
 

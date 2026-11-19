@@ -547,9 +547,9 @@ void SettingsPanel::DrawProjectSettings() {
     project_->Save();
   }
 
-  std::string expected_hash = project_->rom_metadata.expected_hash;
-  if (ImGui::InputText(tr("Expected Hash"), &expected_hash)) {
-    project_->rom_metadata.expected_hash = expected_hash;
+  if (gui::DrawPropertyTransaction(tr("Expected Hash"),
+                                   &project_->rom_metadata.expected_hash)
+          .committed) {
     project_->Save();
   }
 
@@ -590,16 +590,16 @@ void SettingsPanel::DrawProjectSettings() {
   ImGui::Separator();
 
   // Output Folder
-  std::string output_folder = project_->output_folder;
-  if (ImGui::InputText(tr("Output Folder"), &output_folder)) {
-    project_->output_folder = output_folder;
+  if (gui::DrawPropertyTransaction(tr("Output Folder"),
+                                   &project_->output_folder)
+          .committed) {
     project_->Save();
   }
 
   // Git Repository
-  std::string git_repo = project_->git_repository;
-  if (ImGui::InputText(tr("Git Repository"), &git_repo)) {
-    project_->git_repository = git_repo;
+  if (gui::DrawPropertyTransaction(tr("Git Repository"),
+                                   &project_->git_repository)
+          .committed) {
     project_->Save();
   }
 
@@ -608,16 +608,16 @@ void SettingsPanel::DrawProjectSettings() {
   ImGui::Separator();
 
   // Build Target
-  std::string build_target = project_->build_target;
-  if (ImGui::InputText(tr("Build Target (ROM)"), &build_target)) {
-    project_->build_target = build_target;
+  if (gui::DrawPropertyTransaction(tr("Build Target (ROM)"),
+                                   &project_->build_target)
+          .committed) {
     project_->Save();
   }
 
   // Symbols File
-  std::string symbols_file = project_->symbols_filename;
-  if (ImGui::InputText(tr("Symbols File"), &symbols_file)) {
-    project_->symbols_filename = symbols_file;
+  if (gui::DrawPropertyTransaction(tr("Symbols File"),
+                                   &project_->symbols_filename)
+          .committed) {
     project_->Save();
   }
 
@@ -629,9 +629,9 @@ void SettingsPanel::DrawProjectSettings() {
       "annotate room tags, show feature flags, and surface which ROM regions "
       "are owned by ASM vs safe to edit in yaze."));
 
-  std::string manifest_file = project_->hack_manifest_file;
-  if (ImGui::InputText(tr("Hack Manifest File"), &manifest_file)) {
-    project_->hack_manifest_file = manifest_file;
+  if (gui::DrawPropertyTransaction(tr("Hack Manifest File"),
+                                   &project_->hack_manifest_file)
+          .committed) {
     project_->ReloadHackManifest();
     project_->Save();
   }
@@ -699,40 +699,44 @@ void SettingsPanel::DrawProjectSettings() {
   ImGui::Text(tr("%s Backup Settings"), ICON_MD_BACKUP);
   ImGui::Separator();
 
-  std::string backup_folder = project_->rom_backup_folder;
-  if (ImGui::InputText(tr("Backup Folder"), &backup_folder)) {
-    project_->rom_backup_folder = backup_folder;
+  if (gui::DrawPropertyTransaction(tr("Backup Folder"),
+                                   &project_->rom_backup_folder)
+          .committed) {
     project_->Save();
   }
 
-  bool backup_on_save = project_->workspace_settings.backup_on_save;
-  if (gui::DrawProperty("Backup Before Save", &backup_on_save)) {
-    project_->workspace_settings.backup_on_save = backup_on_save;
+  if (gui::DrawPropertyTransaction(tr("Backup Before Save"),
+                                   &project_->workspace_settings.backup_on_save)
+          .committed) {
     // While a project is open the live preference is its overlay, and project
     // saves copy the live value back. Keep both in step.
     if (user_settings_ && user_settings_->HasWorkspaceOverrides()) {
-      user_settings_->prefs().backup_before_save = backup_on_save;
+      user_settings_->prefs().backup_before_save =
+          project_->workspace_settings.backup_on_save;
     }
     project_->Save();
   }
 
-  int retention = project_->workspace_settings.backup_retention_count;
-  if (gui::DrawProperty("Retention Count", &retention,
-                        {.min = 0, .max = 10000})) {
-    project_->workspace_settings.backup_retention_count = retention;
+  if (gui::DrawPropertyTransaction(
+          tr("Retention Count"),
+          &project_->workspace_settings.backup_retention_count,
+          {.min = 0, .max = 10000})
+          .committed) {
     project_->Save();
   }
 
-  bool keep_daily = project_->workspace_settings.backup_keep_daily;
-  if (gui::DrawProperty("Keep Daily Snapshots", &keep_daily)) {
-    project_->workspace_settings.backup_keep_daily = keep_daily;
+  if (gui::DrawPropertyTransaction(
+          tr("Keep Daily Snapshots"),
+          &project_->workspace_settings.backup_keep_daily)
+          .committed) {
     project_->Save();
   }
 
-  int keep_days = project_->workspace_settings.backup_keep_daily_days;
-  if (gui::DrawProperty("Keep Daily Days", &keep_days,
-                        {.min = 1, .max = 3650})) {
-    project_->workspace_settings.backup_keep_daily_days = keep_days;
+  if (gui::DrawPropertyTransaction(
+          tr("Keep Daily Days"),
+          &project_->workspace_settings.backup_keep_daily_days,
+          {.min = 1, .max = 3650})
+          .committed) {
     project_->Save();
   }
 

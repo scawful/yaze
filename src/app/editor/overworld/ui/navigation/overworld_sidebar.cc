@@ -17,6 +17,7 @@
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
+#include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -93,7 +94,7 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
 
   if (ImGui::BeginChild("OverworldSidebar", ImVec2(0, 0), ImGuiChildFlags_None,
                         ImGuiWindowFlags_None)) {
-    ImGui::PushID("OverworldSidebar");
+    gui::IdScope sidebar_id("OverworldSidebar");
     if (!overworld_->is_lyra_preview() && project &&
         !project->lyra_terrain_file.empty() && current_map >= 0xA0 &&
         current_map < 0xC0 &&
@@ -119,7 +120,6 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
           "• Exits: 1 free slot (full links require ASM exit table v2)\n"
           "• Entrances: Trigger table v2 in development (Phase P2)\n"
           "• Sprites: Draft state (actor compilation needed for ROM)");
-      ImGui::PopID();
       ImGui::EndChild();
       return;
     }
@@ -128,7 +128,6 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
       ImGui::TextDisabled(tr("Current map selection is invalid."));
       ImGui::TextDisabled(
           tr("Hover or jump to a valid overworld map to continue."));
-      ImGui::PopID();
       ImGui::EndChild();
       return;
     }
@@ -180,7 +179,6 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
     if (draw_project_tools)
       draw_project_tools(current_map, game_state);
     DrawLabelPopup();
-    ImGui::PopID();
   }
   ImGui::EndChild();
 }
@@ -210,10 +208,10 @@ void OverworldSidebar::DrawQuickProperties(int current_map,
     edit_error_.clear();
   }
 
-  ImGui::PushID("OverworldAppearance");
+  gui::IdScope appearance_id("OverworldAppearance");
   // Include the target in widget IDs: an unfinished text edit must not migrate
   // to another area when cursor-follow changes the current map.
-  ImGui::PushID(property_map);
+  gui::IdScope map_id(property_map);
   if (!compact) {
     ImGui::AlignTextToFramePadding();
     ImGui::Text("Area %02X%s", property_map,
@@ -252,25 +250,26 @@ void OverworldSidebar::DrawQuickProperties(int current_map,
             ? (kind == OverworldPropertyField::kAreaGraphics ? "GFX" : "Pal")
             : label);
     ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
-    ImGui::PushID(label);
     const bool is_disabled = disabled_reason != nullptr;
-    if (is_disabled) {
-      ImGui::BeginDisabled();
-    }
-    if (gui::InputHexByte("##Value", &value, input_width, /*no_step=*/true) &&
-        !is_disabled) {
-      Apply(kind, 0, property_map, value);
-    }
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        std::string("OverworldToolbar/field:") + label, "input",
-        ImGui::GetItemID());
-    if (is_disabled) {
-      ImGui::EndDisabled();
-      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("%s", disabled_reason);
+    {
+      gui::IdScope field_id(label);
+      {
+        gui::DisabledScope disabled(is_disabled);
+        if (gui::InputHexByte("##Value", &value, input_width,
+                              /*no_step=*/true) &&
+            !is_disabled) {
+          Apply(kind, 0, property_map, value);
+        }
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            std::string("OverworldToolbar/field:") + label, "input",
+            ImGui::GetItemID());
+      }
+      if (is_disabled) {
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip("%s", disabled_reason);
+        }
       }
     }
-    ImGui::PopID();
     ImGui::EndGroup();
     if (is_disabled) {
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -299,8 +298,6 @@ void OverworldSidebar::DrawQuickProperties(int current_map,
   if (!edit_error_.empty() && !compact) {
     ImGui::TextWrapped("%s", edit_error_.c_str());
   }
-  ImGui::PopID();
-  ImGui::PopID();
 }
 
 void OverworldSidebar::DrawHeader(int current_world, int current_map,
@@ -324,14 +321,15 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
   ImGui::AlignTextToFramePadding();
   ImGui::TextDisabled("%s", current_map_lock ? "Pinned" : "Follow");
   ImGui::SameLine(0, 6);
-  ImGui::BeginDisabled(project_ == nullptr);
-  if (gui::ToolbarIconButton(ICON_MD_EDIT,
-                             project_ ? "Rename this map in the project"
-                                      : "Open a project to name maps")) {
-    label_target_ = {"Map name", "overworld_map", current_map, 2};
-    open_label_popup_ = true;
+  {
+    gui::DisabledScope disabled(project_ == nullptr);
+    if (gui::ToolbarIconButton(ICON_MD_EDIT,
+                               project_ ? "Rename this map in the project"
+                                        : "Open a project to name maps")) {
+      label_target_ = {"Map name", "overworld_map", current_map, 2};
+      open_label_popup_ = true;
+    }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
   ImGui::AlignTextToFramePadding();
   ImGui::TextDisabled("%s", metadata.area_size_label.c_str());
@@ -356,9 +354,10 @@ bool OverworldSidebar::BeginFieldTable(const char* id) {
   if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingFixedFit)) {
     return false;
   }
-  ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed,
-                          kFieldLabelWidth);
-  ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+  ImGui::TableSetupColumn(gui::ColumnLabel(tr("Label"), "label").c_str(),
+                          ImGuiTableColumnFlags_WidthFixed, kFieldLabelWidth);
+  ImGui::TableSetupColumn(gui::ColumnLabel(tr("Value"), "value").c_str(),
+                          ImGuiTableColumnFlags_WidthStretch);
   return true;
 }
 
@@ -388,22 +387,22 @@ bool OverworldSidebar::HexByteField(const char* id, const char* label,
                                     const char* disabled_reason) {
   const bool is_disabled = disabled_reason != nullptr;
   FieldLabel(label, is_disabled ? disabled_reason : tooltip);
-  ImGui::PushID(id);
-  if (is_disabled) {
-    ImGui::BeginDisabled();
+  gui::IdScope field_id(id);
+  bool changed = false;
+  {
+    gui::DisabledScope disabled(is_disabled);
+    changed =
+        gui::InputHexByte("##Value", &value, ImGui::GetContentRegionAvail().x,
+                          /*no_step=*/true) &&
+        !is_disabled;
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        std::string("OverworldSidebar/field:") + id, "input",
+        ImGui::GetItemID());
   }
-  const bool changed =
-      gui::InputHexByte("##Value", &value, ImGui::GetContentRegionAvail().x,
-                        /*no_step=*/true) &&
-      !is_disabled;
-  gui::WidgetIdRegistry::Instance().RegisterWidget(
-      std::string("OverworldSidebar/field:") + id, "input", ImGui::GetItemID());
   if (is_disabled) {
-    ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip("%s", disabled_reason);
     }
-    ImGui::PopID();
     return false;
   }
   if (changed) {
@@ -422,18 +421,18 @@ bool OverworldSidebar::HexByteField(const char* id, const char* label,
     }
     LabelContextMenu(*label_target);
   }
-  ImGui::PopID();
   return changed;
 }
 
 void OverworldSidebar::LabelContextMenu(const LabelTarget& target) {
   if (ImGui::BeginPopupContextItem("##LabelMenu")) {
-    ImGui::BeginDisabled(project_ == nullptr);
-    if (ImGui::MenuItem(ICON_MD_LABEL " Rename label...")) {
-      label_target_ = target;
-      open_label_popup_ = true;
+    {
+      gui::DisabledScope disabled(project_ == nullptr);
+      if (ImGui::MenuItem(ICON_MD_LABEL " Rename label...")) {
+        label_target_ = target;
+        open_label_popup_ = true;
+      }
     }
-    ImGui::EndDisabled();
     if (!project_) {
       ImGui::TextDisabled("%s", tr("Open a project to store labels"));
     }
@@ -528,14 +527,15 @@ void OverworldSidebar::DrawAreaSection(int property_map, int& game_state) {
 
   const LabelTarget message_label{"Message", "message", map->message_id(), 4};
   FieldLabel(tr("Message"), tr("Area name message shown on entry (hex)"));
-  ImGui::PushID("Message");
-  uint16_t message_id = map->message_id();
-  if (gui::InputHexWord("##Value", &message_id,
-                        ImGui::GetContentRegionAvail().x, /*no_step=*/true)) {
-    Apply(OverworldPropertyField::kMessageId, 0, property_map, message_id);
+  {
+    gui::IdScope message_id_scope("Message");
+    uint16_t message_id = map->message_id();
+    if (gui::InputHexWord("##Value", &message_id,
+                          ImGui::GetContentRegionAvail().x, /*no_step=*/true)) {
+      Apply(OverworldPropertyField::kMessageId, 0, property_map, message_id);
+    }
+    LabelContextMenu(message_label);
   }
-  LabelContextMenu(message_label);
-  ImGui::PopID();
   ImGui::EndTable();
 }
 
@@ -733,11 +733,11 @@ void OverworldSidebar::DrawTile16ReferenceSection() {
   static constexpr const char* kCorners[] = {"TL", "TR", "BL", "BR"};
   if (ImGui::BeginTable("##Tile16RefQuads", 5,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-    ImGui::TableSetupColumn("Q");
-    ImGui::TableSetupColumn("Tile8");
-    ImGui::TableSetupColumn("Pal");
-    ImGui::TableSetupColumn("Flip");
-    ImGui::TableSetupColumn("Type");
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Q"), "quadrant").c_str());
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Tile8"), "tile8").c_str());
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Pal"), "palette").c_str());
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Flip"), "flip").c_str());
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Type"), "type").c_str());
     ImGui::TableHeadersRow();
     for (int i = 0; i < 4; ++i) {
       const auto& q = inspection->quadrants[i];
@@ -880,34 +880,33 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
            "follow the gameplay area."));
   }
   ImGui::PushItemWidth(-FLT_MIN);
-  if (read_only_layout) {
-    ImGui::BeginDisabled();
-  }
-  const bool mode_open =
-      ImGui::BeginCombo("##ScreenAppearMode", mode_labels[appearance_mode]);
-  gui::WidgetIdRegistry::Instance().RegisterWidget(
-      absl::StrFormat("OverworldSidebar/native_screen/m%02X/mode",
-                      property_map),
-      "combo", ImGui::GetItemID());
-  if (mode_open) {
-    for (int mode = 0; mode < 3; ++mode) {
-      const bool selected = appearance_mode == mode;
-      if (ImGui::Selectable(mode_labels[mode], selected) && !read_only_layout) {
-        appearance_mode = mode;
-        Apply(OverworldPropertyField::kScreenAppearance, 0, property_map,
-              mode == 0 ? 0 : (mode == 2 ? 3 : 1));
+  {
+    gui::DisabledScope disabled(read_only_layout);
+    const bool mode_open =
+        ImGui::BeginCombo("##ScreenAppearMode", mode_labels[appearance_mode]);
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        absl::StrFormat("OverworldSidebar/native_screen/m%02X/mode",
+                        property_map),
+        "combo", ImGui::GetItemID());
+    if (mode_open) {
+      for (int mode = 0; mode < 3; ++mode) {
+        const bool selected = appearance_mode == mode;
+        if (ImGui::Selectable(mode_labels[mode], selected) &&
+            !read_only_layout) {
+          appearance_mode = mode;
+          Apply(OverworldPropertyField::kScreenAppearance, 0, property_map,
+                mode == 0 ? 0 : (mode == 2 ? 3 : 1));
+        }
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            absl::StrFormat(
+                "OverworldSidebar/native_screen/m%02X/mode_option%d",
+                property_map, mode),
+            "selectable", ImGui::GetItemID());
+        if (selected)
+          ImGui::SetItemDefaultFocus();
       }
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          absl::StrFormat("OverworldSidebar/native_screen/m%02X/mode_option%d",
-                          property_map, mode),
-          "selectable", ImGui::GetItemID());
-      if (selected)
-        ImGui::SetItemDefaultFocus();
+      ImGui::EndCombo();
     }
-    ImGui::EndCombo();
-  }
-  if (read_only_layout) {
-    ImGui::EndDisabled();
   }
   ImGui::PopItemWidth();
 
@@ -915,26 +914,23 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
     return;
   }
 
-  if (read_only_layout) {
-    ImGui::BeginDisabled();
-  }
-  if (ImGui::Button(tr(ICON_MD_RESTORE " Reset screen colors from source"),
-                    ImVec2(-FLT_MIN, 0))) {
-    if (!read_only_layout) {
-      const auto batch =
-          map_properties_system_->BuildNativeScreenColorsResetFromSource(
-              property_map);
-      if (!batch.ok()) {
-        edit_error_ = std::string(batch.status().message());
-      } else if (!batch->empty()) {
-        const auto status = map_properties_system_->ApplyPropertyEdits(
-            *batch, tr("Reset native screen colors from source"));
-        edit_error_ = status.ok() ? "" : std::string(status.message());
+  {
+    gui::DisabledScope disabled(read_only_layout);
+    if (ImGui::Button(tr(ICON_MD_RESTORE " Reset screen colors from source"),
+                      ImVec2(-FLT_MIN, 0))) {
+      if (!read_only_layout) {
+        const auto batch =
+            map_properties_system_->BuildNativeScreenColorsResetFromSource(
+                property_map);
+        if (!batch.ok()) {
+          edit_error_ = std::string(batch.status().message());
+        } else if (!batch->empty()) {
+          const auto status = map_properties_system_->ApplyPropertyEdits(
+              *batch, tr("Reset native screen colors from source"));
+          edit_error_ = status.ok() ? "" : std::string(status.message());
+        }
       }
     }
-  }
-  if (read_only_layout) {
-    ImGui::EndDisabled();
   }
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
@@ -966,7 +962,7 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
 
   bool open_color_picker = false;
   for (int r = 0; r < kRows; ++r) {
-    ImGui::PushID(r);
+    gui::IdScope row_id(r);
     for (int c = 0; c < kCols; ++c) {
       if (c > 0) {
         ImGui::SameLine(0.0f, 2.0f);
@@ -974,35 +970,30 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
       const int idx = r * kCols + c;
       const std::string path = absl::StrFormat(
           "OverworldSidebar/native_screen/m%02X/swatch%02X", property_map, idx);
-      ImGui::PushID(idx);
+      gui::IdScope swatch_id(idx);
       gfx::SnesColor snes(row[idx]);
       const bool selected = screen_color_picker_open_ &&
                             screen_color_picker_index_ == idx &&
                             screen_color_picker_map_ == property_map;
-      if (read_only_layout) {
-        ImGui::BeginDisabled();
-      }
-      if (gui::PaletteColorButton(
-              "##sw", snes, selected, false, ImVec2(kSwatch, kSwatch),
-              ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoPicker)) {
-        if (!read_only_layout) {
-          screen_color_picker_map_ = property_map;
-          screen_color_picker_index_ = idx;
-          screen_color_picker_source_ = map_context;
-          screen_color_picker_original_bgr_ = row[idx];
-          screen_color_picker_draft_bgr_ = row[idx];
-          screen_color_picker_open_ = true;
-          open_color_picker = true;
+      {
+        gui::DisabledScope disabled(read_only_layout);
+        if (gui::PaletteColorButton(
+                "##sw", snes, selected, false, ImVec2(kSwatch, kSwatch),
+                ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoPicker)) {
+          if (!read_only_layout) {
+            screen_color_picker_map_ = property_map;
+            screen_color_picker_index_ = idx;
+            screen_color_picker_source_ = map_context;
+            screen_color_picker_original_bgr_ = row[idx];
+            screen_color_picker_draft_bgr_ = row[idx];
+            screen_color_picker_open_ = true;
+            open_color_picker = true;
+          }
         }
-      }
-      if (read_only_layout) {
-        ImGui::EndDisabled();
       }
       gui::WidgetIdRegistry::Instance().RegisterWidget(path, "button",
                                                        ImGui::GetItemID());
-      ImGui::PopID();
     }
-    ImGui::PopID();
   }
 
   if (open_color_picker)
@@ -1031,24 +1022,27 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
                                          ImGuiColorEditFlags_NoAlpha;
 
       const int idx = screen_color_picker_index_;
-      ImGui::BeginDisabled(read_only_layout);
-      if (ImGui::ColorPicker4("##picker", reinterpret_cast<float*>(&im),
-                              picker_flags)) {
-        screen_color_picker_draft_bgr_ =
-            gui::ConvertImVec4ToSnesColor(im).snes();
+      bool picker_deactivated = false;
+      gui::InputHexResult hex;
+      {
+        gui::DisabledScope disabled(read_only_layout);
+        if (ImGui::ColorPicker4("##picker", reinterpret_cast<float*>(&im),
+                                picker_flags)) {
+          screen_color_picker_draft_bgr_ =
+              gui::ConvertImVec4ToSnesColor(im).snes();
+        }
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            absl::StrFormat("OverworldSidebar/native_screen/m%02X/color_picker",
+                            property_map),
+            "color_picker", ImGui::GetItemID());
+        picker_deactivated = ImGui::IsItemDeactivatedAfterEdit();
+        hex = gui::InputHexWordEx("SNES (BGR555)",
+                                  &screen_color_picker_draft_bgr_, 90.0f, true);
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            absl::StrFormat("OverworldSidebar/native_screen/m%02X/color_value",
+                            property_map),
+            "input", ImGui::GetItemID());
       }
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          absl::StrFormat("OverworldSidebar/native_screen/m%02X/color_picker",
-                          property_map),
-          "color_picker", ImGui::GetItemID());
-      const bool picker_deactivated = ImGui::IsItemDeactivatedAfterEdit();
-      const auto hex = gui::InputHexWordEx(
-          "SNES (BGR555)", &screen_color_picker_draft_bgr_, 90.0f, true);
-      gui::WidgetIdRegistry::Instance().RegisterWidget(
-          absl::StrFormat("OverworldSidebar/native_screen/m%02X/color_value",
-                          property_map),
-          "input", ImGui::GetItemID());
-      ImGui::EndDisabled();
 
       if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         ImGui::CloseCurrentPopup();

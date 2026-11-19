@@ -16,6 +16,8 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -102,7 +104,7 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
     if (!sheet.is_active()) {
       continue;
     }
-    ImGui::PushID(id);
+    gui::IdScope sheet_id(id);
     if (!sheet.texture()) {
       gfx::Arena::Get().QueueTextureCommand(
           gfx::Arena::TextureCommandType::CREATE, &sheet);
@@ -116,7 +118,6 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
       on_select(static_cast<uint8_t>(id));
       ImGui::CloseCurrentPopup();
     }
-    ImGui::PopID();
   }
   ImGui::EndChild();
   ImGui::EndPopup();
@@ -185,14 +186,11 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
 
     uint8_t area_pal = map->area_palette();
     const bool can_area_pal = can_edit(OverworldPropertyField::kAreaPalette);
-    if (!can_area_pal) {
-      ImGui::BeginDisabled();
-    }
-    if (gui::InputHexByte(tr("Area Pal"), &area_pal, 0xFF, 52.0f)) {
-      apply_prop(OverworldPropertyField::kAreaPalette, 0, area_pal);
-    }
-    if (!can_area_pal) {
-      ImGui::EndDisabled();
+    {
+      gui::DisabledScope disabled(!can_area_pal);
+      if (gui::InputHexByte(tr("Area Pal"), &area_pal, 0xFF, 52.0f)) {
+        apply_prop(OverworldPropertyField::kAreaPalette, 0, area_pal);
+      }
     }
 
     if (supports_v2) {
@@ -208,14 +206,13 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
     uint8_t main_pal = map->render_main_palette();
     const bool can_main_pal =
         custom_main_pal && can_edit(OverworldPropertyField::kMainPalette);
-    if (!can_main_pal) {
-      ImGui::BeginDisabled();
+    {
+      gui::DisabledScope disabled(!can_main_pal);
+      if (gui::InputHexByte(tr("Main Pal"), &main_pal, 0xFF, 52.0f)) {
+        apply_prop(OverworldPropertyField::kMainPalette, 0, main_pal);
+      }
     }
-    if (gui::InputHexByte(tr("Main Pal"), &main_pal, 0xFF, 52.0f)) {
-      apply_prop(OverworldPropertyField::kMainPalette, 0, main_pal);
-    }
     if (!can_main_pal) {
-      ImGui::EndDisabled();
       if (supports_v2 && !custom_main_pal &&
           ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip(
@@ -228,16 +225,13 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
     const bool can_spr_pal =
         can_edit(OverworldPropertyField::kSpritePalette, phase);
     ImGui::SameLine();
-    if (!can_spr_pal) {
-      ImGui::BeginDisabled();
-    }
-    if (gui::InputHexByte(
-            absl::StrFormat("%s P%d", tr("Spr Pal"), phase).c_str(), &spr_pal,
-            0xFF, 52.0f)) {
-      apply_prop(OverworldPropertyField::kSpritePalette, phase, spr_pal);
-    }
-    if (!can_spr_pal) {
-      ImGui::EndDisabled();
+    {
+      gui::DisabledScope disabled(!can_spr_pal);
+      if (gui::InputHexByte(
+              absl::StrFormat("%s P%d", tr("Spr Pal"), phase).c_str(), &spr_pal,
+              0xFF, 52.0f)) {
+        apply_prop(OverworldPropertyField::kSpritePalette, phase, spr_pal);
+      }
     }
 
     DrawPaletteStrip(map->current_palette());
@@ -264,14 +258,11 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
     if (custom_tile_gfx && !native_descriptor) {
       uint8_t anim = map->animated_gfx();
       const bool can_anim = can_edit(OverworldPropertyField::kAnimatedGraphics);
-      if (!can_anim) {
-        ImGui::BeginDisabled();
-      }
-      if (gui::InputHexByte(tr("Anim GFX"), &anim, 0xFF, 52.0f)) {
-        apply_prop(OverworldPropertyField::kAnimatedGraphics, 0, anim);
-      }
-      if (!can_anim) {
-        ImGui::EndDisabled();
+      {
+        gui::DisabledScope disabled(!can_anim);
+        if (gui::InputHexByte(tr("Anim GFX"), &anim, 0xFF, 52.0f)) {
+          apply_prop(OverworldPropertyField::kAnimatedGraphics, 0, anim);
+        }
       }
       ImGui::SameLine();
       ImGui::TextDisabled(tr("-> $%02X"), map->animated_sheet());
@@ -281,7 +272,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
               ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
         for (int slot = 0; slot < 8; ++slot) {
           ImGui::TableNextRow();
-          ImGui::PushID(slot);
+          gui::IdScope slot_id(slot);
 
           ImGui::TableSetColumnIndex(0);
           ImGui::Text(tr("Slot %d"), slot);
@@ -314,22 +305,17 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
             ImGui::SetTooltip(tr("Open Sheet $%02X in Graphics Editor"),
                               resolved);
           }
-
-          ImGui::PopID();
         }
         ImGui::EndTable();
       }
     } else if (!native_descriptor) {
       uint8_t area_gfx = map->area_graphics();
       const bool can_area_gfx = can_edit(OverworldPropertyField::kAreaGraphics);
-      if (!can_area_gfx) {
-        ImGui::BeginDisabled();
-      }
-      if (gui::InputHexByte(tr("Area Group"), &area_gfx, 0xFF, 52.0f)) {
-        apply_prop(OverworldPropertyField::kAreaGraphics, 0, area_gfx);
-      }
-      if (!can_area_gfx) {
-        ImGui::EndDisabled();
+      {
+        gui::DisabledScope disabled(!can_area_gfx);
+        if (gui::InputHexByte(tr("Area Group"), &area_gfx, 0xFF, 52.0f)) {
+          apply_prop(OverworldPropertyField::kAreaGraphics, 0, area_gfx);
+        }
       }
 
       if (editor->dependencies_.window_manager) {
@@ -346,7 +332,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
           area_gfx < editor->game_data_->room_blockset_ids.size()) {
         if (!core::FeatureFlags::get().kSaveGfxGroups) {
           ImGui::TextColored(
-              ImVec4(0.95f, 0.72f, 0.25f, 1.0f),
+              gui::GetWarningColor(),
               tr("Save Gfx Groups is off; group edits won't save yet."));
           ImGui::SameLine();
           if (ImGui::SmallButton(tr("Enable"))) {
@@ -361,7 +347,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
           for (int i = 0; i < 4; ++i) {
             const int slot = i + 3;
             ImGui::TableNextRow();
-            ImGui::PushID(slot);
+            gui::IdScope slot_id(slot);
 
             ImGui::TableSetColumnIndex(0);
             ImGui::Text(tr("Slot %d"), slot);
@@ -398,7 +384,6 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
               ImGui::SetTooltip(tr("Open Sheet $%02X in Graphics Editor"),
                                 resolved);
             }
-            ImGui::PopID();
           }
           ImGui::EndTable();
         }
@@ -410,7 +395,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
           ImGui::SameLine();
         }
         const uint16_t sheet = map->static_graphics(slot);
-        ImGui::PushID(100 + slot);
+        gui::IdScope slot_btn_id(100 + slot);
         if (ImGui::SmallButton(
                 absl::StrFormat("%d:$%02X", slot, sheet).c_str())) {
           editor->status_.Update(editor->OpenSheetInGraphicsEditor(sheet));
@@ -419,7 +404,6 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
           ImGui::SetTooltip(tr("Open Sheet $%02X (Slot %d) in Graphics Editor"),
                             sheet, slot);
         }
-        ImGui::PopID();
       }
     } else {
       ImGui::TextDisabled(
@@ -429,12 +413,11 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
           ImGui::SameLine();
         }
         const uint16_t sheet = map->static_graphics(slot);
-        ImGui::PushID(200 + slot);
+        gui::IdScope slot_btn_id(200 + slot);
         if (ImGui::SmallButton(
                 absl::StrFormat("%d:$%02X", slot, sheet).c_str())) {
           editor->status_.Update(editor->OpenSheetInGraphicsEditor(sheet));
         }
-        ImGui::PopID();
       }
     }
   }

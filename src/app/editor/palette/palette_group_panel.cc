@@ -20,6 +20,7 @@
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
@@ -251,13 +252,15 @@ void PaletteGroupPanel::DrawPaletteGrid() {
       (ImGui::GetContentRegionAvail().x - (columns - 1) * spacing) / columns,
       12.0f, ImGui::GetFrameHeight() * 1.35f);
   for (int i = 0; i < palette->size(); ++i) {
-    ImGui::PushID(i);
-    if (gui::PaletteColorButton("##color", (*palette)[i], i == selected_color_,
-                                IsColorModified(selected_palette_, i),
-                                ImVec2(cell, cell)))
-      selected_color_ = i;
-    gui::AutoRegisterLastItem("button", absl::StrFormat("Palette color %d", i));
-    ImGui::PopID();
+    {
+      gui::IdScope color_id(i);
+      if (gui::PaletteColorButton(
+              "##color", (*palette)[i], i == selected_color_,
+              IsColorModified(selected_palette_, i), ImVec2(cell, cell)))
+        selected_color_ = i;
+      gui::AutoRegisterLastItem("button",
+                                absl::StrFormat("Palette color %d", i));
+    }
     if ((i + 1) % columns && i + 1 < palette->size())
       ImGui::SameLine();
   }
@@ -268,25 +271,26 @@ void PaletteGroupPanel::DrawToolbar() {
   bool has_changes = gfx::PaletteManager::Get().IsGroupModified(group_name_);
 
   // Save button (primary action)
-  ImGui::BeginDisabled(!has_changes);
-  if (PrimaryButton(
-          absl::StrFormat("%s Apply to buffer", ICON_MD_SAVE).c_str())) {
-    auto status = SaveToRom();
-    if (!status.ok()) {
-      if (toast_manager_) {
-        toast_manager_->Show(absl::StrFormat("Failed to save %s: %s",
-                                             display_name_, status.message()),
-                             ToastType::kError);
+  {
+    gui::DisabledScope disabled(!has_changes);
+    if (PrimaryButton(
+            absl::StrFormat("%s Apply to buffer", ICON_MD_SAVE).c_str())) {
+      auto status = SaveToRom();
+      if (!status.ok()) {
+        if (toast_manager_) {
+          toast_manager_->Show(absl::StrFormat("Failed to save %s: %s",
+                                               display_name_, status.message()),
+                               ToastType::kError);
+        }
+      } else if (toast_manager_) {
+        toast_manager_->Show(
+            absl::StrFormat("Applied %s changes to the ROM buffer; save the "
+                            "ROM to write them to disk",
+                            display_name_),
+            ToastType::kSuccess);
       }
-    } else if (toast_manager_) {
-      toast_manager_->Show(
-          absl::StrFormat("Applied %s changes to the ROM buffer; save the ROM "
-                          "to write them to disk",
-                          display_name_),
-          ToastType::kSuccess);
     }
   }
-  ImGui::EndDisabled();
   if (!has_changes &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(tr("No palette changes to apply"));
@@ -295,11 +299,12 @@ void PaletteGroupPanel::DrawToolbar() {
   ImGui::SameLine();
 
   // Discard button (danger action)
-  ImGui::BeginDisabled(!has_changes);
-  if (DangerButton(absl::StrFormat("%s Discard", ICON_MD_UNDO).c_str())) {
-    reset_all_requested_ = true;  // same confirm as Reset All Palettes
+  {
+    gui::DisabledScope disabled(!has_changes);
+    if (DangerButton(absl::StrFormat("%s Discard", ICON_MD_UNDO).c_str())) {
+      reset_all_requested_ = true;  // same confirm as Reset All Palettes
+    }
   }
-  ImGui::EndDisabled();
   if (!has_changes &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(tr("No palette changes to discard"));
@@ -328,22 +333,24 @@ void PaletteGroupPanel::DrawToolbar() {
 
   // Undo/Redo (global operations via PaletteManager)
   bool can_undo = gfx::PaletteManager::Get().CanUndo();
-  ImGui::BeginDisabled(!can_undo);
-  if (ThemedIconButton(ICON_MD_UNDO, "Undo")) {
-    Undo();
+  {
+    gui::DisabledScope disabled(!can_undo);
+    if (ThemedIconButton(ICON_MD_UNDO, "Undo")) {
+      Undo();
+    }
   }
-  ImGui::EndDisabled();
   if (!can_undo && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(tr("Nothing to undo"));
   }
 
   ImGui::SameLine();
   bool can_redo = gfx::PaletteManager::Get().CanRedo();
-  ImGui::BeginDisabled(!can_redo);
-  if (ThemedIconButton(ICON_MD_REDO, "Redo")) {
-    Redo();
+  {
+    gui::DisabledScope disabled(!can_redo);
+    if (ThemedIconButton(ICON_MD_REDO, "Redo")) {
+      Redo();
+    }
   }
-  ImGui::EndDisabled();
   if (!can_redo && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(tr("Nothing to redo"));
   }
@@ -418,11 +425,12 @@ void PaletteGroupPanel::DrawPaletteSelector() {
 
   // Show reset button for current palette
   ImGui::SameLine();
-  ImGui::BeginDisabled(!IsPaletteModified(selected_palette_));
-  if (ThemedIconButton(ICON_MD_RESTORE, "Reset palette to original")) {
-    ResetPalette(selected_palette_);
+  {
+    gui::DisabledScope disabled(!IsPaletteModified(selected_palette_));
+    if (ThemedIconButton(ICON_MD_RESTORE, "Reset palette to original")) {
+      ResetPalette(selected_palette_);
+    }
   }
-  ImGui::EndDisabled();
 }
 
 void PaletteGroupPanel::DrawColorPicker() {
@@ -451,27 +459,31 @@ void PaletteGroupPanel::DrawColorPicker() {
   ImGui::SetNextItemWidth(
       std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 19));
   ImVec4 col = ConvertSnesColorToImVec4((*palette)[selected_color_]);
-  ImGui::BeginDisabled(picker_cancelled_ && active_picker_ == picker_id);
-  const bool changed = ImGui::ColorPicker4(
-      "##picker", &col.x,
-      ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_PickerHueWheel |
-          ImGuiColorEditFlags_DisplayRGB | ImGuiColorEditFlags_DisplayHSV);
-  const bool active = ImGui::IsItemActive();
-  // ColorPicker is a group with ID zero while idle; register its actual bounds
-  // with our stable ID so automation can discover it before starting a drag.
-  gui::WidgetIdRegistry::WidgetMetadata picker_metadata;
-  picker_metadata.label = "Palette color picker";
-  picker_metadata.window_name = ImGui::GetCurrentWindow()->Name;
-  picker_metadata.visible = ImGui::IsItemVisible();
-  picker_metadata.enabled = !picker_cancelled_;
-  const auto min = ImGui::GetItemRectMin();
-  const auto max = ImGui::GetItemRectMax();
-  picker_metadata.bounds = {min.x, min.y, max.x, max.y, true};
-  gui::WidgetIdRegistry::Instance().RegisterWidget(
-      absl::StrCat("Palette/picker:", picker_id), "color", picker_id,
-      "Drag to preview; release commits one Undo step; Escape cancels",
-      picker_metadata);
-  ImGui::EndDisabled();
+  bool changed = false;
+  bool active = false;
+  {
+    gui::DisabledScope disabled(picker_cancelled_ &&
+                                active_picker_ == picker_id);
+    changed = ImGui::ColorPicker4(
+        "##picker", &col.x,
+        ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_PickerHueWheel |
+            ImGuiColorEditFlags_DisplayRGB | ImGuiColorEditFlags_DisplayHSV);
+    active = ImGui::IsItemActive();
+    // ColorPicker is a group with ID zero while idle; register its actual bounds
+    // with our stable ID so automation can discover it before starting a drag.
+    gui::WidgetIdRegistry::WidgetMetadata picker_metadata;
+    picker_metadata.label = "Palette color picker";
+    picker_metadata.window_name = ImGui::GetCurrentWindow()->Name;
+    picker_metadata.visible = ImGui::IsItemVisible();
+    picker_metadata.enabled = !picker_cancelled_;
+    const auto min = ImGui::GetItemRectMin();
+    const auto max = ImGui::GetItemRectMax();
+    picker_metadata.bounds = {min.x, min.y, max.x, max.y, true};
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        absl::StrCat("Palette/picker:", picker_id), "color", picker_id,
+        "Drag to preview; release commits one Undo step; Escape cancels",
+        picker_metadata);
+  }
   if (!picker_cancelled_) {
     if (active &&
         (active_picker_ != picker_id || !manager.HasColorEdit(picker_id))) {
@@ -541,12 +553,14 @@ void PaletteGroupPanel::DrawColorPicker() {
   gui::AutoRegisterLastItem("button", "Restore original palette color");
 
   // Reset button
-  ImGui::BeginDisabled(!IsColorModified(selected_palette_, selected_color_));
-  if (ThemedButton(absl::StrFormat("%s Reset", ICON_MD_RESTORE).c_str(),
-                   ImVec2(-1, 0))) {
-    ResetColor(selected_palette_, selected_color_);
+  {
+    gui::DisabledScope disabled(
+        !IsColorModified(selected_palette_, selected_color_));
+    if (ThemedButton(absl::StrFormat("%s Reset", ICON_MD_RESTORE).c_str(),
+                     ImVec2(-1, 0))) {
+      ResetColor(selected_palette_, selected_color_);
+    }
   }
-  ImGui::EndDisabled();
 }
 
 void PaletteGroupPanel::DrawColorInfo() {
@@ -673,12 +687,13 @@ void PaletteGroupPanel::DrawBatchOperationsPopup() {
 
     const bool has_changes =
         gfx::PaletteManager::Get().IsGroupModified(group_name_);
-    ImGui::BeginDisabled(!has_changes);
-    if (ThemedButton("Reset All Palettes", ImVec2(-1, 0))) {
-      reset_all_requested_ = true;
-      ImGui::CloseCurrentPopup();
+    {
+      gui::DisabledScope disabled(!has_changes);
+      if (ThemedButton("Reset All Palettes", ImVec2(-1, 0))) {
+        reset_all_requested_ = true;
+        ImGui::CloseCurrentPopup();
+      }
     }
-    ImGui::EndDisabled();
     if (!has_changes &&
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip(tr("No palette changes to reset"));

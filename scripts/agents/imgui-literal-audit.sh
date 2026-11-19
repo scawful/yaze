@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Guard source occurrences for common ImGui color debt patterns.
+# Guard source occurrences for common ImGui color and unscoped-guard debt patterns.
 # This is a textual budget, not a semantic classification of every color.
-# Baselines measured on the integration branch after the Cursor second pass.
+# Baselines measured after Wave 4 UI/UX cleanup (DisabledScope / IdScope / Theme tokens).
 # Baselines are the current debt. Lower them after a migration; do not raise
-# them to admit new literals. Theme tokens and StyleColorGuard are the path.
+# them to admit new literals. Theme tokens, StyleColorGuard, DisabledScope, and
+# IdScope are the path.
 
 set -euo pipefail
 
@@ -17,10 +18,12 @@ fi
 
 # pattern|baseline
 CHECKS=(
-  "\\bImVec4\\(|45"
-  "\\bIM_COL32\\(|43"
+  "\\bImVec4\\(|37"
+  "\\bIM_COL32\\(|27"
   "\\bImGui::PushStyleColor\\(|0"
   "\\bImGui::PushStyleVar\\(|0"
+  "\\bImGui::BeginDisabled\\(|125"
+  "\\bImGui::PushID\\(|120"
 )
 
 count_pattern() {

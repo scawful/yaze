@@ -9,6 +9,9 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/core/panel_registration.h"
 #include "app/editor/overworld/panels/overworld_panel_access.h"
+#include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "zelda3/overworld/overworld_item.h"
 
@@ -167,20 +170,18 @@ void OverworldItemListPanel::Draw(bool* p_open) {
   const zelda3::OverworldItem* selected_item = ow_editor->GetSelectedItem();
   const bool has_selection = selected_item != nullptr;
 
-  if (!has_selection) {
-    ImGui::BeginDisabled();
-  }
-  if (ImGui::Button(ICON_MD_CONTENT_COPY " Duplicate", ImVec2(120.0f, 0.0f))) {
-    ow_editor->DuplicateSelectedItem();
-    selected_item = ow_editor->GetSelectedItem();
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_DELETE " Delete", ImVec2(96.0f, 0.0f))) {
-    ow_editor->DeleteSelectedItem();
-    selected_item = ow_editor->GetSelectedItem();
-  }
-  if (!has_selection) {
-    ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled(!has_selection);
+    if (ImGui::Button(ICON_MD_CONTENT_COPY " Duplicate",
+                      ImVec2(120.0f, 0.0f))) {
+      ow_editor->DuplicateSelectedItem();
+      selected_item = ow_editor->GetSelectedItem();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MD_DELETE " Delete", ImVec2(96.0f, 0.0f))) {
+      ow_editor->DeleteSelectedItem();
+      selected_item = ow_editor->GetSelectedItem();
+    }
   }
 
   ImGui::SameLine();
@@ -203,13 +204,19 @@ void OverworldItemListPanel::Draw(bool* p_open) {
                             ImGuiTableFlags_SizingStretchProp |
                             ImGuiTableFlags_ScrollY,
                         ImVec2(0.0f, 0.0f))) {
-    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 30.0f);
-    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 42.0f);
-    ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    ImGui::TableSetupColumn("Map", ImGuiTableColumnFlags_WidthFixed, 54.0f);
-    ImGui::TableSetupColumn("World XY", ImGuiTableColumnFlags_WidthFixed,
-                            118.0f);
-    ImGui::TableSetupColumn("Game XY", ImGuiTableColumnFlags_WidthFixed, 86.0f);
+    ImGui::TableSetupColumn(gui::ColumnLabel("", "select").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 30.0f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("ID"), "id").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 42.0f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Name"), "name").c_str(),
+                            ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Map"), "map").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 54.0f);
+    ImGui::TableSetupColumn(
+        gui::ColumnLabel(tr("World XY"), "world_xy").c_str(),
+        ImGuiTableColumnFlags_WidthFixed, 118.0f);
+    ImGui::TableSetupColumn(gui::ColumnLabel(tr("Game XY"), "game_xy").c_str(),
+                            ImGuiTableColumnFlags_WidthFixed, 86.0f);
     ImGui::TableHeadersRow();
 
     for (size_t visible_row = 0; visible_row < filtered_indices.size();
@@ -240,7 +247,7 @@ void OverworldItemListPanel::Draw(bool* p_open) {
 
       ImGui::TableNextColumn();
       if (item.room_map_id_ == current_map) {
-        ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.50f, 1.0f), "%02X",
+        ImGui::TextColored(gui::GetSuccessColor(), "%02X",
                            static_cast<int>(item.room_map_id_));
       } else {
         ImGui::Text("%02X", static_cast<int>(item.room_map_id_));
