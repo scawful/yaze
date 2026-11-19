@@ -6,6 +6,9 @@
 #include <fstream>
 #include <sstream>
 
+#include "app/editor/agent/play_session.h"
+#include "app/editor/agent/review_board.h"
+
 #ifdef _WIN32
 #define popen _popen
 #define pclose _pclose
@@ -34,6 +37,10 @@ ImVec4 GetStatusColor(const std::string& status) {
     return ImVec4(0.9f, 0.7f, 0.1f, 1.0f);  // Yellow
   } else if (status == "deprecated") {
     return ImVec4(0.5f, 0.5f, 0.5f, 1.0f);  // Gray
+  } else if (status == "story") {
+    return ImVec4(0.45f, 0.75f, 1.0f, 1.0f);
+  } else if (status == "warp") {
+    return ImVec4(0.75f, 0.6f, 1.0f, 1.0f);
   }
   return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
 }
@@ -45,19 +52,16 @@ std::string GetStatusBadge(const std::string& status) {
     return "[draft]";
   if (status == "deprecated")
     return "[DEPR]";
+  if (status == "story")
+    return "[STORY]";
+  if (status == "warp")
+    return "[WARP]";
   return "[???]";
 }
 
 }  // namespace
 
 OracleStateLibraryPanel::OracleStateLibraryPanel() {
-  // Default Oracle manifest path
-  const char* home = std::getenv("HOME");
-  if (home) {
-    manifest_path_ = absl::StrFormat(
-        "%s/src/hobby/oracle-of-secrets/Docs/Testing/save_state_library.json",
-        home);
-  }
   LoadManifest();
 }
 
@@ -76,72 +80,64 @@ void OracleStateLibraryPanel::RefreshLibrary() {
 
 void OracleStateLibraryPanel::LoadManifest() {
   entries_.clear();
+  const std::filesystem::path root = FindOracleProjectRoot();
+  if (!root.empty()) {
+    manifest_path_ =
+        (root / "Data" / "debug" / "save_state_library.json").string();
+  }
+  const FeatureSavestateCatalog states = LoadFeatureSavestates(root);
+  if (!states.library_root.empty() && !root.empty()) {
+    library_root_ = (root / states.library_root).string();
+  }
+  for (const FeatureSavestate& state : states.states) {
+    StateEntry entry;
+    entry.catalog_id = "savestate:" + state.id;
+    entry.id = state.id;
+    entry.kind = "savestate";
+    entry.label = state.label;
+    entry.path = state.state_path;
+    entry.status = state.status;
+    entry.location = state.location;
+    entry.tags = state.tags;
+    entries_.push_back(std::move(entry));
+  }
 
-  std::ifstream file(manifest_path_);
-  if (!file.is_open()) {
-    status_message_ = "Failed to open manifest: " + manifest_path_;
+  const std::filesystem::path debug = root / "Data" / "debug";
+  std::ifstream checkpoints_in(debug / "checkpoints.json");
+  std::ifstream warps_in(debug / "warps.json");
+  if (checkpoints_in && warps_in) {
+    const std::string checkpoints(
+        std::istreambuf_iterator<char>(checkpoints_in), {});
+    const std::string warps(std::istreambuf_iterator<char>(warps_in), {});
+    const PlayCatalog catalog = ParsePlayCatalog(checkpoints, warps);
+    auto add = [this](const PlayJump& jump) {
+      if (jump.todo)
+        return;
+      StateEntry entry;
+      entry.catalog_id = jump.kind + ":" + jump.id;
+      entry.id = jump.id;
+      entry.kind = jump.kind;
+      entry.checkpoint_id = jump.kind == "checkpoint" ? jump.id : "";
+      entry.label = jump.label;
+      entry.status = jump.kind == "checkpoint" ? "story" : "warp";
+      entry.location = jump.reason;
+      entries_.push_back(std::move(entry));
+    };
+    for (const PlayJump& jump : catalog.checkpoints)
+      add(jump);
+    for (const PlayJump& jump : catalog.entrances)
+      add(jump);
+    for (const PlayJump& jump : catalog.areas)
+      add(jump);
+  }
+
+  if (entries_.empty() && !states.errors.empty()) {
+    status_message_ = states.errors.front();
     status_is_error_ = true;
     return;
   }
-
-  try {
-    nlohmann::json data = nlohmann::json::parse(file);
-
-    if (data.contains("library_root")) {
-      library_root_ = data["library_root"].get<std::string>();
-    }
-
-    if (data.contains("entries") && data["entries"].is_array()) {
-      for (const auto& entry_json : data["entries"]) {
-        StateEntry entry;
-        entry.id = entry_json.value("id", "");
-        entry.label =
-            entry_json.value("label", entry_json.value("description", ""));
-        entry.path = entry_json.value("path", "");
-        entry.status = entry_json.value("status", "draft");
-        entry.md5 = entry_json.value("md5", "");
-        entry.captured_by = entry_json.value("captured_by", "");
-        entry.verified_by = entry_json.value("verified_by", "");
-        entry.verified_at = entry_json.value("verified_at", "");
-        entry.deprecated_reason = entry_json.value("deprecated_reason", "");
-
-        // Tags
-        if (entry_json.contains("tags") && entry_json["tags"].is_array()) {
-          for (const auto& tag : entry_json["tags"]) {
-            entry.tags.push_back(tag.get<std::string>());
-          }
-        }
-
-        // Metadata
-        if (entry_json.contains("metadata")) {
-          const auto& meta = entry_json["metadata"];
-          entry.module = meta.value("module", 0);
-          entry.room = meta.value("room", 0);
-          entry.area = meta.value("area", 0);
-          entry.indoors = meta.value("indoors", false);
-          entry.link_x = meta.value("link_x", 0);
-          entry.link_y = meta.value("link_y", 0);
-          entry.health = meta.value("health", 0);
-          entry.max_health = meta.value("max_health", 0);
-          entry.rupees = meta.value("rupees", 0);
-          entry.location = meta.value("location", "");
-          entry.summary = meta.value("summary", "");
-        } else if (entry_json.contains("gameState")) {
-          // Legacy format
-          const auto& gs = entry_json["gameState"];
-          entry.indoors = gs.value("indoors", false);
-        }
-
-        entries_.push_back(entry);
-      }
-    }
-
-    status_message_ = absl::StrFormat("Loaded %d states", entries_.size());
-    status_is_error_ = false;
-  } catch (const std::exception& e) {
-    status_message_ = absl::StrFormat("JSON parse error: %s", e.what());
-    status_is_error_ = true;
-  }
+  status_message_ = absl::StrFormat("Loaded %d jumps", entries_.size());
+  status_is_error_ = false;
 }
 
 void OracleStateLibraryPanel::SaveManifest() {
@@ -195,56 +191,41 @@ void OracleStateLibraryPanel::SaveManifest() {
 }
 
 absl::Status OracleStateLibraryPanel::LoadState(const std::string& state_id) {
-  // Find the entry
   const StateEntry* entry = nullptr;
   for (const auto& ent : entries_) {
-    if (ent.id == state_id) {
+    if (ent.catalog_id == state_id || ent.id == state_id) {
       entry = &ent;
       break;
     }
   }
   if (!entry) {
-    return absl::NotFoundError("State not found: " + state_id);
+    return absl::NotFoundError("Jump not found: " + state_id);
   }
-
-  // Use the Python CLI to load the state (supports path-based loading)
-  const char* home = std::getenv("HOME");
-  std::string socket_arg;
-  if (client_ && client_->IsConnected()) {
-    std::string path = client_->GetSocketPath();
-    std::string escaped;
-    escaped.reserve(path.size() + 2);
-    escaped += '"';
-    for (char c : path) {
-      if (c == '\\' || c == '"')
-        escaped += '\\';
-      escaped += c;
-    }
-    escaped += '"';
-    socket_arg = " --socket " + escaped;
+  if (entry->kind != "savestate") {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "%s '%s' is applied from Desktop Cheats or Android Progress. "
+        "It stays selected for in-play feedback.",
+        entry->kind == "checkpoint" ? "Checkpoint" : "Warp", entry->label));
   }
-  std::string cmd = absl::StrFormat(
-      "python3 %s/src/hobby/oracle-of-secrets/scripts/mesen2_client.py%s "
-      "lib-load %s 2>&1",
-      home ? home : "", socket_arg, state_id.c_str());
-
-  FILE* pipe = popen(cmd.c_str(), "r");
-  if (!pipe) {
-    return absl::InternalError("Failed to execute lib-load command");
+  std::shared_ptr<emu::mesen::MesenSocketClient> client = client_;
+  if (!client)
+    client = emu::mesen::MesenClientRegistry::GetClient();
+  if (!client || !client->IsConnected()) {
+    return absl::FailedPreconditionError(
+        "Connect to Mesen2 to load a savestate");
   }
-
-  char buffer[256];
-  std::string output;
-  while (fgets(buffer, sizeof(buffer), pipe)) {
-    output += buffer;
+  FeatureSavestate state;
+  state.id = entry->id;
+  state.state_path = entry->path;
+  const std::filesystem::path file =
+      ResolveFeatureSavestatePath(FindOracleProjectRoot(), state);
+  if (file.empty()) {
+    return absl::NotFoundError("Savestate path is missing for " + entry->label);
   }
-  int ret = pclose(pipe);
-
-  if (ret != 0) {
-    return absl::InternalError("lib-load failed: " + output);
+  if (auto status = client->LoadStateFile(file.string()); !status.ok()) {
+    return status;
   }
-
-  status_message_ = absl::StrFormat("Loaded: %s", entry->label.c_str());
+  status_message_ = absl::StrFormat("Loaded: %s", entry->label);
   status_is_error_ = false;
   return absl::OkStatus();
 }
@@ -320,6 +301,10 @@ void OracleStateLibraryPanel::DrawToolbar() {
   ImGui::SameLine();
   ImGui::Checkbox("Draft", &show_draft_);
   ImGui::SameLine();
+  ImGui::Checkbox("Story", &show_story_);
+  ImGui::SameLine();
+  ImGui::Checkbox("Warps", &show_warps_);
+  ImGui::SameLine();
   ImGui::Checkbox("Deprecated", &show_deprecated_);
   ImGui::SameLine();
 
@@ -365,6 +350,10 @@ void OracleStateLibraryPanel::DrawStateList() {
       continue;
     if (entry.status == "draft" && !show_draft_)
       continue;
+    if (entry.status == "story" && !show_story_)
+      continue;
+    if (entry.status == "warp" && !show_warps_)
+      continue;
     if (entry.status == "deprecated" && !show_deprecated_)
       continue;
 
@@ -396,7 +385,8 @@ void OracleStateLibraryPanel::DrawStateList() {
 
     // Context menu
     gui::ItemContextMenu(nullptr, [&]() {
-      const std::string id = entry.id;
+      const std::string id =
+          entry.catalog_id.empty() ? entry.id : entry.catalog_id;
       std::vector<gui::MenuItemSpec> items;
       items.emplace_back("Load in Mesen2", ICON_MD_PLAY_ARROW, [this, id]() {
         auto status = LoadState(id);
@@ -407,19 +397,21 @@ void OracleStateLibraryPanel::DrawStateList() {
       });
       items.back().separator_after = true;
       items.push_back(gui::CopyToClipboardItem("Copy State ID", id));
-      if (entry.status == "draft") {
-        items.emplace_back("Verify as Canon...", ICON_MD_CHECK, [this, id]() {
-          verify_target_id_ = id;
-          show_verify_dialog_ = true;
-        });
+      if (entry.kind == "savestate" && entry.status == "draft") {
+        items.emplace_back("Verify as Canon...", ICON_MD_CHECK,
+                           [this, id = entry.id]() {
+                             verify_target_id_ = id;
+                             show_verify_dialog_ = true;
+                           });
       }
-      if (entry.status != "deprecated") {
+      if (entry.kind == "savestate" && entry.status != "deprecated") {
         items.back().separator_after = true;
         // Opens the deprecate dialog, which does its own confirmation.
+        const std::string source_id = entry.id;
         items.push_back(gui::MenuItemSpec::Destructive(
             "Deprecate...", ICON_MD_DELETE,
-            [this, id]() {
-              deprecate_target_id_ = id;
+            [this, source_id]() {
+              deprecate_target_id_ = source_id;
               show_deprecate_dialog_ = true;
             },
             /*confirm=*/false));
@@ -460,34 +452,67 @@ void OracleStateLibraryPanel::DrawStateDetails() {
   ImGui::Text("%s", entry.label.c_str());
   ImGui::Separator();
 
-  // Actions
-  bool connected = client_ && client_->IsConnected();
-  if (!connected) {
-    ImGui::TextDisabled("Connect to Mesen2 to load states");
-  } else {
-    if (ImGui::Button(ICON_MD_PLAY_ARROW " Load", ImVec2(-1, 0))) {
-      auto status = LoadState(entry.id);
-      if (!status.ok()) {
-        status_message_ = std::string(status.message());
-        status_is_error_ = true;
-      }
+  if (ImGui::Button(ICON_MD_PLAY_ARROW " Load", ImVec2(-1, 0))) {
+    auto status =
+        LoadState(entry.catalog_id.empty() ? entry.id : entry.catalog_id);
+    if (!status.ok()) {
+      status_message_ = std::string(status.message());
+      status_is_error_ = true;
     }
   }
 
-  if (entry.status == "draft") {
+  if (entry.kind == "savestate" && entry.status == "draft") {
     if (ImGui::Button(ICON_MD_CHECK " Verify as Canon", ImVec2(-1, 0))) {
       verify_target_id_ = entry.id;
       show_verify_dialog_ = true;
     }
   }
 
-  if (entry.status != "deprecated") {
+  if (entry.kind == "savestate" && entry.status != "deprecated") {
     if (ImGui::Button(ICON_MD_DELETE " Deprecate", ImVec2(-1, 0))) {
       deprecate_target_id_ = entry.id;
       std::memset(deprecate_reason_, 0, sizeof(deprecate_reason_));
       show_deprecate_dialog_ = true;
     }
   }
+
+  ImGui::Separator();
+  ImGui::Text("In-play note");
+  ImGui::InputTextMultiline("##play_note", play_note_, sizeof(play_note_),
+                            ImVec2(-1, 60));
+  auto log_note = [this, &entry](const char* decision, const char* category) {
+    PlayContext play;
+    play.source = std::string(kPlaySourceYaze);
+    play.kind = entry.kind;
+    play.id = entry.id;
+    play.label = entry.label;
+    if (entry.kind == "savestate")
+      play.savestate = entry.path;
+    auto boards = DefaultReviewBoardsDirectory();
+    if (!boards.ok()) {
+      status_message_ = std::string(boards.status().message());
+      status_is_error_ = true;
+      return;
+    }
+    if (auto status =
+            AppendPlayFeedback(*boards, decision, category, play_note_, play);
+        !status.ok()) {
+      status_message_ = std::string(status.message());
+      status_is_error_ = true;
+      return;
+    }
+    status_message_ = "Logged in-play feedback";
+    status_is_error_ = false;
+    std::memset(play_note_, 0, sizeof(play_note_));
+  };
+  if (ImGui::Button("Log bug"))
+    log_note("needs_changes", "bug");
+  ImGui::SameLine();
+  if (ImGui::Button("Log review"))
+    log_note("comment", "review");
+  ImGui::SameLine();
+  if (ImGui::Button("Looks good"))
+    log_note("looks_good", "review");
 
   ImGui::Separator();
 

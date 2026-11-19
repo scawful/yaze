@@ -17,6 +17,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/time/time.h"
+#include "app/editor/agent/play_catalog.h"
 
 namespace yaze::editor {
 
@@ -99,6 +100,9 @@ struct ReviewBoardFeedbackEntry {
   std::string comment;
   std::string at_utc;
   ReviewBoardAnswerMap answers;
+  // Optional in-play jump. Omitted from feedback JSON when empty so v2
+  // boards that never set it stay byte-compatible.
+  PlayContext play;
 };
 
 struct ReviewBoard {

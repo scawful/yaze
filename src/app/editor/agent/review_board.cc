@@ -394,6 +394,18 @@ std::vector<ReviewBoardFeedbackEntry> ParseFeedbackHistory(
         !item.at("answers").is_null()) {
       entry.answers = ParseAnswersObject(item.at("answers"));
     }
+    if (item.is_object() && item.contains("play") &&
+        item.at("play").is_object()) {
+      const auto& play = item.at("play");
+      entry.play.source = Str(play, "source");
+      entry.play.savestate = Str(play, "savestate");
+      if (play.contains("jump") && play.at("jump").is_object()) {
+        const auto& jump = play.at("jump");
+        entry.play.kind = Str(jump, "kind");
+        entry.play.id = Str(jump, "id");
+        entry.play.label = Str(jump, "label");
+      }
+    }
     out.push_back(std::move(entry));
   }
   return out;
@@ -1076,12 +1088,27 @@ absl::StatusOr<std::string> BuildReviewBoardFeedback(
       }
     }
   }
-  history.push_back({{"at", entry.at_utc},
-                     {"board_sha256", board.board_sha256},
-                     {"decision", entry.decision},
-                     {"category", entry.category},
-                     {"comment", entry.comment},
-                     {"answers", serialized_answers}});
+  json history_entry = {
+      {"at", entry.at_utc},         {"board_sha256", board.board_sha256},
+      {"decision", entry.decision}, {"category", entry.category},
+      {"comment", entry.comment},   {"answers", serialized_answers}};
+  if (!entry.play.empty()) {
+    json play = json::object();
+    if (!entry.play.source.empty()) {
+      play["source"] = entry.play.source;
+    }
+    if (!entry.play.kind.empty() || !entry.play.id.empty() ||
+        !entry.play.label.empty()) {
+      play["jump"] = {{"kind", entry.play.kind},
+                      {"id", entry.play.id},
+                      {"label", entry.play.label}};
+    }
+    if (!entry.play.savestate.empty()) {
+      play["savestate"] = entry.play.savestate;
+    }
+    history_entry["play"] = std::move(play);
+  }
+  history.push_back(std::move(history_entry));
   std::string status = "commented";
   for (auto it = history.rbegin(); it != history.rend(); ++it) {
     if (!it->is_object())

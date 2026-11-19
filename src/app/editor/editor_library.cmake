@@ -2,6 +2,8 @@ set(
   YAZE_APP_EDITOR_SRC
   app/editor/cutscene/ui/window/cutscene_camera_panel.cc
   app/editor/agent/agent_chat_history_codec.cc
+  app/editor/agent/play_session.cc
+  app/editor/agent/play_catalog.cc
   app/editor/agent/review_board.cc
   app/editor/code/assembly_editor.cc
   app/editor/code/diagnostics_panel.cc

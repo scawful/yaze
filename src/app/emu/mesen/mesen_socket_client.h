@@ -351,6 +351,13 @@ class MesenSocketClient {
   absl::Status LoadState(int slot);
 
   /**
+   * @brief Load a savestate file. `allow_external` permits paths outside
+   * Mesen's save-state folder (feature states under the Oracle project).
+   */
+  absl::Status LoadStateFile(const std::string& path, bool pause = true,
+                             bool allow_external = true);
+
+  /**
    * @brief Take a screenshot
    * @return Base64-encoded PNG data
    */

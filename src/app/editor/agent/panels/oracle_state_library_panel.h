@@ -15,10 +15,13 @@ namespace editor {
  * @brief State entry from the Oracle save state library
  */
 struct StateEntry {
+  std::string catalog_id;
   std::string id;
+  std::string kind;  // savestate | checkpoint | warp
+  std::string checkpoint_id;
   std::string label;
   std::string path;
-  std::string status;  // "draft", "canon", "deprecated"
+  std::string status;  // draft | canon | deprecated | story | warp
   std::string md5;
   std::string captured_by;
   std::string verified_by;
@@ -44,11 +47,10 @@ struct StateEntry {
  * @brief ImGui panel for Oracle of Secrets save state library management
  *
  * Provides UI for:
- * - Viewing all states in the library with status badges
- * - Loading states into Mesen2 emulator
- * - Verifying and promoting draft states to canon
- * - Deprecating bad states
- * - Filtering by status and tags
+ * - Feature savestates, story checkpoints, and named warps
+ * - Loading a feature savestate into Mesen2
+ * - Logging in-play review and bug notes
+ * - Verifying and promoting draft savestates to canon
  */
 class OracleStateLibraryPanel {
  public:
@@ -106,7 +108,10 @@ class OracleStateLibraryPanel {
   bool show_deprecated_ = false;
   bool show_draft_ = true;
   bool show_canon_ = true;
+  bool show_story_ = true;
+  bool show_warps_ = false;
   char filter_text_[128] = {};
+  char play_note_[512] = {};
   char tag_filter_[64] = {};
 
   // Verification dialog state
