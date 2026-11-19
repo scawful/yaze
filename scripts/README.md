@@ -1,7 +1,7 @@
 # YAZE Scripts Index
 
 Status: ACTIVE
-Last Reviewed: 2026-09-16
+Last Reviewed: 2026-11-18
 
 Every script in `scripts/` (top level) is listed below exactly once with a
 classification. This file is an index, not a manual: run `<script> --help` for
@@ -45,7 +45,6 @@ the listed environment variable.
 | `requirements.txt` | canonical | Python dependencies for the scripts in this directory |
 | `gemini_build.sh` | compatibility | Thin wrapper that forwards to `agent_build.sh`; kept for older docs |
 | `dev_start_yaze.sh` | compatibility | Build with gRPC and launch yaze; `agent_build.sh` plus `scripts/yaze` does the same |
-| `test-linux-build.sh` | deprecated | Local Docker rehearsal of the Linux CI build. Unreferenced; Linux coverage now comes from CI and `scripts/cloud/bootstrap.sh` |
 
 ## Apple platforms
 
@@ -54,7 +53,6 @@ the listed environment variable.
 | `build-ios.sh` | canonical | Build iOS static libs via CMake and generate the Xcode project with XcodeGen |
 | `xcodebuild-ios.sh` | canonical | Build / archive / export / deploy the iOS app (`build`, `ipa`, `deploy`) |
 | `signing.env.example` | canonical | Template for `scripts/signing.env` (gitignored), auto-sourced by `xcodebuild-ios.sh` |
-| `create-macos-bundle.sh` | deprecated | Standalone `.app` bundler. Unreferenced; macOS packaging lives in `scripts/release/` and the release workflow |
 
 See [docs/public/build/quick-reference.md](../docs/public/build/quick-reference.md)
 for signing and device-deploy details, and `scripts/dev/ios-ipad-workflow.sh` for
@@ -75,8 +73,6 @@ multi-iPad deployment.
 |--------|-------|---------|
 | `install-nightly.sh` | canonical | Install a nightly build from the remote repository |
 | `install-nightly-local.sh` | canonical | Install a nightly built from the local checkout (`YAZE_NIGHTLY_*` overrides) |
-| `extract_changelog.py` | deprecated | Reads `docs/H1-changelog.md`, which no longer exists. Use `scripts/release/extract-release-notes.sh` |
-| `merge_feature.sh` | deprecated | Opinionated feature → develop → master merge helper. Unreferenced; see [git-workflow.md](../docs/public/developer/git-workflow.md) |
 
 ## Lint, hooks, and quality gates
 
@@ -89,7 +85,6 @@ multi-iPad deployment.
 | `quality_check.sh` | compatibility | Separate whole-tree clang-format/cppcheck report; advisory by default |
 | `pre-push-test.sh` / `.ps1` | compatibility | Broader pre-push sweep including symbol checks; see [pre-push-checklist.md](../docs/internal/testing/pre-push-checklist.md) |
 | `ci/check-no-compiler-launcher.sh` | canonical | Fail if a configured CMake build routes compiles through ccache or sccache; guards CodeQL, whose extractor misses cache hits |
-| `find-unsafe-array-access.sh` | deprecated | One-off static scan from the 2025 WASM bounds-checking audit, which is closed |
 
 Formatting entry points share `.clang-format-version` and pass `--style=file`.
 Shell formatting helpers discover tools through `scripts/lib/clang_tools.sh`. Use
@@ -193,11 +188,6 @@ Test strategy and labels live in [test/README.md](../test/README.md) and
 | `validate-yaze.sh` | canonical | Compare a yaze-written ROM against a golden ROM with ZScreamCLI |
 | `agent_test_suite.sh` | compatibility | Ollama/Gemini provider and tool-calling smoke tests |
 | `run_overworld_tests.sh` | compatibility | Overworld-focused test runner; `ctest` labels cover the same suites |
-| `test_dungeon_loading.sh` | deprecated | Ad-hoc dungeon room load check, unreferenced |
-| `test_gui_tools.sh` | deprecated | Ad-hoc GUI automation check, unreferenced |
-| `test_ai_features.sh` / `.ps1` | deprecated | AI feature smoke, unreferenced and overlapping `agent_test_suite.sh` |
-| `demo_agent_gui.sh` | deprecated | Demo recording helper, unreferenced |
-| `start_collab_server.sh` | deprecated | Launcher for the external `yaze-server` repository, unreferenced |
 
 ## ROM data tooling (Python)
 
@@ -223,7 +213,7 @@ paths, and its Goron Mines data already lives in
 | `agents/` | Agent coordination (`coord`), protocol audits, CI helpers, reference checkers, and their unit tests — see [agents/README.md](agents/README.md) |
 | `ai/` | Model evaluation suite (`run-model-eval.sh`, `eval-runner.py`, `compare-models.py`, `eval-tasks.yaml`) plus agent research tools (navigator, map compiler, profiler, asm tuner) |
 | `cloud/` | Cloud agent bootstrap and its tests |
-| `dev/` | Local developer workflows: `local-workflow.sh` (canonical build + deploy), iPad deployment, guardrail and smoke loops |
+| `dev/` | Local developer workflows: `local-workflow.sh` (canonical build + deploy), iPad deployment, guardrail and smoke loops. `dev/check-cmake-preset-refs.py` fails if a workflow or script names a preset that `CMakePresets.json` no longer defines |
 | `graphics/` | Art catalog packaging and `snes_fx.js` (SNES OBJ effect frames as indexed PNGs for `z3ed gfx-import`), `sprite_gfx_audit.py` (dungeon sprite sheet and palette audit) — see [graphics/README.md](graphics/README.md) |
 | `i18n/` | Translation catalog extraction and validation |
 | `package/` | Packaging entry point (`release.sh`) |

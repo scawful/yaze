@@ -73,12 +73,12 @@ YAZE uses CMake presets for consistent builds. Configure with `cmake --preset <n
 
 ### Available Presets (High Level)
 
-- **macOS**: `mac-dbg`, `mac-dbg-v`, `mac-rel`, `mac-dev`, `mac-ai`, `mac-ai-fast`, `mac-uni`, `mac-sdl3`, `mac-test`
-- **Windows**: `win-dbg`, `win-dbg-v`, `win-rel`, `win-dev`, `win-ai`, `win-z3ed`, `win-arm`, `win-arm-rel`, `win-vs-dbg`, `win-vs-rel`, `win-vs-ai`, `win-sdl3`, `win-test`
-- **Linux**: `lin-dbg`, `lin-dbg-v`, `lin-rel`, `lin-dev`, `lin-ai`, `lin-sdl3`, `lin-test`
+- **macOS**: `mac-dbg`, `mac-dbg-v`, `mac-rel`, `mac-dev`, `mac-ai`, `mac-ai-fast`, `mac-uni`, `mac-test`
+- **Windows**: `win-dbg`, `win-rel`, `win-dev`, `win-ai`, `win-z3ed`, `win-arm`, `win-vs-dbg`, `win-vs-rel`, `win-vs-ai`, `win-test`
+- **Linux**: `lin-dbg`, `lin-dbg-v`, `lin-rel`, `lin-dev`, `lin-ai`, `lin-test`
 - **iOS**: `ios-debug`, `ios-release` (device builds for the thin Xcode shell)
 - **CI**: `ci-linux`, `ci-macos`, `ci-windows`, `ci-windows-ai`
-- **WASM**: `wasm-debug`, `wasm-release`, `wasm-crash-repro`, `wasm-ai`
+- **WASM**: `wasm-debug`, `wasm-release`, `wasm-smoke`, `wasm-ai`
 
 `mac-ai-fast` prefers the Homebrew gRPC/protobuf stack for faster configure times (`brew install grpc protobuf abseil`).
 
