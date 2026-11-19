@@ -33,6 +33,7 @@ typedef int ssize_t;
 #include <regex>
 #include <sstream>
 #include <utility>
+#include <vector>
 
 #include "absl/cleanup/cleanup.h"
 #include "absl/strings/numbers.h"
@@ -1250,6 +1251,18 @@ absl::Status MesenSocketClient::SaveState(int slot) {
 absl::Status MesenSocketClient::LoadState(int slot) {
   auto result = SendCommand(
       BuildJsonCommand("LOADSTATE", {{"slot", std::to_string(slot)}}));
+  return result.status();
+}
+
+absl::Status MesenSocketClient::LoadStateFile(const std::string& path,
+                                              bool pause, bool allow_external) {
+  std::vector<std::pair<std::string, std::string>> params = {
+      {"path", path},
+      {"pause", pause ? "true" : "false"},
+  };
+  if (allow_external)
+    params.emplace_back("allow_external", "true");
+  auto result = SendCommand(BuildJsonCommand("LOADSTATE", params));
   return result.status();
 }
 
