@@ -333,7 +333,11 @@ void SettingsPanel::Draw() {
     ImGui::TableNextColumn();
     DrawCategoryNavigation(categories, false);
     ImGui::TableNextColumn();
-    DrawCategoryContent(active_category_);
+    if (ImGui::BeginChild("##SettingsContent", ImVec2(0.0f, 0.0f),
+                          ImGuiChildFlags_None)) {
+      DrawCategoryContent(active_category_);
+    }
+    ImGui::EndChild();
     ImGui::EndTable();
     return;
   }
