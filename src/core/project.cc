@@ -885,8 +885,14 @@ absl::Status YazeProject::CheckDescriptorUnchangedOnDisk() const {
   }
   auto disk_bytes = ReadDescriptorBytes(filepath);
   if (!disk_bytes.ok()) {
-    // Missing or unreadable is a write failure, not an external edit. Callers
-    // still flush drafts, then the write reports the path error.
+    std::error_code ec;
+    if (!std::filesystem::exists(filepath, ec) && !ec) {
+      return absl::FailedPreconditionError(
+          "Project descriptor changed on disk since open");
+    }
+    // Existing non-regular/unreadable target (e.g., directory at descriptor
+    // path) is a write failure, not an external edit. Callers still flush
+    // drafts, then the write reports the path error.
     return absl::OkStatus();
   }
   if (*disk_bytes != *descriptor_baseline_->bytes) {

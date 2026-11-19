@@ -596,6 +596,27 @@ TEST_F(
     EXPECT_EQ(direct.Save().code(), absl::StatusCode::kFailedPrecondition);
     EXPECT_EQ(ReadText(proj_path), external_direct);
 
+    // Direct YazeProject::Save guard must also fail closed on external deletion
+    // instead of silently recreating the deleted descriptor.
+    {
+      const fs::path deleted_proj = root_ / "DeletedGuard.yaze";
+      WriteText(deleted_proj,
+                "[project]\n"
+                "name=DeletedGuard\n"
+                "project_id=deleted_guard_1\n\n"
+                "[files]\n"
+                "rom_filename=plain.sfc\n\n"
+                "[rom]\n"
+                "role=dev\n");
+      project::YazeProject direct_deleted;
+      ASSERT_OK(direct_deleted.Open(deleted_proj.string()));
+      ASSERT_TRUE(fs::remove(deleted_proj));
+      direct_deleted.metadata.description = "write after external delete";
+      EXPECT_EQ(direct_deleted.Save().code(),
+                absl::StatusCode::kFailedPrecondition);
+      EXPECT_FALSE(fs::exists(deleted_proj));
+    }
+
     // EditorManager::SaveProject guard + modal actions.
     WriteText(proj_path,
               "[project]\n"
