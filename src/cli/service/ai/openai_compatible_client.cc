@@ -329,8 +329,9 @@ void ExtractCommandsFromText(const std::string& text,
   }
   for (absl::string_view line : absl::StrSplit(text, '\n')) {
     const std::string row(absl::StripAsciiWhitespace(line));
-    if (absl::StartsWith(row, "z3ed ")) {
-      AddCommand(commands, row);
+    const size_t command_at = row.find("z3ed ");
+    if (command_at != std::string::npos) {
+      AddCommand(commands, row.substr(command_at));
     }
   }
 }

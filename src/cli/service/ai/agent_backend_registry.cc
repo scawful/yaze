@@ -133,18 +133,29 @@ std::vector<AgentBackendStatus> ProbeAgentBackends(
   };
   const OpenAiHttpTransport transport =
       ResolveTransport(options.local_transport);
-  std::vector<std::future<AgentBackendStatus>> local_probes;
   std::vector<LocalTarget> scheduled = targets;
   if (!absl::StripAsciiWhitespace(options.custom_endpoint).empty()) {
     scheduled.push_back({kProviderOpenAiCompatible, options.custom_endpoint});
   }
+  // Injected transports are tests and must stay on the caller thread. Real
+  // HTTP probes run in parallel so a 250ms budget is not multiplied by the
+  // number of local servers.
+  if (transport) {
+    for (const LocalTarget& target : scheduled) {
+      statuses.push_back(ProbeLocal(target.provider, target.url,
+                                    options.timeout_ms, options.probe_local,
+                                    transport));
+    }
+    return statuses;
+  }
+  std::vector<std::future<AgentBackendStatus>> local_probes;
   local_probes.reserve(scheduled.size());
   for (const LocalTarget& target : scheduled) {
     local_probes.push_back(std::async(
-        std::launch::async, [target, timeout = options.timeout_ms,
-                             probe = options.probe_local, transport] {
+        std::launch::async,
+        [target, timeout = options.timeout_ms, probe = options.probe_local] {
           return ProbeLocal(target.provider, target.url, timeout, probe,
-                            transport);
+                            OpenAiHttpTransport{});
         }));
   }
   for (auto& probe : local_probes) {

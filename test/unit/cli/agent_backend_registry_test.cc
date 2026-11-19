@@ -63,7 +63,7 @@ OpenAiHttpTransport PresetTransport() {
       return OkJson(
           R"({"model":"llama3:8b","choices":[{"message":{
             "role":"assistant",
-            "content":"Use z3ed dungeon-describe-room --room=1",
+            "content":"Inspect the entrance.\nz3ed dungeon-describe-room --room=1",
             "reasoning_content":"room one is a good sample"
           }}],"usage":{"prompt_tokens":3,"completion_tokens":2}})");
     }
@@ -169,16 +169,15 @@ TEST(AgentBackendRegistryTest, ProbeListsHarnessesAndLocalServersOffline) {
 
 TEST(AgentBackendCommandTest, BackendsAndAskHandlersUseMockTransport) {
   ScopedBackendTransport transport(PresetTransport());
-  RegisterAgentBackendCommands();
 
   std::string listed;
-  auto list_status = CommandRegistry::Instance().Execute(
-      "agent-backends",
-      {"--format=json", "--timeout-ms=50",
-       "--custom-url=http://127.0.0.1:9/v1"},
-      nullptr, &listed);
+  AgentBackendsCommandHandler backends;
+  auto list_status = backends.Run({"--format=json", "--timeout-ms=50",
+                                   "--custom-url=http://127.0.0.1:9/v1"},
+                                  nullptr, &listed);
   ASSERT_TRUE(list_status.ok()) << list_status;
-  const json list_body = json::parse(listed);
+  const json list_body = json::parse(listed, nullptr, false);
+  ASSERT_FALSE(list_body.is_discarded());
   EXPECT_EQ(list_body["count"].get<int>(), 9);
   ASSERT_TRUE(list_body["backends"].is_array());
   bool saw_ollama = false;
@@ -187,6 +186,8 @@ TEST(AgentBackendCommandTest, BackendsAndAskHandlersUseMockTransport) {
       saw_ollama = true;
       EXPECT_EQ(backend["kind"], "local_openai_server");
       EXPECT_TRUE(backend["reachable"].get<bool>());
+      ASSERT_TRUE(backend["models"].is_array());
+      ASSERT_FALSE(backend["models"].empty());
       EXPECT_EQ(backend["models"][0]["quantization"], "Q4_K_M");
     }
   }
@@ -199,7 +200,8 @@ TEST(AgentBackendCommandTest, BackendsAndAskHandlersUseMockTransport) {
        "--format=json"},
       &asked);
   ASSERT_TRUE(ask_status.ok()) << ask_status;
-  const json ask_body = json::parse(asked);
+  const json ask_body = json::parse(asked, nullptr, false);
+  ASSERT_FALSE(ask_body.is_discarded());
   EXPECT_EQ(ask_body["provider"], kProviderOllama);
   EXPECT_EQ(ask_body["model"], "llama3:8b");
   EXPECT_THAT(ask_body["text_response"].get<std::string>(),
@@ -207,7 +209,9 @@ TEST(AgentBackendCommandTest, BackendsAndAskHandlersUseMockTransport) {
   EXPECT_THAT(ask_body["reasoning"].get<std::string>(),
               testing::HasSubstr("room one"));
   ASSERT_TRUE(ask_body["commands"].is_array());
-  EXPECT_EQ(ask_body["commands"][0], "dungeon-describe-room --room=1");
+  ASSERT_FALSE(ask_body["commands"].empty());
+  EXPECT_EQ(ask_body["commands"][0].get<std::string>(),
+            "dungeon-describe-room --room=1");
   EXPECT_TRUE(ask_body.contains("latency_seconds"));
 
   std::string text_out;
@@ -221,6 +225,14 @@ TEST(AgentBackendCommandTest, BackendsAndAskHandlersUseMockTransport) {
       {"ask", "--provider=ollama", "--format=json"}, nullptr);
   EXPECT_FALSE(missing.ok());
   EXPECT_THAT(std::string(missing.message()), testing::HasSubstr("--prompt"));
+}
+
+TEST(AgentBackendCommandTest, RegistersBackendCommands) {
+  RegisterAgentBackendCommands();
+  EXPECT_NE(CommandRegistry::Instance().Get("agent-backends"), nullptr);
+  EXPECT_NE(CommandRegistry::Instance().Get("agent-ask"), nullptr);
+  RegisterAgentBackendCommands();
+  EXPECT_NE(CommandRegistry::Instance().Get("agent-backends"), nullptr);
 }
 
 }  // namespace
