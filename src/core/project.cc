@@ -884,7 +884,12 @@ absl::Status YazeProject::CheckDescriptorUnchangedOnDisk() const {
     return absl::OkStatus();
   }
   auto disk_bytes = ReadDescriptorBytes(filepath);
-  if (!disk_bytes.ok() || *disk_bytes != *descriptor_baseline_->bytes) {
+  if (!disk_bytes.ok()) {
+    // Missing or unreadable is a write failure, not an external edit. Callers
+    // still flush drafts, then the write reports the path error.
+    return absl::OkStatus();
+  }
+  if (*disk_bytes != *descriptor_baseline_->bytes) {
     return absl::FailedPreconditionError(
         "Project descriptor changed on disk since open");
   }
