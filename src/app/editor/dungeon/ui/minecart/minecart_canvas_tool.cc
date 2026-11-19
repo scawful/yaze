@@ -6,7 +6,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
-#include "app/gui/core/agent_theme.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
 
@@ -92,7 +92,7 @@ bool MinecartCanvasTool::Draw(const gui::CanvasRuntime& rt,
   // CanvasRuntime::canvas_sz is unscaled; match the canvas InvisibleButton.
   const ImVec2 clip_max(rt.canvas_p0.x + rt.canvas_sz.x * transform.scale(),
                         rt.canvas_p0.y + rt.canvas_sz.y * transform.scale());
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const auto mouse = ImGui::GetMousePos();
   const auto room_point = transform.ScreenToRoomPixels(mouse);
   const bool inside = rt.hovered && room_point.x >= 0 && room_point.x < 512 &&
@@ -113,7 +113,7 @@ bool MinecartCanvasTool::Draw(const gui::CanvasRuntime& rt,
       if (inside && dx * dx + dy * dy <= radius * radius)
         hovered = start.id;
       const auto color = ImGui::GetColorU32(start.id == binding.selected
-                                                ? theme.status_warning
+                                                ? theme.agent.status_warning
                                                 : theme.selection_primary);
       rt.draw_list->AddCircleFilled(center, radius, color);
       rt.draw_list->AddText(ImVec2(center.x + radius + 3, center.y - 7),
@@ -176,8 +176,8 @@ bool MinecartCanvasTool::Draw(const gui::CanvasRuntime& rt,
       const auto b = transform.RoomPixelsToScreen(ImVec2(x + 16, y + 16));
       rt.draw_list->AddRect(
           a, b,
-          ImGui::GetColorU32(validity.ok() ? theme.status_success
-                                           : theme.status_error),
+          ImGui::GetColorU32(validity.ok() ? theme.agent.status_success
+                                           : theme.agent.status_error),
           0.0f, 3.0f);
       rt.draw_list->PopClipRect();
     }

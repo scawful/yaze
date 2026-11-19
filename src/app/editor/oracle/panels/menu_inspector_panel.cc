@@ -6,7 +6,7 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/core/panel_registration.h"
-#include "app/gui/core/agent_theme.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
 
@@ -96,7 +96,7 @@ void OracleMenuInspectorPanel::DrawSummary() const {
 }
 
 void OracleMenuInspectorPanel::DrawBinsTab() {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   ImGui::Checkbox(tr("Missing bins only"), &bins_missing_only_);
 
   if (ImGui::BeginTable("oracle_menu_bins_table", 6,
@@ -126,8 +126,8 @@ void OracleMenuInspectorPanel::DrawBinsTab() {
       ImGui::Text("%llu", static_cast<unsigned long long>(entry.size_bytes));
       ImGui::TableSetColumnIndex(3);
       ImGui::TextColored(
-          entry.exists ? theme.status_success : theme.status_error, "%s",
-          entry.exists ? "OK" : "MISSING");
+          entry.exists ? theme.agent.status_success : theme.agent.status_error,
+          "%s", entry.exists ? "OK" : "MISSING");
       ImGui::TableSetColumnIndex(4);
       ImGui::TextUnformatted(entry.asm_path.c_str());
       ImGui::TableSetColumnIndex(5);
@@ -298,12 +298,12 @@ void OracleMenuInspectorPanel::DrawComponentsTab() {
 }
 
 void OracleMenuInspectorPanel::Draw(bool* /*p_open*/) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   EnsureProjectPath();
   DrawToolbar();
 
   if (!last_error_.empty()) {
-    ImGui::TextColored(theme.status_error, "%s", last_error_.c_str());
+    ImGui::TextColored(theme.agent.status_error, "%s", last_error_.c_str());
     return;
   }
 

@@ -429,11 +429,6 @@ class ThemeManager {
   Theme preview_original_theme_;
   std::string preview_original_name_;
 
-  // True while InitializeBuiltInThemes is constructing the singleton. Guards
-  // ApplyClassicYazeTheme from calling AgentUI::RefreshTheme, which would
-  // recursively re-enter ThemeManager::Get() and abort on __cxa_guard_acquire.
-  bool initializing_built_ins_ = false;
-
   // Smooth transition state (lerps ImGui colors per-frame)
   bool transitioning_ = false;
   float transition_progress_ = 0.0f;
@@ -465,6 +460,9 @@ class ThemeManager {
   std::string GetThemesDirectory() const;
   std::string GetUserThemesDirectory() const;  // Returns ~/.yaze/themes/
 };
+
+// Constructs the structured Classic YAZE palette used alongside ColorsYaze().
+Theme BuildClassicYazeTheme();
 
 // Global convenience functions for easy theme color access
 // Material Design color accessors - global convenience functions

@@ -3,7 +3,6 @@
 #include <limits>
 #include <vector>
 
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/theme_manager.h"
@@ -53,7 +52,6 @@ TEST(OverworldEntityRendererTest,
   int tex_w = 0, tex_h = 0;
   io.Fonts->GetTexDataAsRGBA32(&pixels, &tex_w, &tex_h);
   gui::ThemeManager::Get().ApplyClassicYazeTheme();
-  AgentUI::RefreshTheme();
 
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());

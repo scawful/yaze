@@ -330,7 +330,7 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
   const ImVec2 chrome_icon_size = gui::IconSize::Small();
   ImGui::SameLine(ImGui::GetCursorPosX() + avail_width - chrome_icon_size.x);
   if (gui::TransparentIconButton(ICON_MD_CHEVRON_LEFT, chrome_icon_size,
-                                 "Collapse Sidebar", false, ImVec4(0, 0, 0, 0),
+                                 "Collapse Sidebar", false, ImVec4{},
                                  "window_sidebar", "collapse_side_panel")) {
     window_manager_.SetSidebarExpanded(false);
   }

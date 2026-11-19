@@ -536,8 +536,8 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   };
   const ImGuiStyle original_style = ImGui::GetStyle();
   for (const float scale : {1.0f, 1.25f, 1.5f}) {
-    io.FontGlobalScale = scale;
     ImGui::GetStyle() = original_style;
+    ImGui::GetStyle().FontScaleMain = scale;
     ImGui::GetStyle().ScaleAllSizes(scale);
     // Test the rendered result despite a text-button alignment inherited from
     // the host. A style-only assertion cannot detect the Material baseline.
@@ -2330,7 +2330,7 @@ TEST_F(DungeonWorkbenchObjectSizeUiTest,
     SCOPED_TRACE(id);
     object_ = zelda3::RoomObject(id, 8, 9, 3, 1);
     for (float scale : {1.0f, 1.5f}) {
-      ImGui::GetIO().FontGlobalScale = scale;
+      ImGui::GetStyle().FontScaleMain = scale;
       for (float width : {200.0f, 320.0f, 500.0f}) {
         DrawFrame(width);
         DrawFrame(width);

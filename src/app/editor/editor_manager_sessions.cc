@@ -82,7 +82,7 @@ void EditorManager::ApplyCurrentProjectRuntimeContext() {
     user_settings_.ClearWorkspaceOverrides();
   }
   if (ImGui::GetCurrentContext() != nullptr) {
-    ImGui::GetIO().FontGlobalScale = user_settings_.prefs().font_global_scale;
+    ImGui::GetStyle().FontScaleMain = user_settings_.prefs().font_global_scale;
   }
 
   core::RomSettings::Get().SetAddressOverrides(
@@ -146,7 +146,7 @@ bool EditorManager::RestoreProjectContextForSession(RomSession* session) {
       // changes made with no ROM open.
       user_settings_.ClearWorkspaceOverrides();
       if (ImGui::GetCurrentContext() != nullptr) {
-        ImGui::GetIO().FontGlobalScale =
+        ImGui::GetStyle().FontScaleMain =
             user_settings_.prefs().font_global_scale;
       }
       RestoreProjectEditingStateForSession(nullptr);

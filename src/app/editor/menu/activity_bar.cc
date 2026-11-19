@@ -290,8 +290,7 @@ void ActivityBar::DrawActivityBarStrip(
     // Global Search / Command Palette at top
     if (gui::TransparentIconButton(ICON_MD_SEARCH, gui::IconSize::ActivityBar(),
                                    "Global Search (Ctrl+Shift+F)", false,
-                                   ImVec4(0, 0, 0, 0), "activity_bar",
-                                   "search")) {
+                                   ImVec4{}, "activity_bar", "search")) {
       window_manager_.TriggerShowSearch();
     }
 
@@ -521,8 +520,8 @@ void ActivityBar::DrawActivityBarStrip(
   ImGui::SetCursorPosY(viewport_height - 48.0f);
 
   if (gui::TransparentIconButton(ICON_MD_MORE_HORIZ, gui::IconSize::Large(),
-                                 nullptr, false, ImVec4(0, 0, 0, 0),
-                                 "activity_bar", "more_actions")) {
+                                 nullptr, false, ImVec4{}, "activity_bar",
+                                 "more_actions")) {
     ImGui::OpenPopup("ActivityBarMoreMenu");
   }
 

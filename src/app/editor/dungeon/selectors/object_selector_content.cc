@@ -17,11 +17,11 @@
 #include "imgui/imgui.h"
 
 // Project headers
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_selection_snapshot.h"
 #include "app/editor/dungeon/interaction/ghost_preview_feedback.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/dungeon_limits.h"
@@ -259,7 +259,7 @@ void ObjectSelectorContent::DrawObjectSelector(float minimum_grid_height) {
 
 void ObjectSelectorContent::DrawInteractionSummary(
     bool show_placement_summary) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   auto* viewer = ResolveCanvasViewer();
   const auto snapshot = viewer != nullptr
                             ? BuildDungeonSelectionSnapshot(
@@ -271,7 +271,7 @@ void ObjectSelectorContent::DrawInteractionSummary(
   if (!last_placement_error_.empty()) {
     double elapsed = ImGui::GetTime() - placement_error_time_;
     if (!toast_manager_ && elapsed < kPlacementErrorDuration) {
-      ImGui::TextColored(theme.status_error, ICON_MD_WARNING " %s",
+      ImGui::TextColored(theme.agent.status_error, ICON_MD_WARNING " %s",
                          last_placement_error_.c_str());
       drew_primary_status = true;
     } else if (elapsed >= kPlacementErrorDuration) {
@@ -290,7 +290,7 @@ void ObjectSelectorContent::DrawInteractionSummary(
     if (drew_primary_status) {
       ImGui::Spacing();
     }
-    ImGui::TextColored(theme.status_warning,
+    ImGui::TextColored(theme.agent.status_warning,
                        ICON_MD_ADD_CIRCLE " Queued 0x%03X %s", preview->id_,
                        zelda3::GetObjectName(preview->id_).c_str());
     const char* cancel_label = ICON_MD_CANCEL " Cancel";
@@ -317,12 +317,12 @@ void ObjectSelectorContent::DrawInteractionSummary(
       available.x >= 420.0f && available.y >= 260.0f;
   if (!is_placing && show_secondary_status &&
       snapshot.kind == DungeonSelectionKind::ObjectSingle) {
-    ImGui::TextColored(theme.status_success,
+    ImGui::TextColored(theme.agent.status_success,
                        ICON_MD_CHECK_CIRCLE " 1 object selected");
     DrawInlineInspectButton(open_object_editor_callback_);
   } else if (!is_placing && show_secondary_status &&
              snapshot.kind == DungeonSelectionKind::ObjectMulti) {
-    ImGui::TextColored(theme.status_success,
+    ImGui::TextColored(theme.agent.status_success,
                        ICON_MD_SELECT_ALL " %zu objects selected",
                        snapshot.count);
     DrawInlineInspectButton(open_object_editor_callback_);
@@ -330,14 +330,14 @@ void ObjectSelectorContent::DrawInteractionSummary(
              (snapshot.kind == DungeonSelectionKind::Door ||
               snapshot.kind == DungeonSelectionKind::Sprite ||
               snapshot.kind == DungeonSelectionKind::Item)) {
-    ImGui::TextColored(theme.status_success,
+    ImGui::TextColored(theme.agent.status_success,
                        ICON_MD_MANAGE_SEARCH " 1 %s selected",
                        GetDungeonSelectionKindLabel(snapshot.kind));
     DrawInlineInspectButton(open_object_editor_callback_);
   } else if (!is_placing && show_secondary_status &&
              (snapshot.kind == DungeonSelectionKind::EntityMulti ||
               snapshot.kind == DungeonSelectionKind::Mixed)) {
-    ImGui::TextColored(theme.status_success, ICON_MD_SELECT_ALL " %s",
+    ImGui::TextColored(theme.agent.status_success, ICON_MD_SELECT_ALL " %s",
                        GetDungeonSelectionSummaryText(snapshot).c_str());
     DrawInlineInspectButton(open_object_editor_callback_);
   }
@@ -370,16 +370,16 @@ void ObjectSelectorContent::DrawInteractionSummary(
                            bool exact_capacity_warning) -> ImVec4 {
       if (exact_capacity_warning) {
         return GetPlacementSummaryColor(theme, count, max_val,
-                                        theme.text_secondary_gray);
+                                        theme.text_secondary);
       }
       float ratio = static_cast<float>(count) / static_cast<float>(max_val);
       if (ratio >= 1.0f) {
-        return theme.status_error;
+        return theme.agent.status_error;
       }
       if (ratio >= 0.75f) {
-        return theme.status_warning;
+        return theme.agent.status_warning;
       }
-      return theme.text_secondary_gray;
+      return theme.text_secondary;
     };
 
     zelda3::DungeonValidator validator;
@@ -400,7 +400,8 @@ void ObjectSelectorContent::DrawInteractionSummary(
 
     if (!result.errors.empty() || !result.warnings.empty()) {
       ImGui::TextColored(
-          result.errors.empty() ? theme.status_warning : theme.status_error,
+          result.errors.empty() ? theme.agent.status_warning
+                                : theme.agent.status_error,
           tr("%s %zu issue%s"),
           result.errors.empty() ? ICON_MD_WARNING : ICON_MD_ERROR,
           result.errors.size() + result.warnings.size(),
@@ -408,11 +409,11 @@ void ObjectSelectorContent::DrawInteractionSummary(
       if (ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         for (const auto& err : result.errors) {
-          ImGui::TextColored(theme.status_error, ICON_MD_ERROR " %s",
+          ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR " %s",
                              err.c_str());
         }
         for (const auto& warn : result.warnings) {
-          ImGui::TextColored(theme.status_warning, ICON_MD_WARNING " %s",
+          ImGui::TextColored(theme.agent.status_warning, ICON_MD_WARNING " %s",
                              warn.c_str());
         }
         ImGui::EndTooltip();

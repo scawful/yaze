@@ -124,7 +124,7 @@ bool ItemEditorPanel::CanEditRoom() const {
 }
 
 void ItemEditorPanel::DrawPlacementControls() {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   // Follow canvas cancellation and selection instead of a stale panel mode.
   placement_mode_ =
       HasMatchingViewer() &&
@@ -136,7 +136,7 @@ void ItemEditorPanel::DrawPlacementControls() {
                             .GetItemId();
     const char* item_name =
         GetDungeonPotItemName(static_cast<uint8_t>(selected_item_id_));
-    ImGui::TextColored(theme.status_warning,
+    ImGui::TextColored(theme.agent.status_warning,
                        ICON_MD_PLACE " Placing: %s (0x%02X)", item_name,
                        selected_item_id_);
     if (ImGui::SmallButton(ICON_MD_CANCEL " Cancel")) {
@@ -146,7 +146,7 @@ void ItemEditorPanel::DrawPlacementControls() {
       }
     }
   } else {
-    ImGui::TextColored(theme.text_secondary_gray,
+    ImGui::TextColored(theme.text_secondary,
                        ICON_MD_INFO " Select an item to place");
   }
 }
@@ -173,7 +173,7 @@ ItemEditorPanel::GetOrCreateItemPreview(uint8_t item_id,
 
 void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
   const bool can_edit = CanEditRoom();
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   auto& room = (*rooms_)[*current_room_id_];
   const auto sprite_colors = zelda3::BuildDungeonSpriteRenderPalette(
       room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
@@ -214,7 +214,7 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
       std::optional<gui::StyleColorGuard> selected_guard;
       if (is_selected) {
         selected_guard.emplace(ImGuiCol_Button,
-                               theme.dungeon_selection_primary);
+                               theme.dungeon.selection_primary);
       }
       picked = ImGui::Button("##item_btn", ImVec2(item_size, item_size));
       gui::AutoRegisterLastItem("button",
@@ -247,17 +247,16 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
                      (preview_max.x - preview_min.x - icon_size.x) * 0.5f,
                  preview_min.y +
                      (preview_max.y - preview_min.y - icon_size.y) * 0.5f),
-          ImGui::GetColorU32(theme.text_secondary_gray), icon);
+          ImGui::GetColorU32(theme.text_secondary), icon);
     }
 
     const std::string id_text = absl::StrFormat("%02X", i);
     const ImVec2 id_size = ImGui::CalcTextSize(id_text.c_str());
-    draw_list->AddText(
-        ImVec2(p0.x + (item_size - id_size.x) * 0.5f,
-               p0.y + item_size - id_size.y - 1.0f),
-        ImGui::GetColorU32(is_selected ? theme.text_primary
-                                       : theme.text_secondary_gray),
-        id_text.c_str());
+    draw_list->AddText(ImVec2(p0.x + (item_size - id_size.x) * 0.5f,
+                              p0.y + item_size - id_size.y - 1.0f),
+                       ImGui::GetColorU32(is_selected ? theme.text_primary
+                                                      : theme.text_secondary),
+                       id_text.c_str());
 
     ImGui::LogText("%s (0x%02X)\n",
                    GetDungeonPotItemName(static_cast<uint8_t>(i)),
@@ -273,7 +272,7 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
       ImVec2 min = p0;
       ImVec2 max = ImVec2(p0.x + item_size, p0.y + item_size);
       ImU32 sel_color =
-          ImGui::ColorConvertFloat4ToU32(theme.dungeon_selection_primary);
+          ImGui::ColorConvertFloat4ToU32(theme.dungeon.selection_primary);
       draw_list->AddRect(min, max, sel_color, 2.0f, 2.0f);
     }
 
@@ -292,7 +291,7 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
 }
 
 void ItemEditorPanel::DrawRoomItems() {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   auto& room = (*rooms_)[*current_room_id_];
   const auto& items = room.GetPotItems();
   int selected_item_index = -1;
@@ -314,7 +313,7 @@ void ItemEditorPanel::DrawRoomItems() {
   }
 
   if (items.empty()) {
-    ImGui::TextColored(theme.text_secondary_gray,
+    ImGui::TextColored(theme.text_secondary,
                        ICON_MD_INFO " No items in this room");
     return;
   }
@@ -379,17 +378,16 @@ void ItemEditorPanel::DrawRoomItems() {
     if (!drew_preview) {
       const char* icon = GetItemTypeIcon(item.item);
       draw_list->AddText(ImVec2(preview_min.x + 4.0f, preview_min.y + 3.0f),
-                         ImGui::GetColorU32(theme.text_secondary_gray), icon);
+                         ImGui::GetColorU32(theme.text_secondary), icon);
     }
 
     const char* item_name = GetDungeonPotItemName(item.item);
     const std::string row_label =
         absl::StrFormat("[%zu] %s (0x%02X)", i, item_name, item.item);
-    draw_list->AddText(
-        ImVec2(p0.x + 28.0f, p0.y + 4.0f),
-        ImGui::GetColorU32(is_selected ? theme.text_primary
-                                       : theme.text_secondary_gray),
-        row_label.c_str());
+    draw_list->AddText(ImVec2(p0.x + 28.0f, p0.y + 4.0f),
+                       ImGui::GetColorU32(is_selected ? theme.text_primary
+                                                      : theme.text_secondary),
+                       row_label.c_str());
 
     const std::string coords_label =
         absl::StrFormat("@ (%d,%d)", item.GetTileX(), item.GetTileY());
@@ -398,7 +396,7 @@ void ItemEditorPanel::DrawRoomItems() {
         ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x -
                    coords_size.x - 4.0f,
                p0.y + 4.0f),
-        ImGui::GetColorU32(theme.text_secondary_gray), coords_label.c_str());
+        ImGui::GetColorU32(theme.text_secondary), coords_label.c_str());
 
     ImGui::PopID();
   }
@@ -406,19 +404,19 @@ void ItemEditorPanel::DrawRoomItems() {
 }
 
 ImVec4 ItemEditorPanel::GetItemTypeColor(int item_id,
-                                         const AgentUITheme& theme) const {
+                                         const gui::Theme& theme) const {
   if (item_id == 0 || item_id == 22) {
-    return theme.dungeon_object_default;  // Gray for "Nothing"
+    return theme.dungeon.object_default;  // Gray for "Nothing"
   } else if (item_id >= 1 && item_id <= 7) {
-    return theme.dungeon_sprite_layer0;  // Green for rupees/items
+    return theme.dungeon.sprite_layer0;  // Green for rupees/items
   } else if (item_id == 8) {
-    return theme.dungeon_object_chest;  // Gold for key
+    return theme.dungeon.object_chest;  // Gold for key
   } else if (item_id >= 15 && item_id <= 17) {
-    return theme.status_error;  // Red for enemies
+    return theme.agent.status_error;  // Red for enemies
   } else if (item_id >= 23 && item_id <= 27) {
-    return theme.dungeon_object_stairs;  // Yellow for special
+    return theme.dungeon.object_stairs;  // Yellow for special
   }
-  return theme.dungeon_object_pot;  // Pot color for default
+  return theme.dungeon.object_pot;  // Pot color for default
 }
 
 const char* ItemEditorPanel::GetItemTypeIcon(int item_id) const {

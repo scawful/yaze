@@ -344,7 +344,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
 
   void SetFontGlobalScale(float scale) {
     user_settings_.prefs().font_global_scale = scale;
-    ImGui::GetIO().FontGlobalScale = scale;
+    ImGui::GetStyle().FontScaleMain = scale;
     auto status = user_settings_.Save();
     if (!status.ok()) {
       LOG_WARN("EditorManager", "Failed to save user settings: %s",

@@ -9,8 +9,8 @@
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "app/gfx/resource/arena.h"
-#include "app/gui/core/agent_theme.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "dungeon_coordinates.h"
@@ -387,7 +387,7 @@ void DungeonCanvasViewer::DrawRoomCanvasOverlays(const gui::CanvasRuntime& rt,
     if (show_tracks && !tracks.empty()) {
       ImDrawList* draw_list = ImGui::GetWindowDrawList();
       const ImVec2 canvas_pos = room_origin;
-      const auto& theme = AgentUI::GetTheme();
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
       const int active_track =
           minecart_track_panel_->IsPickingCoordinates()
               ? minecart_track_panel_->GetPickingTrackIndex()
@@ -401,7 +401,7 @@ void DungeonCanvasViewer::DrawRoomCanvasOverlays(const gui::CanvasRuntime& rt,
 
         ImVec4 marker_color = theme.selection_primary;
         if (track.id == active_track) {
-          marker_color = theme.status_warning;
+          marker_color = theme.agent.status_warning;
         }
 
         const float px = static_cast<float>(local->first + 8) * scale;
@@ -437,17 +437,17 @@ void DungeonCanvasViewer::DrawRoomCanvasOverlays(const gui::CanvasRuntime& rt,
     const float player_y =
         static_cast<float>(static_cast<int>(camera.player_y) - room_base_y);
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    const auto& theme = AgentUI::GetTheme();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     const auto validation = ValidateDungeonEntranceCamera(camera);
     const ImVec4 diagnostic_color =
-        !validation.geometry_valid()    ? theme.status_error
-        : !validation.matches_derived() ? theme.status_warning
+        !validation.geometry_valid()    ? theme.agent.status_error
+        : !validation.matches_derived() ? theme.agent.status_warning
                                         : theme.selection_primary;
     const ImU32 camera_fill = ImGui::GetColorU32(ImVec4(
         diagnostic_color.x, diagnostic_color.y, diagnostic_color.z, 0.10f));
     const ImU32 camera_border = ImGui::GetColorU32(ImVec4(
         diagnostic_color.x, diagnostic_color.y, diagnostic_color.z, 0.90f));
-    const ImU32 marker_color = ImGui::GetColorU32(theme.status_warning);
+    const ImU32 marker_color = ImGui::GetColorU32(theme.agent.status_warning);
     const ImVec2 room_max(room_origin.x + 512.0f * scale,
                           room_origin.y + 512.0f * scale);
     const ImVec2 camera_min(room_origin.x + camera_x * scale,

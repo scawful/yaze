@@ -1064,7 +1064,7 @@ void SettingsPanel::DrawAppearanceSettings() {
     float scale = user_settings_->prefs().font_global_scale;
     if (ImGui::SliderFloat("##global_font_scale", &scale, 0.5f, 2.0f, "%.2f")) {
       user_settings_->prefs().font_global_scale = scale;
-      ImGui::GetIO().FontGlobalScale = scale;
+      ImGui::GetStyle().FontScaleMain = scale;
     }
     if (ImGui::IsItemDeactivatedAfterEdit()) {
       user_settings_->Save();

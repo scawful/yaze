@@ -206,7 +206,7 @@ TEST(DungeonEntranceEditPolicyTest,
   for (float scale : {1.0f, 1.5f}) {
     for (float width : {280.0f, 800.0f}) {
       SCOPED_TRACE(absl::StrFormat("width %.0f scale %.1f", width, scale));
-      ImGui::GetIO().FontGlobalScale = scale;
+      ImGui::GetStyle().FontScaleMain = scale;
       ImGui::GetIO().DisplaySize = ImVec2(width, 720.0f);
       ImGui::NewFrame();
       ImGui::SetNextWindowSize(ImVec2(width, 680.0f));
@@ -494,7 +494,7 @@ TEST_P(DungeonEntrancePropertiesUiTest,
   int atlas_width = 0, atlas_height = 0;
   io.Fonts->GetTexDataAsRGBA32(&pixels, &atlas_width, &atlas_height);
   for (const float scale : {1.0f, 1.5f}) {
-    ImGui::GetIO().FontGlobalScale = scale;
+    ImGui::GetStyle().FontScaleMain = scale;
     for (const float width : {260.0f, 304.0f, 320.0f}) {
       pane_width_ = width;
       for (const int slot : {0, zelda3::kNumDungeonSpawnPoints}) {

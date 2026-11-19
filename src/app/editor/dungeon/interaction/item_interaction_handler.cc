@@ -9,8 +9,8 @@
 #include "imgui/imgui.h"
 
 // Project headers
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_coordinates.h"
+#include "app/gui/core/theme_manager.h"
 
 namespace yaze::editor {
 
@@ -119,10 +119,10 @@ void ItemInteractionHandler::DrawGhostPreview() {
   const ImVec2 rect_size = transform.RoomSizeToScreen(ImVec2(16, 16));
   const ImVec2 rect_max(rect_min.x + rect_size.x, rect_min.y + rect_size.y);
 
-  const auto& theme = AgentUI::GetTheme();
-  ImVec4 fill_color = theme.dungeon_selection_primary;
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  ImVec4 fill_color = theme.dungeon.selection_primary;
   fill_color.w = 0.35f;
-  ImVec4 outline_color = theme.dungeon_selection_primary;
+  ImVec4 outline_color = theme.dungeon.selection_primary;
   outline_color.w = 0.85f;
 
   canvas->draw_list()->AddRectFilled(rect_min, rect_max,

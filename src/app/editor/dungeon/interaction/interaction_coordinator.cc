@@ -17,8 +17,8 @@
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_coordinates.h"
 #include "app/editor/dungeon/dungeon_snapping.h"
-#include "app/gui/core/agent_theme.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/sprite/sprite.h"
 
@@ -69,18 +69,18 @@ std::optional<std::tuple<int, int, int, int>> GetEntityBounds(
   }
 }
 
-ImVec4 EntitySelectionColor(const AgentUITheme& theme, EntityType type) {
+ImVec4 EntitySelectionColor(const gui::Theme& theme, EntityType type) {
   switch (type) {
     case EntityType::Door:
-      return theme.status_warning;
+      return theme.agent.status_warning;
     case EntityType::Sprite:
-      return theme.status_success;
+      return theme.agent.status_success;
     case EntityType::Item:
-      return theme.dungeon_selection_primary;
+      return theme.dungeon.selection_primary;
     case EntityType::Object:
     case EntityType::None:
     default:
-      return theme.accent_color;
+      return theme.agent.accent;
   }
 }
 
@@ -1117,16 +1117,16 @@ void InteractionCoordinator::DrawSelectionCycleHud() {
           ? 1.0f
           : std::max(0.0f,
                      1.0f - static_cast<float>(elapsed / kCycleHudHoldSeconds));
-  const auto& theme = AgentUI::GetTheme();
-  ImVec4 bg = theme.panel_bg_darker;
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  ImVec4 bg = theme.agent.panel_bg_darker;
   bg.w *= 0.92f * alpha;
-  ImVec4 border = theme.panel_border_color;
+  ImVec4 border = theme.agent.panel_border;
   border.w *= alpha;
   ImVec4 text = theme.text_primary;
   text.w *= alpha;
-  ImVec4 secondary = theme.text_secondary_color;
+  ImVec4 secondary = theme.agent.text_secondary;
   secondary.w *= alpha;
-  ImVec4 active = theme.accent_color;
+  ImVec4 active = theme.agent.accent;
   active.w *= alpha;
 
   ImGui::SetNextWindowPos(
@@ -1163,7 +1163,7 @@ void InteractionCoordinator::DrawMultiEntitySelectionHighlights() {
     return;
   }
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   const DungeonCanvasTransform transform(ctx_->canvas->zero_point(),
                                          ctx_->canvas->scrolling(),

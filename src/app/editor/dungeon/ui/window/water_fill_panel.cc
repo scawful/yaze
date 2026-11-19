@@ -11,8 +11,8 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
@@ -24,7 +24,7 @@ namespace yaze::editor {
 
 void WaterFillPanel::Draw(bool* p_open) {
   (void)p_open;
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   if (!viewer_ || !viewer_->HasRooms() || !viewer_->rom() ||
       !viewer_->rom()->is_loaded() || !viewer_->rooms()) {
@@ -44,7 +44,7 @@ void WaterFillPanel::Draw(bool* p_open) {
   const bool save_enabled =
       core::FeatureFlags::get().dungeon.kSaveWaterFillZones;
   if (!reserved_region_present) {
-    ImGui::TextColored(theme.status_error, ICON_MD_ERROR
+    ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR
                        " WaterFill reserved region missing (use an "
                        "expanded-collision Oracle ROM)");
     ImGui::TextDisabled(
@@ -55,7 +55,7 @@ void WaterFillPanel::Draw(bool* p_open) {
   }
 
   if (!save_enabled) {
-    ImGui::TextColored(theme.text_warning_yellow, ICON_MD_LOCK
+    ImGui::TextColored(theme.warning, ICON_MD_LOCK
                        " Read-only: Water Fill saving is disabled");
     ImGui::TextWrapped(
         tr("Set save_dungeon_water_fill_zones=true in the .yaze project and "
@@ -163,10 +163,10 @@ void WaterFillPanel::Draw(bool* p_open) {
   }
 
   if (!last_io_error_.empty()) {
-    ImGui::TextColored(theme.status_error, ICON_MD_ERROR " %s",
+    ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR " %s",
                        last_io_error_.c_str());
   } else if (!last_io_status_.empty()) {
-    ImGui::TextColored(theme.status_success, ICON_MD_CHECK_CIRCLE " %s",
+    ImGui::TextColored(theme.agent.status_success, ICON_MD_CHECK_CIRCLE " %s",
                        last_io_status_.c_str());
   }
 
@@ -216,7 +216,7 @@ void WaterFillPanel::Draw(bool* p_open) {
       ImGui::EndDisabled();
 
       if (is_painting) {
-        ImGui::TextColored(theme.text_warning_yellow,
+        ImGui::TextColored(theme.warning,
                            tr("Left-drag paints; Alt-drag erases"));
       }
     }
@@ -225,7 +225,7 @@ void WaterFillPanel::Draw(bool* p_open) {
     ImGui::Separator();
     ImGui::Text(tr("Zone Tiles: %d"), tile_count);
     if (tile_count > zelda3::kWaterFillMaxTiles) {
-      ImGui::TextColored(theme.status_error,
+      ImGui::TextColored(theme.agent.status_error,
                          ICON_MD_ERROR " Zone exceeds the 64x64 room grid");
     }
 
@@ -239,7 +239,7 @@ void WaterFillPanel::Draw(bool* p_open) {
       }
       if (!has_switch_sprite) {
         ImGui::TextColored(
-            theme.text_warning_yellow, ICON_MD_WARNING
+            theme.warning, ICON_MD_WARNING
             " No PullSwitch (0x04) / PushSwitch (0x21) sprite found");
       }
     } else {
@@ -349,22 +349,22 @@ void WaterFillPanel::Draw(bool* p_open) {
 
     ImGui::Text(tr("Rooms with zones: %zu / 8"), rows.size());
     if (rows.size() > 8) {
-      ImGui::TextColored(theme.status_error,
+      ImGui::TextColored(theme.agent.status_error,
                          ICON_MD_ERROR " Too many rooms with zones (max 8)");
     }
     if (rooms_over_tile_limit > 0) {
-      ImGui::TextColored(theme.status_error,
+      ImGui::TextColored(theme.agent.status_error,
                          ICON_MD_ERROR " %d room(s) exceed the 64x64 grid",
                          rooms_over_tile_limit);
     }
     if (duplicate_masks > 0) {
-      ImGui::TextColored(theme.status_error,
+      ImGui::TextColored(theme.agent.status_error,
                          ICON_MD_ERROR
                          " Duplicate SRAM bit masks detected (%d mask(s))",
                          duplicate_masks);
     }
     if (rooms_unassigned_mask > 0) {
-      ImGui::TextColored(theme.text_warning_yellow,
+      ImGui::TextColored(theme.warning,
                          ICON_MD_WARNING
                          " %d room(s) use Auto mask (assigned on save)",
                          rooms_unassigned_mask);
@@ -389,7 +389,7 @@ void WaterFillPanel::Draw(bool* p_open) {
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         if (is_current) {
-          ImGui::TextColored(theme.text_info, tr("0x%02X"), row.room_id);
+          ImGui::TextColored(theme.primary, tr("0x%02X"), row.room_id);
         } else {
           ImGui::Text(tr("0x%02X"), row.room_id);
         }
@@ -409,7 +409,7 @@ void WaterFillPanel::Draw(bool* p_open) {
 
         ImGui::TableNextColumn();
         if (is_dup) {
-          ImGui::TextColored(theme.status_error, ICON_MD_ERROR);
+          ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR);
         } else {
           ImGui::TextDisabled("-");
         }

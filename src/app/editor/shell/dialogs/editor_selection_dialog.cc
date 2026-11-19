@@ -83,8 +83,12 @@ GridLayout ComputeGridLayout(float avail_width, float min_width,
   return layout;
 }
 
-ImVec4 ScaleColor(const ImVec4& color, float scale, float alpha) {
-  return ImVec4(color.x * scale, color.y * scale, color.z * scale, alpha);
+ImVec4 ScaleColor(ImVec4 color, float scale, float alpha) {
+  color.x *= scale;
+  color.y *= scale;
+  color.z *= scale;
+  color.w = alpha;
+  return color;
 }
 
 ImVec4 ScaleColor(const ImVec4& color, float scale) {

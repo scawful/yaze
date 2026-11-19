@@ -22,9 +22,10 @@ set(GUI_CORE_SRC
   app/gui/core/input.cc
   app/gui/core/layout_helpers.cc
   app/gui/core/platform_keys.cc
-  app/gui/core/agent_theme.cc
   app/gui/core/style.cc
+  app/gui/core/theme_editor_ui.cc
   app/gui/core/theme_manager.cc
+  app/gui/core/theme_presets.cc
   app/gui/core/touch_input.cc
   app/gui/core/ui_helpers.cc
 )

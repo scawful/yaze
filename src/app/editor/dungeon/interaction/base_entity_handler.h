@@ -5,10 +5,10 @@
 #include <optional>
 #include <utility>
 
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_coordinates.h"
 #include "app/editor/dungeon/interaction/interaction_context.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/touch_input.h"
 #include "imgui/imgui.h"
 
@@ -136,7 +136,9 @@ class BaseEntityHandler {
     if (ImGui::GetCurrentContext() == nullptr)
       return;
     DrawSuccessToastOverlay(
-        "Placed", ImGui::GetColorU32(AgentUI::GetTheme().status_success));
+        "Placed",
+        ImGui::GetColorU32(
+            gui::ThemeManager::Get().GetCurrentTheme().agent.status_success));
   }
 
  protected:

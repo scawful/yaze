@@ -5,7 +5,7 @@
 #include <vector>
 
 #include "app/editor/dungeon/dungeon_connection_edit.h"
-#include "app/gui/core/agent_theme.h"
+#include "app/gui/core/theme_manager.h"
 #include "zelda3/dungeon/dimension_service.h"
 
 namespace yaze::editor {
@@ -571,10 +571,10 @@ void DungeonCanvasViewer::DrawChangePingOverlay(
       static_cast<float>(elapsed / kChangePingDurationSeconds);
   const float remaining = std::clamp(1.0f - progress, 0.0f, 1.0f);
   const float expand = 4.0f + 12.0f * progress;
-  const auto& theme = AgentUI::GetTheme();
-  ImVec4 fill = theme.dungeon_selection_pulsing;
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  ImVec4 fill = theme.dungeon.selection_pulsing;
   fill.w = 0.18f * remaining;
-  ImVec4 border = theme.dungeon_selection_primary;
+  ImVec4 border = theme.dungeon.selection_primary;
   border.w = 0.95f * remaining;
   const ImU32 fill_color = ImGui::GetColorU32(fill);
   const ImU32 border_color = ImGui::GetColorU32(border);

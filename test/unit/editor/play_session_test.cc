@@ -69,13 +69,13 @@ TEST(PlaySession, InPlayFeedbackUsesReviewBoardPlayObject) {
   std::ifstream in(PlayFeedbackFile(boards));
   const auto parsed = nlohmann::json::parse(in);
   EXPECT_EQ(parsed.at("schema"), "yaze.review_board_feedback.v2");
-  EXPECT_EQ(parsed.at("play_schema"), kPlayFeedbackSchema);
-  EXPECT_EQ(parsed.at("id"), kPlayFeedbackBoardId);
+  EXPECT_EQ(parsed.at("play_schema").get<std::string>(), kPlayFeedbackSchema);
+  EXPECT_EQ(parsed.at("id").get<std::string>(), kPlayFeedbackBoardId);
   EXPECT_EQ(parsed.at("status"), "needs_changes");
   ASSERT_EQ(parsed.at("history").size(), 2);
   EXPECT_EQ(parsed.at("history")[0].at("play").at("jump").at("id"),
             "intro-bed");
-  EXPECT_EQ(parsed.at("history")[1].at("play").at("source"),
+  EXPECT_EQ(parsed.at("history")[1].at("play").at("source").get<std::string>(),
             kPlaySourceDesktop);
   EXPECT_EQ(parsed.at("history")[1].at("play").at("savestate"),
             "Roms/SaveStates/library/pre_d6.mss");

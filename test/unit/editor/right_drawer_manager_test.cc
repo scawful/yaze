@@ -524,7 +524,7 @@ TEST_F(RightDrawerManagerTest, HeaderBadgesStayBeforeActionButtons) {
         SCOPED_TRACE(::testing::Message()
                      << "type=" << static_cast<int>(type) << " width=" << width
                      << " scale=" << scale);
-        ImGui::GetIO().FontGlobalScale = scale;
+        ImGui::GetStyle().FontScaleMain = scale;
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f));
         ImGui::SetNextWindowSize(ImVec2(width, 200.0f));

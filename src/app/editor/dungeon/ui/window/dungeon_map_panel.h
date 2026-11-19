@@ -11,7 +11,6 @@
 #include <vector>
 #include "util/i18n/tr.h"
 
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_room_composite.h"
 #include "app/editor/dungeon/dungeon_room_selector.h"
@@ -20,6 +19,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/resource/bitmap_texture_queue.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/hack_manifest.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
@@ -170,7 +170,7 @@ class DungeonMapPanel : public WindowContent {
     if (!current_room_id_ || !active_rooms_)
       return;
 
-    const auto& theme = AgentUI::GetTheme();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
     // Show dungeon selection/quick presets
     DrawDungeonSelector();
@@ -212,7 +212,8 @@ class DungeonMapPanel : public WindowContent {
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
 
     // Background
-    ImU32 bg_color = ImGui::ColorConvertFloat4ToU32(theme.panel_bg_darker);
+    ImU32 bg_color =
+        ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker);
     draw_list->AddRectFilled(
         canvas_pos,
         ImVec2(canvas_pos.x + canvas_size.x, canvas_pos.y + canvas_size.y),
@@ -233,7 +234,7 @@ class DungeonMapPanel : public WindowContent {
 
     // Registry edges may be historical adjacency guesses or raw header
     // bytes. Draw only connections supported by current editable rooms.
-    ImVec4 connection_color = theme.dungeon_room_border_dark;
+    ImVec4 connection_color = theme.dungeon.room_border_dark;
     connection_color.w = 0.45f;
     for (const auto& link : CollectConnections()) {
       const ImVec2 from = RoomCenter(link.from_room_id);
@@ -305,13 +306,13 @@ class DungeonMapPanel : public WindowContent {
             // Placeholder for loaded but no texture
             draw_list->AddRectFilled(
                 room_min, room_max,
-                ImGui::ColorConvertFloat4ToU32(theme.panel_bg_color));
+                ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg));
           }
         } else {
           // Not loaded - gray placeholder
           draw_list->AddRectFilled(
               room_min, room_max,
-              ImGui::ColorConvertFloat4ToU32(theme.panel_bg_darker));
+              ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker));
 
           // Show room ID
           char label[8];
@@ -320,14 +321,14 @@ class DungeonMapPanel : public WindowContent {
           ImVec2 text_pos(room_min.x + (kRoomWidth - text_size.x) * 0.5f,
                           room_min.y + (kRoomHeight - text_size.y) * 0.5f);
           draw_list->AddText(
-              text_pos,
-              ImGui::ColorConvertFloat4ToU32(theme.text_secondary_gray), label);
+              text_pos, ImGui::ColorConvertFloat4ToU32(theme.text_secondary),
+              label);
         }
       } else {
         // Not loaded - gray placeholder
         draw_list->AddRectFilled(
             room_min, room_max,
-            ImGui::ColorConvertFloat4ToU32(theme.panel_bg_darker));
+            ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker));
 
         // Show room ID
         char label[8];
@@ -335,15 +336,15 @@ class DungeonMapPanel : public WindowContent {
         ImVec2 text_size = ImGui::CalcTextSize(label);
         ImVec2 text_pos(room_min.x + (kRoomWidth - text_size.x) * 0.5f,
                         room_min.y + (kRoomHeight - text_size.y) * 0.5f);
-        draw_list->AddText(
-            text_pos, ImGui::ColorConvertFloat4ToU32(theme.text_secondary_gray),
-            label);
+        draw_list->AddText(text_pos,
+                           ImGui::ColorConvertFloat4ToU32(theme.text_secondary),
+                           label);
       }
 
       // Draw border based on state
       if (is_current) {
         // Glow effect
-        ImVec4 glow = theme.dungeon_selection_primary;
+        ImVec4 glow = theme.dungeon.selection_primary;
         glow.w = 0.4f;
         ImVec2 glow_min(room_min.x - 2, room_min.y - 2);
         ImVec2 glow_max(room_max.x + 2, room_max.y + 2);
@@ -352,17 +353,17 @@ class DungeonMapPanel : public WindowContent {
         // Inner border
         draw_list->AddRect(
             room_min, room_max,
-            ImGui::ColorConvertFloat4ToU32(theme.dungeon_selection_primary),
+            ImGui::ColorConvertFloat4ToU32(theme.dungeon.selection_primary),
             0.0f, 2.0f);
       } else if (is_open) {
         draw_list->AddRect(
             room_min, room_max,
-            ImGui::ColorConvertFloat4ToU32(theme.dungeon_grid_cell_selected),
+            ImGui::ColorConvertFloat4ToU32(theme.dungeon.grid_cell_selected),
             0.0f, 2.0f);
       } else {
         draw_list->AddRect(
             room_min, room_max,
-            ImGui::ColorConvertFloat4ToU32(theme.dungeon_grid_cell_border),
+            ImGui::ColorConvertFloat4ToU32(theme.dungeon.grid_cell_border),
             0.0f, 1.0f);
       }
 

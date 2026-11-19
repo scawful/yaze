@@ -10,8 +10,8 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
 #include "util/i18n/tr.h"
@@ -24,7 +24,7 @@ namespace yaze::editor {
 void CustomCollisionPanel::Draw(bool* p_open) {
   (void)p_open;
   gui::AutoWidgetScope automation_scope("Dungeon/CustomCollision");
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   if (!viewer_ || !viewer_->HasRooms() || !viewer_->rom() ||
       !viewer_->rom()->is_loaded()) {
@@ -42,7 +42,7 @@ void CustomCollisionPanel::Draw(bool* p_open) {
   const bool collision_save_supported =
       zelda3::HasCustomCollisionWriteSupport(rom_size);
   if (!collision_table_present) {
-    ImGui::TextColored(theme.status_error, ICON_MD_ERROR
+    ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR
                        " Custom collision table missing (use an "
                        "expanded-collision Oracle ROM)");
     ImGui::TextDisabled(
@@ -51,7 +51,7 @@ void CustomCollisionPanel::Draw(bool* p_open) {
         ptr_table_end, rom_size);
     ImGui::Separator();
   } else if (!collision_data_region_present) {
-    ImGui::TextColored(theme.status_error, ICON_MD_ERROR
+    ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR
                        " Custom collision data region missing/truncated");
     ImGui::TextDisabled(
         tr("Expected ROM >= 0x%X bytes (custom collision data soft end). "
@@ -130,10 +130,10 @@ void CustomCollisionPanel::Draw(bool* p_open) {
   ImGui::EndDisabled();
 
   if (!last_io_error_.empty()) {
-    ImGui::TextColored(theme.status_error, ICON_MD_ERROR " %s",
+    ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR " %s",
                        last_io_error_.c_str());
   } else if (!last_io_status_.empty()) {
-    ImGui::TextColored(theme.status_success, ICON_MD_CHECK_CIRCLE " %s",
+    ImGui::TextColored(theme.agent.status_success, ICON_MD_CHECK_CIRCLE " %s",
                        last_io_status_.c_str());
   }
 
@@ -141,7 +141,7 @@ void CustomCollisionPanel::Draw(bool* p_open) {
 
   if (has_collision) {
     if (!collision_save_supported) {
-      ImGui::TextColored(theme.text_warning_yellow, ICON_MD_WARNING
+      ImGui::TextColored(theme.warning, ICON_MD_WARNING
                          " This ROM cannot save custom collision edits "
                          "(expanded collision region missing).");
     }
@@ -189,7 +189,7 @@ void CustomCollisionPanel::Draw(bool* p_open) {
 
     if (is_painting) {
       ImGui::TextColored(
-          theme.text_warning_yellow,
+          theme.warning,
           tr("Left-drag paints; Alt-drag or Erase mode clears override"));
 
       auto& state = interaction_->mode_manager().GetModeState();

@@ -12,7 +12,6 @@
 #include "util/i18n/tr.h"
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_room_composite.h"
 #include "app/editor/dungeon/dungeon_room_selector.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
@@ -24,6 +23,7 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_layer_manager.h"
@@ -148,7 +148,7 @@ class RoomMatrixContent : public WindowContent {
     navigation_shortcut_focus_ =
         ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
 
-    const auto& theme = AgentUI::GetTheme();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
     // 16 wide x 19 tall = 304 cells (296 rooms + 8 empty)
     constexpr int kRoomsPerRow = 16;
@@ -226,7 +226,8 @@ class RoomMatrixContent : public WindowContent {
                                      : GetRoomColor(room_id, theme);
           if (!matches_filter) {
             bg_color = BlendRoomColor(
-                bg_color, ImGui::ColorConvertFloat4ToU32(theme.panel_bg_darker),
+                bg_color,
+                ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker),
                 0.72f);
           }
 
@@ -252,7 +253,7 @@ class RoomMatrixContent : public WindowContent {
           if (is_current || is_open) {
             const ImU32 outline =
                 is_current ? ImGui::ColorConvertFloat4ToU32(
-                                 theme.dungeon_selection_primary)
+                                 theme.dungeon.selection_primary)
                            : IM_COL32(255, 255, 255, matches_filter ? 130 : 45);
             const bool can_inset = cell_size > 2.0f;
             const ImVec2 outline_min =
@@ -368,10 +369,10 @@ class RoomMatrixContent : public WindowContent {
             }
 
             if (is_current) {
-              ImGui::TextColored(theme.dungeon_selection_primary,
+              ImGui::TextColored(theme.dungeon.selection_primary,
                                  ICON_MD_MY_LOCATION " Current workbench room");
             } else if (is_open) {
-              ImGui::TextColored(theme.status_success,
+              ImGui::TextColored(theme.agent.status_success,
                                  ICON_MD_TAB " Open in editor");
             }
 
@@ -406,7 +407,7 @@ class RoomMatrixContent : public WindowContent {
           // Empty cell
           draw_list->AddRectFilled(
               cell_min, cell_max,
-              ImGui::ColorConvertFloat4ToU32(theme.panel_bg_darker));
+              ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker));
         }
 
         room_index++;
@@ -585,10 +586,9 @@ class RoomMatrixContent : public WindowContent {
   // corner.
   void DrawCensusCellMarks(ImDrawList* draw_list, int room_id,
                            const ImVec2& cell_min, const ImVec2& cell_max,
-                           bool matches_filter,
-                           const AgentUITheme& theme) const {
+                           bool matches_filter, const gui::Theme& theme) const {
     const ImU32 dim_target =
-        ImGui::ColorConvertFloat4ToU32(theme.panel_bg_darker);
+        ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg_darker);
     if (census_.InLargestFreeBlock(room_id)) {
       draw_list->AddRect(
           ImVec2(cell_min.x - 1.5f, cell_min.y - 1.5f),
@@ -687,7 +687,7 @@ class RoomMatrixContent : public WindowContent {
   // Resolve the palette through the same two-level lookup as Room rendering.
   // Header-only reads avoid materializing/rendering all 296 rooms, and reading
   // GameData each frame keeps unsaved palette edits visible immediately.
-  ImU32 GetRoomColor(int room_id, const AgentUITheme& theme) const {
+  ImU32 GetRoomColor(int room_id, const gui::Theme& theme) const {
     if (rooms_ && rooms_->rom() && rooms_->rom()->is_loaded() &&
         rooms_->game_data() && room_id >= 0 &&
         room_id < static_cast<int>(DungeonRoomStore::kRoomCount)) {
@@ -708,7 +708,7 @@ class RoomMatrixContent : public WindowContent {
         }
       }
     }
-    return ImGui::ColorConvertFloat4ToU32(theme.panel_bg_color);
+    return ImGui::ColorConvertFloat4ToU32(theme.agent.panel_bg);
   }
 
   int* current_room_id_ = nullptr;

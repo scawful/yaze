@@ -5,7 +5,6 @@
 #include <cmath>
 
 #include "absl/strings/str_format.h"
-#include "app/gui/core/agent_theme.h"
 #include "app/gui/core/theme_manager.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dimension_service.h"
@@ -399,7 +398,7 @@ void DungeonRenderingHelpers::DrawTrackCollisionOverlay(
 void DungeonRenderingHelpers::DrawCustomCollisionOverlay(
     ImDrawList* draw_list, const ImVec2& canvas_pos, float scale,
     const zelda3::Room& room) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const auto& custom = room.custom_collision();
   if (!custom.has_data)
     return;
@@ -421,31 +420,31 @@ void DungeonRenderingHelpers::DrawCustomCollisionOverlay(
       ImVec2 min(canvas_pos.x + px, canvas_pos.y + py);
       ImVec2 max(min.x + tile_size, min.y + tile_size);
 
-      ImVec4 fill = apply_alpha(theme.panel_border_color, 0.25f);
+      ImVec4 fill = apply_alpha(theme.agent.panel_border, 0.25f);
       switch (tile) {
         case 0x00:
-          fill = apply_alpha(theme.status_success, 0.28f);
+          fill = apply_alpha(theme.agent.status_success, 0.28f);
           break;
         case 0x08:
-          fill = apply_alpha(theme.status_active, 0.35f);
+          fill = apply_alpha(theme.agent.status_active, 0.35f);
           break;
         case 0x09:
-          fill = apply_alpha(theme.status_active, 0.25f);
+          fill = apply_alpha(theme.agent.status_active, 0.25f);
           break;
         case 0x1B:
           fill = apply_alpha(theme.editor_background, 0.50f);
           break;
         case 0x0E:
         case 0x3C:
-          fill = apply_alpha(theme.status_error, 0.30f);
+          fill = apply_alpha(theme.agent.status_error, 0.30f);
           break;
         case 0x1C:
-          fill = apply_alpha(theme.status_warning, 0.30f);
+          fill = apply_alpha(theme.agent.status_warning, 0.30f);
           break;
         case 0x21:
         case 0x22:
         case 0x23:
-          fill = apply_alpha(theme.accent_color, 0.30f);
+          fill = apply_alpha(theme.agent.accent, 0.30f);
           break;
       }
 
@@ -474,7 +473,7 @@ void DungeonRenderingHelpers::DrawWaterFillOverlay(ImDrawList* draw_list,
                                                    const ImVec2& canvas_pos,
                                                    float scale,
                                                    const zelda3::Room& room) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const auto& zone = room.water_fill_zone();
   if (!zone.has_data)
     return;
@@ -484,8 +483,8 @@ void DungeonRenderingHelpers::DrawWaterFillOverlay(ImDrawList* draw_list,
     c.w = a;
     return c;
   };
-  const ImU32 fill_u32 =
-      ImGui::ColorConvertFloat4ToU32(apply_alpha(theme.status_active, 0.30f));
+  const ImU32 fill_u32 = ImGui::ColorConvertFloat4ToU32(
+      apply_alpha(theme.agent.status_active, 0.30f));
   const ImU32 border_u32 =
       ImGui::ColorConvertFloat4ToU32(apply_alpha(theme.editor_grid, 0.40f));
 
@@ -506,7 +505,7 @@ void DungeonRenderingHelpers::DrawWaterFillOverlay(ImDrawList* draw_list,
 void DungeonRenderingHelpers::DrawCameraQuadrantOverlay(
     ImDrawList* draw_list, const ImVec2& canvas_pos, float scale,
     const zelda3::Room& room) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const float room_size_px = 512.0f * scale;
   const float mid_px = 256.0f * scale;
   const float thickness = std::max(1.0f, 1.0f * scale);
@@ -519,7 +518,7 @@ void DungeonRenderingHelpers::DrawCameraQuadrantOverlay(
 
   std::string label = absl::StrFormat("Layout %d", room.layout_id());
   draw_list->AddText(ImVec2(canvas_pos.x + 6.0f, canvas_pos.y + 6.0f),
-                     ImGui::GetColorU32(theme.text_secondary_color),
+                     ImGui::GetColorU32(theme.agent.text_secondary),
                      label.c_str());
 }
 
@@ -527,13 +526,13 @@ void DungeonRenderingHelpers::DrawMinecartSpriteOverlay(
     ImDrawList* draw_list, const ImVec2& canvas_pos, float scale,
     const zelda3::Room& room, const std::bitset<256>& minecart_sprite_ids,
     const TrackCollisionConfig& config) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   auto map_or = zelda3::LoadCustomCollisionMap(room.rom(), room.id());
   const bool has_collision = map_or.ok() && map_or.value().has_data;
 
-  const ImU32 ok_color = ImGui::GetColorU32(theme.status_success);
-  const ImU32 warn_color = ImGui::GetColorU32(theme.status_warning);
-  const ImU32 unknown_color = ImGui::GetColorU32(theme.status_inactive);
+  const ImU32 ok_color = ImGui::GetColorU32(theme.agent.status_success);
+  const ImU32 warn_color = ImGui::GetColorU32(theme.agent.status_warning);
+  const ImU32 unknown_color = ImGui::GetColorU32(theme.agent.status_inactive);
 
   for (const auto& sprite : room.GetSprites()) {
     if (sprite.id() >= 256 || !minecart_sprite_ids[sprite.id()])
@@ -586,10 +585,11 @@ void DungeonRenderingHelpers::DrawTrackGapOverlay(
     collision_grid[static_cast<size_t>(entry.y * 64 + entry.x)] = true;
   }
 
-  const auto& theme = AgentUI::GetTheme();
-  const ImU32 gap_color = ImGui::ColorConvertFloat4ToU32(theme.status_warning);
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 gap_color =
+      ImGui::ColorConvertFloat4ToU32(theme.agent.status_warning);
   const ImU32 orphan_color =
-      ImGui::ColorConvertFloat4ToU32(theme.status_inactive);
+      ImGui::ColorConvertFloat4ToU32(theme.agent.status_inactive);
   const float tile_size = 8.0f * scale;
 
   for (int y = 0; y < 64; ++y) {
@@ -611,7 +611,7 @@ void DungeonRenderingHelpers::DrawTrackGapOverlay(
 void DungeonRenderingHelpers::DrawTrackRouteOverlay(
     ImDrawList* draw_list, const ImVec2& canvas_pos, float scale,
     const CollisionOverlayCache& cache) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   std::array<bool, 64 * 64> occupied{};
   for (const auto& entry : cache.entries) {
     occupied[static_cast<size_t>(entry.y * 64 + entry.x)] = true;
@@ -619,7 +619,8 @@ void DungeonRenderingHelpers::DrawTrackRouteOverlay(
 
   const float tile_size = 8.0f * scale;
   const float half_tile = tile_size * 0.5f;
-  const ImU32 route_color = ImGui::ColorConvertFloat4ToU32(theme.status_active);
+  const ImU32 route_color =
+      ImGui::ColorConvertFloat4ToU32(theme.agent.status_active);
   const float thickness = std::max(1.0f, 1.5f * scale);
 
   for (const auto& entry : cache.entries) {

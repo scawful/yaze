@@ -5,10 +5,10 @@
 #include <iterator>
 #include <unordered_set>
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_coordinates.h"
 #include "app/editor/dungeon/object_selection.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -513,9 +513,9 @@ void TileObjectHandler::DrawGhostPreview() {
   const size_t current_obj_count = room ? room->GetTileObjects().size() : 0;
   const auto capacity_state = GetPlacementGhostCapacityState();
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 outline_color = GetPlacementAccentColor(
-      theme, capacity_state, theme.dungeon_selection_primary);
+      theme, capacity_state, theme.dungeon.selection_primary);
   bool drew_bitmap = false;
 
   if (ghost_preview_buffer_ && ghost_preview_bitmap_ready_) {
@@ -532,7 +532,7 @@ void TileObjectHandler::DrawGhostPreview() {
       const ImVec2 uv_end(static_cast<float>(crop_width) / bitmap.width(),
                           static_cast<float>(crop_height) / bitmap.height());
       ImVec4 tint = capacity_state == GhostCapacityState::kNormal
-                        ? theme.text_primary
+                        ? static_cast<ImVec4>(theme.text_primary)
                         : GetPlacementAccentColor(theme, capacity_state,
                                                   theme.text_primary);
       tint.w = 0.70f;
@@ -699,8 +699,8 @@ void TileObjectHandler::DrawSmartGuides(
     return;
   }
 
-  const auto& theme = AgentUI::GetTheme();
-  ImVec4 guide_color = theme.accent_color;
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  ImVec4 guide_color = theme.agent.accent;
   guide_color.w = 0.78f;
   const ImU32 color = ImGui::GetColorU32(guide_color);
   ImDrawList* draw_list = ImGui::GetWindowDrawList();

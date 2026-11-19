@@ -1058,7 +1058,7 @@ void RightDrawerManager::DrawHeaderContextBadge(PanelType type,
           dl->AddRectFilled(p, ImVec2(p.x + badge_w, p.y + badge_h),
                             ImGui::GetColorU32(gui::GetPrimaryVec4()), 4.0f);
           dl->AddText(ImVec2(p.x + pad_x, p.y + 1.0f),
-                      ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f)),
+                      ImGui::GetColorU32(gui::GetOnPrimaryVec4()),
                       badge.c_str());
           ImGui::Dummy(ImVec2(badge_w, badge_h));
           if (ImGui::IsItemHovered()) {
@@ -1210,9 +1210,9 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
 
   // 1. Close Button
   ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
-  if (gui::TransparentIconButton(
-          ICON_MD_CANCEL, chrome_btn_size, "Close Drawer (Esc)", false,
-          ImVec4(0, 0, 0, 0), "right_sidebar", "close_panel")) {
+  if (gui::TransparentIconButton(ICON_MD_CANCEL, chrome_btn_size,
+                                 "Close Drawer (Esc)", false, ImVec4{},
+                                 "right_sidebar", "close_panel")) {
     CloseDrawer();
   }
 
@@ -1224,23 +1224,22 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
             properties_locked_ ? ICON_MD_LOCK : ICON_MD_LOCK_OPEN,
             chrome_btn_size,
             properties_locked_ ? "Unlock Selection" : "Lock Selection",
-            properties_locked_, ImVec4(0, 0, 0, 0), "right_sidebar",
-            "lock_selection")) {
+            properties_locked_, ImVec4{}, "right_sidebar", "lock_selection")) {
       properties_locked_ = !properties_locked_;
     }
   } else if (type == PanelType::kNotifications) {
     if (toast_manager_) {
       current_x -= (chrome_btn_size.x + chrome_gap);
       ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
-      if (gui::TransparentIconButton(
-              ICON_MD_DELETE_SWEEP, chrome_btn_size, "Clear All Notifications",
-              false, ImVec4(0, 0, 0, 0), "right_sidebar", "notif_clear_all")) {
+      if (gui::TransparentIconButton(ICON_MD_DELETE_SWEEP, chrome_btn_size,
+                                     "Clear All Notifications", false, ImVec4{},
+                                     "right_sidebar", "notif_clear_all")) {
         toast_manager_->ClearHistory();
       }
       current_x -= (chrome_btn_size.x + chrome_gap);
       ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
       if (gui::TransparentIconButton(ICON_MD_DONE_ALL, chrome_btn_size,
-                                     "Mark All Read", false, ImVec4(0, 0, 0, 0),
+                                     "Mark All Read", false, ImVec4{},
                                      "right_sidebar", "notif_mark_read")) {
         toast_manager_->MarkAllRead();
       }
@@ -1250,7 +1249,7 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
       current_x -= (chrome_btn_size.x + chrome_gap);
       ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
       if (gui::TransparentIconButton(ICON_MD_CONTENT_COPY, chrome_btn_size,
-                                     "Copy Output", false, ImVec4(0, 0, 0, 0),
+                                     "Copy Output", false, ImVec4{},
                                      "right_sidebar", "tool_copy_out")) {
         ImGui::SetClipboardText(tool_output_content_.c_str());
       }
@@ -1258,9 +1257,9 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
   } else if (type == PanelType::kHelp) {
     current_x -= (chrome_btn_size.x + chrome_gap);
     ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
-    if (gui::TransparentIconButton(
-            ICON_MD_OPEN_IN_NEW, chrome_btn_size, "Open Online Documentation",
-            false, ImVec4(0, 0, 0, 0), "right_sidebar", "help_open_docs")) {
+    if (gui::TransparentIconButton(ICON_MD_OPEN_IN_NEW, chrome_btn_size,
+                                   "Open Online Documentation", false, ImVec4{},
+                                   "right_sidebar", "help_open_docs")) {
       gui::OpenUrl("https://github.com/scawful/yaze/wiki");
     }
   }
@@ -2171,7 +2170,8 @@ void RightDrawerManager::DrawToolOutputPanel() {
 bool RightDrawerManager::DrawSidebarToggleButton() {
   const bool sidebar_open = active_panel_ != PanelType::kNone;
   gui::StyleColorGuard button_colors({
-      {ImGuiCol_Button, ImVec4(0, 0, 0, 0)},
+      {ImGuiCol_Button,
+       gui::ThemeManager::Get().GetCurrentTheme().button.WithAlpha(0.0f)},
       {ImGuiCol_ButtonHovered, gui::GetSurfaceContainerHighVec4()},
       {ImGuiCol_ButtonActive, gui::GetSurfaceContainerHighestVec4()},
       {ImGuiCol_Text,

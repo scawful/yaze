@@ -22,7 +22,6 @@
 #include "imgui/imgui.h"
 
 // Project headers
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/overworld/entity/entity.h"
 #include "app/editor/overworld/entity/overworld_entity_renderer.h"
 #include "app/editor/overworld/maps/map_properties.h"
@@ -44,6 +43,7 @@
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/tile_selector_widget.h"
@@ -793,7 +793,7 @@ void OverworldCanvasRenderer::DrawOverworldMaps() {
                              editor_->ow_map_canvas_.zero_point().y +
                                  editor_->ow_map_canvas_.scrolling().y);
   const float map_extent = kOverworldMapSize * scale;
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImU32 empty_fill = ImGui::GetColorU32(theme.editor_background);
   const ImU32 empty_border = ImGui::GetColorU32(ImGuiCol_Border);
 
@@ -870,7 +870,7 @@ void OverworldCanvasRenderer::DrawOverworldMaps() {
 
         draw_list->PathArcTo(spinner_pos, spinner_radius, start_angle,
                              end_angle, 12);
-        draw_list->PathStroke(ImGui::GetColorU32(theme.status_active),
+        draw_list->PathStroke(ImGui::GetColorU32(theme.agent.status_active),
                               2.5f * scale);
       }
     }
@@ -943,7 +943,7 @@ void OverworldCanvasRenderer::DrawTile16PlacementHighlights() {
 absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   if (!editor_->blockset_selector_) {
     gui::TileSelectorWidget::Config selector_config;
-    const auto& theme = AgentUI::GetTheme();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     selector_config.tile_size = 16;
     selector_config.display_scale = kTile16SelectorScale;
     selector_config.tiles_per_row = kTile16SelectorColumns;
@@ -1158,7 +1158,7 @@ void OverworldCanvasRenderer::DrawTile16RangeOverlay() {
   const ImVec2 origin = editor_->blockset_canvas_.zero_point();
   const ImVec2 scroll = editor_->blockset_canvas_.scrolling();
   const float cell = selector->TileCellSize();
-  ImVec4 fill = AgentUI::GetTheme().selection_primary;
+  ImVec4 fill = gui::ThemeManager::Get().GetCurrentTheme().selection_primary;
   fill.w = 0.25f;
   const ImU32 fill_color = ImGui::GetColorU32(fill);
   for (int id = tile16_range_.first(); id <= tile16_range_.last(); ++id) {
@@ -1640,8 +1640,8 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
 
   const ImVec2 origin(canvas_rt.canvas_p0.x + 2.0f,
                       canvas_rt.canvas_p0.y + 2.0f);
-  const auto& theme = AgentUI::GetTheme();
-  const ImU32 mapped_border_col = ImGui::GetColorU32(theme.status_active);
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 mapped_border_col = ImGui::GetColorU32(theme.agent.status_active);
   const ImU32 unclaimed_fill_col =
       ImGui::GetColorU32(ImVec4(0.15f, 0.15f, 0.18f, 0.45f));
   const ImU32 unclaimed_text_col =
@@ -1698,7 +1698,7 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
           origin.y + hovered_row * sheet_h + local_y * tile_px);
       const ImVec2 tile_p1(tile_p0.x + tile_px, tile_p0.y + tile_px);
       canvas_rt.draw_list->AddRect(
-          tile_p0, tile_p1, ImGui::GetColorU32(theme.accent_color), 0.0f, 2.0f);
+          tile_p0, tile_p1, ImGui::GetColorU32(theme.agent.accent), 0.0f, 2.0f);
 
       const int mapped_slot = slot_for_sheet[hovered_sheet];
       const int local_tile = local_y * 16 + local_x;
@@ -1788,7 +1788,8 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
                                                     float grid_height) {
   if (!area_graphics_selector_) {
     auto config = AreaGraphicsSelectorConfig();
-    config.highlight_color = AgentUI::GetTheme().selection_primary;
+    config.highlight_color =
+        gui::ThemeManager::Get().GetCurrentTheme().selection_primary;
     area_graphics_selector_ = std::make_unique<gui::TileSelectorWidget>(
         "OwAreaGraphicsSelector", config);
     area_graphics_selector_->AttachCanvas(&editor_->current_gfx_canvas_);

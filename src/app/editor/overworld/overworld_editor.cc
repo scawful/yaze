@@ -39,7 +39,6 @@
 #include "imgui/imgui.h"
 
 // Project headers
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/overworld/canvas/canvas_navigation_manager.h"
 #include "app/editor/overworld/entity/entity.h"

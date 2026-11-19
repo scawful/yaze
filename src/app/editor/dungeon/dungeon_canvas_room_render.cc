@@ -8,8 +8,8 @@
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/gfx/resource/arena.h"
-#include "app/gui/core/agent_theme.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
 
@@ -27,7 +27,7 @@ void DrawRoomRenderFallback(const gui::CanvasRuntime& canvas_rt) {
     return;
   }
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const float scale = std::max(canvas_rt.scale, 0.01f);
   const ImVec2 room_min(canvas_rt.canvas_p0.x + canvas_rt.scrolling.x,
                         canvas_rt.canvas_p0.y + canvas_rt.scrolling.y);
@@ -41,10 +41,10 @@ void DrawRoomRenderFallback(const gui::CanvasRuntime& canvas_rt) {
       room_min, room_max,
       ImGui::GetColorU32(WithAlpha(theme.editor_background, 0.92f)));
   canvas_rt.draw_list->AddRect(room_min, room_max,
-                               ImGui::GetColorU32(theme.panel_border_color),
+                               ImGui::GetColorU32(theme.agent.panel_border),
                                0.0f, 1.5f);
   canvas_rt.draw_list->AddText(ImVec2(room_min.x + 12.0f, room_min.y + 12.0f),
-                               ImGui::GetColorU32(theme.text_secondary_gray),
+                               ImGui::GetColorU32(theme.text_secondary),
                                "Room image pending");
   canvas_rt.draw_list->PopClipRect();
 }

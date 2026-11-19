@@ -465,15 +465,13 @@ void RomLoadOptionsDialog::DrawActionButtons() {
 
   // Confirm button with accent color
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  ImVec4 accent = gui::ConvertColorToImVec4(theme.accent);
+  const gui::Color& accent = theme.accent;
 
   {
     gui::StyleColorGuard btn_guard(
         {{ImGuiCol_Button, accent},
-         {ImGuiCol_ButtonHovered,
-          ImVec4(accent.x * 1.1f, accent.y * 1.1f, accent.z * 1.1f, accent.w)},
-         {ImGuiCol_ButtonActive, ImVec4(accent.x * 0.9f, accent.y * 0.9f,
-                                        accent.z * 0.9f, accent.w)}});
+         {ImGuiCol_ButtonHovered, accent.Lighter(0.06f)},
+         {ImGuiCol_ButtonActive, accent.Darker(0.06f)}});
 
     // StrFormat needs a literal format, so pick the whole string.
     const std::string confirm_label =

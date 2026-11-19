@@ -1302,16 +1302,16 @@ void SessionCoordinator::DrawSessionBadge(size_t index) {
 }
 
 ImVec4 SessionCoordinator::GetSessionColor(size_t index) const {
-  // Generate consistent colors for sessions
-  static const ImVec4 colors[] = {
-      ImVec4(0.0f, 1.0f, 0.0f, 1.0f),  // Green
-      ImVec4(0.0f, 0.5f, 1.0f, 1.0f),  // Blue
-      ImVec4(1.0f, 0.5f, 0.0f, 1.0f),  // Orange
-      ImVec4(1.0f, 0.0f, 1.0f, 1.0f),  // Magenta
-      ImVec4(1.0f, 1.0f, 0.0f, 1.0f),  // Yellow
-      ImVec4(0.0f, 1.0f, 1.0f, 1.0f),  // Cyan
-      ImVec4(1.0f, 0.0f, 0.0f, 1.0f),  // Red
-      ImVec4(0.5f, 0.5f, 0.5f, 1.0f),  // Gray
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 colors[] = {
+      theme.success,
+      theme.info,
+      theme.warning,
+      theme.accent,
+      theme.selection_primary,
+      theme.secondary,
+      theme.error,
+      theme.text_secondary,
   };
 
   return colors[index % (sizeof(colors) / sizeof(colors[0]))];

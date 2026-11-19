@@ -11,7 +11,6 @@
 
 // Project headers
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_connection_edit.h"
 #include "app/editor/dungeon/interaction/ghost_preview_feedback.h"
@@ -219,11 +218,11 @@ void DoorInteractionHandler::DrawGhostPreview() {
   if (!UpdateSnappedPosition(canvas_x, canvas_y)) {
     // Placement guidance: make invalid hover state explicit instead of showing
     // no preview.
-    const auto& theme = AgentUI::GetTheme();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     ImVec2 hint_pos(pointer_screen_pos->x + 14.0f,
                     pointer_screen_pos->y + 10.0f);
-    draw_list->AddText(hint_pos, ImGui::GetColorU32(theme.status_warning),
+    draw_list->AddText(hint_pos, ImGui::GetColorU32(theme.agent.status_warning),
                        "Move cursor near a wall to place door");
     ImGui::SetTooltip(tr("Door placement requires a wall-adjacent position."));
     return;  // Not near a wall
@@ -243,7 +242,7 @@ void DoorInteractionHandler::DrawGhostPreview() {
   const ImVec2 preview_end(preview_start.x + preview_size.x,
                            preview_start.y + preview_size.y);
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   const auto capacity_state = GetPlacementGhostCapacityState();
   const auto placement_state = ToPlacementCapacityState(capacity_state);
@@ -251,7 +250,7 @@ void DoorInteractionHandler::DrawGhostPreview() {
   const size_t current_door_count = room ? room->GetDoors().size() : 0;
 
   const ImVec4 base_color = GetPlacementAccentColor(
-      theme, placement_state, theme.dungeon_selection_primary);
+      theme, placement_state, theme.dungeon.selection_primary);
 
   // Draw semi-transparent filled rectangle
   ImVec4 fill_vec(base_color.x, base_color.y, base_color.z, 0.31f);
@@ -269,10 +268,9 @@ void DoorInteractionHandler::DrawGhostPreview() {
   std::string label = type_name + " (" + dir_name + ")";
 
   ImVec2 text_pos(preview_start.x, preview_start.y - 16 * scale);
-  const auto& ui_theme = gui::ThemeManager::Get().GetCurrentTheme();
   draw_list->AddText(text_pos,
                      ImGui::GetColorU32(static_cast<ImVec4>(
-                         ui_theme.text_primary.WithAlpha(200.0f / 255.0f))),
+                         theme.text_primary.WithAlpha(200.0f / 255.0f))),
                      label.c_str());
 
   const std::string badge_text =
@@ -386,8 +384,7 @@ void DoorInteractionHandler::DrawSelectionHighlight() {
 
     draw_list->AddText(badge->screen_pos, badge->color, badge->label.c_str());
     if (hovered) {
-      const auto& theme = AgentUI::GetTheme();
-      const ImU32 hover_color = ImGui::GetColorU32(theme.accent_color);
+      const ImU32 hover_color = ImGui::GetColorU32(ui_theme.agent.accent);
       draw_list->AddLineH(badge->screen_pos.x, badge_max.x, badge_max.y + 1.0f,
                           hover_color);
       ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -876,7 +873,7 @@ void DoorInteractionHandler::DrawSnapIndicators() {
 
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   const DungeonCanvasTransform transform = GetCanvasTransform();
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   zelda3::DoorType indicator_type = preview_door_type_;
   auto* room = GetCurrentRoom();
   if (room && selected_door_index_.has_value() &&
@@ -898,10 +895,9 @@ void DoorInteractionHandler::DrawSnapIndicators() {
                           snap_start.y + snap_size.y);
 
     if (pos == nearest_snap) {
-      ImVec4 highlight(theme.dungeon_selection_primary.x,
-                       theme.dungeon_selection_primary.y,
-                       theme.dungeon_selection_primary.z, 0.75f);
-      draw_list->AddRect(snap_start, snap_end, ImGui::GetColorU32(highlight),
+      draw_list->AddRect(snap_start, snap_end,
+                         ImGui::GetColorU32(static_cast<ImVec4>(
+                             theme.dungeon.selection_primary.WithAlpha(0.75f))),
                          0.0f, 2.5f);
     } else {
       ImVec4 ghost(1.0f, 1.0f, 1.0f, 0.25f);

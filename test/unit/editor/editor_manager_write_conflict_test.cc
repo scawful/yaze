@@ -1425,7 +1425,7 @@ TEST(EditorManagerWriteConflictTest,
   ASSERT_TRUE(settings.HasWorkspaceOverrides());
   EXPECT_FLOAT_EQ(settings.prefs().font_global_scale, 1.5f);
   EXPECT_TRUE(settings.prefs().autosave_enabled);
-  EXPECT_FLOAT_EQ(ImGui::GetIO().FontGlobalScale, 1.5f);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().FontScaleMain, 1.5f);
 
   manager->CloseRom();
   ASSERT_FALSE(manager->HasPendingUnsavedSessionAction());
@@ -1435,7 +1435,7 @@ TEST(EditorManagerWriteConflictTest,
   EXPECT_FALSE(settings.prefs().autosave_enabled);
   EXPECT_FLOAT_EQ(settings.prefs().autosave_interval, 300.0f);
   EXPECT_TRUE(settings.prefs().backup_before_save);
-  EXPECT_FLOAT_EQ(ImGui::GetIO().FontGlobalScale, 1.0f);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().FontScaleMain, 1.0f);
 
   // A global change made with no project open must reach the settings file.
   settings.prefs().font_global_scale = 1.25f;

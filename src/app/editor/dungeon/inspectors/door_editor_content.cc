@@ -5,12 +5,12 @@
 #include <string>
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_rendering_helpers.h"
 #include "app/gfx/render/background_buffer.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
@@ -21,15 +21,15 @@ namespace yaze::editor {
 
 namespace {
 
-ImVec4 DoorTypeAccent(const AgentUITheme& theme, zelda3::DoorType type) {
+ImVec4 DoorTypeAccent(const gui::Theme& theme, zelda3::DoorType type) {
   const int type_val = static_cast<int>(type);
   if (type_val <= 0x12) {
-    return theme.dungeon_object_door;
+    return theme.dungeon.object_door;
   }
   if (type_val <= 0x1E) {
-    return theme.status_warning;
+    return theme.agent.status_warning;
   }
-  return theme.status_success;
+  return theme.agent.status_success;
 }
 
 // Semantic icon prefix used by both the placement picker and the "Selected
@@ -357,7 +357,7 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
   }
   gui::AutoWidgetScope automation_scope("Dungeon/DoorEditor");
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   static constexpr auto kDoorTypes = zelda3::GetPlaceableDoorTypes();
 
   const zelda3::Room* active_room =
@@ -378,7 +378,7 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
       canvas_viewer_->object_interaction().HasEntitySelection() &&
       canvas_viewer_->object_interaction().GetSelectedEntity().type ==
           EntityType::Door) {
-    gui::SectionHeader(ICON_MD_SELECT_ALL, "Selected Door", theme.text_info);
+    gui::SectionHeader(ICON_MD_SELECT_ALL, "Selected Door", theme.primary);
     if (open_selection_inspector_callback_ &&
         ImGui::Button(ICON_MD_OPEN_IN_NEW " Inspect Selected", ImVec2(-1, 0))) {
       open_selection_inspector_callback_();
@@ -386,12 +386,12 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
     ImGui::Spacing();
   }
 
-  gui::SectionHeader(ICON_MD_DOOR_FRONT, "Door Styles", theme.text_info);
+  gui::SectionHeader(ICON_MD_DOOR_FRONT, "Door Styles", theme.primary);
   ImGui::TextWrapped("Select a door style, then click a wall to place it.");
 
   if (door_placement_mode_) {
     ImGui::TextColored(
-        theme.status_warning, ICON_MD_PLACE " Active: %s",
+        theme.agent.status_warning, ICON_MD_PLACE " Active: %s",
         std::string(zelda3::GetDoorTypeName(selected_door_type_)).c_str());
     ImGui::SameLine();
     if (ImGui::SmallButton(ICON_MD_CANCEL " Cancel")) {
@@ -430,7 +430,7 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
 
     gui::StyleColorGuard btn_colors({
         {ImGuiCol_Button,
-         is_selected ? theme.selection_pulsing : theme.panel_bg_darker},
+         is_selected ? theme.selection_pulsing : theme.agent.panel_bg_darker},
     });
 
     const bool picked =
@@ -462,21 +462,21 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
     }
     if (!drew) {
       draw_list->AddRect(preview_box_min, preview_box_max,
-                         ImGui::GetColorU32(theme.status_inactive), 2.0f);
+                         ImGui::GetColorU32(theme.agent.status_inactive), 2.0f);
       draw_list->AddText(
           ImVec2(preview_box_min.x + 7.0f, preview_box_min.y + 8.0f),
-          ImGui::GetColorU32(theme.status_inactive), DoorTypeIcon(door_type));
+          ImGui::GetColorU32(theme.agent.status_inactive),
+          DoorTypeIcon(door_type));
     }
 
     const std::string id_text = absl::StrFormat("%02X", type_val);
     const std::string name_text = ShortDoorTypeLabel(door_type);
     draw_list->AddText(ImVec2(card_pos.x + 40.0f, card_pos.y + 6.0f),
-                       ImGui::GetColorU32(theme.text_info), id_text.c_str());
-    draw_list->AddText(
-        ImVec2(card_pos.x + 40.0f, card_pos.y + 24.0f),
-        ImGui::GetColorU32(is_selected ? theme.text_primary
-                                       : theme.text_secondary_gray),
-        name_text.c_str());
+                       ImGui::GetColorU32(theme.primary), id_text.c_str());
+    draw_list->AddText(ImVec2(card_pos.x + 40.0f, card_pos.y + 24.0f),
+                       ImGui::GetColorU32(is_selected ? theme.text_primary
+                                                      : theme.text_secondary),
+                       name_text.c_str());
 
     if (is_selected) {
       draw_list->AddRect(
@@ -512,9 +512,9 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
   const auto& doors = room.GetDoors();
 
   ImGui::Spacing();
-  gui::SectionHeader(ICON_MD_LIST, "Doors In Room", theme.text_info);
+  gui::SectionHeader(ICON_MD_LIST, "Doors In Room", theme.primary);
   if (doors.empty()) {
-    ImGui::TextColored(theme.text_secondary_gray,
+    ImGui::TextColored(theme.text_secondary,
                        ICON_MD_INFO " No doors in this room");
     return;
   }
@@ -574,8 +574,8 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
       }
     }
     ImGui::SameLine();
-    ImGui::TextColored(theme.text_secondary_gray, "(%s @ %d,%d)",
-                       dir_name.c_str(), tile_x, tile_y);
+    ImGui::TextColored(theme.text_secondary, "(%s @ %d,%d)", dir_name.c_str(),
+                       tile_x, tile_y);
     ImGui::PopID();
   }
   ImGui::EndChild();

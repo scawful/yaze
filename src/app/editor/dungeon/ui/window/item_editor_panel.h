@@ -10,11 +10,11 @@
 
 #include <SDL.h>
 
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
 
@@ -63,7 +63,7 @@ class ItemEditorPanel : public WindowContent {
   void DrawPlacementControls();
   void DrawItemSelector(bool show_room_items);
   void DrawRoomItems();
-  ImVec4 GetItemTypeColor(int item_id, const AgentUITheme& theme) const;
+  ImVec4 GetItemTypeColor(int item_id, const gui::Theme& theme) const;
   const char* GetItemTypeIcon(int item_id) const;
 
   struct CachedItemPreview {

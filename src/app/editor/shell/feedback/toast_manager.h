@@ -123,6 +123,20 @@ class ToastManager {
       ImVec4 btn_hover;
       ImVec4 btn_active;
       ImVec4 btn_border;
+      auto apply_semantic_toast = [&](const gui::Color& fill) {
+        bg = gui::ConvertColorToImVec4(fill.WithAlpha(0.95f));
+        const float luminance =
+            0.2126f * bg.x + 0.7152f * bg.y + 0.0722f * bg.z;
+        const bool light_bg = luminance > 0.55f;
+        const gui::Color dark_ink{0.0f, 0.0f, 0.0f, 1.0f};
+        const gui::Color light_ink{1.0f, 1.0f, 1.0f, 1.0f};
+        const gui::Color& ink = light_bg ? dark_ink : light_ink;
+        text_color = ink;
+        btn_bg = dark_ink.WithAlpha(light_bg ? 0.12f : 0.25f);
+        btn_hover = ink.WithAlpha(light_bg ? 0.22f : 0.20f);
+        btn_active = dark_ink.WithAlpha(light_bg ? 0.32f : 0.40f);
+        btn_border = ink.WithAlpha(light_bg ? 0.30f : 0.38f);
+      };
       switch (t.type) {
         case ToastType::kInfo:
           bg = gui::GetSurfaceContainerHighVec4();
@@ -131,34 +145,16 @@ class ToastManager {
           btn_bg = gui::GetSurfaceContainerHighestVec4();
           btn_hover = gui::ConvertColorToImVec4(theme.header_hovered);
           btn_active = gui::ConvertColorToImVec4(theme.header_active);
-          btn_border = ImVec4(text_color.x, text_color.y, text_color.z, 0.30f);
+          btn_border = theme.text_primary.WithAlpha(0.30f);
           break;
         case ToastType::kSuccess:
-          bg = gui::ConvertColorToImVec4(theme.success);
-          bg.w = 0.95f;
-          text_color = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
-          btn_bg = ImVec4(0.0f, 0.0f, 0.0f, 0.25f);
-          btn_hover = ImVec4(1.0f, 1.0f, 1.0f, 0.20f);
-          btn_active = ImVec4(0.0f, 0.0f, 0.0f, 0.40f);
-          btn_border = ImVec4(1.0f, 1.0f, 1.0f, 0.38f);
+          apply_semantic_toast(theme.success);
           break;
         case ToastType::kWarning:
-          bg = gui::ConvertColorToImVec4(theme.warning);
-          bg.w = 0.95f;
-          text_color = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
-          btn_bg = ImVec4(0.0f, 0.0f, 0.0f, 0.12f);
-          btn_hover = ImVec4(0.0f, 0.0f, 0.0f, 0.22f);
-          btn_active = ImVec4(0.0f, 0.0f, 0.0f, 0.32f);
-          btn_border = ImVec4(0.0f, 0.0f, 0.0f, 0.30f);
+          apply_semantic_toast(theme.warning);
           break;
         case ToastType::kError:
-          bg = gui::ConvertColorToImVec4(theme.error);
-          bg.w = 0.95f;
-          text_color = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
-          btn_bg = ImVec4(0.0f, 0.0f, 0.0f, 0.25f);
-          btn_hover = ImVec4(1.0f, 1.0f, 1.0f, 0.20f);
-          btn_active = ImVec4(0.0f, 0.0f, 0.0f, 0.40f);
-          btn_border = ImVec4(1.0f, 1.0f, 1.0f, 0.38f);
+          apply_semantic_toast(theme.error);
           break;
       }
 

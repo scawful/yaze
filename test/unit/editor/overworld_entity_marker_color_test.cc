@@ -2,7 +2,6 @@
 // used to read the status colors through the theme defaults (exits red,
 // sprites blue); each type now has its own token, and this test keeps the
 // renderer from pointing a type at the wrong one.
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/overworld/entity/overworld_entity_renderer.h"
 #include "app/gui/core/theme_manager.h"
 #include "gtest/gtest.h"
@@ -23,14 +22,14 @@ void ExpectSameVec4(const ImVec4& actual, const ImVec4& expected,
 }
 
 TEST(OverworldEntityMarkerColorTest, EachTypeReadsItsOwnToken) {
-  AgentUITheme theme;
-  theme.entrance_color = ImVec4(0.1f, 0.0f, 0.0f, 1.0f);
-  theme.hole_color = ImVec4(0.2f, 0.0f, 0.0f, 1.0f);
-  theme.exit_color = ImVec4(0.3f, 0.0f, 0.0f, 1.0f);
-  theme.item_color = ImVec4(0.4f, 0.0f, 0.0f, 1.0f);
-  theme.sprite_color = ImVec4(0.5f, 0.0f, 0.0f, 1.0f);
-  theme.status_error = ImVec4(0.9f, 0.0f, 0.0f, 1.0f);
-  theme.status_active = ImVec4(0.8f, 0.0f, 0.0f, 1.0f);
+  gui::Theme theme;
+  theme.entrance_color = {0.1f, 0.0f, 0.0f, 1.0f};
+  theme.hole_color = {0.2f, 0.0f, 0.0f, 1.0f};
+  theme.exit_color = {0.3f, 0.0f, 0.0f, 1.0f};
+  theme.item_color = {0.4f, 0.0f, 0.0f, 1.0f};
+  theme.sprite_color = {0.5f, 0.0f, 0.0f, 1.0f};
+  theme.error = {0.9f, 0.0f, 0.0f, 1.0f};
+  theme.success = {0.8f, 0.0f, 0.0f, 1.0f};
 
   ExpectSameVec4(EntityMarkerColor(theme, EntityType::kEntrance),
                  theme.entrance_color, "entrance");
@@ -44,14 +43,13 @@ TEST(OverworldEntityMarkerColorTest, EachTypeReadsItsOwnToken) {
                  theme.sprite_color, "sprite");
 }
 
-// End to end under Classic YAZE: theme -> AgentUITheme -> marker color ->
+// End to end under Classic YAZE: theme -> marker color ->
 // the ImU32 the canvas draws. IM_COL32 keeps red in the low byte.
 TEST(OverworldEntityMarkerColorTest, ClassicYazeMarkersPackToDocumentedRgb) {
   ImGuiContext* context = ImGui::CreateContext();
   ImGui::SetCurrentContext(context);
   gui::ThemeManager::Get().ApplyClassicYazeTheme();
-  AgentUI::RefreshTheme();
-  const AgentUITheme& theme = AgentUI::GetTheme();
+  const gui::Theme& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   struct Case {
     EntityType type;

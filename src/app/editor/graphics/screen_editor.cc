@@ -9,7 +9,6 @@
 #include <string>
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/graphics/screen_editor_internal.h"
@@ -25,6 +24,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
@@ -379,9 +379,8 @@ void ScreenEditor::DrawInventoryMenuEditor() {
       palette_ = inventory_->palette();
       inventory_loaded_ = true;
     } else {
-      const auto& theme = AgentUI::GetTheme();
-      ImGui::TextColored(theme.text_error_red,
-                         tr("Error loading inventory: %s"),
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+      ImGui::TextColored(theme.error, tr("Error loading inventory: %s"),
                          status_.message().data());
       return;
     }
@@ -550,7 +549,7 @@ void ScreenEditor::DrawDungeonMapScreen(int i) {
     return;
   }
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   auto& current_dungeon = dungeon_maps_[selected_dungeon];
 
   floor_number = i;
@@ -633,7 +632,7 @@ void ScreenEditor::DrawDungeonMapScreen(int i) {
 
       if (current_dungeon.floor_rooms[floor_number][j] == boss_room) {
         screen_canvas_.DrawOutlineWithColor((posX * 2), (posY * 2), 64, 64,
-                                            theme.status_error);
+                                            theme.agent.status_error);
       }
 
       std::string label =
@@ -1138,9 +1137,8 @@ void ScreenEditor::DrawTitleScreenEditor() {
   if (!title_screen_loaded_ && rom()->is_loaded() && game_data()) {
     status_ = title_screen_.Create(rom(), game_data());
     if (!status_.ok()) {
-      const auto& theme = AgentUI::GetTheme();
-      ImGui::TextColored(theme.text_error_red,
-                         tr("Error loading title screen: %s"),
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+      ImGui::TextColored(theme.error, tr("Error loading title screen: %s"),
                          status_.message().data());
       return;
     }
@@ -1441,9 +1439,8 @@ void ScreenEditor::DrawOverworldMapEditor() {
   if (!ow_map_loaded_ && rom()->is_loaded()) {
     status_ = ow_map_screen_.Create(rom());
     if (!status_.ok()) {
-      const auto& theme = AgentUI::GetTheme();
-      ImGui::TextColored(theme.text_error_red,
-                         tr("Error loading overworld map: %s"),
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+      ImGui::TextColored(theme.error, tr("Error loading overworld map: %s"),
                          status_.message().data());
       return;
     }

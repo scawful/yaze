@@ -34,10 +34,15 @@ namespace editor {
 namespace {
 
 // Zelda-inspired color palette (fallbacks)
-const ImVec4 kTriforceGoldFallback = ImVec4(1.0f, 0.843f, 0.0f, 1.0f);
-const ImVec4 kHyruleGreenFallback = ImVec4(0.133f, 0.545f, 0.133f, 1.0f);
-const ImVec4 kMasterSwordBlueFallback = ImVec4(0.196f, 0.6f, 0.8f, 1.0f);
-const ImVec4 kHeartRedFallback = ImVec4(0.863f, 0.078f, 0.235f, 1.0f);
+const gui::Color kTriforceGoldFallback{1.0f, 0.843f, 0.0f, 1.0f};
+const gui::Color kHyruleGreenFallback{0.133f, 0.545f, 0.133f, 1.0f};
+const gui::Color kMasterSwordBlueFallback{0.196f, 0.6f, 0.8f, 1.0f};
+const gui::Color kHeartRedFallback{0.863f, 0.078f, 0.235f, 1.0f};
+
+ImVec4 ColorWithAlpha(ImVec4 color, float alpha) {
+  color.w = alpha;
+  return color;
+}
 
 // Compact recent rows with a fixed comfortable height. The welcome card itself
 // stays a GIMP-style start dialog — it does not stretch to fill the dockspace.
@@ -503,8 +508,8 @@ bool WelcomeScreen::Show(bool* p_open) {
               particles_[i].alpha * life_ratio * triforce_alpha_multiplier_;
 
           // Draw particle as small golden circle
-          ImU32 particle_color = ImGui::GetColorU32(
-              ImVec4(kTriforceGold.x, kTriforceGold.y, kTriforceGold.z, alpha));
+          ImU32 particle_color =
+              ImGui::GetColorU32(ColorWithAlpha(kTriforceGold, alpha));
           bg_draw_list->AddCircleFilled(particles_[i].position,
                                         particles_[i].size, particle_color, 8);
         }
@@ -676,9 +681,8 @@ void WelcomeScreen::DrawHeader() {
   ImGui::SetCursorPosX((window_width - subtitle_width) * 0.5f);
 
   ImGui::TextColored(
-      ImVec4(text_secondary.x, text_secondary.y, text_secondary.z,
-             text_secondary.w * subtitle_alpha),
-      "%s", subtitle);
+      ColorWithAlpha(text_secondary, text_secondary.w * subtitle_alpha), "%s",
+      subtitle);
 }
 
 void WelcomeScreen::DrawFirstRunGuide() {
@@ -1270,7 +1274,7 @@ void WelcomeScreen::DrawProjectPanel(const RecentProject& project, int index,
                              kCardRounding);
 
     ImVec4 border = project.unavailable
-                        ? ImVec4(kHeartRed.x, kHeartRed.y, kHeartRed.z, 0.7f)
+                        ? ColorWithAlpha(kHeartRed, 0.7f)
                         : ImGui::GetStyleColorVec4(ImGuiCol_Border);
     draw_list->AddRect(cursor_pos, item_max, ImGui::GetColorU32(border),
                        kCardRounding, 1.0f);
@@ -1314,9 +1318,9 @@ void WelcomeScreen::DrawProjectPanel(const RecentProject& project, int index,
     const ImVec2 badge_max(
         badge_min.x + badge_text_size.x + (badge_pad_x * 2.0f),
         badge_min.y + badge_text_size.y + (badge_pad_y * 2.0f));
-    draw_list->AddRectFilled(
-        badge_min, badge_max,
-        ImGui::GetColorU32(ImVec4(accent.x, accent.y, accent.z, 0.22f)), 3.0f);
+    draw_list->AddRectFilled(badge_min, badge_max,
+                             ImGui::GetColorU32(ColorWithAlpha(accent, 0.22f)),
+                             3.0f);
 
     const float content_x = icon_center.x + icon_radius + 10.0f;
     const float content_right = badge_min.x - 8.0f;

@@ -1541,10 +1541,10 @@ absl::Status UserSettings::Load() {
         std::clamp(prefs_.switch_motion_profile, 0, 2);
 
     if (ImGui::GetCurrentContext() != nullptr) {
-      ImGui::GetIO().FontGlobalScale = prefs_.font_global_scale;
+      ImGui::GetStyle().FontScaleMain = prefs_.font_global_scale;
     } else {
       LOG_WARN("UserSettings",
-               "ImGui context not available; skipping FontGlobalScale update");
+               "ImGui context not available; skipping FontScaleMain update");
     }
   } catch (const std::exception& e) {
     return absl::InternalError(

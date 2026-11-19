@@ -152,7 +152,7 @@ function test_agent_folder_structure() {
     
     local agent_files=(
         "src/app/editor/agent/agent_ui_controller.h"
-        "src/app/editor/agent/agent_ui_theme.h"
+        "src/app/gui/core/theme_manager.h"
         "src/app/editor/agent/review_board.h"
         "src/app/editor/agent/review_board.cc"
         "src/app/editor/agent/ui/review_boards/review_boards_view.h"

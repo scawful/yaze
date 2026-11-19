@@ -7,8 +7,8 @@
 
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
-#include "app/gui/core/agent_theme.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui_internal.h"
 
 namespace yaze::editor {
@@ -193,9 +193,9 @@ bool DungeonCanvasViewer::DrawMinecartNodePlacement(
                        !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
                        !ImGui::IsMouseDown(ImGuiMouseButton_Middle);
   if (inside && rt.draw_list) {
-    const auto& theme = AgentUI::GetTheme();
-    const auto color = ImGui::GetColorU32(validity.ok() ? theme.status_success
-                                                        : theme.status_error);
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    const auto color = ImGui::GetColorU32(
+        validity.ok() ? theme.agent.status_success : theme.agent.status_error);
     const int pixels =
         rail_drag || !brush || !brush->collision_only ? 16 : brush->size * 8;
     const auto p = transform.RoomPixelsToScreen(ImVec2(x * 8, y * 8));

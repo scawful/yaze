@@ -4,7 +4,6 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
-#include "app/gui/core/agent_theme.h"
 #include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "util/log.h"
@@ -288,7 +287,7 @@ void ObjectSelection::DrawSelectionHighlights(
     obj_end.y += margin;
 
     // Get color based on theme
-    const auto& theme = AgentUI::GetTheme();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
     // Draw pulsing animated border
     float pulse =
@@ -327,18 +326,18 @@ void ObjectSelection::DrawSelectionHighlights(
 
 ImVec4 ObjectSelection::GetLayerTypeColor(
     const zelda3::RoomObject& object) const {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   int layer = object.GetLayerValue();
 
   switch (layer) {
     case 0:
-      return theme.dungeon_outline_layer0;
+      return theme.dungeon.outline_layer0;
     case 1:
-      return theme.dungeon_outline_layer1;
+      return theme.dungeon.outline_layer1;
     case 2:
-      return theme.dungeon_outline_layer2;
+      return theme.dungeon.outline_layer2;
     default:
-      return theme.status_inactive;
+      return theme.agent.status_inactive;
   }
 }
 
@@ -347,7 +346,7 @@ void ObjectSelection::DrawRectangleSelectionBox(gui::Canvas* canvas) {
     return;
   }
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   const DungeonCanvasTransform transform(
       canvas->zero_point(), canvas->scrolling(), canvas->global_scale());
@@ -363,12 +362,10 @@ void ObjectSelection::DrawRectangleSelectionBox(gui::Canvas* canvas) {
   // Draw selection box with theme selection color
   // Border: High-contrast at 0.85f alpha
   ImU32 border_color = ImGui::ColorConvertFloat4ToU32(
-      ImVec4(theme.selection_secondary.x, theme.selection_secondary.y,
-             theme.selection_secondary.z, 0.85f));
+      static_cast<ImVec4>(theme.selection_secondary.WithAlpha(0.85f)));
   // Fill: Subtle at 0.15f alpha
   ImU32 fill_color = ImGui::ColorConvertFloat4ToU32(
-      ImVec4(theme.selection_secondary.x, theme.selection_secondary.y,
-             theme.selection_secondary.z, 0.15f));
+      static_cast<ImVec4>(theme.selection_secondary.WithAlpha(0.15f)));
 
   draw_list->AddRectFilled(box_start, box_end, fill_color);
   draw_list->AddRect(box_start, box_end, border_color, 0.0f, 2.0f);

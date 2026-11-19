@@ -13,8 +13,8 @@
 #include "app/editor/dungeon/inspectors/dungeon_entity_inspector.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/resource/bitmap_texture_queue.h"
-#include "app/gui/core/agent_theme.h"
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/project.h"
 #include "dungeon_canvas_viewer.h"
 #include "imgui/imgui.h"
@@ -131,7 +131,7 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
     return;
   }
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const bool is_touch = gui::LayoutHelpers::IsTouchDevice();
   const int entity_size = is_touch ? 24 : 16;
   const auto sprite_colors =
@@ -161,8 +161,8 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
 
     if (canvas_x >= -entity_size && canvas_y >= -entity_size &&
         canvas_x < 512 + entity_size && canvas_y < 512 + entity_size) {
-      ImVec4 sprite_color = sprite.layer() == 0 ? theme.dungeon_sprite_layer0
-                                                : theme.dungeon_sprite_layer1;
+      ImVec4 sprite_color = sprite.layer() == 0 ? theme.dungeon.sprite_layer0
+                                                : theme.dungeon.sprite_layer1;
 
       const auto* preview_layout =
           zelda3::SpriteOamRegistry::GetPreviewOverride(sprite.id(), hack_name);
@@ -255,10 +255,10 @@ void DungeonCanvasViewer::RenderPotItems(const gui::CanvasRuntime& rt,
 
     if (canvas_x >= -entity_size && canvas_y >= -entity_size &&
         canvas_x < 512 + entity_size && canvas_y < 512 + entity_size) {
-      const auto& theme = AgentUI::GetTheme();
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
       ImVec4 pot_item_color;
       if (pot_item.item == 0) {
-        pot_item_color = theme.status_inactive;
+        pot_item_color = theme.agent.status_inactive;
         pot_item_color.w = 0.4f;
       } else {
         pot_item_color = theme.item_color;
@@ -349,7 +349,7 @@ void DungeonCanvasViewer::RenderChestContents(const gui::CanvasRuntime& rt,
   const DungeonCanvasTransform transform(rt.canvas_p0, rt.scrolling, rt.scale);
   const ImVec2 canvas_max(rt.canvas_p0.x + rt.canvas_sz.x,
                           rt.canvas_p0.y + rt.canvas_sz.y);
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const float padding = 4.0f;
   const float wrap_width = std::min(180.0f, rt.canvas_sz.x - padding * 4);
   rt.draw_list->PushClipRect(rt.canvas_p0, canvas_max, true);
@@ -524,7 +524,7 @@ void DungeonCanvasViewer::HandleTouchLongPressContextMenu(
 
 void DungeonCanvasViewer::DrawObjectPositionOutlines(
     const gui::CanvasRuntime& rt, const zelda3::Room& room) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const auto& objects = room.GetTileObjects();
 
   for (const auto& obj : objects) {
@@ -557,11 +557,11 @@ void DungeonCanvasViewer::DrawObjectPositionOutlines(
 
     ImVec4 outline_color;
     if (obj.GetLayerValue() == 0) {
-      outline_color = theme.dungeon_outline_layer0;
+      outline_color = theme.dungeon.outline_layer0;
     } else if (obj.GetLayerValue() == 1) {
-      outline_color = theme.dungeon_outline_layer1;
+      outline_color = theme.dungeon.outline_layer1;
     } else {
-      outline_color = theme.dungeon_outline_layer2;
+      outline_color = theme.dungeon.outline_layer2;
     }
 
     gui::DrawRect(rt, canvas_x, canvas_y, width, height, outline_color);

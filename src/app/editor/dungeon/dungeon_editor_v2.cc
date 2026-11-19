@@ -24,7 +24,6 @@
 #include "imgui/imgui.h"
 
 // Project headers
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/dungeon/dungeon_room_transfer.h"
@@ -64,6 +63,7 @@
 #include "app/gfx/types/snes_tile.h"
 #include "app/gfx/util/palette_manager.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "core/features.h"
 #include "core/project.h"
@@ -1505,7 +1505,7 @@ absl::Status DungeonEditorV2::Update() {
   ProcessPendingStandaloneToolWindow();
   ExpireStaleRoomCanvasDeleteShortcut();
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (room_window_class_.ClassId == 0) {
     room_window_class_.ClassId = ImGui::GetID("DungeonRoomClass");
   }
@@ -1514,8 +1514,7 @@ absl::Status DungeonEditorV2::Update() {
     gui::PanelWindow loading_card("Dungeon Editor Loading", ICON_MD_CASTLE);
     loading_card.SetDefaultSize(400, 200);
     if (loading_card.Begin()) {
-      ImGui::TextColored(theme.text_secondary_gray,
-                         tr("Loading dungeon data..."));
+      ImGui::TextColored(theme.text_secondary, tr("Loading dungeon data..."));
       ImGui::TextWrapped(
           tr("Independent editor cards will appear once ROM data is loaded."));
     }
@@ -1912,7 +1911,7 @@ void DungeonEditorV2::ReleaseRoomPanelSlotId(int room_id) {
 }
 
 void DungeonEditorV2::DrawRoomTab(int room_id) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (room_id < 0 || room_id >= 0x128) {
     ImGui::Text(tr("Invalid room ID: %d"), room_id);
     return;
@@ -1923,7 +1922,7 @@ void DungeonEditorV2::DrawRoomTab(int room_id) {
   if (!room.IsLoaded()) {
     auto status = room_loader_.LoadRoom(room_id, room);
     if (!status.ok()) {
-      ImGui::TextColored(theme.text_error_red, tr("Failed to load room: %s"),
+      ImGui::TextColored(theme.error, tr("Failed to load room: %s"),
                          status.message().data());
       return;
     }
@@ -1958,9 +1957,9 @@ void DungeonEditorV2::DrawRoomTab(int room_id) {
   }
 
   if (room.IsLoaded()) {
-    ImGui::TextColored(theme.text_success_green, ICON_MD_CHECK " Loaded");
+    ImGui::TextColored(theme.success, ICON_MD_CHECK " Loaded");
   } else {
-    ImGui::TextColored(theme.text_error_red, ICON_MD_PENDING " Not Loaded");
+    ImGui::TextColored(theme.error, ICON_MD_PENDING " Not Loaded");
   }
   ImGui::SameLine();
   ImGui::TextDisabled(tr("Objects: %zu"), room.GetTileObjects().size());

@@ -288,7 +288,7 @@ TEST_F(DungeonRoomMetadataUiTest,
   for (const bool show_strip : {true, false}) {
     show_room_context_row_ = show_strip;
     for (const float font_size : {13.0f, 16.0f}) {
-      ImGui::GetIO().FontGlobalScale = font_size / 13.0f;
+      ImGui::GetStyle().FontScaleMain = font_size / 13.0f;
       for (const float width : {260.0f, 320.0f}) {
         width_ = width;
         ScrollTo(0);
@@ -416,7 +416,7 @@ TEST_F(DungeonRoomMetadataUiTest,
 TEST_F(DungeonRoomMetadataUiTest,
        DirectFormGeometryAtLaptopWidthsAndFontSizes) {
   for (const float font_size : {13.0f, 16.0f}) {
-    ImGui::GetIO().FontGlobalScale = font_size / 13.0f;
+    ImGui::GetStyle().FontScaleMain = font_size / 13.0f;
     for (const float width : {260.0f, 320.0f}) {
       width_ = width;
       ScrollTo(0);
@@ -477,7 +477,7 @@ TEST_F(DungeonRoomMetadataUiTest, BothVisibleTagSelectorsUseTypedEditBoundary) {
 TEST_F(DungeonRoomMetadataUiTest,
        NamedChoicesUseFullWidthAtNarrowWidthsAndKeepWideRowsCompact) {
   for (const float font_size : {13.0f, 16.0f}) {
-    ImGui::GetIO().FontGlobalScale = font_size / 13.0f;
+    ImGui::GetStyle().FontScaleMain = font_size / 13.0f;
     for (const float width : {260.0f, 320.0f, 500.0f}) {
       width_ = width;
       ScrollTo(0);

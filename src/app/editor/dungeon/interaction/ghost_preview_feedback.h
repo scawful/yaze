@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <string_view>
 
-#include "app/editor/agent/agent_ui_theme.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor {
@@ -30,14 +30,14 @@ inline PlacementCapacityState GetPlacementCapacityState(size_t current_count,
   return PlacementCapacityState::kNormal;
 }
 
-inline ImVec4 GetPlacementAccentColor(const AgentUITheme& theme,
+inline ImVec4 GetPlacementAccentColor(const gui::Theme& theme,
                                       PlacementCapacityState state,
                                       const ImVec4& normal_color) {
   switch (state) {
     case PlacementCapacityState::kAtLimit:
-      return theme.status_error;
+      return theme.agent.status_error;
     case PlacementCapacityState::kNearLimit:
-      return theme.status_warning;
+      return theme.agent.status_warning;
     case PlacementCapacityState::kNormal:
     default:
       return normal_color;
@@ -72,7 +72,7 @@ inline std::string_view GetPlacementCapacityTooltipSuffix(
 
 inline void DrawPlacementCapacityBadge(ImDrawList* draw_list,
                                        const ImVec2& badge_min,
-                                       const AgentUITheme& theme,
+                                       const gui::Theme& theme,
                                        PlacementCapacityState state,
                                        std::string_view primary_text) {
   if (state == PlacementCapacityState::kNormal || primary_text.empty()) {
@@ -104,7 +104,7 @@ inline void DrawPlacementCapacityBadge(ImDrawList* draw_list,
       status_text.data());
 }
 
-inline ImVec4 GetPlacementSummaryColor(const AgentUITheme& theme,
+inline ImVec4 GetPlacementSummaryColor(const gui::Theme& theme,
                                        size_t current_count, size_t max_count,
                                        const ImVec4& normal_color) {
   return GetPlacementAccentColor(

@@ -16,7 +16,6 @@
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/ui_constants.h"
 #include "app/gfx/resource/arena.h"
-#include "app/gui/core/agent_theme.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -115,13 +114,13 @@ ImVec4 WithAlpha(ImVec4 color, float alpha) {
   return color;
 }
 
-ImU32 GetConnectedLinkColor(const AgentUITheme& theme,
+ImU32 GetConnectedLinkColor(const gui::Theme& theme,
                             DungeonConnectedLinkType type) {
   switch (type) {
     case DungeonConnectedLinkType::Door:
-      return ImGui::GetColorU32(WithAlpha(theme.dungeon_object_door, 0.72f));
+      return ImGui::GetColorU32(WithAlpha(theme.dungeon.object_door, 0.72f));
     case DungeonConnectedLinkType::Staircase:
-      return ImGui::GetColorU32(WithAlpha(theme.dungeon_object_stairs, 0.78f));
+      return ImGui::GetColorU32(WithAlpha(theme.dungeon.object_stairs, 0.78f));
     case DungeonConnectedLinkType::Holewarp:
       return ImGui::GetColorU32(WithAlpha(theme.transport_color, 0.82f));
   }
@@ -129,7 +128,7 @@ ImU32 GetConnectedLinkColor(const AgentUITheme& theme,
 }
 
 ImVec4 GetConnectedFloorBaseColor(
-    const AgentUITheme& theme,
+    const gui::Theme& theme,
     const DungeonCanvasViewer::ConnectedRoomGraphData& graph,
     const std::string& floor_label) {
   auto it = std::find(graph.floor_order.begin(), graph.floor_order.end(),
@@ -144,27 +143,27 @@ ImVec4 GetConnectedFloorBaseColor(
     case 1:
       return theme.transport_color;
     case 2:
-      return theme.status_success;
+      return theme.agent.status_success;
     case 3:
-      return theme.dungeon_object_stairs;
+      return theme.dungeon.object_stairs;
     case 4:
-      return theme.dungeon_object_door;
+      return theme.dungeon.object_door;
     default:
       return theme.selection_secondary;
   }
 }
 
 ImU32 GetConnectedFloorColor(
-    const AgentUITheme& theme,
+    const gui::Theme& theme,
     const DungeonCanvasViewer::ConnectedRoomGraphData& graph, int room_id,
     float alpha) {
   if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
-    return ImGui::GetColorU32(WithAlpha(theme.text_secondary_gray, alpha));
+    return ImGui::GetColorU32(WithAlpha(theme.text_secondary, alpha));
   }
   const std::string& floor_label =
       graph.room_floor_labels[static_cast<size_t>(room_id)];
   if (floor_label.empty()) {
-    return ImGui::GetColorU32(WithAlpha(theme.text_secondary_gray, alpha));
+    return ImGui::GetColorU32(WithAlpha(theme.text_secondary, alpha));
   }
   return ImGui::GetColorU32(
       WithAlpha(GetConnectedFloorBaseColor(theme, graph, floor_label), alpha));
@@ -292,7 +291,7 @@ struct ConnectedControlsCompactActions {
 };
 
 void DrawConnectedControlsLegend() {
-  const auto& agent_theme = AgentUI::GetTheme();
+  const auto& agent_theme = gui::ThemeManager::Get().GetCurrentTheme();
   DrawConnectedLegendItem(
       "Door",
       GetConnectedLinkColor(agent_theme, DungeonConnectedLinkType::Door),
@@ -532,10 +531,12 @@ ConnectedCanvasOverviewActions DrawConnectedCanvasOverview(
       const auto [canvas_start, canvas_end] = GetConnectedLinkEndpoints(
           link, from_placement.col, from_placement.row, to_placement.col,
           to_placement.row, connected_graph.min_col, connected_graph.min_row);
-      draw_list->AddLine(overview_screen_point(canvas_start),
-                         overview_screen_point(canvas_end),
-                         GetConnectedLinkColor(AgentUI::GetTheme(), link.type),
-                         1.0f);
+      draw_list->AddLine(
+          overview_screen_point(canvas_start),
+          overview_screen_point(canvas_end),
+          GetConnectedLinkColor(gui::ThemeManager::Get().GetCurrentTheme(),
+                                link.type),
+          1.0f);
     }
 
     for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
@@ -564,10 +565,13 @@ ConnectedCanvasOverviewActions DrawConnectedCanvasOverview(
           : is_highlighted
               ? ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.warning))
           : is_unlinked
-              ? ImGui::GetColorU32(
-                    WithAlpha(AgentUI::GetTheme().status_warning, 0.52f))
-              : GetConnectedFloorColor(AgentUI::GetTheme(), connected_graph,
-                                       room_id, 0.52f);
+              ? ImGui::GetColorU32(WithAlpha(gui::ThemeManager::Get()
+                                                 .GetCurrentTheme()
+                                                 .agent.status_warning,
+                                             0.52f))
+              : GetConnectedFloorColor(
+                    gui::ThemeManager::Get().GetCurrentTheme(), connected_graph,
+                    room_id, 0.52f);
       ImVec4 dim_outline = gui::ConvertColorToImVec4(theme.editor_background);
       dim_outline.w = 220.0f / 255.0f;
       const ImU32 outline = is_center || is_highlighted
@@ -786,7 +790,7 @@ void DungeonCanvasViewer::DrawNearbyRoomPreviews(int room_id, float height) {
     const float thumbnail_size = std::max(
         1.0f,
         std::min(actual_cell_width, content.y - caption_height - caption_gap));
-    const auto& theme = AgentUI::GetTheme();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     for (size_t i = 0; i < count; ++i) {
       const int neighbor_id = neighbors[i].to_room_id;
@@ -863,8 +867,9 @@ void DungeonCanvasViewer::DrawConnectedToolbarControls(int center_room_id) {
   if (connected_graph_cache_start_room_id_ == center_room_id &&
       connected_graph_cache_.unlinked_room_count > 0) {
     ImGui::SameLine(0.0f, 6.0f);
-    ImGui::TextColored(AgentUI::GetTheme().status_warning, tr("%d unlinked"),
-                       connected_graph_cache_.unlinked_room_count);
+    ImGui::TextColored(
+        gui::ThemeManager::Get().GetCurrentTheme().agent.status_warning,
+        tr("%d unlinked"), connected_graph_cache_.unlinked_room_count);
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
           tr("Project rooms shown in this dungeon scope but not reachable from "
@@ -875,7 +880,7 @@ void DungeonCanvasViewer::DrawConnectedToolbarControls(int center_room_id) {
   }
   if (connected_graph_cache_start_room_id_ == center_room_id &&
       !connected_graph_cache_.floor_order.empty()) {
-    const auto& agent_theme = AgentUI::GetTheme();
+    const auto& agent_theme = gui::ThemeManager::Get().GetCurrentTheme();
     for (const std::string& floor_label : connected_graph_cache_.floor_order) {
       const int floor_count =
           CountConnectedRoomsOnFloor(connected_graph_cache_, floor_label);
@@ -953,10 +958,11 @@ void DungeonCanvasViewer::DrawConnectedToolbarControls(int center_room_id) {
   }
   if (!connected_action_status_message_.empty()) {
     ImGui::SameLine(0.0f, 6.0f);
-    ImGui::TextColored(connected_action_status_is_error_
-                           ? AgentUI::GetTheme().status_error
-                           : AgentUI::GetTheme().status_success,
-                       "%s", connected_action_status_message_.c_str());
+    ImGui::TextColored(
+        connected_action_status_is_error_
+            ? gui::ThemeManager::Get().GetCurrentTheme().agent.status_error
+            : gui::ThemeManager::Get().GetCurrentTheme().agent.status_success,
+        "%s", connected_action_status_message_.c_str());
   }
   ImGui::SameLine(0.0f, 8.0f);
   const auto compact_actions = DrawConnectedControlsCompact(
@@ -1241,18 +1247,17 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
     gfx::Arena::Get().ProcessTextureQueue(renderer_);
   }
 
-  const auto& theme = AgentUI::GetTheme();
-  const auto& ui_theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImU32 outline_color =
       ImGui::GetColorU32(WithAlpha(gui::GetOutlineVec4(), 0.55f));
   const ImU32 active_outline = ImGui::GetColorU32(theme.selection_primary);
-  const ImU32 hover_outline = ImGui::GetColorU32(theme.status_warning);
-  const ImU32 label_bg =
-      ImGui::GetColorU32(WithAlpha(theme.panel_bg_darker, 0.88f));
-  const ImU32 placeholder_fill =
-      ImGui::GetColorU32(WithAlpha(theme.editor_background, 0.95f));
+  const ImU32 hover_outline = ImGui::GetColorU32(theme.agent.status_warning);
+  const ImU32 label_bg = ImGui::GetColorU32(
+      static_cast<ImVec4>(theme.agent.panel_bg_darker.WithAlpha(0.88f)));
+  const ImU32 placeholder_fill = ImGui::GetColorU32(
+      static_cast<ImVec4>(theme.editor_background.WithAlpha(0.95f)));
   const ImU32 link_shadow = ImGui::GetColorU32(
-      static_cast<ImVec4>(ui_theme.background.WithAlpha(0.32f)));
+      static_cast<ImVec4>(theme.background.WithAlpha(0.32f)));
   const float link_thickness =
       std::clamp(1.1f + (canvas_rt.scale * 3.4f), 1.35f, 3.0f);
   const float transport_node_radius =
@@ -1261,7 +1266,9 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
   if (using_connected_side_panel) {
     canvas_rt.draw_list->AddRectFilled(
         side_panel_screen_min, side_panel_screen_max,
-        ImGui::GetColorU32(WithAlpha(theme.panel_bg_darker, 0.91f)), 6.0f);
+        ImGui::GetColorU32(
+            static_cast<ImVec4>(theme.agent.panel_bg_darker.WithAlpha(0.91f))),
+        6.0f);
     canvas_rt.draw_list->AddLineV(
         side_panel_screen_min.x - (kConnectedSidePanelGap * 0.5f),
         side_panel_screen_min.y, side_panel_screen_max.y,
@@ -1316,7 +1323,8 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
     if (!placement.connected_to_start) {
       canvas_rt.draw_list->AddRectFilled(
           screen_min, screen_max,
-          ImGui::GetColorU32(WithAlpha(theme.status_warning, 0.12f)), 6.0f);
+          ImGui::GetColorU32(WithAlpha(theme.agent.status_warning, 0.12f)),
+          6.0f);
     }
 
     const std::string& floor_label =

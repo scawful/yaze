@@ -6,7 +6,6 @@
 #include <string>
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_room_property_controls.h"
@@ -21,6 +20,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "util/i18n/tr.h"
@@ -139,7 +139,7 @@ bool DungeonWorkbenchContent::DrawObjectPlacementInspector(
   // Setters may invalidate preview caches; draw from a stable value this frame.
   const auto object = *active_preview;
   const auto description = workbench::DescribeObjectSize(object);
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   ImGui::PushID("PlacementInspector");
   workbench::DrawInspectorSectionHeader(ICON_MD_ADD_CIRCLE " Placing object");
   {
@@ -260,7 +260,7 @@ void DungeonWorkbenchContent::DrawSelectedObjectActions(
 void DungeonWorkbenchContent::DrawInspectorShelfSelection(
     DungeonCanvasViewer& viewer) {
   auto& interaction = viewer.object_interaction();
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   const int room_id = viewer.current_room_id();
   const size_t obj_count = interaction.GetSelectionCount();
@@ -412,10 +412,8 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
       ImGui::SameLine();
       {
         gui::StyleColorGuard danger_colors({
-            {ImGuiCol_Button, theme.status_error},
-            {ImGuiCol_ButtonHovered,
-             ImVec4(theme.status_error.x + 0.1f, theme.status_error.y + 0.05f,
-                    theme.status_error.z + 0.05f, 1.0f)},
+            {ImGuiCol_Button, theme.agent.status_error},
+            {ImGuiCol_ButtonHovered, theme.agent.status_error.Lighter(0.08f)},
         });
         if (ImGui::SmallButton(ICON_MD_DELETE " Delete##BulkDel"))
           ImGui::OpenPopup("##BulkDeleteConfirm");
@@ -423,7 +421,7 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
 
       if (ImGui::BeginPopup("##BulkDeleteConfirm")) {
         ImGui::TextColored(
-            theme.status_error, ICON_MD_WARNING " Delete %zu object%s?",
+            theme.agent.status_error, ICON_MD_WARNING " Delete %zu object%s?",
             selection_copy.size(), selection_copy.size() == 1 ? "" : "s");
         ImGui::Separator();
         if (ImGui::Button(tr("Cancel##BulkDelCancel"))) {
@@ -432,7 +430,7 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
         ImGui::SameLine();
         {
           gui::StyleColorGuard confirm_colors({
-              {ImGuiCol_Button, theme.status_error},
+              {ImGuiCol_Button, theme.agent.status_error},
           });
           if (ImGui::Button(ICON_MD_DELETE " Confirm##BulkDelConfirm")) {
             tile_handler.DeleteObjects(room_id, selection_copy);
@@ -614,7 +612,7 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
 
 void DungeonWorkbenchContent::DrawRoomContextHeader(
     DungeonCanvasViewer& viewer) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   int room_id = viewer.current_room_id();
   if (room_id < 0 && current_room_id_) {
@@ -714,7 +712,7 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
       gui::AutoRegisterLastItem("button", "rename_room_cancel");
 
       if (!room_rename_error_.empty()) {
-        ImGui::TextColored(theme.status_error, "%s",
+        ImGui::TextColored(theme.agent.status_error, "%s",
                            room_rename_error_.c_str());
       }
 
@@ -723,7 +721,7 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
 
     if (room_dirty) {
       ImGui::SameLine();
-      ImGui::TextColored(theme.status_warning, "Unsaved");
+      ImGui::TextColored(theme.agent.status_warning, "Unsaved");
     }
 
     // Dungeon group context: prefer ROM entrance-based lookup; fall back to blockset.
@@ -758,7 +756,7 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
     }
     if (is_custom_name) {
       ImGui::SameLine();
-      ImGui::TextColored(theme.text_info, "(custom)");
+      ImGui::TextColored(theme.primary, "(custom)");
     }
     ImGui::PopTextWrapPos();
   } else {

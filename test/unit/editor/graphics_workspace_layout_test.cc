@@ -789,8 +789,8 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   const ImGuiStyle original_style = ImGui::GetStyle();
   for (float scale : {1.0f, 1.25f, 1.5f}) {
     SCOPED_TRACE(scale);
-    io.FontGlobalScale = scale;
     ImGui::GetStyle() = original_style;
+    ImGui::GetStyle().FontScaleMain = scale;
     ImGui::GetStyle().ScaleAllSizes(scale);
     // Icon placement must not inherit an alignment chosen for text buttons.
     ImGui::GetStyle().ButtonTextAlign = ImVec2(0, 1);
@@ -876,8 +876,8 @@ TEST_F(GraphicsWorkspaceLayoutTest,
       SCOPED_TRACE(absl::StrFormat("%.0fx%.0f scale %.2f", viewport.x,
                                    viewport.y, scale));
       io.DisplaySize = viewport;
-      io.FontGlobalScale = scale;
       ImGui::GetStyle() = original_style;
+      ImGui::GetStyle().FontScaleMain = scale;
       ImGui::GetStyle().ScaleAllSizes(scale);
       const auto frame = [&] {
         gui::WidgetIdRegistry::Instance().Clear();
@@ -1402,8 +1402,8 @@ TEST_F(GraphicsWorkspaceLayoutTest,
       reinterpret_cast<gfx::TextureHandle>(0x2345));
   const auto original_style = ImGui::GetStyle();
   for (float scale : {1.0f, 1.5f}) {
-    ImGui::GetIO().FontGlobalScale = scale;
     ImGui::GetStyle() = original_style;
+    ImGui::GetStyle().FontScaleMain = scale;
     ImGui::GetStyle().ScaleAllSizes(scale);
     for (float target_width : {440.f, 1280.f}) {
       width = target_width;

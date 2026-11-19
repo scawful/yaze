@@ -254,7 +254,7 @@ TEST_P(WelcomeScreenFullLayoutTest, StartActionsStayReachableWithoutScrolling) {
   const auto& layout = GetParam();
   ImGuiIO& io = ImGui::GetIO();
   io.DisplaySize = layout.viewport;
-  io.FontGlobalScale = layout.font_size / 13.0f;
+  ImGui::GetStyle().FontScaleMain = layout.font_size / 13.0f;
   if (layout.populated) {
     for (int i = 0; i < 6; ++i) {
       // Missing-file entries exercise the real model without ROM fixtures or

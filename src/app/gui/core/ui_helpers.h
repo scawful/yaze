@@ -128,7 +128,7 @@ void SectionHeader(const char* icon, const char* label,
 bool IconButton(const char* icon, const char* label,
                 const ImVec2& size = ImVec2(0, 0));
 
-// Icon-only button (AgentUI style)
+// Icon-only button
 bool IconButton(const char* icon, const char* tooltip = nullptr);
 
 // Colored button for status actions
@@ -136,7 +136,7 @@ enum class ButtonType { Default, Success, Warning, Error, Info };
 bool ColoredButton(const char* label, ButtonType type,
                    const ImVec2& size = ImVec2(0, 0));
 
-// Styled button with custom color (AgentUI style)
+// Styled button with custom color
 bool StyledButton(const char* label, const ImVec4& color,
                   const ImVec2& size = ImVec2(0, 0));
 
@@ -181,7 +181,7 @@ bool ConfirmationDialog(const char* id, const char* title, const char* message,
 void StatusIndicator(const char* label, bool active,
                      const char* tooltip = nullptr);
 
-// Provider badge (AgentUI style)
+// Provider badge
 void RenderProviderBadge(const char* provider);
 
 // ROM version badge

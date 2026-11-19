@@ -2,7 +2,7 @@
 
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/gui/canvas/canvas_types.h"
-#include "app/gui/core/agent_theme.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor {
@@ -134,7 +134,7 @@ void MinecartCollisionTool::Draw(const gui::CanvasRuntime& rt,
                    ? "Drag a matching node to move. Click elsewhere to stamp."
                    : "Click to stamp. Escape leaves stamping.";
   }
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (rt.draw_list) {
     const ImVec2 max(rt.canvas_p0.x + rt.canvas_sz.x * transform.scale(),
                      rt.canvas_p0.y + rt.canvas_sz.y * transform.scale());
@@ -151,8 +151,8 @@ void MinecartCollisionTool::Draw(const gui::CanvasRuntime& rt,
                               0.0f, 2.0f);
       }
     }
-    const auto color = ImGui::GetColorU32(preview.ok() ? theme.status_warning
-                                                       : theme.status_error);
+    const auto color = ImGui::GetColorU32(
+        preview.ok() ? theme.agent.status_warning : theme.agent.status_error);
     for (int dy = 0; inside && dy < size; ++dy) {
       for (int dx = 0; dx < size; ++dx) {
         const auto p =

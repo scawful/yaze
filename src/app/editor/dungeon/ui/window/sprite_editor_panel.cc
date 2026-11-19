@@ -5,7 +5,6 @@
 #include <utility>
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_rendering_helpers.h"
@@ -14,6 +13,7 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 #include "zelda3/dungeon/room.h"
@@ -247,7 +247,7 @@ void SpriteEditorPanel::DrawSpriteSelector(bool show_room_sprites) {
       canvas_viewer_->IsObjectInteractionEnabled() &&
       !canvas_viewer_->header_read_only();
   if (ImGui::BeginChild("##SpriteLibrary", ImVec2(0, list_height), true)) {
-    const auto& theme = AgentUI::GetTheme();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     auto& room = (*rooms_)[*current_room_id_];
     const auto sprite_colors = zelda3::BuildDungeonSpriteRenderPalette(
         room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
@@ -284,19 +284,19 @@ void SpriteEditorPanel::DrawSpriteSelector(bool show_room_sprites) {
       }
       if (!drew_preview) {
         draw_list->AddRect(preview_min, preview_max,
-                           ImGui::GetColorU32(theme.status_inactive), 2.0f);
+                           ImGui::GetColorU32(theme.agent.status_inactive),
+                           2.0f);
         draw_list->AddText(ImVec2(preview_min.x + 5.0f, preview_min.y + 4.0f),
-                           ImGui::GetColorU32(theme.status_inactive),
+                           ImGui::GetColorU32(theme.agent.status_inactive),
                            ICON_MD_CATEGORY);
       }
 
       const std::string label = absl::StrFormat("%02X  %s", id, name);
       ImGui::LogText("%s\n", label.c_str());
-      draw_list->AddText(
-          ImVec2(p0.x + 34.0f, p0.y + 6.0f),
-          ImGui::GetColorU32(is_selected ? theme.text_primary
-                                         : theme.text_secondary_gray),
-          label.c_str());
+      draw_list->AddText(ImVec2(p0.x + 34.0f, p0.y + 6.0f),
+                         ImGui::GetColorU32(is_selected ? theme.text_primary
+                                                        : theme.text_secondary),
+                         label.c_str());
 
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s (%02X)\n%s", name.c_str(), id,
@@ -311,7 +311,7 @@ void SpriteEditorPanel::DrawSpriteSelector(bool show_room_sprites) {
 }
 
 void SpriteEditorPanel::DrawRoomSprites() {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   auto& room = (*rooms_)[*current_room_id_];
   auto& sprites = room.GetSprites();
   int selected_sprite_list_index = -1;
@@ -328,8 +328,7 @@ void SpriteEditorPanel::DrawRoomSprites() {
 
   // Sprite count with limit warning
   int sprite_count = static_cast<int>(sprites.size());
-  ImVec4 count_color =
-      sprite_count > 16 ? theme.text_error_red : theme.text_primary;
+  ImVec4 count_color = sprite_count > 16 ? theme.error : theme.text_primary;
   ImGui::TextColored(count_color, ICON_MD_LIST " Room Sprites: %d/16",
                      sprite_count);
   if (selected_sprite_list_index >= 0 && open_selection_inspector_callback_) {
@@ -341,7 +340,7 @@ void SpriteEditorPanel::DrawRoomSprites() {
 
   if (sprite_count > 16) {
     ImGui::SameLine();
-    ImGui::TextColored(theme.text_warning_yellow, ICON_MD_WARNING);
+    ImGui::TextColored(theme.warning, ICON_MD_WARNING);
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
           tr("Room exceeds sprite limit (16 max)!\n"
@@ -350,7 +349,7 @@ void SpriteEditorPanel::DrawRoomSprites() {
   }
 
   if (sprites.empty()) {
-    ImGui::TextColored(theme.text_secondary_gray,
+    ImGui::TextColored(theme.text_secondary,
                        ICON_MD_INFO " No sprites in this room");
     return;
   }
@@ -404,11 +403,10 @@ void SpriteEditorPanel::DrawRoomSprites() {
       label += " " ICON_MD_STAR;
     }
 
-    draw_list->AddText(
-        ImVec2(p0.x + 28.0f, p0.y + 4.0f),
-        ImGui::GetColorU32(is_selected ? theme.text_primary
-                                       : theme.text_secondary_gray),
-        label.c_str());
+    draw_list->AddText(ImVec2(p0.x + 28.0f, p0.y + 4.0f),
+                       ImGui::GetColorU32(is_selected ? theme.text_primary
+                                                      : theme.text_secondary),
+                       label.c_str());
 
     std::string pos_text =
         absl::StrFormat("(%d,%d) L%d", sprite.x(), sprite.y(), sprite.layer());
@@ -418,7 +416,7 @@ void SpriteEditorPanel::DrawRoomSprites() {
         std::max(p0.x + 180.0f, p0.x + ImGui::GetContentRegionAvail().x -
                                     pos_size.x - right_margin);
     draw_list->AddText(ImVec2(pos_x, p0.y + 4.0f),
-                       ImGui::GetColorU32(theme.text_secondary_gray),
+                       ImGui::GetColorU32(theme.text_secondary),
                        pos_text.c_str());
 
     ImGui::PopID();

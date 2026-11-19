@@ -20,10 +20,10 @@
 #include "app/editor/dungeon/ui/window/object_tile_editor_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
-#include "app/gui/core/agent_theme.h"
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/features.h"
@@ -70,9 +70,11 @@ void DrawBrowserNameStrip(const BrowserNameStrip& strip,
   const ImVec2 end(strip.position.x + strip.size.x,
                    strip.position.y + strip.size.y);
   draw_list->PushClipRect(strip.position, end, true);
-  draw_list->AddText(strip.position,
-                     ImGui::GetColorU32(AgentUI::GetTheme().text_primary),
-                     label.c_str());
+  draw_list->AddText(
+      strip.position,
+      ImGui::GetColorU32(
+          gui::ThemeManager::Get().GetCurrentTheme().text_primary),
+      label.c_str());
   draw_list->PopClipRect();
 }
 
@@ -100,10 +102,10 @@ ImVec4 WithAlpha(ImVec4 color, float alpha) {
 void DrawFallbackPreviewTile(ImDrawList* draw_list, ImVec2 top_left,
                              ImVec2 size, const ImVec4& accent_color,
                              const char* label) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   draw_list->AddRectFilled(
       top_left, ImVec2(top_left.x + size.x, top_left.y + size.y),
-      ThemeColor(WithAlpha(theme.panel_bg_darker, 0.72f)), 2.0f);
+      ThemeColor(WithAlpha(theme.agent.panel_bg_darker, 0.72f)), 2.0f);
   draw_list->AddRectFilled(top_left,
                            ImVec2(top_left.x + 2.0f, top_left.y + size.y),
                            ThemeColor(WithAlpha(accent_color, 0.72f)), 2.0f);
@@ -248,16 +250,16 @@ bool DungeonObjectSelector::IsRepresentableChestObjectId(int object_id) {
 }
 
 ImU32 DungeonObjectSelector::GetObjectTypeColor(int object_id) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const auto category = zelda3::ObjectCategories::GetObjectCategory(object_id);
   if (!category.ok())
-    return ImGui::GetColorU32(theme.dungeon_object_default);
+    return ImGui::GetColorU32(theme.dungeon.object_default);
   if (*category == "Walls")
-    return ImGui::GetColorU32(theme.dungeon_object_wall);
+    return ImGui::GetColorU32(theme.dungeon.object_wall);
   if (*category == "Floors")
-    return ImGui::GetColorU32(theme.dungeon_object_floor);
+    return ImGui::GetColorU32(theme.dungeon.object_floor);
   if (*category == "Decorations")
-    return ImGui::GetColorU32(theme.dungeon_object_decoration);
+    return ImGui::GetColorU32(theme.dungeon.object_decoration);
   if (*category == "Chests")
     return ImGui::GetColorU32(theme.item_color);
   if (*category == "Stairs")
@@ -265,7 +267,7 @@ ImU32 DungeonObjectSelector::GetObjectTypeColor(int object_id) {
   if (*category == "Doors")
     return ImGui::GetColorU32(theme.transport_color);
   if (*category == "Interactive")
-    return ImGui::GetColorU32(theme.status_success);
+    return ImGui::GetColorU32(theme.agent.status_success);
   return ImGui::GetColorU32(theme.music_zone_color);
 }
 
@@ -570,7 +572,7 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
       !custom_object_action_error_.empty()) {
     ImGui::TextWrapped("%s", custom_object_action_error_.c_str());
   }
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   // Object ranges supported by the room-object stream codec.
   struct ObjectRange {
@@ -844,8 +846,8 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
         const bool item_hovered = ImGui::IsItemHovered();
         if (item_visible && (is_selected || item_hovered)) {
           const ImU32 border_color =
-              ImGui::GetColorU32(is_selected ? theme.dungeon_selection_primary
-                                             : theme.panel_border_color);
+              ImGui::GetColorU32(is_selected ? theme.dungeon.selection_primary
+                                             : theme.agent.panel_border);
           draw_list->AddRect(
               button_pos,
               ImVec2(button_pos.x + item_size, button_pos.y + item_size),
@@ -868,13 +870,12 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
                                 button_pos.y + badge_h);
           draw_list->AddRectFilled(
               badge_tl, badge_br,
-              ImGui::GetColorU32(WithAlpha(theme.panel_bg_darker, 0.82f)),
+              ImGui::GetColorU32(WithAlpha(theme.agent.panel_bg_darker, 0.82f)),
               1.5f);
           // BothBG routines use the wall-accent color; others use secondary
           // text so the badge never competes with the thumbnail content.
-          const ImVec4& badge_color = sym.dual_layer
-                                          ? theme.dungeon_object_wall
-                                          : theme.text_secondary_gray;
+          const gui::Color badge_color =
+              sym.dual_layer ? theme.dungeon.object_wall : theme.text_secondary;
           draw_list->AddText(
               ImVec2(badge_tl.x + badge_pad, badge_tl.y + badge_pad * 0.5f),
               ImGui::GetColorU32(badge_color), sym.badge.c_str());
@@ -886,7 +887,7 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
           const float footer_y = card_bottom.y - footer_height;
           draw_list->AddRectFilled(
               ImVec2(button_pos.x, footer_y), card_bottom,
-              ImGui::GetColorU32(WithAlpha(theme.panel_bg_darker, 0.88f)),
+              ImGui::GetColorU32(WithAlpha(theme.agent.panel_bg_darker, 0.88f)),
               2.0f);
           std::string id_text = absl::StrFormat("%03X", obj_id);
           ImVec2 id_size = ImGui::CalcTextSize(id_text.c_str());
@@ -947,7 +948,7 @@ void DungeonObjectSelector::DrawObjectContextMenu(int object_id, int subtype) {
 }
 
 void DungeonObjectSelector::DrawObjectDetails(int object_id, int subtype) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 260.0f);
   if (subtype >= 0) {
     auto& manager = zelda3::CustomObjectManager::Get();
@@ -965,10 +966,11 @@ void DungeonObjectSelector::DrawObjectDetails(int object_id, int subtype) {
                          CustomObjectMappingOriginLabel(binding->origin));
     }
     const auto status = GetCustomObjectAssetStatus(object_id, subtype);
-    ImGui::TextColored(status.ok() ? theme.status_success : theme.status_error,
-                       "%s",
-                       status.ok() ? "Asset decoded and ready"
-                                   : std::string(status.message()).c_str());
+    ImGui::TextColored(
+        status.ok() ? theme.agent.status_success : theme.agent.status_error,
+        "%s",
+        status.ok() ? "Asset decoded and ready"
+                    : std::string(status.message()).c_str());
   } else {
     ImGui::TextColored(theme.selection_primary, "Object 0x%03X", object_id);
     ImGui::TextWrapped("%s", zelda3::GetObjectName(object_id).c_str());
@@ -979,7 +981,7 @@ void DungeonObjectSelector::DrawObjectDetails(int object_id, int subtype) {
       ImGui::TextWrapped("Routine: %s", sym.family.c_str());
     }
     if (sym.dual_layer) {
-      ImGui::TextColored(theme.dungeon_object_wall,
+      ImGui::TextColored(theme.dungeon.object_wall,
                          "BothBG: writes to BG1 and BG2");
     }
     const auto* room = rooms_ ? rooms_->GetIfLoaded(current_room_id_) : nullptr;
@@ -1013,8 +1015,8 @@ void DungeonObjectSelector::DrawObjectDetails(int object_id, int subtype) {
                                origin.y + cell.rel_y * scale);
             const ImVec2 end(start.x + scale, start.y + scale);
             draw->AddRectFilled(start, end,
-                                ThemeColor(theme.dungeon_grid_cell_highlight));
-            draw->AddRect(start, end, ThemeColor(theme.panel_border_color));
+                                ThemeColor(theme.dungeon.grid_cell_highlight));
+            draw->AddRect(start, end, ThemeColor(theme.agent.panel_border));
           }
           draw->PopClipRect();
           ImGui::Dummy(size);
@@ -1450,15 +1452,15 @@ absl::Status DungeonObjectSelector::OpenExistingCustomObjectEditor(
 }
 
 void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   auto& obj_manager = zelda3::CustomObjectManager::Get();
   const std::string custom_base_path = obj_manager.GetBasePath();
 
-  ImGui::TextColored(theme.text_info,
+  ImGui::TextColored(theme.primary,
                      ICON_MD_PRECISION_MANUFACTURING " Custom Assets");
   ImGui::PushTextWrapPos(0.0f);
   ImGui::TextColored(
-      theme.text_secondary_gray,
+      theme.text_secondary,
       tr("Manage the 21 fixed runtime assets used by Oracle custom objects."));
   ImGui::TextDisabled(
       "%s", tr("New subtypes require an ASM dispatch-table change; this "
@@ -1476,11 +1478,10 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
 
     ImGui::TableNextColumn();
     if (custom_base_path.empty()) {
-      ImGui::TextColored(theme.text_warning_yellow, ICON_MD_WARNING
+      ImGui::TextColored(theme.warning, ICON_MD_WARNING
                          " Custom object folder is not configured.");
     } else {
-      ImGui::TextColored(theme.text_secondary_gray,
-                         ICON_MD_FOLDER " Asset folder");
+      ImGui::TextColored(theme.text_secondary, ICON_MD_FOLDER " Asset folder");
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", custom_base_path.c_str());
       }
@@ -1502,7 +1503,7 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
 
   if (!core::FeatureFlags::get().kEnableCustomObjects) {
     ImGui::TextColored(
-        theme.text_warning_yellow, ICON_MD_WARNING
+        theme.warning, ICON_MD_WARNING
         " Custom Objects is disabled for this project. Enable the feature "
         "before editing or placing runtime assets.");
     return;
@@ -1517,7 +1518,7 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
 
   ImGui::PushTextWrapPos(0.0f);
   ImGui::TextColored(
-      theme.text_secondary_gray, ICON_MD_INFO
+      theme.text_secondary, ICON_MD_INFO
       " Track tile layouts are assets here; routes and collision are managed "
       "in Minecart Tracks.");
   ImGui::PopTextWrapPos();
@@ -1645,17 +1646,17 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
 
         if (item_visible && !rendered) {
           std::string sub_text = absl::StrFormat("%02X", subtype);
-          DrawFallbackPreviewTile(
-              draw_list, preview_pos, preview_box,
-              asset_ready ? theme.status_success : theme.status_error,
-              sub_text.c_str());
+          DrawFallbackPreviewTile(draw_list, preview_pos, preview_box,
+                                  asset_ready ? theme.agent.status_success
+                                              : theme.agent.status_error,
+                                  sub_text.c_str());
         }
 
         const bool item_hovered = ImGui::IsItemHovered();
         if (item_visible && (is_selected || item_hovered)) {
           const ImU32 border_color =
-              ImGui::GetColorU32(is_selected ? theme.dungeon_selection_primary
-                                             : theme.panel_border_color);
+              ImGui::GetColorU32(is_selected ? theme.dungeon.selection_primary
+                                             : theme.agent.panel_border);
           draw_list->AddRect(
               button_pos,
               ImVec2(button_pos.x + item_size, button_pos.y + item_size),
@@ -1668,7 +1669,7 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
           const float footer_y = card_bottom.y - footer_height;
           draw_list->AddRectFilled(
               ImVec2(button_pos.x, footer_y), card_bottom,
-              ImGui::GetColorU32(WithAlpha(theme.panel_bg_darker, 0.88f)),
+              ImGui::GetColorU32(WithAlpha(theme.agent.panel_bg_darker, 0.88f)),
               2.0f);
           std::string id_text = absl::StrFormat("%02X:%02X", obj_id, subtype);
           ImVec2 id_size = ImGui::CalcTextSize(id_text.c_str());
@@ -1712,24 +1713,24 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
     const ImVec4 mapping_color =
         selected_binding_or->origin ==
                 zelda3::CustomObjectMappingOrigin::kConfiguredFilename
-            ? theme.status_active
+            ? theme.agent.status_active
             : (selected_binding_or->origin ==
                        zelda3::CustomObjectMappingOrigin::
                            kConfiguredSlotUnmapped
-                   ? theme.status_error
-                   : theme.text_secondary_gray);
+                   ? theme.agent.status_error
+                   : theme.text_secondary);
     ImGui::TextColored(
         mapping_color, tr("Mapping: %s"),
         tr(CustomObjectMappingOriginLabel(selected_binding_or->origin)));
   }
   if (selected_asset_ready) {
-    ImGui::TextColored(theme.status_success,
+    ImGui::TextColored(theme.agent.status_success,
                        ICON_MD_CHECK_CIRCLE " Asset ready");
     if (selected_path_or.ok() && ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", selected_path_or->string().c_str());
     }
   } else {
-    ImGui::TextColored(theme.status_error, ICON_MD_ERROR " %s",
+    ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR " %s",
                        selected_asset_status.message().data());
   }
   ImGui::PushTextWrapPos(0.0f);
@@ -1742,7 +1743,7 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
     ImGui::TextDisabled("%s", tr("Tile layout only; behavior is separate"));
   }
   if (custom_asset_family_id_ == 0x54) {
-    ImGui::TextColored(theme.text_warning_yellow, ICON_MD_WARNING
+    ImGui::TextColored(theme.warning, ICON_MD_WARNING
                        " Tilemap editing is available; external boss pixels "
                        "are not loaded into the room preview yet.");
     if (ImGui::IsItemHovered()) {
@@ -1757,7 +1758,7 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
   }
   ImGui::PopTextWrapPos();
   if (!custom_object_action_error_.empty()) {
-    ImGui::TextColored(theme.status_error, ICON_MD_ERROR " %s",
+    ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR " %s",
                        custom_object_action_error_.c_str());
   }
 

@@ -140,13 +140,13 @@ inline SizeConstraints ConstrainToViewport(ImVec2 min_size,
 /**
  * @brief Returns a DPI-scaled version of a fixed pixel size.
  *
- * Multiplies the base dimensions by ImGui's FontGlobalScale, which serves
+ * Multiplies the base dimensions by ImGui's FontScaleMain, which serves
  * as the application-wide scale factor in yaze (set via user preferences).
  * Use this when you have a known pixel size that should grow with the UI
  * scale (e.g., canvas sizes, icon grids).
  */
 inline ImVec2 ScaledSize(float base_width, float base_height) {
-  const float scale = ImGui::GetIO().FontGlobalScale;
+  const float scale = ImGui::GetStyle().FontScaleMain;
   return ImVec2(base_width * scale, base_height * scale);
 }
 

@@ -6,7 +6,6 @@
 
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/graphics/screen_undo_actions.h"
 #include "app/editor/registry/undo_action.h"
 #include "app/editor/registry/undo_manager.h"
@@ -15,6 +14,7 @@
 #include "app/gfx/types/snes_tile.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
@@ -123,7 +123,7 @@ void MenuTilemapEditorUI::SetReferenceImage(const std::vector<uint8_t>& rgba,
 void MenuTilemapEditorUI::Draw(Rom* rom, zelda3::GameData* game_data,
                                project::YazeProject* project,
                                UndoManager* undo_manager) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   undo_manager_ = undo_manager;
 
   DrawFileBar(rom, project);
@@ -134,7 +134,7 @@ void MenuTilemapEditorUI::Draw(Rom* rom, zelda3::GameData* game_data,
         "%s", tr("Open a .tilemap/.bin file, or pick one from the project "
                  "list above, to begin editing."));
     if (!open_error_.empty()) {
-      ImGui::TextColored(theme.text_error_red, "%s", open_error_.c_str());
+      ImGui::TextColored(theme.error, "%s", open_error_.c_str());
     }
     return;
   }
@@ -143,7 +143,7 @@ void MenuTilemapEditorUI::Draw(Rom* rom, zelda3::GameData* game_data,
   ImGui::Separator();
 
   if (show_reload_prompt_) {
-    ImGui::TextColored(theme.status_warning, "%s",
+    ImGui::TextColored(theme.agent.status_warning, "%s",
                        tr("This file changed on disk. Reload it? Your "
                           "unsaved edits will be lost if you do."));
     if (ImGui::Button(tr("Reload"))) {
@@ -530,11 +530,11 @@ void MenuTilemapEditorUI::DrawSourceBar(Rom* rom, zelda3::GameData* game_data,
     ResolveSources(rom, game_data);
   }
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (!source_status_.empty()) {
     gui::StyleColorGuard status_color(
         ImGuiCol_Text,
-        sources_ready_ ? theme.status_success : theme.text_error_red);
+        sources_ready_ ? theme.agent.status_success : theme.error);
     ImGui::TextWrapped("%s", source_status_.c_str());
   }
 }

@@ -11,8 +11,8 @@
 #include "imgui/imgui.h"
 
 // Project headers
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_coordinates.h"
+#include "app/gui/core/theme_manager.h"
 #include "zelda3/dungeon/dungeon_limits.h"
 
 namespace yaze::editor {
@@ -123,9 +123,9 @@ void SpriteInteractionHandler::DrawGhostPreview() {
       ImVec2(dungeon_coords::kSpriteTileSize, dungeon_coords::kSpriteTileSize));
   const ImVec2 rect_max(rect_min.x + rect_size.x, rect_min.y + rect_size.y);
 
-  const auto& theme = AgentUI::GetTheme();
-  const ImVec4 base_color =
-      GetPlacementAccentColor(theme, capacity_state, theme.status_success);
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 base_color = GetPlacementAccentColor(theme, capacity_state,
+                                                    theme.agent.status_success);
   ImVec4 fill_color = base_color;
   fill_color.w = 0.40f;
   ImVec4 outline_color = base_color;

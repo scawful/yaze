@@ -6,7 +6,7 @@
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/canvas_types.h"
-#include "app/gui/core/agent_theme.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
@@ -152,7 +152,7 @@ bool CrumbleFloorView::DrawCanvas(const gui::CanvasRuntime& rt,
     message_ = status.ok() ? "" : std::string(status.message());
   }
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   rt.draw_list->PushClipRect(
       rt.canvas_p0,
       ImVec2(rt.canvas_p0.x + rt.canvas_sz.x, rt.canvas_p0.y + rt.canvas_sz.y),
@@ -163,9 +163,9 @@ bool CrumbleFloorView::DrawCanvas(const gui::CanvasRuntime& rt,
       continue;
     }
     const auto color = ImGui::GetColorU32(
-        cell == CrumbleFloorCell::kIntact    ? theme.status_success
-        : cell == CrumbleFloorCell::kCracked ? theme.status_warning
-                                             : theme.status_error);
+        cell == CrumbleFloorCell::kIntact    ? theme.agent.status_success
+        : cell == CrumbleFloorCell::kCracked ? theme.agent.status_warning
+                                             : theme.agent.status_error);
     const auto p =
         transform.RoomPixelsToScreen(ImVec2((i % 32) * 16, (i / 32) * 16));
     const auto q = transform.RoomPixelsToScreen(

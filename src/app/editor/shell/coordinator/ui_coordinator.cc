@@ -316,7 +316,8 @@ bool UICoordinator::DrawMenuBarIconButton(const char* icon, const char* tooltip,
                                           bool is_active) {
   // Consistent button styling: transparent background, themed text
   gui::StyleColorGuard btn_guard(
-      {{ImGuiCol_Button, ImVec4(0, 0, 0, 0)},
+      {{ImGuiCol_Button,
+        gui::ThemeManager::Get().GetCurrentTheme().button.WithAlpha(0.0f)},
        {ImGuiCol_ButtonHovered, gui::GetSurfaceContainerHighVec4()},
        {ImGuiCol_ButtonActive, gui::GetSurfaceContainerHighestVec4()},
        {ImGuiCol_Text,
@@ -1306,7 +1307,7 @@ void UICoordinator::DrawPanelFinder() {
   bg_list->AddRectFilled(viewport->WorkPos,
                          ImVec2(viewport->WorkPos.x + viewport->WorkSize.x,
                                 viewport->WorkPos.y + viewport->WorkSize.y),
-                         IM_COL32(0, 0, 0, 100));
+                         ImGui::GetColorU32(ImGuiCol_ModalWindowDimBg));
 
   SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing,
                    ImVec2(0.5f, 0.3f));
@@ -1987,11 +1988,12 @@ void UICoordinator::DrawGlobalSearch() {
             ImGui::TableNextColumn();
             std::string ext = util::GetFileExtension(file);
             if (ext == "sfc" || ext == "smc") {
-              ImGui::TextColored(ImVec4(0.2f, 0.8f, 0.2f, 1.0f), tr("%s ROM"),
+              ImGui::TextColored(gui::GetSuccessVec4(), tr("%s ROM"),
                                  ICON_MD_VIDEOGAME_ASSET);
             } else if (ext == "yaze") {
-              ImGui::TextColored(ImVec4(0.2f, 0.6f, 0.8f, 1.0f),
-                                 tr("%s Project"), ICON_MD_FOLDER);
+              ImGui::TextColored(
+                  gui::ThemeManager::Get().GetCurrentTheme().info,
+                  tr("%s Project"), ICON_MD_FOLDER);
             } else {
               ImGui::Text(tr("%s File"), ICON_MD_DESCRIPTION);
             }
@@ -2083,8 +2085,7 @@ void UICoordinator::DrawGlobalSearch() {
                 (i == session_coordinator_.GetActiveSessionIndex());
             std::optional<gui::StyleColorGuard> current_guard;
             if (is_current) {
-              current_guard.emplace(ImGuiCol_Text,
-                                    ImVec4(0.2f, 0.8f, 0.2f, 1.0f));
+              current_guard.emplace(ImGuiCol_Text, gui::GetSuccessVec4());
             }
 
             if (ImGui::Selectable(absl::StrFormat("%s %s %s", ICON_MD_TAB,

@@ -6,11 +6,11 @@
 #include <cmath>
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/platform/window.h"
 #include "imgui/imgui.h"
@@ -1572,7 +1572,7 @@ void DungeonObjectEditor::RenderLayerVisualization(gfx::Bitmap& canvas) {
 }
 
 void DungeonObjectEditor::DrawPropertyUI() {
-  const auto& theme = editor::AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   if (!config_.show_property_panel ||
       selection_state_.selected_objects.empty()) {
@@ -1585,7 +1585,7 @@ void DungeonObjectEditor::DrawPropertyUI() {
       auto& obj = current_room_->GetTileObject(obj_idx);
 
       // ========== Identity Section ==========
-      gui::SectionHeader(ICON_MD_TAG, "Identity", theme.text_info);
+      gui::SectionHeader(ICON_MD_TAG, "Identity", theme.primary);
       if (gui::BeginPropertyTable("##IdentityProps")) {
         // Object index
         gui::PropertyRow("Object #", static_cast<int>(obj_idx));
@@ -1598,7 +1598,7 @@ void DungeonObjectEditor::DrawPropertyUI() {
         std::string obj_name = GetObjectName(obj.id_);
         ImGui::Text("0x%03X", obj.id_);
         ImGui::SameLine();
-        ImGui::TextColored(theme.text_secondary_gray, "(%s)", obj_name.c_str());
+        ImGui::TextColored(theme.text_secondary, "(%s)", obj_name.c_str());
 
         // Object type/subtype
         int subtype = GetObjectSubtype(obj.id_);
@@ -1614,7 +1614,7 @@ void DungeonObjectEditor::DrawPropertyUI() {
       ImGui::Spacing();
 
       // ========== Position Section ==========
-      gui::SectionHeader(ICON_MD_PLACE, "Position", theme.text_info);
+      gui::SectionHeader(ICON_MD_PLACE, "Position", theme.primary);
       if (gui::BeginPropertyTable("##PositionProps")) {
         // X Position
         ImGui::TableNextRow();
@@ -1658,7 +1658,7 @@ void DungeonObjectEditor::DrawPropertyUI() {
       ImGui::Spacing();
 
       // ========== Appearance Section ==========
-      gui::SectionHeader(ICON_MD_PALETTE, "Appearance", theme.text_info);
+      gui::SectionHeader(ICON_MD_PALETTE, "Appearance", theme.primary);
       if (gui::BeginPropertyTable("##AppearanceProps")) {
         // Size (for Type 1 objects only)
         if (IsRoomObjectSizeEditable(obj.id_)) {
@@ -1699,7 +1699,7 @@ void DungeonObjectEditor::DrawPropertyUI() {
           semantics.render_routing != ObjectRenderRouting::kStoredPlacement;
       gui::SectionHeader(ICON_MD_LAYERS,
                          uses_room_stream ? "Object Stream" : "Special Layer",
-                         theme.text_info);
+                         theme.primary);
       bool storage_changed = false;
       if (gui::BeginPropertyTable("##LayerProps")) {
         if (uses_room_stream) {
@@ -1708,7 +1708,7 @@ void DungeonObjectEditor::DrawPropertyUI() {
           ImGui::Text("Draws To");
           ImGui::TableNextColumn();
           if (has_routine_defined_route) {
-            ImGui::TextColored(theme.text_warning_yellow, "%s",
+            ImGui::TextColored(theme.warning, "%s",
                                ObjectRenderRoutingDisplayLabel(semantics));
           } else {
             ImGui::Text("%s", ObjectRenderRoutingDisplayLabel(semantics));
@@ -1750,10 +1750,8 @@ void DungeonObjectEditor::DrawPropertyUI() {
       float button_width = (ImGui::GetContentRegionAvail().x - 8) / 2;
 
       gui::StyleColorGuard delete_btn_guard(
-          {{ImGuiCol_Button,
-            ImVec4(theme.status_error.x * 0.7f, theme.status_error.y * 0.7f,
-                   theme.status_error.z * 0.7f, 1.0f)},
-           {ImGuiCol_ButtonHovered, theme.status_error}});
+          {{ImGuiCol_Button, theme.agent.status_error.Darker(0.15f)},
+           {ImGuiCol_ButtonHovered, theme.agent.status_error}});
       if (ImGui::Button(ICON_MD_DELETE " Delete", ImVec2(button_width, 0))) {
         auto status = DeleteObject(obj_idx);
         (void)status;
@@ -1768,7 +1766,7 @@ void DungeonObjectEditor::DrawPropertyUI() {
     }
   } else {
     // ========== Multiple Selection Mode ==========
-    ImGui::TextColored(theme.text_warning_yellow,
+    ImGui::TextColored(theme.warning,
                        ICON_MD_SELECT_ALL " %zu objects selected",
                        selection_state_.selected_objects.size());
 
@@ -1794,7 +1792,7 @@ void DungeonObjectEditor::DrawPropertyUI() {
       gui::SectionHeader(
           ICON_MD_LAYERS,
           has_room_stream_object ? "Batch Placement" : "Batch Special Layer",
-          theme.text_info);
+          theme.primary);
       if (has_room_stream_object) {
         ImGui::TextWrapped(
             "Mixed selection: values apply as object streams to room objects "
@@ -1812,8 +1810,7 @@ void DungeonObjectEditor::DrawPropertyUI() {
                                batch_special_layer);
       }
     } else {
-      gui::SectionHeader(ICON_MD_LAYERS, "Batch Object Stream",
-                         theme.text_info);
+      gui::SectionHeader(ICON_MD_LAYERS, "Batch Object Stream", theme.primary);
       static int batch_stream = 0;
       ImGui::SetNextItemWidth(-1);
       if (ImGui::Combo("##BatchStream", &batch_stream,
@@ -1825,7 +1822,7 @@ void DungeonObjectEditor::DrawPropertyUI() {
     ImGui::Spacing();
 
     // ========== Batch Size ==========
-    gui::SectionHeader(ICON_MD_ASPECT_RATIO, "Batch Size", theme.text_info);
+    gui::SectionHeader(ICON_MD_ASPECT_RATIO, "Batch Size", theme.primary);
     static int batch_size = 0x02;
     ImGui::SetNextItemWidth(-1);
     ImGui::BeginDisabled(!has_editable_size_object);
@@ -1839,7 +1836,7 @@ void DungeonObjectEditor::DrawPropertyUI() {
     ImGui::Spacing();
 
     // ========== Nudge Section ==========
-    gui::SectionHeader(ICON_MD_OPEN_WITH, "Nudge", theme.text_info);
+    gui::SectionHeader(ICON_MD_OPEN_WITH, "Nudge", theme.primary);
     float nudge_btn_size = (ImGui::GetContentRegionAvail().x - 24) / 4;
     if (ImGui::Button(ICON_MD_ARROW_BACK, ImVec2(nudge_btn_size, 0))) {
       BatchMoveObjects(selection_state_.selected_objects, -1, 0);
@@ -1865,10 +1862,8 @@ void DungeonObjectEditor::DrawPropertyUI() {
     float button_width = (ImGui::GetContentRegionAvail().x - 8) / 2;
 
     gui::StyleColorGuard delete_all_btn_guard(
-        {{ImGuiCol_Button,
-          ImVec4(theme.status_error.x * 0.7f, theme.status_error.y * 0.7f,
-                 theme.status_error.z * 0.7f, 1.0f)},
-         {ImGuiCol_ButtonHovered, theme.status_error}});
+        {{ImGuiCol_Button, theme.agent.status_error.Darker(0.15f)},
+         {ImGuiCol_ButtonHovered, theme.agent.status_error}});
     if (ImGui::Button(ICON_MD_DELETE_SWEEP " Delete All",
                       ImVec2(button_width, 0))) {
       auto status = DeleteSelectedObjects();

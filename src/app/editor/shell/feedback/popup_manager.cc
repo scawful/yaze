@@ -1528,15 +1528,15 @@ void PopupManager::DrawDisplaySettingsPopup() {
     gui::DrawFontManager();
 
     // Global font scale (moved from the old display settings window)
-    ImGuiIO& io = GetIO();
+    ImGuiStyle& style = GetStyle();
     Separator();
     Text(tr("Global Font Scale"));
-    float font_global_scale = io.FontGlobalScale;
+    float font_global_scale = style.FontScaleMain;
     if (SliderFloat("##global_scale", &font_global_scale, 0.5f, 2.0f, "%.2f")) {
       if (editor_manager_) {
         editor_manager_->SetFontGlobalScale(font_global_scale);
       } else {
-        io.FontGlobalScale = font_global_scale;
+        style.FontScaleMain = font_global_scale;
       }
     }
   }

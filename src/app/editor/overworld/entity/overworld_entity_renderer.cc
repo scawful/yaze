@@ -4,9 +4,9 @@
 #include <string>
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/overworld/entity/entity.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
 #include "util/hex.h"
@@ -19,7 +19,7 @@ namespace editor {
 using namespace ImGui;
 using EntityType = zelda3::GameEntity::EntityType;
 
-ImVec4 EntityMarkerColor(const AgentUITheme& theme, EntityType type,
+ImVec4 EntityMarkerColor(const gui::Theme& theme, EntityType type,
                          bool is_hole) {
   switch (type) {
     case EntityType::kEntrance:
@@ -40,12 +40,12 @@ bool ShouldRenderEntityLabels(float scale) {
 
 namespace {
 ImVec4 MarkerColor(EntityType type, bool is_hole = false) {
-  return EntityMarkerColor(AgentUI::GetTheme(), type, is_hole);
+  return EntityMarkerColor(gui::ThemeManager::Get().GetCurrentTheme(), type,
+                           is_hole);
 }
 ImVec4 GetDiggableTileColor() {
-  const auto& theme = AgentUI::GetTheme();
-  return ImVec4{theme.status_active.x, theme.status_active.y,
-                theme.status_active.z, 0.5f};
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  return static_cast<ImVec4>(theme.agent.status_active.WithAlpha(0.5f));
 }
 gui::CanvasRuntime OffsetRuntime(const gui::CanvasRuntime& rt,
                                  ImVec2 block_origin) {

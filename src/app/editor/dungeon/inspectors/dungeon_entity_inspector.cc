@@ -6,7 +6,6 @@
 #include <string>
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_selection_snapshot.h"
@@ -14,6 +13,7 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/door_position.h"
@@ -383,8 +383,9 @@ void DrawDungeonPotItemSaveNotice() {
   if (core::FeatureFlags::get().dungeon.kSavePotItems) {
     return;
   }
-  gui::StyleColorGuard notice_color(ImGuiCol_Text,
-                                    AgentUI::GetTheme().status_warning);
+  gui::StyleColorGuard notice_color(
+      ImGuiCol_Text,
+      gui::ThemeManager::Get().GetCurrentTheme().agent.status_warning);
   ImGui::TextWrapped(
       "Pot-item saving is off. Enable Save Pot Items in File > Save Scope > "
       "Dungeon before saving.");

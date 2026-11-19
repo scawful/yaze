@@ -172,7 +172,7 @@ TEST(SettingsPanelTest, ScopedLayoutRendersAtNarrowAndWideWidths) {
     for (float width : {360.0f, 800.0f}) {
       SCOPED_TRACE(::testing::Message()
                    << "width=" << width << " scale=" << scale);
-      ImGui::GetIO().FontGlobalScale = scale;
+      ImGui::GetStyle().FontScaleMain = scale;
       ImGui::GetIO().DisplaySize = ImVec2(width, 720.0f);
       ImGui::NewFrame();
       ImGui::SetNextWindowSize(ImVec2(width, 700.0f));

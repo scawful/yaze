@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_room_selector.h"
@@ -43,6 +42,7 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/platform_keys.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -789,14 +789,14 @@ void DungeonWorkbenchContent::DrawSidebarContent() {
 
 void DungeonWorkbenchContent::Draw(bool* p_open) {
   (void)p_open;
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   if (!rom_ || !rom_->is_loaded()) {
     ImGui::TextDisabled(ICON_MD_INFO " Load a ROM to edit dungeon rooms.");
     return;
   }
   if (!room_selector_ || !current_room_id_ || !get_viewer_) {
-    ImGui::TextColored(theme.text_error_red, tr("Dungeon Workbench not wired"));
+    ImGui::TextColored(theme.error, tr("Dungeon Workbench not wired"));
     return;
   }
 
@@ -1461,7 +1461,7 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
     }
     pit_damage_chooser_room_id_ = -1;
   }
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   zelda3::PitDamageTable* table =
       get_pit_damage_table_ ? get_pit_damage_table_() : nullptr;
   if (!table) {
@@ -1501,7 +1501,8 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
     ImGui::TextUnformatted(
         "Choose which room gives up or receives a pit-damage slot.");
     if (membership.dirty) {
-      ImGui::TextColored(theme.status_warning, "Pending pit damage change");
+      ImGui::TextColored(theme.agent.status_warning,
+                         "Pending pit damage change");
     }
     if (!pit_damage_status_message_.empty()) {
       ImGui::TextWrapped("%s", pit_damage_status_message_.c_str());
@@ -1515,7 +1516,8 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
     }
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(
-        pit_damage_status_error_ ? theme.status_error : theme.status_success,
+        pit_damage_status_error_ ? theme.agent.status_error
+                                 : theme.agent.status_success,
         "%s %s",
         pit_damage_status_error_ ? ICON_MD_WARNING : ICON_MD_CHECK_CIRCLE,
         pit_damage_status_message_.c_str());

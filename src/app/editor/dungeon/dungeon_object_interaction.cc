@@ -14,7 +14,6 @@
 #include "app/editor/dungeon/dungeon_coordinates.h"
 #include "app/editor/dungeon/interaction/paint_util.h"
 #include "app/gfx/resource/arena.h"
-#include "app/gui/core/agent_theme.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/theme_manager.h"
 #include "core/features.h"
@@ -545,7 +544,7 @@ void DungeonObjectInteraction::DrawHoverHighlight(
     return;
   }
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   // Calculate object position and dimensions
   auto [sel_x_px, sel_y_px, pixel_width, pixel_height] =

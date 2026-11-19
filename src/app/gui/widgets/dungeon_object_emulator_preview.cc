@@ -5,19 +5,19 @@
 #include <cstring>
 #include <optional>
 
-#include "app/editor/agent/agent_ui_theme.h"
 #include "app/emu/render/emulator_render_service.h"
 #include "app/emu/render/render_context.h"
 #include "app/gfx/backend/irenderer.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/platform/window.h"
 #include "zelda3/dungeon/object_drawer.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_object.h"
-
-using namespace yaze::editor;
 
 namespace {
 
@@ -127,7 +127,7 @@ void DungeonObjectEmulatorPreview::Render() {
   if (!show_window_)
     return;
 
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = yaze::gui::ThemeManager::Get().GetCurrentTheme();
 
   // No window creation - embedded in parent
   {
@@ -135,11 +135,11 @@ void DungeonObjectEmulatorPreview::Render() {
 
     // ROM status indicator at top
     if (rom_ && rom_->is_loaded()) {
-      ImGui::TextColored(theme.status_success, tr("ROM: Loaded"));
+      ImGui::TextColored(theme.agent.status_success, tr("ROM: Loaded"));
       ImGui::SameLine();
       ImGui::TextDisabled(tr("Ready to render objects"));
     } else {
-      ImGui::TextColored(theme.status_error, tr("ROM: Not loaded"));
+      ImGui::TextColored(theme.agent.status_error, tr("ROM: Not loaded"));
       ImGui::SameLine();
       ImGui::TextDisabled(tr("Load a ROM to use this tool"));
     }
@@ -149,50 +149,60 @@ void DungeonObjectEmulatorPreview::Render() {
     // Vertical layout for narrow panels
     RenderControls();
 
-    AgentUI::VerticalSpacing(8);
+    yaze::gui::VerticalSpacing(8);
     ImGui::Separator();
 
     // Preview image with border
-    AgentUI::PushPanelStyle();
-    ImGui::BeginChild("PreviewRegion", ImVec2(0, 280), true,
-                      ImGuiWindowFlags_NoScrollbar);
-    ImGui::TextColored(theme.text_info, tr("Preview"));
-    ImGui::Separator();
-    if (object_texture_) {
-      ImVec2 available = ImGui::GetContentRegionAvail();
-      float scale = std::min(available.x / 256.0f, available.y / 256.0f);
-      ImVec2 preview_size(256 * scale, 256 * scale);
+    {
+      yaze::gui::StyleColorGuard panel_colors({
+          {ImGuiCol_ChildBg, theme.agent.panel_bg},
+          {ImGuiCol_Border, theme.agent.panel_border},
+      });
+      yaze::gui::StyleVarGuard panel_vars({
+          {ImGuiStyleVar_ChildRounding, 4.0f},
+          {ImGuiStyleVar_ChildBorderSize, 1.0f},
+      });
+      ImGui::BeginChild("PreviewRegion", ImVec2(0, 280), true,
+                        ImGuiWindowFlags_NoScrollbar);
+      ImGui::TextColored(theme.primary, tr("Preview"));
+      ImGui::Separator();
+      if (object_texture_) {
+        ImVec2 available = ImGui::GetContentRegionAvail();
+        float scale = std::min(available.x / 256.0f, available.y / 256.0f);
+        ImVec2 preview_size(256 * scale, 256 * scale);
 
-      // Center the preview
-      float offset_x = (available.x - preview_size.x) * 0.5f;
-      if (offset_x > 0)
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + offset_x);
+        // Center the preview
+        float offset_x = (available.x - preview_size.x) * 0.5f;
+        if (offset_x > 0)
+          ImGui::SetCursorPosX(ImGui::GetCursorPosX() + offset_x);
 
-      ImGui::Image((ImTextureID)object_texture_, preview_size);
-    } else {
-      ImGui::TextColored(theme.text_warning_yellow, tr("No texture available"));
-      ImGui::TextWrapped(tr("Click 'Render Object' to generate a preview"));
+        ImGui::Image((ImTextureID)object_texture_, preview_size);
+      } else {
+        ImGui::TextColored(theme.warning, tr("No texture available"));
+        ImGui::TextWrapped(tr("Click 'Render Object' to generate a preview"));
+      }
+      ImGui::EndChild();
     }
-    ImGui::EndChild();
-    AgentUI::PopPanelStyle();
 
-    AgentUI::VerticalSpacing(8);
+    yaze::gui::VerticalSpacing(8);
 
     // Status panel
     RenderStatusPanel();
 
     // Help text at bottom
-    AgentUI::VerticalSpacing(8);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme.box_bg_dark);
-    ImGui::BeginChild("HelpText", ImVec2(0, 0), true);
-    ImGui::TextColored(theme.text_info, tr("How it works:"));
-    ImGui::Separator();
-    ImGui::TextWrapped(tr(
-        "This tool uses the SNES emulator to render objects by executing the "
-        "game's native drawing routines from bank $01. This provides accurate "
-        "previews of how objects will appear in-game."));
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
+    yaze::gui::VerticalSpacing(8);
+    {
+      yaze::gui::StyleColorGuard help_bg(ImGuiCol_ChildBg, theme.window_bg);
+      ImGui::BeginChild("HelpText", ImVec2(0, 0), true);
+      ImGui::TextColored(theme.primary, tr("How it works:"));
+      ImGui::Separator();
+      ImGui::TextWrapped(tr(
+          "This tool uses the SNES emulator to render objects by executing the "
+          "game's native drawing routines from bank $01. This provides "
+          "accurate "
+          "previews of how objects will appear in-game."));
+      ImGui::EndChild();
+    }
   }
 
   // Render object browser if visible
@@ -202,34 +212,36 @@ void DungeonObjectEmulatorPreview::Render() {
 }
 
 void DungeonObjectEmulatorPreview::RenderControls() {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = yaze::gui::ThemeManager::Get().GetCurrentTheme();
 
   // Object ID section with name lookup
-  ImGui::TextColored(theme.text_info, tr("Object Selection"));
+  ImGui::TextColored(theme.primary, tr("Object Selection"));
   ImGui::Separator();
 
   // Object ID input with hex display
   AutoInputInt("Object ID", &object_id_, 1, 10,
                ImGuiInputTextFlags_CharsHexadecimal);
   ImGui::SameLine();
-  ImGui::TextColored(theme.text_secondary_gray, "($%03X)", object_id_);
+  ImGui::TextColored(theme.text_secondary, "($%03X)", object_id_);
 
   // Display object name and type
   const char* name = GetObjectName(object_id_);
   int type = GetObjectType(object_id_);
 
-  ImGui::PushStyleColor(ImGuiCol_ChildBg, theme.panel_bg_darker);
-  ImGui::BeginChild("ObjectInfo", ImVec2(0, 60), true);
-  ImGui::TextColored(theme.accent_color, tr("Name:"));
-  ImGui::SameLine();
-  ImGui::TextWrapped("%s", name);
-  ImGui::TextColored(theme.accent_color, tr("Type:"));
-  ImGui::SameLine();
-  ImGui::Text("%d", type);
-  ImGui::EndChild();
-  ImGui::PopStyleColor();
+  {
+    yaze::gui::StyleColorGuard info_bg(ImGuiCol_ChildBg,
+                                       theme.agent.panel_bg_darker);
+    ImGui::BeginChild("ObjectInfo", ImVec2(0, 60), true);
+    ImGui::TextColored(theme.agent.accent, tr("Name:"));
+    ImGui::SameLine();
+    ImGui::TextWrapped("%s", name);
+    ImGui::TextColored(theme.agent.accent, tr("Type:"));
+    ImGui::SameLine();
+    ImGui::Text("%d", type);
+    ImGui::EndChild();
+  }
 
-  AgentUI::VerticalSpacing(4);
+  yaze::gui::VerticalSpacing(4);
 
   // Quick select dropdown
   if (ImGui::BeginCombo(tr("Quick Select"), "Choose preset...")) {
@@ -244,19 +256,19 @@ void DungeonObjectEmulatorPreview::RenderControls() {
     ImGui::EndCombo();
   }
 
-  AgentUI::VerticalSpacing(4);
+  yaze::gui::VerticalSpacing(4);
 
   // Browse button for full object list
-  if (AgentUI::StyledButton("Browse All Objects...", theme.accent_color,
-                            ImVec2(-1, 0))) {
+  if (yaze::gui::StyledButton("Browse All Objects...", theme.agent.accent,
+                              ImVec2(-1, 0))) {
     show_browser_ = !show_browser_;
   }
 
-  AgentUI::VerticalSpacing(8);
+  yaze::gui::VerticalSpacing(8);
   ImGui::Separator();
 
   // Position and size controls
-  ImGui::TextColored(theme.text_info, tr("Position & Size"));
+  ImGui::TextColored(theme.primary, tr("Position & Size"));
   ImGui::Separator();
 
   AutoSliderInt("X Position", &object_x_, 0, 63);
@@ -270,11 +282,11 @@ void DungeonObjectEmulatorPreview::RenderControls() {
            "value."));
   }
 
-  AgentUI::VerticalSpacing(8);
+  yaze::gui::VerticalSpacing(8);
   ImGui::Separator();
 
   // Room context
-  ImGui::TextColored(theme.text_info, tr("Rendering Context"));
+  ImGui::TextColored(theme.primary, tr("Rendering Context"));
   ImGui::Separator();
 
   AutoInputInt("Room ID", &room_id_, 1, 10);
@@ -284,10 +296,10 @@ void DungeonObjectEmulatorPreview::RenderControls() {
     ImGui::SetTooltip(tr("Room ID for graphics and palette context"));
   }
 
-  AgentUI::VerticalSpacing(8);
+  yaze::gui::VerticalSpacing(8);
 
   // Render mode selector
-  ImGui::TextColored(theme.text_info, tr("Render Mode"));
+  ImGui::TextColored(theme.primary, tr("Render Mode"));
   int mode = static_cast<int>(render_mode_);
   if (ImGui::RadioButton(tr("Static (ObjectDrawer)"), &mode, 0)) {
     render_mode_ = RenderMode::kStatic;
@@ -312,11 +324,11 @@ void DungeonObjectEmulatorPreview::RenderControls() {
            "Most objects will time out without rendering."));
   }
 
-  AgentUI::VerticalSpacing(12);
+  yaze::gui::VerticalSpacing(12);
 
   // Render button - large and prominent
-  if (AgentUI::StyledButton("Render Object", theme.status_success,
-                            ImVec2(-1, 40))) {
+  if (yaze::gui::StyledButton("Render Object", theme.agent.status_success,
+                              ImVec2(-1, 40))) {
     if (render_mode_ == RenderMode::kStatic) {
       TriggerStaticRender();
     } else {
@@ -1022,49 +1034,57 @@ int DungeonObjectEmulatorPreview::GetObjectType(int id) const {
 }
 
 void DungeonObjectEmulatorPreview::RenderStatusPanel() {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = yaze::gui::ThemeManager::Get().GetCurrentTheme();
 
-  AgentUI::PushPanelStyle();
-  ImGui::BeginChild("StatusPanel", ImVec2(0, 100), true);
+  {
+    yaze::gui::StyleColorGuard panel_colors({
+        {ImGuiCol_ChildBg, theme.agent.panel_bg},
+        {ImGuiCol_Border, theme.agent.panel_border},
+    });
+    yaze::gui::StyleVarGuard panel_vars({
+        {ImGuiStyleVar_ChildRounding, 4.0f},
+        {ImGuiStyleVar_ChildBorderSize, 1.0f},
+    });
+    ImGui::BeginChild("StatusPanel", ImVec2(0, 100), true);
 
-  ImGui::TextColored(theme.text_info, tr("Execution Status"));
-  ImGui::Separator();
+    ImGui::TextColored(theme.primary, tr("Execution Status"));
+    ImGui::Separator();
 
-  // Cycle count with status color
-  ImGui::Text(tr("Cycles:"));
-  ImGui::SameLine();
-  if (last_cycle_count_ >= 100000) {
-    ImGui::TextColored(theme.status_error, tr("%d (TIMEOUT)"),
-                       last_cycle_count_);
-  } else if (last_cycle_count_ > 0) {
-    ImGui::TextColored(theme.status_success, "%d", last_cycle_count_);
-  } else {
-    ImGui::TextColored(theme.text_secondary_gray, tr("Not yet executed"));
-  }
-
-  // Error status
-  ImGui::Text(tr("Status:"));
-  ImGui::SameLine();
-  if (last_error_.empty()) {
-    if (last_cycle_count_ > 0) {
-      ImGui::TextColored(theme.status_success, tr("OK"));
+    // Cycle count with status color
+    ImGui::Text(tr("Cycles:"));
+    ImGui::SameLine();
+    if (last_cycle_count_ >= 100000) {
+      ImGui::TextColored(theme.agent.status_error, tr("%d (TIMEOUT)"),
+                         last_cycle_count_);
+    } else if (last_cycle_count_ > 0) {
+      ImGui::TextColored(theme.agent.status_success, "%d", last_cycle_count_);
     } else {
-      ImGui::TextColored(theme.text_secondary_gray, tr("Ready"));
+      ImGui::TextColored(theme.text_secondary, tr("Not yet executed"));
     }
-  } else {
-    ImGui::TextColored(theme.status_error, "%s", last_error_.c_str());
-  }
 
-  ImGui::EndChild();
-  AgentUI::PopPanelStyle();
+    // Error status
+    ImGui::Text(tr("Status:"));
+    ImGui::SameLine();
+    if (last_error_.empty()) {
+      if (last_cycle_count_ > 0) {
+        ImGui::TextColored(theme.agent.status_success, tr("OK"));
+      } else {
+        ImGui::TextColored(theme.text_secondary, tr("Ready"));
+      }
+    } else {
+      ImGui::TextColored(theme.agent.status_error, "%s", last_error_.c_str());
+    }
+
+    ImGui::EndChild();
+  }
 }
 
 void DungeonObjectEmulatorPreview::RenderObjectBrowser() {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = yaze::gui::ThemeManager::Get().GetCurrentTheme();
 
   ImGui::SetNextWindowSize(ImVec2(600, 500), ImGuiCond_FirstUseEver);
   if (ImGui::Begin("Object Browser", &show_browser_)) {
-    ImGui::TextColored(theme.text_info,
+    ImGui::TextColored(theme.primary,
                        tr("Browse all dungeon objects by type and category"));
     ImGui::Separator();
 

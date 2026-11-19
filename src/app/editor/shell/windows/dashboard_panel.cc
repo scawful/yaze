@@ -125,14 +125,20 @@ bool OnLightGround() {
 // while the card's own footer kept drawing in text_secondary, i.e. dark text
 // on a dark plate. On a light ground the same scale now moves toward white,
 // preserving the intent instead of the arithmetic.
-ImVec4 ScaleColor(const ImVec4& color, float scale, float alpha) {
+ImVec4 ScaleColor(ImVec4 color, float scale, float alpha) {
   if (!OnLightGround()) {
-    return ImVec4(color.x * scale, color.y * scale, color.z * scale, alpha);
+    color.x *= scale;
+    color.y *= scale;
+    color.z *= scale;
+    color.w = alpha;
+    return color;
   }
   const float toward_white = 1.0f - std::clamp(scale, 0.0f, 1.0f);
-  return ImVec4(color.x + (1.0f - color.x) * toward_white,
-                color.y + (1.0f - color.y) * toward_white,
-                color.z + (1.0f - color.z) * toward_white, alpha);
+  color.x += (1.0f - color.x) * toward_white;
+  color.y += (1.0f - color.y) * toward_white;
+  color.z += (1.0f - color.z) * toward_white;
+  color.w = alpha;
+  return color;
 }
 
 ImVec4 ScaleColor(const ImVec4& color, float scale) {

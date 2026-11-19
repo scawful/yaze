@@ -1,14 +1,26 @@
 #include "command_manager.h"
 #include "util/i18n/tr.h"
 
+#include <array>
 #include <fstream>
 
 #include "app/gui/core/input.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
 namespace editor {
+
+namespace {
+
+std::array<ImVec4, 6> GetWhichKeyPalette() {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  return {theme.error,   theme.success, theme.info,
+          theme.warning, theme.accent,  theme.primary};
+}
+
+}  // namespace
 
 // When the player presses Space, a popup will appear fixed to the bottom of the
 // ImGui window with a list of the available key commands which can be used.
@@ -27,15 +39,8 @@ void CommandManager::ShowWhichKey() {
       ImGui::CloseCurrentPopup();
     }
 
-    const ImVec4 colors[] = {
-        ImVec4(0.8f, 0.2f, 0.2f, 1.0f),  // Soft Red
-        ImVec4(0.2f, 0.8f, 0.2f, 1.0f),  // Soft Green
-        ImVec4(0.2f, 0.2f, 0.8f, 1.0f),  // Soft Blue
-        ImVec4(0.8f, 0.8f, 0.2f, 1.0f),  // Soft Yellow
-        ImVec4(0.8f, 0.2f, 0.8f, 1.0f),  // Soft Magenta
-        ImVec4(0.2f, 0.8f, 0.8f, 1.0f)   // Soft Cyan
-    };
-    const int numColors = sizeof(colors) / sizeof(colors[0]);
+    const auto colors = GetWhichKeyPalette();
+    const int numColors = static_cast<int>(colors.size());
     int colorIndex = 0;
 
     if (ImGui::BeginTable("CommandsTable", commands_.size(),
@@ -126,14 +131,7 @@ void CommandManager::ShowWhichKeyHierarchical() {
     }
 
     // Color palette for visual grouping
-    const ImVec4 colors[] = {
-        ImVec4(0.8f, 0.2f, 0.2f, 1.0f),  // Red - Window
-        ImVec4(0.2f, 0.8f, 0.2f, 1.0f),  // Green - Buffer
-        ImVec4(0.2f, 0.2f, 0.8f, 1.0f),  // Blue - File
-        ImVec4(0.8f, 0.8f, 0.2f, 1.0f),  // Yellow - Session
-        ImVec4(0.8f, 0.2f, 0.8f, 1.0f),  // Magenta - Layout
-        ImVec4(0.2f, 0.8f, 0.8f, 1.0f)   // Cyan - Theme
-    };
+    const auto colors = GetWhichKeyPalette();
 
     // Show commands based on current navigation level
     if (current_prefix_.empty()) {
