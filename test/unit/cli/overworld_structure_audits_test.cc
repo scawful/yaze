@@ -107,6 +107,7 @@ TEST(OverworldStructureAuditTest, WaterEdgeWaveSpeckleAndSeam) {
   Put(&north, 3, 21, 0x111);
   Put(&north, 20, 10, kWaterSpeckleA);
   for (int x = 4; x <= 9; ++x) {
+    Put(&north, x, 30, kWaveNorth);
     Put(&north, x, 31, kSouthWave);
     Put(&south, x, 0, kOpenWaterA);
   }
