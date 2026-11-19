@@ -530,9 +530,7 @@ class DungeonCanvasWheelRoutingTest : public ::testing::Test {
     io.IniFilename = nullptr;
     io.ConfigInputTrickleEventQueue = false;
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels;
-    int w, h;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     gfx::Arena::Get().ClearTextureQueue();
     ASSERT_TRUE(rom_.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
     const int layout = SnesToPc(zelda3::kRoomLayoutPointers.front());
@@ -1332,9 +1330,7 @@ TEST(DungeonCanvasFitTest, LegacyCanvasFitsHostFromPopupWithoutZoomGrowth) {
   auto& io = ImGui::GetIO();
   io.IniFilename = nullptr;
   io.DeltaTime = 1.0f / 60.0f;
-  unsigned char* font_pixels = nullptr;
-  int font_width = 0, font_height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   gui::Canvas canvas;
   canvas.Init("LegacyOversizedCanvas", ImVec2(1024, 512));
   canvas.set_global_scale(2.0f);
@@ -1495,10 +1491,7 @@ TEST(DungeonMapPanelTest, DistantRoomRemainsClickableInsideSmallScrolledMap) {
   ImGuiIO& io = ImGui::GetIO();
   io.DeltaTime = 1.0f / 60.0f;
   io.Fonts->AddFontDefault();
-  unsigned char* font_pixels = nullptr;
-  int font_width = 0;
-  int font_height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   int current_room_id = 0x10;
   int selected_room_id = -1;
@@ -1753,10 +1746,7 @@ TEST(DungeonCanvasViewerNavigationTest,
   ImGuiIO& io = ImGui::GetIO();
   io.DeltaTime = 1.0f / 60.0f;
   io.Fonts->AddFontDefault();
-  unsigned char* font_pixels = nullptr;
-  int font_width = 0;
-  int font_height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   ImGui::NewFrame();
   ImGui::SetNextWindowPos(ImVec2(20.0f, 30.0f), ImGuiCond_Always);
@@ -1965,9 +1955,7 @@ TEST_F(DungeonCanvasAssetRefreshTest, DISABLED_ProfileSpritePreviewFrames) {
   ScopedImGuiContext imgui;
   auto& io = ImGui::GetIO();
   io.Fonts->AddFontDefault();
-  unsigned char* font_pixels = nullptr;
-  int font_width = 0, font_height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
@@ -2040,9 +2028,7 @@ class DungeonCanvasSpritePreviewCacheTest
     io.IniFilename = nullptr;
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* font_pixels = nullptr;
-    int font_width = 0, font_height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     ASSERT_TRUE(rom_.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
     game_data_.graphics_buffer.assign(4096, 1);
     SetSpriteColor(gfx::SnesColor(11, 197, 83));
@@ -2385,10 +2371,7 @@ TEST_P(DungeonCanvasSpritePreviewBoundsTest,
   io.IniFilename = nullptr;
   io.DeltaTime = 1.0f / 60.0f;
   io.Fonts->AddFontDefault();
-  unsigned char* font_pixels = nullptr;
-  int font_width = 0;
-  int font_height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
@@ -2913,10 +2896,7 @@ TEST(DungeonCanvasViewerNavigationTest,
   io.DisplaySize = ImVec2(480.0f, 360.0f);
   io.DeltaTime = 1.0f / 60.0f;
   io.Fonts->AddFontDefault();
-  unsigned char* font_pixels = nullptr;
-  int font_width = 0;
-  int font_height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   DungeonCanvasViewer viewer;
   bool opened = false;
@@ -2978,10 +2958,7 @@ TEST(DungeonCanvasViewerNavigationTest,
   io.DisplaySize = ImVec2(480.0f, 360.0f);
   io.DeltaTime = 1.0f / 60.0f;
   io.Fonts->AddFontDefault();
-  unsigned char* pixels = nullptr;
-  int width = 0;
-  int height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   const auto draw_menu_bar = []() {
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 14.0f));
@@ -3033,10 +3010,7 @@ TEST(DungeonCanvasViewerNavigationTest,
   ImGuiIO& io = ImGui::GetIO();
   io.DeltaTime = 1.0f / 60.0f;
   io.Fonts->AddFontDefault();
-  unsigned char* pixels = nullptr;
-  int width = 0;
-  int height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   ImGui::NewFrame();
   const auto button_width = [](const char* label) {
     return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2;
@@ -3099,10 +3073,7 @@ TEST(DungeonCanvasViewerNavigationTest,
   ImGuiIO& io = ImGui::GetIO();
   io.DeltaTime = 1.0f / 60.0f;
   io.Fonts->AddFontDefault();
-  unsigned char* pixels = nullptr;
-  int width = 0;
-  int height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   DungeonCanvasViewer viewer;
   const std::string error_path =
       "Could not save: /" + std::string(200, 'x') + ".json";
@@ -4495,9 +4466,7 @@ class DungeonCanvasRoomInformationTest : public ::testing::Test {
     io.IniFilename = nullptr;
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels = nullptr;
-    int width = 0, height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     ASSERT_TRUE(rom_.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
     for (int id : {0, 1}) {
       rooms_[id].SetLoaded(true);

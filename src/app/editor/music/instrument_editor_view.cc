@@ -33,13 +33,14 @@ void InstrumentEditorView::Draw(MusicBank& bank) {
   if (list_width < 150.0f)
     list_width = 150.0f;
 
-  ImGui::BeginChild("InstrumentList", ImVec2(list_width, 0), true);
+  ImGui::BeginChild("InstrumentList", ImVec2(list_width, 0),
+                    ImGuiChildFlags_Borders);
   DrawInstrumentList(bank);
   ImGui::EndChild();
 
   ImGui::SameLine();
 
-  ImGui::BeginChild("InstrumentProps", ImVec2(0, 0), true);
+  ImGui::BeginChild("InstrumentProps", ImVec2(0, 0), ImGuiChildFlags_Borders);
   if (selected_instrument_index_ >= 0 &&
       selected_instrument_index_ <
           static_cast<int>(bank.GetInstrumentCount())) {

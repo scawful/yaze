@@ -61,10 +61,7 @@ class Tile16EditorSyntheticFixture : public ::testing::Test {
     imgui_context_ = ImGui::CreateContext();
     ImGui::SetCurrentContext(imgui_context_);
     ImGuiIO& io = ImGui::GetIO();
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     rom_ = std::make_unique<Rom>();
     rom_->Expand(0x300000);

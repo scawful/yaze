@@ -27,10 +27,7 @@ class PropertyInspectorTest : public ::testing::Test {
     io.DisplaySize = ImVec2(1280.0f, 720.0f);
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels = nullptr;
-    int atlas_width = 0;
-    int atlas_height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &atlas_width, &atlas_height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     ImGui::NewFrame();
   }
 
@@ -196,10 +193,7 @@ class DeferredScalarInputTest : public ::testing::Test {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(640.0f, 480.0f);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   }
 
   void TearDown() override {
@@ -333,10 +327,7 @@ class HexInputTest : public ::testing::Test {
     io.IniFilename = nullptr;
     io.DisplaySize = ImVec2(640.0f, 480.0f);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   }
 
   void TearDown() override {
@@ -556,10 +547,7 @@ class PropertyTransactionTest : public ::testing::Test {
     io.DisplaySize = ImVec2(640.0f, 480.0f);
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   }
 
   void TearDown() override {
@@ -885,10 +873,7 @@ class UiHelpersMicroPrimitivesTest : public ::testing::Test {
     io.DisplaySize = ImVec2(800.0f, 600.0f);
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   }
 
   void TearDown() override {

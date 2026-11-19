@@ -85,7 +85,8 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
     ImGui::Separator();
   }
 
-  ImGui::BeginChild("##AreaGfxSheetPickerList", ImVec2(290.0f, 260.0f), false);
+  ImGui::BeginChild("##AreaGfxSheetPickerList", ImVec2(290.0f, 260.0f),
+                    ImGuiChildFlags_None);
   auto* sheets = gfx::Arena::Get().mutable_gfx_sheets();
   const int limit =
       std::min<int>(static_cast<int>(sheets->size()), zelda3::kNumGfxSheets);

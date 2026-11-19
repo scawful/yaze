@@ -328,7 +328,7 @@ std::vector<ImGuiKey> ParseShortcut(const std::string& shortcut) {
     // Single character keys
     if (part.size() == 1) {
       ImGuiKey mapped = gui::MapKeyToImGuiKey(part[0]);
-      if (mapped != ImGuiKey_COUNT) {
+      if (mapped != ImGuiKey_NamedKey_END) {
         keys.push_back(mapped);
         continue;
       }

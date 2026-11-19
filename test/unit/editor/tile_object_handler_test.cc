@@ -112,10 +112,7 @@ class TileObjectHandlerTest : public ::testing::Test {
     io.DisplaySize = ImVec2(1600, 1400);
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels = nullptr;
-    int atlas_width = 0;
-    int atlas_height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &atlas_width, &atlas_height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     canvas_ = std::make_unique<gui::Canvas>(
         "TestDungeonCanvas", ImVec2(512, 512), gui::CanvasGridSize::k16x16);

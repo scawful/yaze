@@ -31,9 +31,7 @@ class CatalogTileBrowserTest : public testing::Test {
     io.DisplaySize = ImVec2(1000, 1800);
     io.DeltaTime = 1.f / 60.f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     data_ = std::make_unique<zelda3::GameData>();
     data_->graphics_buffer.assign(223 * 4096, 1);
     data_->sheet_store.MarkAllSheetsChanged();

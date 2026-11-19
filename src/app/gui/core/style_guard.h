@@ -373,7 +373,9 @@ class StyledChild {
       ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, config.border_size);
       ++var_count_;
     }
-    is_open_ = ImGui::BeginChild(id, size, has_border, flags);
+    is_open_ = ImGui::BeginChild(
+        id, size, has_border ? ImGuiChildFlags_Borders : ImGuiChildFlags_None,
+        flags);
   }
 
   ~StyledChild() {

@@ -108,7 +108,8 @@ absl::Status PixelEditorPanel::Update() {
 
   const float status_height =
       ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + 1;
-  ImGui::BeginChild("##PixelEditorContent", ImVec2(0, -status_height), false);
+  ImGui::BeginChild("##PixelEditorContent", ImVec2(0, -status_height),
+                    ImGuiChildFlags_None);
   const ImVec2 available = ImGui::GetContentRegionAvail();
   const float font = ImGui::GetFontSize();
   const bool preview = show_source_preview_ && draw_source_preview_ &&
@@ -128,7 +129,7 @@ absl::Status PixelEditorPanel::Update() {
   if (fit_canvas_requested_) {
     ImGui::SetNextWindowScroll(ImVec2(0, 0));
   }
-  ImGui::BeginChild("##CanvasArea", canvas_size, false,
+  ImGui::BeginChild("##CanvasArea", canvas_size, ImGuiChildFlags_None,
                     ImGuiWindowFlags_HorizontalScrollbar);
   DrawCanvas();
   ImGui::EndChild();
@@ -137,7 +138,8 @@ absl::Status PixelEditorPanel::Update() {
       ImGui::SameLine();
     ImGui::BeginChild(
         "##SourceUsagePreview",
-        beside ? ImVec2(preview_width, 0) : ImVec2(0, preview_height), false);
+        beside ? ImVec2(preview_width, 0) : ImVec2(0, preview_height),
+        ImGuiChildFlags_None);
     draw_source_preview_();
     ImGui::EndChild();
   }
@@ -779,9 +781,8 @@ void PixelEditorPanel::DrawColorPicker() {
     color.w = index == 0 ? 0.0f : 1.0f;
     return color;
   };
-  constexpr auto kSwatchFlags = ImGuiColorEditFlags_NoTooltip |
-                                ImGuiColorEditFlags_NoBorder |
-                                ImGuiColorEditFlags_AlphaPreview;
+  constexpr auto kSwatchFlags =
+      ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder;
 
   // Sheet editing is indexed 3bpp; rendered 4bpp expansion is not authored.
   for (int i = 0; i < static_cast<int>(palette.size()) && i < 8; i++) {
@@ -989,7 +990,7 @@ void PixelEditorPanel::DrawStatusBar() {
     status += " | " + history_error_;
   // Long cursor/source metadata must not push view controls off a small panel.
   ImGui::BeginChild(
-      "##PixelStatus", ImVec2(0, button_size), false,
+      "##PixelStatus", ImVec2(0, button_size), ImGuiChildFlags_None,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted(status.c_str());

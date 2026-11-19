@@ -234,10 +234,7 @@ class TilePaintingManagerGestureTest : public ::testing::Test {
     io.DeltaTime = 1.0f / 60.0f;
     io.ConfigInputTrickleEventQueue = false;
     io.Fonts->AddFontDefault();
-    unsigned char* font_pixels = nullptr;
-    int font_width = 0;
-    int font_height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     canvas_.Init("PaintGestureCanvas", ImVec2(256, 256));
     canvas_.GetConfig().is_draggable = false;

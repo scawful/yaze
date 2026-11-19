@@ -857,7 +857,8 @@ void ObjectTileEditorPanel::DrawTileGrid() {
         std::min(grid_height + style.WindowPadding.y * 2 + style.ScrollbarSize,
                  kMaxCustomGridHeight);
     if (ImGui::BeginChild("##CustomTileGridScroll", ImVec2(0, child_height),
-                          true, ImGuiWindowFlags_HorizontalScrollbar)) {
+                          ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_HorizontalScrollbar)) {
       DrawTileGridCanvas();
     }
     ImGui::EndChild();
@@ -1003,7 +1004,8 @@ void ObjectTileEditorPanel::DrawSourceSheet() {
   ImVec2 atlas_size(display_width, display_height);
 
   // Scrollable child for the atlas
-  ImGui::BeginChild("##AtlasScroll", ImVec2(display_width + 16, 300), true,
+  ImGui::BeginChild("##AtlasScroll", ImVec2(display_width + 16, 300),
+                    ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_HorizontalScrollbar);
 
   atlas_pos = ImGui::GetCursorScreenPos();

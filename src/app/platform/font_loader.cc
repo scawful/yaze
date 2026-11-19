@@ -157,8 +157,7 @@ absl::Status AddJapaneseFont(const FontConfig& /*config*/) {
   ImGuiIO& imgui_io = ImGui::GetIO();
   if (!imgui_io.Fonts->AddFontFromMemoryTTF(
           font_data->data(), static_cast<int>(font_data->size()),
-          ICON_FONT_SIZE, &japanese_font_config,
-          imgui_io.Fonts->GetGlyphRangesJapanese())) {
+          ICON_FONT_SIZE, &japanese_font_config, nullptr)) {
     return absl::InternalError("Failed to add Japanese fonts");
   }
   return absl::OkStatus();

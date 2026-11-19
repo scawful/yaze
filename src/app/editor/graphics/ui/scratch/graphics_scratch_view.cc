@@ -333,8 +333,8 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
   ImGui::SliderFloat("Zoom", &zoom_, 2, 8, "%.0fx");
   color_ = std::clamp(color_, 0, (1 << asset.bpp) - 1);
   ImGui::SliderInt("Color", &color_, 0, (1 << asset.bpp) - 1);
-  ImGui::BeginChild("ScratchPixels", ImVec2(0, 32 * zoom_ + 24), false,
-                    ImGuiWindowFlags_HorizontalScrollbar);
+  ImGui::BeginChild("ScratchPixels", ImVec2(0, 32 * zoom_ + 24),
+                    ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
   const auto origin = ImGui::GetCursorScreenPos();
   ImGui::InvisibleButton(
       "Pixels", ImVec2(128 * zoom_, 32 * zoom_),

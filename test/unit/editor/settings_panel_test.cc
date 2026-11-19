@@ -49,10 +49,7 @@ struct ScopedImGuiContext {
   ScopedImGuiContext() {
     context = ImGui::CreateContext();
     ImGui::SetCurrentContext(context);
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   }
 
   ~ScopedImGuiContext() {

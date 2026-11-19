@@ -30,10 +30,7 @@ class DungeonWorkbenchToolbarTest : public ::testing::Test {
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
 
-    unsigned char* pixels = nullptr;
-    int atlas_width = 0;
-    int atlas_height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &atlas_width, &atlas_height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     ImGui::NewFrame();
     ImGui::Begin("ToolbarHost");
@@ -59,7 +56,7 @@ struct ToolbarGeometry {
 ToolbarGeometry DrawToolbarForHistoryGeometry(
     const char* child_id, const std::deque<int>& recent_rooms) {
   const bool child_open = ImGui::BeginChild(
-      child_id, ImVec2(760.0f, 80.0f), false,
+      child_id, ImVec2(760.0f, 80.0f), ImGuiChildFlags_None,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   EXPECT_TRUE(child_open);
 
@@ -91,8 +88,7 @@ ToolbarGeometry DrawToolbarForHistoryGeometry(
       .consumed_height = ImGui::GetCursorScreenPos().y - start.y,
       .content_height = window->DC.CursorMaxPos.y - start.y,
       .cursor_max_right = window->DC.CursorMaxPos.x,
-      .content_right =
-          ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x,
+      .content_right = window->ContentRegionRect.Max.x,
   };
   ImGui::EndChild();
   return geometry;
@@ -104,7 +100,7 @@ ToolbarGeometry DrawWorstCaseToolbarGeometry(const char* child_id, float width,
                                              bool compare_active = false,
                                              bool open_view = false) {
   const bool child_open = ImGui::BeginChild(
-      child_id, ImVec2(width, 96.0f), false,
+      child_id, ImVec2(width, 96.0f), ImGuiChildFlags_None,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   EXPECT_TRUE(child_open);
 
@@ -165,8 +161,7 @@ ToolbarGeometry DrawWorstCaseToolbarGeometry(const char* child_id, float width,
       .consumed_height = ImGui::GetCursorScreenPos().y - start.y,
       .content_height = window->DC.CursorMaxPos.y - start.y,
       .cursor_max_right = window->DC.CursorMaxPos.x,
-      .content_right =
-          ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x,
+      .content_right = window->ContentRegionRect.Max.x,
   };
   ImGui::EndChild();
   return geometry;
@@ -660,9 +655,8 @@ TEST_F(DungeonWorkbenchToolbarTest,
     ImGui::Begin("ToolbarHost");
     gui::WidgetIdRegistry::Instance().Clear();
     DungeonWorkbenchToolbar::Draw(params);
-    EXPECT_LE(
-        ImGui::GetCurrentWindow()->DC.CursorMaxPos.x,
-        ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x + 0.5f);
+    EXPECT_LE(ImGui::GetCurrentWindow()->DC.CursorMaxPos.x,
+              ImGui::GetCurrentWindow()->ContentRegionRect.Max.x + 0.5f);
   };
   const auto click = [&](const char* id) {
     ImVec2 center;

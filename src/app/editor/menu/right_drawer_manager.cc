@@ -2160,7 +2160,8 @@ void RightDrawerManager::DrawToolOutputPanel() {
 
   if (ImGui::CollapsingHeader(tr("Raw Output"),
                               has_json ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
-    if (ImGui::BeginChild("##tool_output_result", ImVec2(0.0f, 220.0f), true)) {
+    if (ImGui::BeginChild("##tool_output_result", ImVec2(0.0f, 220.0f),
+                          ImGuiChildFlags_Borders)) {
       ImGui::TextUnformatted(tool_output_content_.c_str());
     }
     ImGui::EndChild();

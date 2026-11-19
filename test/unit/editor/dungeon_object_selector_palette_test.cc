@@ -332,9 +332,7 @@ class DungeonObjectSelectorBrowsingTest : public ::testing::Test {
     io.DeltaTime = 1.0f / 60.0f;
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     custom_enabled_ = core::FeatureFlags::get().kEnableCustomObjects;
     core::FeatureFlags::get().kEnableCustomObjects = false;
     selector_ = std::make_unique<DungeonObjectSelector>();
@@ -493,9 +491,7 @@ TEST(DungeonObjectSelectorPaletteTest,
   io.DeltaTime = 1.0f / 60.0f;
   io.IniFilename = nullptr;
   io.LogFilename = nullptr;
-  unsigned char* pixels;
-  int width, height;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   DungeonRoomStore rooms;
   rooms[5].SetLoaded(true);
   DungeonObjectSelector selector;
@@ -575,10 +571,7 @@ TEST(DungeonObjectSelectorPaletteTest,
   io.DeltaTime = 1.0f / 60.0f;
   io.IniFilename = nullptr;
   io.LogFilename = nullptr;
-  unsigned char* pixels = nullptr;
-  int width = 0;
-  int height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   DungeonObjectSelector selector;
   DungeonObjectSelectorTestAccess::ShowCustomAssets(selector);
   bool found_reload_action = false;

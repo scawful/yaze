@@ -538,10 +538,7 @@ TEST(CollisionSourcePairingOracleTest,
   ImGuiContext* imgui = ImGui::CreateContext();
   ImGui::SetCurrentContext(imgui);
   ImGui::GetIO().DisplaySize = ImVec2(1280, 720);
-  unsigned char* pixels = nullptr;
-  int width = 0;
-  int height = 0;
-  ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   {
     auto renderer = std::make_unique<gfx::NullRenderer>();
     auto manager = std::make_unique<EditorManager>();

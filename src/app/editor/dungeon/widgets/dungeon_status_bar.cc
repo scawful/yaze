@@ -46,7 +46,7 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
   });
 
   ImGui::BeginChild(
-      "##DungeonStatusBar", ImVec2(-1, bar_height), false,
+      "##DungeonStatusBar", ImVec2(-1, bar_height), ImGuiChildFlags_None,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
   const float spacing = ImGui::GetStyle().ItemSpacing.x;

@@ -142,9 +142,7 @@ TEST_F(GfxGroupAssignmentTest, ThumbnailChoiceAppliesAndNavigationCancels) {
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(1280, 1600);
   io.DeltaTime = 1.0f / 60.0f;
-  unsigned char* pixels;
-  int width, height;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   std::string rendered_text;
   auto draw = [&] {
     gui::WidgetIdRegistry::Instance().Clear();
@@ -248,9 +246,7 @@ TEST_F(GfxGroupAssignmentTest, RoomsetThumbnailInheritanceAndNavigation) {
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(1280, 1600);
   io.DeltaTime = 1.0f / 60.0f;
-  unsigned char* pixels;
-  int width, height;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   std::string rendered_text;
   auto draw = [&] {
     gui::WidgetIdRegistry::Instance().Clear();

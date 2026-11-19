@@ -109,9 +109,7 @@ void PaletteReorderControl::Draw(GraphicsEditorState& state, const Apply& apply,
         color.w = slot == 0 ? 0.0f : 1.0f;
         ImGui::PushID(row * 8 + slot);
         const bool clicked = ImGui::ColorButton(
-            "##Slot", color,
-            ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_AlphaPreview,
-            ImVec2(size, size));
+            "##Slot", color, ImGuiColorEditFlags_NoTooltip, ImVec2(size, size));
         gui::AutoRegisterLastItem(
             "color", absl::StrFormat("Reorder %s slot %d",
                                      row == 0 ? "before" : "after", slot));

@@ -454,7 +454,8 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
                          return workbench::DungeonBrowserFold(a.name) <
                                 workbench::DungeonBrowserFold(b.name);
                        });
-    if (ImGui::BeginChild("##CustomLibrary", ImVec2(0, 0), false)) {
+    if (ImGui::BeginChild("##CustomLibrary", ImVec2(0, 0),
+                          ImGuiChildFlags_None)) {
       const auto layout = ResolveDungeonObjectSelectorGridLayout(
           ImGui::GetContentRegionAvail().x,
           GetObjectGridItemSize(object_grid_density_), spacing);
@@ -528,7 +529,8 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
                        return workbench::DungeonBrowserFold(a.second) <
                               workbench::DungeonBrowserFold(b.second);
                      });
-  if (ImGui::BeginChild("##ObjectLibrary", ImVec2(0, 0), false)) {
+  if (ImGui::BeginChild("##ObjectLibrary", ImVec2(0, 0),
+                        ImGuiChildFlags_None)) {
     const auto layout = ResolveDungeonObjectSelectorGridLayout(
         ImGui::GetContentRegionAvail().x,
         GetObjectGridItemSize(object_grid_density_), spacing);
@@ -738,7 +740,8 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
   // after entering the child so themed padding and the scrollbar are included.
   const float child_height = std::max(ImGui::GetContentRegionAvail().y,
                                       std::max(minimum_grid_height, 1.0f));
-  if (ImGui::BeginChild("##ObjectGrid", ImVec2(0, child_height), false)) {
+  if (ImGui::BeginChild("##ObjectGrid", ImVec2(0, child_height),
+                        ImGuiChildFlags_None)) {
     const float item_spacing = control_spacing;
     // GetContentRegionAvail() already excludes the child window's scrollbar
     // and padding. Centering the fixed-density grid balances any remainder so

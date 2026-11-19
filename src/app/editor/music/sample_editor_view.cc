@@ -33,13 +33,13 @@ void SampleEditorView::Draw(MusicBank& bank) {
   float list_w = std::max(150.0f, total_w * 0.2f);
   float props_w = std::max(220.0f, total_w * 0.25f);
 
-  ImGui::BeginChild("SampleList", ImVec2(list_w, 0), true);
+  ImGui::BeginChild("SampleList", ImVec2(list_w, 0), ImGuiChildFlags_Borders);
   DrawSampleList(bank);
   ImGui::EndChild();
 
   ImGui::SameLine();
 
-  ImGui::BeginChild("SampleProps", ImVec2(props_w, 0), true);
+  ImGui::BeginChild("SampleProps", ImVec2(props_w, 0), ImGuiChildFlags_Borders);
   if (selected_sample_index_ >= 0 &&
       selected_sample_index_ < static_cast<int>(bank.GetSampleCount())) {
     DrawProperties(*bank.GetSample(selected_sample_index_));
@@ -50,7 +50,7 @@ void SampleEditorView::Draw(MusicBank& bank) {
 
   ImGui::SameLine();
 
-  ImGui::BeginChild("SampleWaveform", ImVec2(0, 0), true);
+  ImGui::BeginChild("SampleWaveform", ImVec2(0, 0), ImGuiChildFlags_Borders);
   if (selected_sample_index_ >= 0 &&
       selected_sample_index_ < static_cast<int>(bank.GetSampleCount())) {
     DrawWaveform(*bank.GetSample(selected_sample_index_));

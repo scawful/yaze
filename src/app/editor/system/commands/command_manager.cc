@@ -187,7 +187,7 @@ void CommandManager::HandleWhichKeyInput() {
   // Check for prefix keys (w, l, f, b, s, t, etc.)
   for (const auto& [shortcut, group] : commands_) {
     ImGuiKey key = gui::MapKeyToImGuiKey(group.main_command.mnemonic);
-    if (key != ImGuiKey_COUNT && ImGui::IsKeyPressed(key)) {
+    if (key != ImGuiKey_NamedKey_END && ImGui::IsKeyPressed(key)) {
       if (current_prefix_.empty()) {
         // Enter submenu
         current_prefix_ = shortcut;

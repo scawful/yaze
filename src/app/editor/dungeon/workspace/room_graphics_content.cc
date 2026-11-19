@@ -92,7 +92,8 @@ void RoomGraphicsContent::DrawSharedUsage(int roomset) {
   ImGui::TextWrapped(
       "Map screens include large-map children. Zero inherits "
       "each room or map's main group.");
-  if (ImGui::BeginChild("##SharedRoomGraphicsUsage", ImVec2(0, 150), true)) {
+  if (ImGui::BeginChild("##SharedRoomGraphicsUsage", ImVec2(0, 150),
+                        ImGuiChildFlags_Borders)) {
     const auto draw_ids = [](const char* label, const std::vector<int>& ids,
                              int digits) {
       const auto title = absl::StrFormat("%s (%d)", label, ids.size());
@@ -200,7 +201,8 @@ void RoomGraphicsContent::DrawAssignmentPicker(const zelda3::Room& room) {
     ImGui::SameLine();
     ImGui::Text("Sheet %02X", pending_sheet_);
   }
-  if (ImGui::BeginChild("##RoomSheetPicker", ImVec2(0, 220), true)) {
+  if (ImGui::BeginChild("##RoomSheetPicker", ImVec2(0, 220),
+                        ImGuiChildFlags_Borders)) {
     std::vector<int> candidates;
     for (int id = 1; id < zelda3::GraphicsSheetStore::kSheetCount; ++id) {
       if (data->sheet_store.HasSheet(id) &&

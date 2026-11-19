@@ -97,7 +97,8 @@ void OverworldEditor::DrawProjectGraphicsSource() {
       "map placement. Build Project includes source assets in the game.");
 
   if (ImGui::BeginChild("Resource",
-                        ImVec2(0, -ImGui::GetFrameHeightWithSpacing()), true)) {
+                        ImVec2(0, -ImGui::GetFrameHeightWithSpacing()),
+                        ImGuiChildFlags_Borders)) {
     ImGui::BeginDisabled(!bound);
     const auto* resource = source.selected_resource();
     ImGui::BeginDisabled(graphics_import_applied_);
@@ -182,7 +183,7 @@ void OverworldEditor::DrawProjectGraphicsSource() {
           }
         }
       };
-      if (ImGui::BeginChild("Tiles", ImVec2(0, 136), true)) {
+      if (ImGui::BeginChild("Tiles", ImVec2(0, 136), ImGuiChildFlags_Borders)) {
         const int columns = std::max(
             1, static_cast<int>(ImGui::GetContentRegionAvail().x / 28));
         ImGuiListClipper clipper;

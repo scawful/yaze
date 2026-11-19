@@ -53,7 +53,7 @@ void DrawInlineInspectButton(const std::function<void()>& callback) {
   const float next_x =
       ImGui::GetItemRectMax().x + style.ItemSpacing.x + button_width;
   const float line_right =
-      ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
   if (next_x <= line_right) {
     ImGui::SameLine();
   }
@@ -299,7 +299,7 @@ void ObjectSelectorContent::DrawInteractionSummary(
     const float next_x = ImGui::GetItemRectMax().x +
                          ImGui::GetStyle().ItemSpacing.x + cancel_width;
     const float line_right =
-        ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
     if (next_x <= line_right) {
       ImGui::SameLine();
     }

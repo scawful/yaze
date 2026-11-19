@@ -38,14 +38,17 @@ class WorkflowActivityWidgetsTest : public ::testing::Test {
     io.DisplaySize = ImVec2(1280.0f, 720.0f);
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    io.SetClipboardTextFn = &SetClipboardText;
-    io.GetClipboardTextFn = &GetClipboardText;
-    io.ClipboardUserData = &clipboard_;
+    ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+    platform_io.Platform_ClipboardUserData = &clipboard_;
+    platform_io.Platform_SetClipboardTextFn = [](ImGuiContext* ctx,
+                                                 const char* text) {
+      SetClipboardText(ctx->PlatformIO.Platform_ClipboardUserData, text);
+    };
+    platform_io.Platform_GetClipboardTextFn = [](ImGuiContext* ctx) {
+      return GetClipboardText(ctx->PlatformIO.Platform_ClipboardUserData);
+    };
 
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   }
 
   void TearDown() override {

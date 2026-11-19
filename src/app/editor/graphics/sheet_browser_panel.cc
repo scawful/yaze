@@ -786,7 +786,7 @@ void SheetBrowserPanel::DrawBatchOperations() {
 }
 
 void SheetBrowserPanel::DrawSheetGrid() {
-  ImGui::BeginChild("##SheetGridChild", ImVec2(0, 0), true,
+  ImGui::BeginChild("##SheetGridChild", ImVec2(0, 0), ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_AlwaysVerticalScrollbar);
 
   auto& sheets = gfx::Arena::Get().gfx_sheets();
@@ -875,8 +875,8 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap) {
   }
 
   ImGui::BeginChild(absl::StrFormat("##Sheet%02X", sheet_id).c_str(),
-                    ImVec2(thumb_width + 8, thumb_height + 24), true,
-                    ImGuiWindowFlags_NoScrollbar);
+                    ImVec2(thumb_width + 8, thumb_height + 24),
+                    ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
 
   gui::BitmapPreviewOptions preview_opts;
   preview_opts.canvas_size = ImVec2(thumb_width + 1, thumb_height + 1);

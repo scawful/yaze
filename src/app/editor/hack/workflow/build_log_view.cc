@@ -71,7 +71,7 @@ bool IsProblem(BuildLogSeverity severity) {
 // counts stay legible in a narrow sidebar.
 void SameLineIfFits(float width) {
   ImGui::SameLine();
-  if (ImGui::GetCursorPosX() + width > ImGui::GetContentRegionMax().x) {
+  if (ImGui::GetContentRegionAvail().x < width) {
     ImGui::NewLine();
   }
 }
@@ -128,7 +128,7 @@ void BuildLogView::SetLog(const std::string& log) {
 void BuildLogView::Draw(const char* id, float height, bool follow_tail) {
   ImGui::PushID(id);
   DrawToolbar();
-  ImGui::BeginChild("##build_log", ImVec2(0, height), true,
+  ImGui::BeginChild("##build_log", ImVec2(0, height), ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_HorizontalScrollbar);
   if (show_raw_) {
     ImGui::TextUnformatted(log_.c_str());
@@ -159,7 +159,9 @@ void BuildLogView::DrawToolbar() {
       SmallButtonWidth(ICON_MD_RECEIPT_LONG) +
       SmallButtonWidth(ICON_MD_CONTENT_COPY "##copy_build_log") +
       ImGui::GetStyle().ItemSpacing.x * 2.0f;
-  const float right_edge = ImGui::GetContentRegionMax().x - buttons_width;
+  const float right_edge =
+      (ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x) -
+      buttons_width;
   ImGui::SameLine();
   if (ImGui::GetCursorPosX() <= right_edge) {
     ImGui::SameLine(right_edge);

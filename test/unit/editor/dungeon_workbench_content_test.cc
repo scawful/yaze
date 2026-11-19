@@ -206,10 +206,7 @@ class DungeonWorkbenchPitDamageUiTest : public ::testing::Test {
     io.DisplaySize = ImVec2(640.0f, 480.0f);
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels = nullptr;
-    int atlas_width = 0;
-    int atlas_height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &atlas_width, &atlas_height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     io.AddMousePosEvent(-1000.0f, -1000.0f);
     io.AddMouseButtonEvent(0, false);
   }
@@ -327,9 +324,7 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   io.DisplaySize = ImVec2(800, 800);
   io.DeltaTime = 1.0f / 60.0f;
   io.ConfigInputTrickleEventQueue = false;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   int room_id = 0;
   int entrance_slot = zelda3::kNumDungeonSpawnPoints;
   std::array<zelda3::RoomEntrance, zelda3::kNumDungeonEntranceSlots> entrances;
@@ -474,10 +469,7 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   ASSERT_NE(io.Fonts->AddFontFromFileTTF(icon_font.string().c_str(), 18, &icons,
                                          ranges),
             nullptr);
-  unsigned char* pixels = nullptr;
-  int atlas_width = 0, atlas_height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &atlas_width, &atlas_height);
-  io.Fonts->SetTexID((ImTextureID)0x4321);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   io.AddMousePosEvent(-1000, -1000);
 
   int room_id = 0;
@@ -625,9 +617,7 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(800, 800);
   io.DeltaTime = 1.0f / 60.0f;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   int room_id = 0;
   const std::deque<int> recent;
@@ -792,9 +782,7 @@ TEST(DungeonWorkbenchNavigatorUiTest, MatrixFitsAndBottomRoomRemainsClickable) {
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(1000, 900);
   io.ConfigInputTrickleEventQueue = false;
-  unsigned char* pixels;
-  int w, h;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   int current = 0;
   ImVector<int> active;
   RoomMatrixContent matrix(&current, &active,
@@ -888,9 +876,7 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   auto& io = ImGui::GetIO();
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(800, 800);
-  unsigned char* pixels;
-  int w, h;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   io.AddMousePosEvent(-1000, -1000);
   int current = 0;
   ImVector<int> active;
@@ -1084,9 +1070,7 @@ class DungeonWorkbenchObjectSizeUiTest : public ::testing::Test {
     io.DisplaySize = ImVec2(800, 600);
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   }
 
   void TearDown() override {

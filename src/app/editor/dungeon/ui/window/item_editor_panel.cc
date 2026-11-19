@@ -52,7 +52,7 @@ void ItemEditorPanel::DrawInWorkbench() {
   const auto colors = zelda3::BuildDungeonSpriteRenderPalette(
       room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
   const bool can_place = CanEditRoom();
-  if (ImGui::BeginChild("##ItemLibrary", ImVec2(0, 0), false)) {
+  if (ImGui::BeginChild("##ItemLibrary", ImVec2(0, 0), ImGuiChildFlags_None)) {
     ImGui::BeginDisabled(!can_place);
     for (const auto& [id, name] : entries) {
       ImGui::PushID(id);
@@ -197,7 +197,8 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
   int items_per_row = std::max(
       1, static_cast<int>((panel_width + spacing) / (item_size + spacing)));
 
-  ImGui::BeginChild("##ItemGrid", ImVec2(0, grid_height), true,
+  ImGui::BeginChild("##ItemGrid", ImVec2(0, grid_height),
+                    ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_HorizontalScrollbar);
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   ImGui::BeginDisabled(!can_edit);
@@ -347,7 +348,8 @@ void ItemEditorPanel::DrawRoomItems() {
   float list_height = std::max(100.0f, ImGui::GetContentRegionAvail().y);
   const auto sprite_colors = zelda3::BuildDungeonSpriteRenderPalette(
       room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
-  ImGui::BeginChild("##ItemList", ImVec2(0, list_height), true);
+  ImGui::BeginChild("##ItemList", ImVec2(0, list_height),
+                    ImGuiChildFlags_Borders);
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   for (size_t i = 0; i < items.size(); ++i) {
     const auto& item = items[i];
@@ -393,9 +395,7 @@ void ItemEditorPanel::DrawRoomItems() {
         absl::StrFormat("@ (%d,%d)", item.GetTileX(), item.GetTileY());
     const ImVec2 coords_size = ImGui::CalcTextSize(coords_label.c_str());
     draw_list->AddText(
-        ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x -
-                   coords_size.x - 4.0f,
-               p0.y + 4.0f),
+        ImVec2(ImGui::GetItemRectMax().x - coords_size.x - 4.0f, p0.y + 4.0f),
         ImGui::GetColorU32(theme.text_secondary), coords_label.c_str());
 
     ImGui::PopID();

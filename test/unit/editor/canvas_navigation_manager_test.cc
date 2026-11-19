@@ -249,9 +249,7 @@ TEST_F(CanvasMapTrackingTest, ProjectTerrainHoverSkipsRomBuildAndTextures) {
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(800, 700);
   io.DeltaTime = 1.0f / 60.0f;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   auto bitmaps =
       std::make_unique<std::array<gfx::Bitmap, zelda3::kExpandedMapCount>>();
   ctx_.maps_bmp = bitmaps.get();
@@ -303,9 +301,7 @@ TEST_F(CanvasNavigationManagerTest, ProjectTerrainCenterAndFitUseEightRows) {
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(1400, 1000);
   io.DeltaTime = 1.0f / 60.0f;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   callbacks_.displayed_map_count = [] {
     return 192;
   };
@@ -318,7 +314,7 @@ TEST_F(CanvasNavigationManagerTest, ProjectTerrainCenterAndFitUseEightRows) {
     ImGui::SetNextWindowSize(ImVec2(1300, 900));
     ImGui::Begin("Project terrain navigation");
     manager_.BeginCanvasViewport();
-    ImGui::BeginChild("Map viewport", ImVec2(1100, 700), false,
+    ImGui::BeginChild("Map viewport", ImVec2(1100, 700), ImGuiChildFlags_None,
                       ImGuiWindowFlags_HorizontalScrollbar);
     manager_.EndCanvasViewport(false);
     ImGui::Dummy(ImVec2(4096, 4096));
@@ -486,9 +482,7 @@ TEST_F(CanvasNavigationManagerTest, StartupCenterWaitsForMeasuredViewport) {
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(800, 600);
   io.DeltaTime = 1.0f / 60.0f;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   manager_.CenterOnMap(0x39);
   for (int frame = 0; frame < 3; ++frame) {
@@ -497,7 +491,7 @@ TEST_F(CanvasNavigationManagerTest, StartupCenterWaitsForMeasuredViewport) {
     ImGui::SetNextWindowSize(ImVec2(600, 500));
     ImGui::Begin("Startup map navigation");
     manager_.BeginCanvasViewport();
-    ImGui::BeginChild("Map viewport", ImVec2(320, 240), false,
+    ImGui::BeginChild("Map viewport", ImVec2(320, 240), ImGuiChildFlags_None,
                       ImGuiWindowFlags_HorizontalScrollbar);
     manager_.EndCanvasViewport(false);
     ImGui::Dummy(ImVec2(4096, 4096));

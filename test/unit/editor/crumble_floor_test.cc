@@ -247,9 +247,7 @@ TEST_F(CrumbleFloorViewTest, HeadlessCanvasClicksRehearseWithoutEditingRoom) {
   io.IniFilename = nullptr;
   io.DisplaySize = {900, 700};
   io.DeltaTime = 1.0f / 60;
-  unsigned char* pixels;
-  int width, height;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   const auto before = ReadCrumbleFloorWords(room);
   const auto rom_before = rom.vector();
   const auto frame = [&] {

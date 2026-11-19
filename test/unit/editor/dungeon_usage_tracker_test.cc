@@ -45,10 +45,7 @@ TEST(DungeonUsageTrackerTest, RenderSetUsageMultipleSectionsSameFrame) {
   ImGui::CreateContext();
   auto& io = ImGui::GetIO();
   io.DisplaySize = ImVec2(1024, 768);
-  unsigned char* pixels = nullptr;
-  int width = 0;
-  int height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   DungeonUsageTracker tracker;
   absl::flat_hash_map<uint16_t, int> spriteset_usage = {{0x01, 5}, {0x02, 2}};

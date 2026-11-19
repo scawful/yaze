@@ -176,9 +176,7 @@ class ProjectGraphicsImportWorkflowTest : public testing::Test {
     io.IniFilename = nullptr;
     io.DisplaySize = ImVec2(1280, 720);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels = nullptr;
-    int width = 0, height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     initialized_ = true;
     Open(project_, !isolated_palette_);
   }

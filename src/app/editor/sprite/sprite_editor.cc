@@ -329,7 +329,8 @@ void SpriteEditor::DrawVanillaSpriteEditor() {
 
 void SpriteEditor::DrawSpriteCanvas() {
   if (ImGui::BeginChild(gui::GetID("##SpriteCanvas"),
-                        ImGui::GetContentRegionAvail(), true)) {
+                        ImGui::GetContentRegionAvail(),
+                        ImGuiChildFlags_Borders)) {
     sprite_canvas_.DrawBackground();
     sprite_canvas_.DrawContextMenu();
 
@@ -664,7 +665,8 @@ void SpriteEditor::DrawFrameTileWarnings() {
 
 void SpriteEditor::DrawCurrentSheets(bool use_asset_binding) {
   if (ImGui::BeginChild(gui::GetID("sheet_label"),
-                        ImVec2(ImGui::GetContentRegionAvail().x, 0), true,
+                        ImVec2(ImGui::GetContentRegionAvail().x, 0),
+                        ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_NoDecoration)) {
     DrawSpritesetPicker(use_asset_binding);
     auto* sheets = use_asset_binding ? current_sheets_ : vanilla_sheets_;
@@ -747,7 +749,8 @@ void SpriteEditor::DrawCurrentSheets(bool use_asset_binding) {
 
 void SpriteEditor::DrawSpritesList() {
   if (ImGui::BeginChild(gui::GetID("##SpritesList"),
-                        ImVec2(ImGui::GetContentRegionAvail().x, 0), true,
+                        ImVec2(ImGui::GetContentRegionAvail().x, 0),
+                        ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_NoDecoration)) {
     int i = 0;
     for (const auto each_sprite_name : zelda3::kSpriteDefaultNames) {
@@ -833,7 +836,8 @@ void SpriteEditor::DrawCustomSpritesMetadata() {
   const float list_budget = std::max(0.0f, avail_y - metadata_reserve);
   const float preferred_list = std::clamp(avail_y * 0.35f, 180.0f, 280.0f);
   const float list_height = std::min(preferred_list, list_budget);
-  if (ImGui::BeginChild("SpriteList", ImVec2(0, list_height), true)) {
+  if (ImGui::BeginChild("SpriteList", ImVec2(0, list_height),
+                        ImGuiChildFlags_Borders)) {
     for (size_t i = 0; i < custom_sprites_.size(); i++) {
       std::string label = custom_sprites_[i].sprName.empty()
                               ? "Unnamed Sprite"
@@ -1238,7 +1242,7 @@ void SpriteEditor::DrawAnimationPanel() {
   }
   HOVER_HINT("Add a new animation sequence");
 
-  if (ImGui::BeginChild("AnimList", ImVec2(0, 120), true)) {
+  if (ImGui::BeginChild("AnimList", ImVec2(0, 120), ImGuiChildFlags_Borders)) {
     for (size_t i = 0; i < sprite.animations.size(); i++) {
       auto& anim = sprite.animations[i];
       std::string label = anim.frame_name.empty() ? "Unnamed" : anim.frame_name;
@@ -1354,7 +1358,7 @@ void SpriteEditor::DrawFrameEditor() {
   ImGui::TextDisabled("Up to 256 frames; duplicate appends a frame.");
 
   // Frame selector
-  if (ImGui::BeginChild("FrameList", ImVec2(0, 80), true,
+  if (ImGui::BeginChild("FrameList", ImVec2(0, 80), ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_HorizontalScrollbar)) {
     for (size_t i = 0; i < sprite.editor.Frames.size(); i++) {
       ImGui::PushID(static_cast<int>(i));
@@ -1388,7 +1392,8 @@ void SpriteEditor::DrawFrameEditor() {
     }
     HOVER_HINT("Add a new tile to this frame");
 
-    if (ImGui::BeginChild("TileList", ImVec2(0, 100), true)) {
+    if (ImGui::BeginChild("TileList", ImVec2(0, 100),
+                          ImGuiChildFlags_Borders)) {
       for (size_t i = 0; i < frame.Tiles.size(); i++) {
         auto& tile = frame.Tiles[i];
         std::string label = absl::StrFormat("Tile %d (ID: %d)", i, tile.id);
@@ -1514,7 +1519,8 @@ void SpriteEditor::DrawUserRoutinesPanel() {
   HOVER_HINT("Add a new ASM routine");
 
   // Routine list
-  if (ImGui::BeginChild("RoutineList", ImVec2(0, 100), true)) {
+  if (ImGui::BeginChild("RoutineList", ImVec2(0, 100),
+                        ImGuiChildFlags_Borders)) {
     for (size_t i = 0; i < sprite.userRoutines.size(); i++) {
       auto& routine = sprite.userRoutines[i];
       if (Selectable(routine.name.c_str(), selected_routine_index_ == (int)i)) {
@@ -1846,7 +1852,8 @@ void SpriteEditor::RenderZSpriteFrame(int frame_index) {
 
 void SpriteEditor::DrawZSpriteOnCanvas() {
   if (ImGui::BeginChild(gui::GetID("##ZSpriteCanvas"),
-                        ImGui::GetContentRegionAvail(), true)) {
+                        ImGui::GetContentRegionAvail(),
+                        ImGuiChildFlags_Borders)) {
     sprite_canvas_.DrawBackground();
     sprite_canvas_.DrawContextMenu();
 

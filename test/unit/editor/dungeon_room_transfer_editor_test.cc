@@ -84,9 +84,7 @@ class DungeonRoomTransferEditorTest : public ::testing::Test {
     io.DisplaySize = ImVec2(1000, 1400);
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     io.AddMousePosEvent(-1000, -1000);
   }
 

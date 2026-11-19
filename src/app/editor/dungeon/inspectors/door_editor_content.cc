@@ -223,7 +223,7 @@ void DoorEditorContent::DrawInWorkbench() {
                 colors.begin());
   }
   const bool can_place = CanEditRoom();
-  if (ImGui::BeginChild("##DoorLibrary", ImVec2(0, 0), false)) {
+  if (ImGui::BeginChild("##DoorLibrary", ImVec2(0, 0), ImGuiChildFlags_None)) {
     ImGui::BeginDisabled(!can_place);
     for (const auto& [id, name] : entries) {
       const auto type = static_cast<zelda3::DoorType>(id);
@@ -406,7 +406,8 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
   const float grid_height =
       show_room_doors ? 150.0f
                       : std::max(1.0f, ImGui::GetContentRegionAvail().y);
-  ImGui::BeginChild("##DoorTypeGrid", ImVec2(0, grid_height), true,
+  ImGui::BeginChild("##DoorTypeGrid", ImVec2(0, grid_height),
+                    ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_AlwaysVerticalScrollbar);
   ImGui::BeginDisabled(!can_edit);
   const float panel_width = ImGui::GetContentRegionAvail().x;
@@ -555,7 +556,7 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
     }
   }
 
-  ImGui::BeginChild("##DoorList", ImVec2(0, 0), true);
+  ImGui::BeginChild("##DoorList", ImVec2(0, 0), ImGuiChildFlags_Borders);
   for (size_t i = 0; i < doors.size(); ++i) {
     const auto& door = doors[i];
     const auto [tile_x, tile_y] = door.GetTileCoords();

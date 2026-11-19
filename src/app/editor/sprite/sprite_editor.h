@@ -31,8 +31,7 @@ constexpr ImGuiTabItemFlags kSpriteTabFlags =
 
 constexpr ImGuiTabBarFlags kSpriteTabBarFlags =
     ImGuiTabBarFlags_AutoSelectNewTabs | ImGuiTabBarFlags_Reorderable |
-    ImGuiTabBarFlags_FittingPolicyResizeDown |
-    ImGuiTabBarFlags_TabListPopupButton;
+    ImGuiTabBarFlags_FittingPolicyShrink | ImGuiTabBarFlags_TabListPopupButton;
 
 constexpr ImGuiTableFlags kSpriteTableFlags =
     ImGuiTableFlags_Resizable | ImGuiTableFlags_Reorderable |

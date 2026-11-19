@@ -190,9 +190,8 @@ absl::Status DisplayPalette(gfx::SnesPalette& palette, bool loaded) {
   static ImVec4 color = ImVec4(0, 0, 0, 1.0f);
   static ImVec4 current_palette[256] = {};
   static int current_palette_count = 0;
-  ImGuiColorEditFlags misc_flags = ImGuiColorEditFlags_AlphaPreview |
-                                   ImGuiColorEditFlags_NoDragDrop |
-                                   ImGuiColorEditFlags_NoOptions;
+  ImGuiColorEditFlags misc_flags =
+      ImGuiColorEditFlags_NoDragDrop | ImGuiColorEditFlags_NoOptions;
 
   // Reload palette colors whenever the palette data is available.
   if (loaded) {
@@ -796,7 +795,7 @@ absl::Status PaletteEditor::Update() {
 }
 
 void PaletteEditor::DrawQuickAccessTab() {
-  BeginChild("QuickAccessPalettes", ImVec2(0, 0), true);
+  BeginChild("QuickAccessPalettes", ImVec2(0, 0), ImGuiChildFlags_Borders);
 
   Text(tr("Custom Palette"));
   DrawCustomPalette();

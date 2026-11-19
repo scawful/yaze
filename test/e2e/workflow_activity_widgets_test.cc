@@ -61,20 +61,17 @@ void SetClipboardText(void* user_data, const char* text) {
 }
 
 const char* GetPlatformClipboardText(ImGuiContext* ctx) {
-  return GetClipboardText(ctx->IO.ClipboardUserData);
+  return GetClipboardText(ctx->PlatformIO.Platform_ClipboardUserData);
 }
 
 void SetPlatformClipboardText(ImGuiContext* ctx, const char* text) {
-  SetClipboardText(ctx->IO.ClipboardUserData, text);
+  SetClipboardText(ctx->PlatformIO.Platform_ClipboardUserData, text);
 }
 
 void ConfigureClipboard() {
   auto& state = GetWorkflowWidgetGuiState();
-  ImGuiIO& io = ImGui::GetIO();
   ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-  io.SetClipboardTextFn = &SetClipboardText;
-  io.GetClipboardTextFn = &GetClipboardText;
-  io.ClipboardUserData = &state;
+  platform_io.Platform_ClipboardUserData = &state;
   platform_io.Platform_SetClipboardTextFn = &SetPlatformClipboardText;
   platform_io.Platform_GetClipboardTextFn = &GetPlatformClipboardText;
 }

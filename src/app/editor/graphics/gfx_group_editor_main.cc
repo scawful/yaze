@@ -200,7 +200,8 @@ void GfxGroupEditor::DrawMainUsage() {
         "%s", usage->uses_live_overworld
                   ? "Includes unsaved room and map selections."
                   : "Includes unsaved rooms; maps read from ROM until loaded.");
-    if (ImGui::BeginChild("##MainUsage", ImVec2(0, 150), true)) {
+    if (ImGui::BeginChild("##MainUsage", ImVec2(0, 150),
+                          ImGuiChildFlags_Borders)) {
       DrawIds("Explicit room previews", usage->explicit_preview_rooms, 3);
       DrawIds("Direct entrance defaults", usage->direct_default_rooms, 3);
       DrawIds("Inferred entrance defaults", usage->inferred_default_rooms, 3);
@@ -239,7 +240,8 @@ void GfxGroupEditor::DrawRoomsetUsage() {
         "%s", usage->uses_live_overworld
                   ? "Includes unsaved room and map selections."
                   : "Includes unsaved rooms; maps read from ROM until loaded.");
-    if (ImGui::BeginChild("##RoomsetUsage", ImVec2(0, 150), true)) {
+    if (ImGui::BeginChild("##RoomsetUsage", ImVec2(0, 150),
+                          ImGuiChildFlags_Borders)) {
       DrawIds("Rooms", usage->rooms, 3);
       DrawIds("Affected map screens", usage->ow_areas, 2);
       DrawIds("Maps using custom sheets", usage->overridden_ow_areas, 2);
@@ -335,7 +337,8 @@ void GfxGroupEditor::DrawSheetPicker() {
     else
       ImGui::Text("Selected sheet %02X", pending_sheet_);
   }
-  if (ImGui::BeginChild("##SheetPicker", ImVec2(0, 220), true)) {
+  if (ImGui::BeginChild("##SheetPicker", ImVec2(0, 220),
+                        ImGuiChildFlags_Borders)) {
     std::vector<int> candidates;
     for (int id = roomset ? 1 : 0; id < zelda3::GraphicsSheetStore::kSheetCount;
          ++id) {

@@ -552,7 +552,7 @@ void EditorLayout::End() {
 
 void EditorLayout::BeginMainCanvas() {
   // Main canvas takes remaining space
-  ImGui::BeginChild("##MainCanvas", ImVec2(0, 0), false);
+  ImGui::BeginChild("##MainCanvas", ImVec2(0, 0), ImGuiChildFlags_None);
 }
 
 void EditorLayout::EndMainCanvas() {

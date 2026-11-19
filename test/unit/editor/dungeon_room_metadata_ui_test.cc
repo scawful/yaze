@@ -45,9 +45,7 @@ class DungeonRoomMetadataUiTest : public ::testing::Test {
     io.DisplaySize = ImVec2(1000, 1400);
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels = nullptr;
-    int width = 0, height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     rooms_[0].SetLoaded(true);
     rooms_[1].SetLoaded(true);
     rooms_[0].ClearSaveDirtyState();

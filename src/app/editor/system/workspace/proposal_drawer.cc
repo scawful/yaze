@@ -53,13 +53,15 @@ void ProposalDrawer::DrawContent() {
   const float preferred_list = std::clamp(avail_y * 0.45f, 180.0f, 320.0f);
   const float list_height = std::min(preferred_list, list_budget);
 
-  ImGui::BeginChild("ProposalListEmbed", ImVec2(0, list_height), true);
+  ImGui::BeginChild("ProposalListEmbed", ImVec2(0, list_height),
+                    ImGuiChildFlags_Borders);
   DrawProposalList();
   ImGui::EndChild();
 
   if (selected_proposal_) {
     ImGui::Separator();
-    ImGui::BeginChild("ProposalDetailEmbed", ImVec2(0, 0), true);
+    ImGui::BeginChild("ProposalDetailEmbed", ImVec2(0, 0),
+                      ImGuiChildFlags_Borders);
     DrawProposalDetail();
     ImGui::EndChild();
   }
@@ -239,7 +241,7 @@ void ProposalDrawer::DrawProposalDetail() {
     }
 
     if (!diff_content_.empty()) {
-      ImGui::BeginChild("DiffContent", ImVec2(0, 150), true,
+      ImGui::BeginChild("DiffContent", ImVec2(0, 150), ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_HorizontalScrollbar);
       ImGui::TextUnformatted(diff_content_.c_str());
       ImGui::EndChild();
@@ -269,7 +271,7 @@ void ProposalDrawer::DrawProposalDetail() {
     }
 
     if (!log_content_.empty()) {
-      ImGui::BeginChild("LogContent", ImVec2(0, 150), true,
+      ImGui::BeginChild("LogContent", ImVec2(0, 150), ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_HorizontalScrollbar);
       ImGui::TextUnformatted(log_content_.c_str());
       ImGui::EndChild();

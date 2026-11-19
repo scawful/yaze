@@ -722,7 +722,7 @@ void RunGraphicsSourceTest(ImGuiTestContext* ctx, bool reopen, bool eb,
     }
     // Use the normal app shortcut. Never call a source publisher or fall back
     // to a direct Save method when this actual frontend route fails.
-    ctx->KeyPress(ImGuiMod_Shortcut | ImGuiKey_S);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_S);
     for (int frame = 0; frame < 120 && manager->IsCurrentProjectDirty();
          ++frame) {
       ctx->Yield(1);

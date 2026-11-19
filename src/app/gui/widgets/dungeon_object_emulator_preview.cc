@@ -162,8 +162,8 @@ void DungeonObjectEmulatorPreview::Render() {
           {ImGuiStyleVar_ChildRounding, 4.0f},
           {ImGuiStyleVar_ChildBorderSize, 1.0f},
       });
-      ImGui::BeginChild("PreviewRegion", ImVec2(0, 280), true,
-                        ImGuiWindowFlags_NoScrollbar);
+      ImGui::BeginChild("PreviewRegion", ImVec2(0, 280),
+                        ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
       ImGui::TextColored(theme.primary, tr("Preview"));
       ImGui::Separator();
       if (object_texture_) {
@@ -193,7 +193,7 @@ void DungeonObjectEmulatorPreview::Render() {
     yaze::gui::VerticalSpacing(8);
     {
       yaze::gui::StyleColorGuard help_bg(ImGuiCol_ChildBg, theme.window_bg);
-      ImGui::BeginChild("HelpText", ImVec2(0, 0), true);
+      ImGui::BeginChild("HelpText", ImVec2(0, 0), ImGuiChildFlags_Borders);
       ImGui::TextColored(theme.primary, tr("How it works:"));
       ImGui::Separator();
       ImGui::TextWrapped(tr(
@@ -231,7 +231,7 @@ void DungeonObjectEmulatorPreview::RenderControls() {
   {
     yaze::gui::StyleColorGuard info_bg(ImGuiCol_ChildBg,
                                        theme.agent.panel_bg_darker);
-    ImGui::BeginChild("ObjectInfo", ImVec2(0, 60), true);
+    ImGui::BeginChild("ObjectInfo", ImVec2(0, 60), ImGuiChildFlags_Borders);
     ImGui::TextColored(theme.agent.accent, tr("Name:"));
     ImGui::SameLine();
     ImGui::TextWrapped("%s", name);
@@ -1045,7 +1045,7 @@ void DungeonObjectEmulatorPreview::RenderStatusPanel() {
         {ImGuiStyleVar_ChildRounding, 4.0f},
         {ImGuiStyleVar_ChildBorderSize, 1.0f},
     });
-    ImGui::BeginChild("StatusPanel", ImVec2(0, 100), true);
+    ImGui::BeginChild("StatusPanel", ImVec2(0, 100), ImGuiChildFlags_Borders);
 
     ImGui::TextColored(theme.primary, tr("Execution Status"));
     ImGui::Separator();
@@ -1094,7 +1094,7 @@ void DungeonObjectEmulatorPreview::RenderObjectBrowser() {
         ImGui::TextDisabled(tr("Walls, floors, and common dungeon elements"));
         ImGui::Separator();
 
-        ImGui::BeginChild("Type1List", ImVec2(0, 0), false);
+        ImGui::BeginChild("Type1List", ImVec2(0, 0), ImGuiChildFlags_None);
         for (int i = 0;
              i < static_cast<int>(std::size(zelda3::Type1RoomObjectNames));
              ++i) {
@@ -1122,7 +1122,7 @@ void DungeonObjectEmulatorPreview::RenderObjectBrowser() {
         ImGui::TextDisabled(tr("Corners, furniture, and special objects"));
         ImGui::Separator();
 
-        ImGui::BeginChild("Type2List", ImVec2(0, 0), false);
+        ImGui::BeginChild("Type2List", ImVec2(0, 0), ImGuiChildFlags_None);
         for (int i = 0;
              i < static_cast<int>(std::size(zelda3::Type2RoomObjectNames));
              ++i) {
@@ -1152,7 +1152,7 @@ void DungeonObjectEmulatorPreview::RenderObjectBrowser() {
             tr("Interactive objects, chests, and special items"));
         ImGui::Separator();
 
-        ImGui::BeginChild("Type3List", ImVec2(0, 0), false);
+        ImGui::BeginChild("Type3List", ImVec2(0, 0), ImGuiChildFlags_None);
         for (int i = 0;
              i < static_cast<int>(std::size(zelda3::Type3RoomObjectNames));
              ++i) {

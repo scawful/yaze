@@ -884,7 +884,8 @@ void TestManager::DrawTestDashboard(bool* show_dashboard) {
   if (ImGui::BeginTabBar("TestResultsTabs", ImGuiTabBarFlags_None)) {
     // Standard test results tab
     if (ImGui::BeginTabItem("Test Results")) {
-      if (ImGui::BeginChild("TestResults", ImVec2(0, 0), true)) {
+      if (ImGui::BeginChild("TestResults", ImVec2(0, 0),
+                            ImGuiChildFlags_Borders)) {
         if (last_results_.individual_results.empty()) {
           ImGui::TextColored(gui::GetDisabledColor(),
                              "No test results to display. Run some tests to "
@@ -972,7 +973,8 @@ void TestManager::DrawTestDashboard(bool* show_dashboard) {
     // Harness Test Results tab (for gRPC GUI automation tests)
 #if defined(YAZE_WITH_GRPC)
     if (ImGui::BeginTabItem("GUI Automation Tests")) {
-      if (ImGui::BeginChild("HarnessTests", ImVec2(0, 0), true)) {
+      if (ImGui::BeginChild("HarnessTests", ImVec2(0, 0),
+                            ImGuiChildFlags_Borders)) {
         // Display harness test summaries
         auto summaries = ListHarnessTestSummaries();
 

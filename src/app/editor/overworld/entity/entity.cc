@@ -374,7 +374,7 @@ void DrawItemInsertPopup() {
   if (ImGui::BeginPopup("Item Inserter")) {
     static size_t new_item_id = 0;
     Text(tr("Add Item"));
-    BeginChild("ScrollRegion", ImVec2(150, 150), true,
+    BeginChild("ScrollRegion", ImVec2(150, 150), ImGuiChildFlags_Borders,
                ImGuiWindowFlags_AlwaysVerticalScrollbar);
     for (size_t i = 0; i < zelda3::kSecretItemNames.size(); i++) {
       if (Selectable(zelda3::kSecretItemNames[i].c_str(), i == new_item_id)) {
@@ -403,7 +403,7 @@ bool DrawItemEditorPopup(zelda3::OverworldItem& item) {
   if (ImGui::BeginPopupModal(
           gui::MakePopupId(gui::EditorNames::kOverworld, "Item Editor").c_str(),
           NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
-    BeginChild("ScrollRegion", ImVec2(150, 150), true,
+    BeginChild("ScrollRegion", ImVec2(150, 150), ImGuiChildFlags_Borders,
                ImGuiWindowFlags_AlwaysVerticalScrollbar);
     ImGui::BeginGroup();
     for (size_t i = 0; i < zelda3::kSecretItemNames.size(); i++) {
@@ -474,7 +474,8 @@ void DrawSpriteTable(std::function<void(int)> onSpriteSelect,
     }
   }
 
-  filter.Draw("Filter", 180);
+  ImGui::SetNextItemWidth(180);
+  filter.Draw("Filter");
 
   if (ImGui::BeginTable("##sprites", 2,
                         ImGuiTableFlags_Sortable | ImGuiTableFlags_Resizable)) {
@@ -525,7 +526,7 @@ void DrawSpriteInserterPopup() {
     ImGui::Text(tr("Add New Sprite"));
     ImGui::Separator();
 
-    BeginChild("ScrollRegion", ImVec2(250, 200), true,
+    BeginChild("ScrollRegion", ImVec2(250, 200), ImGuiChildFlags_Borders,
                ImGuiWindowFlags_AlwaysVerticalScrollbar);
     DrawSpriteTable([](int selected_id) { new_sprite_id = selected_id; },
                     new_sprite_id);
@@ -569,7 +570,7 @@ bool DrawSpriteEditorPopup(zelda3::Sprite& sprite) {
       selected_id = sprite.id();
     }
 
-    BeginChild("ScrollRegion", ImVec2(350, 350), true,
+    BeginChild("ScrollRegion", ImVec2(350, 350), ImGuiChildFlags_Borders,
                ImGuiWindowFlags_AlwaysVerticalScrollbar);
     ImGui::BeginGroup();
     Text("%s", sprite.name().c_str());
@@ -629,14 +630,15 @@ bool DrawDiggableTilesEditorPopup(
     ImGui::Separator();
 
     // Filter
-    filter.Draw("Filter by Tile ID", 200);
+    ImGui::SetNextItemWidth(200);
+    filter.Draw("Filter by Tile ID");
     SameLine();
     if (Button(tr("Clear Filter"))) {
       filter.Clear();
     }
 
     // Scrollable tile list
-    BeginChild("TileList", ImVec2(400, 300), true,
+    BeginChild("TileList", ImVec2(400, 300), ImGuiChildFlags_Borders,
                ImGuiWindowFlags_AlwaysVerticalScrollbar);
 
     // Display tiles in a grid-like format

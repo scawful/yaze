@@ -753,7 +753,7 @@ ImGuiKey MapKeyToImGuiKey(char key) {
     case '-':
       return ImGuiKey_Minus;
     default:
-      return ImGuiKey_COUNT;
+      return ImGuiKey_NamedKey_END;
   }
 }
 

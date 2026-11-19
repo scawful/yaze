@@ -72,7 +72,7 @@ bool FontPicker(const char* label, int* index) {
 
       ImFont* font = io.Fonts->Fonts[i];
       if (font != nullptr) {
-        ImGui::PushFont(font);
+        ImGui::PushFont(font, font->LegacySize);
       }
       const bool picked = ImGui::Selectable(name, is_selected);
       if (font != nullptr) {

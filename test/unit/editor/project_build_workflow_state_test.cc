@@ -113,10 +113,7 @@ class ProjectBuildWorkflowStateTest : public ::testing::Test {
     ASSERT_EQ(SetAppData((temp_ / "app-data").string()), 0);
     imgui_ = ImGui::CreateContext();
     ImGui::SetCurrentContext(imgui_);
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     renderer_ = std::make_unique<gfx::NullRenderer>();
     manager_ = std::make_unique<EditorManager>();
     test::InitializeWithIsolatedSettings(*manager_, renderer_.get());

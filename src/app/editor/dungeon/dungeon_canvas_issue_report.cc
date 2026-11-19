@@ -1076,7 +1076,7 @@ void DungeonCanvasViewer::OpenIssueReportPopup(const std::string& title,
                                   1.0f;
 
       if (ImGui::BeginChild("##DungeonIssueReportBody",
-                            ImVec2(0.0f, -footer_height), false,
+                            ImVec2(0.0f, -footer_height), ImGuiChildFlags_None,
                             ImGuiWindowFlags_None)) {
         if (!issue_report_popup_title_.empty()) {
           ImGui::TextUnformatted(issue_report_popup_title_.c_str());

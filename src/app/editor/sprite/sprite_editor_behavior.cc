@@ -233,7 +233,8 @@ void SpriteEditor::DrawSpriteBehaviorPanel() {
       ImGui::SetClipboardText(generated->c_str());
   }
   if (!behavior_candidate_.empty()) {
-    if (ImGui::BeginChild("BehaviorCandidate", ImVec2(0, 220), true,
+    if (ImGui::BeginChild("BehaviorCandidate", ImVec2(0, 220),
+                          ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_HorizontalScrollbar))
       ImGui::TextUnformatted(behavior_candidate_.c_str());
     ImGui::EndChild();

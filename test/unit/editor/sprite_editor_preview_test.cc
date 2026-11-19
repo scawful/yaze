@@ -151,9 +151,7 @@ class RegisteredSpritePreviewTest : public ::testing::Test {
     io.DisplaySize = ImVec2(1600, 1000);
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     io.AddMousePosEvent(-1000, -1000);
     ASSERT_TRUE(rom_.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
     data_.set_rom(&rom_);
@@ -272,7 +270,7 @@ TEST_F(RegisteredSpritePreviewTest,
   Draw();
   bool submitted = false;
   const auto* draw_data = ImGui::GetDrawData();
-  for (int list = 0; list < draw_data->CmdListsCount; ++list) {
+  for (int list = 0; list < draw_data->CmdLists.Size; ++list) {
     for (const auto& command : draw_data->CmdLists[list]->CmdBuffer) {
       // Font atlas commands may not have a backend texture in headless ImGui.
       if (command.TexRef._TexData &&

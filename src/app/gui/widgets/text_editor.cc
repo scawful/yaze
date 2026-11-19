@@ -819,7 +819,9 @@ void TextEditor::Render() {
 
   assert(mLineBuffer.empty());
 
-  auto contentSize = ImGui::GetWindowContentRegionMax();
+  const ImVec2 contentSize =
+      (ImGui::GetCursorScreenPos() + ImGui::GetContentRegionAvail()) -
+      ImGui::GetWindowPos();
   auto drawList = ImGui::GetWindowDrawList();
   float longest(mTextStart);
 
@@ -1101,7 +1103,8 @@ void TextEditor::Render(const char* aTitle, const ImVec2& aSize, bool aBorder) {
       ImGui::ColorConvertU32ToFloat4(mPalette[(int)PaletteIndex::Background]));
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
   if (!mIgnoreImGuiChild)
-    ImGui::BeginChild(aTitle, aSize, aBorder,
+    ImGui::BeginChild(aTitle, aSize,
+                      aBorder ? ImGuiChildFlags_Borders : ImGuiChildFlags_None,
                       ImGuiWindowFlags_HorizontalScrollbar |
                           ImGuiWindowFlags_AlwaysHorizontalScrollbar |
                           ImGuiWindowFlags_NoMove);

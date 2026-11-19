@@ -163,7 +163,7 @@ inline ImVec2 ScaledSize(float base_width, float base_height) {
  *
  * Usage:
  *   ImVec2 size = GetContentRegionAvailClamped(ImVec2(0, UIConfig::kContentMinHeightChat));
- *   if (ImGui::BeginChild("id", size, true)) { ... }
+ *   if (ImGui::BeginChild("id", size, ImGuiChildFlags_Borders)) { ... }
  */
 inline ImVec2 GetContentRegionAvailClamped(const ImVec2& min_size) {
   const ImVec2 avail = ImGui::GetContentRegionAvail();

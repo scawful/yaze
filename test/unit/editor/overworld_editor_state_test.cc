@@ -905,9 +905,7 @@ TEST_F(OverworldRecordEditLifecycleTest,
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(800, 600);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels = nullptr;
-    int tex_w = 0, tex_h = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &tex_w, &tex_h);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     ToastManager paste_toasts;
     SharedClipboard clipboard;

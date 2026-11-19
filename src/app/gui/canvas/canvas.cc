@@ -509,10 +509,10 @@ bool Canvas::BeginTableCanvas(const std::string& label) {
   ImVec2 child_size = config_.auto_resize ? ImVec2(0, 0) : config_.canvas_size;
 
   // Use NoScrollbar - canvas handles its own scrolling via internal mechanism
-  bool result =
-      ImGui::BeginChild(child_id.c_str(), child_size,
-                        true,  // Always show border for table integration
-                        ImGuiWindowFlags_NoScrollbar);
+  bool result = ImGui::BeginChild(
+      child_id.c_str(), child_size,
+      ImGuiChildFlags_Borders,  // Always show border for table integration
+      ImGuiWindowFlags_NoScrollbar);
 
   if (!label.empty()) {
     ImGui::Text("%s", label.c_str());
@@ -544,7 +544,8 @@ CanvasRuntime Canvas::BeginInTable(const std::string& label,
   if (options.show_scrollbar) {
     child_flags = ImGuiWindowFlags_AlwaysVerticalScrollbar;
   }
-  ImGui::BeginChild(child_id.c_str(), child_size, true, child_flags);
+  ImGui::BeginChild(child_id.c_str(), child_size, ImGuiChildFlags_Borders,
+                    child_flags);
 
   if (!label.empty()) {
     ImGui::Text("%s", label.c_str());
@@ -641,7 +642,8 @@ void Canvas::Begin(const CanvasFrameOptions& options) {
     if (options.show_scrollbar) {
       child_flags |= ImGuiWindowFlags_AlwaysVerticalScrollbar;
     }
-    ImGui::BeginChild(canvas_id().c_str(), effective_size, true, child_flags);
+    ImGui::BeginChild(canvas_id().c_str(), effective_size,
+                      ImGuiChildFlags_Borders, child_flags);
   }
 
   // Apply grid step from options if specified

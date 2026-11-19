@@ -497,7 +497,7 @@ void UsagePreviewView::DrawSharedUses() {
                                 "This does not establish exclusive use."));
   }
   ImGui::BeginChild("##SharedUseResults", ImVec2(0, 8 * ImGui::GetFontSize()),
-                    true);
+                    ImGuiChildFlags_Borders);
   for (const auto& room : shared_uses_) {
     if (!room.error.empty())
       ImGui::TextWrapped("$%03X: %s", room.room_id, room.error.c_str());

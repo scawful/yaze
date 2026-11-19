@@ -45,9 +45,7 @@ class HarnessWindowFocusTest : public ::testing::Test {
     io.DisplaySize = ImVec2(800, 600);
     io.DeltaTime = 1.0f / 60.0f;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    unsigned char* pixels = nullptr;
-    int width = 0, height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     windows_.RegisterSession(0);
     windows_.RegisterSession(1);
     windows_.SetActiveSession(0);
@@ -654,9 +652,7 @@ class RemoteReplayUiPersistenceTest : public ::testing::Test {
     io.LogFilename = nullptr;
     io.DisplaySize = ImVec2(800, 600);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     ASSERT_EQ(manager_.GetUITestEngine(), nullptr);
     ui_queue_.BindToCurrentThread();
     manager_.InitializeUITesting();

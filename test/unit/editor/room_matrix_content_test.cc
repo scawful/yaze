@@ -52,9 +52,7 @@ class RoomMatrixFixedPreviewTest : public ::testing::Test {
     io.DisplaySize = ImVec2(1000, 900);
     io.DeltaTime = 1.0f / 60.0f;
     io.ConfigInputTrickleEventQueue = false;
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     matrix_ = std::make_unique<RoomMatrixContent>(
         &current_, &active_, [this](int room_id) { clicked_ = room_id; });
   }

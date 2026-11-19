@@ -384,10 +384,7 @@ class PlanningProjectActionsTest : public ::testing::Test {
  protected:
   void SetUp() override {
     imgui_ = ImGui::CreateContext();
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     renderer_ = std::make_unique<gfx::NullRenderer>();
     manager_ = std::make_unique<EditorManager>();
     test::InitializeWithIsolatedSettings(*manager_, renderer_.get());

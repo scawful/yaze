@@ -1518,7 +1518,8 @@ void PopupManager::DrawDisplaySettingsPopup() {
   // Use remaining space minus the close button area
   float available_height =
       GetContentRegionAvail().y - 60;  // Reserve space for close button
-  if (BeginChild("DisplaySettingsContent", ImVec2(0, available_height), true,
+  if (BeginChild("DisplaySettingsContent", ImVec2(0, available_height),
+                 ImGuiChildFlags_Borders,
                  ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
     // Use the popup-safe version to avoid table conflicts
     gui::DrawDisplaySettingsForPopup();
@@ -1555,7 +1556,7 @@ void PopupManager::DrawFeatureFlagsPopup() {
   Text(tr("Feature Flags Configuration"));
   Separator();
 
-  BeginChild("##FlagsContent", ImVec2(0, -30), true);
+  BeginChild("##FlagsContent", ImVec2(0, -30), ImGuiChildFlags_Borders);
 
   // Use the feature flags menu system
   static gui::FlagsMenu flags_menu;
@@ -1594,7 +1595,7 @@ void PopupManager::DrawDataIntegrityPopup() {
   Text(tr("Data Integrity Check Results"));
   Separator();
 
-  BeginChild("##IntegrityContent", ImVec2(0, -30), true);
+  BeginChild("##IntegrityContent", ImVec2(0, -30), ImGuiChildFlags_Borders);
 
   // Placeholder for data integrity results
   // In a full implementation, this would show test results

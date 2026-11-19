@@ -139,7 +139,7 @@ void TrackerView::Draw(MusicSong* song, const MusicBank* bank) {
   DrawToolbar(song);
   ImGui::Separator();
 
-  ImGui::BeginChild("TrackerGrid", ImVec2(0, 0), true);
+  ImGui::BeginChild("TrackerGrid", ImVec2(0, 0), ImGuiChildFlags_Borders);
   DrawGrid(song, bank);
   ImGui::EndChild();
 }

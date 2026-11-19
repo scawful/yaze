@@ -108,10 +108,7 @@ class MinecartCollisionToolTest : public testing::Test {
     io.IniFilename = nullptr;
     io.DisplaySize = ImVec2(1800, 1400);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     rt_.canvas_p0 = ImVec2(80, 60);
     rt_.scrolling = ImVec2(-24, 40);
     rt_.scale = 1.5f;

@@ -1026,7 +1026,7 @@ void AssemblyEditor::DrawSymbolsContent() {
   ImGui::Separator();
 
   // Symbol list
-  if (ImGui::BeginChild("##symbol_list", ImVec2(0, 0), false)) {
+  if (ImGui::BeginChild("##symbol_list", ImVec2(0, 0), ImGuiChildFlags_None)) {
     for (const auto& [name, symbol] : symbols_) {
       // Apply filter
       if (filter[0] != '\0' && name.find(filter) == std::string::npos) {
@@ -1094,7 +1094,7 @@ void AssemblyEditor::DrawBuildOutput() {
   ImGui::Separator();
 
   // Output log
-  if (ImGui::BeginChild("##build_log", ImVec2(0, 0), true)) {
+  if (ImGui::BeginChild("##build_log", ImVec2(0, 0), ImGuiChildFlags_Borders)) {
     if (!last_diagnostics_.empty()) {
       // Structured path — when the backend (z3dk, or future enriched Asar)
       // gave us file:line diagnostics, render via the dedicated panel.
@@ -1647,7 +1647,8 @@ void AssemblyEditor::DrawDisassemblyContent() {
       ImGui::TableNextRow();
 
       ImGui::TableSetColumnIndex(0);
-      if (ImGui::BeginChild("##z3disasm_list", ImVec2(0, 0), true)) {
+      if (ImGui::BeginChild("##z3disasm_list", ImVec2(0, 0),
+                            ImGuiChildFlags_Borders)) {
         for (int i = 0; i < static_cast<int>(z3disasm_files_.size()); ++i) {
           const std::string name =
               std::filesystem::path(z3disasm_files_[i]).filename().string();
@@ -1660,7 +1661,8 @@ void AssemblyEditor::DrawDisassemblyContent() {
       ImGui::EndChild();
 
       ImGui::TableSetColumnIndex(1);
-      if (ImGui::BeginChild("##z3disasm_preview", ImVec2(0, 0), true)) {
+      if (ImGui::BeginChild("##z3disasm_preview", ImVec2(0, 0),
+                            ImGuiChildFlags_Borders)) {
         if (!z3disasm_selected_path_.empty()) {
           const std::string selected_name =
               std::filesystem::path(z3disasm_selected_path_)
@@ -2142,7 +2144,8 @@ void AssemblyEditor::DrawCurrentFolder() {
         dependencies_.project->code_folder));
   }
 
-  if (ImGui::BeginChild("##current_folder", ImVec2(0, 0), true,
+  if (ImGui::BeginChild("##current_folder", ImVec2(0, 0),
+                        ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
     if (ImGui::BeginTable("##file_table", 2,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
@@ -2812,7 +2815,8 @@ void AssemblyEditor::DrawSymbolPanel() {
 
       ImGui::Separator();
 
-      if (ImGui::BeginChild("##symbol_list", ImVec2(0, 0), true)) {
+      if (ImGui::BeginChild("##symbol_list", ImVec2(0, 0),
+                            ImGuiChildFlags_Borders)) {
         for (const auto& [name, symbol] : symbols_) {
           // Apply filter
           if (filter[0] != '\0' && name.find(filter) == std::string::npos) {

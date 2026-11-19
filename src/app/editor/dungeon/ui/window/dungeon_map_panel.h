@@ -201,7 +201,8 @@ class DungeonMapPanel : public WindowContent {
     const float footer = ImGui::GetTextLineHeightWithSpacing();
     if (!ImGui::BeginChild("##DungeonMapCanvas",
                            ImVec2(0, std::max(1.0f, available.y - footer)),
-                           false, ImGuiWindowFlags_HorizontalScrollbar)) {
+                           ImGuiChildFlags_None,
+                           ImGuiWindowFlags_HorizontalScrollbar)) {
       ImGui::EndChild();
       return;
     }

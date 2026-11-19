@@ -483,10 +483,7 @@ class ScopedImGuiContext {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(1024.0f, 768.0f);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   }
 
   ~ScopedImGuiContext() {
@@ -1207,7 +1204,6 @@ class ObjectTileEditorPreviewLifetimeTest : public ::testing::Test {
 TEST_F(ObjectTileEditorPreviewLifetimeTest,
        FirstOpenUploadsBothPreviewsAndRefreshReusesTextures) {
   ScopedImGuiContext imgui_context;
-  ImGui::GetIO().Fonts->SetTexID((ImTextureID)0x4321);
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(MakeEditableStandardObjectRomData()).ok());
   zelda3::GameData game_data;

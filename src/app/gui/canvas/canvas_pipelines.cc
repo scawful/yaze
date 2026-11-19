@@ -22,8 +22,8 @@ void BeginCanvas(Canvas& canvas, ImVec2 child_size) {
     }
   }
 
-  ImGui::BeginChild(canvas.canvas_id().c_str(), effective_size, true,
-                    ImGuiWindowFlags_NoScrollbar);
+  ImGui::BeginChild(canvas.canvas_id().c_str(), effective_size,
+                    ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
   canvas.DrawBackground();
   EndPadding();
   canvas.DrawContextMenu();
@@ -99,7 +99,8 @@ void GraphicsBinCanvasPipeline(int width, int height, int tile_size,
   Canvas canvas;
   if (ImGuiID child_id =
           ImGui::GetID((ImTextureID)(intptr_t)(intptr_t)canvas_id);
-      ImGui::BeginChild(child_id, ImGui::GetContentRegionAvail(), true,
+      ImGui::BeginChild(child_id, ImGui::GetContentRegionAvail(),
+                        ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
     canvas.DrawBackground(ImVec2(width + 1, num_sheets_to_load * height + 1));
     canvas.DrawContextMenu();
@@ -147,7 +148,8 @@ void BitmapCanvasPipeline(Canvas& canvas, gfx::Bitmap& bitmap, int width,
   if (scrollbar) {
     if (ImGuiID child_id =
             ImGui::GetID((ImTextureID)(intptr_t)(intptr_t)canvas_id);
-        ImGui::BeginChild(child_id, ImGui::GetContentRegionAvail(), true,
+        ImGui::BeginChild(child_id, ImGui::GetContentRegionAvail(),
+                          ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
       draw_canvas(canvas, bitmap, width, height, tile_size, is_loaded);
     }

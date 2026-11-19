@@ -519,10 +519,7 @@ class CanvasContextMenuOpenTest : public ::testing::Test {
     io.ConfigInputTrickleEventQueue = false;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     canvas_ = std::make_unique<gui::Canvas>("CaptureCanvas", ImVec2(256, 256));
     canvas_->SetShowBuiltinContextMenu(false);
     canvas_->SetContextMenuOpenCallback([this](const ImVec2& position) {

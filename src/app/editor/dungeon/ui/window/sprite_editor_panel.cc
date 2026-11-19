@@ -92,7 +92,8 @@ void SpriteEditorPanel::DrawInWorkbench() {
       !canvas_viewer_->header_read_only();
   const auto colors = zelda3::BuildDungeonSpriteRenderPalette(
       room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
-  if (ImGui::BeginChild("##SpriteLibrary", ImVec2(0, 0), false)) {
+  if (ImGui::BeginChild("##SpriteLibrary", ImVec2(0, 0),
+                        ImGuiChildFlags_None)) {
     ImGui::BeginDisabled(!can_place);
     for (const auto& [id, name] : entries) {
       ImGui::PushID(id);
@@ -246,7 +247,8 @@ void SpriteEditorPanel::DrawSpriteSelector(bool show_room_sprites) {
       canvas_viewer_->current_room_id() == *current_room_id_ &&
       canvas_viewer_->IsObjectInteractionEnabled() &&
       !canvas_viewer_->header_read_only();
-  if (ImGui::BeginChild("##SpriteLibrary", ImVec2(0, list_height), true)) {
+  if (ImGui::BeginChild("##SpriteLibrary", ImVec2(0, list_height),
+                        ImGuiChildFlags_Borders)) {
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     auto& room = (*rooms_)[*current_room_id_];
     const auto sprite_colors = zelda3::BuildDungeonSpriteRenderPalette(
@@ -360,7 +362,8 @@ void SpriteEditorPanel::DrawRoomSprites() {
 
   const auto sprite_colors = zelda3::BuildDungeonSpriteRenderPalette(
       room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
-  ImGui::BeginChild("##SpriteList", ImVec2(0, list_height), true);
+  ImGui::BeginChild("##SpriteList", ImVec2(0, list_height),
+                    ImGuiChildFlags_Borders);
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   for (size_t i = 0; i < sprites.size(); ++i) {
     const auto& sprite = sprites[i];

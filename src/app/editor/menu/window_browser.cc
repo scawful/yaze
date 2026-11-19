@@ -162,7 +162,7 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
 
     if (ImGui::BeginChild("##WindowBrowserCategories",
                           ImVec2(category_sidebar_width, content_height),
-                          true)) {
+                          ImGuiChildFlags_Borders)) {
       const int visible_total = count_windows("All", true);
       const int filtered_total = count_windows("All", false);
       std::string all_label =
@@ -229,7 +229,7 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
     ImGui::SameLine(0.0f, 0.0f);
 
     if (ImGui::BeginChild("##WindowBrowserTable", ImVec2(0, content_height),
-                          false)) {
+                          ImGuiChildFlags_None)) {
       if (ImGui::BeginTable("##WindowTable", 5,
                             ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
                                 ImGuiTableFlags_Borders |

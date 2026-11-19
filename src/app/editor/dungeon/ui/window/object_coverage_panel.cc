@@ -810,7 +810,8 @@ void ObjectCoveragePanel::DrawObjectTable(float height) {
 
 // Shows the selected object's routine, check hint, rooms and verdict editor.
 void ObjectCoveragePanel::DrawDetails() {
-  if (!ImGui::BeginChild("##ObjectCoverageDetails", ImVec2(0, 0), false)) {
+  if (!ImGui::BeginChild("##ObjectCoverageDetails", ImVec2(0, 0),
+                         ImGuiChildFlags_None)) {
     ImGui::EndChild();
     return;
   }

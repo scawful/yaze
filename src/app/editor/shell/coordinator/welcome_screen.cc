@@ -533,7 +533,7 @@ bool WelcomeScreen::Show(bool* p_open) {
     const float footer_gap = ImGui::GetStyle().ItemSpacing.y;
     const float footer_height = ImGui::GetFrameHeight() + 3.0f * footer_gap;
     ImGui::BeginChild(
-        "WelcomeContent", ImVec2(0, -footer_height), false,
+        "WelcomeContent", ImVec2(0, -footer_height), ImGuiChildFlags_None,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     const float content_width = ImGui::GetContentRegionAvail().x;
     const float content_height = ImGui::GetContentRegionAvail().y;
@@ -554,7 +554,7 @@ bool WelcomeScreen::Show(bool* p_open) {
           std::clamp(280.0f * layout_scale, 260.0f * layout_scale,
                      std::min(320.0f * layout_scale, content_width * 0.42f));
       ImGui::BeginChild(
-          "LeftPanel", ImVec2(left_width, 0), false,
+          "LeftPanel", ImVec2(left_width, 0), ImGuiChildFlags_None,
           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
       DrawFirstRunGuide();
       DrawQuickActions();
@@ -563,7 +563,7 @@ bool WelcomeScreen::Show(bool* p_open) {
       ImGui::SameLine(0.0f, 16.0f);
 
       ImGui::BeginChild(
-          "RightPanel", ImVec2(0, 0), false,
+          "RightPanel", ImVec2(0, 0), ImGuiChildFlags_None,
           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
       DrawRecentProjects();
       ImGui::EndChild();

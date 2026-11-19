@@ -15,8 +15,7 @@
 
 #ifdef _MSC_VER
 #pragma warning(push)
-#pragma warning(disable \
-                : 4996)  // warning C4996: 'sprintf': This function or \
+#pragma warning(disable : 4996)  // warning C4996: 'sprintf': This function or \
                                  // variable may be unsafe.
 #endif
 
@@ -218,7 +217,8 @@ struct MemoryEditorWidget {
       footer_height += height_separator +
                        ImGui::GetFrameHeightWithSpacing() * 1 +
                        ImGui::GetTextLineHeightWithSpacing() * 3;
-    ImGui::BeginChild("##scrolling", ImVec2(0, -footer_height), false,
+    ImGui::BeginChild("##scrolling", ImVec2(0, -footer_height),
+                      ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav);
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
 

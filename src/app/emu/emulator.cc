@@ -1120,7 +1120,7 @@ void Emulator::RenderModernCpuDebugger() {
     }
 
     // List breakpoints
-    ImGui::BeginChild("##BPList", ImVec2(0, 100), true);
+    ImGui::BeginChild("##BPList", ImVec2(0, 100), ImGuiChildFlags_Borders);
     for (const auto& bp : breakpoint_manager_.GetAllBreakpoints()) {
       if (bp.cpu == BreakpointManager::CpuType::CPU_65816) {
         bool enabled = bp.enabled;

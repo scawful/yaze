@@ -1507,7 +1507,8 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
           protected_rooms);
     }
 
-    ImGui::BeginChild("##TrackAuditRooms", ImVec2(0, 160), true);
+    ImGui::BeginChild("##TrackAuditRooms", ImVec2(0, 160),
+                      ImGuiChildFlags_Borders);
     std::vector<int> audited_room_ids;
     audited_room_ids.reserve(room_audit_.size());
     for (const auto& [room_id, audit] : room_audit_) {

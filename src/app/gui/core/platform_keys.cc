@@ -242,10 +242,6 @@ std::string FormatShortcut(const std::vector<ImGuiKey>& keys) {
       if (key_value & ImGuiMod_Super) has_super = true;
       continue;
     }
-    if (key == ImGuiMod_Shortcut) {
-      has_primary = true;
-      continue;
-    }
     if (key == ImGuiMod_Shift) {
       has_shift = true;
       continue;

@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <ctime>
 #include <iomanip>
 #include <sstream>
@@ -141,7 +142,7 @@ void CollaborationPanel::RenderRomSyncTab() {
   ImGui::Separator();
 
   // Sync list
-  if (ImGui::BeginChild("SyncList", ImVec2(0, 0), true)) {
+  if (ImGui::BeginChild("SyncList", ImVec2(0, 0), ImGuiChildFlags_Borders)) {
     for (size_t i = 0; i < rom_syncs_.size(); ++i) {
       RenderRomSyncEntry(rom_syncs_[i], i);
     }
@@ -169,7 +170,8 @@ void CollaborationPanel::RenderSnapshotsTab() {
   ImGui::Separator();
 
   // Snapshot grid
-  if (ImGui::BeginChild("SnapshotGrid", ImVec2(0, 0), true)) {
+  if (ImGui::BeginChild("SnapshotGrid", ImVec2(0, 0),
+                        ImGuiChildFlags_Borders)) {
     float thumbnail_size = 150.0f;
     float padding = 10.0f;
     float cell_size = thumbnail_size + padding;
@@ -248,7 +250,8 @@ void CollaborationPanel::RenderProposalsTab() {
   ImGui::Separator();
 
   // Proposal list
-  if (ImGui::BeginChild("ProposalList", ImVec2(0, 0), true)) {
+  if (ImGui::BeginChild("ProposalList", ImVec2(0, 0),
+                        ImGuiChildFlags_Borders)) {
     for (size_t i = 0; i < proposals_.size(); ++i) {
       // Filter
       if (filter_pending_only_ && proposals_[i].status != "pending") {
@@ -328,10 +331,11 @@ void CollaborationPanel::RenderSnapshotEntry(const SnapshotEntry& entry,
 
   // Thumbnail placeholder or actual image
   if (show_snapshot_preview_ && entry.is_image && entry.texture_id) {
-    ImGui::Image(entry.texture_id, ImVec2(150, 150));
+    ImGui::Image((ImTextureID)(intptr_t)entry.texture_id, ImVec2(150, 150));
   } else {
     // Placeholder
-    ImGui::BeginChild("SnapshotPlaceholder", ImVec2(150, 150), true);
+    ImGui::BeginChild("SnapshotPlaceholder", ImVec2(150, 150),
+                      ImGuiChildFlags_Borders);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 50);
     ImGui::TextWrapped("%s", entry.snapshot_type.c_str());
     ImGui::EndChild();
@@ -537,7 +541,7 @@ void CollaborationPanel::RenderVersionHistoryTab() {
   ImGui::Separator();
 
   // Version list
-  if (ImGui::BeginChild("VersionList", ImVec2(0, 0), true)) {
+  if (ImGui::BeginChild("VersionList", ImVec2(0, 0), ImGuiChildFlags_Borders)) {
     auto snapshots = version_mgr_->GetSnapshots();
 
     for (size_t i = 0; i < snapshots.size(); ++i) {
@@ -567,7 +571,8 @@ void CollaborationPanel::RenderApprovalTab() {
   ImGui::Text(tr("Pending Proposals: %zu"), pending.size());
   ImGui::Separator();
 
-  if (ImGui::BeginChild("ApprovalList", ImVec2(0, 0), true)) {
+  if (ImGui::BeginChild("ApprovalList", ImVec2(0, 0),
+                        ImGuiChildFlags_Borders)) {
     for (size_t i = 0; i < pending.size(); ++i) {
       RenderApprovalProposal(pending[i], i);
     }

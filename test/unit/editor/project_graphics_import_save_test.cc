@@ -68,9 +68,7 @@ class ProjectGraphicsImportSaveTest : public ::testing::Test {
     io.IniFilename = nullptr;
     io.DisplaySize = ImVec2(1024, 900);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels = nullptr;
-    int width = 0, height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     const auto temporary = test::UniqueTempPath("yaze_import_save_guard");
     ASSERT_TRUE(fs::create_directory(temporary));

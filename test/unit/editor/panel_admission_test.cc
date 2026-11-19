@@ -328,10 +328,7 @@ class PanelAdmissionRegistryTest : public ::testing::Test {
     imgui_context_ = ImGui::CreateContext();
     ImGui::SetCurrentContext(imgui_context_);
     ImGuiIO& io = ImGui::GetIO();
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     renderer_ = std::make_unique<gfx::NullRenderer>();
     manager_ = std::make_unique<EditorManager>();
   }

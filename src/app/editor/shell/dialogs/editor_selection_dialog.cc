@@ -316,7 +316,8 @@ void EditorSelectionDialog::DrawWelcomeHeader() {
   const ImVec4 accent = gui::ConvertColorToImVec4(theme.accent);
   const ImVec4 text_secondary = gui::ConvertColorToImVec4(theme.text_secondary);
 
-  ImGui::PushFont(ImGui::GetIO().Fonts->Fonts[2]);  // Large font
+  ImFont* header_font = ImGui::GetIO().Fonts->Fonts[2];  // Large font
+  ImGui::PushFont(header_font, header_font ? header_font->LegacySize : 0.0f);
 
   ImGui::TextColored(accent, ICON_MD_EDIT " Select an Editor");
 
@@ -501,7 +502,7 @@ void EditorSelectionDialog::DrawEditorPanel(const EditorInfo& info, int index,
   } else if (ImGui::GetIO().Fonts->Fonts.size() > 1) {
     icon_font = ImGui::GetIO().Fonts->Fonts[1];
   }
-  ImGui::PushFont(icon_font);
+  ImGui::PushFont(icon_font, icon_font ? icon_font->LegacySize : 0.0f);
   const float icon_font_size = ImGui::GetFontSize();
   const ImVec2 icon_size =
       icon_font->CalcTextSizeA(icon_font_size, FLT_MAX, 0.0f, info.icon);
@@ -550,7 +551,9 @@ void EditorSelectionDialog::DrawEditorPanel(const EditorInfo& info, int index,
     const float tooltip_width = std::clamp(card_size.x * 1.4f, 240.0f, 340.0f);
     ImGui::SetNextWindowSize(ImVec2(tooltip_width, 0), ImGuiCond_Always);
     ImGui::BeginTooltip();
-    ImGui::PushFont(ImGui::GetIO().Fonts->Fonts[1]);  // Medium font
+    ImFont* tooltip_font = ImGui::GetIO().Fonts->Fonts[1];  // Medium font
+    ImGui::PushFont(tooltip_font,
+                    tooltip_font ? tooltip_font->LegacySize : 0.0f);
     ImGui::TextColored(base_color, "%s %s", info.icon, info.name);
     ImGui::PopFont();
     ImGui::Separator();

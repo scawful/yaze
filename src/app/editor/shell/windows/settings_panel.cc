@@ -410,8 +410,8 @@ void SettingsPanel::DrawCategoryNavigation(
     return;
   }
 
-  const bool nav_open =
-      ImGui::BeginChild("##SettingsCategories", ImVec2(0.0f, 0.0f), false);
+  const bool nav_open = ImGui::BeginChild(
+      "##SettingsCategories", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
   if (nav_open) {
     for (const CategoryDescriptor& category : categories) {
       const bool selected = active_category_ == category.id;
@@ -808,7 +808,8 @@ void SettingsPanel::DrawFilesystemSettings() {
   const float roots_height = std::clamp(
       ImGui::GetContentRegionAvail().y * 0.28f, gui::ScaledSize(0.0f, 100.0f).y,
       gui::ScaledSize(0.0f, 220.0f).y);
-  if (ImGui::BeginChild("ProjectRootsList", ImVec2(0, roots_height), true)) {
+  if (ImGui::BeginChild("ProjectRootsList", ImVec2(0, roots_height),
+                        ImGuiChildFlags_Borders)) {
     for (size_t i = 0; i < roots.size(); ++i) {
       const bool is_default = roots[i] == prefs.default_project_root;
       std::string label =
@@ -1539,7 +1540,8 @@ void SettingsPanel::DrawAIAgentSettings() {
   const float hosts_height = std::clamp(
       ImGui::GetContentRegionAvail().y * 0.32f, gui::ScaledSize(0.0f, 120.0f).y,
       gui::ScaledSize(0.0f, 240.0f).y);
-  ImGui::BeginChild("##ai_host_list", ImVec2(0, hosts_height), true);
+  ImGui::BeginChild("##ai_host_list", ImVec2(0, hosts_height),
+                    ImGuiChildFlags_Borders);
   for (size_t i = 0; i < hosts.size(); ++i) {
     const bool is_selected = static_cast<int>(i) == selected_host_index;
     std::string label = hosts[i].label;
@@ -1731,7 +1733,7 @@ void SettingsPanel::DrawAIAgentSettings() {
       ImGui::GetContentRegionAvail().y * 0.24f, gui::ScaledSize(0.0f, 96.0f).y,
       gui::ScaledSize(0.0f, 180.0f).y);
   if (ImGui::BeginChild("ModelPathsList", ImVec2(0, model_paths_height),
-                        true)) {
+                        ImGuiChildFlags_Borders)) {
     for (size_t i = 0; i < model_paths.size(); ++i) {
       std::string label =
           util::PlatformPaths::NormalizePathForDisplay(model_paths[i]);
@@ -2288,7 +2290,8 @@ void SettingsPanel::DrawPatchList(const std::string& folder) {
 
   // Use a child region for scrolling
   float available_height = std::min(200.0f, patches.size() * 25.0f + 10.0f);
-  if (ImGui::BeginChild("##PatchList", ImVec2(0, available_height), true)) {
+  if (ImGui::BeginChild("##PatchList", ImVec2(0, available_height),
+                        ImGuiChildFlags_Borders)) {
     for (auto* patch : patches) {
       ImGui::PushID(patch->filename().c_str());
 

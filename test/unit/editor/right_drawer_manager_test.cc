@@ -104,10 +104,7 @@ class RightDrawerManagerTest : public ::testing::Test {
     io.DisplaySize = ImVec2(1280.0f, 720.0f);
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   }
 
   void TearDown() override {
@@ -858,22 +855,17 @@ TEST_F(RightDrawerManagerTest, NotificationHistoryCopyButtonCopiesFullMessage) {
     std::string text;
   } clipboard;
   ImGuiIO& io = ImGui::GetIO();
-  io.ClipboardUserData = &clipboard;
-  io.GetClipboardTextFn = [](void* data) -> const char* {
-    return static_cast<ClipboardState*>(data)->text.c_str();
-  };
-  io.SetClipboardTextFn = [](void* data, const char* text) {
-    static_cast<ClipboardState*>(data)->text = text != nullptr ? text : "";
-  };
   auto& platform_io = ImGui::GetPlatformIO();
+  platform_io.Platform_ClipboardUserData = &clipboard;
   platform_io.Platform_GetClipboardTextFn = [](ImGuiContext* ctx) {
-    return static_cast<ClipboardState*>(ctx->IO.ClipboardUserData)
+    return static_cast<ClipboardState*>(
+               ctx->PlatformIO.Platform_ClipboardUserData)
         ->text.c_str();
   };
   platform_io.Platform_SetClipboardTextFn = [](ImGuiContext* ctx,
                                                const char* text) {
-    static_cast<ClipboardState*>(ctx->IO.ClipboardUserData)->text =
-        text != nullptr ? text : "";
+    static_cast<ClipboardState*>(ctx->PlatformIO.Platform_ClipboardUserData)
+        ->text = text != nullptr ? text : "";
   };
 
   const std::string full_message =

@@ -2027,7 +2027,8 @@ void DungeonEditorV2::DrawRoomTab(int room_id) {
                  gui::UIConfig::kStatusBarHeight) +
         ImGui::GetStyle().ItemSpacing.y;
     if (ImGui::BeginChild("##StandaloneRoomBody",
-                          ImVec2(0.0f, -status_bar_reserved), false)) {
+                          ImVec2(0.0f, -status_bar_reserved),
+                          ImGuiChildFlags_None)) {
       viewer->DrawDungeonCanvas(room_id);
       ConsumeRoomCanvasDeleteShortcut(*viewer);
     }

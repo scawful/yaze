@@ -175,7 +175,7 @@ void LayoutHelpers::BeginPaddedPanel(const char* label, float padding) {
   if (padding < 0.0f) {
     padding = GetPanelPadding();
   }
-  ImGui::BeginChild(label, ImVec2(0, 0), true);
+  ImGui::BeginChild(label, ImVec2(0, 0), ImGuiChildFlags_Borders);
   ImGui::Dummy(ImVec2(padding, padding));
   ImGui::SameLine();
   ImGui::BeginGroup();
@@ -242,9 +242,9 @@ void LayoutHelpers::BeginCanvasPanel(const char* label, ImVec2* canvas_size) {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
 
   if (canvas_size) {
-    ImGui::BeginChild(label, *canvas_size, true);
+    ImGui::BeginChild(label, *canvas_size, ImGuiChildFlags_Borders);
   } else {
-    ImGui::BeginChild(label, ImVec2(0, 0), true);
+    ImGui::BeginChild(label, ImVec2(0, 0), ImGuiChildFlags_Borders);
   }
 }
 
@@ -257,7 +257,8 @@ void LayoutHelpers::EndCanvasPanel() {
 bool LayoutHelpers::BeginContentChild(const char* id, const ImVec2& min_size,
                                       bool border, ImGuiWindowFlags flags) {
   const ImVec2 size = GetContentRegionAvailClamped(min_size);
-  return ImGui::BeginChild(id, size, border, flags);
+  return ImGui::BeginChild(
+      id, size, border ? ImGuiChildFlags_Borders : ImGuiChildFlags_None, flags);
 }
 
 // Input field helpers
@@ -364,7 +365,7 @@ void LayoutHelpers::BeginToolbar(const char* label) {
   const float height = std::max(GetToolbarHeight(), min_height);
 
   ImGui::BeginChild(
-      label, ImVec2(0, height), true,
+      label, ImVec2(0, height), ImGuiChildFlags_Borders,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 }
 

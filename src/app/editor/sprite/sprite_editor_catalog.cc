@@ -245,7 +245,8 @@ void SpriteEditor::DrawSpriteCatalog() {
     ImGui::Separator();
     ImGui::TextWrapped("%s:%d (%s)", catalog_source_->path.c_str(),
                        catalog_source_->label_line, tr("read-only"));
-    if (ImGui::BeginChild("CatalogSource", ImVec2(0, 0), true,
+    if (ImGui::BeginChild("CatalogSource", ImVec2(0, 0),
+                          ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_HorizontalScrollbar)) {
       if (catalog_scroll_to_label_) {
         ImGui::SetScrollY((catalog_source_->label_line - 1) *

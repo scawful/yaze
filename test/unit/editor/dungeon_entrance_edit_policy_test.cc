@@ -174,11 +174,7 @@ TEST(DungeonEntranceEditPolicyTest,
   ImGuiContext* context = ImGui::CreateContext();
   ImGui::GetIO().IniFilename = nullptr;
   ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
-  unsigned char* pixels = nullptr;
-  int atlas_width = 0;
-  int atlas_height = 0;
-  ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &atlas_width,
-                                           &atlas_height);
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   std::array<zelda3::RoomEntrance, zelda3::kNumDungeonEntranceSlots> entrances;
   std::array<zelda3::DungeonSpawnPoint, zelda3::kNumDungeonSpawnPoints>
@@ -239,9 +235,7 @@ class DungeonEntrancePropertiesUiTest
     io.DisplaySize = ImVec2(1200, 2000);
     io.DeltaTime = 1.0f / 60.0f;
     io.ConfigInputTrickleEventQueue = false;
-    unsigned char* pixels = nullptr;
-    int width = 0, height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     ASSERT_TRUE(rom_.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
     for (int id : {0, 1}) {
@@ -490,9 +484,7 @@ TEST_P(DungeonEntrancePropertiesUiTest,
   io.Fonts->Clear();
   io.FontDefault = io.Fonts->AddFontFromFileTTF(font.string().c_str(), 13);
   ASSERT_NE(io.FontDefault, nullptr);
-  unsigned char* pixels = nullptr;
-  int atlas_width = 0, atlas_height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &atlas_width, &atlas_height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   for (const float scale : {1.0f, 1.5f}) {
     ImGui::GetStyle().FontScaleMain = scale;
     for (const float width : {260.0f, 304.0f, 320.0f}) {

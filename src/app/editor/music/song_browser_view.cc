@@ -152,7 +152,7 @@ void SongBrowserView::Draw(MusicBank& bank) {
 
   ImGui::Separator();
 
-  ImGui::BeginChild("SongList", ImVec2(0, 0), true);
+  ImGui::BeginChild("SongList", ImVec2(0, 0), ImGuiChildFlags_Borders);
 
   // Vanilla Songs Section
   if (ImGui::CollapsingHeader(ICON_MD_LIBRARY_MUSIC " Vanilla Songs",

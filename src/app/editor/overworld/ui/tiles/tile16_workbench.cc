@@ -339,7 +339,7 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
   const float preview_size = session_.tile8_stamp_size() == 4 ? 128.0f : 64.0f;
   if (ImGui::BeginChild(
           "##Tile16FixedCanvas", ImVec2(preview_size + 26, preview_size + 26),
-          true,
+          ImGuiChildFlags_Borders,
           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
     // Configure canvas frame options for tile16 editor
     gui::CanvasFrameOptions tile16_edit_frame_opts;
@@ -579,7 +579,8 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     if (ImGui::CollapsingHeader(tr("Usage Navigator"),
                                 ImGuiTreeNodeFlags_DefaultOpen)) {
       const float nav_height = 220.0f;
-      if (BeginChild("##UsageBlocksetNav", ImVec2(0, nav_height), true,
+      if (BeginChild("##UsageBlocksetNav", ImVec2(0, nav_height),
+                     ImGuiChildFlags_Borders,
                      ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
         if (blockset_selector_.GetSelectedTileID() !=
             session_.current_tile16()) {
@@ -662,7 +663,8 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     // Compact palette mapping table
     if (ImGui::CollapsingHeader(tr("Palette Map"),
                                 ImGuiTreeNodeFlags_DefaultOpen)) {
-      ImGui::BeginChild("##PaletteMappingScroll", ImVec2(0, 120), true);
+      ImGui::BeginChild("##PaletteMappingScroll", ImVec2(0, 120),
+                        ImGuiChildFlags_Borders);
       if (ImGui::BeginTable("##PalMap", 2,
                             ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                                 ImGuiTableFlags_SizingFixedFit)) {
@@ -724,7 +726,7 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
   absl::Status action_status = absl::OkStatus();
 
   if (ImGui::BeginChild(
-          "##Tile16CompactStatus", ImVec2(0, row_height), false,
+          "##Tile16CompactStatus", ImVec2(0, row_height), ImGuiChildFlags_None,
           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
     ImGui::Text(tr("Tile16 0x%03X"), session_.current_tile16());
     ImGui::SameLine();
@@ -1089,7 +1091,8 @@ absl::Status Tile16Editor::DrawTile8SourcePanel(float preferred_height) {
       ImGui::GetContentRegionAvail().y, source_bitmap_height,
       session_.tile8_source_display_scale(), preferred_height);
 
-  if (BeginChild("##Tile8SourceScrollable", ImVec2(0, panel_height), true,
+  if (BeginChild("##Tile8SourceScrollable", ImVec2(0, panel_height),
+                 ImGuiChildFlags_Borders,
                  ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
     gui::CanvasFrameOptions tile8_frame_opts;
     tile8_frame_opts.draw_grid = session_.show_tile_grid();

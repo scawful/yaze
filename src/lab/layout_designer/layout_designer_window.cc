@@ -185,12 +185,13 @@ void LayoutDesignerWindow::Draw() {
     DrawToolbar();
 
     // Main content area with 3-panel layout
-    ImGui::BeginChild("MainContent", ImVec2(0, 0), false,
+    ImGui::BeginChild("MainContent", ImVec2(0, 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar);
 
     // Left panel: Palette
     float palette_width = 250.0f;
-    ImGui::BeginChild("Palette", ImVec2(palette_width, 0), true);
+    ImGui::BeginChild("Palette", ImVec2(palette_width, 0),
+                      ImGuiChildFlags_Borders);
     if (design_mode_ == DesignMode::PanelLayout) {
       DrawPalette();
     } else {
@@ -204,7 +205,8 @@ void LayoutDesignerWindow::Draw() {
     float properties_width = 300.0f;
     float canvas_width =
         ImGui::GetContentRegionAvail().x - properties_width - 8;
-    ImGui::BeginChild("Canvas", ImVec2(canvas_width, 0), true);
+    ImGui::BeginChild("Canvas", ImVec2(canvas_width, 0),
+                      ImGuiChildFlags_Borders);
     if (design_mode_ == DesignMode::PanelLayout) {
       DrawCanvas();
     } else {
@@ -215,7 +217,8 @@ void LayoutDesignerWindow::Draw() {
     ImGui::SameLine();
 
     // Right panel: Properties
-    ImGui::BeginChild("Properties", ImVec2(properties_width, 0), true);
+    ImGui::BeginChild("Properties", ImVec2(properties_width, 0),
+                      ImGuiChildFlags_Borders);
     if (design_mode_ == DesignMode::PanelLayout) {
       DrawProperties();
     } else {

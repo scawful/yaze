@@ -353,9 +353,7 @@ class ScratchWorkspaceUiTest : public ScratchWorkspaceFileTest {
     io.DeltaTime = 1.0f / 60.0f;
     io.ConfigInputTrickleEventQueue = false;
     io.Fonts->AddFontDefault();
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     editor_ = std::make_unique<OverworldEditor>(nullptr);
     ASSERT_TRUE(OverworldScratchTestPeer::Load(*editor_, path_).ok());
     ASSERT_TRUE(OverworldScratchTestPeer::PrepareUi(*editor_).ok());

@@ -322,7 +322,8 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
     return;
   }
 
-  ImGui::PushFont(ImGui::GetIO().Fonts->Fonts[0]);
+  ImFont* header_font = ImGui::GetIO().Fonts->Fonts[0];
+  ImGui::PushFont(header_font, header_font ? header_font->LegacySize : 0.0f);
   ImGui::Text("%s", category.c_str());
   ImGui::PopFont();
 
@@ -760,8 +761,8 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
   const bool has_context = HasRenderableContext(context_snapshot);
   if (disable_windows)
     ImGui::EndDisabled();
-  const bool window_content_open =
-      ImGui::BeginChild("##WindowContent", ImVec2(0.0f, 0.0f), false);
+  const bool window_content_open = ImGui::BeginChild(
+      "##WindowContent", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
   if (window_content_open) {
     ImGui::BeginDisabled(disable_windows);
     for (const std::string& section_name : section_order) {

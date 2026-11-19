@@ -140,21 +140,16 @@ class ToastDrawTest : public ::testing::Test {
     io.IniFilename = nullptr;
     io.DisplaySize = ImVec2(1280, 720);
     io.Fonts->AddFontDefault();
-    io.ClipboardUserData = &clipboard_;
-    io.GetClipboardTextFn = &GetClipboardText;
-    io.SetClipboardTextFn = &SetClipboardText;
     auto& platform_io = ImGui::GetPlatformIO();
+    platform_io.Platform_ClipboardUserData = &clipboard_;
     platform_io.Platform_GetClipboardTextFn = [](ImGuiContext* ctx) {
-      return GetClipboardText(ctx->IO.ClipboardUserData);
+      return GetClipboardText(ctx->PlatformIO.Platform_ClipboardUserData);
     };
     platform_io.Platform_SetClipboardTextFn = [](ImGuiContext* ctx,
                                                  const char* text) {
-      SetClipboardText(ctx->IO.ClipboardUserData, text);
+      SetClipboardText(ctx->PlatformIO.Platform_ClipboardUserData, text);
     };
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   }
 
   void TearDown() override {

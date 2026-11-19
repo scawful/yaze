@@ -84,9 +84,7 @@ TEST_F(RoomGraphicsContentTest,
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(1280, 1600);
   io.DeltaTime = 1.0f / 60.0f;
-  unsigned char* font_pixels;
-  int width, height;
-  io.Fonts->GetTexDataAsRGBA32(&font_pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   game_data_.palette_groups.dungeon_main.AddPalette(gfx::SnesPalette(
       std::vector<gfx::SnesColor>(90, gfx::SnesColor(80, 96, 112))));
   DungeonRoomStore rooms(&rom_, &game_data_);
@@ -256,9 +254,7 @@ TEST_F(RoomGraphicsContentTest, DrawRefreshesEntrancePixelsWithoutRoomCanvas) {
   io.IniFilename = nullptr;
   io.DisplaySize = ImVec2(1280, 720);
   io.DeltaTime = 1.0f / 60.0f;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   game_data_.main_blockset_ids[1][0] = 1;
   std::fill_n(game_data_.graphics_buffer.begin() + 4096, 4096, 2);
   DungeonRoomStore rooms(&rom_, &game_data_);

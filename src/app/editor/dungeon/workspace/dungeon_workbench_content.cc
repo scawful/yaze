@@ -478,14 +478,16 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
           : std::min(140.0f, ImGui::GetTextLineHeightWithSpacing() *
                                  (overlay.notes.size() + 1.5f));
   if (ImGui::BeginChild("##ProposalPreviewBody", ImVec2(0.0f, -notes_height),
-                        true, ImGuiWindowFlags_HorizontalScrollbar)) {
+                        ImGuiChildFlags_Borders,
+                        ImGuiWindowFlags_HorizontalScrollbar)) {
     viewer.DrawProposalPreview(overlay, proposal_layer_visible_,
                                proposal_show_overlay_, proposal_scale_);
   }
   ImGui::EndChild();
 
   if (!overlay.notes.empty() &&
-      ImGui::BeginChild("##ProposalPreviewNotes", ImVec2(0.0f, 0.0f), false)) {
+      ImGui::BeginChild("##ProposalPreviewNotes", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_None)) {
     for (const auto& note : overlay.notes) {
       ImGui::BulletText("%s", note.c_str());
     }
@@ -581,16 +583,18 @@ const char* DungeonWorkbenchContent::GetSidebarModeIdForTesting() const {
 void DungeonWorkbenchContent::DrawSidebarPane(float width, float height,
                                               float button_size, bool compact) {
   const bool open = ImGui::BeginChild(
-      "##DungeonWorkbenchSidebar", ImVec2(width, height), false,
+      "##DungeonWorkbenchSidebar", ImVec2(width, height), ImGuiChildFlags_None,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   if (open) {
     DrawSidebarHeader(button_size, compact);
     const float rail_width = ImGui::GetFrameHeight() + 8.0f;
-    if (ImGui::BeginChild("##WorkbenchRail", ImVec2(rail_width, 0), false))
+    if (ImGui::BeginChild("##WorkbenchRail", ImVec2(rail_width, 0),
+                          ImGuiChildFlags_None))
       DrawSidebarModeTabs();
     ImGui::EndChild();
     ImGui::SameLine();
-    if (ImGui::BeginChild("##NavigatorTools", ImVec2(0, 0), false))
+    if (ImGui::BeginChild("##NavigatorTools", ImVec2(0, 0),
+                          ImGuiChildFlags_None))
       DrawSidebarContent();
     ImGui::EndChild();
   }
@@ -944,7 +948,7 @@ void DungeonWorkbenchContent::DrawLayoutOptions() {
 void DungeonWorkbenchContent::DrawCanvasPane(
     float width, float height, DungeonCanvasViewer* primary_viewer) {
   const bool canvas_open = ImGui::BeginChild(
-      "##DungeonWorkbenchCanvas", ImVec2(width, height), false,
+      "##DungeonWorkbenchCanvas", ImVec2(width, height), ImGuiChildFlags_None,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   if (canvas_open) {
     if (primary_viewer) {
@@ -989,8 +993,8 @@ void DungeonWorkbenchContent::DrawCanvasPane(
       }
       const bool body_open = ImGui::BeginChild(
           "##DungeonCanvasBody",
-          ImVec2(0.0f, -status_bar_reserved - nearby_reserved), false,
-          body_flags);
+          ImVec2(0.0f, -status_bar_reserved - nearby_reserved),
+          ImGuiChildFlags_None, body_flags);
       if (body_open) {
         if (connected_mode) {
           split_view_enabled_ = false;
@@ -1073,7 +1077,8 @@ void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,
                                                 float button_size, bool compact,
                                                 DungeonCanvasViewer* viewer) {
   const bool open = ImGui::BeginChild(
-      "##DungeonWorkbenchInspector", ImVec2(width, height), true,
+      "##DungeonWorkbenchInspector", ImVec2(width, height),
+      ImGuiChildFlags_Borders,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   if (open) {
     DrawInspectorHeader(button_size, compact);
@@ -1148,7 +1153,7 @@ void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,
           entrance_body ? navigation_space * navigator_matrix_fraction_
                         : navigation_space;
       if (ImGui::BeginChild("##NavigatorMatrix", ImVec2(0, matrix_height),
-                            false,
+                            ImGuiChildFlags_None,
                             ImGuiWindowFlags_NoScrollbar |
                                 ImGuiWindowFlags_NoScrollWithMouse)) {
         if (is_standalone_tool_open_ &&
@@ -1180,7 +1185,8 @@ void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,
       if (!entrance_navigator_content_) {
         ImGui::TextDisabled("Entrance list unavailable");
       } else {
-        if (ImGui::BeginChild("##NavigatorEntrances", ImVec2(0, 0), false,
+        if (ImGui::BeginChild("##NavigatorEntrances", ImVec2(0, 0),
+                              ImGuiChildFlags_None,
                               ImGuiWindowFlags_NoScrollbar |
                                   ImGuiWindowFlags_NoScrollWithMouse)) {
           if (is_standalone_tool_open_ &&
@@ -1680,7 +1686,8 @@ void DungeonWorkbenchContent::DrawDungeonMapPopup(DungeonCanvasViewer& viewer) {
           ImVec2(std::max(1.0f, ImGui::GetContentRegionAvail().x),
                  std::max(1.0f, ImGui::GetContentRegionAvail().y -
                                     ImGui::GetFrameHeightWithSpacing()));
-      if (ImGui::BeginChild("##WorkbenchDungeonMapBody", map_size, false)) {
+      if (ImGui::BeginChild("##WorkbenchDungeonMapBody", map_size,
+                            ImGuiChildFlags_None)) {
         map->Draw(nullptr);
       }
       ImGui::EndChild();
@@ -2067,8 +2074,8 @@ void DungeonWorkbenchContent::DrawInspectorToolPanel(
     return;
   }
   ImGui::SeparatorText(GetWorkbenchToolShortLabel(active_tool_));
-  const bool body_open = ImGui::BeginChild("##WorkbenchToolInspectorBody",
-                                           ImVec2(0.0f, 0.0f), false);
+  const bool body_open = ImGui::BeginChild(
+      "##WorkbenchToolInspectorBody", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
   if (body_open)
     DrawWorkbenchTool(viewer, active_tool_);
   ImGui::EndChild();

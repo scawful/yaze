@@ -91,7 +91,7 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
   }
   project_ = project;
 
-  if (ImGui::BeginChild("OverworldSidebar", ImVec2(0, 0), false,
+  if (ImGui::BeginChild("OverworldSidebar", ImVec2(0, 0), ImGuiChildFlags_None,
                         ImGuiWindowFlags_None)) {
     ImGui::PushID("OverworldSidebar");
     if (!overworld_->is_lyra_preview() && project &&

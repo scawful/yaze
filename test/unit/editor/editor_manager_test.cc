@@ -85,10 +85,7 @@ class EditorManagerTest : public ::testing::Test {
     imgui_context_ = ImGui::CreateContext();
     ImGui::SetCurrentContext(imgui_context_);
     ImGuiIO& io = ImGui::GetIO();
-    unsigned char* pixels;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     // Setup minimal dependencies
     renderer_ = std::make_unique<gfx::NullRenderer>();
     editor_manager_ = std::make_unique<EditorManager>();
@@ -682,10 +679,7 @@ TEST_F(EditorManagerTest, TitleBarClosePersistsVisibilityOnce) {
 TEST(EditorManagerLifecycleTest, DestructorClearsSingletonPointers) {
   ImGuiContext* ctx = ImGui::CreateContext();
   ImGui::SetCurrentContext(ctx);
-  unsigned char* pixels;
-  int width = 0;
-  int height = 0;
-  ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   {
     EditorManager manager;

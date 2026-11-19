@@ -98,7 +98,8 @@ void ProjectWorkflowOutputPanel::DrawHistoryEntry(
     DrawHistoryActionRow(entry, callbacks);
 
     if (!entry.output_log.empty()) {
-      if (ImGui::BeginChild("##workflow_history_log", ImVec2(0, 120), true,
+      if (ImGui::BeginChild("##workflow_history_log", ImVec2(0, 120),
+                            ImGuiChildFlags_Borders,
                             ImGuiWindowFlags_HorizontalScrollbar)) {
         ImGui::TextUnformatted(entry.output_log.c_str());
       }

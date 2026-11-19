@@ -189,7 +189,8 @@ void MemoryEditor::DrawBookmarksPopup() {
       }
     } else {
       // Bookmarks table
-      ImGui::BeginChild("##bookmarks_list", ImVec2(0, 300), true);
+      ImGui::BeginChild("##bookmarks_list", ImVec2(0, 300),
+                        ImGuiChildFlags_Borders);
       if (ImGui::BeginTable("##bookmarks_table", 3,
                             ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                                 ImGuiTableFlags_Resizable)) {

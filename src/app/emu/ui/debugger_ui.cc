@@ -201,7 +201,7 @@ void RenderModernCpuDebugger(Emulator* emu) {
 
     // List breakpoints
     if (!breakpoints.empty()) {
-      ImGui::BeginChild("##BPList", ImVec2(0, 150), true);
+      ImGui::BeginChild("##BPList", ImVec2(0, 150), ImGuiChildFlags_Borders);
       for (size_t i = 0; i < breakpoints.size(); ++i) {
         uint32_t bp = breakpoints[i];
         gui::IdScope bp_id(static_cast<int>(i));
@@ -443,7 +443,7 @@ void RenderApuDebugger(Emulator* emu) {
   // Port Activity Log
   if (ImGui::CollapsingHeader(ICON_MD_LIST " Port Activity Log",
                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::BeginChild("##PortLog", ImVec2(0, 200), true);
+    ImGui::BeginChild("##PortLog", ImVec2(0, 200), ImGuiChildFlags_Borders);
 
     const auto& history = tracker.GetPortHistory();
 

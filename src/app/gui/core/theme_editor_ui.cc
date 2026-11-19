@@ -448,7 +448,8 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
         // Accent Color Generator Section
         ImGui::PushStyleColor(ImGuiCol_ChildBg,
                               ImVec4(0.1f, 0.1f, 0.12f, 0.5f));
-        ImGui::BeginChild("AccentGenerator", ImVec2(0, 120), true);
+        ImGui::BeginChild("AccentGenerator", ImVec2(0, 120),
+                          ImGuiChildFlags_Borders);
 
         ImGui::TextColored(ImVec4(0.7f, 0.8f, 1.0f, 1.0f),
                            tr("%s Generate Theme from Accent Color"),

@@ -65,10 +65,7 @@ class GraphicsWorkspaceLayoutTest : public ::testing::Test {
     io.ConfigInputTrickleEventQueue = false;
     // Match SDL/Metal's large-mesh support at high pixel-editor zoom levels.
     io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
-    io.Fonts->SetTexID((ImTextureID)0x4321);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     bitmap_ = &gfx::Arena::Get().mutable_gfx_sheets()->at(0);
     saved_bitmap_ = std::move(*bitmap_);
     bitmap_->Create(128, 32, 8, std::vector<uint8_t>(4096, 1));
@@ -763,11 +760,7 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   ASSERT_NE(io.Fonts->AddFontFromFileTTF(icon_font.string().c_str(), 18, &icons,
                                          ranges),
             nullptr);
-  unsigned char* pixels;
-  int width, height;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
-  io.Fonts->SetTexID((ImTextureID)0x4321);
-
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   const std::pair<const char*, const char*> controls[] = {
       {"Select (M)", ICON_MD_SELECT_ALL},
       {"Hand (H)", ICON_MD_PAN_TOOL},

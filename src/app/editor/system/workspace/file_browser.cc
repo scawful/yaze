@@ -463,7 +463,7 @@ void FileBrowser::Draw() {
   ImGui::Spacing();
 
   // Tree view
-  ImGui::BeginChild("##FileTree", ImVec2(0, 0), false);
+  ImGui::BeginChild("##FileTree", ImVec2(0, 0), ImGuiChildFlags_None);
   for (auto& child : root_entry_.children) {
     DrawEntry(child);
   }

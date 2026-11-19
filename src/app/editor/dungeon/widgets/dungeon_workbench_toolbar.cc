@@ -286,7 +286,7 @@ void DrawCompareContents(const DungeonWorkbenchToolbarParams& p) {
   std::transform(filter.begin(), filter.end(), filter.begin(),
                  [](unsigned char c) { return std::tolower(c); });
   ImGui::BeginChild(kToolbarPopupIdCompareSearchList,
-                    ImVec2(0, kCompareSearchListHeight), false);
+                    ImVec2(0, kCompareSearchListHeight), ImGuiChildFlags_None);
   for (int id = 0; id < kDungeonRoomCount; ++id) {
     if (id == *p.current_room_id)
       continue;
@@ -811,9 +811,11 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
   if (right_actions_width > 0.0f) {
     const float last_left_edge =
         ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
-    const float right_start =
-        std::max(last_left_edge + kToolbarActionGap,
-                 ImGui::GetWindowContentRegionMax().x - right_actions_width);
+    const float content_right =
+        (ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x) -
+        ImGui::GetWindowPos().x;
+    const float right_start = std::max(last_left_edge + kToolbarActionGap,
+                                       content_right - right_actions_width);
     ImGui::SameLine(right_start, 0.0f);
 
     bool drew_right_action = false;

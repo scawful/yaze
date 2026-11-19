@@ -36,9 +36,7 @@ class MinecartPaletteWorkflowTest : public testing::Test {
     io.IniFilename = nullptr;
     io.DisplaySize = ImVec2(1500, 1000);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels = nullptr;
-    int width = 0, height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     ASSERT_TRUE(panel_.SetProject(&project_).ok());
     panel_.SetActiveRoom(kRoom);
     viewer_.SetMinecartTrackPanel(&panel_);

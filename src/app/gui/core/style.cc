@@ -185,7 +185,7 @@ void DrawBitmapViewer(const std::vector<gfx::Bitmap>& bitmaps, float scale,
   // ImGui::Image(tex_id, size);
 
   // Scroll if the image is larger than the display area.
-  if (ImGui::BeginChild("BitmapScrollArea", ImVec2(0, 0), false,
+  if (ImGui::BeginChild("BitmapScrollArea", ImVec2(0, 0), ImGuiChildFlags_None,
                         ImGuiWindowFlags_HorizontalScrollbar)) {
     ImGui::Image(tex_id, size);
     ImGui::EndChild();
@@ -320,7 +320,7 @@ void BeginChildWithScrollbar(const char* str_id) {
   if (available.y < 64.0f)
     available.y = 64.0f;
 
-  ImGui::BeginChild(str_id, available, true,
+  ImGui::BeginChild(str_id, available, ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_AlwaysVerticalScrollbar);
 }
 
@@ -341,14 +341,15 @@ void BeginChildWithScrollbar(const char* str_id, ImVec2 content_size,
     available.y = 64.0f;
 
   ImGui::BeginChild(
-      str_id, available, true,
+      str_id, available, ImGuiChildFlags_Borders,
       ImGuiWindowFlags_AlwaysVerticalScrollbar |
           (horizontal_scroll ? ImGuiWindowFlags_AlwaysHorizontalScrollbar : 0));
 }
 
 void BeginChildBothScrollbars(int id) {
   ImGuiID child_id = ImGui::GetID((void*)(intptr_t)id);
-  ImGui::BeginChild(child_id, ImGui::GetContentRegionAvail(), true,
+  ImGui::BeginChild(child_id, ImGui::GetContentRegionAvail(),
+                    ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_AlwaysVerticalScrollbar |
                         ImGuiWindowFlags_AlwaysHorizontalScrollbar);
 }
@@ -716,13 +717,13 @@ void DrawDisplaySettingsForPopup(ImGuiStyle* ref) {
       const float MIN_SCALE = 0.3f;
       const float MAX_SCALE = 2.0f;
 
-      static float window_scale = 1.0f;
+      static float preview_scale = 1.0f;
       ImGui::PushItemWidth(ImGui::GetFontSize() * 8);
-      if (ImGui::DragFloat(
-              tr("window scale"), &window_scale, 0.005f, MIN_SCALE, MAX_SCALE,
-              "%.2f",
-              ImGuiSliderFlags_AlwaysClamp))  // Scale only this window
-        ImGui::SetWindowFontScale(window_scale);
+      ImGui::DragFloat(tr("preview scale"), &preview_scale, 0.005f, MIN_SCALE,
+                       MAX_SCALE, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      ImGui::PushFont(nullptr, style.FontSizeBase * preview_scale);
+      ImGui::TextUnformatted(tr("Sample preview text"));
+      ImGui::PopFont();
       // Global scale is handled by the caller (PopupManager or
       // SettingsPanel) to enable persistence via UserSettings.
       ImGui::PopItemWidth();
@@ -866,7 +867,7 @@ void DrawFontManager() {
 
   ImGui::Separator();
   if (ImGui::SliderInt(tr("Font Size"), &font_size, 8, 32)) {
-    current_font->Scale = font_size / 16.0f;
+    ImGui::GetStyle().FontScaleMain = font_size / 16.0f;
   }
 }
 

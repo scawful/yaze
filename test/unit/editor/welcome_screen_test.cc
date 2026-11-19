@@ -76,10 +76,7 @@ class WelcomeScreenTest : public ::testing::Test {
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
 
-    unsigned char* pixels = nullptr;
-    int atlas_width = 0;
-    int atlas_height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &atlas_width, &atlas_height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     auto& recents = project::RecentFilesManager::GetInstance();
     saved_recents_ = recents.GetRecentFiles();

@@ -262,9 +262,8 @@ IMGUI_API bool PopupPaletteEditor(const char* popup_id,
 
 IMGUI_API bool DisplayPalette(gfx::SnesPalette& palette, bool loaded) {
   static ImVec4 color = ImVec4(0, 0, 0, 1.0f);
-  ImGuiColorEditFlags misc_flags = ImGuiColorEditFlags_AlphaPreview |
-                                   ImGuiColorEditFlags_NoDragDrop |
-                                   ImGuiColorEditFlags_NoOptions;
+  ImGuiColorEditFlags misc_flags =
+      ImGuiColorEditFlags_NoDragDrop | ImGuiColorEditFlags_NoOptions;
 
   // Generate a default palette. The palette will persist and can be edited.
   static ImVec4 saved_palette[32] = {};
@@ -338,9 +337,9 @@ IMGUI_API bool DisplayPalette(gfx::SnesPalette& palette, bool loaded) {
 void SelectablePalettePipeline(uint64_t& palette_id, bool& refresh_graphics,
                                gfx::SnesPalette& palette) {
   const auto palette_row_size = 7;
-  if (ImGuiID child_id = ImGui::GetID((void*)(intptr_t)100);
-      ImGui::BeginChild(child_id, ImGui::GetContentRegionAvail(), true,
-                        ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
+  if (ImGuiID child_id = ImGui::GetID((void*)(intptr_t)100); ImGui::BeginChild(
+          child_id, ImGui::GetContentRegionAvail(), ImGuiChildFlags_Borders,
+          ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
     ImGui::BeginGroup();  // Lock X position
     ImGui::Text(tr("Palette"));
     for (int n = 0; n < palette.size(); n++) {

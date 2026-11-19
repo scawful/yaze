@@ -470,8 +470,8 @@ void PlanningEditor::DrawRouteStrip() {
     return;
   }
   ImGui::BeginChild("##route_strip",
-                    ImVec2(0, ImGui::GetFrameHeightWithSpacing() * 1.6f), false,
-                    ImGuiWindowFlags_HorizontalScrollbar);
+                    ImVec2(0, ImGui::GetFrameHeightWithSpacing() * 1.6f),
+                    ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
   for (size_t i = 0; i < plan_->route_steps.size(); ++i) {
     const auto& step = plan_->route_steps[i];
     if (i > 0) {

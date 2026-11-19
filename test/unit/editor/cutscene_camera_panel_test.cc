@@ -42,10 +42,7 @@ TEST(CutsceneCameraPanelTest, DrawsWithoutAProject) {
   ImGuiIO& io = ImGui::GetIO();
   io.DisplaySize = ImVec2(1280, 800);
   io.DeltaTime = 1.0f / 60.0f;
-  unsigned char* pixels = nullptr;
-  int width = 0;
-  int height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
   CutsceneCameraPanel panel;
   EXPECT_EQ(panel.GetId(), "overworld.cutscene_camera");

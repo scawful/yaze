@@ -488,7 +488,8 @@ void ScreenEditor::DrawInventoryToolset() {
 }
 
 void ScreenEditor::DrawInventoryItemIcons() {
-  if (ImGui::BeginChild("##ItemIconsList", ImVec2(0, 0), true,
+  if (ImGui::BeginChild("##ItemIconsList", ImVec2(0, 0),
+                        ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_HorizontalScrollbar)) {
     ImGui::Text(tr("Item Icons (2x2 tiles each)"));
     ImGui::Separator();
@@ -793,7 +794,8 @@ void ScreenEditor::DrawDungeonMapsRoomGfx() {
     return;
   }
 
-  if (ImGui::BeginChild("##DungeonMapTiles", ImVec2(0, 0), true,
+  if (ImGui::BeginChild("##DungeonMapTiles", ImVec2(0, 0),
+                        ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_HorizontalScrollbar)) {
     // Enhanced tilesheet canvas with BeginCanvas/EndCanvas pattern
     {

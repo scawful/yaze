@@ -557,7 +557,7 @@ void DashboardPanel::DrawEditorPanel(const EditorInfo& info, int index,
   } else if (ImGui::GetIO().Fonts->Fonts.size() > 1) {
     icon_font = ImGui::GetIO().Fonts->Fonts[1];
   }
-  ImGui::PushFont(icon_font);
+  ImGui::PushFont(icon_font, icon_font ? icon_font->LegacySize : 0.0f);
   const float icon_font_size = ImGui::GetFontSize();
   const ImVec2 icon_size = icon_font->CalcTextSizeA(icon_font_size, FLT_MAX,
                                                     0.0f, info.icon.c_str());

@@ -537,13 +537,14 @@ class DungeonEntrancesPanel : public WindowContent {
   }
 
   void DrawEntranceList() {
-    entrance_filter_.Draw(ICON_MD_SEARCH " Filter",
-                          ImGui::GetContentRegionAvail().x);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    entrance_filter_.Draw(ICON_MD_SEARCH " Filter");
     constexpr int kNumSpawnPoints = zelda3::kNumDungeonSpawnPoints;
     constexpr int kNumEntrances = zelda3::kNumRegularDungeonEntrances;
     constexpr int kTotalEntries = zelda3::kNumDungeonEntranceSlots;
 
-    if (ImGui::BeginChild("##EntrancesList", ImVec2(0, 0), true,
+    if (ImGui::BeginChild("##EntrancesList", ImVec2(0, 0),
+                          ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
       for (int i = 0; i < kTotalEntries; i++) {
         std::string entrance_name;

@@ -607,7 +607,7 @@ void DungeonRoomSelector::DrawGroupedRoomList(
   }
 
   // Draw as scrollable child with collapsible tree nodes
-  if (ImGui::BeginChild("##GroupedRoomList", ImVec2(0, 0), false,
+  if (ImGui::BeginChild("##GroupedRoomList", ImVec2(0, 0), ImGuiChildFlags_None,
                         ImGuiWindowFlags_None)) {
     for (auto& [key, group] : groups) {
       char header[64];

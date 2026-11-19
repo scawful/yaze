@@ -284,10 +284,7 @@ class AuthoringSaveWorkflowTestPeer {
   }
 
   static absl::Status DrawOverworld(OverworldEditor& editor) {
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     ImGui::NewFrame();
     ImGui::Begin("AuthoringOverworldHost");
     const auto result = editor.Update();
@@ -371,10 +368,7 @@ class AuthoringSaveWorkflowTestPeer {
     auto& canvas = editor.ow_map_canvas_;
     canvas.set_global_scale(1.0f);
     canvas.set_scrolling(ImVec2(-x * 16.0f, -y * 16.0f));
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     absl::Status result =
         absl::FailedPreconditionError("Paste was not invoked");
     for (int frame = 0; frame < 3; ++frame) {
@@ -941,9 +935,7 @@ TEST_F(AuthoringSaveWorkflowTest,
 
   auto& io = ImGui::GetIO();
   io.ConfigInputTrickleEventQueue = false;
-  unsigned char* pixels;
-  int width, height;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   const auto frame = [&] {
     gui::WidgetIdRegistry::Instance().Clear();
     ImGui::NewFrame();
@@ -2128,9 +2120,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   auto& io = ImGui::GetIO();
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
   io.ConfigInputTrickleEventQueue = false;
-  unsigned char* pixels;
-  int width, height;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   bool create_dock = true;
   ImGuiID browser_dock = 0;
   const auto frame = [&] {
@@ -2292,10 +2282,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   ASSERT_OK(before.status());
   ASSERT_FALSE(before->empty());
 
-  unsigned char* font_pixels = nullptr;
-  int font_width = 0, font_height = 0;
-  ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width,
-                                           &font_height);
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   auto frame = [&]() {
     ImGui::NewFrame();
     ImGui::SetNextWindowSize(ImVec2(800, 600), ImGuiCond_Always);
@@ -2504,9 +2491,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   state.current_color_index = color;
   auto& io = ImGui::GetIO();
   io.ConfigInputTrickleEventQueue = false;
-  unsigned char* font_pixels = nullptr;
-  int font_width = 0, font_height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   const auto frame = [&](bool show_pixel_panel = true) {
     ImGui::NewFrame();
     if (show_pixel_panel) {
@@ -2728,9 +2713,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   auto& io = ImGui::GetIO();
   io.ConfigInputTrickleEventQueue = false;
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-  unsigned char* font_pixels = nullptr;
-  int font_width = 0, font_height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   const auto frame = [&] {
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
@@ -3109,9 +3092,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   viewer->canvas().set_scrolling(ImVec2(-24, -40));
   auto& io = ImGui::GetIO();
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   ImGuiID tracks_toggle = 0;
   auto frame = [&](bool connected = false) {
     ImGui::NewFrame();
@@ -3327,9 +3308,7 @@ TEST_F(AuthoringSaveWorkflowTest, RailPaletteStampUndoSaveAsReopens) {
   viewer->canvas().set_scrolling(ImVec2(-24, -40));
   auto& io = ImGui::GetIO();
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   ImGuiID art_id = 0, stamp_id = 0;
   auto frame = [&](bool focus_tools = false) {
     ImGui::NewFrame();
@@ -3748,9 +3727,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   auto* popup = manager_->popup_manager();
   auto& io = ImGui::GetIO();
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   popup->Show(PopupID::kSaveScope);
   auto frame = [&]() {
     ImGui::NewFrame();
@@ -3868,9 +3845,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   auto* popup = manager_->popup_manager();
   auto& io = ImGui::GetIO();
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   popup->Show(PopupID::kSaveScope);
   auto frame = [&]() {
     ImGui::NewFrame();
@@ -4593,9 +4568,7 @@ TEST_F(AuthoringSaveWorkflowTest, RoomUsageDefersUnselectedSharedSheetRender) {
       *dungeon, zelda3::kNumDungeonSpawnPoints);
   graphics->SelectSheet(0);
   auto draw = [&] {
-    unsigned char* pixels = nullptr;
-    int width = 0, height = 0;
-    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     ImGui::NewFrame();
     ImGui::Begin("Lazy room usage");
     AuthoringSaveWorkflowTestPeer::DrawRoomUsage(*graphics);
@@ -4713,9 +4686,7 @@ TEST_F(AuthoringSaveWorkflowTest, RoomUsageFollowsUnsavedMinesContext) {
   graphics->SelectSheet(saved_blocks[2]);
   manager_->window_manager().OpenWindow("graphics.usage_preview");
   auto draw = [](GraphicsEditor& editor) {
-    unsigned char* pixels = nullptr;
-    int width = 0, height = 0;
-    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     ImGui::NewFrame();
     ImGui::Begin("Live room usage");
     AuthoringSaveWorkflowTestPeer::DrawRoomUsage(editor);
@@ -5113,9 +5084,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   // GraphicsEditor::Initialize, not a private encoder or test-only UI.
   auto& io = ImGui::GetIO();
   io.ConfigInputTrickleEventQueue = false;
-  unsigned char* font_pixels;
-  int font_width, font_height;
-  io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   const auto frame = [&] {
     gui::WidgetIdRegistry::Instance().Clear();
     ImGui::NewFrame();
@@ -5495,9 +5464,7 @@ TEST_F(AuthoringSaveWorkflowTest, MainMenusStayOpenWithRightSettingsDrawer) {
   const auto fixture = CopyProject("yaze-menu-settings");
   Open(fixture);
   ASSERT_NE(LoadedOverworld(manager_.get()), nullptr);
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   manager_->SwitchToEditor(EditorType::kOverworld, true);
   ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_DockingEnable;
   auto* drawer = manager_->right_drawer_manager();
@@ -5586,9 +5553,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   overworld->SelectMapForEditing(0, false);
   ASSERT_EQ(overworld->current_map_id(), 0);
   ASSERT_EQ(overworld->current_world_id(), 0);
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   for (float dock_width : {320.0f, 480.0f, 680.0f, 980.0f}) {
     SCOPED_TRACE(dock_width);
     gui::WidgetIdRegistry::Instance().Clear();
@@ -5635,9 +5600,7 @@ TEST_F(AuthoringSaveWorkflowTest,
   overworld->SelectMapForEditing(0, false);
   ASSERT_EQ(overworld->current_map_id(), 0);
   ASSERT_EQ(overworld->current_world_id(), 0);
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   overworld->SetEditingMode(EditingMode::MOUSE);
   const auto items_before = overworld->overworld().all_items().size();
   const auto rom_before = ReadFile(fixture.rom);
@@ -6404,9 +6367,7 @@ TEST_F(AuthoringSaveWorkflowTest, OracleRoomTagCatalogSelectUndoSaveReopens) {
   const auto undo_count = dungeon->undo_manager().UndoStackSize();
   auto& io = ImGui::GetIO();
   io.ConfigInputTrickleEventQueue = false;
-  unsigned char* pixels;
-  int width, height;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   std::string text;
   auto frame = [&] {
     gui::WidgetIdRegistry::Instance().Clear();
@@ -6705,9 +6666,7 @@ void AuthoringSaveWorkflowTest::QualifyGoronRouteRedesign(
   auto& io = ImGui::GetIO();
   io.DisplaySize = ImVec2(1280, 900);
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-  unsigned char* pixels;
-  int width, height;
-  io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   ImGuiID stamp_id = 0, behavior_id = 0, tracks_id = 0;
   std::array<ImGuiID, 16> art_ids{};
   auto frame = [&](bool focus_tools = false) {

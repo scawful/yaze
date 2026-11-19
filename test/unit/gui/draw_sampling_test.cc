@@ -47,10 +47,7 @@ class DrawSamplingTest : public ::testing::Test {
     io.IniFilename = nullptr;
     io.DisplaySize = ImVec2(640.0f, 480.0f);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
     saved_reset_ = platform_io.DrawCallback_ResetRenderState;

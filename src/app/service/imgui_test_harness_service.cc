@@ -1067,11 +1067,11 @@ absl::Status ImGuiTestHarnessServiceImpl::Click(const ClickRequest* request,
         ImGuiKeyChord chord = 0;
         std::optional<util::ScopedSaveFileDialogResultForTesting> save_picker;
         if (widget_label == "Save ROM") {
-          chord = ImGuiMod_Shortcut | ImGuiKey_S;
+          chord = ImGuiMod_Ctrl | ImGuiKey_S;
         } else if (widget_label == "Undo") {
-          chord = ImGuiMod_Shortcut | ImGuiKey_Z;
+          chord = ImGuiMod_Ctrl | ImGuiKey_Z;
         } else if (widget_label == "Redo") {
-          chord = ImGuiMod_Shortcut | ImGuiMod_Shift | ImGuiKey_Z;
+          chord = ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z;
         } else if (widget_label == "Save As") {
           const char* destination = std::getenv("YAZE_TEST_PROJECT_SAVE_AS");
           const auto destination_status =
@@ -1091,9 +1091,9 @@ absl::Status ImGuiTestHarnessServiceImpl::Click(const ClickRequest* request,
             return;
           }
           save_picker.emplace(destination);
-          chord = ImGuiMod_Shortcut | ImGuiMod_Shift | ImGuiKey_S;
+          chord = ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S;
         } else if (widget_label == "Settings") {
-          chord = ImGuiMod_Shortcut | ImGuiKey_Comma;
+          chord = ImGuiMod_Ctrl | ImGuiKey_Comma;
         } else if (widget_label == "Quit") {
           // A successful quit destroys the harness before a simulated key
           // press can finish and report its result. Invoke the same guarded
@@ -1379,7 +1379,7 @@ absl::Status ImGuiTestHarnessServiceImpl::Type(const TypeRequest* request,
         ctx->ItemClick(ImGuiTestRef(item.ID));
         ctx->ItemInput(ImGuiTestRef(item.ID));
         if (clear_first) {
-          ctx->KeyPress(ImGuiMod_Shortcut | ImGuiKey_A);
+          ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
           ctx->KeyPress(ImGuiKey_Delete);
         }
         // ItemInputValue always ends with Enter. On InputTextMultiline that

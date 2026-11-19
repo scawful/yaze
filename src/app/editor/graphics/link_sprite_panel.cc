@@ -45,14 +45,15 @@ void LinkSpritePanel::Draw(bool* p_open) {
   float grid_width = std::min(300.0f, panel_width * 0.4f);
 
   // Left column: Sheet grid
-  ImGui::BeginChild("##LinkSheetGrid", ImVec2(grid_width, 0), true);
+  ImGui::BeginChild("##LinkSheetGrid", ImVec2(grid_width, 0),
+                    ImGuiChildFlags_Borders);
   DrawSheetGrid();
   ImGui::EndChild();
 
   ImGui::SameLine();
 
   // Right column: Preview and controls
-  ImGui::BeginChild("##LinkPreviewArea", ImVec2(0, 0), true);
+  ImGui::BeginChild("##LinkPreviewArea", ImVec2(0, 0), ImGuiChildFlags_Borders);
   DrawPreviewCanvas();
   ImGui::Separator();
   DrawPaletteSelector();
@@ -81,14 +82,15 @@ absl::Status LinkSpritePanel::Update() {
   float grid_width = std::min(300.0f, panel_width * 0.4f);
 
   // Left column: Sheet grid
-  ImGui::BeginChild("##LinkSheetGrid", ImVec2(grid_width, 0), true);
+  ImGui::BeginChild("##LinkSheetGrid", ImVec2(grid_width, 0),
+                    ImGuiChildFlags_Borders);
   DrawSheetGrid();
   ImGui::EndChild();
 
   ImGui::SameLine();
 
   // Right column: Preview and controls
-  ImGui::BeginChild("##LinkPreviewArea", ImVec2(0, 0), true);
+  ImGui::BeginChild("##LinkPreviewArea", ImVec2(0, 0), ImGuiChildFlags_Borders);
   DrawPreviewCanvas();
   ImGui::Separator();
   DrawPaletteSelector();
@@ -162,7 +164,7 @@ void LinkSpritePanel::DrawSheetThumbnail(int sheet_index) {
   ImGui::BeginChild(absl::StrFormat("##LinkSheet%d", sheet_index).c_str(),
                     ImVec2(kThumbnailSize + kThumbnailPadding,
                            kThumbnailSize + 16 + kThumbnailPadding),
-                    true, ImGuiWindowFlags_NoScrollbar);
+                    ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
 
   // Draw thumbnail
   auto& sheet = link_sheets_[sheet_index];

@@ -324,7 +324,7 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
       ImGui::TextDisabled(
           tr("Nudge selection (%d px steps)"),
           interaction.entity_coordinator().SelectionMoveStepPixels());
-      ImGui::PushButtonRepeat(true);
+      ImGui::PushItemFlag(ImGuiItemFlags_ButtonRepeat, true);
       if (ImGui::Button(ICON_MD_ARROW_UPWARD "##BulkNudgeUp"))
         interaction.NudgeSelected(0, -1);
       ImGui::SameLine();
@@ -336,7 +336,7 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
       ImGui::SameLine();
       if (ImGui::Button(ICON_MD_ARROW_FORWARD "##BulkNudgeRight"))
         interaction.NudgeSelected(1, 0);
-      ImGui::PopButtonRepeat();
+      ImGui::PopItemFlag();
 
       ImGui::SetNextItemWidth(60);
       ImGui::DragInt("##BulkNudgeDx", &bulk_nudge_dx, 0.25f, -63, 63, "Δx:%d");

@@ -22,6 +22,7 @@
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze::editor {
@@ -779,7 +780,7 @@ void DungeonCanvasViewer::DrawNearbyRoomPreviews(int room_id, float height) {
   ImGui::PushID(room_id);
   gui::StyleVarGuard padding(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
   const bool open = ImGui::BeginChild(
-      "##NearbyRoomPreviews", ImVec2(available.x, height), false,
+      "##NearbyRoomPreviews", ImVec2(available.x, height), ImGuiChildFlags_None,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   if (open) {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -1037,16 +1038,12 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
   HandleConnectedCanvasZoom(connected_canvas_, canvas_rt, content_size);
   canvas_rt.scale = connected_canvas_.global_scale();
 
-  const ImVec2 window_pos = ImGui::GetWindowPos();
-  const ImVec2 window_content_min = ImGui::GetWindowContentRegionMin();
-  const ImVec2 window_content_max = ImGui::GetWindowContentRegionMax();
-  const ImVec2 viewport_screen_min(window_pos.x + window_content_min.x,
-                                   window_pos.y + window_content_min.y);
-  const ImVec2 viewport_screen_max(window_pos.x + window_content_max.x,
-                                   window_pos.y + window_content_max.y);
+  const ImRect& content_rect = ImGui::GetCurrentWindow()->ContentRegionRect;
+  const ImVec2 viewport_screen_min = content_rect.Min;
+  const ImVec2 viewport_screen_max = content_rect.Max;
   const ImVec2 viewport_size(
-      std::max(1.0f, window_content_max.x - window_content_min.x),
-      std::max(1.0f, window_content_max.y - window_content_min.y));
+      std::max(1.0f, viewport_screen_max.x - viewport_screen_min.x),
+      std::max(1.0f, viewport_screen_max.y - viewport_screen_min.y));
   const bool reserve_connected_side_panel =
       show_connected_overview_ || show_connected_current_room_preview_;
   const float desired_side_panel_width =
@@ -1334,7 +1331,7 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
       canvas_rt.draw_list->AddRectFilled(
           screen_min, ImVec2(screen_min.x + strip_width, screen_max.y),
           GetConnectedFloorColor(theme, connected_graph, room_id, 0.82f), 6.0f,
-          ImDrawFlags_RoundCornersLeft);
+          ImDrawFlags_RoundLeft);
     }
 
     const bool hovered =

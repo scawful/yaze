@@ -106,9 +106,7 @@ class ProposalWorkspaceSaveTest : public ::testing::Test {
     ASSERT_TRUE(workspace.ok()) << workspace.status();
     context_ = ImGui::CreateContext();
     ImGui::SetCurrentContext(context_);
-    unsigned char* data = nullptr;
-    int width = 0, height = 0;
-    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&data, &width, &height);
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     renderer_ = std::make_unique<gfx::NullRenderer>();
     manager_ = std::make_unique<EditorManager>();
     test::InitializeWithIsolatedSettings(*manager_, renderer_.get());

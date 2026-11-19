@@ -76,10 +76,7 @@ class DungeonPaletteSourceTest : public ::testing::Test {
     io.IniFilename = nullptr;
     io.DisplaySize = ImVec2(1280, 720);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* font_pixels = nullptr;
-    int font_width = 0;
-    int font_height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&font_pixels, &font_width, &font_height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     root_ = test::UniqueTempPath("dungeon-palette-source");
     std::filesystem::create_directories(root_);
     const auto rom_copy = root_ / "source.sfc";

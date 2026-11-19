@@ -172,7 +172,7 @@ class RoomMatrixContent : public WindowContent {
       const float grid_height = std::max(
           1.0f, height - preview_height - ImGui::GetStyle().ItemSpacing.y);
       if (!ImGui::BeginChild("##RoomMatrixGrid", ImVec2(0, grid_height),
-                             false)) {
+                             ImGuiChildFlags_None)) {
         ImGui::EndChild();
         DrawFixedPreview(preview_height);
         return;
@@ -439,7 +439,7 @@ class RoomMatrixContent : public WindowContent {
     if (height <= 0.0f)
       return;
     const bool open = ImGui::BeginChild(
-        "##RoomMatrixFixedPreview", ImVec2(0, height), false,
+        "##RoomMatrixFixedPreview", ImVec2(0, height), ImGuiChildFlags_None,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (open) {
       const std::string caption = absl::StrFormat(

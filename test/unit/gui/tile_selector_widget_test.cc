@@ -69,9 +69,7 @@ class TileSelectorWidgetTest : public ::testing::Test {
 
 TEST_F(TileSelectorWidgetTest, LookupButtonSharesScaleRowAtNarrowWidths) {
   ImGui::GetIO().IniFilename = nullptr;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   gui::TileSelectorWidget widget("compact_lookup", config_);
   for (float dock_width : {240.0f, 320.0f, 460.0f}) {
     SCOPED_TRACE(dock_width);
@@ -96,9 +94,7 @@ TEST_F(TileSelectorWidgetTest, LookupButtonSharesScaleRowAtNarrowWidths) {
 TEST_F(TileSelectorWidgetTest,
        PopupAcceptsDecimalKeyboardInputAndReturnsSelection) {
   ImGui::GetIO().IniFilename = nullptr;
-  unsigned char* pixels = nullptr;
-  int width = 0, height = 0;
-  ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   gui::TileSelectorWidget widget("lookup_input", config_);
   bool jumped = false;
   const auto frame = [&]() {

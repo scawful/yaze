@@ -1512,7 +1512,7 @@ void MessageEditor::DrawCurrentMessage() {
       writer ? std::max(96.0f, available - footer_height) : editor_pane_height_;
 
   if (ImGui::BeginChild("##MessageTextPane", ImVec2(0, text_pane_height),
-                        true)) {
+                        ImGuiChildFlags_Borders)) {
     DrawDialogueTextPane(ImGui::GetContentRegionAvail().y);
   }
   ImGui::EndChild();
@@ -1528,7 +1528,8 @@ void MessageEditor::DrawCurrentMessage() {
   }
 
   if (has_diagnostics) {
-    if (ImGui::BeginChild("##MessageDiagnostics", ImVec2(0, 72), true)) {
+    if (ImGui::BeginChild("##MessageDiagnostics", ImVec2(0, 72),
+                          ImGuiChildFlags_Borders)) {
       if (!current_parse_errors_.empty()) {
         ImGui::TextColored(gui::GetErrorColor(), tr("Message parse errors"));
         for (const auto& error : current_parse_errors_) {
@@ -1560,7 +1561,8 @@ void MessageEditor::DrawCurrentMessage() {
 }
 
 void MessageEditor::DrawPreviewPanel() {
-  if (ImGui::BeginChild("##MessagePreview", ImVec2(0, 0), true)) {
+  if (ImGui::BeginChild("##MessagePreview", ImVec2(0, 0),
+                        ImGuiChildFlags_Borders)) {
     EnsureFontTexturesReady();
     Text(tr("Message Preview"));
     ImGui::SameLine();
@@ -1584,8 +1586,8 @@ void MessageEditor::DrawPreviewPanel() {
                                   static_cast<float>(kCurrentMessageWidth)));
     const ImVec2 preview_size(kCurrentMessageWidth * scale,
                               3.0f * 16.0f * scale);
-    BeginChild("CurrentGfxFont", ImVec2(0, preview_size.y + 4.0f), true,
-               ImGuiWindowFlags_NoScrollWithMouse);
+    BeginChild("CurrentGfxFont", ImVec2(0, preview_size.y + 4.0f),
+               ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollWithMouse);
     current_font_gfx16_canvas_.GetConfig().role =
         gui::CanvasRole::kSelectionSource;
     const float zoom = current_font_gfx16_canvas_.GetGlobalScale();

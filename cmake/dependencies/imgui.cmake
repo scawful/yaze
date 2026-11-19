@@ -55,6 +55,7 @@ target_include_directories(ImGui PUBLIC
 set(YAZE_IMGUI_USER_CONFIG ${CMAKE_SOURCE_DIR}/src/app/gui/core/yaze_imconfig.h)
 target_compile_definitions(ImGui PUBLIC
   "IMGUI_USER_CONFIG=\"${YAZE_IMGUI_USER_CONFIG}\""
+  IMGUI_DISABLE_OBSOLETE_FUNCTIONS
 )
 
 # Set C++ standard requirement (ImGui 1.90+ requires C++11, we use C++17 for consistency)

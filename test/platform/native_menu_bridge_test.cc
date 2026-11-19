@@ -82,10 +82,7 @@ class NativeMenuBridgeTest : public ::testing::Test {
     context_ = ImGui::CreateContext();
     ImGui::SetCurrentContext(context_);
     ImGuiIO& io = ImGui::GetIO();
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     // Mirror the production registrations the native menu depends on
     // (shortcut_configurator.cc), with counters instead of EditorManager.

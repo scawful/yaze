@@ -25,9 +25,7 @@ class HeadlessEditorTest : public ::testing::Test {
     io.DeltaTime = 1.0f / 60.0f;
 
     // Build font atlas to satisfy NewFrame
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     // Start a frame so we can call ImGui functions
     ImGui::NewFrame();

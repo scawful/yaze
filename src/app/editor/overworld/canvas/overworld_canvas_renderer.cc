@@ -271,7 +271,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
     editor_->canvas_nav_->BeginCanvasViewport();
   }
   ImGui::BeginChild(ImGui::GetID(reinterpret_cast<void*>(intptr_t{7})),
-                    ImGui::GetContentRegionAvail(), true,
+                    ImGui::GetContentRegionAvail(), ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_AlwaysVerticalScrollbar |
                         ImGuiWindowFlags_AlwaysHorizontalScrollbar |
                         ImGuiWindowFlags_NoScrollWithMouse);
@@ -1999,7 +1999,8 @@ void OverworldCanvasRenderer::DrawEntityHoverTooltip() {
 
 void OverworldCanvasRenderer::DrawMapProperties() {
   if (editor_->IsProjectTerrainMap(editor_->current_map_)) {
-    if (ImGui::BeginChild("OverworldSidebar", ImVec2(0, 0), false))
+    if (ImGui::BeginChild("OverworldSidebar", ImVec2(0, 0),
+                          ImGuiChildFlags_None))
       editor_->lyra_canvas_.DrawProperties(
           editor_->current_map_, editor_->game_state_, editor_->overworld_,
           editor_->undo_manager_);

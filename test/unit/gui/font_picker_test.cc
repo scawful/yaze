@@ -34,9 +34,7 @@ class FontPickerTest : public ::testing::Test {
     // Third font without a name — should fall back to "Font #2".
     io.Fonts->AddFontDefault();
 
-    unsigned char* pixels = nullptr;
-    int w = 0, h = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     ImGui::NewFrame();
   }
 

@@ -436,7 +436,7 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
   // Free navigation belongs to Overview, not an ImGui bitmap scrollbar.
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
   const bool viewport_visible = ImGui::BeginChild(
-      "##DungeonRoomViewport", ImVec2(0, 0), false,
+      "##DungeonRoomViewport", ImVec2(0, 0), ImGuiChildFlags_None,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   ImGui::PopStyleVar();
   if (!viewport_visible) {

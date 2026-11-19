@@ -74,10 +74,7 @@ class ShortcutConfiguratorTest : public ::testing::Test {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(1400.0f, 1000.0f);
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
     renderer_ = std::make_unique<gfx::NullRenderer>();
     editor_manager_ = std::make_unique<EditorManager>();

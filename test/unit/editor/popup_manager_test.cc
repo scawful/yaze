@@ -37,10 +37,7 @@ struct ScopedImGuiContext {
     io.DeltaTime = 1.0f / 60.0f;
     io.IniFilename = nullptr;
     io.ConfigMacOSXBehaviors = false;
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   }
   ~ScopedImGuiContext() { ImGui::DestroyContext(ctx); }
 };

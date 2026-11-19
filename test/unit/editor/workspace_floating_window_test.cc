@@ -36,9 +36,7 @@ class WorkspaceFloatingWindowTest : public testing::Test {
     io.DisplaySize = ImVec2(1600, 1000);
     io.DeltaTime = 1.0f / 60;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    unsigned char* pixels;
-    int w, h;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     was_reduced_ = gui::GetAnimator().reduced_motion();
     gui::GetAnimator().SetMotionPreferences(
         true, gui::GetAnimator().motion_profile());

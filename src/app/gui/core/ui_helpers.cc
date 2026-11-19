@@ -434,7 +434,7 @@ void StatusBadge(const char* text, ButtonType type) {
 void BeginCanvasContainer(const char* id, bool scrollable) {
   ImGuiWindowFlags flags = scrollable ? ImGuiWindowFlags_AlwaysVerticalScrollbar
                                       : ImGuiWindowFlags_None;
-  ImGui::BeginChild(id, ImVec2(0, 0), true, flags);
+  ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_Borders, flags);
 }
 
 void EndCanvasContainer() {
