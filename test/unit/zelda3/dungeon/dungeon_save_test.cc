@@ -4963,6 +4963,40 @@ TEST(ExpandedEntranceLayoutTest,
   EXPECT_EQ(reopened.vector(), rom.vector());
 }
 
+TEST(ExpandedEntranceLayoutTest,
+     SaveAllDungeonEntrancesWritesDirtyIdAbove0x84) {
+  Rom rom;
+  std::vector<uint8_t> data(0x200000, 0);
+  yaze::test::InstallExpandedEntranceLoader(data);
+  std::fill(data.begin() + 0x78000, data.begin() + 0x7A100, 0x6D);
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+
+  std::array<RoomEntrance, kNumDungeonEntranceSlots> entrances{};
+  constexpr int kId = 0xA0;
+  entrances[kNumDungeonSpawnPoints + kId] = RoomEntrance(&rom, kId);
+  ASSERT_TRUE(entrances[kNumDungeonSpawnPoints + kId].load_status().ok());
+  auto& entrance = entrances[kNumDungeonSpawnPoints + kId];
+  entrance.room_ = 0x42;
+  entrance.extra_ = 0x01;
+  entrance.MarkDirty();
+
+  auto dirty_ranges =
+      CollectDirtyRegularDungeonEntranceWriteRanges(rom, entrances);
+  ASSERT_TRUE(dirty_ranges.ok()) << dirty_ranges.status();
+  EXPECT_FALSE(dirty_ranges->empty());
+
+  ASSERT_TRUE(ValidateRegularDungeonEntrancesForSave(rom, entrances).ok());
+  ASSERT_TRUE(SaveAllDungeonEntrances(&rom, entrances).ok());
+  EXPECT_EQ(rom.ReadWord(0x78000 + kId * 2).value(), 0x42);
+  EXPECT_EQ(rom.data()[0x7A000 + kId], 0x01);
+  EXPECT_FALSE(entrance.dirty());
+
+  RoomEntrance reloaded(&rom, kId);
+  ASSERT_TRUE(reloaded.load_status().ok());
+  EXPECT_EQ(reloaded.room_, 0x42);
+  EXPECT_TRUE(reloaded.faces_down());
+}
+
 TEST(ExpandedEntranceLayoutTest, ExpandedSpawnAcceptsEntranceAbove0x84) {
   Rom legacy;
   ASSERT_TRUE(legacy.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());

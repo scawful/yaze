@@ -75,6 +75,7 @@
 #include "zelda3/dungeon/dungeon_editor_system.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_validator.h"
+#include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/object_dimensions.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/water_fill_zone.h"
@@ -2330,7 +2331,14 @@ void DungeonEditorV2::add_room(int room_id) {
 }
 
 void DungeonEditorV2::OpenRegularEntrance(int entrance_id) {
-  if (entrance_id < 0 || entrance_id >= zelda3::kNumRegularDungeonEntrances)
+  int active_count = zelda3::kNumRegularDungeonEntrances;
+  if (rom() && rom()->is_loaded()) {
+    if (auto layout = zelda3::ResolveEntranceLayout(rom()->vector());
+        layout.ok()) {
+      active_count = zelda3::ActiveRegularEntranceCount(*layout);
+    }
+  }
+  if (entrance_id < 0 || entrance_id >= active_count)
     return;
   OnEntranceSelected(zelda3::kNumDungeonSpawnPoints + entrance_id);
 }

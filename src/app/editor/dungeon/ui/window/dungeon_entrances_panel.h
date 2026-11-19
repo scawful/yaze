@@ -540,8 +540,17 @@ class DungeonEntrancesPanel : public WindowContent {
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     entrance_filter_.Draw(ICON_MD_SEARCH " Filter");
     constexpr int kNumSpawnPoints = zelda3::kNumDungeonSpawnPoints;
-    constexpr int kNumEntrances = zelda3::kNumRegularDungeonEntrances;
-    constexpr int kTotalEntries = zelda3::kNumDungeonEntranceSlots;
+    // Infer active capacity from a loaded regular entrance's layout kind.
+    int active_entrances = zelda3::kNumRegularDungeonEntrances;
+    if (entrances_ != nullptr) {
+      const auto& sample = (*entrances_)[kNumSpawnPoints];
+      if (sample.loaded_layout_kind().has_value() &&
+          *sample.loaded_layout_kind() ==
+              zelda3::EntranceLayoutKind::kZscreamExpanded) {
+        active_entrances = zelda3::kMaxRegularDungeonEntrances;
+      }
+    }
+    const int kTotalEntries = kNumSpawnPoints + active_entrances;
 
     if (ImGui::BeginChild("##EntrancesList", ImVec2(0, 0),
                           ImGuiChildFlags_Borders,
@@ -552,7 +561,7 @@ class DungeonEntrancesPanel : public WindowContent {
           entrance_name = absl::StrFormat("Spawn Point %d", i);
         } else {
           const int entrance_id = i - kNumSpawnPoints;
-          entrance_name = entrance_id < kNumEntrances
+          entrance_name = entrance_id < active_entrances
                               ? EntranceLabel(i)
                               : absl::StrFormat("Unknown %d", i);
         }

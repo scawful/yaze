@@ -426,9 +426,9 @@ CollectDirtyRegularDungeonEntranceWriteRanges(
     const Rom& rom,
     const std::array<RoomEntrance, kNumDungeonEntranceSlots>& entrances) {
   ASSIGN_OR_RETURN(auto layout, ResolveEntranceLayout(rom.vector()));
+  const int active_count = ActiveRegularEntranceCount(layout);
   std::vector<DungeonEntranceWriteRange> ranges;
-  for (int entrance_id = 0; entrance_id < kNumRegularDungeonEntrances;
-       ++entrance_id) {
+  for (int entrance_id = 0; entrance_id < active_count; ++entrance_id) {
     const auto& entrance = entrances[kNumDungeonSpawnPoints + entrance_id];
     if (!entrance.dirty()) {
       continue;
@@ -490,9 +490,9 @@ inline absl::Status ValidateRegularDungeonEntrancesForSave(
     const Rom& rom,
     const std::array<RoomEntrance, kNumDungeonEntranceSlots>& entrances,
     bool dirty_only = true) {
-  RETURN_IF_ERROR(ResolveEntranceLayout(rom.vector()).status());
-  for (int entrance_id = 0; entrance_id < kNumRegularDungeonEntrances;
-       ++entrance_id) {
+  ASSIGN_OR_RETURN(const auto layout, ResolveEntranceLayout(rom.vector()));
+  const int active_count = ActiveRegularEntranceCount(layout);
+  for (int entrance_id = 0; entrance_id < active_count; ++entrance_id) {
     const auto& entrance = entrances[kNumDungeonSpawnPoints + entrance_id];
     if (dirty_only && !entrance.dirty()) {
       continue;
@@ -535,8 +535,9 @@ inline absl::Status SaveAllDungeonEntrances(
   RETURN_IF_ERROR(
       ValidateRegularDungeonEntrancesForSave(*rom, entrances, dirty_only));
 
-  for (int entrance_id = 0; entrance_id < kNumRegularDungeonEntrances;
-       ++entrance_id) {
+  ASSIGN_OR_RETURN(const auto layout, ResolveEntranceLayout(rom->vector()));
+  const int active_count = ActiveRegularEntranceCount(layout);
+  for (int entrance_id = 0; entrance_id < active_count; ++entrance_id) {
     auto& entrance = entrances[kNumDungeonSpawnPoints + entrance_id];
     if (dirty_only && !entrance.dirty()) {
       continue;

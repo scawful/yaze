@@ -1341,7 +1341,14 @@ void DungeonWorkbenchContent::BuildRoomDungeonCache() {
   };
 
   // Standard entrances — authoritative dungeon assignment.
-  for (int i = 0; i < zelda3::kNumRegularDungeonEntrances; ++i) {
+  int active_entrances = zelda3::kNumRegularDungeonEntrances;
+  if (rom_ && rom_->is_loaded()) {
+    if (auto layout = zelda3::ResolveEntranceLayout(rom_->vector());
+        layout.ok()) {
+      active_entrances = zelda3::ActiveRegularEntranceCount(*layout);
+    }
+  }
+  for (int i = 0; i < active_entrances; ++i) {
     zelda3::RoomEntrance ent(rom_, static_cast<uint8_t>(i), false);
     if (!ent.load_status().ok() || ent.room_ < 0 ||
         ent.room_ >= zelda3::kNumberOfRooms)

@@ -60,7 +60,9 @@ struct EntranceLayout {
 // Legacy rows are IDs 0x00-0x84. A validated ZScream expansion addresses
 // 0x00-0xFF; the word tables are spaced $200 bytes apart and the byte tables
 // $100, so 256 records do not overrun the next field.
-inline constexpr int kExpandedRegularDungeonEntrances = 0x100;
+inline constexpr int kExpandedRegularDungeonEntrances =
+    kMaxRegularDungeonEntrances;
+static_assert(kExpandedRegularDungeonEntrances == 0x100);
 
 constexpr int ActiveRegularEntranceCount(const EntranceLayout& layout) {
   return layout.kind == EntranceLayoutKind::kZscreamExpanded
