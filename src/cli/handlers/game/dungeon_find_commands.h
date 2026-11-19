@@ -141,7 +141,8 @@ class DungeonFindCommandHandler : public resources::CommandHandler {
 };
 
 /**
- * @brief List every regular dungeon entrance (0x00-0x84) with its room and
+ * @brief List every regular dungeon entrance (legacy 0x00-0x84 or expanded
+ *        0x00-0xFF) with its room and
  * dungeon ID, read through RoomEntrance and the resolved entrance layout.
  */
 class DungeonListEntrancesCommandHandler : public resources::CommandHandler {

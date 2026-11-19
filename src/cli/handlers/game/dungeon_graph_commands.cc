@@ -17,7 +17,9 @@
 #include "cli/util/hex_util.h"
 #include "core/hack_manifest.h"
 #include "rom/rom.h"
+#include "util/macro.h"
 #include "zelda3/dungeon/door_types.h"
+#include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_census.h"
 #include "zelda3/dungeon/room_entrance.h"
@@ -37,6 +39,21 @@ namespace {
 // the same links the room census uses (room_links.h): entrance tables,
 // header destination bytes (byte 0, out-of-range results), grid neighbors,
 // teleport doors and live holes are decided in one place.
+
+absl::StatusOr<int> ActiveRegularEntranceLimit(const Rom& rom) {
+  ASSIGN_OR_RETURN(auto layout, zelda3::ResolveEntranceLayout(rom.vector()));
+  return zelda3::ActiveRegularEntranceCount(layout);
+}
+
+absl::Status RequireRegularEntranceId(const Rom& rom, int entrance_id) {
+  ASSIGN_OR_RETURN(const int limit, ActiveRegularEntranceLimit(rom));
+  if (entrance_id < 0 || entrance_id >= limit) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Entrance ID 0x%02X out of range (0x00-0x%02X).",
+                        entrance_id, limit - 1));
+  }
+  return absl::OkStatus();
+}
 
 std::string RoomHex(int room_id) {
   return absl::StrFormat("0x%03X", room_id);
@@ -311,11 +328,7 @@ absl::Status EntranceInfoCommandHandler::Execute(
                                         "entrance");
   }
 
-  // Validate entrance ID range
-  if (entrance_id < 0 || entrance_id > 0x84) {
-    return absl::InvalidArgumentError(absl::StrFormat(
-        "Entrance ID 0x%02X out of range (0x00-0x84).", entrance_id));
-  }
+  RETURN_IF_ERROR(RequireRegularEntranceId(*rom, entrance_id));
 
   zelda3::RoomEntrance entrance(rom, static_cast<uint8_t>(entrance_id), false);
   RETURN_IF_ERROR(entrance.load_status());
@@ -407,10 +420,7 @@ absl::Status DungeonDiscoverCommandHandler::Execute(
     return absl::InvalidArgumentError(
         "Invalid entrance ID format. Must be hex (e.g., 0x08).");
   }
-  if (entrance_id < 0 || entrance_id >= zelda3::kDungeonEntranceCount) {
-    return absl::InvalidArgumentError(absl::StrFormat(
-        "Entrance ID 0x%02X out of range (0x00-0x84).", entrance_id));
-  }
+  RETURN_IF_ERROR(RequireRegularEntranceId(*rom, entrance_id));
 
   int max_depth = 20;
   if (depth_opt.has_value()) {
@@ -508,10 +518,7 @@ absl::Status DungeonRoomGraphCommandHandler::Execute(
     return absl::InvalidArgumentError(
         "Invalid entrance ID format. Must be hex (e.g., 0x27).");
   }
-  if (entrance_id < 0 || entrance_id >= zelda3::kDungeonEntranceCount) {
-    return absl::InvalidArgumentError(absl::StrFormat(
-        "Entrance ID 0x%02X out of range (0x00-0x84).", entrance_id));
-  }
+  RETURN_IF_ERROR(RequireRegularEntranceId(*rom, entrance_id));
 
   int max_depth = 50;
   if (depth_opt.has_value()) {

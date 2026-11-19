@@ -10,6 +10,7 @@
 #include "absl/strings/str_format.h"
 #include "core/source_artifact_publisher.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_spawn_point.h"
 #include "zelda3/dungeon/dungeon_wall_profile.h"
 
 namespace yaze::cli::handlers {
@@ -30,10 +31,15 @@ absl::StatusOr<zelda3::WallProfileContext> ParseContext(
     context.entrance = entrance;
   }
   if (context.room < 0 || context.room > 0x127 ||
-      (context.world && (*context.world < 0 || *context.world > 1)) ||
-      (context.entrance &&
-       (*context.entrance < 0 || *context.entrance > 0x84))) {
+      (context.world && (*context.world < 0 || *context.world > 1))) {
     return absl::InvalidArgumentError("Wall profile context is out of range");
+  }
+  if (context.entrance) {
+    // Expanded layouts address 0x00-0xFF; legacy stays at 0x00-0x84.
+    const int limit = zelda3::kMaxRegularDungeonEntrances;
+    if (*context.entrance < 0 || *context.entrance >= limit) {
+      return absl::InvalidArgumentError("Wall profile context is out of range");
+    }
   }
   return context;
 }
