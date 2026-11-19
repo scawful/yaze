@@ -66,32 +66,44 @@ TEST(PlaySession, InPlayFeedbackUsesReviewBoardPlayObject) {
                                  "2026-11-18T23:05:00Z")
                   .ok());
 
-  std::ifstream in(PlayFeedbackFile(boards));
-  const auto parsed = nlohmann::json::parse(in);
-  // Compare as std::string — MSVC/clang-cl rejects json == string_view as
-  // ambiguous under C++23.
-  EXPECT_EQ(parsed.at("schema").get<std::string>(),
-            "yaze.review_board_feedback.v2");
-  EXPECT_EQ(parsed.at("play_schema").get<std::string>(),
-            std::string(kPlayFeedbackSchema));
-  EXPECT_EQ(parsed.at("id").get<std::string>(),
-            std::string(kPlayFeedbackBoardId));
-  EXPECT_EQ(parsed.at("status").get<std::string>(), "needs_changes");
-  ASSERT_EQ(parsed.at("history").size(), 2);
-  EXPECT_EQ(
-      parsed.at("history")[0].at("play").at("jump").at("id").get<std::string>(),
-      "intro-bed");
-  EXPECT_EQ(parsed.at("history")[1].at("play").at("source").get<std::string>(),
-            std::string(kPlaySourceDesktop));
-  EXPECT_EQ(
-      parsed.at("history")[1].at("play").at("savestate").get<std::string>(),
-      "Roms/SaveStates/library/pre_d6.mss");
-
+  {
+    std::ifstream in(PlayFeedbackFile(boards));
+    const auto parsed = nlohmann::json::parse(in);
+    // Compare as std::string — MSVC/clang-cl rejects json == string_view as
+    // ambiguous under C++23.
+    EXPECT_EQ(parsed.at("schema").get<std::string>(),
+              "yaze.review_board_feedback.v2");
+    EXPECT_EQ(parsed.at("play_schema").get<std::string>(),
+              std::string(kPlayFeedbackSchema));
+    EXPECT_EQ(parsed.at("id").get<std::string>(),
+              std::string(kPlayFeedbackBoardId));
+    EXPECT_EQ(parsed.at("status").get<std::string>(), "needs_changes");
+    ASSERT_EQ(parsed.at("history").size(), 2);
+    EXPECT_EQ(parsed.at("history")[0]
+                  .at("play")
+                  .at("jump")
+                  .at("id")
+                  .get<std::string>(),
+              "intro-bed");
+    EXPECT_EQ(
+        parsed.at("history")[1].at("play").at("source").get<std::string>(),
+        std::string(kPlaySourceDesktop));
+    EXPECT_EQ(
+        parsed.at("history")[1].at("play").at("savestate").get<std::string>(),
+        "Roms/SaveStates/library/pre_d6.mss");
+  }
+  // Close the ifstream before remove — Windows refuses delete while open.
   fs::remove(PlayFeedbackFile(boards));
   WriteFile(boards / "other.json", "{}");
-  fs::create_symlink(boards / "other.json", PlayFeedbackFile(boards));
-  EXPECT_FALSE(
-      AppendPlayFeedback(boards, "needs_changes", "bug", "again", play).ok());
+  std::error_code symlink_ec;
+  fs::create_symlink(boards / "other.json", PlayFeedbackFile(boards),
+                     symlink_ec);
+  // Symlink creation needs privilege on some Windows runners; skip that
+  // assertion when the host cannot create the link.
+  if (!symlink_ec) {
+    EXPECT_FALSE(
+        AppendPlayFeedback(boards, "needs_changes", "bug", "again", play).ok());
+  }
   fs::remove_all(boards);
 }
 
