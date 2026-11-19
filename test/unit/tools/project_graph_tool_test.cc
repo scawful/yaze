@@ -3,7 +3,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -11,6 +10,7 @@
 
 #include "absl/status/status.h"
 #include "core/project.h"
+#include "unique_temp_path.h"
 
 namespace yaze::cli::agent::tools {
 namespace {
@@ -21,8 +21,21 @@ using ::testing::Not;
 namespace fs = std::filesystem;
 
 fs::path MakeUniqueTempDir(const std::string& prefix) {
-  const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-  return fs::temp_directory_path() / (prefix + "_" + std::to_string(now));
+  return yaze::test::UniqueTempPath(prefix);
+}
+
+// JSON output escapes backslashes, so a native Windows path is not a raw
+// substring of the formatter text.
+std::string JsonEscaped(std::string value) {
+  std::string escaped;
+  escaped.reserve(value.size());
+  for (const char c : value) {
+    if (c == '\\' || c == '"') {
+      escaped.push_back('\\');
+    }
+    escaped.push_back(c);
+  }
+  return escaped;
 }
 
 class ProjectGraphToolTest : public ::testing::Test {
@@ -60,7 +73,7 @@ TEST_F(ProjectGraphToolTest, InfoQueryReturnsProjectFields) {
   EXPECT_TRUE(status.ok()) << status;
   EXPECT_THAT(output, HasSubstr("\"name\""));
   EXPECT_THAT(output, HasSubstr("TestProject"));
-  EXPECT_THAT(output, HasSubstr(test_dir_.string()));
+  EXPECT_THAT(output, HasSubstr(JsonEscaped(test_dir_.string())));
 }
 
 TEST_F(ProjectGraphToolTest, FilesQueryListsDirectoryEntries) {

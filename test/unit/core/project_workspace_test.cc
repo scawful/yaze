@@ -211,12 +211,24 @@ TEST(ProjectWorkspaceTest, ReadFoldersResolvesAgainstProjectDir) {
   ScopedDir dir(yaze::test::UniqueTempPath("project_direct_open_read"));
   const fs::path bundle = dir.path() / "Oracle.yazeproj";
   fs::create_directories(bundle);
-  WriteFile(bundle / "project.yaze", kProjectText);
+  // A leading slash is absolute on POSIX and only root-relative on Windows.
+  // Use a drive-or-root absolute path so both hosts leave it unresolved.
+  const fs::path abs_sandbox =
+      (fs::temp_directory_path().root_path() / "abs" / "sandboxes")
+          .lexically_normal();
+  std::string text = kProjectText;
+  const std::string needle = "sandbox_folder=/abs/sandboxes";
+  const auto pos = text.find(needle);
+  ASSERT_NE(pos, std::string::npos);
+  text.replace(pos, needle.size(),
+               "sandbox_folder=" + abs_sandbox.generic_string());
+  WriteFile(bundle / "project.yaze", text);
   const auto folders = ReadProjectWorkspaceFolders(bundle / "project.yaze");
-  EXPECT_EQ(folders.app_data_folder, (bundle / ".workspace/yaze").string());
-  EXPECT_EQ(folders.proposal_folder,
-            (bundle / ".workspace/proposals").string());
-  EXPECT_EQ(folders.sandbox_folder, "/abs/sandboxes");
+  EXPECT_EQ(fs::path(folders.app_data_folder),
+            (bundle / ".workspace" / "yaze").lexically_normal());
+  EXPECT_EQ(fs::path(folders.proposal_folder),
+            (bundle / ".workspace" / "proposals").lexically_normal());
+  EXPECT_EQ(fs::path(folders.sandbox_folder), abs_sandbox);
 }
 
 #ifndef _WIN32

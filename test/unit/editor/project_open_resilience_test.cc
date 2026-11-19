@@ -214,7 +214,8 @@ class ProjectOpenResilienceTest : public ::testing::Test {
     out.project_path = out.bundle_dir / "project.yaze";
     out.rom_path = out.bundle_dir / "rom";
     out.manifest_path = out.bundle_dir / "manifest.json";
-    fs::create_directories(out.bundle_dir / "Data/graphics");
+    const fs::path graphics = out.bundle_dir / "Data" / "graphics";
+    fs::create_directories(graphics);
     fs::create_directories(out.bundle_dir / "backups");
 
     auto fixture = test::BuildGfxSheetTestRom();
@@ -225,7 +226,7 @@ class ProjectOpenResilienceTest : public ::testing::Test {
     out.rom_hashes = util::ComputeRomIdentityHashes(fixture.bytes.data(),
                                                     fixture.bytes.size());
 
-    WriteText(out.bundle_dir / "backups/rom_backup_1.sfc", "backup");
+    WriteText(out.bundle_dir / "backups" / "rom_backup_1.sfc", "backup");
 
     Json spec = {{"schema_version", 2},
                  {"start", "0x40D000"},
@@ -235,16 +236,18 @@ class ProjectOpenResilienceTest : public ::testing::Test {
     const std::vector<uint8_t> pixels(4096, 2);
     for (int id : {0xDF, 0xFE}) {
       const std::string txt_name = std::to_string(id) + ".txt";
-      WriteText(out.bundle_dir / "Data/graphics" / txt_name,
-                core::GfxSheetSource::EncodeText(pixels));
+      WriteText(graphics / txt_name, core::GfxSheetSource::EncodeText(pixels));
       spec["sheets"].push_back(
           {{"global_sheet", id},
            {"source", txt_name},
            {"decoded_sha256", core::GfxSheetSource::DecodedSha256(pixels)},
            {"why", "Project open resilience fixture"}});
     }
-    out.spec_path = out.bundle_dir / "Data/graphics/source_sprite_sheets.json";
-    WriteText(out.spec_path, spec.dump(2) + "\n");
+    const fs::path spec_file = graphics / "source_sprite_sheets.json";
+    WriteText(spec_file, spec.dump(2) + "\n");
+    std::error_code canonical_ec;
+    out.spec_path = fs::canonical(spec_file, canonical_ec);
+    EXPECT_FALSE(canonical_ec) << spec_file << " " << canonical_ec.message();
     out.spec_sha1 = core::GfxSheetSource::SpecSha1(ReadText(out.spec_path));
 
     const std::string effective_hash = expected_hash_override.empty()
