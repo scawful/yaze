@@ -167,8 +167,9 @@ std::vector<std::string> SplitLines(const std::string& text) {
 class ProjectOpenResilienceTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    const fs::path raw_root =
-        yaze::test::UniqueTempPath("yaze_project_open_resilience");
+    // A native-save backup sibling appends ".yaze-backup-" and 32 hex
+    // digits. That exceeds MAX_PATH when this root uses a long stem.
+    const fs::path raw_root = yaze::test::UniqueTempPath("por");
     ASSERT_TRUE(fs::create_directories(raw_root));
     root_ = fs::canonical(raw_root);
 
