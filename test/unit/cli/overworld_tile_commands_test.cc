@@ -3054,7 +3054,8 @@ TEST_P(OverworldEndpointPlanTest, GetEntranceAdmitsRevision5OnlyWhenExplicit) {
   const auto inspect = [&](bool opt_in, std::string* out) {
     Rom rom;
     EXPECT_TRUE(rom.LoadFromFile(input_.string()).ok());
-    std::vector<std::string> args = {"--entrance=0x62", "--format=json"};
+    // Row 0x62 stores entrance id 0x29. Lookup is by entrance id.
+    std::vector<std::string> args = {"--entrance=0x29", "--format=json"};
     if (opt_in)
       args.push_back("--experimental-page-tile16");
     handlers::OverworldGetEntranceCommandHandler handler;
