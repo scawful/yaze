@@ -4,6 +4,7 @@
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/core/ui_helpers.h"
 #include "util/i18n/tr.h"
 #include "zelda3/overworld/overworld_item.h"
 
@@ -141,7 +142,7 @@ void OverworldEditor::DrawItemInsertPopup() {
   const int target_map =
       item_insert_target_ ? item_insert_target_->map_id : current_map_;
   if (target_map >= 0xA0 && target_map < 0xC0) {
-    ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+    ImGui::TextColored(gui::GetErrorColor(),
                        "Item Placement Unavailable ($%02X)", target_map);
     ImGui::TextWrapped(
         "Persistent event storage (SRAM $7EF000-$7EF4FF) is not yet allocated "

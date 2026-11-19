@@ -94,26 +94,26 @@ void SpriteEditorPanel::DrawInWorkbench() {
       room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
   if (ImGui::BeginChild("##SpriteLibrary", ImVec2(0, 0),
                         ImGuiChildFlags_None)) {
-    ImGui::BeginDisabled(!can_place);
-    for (const auto& [id, name] : entries) {
-      ImGui::PushID(id);
-      const bool picked = workbench::DrawDungeonBrowserRow(
-          id, name, selected_sprite_id_ == id,
-          [&, id = id](ImVec2 pos, ImVec2 size) {
-            const auto& preview = GetOrCreateSpritePreview(id, room);
-            return DungeonRenderingHelpers::DrawSpritePreview(
-                ImGui::GetWindowDrawList(), preview.pixels, preview.bounds, pos,
-                ImVec2(pos.x + size.x, pos.y + size.y), colors);
-          });
-      gui::AutoRegisterLastItem("selectable",
-                                absl::StrFormat("place_sprite_%02X", id));
-      if (picked && can_place) {
-        selected_sprite_id_ = id;
-        canvas_viewer_->object_interaction().SetSpritePlacementMode(true, id);
+    {
+      gui::DisabledScope disabled_place(!can_place);
+      for (const auto& [id, name] : entries) {
+        gui::IdScope sprite_scope(id);
+        const bool picked = workbench::DrawDungeonBrowserRow(
+            id, name, selected_sprite_id_ == id,
+            [&, id = id](ImVec2 pos, ImVec2 size) {
+              const auto& preview = GetOrCreateSpritePreview(id, room);
+              return DungeonRenderingHelpers::DrawSpritePreview(
+                  ImGui::GetWindowDrawList(), preview.pixels, preview.bounds,
+                  pos, ImVec2(pos.x + size.x, pos.y + size.y), colors);
+            });
+        gui::AutoRegisterLastItem("selectable",
+                                  absl::StrFormat("place_sprite_%02X", id));
+        if (picked && can_place) {
+          selected_sprite_id_ = id;
+          canvas_viewer_->object_interaction().SetSpritePlacementMode(true, id);
+        }
       }
-      ImGui::PopID();
     }
-    ImGui::EndDisabled();
     if (entries.empty())
       ImGui::TextDisabled("No matches");
   }
@@ -255,59 +255,60 @@ void SpriteEditorPanel::DrawSpriteSelector(bool show_room_sprites) {
         room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
 
-    ImGui::BeginDisabled(!can_place);
-    for (int id = 0; id < 256; ++id) {
-      if (!MatchesFilter(id))
-        continue;
-      const std::string name = SpriteName(id);
-      ImGui::PushID(id);
+    {
+      gui::DisabledScope disabled_place(!can_place);
+      for (int id = 0; id < 256; ++id) {
+        if (!MatchesFilter(id))
+          continue;
+        const std::string name = SpriteName(id);
+        gui::IdScope sprite_scope(id);
 
-      const float row_height = 28.0f;
-      const ImVec2 p0 = ImGui::GetCursorScreenPos();
-      const bool is_selected = selected_sprite_id_ == id;
-      const bool selected =
-          ImGui::Selectable("##row", is_selected, 0, ImVec2(0, row_height));
-      gui::AutoRegisterLastItem("selectable",
-                                absl::StrFormat("place_sprite_%02X", id));
-      if (selected) {
-        selected_sprite_id_ = id;
-        canvas_viewer_->object_interaction().SetSpritePlacementMode(true, id);
+        const float row_height = 28.0f;
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        const bool is_selected = selected_sprite_id_ == id;
+        const bool selected =
+            ImGui::Selectable("##row", is_selected, 0, ImVec2(0, row_height));
+        gui::AutoRegisterLastItem("selectable",
+                                  absl::StrFormat("place_sprite_%02X", id));
+        if (selected) {
+          selected_sprite_id_ = id;
+          canvas_viewer_->object_interaction().SetSpritePlacementMode(true, id);
+        }
+
+        const auto& preview = GetOrCreateSpritePreview(id, room);
+        const ImVec2 preview_min(p0.x + 4.0f, p0.y + 2.0f);
+        const ImVec2 preview_max(p0.x + 28.0f, p0.y + 26.0f);
+        bool drew_preview = false;
+        if (preview.bounds.w > 0 && preview.bounds.h > 0 &&
+            !preview.pixels.empty()) {
+          drew_preview = DungeonRenderingHelpers::DrawSpritePreview(
+              draw_list, preview.pixels, preview.bounds, preview_min,
+              preview_max, sprite_colors);
+        }
+        if (!drew_preview) {
+          draw_list->AddRect(preview_min, preview_max,
+                             ImGui::GetColorU32(theme.agent.status_inactive),
+                             2.0f);
+          draw_list->AddText(ImVec2(preview_min.x + 5.0f, preview_min.y + 4.0f),
+                             ImGui::GetColorU32(theme.agent.status_inactive),
+                             ICON_MD_CATEGORY);
+        }
+
+        const std::string label = absl::StrFormat("%02X  %s", id, name);
+        ImGui::LogText("%s\n", label.c_str());
+        draw_list->AddText(
+            ImVec2(p0.x + 34.0f, p0.y + 6.0f),
+            ImGui::GetColorU32(is_selected ? theme.text_primary
+                                           : theme.text_secondary),
+            label.c_str());
+
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+          ImGui::SetTooltip("%s (%02X)\n%s", name.c_str(), id,
+                            can_place
+                                ? "Click, then click the room to place."
+                                : "Select an editable room to place sprites.");
       }
-
-      const auto& preview = GetOrCreateSpritePreview(id, room);
-      const ImVec2 preview_min(p0.x + 4.0f, p0.y + 2.0f);
-      const ImVec2 preview_max(p0.x + 28.0f, p0.y + 26.0f);
-      bool drew_preview = false;
-      if (preview.bounds.w > 0 && preview.bounds.h > 0 &&
-          !preview.pixels.empty()) {
-        drew_preview = DungeonRenderingHelpers::DrawSpritePreview(
-            draw_list, preview.pixels, preview.bounds, preview_min, preview_max,
-            sprite_colors);
-      }
-      if (!drew_preview) {
-        draw_list->AddRect(preview_min, preview_max,
-                           ImGui::GetColorU32(theme.agent.status_inactive),
-                           2.0f);
-        draw_list->AddText(ImVec2(preview_min.x + 5.0f, preview_min.y + 4.0f),
-                           ImGui::GetColorU32(theme.agent.status_inactive),
-                           ICON_MD_CATEGORY);
-      }
-
-      const std::string label = absl::StrFormat("%02X  %s", id, name);
-      ImGui::LogText("%s\n", label.c_str());
-      draw_list->AddText(ImVec2(p0.x + 34.0f, p0.y + 6.0f),
-                         ImGui::GetColorU32(is_selected ? theme.text_primary
-                                                        : theme.text_secondary),
-                         label.c_str());
-
-      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s (%02X)\n%s", name.c_str(), id,
-                          can_place
-                              ? "Click, then click the room to place."
-                              : "Select an editable room to place sprites.");
-      ImGui::PopID();
     }
-    ImGui::EndDisabled();
   }
   ImGui::EndChild();
 }
@@ -369,7 +370,7 @@ void SpriteEditorPanel::DrawRoomSprites() {
     const auto& sprite = sprites[i];
     bool is_selected = (selected_sprite_list_index == static_cast<int>(i));
 
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope sprite_scope(static_cast<int>(i));
 
     const float row_height = 24.0f;
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -421,8 +422,6 @@ void SpriteEditorPanel::DrawRoomSprites() {
     draw_list->AddText(ImVec2(pos_x, p0.y + 4.0f),
                        ImGui::GetColorU32(theme.text_secondary),
                        pos_text.c_str());
-
-    ImGui::PopID();
   }
   ImGui::EndChild();
 }

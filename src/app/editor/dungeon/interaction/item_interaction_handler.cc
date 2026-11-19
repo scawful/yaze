@@ -169,13 +169,14 @@ void ItemInteractionHandler::DrawSelectionHighlight() {
   const ImVec2 size = transform.RoomSizeToScreen(ImVec2(16, 16));
 
   // Animated selection
-  static float pulse = 0.0f;
-  pulse += ImGui::GetIO().DeltaTime * 3.0f;
-  float alpha = 0.5f + 0.3f * sinf(pulse);
+  const float pulse = static_cast<float>(ImGui::GetTime() * 3.0);
+  const float alpha = 0.5f + 0.3f * sinf(pulse);
 
-  ImU32 color = IM_COL32(255, 255, 0, 180);  // Yellow
-  ImU32 fill_color =
-      (color & 0x00FFFFFF) | (static_cast<ImU32>(alpha * 100) << 24);
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 color = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.item_color.WithAlpha(0.7f)));
+  const ImU32 fill_color = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.item_color.WithAlpha(alpha * 0.4f)));
 
   draw_list->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y),
                            fill_color);
@@ -184,7 +185,10 @@ void ItemInteractionHandler::DrawSelectionHighlight() {
 
   // Draw label
   ImVec2 text_pos(pos.x, pos.y - 14 * scale);
-  draw_list->AddText(text_pos, IM_COL32(255, 255, 255, 220), "Item");
+  draw_list->AddText(text_pos,
+                     ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                         theme.text_primary.WithAlpha(0.86f))),
+                     "Item");
 }
 
 std::optional<size_t> ItemInteractionHandler::GetEntityAtPosition(

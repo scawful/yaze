@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include "absl/strings/str_format.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -283,7 +284,7 @@ void CollaborationPanel::RenderProposalsTab() {
 
 void CollaborationPanel::RenderRomSyncEntry(const RomSyncEntry& entry,
                                             int index) {
-  ImGui::PushID(index);
+  IdScope entry_id(index);
 
   // Status indicator
   ImVec4 status_color;
@@ -320,12 +321,11 @@ void CollaborationPanel::RenderRomSyncEntry(const RomSyncEntry& entry,
   }
 
   ImGui::Separator();
-  ImGui::PopID();
 }
 
 void CollaborationPanel::RenderSnapshotEntry(const SnapshotEntry& entry,
                                              int index) {
-  ImGui::PushID(index);
+  IdScope snapshot_id(index);
 
   ImGui::BeginGroup();
 
@@ -357,13 +357,11 @@ void CollaborationPanel::RenderSnapshotEntry(const SnapshotEntry& entry,
   }
 
   ImGui::EndGroup();
-
-  ImGui::PopID();
 }
 
 void CollaborationPanel::RenderProposalEntry(const ProposalEntry& entry,
                                              int index) {
-  ImGui::PushID(index);
+  IdScope proposal_id(index);
 
   // Status icon and color
   const char* icon = GetProposalStatusIcon(entry.status);
@@ -408,7 +406,6 @@ void CollaborationPanel::RenderProposalEntry(const ProposalEntry& entry,
   }
 
   ImGui::Separator();
-  ImGui::PopID();
 }
 
 void CollaborationPanel::AddRomSync(const RomSyncEntry& entry) {
@@ -582,7 +579,7 @@ void CollaborationPanel::RenderApprovalTab() {
 
 void CollaborationPanel::RenderVersionSnapshot(const net::RomSnapshot& snapshot,
                                                int index) {
-  ImGui::PushID(index);
+  IdScope snapshot_id(index);
 
   // Icon based on type
   const char* icon;
@@ -640,12 +637,11 @@ void CollaborationPanel::RenderVersionSnapshot(const net::RomSnapshot& snapshot,
   }
 
   ImGui::Separator();
-  ImGui::PopID();
 }
 
 void CollaborationPanel::RenderApprovalProposal(
     const net::ProposalApprovalManager::ApprovalStatus& status, int index) {
-  ImGui::PushID(index);
+  IdScope approval_id(index);
 
   // Status indicator
   ImGui::TextColored(colors_.proposal_pending, "[⏳]");
@@ -698,7 +694,6 @@ void CollaborationPanel::RenderApprovalProposal(
   }
 
   ImGui::Separator();
-  ImGui::PopID();
 }
 
 }  // namespace gui

@@ -6,6 +6,8 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/plots/implot_support.h"
 #include "imgui/imgui.h"
 #include "implot.h"
@@ -124,37 +126,35 @@ void SampleEditorView::DrawProperties(MusicSample& sample) {
   int loop_block = sample.loop_point / 9;
   int max_block = std::max(0, blocks - 1);
 
-  if (loops) {
-    if (ImGui::SliderInt(tr("Loop Start (Block)"), &loop_block, 0, max_block)) {
+  {
+    gui::DisabledScope disabled_loop(!loops);
+    if (ImGui::SliderInt(tr("Loop Start (Block)"), &loop_block, 0, max_block) &&
+        loops) {
       sample.loop_point = loop_block * 9;
       changed = true;
     }
+  }
+  if (loops) {
     ImGui::TextDisabled(tr("Offset: $%04X bytes"), sample.loop_point);
     ImGui::TextDisabled(tr("Sample: %d"), loop_block * 16);
-  } else {
-    ImGui::BeginDisabled();
-    ImGui::SliderInt(tr("Loop Start (Block)"), &loop_block, 0, max_block);
-    ImGui::EndDisabled();
   }
 
   ImGui::Spacing();
   ImGui::Separator();
 
-  if (on_preview_) {
-    if (ImGui::Button(ICON_MD_PLAY_ARROW " Preview Sample")) {
+  {
+    gui::DisabledScope disabled_preview(!on_preview_);
+    if (ImGui::Button(ICON_MD_PLAY_ARROW " Preview Sample") && on_preview_) {
       on_preview_(selected_sample_index_);
     }
+  }
+  if (on_preview_) {
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
           tr("Play this sample at default pitch (requires ROM loaded)"));
     }
-  } else {
-    ImGui::BeginDisabled();
-    ImGui::Button(ICON_MD_PLAY_ARROW " Preview Sample");
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip(tr("Preview not available - load a ROM first"));
-    }
+  } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(tr("Preview not available - load a ROM first"));
   }
 
   if (changed && on_edit_) {
@@ -200,10 +200,13 @@ void SampleEditorView::DrawWaveform(const MusicSample& sample) {
 
     // Draw Loop Point
     if (sample.loops) {
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
       double loop_sample = (sample.loop_point / 9.0) * 16.0;
-      ImPlot::TagX(loop_sample, ImVec4(0, 1, 0, 1), "Loop Start");
+      ImPlot::TagX(loop_sample, gui::ConvertColorToImVec4(theme.success),
+                   "Loop Start");
       ImPlotSpec loop_spec;
-      loop_spec.LineColor = ImVec4(0, 1, 0, 0.5);
+      loop_spec.LineColor =
+          gui::ConvertColorToImVec4(theme.success.WithAlpha(0.5f));
       double loop_x[] = {loop_sample, loop_sample};
       double loop_y[] = {-1.0, 1.0};
       ImPlot::PlotLine("Loop", loop_x, loop_y, 2, loop_spec);

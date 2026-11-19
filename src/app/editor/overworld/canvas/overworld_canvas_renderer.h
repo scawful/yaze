@@ -210,6 +210,11 @@ class OverworldCanvasRenderer {
   int tile16_counted_parent_ = -1;
   std::vector<int> tile16_usage_counts_;
   char tile16_area_search_[64] = {};
+  int area_size_map_index_ = -1;
+  int last_map_area_size_ = 0;
+  int selected_area_size_ = 0;
+  bool properties_initialized_ = false;
+  bool show_gfx_group_editor_ = false;
 };
 
 }  // namespace editor

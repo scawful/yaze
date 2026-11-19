@@ -6,6 +6,8 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/plots/implot_support.h"
 #include "imgui/imgui.h"
 #include "implot.h"
@@ -83,21 +85,19 @@ void InstrumentEditorView::DrawProperties(MusicInstrument& instrument,
   }
 
   ImGui::SameLine();
-  if (on_preview_) {
-    if (ImGui::Button(ICON_MD_PLAY_ARROW " Preview")) {
+  {
+    gui::DisabledScope disabled_preview(!on_preview_);
+    if (ImGui::Button(ICON_MD_PLAY_ARROW " Preview") && on_preview_) {
       on_preview_(selected_instrument_index_);
     }
+  }
+  if (on_preview_) {
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
           tr("Play a C4 note with this instrument (requires ROM loaded)"));
     }
-  } else {
-    ImGui::BeginDisabled();
-    ImGui::Button(ICON_MD_PLAY_ARROW " Preview");
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip(tr("Preview not available - load a ROM first"));
-    }
+  } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(tr("Preview not available - load a ROM first"));
   }
 
   // Sample Selection
@@ -260,7 +260,10 @@ void InstrumentEditorView::DrawAdsrGraph(const MusicInstrument& instrument) {
                      static_cast<int>(plot_x_.size()));
 
     // Mark phases
-    ImPlot::TagX(attack_time, ImVec4(1, 1, 0, 0.5), "Decay Start");
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    ImPlot::TagX(attack_time,
+                 gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.5f)),
+                 "Decay Start");
 
     ImPlot::EndPlot();
   }

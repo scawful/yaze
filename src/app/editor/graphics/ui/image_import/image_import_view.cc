@@ -11,6 +11,7 @@
 #include "app/gfx/types/snes_color.h"
 #include "app/gfx/util/palette_manager.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -94,11 +95,12 @@ absl::Status ImageImportView::Update() {
   }
   ImGui::SameLine();
   const bool clipboard = util::ImageClipboardSupported();
-  ImGui::BeginDisabled(!clipboard);
-  if (ImGui::Button(ICON_MD_CONTENT_PASTE " Paste from clipboard")) {
-    Load(util::GetClipboardPng(), "clipboard");
+  {
+    gui::DisabledScope disabled_paste(!clipboard);
+    if (ImGui::Button(ICON_MD_CONTENT_PASTE " Paste from clipboard")) {
+      Load(util::GetClipboardPng(), "clipboard");
+    }
   }
-  ImGui::EndDisabled();
   HOVER_HINT(
       clipboard
           ? "Reads the clipboard image. An indexed PNG keeps its indices; a "
@@ -201,11 +203,12 @@ void ImageImportView::DrawSaveButtons() {
   }
   HOVER_HINT("SNES 4bpp tiles, 32 bytes per 8x8 tile, tiles row-major.");
   ImGui::SameLine();
-  ImGui::BeginDisabled(image.max_index > 7);
-  if (ImGui::Button(ICON_MD_SAVE " Save 3bpp .bin")) {
-    save(EncodeImportedSheetTiles(image, 3), "import_3bpp", "bin");
+  {
+    gui::DisabledScope disabled_3bpp(image.max_index > 7);
+    if (ImGui::Button(ICON_MD_SAVE " Save 3bpp .bin")) {
+      save(EncodeImportedSheetTiles(image, 3), "import_3bpp", "bin");
+    }
   }
-  ImGui::EndDisabled();
   HOVER_HINT(image.max_index > 7
                  ? "The art uses indices above 7, which 3bpp cannot hold."
                  : "SNES 3bpp tiles, 24 bytes per 8x8 tile, tiles row-major.");
@@ -224,33 +227,34 @@ void ImageImportView::DrawWriteIntoSheet() {
       gfx::Arena::Get().gfx_sheets_owner() == state_->game_data;
   const bool fits = image.width == kSheetWidth &&
                     image.height == kSheetHeight && image.max_index <= 7;
-  ImGui::BeginDisabled(!arena_is_ours || !fits);
-  const std::string label = absl::StrFormat(
-      ICON_MD_FILE_UPLOAD " Write into sheet 0x%02X###ImageImportWrite",
-      sheet_id);
-  if (ImGui::Button(label.c_str())) {
-    zelda3::SheetPalette palette{};
-    for (size_t i = 0; i < palette.size() && i < image.palette.size(); ++i) {
-      palette[i] = {image.palette[i][0], image.palette[i][1],
-                    image.palette[i][2]};
+  {
+    gui::DisabledScope disabled_write(!arena_is_ours || !fits);
+    const std::string label = absl::StrFormat(
+        ICON_MD_FILE_UPLOAD " Write into sheet 0x%02X###ImageImportWrite",
+        sheet_id);
+    if (ImGui::Button(label.c_str())) {
+      zelda3::SheetPalette palette{};
+      for (size_t i = 0; i < palette.size() && i < image.palette.size(); ++i) {
+        palette[i] = {image.palette[i][0], image.palette[i][1],
+                      image.palette[i][2]};
+      }
+      const auto& sheets = gfx::Arena::Get().gfx_sheets();
+      const std::vector<uint8_t> pixels = sheet_id < sheets.size()
+                                              ? sheets[sheet_id].vector()
+                                              : std::vector<uint8_t>{};
+      auto png = EncodeImportedSheetPng(image);
+      auto preview =
+          png.ok() ? PreviewSheetPngImport(sheet_id, pixels, *png, palette)
+                   : absl::StatusOr<SheetPngImportPreview>(png.status());
+      const absl::Status status =
+          preview.ok() ? ApplySheetPngImport(*preview, *state_, undo_manager_)
+                       : preview.status();
+      SetStatus(status.ok() ? "Wrote " + DescribeSheetPngImport(*preview) +
+                                  "; undo reverts it, Save writes the ROM"
+                            : std::string(status.message()),
+                !status.ok());
     }
-    const auto& sheets = gfx::Arena::Get().gfx_sheets();
-    const std::vector<uint8_t> pixels = sheet_id < sheets.size()
-                                            ? sheets[sheet_id].vector()
-                                            : std::vector<uint8_t>{};
-    auto png = EncodeImportedSheetPng(image);
-    auto preview = png.ok()
-                       ? PreviewSheetPngImport(sheet_id, pixels, *png, palette)
-                       : absl::StatusOr<SheetPngImportPreview>(png.status());
-    const absl::Status status =
-        preview.ok() ? ApplySheetPngImport(*preview, *state_, undo_manager_)
-                     : preview.status();
-    SetStatus(status.ok() ? "Wrote " + DescribeSheetPngImport(*preview) +
-                                "; undo reverts it, Save writes the ROM"
-                          : std::string(status.message()),
-              !status.ok());
   }
-  ImGui::EndDisabled();
   HOVER_HINT(
       !arena_is_ours
           ? "The sheets in memory belong to another open ROM."
@@ -290,11 +294,12 @@ void ImageImportView::DrawPaletteImport() {
                       " Import colors 1-%d into %s palette %d row "
                       "%d...###ImageImportPalette",
                       count, chosen.group, chosen.palette, chosen.row);
-  ImGui::BeginDisabled(!slots.ok() || count < 1);
-  if (ImGui::Button(label.c_str())) {
-    ImGui::OpenPopup("Import palette colors?###ImageImportPaletteConfirm");
+  {
+    gui::DisabledScope disabled_import(!slots.ok() || count < 1);
+    if (ImGui::Button(label.c_str())) {
+      ImGui::OpenPopup("Import palette colors?###ImageImportPaletteConfirm");
+    }
   }
-  ImGui::EndDisabled();
   if (!slots.ok()) {
     ImGui::TextColored(gui::GetWarningColor(), "%s",
                        std::string(slots.status().message()).c_str());

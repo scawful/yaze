@@ -522,7 +522,7 @@ void ObjectCoveragePanel::DrawAutomaticCheck() {
   if (!ImGui::CollapsingHeader(tr("Automatic check against the game"))) {
     return;
   }
-  ImGui::PushID("ObjectCoverageAuto");
+  gui::IdScope auto_scope("ObjectCoverageAuto");
   const std::string& dir = evidence_.capture_dir();
   ImGui::TextWrapped("%s %s", tr("Game captures:"),
                      dir.empty() ? tr("none chosen") : dir.c_str());
@@ -565,7 +565,6 @@ void ObjectCoveragePanel::DrawAutomaticCheck() {
   }
 
   DrawAutomaticCheckResults();
-  ImGui::PopID();
 }
 
 // Summary of the last automatic check, its errors, and the buttons that turn
@@ -603,11 +602,12 @@ void ObjectCoveragePanel::DrawAutomaticCheckResults() {
     const std::string broken_label =
         absl::StrFormat("%s %s (%d)", ICON_MD_CLOSE,
                         tr("Mark differences as Broken"), propose_broken);
-    ImGui::BeginDisabled(propose_verified == 0);
-    if (ImGui::Button(verified_label.c_str())) {
-      ApplyAutomaticVerdicts(ObjectEvidenceState::kVerified);
+    {
+      gui::DisabledScope disabled_verified(propose_verified == 0);
+      if (ImGui::Button(verified_label.c_str())) {
+        ApplyAutomaticVerdicts(ObjectEvidenceState::kVerified);
+      }
     }
-    ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip(
           "%s", tr("Sets \"Matches game\" on unchecked objects whose every "
@@ -615,11 +615,12 @@ void ObjectCoveragePanel::DrawAutomaticCheckResults() {
                    "left alone."));
     }
     SameLineIfFits(ButtonWidth(broken_label.c_str()), right_edge);
-    ImGui::BeginDisabled(propose_broken == 0);
-    if (ImGui::Button(broken_label.c_str())) {
-      ApplyAutomaticVerdicts(ObjectEvidenceState::kReproduced);
+    {
+      gui::DisabledScope disabled_broken(propose_broken == 0);
+      if (ImGui::Button(broken_label.c_str())) {
+        ApplyAutomaticVerdicts(ObjectEvidenceState::kReproduced);
+      }
     }
-    ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip(
           "%s", tr("Sets \"Broken\" on unchecked objects with any differing "
@@ -731,7 +732,7 @@ void ObjectCoveragePanel::DrawObjectTable(float height) {
     for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
       const int object_id = rows[static_cast<size_t>(row)];
       ImGui::TableNextRow();
-      ImGui::PushID(object_id);
+      gui::IdScope object_scope(object_id);
 
       ImGui::TableSetColumnIndex(0);
       const bool selected = selected_object_ == object_id;
@@ -802,7 +803,6 @@ void ObjectCoveragePanel::DrawObjectTable(float height) {
         ImGui::TextColored(StateColor(state), "%s",
                            ObjectEvidenceStateLabel(state));
       }
-      ImGui::PopID();
     }
   }
   ImGui::EndTable();
@@ -955,7 +955,7 @@ void ObjectCoveragePanel::DrawObjectOccurrences(int object_id) {
               usage_.RoomCountFor(object_id));
   for (size_t i = 0; i < occurrences->size(); ++i) {
     const ObjectOccurrence& occurrence = (*occurrences)[i];
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope occ_scope(static_cast<int>(i));
     if (ImGui::SmallButton(tr("Go"))) {
       GoToOccurrence(object_id, occurrence);
     }
@@ -980,7 +980,6 @@ void ObjectCoveragePanel::DrawObjectOccurrences(int object_id) {
                 .c_str());
       }
     }
-    ImGui::PopID();
   }
 }
 

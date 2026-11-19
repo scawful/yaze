@@ -11,6 +11,7 @@
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/plots/implot_support.h"
@@ -217,15 +218,16 @@ void PolyhedralEditorPanel::Draw(bool* p_open) {
     }
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(!dirty_);
-  if (ImGui::Button(ICON_MD_SAVE " Save 3D objects")) {
-    auto status = SaveShapes();
-    if (!status.ok()) {
-      ImGui::TextColored(gui::GetErrorColor(), tr("Save failed: %s"),
-                         status.message().data());
+  {
+    gui::DisabledScope disabled_save(!dirty_);
+    if (ImGui::Button(ICON_MD_SAVE " Save 3D objects")) {
+      auto status = SaveShapes();
+      if (!status.ok()) {
+        ImGui::TextColored(gui::GetErrorColor(), tr("Save failed: %s"),
+                           status.message().data());
+      }
     }
   }
-  ImGui::EndDisabled();
 
   if (shapes_.empty()) {
     ImGui::TextUnformatted(tr("No polyhedral shapes found."));
@@ -273,11 +275,12 @@ absl::Status PolyhedralEditorPanel::Update() {
     RETURN_IF_ERROR(LoadShapes());
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(!dirty_);
-  if (ImGui::Button(ICON_MD_SAVE " Save 3D objects")) {
-    RETURN_IF_ERROR(SaveShapes());
+  {
+    gui::DisabledScope disabled_save(!dirty_);
+    if (ImGui::Button(ICON_MD_SAVE " Save 3D objects")) {
+      RETURN_IF_ERROR(SaveShapes());
+    }
   }
-  ImGui::EndDisabled();
 
   if (shapes_.empty()) {
     ImGui::TextUnformatted(tr("No polyhedral shapes found."));
@@ -326,7 +329,7 @@ void PolyhedralEditorPanel::DrawVertexList(PolyShape& shape) {
   }
 
   for (size_t i = 0; i < shape.vertices.size(); ++i) {
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope vertex_scope(static_cast<int>(i));
     const bool is_selected = static_cast<int>(i) == selected_vertex_;
     std::string label = absl::StrFormat("Vertex %zu", i);
     if (ImGui::Selectable(label.c_str(), is_selected)) {
@@ -343,7 +346,6 @@ void PolyhedralEditorPanel::DrawVertexList(PolyShape& shape) {
       shape.vertices[i].z = Clamp(coords[2], -127, 127);
       dirty_ = true;
     }
-    ImGui::PopID();
   }
 }
 
@@ -355,7 +357,7 @@ void PolyhedralEditorPanel::DrawFaceList(PolyShape& shape) {
 
   ImGui::TextUnformatted(tr("Faces (vertex indices + shade)"));
   for (size_t i = 0; i < shape.faces.size(); ++i) {
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope face_scope(static_cast<int>(i));
     ImGui::Text(tr("Face %zu"), i);
     ImGui::SameLine();
     int shade = shape.faces[i].shade;
@@ -381,7 +383,6 @@ void PolyhedralEditorPanel::DrawFaceList(PolyShape& shape) {
         dirty_ = true;
       }
     }
-    ImGui::PopID();
   }
 }
 

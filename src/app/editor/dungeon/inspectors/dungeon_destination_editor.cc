@@ -9,6 +9,7 @@
 #include "app/editor/dungeon/dungeon_room_edit.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/input.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room_collision.h"
@@ -98,8 +99,8 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
     return;
   }
   gui::AutoWidgetScope scope("Dungeon/Destinations");
-  ImGui::PushID(&viewer);
-  ImGui::PushID(room_id);
+  gui::IdScope viewer_scope(&viewer);
+  gui::IdScope room_scope(room_id);
   auto* storage = ImGui::GetStateStorage();
   const auto route_key = ImGui::GetID("DestinationRoute");
   int route = storage->GetInt(route_key, 0);
@@ -123,16 +124,18 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
     storage->SetInt(inspect_key,
                     storage->GetBool(auto_route_key, false) ? 4 : 0);
   }
-  ImGui::BeginDisabled(selection.size() != 1 || !room->rom() ||
-                       room->has_custom_collision());
-  const bool inspect = ImGui::Button("Find selected stair slot", ImVec2(-1, 0));
-  gui::AutoRegisterLastItem("button", "FindStairSlot");
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip(
-        "Select a staircase object to find its header slot. Editing a "
-        "destination does not place a stair or create a return link.");
+  bool inspect = false;
+  {
+    gui::DisabledScope disabled_stair(selection.size() != 1 || !room->rom() ||
+                                      room->has_custom_collision());
+    inspect = ImGui::Button("Find selected stair slot", ImVec2(-1, 0));
+    gui::AutoRegisterLastItem("button", "FindStairSlot");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "Select a staircase object to find its header slot. Editing a "
+          "destination does not place a stair or create a return link.");
+    }
   }
-  ImGui::EndDisabled();
   if (inspect) {
     // Explicit inspection avoids replaying the room on every ImGui frame.
     auto input = zelda3::MakeRoomCollisionInput(*room);
@@ -197,7 +200,7 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
     ImGui::TableSetupColumn("##Open", ImGuiTableColumnFlags_WidthFixed, 22.0f);
     ImGui::TableHeadersRow();
     for (int row = 0; row < 5; ++row) {
-      ImGui::PushID(row);
+      gui::IdScope row_scope(row);
       const bool pit = row == 0;
       const int index = pit ? 0 : row - 1;
       const auto room_field = pit ? RoomMetadataField::kHolewarp
@@ -225,57 +228,58 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
       else
         ImGui::Text("Stair %d", row);
       ImGui::TableNextColumn();
-      ImGui::BeginDisabled(!editable);
-      ImGui::SetNextItemWidth(-1);
-      int requested = destination;
-      if (gui::InputScalarDeferred(
-              "##DestinationRoom", ImGuiDataType_S32, &requested, "%02X",
-              ImGuiInputTextFlags_CharsHexadecimal,
-              {reinterpret_cast<uintptr_t>(viewer.rooms()),
-               static_cast<uint64_t>(room_id), static_cast<uint64_t>(row)})) {
-        if (edit(room_field, requested))
-          destination = requested;
-      }
-      gui::AutoRegisterLastItem("input_hex", absl::StrFormat("Room/%d", row));
-      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip(
-            "Destination room byte (hex 00-FF); stays on page %s.",
-            room_id >= 0x100 ? "1xx" : "0xx");
-      }
-      ImGui::TableNextColumn();
-      const auto plane_label = plane >= 0 && plane < 3
-                                   ? std::string(planes[plane])
-                                   : absl::StrFormat("%02X Unmapped", plane);
-      ImGui::SetNextItemWidth(-1);
-      const bool open =
-          ImGui::BeginCombo("##DestinationPlane", plane_label.c_str());
-      gui::AutoRegisterLastItem("combo", absl::StrFormat("Plane/%d", row));
-      if (open) {
-        for (int value = 0; value < 3; ++value) {
-          if (ImGui::Selectable(planes[value], plane == value))
-            edit(plane_field, value);
-          gui::AutoRegisterLastItem("selectable",
-                                    absl::StrFormat("Plane/%d/%d", row, value));
+      {
+        gui::DisabledScope disabled_edit(!editable);
+        ImGui::SetNextItemWidth(-1);
+        int requested = destination;
+        if (gui::InputScalarDeferred(
+                "##DestinationRoom", ImGuiDataType_S32, &requested, "%02X",
+                ImGuiInputTextFlags_CharsHexadecimal,
+                {reinterpret_cast<uintptr_t>(viewer.rooms()),
+                 static_cast<uint64_t>(room_id), static_cast<uint64_t>(row)})) {
+          if (edit(room_field, requested))
+            destination = requested;
         }
-        ImGui::EndCombo();
+        gui::AutoRegisterLastItem("input_hex", absl::StrFormat("Room/%d", row));
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip(
+              "Destination room byte (hex 00-FF); stays on page %s.",
+              room_id >= 0x100 ? "1xx" : "0xx");
+        }
+        ImGui::TableNextColumn();
+        const auto plane_label = plane >= 0 && plane < 3
+                                     ? std::string(planes[plane])
+                                     : absl::StrFormat("%02X Unmapped", plane);
+        ImGui::SetNextItemWidth(-1);
+        const bool open =
+            ImGui::BeginCombo("##DestinationPlane", plane_label.c_str());
+        gui::AutoRegisterLastItem("combo", absl::StrFormat("Plane/%d", row));
+        if (open) {
+          for (int value = 0; value < 3; ++value) {
+            if (ImGui::Selectable(planes[value], plane == value))
+              edit(plane_field, value);
+            gui::AutoRegisterLastItem(
+                "selectable", absl::StrFormat("Plane/%d/%d", row, value));
+          }
+          ImGui::EndCombo();
+        }
       }
-      ImGui::EndDisabled();
       ImGui::TableNextColumn();
       // $01C31F/$01C322: the header stores one byte and retains this room's page.
       const int destination_room =
           zelda3::ResolveHeaderDestinationRoom(room_id, destination);
-      ImGui::BeginDisabled(!viewer.CanNavigateRooms());
-      if (ImGui::Button(">", ImVec2(-1, 0)))
-        navigate_to = destination_room;
-      gui::AutoRegisterLastItem("button", absl::StrFormat("Open/%d", row));
-      ImGui::EndDisabled();
+      {
+        gui::DisabledScope disabled_nav(!viewer.CanNavigateRooms());
+        if (ImGui::Button(">", ImVec2(-1, 0)))
+          navigate_to = destination_room;
+        gui::AutoRegisterLastItem("button", absl::StrFormat("Open/%d", row));
+      }
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("Open %03X · %s", destination_room,
                           dungeon_project_labels::GetRoomLabel(viewer.project(),
                                                                destination_room)
                               .c_str());
       }
-      ImGui::PopID();
     }
     ImGui::EndTable();
   }
@@ -286,9 +290,6 @@ void DrawDungeonDestinationEditor(DungeonCanvasViewer& viewer) {
   }
   if (!editable)
     ImGui::TextWrapped("This view is read-only.");
-
-  ImGui::PopID();
-  ImGui::PopID();
   // Navigation may change the current room/view. Do not access room state after it.
   if (navigate_to >= 0)
     viewer.NavigateToRoom(navigate_to);

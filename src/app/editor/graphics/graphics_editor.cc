@@ -1207,7 +1207,7 @@ void GraphicsEditor::DrawPrototypeViewer() {
     ImGui::Spacing();
   }
   if (!prototype_import_feedback_.empty()) {
-    ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s",
+    ImGui::TextColored(gui::GetErrorColor(), "%s",
                        prototype_import_feedback_.c_str());
     if (ImGui::SmallButton(tr("Dismiss##prototype_import_feedback"))) {
       prototype_import_feedback_.clear();

@@ -11,6 +11,7 @@
 #include "app/editor/overworld/panels/overworld_panel_access.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/registry/panel_registration.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
@@ -228,11 +229,12 @@ void CutsceneCameraPanel::Draw(bool* p_open) {
     Load();
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(!writable || !dirty_);
-  if (ImGui::Button(ICON_MD_SAVE " Save")) {
-    Save();
+  {
+    gui::DisabledScope disabled_save(!writable || !dirty_);
+    if (ImGui::Button(ICON_MD_SAVE " Save")) {
+      Save();
+    }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
   if (ImGui::Button(ICON_MD_CONTENT_COPY " Copy JSON")) {
     auto text = zelda3::SerializeCutsceneShots(shots_);
@@ -274,14 +276,13 @@ void CutsceneCameraPanel::Draw(bool* p_open) {
 
 void CutsceneCameraPanel::DrawShotList() {
   for (int i = 0; i < static_cast<int>(shots_.shots.size()); ++i) {
-    ImGui::PushID(i);
+    gui::IdScope shot_scope(i);
     const auto& shot = shots_.shots[i];
     const std::string label =
         absl::StrFormat("%s  (area 0x%02X)", shot.name, shot.area);
     if (ImGui::Selectable(label.c_str(), selected_ == i)) {
       selected_ = i;
     }
-    ImGui::PopID();
   }
   if (ImGui::Button(ICON_MD_ADD " Add shot")) {
     zelda3::CutsceneShot shot;
@@ -303,13 +304,15 @@ void CutsceneCameraPanel::DrawShotList() {
     dirty_ = true;
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(selected_ < 0);
-  if (ImGui::Button(ICON_MD_DELETE " Delete")) {
-    shots_.shots.erase(shots_.shots.begin() + selected_);
-    selected_ = std::min(selected_, static_cast<int>(shots_.shots.size()) - 1);
-    dirty_ = true;
+  {
+    gui::DisabledScope disabled_delete(selected_ < 0);
+    if (ImGui::Button(ICON_MD_DELETE " Delete")) {
+      shots_.shots.erase(shots_.shots.begin() + selected_);
+      selected_ =
+          std::min(selected_, static_cast<int>(shots_.shots.size()) - 1);
+      dirty_ = true;
+    }
   }
-  ImGui::EndDisabled();
   ImGui::Separator();
 }
 
@@ -354,7 +357,7 @@ void CutsceneCameraPanel::DrawShotFields(zelda3::CutsceneShot& shot) {
 
   ImGui::SeparatorText("Actors");
   for (int i = 0; i < static_cast<int>(shot.actors.size()); ++i) {
-    ImGui::PushID(i);
+    gui::IdScope actor_scope(i);
     auto& actor = shot.actors[i];
     dirty_ |= InputHex("Sprite", &actor.sprite, 0xFF);
     dirty_ |= InputWorld("X", &actor.x);
@@ -372,11 +375,9 @@ void CutsceneCameraPanel::DrawShotFields(zelda3::CutsceneShot& shot) {
     if (ImGui::SmallButton(ICON_MD_DELETE " Remove actor")) {
       shot.actors.erase(shot.actors.begin() + i);
       dirty_ = true;
-      ImGui::PopID();
       break;
     }
     ImGui::Separator();
-    ImGui::PopID();
   }
   if (ImGui::Button(ICON_MD_PERSON_ADD " Add actor")) {
     shot.actors.push_back({0, camera.x + 128, camera.y + 112, 0, ""});
@@ -431,8 +432,7 @@ void CutsceneCameraPanel::DrawCanvas(zelda3::CutsceneShot& shot) {
                         origin.y + dy * 512 * scale);
         draw->AddImage((ImTextureID)(intptr_t)bitmap->texture(), p0,
                        ImVec2(p0.x + 512 * scale, p0.y + 512 * scale),
-                       ImVec2(0, 0), ImVec2(1, 1),
-                       ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+                       ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);
         drew_map = true;
       }
     }

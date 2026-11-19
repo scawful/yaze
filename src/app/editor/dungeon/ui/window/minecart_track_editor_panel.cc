@@ -1149,34 +1149,29 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
     const bool has_unpublished_changes = HasUnpublishedChanges();
     const bool can_publish =
         has_unpublished_changes && kSourcePublishingAvailable;
-    if (!can_publish) {
-      ImGui::BeginDisabled();
-    }
-    if (ImGui::Button(ICON_MD_SAVE " Publish Tracks")) {
-      const absl::Status status = SaveTracks();
-      status_message_ =
-          status.ok()
-              ? "Minecart ASM source published only. Save pending dungeon/ROM "
-                "edits to the development ROM, rebuild the patched ROM, then "
-                "reopen/reload the patched ROM in Yaze before testing."
-              : std::string(status.message());
-      show_success_ = status.ok();
-    }
-    if (!can_publish) {
-      ImGui::EndDisabled();
+    {
+      gui::DisabledScope disabled_publish(!can_publish);
+      if (ImGui::Button(ICON_MD_SAVE " Publish Tracks")) {
+        const absl::Status status = SaveTracks();
+        status_message_ =
+            status.ok()
+                ? "Minecart ASM source published only. Save pending "
+                  "dungeon/ROM "
+                  "edits to the development ROM, rebuild the patched ROM, then "
+                  "reopen/reload the patched ROM in Yaze before testing."
+                : std::string(status.message());
+        show_success_ = status.ok();
+      }
     }
     ImGui::SameLine();
-    if (!has_unpublished_changes) {
-      ImGui::BeginDisabled();
-    }
-    if (ImGui::Button(ICON_MD_RESTORE " Discard Drafts")) {
-      const absl::Status status = DiscardUnpublishedChanges();
-      status_message_ = status.ok() ? "Minecart track drafts discarded."
-                                    : std::string(status.message());
-      show_success_ = status.ok();
-    }
-    if (!has_unpublished_changes) {
-      ImGui::EndDisabled();
+    {
+      gui::DisabledScope disabled_discard(!has_unpublished_changes);
+      if (ImGui::Button(ICON_MD_RESTORE " Discard Drafts")) {
+        const absl::Status status = DiscardUnpublishedChanges();
+        status_message_ = status.ok() ? "Minecart track drafts discarded."
+                                      : std::string(status.message());
+        show_success_ = status.ok();
+      }
     }
     ImGui::SameLine();
     if (ImGui::Button(ICON_MD_REFRESH " Reload Source")) {
@@ -1188,25 +1183,22 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
     ImGui::SameLine();
     const bool can_save_project =
         project_ && project_->project_opened() && project_save_callback_;
-    if (!can_save_project) {
-      ImGui::BeginDisabled();
-    }
-    if (ImGui::Button(ICON_MD_SAVE " Save Project")) {
-      auto status = SaveProjectSettings();
-      if (status.ok()) {
-        status_message_ = has_unpublished_changes
-                              ? "Project saved; minecart track drafts remain "
-                                "unsaved."
-                              : "Project saved.";
-        show_success_ = true;
-      } else {
-        status_message_ =
-            absl::StrFormat("Project save failed: %s", status.message());
-        show_success_ = false;
+    {
+      gui::DisabledScope disabled_save_project(!can_save_project);
+      if (ImGui::Button(ICON_MD_SAVE " Save Project")) {
+        auto status = SaveProjectSettings();
+        if (status.ok()) {
+          status_message_ = has_unpublished_changes
+                                ? "Project saved; minecart track drafts remain "
+                                  "unsaved."
+                                : "Project saved.";
+          show_success_ = true;
+        } else {
+          status_message_ =
+              absl::StrFormat("Project save failed: %s", status.message());
+          show_success_ = false;
+        }
       }
-    }
-    if (!can_save_project) {
-      ImGui::EndDisabled();
     }
 
     ImGui::Separator();
@@ -1305,40 +1297,42 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
 
         // Pick button to select coordinates from canvas
         ImGui::TableNextColumn();
-        ImGui::PushID(track.id);
         bool is_picking_this =
             picking_mode_ && picking_track_index_ == track.id;
         {
-          std::optional<gui::StyleColorGuard> pick_guard;
-          if (is_picking_this) {
-            pick_guard.emplace(ImGuiCol_Button, gui::GetWarningColor());
-          }
-          if (ImGui::SmallButton(ICON_MD_MY_LOCATION)) {
+          gui::IdScope pick_scope(track.id);
+          {
+            std::optional<gui::StyleColorGuard> pick_guard;
             if (is_picking_this) {
-              CancelCoordinatePicking();
-            } else {
-              StartCoordinatePicking(track.id);
+              pick_guard.emplace(ImGuiCol_Button, gui::GetWarningColor());
+            }
+            if (ImGui::SmallButton(ICON_MD_MY_LOCATION)) {
+              if (is_picking_this) {
+                CancelCoordinatePicking();
+              } else {
+                StartCoordinatePicking(track.id);
+              }
             }
           }
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(is_picking_this ? "Cancel picking"
+                                              : "Pick coordinates from canvas");
+          }
         }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(is_picking_this ? "Cancel picking"
-                                            : "Pick coordinates from canvas");
-        }
-        ImGui::PopID();
 
         // Go to room button
         ImGui::TableNextColumn();
-        ImGui::PushID(track.id + 1000);
-        if (ImGui::SmallButton(ICON_MD_ARROW_FORWARD)) {
-          if (room_navigation_callback_) {
-            room_navigation_callback_(track.room_id);
+        {
+          gui::IdScope goto_scope(track.id + 1000);
+          if (ImGui::SmallButton(ICON_MD_ARROW_FORWARD)) {
+            if (room_navigation_callback_) {
+              room_navigation_callback_(track.room_id);
+            }
+          }
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(tr("Navigate to room $%04X"), track.room_id);
           }
         }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(tr("Navigate to room $%04X"), track.room_id);
-        }
-        ImGui::PopID();
 
         // Status column
         ImGui::TableNextColumn();
@@ -1451,17 +1445,15 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
       }
       ImGui::Text(ICON_MD_PREVIEW " Preview: %zu rooms, %d collision tiles",
                   collision_preview_.size(), preview_tiles);
-      if (!collision_batch_apply_callback_) {
-        ImGui::BeginDisabled();
-      }
-      if (ImGui::Button(absl::StrFormat(ICON_MD_CHECK_CIRCLE
-                                        " Apply Preview to %d Rooms",
-                                        collision_preview_.size())
-                            .c_str())) {
-        ImGui::OpenPopup("Confirm Minecart Collision Apply");
-      }
-      if (!collision_batch_apply_callback_) {
-        ImGui::EndDisabled();
+      {
+        gui::DisabledScope disabled_batch_apply(
+            !collision_batch_apply_callback_);
+        if (ImGui::Button(absl::StrFormat(ICON_MD_CHECK_CIRCLE
+                                          " Apply Preview to %d Rooms",
+                                          collision_preview_.size())
+                              .c_str())) {
+          ImGui::OpenPopup("Confirm Minecart Collision Apply");
+        }
       }
       ImGui::SameLine();
       if (ImGui::Button(ICON_MD_CANCEL " Discard Preview")) {
@@ -1539,37 +1531,37 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
       }
 
       ImGui::SameLine();
-      ImGui::PushID(room_id);
-      if (ImGui::SmallButton(ICON_MD_ARROW_FORWARD)) {
-        if (room_navigation_callback_) {
-          room_navigation_callback_(room_id);
-        }
-      }
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(tr("Navigate to room 0x%03X"), room_id);
-      }
-
-      // Preview only; applying is a separate, explicit batch action above.
-      if (rooms_ && !audit.track_subtypes.empty() &&
-          !audit.has_any_custom_collision) {
-        ImGui::SameLine();
-        if (ImGui::SmallButton(
-                absl::StrFormat(ICON_MD_PREVIEW " Preview##%d", room_id)
-                    .c_str())) {
-          const absl::Status status = BuildCollisionPreview({room_id});
-          status_message_ =
-              status.ok()
-                  ? absl::StrFormat("Preview ready for room 0x%03X.", room_id)
-                  : std::string(status.message());
-          show_success_ = status.ok();
+      {
+        gui::IdScope room_scope(room_id);
+        if (ImGui::SmallButton(ICON_MD_ARROW_FORWARD)) {
+          if (room_navigation_callback_) {
+            room_navigation_callback_(room_id);
+          }
         }
         if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(
-              tr("Preview generated collision without changing the room"));
+          ImGui::SetTooltip(tr("Navigate to room 0x%03X"), room_id);
+        }
+
+        // Preview only; applying is a separate, explicit batch action above.
+        if (rooms_ && !audit.track_subtypes.empty() &&
+            !audit.has_any_custom_collision) {
+          ImGui::SameLine();
+          if (ImGui::SmallButton(
+                  absl::StrFormat(ICON_MD_PREVIEW " Preview##%d", room_id)
+                      .c_str())) {
+            const absl::Status status = BuildCollisionPreview({room_id});
+            status_message_ =
+                status.ok()
+                    ? absl::StrFormat("Preview ready for room 0x%03X.", room_id)
+                    : std::string(status.message());
+            show_success_ = status.ok();
+          }
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(
+                tr("Preview generated collision without changing the room"));
+          }
         }
       }
-
-      ImGui::PopID();
     }
     ImGui::EndChild();
     DrawOverlaySettings();

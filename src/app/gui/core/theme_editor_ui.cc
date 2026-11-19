@@ -7,6 +7,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
 #include "util/i18n/tr.h"
@@ -55,21 +56,21 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
 
     // Add Classic YAZE button first (direct ColorsYaze() application)
     bool is_classic_active = (current_theme_name_ == "Classic YAZE");
-    if (is_classic_active) {
-      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.36f, 0.45f, 0.36f,
-                                                    1.0f));  // allttpLightGreen
-    }
+    {
+      std::optional<StyleColorGuard> classic_guard;
+      if (is_classic_active) {
+        classic_guard.emplace(ImGuiCol_Button,
+                              ImVec4(0.36f, 0.45f, 0.36f,
+                                     1.0f));  // allttpLightGreen
+      }
 
-    if (ImGui::Button(
-            absl::StrFormat("%s YAZE Classic (Original)",
-                            is_classic_active ? ICON_MD_CHECK : ICON_MD_STAR)
-                .c_str(),
-            ImVec2(-1, 50))) {
-      ApplyClassicYazeTheme();
-    }
-
-    if (is_classic_active) {
-      ImGui::PopStyleColor();
+      if (ImGui::Button(
+              absl::StrFormat("%s YAZE Classic (Original)",
+                              is_classic_active ? ICON_MD_CHECK : ICON_MD_STAR)
+                  .c_str(),
+              ImVec2(-1, 50))) {
+        ApplyClassicYazeTheme();
+      }
     }
 
     if (ImGui::IsItemHovered()) {
@@ -98,29 +99,29 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
       bool is_current = (name == current_theme_name_) ||
                         (IsPreviewActive() && name == hovered_theme_name);
 
-      if (is_current) {
-        ImGui::PushStyleColor(ImGuiCol_Button,
-                              ConvertColorToImVec4(theme.accent));
-      }
-
-      if (ImGui::Button(
-              absl::StrFormat("%s %s",
-                              is_current ? ICON_MD_CHECK : ICON_MD_CIRCLE,
-                              name.c_str())
-                  .c_str(),
-              ImVec2(-1, 40))) {
-        // End preview before applying (to restore original first)
-        if (IsPreviewActive()) {
-          EndPreview();
+      bool button_hovered = false;
+      {
+        std::optional<StyleColorGuard> current_guard;
+        if (is_current) {
+          current_guard.emplace(ImGuiCol_Button,
+                                ConvertColorToImVec4(theme.accent));
         }
-        ApplyTheme(name);
-      }
 
-      // Check hover state for live preview
-      bool button_hovered = ImGui::IsItemHovered();
+        if (ImGui::Button(
+                absl::StrFormat("%s %s",
+                                is_current ? ICON_MD_CHECK : ICON_MD_CIRCLE,
+                                name.c_str())
+                    .c_str(),
+                ImVec2(-1, 40))) {
+          // End preview before applying (to restore original first)
+          if (IsPreviewActive()) {
+            EndPreview();
+          }
+          ApplyTheme(name);
+        }
 
-      if (is_current) {
-        ImGui::PopStyleColor();
+        // Check hover state for live preview
+        button_hovered = ImGui::IsItemHovered();
       }
 
       // Show theme preview colors
@@ -446,64 +447,66 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
               absl::StrFormat("%s Primary", ICON_MD_COLOR_LENS).c_str())) {
 
         // Accent Color Generator Section
-        ImGui::PushStyleColor(ImGuiCol_ChildBg,
-                              ImVec4(0.1f, 0.1f, 0.12f, 0.5f));
-        ImGui::BeginChild("AccentGenerator", ImVec2(0, 120),
-                          ImGuiChildFlags_Borders);
+        {
+          StyleColorGuard child_bg_guard(ImGuiCol_ChildBg,
+                                         ImVec4(0.1f, 0.1f, 0.12f, 0.5f));
+          ImGui::BeginChild("AccentGenerator", ImVec2(0, 120),
+                            ImGuiChildFlags_Borders);
 
-        ImGui::TextColored(ImVec4(0.7f, 0.8f, 1.0f, 1.0f),
-                           tr("%s Generate Theme from Accent Color"),
-                           ICON_MD_AUTO_FIX_HIGH);
-        ImGui::Separator();
+          ImGui::TextColored(ImVec4(0.7f, 0.8f, 1.0f, 1.0f),
+                             tr("%s Generate Theme from Accent Color"),
+                             ICON_MD_AUTO_FIX_HIGH);
+          ImGui::Separator();
 
-        static Color accent_picker_color = {0.4f, 0.6f, 0.9f, 1.0f};
-        static bool dark_mode_generate = true;
+          static Color accent_picker_color = {0.4f, 0.6f, 0.9f, 1.0f};
+          static bool dark_mode_generate = true;
 
-        ImGui::Text(tr("Accent Color:"));
-        ImGui::SameLine();
-        ImVec4 accent_vec = ConvertColorToImVec4(accent_picker_color);
-        if (ImGui::ColorEdit3("##AccentPicker", &accent_vec.x,
-                              ImGuiColorEditFlags_NoInputs)) {
-          accent_picker_color = {accent_vec.x, accent_vec.y, accent_vec.z,
-                                 1.0f};
-        }
+          ImGui::Text(tr("Accent Color:"));
+          ImGui::SameLine();
+          ImVec4 accent_vec = ConvertColorToImVec4(accent_picker_color);
+          if (ImGui::ColorEdit3("##AccentPicker", &accent_vec.x,
+                                ImGuiColorEditFlags_NoInputs)) {
+            accent_picker_color = {accent_vec.x, accent_vec.y, accent_vec.z,
+                                   1.0f};
+          }
 
-        ImGui::SameLine();
-        ImGui::Checkbox(tr("Dark Mode"), &dark_mode_generate);
+          ImGui::SameLine();
+          ImGui::Checkbox(tr("Dark Mode"), &dark_mode_generate);
 
-        ImGui::SameLine();
-        if (ImGui::Button(absl::StrFormat("%s Generate", ICON_MD_BOLT).c_str(),
-                          ImVec2(120, 0))) {
-          // Generate and apply theme from accent color
-          Theme generated =
+          ImGui::SameLine();
+          if (ImGui::Button(
+                  absl::StrFormat("%s Generate", ICON_MD_BOLT).c_str(),
+                  ImVec2(120, 0))) {
+            // Generate and apply theme from accent color
+            Theme generated = GenerateThemeFromAccent(accent_picker_color,
+                                                      dark_mode_generate);
+            edit_theme = generated;
+            apply_live_preview();
+          }
+
+          // Show color harmony preview
+          ImGui::Text(tr("Preview: "));
+          ImGui::SameLine();
+
+          // Show primary, secondary, background as color swatches
+          Theme preview_theme =
               GenerateThemeFromAccent(accent_picker_color, dark_mode_generate);
-          edit_theme = generated;
-          apply_live_preview();
+          ImVec4 prev_primary = ConvertColorToImVec4(preview_theme.primary);
+          ImVec4 prev_secondary = ConvertColorToImVec4(preview_theme.secondary);
+          ImVec4 prev_bg = ConvertColorToImVec4(preview_theme.background);
+          ImVec4 prev_surface = ConvertColorToImVec4(preview_theme.surface);
+
+          ImGui::ColorButton("##prev_primary", prev_primary, 0, ImVec2(24, 24));
+          ImGui::SameLine(0, 2);
+          ImGui::ColorButton("##prev_secondary", prev_secondary, 0,
+                             ImVec2(24, 24));
+          ImGui::SameLine(0, 2);
+          ImGui::ColorButton("##prev_bg", prev_bg, 0, ImVec2(24, 24));
+          ImGui::SameLine(0, 2);
+          ImGui::ColorButton("##prev_surface", prev_surface, 0, ImVec2(24, 24));
+
+          ImGui::EndChild();
         }
-
-        // Show color harmony preview
-        ImGui::Text(tr("Preview: "));
-        ImGui::SameLine();
-
-        // Show primary, secondary, background as color swatches
-        Theme preview_theme =
-            GenerateThemeFromAccent(accent_picker_color, dark_mode_generate);
-        ImVec4 prev_primary = ConvertColorToImVec4(preview_theme.primary);
-        ImVec4 prev_secondary = ConvertColorToImVec4(preview_theme.secondary);
-        ImVec4 prev_bg = ConvertColorToImVec4(preview_theme.background);
-        ImVec4 prev_surface = ConvertColorToImVec4(preview_theme.surface);
-
-        ImGui::ColorButton("##prev_primary", prev_primary, 0, ImVec2(24, 24));
-        ImGui::SameLine(0, 2);
-        ImGui::ColorButton("##prev_secondary", prev_secondary, 0,
-                           ImVec2(24, 24));
-        ImGui::SameLine(0, 2);
-        ImGui::ColorButton("##prev_bg", prev_bg, 0, ImVec2(24, 24));
-        ImGui::SameLine(0, 2);
-        ImGui::ColorButton("##prev_surface", prev_surface, 0, ImVec2(24, 24));
-
-        ImGui::EndChild();
-        ImGui::PopStyleColor();
 
         ImGui::Spacing();
 
@@ -544,9 +547,10 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
             apply_live_preview();
           }
           ImGui::TableNextColumn();
-          ImGui::PushStyleColor(ImGuiCol_Button, secondary);
-          ImGui::Button(tr("Secondary Preview"), ImVec2(-1, 30));
-          ImGui::PopStyleColor();
+          {
+            StyleColorGuard sec_guard(ImGuiCol_Button, secondary);
+            ImGui::Button(tr("Secondary Preview"), ImVec2(-1, 30));
+          }
 
           // Accent color
           ImGui::TableNextRow();
@@ -560,9 +564,10 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
             apply_live_preview();
           }
           ImGui::TableNextColumn();
-          ImGui::PushStyleColor(ImGuiCol_Button, accent);
-          ImGui::Button(tr("Accent Preview"), ImVec2(-1, 30));
-          ImGui::PopStyleColor();
+          {
+            StyleColorGuard acc_guard(ImGuiCol_Button, accent);
+            ImGui::Button(tr("Accent Preview"), ImVec2(-1, 30));
+          }
 
           // Background color
           ImGui::TableNextRow();
@@ -623,9 +628,10 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
             }
 
             ImGui::TableNextColumn();
-            ImGui::PushStyleColor(ImGuiCol_Text, color_vec);
-            ImGui::Text(tr("Sample %s"), label);
-            ImGui::PopStyleColor();
+            {
+              StyleColorGuard text_guard(ImGuiCol_Text, color_vec);
+              ImGui::Text(tr("Sample %s"), label);
+            }
           }
 
           ImGui::EndTable();
@@ -679,10 +685,11 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
             }
 
             ImGui::TableNextColumn();
-            ImGui::PushStyleColor(imgui_col, color_vec);
-            ImGui::Button(absl::StrFormat("Preview %s", label).c_str(),
-                          ImVec2(-1, 30));
-            ImGui::PopStyleColor();
+            {
+              StyleColorGuard preview_guard(imgui_col, color_vec);
+              ImGui::Button(absl::StrFormat("Preview %s", label).c_str(),
+                            ImVec2(-1, 30));
+            }
           }
 
           ImGui::EndTable();
@@ -853,10 +860,11 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
               }
 
               ImGui::TableNextColumn();
-              ImGui::PushStyleColor(ImGuiCol_Button, color_vec);
-              ImGui::Button(absl::StrFormat("Preview %s", label).c_str(),
-                            ImVec2(-1, 25));
-              ImGui::PopStyleColor();
+              {
+                StyleColorGuard btn_guard(ImGuiCol_Button, color_vec);
+                ImGui::Button(absl::StrFormat("Preview %s", label).c_str(),
+                              ImVec2(-1, 25));
+              }
             }
 
             ImGui::EndTable();
@@ -1296,25 +1304,27 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
         // Get current preset
         int current_preset = static_cast<int>(edit_theme.density_preset);
 
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(20, 12));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(12, 0));
+        StyleVarGuard preset_vars({
+            {ImGuiStyleVar_FramePadding, ImVec2(20, 12)},
+            {ImGuiStyleVar_ItemSpacing, ImVec2(12, 0)},
+        });
 
         // Compact button
         bool is_compact = (current_preset == 0);
-        if (is_compact) {
-          ImGui::PushStyleColor(
-              ImGuiCol_Button,
-              ImVec4(edit_theme.accent.red, edit_theme.accent.green,
-                     edit_theme.accent.blue, 0.8f));
-        }
-        if (ImGui::Button(
-                absl::StrFormat("%s Compact", ICON_MD_COMPRESS).c_str(),
-                ImVec2(130, 50))) {
-          edit_theme.ApplyDensityPreset(DensityPreset::kCompact);
-          apply_live_preview();
-        }
-        if (is_compact) {
-          ImGui::PopStyleColor();
+        {
+          std::optional<StyleColorGuard> compact_guard;
+          if (is_compact) {
+            compact_guard.emplace(
+                ImGuiCol_Button,
+                ImVec4(edit_theme.accent.red, edit_theme.accent.green,
+                       edit_theme.accent.blue, 0.8f));
+          }
+          if (ImGui::Button(
+                  absl::StrFormat("%s Compact", ICON_MD_COMPRESS).c_str(),
+                  ImVec2(130, 50))) {
+            edit_theme.ApplyDensityPreset(DensityPreset::kCompact);
+            apply_live_preview();
+          }
         }
         if (ImGui::IsItemHovered()) {
           ImGui::SetTooltip(
@@ -1326,19 +1336,19 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
 
         // Normal button
         bool is_normal = (current_preset == 1);
-        if (is_normal) {
-          ImGui::PushStyleColor(
-              ImGuiCol_Button,
-              ImVec4(edit_theme.accent.red, edit_theme.accent.green,
-                     edit_theme.accent.blue, 0.8f));
-        }
-        if (ImGui::Button(absl::StrFormat("%s Normal", ICON_MD_CHECK).c_str(),
-                          ImVec2(130, 50))) {
-          edit_theme.ApplyDensityPreset(DensityPreset::kNormal);
-          apply_live_preview();
-        }
-        if (is_normal) {
-          ImGui::PopStyleColor();
+        {
+          std::optional<StyleColorGuard> normal_guard;
+          if (is_normal) {
+            normal_guard.emplace(
+                ImGuiCol_Button,
+                ImVec4(edit_theme.accent.red, edit_theme.accent.green,
+                       edit_theme.accent.blue, 0.8f));
+          }
+          if (ImGui::Button(absl::StrFormat("%s Normal", ICON_MD_CHECK).c_str(),
+                            ImVec2(130, 50))) {
+            edit_theme.ApplyDensityPreset(DensityPreset::kNormal);
+            apply_live_preview();
+          }
         }
         if (ImGui::IsItemHovered()) {
           ImGui::SetTooltip(
@@ -1350,28 +1360,26 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
 
         // Comfortable button
         bool is_comfortable = (current_preset == 2);
-        if (is_comfortable) {
-          ImGui::PushStyleColor(
-              ImGuiCol_Button,
-              ImVec4(edit_theme.accent.red, edit_theme.accent.green,
-                     edit_theme.accent.blue, 0.8f));
-        }
-        if (ImGui::Button(
-                absl::StrFormat("%s Comfortable", ICON_MD_EXPAND).c_str(),
-                ImVec2(130, 50))) {
-          edit_theme.ApplyDensityPreset(DensityPreset::kComfortable);
-          apply_live_preview();
-        }
-        if (is_comfortable) {
-          ImGui::PopStyleColor();
+        {
+          std::optional<StyleColorGuard> comfortable_guard;
+          if (is_comfortable) {
+            comfortable_guard.emplace(
+                ImGuiCol_Button,
+                ImVec4(edit_theme.accent.red, edit_theme.accent.green,
+                       edit_theme.accent.blue, 0.8f));
+          }
+          if (ImGui::Button(
+                  absl::StrFormat("%s Comfortable", ICON_MD_EXPAND).c_str(),
+                  ImVec2(130, 50))) {
+            edit_theme.ApplyDensityPreset(DensityPreset::kComfortable);
+            apply_live_preview();
+          }
         }
         if (ImGui::IsItemHovered()) {
           ImGui::SetTooltip(
               tr("Spacious layout with larger click targets\n"
                  "Best for: Touch screens, accessibility"));
         }
-
-        ImGui::PopStyleVar(2);
 
         ImGui::Spacing();
         ImGui::Separator();
@@ -1566,29 +1574,25 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
     std::string current_file_path = GetCurrentThemeFilePath();
     bool can_save_over = !current_file_path.empty();
 
-    if (!can_save_over) {
-      ImGui::BeginDisabled();
-    }
+    {
+      DisabledScope disabled_save(!can_save_over);
 
-    if (ImGui::Button(tr("Save Over Current"))) {
-      edit_theme.name = std::string(theme_name);
-      edit_theme.description = std::string(theme_description);
-      edit_theme.author = std::string(theme_author);
+      if (ImGui::Button(tr("Save Over Current"))) {
+        edit_theme.name = std::string(theme_name);
+        edit_theme.description = std::string(theme_description);
+        edit_theme.author = std::string(theme_author);
 
-      auto status = SaveThemeToFile(edit_theme, current_file_path);
-      if (status.ok()) {
-        // Update themes map and apply
-        themes_[edit_theme.name] = edit_theme;
-        ApplyTheme(edit_theme);
-        theme_backup_made =
-            false;  // Reset backup state since theme is now applied
-      } else {
-        LOG_ERROR("Theme Manager", "Failed to save over current theme");
+        auto status = SaveThemeToFile(edit_theme, current_file_path);
+        if (status.ok()) {
+          // Update themes map and apply
+          themes_[edit_theme.name] = edit_theme;
+          ApplyTheme(edit_theme);
+          theme_backup_made =
+              false;  // Reset backup state since theme is now applied
+        } else {
+          LOG_ERROR("Theme Manager", "Failed to save over current theme");
+        }
       }
-    }
-
-    if (!can_save_over) {
-      ImGui::EndDisabled();
     }
 
     if (ImGui::IsItemHovered() && can_save_over) {

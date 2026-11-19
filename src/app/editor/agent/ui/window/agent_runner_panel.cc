@@ -9,6 +9,7 @@
 #include "absl/strings/str_join.h"
 #include "absl/strings/strip.h"
 #include "app/editor/shell/feedback/toast_manager.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "cli/service/ai/cli_harness_service.h"
 #include "cli/service/ai/provider_ids.h"
@@ -397,7 +398,7 @@ void AgentRunnerView::DrawBackendSelector(bool compact) {
       if (backend.kind != cli::AgentBackendKind::kCliHarness) {
         continue;
       }
-      ImGui::PushID(backend.provider_id.c_str());
+      gui::IdScope backend_scope(backend.provider_id.c_str());
       const bool ready = backend.available && backend.reachable;
       const std::string label = absl::StrFormat(
           "%s %s  [%s]", ready ? ICON_MD_CHECK_CIRCLE : ICON_MD_ERROR,
@@ -406,7 +407,6 @@ void AgentRunnerView::DrawBackendSelector(bool compact) {
                             backend.provider_id == selected_provider_)) {
         SelectProvider(backend.provider_id);
       }
-      ImGui::PopID();
     }
     ImGui::Separator();
     ImGui::TextDisabled("Local OpenAI-Compatible Servers");
@@ -414,7 +414,7 @@ void AgentRunnerView::DrawBackendSelector(bool compact) {
       if (backend.kind != cli::AgentBackendKind::kLocalOpenAiServer) {
         continue;
       }
-      ImGui::PushID(backend.provider_id.c_str());
+      gui::IdScope backend_scope(backend.provider_id.c_str());
       const bool ready = backend.available && backend.reachable;
       const std::string label = absl::StrFormat(
           "%s %s  [%s]", ready ? ICON_MD_CHECK_CIRCLE : ICON_MD_ERROR,
@@ -423,20 +423,20 @@ void AgentRunnerView::DrawBackendSelector(bool compact) {
                             backend.provider_id == selected_provider_)) {
         SelectProvider(backend.provider_id);
       }
-      ImGui::PopID();
     }
     ImGui::EndCombo();
   }
 
   ImGui::SameLine();
-  ImGui::BeginDisabled(probing_.load());
-  if (ImGui::SmallButton(probing_.load()
-                             ? "Probing..."
-                             : (compact ? ICON_MD_REFRESH " Probe"
-                                        : ICON_MD_REFRESH " Probe Backends"))) {
-    StartProbeAsync();
+  {
+    gui::DisabledScope disabled_probe(probing_.load());
+    if (ImGui::SmallButton(probing_.load() ? "Probing..."
+                                           : (compact ? ICON_MD_REFRESH " Probe"
+                                                      : ICON_MD_REFRESH
+                                                  " Probe Backends"))) {
+      StartProbeAsync();
+    }
   }
-  ImGui::EndDisabled();
 
   if (selected) {
     ImGui::TextDisabled("%s (%d/%zu ready)", selected->detail.c_str(),
@@ -508,11 +508,12 @@ void AgentRunnerView::DrawPromptInput(bool compact) {
   const bool is_running = running_.load();
   const bool can_run =
       !is_running && !absl::StripAsciiWhitespace(prompt_text_).empty();
-  ImGui::BeginDisabled(!can_run);
-  if (ImGui::Button(ICON_MD_PLAY_ARROW " Run")) {
-    StartRunAsync();
+  {
+    gui::DisabledScope disabled_run(!can_run);
+    if (ImGui::Button(ICON_MD_PLAY_ARROW " Run")) {
+      StartRunAsync();
+    }
   }
-  ImGui::EndDisabled();
 
   if (is_running) {
     ImGui::SameLine();
@@ -586,7 +587,7 @@ void AgentRunnerView::DrawResponseArea(bool /*compact*/) {
                                          resp.commands.size())
                              .c_str());
     for (size_t i = 0; i < resp.commands.size(); ++i) {
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope cmd_scope(static_cast<int>(i));
       const std::string full_cmd = absl::StartsWith(resp.commands[i], "z3ed ")
                                        ? resp.commands[i]
                                        : ("z3ed " + resp.commands[i]);
@@ -595,7 +596,6 @@ void AgentRunnerView::DrawResponseArea(bool /*compact*/) {
       }
       ImGui::SameLine();
       ImGui::TextWrapped("%s", full_cmd.c_str());
-      ImGui::PopID();
     }
   }
 

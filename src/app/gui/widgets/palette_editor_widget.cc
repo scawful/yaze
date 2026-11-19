@@ -13,6 +13,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/popup_id.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/plots/implot_support.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -355,8 +356,8 @@ void PaletteEditorWidget::DrawDungeonRenderPalette() {
   ImGui::TextDisabled(tr("Slots 20-7F: Dungeon main"));
   constexpr float kSwatchSpacing = 2.0f;
   const ImVec2 previous_spacing = ImGui::GetStyle().ItemSpacing;
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
-                      ImVec2(kSwatchSpacing, previous_spacing.y));
+  StyleVarGuard spacing_guard(ImGuiStyleVar_ItemSpacing,
+                              ImVec2(kSwatchSpacing, previous_spacing.y));
   const int columns = ResolveDungeonRenderPaletteColumns(
       ImGui::GetContentRegionAvail().x, /*min_swatch_size=*/14.0f,
       kSwatchSpacing);
@@ -389,9 +390,10 @@ void PaletteEditorWidget::DrawDungeonRenderPalette() {
     }
 
     ImVec4 display_color = gui::ConvertSnesColorToImVec4(color);
-    ImGui::PushID(i);
+    gui::IdScope id_scope(i);
+    std::optional<gui::StyleVarGuard> alpha_guard;
     if (!editable) {
-      ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.25f);
+      alpha_guard.emplace(ImGuiStyleVar_Alpha, 0.25f);
     }
     const bool clicked = ImGui::ColorButton("##render_color", display_color,
                                             ImGuiColorEditFlags_NoTooltip,
@@ -404,9 +406,7 @@ void PaletteEditorWidget::DrawDungeonRenderPalette() {
     const bool double_clicked =
         editable && ImGui::IsItemHovered() &&
         ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-    if (!editable) {
-      ImGui::PopStyleVar();
-    }
+    alpha_guard.reset();
 
     if ((clicked || double_clicked) && editable) {
       editing_color_index_ = i;
@@ -440,9 +440,7 @@ void PaletteEditorWidget::DrawDungeonRenderPalette() {
         ImGui::SetTooltip("%s", tooltip_label.c_str());
       }
     }
-    ImGui::PopID();
   }
-  ImGui::PopStyleVar();
 }
 
 float PaletteEditorWidget::ComputeSwatchSize(int columns, float min_size,
@@ -737,7 +735,7 @@ void PaletteEditorWidget::DrawPaletteGrid(gfx::SnesPalette& palette, int cols) {
     auto color = palette[i];
     ImVec4 display_color = gui::ConvertSnesColorToImVec4(color);
 
-    ImGui::PushID(i);
+    gui::IdScope id_scope(i);
     const bool clicked = ImGui::ColorButton("##color", display_color,
                                             ImGuiColorEditFlags_NoTooltip,
                                             ImVec2(swatch_size, swatch_size));
@@ -796,8 +794,6 @@ void PaletteEditorWidget::DrawPaletteGrid(gfx::SnesPalette& palette, int cols) {
                         static_cast<int>(display_color.y * 255),
                         static_cast<int>(display_color.z * 255));
     }
-
-    ImGui::PopID();
   }
 
   if (editing_color_index_ >= 0) {
@@ -874,7 +870,7 @@ void PaletteEditorWidget::DrawColorEditControls(gfx::SnesColor& color,
                                                 int color_index) {
   ImVec4 rgba = gui::ConvertSnesColorToImVec4(color);
 
-  ImGui::PushID(color_index);
+  gui::IdScope id_scope(color_index);
 
   if (ImGui::ColorEdit4(
           "##color_edit", &rgba.x,
@@ -900,8 +896,6 @@ void PaletteEditorWidget::DrawColorEditControls(gfx::SnesColor& color,
     uint16_t new_color = (color.snes() & 0x83FF) | ((b & 0x1F) << 10);
     color = gfx::SnesColor(new_color);
   }
-
-  ImGui::PopID();
 }
 
 void PaletteEditorWidget::DrawPaletteAnalysis(const gfx::SnesPalette& palette) {

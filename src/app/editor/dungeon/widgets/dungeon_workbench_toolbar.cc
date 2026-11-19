@@ -134,19 +134,20 @@ bool IconToggleButton(const char* id, const char* icon_on, const char* icon_off,
   const ImVec4 col_btn = ImGui::GetStyleColorVec4(ImGuiCol_Button);
   const ImVec4 col_active = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
 
-  ImGui::PushID(id);
-  gui::StyleColorGuard btn_guard(ImGuiCol_Button,
-                                 active ? col_active : col_btn);
-  const bool pressed =
-      ImGui::Button(active ? icon_on : icon_off, ImVec2(btn_w, btn));
+  bool pressed = false;
+  {
+    gui::IdScope toggle_scope(id);
+    gui::StyleColorGuard btn_guard(ImGuiCol_Button,
+                                   active ? col_active : col_btn);
+    pressed = ImGui::Button(active ? icon_on : icon_off, ImVec2(btn_w, btn));
 
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", active ? tooltip_on : tooltip_off);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", active ? tooltip_on : tooltip_off);
+    }
+    if (pressed) {
+      *value = !*value;
+    }
   }
-  if (pressed) {
-    *value = !*value;
-  }
-  ImGui::PopID();
   return pressed;
 }
 
@@ -233,13 +234,15 @@ void DrawCanvasModeSelector(const DungeonWorkbenchToolbarParams& p,
 bool DrawToolbarActionButton(const char* id, const char* label,
                              const ImVec2& size, const char* tooltip,
                              bool active) {
-  ImGui::PushID(id);
-  const bool pressed = gui::ToggleButton(label, active, size);
+  bool pressed = false;
   {
-    gui::AutoWidgetScope scope("Dungeon/WorkbenchToolbar");
-    gui::AutoRegisterLastItem("button", id, tooltip ? tooltip : label);
+    gui::IdScope action_scope(id);
+    pressed = gui::ToggleButton(label, active, size);
+    {
+      gui::AutoWidgetScope scope("Dungeon/WorkbenchToolbar");
+      gui::AutoRegisterLastItem("button", id, tooltip ? tooltip : label);
+    }
   }
-  ImGui::PopID();
   if (tooltip && *tooltip && ImGui::IsItemHovered()) {
     ImGui::SetTooltip("%s", tooltip);
   }
@@ -299,7 +302,7 @@ void DrawCompareContents(const DungeonWorkbenchToolbarParams& p) {
                    [](unsigned char c) { return std::tolower(c); });
     if (lower.find(filter) == std::string::npos)
       continue;
-    ImGui::PushID(id);
+    gui::IdScope room_scope(id);
     if (ImGui::Selectable(label.c_str(),
                           *p.split_view_enabled && *p.compare_room_id == id)) {
       *p.compare_room_id = id;
@@ -307,7 +310,6 @@ void DrawCompareContents(const DungeonWorkbenchToolbarParams& p) {
       p.layout->show_connected_canvas_view = false;
       ImGui::CloseCurrentPopup();
     }
-    ImGui::PopID();
   }
   ImGui::EndChild();
 }
@@ -363,7 +365,7 @@ void DrawRecentRoomsContents(const DungeonWorkbenchToolbarParams& p,
   std::vector<int> to_forget;
 
   for (int room_id : recent_ids) {
-    ImGui::PushID(room_id);
+    gui::IdScope recent_scope(room_id);
     const bool is_current = p.current_room_id && room_id == *p.current_room_id;
     const bool room_dirty =
         rooms != nullptr && rooms->GetIfMaterialized(room_id) != nullptr &&
@@ -414,7 +416,6 @@ void DrawRecentRoomsContents(const DungeonWorkbenchToolbarParams& p,
       }
       return items;
     });
-    ImGui::PopID();
   }
 
   for (int room_id : to_forget) {
@@ -428,15 +429,13 @@ void DrawRecentRoomsMenu(const DungeonWorkbenchToolbarParams& p,
   const float button_width = workbench::CalcIconButtonWidth(
       kToolbarRecentRoomsLabel, layout.button_size);
 
-  if (!has_history) {
-    ImGui::BeginDisabled();
-  }
-  const bool open_history = DrawToolbarActionButton(
-      "RecentRoomsButton", kToolbarRecentRoomsLabel,
-      ImVec2(button_width, layout.button_size),
-      has_history ? "Recent rooms" : kToolbarNoRecentRoomsTooltip);
-  if (!has_history) {
-    ImGui::EndDisabled();
+  bool open_history = false;
+  {
+    gui::DisabledScope disabled_recent(!has_history);
+    open_history = DrawToolbarActionButton(
+        "RecentRoomsButton", kToolbarRecentRoomsLabel,
+        ImVec2(button_width, layout.button_size),
+        has_history ? "Recent rooms" : kToolbarNoRecentRoomsTooltip);
   }
   if (open_history) {
     ImGui::OpenPopup(kToolbarPopupIdRecentRooms);

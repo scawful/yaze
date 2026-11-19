@@ -128,18 +128,16 @@ ImVec4 GetModifiedColor() {
 // ============================================================================
 
 void ColoredText(const char* text, const ImVec4& color) {
-  ImGui::PushStyleColor(ImGuiCol_Text, color);
+  StyleColorGuard text_guard(ImGuiCol_Text, color);
   ImGui::TextUnformatted(text);
-  ImGui::PopStyleColor();
 }
 
 void ColoredTextF(const ImVec4& color, const char* fmt, ...) {
-  ImGui::PushStyleColor(ImGuiCol_Text, color);
+  StyleColorGuard text_guard(ImGuiCol_Text, color);
   va_list args;
   va_start(args, fmt);
   ImGui::TextV(fmt, args);
   va_end(args);
-  ImGui::PopStyleColor();
 }
 
 void ThemedText(const char* text, SemanticColor color) {
@@ -147,12 +145,11 @@ void ThemedText(const char* text, SemanticColor color) {
 }
 
 void ThemedTextF(SemanticColor color, const char* fmt, ...) {
-  ImGui::PushStyleColor(ImGuiCol_Text, ResolveSemanticColor(color));
+  StyleColorGuard text_guard(ImGuiCol_Text, ResolveSemanticColor(color));
   va_list args;
   va_start(args, fmt);
   ImGui::TextV(fmt, args);
   va_end(args);
-  ImGui::PopStyleColor();
 }
 
 // ============================================================================
@@ -205,9 +202,9 @@ ButtonColorSet GetWarningButtonColors() {
 
 void ThemedSeparator() {
   const auto& theme = ThemeManager::Get().GetCurrentTheme();
-  ImGui::PushStyleColor(ImGuiCol_Separator, ConvertColorToImVec4(theme.border));
+  StyleColorGuard sep_guard(ImGuiCol_Separator,
+                            ConvertColorToImVec4(theme.border));
   ImGui::Separator();
-  ImGui::PopStyleColor();
 }
 
 // ============================================================================
@@ -290,9 +287,11 @@ bool IconButton(const char* icon, const char* label, const ImVec2& size) {
 }
 
 bool IconButton(const char* icon, const char* tooltip) {
-  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-  bool clicked = ImGui::Button(icon);
-  ImGui::PopStyleColor();
+  bool clicked = false;
+  {
+    StyleColorGuard btn_guard(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+    clicked = ImGui::Button(icon);
+  }
 
   if (tooltip && ImGui::IsItemHovered()) {
     ImGui::SetTooltip("%s", tooltip);
@@ -320,33 +319,27 @@ bool ColoredButton(const char* label, ButtonType type, const ImVec2& size) {
       break;
   }
 
-  ImGui::PushStyleColor(ImGuiCol_Button, color);
-  ImGui::PushStyleColor(
-      ImGuiCol_ButtonHovered,
-      ImVec4(color.x * 1.2f, color.y * 1.2f, color.z * 1.2f, color.w));
-  ImGui::PushStyleColor(
-      ImGuiCol_ButtonActive,
-      ImVec4(color.x * 0.8f, color.y * 0.8f, color.z * 0.8f, color.w));
+  StyleColorGuard btn_colors({
+      {ImGuiCol_Button, color},
+      {ImGuiCol_ButtonHovered,
+       ImVec4(color.x * 1.2f, color.y * 1.2f, color.z * 1.2f, color.w)},
+      {ImGuiCol_ButtonActive,
+       ImVec4(color.x * 0.8f, color.y * 0.8f, color.z * 0.8f, color.w)},
+  });
 
-  bool result = ImGui::Button(label, size);
-
-  ImGui::PopStyleColor(3);
-  return result;
+  return ImGui::Button(label, size);
 }
 
 bool StyledButton(const char* label, const ImVec4& color, const ImVec2& size) {
-  ImGui::PushStyleColor(ImGuiCol_Button, color);
-  ImGui::PushStyleColor(
-      ImGuiCol_ButtonHovered,
-      ImVec4(color.x * 1.2f, color.y * 1.2f, color.z * 1.2f, color.w));
-  ImGui::PushStyleColor(
-      ImGuiCol_ButtonActive,
-      ImVec4(color.x * 0.8f, color.y * 0.8f, color.z * 0.8f, color.w));
+  StyleColorGuard btn_colors({
+      {ImGuiCol_Button, color},
+      {ImGuiCol_ButtonHovered,
+       ImVec4(color.x * 1.2f, color.y * 1.2f, color.z * 1.2f, color.w)},
+      {ImGuiCol_ButtonActive,
+       ImVec4(color.x * 0.8f, color.y * 0.8f, color.z * 0.8f, color.w)},
+  });
 
-  bool result = ImGui::Button(label, size);
-
-  ImGui::PopStyleColor(3);
-  return result;
+  return ImGui::Button(label, size);
 }
 
 bool ToggleIconButton(const char* icon_on, const char* icon_off, bool* state,
@@ -354,9 +347,11 @@ bool ToggleIconButton(const char* icon_on, const char* icon_off, bool* state,
   const char* icon = *state ? icon_on : icon_off;
   ImVec4 color = *state ? GetSuccessColor() : GetThemeColor(ImGuiCol_Button);
 
-  ImGui::PushStyleColor(ImGuiCol_Button, color);
-  bool result = ImGui::SmallButton(icon);
-  ImGui::PopStyleColor();
+  bool result = false;
+  {
+    StyleColorGuard btn_guard(ImGuiCol_Button, color);
+    result = ImGui::SmallButton(icon);
+  }
 
   if (result)
     *state = !*state;
@@ -369,19 +364,16 @@ bool ToggleIconButton(const char* icon_on, const char* icon_off, bool* state,
 }
 
 bool ToggleButton(const char* label, bool active, const ImVec2& size) {
+  std::optional<StyleColorGuard> btn_colors;
   if (active) {
-    ImGui::PushStyleColor(ImGuiCol_Button, GetAccentColor());
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, GetAccentColor());
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, GetAccentColor());
+    btn_colors.emplace(std::initializer_list<StyleColorGuard::Entry>{
+        {ImGuiCol_Button, GetAccentColor()},
+        {ImGuiCol_ButtonHovered, GetAccentColor()},
+        {ImGuiCol_ButtonActive, GetAccentColor()},
+    });
   }
 
-  bool result = ImGui::Button(label, size);
-
-  if (active) {
-    ImGui::PopStyleColor(3);
-  }
-
-  return result;
+  return ImGui::Button(label, size);
 }
 
 void HelpMarker(const char* desc) {
@@ -419,12 +411,12 @@ void StatusBadge(const char* text, ButtonType type) {
       break;
   }
 
-  ImGui::PushStyleColor(ImGuiCol_Button, color);
-  ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8, 3));
+  StyleColorGuard badge_color(ImGuiCol_Button, color);
+  StyleVarGuard badge_vars({
+      {ImGuiStyleVar_FrameRounding, 10.0f},
+      {ImGuiStyleVar_FramePadding, ImVec2(8, 3)},
+  });
   ImGui::SmallButton(text);
-  ImGui::PopStyleVar(2);
-  ImGui::PopStyleColor();
 }
 
 // ============================================================================
@@ -512,18 +504,18 @@ void RenderProviderBadge(const char* provider) {
     color = ConvertColorToImVec4(theme.agent.provider_openai);
   }
 
-  ImGui::PushStyleColor(ImGuiCol_Text, color);
-  ImGui::Text("[%s]", provider);
-  ImGui::PopStyleColor();
+  {
+    StyleColorGuard text_guard(ImGuiCol_Text, color);
+    ImGui::Text("[%s]", provider);
+  }
 }
 
 void RomVersionBadge(const char* version, bool is_vanilla) {
   ImVec4 color = is_vanilla ? GetWarningColor() : GetSuccessColor();
   const char* icon = is_vanilla ? ICON_MD_INFO : ICON_MD_CHECK_CIRCLE;
 
-  ImGui::PushStyleColor(ImGuiCol_Text, color);
+  StyleColorGuard text_guard(ImGuiCol_Text, color);
   ImGui::Text("%s %s", icon, version);
-  ImGui::PopStyleColor();
 }
 
 void LockIndicator(bool locked, const char* label) {

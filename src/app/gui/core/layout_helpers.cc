@@ -8,6 +8,7 @@
 #include "absl/strings/str_format.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "imgui/imgui.h"
@@ -406,11 +407,9 @@ bool LayoutHelpers::ToolbarButton(const char* label, const ImVec2& size) {
     effective_size.x = std::max(effective_size.x, min_touch);
     effective_size.y = std::max(effective_size.y, min_touch);
   }
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-                      ImVec2(GetButtonPadding(), GetButtonPadding()));
-  bool result = ImGui::Button(label, effective_size);
-  ImGui::PopStyleVar(1);
-  return result;
+  StyleVarGuard padding_guard(ImGuiStyleVar_FramePadding,
+                              ImVec2(GetButtonPadding(), GetButtonPadding()));
+  return ImGui::Button(label, effective_size);
 }
 
 // Common layout patterns
@@ -427,9 +426,8 @@ void LayoutHelpers::PropertyRow(const char* label,
 
 void LayoutHelpers::SectionHeader(const char* label) {
   const auto& theme = GetTheme();
-  ImGui::PushStyleColor(ImGuiCol_Text, ConvertColorToImVec4(theme.accent));
+  StyleColorGuard text_color(ImGuiCol_Text, ConvertColorToImVec4(theme.accent));
   ImGui::SeparatorText(label);
-  ImGui::PopStyleColor(1);
 }
 
 void LayoutHelpers::HelpMarker(const char* desc) {

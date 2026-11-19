@@ -10,6 +10,7 @@
 #include "app/editor/dungeon/ui/window/dungeon_panel_access.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/platform/sdl_compat.h"
@@ -139,23 +140,25 @@ void RoomGraphicsContent::DrawAssignmentControls(const zelda3::Room& room) {
         assigned == 0 ? "Inherited from main group" : "Room override",
         room.blockset());
     DrawSharedUsage(room.blockset());
-    ImGui::BeginDisabled(!assignment_callback_);
-    if (ImGui::Button("Choose replacement sheet")) {
-      show_picker_ = !show_picker_;
-      pending_sheet_ = -1;
-      ClearPickerPreviews();
-    }
-    gui::AutoRegisterLastItem("button", "Choose replacement sheet");
-    if (assigned != 0) {
-      ImGui::SameLine();
-      if (ImGui::Button("Use main group")) {
-        const auto status = assignment_callback_(room.id(), selected_slot_, 0);
-        assignment_error_ = status.ok() ? "" : std::string(status.message());
-        show_picker_ = false;
+    {
+      gui::DisabledScope disabled(!assignment_callback_);
+      if (ImGui::Button("Choose replacement sheet")) {
+        show_picker_ = !show_picker_;
+        pending_sheet_ = -1;
+        ClearPickerPreviews();
       }
-      gui::AutoRegisterLastItem("button", "Use main group");
+      gui::AutoRegisterLastItem("button", "Choose replacement sheet");
+      if (assigned != 0) {
+        ImGui::SameLine();
+        if (ImGui::Button("Use main group")) {
+          const auto status =
+              assignment_callback_(room.id(), selected_slot_, 0);
+          assignment_error_ = status.ok() ? "" : std::string(status.message());
+          show_picker_ = false;
+        }
+        gui::AutoRegisterLastItem("button", "Use main group");
+      }
     }
-    ImGui::EndDisabled();
   } else {
     ImGui::TextDisabled("%s", selected_slot_ < 8
                                   ? "Main group / animation source"
@@ -228,7 +231,7 @@ void RoomGraphicsContent::DrawAssignmentPicker(const zelda3::Room& room) {
           preview.CreateTexture();
         const auto position = ImGui::GetCursorScreenPos();
         const auto label = absl::StrFormat("Sheet %02X##replacement", id);
-        ImGui::PushID(id);
+        gui::IdScope sheet_scope(id);
         if (ImGui::Selectable(label.c_str(), pending_sheet_ == id, 0,
                               ImVec2(0, 50)))
           pending_sheet_ = id;
@@ -239,9 +242,8 @@ void RoomGraphicsContent::DrawAssignmentPicker(const zelda3::Room& room) {
               (ImTextureID)preview.texture(),
               ImVec2(position.x + 84, position.y + 8),
               ImVec2(position.x + 212, position.y + 40), ImVec2(0, 0),
-              ImVec2(1, 1), ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+              ImVec2(1, 1), IM_COL32_WHITE);
         }
-        ImGui::PopID();
       }
     }
   }
@@ -479,28 +481,29 @@ void RoomGraphicsContent::Draw(bool* p_open) {
                      start.y + sheet_layout.item_height);
     const auto saved_cursor = ImGui::GetCursorScreenPos();
     ImGui::SetCursorScreenPos(start);
-    ImGui::PushID(i);
-    if (ImGui::InvisibleButton(
-            "##RoomSheetSlot",
-            ImVec2(sheet_layout.item_width, sheet_layout.item_height),
-            ImGuiButtonFlags_EnableNav)) {
-      selected_slot_ = i;
-      show_picker_ = false;
-      assignment_error_.clear();
+    {
+      gui::IdScope slot_scope(i);
+      if (ImGui::InvisibleButton(
+              "##RoomSheetSlot",
+              ImVec2(sheet_layout.item_width, sheet_layout.item_height),
+              ImGuiButtonFlags_EnableNav)) {
+        selected_slot_ = i;
+        show_picker_ = false;
+        assignment_error_.clear();
+      }
+      gui::AutoRegisterLastItem("button", absl::StrFormat("Slot %02d", i));
+      if (i == selected_slot_)
+        draw_list->AddRect(start, end, ImGui::GetColorU32(ImGuiCol_NavCursor),
+                           0.0f, 2.0f);
+      const char* role = i < 3    ? "Main"
+                         : i < 7  ? "Room"
+                         : i == 7 ? "Main/anim"
+                         : i < 12 ? "Fixed sprite"
+                                  : "Spriteset";
+      const auto label = absl::StrFormat("%02d %s / %02X", i, role, block_id);
+      draw_list->AddText(ImVec2(start.x, end.y),
+                         ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
     }
-    gui::AutoRegisterLastItem("button", absl::StrFormat("Slot %02d", i));
-    if (i == selected_slot_)
-      draw_list->AddRect(start, end, ImGui::GetColorU32(ImGuiCol_NavCursor),
-                         0.0f, 2.0f);
-    const char* role = i < 3    ? "Main"
-                       : i < 7  ? "Room"
-                       : i == 7 ? "Main/anim"
-                       : i < 12 ? "Fixed sprite"
-                                : "Spriteset";
-    const auto label = absl::StrFormat("%02d %s / %02X", i, role, block_id);
-    draw_list->AddText(ImVec2(start.x, end.y),
-                       ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
-    ImGui::PopID();
     ImGui::SetCursorScreenPos(saved_cursor);
   }
 
@@ -522,14 +525,13 @@ void RoomGraphicsContent::Draw(bool* p_open) {
       const auto& meta = sheet_preview_metadata_[static_cast<size_t>(i)];
       const uintptr_t texture_value = reinterpret_cast<uintptr_t>(
           sheet_previews_[static_cast<size_t>(i)].texture());
-      ImGui::PushID(i);
+      gui::IdScope trace_scope(i);
       ImGui::Text(
           tr("Slot %02d | Block %02X | Buf +0x%04zX | %dx%d | nz=%d | pal=%d | "
              "active=%d surf=%d tex=%d (0x%zx)"),
           i, meta.block_id, meta.source_offset, meta.width, meta.height,
           meta.nonzero_pixels, meta.palette_colors, meta.bitmap_active,
           meta.has_surface, meta.has_texture, texture_value);
-      ImGui::PopID();
     }
   }
 }

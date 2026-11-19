@@ -150,7 +150,7 @@ void DrawDungeonRoomPropertyFields(
     if (open) {
       for (int option = 0; option < count; ++option) {
         const std::string option_label = name(option);
-        ImGui::PushID(option);
+        gui::IdScope option_scope(option);
         if (ImGui::Selectable(option_label.c_str(), value == option)) {
           apply(field, option);
         }
@@ -165,7 +165,6 @@ void DrawDungeonRoomPropertyFields(
         }
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("%s (0x%02X)", option_label.c_str(), option);
-        ImGui::PopID();
       }
       ImGui::EndCombo();
     }
@@ -185,8 +184,8 @@ void DrawDungeonRoomPropertyFields(
     return width;
   };
 
-  ImGui::BeginDisabled(viewer.header_read_only() ||
-                       !viewer.IsObjectInteractionEnabled());
+  gui::DisabledScope disabled_room(viewer.header_read_only() ||
+                                   !viewer.IsObjectInteractionEnabled());
   if (compact) {
     if (ImGui::BeginTable("##CompactRoomGraphics", 4,
                           ImGuiTableFlags_SizingStretchProp)) {
@@ -206,7 +205,6 @@ void DrawDungeonRoomPropertyFields(
                zelda3::kMaxDungeonSpriteset, RoomMetadataField::kSpriteset);
       ImGui::EndTable();
     }
-    ImGui::EndDisabled();
     if (inspector_storage->GetBool(error_id))
       ImGui::TextWrapped(
           "Edit not applied. Hover the field for its supported range.");
@@ -326,7 +324,6 @@ void DrawDungeonRoomPropertyFields(
                       RoomMetadataField::kCollision, GetCollisionName);
         });
   }
-  ImGui::EndDisabled();
 }
 
 void DungeonCanvasViewer::DisplayObjectInfo(const gui::CanvasRuntime& rt,
@@ -400,40 +397,36 @@ absl::Status DungeonCanvasViewer::LoadAndRenderRoomGraphics(int room_id) {
 
 void DungeonCanvasViewer::DrawRoomHeader(zelda3::Room& room, int room_id) {
   ImGui::Separator();
-  if (header_read_only_) {
-    ImGui::BeginDisabled();
-  }
+  {
+    gui::DisabledScope disabled_header(header_read_only_);
 
-  constexpr ImGuiTableFlags kPropsTableFlags =
-      ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_NoBordersInBody;
+    constexpr ImGuiTableFlags kPropsTableFlags =
+        ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_NoBordersInBody;
 
-  if (ImGui::BeginTable("##RoomPropsTable", 2, kPropsTableFlags)) {
-    const float nav_col_width = (ImGui::GetFrameHeight() * 4.0f) +
-                                (ImGui::GetStyle().ItemSpacing.x * 3.0f) +
-                                (ImGui::GetStyle().FramePadding.x * 2.0f);
-    ImGui::TableSetupColumn("NavCol", ImGuiTableColumnFlags_WidthFixed,
-                            nav_col_width);
-    ImGui::TableSetupColumn("PropsCol", ImGuiTableColumnFlags_WidthStretch);
+    if (ImGui::BeginTable("##RoomPropsTable", 2, kPropsTableFlags)) {
+      const float nav_col_width = (ImGui::GetFrameHeight() * 4.0f) +
+                                  (ImGui::GetStyle().ItemSpacing.x * 3.0f) +
+                                  (ImGui::GetStyle().FramePadding.x * 2.0f);
+      ImGui::TableSetupColumn("NavCol", ImGuiTableColumnFlags_WidthFixed,
+                              nav_col_width);
+      ImGui::TableSetupColumn("PropsCol", ImGuiTableColumnFlags_WidthStretch);
 
-    ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    DrawRoomNavigation(room_id);
-    ImGui::TableNextColumn();
-    DrawRoomPropertyTable(room, room_id);
-
-    if (!compact_header_mode_ || show_room_details_) {
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
-      ImGui::TextDisabled(ICON_MD_SELECT_ALL " Select");
+      DrawRoomNavigation(room_id);
       ImGui::TableNextColumn();
-      DrawLayerControls(room, room_id);
+      DrawRoomPropertyTable(room, room_id);
+
+      if (!compact_header_mode_ || show_room_details_) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled(ICON_MD_SELECT_ALL " Select");
+        ImGui::TableNextColumn();
+        DrawLayerControls(room, room_id);
+      }
+
+      ImGui::EndTable();
     }
-
-    ImGui::EndTable();
-  }
-
-  if (header_read_only_) {
-    ImGui::EndDisabled();
   }
   if ((!compact_header_mode_ || show_room_details_) &&
       ImGui::CollapsingHeader("Destinations##RoomDestinations")) {
@@ -476,12 +469,10 @@ void DungeonCanvasViewer::DrawRoomNavigation(int room_id) {
                         const std::optional<int>& target,
                         const std::string& tooltip) {
     const bool enabled = target.has_value();
-    if (!enabled) {
-      ImGui::BeginDisabled();
-    }
-    const bool pressed = ImGui::ArrowButton(id, dir);
-    if (!enabled) {
-      ImGui::EndDisabled();
+    bool pressed = false;
+    {
+      gui::DisabledScope disabled_nav(!enabled);
+      pressed = ImGui::ArrowButton(id, dir);
     }
     if (enabled && ImGui::IsItemHovered() && !tooltip.empty()) {
       ImGui::SetTooltip("%s", tooltip.c_str());
@@ -495,7 +486,7 @@ void DungeonCanvasViewer::DrawRoomNavigation(int room_id) {
     }
   };
 
-  ImGui::PushID(room_id);
+  gui::IdScope nav_scope(room_id);
   ImGui::BeginGroup();
   nav_button("##RoomNavWest", ImGuiDir_Left, west, make_tooltip(west, "West"));
   ImGui::SameLine();
@@ -507,7 +498,6 @@ void DungeonCanvasViewer::DrawRoomNavigation(int room_id) {
   ImGui::SameLine();
   nav_button("##RoomNavEast", ImGuiDir_Right, east, make_tooltip(east, "East"));
   ImGui::EndGroup();
-  ImGui::PopID();
 }
 
 void DungeonCanvasViewer::DrawRoomPropertyTable(zelda3::Room& room,
@@ -561,32 +551,34 @@ void DungeonCanvasViewer::DrawRecentRoomBreadcrumbs(int room_id) {
     return;
   }
 
-  ImGui::PushID("RecentRooms");
-  ImGui::TextDisabled(ICON_MD_HISTORY);
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(tr("Recently visited rooms"));
-  }
-
   int rendered = 0;
-  for (int recent_room : recently_visited_rooms_) {
-    if (recent_room == room_id) {
-      continue;
-    }
-    ImGui::SameLine(0, 3);
-    const std::string button_label =
-        absl::StrFormat("%03X##RecentRoom%d", recent_room, rendered);
-    if (ImGui::SmallButton(button_label.c_str())) {
-      NavigateToRoom(recent_room);
-      TriggerChangePing();
-    }
+  {
+    gui::IdScope recent_scope("RecentRooms");
+    ImGui::TextDisabled(ICON_MD_HISTORY);
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "[%03X] %s", recent_room,
-          dungeon_project_labels::GetRoomLabel(project_, recent_room).c_str());
+      ImGui::SetTooltip(tr("Recently visited rooms"));
     }
-    ++rendered;
+
+    for (int recent_room : recently_visited_rooms_) {
+      if (recent_room == room_id) {
+        continue;
+      }
+      ImGui::SameLine(0, 3);
+      const std::string button_label =
+          absl::StrFormat("%03X##RecentRoom%d", recent_room, rendered);
+      if (ImGui::SmallButton(button_label.c_str())) {
+        NavigateToRoom(recent_room);
+        TriggerChangePing();
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "[%03X] %s", recent_room,
+            dungeon_project_labels::GetRoomLabel(project_, recent_room)
+                .c_str());
+      }
+      ++rendered;
+    }
   }
-  ImGui::PopID();
   if (rendered > 0) {
     ImGui::SameLine();
   }

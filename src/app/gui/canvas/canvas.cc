@@ -19,6 +19,7 @@
 #include "app/gui/core/draw_sampling.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 
 namespace yaze::gui {
@@ -1821,18 +1822,19 @@ void Canvas::ShowAdvancedCanvasProperties() {
       scrolling_ = ImVec2(0, 0);
     }
     ImGui::SameLine();
-    ImGui::BeginDisabled(!config_.enable_center_view || !bitmap_);
-    if (ImGui::Button(tr("Center View"))) {
-      if (config_.enable_center_view && bitmap_) {
-        scrolling_ = ImVec2(
-            -(bitmap_->width() * config_.global_scale - config_.canvas_size.x) /
-                2.0f,
-            -(bitmap_->height() * config_.global_scale -
-              config_.canvas_size.y) /
-                2.0f);
+    {
+      DisabledScope disabled(!config_.enable_center_view || !bitmap_);
+      if (ImGui::Button(tr("Center View"))) {
+        if (config_.enable_center_view && bitmap_) {
+          scrolling_ = ImVec2(-(bitmap_->width() * config_.global_scale -
+                                config_.canvas_size.x) /
+                                  2.0f,
+                              -(bitmap_->height() * config_.global_scale -
+                                config_.canvas_size.y) /
+                                  2.0f);
+        }
       }
     }
-    ImGui::EndDisabled();
 
     if (ImGui::Button(tr("Close"))) {
       ImGui::CloseCurrentPopup();

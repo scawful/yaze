@@ -1,5 +1,6 @@
 #include "canvas_menu.h"
 
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui_internal.h"
 
@@ -106,9 +107,7 @@ void RenderMenuItem(
       item.checked_condition ? item.checked_condition() : false;
 
   // Apply disabled state if needed
-  if (!enabled) {
-    ImGui::BeginDisabled();
-  }
+  DisabledScope disabled(!enabled);
 
   // Build label with icon if present
   std::string display_label = item.label;
@@ -143,23 +142,21 @@ void RenderMenuItem(
         armed ? "click again"
               : (item.shortcut.empty() ? nullptr : item.shortcut.c_str());
 
-    if (push_color) {
-      ImGui::PushStyleColor(ImGuiCol_Text,
+    bool selected = false;
+    {
+      std::optional<StyleColorGuard> color_guard;
+      if (push_color) {
+        color_guard.emplace(ImGuiCol_Text,
                             item.destructive ? GetErrorColor() : item.color);
-    }
-    // The arming click must not close the popup; the confirming click does.
-    if (item.requires_confirmation) {
-      ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, armed);
-    }
-    bool selected =
-        item.checked_condition
-            ? ImGui::MenuItem(display_label.c_str(), shortcut, checked)
-            : ImGui::MenuItem(display_label.c_str(), shortcut);
-    if (item.requires_confirmation) {
-      ImGui::PopItemFlag();
-    }
-    if (push_color) {
-      ImGui::PopStyleColor();
+      }
+      // The arming click must not close the popup; the confirming click does.
+      std::optional<ItemFlagScope> close_popups_guard;
+      if (item.requires_confirmation) {
+        close_popups_guard.emplace(ImGuiItemFlags_AutoClosePopups, armed);
+      }
+      selected = item.checked_condition
+                     ? ImGui::MenuItem(display_label.c_str(), shortcut, checked)
+                     : ImGui::MenuItem(display_label.c_str(), shortcut);
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       if (armed && item.tooltip.empty()) {
@@ -197,11 +194,6 @@ void RenderMenuItem(
                !item.tooltip.empty()) {
       ImGui::SetTooltip("%s", item.tooltip.c_str());
     }
-  }
-
-  // Restore enabled state
-  if (!enabled) {
-    ImGui::EndDisabled();
   }
 
   // Render separator if requested

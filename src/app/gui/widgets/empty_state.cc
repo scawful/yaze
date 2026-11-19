@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
@@ -40,10 +41,9 @@ bool DrawEmptyState(const EmptyStateOptions& options) {
     ImGui::Spacing();
     const ImVec2 title_size = ImGui::CalcTextSize(options.title);
     CenterNextItem(title_size.x);
-    ImGui::PushStyleColor(
+    StyleColorGuard title_color(
         ImGuiCol_Text, ResolveSemanticColor(SemanticColor::OnSurfaceVariant));
     ImGui::TextWrapped("%s", options.title);
-    ImGui::PopStyleColor();
   }
 
   if (options.detail && options.detail[0] != '\0') {

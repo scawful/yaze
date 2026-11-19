@@ -7,6 +7,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/style.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/file_util.h"
@@ -310,22 +311,24 @@ void GraphicsScratchView::DrawColorIdSwap(
   gui::AutoRegisterLastItem("checkbox", "Scratch swap every asset at depth");
   ImGui::TextDisabled("ID 0 stays transparent; IDs 1-%d at %dbpp.", last_id,
                       bpp);
-  ImGui::BeginDisabled(stroke_.has_value() || swap_from_id_ == swap_to_id_);
-  if (ImGui::Button("Swap color IDs##scratch")) {
-    std::vector<ScratchColorIdTarget> targets;
-    for (const auto& candidate : library_.assets) {
-      if (candidate.id == asset_id ||
-          (swap_all_at_depth_ && candidate.bpp == bpp)) {
-        const auto whole = WholeScratchAssetSelection(candidate.id);
-        targets.insert(targets.end(), whole.begin(), whole.end());
+  {
+    gui::DisabledScope disabled_swap(stroke_.has_value() ||
+                                     swap_from_id_ == swap_to_id_);
+    if (ImGui::Button("Swap color IDs##scratch")) {
+      std::vector<ScratchColorIdTarget> targets;
+      for (const auto& candidate : library_.assets) {
+        if (candidate.id == asset_id ||
+            (swap_all_at_depth_ && candidate.bpp == bpp)) {
+          const auto whole = WholeScratchAssetSelection(candidate.id);
+          targets.insert(targets.end(), whole.begin(), whole.end());
+        }
       }
+      const auto permutation = MakeColorIdSwap(bpp, swap_from_id_, swap_to_id_);
+      SetStatus(permutation.ok() ? SwapColorIds(targets, *permutation)
+                                 : permutation.status());
     }
-    const auto permutation = MakeColorIdSwap(bpp, swap_from_id_, swap_to_id_);
-    SetStatus(permutation.ok() ? SwapColorIds(targets, *permutation)
-                               : permutation.status());
+    gui::AutoRegisterLastItem("button", "Scratch swap color IDs");
   }
-  gui::AutoRegisterLastItem("button", "Scratch swap color IDs");
-  ImGui::EndDisabled();
 }
 
 void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
@@ -462,105 +465,105 @@ void GraphicsScratchView::Draw(bool* p_open) {
   ImGui::TextWrapped("Library: %s", path_.c_str());
   if (!error_.empty())
     ImGui::TextWrapped("%s", error_.c_str());
-  ImGui::BeginDisabled(!load_ok_ || stroke_.has_value());
-  ImGui::InputText("Asset name", &asset_name_);
-  ImGui::SliderInt("SNES bpp", &bpp_, 2, 4);
-  if (ImGui::Button("New blank")) {
-    auto before = library_;
-    GraphicsScratchAsset asset;
-    asset.name = asset_name_;
-    asset.bpp = bpp_;
-    DefaultPalette(asset);
-    const auto status = library_.Add(std::move(asset));
-    if (status.ok()) {
-      selected_id_ = library_.assets.back().id;
-      Record(std::move(before));
-    } else {
-      SetStatus(status);
+  {
+    gui::DisabledScope disabled_library(!load_ok_ || stroke_.has_value());
+    ImGui::InputText("Asset name", &asset_name_);
+    ImGui::SliderInt("SNES bpp", &bpp_, 2, 4);
+    if (ImGui::Button("New blank")) {
+      auto before = library_;
+      GraphicsScratchAsset asset;
+      asset.name = asset_name_;
+      asset.bpp = bpp_;
+      DefaultPalette(asset);
+      const auto status = library_.Add(std::move(asset));
+      if (status.ok()) {
+        selected_id_ = library_.assets.back().id;
+        Record(std::move(before));
+      } else {
+        SetStatus(status);
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Keep current sheet"))
+      SetStatus(CaptureSheet());
+    ImGui::InputText("BIN path", &bin_path_);
+    ImGui::InputInt("BIN byte offset", &bin_offset_);
+    bin_offset_ = std::max(0, bin_offset_);
+    if (ImGui::Button("Import 64 tiles from BIN")) {
+      auto path = bin_path_;
+      if (path.empty())
+        path = util::FileDialogWrapper::ShowOpenFileDialog();
+      if (!path.empty())
+        SetStatus(ImportBin(path, bpp_, bin_offset_));
+    }
+    if (ImGui::BeginCombo("Saved assets", Selected() ? Selected()->name.c_str()
+                                                     : "Choose asset")) {
+      for (const auto& asset : library_.assets) {
+        gui::IdScope asset_scope(static_cast<int>(asset.id));
+        if (ImGui::Selectable(asset.name.c_str(), asset.id == selected_id_))
+          selected_id_ = asset.id;
+      }
+      ImGui::EndCombo();
     }
   }
-  ImGui::SameLine();
-  if (ImGui::Button("Keep current sheet"))
-    SetStatus(CaptureSheet());
-  ImGui::InputText("BIN path", &bin_path_);
-  ImGui::InputInt("BIN byte offset", &bin_offset_);
-  bin_offset_ = std::max(0, bin_offset_);
-  if (ImGui::Button("Import 64 tiles from BIN")) {
-    auto path = bin_path_;
-    if (path.empty())
-      path = util::FileDialogWrapper::ShowOpenFileDialog();
-    if (!path.empty())
-      SetStatus(ImportBin(path, bpp_, bin_offset_));
-  }
-  if (ImGui::BeginCombo("Saved assets", Selected() ? Selected()->name.c_str()
-                                                   : "Choose asset")) {
-    for (const auto& asset : library_.assets) {
-      ImGui::PushID(static_cast<int>(asset.id));
-      if (ImGui::Selectable(asset.name.c_str(), asset.id == selected_id_))
-        selected_id_ = asset.id;
-      ImGui::PopID();
-    }
-    ImGui::EndCombo();
-  }
-  ImGui::EndDisabled();
   auto* asset = Selected();
   if (!asset)
     return;
   ImGui::Text("%s (%d bpp) | %s", asset->name.c_str(), asset->bpp,
               asset->source.c_str());
-  ImGui::BeginDisabled(stroke_.has_value());
-  if (ImGui::Button("Rename to asset name")) {
-    auto candidate = *asset;
-    candidate.name = asset_name_;
-    if (auto status = candidate.Validate(); status.ok()) {
+  {
+    gui::DisabledScope disabled_asset(stroke_.has_value());
+    if (ImGui::Button("Rename to asset name")) {
+      auto candidate = *asset;
+      candidate.name = asset_name_;
+      if (auto status = candidate.Validate(); status.ok()) {
+        auto before = library_;
+        asset->name = asset_name_;
+        Record(std::move(before));
+      } else {
+        SetStatus(status);
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Duplicate")) {
       auto before = library_;
-      asset->name = asset_name_;
-      Record(std::move(before));
-    } else {
-      SetStatus(status);
+      auto copy = *asset;
+      copy.name = asset_name_;
+      const auto status = library_.Add(std::move(copy));
+      if (status.ok()) {
+        selected_id_ = library_.assets.back().id;
+        Record(std::move(before));
+      } else {
+        SetStatus(status);
+      }
     }
-  }
-  ImGui::SameLine();
-  if (ImGui::Button("Duplicate")) {
-    auto before = library_;
-    auto copy = *asset;
-    copy.name = asset_name_;
-    const auto status = library_.Add(std::move(copy));
-    if (status.ok()) {
-      selected_id_ = library_.assets.back().id;
+    // Add may reallocate the vector.
+    asset = Selected();
+    ImGui::SameLine();
+    if (ImGui::Button("Remove asset")) {
+      auto before = library_;
+      const auto id = selected_id_;
+      library_.assets.erase(
+          std::remove_if(library_.assets.begin(), library_.assets.end(),
+                         [id](const auto& entry) { return entry.id == id; }),
+          library_.assets.end());
+      selected_id_ = library_.assets.empty() ? 0 : library_.assets.front().id;
       Record(std::move(before));
-    } else {
-      SetStatus(status);
+      return;
     }
+    if (ImGui::Button("Apply pixels to current sheet"))
+      SetStatus(ApplyToSheet());
+    ImGui::SameLine();
+    if (ImGui::Button("Export BIN")) {
+      const auto path =
+          util::FileDialogWrapper::ShowSaveFileDialog(asset->name, "bin");
+      if (!path.empty())
+        SetStatus(ExportBin(path));
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Save scratch library"))
+      SetStatus(Flush());
   }
-  // Add may reallocate the vector.
-  asset = Selected();
-  ImGui::SameLine();
-  if (ImGui::Button("Remove asset")) {
-    auto before = library_;
-    const auto id = selected_id_;
-    library_.assets.erase(
-        std::remove_if(library_.assets.begin(), library_.assets.end(),
-                       [id](const auto& entry) { return entry.id == id; }),
-        library_.assets.end());
-    selected_id_ = library_.assets.empty() ? 0 : library_.assets.front().id;
-    Record(std::move(before));
-    ImGui::EndDisabled();
-    return;
-  }
-  if (ImGui::Button("Apply pixels to current sheet"))
-    SetStatus(ApplyToSheet());
-  ImGui::SameLine();
-  if (ImGui::Button("Export BIN")) {
-    const auto path =
-        util::FileDialogWrapper::ShowSaveFileDialog(asset->name, "bin");
-    if (!path.empty())
-      SetStatus(ExportBin(path));
-  }
-  ImGui::SameLine();
-  if (ImGui::Button("Save scratch library"))
-    SetStatus(Flush());
-  ImGui::EndDisabled();
   DrawColorIdSwap(*asset);
   // Swapping replaces the library; reacquire the selection before painting.
   asset = Selected();

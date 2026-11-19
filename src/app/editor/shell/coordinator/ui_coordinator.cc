@@ -848,20 +848,20 @@ void UICoordinator::DrawWorkspacePresetDialogs() {
   if (show_save_workspace_preset_) {
     ImGui::Begin("Save Workspace Preset", &show_save_workspace_preset_,
                  ImGuiWindowFlags_AlwaysAutoResize);
-    static char preset_name[128] = "";
-    ImGui::InputText(tr("Name"), preset_name, IM_ARRAYSIZE(preset_name));
+    ImGui::InputText(tr("Name"), workspace_preset_name_,
+                     IM_ARRAYSIZE(workspace_preset_name_));
     if (ImGui::Button(tr("Save"), gui::kDefaultModalSize)) {
-      if (strlen(preset_name) > 0) {
-        editor_manager_->SaveWorkspacePreset(preset_name);
+      if (strlen(workspace_preset_name_) > 0) {
+        editor_manager_->SaveWorkspacePreset(workspace_preset_name_);
         toast_manager_.Show("Preset saved", editor::ToastType::kSuccess);
         show_save_workspace_preset_ = false;
-        preset_name[0] = '\0';
+        workspace_preset_name_[0] = '\0';
       }
     }
     ImGui::SameLine();
     if (ImGui::Button(tr("Cancel"), gui::kDefaultModalSize)) {
       show_save_workspace_preset_ = false;
-      preset_name[0] = '\0';
+      workspace_preset_name_[0] = '\0';
     }
     ImGui::End();
   }

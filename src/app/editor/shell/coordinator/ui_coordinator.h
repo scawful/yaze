@@ -294,6 +294,7 @@ class UICoordinator {
   bool show_proposal_drawer_ = false;
   bool show_save_workspace_preset_ = false;
   bool show_load_workspace_preset_ = false;
+  char workspace_preset_name_[128] = {};
   bool show_menu_bar_ = true;  // Menu bar visible by default
   StartupVisibility welcome_behavior_override_ = StartupVisibility::kAuto;
   StartupVisibility dashboard_behavior_override_ = StartupVisibility::kAuto;

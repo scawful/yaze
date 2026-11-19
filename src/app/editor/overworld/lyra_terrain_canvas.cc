@@ -11,6 +11,7 @@
 #include "app/editor/core/undo_action.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/core/theme_manager.h"
 #include "core/source_artifact_publisher.h"
 #include "rom/lyra_layout_descriptor.h"
 #include "util/macro.h"
@@ -1416,8 +1417,13 @@ void LyraTerrainCanvas::DrawSpecialWorld(const gui::CanvasRuntime& canvas,
                        start.y + min_tiles.y * cell);
     const ImVec2 p_max(start.x + max_tiles.x * cell,
                        start.y + max_tiles.y * cell);
-    draw->AddRectFilled(p_min, p_max, IM_COL32(255, 140, 40, 110));
-    draw->AddRect(p_min, p_max, IM_COL32(255, 200, 120, 230));
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    draw->AddRectFilled(p_min, p_max,
+                        ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                            theme.warning.WithAlpha(0.43f))));
+    draw->AddRect(p_min, p_max,
+                  ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                      theme.warning_light.WithAlpha(0.90f))));
   }
   // The shared Overworld canvas owns the grid and selected-map outline.
   // Keep project terrain free of an additional always-on map-ID overlay.

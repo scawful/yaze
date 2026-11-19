@@ -6,6 +6,7 @@
 #include "app/gui/core/background_renderer.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/platform/font_loader.h"
 #include "imgui/imgui.h"
@@ -407,17 +408,17 @@ void DrawDisplaySettingsForPopup(ImGuiStyle* ref) {
     ImGui::Spacing();
 
     // Simplified theme selection (no table to avoid popup conflicts)
-    if (is_classic_active) {
-      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.6f, 0.2f, 1.0f));
-    }
+    {
+      std::optional<StyleColorGuard> active_button_guard;
+      if (is_classic_active) {
+        active_button_guard.emplace(ImGuiCol_Button,
+                                    ImVec4(0.2f, 0.6f, 0.2f, 1.0f));
+      }
 
-    if (ImGui::Button(tr("Classic YAZE"))) {
-      theme_manager.ApplyClassicYazeTheme();
-      ref_saved_style = style;
-    }
-
-    if (is_classic_active) {
-      ImGui::PopStyleColor();
+      if (ImGui::Button(tr("Classic YAZE"))) {
+        theme_manager.ApplyClassicYazeTheme();
+        ref_saved_style = style;
+      }
     }
 
     ImGui::SameLine();
@@ -678,7 +679,7 @@ void DrawDisplaySettingsForPopup(ImGuiStyle* ref) {
         const char* name = ImGui::GetStyleColorName(i);
         if (!filter.PassFilter(name))
           continue;
-        ImGui::PushID(i);
+        IdScope color_id(i);
         ImGui::ColorEdit4("##color", (float*)&style.Colors[i],
                           ImGuiColorEditFlags_AlphaBar | alpha_flags);
         if (memcmp(&style.Colors[i], &ref->Colors[i], sizeof(ImVec4)) != 0) {
@@ -697,7 +698,6 @@ void DrawDisplaySettingsForPopup(ImGuiStyle* ref) {
         }
         ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
         ImGui::TextUnformatted(name);
-        ImGui::PopID();
       }
       ImGui::PopItemWidth();
       ImGui::EndChild();
@@ -737,9 +737,11 @@ void DrawDisplaySettingsForPopup(ImGuiStyle* ref) {
 
       // ImGui 1.93 draws anti-aliased line ends only when anti-aliased lines
       // are also on, so the box does nothing while that one is off.
-      ImGui::BeginDisabled(!style.AntiAliasedLines);
-      ImGui::Checkbox(tr("Anti-aliased line ends"), &style.AntiAliasedLineEnds);
-      ImGui::EndDisabled();
+      {
+        DisabledScope disabled(!style.AntiAliasedLines);
+        ImGui::Checkbox(tr("Anti-aliased line ends"),
+                        &style.AntiAliasedLineEnds);
+      }
       ImGui::SameLine();
 
       ImGui::Checkbox(tr("Anti-aliased fill"), &style.AntiAliasedFill);

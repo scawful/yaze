@@ -224,30 +224,31 @@ void DoorEditorContent::DrawInWorkbench() {
   }
   const bool can_place = CanEditRoom();
   if (ImGui::BeginChild("##DoorLibrary", ImVec2(0, 0), ImGuiChildFlags_None)) {
-    ImGui::BeginDisabled(!can_place);
-    for (const auto& [id, name] : entries) {
-      const auto type = static_cast<zelda3::DoorType>(id);
-      ImGui::PushID(id);
-      const bool picked = workbench::DrawDungeonBrowserRow(
-          id, name, selected_door_type_ == type, [&](ImVec2 pos, ImVec2 size) {
-            if (!room)
-              return false;
-            const auto& preview = GetOrCreateDoorPreview(type, *room);
-            return DungeonRenderingHelpers::DrawSpritePreview(
-                ImGui::GetWindowDrawList(), preview.pixels,
-                SDL_Rect{0, 0, preview.width, preview.height}, pos,
-                ImVec2(pos.x + size.x, pos.y + size.y), colors,
-                DungeonRenderingHelpers::kBackgroundBufferTransparentIndex);
-          });
-      gui::AutoRegisterLastItem("selectable",
-                                absl::StrFormat("place_door_%02X", id));
-      if (picked && can_place) {
-        selected_door_type_ = type;
-        canvas_viewer_->object_interaction().SetDoorPlacementMode(true, type);
+    {
+      gui::DisabledScope disabled_place(!can_place);
+      for (const auto& [id, name] : entries) {
+        const auto type = static_cast<zelda3::DoorType>(id);
+        gui::IdScope door_scope(id);
+        const bool picked = workbench::DrawDungeonBrowserRow(
+            id, name, selected_door_type_ == type,
+            [&](ImVec2 pos, ImVec2 size) {
+              if (!room)
+                return false;
+              const auto& preview = GetOrCreateDoorPreview(type, *room);
+              return DungeonRenderingHelpers::DrawSpritePreview(
+                  ImGui::GetWindowDrawList(), preview.pixels,
+                  SDL_Rect{0, 0, preview.width, preview.height}, pos,
+                  ImVec2(pos.x + size.x, pos.y + size.y), colors,
+                  DungeonRenderingHelpers::kBackgroundBufferTransparentIndex);
+            });
+        gui::AutoRegisterLastItem("selectable",
+                                  absl::StrFormat("place_door_%02X", id));
+        if (picked && can_place) {
+          selected_door_type_ = type;
+          canvas_viewer_->object_interaction().SetDoorPlacementMode(true, type);
+        }
       }
-      ImGui::PopID();
     }
-    ImGui::EndDisabled();
     if (entries.empty())
       ImGui::TextDisabled("No matches");
   }
@@ -409,99 +410,99 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
   ImGui::BeginChild("##DoorTypeGrid", ImVec2(0, grid_height),
                     ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_AlwaysVerticalScrollbar);
-  ImGui::BeginDisabled(!can_edit);
-  const float panel_width = ImGui::GetContentRegionAvail().x;
-  const int items_per_row =
-      std::max(1, static_cast<int>((panel_width + kDoorCardSpacing) /
-                                   (kMinDoorCardWidth + kDoorCardSpacing)));
-  const float card_width = std::max(
-      kMinDoorCardWidth,
-      (panel_width - (items_per_row - 1) * kDoorCardSpacing) / items_per_row);
+  {
+    gui::DisabledScope disabled_edit(!can_edit);
+    const float panel_width = ImGui::GetContentRegionAvail().x;
+    const int items_per_row =
+        std::max(1, static_cast<int>((panel_width + kDoorCardSpacing) /
+                                     (kMinDoorCardWidth + kDoorCardSpacing)));
+    const float card_width = std::max(
+        kMinDoorCardWidth,
+        (panel_width - (items_per_row - 1) * kDoorCardSpacing) / items_per_row);
 
-  ImDrawList* draw_list = ImGui::GetWindowDrawList();
+    ImDrawList* draw_list = ImGui::GetWindowDrawList();
 
-  int col = 0;
-  for (size_t i = 0; i < kDoorTypes.size(); ++i) {
-    const auto door_type = kDoorTypes[i];
-    const bool is_selected = selected_door_type_ == door_type;
-    const int type_val = static_cast<int>(door_type);
-    ImGui::PushID(static_cast<int>(i));
+    int col = 0;
+    for (size_t i = 0; i < kDoorTypes.size(); ++i) {
+      const auto door_type = kDoorTypes[i];
+      const bool is_selected = selected_door_type_ == door_type;
+      const int type_val = static_cast<int>(door_type);
+      gui::IdScope door_scope(static_cast<int>(i));
 
-    const ImVec2 card_pos = ImGui::GetCursorScreenPos();
+      const ImVec2 card_pos = ImGui::GetCursorScreenPos();
 
-    gui::StyleColorGuard btn_colors({
-        {ImGuiCol_Button,
-         is_selected ? theme.selection_pulsing : theme.agent.panel_bg_darker},
-    });
+      gui::StyleColorGuard btn_colors({
+          {ImGuiCol_Button,
+           is_selected ? theme.selection_pulsing : theme.agent.panel_bg_darker},
+      });
 
-    const bool picked =
-        ImGui::Button("##door_card", ImVec2(card_width, kDoorCardHeight));
-    gui::AutoRegisterLastItem("button",
-                              absl::StrFormat("place_door_%02X", type_val));
-    if (picked && can_edit) {
-      selected_door_type_ = door_type;
-      door_placement_mode_ = true;
-      if (ResolveCanvasViewer()) {
-        canvas_viewer_->object_interaction().SetDoorPlacementMode(
-            true, selected_door_type_);
+      const bool picked =
+          ImGui::Button("##door_card", ImVec2(card_width, kDoorCardHeight));
+      gui::AutoRegisterLastItem("button",
+                                absl::StrFormat("place_door_%02X", type_val));
+      if (picked && can_edit) {
+        selected_door_type_ = door_type;
+        door_placement_mode_ = true;
+        if (ResolveCanvasViewer()) {
+          canvas_viewer_->object_interaction().SetDoorPlacementMode(
+              true, selected_door_type_);
+        }
       }
-    }
 
-    const ImVec2 preview_box_min(card_pos.x + 4.0f, card_pos.y + 4.0f);
-    const ImVec2 preview_box_max(card_pos.x + 36.0f,
-                                 card_pos.y + kDoorCardHeight - 4.0f);
-    bool drew = false;
-    if (active_room) {
-      const auto& preview = GetOrCreateDoorPreview(door_type, *active_room);
-      SDL_Rect bounds{0, 0, preview.width, preview.height};
-      if (bounds.w > 0 && bounds.h > 0 && !preview.pixels.empty()) {
-        drew = DungeonRenderingHelpers::DrawSpritePreview(
-            draw_list, preview.pixels, bounds, preview_box_min, preview_box_max,
-            color_table,
-            DungeonRenderingHelpers::kBackgroundBufferTransparentIndex);
+      const ImVec2 preview_box_min(card_pos.x + 4.0f, card_pos.y + 4.0f);
+      const ImVec2 preview_box_max(card_pos.x + 36.0f,
+                                   card_pos.y + kDoorCardHeight - 4.0f);
+      bool drew = false;
+      if (active_room) {
+        const auto& preview = GetOrCreateDoorPreview(door_type, *active_room);
+        SDL_Rect bounds{0, 0, preview.width, preview.height};
+        if (bounds.w > 0 && bounds.h > 0 && !preview.pixels.empty()) {
+          drew = DungeonRenderingHelpers::DrawSpritePreview(
+              draw_list, preview.pixels, bounds, preview_box_min,
+              preview_box_max, color_table,
+              DungeonRenderingHelpers::kBackgroundBufferTransparentIndex);
+        }
       }
-    }
-    if (!drew) {
-      draw_list->AddRect(preview_box_min, preview_box_max,
-                         ImGui::GetColorU32(theme.agent.status_inactive), 2.0f);
-      draw_list->AddText(
-          ImVec2(preview_box_min.x + 7.0f, preview_box_min.y + 8.0f),
-          ImGui::GetColorU32(theme.agent.status_inactive),
-          DoorTypeIcon(door_type));
-    }
+      if (!drew) {
+        draw_list->AddRect(preview_box_min, preview_box_max,
+                           ImGui::GetColorU32(theme.agent.status_inactive),
+                           2.0f);
+        draw_list->AddText(
+            ImVec2(preview_box_min.x + 7.0f, preview_box_min.y + 8.0f),
+            ImGui::GetColorU32(theme.agent.status_inactive),
+            DoorTypeIcon(door_type));
+      }
 
-    const std::string id_text = absl::StrFormat("%02X", type_val);
-    const std::string name_text = ShortDoorTypeLabel(door_type);
-    draw_list->AddText(ImVec2(card_pos.x + 40.0f, card_pos.y + 6.0f),
-                       ImGui::GetColorU32(theme.primary), id_text.c_str());
-    draw_list->AddText(ImVec2(card_pos.x + 40.0f, card_pos.y + 24.0f),
-                       ImGui::GetColorU32(is_selected ? theme.text_primary
-                                                      : theme.text_secondary),
-                       name_text.c_str());
+      const std::string id_text = absl::StrFormat("%02X", type_val);
+      const std::string name_text = ShortDoorTypeLabel(door_type);
+      draw_list->AddText(ImVec2(card_pos.x + 40.0f, card_pos.y + 6.0f),
+                         ImGui::GetColorU32(theme.primary), id_text.c_str());
+      draw_list->AddText(ImVec2(card_pos.x + 40.0f, card_pos.y + 24.0f),
+                         ImGui::GetColorU32(is_selected ? theme.text_primary
+                                                        : theme.text_secondary),
+                         name_text.c_str());
 
-    if (is_selected) {
-      draw_list->AddRect(
-          card_pos,
-          ImVec2(card_pos.x + card_width, card_pos.y + kDoorCardHeight),
-          ImGui::GetColorU32(theme.selection_primary), 4.0f, 2.0f);
-    }
+      if (is_selected) {
+        draw_list->AddRect(
+            card_pos,
+            ImVec2(card_pos.x + card_width, card_pos.y + kDoorCardHeight),
+            ImGui::GetColorU32(theme.selection_primary), 4.0f, 2.0f);
+      }
 
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(tr("%s (0x%02X)\nClick to select for placement"),
-                        std::string(zelda3::GetDoorTypeName(door_type)).c_str(),
-                        type_val);
-    }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            tr("%s (0x%02X)\nClick to select for placement"),
+            std::string(zelda3::GetDoorTypeName(door_type)).c_str(), type_val);
+      }
 
-    ImGui::PopID();
-    col++;
-    if (col < items_per_row && i < kDoorTypes.size() - 1) {
-      ImGui::SameLine(0, kDoorCardSpacing);
-    } else {
-      col = 0;
+      col++;
+      if (col < items_per_row && i < kDoorTypes.size() - 1) {
+        ImGui::SameLine(0, kDoorCardSpacing);
+      } else {
+        col = 0;
+      }
     }
   }
-
-  ImGui::EndDisabled();
   ImGui::EndChild();
 
   if (!show_room_doors || !rooms_ || current_room_id_ < 0 ||
@@ -532,21 +533,23 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
 
   if (selected_door_index >= 0 &&
       selected_door_index < static_cast<int>(doors.size())) {
-    ImGui::BeginDisabled(!can_edit);
+    bool type_changed = false;
     uint8_t raw_type = static_cast<uint8_t>(doors[selected_door_index].type);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(tr("Selected raw type"));
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(72.0f);
-    const bool type_changed = gui::InputScalarDeferred(
-        "##SelectedDoorRawType", ImGuiDataType_U8, &raw_type, "%02X",
-        ImGuiInputTextFlags_CharsHexadecimal,
-        {reinterpret_cast<uintptr_t>(rooms_),
-         static_cast<uint64_t>(current_room_id_),
-         static_cast<uint64_t>(selected_door_index)});
-    gui::AutoRegisterLastItem("input_scalar", "selected_door_raw_type",
-                              "Selected door raw type byte");
-    ImGui::EndDisabled();
+    {
+      gui::DisabledScope disabled_edit(!can_edit);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(tr("Selected raw type"));
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(72.0f);
+      type_changed = gui::InputScalarDeferred(
+          "##SelectedDoorRawType", ImGuiDataType_U8, &raw_type, "%02X",
+          ImGuiInputTextFlags_CharsHexadecimal,
+          {reinterpret_cast<uintptr_t>(rooms_),
+           static_cast<uint64_t>(current_room_id_),
+           static_cast<uint64_t>(selected_door_index)});
+      gui::AutoRegisterLastItem("input_scalar", "selected_door_raw_type",
+                                "Selected door raw type byte");
+    }
     if (type_changed && can_edit) {
       canvas_viewer_->object_interaction()
           .entity_coordinator()
@@ -563,7 +566,7 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
     const std::string type_name(zelda3::GetDoorTypeName(door.type));
     const std::string dir_name(zelda3::GetDoorDirectionName(door.direction));
 
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope door_scope(static_cast<int>(i));
     const std::string row_label = absl::StrFormat("[%zu] %s", i, type_name);
     const bool row_selected = ImGui::Selectable(
         row_label.c_str(), selected_door_index == static_cast<int>(i));
@@ -577,7 +580,6 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
     ImGui::SameLine();
     ImGui::TextColored(theme.text_secondary, "(%s @ %d,%d)", dir_name.c_str(),
                        tile_x, tile_y);
-    ImGui::PopID();
   }
   ImGui::EndChild();
 }

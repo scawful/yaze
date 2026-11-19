@@ -27,6 +27,8 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/gfx_sheet_policy_adapter.h"
@@ -849,7 +851,7 @@ void SpriteEditor::DrawCustomSpritesMetadata() {
       std::string label = custom_sprites_[i].sprName.empty()
                               ? "Unnamed Sprite"
                               : custom_sprites_[i].sprName;
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope sprite_scope(static_cast<int>(i));
       if (Selectable(label.c_str(), current_custom_sprite_index_ == (int)i)) {
         current_custom_sprite_index_ = static_cast<int>(i);
         current_frame_ = custom_sprites_[i].editor.Frames.empty() ? -1 : 0;
@@ -863,7 +865,6 @@ void SpriteEditor::DrawCustomSpritesMetadata() {
         ApplyCurrentSpriteBinding();
         (void)CheckCurrentSpriteSource();
       }
-      ImGui::PopID();
     }
   }
   ImGui::EndChild();
@@ -1253,14 +1254,13 @@ void SpriteEditor::DrawAnimationPanel() {
     for (size_t i = 0; i < sprite.animations.size(); i++) {
       auto& anim = sprite.animations[i];
       std::string label = anim.frame_name.empty() ? "Unnamed" : anim.frame_name;
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope anim_scope(static_cast<int>(i));
       if (Selectable(label.c_str(), current_animation_index_ == (int)i)) {
         current_animation_index_ = static_cast<int>(i);
         current_frame_ = anim.frame_start;
         frame_timer_ = 0;
         preview_needs_update_ = true;
       }
-      ImGui::PopID();
     }
   }
   ImGui::EndChild();
@@ -1310,18 +1310,20 @@ void SpriteEditor::DrawAnimationPanel() {
         std::any_of(actions.begin(), actions.end(), [&](const auto& action) {
           return action.animation == current_animation_index_;
         });
-    ImGui::BeginDisabled(used_by_action);
-    if (ImGui::Button(tr("Delete Animation")) && sprite.animations.size() > 1) {
-      for (auto& action : actions)
-        if (action.animation > current_animation_index_)
-          --action.animation;
-      sprite.animations.erase(sprite.animations.begin() +
-                              current_animation_index_);
-      current_animation_index_ =
-          std::min(current_animation_index_, (int)sprite.animations.size() - 1);
-      MarkSpriteMutated();
+    {
+      gui::DisabledScope disabled_delete(used_by_action);
+      if (ImGui::Button(tr("Delete Animation")) &&
+          sprite.animations.size() > 1) {
+        for (auto& action : actions)
+          if (action.animation > current_animation_index_)
+            --action.animation;
+        sprite.animations.erase(sprite.animations.begin() +
+                                current_animation_index_);
+        current_animation_index_ = std::min(current_animation_index_,
+                                            (int)sprite.animations.size() - 1);
+        MarkSpriteMutated();
+      }
     }
-    ImGui::EndDisabled();
     if (used_by_action)
       ImGui::TextDisabled(
           "Assign another animation to referencing actions before deleting.");
@@ -1368,7 +1370,7 @@ void SpriteEditor::DrawFrameEditor() {
   if (ImGui::BeginChild("FrameList", ImVec2(0, 80), ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_HorizontalScrollbar)) {
     for (size_t i = 0; i < sprite.editor.Frames.size(); i++) {
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope frame_scope(static_cast<int>(i));
       std::string label = absl::StrFormat("F%d", i);
       if (Selectable(label.c_str(), current_frame_ == (int)i,
                      ImGuiSelectableFlags_None, ImVec2(40, 40))) {
@@ -1376,7 +1378,6 @@ void SpriteEditor::DrawFrameEditor() {
         preview_needs_update_ = true;
       }
       ImGui::SameLine();
-      ImGui::PopID();
     }
   }
   ImGui::EndChild();
@@ -1847,9 +1848,11 @@ void SpriteEditor::RenderZSpriteFrame(int frame_index) {
       int canvas_y = 128 + signed_y;
 
       // Highlight selected tile
-      ImVec4 color = (selected_tile_index_ == static_cast<int>(i))
-                         ? ImVec4(0.0f, 1.0f, 0.0f, 0.8f)  // Green for selected
-                         : ImVec4(1.0f, 1.0f, 0.0f, 0.3f);  // Yellow for others
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+      ImVec4 color =
+          (selected_tile_index_ == static_cast<int>(i))
+              ? gui::ConvertColorToImVec4(theme.success.WithAlpha(0.8f))
+              : gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.3f));
 
       // Match the 2x bitmap scale used above.
       sprite_canvas_.DrawRect(canvas_x * 2, canvas_y * 2, tile_size * 2,
@@ -1900,11 +1903,15 @@ void SpriteEditor::DrawZSpriteOnCanvas() {
       const ImVec2 position = ImGui::GetCursorScreenPos();
       const ImVec2 size = ImGui::CalcTextSize(label);
       // Preview colors come from the ROM; keep status legible on any palette.
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
       ImGui::GetWindowDrawList()->AddRectFilled(
           ImVec2(position.x - 3, position.y - 2),
           ImVec2(position.x + size.x + 3, position.y + size.y + 2),
-          IM_COL32(24, 24, 24, 255), 3.0f);
-      ImGui::TextColored(ImVec4(1, 1, 1, 1), "%s", label);
+          ImGui::GetColorU32(
+              gui::ConvertColorToImVec4(theme.popup_bg.WithAlpha(0.95f))),
+          3.0f);
+      ImGui::TextColored(gui::ConvertColorToImVec4(theme.text_primary), "%s",
+                         label);
     }
   }
   ImGui::EndChild();

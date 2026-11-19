@@ -303,6 +303,8 @@ class DungeonWorkbenchContent : public WindowContent {
   int previous_room_id_ = -1;
   bool split_view_enabled_ = false;
   int compare_room_id_ = -1;
+  int bulk_nudge_dx_ = 0;
+  int bulk_nudge_dy_ = 0;
   DungeonWorkbenchLayoutState layout_state_{};
   std::function<void(int)> on_room_selected_;
   std::function<void(int, RoomSelectionIntent)> on_room_selected_with_intent_;

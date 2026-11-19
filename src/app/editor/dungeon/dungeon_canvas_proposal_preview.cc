@@ -14,6 +14,7 @@
 #include "app/editor/dungeon/dungeon_proposal_overlay.h"
 #include "app/editor/dungeon/ui_constants.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 
@@ -79,7 +80,7 @@ void DrawArrow(ImDrawList* draw_list, ImVec2 a, ImVec2 b, ImU32 color,
 int DrawProposalStepSelector(const DungeonProposalOverlay& overlay) {
   if (overlay.steps.empty())
     return -1;
-  ImGui::PushID(overlay.title.c_str());
+  gui::IdScope title_scope(overlay.title.c_str());
   const ImGuiID key = ImGui::GetID("ProposalSelectedStep");
   ImGuiStorage* storage = ImGui::GetStateStorage();
   int selected = storage->GetInt(key, -1);
@@ -93,30 +94,31 @@ int DrawProposalStepSelector(const DungeonProposalOverlay& overlay) {
       selected = -1;
     for (size_t i = 0; i < overlay.steps.size(); ++i) {
       const auto& step = overlay.steps[i];
-      ImGui::PushID(step.id.c_str());
+      gui::IdScope step_scope(step.id.c_str());
       if (ImGui::Selectable(step.label.c_str(),
                             selected == static_cast<int>(i)))
         selected = static_cast<int>(i);
-      ImGui::PopID();
     }
     ImGui::EndCombo();
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(selected <= 0);
-  if (ImGui::Button(tr("Previous")))
-    --selected;
-  ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled_prev(selected <= 0);
+    if (ImGui::Button(tr("Previous")))
+      --selected;
+  }
   ImGui::SameLine();
-  ImGui::BeginDisabled(selected + 1 >= static_cast<int>(overlay.steps.size()));
-  if (ImGui::Button(tr("Next")))
-    ++selected;
-  ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled_next(selected + 1 >=
+                                     static_cast<int>(overlay.steps.size()));
+    if (ImGui::Button(tr("Next")))
+      ++selected;
+  }
   storage->SetInt(key, selected);
   if (selected >= 0 && !overlay.steps[selected].detail.empty())
     ImGui::TextWrapped("%s", overlay.steps[selected].detail.c_str());
   ImGui::TextDisabled("%s", tr("Preview only. Actor markers and object "
                                "footprints do not change the room."));
-  ImGui::PopID();
   return selected;
 }
 

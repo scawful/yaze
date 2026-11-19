@@ -12,6 +12,7 @@
 
 #include "absl/strings/string_view.h"
 #include "app/gfx/types/snes_tile.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/imgui_memory_editor.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -94,56 +95,58 @@ bool InputScalarLeft(const char* label, ImGuiDataType data_type, void* p_data,
 
   BeginGroup();  // The only purpose of the group here is to allow the caller
                  // to query item data e.g. IsItemActive()
-  PushID(label);
-  SetNextItemWidth(ImMax(
-      1.0f, CalcItemWidth() - (button_size + style.ItemInnerSpacing.x) * 2));
+  {
+    yaze::gui::StyleVarGuard scalar_vars({
+        {ImGuiStyleVar_ItemSpacing,
+         ImVec2{style.ItemSpacing.x, style.ItemSpacing.y}},
+        {ImGuiStyleVar_FramePadding,
+         ImVec2{style.FramePadding.x, style.FramePadding.y}},
+    });
+    {
+      yaze::gui::IdScope label_scope(label);
+      SetNextItemWidth(ImMax(
+          1.0f,
+          CalcItemWidth() - (button_size + style.ItemInnerSpacing.x) * 2));
 
-  // Place the label on the left of the input field, unless invisible
-  PushStyleVar(ImGuiStyleVar_ItemSpacing,
-               ImVec2{style.ItemSpacing.x, style.ItemSpacing.y});
-  PushStyleVar(ImGuiStyleVar_FramePadding,
-               ImVec2{style.FramePadding.x, style.FramePadding.y});
+      SetNextItemWidth(input_width);
+      if (InputText("", buf, IM_ARRAYSIZE(buf),
+                    flags))  // PushId(label) + "" gives us the expected ID
+                             // from outside point of view
+        value_changed = DataTypeApplyFromText(buf, data_type, p_data, format);
+      IMGUI_TEST_ENGINE_ITEM_INFO(
+          g.LastItemData.ID, label,
+          g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Inputable);
 
-  SetNextItemWidth(input_width);
-  if (InputText("", buf, IM_ARRAYSIZE(buf),
-                flags))  // PushId(label) + "" gives us the expected ID
-                         // from outside point of view
-    value_changed = DataTypeApplyFromText(buf, data_type, p_data, format);
-  IMGUI_TEST_ENGINE_ITEM_INFO(
-      g.LastItemData.ID, label,
-      g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Inputable);
+      // The mouse wheel is applied by the typed yaze::gui wrappers
+      // (ApplyHexMouseWheel), which know the value's type and range.
 
-  // The mouse wheel is applied by the typed yaze::gui wrappers
-  // (ApplyHexMouseWheel), which know the value's type and range.
+      // Step buttons
+      if (!no_step) {
+        const ImVec2 backup_frame_padding = style.FramePadding;
+        style.FramePadding.x = style.FramePadding.y;
+        ImGuiButtonFlags button_flags = ImGuiButtonFlags_PressedOnClick;
+        {
+          yaze::gui::DisabledScope ro_disabled(
+              (flags & ImGuiInputTextFlags_ReadOnly) != 0);
+          SameLine(0, style.ItemInnerSpacing.x);
+          if (ButtonEx("-", ImVec2(button_size, button_size), button_flags)) {
+            DataTypeApplyOp(data_type, '-', p_data, p_data,
+                            g.IO.KeyCtrl && p_step_fast ? p_step_fast : p_step);
+            value_changed = true;
+          }
+          SameLine(0, style.ItemInnerSpacing.x);
+          if (ButtonEx("+", ImVec2(button_size, button_size), button_flags)) {
+            DataTypeApplyOp(data_type, '+', p_data, p_data,
+                            g.IO.KeyCtrl && p_step_fast ? p_step_fast : p_step);
+            value_changed = true;
+          }
+        }
 
-  // Step buttons
-  if (!no_step) {
-    const ImVec2 backup_frame_padding = style.FramePadding;
-    style.FramePadding.x = style.FramePadding.y;
-    ImGuiButtonFlags button_flags = ImGuiButtonFlags_PressedOnClick;
-    if (flags & ImGuiInputTextFlags_ReadOnly)
-      BeginDisabled();
-    SameLine(0, style.ItemInnerSpacing.x);
-    if (ButtonEx("-", ImVec2(button_size, button_size), button_flags)) {
-      DataTypeApplyOp(data_type, '-', p_data, p_data,
-                      g.IO.KeyCtrl && p_step_fast ? p_step_fast : p_step);
-      value_changed = true;
+        style.FramePadding = backup_frame_padding;
+      }
     }
-    SameLine(0, style.ItemInnerSpacing.x);
-    if (ButtonEx("+", ImVec2(button_size, button_size), button_flags)) {
-      DataTypeApplyOp(data_type, '+', p_data, p_data,
-                      g.IO.KeyCtrl && p_step_fast ? p_step_fast : p_step);
-      value_changed = true;
-    }
-
-    if (flags & ImGuiInputTextFlags_ReadOnly)
-      EndDisabled();
-
-    style.FramePadding = backup_frame_padding;
+    EndGroup();
   }
-  PopID();
-  EndGroup();
-  ImGui::PopStyleVar(2);
 
   if (value_changed)
     MarkItemEdited(g.LastItemData.ID);
@@ -192,65 +195,68 @@ InputScalarResult InputScalarLeftEx(const char* label, ImGuiDataType data_type,
   }
 
   BeginGroup();
-  PushID(label);
-  SetNextItemWidth(ImMax(
-      1.0f, CalcItemWidth() - (button_size + style.ItemInnerSpacing.x) * 2));
+  {
+    yaze::gui::StyleVarGuard scalar_vars({
+        {ImGuiStyleVar_ItemSpacing,
+         ImVec2{style.ItemSpacing.x, style.ItemSpacing.y}},
+        {ImGuiStyleVar_FramePadding,
+         ImVec2{style.FramePadding.x, style.FramePadding.y}},
+    });
+    {
+      yaze::gui::IdScope label_scope(label);
+      SetNextItemWidth(ImMax(
+          1.0f,
+          CalcItemWidth() - (button_size + style.ItemInnerSpacing.x) * 2));
 
-  PushStyleVar(ImGuiStyleVar_ItemSpacing,
-               ImVec2{style.ItemSpacing.x, style.ItemSpacing.y});
-  PushStyleVar(ImGuiStyleVar_FramePadding,
-               ImVec2{style.FramePadding.x, style.FramePadding.y});
+      SetNextItemWidth(input_width);
+      if (InputText("", buf, IM_ARRAYSIZE(buf), flags)) {
+        if (DataTypeApplyFromText(buf, data_type, p_data, format)) {
+          result.text_changed = true;
+          result.changed = true;
+        }
+      }
 
-  SetNextItemWidth(input_width);
-  if (InputText("", buf, IM_ARRAYSIZE(buf), flags)) {
-    if (DataTypeApplyFromText(buf, data_type, p_data, format)) {
-      result.text_changed = true;
-      result.changed = true;
+      // Check if text input was committed (deactivated after edit)
+      if (IsItemDeactivatedAfterEdit()) {
+        result.text_committed = true;
+      }
+
+      IMGUI_TEST_ENGINE_ITEM_INFO(
+          g.LastItemData.ID, label,
+          g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Inputable);
+
+      // The mouse wheel is applied by the typed yaze::gui wrappers
+      // (ApplyHexMouseWheel), which report it as an immediate change.
+
+      // Step buttons - immediate change
+      if (!no_step) {
+        const ImVec2 backup_frame_padding = style.FramePadding;
+        style.FramePadding.x = style.FramePadding.y;
+        ImGuiButtonFlags button_flags = ImGuiButtonFlags_PressedOnClick;
+        {
+          yaze::gui::DisabledScope ro_disabled(
+              (flags & ImGuiInputTextFlags_ReadOnly) != 0);
+          SameLine(0, style.ItemInnerSpacing.x);
+          if (ButtonEx("-", ImVec2(button_size, button_size), button_flags)) {
+            DataTypeApplyOp(data_type, '-', p_data, p_data,
+                            g.IO.KeyCtrl && p_step_fast ? p_step_fast : p_step);
+            result.changed = true;
+            result.immediate = true;
+          }
+          SameLine(0, style.ItemInnerSpacing.x);
+          if (ButtonEx("+", ImVec2(button_size, button_size), button_flags)) {
+            DataTypeApplyOp(data_type, '+', p_data, p_data,
+                            g.IO.KeyCtrl && p_step_fast ? p_step_fast : p_step);
+            result.changed = true;
+            result.immediate = true;
+          }
+        }
+
+        style.FramePadding = backup_frame_padding;
+      }
     }
+    EndGroup();
   }
-
-  // Check if text input was committed (deactivated after edit)
-  if (IsItemDeactivatedAfterEdit()) {
-    result.text_committed = true;
-  }
-
-  IMGUI_TEST_ENGINE_ITEM_INFO(
-      g.LastItemData.ID, label,
-      g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Inputable);
-
-  // The mouse wheel is applied by the typed yaze::gui wrappers
-  // (ApplyHexMouseWheel), which report it as an immediate change.
-
-  // Step buttons - immediate change
-  if (!no_step) {
-    const ImVec2 backup_frame_padding = style.FramePadding;
-    style.FramePadding.x = style.FramePadding.y;
-    ImGuiButtonFlags button_flags = ImGuiButtonFlags_PressedOnClick;
-    if (flags & ImGuiInputTextFlags_ReadOnly)
-      BeginDisabled();
-    SameLine(0, style.ItemInnerSpacing.x);
-    if (ButtonEx("-", ImVec2(button_size, button_size), button_flags)) {
-      DataTypeApplyOp(data_type, '-', p_data, p_data,
-                      g.IO.KeyCtrl && p_step_fast ? p_step_fast : p_step);
-      result.changed = true;
-      result.immediate = true;
-    }
-    SameLine(0, style.ItemInnerSpacing.x);
-    if (ButtonEx("+", ImVec2(button_size, button_size), button_flags)) {
-      DataTypeApplyOp(data_type, '+', p_data, p_data,
-                      g.IO.KeyCtrl && p_step_fast ? p_step_fast : p_step);
-      result.changed = true;
-      result.immediate = true;
-    }
-
-    if (flags & ImGuiInputTextFlags_ReadOnly)
-      EndDisabled();
-
-    style.FramePadding = backup_frame_padding;
-  }
-  PopID();
-  EndGroup();
-  ImGui::PopStyleVar(2);
 
   if (result.changed)
     MarkItemEdited(g.LastItemData.ID);
@@ -566,56 +572,56 @@ void Paragraph(const std::string& text) {
 // TODO: Setup themes and text/clickable colors
 bool ClickableText(const std::string& text) {
   ImGui::BeginGroup();
-  ImGui::PushID(text.c_str());
+  {
+    yaze::gui::IdScope text_id(text.c_str());
 
-  // Calculate text size
-  ImVec2 text_size = ImGui::CalcTextSize(text.c_str());
+    // Calculate text size
+    ImVec2 text_size = ImGui::CalcTextSize(text.c_str());
 
-  // Get cursor position for hover detection
-  ImVec2 pos = ImGui::GetCursorScreenPos();
-  ImRect bb(pos, ImVec2(pos.x + text_size.x, pos.y + text_size.y));
+    // Get cursor position for hover detection
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImRect bb(pos, ImVec2(pos.x + text_size.x, pos.y + text_size.y));
 
-  // Add item
-  const ImGuiID id = ImGui::GetID(text.c_str());
-  bool result = false;
-  if (ImGui::ItemAdd(bb, id)) {
-    bool hovered = ImGui::IsItemHovered();
-    bool clicked = ImGui::IsItemClicked();
+    // Add item
+    const ImGuiID id = ImGui::GetID(text.c_str());
+    bool result = false;
+    if (ImGui::ItemAdd(bb, id)) {
+      bool hovered = ImGui::IsItemHovered();
+      bool clicked = ImGui::IsItemClicked();
 
-    // Render text with high-contrast appropriate color
-    ImVec4 link_color = ImGui::GetStyleColorVec4(ImGuiCol_TextLink);
-    ImVec4 bg_color = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+      // Render text with high-contrast appropriate color
+      ImVec4 link_color = ImGui::GetStyleColorVec4(ImGuiCol_TextLink);
+      ImVec4 bg_color = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
 
-    // Ensure good contrast against background
-    float contrast_factor =
-        (bg_color.x + bg_color.y + bg_color.z) < 1.5f ? 1.0f : 0.3f;
+      // Ensure good contrast against background
+      float contrast_factor =
+          (bg_color.x + bg_color.y + bg_color.z) < 1.5f ? 1.0f : 0.3f;
 
-    ImVec4 color;
-    if (hovered) {
-      // Brighter color on hover for better visibility
-      color = ImVec4(std::min(1.0f, link_color.x + 0.3f),
-                     std::min(1.0f, link_color.y + 0.3f),
-                     std::min(1.0f, link_color.z + 0.3f), 1.0f);
-    } else {
-      // Ensure link color has good contrast
-      color = ImVec4(std::max(contrast_factor, link_color.x),
-                     std::max(contrast_factor, link_color.y),
-                     std::max(contrast_factor, link_color.z), 1.0f);
+      ImVec4 color;
+      if (hovered) {
+        // Brighter color on hover for better visibility
+        color = ImVec4(std::min(1.0f, link_color.x + 0.3f),
+                       std::min(1.0f, link_color.y + 0.3f),
+                       std::min(1.0f, link_color.z + 0.3f), 1.0f);
+      } else {
+        // Ensure link color has good contrast
+        color = ImVec4(std::max(contrast_factor, link_color.x),
+                       std::max(contrast_factor, link_color.y),
+                       std::max(contrast_factor, link_color.z), 1.0f);
+      }
+
+      ImGui::GetWindowDrawList()->AddText(
+          pos, ImGui::ColorConvertFloat4ToU32(color), text.c_str());
+
+      result = clicked;
     }
 
-    ImGui::GetWindowDrawList()->AddText(
-        pos, ImGui::ColorConvertFloat4ToU32(color), text.c_str());
+    // Advance cursor past the text
+    ImGui::Dummy(text_size);
+    ImGui::EndGroup();
 
-    result = clicked;
+    return result;
   }
-
-  ImGui::PopID();
-
-  // Advance cursor past the text
-  ImGui::Dummy(text_size);
-  ImGui::EndGroup();
-
-  return result;
 }
 
 void ItemLabel(absl::string_view title, ItemLabelFlags flags) {
@@ -676,7 +682,7 @@ bool ListBox(const char* label, int* current_item,
 }
 
 bool InputTileInfo(const char* label, gfx::TileInfo* tile_info) {
-  ImGui::PushID(label);
+  yaze::gui::IdScope tile_id(label);
   ImGui::BeginGroup();
   bool changed = false;
   changed |= InputHexWord(label, &tile_info->id_);
@@ -686,7 +692,6 @@ bool InputTileInfo(const char* label, gfx::TileInfo* tile_info) {
   changed |=
       ImGui::Checkbox(tr("Horizontal Flip"), &tile_info->horizontal_mirror_);
   ImGui::EndGroup();
-  ImGui::PopID();
   return changed;
 }
 
@@ -827,7 +832,7 @@ void MemoryEditorPopup(const std::string& label, std::span<uint8_t> memory) {
 
 // Custom hex input functions that properly respect width
 bool InputHexByteCustom(const char* label, uint8_t* data, float input_width) {
-  ImGui::PushID(label);
+  yaze::gui::IdScope hex_id(label);
 
   // Create a simple hex input that respects width
   char buf[8];
@@ -845,12 +850,11 @@ bool InputHexByteCustom(const char* label, uint8_t* data, float input_width) {
     }
   }
 
-  ImGui::PopID();
   return changed;
 }
 
 bool InputHexWordCustom(const char* label, uint16_t* data, float input_width) {
-  ImGui::PushID(label);
+  yaze::gui::IdScope hex_id(label);
 
   // Create a simple hex input that respects width
   char buf[8];
@@ -868,7 +872,6 @@ bool InputHexWordCustom(const char* label, uint16_t* data, float input_width) {
     }
   }
 
-  ImGui::PopID();
   return changed;
 }
 

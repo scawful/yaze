@@ -26,11 +26,11 @@ bool RippleButton(const char* label, const ImVec2& size,
   static std::unordered_map<std::string, float> click_times;
   static std::unordered_map<std::string, ImVec2> click_positions;
 
-  ImGui::PushStyleColor(ImGuiCol_Button, ConvertColorToImVec4(theme.button));
-  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                        ConvertColorToImVec4(theme.button_hovered));
-  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                        ConvertColorToImVec4(theme.button_active));
+  StyleColorGuard btn_colors({
+      {ImGuiCol_Button, ConvertColorToImVec4(theme.button)},
+      {ImGuiCol_ButtonHovered, ConvertColorToImVec4(theme.button_hovered)},
+      {ImGuiCol_ButtonActive, ConvertColorToImVec4(theme.button_active)},
+  });
 
   bool clicked = ImGui::Button(label, size);
 
@@ -86,7 +86,6 @@ bool RippleButton(const char* label, const ImVec2& size,
                              ImGui::GetStyle().FrameRounding);
   }
 
-  ImGui::PopStyleColor(3);
   return clicked;
 }
 
@@ -147,20 +146,21 @@ bool BouncyButton(const char* label, const ImVec2& size, const char* panel_id,
   ImVec2 cursor_pos = ImGui::GetCursorPos();
   ImGui::SetCursorPos(ImVec2(cursor_pos.x + offset.x, cursor_pos.y + offset.y));
 
-  ImGui::PushStyleColor(ImGuiCol_Button, ConvertColorToImVec4(theme.button));
-  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                        ConvertColorToImVec4(theme.button_hovered));
-  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                        ConvertColorToImVec4(theme.button_active));
+  bool clicked = false;
+  {
+    StyleColorGuard btn_colors({
+        {ImGuiCol_Button, ConvertColorToImVec4(theme.button)},
+        {ImGuiCol_ButtonHovered, ConvertColorToImVec4(theme.button_hovered)},
+        {ImGuiCol_ButtonActive, ConvertColorToImVec4(theme.button_active)},
+    });
 
-  bool clicked = ImGui::Button(label, scaled_size);
+    clicked = ImGui::Button(label, scaled_size);
 
-  // Trigger bounce on release
-  if (ImGui::IsItemDeactivated() && ImGui::IsItemHovered()) {
-    bounce_times[anim_key] = 0.0f;
+    // Trigger bounce on release
+    if (ImGui::IsItemDeactivated() && ImGui::IsItemHovered()) {
+      bounce_times[anim_key] = 0.0f;
+    }
   }
-
-  ImGui::PopStyleColor(3);
 
   // Restore cursor position for proper layout
   ImGui::SetCursorPos(
@@ -182,36 +182,40 @@ bool ThemedIconButton(const char* icon, const char* tooltip, const ImVec2& size,
                   : (is_active ? ConvertColorToImVec4(theme.text_primary)
                                : ConvertColorToImVec4(theme.text_secondary));
 
-  ImGui::PushStyleColor(ImGuiCol_Button, bg_color);
-  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                        ConvertColorToImVec4(theme.button_hovered));
-  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                        ConvertColorToImVec4(theme.button_active));
-  ImGui::PushStyleColor(ImGuiCol_Text, text_color);
+  bool clicked = false;
+  bool hovered = false;
+  {
+    StyleColorGuard btn_colors({
+        {ImGuiCol_Button, bg_color},
+        {ImGuiCol_ButtonHovered, ConvertColorToImVec4(theme.button_hovered)},
+        {ImGuiCol_ButtonActive, ConvertColorToImVec4(theme.button_active)},
+        {ImGuiCol_Text, text_color},
+    });
 
-  ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
-  bool clicked = ImGui::Button(icon, size);
-  ImGui::PopStyleVar();
+    {
+      StyleVarGuard align_guard(ImGuiStyleVar_ButtonTextAlign,
+                                ImVec2(0.5f, 0.5f));
+      clicked = ImGui::Button(icon, size);
+    }
 
-  // Animated hover effect
-  const bool hovered =
-      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-  const char* panel_key = panel_id ? panel_id : "global";
-  std::string anim_key = anim_id ? anim_id : std::to_string(ImGui::GetItemID());
-  float hover_t =
-      GetAnimator().Animate(panel_key, anim_key, hovered ? 1.0f : 0.0f, 8.0f);
+    // Animated hover effect
+    hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    const char* panel_key = panel_id ? panel_id : "global";
+    std::string anim_key =
+        anim_id ? anim_id : std::to_string(ImGui::GetItemID());
+    float hover_t =
+        GetAnimator().Animate(panel_key, anim_key, hovered ? 1.0f : 0.0f, 8.0f);
 
-  if (hover_t > 0.001f && !is_disabled) {
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    ImVec2 rect_min = ImGui::GetItemRectMin();
-    ImVec2 rect_max = ImGui::GetItemRectMax();
-    ImVec4 overlay = ConvertColorToImVec4(theme.button_hovered);
-    overlay.w *= hover_t * 0.3f;  // Subtle overlay
-    draw_list->AddRectFilled(rect_min, rect_max, ImGui::GetColorU32(overlay),
-                             ImGui::GetStyle().FrameRounding);
+    if (hover_t > 0.001f && !is_disabled) {
+      ImDrawList* draw_list = ImGui::GetWindowDrawList();
+      ImVec2 rect_min = ImGui::GetItemRectMin();
+      ImVec2 rect_max = ImGui::GetItemRectMax();
+      ImVec4 overlay = ConvertColorToImVec4(theme.button_hovered);
+      overlay.w *= hover_t * 0.3f;  // Subtle overlay
+      draw_list->AddRectFilled(rect_min, rect_max, ImGui::GetColorU32(overlay),
+                               ImGui::GetStyle().FrameRounding);
+    }
   }
-
-  ImGui::PopStyleColor(4);
 
   if (tooltip && hovered) {
     ImGui::SetTooltip("%s", tooltip);
@@ -225,15 +229,6 @@ bool TransparentIconButton(const char* icon, const ImVec2& size,
                            const ImVec4& active_color, const char* panel_id,
                            const char* anim_id) {
   const auto& theme = ThemeManager::Get().GetCurrentTheme();
-
-  // Transparent buttons must not inherit a visible frame from the theme.
-  ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-
-  // Transparent background
-  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0, 0, 0, 0));
-  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                        ConvertColorToImVec4(theme.header_active));
 
   // Text color based on state
   // If active and custom color provided (alpha > 0), use that; otherwise use theme.primary
@@ -254,43 +249,54 @@ bool TransparentIconButton(const char* icon, const ImVec2& size,
       text_color.w *= 0.7f;
     }
   }
-  ImGui::PushStyleColor(ImGuiCol_Text, text_color);
 
-  ImDrawList* draw_list = ImGui::GetWindowDrawList();
-  ImDrawListSplitter splitter;
-  splitter.Split(draw_list, 2);
-  splitter.SetCurrentChannel(draw_list, 1);
+  bool clicked = false;
+  bool hovered = false;
+  {
+    // Transparent buttons must not inherit a visible frame from the theme.
+    StyleVarGuard border_guard(ImGuiStyleVar_FrameBorderSize, 0.0f);
+    StyleColorGuard btn_colors({
+        {ImGuiCol_Button, ImVec4(0, 0, 0, 0)},
+        {ImGuiCol_ButtonHovered, ImVec4(0, 0, 0, 0)},
+        {ImGuiCol_ButtonActive, ConvertColorToImVec4(theme.header_active)},
+        {ImGuiCol_Text, text_color},
+    });
 
-  ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
-  bool clicked = ImGui::Button(icon, size);
-  ImGui::PopStyleVar();
+    ImDrawList* draw_list = ImGui::GetWindowDrawList();
+    ImDrawListSplitter splitter;
+    splitter.Split(draw_list, 2);
+    splitter.SetCurrentChannel(draw_list, 1);
 
-  const bool hovered =
-      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-  const char* panel_key = panel_id ? panel_id : "global";
-  std::string anim_key = anim_id ? anim_id : std::to_string(ImGui::GetItemID());
-  float hover_t = GetAnimator().Animate(
-      panel_key, anim_key, (hovered || is_active) ? 1.0f : 0.0f, 10.0f);
+    {
+      StyleVarGuard align_guard(ImGuiStyleVar_ButtonTextAlign,
+                                ImVec2(0.5f, 0.5f));
+      clicked = ImGui::Button(icon, size);
+    }
 
-  if (hover_t > 0.001f) {
-    splitter.SetCurrentChannel(draw_list, 0);
-    ImVec2 rect_min = ImGui::GetItemRectMin();
-    ImVec2 rect_max = ImGui::GetItemRectMax();
-    ImVec4 overlay = is_active
-                         ? (active_color.w > 0.0f
-                                ? active_color
-                                : ConvertColorToImVec4(theme.header_active))
-                         : ConvertColorToImVec4(theme.header_hovered);
-    const float base_alpha = is_active ? 0.28f : 0.18f;
-    overlay.w *= (base_alpha * hover_t);
-    draw_list->AddRectFilled(rect_min, rect_max, ImGui::GetColorU32(overlay),
-                             ImGui::GetStyle().FrameRounding);
+    hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    const char* panel_key = panel_id ? panel_id : "global";
+    std::string anim_key =
+        anim_id ? anim_id : std::to_string(ImGui::GetItemID());
+    float hover_t = GetAnimator().Animate(
+        panel_key, anim_key, (hovered || is_active) ? 1.0f : 0.0f, 10.0f);
+
+    if (hover_t > 0.001f) {
+      splitter.SetCurrentChannel(draw_list, 0);
+      ImVec2 rect_min = ImGui::GetItemRectMin();
+      ImVec2 rect_max = ImGui::GetItemRectMax();
+      ImVec4 overlay = is_active
+                           ? (active_color.w > 0.0f
+                                  ? active_color
+                                  : ConvertColorToImVec4(theme.header_active))
+                           : ConvertColorToImVec4(theme.header_hovered);
+      const float base_alpha = is_active ? 0.28f : 0.18f;
+      overlay.w *= (base_alpha * hover_t);
+      draw_list->AddRectFilled(rect_min, rect_max, ImGui::GetColorU32(overlay),
+                               ImGui::GetStyle().FrameRounding);
+    }
+
+    splitter.Merge(draw_list);
   }
-
-  splitter.Merge(draw_list);
-
-  ImGui::PopStyleColor(4);
-  ImGui::PopStyleVar();
 
   if (tooltip && hovered) {
     ImGui::SetTooltip("%s", tooltip);
@@ -329,13 +335,12 @@ bool PrimaryButton(const char* label, const ImVec2& size, const char* panel_id,
                    const char* anim_id) {
   const auto& theme = ThemeManager::Get().GetCurrentTheme();
 
-  ImGui::PushStyleColor(ImGuiCol_Button, ConvertColorToImVec4(theme.primary));
-  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                        ConvertColorToImVec4(theme.button_hovered));
-  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                        ConvertColorToImVec4(theme.button_active));
-  ImGui::PushStyleColor(ImGuiCol_Text,
-                        ConvertColorToImVec4(theme.text_primary));
+  StyleColorGuard btn_colors({
+      {ImGuiCol_Button, ConvertColorToImVec4(theme.primary)},
+      {ImGuiCol_ButtonHovered, ConvertColorToImVec4(theme.button_hovered)},
+      {ImGuiCol_ButtonActive, ConvertColorToImVec4(theme.button_active)},
+      {ImGuiCol_Text, ConvertColorToImVec4(theme.text_primary)},
+  });
 
   bool clicked = ImGui::Button(label, size);
 
@@ -356,7 +361,6 @@ bool PrimaryButton(const char* label, const ImVec2& size, const char* panel_id,
                              ImGui::GetStyle().FrameRounding);
   }
 
-  ImGui::PopStyleColor(4);
   return clicked;
 }
 
@@ -364,13 +368,12 @@ bool DangerButton(const char* label, const ImVec2& size, const char* panel_id,
                   const char* anim_id) {
   const auto& theme = ThemeManager::Get().GetCurrentTheme();
 
-  ImGui::PushStyleColor(ImGuiCol_Button, ConvertColorToImVec4(theme.error));
-  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                        ConvertColorToImVec4(theme.button_hovered));
-  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                        ConvertColorToImVec4(theme.button_active));
-  ImGui::PushStyleColor(ImGuiCol_Text,
-                        ConvertColorToImVec4(theme.text_primary));
+  StyleColorGuard btn_colors({
+      {ImGuiCol_Button, ConvertColorToImVec4(theme.error)},
+      {ImGuiCol_ButtonHovered, ConvertColorToImVec4(theme.button_hovered)},
+      {ImGuiCol_ButtonActive, ConvertColorToImVec4(theme.button_active)},
+      {ImGuiCol_Text, ConvertColorToImVec4(theme.text_primary)},
+  });
 
   bool clicked = ImGui::Button(label, size);
 
@@ -390,7 +393,6 @@ bool DangerButton(const char* label, const ImVec2& size, const char* panel_id,
                              ImGui::GetStyle().FrameRounding);
   }
 
-  ImGui::PopStyleColor(4);
   return clicked;
 }
 
@@ -398,13 +400,12 @@ bool SuccessButton(const char* label, const ImVec2& size, const char* panel_id,
                    const char* anim_id) {
   const auto& theme = ThemeManager::Get().GetCurrentTheme();
 
-  ImGui::PushStyleColor(ImGuiCol_Button, ConvertColorToImVec4(theme.success));
-  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                        ConvertColorToImVec4(theme.button_hovered));
-  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                        ConvertColorToImVec4(theme.button_active));
-  ImGui::PushStyleColor(ImGuiCol_Text,
-                        ConvertColorToImVec4(theme.text_primary));
+  StyleColorGuard btn_colors({
+      {ImGuiCol_Button, ConvertColorToImVec4(theme.success)},
+      {ImGuiCol_ButtonHovered, ConvertColorToImVec4(theme.button_hovered)},
+      {ImGuiCol_ButtonActive, ConvertColorToImVec4(theme.button_active)},
+      {ImGuiCol_Text, ConvertColorToImVec4(theme.text_primary)},
+  });
 
   bool clicked = ImGui::Button(label, size);
 
@@ -423,7 +424,6 @@ bool SuccessButton(const char* label, const ImVec2& size, const char* panel_id,
                              ImGui::GetStyle().FrameRounding);
   }
 
-  ImGui::PopStyleColor(4);
   return clicked;
 }
 
@@ -437,9 +437,11 @@ bool InlineIconButton(const char* icon, const char* tooltip, bool is_active) {
 
 void SectionHeader(const char* label) {
   const auto& theme = ThemeManager::Get().GetCurrentTheme();
-  ImGui::PushStyleColor(ImGuiCol_Text, ConvertColorToImVec4(theme.primary));
-  ImGui::Text("%s", label);
-  ImGui::PopStyleColor();
+  {
+    StyleColorGuard text_guard(ImGuiCol_Text,
+                               ConvertColorToImVec4(theme.primary));
+    ImGui::Text("%s", label);
+  }
   ImGui::Separator();
 }
 
@@ -517,17 +519,20 @@ void PanelHeader(const char* title, const char* icon, bool* p_open,
 
   // Icon
   if (icon) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ConvertColorToImVec4(theme.primary));
-    ImGui::Text("%s", icon);
-    ImGui::PopStyleColor();
+    {
+      StyleColorGuard icon_guard(ImGuiCol_Text,
+                                 ConvertColorToImVec4(theme.primary));
+      ImGui::Text("%s", icon);
+    }
     ImGui::SameLine();
   }
 
   // Title
-  ImGui::PushStyleColor(ImGuiCol_Text,
-                        ConvertColorToImVec4(theme.text_primary));
-  ImGui::Text("%s", title);
-  ImGui::PopStyleColor();
+  {
+    StyleColorGuard title_guard(ImGuiCol_Text,
+                                ConvertColorToImVec4(theme.text_primary));
+    ImGui::Text("%s", title);
+  }
 
   // Close button
   if (p_open) {
@@ -602,39 +607,40 @@ void DrawCanvasHUD(const char* label, const ImVec2& pos, const ImVec2& size,
       ImGuiWindowFlags_AlwaysAutoResize;
 
   // Glassmorphism-style container
-  ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0.7f));
-  ImGui::PushStyleColor(ImGuiCol_Border, ConvertColorToImVec4(theme.accent));
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 4));
+  StyleColorGuard hud_colors({
+      {ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0.7f)},
+      {ImGuiCol_Border, ConvertColorToImVec4(theme.accent)},
+  });
+  StyleVarGuard hud_vars({
+      {ImGuiStyleVar_WindowRounding, 4.0f},
+      {ImGuiStyleVar_WindowBorderSize, 1.0f},
+      {ImGuiStyleVar_WindowPadding, ImVec2(8, 4)},
+  });
 
   if (ImGui::Begin(label, nullptr, flags)) {
     draw_content();
   }
   ImGui::End();
-
-  ImGui::PopStyleVar(3);
-  ImGui::PopStyleColor(2);
 }
 
 void ThemedTooltip(const char* text) {
   const auto& theme = ThemeManager::Get().GetCurrentTheme();
 
-  ImGui::PushStyleColor(ImGuiCol_PopupBg, ConvertColorToImVec4(theme.popup_bg));
-  ImGui::PushStyleColor(ImGuiCol_Border, ConvertColorToImVec4(theme.border));
-  ImGui::PushStyleColor(ImGuiCol_Text,
-                        ConvertColorToImVec4(theme.text_primary));
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 8));
-  ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 4.0f);
-  ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
+  StyleColorGuard tooltip_colors({
+      {ImGuiCol_PopupBg, ConvertColorToImVec4(theme.popup_bg)},
+      {ImGuiCol_Border, ConvertColorToImVec4(theme.border)},
+      {ImGuiCol_Text, ConvertColorToImVec4(theme.text_primary)},
+  });
+  StyleVarGuard tooltip_vars({
+      {ImGuiStyleVar_WindowPadding, ImVec2(8, 8)},
+      {ImGuiStyleVar_PopupRounding, 4.0f},
+      {ImGuiStyleVar_PopupBorderSize, 1.0f},
+  });
 
   if (ImGui::BeginTooltip()) {
     ImGui::Text("%s", text);
     ImGui::EndTooltip();
   }
-
-  ImGui::PopStyleVar(3);
-  ImGui::PopStyleColor(3);
 }
 
 }  // namespace gui

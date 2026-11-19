@@ -7,6 +7,8 @@
 #include "app/gfx/types/snes_color.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -125,15 +127,19 @@ IMGUI_API bool InlinePaletteSelector(gfx::SnesPalette& palette, int num_colors,
 
   ImGui::BeginGroup();
   for (int n = 0; n < colors_to_show; n++) {
-    ImGui::PushID(n);
+    IdScope id_scope(n);
     if (n > 0 && (n % 8) != 0) {
       ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.y);
     }
 
     bool is_selected = selected_index && (*selected_index == n);
+    std::optional<StyleColorGuard> border_color;
+    std::optional<StyleVarGuard> border_size;
     if (is_selected) {
-      ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 0.0f, 1.0f));
-      ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 2.0f);
+      border_color.emplace(
+          ImGuiCol_Border,
+          ConvertColorToImVec4(ThemeManager::Get().GetCurrentTheme().accent));
+      border_size.emplace(ImGuiStyleVar_FrameBorderSize, 2.0f);
     }
 
     if (SnesColorButton(
@@ -145,13 +151,6 @@ IMGUI_API bool InlinePaletteSelector(gfx::SnesPalette& palette, int num_colors,
         selection_made = true;
       }
     }
-
-    if (is_selected) {
-      ImGui::PopStyleVar();
-      ImGui::PopStyleColor();
-    }
-
-    ImGui::PopID();
   }
   ImGui::EndGroup();
 
@@ -182,7 +181,7 @@ IMGUI_API absl::Status InlinePaletteEditor(gfx::SnesPalette& palette,
   // Palette grid
   ImGui::BeginGroup();
   for (int n = 0; n < palette.size(); n++) {
-    ImGui::PushID(n);
+    IdScope id_scope(n);
     if ((n % 8) != 0) {
       ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.y);
     }
@@ -201,8 +200,6 @@ IMGUI_API absl::Status InlinePaletteEditor(gfx::SnesPalette& palette,
       SnesColorCopyMenuItems(palette[n]);
       ImGui::EndPopup();
     }
-
-    ImGui::PopID();
   }
   ImGui::EndGroup();
 
@@ -233,7 +230,7 @@ IMGUI_API bool PopupPaletteEditor(const char* popup_id,
     ImGui::BeginGroup();
     for (int n = 0; n < palette.size() && n < 64;
          n++) {  // Limit to 64 for popup
-      ImGui::PushID(n);
+      IdScope id_scope(n);
       if ((n % 8) != 0) {
         ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.y);
       }
@@ -245,8 +242,6 @@ IMGUI_API bool PopupPaletteEditor(const char* popup_id,
         selected_color = n;
         current_color = ConvertSnesColorToImVec4(palette[n]);
       }
-
-      ImGui::PopID();
     }
     ImGui::EndGroup();
 
@@ -301,7 +296,7 @@ IMGUI_API bool DisplayPalette(gfx::SnesPalette& palette, bool loaded) {
   ImGui::BeginGroup();  // Lock X position
   ImGui::Text(tr("Palette"));
   for (int n = 0; n < max_colors; n++) {
-    ImGui::PushID(n);
+    IdScope id_scope(n);
     if ((n % 4) != 0)
       ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.y);
 
@@ -322,8 +317,6 @@ IMGUI_API bool DisplayPalette(gfx::SnesPalette& palette, bool loaded) {
         memcpy((float*)&saved_palette[n], payload->Data, sizeof(float) * 4);
       ImGui::EndDragDropTarget();
     }
-
-    ImGui::PopID();
   }
   ImGui::EndGroup();
   ImGui::SameLine();
@@ -343,7 +336,7 @@ void SelectablePalettePipeline(uint64_t& palette_id, bool& refresh_graphics,
     ImGui::BeginGroup();  // Lock X position
     ImGui::Text(tr("Palette"));
     for (int n = 0; n < palette.size(); n++) {
-      ImGui::PushID(n);
+      IdScope id_scope(n);
       if ((n % palette_row_size) != 0)
         ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.y);
 
@@ -351,9 +344,13 @@ void SelectablePalettePipeline(uint64_t& palette_id, bool& refresh_graphics,
       bool is_selected = (palette_id == n / palette_row_size);
 
       // Add outline rectangle to the selected row
+      std::optional<StyleColorGuard> border_color;
+      std::optional<StyleVarGuard> border_size;
       if (is_selected) {
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 0.0f, 1.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 2.0f);
+        border_color.emplace(
+            ImGuiCol_Border,
+            ConvertColorToImVec4(ThemeManager::Get().GetCurrentTheme().accent));
+        border_size.emplace(ImGuiStyleVar_FrameBorderSize, 2.0f);
       }
 
       if (gui::SnesColorButton("##palette", palette[n],
@@ -364,13 +361,6 @@ void SelectablePalettePipeline(uint64_t& palette_id, bool& refresh_graphics,
         palette_id = n / palette_row_size;
         refresh_graphics = true;
       }
-
-      if (is_selected) {
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar();
-      }
-
-      ImGui::PopID();
     }
     ImGui::EndGroup();
   }
@@ -409,7 +399,7 @@ absl::Status DisplayEditablePalette(gfx::SnesPalette& palette,
   // Display the palette colors in a grid
   ImGui::BeginGroup();  // Lock X position
   for (int n = 0; n < palette.size(); n++) {
-    ImGui::PushID(n);
+    IdScope id_scope(n);
     if ((n % colors_per_row) != 0) {
       ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.y);
     }
@@ -451,8 +441,6 @@ absl::Status DisplayEditablePalette(gfx::SnesPalette& palette,
 
       ImGui::EndPopup();
     }
-
-    ImGui::PopID();
   }
   ImGui::EndGroup();
 
@@ -466,19 +454,21 @@ IMGUI_API bool PaletteColorButton(const char* id, const gfx::SnesColor& color,
   ImVec4 display_color = ConvertSnesColorToImVec4(color);
 
   // Add visual indicators for selection and modification
-  ImGui::PushID(id);
+  IdScope id_scope(id);
 
-  // Selection border
-  if (is_selected) {
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 0.8f, 0.0f, 1.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 2.0f);
-  }
+  bool clicked = false;
+  {
+    // Selection border
+    std::optional<StyleColorGuard> border_color;
+    std::optional<StyleVarGuard> border_size;
+    if (is_selected) {
+      border_color.emplace(
+          ImGuiCol_Border,
+          ConvertColorToImVec4(ThemeManager::Get().GetCurrentTheme().accent));
+      border_size.emplace(ImGuiStyleVar_FrameBorderSize, 2.0f);
+    }
 
-  bool clicked = ImGui::ColorButton(id, display_color, flags, size);
-
-  if (is_selected) {
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
+    clicked = ImGui::ColorButton(id, display_color, flags, size);
   }
 
   // Modification indicator (small dot in corner)
@@ -502,7 +492,6 @@ IMGUI_API bool PaletteColorButton(const char* id, const gfx::SnesColor& color,
     ImGui::EndTooltip();
   }
 
-  ImGui::PopID();
   return clicked;
 }
 

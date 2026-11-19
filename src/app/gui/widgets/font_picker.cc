@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <string_view>
 
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
@@ -53,10 +54,9 @@ bool FontPicker(const char* label, int* index) {
 
   const int count = font_picker_internal::RegisteredFontCount();
   if (count <= 0) {
-    ImGui::BeginDisabled();
+    DisabledScope disabled;
     int dummy = 0;
     ImGui::Combo(label, &dummy, "(no fonts loaded)\0\0");
-    ImGui::EndDisabled();
     return false;
   }
 

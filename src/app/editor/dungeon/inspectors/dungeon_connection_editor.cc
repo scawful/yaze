@@ -6,6 +6,7 @@
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_connection_edit.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor {
@@ -14,7 +15,7 @@ namespace {
 void DrawEndpoint(const char* label, int room_id,
                   const zelda3::Room::Door& proposed,
                   const zelda3::Room::Door* existing) {
-  ImGui::PushID(label);
+  gui::IdScope endpoint_scope(label);
   ImGui::TextWrapped("%s · room %03X", label, room_id);
   if (ImGui::BeginTable(
           "##Endpoint", 2,
@@ -61,7 +62,6 @@ void DrawEndpoint(const char* label, int room_id,
     }
     ImGui::EndTable();
   }
-  ImGui::PopID();
 }
 
 void OpenTarget(DungeonCanvasViewer& viewer, const DungeonConnectionPlan& plan,
@@ -119,9 +119,9 @@ void DrawDungeonConnectionEditor(
   }
 
   gui::AutoWidgetScope scope("Dungeon/ConnectionEditor");
-  ImGui::PushID("DungeonConnectionEditor");
-  ImGui::PushID(state.room_id);
-  ImGui::PushID(static_cast<int>(door_index));
+  gui::IdScope editor_scope("DungeonConnectionEditor");
+  gui::IdScope room_scope(state.room_id);
+  gui::IdScope door_scope(static_cast<int>(door_index));
   ImGui::Spacing();
   ImGui::Separator();
   ImGui::TextUnformatted("Room connection");
@@ -129,28 +129,30 @@ void DrawDungeonConnectionEditor(
 
   const bool normal = source.type == zelda3::DoorType::NormalDoor ||
                       source.type == zelda3::DoorType::NormalDoorLower;
-  ImGui::BeginDisabled(viewer.header_read_only() ||
-                       !viewer.IsObjectInteractionEnabled() || !normal);
-  ImGui::TextUnformatted("Pair layer");
-  ImGui::SetNextItemWidth(-1);
-  const bool lower = state.layer == DungeonConnectionLayer::kLower;
-  const bool open =
-      ImGui::BeginCombo("##ConnectionLayer", lower ? "Lower" : "Upper");
-  gui::AutoRegisterLastItem("combo", "ConnectionLayer");
-  if (open) {
-    if (ImGui::Selectable("Upper", !lower)) {
-      state.layer = DungeonConnectionLayer::kUpper;
-      state.error.clear();
+  {
+    gui::DisabledScope disabled_layer(viewer.header_read_only() ||
+                                      !viewer.IsObjectInteractionEnabled() ||
+                                      !normal);
+    ImGui::TextUnformatted("Pair layer");
+    ImGui::SetNextItemWidth(-1);
+    const bool lower = state.layer == DungeonConnectionLayer::kLower;
+    const bool open =
+        ImGui::BeginCombo("##ConnectionLayer", lower ? "Lower" : "Upper");
+    gui::AutoRegisterLastItem("combo", "ConnectionLayer");
+    if (open) {
+      if (ImGui::Selectable("Upper", !lower)) {
+        state.layer = DungeonConnectionLayer::kUpper;
+        state.error.clear();
+      }
+      gui::AutoRegisterLastItem("selectable", "ConnectionUpper");
+      if (ImGui::Selectable("Lower", lower)) {
+        state.layer = DungeonConnectionLayer::kLower;
+        state.error.clear();
+      }
+      gui::AutoRegisterLastItem("selectable", "ConnectionLower");
+      ImGui::EndCombo();
     }
-    gui::AutoRegisterLastItem("selectable", "ConnectionUpper");
-    if (ImGui::Selectable("Lower", lower)) {
-      state.layer = DungeonConnectionLayer::kLower;
-      state.error.clear();
-    }
-    gui::AutoRegisterLastItem("selectable", "ConnectionLower");
-    ImGui::EndCombo();
   }
-  ImGui::EndDisabled();
 
   const DungeonConnectionRequest request{state.room_id, door_index,
                                          state.layer};
@@ -177,14 +179,16 @@ void DrawDungeonConnectionEditor(
     if (viewer.header_read_only()) {
       ImGui::TextWrapped("This view is read-only.");
     }
-    ImGui::BeginDisabled(viewer.header_read_only() ||
-                         !viewer.IsObjectInteractionEnabled() ||
-                         !plan.changed());
-    const bool apply = ImGui::Button(
-        plan.creates_return ? "Create Return Door" : "Update Pair",
-        ImVec2(-1, 0));
-    gui::AutoRegisterLastItem("button", "ConnectionApply");
-    ImGui::EndDisabled();
+    bool apply = false;
+    {
+      gui::DisabledScope disabled_apply(viewer.header_read_only() ||
+                                        !viewer.IsObjectInteractionEnabled() ||
+                                        !plan.changed());
+      apply = ImGui::Button(
+          plan.creates_return ? "Create Return Door" : "Update Pair",
+          ImVec2(-1, 0));
+      gui::AutoRegisterLastItem("button", "ConnectionApply");
+    }
     if (apply) {
       const auto status = viewer.ApplyDoorConnection(plan);
       state.error = status.ok() ? "" : std::string(status.message());
@@ -193,10 +197,12 @@ void DrawDungeonConnectionEditor(
         viewer.CanNavigateRooms() ||
         (!plan.creates_return &&
          (jump_to_reciprocal || viewer.CanNavigateDoorConnectionTarget()));
-    ImGui::BeginDisabled(!can_open);
-    const bool open_target = ImGui::Button("Open Target Room", ImVec2(-1, 0));
-    gui::AutoRegisterLastItem("button", "ConnectionOpenTarget");
-    ImGui::EndDisabled();
+    bool open_target = false;
+    {
+      gui::DisabledScope disabled_open(!can_open);
+      open_target = ImGui::Button("Open Target Room", ImVec2(-1, 0));
+      gui::AutoRegisterLastItem("button", "ConnectionOpenTarget");
+    }
     if (open_target) {
       OpenTarget(viewer, plan, jump_to_reciprocal);
     }
@@ -204,9 +210,6 @@ void DrawDungeonConnectionEditor(
   if (!state.error.empty()) {
     ImGui::TextWrapped("Edit not applied: %s", state.error.c_str());
   }
-  ImGui::PopID();
-  ImGui::PopID();
-  ImGui::PopID();
 }
 
 }  // namespace yaze::editor

@@ -1141,7 +1141,6 @@ void MusicEditor::DrawSampleEditor() {
 }
 
 void MusicEditor::DrawToolset() {
-  static int current_volume = 100;
   auto state = music_player_ ? music_player_->GetState()
                              : editor::music::PlaybackState{};
   bool can_play = music_player_ && music_player_->IsAudioReady();
@@ -1227,9 +1226,9 @@ void MusicEditor::DrawToolset() {
   ImGui::Text(ICON_MD_VOLUME_UP);
   ImGui::SameLine();
   ImGui::SetNextItemWidth(60);
-  if (gui::SliderIntWheel("##Vol", &current_volume, 0, 100, "%d%%", 5)) {
+  if (gui::SliderIntWheel("##Vol", &current_volume_, 0, 100, "%d%%", 5)) {
     if (music_player_)
-      music_player_->SetVolume(current_volume / 100.0f);
+      music_player_->SetVolume(current_volume_ / 100.0f);
   }
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip(tr("Volume"));
@@ -1250,12 +1249,11 @@ void MusicEditor::DrawToolset() {
   ImGui::SameLine();
   ImGui::SetNextItemWidth(100);
   {
-    static int interpolation_type = 2;  // Default: Gaussian
     const char* items[] = {"Linear", "Hermite", "Gaussian", "Cosine", "Cubic"};
-    if (ImGui::Combo("##Interp", &interpolation_type, items,
+    if (ImGui::Combo("##Interp", &interpolation_type_, items,
                      IM_ARRAYSIZE(items))) {
       if (music_player_)
-        music_player_->SetInterpolationType(interpolation_type);
+        music_player_->SetInterpolationType(interpolation_type_);
     }
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip(
@@ -1291,7 +1289,7 @@ void MusicEditor::DrawToolset() {
       const int16_t* buffer = dsp.GetSampleBuffer();
       uint16_t offset = dsp.GetSampleOffset();
 
-      static float scope_values[128];
+      float scope_values[128] = {};
       // Handle ring buffer wrap-around correctly (buffer size is 0x400 samples)
       constexpr int kBufferSize = 0x400;
       for (int i = 0; i < 128; i++) {

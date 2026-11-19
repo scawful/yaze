@@ -947,7 +947,7 @@ void PixelEditorPanel::DrawMiniMap() {
   ImGui::GetWindowDrawList()->AddImage(
       (ImTextureID)(intptr_t)sheet.texture(), pos,
       ImVec2(pos.x + mini_width, pos.y + mini_height), ImVec2(0, 0),
-      ImVec2(1, 1), ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+      ImVec2(1, 1), IM_COL32_WHITE);
 
   // Draw viewport rectangle
   // TODO: Calculate actual viewport bounds based on scroll position

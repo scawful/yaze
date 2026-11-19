@@ -1017,9 +1017,8 @@ absl::Status OverworldEditor::Update() {
                     ? "Vanilla"
                     : absl::StrFormat("v%d", current_version).c_str());
 
-    static int target_version = 3;
     ImGui::RadioButton(tr("v3 (Wide/tall areas and per-area graphics)"),
-                       &target_version, 3);
+                       &upgrade_target_version_, 3);
     ImGui::TextWrapped(
         tr("Preserves supported vanilla/v2 map layouts. Existing optional "
            "features are retained; new optional features stay disabled until "
@@ -1031,7 +1030,8 @@ absl::Status OverworldEditor::Update() {
     if (ImGui::Button(ICON_MD_CHECK " Apply Upgrade", ImVec2(150.0f, 0.0f))) {
       auto upgrade_status =
           upgrade_system_ != nullptr
-              ? upgrade_system_->ApplyZSCustomOverworldASM(target_version)
+              ? upgrade_system_->ApplyZSCustomOverworldASM(
+                    upgrade_target_version_)
               : absl::FailedPreconditionError("Upgrade system not initialized");
       if (upgrade_status.ok()) {
         status_ = Clear();

@@ -23,14 +23,13 @@ void Tile16EditorView::Draw(bool* p_open) {
   }
 
   // Log a failure once per distinct message; this runs every frame.
-  static std::string last_error;
   if (auto status = ctx.editor->tile16_editor().UpdateAsPanel(); !status.ok()) {
-    if (status.ToString() != last_error) {
-      last_error = status.ToString();
-      LOG_ERROR("Tile16EditorView", "Failed to draw: %s", last_error.c_str());
+    if (status.ToString() != last_error_) {
+      last_error_ = status.ToString();
+      LOG_ERROR("Tile16EditorView", "Failed to draw: %s", last_error_.c_str());
     }
   } else {
-    last_error.clear();
+    last_error_.clear();
   }
 }
 

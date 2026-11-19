@@ -17,14 +17,13 @@ void ScratchSpacePanel::Draw(bool* p_open) {
 
   // Call the existing DrawScratchSpace implementation
   // Log a failure once per distinct message; this runs every frame.
-  static std::string last_error;
   if (auto status = ow_editor->DrawScratchSpace(); !status.ok()) {
-    if (status.ToString() != last_error) {
-      last_error = status.ToString();
-      LOG_ERROR("ScratchSpacePanel", "Failed to draw: %s", last_error.c_str());
+    if (status.ToString() != last_error_) {
+      last_error_ = status.ToString();
+      LOG_ERROR("ScratchSpacePanel", "Failed to draw: %s", last_error_.c_str());
     }
   } else {
-    last_error.clear();
+    last_error_.clear();
   }
 }
 

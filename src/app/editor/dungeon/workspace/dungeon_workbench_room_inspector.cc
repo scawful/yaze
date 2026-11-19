@@ -112,7 +112,7 @@ void DrawObjectIndexJump(DungeonCanvasViewer& viewer) {
 void DungeonWorkbenchContent::DrawInspectorShelf(DungeonCanvasViewer& viewer,
                                                  bool /*compact*/) {
   auto& interaction = viewer.object_interaction();
-  ImGui::PushID("InspectedSelection");
+  gui::IdScope shelf_scope("InspectedSelection");
   const bool placing_object = DrawObjectPlacementInspector(viewer);
   if (!placing_object && interaction.mode_manager().IsPlacementActive()) {
     ImGui::TextUnformatted(interaction.mode_manager().GetModeName());
@@ -126,7 +126,6 @@ void DungeonWorkbenchContent::DrawInspectorShelf(DungeonCanvasViewer& viewer,
   } else if (!placing_object) {
     DrawInspectorShelfSelection(viewer);
   }
-  ImGui::PopID();
 }
 
 bool DungeonWorkbenchContent::DrawObjectPlacementInspector(
@@ -140,7 +139,7 @@ bool DungeonWorkbenchContent::DrawObjectPlacementInspector(
   const auto object = *active_preview;
   const auto description = workbench::DescribeObjectSize(object);
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  ImGui::PushID("PlacementInspector");
+  gui::IdScope placement_scope("PlacementInspector");
   workbench::DrawInspectorSectionHeader(ICON_MD_ADD_CIRCLE " Placing object");
   {
     gui::StyleColorGuard name_color(ImGuiCol_Text, theme.text_primary);
@@ -209,7 +208,6 @@ bool DungeonWorkbenchContent::DrawObjectPlacementInspector(
         "Finish placement and inspect the selected object");
   }
   ImGui::Separator();
-  ImGui::PopID();
   return true;
 }
 
@@ -319,36 +317,35 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
       workbench::DrawInspectorSectionHeader(ICON_MD_OPEN_WITH " Bulk Edit");
 
       // Nudge grid (arrow buttons around a tile-delta drag).
-      static int bulk_nudge_dx = 0;
-      static int bulk_nudge_dy = 0;
       ImGui::TextDisabled(
           tr("Nudge selection (%d px steps)"),
           interaction.entity_coordinator().SelectionMoveStepPixels());
-      ImGui::PushItemFlag(ImGuiItemFlags_ButtonRepeat, true);
-      if (ImGui::Button(ICON_MD_ARROW_UPWARD "##BulkNudgeUp"))
-        interaction.NudgeSelected(0, -1);
-      ImGui::SameLine();
-      if (ImGui::Button(ICON_MD_ARROW_DOWNWARD "##BulkNudgeDown"))
-        interaction.NudgeSelected(0, 1);
-      ImGui::SameLine();
-      if (ImGui::Button(ICON_MD_ARROW_BACK "##BulkNudgeLeft"))
-        interaction.NudgeSelected(-1, 0);
-      ImGui::SameLine();
-      if (ImGui::Button(ICON_MD_ARROW_FORWARD "##BulkNudgeRight"))
-        interaction.NudgeSelected(1, 0);
-      ImGui::PopItemFlag();
+      {
+        gui::ItemFlagScope repeat_scope(ImGuiItemFlags_ButtonRepeat, true);
+        if (ImGui::Button(ICON_MD_ARROW_UPWARD "##BulkNudgeUp"))
+          interaction.NudgeSelected(0, -1);
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_MD_ARROW_DOWNWARD "##BulkNudgeDown"))
+          interaction.NudgeSelected(0, 1);
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_MD_ARROW_BACK "##BulkNudgeLeft"))
+          interaction.NudgeSelected(-1, 0);
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_MD_ARROW_FORWARD "##BulkNudgeRight"))
+          interaction.NudgeSelected(1, 0);
+      }
 
       ImGui::SetNextItemWidth(60);
-      ImGui::DragInt("##BulkNudgeDx", &bulk_nudge_dx, 0.25f, -63, 63, "Δx:%d");
+      ImGui::DragInt("##BulkNudgeDx", &bulk_nudge_dx_, 0.25f, -63, 63, "Δx:%d");
       ImGui::SameLine();
       ImGui::SetNextItemWidth(60);
-      ImGui::DragInt("##BulkNudgeDy", &bulk_nudge_dy, 0.25f, -63, 63, "Δy:%d");
+      ImGui::DragInt("##BulkNudgeDy", &bulk_nudge_dy_, 0.25f, -63, 63, "Δy:%d");
       ImGui::SameLine();
       if (ImGui::Button(tr("Apply##BulkNudgeApply")) &&
-          (bulk_nudge_dx != 0 || bulk_nudge_dy != 0)) {
-        interaction.NudgeSelected(bulk_nudge_dx, bulk_nudge_dy);
-        bulk_nudge_dx = 0;
-        bulk_nudge_dy = 0;
+          (bulk_nudge_dx_ != 0 || bulk_nudge_dy_ != 0)) {
+        interaction.NudgeSelected(bulk_nudge_dx_, bulk_nudge_dy_);
+        bulk_nudge_dx_ = 0;
+        bulk_nudge_dy_ = 0;
       }
 
       ImGui::Spacing();
@@ -394,16 +391,13 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
 
       ImGui::Spacing();
       ImGui::TextDisabled(tr("Size"));
-      if (!has_editable_size) {
-        ImGui::BeginDisabled();
-      }
-      if (ImGui::SmallButton(ICON_MD_REMOVE "##BulkSizeDec"))
-        tile_handler.ResizeObjects(room_id, selection_copy, -1);
-      ImGui::SameLine();
-      if (ImGui::SmallButton(ICON_MD_ADD "##BulkSizeInc"))
-        tile_handler.ResizeObjects(room_id, selection_copy, 1);
-      if (!has_editable_size) {
-        ImGui::EndDisabled();
+      {
+        gui::DisabledScope disabled_size(!has_editable_size);
+        if (ImGui::SmallButton(ICON_MD_REMOVE "##BulkSizeDec"))
+          tile_handler.ResizeObjects(room_id, selection_copy, -1);
+        ImGui::SameLine();
+        if (ImGui::SmallButton(ICON_MD_ADD "##BulkSizeInc"))
+          tile_handler.ResizeObjects(room_id, selection_copy, 1);
       }
 
       ImGui::Spacing();
@@ -485,17 +479,18 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
             ImGui::TextDisabled("Contents unavailable");
             ImGui::Text("Size: %s", obj.id_ == 0xFB1 ? "Big" : "Small");
           }
-          ImGui::BeginDisabled(!editable || !has_contents);
-          if (ImGui::Button("Edit Chest...", ImVec2(-1, 0))) {
-            const auto status = viewer.OpenChestEditor(room_id, *chest_index);
-            viewer.chest_editor_state().error =
-                status.ok() ? "" : std::string(status.message());
-          }
           {
-            gui::AutoWidgetScope scope("Dungeon/Workbench");
-            gui::AutoRegisterLastItem("button", "edit_chest");
+            gui::DisabledScope disabled_edit_chest(!editable || !has_contents);
+            if (ImGui::Button("Edit Chest...", ImVec2(-1, 0))) {
+              const auto status = viewer.OpenChestEditor(room_id, *chest_index);
+              viewer.chest_editor_state().error =
+                  status.ok() ? "" : std::string(status.message());
+            }
+            {
+              gui::AutoWidgetScope scope("Dungeon/Workbench");
+              gui::AutoRegisterLastItem("button", "edit_chest");
+            }
           }
-          ImGui::EndDisabled();
           if (!viewer.chest_editor_state().error.empty())
             ImGui::TextWrapped("%s", viewer.chest_editor_state().error.c_str());
         }
@@ -508,93 +503,97 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
           gui::AutoRegisterLastItem("collapsing_header", "chest_properties");
         }
         if (show_properties) {
-          ImGui::BeginDisabled(!editable);
-          // Property edits retain the existing handlers and validation.
-          constexpr ImGuiTableFlags kPropsFlags =
-              ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
-              ImGuiTableFlags_NoPadOuterX;
-          if (ImGui::BeginTable("##SelObjProps", 2, kPropsFlags)) {
-            ImGui::TableSetupColumn("Prop", ImGuiTableColumnFlags_WidthFixed,
-                                    56.0f);
-            ImGui::TableSetupColumn("Val", ImGuiTableColumnFlags_WidthStretch);
+          {
+            gui::DisabledScope disabled_props(!editable);
+            // Property edits retain the existing handlers and validation.
+            constexpr ImGuiTableFlags kPropsFlags =
+                ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
+                ImGuiTableFlags_NoPadOuterX;
+            if (ImGui::BeginTable("##SelObjProps", 2, kPropsFlags)) {
+              ImGui::TableSetupColumn("Prop", ImGuiTableColumnFlags_WidthFixed,
+                                      56.0f);
+              ImGui::TableSetupColumn("Val",
+                                      ImGuiTableColumnFlags_WidthStretch);
 
-            // ID
-            gui::LayoutHelpers::PropertyRow("ID", [&]() {
-              uint16_t obj_id = static_cast<uint16_t>(obj.id_ & 0x0FFF);
-              if (auto res =
-                      gui::InputHexWordEx("##SelObjId", &obj_id, 80.0f, true);
-                  res.ShouldApply()) {
-                obj_id &= 0x0FFF;
-                interaction.SetObjectId(idx, static_cast<int16_t>(obj_id));
-              }
-            });
+              // ID
+              gui::LayoutHelpers::PropertyRow("ID", [&]() {
+                uint16_t obj_id = static_cast<uint16_t>(obj.id_ & 0x0FFF);
+                if (auto res =
+                        gui::InputHexWordEx("##SelObjId", &obj_id, 80.0f, true);
+                    res.ShouldApply()) {
+                  obj_id &= 0x0FFF;
+                  interaction.SetObjectId(idx, static_cast<int16_t>(obj_id));
+                }
+              });
 
-            // Position
-            gui::LayoutHelpers::PropertyRow("Pos", [&]() {
-              int pos_x = obj.x_;
-              int pos_y = obj.y_;
-              ImGui::SetNextItemWidth(60);
-              bool x_changed =
-                  ImGui::DragInt("##SelObjX", &pos_x, 0.1f, 0, 63, "X:%d");
-              {
-                gui::AutoWidgetScope automation_scope("Dungeon/Workbench");
-                gui::AutoRegisterLastItem("drag_int", "selected_object_x",
-                                          "Selected room object X coordinate");
-              }
-              ImGui::SameLine();
-              ImGui::SetNextItemWidth(60);
-              bool y_changed =
-                  ImGui::DragInt("##SelObjY", &pos_y, 0.1f, 0, 63, "Y:%d");
-              {
-                gui::AutoWidgetScope automation_scope("Dungeon/Workbench");
-                gui::AutoRegisterLastItem("drag_int", "selected_object_y",
-                                          "Selected room object Y coordinate");
-              }
-              if (x_changed || y_changed) {
-                int delta_x = pos_x - obj.x_;
-                int delta_y = pos_y - obj.y_;
-                interaction.entity_coordinator().tile_handler().MoveObjects(
-                    room_id, {idx}, delta_x, delta_y);
-              }
-            });
+              // Position
+              gui::LayoutHelpers::PropertyRow("Pos", [&]() {
+                int pos_x = obj.x_;
+                int pos_y = obj.y_;
+                ImGui::SetNextItemWidth(60);
+                bool x_changed =
+                    ImGui::DragInt("##SelObjX", &pos_x, 0.1f, 0, 63, "X:%d");
+                {
+                  gui::AutoWidgetScope automation_scope("Dungeon/Workbench");
+                  gui::AutoRegisterLastItem(
+                      "drag_int", "selected_object_x",
+                      "Selected room object X coordinate");
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(60);
+                bool y_changed =
+                    ImGui::DragInt("##SelObjY", &pos_y, 0.1f, 0, 63, "Y:%d");
+                {
+                  gui::AutoWidgetScope automation_scope("Dungeon/Workbench");
+                  gui::AutoRegisterLastItem(
+                      "drag_int", "selected_object_y",
+                      "Selected room object Y coordinate");
+                }
+                if (x_changed || y_changed) {
+                  int delta_x = pos_x - obj.x_;
+                  int delta_y = pos_y - obj.y_;
+                  interaction.entity_coordinator().tile_handler().MoveObjects(
+                      room_id, {idx}, delta_x, delta_y);
+                }
+              });
 
-            uint8_t requested_size = obj.size_;
-            if (workbench::DrawObjectSizeControls(obj, &requested_size)) {
-              interaction.SetObjectSize(idx, requested_size);
-            }
+              uint8_t requested_size = obj.size_;
+              if (workbench::DrawObjectSizeControls(obj, &requested_size)) {
+                interaction.SetObjectSize(idx, requested_size);
+              }
 
-            gui::LayoutHelpers::PropertyRow(
-                uses_room_stream ? "Stream" : "Layer", [&]() {
-                  int layer = displayed_layer;
-                  const char* stream_names[] = {"Primary", "BG2 overlay",
-                                                "BG1 overlay"};
-                  const char* special_layer_names[] = {"Upper layer (BG1)",
-                                                       "Lower layer (BG2)"};
-                  ImGui::SetNextItemWidth(-1);
-                  if (ImGui::Combo(
-                          "##SelObjLayer", &layer,
-                          uses_room_stream ? stream_names : special_layer_names,
-                          uses_room_stream
-                              ? IM_ARRAYSIZE(stream_names)
-                              : IM_ARRAYSIZE(special_layer_names))) {
-                    const int max_layer = uses_room_stream ? 2 : 1;
-                    layer = std::clamp(layer, 0, max_layer);
-                    if (interaction.SetObjectLayer(
-                            idx, static_cast<zelda3::RoomObject::LayerType>(
-                                     layer))) {
-                      displayed_layer = layer;
+              gui::LayoutHelpers::PropertyRow(
+                  uses_room_stream ? "Stream" : "Layer", [&]() {
+                    int layer = displayed_layer;
+                    const char* stream_names[] = {"Primary", "BG2 overlay",
+                                                  "BG1 overlay"};
+                    const char* special_layer_names[] = {"Upper layer (BG1)",
+                                                         "Lower layer (BG2)"};
+                    ImGui::SetNextItemWidth(-1);
+                    if (ImGui::Combo("##SelObjLayer", &layer,
+                                     uses_room_stream ? stream_names
+                                                      : special_layer_names,
+                                     uses_room_stream
+                                         ? IM_ARRAYSIZE(stream_names)
+                                         : IM_ARRAYSIZE(special_layer_names))) {
+                      const int max_layer = uses_room_stream ? 2 : 1;
+                      layer = std::clamp(layer, 0, max_layer);
+                      if (interaction.SetObjectLayer(
+                              idx, static_cast<zelda3::RoomObject::LayerType>(
+                                       layer))) {
+                        displayed_layer = layer;
+                      }
                     }
-                  }
-                });
-            ImGui::EndTable();
+                  });
+              ImGui::EndTable();
+            }
+            // Actions can reallocate the room's object vector; no object references
+            // are used after this point.
+            const auto current_indices = interaction.GetSelectedObjectIndices();
+            if (current_indices.size() == 1) {
+              DrawSelectedObjectActions(viewer, current_indices.front());
+            }
           }
-          // Actions can reallocate the room's object vector; no object references
-          // are used after this point.
-          const auto current_indices = interaction.GetSelectedObjectIndices();
-          if (current_indices.size() == 1) {
-            DrawSelectedObjectActions(viewer, current_indices.front());
-          }
-          ImGui::EndDisabled();
           if (chest_index ||
               ImGui::CollapsingHeader("Details##SelectionDetails"))
             DrawObjectIndexJump(viewer);
@@ -685,9 +684,11 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
 
       ImGui::Spacing();
       const bool has_name = room_rename_buffer_[0] != '\0';
-      ImGui::BeginDisabled(!has_name);
-      const bool save_clicked = ImGui::Button(ICON_MD_SAVE " Save");
-      ImGui::EndDisabled();
+      bool save_clicked = false;
+      {
+        gui::DisabledScope disabled_save(!has_name);
+        save_clicked = ImGui::Button(ICON_MD_SAVE " Save");
+      }
       gui::AutoRegisterLastItem("button", "rename_room_save");
       if (has_name && (save_clicked || enter_pressed)) {
         apply(std::string(room_rename_buffer_));
@@ -772,26 +773,28 @@ void DungeonWorkbenchContent::DrawRoomContextRow(DungeonCanvasViewer& viewer) {
   }
   const bool wide =
       ImGui::GetContentRegionAvail().x >= ImGui::GetFontSize() * 55.0f;
-  ImGui::PushID("WorkbenchRoomContext");
-  if (ImGui::BeginTable("##RoomContextRow", wide ? 2 : 1,
-                        ImGuiTableFlags_BordersOuterH |
-                            ImGuiTableFlags_NoPadOuterX |
-                            ImGuiTableFlags_SizingStretchProp)) {
-    if (wide) {
-      ImGui::TableSetupColumn("Room", ImGuiTableColumnFlags_WidthFixed,
-                              ImGui::GetFontSize() * 19.0f);
-      ImGui::TableSetupColumn("Properties", ImGuiTableColumnFlags_WidthStretch);
+  {
+    gui::IdScope ctx_scope("WorkbenchRoomContext");
+    if (ImGui::BeginTable("##RoomContextRow", wide ? 2 : 1,
+                          ImGuiTableFlags_BordersOuterH |
+                              ImGuiTableFlags_NoPadOuterX |
+                              ImGuiTableFlags_SizingStretchProp)) {
+      if (wide) {
+        ImGui::TableSetupColumn("Room", ImGuiTableColumnFlags_WidthFixed,
+                                ImGui::GetFontSize() * 19.0f);
+        ImGui::TableSetupColumn("Properties",
+                                ImGuiTableColumnFlags_WidthStretch);
+      }
+      ImGui::TableNextColumn();
+      DrawRoomContextHeader(viewer);
+      ImGui::TableNextColumn();
+      DrawDungeonRoomPropertyFields(
+          viewer, (*rooms)[room_id], room_id,
+          RoomPropertyLayout::kCoreGraphicsRow,
+          [&]() { DrawPitDamageControls(room_id, true); });
+      ImGui::EndTable();
     }
-    ImGui::TableNextColumn();
-    DrawRoomContextHeader(viewer);
-    ImGui::TableNextColumn();
-    DrawDungeonRoomPropertyFields(viewer, (*rooms)[room_id], room_id,
-                                  RoomPropertyLayout::kCoreGraphicsRow, [&]() {
-                                    DrawPitDamageControls(room_id, true);
-                                  });
-    ImGui::EndTable();
   }
-  ImGui::PopID();
 }
 
 void DungeonWorkbenchContent::DrawInspectorShelfRoom(

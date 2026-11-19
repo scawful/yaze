@@ -31,6 +31,9 @@ class ShapePresetsPanel : public EditorPanel {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   void Draw(bool* p_open) override;
+
+ private:
+  std::string last_error_;
 };
 
 }  // namespace yaze::editor

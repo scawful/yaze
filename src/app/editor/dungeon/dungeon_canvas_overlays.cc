@@ -383,7 +383,10 @@ void DungeonCanvasViewer::RenderChestContents(const gui::CanvasRuntime& rt,
                    std::max(rt.canvas_p0.x, canvas_max.x - width)),
         std::max(rt.canvas_p0.y, chest_min.y - height - 3.0f));
     const ImVec2 max(min.x + width, min.y + height);
-    rt.draw_list->AddRectFilled(min, max, IM_COL32(0, 0, 0, 200), 3.0f);
+    rt.draw_list->AddRectFilled(min, max,
+                                ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                                    theme.popup_bg.WithAlpha(0.85f))),
+                                3.0f);
     rt.draw_list->AddRect(min, max, ImGui::GetColorU32(theme.item_color), 3.0f);
     rt.draw_list->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                           ImVec2(min.x + padding, min.y + padding),

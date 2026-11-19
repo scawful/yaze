@@ -74,7 +74,7 @@ void LiveProposalsPanel::DrawAttachments(const LiveProposal& proposal) {
     const gfx::Bitmap* bitmap = i < images_.size() ? images_[i].get() : nullptr;
     const bool drawable = bitmap && bitmap->texture() && attachment.width > 0 &&
                           attachment.height > 0;
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope attach_scope(static_cast<int>(i));
     // Fit the panel width; never upscale past 2x (pixel art stays crisp
     // enough, and a tiny icon does not fill the panel).
     const float scale =
@@ -112,7 +112,6 @@ void LiveProposalsPanel::DrawAttachments(const LiveProposal& proposal) {
                           attachment.width, attachment.height, zoom);
       ImGui::EndPopup();
     }
-    ImGui::PopID();
   }
 }
 
@@ -209,40 +208,44 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
   // writes nothing).
   const bool acceptable =
       classification->ready > 0 || classification->already_applied > 0;
-  ImGui::BeginDisabled(!pending || !acceptable);
-  const std::string accept =
-      classification->ready > 0
-          ? absl::StrFormat(ICON_MD_CHECK " Accept %s",
-                            CountLabel(classification->ready, "cell", "cells"))
-          : std::string(ICON_MD_CHECK " Accept (already applied)");
-  if (ImGui::Button(accept.c_str()))
-    Remember(id, serial, editor->AcceptLiveProposal(id).status());
-  ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled_accept(!pending || !acceptable);
+    const std::string accept =
+        classification->ready > 0
+            ? absl::StrFormat(
+                  ICON_MD_CHECK " Accept %s",
+                  CountLabel(classification->ready, "cell", "cells"))
+            : std::string(ICON_MD_CHECK " Accept (already applied)");
+    if (ImGui::Button(accept.c_str()))
+      Remember(id, serial, editor->AcceptLiveProposal(id).status());
+  }
   if (pending && !acceptable) {
     ImGui::SameLine();
     ImGui::TextDisabled("No cell still matches");
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(!pending);
-  if (ImGui::Button(ICON_MD_CLOSE " Reject")) {
-    const auto status = editor->RejectLiveProposal(id, comment_);
-    Remember(id, serial, status);
-    if (status.ok())  // keep the comment for a retry
-      comment_[0] = '\0';
+  {
+    gui::DisabledScope disabled_reject(!pending);
+    if (ImGui::Button(ICON_MD_CLOSE " Reject")) {
+      const auto status = editor->RejectLiveProposal(id, comment_);
+      Remember(id, serial, status);
+      if (status.ok())  // keep the comment for a retry
+        comment_[0] = '\0';
+    }
   }
-  ImGui::EndDisabled();
 
   ImGui::InputTextWithHint("##comment", "Comment for the agent", comment_,
                            sizeof(comment_));
   ImGui::SameLine();
-  ImGui::BeginDisabled(comment_[0] == '\0');
-  if (ImGui::Button(ICON_MD_SEND " Send")) {
-    const auto status = editor->CommentLiveProposal(id, comment_);
-    Remember(id, serial, status);
-    if (status.ok())
-      comment_[0] = '\0';
+  {
+    gui::DisabledScope disabled_comment(comment_[0] == '\0');
+    if (ImGui::Button(ICON_MD_SEND " Send")) {
+      const auto status = editor->CommentLiveProposal(id, comment_);
+      Remember(id, serial, status);
+      if (status.ok())
+        comment_[0] = '\0';
+    }
   }
-  ImGui::EndDisabled();
 
   // Re-fetch: a button above may have changed the result text.
   // An error belongs to one offer; a re-offer of the same id starts clean.

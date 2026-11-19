@@ -1,6 +1,8 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_UI_TILES_TILE16_SELECTOR_VIEW_H
 #define YAZE_APP_EDITOR_OVERWORLD_UI_TILES_TILE16_SELECTOR_VIEW_H
 
+#include <string>
+
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/icons.h"
 
@@ -36,6 +38,9 @@ class Tile16SelectorView : public WindowContent {
   bool PreferAutoHideTabBar() const override { return true; }
   bool IsVisibleByDefault() const override { return true; }
   void Draw(bool* p_open) override;
+
+ private:
+  std::string last_error_;
 };
 
 }  // namespace yaze::editor

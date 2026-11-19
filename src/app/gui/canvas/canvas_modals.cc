@@ -9,6 +9,7 @@
 #include "app/gfx/debug/performance/performance_profiler.h"
 #include "app/gui/canvas/bpp_format_ui.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/palette_editor_widget.h"
 #include "imgui/imgui.h"
@@ -238,17 +239,18 @@ void CanvasModals::RenderAdvancedPropertiesModal(const std::string& canvas_id,
       }
       ImGui::SameLine();
 
-      ImGui::BeginDisabled(!config.enable_center_view || !bitmap);
-      if (ImGui::Button(tr("Center View")) && config.enable_center_view &&
-          bitmap) {
-        config.scrolling = ImVec2(
-            -(bitmap->width() * config.global_scale - config.canvas_size.x) /
-                2.0f,
-            -(bitmap->height() * config.global_scale - config.canvas_size.y) /
-                2.0f);
-        DispatchConfig(config.on_config_changed, config);
+      {
+        DisabledScope disabled(!config.enable_center_view || !bitmap);
+        if (ImGui::Button(tr("Center View")) && config.enable_center_view &&
+            bitmap) {
+          config.scrolling = ImVec2(
+              -(bitmap->width() * config.global_scale - config.canvas_size.x) /
+                  2.0f,
+              -(bitmap->height() * config.global_scale - config.canvas_size.y) /
+                  2.0f);
+          DispatchConfig(config.on_config_changed, config);
+        }
       }
-      ImGui::EndDisabled();
     }
 
     // Performance Integration Section

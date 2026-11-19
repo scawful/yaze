@@ -49,8 +49,6 @@ using ImGui::EndGroup;
 using ImGui::EndPopup;
 using ImGui::GetStyle;
 using ImGui::OpenPopup;
-using ImGui::PopID;
-using ImGui::PushID;
 using ImGui::SameLine;
 using ImGui::Selectable;
 using ImGui::Separator;
@@ -712,7 +710,7 @@ void PaletteEditor::DrawQuickAccessTab() {
   // Recently used colors
   Text(tr("Recently Used Colors"));
   for (int i = 0; i < recently_used_colors_.size(); i++) {
-    PushID(i);
+    gui::IdScope recent_scope(i);
     if (i % 8 != 0)
       SameLine();
     ImVec4 displayColor =
@@ -721,7 +719,6 @@ void PaletteEditor::DrawQuickAccessTab() {
       // Set as current color
       current_color_ = recently_used_colors_[i];
     }
-    PopID();
   }
 
   EndChild();
@@ -746,7 +743,7 @@ void PaletteEditor::DrawCustomPalette() {
   if (BeginChild("ColorPalette", ImVec2(0, 40), ImGuiChildFlags_None,
                  ImGuiWindowFlags_HorizontalScrollbar)) {
     for (int i = 0; i < custom_palette_.size(); i++) {
-      PushID(i);
+      gui::IdScope custom_scope(i);
       if (i > 0)
         SameLine(0.0f, GetStyle().ItemSpacing.y);
 
@@ -772,15 +769,12 @@ void PaletteEditor::DrawCustomPalette() {
       if (DrawCustomColorContextMenu(
               custom_palette_, i,
               [this](const SnesColor& c) { AddRecentlyUsedColor(c); })) {
-        PopID();
         break;
       }
 
       if (AcceptImGuiColorDrop(&custom_palette_[i], swatch_min, swatch_max)) {
         AddRecentlyUsedColor(custom_palette_[i]);
       }
-
-      PopID();
     }
 
     SameLine();
@@ -839,52 +833,52 @@ absl::Status PaletteEditor::DrawPaletteGroup(int category,
 
     BeginGroup();
 
-    PushID(j);
-    BeginGroup();
-    rom()->resource_label()->SelectableLabelWithNameEdit(
-        false, palette_group_name.data(), /*key=*/std::to_string(j),
-        "Unnamed Palette");
-    EndGroup();
+    {
+      gui::IdScope pal_scope(j);
+      BeginGroup();
+      rom()->resource_label()->SelectableLabelWithNameEdit(
+          false, palette_group_name.data(), /*key=*/std::to_string(j),
+          "Unnamed Palette");
+      EndGroup();
 
-    for (int n = 0; n < pal_size; n++) {
-      PushID(n);
-      if (n > 0 && n % 8 != 0)
-        SameLine(0.0f, 2.0f);
+      for (int n = 0; n < pal_size; n++) {
+        gui::IdScope color_scope(n);
+        if (n > 0 && n % 8 != 0)
+          SameLine(0.0f, 2.0f);
 
-      auto popup_id =
-          absl::StrCat(kPaletteCategoryNames[category].data(), j, "_", n);
+        auto popup_id =
+            absl::StrCat(kPaletteCategoryNames[category].data(), j, "_", n);
 
-      ImVec4 displayColor = gui::ConvertSnesColorToImVec4((*palette)[n]);
-      if (ImGui::ColorButton(popup_id.c_str(), displayColor)) {
-        current_color_ = (*palette)[n];
-        AddRecentlyUsedColor(current_color_);
-      }
-      const ImVec2 swatch_min = ImGui::GetItemRectMin();
-      const ImVec2 swatch_max = ImGui::GetItemRectMax();
-      if (ImGui::IsItemHovered() &&
-          ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        current_color_ = (*palette)[n];
-        AddRecentlyUsedColor(current_color_);
-        OpenPopup(popup_id.c_str());
-      }
-      {
-        const SnesColor original_color = (*palette)[n];
-        if (AcceptImGuiColorDrop(&(*palette)[n], swatch_min, swatch_max)) {
-          history_.RecordChange(
-              /*group_name=*/std::string(kPaletteGroupNames[category]),
-              /*palette_index=*/j, /*color_index=*/n, original_color,
-              (*palette)[n]);
-          (*palette)[n].set_modified(true);
-          AddRecentlyUsedColor((*palette)[n]);
+        ImVec4 displayColor = gui::ConvertSnesColorToImVec4((*palette)[n]);
+        if (ImGui::ColorButton(popup_id.c_str(), displayColor)) {
+          current_color_ = (*palette)[n];
+          AddRecentlyUsedColor(current_color_);
+        }
+        const ImVec2 swatch_min = ImGui::GetItemRectMin();
+        const ImVec2 swatch_max = ImGui::GetItemRectMax();
+        if (ImGui::IsItemHovered() &&
+            ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+          current_color_ = (*palette)[n];
+          AddRecentlyUsedColor(current_color_);
+          OpenPopup(popup_id.c_str());
+        }
+        {
+          const SnesColor original_color = (*palette)[n];
+          if (AcceptImGuiColorDrop(&(*palette)[n], swatch_min, swatch_max)) {
+            history_.RecordChange(
+                /*group_name=*/std::string(kPaletteGroupNames[category]),
+                /*palette_index=*/j, /*color_index=*/n, original_color,
+                (*palette)[n]);
+            (*palette)[n].set_modified(true);
+            AddRecentlyUsedColor((*palette)[n]);
+          }
+        }
+
+        if (BeginPopupContextItem(popup_id.c_str())) {
+          RETURN_IF_ERROR(HandleColorPopup(*palette, category, j, n))
         }
       }
-
-      if (BeginPopupContextItem(popup_id.c_str())) {
-        RETURN_IF_ERROR(HandleColorPopup(*palette, category, j, n))
-      }
-      PopID();
     }
-    PopID();
     EndGroup();
 
     if (j < size - 1) {
@@ -1005,27 +999,30 @@ void PaletteEditor::DrawControlPanel() {
   RefreshPaletteCatalogIfChanged();
   const size_t modified_count = manager.GetModifiedColorCount();
   const bool pending = manager.HasUnsavedChanges() || (rom_ && rom_->dirty());
-  ImGui::BeginDisabled(!pending || !dependencies_.window_manager);
-  const bool save = ImGui::Button(ICON_MD_SAVE " Save ROM");
-  gui::AutoRegisterLastItem("button", "Save ROM");
-  if (save)
-    dependencies_.window_manager->TriggerSaveRom();
-  ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled_save(!pending || !dependencies_.window_manager);
+    const bool save = ImGui::Button(ICON_MD_SAVE " Save ROM");
+    gui::AutoRegisterLastItem("button", "Save ROM");
+    if (save)
+      dependencies_.window_manager->TriggerSaveRom();
+  }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
     ImGui::SetTooltip(
         tr("Save through the application, including pending editor changes."));
   ImGui::SameLine();
-  ImGui::BeginDisabled(!CanUndo());
-  if (gui::ThemedIconButton(ICON_MD_UNDO, "Undo palette edit"))
-    Undo();
-  gui::AutoRegisterLastItem("button", "Undo palette edit");
-  ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled_undo(!CanUndo());
+    if (gui::ThemedIconButton(ICON_MD_UNDO, "Undo palette edit"))
+      Undo();
+    gui::AutoRegisterLastItem("button", "Undo palette edit");
+  }
   ImGui::SameLine();
-  ImGui::BeginDisabled(!CanRedo());
-  if (gui::ThemedIconButton(ICON_MD_REDO, "Redo palette edit"))
-    Redo();
-  gui::AutoRegisterLastItem("button", "Redo palette edit");
-  ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled_redo(!CanRedo());
+    if (gui::ThemedIconButton(ICON_MD_REDO, "Redo palette edit"))
+      Redo();
+    gui::AutoRegisterLastItem("button", "Redo palette edit");
+  }
   ImGui::SameLine();
   if (gui::ThemedIconButton(ICON_MD_MORE_HORIZ, "Palette tools"))
     ImGui::OpenPopup("PaletteTools");
@@ -1100,9 +1097,10 @@ void PaletteEditor::DrawControlPanel() {
       dependencies_.window_manager->OpenWindow(dependencies_.session_id,
                                                panel->GetId());
     gui::AutoRegisterLastItem("button", "Open comparison window");
-    ImGui::PushID(selected_group_.c_str());
-    panel->DrawEmbedded();
-    ImGui::PopID();
+    {
+      gui::IdScope group_scope(selected_group_.c_str());
+      panel->DrawEmbedded();
+    }
   }
   ImGui::EndChild();
 }
@@ -1140,7 +1138,7 @@ void PaletteEditor::DrawQuickAccessPanel() {
     ImGui::TextDisabled(tr("No recently used colors yet"));
   } else {
     for (int i = 0; i < recently_used_colors_.size(); i++) {
-      PushID(i);
+      gui::IdScope recent_scope(i);
       if (i % 8 != 0)
         SameLine();
       ImVec4 displayColor =
@@ -1153,7 +1151,6 @@ void PaletteEditor::DrawQuickAccessPanel() {
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip(tr("SNES: $%04X"), recently_used_colors_[i].snes());
       }
-      PopID();
     }
   }
 }
@@ -1171,7 +1168,7 @@ void PaletteEditor::DrawCustomPalettePanel() {
     ImGui::Text(tr("Click + to add colors or drag colors from any palette."));
   } else {
     for (int i = 0; i < custom_palette_.size(); i++) {
-      PushID(i);
+      gui::IdScope custom_scope(i);
       if (i > 0 && i % 16 != 0)
         SameLine(0.0f, 2.0f);
 
@@ -1198,15 +1195,12 @@ void PaletteEditor::DrawCustomPalettePanel() {
       if (DrawCustomColorContextMenu(
               custom_palette_, i,
               [this](const SnesColor& c) { AddRecentlyUsedColor(c); })) {
-        PopID();
         break;
       }
 
       if (AcceptImGuiColorDrop(&custom_palette_[i], swatch_min, swatch_max)) {
         AddRecentlyUsedColor(custom_palette_[i]);
       }
-
-      PopID();
     }
   }
 

@@ -9,6 +9,7 @@
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 
 namespace yaze::gui {
 
@@ -532,7 +533,7 @@ TileSelectorWidget::JumpToTileResult TileSelectorWidget::JumpToTileFromInput(
 }
 
 bool TileSelectorWidget::DrawFilterBar() {
-  ImGui::PushID(widget_id_.c_str());
+  IdScope widget_id(widget_id_.c_str());
   const bool compact = ImGui::GetContentRegionAvail().x < 115.0f;
   const char* label =
       compact ? (filter_range_active_ ? ICON_MD_FILTER_ALT "*" : ICON_MD_SEARCH)
@@ -556,7 +557,6 @@ bool TileSelectorWidget::DrawFilterBar() {
     }
     ImGui::EndPopup();
   }
-  ImGui::PopID();
   return jumped;
 }
 
@@ -577,7 +577,7 @@ bool TileSelectorWidget::DrawFilterControls() {
   constexpr ImGuiInputTextFlags kInputFlags =
       ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll;
 
-  ImGui::PushID(widget_id_.c_str());
+  IdScope widget_id(widget_id_.c_str());
 
   // Jump-to-ID input
   ImGui::AlignTextToFramePadding();
@@ -722,8 +722,6 @@ bool TileSelectorWidget::DrawFilterControls() {
       ImGui::TextDisabled(tr("(no tiles in range)"));
     }
   }
-
-  ImGui::PopID();
 
   return jumped;
 }

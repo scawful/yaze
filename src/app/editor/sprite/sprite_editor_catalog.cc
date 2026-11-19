@@ -2,6 +2,7 @@
 
 #include "app/editor/sprite/sprite_draw_import.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/core/style_guard.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "util/file_util.h"
@@ -167,7 +168,7 @@ void SpriteEditor::DrawSpriteCatalog() {
     }
     if (!visible)
       continue;
-    ImGui::PushID(family.key.c_str());
+    gui::IdScope family_scope(family.key.c_str());
     if (ImGui::Selectable(family.name.c_str(),
                           catalog_family_index_ == static_cast<int>(i))) {
       catalog_family_index_ = static_cast<int>(i);
@@ -177,13 +178,12 @@ void SpriteEditor::DrawSpriteCatalog() {
     }
     ImGui::SameLine();
     ImGui::TextDisabled("$%02X", family.main_id);
-    ImGui::PopID();
   }
   const auto& family = families[catalog_family_index_];
   ImGui::Separator();
   ImGui::Text("%s ($%02X)", family.name.c_str(), family.main_id);
   for (const auto& variant : family.variants) {
-    ImGui::PushID(variant.key.c_str());
+    gui::IdScope variant_scope(variant.key.c_str());
     if (ImGui::Selectable(variant.name.c_str(),
                           catalog_raw_subtype_ == variant.authored_subtype)) {
       catalog_raw_subtype_ = variant.authored_subtype;
@@ -192,7 +192,6 @@ void SpriteEditor::DrawSpriteCatalog() {
     }
     ImGui::SameLine();
     ImGui::TextDisabled("$%02X", variant.authored_subtype);
-    ImGui::PopID();
   }
   if (ImGui::InputInt(tr("Inspect raw subtype (decimal)"),
                       &catalog_raw_subtype_)) {
@@ -215,7 +214,7 @@ void SpriteEditor::DrawSpriteCatalog() {
   auto draw_bindings =
       [this, &result](const std::vector<zelda3::SpriteSourceBinding>& sources) {
         for (const auto& binding : sources) {
-          ImGui::PushID(binding.role.c_str());
+          gui::IdScope binding_scope(binding.role.c_str());
           if (ImGui::SmallButton(tr("View source")))
             (void)OpenCatalogSource(binding);
           if (binding.role == "draw") {
@@ -228,16 +227,15 @@ void SpriteEditor::DrawSpriteCatalog() {
           ImGui::SameLine();
           ImGui::TextWrapped("%s: %s — %s", binding.role.c_str(),
                              binding.label.c_str(), binding.path.c_str());
-          ImGui::PopID();
         }
       };
-  ImGui::PushID("family_sources");
-  draw_bindings(family.sources);
-  ImGui::PopID();
+  {
+    gui::IdScope family_sources_scope("family_sources");
+    draw_bindings(family.sources);
+  }
   if (result.variant) {
-    ImGui::PushID("variant_sources");
+    gui::IdScope variant_sources_scope("variant_sources");
     draw_bindings(result.variant->sources);
-    ImGui::PopID();
   }
   if (!catalog_source_status_.ok())
     ImGui::TextWrapped("%s", catalog_source_status_.ToString().c_str());

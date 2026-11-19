@@ -1646,10 +1646,10 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
                       canvas_rt.canvas_p0.y + 2.0f);
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImU32 mapped_border_col = ImGui::GetColorU32(theme.agent.status_active);
-  const ImU32 unclaimed_fill_col =
-      ImGui::GetColorU32(ImVec4(0.15f, 0.15f, 0.18f, 0.45f));
-  const ImU32 unclaimed_text_col =
-      ImGui::GetColorU32(ImVec4(0.7f, 0.7f, 0.75f, 0.8f));
+  const ImU32 unclaimed_fill_col = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.surface.WithAlpha(0.45f)));
+  const ImU32 unclaimed_text_col = ImGui::GetColorU32(
+      gui::ConvertColorToImVec4(theme.text_secondary.WithAlpha(0.8f)));
 
   for (size_t row = 0; row < visible_sheets.size(); ++row) {
     const int sheet_id = visible_sheets[row];
@@ -1879,7 +1879,7 @@ void OverworldCanvasRenderer::DrawV3Settings() {
 
   if (asm_version == 0x00 || asm_version == 0xFF || asm_version < 0x03) {
     ImGui::Spacing();
-    ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f),
+    ImGui::TextColored(gui::GetWarningColor(),
                        tr("v3 controls require ZSCustomOverworld v3+"));
     ImGui::TextDisabled(tr("Apply the v3 patch to enable map-size editing."));
     return;
@@ -1895,17 +1895,22 @@ void OverworldCanvasRenderer::DrawV3Settings() {
   ImGui::Text(tr("Current map: 0x%02X"), editor_->current_map_);
   ImGui::Text(tr("Parent map:  0x%02X"), map->parent());
 
-  static int selected_area_size = 0;
-  selected_area_size = static_cast<int>(map->area_size());
+  if (area_size_map_index_ != editor_->current_map_ ||
+      last_map_area_size_ != static_cast<int>(map->area_size())) {
+    area_size_map_index_ = editor_->current_map_;
+    last_map_area_size_ = static_cast<int>(map->area_size());
+    selected_area_size_ = last_map_area_size_;
+  }
   const char* area_size_labels[] = {"Small", "Wide", "Tall", "Large"};
   ImGui::SetNextItemWidth(220.0f);
-  ImGui::Combo(tr("Area Size"), &selected_area_size, area_size_labels,
+  ImGui::Combo(tr("Area Size"), &selected_area_size_, area_size_labels,
                IM_ARRAYSIZE(area_size_labels));
 
   if (ImGui::Button(ICON_MD_SAVE " Apply Area Size")) {
     auto status = editor_->overworld_.ConfigureMultiAreaMap(
-        map->parent(), static_cast<zelda3::AreaSizeEnum>(selected_area_size));
+        map->parent(), static_cast<zelda3::AreaSizeEnum>(selected_area_size_));
     if (status.ok()) {
+      last_map_area_size_ = selected_area_size_;
       editor_->RefreshOverworldMap();
       editor_->RefreshSiblingMapGraphics(editor_->current_map_, true);
     }
@@ -2058,9 +2063,7 @@ void OverworldCanvasRenderer::DrawMapProperties() {
 }
 
 void OverworldCanvasRenderer::DrawOverworldProperties() {
-  static bool init_properties = false;
-
-  if (!init_properties) {
+  if (!properties_initialized_) {
     for (int i = 0; i < 0x40; i++) {
       std::string area_graphics_str = absl::StrFormat(
           "%02hX", editor_->overworld_.overworld_map(i)->area_graphics());
@@ -2139,7 +2142,7 @@ void OverworldCanvasRenderer::DrawOverworldProperties() {
           .mutable_labels(OverworldEditor::OverworldProperty::DW_SPR_PAL_PART2)
           ->push_back(sprite_palette_str);
     }
-    init_properties = true;
+    properties_initialized_ = true;
   }
 
   ImGui::Text(tr("Area Gfx LW/DW"));
@@ -2175,10 +2178,10 @@ void OverworldCanvasRenderer::DrawOverworldProperties() {
   editor_->properties_canvas_.UpdateInfoGrid(
       ImVec2(256, 256), 32, OverworldEditor::OverworldProperty::DW_AREA_PAL);
 
-  static bool show_gfx_group = false;
-  ImGui::Checkbox(tr("Show Gfx Group Editor"), &show_gfx_group);
-  if (show_gfx_group) {
-    gui::BeginWindowWithDisplaySettings("Gfx Group Editor", &show_gfx_group);
+  ImGui::Checkbox(tr("Show Gfx Group Editor"), &show_gfx_group_editor_);
+  if (show_gfx_group_editor_) {
+    gui::BeginWindowWithDisplaySettings("Gfx Group Editor",
+                                        &show_gfx_group_editor_);
     editor_->status_ = editor_->gfx_group_editor_.Update();
     gui::EndWindowWithDisplaySettings();
   }

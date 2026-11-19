@@ -5,6 +5,7 @@
 #include <string>
 
 #include "app/gui/core/common_icons.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 
@@ -68,11 +69,11 @@ bool MatchesQuery(const char* search_key, const char* query) {
 const char* IconBrowser(const char* label) {
   if (label == nullptr)
     label = "##icon_browser";
-  ImGui::PushID(label);
+  IdScope browser_id(label);
 
   static thread_local std::string s_query;
 
-  // Search box — the ID is scoped by the enclosing PushID.
+  // Search box — the ID is scoped by the enclosing IdScope.
   ImGui::SetNextItemWidth(-FLT_MIN);
   ImGui::InputTextWithHint("##search", "Search icons...", &s_query);
 
@@ -93,19 +94,17 @@ const char* IconBrowser(const char* label) {
 
     if (column > 0)
       ImGui::SameLine();
-    ImGui::PushID(i);
+    IdScope cell_id(i);
     if (ImGui::Button(icon.glyph, ImVec2(cell_size, cell_size))) {
       selected_glyph = icon.glyph;
     }
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s\n%s", icon.macro_name, icon.category);
     }
-    ImGui::PopID();
 
     column = (column + 1) % columns;
   }
 
-  ImGui::PopID();
   return selected_glyph;
 }
 

@@ -12,6 +12,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
@@ -79,61 +80,64 @@ void WaterFillPanel::Draw(bool* p_open) {
   json_options.filters.push_back({"Water Fill Zones", "json"});
   json_options.filters.push_back({"All Files", "*"});
 
-  ImGui::BeginDisabled(!reserved_region_present || !save_enabled);
-  if (ImGui::Button(ICON_MD_UPLOAD " Import Zones...")) {
-    std::string path =
-        util::FileDialogWrapper::ShowOpenFileDialog(json_options);
-    if (!path.empty()) {
-      try {
-        std::string contents = util::LoadFile(path);
-        auto zones_or = zelda3::LoadWaterFillZonesFromJsonString(contents);
-        if (!zones_or.ok()) {
-          last_io_error_ = std::string(zones_or.status().message());
-          last_io_status_.clear();
-        } else {
-          auto zones = std::move(zones_or.value());
-          for (const auto& z : zones) {
-            if (z.room_id < 0 || z.room_id >= static_cast<int>(rooms->size())) {
-              continue;
+  {
+    gui::DisabledScope disabled_authoring(!reserved_region_present ||
+                                          !save_enabled);
+    if (ImGui::Button(ICON_MD_UPLOAD " Import Zones...")) {
+      std::string path =
+          util::FileDialogWrapper::ShowOpenFileDialog(json_options);
+      if (!path.empty()) {
+        try {
+          std::string contents = util::LoadFile(path);
+          auto zones_or = zelda3::LoadWaterFillZonesFromJsonString(contents);
+          if (!zones_or.ok()) {
+            last_io_error_ = std::string(zones_or.status().message());
+            last_io_status_.clear();
+          } else {
+            auto zones = std::move(zones_or.value());
+            for (const auto& z : zones) {
+              if (z.room_id < 0 ||
+                  z.room_id >= static_cast<int>(rooms->size())) {
+                continue;
+              }
+              ApplyZoneToRoom(z, &(*rooms)[z.room_id]);
             }
-            ApplyZoneToRoom(z, &(*rooms)[z.room_id]);
+            viewer_->set_show_water_fill_overlay(true);
+            last_io_status_ = absl::StrFormat("Imported %zu zone(s) from %s",
+                                              zones.size(), path.c_str());
+            last_io_error_.clear();
           }
-          viewer_->set_show_water_fill_overlay(true);
-          last_io_status_ = absl::StrFormat("Imported %zu zone(s) from %s",
-                                            zones.size(), path.c_str());
-          last_io_error_.clear();
+        } catch (const std::exception& e) {
+          last_io_error_ = e.what();
+          last_io_status_.clear();
         }
-      } catch (const std::exception& e) {
-        last_io_error_ = e.what();
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MD_TUNE " Normalize Masks Now")) {
+      auto zones = CollectZones(*rooms);
+      auto st = zelda3::NormalizeWaterFillZoneMasks(&zones);
+      if (!st.ok()) {
+        last_io_error_ = std::string(st.message());
         last_io_status_.clear();
-      }
-    }
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_TUNE " Normalize Masks Now")) {
-    auto zones = CollectZones(*rooms);
-    auto st = zelda3::NormalizeWaterFillZoneMasks(&zones);
-    if (!st.ok()) {
-      last_io_error_ = std::string(st.message());
-      last_io_status_.clear();
-    } else {
-      int changed = 0;
-      for (const auto& z : zones) {
-        auto& r = (*rooms)[z.room_id];
-        if (r.water_fill_sram_bit_mask() != z.sram_bit_mask) {
-          r.set_water_fill_sram_bit_mask(z.sram_bit_mask);
-          ++changed;
+      } else {
+        int changed = 0;
+        for (const auto& z : zones) {
+          auto& r = (*rooms)[z.room_id];
+          if (r.water_fill_sram_bit_mask() != z.sram_bit_mask) {
+            r.set_water_fill_sram_bit_mask(z.sram_bit_mask);
+            ++changed;
+          }
         }
+        if (changed > 0) {
+          viewer_->set_show_water_fill_overlay(true);
+        }
+        last_io_status_ =
+            absl::StrFormat("Normalized masks (%d room(s) updated)", changed);
+        last_io_error_.clear();
       }
-      if (changed > 0) {
-        viewer_->set_show_water_fill_overlay(true);
-      }
-      last_io_status_ =
-          absl::StrFormat("Normalized masks (%d room(s) updated)", changed);
-      last_io_error_.clear();
     }
   }
-  ImGui::EndDisabled();
 
   ImGui::SameLine();
   if (ImGui::Button(ICON_MD_DOWNLOAD " Export Zones...")) {
@@ -204,16 +208,18 @@ void WaterFillPanel::Draw(bool* p_open) {
                           InteractionMode::PaintWaterFill);
       const bool can_paint =
           reserved_region_present && room_loaded && save_enabled;
-      ImGui::BeginDisabled(!can_paint);
-      if (ImGui::Checkbox(tr("Paint Mode"), &is_painting)) {
-        if (is_painting) {
-          interaction_->mode_manager().SetMode(InteractionMode::PaintWaterFill);
-          viewer_->set_show_water_fill_overlay(true);
-        } else {
-          interaction_->mode_manager().SetMode(InteractionMode::Select);
+      {
+        gui::DisabledScope disabled(!can_paint);
+        if (ImGui::Checkbox(tr("Paint Mode"), &is_painting)) {
+          if (is_painting) {
+            interaction_->mode_manager().SetMode(
+                InteractionMode::PaintWaterFill);
+            viewer_->set_show_water_fill_overlay(true);
+          } else {
+            interaction_->mode_manager().SetMode(InteractionMode::Select);
+          }
         }
       }
-      ImGui::EndDisabled();
 
       if (is_painting) {
         ImGui::TextColored(theme.warning,
@@ -250,46 +256,47 @@ void WaterFillPanel::Draw(bool* p_open) {
     uint8_t mask = room.water_fill_sram_bit_mask();
     std::string preview =
         (mask == 0) ? "Auto (0x00)" : absl::StrFormat("0x%02X", mask);
-    ImGui::BeginDisabled(!reserved_region_present || !save_enabled ||
-                         !RoomEditContext(room_id));
-    const bool mask_open =
-        ImGui::BeginCombo(tr("SRAM Bit Mask ($7EF411)"), preview.c_str());
-    gui::AutoRegisterLastItem("combo", "WaterFillMask");
-    if (mask_open) {
-      auto option = [&](const char* label, uint8_t val) {
-        const bool selected = (mask == val);
-        if (ImGui::Selectable(label, selected) && mask != val) {
-          EditRoomWaterFill(room_id, [val](zelda3::Room& edited) {
-            edited.set_water_fill_sram_bit_mask(val);
-          });
-          mask = val;
-        }
-        gui::AutoRegisterLastItem("selectable",
-                                  absl::StrFormat("WaterFillMask%02X", val));
-      };
+    {
+      gui::DisabledScope disabled(!reserved_region_present || !save_enabled ||
+                                  !RoomEditContext(room_id));
+      const bool mask_open =
+          ImGui::BeginCombo(tr("SRAM Bit Mask ($7EF411)"), preview.c_str());
+      gui::AutoRegisterLastItem("combo", "WaterFillMask");
+      if (mask_open) {
+        auto option = [&](const char* label, uint8_t val) {
+          const bool selected = (mask == val);
+          if (ImGui::Selectable(label, selected) && mask != val) {
+            EditRoomWaterFill(room_id, [val](zelda3::Room& edited) {
+              edited.set_water_fill_sram_bit_mask(val);
+            });
+            mask = val;
+          }
+          gui::AutoRegisterLastItem("selectable",
+                                    absl::StrFormat("WaterFillMask%02X", val));
+        };
 
-      option("Auto (0x00)", 0x00);
-      option("Bit 0 (0x01)", 0x01);
-      option("Bit 1 (0x02)", 0x02);
-      option("Bit 2 (0x04)", 0x04);
-      option("Bit 3 (0x08)", 0x08);
-      option("Bit 4 (0x10)", 0x10);
-      option("Bit 5 (0x20)", 0x20);
-      option("Bit 6 (0x40)", 0x40);
-      option("Bit 7 (0x80)", 0x80);
+        option("Auto (0x00)", 0x00);
+        option("Bit 0 (0x01)", 0x01);
+        option("Bit 1 (0x02)", 0x02);
+        option("Bit 2 (0x04)", 0x04);
+        option("Bit 3 (0x08)", 0x08);
+        option("Bit 4 (0x10)", 0x10);
+        option("Bit 5 (0x20)", 0x20);
+        option("Bit 6 (0x40)", 0x40);
+        option("Bit 7 (0x80)", 0x80);
 
-      ImGui::EndCombo();
+        ImGui::EndCombo();
+      }
+
+      ImGui::Separator();
+      if (ImGui::Button(tr("Clear Water Fill Zone")) &&
+          (room.WaterFillTileCount() != 0 ||
+           room.water_fill_sram_bit_mask() != 0)) {
+        EditRoomWaterFill(
+            room_id, [](zelda3::Room& edited) { edited.ClearWaterFillZone(); });
+      }
+      gui::AutoRegisterLastItem("button", "WaterFillClear");
     }
-
-    ImGui::Separator();
-    if (ImGui::Button(tr("Clear Water Fill Zone")) &&
-        (room.WaterFillTileCount() != 0 ||
-         room.water_fill_sram_bit_mask() != 0)) {
-      EditRoomWaterFill(
-          room_id, [](zelda3::Room& edited) { edited.ClearWaterFillZone(); });
-    }
-    gui::AutoRegisterLastItem("button", "WaterFillClear");
-    ImGui::EndDisabled();
 
     ImGui::TextWrapped(
         tr("Water fill zones are serialized as compact tile offset lists. "
@@ -416,11 +423,10 @@ void WaterFillPanel::Draw(bool* p_open) {
 
         ImGui::TableNextColumn();
         if (viewer_->CanNavigateRooms()) {
-          ImGui::PushID(row.room_id);
+          gui::IdScope room_scope(row.room_id);
           if (ImGui::SmallButton(tr("Open"))) {
             viewer_->NavigateToRoom(row.room_id);
           }
-          ImGui::PopID();
         } else {
           ImGui::TextDisabled("-");
         }

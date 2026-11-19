@@ -9,6 +9,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -93,30 +94,31 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
       selected ? GroupLabel(selected->group) : tr("Loaded colors");
   if (!inline_controls)
     ImGui::TextUnformatted(tr("Preview palette"));
-  ImGui::BeginDisabled(!CanPreview(state));
-  ImGui::SetNextItemWidth(inline_controls ? 11 * font : -1);
-  const bool open = ImGui::BeginCombo("##PreviewPalette", label);
-  gui::AutoRegisterLastItem("combo", "Preview palette");
-  if (open) {
-    if (ImGui::Selectable(tr("Loaded colors"), !selected))
-      Choose(state, std::nullopt, scope);
-    gui::AutoRegisterLastItem("selectable", "Loaded colors");
-    for (const auto& group : kGroups) {
-      const auto* palettes =
-          state.game_data
-              ? state.game_data->palette_groups.get_group(group.name)
-              : nullptr;
-      if (!palettes || palettes->empty())
-        continue;
-      if (ImGui::Selectable(tr(group.label), selected_group == group.name)) {
-        Choose(state, GraphicsPaletteSelection{group.name}, scope);
+  {
+    gui::DisabledScope disabled_preview(!CanPreview(state));
+    ImGui::SetNextItemWidth(inline_controls ? 11 * font : -1);
+    const bool open = ImGui::BeginCombo("##PreviewPalette", label);
+    gui::AutoRegisterLastItem("combo", "Preview palette");
+    if (open) {
+      if (ImGui::Selectable(tr("Loaded colors"), !selected))
+        Choose(state, std::nullopt, scope);
+      gui::AutoRegisterLastItem("selectable", "Loaded colors");
+      for (const auto& group : kGroups) {
+        const auto* palettes =
+            state.game_data
+                ? state.game_data->palette_groups.get_group(group.name)
+                : nullptr;
+        if (!palettes || palettes->empty())
+          continue;
+        if (ImGui::Selectable(tr(group.label), selected_group == group.name)) {
+          Choose(state, GraphicsPaletteSelection{group.name}, scope);
+        }
+        gui::AutoRegisterLastItem(
+            "selectable", absl::StrFormat("Preview group %s", group.name));
       }
-      gui::AutoRegisterLastItem(
-          "selectable", absl::StrFormat("Preview group %s", group.name));
+      ImGui::EndCombo();
     }
-    ImGui::EndCombo();
   }
-  ImGui::EndDisabled();
   // A choice above can erase or replace the selected entry.
   selected = Selected(state, scope);
   if (!selected || !CanPreview(state))
@@ -157,17 +159,21 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
         ImGui::CalcTextSize(row_label.c_str()).x +
         2 * (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     ImGui::BeginGroup();
-    ImGui::BeginDisabled(choice.row == 0);
-    const bool previous = ImGui::ArrowButton("##RowDown", ImGuiDir_Left);
-    gui::AutoRegisterLastItem("button", "Previous palette row");
-    ImGui::EndDisabled();
+    bool previous = false;
+    {
+      gui::DisabledScope disabled_prev(choice.row == 0);
+      previous = ImGui::ArrowButton("##RowDown", ImGuiDir_Left);
+      gui::AutoRegisterLastItem("button", "Previous palette row");
+    }
     ImGui::SameLine();
     ImGui::TextUnformatted(row_label.c_str());
     ImGui::SameLine();
-    ImGui::BeginDisabled(choice.row + 1 >= resolved->row_count);
-    const bool next = ImGui::ArrowButton("##RowUp", ImGuiDir_Right);
-    gui::AutoRegisterLastItem("button", "Next palette row");
-    ImGui::EndDisabled();
+    bool next = false;
+    {
+      gui::DisabledScope disabled_next(choice.row + 1 >= resolved->row_count);
+      next = ImGui::ArrowButton("##RowUp", ImGuiDir_Right);
+      gui::AutoRegisterLastItem("button", "Next palette row");
+    }
     if (previous || next) {
       choice.row += next ? 1 : -1;
       Choose(state, choice, scope);
@@ -214,13 +220,14 @@ void PaletteControlsPanel::DrawPresets() {
     const auto& preset = presets[i];
     const auto* group =
         state_->game_data->palette_groups.get_group(preset.name);
-    ImGui::BeginDisabled(!group || group->empty());
-    if (ImGui::Button(tr(preset.label))) {
-      Choose(*state_, GraphicsPaletteSelection{preset.name});
+    {
+      gui::DisabledScope disabled_preset(!group || group->empty());
+      if (ImGui::Button(tr(preset.label))) {
+        Choose(*state_, GraphicsPaletteSelection{preset.name});
+      }
+      gui::AutoRegisterLastItem("button",
+                                absl::StrFormat("%s preview", preset.label));
     }
-    gui::AutoRegisterLastItem("button",
-                              absl::StrFormat("%s preview", preset.label));
-    ImGui::EndDisabled();
     HOVER_HINT("Apply this palette to the current sheet preview");
   }
 }
@@ -250,7 +257,7 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
   for (size_t i = 0; i < palette.size(); ++i) {
     if (i % layout.colors_per_row != 0)
       ImGui::SameLine();
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope color_scope(static_cast<int>(i));
     if (ImGui::ColorButton("##PaletteColor",
                            gui::ConvertSnesColorToImVec4(palette[i]),
                            ImGuiColorEditFlags_NoTooltip, ImVec2(18, 18))) {
@@ -263,7 +270,6 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
           static_cast<int>(i) / layout.colors_per_row + 1,
           static_cast<int>(i) % layout.colors_per_row, palette[i].snes());
     }
-    ImGui::PopID();
   }
 }
 

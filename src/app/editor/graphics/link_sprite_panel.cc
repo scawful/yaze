@@ -7,6 +7,7 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
@@ -141,9 +142,10 @@ void LinkSpritePanel::DrawSheetGrid() {
       ImGui::SameLine();
     }
 
-    ImGui::PushID(i);
-    DrawSheetThumbnail(i);
-    ImGui::PopID();
+    {
+      gui::IdScope sheet_scope(i);
+      DrawSheetThumbnail(i);
+    }
 
     col++;
     if (col >= 4) {
@@ -158,7 +160,10 @@ void LinkSpritePanel::DrawSheetThumbnail(int sheet_index) {
   // Selection highlight
   std::optional<gui::StyleColorGuard> sel_bg_guard;
   if (is_selected) {
-    sel_bg_guard.emplace(ImGuiCol_ChildBg, ImVec4(0.3f, 0.5f, 0.8f, 0.4f));
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    sel_bg_guard.emplace(
+        ImGuiCol_ChildBg,
+        gui::ConvertColorToImVec4(theme.selection_primary.WithAlpha(0.4f)));
   }
 
   ImGui::BeginChild(absl::StrFormat("##LinkSheet%d", sheet_index).c_str(),
@@ -182,8 +187,7 @@ void LinkSpritePanel::DrawSheetThumbnail(int sheet_index) {
           (ImTextureID)(intptr_t)sheet.texture(), cursor_pos,
           ImVec2(cursor_pos.x + kThumbnailSize,
                  cursor_pos.y + kThumbnailSize / 4),
-          ImVec2(0, 0), ImVec2(1, 1),
-          ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));  // 128x32 aspect
+          ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);  // 128x32 aspect
     }
   }
 

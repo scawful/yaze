@@ -59,8 +59,6 @@ using ImGui::Button;
 using ImGui::EndChild;
 using ImGui::EndTable;
 using ImGui::InputTextMultiline;
-using ImGui::PopID;
-using ImGui::PushID;
 using ImGui::SameLine;
 using ImGui::Separator;
 using ImGui::TableHeadersRow;
@@ -638,7 +636,7 @@ void MessageEditor::DrawFindBar() {
   if (!find_panel_open_) {
     return;
   }
-  ImGui::PushID("FindReplace");
+  gui::IdScope find_replace_scope("FindReplace");
   if (find_focus_search_) {
     ImGui::SetKeyboardFocusHere();
     find_focus_search_ = false;
@@ -721,7 +719,6 @@ void MessageEditor::DrawFindBar() {
         replace_status_error_ ? gui::GetErrorColor() : gui::GetSuccessColor();
     ImGui::TextColored(color, "%s", replace_status_.c_str());
   }
-  ImGui::PopID();
 }
 
 void MessageEditor::NoteLoadedMessages() {
@@ -1155,22 +1152,24 @@ void MessageEditor::PublishMessageSource() {
 
 void MessageEditor::DrawMessageHeader() {
   const bool can_navigate = current_parse_errors_.empty();
-  ImGui::BeginDisabled(!can_navigate);
-  if (ImGui::Button(ICON_MD_NAVIGATE_BEFORE "##prev_message")) {
-    SelectAdjacentMessage(-1);
+  {
+    gui::DisabledScope disabled_prev(!can_navigate);
+    if (ImGui::Button(ICON_MD_NAVIGATE_BEFORE "##prev_message")) {
+      SelectAdjacentMessage(-1);
+    }
+    gui::AutoRegisterLastItem("button", "MessagePrev");
   }
-  gui::AutoRegisterLastItem("button", "MessagePrev");
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip("Previous message (Alt+Up)");
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(!can_navigate);
-  if (ImGui::Button(ICON_MD_NAVIGATE_NEXT "##next_message")) {
-    SelectAdjacentMessage(1);
+  {
+    gui::DisabledScope disabled_next(!can_navigate);
+    if (ImGui::Button(ICON_MD_NAVIGATE_NEXT "##next_message")) {
+      SelectAdjacentMessage(1);
+    }
+    gui::AutoRegisterLastItem("button", "MessageNext");
   }
-  gui::AutoRegisterLastItem("button", "MessageNext");
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip("Next message (Alt+Down)");
   }
@@ -1211,12 +1210,14 @@ void MessageEditor::DrawMessageHeader() {
     ImGui::SetTooltip("Show the text from when this message was loaded.");
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(reference_now == message_text_box_.text ||
-                       !current_parse_errors_.empty());
-  if (ImGui::Button(tr("Accept"))) {
-    AcceptCurrentAsReference();
+  {
+    gui::DisabledScope disabled_accept(reference_now ==
+                                           message_text_box_.text ||
+                                       !current_parse_errors_.empty());
+    if (ImGui::Button(tr("Accept"))) {
+      AcceptCurrentAsReference();
+    }
   }
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
         "Make the current draft the loaded reference for this message.");
@@ -1359,8 +1360,8 @@ void MessageEditor::DrawMessageList() {
       TableNextColumn();
       // Scope every interactive cell, including repeated bank badges, by the
       // message identity so filtering does not transfer IDs between rows.
-      ImGui::PushID(message.expanded ? "expanded" : "vanilla");
-      ImGui::PushID(message.display_id);
+      gui::IdScope bank_scope(message.expanded ? "expanded" : "vanilla");
+      gui::IdScope row_scope(message.display_id);
       char id_label[16];
       std::snprintf(id_label, sizeof(id_label), "$%04X",
                     message.display_id & 0xFFFF);
@@ -1425,8 +1426,6 @@ void MessageEditor::DrawMessageList() {
 
       TableNextColumn();
       ImGui::TextUnformatted(util::HexLong(message.address).c_str());
-      ImGui::PopID();
-      ImGui::PopID();
     }
   }
   EndTable();
@@ -1631,7 +1630,7 @@ void MessageEditor::DrawPreviewPanel() {
     preview_draw_list->AddRectFilled(preview_origin,
                                      ImVec2(preview_origin.x + frame_size.x,
                                             preview_origin.y + frame_size.y),
-                                     IM_COL32(0, 0, 0, 255));
+                                     IM_COL32_BLACK);
     current_font_gfx16_canvas_.DrawBitmap(
         current_font_gfx16_bitmap_, scroll, frame_size,
         ImVec2(0, message_preview_.shown_lines * 16.0f),
@@ -1796,18 +1795,19 @@ void MessageEditor::DrawTokenInserter(const std::vector<TextElement>& elements,
     }
     ImGui::TableNextRow();
     TableNextColumn();
-    ImGui::PushID(text_element.ID);
-    const std::string token =
-        use_parameter ? text_element.GetParamToken(command_parameter_)
-                      : text_element.GenericToken;
-    if (ImGui::Selectable(text_element.GenericToken.c_str(), false,
-                          ImGuiSelectableFlags_SpanAllColumns)) {
-      InsertTokenAtCursor(token);
+    {
+      gui::IdScope token_scope(text_element.ID);
+      const std::string token =
+          use_parameter ? text_element.GetParamToken(command_parameter_)
+                        : text_element.GenericToken;
+      if (ImGui::Selectable(text_element.GenericToken.c_str(), false,
+                            ImGuiSelectableFlags_SpanAllColumns)) {
+        InsertTokenAtCursor(token);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Insert %s", token.c_str());
+      }
     }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Insert %s", token.c_str());
-    }
-    ImGui::PopID();
     TableNextColumn();
     TextWrapped("%s", text_element.Description.c_str());
   }
@@ -1862,15 +1862,16 @@ void MessageEditor::DrawDictionary() {
       const auto& dictionary = message_preview_.all_dictionaries_[visible[row]];
       ImGui::TableNextRow();
       TableNextColumn();
-      ImGui::PushID(dictionary.ID);
-      if (ImGui::Selectable(dictionary.Token.c_str(), false,
-                            ImGuiSelectableFlags_SpanAllColumns)) {
-        InsertTokenAtCursor(dictionary.Token);
+      {
+        gui::IdScope dict_scope(dictionary.ID);
+        if (ImGui::Selectable(dictionary.Token.c_str(), false,
+                              ImGuiSelectableFlags_SpanAllColumns)) {
+          InsertTokenAtCursor(dictionary.Token);
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("Insert %s", dictionary.Token.c_str());
+        }
       }
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Insert %s", dictionary.Token.c_str());
-      }
-      ImGui::PopID();
       TableNextColumn();
       Text("%s", dictionary.Contents.c_str());
       TableNextColumn();

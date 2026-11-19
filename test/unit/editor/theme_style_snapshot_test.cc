@@ -20,6 +20,7 @@
 #include "app/gui/core/ui_helpers.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "nlohmann/json.hpp"
 #include "unique_temp_path.h"
 
@@ -983,6 +984,31 @@ TEST_F(ThemeStyleSnapshotTest, AuthoredBorderMetricsReachImGui) {
   EXPECT_FLOAT_EQ(mgr.GetCurrentTheme().window_border_size, 1.0f);
   EXPECT_FLOAT_EQ(ImGui::GetStyle().WindowBorderSize, 1.0f);
   EXPECT_FLOAT_EQ(ImGui::GetStyle().FrameBorderSize, 1.0f);
+}
+
+TEST_F(ThemeStyleSnapshotTest,
+       InitializeBuiltInThemesMidFrameDoesNotMutateImGuiStyle) {
+  ImGuiStyle& style = ImGui::GetStyle();
+  const ImVec4 sentinel_bg(0.11f, 0.22f, 0.33f, 0.44f);
+  style.Colors[ImGuiCol_WindowBg] = sentinel_bg;
+  style.WindowRounding = 17.0f;
+
+  ImGui::GetIO().IniFilename = nullptr;
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  ImGui::NewFrame();
+  ASSERT_TRUE(imgui_context_->WithinFrameScope);
+
+  auto& mgr = ThemeManager::Get();
+  mgr.InitializeBuiltInThemes();
+
+  EXPECT_EQ(mgr.GetCurrentThemeName(), "Classic YAZE");
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().WindowRounding, 17.0f);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x, sentinel_bg.x);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].y, sentinel_bg.y);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].z, sentinel_bg.z);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w, sentinel_bg.w);
+
+  ImGui::EndFrame();
 }
 
 }  // namespace

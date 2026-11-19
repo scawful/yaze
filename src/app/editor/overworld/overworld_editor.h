@@ -710,6 +710,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   ProjectGraphicsImportBindings graphics_import_applied_bindings_;
   std::string graphics_import_pack_;
   bool graphics_import_ranges_reviewed_ = false;
+  int upgrade_target_version_ = 3;
 
   // Identifies the exact descriptor image bound to this model. The session
   // reload path may restore those bytes after a refused ROM replacement.

@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include "absl/strings/str_format.h"
+#include "app/gui/core/style_guard.h"
 
 namespace yaze {
 namespace gui {
@@ -46,7 +47,7 @@ void GfxSheetAssetBrowser::Draw(
   // Show a table with ONLY one header row to showcase the idea/possibility of
   // using this to provide a sorting UI
   if (AllowSorting) {
-    PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+    StyleVarGuard sort_spacing(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
     ImGuiTableFlags table_flags_for_sort_specs =
         ImGuiTableFlags_Sortable | ImGuiTableFlags_SortMulti |
         ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_Borders;
@@ -62,7 +63,6 @@ void GfxSheetAssetBrowser::Draw(
         }
       EndTable();
     }
-    PopStyleVar();
   }
 
   ImGuiIO& io = GetIO();
@@ -133,131 +133,131 @@ void GfxSheetAssetBrowser::Draw(
     // items.
     // - The vertical spacing would be measured by Clipper to calculate line
     // height if we didn't provide it explicitly (here we do).
-    PushStyleVar(ImGuiStyleVar_ItemSpacing,
-                 ImVec2(LayoutSelectableSpacing, LayoutSelectableSpacing));
+    {
+      StyleVarGuard selectable_spacing(
+          ImGuiStyleVar_ItemSpacing,
+          ImVec2(LayoutSelectableSpacing, LayoutSelectableSpacing));
 
-    // Rendering parameters
-    const ImU32 icon_type_overlay_colors[5] = {
-        0, IM_COL32(200, 70, 70, 255), IM_COL32(70, 170, 70, 255),
-        IM_COL32(70, 70, 200, 255), IM_COL32(200, 200, 200, 255)};
-    const ImU32 icon_bg_color = GetColorU32(ImGuiCol_MenuBarBg);
-    const ImVec2 icon_type_overlay_size = ImVec2(5.0f, 5.0f);
-    const bool display_label = (LayoutItemSize.x >= CalcTextSize("999").x);
+      // Rendering parameters
+      const ImU32 icon_type_overlay_colors[5] = {
+          0, IM_COL32(200, 70, 70, 255), IM_COL32(70, 170, 70, 255),
+          IM_COL32(70, 70, 200, 255), IM_COL32(200, 200, 200, 255)};
+      const ImU32 icon_bg_color = GetColorU32(ImGuiCol_MenuBarBg);
+      const ImVec2 icon_type_overlay_size = ImVec2(5.0f, 5.0f);
+      const bool display_label = (LayoutItemSize.x >= CalcTextSize("999").x);
 
-    const int column_count = LayoutColumnCount;
-    ImGuiListClipper clipper;
-    clipper.Begin(LayoutLineCount, LayoutItemStep.y);
+      const int column_count = LayoutColumnCount;
+      ImGuiListClipper clipper;
+      clipper.Begin(LayoutLineCount, LayoutItemStep.y);
 
-    // Ensure focused item line is not clipped.
-    if (item_curr_idx_to_focus != -1)
-      clipper.IncludeItemByIndex(item_curr_idx_to_focus / column_count);
+      // Ensure focused item line is not clipped.
+      if (item_curr_idx_to_focus != -1)
+        clipper.IncludeItemByIndex(item_curr_idx_to_focus / column_count);
 
-    // Ensure RangeSrc item line is not clipped.
-    if (ms_io->RangeSrcItem != -1)
-      clipper.IncludeItemByIndex((int)ms_io->RangeSrcItem / column_count);
+      // Ensure RangeSrc item line is not clipped.
+      if (ms_io->RangeSrcItem != -1)
+        clipper.IncludeItemByIndex((int)ms_io->RangeSrcItem / column_count);
 
-    while (clipper.Step()) {
-      for (int line_idx = clipper.DisplayStart; line_idx < clipper.DisplayEnd;
-           line_idx++) {
-        const int item_min_idx_for_current_line = line_idx * column_count;
-        const int item_max_idx_for_current_line =
-            IM_MIN((line_idx + 1) * column_count, Items.Size);
-        for (int item_idx = item_min_idx_for_current_line;
-             item_idx < item_max_idx_for_current_line; ++item_idx) {
-          AssetObject* item_data = &Items[item_idx];
-          PushID((int)item_data->ID);
+      while (clipper.Step()) {
+        for (int line_idx = clipper.DisplayStart; line_idx < clipper.DisplayEnd;
+             line_idx++) {
+          const int item_min_idx_for_current_line = line_idx * column_count;
+          const int item_max_idx_for_current_line =
+              IM_MIN((line_idx + 1) * column_count, Items.Size);
+          for (int item_idx = item_min_idx_for_current_line;
+               item_idx < item_max_idx_for_current_line; ++item_idx) {
+            AssetObject* item_data = &Items[item_idx];
+            IdScope item_id(static_cast<int>(item_data->ID));
 
-          // Position item
-          ImVec2 pos =
-              ImVec2(start_pos.x + (item_idx % column_count) * LayoutItemStep.x,
-                     start_pos.y + line_idx * LayoutItemStep.y);
-          SetCursorScreenPos(pos);
+            // Position item
+            ImVec2 pos = ImVec2(
+                start_pos.x + (item_idx % column_count) * LayoutItemStep.x,
+                start_pos.y + line_idx * LayoutItemStep.y);
+            SetCursorScreenPos(pos);
 
-          SetNextItemSelectionUserData(item_idx);
-          bool item_is_selected = Selection.Contains((ImGuiID)item_data->ID);
-          bool item_is_visible = IsRectVisible(LayoutItemSize);
-          Selectable("", item_is_selected, ImGuiSelectableFlags_None,
-                     LayoutItemSize);
+            SetNextItemSelectionUserData(item_idx);
+            bool item_is_selected = Selection.Contains((ImGuiID)item_data->ID);
+            bool item_is_visible = IsRectVisible(LayoutItemSize);
+            Selectable("", item_is_selected, ImGuiSelectableFlags_None,
+                       LayoutItemSize);
 
-          // Update our selection state immediately (without waiting for
-          // EndMultiSelect() requests) because we use this to alter the color
-          // of our text/icon.
-          if (IsItemToggledSelection())
-            item_is_selected = !item_is_selected;
+            // Update our selection state immediately (without waiting for
+            // EndMultiSelect() requests) because we use this to alter the color
+            // of our text/icon.
+            if (IsItemToggledSelection())
+              item_is_selected = !item_is_selected;
 
-          // Focus (for after deletion)
-          if (item_curr_idx_to_focus == item_idx)
-            SetKeyboardFocusHere(-1);
+            // Focus (for after deletion)
+            if (item_curr_idx_to_focus == item_idx)
+              SetKeyboardFocusHere(-1);
 
-          // Drag and drop
-          if (BeginDragDropSource()) {
-            // Create payload with full selection OR single unselected item.
-            // (the later is only possible when using
-            // ImGuiMultiSelectFlags_SelectOnClickRelease)
-            if (GetDragDropPayload() == NULL) {
-              ImVector<ImGuiID> payload_items;
-              void* it = NULL;
-              ImGuiID id = 0;
-              if (!item_is_selected)
-                payload_items.push_back(item_data->ID);
-              else
-                while (Selection.GetNextSelectedItem(&it, &id))
-                  payload_items.push_back(id);
-              SetDragDropPayload("ASSETS_BROWSER_ITEMS", payload_items.Data,
-                                 (size_t)payload_items.size_in_bytes());
+            // Drag and drop
+            if (BeginDragDropSource()) {
+              // Create payload with full selection OR single unselected item.
+              // (the later is only possible when using
+              // ImGuiMultiSelectFlags_SelectOnClickRelease)
+              if (GetDragDropPayload() == NULL) {
+                ImVector<ImGuiID> payload_items;
+                void* it = NULL;
+                ImGuiID id = 0;
+                if (!item_is_selected)
+                  payload_items.push_back(item_data->ID);
+                else
+                  while (Selection.GetNextSelectedItem(&it, &id))
+                    payload_items.push_back(id);
+                SetDragDropPayload("ASSETS_BROWSER_ITEMS", payload_items.Data,
+                                   (size_t)payload_items.size_in_bytes());
+              }
+
+              // Display payload content in tooltip, by extracting it from the
+              // payload data (we could read from selection, but it is more
+              // correct and reusable to read from payload)
+              const ImGuiPayload* payload = GetDragDropPayload();
+              const int payload_count =
+                  (int)payload->DataSize / (int)sizeof(ImGuiID);
+              Text(tr("%d assets"), payload_count);
+
+              EndDragDropSource();
             }
 
-            // Display payload content in tooltip, by extracting it from the
-            // payload data (we could read from selection, but it is more
-            // correct and reusable to read from payload)
-            const ImGuiPayload* payload = GetDragDropPayload();
-            const int payload_count =
-                (int)payload->DataSize / (int)sizeof(ImGuiID);
-            Text(tr("%d assets"), payload_count);
+            // Render icon (a real app would likely display an image/thumbnail
+            // here) Because we use ImGuiMultiSelectFlags_BoxSelect2d, clipping
+            // vertical may occasionally be larger, so we coarse-clip our
+            // rendering as well.
+            if (item_is_visible) {
+              ImVec2 box_min(pos.x - 1, pos.y - 1);
+              ImVec2 box_max(box_min.x + LayoutItemSize.x + 2,
+                             box_min.y + LayoutItemSize.y + 2);  // Dubious
+              draw_list->AddRectFilled(box_min, box_max,
+                                       icon_bg_color);  // Background color
 
-            EndDragDropSource();
+              if (display_label) {
+                ImU32 label_col = GetColorU32(
+                    item_is_selected ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+                draw_list->AddImage(
+                    (ImTextureID)(intptr_t)bmp_manager[item_data->ID].texture(),
+                    box_min, box_max, ImVec2(0, 0), ImVec2(1, 1),
+                    GetColorU32(ImVec4(1, 1, 1, 1)));
+                draw_list->AddText(
+                    ImVec2(box_min.x, box_max.y - GetFontSize()), label_col,
+                    absl::StrFormat("%X", item_data->ID).c_str());
+              }
+              if (ShowTypeOverlay && item_data->Type != 0) {
+                ImU32 type_col = icon_type_overlay_colors
+                    [item_data->Type % IM_ARRAYSIZE(icon_type_overlay_colors)];
+                draw_list->AddRectFilled(
+                    ImVec2(box_max.x - 2 - icon_type_overlay_size.x,
+                           box_min.y + 2),
+                    ImVec2(box_max.x - 2,
+                           box_min.y + 2 + icon_type_overlay_size.y),
+                    type_col);
+              }
+            }
           }
-
-          // Render icon (a real app would likely display an image/thumbnail
-          // here) Because we use ImGuiMultiSelectFlags_BoxSelect2d, clipping
-          // vertical may occasionally be larger, so we coarse-clip our
-          // rendering as well.
-          if (item_is_visible) {
-            ImVec2 box_min(pos.x - 1, pos.y - 1);
-            ImVec2 box_max(box_min.x + LayoutItemSize.x + 2,
-                           box_min.y + LayoutItemSize.y + 2);  // Dubious
-            draw_list->AddRectFilled(box_min, box_max,
-                                     icon_bg_color);  // Background color
-
-            if (display_label) {
-              ImU32 label_col = GetColorU32(
-                  item_is_selected ? ImGuiCol_Text : ImGuiCol_TextDisabled);
-              draw_list->AddImage(
-                  (ImTextureID)(intptr_t)bmp_manager[item_data->ID].texture(),
-                  box_min, box_max, ImVec2(0, 0), ImVec2(1, 1),
-                  GetColorU32(ImVec4(1, 1, 1, 1)));
-              draw_list->AddText(ImVec2(box_min.x, box_max.y - GetFontSize()),
-                                 label_col,
-                                 absl::StrFormat("%X", item_data->ID).c_str());
-            }
-            if (ShowTypeOverlay && item_data->Type != 0) {
-              ImU32 type_col = icon_type_overlay_colors
-                  [item_data->Type % IM_ARRAYSIZE(icon_type_overlay_colors)];
-              draw_list->AddRectFilled(
-                  ImVec2(box_max.x - 2 - icon_type_overlay_size.x,
-                         box_min.y + 2),
-                  ImVec2(box_max.x - 2,
-                         box_min.y + 2 + icon_type_overlay_size.y),
-                  type_col);
-            }
-          }
-
-          PopID();
         }
       }
+      clipper.End();
     }
-    clipper.End();
-    PopStyleVar();  // ImGuiStyleVar_ItemSpacing
 
     // Context menu
     if (BeginPopupContextWindow()) {

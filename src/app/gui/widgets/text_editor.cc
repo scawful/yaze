@@ -7,6 +7,12 @@
 #include <string>
 
 #define IMGUI_DEFINE_MATH_OPERATORS
+#include "app/gui/core/style_guard.h"
+// style_guard.h -> color.h -> zelda.h defines `#define Normal ZELDA3_BG2_NORMAL`,
+// which would rewrite TextEditor::SelectionMode::Normal below.
+#ifdef Normal
+#undef Normal
+#endif
 #include "imgui.h"  // for imGui::GetCurrentWindow()
 
 // TODO
@@ -917,13 +923,17 @@ void TextEditor::Render() {
 
         if (ImGui::IsMouseHoveringRect(lineStartScreenPos, end)) {
           ImGui::BeginTooltip();
-          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.2f, 0.2f, 1.0f));
-          ImGui::Text("Error at line %d:", errorIt->first);
-          ImGui::PopStyleColor();
+          {
+            yaze::gui::StyleColorGuard err_color(
+                ImGuiCol_Text, ImVec4(1.0f, 0.2f, 0.2f, 1.0f));
+            ImGui::Text("Error at line %d:", errorIt->first);
+          }
           ImGui::Separator();
-          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 0.2f, 1.0f));
-          ImGui::Text("%s", errorIt->second.c_str());
-          ImGui::PopStyleColor();
+          {
+            yaze::gui::StyleColorGuard msg_color(
+                ImGuiCol_Text, ImVec4(1.0f, 1.0f, 0.2f, 1.0f));
+            ImGui::Text("%s", errorIt->second.c_str());
+          }
           ImGui::EndTooltip();
         }
       }
@@ -1098,32 +1108,33 @@ void TextEditor::Render(const char* aTitle, const ImVec2& aSize, bool aBorder) {
   mTextChanged = false;
   mCursorPositionChanged = false;
 
-  ImGui::PushStyleColor(
-      ImGuiCol_ChildBg,
-      ImGui::ColorConvertU32ToFloat4(mPalette[(int)PaletteIndex::Background]));
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
-  if (!mIgnoreImGuiChild)
-    ImGui::BeginChild(aTitle, aSize,
-                      aBorder ? ImGuiChildFlags_Borders : ImGuiChildFlags_None,
-                      ImGuiWindowFlags_HorizontalScrollbar |
-                          ImGuiWindowFlags_AlwaysHorizontalScrollbar |
-                          ImGuiWindowFlags_NoMove);
+  {
+    yaze::gui::StyleColorGuard bg_color(
+        ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(
+                              mPalette[(int)PaletteIndex::Background]));
+    yaze::gui::StyleVarGuard spacing_guard(ImGuiStyleVar_ItemSpacing,
+                                           ImVec2(0.0f, 0.0f));
+    if (!mIgnoreImGuiChild)
+      ImGui::BeginChild(
+          aTitle, aSize,
+          aBorder ? ImGuiChildFlags_Borders : ImGuiChildFlags_None,
+          ImGuiWindowFlags_HorizontalScrollbar |
+              ImGuiWindowFlags_AlwaysHorizontalScrollbar |
+              ImGuiWindowFlags_NoMove);
 
-  if (mHandleKeyboardInputs) {
-    HandleKeyboardInputs();
+    if (mHandleKeyboardInputs) {
+      HandleKeyboardInputs();
+    }
+
+    if (mHandleMouseInputs)
+      HandleMouseInputs();
+
+    ColorizeInternal();
+    Render();
+
+    if (!mIgnoreImGuiChild)
+      ImGui::EndChild();
   }
-
-  if (mHandleMouseInputs)
-    HandleMouseInputs();
-
-  ColorizeInternal();
-  Render();
-
-  if (!mIgnoreImGuiChild)
-    ImGui::EndChild();
-
-  ImGui::PopStyleVar();
-  ImGui::PopStyleColor();
 
   mWithinRender = false;
 }

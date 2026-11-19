@@ -180,6 +180,8 @@ class MusicEditor : public Editor {
   int current_pattern_index_ = 0;
   int current_channel_index_ = 0;
   int current_segment_index_ = 0;
+  int current_volume_ = 100;
+  int interpolation_type_ = 2;  // Default: Gaussian
   std::vector<bool> channel_muted_ = std::vector<bool>(8, false);
   std::vector<bool> channel_soloed_ = std::vector<bool>(8, false);
   std::vector<std::string> song_names_;

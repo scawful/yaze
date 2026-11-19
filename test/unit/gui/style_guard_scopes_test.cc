@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
@@ -16,6 +18,8 @@ struct StackState {
   ImGuiID id_stack_top = 0;
   int disabled_stack_size = 0;
   int item_flags_stack_size = 0;
+  int color_stack_size = 0;
+  int style_var_stack_size = 0;
   ImGuiItemFlags item_flags = 0;
   float alpha = 0.0f;
 };
@@ -27,6 +31,8 @@ StackState CaptureStacks() {
   state.id_stack_top = g.CurrentWindow->IDStack.back();
   state.disabled_stack_size = g.DisabledStackSize;
   state.item_flags_stack_size = g.ItemFlagsStack.Size;
+  state.color_stack_size = g.ColorStack.Size;
+  state.style_var_stack_size = g.StyleVarStack.Size;
   state.item_flags = g.CurrentItemFlags;
   state.alpha = g.Style.Alpha;
   return state;
@@ -38,6 +44,8 @@ void ExpectStacksRestored(const StackState& before) {
   EXPECT_EQ(after.id_stack_top, before.id_stack_top);
   EXPECT_EQ(after.disabled_stack_size, before.disabled_stack_size);
   EXPECT_EQ(after.item_flags_stack_size, before.item_flags_stack_size);
+  EXPECT_EQ(after.color_stack_size, before.color_stack_size);
+  EXPECT_EQ(after.style_var_stack_size, before.style_var_stack_size);
   EXPECT_EQ(after.item_flags, before.item_flags);
   EXPECT_FLOAT_EQ(after.alpha, before.alpha);
 }
@@ -235,6 +243,96 @@ TEST_F(StyleGuardScopesTest, EarlyReturnInsideNestedScopesRestoresAllStacks) {
   EXPECT_FALSE(CurrentItemFlagSet(ImGuiItemFlags_Disabled));
   EXPECT_FALSE(CurrentItemFlagSet(ImGuiItemFlags_NoTabStop));
   EXPECT_FALSE(CurrentItemFlagSet(ImGuiItemFlags_ReadOnly));
+}
+
+TEST_F(StyleGuardScopesTest, StyleColorGuardSingleColorPushesAndRestores) {
+  const StackState before = CaptureStacks();
+  const ImVec4 tint(0.25f, 0.5f, 0.75f, 1.0f);
+  {
+    StyleColorGuard guard(ImGuiCol_Text, tint);
+    EXPECT_EQ(GImGui->ColorStack.Size, before.color_stack_size + 1);
+    const ImVec4 active = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    EXPECT_FLOAT_EQ(active.x, tint.x);
+    EXPECT_FLOAT_EQ(active.y, tint.y);
+    EXPECT_FLOAT_EQ(active.z, tint.z);
+    EXPECT_FLOAT_EQ(active.w, tint.w);
+  }
+  ExpectStacksRestored(before);
+
+  const Color accent{0.1f, 0.8f, 0.4f, 0.9f};
+  {
+    StyleColorGuard guard(ImGuiCol_Border, accent);
+    EXPECT_EQ(GImGui->ColorStack.Size, before.color_stack_size + 1);
+    const ImVec4 active = ImGui::GetStyleColorVec4(ImGuiCol_Border);
+    EXPECT_FLOAT_EQ(active.x, accent.red);
+    EXPECT_FLOAT_EQ(active.y, accent.green);
+    EXPECT_FLOAT_EQ(active.z, accent.blue);
+    EXPECT_FLOAT_EQ(active.w, accent.alpha);
+  }
+  ExpectStacksRestored(before);
+}
+
+TEST_F(StyleGuardScopesTest, StyleColorGuardInitializerListPushesAndRestores) {
+  const StackState before = CaptureStacks();
+  {
+    StyleColorGuard guard({
+        {ImGuiCol_Button, ImVec4(0.15f, 0.25f, 0.35f, 1.0f)},
+        {ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.35f, 0.45f, 1.0f)},
+        {ImGuiCol_ButtonActive, ImVec4(0.35f, 0.45f, 0.55f, 1.0f)},
+    });
+    EXPECT_EQ(GImGui->ColorStack.Size, before.color_stack_size + 3);
+    EXPECT_FLOAT_EQ(ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered).x, 0.25f);
+  }
+  ExpectStacksRestored(before);
+}
+
+TEST_F(StyleGuardScopesTest,
+       StyleVarGuardSingleAndInitializerListPushAndRestore) {
+  const StackState before = CaptureStacks();
+  {
+    StyleVarGuard guard(ImGuiStyleVar_Alpha, 0.5f);
+    EXPECT_EQ(GImGui->StyleVarStack.Size, before.style_var_stack_size + 1);
+    EXPECT_FLOAT_EQ(GImGui->Style.Alpha, 0.5f);
+  }
+  ExpectStacksRestored(before);
+
+  {
+    StyleVarGuard guard(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 6.0f));
+    EXPECT_EQ(GImGui->StyleVarStack.Size, before.style_var_stack_size + 1);
+    EXPECT_FLOAT_EQ(GImGui->Style.WindowPadding.x, 12.0f);
+    EXPECT_FLOAT_EQ(GImGui->Style.WindowPadding.y, 6.0f);
+  }
+  ExpectStacksRestored(before);
+
+  {
+    StyleVarGuard guard({
+        {ImGuiStyleVar_FrameRounding, 9.0f},
+        {ImGuiStyleVar_CellPadding, ImVec2(4.0f, 2.0f)},
+    });
+    EXPECT_EQ(GImGui->StyleVarStack.Size, before.style_var_stack_size + 2);
+    EXPECT_FLOAT_EQ(GImGui->Style.FrameRounding, 9.0f);
+    EXPECT_FLOAT_EQ(GImGui->Style.CellPadding.x, 4.0f);
+    EXPECT_FLOAT_EQ(GImGui->Style.CellPadding.y, 2.0f);
+  }
+  ExpectStacksRestored(before);
+}
+
+TEST_F(StyleGuardScopesTest, GuiHelpersRestoreImGuiStacks) {
+  const StackState before = CaptureStacks();
+  ColoredButton("Apply", ButtonType::Success);
+  StyledButton("Custom", ImVec4(0.2f, 0.4f, 0.8f, 1.0f));
+  ToggleButton("ToggleOn", true);
+  ToggleButton("ToggleOff", false);
+  bool toggle_state = false;
+  ToggleIconButton("On", "Off", &toggle_state, "Toggle tooltip");
+  IconButton("S");
+
+  float zoom = 1.0f;
+  EXPECT_FALSE(ZoomControl("##zoom_check", &zoom));
+
+  ThemedIconButton("T", "Settings", ImVec2(24.0f, 24.0f), true, false);
+  TransparentIconButton("U", ImVec2(24.0f, 24.0f), "Star", true);
+  ExpectStacksRestored(before);
 }
 
 }  // namespace

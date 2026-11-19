@@ -304,7 +304,8 @@ void ObjectSelection::DrawSelectionHighlights(
     // Draw corner handles with theme handle color
     float handle_size = 6.0f * std::max(1.0f, scale * 0.5f);
     ImU32 handle_color = ImGui::GetColorU32(theme.selection_handle);
-    ImU32 handle_outline = ImGui::GetColorU32(ImVec4(0, 0, 0, 0.8f));
+    ImU32 handle_outline = ImGui::GetColorU32(gui::ConvertColorToImVec4(
+        theme.selection_handle.Darker(0.65f).WithAlpha(0.8f)));
 
     auto draw_handle = [&](ImVec2 pos) {
       draw_list->AddRectFilled(

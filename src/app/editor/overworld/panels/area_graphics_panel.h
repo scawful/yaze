@@ -1,6 +1,8 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_PANELS_AREA_GRAPHICS_PANEL_H
 #define YAZE_APP_EDITOR_OVERWORLD_PANELS_AREA_GRAPHICS_PANEL_H
 
+#include <string>
+
 #include "app/editor/system/editor_panel.h"
 #include "app/gui/core/icons.h"
 
@@ -34,6 +36,9 @@ class AreaGraphicsPanel : public EditorPanel {
     return 128 * 2.0f + 20.0f;
   }
   void Draw(bool* p_open) override;
+
+ private:
+  std::string last_error_;
 };
 
 }  // namespace yaze::editor

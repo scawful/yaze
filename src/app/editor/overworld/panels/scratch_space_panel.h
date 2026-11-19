@@ -1,6 +1,8 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_PANELS_SCRATCH_SPACE_PANEL_H
 #define YAZE_APP_EDITOR_OVERWORLD_PANELS_SCRATCH_SPACE_PANEL_H
 
+#include <string>
+
 #include "app/editor/system/editor_panel.h"
 #include "app/gui/core/icons.h"
 
@@ -30,6 +32,9 @@ class ScratchSpacePanel : public EditorPanel {
     return WindowPresentationPolicy::OptionalPopOut();
   }
   void Draw(bool* p_open) override;
+
+ private:
+  std::string last_error_;
 };
 
 }  // namespace yaze::editor
