@@ -1,0 +1,822 @@
+#include "cli/handlers/rom/review_proposal_commands.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
+#include "absl/strings/str_format.h"
+#include "core/planning_ops_index.h"
+#include "core/project.h"
+#include "nlohmann/json.hpp"
+#include "util/macro.h"
+
+#if !defined(__EMSCRIPTEN__) && __has_include("httplib.h")
+#define YAZE_REVIEW_PROPOSAL_HAS_HTTPLIB 1
+#include "httplib.h"
+#ifdef ERROR
+#undef ERROR
+#endif
+#ifdef SendMessage
+#undef SendMessage
+#endif
+#endif
+
+namespace yaze::cli::handlers {
+namespace {
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+
+absl::Status ValidateDirOrProject(const resources::ArgumentParser& parser,
+                                  const char* command) {
+  const auto dir = parser.GetString("dir");
+  const auto project = parser.GetString("project");
+  const bool has_dir = dir.has_value() && !dir->empty();
+  const bool has_project = project.has_value() && !project->empty();
+  if (has_dir == has_project) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s: pass exactly one of --dir or --project", command));
+  }
+  return absl::OkStatus();
+}
+
+absl::StatusOr<fs::path> ResolveReviewBoardsDir(
+    const resources::ArgumentParser& parser) {
+  if (auto dir = parser.GetString("dir"); dir.has_value() && !dir->empty()) {
+    return fs::path(*dir);
+  }
+  project::YazeProject project;
+  RETURN_IF_ERROR(project.Open(*parser.GetString("project")));
+  const std::string resolved = project.ReviewBoardsDirectoryPath();
+  if (resolved.empty()) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Project %s has no [planning] review_boards_dir or [workspace] "
+        "app_data_folder",
+        project.filepath));
+  }
+  return fs::path(resolved);
+}
+
+absl::StatusOr<std::string> ReadBinaryFileBytes(const fs::path& path) {
+  std::error_code ec;
+  if (!fs::is_regular_file(path, ec) || ec) {
+    return absl::NotFoundError(
+        absl::StrFormat("Cannot read regular file: %s", path.string()));
+  }
+  std::ifstream in(path, std::ios::binary);
+  if (!in.is_open()) {
+    return absl::PermissionDeniedError(
+        absl::StrFormat("Cannot open file: %s", path.string()));
+  }
+  std::string bytes((std::istreambuf_iterator<char>(in)),
+                    std::istreambuf_iterator<char>());
+  if (in.bad()) {
+    return absl::DataLossError(
+        absl::StrFormat("Failed reading file: %s", path.string()));
+  }
+  return bytes;
+}
+
+bool MatchesReviewStatusFilter(const core::ReviewBoardSummary& board,
+                               std::string_view filter) {
+  if (filter == "waiting") {
+    return board.waiting_on_user;
+  }
+  if (filter == "current") {
+    return board.status == "current";
+  }
+  if (filter == "superseded") {
+    return board.status == "superseded";
+  }
+  if (filter == "stale") {
+    return absl::StartsWith(board.status, "stale");
+  }
+  return true;  // "all"
+}
+
+json SummaryToJson(const core::ReviewBoardSummary& b) {
+  return {
+      {"id", b.id},
+      {"title", b.title},
+      {"ask", b.ask},
+      {"priority", b.priority},
+      {"author", b.author},
+      {"group", b.group},
+      {"status", b.status},
+      {"created_at", b.created_at},
+      {"subject_kind", b.subject_kind},
+      {"subject_id", b.subject_id},
+      {"question_count", b.question_count},
+      {"media_count", b.media_count},
+      {"latest_decision", b.latest_decision},
+      {"latest_feedback_at", b.latest_feedback_at},
+      {"waiting_on_user", b.waiting_on_user},
+      {"folder", b.folder},
+      {"feedback_path", b.feedback_path},
+  };
+}
+
+absl::Status StagePacketAtomically(
+    const fs::path& source_packet, const std::string& bytes,
+    const core::ValidatedProposalPacket& validated,
+    const fs::path& proposals_dir, fs::path* staged_path) {
+  const fs::path target_dir = proposals_dir / validated.id;
+  std::error_code ec;
+  fs::create_directories(target_dir, ec);
+  if (ec) {
+    return absl::PermissionDeniedError(
+        absl::StrFormat("Cannot create proposal directory %s: %s",
+                        target_dir.string(), ec.message()));
+  }
+
+  const fs::path dest = target_dir / validated.default_filename;
+  RETURN_IF_ERROR(project::WriteProjectFileAtomically(
+      dest.string(), bytes, /*replace_existing=*/true));
+
+  // Copy any relative sibling attachments for live proposals when staging to a
+  // different directory so the staged packet remains self-contained.
+  const fs::path src_dir = source_packet.parent_path();
+  const fs::path canon_src = fs::weakly_canonical(src_dir, ec);
+  const fs::path canon_dst = fs::weakly_canonical(target_dir, ec);
+  if (!validated.attachment_paths.empty() && canon_src != canon_dst) {
+    for (const auto& rel_att : validated.attachment_paths) {
+      const fs::path src_att = src_dir / rel_att;
+      std::error_code att_ec;
+      if (!fs::is_regular_file(src_att, att_ec) ||
+          fs::is_symlink(src_att, att_ec) || att_ec) {
+        continue;
+      }
+      auto att_bytes = ReadBinaryFileBytes(src_att);
+      if (!att_bytes.ok()) {
+        return att_bytes.status();
+      }
+      const fs::path dst_att = target_dir / rel_att;
+      if (dst_att.has_parent_path()) {
+        fs::create_directories(dst_att.parent_path(), att_ec);
+      }
+      RETURN_IF_ERROR(project::WriteProjectFileAtomically(
+          dst_att.string(), *att_bytes, /*replace_existing=*/true));
+    }
+  }
+
+  const fs::path final_path = fs::weakly_canonical(dest, ec);
+  *staged_path = ec ? dest : final_path;
+  return absl::OkStatus();
+}
+
+#if defined(YAZE_REVIEW_PROPOSAL_HAS_HTTPLIB)
+struct LiveOfferOutcome {
+  bool offered = false;
+  int http_status = 0;
+  std::string error;
+  std::string response_body;
+};
+
+LiveOfferOutcome OfferLiveProposalOverHttp(int port,
+                                           const fs::path& packet_path,
+                                           const std::string& sha256) {
+  LiveOfferOutcome outcome;
+  httplib::Client client("127.0.0.1", port);
+  client.set_connection_timeout(2, 0);
+  client.set_read_timeout(5, 0);
+  client.set_write_timeout(5, 0);
+
+  const httplib::Headers headers = {{"X-Yaze-Control", "1"}};
+  auto status_res = client.Post("/api/v1/editor/control", headers,
+                                R"({"command":"status"})", "application/json");
+  if (!status_res) {
+    outcome.error = absl::StrFormat(
+        "Failed to connect to editor control at 127.0.0.1:%d (%s)", port,
+        httplib::to_string(status_res.error()));
+    return outcome;
+  }
+  outcome.http_status = status_res->status;
+  outcome.response_body = status_res->body;
+  if (status_res->status != 200) {
+    outcome.error =
+        absl::StrFormat("Editor control status returned HTTP %d: %s",
+                        status_res->status, status_res->body);
+    return outcome;
+  }
+
+  const json status_doc =
+      json::parse(status_res->body, nullptr, /*allow_exceptions=*/false);
+  if (status_doc.is_discarded() || !status_doc.is_object()) {
+    outcome.error = "Editor control status returned invalid JSON";
+    return outcome;
+  }
+
+  // Extract expected session identity from status response if present.
+  json expected = json::object();
+  const json* identity_src = &status_doc;
+  if (status_doc.contains("editor") && status_doc.at("editor").is_object()) {
+    identity_src = &status_doc.at("editor");
+  }
+  for (const char* key :
+       {"pid", "session_id", "project_path", "rom_path", "rom_sha256"}) {
+    if (identity_src->contains(key) && !identity_src->at(key).is_null()) {
+      expected[key] = identity_src->at(key);
+    } else if (status_doc.contains(key) && !status_doc.at(key).is_null()) {
+      expected[key] = status_doc.at(key);
+    }
+  }
+
+  std::error_code ec;
+  const fs::path abs_packet = fs::weakly_canonical(packet_path, ec);
+  const json offer_body = {
+      {"command", "proposal.offer"},
+      {"path", (ec ? fs::absolute(packet_path) : abs_packet).string()},
+      {"proposal_sha256", sha256},
+      {"expected", expected},
+  };
+
+  auto offer_res = client.Post("/api/v1/editor/control", headers,
+                               offer_body.dump(), "application/json");
+  if (!offer_res) {
+    outcome.error =
+        absl::StrFormat("proposal.offer request failed at 127.0.0.1:%d (%s)",
+                        port, httplib::to_string(offer_res.error()));
+    return outcome;
+  }
+  outcome.http_status = offer_res->status;
+  outcome.response_body = offer_res->body;
+  if (offer_res->status >= 200 && offer_res->status < 300) {
+    outcome.offered = true;
+  } else {
+    outcome.error = absl::StrFormat("proposal.offer rejected with HTTP %d: %s",
+                                    offer_res->status, offer_res->body);
+  }
+  return outcome;
+}
+#endif  // YAZE_REVIEW_PROPOSAL_HAS_HTTPLIB
+
+}  // namespace
+
+// ============================================================================
+// review-list
+// ============================================================================
+
+resources::CommandHandler::Descriptor ReviewListCommandHandler::Describe()
+    const {
+  Descriptor desc;
+  desc.display_name = "Review List";
+  desc.summary =
+      "List review board summaries (v1/v2) filtered by review status.";
+  desc.entries = {
+      {"--project", "Path to a .yaze project descriptor", ""},
+      {"--dir", "Path to a review_boards directory", ""},
+      {"--status",
+       "Filter: waiting | current | superseded | stale | all (default: all)",
+       ""},
+  };
+  return desc;
+}
+
+absl::Status ReviewListCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  RETURN_IF_ERROR(ValidateDirOrProject(parser, "review-list"));
+  if (auto st = parser.GetString("status"); st.has_value() && !st->empty()) {
+    const std::string lower = absl::AsciiStrToLower(*st);
+    if (lower != "waiting" && lower != "current" && lower != "superseded" &&
+        lower != "stale" && lower != "all") {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("review-list: invalid --status '%s' (expected "
+                          "waiting|current|superseded|stale|all)",
+                          *st));
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ReviewListCommandHandler::Execute(
+    Rom* /*rom*/, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(const fs::path dir, ResolveReviewBoardsDir(parser));
+  const core::ReviewBoardSummaryScan scan = core::ScanReviewBoardSummaries(dir);
+  const std::string status_filter =
+      absl::AsciiStrToLower(parser.GetString("status").value_or("all"));
+
+  int waiting_count = 0;
+  std::vector<const core::ReviewBoardSummary*> selected;
+  for (const auto& b : scan.boards) {
+    if (b.waiting_on_user) {
+      ++waiting_count;
+    }
+    if (MatchesReviewStatusFilter(b, status_filter)) {
+      selected.push_back(&b);
+    }
+  }
+
+  formatter.AddField("dir", dir.string());
+  formatter.AddField("status_filter", status_filter);
+  formatter.AddField("total_count", static_cast<int>(scan.boards.size()));
+  formatter.AddField("waiting_count", waiting_count);
+  formatter.AddField("returned_count", static_cast<int>(selected.size()));
+
+  json boards_json = json::array();
+  std::string text_lines;
+  for (const auto* b : selected) {
+    boards_json.push_back(SummaryToJson(*b));
+    text_lines += absl::StrFormat(
+        "  %-24s [%-7s %-10s] %s%s\n", b->id,
+        b->waiting_on_user ? "WAITING" : "DONE", b->priority, b->title,
+        b->latest_decision.empty()
+            ? ""
+            : absl::StrFormat(" (%s)", b->latest_decision));
+  }
+  formatter.AddRawJsonField("boards", boards_json.dump());
+  if (!text_lines.empty()) {
+    formatter.AddRawText("  boards:\n" + text_lines);
+  }
+
+  formatter.BeginArray("errors");
+  for (const auto& err : scan.errors) {
+    formatter.AddArrayItem(err);
+  }
+  formatter.EndArray();
+  return absl::OkStatus();
+}
+
+// ============================================================================
+// review-show
+// ============================================================================
+
+resources::CommandHandler::Descriptor ReviewShowCommandHandler::Describe()
+    const {
+  Descriptor desc;
+  desc.display_name = "Review Show";
+  desc.summary =
+      "Show full metadata, questions, media, and feedback history for one "
+      "review board.";
+  desc.entries = {
+      {"--project", "Path to a .yaze project descriptor", ""},
+      {"--dir", "Path to a review_boards directory", ""},
+      {"--id", "Review board ID (required)", ""},
+  };
+  return desc;
+}
+
+absl::Status ReviewShowCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  RETURN_IF_ERROR(ValidateDirOrProject(parser, "review-show"));
+  const auto id = parser.GetString("id");
+  if (!id.has_value() || id->empty()) {
+    return absl::InvalidArgumentError("review-show: --id is required");
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ReviewShowCommandHandler::Execute(
+    Rom* /*rom*/, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(const fs::path dir, ResolveReviewBoardsDir(parser));
+  ASSIGN_OR_RETURN(const core::ReviewBoardDetail detail,
+                   core::LoadReviewBoardDetail(dir, *parser.GetString("id")));
+
+  const auto& s = detail.summary;
+  formatter.AddField("id", s.id);
+  formatter.AddField("schema", detail.schema);
+  formatter.AddField("title", s.title);
+  formatter.AddField("ask", s.ask);
+  formatter.AddField("why", detail.why);
+  formatter.AddField("priority", s.priority);
+  formatter.AddField("author", s.author);
+  formatter.AddField("group", s.group);
+  formatter.AddField("status", s.status);
+  formatter.AddField("status_reason", detail.status_reason);
+  formatter.AddField("created_at", s.created_at);
+  formatter.AddField("subject_kind", s.subject_kind);
+  formatter.AddField("subject_id", s.subject_id);
+  formatter.AddField("subject_label", detail.subject_label);
+  formatter.AddField("question_count", s.question_count);
+  formatter.AddField("media_count", s.media_count);
+  formatter.AddField("waiting_on_user", s.waiting_on_user);
+  formatter.AddField("latest_decision", s.latest_decision);
+  formatter.AddField("latest_feedback_at", s.latest_feedback_at);
+  formatter.AddField("folder", s.folder);
+  formatter.AddField("feedback_path", s.feedback_path);
+  formatter.AddField("has_feedback", detail.has_feedback);
+  if (!detail.feedback_error.empty()) {
+    formatter.AddField("feedback_error", detail.feedback_error);
+  }
+
+  const json questions = detail.board_json.contains("questions") &&
+                                 detail.board_json.at("questions").is_array()
+                             ? detail.board_json.at("questions")
+                             : json::array();
+  const json media = detail.board_json.contains("media") &&
+                             detail.board_json.at("media").is_array()
+                         ? detail.board_json.at("media")
+                         : json::array();
+  const json details = detail.board_json.contains("details") &&
+                               detail.board_json.at("details").is_array()
+                           ? detail.board_json.at("details")
+                           : json::array();
+  const json history = detail.has_feedback &&
+                               detail.feedback_json.contains("history") &&
+                               detail.feedback_json.at("history").is_array()
+                           ? detail.feedback_json.at("history")
+                           : json::array();
+  const json answers = detail.has_feedback &&
+                               detail.feedback_json.contains("answers") &&
+                               detail.feedback_json.at("answers").is_object()
+                           ? detail.feedback_json.at("answers")
+                           : json::object();
+
+  formatter.AddRawJsonField("questions", questions.dump());
+  formatter.AddRawJsonField("media", media.dump());
+  formatter.AddRawJsonField("details", details.dump());
+  formatter.AddRawJsonField("latest_answers", answers.dump());
+  formatter.AddRawJsonField("feedback_history", history.dump());
+
+  if (formatter.IsText()) {
+    std::string text;
+    if (!questions.empty()) {
+      text += "  questions:\n";
+      for (const auto& q : questions) {
+        text += absl::StrFormat("    - [%s] %s (%s)\n", q.value("id", ""),
+                                q.value("prompt", ""), q.value("kind", ""));
+      }
+    }
+    if (!history.empty()) {
+      text += "  feedback_history:\n";
+      for (const auto& h : history) {
+        text +=
+            absl::StrFormat("    - %s %s: %s\n", h.value("at", ""),
+                            h.value("decision", ""), h.value("comment", ""));
+      }
+    }
+    if (!text.empty()) {
+      formatter.AddRawText(text);
+    }
+  }
+  return absl::OkStatus();
+}
+
+// ============================================================================
+// review-collect
+// ============================================================================
+
+resources::CommandHandler::Descriptor ReviewCollectCommandHandler::Describe()
+    const {
+  Descriptor desc;
+  desc.display_name = "Review Collect";
+  desc.summary =
+      "Collect submitted review board feedback entries newer than a timestamp "
+      "or watermark file, optionally advancing the watermark atomically.";
+  desc.entries = {
+      {"--project", "Path to a .yaze project descriptor", ""},
+      {"--dir", "Path to a review_boards directory", ""},
+      {"--since", "ISO-8601 UTC cutoff timestamp (overrides --state-file)", ""},
+      {"--state-file", "Watermark JSON file path", ""},
+      {"--mark-seen", "Advance --state-file watermark atomically after reading",
+       ""},
+  };
+  return desc;
+}
+
+absl::Status ReviewCollectCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  RETURN_IF_ERROR(ValidateDirOrProject(parser, "review-collect"));
+  if (parser.HasFlag("mark-seen")) {
+    const auto state_file = parser.GetString("state-file");
+    if (!state_file.has_value() || state_file->empty()) {
+      return absl::InvalidArgumentError(
+          "review-collect: --mark-seen requires --state-file");
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ReviewCollectCommandHandler::Execute(
+    Rom* /*rom*/, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(const fs::path dir, ResolveReviewBoardsDir(parser));
+  const std::string state_file_str =
+      parser.GetString("state-file").value_or("");
+  std::string effective_since = parser.GetString("since").value_or("");
+  if (effective_since.empty() && !state_file_str.empty()) {
+    ASSIGN_OR_RETURN(effective_since,
+                     core::ReadReviewFeedbackWatermark(state_file_str));
+  }
+
+  ASSIGN_OR_RETURN(const core::ReviewBoardFeedbackCollection collection,
+                   core::CollectReviewBoardFeedback(dir, effective_since));
+
+  const bool mark_seen = parser.HasFlag("mark-seen");
+  std::string watermark_written;
+  if (mark_seen) {
+    watermark_written = !collection.newest_at.empty()
+                            ? collection.newest_at
+                            : core::CurrentUtcTimestampIso();
+    RETURN_IF_ERROR(core::WriteReviewFeedbackWatermark(
+        state_file_str, watermark_written,
+        static_cast<int>(collection.records.size())));
+  }
+
+  formatter.AddField("dir", dir.string());
+  formatter.AddField("since", effective_since);
+  formatter.AddField("newest_at", collection.newest_at);
+  formatter.AddField("state_file", state_file_str);
+  formatter.AddField("marked_seen", mark_seen);
+  if (mark_seen) {
+    formatter.AddField("watermark_written", watermark_written);
+  }
+  formatter.AddField("count", static_cast<int>(collection.records.size()));
+
+  json records_json = json::array();
+  std::string text_lines;
+  for (const auto& rec : collection.records) {
+    const json answers_obj = json::parse(rec.latest_answers_json, nullptr,
+                                         /*allow_exceptions=*/false);
+    records_json.push_back({
+        {"id", rec.id},
+        {"status", rec.status},
+        {"decision", rec.latest_decision},
+        {"answers", answers_obj.is_discarded() ? json::object() : answers_obj},
+        {"comment", rec.latest_comment},
+        {"at", rec.latest_at},
+        {"new_entry_count", rec.new_entry_count},
+        {"feedback_path", rec.feedback_path},
+    });
+    text_lines +=
+        absl::StrFormat("  %s\tdecision=%s\tanswers=%s\tcomment=%s\n", rec.id,
+                        rec.latest_decision, rec.latest_answers_json,
+                        json(rec.latest_comment).dump());
+  }
+  formatter.AddRawJsonField("records", records_json.dump());
+  if (!text_lines.empty()) {
+    formatter.AddRawText("  records:\n" + text_lines);
+  }
+
+  formatter.BeginArray("warnings");
+  for (const auto& w : collection.warnings) {
+    formatter.AddArrayItem(w);
+  }
+  formatter.EndArray();
+  return absl::OkStatus();
+}
+
+// ============================================================================
+// proposal-list
+// ============================================================================
+
+resources::CommandHandler::Descriptor ProposalListCommandHandler::Describe()
+    const {
+  Descriptor desc;
+  desc.display_name = "Proposal List";
+  desc.summary =
+      "Scan review boards and proposal packets (live overworld, landing "
+      "requests, plan agent updates) into one unified sorted list.";
+  desc.entries = {
+      {"--project", "Path to a .yaze project descriptor", ""},
+      {"--dir", "Path to proposals directory (overrides project)", ""},
+      {"--review-dir", "Path to review_boards directory (overrides project)",
+       ""},
+      {"--waiting-only", "Return only items currently waiting on the user", ""},
+  };
+  return desc;
+}
+
+absl::Status ProposalListCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  const bool has_project = parser.GetString("project").has_value() &&
+                           !parser.GetString("project")->empty();
+  const bool has_dir =
+      parser.GetString("dir").has_value() && !parser.GetString("dir")->empty();
+  const bool has_review_dir = parser.GetString("review-dir").has_value() &&
+                              !parser.GetString("review-dir")->empty();
+  if (!has_project && !has_dir && !has_review_dir) {
+    return absl::InvalidArgumentError(
+        "proposal-list: pass at least one of --project, --dir, or "
+        "--review-dir");
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ProposalListCommandHandler::Execute(
+    Rom* /*rom*/, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  fs::path review_dir;
+  fs::path proposals_dir;
+  if (auto project_path = parser.GetString("project");
+      project_path.has_value() && !project_path->empty()) {
+    project::YazeProject project;
+    RETURN_IF_ERROR(project.Open(*project_path));
+    if (const std::string r = project.ReviewBoardsDirectoryPath(); !r.empty()) {
+      review_dir = r;
+    }
+    if (const std::string p = project.ProposalsDirectoryPath(); !p.empty()) {
+      proposals_dir = p;
+    }
+  }
+  if (auto explicit_dir = parser.GetString("dir");
+      explicit_dir.has_value() && !explicit_dir->empty()) {
+    proposals_dir = *explicit_dir;
+  }
+  if (auto explicit_review = parser.GetString("review-dir");
+      explicit_review.has_value() && !explicit_review->empty()) {
+    review_dir = *explicit_review;
+  }
+
+  const core::UnifiedProposalScan scan =
+      core::ScanUnifiedProposals(review_dir, proposals_dir);
+  const bool waiting_only = parser.HasFlag("waiting-only");
+
+  int waiting_count = 0;
+  std::vector<const core::UnifiedProposalEntry*> selected;
+  for (const auto& entry : scan.proposals) {
+    if (entry.waiting_on_user) {
+      ++waiting_count;
+    }
+    if (!waiting_only || entry.waiting_on_user) {
+      selected.push_back(&entry);
+    }
+  }
+
+  formatter.AddField("review_dir", review_dir.string());
+  formatter.AddField("proposals_dir", proposals_dir.string());
+  formatter.AddField("waiting_only", waiting_only);
+  formatter.AddField("total_count", static_cast<int>(scan.proposals.size()));
+  formatter.AddField("waiting_count", waiting_count);
+  formatter.AddField("returned_count", static_cast<int>(selected.size()));
+
+  json proposals_json = json::array();
+  std::string text_lines;
+  for (const auto* e : selected) {
+    const char* kind_name = core::UnifiedProposalKindName(e->kind);
+    proposals_json.push_back({
+        {"kind", kind_name},
+        {"id", e->id},
+        {"title", e->title},
+        {"author", e->author},
+        {"summary", e->summary},
+        {"status", e->status},
+        {"priority", e->priority},
+        {"created_at", e->created_at},
+        {"target", e->target},
+        {"packet_path", e->packet_path},
+        {"feedback_path", e->feedback_path},
+        {"waiting_on_user", e->waiting_on_user},
+    });
+    text_lines += absl::StrFormat("  [%-7s] %-18s %-22s %s (%s)\n",
+                                  e->waiting_on_user ? "WAITING" : "DONE",
+                                  kind_name, e->id, e->title, e->status);
+  }
+  formatter.AddRawJsonField("proposals", proposals_json.dump());
+  if (!text_lines.empty()) {
+    formatter.AddRawText("  proposals:\n" + text_lines);
+  }
+
+  formatter.BeginArray("errors");
+  for (const auto& err : scan.errors) {
+    formatter.AddArrayItem(err);
+  }
+  formatter.EndArray();
+  return absl::OkStatus();
+}
+
+// ============================================================================
+// proposal-offer
+// ============================================================================
+
+resources::CommandHandler::Descriptor ProposalOfferCommandHandler::Describe()
+    const {
+  Descriptor desc;
+  desc.display_name = "Proposal Offer";
+  desc.summary =
+      "Validate a proposal packet (overworld live proposal, landing request, "
+      "or plan agent update), stage it atomically into a proposals folder, "
+      "and optionally offer live proposals to a running editor over HTTP.";
+  desc.entries = {
+      {"--packet", "Path to the proposal JSON packet (required)", ""},
+      {"--project", "Path to a .yaze project; uses its proposals directory",
+       ""},
+      {"--proposals-dir", "Target directory to stage the packet into", ""},
+      {"--port", "Loopback editor control HTTP port for live offers", ""},
+      {"--stage-only", "Validate and stage on disk without calling HTTP", ""},
+  };
+  return desc;
+}
+
+absl::Status ProposalOfferCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  const auto packet = parser.GetString("packet");
+  if (!packet.has_value() || packet->empty()) {
+    return absl::InvalidArgumentError("proposal-offer: --packet is required");
+  }
+  const bool has_project = parser.GetString("project").has_value() &&
+                           !parser.GetString("project")->empty();
+  const bool has_dir = parser.GetString("proposals-dir").has_value() &&
+                       !parser.GetString("proposals-dir")->empty();
+  const bool has_port = parser.GetString("port").has_value() &&
+                        !parser.GetString("port")->empty();
+  if (has_project && has_dir) {
+    return absl::InvalidArgumentError(
+        "proposal-offer: pass at most one of --project or --proposals-dir");
+  }
+  if (!has_project && !has_dir && !has_port) {
+    return absl::InvalidArgumentError(
+        "proposal-offer: specify --project, --proposals-dir, or --port");
+  }
+  if (has_port) {
+    ASSIGN_OR_RETURN(const int port, parser.GetInt("port"));
+    if (port < 1 || port > 65535) {
+      return absl::InvalidArgumentError(
+          "proposal-offer: --port must be in 1..65535");
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ProposalOfferCommandHandler::Execute(
+    Rom* /*rom*/, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  const fs::path source_packet(*parser.GetString("packet"));
+  ASSIGN_OR_RETURN(const std::string bytes, ReadBinaryFileBytes(source_packet));
+  ASSIGN_OR_RETURN(
+      const core::ValidatedProposalPacket validated,
+      core::ValidateProposalPacket(bytes, source_packet.stem().string()));
+
+  const bool stage_only = parser.HasFlag("stage-only");
+  fs::path proposals_dir;
+  if (auto dir = parser.GetString("proposals-dir");
+      dir.has_value() && !dir->empty()) {
+    proposals_dir = *dir;
+  } else if (auto proj = parser.GetString("project");
+             proj.has_value() && !proj->empty()) {
+    project::YazeProject project;
+    RETURN_IF_ERROR(project.Open(*proj));
+    const std::string resolved = project.ProposalsDirectoryPath();
+    if (resolved.empty()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Project %s has no [planning] proposals_dir or [workspace] "
+          "proposal_folder",
+          project.filepath));
+    }
+    proposals_dir = resolved;
+  }
+
+  bool staged = false;
+  fs::path effective_packet_path = source_packet;
+  if (!proposals_dir.empty()) {
+    RETURN_IF_ERROR(StagePacketAtomically(source_packet, bytes, validated,
+                                          proposals_dir,
+                                          &effective_packet_path));
+    staged = true;
+  }
+
+  formatter.AddField("kind", core::UnifiedProposalKindName(validated.kind));
+  formatter.AddField("schema", validated.schema);
+  formatter.AddField("id", validated.id);
+  formatter.AddField("title", validated.title);
+  formatter.AddField("sha256", validated.sha256);
+  formatter.AddField("staged", staged);
+  formatter.AddField("staged_path",
+                     staged ? effective_packet_path.string() : "");
+  formatter.AddField("stage_only", stage_only);
+
+  const bool has_port = parser.GetString("port").has_value() &&
+                        !parser.GetString("port")->empty();
+  if (!has_port || stage_only) {
+    formatter.AddField("live_offered", false);
+    return absl::OkStatus();
+  }
+
+  ASSIGN_OR_RETURN(const int port, parser.GetInt("port"));
+  formatter.AddField("port", port);
+
+  if (validated.kind != core::UnifiedProposalKind::kLiveOverworld) {
+    formatter.AddField("live_offered", false);
+    formatter.AddField("live_offer_skipped", true);
+    formatter.AddField("live_offer_reason",
+                       "HTTP editor control offer only applies to "
+                       "yaze.overworld_live_proposal.v1 packets");
+    return absl::OkStatus();
+  }
+
+#if defined(YAZE_REVIEW_PROPOSAL_HAS_HTTPLIB)
+  const LiveOfferOutcome outcome =
+      OfferLiveProposalOverHttp(port, effective_packet_path, validated.sha256);
+  formatter.AddField("live_offered", outcome.offered);
+  formatter.AddField("live_http_status", outcome.http_status);
+  if (!outcome.error.empty()) {
+    formatter.AddField("live_error", outcome.error);
+    return absl::UnavailableError(outcome.error);
+  }
+  return absl::OkStatus();
+#else
+  formatter.AddField("live_offered", false);
+  return absl::UnimplementedError(
+      "Live HTTP proposal offer is not available in this build");
+#endif
+}
+
+}  // namespace yaze::cli::handlers

@@ -2070,7 +2070,26 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
 
   if (planning.section_present || !planning.IsDefault()) {
     file << "[planning]\n";
-    file << "file=" << planning.file << "\n\n";
+    file << "file=" << planning.file << "\n";
+    if (!planning.queue_file.empty()) {
+      file << "queue_file=" << planning.queue_file << "\n";
+    }
+    if (!planning.locks_file.empty()) {
+      file << "locks_file=" << planning.locks_file << "\n";
+    }
+    if (!planning.review_boards_dir.empty()) {
+      file << "review_boards_dir=" << planning.review_boards_dir << "\n";
+    }
+    if (!planning.proposals_dir.empty()) {
+      file << "proposals_dir=" << planning.proposals_dir << "\n";
+    }
+    if (!planning.checkpoints_file.empty()) {
+      file << "checkpoints_file=" << planning.checkpoints_file << "\n";
+    }
+    if (!planning.expectations_file.empty()) {
+      file << "expectations_file=" << planning.expectations_file << "\n";
+    }
+    file << "\n";
   }
 
   if (!rom_address_overrides.addresses.empty()) {
@@ -2550,6 +2569,18 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
     } else if (current_section == "planning") {
       if (key == "file")
         planning.file = value;
+      else if (key == "queue_file")
+        planning.queue_file = value;
+      else if (key == "locks_file")
+        planning.locks_file = value;
+      else if (key == "review_boards_dir")
+        planning.review_boards_dir = value;
+      else if (key == "proposals_dir")
+        planning.proposals_dir = value;
+      else if (key == "checkpoints_file")
+        planning.checkpoints_file = value;
+      else if (key == "expectations_file")
+        planning.expectations_file = value;
       else
         understood = false;
     } else if (current_section == "rom_addresses") {
@@ -3109,6 +3140,47 @@ std::string YazeProject::AtlasSymbolsPath() const {
 
 std::string YazeProject::PlanningFilePath() const {
   return GetAbsolutePath(planning.file);
+}
+
+std::string YazeProject::PlanningQueueFilePath() const {
+  return GetAbsolutePath(planning.queue_file);
+}
+
+std::string YazeProject::PlanningLocksFilePath() const {
+  return GetAbsolutePath(planning.locks_file);
+}
+
+std::string YazeProject::ReviewBoardsDirectoryPath() const {
+  if (!planning.review_boards_dir.empty()) {
+    return GetAbsolutePath(planning.review_boards_dir);
+  }
+  if (!workspace_folders.app_data_folder.empty()) {
+    std::filesystem::path dir = std::filesystem::path(GetAbsolutePath(
+                                    workspace_folders.app_data_folder)) /
+                                "review_boards";
+    dir = dir.lexically_normal();
+    dir.make_preferred();
+    return dir.string();
+  }
+  return {};
+}
+
+std::string YazeProject::ProposalsDirectoryPath() const {
+  if (!planning.proposals_dir.empty()) {
+    return GetAbsolutePath(planning.proposals_dir);
+  }
+  if (!workspace_folders.proposal_folder.empty()) {
+    return GetAbsolutePath(workspace_folders.proposal_folder);
+  }
+  return {};
+}
+
+std::string YazeProject::PlanningCheckpointsFilePath() const {
+  return GetAbsolutePath(planning.checkpoints_file);
+}
+
+std::string YazeProject::PlanningExpectationsFilePath() const {
+  return GetAbsolutePath(planning.expectations_file);
 }
 
 std::string YazeProject::OverworldShapePresetsPath() const {
