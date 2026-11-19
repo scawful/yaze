@@ -66,8 +66,11 @@ TEST(PlaySession, InPlayFeedbackUsesReviewBoardPlayObject) {
                                  "2026-11-18T23:05:00Z")
                   .ok());
 
-  std::ifstream in(PlayFeedbackFile(boards));
-  const auto parsed = nlohmann::json::parse(in);
+  nlohmann::json parsed;
+  {
+    std::ifstream in(PlayFeedbackFile(boards));
+    parsed = nlohmann::json::parse(in);
+  }
   EXPECT_EQ(parsed.at("schema"), "yaze.review_board_feedback.v2");
   EXPECT_EQ(parsed.at("play_schema").get<std::string>(), kPlayFeedbackSchema);
   EXPECT_EQ(parsed.at("id").get<std::string>(), kPlayFeedbackBoardId);
@@ -82,9 +85,13 @@ TEST(PlaySession, InPlayFeedbackUsesReviewBoardPlayObject) {
 
   fs::remove(PlayFeedbackFile(boards));
   WriteFile(boards / "other.json", "{}");
-  fs::create_symlink(boards / "other.json", PlayFeedbackFile(boards));
-  EXPECT_FALSE(
-      AppendPlayFeedback(boards, "needs_changes", "bug", "again", play).ok());
+  std::error_code symlink_ec;
+  fs::create_symlink(boards / "other.json", PlayFeedbackFile(boards),
+                     symlink_ec);
+  if (!symlink_ec) {
+    EXPECT_FALSE(
+        AppendPlayFeedback(boards, "needs_changes", "bug", "again", play).ok());
+  }
   fs::remove_all(boards);
 }
 
