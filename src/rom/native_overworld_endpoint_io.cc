@@ -8,6 +8,7 @@
 
 #include "rom/lyra_layout_descriptor.h"
 #include "util/macro.h"
+#include "zelda3/overworld/overworld_exit.h"
 
 namespace yaze::rom {
 namespace {
@@ -22,7 +23,8 @@ constexpr std::array<uint32_t, 13> kReturns = {
     0x1618D, 0x1622B, 0x162C9, 0x16318, 0x16367, 0x16405};
 constexpr std::array<uint8_t, 13> kReturnWidths = {2, 1, 2, 2, 2, 2, 2,
                                                    2, 2, 1, 1, 2, 2};
-constexpr uint32_t kSpecialReturnMaps = 0x15724;
+constexpr uint32_t kSpecialReturnMaps = zelda3::kSpecialOverworldReturnScreen;
+static_assert(kSpecialReturnMaps == 0x75ED4);
 constexpr uint16_t kReturnCount = 0x4F;
 
 std::array<uint16_t, 13> Fields(const NativeOverworldReturnRow& row) {
