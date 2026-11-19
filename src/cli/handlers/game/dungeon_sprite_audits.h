@@ -191,6 +191,7 @@ class DungeonEncounterCensusCommandHandler : public resources::CommandHandler {
            "[--map <hex>] [--spike-count <n>] [--no-overworld] "
            "[--format <json|text>]";
   }
+  bool AcceptsCompiledBuildReceipt() const override { return true; }
   Descriptor Describe() const override;
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
@@ -207,6 +208,7 @@ class DungeonSpriteLoadAuditCommandHandler : public resources::CommandHandler {
     return "dungeon-sprite-load-audit [--room <hex>] [--slow-sprites <n>] "
            "[--slow-oam <n>] [--slow-cost <n>] [--format <json|text>]";
   }
+  bool AcceptsCompiledBuildReceipt() const override { return true; }
   Descriptor Describe() const override;
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,

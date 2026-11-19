@@ -111,8 +111,9 @@ struct GrammarOptions {
   std::optional<int> only_map;
 };
 
-// Flat fill 0x931/0xA0B between cap 0xA07 and a vertical rim, plus vanilla
-// tiles left beside that vocabulary with no page_tile16 row.
+// Flat fill 0x931/0xA0B with north 0xA07 and south 0x8F8/0x8F9, and a
+// vanilla tile (<0x400) with no page_tile16 row sitting directly north of
+// a vertical rim.
 GrammarReport AuditSkyCliffRim(const std::vector<MapGrid>& maps,
                                const std::set<uint32_t>& page_tiles,
                                const GrammarOptions& options = {});
@@ -143,6 +144,7 @@ class OverworldSkyCliffRimCommandHandler : public resources::CommandHandler {
     return "overworld-sky-cliff-rim-grammar [--map <hex>] "
            "[--world <light|dark|special|all>] [--format <json|text>]";
   }
+  bool AcceptsCompiledBuildReceipt() const override { return true; }
   Descriptor Describe() const override;
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
@@ -160,6 +162,7 @@ class OverworldWaterfallAnatomyCommandHandler
     return "overworld-waterfall-anatomy [--map <hex>] "
            "[--world <light|dark|special|all>] [--format <json|text>]";
   }
+  bool AcceptsCompiledBuildReceipt() const override { return true; }
   Descriptor Describe() const override;
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
@@ -179,6 +182,7 @@ class OverworldWaterEdgeSilhouetteCommandHandler
     return "overworld-water-edge-silhouette [--map <hex>] "
            "[--world <light|dark|special|all>] [--format <json|text>]";
   }
+  bool AcceptsCompiledBuildReceipt() const override { return true; }
   Descriptor Describe() const override;
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
@@ -198,6 +202,7 @@ class OverworldSheetContextLeakCommandHandler
     return "overworld-sheet-context-tile-leak [--map <hex>] "
            "[--world <light|dark|special|all>] [--format <json|text>]";
   }
+  bool AcceptsCompiledBuildReceipt() const override { return true; }
   Descriptor Describe() const override;
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,

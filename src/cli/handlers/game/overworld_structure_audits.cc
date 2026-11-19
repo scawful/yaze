@@ -585,10 +585,10 @@ GrammarReport AuditWaterEdgeSilhouette(const std::vector<MapGrid>& maps,
           if (tile == kSouthWave) {
             uint16_t north = 0;
             uint16_t south = 0;
-            const bool canonical = Cell(map, x, y - 1, &north) &&
-                                   Cell(map, x, y + 1, &south) &&
-                                   north == kWaveNorth && south == kWaveSouth;
-            if (canonical) {
+            const bool has_north = Cell(map, x, y - 1, &north);
+            const bool has_south = Cell(map, x, y + 1, &south);
+            if (has_north && has_south && north == kWaveNorth &&
+                south == kWaveSouth) {
               continue;
             }
             if (SurroundedBy(map, x, y, kOpenWaterA)) {
@@ -602,16 +602,20 @@ GrammarReport AuditWaterEdgeSilhouette(const std::vector<MapGrid>& maps,
               report.findings.push_back(std::move(finding));
               continue;
             }
-            GrammarFinding finding;
-            finding.kind = "diagonal_staircase";
-            finding.map_id = map.map_id;
-            finding.x = x;
-            finding.y = y;
-            finding.tile = tile;
-            finding.detail =
-                "0x2F6 is the south wave only when north is 0x2BC and south "
-                "is 0x2C3";
-            report.findings.push_back(std::move(finding));
+            // A missing north or south neighbor is a screen edge. The seam
+            // check reports that mismatch; it is not an interior staircase.
+            if (has_north && has_south) {
+              GrammarFinding finding;
+              finding.kind = "diagonal_staircase";
+              finding.map_id = map.map_id;
+              finding.x = x;
+              finding.y = y;
+              finding.tile = tile;
+              finding.detail =
+                  "0x2F6 is the south wave only when north is 0x2BC and south "
+                  "is 0x2C3";
+              report.findings.push_back(std::move(finding));
+            }
             continue;
           }
           if (speckle_tile && SurroundedBy(map, x, y, kOpenWaterA)) {
