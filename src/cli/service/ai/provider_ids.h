@@ -40,12 +40,29 @@ inline constexpr char kProviderAntigravity[] = "antigravity";
 inline constexpr char kProviderGeminiCli[] = "gemini-cli";
 inline constexpr char kProviderLocalGemini[] = "local-gemini";
 
+// Local OpenAI-compatible servers. llama-server is the llama.cpp HTTP binary.
+inline constexpr char kProviderLlamaCpp[] = "llamacpp";
+inline constexpr char kProviderLlamaServer[] = "llama-server";
+
 inline bool IsCliHarnessProvider(absl::string_view provider) {
   return provider == kProviderClaudeCode || provider == kProviderClaudeCli ||
          provider == kProviderCodex || provider == kProviderCodexCli ||
          provider == kProviderCursorAgent || provider == kProviderCursor ||
          provider == kProviderAgy || provider == kProviderAntigravity ||
          provider == kProviderGeminiCli || provider == kProviderLocalGemini;
+}
+
+inline bool IsLocalOpenAiServerProvider(absl::string_view provider) {
+  return provider == kProviderLmStudio || provider == kProviderLmStudioDashed ||
+         provider == kProviderOllama || provider == kProviderLlamaCpp ||
+         provider == kProviderLlamaServer ||
+         provider == kProviderOpenAiCompatible ||
+         provider == kProviderCustomOpenAi;
+}
+
+inline bool IsModernAgentBackend(absl::string_view provider) {
+  return IsCliHarnessProvider(provider) ||
+         IsLocalOpenAiServerProvider(provider);
 }
 
 }  // namespace yaze::cli

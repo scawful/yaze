@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_AGENT_AGENT_UI_CONTROLLER_H_
 
 #include <map>
+#include <memory>
 #include <string>
 
 #include "absl/status/status.h"
@@ -21,27 +22,67 @@ class WorkspaceWindowManager;
 class UserSettings;
 class AgentEditor;
 class AgentUIContext;
+class AgentDeskView;
+class AgentRunnerView;
 
-// The in-app agent chat editor was removed. This stub keeps EditorManager's
-// call sites compiling. Review boards and the proposal drawer are separate.
+// Coordinates the modern Agent & Review Desk (`agent.desk`), Agent Runner
+// (`agent.runner`), and Right Drawer agent/proposal views. Compiles to a
+// clean no-op when YAZE_BUILD_AGENT_UI is disabled or on Emscripten builds.
 class AgentUiController {
  public:
-  void Initialize(ToastManager*, ProposalDrawer*, RightDrawerManager*,
-                  WorkspaceWindowManager*, UserSettings*) {}
-  void ApplyUserSettingsDefaults(bool = false) {}
-  void SetRomContext(Rom*) {}
-  void SetProjectContext(project::YazeProject*) {}
-  void SetAsarWrapperContext(core::AsarWrapper*) {}
+  AgentUiController();
+  ~AgentUiController();
+
+  AgentUiController(const AgentUiController&) = delete;
+  AgentUiController& operator=(const AgentUiController&) = delete;
+
+  void Initialize(ToastManager* toast_manager, ProposalDrawer* proposal_drawer,
+                  RightDrawerManager* right_drawer_manager,
+                  WorkspaceWindowManager* window_manager,
+                  UserSettings* user_settings);
+  void ApplyUserSettingsDefaults(bool force = false);
+  void SetRomContext(Rom* rom);
+  void SetProjectContext(project::YazeProject* project);
+  void SetAsarWrapperContext(core::AsarWrapper* asar_wrapper);
   void SetAssemblySymbolTableContext(
-      const std::map<std::string, core::AsarSymbol>*) {}
-  absl::Status Update() { return absl::OkStatus(); }
-  void ShowAgent() {}
-  void ShowChatHistory() {}
-  bool IsAvailable() const { return false; }
-  void DrawPopups() {}
-  AgentEditor* GetAgentEditor() { return nullptr; }
-  AgentUIContext* GetContext() { return nullptr; }
-  const AgentUIContext* GetContext() const { return nullptr; }
+      const std::map<std::string, core::AsarSymbol>* symbols);
+  absl::Status Update();
+  void ShowAgent();
+  void ShowChatHistory();
+  bool IsAvailable() const;
+  void DrawPopups();
+  AgentEditor* GetAgentEditor();
+  AgentUIContext* GetContext();
+  const AgentUIContext* GetContext() const;
+
+  // Embedded right-drawer helpers (return false when agent UI is disabled).
+  bool DrawEmbeddedRunner();
+  bool DrawEmbeddedInbox();
+
+  // Cross-panel workflow helpers.
+  void SeedRunnerPrompt(const std::string& title, const std::string& context,
+                        const std::string& prompt, bool open_drawer = true);
+  void RefreshInbox();
+  void OpenReviewBoard(const std::string& board_id,
+                       const std::string& boards_dir = "");
+  void OpenLiveProposals(int map_id = -1);
+  void OpenFullDesk();
+
+  AgentDeskView* desk_view() const { return desk_view_.get(); }
+  AgentRunnerView* runner_view() const { return runner_view_.get(); }
+
+ private:
+  ToastManager* toast_manager_ = nullptr;
+  ProposalDrawer* proposal_drawer_ = nullptr;
+  RightDrawerManager* right_drawer_manager_ = nullptr;
+  WorkspaceWindowManager* window_manager_ = nullptr;
+  UserSettings* user_settings_ = nullptr;
+  Rom* rom_ = nullptr;
+  project::YazeProject* project_ = nullptr;
+  bool initialized_ = false;
+
+  std::shared_ptr<AgentDeskView> desk_view_;
+  std::shared_ptr<AgentRunnerView> runner_view_;
 };
 
 }  // namespace editor

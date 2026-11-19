@@ -27,6 +27,7 @@ class VersionManager;
 namespace editor {
 
 // Forward declarations
+class AgentUiController;
 class ProposalDrawer;
 class ToastManager;
 class SettingsPanel;
@@ -84,6 +85,9 @@ class RightDrawerManager {
   // Configuration
   // ============================================================================
 
+  void SetAgentUiController(AgentUiController* controller) {
+    agent_ui_ = controller;
+  }
   void SetProposalDrawer(ProposalDrawer* drawer) { proposal_drawer_ = drawer; }
   void SetSettingsPanel(SettingsPanel* panel) { settings_panel_ = panel; }
   // Supplies a SettingsPanel when the drawer opens with none bound, which
@@ -369,6 +373,7 @@ class RightDrawerManager {
   float shared_width_ = 480.0f;
 
   // Component references (not owned)
+  AgentUiController* agent_ui_ = nullptr;
   ProposalDrawer* proposal_drawer_ = nullptr;
   SettingsPanel* settings_panel_ = nullptr;
   std::function<SettingsPanel*()> settings_panel_provider_;

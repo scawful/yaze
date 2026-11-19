@@ -1,6 +1,6 @@
-# Stub for the removed in-app `z3ed agent` chat loop. Deterministic ROM
-# commands stay in yaze_cli_core. This target only exists so existing presets
-# that still link yaze_cli_agent keep configuring.
+# Registers `z3ed agent backends` and `z3ed agent ask`. The handler
+# implementations live in yaze_agent so unit tests can call them without the
+# z3ed executable. Browser builds keep the registration stub.
 
 set(YAZE_CLI_AGENT_SOURCES
   cli/handlers/agent_command_registration.cc
@@ -21,4 +21,4 @@ target_link_libraries(yaze_cli_agent PUBLIC
   ${ABSL_TARGETS}
 )
 
-message(STATUS "yaze_cli_agent is a stub; in-app agent chat commands were removed")
+message(STATUS "yaze_cli_agent registers agent-backends and agent-ask")

@@ -278,6 +278,16 @@ class LayoutPresets {
 
     // Memory cards (editor_manager.cc)
     static constexpr const char* kMemoryHexEditor = "memory.hex_editor";
+
+    // Agent cards (agent_ui_controller.cc, review_boards_view.cc)
+    static constexpr const char* kAgentDesk = "agent.desk";
+    static constexpr const char* kAgentRunner = "agent.runner";
+    static constexpr const char* kAgentReviewBoards = "agent.review_boards";
+
+    // Planning cards (planning_editor.cc)
+    static constexpr const char* kPlanningOverview = "planning.overview";
+    static constexpr const char* kPlanningRoute = "planning.route";
+    static constexpr const char* kPlanningOps = "planning.ops";
   };
 
   using Windows = Panels;

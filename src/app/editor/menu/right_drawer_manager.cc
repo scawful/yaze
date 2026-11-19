@@ -13,6 +13,7 @@
 
 #include "absl/strings/str_format.h"
 #include "absl/types/span.h"
+#include "app/editor/agent/agent_ui_controller.h"
 #include "app/editor/core/content_registry.h"
 #include "app/editor/hack/workflow/workflow_activity_widgets.h"
 #include "app/editor/shell/feedback/toast_manager.h"
@@ -1484,12 +1485,16 @@ void RightDrawerManager::DrawShortcutRow(const std::string& action,
 // =============================================================================
 
 void RightDrawerManager::DrawAgentChatPanel() {
-  gui::ColoredText(ICON_MD_SMART_TOY " In-app AI chat was removed",
+  if (agent_ui_ && agent_ui_->IsAvailable() &&
+      agent_ui_->DrawEmbeddedRunner()) {
+    return;
+  }
+  gui::ColoredText(ICON_MD_SMART_TOY " Agent Runner Unavailable",
                    gui::GetTextSecondaryVec4());
   ImGui::Spacing();
   DrawPanelDescription(
-      "Yaze no longer embeds an LLM chat. Review boards and live proposals "
-      "stay in the editor. External CLIs run outside the app.");
+      "Agent Runner is disabled in this build configuration. "
+      "Review boards and live proposals remain available.");
 }
 
 bool RightDrawerManager::DrawAgentQuickActions() {
@@ -1497,11 +1502,35 @@ bool RightDrawerManager::DrawAgentQuickActions() {
 }
 
 void RightDrawerManager::DrawProposalsPanel() {
-  if (proposal_drawer_) {
-    // Set ROM and draw content inside the panel (not a separate window)
-    if (rom_) {
-      proposal_drawer_->SetRom(rom_);
+  if (proposal_drawer_ && rom_) {
+    proposal_drawer_->SetRom(rom_);
+  }
+
+  if (agent_ui_ && agent_ui_->IsAvailable()) {
+    const bool has_legacy =
+        proposal_drawer_ &&
+        proposal_drawer_->HasActiveProposalsOrPendingAction();
+    if (!has_legacy) {
+      agent_ui_->DrawEmbeddedInbox();
+      return;
     }
+
+    const float avail_y = std::max(0.0f, ImGui::GetContentRegionAvail().y);
+    const float inbox_h = std::clamp(avail_y * 0.55f, 160.0f, 360.0f);
+    ImGui::BeginChild("##UnifiedProposalsDrawerInbox", ImVec2(0.0f, inbox_h),
+                      false);
+    agent_ui_->DrawEmbeddedInbox();
+    ImGui::EndChild();
+
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader("Legacy Sandbox Proposals",
+                                ImGuiTreeNodeFlags_DefaultOpen)) {
+      proposal_drawer_->DrawContent();
+    }
+    return;
+  }
+
+  if (proposal_drawer_) {
     proposal_drawer_->DrawContent();
   } else {
     gui::ColoredText(ICON_MD_DESCRIPTION " Proposals Not Available",
@@ -1510,7 +1539,7 @@ void RightDrawerManager::DrawProposalsPanel() {
     ImGui::Spacing();
     DrawPanelDescription(
         "The proposal system is not initialized. "
-        "Proposals will appear here when the AI Agent creates them.");
+        "Proposals will appear here when review boards or proposals exist.");
   }
 }
 

@@ -564,9 +564,11 @@ if(YAZE_BUILD_TESTS)
     unit/core/project_editor_lock_test.cc
     unit/core/project_workspace_test.cc
     unit/core/project_atlas_settings_test.cc
+    unit/core/planning_ops_index_test.cc
     unit/core/project_plan_test.cc
     unit/core/project_plan_agent_test.cc
     unit/editor/planning_editor_test.cc
+    unit/editor/agent_desk_panel_test.cc
     unit/util/lru_cache_test.cc
     unit/util/bps_test.cc
     unit/util/indexed_png_test.cc
@@ -610,6 +612,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/palette_commands_test.cc
     unit/cli/project_bundle_verify_test.cc
     unit/cli/project_plan_commands_test.cc
+    unit/cli/planning_review_commands_test.cc
     unit/cli/project_bundle_archive_test.cc
     unit/rom/rom_test.cc
     unit/rom/rom_copier_header_test.cc
@@ -827,6 +830,8 @@ if(YAZE_BUILD_TESTS)
   if(YAZE_ENABLE_AGENT_CLI OR YAZE_BUILD_TESTS)
     list(APPEND STABLE_UNIT_TEST_SOURCES
       unit/cli/cli_harness_service_test.cc
+      unit/cli/openai_compatible_client_test.cc
+      unit/cli/agent_backend_registry_test.cc
       unit/cli/http_api_handlers_test.cc
       unit/cli/api_handlers_test.cc
       unit/tools/project_graph_tool_test.cc
@@ -981,13 +986,16 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_palette_source_test.cc
     unit/editor/authoring_save_workflow_test.cc)
 
-  # Planning model, agent status, editor lifecycle, CLI and shared publisher.
+  # Planning model, ops index, agent status, editor lifecycle, CLI and shared publisher.
   set(FOCUS_PLANNING_TEST_SOURCES
+    unit/core/planning_ops_index_test.cc
     unit/core/project_plan_test.cc
     unit/core/project_plan_agent_test.cc
     unit/core/source_artifact_publisher_test.cc
     unit/editor/planning_editor_test.cc
+    unit/editor/agent_desk_panel_test.cc
     unit/cli/project_plan_commands_test.cc
+    unit/cli/planning_review_commands_test.cc
   )
   yaze_add_focused_test_target(yaze_test_focus_planning
     ${FOCUS_PLANNING_TEST_SOURCES})

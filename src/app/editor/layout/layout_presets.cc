@@ -286,29 +286,34 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
 
     case EditorType::kAgent:
       preset.name = "Agent";
-      preset.description = "AI Agent Configuration and Chat";
+      preset.description = "Agent Review Desk and Runner";
       preset.default_visible_panels = {
-          "agent.configuration",
-          "agent.status",
-          "agent.chat",
+          Panels::kAgentDesk,
+          Panels::kAgentRunner,
       };
       preset.panel_positions = {
-          {"agent.chat", DockPosition::Center},
-          {"agent.configuration", DockPosition::Right},
-          {"agent.status", DockPosition::Bottom},
+          {Panels::kAgentDesk, DockPosition::Center},
+          {Panels::kAgentRunner, DockPosition::Right},
+          {Panels::kAgentReviewBoards, DockPosition::Center},
       };
-      preset.optional_panels = {"agent.prompt_editor", "agent.profiles",
-                                "agent.history",       "agent.metrics",
-                                "agent.builder",       "agent.knowledge"};
+      preset.optional_panels = {
+          Panels::kAgentReviewBoards,
+      };
       break;
 
     case EditorType::kPlanning:
       preset.name = "Planning";
-      preset.description = "Goal, milestones, decisions and the play route";
-      preset.default_visible_panels = {"planning.overview", "planning.route"};
+      preset.description =
+          "Goal, milestones, decisions, play route, and operational queue";
+      preset.default_visible_panels = {
+          Panels::kPlanningOverview,
+          Panels::kPlanningRoute,
+          Panels::kPlanningOps,
+      };
       preset.panel_positions = {
-          {"planning.overview", DockPosition::Center},
-          {"planning.route", DockPosition::Right},
+          {Panels::kPlanningOverview, DockPosition::Center},
+          {Panels::kPlanningRoute, DockPosition::Right},
+          {Panels::kPlanningOps, DockPosition::Bottom},
       };
       break;
 

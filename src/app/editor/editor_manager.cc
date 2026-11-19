@@ -967,6 +967,14 @@ void EditorManager::SubscribeToEvents() {
         HandleUIActionRequest(e.action);
       });
 
+  event_bus_.Subscribe<AgentPromptSeedRequestEvent>(
+      [this](const AgentPromptSeedRequestEvent& e) {
+        if (agent_ui_) {
+          agent_ui_->SeedRunnerPrompt(e.title, e.context, e.prompt,
+                                      e.open_drawer);
+        }
+      });
+
   event_bus_.Subscribe<PanelVisibilityChangedEvent>(
       [this](const PanelVisibilityChangedEvent& e) {
         if (e.category.empty() ||

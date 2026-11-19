@@ -85,6 +85,9 @@ const std::vector<PanelAdmissionEntry> kFirstClassAllowlist = {
      "Primary planning surface: goal, milestones, route strip and decisions."},
     {"planning.route",
      "Route step and item editor; the Overview's route strip selects into it."},
+    {"planning.ops",
+     "Operational queue, active locks, review pulse, and plan health checks "
+     "for the active project."},
 
     // Shell
     {"dashboard.main", "Editor picker shown at startup and on Ctrl+E."},
@@ -94,10 +97,12 @@ const std::vector<PanelAdmissionEntry> kFirstClassAllowlist = {
     {"memory.hex_editor", "Primary surface of the Memory editor."},
 
     // Agent
-    {"agent.chat", "Primary agent conversation surface."},
-    {"agent.configuration",
-     "Current default: agent provider setup in the Agent preset."},
-    {"agent.status", "Current default: agent status in the Agent preset."},
+    {"agent.desk",
+     "Primary agent review desk and unified inbox for review boards, live "
+     "proposals, landing requests, and plan updates."},
+    {"agent.runner",
+     "Primary agent runner for probing local servers or CLI harnesses and "
+     "executing read-only prompts."},
 };
 
 // panel-admission: deferred-begin

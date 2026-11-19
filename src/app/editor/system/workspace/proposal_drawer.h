@@ -50,6 +50,10 @@ class ProposalDrawer {
   void Hide() { visible_ = false; }
   void Toggle() { visible_ = !visible_; }
   bool IsVisible() const { return visible_; }
+  bool HasActiveProposalsOrPendingAction() const {
+    return !proposals_.empty() || show_confirm_dialog_ ||
+           !confirm_action_.empty();
+  }
   void FocusProposal(const std::string& proposal_id);
 
  private:
