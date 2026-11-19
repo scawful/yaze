@@ -4,17 +4,35 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 
 namespace yaze::test {
 
+// 8 hex chars. The full gtest name is kept out of the path: Windows CI temp
+// roots already sit near MAX_PATH, and publication writes a sibling whose
+// name adds ".yaze-tmp-" plus 32 hex digits.
+inline std::string ShortTestToken(const std::string& test_name) {
+  uint32_t hash = 2166136261u;
+  for (unsigned char c : test_name) {
+    hash ^= c;
+    hash *= 16777619u;
+  }
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string token(8, '0');
+  for (int i = 7; i >= 0; --i) {
+    token[static_cast<size_t>(i)] = kHex[hash & 0xF];
+    hash >>= 4;
+  }
+  return token;
+}
+
 // Returns a path under the system temp directory that no other test process
 // will use:
 //
-//   <temp>/<stem>_<Suite>_<Test>_<steady_clock stamp>_<counter><extension>
+//   <temp>/<stem>_<test token>_<steady_clock stamp>_<counter><extension>
 //
 // CI runs ctest with several jobs, and gtest_discover_tests gives every test
 // case its own process, so a fixed name such as
@@ -31,20 +49,14 @@ inline std::filesystem::path UniqueTempPath(const std::string& stem,
                                             const std::string& extension = "") {
   static std::atomic<unsigned> counter{0};
   const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-  std::string test_name =
+  const std::string test_name =
       info ? std::string(info->test_suite_name()) + "_" + info->name()
            : std::string("no_test");
-  // Parameterized suites put '/' in their names.
-  for (char& c : test_name) {
-    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') {
-      c = '_';
-    }
-  }
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();
   return std::filesystem::temp_directory_path() /
-         (stem + "_" + test_name + "_" + std::to_string(stamp) + "_" +
-          std::to_string(counter++) + extension);
+         (stem + "_" + ShortTestToken(test_name) + "_" + std::to_string(stamp) +
+          "_" + std::to_string(counter++) + extension);
 }
 
 }  // namespace yaze::test
