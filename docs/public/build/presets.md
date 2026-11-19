@@ -52,7 +52,6 @@ cmake --build --preset win-arm
 | Preset | Description | Notes |
 |--------|-------------|-------|
 | `dev` | Full development build | AI + gRPC + tests |
-| `dev-system-grpc` | Dev build using system gRPC/protobuf | Requires gRPC/protobuf/abseil installed |
 | `release` | Optimized release build | LTO enabled |
 | `minimal` | Minimal build | No gRPC/AI |
 
@@ -67,7 +66,6 @@ cmake --build --preset win-arm
 | `mac-ai` | AI + gRPC dev | Host | Off | Agent UI + automation |
 | `mac-ai-fast` | AI dev (system gRPC) | Host | Off | `brew install grpc protobuf abseil` |
 | `mac-uni` | Universal binary | arm64 + x86_64 | Off | Release packaging |
-| `mac-sdl3` | SDL3 build | Host | Off | Experimental |
 | `mac-test` | Fast test build | Host | Off | RelWithDebInfo |
 
 ### Windows Presets
@@ -75,17 +73,14 @@ cmake --build --preset win-arm
 | Preset | Description | Arch | Generator | Notes |
 |--------|-------------|------|-----------|-------|
 | `win-dbg` | Debug build | x64 | Ninja | Tests enabled |
-| `win-dbg-v` | Debug build (verbose) | x64 | Ninja | Extra warnings |
 | `win-rel` | Release build | x64 | Ninja | LTO enabled |
 | `win-dev` | Development build | x64 | Ninja | ROM tests enabled |
 | `win-ai` | AI + gRPC dev | x64 | Ninja | Agent UI + automation |
 | `win-z3ed` | z3ed CLI | x64 | Ninja | CLI stack only |
 | `win-arm` | Debug ARM64 | ARM64 | Ninja | |
-| `win-arm-rel` | Release ARM64 | ARM64 | Ninja | |
 | `win-vs-dbg` | Debug build | x64 | Visual Studio | |
 | `win-vs-rel` | Release build | x64 | Visual Studio | |
 | `win-vs-ai` | AI + gRPC dev | x64 | Visual Studio | |
-| `win-sdl3` | SDL3 build | x64 | Ninja | Experimental |
 | `win-test` | Fast test build | x64 | Ninja | RelWithDebInfo |
 
 ### Linux Presets
@@ -97,7 +92,6 @@ cmake --build --preset win-arm
 | `lin-rel` | Release build | GCC/Clang | LTO enabled |
 | `lin-dev` | Development build | GCC/Clang | ROM tests enabled |
 | `lin-ai` | AI + gRPC dev | GCC/Clang | Agent UI + automation |
-| `lin-sdl3` | SDL3 build | GCC/Clang | Experimental |
 | `lin-test` | Fast test build | GCC/Clang | RelWithDebInfo |
 
 ### CI Presets
@@ -115,7 +109,6 @@ cmake --build --preset win-arm
 |--------|-------------|
 | `wasm-debug` | WebAssembly debug build |
 | `wasm-release` | WebAssembly release build |
-| `wasm-crash-repro` | Minimal repro build |
 | `wasm-ai` | WebAssembly AI build |
 
 ### Test Presets
@@ -131,9 +124,6 @@ Run with `ctest --preset <name>`.
 | `fast` | macOS fast test preset |
 | `fast-win` | Windows fast test preset |
 | `fast-lin` | Linux fast test preset |
-| `stable-ai` | Stable tests against `ci-windows-ai` |
-| `unit-ai` | Unit tests against `ci-windows-ai` |
-| `integration-ai` | Integration tests against `ci-windows-ai` |
 
 ## Warning Control
 
@@ -141,7 +131,7 @@ By default, all presets suppress compiler warnings with `-w` for a cleaner build
 
 ### To Enable Verbose Warnings:
 
-1. Use a preset with `-v` suffix (e.g., `mac-dbg-v`, `win-dbg-v`)
+1. Use a preset with `-v` suffix (e.g., `mac-dbg-v`, `lin-dbg-v`)
 2. Or set `YAZE_SUPPRESS_WARNINGS=OFF` manually:
    ```bash
    cmake --preset mac-dbg -DYAZE_SUPPRESS_WARNINGS=OFF
@@ -156,7 +146,7 @@ By default, all presets suppress compiler warnings with `-w` for a cleaner build
 
 ### Windows
 - **x64**: `win-dbg`, `win-rel`, `win-ai`, etc.
-- **ARM64**: `win-arm`, `win-arm-rel`
+- **ARM64**: `win-arm`
 
 ## Build Directories
 

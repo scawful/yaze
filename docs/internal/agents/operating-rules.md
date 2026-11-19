@@ -105,3 +105,38 @@ disagrees, this page wins; fix the older page or link here.
 4. Code must not assume POSIX: use `std::filesystem` for paths, no hardcoded
    `/` separators or case-sensitive file lookups, and no shell-only build steps
    without a PowerShell or CMake equivalent.
+
+## 7. Zero-Leak Naming Rule
+
+yaze is a general-purpose ALTTP ROM studio. It supports the full 192-map special
+overworld (`$00`-`$BF`) and expanded entity tables. Hack content is data in a
+ROM, not a second product baked into the editor core.
+
+Do not introduce new hack-specific names in `src/zelda3/`, `src/rom/`, or
+`src/core/`. That includes `Lyra*`, `Oracle*`, `OOS*`, and `kOracle*`. Name the
+capability, not the hack:
+
+| Use | Do not add |
+|---|---|
+| `SpecialOverworld*` | `Lyra*` |
+| `ExpandedOverworld*` | `Oracle*` / `OOS*` for a map or table feature |
+| `ExpandedRomDirectory` | a hack title as a directory API |
+| `HackManifest*` | `kOracle*` constants |
+
+Existing identifiers stay until a dedicated rename. New types, files, constants,
+and comments in those three trees follow this rule. Hack-specific UI may live
+outside those trees when it is clearly a presentation layer, and it still calls
+the generic core names.
+
+## 8. Shared build hygiene
+
+1. Warm builds use two shared slots, not a new tree per task:
+   `YAZE_BUILD_DIR=~/src/hobby/yaze-builds/slot-1` or `slot-2`.
+   Pass that variable to `scripts/agent_build.sh`. One writer per slot.
+2. The shared compiler cache budget is ccache at 30 GiB. Do not point a slot
+   at another checkout's CMake cache, and do not shrink or retarget ccache
+   as part of a task.
+3. Heavy builds and Windows test runs go to the build box:
+   `scripts/remote/mm-test.sh <branch>` (SSH alias `mm`). Exit codes: 0 pass,
+   1 tests, 2 build, 3 setup. Run it in the background. Local macOS builds
+   still follow section 1 (`quiet-build`, no `/tmp/oos-heavy.lock`).

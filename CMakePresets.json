@@ -12,30 +12,18 @@
     }
   ],
   "buildPresets": [
-  {
-    "displayName": "Developer Build (Default, no gRPC/AI/tests)",
-    "jobs": 1,
-    "name": "dev",
-    "configurePreset": "dev"
-  },
-  {
-    "displayName": "Dev (AI + Tests)",
-    "jobs": 1,
-    "name": "dev-test-ai",
-    "configurePreset": "dev-test-ai"
-  },
-  {
-    "displayName": "Dev (gRPC from source)",
-    "jobs": 1,
-    "name": "dev-grpc",
-    "configurePreset": "dev-grpc"
-  },
-  {
-    "displayName": "Dev (Sys gRPC)",
-    "jobs": 1,
-    "name": "dev-system-grpc",
-    "configurePreset": "dev-system-grpc"
-  },
+    {
+      "displayName": "Developer Build (Default, no gRPC/AI/tests)",
+      "jobs": 1,
+      "name": "dev",
+      "configurePreset": "dev"
+    },
+    {
+      "displayName": "Dev (AI + Tests)",
+      "jobs": 1,
+      "name": "dev-test-ai",
+      "configurePreset": "dev-test-ai"
+    },
     {
       "displayName": "CI Build",
       "jobs": 4,
@@ -87,12 +75,6 @@
       "configurePreset": "wasm-ai"
     },
     {
-      "displayName": "WASM Crash Repro",
-      "jobs": 4,
-      "name": "wasm-crash-repro",
-      "configurePreset": "wasm-crash-repro"
-    },
-    {
       "displayName": "CI Build - Linux",
       "jobs": 4,
       "name": "ci-linux",
@@ -119,34 +101,10 @@
       "configurePreset": "ci-windows-ai"
     },
     {
-      "displayName": "Coverage Build",
-      "jobs": 4,
-      "name": "coverage",
-      "configurePreset": "coverage"
-    },
-    {
       "displayName": "Sanitizer Build",
       "jobs": 4,
       "name": "sanitizer",
       "configurePreset": "sanitizer"
-    },
-  {
-    "displayName": "macOS ASan (Debug)",
-    "jobs": 4,
-    "name": "mac-asan",
-    "configurePreset": "mac-asan"
-  },
-  {
-    "displayName": "macOS UBSan (Debug)",
-    "jobs": 4,
-    "name": "mac-ubsan",
-    "configurePreset": "mac-ubsan"
-  },
-    {
-      "displayName": "Verbose Build",
-      "jobs": 4,
-      "name": "verbose",
-      "configurePreset": "verbose"
     },
     {
       "displayName": "Windows Debug Build",
@@ -154,13 +112,6 @@
       "jobs": 4,
       "name": "win-dbg",
       "configurePreset": "win-dbg"
-    },
-    {
-      "displayName": "Windows Debug Verbose Build",
-      "configuration": "Debug",
-      "jobs": 4,
-      "name": "win-dbg-v",
-      "configurePreset": "win-dbg-v"
     },
     {
       "displayName": "Windows Release Build",
@@ -209,13 +160,6 @@
       "configurePreset": "win-arm"
     },
     {
-      "displayName": "Windows ARM64 Release Build",
-      "configuration": "Release",
-      "jobs": 4,
-      "name": "win-arm-rel",
-      "configurePreset": "win-arm-rel"
-    },
-    {
       "displayName": "Windows Debug Build (Visual Studio)",
       "configuration": "Debug",
       "jobs": 4,
@@ -257,20 +201,20 @@
       "name": "mac-rel",
       "configurePreset": "mac-rel"
     },
-  {
-    "displayName": "macOS Development Build",
-    "configuration": "Debug",
-    "jobs": 1,
-    "name": "mac-dev",
-    "configurePreset": "mac-dev"
-  },
-  {
-    "displayName": "macOS Lean Editor Build",
-    "configuration": "Debug",
-    "jobs": 4,
-    "name": "mac-editor",
-    "configurePreset": "mac-editor"
-  },
+    {
+      "displayName": "macOS Development Build",
+      "configuration": "Debug",
+      "jobs": 1,
+      "name": "mac-dev",
+      "configurePreset": "mac-dev"
+    },
+    {
+      "displayName": "macOS Lean Editor Build",
+      "configuration": "Debug",
+      "jobs": 4,
+      "name": "mac-editor",
+      "configurePreset": "mac-editor"
+    },
     {
       "displayName": "Mac AI Dev",
       "configuration": "Debug",
@@ -300,13 +244,6 @@
       "configurePreset": "mac-uni"
     },
     {
-      "displayName": "macOS SDL3 Build",
-      "configuration": "Debug",
-      "jobs": 4,
-      "name": "mac-sdl3",
-      "configurePreset": "mac-sdl3"
-    },
-    {
       "displayName": "iOS Debug Build (device)",
       "jobs": 4,
       "name": "ios-debug",
@@ -323,20 +260,6 @@
       "jobs": 4,
       "name": "ios-release",
       "configurePreset": "ios-release"
-    },
-    {
-      "displayName": "Windows SDL3 Build",
-      "configuration": "Debug",
-      "jobs": 4,
-      "name": "win-sdl3",
-      "configurePreset": "win-sdl3"
-    },
-    {
-      "displayName": "Linux SDL3 Build",
-      "configuration": "Debug",
-      "jobs": 4,
-      "name": "lin-sdl3",
-      "configurePreset": "lin-sdl3"
     },
     {
       "displayName": "Lin Debug",
@@ -496,24 +419,6 @@
       "description": "Run stable integration tests against the mac-ai build"
     },
     {
-      "displayName": "Quick Tests (macOS)",
-      "name": "mac-ai-quick",
-      "configurePreset": "mac-ai",
-      "filter": {
-        "include": {
-          "label": "^quick$"
-        }
-      },
-      "output": {
-        "outputOnFailure": true,
-        "shortProgress": true
-      },
-      "execution": {
-        "jobs": 4
-      },
-      "description": "Run quick labeled suites against the mac-ai build"
-    },
-    {
       "displayName": "Quick Unit Tests (macOS)",
       "name": "mac-ai-quick-unit",
       "configurePreset": "mac-ai",
@@ -530,24 +435,6 @@
         "jobs": 4
       },
       "description": "Run quick unit suite against the mac-ai build"
-    },
-    {
-      "displayName": "Quick Core Unit Tests (macOS)",
-      "name": "mac-ai-quick-core",
-      "configurePreset": "mac-ai",
-      "filter": {
-        "include": {
-          "label": "^fast_unit_core$"
-        }
-      },
-      "output": {
-        "outputOnFailure": true,
-        "shortProgress": true
-      },
-      "execution": {
-        "jobs": 4
-      },
-      "description": "Run quick core unit suite against the mac-ai build"
     },
     {
       "displayName": "Quick Editor Unit Tests (macOS)",
@@ -671,39 +558,6 @@
         "jobs": 4
       },
       "description": "Quick iteration test preset with optimized build"
-    },
-    {
-      "filter": {
-        "include": {
-          "label": "^stable$"
-        }
-      },
-      "displayName": "Stable Tests (Agent Stack)",
-      "name": "stable-ai",
-      "configurePreset": "ci-windows-ai",
-      "description": "Run stable tests against the ci-windows-ai preset"
-    },
-    {
-      "filter": {
-        "include": {
-          "label": "^unit$"
-        }
-      },
-      "displayName": "Unit Tests (Agent Stack)",
-      "name": "unit-ai",
-      "configurePreset": "ci-windows-ai",
-      "description": "Run unit tests against the ci-windows-ai preset"
-    },
-    {
-      "filter": {
-        "include": {
-          "label": "^integration$"
-        }
-      },
-      "displayName": "Integration Tests (Agent Stack)",
-      "name": "integration-ai",
-      "configurePreset": "ci-windows-ai",
-      "description": "Run integration tests against the ci-windows-ai preset"
     }
   ],
   "configurePresets": [
@@ -914,25 +768,6 @@
       "description": "Dev build with AI features and test suites enabled"
     },
     {
-      "inherits": "dev",
-      "cacheVariables": {
-        "YAZE_ENABLE_GRPC": "ON",
-        "YAZE_PREFER_SYSTEM_GRPC": "OFF"
-      },
-      "displayName": "Developer Build (gRPC from source)",
-      "name": "dev-grpc",
-      "description": "Dev build with gRPC enabled (builds from source)"
-    },
-    {
-      "inherits": "dev-grpc",
-      "cacheVariables": {
-        "YAZE_PREFER_SYSTEM_GRPC": "ON"
-      },
-      "displayName": "Developer Build (System gRPC)",
-      "name": "dev-system-grpc",
-      "description": "Full development build using system gRPC/protobuf/abseil"
-    },
-    {
       "inherits": "base",
       "cacheVariables": {
         "YAZE_ENABLE_AI": "ON",
@@ -1077,18 +912,6 @@
       "name": "wasm-smoke"
     },
     {
-      "inherits": "wasm-release",
-      "cacheVariables": {
-        "CMAKE_EXE_LINKER_FLAGS": "-pthread -s USE_SDL=2 -s USE_FREETYPE=1 -s USE_PTHREADS=1 -s PTHREAD_POOL_SIZE=4 -s PTHREAD_POOL_SIZE_STRICT=0 -s PTHREAD_POOL_DELAY_LOAD=1 -s NO_DISABLE_EXCEPTION_CATCHING -s FORCE_FILESYSTEM=1 -O3 -s ASSERTIONS=0 -s SAFE_HEAP=1 -s OFFSCREENCANVAS_SUPPORT=1 -s ASYNCIFY -s ASYNCIFY_STACK_SIZE=1048576 -s ASYNCIFY_IMPORTS=['idb_open_database','idb_save_binary','idb_load_binary','idb_save_string','idb_load_string','idb_delete_entry','idb_list_keys','idb_get_storage_usage','mq_save_queue','mq_load_queue','mq_clear_queue'] -lidbfs.js --preload-file ${sourceDir}/assets@/assets",
-        "CMAKE_CXX_FLAGS": "-pthread -s USE_SDL=2 -s USE_FREETYPE=1 -s USE_PTHREADS=1 -s ALLOW_MEMORY_GROWTH=1 -s NO_DISABLE_EXCEPTION_CATCHING -O3 -s ASSERTIONS=0 -s SAFE_HEAP=1 -msimd128 -s ASYNCIFY",
-        "CMAKE_C_FLAGS": "-pthread -s USE_PTHREADS=1 -O3 -s ASSERTIONS=0 -s SAFE_HEAP=1 -s ASYNCIFY"
-      },
-      "displayName": "WASM Crash Repro",
-      "description": "Sanitized release build for crash reproduction",
-      "binaryDir": "${sourceDir}/build/presets/${presetName}",
-      "name": "wasm-crash-repro"
-    },
-    {
       "cacheVariables": {
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "YAZE_BUILD_AGENT_UI": "ON",
@@ -1207,18 +1030,6 @@
     {
       "inherits": "dev",
       "cacheVariables": {
-        "CMAKE_EXE_LINKER_FLAGS": "--coverage",
-        "CMAKE_CXX_FLAGS": "--coverage -g -O0",
-        "YAZE_ENABLE_COVERAGE": "ON",
-        "CMAKE_C_FLAGS": "--coverage -g -O0"
-      },
-      "displayName": "Coverage Build",
-      "name": "coverage",
-      "description": "Debug build with code coverage"
-    },
-    {
-      "inherits": "dev",
-      "cacheVariables": {
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address",
         "CMAKE_CXX_FLAGS": "-fsanitize=address -fno-omit-frame-pointer -g",
         "YAZE_ENABLE_SANITIZERS": "ON",
@@ -1227,49 +1038,6 @@
       "displayName": "Sanitizer Build",
       "name": "sanitizer",
       "description": "Debug build with AddressSanitizer"
-    },
-    {
-      "inherits": "mac-dev",
-      "cacheVariables": {
-        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address",
-        "CMAKE_CXX_FLAGS": "-fsanitize=address -fno-omit-frame-pointer -g",
-        "YAZE_ENABLE_SANITIZERS": "ON",
-        "CMAKE_C_FLAGS": "-fsanitize=address -fno-omit-frame-pointer -g"
-      },
-      "displayName": "macOS ASan (Debug)",
-      "name": "mac-asan",
-      "condition": {
-        "type": "equals",
-        "rhs": "Darwin",
-        "lhs": "${hostSystemName}"
-      },
-      "description": "macOS Debug build with AddressSanitizer"
-    },
-    {
-      "inherits": "mac-dev",
-      "cacheVariables": {
-        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=undefined",
-        "CMAKE_CXX_FLAGS": "-fsanitize=undefined -fno-omit-frame-pointer -g",
-        "YAZE_ENABLE_SANITIZERS": "ON",
-        "CMAKE_C_FLAGS": "-fsanitize=undefined -fno-omit-frame-pointer -g"
-      },
-      "displayName": "macOS UBSan (Debug)",
-      "name": "mac-ubsan",
-      "condition": {
-        "type": "equals",
-        "rhs": "Darwin",
-        "lhs": "${hostSystemName}"
-      },
-      "description": "macOS Debug build with UndefinedBehaviorSanitizer"
-    },
-    {
-      "inherits": "dev",
-      "cacheVariables": {
-        "YAZE_SUPPRESS_WARNINGS": "OFF"
-      },
-      "displayName": "Verbose Build",
-      "name": "verbose",
-      "description": "Development build with all warnings"
     },
     {
       "inherits": "windows-base",
@@ -1286,15 +1054,6 @@
       "displayName": "Windows Debug (Ninja)",
       "name": "win-dbg",
       "description": "Debug build for Windows with Ninja generator"
-    },
-    {
-      "inherits": "win-dbg",
-      "cacheVariables": {
-        "YAZE_SUPPRESS_WARNINGS": "OFF"
-      },
-      "displayName": "Windows Debug Verbose",
-      "name": "win-dbg-v",
-      "description": "Debug build with verbose warnings"
     },
     {
       "inherits": "windows-base",
@@ -1387,20 +1146,6 @@
         "strategy": "external"
       },
       "name": "win-arm"
-    },
-    {
-      "inherits": "win-arm",
-      "cacheVariables": {
-        "YAZE_BUILD_AGENT_UI": "OFF",
-        "YAZE_BUILD_TESTS": "OFF",
-        "CMAKE_BUILD_TYPE": "Release",
-        "YAZE_ENABLE_REMOTE_AUTOMATION": "OFF",
-        "YAZE_ENABLE_LTO": "ON",
-        "YAZE_ENABLE_AI_RUNTIME": "OFF"
-      },
-      "displayName": "Windows ARM64 Release",
-      "name": "win-arm-rel",
-      "description": "Release build for Windows ARM64"
     },
     {
       "inherits": "windows-vs-base",
@@ -1653,48 +1398,6 @@
         "lhs": "${hostSystemName}"
       },
       "description": "Universal binary for macOS (ARM64 + x86_64)"
-    },
-    {
-      "inherits": "mac-dbg",
-      "cacheVariables": {
-        "YAZE_USE_SDL3": "ON"
-      },
-      "displayName": "macOS SDL3 (Experimental)",
-      "name": "mac-sdl3",
-      "condition": {
-        "type": "equals",
-        "rhs": "Darwin",
-        "lhs": "${hostSystemName}"
-      },
-      "description": "Debug build with experimental SDL3 support"
-    },
-    {
-      "inherits": "win-dbg",
-      "cacheVariables": {
-        "YAZE_USE_SDL3": "OFF"
-      },
-      "displayName": "Windows SDL3 (Experimental)",
-      "name": "win-sdl3",
-      "condition": {
-        "type": "equals",
-        "rhs": "Windows",
-        "lhs": "${hostSystemName}"
-      },
-      "description": "Debug build with experimental SDL3 support"
-    },
-    {
-      "inherits": "lin-dbg",
-      "cacheVariables": {
-        "YAZE_USE_SDL3": "ON"
-      },
-      "displayName": "Linux SDL3 (Experimental)",
-      "name": "lin-sdl3",
-      "condition": {
-        "type": "equals",
-        "rhs": "Linux",
-        "lhs": "${hostSystemName}"
-      },
-      "description": "Debug build with experimental SDL3 support"
     },
     {
       "inherits": "base",
