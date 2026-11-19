@@ -447,14 +447,19 @@ TEST(OverworldAreaRenderTest, VanillaAnimatedSheetAndOverlays) {
 }
 
 TEST(OverworldAreaRenderTest, SubscreenOverlayClassification) {
+  EXPECT_EQ(SubscreenOverlayScreen(0x0094), 0x94);
   EXPECT_EQ(SubscreenOverlayScreen(0x0095), 0x95);
   EXPECT_EQ(SubscreenOverlayScreen(0x009F), 0x9F);
   EXPECT_EQ(SubscreenOverlayScreen(0x00FF), -1);
   EXPECT_EQ(SubscreenOverlayScreen(0x0000), -1);
+  EXPECT_TRUE(IsBackgroundSubscreenOverlay(0x0094));
   EXPECT_TRUE(IsBackgroundSubscreenOverlay(0x0095));
   EXPECT_TRUE(IsBackgroundSubscreenOverlay(0x0096));
   EXPECT_TRUE(IsBackgroundSubscreenOverlay(0x009C));
+  EXPECT_FALSE(IsBackgroundSubscreenOverlay(0x0093));
+  EXPECT_FALSE(IsBackgroundSubscreenOverlay(0x0097));
   EXPECT_FALSE(IsBackgroundSubscreenOverlay(0x009D));
+  EXPECT_FALSE(IsBackgroundSubscreenOverlay(0x009E));
   EXPECT_FALSE(IsBackgroundSubscreenOverlay(0x009F));
 }
 

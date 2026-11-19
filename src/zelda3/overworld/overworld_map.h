@@ -219,8 +219,11 @@ inline int SubscreenOverlayScreen(uint16_t overlay_id) {
 /// True for overlays the game places behind the area (sky, pyramid, lava):
 /// they show only through backdrop (color 0) pixels. Other overlays (fog,
 /// curtains, canopy, rain) sit in front of the area.
+/// Includes 0x0094 for Oracle's Sky clouds backdrop, which draws behind BG2
+/// via TM=$16, TS=$01, CGWSEL=$82, CGADSUB=$60.
 inline bool IsBackgroundSubscreenOverlay(uint16_t overlay_id) {
-  return overlay_id == 0x0095 || overlay_id == 0x0096 || overlay_id == 0x009C;
+  return overlay_id == 0x0094 || overlay_id == 0x0095 || overlay_id == 0x0096 ||
+         overlay_id == 0x009C;
 }
 
 /// True when an overworld bitmap pixel shows the backdrop (area BG color).
