@@ -158,7 +158,7 @@ TEST_F(RoomCollisionTest, UndecodableHookFallsBackToVanillaTables) {
 }
 
 // Oracle tile type names follow the same $0E:942A hook signal.
-TEST_F(RoomCollisionTest, TileTypeNameSetIsOracleOnlyForDecodedHook) {
+TEST_F(RoomCollisionTest, TileTypeNameSetIsCustomHookOnlyForDecodedHook) {
   EXPECT_EQ(DetectTileTypeNameSet(rom_), TileTypeNameSet::kVanilla);
 
   std::vector<uint8_t> data(rom_.vector());
@@ -172,7 +172,7 @@ TEST_F(RoomCollisionTest, TileTypeNameSetIsOracleOnlyForDecodedHook) {
   PutLoadCustomTileTypes(data, 0x0F0000, 0x9000, 0x9030);  // $1E:8000
   Rom hooked;
   ASSERT_TRUE(hooked.LoadFromData(data).ok());
-  EXPECT_EQ(DetectTileTypeNameSet(hooked), TileTypeNameSet::kOracleOfSecrets);
+  EXPECT_EQ(DetectTileTypeNameSet(hooked), TileTypeNameSet::kCustomHook);
 }
 
 TEST_F(RoomCollisionTest, BasicPassAddsFlipBitsOnlyToTypes10To1B) {

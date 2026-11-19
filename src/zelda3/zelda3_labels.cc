@@ -527,11 +527,10 @@ const std::vector<std::string>& Zelda3Labels::GetTileTypeNames() {
   return tile_names;
 }
 
-// Oracle of Secrets tile types, allocated 2026-10-25 (Oracle handoff
-// tile_type_slot_map_2026-10-25, CUSTOM_TILE_TYPE_CANDIDATES.md section 4).
+// Custom relocated tile types (hack-extended TILEATTR meanings).
 // Minecart names follow Sprites/Objects/minecart.asm and switch_track.asm and
 // the TrackTileType enum in zelda3/dungeon/track_collision_generator.h.
-const char* Zelda3Labels::GetOracleTileTypeName(uint8_t value) {
+const char* Zelda3Labels::GetCustomHookTileTypeName(uint8_t value) {
   switch (value) {
     case 0x0E:
       return "Ice rod frozen floor";
@@ -605,17 +604,17 @@ const std::vector<std::string>& Zelda3Labels::GetTileTypeNames(
   if (set == TileTypeNameSet::kVanilla) {
     return GetTileTypeNames();
   }
-  static const std::vector<std::string> oracle_names = [] {
+  static const std::vector<std::string> custom_names = [] {
     std::vector<std::string> names = GetTileTypeNames();
     for (size_t value = 0; value < names.size(); ++value) {
       if (const char* name =
-              GetOracleTileTypeName(static_cast<uint8_t>(value))) {
+              GetCustomHookTileTypeName(static_cast<uint8_t>(value))) {
         names[value] = name;
       }
     }
     return names;
   }();
-  return oracle_names;
+  return custom_names;
 }
 
 // Convert all labels to structured map for project embedding

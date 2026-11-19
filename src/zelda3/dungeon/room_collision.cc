@@ -1404,7 +1404,7 @@ CustomTileTypeTable ResolveCustomTileTypeTable(const Rom& rom) {
 
 TileTypeNameSet DetectTileTypeNameSet(const Rom& rom) {
   return ResolveCustomTileTypeTable(rom).source == CustomTileTypeSource::kHook
-             ? TileTypeNameSet::kOracleOfSecrets
+             ? TileTypeNameSet::kCustomHook
              : TileTypeNameSet::kVanilla;
 }
 
