@@ -11,6 +11,7 @@
 #include "app/editor/overworld/tile16/tile16_editor_action_state.h"
 #include "app/editor/overworld/tile16/tile16_editor_shortcuts.h"
 #include "app/editor/overworld/tile16/tile8_source_interaction.h"
+#include "app/editor/overworld/ui/ui_constants.h"
 #include "app/gfx/backend/irenderer.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/debug/performance/performance_profiler.h"
@@ -150,7 +151,8 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
   ImGui::Separator();
 
   const int total_tiles =
-      zelda3::ComputeTile16Count(session_.tile16_blockset());
+      std::min(zelda3::ComputeTile16Count(session_.tile16_blockset()),
+               session_.editable_tile16_count());
   const float layout_width = ImGui::GetContentRegionAvail().x;
   const bool compact_layout = layout_width < 900.0f;
   const int layout_columns = compact_layout ? 1 : 2;
@@ -746,6 +748,10 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
             "Use Undo/Redo to revise edits and Save to write the ROM.");
       }
     }
+    if (!last_history_message_.empty()) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("| %s", last_history_message_.c_str());
+    }
 
     if (ImGui::BeginTable("##Tile16CompactActions", columns,
                           ImGuiTableFlags_SizingStretchProp)) {
@@ -759,28 +765,30 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
       };
 
       next_action_cell();
-      if (!session_.CanUndo()) {
-        ImGui::BeginDisabled();
-      }
+      const bool can_undo = session_.CanUndo();
+      const std::string undo_step = session_.UndoDescription();
+      ImGui::BeginDisabled(!can_undo);
       if (ImGui::Button(tr("Undo"),
                         ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
         action_status = Undo();
       }
-      if (!session_.CanUndo()) {
-        ImGui::EndDisabled();
+      if (can_undo && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Undo: %s", undo_step.c_str());
       }
+      ImGui::EndDisabled();
 
       next_action_cell();
-      if (!session_.CanRedo()) {
-        ImGui::BeginDisabled();
-      }
+      const bool can_redo = session_.CanRedo();
+      const std::string redo_step = session_.RedoDescription();
+      ImGui::BeginDisabled(!can_redo);
       if (ImGui::Button(tr("Redo"),
                         ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
         action_status = Redo();
       }
-      if (!session_.CanRedo()) {
-        ImGui::EndDisabled();
+      if (can_redo && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Redo: %s", redo_step.c_str());
       }
+      ImGui::EndDisabled();
 
       next_action_cell();
       const char* advanced_label = *show_advanced_controls
@@ -1205,9 +1213,8 @@ void Tile16Editor::DrawTile8UsageOverlay() {
         canvas_pos.y + (tile_y * tile16_display) + (quad_y * quadrant_display));
     const ImVec2 max(min.x + quadrant_display, min.y + quadrant_display);
 
-    // Mirrors ZScream's right-click usage tint (purple, transparent).
-    draw_list->AddRectFilled(min, max, IM_COL32(150, 0, 210, 80));
-    draw_list->AddRect(min, max, IM_COL32(215, 170, 255, 180));
+    draw_list->AddRectFilled(min, max, kTileUsageHighlightFill);
+    draw_list->AddRect(min, max, kTileUsageHighlightEdge);
   }
 }
 

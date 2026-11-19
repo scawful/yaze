@@ -55,7 +55,7 @@ absl::Status Tile16Editor::Initialize(
   tile8_source_canvas_.InitializeDefaults();
 
   blockset_selector_.AttachCanvas(&blockset_canvas_);
-  blockset_selector_.SetTileCount(zelda3::kNumTile16Individual);
+  blockset_selector_.SetTileCount(session_.editable_tile16_count());
 
   tile16_edit_canvas_.SetAutoResize(false);
   tile8_source_canvas_.SetAutoResize(false);
@@ -331,6 +331,20 @@ absl::Status Tile16Editor::LoadLayoutFromScratch(int slot) {
     }
   }
   selection_start_tile_ = session_.current_tile16();
+  return absl::OkStatus();
+}
+
+absl::Status Tile16Editor::Undo() {
+  const std::string step = session_.UndoDescription();
+  RETURN_IF_ERROR(session_.Undo());
+  last_history_message_ = absl::StrFormat("Undid: %s", step);
+  return absl::OkStatus();
+}
+
+absl::Status Tile16Editor::Redo() {
+  const std::string step = session_.RedoDescription();
+  RETURN_IF_ERROR(session_.Redo());
+  last_history_message_ = absl::StrFormat("Redid: %s", step);
   return absl::OkStatus();
 }
 

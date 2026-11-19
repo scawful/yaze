@@ -16,6 +16,8 @@
 #include "app/gui/layout/adaptive_sheet_layout.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "imgui/imgui.h"
+#include "zelda3/overworld/overworld_entrance.h"
+#include "zelda3/overworld/overworld_exit.h"
 #include "zelda3/overworld/tile16_usage_index.h"
 
 namespace yaze {
@@ -103,6 +105,8 @@ class OverworldCanvasRenderer {
   void CancelEntityDrag() {
     entity_drag_origin_.reset();
     entity_drag_position_.reset();
+    entity_drag_entrance_.reset();
+    entity_drag_exit_.reset();
     entity_drag_world_ = 0;
     entity_drag_moved_ = false;
   }
@@ -116,6 +120,8 @@ class OverworldCanvasRenderer {
   void DrawOverworldMaps();
   void DrawUnifiedBlockChrome(const gui::CanvasRuntime& canvas_rt,
                               const class OverworldCanvasLayout& layout);
+  /// Tints every placement of the current Tile16 on the visible maps.
+  void DrawTile16PlacementHighlights();
   void DrawMapWithAreaLayers(int map_index, int map_x, int map_y, float scale);
 
   // Subscreen overlay layer per map (sky, fog, lava, canopy, rain), built in
@@ -173,6 +179,9 @@ class OverworldCanvasRenderer {
   OverworldEditor* editor_;  ///< Non-owning pointer to the parent editor
   std::optional<ImVec2> entity_drag_origin_;
   std::optional<ImVec2> entity_drag_position_;
+  // Full row before a canvas drag, so release can commit one Undo action.
+  std::optional<zelda3::OverworldEntrance> entity_drag_entrance_;
+  std::optional<zelda3::OverworldExit> entity_drag_exit_;
   int entity_drag_world_ = 0;
   bool entity_drag_moved_ = false;
   gui::AdaptiveSheetScaleMode tile16_scale_mode_ =
@@ -191,6 +200,7 @@ class OverworldCanvasRenderer {
   Tile16UsageScope tile16_scope_ = Tile16UsageScope::kAllMaps;
   int tile16_scope_area_ = 0;
   bool tile16_hide_unused_ = false;
+  bool highlight_tile16_uses_ = false;
   bool tile16_order_dirty_ = true;
   bool tile16_grid_hovered_ = false;
   Tile16SelectorRange tile16_range_;

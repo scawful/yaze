@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <set>
 
+#include "absl/strings/str_format.h"
 #include "app/editor/core/undo_action.h"
 #include "app/gfx/resource/arena.h"
 #include "util/macro.h"
@@ -48,7 +49,9 @@ class Tile16DefinitionEditAction final : public UndoAction {
   std::string Description() const override {
     if (!description_.empty())
       return description_;
-    return before_.size() == 1 ? "Edit Tile16 definition" : "Edit Tile16 stamp";
+    if (before_.size() == 1)
+      return absl::StrFormat("Edit Tile16 0x%03X", before_.front().tile_id);
+    return absl::StrFormat("Edit %zu Tile16 definitions", before_.size());
   }
   size_t MemoryUsage() const override {
     return (before_.size() + after_.size()) * sizeof(Tile16Commit);
@@ -156,7 +159,7 @@ absl::Status Tile16EditSession::ApplyDefinitions(
   std::vector<gfx::Bitmap> bitmaps(definitions.size());
   for (size_t i = 0; i < definitions.size(); ++i) {
     const auto& edit = definitions[i];
-    if (edit.tile_id < 0 || edit.tile_id >= zelda3::kNumTile16Individual ||
+    if (edit.tile_id < 0 || edit.tile_id >= editable_tile16_count_ ||
         (document_definitions_ &&
          edit.tile_id >= static_cast<int>(document_definitions_->size()))) {
       return absl::OutOfRangeError("Tile16 edit is outside the document");
@@ -219,7 +222,7 @@ absl::Status Tile16EditSession::ValidateDefinitionImport(
   }
   std::set<std::pair<std::optional<int>, int>> destinations;
   for (const auto& edit : definitions) {
-    if (edit.tile_id < 0 || edit.tile_id >= zelda3::kNumTile16Individual ||
+    if (edit.tile_id < 0 || edit.tile_id >= editable_tile16_count_ ||
         (document_definitions_ &&
          edit.tile_id >= static_cast<int>(document_definitions_->size()))) {
       return absl::OutOfRangeError("Tile16 import is outside the document");

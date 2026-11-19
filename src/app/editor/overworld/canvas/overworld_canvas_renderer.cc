@@ -354,6 +354,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
     if (!draw_special_project_terrain) {
       editor_->lyra_canvas_.FinishStroke(editor_->undo_manager_);
     }
+    DrawTile16PlacementHighlights();
     const bool tile_tool = !placing_project_entity &&
                            (editor_->current_mode == EditingMode::DRAW_TILE ||
                             editor_->current_mode == EditingMode::FILL_TILE);
@@ -437,10 +438,20 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
         entity_drag_moved_ = false;
         editor_->is_dragging_entity_ = true;
         editor_->drag_item_snapshot_.reset();
+        entity_drag_entrance_.reset();
+        entity_drag_exit_.reset();
         if (hovered_entity->entity_type_ ==
             zelda3::GameEntity::EntityType::kItem) {
           // Items have snapshot undo; capture before the drag moves it.
           editor_->drag_item_snapshot_ = editor_->CaptureItemUndoSnapshot();
+        } else if (hovered_entity->entity_type_ ==
+                   zelda3::GameEntity::EntityType::kEntrance) {
+          entity_drag_entrance_ =
+              *static_cast<zelda3::OverworldEntrance*>(hovered_entity);
+        } else if (hovered_entity->entity_type_ ==
+                   zelda3::GameEntity::EntityType::kExit) {
+          entity_drag_exit_ =
+              *static_cast<zelda3::OverworldExit*>(hovered_entity);
         }
         if (editor_->dragged_entity_->entity_type_ ==
             zelda3::GameEntity::EntityType::kExit) {
@@ -573,15 +584,36 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
               editor_->dragged_entity_->UpdateMapProperties(
                   EntityMapId(*editor_->dragged_entity_), &editor_->overworld_);
             }
-            if (editor_->drag_item_snapshot_) {
+            bool endpoint_drag = false;
+            if (entity_drag_entrance_ &&
+                editor_->dragged_entity_->entity_type_ ==
+                    zelda3::GameEntity::EntityType::kEntrance) {
+              auto* entrance = static_cast<zelda3::OverworldEntrance*>(
+                  editor_->dragged_entity_);
+              const auto after = *entrance;
+              *entrance = *entity_drag_entrance_;
+              editor_->status_.Update(
+                  editor_->ApplyEntranceEdit(entrance, after));
+              endpoint_drag = true;
+            } else if (entity_drag_exit_ &&
+                       editor_->dragged_entity_->entity_type_ ==
+                           zelda3::GameEntity::EntityType::kExit) {
+              auto* exit =
+                  static_cast<zelda3::OverworldExit*>(editor_->dragged_entity_);
+              const auto after = *exit;
+              *exit = *entity_drag_exit_;
+              editor_->status_.Update(editor_->ApplyExitEdit(exit, after));
+              endpoint_drag = true;
+            } else if (editor_->drag_item_snapshot_) {
               // No-op if the item ended where it started.
               editor_->PushItemUndoAction(
                   std::move(*editor_->drag_item_snapshot_),
                   "Move overworld item");
             }
-            // TODO(overworld): entrances and exits have no undo action
-            // yet; their drags only mark the ROM dirty.
-            editor_->rom_->set_dirty(true);
+            // Entrance and exit release goes through Apply*Edit, which records
+            // one Undo step and marks the ROM dirty only when the row changes.
+            if (!endpoint_drag && editor_->rom_)
+              editor_->rom_->set_dirty(true);
           }
         }
         editor_->drag_item_snapshot_.reset();
@@ -840,6 +872,63 @@ void OverworldCanvasRenderer::DrawOverworldMaps() {
                              end_angle, 12);
         draw_list->PathStroke(ImGui::GetColorU32(theme.status_active), 0,
                               2.5f * scale);
+      }
+    }
+  }
+}
+
+void OverworldCanvasRenderer::DrawTile16PlacementHighlights() {
+  if (!highlight_tile16_uses_) {
+    return;
+  }
+  float scale = editor_->ow_map_canvas_.global_scale();
+  if (scale <= 0.0f)
+    scale = 1.0f;
+  ImDrawList* draw_list = ImGui::GetWindowDrawList();
+  const ImVec2 clip_min = draw_list->GetClipRectMin();
+  const ImVec2 clip_max = draw_list->GetClipRectMax();
+  const ImVec2 canvas_origin(editor_->ow_map_canvas_.zero_point().x +
+                                 editor_->ow_map_canvas_.scrolling().x,
+                             editor_->ow_map_canvas_.zero_point().y +
+                                 editor_->ow_map_canvas_.scrolling().y);
+  const OverworldCanvasLayout layout = editor_->GetCanvasLayout();
+  const bool unified_layout = layout.IsUnified();
+  const float map_extent = kOverworldMapSize * scale;
+  const float cell = 16.0f * scale;
+  const auto* lyra = editor_->lyra_canvas_.loaded()
+                         ? editor_->lyra_canvas_.document()
+                         : nullptr;
+  const int tile_id = editor_->current_tile16_;
+  const int first_world = unified_layout ? 0 : editor_->current_world_;
+  const int end_world = unified_layout ? kOverworldWorldCount : first_world + 1;
+
+  for (int world = first_world; world < end_world; ++world) {
+    for (int i = 0; i < kOverworldMapsPerWorld; ++i) {
+      const int map_index =
+          OverworldCanvasLayout::MapIdFromLocalIndex(world, i);
+      if (map_index >= editor_->overworld_.inspected_map_count()) {
+        continue;
+      }
+      const ImVec2 map_origin_px = layout.MapOrigin(map_index);
+      const float left = canvas_origin.x + map_origin_px.x * scale;
+      const float top = canvas_origin.y + map_origin_px.y * scale;
+      if (left >= clip_max.x || top >= clip_max.y ||
+          left + map_extent <= clip_min.x || top + map_extent <= clip_min.y) {
+        continue;
+      }
+      const int lyra_index = map_index - core::LyraTerrainDocument::kFirstMap;
+      const auto runs =
+          lyra && lyra_index >= 0 &&
+                  lyra_index < core::LyraTerrainDocument::kMapCount
+              ? zelda3::FindTile16MapPlacements(lyra->maps()[lyra_index],
+                                                tile_id)
+              : zelda3::FindTile16MapPlacements(
+                    editor_->overworld_.GetMapTiles(world), i, tile_id);
+      for (const auto& run : runs) {
+        const ImVec2 run_min(left + run.x * cell, top + run.y * cell);
+        const ImVec2 run_max(run_min.x + run.length * cell, run_min.y + cell);
+        draw_list->AddRectFilled(run_min, run_max, kTileUsageHighlightFill);
+        draw_list->AddRect(run_min, run_max, kTileUsageHighlightEdge);
       }
     }
   }
@@ -1370,6 +1459,18 @@ void OverworldCanvasRenderer::DrawTile16ViewControls() {
   gui::AutoRegisterLastItem("button", "tile16_usage_scope");
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(tr("Maps that usage counts and \"Hide unused\" use"));
+  }
+
+  ImGui::SameLine();
+  if (gui::ToggleButton(ICON_MD_HIGHLIGHT "##Tile16HighlightUses",
+                        highlight_tile16_uses_)) {
+    highlight_tile16_uses_ = !highlight_tile16_uses_;
+  }
+  gui::AutoRegisterLastItem("button", "tile16_highlight_uses");
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        tr("Highlight where Tile16 0x%03X is placed in this world"),
+        editor_->current_tile16_);
   }
 
   ImGui::SetNextWindowSizeConstraints(ImVec2(260.0f, 0.0f),
