@@ -4,12 +4,27 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
+#include "core/planning_ops_index.h"
 #include "core/project_plan.h"
 
 namespace yaze::editor {
+
+enum class PlanningQueueFilter {
+  kOpen = 0,
+  kInProgress,
+  kReady,
+  kHeld,
+  kAll,
+};
+
+// Pure queue filter helper (unit-tested directly without an ImGui frame).
+std::vector<int> FilterPlanningQueueItems(
+    const std::vector<core::PlanningQueueItem>& items,
+    PlanningQueueFilter filter, std::string_view query = {});
 
 // Checks a typed route-step Id before it replaces `current_id`. Rejects an
 // empty (or all-whitespace) Id and an Id another step already uses. Leaving
@@ -46,6 +61,15 @@ class PlanningEditor : public Editor {
 
   void DrawOverview();
   void DrawRoute();
+  void DrawOps();
+
+  // Loads or refreshes the cached planning ops snapshot (locks, queue, review
+  // boards, proposals, checkpoints, expectations, and plan health).
+  absl::Status RefreshOpsSnapshot();
+  const std::optional<core::PlanningOpsSnapshot>& ops_snapshot() const {
+    return ops_snapshot_;
+  }
+  void AskAgentAboutQueueItem(const core::PlanningQueueItem& item);
 
   bool dirty() const { return dirty_; }
   bool HasPendingProjectDraftChanges() const { return dirty_; }
@@ -74,6 +98,12 @@ class PlanningEditor : public Editor {
   void DrawItems();
   void DrawTargets(const std::vector<std::string>& targets, const char* id);
   void OpenTarget(const std::string& target);
+  void EnsureOpsSnapshotFresh();
+  void DrawOpsLocksBanner(const core::PlanningOpsSnapshot& snapshot);
+  void DrawOpsQueueTable(const core::PlanningOpsSnapshot& snapshot);
+  void DrawOpsReviewPulse(const core::PlanningOpsSnapshot& snapshot);
+  void DrawOpsPlanHealth(const core::PlanningOpsSnapshot& snapshot);
+  void OpenAgentWindow(const std::string& window_id);
   void MarkDirty() { dirty_ = true; }
 
   enum class RemovalKind { kNone, kStep, kItem };
@@ -107,6 +137,14 @@ class PlanningEditor : public Editor {
   std::string step_id_edit_;
   std::string step_id_edit_for_;
   std::string step_id_error_;
+
+  // Cached operational snapshot for `planning.ops`.
+  std::optional<core::PlanningOpsSnapshot> ops_snapshot_;
+  std::string ops_snapshot_project_path_;
+  std::string ops_load_error_;
+  bool ops_snapshot_dirty_ = true;
+  PlanningQueueFilter ops_queue_filter_ = PlanningQueueFilter::kOpen;
+  std::string ops_queue_search_;
 };
 
 }  // namespace yaze::editor

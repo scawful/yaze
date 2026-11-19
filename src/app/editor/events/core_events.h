@@ -340,6 +340,34 @@ struct JumpToAssemblySymbolRequestEvent : public Event {
   }
 };
 
+/**
+ * @brief Request to seed the Agent Runner with context and a prompt.
+ *
+ * Published by Planning Ops or Review Desk actions so panels can hand work
+ * items off to the runner without direct controller coupling.
+ */
+struct AgentPromptSeedRequestEvent : public Event {
+  std::string title;
+  std::string context;
+  std::string prompt;
+  bool open_drawer = true;
+  size_t session_id = 0;
+
+  static AgentPromptSeedRequestEvent Create(std::string item_title,
+                                            std::string item_context,
+                                            std::string item_prompt,
+                                            bool open = true,
+                                            size_t session = 0) {
+    AgentPromptSeedRequestEvent e;
+    e.title = std::move(item_title);
+    e.context = std::move(item_context);
+    e.prompt = std::move(item_prompt);
+    e.open_drawer = open;
+    e.session_id = session;
+    return e;
+  }
+};
+
 // =============================================================================
 // UI Action Request Events (activity bar, menus, shortcuts)
 // =============================================================================

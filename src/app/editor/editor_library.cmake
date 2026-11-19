@@ -1,6 +1,7 @@
 set(
   YAZE_APP_EDITOR_SRC
   app/editor/cutscene/ui/window/cutscene_camera_panel.cc
+  app/editor/agent/agent_ui_controller.cc
   app/editor/agent/review_board.cc
   app/editor/agent/ui/review_boards/review_boards_view.cc
   app/editor/code/assembly_editor.cc
@@ -417,10 +418,17 @@ target_include_directories(yaze_editor PUBLIC
   ${PROJECT_BINARY_DIR}
 )
 
-# Link agent runtime only when agent UI panels are enabled.
+# Link agent runtime and modern Agent Desk/Runner UI panels when enabled.
 if(YAZE_BUILD_AGENT_UI AND NOT YAZE_MINIMAL_BUILD)
   if(TARGET yaze_agent)
     target_link_libraries(yaze_editor PUBLIC yaze_agent)
+    if(NOT EMSCRIPTEN)
+      target_sources(yaze_editor PRIVATE
+        app/editor/agent/ui/window/agent_desk_panel.cc
+        app/editor/agent/ui/window/agent_runner_panel.cc
+      )
+      target_compile_definitions(yaze_editor PUBLIC YAZE_HAS_AGENT_DESK_UI=1)
+    endif()
     message(STATUS "✓ yaze_editor linked to yaze_agent (UI panels)")
   else()
     message(WARNING "Agent UI requested but yaze_agent target not found")

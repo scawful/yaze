@@ -160,10 +160,10 @@ void EditorManager::UpdateEditorState() {
     autosave_timer_ = 0.0f;
   }
 
-  // Update ROM context for agent UI
+  // Update ROM & project context for agent UI (works for ROM-less projects too)
+  agent_ui_->SetProjectContext(&current_project_);
   if (current_rom && current_rom->is_loaded()) {
     agent_ui_->SetRomContext(current_rom);
-    agent_ui_->SetProjectContext(&current_project_);
     if (auto* editor_set = GetCurrentEditorSet()) {
       agent_ui_->SetAsarWrapperContext(editor_set->GetAsarWrapper());
       // Backend-agnostic symbol feed. Works for ASAR and z3dk alike; tools
@@ -171,6 +171,8 @@ void EditorManager::UpdateEditorState() {
       agent_ui_->SetAssemblySymbolTableContext(
           &editor_set->GetAssemblySymbols());
     }
+  } else {
+    agent_ui_->SetRomContext(nullptr);
   }
 
   // Delegate session updates to SessionCoordinator

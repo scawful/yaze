@@ -5,6 +5,7 @@
 #include <memory>
 #include <utility>
 
+#include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
@@ -142,7 +143,73 @@ std::string JsonString(const core::PlanJson& obj, const char* key,
 
 constexpr const char* kRemoveConfirmPopupId = "Remove entry##confirm";
 
+bool MatchesQueueFilter(const core::PlanningQueueItem& item,
+                        PlanningQueueFilter filter) {
+  switch (filter) {
+    case PlanningQueueFilter::kOpen:
+      return item.normalized_status == "open";
+    case PlanningQueueFilter::kInProgress:
+      return item.normalized_status == "in_progress";
+    case PlanningQueueFilter::kReady:
+      return item.normalized_status == "ready";
+    case PlanningQueueFilter::kHeld:
+      return item.normalized_status == "held" ||
+             item.normalized_status == "blocked";
+    case PlanningQueueFilter::kAll:
+      return true;
+  }
+  return true;
+}
+
+ImVec4 QueueStatusColor(const std::string& normalized_status) {
+  if (normalized_status == "ready" || normalized_status == "done") {
+    return gui::GetSuccessColor();
+  }
+  if (normalized_status == "in_progress") {
+    return gui::GetInfoColor();
+  }
+  if (normalized_status == "open") {
+    return gui::GetWarningColor();
+  }
+  if (normalized_status == "held" || normalized_status == "blocked") {
+    return gui::GetErrorColor();
+  }
+  return gui::GetDisabledColor();
+}
+
 }  // namespace
+
+std::vector<int> FilterPlanningQueueItems(
+    const std::vector<core::PlanningQueueItem>& items,
+    PlanningQueueFilter filter, std::string_view query) {
+  const std::string_view trimmed = absl::StripAsciiWhitespace(query);
+  std::vector<int> out;
+  out.reserve(items.size());
+  for (size_t i = 0; i < items.size(); ++i) {
+    const auto& item = items[i];
+    if (!MatchesQueueFilter(item, filter)) {
+      continue;
+    }
+    if (!trimmed.empty() && !absl::StrContainsIgnoreCase(item.id, trimmed) &&
+        !absl::StrContainsIgnoreCase(item.title, trimmed) &&
+        !absl::StrContainsIgnoreCase(item.owner, trimmed) &&
+        !absl::StrContainsIgnoreCase(item.status, trimmed) &&
+        !absl::StrContainsIgnoreCase(item.source, trimmed)) {
+      bool target_match = false;
+      for (const auto& target : item.targets) {
+        if (absl::StrContainsIgnoreCase(target, trimmed)) {
+          target_match = true;
+          break;
+        }
+      }
+      if (!target_match) {
+        continue;
+      }
+    }
+    out.push_back(static_cast<int>(i));
+  }
+  return out;
+}
 
 absl::Status ValidateStepIdEdit(const core::ProjectPlan& plan,
                                 std::string_view current_id,
@@ -168,6 +235,9 @@ void PlanningEditor::Initialize() {
       [this]() { DrawOverview(); }));
   window_manager->RegisterWindowContent(std::make_unique<PlanningPanel>(
       "planning.route", "Route", ICON_MD_ROUTE, 20, [this]() { DrawRoute(); }));
+  window_manager->RegisterWindowContent(std::make_unique<PlanningPanel>(
+      "planning.ops", "Queue & Ops", ICON_MD_ASSIGNMENT, 30,
+      [this]() { DrawOps(); }));
   panels_registered_ = true;
 }
 
@@ -205,6 +275,7 @@ absl::Status PlanningEditor::Save() {
   save_error_.clear();
   loaded_source_ = plan_->Serialize();
   dirty_ = false;
+  ops_snapshot_dirty_ = true;
   return absl::OkStatus();
 }
 
@@ -226,6 +297,10 @@ absl::Status PlanningEditor::SyncWithProject() {
   dirty_ = false;
   selected_step_ = -1;
   selected_item_ = -1;
+  ops_snapshot_dirty_ = true;
+  ops_snapshot_.reset();
+  ops_snapshot_project_path_.clear();
+  ops_load_error_.clear();
   if (!plan_path_.empty()) {
     return Reload();
   }
@@ -250,6 +325,7 @@ absl::Status PlanningEditor::Reload(bool discard_changes) {
   step_id_edit_for_.clear();
   step_id_error_.clear();
   dirty_ = false;
+  ops_snapshot_dirty_ = true;
   if (selected_step_ >= static_cast<int>(plan_->route_steps.size())) {
     selected_step_ = -1;
   }
@@ -1033,6 +1109,354 @@ void PlanningEditor::OpenTarget(const std::string& text) {
   } else if (target.kind == "map") {
     bus->Publish(JumpToMapRequestEvent::Create(id, dependencies_.session_id));
   }
+}
+
+absl::Status PlanningEditor::RefreshOpsSnapshot() {
+  ops_snapshot_dirty_ = false;
+  ops_load_error_.clear();
+  if (!project() || project()->filepath.empty()) {
+    ops_snapshot_.reset();
+    ops_snapshot_project_path_.clear();
+    return absl::OkStatus();
+  }
+  auto loaded = core::LoadPlanningOpsSnapshot(*project());
+  if (!loaded.ok()) {
+    ops_load_error_ = std::string(loaded.status().message());
+    ops_snapshot_.reset();
+    return loaded.status();
+  }
+  ops_snapshot_project_path_ = project()->filepath;
+  ops_snapshot_ = std::move(*loaded);
+  return absl::OkStatus();
+}
+
+void PlanningEditor::EnsureOpsSnapshotFresh() {
+  const std::string current_project_path = project() ? project()->filepath : "";
+  if (ops_snapshot_dirty_ || !ops_snapshot_.has_value() ||
+      current_project_path != ops_snapshot_project_path_) {
+    (void)RefreshOpsSnapshot();
+  }
+}
+
+void PlanningEditor::AskAgentAboutQueueItem(
+    const core::PlanningQueueItem& item) {
+  auto* bus = ContentRegistry::Context::event_bus();
+  if (!bus) {
+    return;
+  }
+  std::string title = item.id.empty()
+                          ? item.title
+                          : absl::StrFormat("%s: %s", item.id, item.title);
+  std::string context =
+      absl::StrFormat("Queue item: %s\nStatus: %s\n", title,
+                      item.status.empty() ? "-" : item.status);
+  if (!item.owner.empty()) {
+    context += "Owner: " + item.owner + "\n";
+  }
+  if (!item.source.empty()) {
+    context += "Source: " + item.source + "\n";
+  }
+  if (!item.decision.empty()) {
+    context += "Decision: " + item.decision + "\n";
+  }
+  if (!item.targets.empty()) {
+    context += "Targets: " + JoinTargets(item.targets) + "\n";
+  }
+  const std::string prompt = absl::StrFormat(
+      "Inspect queue item '%s' and suggest read-only verification steps or "
+      "z3ed commands to advance it safely.",
+      title);
+  bus->Publish(AgentPromptSeedRequestEvent::Create(
+      std::move(title), std::move(context), prompt, /*open=*/true,
+      dependencies_.session_id));
+}
+
+void PlanningEditor::OpenAgentWindow(const std::string& window_id) {
+  if (!dependencies_.window_manager) {
+    return;
+  }
+  auto* wm = dependencies_.window_manager;
+  const size_t sid = wm->GetActiveSessionId();
+  if (window_id == "agent.review_boards" &&
+      wm->GetWindowContent(sid, window_id) == nullptr) {
+    wm->RegisterRegistryWindowContentsForSession(sid);
+  }
+  wm->OpenWindow(sid, window_id);
+}
+
+void PlanningEditor::DrawOpsLocksBanner(
+    const core::PlanningOpsSnapshot& snapshot) {
+  const bool has_editor_lock =
+      snapshot.editor_lock.has_value() && snapshot.editor_lock->exists;
+  if (!has_editor_lock && snapshot.locks.empty()) {
+    ImGui::TextDisabled(ICON_MD_LOCK_OPEN " No active locks recorded");
+    return;
+  }
+
+  ImGui::SeparatorText(ICON_MD_LOCK " Active Locks");
+  if (has_editor_lock) {
+    const auto& lock = *snapshot.editor_lock;
+    if (lock.is_live) {
+      gui::ColoredTextF(
+          gui::GetWarningColor(),
+          ICON_MD_LOCK " ROM editor lock active: %s (pid %ld%s%s)",
+          lock.owner.empty() ? "unknown" : lock.owner.c_str(), lock.pid,
+          lock.since.empty() ? "" : ", since ", lock.since.c_str());
+    } else if (!lock.parse_ok) {
+      gui::ColoredTextF(gui::GetErrorColor(),
+                        ICON_MD_WARNING " Editor lock unreadable: %s",
+                        lock.error.c_str());
+    } else {
+      ImGui::TextDisabled(ICON_MD_LOCK_OPEN
+                          " Stale editor lock on disk (%s, pid %ld)",
+                          lock.owner.c_str(), lock.pid);
+    }
+    if (!lock.description.empty()) {
+      ImGui::TextDisabled("  %s", lock.description.c_str());
+    }
+  }
+
+  for (size_t i = 0; i < snapshot.locks.size(); ++i) {
+    const auto& entry = snapshot.locks[i];
+    const ImVec4 color =
+        entry.is_blocking ? gui::GetWarningColor() : gui::GetInfoColor();
+    gui::ColoredTextF(color, "%s [%s] %s%s%s",
+                      entry.is_blocking ? ICON_MD_LOCK : ICON_MD_INFO,
+                      entry.section.empty() ? "Lock" : entry.section.c_str(),
+                      entry.owner.empty() ? "" : entry.owner.c_str(),
+                      entry.owner.empty() ? "" : ": ", entry.summary.c_str());
+  }
+}
+
+void PlanningEditor::DrawOpsQueueTable(
+    const core::PlanningOpsSnapshot& snapshot) {
+  ImGui::SeparatorText(absl::StrFormat(ICON_MD_ASSIGNMENT " Work Queue (%zu)",
+                                       snapshot.queue_items.size())
+                           .c_str());
+  if (snapshot.queue_path.empty()) {
+    ImGui::TextDisabled(
+        "Set [planning] queue_file= in the project file to inspect a Markdown "
+        "work queue.");
+    return;
+  }
+
+  int open_count = 0;
+  int in_progress_count = 0;
+  int ready_count = 0;
+  int held_count = 0;
+  for (const auto& item : snapshot.queue_items) {
+    if (item.normalized_status == "open") {
+      ++open_count;
+    } else if (item.normalized_status == "in_progress") {
+      ++in_progress_count;
+    } else if (item.normalized_status == "ready") {
+      ++ready_count;
+    } else if (item.normalized_status == "held" ||
+               item.normalized_status == "blocked") {
+      ++held_count;
+    }
+  }
+
+  struct FilterChip {
+    PlanningQueueFilter filter;
+    const char* label;
+    int count;
+  };
+  const FilterChip chips[] = {
+      {PlanningQueueFilter::kOpen, "Open", open_count},
+      {PlanningQueueFilter::kInProgress, "In Progress", in_progress_count},
+      {PlanningQueueFilter::kReady, "Ready", ready_count},
+      {PlanningQueueFilter::kHeld, "Held", held_count},
+      {PlanningQueueFilter::kAll, "All",
+       static_cast<int>(snapshot.queue_items.size())},
+  };
+  for (size_t i = 0; i < std::size(chips); ++i) {
+    if (i > 0) {
+      ImGui::SameLine();
+    }
+    const bool active = ops_queue_filter_ == chips[i].filter;
+    if (active) {
+      ImGui::PushStyleColor(ImGuiCol_Button,
+                            ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    }
+    const std::string label =
+        absl::StrFormat("%s (%d)", chips[i].label, chips[i].count);
+    if (ImGui::SmallButton(label.c_str())) {
+      ops_queue_filter_ = chips[i].filter;
+    }
+    if (active) {
+      ImGui::PopStyleColor();
+    }
+  }
+
+  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::InputTextWithHint("##ops_queue_search",
+                           ICON_MD_SEARCH
+                           " Search queue ID, title, owner, target...",
+                           &ops_queue_search_);
+
+  const std::vector<int> visible = FilterPlanningQueueItems(
+      snapshot.queue_items, ops_queue_filter_, ops_queue_search_);
+  if (visible.empty()) {
+    ImGui::TextDisabled("No queue rows match this filter.");
+    return;
+  }
+
+  if (ImGui::BeginTable("##ops_queue_table", 6,
+                        ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
+                            ImGuiTableFlags_BordersInnerH |
+                            ImGuiTableFlags_Resizable,
+                        ImVec2(0.0f, 220.0f))) {
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 72.0f);
+    ImGui::TableSetupColumn("Work", ImGuiTableColumnFlags_WidthStretch, 0.44f);
+    ImGui::TableSetupColumn("Owner", ImGuiTableColumnFlags_WidthFixed, 92.0f);
+    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 96.0f);
+    ImGui::TableSetupColumn("Targets", ImGuiTableColumnFlags_WidthStretch,
+                            0.28f);
+    ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed, 88.0f);
+    ImGui::TableHeadersRow();
+
+    for (int index : visible) {
+      const auto& item = snapshot.queue_items[static_cast<size_t>(index)];
+      ImGui::PushID(index);
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(item.id.c_str());
+
+      ImGui::TableNextColumn();
+      ImGui::TextWrapped("%s", item.title.c_str());
+
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(item.owner.empty() ? "-" : item.owner.c_str());
+
+      ImGui::TableNextColumn();
+      gui::ColoredText(item.status.empty() ? "-" : item.status.c_str(),
+                       QueueStatusColor(item.normalized_status));
+
+      ImGui::TableNextColumn();
+      DrawTargets(item.targets, "queue_target");
+
+      ImGui::TableNextColumn();
+      if (ImGui::SmallButton(ICON_MD_SMART_TOY " Ask")) {
+        AskAgentAboutQueueItem(item);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Seed Agent Runner with this queue item");
+      }
+      ImGui::PopID();
+    }
+    ImGui::EndTable();
+  }
+}
+
+void PlanningEditor::DrawOpsReviewPulse(
+    const core::PlanningOpsSnapshot& snapshot) {
+  ImGui::SeparatorText(ICON_MD_RATE_REVIEW " Review & Proposal Pulse");
+  int waiting_boards = 0;
+  for (const auto& board : snapshot.review_boards) {
+    if (board.waiting_on_user) {
+      ++waiting_boards;
+    }
+  }
+  int waiting_proposals = 0;
+  for (const auto& prop : snapshot.proposals) {
+    if (prop.waiting_on_user) {
+      ++waiting_proposals;
+    }
+  }
+
+  gui::ColoredTextF(
+      waiting_boards > 0 ? gui::GetWarningColor() : gui::GetSuccessColor(),
+      "%d waiting review boards (%zu total)", waiting_boards,
+      snapshot.review_boards.size());
+  ImGui::SameLine();
+  ImGui::TextDisabled("|  %d waiting proposals (%zu total)", waiting_proposals,
+                      snapshot.proposals.size());
+
+  if (!snapshot.checkpoints_path.empty() ||
+      !snapshot.expectations_path.empty()) {
+    ImGui::TextDisabled("Checkpoints: %d  |  Expectations: %d",
+                        snapshot.checkpoints_count,
+                        snapshot.expectations_count);
+  }
+
+  if (ImGui::SmallButton(ICON_MD_INBOX " Open Agent Desk")) {
+    OpenAgentWindow("agent.desk");
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_RATE_REVIEW " Open Review Boards")) {
+    OpenAgentWindow("agent.review_boards");
+  }
+}
+
+void PlanningEditor::DrawOpsPlanHealth(
+    const core::PlanningOpsSnapshot& snapshot) {
+  ImGui::SeparatorText(ICON_MD_VERIFIED " Plan Health");
+  const auto& val = snapshot.validation;
+  if (val.ok() && val.warning_count == 0) {
+    gui::ColoredText(ICON_MD_CHECK_CIRCLE " Healthy (0 errors, 0 warnings)",
+                     gui::GetSuccessColor());
+  } else {
+    gui::ColoredTextF(
+        val.error_count > 0 ? gui::GetErrorColor() : gui::GetWarningColor(),
+        ICON_MD_WARNING " %d error(s), %d warning(s)", val.error_count,
+        val.warning_count);
+    if (ImGui::TreeNode("##ops_plan_issues", "Diagnostics (%zu)",
+                        val.issues.size())) {
+      for (size_t i = 0; i < val.issues.size(); ++i) {
+        const auto& issue = val.issues[i];
+        ImGui::PushID(static_cast<int>(i));
+        const ImVec4 col = issue.severity == "error" ? gui::GetErrorColor()
+                                                     : gui::GetWarningColor();
+        gui::ColoredTextF(col, "[%s/%s] %s: %s", issue.severity.c_str(),
+                          issue.code.c_str(), issue.target.c_str(),
+                          issue.message.c_str());
+        ImGui::PopID();
+      }
+      ImGui::TreePop();
+    }
+  }
+  if (!snapshot.load_warnings.empty() &&
+      ImGui::TreeNode("##ops_load_warnings", "Load warnings (%zu)",
+                      snapshot.load_warnings.size())) {
+    for (const auto& warning : snapshot.load_warnings) {
+      gui::ColoredTextF(gui::GetWarningColor(), "%s", warning.c_str());
+    }
+    ImGui::TreePop();
+  }
+}
+
+void PlanningEditor::DrawOps() {
+  (void)SyncWithProject();
+  if (!project() || project()->filepath.empty()) {
+    ImGui::TextWrapped(
+        "Open a .yaze project to view its work queue, active locks, review "
+        "pulse, and plan health.");
+    return;
+  }
+
+  EnsureOpsSnapshotFresh();
+
+  ImGui::TextDisabled("%s", project()->filepath.c_str());
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_REFRESH " Refresh")) {
+    (void)RefreshOpsSnapshot();
+  }
+
+  if (!ops_load_error_.empty()) {
+    gui::ColoredTextF(gui::GetErrorColor(), "%s", ops_load_error_.c_str());
+    return;
+  }
+  if (!ops_snapshot_.has_value()) {
+    return;
+  }
+
+  const auto& snapshot = *ops_snapshot_;
+  DrawOpsLocksBanner(snapshot);
+  DrawOpsQueueTable(snapshot);
+  DrawOpsReviewPulse(snapshot);
+  DrawOpsPlanHealth(snapshot);
 }
 
 }  // namespace yaze::editor

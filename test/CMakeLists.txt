@@ -566,6 +566,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/project_plan_test.cc
     unit/core/project_plan_agent_test.cc
     unit/editor/planning_editor_test.cc
+    unit/editor/agent_desk_panel_test.cc
     unit/util/lru_cache_test.cc
     unit/util/bps_test.cc
     unit/util/indexed_png_test.cc
@@ -990,6 +991,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/project_plan_agent_test.cc
     unit/core/source_artifact_publisher_test.cc
     unit/editor/planning_editor_test.cc
+    unit/editor/agent_desk_panel_test.cc
     unit/cli/project_plan_commands_test.cc
     unit/cli/planning_review_commands_test.cc
   )
