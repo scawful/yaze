@@ -3,6 +3,7 @@
 
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 
@@ -95,10 +96,9 @@ class OverlayManagerPanel : public WindowContent {
 
   void OverlayToggle(const char* label, bool* value) {
     if (!value) {
-      ImGui::BeginDisabled();
+      gui::DisabledScope disabled;
       bool dummy = false;
       ImGui::Checkbox(label, &dummy);
-      ImGui::EndDisabled();
     } else {
       ImGui::Checkbox(label, value);
     }

@@ -9,6 +9,7 @@
 #include "app/editor/sprite/sprite_graphics_context.h"
 #include "app/editor/sprite/sprite_graphics_source.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/core/style_guard.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "core/sprite_asset_json.h"
@@ -382,7 +383,7 @@ void SpriteEditor::DrawSpriteAssetBindings() {
   auto rows = current->palette_rows;
   bool changed = false;
   for (int i = 0; i < 8; ++i) {
-    ImGui::PushID(i);
+    gui::IdScope row_scope(i);
     ImGui::Text("OAM palette %d", i);
     int group = 0;
     for (int j = 0; j < 5; ++j)
@@ -397,7 +398,6 @@ void SpriteEditor::DrawSpriteAssetBindings() {
       rows[i].index = std::clamp(rows[i].index, 0, 255);
       changed = true;
     }
-    ImGui::PopID();
   }
   if (changed) {
     (void)SetSpriteGraphics(current->sheets, rows);

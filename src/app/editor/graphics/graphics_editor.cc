@@ -1540,9 +1540,8 @@ absl::Status GraphicsEditor::DrawExperimentalFeatures() {
 absl::Status GraphicsEditor::DrawMemoryEditor() {
   std::string title = "Memory Editor";
   if (is_open_) {
-    static yaze::gui::MemoryEditorWidget mem_edit;
-    mem_edit.DrawWindow(title.c_str(), temp_rom_.mutable_data(),
-                        temp_rom_.size());
+    memory_editor_widget_.DrawWindow(title.c_str(), temp_rom_.mutable_data(),
+                                     temp_rom_.size());
   }
   return absl::OkStatus();
 }

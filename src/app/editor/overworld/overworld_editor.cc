@@ -76,6 +76,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/popup_id.h"
 #include "app/gui/core/style.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/imgui_memory_editor.h"
 #include "app/gui/widgets/empty_state.h"
@@ -3121,9 +3122,8 @@ void OverworldEditor::DrawEditorMenu() {
 
 void OverworldEditor::DrawEditMenuItems() {
   ImGui::Separator();
-  ImGui::BeginDisabled(!Tile16MenuEnabled());
+  gui::DisabledScope disabled(!Tile16MenuEnabled());
   tile16_editor_.DrawEditMenuItems();
-  ImGui::EndDisabled();
 }
 
 // Tile16 menu actions act on the Tile16 editor's current tile, so offer them

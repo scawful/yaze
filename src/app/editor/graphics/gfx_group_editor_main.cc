@@ -7,6 +7,7 @@
 #include "app/gfx/types/sheet_role_palette_table.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "util/macro.h"
 #include "zelda3/gfx_sheet_storage.h"
@@ -282,17 +283,19 @@ void GfxGroupEditor::DrawAssignmentControls(GroupKind kind) {
     DrawRoomsetUsage();
   else
     DrawMainUsage();
-  ImGui::BeginDisabled(!undo_ || (roomset ? !roomset_usage_ : !main_usage_) ||
-                       !game_data_->gfx_groups_loaded);
-  if (ImGui::Button("Choose replacement sheet")) {
-    const bool open = !show_sheet_picker_;
-    ResetSheetPicker();
-    show_sheet_picker_ = open;
-    picker_group_ = group;
-    picker_expected_sheet_ = entries[selected];
+  {
+    gui::DisabledScope disabled(!undo_ ||
+                                (roomset ? !roomset_usage_ : !main_usage_) ||
+                                !game_data_->gfx_groups_loaded);
+    if (ImGui::Button("Choose replacement sheet")) {
+      const bool open = !show_sheet_picker_;
+      ResetSheetPicker();
+      show_sheet_picker_ = open;
+      picker_group_ = group;
+      picker_expected_sheet_ = entries[selected];
+    }
+    gui::AutoRegisterLastItem("button", "Choose replacement sheet");
   }
-  gui::AutoRegisterLastItem("button", "Choose replacement sheet");
-  ImGui::EndDisabled();
   if (show_sheet_picker_)
     DrawSheetPicker();
   if (!assignment_error_.empty())
@@ -359,7 +362,7 @@ void GfxGroupEditor::DrawSheetPicker() {
                                 picker_previews_[id]);
         const auto position = ImGui::GetCursorScreenPos();
         const auto label = absl::StrFormat("Sheet %02X##replacement", id);
-        ImGui::PushID(id);
+        gui::IdScope sheet_scope(id);
         if (ImGui::Selectable(label.c_str(), pending_sheet_ == id, 0,
                               ImVec2(0, 50)))
           pending_sheet_ = id;
@@ -373,7 +376,6 @@ void GfxGroupEditor::DrawSheetPicker() {
               ImVec2(position.x + 212, position.y + 40), ImVec2(0, 0),
               ImVec2(1, 1), IM_COL32_WHITE);
         }
-        ImGui::PopID();
       }
     }
   }

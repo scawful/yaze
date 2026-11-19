@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "app/editor/sprite/sprite_behavior.h"
+#include "app/gui/core/style_guard.h"
 #include "core/project.h"
 
 namespace yaze::editor {
@@ -95,12 +96,11 @@ void SpriteEditor::DrawSpriteBehaviorPanel() {
       std::clamp(selected_behavior_action_, 0,
                  static_cast<int>(behavior.actions.size()) - 1);
   for (size_t i = 0; i < behavior.actions.size(); ++i) {
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope action_scope(static_cast<int>(i));
     const auto label = std::to_string(i) + ": " + behavior.actions[i].name;
     if (ImGui::Selectable(label.c_str(),
                           selected_behavior_action_ == static_cast<int>(i)))
       selected_behavior_action_ = i;
-    ImGui::PopID();
   }
   auto& action = behavior.actions[selected_behavior_action_];
   char name[81];
@@ -116,13 +116,12 @@ void SpriteEditor::DrawSpriteBehaviorPanel() {
           : "Missing animation";
   if (ImGui::BeginCombo("Animation", animation_name)) {
     for (size_t i = 0; i < animations.size(); ++i) {
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope anim_scope(static_cast<int>(i));
       if (ImGui::Selectable(animations[i].frame_name.c_str(),
                             action.animation == static_cast<int>(i))) {
         action.animation = i;
         changed = true;
       }
-      ImGui::PopID();
     }
     ImGui::EndCombo();
   }
@@ -156,13 +155,12 @@ void SpriteEditor::DrawSpriteBehaviorPanel() {
         changed = true;
       }
       for (size_t i = 0; i < behavior.actions.size(); ++i) {
-        ImGui::PushID(static_cast<int>(i));
+        gui::IdScope next_scope(static_cast<int>(i));
         if (ImGui::Selectable(behavior.actions[i].name.c_str(),
                               value == static_cast<int>(i))) {
           value = i;
           changed = true;
         }
-        ImGui::PopID();
       }
       ImGui::EndCombo();
     }

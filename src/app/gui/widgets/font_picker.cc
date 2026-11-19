@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdio>
+#include <optional>
 #include <string_view>
 
 #include "app/gui/core/style_guard.h"
@@ -71,13 +72,11 @@ bool FontPicker(const char* label, int* index) {
       const char* name = font_picker_internal::FontNameAt(i);
 
       ImFont* font = io.Fonts->Fonts[i];
+      std::optional<FontScope> font_scope;
       if (font != nullptr) {
-        ImGui::PushFont(font, font->LegacySize);
+        font_scope.emplace(font, font->LegacySize);
       }
       const bool picked = ImGui::Selectable(name, is_selected);
-      if (font != nullptr) {
-        ImGui::PopFont();
-      }
       if (picked && i != current) {
         *index = i;
         changed = true;

@@ -7,6 +7,7 @@
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 #include "zelda3/game_data.h"
@@ -64,13 +65,14 @@ void PaletteReorderControl::Draw(GraphicsEditorState& state, const Apply& apply,
       right) {
     ImGui::SameLine();
   }
-  ImGui::BeginDisabled(busy || state.selection.is_floating || !apply);
-  if (ImGui::Button(tr("Reorder"))) {
-    Begin(state);
-    ImGui::OpenPopup("Reorder source colors");
+  {
+    gui::DisabledScope disabled(busy || state.selection.is_floating || !apply);
+    if (ImGui::Button(tr("Reorder"))) {
+      Begin(state);
+      ImGui::OpenPopup("Reorder source colors");
+    }
+    gui::AutoRegisterLastItem("button", "Reorder source colors");
   }
-  gui::AutoRegisterLastItem("button", "Reorder source colors");
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip("%s", busy
                                 ? tr("Finish the pixel stroke first")
@@ -107,7 +109,7 @@ void PaletteReorderControl::Draw(GraphicsEditorState& state, const Apply& apply,
         auto color = gui::ConvertSnesColorToImVec4(
             palette[row == 0 ? slot : order_[slot]]);
         color.w = slot == 0 ? 0.0f : 1.0f;
-        ImGui::PushID(row * 8 + slot);
+        gui::IdScope slot_scope(row * 8 + slot);
         const bool clicked = ImGui::ColorButton(
             "##Slot", color, ImGuiColorEditFlags_NoTooltip, ImVec2(size, size));
         gui::AutoRegisterLastItem(
@@ -129,7 +131,6 @@ void PaletteReorderControl::Draw(GraphicsEditorState& state, const Apply& apply,
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
           ImGui::SetTooltip(tr("Slot %d"), slot);
-        ImGui::PopID();
       }
     }
     if (ImGui::SmallButton(tr("Reset order"))) {
@@ -163,19 +164,20 @@ void PaletteReorderControl::Draw(GraphicsEditorState& state, const Apply& apply,
     }
     if (!error_.empty())
       ImGui::TextWrapped("%s", error_.c_str());
-    ImGui::BeginDisabled(!supported || busy || state.selection.is_floating ||
-                         !apply ||
-                         (plan->colors.empty() && plan->sheets.empty()));
-    if (ImGui::Button(tr("Apply"))) {
-      const auto status = apply(targets, permutation);
-      if (status.ok()) {
-        ImGui::CloseCurrentPopup();
-      } else {
-        error_ = std::string(status.message());
+    {
+      gui::DisabledScope disabled(
+          !supported || busy || state.selection.is_floating || !apply ||
+          (plan->colors.empty() && plan->sheets.empty()));
+      if (ImGui::Button(tr("Apply"))) {
+        const auto status = apply(targets, permutation);
+        if (status.ok()) {
+          ImGui::CloseCurrentPopup();
+        } else {
+          error_ = std::string(status.message());
+        }
       }
+      gui::AutoRegisterLastItem("button", "Apply palette reorder");
     }
-    gui::AutoRegisterLastItem("button", "Apply palette reorder");
-    ImGui::EndDisabled();
     ImGui::SameLine();
   }
   if (ImGui::Button(tr("Cancel")))

@@ -2,6 +2,7 @@
 
 #include "absl/strings/str_cat.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/style_guard.h"
 #include "util/i18n/tr.h"
 
 namespace yaze {
@@ -184,9 +185,8 @@ void MenuBuilder::DrawMenuItem(const MenuItem& item) {
             item.icon.empty()
                 ? std::string(tr(item.label.c_str()))
                 : absl::StrCat(item.icon, " ", tr(item.label.c_str()));
-        ImGui::BeginDisabled();
+        gui::DisabledScope disabled;
         ImGui::MenuItem(label.c_str(), nullptr, false, false);
-        ImGui::EndDisabled();
       }
       break;
     }
@@ -209,9 +209,10 @@ void MenuBuilder::DrawMenuItem(const MenuItem& item) {
 
       if (!enabled) {
         // Disabled submenu - show as disabled item but don't open
-        ImGui::BeginDisabled();
-        ImGui::MenuItem(label.c_str(), nullptr, false, false);
-        ImGui::EndDisabled();
+        {
+          gui::DisabledScope disabled;
+          ImGui::MenuItem(label.c_str(), nullptr, false, false);
+        }
         submenu_stack_.push_back(false);
         skip_depth_++;  // Skip contents of disabled submenu
       } else {

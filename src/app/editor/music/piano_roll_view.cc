@@ -740,7 +740,7 @@ void PianoRollView::DrawChannelList(const MusicSong* song) {
                      ImGui::GetTextLineHeight() * 1.4f);
 
   for (int i = 0; i < 8; ++i) {
-    ImGui::PushID(i);
+    gui::IdScope channel_scope(i);
 
     bool is_active = (active_channel_index_ == i);
 
@@ -829,8 +829,6 @@ void PianoRollView::DrawChannelList(const MusicSong* song) {
 
     // Channel number
     ImGui::TextDisabled(tr("Ch %d"), i + 1);
-
-    ImGui::PopID();
   }
 }
 

@@ -263,11 +263,11 @@ void CanvasModals::RenderAdvancedPropertiesModal(const std::string& canvas_id,
 
       RenderMetricPanel("Canvas Operations",
                         std::to_string(canvas_stats.sample_count) + " ops",
-                        "speed", ImVec4(0.2F, 1.0F, 0.2F, 1.0F));
+                        "speed", GetSuccessColor());
 
       RenderMetricPanel("Average Time",
                         std::to_string(draw_stats.avg_time_us / 1000.0) + " ms",
-                        "timer", ImVec4(1.0F, 0.8F, 0.2F, 1.0F));
+                        "timer", GetWarningColor());
 
       if (ImGui::Button(tr("Open Performance Dashboard"))) {
         gfx::PerformanceDashboard::Get().SetVisible(true);
@@ -504,9 +504,9 @@ void CanvasModals::RenderPerformanceModal(const std::string& canvas_id,
 
     // Performance metrics
     RenderMetricPanel("Operation", options.operation_name, "speed",
-                      ImVec4(0.2f, 1.0f, 0.2f, 1.0f));
+                      GetSuccessColor());
     RenderMetricPanel("Time", std::to_string(options.operation_time_ms) + " ms",
-                      "timer", ImVec4(1.0f, 0.8f, 0.2f, 1.0f));
+                      "timer", GetWarningColor());
 
     // Get overall performance stats
     auto& profiler = gfx::PerformanceProfiler::Get();
@@ -515,10 +515,10 @@ void CanvasModals::RenderPerformanceModal(const std::string& canvas_id,
 
     RenderMetricPanel("Total Operations",
                       std::to_string(canvas_stats.sample_count), "functions",
-                      ImVec4(0.2F, 0.8F, 1.0F, 1.0F));
+                      GetInfoColor());
     RenderMetricPanel("Average Time",
                       std::to_string(draw_stats.avg_time_us / 1000.0) + " ms",
-                      "schedule", ImVec4(0.8F, 0.2F, 1.0F, 1.0F));
+                      "schedule", GetAccentColor());
 
     // Action Buttons
     ImGui::Separator();

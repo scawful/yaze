@@ -4,6 +4,7 @@
 
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui.h"
 #include "imgui/imgui_internal.h"
@@ -14,22 +15,24 @@ namespace yaze::editor {
 MessageEditor::MessageSourcePublishButtons
 MessageEditor::DrawMessageSourcePublishButtons() {
   MessageSourcePublishButtons state;
-  ImGui::BeginDisabled(expanded_messages_.empty() ||
-                       !current_parse_errors_.empty());
-  if (ImGui::Button(tr("Preview Publication"))) {
-    PreviewMessageSource();
+  {
+    gui::DisabledScope disabled(expanded_messages_.empty() ||
+                                !current_parse_errors_.empty());
+    if (ImGui::Button(tr("Preview Publication"))) {
+      PreviewMessageSource();
+    }
+    state.preview_disabled =
+        (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
   }
-  state.preview_disabled =
-      (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
-  ImGui::EndDisabled();
   ImGui::SameLine();
-  ImGui::BeginDisabled(!source_sync_ready_ || !source_sync_changed_);
-  if (ImGui::Button(tr("Publish"))) {
-    ImGui::OpenPopup("Publish message source###PublishMessageSource");
+  {
+    gui::DisabledScope disabled(!source_sync_ready_ || !source_sync_changed_);
+    if (ImGui::Button(tr("Publish"))) {
+      ImGui::OpenPopup("Publish message source###PublishMessageSource");
+    }
+    state.publish_disabled =
+        (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
   }
-  state.publish_disabled =
-      (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
-  ImGui::EndDisabled();
   return state;
 }
 

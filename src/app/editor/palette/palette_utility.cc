@@ -33,7 +33,7 @@ bool DrawPaletteJumpButton(const char* label, const std::string& group_name,
 bool DrawInlineColorEdit(const char* label, gfx::SnesColor* color,
                          const std::string& group_name, int palette_index,
                          int color_index, PaletteEditor* editor) {
-  ImGui::PushID(label);
+  gui::IdScope id_scope(label);
 
   // Draw color button
   ImVec4 col = gui::ConvertSnesColorToImVec4(*color);
@@ -66,14 +66,13 @@ bool DrawInlineColorEdit(const char* label, gfx::SnesColor* color,
     ImGui::EndTooltip();
   }
 
-  ImGui::PopID();
   return changed;
 }
 
 bool DrawPaletteIdSelector(const char* label, int* palette_id,
                            const std::string& group_name,
                            PaletteEditor* editor) {
-  ImGui::PushID(label);
+  gui::IdScope id_scope(label);
 
   // Draw combo box
   bool changed = ImGui::InputInt(label, palette_id);
@@ -90,7 +89,6 @@ bool DrawPaletteIdSelector(const char* label, int* palette_id,
     // Button clicked, editor will handle jump
   }
 
-  ImGui::PopID();
   return changed;
 }
 
@@ -125,7 +123,7 @@ void DrawPalettePreview(const std::string& group_name, int palette_index,
     if (i > 0)
       ImGui::SameLine();
 
-    ImGui::PushID(i);
+    gui::IdScope color_scope(i);
     ImVec4 col = gui::ConvertSnesColorToImVec4(palette[i]);
     ImGui::ColorButton("##preview", col,
                        ImGuiColorEditFlags_NoAlpha |
@@ -139,8 +137,6 @@ void DrawPalettePreview(const std::string& group_name, int palette_index,
       DrawColorInfoTooltip(palette[i]);
       ImGui::EndTooltip();
     }
-
-    ImGui::PopID();
   }
 }
 

@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string>
 
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/resource_labels.h"
@@ -40,12 +41,10 @@ bool ArrowButtonWithTooltip(const char* id, ImGuiDir dir,
                             const std::string& tooltip,
                             const std::function<void(int)>& on_navigate) {
   const bool enabled = target.has_value();
-  if (!enabled) {
-    ImGui::BeginDisabled();
-  }
-  const bool pressed = ImGui::ArrowButton(id, dir);
-  if (!enabled) {
-    ImGui::EndDisabled();
+  bool pressed = false;
+  {
+    gui::DisabledScope disabled(!enabled);
+    pressed = ImGui::ArrowButton(id, dir);
   }
   if (enabled && ImGui::IsItemHovered() && !tooltip.empty()) {
     ImGui::SetTooltip("%s", tooltip.c_str());
@@ -80,7 +79,7 @@ DungeonRoomNavWidget::Neighbors DungeonRoomNavWidget::GetNeighbors(
 
 bool DungeonRoomNavWidget::Draw(const char* id, int room_id,
                                 const std::function<void(int)>& on_navigate) {
-  ImGui::PushID(id);
+  gui::IdScope nav_scope(id);
 
   char room_text[9];
   snprintf(room_text, sizeof(room_text), "%03X", room_id);
@@ -125,7 +124,6 @@ bool DungeonRoomNavWidget::Draw(const char* id, int room_id,
   navigated |= ArrowButtonWithTooltip("East", ImGuiDir_Right, n.east, tip_e,
                                       on_navigate);
 
-  ImGui::PopID();
   return navigated;
 }
 

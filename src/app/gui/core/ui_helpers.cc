@@ -79,25 +79,23 @@ ImVec4 GetDisabledColor() {
   return ResolveSemanticColor(SemanticColor::Disabled);
 }
 
-// Entity/Map marker colors (vibrant with good visibility)
+// Entity/Map marker colors (from current theme)
 ImVec4 GetEntranceColor() {
-  // Bright yellow with strong visibility
-  return ImVec4(1.0f, 0.9f, 0.0f, 0.85f);  // Yellow-gold, high visibility
+  return ConvertColorToImVec4(
+      ThemeManager::Get().GetCurrentTheme().entrance_color);
 }
 
 ImVec4 GetExitColor() {
-  // Bright cyan-white for contrast
-  return ImVec4(0.9f, 1.0f, 1.0f, 0.85f);  // Cyan-white, high visibility
+  return ConvertColorToImVec4(ThemeManager::Get().GetCurrentTheme().exit_color);
 }
 
 ImVec4 GetItemColor() {
-  // Vibrant red for items
-  return ImVec4(1.0f, 0.2f, 0.2f, 0.85f);  // Bright red, high visibility
+  return ConvertColorToImVec4(ThemeManager::Get().GetCurrentTheme().item_color);
 }
 
 ImVec4 GetSpriteColor() {
-  // Bright magenta for sprites
-  return ImVec4(1.0f, 0.3f, 1.0f, 0.85f);  // Bright magenta, high visibility
+  return ConvertColorToImVec4(
+      ThemeManager::Get().GetCurrentTheme().sprite_color);
 }
 
 ImVec4 GetSelectedColor() {
@@ -106,7 +104,7 @@ ImVec4 GetSelectedColor() {
 }
 
 ImVec4 GetLockedColor() {
-  return ImVec4(1.0f, 0.5f, 0.0f, 1.0f);  // Orange for locked items
+  return GetWarningColor();
 }
 
 // Status colors
@@ -380,9 +378,8 @@ void HelpMarker(const char* desc) {
   ImGui::TextDisabled(ICON_MD_HELP_OUTLINE);
   if (ImGui::IsItemHovered()) {
     ImGui::BeginTooltip();
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35.0f);
+    TextWrapScope wrap_scope(ImGui::GetFontSize() * 35.0f);
     ImGui::TextUnformatted(desc);
-    ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
   }
 }
@@ -674,22 +671,20 @@ void EndTwoColumns() {
 
 bool LabeledInputHex(const char* label, uint8_t* value) {
   BeginField(label);
-  ImGui::PushItemWidth(60);
+  ItemWidthScope width_scope(60);
   bool changed =
       ImGui::InputScalar("##hex", ImGuiDataType_U8, value, nullptr, nullptr,
                          "%02X", ImGuiInputTextFlags_CharsHexadecimal);
-  ImGui::PopItemWidth();
   EndField();
   return changed;
 }
 
 bool LabeledInputHex(const char* label, uint16_t* value) {
   BeginField(label);
-  ImGui::PushItemWidth(80);
+  ItemWidthScope width_scope(80);
   bool changed =
       ImGui::InputScalar("##hex", ImGuiDataType_U16, value, nullptr, nullptr,
                          "%04X", ImGuiInputTextFlags_CharsHexadecimal);
-  ImGui::PopItemWidth();
   EndField();
   return changed;
 }

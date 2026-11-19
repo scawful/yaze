@@ -622,7 +622,7 @@ void UICoordinator::DrawSessionButton() {
         continue;
 
       Rom* rom = &session->rom;
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope session_scope(static_cast<int>(i));
 
       bool is_current = (rom == current_rom);
       std::optional<gui::StyleColorGuard> current_guard;
@@ -639,8 +639,6 @@ void UICoordinator::DrawSessionButton() {
       if (ImGui::Selectable(label.c_str(), is_current)) {
         editor_manager_->SwitchToSession(i);
       }
-
-      ImGui::PopID();
     }
 
     ImGui::EndPopup();
@@ -1195,30 +1193,31 @@ void UICoordinator::DrawCommandPalette() {
             TableNextRow();
             TableNextColumn();
 
-            PushID(i);
-            const bool is_selected = (i == command_palette_selected_idx_);
-            const ImGuiSelectableFlags flags =
-                ImGuiSelectableFlags_SpanAllColumns |
-                (cmd.enabled ? ImGuiSelectableFlags_None
-                             : ImGuiSelectableFlags_Disabled);
-            if (Selectable(cmd.name.c_str(), is_selected, flags)) {
-              command_palette_selected_idx_ = i;
-              if (cmd.enabled && cmd.callback) {
-                pending_name = cmd.name;
-                pending_callback = cmd.callback;
+            {
+              gui::IdScope cmd_scope(i);
+              const bool is_selected = (i == command_palette_selected_idx_);
+              const ImGuiSelectableFlags flags =
+                  ImGuiSelectableFlags_SpanAllColumns |
+                  (cmd.enabled ? ImGuiSelectableFlags_None
+                               : ImGuiSelectableFlags_Disabled);
+              if (Selectable(cmd.name.c_str(), is_selected, flags)) {
+                command_palette_selected_idx_ = i;
+                if (cmd.enabled && cmd.callback) {
+                  pending_name = cmd.name;
+                  pending_callback = cmd.callback;
+                }
+              }
+              if (is_selected && command_palette_scroll_to_selected_) {
+                SetScrollHereY();
+                command_palette_scroll_to_selected_ = false;
+              }
+              if (!cmd.note.empty() || !cmd.description.empty()) {
+                if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                  SetTooltip("%s", cmd.note.empty() ? cmd.description.c_str()
+                                                    : cmd.note.c_str());
+                }
               }
             }
-            if (is_selected && command_palette_scroll_to_selected_) {
-              SetScrollHereY();
-              command_palette_scroll_to_selected_ = false;
-            }
-            if (!cmd.note.empty() || !cmd.description.empty()) {
-              if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                SetTooltip("%s", cmd.note.empty() ? cmd.description.c_str()
-                                                  : cmd.note.c_str());
-              }
-            }
-            PopID();
 
             TableNextColumn();
             gui::ColoredText(cmd.category.c_str(),
@@ -1448,21 +1447,22 @@ void UICoordinator::DrawPanelFinder() {
       float item_h =
           is_touch ? std::max(GetTextLineHeightWithSpacing(), 44.0f) : 0.0f;
 
-      PushID(entry.card_id.c_str());
-      if (Selectable(label.c_str(), is_selected, ImGuiSelectableFlags_None,
-                     ImVec2(0, item_h))) {
-        window_manager_.OpenWindow(session_id, entry.card_id);
-        window_manager_.MarkWindowRecentlyUsed(entry.card_id);
-        show_panel_finder_ = false;
+      {
+        gui::IdScope card_scope(entry.card_id.c_str());
+        if (Selectable(label.c_str(), is_selected, ImGuiSelectableFlags_None,
+                       ImVec2(0, item_h))) {
+          window_manager_.OpenWindow(session_id, entry.card_id);
+          window_manager_.MarkWindowRecentlyUsed(entry.card_id);
+          show_panel_finder_ = false;
+        }
+        // Show category badge on the same line
+        SameLine(GetContentRegionAvail().x - 80);
+        TextDisabled("%s", entry.category.c_str());
+        if (entry.pinned) {
+          SameLine();
+          TextDisabled(ICON_MD_PUSH_PIN);
+        }
       }
-      // Show category badge on the same line
-      SameLine(GetContentRegionAvail().x - 80);
-      TextDisabled("%s", entry.category.c_str());
-      if (entry.pinned) {
-        SameLine();
-        TextDisabled(ICON_MD_PUSH_PIN);
-      }
-      PopID();
 
       // Enter to activate selected
       if (is_selected && enter_pressed) {
@@ -1999,7 +1999,7 @@ void UICoordinator::DrawGlobalSearch() {
             }
 
             ImGui::TableNextColumn();
-            ImGui::PushID(file.c_str());
+            gui::IdScope file_scope(file.c_str());
             if (ImGui::Button(tr("Open"))) {
               auto status = editor_manager_->OpenRomOrProject(file);
               if (!status.ok()) {
@@ -2009,7 +2009,6 @@ void UICoordinator::DrawGlobalSearch() {
               }
               SetGlobalSearchVisible(false);
             }
-            ImGui::PopID();
           }
 
           ImGui::EndTable();

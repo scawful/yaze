@@ -10,6 +10,7 @@
 #include "app/editor/dungeon/dungeon_entrance_edit_policy.h"
 #include "app/editor/dungeon/ui/window/dungeon_entrances_panel.h"
 #include "app/editor/registry/undo_action.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui_internal.h"
 #include "util/macro.h"
 
@@ -136,9 +137,11 @@ void DungeonEntrancesPanel::RegisterPropertyInput(const char* field_label,
                                                   const char* widget_label) {
   // InputHex groups have no ID while inactive; register their real text input
   // ID with the group bounds so automation can find them before the first click.
-  ImGui::PushID(field_label);
-  const ImGuiID input_id = ImGui::GetID("");
-  ImGui::PopID();
+  ImGuiID input_id = 0;
+  {
+    gui::IdScope field_scope(field_label);
+    input_id = ImGui::GetID("");
+  }
   const auto& item = ImGui::GetCurrentContext()->LastItemData;
   gui::WidgetIdRegistry::WidgetMetadata metadata;
   metadata.label = widget_label;

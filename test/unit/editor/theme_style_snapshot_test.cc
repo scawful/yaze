@@ -1011,5 +1011,59 @@ TEST_F(ThemeStyleSnapshotTest,
   ImGui::EndFrame();
 }
 
+TEST_F(ThemeStyleSnapshotTest, EntityHelperColorsTrackActiveTheme) {
+  auto expect_matches_color = [](const ImVec4& actual, const Color& expected) {
+    const ImVec4 converted = ConvertColorToImVec4(expected);
+    EXPECT_FLOAT_EQ(actual.x, converted.x);
+    EXPECT_FLOAT_EQ(actual.y, converted.y);
+    EXPECT_FLOAT_EQ(actual.z, converted.z);
+    EXPECT_FLOAT_EQ(actual.w, converted.w);
+  };
+
+  auto& mgr = ThemeManager::Get();
+  mgr.ApplyClassicYazeTheme();
+  const Theme& classic = mgr.GetCurrentTheme();
+  const ImVec4 classic_entrance = GetEntranceColor();
+  const ImVec4 classic_exit = GetExitColor();
+  const ImVec4 classic_item = GetItemColor();
+  const ImVec4 classic_sprite = GetSpriteColor();
+  const ImVec4 classic_locked = GetLockedColor();
+
+  expect_matches_color(classic_entrance, classic.entrance_color);
+  expect_matches_color(classic_exit, classic.exit_color);
+  expect_matches_color(classic_item, classic.item_color);
+  expect_matches_color(classic_sprite, classic.sprite_color);
+  expect_matches_color(classic_locked, classic.warning);
+
+  Theme custom = classic;
+  custom.name = "Entity Helper Theme Test";
+  custom.entrance_color = Color{0.10f, 0.20f, 0.30f, 1.0f};
+  custom.exit_color = Color{0.40f, 0.50f, 0.60f, 1.0f};
+  custom.item_color = Color{0.70f, 0.80f, 0.90f, 1.0f};
+  custom.sprite_color = Color{0.25f, 0.75f, 0.50f, 0.85f};
+  custom.warning = Color{0.35f, 0.15f, 0.95f, 1.0f};
+  mgr.ApplyTheme(custom);
+
+  const ImVec4 custom_entrance = GetEntranceColor();
+  const ImVec4 custom_exit = GetExitColor();
+  const ImVec4 custom_item = GetItemColor();
+  const ImVec4 custom_sprite = GetSpriteColor();
+  const ImVec4 custom_locked = GetLockedColor();
+
+  expect_matches_color(custom_entrance, custom.entrance_color);
+  expect_matches_color(custom_exit, custom.exit_color);
+  expect_matches_color(custom_item, custom.item_color);
+  expect_matches_color(custom_sprite, custom.sprite_color);
+  expect_matches_color(custom_locked, custom.warning);
+
+  EXPECT_NE(custom_entrance.x, classic_entrance.x);
+  EXPECT_NE(custom_exit.x, classic_exit.x);
+  EXPECT_NE(custom_item.x, classic_item.x);
+  EXPECT_NE(custom_sprite.x, classic_sprite.x);
+  EXPECT_NE(custom_locked.x, classic_locked.x);
+
+  mgr.ApplyClassicYazeTheme();
+}
+
 }  // namespace
 }  // namespace yaze::gui

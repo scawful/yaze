@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor {
@@ -36,12 +37,13 @@ void MinecartTrackEditorPanel::DrawRailTools() {
     return;
   }
   bool stamping = collision_stamping_;
-  ImGui::BeginDisabled(!apply_collision_stamp_);
-  if (ImGui::Checkbox("Stamp rail behavior", &stamping)) {
-    set_collision_stamping(stamping);
+  {
+    gui::DisabledScope disabled(!apply_collision_stamp_);
+    if (ImGui::Checkbox("Stamp rail behavior", &stamping)) {
+      set_collision_stamping(stamping);
+    }
+    gui::AutoRegisterLastItem("checkbox", "Stamp rail behavior");
   }
-  gui::AutoRegisterLastItem("checkbox", "Stamp rail behavior");
-  ImGui::EndDisabled();
   if (!collision_stamping_) {
     ImGui::EndTabItem();
     ImGui::EndTabBar();
@@ -124,8 +126,8 @@ void MinecartTrackEditorPanel::DrawNodeTools() {
   gui::AutoRegisterLastItem("combo", "Junction exits");
   auto row = [&](const char* label, const char* help,
                  MinecartToolPayload payload) {
-    ImGui::BeginDisabled(payload.collision_only ? !apply_collision_stamp_
-                                                : !place_node_);
+    gui::DisabledScope disabled(payload.collision_only ? !apply_collision_stamp_
+                                                       : !place_node_);
     if (ImGui::Selectable(label, false, 0,
                           ImVec2(0, ImGui::GetFrameHeight()))) {
       SetPlacementBrush(payload);
@@ -143,7 +145,6 @@ void MinecartTrackEditorPanel::DrawNodeTools() {
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s\nDrag to the room, or click then place.", help);
     }
-    ImGui::EndDisabled();
   };
   const auto stop = static_cast<uint8_t>(0xB7 + node_departure_);
   const auto rotating = static_cast<uint8_t>(0xD0 + node_switch_orientation_);

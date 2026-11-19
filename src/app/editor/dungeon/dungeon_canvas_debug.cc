@@ -98,12 +98,13 @@ void DungeonCanvasViewer::DrawRoomDebugWindow(zelda3::Room& room, int room_id) {
 
     ImGui::Separator();
     ImGui::Text(tr("Layout Override"));
-    static bool enable_override = false;
-    ImGui::Checkbox(tr("Enable Override"), &enable_override);
-    if (enable_override) {
+    bool enable_override = (layout_override_ >= 0);
+    if (ImGui::Checkbox(tr("Enable Override"), &enable_override)) {
+      layout_override_ =
+          enable_override ? (layout_override_ >= 0 ? layout_override_ : 0) : -1;
+    }
+    if (layout_override_ >= 0) {
       ImGui::SliderInt(tr("Layout ID"), &layout_override_, 0, 7);
-    } else {
-      layout_override_ = -1;
     }
 
     ImGui::Separator();

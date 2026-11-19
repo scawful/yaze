@@ -425,20 +425,21 @@ void LinkSpritePanel::ApplySelectedPalette() {
   // But we should use the loaded palette data if possible.
 
   // Let's use a safe fallback: Create a default Link palette
-  static gfx::SnesPalette default_palette;
-  if (default_palette.empty()) {
+  static const gfx::SnesPalette default_palette = []() {
     // Basic Green Mail colors (approximate)
-    default_palette.Resize(16);
-    default_palette[0] = gfx::SnesColor(0, 0, 0);        // Transparent
-    default_palette[1] = gfx::SnesColor(24, 24, 24);     // Tunic Dark
-    default_palette[2] = gfx::SnesColor(0, 19, 0);       // Tunic Green
-    default_palette[3] = gfx::SnesColor(255, 255, 255);  // White
-    default_palette[4] = gfx::SnesColor(255, 165, 66);   // Skin
-    default_palette[5] = gfx::SnesColor(255, 100, 50);   // Skin Dark
-    default_palette[6] = gfx::SnesColor(255, 0, 0);      // Red
-    default_palette[7] = gfx::SnesColor(255, 255, 0);    // Yellow
+    gfx::SnesPalette fallback;
+    fallback.Resize(16);
+    fallback[0] = gfx::SnesColor(0, 0, 0);        // Transparent
+    fallback[1] = gfx::SnesColor(24, 24, 24);     // Tunic Dark
+    fallback[2] = gfx::SnesColor(0, 19, 0);       // Tunic Green
+    fallback[3] = gfx::SnesColor(255, 255, 255);  // White
+    fallback[4] = gfx::SnesColor(255, 165, 66);   // Skin
+    fallback[5] = gfx::SnesColor(255, 100, 50);   // Skin Dark
+    fallback[6] = gfx::SnesColor(255, 0, 0);      // Red
+    fallback[7] = gfx::SnesColor(255, 255, 0);    // Yellow
     // ... fill others as needed
-  }
+    return fallback;
+  }();
 
   // If we can't get the real palette, use default
   palette = &default_palette;

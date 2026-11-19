@@ -9,6 +9,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -30,14 +31,17 @@ CollaborationPanel::CollaborationPanel()
   // Initialize search filter
   search_filter_[0] = '\0';
 
-  // Initialize colors
-  colors_.sync_applied = ImVec4(0.2f, 0.8f, 0.2f, 1.0f);
-  colors_.sync_pending = ImVec4(0.8f, 0.8f, 0.2f, 1.0f);
-  colors_.sync_error = ImVec4(0.8f, 0.2f, 0.2f, 1.0f);
-  colors_.proposal_pending = ImVec4(0.7f, 0.7f, 0.7f, 1.0f);
-  colors_.proposal_approved = ImVec4(0.2f, 0.8f, 0.2f, 1.0f);
-  colors_.proposal_rejected = ImVec4(0.8f, 0.3f, 0.3f, 1.0f);
-  colors_.proposal_applied = ImVec4(0.2f, 0.6f, 0.8f, 1.0f);
+  RefreshColors();
+}
+
+void CollaborationPanel::RefreshColors() {
+  colors_.sync_applied = GetSuccessColor();
+  colors_.sync_pending = GetWarningColor();
+  colors_.sync_error = GetErrorColor();
+  colors_.proposal_pending = GetDisabledColor();
+  colors_.proposal_approved = GetSuccessColor();
+  colors_.proposal_rejected = GetErrorColor();
+  colors_.proposal_applied = GetInfoColor();
 }
 
 CollaborationPanel::~CollaborationPanel() {
@@ -60,6 +64,7 @@ void CollaborationPanel::Initialize(
 }
 
 void CollaborationPanel::Render(bool* p_open) {
+  RefreshColors();
   if (!ImGui::Begin("Collaboration", p_open, ImGuiWindowFlags_None)) {
     ImGui::End();
     return;
@@ -491,7 +496,7 @@ ImVec4 CollaborationPanel::GetProposalStatusColor(const std::string& status) {
     return colors_.proposal_rejected;
   if (status == "applied")
     return colors_.proposal_applied;
-  return ImVec4(0.7f, 0.7f, 0.7f, 1.0f);
+  return GetDisabledColor();
 }
 
 void CollaborationPanel::RenderVersionHistoryTab() {

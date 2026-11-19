@@ -619,56 +619,57 @@ void WelcomeScreen::DrawHeader() {
   const float base_font_size = ImGui::GetStyle().FontSizeBase > 0.0f
                                    ? ImGui::GetStyle().FontSizeBase
                                    : ImGui::GetFontSize();
-  ImGui::PushFont(nullptr, base_font_size * kTitleFontScale);
-
-  // Simple centered title
-  const char* title = ICON_MD_CASTLE " yaze";
   const float window_width = ImGui::GetWindowSize().x;
-  const float title_width = ImGui::CalcTextSize(title).x;
-  const float xPos = (window_width - title_width) * 0.5f;
+  {
+    gui::FontScope title_font(nullptr, base_font_size * kTitleFontScale);
 
-  // Apply entry offset
-  ImVec2 cursor_pos = ImGui::GetCursorPos();
-  ImGui::SetCursorPos(ImVec2(xPos, cursor_pos.y - header_offset_y));
-  ImVec2 text_pos = ImGui::GetCursorScreenPos();
+    // Simple centered title
+    const char* title = ICON_MD_CASTLE " yaze";
+    const float title_width = ImGui::CalcTextSize(title).x;
+    const float xPos = (window_width - title_width) * 0.5f;
 
-  // Halo behind the wordmark. Two things it has to get right:
-  //
-  // Size — it used a flat 30px radius at a flat +15px offset, which was tuned
-  // for a body-sized title. The title is now scaled, so both track the real
-  // text metrics instead.
-  //
-  // Direction — a low-alpha warm disc is a *lightening* effect. On the five
-  // light presets (Wind Waker's background is 250,245,232) it blends into an
-  // already-pale ground and simply is not there. A single "add light"
-  // strategy cannot work in both directions, so on a light ground deepen the
-  // gold toward amber and carry more alpha, giving a soft warm shadow rather
-  // than an invisible highlight.
-  const float title_height = ImGui::GetTextLineHeight();
-  const ImVec4 window_bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
-  const float bg_luma =
-      0.299f * window_bg.x + 0.587f * window_bg.y + 0.114f * window_bg.z;
-  const bool light_ground = bg_luma > 0.5f;
+    // Apply entry offset
+    ImVec2 cursor_pos = ImGui::GetCursorPos();
+    ImGui::SetCursorPos(ImVec2(xPos, cursor_pos.y - header_offset_y));
+    ImVec2 text_pos = ImGui::GetCursorScreenPos();
 
-  ImVec4 glow = kTriforceGold;
-  float glow_alpha = 0.15f;
-  if (light_ground) {
-    glow.x *= 0.65f;
-    glow.y *= 0.50f;
-    glow.z *= 0.30f;
-    glow_alpha = 0.22f;
+    // Halo behind the wordmark. Two things it has to get right:
+    //
+    // Size — it used a flat 30px radius at a flat +15px offset, which was tuned
+    // for a body-sized title. The title is now scaled, so both track the real
+    // text metrics instead.
+    //
+    // Direction — a low-alpha warm disc is a *lightening* effect. On the five
+    // light presets (Wind Waker's background is 250,245,232) it blends into an
+    // already-pale ground and simply is not there. A single "add light"
+    // strategy cannot work in both directions, so on a light ground deepen the
+    // gold toward amber and carry more alpha, giving a soft warm shadow rather
+    // than an invisible highlight.
+    const float title_height = ImGui::GetTextLineHeight();
+    const ImVec4 window_bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+    const float bg_luma =
+        0.299f * window_bg.x + 0.587f * window_bg.y + 0.114f * window_bg.z;
+    const bool light_ground = bg_luma > 0.5f;
+
+    ImVec4 glow = kTriforceGold;
+    float glow_alpha = 0.15f;
+    if (light_ground) {
+      glow.x *= 0.65f;
+      glow.y *= 0.50f;
+      glow.z *= 0.30f;
+      glow_alpha = 0.22f;
+    }
+    glow.w = glow_alpha * header_alpha;
+    const float glow_radius = title_height * 0.9f;
+    draw_list->AddCircleFilled(ImVec2(text_pos.x + title_width * 0.5f,
+                                      text_pos.y + title_height * 0.5f),
+                               glow_radius, ImGui::GetColorU32(glow), 32);
+
+    // Simple gold color for title with entry alpha
+    ImVec4 title_color = kTriforceGold;
+    title_color.w *= header_alpha;
+    ImGui::TextColored(title_color, "%s", title);
   }
-  glow.w = glow_alpha * header_alpha;
-  const float glow_radius = title_height * 0.9f;
-  draw_list->AddCircleFilled(
-      ImVec2(text_pos.x + title_width * 0.5f, text_pos.y + title_height * 0.5f),
-      glow_radius, ImGui::GetColorU32(glow), 32);
-
-  // Simple gold color for title with entry alpha
-  ImVec4 title_color = kTriforceGold;
-  title_color.w *= header_alpha;
-  ImGui::TextColored(title_color, "%s", title);
-  ImGui::PopFont();
 
   // Static subtitle (entry animation section 1)
   float subtitle_progress = GetStaggeredEntryProgress(
@@ -925,19 +926,16 @@ void WelcomeScreen::DrawRecentProjects() {
   ImGui::SetCursorPosX(button_start);
 
   bool can_manage = open_project_management_callback_ != nullptr;
-  if (!can_manage) {
-    ImGui::BeginDisabled();
-  }
-  if (ImGui::SmallButton(ICON_MD_FOLDER_SPECIAL "##manage_recents")) {
-    if (open_project_management_callback_) {
-      open_project_management_callback_();
+  {
+    gui::DisabledScope disabled(!can_manage);
+    if (ImGui::SmallButton(ICON_MD_FOLDER_SPECIAL "##manage_recents")) {
+      if (open_project_management_callback_) {
+        open_project_management_callback_();
+      }
     }
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr("Manage projects"));
-  }
-  if (!can_manage) {
-    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Manage projects"));
+    }
   }
   ImGui::SameLine(0.0f, header_spacing);
   if (ImGui::SmallButton(ICON_MD_DELETE_SWEEP "##clear_recents")) {
@@ -1149,7 +1147,7 @@ void WelcomeScreen::DrawProjectPanel(const RecentProject& project, int index,
                                      const ImVec2& card_size) {
   // Disambiguate ImGui IDs without allocating a new std::string every frame
   // (the old code called absl::StrFormat("ProjectPanel_%d", ...) per card).
-  ImGui::PushID(index);
+  gui::IdScope panel_scope(index);
 
   const ImVec4 text_primary = gui::GetOnSurfaceVec4();
   const ImVec4 text_secondary = gui::GetTextSecondaryVec4();
@@ -1373,8 +1371,6 @@ void WelcomeScreen::DrawProjectPanel(const RecentProject& project, int index,
       open_project_callback_(project.filepath);
     }
   }
-
-  ImGui::PopID();
 }
 
 void WelcomeScreen::DrawFooterBar() {

@@ -10,6 +10,7 @@
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 
@@ -113,17 +114,18 @@ void DrawPanelPalette(const std::vector<PanelPaletteEntry>& entries,
     if (!category_open)
       continue;
 
-    ImGui::PushID(entry.panel_id.c_str());
-    const std::string label = entry.icon.empty()
-                                  ? entry.display_name
-                                  : entry.icon + "  " + entry.display_name;
-    ImGui::TextUnformatted(label.c_str());
-    gui::BeginPanelDragSource(entry.panel_id.c_str(), label.c_str());
-    if (ImGui::IsItemHovered() && !entry.panel_id.empty()) {
-      ImGui::SetTooltip(tr("Drag onto the canvas to add this panel.\n%s"),
-                        entry.panel_id.c_str());
+    {
+      gui::IdScope panel_scope(entry.panel_id.c_str());
+      const std::string label = entry.icon.empty()
+                                    ? entry.display_name
+                                    : entry.icon + "  " + entry.display_name;
+      ImGui::TextUnformatted(label.c_str());
+      gui::BeginPanelDragSource(entry.panel_id.c_str(), label.c_str());
+      if (ImGui::IsItemHovered() && !entry.panel_id.empty()) {
+        ImGui::SetTooltip(tr("Drag onto the canvas to add this panel.\n%s"),
+                          entry.panel_id.c_str());
+      }
     }
-    ImGui::PopID();
     ++rendered_in_category;
   }
   close_current_category();

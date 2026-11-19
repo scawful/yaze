@@ -71,6 +71,7 @@ class MemoryEditor : public Editor {
   // Toolbar state
   char jump_address_[16] = "0x000000";
   uint32_t current_address_ = 0;
+  int convert_address_ = 0;
 
   struct Bookmark {
     uint32_t address;

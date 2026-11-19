@@ -156,16 +156,18 @@ bool DrawObjectSizeControls(const zelda3::RoomObject& object,
                 absl::StrFormat("%02X  %s", subtype, variant_label(subtype));
             const bool mapped =
                 !manager.ResolveFilename(object.id_, subtype).empty();
-            ImGui::BeginDisabled(!mapped);
-            if (ImGui::Selectable(label.c_str(), size == subtype)) {
-              size = static_cast<uint8_t>(subtype);
-            }
             {
-              gui::AutoWidgetScope automation_scope("Dungeon/Workbench");
-              gui::AutoRegisterLastItem(
-                  "selectable", absl::StrFormat("object_variant_%d", subtype));
+              gui::DisabledScope disabled(!mapped);
+              if (ImGui::Selectable(label.c_str(), size == subtype)) {
+                size = static_cast<uint8_t>(subtype);
+              }
+              {
+                gui::AutoWidgetScope automation_scope("Dungeon/Workbench");
+                gui::AutoRegisterLastItem(
+                    "selectable",
+                    absl::StrFormat("object_variant_%d", subtype));
+              }
             }
-            ImGui::EndDisabled();
           }
           ImGui::EndCombo();
         }
@@ -221,7 +223,7 @@ bool DrawObjectSizeControls(const zelda3::RoomObject& object,
                              });
           }
           for (const uint8_t value : sizes) {
-            ImGui::PushID(value);
+            gui::IdScope size_scope(value);
             if (ImGui::Selectable(label_for_size(value).c_str(),
                                   size == value)) {
               size = value;
@@ -234,7 +236,6 @@ bool DrawObjectSizeControls(const zelda3::RoomObject& object,
             if (size == value) {
               ImGui::SetItemDefaultFocus();
             }
-            ImGui::PopID();
           }
           ImGui::EndCombo();
         }

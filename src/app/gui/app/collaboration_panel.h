@@ -175,6 +175,7 @@ class CollaborationPanel {
   } colors_;
 
   // Helper functions
+  void RefreshColors();
   std::string FormatTimestamp(int64_t timestamp);
   std::string FormatFileSize(size_t bytes);
   const char* GetProposalStatusIcon(const std::string& status);

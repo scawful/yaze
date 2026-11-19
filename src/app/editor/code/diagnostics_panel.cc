@@ -78,7 +78,7 @@ void DrawDiagnosticsPanel(std::span<const core::AssemblyDiagnostic> diagnostics,
       const auto& d = diagnostics[i];
       const auto style = StyleFor(d.severity);
 
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope diag_scope(static_cast<int>(i));
       ImGui::TableNextRow();
 
       ImGui::TableSetColumnIndex(0);
@@ -104,8 +104,6 @@ void DrawDiagnosticsPanel(std::span<const core::AssemblyDiagnostic> diagnostics,
 
       ImGui::TableSetColumnIndex(2);
       ImGui::TextWrapped("%s", d.message.c_str());
-
-      ImGui::PopID();
     }
     ImGui::EndTable();
   }

@@ -6,6 +6,7 @@
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/canvas_types.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
@@ -101,23 +102,24 @@ void CrumbleFloorView::DrawControls(bool interactive) {
         "Inspect or place a floor pattern before rehearsing.");
     return;
   }
-  ImGui::BeginDisabled(!interactive);
-  ImGui::Checkbox("Rehearse floor##crumble", &rehearsing_);
-  gui::AutoRegisterLastItem("checkbox", "Rehearse",
-                            "Read-only floor rehearsal");
-  ImGui::SameLine();
-  if (ImGui::SmallButton("Back##crumble")) {
-    model_.Back();
-    message_.clear();
+  {
+    gui::DisabledScope disabled(!interactive);
+    ImGui::Checkbox("Rehearse floor##crumble", &rehearsing_);
+    gui::AutoRegisterLastItem("checkbox", "Rehearse",
+                              "Read-only floor rehearsal");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Back##crumble")) {
+      model_.Back();
+      message_.clear();
+    }
+    gui::AutoRegisterLastItem("button", "Back");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Reset##crumble")) {
+      model_.Reset(words_);
+      message_.clear();
+    }
+    gui::AutoRegisterLastItem("button", "Reset");
   }
-  gui::AutoRegisterLastItem("button", "Back");
-  ImGui::SameLine();
-  if (ImGui::SmallButton("Reset##crumble")) {
-    model_.Reset(words_);
-    message_.clear();
-  }
-  gui::AutoRegisterLastItem("button", "Reset");
-  ImGui::EndDisabled();
   ImGui::TextWrapped(
       "Green: intact. Amber: cracked. Red: pit. Leaving a cell wears it; "
       "standing still does not.");

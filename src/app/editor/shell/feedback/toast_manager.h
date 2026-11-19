@@ -204,11 +204,10 @@ class ToastManager {
             if (!t.action_label.empty()) {
               ImGui::SameLine();
             }
-            ImGui::PushID("toast_copy");
+            gui::IdScope copy_scope("toast_copy");
             if (ImGui::SmallButton(tr("Copy"))) {
               ImGui::SetClipboardText(t.message.c_str());
             }
-            ImGui::PopID();
           }
         }
         hovered = ImGui::IsWindowHovered(

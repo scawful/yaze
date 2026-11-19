@@ -3,6 +3,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/hack/workflow/workflow_activity_widgets.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 
@@ -83,7 +84,7 @@ void ProjectWorkflowOutputPanel::DrawStatusCard(
 
 void ProjectWorkflowOutputPanel::DrawHistoryEntry(
     const ProjectWorkflowHistoryEntry& entry, int index) {
-  ImGui::PushID(index);
+  gui::IdScope entry_scope(index);
   WorkflowActionCallbacks callbacks;
   callbacks.start_build =
       ContentRegistry::Context::start_build_workflow_callback();
@@ -106,7 +107,6 @@ void ProjectWorkflowOutputPanel::DrawHistoryEntry(
       ImGui::EndChild();
     }
   }
-  ImGui::PopID();
 }
 
 }  // namespace yaze::editor::workflow

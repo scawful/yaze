@@ -10,6 +10,7 @@
 #include "app/editor/core/panel_registration.h"
 #include "app/editor/hack/workflow/hack_workflow_backend.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "rom/rom.h"
@@ -291,32 +292,26 @@ void OracleValidationPanel::DrawActionButtons() {
   Rom* rom = GetRom();
   const bool rom_missing =
       (rom == nullptr || !rom->is_loaded()) && rom_path_.empty();
-  if (rom_missing) {
-    ImGui::BeginDisabled();
-  }
-  if (running_) {
-    ImGui::BeginDisabled();
-  }
-
-  if (ImGui::Button(tr("Run Structural Smoke"))) {
-    LaunchRun(oracle_validation::RunMode::kStructural);
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(tr("Run Strict Readiness"))) {
-    LaunchRun(oracle_validation::RunMode::kStrictReadiness);
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(tr("Run Oracle Preflight"))) {
-    LaunchRun(oracle_validation::RunMode::kPreflight);
+  {
+    gui::DisabledScope disabled(rom_missing || running_);
+    if (ImGui::Button(tr("Run Structural Smoke"))) {
+      LaunchRun(oracle_validation::RunMode::kStructural);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Run Strict Readiness"))) {
+      LaunchRun(oracle_validation::RunMode::kStrictReadiness);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Run Oracle Preflight"))) {
+      LaunchRun(oracle_validation::RunMode::kPreflight);
+    }
   }
 
   if (running_) {
-    ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::TextColored(kYellow, "%s", status_message_.c_str());
   }
   if (rom_missing) {
-    ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::TextColored(kRed, tr("Load a ROM first"));
   }

@@ -911,14 +911,15 @@ void LyraTerrainCanvas::DrawEdgeConnections(int map_id,
           connection.map_b - connection.map_a == Document::kColumns
               ? "Columns (left to right)"
               : "Rows (top to bottom)");
-      ImGui::PushItemWidth(ImGui::GetFontSize() * 7.0f);
-      DrawEdgeTilePicker("First tile", passage.first_tile, 0,
-                         Document::kMapSize - 1);
-      passage.last_tile = std::max(passage.first_tile, passage.last_tile);
-      DrawEdgeTilePicker("Last tile", passage.last_tile, 0,
-                         Document::kMapSize - 1);
-      passage.first_tile = std::min(passage.first_tile, passage.last_tile);
-      ImGui::PopItemWidth();
+      {
+        gui::ItemWidthScope width_scope(ImGui::GetFontSize() * 7.0f);
+        DrawEdgeTilePicker("First tile", passage.first_tile, 0,
+                           Document::kMapSize - 1);
+        passage.last_tile = std::max(passage.first_tile, passage.last_tile);
+        DrawEdgeTilePicker("Last tile", passage.last_tile, 0,
+                           Document::kMapSize - 1);
+        passage.first_tile = std::min(passage.first_tile, passage.last_tile);
+      }
     }
     if (edited != connection) {
       core::LyraAuthoringState next_state = document_->authoring();

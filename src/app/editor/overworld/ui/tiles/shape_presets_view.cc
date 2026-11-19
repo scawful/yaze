@@ -26,6 +26,7 @@
 #include "app/gfx/render/tilemap.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -531,11 +532,12 @@ void OverworldEditor::DrawSaveShapePresetModal() {
   ImGui::Separator();
   ImGui::TextUnformatted(tr("Storage Scope:"));
   ImGui::SameLine();
-  ImGui::BeginDisabled(!has_project);
   int scope_int = static_cast<int>(draft.target_scope);
-  ImGui::RadioButton(tr("Project"), &scope_int,
-                     static_cast<int>(ShapePresetScope::kProject));
-  ImGui::EndDisabled();
+  {
+    gui::DisabledScope disabled(!has_project);
+    ImGui::RadioButton(tr("Project"), &scope_int,
+                       static_cast<int>(ShapePresetScope::kProject));
+  }
   if (!has_project &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip("Open a .yaze project to save project-scoped presets");
@@ -787,11 +789,12 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
   const auto& scratch_page = scratch_workspace_.current();
   const bool can_save_scratch = scratch_select_active_ || scratch_page.in_use;
 
-  BeginDisabled(!can_save_selection);
-  if (Button(ICON_MD_BOOKMARK_ADD " Selection##PresetFromSel")) {
-    RequestSavePresetFromSelection();
+  {
+    gui::DisabledScope disabled(!can_save_selection);
+    if (Button(ICON_MD_BOOKMARK_ADD " Selection##PresetFromSel")) {
+      RequestSavePresetFromSelection();
+    }
   }
-  EndDisabled();
   if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     SetTooltip(can_save_selection
                    ? "Save current map selection as a shape preset"
@@ -799,11 +802,12 @@ absl::Status OverworldEditor::DrawShapePresetsPanel() {
   }
 
   SameLine();
-  BeginDisabled(!can_save_scratch);
-  if (Button(ICON_MD_ADD " Scratch##PresetFromScratch")) {
-    RequestSavePresetFromScratch();
+  {
+    gui::DisabledScope disabled(!can_save_scratch);
+    if (Button(ICON_MD_ADD " Scratch##PresetFromScratch")) {
+      RequestSavePresetFromScratch();
+    }
   }
-  EndDisabled();
   if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     SetTooltip(can_save_scratch
                    ? "Save current scratch region/page as a shape preset"

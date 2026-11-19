@@ -135,6 +135,13 @@ ImVec4 GetEditorAccentColor(EditorType type, const gui::Theme& theme) {
   }
 }
 
+float HeadingFontSize(float multiplier) {
+  const float base = ImGui::GetStyle().FontSizeBase > 0.0f
+                         ? ImGui::GetStyle().FontSizeBase
+                         : ImGui::GetFontSize();
+  return base * multiplier;
+}
+
 }  // namespace
 
 EditorSelectionDialog::EditorSelectionDialog() {
@@ -316,12 +323,10 @@ void EditorSelectionDialog::DrawWelcomeHeader() {
   const ImVec4 accent = gui::ConvertColorToImVec4(theme.accent);
   const ImVec4 text_secondary = gui::ConvertColorToImVec4(theme.text_secondary);
 
-  ImFont* header_font = ImGui::GetIO().Fonts->Fonts[2];  // Large font
-  ImGui::PushFont(header_font, header_font ? header_font->LegacySize : 0.0f);
-
-  ImGui::TextColored(accent, ICON_MD_EDIT " Select an Editor");
-
-  ImGui::PopFont();
+  {
+    gui::FontScope header_scope(nullptr, HeadingFontSize(1.4f));
+    ImGui::TextColored(accent, ICON_MD_EDIT " Select an Editor");
+  }
 
   ImGui::TextColored(text_secondary,
                      tr("Choose an editor to begin working on your ROM. "
@@ -398,7 +403,7 @@ void EditorSelectionDialog::DrawQuickAccessButtons() {
 
 void EditorSelectionDialog::DrawEditorPanel(const EditorInfo& info, int index,
                                             const ImVec2& card_size) {
-  ImGui::PushID(index);
+  gui::IdScope card_scope(index);
 
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImVec4 base_color = GetEditorAccentColor(info.type, theme);
@@ -502,15 +507,17 @@ void EditorSelectionDialog::DrawEditorPanel(const EditorInfo& info, int index,
   } else if (ImGui::GetIO().Fonts->Fonts.size() > 1) {
     icon_font = ImGui::GetIO().Fonts->Fonts[1];
   }
-  ImGui::PushFont(icon_font, icon_font ? icon_font->LegacySize : 0.0f);
-  const float icon_font_size = ImGui::GetFontSize();
-  const ImVec2 icon_size =
-      icon_font->CalcTextSizeA(icon_font_size, FLT_MAX, 0.0f, info.icon);
-  ImGui::PopFont();
-  const ImVec2 icon_text_pos(icon_center.x - icon_size.x * 0.5f,
-                             icon_center.y - icon_size.y * 0.5f);
-  draw_list->AddText(icon_font, icon_font_size, icon_text_pos,
-                     ImGui::GetColorU32(text_primary), info.icon);
+  {
+    gui::FontScope icon_scope(icon_font,
+                              icon_font ? icon_font->LegacySize : 0.0f);
+    const float icon_font_size = ImGui::GetFontSize();
+    const ImVec2 icon_size =
+        icon_font->CalcTextSizeA(icon_font_size, FLT_MAX, 0.0f, info.icon);
+    const ImVec2 icon_text_pos(icon_center.x - icon_size.x * 0.5f,
+                               icon_center.y - icon_size.y * 0.5f);
+    draw_list->AddText(icon_font, icon_font_size, icon_text_pos,
+                       ImGui::GetColorU32(text_primary), info.icon);
+  }
 
   // Draw name
   const ImVec2 name_size =
@@ -551,15 +558,16 @@ void EditorSelectionDialog::DrawEditorPanel(const EditorInfo& info, int index,
     const float tooltip_width = std::clamp(card_size.x * 1.4f, 240.0f, 340.0f);
     ImGui::SetNextWindowSize(ImVec2(tooltip_width, 0), ImGuiCond_Always);
     ImGui::BeginTooltip();
-    ImFont* tooltip_font = ImGui::GetIO().Fonts->Fonts[1];  // Medium font
-    ImGui::PushFont(tooltip_font,
-                    tooltip_font ? tooltip_font->LegacySize : 0.0f);
-    ImGui::TextColored(base_color, "%s %s", info.icon, info.name);
-    ImGui::PopFont();
+    {
+      gui::FontScope tooltip_font(nullptr, HeadingFontSize(1.15f));
+      ImGui::TextColored(base_color, "%s %s", info.icon, info.name);
+    }
     ImGui::Separator();
-    ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + tooltip_width - 20.0f);
-    ImGui::TextWrapped("%s", info.description);
-    ImGui::PopTextWrapPos();
+    {
+      gui::TextWrapScope wrap_scope(ImGui::GetCursorPos().x + tooltip_width -
+                                    20.0f);
+      ImGui::TextWrapped("%s", info.description);
+    }
     if (!info.shortcut.empty()) {
       ImGui::Spacing();
       ImGui::TextColored(base_color, ICON_MD_KEYBOARD " %s",
@@ -575,8 +583,6 @@ void EditorSelectionDialog::DrawEditorPanel(const EditorInfo& info, int index,
   if (clicked) {
     selected_editor_ = info.type;
   }
-
-  ImGui::PopID();
 }
 
 void EditorSelectionDialog::MarkRecentlyUsed(EditorType type) {

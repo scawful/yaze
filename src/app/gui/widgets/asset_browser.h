@@ -189,6 +189,7 @@ struct GfxSheetAssetBrowser {
   int LayoutColumnCount = 0;
   int LayoutLineCount = 0;
   bool Initialized = false;
+  bool FilterType[4] = {true, true, true, true};
 
   void Initialize(const std::array<gfx::Bitmap, zelda3::kNumGfxSheets>& bmp_manager) {
     // Load the assets

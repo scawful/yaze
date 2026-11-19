@@ -23,10 +23,9 @@ absl::Status MemoryEditor::Update() {
     LoadComparisonRom(util::FileDialogWrapper::ShowOpenFileDialog());
   }
 
-  static uint64_t convert_address = 0;
-  gui::InputHex("SNES to PC", (int*)&convert_address, 6, 200.f);
+  gui::InputHex("SNES to PC", &convert_address_, 6, 200.f);
   SameLine();
-  Text("%x", SnesToPc(convert_address));
+  Text("%x", SnesToPc(static_cast<uint32_t>(convert_address_)));
 
   BEGIN_TABLE("Memory Comparison", 2, ImGuiTableFlags_Resizable);
   SETUP_COLUMN("Source")
@@ -88,9 +87,10 @@ void MemoryEditor::DrawToolbar() {
     }
 
     ImGui::SameLine();
-    ImGui::BeginDisabled();
-    ImGui::Button(ICON_MD_SEARCH " Search");
-    ImGui::EndDisabled();
+    {
+      gui::DisabledScope disabled;
+      ImGui::Button(ICON_MD_SEARCH " Search");
+    }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip(
           tr("Hex pattern search is not available yet. Use Jump to go to an "
@@ -203,7 +203,7 @@ void MemoryEditor::DrawBookmarksPopup() {
 
         for (size_t i = 0; i < bookmarks_.size(); ++i) {
           const auto& bm = bookmarks_[i];
-          ImGui::PushID(static_cast<int>(i));
+          gui::IdScope bookmark_scope(static_cast<int>(i));
 
           ImGui::TableNextRow();
           ImGui::TableNextColumn();
@@ -219,8 +219,6 @@ void MemoryEditor::DrawBookmarksPopup() {
 
           ImGui::TableNextColumn();
           ImGui::TextDisabled("%s", bm.description.c_str());
-
-          ImGui::PopID();
         }
         ImGui::EndTable();
       }

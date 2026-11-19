@@ -109,20 +109,19 @@ void ProjectFileEditor::Draw() {
 
     ImGui::TableNextColumn();
     bool can_save = !filepath_.empty() && IsModified();
-    if (!can_save)
-      ImGui::BeginDisabled();
-    if (ImGui::Button(absl::StrFormat("%s Save", ICON_MD_SAVE).c_str())) {
-      auto status = SaveFile();
-      if (status.ok() && toast_manager_) {
-        toast_manager_->Show("Project file saved", ToastType::kSuccess);
-      } else if (!status.ok() && toast_manager_) {
-        toast_manager_->Show(
-            std::string(status.message().data(), status.message().size()),
-            ToastType::kError);
+    {
+      gui::DisabledScope disabled(!can_save);
+      if (ImGui::Button(absl::StrFormat("%s Save", ICON_MD_SAVE).c_str())) {
+        auto status = SaveFile();
+        if (status.ok() && toast_manager_) {
+          toast_manager_->Show("Project file saved", ToastType::kSuccess);
+        } else if (!status.ok() && toast_manager_) {
+          toast_manager_->Show(
+              std::string(status.message().data(), status.message().size()),
+              ToastType::kError);
+        }
       }
     }
-    if (!can_save)
-      ImGui::EndDisabled();
 
     ImGui::TableNextColumn();
     if (ImGui::Button(absl::StrFormat("%s Save As", ICON_MD_SAVE_AS).c_str())) {

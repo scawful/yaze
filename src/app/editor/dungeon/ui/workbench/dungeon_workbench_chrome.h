@@ -96,12 +96,10 @@ inline void DrawSectionLabel(const char* icon, const char* label,
 inline bool DrawHeaderIconAction(const char* id, const char* icon,
                                  float button_size, const char* tooltip,
                                  bool active = false) {
-  ImGui::PushID(id);
-  const bool pressed = gui::TransparentIconButton(
+  gui::IdScope action_scope(id);
+  return gui::TransparentIconButton(
       icon, ImVec2(CalcIconButtonWidth(icon, button_size), button_size),
       tooltip, active, ImVec4(0, 0, 0, 0), "dungeon_workbench", id);
-  ImGui::PopID();
-  return pressed;
 }
 
 inline void DrawPaneHeader(const char* table_id, const char* icon,
@@ -172,7 +170,7 @@ inline void DrawSegmentedControls(const char* id,
   gui::StyleVarGuard text_align_guard(ImGuiStyleVar_ButtonTextAlign,
                                       ImVec2(0.5f, 0.5f));
 
-  ImGui::PushID(id);
+  gui::IdScope seg_scope(id);
   for (size_t i = 0; i < segments.size(); ++i) {
     const bool selected = selected_index == static_cast<int>(i);
     if (gui::ToggleButton(segments[i].label, selected,
@@ -188,7 +186,6 @@ inline void DrawSegmentedControls(const char* id,
       ImGui::SameLine(0.0f, spacing);
     }
   }
-  ImGui::PopID();
 }
 
 }  // namespace yaze::editor::workbench

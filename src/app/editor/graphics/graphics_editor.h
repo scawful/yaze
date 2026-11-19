@@ -28,6 +28,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/imgui_memory_editor.h"
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
 
@@ -362,6 +363,7 @@ class GraphicsEditor : public Editor {
   gui::Canvas import_canvas_;
   gui::Canvas scr_canvas_;
   gui::Canvas super_donkey_canvas_;
+  gui::MemoryEditorWidget memory_editor_widget_;
 
   // Last prototype import error (shown inside the Prototype Research panel).
   std::string prototype_import_feedback_;

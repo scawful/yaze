@@ -54,9 +54,10 @@ bool DrawEmptyState(const EmptyStateOptions& options) {
     if (indent > 0.0f) {
       ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
     }
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap_width);
-    ImGui::TextDisabled("%s", options.detail);
-    ImGui::PopTextWrapPos();
+    {
+      TextWrapScope wrap_scope(ImGui::GetCursorPosX() + wrap_width);
+      ImGui::TextDisabled("%s", options.detail);
+    }
   }
 
   bool clicked = false;

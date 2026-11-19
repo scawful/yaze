@@ -81,36 +81,34 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
     const ImVec2 redo_size(
         CalcStatusIconButtonWidth(ICON_MD_REDO, button_height), button_height);
 
-    if (!state.can_undo)
-      ImGui::BeginDisabled();
+    {
+      gui::DisabledScope disabled(!state.can_undo);
 
-    // Build tooltip string for undo
-    char undo_tip[128];
-    snprintf(undo_tip, sizeof(undo_tip), "Undo%s%s",
-             state.undo_desc ? ": " : "",
-             state.undo_desc ? state.undo_desc : "");
-    if (gui::ThemedIconButton(ICON_MD_UNDO, undo_tip, undo_size)) {
-      if (state.on_undo)
-        state.on_undo();
+      // Build tooltip string for undo
+      char undo_tip[128];
+      snprintf(undo_tip, sizeof(undo_tip), "Undo%s%s",
+               state.undo_desc ? ": " : "",
+               state.undo_desc ? state.undo_desc : "");
+      if (gui::ThemedIconButton(ICON_MD_UNDO, undo_tip, undo_size)) {
+        if (state.on_undo)
+          state.on_undo();
+      }
     }
-    if (!state.can_undo)
-      ImGui::EndDisabled();
     ImGui::SameLine(0, 4);
 
-    if (!state.can_redo)
-      ImGui::BeginDisabled();
+    {
+      gui::DisabledScope disabled(!state.can_redo);
 
-    // Build tooltip string for redo
-    char redo_tip[128];
-    snprintf(redo_tip, sizeof(redo_tip), "Redo%s%s",
-             state.redo_desc ? ": " : "",
-             state.redo_desc ? state.redo_desc : "");
-    if (gui::ThemedIconButton(ICON_MD_REDO, redo_tip, redo_size)) {
-      if (state.on_redo)
-        state.on_redo();
+      // Build tooltip string for redo
+      char redo_tip[128];
+      snprintf(redo_tip, sizeof(redo_tip), "Redo%s%s",
+               state.redo_desc ? ": " : "",
+               state.redo_desc ? state.redo_desc : "");
+      if (gui::ThemedIconButton(ICON_MD_REDO, redo_tip, redo_size)) {
+        if (state.on_redo)
+          state.on_redo();
+      }
     }
-    if (!state.can_redo)
-      ImGui::EndDisabled();
 
     if (state.undo_depth > 0) {
       ImGui::SameLine(0, 4);

@@ -591,7 +591,7 @@ void AgentDeskView::DrawInboxList(const std::vector<int>& visible_indices,
 
   for (int index : visible_indices) {
     const auto& entry = snapshot_.proposals[static_cast<size_t>(index)];
-    ImGui::PushID(index);
+    gui::IdScope proposal_scope(index);
     const bool selected = (entry.id == selected_id_ &&
                            entry.packet_path == selected_packet_path_);
     const std::string row_label = entry.title.empty() ? entry.id : entry.title;
@@ -645,7 +645,6 @@ void AgentDeskView::DrawInboxList(const std::vector<int>& visible_indices,
                        rect_min.y + ImGui::GetTextLineHeight() + 5.0f),
                 ImGui::GetColorU32(ImGuiCol_TextDisabled), meta.c_str());
     dl->PopClipRect();
-    ImGui::PopID();
   }
   ImGui::EndChild();
 }
@@ -845,29 +844,30 @@ void AgentDeskView::DrawPlanUpdateDetail(
   const bool can_apply = snapshot_.has_plan && !snapshot_.plan_path.empty() &&
                          cached_plan_update_.has_value() &&
                          plan_update_error_.empty();
-  ImGui::BeginDisabled(!can_apply);
-  if (ImGui::Button(ICON_MD_CHECK_CIRCLE " Apply Agent Observations")) {
-    auto res =
-        ApplyPlanAgentUpdatePacket(snapshot_.plan_path, entry.packet_path,
-                                   /*dry_run=*/false);
-    if (res.ok()) {
-      plan_apply_is_error_ = false;
-      plan_apply_status_ = res->written
-                               ? "Applied agent observations to plan."
-                               : "Plan already matched these observations.";
-      if (toast_manager_) {
-        toast_manager_->Show(plan_apply_status_, ToastType::kSuccess);
-      }
-      RefreshNow();
-    } else {
-      plan_apply_is_error_ = true;
-      plan_apply_status_ = std::string(res.status().message());
-      if (toast_manager_) {
-        toast_manager_->Show(plan_apply_status_, ToastType::kError);
+  {
+    gui::DisabledScope disabled(!can_apply);
+    if (ImGui::Button(ICON_MD_CHECK_CIRCLE " Apply Agent Observations")) {
+      auto res =
+          ApplyPlanAgentUpdatePacket(snapshot_.plan_path, entry.packet_path,
+                                     /*dry_run=*/false);
+      if (res.ok()) {
+        plan_apply_is_error_ = false;
+        plan_apply_status_ = res->written
+                                 ? "Applied agent observations to plan."
+                                 : "Plan already matched these observations.";
+        if (toast_manager_) {
+          toast_manager_->Show(plan_apply_status_, ToastType::kSuccess);
+        }
+        RefreshNow();
+      } else {
+        plan_apply_is_error_ = true;
+        plan_apply_status_ = std::string(res.status().message());
+        if (toast_manager_) {
+          toast_manager_->Show(plan_apply_status_, ToastType::kError);
+        }
       }
     }
   }
-  ImGui::EndDisabled();
   ImGui::SameLine();
   if (ImGui::SmallButton(ICON_MD_CONTENT_COPY " Copy Path")) {
     ImGui::SetClipboardText(entry.packet_path.c_str());

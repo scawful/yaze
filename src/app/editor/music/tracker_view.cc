@@ -155,12 +155,13 @@ void TrackerView::DrawToolbar(MusicSong* song) {
                               : (song->bank == 1 ? "Dungeon" : "Credits"));
 
   ImGui::SameLine();
-  ImGui::PushItemWidth(100);
-  if (ImGui::DragInt(tr("Ticks/Row"), &ticks_per_row_, 1, 1, 96)) {
-    if (ticks_per_row_ < 1)
-      ticks_per_row_ = 1;
+  {
+    gui::ItemWidthScope width_scope(100);
+    if (ImGui::DragInt(tr("Ticks/Row"), &ticks_per_row_, 1, 1, 96)) {
+      if (ticks_per_row_ < 1)
+        ticks_per_row_ = 1;
+    }
   }
-  ImGui::PopItemWidth();
 }
 
 void TrackerView::DrawGrid(MusicSong* song, const MusicBank* bank) {

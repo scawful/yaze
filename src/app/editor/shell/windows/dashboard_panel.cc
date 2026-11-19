@@ -290,9 +290,10 @@ void DashboardPanel::DrawWelcomeHeader() {
   // monospace code face at body size. The heading got a typeface swap nobody
   // asked for, no size change, and an unchecked index into a vector whose
   // length depends on which fonts actually loaded.
-  ImGui::PushFont(nullptr, HeadingFontSize(1.4f));
-  ImGui::TextColored(accent, ICON_MD_EDIT " Select an Editor");
-  ImGui::PopFont();
+  {
+    gui::FontScope heading_font(nullptr, HeadingFontSize(1.4f));
+    ImGui::TextColored(accent, ICON_MD_EDIT " Select an Editor");
+  }
 
   ImGui::TextColored(text_secondary,
                      tr("Choose an editor to begin working on your ROM. "
@@ -362,20 +363,17 @@ void DashboardPanel::DrawRecentEditors() {
       ImVec2 button_size(
           stack_items ? avail_width : row_layout.item_width,
           row_layout.item_height > 0.0f ? row_layout.item_height : height);
-      if (!enabled) {
-        ImGui::BeginDisabled();
-      }
-      if (ImGui::Button(absl::StrCat(it->icon, " ", it->name).c_str(),
-                        button_size)) {
-        if (enabled && editor_switcher_) {
-          MarkRecentlyUsed(type);
-          editor_switcher_->SwitchToEditor(type);
-          editor_switcher_->DismissEditorSelection();
-          show_ = false;
+      {
+        gui::DisabledScope disabled(!enabled);
+        if (ImGui::Button(absl::StrCat(it->icon, " ", it->name).c_str(),
+                          button_size)) {
+          if (enabled && editor_switcher_) {
+            MarkRecentlyUsed(type);
+            editor_switcher_->SwitchToEditor(type);
+            editor_switcher_->DismissEditorSelection();
+            show_ = false;
+          }
         }
-      }
-      if (!enabled) {
-        ImGui::EndDisabled();
       }
 
       if (ImGui::IsItemHovered()) {
@@ -437,7 +435,7 @@ void DashboardPanel::DrawEditorGrid() {
 
 void DashboardPanel::DrawEditorPanel(const EditorInfo& info, int index,
                                      const ImVec2& card_size, bool enabled) {
-  ImGui::PushID(index);
+  gui::IdScope card_scope(index);
 
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const float disabled_alpha = enabled ? 1.0f : 0.35f;
@@ -534,13 +532,10 @@ void DashboardPanel::DrawEditorPanel(const EditorInfo& info, int index,
        {ImGuiCol_ButtonActive,
         ScaleColor(base_color, 0.5f, enabled ? 0.7f : 0.2f)}});
 
-  if (!enabled) {
-    ImGui::BeginDisabled();
-  }
-  bool clicked =
-      ImGui::Button(absl::StrCat("##", info.name).c_str(), card_size);
-  if (!enabled) {
-    ImGui::EndDisabled();
+  bool clicked = false;
+  {
+    gui::DisabledScope disabled(!enabled);
+    clicked = ImGui::Button(absl::StrCat("##", info.name).c_str(), card_size);
   }
   bool is_hovered = ImGui::IsItemHovered();
 
@@ -557,15 +552,17 @@ void DashboardPanel::DrawEditorPanel(const EditorInfo& info, int index,
   } else if (ImGui::GetIO().Fonts->Fonts.size() > 1) {
     icon_font = ImGui::GetIO().Fonts->Fonts[1];
   }
-  ImGui::PushFont(icon_font, icon_font ? icon_font->LegacySize : 0.0f);
-  const float icon_font_size = ImGui::GetFontSize();
-  const ImVec2 icon_size = icon_font->CalcTextSizeA(icon_font_size, FLT_MAX,
-                                                    0.0f, info.icon.c_str());
-  ImGui::PopFont();
-  const ImVec2 icon_text_pos(icon_center.x - icon_size.x * 0.5f,
-                             icon_center.y - icon_size.y * 0.5f);
-  draw_list->AddText(icon_font, icon_font_size, icon_text_pos,
-                     ImGui::GetColorU32(text_primary), info.icon.c_str());
+  {
+    gui::FontScope icon_font_scope(icon_font,
+                                   icon_font ? icon_font->LegacySize : 0.0f);
+    const float icon_font_size = ImGui::GetFontSize();
+    const ImVec2 icon_size = icon_font->CalcTextSizeA(icon_font_size, FLT_MAX,
+                                                      0.0f, info.icon.c_str());
+    const ImVec2 icon_text_pos(icon_center.x - icon_size.x * 0.5f,
+                               icon_center.y - icon_size.y * 0.5f);
+    draw_list->AddText(icon_font, icon_font_size, icon_text_pos,
+                       ImGui::GetColorU32(text_primary), info.icon.c_str());
+  }
 
   // Draw name
   const ImVec2 name_size = text_font->CalcTextSizeA(text_font_size, FLT_MAX,
@@ -607,18 +604,21 @@ void DashboardPanel::DrawEditorPanel(const EditorInfo& info, int index,
     const float tooltip_width = std::clamp(card_size.x * 1.4f, 240.0f, 340.0f);
     ImGui::SetNextWindowSize(ImVec2(tooltip_width, 0), ImGuiCond_Always);
     ImGui::BeginTooltip();
-    ImGui::PushFont(nullptr, HeadingFontSize(1.15f));
-    ImGui::TextColored(WithAlpha(base_color, disabled_alpha), "%s %s",
-                       info.icon.c_str(), info.name.c_str());
-    ImGui::PopFont();
-    ImGui::Separator();
-    ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + tooltip_width - 20.0f);
-    if (!enabled) {
-      ImGui::TextWrapped(tr("Load a ROM to open this editor."));
-    } else {
-      ImGui::TextWrapped("%s", info.description.c_str());
+    {
+      gui::FontScope tooltip_font(nullptr, HeadingFontSize(1.15f));
+      ImGui::TextColored(WithAlpha(base_color, disabled_alpha), "%s %s",
+                         info.icon.c_str(), info.name.c_str());
     }
-    ImGui::PopTextWrapPos();
+    ImGui::Separator();
+    {
+      gui::TextWrapScope wrap_scope(ImGui::GetCursorPos().x + tooltip_width -
+                                    20.0f);
+      if (!enabled) {
+        ImGui::TextWrapped(tr("Load a ROM to open this editor."));
+      } else {
+        ImGui::TextWrapped("%s", info.description.c_str());
+      }
+    }
     if (enabled && !info.shortcut.empty()) {
       ImGui::Spacing();
       ImGui::TextColored(WithAlpha(base_color, disabled_alpha),
@@ -639,8 +639,6 @@ void DashboardPanel::DrawEditorPanel(const EditorInfo& info, int index,
       show_ = false;
     }
   }
-
-  ImGui::PopID();
 }
 
 void DashboardPanel::MarkRecentlyUsed(EditorType type) {

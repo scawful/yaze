@@ -2,6 +2,7 @@
 
 #include <cstdio>
 
+#include "app/gui/core/style_guard.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
@@ -58,7 +59,7 @@ void OverworldEditor::DrawProjectGraphicsImport() {
       "Choose destination ranges you own. Unreferenced characters and tiles "
       "are not automatically allocated.");
   for (auto& palette : binding.palettes) {
-    ImGui::PushID(palette.palette.c_str());
+    gui::IdScope palette_scope(palette.palette.c_str());
     ImGui::Text("%s", palette.palette.c_str());
     changed |= ImGui::InputInt("BG palette row", &palette.bg_row);
     changed |= ImGui::InputScalar("First BG character (hex)", ImGuiDataType_S32,
@@ -66,7 +67,6 @@ void OverworldEditor::DrawProjectGraphicsImport() {
                                   "%03X", ImGuiInputTextFlags_CharsHexadecimal);
     changed |= ImGui::InputInt("Owned character count",
                                &palette.owned_character_count);
-    ImGui::PopID();
   }
   changed |= ImGui::InputScalar("First Tile16 (hex)", ImGuiDataType_S32,
                                 &binding.first_tile16, nullptr, nullptr, "%03X",
@@ -102,11 +102,12 @@ void OverworldEditor::DrawProjectGraphicsImport() {
     ImGui::Checkbox(
         "I reviewed the destination ranges and shared palette records",
         &graphics_import_ranges_reviewed_);
-    ImGui::BeginDisabled(!graphics_import_ranges_reviewed_);
-    if (ImGui::Button("Import graphics and Tile16"))
-      graphics_source_status_ =
-          ApplyProjectGraphicsImport(graphics_import_path_.data(), binding);
-    ImGui::EndDisabled();
+    {
+      gui::DisabledScope disabled(!graphics_import_ranges_reviewed_);
+      if (ImGui::Button("Import graphics and Tile16"))
+        graphics_source_status_ =
+            ApplyProjectGraphicsImport(graphics_import_path_.data(), binding);
+    }
   }
   if (graphics_import_applied_) {
     if (ImGui::Button("Place at area anchor")) {

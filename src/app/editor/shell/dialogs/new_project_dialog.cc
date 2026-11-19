@@ -195,25 +195,30 @@ bool NewProjectDialog::Draw() {
   const bool name_valid = !project_name.empty();
   const bool can_create = rom_valid && name_valid;
 
-  if (!can_create)
-    ImGui::BeginDisabled();
-  if (ImGui::Button(ICON_MD_ROCKET_LAUNCH " Create project", ImVec2(180, 0))) {
-    const auto status =
-        create_callback_ ? create_callback_(kTemplates[selected_template_].id,
-                                            rom_path, project_name)
-                         : absl::FailedPreconditionError(
-                               "Project creation callback is not configured");
-    if (!status.ok()) {
-      status_message_ = absl::StrFormat("Create failed: %s", status.message());
-    } else {
-      ImGui::CloseCurrentPopup();
-      Reset();
-      ImGui::EndPopup();
-      return false;
+  bool created = false;
+  {
+    gui::DisabledScope disabled(!can_create);
+    if (ImGui::Button(ICON_MD_ROCKET_LAUNCH " Create project",
+                      ImVec2(180, 0))) {
+      const auto status =
+          create_callback_ ? create_callback_(kTemplates[selected_template_].id,
+                                              rom_path, project_name)
+                           : absl::FailedPreconditionError(
+                                 "Project creation callback is not configured");
+      if (!status.ok()) {
+        status_message_ =
+            absl::StrFormat("Create failed: %s", status.message());
+      } else {
+        created = true;
+      }
     }
   }
-  if (!can_create)
-    ImGui::EndDisabled();
+  if (created) {
+    ImGui::CloseCurrentPopup();
+    Reset();
+    ImGui::EndPopup();
+    return false;
+  }
 
   ImGui::SameLine();
   if (ImGui::Button(ICON_MD_CLOSE " Cancel", ImVec2(100, 0)) ||

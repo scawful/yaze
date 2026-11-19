@@ -1388,28 +1388,26 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
   }
 
   // Apply button
-  if (!has_mods)
-    ImGui::BeginDisabled();
-  const char* primary_action_label =
-      (current_layout_.is_custom || current_layout_.pattern_source)
-          ? ICON_MD_SAVE " Publish Asset"
-          : ICON_MD_SAVE " Apply";
-  if (ImGui::Button(primary_action_label)) {
-    ApplyChanges();
+  {
+    gui::DisabledScope disabled(!has_mods);
+    const char* primary_action_label =
+        (current_layout_.is_custom || current_layout_.pattern_source)
+            ? ICON_MD_SAVE " Publish Asset"
+            : ICON_MD_SAVE " Apply";
+    if (ImGui::Button(primary_action_label)) {
+      ApplyChanges();
+    }
   }
-  if (!has_mods)
-    ImGui::EndDisabled();
 
   ImGui::SameLine();
 
   // Revert button
-  if (!has_mods)
-    ImGui::BeginDisabled();
-  if (ImGui::Button(ICON_MD_UNDO " Revert")) {
-    RevertCurrentLayout();
+  {
+    gui::DisabledScope disabled(!has_mods);
+    if (ImGui::Button(ICON_MD_UNDO " Revert")) {
+      RevertCurrentLayout();
+    }
   }
-  if (!has_mods)
-    ImGui::EndDisabled();
 
   ImGui::SameLine();
 

@@ -202,6 +202,60 @@ class ReadOnlyScope {
   ReadOnlyScope& operator=(const ReadOnlyScope&) = delete;
 };
 
+/**
+ * @brief RAII guard for ImGui::PushFont / ImGui::PopFont.
+ *
+ * Usage:
+ *   FontScope heading_font(nullptr, ImGui::GetStyle().FontSizeBase * 1.4f);
+ */
+class FontScope {
+ public:
+  explicit FontScope(ImFont* font, float font_size_base = 0.0f) {
+    ImGui::PushFont(font, font_size_base);
+  }
+
+  ~FontScope() { ImGui::PopFont(); }
+
+  FontScope(const FontScope&) = delete;
+  FontScope& operator=(const FontScope&) = delete;
+};
+
+/**
+ * @brief RAII guard for ImGui::PushItemWidth / ImGui::PopItemWidth.
+ *
+ * Usage:
+ *   ItemWidthScope width_scope(120.0f);
+ */
+class ItemWidthScope {
+ public:
+  explicit ItemWidthScope(float item_width) {
+    ImGui::PushItemWidth(item_width);
+  }
+
+  ~ItemWidthScope() { ImGui::PopItemWidth(); }
+
+  ItemWidthScope(const ItemWidthScope&) = delete;
+  ItemWidthScope& operator=(const ItemWidthScope&) = delete;
+};
+
+/**
+ * @brief RAII guard for ImGui::PushTextWrapPos / ImGui::PopTextWrapPos.
+ *
+ * Usage:
+ *   TextWrapScope wrap_scope(ImGui::GetFontSize() * 35.0f);
+ */
+class TextWrapScope {
+ public:
+  explicit TextWrapScope(float wrap_local_pos_x = 0.0f) {
+    ImGui::PushTextWrapPos(wrap_local_pos_x);
+  }
+
+  ~TextWrapScope() { ImGui::PopTextWrapPos(); }
+
+  TextWrapScope(const TextWrapScope&) = delete;
+  TextWrapScope& operator=(const TextWrapScope&) = delete;
+};
+
 // ============================================================================
 // Compound RAII Helpers
 // ============================================================================

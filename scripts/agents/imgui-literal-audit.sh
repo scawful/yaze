@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Guard source occurrences for common ImGui color and unscoped-guard debt patterns.
 # This is a textual budget, not a semantic classification of every color.
-# Baselines measured after Wave 5 UI/UX cleanup (DisabledScope / IdScope / Theme tokens).
+# Baselines measured after Wave 6 UI/UX cleanup (FontScope / ItemWidthScope /
+# TextWrapScope / DisabledScope / IdScope / Theme tokens).
 # Baselines are the current debt. Lower them after a migration; do not raise
 # them to admit new literals. Theme tokens, StyleColorGuard, DisabledScope, and
 # IdScope are the path.
@@ -22,8 +23,11 @@ EDITOR_CHECKS=(
   "\\bIM_COL32\\(|18"
   "\\bImGui::PushStyleColor\\(|0"
   "\\bImGui::PushStyleVar\\(|0"
-  "\\bImGui::BeginDisabled\\(|61"
-  "\\bImGui::PushID\\(|57"
+  "\\bImGui::BeginDisabled\\(|18"
+  "\\bImGui::PushID\\(|11"
+  "\\bImGui::PushItemFlag\\(|0"
+  "\\bImGui::PushFont\\(|0"
+  "\\bImGui::PushItemWidth\\(|0"
 )
 
 GUI_CHECKS=(
@@ -32,6 +36,9 @@ GUI_CHECKS=(
   "\\bImGui::BeginDisabled\\(|0"
   "\\bImGui::PushID\\(|0"
   "\\bImGui::PushItemFlag\\(|0"
+  "\\bImGui::PushFont\\(|0"
+  "\\bImGui::PushItemWidth\\(|1"
+  "\\bImGui::PushTextWrapPos\\(|0"
 )
 
 count_pattern() {

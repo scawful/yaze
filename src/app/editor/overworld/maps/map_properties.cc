@@ -341,16 +341,16 @@ void MapPropertiesSystem::DrawCustomBackgroundColorEditor(
       (*rom_)[zelda3::OverworldCustomAreaSpecificBGEnabled] != 0x00;
   const bool native_layout = rom::IsNativeSpecialOverworldLayout(
       overworld_->resolved_layout().lyra_layout);
-  ImGui::BeginDisabled(native_layout);
-  if (ImGui::Checkbox(tr("Use Area-Specific Background Color"),
-                      &use_area_specific_bg_color)) {
-    // Update ROM data when checkbox is toggled
-    if (!native_layout)
-      (*rom_)[zelda3::OverworldCustomAreaSpecificBGEnabled] =
-          use_area_specific_bg_color ? 0x01 : 0x00;
+  {
+    gui::DisabledScope disabled(native_layout);
+    if (ImGui::Checkbox(tr("Use Area-Specific Background Color"),
+                        &use_area_specific_bg_color)) {
+      // Update ROM data when checkbox is toggled
+      if (!native_layout)
+        (*rom_)[zelda3::OverworldCustomAreaSpecificBGEnabled] =
+            use_area_specific_bg_color ? 0x01 : 0x00;
+    }
   }
-
-  ImGui::EndDisabled();
   if (native_layout &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
@@ -440,15 +440,17 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
       (*rom_)[zelda3::OverworldCustomSubscreenOverlayEnabled] != 0x00;
   const bool native_overlay_layout = rom::IsNativeSpecialOverworldLayout(
       overworld_->resolved_layout().lyra_layout);
-  ImGui::BeginDisabled(native_overlay_layout);
-  if (ImGui::Checkbox(ICON_MD_VISIBILITY " Enable Visual Effect for This Area",
-                      &use_subscreen_overlay)) {
-    // Update ROM data when checkbox is toggled
-    if (!native_overlay_layout)
-      (*rom_)[zelda3::OverworldCustomSubscreenOverlayEnabled] =
-          use_subscreen_overlay ? 0x01 : 0x00;
+  {
+    gui::DisabledScope disabled(native_overlay_layout);
+    if (ImGui::Checkbox(ICON_MD_VISIBILITY
+                        " Enable Visual Effect for This Area",
+                        &use_subscreen_overlay)) {
+      // Update ROM data when checkbox is toggled
+      if (!native_overlay_layout)
+        (*rom_)[zelda3::OverworldCustomSubscreenOverlayEnabled] =
+            use_subscreen_overlay ? 0x01 : 0x00;
+    }
   }
-  ImGui::EndDisabled();
   if (native_overlay_layout &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(

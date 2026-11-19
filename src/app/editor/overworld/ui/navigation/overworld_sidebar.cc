@@ -879,8 +879,8 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
         tr("Applies to the selected screen. Music and sprite settings still "
            "follow the gameplay area."));
   }
-  ImGui::PushItemWidth(-FLT_MIN);
   {
+    gui::ItemWidthScope width_scope(-FLT_MIN);
     gui::DisabledScope disabled(read_only_layout);
     const bool mode_open =
         ImGui::BeginCombo("##ScreenAppearMode", mode_labels[appearance_mode]);
@@ -908,7 +908,6 @@ void OverworldSidebar::DrawPaletteSection(int property_map, int current_map,
       ImGui::EndCombo();
     }
   }
-  ImGui::PopItemWidth();
 
   if (appearance_mode == 0) {
     return;

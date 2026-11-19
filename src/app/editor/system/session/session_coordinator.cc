@@ -468,7 +468,7 @@ void SessionCoordinator::DrawSessionSwitcher() {
   for (size_t i = 0; i < sessions_.size(); ++i) {
     bool is_active = (i == active_session_index_);
 
-    ImGui::PushID(static_cast<int>(i));
+    gui::IdScope session_scope(static_cast<int>(i));
 
     // Session tab
     if (ImGui::Selectable(GetSessionDisplayName(i).c_str(), is_active)) {
@@ -484,8 +484,6 @@ void SessionCoordinator::DrawSessionSwitcher() {
       DrawSessionContextMenu(i);
       ImGui::EndPopup();
     }
-
-    ImGui::PopID();
   }
 
   ImGui::Separator();
@@ -553,7 +551,7 @@ void SessionCoordinator::DrawSessionManager() {
       const auto& session = sessions_[i];
       bool is_active = (i == active_session_index_);
 
-      ImGui::PushID(static_cast<int>(i));
+      gui::IdScope session_scope(static_cast<int>(i));
 
       ImGui::TableNextRow();
 
@@ -604,8 +602,6 @@ void SessionCoordinator::DrawSessionManager() {
           CloseSession(i);
         }
       }
-
-      ImGui::PopID();
     }
 
     ImGui::EndTable();

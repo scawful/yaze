@@ -10,6 +10,7 @@
 #include "absl/strings/str_format.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/features.h"
 #include "core/hack_manifest.h"
@@ -281,7 +282,7 @@ void RoomMatrixCensusOverlay::ToggleOwnerFilter(int owner_index) {
 }
 
 void RoomMatrixCensusOverlay::DrawControls(Rom* rom) {
-  ImGui::PushID("RoomMatrixCensus");
+  gui::IdScope census_scope("RoomMatrixCensus");
   bool on = enabled_;
   if (ImGui::Checkbox("Census overlay", &on)) {
     SetEnabled(on);
@@ -294,17 +295,17 @@ void RoomMatrixCensusOverlay::DrawControls(Rom* rom) {
         "(yellow) rooms. Same model as z3ed dungeon-room-census.");
   }
   if (!enabled_) {
-    ImGui::PopID();
     return;
   }
   ImGui::SameLine();
-  ImGui::BeginDisabled(computing() || rom == nullptr);
-  if (ImGui::SmallButton(ICON_MD_REFRESH " Refresh")) {
-    Invalidate();
-    Update(rom);
+  {
+    gui::DisabledScope disabled(computing() || rom == nullptr);
+    if (ImGui::SmallButton(ICON_MD_REFRESH " Refresh")) {
+      Invalidate();
+      Update(rom);
+    }
+    gui::AutoRegisterLastItem("button", "Census Refresh");
   }
-  gui::AutoRegisterLastItem("button", "Census Refresh");
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
         "Recompute from the ROM (unsaved edits are not "
@@ -313,7 +314,6 @@ void RoomMatrixCensusOverlay::DrawControls(Rom* rom) {
 
   if (computing() && !census_.has_value()) {
     ImGui::TextDisabled("Computing room census...");
-    ImGui::PopID();
     return;
   }
   if (!error_.empty()) {
@@ -323,7 +323,6 @@ void RoomMatrixCensusOverlay::DrawControls(Rom* rom) {
     ImGui::PopTextWrapPos();
   }
   if (!census_.has_value()) {
-    ImGui::PopID();
     return;
   }
   const auto& census = *census_;
@@ -407,7 +406,6 @@ void RoomMatrixCensusOverlay::DrawControls(Rom* rom) {
       filter_owners_.clear();
     }
   }
-  ImGui::PopID();
 }
 
 ImU32 RoomMatrixCensusOverlay::FillColor(int room_id) const {

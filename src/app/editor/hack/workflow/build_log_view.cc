@@ -126,7 +126,7 @@ void BuildLogView::SetLog(const std::string& log) {
 }
 
 void BuildLogView::Draw(const char* id, float height, bool follow_tail) {
-  ImGui::PushID(id);
+  gui::IdScope log_scope(id);
   DrawToolbar();
   ImGui::BeginChild("##build_log", ImVec2(0, height), ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_HorizontalScrollbar);
@@ -140,7 +140,6 @@ void BuildLogView::Draw(const char* id, float height, bool follow_tail) {
     ImGui::SetScrollHereY(1.0f);
   }
   ImGui::EndChild();
-  ImGui::PopID();
 }
 
 void BuildLogView::DrawToolbar() {
@@ -221,13 +220,12 @@ void BuildLogView::DrawSteps() {
     if (problems_only_ && !IsProblem(step.severity)) {
       continue;
     }
-    ImGui::PushID(static_cast<int>(step_index));
+    gui::IdScope step_scope(static_cast<int>(step_index));
     if (step.lines.empty()) {
       ImGui::Indent(leaf_indent);
       gui::ColoredTextF(SeverityColor(step.severity), "%s %s",
                         SeverityIcon(step.severity), step.title.c_str());
       ImGui::Unindent(leaf_indent);
-      ImGui::PopID();
       continue;
     }
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth;
@@ -265,7 +263,6 @@ void BuildLogView::DrawSteps() {
       }
       ImGui::TreePop();
     }
-    ImGui::PopID();
   }
 }
 

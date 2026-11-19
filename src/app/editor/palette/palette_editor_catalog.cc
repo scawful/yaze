@@ -2,6 +2,7 @@
 
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/style_guard.h"
 #include "core/project.h"
 #include "util/i18n/tr.h"
 
@@ -77,7 +78,7 @@ void PaletteEditor::DrawPaletteCatalog() {
   ImGui::TextDisabled(tr("%zu palette entries"), entries.size());
   ImGui::BeginChild("PaletteCatalogEntries");
   for (const auto* entry : entries) {
-    ImGui::PushID(entry->key.c_str());
+    gui::IdScope entry_scope(entry->key.c_str());
     if (ImGui::CollapsingHeader(entry->name.c_str())) {
       ImGui::Text("%s[%d]  |  %s  |  %s", entry->group.c_str(), entry->index,
                   entry->world.c_str(), entry->use.c_str());
@@ -99,17 +100,18 @@ void PaletteEditor::DrawPaletteCatalog() {
         ImGui::TextWrapped(tr("Source: %s"), usage.source.c_str());
       }
       const bool available = GetPanelForGroup(entry->group) != nullptr;
-      ImGui::BeginDisabled(!available || !dependencies_.window_manager);
-      if (ImGui::Button(tr("Open palette"))) {
-        JumpToPalette(entry->group, entry->index);
-        show_catalog_ = false;
+      {
+        gui::DisabledScope disabled(!available ||
+                                    !dependencies_.window_manager);
+        if (ImGui::Button(tr("Open palette"))) {
+          JumpToPalette(entry->group, entry->index);
+          show_catalog_ = false;
+        }
+        gui::AutoRegisterLastItem("button", "Open catalog palette");
       }
-      gui::AutoRegisterLastItem("button", "Open catalog palette");
-      ImGui::EndDisabled();
       if (!available)
         ImGui::TextDisabled(tr("This palette group has no editing panel."));
     }
-    ImGui::PopID();
   }
   ImGui::EndChild();
 }

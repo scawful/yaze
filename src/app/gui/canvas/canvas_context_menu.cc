@@ -10,6 +10,7 @@
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/palette_editor_widget.h"
 #include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
@@ -189,7 +190,7 @@ void CanvasContextMenu::RenderMenuSection(
   if (items.empty())
     return;
 
-  ImGui::TextColored(ImVec4(0.7F, 0.7F, 0.7F, 1.0F), "%s", title.c_str());
+  ImGui::TextColored(GetDisabledColor(), "%s", title.c_str());
   for (const auto& item : items) {
     RenderMenuItem(item, popup_callback);
   }
@@ -413,7 +414,7 @@ void CanvasContextMenu::RenderPaletteOperationsMenu(Rom* rom,
 
     // Palette Help submenu
     if (ImGui::BeginMenu(ICON_MD_HELP " Palette Help")) {
-      ImGui::TextColored(ImVec4(0.7F, 0.9F, 1.0F, 1.0F), tr("Bitmap Metadata"));
+      ImGui::TextColored(GetInfoColor(), tr("Bitmap Metadata"));
       ImGui::Separator();
 
       const auto& meta = bitmap->metadata();
@@ -425,8 +426,7 @@ void CanvasContextMenu::RenderPaletteOperationsMenu(Rom* rom,
       ImGui::Text(tr("Actual Palette Size: %zu"), bitmap->palette().size());
 
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(1.0F, 0.9F, 0.6F, 1.0F),
-                         tr("Palette Application Method"));
+      ImGui::TextColored(GetWarningColor(), tr("Palette Application Method"));
       if (meta.palette_format == 0) {
         ImGui::TextWrapped(
             tr("Full palette (SetPalette) - all colors applied directly"));
@@ -437,7 +437,7 @@ void CanvasContextMenu::RenderPaletteOperationsMenu(Rom* rom,
       }
 
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6F, 1.0F, 0.6F, 1.0F), tr("Documentation"));
+      ImGui::TextColored(GetSuccessColor(), tr("Documentation"));
       if (ImGui::MenuItem(tr("Palette System Architecture"))) {
         ImGui::SetClipboardText("yaze/docs/palette-system-architecture.md");
         // TODO: Open file in system viewer

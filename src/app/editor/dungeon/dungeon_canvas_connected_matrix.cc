@@ -777,74 +777,76 @@ void DungeonCanvasViewer::DrawNearbyRoomPreviews(int room_id, float height) {
   }
 
   int activated_room = -1;
-  ImGui::PushID(room_id);
-  gui::StyleVarGuard padding(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-  const bool open = ImGui::BeginChild(
-      "##NearbyRoomPreviews", ImVec2(available.x, height), ImGuiChildFlags_None,
-      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-  if (open) {
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const ImVec2 content = ImGui::GetContentRegionAvail();
-    const float actual_cell_width =
-        (content.x - gap * static_cast<float>(count - 1)) /
-        static_cast<float>(count);
-    const float thumbnail_size = std::max(
-        1.0f,
-        std::min(actual_cell_width, content.y - caption_height - caption_gap));
-    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    for (size_t i = 0; i < count; ++i) {
-      const int neighbor_id = neighbors[i].to_room_id;
-      const ImVec2 cell_origin(
-          origin.x + static_cast<float>(i) * (actual_cell_width + gap),
-          origin.y);
-      ImGui::SetCursorScreenPos(cell_origin);
-      ImGui::PushID(neighbor_id);
-      ImGui::BeginDisabled(!CanNavigateRooms());
-      if (ImGui::InvisibleButton(
-              "##NearbyRoom",
-              ImVec2(std::max(1.0f, actual_cell_width),
-                     thumbnail_size + caption_gap + caption_height))) {
-        activated_room = neighbor_id;
+  {
+    gui::IdScope room_scope(room_id);
+    gui::StyleVarGuard padding(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    const bool open = ImGui::BeginChild(
+        "##NearbyRoomPreviews", ImVec2(available.x, height),
+        ImGuiChildFlags_None,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    if (open) {
+      const ImVec2 origin = ImGui::GetCursorScreenPos();
+      const ImVec2 content = ImGui::GetContentRegionAvail();
+      const float actual_cell_width =
+          (content.x - gap * static_cast<float>(count - 1)) /
+          static_cast<float>(count);
+      const float thumbnail_size =
+          std::max(1.0f, std::min(actual_cell_width,
+                                  content.y - caption_height - caption_gap));
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+      ImDrawList* draw_list = ImGui::GetWindowDrawList();
+      for (size_t i = 0; i < count; ++i) {
+        const int neighbor_id = neighbors[i].to_room_id;
+        const ImVec2 cell_origin(
+            origin.x + static_cast<float>(i) * (actual_cell_width + gap),
+            origin.y);
+        ImGui::SetCursorScreenPos(cell_origin);
+        gui::IdScope neighbor_scope(neighbor_id);
+        {
+          gui::DisabledScope disabled(!CanNavigateRooms());
+          if (ImGui::InvisibleButton(
+                  "##NearbyRoom",
+                  ImVec2(std::max(1.0f, actual_cell_width),
+                         thumbnail_size + caption_gap + caption_height))) {
+            activated_room = neighbor_id;
+          }
+        }
+        const bool hovered = ImGui::IsItemHovered();
+        const ImVec2 image_min(
+            cell_origin.x + (actual_cell_width - thumbnail_size) * 0.5f,
+            cell_origin.y);
+        const ImVec2 image_max(image_min.x + thumbnail_size,
+                               image_min.y + thumbnail_size);
+        if (bitmaps[i] && bitmaps[i]->texture()) {
+          draw_list->AddImage((ImTextureID)(intptr_t)bitmaps[i]->texture(),
+                              image_min, image_max);
+        } else {
+          draw_list->AddRectFilled(image_min, image_max,
+                                   ImGui::GetColorU32(theme.editor_background));
+        }
+        draw_list->AddRect(image_min, image_max,
+                           ImGui::GetColorU32(hovered ? theme.selection_primary
+                                                      : gui::GetOutlineVec4()));
+        const std::string label = absl::StrFormat(
+            "[%03X] %s", neighbor_id,
+            dungeon_project_labels::GetRoomLabel(project_, neighbor_id));
+        const ImVec2 caption_pos(cell_origin.x, image_max.y + caption_gap);
+        const ImVec4 caption_clip(cell_origin.x, caption_pos.y,
+                                  cell_origin.x + actual_cell_width,
+                                  caption_pos.y + caption_height);
+        draw_list->AddText(nullptr, 0.0f, caption_pos,
+                           ImGui::GetColorU32(ImGuiCol_Text), label.c_str(),
+                           nullptr, 0.0f, &caption_clip);
+        if (hovered) {
+          ImGui::SetTooltip(
+              "%s\n%s\n%s", label.c_str(),
+              FormatDungeonConnectedLinkDescription(neighbors[i]).c_str(),
+              tr("Click to open room view"));
+        }
       }
-      ImGui::EndDisabled();
-      const bool hovered = ImGui::IsItemHovered();
-      const ImVec2 image_min(
-          cell_origin.x + (actual_cell_width - thumbnail_size) * 0.5f,
-          cell_origin.y);
-      const ImVec2 image_max(image_min.x + thumbnail_size,
-                             image_min.y + thumbnail_size);
-      if (bitmaps[i] && bitmaps[i]->texture()) {
-        draw_list->AddImage((ImTextureID)(intptr_t)bitmaps[i]->texture(),
-                            image_min, image_max);
-      } else {
-        draw_list->AddRectFilled(image_min, image_max,
-                                 ImGui::GetColorU32(theme.editor_background));
-      }
-      draw_list->AddRect(image_min, image_max,
-                         ImGui::GetColorU32(hovered ? theme.selection_primary
-                                                    : gui::GetOutlineVec4()));
-      const std::string label = absl::StrFormat(
-          "[%03X] %s", neighbor_id,
-          dungeon_project_labels::GetRoomLabel(project_, neighbor_id));
-      const ImVec2 caption_pos(cell_origin.x, image_max.y + caption_gap);
-      const ImVec4 caption_clip(cell_origin.x, caption_pos.y,
-                                cell_origin.x + actual_cell_width,
-                                caption_pos.y + caption_height);
-      draw_list->AddText(nullptr, 0.0f, caption_pos,
-                         ImGui::GetColorU32(ImGuiCol_Text), label.c_str(),
-                         nullptr, 0.0f, &caption_clip);
-      if (hovered) {
-        ImGui::SetTooltip(
-            "%s\n%s\n%s", label.c_str(),
-            FormatDungeonConnectedLinkDescription(neighbors[i]).c_str(),
-            tr("Click to open room view"));
-      }
-      ImGui::PopID();
     }
+    ImGui::EndChild();
   }
-  ImGui::EndChild();
-  ImGui::PopID();
   if (activated_room >= 0) {
     NavigateToRoom(activated_room);
   }

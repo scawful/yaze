@@ -522,14 +522,14 @@ void UsageStatisticsCard::DrawAbstractionCatalogTab(
           ImGui::Text("%zu / %zu", e->tile32_ids.size(), e->preset_ids.size());
           ImGui::TableNextColumn();
           const bool can_select = actions && actions->select_tile16;
-          if (!can_select)
-            ImGui::BeginDisabled();
-          if (ImGui::SmallButton(
-                  absl::StrFormat("Use##l2_%d_%u", row, e->tile_id).c_str())) {
-            actions->select_tile16(static_cast<int>(e->tile_id));
+          {
+            gui::DisabledScope disabled(!can_select);
+            if (ImGui::SmallButton(
+                    absl::StrFormat("Use##l2_%d_%u", row, e->tile_id)
+                        .c_str())) {
+              actions->select_tile16(static_cast<int>(e->tile_id));
+            }
           }
-          if (!can_select)
-            ImGui::EndDisabled();
         }
       }
       ImGui::EndTable();
@@ -720,14 +720,13 @@ void UsageStatisticsCard::DrawTileConnectionsTab(
       ImGui::TextDisabled("%s", FormatBondBadges(c.bond_flags).c_str());
       ImGui::TableNextColumn();
       const bool can_select = actions && actions->select_tile16;
-      if (!can_select)
-        ImGui::BeginDisabled();
-      if (ImGui::SmallButton(
-              absl::StrFormat("Use##conn_%zu_%u", i, c.tile_id).c_str())) {
-        actions->select_tile16(static_cast<int>(c.tile_id));
+      {
+        gui::DisabledScope disabled(!can_select);
+        if (ImGui::SmallButton(
+                absl::StrFormat("Use##conn_%zu_%u", i, c.tile_id).c_str())) {
+          actions->select_tile16(static_cast<int>(c.tile_id));
+        }
       }
-      if (!can_select)
-        ImGui::EndDisabled();
     }
     ImGui::EndTable();
   }

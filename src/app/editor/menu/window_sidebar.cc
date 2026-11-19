@@ -321,10 +321,13 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
     return;
   }
 
-  ImFont* header_font = ImGui::GetIO().Fonts->Fonts[0];
-  ImGui::PushFont(header_font, header_font ? header_font->LegacySize : 0.0f);
-  ImGui::Text("%s", category.c_str());
-  ImGui::PopFont();
+  {
+    const auto& fonts = ImGui::GetIO().Fonts->Fonts;
+    ImFont* header_font = !fonts.empty() ? fonts[0] : ImGui::GetFont();
+    gui::FontScope header_scope(header_font,
+                                header_font ? header_font->LegacySize : 0.0f);
+    ImGui::Text("%s", category.c_str());
+  }
 
   float avail_width = ImGui::GetContentRegionAvail().x;
   const ImVec2 chrome_icon_size = gui::IconSize::Small();

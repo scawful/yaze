@@ -20,6 +20,7 @@
 #include "app/emu/mesen/mesen_client_registry.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/hack_manifest.h"
@@ -391,7 +392,7 @@ class StoryEventGraphPanel : public WindowContent {
         const auto special_world_id = ParseIntLoose(loc.special_world_id);
         const auto jump_map_id =
             ResolveStoryLocationMapJumpTarget(overworld_id, special_world_id);
-        ImGui::PushID(static_cast<int>(i));
+        gui::IdScope loc_scope(static_cast<int>(i));
 
         ImGui::BulletText("%s", loc.name.c_str());
 
@@ -408,9 +409,10 @@ class StoryEventGraphPanel : public WindowContent {
           }
         } else if (overworld_id || special_world_id) {
           ImGui::SameLine();
-          ImGui::BeginDisabled();
-          ImGui::SmallButton(tr("Map"));
-          ImGui::EndDisabled();
+          {
+            gui::DisabledScope disabled;
+            ImGui::SmallButton(tr("Map"));
+          }
           if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip(
                 tr("Map target is outside the supported overworld range."));
@@ -426,8 +428,6 @@ class StoryEventGraphPanel : public WindowContent {
               loc.special_world_id.empty() ? "-" : loc.special_world_id.c_str(),
               loc.entrance_id.empty() ? "-" : loc.entrance_id.c_str());
         }
-
-        ImGui::PopID();
       }
     }
 
@@ -436,7 +436,7 @@ class StoryEventGraphPanel : public WindowContent {
       ImGui::Text(tr("Text IDs:"));
       for (size_t i = 0; i < node->text_ids.size(); ++i) {
         const auto& tid = node->text_ids[i];
-        ImGui::PushID(static_cast<int>(i));
+        gui::IdScope tid_scope(static_cast<int>(i));
 
         ImGui::BulletText("%s", tid.c_str());
         ImGui::SameLine();
@@ -449,8 +449,6 @@ class StoryEventGraphPanel : public WindowContent {
         if (ImGui::SmallButton(tr("Copy"))) {
           ImGui::SetClipboardText(tid.c_str());
         }
-
-        ImGui::PopID();
       }
     }
 
@@ -459,7 +457,7 @@ class StoryEventGraphPanel : public WindowContent {
       ImGui::Text(tr("Scripts:"));
       for (size_t i = 0; i < node->scripts.size(); ++i) {
         const auto& script = node->scripts[i];
-        ImGui::PushID(static_cast<int>(i));
+        gui::IdScope script_scope(static_cast<int>(i));
         ImGui::BulletText("%s", script.c_str());
         ImGui::SameLine();
         if (ImGui::SmallButton(tr("Open"))) {
@@ -469,7 +467,6 @@ class StoryEventGraphPanel : public WindowContent {
         if (ImGui::SmallButton(tr("Copy"))) {
           ImGui::SetClipboardText(script.c_str());
         }
-        ImGui::PopID();
       }
     }
 

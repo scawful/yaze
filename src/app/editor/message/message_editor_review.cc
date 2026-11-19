@@ -20,6 +20,7 @@
 #include "app/editor/message/message_source_sync.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -459,10 +460,11 @@ void MessageEditor::DrawReviewerPicker() {
             : absl::StrFormat("%s/%s.json",
                               DisplayPath(*directory, ProjectRootPath()), stem)
                   .c_str());
-    ImGui::BeginDisabled(stem.empty());
-    const bool create =
-        ImGui::Button(tr("Create")) || (submitted && !stem.empty());
-    ImGui::EndDisabled();
+    bool create = false;
+    {
+      gui::DisabledScope disabled(stem.empty());
+      create = ImGui::Button(tr("Create")) || (submitted && !stem.empty());
+    }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
         stem.empty()) {
       ImGui::SetTooltip("%s", tr("Enter a name with letters or digits"));
@@ -631,11 +633,12 @@ void MessageEditor::DrawReviewPanel() {
   }
 
   const bool can_export = current_parse_errors_.empty();
-  ImGui::BeginDisabled(!can_export);
-  if (gui::PrimaryButton(ICON_MD_IOS_SHARE " Export for review")) {
-    ExportForReview();
+  {
+    gui::DisabledScope disabled(!can_export);
+    if (gui::PrimaryButton(ICON_MD_IOS_SHARE " Export for review")) {
+      ExportForReview();
+    }
   }
-  ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
         "%s", can_export

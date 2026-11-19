@@ -353,9 +353,8 @@ void DoorInteractionHandler::DrawSelectionHighlight() {
       ImVec2(static_cast<float>(door_w), static_cast<float>(door_h)));
 
   // Animated selection
-  static float pulse = 0.0f;
-  pulse += ImGui::GetIO().DeltaTime * 3.0f;
-  float alpha = 0.5f + 0.3f * sinf(pulse);
+  const float pulse = static_cast<float>(ImGui::GetTime() * 3.0);
+  const float alpha = 0.5f + 0.3f * sinf(pulse);
 
   const auto& ui_theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImU32 color = ImGui::GetColorU32(

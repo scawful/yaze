@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 
@@ -46,7 +47,7 @@ void DrawDungeonLayerControls(DungeonCanvasViewer& viewer, int room_id,
   (void)height;
   if (room_id < 0 || room_id >= zelda3::kNumberOfRooms)
     return;
-  ImGui::PushID("DungeonLayers");
+  gui::IdScope layers_scope("DungeonLayers");
   gui::AutoWidgetScope scope("Dungeon/Layers");
   const auto toggle = [&](const char* label, bool* enabled,
                           const char* tooltip) {
@@ -67,7 +68,6 @@ void DrawDungeonLayerControls(DungeonCanvasViewer& viewer, int room_id,
   bool sprites = viewer.AreSpritesVisible();
   if (toggle(tr("Sprites"), &sprites, "Show room sprites"))
     viewer.SetSpritesVisible(sprites);
-  ImGui::PopID();
 }
 
 void DrawDungeonOverlayControls(DungeonCanvasViewer& viewer) {

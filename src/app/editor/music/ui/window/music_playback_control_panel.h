@@ -98,39 +98,37 @@ class MusicPlaybackControlPanel : public WindowContent {
     bool can_play = music_player_ && music_player_->IsAudioReady();
     auto* song = music_bank_->GetSong(*current_song_index_);
 
-    if (!can_play)
-      ImGui::BeginDisabled();
+    {
+      gui::DisabledScope disabled(!can_play);
 
-    // Transport controls
-    if (state.is_playing && !state.is_paused) {
-      gui::StyleColorGuard pause_guard(ImGuiCol_Button,
-                                       gui::GetSuccessButtonColors().button);
-      if (ImGui::Button(ICON_MD_PAUSE "##Pause"))
-        music_player_->Pause();
+      // Transport controls
+      if (state.is_playing && !state.is_paused) {
+        gui::StyleColorGuard pause_guard(ImGuiCol_Button,
+                                         gui::GetSuccessButtonColors().button);
+        if (ImGui::Button(ICON_MD_PAUSE "##Pause"))
+          music_player_->Pause();
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip(tr("Pause (Space)"));
+      } else if (state.is_paused) {
+        gui::StyleColorGuard resume_guard(ImGuiCol_Button,
+                                          gui::GetWarningColor());
+        if (ImGui::Button(ICON_MD_PLAY_ARROW "##Resume"))
+          music_player_->Resume();
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip(tr("Resume (Space)"));
+      } else {
+        if (ImGui::Button(ICON_MD_PLAY_ARROW "##Play"))
+          music_player_->PlaySong(*current_song_index_);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip(tr("Play (Space)"));
+      }
+
+      ImGui::SameLine();
+      if (ImGui::Button(ICON_MD_STOP "##Stop"))
+        music_player_->Stop();
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(tr("Pause (Space)"));
-    } else if (state.is_paused) {
-      gui::StyleColorGuard resume_guard(ImGuiCol_Button,
-                                        gui::GetWarningColor());
-      if (ImGui::Button(ICON_MD_PLAY_ARROW "##Resume"))
-        music_player_->Resume();
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(tr("Resume (Space)"));
-    } else {
-      if (ImGui::Button(ICON_MD_PLAY_ARROW "##Play"))
-        music_player_->PlaySong(*current_song_index_);
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(tr("Play (Space)"));
+        ImGui::SetTooltip(tr("Stop (Escape)"));
     }
-
-    ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_STOP "##Stop"))
-      music_player_->Stop();
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip(tr("Stop (Escape)"));
-
-    if (!can_play)
-      ImGui::EndDisabled();
 
     // Song label with playing indicator
     ImGui::SameLine();

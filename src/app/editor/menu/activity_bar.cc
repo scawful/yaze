@@ -417,25 +417,22 @@ void ActivityBar::DrawActivityBarStrip(
 
       // Always pass category color so inactive icons remain visible
       ImVec4 icon_color = cat_color;
-      if (!category_enabled) {
-        ImGui::BeginDisabled();
-      }
-      if (gui::TransparentIconButton(icon.c_str(), gui::IconSize::ActivityBar(),
-                                     nullptr, is_selected, icon_color,
-                                     "activity_bar", cat.c_str())) {
-        if (category_enabled) {
-          if (cat == active_category) {
-            // Explicit toggle only — selecting a category must not auto-open
-            // WindowSidebar (ActivityBar-only default).
-            window_manager_.ToggleSidebarExpanded();
-          } else {
-            window_manager_.SetActiveCategory(cat);
-            window_manager_.TriggerCategorySelected(cat);
+      {
+        gui::DisabledScope disabled(!category_enabled);
+        if (gui::TransparentIconButton(
+                icon.c_str(), gui::IconSize::ActivityBar(), nullptr,
+                is_selected, icon_color, "activity_bar", cat.c_str())) {
+          if (category_enabled) {
+            if (cat == active_category) {
+              // Explicit toggle only — selecting a category must not auto-open
+              // WindowSidebar (ActivityBar-only default).
+              window_manager_.ToggleSidebarExpanded();
+            } else {
+              window_manager_.SetActiveCategory(cat);
+              window_manager_.TriggerCategorySelected(cat);
+            }
           }
         }
-      }
-      if (!category_enabled) {
-        ImGui::EndDisabled();
       }
 
       // Context menu + drag-drop anchor on the icon's last-drawn rect.

@@ -226,7 +226,7 @@ void DrawNativeEndpointBinding(OverworldEditor& editor,
         }
         const std::string key =
             absl::StrFormat("move_%08X_%08X", door_plan.id, return_plan.id);
-        ImGui::PushID(key.c_str());
+        gui::IdScope move_scope(key.c_str());
         if (!return_row || ambiguous) {
           ImGui::TextDisabled(
               "Planned return room $%03X needs exactly one row.",
@@ -252,7 +252,6 @@ void DrawNativeEndpointBinding(OverworldEditor& editor,
                              return_value->x, return_value->y}};
           }
         }
-        ImGui::PopID();
       }
     }
   }
@@ -287,13 +286,12 @@ void DrawNativeEndpointBinding(OverworldEditor& editor,
       continue;
     found = true;
     const std::string key = absl::StrFormat("placement_%08X", placement.id);
-    ImGui::PushID(key.c_str());
+    gui::IdScope placement_scope(key.c_str());
     ImGui::Text("Placement $%08X: map $%02X, tile (%u,%u)", placement.id,
                 static_cast<unsigned>(map), static_cast<unsigned>(x),
                 static_cast<unsigned>(y));
     if (ImGui::Button("Bind selected row"))
       requested = placement.id;
-    ImGui::PopID();
   }
   if (!found && !pair_request)
     ImGui::TextDisabled("No compatible pending placement for this row.");
@@ -606,7 +604,7 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
                       "overworld_map", destination,
                       absl::StrFormat("Special area $%02X", destination))
                 : "Unresolved destination";
-        ImGui::PushID(static_cast<int>(i));
+        gui::IdScope match_scope(static_cast<int>(i));
         if (ImGui::Button(absl::StrFormat("%s ($%02X) - tile (%d,%d)", name,
                                           destination, match.world_x,
                                           match.world_y)
@@ -614,7 +612,6 @@ void OverworldEntityWorkbench::Draw(bool* p_open) {
           editor->LocateOverworldTile(match.screen_id, match.world_x,
                                       match.world_y);
         }
-        ImGui::PopID();
       }
       if (ImGui::TreeNode("Technical details and provenance")) {
         ImGui::TextWrapped("%s", inspection.provenance.c_str());

@@ -20,6 +20,12 @@ struct StackState {
   int item_flags_stack_size = 0;
   int color_stack_size = 0;
   int style_var_stack_size = 0;
+  int font_stack_size = 0;
+  float font_size_base = 0.0f;
+  int item_width_stack_size = 0;
+  float item_width = 0.0f;
+  int text_wrap_pos_stack_size = 0;
+  float text_wrap_pos = 0.0f;
   ImGuiItemFlags item_flags = 0;
   float alpha = 0.0f;
 };
@@ -33,6 +39,12 @@ StackState CaptureStacks() {
   state.item_flags_stack_size = g.ItemFlagsStack.Size;
   state.color_stack_size = g.ColorStack.Size;
   state.style_var_stack_size = g.StyleVarStack.Size;
+  state.font_stack_size = g.FontStack.Size;
+  state.font_size_base = g.FontSizeBase;
+  state.item_width_stack_size = g.CurrentWindow->DC.ItemWidthStack.Size;
+  state.item_width = g.CurrentWindow->DC.ItemWidth;
+  state.text_wrap_pos_stack_size = g.CurrentWindow->DC.TextWrapPosStack.Size;
+  state.text_wrap_pos = g.CurrentWindow->DC.TextWrapPos;
   state.item_flags = g.CurrentItemFlags;
   state.alpha = g.Style.Alpha;
   return state;
@@ -46,6 +58,12 @@ void ExpectStacksRestored(const StackState& before) {
   EXPECT_EQ(after.item_flags_stack_size, before.item_flags_stack_size);
   EXPECT_EQ(after.color_stack_size, before.color_stack_size);
   EXPECT_EQ(after.style_var_stack_size, before.style_var_stack_size);
+  EXPECT_EQ(after.font_stack_size, before.font_stack_size);
+  EXPECT_FLOAT_EQ(after.font_size_base, before.font_size_base);
+  EXPECT_EQ(after.item_width_stack_size, before.item_width_stack_size);
+  EXPECT_FLOAT_EQ(after.item_width, before.item_width);
+  EXPECT_EQ(after.text_wrap_pos_stack_size, before.text_wrap_pos_stack_size);
+  EXPECT_FLOAT_EQ(after.text_wrap_pos, before.text_wrap_pos);
   EXPECT_EQ(after.item_flags, before.item_flags);
   EXPECT_FLOAT_EQ(after.alpha, before.alpha);
 }
@@ -228,11 +246,16 @@ TEST_F(StyleGuardScopesTest, ReadOnlyScopeFalseStillPushesButLeavesEditable) {
 // pop every stack.
 TEST_F(StyleGuardScopesTest, EarlyReturnInsideNestedScopesRestoresAllStacks) {
   const StackState before = CaptureStacks();
-  auto draw_row = [](bool stop_early) {
+  auto draw_row = [before](bool stop_early) {
     IdScope id("row");
     DisabledScope disabled(true);
     ItemFlagScope no_tab(ImGuiItemFlags_NoTabStop, true);
     ReadOnlyScope read_only;
+    FontScope font(nullptr, before.font_size_base * 1.25f);
+    ItemWidthScope item_width(120.0f);
+    TextWrapScope text_wrap(200.0f);
+    StyleColorGuard text_color(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.0f));
+    StyleVarGuard alpha_var(ImGuiStyleVar_Alpha, 0.75f);
     if (stop_early) {
       return;
     }
@@ -332,6 +355,56 @@ TEST_F(StyleGuardScopesTest, GuiHelpersRestoreImGuiStacks) {
 
   ThemedIconButton("T", "Settings", ImVec2(24.0f, 24.0f), true, false);
   TransparentIconButton("U", ImVec2(24.0f, 24.0f), "Star", true);
+  ExpectStacksRestored(before);
+}
+
+TEST_F(StyleGuardScopesTest, FontScopePushesAndRestoresSize) {
+  const StackState before = CaptureStacks();
+  ASSERT_GT(before.font_size_base, 0.0f);
+  const float scaled_size = before.font_size_base * 1.5f;
+  {
+    FontScope font_scope(nullptr, scaled_size);
+    EXPECT_EQ(GImGui->FontStack.Size, before.font_stack_size + 1);
+    EXPECT_FLOAT_EQ(GImGui->FontSizeBase, scaled_size);
+  }
+  ExpectStacksRestored(before);
+
+  {
+    FontScope default_size_scope(nullptr);
+    EXPECT_EQ(GImGui->FontStack.Size, before.font_stack_size + 1);
+    EXPECT_FLOAT_EQ(GImGui->FontSizeBase, before.font_size_base);
+  }
+  ExpectStacksRestored(before);
+}
+
+TEST_F(StyleGuardScopesTest, ItemWidthScopePushesAndRestoresWidth) {
+  const StackState before = CaptureStacks();
+  {
+    ItemWidthScope outer_width(144.0f);
+    EXPECT_EQ(GImGui->CurrentWindow->DC.ItemWidthStack.Size,
+              before.item_width_stack_size + 1);
+    EXPECT_FLOAT_EQ(GImGui->CurrentWindow->DC.ItemWidth, 144.0f);
+    {
+      ItemWidthScope inner_width(80.0f);
+      EXPECT_EQ(GImGui->CurrentWindow->DC.ItemWidthStack.Size,
+                before.item_width_stack_size + 2);
+      EXPECT_FLOAT_EQ(GImGui->CurrentWindow->DC.ItemWidth, 80.0f);
+    }
+    EXPECT_EQ(GImGui->CurrentWindow->DC.ItemWidthStack.Size,
+              before.item_width_stack_size + 1);
+    EXPECT_FLOAT_EQ(GImGui->CurrentWindow->DC.ItemWidth, 144.0f);
+  }
+  ExpectStacksRestored(before);
+}
+
+TEST_F(StyleGuardScopesTest, TextWrapScopePushesAndRestoresWrapPos) {
+  const StackState before = CaptureStacks();
+  {
+    TextWrapScope wrap_scope(240.0f);
+    EXPECT_EQ(GImGui->CurrentWindow->DC.TextWrapPosStack.Size,
+              before.text_wrap_pos_stack_size + 1);
+    EXPECT_FLOAT_EQ(GImGui->CurrentWindow->DC.TextWrapPos, 240.0f);
+  }
   ExpectStacksRestored(before);
 }
 

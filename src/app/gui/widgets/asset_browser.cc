@@ -13,36 +13,36 @@ const ImGuiTableSortSpecs* AssetObject::s_current_sort_specs = NULL;
 
 void GfxSheetAssetBrowser::Draw(
     const std::array<gfx::Bitmap, zelda3::kNumGfxSheets>& bmp_manager) {
-  PushItemWidth(GetFontSize() * 10);
-  SeparatorText(tr("Contents"));
-  Checkbox(tr("Show Type Overlay"), &ShowTypeOverlay);
-  SameLine();
-  Checkbox(tr("Allow Sorting"), &AllowSorting);
-  SameLine();
-  Checkbox(tr("Stretch Spacing"), &StretchSpacing);
-  SameLine();
-  Checkbox(tr("Allow dragging unselected item"), &AllowDragUnselected);
-  SameLine();
-  Checkbox(tr("Allow box-selection"), &AllowBoxSelect);
-  SameLine();
-  SliderFloat(tr("Icon Size"), &IconSize, 16.0f, 128.0f, "%.0f");
-  SameLine();
-  SliderInt(tr("Icon Spacing"), &IconSpacing, 0, 32);
-  SameLine();
-  SliderInt(tr("Icon Hit Spacing"), &IconHitSpacing, 0, 32);
-  PopItemWidth();
+  {
+    ItemWidthScope item_width(GetFontSize() * 10);
+    SeparatorText(tr("Contents"));
+    Checkbox(tr("Show Type Overlay"), &ShowTypeOverlay);
+    SameLine();
+    Checkbox(tr("Allow Sorting"), &AllowSorting);
+    SameLine();
+    Checkbox(tr("Stretch Spacing"), &StretchSpacing);
+    SameLine();
+    Checkbox(tr("Allow dragging unselected item"), &AllowDragUnselected);
+    SameLine();
+    Checkbox(tr("Allow box-selection"), &AllowBoxSelect);
+    SameLine();
+    SliderFloat(tr("Icon Size"), &IconSize, 16.0f, 128.0f, "%.0f");
+    SameLine();
+    SliderInt(tr("Icon Spacing"), &IconSpacing, 0, 32);
+    SameLine();
+    SliderInt(tr("Icon Hit Spacing"), &IconHitSpacing, 0, 32);
+  }
 
   // Filter by types
-  static bool filter_type[4] = {true, true, true, true};
   Text(tr("Filter by type:"));
   SameLine();
-  Checkbox(tr("Unsorted"), &filter_type[0]);
+  Checkbox(tr("Unsorted"), &FilterType[0]);
   SameLine();
-  Checkbox(tr("Dungeon"), &filter_type[1]);
+  Checkbox(tr("Dungeon"), &FilterType[1]);
   SameLine();
-  Checkbox(tr("Overworld"), &filter_type[2]);
+  Checkbox(tr("Overworld"), &FilterType[2]);
   SameLine();
-  Checkbox(tr("Sprite"), &filter_type[3]);
+  Checkbox(tr("Sprite"), &FilterType[3]);
 
   // Show a table with ONLY one header row to showcase the idea/possibility of
   // using this to provide a sorting UI
@@ -237,7 +237,7 @@ void GfxSheetAssetBrowser::Draw(
                 draw_list->AddImage(
                     (ImTextureID)(intptr_t)bmp_manager[item_data->ID].texture(),
                     box_min, box_max, ImVec2(0, 0), ImVec2(1, 1),
-                    GetColorU32(ImVec4(1, 1, 1, 1)));
+                    IM_COL32_WHITE);
                 draw_list->AddText(
                     ImVec2(box_min.x, box_max.y - GetFontSize()), label_col,
                     absl::StrFormat("%X", item_data->ID).c_str());

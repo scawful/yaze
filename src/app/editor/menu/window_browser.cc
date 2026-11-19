@@ -11,6 +11,7 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
@@ -294,16 +295,17 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
             pin_color.w *= 0.72f;
           }
           const ImVec2 pin_size = gui::ScaledSize(30.0f, 30.0f);
-          ImGui::PushID(
-              absl::StrFormat("browser_pin_%s", window->card_id).c_str());
-          if (gui::TransparentIconButton(
-                  ICON_MD_PUSH_PIN, pin_size,
-                  is_pinned ? "Unpin window" : "Pin window", is_pinned,
-                  pin_color, "window_browser", window->card_id.c_str())) {
-            window_manager_.SetWindowPinned(session_id, window->card_id,
-                                            !is_pinned);
+          {
+            gui::IdScope pin_scope(
+                absl::StrFormat("browser_pin_%s", window->card_id).c_str());
+            if (gui::TransparentIconButton(
+                    ICON_MD_PUSH_PIN, pin_size,
+                    is_pinned ? "Unpin window" : "Pin window", is_pinned,
+                    pin_color, "window_browser", window->card_id.c_str())) {
+              window_manager_.SetWindowPinned(session_id, window->card_id,
+                                              !is_pinned);
+            }
           }
-          ImGui::PopID();
 
           ImGui::TableNextColumn();
           ImGui::Text("%s %s", window->icon.c_str(),

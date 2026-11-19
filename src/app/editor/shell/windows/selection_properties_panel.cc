@@ -204,19 +204,20 @@ void SelectionPropertiesPanel::DrawAgentActions() {
 
   ImGui::TextDisabled(tr("%s Agent Actions"), ICON_MD_SMART_TOY);
   bool no_selection = (selection_.type == SelectionType::kNone);
-  ImGui::BeginDisabled(no_selection);
-  if (gui::ThemedButton("Explain")) {
-    SendAgentPrompt("Explain this selection and how to edit it safely.");
+  {
+    gui::DisabledScope disabled(no_selection);
+    if (gui::ThemedButton("Explain")) {
+      SendAgentPrompt("Explain this selection and how to edit it safely.");
+    }
+    ImGui::SameLine();
+    if (gui::ThemedButton("Suggest Fixes")) {
+      SendAgentPrompt("Suggest improvements or checks for this selection.");
+    }
+    ImGui::SameLine();
+    if (gui::ThemedButton("Audit")) {
+      SendAgentPrompt("Audit this selection for possible issues or conflicts.");
+    }
   }
-  ImGui::SameLine();
-  if (gui::ThemedButton("Suggest Fixes")) {
-    SendAgentPrompt("Suggest improvements or checks for this selection.");
-  }
-  ImGui::SameLine();
-  if (gui::ThemedButton("Audit")) {
-    SendAgentPrompt("Audit this selection for possible issues or conflicts.");
-  }
-  ImGui::EndDisabled();
   if (no_selection &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(tr("Select an object first to use agent actions"));
@@ -264,10 +265,10 @@ bool SelectionPropertiesPanel::DrawPositionEditor(const char* label, int* x,
                                                   int* y, int min_val,
                                                   int max_val) {
   bool changed = false;
-  ImGui::PushID(label);
+  gui::IdScope id_scope(label);
 
   ImGui::Text("%s", label);
-  ImGui::PushItemWidth(80);
+  gui::ItemWidthScope width_scope(80);
 
   ImGui::Text(tr("X:"));
   ImGui::SameLine();
@@ -284,19 +285,16 @@ bool SelectionPropertiesPanel::DrawPositionEditor(const char* label, int* x,
     changed = true;
   }
 
-  ImGui::PopItemWidth();
-  ImGui::PopID();
-
   return changed;
 }
 
 bool SelectionPropertiesPanel::DrawSizeEditor(const char* label, int* width,
                                               int* height) {
   bool changed = false;
-  ImGui::PushID(label);
+  gui::IdScope id_scope(label);
 
   ImGui::Text("%s", label);
-  ImGui::PushItemWidth(80);
+  gui::ItemWidthScope width_scope(80);
 
   ImGui::Text(tr("W:"));
   ImGui::SameLine();
@@ -313,9 +311,6 @@ bool SelectionPropertiesPanel::DrawSizeEditor(const char* label, int* width,
     changed = true;
   }
 
-  ImGui::PopItemWidth();
-  ImGui::PopID();
-
   return changed;
 }
 
@@ -325,12 +320,13 @@ bool SelectionPropertiesPanel::DrawByteProperty(const char* label,
   bool changed = false;
   int val = *value;
 
-  ImGui::PushItemWidth(80);
-  if (ImGui::InputInt(label, &val, 1, 16)) {
-    *value = static_cast<uint8_t>(std::clamp(val, 0, 255));
-    changed = true;
+  {
+    gui::ItemWidthScope width_scope(80);
+    if (ImGui::InputInt(label, &val, 1, 16)) {
+      *value = static_cast<uint8_t>(std::clamp(val, 0, 255));
+      changed = true;
+    }
   }
-  ImGui::PopItemWidth();
 
   if (tooltip && ImGui::IsItemHovered()) {
     ImGui::SetTooltip("%s", tooltip);
@@ -345,12 +341,13 @@ bool SelectionPropertiesPanel::DrawWordProperty(const char* label,
   bool changed = false;
   int val = *value;
 
-  ImGui::PushItemWidth(100);
-  if (ImGui::InputInt(label, &val, 1, 256)) {
-    *value = static_cast<uint16_t>(std::clamp(val, 0, 65535));
-    changed = true;
+  {
+    gui::ItemWidthScope width_scope(100);
+    if (ImGui::InputInt(label, &val, 1, 256)) {
+      *value = static_cast<uint16_t>(std::clamp(val, 0, 65535));
+      changed = true;
+    }
   }
-  ImGui::PopItemWidth();
 
   if (tooltip && ImGui::IsItemHovered()) {
     ImGui::SetTooltip("%s", tooltip);

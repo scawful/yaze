@@ -369,7 +369,7 @@ void DrawDisplaySettingsForPopup(ImGuiStyle* ref) {
   if (ref == NULL)
     ref = &ref_saved_style;
 
-  ImGui::PushItemWidth(ImGui::GetWindowWidth() * 0.50f);
+  ItemWidthScope theme_item_width(ImGui::GetWindowWidth() * 0.50f);
 
   // Enhanced theme management section (simplified for popup)
   if (ImGui::CollapsingHeader(tr("Theme Management"),
@@ -674,32 +674,33 @@ void DrawDisplaySettingsForPopup(ImGuiStyle* ref) {
                         ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened,
                         ImGuiWindowFlags_AlwaysVerticalScrollbar |
                             ImGuiWindowFlags_AlwaysHorizontalScrollbar);
-      ImGui::PushItemWidth(ImGui::GetFontSize() * -12);
-      for (int i = 0; i < ImGuiCol_COUNT; i++) {
-        const char* name = ImGui::GetStyleColorName(i);
-        if (!filter.PassFilter(name))
-          continue;
-        IdScope color_id(i);
-        ImGui::ColorEdit4("##color", (float*)&style.Colors[i],
-                          ImGuiColorEditFlags_AlphaBar | alpha_flags);
-        if (memcmp(&style.Colors[i], &ref->Colors[i], sizeof(ImVec4)) != 0) {
-          // Tips: in a real user application, you may want to merge and use
-          // an icon font into the main font, so instead of "Save"/"Revert"
-          // you'd use icons! Read the FAQ and docs/FONTS.md about using icon
-          // fonts. It's really easy and super convenient!
-          ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-          if (ImGui::Button(tr("Save"))) {
-            ref->Colors[i] = style.Colors[i];
+      {
+        ItemWidthScope colors_width(ImGui::GetFontSize() * -12);
+        for (int i = 0; i < ImGuiCol_COUNT; i++) {
+          const char* name = ImGui::GetStyleColorName(i);
+          if (!filter.PassFilter(name))
+            continue;
+          IdScope color_id(i);
+          ImGui::ColorEdit4("##color", (float*)&style.Colors[i],
+                            ImGuiColorEditFlags_AlphaBar | alpha_flags);
+          if (memcmp(&style.Colors[i], &ref->Colors[i], sizeof(ImVec4)) != 0) {
+            // Tips: in a real user application, you may want to merge and use
+            // an icon font into the main font, so instead of "Save"/"Revert"
+            // you'd use icons! Read the FAQ and docs/FONTS.md about using icon
+            // fonts. It's really easy and super convenient!
+            ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+            if (ImGui::Button(tr("Save"))) {
+              ref->Colors[i] = style.Colors[i];
+            }
+            ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+            if (ImGui::Button(tr("Revert"))) {
+              style.Colors[i] = ref->Colors[i];
+            }
           }
           ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-          if (ImGui::Button(tr("Revert"))) {
-            style.Colors[i] = ref->Colors[i];
-          }
+          ImGui::TextUnformatted(name);
         }
-        ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-        ImGui::TextUnformatted(name);
       }
-      ImGui::PopItemWidth();
       ImGui::EndChild();
 
       ImGui::EndTabItem();
@@ -718,15 +719,17 @@ void DrawDisplaySettingsForPopup(ImGuiStyle* ref) {
       const float MAX_SCALE = 2.0f;
 
       static float preview_scale = 1.0f;
-      ImGui::PushItemWidth(ImGui::GetFontSize() * 8);
-      ImGui::DragFloat(tr("preview scale"), &preview_scale, 0.005f, MIN_SCALE,
-                       MAX_SCALE, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-      ImGui::PushFont(nullptr, style.FontSizeBase * preview_scale);
-      ImGui::TextUnformatted(tr("Sample preview text"));
-      ImGui::PopFont();
-      // Global scale is handled by the caller (PopupManager or
-      // SettingsPanel) to enable persistence via UserSettings.
-      ImGui::PopItemWidth();
+      {
+        ItemWidthScope preview_width(ImGui::GetFontSize() * 8);
+        ImGui::DragFloat(tr("preview scale"), &preview_scale, 0.005f, MIN_SCALE,
+                         MAX_SCALE, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        {
+          FontScope preview_font(nullptr, style.FontSizeBase * preview_scale);
+          ImGui::TextUnformatted(tr("Sample preview text"));
+        }
+        // Global scale is handled by the caller (PopupManager or
+        // SettingsPanel) to enable persistence via UserSettings.
+      }
 
       ImGui::EndTabItem();
     }
@@ -745,62 +748,63 @@ void DrawDisplaySettingsForPopup(ImGuiStyle* ref) {
       ImGui::SameLine();
 
       ImGui::Checkbox(tr("Anti-aliased fill"), &style.AntiAliasedFill);
-      ImGui::PushItemWidth(ImGui::GetFontSize() * 8);
-      ImGui::DragFloat(tr("Curve Tessellation Max Error"),
-                       &style.CurveTessellationMaxError, 0.02f, 0.10f, 10.0f,
-                       "%.2f");
-      if (style.CurveTessellationMaxError < 0.10f)
-        style.CurveTessellationMaxError = 0.10f;
+      {
+        ItemWidthScope rendering_width(ImGui::GetFontSize() * 8);
+        ImGui::DragFloat(tr("Curve Tessellation Max Error"),
+                         &style.CurveTessellationMaxError, 0.02f, 0.10f, 10.0f,
+                         "%.2f");
+        if (style.CurveTessellationMaxError < 0.10f)
+          style.CurveTessellationMaxError = 0.10f;
 
-      // When editing the "Circle Segment Max Error" value, draw a preview of
-      // its effect on auto-tessellated circles.
-      ImGui::DragFloat(tr("Circle Tessellation Max Error"),
-                       &style.CircleTessellationMaxError, 0.005f, 0.10f, 5.0f,
-                       "%.2f", ImGuiSliderFlags_AlwaysClamp);
-      const bool show_samples = ImGui::IsItemActive();
-      if (show_samples)
-        ImGui::SetNextWindowPos(ImGui::GetCursorScreenPos());
-      if (show_samples && ImGui::BeginTooltip()) {
-        ImGui::TextUnformatted(tr("(R = radius, N = number of segments)"));
-        ImGui::Spacing();
-        ImDrawList* draw_list = ImGui::GetWindowDrawList();
-        const float min_widget_width = ImGui::CalcTextSize("N: MMM\nR: MMM").x;
-        for (int n = 0; n < 8; n++) {
-          const float RAD_MIN = 5.0f;
-          const float RAD_MAX = 70.0f;
-          const float rad =
-              RAD_MIN + (RAD_MAX - RAD_MIN) * (float)n / (8.0f - 1.0f);
+        // When editing the "Circle Segment Max Error" value, draw a preview of
+        // its effect on auto-tessellated circles.
+        ImGui::DragFloat(tr("Circle Tessellation Max Error"),
+                         &style.CircleTessellationMaxError, 0.005f, 0.10f, 5.0f,
+                         "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        const bool show_samples = ImGui::IsItemActive();
+        if (show_samples)
+          ImGui::SetNextWindowPos(ImGui::GetCursorScreenPos());
+        if (show_samples && ImGui::BeginTooltip()) {
+          ImGui::TextUnformatted(tr("(R = radius, N = number of segments)"));
+          ImGui::Spacing();
+          ImDrawList* draw_list = ImGui::GetWindowDrawList();
+          const float min_widget_width =
+              ImGui::CalcTextSize("N: MMM\nR: MMM").x;
+          for (int n = 0; n < 8; n++) {
+            const float RAD_MIN = 5.0f;
+            const float RAD_MAX = 70.0f;
+            const float rad =
+                RAD_MIN + (RAD_MAX - RAD_MIN) * (float)n / (8.0f - 1.0f);
 
-          ImGui::BeginGroup();
+            ImGui::BeginGroup();
 
-          ImGui::Text(tr("R: %.f\nN: %d"), rad,
-                      draw_list->_CalcCircleAutoSegmentCount(rad));
+            ImGui::Text(tr("R: %.f\nN: %d"), rad,
+                        draw_list->_CalcCircleAutoSegmentCount(rad));
 
-          const float canvas_width = std::max(min_widget_width, rad * 2.0f);
-          const float offset_x = floorf(canvas_width * 0.5f);
-          const float offset_y = floorf(RAD_MAX);
+            const float canvas_width = std::max(min_widget_width, rad * 2.0f);
+            const float offset_x = floorf(canvas_width * 0.5f);
+            const float offset_y = floorf(RAD_MAX);
 
-          const ImVec2 p1 = ImGui::GetCursorScreenPos();
-          draw_list->AddCircle(ImVec2(p1.x + offset_x, p1.y + offset_y), rad,
-                               ImGui::GetColorU32(ImGuiCol_Text));
-          ImGui::Dummy(ImVec2(canvas_width, RAD_MAX * 2));
+            const ImVec2 p1 = ImGui::GetCursorScreenPos();
+            draw_list->AddCircle(ImVec2(p1.x + offset_x, p1.y + offset_y), rad,
+                                 ImGui::GetColorU32(ImGuiCol_Text));
+            ImGui::Dummy(ImVec2(canvas_width, RAD_MAX * 2));
 
-          ImGui::EndGroup();
-          ImGui::SameLine();
+            ImGui::EndGroup();
+            ImGui::SameLine();
+          }
+          ImGui::EndTooltip();
         }
-        ImGui::EndTooltip();
+        ImGui::SameLine();
+
+        ImGui::DragFloat(tr("Global Alpha"), &style.Alpha, 0.005f, 0.20f, 1.0f,
+                         "%.2f");  // Not exposing zero here so user doesn't
+                                   // "lose" the UI (zero alpha clips all
+        // widgets). But application code could have a
+        // toggle to switch between zero and non-zero.
+        ImGui::DragFloat(tr("Disabled Alpha"), &style.DisabledAlpha, 0.005f,
+                         0.0f, 1.0f, "%.2f");
       }
-      ImGui::SameLine();
-
-      ImGui::DragFloat(tr("Global Alpha"), &style.Alpha, 0.005f, 0.20f, 1.0f,
-                       "%.2f");  // Not exposing zero here so user doesn't
-                                 // "lose" the UI (zero alpha clips all
-                                 // widgets). But application code could have a
-                                 // toggle to switch between zero and non-zero.
-      ImGui::DragFloat(tr("Disabled Alpha"), &style.DisabledAlpha, 0.005f, 0.0f,
-                       1.0f, "%.2f");
-
-      ImGui::PopItemWidth();
 
       // These two write ImGuiIO, not ImGuiStyle: Save Ref and Revert Ref do
       // not touch them and this panel does not save them. They let a
@@ -824,8 +828,6 @@ void DrawDisplaySettingsForPopup(ImGuiStyle* ref) {
 
     ImGui::EndTabBar();
   }
-
-  ImGui::PopItemWidth();
 }
 
 void TextWithSeparators(const absl::string_view& text) {
