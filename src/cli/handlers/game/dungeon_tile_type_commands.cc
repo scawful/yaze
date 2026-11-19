@@ -46,9 +46,9 @@ std::string SnakeCaseName(const char* label) {
 // ROMs name remapped types; anything else prints as its hex value.
 std::string TileTypeName(uint8_t value, zelda3::TileTypeNameSet names) {
   if (names == zelda3::TileTypeNameSet::kCustomHook) {
-    if (const char* oracle =
+    if (const char* custom =
             zelda3::Zelda3Labels::GetCustomHookTileTypeName(value)) {
-      return SnakeCaseName(oracle);
+      return SnakeCaseName(custom);
     }
   }
   switch (value) {
@@ -170,7 +170,7 @@ absl::Status DungeonTileTypesCommandHandler::Execute(
   const zelda3::TileTypeNameSet names = zelda3::DetectTileTypeNameSet(*rom);
   formatter.AddField("tile_type_names",
                      names == zelda3::TileTypeNameSet::kCustomHook
-                         ? "oracle_of_secrets"
+                         ? "custom_hook"
                          : "vanilla");
   formatter.AddHexField("custom_tile_type_offsets",
                         PcToSnes(custom_types.offsets_pc), 6);

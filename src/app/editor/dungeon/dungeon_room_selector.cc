@@ -20,6 +20,7 @@
 #include "imgui/imgui.h"
 #include "util/hex.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layer_manager.h"
@@ -285,8 +286,14 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
 
 void DungeonRoomSelector::RebuildEntranceFilterCache() {
   constexpr int kNumSpawnPoints = zelda3::kNumDungeonSpawnPoints;
-  constexpr int kNumEntrances = zelda3::kNumRegularDungeonEntrances;
-  constexpr int kTotalEntries = zelda3::kNumDungeonEntranceSlots;
+  int active_entrances = zelda3::kNumRegularDungeonEntrances;
+  if (rom_ && rom_->is_loaded()) {
+    if (auto layout = zelda3::ResolveEntranceLayout(rom_->vector());
+        layout.ok()) {
+      active_entrances = zelda3::ActiveRegularEntranceCount(*layout);
+    }
+  }
+  const int kTotalEntries = kNumSpawnPoints + active_entrances;
 
   filtered_entrance_indices_.clear();
   filtered_entrance_indices_.reserve(kTotalEntries);
@@ -298,7 +305,7 @@ void DungeonRoomSelector::RebuildEntranceFilterCache() {
       display_name = absl::StrFormat("Spawn Point %d", i);
     } else {
       int entrance_id = i - kNumSpawnPoints;
-      if (entrance_id < kNumEntrances) {
+      if (entrance_id < active_entrances) {
         display_name = dungeon_project_labels::GetEntranceLabel(
             project_, entrance_id, entrances_ ? (*entrances_)[i].room_ : -1);
       } else {

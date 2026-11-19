@@ -38,9 +38,12 @@ inline constexpr uint32_t kDungeonSpawnEntranceId = 0x15C40;
 inline constexpr uint32_t kDungeonSpawnSong = 0x15C4E;
 
 inline constexpr int kNumDungeonSpawnPoints = 0x07;
+// Legacy ZScream/vanilla regular entrance IDs are 0x00-0x84.
 inline constexpr int kNumRegularDungeonEntrances = 0x85;
+// Expanded layouts address 0x00-0xFF; arrays must hold this capacity.
+inline constexpr int kMaxRegularDungeonEntrances = 0x100;
 inline constexpr int kNumDungeonEntranceSlots =
-    kNumDungeonSpawnPoints + kNumRegularDungeonEntrances;
+    kNumDungeonSpawnPoints + kMaxRegularDungeonEntrances;
 inline constexpr uint16_t kDungeonSpawnRoomIdMask = 0x01FF;
 
 // Compatibility names retained for existing read-only callers. New spawn code

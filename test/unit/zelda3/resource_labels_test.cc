@@ -355,7 +355,7 @@ TEST(TileTypeNamesTest, VanillaTableHasAll256TypesIndexedByValue) {
   EXPECT_EQ(&Zelda3Labels::GetTileTypeNames(TileTypeNameSet::kVanilla), &names);
 }
 
-TEST(TileTypeNamesTest, OracleNamesReplaceOnlyOracleAllocations) {
+TEST(TileTypeNamesTest, CustomHookNamesReplaceOnlyCustomAllocations) {
   const auto& vanilla = Zelda3Labels::GetTileTypeNames();
   const auto& oracle =
       Zelda3Labels::GetTileTypeNames(TileTypeNameSet::kCustomHook);

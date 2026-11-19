@@ -122,7 +122,7 @@ TileTypeNameSet DetectTileTypeNameSet(const Rom& rom);
 // bytes from CustomUnderworldTileTypes ($0E:902A) +
 // CustomTileTypesOffset[blockset] ($0E:9000) to 0x140, or from the tables of
 // a hooked copy (ResolveCustomTileTypeTable). `blockset` is room header byte 2
-// (Room::blockset()); vanilla has 21 entries, Oracle of Secrets 24.
+// (Room::blockset()); vanilla has 21 entries, expanded custom tables use 24.
 std::array<uint8_t, kTileAttributeTableSize> LoadUnderworldTileAttributeTable(
     const Rom& rom, uint8_t blockset);
 std::array<uint8_t, kTileAttributeTableSize> LoadUnderworldTileAttributeTable(
