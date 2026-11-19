@@ -278,9 +278,11 @@ TEST(OverworldExitRegressionTest,
   exits[7] = OverworldExit(0xFFFF, 0xFF, 0x2468, 10, 20, 0xFFFF, 0xFFFF, 30, 40,
                            0x12, 0x34, 0x56, 0x78);
   ASSERT_TRUE(SaveExits(&rom, exits).ok());
-  ASSERT_TRUE(rom.WriteByte(OWExitDoorPosition, 0xA7).ok());
-  ASSERT_TRUE(rom.WriteByte(OWExitDoorPosition + 2, 0xB8).ok());
-  ASSERT_TRUE(rom.WriteByte(OWExitDoorPosition + 4, 0xC9).ok());
+  ASSERT_TRUE(rom.WriteByte(kSpecialOverworldReturnScreen, 0xA7).ok());
+  ASSERT_TRUE(rom.WriteByte(kSpecialOverworldReturnScreen + 2, 0xB8).ok());
+  ASSERT_TRUE(rom.WriteByte(kSpecialOverworldReturnScreen + 4, 0xC9).ok());
+  for (int i = 0; i < 6; ++i)
+    ASSERT_TRUE(rom.WriteByte(0x15724 + i, 0x5A).ok());
   const auto before = rom.vector();
   auto loaded = LoadExits(&rom);
   ASSERT_TRUE(loaded.ok()) << loaded.status();
@@ -293,9 +295,34 @@ TEST(OverworldExitRegressionTest,
   // Only an authored destination change may synchronize this auxiliary map.
   (*loaded)[5].map_id_ = 0x13;
   ASSERT_TRUE(SaveExits(&rom, *loaded).ok());
-  EXPECT_EQ(rom.vector()[OWExitDoorPosition], 0x13);
-  EXPECT_EQ(rom.vector()[OWExitDoorPosition + 2], 0xB8);
-  EXPECT_EQ(rom.vector()[OWExitDoorPosition + 4], 0xC9);
+  EXPECT_EQ(rom.vector()[kSpecialOverworldReturnScreen], 0x13);
+  EXPECT_EQ(rom.vector()[kSpecialOverworldReturnScreen + 2], 0xB8);
+  EXPECT_EQ(rom.vector()[kSpecialOverworldReturnScreen + 4], 0xC9);
+  for (int i = 0; i < 6; ++i)
+    EXPECT_EQ(rom.vector()[0x15724 + i], 0x5A);
+}
+
+TEST(OverworldExitRegressionTest, SpecialRoomsWriteBank0EScreenIdsOnly) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0x5A)).ok());
+  std::vector<OverworldExit> exits(kNumOverworldExits);
+  exits[1] = OverworldExit(0x180, 0x11, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  exits[2] = OverworldExit(0x181, 0x22, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  exits[3] = OverworldExit(0x182, 0x33, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  ASSERT_TRUE(SaveExits(&rom, exits).ok());
+  EXPECT_EQ(rom.vector()[kSpecialOverworldReturnScreen + 0], 0x11);
+  EXPECT_EQ(rom.vector()[kSpecialOverworldReturnScreen + 2], 0x22);
+  EXPECT_EQ(rom.vector()[kSpecialOverworldReturnScreen + 4], 0x33);
+  for (int i = 0; i < 6; ++i)
+    EXPECT_EQ(rom.vector()[0x15724 + i], 0x5A) << i;
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromData(rom.vector()).ok());
+  const auto loaded = LoadExits(&reopened);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  EXPECT_EQ((*loaded)[1].room_id_, 0x180);
+  EXPECT_EQ((*loaded)[1].map_id_, 0x11);
+  EXPECT_EQ((*loaded)[2].room_id_, 0x181);
+  EXPECT_EQ((*loaded)[3].map_id_, 0x33);
 }
 
 TEST(OverworldExitRegressionTest,

@@ -4819,7 +4819,7 @@ TEST(ExpandedEntranceLayoutTest, FirstAndLastRecordReadWriteUseGameTables) {
     e.MarkDirty();
     const auto ranges = RegularDungeonEntranceWriteRanges(rom, id);
     ASSERT_TRUE(ranges.ok());
-    ASSERT_EQ(ranges->size(), 17u);
+    ASSERT_EQ(ranges->size(), 18u);
     rom::WriteFence fence;
     for (auto [first, last] : *ranges)
       ASSERT_TRUE(fence.Allow(first, last, "regular entrance").ok());
@@ -4842,9 +4842,150 @@ TEST(ExpandedEntranceLayoutTest, FirstAndLastRecordReadWriteUseGameTables) {
     ASSERT_TRUE(target.has_value());
     EXPECT_EQ(target->room_id, 0x42);
   }
-  EXPECT_FALSE(RegularDungeonEntranceWriteRanges(rom, 0x85).ok());
+  EXPECT_TRUE(RegularDungeonEntranceWriteRanges(rom, 0x85).ok());
+  EXPECT_TRUE(RegularDungeonEntranceWriteRanges(rom, 0xA0).ok());
+  EXPECT_TRUE(RegularDungeonEntranceWriteRanges(rom, 0xFF).ok());
+  EXPECT_FALSE(RegularDungeonEntranceWriteRanges(rom, 0x100).ok());
   EXPECT_FALSE(RegularDungeonEntranceWriteRanges(rom, -1).ok());
+  EXPECT_TRUE(RoomEntrance(&rom, 0x85).load_status().ok());
+  EXPECT_TRUE(RoomEntrance(&rom, 0xFF).load_status().ok());
+}
+
+TEST(ExpandedEntranceLayoutTest, LegacyLayoutRejectsIdsAbove0x84) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  const auto before = rom.vector();
+  EXPECT_FALSE(RegularDungeonEntranceWriteRanges(rom, 0x85).ok());
   EXPECT_FALSE(RoomEntrance(&rom, 0x85).load_status().ok());
+  RoomEntrance entrance(&rom, 0);
+  ASSERT_TRUE(entrance.load_status().ok());
+  entrance.room_ = 0x10;
+  EXPECT_FALSE(entrance.Save(&rom, 0x85).ok());
+  EXPECT_EQ(rom.vector(), before);
+}
+
+TEST(ExpandedEntranceLayoutTest,
+     IdAbove0x84RoundTripsEveryFieldIncludingExtra) {
+  Rom rom;
+  std::vector<uint8_t> data(0x200000, 0);
+  yaze::test::InstallExpandedEntranceLoader(data);
+  std::fill(data.begin() + 0x78000, data.begin() + 0x7A100, 0x6D);
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  constexpr int kId = 0xA0;
+  RoomEntrance entrance(&rom, kId);
+  ASSERT_TRUE(entrance.load_status().ok()) << entrance.load_status();
+  EXPECT_EQ(entrance.extra_, 0x6D);
+  entrance.room_ = 0x42;
+  entrance.y_position_ = 0x1111;
+  entrance.x_position_ = 0x2222;
+  entrance.camera_y_ = 0x3333;
+  entrance.camera_x_ = 0x4444;
+  entrance.camera_trigger_y_ = 0x5555;
+  entrance.camera_trigger_x_ = 0x6666;
+  entrance.exit_ = 0x7777;
+  entrance.blockset_ = 0x10;
+  entrance.floor_ = 0x11;
+  entrance.dungeon_id_ = 0x12;
+  entrance.door_ = 0x13;
+  entrance.ladder_bg_ = 0x14;
+  entrance.scrolling_ = 0x15;
+  entrance.scroll_quadrant_ = 0x16;
+  entrance.music_ = 0x17;
+  entrance.camera_boundary_qn_ = 0x21;
+  entrance.camera_boundary_fn_ = 0x22;
+  entrance.camera_boundary_qs_ = 0x23;
+  entrance.camera_boundary_fs_ = 0x24;
+  entrance.camera_boundary_qw_ = 0x25;
+  entrance.camera_boundary_fw_ = 0x26;
+  entrance.camera_boundary_qe_ = 0x27;
+  entrance.camera_boundary_fe_ = 0x28;
+  entrance.extra_ = 0x01;
+  entrance.MarkDirty();
+  const auto ranges = RegularDungeonEntranceWriteRanges(rom, kId);
+  ASSERT_TRUE(ranges.ok());
+  ASSERT_EQ(ranges->size(), 18u);
+  ASSERT_TRUE(entrance.Save(&rom, kId).ok());
+  EXPECT_EQ(rom.ReadWord(0x78000 + kId * 2).value(), 0x42);
+  EXPECT_EQ(rom.ReadWord(0x78E00 + kId * 2).value(), 0x1111);
+  EXPECT_EQ(rom.ReadWord(0x79000 + kId * 2).value(), 0x2222);
+  EXPECT_EQ(rom.ReadWord(0x78C00 + kId * 2).value(), 0x3333);
+  EXPECT_EQ(rom.ReadWord(0x78A00 + kId * 2).value(), 0x4444);
+  EXPECT_EQ(rom.ReadWord(0x79200 + kId * 2).value(), 0x5555);
+  EXPECT_EQ(rom.ReadWord(0x79400 + kId * 2).value(), 0x6666);
+  EXPECT_EQ(rom.ReadWord(0x79D00 + kId * 2).value(), 0x7777);
+  EXPECT_EQ(rom.data()[0x79600 + kId], 0x10);
+  EXPECT_EQ(rom.data()[0x79700 + kId], 0x11);
+  EXPECT_EQ(rom.data()[0x79800 + kId], 0x12);
+  EXPECT_EQ(rom.data()[0x79900 + kId], 0x13);
+  EXPECT_EQ(rom.data()[0x79A00 + kId], 0x14);
+  EXPECT_EQ(rom.data()[0x79B00 + kId], 0x15);
+  EXPECT_EQ(rom.data()[0x79C00 + kId], 0x16);
+  EXPECT_EQ(rom.data()[0x79F00 + kId], 0x17);
+  EXPECT_EQ(rom.data()[0x78200 + kId * 8 + 0], 0x21);
+  EXPECT_EQ(rom.data()[0x78200 + kId * 8 + 7], 0x28);
+  EXPECT_EQ(rom.data()[0x7A000 + kId], 0x01);
+  EXPECT_EQ(rom.data()[0x15724], 0);
+  EXPECT_EQ(rom.data()[0x15724 + kId * 2], 0);
+
+  const auto path =
+      std::filesystem::temp_directory_path() /
+      ("yaze-entrance-a0-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()) +
+       ".sfc");
+  ASSERT_TRUE(rom.SaveToFile({.filename = path.string()}).ok());
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(path.string()).ok());
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+  RoomEntrance loaded(&reopened, kId);
+  ASSERT_TRUE(loaded.load_status().ok()) << loaded.load_status();
+  EXPECT_EQ(loaded.room_, 0x42);
+  EXPECT_EQ(loaded.y_position_, 0x1111);
+  EXPECT_EQ(loaded.x_position_, 0x2222);
+  EXPECT_EQ(loaded.camera_y_, 0x3333);
+  EXPECT_EQ(loaded.camera_x_, 0x4444);
+  EXPECT_EQ(loaded.camera_trigger_y_, 0x5555);
+  EXPECT_EQ(loaded.camera_trigger_x_, 0x6666);
+  EXPECT_EQ(loaded.exit_, 0x7777);
+  EXPECT_EQ(loaded.blockset_, 0x10);
+  EXPECT_EQ(loaded.floor_, 0x11);
+  EXPECT_EQ(loaded.dungeon_id_, 0x12);
+  EXPECT_EQ(loaded.door_, 0x13);
+  EXPECT_EQ(loaded.ladder_bg_, 0x14);
+  EXPECT_EQ(loaded.scrolling_, 0x15);
+  EXPECT_EQ(loaded.scroll_quadrant_, 0x16);
+  EXPECT_EQ(loaded.music_, 0x17);
+  EXPECT_EQ(loaded.camera_boundary_qn_, 0x21);
+  EXPECT_EQ(loaded.camera_boundary_fe_, 0x28);
+  EXPECT_TRUE(loaded.faces_down());
+  EXPECT_EQ(loaded.extra_ & 0x01, 0x01);
+  EXPECT_EQ(reopened.vector(), rom.vector());
+}
+
+TEST(ExpandedEntranceLayoutTest, ExpandedSpawnAcceptsEntranceAbove0x84) {
+  Rom legacy;
+  ASSERT_TRUE(legacy.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  auto spawn = DungeonSpawnPoint::Load(legacy, 0);
+  ASSERT_TRUE(spawn.ok()) << spawn.status();
+  spawn->entrance_id = 0xA0;
+  EXPECT_EQ(spawn->Save(&legacy, 0).code(), absl::StatusCode::kOutOfRange);
+
+  Rom expanded;
+  std::vector<uint8_t> data(0x200000, 0);
+  yaze::test::InstallExpandedEntranceLoader(data);
+  ASSERT_TRUE(expanded.LoadFromData(data).ok());
+  spawn = DungeonSpawnPoint::Load(expanded, 0);
+  ASSERT_TRUE(spawn.ok()) << spawn.status();
+  spawn->entrance_id = 0xA0;
+  spawn->room_id = 0x12;
+  ASSERT_TRUE(spawn->Save(&expanded, 0).ok());
+  auto reloaded = DungeonSpawnPoint::Load(expanded, 0);
+  ASSERT_TRUE(reloaded.ok()) << reloaded.status();
+  EXPECT_EQ(reloaded->entrance_id, 0xA0);
+  EXPECT_EQ(reloaded->room_id, 0x12);
+  spawn->entrance_id = 0x100;
+  EXPECT_EQ(spawn->Save(&expanded, 0).code(), absl::StatusCode::kOutOfRange);
 }
 
 TEST(ExpandedEntranceLayoutTest, RecognizedMalformedLayoutsNeverFallBack) {

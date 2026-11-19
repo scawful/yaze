@@ -164,7 +164,7 @@ absl::Status SaveExits(Rom* rom, const std::vector<OverworldExit>& exits) {
       {OWExitUnk2, kNumOverworldExits},
       {OWExitDoorType1, kNumOverworldExits * 2},
       {OWExitDoorType2, kNumOverworldExits * 2},
-      {OWExitDoorPosition, 5},
+      {kSpecialOverworldReturnScreen, 5},
   };
   const size_t rom_size = rom->vector().size();
   for (const auto& table : kTables) {
@@ -210,14 +210,14 @@ absl::Status SaveExits(Rom* rom, const std::vector<OverworldExit>& exits) {
       continue;
     }
     if (exits[i].room_id_ == 0x0180) {
-      RETURN_IF_ERROR(
-          rom->WriteByte(OWExitDoorPosition + 0, exits[i].map_id_ & 0xFF));
+      RETURN_IF_ERROR(rom->WriteByte(kSpecialOverworldReturnScreen + 0,
+                                     exits[i].map_id_ & 0xFF));
     } else if (exits[i].room_id_ == 0x0181) {
-      RETURN_IF_ERROR(
-          rom->WriteByte(OWExitDoorPosition + 2, exits[i].map_id_ & 0xFF));
+      RETURN_IF_ERROR(rom->WriteByte(kSpecialOverworldReturnScreen + 2,
+                                     exits[i].map_id_ & 0xFF));
     } else if (exits[i].room_id_ == 0x0182) {
-      RETURN_IF_ERROR(
-          rom->WriteByte(OWExitDoorPosition + 4, exits[i].map_id_ & 0xFF));
+      RETURN_IF_ERROR(rom->WriteByte(kSpecialOverworldReturnScreen + 4,
+                                     exits[i].map_id_ & 0xFF));
     }
   }
 

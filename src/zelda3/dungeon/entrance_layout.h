@@ -39,12 +39,14 @@ enum class EntranceField : size_t {
   kCount
 };
 
-// Table PC address and one record's byte width. Keep the existing 133 regular
-// entrance IDs; recognizing relocated storage does not activate additional IDs.
+// Table PC address and one record's byte width.
 using EntranceTable = std::pair<uint32_t, uint32_t>;
 struct EntranceLayout {
   EntranceLayoutKind kind = EntranceLayoutKind::kLegacy;
   std::array<EntranceTable, static_cast<size_t>(EntranceField::kCount)> tables;
+  // ZScream `.entranceExtra` (PC 0x7A000). Bit 0 makes Link face down on entry.
+  // Zero means this layout has no extra byte.
+  uint32_t extra_table = 0;
 
   uint32_t table(EntranceField field) const {
     return tables[static_cast<size_t>(field)].first;
@@ -54,6 +56,17 @@ struct EntranceLayout {
     return base + static_cast<uint32_t>(id) * width;
   }
 };
+
+// Legacy rows are IDs 0x00-0x84. A validated ZScream expansion addresses
+// 0x00-0xFF; the word tables are spaced $200 bytes apart and the byte tables
+// $100, so 256 records do not overrun the next field.
+inline constexpr int kExpandedRegularDungeonEntrances = 0x100;
+
+constexpr int ActiveRegularEntranceCount(const EntranceLayout& layout) {
+  return layout.kind == EntranceLayoutKind::kZscreamExpanded
+             ? kExpandedRegularDungeonEntrances
+             : kNumRegularDungeonEntrances;
+}
 
 inline constexpr EntranceLayout kLegacyEntranceLayout{
     EntranceLayoutKind::kLegacy,
@@ -93,7 +106,12 @@ inline constexpr EntranceLayout kExpandedEntranceLayout{
       {0x79B00, 1},
       {0x79C00, 1},
       {0x79D00, 2},
-      {0x79F00, 1}}}};
+      {0x79F00, 1}}},
+    0x7A000};
+static_assert(kExpandedEntranceLayout.extra_table == 0x7A000);
+static_assert(kLegacyEntranceLayout.extra_table == 0);
+static_assert(ActiveRegularEntranceCount(kExpandedEntranceLayout) == 0x100);
+static_assert(ActiveRegularEntranceCount(kLegacyEntranceLayout) == 0x85);
 
 // The actual expanded loader, unlike ZScream's CameraX/CameraY constant names,
 // reads vertical scroll from $0F8C00 and horizontal scroll from $0F8A00.
@@ -176,11 +194,18 @@ inline absl::StatusOr<EntranceLayout> ResolveEntranceLayout(
       }
     }
   }
+  const int entrance_count = ActiveRegularEntranceCount(layout);
   for (const auto& [base, width] : layout.tables) {
-    if (base + width * kNumRegularDungeonEntrances > data.size()) {
+    if (base + static_cast<uint32_t>(width) * entrance_count > data.size()) {
       return absl::FailedPreconditionError(
           "Dungeon entrance tables exceed ROM size");
     }
+  }
+  if (layout.extra_table != 0 &&
+      layout.extra_table + static_cast<uint32_t>(entrance_count) >
+          data.size()) {
+    return absl::FailedPreconditionError(
+        "Dungeon entrance tables exceed ROM size");
   }
   return layout;
 }

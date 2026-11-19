@@ -402,7 +402,7 @@ ParseDungeonWallProfiles(absl::string_view source) {
       binding.world = static_cast<uint8_t>(*world);
     }
     if (item.contains("entrance")) {
-      auto entrance = ReadUnsigned(item["entrance"], 0x84, "binding.entrance");
+      auto entrance = ReadUnsigned(item["entrance"], 0xFF, "binding.entrance");
       if (!entrance.ok())
         return entrance.status();
       binding.entrance = static_cast<uint16_t>(*entrance);
@@ -472,7 +472,7 @@ absl::StatusOr<ResolvedWallProfile> ResolveWallProfile(
   if (context.room < 0 || context.room > 0x127 ||
       (context.world && (*context.world < 0 || *context.world > 1)) ||
       (context.entrance &&
-       (*context.entrance < 0 || *context.entrance > 0x84))) {
+       (*context.entrance < 0 || *context.entrance > 0xFF))) {
     return absl::InvalidArgumentError("Wall profile context is out of range");
   }
   const DungeonWallProfileBinding* selected = nullptr;

@@ -29,7 +29,11 @@ constexpr int OWExitYPlayer = 0x16051;
 constexpr int OWExitXPlayer = 0x160EF;
 constexpr int OWExitYCamera = 0x1618D;
 constexpr int OWExitXCamera = 0x1622B;
-constexpr int OWExitDoorPosition = 0x15724;
+// SpecialOverworld_CheckForReturnTrigger .screen_id ($0E:DED4, PC 0x75ED4).
+// Vanilla entrance door-tilemap words for entrances 0-2 live at 0x15724 and
+// must stay untouched by exit saves.
+constexpr int kSpecialOverworldReturnScreen = 0x75ED4;
+constexpr int OWExitDoorPosition = kSpecialOverworldReturnScreen;
 constexpr int OWExitUnk1 = 0x162C9;
 constexpr int OWExitUnk2 = 0x16318;
 constexpr int OWExitDoorType1 = 0x16367;
