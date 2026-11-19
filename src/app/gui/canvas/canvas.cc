@@ -1272,23 +1272,25 @@ void Canvas::DrawSelectRect(int current_map, int tile_size, float scale) {
   CanvasRuntime rt = BuildCurrentRuntime();
   rt.scale = scale;  // Use the passed scale, not global_scale_
 
-  // Use a temporary selection to capture output from stateless helper
-  CanvasSelection temp_selection;
-  temp_selection.selected_tiles = selected_tiles_;
-  temp_selection.selected_tile_pos = selected_tile_pos_;
-  temp_selection.select_rect_active = select_rect_active_;
+  // Sync legacy fields into persistent selection_ so drag_start_pos and
+  // dragging survive across frames while keeping legacy members synchronized.
+  selection_.selected_tiles = selected_tiles_;
+  selection_.selected_tile_pos = selected_tile_pos_;
+  selection_.select_rect_active = select_rect_active_;
+  selection_.selected_points.clear();
+  selection_.selected_points.reserve(selected_points_.size());
   for (int i = 0; i < selected_points_.size(); ++i) {
-    temp_selection.selected_points.push_back(selected_points_[i]);
+    selection_.selected_points.push_back(selected_points_[i]);
   }
 
-  gui::DrawSelectRect(rt, current_map, tile_size, scale, temp_selection);
+  gui::DrawSelectRect(rt, current_map, tile_size, scale, selection_);
 
   // Sync back to legacy members
-  selected_tiles_ = temp_selection.selected_tiles;
-  selected_tile_pos_ = temp_selection.selected_tile_pos;
-  select_rect_active_ = temp_selection.select_rect_active;
+  selected_tiles_ = selection_.selected_tiles;
+  selected_tile_pos_ = selection_.selected_tile_pos;
+  select_rect_active_ = selection_.select_rect_active;
   selected_points_.clear();
-  for (const auto& pt : temp_selection.selected_points) {
+  for (const auto& pt : selection_.selected_points) {
     selected_points_.push_back(pt);
   }
 }
