@@ -552,10 +552,11 @@ absl::Status DungeonListEntrancesCommandHandler::Execute(
                      layout.kind == zelda3::EntranceLayoutKind::kZscreamExpanded
                          ? "zscream_expanded"
                          : "legacy");
-  formatter.AddField("entrance_count", zelda3::kNumRegularDungeonEntrances);
+  const int entrance_count = zelda3::ActiveRegularEntranceCount(layout);
+  formatter.AddField("entrance_count", entrance_count);
   int row_count = 0;
   formatter.BeginArray("entrances");
-  for (int id = 0; id < zelda3::kNumRegularDungeonEntrances; ++id) {
+  for (int id = 0; id < entrance_count; ++id) {
     zelda3::RoomEntrance entrance(rom, static_cast<uint8_t>(id), false);
     RETURN_IF_ERROR(entrance.load_status());
     if (room_filter.has_value() && entrance.room_ != *room_filter) {
