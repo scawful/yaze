@@ -17,10 +17,6 @@
 #include "app/testing/test_manager.h"
 #include "zelda3/resource_labels.h"
 
-#if defined(YAZE_BUILD_AGENT_UI)
-#include "app/editor/agent/agent_chat.h"
-#endif
-
 namespace yaze {
 namespace editor {
 namespace {
@@ -468,22 +464,7 @@ void EditorManager::DrawInterface() {
                           : std::string{});
   }
 
-  bool has_agent_info = false;
-#if defined(YAZE_BUILD_AGENT_UI)
-  if (auto* agent_editor = agent_ui_->GetAgentEditor()) {
-    auto* chat = agent_editor->GetAgentChat();
-    const auto* ctx = agent_ui_->GetContext();
-    if (ctx) {
-      const auto& config = ctx->agent_config();
-      bool active = chat && *chat->active();
-      status_bar_.SetAgentInfo(config.ai_provider, config.ai_model, active);
-      has_agent_info = true;
-    }
-  }
-#endif
-  if (!has_agent_info) {
-    status_bar_.ClearAgentInfo();
-  }
+  status_bar_.ClearAgentInfo();
   if (!current_project_.project_opened()) {
     status_bar_.ClearProjectWorkflowStatus();
   }

@@ -29,7 +29,6 @@ namespace editor {
 // Forward declarations
 class ProposalDrawer;
 class ToastManager;
-class AgentChat;
 class SettingsPanel;
 class SelectionPropertiesPanel;
 class ProjectManagementPanel;
@@ -48,7 +47,6 @@ class ShortcutManager;
  * Usage:
  * ```cpp
  * RightDrawerManager drawer_manager;
- * drawer_manager.SetAgentChat(&agent_chat);
  * drawer_manager.SetProposalDrawer(&proposal_drawer);
  * drawer_manager.ToggleDrawer(DrawerType::kAgentChat);
  * drawer_manager.Draw();
@@ -86,7 +84,6 @@ class RightDrawerManager {
   // Configuration
   // ============================================================================
 
-  void SetAgentChat(AgentChat* chat) { agent_chat_ = chat; }
   void SetProposalDrawer(ProposalDrawer* drawer) { proposal_drawer_ = drawer; }
   void SetSettingsPanel(SettingsPanel* panel) { settings_panel_ = panel; }
   // Supplies a SettingsPanel when the drawer opens with none bound, which
@@ -310,7 +307,6 @@ class RightDrawerManager {
   // Panel-specific accessors
   // ============================================================================
 
-  AgentChat* agent_chat() const { return agent_chat_; }
   ProposalDrawer* proposal_drawer() const { return proposal_drawer_; }
   SettingsPanel* settings_panel() const { return settings_panel_; }
   SelectionPropertiesPanel* properties_panel() const {
@@ -373,7 +369,6 @@ class RightDrawerManager {
   float shared_width_ = 480.0f;
 
   // Component references (not owned)
-  AgentChat* agent_chat_ = nullptr;
   ProposalDrawer* proposal_drawer_ = nullptr;
   SettingsPanel* settings_panel_ = nullptr;
   std::function<SettingsPanel*()> settings_panel_provider_;

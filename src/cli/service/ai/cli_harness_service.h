@@ -11,10 +11,6 @@
 #include "cli/service/ai/ai_service.h"
 #include "cli/service/ai/provider_ids.h"
 
-#ifdef YAZE_AI_RUNTIME_AVAILABLE
-#include "cli/service/ai/prompt_builder.h"
-#endif
-
 namespace yaze::cli {
 
 struct CliHarnessProfile {
@@ -85,9 +81,6 @@ class CliHarnessService : public AIService {
   absl::StatusOr<AgentResponse> ExecuteHarness(const std::string& prompt);
 
   CliHarnessConfig config_;
-#ifdef YAZE_AI_RUNTIME_AVAILABLE
-  PromptBuilder prompt_builder_;
-#endif
 };
 
 }  // namespace yaze::cli

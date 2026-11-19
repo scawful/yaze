@@ -9,9 +9,8 @@
 #include "absl/strings/str_format.h"
 #include "util/log.h"
 
-// Include GeminiAIService when AI runtime is available
 #ifdef YAZE_AI_RUNTIME_AVAILABLE
-#include "cli/service/ai/gemini_ai_service.h"
+#include "cli/service/ai/ai_service.h"
 #endif
 
 namespace yaze {
@@ -297,44 +296,7 @@ absl::StatusOr<std::string> AIVisionVerifier::CallVisionModel(
             config_.model_name.c_str());
 
 #ifdef YAZE_AI_RUNTIME_AVAILABLE
-  // Use the AI service if available
   if (ai_service_) {
-    // Save screenshot to temp file for multimodal request
-    std::string temp_image_path =
-        absl::StrCat(config_.screenshot_dir, "/temp_verification.png");
-
-    // Ensure directory exists
-    std::filesystem::create_directories(config_.screenshot_dir);
-
-    // If we have screenshot data, write it to file
-    if (!last_screenshot_data_.empty() && last_width_ > 0 && last_height_ > 0) {
-      std::ofstream temp_file(temp_image_path, std::ios::binary);
-      if (temp_file) {
-        // Write raw RGBA data (simple format)
-        temp_file.write(reinterpret_cast<const char*>(&last_width_),
-                        sizeof(int));
-        temp_file.write(reinterpret_cast<const char*>(&last_height_),
-                        sizeof(int));
-        temp_file.write(
-            reinterpret_cast<const char*>(last_screenshot_data_.data()),
-            last_screenshot_data_.size());
-        temp_file.close();
-      }
-    }
-
-    // Try GeminiAIService for multimodal request
-    auto* gemini_service = dynamic_cast<cli::GeminiAIService*>(ai_service_);
-    if (gemini_service) {
-      auto response =
-          gemini_service->GenerateMultimodalResponse(temp_image_path, prompt);
-      if (response.ok()) {
-        return response->text_response;
-      }
-      LOG_DEBUG("AIVisionVerifier", "Gemini multimodal failed: %s",
-                response.status().message().data());
-    }
-
-    // Fallback to text-only generation
     auto response = ai_service_->GenerateResponse(prompt);
     if (response.ok()) {
       return response->text_response;
@@ -342,6 +304,7 @@ absl::StatusOr<std::string> AIVisionVerifier::CallVisionModel(
     return response.status();
   }
 #endif
+  (void)image_base64;
 
   // Placeholder response when no AI service is configured
   LOG_DEBUG("AIVisionVerifier", "No AI service configured, using placeholder");

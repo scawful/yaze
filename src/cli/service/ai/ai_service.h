@@ -13,9 +13,6 @@ namespace yaze {
 class Rom;
 
 namespace cli {
-namespace agent {
-struct ChatMessage;
-}
 // Abstract interface for AI services
 class AIService {
  public:

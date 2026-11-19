@@ -1,26 +1,10 @@
-# CLI agent commands (agent subcommands + simple-chat)
+# Stub for the removed in-app `z3ed agent` chat loop. Deterministic ROM
+# commands stay in yaze_cli_core. This target only exists so existing presets
+# that still link yaze_cli_agent keep configuring.
 
 set(YAZE_CLI_AGENT_SOURCES
-  cli/handlers/agent.cc
-  cli/handlers/agent/common.cc
-  cli/handlers/agent/conversation_test.cc
-  cli/handlers/agent/general_commands.cc
-  cli/handlers/agent/simple_chat_command.cc
-  cli/handlers/agent/test_commands.cc
-  cli/handlers/agent/test_common.cc
-  cli/handlers/agent/todo_commands.cc
-  cli/handlers/command_handlers_agent.cc
   cli/handlers/agent_command_registration.cc
 )
-
-if(EMSCRIPTEN)
-  set(YAZE_CLI_AGENT_SOURCES
-    cli/handlers/agent/browser_agent.cc
-    cli/handlers/agent/todo_commands.cc
-    cli/handlers/command_handlers_agent.cc
-    cli/handlers/agent_command_registration.cc
-  )
-endif()
 
 add_library(yaze_cli_agent STATIC ${YAZE_CLI_AGENT_SOURCES})
 
@@ -37,4 +21,4 @@ target_link_libraries(yaze_cli_agent PUBLIC
   ${ABSL_TARGETS}
 )
 
-message(STATUS "✓ yaze_cli_agent configured")
+message(STATUS "yaze_cli_agent is a stub; in-app agent chat commands were removed")

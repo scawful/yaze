@@ -151,16 +151,16 @@ function test_agent_folder_structure() {
     write_status "Verifying agent folder structure..." "Step"
     
     local agent_files=(
-        "src/app/editor/agent/agent_editor.h"
-        "src/app/editor/agent/agent_editor.cc"
-        "src/app/editor/agent/agent_chat.h"
-        "src/app/editor/agent/agent_chat.cc"
-        "src/app/editor/agent/agent_chat_history_codec.h"
-        "src/app/editor/agent/agent_chat_history_codec.cc"
-        "src/app/editor/agent/agent_collaboration_coordinator.h"
-        "src/app/editor/agent/agent_collaboration_coordinator.cc"
-        "src/app/editor/agent/network_collaboration_coordinator.h"
-        "src/app/editor/agent/network_collaboration_coordinator.cc"
+        "src/app/editor/agent/agent_ui_controller.h"
+        "src/app/editor/agent/agent_ui_theme.h"
+        "src/app/editor/agent/review_board.h"
+        "src/app/editor/agent/review_board.cc"
+        "src/app/editor/agent/ui/review_boards/review_boards_view.h"
+        "src/app/editor/agent/ui/review_boards/review_boards_view.cc"
+        "src/cli/service/ai/subprocess_runner.h"
+        "src/cli/service/ai/subprocess_runner.cc"
+        "src/cli/service/ai/cli_harness_service.h"
+        "src/cli/service/ai/cli_harness_service.cc"
     )
 
     local old_system_files=(

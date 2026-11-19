@@ -6,7 +6,6 @@
 #include "imgui.h"
 
 #ifdef YAZE_WITH_GRPC
-#include "cli/service/ai/ai_gui_controller.h"
 #include "cli/service/gui/gui_automation_client.h"
 #include "cli/service/planning/tile16_proposal_generator.h"
 #endif

@@ -13,7 +13,6 @@
 
 #include "absl/strings/str_format.h"
 #include "absl/types/span.h"
-#include "app/editor/agent/agent_chat.h"
 #include "app/editor/core/content_registry.h"
 #include "app/editor/hack/workflow/workflow_activity_widgets.h"
 #include "app/editor/shell/feedback/toast_manager.h"
@@ -38,24 +37,11 @@
 #include "imgui/imgui_internal.h"
 #include "util/json.h"
 #include "util/log.h"
-#include "util/platform_paths.h"
 
 namespace yaze {
 namespace editor {
 
 namespace {
-
-std::string ResolveAgentChatHistoryPath() {
-  auto agent_dir = util::PlatformPaths::GetAppDataSubdirectory("agent");
-  if (agent_dir.ok()) {
-    return (*agent_dir / "agent_chat_history.json").string();
-  }
-  auto temp_dir = util::PlatformPaths::GetTempDirectory();
-  if (temp_dir.ok()) {
-    return (*temp_dir / "agent_chat_history.json").string();
-  }
-  return (std::filesystem::current_path() / "agent_chat_history.json").string();
-}
 
 std::string JsonValueToDisplayString(const Json& value) {
   if (value.is_string()) {
@@ -1053,15 +1039,7 @@ void RightDrawerManager::DrawHeaderContextBadge(PanelType type,
                                                 float available_width) {
   switch (type) {
     case PanelType::kAgentChat: {
-#ifdef YAZE_BUILD_AGENT_UI
-      if (agent_chat_ &&
-          ImGui::CalcTextSize(ICON_MD_CIRCLE).x <= available_width) {
-        gui::ColoredText(ICON_MD_CIRCLE, gui::GetSuccessVec4());
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip("%s", tr("Agent Ready"));
-        }
-      }
-#endif
+      (void)available_width;
       break;
     }
     case PanelType::kNotifications: {
@@ -1183,16 +1161,6 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
   int chrome_button_count = 1;  // close
   if (type == PanelType::kProperties) {
     chrome_button_count += 1;
-  } else if (type == PanelType::kAgentChat) {
-#ifdef YAZE_BUILD_AGENT_UI
-    // Must match the draw path below (buttons only appear when agent_chat_).
-    if (agent_chat_) {
-      chrome_button_count += 2;
-      if (proposal_drawer_) {
-        chrome_button_count += 1;
-      }
-    }
-#endif
   } else if (type == PanelType::kNotifications) {
     if (toast_manager_) {
       chrome_button_count += 2;
@@ -1261,34 +1229,6 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
             "lock_selection")) {
       properties_locked_ = !properties_locked_;
     }
-  } else if (type == PanelType::kAgentChat) {
-#ifdef YAZE_BUILD_AGENT_UI
-    if (agent_chat_) {
-      current_x -= (chrome_btn_size.x + chrome_gap);
-      ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
-      if (gui::TransparentIconButton(
-              ICON_MD_DELETE_SWEEP, chrome_btn_size, "Clear Chat History",
-              false, ImVec4(0, 0, 0, 0), "right_sidebar", "agent_clear_chat")) {
-        agent_chat_->ClearHistory();
-      }
-      current_x -= (chrome_btn_size.x + chrome_gap);
-      ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
-      if (gui::TransparentIconButton(
-              ICON_MD_SAVE_ALT, chrome_btn_size, "Save Chat History", false,
-              ImVec4(0, 0, 0, 0), "right_sidebar", "agent_save_chat")) {
-        agent_chat_->SaveHistory(ResolveAgentChatHistoryPath());
-      }
-      if (proposal_drawer_) {
-        current_x -= (chrome_btn_size.x + chrome_gap);
-        ImGui::SetCursorScreenPos(ImVec2(header_min.x + current_x, btn_y));
-        if (gui::TransparentIconButton(
-                ICON_MD_DESCRIPTION, chrome_btn_size, "Open Proposals", false,
-                ImVec4(0, 0, 0, 0), "right_sidebar", "agent_open_proposals")) {
-          OpenDrawer(PanelType::kProposals);
-        }
-      }
-    }
-#endif
   } else if (type == PanelType::kNotifications) {
     if (toast_manager_) {
       current_x -= (chrome_btn_size.x + chrome_gap);
@@ -1546,158 +1486,16 @@ void RightDrawerManager::DrawShortcutRow(const std::string& action,
 // =============================================================================
 
 void RightDrawerManager::DrawAgentChatPanel() {
-#ifdef YAZE_BUILD_AGENT_UI
-  if (!agent_chat_) {
-    gui::ColoredText(ICON_MD_SMART_TOY " AI Agent Not Available",
-                     gui::GetTextSecondaryVec4());
-    ImGui::Spacing();
-    DrawPanelDescription(
-        "The AI Agent is not initialized. "
-        "Open the AI Agent from View menu or use Ctrl+Shift+A.");
-    return;
-  }
-
-  agent_chat_->set_active(true);
-
-  // Actions (clear/save/proposals) have moved to the panel header.
-  if (ImGui::BeginChild("AgentChatBody", ImVec2(0, 0), false)) {
-    agent_chat_->Draw(0.0f);
-  }
-  ImGui::EndChild();
-#else
-  gui::ColoredText(ICON_MD_SMART_TOY " AI Agent Not Available",
+  gui::ColoredText(ICON_MD_SMART_TOY " In-app AI chat was removed",
                    gui::GetTextSecondaryVec4());
-
   ImGui::Spacing();
   DrawPanelDescription(
-      "The AI Agent requires agent UI support. "
-      "Build with YAZE_BUILD_AGENT_UI=ON to enable.");
-#endif
+      "Yaze no longer embeds an LLM chat. Review boards and live proposals "
+      "stay in the editor. External CLIs run outside the app.");
 }
 
 bool RightDrawerManager::DrawAgentQuickActions() {
-#ifdef YAZE_BUILD_AGENT_UI
-  if (!agent_chat_) {
-    return false;
-  }
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  const ImVec4 accent = gui::GetPrimaryVec4();
-
-  std::string selection_context;
-  if (properties_panel_ && properties_panel_->HasSelection()) {
-    selection_context =
-        BuildSelectionContextSummary(properties_panel_->GetSelection());
-  }
-
-  struct QuickAction {
-    const char* label;
-    std::string prompt;
-  };
-
-  std::vector<QuickAction> actions;
-  if (!selection_context.empty()) {
-    actions.push_back({"Explain selection",
-                       "Explain this selection and how to edit it safely.\n\n" +
-                           selection_context});
-    actions.push_back(
-        {"Suggest fixes",
-         "Suggest improvements or checks for this selection.\n\n" +
-             selection_context});
-  }
-
-  switch (active_editor_type_) {
-    case EditorType::kOverworld:
-      actions.push_back({"Summarize map",
-                         "Summarize the current overworld map and its key "
-                         "features. Use overworld tools if available."});
-      actions.push_back({"List sprites/items",
-                         "List notable sprites or items on the current "
-                         "overworld map."});
-      break;
-    case EditorType::kDungeon:
-      actions.push_back({"Audit room",
-                         "Summarize the current dungeon room layout, doors, "
-                         "and object density."});
-      actions.push_back({"List sprites",
-                         "List sprites in the current dungeon room and any "
-                         "potential conflicts."});
-      break;
-    case EditorType::kGraphics:
-      actions.push_back({"Review tiles",
-                         "Review the current tileset usage and point out any "
-                         "obvious issues."});
-      actions.push_back({"Palette check",
-                         "Check palette usage for contrast/readability "
-                         "problems."});
-      break;
-    case EditorType::kPalette:
-      actions.push_back({"Palette audit",
-                         "Audit the active palette for hue/contrast balance "
-                         "and note risks."});
-      actions.push_back({"Theme ideas",
-                         "Suggest a palette variation that fits the current "
-                         "scene style."});
-      break;
-    case EditorType::kSprite:
-      actions.push_back({"Sprite review",
-                         "Review the selected sprite properties and suggest "
-                         "tuning."});
-      break;
-    case EditorType::kMessage:
-      actions.push_back({"Copy edit",
-                         "Review the current message text for clarity and "
-                         "style improvements."});
-      break;
-    case EditorType::kAssembly:
-      actions.push_back({"ASM review",
-                         "Review the current ASM changes for risks and style "
-                         "issues."});
-      break;
-    case EditorType::kHex:
-      actions.push_back({"Hex context",
-                         "Explain what the current hex selection likely "
-                         "represents."});
-      break;
-    case EditorType::kEmulator:
-      actions.push_back({"Test suggestion",
-                         "Propose a short emulator test to validate the "
-                         "current feature."});
-      break;
-    case EditorType::kAgent:
-      actions.push_back({"Agent config review",
-                         "Review current agent configuration for practical "
-                         "improvements."});
-      break;
-    default:
-      actions.push_back({"Agent overview",
-                         "Suggest the next best agent-assisted action for the "
-                         "current editor context."});
-      break;
-  }
-
-  if (actions.empty()) {
-    return false;
-  }
-
-  ImGui::TextColored(accent, tr("%s Editor Actions"), ICON_MD_BOLT);
-  gui::ColoredText("Send a context-aware prompt to the agent.",
-                   gui::GetTextSecondaryVec4());
-
-  int columns = ImGui::GetContentRegionAvail().x > 420.0f ? 2 : 1;
-  if (ImGui::BeginTable("AgentQuickActionsTable", columns,
-                        ImGuiTableFlags_SizingStretchSame)) {
-    for (const auto& action : actions) {
-      ImGui::TableNextColumn();
-      if (ImGui::Button(action.label, ImVec2(-1, 0))) {
-        agent_chat_->SendMessage(action.prompt);
-      }
-    }
-    ImGui::EndTable();
-  }
-  return true;
-#else
   return false;
-#endif
 }
 
 void RightDrawerManager::DrawProposalsPanel() {

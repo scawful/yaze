@@ -457,40 +457,6 @@ jobs:
       # Quick binaries repeat cases already registered under stable.
       run: ctest --output-on-failure --parallel 2 --label-exclude "benchmark|gui|experimental|rom_dependent|quick"
 
-  z3ed-agent-test:
-    name: "z3ed Agent"
-    runs-on: macos-15
-    # Only run on master/develop push, not on PRs (moved to nightly for PRs)
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop')
-
-    steps:
-    - uses: actions/checkout@v4
-      with:
-        submodules: recursive
-
-    - name: Install Dependencies
-      run: brew install ollama ninja grpc protobuf abseil
-
-    - name: Build z3ed
-      run: |
-        cmake --preset mac-ai-fast
-        cmake --build --preset mac-ai-fast --target z3ed
-    
-    - name: Start Ollama
-      env:
-        OLLAMA_MODEL: qwen2.5-coder:0.5b
-      run: |
-        ollama serve & 
-        sleep 10
-        ollama pull "$OLLAMA_MODEL"
-    
-    - name: Run Test Suite
-      env:
-        OLLAMA_MODEL: qwen2.5-coder:0.5b
-      run: |
-        chmod +x ./scripts/agent_test_suite.sh
-        ./scripts/agent_test_suite.sh ollama
-
   oracle-smoke-check:
     name: "Oracle ROM Smoke Check"
     runs-on: macos-15

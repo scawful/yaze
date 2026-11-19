@@ -161,11 +161,6 @@
 #include "app/testing/z3ed_test_suite.h"
 #endif
 
-// Conditional agent UI headers
-#ifdef YAZE_BUILD_AGENT_UI
-#include "app/editor/agent/agent_chat.h"
-#endif
-
 namespace yaze::editor {
 
 namespace {
@@ -676,29 +671,12 @@ void EditorManager::InitializeSubsystems() {
     return editor_set ? editor_set->GetSettingsPanel() : nullptr;
   });
   selection_properties_panel_.SetAgentCallbacks(
-      [this](const std::string& prompt) {
-#if defined(YAZE_BUILD_AGENT_UI)
-        auto* agent_editor = agent_ui_->GetAgentEditor();
-        if (!agent_editor) {
-          return;
-        }
-        auto* chat = agent_editor->GetAgentChat();
-        if (!chat) {
-          return;
-        }
-        chat->set_active(true);
-        chat->SendMessage(prompt);
-#else
-        (void)prompt;
-#endif
-      },
+      [](const std::string&) {},
       [this]() {
-#if defined(YAZE_BUILD_AGENT_UI)
         if (right_drawer_manager_) {
           right_drawer_manager_->OpenDrawer(
-              RightDrawerManager::DrawerType::kAgentChat);
+              RightDrawerManager::DrawerType::kProposals);
         }
-#endif
       });
   status_bar_.SetAgentToggleCallback([this]() {
     if (right_drawer_manager_) {
@@ -2437,11 +2415,7 @@ Editor* EditorManager::ResolveEditorForCategory(const std::string& category) {
   EditorType type = EditorRegistry::GetEditorTypeFromCategory(category);
   switch (type) {
     case EditorType::kAgent:
-#ifdef YAZE_BUILD_AGENT_UI
-      return agent_ui_->GetAgentEditor();
-#else
       return nullptr;
-#endif
     case EditorType::kEmulator:
     case EditorType::kSettings:
     case EditorType::kUnknown:

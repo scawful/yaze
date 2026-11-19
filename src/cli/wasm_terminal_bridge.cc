@@ -34,7 +34,7 @@
 #include "app/net/wasm/emscripten_http_client.h"
 #include "app/platform/wasm/wasm_bootstrap.h"
 #include "cli/handlers/command_handlers.h"
-#include "cli/service/ai/browser_ai_service.h"
+#include "cli/service/ai/provider_ids.h"
 #include "cli/service/command_registry.h"
 #include "cli/subcommand_routes.h"
 #include "cli/util/ansi_style.h"
@@ -52,10 +52,9 @@ constexpr char kTerminalUploadPath[] = "/.yaze/roms/terminal_upload.sfc";
 constexpr yaze::cli::util::AnsiStyle kTerminalStyle{true};
 
 struct BridgeState {
-  std::unique_ptr<yaze::cli::BrowserAIService> ai_service;
   std::string last_output;
-  std::string provider = yaze::cli::kProviderGemini;
-  std::string model = "gemini-2.5-flash";
+  std::string provider = yaze::cli::kProviderGeminiCli;
+  std::string model;
   std::string api_base;
   std::string api_key;
   bool initialized = false;
@@ -64,21 +63,6 @@ struct BridgeState {
     if (!initialized) {
       yaze::cli::CommandRegistry::Instance();
       initialized = true;
-    }
-  }
-
-  void SetupAIService() {
-    yaze::cli::BrowserAIConfig config;
-    config.provider = provider.empty() ? yaze::cli::kProviderGemini : provider;
-    config.api_key = api_key;
-    config.model = model;
-    config.api_base = api_base;
-    config.verbose = false;
-    auto http_client = std::make_unique<yaze::net::EmscriptenHttpClient>();
-    ai_service = std::make_unique<yaze::cli::BrowserAIService>(
-        config, std::move(http_client));
-    if (yaze::Rom* rom = GetActiveRom()) {
-      ai_service->SetRomContext(rom);
     }
   }
 
@@ -96,7 +80,6 @@ struct BridgeState {
     if (api_key_value) {
       api_key = api_key_value;
     }
-    SetupAIService();
   }
 
   // The ROM open in the editor, which the terminal operates on.
@@ -122,10 +105,6 @@ BridgeState g_bridge;
 
 namespace yaze {
 namespace cli {
-
-BrowserAIService* GetGlobalBrowserAIService() {
-  return g_bridge.ai_service.get();
-}
 
 yaze::Rom* GetGlobalRom() {
   return g_bridge.GetActiveRom();
@@ -223,23 +202,8 @@ std::string HandleRom(const Args& args) {
   return ExecuteRegistryCommand(invocation->command, invocation->args);
 }
 
-std::string HandleAi(const Args& args) {
-  if (!g_bridge.ai_service) {
-    g_bridge.SetupAIService();
-  }
-  if (!g_bridge.ai_service) {
-    return "AI service unavailable";
-  }
-  if (args.size() < 2) {
-    return "AI command requires a prompt. Usage: ai <prompt>";
-  }
-
-  const std::string prompt = absl::StrJoin(args.begin() + 1, args.end(), " ");
-  auto response = g_bridge.ai_service->GenerateResponse(prompt);
-  if (!response.ok()) {
-    return absl::StrCat("AI error: ", response.status().message());
-  }
-  return response->text_response;
+std::string HandleAi(const Args&) {
+  return "In-app AI chat was removed from yaze. Use an external CLI.";
 }
 
 std::string HandleEditor(const Args& args) {
