@@ -4573,7 +4573,7 @@ static void RegisterTile16PlacementHighlightTest(ImGuiTestEngine* engine) {
     };
     // The vertex nearest the expected placement corner proves where the
     // highlight fill was drawn.
-    constexpr ImU32 fill = editor::kTileUsageHighlightFill;
+    const ImU32 fill = editor::TileUsageHighlightFill();
     struct FillScan {
       int vertices = 0;
       float corner_error = 1e9f;

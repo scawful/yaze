@@ -924,11 +924,13 @@ void OverworldCanvasRenderer::DrawTile16PlacementHighlights() {
                                                 tile_id)
               : zelda3::FindTile16MapPlacements(
                     editor_->overworld_.GetMapTiles(world), i, tile_id);
+      const ImU32 fill_color = TileUsageHighlightFill();
+      const ImU32 edge_color = TileUsageHighlightEdge();
       for (const auto& run : runs) {
         const ImVec2 run_min(left + run.x * cell, top + run.y * cell);
         const ImVec2 run_max(run_min.x + run.length * cell, run_min.y + cell);
-        draw_list->AddRectFilled(run_min, run_max, kTileUsageHighlightFill);
-        draw_list->AddRect(run_min, run_max, kTileUsageHighlightEdge);
+        draw_list->AddRectFilled(run_min, run_max, fill_color);
+        draw_list->AddRect(run_min, run_max, edge_color);
       }
     }
   }
@@ -1673,7 +1675,7 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
     }
 
     if (slot_for_sheet[sheet_id] >= 0) {
-      canvas_rt.draw_list->AddRect(p0, p1, mapped_border_col, 0.0f, 0, 1.5f);
+      canvas_rt.draw_list->AddRect(p0, p1, mapped_border_col, 0.0f, 1.5f);
     }
   }
 
@@ -1695,9 +1697,8 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
           origin.x + local_x * tile_px,
           origin.y + hovered_row * sheet_h + local_y * tile_px);
       const ImVec2 tile_p1(tile_p0.x + tile_px, tile_p0.y + tile_px);
-      canvas_rt.draw_list->AddRect(tile_p0, tile_p1,
-                                   ImGui::GetColorU32(theme.accent_color), 0.0f,
-                                   0, 2.0f);
+      canvas_rt.draw_list->AddRect(
+          tile_p0, tile_p1, ImGui::GetColorU32(theme.accent_color), 0.0f, 2.0f);
 
       const int mapped_slot = slot_for_sheet[hovered_sheet];
       const int local_tile = local_y * 16 + local_x;

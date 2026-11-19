@@ -1,6 +1,8 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_UI_CONSTANTS_H
 #define YAZE_APP_EDITOR_OVERWORLD_UI_CONSTANTS_H
 
+#include "app/gui/core/color.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui.h"
 
 namespace yaze {
@@ -67,10 +69,21 @@ inline constexpr int kTile16SelectorColumns = 8;
 inline constexpr float kTile16SelectorScale = 2.0f;
 inline constexpr float kTile16SelectorDrawOffsetX = 2.0f;
 
-// ZScream's usage tint: purple stays visible on ALTTP's greens and browns.
-// Shared by the map Tile16 highlight and the Tile16 editor's Tile8 overlay.
-inline constexpr ImU32 kTileUsageHighlightFill = IM_COL32(150, 0, 210, 80);
-inline constexpr ImU32 kTileUsageHighlightEdge = IM_COL32(215, 170, 255, 180);
+// Highlight colors shared by the map Tile16 placement overlay and the Tile16
+// editor's Tile8 usage overlay, derived from active theme tokens.
+inline ImU32 TileUsageHighlightFill() {
+  ImVec4 color = gui::ConvertColorToImVec4(
+      gui::ThemeManager::Get().GetCurrentTheme().selection_secondary);
+  color.w = 80.0f / 255.0f;
+  return ImGui::ColorConvertFloat4ToU32(color);
+}
+
+inline ImU32 TileUsageHighlightEdge() {
+  ImVec4 color = gui::ConvertColorToImVec4(
+      gui::ThemeManager::Get().GetCurrentTheme().accent);
+  color.w = 180.0f / 255.0f;
+  return ImGui::ColorConvertFloat4ToU32(color);
+}
 
 // Zoom/pan constants - centralized for consistency across all zoom controls
 inline constexpr float kOverworldMinZoom = 0.1f;

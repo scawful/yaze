@@ -17,8 +17,8 @@ fi
 
 # pattern|baseline
 CHECKS=(
-  "ImVec4(|400"
-  "IM_COL32(|112"
+  "ImVec4(|350"
+  "IM_COL32(|106"
   "ImGui::PushStyleColor|0"
 )
 

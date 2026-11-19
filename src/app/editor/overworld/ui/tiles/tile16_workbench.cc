@@ -1202,6 +1202,8 @@ void Tile16Editor::DrawTile8UsageOverlay() {
   const int tiles_per_row =
       std::max(1, session_.tile16_blockset_bmp()->width() / kTile16Size);
 
+  const ImU32 fill_color = TileUsageHighlightFill();
+  const ImU32 edge_color = TileUsageHighlightEdge();
   for (const auto& hit : hits) {
     const int tile_x = hit.tile16_id % tiles_per_row;
     const int tile_y = hit.tile16_id / tiles_per_row;
@@ -1213,8 +1215,8 @@ void Tile16Editor::DrawTile8UsageOverlay() {
         canvas_pos.y + (tile_y * tile16_display) + (quad_y * quadrant_display));
     const ImVec2 max(min.x + quadrant_display, min.y + quadrant_display);
 
-    draw_list->AddRectFilled(min, max, kTileUsageHighlightFill);
-    draw_list->AddRect(min, max, kTileUsageHighlightEdge);
+    draw_list->AddRectFilled(min, max, fill_color);
+    draw_list->AddRect(min, max, edge_color);
   }
 }
 
