@@ -343,21 +343,72 @@ void CommandRegistry::RegisterHandlers(
             "z3ed project-bundle-unpack --archive MyProject.zip "
             "--out ./projects --dry-run"};
       }
-    } else if (name == "plan-read" || name == "plan-agent-apply") {
+    } else if (name.find("plan-") == 0 || name.find("review-") == 0 ||
+               name.find("proposal-") == 0) {
       metadata.category = "project";
       metadata.requires_rom = false;
       if (name == "plan-read") {
         metadata.description = "Project plan IDs, SHA-256 and agent status";
         metadata.examples = {
-            "z3ed plan-read --plan oracle.plan.json --format=json",
-            "z3ed plan-read --project Oracle-of-Secrets.yaze"};
-      } else {
+            "z3ed plan-read --plan project.plan.json --format=json",
+            "z3ed plan-read --project MyProject.yaze"};
+      } else if (name == "plan-agent-apply") {
         metadata.description = "Apply agent observations to a project plan";
         metadata.examples = {
-            "z3ed plan-agent-apply --plan oracle.plan.json "
+            "z3ed plan-agent-apply --plan project.plan.json "
             "--update update.json --dry-run --format=json",
-            "z3ed plan-agent-apply --plan oracle.plan.json "
+            "z3ed plan-agent-apply --plan project.plan.json "
             "--update update.json --format=json"};
+      } else if (name == "plan-status") {
+        metadata.description =
+            "Operational planning, queue, locks & inbox snapshot";
+        metadata.examples = {
+            "z3ed plan-status --project MyProject.yaze --format=json",
+            "z3ed plan-status --plan project.plan.json --format=text"};
+      } else if (name == "plan-queue") {
+        metadata.description = "Filter and inspect Markdown work queue rows";
+        metadata.examples = {
+            "z3ed plan-queue --project MyProject.yaze --status=open "
+            "--format=json",
+            "z3ed plan-queue --queue QUEUE.md --owner=dev --limit=20"};
+      } else if (name == "plan-decisions") {
+        metadata.description = "List project plan design decisions by status";
+        metadata.examples = {
+            "z3ed plan-decisions --project MyProject.yaze --status=open"};
+      } else if (name == "plan-route") {
+        metadata.description = "List play-route steps with agent observations";
+        metadata.examples = {
+            "z3ed plan-route --project MyProject.yaze --group=\"Act 1\""};
+      } else if (name == "plan-validate") {
+        metadata.description =
+            "Validate plan IDs, targets, observations & files";
+        metadata.examples = {
+            "z3ed plan-validate --project MyProject.yaze --strict"};
+      } else if (name == "review-list") {
+        metadata.description = "List review board summaries (v1/v2)";
+        metadata.examples = {
+            "z3ed review-list --project MyProject.yaze --status=waiting"};
+      } else if (name == "review-show") {
+        metadata.description = "Show full details and feedback for one board";
+        metadata.examples = {
+            "z3ed review-show --project MyProject.yaze --id=board-001"};
+      } else if (name == "review-collect") {
+        metadata.description =
+            "Collect review board feedback newer than watermark";
+        metadata.examples = {
+            "z3ed review-collect --project MyProject.yaze "
+            "--state-file seen.json --mark-seen"};
+      } else if (name == "proposal-list") {
+        metadata.description =
+            "Unified sorted inbox of review boards & proposals";
+        metadata.examples = {
+            "z3ed proposal-list --project MyProject.yaze --waiting-only"};
+      } else if (name == "proposal-offer") {
+        metadata.description =
+            "Validate, atomically stage, or offer a proposal";
+        metadata.examples = {
+            "z3ed proposal-offer --packet proposal.json "
+            "--project MyProject.yaze --stage-only"};
       }
     } else if (name.find("rom-") == 0) {
       metadata.category = "rom";

@@ -1,0 +1,92 @@
+#ifndef YAZE_SRC_CLI_HANDLERS_ROM_REVIEW_PROPOSAL_COMMANDS_H_
+#define YAZE_SRC_CLI_HANDLERS_ROM_REVIEW_PROPOSAL_COMMANDS_H_
+
+#include "cli/service/resources/command_handler.h"
+
+namespace yaze::cli::handlers {
+
+// Lists review board summaries from a directory or configured project.
+class ReviewListCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "review-list"; }
+  std::string GetUsage() const override {
+    return "review-list (--project <file.yaze> | --dir <review_boards_dir>) "
+           "[--status <waiting|current|superseded|stale|all>] "
+           "[--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Prints full details, questions, media, and feedback history for one board.
+class ReviewShowCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "review-show"; }
+  std::string GetUsage() const override {
+    return "review-show (--project <file.yaze> | --dir <review_boards_dir>) "
+           "--id <board_id> [--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Collects review board feedback entries newer than a timestamp or watermark
+// file, optionally advancing the watermark atomically with --mark-seen.
+class ReviewCollectCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "review-collect"; }
+  std::string GetUsage() const override {
+    return "review-collect (--project <file.yaze> | --dir <review_boards_dir>) "
+           "[--since <iso>] [--state-file <path>] [--mark-seen] "
+           "[--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Scans review boards and proposal packets into one unified sorted inbox list.
+class ProposalListCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "proposal-list"; }
+  std::string GetUsage() const override {
+    return "proposal-list (--project <file.yaze> | --dir <proposals_dir> | "
+           "--review-dir <review_boards_dir>) [--waiting-only] "
+           "[--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Validates a proposal packet (overworld live proposal, landing request, or
+// plan agent update), stages it atomically into the proposals directory, and
+// optionally offers live proposals to a running editor via HTTP editor control.
+class ProposalOfferCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "proposal-offer"; }
+  std::string GetUsage() const override {
+    return "proposal-offer --packet <json_file> "
+           "[--project <file.yaze> | --proposals-dir <dir>] "
+           "[--port <port>] [--stage-only] [--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+}  // namespace yaze::cli::handlers
+
+#endif  // YAZE_SRC_CLI_HANDLERS_ROM_REVIEW_PROPOSAL_COMMANDS_H_

@@ -44,6 +44,7 @@
 #include "cli/handlers/rom/project_bundle_verify_commands.h"
 #include "cli/handlers/rom/project_commands.h"
 #include "cli/handlers/rom/project_plan_commands.h"
+#include "cli/handlers/rom/review_proposal_commands.h"
 #include "cli/handlers/rom/rom_commands.h"
 #include "cli/handlers/tools/dungeon_doctor_commands.h"
 #include "cli/handlers/tools/dungeon_object_validate_commands.h"
@@ -127,9 +128,19 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<ProjectBundlePackCommandHandler>());
   handlers.push_back(std::make_unique<ProjectBundleUnpackCommandHandler>());
 
-  // Project plan
+  // Project plan, review boards, and proposals
   handlers.push_back(std::make_unique<PlanReadCommandHandler>());
   handlers.push_back(std::make_unique<PlanAgentApplyCommandHandler>());
+  handlers.push_back(std::make_unique<PlanStatusCommandHandler>());
+  handlers.push_back(std::make_unique<PlanQueueCommandHandler>());
+  handlers.push_back(std::make_unique<PlanDecisionsCommandHandler>());
+  handlers.push_back(std::make_unique<PlanRouteCommandHandler>());
+  handlers.push_back(std::make_unique<PlanValidateCommandHandler>());
+  handlers.push_back(std::make_unique<ReviewListCommandHandler>());
+  handlers.push_back(std::make_unique<ReviewShowCommandHandler>());
+  handlers.push_back(std::make_unique<ReviewCollectCommandHandler>());
+  handlers.push_back(std::make_unique<ProposalListCommandHandler>());
+  handlers.push_back(std::make_unique<ProposalOfferCommandHandler>());
 
   // ROM commands
   handlers.push_back(std::make_unique<RomReadCommandHandler>());

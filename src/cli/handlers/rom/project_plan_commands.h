@@ -38,6 +38,87 @@ class PlanAgentApplyCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+// Prints a complete operational planning snapshot (goal, active milestone,
+// plan counts, queue breakdown, active locks, review boards, pending proposals,
+// and validation summary).
+class PlanStatusCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "plan-status"; }
+  std::string GetUsage() const override {
+    return "plan-status (--project <file.yaze> | --plan <plan.json>) "
+           "[--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Lists and filters rows from a project's Markdown task/work queue ledger.
+class PlanQueueCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "plan-queue"; }
+  std::string GetUsage() const override {
+    return "plan-queue (--project <file.yaze> | --queue <queue.md>) "
+           "[--status <filter>] [--owner <substr>] [--limit <n>] "
+           "[--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Lists plan design decisions filtered by status (open | decided | dropped |
+// all).
+class PlanDecisionsCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "plan-decisions"; }
+  std::string GetUsage() const override {
+    return "plan-decisions (--project <file.yaze> | --plan <plan.json>) "
+           "[--status <open|decided|dropped|all>] [--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Lists route steps filtered by group/kind with attached items and agent_status
+// observations.
+class PlanRouteCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "plan-route"; }
+  std::string GetUsage() const override {
+    return "plan-route (--project <file.yaze> | --plan <plan.json>) "
+           "[--group <name>] [--kind <kind>] [--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Validates a yaze.plan/1 file and (when --project is given) configured
+// optional planning sidecar paths.
+class PlanValidateCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "plan-validate"; }
+  std::string GetUsage() const override {
+    return "plan-validate (--project <file.yaze> | --plan <plan.json>) "
+           "[--strict] [--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace yaze::cli::handlers
 
 #endif  // YAZE_SRC_CLI_HANDLERS_ROM_PROJECT_PLAN_COMMANDS_H_

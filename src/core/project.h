@@ -166,22 +166,38 @@ struct AtlasSettings {
 };
 
 /**
- * @brief Planning editor sidecar (`[planning]`).
+ * @brief Planning editor and operational sidecar configuration (`[planning]`).
  *
  * `file` names a yaze.plan/1 JSON file (core/project_plan.h), absolute or
  * relative to the project file; use YazeProject::PlanningFilePath() to
- * resolve it. The plan may live outside the repository (for example in a
- * shared notes folder) so several checkouts can share one plan.
+ * resolve it. Optional sibling paths configure a Markdown task/queue ledger,
+ * active locks ledger, review boards directory, proposals directory, debug
+ * checkpoints JSON, and progression expectations JSON.
  */
 struct PlanningSettings {
   std::string file;
+  std::string queue_file;
+  std::string locks_file;
+  std::string review_boards_dir;
+  std::string proposals_dir;
+  std::string checkpoints_file;
+  std::string expectations_file;
   // The loaded file had a [planning] section; save writes it back even when
-  // `file` is empty.
+  // every field is empty.
   bool section_present = false;
 
-  bool IsDefault() const { return file.empty(); }
+  bool IsDefault() const {
+    return file.empty() && queue_file.empty() && locks_file.empty() &&
+           review_boards_dir.empty() && proposals_dir.empty() &&
+           checkpoints_file.empty() && expectations_file.empty();
+  }
   bool operator==(const PlanningSettings& other) const {
-    return file == other.file;
+    return file == other.file && queue_file == other.queue_file &&
+           locks_file == other.locks_file &&
+           review_boards_dir == other.review_boards_dir &&
+           proposals_dir == other.proposals_dir &&
+           checkpoints_file == other.checkpoints_file &&
+           expectations_file == other.expectations_file;
   }
 };
 
@@ -593,8 +609,15 @@ struct YazeProject {
   // [atlas] annotations / symbols resolved against the project file.
   std::vector<std::string> AtlasAnnotationPaths() const;
   std::string AtlasSymbolsPath() const;
-  // [planning] file resolved against the project file; empty when unset.
+  // [planning] paths resolved against the project file; empty when unset
+  // (or resolved through workspace fallbacks for review boards / proposals).
   std::string PlanningFilePath() const;
+  std::string PlanningQueueFilePath() const;
+  std::string PlanningLocksFilePath() const;
+  std::string ReviewBoardsDirectoryPath() const;
+  std::string ProposalsDirectoryPath() const;
+  std::string PlanningCheckpointsFilePath() const;
+  std::string PlanningExpectationsFilePath() const;
   // Overworld shape presets JSON path. Honors [files] overworld_shape_presets
   // when set; otherwise defaults to `overworld_shape_presets.json` beside the
   // project file. Empty when no project file path is known.
