@@ -74,6 +74,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/dungeon_find_commands.cc
   cli/handlers/game/progression_commands.cc
   cli/handlers/game/dungeon_census_commands.cc
+  cli/handlers/game/dungeon_sprite_audits.cc
   cli/handlers/game/dungeon_graph_commands.cc
   cli/handlers/game/dungeon_group_commands.cc
   cli/handlers/game/dungeon_map_commands.cc
@@ -95,6 +96,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/overworld_inspect.cc
   cli/handlers/game/overworld_tile16_refs.cc
   cli/handlers/game/overworld_tile16_reuse_audit.cc
+  cli/handlers/game/overworld_structure_audits.cc
   cli/handlers/game/overworld_tile_catalog_commands.cc
   cli/handlers/game/overworld_tile_reference.cc
   cli/handlers/game/overworld_render_commands.cc
