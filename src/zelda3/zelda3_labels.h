@@ -10,11 +10,11 @@
 namespace yaze {
 namespace zelda3 {
 
-// Which names to show for tile types (TILEATTR values, $7EFE00). Oracle of
-// Secrets gives some vanilla and unused values its own meaning.
+// Which names to show for tile types (TILEATTR values, $7EFE00). Expanded
+// hacks may remap vanilla/unused values via a custom $0E:942A hook table.
 enum class TileTypeNameSet : uint8_t {
   kVanilla,
-  kOracleOfSecrets,
+  kCustomHook,
 };
 
 /**
@@ -68,12 +68,12 @@ struct Zelda3Labels {
 
   // Tile type names
   static const std::vector<std::string>& GetTileTypeNames();
-  // The 256 tile type names for `set`: Oracle names where Oracle defines the
-  // value, vanilla names elsewhere.
+  // The 256 tile type names for `set`: custom-hook names where the hook table
+  // defines the value, vanilla names elsewhere.
   static const std::vector<std::string>& GetTileTypeNames(TileTypeNameSet set);
-  // Oracle of Secrets name for `value`, or nullptr when Oracle uses the
+  // Custom-hook name for `value`, or nullptr when the hook keeps the
   // vanilla meaning.
-  static const char* GetOracleTileTypeName(uint8_t value);
+  static const char* GetCustomHookTileTypeName(uint8_t value);
 
   /**
    * @brief Convert all labels to a structured map for project embedding

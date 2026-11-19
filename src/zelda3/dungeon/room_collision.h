@@ -112,9 +112,8 @@ struct CustomTileTypeTable {
 // does not match the routine's shape.
 CustomTileTypeTable ResolveCustomTileTypeTable(const Rom& rom);
 
-// Tile type names for `rom`: Oracle of Secrets names when $0E:942A is the
-// decodable JSL hook Oracle installs (CustomTileTypeSource::kHook), vanilla
-// names otherwise.
+// Tile type names for `rom`: custom-hook names when $0E:942A is a
+// decodable JSL hook (CustomTileTypeSource::kHook), vanilla names otherwise.
 TileTypeNameSet DetectTileTypeNameSet(const Rom& rom);
 
 // TILEATTR ($7EFE00, 512 bytes): LoadDefaultTileTypes (#_0E97D9) copies

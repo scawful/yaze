@@ -42,12 +42,12 @@ std::string SnakeCaseName(const char* label) {
 }
 
 // Names for the attribute values the editor and agents ask about most. The
-// groups follow the object and door passes in room_collision.h; Oracle of
-// Secrets ROMs name Oracle's own types; anything else prints as its hex value.
+// groups follow the object and door passes in room_collision.h; custom-hook
+// ROMs name remapped types; anything else prints as its hex value.
 std::string TileTypeName(uint8_t value, zelda3::TileTypeNameSet names) {
-  if (names == zelda3::TileTypeNameSet::kOracleOfSecrets) {
+  if (names == zelda3::TileTypeNameSet::kCustomHook) {
     if (const char* oracle =
-            zelda3::Zelda3Labels::GetOracleTileTypeName(value)) {
+            zelda3::Zelda3Labels::GetCustomHookTileTypeName(value)) {
       return SnakeCaseName(oracle);
     }
   }
@@ -169,7 +169,7 @@ absl::Status DungeonTileTypesCommandHandler::Execute(
                      zelda3::CustomTileTypeSourceName(custom_types.source));
   const zelda3::TileTypeNameSet names = zelda3::DetectTileTypeNameSet(*rom);
   formatter.AddField("tile_type_names",
-                     names == zelda3::TileTypeNameSet::kOracleOfSecrets
+                     names == zelda3::TileTypeNameSet::kCustomHook
                          ? "oracle_of_secrets"
                          : "vanilla");
   formatter.AddHexField("custom_tile_type_offsets",

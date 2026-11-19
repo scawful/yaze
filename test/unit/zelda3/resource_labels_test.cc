@@ -358,7 +358,7 @@ TEST(TileTypeNamesTest, VanillaTableHasAll256TypesIndexedByValue) {
 TEST(TileTypeNamesTest, OracleNamesReplaceOnlyOracleAllocations) {
   const auto& vanilla = Zelda3Labels::GetTileTypeNames();
   const auto& oracle =
-      Zelda3Labels::GetTileTypeNames(TileTypeNameSet::kOracleOfSecrets);
+      Zelda3Labels::GetTileTypeNames(TileTypeNameSet::kCustomHook);
   ASSERT_EQ(oracle.size(), 256u);
 
   const std::pair<uint8_t, const char*> kExpected[] = {
@@ -395,7 +395,7 @@ TEST(TileTypeNamesTest, OracleNamesReplaceOnlyOracleAllocations) {
   int oracle_count = 0;
   for (int value = 0; value < 256; ++value) {
     const char* name =
-        Zelda3Labels::GetOracleTileTypeName(static_cast<uint8_t>(value));
+        Zelda3Labels::GetCustomHookTileTypeName(static_cast<uint8_t>(value));
     if (name == nullptr) {
       EXPECT_EQ(oracle[value], vanilla[value]) << "type " << value;
     } else {
