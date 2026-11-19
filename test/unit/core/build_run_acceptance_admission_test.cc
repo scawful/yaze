@@ -27,6 +27,13 @@ json BaseFixture() {
               {"wait_for_window_observation", true}};
 }
 
+// `/abs/packet` is absolute on POSIX and only root-relative on Windows.
+std::string AbsoluteProposalRoot() {
+  return (fs::temp_directory_path().root_path() / "abs" / "packet")
+      .lexically_normal()
+      .generic_string();
+}
+
 TEST(BuildRunAcceptanceAdmissionTest, ParsesLegacyByDefault) {
   auto config = ParseBuildRunAcceptanceConfig(BaseFixture());
   ASSERT_TRUE(config.ok()) << config.status();
@@ -54,7 +61,7 @@ TEST(BuildRunAcceptanceAdmissionTest, ProposalEditRequiresAbsoluteRoot) {
   EXPECT_FALSE(ParseBuildRunAcceptanceConfig(fixture).ok());
   fixture["proposal_root"] = "relative/packet";
   EXPECT_FALSE(ParseBuildRunAcceptanceConfig(fixture).ok());
-  fixture["proposal_root"] = "/abs/packet";
+  fixture["proposal_root"] = AbsoluteProposalRoot();
   auto config = ParseBuildRunAcceptanceConfig(fixture);
   ASSERT_TRUE(config.ok()) << config.status();
   EXPECT_EQ(config->workflow, BuildRunWorkflow::kProposalEdit);
@@ -63,7 +70,7 @@ TEST(BuildRunAcceptanceAdmissionTest, ProposalEditRequiresAbsoluteRoot) {
 TEST(BuildRunAcceptanceAdmissionTest, ProposalEditRefusesExtraCells) {
   auto fixture = BaseFixture();
   fixture["workflow"] = "proposal_edit";
-  fixture["proposal_root"] = "/abs/packet";
+  fixture["proposal_root"] = AbsoluteProposalRoot();
   fixture["extra_cells"] = json::array(
       {json{{"x", 1}, {"y", 1}, {"brush_id", 1}, {"original_tile", 2}}});
   EXPECT_FALSE(ParseBuildRunAcceptanceConfig(fixture).ok());
@@ -73,7 +80,7 @@ TEST(BuildRunAcceptanceAdmissionTest, ProposalEditReopenRequiresExpectedHash) {
   auto fixture = BaseFixture();
   fixture["workflow"] = "proposal_edit";
   fixture["phase"] = "reopen";
-  fixture["proposal_root"] = "/abs/packet";
+  fixture["proposal_root"] = AbsoluteProposalRoot();
   fixture.erase("input_rom_sha256");
   EXPECT_FALSE(ParseBuildRunAcceptanceConfig(fixture).ok());
   fixture["expected_rom_sha256"] = std::string(64, 'b');
