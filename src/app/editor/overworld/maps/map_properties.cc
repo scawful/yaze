@@ -1307,8 +1307,7 @@ void MapPropertiesSystem::DrawOverlayPreviewOnMap(int current_map,
   int map_y = current_map_y * kOverworldMapSize * scale;
 
   // Determine if this is a background or foreground subscreen overlay
-  bool is_background_overlay =
-      (overlay_id == 0x0095 || overlay_id == 0x0096 || overlay_id == 0x009C);
+  bool is_background_overlay = zelda3::IsBackgroundSubscreenOverlay(overlay_id);
 
   // Set alpha for semi-transparent preview
   ImU32 overlay_color =
