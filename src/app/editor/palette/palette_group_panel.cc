@@ -1108,40 +1108,42 @@ absl::Status PaletteGroupPanel::ImportFromClipboard() {
 // Concrete Palette Panel Implementations
 // ============================================================================
 
-// ========== Overworld Main Palette Panel ==========
+namespace {
 
-const PaletteGroupMetadata OverworldMainPalettePanel::metadata_ =
-    OverworldMainPalettePanel::InitializeMetadata();
+const PaletteGroupMetadata& PopulateOverworldMetadata(
+    PaletteGroupMetadata& metadata, const char* group_name,
+    const char* display_name, const char* description, const char* usage_notes,
+    const char* item_prefix, int colors_per_palette,
+    gfx::palette_group_internal::OverworldPaletteKind kind,
+    const gfx::PaletteGroup* group, const Rom* rom,
+    const zelda3::GameData* game_data) {
+  metadata = {group_name, display_name, {}, colors_per_palette, 7};
+  if (!group || !rom || !game_data) {
+    return metadata;
+  }
+
+  using gfx::palette_group_internal::OverworldPaletteLayout;
+  const auto layout = game_data->overworld_palette_layout.value_or(
+      OverworldPaletteLayout::Legacy());
+  for (int i = 0; i < group->size(); ++i) {
+    const auto record = layout.Resolve(kind, i, rom->size());
+    if (!record.ok()) {
+      break;
+    }
+    metadata.palettes.push_back({i, absl::StrFormat("%s %02d", item_prefix, i),
+                                 description, record->pc_address(), 0,
+                                 usage_notes});
+  }
+  return metadata;
+}
+
+}  // namespace
+
+// ========== Overworld Main Palette Panel ==========
 
 OverworldMainPalettePanel::OverworldMainPalettePanel(
     Rom* rom, zelda3::GameData* game_data)
     : PaletteGroupPanel("ow_main", "Overworld Main Palettes", rom, game_data) {}
-
-PaletteGroupMetadata OverworldMainPalettePanel::InitializeMetadata() {
-  PaletteGroupMetadata metadata;
-  metadata.group_name = "ow_main";
-  metadata.display_name = "Overworld Main Palettes";
-  metadata.colors_per_palette = 35;
-  metadata.colors_per_row = 7;
-
-  // ALTTP OW main palettes are 35 colors per set (5 sub-palettes x 7 colors),
-  // stored contiguously in ROM and loaded into CGRAM starting at $0042.
-  // See usdasm: bank_1B.asm -> PaletteLoad_OWBGMain / PaletteData_owmain_00.
-  for (int i = 0; i < 6; i++) {
-    PaletteMetadata pal;
-    pal.palette_id = i;
-    pal.name = absl::StrFormat("Overworld Main %02d", i);
-    pal.description =
-        "BG main palette set (35 colors = 5x7, transparent slots are implicit)";
-    pal.rom_address = gfx::kOverworldPaletteMain + (i * (35 * 2));
-    pal.vram_address = 0;
-    pal.usage_notes =
-        "Loaded by PaletteLoad_OWBGMain to CGRAM $0042 (rows 2-6, cols 1-7).";
-    metadata.palettes.push_back(pal);
-  }
-
-  return metadata;
-}
 
 gfx::PaletteGroup* OverworldMainPalettePanel::GetPaletteGroup() {
   if (!game_data_)
@@ -1154,6 +1156,17 @@ const gfx::PaletteGroup* OverworldMainPalettePanel::GetPaletteGroup() const {
     return nullptr;
   return const_cast<zelda3::GameData*>(game_data_)
       ->palette_groups.get_group("ow_main");
+}
+
+const PaletteGroupMetadata& OverworldMainPalettePanel::GetMetadata() const {
+  return PopulateOverworldMetadata(
+      metadata_, "ow_main", "Overworld Main Palettes",
+      "BG main palette set (35 colors = 5x7, transparent slots are implicit)",
+      "Loaded by PaletteLoad_OWBGMain to CGRAM $0042 (rows 2-6, cols 1-7); "
+      "extended slots resolve from the session layout.",
+      "Overworld Main", 35,
+      gfx::palette_group_internal::OverworldPaletteKind::kMain,
+      GetPaletteGroup(), rom_, game_data_);
 }
 
 // ========== Overworld Auxiliary Palette Panel ==========
@@ -1172,63 +1185,21 @@ const gfx::PaletteGroup* OverworldAuxPalettePanel::GetPaletteGroup() const {
 }
 
 const PaletteGroupMetadata& OverworldAuxPalettePanel::GetMetadata() const {
-  metadata_ = {"ow_aux", "Overworld Auxiliary Palettes", {}, 21, 7};
-  const auto* group = GetPaletteGroup();
-  if (!group || !rom_)
-    return metadata_;
-
-  using gfx::palette_group_internal::OverworldPaletteKind;
-  using gfx::palette_group_internal::OverworldPaletteLayout;
-  const auto layout = game_data_->overworld_palette_layout.value_or(
-      OverworldPaletteLayout::Legacy());
-  for (int i = 0; i < group->size(); ++i) {
-    const auto record =
-        layout.Resolve(OverworldPaletteKind::kAuxiliary, i, rom_->size());
-    if (!record.ok())
-      break;
-    metadata_.palettes.push_back(
-        {i, absl::StrFormat("Overworld Auxiliary %02d", i),
-         "Auxiliary palette record (3 sub-palettes of 7 colors)",
-         record->pc_address(), 0,
-         "Uses the open session's resolved overworld palette layout."});
-  }
-  return metadata_;
+  return PopulateOverworldMetadata(
+      metadata_, "ow_aux", "Overworld Auxiliary Palettes",
+      "Auxiliary palette record (3 sub-palettes of 7 colors)",
+      "Uses the open session's resolved overworld palette layout.",
+      "Overworld Auxiliary", 21,
+      gfx::palette_group_internal::OverworldPaletteKind::kAuxiliary,
+      GetPaletteGroup(), rom_, game_data_);
 }
 
 // ========== Overworld Animated Palette Panel ==========
-
-const PaletteGroupMetadata OverworldAnimatedPalettePanel::metadata_ =
-    OverworldAnimatedPalettePanel::InitializeMetadata();
 
 OverworldAnimatedPalettePanel::OverworldAnimatedPalettePanel(
     Rom* rom, zelda3::GameData* game_data)
     : PaletteGroupPanel("ow_animated", "Overworld Animated Palettes", rom,
                         game_data) {}
-
-PaletteGroupMetadata OverworldAnimatedPalettePanel::InitializeMetadata() {
-  PaletteGroupMetadata metadata;
-  metadata.group_name = "ow_animated";
-  metadata.display_name = "Overworld Animated Palettes";
-  metadata.colors_per_palette = 7;
-  metadata.colors_per_row = 7;
-
-  // ALTTP OW animated palettes are 7 colors each, stored at kOverworldPaletteAnimated.
-  // See usdasm: bank_1B.asm -> PaletteLoad_OWBG3 / PaletteData_owanim_00.
-  for (int i = 0; i < 14; i++) {
-    PaletteMetadata pal;
-    pal.palette_id = i;
-    pal.name = absl::StrFormat("OW Anim %02d", i);
-    pal.description =
-        "Animated overlay palette (7 colors, transparent slot is implicit)";
-    pal.rom_address = gfx::kOverworldPaletteAnimated + (i * (7 * 2));
-    pal.vram_address = 0;
-    pal.usage_notes =
-        "Loaded by PaletteLoad_OWBG3 to CGRAM $00E2 (row 7, cols 1-7).";
-    metadata.palettes.push_back(pal);
-  }
-
-  return metadata;
-}
 
 gfx::PaletteGroup* OverworldAnimatedPalettePanel::GetPaletteGroup() {
   if (!game_data_)
@@ -1242,6 +1213,17 @@ const gfx::PaletteGroup* OverworldAnimatedPalettePanel::GetPaletteGroup()
     return nullptr;
   return const_cast<zelda3::GameData*>(game_data_)
       ->palette_groups.get_group("ow_animated");
+}
+
+const PaletteGroupMetadata& OverworldAnimatedPalettePanel::GetMetadata() const {
+  return PopulateOverworldMetadata(
+      metadata_, "ow_animated", "Overworld Animated Palettes",
+      "Animated overlay palette (7 colors, transparent slot is implicit)",
+      "Loaded by PaletteLoad_OWBG3 to CGRAM $00E2 (row 7, cols 1-7); "
+      "extended slots resolve from the session layout.",
+      "OW Anim", 7,
+      gfx::palette_group_internal::OverworldPaletteKind::kAnimated,
+      GetPaletteGroup(), rom_, game_data_);
 }
 
 // ========== Dungeon Main Palette Panel ==========

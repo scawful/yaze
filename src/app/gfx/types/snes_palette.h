@@ -402,6 +402,7 @@ struct PaletteGroupMap {
 
   template <typename Func>
   absl::Status for_each(Func&& func) {
+    RETURN_IF_ERROR(func(overworld_main));
     RETURN_IF_ERROR(func(overworld_aux));
     RETURN_IF_ERROR(func(overworld_animated));
     RETURN_IF_ERROR(func(hud));

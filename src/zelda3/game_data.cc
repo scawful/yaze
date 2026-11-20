@@ -6,6 +6,7 @@
 #include "util/log.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/palette_constants.h"
 
 #include <algorithm>
 #include <iterator>
@@ -263,9 +264,10 @@ absl::Status LoadGameData(Rom& rom, GameData& data,
         OverworldPaletteLayout::FromOverrides(
             core::RomSettings::Get().address_overrides(), rom.size()));
   }
-  if (options.load_palettes || palette_layout->has_aux_extension()) {
+  if (options.load_palettes || palette_layout->has_any_extension()) {
     for (auto kind :
-         {OverworldPaletteKind::kMain, OverworldPaletteKind::kAuxiliary}) {
+         {OverworldPaletteKind::kMain, OverworldPaletteKind::kAuxiliary,
+          OverworldPaletteKind::kAnimated}) {
       for (int i = 0; i < palette_layout->RecordCount(kind); ++i) {
         RETURN_IF_ERROR(palette_layout->Resolve(kind, i, rom.size()).status());
       }
@@ -277,19 +279,40 @@ absl::Status LoadGameData(Rom& rom, GameData& data,
   if (layout) {
     RETURN_IF_ERROR(ValidateResolvedGfxSheetLayout(rom, *layout));
   }
-  if (layout && palette_layout->has_aux_extension()) {
-    ASSIGN_OR_RETURN(const auto aux,
-                     palette_layout->Resolve(OverworldPaletteKind::kAuxiliary,
-                                             20, rom.size()));
-    const uint64_t end = static_cast<uint64_t>(aux.pc_address()) + 32 * 42;
-    for (const uint32_t table :
-         {layout->tables.bank, layout->tables.high, layout->tables.low}) {
-      if (aux.pc_address() <
-              static_cast<uint64_t>(table) + layout->physical_table_rows &&
-          table < end) {
-        return absl::FailedPreconditionError(
-            "Auxiliary palette storage overlaps a bound graphics pointer "
-            "table");
+  if (layout && palette_layout->has_any_extension()) {
+    struct ExtSpanCheck {
+      OverworldPaletteKind kind;
+      int base_count;
+      uint32_t byte_size;
+      const char* label;
+    };
+    const ExtSpanCheck kExtChecks[] = {
+        {OverworldPaletteKind::kMain,
+         PaletteMetadata::kOverworldMain.palette_count, 16 * 70, "Main"},
+        {OverworldPaletteKind::kAuxiliary,
+         PaletteMetadata::kOverworldAux.palette_count, 32 * 42, "Auxiliary"},
+        {OverworldPaletteKind::kAnimated,
+         PaletteMetadata::kOverworldAnimated.palette_count, 16 * 14,
+         "Animated"},
+    };
+    for (const auto& ext : kExtChecks) {
+      if (!palette_layout->has_extension(ext.kind)) {
+        continue;
+      }
+      ASSIGN_OR_RETURN(
+          const auto first,
+          palette_layout->Resolve(ext.kind, ext.base_count, rom.size()));
+      const uint64_t end =
+          static_cast<uint64_t>(first.pc_address()) + ext.byte_size;
+      for (const uint32_t table :
+           {layout->tables.bank, layout->tables.high, layout->tables.low}) {
+        if (first.pc_address() <
+                static_cast<uint64_t>(table) + layout->physical_table_rows &&
+            table < end) {
+          return absl::FailedPreconditionError(absl::StrFormat(
+              "%s palette storage overlaps a bound graphics pointer table",
+              ext.label));
+        }
       }
     }
   }
@@ -298,7 +321,7 @@ absl::Status LoadGameData(Rom& rom, GameData& data,
     RETURN_IF_ERROR(source->CheckDisk());
   const bool staged_graphics = source.has_value() ||
                                (layout && layout->explicit_layout) ||
-                               palette_layout->has_aux_extension();
+                               palette_layout->has_any_extension();
   auto load = [&](GameData& target) -> absl::Status {
     target.Clear();
     target.set_rom(&rom);

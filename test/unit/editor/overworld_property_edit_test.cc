@@ -10,8 +10,11 @@
 
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/overworld/overworld_undo_actions.h"
+#include "app/gfx/types/snes_palette_layout.h"
+#include "core/rom_settings.h"
 #include "rom/rom.h"
 #include "zelda3/common.h"
+#include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld_map.h"
 
 namespace yaze::editor {
@@ -272,6 +275,63 @@ TEST(OverworldPropertyBatchEditActionTest, UndoRedoRestoresBatchAsOneAction) {
   EXPECT_EQ(values[0], 0x11);
   EXPECT_EQ(values[1], 0x22);
   EXPECT_EQ(values[2], 0x33);
+}
+
+TEST_F(OverworldPropertyEditTest,
+       BoundPaletteExtensionAllowsExtendedMainPaletteWithinLimit) {
+  ASSERT_TRUE(rom_->LoadFromData(std::vector<uint8_t>(0x240000, 0)).ok());
+  (*rom_)[zelda3::OverworldCustomASMHasBeenApplied] = 0x03;
+  (*rom_)[zelda3::OverworldCustomMainPaletteEnabled] = 0xFF;
+  PopulateOverworldMaps();
+
+  core::RomAddressOverrides aux_only;
+  aux_only.addresses = {
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionPc, 0x22F900},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionCount, 32},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionAbi, 1}};
+  auto aux_layout =
+      gfx::palette_group_internal::OverworldPaletteLayout::FromOverrides(
+          aux_only, rom_->size());
+  ASSERT_TRUE(aux_layout.ok()) << aux_layout.status();
+
+  zelda3::GameData game_data(rom_.get());
+  game_data.overworld_palette_layout = *aux_layout;
+  overworld_->SetGameData(&game_data);
+  overworld_->mutable_overworld_map(0x05)->SetGameData(&game_data);
+
+  MapPropertiesSystem properties(overworld_.get(), rom_.get());
+  EXPECT_TRUE(properties
+                  .ApplyPropertyEditDirect(
+                      {0x05, OverworldPropertyField::kMainPalette, 0, 0x05})
+                  .ok());
+  const auto aux_only_err = properties.ApplyPropertyEditDirect(
+      {0x05, OverworldPropertyField::kMainPalette, 0, 0x06});
+  EXPECT_FALSE(aux_only_err.ok());
+  EXPECT_NE(aux_only_err.message().find("00–05"), std::string::npos)
+      << aux_only_err;
+
+  core::RomAddressOverrides with_main = aux_only;
+  with_main.addresses.insert({
+      {core::RomAddressKey::kOverworldMainPaletteExtensionPc, 0x22F400},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionAbi, 1},
+  });
+  auto full_layout =
+      gfx::palette_group_internal::OverworldPaletteLayout::FromOverrides(
+          with_main, rom_->size());
+  ASSERT_TRUE(full_layout.ok()) << full_layout.status();
+  game_data.overworld_palette_layout = *full_layout;
+
+  ASSERT_TRUE(properties
+                  .ApplyPropertyEditDirect(
+                      {0x05, OverworldPropertyField::kMainPalette, 0, 0x15})
+                  .ok());
+  EXPECT_EQ(overworld_->overworld_map(0x05)->main_palette(), 0x15);
+  const auto main_limit_err = properties.ApplyPropertyEditDirect(
+      {0x05, OverworldPropertyField::kMainPalette, 0, 0x16});
+  EXPECT_FALSE(main_limit_err.ok());
+  EXPECT_NE(main_limit_err.message().find("00–15"), std::string::npos)
+      << main_limit_err;
 }
 
 }  // namespace

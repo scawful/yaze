@@ -458,5 +458,88 @@ TEST(OverworldAreaRenderTest, SubscreenOverlayClassification) {
   EXPECT_FALSE(IsBackgroundSubscreenOverlay(0x009F));
 }
 
+TEST(OverworldAreaRenderTest, BoundMainAndAnimExtensionsRenderExtendedRows) {
+  auto bytes = MakeV3Rom();
+  bytes.resize(0x240000, 0);
+  const auto descriptor =
+      zelda3_us_pointers.kOverworldMapPaletteGroup + 0x13 * 4;
+  bytes[descriptor] = 0x15;
+  bytes[descriptor + 1] = 0x0D;
+  bytes[descriptor + 2] = 0x1D;
+  bytes[OverworldCustomMainPaletteArray + 0x30] = 0x15;
+
+  const uint32_t main_pc = 0x22F400 + 15 * 70;
+  bytes[main_pc] = 0x45;
+  bytes[main_pc + 1] = 0x23;
+  const uint32_t anim_pc = 0x22FE40 + 15 * 14;
+  bytes[anim_pc] = 0x67;
+  bytes[anim_pc + 1] = 0x45;
+
+  auto rom = LoadRom(bytes);
+  GameData data(rom.get());
+  core::RomAddressOverrides all_overrides;
+  all_overrides.addresses = {
+      {core::RomAddressKey::kOverworldMainPaletteExtensionPc, 0x22F400},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionAbi, 1},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionPc, 0x22F900},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionCount, 32},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionAbi, 1},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionPc, 0x22FE40},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionAbi, 1}};
+  auto all_layout =
+      gfx::palette_group_internal::OverworldPaletteLayout::FromOverrides(
+          all_overrides, rom->size());
+  ASSERT_TRUE(all_layout.ok()) << all_layout.status();
+  data.overworld_palette_layout = *all_layout;
+  ASSERT_TRUE(LoadPalettes(*rom, data).ok());
+  ASSERT_EQ(data.palette_groups.overworld_main.size(), 22);
+  ASSERT_EQ(data.palette_groups.overworld_animated.size(), 30);
+
+  OverworldMap map(0x30, rom.get(), &data);
+  map.set_area_palette(0x13);
+  ASSERT_TRUE(map.LoadPalette().ok());
+  EXPECT_EQ(map.current_palette()[2 * 16 + 1].snes(), 0x2345);
+  EXPECT_EQ(map.current_palette()[7 * 16 + 1].snes(), 0x4567);
+
+  // Out-of-range extended main or animated selectors fail closed.
+  map.set_main_palette(0x16);
+  EXPECT_FALSE(map.LoadPalette().ok());
+  map.set_main_palette(0x15);
+  (*rom)[descriptor + 2] = 0x1E;
+  EXPECT_FALSE(map.LoadPalette().ok());
+
+  // Unbound main/animated extensions name their missing overrides.
+  core::RomAddressOverrides aux_only;
+  aux_only.addresses = {
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionPc, 0x22F900},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionCount, 32},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionAbi, 1}};
+  auto aux_layout =
+      gfx::palette_group_internal::OverworldPaletteLayout::FromOverrides(
+          aux_only, rom->size());
+  ASSERT_TRUE(aux_layout.ok()) << aux_layout.status();
+  GameData aux_only_data(rom.get());
+  aux_only_data.overworld_palette_layout = *aux_layout;
+  ASSERT_TRUE(LoadPalettes(*rom, aux_only_data).ok());
+  OverworldMap aux_only_map(0x30, rom.get(), &aux_only_data);
+  aux_only_map.set_area_palette(0x13);
+  (*rom)[descriptor + 2] = 0x06;
+  const auto missing_main = aux_only_map.LoadPalette();
+  EXPECT_EQ(missing_main.code(), absl::StatusCode::kOutOfRange);
+  EXPECT_NE(missing_main.message().find("overworld_main_palette_extension_pc"),
+            std::string::npos)
+      << missing_main;
+
+  aux_only_map.set_main_palette(0x02);
+  (*rom)[descriptor + 2] = 0x1D;
+  const auto missing_anim = aux_only_map.LoadPalette();
+  EXPECT_EQ(missing_anim.code(), absl::StatusCode::kOutOfRange);
+  EXPECT_NE(missing_anim.message().find("overworld_anim_palette_extension_pc"),
+            std::string::npos)
+      << missing_anim;
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

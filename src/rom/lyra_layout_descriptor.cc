@@ -1207,9 +1207,11 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
                               .Resolve(OverworldPaletteKind::kAuxiliary,
                                        row.value[slot], baseline.size())
                               .status());
-      if (row.value[2] != 0xFF && row.value[2] >= 14)
-        return absl::InvalidArgumentError(
-            "Native animated palette selector is invalid");
+      if (row.value[2] != 0xFF)
+        RETURN_IF_ERROR(palettes->layout
+                            .Resolve(OverworldPaletteKind::kAnimated,
+                                     row.value[2], baseline.size())
+                            .status());
       RETURN_IF_ERROR(stage_palette(0x75504 + row.group_index * 4, row.expected,
                                     row.value));
     }

@@ -17,9 +17,11 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/types/snes_color.h"
 #include "app/gfx/types/snes_palette.h"
+#include "app/gfx/types/snes_palette_layout.h"
 #include "app/gui/widgets/palette_editor_widget.h"
 #include "core/features.h"
 #include "core/project.h"
+#include "core/rom_settings.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "zelda3/dungeon/room.h"
@@ -1763,6 +1765,63 @@ TEST_F(PaletteManagerTest, IsGroupModifiedInvalidGroupName) {
   auto& manager = PaletteManager::Get();
 
   EXPECT_FALSE(manager.IsGroupModified("invalid_group"));
+}
+
+TEST_F(PaletteManagerTest, BoundMainAndAnimExtensionsUndoRedoAndSaveRoundtrip) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x240000, 0)).ok());
+  core::RomAddressOverrides overrides;
+  overrides.addresses = {
+      {core::RomAddressKey::kOverworldMainPaletteExtensionPc, 0x22F400},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionAbi, 1},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionPc, 0x22F900},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionCount, 32},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionAbi, 1},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionPc, 0x22FE40},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionAbi, 1}};
+  auto layout = palette_group_internal::OverworldPaletteLayout::FromOverrides(
+      overrides, rom.size());
+  ASSERT_TRUE(layout.ok()) << layout.status();
+
+  zelda3::GameData game_data(&rom);
+  game_data.overworld_palette_layout = *layout;
+  ASSERT_TRUE(zelda3::LoadPalettes(rom, game_data).ok());
+  ASSERT_EQ(game_data.palette_groups.overworld_main.size(), 22);
+  ASSERT_EQ(game_data.palette_groups.overworld_animated.size(), 30);
+
+  auto& manager = PaletteManager::Get();
+  manager.Initialize(&game_data);
+
+  ASSERT_TRUE(manager.SetColor("ow_main", 21, 34, SnesColor(0x2345)).ok());
+  ASSERT_TRUE(manager.SetColor("ow_animated", 29, 6, SnesColor(0x4567)).ok());
+  EXPECT_EQ(manager.GetColor("ow_main", 21, 34).snes(), 0x2345);
+  EXPECT_EQ(manager.GetColor("ow_animated", 29, 6).snes(), 0x4567);
+
+  manager.Undo();
+  EXPECT_EQ(manager.GetColor("ow_animated", 29, 6).snes(), 0);
+  manager.Redo();
+  EXPECT_EQ(manager.GetColor("ow_animated", 29, 6).snes(), 0x4567);
+
+  const uint32_t expected_main_pc = 0x22F400 + 15 * 70 + 68;
+  const uint32_t expected_anim_pc = 0x22FE40 + 15 * 14 + 12;
+  ExpectPaletteWriteRanges(manager.GetModifiedGroupColorWriteRanges("ow_main"),
+                           {{expected_main_pc, expected_main_pc + 2}});
+  ExpectPaletteWriteRanges(
+      manager.GetModifiedGroupColorWriteRanges("ow_animated"),
+      {{expected_anim_pc, expected_anim_pc + 2}});
+
+  const auto before = rom.vector();
+  ASSERT_TRUE(manager.SaveAllToRom().ok());
+  auto expected = before;
+  expected[expected_main_pc] = 0x45;
+  expected[expected_main_pc + 1] = 0x23;
+  expected[expected_anim_pc] = 0x67;
+  expected[expected_anim_pc + 1] = 0x45;
+  EXPECT_EQ(rom.vector(), expected);
+  EXPECT_FALSE(manager.IsGroupModified("ow_main"));
+  EXPECT_FALSE(manager.IsGroupModified("ow_animated"));
 }
 
 }  // namespace

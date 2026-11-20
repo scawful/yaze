@@ -42,6 +42,7 @@
 #include "app/editor/system/project_workflow_status.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gfx/types/snes_palette_layout.h"
 #include "app/gfx/util/palette_manager.h"
 #include "app/platform/ios/ios_platform_state.h"
 #include "app/platform/timing.h"
@@ -368,6 +369,13 @@ std::vector<std::string> ValidateRomAddressOverrides(
                           "(vanilla); expanded entrance tables may be ignored",
                           flag_addr));
     }
+  }
+
+  if (auto palette_status =
+          gfx::palette_group_internal::OverworldPaletteLayout::FromOverrides(
+              overrides, rom_size);
+      !palette_status.ok()) {
+    warn(std::string(palette_status.status().message()));
   }
 
   return warnings;

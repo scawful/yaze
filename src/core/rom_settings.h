@@ -8,12 +8,24 @@
 namespace yaze::core {
 
 namespace RomAddressKey {
+constexpr char kOverworldMainPaletteExtensionPc[] =
+    "overworld_main_palette_extension_pc";
+constexpr char kOverworldMainPaletteExtensionCount[] =
+    "overworld_main_palette_extension_count";
+constexpr char kOverworldMainPaletteExtensionAbi[] =
+    "overworld_main_palette_extension_abi";
 constexpr char kOverworldAuxPaletteExtensionPc[] =
     "overworld_aux_palette_extension_pc";
 constexpr char kOverworldAuxPaletteExtensionCount[] =
     "overworld_aux_palette_extension_count";
 constexpr char kOverworldAuxPaletteExtensionAbi[] =
     "overworld_aux_palette_extension_abi";
+constexpr char kOverworldAnimPaletteExtensionPc[] =
+    "overworld_anim_palette_extension_pc";
+constexpr char kOverworldAnimPaletteExtensionCount[] =
+    "overworld_anim_palette_extension_count";
+constexpr char kOverworldAnimPaletteExtensionAbi[] =
+    "overworld_anim_palette_extension_abi";
 constexpr char kExpandedMessageStart[] = "expanded_message_start";
 constexpr char kExpandedMessageEnd[] = "expanded_message_end";
 constexpr char kExpandedMusicHook[] = "expanded_music_hook";

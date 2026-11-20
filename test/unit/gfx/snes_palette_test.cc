@@ -218,6 +218,16 @@ using gfx::palette_group_internal::ResolvePaletteRecord;
 constexpr size_t kPaletteTestRomSize = 0x100000;
 constexpr uint32_t kExpectedMainPc = 0xDE6C8;
 constexpr uint32_t kExpectedAuxPc = 0xDE86C;
+constexpr uint32_t kExpectedAnimPc = 0xDE604;
+
+core::RomAddressOverrides MainExtension(uint32_t pc = 0x22F400) {
+  core::RomAddressOverrides overrides;
+  overrides.addresses = {
+      {core::RomAddressKey::kOverworldMainPaletteExtensionPc, pc},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionAbi, 1}};
+  return overrides;
+}
 
 core::RomAddressOverrides AuxExtension(uint32_t pc = 0x22F900) {
   core::RomAddressOverrides overrides;
@@ -225,6 +235,23 @@ core::RomAddressOverrides AuxExtension(uint32_t pc = 0x22F900) {
       {core::RomAddressKey::kOverworldAuxPaletteExtensionPc, pc},
       {core::RomAddressKey::kOverworldAuxPaletteExtensionCount, 32},
       {core::RomAddressKey::kOverworldAuxPaletteExtensionAbi, 1}};
+  return overrides;
+}
+
+core::RomAddressOverrides AnimExtension(uint32_t pc = 0x22FE40) {
+  core::RomAddressOverrides overrides;
+  overrides.addresses = {
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionPc, pc},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionAbi, 1}};
+  return overrides;
+}
+
+core::RomAddressOverrides AllOverworldExtensions() {
+  core::RomAddressOverrides overrides;
+  for (const auto& part : {MainExtension(), AuxExtension(), AnimExtension()}) {
+    overrides.addresses.insert(part.addresses.begin(), part.addresses.end());
+  }
   return overrides;
 }
 }  // namespace
@@ -605,6 +632,161 @@ TEST(PaletteRecordResolverTest, TruncatedFinalRecordDoesNotPartiallyLoad) {
     ASSERT_EQ(group.palette_ref(0).size(), 1);
     EXPECT_EQ(group.palette_ref(0)[0].snes(), 0x4321);
   }
+}
+
+TEST(PaletteRecordResolverTest,
+     BoundMainAndAnimExtensionsPreserveLegacyAndExactRows) {
+  const auto layout =
+      OverworldPaletteLayout::FromOverrides(AllOverworldExtensions(), 0x240000);
+  ASSERT_TRUE(layout.ok()) << layout.status();
+  EXPECT_TRUE(layout->has_main_extension());
+  EXPECT_TRUE(layout->has_aux_extension());
+  EXPECT_TRUE(layout->has_anim_extension());
+  EXPECT_TRUE(layout->has_any_extension());
+  EXPECT_EQ(layout->RecordCount(OverworldPaletteKind::kMain), 22);
+  EXPECT_EQ(layout->RecordCount(OverworldPaletteKind::kAuxiliary), 52);
+  EXPECT_EQ(layout->RecordCount(OverworldPaletteKind::kAnimated), 30);
+
+  for (int i = 0; i < 22; ++i) {
+    const auto record =
+        layout->Resolve(OverworldPaletteKind::kMain, i, 0x240000);
+    ASSERT_TRUE(record.ok()) << record.status();
+    EXPECT_EQ(record->pc_address(),
+              i < 6 ? kExpectedMainPc + i * 70 : 0x22F400 + (i - 6) * 70);
+    EXPECT_EQ(record->color_count(), 35);
+  }
+  for (int i = 0; i < 30; ++i) {
+    const auto record =
+        layout->Resolve(OverworldPaletteKind::kAnimated, i, 0x240000);
+    ASSERT_TRUE(record.ok()) << record.status();
+    EXPECT_EQ(record->pc_address(),
+              i < 14 ? kExpectedAnimPc + i * 14 : 0x22FE40 + (i - 14) * 14);
+    EXPECT_EQ(record->color_count(), 7);
+  }
+
+  EXPECT_FALSE(layout->Resolve(OverworldPaletteKind::kMain, 22, 0x240000).ok());
+  EXPECT_FALSE(
+      layout->Resolve(OverworldPaletteKind::kAnimated, 30, 0x240000).ok());
+  EXPECT_FALSE(layout->Resolve(OverworldPaletteKind::kMain, 6, 0x22F85F).ok());
+  EXPECT_FALSE(
+      layout->Resolve(OverworldPaletteKind::kAnimated, 14, 0x22FF1F).ok());
+}
+
+TEST(PaletteRecordResolverTest,
+     MainAndAnimExtensionsValidateCompletenessAndOverlaps) {
+  for (const auto* key :
+       {core::RomAddressKey::kOverworldMainPaletteExtensionPc,
+        core::RomAddressKey::kOverworldMainPaletteExtensionCount,
+        core::RomAddressKey::kOverworldMainPaletteExtensionAbi}) {
+    auto partial = MainExtension();
+    partial.addresses.erase(key);
+    EXPECT_FALSE(OverworldPaletteLayout::FromOverrides(partial, 0x240000).ok());
+  }
+  for (const auto* key :
+       {core::RomAddressKey::kOverworldAnimPaletteExtensionPc,
+        core::RomAddressKey::kOverworldAnimPaletteExtensionCount,
+        core::RomAddressKey::kOverworldAnimPaletteExtensionAbi}) {
+    auto partial = AnimExtension();
+    partial.addresses.erase(key);
+    EXPECT_FALSE(OverworldPaletteLayout::FromOverrides(partial, 0x240000).ok());
+  }
+  auto wrong_main_count = MainExtension();
+  wrong_main_count
+      .addresses[core::RomAddressKey::kOverworldMainPaletteExtensionCount] = 32;
+  EXPECT_FALSE(
+      OverworldPaletteLayout::FromOverrides(wrong_main_count, 0x240000).ok());
+
+  auto wrong_anim_count = AnimExtension();
+  wrong_anim_count
+      .addresses[core::RomAddressKey::kOverworldAnimPaletteExtensionCount] = 14;
+  EXPECT_FALSE(
+      OverworldPaletteLayout::FromOverrides(wrong_anim_count, 0x240000).ok());
+
+  // Main and Aux overlap when Main begins at 0x22F800 (ends 0x22FC60 > 0x22F900).
+  auto main_aux_overlap = AllOverworldExtensions();
+  main_aux_overlap
+      .addresses[core::RomAddressKey::kOverworldMainPaletteExtensionPc] =
+      0x22F800;
+  EXPECT_FALSE(
+      OverworldPaletteLayout::FromOverrides(main_aux_overlap, 0x240000).ok());
+
+  // Aux and Anim overlap when Anim begins at 0x22FE00 (< 0x22FE40).
+  auto aux_anim_overlap = AllOverworldExtensions();
+  aux_anim_overlap
+      .addresses[core::RomAddressKey::kOverworldAnimPaletteExtensionPc] =
+      0x22FE00;
+  EXPECT_FALSE(
+      OverworldPaletteLayout::FromOverrides(aux_anim_overlap, 0x240000).ok());
+
+  // Bank overflow for Animated extension at 0x22FF80 (+224B crosses 0x8000).
+  EXPECT_FALSE(
+      OverworldPaletteLayout::FromOverrides(AnimExtension(0x22FF80), 0x400000)
+          .ok());
+}
+
+TEST(PaletteRecordResolverTest,
+     GeneralSaveUsesMainAndAnimExtensionsAndOwMainForEach) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x240000, 0)).ok());
+  zelda3::GameData data(&rom);
+  auto layout = OverworldPaletteLayout::FromOverrides(AllOverworldExtensions(),
+                                                      rom.size());
+  ASSERT_TRUE(layout.ok()) << layout.status();
+  data.overworld_palette_layout = *layout;
+  ASSERT_TRUE(zelda3::LoadPalettes(rom, data).ok());
+  ASSERT_EQ(data.palette_groups.overworld_main.size(), 22);
+  ASSERT_EQ(data.palette_groups.overworld_aux.size(), 52);
+  ASSERT_EQ(data.palette_groups.overworld_animated.size(), 30);
+
+  auto* main_pal = data.palette_groups.overworld_main.mutable_palette(21);
+  (*main_pal)[34] = gfx::SnesColor(0x2345);
+  (*main_pal)[34].set_modified(true);
+
+  auto* aux_pal = data.palette_groups.overworld_aux.mutable_palette(51);
+  (*aux_pal)[20] = gfx::SnesColor(0x3456);
+  (*aux_pal)[20].set_modified(true);
+
+  auto* anim_pal = data.palette_groups.overworld_animated.mutable_palette(29);
+  (*anim_pal)[6] = gfx::SnesColor(0x4567);
+  (*anim_pal)[6].set_modified(true);
+
+  const uint32_t expected_main_pc = 0x22F400 + 15 * 70 + 68;
+  const uint32_t expected_aux_pc = 0x22F900 + 31 * 42 + 40;
+  const uint32_t expected_anim_pc = 0x22FE40 + 15 * 14 + 12;
+
+  const auto before = rom.vector();
+  auto& flag = core::FeatureFlags::get().kSaveAllPalettes;
+  const bool previous = flag;
+  struct RestoreFlag {
+    bool& flag;
+    bool value;
+    ~RestoreFlag() { flag = value; }
+  } restore{flag, previous};
+  flag = true;
+
+  ASSERT_TRUE(zelda3::SaveGameData(rom, data).ok());
+  auto expected = before;
+  expected[expected_main_pc] = 0x45;
+  expected[expected_main_pc + 1] = 0x23;
+  expected[expected_aux_pc] = 0x56;
+  expected[expected_aux_pc + 1] = 0x34;
+  expected[expected_anim_pc] = 0x67;
+  expected[expected_anim_pc + 1] = 0x45;
+  EXPECT_EQ(rom.vector(), expected);
+  EXPECT_FALSE((*main_pal)[34].is_modified());
+  EXPECT_FALSE((*aux_pal)[20].is_modified());
+  EXPECT_FALSE((*anim_pal)[6].is_modified());
+
+  zelda3::GameData reloaded(&rom);
+  reloaded.overworld_palette_layout = *layout;
+  ASSERT_TRUE(zelda3::LoadPalettes(rom, reloaded).ok());
+  EXPECT_EQ(reloaded.palette_groups.overworld_main.palette_ref(21)[34].snes(),
+            0x2345);
+  EXPECT_EQ(reloaded.palette_groups.overworld_aux.palette_ref(51)[20].snes(),
+            0x3456);
+  EXPECT_EQ(
+      reloaded.palette_groups.overworld_animated.palette_ref(29)[6].snes(),
+      0x4567);
 }
 
 }  // namespace test

@@ -20,6 +20,7 @@
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
+#include "app/gfx/types/snes_palette_layout.h"
 #include "app/service/render_service.h"
 #include "cli/util/hex_util.h"
 #include "core/gfx_sheet_policy_adapter.h"
@@ -365,6 +366,12 @@ absl::Status LoadNativeSourceGameData(Rom& rom,
                                       zelda3::GameData& game_data) {
   zelda3::LoadOptions options;
   options.expand_rom = false;
+  if (project) {
+    ASSIGN_OR_RETURN(
+        options.overworld_palette_layout,
+        gfx::palette_group_internal::OverworldPaletteLayout::FromOverrides(
+            project->rom_address_overrides, rom.size()));
+  }
   // The project's graphics layout and source, resolved as the editor's ROM
   // load does, including its ROM identity and source binding checks.
   if (project &&
@@ -831,6 +838,12 @@ absl::Status LyraVerifyProjectCommandHandler::Execute(
   auto& game_data = *game_data_owner;
   zelda3::LoadOptions options;
   options.expand_rom = false;
+  if (project_) {
+    ASSIGN_OR_RETURN(
+        options.overworld_palette_layout,
+        gfx::palette_group_internal::OverworldPaletteLayout::FromOverrides(
+            project_->rom_address_overrides, rom->size()));
+  }
   RETURN_IF_ERROR(zelda3::LoadGameData(*rom, game_data, options));
   zelda3::Overworld overworld(rom, &game_data);
   RETURN_IF_ERROR(overworld.Load(rom));
