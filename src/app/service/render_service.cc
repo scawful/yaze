@@ -275,6 +275,9 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   result.width = out_w;
   result.height = out_h;
   result.main_blockset = room.resolved_main_blockset();
+  result.effective_blockset = room.EffectiveBlockset();
+  result.resolved_palette_id = room.ResolveDungeonPaletteId();
+  result.wall_kit_profile = room.compiled_wall_profile();
   const auto blocks = room.blocks();
   std::copy_n(blocks.begin(), result.graphics_sheets.size(),
               result.graphics_sheets.begin());

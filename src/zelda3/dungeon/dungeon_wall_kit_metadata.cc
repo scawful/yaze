@@ -1,0 +1,437 @@
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <vector>
+
+#include "absl/status/status.h"
+#include "rom/rom.h"
+#include "zelda3/game_data.h"
+
+namespace yaze::zelda3 {
+namespace {
+
+constexpr std::array<uint8_t, 6> kVanillaPaletteHalfDispatch = {
+    0xA6, 0x0F, 0xE0, 0x04, 0xB0, 0xF7};
+
+absl::Status MalformedDescriptorError() {
+  return absl::FailedPreconditionError(
+      "Unsupported or malformed compiled wall-kit render metadata descriptor");
+}
+
+uint16_t ReadLe16(const std::vector<uint8_t>& bytes, size_t offset) {
+  return static_cast<uint16_t>(bytes[offset]) |
+         (static_cast<uint16_t>(bytes[offset + 1]) << 8);
+}
+
+uint32_t ReadLe24(const std::vector<uint8_t>& bytes, size_t offset) {
+  return static_cast<uint32_t>(bytes[offset]) |
+         (static_cast<uint32_t>(bytes[offset + 1]) << 8) |
+         (static_cast<uint32_t>(bytes[offset + 2]) << 16);
+}
+
+bool MatchesMagic(const std::vector<uint8_t>& bytes, size_t offset,
+                  const char (&magic)[5]) {
+  return offset + 4 <= bytes.size() &&
+         std::memcmp(bytes.data() + offset, magic, 4) == 0;
+}
+
+// Validates that a 24-bit SNES LoROM address and byte span stay strictly inside
+// one mapped ROM bank ($8000-$FFFF, excluding WRAM banks $7E/$7F) and inside
+// the loaded ROM buffer.
+bool TryResolveLoRomSpan(const std::vector<uint8_t>& bytes, uint32_t snes_addr,
+                         size_t count, WallKitTablePointer* out) {
+  const uint8_t bank = static_cast<uint8_t>((snes_addr >> 16) & 0xFF);
+  if (bank == 0x7E || bank == 0x7F) {
+    return false;
+  }
+  const uint16_t addr = static_cast<uint16_t>(snes_addr & 0xFFFF);
+  if (addr < 0x8000) {
+    return false;
+  }
+  const size_t bank_remaining = 0x10000u - static_cast<size_t>(addr);
+  if (count > bank_remaining) {
+    return false;
+  }
+  const size_t pc_addr =
+      static_cast<size_t>(bank & 0x7F) * 0x8000u + (addr & 0x7FFFu);
+  if (pc_addr > bytes.size() || count > bytes.size() - pc_addr) {
+    return false;
+  }
+  if (out != nullptr) {
+    out->snes = snes_addr;
+    out->pc = static_cast<uint32_t>(pc_addr);
+  }
+  return true;
+}
+
+bool HasValidTableBounds(const std::vector<uint8_t>& bytes,
+                         const WallKitTablePointer& ptr, size_t count) {
+  return ptr.pc <= bytes.size() && count <= bytes.size() - ptr.pc;
+}
+
+}  // namespace
+
+absl::StatusOr<std::optional<DungeonWallKitMetadata>> LoadWallKitMetadata(
+    const Rom& rom) {
+  const auto& bytes = rom.vector();
+  if (bytes.size() < DungeonWallKitMetadata::kDispatchPc + 6) {
+    return std::nullopt;
+  }
+
+  const size_t dispatch = DungeonWallKitMetadata::kDispatchPc;
+  if (bytes[dispatch] != 0x5C) {
+    if (std::equal(kVanillaPaletteHalfDispatch.begin(),
+                   kVanillaPaletteHalfDispatch.end(),
+                   bytes.begin() + dispatch)) {
+      return std::nullopt;
+    }
+    // Uninitialized synthetic ROM images filled with 0x00 or 0xFF do not
+    // assert a runtime hook.
+    if ((bytes[dispatch] == 0x00 || bytes[dispatch] == 0xFF) &&
+        std::all_of(bytes.begin() + dispatch, bytes.begin() + dispatch + 6,
+                    [&](uint8_t b) { return b == bytes[dispatch]; })) {
+      return std::nullopt;
+    }
+    return absl::FailedPreconditionError(
+        "Unsupported dungeon palette-half dispatch");
+  }
+
+  DungeonWallKitMetadata metadata;
+  const uint32_t entry_snes = ReadLe24(bytes, dispatch + 1);
+  if (!TryResolveLoRomSpan(bytes, entry_snes,
+                           DungeonWallKitMetadata::kHeaderBytes,
+                           &metadata.hook_entry)) {
+    return MalformedDescriptorError();
+  }
+
+  const size_t entry_pc = metadata.hook_entry.pc;
+  if (bytes[entry_pc] != 0x80 || bytes[entry_pc + 1] != 0x08 ||
+      !MatchesMagic(bytes, entry_pc + 2, "WKPM") ||
+      bytes[entry_pc + 6] != DungeonWallKitMetadata::kSupportedVersion) {
+    return MalformedDescriptorError();
+  }
+  metadata.version = bytes[entry_pc + 6];
+
+  const uint32_t descriptor_snes = ReadLe24(bytes, entry_pc + 7);
+  if (!TryResolveLoRomSpan(bytes, descriptor_snes,
+                           DungeonWallKitMetadata::kDescriptorBytes,
+                           &metadata.descriptor)) {
+    return MalformedDescriptorError();
+  }
+
+  const size_t desc_pc = metadata.descriptor.pc;
+  if (!MatchesMagic(bytes, desc_pc, "WSR1")) {
+    return MalformedDescriptorError();
+  }
+
+  metadata.room_count = ReadLe16(bytes, desc_pc + 4);
+  metadata.class_count = bytes[desc_pc + 6];
+  metadata.profile_count = bytes[desc_pc + 7];
+  metadata.kit_row_base = bytes[desc_pc + 8];
+  metadata.routed_kits = bytes[desc_pc + 9];
+
+  if (metadata.room_count == 0 ||
+      metadata.room_count > DungeonWallKitMetadata::kMaxRoomCount ||
+      metadata.class_count == 0 ||
+      metadata.class_count > DungeonWallKitMetadata::kMaxClassCount ||
+      metadata.profile_count == 0 ||
+      metadata.profile_count > DungeonWallKitMetadata::kMaxProfileCount) {
+    return MalformedDescriptorError();
+  }
+
+  if (metadata.routed_kits > 0 &&
+      (static_cast<size_t>(metadata.kit_row_base) >= kNumRoomBlocksets ||
+       static_cast<size_t>(metadata.kit_row_base) + metadata.routed_kits >
+           kNumRoomBlocksets)) {
+    return MalformedDescriptorError();
+  }
+
+  const size_t profiles = metadata.profile_count;
+  const size_t classes = metadata.class_count;
+  const size_t kits = metadata.routed_kits;
+
+  const std::array<size_t, 10> table_lengths = {
+      metadata.room_count,
+      DungeonWallKitMetadata::kSub1ClassCount,
+      DungeonWallKitMetadata::kSub2ClassCount,
+      profiles * 2,
+      profiles * classes * 2,
+      profiles * classes * 2,
+      0,  // Validated per active slot span within the data bank.
+      profiles,
+      profiles,
+      kits * DungeonWallKitMetadata::kKitHighMaskBytes,
+  };
+
+  std::array<WallKitTablePointer*, 10> targets = {
+      &metadata.room_profile,
+      &metadata.sub1_class,
+      &metadata.sub2_class,
+      &metadata.profile_base,
+      &metadata.slot_src,
+      &metadata.slot_len,
+      &metadata.data,
+      &metadata.profile_blockset,
+      &metadata.profile_palette,
+      &metadata.kit_high_palette,
+  };
+
+  for (size_t i = 0; i < targets.size(); ++i) {
+    const uint32_t snes = ReadLe24(bytes, desc_pc + 10 + i * 3);
+    if (!TryResolveLoRomSpan(bytes, snes, table_lengths[i], targets[i])) {
+      return MalformedDescriptorError();
+    }
+  }
+
+  return metadata;
+}
+
+absl::StatusOr<uint8_t> DungeonWallKitMetadata::EffectiveProfileId(
+    const Rom& rom, int room_id) const {
+  if (room_id < 0 || room_id >= static_cast<int>(room_count)) {
+    return absl::OutOfRangeError("Compiled wall profile room is out of range");
+  }
+  const auto& bytes = rom.vector();
+  if (!HasValidTableBounds(bytes, room_profile, room_count)) {
+    return MalformedDescriptorError();
+  }
+  const uint8_t profile = bytes[room_profile.pc + static_cast<size_t>(room_id)];
+  if (profile > profile_count) {
+    return MalformedDescriptorError();
+  }
+  return profile;
+}
+
+absl::StatusOr<std::optional<uint8_t>>
+DungeonWallKitMetadata::EffectiveBlocksetOverride(const Rom& rom,
+                                                  uint8_t profile_id) const {
+  if (profile_id == 0) {
+    return std::nullopt;
+  }
+  if (profile_id > profile_count) {
+    return MalformedDescriptorError();
+  }
+  const auto& bytes = rom.vector();
+  if (!HasValidTableBounds(bytes, profile_blockset, profile_count)) {
+    return MalformedDescriptorError();
+  }
+  const uint8_t value = bytes[profile_blockset.pc + profile_id - 1];
+  if (value == kNoOverride) {
+    return std::nullopt;
+  }
+  if (value >= kNumRoomBlocksets) {
+    return MalformedDescriptorError();
+  }
+  return value;
+}
+
+absl::StatusOr<std::optional<uint8_t>>
+DungeonWallKitMetadata::EffectivePaletteOverride(const Rom& rom,
+                                                 uint8_t profile_id) const {
+  if (profile_id == 0) {
+    return std::nullopt;
+  }
+  if (profile_id > profile_count) {
+    return MalformedDescriptorError();
+  }
+  const auto& bytes = rom.vector();
+  if (!HasValidTableBounds(bytes, profile_palette, profile_count)) {
+    return MalformedDescriptorError();
+  }
+  const uint8_t value = bytes[profile_palette.pc + profile_id - 1];
+  if (value == kNoOverride) {
+    return std::nullopt;
+  }
+  if ((value & 1) != 0 || value > kMaxPaletteOffset) {
+    return MalformedDescriptorError();
+  }
+  return value;
+}
+
+absl::StatusOr<uint64_t> DungeonWallKitMetadata::LookupSlot6HighPaletteMask(
+    const Rom& rom, uint8_t blockset) const {
+  if (routed_kits == 0 || blockset < kit_row_base ||
+      blockset >= static_cast<size_t>(kit_row_base) + routed_kits) {
+    return uint64_t{0};
+  }
+  const auto& bytes = rom.vector();
+  const size_t total_mask_bytes =
+      static_cast<size_t>(routed_kits) * kKitHighMaskBytes;
+  if (!HasValidTableBounds(bytes, kit_high_palette, total_mask_bytes)) {
+    return MalformedDescriptorError();
+  }
+  const size_t mask_pc =
+      kit_high_palette.pc +
+      static_cast<size_t>(blockset - kit_row_base) * kKitHighMaskBytes;
+  uint64_t mask = 0;
+  for (size_t tile = 0; tile < kKitHighMaskBytes; ++tile) {
+    const uint8_t flag = bytes[mask_pc + tile];
+    if (flag > 1 || (tile >= kStaticSlot6TileLimit && flag != 0)) {
+      return MalformedDescriptorError();
+    }
+    if (flag != 0) {
+      mask |= uint64_t{1} << tile;
+    }
+  }
+  return mask;
+}
+
+absl::StatusOr<std::optional<std::vector<uint16_t>>>
+DungeonWallKitMetadata::LookupObjectWords(const Rom& rom, uint8_t profile_id,
+                                          uint16_t object_id) const {
+  if (profile_id == 0) {
+    return std::nullopt;
+  }
+  if (profile_id > profile_count) {
+    return MalformedDescriptorError();
+  }
+
+  const auto& bytes = rom.vector();
+  uint8_t cls = kNoOverride;
+  if (object_id < kSub1ClassCount) {
+    if (!HasValidTableBounds(bytes, sub1_class, kSub1ClassCount)) {
+      return MalformedDescriptorError();
+    }
+    cls = bytes[sub1_class.pc + object_id];
+  } else if (object_id >= 0x100 && object_id < 0x100 + kSub2ClassCount) {
+    if (!HasValidTableBounds(bytes, sub2_class, kSub2ClassCount)) {
+      return MalformedDescriptorError();
+    }
+    cls = bytes[sub2_class.pc + (object_id - 0x100)];
+  } else {
+    return std::nullopt;
+  }
+
+  if (cls == kNoOverride) {
+    return std::nullopt;
+  }
+  if (cls >= class_count) {
+    return MalformedDescriptorError();
+  }
+
+  const size_t profiles = profile_count;
+  const size_t classes = class_count;
+  if (!HasValidTableBounds(bytes, profile_base, profiles * 2) ||
+      !HasValidTableBounds(bytes, slot_src, profiles * classes * 2) ||
+      !HasValidTableBounds(bytes, slot_len, profiles * classes * 2)) {
+    return MalformedDescriptorError();
+  }
+
+  const uint16_t base = ReadLe16(
+      bytes, profile_base.pc + static_cast<size_t>(profile_id - 1) * 2);
+  if (base != static_cast<uint16_t>((profile_id - 1) * classes * 2)) {
+    return MalformedDescriptorError();
+  }
+
+  const size_t slot_offset =
+      static_cast<size_t>(base) + static_cast<size_t>(cls) * 2;
+  const uint16_t last = ReadLe16(bytes, slot_src.pc + slot_offset);
+  const uint16_t span = ReadLe16(bytes, slot_len.pc + slot_offset);
+  if (last == 0xFFFF && span == 0xFFFF) {
+    return std::nullopt;
+  }
+  if (span > kMaxWordSpanBytes || (span & 1) != 0 || last < span) {
+    return MalformedDescriptorError();
+  }
+
+  const uint32_t start_offset = static_cast<uint32_t>(last - span);
+  const uint32_t data_bank_offset = data.snes & 0xFFFFu;
+  if (start_offset > 0xFFFFu - data_bank_offset) {
+    return MalformedDescriptorError();
+  }
+  WallKitTablePointer word_span;
+  if (!TryResolveLoRomSpan(bytes, data.snes + start_offset,
+                           static_cast<size_t>(span) + 2, &word_span)) {
+    return MalformedDescriptorError();
+  }
+
+  std::vector<uint16_t> words;
+  words.reserve(static_cast<size_t>(span / 2) + 1);
+  for (uint16_t offset = 0; offset <= span; offset += 2) {
+    words.push_back(ReadLe16(bytes, word_span.pc + offset));
+  }
+  return words;
+}
+
+absl::StatusOr<std::optional<WallKitRoomProfile>>
+DungeonWallKitMetadata::ResolveRoom(
+    const Rom& rom, int room_id, std::optional<uint8_t> header_blockset) const {
+  auto profile_or = EffectiveProfileId(rom, room_id);
+  if (!profile_or.ok()) {
+    return profile_or.status();
+  }
+  const uint8_t profile_id = *profile_or;
+
+  WallKitRoomProfile result;
+  result.profile_id = profile_id;
+  if (profile_id != 0) {
+    auto blockset_or = EffectiveBlocksetOverride(rom, profile_id);
+    if (!blockset_or.ok()) {
+      return blockset_or.status();
+    }
+    if (blockset_or->has_value()) {
+      result.blockset = **blockset_or;
+    }
+
+    auto palette_or = EffectivePaletteOverride(rom, profile_id);
+    if (!palette_or.ok()) {
+      return palette_or.status();
+    }
+    if (palette_or->has_value()) {
+      result.palette = **palette_or;
+    }
+  }
+
+  const uint8_t effective_blockset =
+      result.blockset != kNoOverride ? result.blockset
+                                     : header_blockset.value_or(kNoOverride);
+  const bool in_kit_row_range =
+      routed_kits > 0 && effective_blockset >= kit_row_base &&
+      effective_blockset < static_cast<size_t>(kit_row_base) + routed_kits;
+  if (in_kit_row_range) {
+    auto mask_or = LookupSlot6HighPaletteMask(rom, effective_blockset);
+    if (!mask_or.ok()) {
+      return mask_or.status();
+    }
+    result.slot6_high_palette = *mask_or;
+  }
+
+  if (profile_id == 0) {
+    if (in_kit_row_range) {
+      return result;
+    }
+    return std::nullopt;
+  }
+
+  const auto& bytes = rom.vector();
+  const size_t profiles = profile_count;
+  const size_t classes = class_count;
+  if (!HasValidTableBounds(bytes, profile_base, profiles * 2)) {
+    return MalformedDescriptorError();
+  }
+  const uint16_t base = ReadLe16(
+      bytes, profile_base.pc + static_cast<size_t>(profile_id - 1) * 2);
+  if (base != static_cast<uint16_t>((profile_id - 1) * classes * 2)) {
+    return MalformedDescriptorError();
+  }
+
+  for (uint16_t object_id = 0; object_id < 0x100 + kSub2ClassCount;
+       ++object_id) {
+    if (object_id >= kSub1ClassCount && object_id < 0x100) {
+      continue;
+    }
+    auto words_or = LookupObjectWords(rom, profile_id, object_id);
+    if (!words_or.ok()) {
+      return words_or.status();
+    }
+    if (words_or->has_value()) {
+      result.class_words.emplace(object_id, std::move(**words_or));
+    }
+  }
+
+  return result;
+}
+
+}  // namespace yaze::zelda3

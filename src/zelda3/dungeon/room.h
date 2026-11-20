@@ -294,6 +294,9 @@ class Room {
   const absl::Status& compiled_wall_profile_status() const {
     return compiled_wall_profile_status_;
   }
+  const std::optional<CompiledWallProfile>& compiled_wall_profile() const {
+    return compiled_wall_profile_;
+  }
 
   friend ResolvedGraphicsContext DescribeDungeonGraphicsContext(
       const Room& room, const GraphicsContextIdentity& identity);
@@ -788,6 +791,7 @@ class Room {
     if (blockset_ != bs) {
       blockset_ = bs;
       resolved_main_blockset_ = 0xFF;
+      compiled_wall_profile_loaded_ = false;
       MarkHeaderDirty();
       MarkGraphicsDirty();
     }
@@ -1037,6 +1041,9 @@ class Room {
 
   // Room header property accessors
   uint8_t blockset() const { return blockset_; }
+  // Effective secondary blockset ($0AA2) used for rendering, honoring any
+  // read-only compiled wall-kit override without mutating header `blockset_`.
+  uint8_t EffectiveBlockset() const;
   uint8_t render_entrance_blockset() const { return render_entrance_blockset_; }
   uint8_t resolved_main_blockset() const { return resolved_main_blockset_; }
   uint8_t spriteset() const { return spriteset_; }
@@ -1220,7 +1227,7 @@ class Room {
   absl::Status ApplyStreamSavePlan(const StreamSavePlan& plan);
   absl::StatusOr<StagedRanges> StageStreamSavePlan(
       const StreamSavePlan& plan, std::vector<uint8_t>& image) const;
-  Rom* rom_;
+  Rom* rom_ = nullptr;
   GameData* game_data_ = nullptr;
 
   // Returns the 4096-byte 8bpp source for a sheet: an override when one is
@@ -1310,6 +1317,7 @@ class Room {
   uint8_t blockset_ = 0;
   uint8_t render_entrance_blockset_ = 0xFF;
   bool draw_item_indicators_ = true;
+  bool compiled_wall_profile_loaded_ = false;
   std::optional<CompiledWallProfile> compiled_wall_profile_;
   absl::Status compiled_wall_profile_status_;
   uint8_t resolved_main_blockset_ = 0xFF;

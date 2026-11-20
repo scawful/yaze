@@ -30,6 +30,7 @@
 #include "core/source_artifact_publisher.h"
 #include "fixtures/lyra/native_directory_fixture.h"
 #include "rom/snes.h"
+#include "unit/zelda3/compiled_wall_profile_test_rom.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
@@ -1455,6 +1456,58 @@ TEST(DungeonApplyObjectPlanSchemaTest, RegisteredAndDiscoverable) {
   EXPECT_TRUE(schema["properties"].contains("manifest"));
   EXPECT_EQ(schema["properties"]["write"]["type"], "boolean");
 }
+
+#ifdef YAZE_CLI_HAS_PNG
+TEST(DungeonRenderWallKitTest,
+     RenderServicePopulatesWallKitMetadataAndVanillaLeavesEmpty) {
+  auto bytes = zelda3::test::CompiledWallProfileRom();
+  for (uint16_t i = 0; i < 20; ++i) {
+    const uint16_t word =
+        static_cast<uint16_t>(i * zelda3::kDungeonPaletteBytes);
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2] = word & 0xFF;
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2 + 1] = (word >> 8) & 0xFF;
+  }
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  auto data = std::make_unique<zelda3::GameData>();
+  data->graphics_buffer.assign(256 * 4096, 0);
+  data->gfx_sheet_table.count = 255;
+  for (int i = 0; i < 20; ++i) {
+    gfx::SnesPalette pal;
+    for (int c = 0; c < 90; ++c) {
+      pal.AddColor(
+          gfx::SnesColor(static_cast<uint16_t>((i * 29 + c) & 0x7FFF)));
+    }
+    data->palette_groups.dungeon_main.AddPalette(pal);
+  }
+  data->paletteset_ids[0] = {0x02, 0, 0, 0};  // vanilla -> palette 1
+  data->room_blockset_ids[0x17] = {0xFE, 0, 0x27, 0xF3};
+
+  app::service::RenderService service(&rom, data.get());
+  app::service::RenderRequest profiled_req;
+  profiled_req.room_id = 0xBD;
+  auto profiled = service.RenderDungeonRoom(profiled_req);
+  ASSERT_TRUE(profiled.ok()) << profiled.status();
+  ASSERT_TRUE(profiled->wall_kit_profile.has_value());
+  EXPECT_EQ(profiled->wall_kit_profile->profile_id, 1);
+  EXPECT_EQ(profiled->wall_kit_profile->blockset, 0x17);
+  EXPECT_EQ(profiled->wall_kit_profile->palette, 0x26);
+  EXPECT_EQ(profiled->wall_kit_profile->slot6_high_palette, 3u);
+  EXPECT_EQ(profiled->wall_kit_profile->class_words.size(), 1u);
+  EXPECT_EQ(profiled->effective_blockset, 0x17);
+  EXPECT_EQ(profiled->resolved_palette_id, 19);
+  EXPECT_EQ(profiled->graphics_sheets[3], 0xFE);
+  EXPECT_EQ(profiled->graphics_sheets[6], 0xF3);
+
+  app::service::RenderRequest unprofiled_req;
+  unprofiled_req.room_id = 0xBC;
+  auto unprofiled = service.RenderDungeonRoom(unprofiled_req);
+  ASSERT_TRUE(unprofiled.ok()) << unprofiled.status();
+  EXPECT_FALSE(unprofiled->wall_kit_profile.has_value());
+  EXPECT_EQ(unprofiled->resolved_palette_id, 1);
+}
+#endif
 
 }  // namespace
 }  // namespace yaze::cli
