@@ -629,6 +629,15 @@ void OutputFormatter::AddArrayItem(const std::string& item) {
   }
 }
 
+void OutputFormatter::AddRawJsonArrayItem(const std::string& json) {
+  if (IsJson()) {
+    AddJsonValueSeparator();
+    buffer_ += json;
+  } else {
+    buffer_ += absl::StrFormat("    - %s\n", json);
+  }
+}
+
 void OutputFormatter::AddRawJsonField(const std::string& key,
                                       const std::string& json) {
   if (!IsJson()) {

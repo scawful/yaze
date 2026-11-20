@@ -291,11 +291,23 @@ struct JumpToRoomRequestEvent : public Event {
  */
 struct JumpToMapRequestEvent : public Event {
   int map_id = -1;
+  int tile_x = -1;
+  int tile_y = -1;
   size_t session_id = 0;
 
   static JumpToMapRequestEvent Create(int map, size_t session = 0) {
     JumpToMapRequestEvent e;
     e.map_id = map;
+    e.session_id = session;
+    return e;
+  }
+
+  static JumpToMapRequestEvent CreateAt(int map, int tile_x, int tile_y,
+                                        size_t session = 0) {
+    JumpToMapRequestEvent e;
+    e.map_id = map;
+    e.tile_x = tile_x;
+    e.tile_y = tile_y;
     e.session_id = session;
     return e;
   }

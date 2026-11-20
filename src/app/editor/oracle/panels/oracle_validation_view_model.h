@@ -21,8 +21,8 @@ namespace yaze::editor::oracle_validation {
 
 struct SmokeD4 {
   bool structural_ok = false;
-  std::string required_rooms_check;      // "ran" | "skipped"
-  std::optional<bool> required_rooms_ok; // absent when skipped
+  std::string required_rooms_check;       // "ran" | "skipped"
+  std::optional<bool> required_rooms_ok;  // absent when skipped
 };
 
 struct SmokeD6 {
@@ -33,13 +33,13 @@ struct SmokeD6 {
 };
 
 struct SmokeD3 {
-  std::string readiness_check; // "ran" | "skipped"
-  std::optional<bool> ok;      // absent when skipped
+  std::string readiness_check;  // "ran" | "skipped"
+  std::optional<bool> ok;       // absent when skipped
 };
 
 struct SmokeResult {
   bool ok = false;
-  std::string status; // "pass" | "fail"
+  std::string status;  // "pass" | "fail"
   bool strict_readiness = false;
   SmokeD4 d4;
   SmokeD6 d6;
@@ -59,13 +59,65 @@ struct PreflightResult {
   bool water_fill_region_ok = false;
   bool water_fill_table_ok = false;
   bool custom_collision_maps_ok = false;
-  std::string required_rooms_check; // "ran" | "skipped"
+  std::string required_rooms_check;  // "ran" | "skipped"
   std::optional<bool> required_rooms_ok;
   std::vector<PreflightError> errors;
-  std::string status; // "pass" | "fail"
+  std::string status;  // "pass" | "fail"
 };
 
-enum class RunMode { kStructural, kStrictReadiness, kPreflight };
+enum class RunMode { kStructural, kStrictReadiness, kPreflight, kDoctor };
+
+struct DoctorJumpTarget {
+  std::string kind;
+  int id = -1;
+  int x = -1;
+  int y = -1;
+};
+
+struct DoctorFinding {
+  std::string finding_key;
+  std::string id;
+  std::string severity;
+  std::string message;
+  std::string location;
+  std::string suite;
+  bool is_new = false;
+  std::optional<DoctorJumpTarget> jump_target;
+};
+
+struct DoctorSuiteSummary {
+  std::string name;
+  std::string status;
+  int findings = 0;
+  int errors = 0;
+  int warnings = 0;
+  std::string note;
+};
+
+struct DoctorResult {
+  bool ok = false;
+  std::string profile;
+  std::string mode;
+  std::string rom_sha256;
+  int new_error_count = 0;
+  int total_findings = 0;
+  std::vector<DoctorSuiteSummary> suites;
+  std::vector<DoctorFinding> findings;
+  std::vector<DoctorFinding> new_findings;
+  std::vector<DoctorFinding> baselined_findings;
+  std::vector<std::string> resolved_keys;
+};
+
+struct DoctorOptions {
+  std::string rom_path;
+  std::string project_path;
+  std::string profile = "fast";
+  std::string mode = "auto";
+  std::string baseline_path;
+  std::string code_folder;
+  std::string report_path;
+  bool strict = false;
+};
 
 struct OracleRunResult {
   RunMode mode = RunMode::kStructural;
@@ -79,6 +131,7 @@ struct OracleRunResult {
 
   std::optional<SmokeResult> smoke;
   std::optional<PreflightResult> preflight;
+  std::optional<DoctorResult> doctor;
 
   bool json_parse_failed = false;
 };
@@ -104,6 +157,9 @@ struct PreflightOptions {
 
 std::vector<std::string> BuildSmokeArgs(const SmokeOptions& opts);
 std::vector<std::string> BuildPreflightArgs(const PreflightOptions& opts);
+std::vector<std::string> BuildDoctorArgs(const DoctorOptions& opts);
+
+absl::StatusOr<DoctorResult> ParseDoctorOutput(const std::string& json_str);
 
 std::string BuildCliCommand(const std::string& command_name,
                             const std::vector<std::string>& args);

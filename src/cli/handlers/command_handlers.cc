@@ -20,6 +20,7 @@
 #include "cli/handlers/game/message_commands.h"
 #include "cli/handlers/game/minecart_commands.h"
 #include "cli/handlers/game/music_commands.h"
+#include "cli/handlers/game/oracle_doctor_commands.h"
 #include "cli/handlers/game/oracle_menu_commands.h"
 #include "cli/handlers/game/oracle_smoke_check_commands.h"
 #include "cli/handlers/game/overworld_commands.h"
@@ -329,6 +330,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonObjectValidateCommandHandler>());
   handlers.push_back(std::make_unique<RomDoctorCommandHandler>());
   handlers.push_back(std::make_unique<MessageDoctorCommandHandler>());
+  handlers.push_back(std::make_unique<OracleDoctorCommandHandler>());
   handlers.push_back(std::make_unique<SpriteDoctorCommandHandler>());
   handlers.push_back(std::make_unique<GraphicsDoctorCommandHandler>());
   handlers.push_back(std::make_unique<GfxSheetInventoryCommandHandler>());

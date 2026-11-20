@@ -1,5 +1,7 @@
 #include "cli/handlers/tools/overworld_doctor_commands.h"
 
+#include "cli/handlers/tools/overworld_connectivity.h"
+
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -526,6 +528,23 @@ absl::Status OverworldDoctorCommandHandler::Execute(
   report.features = DetectRomFeatures(rom);
   ValidateMapPointers(rom, report);
   CheckTile16Region(report);
+  if (parser.HasFlag("check-connectivity")) {
+    std::vector<EndpointSample> exits;
+    std::vector<EndpointSample> entrances;
+    AreaBoundsLookup areas;
+    auto loaded = LoadEndpointSamples(rom, &exits, &entrances, &areas);
+    if (!loaded.ok()) {
+      DiagnosticFinding finding;
+      finding.id = "connectivity_load_failed";
+      finding.severity = DiagnosticSeverity::kError;
+      finding.message = std::string(loaded.message());
+      finding.finding_key = "overworld.connectivity_load_failed";
+      report.AddFinding(finding);
+    } else {
+      AppendConnectivityFindings(exits, entrances, areas, nullptr, nullptr,
+                                 nullptr, report);
+    }
+  }
 
   // Load baseline if provided
   std::string resolved_baseline;
