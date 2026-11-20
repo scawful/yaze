@@ -1489,6 +1489,8 @@ absl::Status ApplyDungeonStreamWritePlan(Rom* rom,
   const bool was_dirty = rom->dirty();
   auto rollback = [&]() {
     rom->mutable_vector() = snapshot;
+    // mutable_vector() does not update Rom::size_; keep them aligned.
+    rom->Expand(static_cast<int>(snapshot.size()));
     rom->set_dirty(was_dirty);
   };
 

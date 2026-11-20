@@ -8,8 +8,8 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
-#include "imgui/imgui.h"
 #include "app/gui/imgui_memory_editor.h"
+#include "imgui/imgui.h"
 #include "util/log.h"
 
 namespace yaze {
@@ -225,7 +225,6 @@ void RenderModernCpuDebugger(Emulator* emu) {
                          "No breakpoints set");
     }
   }
-
 }
 
 void RenderBreakpointList(Emulator* emu) {
@@ -280,7 +279,6 @@ void RenderBreakpointList(Emulator* emu) {
     ImGui::TextColored(ConvertColorToImVec4(theme.text_disabled),
                        ICON_MD_INFO " No breakpoints set");
   }
-
 }
 
 void RenderMemoryViewer(Emulator* emu) {
@@ -316,9 +314,12 @@ void RenderMemoryViewer(Emulator* emu) {
   // Render memory editor
   uint8_t* memory_base = emu->snes().get_ram();
   size_t memory_size = 0x20000;
+  if (memory_base == nullptr) {
+    ImGui::TextDisabled("No emulator RAM available");
+    return;
+  }
 
   mem_edit.DrawContents(memory_base, memory_size, 0x0000);
-
 }
 
 void RenderCpuInstructionLog(Emulator* emu, uint32_t log_size) {
@@ -352,7 +353,6 @@ void RenderCpuInstructionLog(Emulator* emu, uint32_t log_size) {
                     ImVec2(-1, kLargeButtonHeight))) {
     // TODO: Open disassembly viewer window
   }
-
 }
 
 void RenderApuDebugger(Emulator* emu) {
@@ -577,7 +577,6 @@ void RenderApuDebugger(Emulator* emu) {
     emu->snes().apu().dsp().interpolation_type =
         static_cast<InterpolationType>(current_item);
   }
-
 }
 
 void RenderAIAgentPanel(Emulator* emu) {
@@ -630,7 +629,6 @@ void RenderAIAgentPanel(Emulator* emu) {
       // TODO: Stop agent
     }
   }
-
 }
 
 }  // namespace ui

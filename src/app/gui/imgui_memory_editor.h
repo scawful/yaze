@@ -105,6 +105,7 @@ struct MemoryEditorWidget {
     ReadFn = nullptr;
     WriteFn = nullptr;
     HighlightFn = nullptr;
+    ComparisonData = nullptr;
 
     // State/Internals
     ContentsWidthChanged = false;
@@ -142,9 +143,14 @@ struct MemoryEditorWidget {
   void CalcSizes(Sizes& s, size_t mem_size, size_t base_display_addr) {
     ImGuiStyle& style = ImGui::GetStyle();
     s.AddrDigitsCount = OptAddrDigitsCount;
-    if (s.AddrDigitsCount == 0)
-      for (size_t n = base_display_addr + mem_size - 1; n > 0; n >>= 4)
+    if (s.AddrDigitsCount == 0) {
+      // mem_size == 0 must not underflow (base + size - 1); that set
+      // AddrDigitsCount near bit-width and blew out layout.
+      size_t n =
+          mem_size > 0 ? (base_display_addr + mem_size - 1) : base_display_addr;
+      for (; n > 0; n >>= 4)
         s.AddrDigitsCount++;
+    }
     s.LineHeight = ImGui::GetTextLineHeight();
     s.GlyphWidth =
         ImGui::CalcTextSize("F").x + 1;  // We assume the font is mono-space
@@ -197,6 +203,10 @@ struct MemoryEditorWidget {
   // Memory Editor contents only
   void DrawContents(void* mem_data_void, size_t mem_size,
                     size_t base_display_addr = 0x0000) {
+    if (mem_data_void == nullptr || mem_size == 0) {
+      ImGui::TextDisabled("No memory loaded");
+      return;
+    }
     if (Cols < 1)
       Cols = 1;
 

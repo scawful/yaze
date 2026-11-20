@@ -730,6 +730,8 @@ absl::Status GraphicsEditor::SaveRomData() {
   const bool rom_was_dirty = rom_->dirty();
   auto restore = [&]() {
     rom_->mutable_vector() = rom_snapshot;
+    // mutable_vector() does not update Rom::size_; keep them aligned.
+    rom_->Expand(static_cast<int>(rom_snapshot.size()));
     rom_->set_dirty(rom_was_dirty);
   };
   std::set<uint16_t> saved_sheets;
@@ -1270,12 +1272,13 @@ absl::Status GraphicsEditor::DrawExperimentalFeatures() {
 }
 
 absl::Status GraphicsEditor::DrawMemoryEditor() {
-  std::string title = "Memory Editor";
-  if (is_open_) {
-    static yaze::gui::MemoryEditorWidget mem_edit;
-    mem_edit.DrawWindow(title.c_str(), temp_rom_.mutable_data(),
-                        temp_rom_.size());
+  // Caller already owns the "Memory Editor" ImGui window.
+  if (!temp_rom_.is_loaded()) {
+    ImGui::TextDisabled("%s", tr("No memory loaded"));
+    return absl::OkStatus();
   }
+  static yaze::gui::MemoryEditorWidget mem_edit;
+  mem_edit.DrawContents(temp_rom_.mutable_data(), temp_rom_.size());
   return absl::OkStatus();
 }
 
