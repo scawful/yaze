@@ -127,7 +127,7 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
     if (!selected) {
       ImGui::TextDisabled(tr("Current map selection is invalid."));
       ImGui::TextDisabled(
-          tr("Hover or jump to a valid overworld map to continue."));
+          tr("Click or jump to a valid overworld map to continue."));
       ImGui::EndChild();
       return;
     }
@@ -209,19 +209,21 @@ void OverworldSidebar::DrawQuickProperties(int current_map,
   }
 
   gui::IdScope appearance_id("OverworldAppearance");
-  // Include the target in widget IDs: an unfinished text edit must not migrate
-  // to another area when cursor-follow changes the current map.
+  // Include the target in widget IDs so an unfinished text edit stays on the
+  // area it was started for.
   gui::IdScope map_id(property_map);
   if (!compact) {
     ImGui::AlignTextToFramePadding();
-    ImGui::Text("Area %02X%s", property_map,
-                current_map_lock ? " (pinned)" : " (follow)");
+    ImGui::Text("%s %02X%s", tr("Editing map"), property_map,
+                current_map_lock ? " (pinned)" : "");
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
-          "Appearance edits apply to area %02X and its shared screens.\n"
-          "Unpinned controls follow the cursor over the canvas.\n"
-          "Pin the map to keep editing this area while navigating.",
-          property_map);
+          "%s %02X.\n%s",
+          tr("Appearance edits apply to this area and its shared screens"),
+          property_map,
+          tr("Canvas hover only highlights a map. Click a map, or use the "
+             "keyboard, to edit a different one. Pin holds this map across "
+             "world changes."));
     }
   }
   const float row_start = ImGui::GetCursorPosX();
@@ -308,18 +310,29 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
   // Title on its own line (map names can be long); actions below it.
   ImGui::TextWrapped(ICON_MD_MAP " %s", metadata.map_title.c_str());
 
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text("%s 0x%02X", tr("Editing map"), property_map);
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s", tr("Properties below edit this map.\n"
+                 "Hover on the canvas only highlights a map.\n"
+                 "Click a map, or use the keyboard, to edit a different one."));
+  }
+  ImGui::SameLine(0, 6);
   if (gui::ToolbarIconButton(
-          current_map_lock ? ICON_MD_PUSH_PIN : ICON_MD_GPS_FIXED,
-          current_map_lock ? "Pinned: properties stay on this map.\n"
-                             "Click to follow the cursor again."
-                           : "Following the cursor.\n"
-                             "Click to pin properties to this map.",
+          ICON_MD_PUSH_PIN,
+          current_map_lock
+              ? tr("Unpin map. Clicks and keyboard navigation still change "
+                   "it. The pin holds this map across world changes.")
+              : tr("Pin map. Hover only highlights. The pin holds this map "
+                   "across world changes; clicks and the keyboard still "
+                   "select."),
           current_map_lock)) {
     current_map_lock = !current_map_lock;
   }
-  ImGui::SameLine(0, 2);
+  ImGui::SameLine(0, 4);
   ImGui::AlignTextToFramePadding();
-  ImGui::TextDisabled("%s", current_map_lock ? "Pinned" : "Follow");
+  ImGui::TextDisabled("%s", current_map_lock ? tr("Pinned") : tr("Unlocked"));
   ImGui::SameLine(0, 6);
   {
     gui::DisabledScope disabled(project_ == nullptr);

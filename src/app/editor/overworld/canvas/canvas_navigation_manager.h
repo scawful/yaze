@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -79,6 +80,30 @@ inline float OverworldWheelPanStepPx(float scale) {
   const float notches = std::round(kOverworldWheelPanPx / snap);
   const float step = (notches < 1.0f ? 1.0f : notches) * snap;
   return step < snap ? snap : step;
+}
+
+/// True when focus is on the map-properties surface: its window (matched by
+/// title anywhere in the parent chain), any open popup, or an active text
+/// field. Canvas hover must not retarget the edited map in that case.
+inline bool PropertiesSurfaceIsFocused(bool text_input, bool any_popup,
+                                       std::string_view window_chain) {
+  if (text_input || any_popup) {
+    return true;
+  }
+  return window_chain.find("Map Properties") != std::string_view::npos;
+}
+
+/// Hover never replaces the map whose properties are shown. @p
+/// properties_focused is part of the contract: a focused properties panel or
+/// popup is not a way back into hover-follow. Explicit clicks and keyboard
+/// navigation do not go through this predicate. current_map_lock_ still
+/// blocks callers that pass respect_pin.
+inline bool HoverMayReplaceEditedMap(bool properties_focused) {
+  // properties_focused is part of the contract even though hover never
+  // selects: a focused properties panel is not an exception that turns
+  // hover back into selection.
+  (void)properties_focused;
+  return false;
 }
 
 // =============================================================================
@@ -183,8 +208,9 @@ class CanvasNavigationManager {
   /// the selection outline, and refresh textures if modified.
   absl::Status CheckForCurrentMap();
 
-  // Update hover and unpinned selection using scaled canvas-local coordinates.
-  // Separate from rendering so all edit modes share the same tracking policy.
+  // Update the hover highlight from scaled canvas-local coordinates.
+  // Does not change the edited map. Separate from rendering so all edit
+  // modes share the same tracking policy.
   std::optional<int> TrackMapAtCanvasPosition(ImVec2 scaled_position);
 
   // ===========================================================================
@@ -239,8 +265,9 @@ class CanvasNavigationManager {
 
   bool is_panning() const { return pan_active_; }
 
-  /// After keyboard map navigation: do not let the (unpinned) hover follow
-  /// replace the keyboard choice until the mouse actually moves.
+  /// After keyboard map navigation: do not let residual hover-follow replace
+  /// the keyboard choice until the mouse moves. Hover does not change the
+  /// edited map; this still guards that choice if follow is reintroduced.
   void SuspendHoverFollowUntilMouseMoves();
 
   // ===========================================================================

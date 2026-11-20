@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <string>
 
 #include "absl/status/status.h"
 #include "app/editor/overworld/canvas/overworld_context_target.h"
@@ -68,6 +69,51 @@ void SetHoveredMap(const CanvasNavigationContext& ctx, int map_id) {
   if (ctx.hovered_map) {
     *ctx.hovered_map = map_id;
   }
+}
+
+void DrawHoveredScreenHighlight(gui::Canvas& canvas,
+                                const OverworldCanvasLayout& layout,
+                                int hovered_map, int selected_map) {
+  if (hovered_map < 0 || hovered_map == selected_map) {
+    return;
+  }
+  const ImVec2 origin = layout.MapOrigin(hovered_map);
+  const int x = static_cast<int>(origin.x);
+  const int y = static_cast<int>(origin.y);
+  const ImVec4 color = HoverMapHighlightColor();
+  canvas.DrawOutlineWithColor(x, y, kOverworldMapSize, kOverworldMapSize,
+                              color);
+  canvas.DrawOutlineWithColor(x + 1, y + 1, kOverworldMapSize - 2,
+                              kOverworldMapSize - 2, color);
+}
+
+std::string PropertiesWindowChain() {
+  ImGuiContext* imgui = ImGui::GetCurrentContext();
+  if (!imgui || !imgui->NavWindow) {
+    return {};
+  }
+  std::string chain;
+  for (ImGuiWindow* window = imgui->NavWindow; window;
+       window = window->ParentWindow) {
+    if (!window->Name) {
+      continue;
+    }
+    if (!chain.empty()) {
+      chain.push_back('\n');
+    }
+    chain += window->Name;
+  }
+  return chain;
+}
+
+bool PropertiesUiFocused() {
+  if (!ImGui::GetCurrentContext()) {
+    return false;
+  }
+  const ImGuiIO& io = ImGui::GetIO();
+  return PropertiesSurfaceIsFocused(
+      io.WantTextInput, ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup),
+      PropertiesWindowChain());
 }
 
 void SelectMapFallback(const CanvasNavigationContext& ctx,
@@ -139,10 +185,14 @@ std::optional<int> CanvasNavigationManager::TrackMapAtCanvasPosition(
     }
     hover_follow_suspended_at_.reset();
   }
-  if (hovered_map && ctx_.current_map && ctx_.current_map_lock &&
-      !*ctx_.current_map_lock && *ctx_.current_map != *hovered_map &&
+  // Hover highlights only. The pin still blocks respect_pin callers, and a
+  // focused properties panel is an extra stop so an open editor cannot be
+  // retargeted by a cursor that is still over the canvas.
+  if (hovered_map && HoverMayReplaceEditedMap(PropertiesUiFocused()) &&
+      ctx_.current_map && ctx_.current_map_lock && !*ctx_.current_map_lock &&
+      *ctx_.current_map != *hovered_map &&
       !(ctx_.is_dragging_entity && *ctx_.is_dragging_entity)) {
-    SelectMapForEditing(ctx_, callbacks_, *hovered_map, true);
+    SelectMapForEditing(ctx_, callbacks_, *hovered_map, /*respect_pin=*/true);
   }
   return hovered_map;
 }
@@ -180,7 +230,7 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
                   .c_str());
   }
 
-  // Unpinned selection follows the cursor in every editing mode.
+  // Hover builds and highlights. It does not change the edited map.
   const bool hovered_project_terrain =
       IsProjectTerrainMap(callbacks_, *hovered_map);
   const auto* hovered_model = ctx_.overworld->overworld_map(*hovered_map);
@@ -218,12 +268,8 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
     ctx_.ow_map_canvas->DrawOutline(static_cast<int>(origin.x),
                                     static_cast<int>(origin.y),
                                     kOverworldMapSize, kOverworldMapSize);
-    if (*hovered_map >= 0 && *hovered_map != current_highlighted_map) {
-      const ImVec2 hover_origin = layout.MapOrigin(*hovered_map);
-      ctx_.ow_map_canvas->DrawOutline(static_cast<int>(hover_origin.x),
-                                      static_cast<int>(hover_origin.y),
-                                      kOverworldMapSize, kOverworldMapSize);
-    }
+    DrawHoveredScreenHighlight(*ctx_.ow_map_canvas, layout, *hovered_map,
+                               current_highlighted_map);
     if (!hovered_project_terrain && callbacks_.ensure_map_texture) {
       callbacks_.ensure_map_texture(*hovered_map);
     }
@@ -287,6 +333,9 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
                                       kOverworldMapSize, kOverworldMapSize);
     }
   }
+
+  DrawHoveredScreenHighlight(*ctx_.ow_map_canvas, layout, *hovered_map,
+                             current_highlighted_map);
 
   // Ensure current map has texture created for rendering
   if (callbacks_.ensure_map_texture) {

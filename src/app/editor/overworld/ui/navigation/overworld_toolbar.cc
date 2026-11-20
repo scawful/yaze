@@ -303,9 +303,10 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   ImGui::SameLine(0, 2);
   const std::string pin_tip =
       current_map_lock
-          ? WithHint("Unpin map\nResume following the cursor",
-                     "overworld.toggle_lock")
-          : WithHint("Pin map\nKeep properties on this map while navigating",
+          ? WithHint(
+                "Unpin map\nClicks and keyboard navigation still change it",
+                "overworld.toggle_lock")
+          : WithHint("Pin map\nHold this map across world changes",
                      "overworld.toggle_lock");
   if (gui::ThemedIconButton(
           current_map_lock ? ICON_MD_PUSH_PIN : ICON_MD_GPS_FIXED,

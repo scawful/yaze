@@ -2886,8 +2886,8 @@ void OverworldEditor::SelectAdjacentMap(int dx, int dy) {
   }
   SelectMapForEditing(target, /*respect_pin=*/false);
   if (canvas_nav_) {
-    // Keep the keyboard choice until the mouse moves, then resume following
-    // the cursor (unless pinned).
+    // Hover does not replace this choice. Suspension still guards it if a
+    // caller later opts back into follow.
     canvas_nav_->SuspendHoverFollowUntilMouseMoves();
     canvas_nav_->CenterOnMap(target);
   }
@@ -2907,7 +2907,7 @@ void OverworldEditor::JumpToMap(int map_id) {
   }
   SelectMapForEditing(map_id, /*respect_pin=*/false);
   if (canvas_nav_) {
-    // Same as keyboard navigation: keep the choice until the mouse moves.
+    // Same as keyboard navigation: hover does not replace this choice.
     canvas_nav_->SuspendHoverFollowUntilMouseMoves();
     canvas_nav_->CenterOnMap(map_id);
   }
@@ -3254,7 +3254,8 @@ EditorContextSnapshot OverworldEditor::BuildContextSnapshot() const {
     snapshot.diagnostics.push_back({
         .id = "map_pinned",
         .severity = EditorContextDiagnosticSeverity::kInfo,
-        .message = "Map context is pinned; cursor hover will not replace it.",
+        .message = "Map context is pinned. World changes and other automatic "
+                   "switches stay on this map.",
     });
   }
   if (!selected_tile16_ids_.empty()) {

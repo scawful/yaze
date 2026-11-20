@@ -85,6 +85,15 @@ inline ImU32 TileUsageHighlightEdge() {
   return ImGui::ColorConvertFloat4ToU32(color);
 }
 
+// Screen under the cursor. The selected map keeps the canvas's white
+// outline; this uses the secondary selection token so the two stay distinct.
+inline ImVec4 HoverMapHighlightColor() {
+  ImVec4 color = gui::ConvertColorToImVec4(
+      gui::ThemeManager::Get().GetCurrentTheme().selection_secondary);
+  color.w = 0.95f;
+  return color;
+}
+
 // Zoom/pan constants - centralized for consistency across all zoom controls.
 // Zoom is multiplicative so a step feels the same at 20% and at 400%.
 // Wheel and trackpad use the smaller factor; toolbar +/- and keyboard zoom

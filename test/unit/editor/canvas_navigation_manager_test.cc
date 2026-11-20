@@ -90,28 +90,29 @@ class CanvasMapTrackingTest : public CanvasNavigationManagerTest {
   int hovered_map_ = -1;
 };
 
-TEST_F(CanvasMapTrackingTest, UnpinnedMapFollowsCursorInEveryEditMode) {
+TEST_F(CanvasMapTrackingTest, HoverTracksMapWithoutChangingEditedMap) {
   int screen = 1;
   for (auto mode :
        {EditingMode::MOUSE, EditingMode::DRAW_TILE, EditingMode::FILL_TILE}) {
     current_mode_ = mode;
     ASSERT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(screen * 512 + 8, 8)),
               screen);
-    EXPECT_EQ(current_map_, screen);
     EXPECT_EQ(hovered_map_, screen);
-    EXPECT_EQ(current_parent_, screen);
+    EXPECT_EQ(current_map_, 0);
+    EXPECT_EQ(current_parent_, 0);
     ++screen;
   }
 }
 
-TEST_F(CanvasMapTrackingTest, PinPreservesSelectionButHoverStillTracks) {
+TEST_F(CanvasMapTrackingTest, PinDoesNotBlockHoverHighlight) {
   current_map_lock_ = true;
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
   EXPECT_EQ(current_map_, 0);
   EXPECT_EQ(hovered_map_, 1);
   current_map_lock_ = false;
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
-  EXPECT_EQ(current_map_, 1);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(hovered_map_, 1);
 }
 
 TEST_F(CanvasMapTrackingTest, ExplicitClickSelectsHoveredMapThroughPin) {
@@ -131,66 +132,78 @@ TEST_F(CanvasMapTrackingTest, ExplicitClickSelectsHoveredMapThroughPin) {
   EXPECT_TRUE(current_map_lock_);  // The pin now holds the clicked map.
 }
 
-TEST_F(CanvasMapTrackingTest, EntityDragPreservesSelectionUntilRelease) {
+TEST_F(CanvasMapTrackingTest, EntityDragHoverDoesNotChangeEditedMap) {
   is_dragging_entity_ = true;
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
   EXPECT_EQ(current_map_, 0);
   EXPECT_EQ(hovered_map_, 1);
   is_dragging_entity_ = false;
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
-  EXPECT_EQ(current_map_, 1);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(hovered_map_, 1);
 }
 
-TEST_F(CanvasMapTrackingTest, RepeatedHoverDoesNotRepeatSelectionRefresh) {
+TEST_F(CanvasMapTrackingTest, RepeatedHoverDoesNotSelect) {
   int selections = 0;
-  callbacks_.select_map_for_editing = [&](int map, bool respect_pin) {
-    EXPECT_TRUE(respect_pin);
+  callbacks_.select_map_for_editing = [&](int map, bool) {
     ++selections;
     current_map_ = map;
   };
   manager_.Initialize(ctx_, callbacks_);
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
   manager_.TrackMapAtCanvasPosition(ImVec2(530, 8));
-  EXPECT_EQ(selections, 1);
+  EXPECT_EQ(selections, 0);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(hovered_map_, 1);
 }
 
 TEST_F(CanvasMapTrackingTest, ZoomedCoordinatesRespectWorldAndScreenEdges) {
   canvas_.set_global_scale(0.5f);
   current_world_ = 1;
-  manager_.TrackMapAtCanvasPosition(ImVec2(255.5f, 1));
-  EXPECT_EQ(current_map_, 0x40);
-  manager_.TrackMapAtCanvasPosition(ImVec2(256, 1));
-  EXPECT_EQ(current_map_, 0x41);
+  EXPECT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(255.5f, 1)), 0x40);
+  EXPECT_EQ(hovered_map_, 0x40);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(current_world_, 1);
+  EXPECT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(256, 1)), 0x41);
+  EXPECT_EQ(hovered_map_, 0x41);
+  EXPECT_EQ(current_map_, 0);
   current_world_ = 2;
-  manager_.TrackMapAtCanvasPosition(ImVec2(256, 256));
-  EXPECT_EQ(current_map_, 0x89);
+  EXPECT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(256, 256)), 0x89);
+  EXPECT_EQ(hovered_map_, 0x89);
+  EXPECT_EQ(current_map_, 0);
 }
 
-TEST_F(CanvasMapTrackingTest, ChildScreenKeepsPhysicalIdentityAndParentArea) {
+TEST_F(CanvasMapTrackingTest, ChildScreenClickSelectsPhysicalMapAndParent) {
   overworld_->mutable_overworld_map(9)->SetAsLargeMap(0, 3);
-  manager_.TrackMapAtCanvasPosition(ImVec2(520, 520));
-  EXPECT_EQ(current_map_, 9);
+  EXPECT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(520, 520)), 9);
   EXPECT_EQ(hovered_map_, 9);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(current_parent_, 0);
+  EXPECT_TRUE(manager_.SelectMapUnderCursor());
+  EXPECT_EQ(current_map_, 9);
   EXPECT_EQ(current_parent_, 0);
 }
 
 TEST_F(CanvasMapTrackingTest, InvalidCoordinatesClearHoverWithoutRetargeting) {
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
+  EXPECT_EQ(hovered_map_, 1);
+  EXPECT_EQ(current_map_, 0);
   for (auto pos :
        {ImVec2(-0.5f, 8), ImVec2(8, -0.5f), ImVec2(4096, 8), ImVec2(8, 4096),
         ImVec2(std::numeric_limits<float>::quiet_NaN(), 8)}) {
     EXPECT_FALSE(manager_.TrackMapAtCanvasPosition(pos));
     EXPECT_EQ(hovered_map_, -1);
-    EXPECT_EQ(current_map_, 1);
+    EXPECT_EQ(current_map_, 0);
   }
 }
 
 TEST_F(CanvasMapTrackingTest, UnallocatedSpecialWorldRowsDoNotSelectAMap) {
   current_world_ = 2;
-  manager_.TrackMapAtCanvasPosition(ImVec2(8, 8));
-  ASSERT_EQ(current_map_, 0x80);
+  EXPECT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(8, 8)), 0x80);
+  EXPECT_EQ(hovered_map_, 0x80);
+  EXPECT_EQ(current_map_, 0);
   EXPECT_FALSE(manager_.TrackMapAtCanvasPosition(ImVec2(8, 2048)));
-  EXPECT_EQ(current_map_, 0x80);
+  EXPECT_EQ(current_map_, 0);
   EXPECT_EQ(hovered_map_, -1);
 }
 
@@ -212,15 +225,15 @@ TEST_F(CanvasMapTrackingTest, ProjectTerrainTracksWithoutChangingRomSelection) {
     EXPECT_EQ(manager_.TrackMapAtCanvasPosition(
                   ImVec2((local % 8) * 256 + 4, (local / 8) * 256 + 4)),
               map);
-    EXPECT_EQ(current_map_, map);
-    EXPECT_EQ(current_parent_, map);
     EXPECT_EQ(hovered_map_, map);
+    EXPECT_EQ(current_map_, 0);
+    EXPECT_EQ(current_parent_, 0);
     EXPECT_EQ(overworld_->current_map_id(), 0x80);
     EXPECT_EQ(overworld_->overworld_map(map), nullptr);
   }
   current_map_lock_ = true;
   manager_.TrackMapAtCanvasPosition(ImVec2(4, 1028));
-  EXPECT_EQ(current_map_, 0xBF);
+  EXPECT_EQ(current_map_, 0);
   EXPECT_EQ(hovered_map_, 0xA0);
   EXPECT_TRUE(manager_.SelectMapUnderCursor());
   EXPECT_EQ(current_map_, 0xA0);
@@ -228,8 +241,9 @@ TEST_F(CanvasMapTrackingTest, ProjectTerrainTracksWithoutChangingRomSelection) {
 
   current_map_lock_ = false;
   manager_.TrackMapAtCanvasPosition(ImVec2(260, 4));
-  EXPECT_EQ(current_map_, 0x81);
-  EXPECT_EQ(overworld_->current_map_id(), 0x81);
+  EXPECT_EQ(hovered_map_, 0x81);
+  EXPECT_EQ(current_map_, 0xA0);
+  EXPECT_EQ(overworld_->current_map_id(), 0x80);
   EXPECT_EQ(overworld_->inspected_map_count(), 160);
 }
 
@@ -262,8 +276,12 @@ TEST_F(CanvasMapTrackingTest, ProjectTerrainHoverSkipsRomBuildAndTextures) {
     return id >= 0xA0 && id < 0xC0;
   };
   int texture_requests = 0;
-  callbacks_.ensure_map_texture = [&](int) {
+  int project_texture_requests = 0;
+  callbacks_.ensure_map_texture = [&](int id) {
     ++texture_requests;
+    if (id >= 0xA0 && id < 0xC0) {
+      ++project_texture_requests;
+    }
   };
   manager_.Initialize(ctx_, callbacks_);
   current_world_ = 2;
@@ -281,13 +299,17 @@ TEST_F(CanvasMapTrackingTest, ProjectTerrainHoverSkipsRomBuildAndTextures) {
     EXPECT_TRUE(manager_.CheckForCurrentMap().ok());
     if (frame == 2) {
       EXPECT_TRUE(canvas_.IsMouseHovering());
-      EXPECT_EQ(current_map_, 0xA0);
-      EXPECT_EQ(current_parent_, 0xA0);
+      EXPECT_EQ(hovered_map_, 0xA0);
+      EXPECT_EQ(current_map_, 0);
+      EXPECT_EQ(current_parent_, 0);
     }
     ImGui::End();
     ImGui::Render();
   }
-  EXPECT_EQ(texture_requests, 0);
+  // The selected ROM map may refresh. The project screen under the cursor
+  // must not, and hover must not build any ROM map.
+  EXPECT_EQ(project_texture_requests, 0);
+  EXPECT_GT(texture_requests, 0);
   EXPECT_EQ(overworld_->current_map_id(), 0x80);
   EXPECT_EQ(overworld_->overworld_maps().size(), 160u);
   for (const auto& map : overworld_->overworld_maps()) {
@@ -700,7 +722,7 @@ TEST(MapSelectClickTest, SelectToolReleaseNeedsCanvasOwnedPress) {
   EXPECT_TRUE(IsMapSelectClick(paint));
 }
 
-TEST_F(CanvasMapTrackingTest, UnifiedModeHoverSyncsWorldAndRejectsGutters) {
+TEST_F(CanvasMapTrackingTest, UnifiedModeHoverIdentifiesMapWithoutSelecting) {
   const OverworldCanvasLayout unified(OverworldCanvasLayoutMode::kUnified);
   callbacks_.canvas_layout = [&]() {
     return unified;
@@ -711,25 +733,38 @@ TEST_F(CanvasMapTrackingTest, UnifiedModeHoverSyncsWorldAndRejectsGutters) {
   ASSERT_EQ(
       manager_.TrackMapAtCanvasPosition(ImVec2(dw_pos.x + 16, dw_pos.y + 16)),
       0x45);
-  EXPECT_EQ(current_map_, 0x45);
-  EXPECT_EQ(current_world_, 1);
   EXPECT_EQ(hovered_map_, 0x45);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(current_world_, 0);
 
   const ImVec2 sp_pos = unified.MapOrigin(0x82);
   ASSERT_EQ(
       manager_.TrackMapAtCanvasPosition(ImVec2(sp_pos.x + 16, sp_pos.y + 16)),
       0x82);
-  EXPECT_EQ(current_map_, 0x82);
-  EXPECT_EQ(current_world_, 2);
   EXPECT_EQ(hovered_map_, 0x82);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(current_world_, 0);
 
   // Gutter and south-east quadrant yield nullopt without changing current_map_.
   EXPECT_FALSE(
       manager_.TrackMapAtCanvasPosition(ImVec2(4100, 100)).has_value());
   EXPECT_EQ(hovered_map_, -1);
-  EXPECT_EQ(current_map_, 0x82);
+  EXPECT_EQ(current_map_, 0);
   EXPECT_FALSE(
       manager_.TrackMapAtCanvasPosition(ImVec2(5000, 5000)).has_value());
+}
+
+TEST(MapHoverPolicyTest, HoverNeverReplacesTheEditedMap) {
+  EXPECT_FALSE(HoverMayReplaceEditedMap(false));
+  EXPECT_FALSE(HoverMayReplaceEditedMap(true));
+}
+
+TEST(MapHoverPolicyTest, PropertiesFocusIncludesPanelPopupAndText) {
+  EXPECT_TRUE(PropertiesSurfaceIsFocused(true, false, ""));
+  EXPECT_TRUE(PropertiesSurfaceIsFocused(false, true, "Overworld Canvas"));
+  EXPECT_TRUE(PropertiesSurfaceIsFocused(
+      false, false, "OverworldSidebar\nTune Map Properties"));
+  EXPECT_FALSE(PropertiesSurfaceIsFocused(false, false, "Overworld Canvas"));
 }
 
 }  // namespace
