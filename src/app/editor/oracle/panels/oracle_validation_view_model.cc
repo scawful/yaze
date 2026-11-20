@@ -14,7 +14,7 @@ std::string CurrentTimestamp() {
   const auto now = std::chrono::system_clock::now();
   const auto t = std::chrono::system_clock::to_time_t(now);
   char buf[32];
-  struct tm tm_utc {};
+  struct tm tm_utc{};
 #ifdef _WIN32
   gmtime_s(&tm_utc, &t);
 #else
@@ -63,6 +63,135 @@ std::vector<std::string> BuildPreflightArgs(const PreflightOptions& opts) {
     args.push_back("--report=" + opts.report_path);
   }
   return args;
+}
+
+std::vector<std::string> BuildDoctorArgs(const DoctorOptions& opts) {
+  std::vector<std::string> args;
+  if (!opts.project_path.empty()) {
+    args.push_back("--project=" + opts.project_path);
+  }
+  if (!opts.rom_path.empty()) {
+    args.push_back("--rom=" + opts.rom_path);
+  }
+  if (!opts.profile.empty()) {
+    args.push_back("--profile=" + opts.profile);
+  }
+  if (!opts.mode.empty()) {
+    args.push_back("--mode=" + opts.mode);
+  }
+  if (!opts.baseline_path.empty()) {
+    args.push_back("--baseline=" + opts.baseline_path);
+  }
+  if (!opts.code_folder.empty()) {
+    args.push_back("--code-folder=" + opts.code_folder);
+  }
+  if (opts.strict) {
+    args.push_back("--strict");
+  }
+  args.push_back("--format=json");
+  if (!opts.report_path.empty()) {
+    args.push_back("--report=" + opts.report_path);
+  }
+  return args;
+}
+
+namespace {
+
+DoctorFinding ParseDoctorFinding(const json& item, bool is_new) {
+  DoctorFinding finding;
+  finding.finding_key = item.value("finding_key", "");
+  finding.id = item.value("id", "");
+  finding.severity = item.value("severity", "");
+  finding.message = item.value("message", "");
+  finding.location = item.value("location", "");
+  finding.is_new = is_new;
+  if (item.contains("jump_target") && item["jump_target"].is_object()) {
+    const auto& jump = item["jump_target"];
+    finding.jump_target =
+        DoctorJumpTarget{jump.value("kind", ""), jump.value("id", -1),
+                         jump.value("x", -1), jump.value("y", -1)};
+  }
+  return finding;
+}
+
+std::vector<DoctorFinding> ParseFindingArray(const json& array, bool is_new) {
+  std::vector<DoctorFinding> findings;
+  if (!array.is_array()) {
+    return findings;
+  }
+  for (const auto& item : array) {
+    if (item.is_object()) {
+      findings.push_back(ParseDoctorFinding(item, is_new));
+    } else if (item.is_string()) {
+      json nested = json::parse(item.get<std::string>(), nullptr, false);
+      if (nested.is_object()) {
+        findings.push_back(ParseDoctorFinding(nested, is_new));
+      }
+    }
+  }
+  return findings;
+}
+
+}  // namespace
+
+absl::StatusOr<DoctorResult> ParseDoctorOutput(const std::string& json_str) {
+  const auto doc = json::parse(json_str, nullptr, false);
+  if (doc.is_discarded() || !doc.is_object()) {
+    return absl::InvalidArgumentError("ParseDoctorOutput: JSON parse failed");
+  }
+  const json* root = &doc;
+  if (!doc.contains("findings") && !doc.contains("suites")) {
+    for (auto it = doc.begin(); it != doc.end(); ++it) {
+      if (it.value().is_object() &&
+          (it.value().contains("findings") || it.value().contains("suites"))) {
+        root = &it.value();
+        break;
+      }
+    }
+  }
+
+  DoctorResult result;
+  result.ok = root->value("ok", false);
+  result.profile = root->value("profile", "");
+  result.mode = root->value("mode", "");
+  result.rom_sha256 = root->value("rom_sha256", "");
+  result.new_error_count = root->value("new_error_count", 0);
+  result.total_findings = root->value("total_findings", 0);
+  for (const auto& suite : root->value("suites", json::array())) {
+    if (!suite.is_object()) {
+      continue;
+    }
+    DoctorSuiteSummary summary;
+    summary.name = suite.value("name", "");
+    summary.status = suite.value("status", "");
+    summary.findings = suite.value("findings", 0);
+    summary.errors = suite.value("errors", 0);
+    summary.warnings = suite.value("warnings", 0);
+    summary.note = suite.value("note", "");
+    result.suites.push_back(std::move(summary));
+  }
+  result.findings =
+      ParseFindingArray(root->value("findings", json::array()), false);
+  result.new_findings =
+      ParseFindingArray(root->value("new_findings", json::array()), true);
+  result.baselined_findings = ParseFindingArray(
+      root->value("baselined_findings", json::array()), false);
+  for (const auto& item : root->value("resolved_findings", json::array())) {
+    if (item.is_object()) {
+      result.resolved_keys.push_back(item.value("finding_key", ""));
+    } else if (item.is_string()) {
+      result.resolved_keys.push_back(item.get<std::string>());
+    }
+  }
+  for (auto& finding : result.findings) {
+    for (const auto& fresh : result.new_findings) {
+      if (!finding.finding_key.empty() &&
+          finding.finding_key == fresh.finding_key) {
+        finding.is_new = true;
+      }
+    }
+  }
+  return result;
 }
 
 std::string BuildCliCommand(const std::string& command_name,

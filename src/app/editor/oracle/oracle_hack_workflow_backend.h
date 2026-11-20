@@ -18,7 +18,12 @@ class OracleHackWorkflowBackend : public workflow::HackWorkflowBackend,
       const oracle_validation::PreflightOptions& preflight_options,
       Rom* rom_context) const override;
 
-  core::HackManifest* ResolveManifest(project::YazeProject* project) const override;
+  oracle_validation::OracleRunResult RunDoctor(
+      const oracle_validation::DoctorOptions& options,
+      Rom* rom_context) const override;
+
+  core::HackManifest* ResolveManifest(
+      project::YazeProject* project) const override;
 
   std::optional<core::OracleProgressionState> GetProgressionState(
       const core::HackManifest& manifest) const override;

@@ -8,6 +8,7 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/core/content_registry.h"
 #include "app/editor/core/panel_registration.h"
+#include "app/editor/events/core_events.h"
 #include "app/editor/hack/workflow/hack_workflow_backend.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
@@ -243,9 +244,24 @@ void OracleValidationPanel::LaunchRun(oracle_validation::RunMode mode) {
   running_ = true;
   status_message_ = "Running...";
 
+  oracle_validation::DoctorOptions doctor_opts;
+  doctor_opts.rom_path = rom_path_;
+  doctor_opts.profile = doctor_profile_;
+  doctor_opts.mode = doctor_mode_;
+  doctor_opts.baseline_path = baseline_path_;
+  if (auto* project = ContentRegistry::Context::current_project()) {
+    doctor_opts.project_path = project->filepath;
+    if (!project->code_folder.empty()) {
+      doctor_opts.code_folder = project->GetAbsolutePath(project->code_folder);
+    }
+  }
+
   pending_ = std::async(std::launch::async, [mode, smoke_opts, preflight_opts,
-                                             rom_context]() {
+                                             doctor_opts, rom_context]() {
     if (auto* backend = ContentRegistry::Context::hack_validation_backend()) {
+      if (mode == oracle_validation::RunMode::kDoctor) {
+        return backend->RunDoctor(doctor_opts, rom_context);
+      }
       return backend->RunValidation(mode, smoke_opts, preflight_opts,
                                     rom_context);
     }
@@ -281,6 +297,25 @@ void OracleValidationPanel::DrawOptions() {
   ImGui::SameLine();
   ImGui::TextDisabled(tr("(e.g. 0x25,0x27)"));
 
+  ImGui::SeparatorText(tr("Doctor"));
+  const char* profiles[] = {"fast", "beta", "full"};
+  int profile_index = doctor_profile_ == "full"   ? 2
+                      : doctor_profile_ == "beta" ? 1
+                                                  : 0;
+  ImGui::SetNextItemWidth(120.0f);
+  if (ImGui::Combo(tr("Profile"), &profile_index, profiles, 3)) {
+    doctor_profile_ = profiles[profile_index];
+  }
+  ImGui::SameLine();
+  const char* modes[] = {"auto", "base", "built"};
+  int mode_index = doctor_mode_ == "built" ? 2 : doctor_mode_ == "base" ? 1 : 0;
+  ImGui::SetNextItemWidth(120.0f);
+  if (ImGui::Combo(tr("Mode"), &mode_index, modes, 3)) {
+    doctor_mode_ = modes[mode_index];
+  }
+  ImGui::SetNextItemWidth(280.0f);
+  ImGui::InputText(tr("Baseline"), &baseline_path_);
+
   ImGui::Checkbox(tr("Write report file"), &write_report_);
   if (write_report_) {
     ImGui::SetNextItemWidth(280.0f);
@@ -305,6 +340,10 @@ void OracleValidationPanel::DrawActionButtons() {
     if (ImGui::Button(tr("Run Oracle Preflight"))) {
       LaunchRun(oracle_validation::RunMode::kPreflight);
     }
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Run Doctor"))) {
+      LaunchRun(oracle_validation::RunMode::kDoctor);
+    }
   }
 
   if (running_) {
@@ -325,13 +364,15 @@ void OracleValidationPanel::DrawResults() {
   const auto& result = *last_result_;
 
   const char* mode_label =
-      result.mode == oracle_validation::RunMode::kPreflight
+      result.mode == oracle_validation::RunMode::kDoctor ? "Oracle Doctor"
+      : result.mode == oracle_validation::RunMode::kPreflight
           ? "Oracle Preflight"
           : (result.mode == oracle_validation::RunMode::kStrictReadiness
                  ? "Strict Readiness Smoke"
                  : "Structural Smoke");
   const bool overall_ok =
-      result.smoke.has_value()
+      result.doctor.has_value() ? result.doctor->ok
+      : result.smoke.has_value()
           ? result.smoke->ok
           : (result.preflight.has_value() && result.preflight->ok);
 
@@ -369,7 +410,88 @@ void OracleValidationPanel::DrawResults() {
   if (result.preflight.has_value()) {
     DrawPreflightCards(*result.preflight);
   }
+  if (result.doctor.has_value()) {
+    DrawDoctorResult(*result.doctor);
+  }
   DrawZ3dkArtifactSummary();
+}
+
+void OracleValidationPanel::JumpToFinding(
+    const oracle_validation::DoctorFinding& finding) {
+  if (!finding.jump_target.has_value()) {
+    return;
+  }
+  auto* bus = ContentRegistry::Context::event_bus();
+  if (bus == nullptr) {
+    return;
+  }
+  const auto& jump = *finding.jump_target;
+  if (jump.kind == "overworld") {
+    bus->Publish(JumpToMapRequestEvent::CreateAt(jump.id, jump.x, jump.y));
+  } else if (jump.kind == "dungeon") {
+    bus->Publish(JumpToRoomRequestEvent::Create(jump.id));
+  } else if (jump.kind == "message") {
+    bus->Publish(JumpToMessageRequestEvent::Create(jump.id));
+  }
+}
+
+void OracleValidationPanel::DrawDoctorResult(
+    const oracle_validation::DoctorResult& doctor) {
+  if (ImGui::CollapsingHeader(tr("Doctor Suites"),
+                              ImGuiTreeNodeFlags_DefaultOpen)) {
+    for (const auto& suite : doctor.suites) {
+      const bool failed = suite.status == "fail";
+      const bool skipped = suite.status == "skipped";
+      ImGui::TextColored(failed    ? kRed
+                         : skipped ? kGrey
+                                   : kGreen,
+                         "%s", suite.status.c_str());
+      ImGui::SameLine();
+      ImGui::Text("%s  %d findings  %d errors  %d warnings", suite.name.c_str(),
+                  suite.findings, suite.errors, suite.warnings);
+      if (!suite.note.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", suite.note.c_str());
+      }
+    }
+  }
+
+  const char* filters[] = {"All", "New Since Baseline"};
+  ImGui::SetNextItemWidth(180.0f);
+  ImGui::Combo(tr("Findings"), &finding_filter_, filters, 2);
+  const auto& rows =
+      finding_filter_ == 1 ? doctor.new_findings : doctor.findings;
+  if (ImGui::BeginTable("doctor_findings", 4,
+                        ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
+                        ImVec2(0.0f, 220.0f))) {
+    ImGui::TableSetupColumn(tr("Severity"), ImGuiTableColumnFlags_WidthFixed,
+                            70.0f);
+    ImGui::TableSetupColumn(tr("Key"), ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn(tr("Message"), ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn(tr("Jump"), ImGuiTableColumnFlags_WidthFixed,
+                            50.0f);
+    ImGui::TableHeadersRow();
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const auto& finding = rows[i];
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::TextUnformatted(finding.severity.c_str());
+      ImGui::TableSetColumnIndex(1);
+      ImGui::TextUnformatted(finding.finding_key.c_str());
+      ImGui::TableSetColumnIndex(2);
+      const std::string row_id = "##finding" + std::to_string(i);
+      if (ImGui::Selectable((finding.message + row_id).c_str(), false,
+                            ImGuiSelectableFlags_SpanAllColumns)) {
+        JumpToFinding(finding);
+      }
+      ImGui::TableSetColumnIndex(3);
+      if (finding.jump_target.has_value() &&
+          ImGui::SmallButton((std::string(tr("Go")) + row_id).c_str())) {
+        JumpToFinding(finding);
+      }
+    }
+    ImGui::EndTable();
+  }
 }
 
 void OracleValidationPanel::DrawSmokeCards(

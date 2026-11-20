@@ -214,6 +214,12 @@ class OutputFormatter {
   void AddArrayItem(const std::string& item);
 
   /**
+   * @brief Add an already-serialized JSON value to the current array.
+   * Unlike AddArrayItem, the text is not quoted or escaped.
+   */
+  void AddRawJsonArrayItem(const std::string& json);
+
+  /**
    * @brief Add a field whose value is already-serialized JSON (numbers,
    * nested arrays, null). Ignored in text mode.
    */

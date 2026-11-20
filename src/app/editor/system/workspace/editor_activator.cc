@@ -35,7 +35,11 @@ void EditorActivator::Initialize(const Dependencies& deps) {
 
     deps_.event_bus->Subscribe<JumpToMapRequestEvent>(
         [this](const JumpToMapRequestEvent& event) {
-          JumpToOverworldMap(event.map_id);
+          if (event.tile_x >= 0 && event.tile_y >= 0) {
+            JumpToOverworldTile(event.map_id, event.tile_x, event.tile_y);
+          } else {
+            JumpToOverworldMap(event.map_id);
+          }
         });
 
     deps_.event_bus->Subscribe<JumpToMessageRequestEvent>(
@@ -382,6 +386,18 @@ void EditorActivator::JumpToOverworldMap(int map_id) {
   // Use the editor's navigation path so graphics, viewport and hover-follow
   // state agree with the requested map, including startup --map requests.
   overworld->JumpToMap(map_id);
+}
+
+void EditorActivator::JumpToOverworldTile(int map_id, int tile_x, int tile_y) {
+  JumpToOverworldMap(map_id);
+  auto* editor_set =
+      deps_.get_current_editor_set ? deps_.get_current_editor_set() : nullptr;
+  if (editor_set == nullptr) {
+    return;
+  }
+  if (auto* overworld = editor_set->GetOverworldEditor()) {
+    overworld->LocateOverworldTile(map_id, tile_x, tile_y);
+  }
 }
 
 void EditorActivator::JumpToMessage(int message_id) {

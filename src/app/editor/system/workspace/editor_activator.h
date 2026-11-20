@@ -75,6 +75,7 @@ class EditorActivator {
    * @param map_id The ID of the overworld map to jump to
    */
   void JumpToOverworldMap(int map_id);
+  void JumpToOverworldTile(int map_id, int tile_x, int tile_y);
 
   /**
    * @brief Jump to a specific message ID in the Message editor.

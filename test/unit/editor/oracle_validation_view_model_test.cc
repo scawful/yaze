@@ -441,5 +441,66 @@ TEST(OracleValidationViewModelTest, ParseSmokeStrictReadinessTrueIsPopulated) {
   EXPECT_TRUE(*result->d3.ok);
 }
 
+TEST(OracleValidationViewModelTest, ParseDoctorOutputReadsObjectsAndSuites) {
+  const char* json = R"({
+    "profile": "fast",
+    "mode": "base",
+    "ok": false,
+    "rom_sha256": "abc",
+    "new_error_count": 1,
+    "total_findings": 2,
+    "suites": [
+      {"name": "message-doctor", "status": "pass", "findings": 1, "errors": 0, "warnings": 1}
+    ],
+    "findings": [
+      {"id": "box_line_too_wide", "severity": "warning", "message": "wide",
+       "finding_key": "message_doctor.box_line_too_wide.4.L1",
+       "jump_target": {"kind": "message", "id": 4, "x": -1, "y": -1}},
+      {"id": "coordinate_out_of_bounds", "severity": "error", "message": "oob",
+       "finding_key": "overworld.coordinate_out_of_bounds.exit.78",
+       "jump_target": {"kind": "overworld", "id": 136, "x": 8, "y": -15}}
+    ],
+    "new_findings": [
+      {"id": "coordinate_out_of_bounds", "severity": "error", "message": "oob",
+       "finding_key": "overworld.coordinate_out_of_bounds.exit.78",
+       "jump_target": {"kind": "overworld", "id": 136, "x": 8, "y": -15}}
+    ],
+    "baselined_findings": [],
+    "resolved_findings": [{"finding_key": "message_doctor.old"}]
+  })";
+
+  auto parsed = ParseDoctorOutput(json);
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  EXPECT_EQ(parsed->profile, "fast");
+  EXPECT_EQ(parsed->mode, "base");
+  EXPECT_FALSE(parsed->ok);
+  EXPECT_EQ(parsed->new_error_count, 1);
+  ASSERT_EQ(parsed->suites.size(), 1u);
+  EXPECT_EQ(parsed->suites[0].name, "message-doctor");
+  ASSERT_EQ(parsed->findings.size(), 2u);
+  EXPECT_TRUE(parsed->findings[1].is_new);
+  ASSERT_TRUE(parsed->findings[1].jump_target.has_value());
+  EXPECT_EQ(parsed->findings[1].jump_target->kind, "overworld");
+  EXPECT_EQ(parsed->findings[1].jump_target->id, 136);
+  EXPECT_EQ(parsed->findings[1].jump_target->x, 8);
+  ASSERT_EQ(parsed->resolved_keys.size(), 1u);
+  EXPECT_EQ(parsed->resolved_keys[0], "message_doctor.old");
+}
+
+TEST(OracleValidationViewModelTest, BuildDoctorArgsIncludesProfileAndBaseline) {
+  DoctorOptions opts;
+  opts.project_path = "Oracle.yazeproj";
+  opts.profile = "fast";
+  opts.mode = "base";
+  opts.baseline_path = "baseline.json";
+  auto args = BuildDoctorArgs(opts);
+  EXPECT_THAT(args, ::testing::Contains("--project=Oracle.yazeproj"));
+  EXPECT_THAT(args, ::testing::Contains("--profile=fast"));
+  EXPECT_THAT(args, ::testing::Contains("--mode=base"));
+  EXPECT_THAT(args, ::testing::Contains("--baseline=baseline.json"));
+  EXPECT_EQ(BuildCliCommand("oracle-doctor", args).find("z3ed oracle-doctor"),
+            0u);
+}
+
 }  // namespace
 }  // namespace yaze::editor::oracle_validation

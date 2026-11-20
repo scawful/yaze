@@ -35,6 +35,17 @@ class ValidationCapability {
       const oracle_validation::SmokeOptions& smoke_options,
       const oracle_validation::PreflightOptions& preflight_options,
       Rom* rom_context) const = 0;
+
+  virtual oracle_validation::OracleRunResult RunDoctor(
+      const oracle_validation::DoctorOptions& options, Rom* rom_context) const {
+    (void)options;
+    (void)rom_context;
+    oracle_validation::OracleRunResult result;
+    result.mode = oracle_validation::RunMode::kDoctor;
+    result.error_message = "Doctor is not available for this hack backend";
+    result.status_code = absl::StatusCode::kUnimplemented;
+    return result;
+  }
 };
 
 class ProgressionCapability {
