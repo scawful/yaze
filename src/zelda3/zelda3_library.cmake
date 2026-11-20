@@ -81,6 +81,7 @@ set(
   zelda3/overworld/overworld_grouping_preflight.cc
   zelda3/overworld/overworld_entrance.cc
   zelda3/overworld/overworld_exit.cc
+  zelda3/overworld/fly_locations.cc
   zelda3/overworld/overworld_item.cc
   zelda3/overworld/overworld_map.cc
   zelda3/overworld/overworld_upgrade_system.cc
