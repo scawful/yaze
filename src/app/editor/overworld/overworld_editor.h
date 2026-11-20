@@ -14,6 +14,7 @@
 #include "app/editor/overworld/canvas/canvas_navigation_manager.h"
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
+#include "app/editor/overworld/canvas/overworld_collision_overlay.h"
 #include "app/editor/overworld/core/interaction_coordinator.h"
 #include "app/editor/overworld/entity/entity_editing_target.h"
 #include "app/editor/overworld/entity/entity_insertion_request.h"
@@ -435,6 +436,22 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   }
   const FlightPathOverlay* flight_path_overlay() const {
     return flight_path_overlay_.get();
+  }
+  /// @brief Access the toggleable collision, record413 & seam audit overlay
+  OverworldCollisionOverlay* collision_overlay() {
+    return collision_overlay_.get();
+  }
+  const OverworldCollisionOverlay* collision_overlay() const {
+    return collision_overlay_.get();
+  }
+  /// @brief Apply an undoable map property edit from external inspector panels
+  absl::Status ApplyMapPropertyEdit(const OverworldPropertyEdit& edit) {
+    return ApplyOverworldPropertyEdit(edit, /*record_undo=*/true);
+  }
+  /// @brief Rebuild map properties and palette textures for an area panel
+  void RefreshAreaDisplay(int map_id) {
+    RefreshMapProperties(map_id);
+    (void)RefreshMapPalette(map_id);
   }
   absl::Status AlignFlightPathAnchorSprites(
       const zelda3::FlightPathSpot& spot,
@@ -1032,6 +1049,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   std::unique_ptr<OverworldSidebar> sidebar_;
   std::unique_ptr<OverworldEntityRenderer> entity_renderer_;
   std::unique_ptr<FlightPathOverlay> flight_path_overlay_;
+  std::unique_ptr<OverworldCollisionOverlay> collision_overlay_;
   std::unique_ptr<OverworldToolbar> toolbar_;
 
   // ===========================================================================

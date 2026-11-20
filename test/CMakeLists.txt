@@ -696,6 +696,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/overworld_editor_state_test.cc
     unit/zelda3/overworld_sprite_io_test.cc
     unit/zelda3/overworld_terrain_io_test.cc
+    unit/zelda3/overworld_collision_audit_test.cc
     unit/zelda3/overworld_flight_path_test.cc
     unit/zelda3/cutscene_shot_test.cc
     unit/zelda3/gfx_group_persistence_test.cc
@@ -742,6 +743,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/door_position_test.cc
     unit/zelda3/dungeon/room_object_encoding_test.cc
     unit/zelda3/custom_object_test.cc
+    unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
     unit/zelda3/dungeon/dungeon_tile_patterns_test.cc
@@ -976,6 +978,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/right_drawer_manager_test.cc)
 
   yaze_add_focused_test_target(yaze_test_focus_wall_profile
+    unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
     unit/cli/dungeon_wall_profile_commands_test.cc)

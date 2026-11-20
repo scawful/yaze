@@ -289,8 +289,32 @@ class Room {
   Room(const Room&) = delete;
   Room& operator=(const Room&) = delete;
 
+  enum class WallKitPreviewMode : uint8_t {
+    kAuto = 0,
+    kDisabled = 1,
+    kForcedProfile = 2,
+  };
+
   void LoadRoomGraphics(
       std::optional<uint8_t> entrance_blockset = std::nullopt);
+  // Read-only editor preview override for compiled WKPM wall-kit profiles.
+  // Never mutates ROM headers or compiled metadata.
+  void SetWallKitPreviewMode(WallKitPreviewMode mode,
+                             uint8_t forced_profile_id = 0) {
+    if (wall_kit_preview_mode_ != mode ||
+        forced_wall_kit_profile_id_ != forced_profile_id) {
+      wall_kit_preview_mode_ = mode;
+      forced_wall_kit_profile_id_ = forced_profile_id;
+      compiled_wall_profile_loaded_ = false;
+      MarkGraphicsDirty();
+    }
+  }
+  WallKitPreviewMode wall_kit_preview_mode() const {
+    return wall_kit_preview_mode_;
+  }
+  uint8_t forced_wall_kit_profile_id() const {
+    return forced_wall_kit_profile_id_;
+  }
   const absl::Status& compiled_wall_profile_status() const {
     return compiled_wall_profile_status_;
   }
@@ -1318,8 +1342,12 @@ class Room {
   uint8_t render_entrance_blockset_ = 0xFF;
   bool draw_item_indicators_ = true;
   bool compiled_wall_profile_loaded_ = false;
+  WallKitPreviewMode wall_kit_preview_mode_ = WallKitPreviewMode::kAuto;
+  uint8_t forced_wall_kit_profile_id_ = 0;
   std::optional<CompiledWallProfile> compiled_wall_profile_;
   absl::Status compiled_wall_profile_status_;
+  absl::StatusOr<std::optional<CompiledWallProfile>> ResolveActiveWallProfile()
+      const;
   uint8_t resolved_main_blockset_ = 0xFF;
   uint8_t spriteset_ = 0;
   uint8_t palette_ = 0;

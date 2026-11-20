@@ -356,13 +356,12 @@ DungeonWallKitMetadata::LookupObjectWords(const Rom& rom, uint8_t profile_id,
 }
 
 absl::StatusOr<std::optional<WallKitRoomProfile>>
-DungeonWallKitMetadata::ResolveRoom(
-    const Rom& rom, int room_id, std::optional<uint8_t> header_blockset) const {
-  auto profile_or = EffectiveProfileId(rom, room_id);
-  if (!profile_or.ok()) {
-    return profile_or.status();
+DungeonWallKitMetadata::ResolveProfile(
+    const Rom& rom, uint8_t profile_id,
+    std::optional<uint8_t> header_blockset) const {
+  if (profile_id > profile_count) {
+    return MalformedDescriptorError();
   }
-  const uint8_t profile_id = *profile_or;
 
   WallKitRoomProfile result;
   result.profile_id = profile_id;
@@ -432,6 +431,16 @@ DungeonWallKitMetadata::ResolveRoom(
   }
 
   return result;
+}
+
+absl::StatusOr<std::optional<WallKitRoomProfile>>
+DungeonWallKitMetadata::ResolveRoom(
+    const Rom& rom, int room_id, std::optional<uint8_t> header_blockset) const {
+  auto profile_or = EffectiveProfileId(rom, room_id);
+  if (!profile_or.ok()) {
+    return profile_or.status();
+  }
+  return ResolveProfile(rom, *profile_or, header_blockset);
 }
 
 }  // namespace yaze::zelda3

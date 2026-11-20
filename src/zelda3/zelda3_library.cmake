@@ -10,6 +10,7 @@ set(
   zelda3/dungeon/chest_edit.cc
   zelda3/dungeon/custom_collision.cc
   zelda3/dungeon/custom_object.cc
+  zelda3/dungeon/dungeon_room_diagnostics.cc
   zelda3/dungeon/dungeon_tile_patterns.cc
   zelda3/dungeon/dungeon_wall_kit_metadata.cc
   zelda3/dungeon/dungeon_wall_profile.cc
@@ -79,6 +80,7 @@ set(
   zelda3/overworld/overworld_layout.cc
   zelda3/overworld/overworld.cc
   zelda3/overworld/overworld_allocation.cc
+  zelda3/overworld/overworld_collision_audit.cc
   zelda3/overworld/overworld_grouping_preflight.cc
   zelda3/overworld/overworld_entrance.cc
   zelda3/overworld/overworld_exit.cc

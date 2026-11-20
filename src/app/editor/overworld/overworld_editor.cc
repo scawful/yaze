@@ -279,6 +279,7 @@ void OverworldEditor::Initialize() {
   entity_renderer_ = std::make_unique<OverworldEntityRenderer>(
       &overworld_, &ow_map_canvas_, &sprite_previews_);
   flight_path_overlay_ = std::make_unique<FlightPathOverlay>();
+  collision_overlay_ = std::make_unique<OverworldCollisionOverlay>();
 
   sidebar_->SetRenameLabelCallback(
       [this](const std::string& type, int id, const std::string& label) {
@@ -2822,6 +2823,9 @@ absl::Status OverworldEditor::Clear() {
   lyra_canvas_.Reset();
   if (flight_path_overlay_) {
     flight_path_overlay_->Reset();
+  }
+  if (collision_overlay_) {
+    collision_overlay_->InvalidateCache();
   }
   pending_tile16_selection_after_gfx_.reset();
   lyra_loaded_rom_sha1_.clear();

@@ -383,6 +383,13 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       editor_->entity_renderer_->ResetHoveredEntity();
     }
 
+    // Draw toggleable overworld collision, record413, seam & entrance overlay.
+    if (editor_->collision_overlay_ && editor_->collision_overlay_->visible()) {
+      editor_->collision_overlay_->Draw(
+          canvas_rt, layout, editor_->current_world_, editor_->current_map_,
+          editor_->overworld_, editor_->rom_);
+    }
+
     // Draw toggleable overworld flight-path overlay and handle direct drags.
     bool flight_path_consumed_input = false;
     if (editor_->flight_path_overlay_ &&

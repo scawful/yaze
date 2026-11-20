@@ -102,6 +102,13 @@ struct DungeonWallKitMetadata {
   absl::StatusOr<std::optional<std::vector<uint16_t>>> LookupObjectWords(
       const Rom& rom, uint8_t profile_id, uint16_t object_id) const;
 
+  // Resolves the complete read-only render profile for an explicit 1-based
+  // `profile_id` (or 0 for vanilla with optional kit high-palette mask from
+  // `header_blockset`). Enables live read-only profile auditioning in the UI.
+  absl::StatusOr<std::optional<WallKitRoomProfile>> ResolveProfile(
+      const Rom& rom, uint8_t profile_id,
+      std::optional<uint8_t> header_blockset = std::nullopt) const;
+
   // Resolves the complete read-only render profile for `room_id`. The optional
   // current (possibly unsaved) `header_blockset` can select a kit high-palette
   // mask even when the room has no compiled profile binding.

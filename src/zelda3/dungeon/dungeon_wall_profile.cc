@@ -28,6 +28,19 @@ absl::StatusOr<std::optional<CompiledWallProfile>> ReadCompiledWallProfile(
   return (*metadata)->ResolveRoom(rom, room, header_blockset);
 }
 
+absl::StatusOr<std::optional<CompiledWallProfile>> ReadCompiledWallProfileById(
+    const Rom& rom, uint8_t profile_id,
+    std::optional<uint8_t> header_blockset) {
+  auto metadata = LoadWallKitMetadata(rom);
+  if (!metadata.ok()) {
+    return metadata.status();
+  }
+  if (!metadata->has_value()) {
+    return std::nullopt;
+  }
+  return (*metadata)->ResolveProfile(rom, profile_id, header_blockset);
+}
+
 namespace {
 
 using Json = nlohmann::json;

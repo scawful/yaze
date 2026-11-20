@@ -32,6 +32,13 @@ absl::StatusOr<std::optional<CompiledWallProfile>> ReadCompiledWallProfile(
     const Rom& rom, int room,
     std::optional<uint8_t> header_blockset = std::nullopt);
 
+// Resolves a specific compiled WKPM v1 / WSR1 profile ID (1..profile_count) for
+// read-only editor previewing. Passing 0 resolves only an optional kit mask
+// from `header_blockset`.
+absl::StatusOr<std::optional<CompiledWallProfile>> ReadCompiledWallProfileById(
+    const Rom& rom, uint8_t profile_id,
+    std::optional<uint8_t> header_blockset = std::nullopt);
+
 inline constexpr size_t kWallProfileMaxSourceBytes = 1024 * 1024;
 inline constexpr size_t kWallProfileMaxProfiles = 128;
 inline constexpr size_t kWallProfileMaxPatterns = 128;

@@ -996,6 +996,26 @@ void Room::RestoreMetadataSnapshot(const MetadataSnapshot& snapshot) {
   }
 }
 
+absl::StatusOr<std::optional<CompiledWallProfile>>
+Room::ResolveActiveWallProfile() const {
+  if (!rom_ || !rom_->is_loaded()) {
+    return std::optional<CompiledWallProfile>(std::nullopt);
+  }
+  switch (wall_kit_preview_mode_) {
+    case WallKitPreviewMode::kDisabled:
+      return std::optional<CompiledWallProfile>(std::nullopt);
+    case WallKitPreviewMode::kForcedProfile:
+      return ReadCompiledWallProfileById(*rom_, forced_wall_kit_profile_id_,
+                                         blockset_);
+    case WallKitPreviewMode::kAuto:
+    default:
+      if (room_id_ < 0 || room_id_ >= kNumberOfRooms) {
+        return std::optional<CompiledWallProfile>(std::nullopt);
+      }
+      return ReadCompiledWallProfile(*rom_, room_id_, blockset_);
+  }
+}
+
 uint8_t Room::EffectiveBlockset() const {
   if (compiled_wall_profile_loaded_) {
     return compiled_wall_profile_ && compiled_wall_profile_->blockset !=
@@ -1003,12 +1023,10 @@ uint8_t Room::EffectiveBlockset() const {
                ? compiled_wall_profile_->blockset
                : blockset_;
   }
-  if (rom_ && rom_->is_loaded() && room_id_ >= 0 && room_id_ < kNumberOfRooms) {
-    const auto compiled = ReadCompiledWallProfile(*rom_, room_id_, blockset_);
-    if (compiled.ok() && compiled->has_value() &&
-        (*compiled)->blockset != DungeonWallKitMetadata::kNoOverride) {
-      return (*compiled)->blockset;
-    }
+  const auto compiled = ResolveActiveWallProfile();
+  if (compiled.ok() && compiled->has_value() &&
+      (*compiled)->blockset != DungeonWallKitMetadata::kNoOverride) {
+    return (*compiled)->blockset;
   }
   return blockset_;
 }
@@ -1027,8 +1045,8 @@ int Room::ResolveDungeonPaletteId() const {
                                       DungeonWallKitMetadata::kNoOverride) {
       override_palette = compiled_wall_profile_->palette;
     }
-  } else if (rom_->is_loaded() && room_id_ >= 0 && room_id_ < kNumberOfRooms) {
-    const auto compiled = ReadCompiledWallProfile(*rom_, room_id_, blockset_);
+  } else {
+    const auto compiled = ResolveActiveWallProfile();
     if (compiled.ok() && compiled->has_value() &&
         (*compiled)->palette != DungeonWallKitMetadata::kNoOverride) {
       override_palette = (*compiled)->palette;
@@ -1073,10 +1091,7 @@ void Room::LoadRoomGraphics(std::optional<uint8_t> entrance_blockset) {
 
   // Header-only Room fixtures have no ROM capability. Initialized render
   // requests still decode and refuse malformed compiled metadata.
-  const auto compiled =
-      rom_ && rom_->is_loaded()
-          ? ReadCompiledWallProfile(*rom_, room_id_, blockset_)
-          : absl::StatusOr<std::optional<CompiledWallProfile>>(std::nullopt);
+  const auto compiled = ResolveActiveWallProfile();
   compiled_wall_profile_loaded_ = true;
   compiled_wall_profile_status_ = compiled.status();
   compiled_wall_profile_ = compiled.ok() ? *compiled : std::nullopt;

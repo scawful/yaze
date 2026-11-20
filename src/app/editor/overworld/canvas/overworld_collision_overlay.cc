@@ -1,0 +1,246 @@
+#include "app/editor/overworld/canvas/overworld_collision_overlay.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "absl/strings/str_format.h"
+#include "imgui/imgui.h"
+#include "zelda3/overworld/overworld.h"
+
+namespace yaze::editor {
+namespace {
+
+ImU32 ColorForCategory(zelda3::OverworldCollisionCategory cat, float alpha) {
+  const float a = std::clamp(alpha, 0.05f, 0.90f);
+  switch (cat) {
+    case zelda3::OverworldCollisionCategory::kWalkable:
+      return ImGui::ColorConvertFloat4ToU32(
+          ImVec4(0.18f, 0.80f, 0.32f, a * 0.65f));
+    case zelda3::OverworldCollisionCategory::kStairs:
+      return ImGui::ColorConvertFloat4ToU32(
+          ImVec4(0.08f, 0.92f, 0.96f, std::min(0.85f, a * 1.6f)));
+    case zelda3::OverworldCollisionCategory::kShallowWater:
+      return ImGui::ColorConvertFloat4ToU32(ImVec4(0.25f, 0.68f, 0.98f, a));
+    case zelda3::OverworldCollisionCategory::kDeepWater:
+      return ImGui::ColorConvertFloat4ToU32(ImVec4(0.10f, 0.34f, 0.88f, a));
+    case zelda3::OverworldCollisionCategory::kRoughWater:
+      return ImGui::ColorConvertFloat4ToU32(
+          ImVec4(0.06f, 0.22f, 0.72f, std::min(0.85f, a * 1.35f)));
+    case zelda3::OverworldCollisionCategory::kLedge:
+      return ImGui::ColorConvertFloat4ToU32(ImVec4(0.95f, 0.72f, 0.14f, a));
+    case zelda3::OverworldCollisionCategory::kPit:
+      return ImGui::ColorConvertFloat4ToU32(
+          ImVec4(0.68f, 0.16f, 0.86f, std::min(0.85f, a * 1.35f)));
+    case zelda3::OverworldCollisionCategory::kInteractive:
+      return ImGui::ColorConvertFloat4ToU32(ImVec4(0.96f, 0.88f, 0.24f, a));
+    case zelda3::OverworldCollisionCategory::kSolid:
+      return ImGui::ColorConvertFloat4ToU32(ImVec4(0.88f, 0.22f, 0.22f, a));
+    case zelda3::OverworldCollisionCategory::kUnknown:
+    default:
+      return ImGui::ColorConvertFloat4ToU32(
+          ImVec4(0.55f, 0.55f, 0.55f, a * 0.5f));
+  }
+}
+
+}  // namespace
+
+const zelda3::OverworldMapCollisionAudit&
+OverworldCollisionOverlay::GetOrComputeAudit(const zelda3::Overworld& overworld,
+                                             const Rom* rom, int map_id) {
+  auto it = audit_cache_.find(map_id);
+  if (it != audit_cache_.end()) {
+    return it->second;
+  }
+  auto inserted = audit_cache_.emplace(
+      map_id, zelda3::AuditOverworldMapCollision(overworld, rom, map_id));
+  return inserted.first->second;
+}
+
+void OverworldCollisionOverlay::DrawMapAudit(
+    ImDrawList* draw_list, ImVec2 map_screen_origin, float scale,
+    const zelda3::OverworldMapCollisionAudit& audit) const {
+  if (!audit.valid) {
+    return;
+  }
+
+  const float tile_px = 16.0f * scale;
+  const float quad_px = 8.0f * scale;
+  const ImU32 stairs_border = IM_COL32(0, 255, 255, 240);
+  const ImU32 r413_border = IM_COL32(255, 214, 48, 240);
+
+  for (int ty = 0; ty < 32; ++ty) {
+    for (int tx = 0; tx < 32; ++tx) {
+      const auto& cell = audit.Cell(tx, ty);
+      const float x0 = map_screen_origin.x + tx * tile_px;
+      const float y0 = map_screen_origin.y + ty * tile_px;
+
+      bool has_stairs = false;
+      for (int q = 0; q < 4; ++q) {
+        const auto cat = cell.quad_categories[static_cast<size_t>(q)];
+        if (cat == zelda3::OverworldCollisionCategory::kStairs) {
+          has_stairs = true;
+        }
+        if (show_heatmap_) {
+          const float qx = x0 + (q & 1) * quad_px;
+          const float qy = y0 + ((q >> 1) & 1) * quad_px;
+          draw_list->AddRectFilled(ImVec2(qx, qy),
+                                   ImVec2(qx + quad_px, qy + quad_px),
+                                   ColorForCategory(cat, opacity_));
+        }
+      }
+
+      if (show_stairs_highlight_ && has_stairs) {
+        draw_list->AddRect(ImVec2(x0 + 0.5f, y0 + 0.5f),
+                           ImVec2(x0 + tile_px - 0.5f, y0 + tile_px - 0.5f),
+                           stairs_border, 0.0f, std::max(1.5f, scale));
+      }
+
+      if (show_record413_markers_ && cell.has_semantic_override) {
+        draw_list->AddRect(ImVec2(x0 + 1.0f, y0 + 1.0f),
+                           ImVec2(x0 + tile_px - 1.0f, y0 + tile_px - 1.0f),
+                           r413_border, 0.0f, std::max(1.5f, scale));
+        const float tri = std::max(3.5f, 4.0f * scale);
+        draw_list->AddTriangleFilled(ImVec2(x0 + tile_px - tri, y0 + 1.0f),
+                                     ImVec2(x0 + tile_px - 1.0f, y0 + 1.0f),
+                                     ImVec2(x0 + tile_px - 1.0f, y0 + tri),
+                                     r413_border);
+      }
+    }
+  }
+
+  // Highlight 4-edge neighbor seam mismatches with bright red edge bars.
+  if (show_seam_mismatches_) {
+    const ImU32 seam_col = IM_COL32(255, 42, 42, 245);
+    const float bar = std::max(3.0f, 3.5f * scale);
+    for (const auto& m : audit.seam_mismatches) {
+      const float x0 = map_screen_origin.x + m.local_tx * tile_px;
+      const float y0 = map_screen_origin.y + m.local_ty * tile_px;
+      switch (m.direction) {
+        case zelda3::OverworldSeamDirection::kNorth:
+          draw_list->AddRectFilled(ImVec2(x0, y0),
+                                   ImVec2(x0 + tile_px, y0 + bar), seam_col);
+          break;
+        case zelda3::OverworldSeamDirection::kSouth:
+          draw_list->AddRectFilled(ImVec2(x0, y0 + tile_px - bar),
+                                   ImVec2(x0 + tile_px, y0 + tile_px),
+                                   seam_col);
+          break;
+        case zelda3::OverworldSeamDirection::kWest:
+          draw_list->AddRectFilled(ImVec2(x0, y0),
+                                   ImVec2(x0 + bar, y0 + tile_px), seam_col);
+          break;
+        case zelda3::OverworldSeamDirection::kEast:
+          draw_list->AddRectFilled(ImVec2(x0 + tile_px - bar, y0),
+                                   ImVec2(x0 + tile_px, y0 + tile_px),
+                                   seam_col);
+          break;
+      }
+    }
+  }
+
+  // Draw entrance/exit standing-tile audit pins.
+  if (show_endpoint_pins_) {
+    for (const auto& ep : audit.endpoint_audits) {
+      const float cx = map_screen_origin.x + (ep.local_tx + 0.5f) * tile_px;
+      const float cy = map_screen_origin.y + (ep.local_ty + 0.5f) * tile_px;
+      const float radius = std::max(5.0f, 6.5f * scale);
+      const ImU32 ring =
+          ep.blocked ? IM_COL32(255, 48, 48, 255) : IM_COL32(48, 235, 110, 235);
+      const ImU32 fill =
+          ep.blocked ? IM_COL32(200, 20, 20, 140) : IM_COL32(20, 140, 60, 95);
+      draw_list->AddCircleFilled(ImVec2(cx, cy), radius, fill);
+      draw_list->AddCircle(ImVec2(cx, cy), radius, ring, 0,
+                           std::max(1.8f, 2.0f * scale));
+      if (ep.blocked) {
+        draw_list->AddText(ImVec2(cx - 3.0f, cy - 6.0f),
+                           IM_COL32(255, 255, 255, 255), "!");
+      }
+    }
+  }
+}
+
+void OverworldCollisionOverlay::Draw(const gui::CanvasRuntime& rt,
+                                     const OverworldCanvasLayout& layout,
+                                     int current_world, int current_map_id,
+                                     const zelda3::Overworld& overworld,
+                                     const Rom* rom) {
+  if (!visible_ || rt.draw_list == nullptr || !overworld.is_loaded()) {
+    return;
+  }
+
+  const float scale = std::max(0.01f, rt.scale);
+  const ImVec2 base_screen(rt.canvas_p0.x + rt.scrolling.x,
+                           rt.canvas_p0.y + rt.scrolling.y);
+
+  const int max_maps = overworld.inspected_map_count();
+  auto draw_one_map = [&](int map_id) {
+    if (map_id < 0 || map_id >= max_maps) {
+      return;
+    }
+    if (layout.IsSingleWorld() &&
+        OverworldCanvasLayout::WorldForMap(map_id) != current_world) {
+      return;
+    }
+    const ImVec2 map_origin_1x = layout.MapOrigin(map_id);
+    const ImVec2 screen_origin(base_screen.x + map_origin_1x.x * scale,
+                               base_screen.y + map_origin_1x.y * scale);
+    const auto& audit = GetOrComputeAudit(overworld, rom, map_id);
+    DrawMapAudit(rt.draw_list, screen_origin, scale, audit);
+  };
+
+  if (current_map_only_) {
+    draw_one_map(current_map_id);
+  } else {
+    const int world_start =
+        layout.IsSingleWorld() ? current_world * kOverworldMapsPerWorld : 0;
+    const int world_end =
+        layout.IsSingleWorld()
+            ? std::min(max_maps, world_start + kOverworldMapsPerWorld)
+            : max_maps;
+    for (int map_id = world_start; map_id < world_end; ++map_id) {
+      if (overworld.overworld_map(map_id) != nullptr) {
+        draw_one_map(map_id);
+      }
+    }
+  }
+
+  // Hover inspection tooltip for exact quadrant TileTypes and record413 status.
+  if (show_hover_tooltip_ && rt.hovered) {
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const ImVec2 canvas_1x((mouse.x - base_screen.x) / scale,
+                           (mouse.y - base_screen.y) / scale);
+    const auto hovered_map = layout.MapAt(canvas_1x, current_world, max_maps);
+    if (hovered_map.has_value() &&
+        (!current_map_only_ || *hovered_map == current_map_id)) {
+      const ImVec2 map_origin = layout.MapOrigin(*hovered_map);
+      const int tx =
+          static_cast<int>(std::floor((canvas_1x.x - map_origin.x) / 16.0f));
+      const int ty =
+          static_cast<int>(std::floor((canvas_1x.y - map_origin.y) / 16.0f));
+      if (tx >= 0 && tx < 32 && ty >= 0 && ty < 32) {
+        const auto& audit = GetOrComputeAudit(overworld, rom, *hovered_map);
+        if (audit.valid) {
+          const auto& cell = audit.Cell(tx, ty);
+          if (ImGui::BeginTooltip()) {
+            ImGui::Text("Map $%02X (%d, %d)  |  Tile16 $%03X", *hovered_map, tx,
+                        ty, cell.tile16_id);
+            if (cell.has_semantic_override) {
+              ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.20f, 1.0f),
+                                 "OOSOW192 record413 page-local override");
+            }
+            constexpr const char* kQuadNames[4] = {"TL", "TR", "BL", "BR"};
+            for (int q = 0; q < 4; ++q) {
+              ImGui::Text("  %s: $%02X (%s)", kQuadNames[q],
+                          cell.quad_tile_types[static_cast<size_t>(q)],
+                          zelda3::OverworldCollisionCategoryName(
+                              cell.quad_categories[static_cast<size_t>(q)]));
+            }
+            ImGui::EndTooltip();
+          }
+        }
+      }
+    }
+  }
+}
+
+}  // namespace yaze::editor

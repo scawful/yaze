@@ -459,5 +459,115 @@ TEST_F(ScratchWorkspaceFileTest, RemovedFileAndNonFileTargetsRemainProtected) {
   EXPECT_TRUE(std::filesystem::is_directory(path_));
 }
 
+TEST(ScratchWorkspaceTest, LabelsPatternsAndTile16RoundTripInVersion2) {
+  ScratchWorkspace workspace;
+  ASSERT_TRUE(workspace.Rename("Lyra Sea Shoreline").ok());
+  ASSERT_TRUE(
+      workspace.Stamp({3, 2, {0x024, 0x025, 0x026, 0x034, 0x035, 0x036}}, 2, 1)
+          .ok());
+  ASSERT_TRUE(workspace
+                  .SetPageMetadata(ScratchWorkspace::ParseTagsCsv(
+                                       "lyra_sea, sand_grass, lyra_sea"),
+                                   "Keep >= 2 tiles between inner sand/grass "
+                                   "corners on Crescent Island")
+                  .ok());
+
+  ScratchTileLabel tile_lbl;
+  tile_lbl.tile_id = 0x024;
+  tile_lbl.name = "sand_grass_nw_outer";
+  tile_lbl.category = "transition";
+  tile_lbl.tags = {"sand", "grass"};
+  tile_lbl.notes = "North-west sand to grass outer corner";
+  tile_lbl.source_map = 0xA0;
+  ASSERT_TRUE(workspace.SetTileLabel(tile_lbl).ok());
+
+  ScratchPatternAnnotation pat;
+  pat.name = "crescent_beach_nw_bend";
+  pat.role = "corner";
+  pat.x = 2;
+  pat.y = 1;
+  pat.width = 3;
+  pat.height = 2;
+  pat.tags = {"crescent_island", "shoreline"};
+  pat.notes = "Never place inner corner adjacent to water edge";
+  auto pat_id = workspace.AddPattern(pat);
+  ASSERT_TRUE(pat_id.ok()) << pat_id.status();
+
+  const auto hits = workspace.PatternsAtCell(3, 2);
+  ASSERT_EQ(hits.size(), 1u);
+  EXPECT_EQ(hits[0]->name, "crescent_beach_nw_bend");
+
+  const auto pat_brush = workspace.current().PatternAsBrush(*hits[0]);
+  EXPECT_EQ(pat_brush.width, 3);
+  EXPECT_EQ(pat_brush.height, 2);
+  EXPECT_EQ(pat_brush.tile_ids,
+            (std::vector<int>{0x024, 0x025, 0x026, 0x034, 0x035, 0x036}));
+
+  // Serialize keeps version == 2 and round-trips all metadata cleanly.
+  const std::string serialized = workspace.Serialize();
+  const auto parsed_json = nlohmann::json::parse(serialized);
+  EXPECT_EQ(parsed_json["version"], 2);
+
+  ScratchWorkspace reopened;
+  ASSERT_TRUE(reopened.Parse(serialized).ok());
+  EXPECT_TRUE(reopened.state() == workspace.state());
+  ASSERT_NE(reopened.FindTileLabel(0x024), nullptr);
+  EXPECT_EQ(reopened.FindTileLabel(0x024)->name, "sand_grass_nw_outer");
+  ASSERT_NE(reopened.FindPattern(*pat_id), nullptr);
+  EXPECT_EQ(reopened.FindPattern(*pat_id)->notes,
+            "Never place inner corner adjacent to water edge");
+}
+
+TEST_F(ScratchWorkspaceFileTest, ExportsAndImportsAgentPatternBook) {
+  ScratchWorkspace workspace;
+  ASSERT_TRUE(workspace.Rename("Sand Grass Reference").ok());
+  ASSERT_TRUE(workspace.Stamp({2, 2, {0x041, 0x042, 0x051, 0x052}}, 0, 0).ok());
+
+  ScratchTileLabel l1;
+  l1.tile_id = 0x041;
+  l1.name = "sand_grass_tl";
+  l1.category = "transition";
+  ASSERT_TRUE(workspace.SetTileLabel(l1).ok());
+
+  ScratchPatternAnnotation pat;
+  pat.name = "sand_grass_2x2_corner";
+  pat.role = "corner";
+  pat.x = 0;
+  pat.y = 0;
+  pat.width = 2;
+  pat.height = 2;
+  pat.notes = "Canonical 2x2 sand-to-grass corner";
+  ASSERT_TRUE(workspace.AddPattern(pat).ok());
+
+  const auto book_path = directory_ / "scratch_patterns.json";
+  ASSERT_TRUE(workspace.ExportPatternBook(book_path).ok());
+
+  std::ifstream in(book_path);
+  const auto json = nlohmann::json::parse(in);
+  EXPECT_EQ(json["schema"], "yaze.overworld_pattern_book.v1");
+  EXPECT_EQ(json["tile16_labels"]["0x041"]["name"], "sand_grass_tl");
+  ASSERT_EQ(json["patterns"].size(), 1u);
+  EXPECT_EQ(json["patterns"][0]["name"], "sand_grass_2x2_corner");
+  EXPECT_EQ(json["patterns"][0]["tiles_hex"][0][0], "0x041");
+  EXPECT_EQ(json["patterns"][0]["tile_legend"]["0x041"],
+            "sand_grass_tl [transition]");
+
+  // Import into a fresh workspace merges labels, layout, and pattern cleanly.
+  ScratchWorkspace fresh;
+  ASSERT_TRUE(fresh.ImportPatternBook(book_path).ok());
+  ASSERT_NE(fresh.FindTileLabel(0x041), nullptr);
+  EXPECT_EQ(fresh.FindTileLabel(0x041)->name, "sand_grass_tl");
+  bool found_page = false;
+  for (const auto& p : fresh.state().pages) {
+    if (p.name == "Sand Grass Reference") {
+      found_page = true;
+      ASSERT_EQ(p.patterns.size(), 1u);
+      EXPECT_EQ(p.patterns[0].name, "sand_grass_2x2_corner");
+      EXPECT_EQ(p.tile_data[1][1], 0x052);
+    }
+  }
+  EXPECT_TRUE(found_page);
+}
+
 }  // namespace
 }  // namespace yaze::editor
