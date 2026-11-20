@@ -377,6 +377,17 @@ void OverworldEditor::Initialize() {
   toolbar_->on_set_layout_mode = [this](OverworldCanvasLayoutMode mode) {
     SetCanvasLayoutMode(mode);
   };
+  if (dependencies_.user_settings) {
+    unified_world_visibility_ = OverworldWorldVisibility::FromMask(
+        dependencies_.user_settings->prefs().overworld_unified_world_mask);
+  }
+  toolbar_->get_unified_worlds = [this]() {
+    return unified_world_visibility_;
+  };
+  toolbar_->on_set_unified_worlds =
+      [this](OverworldWorldVisibility visibility) {
+        SetUnifiedWorldVisibility(visibility);
+      };
   toolbar_->on_toggle_overlay_preview = [this]() {
     show_overlay_preview_ = !show_overlay_preview_;
   };
@@ -1172,6 +1183,7 @@ void OverworldEditor::SelectMapForEditing(int map_id, bool respect_pin) {
   if (map_id < 0 || map_id >= DisplayedMapCount()) {
     return;
   }
+  EnsureUnifiedWorldVisible(OverworldCanvasLayout::WorldForMap(map_id));
   const bool project_terrain = IsProjectTerrainMap(map_id);
   const auto* map = overworld_.overworld_map(map_id);
   if (!project_terrain && !map) {
@@ -2897,6 +2909,7 @@ void OverworldEditor::JumpToMap(int map_id) {
   if (map_id < 0 || map_id >= DisplayedMapCount()) {
     return;
   }
+  EnsureUnifiedWorldVisible(OverworldCanvasLayout::WorldForMap(map_id));
   if (!overworld_.is_loaded()) {
     set_current_map(map_id);
     return;

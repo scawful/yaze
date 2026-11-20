@@ -790,6 +790,9 @@ void CanvasNavigationManager::ScrollToWorldBlock(int world) {
   }
   const OverworldCanvasLayout layout = LayoutFor(callbacks_);
   const int clamped_world = std::clamp(world, 0, kOverworldWorldCount - 1);
+  if (layout.IsUnified() && !layout.IsWorldVisible(clamped_world)) {
+    return;
+  }
   if (layout.IsSingleWorld()) {
     CenterOnMap(OverworldCanvasLayout::WorldStartMap(clamped_world));
     return;
@@ -798,7 +801,10 @@ void CanvasNavigationManager::ScrollToWorldBlock(int world) {
   const float block_fit = std::min(viewport_size_.x / kOverworldWorldBlockPx,
                                    viewport_size_.y / kOverworldWorldBlockPx);
   if (scale < block_fit * 0.9f) {
-    scale = std::clamp(block_fit, kOverworldMinZoom, kOverworldMaxZoom);
+    // Unified overview zoom is allowed down to the layout floor, so scrolling
+    // to a block does not snap a 2% view back to the single-world 10% minimum.
+    const float min_zoom = kUnifiedOverworldMinZoomFloor;
+    scale = std::clamp(block_fit, min_zoom, kOverworldMaxZoom);
     ctx_.ow_map_canvas->set_global_scale(scale);
   }
   const ImVec2 block = layout.BlockOrigin(clamped_world);

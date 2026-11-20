@@ -5,8 +5,11 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/overworld/canvas/canvas_navigation_manager.h"
+#include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/system/session/user_settings.h"
 #include "app/gui/canvas/canvas_usage_tracker.h"
 #include "imgui/imgui.h"
+#include "util/i18n/tr.h"
 
 namespace yaze::editor {
 
@@ -40,13 +43,10 @@ void OverworldEditor::CenterOverworldView() {
 }
 
 OverworldCanvasLayout OverworldEditor::GetCanvasLayout() const {
-  return OverworldCanvasLayout(canvas_layout_mode_);
+  return OverworldCanvasLayout(canvas_layout_mode_, unified_world_visibility_);
 }
 
-void OverworldEditor::SetCanvasLayoutMode(OverworldCanvasLayoutMode mode) {
-  if (canvas_layout_mode_ == mode) {
-    return;
-  }
+void OverworldEditor::SuspendCanvasInteraction() {
   FinalizePaintOperation();
   if (tile_painting_) {
     tile_painting_->SuspendCanvasGestures();
@@ -61,11 +61,69 @@ void OverworldEditor::SetCanvasLayoutMode(OverworldCanvasLayoutMode mode) {
   if (canvas_renderer_) {
     canvas_renderer_->CancelEntityDrag();
   }
+}
+
+void OverworldEditor::PersistUnifiedWorldVisibility() {
+  if (!dependencies_.user_settings) {
+    return;
+  }
+  auto& prefs = dependencies_.user_settings->prefs();
+  const int mask = unified_world_visibility_.Mask();
+  if (prefs.overworld_unified_world_mask == mask) {
+    return;
+  }
+  prefs.overworld_unified_world_mask = mask;
+  const absl::Status status = dependencies_.user_settings->Save();
+  if (!status.ok() && dependencies_.toast_manager) {
+    dependencies_.toast_manager->Show(
+        tr("Could not save which overworld worlds are visible"),
+        ToastType::kWarning);
+  }
+}
+
+void OverworldEditor::SetUnifiedWorldVisibility(
+    OverworldWorldVisibility visibility) {
+  visibility = OverworldWorldVisibility::FromMask(visibility.Mask());
+  if (visibility == unified_world_visibility_) {
+    return;
+  }
+  if (IsUnifiedCanvas()) {
+    SuspendCanvasInteraction();
+  }
+  unified_world_visibility_ = visibility;
+  PersistUnifiedWorldVisibility();
+  if (IsUnifiedCanvas() &&
+      !visibility.IsVisible(
+          OverworldCanvasLayout::ClampedWorldForMap(current_map_))) {
+    SwitchToWorldUnified(visibility.FirstVisible());
+  }
+}
+
+void OverworldEditor::EnsureUnifiedWorldVisible(int world) {
+  if (!IsUnifiedCanvas()) {
+    return;
+  }
+  const int clamped = std::clamp(world, 0, kOverworldWorldCount - 1);
+  if (unified_world_visibility_.IsVisible(clamped)) {
+    return;
+  }
+  SetUnifiedWorldVisibility(unified_world_visibility_.WithWorld(clamped, true));
+}
+
+void OverworldEditor::SetCanvasLayoutMode(OverworldCanvasLayoutMode mode) {
+  if (canvas_layout_mode_ == mode) {
+    return;
+  }
+  SuspendCanvasInteraction();
 
   if (mode == OverworldCanvasLayoutMode::kUnified) {
     pre_unified_scale_ = std::clamp(ow_map_canvas_.global_scale(),
                                     kOverworldMinZoom, kOverworldMaxZoom);
     canvas_layout_mode_ = mode;
+    if (!unified_world_visibility_.IsVisible(
+            OverworldCanvasLayout::ClampedWorldForMap(current_map_))) {
+      SwitchToWorldUnified(unified_world_visibility_.FirstVisible());
+    }
     if (canvas_nav_) {
       canvas_nav_->ZoomToFit();
     }
@@ -88,6 +146,7 @@ void OverworldEditor::ScrollToWorldBlock(int world) {
 
 void OverworldEditor::SwitchToWorldUnified(int world) {
   const int clamped_world = std::clamp(world, 0, kOverworldWorldCount - 1);
+  EnsureUnifiedWorldVisible(clamped_world);
   const int world_start = OverworldCanvasLayout::WorldStartMap(clamped_world);
   if (world_start >= DisplayedMapCount()) {
     return;

@@ -44,6 +44,14 @@ float SanitizeFontGlobalScale(float scale) {
   return std::clamp(scale, kMinFontGlobalScale, kMaxFontGlobalScale);
 }
 
+// Bits 0/1/2 are Light, Dark/Abyss, and Special. An empty mask is not a view.
+int SanitizeOverworldWorldMask(int mask) {
+  if (mask < 1 || mask > 7) {
+    return 7;
+  }
+  return mask;
+}
+
 absl::Status EnsureParentDirectory(const std::filesystem::path& path) {
   auto parent = path.parent_path();
   if (parent.empty()) {
@@ -446,6 +454,9 @@ absl::Status LoadPreferencesFromIni(const std::filesystem::path& path,
     } else if (key == "dungeon_inspector_side") {
       prefs->dungeon_inspector_side =
           (val == "left") ? std::string("left") : std::string("right");
+    } else if (key == "overworld_unified_world_mask") {
+      prefs->overworld_unified_world_mask = SanitizeOverworldWorldMask(
+          to_int(val, prefs->overworld_unified_world_mask));
     }
     // Status Bar
     else if (key == "show_status_bar") {
@@ -606,6 +617,8 @@ absl::Status SavePreferencesToIni(const std::filesystem::path& path,
     ss << "sidebar_context_collapsed." << category << "=1\n";
   }
   ss << "dungeon_inspector_side=" << prefs.dungeon_inspector_side << "\n";
+  ss << "overworld_unified_world_mask=" << prefs.overworld_unified_world_mask
+     << "\n";
 
   // Status Bar
   ss << "show_status_bar=" << (prefs.show_status_bar ? 1 : 0) << "\n";
@@ -991,6 +1004,8 @@ absl::Status LoadPreferencesFromJson(const std::filesystem::path& path,
           e.value("dungeon_inspector_side", prefs->dungeon_inspector_side);
       prefs->dungeon_inspector_side = (side == "left") ? "left" : "right";
     }
+    prefs->overworld_unified_world_mask = SanitizeOverworldWorldMask(e.value(
+        "overworld_unified_world_mask", prefs->overworld_unified_world_mask));
   }
 
   if (root.contains("performance")) {
@@ -1305,6 +1320,7 @@ absl::Status SavePreferencesToJson(const std::filesystem::path& path,
       {"backup_before_save", prefs.backup_before_save},
       {"default_editor", prefs.default_editor},
       {"dungeon_inspector_side", prefs.dungeon_inspector_side},
+      {"overworld_unified_world_mask", prefs.overworld_unified_world_mask},
   };
 
   root["performance"] = {
