@@ -32,6 +32,13 @@ TEST(FlyLocationLayerTest, MarkerUsesMapOriginInsideTheMap) {
   EXPECT_TRUE(same_world.visible);
   EXPECT_EQ(same_world.x, dark.x);
   EXPECT_EQ(same_world.y, dark.y);
+
+  const OverworldCanvasLayout unified_without_dark(
+      OverworldCanvasLayoutMode::kUnified,
+      OverworldWorldVisibility::FromMask(
+          OverworldWorldVisibility::kLightBit |
+          OverworldWorldVisibility::kSpecialBit));
+  EXPECT_FALSE(FlyMarkerCanvasPoint(unified_without_dark, dark, 0).visible);
 }
 
 TEST(FlyLocationLayerTest, LabelUsesOneBasedPin) {

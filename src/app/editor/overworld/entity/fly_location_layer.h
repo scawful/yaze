@@ -52,6 +52,9 @@ inline FlyMarkerPoint FlyMarkerCanvasPoint(const OverworldCanvasLayout& layout,
   if (!layout.IsUnified() && world != current_world) {
     return point;
   }
+  if (layout.IsUnified() && !layout.IsWorldVisible(world)) {
+    return point;
+  }
   const int local_x =
       location.x -
       OverworldCanvasLayout::GridX(location.map_id) * kOverworldMapSizePx;
