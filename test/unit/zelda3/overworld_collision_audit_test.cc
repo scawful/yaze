@@ -1,6 +1,7 @@
 #include "zelda3/overworld/overworld_collision_audit.h"
 
 #include <array>
+#include <filesystem>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -116,6 +117,84 @@ TEST(OverworldCollisionAuditTest, DetectsSeamsStairsAndBlockedEndpoints) {
   maps->special_world[7 * 32 + 17][1 * 32 + 0] = 0;
   const auto repaired = AuditOverworldMapCollision(overworld, nullptr, 0x8F);
   EXPECT_TRUE(repaired.seam_mismatches.empty());
+}
+
+TEST(OverworldCollisionAuditTest, CustomRuleSetOverridesSeamTogglesAndJson) {
+  auto rules = OverworldCollisionRuleSet::Default();
+  EXPECT_EQ(rules.CustomOverrideCount(), 0);
+  EXPECT_EQ(rules.Classify(0x00), OverworldCollisionCategory::kWalkable);
+  EXPECT_EQ(rules.Classify(0x6E), OverworldCollisionCategory::kRoughWater);
+
+  // Override TileType $6E -> kWalkable and $01 -> kStairs, adjust a color, and
+  // enable water<->solid seam warnings.
+  rules.tile_type_table[0x6E] = OverworldCollisionCategory::kWalkable;
+  rules.tile_type_table[0x01] = OverworldCollisionCategory::kStairs;
+  rules.flag_water_vs_solid = true;
+  rules.category_colors[static_cast<size_t>(
+      OverworldCollisionCategory::kStairs)] = {0.2f, 0.9f, 0.4f, 0.85f};
+  EXPECT_EQ(rules.CustomOverrideCount(), 2);
+
+  // Round-trip through JSON text and disk file.
+  const std::string json_text = rules.Serialize();
+  auto parsed = OverworldCollisionRuleSet::Parse(json_text);
+  ASSERT_TRUE(parsed.ok()) << parsed.status().message();
+  EXPECT_EQ(parsed->CustomOverrideCount(), 2);
+  EXPECT_EQ(parsed->Classify(0x6E), OverworldCollisionCategory::kWalkable);
+  EXPECT_EQ(parsed->Classify(0x01), OverworldCollisionCategory::kStairs);
+  EXPECT_TRUE(parsed->flag_water_vs_solid);
+  EXPECT_TRUE(parsed->flag_walkable_vs_solid);
+  EXPECT_FLOAT_EQ(parsed->category_colors[static_cast<size_t>(
+                      OverworldCollisionCategory::kStairs)][1],
+                  0.9f);
+
+  const auto tmp_path = std::filesystem::temp_directory_path() /
+                        "yaze_test_ow_collision_rules.json";
+  ASSERT_TRUE(rules.SaveToFile(tmp_path).ok());
+  auto loaded = OverworldCollisionRuleSet::LoadFromFile(tmp_path);
+  std::error_code rm_ec;
+  std::filesystem::remove(tmp_path, rm_ec);
+  ASSERT_TRUE(loaded.ok()) << loaded.status().message();
+  EXPECT_EQ(loaded->Classify(0x6E), OverworldCollisionCategory::kWalkable);
+  EXPECT_TRUE(loaded->flag_water_vs_solid);
+
+  // Verify AuditOverworldMapCollision honors custom TileType rules and seam
+  // toggles on a Light World map ($00 <-> $08 north/south boundary).
+  Rom rom;
+  Overworld overworld(&rom);
+  auto* tt = overworld.mutable_all_tiles_types();
+  tt->fill(0x01);
+  (*tt)[1] = 0x08;  // Deep water
+  (*tt)[2] = 0x01;  // Solid (default)
+  (*tt)[3] = 0x6E;  // Rough water (default), overridden to Walkable
+
+  auto* t16 = overworld.mutable_tiles16();
+  t16->resize(8);
+  (*t16)[0] = MakeUniformTile16(1);  // Deep water
+  (*t16)[1] = MakeUniformTile16(2);  // Solid
+  (*t16)[2] = MakeUniformTile16(3);  // $6E
+
+  auto* maps = overworld.mutable_map_tiles();
+  maps->light_world.assign(256, std::vector<uint16_t>(256, 1));
+  // Place deep water on map $00 south edge (5, 31) against solid on map $08
+  // north edge (5, 0), plus a $6E tile inside map $00 at (3, 3).
+  maps->light_world[5][31] = 0;
+  maps->light_world[3][3] = 2;
+
+  // By default flag_water_vs_solid is false so coastlines stay quiet.
+  const auto default_audit =
+      AuditOverworldMapCollision(overworld, nullptr, 0x00);
+  ASSERT_TRUE(default_audit.valid);
+  EXPECT_TRUE(default_audit.seam_mismatches.empty());
+  EXPECT_EQ(default_audit.walkable_tiles, 0);
+
+  auto custom = OverworldCollisionRuleSet::Default();
+  custom.tile_type_table[0x6E] = OverworldCollisionCategory::kWalkable;
+  custom.flag_water_vs_solid = true;
+  const auto custom_audit =
+      AuditOverworldMapCollision(overworld, nullptr, 0x00, custom);
+  ASSERT_TRUE(custom_audit.valid);
+  EXPECT_EQ(custom_audit.seam_mismatches.size(), 1u);
+  EXPECT_EQ(custom_audit.walkable_tiles, 1);
 }
 
 }  // namespace

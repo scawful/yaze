@@ -2,47 +2,56 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 
 #include "absl/strings/str_format.h"
+#include "core/project.h"
 #include "imgui/imgui.h"
 #include "zelda3/overworld/overworld.h"
 
 namespace yaze::editor {
 namespace {
 
-ImU32 ColorForCategory(zelda3::OverworldCollisionCategory cat, float alpha) {
-  const float a = std::clamp(alpha, 0.05f, 0.90f);
-  switch (cat) {
-    case zelda3::OverworldCollisionCategory::kWalkable:
-      return ImGui::ColorConvertFloat4ToU32(
-          ImVec4(0.18f, 0.80f, 0.32f, a * 0.65f));
-    case zelda3::OverworldCollisionCategory::kStairs:
-      return ImGui::ColorConvertFloat4ToU32(
-          ImVec4(0.08f, 0.92f, 0.96f, std::min(0.85f, a * 1.6f)));
-    case zelda3::OverworldCollisionCategory::kShallowWater:
-      return ImGui::ColorConvertFloat4ToU32(ImVec4(0.25f, 0.68f, 0.98f, a));
-    case zelda3::OverworldCollisionCategory::kDeepWater:
-      return ImGui::ColorConvertFloat4ToU32(ImVec4(0.10f, 0.34f, 0.88f, a));
-    case zelda3::OverworldCollisionCategory::kRoughWater:
-      return ImGui::ColorConvertFloat4ToU32(
-          ImVec4(0.06f, 0.22f, 0.72f, std::min(0.85f, a * 1.35f)));
-    case zelda3::OverworldCollisionCategory::kLedge:
-      return ImGui::ColorConvertFloat4ToU32(ImVec4(0.95f, 0.72f, 0.14f, a));
-    case zelda3::OverworldCollisionCategory::kPit:
-      return ImGui::ColorConvertFloat4ToU32(
-          ImVec4(0.68f, 0.16f, 0.86f, std::min(0.85f, a * 1.35f)));
-    case zelda3::OverworldCollisionCategory::kInteractive:
-      return ImGui::ColorConvertFloat4ToU32(ImVec4(0.96f, 0.88f, 0.24f, a));
-    case zelda3::OverworldCollisionCategory::kSolid:
-      return ImGui::ColorConvertFloat4ToU32(ImVec4(0.88f, 0.22f, 0.22f, a));
-    case zelda3::OverworldCollisionCategory::kUnknown:
-    default:
-      return ImGui::ColorConvertFloat4ToU32(
-          ImVec4(0.55f, 0.55f, 0.55f, a * 0.5f));
-  }
+ImU32 ColorForCategory(const zelda3::OverworldCollisionRuleSet& rules,
+                       zelda3::OverworldCollisionCategory cat, float opacity) {
+  const auto& c = rules.category_colors[static_cast<size_t>(cat)];
+  const float a = std::clamp(opacity * c[3], 0.05f, 0.92f);
+  return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0], c[1], c[2], a));
 }
 
 }  // namespace
+
+void OverworldCollisionOverlay::SyncRulesWithProject(
+    const project::YazeProject* project) {
+  std::string candidate;
+  if (project != nullptr && project->project_opened()) {
+    if (!project->code_folder.empty()) {
+      candidate = (std::filesystem::path(project->code_folder) / "Data" /
+                   "overworld" / "collision_rules.json")
+                      .string();
+    } else if (!project->filepath.empty()) {
+      candidate = (std::filesystem::path(project->filepath).parent_path() /
+                   "collision_rules.json")
+                      .string();
+    }
+  }
+  if (candidate == bound_project_rules_path_) {
+    return;
+  }
+  bound_project_rules_path_ = candidate;
+  rules_path_ = candidate;
+  if (!candidate.empty()) {
+    std::error_code ec;
+    if (std::filesystem::exists(candidate, ec)) {
+      if (auto loaded = zelda3::OverworldCollisionRuleSet::LoadFromFile(
+              std::filesystem::path(candidate));
+          loaded.ok()) {
+        rules_ = std::move(*loaded);
+        InvalidateCache();
+      }
+    }
+  }
+}
 
 const zelda3::OverworldMapCollisionAudit&
 OverworldCollisionOverlay::GetOrComputeAudit(const zelda3::Overworld& overworld,
@@ -52,7 +61,8 @@ OverworldCollisionOverlay::GetOrComputeAudit(const zelda3::Overworld& overworld,
     return it->second;
   }
   auto inserted = audit_cache_.emplace(
-      map_id, zelda3::AuditOverworldMapCollision(overworld, rom, map_id));
+      map_id,
+      zelda3::AuditOverworldMapCollision(overworld, rom, map_id, rules_));
   return inserted.first->second;
 }
 
@@ -85,7 +95,7 @@ void OverworldCollisionOverlay::DrawMapAudit(
           const float qy = y0 + ((q >> 1) & 1) * quad_px;
           draw_list->AddRectFilled(ImVec2(qx, qy),
                                    ImVec2(qx + quad_px, qy + quad_px),
-                                   ColorForCategory(cat, opacity_));
+                                   ColorForCategory(rules_, cat, opacity_));
         }
       }
 

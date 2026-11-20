@@ -2,10 +2,20 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <span>
+#include <system_error>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
+#include "nlohmann/json.hpp"
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
 #include "zelda3/common.h"
@@ -14,9 +24,120 @@
 namespace yaze::zelda3 {
 namespace {
 
+using OrderedJson = nlohmann::ordered_json;
+
+constexpr const char* kCollisionRulesSchema =
+    "yaze.overworld_collision_rules.v1";
 constexpr int kTilesPerAxis = 32;
 constexpr int kMapsPerWorld = 0x40;
 constexpr int kGridCols = 8;
+
+constexpr std::array<const char*, kOverworldCollisionCategoryCount>
+    kCategoryKeys = {
+        "walkable", "stairs", "shallow_water", "deep_water", "rough_water",
+        "ledge",    "pit",    "interactive",   "solid",      "unknown",
+};
+
+constexpr std::array<std::array<float, 4>, kOverworldCollisionCategoryCount>
+    kDefaultCategoryColors = {{
+        {0.18f, 0.80f, 0.32f, 0.65f},  // kWalkable
+        {0.08f, 0.92f, 0.96f, 1.00f},  // kStairs
+        {0.25f, 0.68f, 0.98f, 1.00f},  // kShallowWater
+        {0.10f, 0.34f, 0.88f, 1.00f},  // kDeepWater
+        {0.06f, 0.22f, 0.72f, 1.00f},  // kRoughWater
+        {0.95f, 0.72f, 0.14f, 1.00f},  // kLedge
+        {0.68f, 0.16f, 0.86f, 1.00f},  // kPit
+        {0.96f, 0.88f, 0.24f, 1.00f},  // kInteractive
+        {0.88f, 0.22f, 0.22f, 1.00f},  // kSolid
+        {0.55f, 0.55f, 0.55f, 0.50f},  // kUnknown
+    }};
+
+std::optional<OverworldCollisionCategory> ParseCategoryKey(
+    std::string_view key) {
+  const std::string lower =
+      absl::AsciiStrToLower(absl::StripAsciiWhitespace(key));
+  for (size_t i = 0; i < kCategoryKeys.size(); ++i) {
+    if (lower == kCategoryKeys[i]) {
+      return static_cast<OverworldCollisionCategory>(i);
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<uint8_t> ParseHexByteKey(std::string_view text) {
+  std::string s(absl::StripAsciiWhitespace(text));
+  if (s.empty()) {
+    return std::nullopt;
+  }
+  int base = 10;
+  if (s.size() >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    base = 16;
+    s = s.substr(2);
+  } else if (s[0] == '$') {
+    base = 16;
+    s = s.substr(1);
+  }
+  if (s.empty()) {
+    return std::nullopt;
+  }
+  try {
+    size_t used = 0;
+    const long long val = std::stoll(s, &used, base);
+    if (used != s.size() || val < 0 || val > 0xFF) {
+      return std::nullopt;
+    }
+    return static_cast<uint8_t>(val);
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+absl::Status AtomicWriteRuleFile(const std::filesystem::path& path,
+                                 std::string_view contents) {
+  std::error_code ec;
+  if (!path.parent_path().empty()) {
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec) {
+      return absl::InternalError(
+          absl::StrFormat("Could not create directory '%s': %s",
+                          path.parent_path().string(), ec.message()));
+    }
+  }
+  static std::atomic<uint64_t> seq{0};
+  const auto tmp = path.parent_path() / (path.filename().string() +
+                                         ".yaze-tmp." + std::to_string(seq++));
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      return absl::InternalError(
+          absl::StrFormat("Could not open temp file '%s'", tmp.string()));
+    }
+    out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+    out.flush();
+    if (!out) {
+      out.close();
+      std::filesystem::remove(tmp, ec);
+      return absl::InternalError(
+          absl::StrFormat("Failed writing '%s'", tmp.string()));
+    }
+  }
+#if defined(_WIN32)
+  if (!MoveFileExW(tmp.c_str(), path.c_str(),
+                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    std::filesystem::remove(tmp, ec);
+    return absl::InternalError(
+        absl::StrFormat("Failed to replace '%s'", path.string()));
+  }
+#else
+  std::filesystem::rename(tmp, path, ec);
+  if (ec) {
+    std::filesystem::remove(tmp, ec);
+    return absl::InternalError(absl::StrFormat("Failed to replace '%s': %s",
+                                               path.string(), ec.message()));
+  }
+#endif
+  return absl::OkStatus();
+}
 
 bool ResolveTileTypesForMap(const Overworld& overworld, int map_id,
                             std::array<uint8_t, kNumTileTypes>* out) {
@@ -57,11 +178,11 @@ const OverworldBlockset& WorldBlockset(const OverworldMapTiles& tiles,
   return tiles.special_world;
 }
 
-// Evaluates a single cell on `map_id` at local Tile16 coords (local_tx, local_ty).
 bool EvaluateCell(const Overworld& overworld, const OverworldBlockset& blockset,
                   int map_id, int local_tx, int local_ty,
                   const std::array<uint8_t, kNumTileTypes>& tile_types,
                   const std::set<uint16_t>& record413_ids,
+                  const OverworldCollisionRuleSet& rules,
                   OverworldTileCollisionCell* out) {
   const int local_index = map_id % kMapsPerWorld;
   const int map_col = local_index % kGridCols;
@@ -90,7 +211,7 @@ bool EvaluateCell(const Overworld& overworld, const OverworldBlockset& blockset,
   for (size_t q = 0; q < 4; ++q) {
     const uint8_t tt = tile_types[qids[q] & 0x1FFu];
     out->quad_tile_types[q] = tt;
-    out->quad_categories[q] = ClassifyOverworldTileType(tt);
+    out->quad_categories[q] = rules.Classify(tt);
   }
   return true;
 }
@@ -128,7 +249,6 @@ bool IsHardBlockedCategory(OverworldCollisionCategory c) {
 bool IsTileBlockedForEndpoint(const OverworldTileCollisionCell& cell,
                               bool is_hole) {
   if (is_hole) {
-    // Holes/pits intentionally sit on pit or interactive tiles.
     return false;
   }
   int passable = 0;
@@ -154,7 +274,190 @@ bool IsTileBlockedForEndpoint(const OverworldTileCollisionCell& cell,
   return hard_blocked >= 3 || (passable == 0 && interactive == 0);
 }
 
+bool SeamIsMismatch(OverworldCollisionCategory lcat,
+                    OverworldCollisionCategory ncat,
+                    const OverworldCollisionRuleSet& rules) {
+  const bool l_foot = (lcat == OverworldCollisionCategory::kWalkable ||
+                       lcat == OverworldCollisionCategory::kStairs);
+  const bool n_foot = (ncat == OverworldCollisionCategory::kWalkable ||
+                       ncat == OverworldCollisionCategory::kStairs);
+  const bool l_block = IsHardBlockedCategory(lcat);
+  const bool n_block = IsHardBlockedCategory(ncat);
+  if (rules.flag_walkable_vs_solid &&
+      ((l_foot && n_block) || (l_block && n_foot))) {
+    return true;
+  }
+  if (rules.flag_water_vs_solid && ((IsWaterCategory(lcat) && n_block) ||
+                                    (l_block && IsWaterCategory(ncat)))) {
+    return true;
+  }
+  if (rules.flag_ledge_mismatches &&
+      ((lcat == OverworldCollisionCategory::kLedge && n_block) ||
+       (l_block && ncat == OverworldCollisionCategory::kLedge))) {
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
+
+OverworldCollisionRuleSet OverworldCollisionRuleSet::Default() {
+  OverworldCollisionRuleSet rules;
+  rules.ResetDefaults();
+  return rules;
+}
+
+void OverworldCollisionRuleSet::ResetDefaults() {
+  for (int tt = 0; tt < 256; ++tt) {
+    tile_type_table[static_cast<size_t>(tt)] =
+        ClassifyOverworldTileType(static_cast<uint8_t>(tt));
+  }
+  category_colors = kDefaultCategoryColors;
+  flag_walkable_vs_solid = true;
+  flag_water_vs_solid = false;
+  flag_ledge_mismatches = false;
+}
+
+int OverworldCollisionRuleSet::CustomOverrideCount() const {
+  int count = 0;
+  for (int tt = 0; tt < 256; ++tt) {
+    if (tile_type_table[static_cast<size_t>(tt)] !=
+        ClassifyOverworldTileType(static_cast<uint8_t>(tt))) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+absl::StatusOr<OverworldCollisionRuleSet> OverworldCollisionRuleSet::Parse(
+    std::string_view json_text) {
+  OrderedJson root;
+  try {
+    root = OrderedJson::parse(json_text.begin(), json_text.end());
+  } catch (const OrderedJson::exception& e) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid collision rules JSON: %s", e.what()));
+  }
+  if (!root.is_object()) {
+    return absl::InvalidArgumentError("Collision rules root must be an object");
+  }
+  if (root.contains("schema") &&
+      (!root["schema"].is_string() ||
+       root["schema"].get<std::string>() != kCollisionRulesSchema)) {
+    return absl::InvalidArgumentError(
+        "Unsupported collision rules schema (expected "
+        "yaze.overworld_collision_rules.v1)");
+  }
+
+  OverworldCollisionRuleSet rules = OverworldCollisionRuleSet::Default();
+
+  if (root.contains("seam_rules") && root["seam_rules"].is_object()) {
+    const auto& sr = root["seam_rules"];
+    if (sr.contains("flag_walkable_vs_solid") &&
+        sr["flag_walkable_vs_solid"].is_boolean()) {
+      rules.flag_walkable_vs_solid = sr["flag_walkable_vs_solid"].get<bool>();
+    }
+    if (sr.contains("flag_water_vs_solid") &&
+        sr["flag_water_vs_solid"].is_boolean()) {
+      rules.flag_water_vs_solid = sr["flag_water_vs_solid"].get<bool>();
+    }
+    if (sr.contains("flag_ledge_mismatches") &&
+        sr["flag_ledge_mismatches"].is_boolean()) {
+      rules.flag_ledge_mismatches = sr["flag_ledge_mismatches"].get<bool>();
+    }
+  }
+
+  if (root.contains("tile_type_overrides") &&
+      root["tile_type_overrides"].is_object()) {
+    for (const auto& [k, v] : root["tile_type_overrides"].items()) {
+      auto tt = ParseHexByteKey(k);
+      if (!tt.has_value() || !v.is_string()) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("Invalid tile_type_overrides entry '%s'", k));
+      }
+      auto cat = ParseCategoryKey(v.get<std::string>());
+      if (!cat.has_value()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Unknown collision category '%s'", v.get<std::string>()));
+      }
+      rules.SetTileTypeCategory(*tt, *cat);
+    }
+  }
+
+  if (root.contains("category_colors") && root["category_colors"].is_object()) {
+    for (const auto& [k, v] : root["category_colors"].items()) {
+      auto cat = ParseCategoryKey(k);
+      if (!cat.has_value() || !v.is_array() || v.size() != 4) {
+        continue;
+      }
+      std::array<float, 4> rgba{};
+      bool ok = true;
+      for (size_t i = 0; i < 4; ++i) {
+        if (!v[i].is_number()) {
+          ok = false;
+          break;
+        }
+        rgba[i] = std::clamp(v[i].get<float>(), 0.0f, 1.0f);
+      }
+      if (ok) {
+        rules.category_colors[static_cast<size_t>(*cat)] = rgba;
+      }
+    }
+  }
+
+  return rules;
+}
+
+absl::StatusOr<OverworldCollisionRuleSet>
+OverworldCollisionRuleSet::LoadFromFile(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    return absl::NotFoundError(
+        absl::StrFormat("Collision rules file not found: %s", path.string()));
+  }
+  const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+  return Parse(bytes);
+}
+
+std::string OverworldCollisionRuleSet::Serialize() const {
+  OrderedJson root;
+  root["schema"] = kCollisionRulesSchema;
+  root["seam_rules"] = OrderedJson{
+      {"flag_walkable_vs_solid", flag_walkable_vs_solid},
+      {"flag_water_vs_solid", flag_water_vs_solid},
+      {"flag_ledge_mismatches", flag_ledge_mismatches},
+  };
+
+  OrderedJson overrides = OrderedJson::object();
+  for (int tt = 0; tt < 256; ++tt) {
+    const auto cat = tile_type_table[static_cast<size_t>(tt)];
+    if (cat != ClassifyOverworldTileType(static_cast<uint8_t>(tt))) {
+      overrides[absl::StrFormat("0x%02X", tt)] =
+          kCategoryKeys[static_cast<size_t>(cat)];
+    }
+  }
+  root["tile_type_overrides"] = std::move(overrides);
+
+  OrderedJson colors = OrderedJson::object();
+  for (size_t i = 0; i < kOverworldCollisionCategoryCount; ++i) {
+    colors[kCategoryKeys[i]] = OrderedJson::array({
+        category_colors[i][0],
+        category_colors[i][1],
+        category_colors[i][2],
+        category_colors[i][3],
+    });
+  }
+  root["category_colors"] = std::move(colors);
+  return root.dump(2) + "\n";
+}
+
+absl::Status OverworldCollisionRuleSet::SaveToFile(
+    const std::filesystem::path& path) const {
+  if (path.empty()) {
+    return absl::InvalidArgumentError("Collision rules save path is empty");
+  }
+  return AtomicWriteRuleFile(path, Serialize());
+}
 
 OverworldCollisionCategory ClassifyOverworldTileType(uint8_t tt) {
   if (tt == 0x22) {
@@ -286,7 +589,6 @@ std::set<uint16_t> CollectRecord413TileIdsForMap(const Overworld& overworld,
     return ids;
   }
 
-  // Fallback: inspect raw OOSOW192 descriptor entry 413 directly from ROM.
   const Rom* source_rom =
       (rom != nullptr && rom->is_loaded()) ? rom : overworld.rom();
   if (source_rom == nullptr || !source_rom->is_loaded()) {
@@ -323,6 +625,13 @@ std::set<uint16_t> CollectRecord413TileIdsForMap(const Overworld& overworld,
 
 OverworldMapCollisionAudit AuditOverworldMapCollision(
     const Overworld& overworld, const Rom* rom, int map_id) {
+  return AuditOverworldMapCollision(overworld, rom, map_id,
+                                    OverworldCollisionRuleSet::Default());
+}
+
+OverworldMapCollisionAudit AuditOverworldMapCollision(
+    const Overworld& overworld, const Rom* rom, int map_id,
+    const OverworldCollisionRuleSet& rules) {
   OverworldMapCollisionAudit report;
   report.map_id = map_id;
 
@@ -356,7 +665,7 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
     for (int tx = 0; tx < kTilesPerAxis; ++tx) {
       auto& cell = report.cells[static_cast<size_t>(ty * kTilesPerAxis + tx)];
       if (!EvaluateCell(overworld, blockset, map_id, tx, ty, tile_types,
-                        record413_ids, &cell)) {
+                        record413_ids, rules, &cell)) {
         report.error = absl::StrFormat(
             "Map tile grid unavailable for map $%02X at (%d, %d)", map_id, tx,
             ty);
@@ -394,7 +703,6 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
     }
   }
 
-  // 4-edge neighbor seam audit within the same 64-map world.
   struct EdgeSpec {
     OverworldSeamDirection dir;
     int dcol;
@@ -417,7 +725,6 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
     if (neighbor_id < 0 || neighbor_id >= max_maps) {
       continue;
     }
-    // Skip neighbor seams if the neighbor map isn't present in the loaded model.
     if (overworld.is_loaded() &&
         overworld.overworld_map(neighbor_id) == nullptr) {
       continue;
@@ -440,9 +747,9 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
           nx = i;
           ny = kTilesPerAxis - 1;
           lq0 = 0;
-          lq1 = 1;  // TL, TR
+          lq1 = 1;
           nq0 = 2;
-          nq1 = 3;  // BL, BR
+          nq1 = 3;
           break;
         case OverworldSeamDirection::kSouth:
           lx = i;
@@ -460,9 +767,9 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
           nx = kTilesPerAxis - 1;
           ny = i;
           lq0 = 0;
-          lq1 = 2;  // TL, BL
+          lq1 = 2;
           nq0 = 1;
-          nq1 = 3;  // TR, BR
+          nq1 = 3;
           break;
         case OverworldSeamDirection::kEast:
           lx = kTilesPerAxis - 1;
@@ -479,7 +786,7 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
       const auto& lcell = report.Cell(lx, ly);
       OverworldTileCollisionCell ncell;
       if (!EvaluateCell(overworld, blockset, neighbor_id, nx, ny, neighbor_tt,
-                        neighbor_r413, &ncell)) {
+                        neighbor_r413, rules, &ncell)) {
         continue;
       }
 
@@ -488,14 +795,7 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
       const auto ncat = DominantEdgeCategory(ncell.quad_categories[nq0],
                                              ncell.quad_categories[nq1]);
 
-      // Flag walkable/stairs vs hard-blocked (Solid/Pit) mismatches at border.
-      const bool l_foot = (lcat == OverworldCollisionCategory::kWalkable ||
-                           lcat == OverworldCollisionCategory::kStairs);
-      const bool n_foot = (ncat == OverworldCollisionCategory::kWalkable ||
-                           ncat == OverworldCollisionCategory::kStairs);
-      const bool l_block = IsHardBlockedCategory(lcat);
-      const bool n_block = IsHardBlockedCategory(ncat);
-      if ((l_foot && n_block) || (l_block && n_foot)) {
+      if (SeamIsMismatch(lcat, ncat, rules)) {
         OverworldSeamMismatch mismatch;
         mismatch.map_id = map_id;
         mismatch.neighbor_map_id = neighbor_id;
@@ -520,8 +820,6 @@ OverworldMapCollisionAudit AuditOverworldMapCollision(
     }
   }
 
-  // Audit all non-deleted entrances, holes, and exits whose world coordinate
-  // falls inside `map_id`.
   const int map_x0 = map_col * 512;
   const int map_y0 = map_row * 512;
 

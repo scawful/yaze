@@ -1,6 +1,8 @@
 #include "app/editor/overworld/ui/window/expanded_area_inspector_panel.h"
 
 #include <algorithm>
+#include <cstring>
+#include <filesystem>
 #include <string>
 
 #include "absl/strings/str_format.h"
@@ -9,8 +11,10 @@
 #include "app/editor/overworld/maps/overworld_property_edit.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/panels/overworld_panel_access.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "core/project.h"
 #include "imgui/imgui.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_collision_audit.h"
@@ -335,12 +339,17 @@ void ExpandedAreaInspectorPanel::Draw(bool* p_open) {
   }
 
   gui::IdScope panel_id("ExpandedAreaInspectorPanel");
+  if (auto* ov = ow_editor->collision_overlay()) {
+    ov->SyncRulesWithProject(ContentRegistry::Context::current_project());
+  }
   const int map_id = ow_editor->current_map_id();
   DrawAreaPropertiesSection(*ow_editor, map_id);
   ImGui::Spacing();
   ImGui::Separator();
   ImGui::Spacing();
   DrawCollisionAuditSection(*ow_editor, map_id);
+  ImGui::Spacing();
+  DrawCollisionRulesSection(*ow_editor);
 
   if (!last_status_.empty()) {
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
@@ -349,6 +358,157 @@ void ExpandedAreaInspectorPanel::Draw(bool* p_open) {
                            ? static_cast<ImVec4>(theme.error)
                            : static_cast<ImVec4>(theme.success),
                        "%s", last_status_.c_str());
+  }
+}
+
+void ExpandedAreaInspectorPanel::DrawCollisionRulesSection(
+    OverworldEditor& editor) {
+  auto* overlay = editor.collision_overlay();
+  if (overlay == nullptr) {
+    return;
+  }
+  auto& rules = overlay->mutable_rules();
+
+  if (synced_rules_path_ != overlay->rules_path()) {
+    synced_rules_path_ = overlay->rules_path();
+    const size_t n =
+        std::min(synced_rules_path_.size(), rules_path_buf_.size() - 1);
+    std::memcpy(rules_path_buf_.data(), synced_rules_path_.data(), n);
+    rules_path_buf_[n] = '\0';
+  }
+
+  const int override_count = rules.CustomOverrideCount();
+  const std::string hdr = absl::StrFormat(
+      ICON_MD_PALETTE
+      " Color Legend & Collision Rules (%d custom)###CollisionRulesHeader",
+      override_count);
+  if (!ImGui::CollapsingHeader(hdr.c_str())) {
+    return;
+  }
+
+  // 1. Live Color Legend (editable RGBA swatches for all 9 active categories).
+  ImGui::TextDisabled("Collision Heatmap Colors (live):");
+  if (ImGui::BeginTable("##CollisionColorLegend", 3,
+                        ImGuiTableFlags_SizingStretchSame)) {
+    for (int i = 0; i < 9; ++i) {
+      if (i % 3 == 0) {
+        ImGui::TableNextRow();
+      }
+      ImGui::TableSetColumnIndex(i % 3);
+      gui::IdScope col_id(i);
+      const auto cat = static_cast<zelda3::OverworldCollisionCategory>(i);
+      auto& rgba = rules.category_colors[static_cast<size_t>(i)];
+      ImGui::ColorEdit4("##Swatch", rgba.data(),
+                        ImGuiColorEditFlags_NoInputs |
+                            ImGuiColorEditFlags_NoLabel |
+                            ImGuiColorEditFlags_AlphaPreviewHalf);
+      ImGui::SameLine();
+      ImGui::TextUnformatted(zelda3::OverworldCollisionCategoryName(cat));
+    }
+    ImGui::EndTable();
+  }
+
+  // 2. Seam Detection Rules.
+  ImGui::Spacing();
+  ImGui::TextDisabled("Seam Mismatch Rules:");
+  bool dirty = false;
+  dirty |= ImGui::Checkbox("Walkable <-> Solid", &rules.flag_walkable_vs_solid);
+  ImGui::SameLine();
+  dirty |= ImGui::Checkbox("Water <-> Solid", &rules.flag_water_vs_solid);
+  ImGui::SameLine();
+  dirty |= ImGui::Checkbox("Ledge Edges", &rules.flag_ledge_mismatches);
+  if (dirty) {
+    overlay->InvalidateCache();
+  }
+
+  // 3. TileType ($00..$FF) Reclassifier.
+  ImGui::Spacing();
+  ImGui::TextDisabled("Reclassify TileType Byte ($00-$FF):");
+  ImGui::SetNextItemWidth(92.0f);
+  if (ImGui::InputInt("TileType##HexByte", &selected_tile_type_byte_, 1, 16,
+                      ImGuiInputTextFlags_CharsHexadecimal)) {
+    selected_tile_type_byte_ = std::clamp(selected_tile_type_byte_, 0, 0xFF);
+  }
+  const uint8_t tt = static_cast<uint8_t>(selected_tile_type_byte_);
+  const auto cur_cat = rules.Classify(tt);
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(-1.0f);
+  if (ImGui::BeginCombo("##TileTypeCategory",
+                        zelda3::OverworldCollisionCategoryName(cur_cat))) {
+    for (int i = 0; i < 9; ++i) {
+      const auto candidate = static_cast<zelda3::OverworldCollisionCategory>(i);
+      if (ImGui::Selectable(zelda3::OverworldCollisionCategoryName(candidate),
+                            candidate == cur_cat)) {
+        rules.SetTileTypeCategory(tt, candidate);
+        overlay->InvalidateCache();
+        last_status_ =
+            absl::StrFormat("TileType $%02X -> %s", tt,
+                            zelda3::OverworldCollisionCategoryName(candidate));
+        last_status_is_error_ = false;
+      }
+    }
+    ImGui::EndCombo();
+  }
+
+  if (override_count > 0) {
+    ImGui::TextDisabled("Custom TileType overrides:");
+    for (int b = 0; b < 256; ++b) {
+      const auto c = rules.Classify(static_cast<uint8_t>(b));
+      const auto def =
+          zelda3::ClassifyOverworldTileType(static_cast<uint8_t>(b));
+      if (c != def) {
+        gui::IdScope ov_id(b);
+        ImGui::BulletText("$%02X: %s (default: %s)", b,
+                          zelda3::OverworldCollisionCategoryName(c),
+                          zelda3::OverworldCollisionCategoryName(def));
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Reset")) {
+          rules.SetTileTypeCategory(static_cast<uint8_t>(b), def);
+          overlay->InvalidateCache();
+        }
+      }
+    }
+  }
+
+  // 4. Project Rules Persistence (collision_rules.json).
+  ImGui::Spacing();
+  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::InputTextWithHint("##RulesPath", "Path to collision_rules.json...",
+                           rules_path_buf_.data(), rules_path_buf_.size());
+  if (ImGui::Button(ICON_MD_SAVE " Save Rules")) {
+    const auto st =
+        rules.SaveToFile(std::filesystem::path(rules_path_buf_.data()));
+    if (st.ok()) {
+      overlay->set_rules_path(rules_path_buf_.data());
+      last_status_ = absl::StrFormat("Saved collision rules to %s",
+                                     rules_path_buf_.data());
+      last_status_is_error_ = false;
+    } else {
+      last_status_ = std::string(st.message());
+      last_status_is_error_ = true;
+    }
+  }
+  ImGui::SameLine();
+  if (ImGui::Button(ICON_MD_REFRESH " Load Rules")) {
+    auto loaded = zelda3::OverworldCollisionRuleSet::LoadFromFile(
+        std::filesystem::path(rules_path_buf_.data()));
+    if (loaded.ok()) {
+      rules = std::move(*loaded);
+      overlay->set_rules_path(rules_path_buf_.data());
+      overlay->InvalidateCache();
+      last_status_ = "Loaded collision rules JSON.";
+      last_status_is_error_ = false;
+    } else {
+      last_status_ = std::string(loaded.status().message());
+      last_status_is_error_ = true;
+    }
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Reset Defaults")) {
+    rules.ResetDefaults();
+    overlay->InvalidateCache();
+    last_status_ = "Reset collision rules and colors to ALTTP defaults.";
+    last_status_is_error_ = false;
   }
 }
 

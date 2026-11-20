@@ -3,9 +3,14 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 
 namespace yaze {
 class Rom;
@@ -27,6 +32,39 @@ enum class OverworldCollisionCategory : uint8_t {
   kInteractive = 7,   // TileType $50-$57 (doors, warps, triggers)
   kSolid = 8,
   kUnknown = 9,
+};
+
+inline constexpr size_t kOverworldCollisionCategoryCount = 10;
+
+// Customizable TileType ($00..$FF) -> CollisionCategory mapping, seam-check
+// rules, and RGBA color legend. Persists as generic project JSON
+// ("yaze.overworld_collision_rules.v1") so hack-specific ASM tile types and
+// heatmap colors stay user-editable.
+struct OverworldCollisionRuleSet {
+  std::array<OverworldCollisionCategory, 256> tile_type_table{};
+  std::array<std::array<float, 4>, kOverworldCollisionCategoryCount>
+      category_colors{};
+  bool flag_walkable_vs_solid = true;
+  bool flag_water_vs_solid = false;
+  bool flag_ledge_mismatches = false;
+
+  static OverworldCollisionRuleSet Default();
+
+  OverworldCollisionCategory Classify(uint8_t tile_type) const {
+    return tile_type_table[tile_type];
+  }
+  void SetTileTypeCategory(uint8_t tile_type, OverworldCollisionCategory cat) {
+    tile_type_table[tile_type] = cat;
+  }
+  void ResetDefaults();
+  int CustomOverrideCount() const;
+
+  static absl::StatusOr<OverworldCollisionRuleSet> Parse(
+      std::string_view json_text);
+  static absl::StatusOr<OverworldCollisionRuleSet> LoadFromFile(
+      const std::filesystem::path& path);
+  std::string Serialize() const;
+  absl::Status SaveToFile(const std::filesystem::path& path) const;
 };
 
 enum class OverworldSeamDirection : uint8_t {
@@ -117,9 +155,16 @@ std::set<uint16_t> CollectRecord413TileIdsForMap(const Overworld& overworld,
                                                  const Rom* rom, int map_id);
 
 // Runs a complete 32x32 4-quadrant collision, record413 semantic override,
-// 4-edge neighbor seam, and entrance/exit landing audit for `map_id`.
+// 4-edge neighbor seam, and entrance/exit landing audit for `map_id` using
+// default ALTTP TileType classification rules.
 OverworldMapCollisionAudit AuditOverworldMapCollision(
     const Overworld& overworld, const Rom* rom, int map_id);
+
+// Overload applying a custom `OverworldCollisionRuleSet` for TileType
+// classification and seam-mismatch evaluation.
+OverworldMapCollisionAudit AuditOverworldMapCollision(
+    const Overworld& overworld, const Rom* rom, int map_id,
+    const OverworldCollisionRuleSet& rules);
 
 }  // namespace yaze::zelda3
 

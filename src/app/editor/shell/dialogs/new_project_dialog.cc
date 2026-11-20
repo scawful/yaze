@@ -35,10 +35,18 @@ constexpr TemplateDescriptor kTemplates[] = {
      "when you save edits inside the editors.",
      1},
     {"ZSCustomOverworld v3", ICON_MD_TERRAIN, "ZSCustomOverworld v3",
-     "Resize overworld areas and add custom map features.",
+     "ZScream-compatible hack with resized overworld areas and custom map "
+     "features.",
      "Configures editor save flags for a ROM that already uses ZSO3. It does "
      "not install the ZSO3 ASM patch.",
      2},
+    {"Yaze Expanded", ICON_MD_AUTO_AWESOME, "Yaze Expanded",
+     "Fully expanded hack with modular opt-in features: 192 overworld areas, "
+     "expanded 4bpp graphics sheets, entrances, transports, and wall-kits.",
+     "Enables Yaze Expanded feature flags (standard 296 dungeon rooms kept; "
+     "toggle individual capabilities anytime in Project Management). Does not "
+     "auto-patch the ROM.",
+     3},
     {"ZSCustomOverworld v2", ICON_MD_MAP, "ZSCustomOverworld v2",
      "Port an older hack that already uses ZSO v2.",
      "Configures editor save flags for a ROM that already uses legacy ZSO2. "

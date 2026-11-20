@@ -36,6 +36,23 @@ enum class ProjectFormat {
 };
 
 /**
+ * @enum ProjectCapabilityTier
+ * @brief First-class capability profiles for ALTTP ROM hacking workflows.
+ */
+enum class ProjectCapabilityTier {
+  kVanilla,
+  kZScreamCompatible,
+  kYazeExpanded,
+  kCustom,
+};
+
+const char* CapabilityTierName(ProjectCapabilityTier tier);
+ProjectCapabilityTier InferCapabilityTier(
+    const core::FeatureFlags::Flags& flags);
+void ApplyCapabilityTier(ProjectCapabilityTier tier,
+                         core::FeatureFlags::Flags* flags);
+
+/**
  * @struct ProjectMetadata
  * @brief Enhanced metadata for project tracking
  */

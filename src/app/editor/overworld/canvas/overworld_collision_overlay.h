@@ -2,7 +2,9 @@
 #define YAZE_APP_EDITOR_OVERWORLD_CANVAS_OVERWORLD_COLLISION_OVERLAY_H_
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
+#include <string>
 #include <unordered_map>
 
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
@@ -11,6 +13,9 @@
 
 namespace yaze {
 class Rom;
+namespace project {
+struct YazeProject;
+}  // namespace project
 namespace zelda3 {
 class Overworld;
 }  // namespace zelda3
@@ -63,6 +68,12 @@ class OverworldCollisionOverlay {
   float opacity() const { return opacity_; }
   void set_opacity(float v) { opacity_ = v; }
 
+  const zelda3::OverworldCollisionRuleSet& rules() const { return rules_; }
+  zelda3::OverworldCollisionRuleSet& mutable_rules() { return rules_; }
+  void SyncRulesWithProject(const project::YazeProject* project);
+  const std::string& rules_path() const { return rules_path_; }
+  void set_rules_path(std::string path) { rules_path_ = std::move(path); }
+
  private:
   void DrawMapAudit(ImDrawList* draw_list, ImVec2 map_screen_origin,
                     float scale,
@@ -78,6 +89,10 @@ class OverworldCollisionOverlay {
   bool current_map_only_ = true;
   float opacity_ = 0.36f;
 
+  zelda3::OverworldCollisionRuleSet rules_ =
+      zelda3::OverworldCollisionRuleSet::Default();
+  std::string bound_project_rules_path_;
+  std::string rules_path_;
   std::unordered_map<int, zelda3::OverworldMapCollisionAudit> audit_cache_;
 };
 

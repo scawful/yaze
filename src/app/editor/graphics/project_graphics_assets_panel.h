@@ -1,0 +1,91 @@
+#ifndef YAZE_APP_EDITOR_GRAPHICS_PROJECT_GRAPHICS_ASSETS_PANEL_H_
+#define YAZE_APP_EDITOR_GRAPHICS_PROJECT_GRAPHICS_ASSETS_PANEL_H_
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "app/editor/system/workspace/editor_panel.h"
+#include "app/gfx/core/bitmap.h"
+#include "app/gfx/types/snes_palette.h"
+#include "app/gui/core/icons.h"
+#include "zelda3/graphics/project_graphics_asset_catalog.h"
+
+namespace yaze::editor {
+
+// Generic browser & live previewer for project-local SNES graphics assets
+// (.4bpp, .3bpp, .2bpp, reference .pngs, and *sheet*.json manifests including
+// expanded sheet slots >= $DF). Self-registers in the Graphics category.
+class ProjectGraphicsAssetsPanel : public WindowContent {
+ public:
+  ProjectGraphicsAssetsPanel() = default;
+
+  std::string GetId() const override { return "graphics.project_assets"; }
+  std::string GetDisplayName() const override {
+    return "Project Graphics Assets";
+  }
+  std::string GetIcon() const override { return ICON_MD_COLLECTIONS; }
+  std::string GetEditorCategory() const override { return "Graphics"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::OptionalPopOut();
+  }
+  WindowScope GetScope() const override { return WindowScope::kGlobal; }
+  int GetPriority() const override { return 42; }
+  float GetPreferredWidth() const override { return 440.0f; }
+
+  void Draw(bool* p_open) override;
+
+ private:
+  enum class PaletteSource {
+    kGrayscale = 0,
+    kDungeonMain = 1,
+    kOverworldMain = 2,
+    kGlobalSprites = 3,
+    kHud = 4,
+  };
+
+  void SyncProjectRoot();
+  void RescanDirectory(const std::filesystem::path& root);
+  void SelectAsset(int index);
+  void RebuildPreviewBitmap(bool palette_only);
+  gfx::SnesPalette BuildSelectedPalette() const;
+  int AvailablePaletteCount() const;
+  int MaxPaletteRowOffset() const;
+
+  void DrawHeaderControls();
+  void DrawAssetList();
+  void DrawAssetInspector(const zelda3::ProjectGraphicsAsset& asset);
+  void DrawPlanarPreview(const zelda3::ProjectGraphicsAsset& asset);
+  void DrawPngPreview(const zelda3::ProjectGraphicsAsset& asset);
+  void DrawManifestInspector(const zelda3::ProjectGraphicsAsset& asset);
+
+  bool initial_scan_done_ = false;
+  std::string bound_project_root_;
+  std::array<char, 512> root_path_buf_{};
+  std::array<char, 128> search_buf_{};
+  int format_filter_ = 0;  // 0 All, 1 4bpp, 2 3bpp, 3 2bpp, 4 Manifest, 5 PNG
+
+  std::vector<zelda3::ProjectGraphicsAsset> assets_;
+  int selected_index_ = -1;
+
+  // Cached decoded preview for the selected asset.
+  zelda3::DecodedPlanarSheet decoded_planar_;
+  gfx::Bitmap preview_bitmap_;
+  int preview_width_ = 0;
+  int preview_height_ = 0;
+  bool preview_is_rgba_ = false;
+  std::string preview_error_;
+
+  // Preview display controls.
+  PaletteSource palette_source_ = PaletteSource::kGrayscale;
+  int palette_index_ = 0;
+  int palette_row_offset_ = 0;
+  int tiles_per_row_ = 16;
+  int zoom_index_ = 1;  // 0=1x, 1=2x, 2=3x, 3=4x
+};
+
+}  // namespace yaze::editor
+
+#endif  // YAZE_APP_EDITOR_GRAPHICS_PROJECT_GRAPHICS_ASSETS_PANEL_H_

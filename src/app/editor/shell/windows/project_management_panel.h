@@ -90,6 +90,7 @@ class ProjectManagementPanel {
 
  private:
   void DrawProjectOverview();
+  void DrawCapabilityProfile();
   void DrawStorageLocations();
   void DrawRomManagement();
   void DrawVersionControl();

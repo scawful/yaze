@@ -520,6 +520,20 @@ ProjectManager::GetZsoTemplates() {
     templates.push_back(t);
   }
 
+  // Yaze Expanded (modular expanded ROM profile)
+  {
+    project::ProjectManager::ProjectTemplate t;
+    t.name = "Yaze Expanded";
+    t.description =
+        "First-class expanded ROM profile: 192 overworld areas ($00-$BF), "
+        "expanded graphics sheets, expanded entrances & transports, compiled "
+        "wall-kits, and custom dungeon objects/collision (standard 296 rooms).";
+    t.icon = "MD_AUTO_AWESOME";
+    project::ApplyCapabilityTier(project::ProjectCapabilityTier::kYazeExpanded,
+                                 &t.template_project.feature_flags);
+    templates.push_back(t);
+  }
+
   // Randomizer Compatible
   {
     project::ProjectManager::ProjectTemplate t;

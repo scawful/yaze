@@ -1986,8 +1986,16 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
   file << "enable_custom_objects="
        << (feature_flags.kEnableCustomObjects ? "true" : "false") << "\n";
   file << "enable_object32_prison_slots="
-       << (feature_flags.kEnableObject32PrisonSlots ? "true" : "false")
-       << "\n\n";
+       << (feature_flags.kEnableObject32PrisonSlots ? "true" : "false") << "\n";
+  file << "enable_expanded_graphics_sheets="
+       << (feature_flags.kEnableExpandedGraphicsSheets ? "true" : "false")
+       << "\n";
+  file << "enable_expanded_entrances="
+       << (feature_flags.kEnableExpandedEntrances ? "true" : "false") << "\n";
+  file << "enable_expanded_transports="
+       << (feature_flags.kEnableExpandedTransports ? "true" : "false") << "\n";
+  file << "enable_compiled_wall_kits="
+       << (feature_flags.kEnableCompiledWallKits ? "true" : "false") << "\n\n";
 
   // Workspace settings section
   file << "[workspace]\n";
@@ -2274,6 +2282,10 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
   experimental_page_tile16 = false;
   feature_flags.kSaveWithChangeQueue = false;
   feature_flags.kEnableObject32PrisonSlots = false;
+  feature_flags.kEnableExpandedGraphicsSheets = false;
+  feature_flags.kEnableExpandedEntrances = false;
+  feature_flags.kEnableExpandedTransports = false;
+  feature_flags.kEnableCompiledWallKits = false;
   custom_object_asset_sha256.clear();
   sprite_catalog_file.clear();
   sprite_source_root.clear();
@@ -2502,6 +2514,14 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
         feature_flags.kEnableCustomObjects = ParseBool(value);
       else if (key == "enable_object32_prison_slots")
         feature_flags.kEnableObject32PrisonSlots = ParseBool(value);
+      else if (key == "enable_expanded_graphics_sheets")
+        feature_flags.kEnableExpandedGraphicsSheets = ParseBool(value);
+      else if (key == "enable_expanded_entrances")
+        feature_flags.kEnableExpandedEntrances = ParseBool(value);
+      else if (key == "enable_expanded_transports")
+        feature_flags.kEnableExpandedTransports = ParseBool(value);
+      else if (key == "enable_compiled_wall_kits")
+        feature_flags.kEnableCompiledWallKits = ParseBool(value);
       else
         understood = false;
     } else if (current_section == "workspace") {
@@ -3667,6 +3687,109 @@ std::string YazeProject::GenerateProjectId() const {
   return absl::StrFormat("yaze_project_%lld", timestamp);
 }
 
+const char* CapabilityTierName(ProjectCapabilityTier tier) {
+  switch (tier) {
+    case ProjectCapabilityTier::kVanilla:
+      return "Vanilla ALTTP";
+    case ProjectCapabilityTier::kZScreamCompatible:
+      return "ZScream-Compatible";
+    case ProjectCapabilityTier::kYazeExpanded:
+      return "Yaze Expanded";
+    case ProjectCapabilityTier::kCustom:
+    default:
+      return "Custom";
+  }
+}
+
+ProjectCapabilityTier InferCapabilityTier(
+    const core::FeatureFlags::Flags& flags) {
+  const bool has_any_expanded =
+      flags.overworld.kEnableSpecialWorldExpansion ||
+      flags.kEnableExpandedGraphicsSheets || flags.kEnableExpandedEntrances ||
+      flags.kEnableExpandedTransports || flags.kEnableCompiledWallKits ||
+      flags.kEnableCustomObjects;
+  const bool has_full_expanded =
+      flags.overworld.kLoadCustomOverworld &&
+      flags.overworld.kEnableSpecialWorldExpansion &&
+      flags.kEnableExpandedGraphicsSheets && flags.kEnableExpandedEntrances &&
+      flags.kEnableExpandedTransports && flags.kEnableCompiledWallKits &&
+      flags.kEnableCustomObjects;
+  if (has_full_expanded) {
+    return ProjectCapabilityTier::kYazeExpanded;
+  }
+  if (!flags.overworld.kLoadCustomOverworld && !has_any_expanded) {
+    return ProjectCapabilityTier::kVanilla;
+  }
+  if (flags.overworld.kLoadCustomOverworld && !has_any_expanded) {
+    return ProjectCapabilityTier::kZScreamCompatible;
+  }
+  return ProjectCapabilityTier::kCustom;
+}
+
+void ApplyCapabilityTier(ProjectCapabilityTier tier,
+                         core::FeatureFlags::Flags* flags) {
+  if (flags == nullptr) {
+    return;
+  }
+  switch (tier) {
+    case ProjectCapabilityTier::kVanilla:
+      flags->overworld.kLoadCustomOverworld = false;
+      flags->overworld.kApplyZSCustomOverworldASM = false;
+      flags->overworld.kEnableSpecialWorldExpansion = false;
+      flags->overworld.kSaveOverworldMaps = true;
+      flags->overworld.kSaveOverworldEntrances = true;
+      flags->overworld.kSaveOverworldExits = true;
+      flags->overworld.kSaveOverworldItems = true;
+      flags->kEnableExpandedGraphicsSheets = false;
+      flags->kEnableExpandedEntrances = false;
+      flags->kEnableExpandedTransports = false;
+      flags->kEnableCompiledWallKits = false;
+      flags->kEnableCustomObjects = false;
+      break;
+    case ProjectCapabilityTier::kZScreamCompatible:
+      flags->overworld.kLoadCustomOverworld = true;
+      flags->overworld.kEnableSpecialWorldExpansion = false;
+      flags->overworld.kSaveOverworldMaps = true;
+      flags->overworld.kSaveOverworldEntrances = true;
+      flags->overworld.kSaveOverworldExits = true;
+      flags->overworld.kSaveOverworldItems = true;
+      flags->overworld.kSaveOverworldProperties = true;
+      flags->kSaveAllPalettes = true;
+      flags->kSaveGfxGroups = true;
+      flags->kSaveDungeonMaps = true;
+      flags->kSaveGraphicsSheet = true;
+      flags->kEnableExpandedGraphicsSheets = false;
+      flags->kEnableExpandedEntrances = false;
+      flags->kEnableExpandedTransports = false;
+      flags->kEnableCompiledWallKits = false;
+      flags->kEnableCustomObjects = false;
+      break;
+    case ProjectCapabilityTier::kYazeExpanded:
+      flags->overworld.kLoadCustomOverworld = true;
+      flags->overworld.kEnableSpecialWorldExpansion = true;
+      flags->overworld.kSaveOverworldMaps = true;
+      flags->overworld.kSaveOverworldEntrances = true;
+      flags->overworld.kSaveOverworldExits = true;
+      flags->overworld.kSaveOverworldItems = true;
+      flags->overworld.kSaveOverworldProperties = true;
+      flags->kSaveAllPalettes = true;
+      flags->kSaveGfxGroups = true;
+      flags->kSaveDungeonMaps = true;
+      flags->kSaveGraphicsSheet = true;
+      flags->kEnableExpandedGraphicsSheets = true;
+      flags->kEnableExpandedEntrances = true;
+      flags->kEnableExpandedTransports = true;
+      flags->kEnableCompiledWallKits = true;
+      flags->kEnableCustomObjects = true;
+      flags->dungeon.kSaveCollision = true;
+      flags->dungeon.kSaveWaterFillZones = true;
+      break;
+    case ProjectCapabilityTier::kCustom:
+    default:
+      break;
+  }
+}
+
 // ProjectManager Implementation
 std::vector<ProjectManager::ProjectTemplate>
 ProjectManager::GetProjectTemplates() {
@@ -3736,6 +3859,22 @@ ProjectManager::GetProjectTemplates() {
     t.template_project.feature_flags.kSaveGraphicsSheet = true;
     t.template_project.metadata.tags = {"zso_v3", "overworld", "full",
                                         "recommended"};
+    templates.push_back(t);
+  }
+
+  // Yaze Expanded (modular expanded ROM profile)
+  {
+    ProjectTemplate t;
+    t.name = "Yaze Expanded";
+    t.description =
+        "Expanded ROM profile with modular opt-ins: 192 overworld areas, "
+        "expanded 4bpp graphics sheets, entrances, transports, compiled "
+        "wall-kits, and custom dungeon objects/collision (296 rooms).";
+    t.icon = ICON_MD_AUTO_AWESOME;
+    ApplyCapabilityTier(ProjectCapabilityTier::kYazeExpanded,
+                        &t.template_project.feature_flags);
+    t.template_project.metadata.tags = {"expanded", "modular", "overworld",
+                                        "graphics", "dungeon"};
     templates.push_back(t);
   }
 
@@ -4236,6 +4375,10 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
   experimental_page_tile16 = false;
   feature_flags.kSaveWithChangeQueue = false;
   feature_flags.kEnableObject32PrisonSlots = false;
+  feature_flags.kEnableExpandedGraphicsSheets = false;
+  feature_flags.kEnableExpandedEntrances = false;
+  feature_flags.kEnableExpandedTransports = false;
+  feature_flags.kEnableCompiledWallKits = false;
   feature_flags.kEnableCustomObjects = false;
   custom_object_asset_sha256.clear();
   terrain_catalog_file.clear();
@@ -4463,6 +4606,18 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
         if (flags.contains("kEnableObject32PrisonSlots"))
           feature_flags.kEnableObject32PrisonSlots =
               flags["kEnableObject32PrisonSlots"].get<bool>();
+        if (flags.contains("kEnableExpandedGraphicsSheets"))
+          feature_flags.kEnableExpandedGraphicsSheets =
+              flags["kEnableExpandedGraphicsSheets"].get<bool>();
+        if (flags.contains("kEnableExpandedEntrances"))
+          feature_flags.kEnableExpandedEntrances =
+              flags["kEnableExpandedEntrances"].get<bool>();
+        if (flags.contains("kEnableExpandedTransports"))
+          feature_flags.kEnableExpandedTransports =
+              flags["kEnableExpandedTransports"].get<bool>();
+        if (flags.contains("kEnableCompiledWallKits"))
+          feature_flags.kEnableCompiledWallKits =
+              flags["kEnableCompiledWallKits"].get<bool>();
       }
 
       // Workspace settings
@@ -4773,6 +4928,14 @@ absl::Status YazeProject::SaveToJsonFormat() {
       feature_flags.kEnableCustomObjects;
   proj["feature_flags"]["kEnableObject32PrisonSlots"] =
       feature_flags.kEnableObject32PrisonSlots;
+  proj["feature_flags"]["kEnableExpandedGraphicsSheets"] =
+      feature_flags.kEnableExpandedGraphicsSheets;
+  proj["feature_flags"]["kEnableExpandedEntrances"] =
+      feature_flags.kEnableExpandedEntrances;
+  proj["feature_flags"]["kEnableExpandedTransports"] =
+      feature_flags.kEnableExpandedTransports;
+  proj["feature_flags"]["kEnableCompiledWallKits"] =
+      feature_flags.kEnableCompiledWallKits;
 
   // Workspace settings
   proj["workspace_settings"]["auto_save_enabled"] =
