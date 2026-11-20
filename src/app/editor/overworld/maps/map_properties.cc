@@ -676,8 +676,9 @@ void MapPropertiesSystem::SetupCanvasContextMenu(
   };
   pin_item.shortcut = hint("overworld.toggle_lock");
   pin_item.tooltip =
-      "Pinned: the current map and its properties stay put while the cursor "
-      "moves. Clicking a map still selects it.";
+      "Pinned: this map stays selected across world changes. "
+      "Clicking a map or using the keyboard still selects it. "
+      "Hover only highlights.";
 
   // Related maps: the other screens of this area and the other world's
   // screen at the same position. Selecting one also centers it.

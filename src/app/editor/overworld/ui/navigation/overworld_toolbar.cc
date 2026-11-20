@@ -50,6 +50,68 @@ bool ToolButton(const char* label, const char* tooltip, bool active,
   return clicked;
 }
 
+constexpr const char* kUnifiedLayoutTip =
+    "Show the worlds chosen below on one canvas. Two worlds sit side by side. "
+    "All three keep Light World, Dark World below it, and Special World to "
+    "the right.";
+
+constexpr const char* kUnifiedWorldLabels[] = {"LW", "Abyss", "SW"};
+constexpr const char* kUnifiedWorldTips[] = {
+    "Light World", "Dark World (Eon Abyss)",
+    "Special World, including the Lyra tail"};
+
+}  // namespace
+
+void OverworldToolbar::DrawUnifiedWorldVisibility(bool in_menu) {
+  const OverworldCanvasLayoutMode layout_mode =
+      get_layout_mode ? get_layout_mode()
+                      : OverworldCanvasLayoutMode::kSingleWorld;
+  if (layout_mode != OverworldCanvasLayoutMode::kUnified ||
+      !on_set_unified_worlds) {
+    return;
+  }
+  const OverworldWorldVisibility visibility =
+      get_unified_worlds ? get_unified_worlds()
+                         : OverworldWorldVisibility::All();
+  if (!in_menu) {
+    ImGui::SameLine(0, 6);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", tr("Show"));
+    ImGui::SameLine(0, 4);
+  }
+  for (int world = 0; world < kOverworldWorldCount; ++world) {
+    const bool on = visibility.IsVisible(world);
+    std::string tip = tr(kUnifiedWorldTips[world]);
+    if (on && visibility.Count() == 1) {
+      tip += "\n";
+      tip += tr("At least one world stays on the canvas.");
+    }
+    if (in_menu) {
+      if (ImGui::MenuItem(kUnifiedWorldLabels[world], nullptr, on)) {
+        on_set_unified_worlds(visibility.WithWorld(world, !on));
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tip.c_str());
+      }
+      continue;
+    }
+    if (world > 0) {
+      ImGui::SameLine(0, 2);
+    }
+    if (gui::ToggleButton(kUnifiedWorldLabels[world], on)) {
+      on_set_unified_worlds(visibility.WithWorld(world, !on));
+    }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        absl::StrFormat("OverworldToolbar/unified-world:%d", world), "button",
+        ImGui::GetItemID());
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tip.c_str());
+    }
+  }
+}
+
+namespace {
+
 void GroupSeparator() {
   ImGui::SameLine(0, 6.0f);
   const ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -154,10 +216,9 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
       on_set_layout_mode(OverworldCanvasLayoutMode::kUnified);
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "Show Light World, Dark World (south), and Special Overworld (east) "
-          "on one canvas");
+      ImGui::SetTooltip("%s", tr(kUnifiedLayoutTip));
     }
+    DrawUnifiedWorldVisibility(/*in_menu=*/true);
     ImGui::Separator();
   }
 
@@ -177,7 +238,14 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
          "overworld.zoom_out", on_zoom_out);
   if (!in_menu && get_zoom) {
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%3.0f%%", get_zoom() * 100.0f);
+    const float zoom_percent = get_zoom() * 100.0f;
+    ImGui::TextDisabled("%3.0f%%", zoom_percent);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "%s",
+          tr("Canvas zoom. 100% is 1:1 map pixels.\n"
+             "Cmd/Ctrl+wheel zooms at the cursor; +/- uses a larger step."));
+    }
     ImGui::SameLine(0, 2);
   }
   action(ICON_MD_ZOOM_IN, "Zoom in\nCmd/Ctrl+wheel zooms at the cursor",
@@ -257,14 +325,14 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
       on_set_layout_mode(OverworldCanvasLayoutMode::kSingleWorld);
     }
     ImGui::SameLine(0, 2);
-    if (ToolButton(
-            "Unified",
-            "Show Light World, Dark World (south), and Special Overworld "
-            "(east) on one canvas",
-            unified_layout, "Unified") &&
+    if (ToolButton("Unified", tr(kUnifiedLayoutTip), unified_layout,
+                   "Unified") &&
         on_set_layout_mode) {
       on_set_layout_mode(OverworldCanvasLayoutMode::kUnified);
     }
+  }
+  if (unified_layout && !tiny) {
+    DrawUnifiedWorldVisibility(/*in_menu=*/false);
   }
 
   // --- Map -------------------------------------------------------------------
@@ -299,9 +367,10 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   ImGui::SameLine(0, 2);
   const std::string pin_tip =
       current_map_lock
-          ? WithHint("Unpin map\nResume following the cursor",
-                     "overworld.toggle_lock")
-          : WithHint("Pin map\nKeep properties on this map while navigating",
+          ? WithHint(
+                "Unpin map\nClicks and keyboard navigation still change it",
+                "overworld.toggle_lock")
+          : WithHint("Pin map\nHold this map across world changes",
                      "overworld.toggle_lock");
   if (gui::ThemedIconButton(
           current_map_lock ? ICON_MD_PUSH_PIN : ICON_MD_GPS_FIXED,
@@ -399,6 +468,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
           on_set_layout_mode) {
         on_set_layout_mode(OverworldCanvasLayoutMode::kUnified);
       }
+      DrawUnifiedWorldVisibility(/*in_menu=*/true);
       ImGui::Separator();
     }
   } else {

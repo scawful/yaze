@@ -180,6 +180,12 @@ class UserSettings {
     // migration of existing settings files.
     std::string dungeon_inspector_side = "left";
 
+    // Unified overworld canvas: which worlds are drawn. Bits are Light=1,
+    // Dark/Abyss=2, Special=4. 7 shows all three. 0 and any value outside
+    // 1..7 load as all three so a hand edit cannot blank the canvas.
+    // This is a user preference, not a field in the project file.
+    int overworld_unified_world_mask = 7;
+
     // Panel Visibility State (per editor type)
     // Maps editor_type_name -> (panel_id -> visible)
     // e.g., "Overworld" -> {"overworld.tile16_selector" -> true, ...}

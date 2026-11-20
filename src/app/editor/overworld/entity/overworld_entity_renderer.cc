@@ -197,21 +197,33 @@ void OverworldEntityRenderer::DrawAllEntities(
 
   hovered_entity_ = nullptr;
   for (int world = 0; world < kOverworldWorldCount; ++world) {
+    if (!layout.IsWorldVisible(world)) {
+      continue;
+    }
     const gui::CanvasRuntime world_rt =
         OffsetRuntime(rt, layout.BlockOrigin(world));
     DrawExitsForWorld(world_rt, world);
   }
   for (int world = 0; world < kOverworldWorldCount; ++world) {
+    if (!layout.IsWorldVisible(world)) {
+      continue;
+    }
     const gui::CanvasRuntime world_rt =
         OffsetRuntime(rt, layout.BlockOrigin(world));
     DrawEntrancesForWorld(world_rt, world);
   }
   for (int world = 0; world < kOverworldWorldCount; ++world) {
+    if (!layout.IsWorldVisible(world)) {
+      continue;
+    }
     const gui::CanvasRuntime world_rt =
         OffsetRuntime(rt, layout.BlockOrigin(world));
     DrawItemsForWorld(world_rt, world);
   }
   for (int world = 0; world < kOverworldWorldCount; ++world) {
+    if (!layout.IsWorldVisible(world)) {
+      continue;
+    }
     const gui::CanvasRuntime world_rt =
         OffsetRuntime(rt, layout.BlockOrigin(world));
     DrawSpritesForWorld(world_rt, world, game_state, /*unified_bitmap=*/true);

@@ -2,9 +2,11 @@
 #define YAZE_APP_EDITOR_OVERWORLD_CANVAS_NAVIGATION_MANAGER_H
 
 #include <array>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -43,6 +45,66 @@ struct StickyWheelPan {
 /// fixed while the scale changes from @p old_scale to @p new_scale.
 ImVec2 ScrollForZoomAtAnchor(ImVec2 scroll, ImVec2 anchor, float old_scale,
                              float new_scale);
+
+/// Scale after @p steps multiplications by @p factor. Negative steps divide,
+/// so zoom-out is the inverse of zoom-in at the same factor.
+inline float ZoomScaleAfterSteps(float scale, int steps, float factor) {
+  if (!(scale > 0.0f) || steps == 0 || !(factor > 0.0f)) {
+    return scale;
+  }
+  float result = scale;
+  if (steps > 0) {
+    for (int i = 0; i < steps; ++i) {
+      result *= factor;
+    }
+  } else {
+    for (int i = 0; i < -steps; ++i) {
+      result /= factor;
+    }
+  }
+  return result;
+}
+
+/// Screen pixels for one tile8 detent at @p scale. Rounded to a whole pixel
+/// so wheel pans agree with the integer scroll clamp and stay on one phase
+/// after a fractional (multiplicative) zoom.
+inline float OverworldPanSnapScreenPx(float scale) {
+  const float tile = kOverworldPanSnapMapPx * (scale > 0.0f ? scale : 0.0f);
+  const float rounded = std::round(tile);
+  return rounded < 1.0f ? 1.0f : rounded;
+}
+
+/// One mouse-wheel notch of pan, in whole detents of OverworldPanSnapScreenPx.
+inline float OverworldWheelPanStepPx(float scale) {
+  const float snap = OverworldPanSnapScreenPx(scale);
+  const float notches = std::round(kOverworldWheelPanPx / snap);
+  const float step = (notches < 1.0f ? 1.0f : notches) * snap;
+  return step < snap ? snap : step;
+}
+
+/// True when focus is on the map-properties surface: its window (matched by
+/// title anywhere in the parent chain), any open popup, or an active text
+/// field. Canvas hover must not retarget the edited map in that case.
+inline bool PropertiesSurfaceIsFocused(bool text_input, bool any_popup,
+                                       std::string_view window_chain) {
+  if (text_input || any_popup) {
+    return true;
+  }
+  return window_chain.find("Map Properties") != std::string_view::npos;
+}
+
+/// Hover never replaces the map whose properties are shown. @p
+/// properties_focused is part of the contract: a focused properties panel or
+/// popup is not a way back into hover-follow. Explicit clicks and keyboard
+/// navigation do not go through this predicate. current_map_lock_ still
+/// blocks callers that pass respect_pin.
+inline bool HoverMayReplaceEditedMap(bool properties_focused) {
+  // properties_focused is part of the contract even though hover never
+  // selects: a focused properties panel is not an exception that turns
+  // hover back into selection.
+  (void)properties_focused;
+  return false;
+}
 
 // =============================================================================
 // CanvasNavigationManager
@@ -146,8 +208,9 @@ class CanvasNavigationManager {
   /// the selection outline, and refresh textures if modified.
   absl::Status CheckForCurrentMap();
 
-  // Update hover and unpinned selection using scaled canvas-local coordinates.
-  // Separate from rendering so all edit modes share the same tracking policy.
+  // Update the hover highlight from scaled canvas-local coordinates.
+  // Does not change the edited map. Separate from rendering so all edit
+  // modes share the same tracking policy.
   std::optional<int> TrackMapAtCanvasPosition(ImVec2 scaled_position);
 
   // ===========================================================================
@@ -180,10 +243,10 @@ class CanvasNavigationManager {
   void BeginCanvasViewport();
   void EndCanvasViewport(bool canvas_item_hovered);
 
-  /// @brief Increase canvas zoom by one step, keeping the view center fixed.
+  /// @brief Increase canvas zoom by one toolbar/keyboard step (view center).
   void ZoomIn();
 
-  /// @brief Decrease canvas zoom by one step, keeping the view center fixed.
+  /// @brief Decrease canvas zoom by one toolbar/keyboard step (view center).
   void ZoomOut();
 
   /// @brief Scale so the whole current world fits the viewport.
@@ -202,8 +265,9 @@ class CanvasNavigationManager {
 
   bool is_panning() const { return pan_active_; }
 
-  /// After keyboard map navigation: do not let the (unpinned) hover follow
-  /// replace the keyboard choice until the mouse actually moves.
+  /// After keyboard map navigation: do not let residual hover-follow replace
+  /// the keyboard choice until the mouse moves. Hover does not change the
+  /// edited map; this still guards that choice if follow is reintroduced.
   void SuspendHoverFollowUntilMouseMoves();
 
   // ===========================================================================
@@ -248,8 +312,11 @@ class CanvasNavigationManager {
   std::vector<int> preload_queue_;
   static constexpr float kPreloadStartDelay = 0.3f;
 
-  // Zoom by `steps` of kOverworldZoomStep about a viewport-local anchor.
+  // Multiply the scale by kOverworldWheelZoomFactor^steps about a
+  // viewport-local anchor. Toolbar and keyboard zoom pass the button factor
+  // through ApplyZoomSteps instead.
   void ZoomBySteps(int steps, ImVec2 anchor);
+  void ApplyZoomSteps(int steps, float factor, ImVec2 anchor);
   void SetScaleAboutAnchor(float new_scale, ImVec2 anchor);
   ImVec2 ClampScroll(ImVec2 scroll) const;
   ImVec2 ContentSize() const;

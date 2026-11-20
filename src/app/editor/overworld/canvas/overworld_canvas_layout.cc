@@ -2,12 +2,33 @@
 
 namespace yaze::editor {
 
+namespace {
+
+// Far enough left and up that a 4096px block cannot overlap the canvas.
+ImVec2 HiddenBlockOrigin() {
+  const float away = static_cast<float>(kOverworldWorldBlockPx * 2);
+  return ImVec2(-away, -away);
+}
+
+}  // namespace
+
 ImVec2 OverworldCanvasLayout::BlockOrigin(int world) const {
-  if (IsSingleWorld()) {
+  if (!IsUnified()) {
     return ImVec2(0.0f, 0.0f);
+  }
+  if (!visibility_.IsVisible(world)) {
+    return HiddenBlockOrigin();
   }
   constexpr float kStep =
       static_cast<float>(kOverworldWorldBlockPx + kUnifiedOverworldGutterPx);
+  const int count = visibility_.Count();
+  if (count <= 1) {
+    return ImVec2(0.0f, 0.0f);
+  }
+  if (count == 2) {
+    return visibility_.Slot(world) <= 0 ? ImVec2(0.0f, 0.0f)
+                                        : ImVec2(kStep, 0.0f);
+  }
   switch (world) {
     case 0:
       return ImVec2(0.0f, 0.0f);
@@ -16,7 +37,7 @@ ImVec2 OverworldCanvasLayout::BlockOrigin(int world) const {
     case 2:
       return ImVec2(kStep, 0.0f);
     default:
-      return ImVec2(0.0f, 0.0f);
+      return HiddenBlockOrigin();
   }
 }
 
@@ -36,12 +57,15 @@ ImVec2 OverworldCanvasLayout::MapOrigin(int map_id) const {
 }
 
 ImVec2 OverworldCanvasLayout::CanvasSize() const {
-  if (IsSingleWorld()) {
+  if (!IsUnified() || visibility_.Count() <= 1) {
     const float size = static_cast<float>(kOverworldWorldBlockPx);
     return ImVec2(size, size);
   }
-  const float size = static_cast<float>(kUnifiedCanvasExtentPx);
-  return ImVec2(size, size);
+  const float width = static_cast<float>(kUnifiedCanvasExtentPx);
+  if (visibility_.Count() == 2) {
+    return ImVec2(width, static_cast<float>(kOverworldWorldBlockPx));
+  }
+  return ImVec2(width, width);
 }
 
 ImVec2 OverworldCanvasLayout::FitExtent(int current_world,
@@ -67,7 +91,7 @@ OverworldCanvasLayout::WorldLocalFromCanvas(ImVec2 canvas_point,
   }
 
   constexpr float kBlockSize = static_cast<float>(kOverworldWorldBlockPx);
-  if (IsSingleWorld()) {
+  if (!IsUnified()) {
     if (current_world < 0 || current_world >= kOverworldWorldCount ||
         canvas_point.x >= kBlockSize || canvas_point.y >= kBlockSize) {
       return std::nullopt;
@@ -75,25 +99,24 @@ OverworldCanvasLayout::WorldLocalFromCanvas(ImVec2 canvas_point,
     return OverworldCanvasWorldPoint{current_world, canvas_point};
   }
 
-  constexpr float kSecondBlockStart =
-      static_cast<float>(kOverworldWorldBlockPx + kUnifiedOverworldGutterPx);
-  constexpr float kMaxExtent = static_cast<float>(kUnifiedCanvasExtentPx);
-
-  if (canvas_point.x < kBlockSize && canvas_point.y < kBlockSize) {
-    return OverworldCanvasWorldPoint{0, canvas_point};
+  const ImVec2 canvas = CanvasSize();
+  if (canvas_point.x >= canvas.x || canvas_point.y >= canvas.y) {
+    return std::nullopt;
   }
-  if (canvas_point.x < kBlockSize && canvas_point.y >= kSecondBlockStart &&
-      canvas_point.y < kMaxExtent) {
-    return OverworldCanvasWorldPoint{
-        1, ImVec2(canvas_point.x, canvas_point.y - kSecondBlockStart)};
+  for (int world = 0; world < kOverworldWorldCount; ++world) {
+    if (!visibility_.IsVisible(world)) {
+      continue;
+    }
+    const ImVec2 origin = BlockOrigin(world);
+    const float local_x = canvas_point.x - origin.x;
+    const float local_y = canvas_point.y - origin.y;
+    if (local_x >= 0.0f && local_y >= 0.0f && local_x < kBlockSize &&
+        local_y < kBlockSize) {
+      return OverworldCanvasWorldPoint{world, ImVec2(local_x, local_y)};
+    }
   }
-  if (canvas_point.x >= kSecondBlockStart && canvas_point.x < kMaxExtent &&
-      canvas_point.y < kBlockSize) {
-    return OverworldCanvasWorldPoint{
-        2, ImVec2(canvas_point.x - kSecondBlockStart, canvas_point.y)};
-  }
-
-  // Gutter strips, south-east empty quadrant, or outside Unified canvas.
+  // Gutter strips, the empty south-east of the 3-world arrangement, or a
+  // point that only the hidden world's old slot would have covered.
   return std::nullopt;
 }
 

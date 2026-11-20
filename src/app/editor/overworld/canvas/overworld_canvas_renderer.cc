@@ -290,7 +290,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   }
 
   if (editor_->overworld_.is_loaded()) {
-    // Draw the active world's maps (Single) or all 3 worlds (Unified).
+    // Draw the active world (Single) or the visible unified worlds.
     DrawOverworldMaps();
     if (lyra_preview) {
       editor_->status_ = editor_->CheckForCurrentMap();
@@ -329,7 +329,8 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
         editor_->lyra_canvas_.entity_placement_active();
     const bool draw_special_project_terrain =
         editor_->lyra_canvas_.loaded() &&
-        (unified_layout || editor_->current_world_ == 2);
+        ((unified_layout && layout.IsWorldVisible(2)) ||
+         (!unified_layout && editor_->current_world_ == 2));
     if (draw_special_project_terrain) {
       const auto assets = editor_->lyra_canvas_.PrepareMapAssets(
           editor_->overworld_, editor_->game_state_);
@@ -684,6 +685,9 @@ void OverworldCanvasRenderer::DrawUnifiedBlockChrome(
   };
 
   for (int world = 0; world < kOverworldWorldCount; ++world) {
+    if (!layout.IsWorldVisible(world)) {
+      continue;
+    }
     const ImVec2 block_origin = layout.BlockOrigin(world);
     const ImVec2 p0(origin.x + block_origin.x * scale,
                     origin.y + block_origin.y * scale);
@@ -825,6 +829,9 @@ void OverworldCanvasRenderer::DrawOverworldMaps() {
   const int end_world = unified_layout ? kOverworldWorldCount : first_world + 1;
 
   for (int world = first_world; world < end_world; ++world) {
+    if (unified_layout && !layout.IsWorldVisible(world)) {
+      continue;
+    }
     for (int i = 0; i < kOverworldMapsPerWorld; i++) {
       const int world_index =
           OverworldCanvasLayout::MapIdFromLocalIndex(world, i);
@@ -927,6 +934,9 @@ void OverworldCanvasRenderer::DrawTile16PlacementHighlights() {
   const int end_world = unified_layout ? kOverworldWorldCount : first_world + 1;
 
   for (int world = first_world; world < end_world; ++world) {
+    if (unified_layout && !layout.IsWorldVisible(world)) {
+      continue;
+    }
     for (int i = 0; i < kOverworldMapsPerWorld; ++i) {
       const int map_index =
           OverworldCanvasLayout::MapIdFromLocalIndex(world, i);

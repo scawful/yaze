@@ -616,6 +616,38 @@ TEST(UserSettingsLayoutDefaultsTest,
 }
 
 TEST(UserSettingsLayoutDefaultsTest,
+     UnifiedWorldMaskRoundTripsAndRejectsEmpty) {
+  std::string path = MakeTempSettingsPath("unified_worlds");
+
+  {
+    UserSettings settings;
+    settings.SetSettingsFilePathForTesting(path);
+    EXPECT_EQ(settings.prefs().overworld_unified_world_mask, 7);
+    settings.prefs().overworld_unified_world_mask = 5;  // Light + Special
+    ASSERT_TRUE(settings.Save().ok());
+  }
+
+  {
+    UserSettings settings;
+    settings.SetSettingsFilePathForTesting(path);
+    ASSERT_TRUE(settings.Load().ok());
+    EXPECT_EQ(settings.prefs().overworld_unified_world_mask, 5);
+    settings.prefs().overworld_unified_world_mask = 0;
+    ASSERT_TRUE(settings.Save().ok());
+  }
+
+  {
+    UserSettings settings;
+    settings.SetSettingsFilePathForTesting(path);
+    ASSERT_TRUE(settings.Load().ok());
+    EXPECT_EQ(settings.prefs().overworld_unified_world_mask, 7);
+  }
+
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+}
+
+TEST(UserSettingsLayoutDefaultsTest,
      SidebarContextCollapseStateRoundTripsByCategory) {
   std::string path = MakeTempSettingsPath("sidebar_context");
 

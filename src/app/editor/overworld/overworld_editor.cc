@@ -387,6 +387,17 @@ void OverworldEditor::Initialize() {
   toolbar_->on_set_layout_mode = [this](OverworldCanvasLayoutMode mode) {
     SetCanvasLayoutMode(mode);
   };
+  if (dependencies_.user_settings) {
+    unified_world_visibility_ = OverworldWorldVisibility::FromMask(
+        dependencies_.user_settings->prefs().overworld_unified_world_mask);
+  }
+  toolbar_->get_unified_worlds = [this]() {
+    return unified_world_visibility_;
+  };
+  toolbar_->on_set_unified_worlds =
+      [this](OverworldWorldVisibility visibility) {
+        SetUnifiedWorldVisibility(visibility);
+      };
   toolbar_->on_toggle_overlay_preview = [this]() {
     show_overlay_preview_ = !show_overlay_preview_;
   };
@@ -1187,6 +1198,7 @@ void OverworldEditor::SelectMapForEditing(int map_id, bool respect_pin) {
   if (map_id < 0 || map_id >= DisplayedMapCount()) {
     return;
   }
+  EnsureUnifiedWorldVisible(OverworldCanvasLayout::WorldForMap(map_id));
   const bool project_terrain = IsProjectTerrainMap(map_id);
   const auto* map = overworld_.overworld_map(map_id);
   if (!project_terrain && !map) {
@@ -2907,8 +2919,8 @@ void OverworldEditor::SelectAdjacentMap(int dx, int dy) {
   }
   SelectMapForEditing(target, /*respect_pin=*/false);
   if (canvas_nav_) {
-    // Keep the keyboard choice until the mouse moves, then resume following
-    // the cursor (unless pinned).
+    // Hover does not replace this choice. Suspension still guards it if a
+    // caller later opts back into follow.
     canvas_nav_->SuspendHoverFollowUntilMouseMoves();
     canvas_nav_->CenterOnMap(target);
   }
@@ -2918,6 +2930,7 @@ void OverworldEditor::JumpToMap(int map_id) {
   if (map_id < 0 || map_id >= DisplayedMapCount()) {
     return;
   }
+  EnsureUnifiedWorldVisible(OverworldCanvasLayout::WorldForMap(map_id));
   if (!overworld_.is_loaded()) {
     set_current_map(map_id);
     return;
@@ -2928,7 +2941,7 @@ void OverworldEditor::JumpToMap(int map_id) {
   }
   SelectMapForEditing(map_id, /*respect_pin=*/false);
   if (canvas_nav_) {
-    // Same as keyboard navigation: keep the choice until the mouse moves.
+    // Same as keyboard navigation: hover does not replace this choice.
     canvas_nav_->SuspendHoverFollowUntilMouseMoves();
     canvas_nav_->CenterOnMap(map_id);
   }
@@ -3275,7 +3288,8 @@ EditorContextSnapshot OverworldEditor::BuildContextSnapshot() const {
     snapshot.diagnostics.push_back({
         .id = "map_pinned",
         .severity = EditorContextDiagnosticSeverity::kInfo,
-        .message = "Map context is pinned; cursor hover will not replace it.",
+        .message = "Map context is pinned. World changes and other automatic "
+                   "switches stay on this map.",
     });
   }
   if (!selected_tile16_ids_.empty()) {

@@ -1,5 +1,6 @@
 #include "app/editor/overworld/canvas/canvas_navigation_manager.h"
 
+#include <cmath>
 #include <limits>
 #include <memory>
 
@@ -89,28 +90,29 @@ class CanvasMapTrackingTest : public CanvasNavigationManagerTest {
   int hovered_map_ = -1;
 };
 
-TEST_F(CanvasMapTrackingTest, UnpinnedMapFollowsCursorInEveryEditMode) {
+TEST_F(CanvasMapTrackingTest, HoverTracksMapWithoutChangingEditedMap) {
   int screen = 1;
   for (auto mode :
        {EditingMode::MOUSE, EditingMode::DRAW_TILE, EditingMode::FILL_TILE}) {
     current_mode_ = mode;
     ASSERT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(screen * 512 + 8, 8)),
               screen);
-    EXPECT_EQ(current_map_, screen);
     EXPECT_EQ(hovered_map_, screen);
-    EXPECT_EQ(current_parent_, screen);
+    EXPECT_EQ(current_map_, 0);
+    EXPECT_EQ(current_parent_, 0);
     ++screen;
   }
 }
 
-TEST_F(CanvasMapTrackingTest, PinPreservesSelectionButHoverStillTracks) {
+TEST_F(CanvasMapTrackingTest, PinDoesNotBlockHoverHighlight) {
   current_map_lock_ = true;
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
   EXPECT_EQ(current_map_, 0);
   EXPECT_EQ(hovered_map_, 1);
   current_map_lock_ = false;
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
-  EXPECT_EQ(current_map_, 1);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(hovered_map_, 1);
 }
 
 TEST_F(CanvasMapTrackingTest, ExplicitClickSelectsHoveredMapThroughPin) {
@@ -130,66 +132,78 @@ TEST_F(CanvasMapTrackingTest, ExplicitClickSelectsHoveredMapThroughPin) {
   EXPECT_TRUE(current_map_lock_);  // The pin now holds the clicked map.
 }
 
-TEST_F(CanvasMapTrackingTest, EntityDragPreservesSelectionUntilRelease) {
+TEST_F(CanvasMapTrackingTest, EntityDragHoverDoesNotChangeEditedMap) {
   is_dragging_entity_ = true;
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
   EXPECT_EQ(current_map_, 0);
   EXPECT_EQ(hovered_map_, 1);
   is_dragging_entity_ = false;
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
-  EXPECT_EQ(current_map_, 1);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(hovered_map_, 1);
 }
 
-TEST_F(CanvasMapTrackingTest, RepeatedHoverDoesNotRepeatSelectionRefresh) {
+TEST_F(CanvasMapTrackingTest, RepeatedHoverDoesNotSelect) {
   int selections = 0;
-  callbacks_.select_map_for_editing = [&](int map, bool respect_pin) {
-    EXPECT_TRUE(respect_pin);
+  callbacks_.select_map_for_editing = [&](int map, bool) {
     ++selections;
     current_map_ = map;
   };
   manager_.Initialize(ctx_, callbacks_);
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
   manager_.TrackMapAtCanvasPosition(ImVec2(530, 8));
-  EXPECT_EQ(selections, 1);
+  EXPECT_EQ(selections, 0);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(hovered_map_, 1);
 }
 
 TEST_F(CanvasMapTrackingTest, ZoomedCoordinatesRespectWorldAndScreenEdges) {
   canvas_.set_global_scale(0.5f);
   current_world_ = 1;
-  manager_.TrackMapAtCanvasPosition(ImVec2(255.5f, 1));
-  EXPECT_EQ(current_map_, 0x40);
-  manager_.TrackMapAtCanvasPosition(ImVec2(256, 1));
-  EXPECT_EQ(current_map_, 0x41);
+  EXPECT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(255.5f, 1)), 0x40);
+  EXPECT_EQ(hovered_map_, 0x40);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(current_world_, 1);
+  EXPECT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(256, 1)), 0x41);
+  EXPECT_EQ(hovered_map_, 0x41);
+  EXPECT_EQ(current_map_, 0);
   current_world_ = 2;
-  manager_.TrackMapAtCanvasPosition(ImVec2(256, 256));
-  EXPECT_EQ(current_map_, 0x89);
+  EXPECT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(256, 256)), 0x89);
+  EXPECT_EQ(hovered_map_, 0x89);
+  EXPECT_EQ(current_map_, 0);
 }
 
-TEST_F(CanvasMapTrackingTest, ChildScreenKeepsPhysicalIdentityAndParentArea) {
+TEST_F(CanvasMapTrackingTest, ChildScreenClickSelectsPhysicalMapAndParent) {
   overworld_->mutable_overworld_map(9)->SetAsLargeMap(0, 3);
-  manager_.TrackMapAtCanvasPosition(ImVec2(520, 520));
-  EXPECT_EQ(current_map_, 9);
+  EXPECT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(520, 520)), 9);
   EXPECT_EQ(hovered_map_, 9);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(current_parent_, 0);
+  EXPECT_TRUE(manager_.SelectMapUnderCursor());
+  EXPECT_EQ(current_map_, 9);
   EXPECT_EQ(current_parent_, 0);
 }
 
 TEST_F(CanvasMapTrackingTest, InvalidCoordinatesClearHoverWithoutRetargeting) {
   manager_.TrackMapAtCanvasPosition(ImVec2(520, 8));
+  EXPECT_EQ(hovered_map_, 1);
+  EXPECT_EQ(current_map_, 0);
   for (auto pos :
        {ImVec2(-0.5f, 8), ImVec2(8, -0.5f), ImVec2(4096, 8), ImVec2(8, 4096),
         ImVec2(std::numeric_limits<float>::quiet_NaN(), 8)}) {
     EXPECT_FALSE(manager_.TrackMapAtCanvasPosition(pos));
     EXPECT_EQ(hovered_map_, -1);
-    EXPECT_EQ(current_map_, 1);
+    EXPECT_EQ(current_map_, 0);
   }
 }
 
 TEST_F(CanvasMapTrackingTest, UnallocatedSpecialWorldRowsDoNotSelectAMap) {
   current_world_ = 2;
-  manager_.TrackMapAtCanvasPosition(ImVec2(8, 8));
-  ASSERT_EQ(current_map_, 0x80);
+  EXPECT_EQ(manager_.TrackMapAtCanvasPosition(ImVec2(8, 8)), 0x80);
+  EXPECT_EQ(hovered_map_, 0x80);
+  EXPECT_EQ(current_map_, 0);
   EXPECT_FALSE(manager_.TrackMapAtCanvasPosition(ImVec2(8, 2048)));
-  EXPECT_EQ(current_map_, 0x80);
+  EXPECT_EQ(current_map_, 0);
   EXPECT_EQ(hovered_map_, -1);
 }
 
@@ -211,15 +225,15 @@ TEST_F(CanvasMapTrackingTest, ProjectTerrainTracksWithoutChangingRomSelection) {
     EXPECT_EQ(manager_.TrackMapAtCanvasPosition(
                   ImVec2((local % 8) * 256 + 4, (local / 8) * 256 + 4)),
               map);
-    EXPECT_EQ(current_map_, map);
-    EXPECT_EQ(current_parent_, map);
     EXPECT_EQ(hovered_map_, map);
+    EXPECT_EQ(current_map_, 0);
+    EXPECT_EQ(current_parent_, 0);
     EXPECT_EQ(overworld_->current_map_id(), 0x80);
     EXPECT_EQ(overworld_->overworld_map(map), nullptr);
   }
   current_map_lock_ = true;
   manager_.TrackMapAtCanvasPosition(ImVec2(4, 1028));
-  EXPECT_EQ(current_map_, 0xBF);
+  EXPECT_EQ(current_map_, 0);
   EXPECT_EQ(hovered_map_, 0xA0);
   EXPECT_TRUE(manager_.SelectMapUnderCursor());
   EXPECT_EQ(current_map_, 0xA0);
@@ -227,8 +241,9 @@ TEST_F(CanvasMapTrackingTest, ProjectTerrainTracksWithoutChangingRomSelection) {
 
   current_map_lock_ = false;
   manager_.TrackMapAtCanvasPosition(ImVec2(260, 4));
-  EXPECT_EQ(current_map_, 0x81);
-  EXPECT_EQ(overworld_->current_map_id(), 0x81);
+  EXPECT_EQ(hovered_map_, 0x81);
+  EXPECT_EQ(current_map_, 0xA0);
+  EXPECT_EQ(overworld_->current_map_id(), 0x80);
   EXPECT_EQ(overworld_->inspected_map_count(), 160);
 }
 
@@ -261,8 +276,12 @@ TEST_F(CanvasMapTrackingTest, ProjectTerrainHoverSkipsRomBuildAndTextures) {
     return id >= 0xA0 && id < 0xC0;
   };
   int texture_requests = 0;
-  callbacks_.ensure_map_texture = [&](int) {
+  int project_texture_requests = 0;
+  callbacks_.ensure_map_texture = [&](int id) {
     ++texture_requests;
+    if (id >= 0xA0 && id < 0xC0) {
+      ++project_texture_requests;
+    }
   };
   manager_.Initialize(ctx_, callbacks_);
   current_world_ = 2;
@@ -280,13 +299,17 @@ TEST_F(CanvasMapTrackingTest, ProjectTerrainHoverSkipsRomBuildAndTextures) {
     EXPECT_TRUE(manager_.CheckForCurrentMap().ok());
     if (frame == 2) {
       EXPECT_TRUE(canvas_.IsMouseHovering());
-      EXPECT_EQ(current_map_, 0xA0);
-      EXPECT_EQ(current_parent_, 0xA0);
+      EXPECT_EQ(hovered_map_, 0xA0);
+      EXPECT_EQ(current_map_, 0);
+      EXPECT_EQ(current_parent_, 0);
     }
     ImGui::End();
     ImGui::Render();
   }
-  EXPECT_EQ(texture_requests, 0);
+  // The selected ROM map may refresh. The project screen under the cursor
+  // must not, and hover must not build any ROM map.
+  EXPECT_EQ(project_texture_requests, 0);
+  EXPECT_GT(texture_requests, 0);
   EXPECT_EQ(overworld_->current_map_id(), 0x80);
   EXPECT_EQ(overworld_->overworld_maps().size(), 160u);
   for (const auto& map : overworld_->overworld_maps()) {
@@ -338,20 +361,22 @@ TEST_F(CanvasNavigationManagerTest, ProjectTerrainCenterAndFitUseEightRows) {
 // ZoomIn / ZoomOut
 // ===========================================================================
 
-TEST_F(CanvasNavigationManagerTest, ZoomInIncrementsByStep) {
+TEST_F(CanvasNavigationManagerTest, ZoomInMultipliesByButtonStep) {
   float before = canvas_.global_scale();
   manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), before + kOverworldZoomStep);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(),
+                  ZoomScaleAfterSteps(before, 1, kOverworldButtonZoomFactor));
 }
 
-TEST_F(CanvasNavigationManagerTest, ZoomOutDecrementsByStep) {
+TEST_F(CanvasNavigationManagerTest, ZoomOutDividesByButtonStep) {
   // Start at a scale > min so we can zoom out.
   canvas_.set_global_scale(2.0f);
   manager_.Initialize(ctx_, callbacks_);
 
   float before = canvas_.global_scale();
   manager_.ZoomOut();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), before - kOverworldZoomStep);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(),
+                  ZoomScaleAfterSteps(before, -1, kOverworldButtonZoomFactor));
 }
 
 TEST_F(CanvasNavigationManagerTest, ZoomInClampsToMax) {
@@ -371,7 +396,7 @@ TEST_F(CanvasNavigationManagerTest, ZoomOutClampsToMin) {
 }
 
 TEST_F(CanvasNavigationManagerTest, ZoomInFromJustBelowMaxClampsExactly) {
-  float near_max = kOverworldMaxZoom - kOverworldZoomStep / 2.0f;
+  const float near_max = kOverworldMaxZoom / kOverworldButtonZoomFactor * 1.01f;
   canvas_.set_global_scale(near_max);
   manager_.Initialize(ctx_, callbacks_);
 
@@ -380,7 +405,7 @@ TEST_F(CanvasNavigationManagerTest, ZoomInFromJustBelowMaxClampsExactly) {
 }
 
 TEST_F(CanvasNavigationManagerTest, ZoomOutFromJustAboveMinClampsExactly) {
-  float near_min = kOverworldMinZoom + kOverworldZoomStep / 2.0f;
+  const float near_min = kOverworldMinZoom * kOverworldButtonZoomFactor * 0.99f;
   canvas_.set_global_scale(near_min);
   manager_.Initialize(ctx_, callbacks_);
 
@@ -395,7 +420,8 @@ TEST_F(CanvasNavigationManagerTest, MultipleZoomInStepsAccumulate) {
   manager_.ZoomIn();
   manager_.ZoomIn();
   manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f + 3.0f * kOverworldZoomStep);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(),
+                  ZoomScaleAfterSteps(1.0f, 3, kOverworldButtonZoomFactor));
 }
 
 // ===========================================================================
@@ -442,6 +468,29 @@ TEST(StickyWheelPanTest, MomentumTailAndIdleResidualAreDropped) {
   // A reversal starts from zero instead of paying back leftover travel.
   pan.Consume(ImVec2(0, -0.1f), 1 / 60.f, 64.f, 8.f);
   EXPECT_FLOAT_EQ(pan.Consume(ImVec2(0, 0.2f), 1 / 60.f, 64.f, 8.f).y, -8.f);
+}
+
+TEST(ZoomScaleAfterStepsTest, WheelStepIsSmallerAndInverts) {
+  EXPECT_LT(kOverworldWheelZoomFactor, kOverworldButtonZoomFactor);
+  EXPECT_NEAR(kOverworldWheelZoomFactor, 1.10f, 1e-6f);
+  const float up = ZoomScaleAfterSteps(1.5f, 4, kOverworldWheelZoomFactor);
+  EXPECT_NEAR(ZoomScaleAfterSteps(up, -4, kOverworldWheelZoomFactor), 1.5f,
+              1e-4f);
+  // Button steps of 1.25 stay exact in binary floating point.
+  EXPECT_FLOAT_EQ(ZoomScaleAfterSteps(1.0f, 3, kOverworldButtonZoomFactor),
+                  1.953125f);
+}
+
+TEST(OverworldPanSnapTest, FractionalZoomStaysOnWholePixelDetents) {
+  const float scale = ZoomScaleAfterSteps(1.0f, 3, kOverworldWheelZoomFactor);
+  const float snap = OverworldPanSnapScreenPx(scale);
+  const float step = OverworldWheelPanStepPx(scale);
+  EXPECT_GE(snap, 1.0f);
+  EXPECT_FLOAT_EQ(snap, std::round(snap));
+  EXPECT_FLOAT_EQ(std::fmod(step, snap), 0.0f);
+  // 1:1 is still one tile8, so existing notch tests keep their 8px detent.
+  EXPECT_FLOAT_EQ(OverworldPanSnapScreenPx(1.0f), 8.0f);
+  EXPECT_FLOAT_EQ(OverworldWheelPanStepPx(1.0f), 64.0f);
 }
 
 TEST(ScrollForZoomAtAnchorTest, KeepsPointUnderAnchorFixed) {
@@ -536,9 +585,82 @@ TEST_F(CanvasNavigationManagerTest, InitializeSetsContext) {
 
   manager_.Initialize(other_ctx, callbacks_);
   manager_.ZoomIn();
-  EXPECT_FLOAT_EQ(other_canvas.global_scale(), 2.5f + kOverworldZoomStep);
+  EXPECT_FLOAT_EQ(other_canvas.global_scale(),
+                  ZoomScaleAfterSteps(2.5f, 1, kOverworldButtonZoomFactor));
   // Original canvas unchanged.
   EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
+}
+
+// Cmd/Ctrl+wheel uses the smaller multiplicative step, keeps sub-notch
+// trackpad input, and stays anchored on the cursor. The following pan uses
+// whole-pixel tile detents at the new scale.
+TEST_F(CanvasNavigationManagerTest,
+       WheelZoomIsFinerCursorAnchoredAndTileSnapped) {
+  ImGuiContext* context = ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(800, 600);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  struct FrameView {
+    ImVec2 scroll{0.0f, 0.0f};
+    ImVec2 inner_min{0.0f, 0.0f};
+  };
+  const auto frame = [&](float wheel, bool zoom_key, ImVec2 mouse) {
+    io.AddMousePosEvent(mouse.x, mouse.y);
+    if (wheel != 0.0f) {
+      io.AddMouseWheelEvent(0.0f, wheel);
+    }
+    ImGui::NewFrame();
+    io.KeyCtrl = zoom_key;
+    io.MousePos = mouse;
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(600, 500));
+    ImGui::Begin("Zoom viewport");
+    manager_.BeginCanvasViewport();
+    ImGui::BeginChild("Map viewport", ImVec2(320, 240), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_HorizontalScrollbar |
+                          ImGuiWindowFlags_NoScrollWithMouse);
+    manager_.EndCanvasViewport(true);
+    ImGui::Dummy(ImVec2(4096, 4096));
+    const ImGuiWindow* window = ImGui::GetCurrentWindow();
+    FrameView view;
+    view.scroll = window->Scroll;
+    view.inner_min = window->InnerRect.Min;
+    ImGui::EndChild();
+    ImGui::End();
+    ImGui::Render();
+    return view;
+  };
+
+  const FrameView probed = frame(0.0f, false, ImVec2(200, 200));
+  const ImVec2 mouse(probed.inner_min.x + 40.0f, probed.inner_min.y + 30.0f);
+  frame(0.0f, false, mouse);  // Records hover for the next frame.
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
+
+  frame(0.4f, true, mouse);
+  const FrameView before_step = frame(0.4f, true, mouse);
+  EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.0f);
+
+  const FrameView anchored = frame(0.4f, true, mouse);
+  const float expected_scale =
+      ZoomScaleAfterSteps(1.0f, 1, kOverworldWheelZoomFactor);
+  EXPECT_NEAR(canvas_.global_scale(), expected_scale, 1e-5f);
+  const ImVec2 anchor(mouse.x - before_step.inner_min.x,
+                      mouse.y - before_step.inner_min.y);
+  const ImVec2 expected_scroll = ScrollForZoomAtAnchor(
+      before_step.scroll, anchor, 1.0f, canvas_.global_scale());
+  EXPECT_NEAR(anchored.scroll.x, std::round(expected_scroll.x), 1.0f);
+  EXPECT_NEAR(anchored.scroll.y, std::round(expected_scroll.y), 1.0f);
+
+  const float snap = OverworldPanSnapScreenPx(canvas_.global_scale());
+  const float step = OverworldWheelPanStepPx(canvas_.global_scale());
+  const FrameView panned = frame(-1.0f, false, mouse);
+  EXPECT_NEAR(panned.scroll.y - anchored.scroll.y, step, 0.51f);
+  EXPECT_FLOAT_EQ(std::fmod(step, snap), 0.0f);
+
+  ImGui::DestroyContext(context);
 }
 
 // ---------------------------------------------------------------------------
@@ -600,7 +722,7 @@ TEST(MapSelectClickTest, SelectToolReleaseNeedsCanvasOwnedPress) {
   EXPECT_TRUE(IsMapSelectClick(paint));
 }
 
-TEST_F(CanvasMapTrackingTest, UnifiedModeHoverSyncsWorldAndRejectsGutters) {
+TEST_F(CanvasMapTrackingTest, UnifiedModeHoverIdentifiesMapWithoutSelecting) {
   const OverworldCanvasLayout unified(OverworldCanvasLayoutMode::kUnified);
   callbacks_.canvas_layout = [&]() {
     return unified;
@@ -611,25 +733,38 @@ TEST_F(CanvasMapTrackingTest, UnifiedModeHoverSyncsWorldAndRejectsGutters) {
   ASSERT_EQ(
       manager_.TrackMapAtCanvasPosition(ImVec2(dw_pos.x + 16, dw_pos.y + 16)),
       0x45);
-  EXPECT_EQ(current_map_, 0x45);
-  EXPECT_EQ(current_world_, 1);
   EXPECT_EQ(hovered_map_, 0x45);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(current_world_, 0);
 
   const ImVec2 sp_pos = unified.MapOrigin(0x82);
   ASSERT_EQ(
       manager_.TrackMapAtCanvasPosition(ImVec2(sp_pos.x + 16, sp_pos.y + 16)),
       0x82);
-  EXPECT_EQ(current_map_, 0x82);
-  EXPECT_EQ(current_world_, 2);
   EXPECT_EQ(hovered_map_, 0x82);
+  EXPECT_EQ(current_map_, 0);
+  EXPECT_EQ(current_world_, 0);
 
   // Gutter and south-east quadrant yield nullopt without changing current_map_.
   EXPECT_FALSE(
       manager_.TrackMapAtCanvasPosition(ImVec2(4100, 100)).has_value());
   EXPECT_EQ(hovered_map_, -1);
-  EXPECT_EQ(current_map_, 0x82);
+  EXPECT_EQ(current_map_, 0);
   EXPECT_FALSE(
       manager_.TrackMapAtCanvasPosition(ImVec2(5000, 5000)).has_value());
+}
+
+TEST(MapHoverPolicyTest, HoverNeverReplacesTheEditedMap) {
+  EXPECT_FALSE(HoverMayReplaceEditedMap(false));
+  EXPECT_FALSE(HoverMayReplaceEditedMap(true));
+}
+
+TEST(MapHoverPolicyTest, PropertiesFocusIncludesPanelPopupAndText) {
+  EXPECT_TRUE(PropertiesSurfaceIsFocused(true, false, ""));
+  EXPECT_TRUE(PropertiesSurfaceIsFocused(false, true, "Overworld Canvas"));
+  EXPECT_TRUE(PropertiesSurfaceIsFocused(
+      false, false, "OverworldSidebar\nTune Map Properties"));
+  EXPECT_FALSE(PropertiesSurfaceIsFocused(false, false, "Overworld Canvas"));
 }
 
 }  // namespace

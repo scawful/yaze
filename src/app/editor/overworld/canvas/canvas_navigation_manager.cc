@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <string>
 
 #include "absl/status/status.h"
 #include "app/editor/overworld/canvas/overworld_context_target.h"
@@ -68,6 +69,51 @@ void SetHoveredMap(const CanvasNavigationContext& ctx, int map_id) {
   if (ctx.hovered_map) {
     *ctx.hovered_map = map_id;
   }
+}
+
+void DrawHoveredScreenHighlight(gui::Canvas& canvas,
+                                const OverworldCanvasLayout& layout,
+                                int hovered_map, int selected_map) {
+  if (hovered_map < 0 || hovered_map == selected_map) {
+    return;
+  }
+  const ImVec2 origin = layout.MapOrigin(hovered_map);
+  const int x = static_cast<int>(origin.x);
+  const int y = static_cast<int>(origin.y);
+  const ImVec4 color = HoverMapHighlightColor();
+  canvas.DrawOutlineWithColor(x, y, kOverworldMapSize, kOverworldMapSize,
+                              color);
+  canvas.DrawOutlineWithColor(x + 1, y + 1, kOverworldMapSize - 2,
+                              kOverworldMapSize - 2, color);
+}
+
+std::string PropertiesWindowChain() {
+  ImGuiContext* imgui = ImGui::GetCurrentContext();
+  if (!imgui || !imgui->NavWindow) {
+    return {};
+  }
+  std::string chain;
+  for (ImGuiWindow* window = imgui->NavWindow; window;
+       window = window->ParentWindow) {
+    if (!window->Name) {
+      continue;
+    }
+    if (!chain.empty()) {
+      chain.push_back('\n');
+    }
+    chain += window->Name;
+  }
+  return chain;
+}
+
+bool PropertiesUiFocused() {
+  if (!ImGui::GetCurrentContext()) {
+    return false;
+  }
+  const ImGuiIO& io = ImGui::GetIO();
+  return PropertiesSurfaceIsFocused(
+      io.WantTextInput, ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup),
+      PropertiesWindowChain());
 }
 
 void SelectMapFallback(const CanvasNavigationContext& ctx,
@@ -139,10 +185,14 @@ std::optional<int> CanvasNavigationManager::TrackMapAtCanvasPosition(
     }
     hover_follow_suspended_at_.reset();
   }
-  if (hovered_map && ctx_.current_map && ctx_.current_map_lock &&
-      !*ctx_.current_map_lock && *ctx_.current_map != *hovered_map &&
+  // Hover highlights only. The pin still blocks respect_pin callers, and a
+  // focused properties panel is an extra stop so an open editor cannot be
+  // retargeted by a cursor that is still over the canvas.
+  if (hovered_map && HoverMayReplaceEditedMap(PropertiesUiFocused()) &&
+      ctx_.current_map && ctx_.current_map_lock && !*ctx_.current_map_lock &&
+      *ctx_.current_map != *hovered_map &&
       !(ctx_.is_dragging_entity && *ctx_.is_dragging_entity)) {
-    SelectMapForEditing(ctx_, callbacks_, *hovered_map, true);
+    SelectMapForEditing(ctx_, callbacks_, *hovered_map, /*respect_pin=*/true);
   }
   return hovered_map;
 }
@@ -180,7 +230,7 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
                   .c_str());
   }
 
-  // Unpinned selection follows the cursor in every editing mode.
+  // Hover builds and highlights. It does not change the edited map.
   const bool hovered_project_terrain =
       IsProjectTerrainMap(callbacks_, *hovered_map);
   const auto* hovered_model = ctx_.overworld->overworld_map(*hovered_map);
@@ -218,12 +268,8 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
     ctx_.ow_map_canvas->DrawOutline(static_cast<int>(origin.x),
                                     static_cast<int>(origin.y),
                                     kOverworldMapSize, kOverworldMapSize);
-    if (*hovered_map >= 0 && *hovered_map != current_highlighted_map) {
-      const ImVec2 hover_origin = layout.MapOrigin(*hovered_map);
-      ctx_.ow_map_canvas->DrawOutline(static_cast<int>(hover_origin.x),
-                                      static_cast<int>(hover_origin.y),
-                                      kOverworldMapSize, kOverworldMapSize);
-    }
+    DrawHoveredScreenHighlight(*ctx_.ow_map_canvas, layout, *hovered_map,
+                               current_highlighted_map);
     if (!hovered_project_terrain && callbacks_.ensure_map_texture) {
       callbacks_.ensure_map_texture(*hovered_map);
     }
@@ -287,6 +333,9 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
                                       kOverworldMapSize, kOverworldMapSize);
     }
   }
+
+  DrawHoveredScreenHighlight(*ctx_.ow_map_canvas, layout, *hovered_map,
+                             current_highlighted_map);
 
   // Ensure current map has texture created for rendering
   if (callbacks_.ensure_map_texture) {
@@ -500,11 +549,17 @@ void CanvasNavigationManager::SetScaleAboutAnchor(float new_scale,
   pending_scroll_ = ScrollForZoomAtAnchor(base, anchor, old_scale, new_scale);
 }
 
-void CanvasNavigationManager::ZoomBySteps(int steps, ImVec2 anchor) {
+void CanvasNavigationManager::ApplyZoomSteps(int steps, float factor,
+                                             ImVec2 anchor) {
   if (!ctx_.ow_map_canvas || steps == 0)
     return;
   SetScaleAboutAnchor(
-      ctx_.ow_map_canvas->global_scale() + steps * kOverworldZoomStep, anchor);
+      ZoomScaleAfterSteps(ctx_.ow_map_canvas->global_scale(), steps, factor),
+      anchor);
+}
+
+void CanvasNavigationManager::ZoomBySteps(int steps, ImVec2 anchor) {
+  ApplyZoomSteps(steps, kOverworldWheelZoomFactor, anchor);
 }
 
 void CanvasNavigationManager::BeginCanvasViewport() {
@@ -583,9 +638,11 @@ void CanvasNavigationManager::BeginCanvasViewport() {
       }
     } else {
       const float scale = ctx_.ow_map_canvas->global_scale();
-      const float snap = std::max(1.0f, kOverworldPanSnapMapPx * scale);
-      const float step =
-          std::max(snap, std::round(kOverworldWheelPanPx / snap) * snap);
+      // Whole-pixel detents. Multiplicative zoom is rarely a multiple of
+      // 0.25, and rounding 8*scale away on the next frame walks the view
+      // off the tile phase.
+      const float snap = OverworldPanSnapScreenPx(scale);
+      const float step = OverworldWheelPanStepPx(scale);
       const ImVec2 delta = wheel_pan_.Consume(wheel, io.DeltaTime, step, snap);
       if (delta.x != 0.0f || delta.y != 0.0f) {
         const ImVec2 base = target.value_or(last_scroll_);
@@ -651,11 +708,13 @@ void CanvasNavigationManager::SuspendHoverFollowUntilMouseMoves() {
 }
 
 void CanvasNavigationManager::ZoomIn() {
-  ZoomBySteps(1, ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
+  ApplyZoomSteps(1, kOverworldButtonZoomFactor,
+                 ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
 }
 
 void CanvasNavigationManager::ZoomOut() {
-  ZoomBySteps(-1, ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
+  ApplyZoomSteps(-1, kOverworldButtonZoomFactor,
+                 ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
 }
 
 void CanvasNavigationManager::ZoomToFit() {
@@ -731,6 +790,9 @@ void CanvasNavigationManager::ScrollToWorldBlock(int world) {
   }
   const OverworldCanvasLayout layout = LayoutFor(callbacks_);
   const int clamped_world = std::clamp(world, 0, kOverworldWorldCount - 1);
+  if (layout.IsUnified() && !layout.IsWorldVisible(clamped_world)) {
+    return;
+  }
   if (layout.IsSingleWorld()) {
     CenterOnMap(OverworldCanvasLayout::WorldStartMap(clamped_world));
     return;
@@ -739,7 +801,10 @@ void CanvasNavigationManager::ScrollToWorldBlock(int world) {
   const float block_fit = std::min(viewport_size_.x / kOverworldWorldBlockPx,
                                    viewport_size_.y / kOverworldWorldBlockPx);
   if (scale < block_fit * 0.9f) {
-    scale = std::clamp(block_fit, kOverworldMinZoom, kOverworldMaxZoom);
+    // Unified overview zoom is allowed down to the layout floor, so scrolling
+    // to a block does not snap a 2% view back to the single-world 10% minimum.
+    const float min_zoom = kUnifiedOverworldMinZoomFloor;
+    scale = std::clamp(block_fit, min_zoom, kOverworldMaxZoom);
     ctx_.ow_map_canvas->set_global_scale(scale);
   }
   const ImVec2 block = layout.BlockOrigin(clamped_world);

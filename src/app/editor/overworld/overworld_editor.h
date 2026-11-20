@@ -577,6 +577,13 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   }
   OverworldCanvasLayout GetCanvasLayout() const;
   void SetCanvasLayoutMode(OverworldCanvasLayoutMode mode);
+  OverworldWorldVisibility unified_world_visibility() const {
+    return unified_world_visibility_;
+  }
+  void SetUnifiedWorldVisibility(OverworldWorldVisibility visibility);
+  /// Unified jumps and world-button presses show a hidden world instead of
+  /// landing on an empty part of the canvas.
+  void EnsureUnifiedWorldVisible(int world);
   void ScrollToWorldBlock(int world);
   void SwitchToWorldUnified(int world);
   bool ContributeHoverPosToStatusBar(StatusBar* status_bar) const;
@@ -708,6 +715,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void DrawOverworldCanvas();
 
  private:
+  void SuspendCanvasInteraction();
+  void PersistUnifiedWorldVisibility();
   void FocusLyraTerrain();
   project::YazeProject* TerrainProject() const {
     return project_context_provider_ ? project_context_provider_()
@@ -1018,6 +1027,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   bool current_map_lock_ = false;
   OverworldCanvasLayoutMode canvas_layout_mode_ =
       OverworldCanvasLayoutMode::kSingleWorld;
+  OverworldWorldVisibility unified_world_visibility_{};
   bool pending_skipped_native_items_warning_ = false;
   float pre_unified_scale_ = 1.0f;
 
