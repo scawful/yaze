@@ -3,9 +3,28 @@
 ## Dungeon maps
 
 Open **Dungeon Maps** in the Screen editor. Room assignments, references to
-existing map tiles, floor/basement counts, and boss-room selection save through
-**File → Save ROM** or **Save As**. Enable **File → Save Scope… → Dungeon →
-Save Dungeon Maps** for this editing scope.
+existing map tiles, floor/basement counts, boss-room selection, and Tile16
+composition save through **File → Save ROM** or **Save As**. Enable
+**File → Save Scope… → Dungeon → Save Dungeon Maps** for this editing scope.
+
+### Oracle of Secrets names and slots
+
+The dungeon list uses Oracle pause-map slots (`$040C / 2`), not vanilla palace
+names. Examples: slot 6 = **D1 Mushroom Grotto**, slot 11 = **D4 Zora Temple**,
+slot 0/3/10 = shrines, slot 13 = **FOS**. Unused slots 1 and 4 stay labeled as
+unused. When a project registry (`dungeons.json`) is loaded, registry names
+override the defaults. The selection pane shows `registry id · $040C · slot ·
+vanilla husk` for the active entry. Resource-label renames still work.
+
+### Map art (`dungeon_maps.bin`)
+
+Oracle DMAs `Dungeons/dungeon_maps.bin` (8 KiB SNES 4bpp) over sheets 212–215
+at runtime. With an Oracle project open, Screen Editor auto-loads that file when
+present (also under `code_folder/Dungeons/`). Use **Save map GFX to project BIN**
+to write sheet edits back to the file, or **Load GFX from BIN file** /
+**Reload project map GFX** to refresh. BIN saves are separate from ROM Save;
+Tile16 composition words still go to the ROM (expanded table when the layout
+marker is relocated).
 
 Adding or removing a floor updates its rooms, graphics references and labels
 as one Undo action. New basements go below the existing deepest basement.
@@ -17,10 +36,8 @@ capacity and writes map records and pointer tables within validated ranges
 without overlapping map Tile16 artwork. A clean map does not rewrite data
 during unrelated ROM saves.
 
-**Limit:** editing the map's Tile16 composition, title screen, or overworld
-pause map still blocks ROM saving. Those domains require separate persistence
-work. The disabled **Save dungeon map tiles** button refers to Tile16 artwork,
-not room layout records. Existing 2bpp menu files use the file workflow below.
+**Limit:** title screen and overworld pause-map edits still block ROM saving.
+Existing 2bpp menu files use the file workflow below.
 
 ## Menu Tilemap (2bpp)
 

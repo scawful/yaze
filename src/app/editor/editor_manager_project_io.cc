@@ -72,6 +72,7 @@
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_version_helper.h"
+#include "zelda3/screen/dungeon_map.h"
 
 #ifdef YAZE_ENABLE_TESTING
 #include "app/testing/test_manager.h"
@@ -1013,6 +1014,14 @@ EditorManager::PrepareRomSave(
     for (const auto& write : plan.writes) {
       predicted_screen_write_ranges.emplace_back(
           write.pc_address, write.pc_address + write.data.size());
+    }
+    if (screen_editor->HasPendingDungeonMapTile16Changes()) {
+      ASSIGN_OR_RETURN(auto layout,
+                       zelda3::ResolveDungeonMapTile16Layout(*current_rom));
+      predicted_screen_write_ranges.emplace_back(
+          layout.pc_address,
+          layout.pc_address +
+              static_cast<uint32_t>(layout.template_count) * 8u);
     }
   }
 

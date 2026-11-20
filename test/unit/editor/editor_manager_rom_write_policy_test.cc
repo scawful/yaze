@@ -6129,10 +6129,11 @@ TEST(ScreenSaveStoplossTest,
     const auto autosave_status = manager->AutosaveActiveSession();
     EXPECT_EQ(autosave_status.code(), absl::StatusCode::kFailedPrecondition)
         << autosave_status;
+    const bool expects_rom_backed = domain == PendingDomain::kDungeonMap ||
+                                    domain == PendingDomain::kDungeonMapTile16;
     EXPECT_NE(std::string(autosave_status.message())
-                  .find(domain == PendingDomain::kDungeonMap
-                            ? "ROM-backed state is invalid"
-                            : "unsupported domains"),
+                  .find(expects_rom_backed ? "ROM-backed state is invalid"
+                                           : "unsupported domains"),
               std::string::npos);
 
     auto* session = manager->session_coordinator()->GetActiveRomSession();
@@ -6155,8 +6156,9 @@ TEST(ScreenSaveStoplossTest,
       EXPECT_EQ(save_status.code(), absl::StatusCode::kFailedPrecondition)
           << save_status;
       const std::string save_message(save_status.message());
-      if (domain == PendingDomain::kDungeonMap) {
-        // This peer marks a map pending without loading valid ROM-backed
+      if (domain == PendingDomain::kDungeonMap ||
+          domain == PendingDomain::kDungeonMapTile16) {
+        // This peer marks map/Tile16 pending without loading valid ROM-backed
         // Screen assets. Enabling map writes must not admit that model.
         EXPECT_NE(save_message.find("ROM-backed state"), std::string::npos);
       } else {
@@ -6320,12 +6322,14 @@ TEST_F(ScreenMapSaveAdmissionTest,
   EXPECT_NE(disabled.message().find("disabled"), absl::string_view::npos);
   core::FeatureFlags::get().kSaveDungeonMaps = true;
 
+  // Mixed map + Tile16 edits now save under the same Save Dungeon Maps scope.
   ScreenEditorSaveStoplossTestPeer::MarkDungeonMapTile16Modified(screen_);
-  const auto mixed = manager_->SaveRom();
-  EXPECT_EQ(mixed.code(), absl::StatusCode::kFailedPrecondition) << mixed;
-  EXPECT_NE(mixed.message().find("unsupported domains"),
-            absl::string_view::npos);
-  ScreenEditorSaveStoplossTestPeer::ClearPendingChanges(screen_);
+  ASSERT_OK(manager_->SaveRom());
+  EXPECT_EQ(ReadByteAt(source_, zelda3::kDungeonMapDataStart), 0x02);
+  EXPECT_FALSE(screen_->HasPendingDungeonMapChanges());
+  EXPECT_FALSE(screen_->HasPendingDungeonMapTile16Changes());
+
+  // An unfinished in-progress edit still refuses before writing.
   ScreenEditorSaveStoplossTestPeer::EditLoadedFirstMapRoom(screen_, 0x03);
   ScreenEditorSaveStoplossTestPeer::StartUnfinishedDungeonMapEdit(screen_);
   const auto unfinished = manager_->SaveRom();
@@ -6334,7 +6338,7 @@ TEST_F(ScreenMapSaveAdmissionTest,
   EXPECT_NE(unfinished.message().find("Finish the current"),
             absl::string_view::npos);
   ScreenEditorSaveStoplossTestPeer::CancelUnfinishedDungeonMapEdit(screen_);
-  EXPECT_EQ(ReadByteAt(source_, zelda3::kDungeonMapDataStart), 0x01);
+  EXPECT_EQ(ReadByteAt(source_, zelda3::kDungeonMapDataStart), 0x02);
   EXPECT_TRUE(screen_->CanUndo());
 }
 

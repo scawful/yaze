@@ -669,6 +669,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/sprite_editor_undo_test.cc
     unit/editor/sprite_spriteset_preview_test.cc
     unit/zelda3/dungeon_map_serialization_test.cc
+    unit/zelda3/dungeon_map_labels_test.cc
     unit/editor/screen_editor_undo_test.cc
     unit/editor/dashboard_panel_test.cc
     unit/editor/authoring_save_workflow_test.cc

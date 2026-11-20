@@ -26,13 +26,30 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/widgets/themed_widgets.h"
+#include "core/features.h"
+#include "core/project.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
 #include "util/hex.h"
 #include "util/macro.h"
+#include "zelda3/screen/dungeon_map_labels.h"
+
+#include <filesystem>
 
 namespace yaze {
 namespace editor {
+namespace {
+
+const core::ProjectRegistry* RegistryFromProject(
+    const project::YazeProject* project) {
+  if (!project || !project->project_opened() ||
+      !project->hack_manifest.HasProjectRegistry()) {
+    return nullptr;
+  }
+  return &project->hack_manifest.project_registry();
+}
+
+}  // namespace
 
 void ScreenEditor::Initialize() {
   if (!dependencies_.window_manager)
@@ -153,6 +170,13 @@ absl::Status ScreenEditor::Load() {
         gfx::Arena::TextureCommandType::CREATE, sheet);
   }
 
+  // Prefer Oracle project map art (DMA'd over sheets 212-215 at runtime)
+  // before composing the tile8 atlas so the preview matches in-game GFX.
+  if (auto loaded = TryLoadProjectDungeonMapGfx();
+      !loaded.ok() && loaded.code() != absl::StatusCode::kNotFound) {
+    return loaded;
+  }
+
   // Create a single tilemap for tile8 graphics with on-demand texture creation
   // Combine all 4 sheets (128x32 each) into one bitmap (128x128)
   // This gives us 16 tiles per row × 16 rows = 256 tiles total
@@ -170,7 +194,8 @@ absl::Status ScreenEditor::Load() {
         int src_index = y * 128 + x;
         int dest_index = (dest_y_offset + y) * 128 + x;
 
-        if (src_index < sheet.size() && dest_index < tile8_data.size()) {
+        if (src_index < static_cast<int>(sheet.size()) &&
+            dest_index < static_cast<int>(tile8_data.size())) {
           tile8_data[dest_index] = sheet.data()[src_index];
         }
       }
@@ -272,12 +297,11 @@ absl::Status ScreenEditor::OpenDungeonMapTileGraphics() {
 
 absl::StatusOr<zelda3::DungeonMapWritePlan>
 ScreenEditor::PrepareDungeonMapSave() const {
-  if (HasPendingDungeonMapTile16Changes() || HasPendingTitleScreenChanges() ||
-      HasPendingOverworldMapChanges()) {
+  if (HasPendingTitleScreenChanges() || HasPendingOverworldMapChanges()) {
     return absl::FailedPreconditionError(
         "Save blocked: Screen Editor edits are pending in unsupported domains. "
-        "Dungeon-map Tile16 artwork, title-screen, and overworld pause-map "
-        "writes remain disabled; undo or discard those edits before saving.");
+        "Title-screen and overworld pause-map writes remain disabled; undo or "
+        "discard those edits before saving.");
   }
   if (!rom_backed_state_valid_) {
     return absl::FailedPreconditionError(
@@ -288,7 +312,9 @@ ScreenEditor::PrepareDungeonMapSave() const {
     return absl::FailedPreconditionError(
         "Finish the current Screen Editor edit before saving");
   }
-  if (!HasPendingDungeonMapChanges()) {
+  const bool maps_pending = HasPendingDungeonMapChanges();
+  const bool tile16_pending = HasPendingDungeonMapTile16Changes();
+  if (!maps_pending && !tile16_pending) {
     return zelda3::DungeonMapWritePlan{};
   }
   if (!core::FeatureFlags::get().kSaveDungeonMaps) {
@@ -302,7 +328,11 @@ ScreenEditor::PrepareDungeonMapSave() const {
         "Dungeon maps do not belong to the current ROM session; reload "
         "Screen assets before saving");
   }
-  return zelda3::BuildDungeonMapWritePlan(*rom_, dungeon_maps_);
+  if (maps_pending) {
+    return zelda3::BuildDungeonMapWritePlan(*rom_, dungeon_maps_);
+  }
+  // Tile16-only: admitted under the same Save Dungeon Maps scope.
+  return zelda3::DungeonMapWritePlan{};
 }
 
 absl::Status ScreenEditor::BeginSaveTransaction() {
@@ -311,6 +341,8 @@ absl::Status ScreenEditor::BeginSaveTransaction() {
   }
   map_save_transaction_active_ = true;
   map_save_serialized_ = false;
+  map_save_wrote_maps_ = false;
+  map_save_wrote_tile16_ = false;
   return absl::OkStatus();
 }
 
@@ -319,38 +351,62 @@ void ScreenEditor::RollbackSaveTransaction() {
   // transaction restores bytes; there is no editor state to reconstruct.
   map_save_transaction_active_ = false;
   map_save_serialized_ = false;
+  map_save_wrote_maps_ = false;
+  map_save_wrote_tile16_ = false;
 }
 
 void ScreenEditor::CommitSaveTransaction() {
   if (map_save_transaction_active_ && map_save_serialized_) {
-    pending_dungeon_map_changes_ = false;
+    if (map_save_wrote_maps_) {
+      pending_dungeon_map_changes_ = false;
+    }
+    if (map_save_wrote_tile16_) {
+      pending_dungeon_map_tile16_changes_ = false;
+    }
   }
   RollbackSaveTransaction();
 }
 
 absl::Status ScreenEditor::Save() {
   ASSIGN_OR_RETURN(auto plan, PrepareDungeonMapSave());
-  if (plan.writes.empty()) {
+  const bool maps_pending = HasPendingDungeonMapChanges();
+  const bool tile16_pending = HasPendingDungeonMapTile16Changes();
+  if (!maps_pending && !tile16_pending) {
     return absl::OkStatus();
   }
-  if (rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout())) {
-    const auto baseline = rom_->vector();
-    auto candidate = baseline;
-    std::vector<std::pair<uint32_t, uint32_t>> ranges;
-    for (const auto& write : plan.writes) {
-      std::copy(write.data.begin(), write.data.end(),
-                candidate.begin() + write.pc_address);
-      ranges.emplace_back(write.pc_address,
-                          write.pc_address + write.data.size());
+
+  if (maps_pending) {
+    if (plan.writes.empty()) {
+      return absl::FailedPreconditionError(
+          "Dungeon map changes are pending but the write plan is empty");
     }
-    RETURN_IF_ERROR(rom_->CommitNativeNonOverworldImage(
-        baseline, std::move(candidate), ranges));
-  } else {
-    RETURN_IF_ERROR(zelda3::SaveDungeonMaps(*rom_, dungeon_maps_));
+    if (rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout())) {
+      const auto baseline = rom_->vector();
+      auto candidate = baseline;
+      std::vector<std::pair<uint32_t, uint32_t>> ranges;
+      for (const auto& write : plan.writes) {
+        std::copy(write.data.begin(), write.data.end(),
+                  candidate.begin() + write.pc_address);
+        ranges.emplace_back(write.pc_address,
+                            write.pc_address + write.data.size());
+      }
+      RETURN_IF_ERROR(rom_->CommitNativeNonOverworldImage(
+          baseline, std::move(candidate), ranges));
+    } else {
+      RETURN_IF_ERROR(zelda3::SaveDungeonMaps(*rom_, dungeon_maps_));
+    }
+    map_save_wrote_maps_ = true;
   }
+
+  if (tile16_pending) {
+    RETURN_IF_ERROR(zelda3::SaveDungeonMapTile16(tile16_blockset_, *rom_));
+    map_save_wrote_tile16_ = true;
+  }
+
   // A direct Save writes only the in-memory ROM. Only the outer file-save
   // commit may mark the editor clean; Undo/Redo remain available after it.
-  map_save_serialized_ = map_save_transaction_active_;
+  map_save_serialized_ = map_save_transaction_active_ &&
+                         (map_save_wrote_maps_ || map_save_wrote_tile16_);
   return absl::OkStatus();
 }
 
@@ -1012,22 +1068,24 @@ void ScreenEditor::DrawDungeonMapsEditor() {
            "below."));
   }
   ImGui::SameLine();
+  const bool can_save_tiles =
+      core::FeatureFlags::get().kSaveDungeonMaps &&
+      (HasPendingDungeonMapTile16Changes() || HasPendingDungeonMapChanges());
   {
-    gui::DisabledScope disabled_save;
-    gui::ToolbarIconButton(ICON_MD_SAVE, "Save dungeon map tiles");
+    gui::DisabledScope disabled_save(!can_save_tiles);
+    if (gui::ToolbarIconButton(ICON_MD_SAVE, "Save dungeon map tiles")) {
+      status_ = Save();
+    }
   }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(
-        tr("Dungeon-map Tile16 saving is disabled until it can participate in "
-           "the coordinated ROM save transaction."));
+        tr("Writes dungeon-map records and Tile16 composition through the "
+           "coordinated Save path when Save Dungeon Maps is enabled "
+           "(File → Save Scope). Prefer File → Save ROM for a durable write."));
   }
 
-  static constexpr std::array<const char*, zelda3::kNumDungeons> kDungeonNames =
-      {"Sewers/Sanctuary",   "Hyrule Castle", "Eastern Palace",
-       "Desert Palace",      "Tower of Hera", "Agahnim's Tower",
-       "Palace of Darkness", "Swamp Palace",  "Skull Woods",
-       "Thieves' Town",      "Ice Palace",    "Misery Mire",
-       "Turtle Rock",        "Ganon's Tower"};
+  const auto dungeon_names =
+      zelda3::ResolveDungeonMapSlotLabels(ProjectRegistryOrNull());
 
   if (ImGui::BeginTable("DungeonMapsTable", 4,
                         ImGuiTableFlags_Resizable |
@@ -1041,14 +1099,19 @@ void ScreenEditor::DrawDungeonMapsEditor() {
 
     ImGui::TableNextColumn();
     const size_t dungeon_count =
-        std::min(kDungeonNames.size(), dungeon_maps_.size());
+        std::min(dungeon_names.size(), dungeon_maps_.size());
     for (size_t i = 0; i < dungeon_count; i++) {
       rom()->resource_label()->SelectableLabelWithNameEdit(
           selected_dungeon == static_cast<int>(i), "Dungeon Names",
-          absl::StrFormat("%d", i), kDungeonNames[i]);
+          absl::StrFormat("%d", i), dungeon_names[i]);
       if (ImGui::IsItemClicked()) {
         selected_dungeon = static_cast<int>(i);
       }
+    }
+    if (HasValidDungeonSelection()) {
+      ImGui::Spacing();
+      ImGui::TextWrapped(
+          "%s", zelda3::FormatDungeonMapSlotIdentity(selected_dungeon).c_str());
     }
 
     ImGui::TableNextColumn();
@@ -1088,47 +1151,153 @@ void ScreenEditor::DrawDungeonMapsEditor() {
       ImGui::TextWrapped("%s", std::string(status_.message()).c_str());
     }
     ImGui::Separator();
-    ImGui::Text(tr("For use with custom inserted graphics assembly patches."));
-    if (ImGui::Button(tr("Load GFX from BIN file")))
+    ImGui::Text(tr("Oracle map art: Dungeons/dungeon_maps.bin (DMA sheets)."));
+    if (!project_map_gfx_path_.empty()) {
+      ImGui::TextWrapped("%s%s", tr("Project BIN: "),
+                         project_map_gfx_path_.c_str());
+      if (pending_map_gfx_bin_changes_) {
+        ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "%s",
+                           tr("Map GFX BIN has unsaved edits"));
+      }
+      if (ImGui::Button(tr("Save map GFX to project BIN"))) {
+        status_ = SaveProjectDungeonMapGfx();
+      }
+      ImGui::SameLine();
+    }
+    if (ImGui::Button(tr("Load GFX from BIN file"))) {
       LoadBinaryGfx();
+    }
+    if (ImGui::Button(tr("Reload project map GFX"))) {
+      status_ = TryLoadProjectDungeonMapGfx();
+      if (status_.code() == absl::StatusCode::kNotFound) {
+        status_ = absl::NotFoundError(
+            "No Dungeons/dungeon_maps.bin found for this project");
+      }
+    }
 
     ImGui::EndTable();
   }
 }
 
-void ScreenEditor::LoadBinaryGfx() {
-  std::string bin_file = util::FileDialogWrapper::ShowOpenFileDialog();
-  if (!bin_file.empty()) {
-    std::ifstream file(bin_file, std::ios::binary);
-    if (file.is_open()) {
-      // Read the gfx data into a buffer
-      std::vector<uint8_t> bin_data((std::istreambuf_iterator<char>(file)),
-                                    std::istreambuf_iterator<char>());
-      if (auto converted_bin = gfx::SnesTo8bppSheet(bin_data, 4, 4);
-          zelda3::LoadDungeonMapTile16(tile16_blockset_, *rom(), game_data(),
-                                       converted_bin, true)
-              .ok()) {
-        std::vector<std::vector<uint8_t>> gfx_sheets;
-        for (int i = 0; i < 4; i++) {
-          gfx_sheets.emplace_back(converted_bin.begin() + (i * 0x1000),
-                                  converted_bin.begin() + ((i + 1) * 0x1000));
-          auto* sheet = GetOrCreateSheet(i);
-          sheet->Create(128, 32, 8, gfx_sheets[i]);
-          sheet->SetPalette(
-              *game_data()->palette_groups.dungeon_main.mutable_palette(3));
-          // Queue texture creation via Arena's deferred system
-          gfx::Arena::Get().QueueTextureCommand(
-              gfx::Arena::TextureCommandType::CREATE, sheet);
-        }
-        RefreshTileCacheForReload(tile16_blockset_);
-        binary_gfx_loaded_ = true;
-        MarkDungeonMapTile16Modified();
-      } else {
-        status_ = absl::InternalError("Failed to load dungeon map tile16");
-      }
-      file.close();
+const core::ProjectRegistry* ScreenEditor::ProjectRegistryOrNull() const {
+  return RegistryFromProject(project());
+}
+
+std::string ScreenEditor::ResolveProjectDungeonMapGfxPath() const {
+  auto* proj = project();
+  if (!proj || !proj->project_opened()) {
+    return {};
+  }
+  namespace fs = std::filesystem;
+  std::vector<fs::path> candidates;
+  if (!proj->code_folder.empty()) {
+    candidates.emplace_back(fs::path(proj->GetAbsolutePath(proj->code_folder)) /
+                            "Dungeons" / "dungeon_maps.bin");
+  }
+  candidates.emplace_back(
+      fs::path(proj->GetAbsolutePath("Dungeons/dungeon_maps.bin")));
+  const fs::path project_dir = fs::path(proj->filepath).parent_path();
+  if (!project_dir.empty()) {
+    candidates.emplace_back(project_dir / "Dungeons" / "dungeon_maps.bin");
+  }
+  for (const auto& candidate : candidates) {
+    std::error_code ec;
+    if (fs::is_regular_file(candidate, ec)) {
+      return candidate.string();
     }
   }
+  return {};
+}
+
+absl::Status ScreenEditor::ApplyDungeonMapGfx8bpp(
+    const std::vector<uint8_t>& gfx_8bpp) {
+  if (!rom_ || !rom_->is_loaded() || !game_data()) {
+    return absl::FailedPreconditionError(
+        "Screen Editor requires a loaded ROM and GameData to apply map GFX");
+  }
+  if (gfx_8bpp.size() != static_cast<size_t>(zelda3::kDungeonMapGfx8bppBytes)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Dungeon map GFX buffer is %zu bytes; expected %d",
+                        gfx_8bpp.size(), zelda3::kDungeonMapGfx8bppBytes));
+  }
+  RETURN_IF_ERROR(zelda3::LoadDungeonMapTile16(tile16_blockset_, *rom(),
+                                               game_data(), gfx_8bpp, true));
+  for (int i = 0; i < 4; i++) {
+    std::vector<uint8_t> sheet_pixels(gfx_8bpp.begin() + (i * 0x1000),
+                                      gfx_8bpp.begin() + ((i + 1) * 0x1000));
+    auto* sheet = GetOrCreateSheet(i);
+    sheet->Create(128, 32, 8, sheet_pixels);
+    sheet->SetPalette(
+        *game_data()->palette_groups.dungeon_main.mutable_palette(3));
+    gfx::Arena::Get().QueueTextureCommand(
+        gfx::Arena::TextureCommandType::CREATE, sheet);
+  }
+  RefreshTileCacheForReload(tile16_blockset_);
+  gfx_8bpp_data_ = gfx_8bpp;
+  binary_gfx_loaded_ = true;
+  return absl::OkStatus();
+}
+
+absl::Status ScreenEditor::TryLoadProjectDungeonMapGfx() {
+  const std::string path = ResolveProjectDungeonMapGfxPath();
+  if (path.empty()) {
+    return absl::NotFoundError("No project dungeon_maps.bin");
+  }
+  std::vector<uint8_t> gfx_8bpp;
+  RETURN_IF_ERROR(zelda3::LoadDungeonMapGfxFromPath(path, gfx_8bpp));
+  RETURN_IF_ERROR(ApplyDungeonMapGfx8bpp(gfx_8bpp));
+  project_map_gfx_path_ = path;
+  pending_map_gfx_bin_changes_ = false;
+  // Loading project art is not a Tile16 composition edit; keep the ROM clean.
+  return absl::OkStatus();
+}
+
+absl::Status ScreenEditor::SaveProjectDungeonMapGfx() {
+  if (project_map_gfx_path_.empty()) {
+    project_map_gfx_path_ = ResolveProjectDungeonMapGfxPath();
+  }
+  if (project_map_gfx_path_.empty()) {
+    return absl::FailedPreconditionError(
+        "No project Dungeons/dungeon_maps.bin path to save");
+  }
+  if (!binary_gfx_loaded_ ||
+      gfx_8bpp_data_.size() !=
+          static_cast<size_t>(zelda3::kDungeonMapGfx8bppBytes)) {
+    // Rebuild 8bpp from the live sheets so Graphics edits can round-trip.
+    gfx_8bpp_data_.assign(zelda3::kDungeonMapGfx8bppBytes, 0);
+    for (int i = 0; i < 4; ++i) {
+      auto* sheet = GetOrCreateSheet(i);
+      if (!sheet || sheet->size() != 0x1000) {
+        return absl::FailedPreconditionError(
+            "Dungeon map GFX sheets are incomplete; reload map GFX first");
+      }
+      std::copy(sheet->data(), sheet->data() + 0x1000,
+                gfx_8bpp_data_.begin() + (i * 0x1000));
+    }
+  }
+  RETURN_IF_ERROR(
+      zelda3::SaveDungeonMapGfxToPath(gfx_8bpp_data_, project_map_gfx_path_));
+  pending_map_gfx_bin_changes_ = false;
+  return absl::OkStatus();
+}
+
+void ScreenEditor::LoadBinaryGfx() {
+  std::string bin_file = util::FileDialogWrapper::ShowOpenFileDialog();
+  if (bin_file.empty()) {
+    return;
+  }
+  std::vector<uint8_t> gfx_8bpp;
+  status_ = zelda3::LoadDungeonMapGfxFromPath(bin_file, gfx_8bpp);
+  if (!status_.ok()) {
+    return;
+  }
+  status_ = ApplyDungeonMapGfx8bpp(gfx_8bpp);
+  if (!status_.ok()) {
+    return;
+  }
+  project_map_gfx_path_ = bin_file;
+  pending_map_gfx_bin_changes_ = true;
+  MarkDungeonMapTile16Modified();
 }
 
 void ScreenEditor::DrawTitleScreenEditor() {
@@ -1905,6 +2074,9 @@ void ScreenEditor::ResetRomBackedStateForLoad() {
   pending_overworld_map_palette_changes_ = false;
 
   binary_gfx_loaded_ = false;
+  gfx_8bpp_data_.clear();
+  project_map_gfx_path_.clear();
+  pending_map_gfx_bin_changes_ = false;
   inventory_loaded_ = false;
   title_screen_loaded_ = false;
   ow_map_loaded_ = false;
