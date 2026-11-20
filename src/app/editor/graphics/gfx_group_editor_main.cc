@@ -155,9 +155,10 @@ absl::Status GfxGroupEditor::EditGraphicsSheet(GroupKind kind, int group,
           "Graphics assignment changed elsewhere; Undo was not applied");
     }
     assigned = value;
-    // Rooms and maps compare resolved source IDs before rendering. Leave their
-    // selection and entrance context alone; they refresh on their next draw.
     session->rom->set_dirty(true);
+    if (session->changed) {
+      session->changed(roomset, group);
+    }
     return absl::OkStatus();
   };
   RETURN_IF_ERROR(apply(before, after));

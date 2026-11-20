@@ -2,9 +2,12 @@
 #include "app/editor/overworld/maps/map_refresh_coordinator.h"
 
 #include <algorithm>
+#include <new>
+#include <set>
 
 #include "absl/status/status.h"
 #include "app/editor/overworld/tile16_editor.h"
+#include "app/editor/overworld/ui/ui_constants.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/render/tilemap.h"
 #include "app/gfx/resource/arena.h"
@@ -108,7 +111,95 @@ void SyncCurrentGraphicsBitmapForTile16Editor(const MapRefreshContext& ctx,
   gfx::Arena::Get().QueueTextureCommand(command, ctx.current_gfx_bmp);
 }
 
+const OverworldRefreshMapRef* FindRefreshMap(
+    absl::Span<const OverworldRefreshMapRef> maps, int id) {
+  for (const auto& map : maps) {
+    if (map.id == id) {
+      return &map;
+    }
+  }
+  return nullptr;
+}
+
+std::vector<int> AreaMapIds(absl::Span<const OverworldRefreshMapRef> maps,
+                            int map_id) {
+  const auto* self = FindRefreshMap(maps, map_id);
+  if (!self) {
+    return {};
+  }
+  const auto* parent = FindRefreshMap(maps, self->parent);
+  if (!parent) {
+    parent = self;
+  }
+  const int origin = parent->id;
+  std::vector<int> ids;
+  auto add = [&](int id) {
+    if (FindRefreshMap(maps, id)) {
+      ids.push_back(id);
+    }
+  };
+  switch (parent->area_size) {
+    case zelda3::AreaSizeEnum::LargeArea:
+      add(origin);
+      add(origin + 1);
+      add(origin + 8);
+      add(origin + 9);
+      break;
+    case zelda3::AreaSizeEnum::WideArea:
+      add(origin);
+      add(origin + 1);
+      break;
+    case zelda3::AreaSizeEnum::TallArea:
+      add(origin);
+      add(origin + 8);
+      break;
+    case zelda3::AreaSizeEnum::SmallArea:
+    default:
+      add(origin);
+      break;
+  }
+  return ids;
+}
+
+bool SharesEditedTable(const OverworldRefreshMapRef& map,
+                       OverworldVisualDirtyKind kind, int shared_id) {
+  switch (kind) {
+    case OverworldVisualDirtyKind::kSharedGraphicsGroup:
+      return map.area_graphics == shared_id;
+    case OverworldVisualDirtyKind::kSharedMainGfx:
+      return map.main_gfx == shared_id;
+    case OverworldVisualDirtyKind::kSharedAreaPalette:
+      return map.area_palette == shared_id;
+    case OverworldVisualDirtyKind::kSharedMainPalette:
+      return map.main_palette == shared_id;
+    case OverworldVisualDirtyKind::kArea:
+      return false;
+  }
+  return false;
+}
+
 }  // namespace
+
+std::vector<int> OverworldMapsNeedingRefresh(
+    absl::Span<const OverworldRefreshMapRef> maps, int edited_map,
+    OverworldVisualDirtyKind kind, int shared_id) {
+  std::set<int> dirty;
+  auto include_area = [&](int map_id) {
+    for (int id : AreaMapIds(maps, map_id)) {
+      dirty.insert(id);
+    }
+  };
+  if (kind == OverworldVisualDirtyKind::kArea) {
+    include_area(edited_map);
+  } else {
+    for (const auto& map : maps) {
+      if (SharesEditedTable(map, kind, shared_id)) {
+        include_area(map.id);
+      }
+    }
+  }
+  return {dirty.begin(), dirty.end()};
+}
 
 void MapRefreshCoordinator::InvalidateGraphicsCache(int map_id) {
   if (map_id < 0) {
@@ -450,17 +541,26 @@ absl::Status MapRefreshCoordinator::RefreshPaletteUsers(
     }
     RETURN_IF_ERROR(map->LoadPalette());
     auto& bitmap = (*ctx_.maps_bmp)[id];
+    if (!bitmap.is_active() && ctx_.ensure_map_texture) {
+      ctx_.ensure_map_texture(id);
+    }
     if (bitmap.is_active() && bitmap.surface()) {
       bitmap.SetPalette(map->current_palette());
       gfx::Arena::Get().QueueTextureCommand(
           bitmap.texture() ? gfx::Arena::TextureCommandType::UPDATE
                            : gfx::Arena::TextureCommandType::CREATE,
           &bitmap);
+      bitmap.set_modified(false);
+    } else {
+      bitmap.set_modified(true);
     }
     if (ctx_.current_graphics_set) {
       ctx_.current_graphics_set->erase(id);
     }
     refreshed = true;
+  }
+  if (ctx_.renderer) {
+    gfx::Arena::Get().ProcessTextureQueue(ctx_.renderer);
   }
   // This path updates display colors only. Do not invalidate/reload sheets or
   // repack Tile16/map data just because a palette word changed.
@@ -815,6 +915,96 @@ absl::Status MapRefreshCoordinator::RefreshTile16Blockset() {
   }
 
   return absl::OkStatus();
+}
+
+void MapRefreshCoordinator::RefreshOverworldVisualEdit(
+    int edited_map, OverworldVisualDirtyKind kind, int shared_id,
+    bool reload_graphics, bool reload_palette) {
+  if (!ctx_.overworld || !ctx_.maps_bmp) {
+    return;
+  }
+  std::vector<OverworldRefreshMapRef> refs;
+  const int count = ctx_.overworld->materialized_map_count();
+  refs.reserve(count);
+  for (int id = 0; id < count; ++id) {
+    const auto* map = ctx_.overworld->overworld_map(id);
+    if (!map) {
+      continue;
+    }
+    refs.push_back(OverworldRefreshMapRef{
+        id, map->parent(), map->area_size(), map->area_graphics(),
+        map->area_palette(), map->main_palette(), map->main_gfx_id()});
+  }
+  const auto dirty =
+      OverworldMapsNeedingRefresh(refs, edited_map, kind, shared_id);
+  for (int id : dirty) {
+    auto* map = ctx_.overworld->mutable_overworld_map(id);
+    if (!map) {
+      continue;
+    }
+    PrepareMapForRefresh(ctx_, map);
+    bool rebuilt = false;
+    if (reload_graphics) {
+      ctx_.overworld->InvalidateMapCache(id);
+      map->LoadAreaGraphics();
+      if (map->BuildTileset().ok() &&
+          BuildMapTiles16GfxForRefresh(ctx_.overworld, map, id).ok() &&
+          map->BuildBitmap(MapTilesForMapIndex(ctx_.overworld, id)).ok()) {
+        rebuilt = true;
+      }
+    }
+    if (reload_palette) {
+      const auto status = map->LoadPalette();
+      if (!status.ok()) {
+        LOG_ERROR("MapRefreshCoordinator",
+                  "Failed to load palette for map %d: %s", id,
+                  status.message().data());
+      }
+    }
+    auto& bitmap = (*ctx_.maps_bmp)[id];
+    if (rebuilt && !map->bitmap_data().empty()) {
+      try {
+        if (!bitmap.is_active() || bitmap.width() != kOverworldMapSize ||
+            bitmap.height() != kOverworldMapSize) {
+          bitmap.Create(kOverworldMapSize, kOverworldMapSize, 8,
+                        map->bitmap_data());
+        } else {
+          bitmap.set_data(map->bitmap_data());
+        }
+      } catch (const std::bad_alloc& error) {
+        LOG_ERROR("MapRefreshCoordinator",
+                  "Failed to allocate bitmap for map %d: %s", id, error.what());
+        bitmap.set_modified(true);
+        continue;
+      }
+    } else if (!bitmap.is_active() && ctx_.ensure_map_texture) {
+      ctx_.ensure_map_texture(id);
+    }
+    if (bitmap.is_active()) {
+      if (!map->current_palette().empty()) {
+        bitmap.SetPalette(map->current_palette());
+      }
+      gfx::Arena::Get().QueueTextureCommand(
+          bitmap.texture() ? gfx::Arena::TextureCommandType::UPDATE
+                           : gfx::Arena::TextureCommandType::CREATE,
+          &bitmap);
+      bitmap.set_modified(false);
+    } else {
+      bitmap.set_modified(true);
+    }
+    if (ctx_.current_graphics_set) {
+      ctx_.current_graphics_set->erase(id);
+    }
+  }
+  if (ctx_.renderer) {
+    gfx::Arena::Get().ProcessTextureQueue(ctx_.renderer);
+  }
+  if ((reload_graphics || reload_palette) && ctx_.tile16_editor) {
+    const auto status = RefreshTile16Blockset();
+    if (!status.ok() && ctx_.status) {
+      *ctx_.status = status;
+    }
+  }
 }
 
 void MapRefreshCoordinator::UpdateBlocksetWithPendingTileChanges() {

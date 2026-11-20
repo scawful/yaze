@@ -91,6 +91,17 @@ class GfxGroupEditor {
     sheet_palette_provider_ = std::move(provider);
   }
 
+  // Fired after a shared main-group or roomset sheet write, including undo.
+  // roomset selects the area-graphics table; otherwise it is the main table.
+  using AssignmentChangedCallback =
+      std::function<void(bool roomset, int group)>;
+  void SetAssignmentChangedCallback(AssignmentChangedCallback callback) {
+    assignment_changed_ = std::move(callback);
+    if (assignment_session_) {
+      assignment_session_->changed = assignment_changed_;
+    }
+  }
+
   const GfxGroupWorkspaceState& workspace_state() const { return Ws(); }
 
  private:
@@ -107,6 +118,7 @@ class GfxGroupEditor {
     Rom* rom = nullptr;
     zelda3::GameData* data = nullptr;
     uint64_t generation = 0;
+    AssignmentChangedCallback changed;
   };
   std::shared_ptr<AssignmentSession> assignment_session_ =
       std::make_shared<AssignmentSession>();
@@ -125,6 +137,7 @@ class GfxGroupEditor {
   gfx::Bitmap* PrepareSheetPreview(int sheet_id, gfx::SheetRole role,
                                    gfx::Bitmap& preview, int slot = -1);
   SheetPaletteProvider sheet_palette_provider_;
+  AssignmentChangedCallback assignment_changed_;
 
   GfxGroupWorkspaceState& Ws() { return workspace_ ? *workspace_ : fallback_; }
   const GfxGroupWorkspaceState& Ws() const {
