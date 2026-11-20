@@ -185,6 +185,7 @@ set(
   app/editor/overworld/entity/entity_operations.cc
   app/editor/overworld/entity/entity_workbench.cc
   app/editor/overworld/entity/overworld_entity_renderer.cc
+  app/editor/overworld/flight_path_overlay.cc
   app/editor/overworld/maps/map_properties.cc
   app/editor/overworld/maps/map_refresh_coordinator.cc
   app/editor/overworld/maps/map_texture_coordinator.cc
@@ -230,6 +231,7 @@ set(
   app/editor/overworld/ui/tiles/tile16_editor_view.cc
   app/editor/overworld/ui/tiles/tile16_selector_view.cc
   app/editor/overworld/ui/tiles/tile8_selector_view.cc
+  app/editor/overworld/ui/window/overworld_flight_path_panel.cc
   app/editor/palette/palette_editor.cc
   app/editor/palette/palette_editor_catalog.cc
   app/editor/palette/palette_group_panel.cc

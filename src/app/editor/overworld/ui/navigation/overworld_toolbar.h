@@ -32,6 +32,7 @@ struct OverworldPanelIds {
   static constexpr const char* kItemList = "overworld.item_list";
   static constexpr const char* kScratchSpace = "overworld.scratch";
   static constexpr const char* kShapePresets = "overworld.shape_presets";
+  static constexpr const char* kFlightPaths = "overworld.flight_paths";
   static constexpr const char* kMapProperties = "overworld.properties";
   static constexpr const char* kV3Settings = "overworld.v3_settings";
   static constexpr const char* kDebugWindow = "overworld.debug";
@@ -68,6 +69,8 @@ class OverworldToolbar {
   std::function<bool()> is_grid_visible;
   std::function<void()> on_toggle_entities;
   std::function<bool()> are_entities_visible;
+  std::function<void()> on_toggle_flight_paths;
+  std::function<bool()> is_flight_paths_visible;
   std::function<void()> on_zoom_in;
   std::function<void()> on_zoom_out;
   std::function<void()> on_zoom_fit;

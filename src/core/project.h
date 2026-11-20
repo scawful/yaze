@@ -370,6 +370,10 @@ struct YazeProject {
   // overworld_shape_presets). Empty defaults to `overworld_shape_presets.json`
   // beside the project file.
   std::string overworld_shape_presets;
+  // Optional project-scoped overworld flight-path spot data JSON ([files]
+  // overworld_flight_paths). When empty, OverworldFlightPathsPath() checks
+  // `<code_folder>/Data/overworld/magic_bean_spots.json` if present.
+  std::string overworld_flight_paths;
   // Read-only literal ASM tile patterns for the standard dungeon renderer.
   std::string dungeon_tile_patterns;
   // Tracked custom collision source kept in step with the ROM on every save
@@ -622,6 +626,11 @@ struct YazeProject {
   // when set; otherwise defaults to `overworld_shape_presets.json` beside the
   // project file. Empty when no project file path is known.
   std::string OverworldShapePresetsPath() const;
+  // Overworld flight-path JSON path. Honors [files] overworld_flight_paths
+  // when set; otherwise auto-discovers
+  // `<code_folder>/Data/overworld/magic_bean_spots.json` when it exists.
+  // Empty when neither is configured or present.
+  std::string OverworldFlightPathsPath() const;
   bool IsEmpty() const;
   std::string MakeStorageKey(absl::string_view suffix) const;
 

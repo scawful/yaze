@@ -278,6 +278,7 @@ void OverworldEditor::Initialize() {
   // Initialize OverworldEntityRenderer for entity visualization
   entity_renderer_ = std::make_unique<OverworldEntityRenderer>(
       &overworld_, &ow_map_canvas_, &sprite_previews_);
+  flight_path_overlay_ = std::make_unique<FlightPathOverlay>();
 
   sidebar_->SetRenameLabelCallback(
       [this](const std::string& type, int id, const std::string& label) {
@@ -355,6 +356,14 @@ void OverworldEditor::Initialize() {
   };
   toolbar_->are_entities_visible = [this]() {
     return entities_visible();
+  };
+  toolbar_->on_toggle_flight_paths = [this]() {
+    if (flight_path_overlay_) {
+      flight_path_overlay_->ToggleVisible();
+    }
+  };
+  toolbar_->is_flight_paths_visible = [this]() {
+    return flight_path_overlay_ && flight_path_overlay_->visible();
   };
   toolbar_->on_zoom_in = [this]() {
     ZoomIn();
@@ -608,7 +617,9 @@ void OverworldEditor::InitCanvasNavigationManager() {
     return this->PickTile16FromHoveredCanvas();
   };
   callbacks.is_entity_hovered = [this]() -> bool {
-    return entity_renderer_ && entity_renderer_->hovered_entity() != nullptr;
+    return (entity_renderer_ &&
+            entity_renderer_->hovered_entity() != nullptr) ||
+           (flight_path_overlay_ && flight_path_overlay_->IsCapturingPointer());
   };
   callbacks.open_map_properties = [this]() {
     OpenMapPropertiesWindow();
@@ -831,6 +842,9 @@ absl::Status OverworldEditor::Load() {
     lyra_canvas_status_ = absl::OkStatus();
   } else {
     lyra_canvas_status_ = lyra_canvas_.Load(TerrainProject(), overworld_);
+  }
+  if (flight_path_overlay_) {
+    flight_path_overlay_->SyncWithProject(dependencies_.project);
   }
   tile16_editor_.set_editable_tile16_count(EditableTile16Count());
   if (IsProjectTerrainMap(0xA0)) {
@@ -2806,6 +2820,9 @@ absl::Status OverworldEditor::Clear() {
   graphics_preview_baseline_.clear();
   graphics_preview_config_path_.clear();
   lyra_canvas_.Reset();
+  if (flight_path_overlay_) {
+    flight_path_overlay_->Reset();
+  }
   pending_tile16_selection_after_gfx_.reset();
   lyra_loaded_rom_sha1_.clear();
   if (is_lyra_preview()) {

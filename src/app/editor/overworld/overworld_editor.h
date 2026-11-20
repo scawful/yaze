@@ -21,6 +21,7 @@
 #include "app/editor/overworld/entity/entity_operations.h"
 #include "app/editor/overworld/entity/entity_workbench.h"
 #include "app/editor/overworld/entity/overworld_entity_renderer.h"
+#include "app/editor/overworld/flight_path_overlay.h"
 #include "app/editor/overworld/live_proposal.h"
 #include "app/editor/overworld/lyra_terrain_canvas.h"
 #include "app/editor/overworld/maps/map_properties.h"
@@ -426,6 +427,22 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   /// @brief Access the entity mutation service
   EntityMutationService* entity_mutation_service() {
     return entity_mutation_service_.get();
+  }
+
+  /// @brief Access the interactive flight-path overlay state
+  FlightPathOverlay* flight_path_overlay() {
+    return flight_path_overlay_.get();
+  }
+  const FlightPathOverlay* flight_path_overlay() const {
+    return flight_path_overlay_.get();
+  }
+  absl::Status AlignFlightPathAnchorSprites(
+      const zelda3::FlightPathSpot& spot,
+      uint8_t sprite_id = zelda3::kDefaultFlightPathAnchorSpriteId) {
+    return FlightPathOverlay::AlignAnchorSpritesForSpot(
+        overworld_, rom_, &undo_manager_, spot,
+        [this](zelda3::Sprite* sprite) { NotifyEntityModified(sprite); },
+        sprite_id);
   }
 
   zelda3::OverworldEntrance& edit_entrance() { return edit_entrance_; }
@@ -1014,6 +1031,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   std::unique_ptr<MapPropertiesSystem> map_properties_system_;
   std::unique_ptr<OverworldSidebar> sidebar_;
   std::unique_ptr<OverworldEntityRenderer> entity_renderer_;
+  std::unique_ptr<FlightPathOverlay> flight_path_overlay_;
   std::unique_ptr<OverworldToolbar> toolbar_;
 
   // ===========================================================================

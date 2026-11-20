@@ -1836,6 +1836,10 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
     file << "overworld_shape_presets="
          << GetRelativePath(GetAbsolutePath(overworld_shape_presets)) << "\n";
   }
+  if (!overworld_flight_paths.empty()) {
+    file << "overworld_flight_paths="
+         << GetRelativePath(GetAbsolutePath(overworld_flight_paths)) << "\n";
+  }
   if (!dungeon_tile_patterns.empty()) {
     file << "dungeon_tile_patterns="
          << GetRelativePath(GetAbsolutePath(dungeon_tile_patterns)) << "\n";
@@ -2282,6 +2286,7 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
   overworld_shape_presets.clear();
+  overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
   file_passthrough = ProjectFilePassthrough{};
   atlas = AtlasSettings{};
@@ -2374,6 +2379,8 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
         overworld_graphics_preview = value;
       else if (key == "overworld_shape_presets")
         overworld_shape_presets = value;
+      else if (key == "overworld_flight_paths")
+        overworld_flight_paths = value;
       else if (key == "dungeon_tile_patterns")
         dungeon_tile_patterns = value;
       else if (key == "cutscene_shots")
@@ -3110,6 +3117,7 @@ void YazeProject::NormalizePathsToAbsolute() {
   normalize(&sprite_source_root);
   normalize(&overworld_graphics_preview);
   normalize(&overworld_shape_presets);
+  normalize(&overworld_flight_paths);
   normalize(&dungeon_tile_patterns);
   normalize(&custom_collision_json);
   normalize(&terrain_catalog_file);
@@ -3207,6 +3215,24 @@ std::string YazeProject::OverworldShapePresetsPath() const {
   default_path = default_path.lexically_normal();
   default_path.make_preferred();
   return default_path.string();
+}
+
+std::string YazeProject::OverworldFlightPathsPath() const {
+  if (!overworld_flight_paths.empty()) {
+    return GetAbsolutePath(overworld_flight_paths);
+  }
+  if (!code_folder.empty()) {
+    std::filesystem::path candidate =
+        std::filesystem::path(GetAbsolutePath(code_folder)) / "Data" /
+        "overworld" / "magic_bean_spots.json";
+    candidate = candidate.lexically_normal();
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(candidate, ec)) {
+      candidate.make_preferred();
+      return candidate.string();
+    }
+  }
+  return {};
 }
 
 bool YazeProject::IsEmpty() const {
@@ -3563,6 +3589,7 @@ void YazeProject::InitializeDefaults() {
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
   overworld_shape_presets.clear();
+  overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
   if (metadata.project_id.empty()) {
     metadata.project_id = GenerateProjectId();
@@ -4219,6 +4246,7 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
   native_save_receipt_file.clear();
   palette_catalog_file.clear();
   overworld_shape_presets.clear();
+  overworld_flight_paths.clear();
   dungeon_tile_patterns.clear();
 #ifdef __EMSCRIPTEN__
   return absl::UnimplementedError(
@@ -4279,6 +4307,9 @@ absl::Status YazeProject::LoadFromJsonFormat(const std::string& project_path) {
       if (proj.contains("overworld_shape_presets"))
         overworld_shape_presets =
             proj["overworld_shape_presets"].get<std::string>();
+      if (proj.contains("overworld_flight_paths"))
+        overworld_flight_paths =
+            proj["overworld_flight_paths"].get<std::string>();
       if (proj.contains("palette_catalog_file"))
         palette_catalog_file = proj["palette_catalog_file"].get<std::string>();
       if (proj.contains("terrain_catalog_file"))
@@ -4630,6 +4661,10 @@ absl::Status YazeProject::SaveToJsonFormat() {
   if (!overworld_shape_presets.empty()) {
     proj["overworld_shape_presets"] =
         GetRelativePath(GetAbsolutePath(overworld_shape_presets));
+  }
+  if (!overworld_flight_paths.empty()) {
+    proj["overworld_flight_paths"] =
+        GetRelativePath(GetAbsolutePath(overworld_flight_paths));
   }
   proj["palette_catalog_file"] =
       GetRelativePath(GetAbsolutePath(palette_catalog_file));
