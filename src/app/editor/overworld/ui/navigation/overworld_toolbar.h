@@ -68,6 +68,8 @@ class OverworldToolbar {
   std::function<bool()> is_grid_visible;
   std::function<void()> on_toggle_entities;
   std::function<bool()> are_entities_visible;
+  std::function<void()> on_toggle_fly_locations;
+  std::function<bool()> are_fly_locations_visible;
   std::function<void()> on_zoom_in;
   std::function<void()> on_zoom_out;
   std::function<void()> on_zoom_fit;

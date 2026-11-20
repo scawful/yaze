@@ -165,6 +165,9 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
          on_toggle_grid);
   toggle(ICON_MD_PLACE, "Entities\nShow entrances, exits, items and sprites",
          "overworld.toggle_entities", are_entities_visible, on_toggle_entities);
+  toggle(ICON_MD_FLIGHT_TAKEOFF,
+         tr("Fly locations\nShow bird and flute destinations"), nullptr,
+         are_fly_locations_visible, on_toggle_fly_locations);
   toggle(ICON_MD_VISIBILITY, "Overlay preview\nDraw this map's overlay",
          nullptr, is_overlay_preview_enabled, on_toggle_overlay_preview);
   if (in_menu) {

@@ -356,6 +356,12 @@ void OverworldEditor::Initialize() {
   toolbar_->are_entities_visible = [this]() {
     return entities_visible();
   };
+  toolbar_->on_toggle_fly_locations = [this]() {
+    ToggleFlyLocations();
+  };
+  toolbar_->are_fly_locations_visible = [this]() {
+    return fly_locations_visible();
+  };
   toolbar_->on_zoom_in = [this]() {
     ZoomIn();
   };
@@ -401,6 +407,9 @@ void OverworldEditor::Initialize() {
        [this]() { ToggleEntityVisibility(); }},
       {[this]() { return show_overlay_preview_; },
        [this]() { show_overlay_preview_ = !show_overlay_preview_; }});
+  map_properties_system_->SetFlyLocationViewToggle(
+      {[this]() { return fly_locations_visible(); },
+       [this]() { ToggleFlyLocations(); }});
   map_properties_system_->SetCurrentMapProvider(
       [this]() { return current_map_; });
   map_properties_system_->SetMapJumpCallback(
@@ -669,6 +678,9 @@ absl::Status OverworldEditor::Load() {
   LOG_DEBUG("OverworldEditor", "Loading overworld.");
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
+  }
+  if (entity_renderer_) {
+    entity_renderer_->ReloadFlyLocations(*rom_, dependencies_.project);
   }
   if (lyra_canvas_.dirty()) {
     return absl::FailedPreconditionError(
@@ -2935,6 +2947,18 @@ void OverworldEditor::SetEditingMode(EditingMode mode) {
                                   : gui::CanvasUsage::kTilePainting);
 }
 
+void OverworldEditor::ToggleFlyLocations() {
+  if (!entity_renderer_) {
+    return;
+  }
+  entity_renderer_->set_show_fly_locations(
+      !entity_renderer_->show_fly_locations());
+}
+
+bool OverworldEditor::fly_locations_visible() const {
+  return entity_renderer_ && entity_renderer_->show_fly_locations();
+}
+
 void OverworldEditor::SetEntityEditMode(EntityEditMode mode) {
   if (is_lyra_preview() || IsProjectTerrainMap(current_map_)) {
     return;
@@ -3061,6 +3085,13 @@ void OverworldEditor::DrawEditorMenu() {
 
   if (ImGui::BeginMenu("Entities")) {
     ImGui::MenuItem("Show Entities", nullptr, &show_entities_);
+    if (ImGui::MenuItem(tr("Show Fly Locations"), nullptr,
+                        fly_locations_visible())) {
+      ToggleFlyLocations();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Bird and flute destinations. Read only."));
+    }
     ImGui::Separator();
     if (ImGui::MenuItem("All Entities (Select Mode)", nullptr,
                         entity_edit_mode_ == EntityEditMode::NONE)) {
