@@ -3,6 +3,8 @@
 
 #include <array>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
@@ -14,6 +16,7 @@
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/app/editor_layout.h"
 #include "app/gui/canvas/canvas.h"
+#include "core/hack_manifest.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "zelda3/screen/dungeon_map.h"
@@ -139,6 +142,11 @@ class ScreenEditor : public Editor {
   void RefreshDungeonMapGraphicsFromSession();
 
   void LoadBinaryGfx();
+  absl::Status ApplyDungeonMapGfx8bpp(const std::vector<uint8_t>& gfx_8bpp);
+  absl::Status TryLoadProjectDungeonMapGfx();
+  absl::Status SaveProjectDungeonMapGfx();
+  std::string ResolveProjectDungeonMapGfxPath() const;
+  const core::ProjectRegistry* ProjectRegistryOrNull() const;
   gfx::Bitmap* GetOrCreateSheet(int index);
   void RefreshTileCacheForReload(gfx::Tilemap& tilemap);
   bool HasValidDungeonSelection() const;
@@ -172,6 +180,9 @@ class ScreenEditor : public Editor {
   EditingMode current_mode_ = EditingMode::DRAW;
 
   bool binary_gfx_loaded_ = false;
+  std::vector<uint8_t> gfx_8bpp_data_;
+  std::string project_map_gfx_path_;
+  bool pending_map_gfx_bin_changes_ = false;
 
   uint8_t selected_room = 0;
 
@@ -249,6 +260,8 @@ class ScreenEditor : public Editor {
   zelda3::GameData* loaded_game_data_ = nullptr;
   bool map_save_transaction_active_ = false;
   bool map_save_serialized_ = false;
+  bool map_save_wrote_maps_ = false;
+  bool map_save_wrote_tile16_ = false;
   ScreenSnapshot pending_dungeon_before_;
   ScreenSnapshot pending_tile16_before_;
   std::string pending_dungeon_desc_;

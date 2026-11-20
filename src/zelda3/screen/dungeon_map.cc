@@ -11,6 +11,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_tile.h"
 #include "app/platform/window.h"
+#include "rom/lyra_layout_descriptor.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"
 #include "util/file_util.h"
@@ -334,6 +335,36 @@ absl::Status SaveDungeonMapTile16(gfx::Tilemap& tile16_blockset, Rom& rom) {
     return absl::InvalidArgumentError(
         "Dungeon map Tile16 count does not match ROM layout");
   }
+  const uint32_t byte_len = static_cast<uint32_t>(layout.template_count) * 8u;
+  if (static_cast<size_t>(layout.pc_address) + byte_len > rom.vector().size()) {
+    return absl::OutOfRangeError(
+        "Dungeon map Tile16 table exceeds ROM buffer bounds");
+  }
+  if (rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout())) {
+    const auto baseline = rom.vector();
+    auto candidate = baseline;
+    for (int i = 0; i < layout.template_count; i++) {
+      const size_t base =
+          static_cast<size_t>(layout.pc_address) + static_cast<size_t>(i) * 8u;
+      const uint16_t words[4] = {
+          gfx::TileInfoToWord(tile16_blockset.tile_info[i][0]),
+          gfx::TileInfoToWord(tile16_blockset.tile_info[i][1]),
+          gfx::TileInfoToWord(tile16_blockset.tile_info[i][2]),
+          gfx::TileInfoToWord(tile16_blockset.tile_info[i][3]),
+      };
+      for (int q = 0; q < 4; ++q) {
+        candidate[base + static_cast<size_t>(q) * 2u] =
+            static_cast<uint8_t>(words[q] & 0xFFu);
+        candidate[base + static_cast<size_t>(q) * 2u + 1u] =
+            static_cast<uint8_t>((words[q] >> 8) & 0xFFu);
+      }
+    }
+    const uint32_t pc_start = static_cast<uint32_t>(layout.pc_address);
+    const std::array<std::pair<uint32_t, uint32_t>, 1> ranges = {
+        {{pc_start, pc_start + byte_len}}};
+    return rom.CommitNativeNonOverworldImage(baseline, std::move(candidate),
+                                             ranges);
+  }
   ScopedRomTransaction transaction(rom);
   for (int i = 0; i < layout.template_count; i++) {
     const int addr = layout.pc_address;
@@ -359,6 +390,63 @@ absl::Status SaveDungeonMapTile16(gfx::Tilemap& tile16_blockset, Rom& rom) {
   return absl::OkStatus();
 }
 
+absl::Status LoadDungeonMapGfxFromPath(const std::string& path,
+                                       std::vector<uint8_t>& gfx_8bpp) {
+  if (path.empty()) {
+    return absl::InvalidArgumentError("Dungeon map GFX path is empty");
+  }
+  std::ifstream file(path, std::ios::binary);
+  if (!file.is_open()) {
+    return absl::NotFoundError(
+        absl::StrFormat("Failed to open dungeon map GFX '%s'", path));
+  }
+  std::vector<uint8_t> bin_data((std::istreambuf_iterator<char>(file)),
+                                std::istreambuf_iterator<char>());
+  if (bin_data.size() != static_cast<size_t>(kDungeonMapGfxSnesBytes)) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Dungeon map GFX '%s' is %zu bytes; expected %d (SNES 4bpp)", path,
+        bin_data.size(), kDungeonMapGfxSnesBytes));
+  }
+  auto converted = gfx::SnesTo8bppSheet(bin_data, 4, 4);
+  if (converted.size() != static_cast<size_t>(kDungeonMapGfx8bppBytes)) {
+    return absl::InternalError(
+        absl::StrFormat("Converted dungeon map GFX is %zu bytes; expected %d",
+                        converted.size(), kDungeonMapGfx8bppBytes));
+  }
+  gfx_8bpp = std::move(converted);
+  return absl::OkStatus();
+}
+
+absl::Status SaveDungeonMapGfxToPath(const std::vector<uint8_t>& gfx_8bpp,
+                                     const std::string& path) {
+  if (path.empty()) {
+    return absl::InvalidArgumentError("Dungeon map GFX path is empty");
+  }
+  if (gfx_8bpp.size() != static_cast<size_t>(kDungeonMapGfx8bppBytes)) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Dungeon map GFX buffer is %zu bytes; expected %d (8bpp sheets)",
+        gfx_8bpp.size(), kDungeonMapGfx8bppBytes));
+  }
+  auto snes = gfx::IndexedToSnesSheet(gfx_8bpp, 4, 4);
+  if (snes.size() != static_cast<size_t>(kDungeonMapGfxSnesBytes)) {
+    return absl::InternalError(
+        absl::StrFormat("Packed dungeon map GFX is %zu bytes; expected %d",
+                        snes.size(), kDungeonMapGfxSnesBytes));
+  }
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out.is_open()) {
+    return absl::InternalError(
+        absl::StrFormat("Failed to write dungeon map GFX '%s'", path));
+  }
+  out.write(reinterpret_cast<const char*>(snes.data()),
+            static_cast<std::streamsize>(snes.size()));
+  if (!out) {
+    return absl::InternalError(
+        absl::StrFormat("Failed while writing dungeon map GFX '%s'", path));
+  }
+  return absl::OkStatus();
+}
+
 absl::Status LoadDungeonMapGfxFromBinary(Rom& rom, GameData* game_data,
                                          gfx::Tilemap& tile16_blockset,
                                          std::array<gfx::Bitmap, 4>& sheets,
@@ -367,36 +455,21 @@ absl::Status LoadDungeonMapGfxFromBinary(Rom& rom, GameData* game_data,
   if (bin_file.empty()) {
     return absl::InternalError("No file selected");
   }
-
-  std::ifstream file(bin_file, std::ios::binary);
-  if (!file.is_open()) {
-    return absl::InternalError("Failed to open file");
-  }
-
-  // Read the gfx data into a buffer
-  std::vector<uint8_t> bin_data((std::istreambuf_iterator<char>(file)),
-                                std::istreambuf_iterator<char>());
-  auto converted_bin = gfx::SnesTo8bppSheet(bin_data, 4, 4);
-  gfx_bin_data = converted_bin;
-  if (LoadDungeonMapTile16(tile16_blockset, rom, game_data, converted_bin, true)
-          .ok()) {
-    std::vector<std::vector<uint8_t>> gfx_sheets;
-    for (int i = 0; i < 4; i++) {
-      gfx_sheets.emplace_back(converted_bin.begin() + (i * 0x1000),
-                              converted_bin.begin() + ((i + 1) * 0x1000));
-      sheets[i] = gfx::Bitmap(128, 32, 8, gfx_sheets[i]);
-      if (game_data) {
-        sheets[i].SetPalette(
-            *game_data->palette_groups.dungeon_main.mutable_palette(3));
-      }
-
-      // Queue texture creation via Arena's deferred system
-      gfx::Arena::Get().QueueTextureCommand(
-          gfx::Arena::TextureCommandType::CREATE, &sheets[i]);
+  RETURN_IF_ERROR(LoadDungeonMapGfxFromPath(bin_file, gfx_bin_data));
+  RETURN_IF_ERROR(LoadDungeonMapTile16(tile16_blockset, rom, game_data,
+                                       gfx_bin_data, true));
+  for (int i = 0; i < 4; i++) {
+    std::vector<uint8_t> sheet_pixels(
+        gfx_bin_data.begin() + (i * 0x1000),
+        gfx_bin_data.begin() + ((i + 1) * 0x1000));
+    sheets[i] = gfx::Bitmap(128, 32, 8, sheet_pixels);
+    if (game_data) {
+      sheets[i].SetPalette(
+          *game_data->palette_groups.dungeon_main.mutable_palette(3));
     }
+    gfx::Arena::Get().QueueTextureCommand(
+        gfx::Arena::TextureCommandType::CREATE, &sheets[i]);
   }
-  file.close();
-
   return absl::OkStatus();
 }
 

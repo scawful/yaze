@@ -2,6 +2,7 @@
 #define YAZE_APP_ZELDA3_SCREEN_DUNGEON_MAP_H
 
 #include <array>
+#include <string>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -141,13 +142,28 @@ absl::Status LoadDungeonMapTile16(gfx::Tilemap& tile16_blockset, Rom& rom,
  */
 absl::Status SaveDungeonMapTile16(gfx::Tilemap& tile16_blockset, Rom& rom);
 
+// Oracle of Secrets DMA's Dungeons/dungeon_maps.bin (8 KiB SNES 4bpp) over
+// sheets 212-215. Four 128x32 8bpp sheets are 0x4000 bytes after conversion.
+constexpr int kDungeonMapGfxSnesBytes = 0x2000;
+constexpr int kDungeonMapGfx8bppBytes = 0x4000;
+
 /**
- * @brief Load the dungeon map gfx from binary.
+ * @brief Load dungeon-map GFX from a SNES 4bpp BIN path into 8bpp sheet data.
  *
- * @param rom
- * @param tile16_blockset
- * @param sheets
- * @param gfx_bin_data
+ * Writes the converted 8bpp buffer to gfx_8bpp (4 x 0x1000). Does not touch
+ * ROM sheet storage; callers apply the pixels to Screen Editor bitmaps.
+ */
+absl::Status LoadDungeonMapGfxFromPath(const std::string& path,
+                                       std::vector<uint8_t>& gfx_8bpp);
+
+/**
+ * @brief Pack 8bpp sheet pixels back to the 8 KiB SNES 4bpp BIN path.
+ */
+absl::Status SaveDungeonMapGfxToPath(const std::vector<uint8_t>& gfx_8bpp,
+                                     const std::string& path);
+
+/**
+ * @brief Load the dungeon map gfx from a file dialog (legacy helper).
  */
 absl::Status LoadDungeonMapGfxFromBinary(Rom& rom, GameData* game_data,
                                          gfx::Tilemap& tile16_blockset,

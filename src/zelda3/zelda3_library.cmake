@@ -91,6 +91,7 @@ set(
   zelda3/palette_constants.cc
   zelda3/resource_labels.cc
   zelda3/screen/dungeon_map.cc
+  zelda3/screen/dungeon_map_labels.cc
   zelda3/screen/inventory.cc
   zelda3/screen/menu_tilemap.cc
   zelda3/screen/menu_tilemap_sources.cc

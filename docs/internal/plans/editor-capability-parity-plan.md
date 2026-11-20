@@ -806,13 +806,16 @@ state clears only after the file commit, and Undo/Redo survives saving. The
 headless product tests cover the actual Add Basement control, Undo/Redo,
 late-failure retry, protected-region refusal, and fresh editor reopen.
 
-Dungeon-map Tile16 artwork, title-screen and overworld pause-map edits still
-reject saving, including mixed edits with otherwise supported map records.
-Remaining codecs, exact-candidate in-game display and packaged UI acceptance
-remain open. Naming-screen UI is empty;
-inventory controls and clipboard/find are partial. Credits/ending coverage
-requires an explicit resource inventory. Polyhedral crystal/Triforce editing
-already exists and must not be incorrectly classified as absent.
+Dungeon-map Tile16 artwork now participates in coordinated Save/Save As under
+the same Save Dungeon Maps scope as map records (including mixed map+Tile16
+edits). Title-screen and overworld pause-map edits still reject saving.
+Oracle pause-map slot names/IDs and project `dungeon_maps.bin` load/save are
+Screen Editor surfaces for OoS. Remaining codecs, exact-candidate in-game
+display and packaged UI acceptance remain open for title/OW pause maps.
+Naming-screen UI is empty; inventory controls and clipboard/find are partial.
+Credits/ending coverage requires an explicit resource inventory. Polyhedral
+crystal/Triforce editing already exists and must not be incorrectly classified
+as absent.
 
 **Exit criteria:** an imported/edited sheet or screen survives save/reopen,
 matches the intended decoded asset, and displays in-game. A rejected save
