@@ -12,6 +12,7 @@
 #include "absl/status/status.h"
 #include "app/editor/overworld/tile16/tile16_edit_session.h"
 #include "app/editor/overworld/tile16/tile16_edit_types.h"
+#include "app/editor/overworld/tile16/tile16_slot_index.h"
 #include "app/editor/palette/palette_editor.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas.h"
@@ -47,6 +48,17 @@ class Tile16Editor : public gfx::GfxContext {
       std::function<absl::Status(int, int)> callback) {
     open_graphics_for_quadrant_ = std::move(callback);
   }
+  // Host services supplied by the overworld editor. Empty until bound.
+  struct Services {
+    std::function<const Tile16UsageSnapshot&()> usage_snapshot;
+    std::function<std::vector<std::pair<int, int>>()> maps_using_current;
+    std::function<void(int map_id)> jump_to_map;
+    std::function<absl::Status(int tile8_id)> open_tile8_sheet;
+    std::function<Tile8SheetSource(int tile8_id)> describe_tile8;
+    std::function<absl::Status()> sync_graphics_preview;
+    std::function<void(int source_id, int dest_id)> notify_cloned;
+  };
+  void SetServices(Services services) { services_ = std::move(services); }
   void SetHoverDetailProvider(std::function<std::string(int)> provider) {
     blockset_selector_.SetHoverDetailProvider(std::move(provider));
   }
@@ -96,6 +108,13 @@ class Tile16Editor : public gfx::GfxContext {
   }
   absl::Status PasteTile16RangeAt(int dest) {
     return session_.PasteTile16RangeAt(dest);
+  }
+  absl::Status CloneTile16To(int source_id, int dest_id) {
+    return session_.CloneTile16To(source_id, dest_id);
+  }
+  bool has_tile16_clipboard() const { return session_.has_tile16_clipboard(); }
+  absl::Status RebuildPreviewFromCurrentGraphics() {
+    return session_.RebuildPreviewFromCurrentGraphics();
   }
   const Tile16DefinitionClipboard& range_clipboard() const {
     return session_.range_clipboard();
@@ -324,6 +343,8 @@ class Tile16Editor : public gfx::GfxContext {
   absl::Status HandleTile8SourceSelection(bool right_clicked,
                                           float display_scale);
   absl::Status DrawPrimaryActionControls();
+  void DrawTile16Metadata();
+  absl::Status CloneCurrentToDestination(int dest_id);
 
   Tile16EditSession session_;
   gfx::Bitmap stamp_preview_bitmap_;
@@ -356,7 +377,10 @@ class Tile16Editor : public gfx::GfxContext {
   absl::Status status_;
   std::string last_history_message_;
   absl::Status graphics_open_status_;
+  absl::Status graphics_refresh_status_;
+  int clone_dest_id_ = 0;
   std::function<absl::Status(int, int)> open_graphics_for_quadrant_;
+  Services services_;
   // One shared Undo step per open session of the manual properties dialog.
   uint64_t manual_edit_group_ = 0;
 

@@ -93,6 +93,8 @@ class OverworldCanvasRenderer {
   const std::vector<int>& tile16_usage_counts() const {
     return tile16_usage_counts_;
   }
+  // Forces the next selector draw to rebuild its display order.
+  void MarkTile16SelectorOrderDirty() { tile16_order_dirty_ = true; }
   int tile16_usage_count(int tile_id) const {
     if (tile_id >= 0 &&
         tile_id < static_cast<int>(tile16_usage_counts_.size())) {

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <memory>
 
 #include "absl/status/status.h"
@@ -19,10 +20,12 @@
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/canvas/item_context_menu.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
@@ -36,6 +39,8 @@
 #include "zelda3/overworld/tile16_renderer.h"
 #include "zelda3/overworld/tile16_stamp.h"
 #include "zelda3/overworld/tile16_usage_index.h"
+#include "zelda3/resource_labels.h"
+#include "zelda3/zelda3_labels.h"
 
 namespace yaze {
 namespace editor {
@@ -80,6 +85,10 @@ void Tile16Editor::DrawEditMenuItems() {
     status_ = PasteTile16FromClipboard();
   }
   SetItemTooltip("%s", tr("Ctrl+V in the Tile16 panel"));
+  if (MenuItem(tr("Clone to next unused tile"))) {
+    status_ = CloneCurrentToDestination(-1);
+  }
+  SetItemTooltip("%s", tr("Ctrl+Shift+D in the Tile16 panel"));
   Separator();
   if (MenuItem(tr("Flip Tile16 Horizontal"))) {
     status_ = FlipTile16Horizontal();
@@ -97,6 +106,239 @@ void Tile16Editor::DrawEditMenuItems() {
     status_ = ClearTile16();
   }
   SetItemTooltip("%s", tr("Delete in the Tile16 panel"));
+}
+
+absl::Status Tile16Editor::CloneCurrentToDestination(int dest_id) {
+  const int source = session_.current_tile16();
+  int dest = dest_id;
+  if (dest < 0) {
+    if (!services_.usage_snapshot) {
+      return absl::FailedPreconditionError("Tile16 usage index is not ready");
+    }
+    const auto found =
+        FindFirstUnusedTile16(services_.usage_snapshot(), source);
+    if (!found.has_value()) {
+      return absl::FailedPreconditionError("No unused Tile16 slot");
+    }
+    dest = *found;
+  }
+  RETURN_IF_ERROR(session_.CloneTile16To(source, dest));
+  if (services_.notify_cloned) {
+    services_.notify_cloned(source, dest);
+  }
+  return absl::OkStatus();
+}
+
+void Tile16Editor::DrawTile16Metadata() {
+  const gfx::Tile16& tile = session_.current_tile16_data();
+  const Tile16UsageSnapshot* snapshot =
+      services_.usage_snapshot ? &services_.usage_snapshot() : nullptr;
+  const auto classification =
+      snapshot != nullptr
+          ? ClassifyTile16Slot(*snapshot, session_.current_tile16())
+          : Tile16SlotClassification{};
+  if (!ImGui::CollapsingHeader(tr("Tile16 details"),
+                               ImGuiTreeNodeFlags_DefaultOpen)) {
+    return;
+  }
+
+  if (ImGui::Button(tr("Copy##Tile16Meta"))) {
+    status_ = CopyTile16ToClipboard(session_.current_tile16());
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Copy this Tile16 (Ctrl+C in this panel)"));
+  }
+  ImGui::SameLine();
+  {
+    gui::DisabledScope paste_disabled(!has_tile16_clipboard());
+    if (ImGui::Button(tr("Paste##Tile16Meta"))) {
+      status_ = PasteTile16FromClipboard();
+    }
+  }
+  if (!has_tile16_clipboard()) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", tr("Copy a Tile16 first."));
+    }
+  } else if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s",
+                      tr("Paste onto this Tile16 (Ctrl+V in this panel)"));
+  }
+  ImGui::SameLine();
+  const bool can_clone =
+      snapshot != nullptr && snapshot->ready() &&
+      FindFirstUnusedTile16(*snapshot, session_.current_tile16()).has_value();
+  {
+    gui::DisabledScope clone_disabled(!can_clone);
+    if (ImGui::Button(tr("Clone to next unused"))) {
+      status_ = CloneCurrentToDestination(-1);
+    }
+  }
+  if (!can_clone) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", snapshot == nullptr || !snapshot->ready()
+                                  ? tr("Usage index is not ready.")
+                                  : tr("No unused slot to clone into."));
+    }
+  } else if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s",
+                      tr("Ctrl+Shift+D. One Undo restores the new slot."));
+  }
+  ImGui::SameLine();
+  if (ImGui::Button(tr("To slot..."))) {
+    ImGui::OpenPopup("CloneTile16Slot");
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Copy this Tile16 onto a slot you choose."));
+  }
+  if (ImGui::BeginPopup("CloneTile16Slot")) {
+    if (ImGui::IsWindowAppearing()) {
+      const auto suggested =
+          snapshot != nullptr
+              ? FindFirstUnusedTile16(*snapshot, session_.current_tile16())
+              : std::nullopt;
+      clone_dest_id_ = suggested.value_or(0);
+    }
+    ImGui::SetNextItemWidth(gui::ScaledSize(90.0f, 0.0f).x);
+    ImGui::InputInt(tr("Destination##CloneTile16"), &clone_dest_id_);
+    ImGui::TextDisabled("0x%03X", clone_dest_id_);
+    if (ImGui::Button(tr("Clone##CloneTile16Confirm"))) {
+      status_ = CloneCurrentToDestination(clone_dest_id_);
+      if (status_.ok()) {
+        ImGui::CloseCurrentPopup();
+      }
+    }
+    if (!status_.ok()) {
+      ImGui::TextWrapped("%s", status_.message().data());
+    }
+    ImGui::EndPopup();
+  }
+
+  if (snapshot != nullptr && snapshot->ready()) {
+    const char* kind =
+        classification.slot_class == Tile16SlotClass::kUnused ? tr("unused")
+        : classification.slot_class == Tile16SlotClass::kAsmReferenced
+            ? tr("overlay/ASM only")
+            : tr("used");
+    ImGui::Text(tr("Placed %d times · %s"), classification.map_uses, kind);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", Tile16UnusedSourceText(*snapshot).c_str());
+    }
+    const auto users = snapshot->asm_users.find(session_.current_tile16());
+    if (classification.asm_referenced && users != snapshot->asm_users.end()) {
+      ImGui::TextDisabled("%s %s", tr("Overlay/ASM:"), users->second.c_str());
+    } else if (!snapshot->asm_data_available) {
+      ImGui::TextDisabled("%s", tr("Overlay/ASM references are not loaded."));
+    } else {
+      ImGui::TextDisabled("%s", tr("Overlay/ASM: none"));
+    }
+  } else {
+    ImGui::TextDisabled("%s", tr("Usage index is not ready."));
+  }
+  if (!graphics_refresh_status_.ok()) {
+    ImGui::TextWrapped("%s", graphics_refresh_status_.message().data());
+  }
+
+  constexpr const char* kQuadrantNames[] = {"TL", "TR", "BL", "BR"};
+  if (ImGui::BeginTable("##Tile16Quadrants", 2,
+                        ImGuiTableFlags_SizingStretchProp)) {
+    for (int quadrant = 0; quadrant < 4; ++quadrant) {
+      if (quadrant % 2 == 0) {
+        ImGui::TableNextRow();
+      }
+      ImGui::TableNextColumn();
+      const gfx::TileInfo& info = zelda3::Tile16QuadrantInfo(tile, quadrant);
+      ImGui::PushID(quadrant);
+      auto& preview = session_.current_tile16_bmp();
+      if (preview.is_active() && preview.texture() != nullptr) {
+        const float u = (quadrant % 2) * 0.5f;
+        const float v = (quadrant / 2) * 0.5f;
+        ImGui::Image((ImTextureID)(intptr_t)preview.texture(),
+                     ImVec2(32.0f, 32.0f), ImVec2(u, v),
+                     ImVec2(u + 0.5f, v + 0.5f));
+        ImGui::SameLine();
+      }
+      ImGui::BeginGroup();
+      ImGui::Text("%s  T8 0x%03X", kQuadrantNames[quadrant], info.id_);
+      ImGui::TextDisabled(
+          "Pal %d  %s  %s%s", info.palette_, info.over_ ? "Pri" : "—",
+          info.horizontal_mirror_ ? "H" : "", info.vertical_mirror_ ? "V" : "");
+      Tile8SheetSource sheet;
+      if (services_.describe_tile8) {
+        sheet = services_.describe_tile8(info.id_);
+      } else if (info.id_ >= 0) {
+        sheet.slot = GetSheetIndexForTile8(info.id_);
+        sheet.index_in_sheet = info.id_ % 64;
+        if (sheet.slot >= 0 && sheet.slot < 8) {
+          sheet.sheet_id = GetSlotSheetId(sheet.slot);
+          sheet.available =
+              sheet.sheet_id >= 0 &&
+              sheet.sheet_id < static_cast<int>(zelda3::kNumGfxSheets);
+        }
+      }
+      if (sheet.available) {
+        ImGui::TextDisabled("%s %d  %s 0x%02X  #%d", tr("Slot"), sheet.slot,
+                            sheet.animated_sheet ? tr("Anim") : tr("Sheet"),
+                            sheet.sheet_id, sheet.index_in_sheet);
+      } else {
+        ImGui::TextDisabled("%s", tr("No graphics sheet for this Tile8."));
+      }
+      if (session_.collision_types_valid() && info.id_ >= 0 &&
+          info.id_ < 0x200) {
+        const uint8_t type = session_.all_tiles_types()[info.id_];
+        const auto& names = zelda3::Zelda3Labels::GetTileTypeNames();
+        const char* type_name = type < names.size() ? names[type].c_str() : "";
+        ImGui::TextDisabled("Type 0x%02X %s", type, type_name);
+      } else {
+        ImGui::TextDisabled("%s", tr("Collision: n/a"));
+      }
+      {
+        gui::DisabledScope sheet_disabled(!sheet.available ||
+                                          !services_.open_tile8_sheet);
+        if (ImGui::SmallButton(tr("Open sheet"))) {
+          status_ = services_.open_tile8_sheet(info.id_);
+        }
+      }
+      if (!sheet.available || !services_.open_tile8_sheet) {
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip("%s",
+                            tr("This Tile8 has no graphics sheet to open."));
+        }
+      } else if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tr("Open this sheet in the Graphics editor."));
+      }
+      ImGui::EndGroup();
+      ImGui::PopID();
+    }
+    ImGui::EndTable();
+  }
+
+  if (services_.maps_using_current) {
+    const auto maps = services_.maps_using_current();
+    ImGui::TextDisabled("%s", tr("Maps"));
+    if (maps.empty()) {
+      ImGui::TextDisabled("%s", tr("Not placed on any map."));
+    } else {
+      ImGui::BeginChild("##Tile16MapUses",
+                        ImVec2(0.0f, gui::ScaledSize(0.0f, 96.0f).y),
+                        ImGuiChildFlags_Borders);
+      ImGuiListClipper clipper;
+      clipper.Begin(static_cast<int>(maps.size()));
+      while (clipper.Step()) {
+        for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+          const auto [map_id, placements] = maps[row];
+          const std::string label = absl::StrFormat(
+              "$%02X %s  (%d)##map%d", map_id,
+              zelda3::GetOverworldMapLabel(map_id), placements, map_id);
+          if (ImGui::Selectable(label.c_str())) {
+            if (services_.jump_to_map) {
+              services_.jump_to_map(map_id);
+            }
+          }
+        }
+      }
+      ImGui::EndChild();
+    }
+  }
 }
 
 void Tile16Editor::DrawOverworldMenuItems() {
@@ -146,6 +388,8 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
   draw_status.Update(
       DrawCompactActionStatusRow(&show_debug_info_, &show_advanced_controls_));
 
+  ImGui::Separator();
+  DrawTile16Metadata();
   ImGui::Separator();
 
   const int total_tiles =
@@ -350,6 +594,40 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     tile16_edit_frame_opts.draw_overlay = true;
     tile16_edit_frame_opts.render_popups = true;
     tile16_edit_frame_opts.use_child_window = false;
+
+    tile16_edit_canvas_.ClearContextMenuItems();
+    gui::CanvasMenuItem copy_item;
+    copy_item.label = tr("Copy Tile16");
+    copy_item.icon = ICON_MD_CONTENT_COPY;
+    copy_item.shortcut = "Ctrl+C";
+    copy_item.callback = [this]() {
+      status_ = CopyTile16ToClipboard(session_.current_tile16());
+    };
+    tile16_edit_canvas_.AddContextMenuItem(copy_item);
+    gui::CanvasMenuItem paste_item;
+    paste_item.label = tr("Paste Tile16");
+    paste_item.icon = ICON_MD_CONTENT_PASTE;
+    paste_item.shortcut = "Ctrl+V";
+    paste_item.enabled_condition = [this]() {
+      return has_tile16_clipboard();
+    };
+    paste_item.tooltip =
+        tr("Paste onto this Tile16. Disabled until one is copied.");
+    paste_item.callback = [this]() {
+      status_ = PasteTile16FromClipboard();
+    };
+    tile16_edit_canvas_.AddContextMenuItem(std::move(paste_item));
+    gui::CanvasMenuItem clone_item;
+    clone_item.label = tr("Clone to next unused tile");
+    clone_item.icon = ICON_MD_CONTENT_COPY;
+    clone_item.shortcut = "Ctrl+Shift+D";
+    clone_item.tooltip =
+        tr("Copies this Tile16 into the first unused slot. One Undo restores "
+           "that slot.");
+    clone_item.callback = [this]() {
+      status_ = CloneCurrentToDestination(-1);
+    };
+    tile16_edit_canvas_.AddContextMenuItem(std::move(clone_item));
 
     auto tile16_edit_rt =
         gui::BeginCanvas(tile16_edit_canvas_, tile16_edit_frame_opts);

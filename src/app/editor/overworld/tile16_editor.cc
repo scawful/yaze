@@ -119,6 +119,9 @@ absl::Status Tile16Editor::UpdateAsPanel() {
   if (!session_.map_blockset_loaded()) {
     return absl::InvalidArgumentError("Blockset not initialized, open a ROM.");
   }
+  if (services_.sync_graphics_preview) {
+    graphics_refresh_status_ = services_.sync_graphics_preview();
+  }
 
   if (session_.show_tile_collision_ids()) {
     if (!session_.collision_types_valid()) {
@@ -288,6 +291,9 @@ void Tile16Editor::HandleKeyboardShortcuts() {
       }
       if (ImGui::IsKeyPressed(ImGuiKey_V)) {
         status_ = PasteTile16FromClipboard();
+      }
+      if (io.KeyShift && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_D)) {
+        status_ = CloneCurrentToDestination(-1);
       }
     }
   }
