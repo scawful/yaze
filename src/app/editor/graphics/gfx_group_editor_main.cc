@@ -355,11 +355,12 @@ void GfxGroupEditor::DrawSheetPicker() {
     while (clipper.Step()) {
       for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
         const int id = candidates[row];
+        const int preview_slot = roomset ? selected + 3 : selected;
         auto* preview =
             PrepareSheetPreview(id,
                                 roomset ? gfx::RoleForRoomsetSlot(selected)
                                         : gfx::RoleForBlocksetSlot(selected),
-                                picker_previews_[id]);
+                                picker_previews_[id], preview_slot);
         const auto position = ImGui::GetCursorScreenPos();
         const auto label = absl::StrFormat("Sheet %02X##replacement", id);
         gui::IdScope sheet_scope(id);

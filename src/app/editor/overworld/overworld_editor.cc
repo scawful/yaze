@@ -5,6 +5,7 @@
 #include "app/editor/graphics/resolved_graphics_context_view.h"
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/overworld_map_status.h"
+#include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
 #include "rom/transaction.h"
 #include "util/i18n/tr.h"
 #include "util/rom_hash.h"
@@ -1632,8 +1633,18 @@ absl::Status OverworldEditor::UpdateGfxGroupEditor() {
     ImGui::TextDisabled("Lyra preview: graphics editing unavailable");
     return absl::OkStatus();
   }
-  // Delegate to the existing GfxGroupEditor
+  // Delegate to the existing GfxGroupEditor. Previews follow the selected
+  // map's resolved palette instead of the arena's HUD/dungeon default.
   if (rom_ && rom_->is_loaded()) {
+    gfx_group_editor_.SetSheetPaletteProvider([this](int slot) {
+      const auto* selected = overworld_.overworld_map(current_map_);
+      const int property_map = selected ? selected->parent() : current_map_;
+      const auto* map = overworld_.overworld_map(property_map);
+      if (!map || map->current_palette().empty()) {
+        return gfx::SnesPalette();
+      }
+      return OverworldSlotPreviewPalette(map->current_palette(), slot);
+    });
     return gfx_group_editor_.Update();
   } else {
     gui::DrawEmptyState(gui::EmptyNoRom(/*compact=*/true));

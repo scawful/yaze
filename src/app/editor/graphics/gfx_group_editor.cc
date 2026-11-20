@@ -2,6 +2,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <optional>
 
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
@@ -99,7 +100,8 @@ void DrawScaledSheet(gui::Canvas& canvas, gfx::Bitmap& sheet, int unique_id,
 
 gfx::Bitmap* GfxGroupEditor::PrepareSheetPreview(int sheet_id,
                                                  gfx::SheetRole role,
-                                                 gfx::Bitmap& preview) {
+                                                 gfx::Bitmap& preview,
+                                                 int slot) {
   UpdateCurrentPalette();
   if (!game_data_ || sheet_id < 0 ||
       sheet_id >= zelda3::GraphicsSheetStore::kSheetCount ||
@@ -114,10 +116,20 @@ gfx::Bitmap* GfxGroupEditor::PrepareSheetPreview(int sheet_id,
   if (changed)
     preview.Create(128, 32, 8,
                    std::vector<uint8_t>(pixels.begin(), pixels.end()));
-  const auto* palette = Ws().override_palette && current_palette_
-                            ? current_palette_
-                            : internal::ResolveRoleDefaultPalette(
-                                  role, game_data_->palette_groups);
+  std::optional<gfx::SnesPalette> host_palette;
+  const gfx::SnesPalette* palette = nullptr;
+  if (Ws().override_palette && current_palette_) {
+    palette = current_palette_;
+  } else if (sheet_palette_provider_ && slot >= 0) {
+    host_palette = sheet_palette_provider_(slot);
+    if (host_palette && !host_palette->empty()) {
+      palette = &*host_palette;
+    }
+  }
+  if (!palette) {
+    palette =
+        internal::ResolveRoleDefaultPalette(role, game_data_->palette_groups);
+  }
   if (palette && preview.palette() != *palette) {
     preview.SetPalette(*palette);
     if (preview.texture())
@@ -236,41 +248,33 @@ void GfxGroupEditor::DrawBlocksetViewer(bool sheet_only) {
   gui::IdScope viewer_scope("BlocksetViewer");
   auto& ws = Ws();
 
-  if (BeginTable("##BlocksetTable", sheet_only ? 1 : 2,
-                 ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable,
-                 ImVec2(0, 0))) {
-    if (!sheet_only) {
-      TableSetupColumn("Inputs", ImGuiTableColumnFlags_WidthFixed,
-                       SlotInputsColumnWidth());
-    }
-
-    TableSetupColumn("Sheets", ImGuiTableColumnFlags_WidthStretch);
-    TableHeadersRow();
-    TableNextRow();
-
-    if (!sheet_only) {
-      TableNextColumn();
-      BeginGroup();
-      DrawAssignmentControls(GroupKind::kMain);
-      EndGroup();
-    }
-
-    TableNextColumn();
-    BeginGroup();
+  // Previews sit above the slot list so the sheets are the first thing in
+  // the group, each followed by its assignment control when editing.
+  const float cell = std::max(
+      96.0f, (GetContentRegionAvail().x - 3 * GetStyle().ItemSpacing.x) / 4.0f);
+  if (BeginTable("##BlocksetPreviewGrid", 4,
+                 ImGuiTableFlags_SizingStretchSame)) {
     for (int idx = 0; idx < 8; idx++) {
+      if (idx % 4 == 0) {
+        TableNextRow();
+      }
+      TableNextColumn();
+      gui::IdScope slot_scope(idx);
       int sheet_id = game_data()->main_blockset_ids[ws.selected_blockset][idx];
+      Text("Slot %d", idx);
       auto* sheet = PrepareSheetPreview(sheet_id, gfx::RoleForBlocksetSlot(idx),
-                                        blockset_previews_[idx]);
-      if (!sheet)
-        continue;
-
-      // Unique ID combining blockset, slot, and sheet
-      int unique_id = (ws.selected_blockset << 16) | (idx << 8) | sheet_id;
-      DrawScaledSheet(blockset_canvases_[idx], *sheet, unique_id,
-                      ws.view_scale);
+                                        blockset_previews_[idx], idx);
+      if (sheet) {
+        const float scale = std::clamp(cell / gfx::kTilesheetWidth, 0.5f, 2.0f);
+        int unique_id = (ws.selected_blockset << 16) | (idx << 8) | sheet_id;
+        DrawScaledSheet(blockset_canvases_[idx], *sheet, unique_id, scale);
+      }
     }
-    EndGroup();
     EndTable();
+  }
+
+  if (!sheet_only) {
+    DrawAssignmentControls(GroupKind::kMain);
   }
 }
 
@@ -288,56 +292,57 @@ void GfxGroupEditor::DrawRoomsetViewer() {
   auto& ws = Ws();
   Text(tr("Roomsets overwrite slots 3-6 of the main blockset"));
 
-  if (BeginTable("##RoomsTable", 3,
-                 ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable,
-                 ImVec2(0, 0))) {
-    TableSetupColumn("List", ImGuiTableColumnFlags_WidthFixed, 120);
-    TableSetupColumn("Inputs", ImGuiTableColumnFlags_WidthFixed,
-                     SlotInputsColumnWidth());
-    TableSetupColumn("Sheets", ImGuiTableColumnFlags_WidthStretch);
-    TableHeadersRow();
+  // Thumbnails stay short so the slot list and sheet picker remain on screen.
+  const float cell = std::max(
+      96.0f, (GetContentRegionAvail().x - 3 * GetStyle().ItemSpacing.x) / 4.0f);
+  const float preview_h = cell * (static_cast<float>(gfx::kTilesheetHeight) /
+                                  static_cast<float>(gfx::kTilesheetWidth));
+  if (BeginTable("##RoomsetPreviewGrid", 4,
+                 ImGuiTableFlags_SizingStretchSame)) {
     TableNextRow();
-
-    // Roomset list column
-    TableNextColumn();
-    if (BeginChild("##RoomsetListChild", ImVec2(0, 300))) {
-      for (int idx = 0; idx < 0x52; idx++) {
-        gui::IdScope roomset_scope(idx);
-        std::string roomset_label = absl::StrFormat("0x%02X", idx);
-        bool is_selected = (ws.selected_roomset == static_cast<uint8_t>(idx));
-        if (Selectable(roomset_label.c_str(), is_selected)) {
-          ws.selected_roomset = static_cast<uint8_t>(idx);
-        }
-      }
-    }
-    EndChild();
-
-    TableNextColumn();
-    DrawAssignmentControls(GroupKind::kRoomset);
-
-    // Sheets column
-    TableNextColumn();
-    BeginGroup();
     for (int idx = 0; idx < 4; idx++) {
+      TableNextColumn();
+      gui::IdScope slot_scope(idx);
       int sheet_id = game_data()->room_blockset_ids[ws.selected_roomset][idx];
+      const int display_slot = idx + 3;
       if (sheet_id == 0) {
-        Text("Slot %d: Inherit from main group", idx + 3);
+        Text("Slot %d: Inherit", display_slot);
+        ImGui::Dummy(ImVec2(cell, preview_h));
         continue;
       }
-      Text("Slot %d / Sheet %02X", idx + 3, sheet_id);
+      Text("Slot %d / %02X", display_slot, sheet_id);
       auto* sheet = PrepareSheetPreview(sheet_id, gfx::RoleForRoomsetSlot(idx),
-                                        roomset_previews_[idx]);
-      if (!sheet)
-        continue;
-
-      // Unique ID combining roomset, slot, and sheet
-      int unique_id =
-          (0x1000) | (ws.selected_roomset << 8) | (idx << 4) | sheet_id;
-      DrawScaledSheet(roomset_canvases_[idx], *sheet, unique_id, ws.view_scale);
+                                        roomset_previews_[idx], display_slot);
+      if (sheet && sheet->texture()) {
+        ImGui::Image((ImTextureID)(intptr_t)sheet->texture(),
+                     ImVec2(cell, preview_h));
+      } else {
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(cell, preview_h));
+        ImGui::GetWindowDrawList()->AddRect(
+            origin, ImVec2(origin.x + cell, origin.y + preview_h),
+            ImGui::GetColorU32(ImGuiCol_Border));
+      }
     }
-    EndGroup();
     EndTable();
   }
+
+  if (BeginChild("##RoomsetListChild", ImVec2(0, 120),
+                 ImGuiChildFlags_Borders)) {
+    for (int idx = 0; idx < 0x52; idx++) {
+      gui::IdScope roomset_scope(idx);
+      std::string roomset_label = absl::StrFormat("0x%02X", idx);
+      bool is_selected = (ws.selected_roomset == static_cast<uint8_t>(idx));
+      if (Selectable(roomset_label.c_str(), is_selected)) {
+        ws.selected_roomset = static_cast<uint8_t>(idx);
+      }
+      if ((idx + 1) % 8 != 0) {
+        SameLine();
+      }
+    }
+  }
+  EndChild();
+  DrawAssignmentControls(GroupKind::kRoomset);
 }
 
 void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
