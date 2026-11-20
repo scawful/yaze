@@ -142,6 +142,9 @@ class MapPropertiesSystem {
     entities_toggle_ = std::move(entities);
     overlay_toggle_ = std::move(overlay_preview);
   }
+  void SetFlyLocationViewToggle(ContextViewToggle fly_locations) {
+    fly_locations_toggle_ = std::move(fly_locations);
+  }
 
   /// Current map id; hides "Select This Map" when its area is current.
   void SetCurrentMapProvider(std::function<int()> provider) {
@@ -270,6 +273,7 @@ class MapPropertiesSystem {
   std::function<int()> current_map_provider_;
   ContextViewToggle grid_toggle_;
   ContextViewToggle entities_toggle_;
+  ContextViewToggle fly_locations_toggle_;
   ContextViewToggle overlay_toggle_;
   PropertyEditCallback property_edit_callback_;
   PropertyEditBatchCallback property_edit_batch_callback_;

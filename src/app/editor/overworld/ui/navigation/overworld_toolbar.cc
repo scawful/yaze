@@ -229,6 +229,9 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
   toggle(ICON_MD_ALT_ROUTE,
          "Flight paths\nShow overworld flight trajectories and drag handles",
          nullptr, is_flight_paths_visible, on_toggle_flight_paths);
+  toggle(ICON_MD_FLIGHT_TAKEOFF,
+         tr("Fly locations\nShow bird and flute destinations"), nullptr,
+         are_fly_locations_visible, on_toggle_fly_locations);
   toggle(ICON_MD_VISIBILITY, "Overlay preview\nDraw this map's overlay",
          nullptr, is_overlay_preview_enabled, on_toggle_overlay_preview);
   if (in_menu) {

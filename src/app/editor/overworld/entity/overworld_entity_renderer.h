@@ -9,9 +9,15 @@
 #include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "zelda3/common.h"
+#include "zelda3/overworld/fly_locations.h"
 #include "zelda3/overworld/overworld.h"
 
 namespace yaze {
+class Rom;
+namespace project {
+struct YazeProject;
+}  // namespace project
+
 namespace editor {
 
 class OverworldEditor;  // Forward declaration
@@ -92,18 +98,29 @@ class OverworldEntityRenderer {
   bool show_diggable_tiles() const { return show_diggable_tiles_; }
   void set_show_diggable_tiles(bool show) { show_diggable_tiles_ = show; }
 
+  // Read-only bird / flute markers. Loaded from the ROM plus project symbols.
+  void ReloadFlyLocations(const Rom& rom, const project::YazeProject* project);
+  bool show_fly_locations() const { return show_fly_locations_; }
+  void set_show_fly_locations(bool show) { show_fly_locations_ = show; }
+
  private:
   void DrawExitsForWorld(const gui::CanvasRuntime& rt, int world);
   void DrawEntrancesForWorld(const gui::CanvasRuntime& rt, int world);
   void DrawItemsForWorld(const gui::CanvasRuntime& rt, int world);
   void DrawSpritesForWorld(const gui::CanvasRuntime& rt, int world,
                            int game_state, bool unified_bitmap);
+  void DrawFlyOverlay(const gui::CanvasRuntime& rt,
+                      const OverworldCanvasLayout& layout, int current_world);
 
   zelda3::GameEntity* hovered_entity_ = nullptr;
   zelda3::Overworld* overworld_;
   gui::Canvas* canvas_;
   std::vector<gfx::Bitmap>* sprite_previews_;
   bool show_diggable_tiles_ = false;
+  bool show_fly_locations_ = true;
+  bool logged_missing_expanded_fly_symbols_ = false;
+  bool logged_fly_load_error_ = false;
+  std::vector<zelda3::FlyLocation> fly_locations_;
 };
 
 }  // namespace editor

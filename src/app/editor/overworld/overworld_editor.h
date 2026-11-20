@@ -594,6 +594,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   void SetEntityEditMode(EntityEditMode mode);
   void ToggleEntityVisibility() { show_entities_ = !show_entities_; }
   bool entities_visible() const { return show_entities_; }
+  void ToggleFlyLocations();
+  bool fly_locations_visible() const;
   void ToggleGrid();
   bool grid_visible() const;
   /// Open and focus the docked Map Properties window (double-click a map,

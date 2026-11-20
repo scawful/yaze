@@ -23,6 +23,7 @@
 
 // Project headers
 #include "app/editor/overworld/entity/entity.h"
+#include "app/editor/overworld/entity/overworld_entity_labels.h"
 #include "app/editor/overworld/entity/overworld_entity_renderer.h"
 #include "app/editor/overworld/maps/map_properties.h"
 #include "app/editor/overworld/overworld_editor.h"
@@ -2017,6 +2018,8 @@ void OverworldCanvasRenderer::DrawEntityHoverTooltip() {
             static_cast<const zelda3::OverworldEntrance*>(entity);
         ImGui::Text("%s", entrance->is_hole_ ? ICON_MD_CYCLONE " Hole"
                                              : ICON_MD_DOOR_FRONT " Entrance");
+        ImGui::Text(
+            "%s", OverworldEntranceDisplayName(entrance->entrance_id_).c_str());
         ImGui::Text("Entrance ID: 0x%02X | Map: 0x%02X", entrance->entrance_id_,
                     entrance->map_id_);
         ImGui::TextDisabled("Pos: (%d, %d) · Game: (%d, %d)", entrance->x_,
@@ -2026,6 +2029,9 @@ void OverworldCanvasRenderer::DrawEntityHoverTooltip() {
       case zelda3::GameEntity::EntityType::kExit: {
         const auto* exit = static_cast<const zelda3::OverworldExit*>(entity);
         ImGui::Text("%s", ICON_MD_DOOR_BACK " Exit");
+        if (const auto name = OverworldExitDisplayName(exit->room_id_)) {
+          ImGui::Text("%s", name->c_str());
+        }
         ImGui::Text("Room ID: 0x%02X | Map: 0x%02X", exit->room_id_,
                     exit->map_id_);
         ImGui::TextDisabled("Pos: (%d, %d)", exit->x_, exit->y_);

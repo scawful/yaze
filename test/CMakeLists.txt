@@ -405,6 +405,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/overworld_entity_marker_color_test.cc
     unit/editor/overworld_entity_renderer_test.cc
     unit/editor/overworld_flight_path_editor_test.cc
+    unit/editor/fly_location_layer_test.cc
     unit/editor/panel_admission_test.cc
     unit/editor/editor_manager_test.cc
     unit/editor/ui_coordinator_workflow_test.cc
@@ -713,6 +714,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/graphics_sheet_revision_refresh_test.cc
     unit/zelda3/sprite_sheet_slots_test.cc
     unit/zelda3/overworld_test.cc
+    unit/zelda3/fly_locations_test.cc
     unit/zelda3/overworld_regression_test.cc
     unit/zelda3/overworld_build_rom_test.cc
     unit/zelda3/overworld_area_render_test.cc

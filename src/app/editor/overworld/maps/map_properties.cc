@@ -813,6 +813,8 @@ void MapPropertiesSystem::SetupCanvasContextMenu(
   add_toggle(ICON_MD_GRID_4X4, "Grid", grid_toggle_, "overworld.toggle_grid");
   add_toggle(ICON_MD_PLACE, "Entities", entities_toggle_,
              "overworld.toggle_entities");
+  add_toggle(ICON_MD_FLIGHT_TAKEOFF, tr("Fly Locations"), fly_locations_toggle_,
+             nullptr);
   add_toggle(ICON_MD_LAYERS, "Overlay Preview", overlay_toggle_, nullptr);
   if (!view_menu.subitems.empty()) {
     view_menu.subitems.back().separator_after = true;

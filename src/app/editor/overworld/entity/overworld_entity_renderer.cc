@@ -5,11 +5,15 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/overworld/entity/entity.h"
+#include "app/editor/overworld/entity/fly_location_layer.h"
+#include "app/editor/overworld/entity/overworld_entity_labels.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/theme_manager.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
+#include "rom/rom.h"
 #include "util/hex.h"
+#include "util/log.h"
 #include "zelda3/common.h"
 #include "zelda3/overworld/overworld_item.h"
 
@@ -72,7 +76,8 @@ void OverworldEntityRenderer::DrawEntrancesForWorld(
         hovered_entity_ = &each;
       }
       if (draw_labels) {
-        gui::DrawText(rt, util::HexByte(each.entrance_id_), each.x_, each.y_);
+        gui::DrawText(rt, OverworldEntranceDisplayName(each.entrance_id_),
+                      each.x_, each.y_);
       }
     }
   }
@@ -92,7 +97,11 @@ void OverworldEntityRenderer::DrawExitsForWorld(const gui::CanvasRuntime& rt,
       }
       each.entity_id_ = i;
       if (draw_labels) {
-        gui::DrawText(rt, util::HexByte(i), each.x_, each.y_);
+        std::string label = util::HexByte(i);
+        if (const auto name = OverworldExitDisplayName(each.room_id_)) {
+          label = *name;
+        }
+        gui::DrawText(rt, label, each.x_, each.y_);
       }
     }
     i++;
@@ -192,6 +201,7 @@ void OverworldEntityRenderer::DrawAllEntities(
     DrawEntrances(rt, current_world);
     DrawItems(rt, current_world);
     DrawSprites(rt, current_world, game_state);
+    DrawFlyOverlay(rt, layout, current_world);
     return;
   }
 
@@ -228,6 +238,7 @@ void OverworldEntityRenderer::DrawAllEntities(
         OffsetRuntime(rt, layout.BlockOrigin(world));
     DrawSpritesForWorld(world_rt, world, game_state, /*unified_bitmap=*/true);
   }
+  DrawFlyOverlay(rt, layout, current_world);
 }
 
 // =============================================================================
@@ -250,8 +261,8 @@ void OverworldEntityRenderer::DrawEntrances(ImVec2 canvas_p0, ImVec2 scrolling,
         hovered_entity_ = &each;
       }
       if (draw_labels) {
-        std::string str = util::HexByte(each.entrance_id_);
-        canvas_->DrawText(str, each.x_, each.y_);
+        canvas_->DrawText(OverworldEntranceDisplayName(each.entrance_id_),
+                          each.x_, each.y_);
       }
     }
     i++;
@@ -279,8 +290,11 @@ void OverworldEntityRenderer::DrawExits(ImVec2 canvas_p0, ImVec2 scrolling,
       each.entity_id_ = i;
 
       if (draw_labels) {
-        std::string str = util::HexByte(i);
-        canvas_->DrawText(str, each.x_, each.y_);
+        std::string label = util::HexByte(i);
+        if (const auto name = OverworldExitDisplayName(each.room_id_)) {
+          label = *name;
+        }
+        canvas_->DrawText(label, each.x_, each.y_);
       }
     }
     i++;
@@ -362,6 +376,44 @@ void OverworldEntityRenderer::DrawSprites(int current_world, int game_state,
     }
     i++;
   }
+}
+
+void OverworldEntityRenderer::DrawFlyOverlay(
+    const gui::CanvasRuntime& rt, const OverworldCanvasLayout& layout,
+    int current_world) {
+  if (!show_fly_locations_ || fly_locations_.empty()) {
+    return;
+  }
+  DrawFlyLocations(rt, layout, current_world, fly_locations_,
+                   ShouldRenderEntityLabels(rt.scale),
+                   hovered_entity_ == nullptr);
+}
+
+void OverworldEntityRenderer::ReloadFlyLocations(
+    const Rom& rom, const project::YazeProject* project) {
+  const auto loaded = zelda3::LoadFlyLocations(rom, EditorExpandedFlyTables(),
+                                               MakeFlySymbolLookup(project));
+  if (!loaded.ok()) {
+    fly_locations_.clear();
+    if (!logged_fly_load_error_) {
+      LOG_WARN("Overworld", "Could not read vanilla bird travel tables: %s",
+               std::string(loaded.status().message()));
+      logged_fly_load_error_ = true;
+    }
+    return;
+  }
+  logged_fly_load_error_ = false;
+  if (loaded->expanded_unavailable) {
+    if (!logged_missing_expanded_fly_symbols_) {
+      LOG_WARN("Overworld",
+               "Expanded bird travel symbols were not found; showing vanilla "
+               "flute destinations only.");
+      logged_missing_expanded_fly_symbols_ = true;
+    }
+  } else {
+    logged_missing_expanded_fly_symbols_ = false;
+  }
+  fly_locations_ = loaded->locations;
 }
 
 void OverworldEntityRenderer::DrawDiggableTileHighlights(int current_world,
