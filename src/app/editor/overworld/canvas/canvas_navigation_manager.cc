@@ -500,11 +500,17 @@ void CanvasNavigationManager::SetScaleAboutAnchor(float new_scale,
   pending_scroll_ = ScrollForZoomAtAnchor(base, anchor, old_scale, new_scale);
 }
 
-void CanvasNavigationManager::ZoomBySteps(int steps, ImVec2 anchor) {
+void CanvasNavigationManager::ApplyZoomSteps(int steps, float factor,
+                                             ImVec2 anchor) {
   if (!ctx_.ow_map_canvas || steps == 0)
     return;
   SetScaleAboutAnchor(
-      ctx_.ow_map_canvas->global_scale() + steps * kOverworldZoomStep, anchor);
+      ZoomScaleAfterSteps(ctx_.ow_map_canvas->global_scale(), steps, factor),
+      anchor);
+}
+
+void CanvasNavigationManager::ZoomBySteps(int steps, ImVec2 anchor) {
+  ApplyZoomSteps(steps, kOverworldWheelZoomFactor, anchor);
 }
 
 void CanvasNavigationManager::BeginCanvasViewport() {
@@ -583,9 +589,11 @@ void CanvasNavigationManager::BeginCanvasViewport() {
       }
     } else {
       const float scale = ctx_.ow_map_canvas->global_scale();
-      const float snap = std::max(1.0f, kOverworldPanSnapMapPx * scale);
-      const float step =
-          std::max(snap, std::round(kOverworldWheelPanPx / snap) * snap);
+      // Whole-pixel detents. Multiplicative zoom is rarely a multiple of
+      // 0.25, and rounding 8*scale away on the next frame walks the view
+      // off the tile phase.
+      const float snap = OverworldPanSnapScreenPx(scale);
+      const float step = OverworldWheelPanStepPx(scale);
       const ImVec2 delta = wheel_pan_.Consume(wheel, io.DeltaTime, step, snap);
       if (delta.x != 0.0f || delta.y != 0.0f) {
         const ImVec2 base = target.value_or(last_scroll_);
@@ -651,11 +659,13 @@ void CanvasNavigationManager::SuspendHoverFollowUntilMouseMoves() {
 }
 
 void CanvasNavigationManager::ZoomIn() {
-  ZoomBySteps(1, ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
+  ApplyZoomSteps(1, kOverworldButtonZoomFactor,
+                 ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
 }
 
 void CanvasNavigationManager::ZoomOut() {
-  ZoomBySteps(-1, ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
+  ApplyZoomSteps(-1, kOverworldButtonZoomFactor,
+                 ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
 }
 
 void CanvasNavigationManager::ZoomToFit() {

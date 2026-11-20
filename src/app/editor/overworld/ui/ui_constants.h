@@ -85,10 +85,14 @@ inline ImU32 TileUsageHighlightEdge() {
   return ImGui::ColorConvertFloat4ToU32(color);
 }
 
-// Zoom/pan constants - centralized for consistency across all zoom controls
+// Zoom/pan constants - centralized for consistency across all zoom controls.
+// Zoom is multiplicative so a step feels the same at 20% and at 400%.
+// Wheel and trackpad use the smaller factor; toolbar +/- and keyboard zoom
+// use the larger one. Fit-to-view and 1:1 set an absolute scale instead.
 inline constexpr float kOverworldMinZoom = 0.1f;
 inline constexpr float kOverworldMaxZoom = 5.0f;
-inline constexpr float kOverworldZoomStep = 0.25f;
+inline constexpr float kOverworldWheelZoomFactor = 1.10f;
+inline constexpr float kOverworldButtonZoomFactor = 1.25f;
 
 // Canvas navigation feel. Every scroll/pan tunable lives here.
 //
@@ -101,7 +105,9 @@ inline constexpr float kOverworldWheelPanPx = 64.0f;  // per wheel notch
 inline constexpr float kOverworldPanSnapMapPx = 8.0f;
 inline constexpr float kOverworldWheelDeadzone = 0.05f;  // wheel units/frame
 inline constexpr float kOverworldWheelIdleResetSec = 0.08f;
-// Cmd/Ctrl+wheel: wheel units per kOverworldZoomStep, anchored at the cursor.
+// Cmd/Ctrl+wheel: wheel units accumulated before one
+// kOverworldWheelZoomFactor is applied, anchored at the cursor. Fractions
+// carry across frames so a trackpad can take several small deltas per step.
 inline constexpr float kOverworldWheelZoomUnitsPerStep = 1.0f;
 
 enum class EditingMode { MOUSE = 0, DRAW_TILE = 1, FILL_TILE = 2 };

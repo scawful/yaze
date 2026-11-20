@@ -174,7 +174,14 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
          "overworld.zoom_out", on_zoom_out);
   if (!in_menu && get_zoom) {
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%3.0f%%", get_zoom() * 100.0f);
+    const float zoom_percent = get_zoom() * 100.0f;
+    ImGui::TextDisabled("%3.0f%%", zoom_percent);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "%s",
+          tr("Canvas zoom. 100% is 1:1 map pixels.\n"
+             "Cmd/Ctrl+wheel zooms at the cursor; +/- uses a larger step."));
+    }
     ImGui::SameLine(0, 2);
   }
   action(ICON_MD_ZOOM_IN, "Zoom in\nCmd/Ctrl+wheel zooms at the cursor",
