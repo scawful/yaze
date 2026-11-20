@@ -5,6 +5,7 @@
 #include "app/editor/graphics/resolved_graphics_context_view.h"
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/overworld_map_status.h"
+#include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
 #include "rom/transaction.h"
 #include "util/i18n/tr.h"
 #include "util/rom_hash.h"
@@ -253,6 +254,25 @@ void OverworldEditor::Initialize() {
       },
       [this]() -> absl::Status { return this->RefreshTile16Blockset(); },
       [this](int map_index) { this->ForceRefreshGraphics(map_index); });
+  map_properties_system_->SetVisualEditCallback(
+      [this](int map_id, OverworldPropertyField field) {
+        if (!map_refresh_) {
+          return;
+        }
+        const bool graphics =
+            field == OverworldPropertyField::kAreaGraphics ||
+            field == OverworldPropertyField::kAnimatedGraphics ||
+            field == OverworldPropertyField::kCustomTileset ||
+            field == OverworldPropertyField::kSpriteGraphics;
+        const bool palette =
+            field == OverworldPropertyField::kAreaPalette ||
+            field == OverworldPropertyField::kMainPalette ||
+            field == OverworldPropertyField::kSpritePalette ||
+            field == OverworldPropertyField::kScreenColor ||
+            field == OverworldPropertyField::kAreaSpecificBgColor;
+        map_refresh_->RefreshOverworldVisualEdit(
+            map_id, OverworldVisualDirtyKind::kArea, 0, graphics, palette);
+      });
   map_properties_system_->SetMapSelectionCallback(
       [this](int map_index, bool respect_pin) {
         this->SelectMapForEditing(map_index, respect_pin);
@@ -1659,8 +1679,30 @@ absl::Status OverworldEditor::UpdateGfxGroupEditor() {
     ImGui::TextDisabled("Lyra preview: graphics editing unavailable");
     return absl::OkStatus();
   }
-  // Delegate to the existing GfxGroupEditor
+  // Delegate to the existing GfxGroupEditor. Previews follow the selected
+  // map's resolved palette instead of the arena's HUD/dungeon default.
   if (rom_ && rom_->is_loaded()) {
+    gfx_group_editor_.SetSheetPaletteProvider([this](int slot) {
+      const auto* selected = overworld_.overworld_map(current_map_);
+      const int property_map = selected ? selected->parent() : current_map_;
+      const auto* map = overworld_.overworld_map(property_map);
+      if (!map || map->current_palette().empty()) {
+        return gfx::SnesPalette();
+      }
+      return OverworldSlotPreviewPalette(map->current_palette(), slot);
+    });
+    gfx_group_editor_.SetAssignmentChangedCallback(
+        [this](bool roomset, int group) {
+          if (!map_refresh_ || !all_gfx_loaded_) {
+            return;
+          }
+          current_graphics_set_.clear();
+          map_refresh_->RefreshOverworldVisualEdit(
+              current_map_,
+              roomset ? OverworldVisualDirtyKind::kSharedGraphicsGroup
+                      : OverworldVisualDirtyKind::kSharedMainGfx,
+              group, /*reload_graphics=*/true, /*reload_palette=*/false);
+        });
     return gfx_group_editor_.Update();
   } else {
     gui::DrawEmptyState(gui::EmptyNoRom(/*compact=*/true));
@@ -2345,16 +2387,10 @@ absl::Status OverworldEditor::EditVanillaAreaGfxGroupSlot(int area_gfx_id,
   game_data_->room_blockset_ids[area_gfx_id][slot_0_to_3] = sheet_id;
   rom_->set_dirty(true);
   current_graphics_set_.clear();
-  for (int id = 0; id < overworld_.materialized_map_count(); ++id) {
-    if (auto* map = overworld_.mutable_overworld_map(id)) {
-      if (map->area_graphics() == area_gfx_id) {
-        map->LoadAreaGraphics();
-        ForceRefreshGraphics(id);
-      }
-    }
-  }
-  if (all_gfx_loaded_) {
-    RefreshOverworldMap();
+  if (all_gfx_loaded_ && map_refresh_) {
+    map_refresh_->RefreshOverworldVisualEdit(
+        current_map_, OverworldVisualDirtyKind::kSharedGraphicsGroup,
+        area_gfx_id, /*reload_graphics=*/true, /*reload_palette=*/false);
     RETURN_IF_ERROR(RefreshTile16Blockset());
   }
 

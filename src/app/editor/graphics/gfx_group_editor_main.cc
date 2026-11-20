@@ -155,9 +155,10 @@ absl::Status GfxGroupEditor::EditGraphicsSheet(GroupKind kind, int group,
           "Graphics assignment changed elsewhere; Undo was not applied");
     }
     assigned = value;
-    // Rooms and maps compare resolved source IDs before rendering. Leave their
-    // selection and entrance context alone; they refresh on their next draw.
     session->rom->set_dirty(true);
+    if (session->changed) {
+      session->changed(roomset, group);
+    }
     return absl::OkStatus();
   };
   RETURN_IF_ERROR(apply(before, after));
@@ -355,11 +356,12 @@ void GfxGroupEditor::DrawSheetPicker() {
     while (clipper.Step()) {
       for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
         const int id = candidates[row];
+        const int preview_slot = roomset ? selected + 3 : selected;
         auto* preview =
             PrepareSheetPreview(id,
                                 roomset ? gfx::RoleForRoomsetSlot(selected)
                                         : gfx::RoleForBlocksetSlot(selected),
-                                picker_previews_[id]);
+                                picker_previews_[id], preview_slot);
         const auto position = ImGui::GetCursorScreenPos();
         const auto label = absl::StrFormat("Sheet %02X##replacement", id);
         gui::IdScope sheet_scope(id);

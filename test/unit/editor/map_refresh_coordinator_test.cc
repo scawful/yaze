@@ -615,5 +615,96 @@ TEST_F(OverworldPaintRefreshTest, GraphicsPreviewSurvivesEditRefreshAndClears) {
   EXPECT_EQ(overworld_->overworld_map(0)->current_graphics()[0], 0);
 }
 
+OverworldRefreshMapRef RefreshRef(int id, int parent, zelda3::AreaSizeEnum size,
+                                  int graphics = 0, int area_palette = 0,
+                                  int main_palette = 0, int main_gfx = 0) {
+  return OverworldRefreshMapRef{id,           parent,       size,    graphics,
+                                area_palette, main_palette, main_gfx};
+}
+
+TEST(OverworldMapsNeedingRefreshTest, SmallAreaRefreshesOnlyThatMap) {
+  const OverworldRefreshMapRef maps[] = {
+      RefreshRef(4, 4, zelda3::AreaSizeEnum::SmallArea),
+      RefreshRef(5, 5, zelda3::AreaSizeEnum::SmallArea),
+  };
+  EXPECT_EQ(
+      OverworldMapsNeedingRefresh(maps, 4, OverworldVisualDirtyKind::kArea),
+      (std::vector<int>{4}));
+}
+
+TEST(OverworldMapsNeedingRefreshTest, LargeAreaIncludesParentAndChildren) {
+  using zelda3::AreaSizeEnum;
+  // Children keep their own size records. Expansion uses the parent record.
+  const OverworldRefreshMapRef maps[] = {
+      RefreshRef(0x30, 0x30, AreaSizeEnum::LargeArea),
+      RefreshRef(0x31, 0x30, AreaSizeEnum::SmallArea),
+      RefreshRef(0x38, 0x30, AreaSizeEnum::SmallArea),
+      RefreshRef(0x39, 0x30, AreaSizeEnum::SmallArea),
+      RefreshRef(0x32, 0x32, AreaSizeEnum::SmallArea),
+  };
+  const std::vector<int> expected{0x30, 0x31, 0x38, 0x39};
+  EXPECT_EQ(
+      OverworldMapsNeedingRefresh(maps, 0x31, OverworldVisualDirtyKind::kArea),
+      expected);
+  EXPECT_EQ(
+      OverworldMapsNeedingRefresh(maps, 0x30, OverworldVisualDirtyKind::kArea),
+      expected);
+}
+
+TEST(OverworldMapsNeedingRefreshTest, WideAndTallAreasIncludeTheirScreens) {
+  using zelda3::AreaSizeEnum;
+  const OverworldRefreshMapRef maps[] = {
+      RefreshRef(10, 10, AreaSizeEnum::WideArea),
+      RefreshRef(11, 10, AreaSizeEnum::SmallArea),
+      RefreshRef(16, 16, AreaSizeEnum::TallArea),
+      RefreshRef(24, 16, AreaSizeEnum::SmallArea),
+  };
+  EXPECT_EQ(
+      OverworldMapsNeedingRefresh(maps, 11, OverworldVisualDirtyKind::kArea),
+      (std::vector<int>{10, 11}));
+  EXPECT_EQ(
+      OverworldMapsNeedingRefresh(maps, 16, OverworldVisualDirtyKind::kArea),
+      (std::vector<int>{16, 24}));
+}
+
+TEST(OverworldMapsNeedingRefreshTest, SharedTablesExpandEveryMatchingArea) {
+  using zelda3::AreaSizeEnum;
+  const OverworldRefreshMapRef maps[] = {
+      RefreshRef(1, 1, AreaSizeEnum::SmallArea, /*graphics=*/5,
+                 /*area_palette=*/2,
+                 /*main_palette=*/9, /*main_gfx=*/3),
+      RefreshRef(2, 2, AreaSizeEnum::SmallArea, /*graphics=*/7,
+                 /*area_palette=*/4,
+                 /*main_palette=*/1, /*main_gfx=*/8),
+      RefreshRef(0x30, 0x30, AreaSizeEnum::LargeArea, /*graphics=*/5,
+                 /*area_palette=*/2, /*main_palette=*/9, /*main_gfx=*/3),
+      RefreshRef(0x31, 0x30, AreaSizeEnum::SmallArea, /*graphics=*/5,
+                 /*area_palette=*/2, /*main_palette=*/9, /*main_gfx=*/3),
+      RefreshRef(0x38, 0x30, AreaSizeEnum::SmallArea, /*graphics=*/5,
+                 /*area_palette=*/2, /*main_palette=*/9, /*main_gfx=*/3),
+      RefreshRef(0x39, 0x30, AreaSizeEnum::SmallArea, /*graphics=*/5,
+                 /*area_palette=*/2, /*main_palette=*/9, /*main_gfx=*/3),
+  };
+  const std::vector<int> area{1, 0x30, 0x31, 0x38, 0x39};
+  EXPECT_EQ(OverworldMapsNeedingRefresh(
+                maps, 0, OverworldVisualDirtyKind::kSharedGraphicsGroup, 5),
+            area);
+  EXPECT_EQ(OverworldMapsNeedingRefresh(
+                maps, 0, OverworldVisualDirtyKind::kSharedAreaPalette, 2),
+            area);
+  EXPECT_EQ(OverworldMapsNeedingRefresh(
+                maps, 0, OverworldVisualDirtyKind::kSharedMainPalette, 9),
+            area);
+  EXPECT_EQ(OverworldMapsNeedingRefresh(
+                maps, 0, OverworldVisualDirtyKind::kSharedMainGfx, 3),
+            area);
+  EXPECT_EQ(OverworldMapsNeedingRefresh(
+                maps, 0, OverworldVisualDirtyKind::kSharedGraphicsGroup, 7),
+            (std::vector<int>{2}));
+  EXPECT_EQ(OverworldMapsNeedingRefresh(
+                maps, 0, OverworldVisualDirtyKind::kSharedAreaPalette, 99),
+            (std::vector<int>{}));
+}
+
 }  // namespace
 }  // namespace yaze::editor

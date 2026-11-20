@@ -459,6 +459,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/overworld_canvas_layout_test.cc
     unit/editor/canvas_navigation_manager_test.cc
     unit/editor/map_refresh_coordinator_test.cc
+    unit/editor/overworld_sheet_preview_test.cc
     unit/editor/overworld_map_metadata_test.cc
     unit/editor/overworld_sprite_table_test.cc
     unit/editor/overworld_property_edit_test.cc

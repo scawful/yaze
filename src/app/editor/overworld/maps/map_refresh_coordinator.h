@@ -2,8 +2,12 @@
 #define YAZE_APP_EDITOR_OVERWORLD_MAP_REFRESH_COORDINATOR_H
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
+
+#include "absl/types/span.h"
 
 #include "absl/status/status.h"
 #include "app/gfx/core/bitmap.h"
@@ -23,6 +27,32 @@ class IRenderer;
 namespace editor {
 
 class Tile16Editor;
+
+// Which maps a palette or graphics edit must redraw.
+enum class OverworldVisualDirtyKind {
+  kArea,                 // Parent and every child of the edited area.
+  kSharedGraphicsGroup,  // Every area whose area-graphics group id matches.
+  kSharedMainGfx,        // Every area whose main graphics group id matches.
+  kSharedAreaPalette,    // Every area whose area-palette id matches.
+  kSharedMainPalette,    // Every area whose main-palette id matches.
+};
+
+struct OverworldRefreshMapRef {
+  int id = 0;
+  int parent = 0;
+  zelda3::AreaSizeEnum area_size = zelda3::AreaSizeEnum::SmallArea;
+  int area_graphics = 0;
+  int area_palette = 0;
+  int main_palette = 0;
+  int main_gfx = 0;
+};
+
+// Map ids to rebuild and re-upload. Large, wide, and tall areas include the
+// parent and every child. Shared-table edits also include every other area
+// that uses the edited group or palette id.
+std::vector<int> OverworldMapsNeedingRefresh(
+    absl::Span<const OverworldRefreshMapRef> maps, int edited_map,
+    OverworldVisualDirtyKind kind, int shared_id = 0);
 
 // =============================================================================
 // MapRefreshCoordinator
@@ -112,6 +142,11 @@ class MapRefreshCoordinator {
 
   /// @brief Refresh the tile16 blockset after graphics/palette changes
   absl::Status RefreshTile16Blockset();
+
+  /// Rebuild and re-upload every map in the dirty set for this edit.
+  void RefreshOverworldVisualEdit(int edited_map, OverworldVisualDirtyKind kind,
+                                  int shared_id, bool reload_graphics,
+                                  bool reload_palette);
 
   /// @brief Update blockset atlas with pending tile16 editor changes
   void UpdateBlocksetWithPendingTileChanges();

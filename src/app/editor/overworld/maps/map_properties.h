@@ -37,6 +37,7 @@ class MapPropertiesSystem {
   using RefreshCallback = std::function<void()>;
   using RefreshPaletteCallback = std::function<absl::Status()>;
   using ForceRefreshGraphicsCallback = std::function<void(int)>;
+  using VisualEditCallback = std::function<void(int, OverworldPropertyField)>;
   using PropertyEditCallback =
       std::function<absl::Status(const OverworldPropertyEdit&)>;
   using PropertyEditBatchCallback = std::function<absl::Status(
@@ -66,6 +67,13 @@ class MapPropertiesSystem {
     refresh_map_palette_ = std::move(refresh_map_palette);
     refresh_tile16_blockset_ = std::move(refresh_tile16_blockset);
     force_refresh_graphics_ = std::move(force_refresh_graphics);
+  }
+
+  // Rebuilds the whole area (or every area sharing a table) after a palette
+  // or graphics edit, including texture upload. When unset, edits fall back
+  // to RefreshOverworldMap.
+  void SetVisualEditCallback(VisualEditCallback callback) {
+    refresh_visual_edit_ = std::move(callback);
   }
 
   // Set callbacks for entity operations
@@ -198,6 +206,8 @@ class MapPropertiesSystem {
   void RefreshMapProperties(int map_id);
   void RefreshOverworldMap();
   absl::Status RefreshMapPalette(int map_id);
+  absl::Status RefreshPaletteOrGraphics(int map_id,
+                                        OverworldPropertyField field);
   absl::Status RefreshTile16Blockset();
   void ForceRefreshGraphics(int map_index);
 
@@ -232,6 +242,7 @@ class MapPropertiesSystem {
   RefreshMapPaletteCallback refresh_map_palette_;
   RefreshPaletteCallback refresh_tile16_blockset_;
   ForceRefreshGraphicsCallback force_refresh_graphics_;
+  VisualEditCallback refresh_visual_edit_;
 
   // Callback for entity insertion (generic, editor handles entity types)
   std::function<void(const std::string&, const OverworldContextTarget&)>
