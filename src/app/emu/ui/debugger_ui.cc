@@ -321,6 +321,10 @@ void RenderMemoryViewer(Emulator* emu) {
   // Render memory editor
   uint8_t* memory_base = emu->snes().get_ram();
   size_t memory_size = 0x20000;
+  if (memory_base == nullptr) {
+    ImGui::TextDisabled("No emulator RAM available");
+    return;
+  }
 
   mem_edit.DrawContents(memory_base, memory_size, 0x0000);
 }

@@ -226,6 +226,7 @@ class Rom {
   auto begin() { return rom_data_.begin(); }
   auto end() { return rom_data_.end(); }
   const auto& vector() const { return rom_data_; }
+  // Prefer Expand() after replacing this buffer so size_ stays aligned.
   auto& mutable_vector() { return rom_data_; }
   auto filename() const { return filename_; }
   auto set_filename(std::string_view name) { filename_ = name; }

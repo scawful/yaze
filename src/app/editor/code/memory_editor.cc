@@ -18,6 +18,12 @@ absl::Status MemoryEditor::Update() {
   }
 
   ImGui::Begin("Hex Editor", &active_);
+  if (!rom_ || !rom_->is_loaded()) {
+    ImGui::TextDisabled("%s", tr("No ROM loaded"));
+    ImGui::End();
+    return absl::OkStatus();
+  }
+
   DrawToolbar();
   if (ImGui::Button(tr("Compare Rom"))) {
     LoadComparisonRom(util::FileDialogWrapper::ShowOpenFileDialog());
@@ -36,7 +42,7 @@ absl::Status MemoryEditor::Update() {
   memory_widget_.DrawContents(rom()->mutable_data(), rom()->size());
 
   NEXT_COLUMN()
-  if (show_compare_rom_) {
+  if (show_compare_rom_ && comparison_rom_.is_loaded()) {
     comparison_widget_.SetComparisonData(rom()->data());
     ImGui::BeginGroup();
     ImGui::BeginChild("Comparison ROM");
