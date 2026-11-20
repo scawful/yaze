@@ -1,0 +1,125 @@
+#ifndef YAZE_ZELDA3_DUNGEON_DUNGEON_WALL_KIT_METADATA_H_
+#define YAZE_ZELDA3_DUNGEON_DUNGEON_WALL_KIT_METADATA_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <vector>
+
+#include "absl/status/statusor.h"
+
+namespace yaze {
+class Rom;
+}
+
+namespace yaze::zelda3 {
+
+// 24-bit SNES LoROM address paired with its headerless ROM PC offset.
+struct WallKitTablePointer {
+  uint32_t snes = 0;
+  uint32_t pc = 0;
+
+  bool operator==(const WallKitTablePointer&) const = default;
+};
+
+// Read-only runtime view resolved for a single dungeon room from a compiled
+// WKPM v1 / WSR1 wall-kit metadata block. Never write these resolved overrides
+// back into room headers, object caches, or source files.
+struct WallKitRoomProfile {
+  uint8_t profile_id = 0;
+  uint8_t blockset = 0xFF;
+  uint8_t palette = 0xFF;
+  uint64_t slot6_high_palette = 0;
+  std::map<uint16_t, std::vector<uint16_t>> class_words;
+
+  bool operator==(const WallKitRoomProfile&) const = default;
+};
+
+// Parsed header and validated table pointers for a compiled WKPM v1 / WSR1
+// dungeon wall-kit render metadata block embedded in a LoROM image.
+struct DungeonWallKitMetadata {
+  static constexpr uint8_t kSupportedVersion = 1;
+  static constexpr size_t kDispatchPc = 0x6636;
+  static constexpr size_t kHeaderBytes = 10;      // BRA +8, "WKPM", ver, dl
+  static constexpr size_t kDescriptorBytes = 40;  // "WSR1", u16, 4*u8, 10*dl
+  static constexpr size_t kSub1ClassCount = 0xF8;
+  static constexpr size_t kSub2ClassCount = 0x40;
+  static constexpr size_t kKitHighMaskBytes = 64;
+  static constexpr size_t kStaticSlot6TileLimit = 48;
+  static constexpr uint8_t kNoOverride = 0xFF;
+  static constexpr uint8_t kMaxPaletteOffset = 0x26;
+  static constexpr uint16_t kMaxRoomCount = 0x128;
+  static constexpr uint8_t kMaxClassCount = 128;
+  static constexpr uint8_t kMaxProfileCount = 128;
+  static constexpr uint16_t kMaxWordSpanBytes = 30;  // 16-word WRAM window
+
+  uint8_t version = 0;
+  WallKitTablePointer hook_entry;
+  WallKitTablePointer descriptor;
+
+  uint16_t room_count = 0;
+  uint8_t class_count = 0;
+  uint8_t profile_count = 0;
+  uint8_t kit_row_base = 0;
+  uint8_t routed_kits = 0;
+
+  // All 10 WSR1 24-bit LoROM -> PC table pointers.
+  WallKitTablePointer room_profile;
+  WallKitTablePointer sub1_class;
+  WallKitTablePointer sub2_class;
+  WallKitTablePointer profile_base;
+  WallKitTablePointer slot_src;
+  WallKitTablePointer slot_len;
+  WallKitTablePointer data;
+  WallKitTablePointer profile_blockset;
+  WallKitTablePointer profile_palette;
+  WallKitTablePointer kit_high_palette;
+
+  // Returns the 1-based wall-kit profile ID for `room_id`, or 0 for vanilla.
+  absl::StatusOr<uint8_t> EffectiveProfileId(const Rom& rom, int room_id) const;
+
+  // Returns the secondary blockset override ($0AA2) for `profile_id`, or
+  // std::nullopt when the profile keeps the room header blockset (0xFF).
+  absl::StatusOr<std::optional<uint8_t>> EffectiveBlocksetOverride(
+      const Rom& rom, uint8_t profile_id) const;
+
+  // Returns the BG palette pointer byte offset ($0AB6) for `profile_id`, or
+  // std::nullopt when the profile keeps the room header palette (0xFF).
+  absl::StatusOr<std::optional<uint8_t>> EffectivePaletteOverride(
+      const Rom& rom, uint8_t profile_id) const;
+
+  // Returns the 64-bit per-tile high-palette mask for slot-6 graphics when
+  // `blockset` falls in [kit_row_base, kit_row_base + routed_kits), or 0
+  // otherwise. Fails closed if any animated tile (>= 48) or non-boolean byte
+  // is set.
+  absl::StatusOr<uint64_t> LookupSlot6HighPaletteMask(const Rom& rom,
+                                                      uint8_t blockset) const;
+
+  // Looks up replacement tile words for subtype-1 (0x000..0x0F7) or subtype-2
+  // (0x100..0x13F) `object_id` under `profile_id`. Returns std::nullopt when
+  // the object is unmapped or uses vanilla words.
+  absl::StatusOr<std::optional<std::vector<uint16_t>>> LookupObjectWords(
+      const Rom& rom, uint8_t profile_id, uint16_t object_id) const;
+
+  // Resolves the complete read-only render profile for `room_id`. The optional
+  // current (possibly unsaved) `header_blockset` can select a kit high-palette
+  // mask even when the room has no compiled profile binding.
+  absl::StatusOr<std::optional<WallKitRoomProfile>> ResolveRoom(
+      const Rom& rom, int room_id,
+      std::optional<uint8_t> header_blockset = std::nullopt) const;
+};
+
+using WallKitRenderMetadata = DungeonWallKitMetadata;
+
+// Discovers and validates a compiled WKPM v1 / WSR1 render metadata block via
+// the palette-half dispatch hook at $00:E636.
+// - Vanilla, unpatched, empty, or undersized ROMs return std::nullopt.
+// - Hooked ROMs with unknown versions, truncated/out-of-bounds pointers, or
+//   malformed headers fail closed with FailedPreconditionError.
+absl::StatusOr<std::optional<DungeonWallKitMetadata>> LoadWallKitMetadata(
+    const Rom& rom);
+
+}  // namespace yaze::zelda3
+
+#endif  // YAZE_ZELDA3_DUNGEON_DUNGEON_WALL_KIT_METADATA_H_

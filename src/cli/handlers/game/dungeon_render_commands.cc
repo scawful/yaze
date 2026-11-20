@@ -17,6 +17,7 @@
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/room_default_entrance.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/game_data.h"
@@ -358,6 +359,22 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     formatter.EndObject();
   }
   formatter.AddHexField("main_blockset", result.main_blockset, 2);
+  if (result.wall_kit_profile.has_value()) {
+    const auto& wall_kit = *result.wall_kit_profile;
+    formatter.BeginObject("wall_kit_profile");
+    formatter.AddField("profile_id", static_cast<int>(wall_kit.profile_id));
+    if (wall_kit.blockset != zelda3::DungeonWallKitMetadata::kNoOverride) {
+      formatter.AddHexField("blockset_override", wall_kit.blockset, 2);
+    }
+    if (wall_kit.palette != zelda3::DungeonWallKitMetadata::kNoOverride) {
+      formatter.AddHexField("palette_override", wall_kit.palette, 2);
+    }
+    formatter.AddHexField("slot6_high_palette_mask",
+                          wall_kit.slot6_high_palette, 16);
+    formatter.AddField("class_word_overrides",
+                       static_cast<int>(wall_kit.class_words.size()));
+    formatter.EndObject();
+  }
   AddDefaultEntranceReport(formatter, game_data, room_id);
   formatter.AddField("project_objects_without_data",
                      result.project_objects_without_data);

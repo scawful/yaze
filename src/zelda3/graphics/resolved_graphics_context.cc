@@ -7,6 +7,7 @@
 #include "core/source_artifact_publisher.h"
 #include "core/terrain_catalog.h"
 #include "nlohmann/json.hpp"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
 #include "zelda3/graphics_sheet_store.h"
@@ -423,7 +424,13 @@ ResolvedGraphicsContext DescribeDungeonGraphicsContext(
   const auto blocks = room.blocks();
   const uint8_t main_index = room.resolved_main_blockset_;
   const bool main_ok = main_index < data.main_blockset_ids.size();
-  const bool room_ok = room.blockset() < data.room_blockset_ids.size();
+  const bool has_wall_kit_blockset =
+      room.compiled_wall_profile_ && room.compiled_wall_profile_->blockset !=
+                                         DungeonWallKitMetadata::kNoOverride;
+  const uint8_t effective_blockset = has_wall_kit_blockset
+                                         ? room.compiled_wall_profile_->blockset
+                                         : room.blockset();
+  const bool room_ok = effective_blockset < data.room_blockset_ids.size();
   const size_t sprite_index = static_cast<size_t>(room.spriteset()) + 64;
   const bool sprites_ok = sprite_index < data.spriteset_ids.size();
   static constexpr uint8_t kStaticSpriteSheets[] = {115, 125, 121, 122};
@@ -462,10 +469,11 @@ ResolvedGraphicsContext DescribeDungeonGraphicsContext(
       }
       if (slot >= 3 && slot <= 6 && room_ok) {
         const uint8_t room_sheet =
-            data.room_blockset_ids[room.blockset()][slot - 3];
+            data.room_blockset_ids[effective_blockset][slot - 3];
         if (room_sheet != 0) {
           predicted = room_sheet;
-          resolved.source = "room_blockset";
+          resolved.source =
+              has_wall_kit_blockset ? "wall_kit_blockset" : "room_blockset";
         }
       }
       resolved.loader_agrees = main_ok && predicted == resolved.sheet_id;
@@ -499,6 +507,11 @@ ResolvedGraphicsContext DescribeDungeonGraphicsContext(
                                   data.paletteset_ids[room.palette()][i],
                                   false});
     }
+  }
+  if (room.compiled_wall_profile_ && room.compiled_wall_profile_->palette !=
+                                         DungeonWallKitMetadata::kNoOverride) {
+    context.palettes.push_back({"wall_kit_palette_offset", "wall_kit_metadata",
+                                room.compiled_wall_profile_->palette, false});
   }
   context.palettes.push_back({"dungeon_main", "palette_pointer",
                               room.ResolveDungeonPaletteId(), false});

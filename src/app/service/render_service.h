@@ -13,6 +13,7 @@
 #include "absl/strings/string_view.h"
 #include "app/gfx/core/bitmap.h"
 #include "rom/rom.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/graphics_preview.h"
@@ -112,7 +113,10 @@ struct RenderResult {
   int height = 0;
   // Actual resolved context, captured after the room has rendered.
   int main_blockset = -1;
+  int effective_blockset = -1;
+  int resolved_palette_id = -1;
   std::array<uint16_t, 8> graphics_sheets{};
+  std::optional<zelda3::WallKitRoomProfile> wall_kit_profile;
   // Objects in project-defined slots drawn without project data.
   int project_objects_without_data = 0;
 };
