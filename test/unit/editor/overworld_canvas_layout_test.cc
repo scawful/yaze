@@ -144,5 +144,202 @@ TEST(OverworldCanvasLayoutTest,
   EXPECT_FLOAT_EQ(target->world_position.y, 3072.0f + 56.0f);
 }
 
+OverworldCanvasLayout Unified(OverworldWorldVisibility visibility) {
+  return OverworldCanvasLayout(OverworldCanvasLayoutMode::kUnified, visibility);
+}
+
+// Representative screens: LW $07, Abyss $45, Special $82, Lyra tail $A0 and $B0.
+constexpr int kSampleMaps[] = {0x07, 0x45, 0x82, 0xA0, 0xB0, 0xBF};
+
+TEST(OverworldCanvasLayoutTest, EmptyVisibilityMaskShowsEveryWorld) {
+  const auto visibility = OverworldWorldVisibility::FromMask(0);
+  EXPECT_EQ(visibility, OverworldWorldVisibility::All());
+  EXPECT_EQ(visibility.Mask(), OverworldWorldVisibility::kAllMask);
+  EXPECT_EQ(visibility.WithWorld(0, false).Mask(),
+            OverworldWorldVisibility::kDarkBit |
+                OverworldWorldVisibility::kSpecialBit);
+  const auto only_light =
+      OverworldWorldVisibility::FromMask(OverworldWorldVisibility::kLightBit);
+  EXPECT_EQ(only_light.WithWorld(0, false), only_light);
+  EXPECT_EQ(only_light.Count(), 1);
+}
+
+TEST(OverworldCanvasLayoutTest, UnifiedVisibilityPacksOriginsAndHitTests) {
+  struct Case {
+    const char* name;
+    int mask;
+    float width;
+    float height;
+    // Expected block origins for worlds 0, 1, 2. Negative means off-canvas.
+    float origin_x[3];
+    float origin_y[3];
+  };
+  const float step =
+      static_cast<float>(kOverworldWorldBlockPx + kUnifiedOverworldGutterPx);
+  const Case cases[] = {
+      {"LW",
+       OverworldWorldVisibility::kLightBit,
+       4096.0f,
+       4096.0f,
+       {0.0f, -1.0f, -1.0f},
+       {0.0f, -1.0f, -1.0f}},
+      {"LW+SW",
+       OverworldWorldVisibility::kLightBit |
+           OverworldWorldVisibility::kSpecialBit,
+       8224.0f,
+       4096.0f,
+       {0.0f, -1.0f, step},
+       {0.0f, -1.0f, 0.0f}},
+      {"LW+Abyss",
+       OverworldWorldVisibility::kLightBit | OverworldWorldVisibility::kDarkBit,
+       8224.0f,
+       4096.0f,
+       {0.0f, step, -1.0f},
+       {0.0f, 0.0f, -1.0f}},
+      {"Abyss+SW",
+       OverworldWorldVisibility::kDarkBit |
+           OverworldWorldVisibility::kSpecialBit,
+       8224.0f,
+       4096.0f,
+       {-1.0f, 0.0f, step},
+       {-1.0f, 0.0f, 0.0f}},
+      {"LW+Abyss+SW",
+       OverworldWorldVisibility::kAllMask,
+       8224.0f,
+       8224.0f,
+       {0.0f, 0.0f, step},
+       {0.0f, step, 0.0f}},
+  };
+
+  for (const Case& expected : cases) {
+    SCOPED_TRACE(expected.name);
+    const auto visibility = OverworldWorldVisibility::FromMask(expected.mask);
+    const OverworldCanvasLayout layout = Unified(visibility);
+    EXPECT_FLOAT_EQ(layout.CanvasSize().x, expected.width);
+    EXPECT_FLOAT_EQ(layout.CanvasSize().y, expected.height);
+    EXPECT_FLOAT_EQ(layout.FitExtent(0, zelda3::kExpandedMapCount).x,
+                    expected.width);
+    EXPECT_FLOAT_EQ(layout.FitExtent(0, zelda3::kExpandedMapCount).y,
+                    expected.height);
+    EXPECT_EQ(layout.VisibleWorldCount(), visibility.Count());
+
+    for (int world = 0; world < kOverworldWorldCount; ++world) {
+      const ImVec2 origin = layout.BlockOrigin(world);
+      if (expected.origin_x[world] < 0.0f) {
+        EXPECT_FALSE(layout.IsWorldVisible(world));
+        EXPECT_LT(origin.x, 0.0f);
+        EXPECT_LT(origin.y, 0.0f);
+        continue;
+      }
+      EXPECT_TRUE(layout.IsWorldVisible(world));
+      EXPECT_FLOAT_EQ(origin.x, expected.origin_x[world]);
+      EXPECT_FLOAT_EQ(origin.y, expected.origin_y[world]);
+    }
+
+    if (visibility.IsVisible(2)) {
+      const ImVec2 tail = layout.LyraTailOrigin();
+      EXPECT_FLOAT_EQ(tail.x, expected.origin_x[2]);
+      EXPECT_FLOAT_EQ(tail.y, expected.origin_y[2] + 2048.0f);
+    } else {
+      EXPECT_LT(layout.LyraTailOrigin().x, 0.0f);
+    }
+
+    for (int map_id : kSampleMaps) {
+      const int world = OverworldCanvasLayout::WorldForMap(map_id);
+      const ImVec2 origin = layout.MapOrigin(map_id);
+      const ImVec2 probe(origin.x + 16.0f, origin.y + 16.0f);
+      if (!visibility.IsVisible(world)) {
+        EXPECT_LT(origin.x, 0.0f);
+        EXPECT_FALSE(
+            layout.MapAt(probe, 0, zelda3::kExpandedMapCount).has_value());
+        continue;
+      }
+      const ImVec2 local = OverworldCanvasLayout::SingleMapOrigin(map_id);
+      EXPECT_FLOAT_EQ(origin.x, expected.origin_x[world] + local.x);
+      EXPECT_FLOAT_EQ(origin.y, expected.origin_y[world] + local.y);
+      const auto resolved =
+          layout.MapAt(ImVec2(origin.x + 256.0f, origin.y + 256.0f),
+                       /*current_world=*/0, zelda3::kExpandedMapCount);
+      ASSERT_TRUE(resolved.has_value()) << "map_id=" << map_id;
+      EXPECT_EQ(*resolved, map_id);
+    }
+
+    // The 32px gutter between side-by-side blocks is not a map.
+    if (visibility.Count() >= 2) {
+      EXPECT_FALSE(
+          layout.MapAt(ImVec2(4100.0f, 100.0f), 0, zelda3::kExpandedMapCount)
+              .has_value());
+    }
+    // Nothing lives below a one-row packing, including the old Dark World slot.
+    if (visibility.Count() < 3) {
+      EXPECT_FALSE(
+          layout.MapAt(ImVec2(100.0f, 4128.0f), 0, zelda3::kExpandedMapCount)
+              .has_value());
+    }
+  }
+}
+
+TEST(OverworldCanvasLayoutTest, TwoWorldPackingDoesNotReuseTheHiddenWorldSlot) {
+  const OverworldCanvasLayout light_and_abyss = Unified(
+      OverworldWorldVisibility::FromMask(OverworldWorldVisibility::kLightBit |
+                                         OverworldWorldVisibility::kDarkBit));
+  // The right-hand block is Abyss, not Special. Lyra $A0 must not resolve here.
+  EXPECT_EQ(light_and_abyss.MapAt(ImVec2(4128.0f + 16.0f, 2048.0f + 16.0f), 0,
+                                  zelda3::kExpandedMapCount),
+            0x60);
+  EXPECT_EQ(light_and_abyss.MapAt(ImVec2(4128.0f + 16.0f, 16.0f), 0,
+                                  zelda3::kExpandedMapCount),
+            0x40);
+
+  const OverworldCanvasLayout light_and_special =
+      Unified(OverworldWorldVisibility::FromMask(
+          OverworldWorldVisibility::kLightBit |
+          OverworldWorldVisibility::kSpecialBit));
+  EXPECT_EQ(light_and_special.MapAt(ImVec2(4128.0f + 16.0f, 2048.0f + 16.0f), 0,
+                                    zelda3::kExpandedMapCount),
+            0xA0);
+  EXPECT_EQ(light_and_special.MapAt(ImVec2(4128.0f + 16.0f, 3072.0f + 16.0f), 0,
+                                    zelda3::kExpandedMapCount),
+            0xB0);
+
+  const OverworldCanvasLayout abyss_and_special =
+      Unified(OverworldWorldVisibility::FromMask(
+          OverworldWorldVisibility::kDarkBit |
+          OverworldWorldVisibility::kSpecialBit));
+  EXPECT_EQ(abyss_and_special.MapAt(ImVec2(16.0f, 16.0f), 0,
+                                    zelda3::kExpandedMapCount),
+            0x40);
+  EXPECT_EQ(abyss_and_special.MapAt(ImVec2(4128.0f + 16.0f, 3584.0f + 16.0f), 0,
+                                    zelda3::kExpandedMapCount),
+            0xB8);
+}
+
+TEST(OverworldCanvasLayoutTest, UnifiedMinZoomReachesTheFloorForVisibleWorlds) {
+  const ImVec2 tiny(80.0f, 60.0f);
+  const OverworldCanvasLayout all = Unified(OverworldWorldVisibility::All());
+  const OverworldCanvasLayout light_only = Unified(
+      OverworldWorldVisibility::FromMask(OverworldWorldVisibility::kLightBit));
+  EXPECT_FLOAT_EQ(all.MinZoom(tiny, 0, zelda3::kExpandedMapCount),
+                  kUnifiedOverworldMinZoomFloor);
+  EXPECT_FLOAT_EQ(light_only.MinZoom(tiny, 0, zelda3::kExpandedMapCount),
+                  kUnifiedOverworldMinZoomFloor);
+  EXPECT_GE(all.FitScale(tiny, 0, zelda3::kExpandedMapCount),
+            kUnifiedOverworldMinZoomFloor);
+  EXPECT_GE(light_only.FitScale(tiny, 0, zelda3::kExpandedMapCount),
+            kUnifiedOverworldMinZoomFloor);
+
+  // A two-world row is 4096px tall, so fit is limited by the 8224px width.
+  const OverworldCanvasLayout light_and_special =
+      Unified(OverworldWorldVisibility::FromMask(
+          OverworldWorldVisibility::kLightBit |
+          OverworldWorldVisibility::kSpecialBit));
+  const ImVec2 viewport(900.0f, 700.0f);
+  const float fit =
+      light_and_special.FitScale(viewport, 0, zelda3::kExpandedMapCount);
+  EXPECT_LE(fit * 8224.0f, viewport.x + 0.01f);
+  EXPECT_LE(fit * 4096.0f, viewport.y + 0.01f);
+  EXPECT_GT(fit * 8224.0f, viewport.y);
+}
+
 }  // namespace
 }  // namespace yaze::editor
