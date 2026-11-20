@@ -996,6 +996,41 @@ void Room::RestoreMetadataSnapshot(const MetadataSnapshot& snapshot) {
   }
 }
 
+absl::StatusOr<std::optional<CompiledWallProfile>>
+Room::ResolveActiveWallProfile() const {
+  if (!rom_ || !rom_->is_loaded()) {
+    return std::optional<CompiledWallProfile>(std::nullopt);
+  }
+  switch (wall_kit_preview_mode_) {
+    case WallKitPreviewMode::kDisabled:
+      return std::optional<CompiledWallProfile>(std::nullopt);
+    case WallKitPreviewMode::kForcedProfile:
+      return ReadCompiledWallProfileById(*rom_, forced_wall_kit_profile_id_,
+                                         blockset_);
+    case WallKitPreviewMode::kAuto:
+    default:
+      if (room_id_ < 0 || room_id_ >= kNumberOfRooms) {
+        return std::optional<CompiledWallProfile>(std::nullopt);
+      }
+      return ReadCompiledWallProfile(*rom_, room_id_, blockset_);
+  }
+}
+
+uint8_t Room::EffectiveBlockset() const {
+  if (compiled_wall_profile_loaded_) {
+    return compiled_wall_profile_ && compiled_wall_profile_->blockset !=
+                                         DungeonWallKitMetadata::kNoOverride
+               ? compiled_wall_profile_->blockset
+               : blockset_;
+  }
+  const auto compiled = ResolveActiveWallProfile();
+  if (compiled.ok() && compiled->has_value() &&
+      (*compiled)->blockset != DungeonWallKitMetadata::kNoOverride) {
+    return (*compiled)->blockset;
+  }
+  return blockset_;
+}
+
 int Room::ResolveDungeonPaletteId() const {
   if (!game_data_ || !rom_)
     return 0;
@@ -1004,13 +1039,30 @@ int Room::ResolveDungeonPaletteId() const {
   if (num_palettes == 0)
     return 0;
 
+  std::optional<uint8_t> override_palette;
+  if (compiled_wall_profile_loaded_) {
+    if (compiled_wall_profile_ && compiled_wall_profile_->palette !=
+                                      DungeonWallKitMetadata::kNoOverride) {
+      override_palette = compiled_wall_profile_->palette;
+    }
+  } else {
+    const auto compiled = ResolveActiveWallProfile();
+    if (compiled.ok() && compiled->has_value() &&
+        (*compiled)->palette != DungeonWallKitMetadata::kNoOverride) {
+      override_palette = (*compiled)->palette;
+    }
+  }
+
   int id = palette_;
-  if (palette_ < game_data_->paletteset_ids.size() &&
-      !game_data_->paletteset_ids[palette_].empty()) {
-    const auto offset =
-        compiled_wall_profile_ && compiled_wall_profile_->palette != 0xFF
-            ? compiled_wall_profile_->palette
-            : game_data_->paletteset_ids[palette_][0];
+  if (override_palette.has_value()) {
+    const auto word =
+        rom_->ReadWord(kDungeonPalettePointerTable + *override_palette);
+    if (word.ok()) {
+      id = word.value() / kDungeonPaletteBytes;
+    }
+  } else if (palette_ < game_data_->paletteset_ids.size() &&
+             !game_data_->paletteset_ids[palette_].empty()) {
+    const auto offset = game_data_->paletteset_ids[palette_][0];
     const auto word = rom_->ReadWord(kDungeonPalettePointerTable + offset);
     if (word.ok()) {
       id = word.value() / kDungeonPaletteBytes;
@@ -1039,10 +1091,8 @@ void Room::LoadRoomGraphics(std::optional<uint8_t> entrance_blockset) {
 
   // Header-only Room fixtures have no ROM capability. Initialized render
   // requests still decode and refuse malformed compiled metadata.
-  const auto compiled =
-      rom_ && rom_->is_loaded()
-          ? ReadCompiledWallProfile(*rom_, room_id_, blockset_)
-          : absl::StatusOr<std::optional<CompiledWallProfile>>(std::nullopt);
+  const auto compiled = ResolveActiveWallProfile();
+  compiled_wall_profile_loaded_ = true;
   compiled_wall_profile_status_ = compiled.status();
   compiled_wall_profile_ = compiled.ok() ? *compiled : std::nullopt;
   if (!compiled.ok()) {
@@ -1099,9 +1149,9 @@ void Room::LoadRoomGraphics(std::optional<uint8_t> entrance_blockset) {
       }
     }
   }
-  if (blockset_ >= room_gfx.size()) {
+  if (render_blockset >= room_gfx.size()) {
     LOG_WARN("Room", "Room %d: room blockset %d out of range; skipped $0AA2",
-             room_id_, blockset_);
+             room_id_, render_blockset);
   }
 
   blocks_[8] = 115 + 0;  // Static Sprites Blocksets (fairy,pot,ect...)
@@ -1169,8 +1219,10 @@ void Room::PrepareForRender(std::optional<uint8_t> entrance_blockset) {
   // Resolve IDs before checking pixel revisions so all previews stay current.
   const auto previous_blocks = blocks_;
   const auto previous_main = resolved_main_blockset_;
+  const auto previous_profile = compiled_wall_profile_;
   LoadRoomGraphics();
-  if (blocks_ != previous_blocks || resolved_main_blockset_ != previous_main) {
+  if (blocks_ != previous_blocks || resolved_main_blockset_ != previous_main ||
+      compiled_wall_profile_ != previous_profile) {
     MarkGraphicsDirty();
   }
   // An unsaved graphics edit to a sheet this room shows.

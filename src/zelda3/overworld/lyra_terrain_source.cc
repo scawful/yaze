@@ -394,7 +394,7 @@ absl::StatusOr<LyraNativeMapAssets> ResolveLyraMapAssets(
   const auto& data = *donor->game_data();
   const int max_palette_set =
       data.overworld_palette_layout &&
-              data.overworld_palette_layout->has_aux_extension()
+              data.overworld_palette_layout->has_any_extension()
           ? 0x1E
           : 0xA3;
   if (p.main_palette >= data.palette_groups.overworld_main.size() ||

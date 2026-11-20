@@ -588,6 +588,7 @@ class DungeonEditorV2 : public Editor {
   class ItemEditorPanel* item_editor_panel_ = nullptr;
   class MinecartTrackEditorPanel* minecart_track_editor_panel_ = nullptr;
   class RoomTagEditorPanel* room_tag_editor_panel_ = nullptr;
+  class DungeonWallKitStudioPanel* wall_kit_studio_panel_ = nullptr;
   class ObjectCoveragePanel* object_coverage_panel_ = nullptr;
   class CustomCollisionPanel* custom_collision_panel_ = nullptr;
   class WaterFillPanel* water_fill_panel_ = nullptr;
@@ -598,6 +599,7 @@ class DungeonEditorV2 : public Editor {
   std::unique_ptr<ObjectSelectorContent> owned_object_selector_panel_;
   std::unique_ptr<DoorEditorContent> owned_door_editor_panel_;
   std::unique_ptr<RoomTagEditorPanel> owned_room_tag_editor_panel_;
+  std::unique_ptr<DungeonWallKitStudioPanel> owned_wall_kit_studio_panel_;
   std::unique_ptr<ObjectCoveragePanel> owned_object_coverage_panel_;
   std::unique_ptr<CustomCollisionPanel> owned_custom_collision_panel_;
   std::unique_ptr<WaterFillPanel> owned_water_fill_panel_;

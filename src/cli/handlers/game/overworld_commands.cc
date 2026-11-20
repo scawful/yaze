@@ -419,7 +419,10 @@ absl::StatusOr<std::set<ImportPaletteKey>> ImportPaletteDependencies(
   result.emplace("ow_main", main);
   for (int slot = 0; slot < 2; ++slot)
     result.emplace("ow_aux", selectors[slot]);
-  result.emplace("ow_animated", std::min<int>(selectors[2], 13));
+  const bool bound_anim = data.overworld_palette_layout &&
+                          data.overworld_palette_layout->has_anim_extension();
+  result.emplace("ow_animated", bound_anim ? static_cast<int>(selectors[2])
+                                           : std::min<int>(selectors[2], 13));
   return result;
 }
 

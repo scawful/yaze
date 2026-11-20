@@ -47,6 +47,8 @@ class OracleValidationPanel : public WindowContent {
   void DrawResults();
   void DrawSmokeCards(const oracle_validation::SmokeResult& smoke);
   void DrawPreflightCards(const oracle_validation::PreflightResult& preflight);
+  void DrawDoctorResult(const oracle_validation::DoctorResult& doctor);
+  void JumpToFinding(const oracle_validation::DoctorFinding& finding);
   void DrawRawOutput(const oracle_validation::OracleRunResult& result);
 
   std::string rom_path_ = DefaultRomPath();
@@ -54,6 +56,10 @@ class OracleValidationPanel : public WindowContent {
   bool write_report_ = false;
   std::string report_path_;
   std::string required_collision_rooms_ = "0x25,0x27";
+  std::string doctor_profile_ = "fast";
+  std::string doctor_mode_ = "auto";
+  std::string baseline_path_;
+  int finding_filter_ = 0;
 
   bool running_ = false;
   std::future<oracle_validation::OracleRunResult> pending_;

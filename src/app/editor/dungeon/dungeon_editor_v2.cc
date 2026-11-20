@@ -32,6 +32,7 @@
 #include "app/editor/dungeon/selectors/object_selector_content.h"
 #include "app/editor/dungeon/ui/window/custom_collision_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_entrances_panel.h"
+#include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
 #include "app/editor/dungeon/ui/window/item_editor_panel.h"
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "app/editor/dungeon/ui/window/object_coverage_panel.h"
@@ -445,6 +446,11 @@ void DungeonEditorV2::PrepareForSessionTeardown() {
     minecart_track_editor_panel_->DetachRuntimeContext();
     minecart_track_editor_panel_ = nullptr;
   }
+  if (wall_kit_studio_panel_) {
+    wall_kit_studio_panel_->SetCanvasViewer(nullptr);
+    wall_kit_studio_panel_->SetRom(nullptr);
+    wall_kit_studio_panel_ = nullptr;
+  }
 }
 
 absl::Status DungeonEditorV2::RefreshRomBackedState() {
@@ -622,6 +628,11 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
   }
   if (room_tag_editor_panel_) {
     room_tag_editor_panel_->SetRooms(&rooms_);
+  }
+  if (wall_kit_studio_panel_) {
+    wall_kit_studio_panel_->SetRom(rom_);
+    wall_kit_studio_panel_->SetProject(dependencies_.project);
+    wall_kit_studio_panel_->SetRooms(&rooms_);
   }
   if (object_coverage_panel_) {
     object_coverage_panel_->SetProject(dependencies_.project);
@@ -1195,6 +1206,19 @@ absl::Status DungeonEditorV2::Load() {
       });
   room_tag_editor_panel_ = room_tag_panel.get();
 
+  auto wall_kit_studio_panel = std::make_unique<DungeonWallKitStudioPanel>();
+  wall_kit_studio_panel->SetRom(rom_);
+  wall_kit_studio_panel->SetProject(dependencies_.project);
+  wall_kit_studio_panel->SetRooms(&rooms_);
+  wall_kit_studio_panel->SetCurrentRoomId(current_room_id_);
+  wall_kit_studio_panel->SetMetadataEditCallback(
+      [this](int room_id, const RoomMetadataEdit& edit) {
+        return EditRoomMetadata(room_id, edit);
+      });
+  wall_kit_studio_panel->SetJumpToRoomCallback(
+      [this](int room_id) { OnRoomSelected(room_id, true); });
+  wall_kit_studio_panel_ = wall_kit_studio_panel.get();
+
   auto object_coverage_panel = CreateObjectCoveragePanel();
   object_coverage_panel_ = object_coverage_panel.get();
 
@@ -1230,6 +1254,8 @@ absl::Status DungeonEditorV2::Load() {
         std::move(water_fill_panel), WorkbenchTool());
     dependencies_.window_manager->RegisterWindowContent(
         std::move(room_tag_panel), WorkbenchTool());
+    dependencies_.window_manager->RegisterWindowContent(
+        std::move(wall_kit_studio_panel), WorkbenchTool());
     dependencies_.window_manager->RegisterWindowContent(
         std::move(object_coverage_panel),
         WindowPresentationPolicy::Diagnostic().WithHost(
@@ -1314,6 +1340,7 @@ absl::Status DungeonEditorV2::Load() {
     owned_custom_collision_panel_ = std::move(custom_collision_panel);
     owned_water_fill_panel_ = std::move(water_fill_panel);
     owned_room_tag_editor_panel_ = std::move(room_tag_panel);
+    owned_wall_kit_studio_panel_ = std::move(wall_kit_studio_panel);
     owned_object_coverage_panel_ = std::move(object_coverage_panel);
   }
 
@@ -3143,6 +3170,10 @@ void DungeonEditorV2::SyncPanelsToRoom(int room_id) {
 
   if (room_tag_editor_panel_) {
     room_tag_editor_panel_->SetCurrentRoomId(room_id);
+  }
+  if (wall_kit_studio_panel_) {
+    wall_kit_studio_panel_->SetCurrentRoomId(room_id);
+    wall_kit_studio_panel_->SetCanvasViewer(GetViewerForRoom(room_id));
   }
 
   if (overlay_manager_panel_) {

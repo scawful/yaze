@@ -11,6 +11,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 
 namespace yaze {
 class Rom;
@@ -18,14 +19,10 @@ class Rom;
 
 namespace yaze::zelda3 {
 
-// Read-only runtime view emitted by Oracle's existing wall-kit producer. Never
-// copy these resolved values into room headers, object caches, or source files.
-struct CompiledWallProfile {
-  uint8_t blockset = 0xFF;
-  uint8_t palette = 0xFF;
-  uint64_t slot6_high_palette = 0;
-  std::map<uint16_t, std::vector<uint16_t>> class_words;
-};
+// Read-only runtime view resolved from a compiled WKPM v1 / WSR1 wall-kit
+// descriptor. Never copy these resolved values into room headers, object
+// caches, or source files.
+using CompiledWallProfile = WallKitRoomProfile;
 
 // A vanilla dispatch means no compiled profile. A hooked but unknown/malformed
 // descriptor fails closed instead of producing a plausible incorrect render.
@@ -33,6 +30,13 @@ struct CompiledWallProfile {
 // this room has no compiled class/palette profile.
 absl::StatusOr<std::optional<CompiledWallProfile>> ReadCompiledWallProfile(
     const Rom& rom, int room,
+    std::optional<uint8_t> header_blockset = std::nullopt);
+
+// Resolves a specific compiled WKPM v1 / WSR1 profile ID (1..profile_count) for
+// read-only editor previewing. Passing 0 resolves only an optional kit mask
+// from `header_blockset`.
+absl::StatusOr<std::optional<CompiledWallProfile>> ReadCompiledWallProfileById(
+    const Rom& rom, uint8_t profile_id,
     std::optional<uint8_t> header_blockset = std::nullopt);
 
 inline constexpr size_t kWallProfileMaxSourceBytes = 1024 * 1024;

@@ -18,7 +18,7 @@ struct PaletteGroup;
 
 namespace palette_group_internal {
 
-enum class OverworldPaletteKind { kMain, kAuxiliary };
+enum class OverworldPaletteKind { kMain, kAuxiliary, kAnimated };
 
 // A validated native span in normalized (copier-header-free) ROM coordinates.
 // Span/shape validation does not grant storage ownership.
@@ -52,11 +52,30 @@ class OverworldPaletteLayout {
  public:
   static OverworldPaletteLayout Legacy();
   static OverworldPaletteLayout ProposedUnbound();
-  // Explicit project binding for the Oracle long-address, tint-preserving ABI.
+  // Explicit project binding for the extended overworld palette ABI.
   // Missing keys retain Legacy; incomplete declarations fail closed.
   static absl::StatusOr<OverworldPaletteLayout> FromOverrides(
       const core::RomAddressOverrides& overrides, size_t normalized_rom_size);
+  bool has_main_extension() const { return main_extension_pc_.has_value(); }
   bool has_aux_extension() const { return aux_extension_pc_.has_value(); }
+  bool has_anim_extension() const { return anim_extension_pc_.has_value(); }
+  bool has_extension(OverworldPaletteKind kind) const {
+    return extension_pc(kind).has_value();
+  }
+  bool has_any_extension() const {
+    return has_main_extension() || has_aux_extension() || has_anim_extension();
+  }
+  std::optional<uint32_t> extension_pc(OverworldPaletteKind kind) const {
+    switch (kind) {
+      case OverworldPaletteKind::kMain:
+        return main_extension_pc_;
+      case OverworldPaletteKind::kAuxiliary:
+        return aux_extension_pc_;
+      case OverworldPaletteKind::kAnimated:
+        return anim_extension_pc_;
+    }
+    return std::nullopt;
+  }
   // Includes unbound declared slots; Resolve is required before any use.
   int RecordCount(OverworldPaletteKind kind) const;
   absl::StatusOr<ResolvedPaletteRecord> Resolve(
@@ -66,7 +85,9 @@ class OverworldPaletteLayout {
  private:
   explicit OverworldPaletteLayout(bool proposed) : proposed_(proposed) {}
   bool proposed_;
+  std::optional<uint32_t> main_extension_pc_;
   std::optional<uint32_t> aux_extension_pc_;
+  std::optional<uint32_t> anim_extension_pc_;
 };
 
 absl::StatusOr<uint32_t> ResolvePaletteColorAddress(

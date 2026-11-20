@@ -77,6 +77,7 @@ set(
   app/editor/dungeon/object_selection.cc
   app/editor/dungeon/selectors/object_selector_content.cc
   app/editor/dungeon/ui/reporting/dungeon_issue_report_storage.cc
+  app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.cc
   app/editor/dungeon/ui/window/minecart_track_editor_panel.cc
   app/editor/dungeon/ui/window/object_tile_editor_panel.cc
   app/editor/dungeon/ui/window/room_tag_editor_panel.cc
@@ -109,6 +110,7 @@ set(
   app/editor/graphics/paletteset_editor_panel.cc
   app/editor/graphics/pixel_editor_panel.cc
   app/editor/graphics/polyhedral_editor_panel.cc
+  app/editor/graphics/project_graphics_assets_panel.cc
   app/editor/graphics/screen_editor.cc
   app/editor/graphics/screen_menu_tilemap_editor.cc
   app/editor/graphics/sheet_browser_panel.cc
@@ -177,6 +179,7 @@ set(
   app/editor/overworld/canvas/canvas_navigation_manager.cc
   app/editor/overworld/canvas/overworld_canvas_layout.cc
   app/editor/overworld/canvas/overworld_canvas_renderer.cc
+  app/editor/overworld/canvas/overworld_collision_overlay.cc
   app/editor/overworld/canvas/overworld_context_actions.cc
   app/editor/overworld/canvas/overworld_navigation.cc
   app/editor/overworld/core/interaction_coordinator.cc
@@ -185,6 +188,7 @@ set(
   app/editor/overworld/entity/entity_operations.cc
   app/editor/overworld/entity/entity_workbench.cc
   app/editor/overworld/entity/overworld_entity_renderer.cc
+  app/editor/overworld/flight_path_overlay.cc
   app/editor/overworld/maps/map_properties.cc
   app/editor/overworld/maps/map_refresh_coordinator.cc
   app/editor/overworld/maps/map_texture_coordinator.cc
@@ -230,6 +234,8 @@ set(
   app/editor/overworld/ui/tiles/tile16_editor_view.cc
   app/editor/overworld/ui/tiles/tile16_selector_view.cc
   app/editor/overworld/ui/tiles/tile8_selector_view.cc
+  app/editor/overworld/ui/window/expanded_area_inspector_panel.cc
+  app/editor/overworld/ui/window/overworld_flight_path_panel.cc
   app/editor/palette/palette_editor.cc
   app/editor/palette/palette_editor_catalog.cc
   app/editor/palette/palette_group_panel.cc

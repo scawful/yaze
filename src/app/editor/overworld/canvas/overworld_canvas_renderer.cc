@@ -383,6 +383,27 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       editor_->entity_renderer_->ResetHoveredEntity();
     }
 
+    // Draw toggleable overworld collision, record413, seam & entrance overlay.
+    if (editor_->collision_overlay_ && editor_->collision_overlay_->visible()) {
+      editor_->collision_overlay_->Draw(
+          canvas_rt, layout, editor_->current_world_, editor_->current_map_,
+          editor_->overworld_, editor_->rom_);
+    }
+
+    // Draw toggleable overworld flight-path overlay and handle direct drags.
+    bool flight_path_consumed_input = false;
+    if (editor_->flight_path_overlay_ &&
+        editor_->flight_path_overlay_->visible()) {
+      editor_->flight_path_overlay_->SyncWithProject(
+          editor_->dependencies_.project);
+      const bool allow_flight_drag =
+          !placing_project_entity && !editor_->is_dragging_entity_;
+      flight_path_consumed_input =
+          editor_->flight_path_overlay_->DrawAndInteract(
+              canvas_rt, layout, editor_->current_world_, editor_->overworld_,
+              allow_flight_drag);
+    }
+
     // Area subscreen overlays are composited per map in DrawOverworldMaps()
     // (toggle: show_overlay_preview_).
 
@@ -392,7 +413,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       editor_->HandleMapInteraction();
     }
 
-    if (tile_tool) {
+    if (tile_tool && !flight_path_consumed_input) {
       editor_->CheckForOverworldEdits();
     }
 
@@ -402,10 +423,12 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       return;
     }
     // --- BEGIN ENTITY DRAG/DROP LOGIC ---
-    if (editor_->current_mode == EditingMode::MOUSE &&
+    if (!flight_path_consumed_input &&
+        editor_->current_mode == EditingMode::MOUSE &&
         editor_->TryPlaceArmedItem()) {
       // The click placed the item chosen from Insert Item.
-    } else if (editor_->current_mode == EditingMode::MOUSE &&
+    } else if (!flight_path_consumed_input &&
+               editor_->current_mode == EditingMode::MOUSE &&
                editor_->entity_renderer_) {
       auto hovered_entity = editor_->entity_renderer_->hovered_entity();
 

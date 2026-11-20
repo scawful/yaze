@@ -9,6 +9,7 @@
 #include "absl/strings/str_join.h"
 #include "app/gfx/types/snes_tile.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_inventory.h"
@@ -295,8 +296,11 @@ absl::StatusOr<SheetImportResult> ImportSheetBlocksPng(
   return result;
 }
 
-RoomBackgroundSet ResolveRoomBackgroundSet(const GameData& data, int room,
-                                           uint8_t header_blockset) {
+namespace {
+
+RoomBackgroundSet ResolveRoomBackgroundSetWithOverride(
+    const GameData& data, int room, uint8_t header_blockset,
+    uint8_t secondary_blockset) {
   RoomBackgroundSet set;
   set.room = room;
   set.header_blockset = header_blockset;
@@ -304,8 +308,10 @@ RoomBackgroundSet ResolveRoomBackgroundSet(const GameData& data, int room,
       ResolveRoomMainBlockset(room, header_blockset, 0xFF, data).main_blockset;
   for (int i = 0; i < 8; ++i) {
     set.sheets[i] = data.main_blockset_ids[set.main_blockset][i];
-    if (i >= 3 && i <= 6 && header_blockset < data.room_blockset_ids.size()) {
-      const uint8_t room_sheet = data.room_blockset_ids[header_blockset][i - 3];
+    if (i >= 3 && i <= 6 &&
+        secondary_blockset < data.room_blockset_ids.size()) {
+      const uint8_t room_sheet =
+          data.room_blockset_ids[secondary_blockset][i - 3];
       if (room_sheet != 0) {
         set.sheets[i] = room_sheet;
         set.from_room_blockset[i] = true;
@@ -315,6 +321,14 @@ RoomBackgroundSet ResolveRoomBackgroundSet(const GameData& data, int room,
   return set;
 }
 
+}  // namespace
+
+RoomBackgroundSet ResolveRoomBackgroundSet(const GameData& data, int room,
+                                           uint8_t header_blockset) {
+  return ResolveRoomBackgroundSetWithOverride(data, room, header_blockset,
+                                              header_blockset);
+}
+
 absl::StatusOr<RoomSheetPaletteContext> ResolveRoomSheetPalette(
     Rom& rom, GameData& data, int room, int slot, int row) {
   if (slot < 0 || slot >= 8 || row < 0 || row >= 8) {
@@ -322,7 +336,8 @@ absl::StatusOr<RoomSheetPaletteContext> ResolveRoomSheetPalette(
   }
   ASSIGN_OR_RETURN(Room loaded, LoadRoomWithPalettes(rom, data, room));
   RoomSheetPaletteContext result;
-  result.background = ResolveRoomBackgroundSet(data, room, loaded.blockset());
+  result.background = ResolveRoomBackgroundSetWithOverride(
+      data, room, loaded.blockset(), loaded.EffectiveBlockset());
   result.main = ResolveRoomMainBlockset(room, loaded.blockset(), 0xFF, data);
   if (result.main.source == RoomMainBlocksetSource::kDirectDefault ||
       result.main.source == RoomMainBlocksetSource::kInferredDefault) {
@@ -355,8 +370,22 @@ absl::StatusOr<RoomSheetPaletteContext> ResolveRoomSheetPalette(
 std::vector<RoomBackgroundSet> ResolveAllRoomBackgroundSets(
     const Rom& rom, const GameData& data) {
   std::vector<RoomBackgroundSet> sets;
+  const auto wall_kit = LoadWallKitMetadata(rom);
+  const bool has_wall_kit = wall_kit.ok() && wall_kit->has_value();
   for (const auto& [room, info] : CollectRoomGfx(rom)) {
-    sets.push_back(ResolveRoomBackgroundSet(data, room, info.blockset));
+    uint8_t secondary = info.blockset;
+    if (has_wall_kit) {
+      const auto profile_id = (*wall_kit)->EffectiveProfileId(rom, room);
+      if (profile_id.ok() && *profile_id != 0) {
+        const auto bs =
+            (*wall_kit)->EffectiveBlocksetOverride(rom, *profile_id);
+        if (bs.ok() && bs->has_value()) {
+          secondary = **bs;
+        }
+      }
+    }
+    sets.push_back(ResolveRoomBackgroundSetWithOverride(
+        data, room, info.blockset, secondary));
   }
   return sets;
 }

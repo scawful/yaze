@@ -165,6 +165,9 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
          on_toggle_grid);
   toggle(ICON_MD_PLACE, "Entities\nShow entrances, exits, items and sprites",
          "overworld.toggle_entities", are_entities_visible, on_toggle_entities);
+  toggle(ICON_MD_ALT_ROUTE,
+         "Flight paths\nShow overworld flight trajectories and drag handles",
+         nullptr, is_flight_paths_visible, on_toggle_flight_paths);
   toggle(ICON_MD_VISIBILITY, "Overlay preview\nDraw this map's overlay",
          nullptr, is_overlay_preview_enabled, on_toggle_overlay_preview);
   if (in_menu) {
@@ -546,6 +549,8 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     item(ICON_MD_AUTO_FIX_HIGH " Scratch", OverworldPanelIds::kScratchSpace,
          nullptr);
     item(ICON_MD_WIDGETS " Shape Presets", OverworldPanelIds::kShapePresets,
+         nullptr);
+    item(ICON_MD_ALT_ROUTE " Flight Paths", OverworldPanelIds::kFlightPaths,
          nullptr);
     item(ICON_MD_ANALYTICS " Usage Statistics", OverworldPanelIds::kUsageStats,
          nullptr);

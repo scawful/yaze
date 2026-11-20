@@ -7616,6 +7616,93 @@ TEST_F(PaletteWorkspaceTest,
   EXPECT_EQ(groups.overworld_aux.palette_ref(21)[20].snes(), 0x1234);
 }
 
+TEST_F(PaletteWorkspaceTest,
+       BoundMainAndAnimatedRecordsUseNormalColorHistorySaveAndFreshReopen) {
+  auto fixture = test::BuildOracleGfxSheetTestRom();
+  fixture.bytes.resize(4 * 1024 * 1024, 0);
+  const auto path = root / "bound-main-anim.sfc";
+  {
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(fixture.bytes.data()),
+              fixture.bytes.size());
+    ASSERT_TRUE(out.good());
+  }
+  ASSERT_OK(manager->OpenRomOrProject(path.string()));
+  StrictProject();
+  auto* project = manager->GetCurrentProject();
+  project->rom_address_overrides.addresses = {
+      {core::RomAddressKey::kOverworldMainPaletteExtensionPc, 0x22F400},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionAbi, 1},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionPc, 0x22F900},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionCount, 32},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionAbi, 1},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionPc, 0x22FE40},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionAbi, 1}};
+  Session()->project_context = *project;
+  ASSERT_OK(manager->EnsureGameDataLoaded());
+  ASSERT_OK(manager->EnsureEditorAssetsLoaded(EditorType::kPalette));
+  palette = manager->GetCurrentEditorSet()->GetEditorAs<PaletteEditor>(
+      EditorType::kPalette);
+  ASSERT_NE(palette, nullptr);
+  workspace = manager->window_manager().GetWindowContent(
+      manager->GetCurrentSessionId(), "palette.control_panel");
+  ASSERT_NE(workspace, nullptr);
+  ASSERT_EQ(Session()->game_data.palette_groups.overworld_main.size(), 22);
+  ASSERT_EQ(Session()->game_data.palette_groups.overworld_animated.size(), 30);
+
+  auto& pm = gfx::PaletteManager::Get();
+  Frame();
+  Frame();
+  Click("Overworld Main");
+  palette->JumpToPalette("ow_main", 21);
+  Frame();
+  Click("Palette color 34");
+  const auto main_orig = pm.GetColor("ow_main", 21, 34).snes();
+  EnterColor("2345");
+  ASSERT_EQ(pm.GetColor("ow_main", 21, 34).snes(), 0x2345);
+  Click("Undo palette edit");
+  EXPECT_EQ(pm.GetColor("ow_main", 21, 34).snes(), main_orig);
+  Click("Redo palette edit");
+  EXPECT_EQ(pm.GetColor("ow_main", 21, 34).snes(), 0x2345);
+
+  Click("Overworld Animated");
+  palette->JumpToPalette("ow_animated", 29);
+  Frame();
+  Click("Palette color 6");
+  const auto anim_orig = pm.GetColor("ow_animated", 29, 6).snes();
+  EnterColor("4567");
+  ASSERT_EQ(pm.GetColor("ow_animated", 29, 6).snes(), 0x4567);
+  Click("Undo palette edit");
+  EXPECT_EQ(pm.GetColor("ow_animated", 29, 6).snes(), anim_orig);
+  Click("Redo palette edit");
+  EXPECT_EQ(pm.GetColor("ow_animated", 29, 6).snes(), 0x4567);
+
+  auto expected = manager->GetCurrentRom()->vector();
+  constexpr uint32_t kMainPc = 0x22F400 + 15 * 70 + 68;
+  constexpr uint32_t kAnimPc = 0x22FE40 + 15 * 14 + 12;
+  expected[kMainPc] = 0x45;
+  expected[kMainPc + 1] = 0x23;
+  expected[kAnimPc] = 0x67;
+  expected[kAnimPc + 1] = 0x45;
+  const auto layout = *Session()->game_data.overworld_palette_layout;
+  core::FeatureFlags::get().kSaveAllPalettes = true;
+  project->feature_flags = core::FeatureFlags::get();
+  Click("Save ROM");
+  ASSERT_FALSE(pm.HasUnsavedChanges());
+
+  Rom reopened;
+  ASSERT_OK(reopened.LoadFromFile(path.string()));
+  EXPECT_EQ(reopened.vector(), expected);
+  gfx::PaletteGroupMap groups;
+  ASSERT_OK(gfx::LoadAllPalettes(reopened.vector(), groups, layout));
+  ASSERT_EQ(groups.overworld_main.size(), 22);
+  ASSERT_EQ(groups.overworld_animated.size(), 30);
+  EXPECT_EQ(groups.overworld_main.palette_ref(21)[34].snes(), 0x2345);
+  EXPECT_EQ(groups.overworld_animated.palette_ref(29)[6].snes(), 0x4567);
+}
+
 TEST_F(PaletteWorkspaceTest, WheelDragCommitsOneUndoAndKeepsLiveColors) {
   Click("Dungeon Main");
   Click("Palette color 3");

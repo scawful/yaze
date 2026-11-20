@@ -1461,10 +1461,19 @@ absl::Status OverworldMap::LoadPalette() {
     }
   }
 
+  const bool bound_any_ext =
+      game_data_->overworld_palette_layout &&
+      game_data_->overworld_palette_layout->has_any_extension();
+  const bool bound_main =
+      game_data_->overworld_palette_layout &&
+      game_data_->overworld_palette_layout->has_main_extension();
   const bool bound_aux =
       game_data_->overworld_palette_layout &&
       game_data_->overworld_palette_layout->has_aux_extension();
-  if (bound_aux && area_palette_ > 0x1E) {
+  const bool bound_anim =
+      game_data_->overworld_palette_layout &&
+      game_data_->overworld_palette_layout->has_anim_extension();
+  if (bound_any_ext && area_palette_ > 0x1E) {
     return absl::OutOfRangeError("Oracle palette set must be in 00–1E");
   }
   const int render_area_palette = std::min((int)area_palette_, 0xA3);
@@ -1476,7 +1485,7 @@ absl::Status OverworldMap::LoadPalette() {
                          (render_area_palette * 4) + 1];
   uint8_t pal3 = (*rom_)[version_constants().kOverworldMapPaletteGroup +
                          (render_area_palette * 4) + 2];
-  if (bound_aux && previous_pal_id > 0x1E &&
+  if (bound_any_ext && previous_pal_id > 0x1E &&
       (pal1 == 0xFF || pal2 == 0xFF || pal3 == 0xFF)) {
     return absl::OutOfRangeError("Inherited Oracle palette set is unavailable");
   }
@@ -1558,13 +1567,38 @@ absl::Status OverworldMap::LoadPalette() {
   }
 
   auto& ow_main_pal_group = game_data_->palette_groups.overworld_main;
+  if (!bound_main && pal0 != 0xFF && pal0 >= ow_main_pal_group.size()) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Main palette $%02X is past the %d built-in main palettes and no main "
+        "palette extension is bound; set %s in the project's [rom_addresses]",
+        pal0, static_cast<int>(ow_main_pal_group.size()),
+        core::RomAddressKey::kOverworldMainPaletteExtensionPc));
+  }
   ASSIGN_OR_RETURN(gfx::SnesPalette main,
-                   GetPalette(ow_main_pal_group, pal0, previous_pal_id, 255,
-                              &palette_ids[0]));
+                   GetPalette(ow_main_pal_group, pal0, previous_pal_id,
+                              ow_main_pal_group.size(), &palette_ids[0]));
   auto& ow_animated_pal_group = game_data_->palette_groups.overworld_animated;
+  if (!bound_anim && bound_any_ext && pal3 != 0xFF &&
+      pal3 >= ow_animated_pal_group.size()) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Animated palette $%02X is past the %d built-in animated palettes and "
+        "no animated palette extension is bound; set %s in the project's "
+        "[rom_addresses]",
+        pal3, static_cast<int>(ow_animated_pal_group.size()),
+        core::RomAddressKey::kOverworldAnimPaletteExtensionPc));
+  }
+  int anim_index = pal3;
+  int anim_limit = ow_animated_pal_group.size();
+  if (!bound_anim) {
+    anim_index = std::min<int>(pal3, 13);
+    anim_limit = 14;
+  } else if (pal3 == 0xFF) {
+    return absl::OutOfRangeError(
+        "Palette selector is unavailable in this session");
+  }
   ASSIGN_OR_RETURN(gfx::SnesPalette animated,
-                   GetPalette(ow_animated_pal_group, std::min((int)pal3, 13),
-                              previous_pal_id, 14));
+                   GetPalette(ow_animated_pal_group, anim_index,
+                              previous_pal_id, anim_limit));
 
   auto& hud_pal_group = game_data_->palette_groups.hud;
   gfx::SnesPalette hud = hud_pal_group[0];

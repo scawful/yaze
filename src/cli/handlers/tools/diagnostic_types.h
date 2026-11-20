@@ -3,10 +3,12 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "nlohmann/json.hpp"
 
 namespace yaze::cli {
 
@@ -38,6 +40,19 @@ inline std::string SeverityToString(DiagnosticSeverity severity) {
 }
 
 /**
+ * @brief Editor jump destination for a finding.
+ *
+ * `kind` is "overworld", "dungeon", or "message". `id` is the map, room, or
+ * message id. `x` and `y` are tile coordinates when the kind has them.
+ */
+struct JumpTarget {
+  std::string kind;
+  int id = -1;
+  int x = -1;
+  int y = -1;
+};
+
+/**
  * @brief A single diagnostic finding
  */
 struct DiagnosticFinding {
@@ -46,7 +61,10 @@ struct DiagnosticFinding {
   std::string message;           // Human-readable description
   std::string location;          // Address or location, e.g., "0x1E878B"
   std::string suggested_action;  // What to do about it
-  bool fixable = false;          // Can this be auto-fixed?
+  bool fixable = false;
+  // Stable ratchet identity, e.g. "message_doctor.line_too_wide.128.L5".
+  std::string finding_key;
+  std::optional<JumpTarget> jump_target;  // Can this be auto-fixed?
 
   /**
    * @brief Format finding for text output
@@ -78,14 +96,32 @@ struct DiagnosticFinding {
   }
 
   /**
-   * @brief Format finding as JSON object string
+   * @brief JSON object for this finding. Optional fields are omitted when unset
+   * so older consumers that only read id/severity/message keep working.
    */
-  std::string FormatJson() const {
-    return absl::StrFormat(
-        R"({"id":"%s","severity":"%s","message":"%s","location":"%s","suggested_action":"%s","fixable":%s})",
-        id, SeverityToString(severity), message, location, suggested_action,
-        fixable ? "true" : "false");
+  nlohmann::json ToJson() const {
+    nlohmann::json object = {{"id", id},
+                             {"severity", SeverityToString(severity)},
+                             {"message", message},
+                             {"location", location},
+                             {"suggested_action", suggested_action},
+                             {"fixable", fixable}};
+    if (!finding_key.empty()) {
+      object["finding_key"] = finding_key;
+    }
+    if (jump_target.has_value()) {
+      object["jump_target"] = {{"kind", jump_target->kind},
+                               {"id", jump_target->id},
+                               {"x", jump_target->x},
+                               {"y", jump_target->y}};
+    }
+    return object;
   }
+
+  /**
+   * @brief Format finding as a JSON object string.
+   */
+  std::string FormatJson() const { return ToJson().dump(); }
 };
 
 /**

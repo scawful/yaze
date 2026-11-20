@@ -90,9 +90,9 @@ absl::StatusOr<ResolvedPaletteRecord> ResolvePaletteRecord(
   if (color_count > std::numeric_limits<uint32_t>::max() / 2u) {
     return absl::OutOfRangeError("Palette record byte size overflows");
   }
-  if (color_count != 35 && color_count != 21) {
+  if (color_count != 35 && color_count != 21 && color_count != 7) {
     return absl::InvalidArgumentError(
-        "Native palette records require 35 or 21 colors");
+        "Native palette records require 35, 21, or 7 colors");
   }
   const uint32_t address = *snes_address;
   if (address > 0xFFFFFFu || (address & 0x8000u) == 0) {
@@ -136,6 +136,31 @@ ResolvedPaletteRecord::ColorWriteRange(int color_index) const {
 }
 
 namespace {
+struct PaletteExtensionSpec {
+  OverworldPaletteKind kind;
+  const char* label;
+  const char* pc_key;
+  const char* count_key;
+  const char* abi_key;
+  uint32_t expected_count;
+  uint32_t colors_per_record;
+};
+
+constexpr PaletteExtensionSpec kPaletteExtensionSpecs[] = {
+    {OverworldPaletteKind::kMain, "Main",
+     core::RomAddressKey::kOverworldMainPaletteExtensionPc,
+     core::RomAddressKey::kOverworldMainPaletteExtensionCount,
+     core::RomAddressKey::kOverworldMainPaletteExtensionAbi, 16, 35},
+    {OverworldPaletteKind::kAuxiliary, "Auxiliary",
+     core::RomAddressKey::kOverworldAuxPaletteExtensionPc,
+     core::RomAddressKey::kOverworldAuxPaletteExtensionCount,
+     core::RomAddressKey::kOverworldAuxPaletteExtensionAbi, 32, 21},
+    {OverworldPaletteKind::kAnimated, "Animated",
+     core::RomAddressKey::kOverworldAnimPaletteExtensionPc,
+     core::RomAddressKey::kOverworldAnimPaletteExtensionCount,
+     core::RomAddressKey::kOverworldAnimPaletteExtensionAbi, 16, 7},
+};
+
 const zelda3::PaletteGroupMetadata* OverworldMetadata(
     OverworldPaletteKind kind) {
   switch (kind) {
@@ -143,6 +168,17 @@ const zelda3::PaletteGroupMetadata* OverworldMetadata(
       return &zelda3::PaletteMetadata::kOverworldMain;
     case OverworldPaletteKind::kAuxiliary:
       return &zelda3::PaletteMetadata::kOverworldAux;
+    case OverworldPaletteKind::kAnimated:
+      return &zelda3::PaletteMetadata::kOverworldAnimated;
+  }
+  return nullptr;
+}
+
+const PaletteExtensionSpec* FindExtensionSpec(OverworldPaletteKind kind) {
+  for (const auto& spec : kPaletteExtensionSpecs) {
+    if (spec.kind == kind) {
+      return &spec;
+    }
   }
   return nullptr;
 }
@@ -159,25 +195,6 @@ OverworldPaletteLayout OverworldPaletteLayout::ProposedUnbound() {
 absl::StatusOr<OverworldPaletteLayout> OverworldPaletteLayout::FromOverrides(
     const core::RomAddressOverrides& overrides, size_t normalized_rom_size) {
   using namespace core::RomAddressKey;
-  const auto pc = overrides.GetAddress(kOverworldAuxPaletteExtensionPc);
-  const auto count = overrides.GetAddress(kOverworldAuxPaletteExtensionCount);
-  const auto abi = overrides.GetAddress(kOverworldAuxPaletteExtensionAbi);
-  if (!pc && !count && !abi) {
-    return Legacy();
-  }
-  if (!pc || !count || !abi || *abi != 1 || *count != 32) {
-    return absl::FailedPreconditionError(
-        "Auxiliary palette extension requires PC, count 32 and ABI 1");
-  }
-  constexpr uint32_t kExtensionBytes = 32 * 21 * 2;
-  // ABI 1 binds an upper LoROM ROM bank, never a legacy table or WRAM bank.
-  if (*pc < 0x200000u || *pc >= 0x3F0000u ||
-      (*pc & 0x7FFFu) + kExtensionBytes > 0x8000u ||
-      *pc > normalized_rom_size ||
-      kExtensionBytes > normalized_rom_size - *pc) {
-    return absl::OutOfRangeError(
-        "Auxiliary palette extension exceeds its ROM bank or body");
-  }
   // These are byte extents, not selector counts. Check the project's existing
   // relocated dictionaries and tables before admitting writable palette data.
   const std::pair<const char*, uint32_t> relocated_spans[] = {
@@ -203,16 +220,65 @@ absl::StatusOr<OverworldPaletteLayout> OverworldPaletteLayout::FromOverrides(
       {kOverworldGfxPtr1, 256},
       {kOverworldGfxPtr2, 256},
       {kOverworldGfxPtr3, 256}};
-  const uint64_t end = static_cast<uint64_t>(*pc) + kExtensionBytes;
-  for (const auto& [key, bytes] : relocated_spans) {
-    const auto other = overrides.GetAddress(key);
-    if (other && *pc < static_cast<uint64_t>(*other) + bytes && *other < end) {
-      return absl::FailedPreconditionError(
-          absl::StrFormat("Auxiliary palette storage overlaps '%s'", key));
+
+  struct BoundSpan {
+    const char* label;
+    uint32_t pc;
+    uint64_t end;
+  };
+  std::vector<BoundSpan> bound_spans;
+  auto layout = Legacy();
+
+  for (const auto& spec : kPaletteExtensionSpecs) {
+    const auto pc = overrides.GetAddress(spec.pc_key);
+    const auto count = overrides.GetAddress(spec.count_key);
+    const auto abi = overrides.GetAddress(spec.abi_key);
+    if (!pc && !count && !abi) {
+      continue;
+    }
+    if (!pc || !count || !abi || *abi != 1 || *count != spec.expected_count) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "%s palette extension requires PC, count %u and ABI 1", spec.label,
+          spec.expected_count));
+    }
+    const uint32_t ext_bytes =
+        spec.expected_count * spec.colors_per_record * 2u;
+    // ABI 1 binds an upper LoROM ROM bank, never a legacy table or WRAM bank.
+    if (*pc < 0x200000u || *pc >= 0x3F0000u ||
+        (*pc & 0x7FFFu) + ext_bytes > 0x8000u || *pc > normalized_rom_size ||
+        ext_bytes > normalized_rom_size - *pc) {
+      return absl::OutOfRangeError(absl::StrFormat(
+          "%s palette extension exceeds its ROM bank or body", spec.label));
+    }
+    const uint64_t end = static_cast<uint64_t>(*pc) + ext_bytes;
+    for (const auto& [key, bytes] : relocated_spans) {
+      const auto other = overrides.GetAddress(key);
+      if (other && *pc < static_cast<uint64_t>(*other) + bytes &&
+          *other < end) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "%s palette storage overlaps '%s'", spec.label, key));
+      }
+    }
+    for (const auto& prev : bound_spans) {
+      if (*pc < prev.end && prev.pc < end) {
+        return absl::FailedPreconditionError(
+            absl::StrFormat("%s palette storage overlaps %s palette storage",
+                            spec.label, prev.label));
+      }
+    }
+    bound_spans.push_back({spec.label, *pc, end});
+    switch (spec.kind) {
+      case OverworldPaletteKind::kMain:
+        layout.main_extension_pc_ = *pc;
+        break;
+      case OverworldPaletteKind::kAuxiliary:
+        layout.aux_extension_pc_ = *pc;
+        break;
+      case OverworldPaletteKind::kAnimated:
+        layout.anim_extension_pc_ = *pc;
+        break;
     }
   }
-  auto layout = Legacy();
-  layout.aux_extension_pc_ = *pc;
   return layout;
 }
 
@@ -221,10 +287,13 @@ int OverworldPaletteLayout::RecordCount(OverworldPaletteKind kind) const {
   if (!metadata) {
     return 0;
   }
+  const auto* spec = FindExtensionSpec(kind);
+  const int ext_count = (spec && extension_pc(kind).has_value())
+                            ? static_cast<int>(spec->expected_count)
+                            : 0;
   return metadata->palette_count +
-         (proposed_ ? (kind == OverworldPaletteKind::kMain ? 1 : 2) : 0) +
-         (aux_extension_pc_ && kind == OverworldPaletteKind::kAuxiliary ? 32
-                                                                        : 0);
+         (proposed_ ? (kind == OverworldPaletteKind::kAuxiliary ? 2 : 1) : 0) +
+         ext_count;
 }
 
 absl::StatusOr<ResolvedPaletteRecord> OverworldPaletteLayout::Resolve(
@@ -238,18 +307,22 @@ absl::StatusOr<ResolvedPaletteRecord> OverworldPaletteLayout::Resolve(
         "Palette record selector is outside its layout");
   }
   if (selector >= metadata->palette_count) {
-    if (aux_extension_pc_ && kind == OverworldPaletteKind::kAuxiliary) {
-      constexpr uint32_t kRecordBytes = 21 * 2;
+    const auto ext_pc = extension_pc(kind);
+    const auto* spec = FindExtensionSpec(kind);
+    if (ext_pc && spec) {
+      const uint32_t record_bytes = spec->colors_per_record * 2u;
       // Revalidate the whole binding against the current body on every use.
-      constexpr uint32_t kExtensionBytes = 32 * kRecordBytes;
-      if (*aux_extension_pc_ > normalized_rom_size ||
-          kExtensionBytes > normalized_rom_size - *aux_extension_pc_) {
+      const uint32_t ext_bytes = spec->expected_count * record_bytes;
+      if (*ext_pc > normalized_rom_size ||
+          ext_bytes > normalized_rom_size - *ext_pc) {
         return absl::OutOfRangeError(
-            "Auxiliary palette extension was truncated");
+            absl::StrFormat("%s palette extension was truncated", spec->label));
       }
-      const uint32_t pc = *aux_extension_pc_ +
-                          (selector - metadata->palette_count) * kRecordBytes;
-      return ResolvedPaletteRecord(pc, yaze::PcToSnes(pc), 21);
+      const uint32_t pc =
+          *ext_pc + static_cast<uint32_t>(selector - metadata->palette_count) *
+                        record_bytes;
+      return ResolvedPaletteRecord(pc, yaze::PcToSnes(pc),
+                                   static_cast<int>(spec->colors_per_record));
     }
     return ResolvePaletteRecord(std::nullopt, metadata->colors_per_palette,
                                 normalized_rom_size);
@@ -271,11 +344,15 @@ absl::StatusOr<uint32_t> ResolvePaletteColorAddress(
   if (palette_index < 0 || color_index < 0) {
     return absl::OutOfRangeError("Negative palette selector");
   }
-  if (group == "ow_main" || group == "ow_aux") {
+  if (group == "ow_main" || group == "ow_aux" || group == "ow_animated") {
+    OverworldPaletteKind kind = OverworldPaletteKind::kMain;
+    if (group == "ow_aux") {
+      kind = OverworldPaletteKind::kAuxiliary;
+    } else if (group == "ow_animated") {
+      kind = OverworldPaletteKind::kAnimated;
+    }
     const auto record =
-        layout.Resolve(group == "ow_main" ? OverworldPaletteKind::kMain
-                                          : OverworldPaletteKind::kAuxiliary,
-                       palette_index, normalized_rom_size);
+        layout.Resolve(kind, palette_index, normalized_rom_size);
     if (!record.ok())
       return record.status();
     return record->ColorAddress(color_index);
@@ -334,20 +411,9 @@ absl::Status LoadOverworldAuxiliaryPalettes(
 absl::Status LoadOverworldAnimatedPalettes(
     const std::vector<uint8_t>& rom_data,
     gfx::PaletteGroupMap& palette_groups) {
-  auto data = rom_data.data();
-  size_t rom_size = rom_data.size();
-  for (int i = 0; i < 14; i++) {
-    int offset = kOverworldPaletteAnimated + (i * (7 * 2));
-    int num_colors = 7;
-    if (offset < 0 || offset + (num_colors * 2) > static_cast<int>(rom_size)) {
-      return absl::OutOfRangeError(absl::StrFormat(
-          "Overworld animated palette %d out of bounds: offset %d, size %zu", i,
-          offset, rom_size));
-    }
-    palette_groups.overworld_animated.AddPalette(
-        gfx::ReadPaletteFromRom(offset, num_colors, data));
-  }
-  return absl::OkStatus();
+  return LoadOverworldPaletteRecords(OverworldPaletteKind::kAnimated,
+                                     OverworldPaletteLayout::Legacy(), rom_data,
+                                     palette_groups.overworld_animated);
 }
 
 absl::Status LoadHUDPalettes(const std::vector<uint8_t>& rom_data,
@@ -794,7 +860,9 @@ absl::Status LoadAllPalettes(const std::vector<uint8_t>& rom_data,
       OverworldPaletteKind::kMain, layout, rom_data, groups.overworld_main))
   RETURN_IF_ERROR(LoadOverworldPaletteRecords(
       OverworldPaletteKind::kAuxiliary, layout, rom_data, groups.overworld_aux))
-  RETURN_IF_ERROR(LoadOverworldAnimatedPalettes(rom_data, groups))
+  RETURN_IF_ERROR(LoadOverworldPaletteRecords(OverworldPaletteKind::kAnimated,
+                                              layout, rom_data,
+                                              groups.overworld_animated))
   RETURN_IF_ERROR(LoadHUDPalettes(rom_data, groups))
   RETURN_IF_ERROR(LoadGlobalSpritePalettes(rom_data, groups))
   RETURN_IF_ERROR(LoadArmorPalettes(rom_data, groups))

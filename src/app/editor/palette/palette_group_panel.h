@@ -331,7 +331,7 @@ class OverworldMainPalettePanel : public PaletteGroupPanel {
  protected:
   gfx::PaletteGroup* GetPaletteGroup() override;
   const gfx::PaletteGroup* GetPaletteGroup() const override;
-  const PaletteGroupMetadata& GetMetadata() const override { return metadata_; }
+  const PaletteGroupMetadata& GetMetadata() const override;
   int GetColorsPerRow() const override { return 7; }
 
   // WindowContent Overrides
@@ -339,8 +339,7 @@ class OverworldMainPalettePanel : public PaletteGroupPanel {
   int GetPriority() const override { return 20; }
 
  private:
-  static PaletteGroupMetadata InitializeMetadata();
-  static const PaletteGroupMetadata metadata_;
+  mutable PaletteGroupMetadata metadata_;
 };
 
 /**
@@ -373,7 +372,7 @@ class OverworldAnimatedPalettePanel : public PaletteGroupPanel {
  protected:
   gfx::PaletteGroup* GetPaletteGroup() override;
   const gfx::PaletteGroup* GetPaletteGroup() const override;
-  const PaletteGroupMetadata& GetMetadata() const override { return metadata_; }
+  const PaletteGroupMetadata& GetMetadata() const override;
   int GetColorsPerRow() const override { return 7; }
 
   // WindowContent Overrides
@@ -381,8 +380,7 @@ class OverworldAnimatedPalettePanel : public PaletteGroupPanel {
   int GetPriority() const override { return 30; }
 
  private:
-  static PaletteGroupMetadata InitializeMetadata();
-  static const PaletteGroupMetadata metadata_;
+  mutable PaletteGroupMetadata metadata_;
 };
 
 /**

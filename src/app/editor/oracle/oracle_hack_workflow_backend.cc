@@ -4,6 +4,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/emu/mesen/mesen_socket_client.h"
+#include "cli/handlers/game/oracle_doctor_commands.h"
 #include "cli/handlers/game/oracle_menu_commands.h"
 #include "cli/handlers/game/oracle_smoke_check_commands.h"
 #include "core/hack_manifest.h"
@@ -183,6 +184,34 @@ absl::StatusOr<core::OracleProgressionState>
 OracleHackWorkflowBackend::ReadProgressionStateFromLiveSram(
     emu::mesen::MesenSocketClient& client) const {
   return ReadOracleProgressionState(client);
+}
+
+oracle_validation::OracleRunResult OracleHackWorkflowBackend::RunDoctor(
+    const oracle_validation::DoctorOptions& options, Rom* rom_context) const {
+  oracle_validation::OracleRunResult result;
+  result.mode = oracle_validation::RunMode::kDoctor;
+  result.timestamp = oracle_validation::CurrentTimestamp();
+  const auto args = oracle_validation::BuildDoctorArgs(options);
+  result.cli_command =
+      oracle_validation::BuildCliCommand("oracle-doctor", args);
+
+  cli::handlers::OracleDoctorCommandHandler handler;
+  const auto status = handler.Run(args, rom_context, &result.raw_output);
+  result.status_code = status.code();
+  if (result.raw_output.empty()) {
+    result.error_message = status.ok() ? "oracle-doctor produced no output"
+                                       : std::string(status.message());
+    return result;
+  }
+  auto parsed = oracle_validation::ParseDoctorOutput(result.raw_output);
+  if (!parsed.ok()) {
+    result.json_parse_failed = true;
+    result.error_message = std::string(parsed.status().message());
+    return result;
+  }
+  result.doctor = *parsed;
+  result.command_ok = true;
+  return result;
 }
 
 const core::StoryEventGraph* OracleHackWorkflowBackend::GetStoryGraph(

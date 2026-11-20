@@ -133,6 +133,8 @@ void ProjectManagementPanel::Draw() {
   ImGui::Separator();
   DrawProjectOverview();
   ImGui::Separator();
+  DrawCapabilityProfile();
+  ImGui::Separator();
   DrawStorageLocations();
   ImGui::Separator();
   DrawRomManagement();
@@ -226,6 +228,100 @@ void ProjectManagementPanel::DrawProjectOverview() {
     project_dirty_ = true;
   }
 
+  ImGui::Spacing();
+}
+
+void ProjectManagementPanel::DrawCapabilityProfile() {
+  if (!project_) {
+    return;
+  }
+
+  gui::ColoredTextF(gui::GetPrimaryVec4(), "%s Capability Profile",
+                    ICON_MD_TUNE);
+  ImGui::Spacing();
+
+  const auto current_tier =
+      project::InferCapabilityTier(project_->feature_flags);
+  ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Active Tier:"));
+  ImGui::SameLine();
+  ImGui::Text("%s", project::CapabilityTierName(current_tier));
+
+  const float btn_w =
+      std::max(84.0f, (ImGui::GetContentRegionAvail().x - 16.0f) / 3.0f);
+  if (ImGui::Button("Vanilla##tier_vanilla", ImVec2(btn_w, 0))) {
+    project::ApplyCapabilityTier(project::ProjectCapabilityTier::kVanilla,
+                                 &project_->feature_flags);
+    project_dirty_ = true;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Standard vanilla ALTTP editing (no custom ASM flags)");
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("ZScream##tier_zscream", ImVec2(btn_w, 0))) {
+    project::ApplyCapabilityTier(
+        project::ProjectCapabilityTier::kZScreamCompatible,
+        &project_->feature_flags);
+    project_dirty_ = true;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "ZSCustomOverworld v3 compatible overworld and save flags");
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Yaze Expanded##tier_expanded", ImVec2(btn_w, 0))) {
+    project::ApplyCapabilityTier(project::ProjectCapabilityTier::kYazeExpanded,
+                                 &project_->feature_flags);
+    project_dirty_ = true;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "Enable all modular Yaze Expanded features (standard 296 rooms kept)");
+  }
+
+  ImGui::Spacing();
+  ImGui::TextDisabled("Modular Expansion Opt-Ins:");
+
+  auto& flags = project_->feature_flags;
+  auto flag_checkbox = [&](const char* label, bool* value,
+                           const char* tooltip) {
+    if (ImGui::Checkbox(label, value)) {
+      project_dirty_ = true;
+    }
+    if (tooltip && ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tooltip);
+    }
+  };
+
+  flag_checkbox(
+      "ZScream / ZSCustomOverworld (v3)", &flags.overworld.kLoadCustomOverworld,
+      "Enable resized areas, custom palettes, and ZSCustomOverworld headers.");
+  flag_checkbox(
+      "Expanded Overworld (192 areas $00-$BF)",
+      &flags.overworld.kEnableSpecialWorldExpansion,
+      "Enable the expanded special-world area range ($A0-$BF) alongside "
+      "standard areas.");
+  flag_checkbox("Expanded Graphics Sheets (4bpp / >$DE)",
+                &flags.kEnableExpandedGraphicsSheets,
+                "Opt into expanded graphics sheet tables beyond legacy 223 "
+                "sheets and project 4bpp asset catalogs.");
+  flag_checkbox("Expanded Entrances", &flags.kEnableExpandedEntrances,
+                "Opt into expanded overworld/dungeon entrance tables.");
+  flag_checkbox("Expanded Transports / Flight Locations",
+                &flags.kEnableExpandedTransports,
+                "Opt into expanded bird/flute transport & whirlpool tables.");
+  flag_checkbox("Compiled Wall-Kit Profiles", &flags.kEnableCompiledWallKits,
+                "Opt into compiled dungeon wall-kit profiles (WKPM/WSR1) and "
+                "style manifests.");
+  flag_checkbox("Custom Dungeon Objects", &flags.kEnableCustomObjects,
+                "Enable custom dungeon object authoring and object-tile "
+                "panels.");
+  flag_checkbox("Custom Dungeon Collision", &flags.dungeon.kSaveCollision,
+                "Save custom per-room dungeon collision overlays.");
+  flag_checkbox("Dungeon Water Fill Zones", &flags.dungeon.kSaveWaterFillZones,
+                "Save per-room dungeon water fill zone tables.");
+
+  ImGui::TextDisabled(
+      "Dungeon rooms remain the standard 296-room table ($000-$127).");
   ImGui::Spacing();
 }
 

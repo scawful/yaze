@@ -77,6 +77,13 @@ class FeatureFlags {
     // project folder pins the accepted assets. Default capacity stays 11.
     bool kEnableObject32PrisonSlots = false;
 
+    // Modular ROM expansion opt-ins (first-class Yaze Expanded capabilities;
+    // standard 296 dungeon rooms remain the default room table).
+    bool kEnableExpandedGraphicsSheets = false;
+    bool kEnableExpandedEntrances = false;
+    bool kEnableExpandedTransports = false;
+    bool kEnableCompiledWallKits = false;
+
     // Use NFD (Native File Dialog) instead of bespoke file dialog
     // implementation.
 #if defined(YAZE_ENABLE_NFD) && YAZE_ENABLE_NFD
@@ -215,6 +222,14 @@ class FeatureFlags {
         "\n";
     result += "kEnableObject32PrisonSlots: " +
               std::to_string(get().kEnableObject32PrisonSlots) + "\n";
+    result += "kEnableExpandedGraphicsSheets: " +
+              std::to_string(get().kEnableExpandedGraphicsSheets) + "\n";
+    result += "kEnableExpandedEntrances: " +
+              std::to_string(get().kEnableExpandedEntrances) + "\n";
+    result += "kEnableExpandedTransports: " +
+              std::to_string(get().kEnableExpandedTransports) + "\n";
+    result += "kEnableCompiledWallKits: " +
+              std::to_string(get().kEnableCompiledWallKits) + "\n";
     return result;
   }
 };

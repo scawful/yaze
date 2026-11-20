@@ -243,5 +243,75 @@ TEST(PaletteCommandsTest, LegacySetColorPreviewRemainsReadOnly) {
   EXPECT_FALSE(rom.dirty());
 }
 
+TEST(PaletteCommandsTest,
+     ProjectContextBindsMainAndAnimatedExtensionsAndRestoresCaller) {
+  const auto root =
+      std::filesystem::temp_directory_path() /
+      ("yaze_palette_main_anim_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  const auto previous_addresses = core::RomSettings::Get().address_overrides();
+  const auto previous_labels = zelda3::GetResourceLabels().SnapshotState();
+  struct Restore {
+    std::filesystem::path root;
+    core::RomAddressOverrides addresses;
+    zelda3::ResourceLabelProvider::State labels;
+    ~Restore() {
+      core::RomSettings::Get().SetAddressOverrides(addresses);
+      zelda3::GetResourceLabels().RestoreState(labels);
+      std::filesystem::remove_all(root);
+    }
+  } restore{root, previous_addresses, previous_labels};
+  project::YazeProject project;
+  ASSERT_TRUE(project.Create("bound_all", root.string()).ok());
+  project.rom_address_overrides.addresses = {
+      {core::RomAddressKey::kOverworldMainPaletteExtensionPc, 0x22F400},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldMainPaletteExtensionAbi, 1},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionPc, 0x22F900},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionCount, 32},
+      {core::RomAddressKey::kOverworldAuxPaletteExtensionAbi, 1},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionPc, 0x22FE40},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionCount, 16},
+      {core::RomAddressKey::kOverworldAnimPaletteExtensionAbi, 1}};
+  ASSERT_TRUE(project.Save().ok());
+
+  Rom rom;
+  auto bytes = std::vector<uint8_t>(0x240000, 0);
+  const uint32_t main_pc = 0x22F400 + 15 * 70;
+  bytes[main_pc] = 0x45;
+  bytes[main_pc + 1] = 0x23;
+  const uint32_t anim_pc = 0x22FE40 + 15 * 14;
+  bytes[anim_pc] = 0x67;
+  bytes[anim_pc + 1] = 0x45;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  core::RomSettings::Get().ClearOverrides();
+  handlers::PaletteGetColorsCommandHandler handler;
+  std::string output;
+  const auto main_status =
+      handler.Run({"--group=ow_main", "--index=21",
+                   "--project-context=" + project.filepath, "--format=json"},
+                  &rom, &output);
+  ASSERT_TRUE(main_status.ok()) << main_status;
+  EXPECT_THAT(output, HasSubstr("SNES=0x2345"));
+  EXPECT_THAT(output, HasSubstr("\"palette_count\": 22"));
+
+  output.clear();
+  const auto anim_status =
+      handler.Run({"--group=ow_animated", "--index=29",
+                   "--project-context=" + project.filepath, "--format=json"},
+                  &rom, &output);
+  ASSERT_TRUE(anim_status.ok()) << anim_status;
+  EXPECT_THAT(output, HasSubstr("SNES=0x4567"));
+  EXPECT_THAT(output, HasSubstr("\"palette_count\": 30"));
+
+  EXPECT_TRUE(core::RomSettings::Get().address_overrides().empty());
+  EXPECT_FALSE(
+      handler.Run({"--group=ow_main", "--index=21"}, &rom, &output).ok());
+  EXPECT_FALSE(
+      handler.Run({"--group=ow_animated", "--index=29"}, &rom, &output).ok());
+}
+
 }  // namespace
 }  // namespace yaze::cli

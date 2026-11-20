@@ -362,6 +362,8 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_spawn_report_commands_test.cc
     unit/cli/dungeon_stream_plan_commands_test.cc
     unit/cli/message_commands_policy_test.cc
+    unit/cli/message_doctor_width_test.cc
+    unit/cli/oracle_doctor_test.cc
   )
   set(QUICK_UNIT_EDITOR_TEST_SOURCES
     unit/editor/dungeon_editor_v2_rom_safety_test.cc
@@ -402,6 +404,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/theme_generator_test.cc
     unit/editor/overworld_entity_marker_color_test.cc
     unit/editor/overworld_entity_renderer_test.cc
+    unit/editor/overworld_flight_path_editor_test.cc
     unit/editor/panel_admission_test.cc
     unit/editor/editor_manager_test.cc
     unit/editor/ui_coordinator_workflow_test.cc
@@ -693,6 +696,10 @@ if(YAZE_BUILD_TESTS)
     unit/editor/overworld_editor_state_test.cc
     unit/zelda3/overworld_sprite_io_test.cc
     unit/zelda3/overworld_terrain_io_test.cc
+    unit/zelda3/overworld_collision_audit_test.cc
+    unit/zelda3/project_graphics_asset_catalog_test.cc
+    unit/core/project_capability_profile_test.cc
+    unit/zelda3/overworld_flight_path_test.cc
     unit/zelda3/cutscene_shot_test.cc
     unit/zelda3/gfx_group_persistence_test.cc
     unit/zelda3/gfx_sheet_inventory_test.cc
@@ -738,6 +745,8 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/door_position_test.cc
     unit/zelda3/dungeon/room_object_encoding_test.cc
     unit/zelda3/custom_object_test.cc
+    unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
+    unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
     unit/zelda3/dungeon/dungeon_tile_patterns_test.cc
     unit/zelda3/dungeon/room_manipulation_test.cc
@@ -971,6 +980,8 @@ if(YAZE_BUILD_TESTS)
     unit/editor/right_drawer_manager_test.cc)
 
   yaze_add_focused_test_target(yaze_test_focus_wall_profile
+    unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
+    unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
     unit/cli/dungeon_wall_profile_commands_test.cc)
 

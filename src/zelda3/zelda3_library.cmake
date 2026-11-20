@@ -10,7 +10,9 @@ set(
   zelda3/dungeon/chest_edit.cc
   zelda3/dungeon/custom_collision.cc
   zelda3/dungeon/custom_object.cc
+  zelda3/dungeon/dungeon_room_diagnostics.cc
   zelda3/dungeon/dungeon_tile_patterns.cc
+  zelda3/dungeon/dungeon_wall_kit_metadata.cc
   zelda3/dungeon/dungeon_wall_profile.cc
   zelda3/dungeon/dimension_service.cc
   zelda3/dungeon/door_position.cc
@@ -54,6 +56,7 @@ set(
   zelda3/formats/offsets.cc
   zelda3/game_data.cc
   zelda3/gfx_sheet_inventory.cc
+  zelda3/graphics/project_graphics_asset_catalog.cc
   zelda3/graphics/resolved_graphics_context.cc
   zelda3/gfx_sheet_png.cc
   zelda3/gfx_sheet_storage.cc
@@ -78,9 +81,11 @@ set(
   zelda3/overworld/overworld_layout.cc
   zelda3/overworld/overworld.cc
   zelda3/overworld/overworld_allocation.cc
+  zelda3/overworld/overworld_collision_audit.cc
   zelda3/overworld/overworld_grouping_preflight.cc
   zelda3/overworld/overworld_entrance.cc
   zelda3/overworld/overworld_exit.cc
+  zelda3/overworld/overworld_flight_path.cc
   zelda3/overworld/overworld_item.cc
   zelda3/overworld/overworld_map.cc
   zelda3/overworld/overworld_upgrade_system.cc

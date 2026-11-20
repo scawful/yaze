@@ -41,8 +41,8 @@ absl::Status RomSession::CheckPaletteBoundAssetReload(
     const gfx::palette_group_internal::OverworldPaletteLayout& next) const {
   const bool was_bound =
       game_data.overworld_palette_layout &&
-      game_data.overworld_palette_layout->has_aux_extension();
-  if ((next.has_aux_extension() || was_bound) &&
+      game_data.overworld_palette_layout->has_any_extension();
+  if ((next.has_any_extension() || was_bound) &&
       (editors.HasPendingGraphicsChanges() || HasPendingGfxGroupChanges() ||
        gfx::PaletteManager::Get().HasUnsavedChanges(&game_data))) {
     return absl::FailedPreconditionError(
