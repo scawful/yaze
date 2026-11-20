@@ -7,6 +7,8 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
@@ -34,6 +36,7 @@
 #include "app/editor/overworld/project_graphics_source.h"
 #include "app/editor/overworld/scratch_workspace.h"
 #include "app/editor/overworld/shape_presets.h"
+#include "app/editor/overworld/tile16/tile16_slot_index.h"
 #include "app/editor/overworld/tile16_editor.h"
 #include "app/editor/overworld/ui/debug/debug_window_card.h"
 #include "app/editor/overworld/ui/debug/usage_statistics_card.h"
@@ -606,6 +609,25 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   /// Open the Graphics editor focused on a single sheet (`0x00..0xFE`).
   absl::Status OpenSheetInGraphicsEditor(int sheet_id);
+  /// Sheet for one Tile8 in the current map's tileset, plus the tile inside it.
+  Tile8SheetSource DescribeTile8Source(int tile8_id) const;
+  absl::Status OpenTile8InGraphicsEditor(int tile8_id);
+
+  /// Global Tile16 usage (every map, plus overlay/ASM refs when they load).
+  /// Rebuilt when dirty and the mouse is up, not every frame.
+  void MarkTile16UsageDirty();
+  const Tile16UsageSnapshot& tile16_usage_snapshot();
+  Tile16UsageFilter tile16_usage_filter() const { return tile16_usage_filter_; }
+  void SetTile16UsageFilter(Tile16UsageFilter filter);
+  void PrepareTile16UsageForSelector();
+  void ApplyTile16UsageFilter();
+  /// Map id and placement count for one Tile16. Cached until the index rebuilds.
+  std::vector<std::pair<int, int>> Tile16MapsUsing(int tile_id);
+  absl::Status CloneTile16ToSlot(int dest_id);
+  absl::Status CloneTile16ToFirstUnused();
+  /// No-ops until a watched graphics sheet revision changes, then rebuilds the
+  /// Tile16 preview from the new pixels.
+  absl::Status SyncTile16PreviewWithGraphics();
 
   /// Undoable Area Graphics / ZSCustomOverworld flag & group slot edits.
   absl::Status SetZSCustomTileGfxGroupsEnabled(bool enabled,
@@ -1251,6 +1273,21 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // ===========================================================================
 
   int palette_listener_id_ = -1;
+
+  void RebuildTile16UsageSnapshot();
+  void NoteTile16GraphicsBaseline();
+  uint64_t Tile16GraphicsRevision() const;
+  absl::Status RefreshTile16PreviewAfterGraphicsEdit();
+
+  Tile16UsageSnapshot tile16_usage_snapshot_;
+  bool tile16_usage_maps_dirty_ = true;
+  bool tile16_usage_asm_dirty_ = true;
+  Tile16UsageFilter tile16_usage_filter_ = Tile16UsageFilter::kAll;
+  int tile16_listed_id_ = -1;
+  uint64_t tile16_listed_generation_ = 0;
+  std::vector<std::pair<int, int>> tile16_listed_maps_;
+  uint64_t tile16_gfx_baseline_ = 0;
+  bool tile16_gfx_baseline_set_ = false;
 };
 }  // namespace editor
 }  // namespace yaze

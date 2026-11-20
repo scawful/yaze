@@ -1006,6 +1006,7 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
         });
   }
 
+  editor_->PrepareTile16UsageForSelector();
   editor_->UpdateBlocksetSelectorState();
   editor_->blockset_canvas_.ClearContextMenuItems();
 
@@ -1046,6 +1047,22 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     }
   };
   editor_->blockset_canvas_.AddContextMenuItem(std::move(graphics_item));
+  gui::CanvasMenuItem clone_item = edit_tile_item;
+  clone_item.label = tr("Clone to next unused tile");
+  clone_item.icon = ICON_MD_CONTENT_COPY;
+  clone_item.shortcut = "Ctrl+Shift+D";
+  clone_item.tooltip =
+      tr("Copies this Tile16 into the first unused slot. One Undo restores "
+         "that slot.");
+  clone_item.enabled_condition = [this]() {
+    return FindFirstUnusedTile16(editor_->tile16_usage_snapshot(),
+                                 editor_->current_tile16_id())
+        .has_value();
+  };
+  clone_item.callback = [this]() {
+    editor_->status_ = editor_->CloneTile16ToFirstUnused();
+  };
+  editor_->blockset_canvas_.AddContextMenuItem(std::move(clone_item));
   editor_->blockset_canvas_.AddContextMenuItem(
       editor_->blockset_selector_->CopyTileIdMenuItem());
   AddTile16DefinitionMenuItems();
@@ -1458,6 +1475,7 @@ void OverworldCanvasRenderer::RefreshTile16Order(bool grid_hovered) {
     selector->SetDisplayOrder(zelda3::BuildTile16DisplayOrder(
         tile16_usage_counts_, tile16_sort_, tile16_hide_unused_));
   }
+  editor_->ApplyTile16UsageFilter();
 }
 
 void OverworldCanvasRenderer::ResetTile16Order() {

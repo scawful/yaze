@@ -721,6 +721,44 @@ absl::Status Tile16EditSession::PasteTile16RangeAt(int dest) {
       /*route_active_page_overrides=*/true);
 }
 
+absl::Status Tile16EditSession::CloneTile16To(int source_id, int dest_id) {
+  if (source_id < 0 || dest_id < 0 || source_id >= editable_tile16_count_ ||
+      dest_id >= editable_tile16_count_) {
+    return absl::OutOfRangeError("Tile16 clone is outside the document");
+  }
+  if (source_id == dest_id) {
+    return absl::InvalidArgumentError(
+        "Clone destination is the same Tile16 as the source");
+  }
+  gfx::Tile16 source;
+  if (!document_definitions_ && source_id == current_tile16_) {
+    source = current_tile16_data_;
+  } else {
+    ASSIGN_OR_RETURN(source, ReadDocumentTile(source_id));
+  }
+  zelda3::SyncTile16TilesInfo(&source);
+  RETURN_IF_ERROR(ImportDefinitions(
+      {{dest_id, source}},
+      absl::StrFormat("Clone Tile16 0x%03X to 0x%03X", source_id, dest_id),
+      /*route_active_page_overrides=*/true));
+  return SetCurrentTile(dest_id);
+}
+
+absl::Status Tile16EditSession::RebuildPreviewFromCurrentGraphics() {
+  if (!HasCurrentGfxBitmap()) {
+    return absl::FailedPreconditionError("Tile8 source bitmap not active");
+  }
+  RETURN_IF_ERROR(LoadTile8());
+  RETURN_IF_ERROR(RegenerateTile16BitmapFromROM());
+  RETURN_IF_ERROR(UpdateBlocksetBitmap());
+  current_tile16_bmp_.set_modified(true);
+  const auto command = current_tile16_bmp_.texture()
+                           ? gfx::Arena::TextureCommandType::UPDATE
+                           : gfx::Arena::TextureCommandType::CREATE;
+  gfx::Arena::Get().QueueTextureCommand(command, &current_tile16_bmp_);
+  return absl::OkStatus();
+}
+
 absl::Status Tile16EditSession::SaveTile16ToScratchSpace(int slot) {
   if (slot < 0 || slot >= kNumScratchSlots) {
     return absl::InvalidArgumentError("Invalid scratch space slot");

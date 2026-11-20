@@ -191,6 +191,30 @@ TEST_F(Tile16DocumentHistoryTest, FourDefinitionStampIsOneCompleteUndoStep) {
     ExpectDefinition(overworld_.tiles16()[id], after[id]);
 }
 
+TEST_F(Tile16DocumentHistoryTest, CloneCopiesDefinitionAndUndoRestores) {
+  auto* definitions = overworld_.mutable_tiles16();
+  (*definitions)[7] = gfx::Tile16(gfx::TileInfo(9, 2, true, false, true),
+                                  gfx::TileInfo(8, 2, false, true, false),
+                                  gfx::TileInfo(7, 3, false, false, false),
+                                  gfx::TileInfo(6, 1, true, true, false));
+  const auto dest_before = (*definitions)[7];
+  session_.RequestTileSwitch(0);
+  ASSERT_TRUE(session_.ApplyPaletteToAll(4).ok());
+  const auto source = overworld_.tiles16()[0];
+  ASSERT_TRUE(session_.CloneTile16To(0, 7).ok());
+  EXPECT_EQ(session_.current_tile16(), 7);
+  ExpectDefinition(overworld_.tiles16()[7], source);
+  ExpectDefinition(overworld_.tiles16()[0], source);
+  EXPECT_EQ(history_.UndoStackSize(), 2u);
+  EXPECT_EQ(history_.GetUndoDescription(), "Clone Tile16 0x000 to 0x007");
+  ASSERT_TRUE(history_.Undo().ok());
+  ExpectDefinition(overworld_.tiles16()[7], dest_before);
+  EXPECT_EQ(overworld_.tiles16()[0].tile0_.palette_, 4);
+  ASSERT_TRUE(history_.Redo().ok());
+  ExpectDefinition(overworld_.tiles16()[7], source);
+  EXPECT_FALSE(session_.CloneTile16To(7, 7).ok());
+}
+
 TEST_F(Tile16DocumentHistoryTest, RangePasteIsOneCompleteUndoStep) {
   auto* definitions = overworld_.mutable_tiles16();
   for (int id = 1; id <= 4; ++id) {

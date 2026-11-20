@@ -222,6 +222,7 @@ set(
   app/editor/overworld/tile16_editor.cc
   app/editor/overworld/tile16/tile16_edit_session.cc
   app/editor/overworld/tile16/tile16_edit_history.cc
+  app/editor/overworld/tile16/tile16_slot_index.cc
   app/editor/overworld/ui/tiles/area_graphics_controls.cc
   app/editor/overworld/ui/tiles/overworld_sheet_preview.cc
   app/editor/overworld/ui/tiles/tile16_workbench.cc

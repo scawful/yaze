@@ -114,6 +114,13 @@ class Tile16EditSession {
   // Overwrites the definitions at [dest, dest + count) with the range
   // clipboard as one Undo step. Every placement of those IDs changes.
   absl::Status PasteTile16RangeAt(int dest);
+  // Copies `source_id` onto `dest_id` as one Undo step, then selects `dest_id`.
+  // Identical definitions do not add a history entry.
+  absl::Status CloneTile16To(int source_id, int dest_id);
+  bool has_tile16_clipboard() const { return clipboard_tile16_.has_data; }
+  // Rebuilds the selected Tile16 preview from the current graphics bitmap and
+  // queues a new texture so a Graphics editor edit shows up after returning.
+  absl::Status RebuildPreviewFromCurrentGraphics();
   absl::Status SaveTile16ToScratchSpace(int slot);
   absl::Status LoadTile16FromScratchSpace(int slot);
   absl::Status ClearScratchSpace(int slot);
