@@ -1,12 +1,15 @@
 #ifndef YAZE_APP_EDITOR_GRAPHICS_PIXEL_EDITOR_PANEL_H
 #define YAZE_APP_EDITOR_GRAPHICS_PIXEL_EDITOR_PANEL_H
 
+#include <array>
 #include <functional>
 #include <optional>
+#include <string>
 
 #include "absl/status/status.h"
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/graphics/graphics_editor_state.h"
+#include "app/editor/graphics/graphics_scratch_asset.h"
 #include "app/editor/graphics/palette_reorder_control.h"
 #include "app/editor/graphics/pixel_clipboard.h"
 #include "app/editor/system/editor_panel.h"
@@ -14,10 +17,13 @@
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/icons.h"
 #include "rom/rom.h"
+#include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/graphics_sheet_store.h"
 
 namespace yaze {
 namespace editor {
+
+class GraphicsScratchView;
 
 /**
  * @brief Main pixel editing panel for graphics sheets
@@ -30,6 +36,7 @@ class PixelEditorPanel : public WindowContent {
   explicit PixelEditorPanel(GraphicsEditorState* state, Rom* rom,
                             UndoManager* undo_manager = nullptr)
       : state_(state), rom_(rom), undo_manager_(undo_manager) {}
+  ~PixelEditorPanel() override;
 
   // ==========================================================================
   // WindowContent Identity
@@ -56,15 +63,37 @@ class PixelEditorPanel : public WindowContent {
     draw_source_preview_ = std::move(draw);
   }
   void ShowSourcePreview() { show_source_preview_ = true; }
-  void SetScratchCallback(std::function<void()> open) {
-    open_scratch_ = std::move(open);
-  }
   // Visibility belongs to the workspace manager, including saved layouts.
   void SetSheetBrowserCallbacks(std::function<bool()> visible,
                                 std::function<void(bool)> set_visible) {
     sheet_browser_visible_ = std::move(visible);
     set_sheet_browser_visible_ = std::move(set_visible);
   }
+  using PanelToggle = std::function<void(const char* id)>;
+  using PanelVisible = std::function<bool(const char* id)>;
+  void SetWorkbenchPanelCallbacks(PanelVisible visible, PanelToggle toggle) {
+    panel_visible_ = std::move(visible);
+    toggle_panel_ = std::move(toggle);
+  }
+  // Enables full 2/3/4bpp editing of Scratch and Custom Manifest assets in
+  // the main Pixel Editor canvas, sharing UndoManager and Repo Sync controls.
+  void SetScratchView(GraphicsScratchView* scratch_view) {
+    scratch_view_ = scratch_view;
+  }
+  using InventoryGetter =
+      std::function<const std::optional<zelda3::GfxSheetInventory>&()>;
+  void SetInventoryGetter(InventoryGetter getter) {
+    inventory_getter_ = std::move(getter);
+  }
+  void OpenNewGraphicModal() { open_new_graphic_modal_ = true; }
+  // Compact canvas + tools for EmbeddedTool hosts (no sheet tabs / source split).
+  void DrawEmbeddedSurface();
+
+  // Active target transforms (selection, floating paste, or active 8x8 tile).
+  void TransformFlipHorizontal();
+  void TransformFlipVertical();
+  void TransformRotate90CW();
+  void TransformNudge(int dx, int dy);
 
   /**
    * @brief Draw the pixel editor UI (WindowContent interface)
@@ -83,7 +112,7 @@ class PixelEditorPanel : public WindowContent {
   void CutToSystemClipboard();
   void PasteFromSystemClipboard();
 
-  bool HasActiveStroke() const { return stroke_.has_value(); }
+  bool HasActiveStroke() const;
   // Explicit navigation commits the current gesture before its target changes.
   void FinishGesture();
   // A hidden panel may miss the release frame; button-up still finishes it.
@@ -109,13 +138,47 @@ class PixelEditorPanel : public WindowContent {
   gfx::Bitmap& DisplaySheet();
   gfx::SnesPalette DisplayPalette() const;
   gfx::Bitmap context_sheet_;
+  gfx::Bitmap scratch_display_bitmap_;
+  uint64_t scratch_display_id_ = 0;
+  uint64_t scratch_display_revision_ = 0;
   bool fit_canvas_requested_ = false;
+  bool fit_to_pane_ = false;
   bool show_source_preview_ = true;
   bool show_pixel_tooltip_ = true;
   std::function<void()> draw_source_preview_;
-  std::function<void()> open_scratch_;
   std::function<bool()> sheet_browser_visible_;
   std::function<void(bool)> set_sheet_browser_visible_;
+  PanelVisible panel_visible_;
+  PanelToggle toggle_panel_;
+  GraphicsScratchView* scratch_view_ = nullptr;
+  InventoryGetter inventory_getter_;
+  bool open_new_graphic_modal_ = false;
+  std::string new_graphic_name_ = "New custom sheet";
+  int new_graphic_bpp_ = 4;
+  int new_graphic_palette_preset_ = 0;
+  std::string new_graphic_status_;
+  bool new_graphic_status_is_error_ = false;
+  std::string scratch_action_status_;
+  bool scratch_action_is_error_ = false;
+  void DrawWorkbenchToggles();
+  void DrawNewGraphicModal();
+  void DrawScratchContextBar();
+  void DrawSymmetryGuide(int sheet_w, int sheet_h);
+  void HandleCanvasShortcuts();
+  bool IsEditingScratch() const;
+  GraphicsScratchAsset* ActiveScratchAsset();
+  const GraphicsScratchAsset* ActiveScratchAsset() const;
+  int ActiveCanvasWidth() const;
+  int ActiveCanvasHeight() const;
+  int ActiveMaxColors() const;
+  bool IsColorAllowed(int index) const;
+  uint8_t ReadActivePixel(int x, int y) const;
+  bool WriteActivePixel(int x, int y, uint8_t color);
+  bool WriteSymmetryPixel(int x, int y, uint8_t color);
+  void ComputeSymmetryBounds(int x, int y, int* min_x, int* min_y, int* max_x,
+                             int* max_y) const;
+  std::array<uint16_t, 16> BuildPresetPalette(int preset_index, int bpp) const;
+  void DrawActiveCanvasSurface(gfx::Bitmap& sheet);
   /**
    * @brief Draw the toolbar with tool selection
    */

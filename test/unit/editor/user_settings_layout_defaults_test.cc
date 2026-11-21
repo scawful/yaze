@@ -831,4 +831,26 @@ TEST(UserSettingsLayoutDefaultsTest,
   EXPECT_EQ(prefs.saved_layouts, saved);
   EXPECT_FALSE(settings.ApplyPanelLayoutDefaultsRevision(30));
 }
+
+TEST(UserSettingsLayoutDefaultsTest,
+     Revision32ClosesCatalogDockKeepsWorkbenchDefaults) {
+  UserSettings settings;
+  auto& prefs = settings.prefs();
+  prefs.panel_layout_defaults_revision = 31;
+  prefs.panel_visibility_state["Graphics"] = {
+      {"graphics.catalog", true},
+      {"graphics.scratch", true},
+      {"graphics.palette_controls", true},
+      {"graphics.usage_preview", true},
+  };
+  EXPECT_TRUE(settings.ApplyPanelLayoutDefaultsRevision(32));
+  EXPECT_FALSE(prefs.panel_visibility_state["Graphics"]["graphics.catalog"]);
+  EXPECT_TRUE(prefs.panel_visibility_state["Graphics"]["graphics.scratch"]);
+  EXPECT_TRUE(
+      prefs.panel_visibility_state["Graphics"]["graphics.palette_controls"]);
+  EXPECT_TRUE(
+      prefs.panel_visibility_state["Graphics"]["graphics.usage_preview"]);
+  EXPECT_EQ(prefs.panel_layout_defaults_revision, 32);
+  EXPECT_FALSE(settings.ApplyPanelLayoutDefaultsRevision(32));
+}
 }  // namespace yaze::editor

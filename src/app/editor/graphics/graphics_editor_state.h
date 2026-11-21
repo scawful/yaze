@@ -40,6 +40,25 @@ enum class PixelTool {
 };
 
 /**
+ * @brief Symmetry mirroring mode for pixel-art drawing tools
+ */
+enum class PixelSymmetryMode {
+  kNone = 0,
+  kMirrorX,
+  kMirrorY,
+  kFourWay,
+};
+
+/**
+ * @brief Axis bounds used when applying symmetry mirroring
+ */
+enum class PixelSymmetryScope {
+  kTile8x8 = 0,
+  kBlock16x16,
+  kSelection,
+};
+
+/**
  * @brief Selection data for copy/paste operations
  */
 struct PixelSelection {
@@ -84,6 +103,9 @@ struct GraphicsPaletteSelection {
   std::string group;
   int palette = 0;
   int row = 0;
+  // For 16-color CGRAM rows feeding 3bpp sheets: 0 = LOW (colors 0-7),
+  // 8 = HIGH (colors 8-15). Ignored when the group layout is already <= 8.
+  int half_offset = 0;
 };
 
 /**
@@ -106,6 +128,36 @@ class GraphicsEditorState {
   uint8_t current_color_index = 1;  // Palette index (0 = transparent)
   uint8_t brush_size = 1;           // 1-8 pixel brush
   bool fill_contiguous = true;      // Fill tool: contiguous only
+  bool rect_filled = false;         // Rectangle tool: filled vs outline
+  PixelSymmetryMode symmetry_mode = PixelSymmetryMode::kNone;
+  PixelSymmetryScope symmetry_scope = PixelSymmetryScope::kBlock16x16;
+
+  // --- Unified Scratch / Custom 2/3/4BPP Asset Editing State ---
+  // When active_scratch_asset_id is set, PixelEditorPanel paints into the
+  // corresponding scratch or custom manifest asset (full 2/3/4bpp support)
+  // rather than a 3bpp ROM sheet.
+  std::optional<uint64_t> active_scratch_asset_id;
+  std::set<uint64_t> open_scratch_assets;
+  std::optional<uint64_t> requested_scratch_tab;
+
+  void OpenScratchAssetInPixelEditor(uint64_t asset_id) {
+    if (on_before_sheet_selected)
+      on_before_sheet_selected();
+    open_scratch_assets.insert(asset_id);
+    active_scratch_asset_id = asset_id;
+    requested_scratch_tab = asset_id;
+    requested_sheet_tab.reset();
+  }
+
+  void CloseScratchAssetInPixelEditor(uint64_t asset_id) {
+    open_scratch_assets.erase(asset_id);
+    if (active_scratch_asset_id == asset_id) {
+      active_scratch_asset_id.reset();
+    }
+    if (requested_scratch_tab == asset_id) {
+      requested_scratch_tab.reset();
+    }
+  }
 
   // --- View State ---
   float zoom_level = 4.0f;           // 1x to 16x
@@ -228,8 +280,11 @@ class GraphicsEditorState {
    * @brief Select a sheet for editing
    */
   void SelectSheet(uint16_t sheet_id) {
-    if (sheet_id != current_sheet_id && on_before_sheet_selected)
+    if ((sheet_id != current_sheet_id || active_scratch_asset_id.has_value()) &&
+        on_before_sheet_selected)
       on_before_sheet_selected();
+    active_scratch_asset_id.reset();
+    requested_scratch_tab.reset();
     current_sheet_id = sheet_id;
     open_sheets.insert(sheet_id);
     if (on_sheet_selected) {

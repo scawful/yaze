@@ -154,6 +154,11 @@ absl::Status GfxGroupEditor::Update() {
   Separator();
 
   if (gui::BeginThemedTabBar("##GfxGroupEditorTabs")) {
+    if (BeginTabItem(tr("Matrix"))) {
+      DrawGroupsMatrix();
+      EndTabItem();
+    }
+
     if (BeginTabItem(tr("Blocksets"))) {
       gui::InputHexByte("Selected Blockset", &Ws().selected_blockset,
                         static_cast<uint8_t>(0x24));
@@ -544,6 +549,86 @@ void GfxGroupEditor::UpdateCurrentPalette() {
       current_palette_ = nullptr;
       break;
   }
+}
+
+void GfxGroupEditor::DrawGroupsMatrix() {
+  if (!game_data_ || !rom_ || !rom_->is_loaded()) {
+    ImGui::TextDisabled("%s", tr("Load a ROM to browse graphics groups."));
+    return;
+  }
+  ImGui::TextWrapped(
+      "%s",
+      tr("Overview of every blockset, roomset, and spriteset. Click a row to "
+         "edit it in the detail tabs."));
+  if (!BeginTable("##GfxGroupsMatrix", 3,
+                  ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                      ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+                  ImVec2(0, GetContentRegionAvail().y))) {
+    return;
+  }
+  TableSetupColumn(tr("Kind"), ImGuiTableColumnFlags_WidthFixed, 90);
+  TableSetupColumn(tr("Id"), ImGuiTableColumnFlags_WidthFixed, 50);
+  TableSetupColumn(tr("Sheets"));
+  TableHeadersRow();
+
+  auto sheet_list = [](const auto& row) {
+    std::string text;
+    for (size_t i = 0; i < row.size(); ++i) {
+      if (i)
+        text += " ";
+      text += absl::StrFormat("%02X", row[i]);
+    }
+    return text;
+  };
+
+  for (size_t i = 0; i < game_data_->main_blockset_ids.size(); ++i) {
+    TableNextRow();
+    TableNextColumn();
+    ImGui::TextUnformatted(tr("Blockset"));
+    TableNextColumn();
+    if (Selectable(absl::StrFormat("##bs%zu", i).c_str(),
+                   Ws().selected_blockset == static_cast<uint8_t>(i),
+                   ImGuiSelectableFlags_SpanAllColumns)) {
+      Ws().selected_blockset = static_cast<uint8_t>(i);
+    }
+    SameLine();
+    Text("%02X", static_cast<unsigned>(i));
+    TableNextColumn();
+    ImGui::TextUnformatted(
+        sheet_list(game_data_->main_blockset_ids[i]).c_str());
+  }
+  for (size_t i = 0; i < game_data_->room_blockset_ids.size(); ++i) {
+    TableNextRow();
+    TableNextColumn();
+    ImGui::TextUnformatted(tr("Roomset"));
+    TableNextColumn();
+    if (Selectable(absl::StrFormat("##rs%zu", i).c_str(),
+                   Ws().selected_roomset == static_cast<uint8_t>(i),
+                   ImGuiSelectableFlags_SpanAllColumns)) {
+      Ws().selected_roomset = static_cast<uint8_t>(i);
+    }
+    SameLine();
+    Text("%02X", static_cast<unsigned>(i));
+    TableNextColumn();
+    ImGui::TextUnformatted(
+        sheet_list(game_data_->room_blockset_ids[i]).c_str());
+  }
+  for (size_t i = 0; i < game_data_->spriteset_ids.size(); ++i) {
+    TableNextRow();
+    TableNextColumn();
+    ImGui::TextUnformatted(tr("Spriteset"));
+    TableNextColumn();
+    if (Selectable(absl::StrFormat("##ss%zu", i).c_str(),
+                   Ws().selected_spriteset == static_cast<uint8_t>(i),
+                   ImGuiSelectableFlags_SpanAllColumns)) {
+      Ws().selected_spriteset = static_cast<uint8_t>(i);
+    }
+    SameLine();
+    Text("%02X", static_cast<unsigned>(i));
+    TableNextColumn();
+    ImGui::TextUnformatted(sheet_list(game_data_->spriteset_ids[i]).c_str());
+  }
+  EndTable();
 }
 
 }  // namespace editor

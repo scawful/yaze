@@ -585,8 +585,8 @@ void LinkSpritePanel::OpenSheetInPixelEditor() {
         custom_sheet_opener_(*custom_manifest_, *active_custom, page_idx);
     if (status.ok()) {
       action_status_ = absl::StrFormat(
-          "Opened %s page %zu in Graphics Scratch Pad (edit & click Save & "
-          "Sync to Repo).",
+          "Opened %s page %zu in Pixel Editor (4bpp) & Scratch — edit and "
+          "click Save & Sync.",
           active_custom->id.c_str(), page_idx);
       action_status_is_error_ = false;
     } else {
@@ -610,7 +610,8 @@ void LinkSpritePanel::OpenSheetInPixelEditor() {
                   std::clamp(selected_sheet_, 0, kNumLinkSheets - 1)));
           if (st.ok()) {
             action_status_ = absl::StrFormat(
-                "Opened source player sheet '%s' page %d in Scratch Pad.",
+                "Opened source player sheet '%s' page %d in Pixel Editor "
+                "(4bpp) & Scratch.",
                 candidate.id.c_str(), selected_sheet_);
             action_status_is_error_ = false;
             return;

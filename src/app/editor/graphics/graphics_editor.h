@@ -251,8 +251,19 @@ class GraphicsEditor : public Editor {
   void HighlightTile(uint16_t sheet_id, uint16_t tile_index,
                      const std::string& label = "", double duration_secs = 3.0);
 
+  // EmbeddedTool hosts (Tile16 / dungeon object) share this session's state.
+  void DrawEmbeddedPixelSurface();
+  void DrawEmbeddedPaletteRail();
+  void DrawEmbeddedPreview();
+  void CaptureSelectionToScratch();
+  void ToggleWorkbenchPanel(const char* window_id);
+  bool IsWorkbenchPanelOpen(const char* window_id) const;
+  void OpenNewGraphicModal();
+
   // Get the ROM pointer
   Rom* rom() const { return rom_; }
+  GraphicsEditorState& mutable_state() { return state_; }
+  const GraphicsEditorState& state() const { return state_; }
 
  private:
   struct PreparedGraphicsSave {

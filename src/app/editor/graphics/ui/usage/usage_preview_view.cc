@@ -10,6 +10,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 #include "util/macro.h"
@@ -610,31 +611,59 @@ void UsagePreviewView::Draw() {
       "Re-render while you draw (at most 10 times a second, and when the "
       "stroke ends). Unsaved edits only; the ROM is not written.");
   ImGui::SameLine();
+  if (ImGui::Checkbox(tr("Pin"), &pin_target_)) {
+    if (pin_target_) {
+      pinned_room_choice_ = room_choice_;
+      pinned_spriteset_choice_ = spriteset_choice_;
+      pinned_area_choice_ = area_choice_;
+    }
+  }
+  HOVER_HINT(
+      "Keep the current room / spriteset / Tile16 area when changing sheets");
+  ImGui::SameLine();
   if (ImGui::SmallButton(ICON_MD_REFRESH)) {
     dirty_ = true;
     last_render_time_ = -1.0;
     source_dirty_ = true;
     source_render_time_ = -1.0;
+    metatile_hash_ = 0;
   }
   HOVER_HINT("Render now");
 
+  if (pin_target_) {
+    room_choice_ = pinned_room_choice_;
+    spriteset_choice_ = pinned_spriteset_choice_;
+    area_choice_ = pinned_area_choice_;
+  }
+
   // Throttle: re-render when the watched pixels changed, no more than every
   // kMinRenderInterval, and always once the mouse is released (stroke end).
+  // During an active paint stroke only hash the pinned/active target sheets —
+  // wide room-context / multi-map census waits for mouse-up to avoid ImGui hits.
+  const double now = ImGui::GetTime();
+  const bool stroke_active = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  const bool wide_scope = mode_ == Mode::kRoom || mode_ == Mode::kTile16;
   const uint64_t hash =
-      live_ ? HashWatchedSheets(/*include_room_context=*/mode_ == Mode::kRoom)
+      live_ ? HashWatchedSheets(/*include_room_context=*/wide_scope &&
+                                !stroke_active && !pin_target_)
             : last_hash_;
   if (hash != last_hash_) {
     last_hash_ = hash;
     dirty_ = true;
   }
-  const double now = ImGui::GetTime();
-  const bool stroke_active = ImGui::IsMouseDown(ImGuiMouseButton_Left);
   const bool render_now =
       dirty_ && (last_render_time_ < 0.0 || !stroke_active ||
                  now - last_render_time_ >= kMinRenderInterval);
   if (render_now) {
     last_render_time_ = now;
     dirty_ = false;
+  }
+  // Shared-use / multi-room census is expensive; invalidate only on mouse-up
+  // so mid-stroke paints never trigger a wide re-scan.
+  if (!stroke_active && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+      wide_scope) {
+    shared_scan_ready_ = false;
+    dirty_ = true;
   }
 
   if (ImGui::BeginTabBar("##UsagePreviewTabs")) {
@@ -671,11 +700,28 @@ void UsagePreviewView::Draw() {
       DrawTile16Context(render_now);
       ImGui::EndTabItem();
     }
+    if (ImGui::BeginTabItem(tr("2x2"))) {
+      if (mode_ != Mode::kMetatile) {
+        mode_ = Mode::kMetatile;
+        metatile_hash_ = 0;
+      }
+      DrawMetatileAssembler();
+      ImGui::EndTabItem();
+    }
     ImGui::EndTabBar();
   }
   if (!status_.empty()) {
     ImGui::TextColored(gui::GetWarningColor(), "%s", status_.c_str());
   }
+}
+
+void UsagePreviewView::DrawCompact() {
+  if (state_->source_context && state_->source_context->render_preview &&
+      state_->source_context->owner == game_data_) {
+    DrawSourcePreview(false);
+    return;
+  }
+  Draw();
 }
 
 void UsagePreviewView::DrawRoomContext(bool render_now) {
@@ -778,6 +824,11 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
                         tr("No spriteset loads this sheet in slots 4-7."));
     return;
   }
+  ImGui::TextWrapped(
+      "%s",
+      tr("Assembled OAM preview: vanilla sprite tables or a loaded .zsm pose "
+         "(16x24 NPC frames, H/V flips, spriteset palette row). Not a flat "
+         "8x8 sheet dump."));
   spriteset_choice_ = std::clamp(
       spriteset_choice_, 0, static_cast<int>(spritesets_for_sheet_.size()) - 1);
   const int spriteset = spritesets_for_sheet_[spriteset_choice_];
@@ -1063,6 +1114,189 @@ void UsagePreviewView::DrawTile16Context(bool render_now) {
                                      &tile16_highlights_));
   }
   DrawBitmapFit(tile16_bitmap_, tile16_highlights_, 4.0f);
+}
+
+void UsagePreviewView::DrawMetatileAssembler() {
+  const GraphicsScratchAsset* scratch = nullptr;
+  if (state_->active_scratch_asset_id.has_value() && scratch_asset_provider_) {
+    scratch = scratch_asset_provider_(*state_->active_scratch_asset_id);
+  }
+  if (scratch) {
+    ImGui::TextDisabled("Live 2x2 from %dbpp: %s", scratch->bpp,
+                        scratch->name.c_str());
+  } else {
+    ImGui::TextDisabled("Live 2x2 from ROM Sheet 0x%02X",
+                        state_->current_sheet_id);
+  }
+
+  // Quick setup helpers for 16x16 blocks and symmetric arches/sprites.
+  if (ImGui::SmallButton("Grab 16x16")) {
+    const int base_tile = SelectedTileIndex();
+    const int tx = (base_tile % 16) & ~1;
+    const int ty = (base_tile / 16) & ~1;
+    const int tl = std::clamp(ty * 16 + tx, 0, 46);
+    metatile_slots_[0] = {tl, false, false};
+    metatile_slots_[1] = {tl + 1, false, false};
+    metatile_slots_[2] = {tl + 16, false, false};
+    metatile_slots_[3] = {tl + 17, false, false};
+    metatile_hash_ = 0;
+  }
+  HOVER_HINT("Populate TL/TR/BL/BR from the selected 16x16 block");
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Mirror X")) {
+    metatile_slots_[1] = {metatile_slots_[0].tile, !metatile_slots_[0].h_flip,
+                          metatile_slots_[0].v_flip};
+    metatile_slots_[3] = {metatile_slots_[2].tile, !metatile_slots_[2].h_flip,
+                          metatile_slots_[2].v_flip};
+    metatile_hash_ = 0;
+  }
+  HOVER_HINT("Mirror left tiles horizontally onto right tiles");
+  ImGui::SameLine();
+  ImGui::Checkbox("Seams", &metatile_show_seams_);
+
+  const char* slot_names[4] = {"TL", "TR", "BL", "BR"};
+  for (int i = 0; i < 4; ++i) {
+    gui::IdScope slot_scope(i);
+    if (i % 2 == 1)
+      ImGui::SameLine();
+    ImGui::BeginGroup();
+    ImGui::SetNextItemWidth(52.0f);
+    if (ImGui::InputInt(slot_names[i], &metatile_slots_[i].tile, 0, 0)) {
+      metatile_slots_[i].tile = std::clamp(metatile_slots_[i].tile, 0, 63);
+      metatile_hash_ = 0;
+    }
+    ImGui::SameLine(0.0f, 2.0f);
+    if (ImGui::Checkbox("H", &metatile_slots_[i].h_flip))
+      metatile_hash_ = 0;
+    ImGui::SameLine(0.0f, 2.0f);
+    if (ImGui::Checkbox("V", &metatile_slots_[i].v_flip))
+      metatile_hash_ = 0;
+    ImGui::EndGroup();
+  }
+  ImGui::SetNextItemWidth(120.0f);
+  ImGui::SliderFloat("Zoom##Metatile", &metatile_zoom_, 4.0f, 12.0f, "%.0fx");
+
+  // Resolve source 128x32 pixels and 16-color RGBA palette.
+  std::vector<uint8_t> src_pixels;
+  std::array<SDL_Color, 16> pal{};
+  for (int i = 0; i < 16; ++i) {
+    const Uint8 g = static_cast<Uint8>(i * 17);
+    pal[i] = {g, g, g, static_cast<Uint8>(i == 0 ? 0 : 255)};
+  }
+  if (scratch) {
+    src_pixels = scratch->pixels;
+    for (int i = 0; i < 16; ++i) {
+      const uint16_t c = scratch->palette[i];
+      pal[i] = {static_cast<Uint8>((c & 31) * 255 / 31),
+                static_cast<Uint8>(((c >> 5) & 31) * 255 / 31),
+                static_cast<Uint8>(((c >> 10) & 31) * 255 / 31),
+                static_cast<Uint8>(i == 0 ? 0 : 255)};
+    }
+  } else {
+    const auto& sheets = gfx::Arena::Get().gfx_sheets();
+    if (state_->current_sheet_id >= sheets.size() ||
+        !sheets[state_->current_sheet_id].is_active()) {
+      ImGui::TextDisabled("Select an active sheet to preview 2x2 assembly.");
+      return;
+    }
+    const auto& sheet_bmp = sheets[state_->current_sheet_id];
+    src_pixels = sheet_bmp.vector();
+    if (const auto* target = state_->SourceTarget()) {
+      for (size_t i = 0; i < target->palette.size() && i < 16; ++i) {
+        const auto rgb = target->palette[i].rgb();
+        pal[i] = {static_cast<Uint8>(rgb.x), static_cast<Uint8>(rgb.y),
+                  static_cast<Uint8>(rgb.z),
+                  static_cast<Uint8>(i == 0 ? 0 : 255)};
+      }
+    } else if (const auto* surf_pal =
+                   platform::GetSurfacePalette(sheet_bmp.surface())) {
+      for (int i = 0; i < surf_pal->ncolors && i < 16; ++i) {
+        pal[i] = surf_pal->colors[i];
+        pal[i].a = static_cast<Uint8>(i == 0 ? 0 : 255);
+      }
+    }
+  }
+  if (src_pixels.size() < 128u * 32u)
+    return;
+
+  uint64_t hash = 1469598103934665603ULL;
+  for (const auto& slot : metatile_slots_) {
+    hash = (hash ^ static_cast<uint64_t>(slot.tile)) * 1099511628211ULL;
+    hash =
+        (hash ^ static_cast<uint64_t>(slot.h_flip ? 1 : 0)) * 1099511628211ULL;
+    hash =
+        (hash ^ static_cast<uint64_t>(slot.v_flip ? 2 : 0)) * 1099511628211ULL;
+  }
+  for (const auto& c : pal) {
+    hash = (hash ^ c.r ^ (static_cast<uint64_t>(c.g) << 8) ^
+            (static_cast<uint64_t>(c.b) << 16)) *
+           1099511628211ULL;
+  }
+  usage_preview::PreviewImage img;
+  img.width = 16;
+  img.height = 16;
+  img.format = usage_preview::PreviewImage::Format::kRgba;
+  img.pixels.assign(16 * 16 * 4, 0);
+  for (int q = 0; q < 4; ++q) {
+    const auto& slot = metatile_slots_[q];
+    const int tile_x = (slot.tile % 16) * 8;
+    const int tile_y = (slot.tile / 16) * 8;
+    const int dst_ox = (q % 2) * 8;
+    const int dst_oy = (q / 2) * 8;
+    for (int py = 0; py < 8; ++py) {
+      const int sy = tile_y + (slot.v_flip ? (7 - py) : py);
+      for (int px = 0; px < 8; ++px) {
+        const int sx = tile_x + (slot.h_flip ? (7 - px) : px);
+        const uint8_t idx = src_pixels[sy * 128 + sx] & 0x0F;
+        hash = (hash ^ idx) * 1099511628211ULL;
+        const SDL_Color c = pal[idx];
+        const size_t out = ((dst_oy + py) * 16 + (dst_ox + px)) * 4;
+        img.pixels[out + 0] = c.r;
+        img.pixels[out + 1] = c.g;
+        img.pixels[out + 2] = c.b;
+        img.pixels[out + 3] = c.a;
+      }
+    }
+  }
+  if (hash != metatile_hash_ || !metatile_bitmap_.is_active()) {
+    metatile_hash_ = hash;
+    ShowImage(metatile_bitmap_, img);
+  }
+  if (!metatile_bitmap_.is_active())
+    return;
+
+  const float size = 16.0f * metatile_zoom_;
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  auto* dl = ImGui::GetWindowDrawList();
+  // Checkerboard backdrop for transparent index 0.
+  const float cell = std::max(4.0f, metatile_zoom_);
+  for (float y = 0; y < size; y += cell) {
+    for (float x = 0; x < size; x += cell) {
+      const bool light =
+          ((static_cast<int>(x / cell) + static_cast<int>(y / cell)) % 2) == 0;
+      dl->AddRectFilled(
+          ImVec2(origin.x + x, origin.y + y),
+          ImVec2(origin.x + std::min(x + cell, size),
+                 origin.y + std::min(y + cell, size)),
+          light ? IM_COL32(72, 72, 78, 255) : IM_COL32(52, 52, 58, 255));
+    }
+  }
+  if (metatile_bitmap_.texture()) {
+    dl->AddImage((ImTextureID)(intptr_t)metatile_bitmap_.texture(), origin,
+                 ImVec2(origin.x + size, origin.y + size), ImVec2(0, 0),
+                 ImVec2(1, 1), IM_COL32_WHITE);
+  }
+  if (metatile_show_seams_) {
+    const float mid = size * 0.5f;
+    const ImU32 seam = IM_COL32(255, 255, 255, 110);
+    dl->AddLine(ImVec2(origin.x + mid, origin.y),
+                ImVec2(origin.x + mid, origin.y + size), seam, 1.0f);
+    dl->AddLine(ImVec2(origin.x, origin.y + mid),
+                ImVec2(origin.x + size, origin.y + mid), seam, 1.0f);
+  }
+  dl->AddRect(origin, ImVec2(origin.x + size, origin.y + size),
+              IM_COL32(180, 180, 190, 200), 0.0f, 1.0f);
+  ImGui::Dummy(ImVec2(size, size));
 }
 
 }  // namespace yaze::editor

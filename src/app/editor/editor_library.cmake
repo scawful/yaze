@@ -128,6 +128,7 @@ set(
   app/editor/graphics/graphics_save_plan.cc
   app/editor/graphics/graphics_sheet_sync.cc
   app/editor/graphics/graphics_palette_preview.cc
+  app/editor/graphics/graphics_usage_palette.cc
   app/editor/graphics/graphics_edit_context.cc
   app/editor/graphics/palette_pixel_command.cc
   app/editor/graphics/palette_reorder_control.cc

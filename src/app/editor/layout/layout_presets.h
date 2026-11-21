@@ -204,6 +204,10 @@ class LayoutPresets {
         "graphics.link_sprite_editor";
     static constexpr const char* kGraphicsPaletteControls =
         "graphics.palette_controls";
+    static constexpr const char* kGraphicsUsagePreview =
+        "graphics.usage_preview";
+    static constexpr const char* kGraphicsScratch = "graphics.scratch";
+    static constexpr const char* kGraphicsImageImport = "graphics.image_import";
     static constexpr const char* kGraphicsGfxGroupEditor =
         "graphics.gfx_group_editor";
     static constexpr const char* kGraphicsPalettesetEditor =

@@ -45,6 +45,8 @@ class GfxGroupEditor {
   void DrawRoomsetViewer();
   void DrawSpritesetViewer(bool sheet_only = false);
   void DrawPaletteControls();
+  // Scrollable overview of every blockset / roomset / spriteset row.
+  void DrawGroupsMatrix();
 
   void SetSelectedBlockset(uint8_t blockset) {
     Ws().selected_blockset = blockset;

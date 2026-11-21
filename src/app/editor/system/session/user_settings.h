@@ -230,11 +230,13 @@ class UserSettings {
   // must not assume every revision requires rebuilding the whole workspace.
   bool ApplyPanelLayoutDefaultsRevision(int target_revision);
 
-  static constexpr int kLatestPanelLayoutDefaultsRevision = 30;
+  static constexpr int kLatestPanelLayoutDefaultsRevision = 32;
   // Revisions through 21, and 27, changed whole-workspace arrangements.
   // Revision 27 rebuilds once so the overworld map keeps its height: Tile16
   // and area graphics share the right column, and nothing starts on the bottom.
   // Revisions 22-26 and 28-30 are targeted preference migrations.
+  // Revision 31 opens Graphics workbench docks (palette, usage, scratch).
+  // Revision 32 retires the duplicate graphics.catalog dock twin.
   static constexpr int kLastWorkspaceResetPanelLayoutDefaultsRevision = 27;
 
   Preferences& prefs() { return prefs_; }

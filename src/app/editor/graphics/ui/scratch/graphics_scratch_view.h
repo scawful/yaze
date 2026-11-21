@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 
@@ -37,13 +38,19 @@ class GraphicsScratchView : public WindowContent {
   std::string GetIcon() const override { return ICON_MD_BRUSH; }
   std::string GetEditorCategory() const override { return "Graphics"; }
   WindowPresentationPolicy GetPresentationPolicy() const override {
-    return WindowPresentationPolicy::OptionalPopOut();
+    return WindowPresentationPolicy::CoreWorkspace();
   }
   int GetPriority() const override { return 28; }
   float GetPreferredWidth() const override { return 650; }
   void Draw(bool* p_open) override;
   bool HasPendingChanges() const { return dirty_ || stroke_.has_value(); }
   bool HasActiveStroke() const { return stroke_.has_value(); }
+  uint64_t selected_id() const { return selected_id_; }
+  uint64_t revision() const { return revision_; }
+  bool IsAssetDirty(uint64_t asset_id) const {
+    return dirty_asset_ids_.count(asset_id) > 0 ||
+           (stroke_.has_value() && stroke_asset_id_ == asset_id);
+  }
   absl::Status Flush();
   void FinishGesture();
   // Runtime-only link between a scratch asset and a custom graphics manifest
@@ -62,6 +69,11 @@ class GraphicsScratchView : public WindowContent {
 
   // These commands are shared by the toolbar and future source navigation.
   absl::Status CaptureSheet();
+  absl::Status CreateBlankAsset(const std::string& name, int bpp,
+                                const std::array<uint16_t, 16>& palette,
+                                const std::string& source = "New blank");
+  absl::Status DuplicateSelected();
+  absl::Status RenameSelected(const std::string& new_name);
   absl::Status ImportBin(const std::string& path, int bpp, size_t offset,
                          const gfx::SnesPalette& palette = {});
   // Imports (or selects) a custom manifest page, loads its companion BGR555
@@ -72,15 +84,30 @@ class GraphicsScratchView : public WindowContent {
   // Exports the bound page back to its `.bin` container atomically and runs
   // the asset's sync command asynchronously via BackgroundCommandTask.
   absl::Status SaveAndSyncSelected();
+  absl::Status SaveAndSyncAsset(uint64_t asset_id);
   BackgroundCommandTask::Snapshot GetSyncSnapshot() const {
     return sync_task_.GetSnapshot();
   }
+  const std::string& sync_asset_label() const { return sync_asset_label_; }
+  void CancelSync() { sync_task_.Cancel(); }
   absl::Status WaitForSync() { return sync_task_.Wait(); }
   const CustomSheetBinding* SelectedBinding() const;
+  const CustomSheetBinding* BindingFor(uint64_t asset_id) const;
+  GraphicsScratchAsset* AssetById(uint64_t asset_id);
+  const GraphicsScratchAsset* AssetById(uint64_t asset_id) const;
+  bool SelectAsset(uint64_t asset_id);
+  bool IsColorAllowedForAsset(uint64_t asset_id, int index) const;
   bool IsColorAllowedForSelected(int index) const;
   absl::Status PaintSelectedPixel(int x, int y, int color_index);
+  // External stroke bridge for unified PixelEditorPanel editing of 2/3/4bpp
+  // scratch and custom manifest assets (single undo step per gesture).
+  absl::Status BeginExternalStroke(uint64_t asset_id);
+  void NotifyAssetPixelsMutated(uint64_t asset_id);
+  void EndExternalStroke();
   absl::Status ApplyToSheet();
+  absl::Status ApplyAssetToSheet(uint64_t asset_id);
   absl::Status ExportBin(const std::string& path);
+  absl::Status ExportAssetBin(uint64_t asset_id, const std::string& path);
   // One Undo step covers every affected asset; a no-op adds no history.
   absl::Status SwapColorIds(const std::vector<ScratchColorIdTarget>& targets,
                             const ColorIdPermutation& permutation);
@@ -88,6 +115,9 @@ class GraphicsScratchView : public WindowContent {
   // Binds a captured source pose to the currently imported asset, never another
   // library selection. The callback must own its captured input values.
   void SetAssociatedPreview(std::string label, ScratchPreviewCallback callback);
+  void SetOpenInPixelEditorCallback(std::function<void(uint64_t)> callback) {
+    open_in_pixel_editor_ = std::move(callback);
+  }
   void SetApplyValidator(std::function<absl::Status(uint16_t)> validator) {
     apply_validator_ = std::move(validator);
   }
@@ -97,25 +127,43 @@ class GraphicsScratchView : public WindowContent {
   }
 
  private:
+  struct CachedAssetBitmap {
+    uint64_t hash = 0;
+    gfx::Bitmap bitmap;
+  };
   class LibraryEdit;
   void Load();
-  absl::Status Record(GraphicsScratchLibrary before);
+  absl::Status Record(GraphicsScratchLibrary before,
+                      uint64_t modified_asset_id = 0);
   absl::Status PrepareCommand();
   void RefreshPublishedBaselines();
   void SetStatus(absl::Status status);
+  void SyncRenameBuffer();
+  void DrawAssetLibrary(bool compact_stacked);
+  void DrawSelectedAsset();
+  void DrawAdvanced();
   void DrawPixels(GraphicsScratchAsset& asset);
   void DrawCustomSheetControls(const GraphicsScratchAsset& asset);
   void DrawColorIdSwap(const GraphicsScratchAsset& selected);
   void DrawAssociatedPreview();
+  void DrawAssetThumb(const GraphicsScratchAsset& asset, float width,
+                      float height);
+  gfx::Bitmap* EnsureAssetBitmap(const GraphicsScratchAsset& asset);
+  void RetireUnusedAssetBitmaps();
+  void AcceptSheetDrops();
   GraphicsScratchAsset* Selected();
   const GraphicsScratchAsset* Selected() const;
-  const CustomSheetBinding* BindingFor(uint64_t asset_id) const;
   void EnsureSelectedColorAllowed(const GraphicsScratchAsset& asset);
   GraphicsEditorState* state_;
   UndoManager* history_;
   GraphicsScratchLibrary library_;
   std::optional<GraphicsScratchLibrary> stroke_;
+  uint64_t stroke_asset_id_ = 0;
+  bool external_stroke_active_ = false;
   uint64_t selected_id_ = 0;
+  uint64_t rename_asset_id_ = 0;
+  uint64_t revision_ = 1;
+  std::set<uint64_t> dirty_asset_ids_;
   std::string path_;
   std::string loaded_bytes_;
   bool existed_ = false;
@@ -123,6 +171,7 @@ class GraphicsScratchView : public WindowContent {
   bool dirty_ = false;
   std::string error_;
   std::string asset_name_ = "Untitled sheet";
+  std::string rename_buffer_;
   std::string bin_path_;
   int bpp_ = 4;
   int bin_offset_ = 0;
@@ -134,8 +183,10 @@ class GraphicsScratchView : public WindowContent {
   bool show_grid_8x8_ = true;
   bool show_grid_16x16_ = true;
   std::map<uint64_t, CustomSheetBinding> custom_bindings_;
+  std::map<uint64_t, CachedAssetBitmap> asset_bitmaps_;
   BackgroundCommandTask sync_task_;
   std::string sync_asset_label_;
+  std::function<void(uint64_t)> open_in_pixel_editor_;
   std::function<absl::Status(uint16_t)> apply_validator_;
   std::function<absl::Status(const std::string&)> export_validator_;
   ScratchPreviewCallback preview_callback_;
@@ -163,7 +214,7 @@ class GraphicsScratchWindow : public WindowContent {
   std::string GetIcon() const override { return ICON_MD_BRUSH; }
   std::string GetEditorCategory() const override { return "Graphics"; }
   WindowPresentationPolicy GetPresentationPolicy() const override {
-    return WindowPresentationPolicy::OptionalPopOut();
+    return WindowPresentationPolicy::CoreWorkspace();
   }
   int GetPriority() const override { return 28; }
   float GetPreferredWidth() const override { return 650; }

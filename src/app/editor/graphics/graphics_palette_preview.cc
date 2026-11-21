@@ -25,17 +25,37 @@ absl::StatusOr<GraphicsPalettePreview> ResolveGraphicsPreviewPalette(
   if (selection.row < 0 || selection.row >= rows) {
     return absl::InvalidArgumentError("Preview palette row is unavailable");
   }
-  const size_t offset = selection.row * layout.colors_per_row +
-                        (layout.has_explicit_transparent ? 1 : 0);
-  const size_t length = std::min<size_t>(
-      7, std::min<size_t>(
-             layout.colors_per_row - (layout.has_explicit_transparent ? 1 : 0),
-             palette.size() - offset));
+  if (selection.half_offset != 0 && selection.half_offset != 8) {
+    return absl::InvalidArgumentError(
+        "Preview palette half must be LOW (0) or HIGH (8)");
+  }
+
+  // 16-color CGRAM rows (dungeon_main / HUD-like): 3bpp sheets take either the
+  // LOW half (0-7) or HIGH half (8-15). Index 0 stays transparent.
+  const bool cgram16 = layout.colors_per_row >= 15;
   std::vector<gfx::SnesColor> colors(8, gfx::SnesColor(uint16_t{0}));
   colors[0].set_transparent(true);
-  for (size_t i = 0; i < length; ++i) {
-    colors[i + 1] = palette[offset + i];
-    colors[i + 1].set_transparent(false);
+  if (cgram16) {
+    const size_t base = static_cast<size_t>(selection.row) * 16u +
+                        static_cast<size_t>(selection.half_offset);
+    for (size_t i = 1; i < 8; ++i) {
+      const size_t src = base + i;
+      if (src >= palette.size())
+        break;
+      colors[i] = palette[src];
+      colors[i].set_transparent(false);
+    }
+  } else {
+    const size_t offset = selection.row * layout.colors_per_row +
+                          (layout.has_explicit_transparent ? 1 : 0);
+    const size_t length = std::min<size_t>(
+        7, std::min<size_t>(layout.colors_per_row -
+                                (layout.has_explicit_transparent ? 1 : 0),
+                            palette.size() - offset));
+    for (size_t i = 0; i < length; ++i) {
+      colors[i + 1] = palette[offset + i];
+      colors[i + 1].set_transparent(false);
+    }
   }
   return GraphicsPalettePreview{gfx::SnesPalette(colors),
                                 static_cast<int>(group->size()), rows};

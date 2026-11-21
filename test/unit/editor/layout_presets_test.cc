@@ -93,6 +93,32 @@ TEST(LayoutPresetsTest, OverworldDefaultUsesMinimalWorkbenchArrangement) {
   }
 }
 
+TEST(LayoutPresetsTest, GraphicsDefaultWorkbenchOmitsCatalogDock) {
+  auto preset = LayoutPresets::GetDefaultPreset(EditorType::kGraphics);
+
+  EXPECT_EQ(preset.name, "Graphics Default");
+  EXPECT_EQ(preset.default_visible_panels.size(), 3u);
+  EXPECT_TRUE(ContainsPanel(preset.default_visible_panels,
+                            LayoutPresets::Panels::kGraphicsSheetBrowser));
+  EXPECT_TRUE(ContainsPanel(preset.default_visible_panels,
+                            LayoutPresets::Panels::kGraphicsSheetEditor));
+  EXPECT_TRUE(ContainsPanel(preset.default_visible_panels,
+                            LayoutPresets::Panels::kGraphicsScratch));
+  EXPECT_TRUE(ContainsPanel(preset.optional_panels,
+                            LayoutPresets::Panels::kGraphicsPaletteControls));
+  EXPECT_TRUE(ContainsPanel(preset.optional_panels,
+                            LayoutPresets::Panels::kGraphicsUsagePreview));
+  EXPECT_FALSE(
+      ContainsPanel(preset.default_visible_panels, "graphics.catalog"));
+  EXPECT_FALSE(ContainsPanel(preset.optional_panels, "graphics.catalog"));
+  EXPECT_EQ(preset.panel_positions.count("graphics.catalog"), 0u);
+
+  auto scratch_pos =
+      preset.panel_positions.find(LayoutPresets::Panels::kGraphicsScratch);
+  ASSERT_NE(scratch_pos, preset.panel_positions.end());
+  EXPECT_EQ(scratch_pos->second, DockPosition::RightBottom);
+}
+
 TEST(LayoutPresetsTest, Tile16EditorHasUsableFirstUseSizeButIsOptional) {
   Tile16EditorView view;
 

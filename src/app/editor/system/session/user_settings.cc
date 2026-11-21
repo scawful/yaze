@@ -2007,6 +2007,34 @@ bool UserSettings::ApplyPanelLayoutDefaultsRevision(int target_revision) {
     applied = true;
   }
 
+  // Revision 31 opens the Graphics workbench Scratch staging shelf alongside
+  // Sheet Browser and Pixel Editor. Leave empty fresh state untouched so
+  // LayoutPresets owns first-run defaults.
+  if (prefs_.panel_layout_defaults_revision < 31 && target_revision >= 31) {
+    auto graphics = prefs_.panel_visibility_state.find("Graphics");
+    if (graphics != prefs_.panel_visibility_state.end()) {
+      graphics->second["graphics.sheet_browser_v2"] = true;
+      graphics->second["graphics.pixel_editor"] = true;
+      graphics->second["graphics.scratch"] = true;
+    }
+    prefs_.panel_layout_defaults_revision = 31;
+    applied = true;
+  }
+
+  // Revision 32 retires the short-lived graphics.catalog dock twin. Catalog
+  // lives under Sheet Browser Details; keep the three default Graphics docks.
+  if (prefs_.panel_layout_defaults_revision < 32 && target_revision >= 32) {
+    auto graphics = prefs_.panel_visibility_state.find("Graphics");
+    if (graphics != prefs_.panel_visibility_state.end()) {
+      graphics->second["graphics.catalog"] = false;
+      graphics->second["graphics.sheet_browser_v2"] = true;
+      graphics->second["graphics.pixel_editor"] = true;
+      graphics->second["graphics.scratch"] = true;
+    }
+    prefs_.panel_layout_defaults_revision = 32;
+    applied = true;
+  }
+
   return applied;
 }
 

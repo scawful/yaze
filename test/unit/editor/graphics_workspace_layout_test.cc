@@ -627,7 +627,11 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   Click("Details", frame);
   EXPECT_NE(ActiveChild("##SheetDetails"), nullptr);
   EXPECT_EQ(ActiveChild("##SheetGridChild"), nullptr);
-  Click("PNG", frame);
+  // Peer PNG/Catalog tabs are retired; both live under Details.
+  EXPECT_FALSE(FindWidget("PNG"));
+  Click("Catalog", frame);
+  EXPECT_NE(ActiveChild("##CatalogTileTransfer"), nullptr);
+  Click("PNG export and import", frame);
   EXPECT_NE(ActiveChild("##SheetTransfer"), nullptr);
   Click("Sheets", frame);
   Click("Sheet filters", frame);

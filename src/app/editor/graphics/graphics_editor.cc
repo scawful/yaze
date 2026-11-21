@@ -1,6 +1,7 @@
 // Related header
 #include "graphics_editor.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
+#include "app/editor/graphics/graphics_usage_palette.h"
 #include "app/editor/graphics/palette_pixel_command.h"
 #include "util/i18n/tr.h"
 
@@ -187,10 +188,6 @@ void GraphicsEditor::Initialize() {
   };
   pixel_editor_panel_->SetHistoryCallbacks([this] { return Undo(); },
                                            [this] { return Redo(); });
-  pixel_editor_panel_->SetScratchCallback([this] {
-    FinishPixelGesture();
-    dependencies_.window_manager->OpenWindow("graphics.scratch");
-  });
   pixel_editor_panel_->SetPaletteReorderCallback(
       [this](const std::vector<size_t>& targets,
              const PalettePermutation& permutation) {
@@ -207,6 +204,15 @@ void GraphicsEditor::Initialize() {
           workspace->OpenWindow("graphics.sheet_browser_v2");
         else
           workspace->CloseWindow("graphics.sheet_browser_v2");
+      });
+  pixel_editor_panel_->SetWorkbenchPanelCallbacks(
+      [this](const char* id) { return IsWorkbenchPanelOpen(id); },
+      [this](const char* id) { ToggleWorkbenchPanel(id); });
+  pixel_editor_panel_->SetInventoryGetter(
+      [this]() -> const std::optional<zelda3::GfxSheetInventory>& {
+        static const std::optional<zelda3::GfxSheetInventory> kEmpty;
+        return sheet_browser_panel_ ? sheet_browser_panel_->inventory()
+                                    : kEmpty;
       });
   palette_controls_panel_ = std::make_unique<PaletteControlsPanel>(&state_);
   image_import_view_ =
@@ -252,6 +258,18 @@ void GraphicsEditor::Initialize() {
   if (!scratch_view_)
     scratch_view_ =
         std::make_unique<GraphicsScratchView>(&state_, &undo_manager_);
+  pixel_editor_panel_->SetScratchView(scratch_view_.get());
+  usage_preview_view_->SetScratchAssetProvider(
+      [this](uint64_t id) -> const GraphicsScratchAsset* {
+        return scratch_view_ ? scratch_view_->AssetById(id) : nullptr;
+      });
+  scratch_view_->SetOpenInPixelEditorCallback([this](uint64_t asset_id) {
+    FinishPixelGesture();
+    state_.OpenScratchAssetInPixelEditor(asset_id);
+    if (dependencies_.window_manager) {
+      dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
+    }
+  });
   scratch_view_->SetApplyValidator([this](uint16_t sheet) -> absl::Status {
     if (const auto* current = project()) {
       ASSIGN_OR_RETURN(auto policy, core::BuildGfxSheetWritePolicy(*current));
@@ -598,10 +616,14 @@ absl::Status GraphicsEditor::OpenCustomSheetPage(
   if (!scratch_view_) {
     scratch_view_ =
         std::make_unique<GraphicsScratchView>(&state_, &undo_manager_);
+    if (pixel_editor_panel_)
+      pixel_editor_panel_->SetScratchView(scratch_view_.get());
   }
   RETURN_IF_ERROR(
       scratch_view_->OpenCustomSheetPage(manifest, asset, page_index));
+  state_.OpenScratchAssetInPixelEditor(scratch_view_->selected_id());
   if (dependencies_.window_manager != nullptr) {
+    dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
     dependencies_.window_manager->OpenWindow("graphics.scratch");
   }
   return absl::OkStatus();
@@ -1729,6 +1751,65 @@ void GraphicsEditor::SelectSheet(uint16_t sheet_id) {
   }
   state_.SelectSheet(sheet_id);
   state_.requested_sheet_tab = sheet_id;
+  if (sheet_browser_panel_) {
+    ApplyUsageDefaultPaletteIfNeeded(state_, sheet_id,
+                                     sheet_browser_panel_->inventory())
+        .IgnoreError();
+  }
+}
+
+void GraphicsEditor::DrawEmbeddedPixelSurface() {
+  if (pixel_editor_panel_)
+    pixel_editor_panel_->DrawEmbeddedSurface();
+}
+
+void GraphicsEditor::DrawEmbeddedPaletteRail() {
+  if (palette_controls_panel_)
+    palette_controls_panel_->Update().IgnoreError();
+}
+
+void GraphicsEditor::DrawEmbeddedPreview() {
+  if (!usage_preview_view_)
+    return;
+  const auto* current_project = project();
+  usage_preview_view_->SetHackName(
+      current_project != nullptr
+          ? std::string(current_project->hack_manifest.hack_name())
+          : std::string());
+  usage_preview_view_->DrawCompact();
+}
+
+void GraphicsEditor::CaptureSelectionToScratch() {
+  FinishPixelGesture();
+  if (!scratch_view_)
+    return;
+  const auto status = scratch_view_->CaptureSheet();
+  if (status.ok()) {
+    state_.OpenScratchAssetInPixelEditor(scratch_view_->selected_id());
+  }
+  if (dependencies_.window_manager) {
+    dependencies_.window_manager->OpenWindow("graphics.scratch");
+    dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
+  }
+}
+
+void GraphicsEditor::ToggleWorkbenchPanel(const char* window_id) {
+  if (!dependencies_.window_manager || window_id == nullptr)
+    return;
+  if (dependencies_.window_manager->IsWindowOpen(window_id))
+    dependencies_.window_manager->CloseWindow(window_id);
+  else
+    dependencies_.window_manager->OpenWindow(window_id);
+}
+
+bool GraphicsEditor::IsWorkbenchPanelOpen(const char* window_id) const {
+  return dependencies_.window_manager && window_id != nullptr &&
+         dependencies_.window_manager->IsWindowOpen(window_id);
+}
+
+void GraphicsEditor::OpenNewGraphicModal() {
+  if (pixel_editor_panel_)
+    pixel_editor_panel_->OpenNewGraphicModal();
 }
 
 absl::Status GraphicsEditor::OpenInContext(GraphicsEditContext context) {

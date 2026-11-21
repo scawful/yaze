@@ -46,6 +46,9 @@ const std::vector<PanelAdmissionEntry> kFirstClassAllowlist = {
     {"graphics.sheet_browser_v2",
      "Sheet list that selects what the pixel editor edits."},
     {"graphics.pixel_editor", "Primary graphics sheet editing surface."},
+    {"graphics.scratch",
+     "Scratch staging shelf for detached 2/3/4bpp sheets, custom manifest "
+     "assets, and drag-and-drop capture beside the pixel canvas."},
 
     // Palette
     {"palette.control_panel",

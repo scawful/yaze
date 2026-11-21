@@ -20,6 +20,8 @@ constexpr const char* kDragPayloadSprite = "YAZE_SPRITE";
 constexpr const char* kDragPayloadPalette = "YAZE_PALETTE";
 constexpr const char* kDragPayloadRoomObject = "YAZE_ROOM_OBJ";
 constexpr const char* kDragPayloadPanel = "YAZE_PANEL";
+constexpr const char* kDragPayloadGfxSheet = "YAZE_GFX_SHEET";
+constexpr const char* kDragPayloadGfxTile = "YAZE_GFX_TILE";
 
 // ============================================================================
 // Payload structs
@@ -54,6 +56,17 @@ struct RoomObjectDragPayload {
 // through ImGui's raw-memory drag-drop.
 struct PanelDragPayload {
   char panel_id[128] = {};
+};
+
+// Graphics sheet capture for Scratch / Catalog transfer.
+struct GfxSheetDragPayload {
+  uint16_t sheet_id = 0;
+};
+
+// One 8x8 tile within a graphics sheet (tile_index = y/8*16 + x/8).
+struct GfxTileDragPayload {
+  uint16_t sheet_id = 0;
+  uint16_t tile_index = 0;
 };
 
 // ============================================================================
@@ -118,6 +131,28 @@ inline bool BeginPanelDragSource(const char* panel_id,
     }
     ImGui::SetDragDropPayload(kDragPayloadPanel, &payload, sizeof(payload));
     ImGui::TextUnformatted(preview_label != nullptr ? preview_label : panel_id);
+    ImGui::EndDragDropSource();
+    return true;
+  }
+  return false;
+}
+
+inline bool BeginGfxSheetDragSource(uint16_t sheet_id) {
+  if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+    GfxSheetDragPayload payload{sheet_id};
+    ImGui::SetDragDropPayload(kDragPayloadGfxSheet, &payload, sizeof(payload));
+    ImGui::Text(tr("Sheet 0x%02X"), sheet_id);
+    ImGui::EndDragDropSource();
+    return true;
+  }
+  return false;
+}
+
+inline bool BeginGfxTileDragSource(uint16_t sheet_id, uint16_t tile_index) {
+  if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+    GfxTileDragPayload payload{sheet_id, tile_index};
+    ImGui::SetDragDropPayload(kDragPayloadGfxTile, &payload, sizeof(payload));
+    ImGui::Text(tr("Sheet 0x%02X tile %d"), sheet_id, tile_index);
     ImGui::EndDragDropSource();
     return true;
   }
@@ -190,6 +225,32 @@ inline bool AcceptPanelDropWithinTarget(PanelDragPayload* out) {
           ImGui::AcceptDragDropPayload(kDragPayloadPanel)) {
     *out = *static_cast<const PanelDragPayload*>(payload->Data);
     return true;
+  }
+  return false;
+}
+
+inline bool AcceptGfxSheetDrop(GfxSheetDragPayload* out) {
+  if (ImGui::BeginDragDropTarget()) {
+    if (const ImGuiPayload* payload =
+            ImGui::AcceptDragDropPayload(kDragPayloadGfxSheet)) {
+      *out = *static_cast<const GfxSheetDragPayload*>(payload->Data);
+      ImGui::EndDragDropTarget();
+      return true;
+    }
+    ImGui::EndDragDropTarget();
+  }
+  return false;
+}
+
+inline bool AcceptGfxTileDrop(GfxTileDragPayload* out) {
+  if (ImGui::BeginDragDropTarget()) {
+    if (const ImGuiPayload* payload =
+            ImGui::AcceptDragDropPayload(kDragPayloadGfxTile)) {
+      *out = *static_cast<const GfxTileDragPayload*>(payload->Data);
+      ImGui::EndDragDropTarget();
+      return true;
+    }
+    ImGui::EndDragDropTarget();
   }
   return false;
 }

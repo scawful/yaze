@@ -8,11 +8,23 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
+#include "app/editor/graphics/pixel_editor_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "gtest/gtest.h"
 #include "zelda3/game_data.h"
 
 namespace yaze::editor {
+class PixelEditorPanelTestPeer {
+ public:
+  static void BeginStroke(PixelEditorPanel& panel) { panel.BeginStroke(); }
+  static void EndStroke(PixelEditorPanel& panel) { panel.EndStroke(); }
+  static void Pencil(PixelEditorPanel& panel, int x, int y) {
+    panel.ApplyPencil(x, y);
+  }
+  static void Fill(PixelEditorPanel& panel, int x, int y) {
+    panel.ApplyFill(x, y);
+  }
+};
 namespace {
 
 TEST(GraphicsScratchAssetTest, DecodesSnesPlanesAndTileRows) {
@@ -428,6 +440,74 @@ TEST_F(GraphicsScratchFileTest,
   std::ifstream marker(folder_ / "synced.txt");
   std::string marker_text((std::istreambuf_iterator<char>(marker)), {});
   EXPECT_EQ(marker_text, "demo_sprite");
+}
+
+TEST_F(GraphicsScratchFileTest,
+       PerAssetDirtyDuplicateRenameAndUnified4BppPixelEditorTools) {
+  GraphicsScratchView view(&state_, &history_, path_.string());
+  std::array<uint16_t, 16> pal{};
+  for (int i = 0; i < 16; ++i)
+    pal[i] = static_cast<uint16_t>(i * 0x0421);
+
+  ASSERT_TRUE(view.CreateBlankAsset("Hero Mask", 4, pal).ok());
+  const uint64_t id1 = view.selected_id();
+  EXPECT_FALSE(view.IsAssetDirty(id1));  // Flushed cleanly after Record.
+
+  // Auto-named Duplicate generates unique copy names cleanly.
+  ASSERT_TRUE(view.DuplicateSelected().ok());
+  const uint64_t id2 = view.selected_id();
+  ASSERT_NE(id1, id2);
+  EXPECT_EQ(view.AssetById(id2)->name, "Hero Mask copy");
+
+  ASSERT_TRUE(view.SelectAsset(id1));
+  ASSERT_TRUE(view.DuplicateSelected().ok());
+  const uint64_t id3 = view.selected_id();
+  EXPECT_EQ(view.AssetById(id3)->name, "Hero Mask copy 2");
+
+  ASSERT_TRUE(view.RenameSelected("Farore Side").ok());
+  EXPECT_EQ(view.AssetById(id3)->name, "Farore Side");
+
+  // Open asset 1 in unified PixelEditorPanel and verify 4BPP painting,
+  // Mirror-X symmetry, Flip H, Rotate 90 CW, Nudge, per-asset dirty tracking,
+  // and single-stroke Undo.
+  PixelEditorPanel pixel(&state_, nullptr, &history_);
+  pixel.SetScratchView(&view);
+  state_.OpenScratchAssetInPixelEditor(id1);
+  state_.current_color_index = 14;  // > 7 requires true 4bpp!
+  state_.symmetry_mode = PixelSymmetryMode::kMirrorX;
+  state_.symmetry_scope = PixelSymmetryScope::kTile8x8;
+
+  PixelEditorPanelTestPeer::BeginStroke(pixel);
+  PixelEditorPanelTestPeer::Pencil(pixel, 1, 2);
+  EXPECT_TRUE(view.IsAssetDirty(id1));
+  EXPECT_FALSE(view.IsAssetDirty(id2));
+  PixelEditorPanelTestPeer::EndStroke(pixel);
+
+  const auto* asset1 = view.AssetById(id1);
+  ASSERT_NE(asset1, nullptr);
+  EXPECT_EQ(asset1->pixels[2 * 128 + 1], 14);
+  EXPECT_EQ(asset1->pixels[2 * 128 + 6], 14);  // Mirror X inside 8x8 tile.
+
+  // Select top-left 8x8 tile, rotate 90° CW: (1,2) -> (5,1), (6,2) -> (5,6).
+  state_.symmetry_mode = PixelSymmetryMode::kNone;
+  state_.selection.x = 0;
+  state_.selection.y = 0;
+  state_.selection.width = 8;
+  state_.selection.height = 8;
+  state_.selection.is_active = true;
+  state_.selection.is_floating = false;
+  pixel.TransformRotate90CW();
+  EXPECT_EQ(view.AssetById(id1)->pixels[1 * 128 + 5], 14);
+  EXPECT_EQ(view.AssetById(id1)->pixels[6 * 128 + 5], 14);
+
+  // Nudge right by 1px: (5,1) -> (6,1).
+  pixel.TransformNudge(1, 0);
+  EXPECT_EQ(view.AssetById(id1)->pixels[1 * 128 + 6], 14);
+
+  // Undo nudge -> restores (5,1).
+  ASSERT_TRUE(history_.Undo().ok());
+  EXPECT_EQ(view.AssetById(id1)->pixels[1 * 128 + 5], 14);
+  EXPECT_EQ(view.AssetById(id1)->pixels[1 * 128 + 6], 0);
 }
 
 }  // namespace

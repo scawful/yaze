@@ -225,6 +225,18 @@ const std::vector<EditorShortcutDef> kGraphicsShortcuts = {
 
     // View toggles
     {"graphics.toggle_grid", {ImGuiMod_Ctrl, ImGuiKey_G}, "Toggle grid"},
+    {"graphics.capture_scratch",
+     {ImGuiMod_Ctrl, ImGuiKey_K},
+     "Capture sheet to Scratch"},
+    {"graphics.toggle_usage_preview",
+     {ImGuiMod_Ctrl, ImGuiKey_U},
+     "Toggle Usage Preview"},
+    {"graphics.toggle_scratch",
+     {ImGuiMod_Ctrl, ImGuiMod_Alt, ImGuiKey_K},
+     "Toggle Scratch"},
+    {"graphics.new_graphic",
+     {ImGuiMod_Ctrl, ImGuiMod_Alt, ImGuiKey_N},
+     "New Graphic"},
 };
 
 }  // namespace
@@ -744,6 +756,14 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
               graphics_editor->ZoomOut();
             } else if (id == "graphics.toggle_grid") {
               graphics_editor->ToggleGrid();
+            } else if (id == "graphics.capture_scratch") {
+              graphics_editor->CaptureSelectionToScratch();
+            } else if (id == "graphics.toggle_usage_preview") {
+              graphics_editor->ToggleWorkbenchPanel("graphics.usage_preview");
+            } else if (id == "graphics.toggle_scratch") {
+              graphics_editor->ToggleWorkbenchPanel("graphics.scratch");
+            } else if (id == "graphics.new_graphic") {
+              graphics_editor->OpenNewGraphicModal();
             }
           },
           EditorType::kGraphics);

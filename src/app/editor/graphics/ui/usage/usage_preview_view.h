@@ -3,12 +3,14 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "app/editor/graphics/graphics_editor_state.h"
+#include "app/editor/graphics/graphics_scratch_asset.h"
 #include "app/editor/graphics/usage_preview.h"
 #include "app/gfx/core/bitmap.h"
 #include "rom/rom.h"
@@ -43,8 +45,15 @@ class UsagePreviewView {
     live_overworld_provider_ = std::move(provider);
     InvalidateTables();
   }
+  using ScratchAssetProvider =
+      std::function<const GraphicsScratchAsset*(uint64_t)>;
+  void SetScratchAssetProvider(ScratchAssetProvider provider) {
+    scratch_asset_provider_ = std::move(provider);
+  }
   void Reset() { InvalidateTables(); }
   void Draw();
+  // Compact single-pane preview for EmbeddedTool hosts (no tab chrome).
+  void DrawCompact();
   // Both the inline view and Source tab use the same cache and renderer.
   void DrawSourcePreview(bool show_controls = true);
 
@@ -53,13 +62,20 @@ class UsagePreviewView {
  private:
   friend class UsagePreviewViewTestPeer;
   friend class AuthoringSaveWorkflowTestPeer;
-  enum class Mode { kRoom, kSprite, kTile16 };
+  enum class Mode { kRoom, kSprite, kTile16, kMetatile };
+
+  struct MetatileSlot {
+    int tile = 0;
+    bool h_flip = false;
+    bool v_flip = false;
+  };
 
   void EnsureTables();
   void RefreshRoomContexts();
   void DrawRoomContext(bool render_now);
   void DrawSpriteContext(bool render_now, float delta);
   void DrawTile16Context(bool render_now);
+  void DrawMetatileAssembler();
   void DrawSharedUses();
   absl::Status ScanSharedUses(const usage_preview::LiveRoomContexts& rooms);
   uint64_t SharedUsesHash(const usage_preview::LiveRoomContexts& rooms) const;
@@ -79,6 +95,10 @@ class UsagePreviewView {
 
   Mode mode_ = Mode::kRoom;
   bool live_ = true;
+  bool pin_target_ = false;
+  int pinned_room_choice_ = 0;
+  int pinned_spriteset_choice_ = 0;
+  int pinned_area_choice_ = 0;
   bool dirty_ = true;
   uint64_t last_hash_ = 0;
   double last_render_time_ = -1.0;
@@ -153,6 +173,18 @@ class UsagePreviewView {
   usage_preview::RoomUsagePreview shared_room_preview_;
   int shared_preview_room_ = -1;
   size_t shared_preview_object_ = 0;
+
+  // Live 2x2 / 16x16 metatile assembler (works for ROM sheets and 2/3/4bpp
+  // scratch/custom manifest assets).
+  ScratchAssetProvider scratch_asset_provider_;
+  std::array<MetatileSlot, 4> metatile_slots_ = {{{0, false, false},
+                                                  {1, false, false},
+                                                  {16, false, false},
+                                                  {17, false, false}}};
+  bool metatile_show_seams_ = true;
+  float metatile_zoom_ = 6.0f;
+  uint64_t metatile_hash_ = 0;
+  gfx::Bitmap metatile_bitmap_;
 };
 
 }  // namespace yaze::editor

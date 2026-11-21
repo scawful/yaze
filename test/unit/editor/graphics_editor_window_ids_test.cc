@@ -42,6 +42,9 @@ TEST(GraphicsEditorWindowIds, WrapperPanelsUseStableIds) {
 
   GraphicsImageImportPanel image_import(NoOpDraw);
   EXPECT_EQ(image_import.GetId(), "graphics.image_import");
+
+  GraphicsUsagePreviewPanel usage(NoOpDraw);
+  EXPECT_EQ(usage.GetId(), "graphics.usage_preview");
 }
 
 TEST(GraphicsEditorWindowIds, PolyhedralPanelMatchesWrapperId) {

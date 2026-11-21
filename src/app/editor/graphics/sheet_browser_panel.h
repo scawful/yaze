@@ -181,11 +181,21 @@ class SheetBrowserPanel : public WindowContent {
   gui::Canvas thumbnail_canvas_;
 
   // Search/filter state
+  enum class BrowserMode {
+    kAll = 0,
+    kUsed,
+    kUnused,
+    kModified,
+    kSourceTargets,
+  };
   char search_buffer_[16] = {0};
   int filter_min_ = 0;
   int filter_max_ = gfx::kGraphicsSheetCapacity - 1;
-  bool show_only_modified_ = false;
+  bool show_only_modified_ = false;  // Kept for popup parity; BrowserMode wins.
+  BrowserMode browser_mode_ = BrowserMode::kAll;
   SheetRangeFilter range_filter_ = SheetRangeFilter::kAll;
+  bool PassesBrowserFilter(int sheet_id) const;
+  void DrawHoverInspector(int sheet_id, const gfx::Bitmap& bitmap);
 
   // Grid layout
   float thumbnail_scale_ = 2.0f;

@@ -13,7 +13,11 @@ namespace editor {
 // Browser. kCurrentSheet previews one sheet; kAllSheets sets the browser
 // palette on every sheet.
 enum class GraphicsPaletteSelectorLayout { kStacked, kInline };
-enum class GraphicsPaletteSelectorScope { kCurrentSheet, kAllSheets };
+enum class GraphicsPaletteSelectorScope {
+  kCurrentSheet,
+  kAllSheets,
+  kSelectedSheets,
+};
 void DrawGraphicsPreviewPaletteSelector(
     GraphicsEditorState& state,
     GraphicsPaletteSelectorLayout layout =
@@ -78,6 +82,8 @@ class PaletteControlsPanel : public WindowContent {
   void DrawApplyButtons();
 
   GraphicsEditorState* state_;
+  GraphicsPaletteSelectorScope rail_scope_ =
+      GraphicsPaletteSelectorScope::kCurrentSheet;
 };
 
 }  // namespace editor

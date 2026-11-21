@@ -1,6 +1,7 @@
 #include "app/editor/graphics/palette_controls_panel.h"
 
 #include <algorithm>
+#include <set>
 #include <string>
 
 #include "absl/strings/str_format.h"
@@ -57,6 +58,12 @@ void Choose(GraphicsEditorState& state,
                 GraphicsPaletteSelectorScope::kCurrentSheet) {
   if (scope == GraphicsPaletteSelectorScope::kAllSheets) {
     SetGraphicsPreviewPaletteForAllSheets(state, selection).IgnoreError();
+  } else if (scope == GraphicsPaletteSelectorScope::kSelectedSheets) {
+    const auto& sheets = state.selected_sheets.empty()
+                             ? std::set<uint16_t>{state.current_sheet_id}
+                             : state.selected_sheets;
+    for (uint16_t sheet : sheets)
+      SetGraphicsPreviewPalette(state, sheet, selection).IgnoreError();
   } else {
     SetGraphicsPreviewPalette(state, state.current_sheet_id, selection)
         .IgnoreError();
@@ -180,6 +187,22 @@ void DrawGraphicsPreviewPaletteSelector(GraphicsEditorState& state,
     }
     ImGui::EndGroup();
   }
+  // 3bpp sheets on 16-color CGRAM rows: LOW (0-7) vs HIGH (8-15).
+  const auto row_layout =
+      internal::GetPaletteRowLayout(choice.group, /*palette_size=*/16);
+  if (row_layout.colors_per_row >= 15) {
+    next_control(ImGui::CalcTextSize("HIGH").x + ImGui::GetFrameHeight() * 2);
+    int half = choice.half_offset == 8 ? 1 : 0;
+    const char* halves[] = {"LOW", "HIGH"};
+    if (ImGui::Combo("##PreviewHalf", &half, halves, IM_ARRAYSIZE(halves))) {
+      choice.half_offset = half == 1 ? 8 : 0;
+      Choose(state, choice, scope);
+    }
+    gui::AutoRegisterLastItem("combo", "Preview palette half");
+    HOVER_HINT(
+        "3bpp sheets use eight colors from the LOW (0-7) or HIGH (8-15) half "
+        "of this CGRAM row. Index 0 stays transparent.");
+  }
 }
 
 void PaletteControlsPanel::Draw(bool* p_open) {
@@ -193,11 +216,43 @@ absl::Status PaletteControlsPanel::Update() {
   }
   if (state_->SourceTarget()) {
     ImGui::TextWrapped("%s", tr("The source editor controls these colors."));
+    const auto* target = state_->SourceTarget();
+    if (!target->palette_address_limitation.empty()) {
+      ImGui::TextDisabled("%s", target->palette_address_limitation.c_str());
+    }
+    if (target->writable_palette) {
+      ImGui::TextWrapped(
+          "%s", tr("Writable source colors: edit through the Palette workspace "
+                   "or source editor; this rail stays a live preview."));
+      for (size_t i = 0; i < target->palette.size() && i < 8; ++i) {
+        if (i)
+          ImGui::SameLine();
+        ImGui::ColorButton(
+            absl::StrFormat("##SrcColor%zu", i).c_str(),
+            gui::ConvertSnesColorToImVec4(target->palette[i]),
+            ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop,
+            ImVec2(22, 22));
+      }
+    }
     if (ImGui::Button(tr("Use manual palette")))
       state_->ClearSourceContext();
     else
       return absl::OkStatus();
   }
+  ImGui::TextUnformatted(tr("Scope"));
+  HOVER_HINT(
+      "This sheet, selected sheets, or every sheet in the browser palette");
+  int scope = rail_scope_ == GraphicsPaletteSelectorScope::kAllSheets ? 2
+              : rail_scope_ == GraphicsPaletteSelectorScope::kSelectedSheets
+                  ? 1
+                  : 0;
+  const char* scopes[] = {"This sheet", "Selected", "All sheets"};
+  if (ImGui::Combo("##PaletteScope", &scope, scopes, IM_ARRAYSIZE(scopes))) {
+    rail_scope_ = scope == 2   ? GraphicsPaletteSelectorScope::kAllSheets
+                  : scope == 1 ? GraphicsPaletteSelectorScope::kSelectedSheets
+                               : GraphicsPaletteSelectorScope::kCurrentSheet;
+  }
+  gui::AutoRegisterLastItem("combo", "Palette scope");
   DrawPresets();
   ImGui::Separator();
   DrawPaletteGroupSelector();
@@ -223,7 +278,7 @@ void PaletteControlsPanel::DrawPresets() {
     {
       gui::DisabledScope disabled_preset(!group || group->empty());
       if (ImGui::Button(tr(preset.label))) {
-        Choose(*state_, GraphicsPaletteSelection{preset.name});
+        Choose(*state_, GraphicsPaletteSelection{preset.name}, rail_scope_);
       }
       gui::AutoRegisterLastItem("button",
                                 absl::StrFormat("%s preview", preset.label));
@@ -254,6 +309,10 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
   const auto layout =
       internal::GetPaletteRowLayout(choice.group, palette.size());
   ImGui::TextDisabled(tr("Preview only; source colors are unchanged"));
+  if (layout.colors_per_row >= 15) {
+    ImGui::TextDisabled(tr("Half: %s (3bpp index 0 stays transparent)"),
+                        choice.half_offset == 8 ? "HIGH" : "LOW");
+  }
   for (size_t i = 0; i < palette.size(); ++i) {
     if (i % layout.colors_per_row != 0)
       ImGui::SameLine();
@@ -262,7 +321,11 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
                            gui::ConvertSnesColorToImVec4(palette[i]),
                            ImGuiColorEditFlags_NoTooltip, ImVec2(18, 18))) {
       choice.row = static_cast<int>(i) / layout.colors_per_row;
-      Choose(*state_, choice);
+      if (layout.colors_per_row >= 15) {
+        const int slot = static_cast<int>(i) % 16;
+        choice.half_offset = slot >= 8 ? 8 : 0;
+      }
+      Choose(*state_, choice, rail_scope_);
     }
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
@@ -275,7 +338,7 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
 
 void PaletteControlsPanel::DrawApplyButtons() {
   if (ImGui::Button(tr("Restore loaded colors")))
-    Choose(*state_, std::nullopt);
+    Choose(*state_, std::nullopt, rail_scope_);
   gui::AutoRegisterLastItem("button", "Restore loaded colors");
   const auto* selected = state_->PreviewPalette(state_->current_sheet_id);
   if (!selected)
@@ -283,9 +346,7 @@ void PaletteControlsPanel::DrawApplyButtons() {
   const auto choice = *selected;
   if (!state_->selected_sheets.empty() &&
       ImGui::Button(tr("Preview on selected sheets"))) {
-    for (uint16_t sheet : state_->selected_sheets) {
-      SetGraphicsPreviewPalette(*state_, sheet, choice).IgnoreError();
-    }
+    Choose(*state_, choice, GraphicsPaletteSelectorScope::kSelectedSheets);
   }
   if (ImGui::Button(tr("Preview on all sheets"))) {
     Choose(*state_, choice, GraphicsPaletteSelectorScope::kAllSheets);

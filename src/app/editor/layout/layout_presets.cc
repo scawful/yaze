@@ -99,25 +99,30 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
 
     case EditorType::kGraphics:
       preset.name = "Graphics Default";
-      preset.description = "Sheet browser with pixel editor";
+      preset.description =
+          "Workbench: sheet browser, unified 2/3/4bpp pixel canvas, and "
+          "scratch staging shelf";
       preset.dock_only_default_visible_panels = true;
       preset.default_visible_panels = {
           Panels::kGraphicsSheetBrowser,
           Panels::kGraphicsSheetEditor,
+          Panels::kGraphicsScratch,
       };
       preset.panel_positions = {
           {Panels::kGraphicsSheetEditor, DockPosition::Center},
           {Panels::kGraphicsSheetBrowser, DockPosition::Left},
-          {Panels::kGraphicsPaletteControls, DockPosition::Right},
+          {Panels::kGraphicsPaletteControls, DockPosition::RightTop},
+          {Panels::kGraphicsUsagePreview, DockPosition::RightTop},
+          {Panels::kGraphicsScratch, DockPosition::RightBottom},
           {Panels::kGraphicsPlayerAnimations, DockPosition::Bottom},
           {Panels::kGraphicsGfxGroupEditor, DockPosition::RightTop},
           {Panels::kGraphicsPalettesetEditor, DockPosition::RightBottom},
+          {Panels::kGraphicsImageImport, DockPosition::RightBottom},
       };
       preset.optional_panels = {
-          Panels::kGraphicsPaletteControls,
-          Panels::kGraphicsPlayerAnimations,
-          Panels::kGraphicsGfxGroupEditor,
-          Panels::kGraphicsPalettesetEditor,
+          Panels::kGraphicsPaletteControls,  Panels::kGraphicsUsagePreview,
+          Panels::kGraphicsPlayerAnimations, Panels::kGraphicsGfxGroupEditor,
+          Panels::kGraphicsPalettesetEditor, Panels::kGraphicsImageImport,
       };
       break;
 
