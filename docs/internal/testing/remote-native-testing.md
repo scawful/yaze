@@ -122,3 +122,64 @@ rules removed; created empty Space removed (or the exact remaining blocker).
 For installed-app quit regression testing, see
 `scripts/agents/test-installed-macos-quit.sh`. Follow this Space isolation policy
 as well; the script's process/exit checks do not by themselves prove isolation.
+
+## 6. Save-receipt fixture
+
+Use the focused target to check coordinated Save and receipt handling without
+opening a native window. It builds the receipt tests with the existing test
+harness. The same cases continue to run in the stable suite.
+
+```sh
+scripts/agent_build.sh --preflight yaze_test_save_receipt
+scripts/agent_build.sh yaze_test_save_receipt
+quiet-build -- build/presets/mac-ai/bin/Debug/yaze_test_save_receipt \
+  '--gtest_filter=CoordinatedSourceSaveTest.*:NativeSaveReceiptIntegrationTest.*'
+```
+
+Use the macOS fixture for normal paint, Undo, Redo, Save, a fresh editor
+process, Build Project, and Run in the built-in emulator. Start with a private
+Oracle authoring template, a matching unheadered editable ROM, and the exact
+Yaze app and `z3ed` built from the selected Yaze commit. Set the variables
+below to canonical paths and independently reviewed hashes. Use a new scratch
+run directory and the full Git commit IDs. Python 3.12 or later is supported.
+
+1. Inventory the template inputs. The profile selects `project.yaze`,
+   `manifest.json`, `assets/`, `project/`, and
+   `source-native/Roms/hack_manifest.json`. Its archived Oracle checkout
+   supplies the compiler inputs. The base ROM's SHA-1 must match the template
+   manifest. Review the inventory and retain its printed SHA-256.
+
+   ```sh
+   python3 -B scripts/agents/prepare_authoring_bundle_fixture.py save-receipt-inventory \
+     --bundle "$TEMPLATE" --base-rom "$BASE_ROM" --output "$INVENTORY"
+   ```
+
+2. Stage the fixture with the reviewed inputs. The destination app gets its
+   own identity and signature. The project uses the portable Oracle Build
+   command and a local output. Choose a known original tile and different
+   brush on the selected ROM.
+
+   ```sh
+   python3 -B scripts/agents/prepare_authoring_bundle_fixture.py prepare-save-receipt \
+     --inventory "$INVENTORY" --inventory-sha256 "$INVENTORY_SHA256" \
+     --work-dir "$RUN_DIR" --oracle-checkout "$ORACLE_CHECKOUT" --oracle-commit "$ORACLE_COMMIT" \
+     --yaze-checkout "$YAZE_CHECKOUT" --editor-commit "$EDITOR_COMMIT" \
+     --app "$CANDIDATE_APP" --editor-sha256 "$EDITOR_SHA256" \
+     --cli "$Z3ED" --cli-sha256 "$CLI_SHA256" --asar "$ASAR" --asar-sha256 "$ASAR_SHA256" \
+     --map-id "$MAP_ID" --x "$TILE_X" --y "$TILE_Y" \
+     --original-tile "$ORIGINAL_TILE" --brush-id "$BRUSH_ID"
+   ```
+
+3. Check the printed receipt digest before launching. Add `--validate-only`
+   for a read-only intake check. The native run acquires the Oracle heavy
+   lease and writes evidence in `$RUN_DIR/logs`. It uses the in-app test
+   engine with the gRPC harness and HTTP editor controls disabled. Use a new fixture for each
+   run. Both processes must retain the same Save receipt and produce
+   byte-identical Build outputs. The cold process also verifies the refreshed
+   bundle checksum.
+
+   ```sh
+   python3 -B scripts/agents/run_authoring_save_receipt.py \
+     --receipt "$RUN_DIR/fixture.json" --receipt-sha256 "$FIXTURE_SHA256" \
+     --owner "$OWNER"
+   ```

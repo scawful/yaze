@@ -4686,7 +4686,12 @@ absl::Status EditorManager::SaveProject() {
                        RomFileManager::PrepareSaveArtifacts(
                            prepared_rom->rom, rom_path, disk_rom,
                            prepared_rom->collision_source, disk_collision));
-      candidate.rom_metadata.expected_hash = artifacts.rom_identity.crc32;
+      // Match Open's adoption policy so it leaves the Save receipt valid.
+      const auto& identity = artifacts.rom_identity;
+      candidate.rom_metadata.expected_hash =
+          candidate.rom_metadata.adopt_hash_on_open && !identity.sha1.empty()
+              ? identity.sha1
+              : identity.crc32;
       for (auto& update : artifacts.updates)
         updates.push_back(std::move(update));
       save_warnings = std::move(artifacts.warnings);

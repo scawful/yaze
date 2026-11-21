@@ -962,6 +962,11 @@ if(YAZE_BUILD_TESTS)
     set_target_properties(${target_name} PROPERTIES EXCLUDE_FROM_ALL TRUE)
   endfunction()
 
+  if(YAZE_ENABLE_JSON)
+    yaze_add_focused_test_target(yaze_test_save_receipt
+      unit/editor/editor_manager_rom_write_policy_test.cc)
+  endif()
+
   yaze_add_focused_test_target(yaze_test_focus_project_graphics
     unit/editor/project_graphics_source_test.cc
     unit/editor/project_graphics_import_test.cc
