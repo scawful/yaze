@@ -2,14 +2,17 @@
 #define YAZE_APP_EDITOR_GRAPHICS_SHEET_BROWSER_PANEL_H
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
+#include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_save_plan.h"
 #include "app/editor/graphics/sheet_png_transfer.h"
@@ -42,6 +45,7 @@ class UndoManager;
 class SheetBrowserPanel : public WindowContent {
  public:
   explicit SheetBrowserPanel(GraphicsEditorState* state) : state_(state) {}
+  ~SheetBrowserPanel() override;
 
   // ==========================================================================
   // WindowContent Identity
@@ -131,6 +135,8 @@ class SheetBrowserPanel : public WindowContent {
 
   using CustomSheetPageOpener = std::function<absl::Status(
       const core::CustomGfxManifest&, const core::CustomGfxAsset&, size_t)>;
+  using ActiveCustomSheetQuery =
+      std::function<std::optional<std::pair<std::string, size_t>>()>;
   /**
    * @brief Opens a custom manifest page in the scratch pixel editor with its
    * associated BGR555 palette and sync binding.
@@ -138,6 +144,24 @@ class SheetBrowserPanel : public WindowContent {
   void SetCustomSheetPageOpener(CustomSheetPageOpener opener) {
     custom_sheet_opener_ = std::move(opener);
   }
+  void SetCustomPreviewCache(CustomGfxPreviewCache* cache) {
+    external_preview_cache_ = cache;
+  }
+  void SetActiveCustomSheetQuery(ActiveCustomSheetQuery query) {
+    active_custom_sheet_query_ = std::move(query);
+  }
+  const std::optional<core::CustomGfxManifest>& custom_manifest() const {
+    return custom_manifest_;
+  }
+  // Opens a specific page of a manifest asset by ID, reloading the manifest
+  // lazily if needed. Used by the Pixel Editor multi-page stepper.
+  absl::Status OpenCustomAssetPage(const std::string& asset_id,
+                                   size_t page_index);
+  // Draws a visual thumbnail grid picker for all pages of `asset_id` (intended
+  // for popups inside the Pixel Editor context bar). Returns true if a page
+  // was clicked.
+  bool DrawCustomPageQuickPicker(const std::string& asset_id,
+                                 size_t current_page_index);
 
  private:
   enum class SheetRangeFilter {
@@ -147,8 +171,22 @@ class SheetBrowserPanel : public WindowContent {
   };
 
   bool IsSourceBackedSheet(int sheet_id) const;
+  CustomGfxPreviewCache& PreviewCache();
+  void EnsureCustomManifestLoaded();
   void RefreshCustomManifest();
   void DrawCustomSheetsTab();
+  void DrawCustomAssetGallery(
+      const core::CustomGfxManifest& manifest,
+      const std::vector<size_t>& filtered_indices,
+      const std::optional<std::pair<std::string, size_t>>& active_custom);
+  void DrawCustomAssetPageGallery(
+      const core::CustomGfxManifest& manifest,
+      const core::CustomGfxAsset& asset,
+      const std::vector<size_t>& filtered_indices, size_t filtered_pos,
+      const std::optional<std::pair<std::string, size_t>>& active_custom);
+  void OpenCustomSheetPageAndReport(const core::CustomGfxManifest& manifest,
+                                    const core::CustomGfxAsset& asset,
+                                    size_t page_index);
   /**
    * @brief Draw the search/filter bar
    */
@@ -256,10 +294,14 @@ class SheetBrowserPanel : public WindowContent {
   std::string custom_manifest_key_;
   bool custom_manifest_loaded_ = false;
   std::string custom_search_;
-  int custom_category_index_ = 0;
+  std::string selected_custom_category_;
+  std::string selected_custom_asset_id_;
   std::string custom_status_;
   bool custom_status_is_error_ = false;
   CustomSheetPageOpener custom_sheet_opener_;
+  ActiveCustomSheetQuery active_custom_sheet_query_;
+  CustomGfxPreviewCache* external_preview_cache_ = nullptr;
+  std::unique_ptr<CustomGfxPreviewCache> owned_preview_cache_;
 };
 
 }  // namespace editor

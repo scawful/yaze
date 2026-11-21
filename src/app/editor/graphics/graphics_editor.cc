@@ -150,6 +150,9 @@ void GraphicsEditor::Initialize() {
   AttachSheetStore(state_, game_data_ != nullptr ? game_data_ : game_data());
 
   // Initialize panel components
+  if (!custom_preview_cache_) {
+    custom_preview_cache_ = std::make_unique<CustomGfxPreviewCache>();
+  }
   sheet_browser_panel_ = std::make_unique<SheetBrowserPanel>(&state_);
   sheet_browser_panel_->SetDataSources(
       rom_, game_data_,
@@ -158,6 +161,19 @@ void GraphicsEditor::Initialize() {
   sheet_browser_panel_->SetSavePlanner([this]() { return PlanGraphicsSave(); });
   sheet_browser_panel_->SetSharedSheetQuery(
       [this](uint16_t sheet_id) { return IsSharedRomSheet(sheet_id); });
+  sheet_browser_panel_->SetCustomPreviewCache(custom_preview_cache_.get());
+  sheet_browser_panel_->SetActiveCustomSheetQuery(
+      [this]() -> std::optional<std::pair<std::string, size_t>> {
+        if (!state_.active_scratch_asset_id.has_value() || !scratch_view_) {
+          return std::nullopt;
+        }
+        const auto* binding =
+            scratch_view_->BindingFor(*state_.active_scratch_asset_id);
+        if (!binding) {
+          return std::nullopt;
+        }
+        return std::make_pair(binding->asset_id, binding->page_index);
+      });
   sheet_browser_panel_->SetCustomSheetPageOpener(
       [this](const core::CustomGfxManifest& manifest,
              const core::CustomGfxAsset& asset, size_t page_index) {
@@ -214,12 +230,25 @@ void GraphicsEditor::Initialize() {
         return sheet_browser_panel_ ? sheet_browser_panel_->inventory()
                                     : kEmpty;
       });
+  pixel_editor_panel_->SetCustomPageNavigationCallbacks(
+      [this](const std::string& asset_id, size_t page_index) {
+        if (!sheet_browser_panel_) {
+          return absl::FailedPreconditionError("Sheet browser unavailable");
+        }
+        return sheet_browser_panel_->OpenCustomAssetPage(asset_id, page_index);
+      },
+      [this](const std::string& asset_id, size_t current_page_index) {
+        return sheet_browser_panel_ != nullptr &&
+               sheet_browser_panel_->DrawCustomPageQuickPicker(
+                   asset_id, current_page_index);
+      });
   palette_controls_panel_ = std::make_unique<PaletteControlsPanel>(&state_);
   image_import_view_ =
       std::make_unique<ImageImportView>(&state_, &undo_manager_);
   link_sprite_panel_ = std::make_unique<LinkSpritePanel>(&state_, rom_);
   link_sprite_panel_->SetProjectGetter(
       [this]() -> const project::YazeProject* { return project(); });
+  link_sprite_panel_->SetCustomPreviewCache(custom_preview_cache_.get());
   link_sprite_panel_->SetCustomSheetPageOpener(
       [this](const core::CustomGfxManifest& manifest,
              const core::CustomGfxAsset& asset, size_t page_index) {
@@ -270,6 +299,12 @@ void GraphicsEditor::Initialize() {
       dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
     }
   });
+  scratch_view_->SetCustomSheetSavedCallback(
+      [this](const std::string& asset_id, size_t page_index) {
+        if (custom_preview_cache_) {
+          custom_preview_cache_->InvalidatePage(asset_id, page_index);
+        }
+      });
   scratch_view_->SetApplyValidator([this](uint16_t sheet) -> absl::Status {
     if (const auto* current = project()) {
       ASSIGN_OR_RETURN(auto policy, core::BuildGfxSheetWritePolicy(*current));

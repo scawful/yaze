@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -12,17 +13,20 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/palette_controls_panel.h"
 #include "app/editor/graphics/pixel_editor_panel.h"
 #include "app/editor/graphics/sheet_browser_panel.h"
+#include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/editor/graphics/ui/usage/usage_preview_view.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/util/palette_manager.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/canvas/canvas_rendering.h"
 #include "app/gui/core/icons.h"
+#include "core/project.h"
 #include "imgui/imgui_internal.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/game_data.h"
@@ -102,6 +106,17 @@ class GraphicsWorkspaceLayoutTest : public ::testing::Test {
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::Render();
+    if (ImDrawData* draw_data = ImGui::GetDrawData();
+        draw_data != nullptr && draw_data->Textures != nullptr) {
+      for (ImTextureData* tex : *draw_data->Textures) {
+        if (tex->Status == ImTextureStatus_WantCreate) {
+          tex->SetTexID(static_cast<ImTextureID>(0x4321));
+          tex->SetStatus(ImTextureStatus_OK);
+        } else if (tex->Status == ImTextureStatus_WantUpdates) {
+          tex->SetStatus(ImTextureStatus_OK);
+        }
+      }
+    }
   }
 
   ImGuiWindow* ActiveChild(const char* part) {
@@ -1853,6 +1868,195 @@ TEST_F(GraphicsWorkspaceLayoutTest,
         EXPECT_FLOAT_EQ(draw->VtxBuffer[first + 8].uv.y, 8.0f / 32);
       },
       640, 0.5f);
+}
+
+TEST_F(GraphicsWorkspaceLayoutTest,
+       CustomSheetsPreviewCacheCategoryPillsAndPageDrilldown) {
+  namespace fs = std::filesystem;
+  const fs::path root =
+      fs::temp_directory_path() / "yaze_custom_sheets_visual_ux_test";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  fs::create_directories(root / "Data/graphics", ec);
+  auto cleanup = absl::MakeCleanup([&] {
+    gfx::Arena::Get().ClearTextureQueue();
+    std::error_code clean_ec;
+    fs::remove_all(root, clean_ec);
+  });
+
+  // Create a 2-page 4BPP BIN (4096 bytes) and a 1-page 4BPP BIN (2048 bytes).
+  std::vector<uint8_t> two_page_bin(4096, 0x00);
+  two_page_bin[0] = 0xFF;     // Page 0 pixel plane 0 non-zero
+  two_page_bin[2048] = 0xAA;  // Page 1 pixel plane 0 distinct pattern
+  {
+    std::ofstream out(root / "Data/graphics/hero_sheet.bin", std::ios::binary);
+    out.write(reinterpret_cast<const char*>(two_page_bin.data()),
+              static_cast<std::streamsize>(two_page_bin.size()));
+  }
+  std::vector<uint8_t> one_page_bin(2048, 0x55);
+  {
+    std::ofstream out(root / "Data/graphics/item_icon.bin", std::ios::binary);
+    out.write(reinterpret_cast<const char*>(one_page_bin.data()),
+              static_cast<std::streamsize>(one_page_bin.size()));
+  }
+  // 32-byte BGR555 palette (index 1 = red 0x001F, index 2 = green 0x03E0).
+  std::array<uint8_t, 32> pal_bytes{};
+  pal_bytes[2] = 0x1F;
+  pal_bytes[3] = 0x00;
+  pal_bytes[4] = 0xE0;
+  pal_bytes[5] = 0x03;
+  {
+    std::ofstream out(root / "Data/graphics/shared.pal", std::ios::binary);
+    out.write(reinterpret_cast<const char*>(pal_bytes.data()),
+              static_cast<std::streamsize>(pal_bytes.size()));
+  }
+  const std::string manifest_json = R"json({
+    "schema_version": 2,
+    "assets": [
+      {
+        "id": "hero_form",
+        "label": "Hero Form Sheet",
+        "category": "masks",
+        "yaze_4bpp_bin": "Data/graphics/hero_sheet.bin",
+        "yaze_pal": "Data/graphics/shared.pal",
+        "palette_spec": { "label": "Hero SP-7" },
+        "tile_layout": {
+          "pages": [
+            { "offset": 0, "hex": "0x0000", "label": "Idle" },
+            { "offset": 2048, "hex": "0x0800", "label": "Walk" }
+          ]
+        }
+      },
+      {
+        "id": "dungeon_relic",
+        "label": "Relic Icon",
+        "category": "dungeon_kits",
+        "yaze_4bpp_bin": "Data/graphics/item_icon.bin",
+        "yaze_pal": "Data/graphics/shared.pal",
+        "palette_spec": { "label": "Relic Pal" },
+        "tile_layout": {
+          "pages": [
+            { "offset": 0, "hex": "0x0000", "label": "Main" }
+          ]
+        }
+      }
+    ]
+  })json";
+  {
+    std::ofstream out(root / "Data/graphics/yaze_editable_manifest.json");
+    out << manifest_json;
+  }
+
+  EXPECT_EQ(FormatCustomCategoryDisplayName("dungeon_kits"), "Dungeon Kits");
+  EXPECT_EQ(FormatCustomCategoryDisplayName("npcs"), "NPCs");
+
+  project::YazeProject proj;
+  proj.code_folder = root.string();
+
+  CustomGfxPreviewCache cache;
+  SheetBrowserPanel browser(&state_);
+  browser.Initialize();
+  browser.SetDataSources(nullptr, data_.get(), [&]() { return &proj; });
+  browser.SetCustomPreviewCache(&cache);
+
+  std::string opened_asset;
+  size_t opened_page = 999;
+  browser.SetCustomSheetPageOpener([&](const core::CustomGfxManifest&,
+                                       const core::CustomGfxAsset& asset,
+                                       size_t page_index) {
+    opened_asset = asset.id;
+    opened_page = page_index;
+    return absl::OkStatus();
+  });
+
+  const auto frame = [&] {
+    Frame([&] { EXPECT_TRUE(browser.Update().ok()); }, 340);
+  };
+  frame();
+  frame();
+  Click("Custom Sheets", frame);
+  ASSERT_NE(ActiveChild("##CustomSheetsTab"), nullptr);
+  ASSERT_TRUE(browser.custom_manifest().has_value());
+
+  // Category filter pills appear and thumbnails decode into the shared cache.
+  EXPECT_TRUE(FindWidget("Custom category All").has_value());
+  EXPECT_TRUE(FindWidget("Custom category Masks").has_value());
+  EXPECT_TRUE(FindWidget("Custom category Dungeon Kits").has_value());
+  EXPECT_TRUE(FindWidget("Custom asset hero_form").has_value());
+  EXPECT_TRUE(FindWidget("Custom asset dungeon_relic").has_value());
+  const auto* hero_p0 = cache.Find("hero_form", 0);
+  ASSERT_NE(hero_p0, nullptr);
+  EXPECT_TRUE(hero_p0->loaded);
+  EXPECT_TRUE(hero_p0->has_palette_file);
+  EXPECT_EQ(hero_p0->palette[1], 0x001F);
+
+  // Category pill filters to Dungeon Kits only; single-page card opens directly.
+  Click("Custom category Dungeon Kits", frame);
+  EXPECT_FALSE(FindWidget("Custom asset hero_form").has_value());
+  EXPECT_TRUE(FindWidget("Custom asset dungeon_relic").has_value());
+  Click("Custom asset dungeon_relic", frame);
+  EXPECT_EQ(opened_asset, "dungeon_relic");
+  EXPECT_EQ(opened_page, 0u);
+
+  // Switch back to All, click multi-page hero_form to enter visual Page Gallery.
+  Click("Custom category All", frame);
+  Click("Custom asset hero_form", frame);
+  EXPECT_TRUE(FindWidget("Back to Custom Sheets").has_value());
+  EXPECT_TRUE(FindWidget("Custom page hero_form 0").has_value());
+  EXPECT_TRUE(FindWidget("Custom page hero_form 1").has_value());
+  Click("Custom page hero_form 1", frame);
+  EXPECT_EQ(opened_asset, "hero_form");
+  EXPECT_EQ(opened_page, 1u);
+
+  // Verify page 1 decoded cleanly and Back returns to the Asset Gallery.
+  const auto* hero_p1 = cache.Find("hero_form", 1);
+  ASSERT_NE(hero_p1, nullptr);
+  EXPECT_TRUE(hero_p1->loaded);
+  Click("Back to Custom Sheets", frame);
+  EXPECT_TRUE(FindWidget("Custom asset hero_form").has_value());
+
+  // Verify PixelEditorPanel multi-page stepper moves between pages cleanly.
+  UndoManager undo;
+  GraphicsScratchView scratch(&state_, &undo, (root / "scratch.json").string());
+  ASSERT_TRUE(browser.custom_manifest().has_value());
+  ASSERT_TRUE(scratch
+                  .OpenCustomSheetPage(*browser.custom_manifest(),
+                                       browser.custom_manifest()->assets[0], 0)
+                  .ok());
+  state_.OpenScratchAssetInPixelEditor(scratch.selected_id());
+
+  PixelEditorPanel pixel(&state_, nullptr, &undo);
+  pixel.SetScratchView(&scratch);
+  pixel.SetCustomPageNavigationCallbacks(
+      [&](const std::string& asset_id, size_t page_idx) {
+        for (const auto& a : browser.custom_manifest()->assets) {
+          if (a.id == asset_id) {
+            auto st = scratch.OpenCustomSheetPage(*browser.custom_manifest(), a,
+                                                  page_idx);
+            if (st.ok()) {
+              state_.OpenScratchAssetInPixelEditor(scratch.selected_id());
+            }
+            return st;
+          }
+        }
+        return absl::NotFoundError(asset_id);
+      },
+      [&](const std::string& asset_id, size_t cur_page) {
+        return browser.DrawCustomPageQuickPicker(asset_id, cur_page);
+      });
+
+  const auto pixel_frame = [&] {
+    Frame([&] { EXPECT_TRUE(pixel.Update().ok()); }, 680);
+  };
+  pixel_frame();
+  EXPECT_TRUE(FindWidget("Next custom page").has_value());
+  EXPECT_TRUE(FindWidget("Custom page picker").has_value());
+  Click("Next custom page", pixel_frame);
+  const auto* binding = scratch.BindingFor(*state_.active_scratch_asset_id);
+  ASSERT_NE(binding, nullptr);
+  EXPECT_EQ(binding->asset_id, "hero_form");
+  EXPECT_EQ(binding->page_index, 1u);
+  EXPECT_EQ(binding->page_count, 2u);
 }
 
 }  // namespace

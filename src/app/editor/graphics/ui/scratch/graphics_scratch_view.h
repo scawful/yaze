@@ -59,6 +59,9 @@ class GraphicsScratchView : public WindowContent {
     std::string asset_id;
     std::string asset_label;
     std::string page_label;
+    std::string page_hex;
+    size_t page_index = 0;
+    size_t page_count = 1;
     std::string palette_label;
     std::string bin_path;
     uint64_t page_offset = 0;
@@ -117,6 +120,10 @@ class GraphicsScratchView : public WindowContent {
   void SetAssociatedPreview(std::string label, ScratchPreviewCallback callback);
   void SetOpenInPixelEditorCallback(std::function<void(uint64_t)> callback) {
     open_in_pixel_editor_ = std::move(callback);
+  }
+  void SetCustomSheetSavedCallback(
+      std::function<void(const std::string&, size_t)> callback) {
+    on_custom_sheet_saved_ = std::move(callback);
   }
   void SetApplyValidator(std::function<absl::Status(uint16_t)> validator) {
     apply_validator_ = std::move(validator);
@@ -187,6 +194,7 @@ class GraphicsScratchView : public WindowContent {
   BackgroundCommandTask sync_task_;
   std::string sync_asset_label_;
   std::function<void(uint64_t)> open_in_pixel_editor_;
+  std::function<void(const std::string&, size_t)> on_custom_sheet_saved_;
   std::function<absl::Status(uint16_t)> apply_validator_;
   std::function<absl::Status(const std::string&)> export_validator_;
   ScratchPreviewCallback preview_callback_;

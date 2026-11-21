@@ -11,6 +11,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style.h"
@@ -30,15 +31,6 @@ namespace editor {
 namespace {
 
 constexpr size_t kArmorPaletteBytes = 30;  // 15 BGR555 words after index 0.
-
-gfx::SnesPalette PaletteFromBgr555Words(const std::array<uint16_t, 16>& words) {
-  gfx::SnesPalette pal;
-  pal.Resize(16);
-  for (size_t i = 0; i < 16; ++i) {
-    pal[i] = gfx::SnesColor(words[i]);
-  }
-  return pal;
-}
 
 gfx::SnesPalette ReadRomArmorPalette(const Rom* rom, int armor_index) {
   gfx::SnesPalette pal;
@@ -68,6 +60,47 @@ gfx::SnesPalette ReadRomArmorPalette(const Rom* rom, int armor_index) {
   return pal;
 }
 
+std::vector<SDL_Color> BuildSdlPaletteFromWords(
+    const std::array<uint16_t, 16>& words) {
+  std::vector<SDL_Color> colors(16);
+  for (size_t i = 0; i < 16; ++i) {
+    const uint16_t c = words[i];
+    colors[i] = {static_cast<Uint8>((c & 31) * 255 / 31),
+                 static_cast<Uint8>(((c >> 5) & 31) * 255 / 31),
+                 static_cast<Uint8>(((c >> 10) & 31) * 255 / 31),
+                 static_cast<Uint8>(i == 0 ? 0 : 255)};
+  }
+  return colors;
+}
+
+std::vector<SDL_Color> BuildSdlPaletteFromSnes(const gfx::SnesPalette& pal) {
+  std::vector<SDL_Color> colors(16, SDL_Color{0, 0, 0, 255});
+  colors[0] = {0, 0, 0, 0};
+  for (size_t i = 1; i < 16 && i < pal.size(); ++i) {
+    const auto rgb = pal[i].rgb();
+    colors[i] = {static_cast<Uint8>(rgb.x), static_cast<Uint8>(rgb.y),
+                 static_cast<Uint8>(rgb.z), 255};
+  }
+  return colors;
+}
+
+void DrawClippedFormLabel(ImDrawList* draw, ImVec2 pos, float max_width,
+                          ImU32 color, const std::string& text) {
+  const ImVec2 full = ImGui::CalcTextSize(text.c_str());
+  if (full.x <= max_width) {
+    draw->AddText(pos, color, text.c_str());
+    return;
+  }
+  const float ell_w = ImGui::CalcTextSize("...").x;
+  const float right = pos.x + std::max(0.0f, max_width - ell_w);
+  draw->PushClipRect(pos, ImVec2(right, pos.y + full.y + 2.0f), true);
+  draw->AddText(pos, color, text.c_str());
+  draw->PopClipRect();
+  if (max_width >= ell_w) {
+    draw->AddText(ImVec2(right, pos.y), color, "...");
+  }
+}
+
 bool IsPlayerOrMaskAsset(const core::CustomGfxAsset& asset) {
   return asset.category == "masks" || asset.category == "player" ||
          asset.pages.size() == LinkSpritePanel::kNumLinkSheets;
@@ -77,6 +110,30 @@ bool IsPlayerOrMaskAsset(const core::CustomGfxAsset& asset) {
 
 LinkSpritePanel::LinkSpritePanel(GraphicsEditorState* state, Rom* rom)
     : state_(state), rom_(rom) {}
+
+LinkSpritePanel::~LinkSpritePanel() {
+  RetireLoadedSheets();
+  if (owned_preview_cache_) {
+    owned_preview_cache_->Clear();
+  }
+}
+
+void LinkSpritePanel::RetireLoadedSheets() {
+  for (auto& sheet : link_sheets_) {
+    gfx::Arena::Get().RetireBitmap(sheet);
+  }
+  link_sheets_.clear();
+}
+
+CustomGfxPreviewCache& LinkSpritePanel::PreviewCache() {
+  if (external_preview_cache_ != nullptr) {
+    return *external_preview_cache_;
+  }
+  if (!owned_preview_cache_) {
+    owned_preview_cache_ = std::make_unique<CustomGfxPreviewCache>();
+  }
+  return *owned_preview_cache_;
+}
 
 void LinkSpritePanel::Initialize() {
   preview_canvas_.SetCanvasSize(
@@ -185,6 +242,9 @@ absl::Status LinkSpritePanel::Update() {
   }
 
   DrawToolbar();
+  if (custom_manifest_.has_value() && !mask_asset_indices_.empty()) {
+    DrawVisualFormStrip();
+  }
   ImGui::Separator();
 
   // Split layout: left side grid, right side preview
@@ -218,49 +278,52 @@ absl::Status LinkSpritePanel::Update() {
 }
 
 void LinkSpritePanel::DrawToolbar() {
-  // Form / Mask switcher (ROM Link + all project mask/player forms).
   const auto* active_custom = ActiveCustomForm();
-  const std::string current_form_label =
-      active_custom != nullptr
-          ? absl::StrFormat("%s [%s]", active_custom->label.c_str(),
-                            active_custom->id.c_str())
-          : std::string("ROM Link (Base ROM — 14 sheets)");
+  const int total_forms = 1 + static_cast<int>(mask_asset_indices_.size());
 
-  ImGui::TextUnformatted("Form:");
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(320.0f);
-  if (ImGui::BeginCombo("##PlayerMaskFormSelect", current_form_label.c_str())) {
-    if (ImGui::Selectable("ROM Link (Base ROM — 14 sheets)",
-                          selected_form_index_ == 0)) {
-      selected_form_index_ = 0;
+  auto select_form = [this](int index) {
+    if (selected_form_index_ != index) {
+      selected_form_index_ = index;
       selected_sheet_ = 0;
       sheets_loaded_ = false;
       action_status_.clear();
     }
-    if (custom_manifest_.has_value()) {
-      for (size_t i = 0; i < mask_asset_indices_.size(); ++i) {
-        const auto& asset = custom_manifest_->assets[mask_asset_indices_[i]];
-        const std::string item_label =
-            absl::StrFormat("%s (%zu pg)###Form_%s", asset.label.c_str(),
-                            asset.pages.size(), asset.id.c_str());
-        if (ImGui::Selectable(
-                item_label.c_str(),
-                selected_form_index_ == static_cast<int>(i) + 1)) {
-          selected_form_index_ = static_cast<int>(i) + 1;
-          selected_sheet_ = 0;
-          sheets_loaded_ = false;
-          action_status_.clear();
-        }
+  };
+
+  if (total_forms > 1) {
+    {
+      gui::DisabledScope prev_dis(selected_form_index_ <= 0);
+      if (ImGui::SmallButton(ICON_MD_CHEVRON_LEFT "##PrevForm") &&
+          selected_form_index_ > 0) {
+        select_form(selected_form_index_ - 1);
       }
+      gui::AutoRegisterLastItem("button", "Previous form");
+      HOVER_HINT("Previous player/mask form");
     }
-    ImGui::EndCombo();
+    ImGui::SameLine();
+    {
+      gui::DisabledScope next_dis(selected_form_index_ + 1 >= total_forms);
+      if (ImGui::SmallButton(ICON_MD_CHEVRON_RIGHT "##NextForm") &&
+          selected_form_index_ + 1 < total_forms) {
+        select_form(selected_form_index_ + 1);
+      }
+      gui::AutoRegisterLastItem("button", "Next form");
+      HOVER_HINT("Next player/mask form");
+    }
+    ImGui::SameLine();
   }
-  HOVER_HINT(
-      "Switch between Base ROM Link and custom project Mask/Player forms "
-      "(Farore, Deku, Zora, Wolf, Bunny, Minish, Garo, GBC, Moosh, Horse)");
+
+  if (active_custom != nullptr) {
+    ImGui::TextColored(gui::GetInfoColor(), "%s (%zu pg)",
+                       active_custom->label.c_str(),
+                       active_custom->pages.size());
+  } else {
+    ImGui::TextUnformatted("ROM Link (Base ROM — 14 sheets)");
+  }
 
   ImGui::SameLine();
   if (ImGui::SmallButton(ICON_MD_REFRESH " Reload")) {
+    PreviewCache().Clear();
     RefreshCustomForms();
     sheets_loaded_ = false;
     action_status_ = "Reloaded forms from manifest/ROM.";
@@ -280,12 +343,12 @@ void LinkSpritePanel::DrawToolbar() {
     }
   } else {
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_EDIT " Edit Selected Page in Scratch Pad")) {
+    if (ImGui::Button(ICON_MD_EDIT " Edit Page in Pixel Editor")) {
       OpenSheetInPixelEditor();
     }
     HOVER_HINT(
-        "Opens the selected sheet page in the Graphics Scratch Pad with its "
-        "palette, guardrails, and 1-click Save & Sync to Repo");
+        "Opens the selected sheet page in the Pixel Editor with its palette, "
+        "guardrails, and 1-click Save & Sync to Repo");
   }
 
   if (loaded_zspr_.has_value() && selected_form_index_ == 0) {
@@ -299,6 +362,129 @@ void LinkSpritePanel::DrawToolbar() {
     ImGui::SameLine();
     ImGui::TextColored(gui::GetWarningColor(), ICON_MD_EDIT " [Unsaved]");
   }
+}
+
+void LinkSpritePanel::DrawVisualFormStrip() {
+  if (!custom_manifest_.has_value() || mask_asset_indices_.empty()) {
+    return;
+  }
+  auto& cache = PreviewCache();
+  cache.BeginFrame(8);
+
+  const float line_h = ImGui::GetTextLineHeight();
+  const float card_w = 136.0f;
+  const float thumb_w = card_w - 10.0f;
+  const float thumb_h = thumb_w * 0.25f;
+  const float card_h = line_h + thumb_h + 14.0f;
+  const float strip_h = card_h + ImGui::GetStyle().ScrollbarSize + 10.0f;
+
+  ImGui::BeginChild("##VisualFormStrip", ImVec2(0, strip_h),
+                    ImGuiChildFlags_Borders,
+                    ImGuiWindowFlags_HorizontalScrollbar);
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 card_bg =
+      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(theme.surface));
+  const ImU32 hover_bg = ImGui::GetColorU32(ImGuiCol_FrameBgHovered);
+  const ImU32 normal_border =
+      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(theme.border));
+  const ImU32 primary_col =
+      ImGui::ColorConvertFloat4ToU32(gui::GetPrimaryVec4());
+  const ImU32 text_col = ImGui::GetColorU32(ImGuiCol_Text);
+  const ImU32 muted_col = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+  auto* draw = ImGui::GetWindowDrawList();
+
+  auto draw_form_card = [&](int form_idx, const std::string& id_slug,
+                            const std::string& title,
+                            const CustomGfxPagePreview* preview,
+                            const gfx::Bitmap* rom_bitmap) {
+    if (form_idx > 0) {
+      ImGui::SameLine(0.0f, 6.0f);
+    }
+    gui::IdScope card_scope(form_idx);
+    const ImVec2 min_pt = ImGui::GetCursorScreenPos();
+    const ImVec2 max_pt(min_pt.x + card_w, min_pt.y + card_h);
+    const bool clicked =
+        ImGui::InvisibleButton("##FormCard", ImVec2(card_w, card_h));
+    gui::AutoRegisterLastItem("button", "Form card " + id_slug);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = (selected_form_index_ == form_idx);
+
+    draw->AddRectFilled(min_pt, max_pt, hovered ? hover_bg : card_bg, 4.0f);
+    draw->AddRect(
+        min_pt, max_pt,
+        active ? primary_col : (hovered ? primary_col : normal_border), 4.0f,
+        active ? 2.0f : 1.0f);
+
+    DrawClippedFormLabel(draw, ImVec2(min_pt.x + 5.0f, min_pt.y + 4.0f),
+                         card_w - 10.0f, active ? primary_col : text_col,
+                         title);
+
+    const ImVec2 tmin(min_pt.x + 5.0f, min_pt.y + line_h + 7.0f);
+    const ImVec2 tmax(tmin.x + thumb_w, tmin.y + thumb_h);
+    if (rom_bitmap != nullptr && rom_bitmap->is_active() &&
+        rom_bitmap->texture() != nullptr) {
+      DrawCheckerboardBackdrop(draw, tmin, tmax, 4.0f);
+      draw->AddImage((ImTextureID)(intptr_t)rom_bitmap->texture(), tmin, tmax,
+                     ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE);
+    } else if (rom_bitmap != nullptr) {
+      DrawCheckerboardBackdrop(draw, tmin, tmax, 4.0f);
+      const char* lbl = "Base ROM";
+      const ImVec2 sz = ImGui::CalcTextSize(lbl);
+      draw->AddText(ImVec2(tmin.x + (thumb_w - sz.x) * 0.5f,
+                           tmin.y + (thumb_h - sz.y) * 0.5f),
+                    muted_col, lbl);
+    } else {
+      DrawCustomPageThumbnail(draw, preview, tmin, tmax);
+    }
+    draw->AddRect(tmin, tmax, IM_COL32(60, 64, 74, 200), 0.0f, 1.0f);
+
+    if (hovered) {
+      ImGui::BeginTooltip();
+      ImGui::TextUnformatted(title.c_str());
+      if (preview != nullptr && preview->loaded) {
+        const ImVec2 tip_pos = ImGui::GetCursorScreenPos();
+        const ImVec2 tip_sz(256.0f, 64.0f);
+        ImGui::Dummy(tip_sz);
+        auto* tip_draw = ImGui::GetWindowDrawList();
+        DrawCustomPageThumbnail(
+            tip_draw, preview, tip_pos,
+            ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y));
+        tip_draw->AddRect(tip_pos,
+                          ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y),
+                          normal_border, 0.0f, 1.0f);
+      }
+      ImGui::EndTooltip();
+    }
+
+    if (clicked && selected_form_index_ != form_idx) {
+      selected_form_index_ = form_idx;
+      selected_sheet_ = 0;
+      sheets_loaded_ = false;
+      action_status_.clear();
+    }
+  };
+
+  // Card 0: Base ROM Link.
+  const gfx::Bitmap* rom_thumb =
+      (selected_form_index_ == 0 && !link_sheets_.empty()) ? &link_sheets_[0]
+                                                           : nullptr;
+  gfx::Bitmap dummy_rom_marker;
+  draw_form_card(0, "rom_link", "ROM Link", nullptr,
+                 rom_thumb != nullptr ? rom_thumb : &dummy_rom_marker);
+
+  // Cards 1..N: Custom project player/mask forms.
+  for (size_t i = 0; i < mask_asset_indices_.size(); ++i) {
+    const auto& asset = custom_manifest_->assets[mask_asset_indices_[i]];
+    const CustomGfxPagePreview* preview = nullptr;
+    if (!asset.pages.empty()) {
+      preview = cache.GetOrLoad(*custom_manifest_, asset, 0);
+    }
+    draw_form_card(static_cast<int>(i) + 1, asset.id, asset.label, preview,
+                   nullptr);
+  }
+
+  ImGui::EndChild();
 }
 
 void LinkSpritePanel::DrawSheetGrid() {
@@ -393,8 +579,8 @@ void LinkSpritePanel::DrawSheetThumbnail(int sheet_index) {
     } else {
       ImGui::Text(tr("Link Sheet %d"), sheet_index);
       ImGui::TextUnformatted(
-          "Select a custom form (e.g. mc_link_sheet / farore_link) to edit & "
-          "sync to repo");
+          "Select a custom form in the visual form strip to edit & sync to "
+          "repo");
     }
     ImGui::EndTooltip();
   }
@@ -507,8 +693,10 @@ void LinkSpritePanel::DrawInfoPanel() {
   ImGui::BulletText(tr("896 total tiles (8x8 each)"));
   ImGui::BulletText(tr("14 graphics sheets (4BPP)"));
   if (!mask_asset_indices_.empty()) {
-    ImGui::BulletText("Project forms available: %zu (use Form dropdown above)",
-                      mask_asset_indices_.size());
+    ImGui::BulletText(
+        "Project forms available: %zu (select from the visual form strip "
+        "above)",
+        mask_asset_indices_.size());
   }
 
   if (loaded_zspr_.has_value()) {
@@ -621,8 +809,8 @@ void LinkSpritePanel::OpenSheetInPixelEditor() {
     }
   }
   action_status_ =
-      "Select a custom Mask/Player form in the Form dropdown to edit in "
-      "Scratch Pad, or use Import ZSPR for Base ROM Link.";
+      "Select a custom Mask/Player form in the visual form strip to edit in "
+      "the Pixel Editor, or use Import ZSPR for Base ROM Link.";
   action_status_is_error_ = false;
 }
 
@@ -636,7 +824,7 @@ absl::Status LinkSpritePanel::LoadLinkSheets() {
     return result.status();
   }
 
-  link_sheets_.clear();
+  RetireLoadedSheets();
   link_sheets_.reserve(kNumLinkSheets);
   for (auto& sheet : result.value()) {
     link_sheets_.push_back(std::move(sheet));
@@ -667,8 +855,11 @@ absl::Status LinkSpritePanel::LoadCustomFormSheets(size_t form_list_index) {
   std::vector<uint8_t> raw((std::istreambuf_iterator<char>(input)), {});
 
   const size_t page_bytes = static_cast<size_t>(64 * 8 * asset.bpp);
-  link_sheets_.clear();
+  RetireLoadedSheets();
   link_sheets_.reserve(asset.pages.size());
+
+  const std::vector<SDL_Color> fallback_sdl_pal =
+      BuildSdlPaletteFromSnes(ReadRomArmorPalette(rom_, 0));
 
   for (const auto& page : asset.pages) {
     if (page.offset + page_bytes > raw.size()) {
@@ -686,15 +877,15 @@ absl::Status LinkSpritePanel::LoadCustomFormSheets(size_t form_list_index) {
     bmp.Create(decoded->width, decoded->height, 8, decoded->pixels);
     bmp.metadata().purpose = gfx::Bitmap::BitmapPurpose::kPreview;
 
-    gfx::SnesPalette pal = ReadRomArmorPalette(rom_, 0);
+    std::vector<SDL_Color> sdl_pal = fallback_sdl_pal;
     auto pal_path = core::ResolveCustomGfxPalettePath(manifest, asset, page);
     if (pal_path.ok()) {
       auto words = core::LoadBgr555PaletteFile(*pal_path);
       if (words.ok()) {
-        pal = PaletteFromBgr555Words(*words);
+        sdl_pal = BuildSdlPaletteFromWords(*words);
       }
     }
-    bmp.SetPaletteWithTransparent(pal, 0);
+    bmp.SetPalette(sdl_pal);
     link_sheets_.push_back(std::move(bmp));
   }
 

@@ -531,13 +531,94 @@ void PixelEditorPanel::DrawScratchContextBar() {
   gui::StyleVarGuard spacing_guard(ImGuiStyleVar_ItemSpacing,
                                    ImVec2(4, ImGui::GetStyle().ItemSpacing.y));
   if (binding) {
-    ImGui::TextColored(gui::GetInfoColor(), ICON_MD_AUTO_AWESOME " %dbpp %s",
-                       scratch->bpp, binding->asset_label.c_str());
-    if (!binding->page_label.empty()) {
-      ImGui::SameLine();
-      ImGui::TextDisabled("[%s]", binding->page_label.c_str());
+    const std::string header_text =
+        absl::StrFormat(ICON_MD_AUTO_AWESOME " %dbpp %s", scratch->bpp,
+                        binding->asset_label.c_str());
+    const bool has_stepper = binding->page_count > 1 && custom_page_stepper_;
+    const std::string page_btn_text = absl::StrFormat(
+        "Page %zu/%zu", binding->page_index + 1, binding->page_count);
+    const float stepper_w =
+        has_stepper ? (ImGui::CalcTextSize(ICON_MD_CHEVRON_LEFT).x +
+                       ImGui::CalcTextSize(ICON_MD_CHEVRON_RIGHT).x +
+                       ImGui::CalcTextSize(page_btn_text.c_str()).x +
+                       ImGui::GetStyle().FramePadding.x * 6.0f +
+                       ImGui::GetStyle().ItemSpacing.x * 3.0f + 8.0f)
+                    : 0.0f;
+    const float avail_x = ImGui::GetContentRegionAvail().x;
+    const float title_w = std::max(60.0f, avail_x - stepper_w);
+    const ImVec2 title_pos = ImGui::GetCursorScreenPos();
+    const float title_h = ImGui::GetFrameHeight();
+    const ImVec2 text_pos(title_pos.x,
+                          title_pos.y + ImGui::GetStyle().FramePadding.y);
+    const ImU32 info_col = ImGui::ColorConvertFloat4ToU32(gui::GetInfoColor());
+    auto* draw = ImGui::GetWindowDrawList();
+    const bool clipped = ImGui::CalcTextSize(header_text.c_str()).x > title_w;
+    const float ell_w = clipped ? ImGui::CalcTextSize("...").x : 0.0f;
+    const float text_right = title_pos.x + std::max(0.0f, title_w - ell_w);
+    draw->PushClipRect(title_pos, ImVec2(text_right, title_pos.y + title_h),
+                       true);
+    draw->AddText(text_pos, info_col, header_text.c_str());
+    draw->PopClipRect();
+    if (clipped && title_w >= ell_w) {
+      draw->AddText(ImVec2(text_right, text_pos.y), info_col, "...");
     }
-    ImGui::SameLine();
+    ImGui::Dummy(ImVec2(title_w, title_h));
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s%s%s", binding->asset_label.c_str(),
+                        binding->page_label.empty() ? "" : "\nPage: ",
+                        binding->page_label.c_str());
+    }
+
+    if (has_stepper) {
+      ImGui::SameLine();
+      const bool can_prev = !HasActiveStroke() && binding->page_index > 0;
+      const bool can_next =
+          !HasActiveStroke() && (binding->page_index + 1) < binding->page_count;
+      {
+        gui::DisabledScope prev_dis(!can_prev);
+        if (ImGui::SmallButton(ICON_MD_CHEVRON_LEFT "##PrevCustomPage") &&
+            can_prev) {
+          const auto st =
+              custom_page_stepper_(binding->asset_id, binding->page_index - 1);
+          scratch_action_status_ = st.ok() ? "" : std::string(st.message());
+          scratch_action_is_error_ = !st.ok();
+          return;
+        }
+        gui::AutoRegisterLastItem("button", "Previous custom page");
+        HOVER_HINT("Open the previous page of this custom sheet");
+      }
+      ImGui::SameLine();
+      {
+        gui::DisabledScope jump_dis(HasActiveStroke());
+        const std::string page_btn = page_btn_text + "##CustomPageJump";
+        if (ImGui::SmallButton(page_btn.c_str()) && custom_page_quick_picker_) {
+          ImGui::OpenPopup("CustomPageQuickJump");
+        }
+        gui::AutoRegisterLastItem("button", "Custom page picker");
+        HOVER_HINT("Open visual thumbnail picker for all pages of this asset");
+      }
+      if (ImGui::BeginPopup("CustomPageQuickJump")) {
+        if (custom_page_quick_picker_ &&
+            custom_page_quick_picker_(binding->asset_id, binding->page_index)) {
+          ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+      }
+      ImGui::SameLine();
+      {
+        gui::DisabledScope next_dis(!can_next);
+        if (ImGui::SmallButton(ICON_MD_CHEVRON_RIGHT "##NextCustomPage") &&
+            can_next) {
+          const auto st =
+              custom_page_stepper_(binding->asset_id, binding->page_index + 1);
+          scratch_action_status_ = st.ok() ? "" : std::string(st.message());
+          scratch_action_is_error_ = !st.ok();
+          return;
+        }
+        gui::AutoRegisterLastItem("button", "Next custom page");
+        HOVER_HINT("Open the next page of this custom sheet");
+      }
+    }
     {
       gui::DisabledScope disabled_sync(HasActiveStroke() || sync_snap.running);
       if (ImGui::SmallButton(ICON_MD_SYNC " Save & Sync")) {

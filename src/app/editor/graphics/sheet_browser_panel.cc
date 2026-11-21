@@ -23,6 +23,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/graphics_sheet_labels.h"
 #include "core/project.h"
@@ -37,6 +38,67 @@
 
 namespace yaze {
 namespace editor {
+
+namespace {
+
+std::string ToLowerCopy(std::string text) {
+  std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return text;
+}
+
+void DrawEllipsizedText(ImDrawList* draw, ImVec2 pos, float max_width,
+                        ImU32 color, const std::string& text) {
+  if (!draw || max_width <= 2.0f || text.empty()) {
+    return;
+  }
+  const ImVec2 full_sz = ImGui::CalcTextSize(text.c_str());
+  if (full_sz.x <= max_width) {
+    draw->AddText(pos, color, text.c_str());
+    return;
+  }
+  const float ellipsis_w = ImGui::CalcTextSize("...").x;
+  const float clip_right = pos.x + std::max(0.0f, max_width - ellipsis_w);
+  draw->PushClipRect(pos, ImVec2(clip_right, pos.y + full_sz.y + 2.0f), true);
+  draw->AddText(pos, color, text.c_str());
+  draw->PopClipRect();
+  if (max_width >= ellipsis_w) {
+    draw->AddText(ImVec2(clip_right, pos.y), color, "...");
+  }
+}
+
+void DrawPillBadge(ImDrawList* draw, ImVec2 pos, const std::string& label,
+                   ImU32 bg_col, ImU32 text_col) {
+  const ImVec2 sz = ImGui::CalcTextSize(label.c_str());
+  const float pad_x = 5.0f;
+  const float pad_y = 1.0f;
+  const ImVec2 max_pt(pos.x + sz.x + pad_x * 2.0f, pos.y + sz.y + pad_y * 2.0f);
+  draw->AddRectFilled(pos, max_pt, bg_col, 3.0f);
+  draw->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), text_col, label.c_str());
+}
+
+float CalcPillBadgeWidth(const std::string& label) {
+  return ImGui::CalcTextSize(label.c_str()).x + 10.0f;
+}
+
+}  // namespace
+
+SheetBrowserPanel::~SheetBrowserPanel() {
+  if (owned_preview_cache_) {
+    owned_preview_cache_->Clear();
+  }
+}
+
+CustomGfxPreviewCache& SheetBrowserPanel::PreviewCache() {
+  if (external_preview_cache_ != nullptr) {
+    return *external_preview_cache_;
+  }
+  if (!owned_preview_cache_) {
+    owned_preview_cache_ = std::make_unique<CustomGfxPreviewCache>();
+  }
+  return *owned_preview_cache_;
+}
 
 void SheetBrowserPanel::Initialize() {
   // Initialize with sensible defaults
@@ -116,28 +178,7 @@ bool SheetBrowserPanel::IsSourceBackedSheet(int sheet_id) const {
              static_cast<uint16_t>(sheet_id));
 }
 
-void SheetBrowserPanel::RefreshCustomManifest() {
-  custom_manifest_.reset();
-  custom_manifest_error_.clear();
-  custom_manifest_loaded_ = true;
-  const project::YazeProject* project =
-      project_getter_ ? project_getter_() : nullptr;
-  if (project == nullptr) {
-    custom_manifest_key_.clear();
-    custom_manifest_error_ = "No project open";
-    return;
-  }
-  custom_manifest_key_ =
-      project->code_folder + "|" + project->graphics_sheets.custom_gfx_manifest;
-  auto loaded = core::CustomGfxManifest::Load(*project);
-  if (!loaded.ok()) {
-    custom_manifest_error_ = std::string(loaded.status().message());
-    return;
-  }
-  custom_manifest_ = std::move(*loaded);
-}
-
-void SheetBrowserPanel::DrawCustomSheetsTab() {
+void SheetBrowserPanel::EnsureCustomManifestLoaded() {
   const project::YazeProject* project =
       project_getter_ ? project_getter_() : nullptr;
   const std::string desired_key =
@@ -147,13 +188,214 @@ void SheetBrowserPanel::DrawCustomSheetsTab() {
   if (!custom_manifest_loaded_ || desired_key != custom_manifest_key_) {
     RefreshCustomManifest();
   }
+}
 
-  if (ImGui::SmallButton(ICON_MD_REFRESH " Refresh")) {
-    RefreshCustomManifest();
+void SheetBrowserPanel::RefreshCustomManifest() {
+  PreviewCache().Clear();
+  custom_manifest_.reset();
+  custom_manifest_error_.clear();
+  custom_manifest_loaded_ = true;
+  const project::YazeProject* project =
+      project_getter_ ? project_getter_() : nullptr;
+  if (project == nullptr) {
+    custom_manifest_key_.clear();
+    custom_manifest_error_ = "No project open";
+    selected_custom_asset_id_.clear();
+    return;
   }
-  HOVER_HINT("Reload the project's custom planar graphics manifest from disk");
+  custom_manifest_key_ =
+      project->code_folder + "|" + project->graphics_sheets.custom_gfx_manifest;
+  auto loaded = core::CustomGfxManifest::Load(*project);
+  if (!loaded.ok()) {
+    custom_manifest_error_ = std::string(loaded.status().message());
+    selected_custom_asset_id_.clear();
+    return;
+  }
+  custom_manifest_ = std::move(*loaded);
+  if (!selected_custom_asset_id_.empty()) {
+    const bool still_exists = std::any_of(
+        custom_manifest_->assets.begin(), custom_manifest_->assets.end(),
+        [this](const core::CustomGfxAsset& a) {
+          return a.id == selected_custom_asset_id_;
+        });
+    if (!still_exists) {
+      selected_custom_asset_id_.clear();
+    }
+  }
+}
+
+void SheetBrowserPanel::OpenCustomSheetPageAndReport(
+    const core::CustomGfxManifest& manifest, const core::CustomGfxAsset& asset,
+    size_t page_index) {
+  if (!custom_sheet_opener_) {
+    custom_status_ = "Scratch editor callback is unavailable";
+    custom_status_is_error_ = true;
+    return;
+  }
+  if (page_index >= asset.pages.size()) {
+    custom_status_ = "Page index out of range";
+    custom_status_is_error_ = true;
+    return;
+  }
+  const auto status = custom_sheet_opener_(manifest, asset, page_index);
+  if (status.ok()) {
+    custom_status_ = absl::StrFormat("Opened %s (%s)", asset.id,
+                                     asset.pages[page_index].hex);
+    custom_status_is_error_ = false;
+  } else {
+    custom_status_ = std::string(status.message());
+    custom_status_is_error_ = true;
+  }
+}
+
+absl::Status SheetBrowserPanel::OpenCustomAssetPage(const std::string& asset_id,
+                                                    size_t page_index) {
+  EnsureCustomManifestLoaded();
+  if (!custom_manifest_.has_value()) {
+    return absl::FailedPreconditionError(
+        custom_manifest_error_.empty() ? "No custom graphics manifest loaded"
+                                       : custom_manifest_error_);
+  }
+  if (!custom_sheet_opener_) {
+    return absl::FailedPreconditionError(
+        "Scratch editor callback is unavailable");
+  }
+  for (const auto& asset : custom_manifest_->assets) {
+    if (asset.id == asset_id) {
+      if (page_index >= asset.pages.size()) {
+        return absl::OutOfRangeError("Custom sheet page index out of range");
+      }
+      auto status = custom_sheet_opener_(*custom_manifest_, asset, page_index);
+      if (status.ok()) {
+        custom_status_ = absl::StrFormat("Opened %s (%s)", asset.id,
+                                         asset.pages[page_index].hex);
+        custom_status_is_error_ = false;
+      } else {
+        custom_status_ = std::string(status.message());
+        custom_status_is_error_ = true;
+      }
+      return status;
+    }
+  }
+  return absl::NotFoundError("Custom graphics asset not found: " + asset_id);
+}
+
+bool SheetBrowserPanel::DrawCustomPageQuickPicker(const std::string& asset_id,
+                                                  size_t current_page_index) {
+  EnsureCustomManifestLoaded();
+  if (!custom_manifest_.has_value()) {
+    ImGui::TextDisabled("No custom manifest loaded.");
+    return false;
+  }
+  const core::CustomGfxAsset* target = nullptr;
+  for (const auto& asset : custom_manifest_->assets) {
+    if (asset.id == asset_id) {
+      target = &asset;
+      break;
+    }
+  }
+  if (target == nullptr || target->pages.empty()) {
+    ImGui::TextDisabled("Asset has no pages.");
+    return false;
+  }
+
+  auto& cache = PreviewCache();
+  cache.BeginFrame(14);
+  ImGui::TextUnformatted(target->label.c_str());
+  ImGui::SameLine();
+  ImGui::TextDisabled("(%zu pages)", target->pages.size());
+  ImGui::Separator();
+
+  const int cols = target->pages.size() >= 4 ? 2 : 1;
+  const float cell_w = 210.0f;
+  const float thumb_w = cell_w - 12.0f;
+  const float thumb_h = thumb_w * 0.25f;
+  const float line_h = ImGui::GetTextLineHeight();
+  const float cell_h = line_h + thumb_h + 16.0f;
+  const float popup_w = cols * cell_w + (cols - 1) * 6.0f + 22.0f;
+  const size_t rows = (target->pages.size() + cols - 1) / cols;
+  const float popup_h =
+      std::min(380.0f, static_cast<float>(rows) * (cell_h + 6.0f) + 8.0f);
+
+  bool picked = false;
+  ImGui::BeginChild("##CustomQuickPageGrid", ImVec2(popup_w, popup_h),
+                    ImGuiChildFlags_None,
+                    ImGuiWindowFlags_AlwaysVerticalScrollbar);
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 active_border =
+      ImGui::ColorConvertFloat4ToU32(gui::GetPrimaryVec4());
+  const ImU32 normal_border =
+      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(theme.border));
+  const ImU32 card_bg =
+      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(theme.surface));
+  const ImU32 hover_bg = ImGui::GetColorU32(ImGuiCol_FrameBgHovered);
+  const ImU32 text_col = ImGui::GetColorU32(ImGuiCol_Text);
+  const ImU32 muted_col = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+
+  for (size_t i = 0; i < target->pages.size(); ++i) {
+    if (cols > 1 && (i % static_cast<size_t>(cols)) != 0) {
+      ImGui::SameLine(0.0f, 6.0f);
+    }
+    const auto& page = target->pages[i];
+    gui::IdScope page_scope(static_cast<int>(i));
+    const ImVec2 min_pt = ImGui::GetCursorScreenPos();
+    const ImVec2 max_pt(min_pt.x + cell_w, min_pt.y + cell_h);
+    const bool clicked =
+        ImGui::InvisibleButton("##QuickPageCard", ImVec2(cell_w, cell_h));
+    gui::AutoRegisterLastItem(
+        "button", absl::StrFormat("Quick page %s %zu", target->id, i));
+    const bool hovered = ImGui::IsItemHovered();
+    const bool is_active = (i == current_page_index);
+
+    const CustomGfxPagePreview* preview = nullptr;
+    if (ImGui::IsRectVisible(ImVec2(min_pt.x, min_pt.y - 80.0f),
+                             ImVec2(max_pt.x, max_pt.y + 80.0f))) {
+      preview = cache.GetOrLoad(*custom_manifest_, *target, i);
+    }
+
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(min_pt, max_pt, hovered ? hover_bg : card_bg, 4.0f);
+    draw->AddRect(min_pt, max_pt, is_active ? active_border : normal_border,
+                  4.0f, is_active ? 2.0f : 1.0f);
+
+    const std::string header =
+        absl::StrFormat("#%zu %s %s", i + 1, page.hex, page.label);
+    DrawEllipsizedText(draw, ImVec2(min_pt.x + 6.0f, min_pt.y + 4.0f),
+                       cell_w - 12.0f, is_active ? active_border : text_col,
+                       header);
+
+    const ImVec2 thumb_min(min_pt.x + 6.0f, min_pt.y + line_h + 8.0f);
+    const ImVec2 thumb_max(thumb_min.x + thumb_w, thumb_min.y + thumb_h);
+    DrawCustomPageThumbnail(draw, preview, thumb_min, thumb_max);
+    draw->AddRect(thumb_min, thumb_max, muted_col, 0.0f, 1.0f);
+
+    if (hovered) {
+      ImGui::BeginTooltip();
+      ImGui::Text("#%zu (%s) — %s", i + 1, page.hex.c_str(),
+                  page.label.c_str());
+      if (!page.palette_key.empty() && page.palette_key != "primary") {
+        ImGui::TextDisabled("Palette: %s", page.palette_key.c_str());
+      }
+      ImGui::EndTooltip();
+    }
+    if (clicked) {
+      OpenCustomSheetPageAndReport(*custom_manifest_, *target, i);
+      picked = true;
+    }
+  }
+  ImGui::EndChild();
+  return picked;
+}
+
+void SheetBrowserPanel::DrawCustomSheetsTab() {
+  EnsureCustomManifestLoaded();
 
   if (!custom_manifest_.has_value()) {
+    if (ImGui::SmallButton(ICON_MD_REFRESH " Refresh")) {
+      RefreshCustomManifest();
+    }
+    HOVER_HINT(
+        "Reload the project's custom planar graphics manifest from disk");
     ImGui::Spacing();
     ImGui::TextColored(gui::GetWarningColor(), "%s",
                        custom_manifest_error_.empty()
@@ -166,42 +408,154 @@ void SheetBrowserPanel::DrawCustomSheetsTab() {
     return;
   }
 
+  auto& cache = PreviewCache();
+  cache.BeginFrame(8);
+
   const auto& manifest = *custom_manifest_;
-  ImGui::SameLine();
-  ImGui::TextDisabled("%zu asset(s)", manifest.assets.size());
-  ImGui::TextDisabled("%s", std::filesystem::path(manifest.manifest_path)
-                                .filename()
-                                .string()
-                                .c_str());
+  const std::optional<std::pair<std::string, size_t>> active_custom =
+      active_custom_sheet_query_ ? active_custom_sheet_query_() : std::nullopt;
 
-  // Collect optional v2 categories in deterministic order.
-  std::vector<std::string> categories = {"All"};
-  for (const auto& asset : manifest.assets) {
-    if (!asset.category.empty() &&
-        std::find(categories.begin(), categories.end(), asset.category) ==
-            categories.end()) {
-      categories.push_back(asset.category);
+  // Filter matching assets.
+  const std::string needle = ToLowerCopy(custom_search_);
+  std::vector<size_t> filtered_indices;
+  filtered_indices.reserve(manifest.assets.size());
+  for (size_t i = 0; i < manifest.assets.size(); ++i) {
+    const auto& asset = manifest.assets[i];
+    if (!selected_custom_category_.empty() &&
+        asset.category != selected_custom_category_) {
+      continue;
     }
-  }
-  if (custom_category_index_ >= static_cast<int>(categories.size())) {
-    custom_category_index_ = 0;
+    if (!needle.empty()) {
+      const std::string haystack =
+          ToLowerCopy(asset.id + " " + asset.label + " " + asset.category +
+                      " " + asset.palette_label);
+      if (haystack.find(needle) == std::string::npos) {
+        continue;
+      }
+    }
+    filtered_indices.push_back(i);
   }
 
-  ImGui::SetNextItemWidth(categories.size() > 1 ? 150.0f : -1.0f);
-  ImGui::InputTextWithHint("##CustomSheetSearch", tr("Filter custom sheets..."),
-                           &custom_search_);
-  if (categories.size() > 1) {
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::BeginCombo("##CustomSheetCategory",
-                          categories[custom_category_index_].c_str())) {
-      for (int i = 0; i < static_cast<int>(categories.size()); ++i) {
-        if (ImGui::Selectable(categories[i].c_str(),
-                              i == custom_category_index_)) {
-          custom_category_index_ = i;
+  // When drilled into a specific asset's visual page gallery, show its sticky
+  // breadcrumb directly at the top so visual page cards get maximum viewport.
+  if (!selected_custom_asset_id_.empty()) {
+    const core::CustomGfxAsset* selected_asset = nullptr;
+    size_t filtered_pos = filtered_indices.size();
+    for (size_t pos = 0; pos < filtered_indices.size(); ++pos) {
+      const auto& candidate = manifest.assets[filtered_indices[pos]];
+      if (candidate.id == selected_custom_asset_id_) {
+        selected_asset = &candidate;
+        filtered_pos = pos;
+        break;
+      }
+    }
+    if (selected_asset == nullptr) {
+      for (const auto& candidate : manifest.assets) {
+        if (candidate.id == selected_custom_asset_id_) {
+          selected_asset = &candidate;
+          break;
         }
       }
-      ImGui::EndCombo();
+    }
+    if (selected_asset != nullptr) {
+      DrawCustomAssetPageGallery(manifest, *selected_asset, filtered_indices,
+                                 filtered_pos, active_custom);
+      return;
+    }
+    selected_custom_asset_id_.clear();
+  }
+
+  // Row 1: Search input + inline Clear + Refresh button.
+  const float btn_size = ImGui::GetFrameHeight();
+  const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
+  const bool has_search = !custom_search_.empty();
+  const float controls_w =
+      btn_size + (has_search ? (btn_size + spacing_x) : 0.0f) + spacing_x;
+  ImGui::SetNextItemWidth(
+      std::max(80.0f, ImGui::GetContentRegionAvail().x - controls_w));
+  if (ImGui::InputTextWithHint("##CustomSheetSearch",
+                               tr("Search custom sheets..."),
+                               &custom_search_)) {
+    selected_custom_asset_id_.clear();
+  }
+  gui::AutoRegisterLastItem("input", "Custom sheet search");
+  if (has_search) {
+    ImGui::SameLine(0.0f, spacing_x);
+    if (gui::CenteredIconButton(ICON_MD_CLOSE "##ClearCustomSearch",
+                                btn_size)) {
+      custom_search_.clear();
+    }
+    gui::AutoRegisterLastItem("button", "Clear custom search");
+    HOVER_HINT("Clear search filter");
+  }
+  ImGui::SameLine(0.0f, spacing_x);
+  if (gui::CenteredIconButton(ICON_MD_REFRESH "##RefreshCustomManifest",
+                              btn_size)) {
+    RefreshCustomManifest();
+    return;
+  }
+  gui::AutoRegisterLastItem("button", "Refresh custom sheets");
+  HOVER_HINT("Reload manifest and refresh cached previews from disk");
+
+  // Row 2: Wrapped Category Filter Pills (replaces dropdown).
+  struct CategoryPill {
+    std::string raw;
+    std::string display;
+    size_t count = 0;
+  };
+  std::map<std::string, size_t> cat_counts;
+  for (const auto& asset : manifest.assets) {
+    if (!asset.category.empty()) {
+      ++cat_counts[asset.category];
+    }
+  }
+  std::vector<CategoryPill> pills;
+  pills.push_back({"", "All", manifest.assets.size()});
+  for (const auto& [raw, count] : cat_counts) {
+    pills.push_back({raw, FormatCustomCategoryDisplayName(raw), count});
+  }
+  std::sort(pills.begin() + 1, pills.end(),
+            [](const CategoryPill& a, const CategoryPill& b) {
+              return a.display < b.display;
+            });
+
+  if (!selected_custom_category_.empty() &&
+      !cat_counts.contains(selected_custom_category_)) {
+    selected_custom_category_.clear();
+  }
+
+  if (pills.size() > 1) {
+    gui::StyleVarGuard pad_guard(ImGuiStyleVar_FramePadding,
+                                 ImVec2(6.0f, 2.0f));
+    gui::StyleVarGuard sp_guard(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 3.0f));
+    const float row_right =
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    bool first = true;
+    for (const auto& pill : pills) {
+      const std::string label =
+          absl::StrFormat("%s (%zu)", pill.display, pill.count);
+      const float pill_w = ImGui::CalcTextSize(label.c_str()).x +
+                           ImGui::GetStyle().FramePadding.x * 2.0f;
+      if (!first) {
+        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
+                pill_w <=
+            row_right) {
+          ImGui::SameLine();
+        }
+      }
+      first = false;
+      const bool active = (selected_custom_category_ == pill.raw);
+      std::optional<gui::StyleColorGuard> active_col;
+      if (active) {
+        active_col.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+      }
+      const std::string btn_id = absl::StrFormat(
+          "%s##CatPill_%s", label, pill.raw.empty() ? "all" : pill.raw);
+      if (ImGui::SmallButton(btn_id.c_str())) {
+        selected_custom_category_ = pill.raw;
+        selected_custom_asset_id_.clear();
+      }
+      gui::AutoRegisterLastItem("button", "Custom category " + pill.display);
     }
   }
 
@@ -212,87 +566,427 @@ void SheetBrowserPanel::DrawCustomSheetsTab() {
   }
   ImGui::Separator();
 
-  auto to_lower = [](std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
-      return static_cast<char>(std::tolower(c));
-    });
-    return text;
-  };
-  const std::string needle = to_lower(custom_search_);
-  const std::string selected_category = custom_category_index_ > 0
-                                            ? categories[custom_category_index_]
-                                            : std::string();
+  DrawCustomAssetGallery(manifest, filtered_indices, active_custom);
+}
 
-  int shown = 0;
-  for (const auto& asset : manifest.assets) {
-    if (!selected_category.empty() && asset.category != selected_category) {
-      continue;
-    }
-    if (!needle.empty()) {
-      const std::string haystack =
-          to_lower(asset.id + " " + asset.label + " " + asset.category + " " +
-                   asset.palette_label);
-      if (haystack.find(needle) == std::string::npos) {
-        continue;
-      }
-    }
-    ++shown;
+void SheetBrowserPanel::DrawCustomAssetGallery(
+    const core::CustomGfxManifest& manifest,
+    const std::vector<size_t>& filtered_indices,
+    const std::optional<std::pair<std::string, size_t>>& active_custom) {
+  auto& cache = PreviewCache();
+
+  if (filtered_indices.empty()) {
+    ImGui::TextDisabled(tr("No custom sheets match the current filter."));
+    return;
+  }
+
+  ImGui::TextDisabled("%zu of %zu sheets | click to browse or edit",
+                      filtered_indices.size(), manifest.assets.size());
+
+  ImGui::BeginChild("##CustomAssetGallery", ImVec2(0, 0),
+                    ImGuiChildFlags_Borders,
+                    ImGuiWindowFlags_AlwaysVerticalScrollbar);
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 card_bg =
+      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(theme.surface));
+  const ImU32 hover_bg = ImGui::GetColorU32(ImGuiCol_FrameBgHovered);
+  const ImU32 normal_border =
+      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(theme.border));
+  const ImU32 primary_col =
+      ImGui::ColorConvertFloat4ToU32(gui::GetPrimaryVec4());
+  const ImU32 success_col =
+      ImGui::ColorConvertFloat4ToU32(gui::GetSuccessColor());
+  const ImU32 warn_col = ImGui::ColorConvertFloat4ToU32(gui::GetWarningColor());
+  const ImU32 text_col = ImGui::GetColorU32(ImGuiCol_Text);
+  const ImU32 muted_col = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+  const ImU32 badge_bg = IM_COL32(50, 56, 66, 220);
+
+  const float line_h = ImGui::GetTextLineHeight();
+  const float avail_w = std::max(160.0f, ImGui::GetContentRegionAvail().x);
+  const float pad = 6.0f;
+  const float thumb_w = std::max(128.0f, avail_w - pad * 2.0f);
+  const float thumb_h = std::clamp(thumb_w * 0.25f, 32.0f, 68.0f);
+  const float swatch_h = 5.0f;
+  const float card_h =
+      pad + line_h + 4.0f + thumb_h + 3.0f + swatch_h + 4.0f + line_h + pad;
+
+  auto* draw = ImGui::GetWindowDrawList();
+
+  for (size_t idx : filtered_indices) {
+    const auto& asset = manifest.assets[idx];
     gui::IdScope asset_scope(asset.id.c_str());
-    std::string header = asset.label;
-    if (!asset.category.empty()) {
-      header += " [" + asset.category + "]";
+
+    const ImVec2 card_min = ImGui::GetCursorScreenPos();
+    const ImVec2 card_max(card_min.x + avail_w, card_min.y + card_h);
+    const bool clicked =
+        ImGui::InvisibleButton("##CustomAssetCard", ImVec2(avail_w, card_h));
+    gui::AutoRegisterLastItem("button", "Custom asset " + asset.id);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool double_clicked =
+        hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+    const bool is_editing =
+        active_custom.has_value() && active_custom->first == asset.id;
+
+    // Lazy visibility-culled preview load (with small prefetch margin).
+    const CustomGfxPagePreview* preview = nullptr;
+    if (!asset.pages.empty() &&
+        ImGui::IsRectVisible(ImVec2(card_min.x, card_min.y - 160.0f),
+                             ImVec2(card_max.x, card_max.y + 160.0f))) {
+      preview = cache.GetOrLoad(manifest, asset, 0);
     }
-    header += absl::StrFormat(" (%zu pg)###CustomAsset_%s", asset.pages.size(),
-                              asset.id);
-    const ImGuiTreeNodeFlags flags =
-        manifest.assets.size() <= 12 ? ImGuiTreeNodeFlags_DefaultOpen : 0;
-    if (ImGui::CollapsingHeader(header.c_str(), flags)) {
-      ImGui::TextDisabled("ID: %s | %dbpp | %dx%d", asset.id.c_str(), asset.bpp,
-                          asset.sheet_width, asset.sheet_height);
+
+    draw->AddRectFilled(card_min, card_max, hovered ? hover_bg : card_bg, 4.0f);
+    draw->AddRect(
+        card_min, card_max,
+        is_editing ? primary_col : (hovered ? primary_col : normal_border),
+        4.0f, is_editing ? 2.0f : 1.0f);
+
+    // Header row: ellipsized asset title + right-aligned badges.
+    const bool multi_page = asset.pages.size() > 1;
+    const std::string page_badge =
+        multi_page ? absl::StrFormat("%zu pg", asset.pages.size())
+                   : absl::StrFormat("%dbpp", asset.bpp);
+    const uint16_t depth_mask = core::CustomGfxFullIndexMask(asset.bpp);
+    const bool restricted =
+        (asset.allowed_index_mask & depth_mask) != depth_mask;
+
+    float right_cursor = card_max.x - pad;
+    const float badge_w = CalcPillBadgeWidth(page_badge);
+    right_cursor -= badge_w;
+    DrawPillBadge(draw, ImVec2(right_cursor, card_min.y + pad - 1.0f),
+                  page_badge, multi_page ? badge_bg : IM_COL32(42, 46, 54, 210),
+                  multi_page ? text_col : muted_col);
+    if (restricted) {
+      const float lock_w = ImGui::CalcTextSize(ICON_MD_LOCK).x;
+      right_cursor -= (lock_w + 4.0f);
+      draw->AddText(ImVec2(right_cursor, card_min.y + pad), warn_col,
+                    ICON_MD_LOCK);
+    }
+    const float title_max_w =
+        std::max(24.0f, right_cursor - (card_min.x + pad) - 6.0f);
+    DrawEllipsizedText(draw, ImVec2(card_min.x + pad, card_min.y + pad),
+                       title_max_w, text_col, asset.label);
+
+    // Page 0 Thumbnail preview.
+    const ImVec2 thumb_min(card_min.x + pad, card_min.y + pad + line_h + 4.0f);
+    const ImVec2 thumb_max(thumb_min.x + thumb_w, thumb_min.y + thumb_h);
+    DrawCustomPageThumbnail(draw, preview, thumb_min, thumb_max);
+    draw->AddRect(thumb_min, thumb_max, IM_COL32(60, 64, 74, 200), 0.0f, 1.0f);
+
+    // Palette swatch strip.
+    const ImVec2 swatch_min(thumb_min.x, thumb_max.y + 3.0f);
+    const ImVec2 swatch_max(thumb_max.x, swatch_min.y + swatch_h);
+    if (preview != nullptr && preview->loaded) {
+      DrawPaletteSwatchStrip(draw, preview->palette, asset.bpp,
+                             asset.allowed_index_mask, swatch_min, swatch_max);
+    } else {
+      draw->AddRectFilled(swatch_min, swatch_max, IM_COL32(34, 37, 44, 200));
+    }
+
+    // Footer row: id + category on left; active / action hint on right.
+    const float footer_y = swatch_max.y + 4.0f;
+    std::string right_hint;
+    ImU32 right_hint_col = muted_col;
+    if (is_editing) {
+      right_hint = absl::StrFormat("EDITING #%zu", active_custom->second + 1);
+      right_hint_col = success_col;
+    } else if (hovered) {
+      right_hint = multi_page ? "Pages " ICON_MD_CHEVRON_RIGHT
+                              : "Edit " ICON_MD_CHEVRON_RIGHT;
+      right_hint_col = primary_col;
+    }
+    float footer_right = card_max.x - pad;
+    if (!right_hint.empty()) {
+      const float rw = ImGui::CalcTextSize(right_hint.c_str()).x;
+      footer_right -= rw;
+      draw->AddText(ImVec2(footer_right, footer_y), right_hint_col,
+                    right_hint.c_str());
+      footer_right -= 6.0f;
+    }
+    std::string meta = asset.id;
+    if (selected_custom_category_.empty() && !asset.category.empty()) {
+      meta += " | " + FormatCustomCategoryDisplayName(asset.category);
+    }
+    DrawEllipsizedText(draw, ImVec2(card_min.x + pad, footer_y),
+                       std::max(24.0f, footer_right - (card_min.x + pad)),
+                       muted_col, meta);
+
+    // Rich magnified hover tooltip.
+    if (hovered) {
+      ImGui::BeginTooltip();
+      ImGui::TextUnformatted(asset.label.c_str());
+      ImGui::TextDisabled(
+          "ID: %s | %s | %dbpp | %zu page(s)", asset.id.c_str(),
+          FormatCustomCategoryDisplayName(asset.category).c_str(), asset.bpp,
+          asset.pages.size());
+      if (preview != nullptr && preview->loaded) {
+        const ImVec2 tip_pos = ImGui::GetCursorScreenPos();
+        const ImVec2 tip_sz(320.0f, 80.0f);
+        ImGui::Dummy(tip_sz);
+        auto* tip_draw = ImGui::GetWindowDrawList();
+        DrawCustomPageThumbnail(
+            tip_draw, preview, tip_pos,
+            ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y));
+        tip_draw->AddRect(tip_pos,
+                          ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y),
+                          normal_border, 0.0f, 1.0f);
+      }
       if (!asset.palette_label.empty()) {
         ImGui::TextWrapped("Palette: %s", asset.palette_label.c_str());
       }
-      const uint16_t depth_mask = core::CustomGfxFullIndexMask(asset.bpp);
-      if ((asset.allowed_index_mask & depth_mask) != depth_mask) {
-        const std::string allowed_summary = core::FormatAllowedIndexSummary(
-            asset.allowed_index_mask, asset.bpp);
-        ImGui::TextColored(gui::GetWarningColor(),
-                           ICON_MD_LOCK " Allowed indices: %s",
-                           allowed_summary.c_str());
+      if (restricted) {
+        ImGui::TextColored(
+            gui::GetWarningColor(), ICON_MD_LOCK " Allowed indices: %s",
+            core::FormatAllowedIndexSummary(asset.allowed_index_mask, asset.bpp)
+                .c_str());
       }
       if (!asset.dma_budget.empty()) {
         ImGui::TextDisabled("Budget: %s", asset.dma_budget.c_str());
       }
-      for (size_t page_idx = 0; page_idx < asset.pages.size(); ++page_idx) {
-        const auto& page = asset.pages[page_idx];
-        gui::IdScope page_scope(static_cast<int>(page_idx));
-        std::string btn_label =
-            absl::StrFormat(ICON_MD_EDIT " %s: %s", page.hex, page.label);
-        if (!page.palette_key.empty() && page.palette_key != "primary") {
-          btn_label += " [" + page.palette_key + "]";
-        }
-        if (ImGui::Button(btn_label.c_str())) {
-          if (!custom_sheet_opener_) {
-            custom_status_ = "Scratch editor callback is unavailable";
-            custom_status_is_error_ = true;
-          } else {
-            const auto status = custom_sheet_opener_(manifest, asset, page_idx);
-            if (status.ok()) {
-              custom_status_ =
-                  absl::StrFormat("Opened %s (%s)", asset.id, page.hex);
-              custom_status_is_error_ = false;
-            } else {
-              custom_status_ = std::string(status.message());
-              custom_status_is_error_ = true;
-            }
-          }
-        }
+      ImGui::TextDisabled(
+          "%s", multi_page
+                    ? "Click to browse pages | double-click to edit Page 1"
+                    : "Click to open in Pixel Editor");
+      ImGui::EndTooltip();
+    }
+
+    if (double_clicked && !asset.pages.empty()) {
+      if (multi_page) {
+        selected_custom_asset_id_ = asset.id;
+      }
+      OpenCustomSheetPageAndReport(manifest, asset, 0);
+    } else if (clicked) {
+      if (multi_page) {
+        selected_custom_asset_id_ = asset.id;
+      } else if (!asset.pages.empty()) {
+        OpenCustomSheetPageAndReport(manifest, asset, 0);
       }
     }
+    ImGui::Spacing();
   }
-  if (shown == 0) {
-    ImGui::TextDisabled(tr("No custom sheets match the current filter."));
+
+  ImGui::EndChild();
+}
+
+void SheetBrowserPanel::DrawCustomAssetPageGallery(
+    const core::CustomGfxManifest& manifest, const core::CustomGfxAsset& asset,
+    const std::vector<size_t>& filtered_indices, size_t filtered_pos,
+    const std::optional<std::pair<std::string, size_t>>& active_custom) {
+  auto& cache = PreviewCache();
+
+  // Sticky Breadcrumb & Prev/Next Asset Navigation Bar.
+  if (ImGui::SmallButton(ICON_MD_ARROW_BACK " All Sheets")) {
+    selected_custom_asset_id_.clear();
+    return;
   }
+  gui::AutoRegisterLastItem("button", "Back to Custom Sheets");
+
+  if (!filtered_indices.empty() && filtered_pos < filtered_indices.size()) {
+    const bool has_prev = filtered_pos > 0;
+    const bool has_next = (filtered_pos + 1) < filtered_indices.size();
+    const std::string pos_text =
+        absl::StrFormat("%zu/%zu", filtered_pos + 1, filtered_indices.size());
+    const float stepper_w = ImGui::GetFrameHeight() * 2.0f +
+                            ImGui::CalcTextSize(pos_text.c_str()).x +
+                            ImGui::GetStyle().ItemSpacing.x * 2.0f + 8.0f;
+    const float avail_x = ImGui::GetContentRegionAvail().x;
+    if (avail_x > stepper_w) {
+      ImGui::SameLine(ImGui::GetCursorPosX() + avail_x - stepper_w);
+    } else {
+      ImGui::SameLine();
+    }
+    {
+      gui::DisabledScope prev_dis(!has_prev);
+      if (ImGui::SmallButton(ICON_MD_CHEVRON_LEFT "##PrevCustomAsset") &&
+          has_prev) {
+        selected_custom_asset_id_ =
+            manifest.assets[filtered_indices[filtered_pos - 1]].id;
+        return;
+      }
+      gui::AutoRegisterLastItem("button", "Prev Custom Asset");
+      HOVER_HINT("Previous custom sheet in current filter");
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", pos_text.c_str());
+    ImGui::SameLine();
+    {
+      gui::DisabledScope next_dis(!has_next);
+      if (ImGui::SmallButton(ICON_MD_CHEVRON_RIGHT "##NextCustomAsset") &&
+          has_next) {
+        selected_custom_asset_id_ =
+            manifest.assets[filtered_indices[filtered_pos + 1]].id;
+        return;
+      }
+      gui::AutoRegisterLastItem("button", "Next Custom Asset");
+      HOVER_HINT("Next custom sheet in current filter");
+    }
+  }
+
+  // Asset header & metadata summary.
+  ImGui::TextWrapped("%s", asset.label.c_str());
+  ImGui::TextDisabled("%s | %dbpp | %zu page(s)", asset.id.c_str(), asset.bpp,
+                      asset.pages.size());
+  const uint16_t depth_mask = core::CustomGfxFullIndexMask(asset.bpp);
+  if ((asset.allowed_index_mask & depth_mask) != depth_mask) {
+    ImGui::TextColored(
+        gui::GetWarningColor(), ICON_MD_LOCK " Allowed: %s",
+        core::FormatAllowedIndexSummary(asset.allowed_index_mask, asset.bpp)
+            .c_str());
+  }
+  if (!asset.palette_label.empty()) {
+    const ImVec2 pal_pos = ImGui::GetCursorScreenPos();
+    const float pal_w = std::max(40.0f, ImGui::GetContentRegionAvail().x);
+    const float pal_h = ImGui::GetTextLineHeight();
+    DrawEllipsizedText(ImGui::GetWindowDrawList(), pal_pos, pal_w,
+                       ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                       asset.palette_label);
+    ImGui::Dummy(ImVec2(pal_w, pal_h));
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", asset.palette_label.c_str());
+    }
+  }
+  if (!custom_status_.empty()) {
+    ImGui::TextColored(
+        custom_status_is_error_ ? gui::GetErrorColor() : gui::GetSuccessColor(),
+        "%s", custom_status_.c_str());
+  }
+  ImGui::Separator();
+
+  // Scrollable visual page cards.
+  ImGui::BeginChild("##CustomPageGallery", ImVec2(0, 0),
+                    ImGuiChildFlags_Borders,
+                    ImGuiWindowFlags_AlwaysVerticalScrollbar);
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 card_bg =
+      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(theme.surface));
+  const ImU32 hover_bg = ImGui::GetColorU32(ImGuiCol_FrameBgHovered);
+  const ImU32 normal_border =
+      ImGui::ColorConvertFloat4ToU32(gui::ConvertColorToImVec4(theme.border));
+  const ImU32 primary_col =
+      ImGui::ColorConvertFloat4ToU32(gui::GetPrimaryVec4());
+  const ImU32 success_col =
+      ImGui::ColorConvertFloat4ToU32(gui::GetSuccessColor());
+  const ImU32 text_col = ImGui::GetColorU32(ImGuiCol_Text);
+  const ImU32 muted_col = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+
+  const float line_h = ImGui::GetTextLineHeight();
+  const float avail_w = std::max(160.0f, ImGui::GetContentRegionAvail().x);
+  const float pad = 6.0f;
+  const float thumb_w = std::max(128.0f, avail_w - pad * 2.0f);
+  const float thumb_h = std::clamp(thumb_w * 0.25f, 32.0f, 68.0f);
+  const float swatch_h = 4.0f;
+  const float card_h = pad + line_h + 4.0f + thumb_h + 3.0f + swatch_h + pad;
+
+  auto* draw = ImGui::GetWindowDrawList();
+
+  for (size_t page_idx = 0; page_idx < asset.pages.size(); ++page_idx) {
+    const auto& page = asset.pages[page_idx];
+    gui::IdScope page_scope(static_cast<int>(page_idx));
+
+    const ImVec2 card_min = ImGui::GetCursorScreenPos();
+    const ImVec2 card_max(card_min.x + avail_w, card_min.y + card_h);
+    const bool clicked =
+        ImGui::InvisibleButton("##CustomPageCard", ImVec2(avail_w, card_h));
+    gui::AutoRegisterLastItem(
+        "button", absl::StrFormat("Custom page %s %zu", asset.id, page_idx));
+    const bool hovered = ImGui::IsItemHovered();
+    const bool is_active = active_custom.has_value() &&
+                           active_custom->first == asset.id &&
+                           active_custom->second == page_idx;
+
+    const CustomGfxPagePreview* preview = nullptr;
+    if (ImGui::IsRectVisible(ImVec2(card_min.x, card_min.y - 160.0f),
+                             ImVec2(card_max.x, card_max.y + 160.0f))) {
+      preview = cache.GetOrLoad(manifest, asset, page_idx);
+    }
+
+    draw->AddRectFilled(card_min, card_max, hovered ? hover_bg : card_bg, 4.0f);
+    draw->AddRect(
+        card_min, card_max,
+        is_active ? primary_col : (hovered ? primary_col : normal_border), 4.0f,
+        is_active ? 2.0f : 1.0f);
+
+    // Header row: #N badge + hex + page label + optional palette/active chip.
+    float left_x = card_min.x + pad;
+    const std::string idx_badge = absl::StrFormat("#%zu", page_idx + 1);
+    const float idx_w = CalcPillBadgeWidth(idx_badge);
+    DrawPillBadge(draw, ImVec2(left_x, card_min.y + pad - 1.0f), idx_badge,
+                  is_active ? primary_col : IM_COL32(48, 54, 64, 230),
+                  is_active ? IM_COL32(15, 18, 22, 255) : text_col);
+    left_x += idx_w + 5.0f;
+
+    float right_x = card_max.x - pad;
+    if (is_active) {
+      const std::string edit_badge = "EDIT";
+      const float ew = CalcPillBadgeWidth(edit_badge);
+      right_x -= ew;
+      DrawPillBadge(draw, ImVec2(right_x, card_min.y + pad - 1.0f), edit_badge,
+                    success_col, IM_COL32(14, 18, 16, 255));
+      right_x -= 4.0f;
+    } else if (!page.palette_key.empty() && page.palette_key != "primary") {
+      const float pw = CalcPillBadgeWidth(page.palette_key);
+      right_x -= pw;
+      DrawPillBadge(draw, ImVec2(right_x, card_min.y + pad - 1.0f),
+                    page.palette_key, IM_COL32(54, 48, 70, 220), text_col);
+      right_x -= 4.0f;
+    }
+
+    const std::string page_title =
+        page.label.empty() ? page.hex
+                           : absl::StrFormat("%s - %s", page.hex, page.label);
+    DrawEllipsizedText(draw, ImVec2(left_x, card_min.y + pad),
+                       std::max(24.0f, right_x - left_x), text_col, page_title);
+
+    // Visual page thumbnail.
+    const ImVec2 thumb_min(card_min.x + pad, card_min.y + pad + line_h + 4.0f);
+    const ImVec2 thumb_max(thumb_min.x + thumb_w, thumb_min.y + thumb_h);
+    DrawCustomPageThumbnail(draw, preview, thumb_min, thumb_max);
+    draw->AddRect(thumb_min, thumb_max, IM_COL32(60, 64, 74, 200), 0.0f, 1.0f);
+
+    // Per-page palette swatch strip.
+    const ImVec2 swatch_min(thumb_min.x, thumb_max.y + 3.0f);
+    const ImVec2 swatch_max(thumb_max.x, swatch_min.y + swatch_h);
+    if (preview != nullptr && preview->loaded) {
+      DrawPaletteSwatchStrip(draw, preview->palette, asset.bpp,
+                             asset.allowed_index_mask, swatch_min, swatch_max);
+    } else {
+      draw->AddRectFilled(swatch_min, swatch_max, IM_COL32(34, 37, 44, 200));
+    }
+
+    if (hovered) {
+      ImGui::BeginTooltip();
+      ImGui::Text("#%zu (%s) — %s", page_idx + 1, page.hex.c_str(),
+                  page.label.c_str());
+      if (!page.palette_key.empty() && page.palette_key != "primary") {
+        ImGui::TextDisabled("Companion palette: %s", page.palette_key.c_str());
+      }
+      if (preview != nullptr && preview->loaded) {
+        const ImVec2 tip_pos = ImGui::GetCursorScreenPos();
+        const ImVec2 tip_sz(384.0f, 96.0f);
+        ImGui::Dummy(tip_sz);
+        auto* tip_draw = ImGui::GetWindowDrawList();
+        DrawCustomPageThumbnail(
+            tip_draw, preview, tip_pos,
+            ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y));
+        tip_draw->AddRect(tip_pos,
+                          ImVec2(tip_pos.x + tip_sz.x, tip_pos.y + tip_sz.y),
+                          normal_border, 0.0f, 1.0f);
+      } else if (preview != nullptr && preview->failed) {
+        ImGui::TextColored(gui::GetErrorColor(), "%s", preview->error.c_str());
+      }
+      ImGui::TextDisabled("Click to edit this page in Pixel Editor");
+      ImGui::EndTooltip();
+    }
+
+    if (clicked) {
+      OpenCustomSheetPageAndReport(manifest, asset, page_idx);
+    }
+    ImGui::Spacing();
+  }
+
+  ImGui::EndChild();
 }
 
 void SheetBrowserPanel::RefreshInventory() {

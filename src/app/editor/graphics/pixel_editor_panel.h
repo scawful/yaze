@@ -80,6 +80,15 @@ class PixelEditorPanel : public WindowContent {
   void SetScratchView(GraphicsScratchView* scratch_view) {
     scratch_view_ = scratch_view;
   }
+  using CustomPageStepper = std::function<absl::Status(
+      const std::string& asset_id, size_t page_index)>;
+  using CustomPageQuickPickerDrawer = std::function<bool(
+      const std::string& asset_id, size_t current_page_index)>;
+  void SetCustomPageNavigationCallbacks(
+      CustomPageStepper stepper, CustomPageQuickPickerDrawer quick_picker) {
+    custom_page_stepper_ = std::move(stepper);
+    custom_page_quick_picker_ = std::move(quick_picker);
+  }
   using InventoryGetter =
       std::function<const std::optional<zelda3::GfxSheetInventory>&()>;
   void SetInventoryGetter(InventoryGetter getter) {
@@ -151,6 +160,8 @@ class PixelEditorPanel : public WindowContent {
   PanelVisible panel_visible_;
   PanelToggle toggle_panel_;
   GraphicsScratchView* scratch_view_ = nullptr;
+  CustomPageStepper custom_page_stepper_;
+  CustomPageQuickPickerDrawer custom_page_quick_picker_;
   InventoryGetter inventory_getter_;
   bool open_new_graphic_modal_ = false;
   std::string new_graphic_name_ = "New custom sheet";

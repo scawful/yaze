@@ -3,11 +3,13 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "absl/status/status.h"
+#include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gfx/core/bitmap.h"
@@ -27,12 +29,11 @@ namespace editor {
  * @brief Dedicated panel for viewing and editing Link & Custom Mask Form sheets
  *
  * Features:
- * - Form switcher: ROM Link (14 sheets) + all project custom mask/player forms
- *   discovered from Data/graphics/yaze_editable_manifest.json (Farore, Deku,
- *   Zora, Wolf, Bunny, Minish, Garo, GBC, Moosh, Horse, MC Link, etc.)
+ * - Visual form gallery: ROM player sheets (14 sheets) + all project custom
+ *   mask/player forms discovered from the custom graphics manifest
  * - Sheet thumbnail grid (4-column layout) rendered with real ROM / .pal colors
  * - ZSPR import support for ROM Link
- * - 1-click & double-click open in Scratch Pixel Editor with Save & Sync to Repo
+ * - 1-click & double-click open in Pixel Editor with Save & Sync to Repo
  */
 class LinkSpritePanel : public WindowContent {
  public:
@@ -52,6 +53,7 @@ class LinkSpritePanel : public WindowContent {
   };
 
   LinkSpritePanel(GraphicsEditorState* state, Rom* rom);
+  ~LinkSpritePanel() override;
 
   // ==========================================================================
   // WindowContent Identity
@@ -87,6 +89,9 @@ class LinkSpritePanel : public WindowContent {
   void SetCustomSheetPageOpener(CustomSheetPageOpener opener) {
     custom_sheet_opener_ = std::move(opener);
   }
+  void SetCustomPreviewCache(CustomGfxPreviewCache* cache) {
+    external_preview_cache_ = cache;
+  }
 
   /**
    * @brief Draw the panel UI (WindowContent interface)
@@ -109,6 +114,9 @@ class LinkSpritePanel : public WindowContent {
    * @brief Draw the toolbar with Import/Reset buttons
    */
   void DrawToolbar();
+  void DrawVisualFormStrip();
+  void RetireLoadedSheets();
+  CustomGfxPreviewCache& PreviewCache();
 
   /**
    * @brief Draw the 4x4 sheet selection grid
@@ -198,6 +206,8 @@ class LinkSpritePanel : public WindowContent {
 
   // Currently loaded ZSPR (if any)
   std::optional<gfx::ZsprData> loaded_zspr_;
+  CustomGfxPreviewCache* external_preview_cache_ = nullptr;
+  std::unique_ptr<CustomGfxPreviewCache> owned_preview_cache_;
 
   // Thumbnail size
   static constexpr float kThumbnailSize = 64.0f;

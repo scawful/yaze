@@ -12,6 +12,7 @@
 #include <map>
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
+#include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/graphics/gfx_group_editor.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_save_plan.h"
@@ -298,6 +299,7 @@ class GraphicsEditor : public Editor {
   std::optional<std::set<uint16_t>> save_transaction_modified_sheets_;
   std::optional<std::set<uint16_t>> save_transaction_unclaimed_sheets_;
   std::string save_transaction_asm_owned_warning_;
+  std::unique_ptr<CustomGfxPreviewCache> custom_preview_cache_;
   std::unique_ptr<SheetBrowserPanel> sheet_browser_panel_;
   std::unique_ptr<PixelEditorPanel> pixel_editor_panel_;
   std::unique_ptr<PaletteControlsPanel> palette_controls_panel_;

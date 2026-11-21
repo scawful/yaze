@@ -554,6 +554,9 @@ absl::Status GraphicsScratchView::OpenCustomSheetPage(
   binding.asset_id = asset.id;
   binding.asset_label = asset.label;
   binding.page_label = page.label;
+  binding.page_hex = page.hex;
+  binding.page_index = page_index;
+  binding.page_count = asset.pages.size();
   binding.palette_label = asset.palette_label;
   binding.bin_path = imported.source_path;
   binding.page_offset = imported.source_offset;
@@ -619,11 +622,16 @@ absl::Status GraphicsScratchView::SaveAndSyncAsset(uint64_t asset_id) {
     return absl::FailedPreconditionError(
         "A repository sync command is already running");
   }
+  const std::string asset_id_str = binding->asset_id;
+  const size_t page_index = binding->page_index;
   const std::string bin_path = binding->bin_path;
   const std::string sync_cmd = binding->sync_command;
   const std::string sync_dir = binding->sync_working_dir;
   const std::string label = binding->asset_label;
   RETURN_IF_ERROR(ExportAssetBin(asset_id, bin_path));
+  if (on_custom_sheet_saved_) {
+    on_custom_sheet_saved_(asset_id_str, page_index);
+  }
   sync_asset_label_ = label;
   return sync_task_.Start(sync_cmd, sync_dir);
 }
