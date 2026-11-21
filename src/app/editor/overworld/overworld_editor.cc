@@ -3741,12 +3741,160 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(int tile8_id) {
     return absl::FailedPreconditionError(
         "This Tile8 has no graphics sheet on the current map");
   }
-  RETURN_IF_ERROR(OpenSheetInGraphicsEditor(source.sheet_id));
   auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
   auto* editor_set =
       manager != nullptr ? manager->GetCurrentEditorSet() : nullptr;
   auto* graphics =
       editor_set != nullptr ? editor_set->GetGraphicsEditor() : nullptr;
+
+  // Prefer live source-context editing (map palette + live Overworld preview +
+  // Return to source) whenever this Tile8 resolves to an editable 3bpp sheet.
+  if (rom_ != nullptr && rom_->is_loaded() && game_data_ != nullptr &&
+      overworld_.is_loaded() && manager != nullptr && graphics != nullptr) {
+    FinalizePaintOperation();
+    const int source_map_id = current_map_;
+    const int palette_row = std::clamp(tile16_editor_.current_palette(), 0, 7);
+    RefreshMapsForSheetEdits();
+    if (overworld_.EnsureMapBuilt(source_map_id).ok()) {
+      const auto* map = overworld_.overworld_map(source_map_id);
+      if (map != nullptr && map->is_built() && !map->HasGraphicsPreview()) {
+        auto context = MakeOverworldTile8GraphicsEditContext(
+            *map, tile8_id, palette_row, game_data_);
+        if (context.ok()) {
+          auto preview_map = std::make_shared<zelda3::OverworldMap>(*map);
+          const auto* owner = game_data_;
+          context->resolve_live_source =
+              [this, owner, source_map_id, tile8_id,
+               palette_row](GraphicsEditContext& fresh) {
+                if (game_data_ != owner || !overworld_.is_loaded()) {
+                  return absl::FailedPreconditionError(
+                      "Overworld source session changed");
+                }
+                RETURN_IF_ERROR(SyncProjectGraphicsPreview());
+                overworld_.SyncAreaProperties(source_map_id);
+                auto* live = overworld_.mutable_overworld_map(source_map_id);
+                if (!live || live->HasGraphicsPreview()) {
+                  return absl::UnimplementedError(
+                      "Project graphics overrides have no writable source");
+                }
+                live->LoadAreaGraphics();
+                RETURN_IF_ERROR(live->LoadPalette());
+                auto resolved = MakeOverworldTile8GraphicsEditContext(
+                    *live, tile8_id, palette_row, owner);
+                if (!resolved.ok()) {
+                  return resolved.status();
+                }
+                fresh = std::move(*resolved);
+                return absl::OkStatus();
+              };
+          context->limitation += " Palette colors follow live edits.";
+          context->refresh_palettes =
+              [this, preview_map, owner, source_map_id, tile8_id,
+               palette_row](GraphicsEditContext& src) -> absl::Status {
+            if (game_data_ != owner || !overworld_.is_loaded()) {
+              return absl::FailedPreconditionError(
+                  "Overworld source session changed");
+            }
+            RETURN_IF_ERROR(preview_map->LoadPalette());
+            auto refreshed = MakeOverworldTile8GraphicsEditContext(
+                *preview_map, tile8_id, palette_row, owner);
+            if (!refreshed.ok()) {
+              return refreshed.status();
+            }
+            return UpdateGraphicsContextPalettes(src, std::move(*refreshed));
+          };
+          context->preview_revision =
+              [this, owner, source_map_id]() -> absl::StatusOr<uint64_t> {
+            if (game_data_ != owner || !overworld_.is_loaded()) {
+              return absl::FailedPreconditionError(
+                  "Overworld source session changed");
+            }
+            constexpr uint64_t kPrime = 1099511628211ULL;
+            uint64_t hash = 1469598103934665603ULL;
+            auto add = [&](uint64_t value) {
+              hash = (hash ^ value) * kPrime;
+            };
+            for (const auto& tile : overworld_.Tiles16ForMap(source_map_id)) {
+              for (const auto& quad : tile.tiles_info) {
+                add(gfx::TileInfoToWord(quad));
+              }
+            }
+            const auto& placements = overworld_.GetMapTiles(
+                zelda3::WorldForOverworldMap(source_map_id));
+            const int local =
+                source_map_id -
+                zelda3::WorldForOverworldMap(source_map_id) * 0x40;
+            const int x0 = (local % 8) * 32;
+            const int y0 = (local / 8) * 32;
+            for (int x = x0; x < x0 + 32; ++x) {
+              if (x >= static_cast<int>(placements.size()) ||
+                  y0 + 32 > static_cast<int>(placements[x].size())) {
+                return absl::FailedPreconditionError(
+                    "Overworld source grid changed");
+              }
+              for (int y = y0; y < y0 + 32; ++y) {
+                add(placements[x][y]);
+              }
+            }
+            return hash;
+          };
+          context->render_preview =
+              [this, preview_map, owner,
+               source_map_id]() -> absl::StatusOr<usage_preview::PreviewImage> {
+            if (game_data_ != owner || !overworld_.is_loaded()) {
+              return absl::FailedPreconditionError(
+                  "Overworld graphics source session has changed");
+            }
+            std::set<uint16_t> ids;
+            for (int slot = 0; slot < 8; ++slot) {
+              ids.insert(preview_map->static_graphics(slot));
+            }
+            ids.insert(preview_map->animated_sheet());
+            preview_map->SetGraphicsSheetOverrides(
+                usage_preview::SnapshotSessionSheets(ids, owner));
+            RETURN_IF_ERROR(preview_map->BuildTileset());
+            auto definitions = overworld_.Tiles16ForMap(source_map_id);
+            RETURN_IF_ERROR(preview_map->BuildTiles16Gfx(
+                definitions, static_cast<int>(definitions.size())));
+            const int world = zelda3::WorldForOverworldMap(source_map_id);
+            RETURN_IF_ERROR(
+                preview_map->BuildBitmap(overworld_.GetMapTiles(world)));
+            usage_preview::PreviewImage image;
+            image.width = 512;
+            image.height = 512;
+            image.pixels = preview_map->bitmap_data();
+            image.index0_transparent = false;
+            const auto& palette = preview_map->current_palette();
+            for (size_t i = 0; i < palette.size() && i < image.colors.size();
+                 ++i) {
+              const auto rgb = palette[i].rgb();
+              image.colors[i] = SDL_Color{static_cast<uint8_t>(rgb.x),
+                                          static_cast<uint8_t>(rgb.y),
+                                          static_cast<uint8_t>(rgb.z), 255};
+            }
+            return image;
+          };
+          context->return_to_source = [this, manager, source_map_id,
+                                       tile8_id]() {
+            manager->SwitchToEditor(EditorType::kOverworld, true);
+            SelectMapForEditing(source_map_id, false);
+            (void)tile16_editor_.SelectTile8(tile8_id);
+            if (dependencies_.window_manager) {
+              dependencies_.window_manager->OpenWindow(
+                  OverworldPanelIds::kTile16Editor);
+            }
+          };
+          RETURN_IF_ERROR(
+              manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
+          RETURN_IF_ERROR(graphics->OpenInContext(std::move(*context)));
+          manager->SwitchToEditor(EditorType::kGraphics, true);
+          return absl::OkStatus();
+        }
+      }
+    }
+  }
+
+  RETURN_IF_ERROR(OpenSheetInGraphicsEditor(source.sheet_id));
   if (graphics != nullptr) {
     graphics->HighlightTile(static_cast<uint16_t>(source.sheet_id),
                             static_cast<uint16_t>(source.index_in_sheet),

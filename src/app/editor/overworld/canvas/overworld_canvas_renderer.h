@@ -174,6 +174,9 @@ class OverworldCanvasRenderer {
   /// (0 fills the panel) and shows the selected tile's collision type.
   void DrawAreaGraphicsSheet(gfx::Bitmap& sheet, float grid_height);
 
+  void SetShowTileHoverTooltips(bool show);
+  bool show_tile_hover_tooltips() const { return show_tile_hover_tooltips_; }
+
   // =========================================================================
   // Data
   // =========================================================================
@@ -203,6 +206,7 @@ class OverworldCanvasRenderer {
   int tile16_scope_area_ = 0;
   bool tile16_hide_unused_ = false;
   bool highlight_tile16_uses_ = false;
+  bool show_tile_hover_tooltips_ = true;
   bool tile16_order_dirty_ = true;
   bool tile16_grid_hovered_ = false;
   Tile16SelectorRange tile16_range_;

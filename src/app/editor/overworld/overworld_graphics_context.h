@@ -16,6 +16,14 @@ absl::StatusOr<GraphicsEditTarget> ResolveOverworldQuadrantTarget(
 absl::StatusOr<GraphicsEditContext> MakeOverworldGraphicsEditContext(
     const zelda3::OverworldMap& map, const gfx::Tile16& tile16, int tile16_id,
     int quadrant, const zelda3::GameData* owner);
+// Resolves one Tile8 on the selected map using the chosen palette row (0-7).
+absl::StatusOr<GraphicsEditTarget> ResolveOverworldTile8Target(
+    const zelda3::OverworldMap& map, int tile8_id, int palette_row,
+    const zelda3::GameData* owner);
+// Opens a single Tile8's backing sheet in the selected map's live palette.
+absl::StatusOr<GraphicsEditContext> MakeOverworldTile8GraphicsEditContext(
+    const zelda3::OverworldMap& map, int tile8_id, int palette_row,
+    const zelda3::GameData* owner);
 }  // namespace yaze::editor
 
 #endif  // YAZE_APP_EDITOR_OVERWORLD_OVERWORLD_GRAPHICS_CONTEXT_H_

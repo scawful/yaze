@@ -119,6 +119,12 @@ class TileSelectorWidget {
   void SetHoverDetailProvider(std::function<std::string(int)> provider) {
     hover_detail_ = std::move(provider);
   }
+  void SetShowHoverTooltip(bool show) { config_.show_hover_tooltip = show; }
+  bool show_hover_tooltip() const { return config_.show_hover_tooltip; }
+  /// Returns true when the hover tooltip should display (enabled, or Alt peek).
+  static bool ShouldShowHoverTooltip(bool show_hover_tooltip, bool alt_held) {
+    return show_hover_tooltip || alt_held;
+  }
 
  private:
   bool DrawFilterControls();

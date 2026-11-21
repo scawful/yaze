@@ -1,5 +1,6 @@
 #include "app/editor/overworld/overworld_graphics_context.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -42,7 +43,7 @@ absl::StatusOr<GraphicsEditTarget> ResolveOverworldQuadrantTarget(
         "Animated slot 7 tiles need an explicit frame source");
   }
   const uint16_t sheet = map.static_graphics(slot);
-  if (sheet == 0 || sheet >= zelda3::kNumGfxSheets ||
+  if (!map.GraphicsSlotHasSource(slot) || sheet >= zelda3::kNumGfxSheets ||
       zelda3::GetGfxSheetStorageKind(sheet) ==
           zelda3::GfxSheetStorageKind::kCompressed2bpp ||
       !owner->sheet_store.HasSheet(sheet)) {
@@ -124,6 +125,81 @@ absl::StatusOr<GraphicsEditContext> MakeOverworldGraphicsEditContext(
     }
     context.targets.push_back(std::move(*neighbor));
   }
+  return context;
+}
+
+absl::StatusOr<GraphicsEditTarget> ResolveOverworldTile8Target(
+    const zelda3::OverworldMap& map, int tile8_id, int palette_row,
+    const zelda3::GameData* owner) {
+  if (owner == nullptr || (map.game_data() && map.game_data() != owner)) {
+    return absl::FailedPreconditionError(
+        "Overworld graphics session is missing or mismatched");
+  }
+  if (tile8_id < 0 || tile8_id >= 8 * 64) {
+    return absl::UnimplementedError(
+        "This Tile8 does not address an overworld background sheet");
+  }
+  const int clamped_row = std::clamp(palette_row, 0, 7);
+  const int slot = tile8_id / 64;
+  const int tile_index = tile8_id % 64;
+  if (slot == 7 && tile_index < 32) {
+    return absl::UnimplementedError(
+        "Animated slot 7 tiles need an explicit frame source");
+  }
+  const uint16_t sheet = map.static_graphics(slot);
+  if (!map.GraphicsSlotHasSource(slot) || sheet >= zelda3::kNumGfxSheets ||
+      zelda3::GetGfxSheetStorageKind(sheet) ==
+          zelda3::GfxSheetStorageKind::kCompressed2bpp ||
+      !owner->sheet_store.HasSheet(sheet)) {
+    return absl::UnimplementedError(
+        "This Tile8 has no loaded editable 3bpp sheet");
+  }
+  const bool right = slot == 0 || slot == 3 || slot == 4 || slot == 5;
+  const size_t base = static_cast<size_t>(clamped_row) * 16 + (right ? 8 : 0);
+  const auto& colors = map.current_palette();
+  if (colors.size() < base + 8) {
+    return absl::FailedPreconditionError(
+        "Selected map palette is not resolved");
+  }
+  std::vector<gfx::SnesColor> display_colors;
+  display_colors.reserve(8);
+  for (int i = 0; i < 8; ++i) {
+    display_colors.push_back(colors[base + i]);
+  }
+  GraphicsEditTarget target{
+      .sheet_id = sheet,
+      .tile_index = static_cast<uint16_t>(tile_index),
+      .label = absl::StrFormat("Tile8 %03X / slot %d / sheet %02X / row %d %s",
+                               tile8_id, slot, sheet, clamped_row,
+                               right ? "right" : "left"),
+      .palette = gfx::SnesPalette(display_colors),
+      .source_orientation_mask = 1,
+  };
+  if (map.game_data() == owner) {
+    ResolveGraphicsPaletteAddressing(target, owner, map.palette_addresses(),
+                                     clamped_row, right ? 8 : 0);
+  }
+  return target;
+}
+
+absl::StatusOr<GraphicsEditContext> MakeOverworldTile8GraphicsEditContext(
+    const zelda3::OverworldMap& map, int tile8_id, int palette_row,
+    const zelda3::GameData* owner) {
+  auto target = ResolveOverworldTile8Target(map, tile8_id, palette_row, owner);
+  if (!target.ok()) {
+    return target.status();
+  }
+  GraphicsEditContext context;
+  context.owner = owner;
+  context.label = absl::StrFormat(
+      "Map %02X (area %02X) / Tile8 %03X / sheet %02X / palette %02X",
+      map.index(), map.parent(), tile8_id, target->sheet_id,
+      map.render_main_palette());
+  context.limitation =
+      "Map assignments are captured on entry; reopen from the overworld "
+      "after changing assignments.";
+  context.resolved = zelda3::DescribeOverworldGraphicsContext(map);
+  context.targets.push_back(std::move(*target));
   return context;
 }
 

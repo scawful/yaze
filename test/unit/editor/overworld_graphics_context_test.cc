@@ -318,5 +318,42 @@ TEST_F(OverworldGraphicsContextTest, ResolvesExpandedBank23SheetsInQuadrants) {
   EXPECT_EQ(context->targets.front().sheet_id, 0xF7);
 }
 
+TEST_F(OverworldGraphicsContextTest,
+       Tile8ContextUsesSelectedMapPaletteHalfAndExpandedSheet) {
+  data_.graphics_buffer.assign(zelda3::kNumGfxSheets * 4096, 0);
+  data_.sheet_store.MarkAllSheetsChanged();
+  *map_.mutable_static_graphics(3) = 0xE8;
+  auto context =
+      MakeOverworldTile8GraphicsEditContext(map_, 3 * 64 + 9, 4, &data_);
+  ASSERT_TRUE(context.ok()) << context.status();
+  ASSERT_EQ(context->targets.size(), 1u);
+  const auto& target = context->targets.front();
+  EXPECT_EQ(target.sheet_id, 0xE8);
+  EXPECT_EQ(target.tile_index, 9);
+  // Slot 3 uses the right half (+8) of palette row 4.
+  for (int pixel = 0; pixel < 8; ++pixel) {
+    EXPECT_EQ(target.palette[pixel].snes(),
+              map_.current_palette()[4 * 16 + 8 + pixel].snes());
+  }
+
+  // Animated slot 7 tiles (< 32) stay explicitly refused so callers can fall
+  // back to direct animated-sheet inspection.
+  EXPECT_EQ(MakeOverworldTile8GraphicsEditContext(map_, 7 * 64 + 5, 2, &data_)
+                .status()
+                .code(),
+            absl::StatusCode::kUnimplemented);
+}
+
+TEST(OverworldGraphicsContextUiTest, Tile16EditorHoverAndStampPreviewToggles) {
+  gfx::Tilemap blockset;
+  Tile16Editor editor(nullptr, &blockset);
+  EXPECT_TRUE(editor.show_hover_tooltips());
+  EXPECT_TRUE(editor.show_stamp_hover_preview());
+  editor.SetShowHoverTooltips(false);
+  editor.SetShowStampHoverPreview(false);
+  EXPECT_FALSE(editor.show_hover_tooltips());
+  EXPECT_FALSE(editor.show_stamp_hover_preview());
+}
+
 }  // namespace
 }  // namespace yaze::editor

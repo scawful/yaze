@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <memory>
 #include <queue>
 
@@ -1004,6 +1005,18 @@ void PixelEditorPanel::DrawStatusBar() {
       state_->tile_highlight.sheet_id == state_->current_sheet_id) {
     absl::StrAppendFormat(&status, " | %s %d", tr("Focus"),
                           state_->tile_highlight.tile_index);
+  }
+  if (state_->game_data && state_->game_data->gfx_sheet_source) {
+    const auto& src_sheets = state_->game_data->gfx_sheet_source->sheets();
+    if (auto it = src_sheets.find(state_->current_sheet_id);
+        it != src_sheets.end()) {
+      const std::string name =
+          std::filesystem::path(it->second.path).filename().string();
+      absl::StrAppendFormat(&status, " | %s: %s", tr("Source"),
+                            name.empty() ? it->second.path : name);
+    } else {
+      absl::StrAppendFormat(&status, " | %s", tr("ROM"));
+    }
   }
   if (state_->modified_sheets.contains(state_->current_sheet_id)) {
     status += tr(" | Modified");

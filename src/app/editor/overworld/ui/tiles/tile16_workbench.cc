@@ -137,8 +137,12 @@ void Tile16Editor::DrawTile16Metadata() {
       snapshot != nullptr
           ? ClassifyTile16Slot(*snapshot, session_.current_tile16())
           : Tile16SlotClassification{};
-  if (!ImGui::CollapsingHeader(tr("Tile16 details"),
-                               ImGuiTreeNodeFlags_DefaultOpen)) {
+  const std::string header_label =
+      snapshot != nullptr && snapshot->ready()
+          ? absl::StrFormat("%s (%d uses)###Tile16Details",
+                            tr("Tile16 details"), classification.map_uses)
+          : absl::StrFormat("%s###Tile16Details", tr("Tile16 details"));
+  if (!ImGui::CollapsingHeader(header_label.c_str())) {
     return;
   }
 
@@ -292,19 +296,34 @@ void Tile16Editor::DrawTile16Metadata() {
         ImGui::TextDisabled("%s", tr("Collision: n/a"));
       }
       {
-        gui::DisabledScope sheet_disabled(!sheet.available ||
-                                          !services_.open_tile8_sheet);
-        if (ImGui::SmallButton(tr("Open sheet"))) {
-          status_ = services_.open_tile8_sheet(info.id_);
+        const bool can_open =
+            (sheet.available &&
+             (open_graphics_for_quadrant_ || services_.open_tile8_sheet));
+        gui::DisabledScope sheet_disabled(!can_open);
+        if (ImGui::SmallButton(tr("Edit Graphics"))) {
+          absl::Status open_status;
+          if (open_graphics_for_quadrant_) {
+            open_status = open_graphics_for_quadrant_(session_.current_tile16(),
+                                                      quadrant);
+          }
+          if ((!open_graphics_for_quadrant_ || !open_status.ok()) &&
+              services_.open_tile8_sheet) {
+            open_status = services_.open_tile8_sheet(info.id_);
+          }
+          status_ = open_status;
         }
       }
-      if (!sheet.available || !services_.open_tile8_sheet) {
+      if (!sheet.available ||
+          (!open_graphics_for_quadrant_ && !services_.open_tile8_sheet)) {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
           ImGui::SetTooltip("%s",
                             tr("This Tile8 has no graphics sheet to open."));
         }
       } else if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", tr("Open this sheet in the Graphics editor."));
+        ImGui::SetTooltip(
+            "%s",
+            tr("Open this quadrant's sheet in Graphics Editor with live map "
+               "palette & preview."));
       }
       ImGui::EndGroup();
       ImGui::PopID();
@@ -713,7 +732,7 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
 
       // Preview the same mutations the click will publish. Pick/Usage modes
       // must keep the actual tile visible rather than cover it with a brush.
-      if (tile16_edit_rt.hovered &&
+      if (show_stamp_hover_preview_ && tile16_edit_rt.hovered &&
           session_.edit_mode() == Tile16EditMode::kPaint) {
         const ImVec2 origin = tile16_edit_canvas_.zero_point();
         const auto mouse = ImGui::GetIO().MousePos;
@@ -767,11 +786,56 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
   }
   ImGui::EndChild();
 
+  // Put quick Tile16 transforms and Tile8 brush flags beside the preview canvas
+  // instead of leaving dead horizontal space on the right.
+  if (session_.tile8_stamp_size() != 4) {
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    if (ImGui::SmallButton("H##FlipTile16H")) {
+      draw_status.Update(FlipTile16Horizontal());
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(tr("Flip Tile16 Horizontal (H)"));
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("V##FlipTile16V")) {
+      draw_status.Update(FlipTile16Vertical());
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(tr("Flip Tile16 Vertical (V)"));
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("R##RotateTile16")) {
+      draw_status.Update(RotateTile16());
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(tr("Rotate Tile16 90 deg (R)"));
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Fill##FillTile16"))) {
+      if (session_.current_tile8() >= 0 &&
+          session_.current_tile8() <
+              static_cast<int>(
+                  session_.mutable_current_gfx_individual().size())) {
+        draw_status.Update(FillTile16WithTile8(session_.current_tile8()));
+      }
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(tr("Fill all 4 quadrants with current Tile8 (F)"));
+    }
+
+    Checkbox(tr("X Flip"), session_.mutable_x_flip());
+    SameLine();
+    Checkbox(tr("Y Flip"), session_.mutable_y_flip());
+    Checkbox(tr("Priority"), session_.mutable_priority_tile());
+    ImGui::EndGroup();
+  }
+
   Separator();
 
   // === Compact Controls Section ===
 
-  // Tile8 info and preview
+  // Tile8 info, preview, and 1-click jump to native sheet editing
   if (session_.current_tile8() >= 0 &&
       session_.current_tile8() <
           static_cast<int>(session_.mutable_current_gfx_individual().size())) {
@@ -787,29 +851,35 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     ImGui::SameLine();
     if (sheet_idx >= 0 && sheet_idx < 8 &&
         resolved_sheet < zelda3::kNumGfxSheets) {
-      ImGui::TextDisabled("Slot %d ($%02X)", sheet_idx, resolved_sheet);
-      if (ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();
-        ImGui::Text(tr("Graphics slot %d -> Sheet $%02X"), sheet_idx,
-                    resolved_sheet);
-        ImGui::EndTooltip();
+      if (services_.open_tile8_sheet) {
+        const std::string sheet_btn =
+            absl::StrFormat("%s Sheet $%02X (S%d)##EditCurrentTile8Sheet",
+                            ICON_MD_EDIT, resolved_sheet, sheet_idx);
+        if (ImGui::SmallButton(sheet_btn.c_str())) {
+          draw_status.Update(
+              services_.open_tile8_sheet(session_.current_tile8()));
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              tr("Edit Sheet $%02X (slot %d) in Graphics Editor with live map "
+                 "palette & preview"),
+              resolved_sheet, sheet_idx);
+        }
+      } else {
+        ImGui::TextDisabled("Slot %d ($%02X)", sheet_idx, resolved_sheet);
       }
     } else {
       ImGui::TextDisabled(tr("G%d"), sheet_idx);
-      if (ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();
-        ImGui::Text(tr("Graphics chunk: %d"), sheet_idx);
-        ImGui::EndTooltip();
-      }
     }
   }
 
-  // Tile8 transform options in compact form
-  Checkbox(tr("X Flip"), session_.mutable_x_flip());
-  SameLine();
-  Checkbox(tr("Y Flip"), session_.mutable_y_flip());
-  SameLine();
-  Checkbox(tr("Priority"), session_.mutable_priority_tile());
+  if (session_.tile8_stamp_size() == 4) {
+    Checkbox(tr("X Flip"), session_.mutable_x_flip());
+    SameLine();
+    Checkbox(tr("Y Flip"), session_.mutable_y_flip());
+    SameLine();
+    Checkbox(tr("Priority"), session_.mutable_priority_tile());
+  }
 
   Text(tr("Stamp:"));
   SameLine();
@@ -824,11 +894,15 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
   if (ImGui::RadioButton(tr("4x"), session_.tile8_stamp_size() == 4)) {
     session_.set_tile8_stamp_size(4);
   }
-  HOVER_HINT(
-      "1x: paint one quadrant\n2x: fill current tile16 from a 2x2 tile8 "
-      "block\n4x: stamp a 2x2 tile16 patch from a 4x4 tile8 block");
+  if (gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_tooltips_,
+                                                      ImGui::GetIO().KeyAlt)) {
+    HOVER_HINT(
+        "1x: paint one quadrant\n2x: fill current tile16 from a 2x2 tile8 "
+        "block\n4x: stamp a 2x2 tile16 patch from a 4x4 tile8 block");
+  }
 
-  Text(tr("Edit Mode:"));
+  Text(tr("Mode:"));
+  SameLine();
   if (ImGui::RadioButton(tr("Paint (P)"),
                          session_.edit_mode() == Tile16EditMode::kPaint)) {
     session_.set_edit_mode(Tile16EditMode::kPaint);
@@ -844,11 +918,14 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     session_.set_edit_mode(Tile16EditMode::kUsageProbe);
     *session_.mutable_highlight_tile8_usage() = true;
   }
-  HOVER_HINT(
-      "Paint: left-click places Tile8 into Tile16.\n"
-      "Pick: left-click samples Tile8 from Tile16.\n"
-      "Usage: keeps usage overlay visible and samples on click.\n"
-      "Right-click on Tile16 preview always samples.");
+  if (gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_tooltips_,
+                                                      ImGui::GetIO().KeyAlt)) {
+    HOVER_HINT(
+        "Paint: left-click places Tile8 into Tile16.\n"
+        "Pick: left-click samples Tile8 from Tile16.\n"
+        "Usage: keeps usage overlay visible and samples on click.\n"
+        "Right-click on Tile16 preview always samples.");
+  }
 
   if (session_.edit_mode() == Tile16EditMode::kUsageProbe ||
       session_.highlight_tile8_usage()) {
@@ -1104,7 +1181,6 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
     int actual_slot = GetActualPaletteSlotForCurrentTile16();
     ImGui::TextDisabled(tr("(Slot %d)"), actual_slot);
   }
-  ImGui::TextDisabled(tr("Used for new tile8 placements"));
 
   // Compact palette grid
   ImGui::BeginGroup();
@@ -1200,8 +1276,10 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
         return items;
       });
 
-      // Tooltip with palette info
-      if (ImGui::IsItemHovered()) {
+      // Tooltip with palette info (respects Hover Tips toggle; Alt to peek)
+      if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
+              show_hover_tooltips_, ImGui::GetIO().KeyAlt) &&
+          ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         if (show_debug_info) {
           ImGui::Text(tr("Palette %d -> CGRAM 0x%02X"), i,
@@ -1283,7 +1361,9 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
             ApplyPaletteToQuadrant(q, session_.current_palette()));
       }
 
-      if (ImGui::IsItemHovered()) {
+      if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
+              show_hover_tooltips_, ImGui::GetIO().KeyAlt) &&
+          ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         ImGui::Text(tr("Quadrant %s metadata"), kQuadrantLabels[q]);
         ImGui::Separator();
@@ -1309,23 +1389,39 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
                         active_info.vertical_mirror_ ? "Y" : "N",
                         active_info.over_ ? "Y" : "N");
 
-    if (Button(tr("Apply Brush to Active Quadrant"), ImVec2(-1, 0))) {
-      draw_status.Update(ApplyPaletteToQuadrant(session_.active_quadrant(),
-                                                session_.current_palette()));
+    if (ImGui::BeginTable("##Tile16ApplyPaletteRow", 2,
+                          ImGuiTableFlags_SizingStretchSame)) {
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      if (Button(tr("Apply to Active Quad"), ImVec2(-1, 0))) {
+        draw_status.Update(ApplyPaletteToQuadrant(session_.active_quadrant(),
+                                                  session_.current_palette()));
+      }
+      if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
+              show_hover_tooltips_, ImGui::GetIO().KeyAlt)) {
+        HOVER_HINT(
+            "Copy the Brush Palette into the selected quadrant metadata.\n"
+            "Use keys 1..4 to change active quadrant quickly.");
+      }
+      ImGui::TableNextColumn();
+      if (Button(tr("Apply to All 4"), ImVec2(-1, 0))) {
+        draw_status.Update(ApplyPaletteToAll(session_.current_palette()));
+      }
+      if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
+              show_hover_tooltips_, ImGui::GetIO().KeyAlt)) {
+        HOVER_HINT(
+            "Copy the Brush Palette into Tile Palette metadata for all 4 "
+            "quadrants.\n"
+            "Tip: right-click any brush palette button above for a one-step "
+            "apply.");
+      }
+      ImGui::EndTable();
     }
-    HOVER_HINT(
-        "Copy the Brush Palette into the selected quadrant metadata.\n"
-        "Use keys 1..4 to change active quadrant quickly.");
+  } else {
+    if (Button(tr("Apply Brush to All Quadrants"), ImVec2(-1, 0))) {
+      draw_status.Update(ApplyPaletteToAll(session_.current_palette()));
+    }
   }
-
-  // Copy the current brush palette into all stored quadrant palette fields.
-  if (Button(tr("Apply Brush to All Quadrants"), ImVec2(-1, 0))) {
-    draw_status.Update(ApplyPaletteToAll(session_.current_palette()));
-  }
-  HOVER_HINT(
-      "Copy the Brush Palette into Tile Palette metadata for all 4 "
-      "quadrants.\n"
-      "Tip: right-click any brush palette button above for a one-step apply.");
   return draw_status;
 }
 
@@ -1361,6 +1457,13 @@ absl::Status Tile16Editor::DrawTile8SourcePanel(float preferred_height) {
                    session_.tile8_source_display_scale()));
     ImGui::SameLine();
     ImGui::TextDisabled(tr("%.1fx"), session_.tile8_source_display_scale());
+    const int sel_slot = GetSheetIndexForTile8(session_.current_tile8());
+    const uint16_t sel_sheet = GetSlotSheetId(sel_slot);
+    if (sel_slot >= 0 && sel_slot < 8 && sel_sheet < zelda3::kNumGfxSheets) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("T8 %03X · $%02X", session_.current_tile8(),
+                          sel_sheet);
+    }
   }
 
   const float panel_height = ComputeTile8SourcePanelHeight(
@@ -1370,6 +1473,22 @@ absl::Status Tile16Editor::DrawTile8SourcePanel(float preferred_height) {
   if (BeginChild("##Tile8SourceScrollable", ImVec2(0, panel_height),
                  ImGuiChildFlags_Borders,
                  ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
+    tile8_source_canvas_.ClearContextMenuItems();
+    if (services_.open_tile8_sheet) {
+      const int cur_slot = GetSheetIndexForTile8(session_.current_tile8());
+      const uint16_t cur_sheet = GetSlotSheetId(cur_slot);
+      gui::CanvasMenuItem edit_sheet_item;
+      edit_sheet_item.label =
+          (cur_slot >= 0 && cur_slot < 8 && cur_sheet < zelda3::kNumGfxSheets)
+              ? absl::StrFormat("Edit Sheet $%02X in Graphics...", cur_sheet)
+              : std::string(tr("Edit Tile8 Sheet in Graphics..."));
+      edit_sheet_item.icon = ICON_MD_IMAGE;
+      edit_sheet_item.callback = [this]() {
+        status_ = services_.open_tile8_sheet(session_.current_tile8());
+      };
+      tile8_source_canvas_.AddContextMenuItem(std::move(edit_sheet_item));
+    }
+
     gui::CanvasFrameOptions tile8_frame_opts;
     tile8_frame_opts.draw_grid = session_.show_tile_grid();
     tile8_frame_opts.grid_step =
@@ -1402,6 +1521,17 @@ absl::Status Tile16Editor::DrawTile8SourcePanel(float preferred_height) {
     if (session_.current_gfx_bmp() != nullptr) {
       tile8_source_canvas_.DrawBitmap(*session_.current_gfx_bmp(), 2, 2,
                                       session_.tile8_source_display_scale());
+      const int cols = std::max(1, session_.current_gfx_bmp()->width() / 8);
+      const int selected = session_.current_tile8();
+      if (selected >= 0 && tile8_rt.draw_list != nullptr) {
+        const float cell = 8.0f * session_.tile8_source_display_scale();
+        const ImVec2 origin = tile8_source_canvas_.zero_point();
+        const ImVec2 p0(origin.x + 2.0f + (selected % cols) * cell,
+                        origin.y + 2.0f + (selected / cols) * cell);
+        const ImVec2 p1(p0.x + cell, p0.y + cell);
+        tile8_rt.draw_list->AddRect(
+            p0, p1, ImGui::GetColorU32(gui::GetAccentColor()), 0.0f, 2.0f);
+      }
     }
 
     gui::EndCanvas(tile8_source_canvas_, tile8_rt, tile8_frame_opts);
@@ -1437,17 +1567,29 @@ absl::Status Tile16Editor::HandleTile8SourceSelection(bool right_clicked,
 }
 
 absl::Status Tile16Editor::DrawPrimaryActionControls() {
-  // Local tile-shaping actions stay in the right column.
-  if (Button(tr("Clear"), ImVec2(-1, 0))) {
-    RETURN_IF_ERROR(ClearTile16());
-  }
-
-  if (Button(tr("Copy"), ImVec2(-1, 0))) {
-    RETURN_IF_ERROR(CopyTile16ToClipboard(session_.current_tile16()));
-  }
-
-  if (Button(tr("Paste"), ImVec2(-1, 0))) {
-    RETURN_IF_ERROR(PasteTile16FromClipboard());
+  // Compact single-row local tile actions (Copy | Paste | Clear).
+  if (ImGui::BeginTable("##Tile16PrimaryActions", 3,
+                        ImGuiTableFlags_SizingStretchSame)) {
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    if (Button(tr("Copy"), ImVec2(-1, 0))) {
+      ImGui::EndTable();
+      return CopyTile16ToClipboard(session_.current_tile16());
+    }
+    ImGui::TableNextColumn();
+    {
+      gui::DisabledScope paste_disabled(!has_tile16_clipboard());
+      if (Button(tr("Paste"), ImVec2(-1, 0))) {
+        ImGui::EndTable();
+        return PasteTile16FromClipboard();
+      }
+    }
+    ImGui::TableNextColumn();
+    if (Button(tr("Clear"), ImVec2(-1, 0))) {
+      ImGui::EndTable();
+      return ClearTile16();
+    }
+    ImGui::EndTable();
   }
 
   return absl::OkStatus();

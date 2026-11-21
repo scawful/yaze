@@ -593,5 +593,20 @@ TEST_F(TileSelectorWidgetTest, CopyTileIdMenuItemCopiesSelectedTile) {
   EXPECT_STREQ(ImGui::GetClipboardText(), "0x01A");
 }
 
+TEST_F(TileSelectorWidgetTest, HoverTooltipToggleAndAltPeek) {
+  config_.show_hover_tooltip = true;
+  gui::TileSelectorWidget widget("hover_toggle_widget", config_);
+  EXPECT_TRUE(widget.show_hover_tooltip());
+  EXPECT_TRUE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      widget.show_hover_tooltip(), /*alt_held=*/false));
+
+  widget.SetShowHoverTooltip(false);
+  EXPECT_FALSE(widget.show_hover_tooltip());
+  EXPECT_FALSE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      widget.show_hover_tooltip(), /*alt_held=*/false));
+  EXPECT_TRUE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      widget.show_hover_tooltip(), /*alt_held=*/true));
+}
+
 }  // namespace test
 }  // namespace yaze

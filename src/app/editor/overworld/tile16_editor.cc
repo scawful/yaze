@@ -16,6 +16,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
@@ -133,11 +134,36 @@ absl::Status Tile16Editor::UpdateAsPanel() {
     }
   }
 
-  if (Button("Edit Graphics")) {
+  if (Button(ICON_MD_IMAGE " Edit Graphics")) {
     graphics_open_status_ = OpenGraphicsForActiveQuadrant();
   }
+  if (IsItemHovered()) {
+    SetTooltip(tr("Edit quadrant %d in Graphics Editor with live map palette & "
+                  "preview"),
+               session_.active_quadrant() + 1);
+  }
   SameLine();
-  TextDisabled("Start at quadrant %d", session_.active_quadrant() + 1);
+  TextDisabled("Q%d", session_.active_quadrant() + 1);
+  SameLine();
+  if (gui::ToggleButton(ICON_MD_INFO_OUTLINE " Tips##Tile16EditorTips",
+                        show_hover_tooltips_)) {
+    SetShowHoverTooltips(!show_hover_tooltips_);
+  }
+  if (IsItemHovered()) {
+    SetTooltip("%s", show_hover_tooltips_
+                         ? tr("Hover tooltips: ON (click to hide)")
+                         : tr("Hover tooltips: OFF (hold Alt to peek)"));
+  }
+  SameLine();
+  if (gui::ToggleButton(ICON_MD_BRUSH " Preview##Tile16StampPreview",
+                        show_stamp_hover_preview_)) {
+    show_stamp_hover_preview_ = !show_stamp_hover_preview_;
+  }
+  if (IsItemHovered()) {
+    SetTooltip("%s", show_stamp_hover_preview_
+                         ? tr("Brush stamp hover preview: ON")
+                         : tr("Brush stamp hover preview: OFF"));
+  }
   if (!graphics_open_status_.ok()) {
     ImGui::TextWrapped("Graphics edit unavailable: %s",
                        graphics_open_status_.message().data());

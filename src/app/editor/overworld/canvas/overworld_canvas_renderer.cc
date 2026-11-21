@@ -987,7 +987,7 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     selector_config.highlight_color = theme.selection_primary;
 
     selector_config.enable_drag = true;
-    selector_config.show_hover_tooltip = true;
+    selector_config.show_hover_tooltip = show_tile_hover_tooltips_;
 
     editor_->blockset_selector_ = std::make_unique<gui::TileSelectorWidget>(
         "OwBlocksetSelector", selector_config);
@@ -1531,6 +1531,19 @@ void OverworldCanvasRenderer::DrawTile16ViewControls() {
         editor_->current_tile16_);
   }
 
+  ImGui::SameLine();
+  if (gui::ToggleButton(ICON_MD_INFO_OUTLINE "##Tile16HoverTooltips",
+                        show_tile_hover_tooltips_)) {
+    SetShowTileHoverTooltips(!show_tile_hover_tooltips_);
+  }
+  gui::AutoRegisterLastItem("button", "tile16_hover_tooltips");
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s", show_tile_hover_tooltips_
+                  ? tr("Tile hover preview tooltips: ON (click to disable)")
+                  : tr("Tile hover preview tooltips: OFF (hold Alt to peek)"));
+  }
+
   ImGui::SetNextWindowSizeConstraints(ImVec2(260.0f, 0.0f),
                                       ImVec2(380.0f, 480.0f));
   if (ImGui::BeginPopup("Tile16UsageScope")) {
@@ -1604,6 +1617,17 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
   ImGui::TextDisabled("%.2fx", sheet_layout.display_scale);
   ImGui::SameLine();
   ImGui::Checkbox(tr("Active Slots"), &tile8_mapped_only_);
+  ImGui::SameLine();
+  if (gui::ToggleButton(ICON_MD_INFO_OUTLINE "##Tile8HoverTooltips",
+                        show_tile_hover_tooltips_)) {
+    SetShowTileHoverTooltips(!show_tile_hover_tooltips_);
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s",
+                      show_tile_hover_tooltips_
+                          ? tr("Tile hover tooltips: ON (click to disable)")
+                          : tr("Tile hover tooltips: OFF (hold Alt to peek)"));
+  }
 
   const float scale = sheet_layout.display_scale;
   const float sheet_w = sheet_layout.displayed_width;
@@ -1758,18 +1782,22 @@ void OverworldCanvasRenderer::DrawTile8Selector() {
 
       const int mapped_slot = slot_for_sheet[hovered_sheet];
       const int local_tile = local_y * 16 + local_x;
+      const bool show_tip = gui::TileSelectorWidget::ShouldShowHoverTooltip(
+          show_tile_hover_tooltips_, ImGui::GetIO().KeyAlt);
       if (mapped_slot >= 0) {
         const int tile8_id = mapped_slot * 64 + local_tile;
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
           editor_->status_.Update(
               editor_->tile16_editor_.SelectTile8(tile8_id));
         }
-        ImGui::BeginTooltip();
-        ImGui::Text(tr("Sheet $%02X | Local %02X | Slot %d -> Tile8 0x%03X"),
-                    hovered_sheet, local_tile, mapped_slot, tile8_id);
-        ImGui::TextDisabled(tr("Click to select for Tile16 brush"));
-        ImGui::EndTooltip();
-      } else {
+        if (show_tip) {
+          ImGui::BeginTooltip();
+          ImGui::Text(tr("Sheet $%02X | Local %02X | Slot %d -> Tile8 0x%03X"),
+                      hovered_sheet, local_tile, mapped_slot, tile8_id);
+          ImGui::TextDisabled(tr("Click to select for Tile16 brush"));
+          ImGui::EndTooltip();
+        }
+      } else if (show_tip) {
         ImGui::BeginTooltip();
         ImGui::Text(tr("Sheet $%02X | Local %02X"), hovered_sheet, local_tile);
         ImGui::TextDisabled(
@@ -1840,10 +1868,24 @@ absl::Status OverworldCanvasRenderer::DrawAreaGraphics() {
   return absl::OkStatus();
 }
 
+void OverworldCanvasRenderer::SetShowTileHoverTooltips(bool show) {
+  show_tile_hover_tooltips_ = show;
+  if (editor_ != nullptr) {
+    if (editor_->blockset_selector_) {
+      editor_->blockset_selector_->SetShowHoverTooltip(show);
+    }
+    editor_->tile16_editor_.SetShowHoverTooltips(show);
+  }
+  if (area_graphics_selector_) {
+    area_graphics_selector_->SetShowHoverTooltip(show);
+  }
+}
+
 void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
                                                     float grid_height) {
   if (!area_graphics_selector_) {
     auto config = AreaGraphicsSelectorConfig();
+    config.show_hover_tooltip = show_tile_hover_tooltips_;
     config.highlight_color =
         gui::ThemeManager::Get().GetCurrentTheme().selection_primary;
     area_graphics_selector_ = std::make_unique<gui::TileSelectorWidget>(
@@ -1857,6 +1899,7 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
     });
   }
   auto* selector = area_graphics_selector_.get();
+  selector->SetShowHoverTooltip(show_tile_hover_tooltips_);
   const auto config = AreaGraphicsSelectorConfig();
   if (sheet.width() == config.tiles_per_row * config.tile_size &&
       sheet.height() > 0) {
@@ -1875,7 +1918,38 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
     }
   }
 
+  const int selected = selector->GetSelectedTileID();
+  const auto tile8_source = editor_->DescribeTile8Source(selected);
+
   editor_->current_gfx_canvas_.ClearContextMenuItems();
+  {
+    gui::CanvasMenuItem edit_gfx_item;
+    edit_gfx_item.label =
+        tile8_source.available
+            ? absl::StrFormat("Edit Sheet $%02X in Graphics...",
+                              tile8_source.sheet_id)
+            : std::string(tr("Edit Graphics..."));
+    edit_gfx_item.icon = ICON_MD_IMAGE;
+    edit_gfx_item.shortcut = "Double-click";
+    edit_gfx_item.enabled_condition = [tile8_source]() {
+      return tile8_source.available;
+    };
+    edit_gfx_item.callback = [this, selector]() {
+      editor_->status_.Update(
+          editor_->OpenTile8InGraphicsEditor(selector->GetSelectedTileID()));
+    };
+    editor_->current_gfx_canvas_.AddContextMenuItem(std::move(edit_gfx_item));
+  }
+  {
+    gui::CanvasMenuItem use_brush_item;
+    use_brush_item.label = tr("Use as Tile16 Brush");
+    use_brush_item.icon = ICON_MD_BRUSH;
+    use_brush_item.callback = [this, selector]() {
+      editor_->status_.Update(
+          editor_->tile16_editor_.SelectTile8(selector->GetSelectedTileID()));
+    };
+    editor_->current_gfx_canvas_.AddContextMenuItem(std::move(use_brush_item));
+  }
   editor_->current_gfx_canvas_.AddContextMenuItem(
       selector->CopyTileIdMenuItem());
 
@@ -1890,9 +1964,34 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
           2.0f * config.draw_offset.x);
   selector->SetDisplayScale(layout.display_scale);
 
-  const int selected = selector->GetSelectedTileID();
   ImGui::Text("Tile8 $%03X; type: %s", selected,
               Tile8CollisionLabel(selected, area_tile8_types_).c_str());
+  ImGui::SameLine();
+  if (gui::ToggleButton(ICON_MD_INFO_OUTLINE "##AreaGfxHoverTooltips",
+                        show_tile_hover_tooltips_)) {
+    SetShowTileHoverTooltips(!show_tile_hover_tooltips_);
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s", show_tile_hover_tooltips_
+                  ? tr("Tile hover preview tooltips: ON (click to disable)")
+                  : tr("Tile hover preview tooltips: OFF (hold Alt to peek)"));
+  }
+  if (tile8_source.available) {
+    ImGui::SameLine();
+    const std::string edit_label =
+        absl::StrFormat("%s Sheet $%02X##AreaGfxEditSheet", ICON_MD_EDIT,
+                        tile8_source.sheet_id);
+    if (ImGui::SmallButton(edit_label.c_str())) {
+      editor_->status_.Update(editor_->OpenTile8InGraphicsEditor(selected));
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          tr("Edit Sheet $%02X in Graphics Editor with this map's live "
+             "palette and preview"),
+          tile8_source.sheet_id);
+    }
+  }
 
   // Padding is read at BeginChild; pop it right away so the grid's tooltip
   // and context menu keep normal popup padding.
@@ -1910,7 +2009,11 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
     const float canvas_scale = editor_->current_gfx_canvas_.global_scale();
     editor_->current_gfx_canvas_.SetCanvasSize(
         ImVec2(grid_size.x / canvas_scale, grid_size.y / canvas_scale));
-    selector->Render(sheet, sheet.is_active());
+    const auto result = selector->Render(sheet, sheet.is_active());
+    if (result.tile_double_clicked && tile8_source.available) {
+      editor_->status_.Update(
+          editor_->OpenTile8InGraphicsEditor(result.selected_tile));
+    }
   }
   ImGui::EndChild();
 }

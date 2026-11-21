@@ -249,8 +249,10 @@ TileSelectorWidget::RenderResult TileSelectorWidget::Render(gfx::Bitmap& atlas,
 
     result = HandleInteraction(tile_display_size);
 
-    // Hover tooltip: show tile ID and zoomed preview
-    if (config_.show_hover_tooltip && ImGui::IsItemHovered()) {
+    // Hover tooltip: show tile ID and zoomed preview (or hold Alt to peek).
+    if (ShouldShowHoverTooltip(config_.show_hover_tooltip,
+                               ImGui::GetIO().KeyAlt) &&
+        ImGui::IsItemHovered()) {
       int hovered_tile = ResolveTileAtCursor(tile_display_size);
       if (IsValidTileId(hovered_tile)) {
         ImGui::BeginTooltip();

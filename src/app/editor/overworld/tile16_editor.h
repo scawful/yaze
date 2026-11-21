@@ -62,6 +62,13 @@ class Tile16Editor : public gfx::GfxContext {
   void SetHoverDetailProvider(std::function<std::string(int)> provider) {
     blockset_selector_.SetHoverDetailProvider(std::move(provider));
   }
+  void SetShowHoverTooltips(bool show) {
+    show_hover_tooltips_ = show;
+    blockset_selector_.SetShowHoverTooltip(show);
+  }
+  bool show_hover_tooltips() const { return show_hover_tooltips_; }
+  void SetShowStampHoverPreview(bool show) { show_stamp_hover_preview_ = show; }
+  bool show_stamp_hover_preview() const { return show_stamp_hover_preview_; }
   absl::Status OpenGraphicsForActiveQuadrant() {
     if (!open_graphics_for_quadrant_) {
       return absl::FailedPreconditionError("Graphics editor is unavailable");
@@ -387,6 +394,8 @@ class Tile16Editor : public gfx::GfxContext {
   // Per-instance workbench and palette UI state.
   bool show_advanced_controls_ = false;
   bool show_debug_info_ = false;
+  bool show_hover_tooltips_ = true;
+  bool show_stamp_hover_preview_ = true;
   bool fix_sheet_0_ = true;
   bool fix_sprite_sheets_ = true;
   bool use_transparent_for_terrain_ = false;
