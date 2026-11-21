@@ -88,6 +88,33 @@ class SpriteRelocationTest : public ::testing::Test {
   int sprite_table_pc_ = 0;
 };
 
+TEST_F(SpriteRelocationTest, LoadSpritesPairsExactKeyMarkersAndRoundTrips) {
+  const std::vector<uint8_t> payload = {
+      0xFE, 0x00, 0xE4,                    // Leading marker has no carrier.
+      0x03, 0x04, 0x10, 0xFE, 0x00, 0xE4,  // Small-key carrier.
+      0x05, 0x06, 0x11, 0xFD, 0x00, 0xE4,  // Big-key carrier.
+      0xFE, 0x01, 0xE4,                    // An ordinary E4 at a different X.
+      0xDE, 0x00, 0xE4,  // An ordinary E4 with different subtype flags.
+      0x7E, 0x00, 0xE4,  // An ordinary E4 on the other plane.
+      0xFD, 0x00, 0x20,  // Different sprite ID, otherwise marker-shaped.
+      0xFF};
+  WriteSpriteStream(kSpritesData, 0, payload);
+  Room room(0, rom_.get());
+  room.LoadSprites();
+  const auto& actors = room.GetSprites();
+  ASSERT_EQ(actors.size(), 7u);
+  EXPECT_EQ(actors[0].id(), 0xE4);
+  EXPECT_EQ(actors[0].key_drop(), 0);
+  EXPECT_EQ(actors[1].id(), 0x10);
+  EXPECT_EQ(actors[1].key_drop(), 1);
+  EXPECT_EQ(actors[2].id(), 0x11);
+  EXPECT_EQ(actors[2].key_drop(), 2);
+  for (size_t i = 3; i < actors.size(); ++i) {
+    EXPECT_EQ(actors[i].key_drop(), 0);
+  }
+  EXPECT_EQ(room.EncodeSprites(), payload);
+}
+
 TEST_F(SpriteRelocationTest, FindMaxUsedSpriteAddress_EmptyROM) {
   EXPECT_EQ(FindMaxUsedSpriteAddress(rom_.get()), kSpritesData + 2);
 }

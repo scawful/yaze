@@ -44,6 +44,10 @@ namespace zelda3 {
 
 namespace {
 
+constexpr uint8_t kKeyDropSpriteId = 0xE4;
+constexpr uint8_t kSmallKeyDropYAndFlags = 0xFE;
+constexpr uint8_t kBigKeyDropYAndFlags = 0xFD;
+
 uint64_t NextRoomGraphicsRevision() {
   static std::atomic<uint64_t> revision{0};
   return revision.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -2365,9 +2369,10 @@ std::vector<uint8_t> Room::EncodeSprites() const {
     // Key drops are stored as hidden marker sprites immediately after the
     // sprite that owns the drop. Keep these bytes in sync with LoadSprites().
     if (sprite.key_drop() == 1) {
-      bytes.insert(bytes.end(), {0xFE, 0x00, 0xE4});
+      bytes.insert(bytes.end(),
+                   {kSmallKeyDropYAndFlags, 0x00, kKeyDropSpriteId});
     } else if (sprite.key_drop() == 2) {
-      bytes.insert(bytes.end(), {0xFD, 0x00, 0xE4});
+      bytes.insert(bytes.end(), {kBigKeyDropYAndFlags, 0x00, kKeyDropSpriteId});
     }
   }
 
@@ -3261,25 +3266,15 @@ void Room::LoadSprites() {
       break;
     }
 
-    sprites_.emplace_back(b3, (b2 & 0x1F), (b1 & 0x1F),
-                          ((b2 & 0xE0) >> 5) + ((b1 & 0x60) >> 2),
-                          (b1 & 0x80) >> 7);
-
-    if (sprites_.size() > 1) {
-      Sprite& spr = sprites_.back();
-      Sprite& prevSprite = sprites_[sprites_.size() - 2];
-
-      if (spr.id() == 0xE4 && spr.x() == 0x00 && spr.y() == 0x1E &&
-          spr.layer() == 1 && spr.subtype() == 0x18) {
-        prevSprite.set_key_drop(1);
-        sprites_.pop_back();
-      }
-
-      if (spr.id() == 0xE4 && spr.x() == 0x00 && spr.y() == 0x1D &&
-          spr.layer() == 1 && spr.subtype() == 0x18) {
-        prevSprite.set_key_drop(2);
-        sprites_.pop_back();
-      }
+    // A marker modifies its carrier. A leading marker has no carrier and
+    // remains an ordinary stream entry so it can round-trip without data loss.
+    if (!sprites_.empty() && b3 == kKeyDropSpriteId && b2 == 0 &&
+        (b1 == kSmallKeyDropYAndFlags || b1 == kBigKeyDropYAndFlags)) {
+      sprites_.back().set_key_drop(b1 == kSmallKeyDropYAndFlags ? 1 : 2);
+    } else {
+      sprites_.emplace_back(b3, (b2 & 0x1F), (b1 & 0x1F),
+                            ((b2 & 0xE0) >> 5) + ((b1 & 0x60) >> 2),
+                            (b1 & 0x80) >> 7);
     }
 
     sprite_address += 3;
