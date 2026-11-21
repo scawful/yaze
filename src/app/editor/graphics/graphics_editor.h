@@ -134,6 +134,16 @@ class GraphicsEditor : public Editor {
   absl::Status OpenCustomSheetPage(const core::CustomGfxManifest& manifest,
                                    const core::CustomGfxAsset& asset,
                                    size_t page_index);
+  // Focuses `asset_id` in SheetBrowserPanel's Custom Sheets gallery and,
+  // when `open_pixel_editor` or `page_index` is set, opens that page in Pixel
+  // Editor.
+  absl::Status OpenCustomAssetById(
+      const std::string& asset_id,
+      std::optional<size_t> page_index = std::nullopt,
+      bool open_pixel_editor = true);
+  const SheetBrowserPanel* sheet_browser_panel() const {
+    return sheet_browser_panel_.get();
+  }
   absl::Status OpenTradeIconInPixelEditor(const std::string& asset_id,
                                           const std::string& icon_source,
                                           size_t page_index);
@@ -283,6 +293,8 @@ class GraphicsEditor : public Editor {
   };
   // Checks shared by Save and PlanGraphicsSave.
   absl::StatusOr<PreparedGraphicsSave> PrepareGraphicsSave();
+  absl::StatusOr<std::pair<core::CustomGfxManifest, core::CustomGfxAsset>>
+  ResolveCustomAssetById(const std::string& asset_id) const;
   // Read-back check run on every written sheet. Tests replace it to force a
   // mismatch and exercise the abort path.
   std::function<absl::Status(const Rom&, uint16_t, const std::vector<uint8_t>&,

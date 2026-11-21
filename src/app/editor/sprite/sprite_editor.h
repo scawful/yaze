@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -18,6 +19,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/canvas/canvas.h"
+#include "core/custom_gfx_manifest.h"
 #include "rom/rom.h"
 #include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/sprite/sprite_catalog.h"
@@ -96,6 +98,42 @@ class SpriteEditor : public Editor {
   absl::Status ImportCatalogDraw(const zelda3::SpriteSourceBinding& binding,
                                  const std::string& catalog_key = "");
   absl::Status OpenSpriteAsset(const std::string& path);
+
+  using JumpToCustomSheetCallback = std::function<void(
+      const std::string& asset_id, std::optional<size_t> page_index,
+      bool open_pixel_editor)>;
+
+  /** Reload the project's custom graphics manifest when project/paths/session change. */
+  void RefreshCustomGfxManifestIfChanged();
+
+  const std::optional<core::CustomGfxManifest>& custom_gfx_manifest() const {
+    return custom_gfx_manifest_;
+  }
+  const absl::Status& custom_gfx_manifest_status() const {
+    return custom_gfx_manifest_status_;
+  }
+
+  /** Find manifest assets matching a catalog family/variant (explicit custom_gfx or name/key). */
+  std::vector<const core::CustomGfxAsset*> FindMatchingCustomGfxAssets(
+      const zelda3::SpriteCatalogFamily& family,
+      const zelda3::SpriteCatalogVariant* variant = nullptr);
+
+  /** Find manifest assets matching a key, label, or explicit manifest asset ID. */
+  std::vector<const core::CustomGfxAsset*>
+  FindMatchingCustomGfxAssetsForKeyOrName(
+      const std::string& query_key, const std::string& query_name = "",
+      const std::string& explicit_asset_id = "");
+
+  /** Navigate to a custom manifest asset in Graphics Editor's Sheet Browser (or Pixel Editor). */
+  absl::Status JumpToCustomSheet(
+      const std::string& asset_id,
+      std::optional<size_t> page_index = std::nullopt,
+      bool open_pixel_editor = false);
+
+  /** Optional test/override hook invoked instead of publishing to the event bus. */
+  void SetJumpToCustomSheetCallback(JumpToCustomSheetCallback callback) {
+    jump_to_custom_sheet_callback_ = std::move(callback);
+  }
   absl::Status SaveSpriteAsset(const std::string& path);
   absl::Status ReloadProjectSpriteAssets();
   absl::Status CheckCurrentSpriteSource();
@@ -153,12 +191,21 @@ class SpriteEditor : public Editor {
   absl::Status OpenBoundBinInScratch(int slot);
   void DrawSpriteCatalog();
   void RefreshCatalogIfChanged();
+  void DrawCustomGfxAssetJumpList(
+      const std::vector<const core::CustomGfxAsset*>& matches,
+      absl::Status* out_status = nullptr);
   std::optional<zelda3::SpriteCatalog> sprite_catalog_;
   std::optional<zelda3::SpriteSourceDocument> catalog_source_;
   absl::Status catalog_status_;
   absl::Status catalog_source_status_;
   const project::YazeProject* catalog_project_ = nullptr;
   size_t catalog_session_id_ = 0;
+  std::optional<core::CustomGfxManifest> custom_gfx_manifest_;
+  absl::Status custom_gfx_manifest_status_;
+  const project::YazeProject* custom_gfx_manifest_project_ = nullptr;
+  std::string custom_gfx_manifest_key_;
+  size_t custom_gfx_manifest_session_id_ = 0;
+  JumpToCustomSheetCallback jump_to_custom_sheet_callback_;
   std::string catalog_path_;
   std::string catalog_source_root_;
   int catalog_family_index_ = 0;

@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_ZELDA3_DUNGEON_ROOM_LAYOUT_H
 #define YAZE_APP_ZELDA3_DUNGEON_ROOM_LAYOUT_H
 
+#include <optional>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -9,6 +10,7 @@
 #include "app/gfx/types/snes_palette.h"
 #include "rom/rom.h"
 #include "util/stop_token.h"
+#include "zelda3/dungeon/dungeon_wall_profile.h"
 #include "zelda3/dungeon/editor_dungeon_state.h"
 #include "zelda3/dungeon/room_object.h"
 
@@ -25,11 +27,15 @@ class RoomLayout {
   // loads leave no decoded objects, including after a prior successful load.
   absl::Status LoadLayout(int layout_id, util::StopToken stop_token = {});
 
-  // Render the layout objects into the provided buffers
+  // Render the layout objects into the provided buffers. When
+  // `wall_profile_override` is non-null, its optional profile (including
+  // std::nullopt for vanilla preview) overrides ROM auto-discovery.
   absl::Status Draw(int room_id, const uint8_t* gfx_data,
                     gfx::BackgroundBuffer& bg1, gfx::BackgroundBuffer& bg2,
                     const gfx::PaletteGroup& palette_group, DungeonState* state,
-                    uint8_t floor1_graphics, uint8_t floor2_graphics) const;
+                    uint8_t floor1_graphics, uint8_t floor2_graphics,
+                    const std::optional<CompiledWallProfile>*
+                        wall_profile_override = nullptr) const;
 
   const std::vector<RoomObject>& GetObjects() const { return objects_; }
 

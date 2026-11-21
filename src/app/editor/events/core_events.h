@@ -353,6 +353,31 @@ struct JumpToAssemblySymbolRequestEvent : public Event {
 };
 
 /**
+ * @brief Request to navigate to a custom manifest graphics sheet asset.
+ *
+ * Published by editors (such as Sprite Editor or Dungeon Wall-Kit Studio) to
+ * focus a CustomGfxManifest asset in Sheet Browser -> Custom Sheets and
+ * optionally open a specific page in Pixel Editor.
+ */
+struct JumpToCustomSheetRequestEvent : public Event {
+  std::string asset_id;
+  std::optional<size_t> page_index;
+  bool open_pixel_editor = false;
+  size_t session_id = 0;
+
+  static JumpToCustomSheetRequestEvent Create(
+      std::string id, std::optional<size_t> page = std::nullopt,
+      bool open_editor = false, size_t session = 0) {
+    JumpToCustomSheetRequestEvent e;
+    e.asset_id = std::move(id);
+    e.page_index = page;
+    e.open_pixel_editor = open_editor;
+    e.session_id = session;
+    return e;
+  }
+};
+
+/**
  * @brief Request to seed the Agent Runner with context and a prompt.
  *
  * Published by Planning Ops or Review Desk actions so panels can hand work

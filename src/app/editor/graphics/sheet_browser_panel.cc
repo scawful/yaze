@@ -128,8 +128,13 @@ absl::Status SheetBrowserPanel::Update() {
       DrawSheetGrid();
       ImGui::EndTabItem();
     }
+    const ImGuiTabItemFlags custom_flags = pending_select_custom_sheets_tab_
+                                               ? ImGuiTabItemFlags_SetSelected
+                                               : ImGuiTabItemFlags_None;
+    pending_select_custom_sheets_tab_ = false;
     const bool show_custom = ImGui::BeginTabItem(
-        absl::StrFormat("%s###Custom Sheets", tr("Custom Assets")).c_str());
+        absl::StrFormat("%s###Custom Sheets", tr("Custom Assets")).c_str(),
+        nullptr, custom_flags);
     gui::AutoRegisterLastItem("tab", "Custom Sheets");
     if (show_custom) {
       ImGui::BeginChild("##CustomSheetsTab", ImVec2(0, 0));
@@ -384,6 +389,41 @@ absl::Status SheetBrowserPanel::OpenCustomAssetPage(const std::string& asset_id,
     }
   }
   return absl::NotFoundError("Custom graphics asset not found: " + asset_id);
+}
+
+absl::Status SheetBrowserPanel::FocusCustomAsset(const std::string& asset_id) {
+  if (asset_id.empty()) {
+    return absl::InvalidArgumentError("Custom graphics asset ID is empty");
+  }
+  EnsureCustomManifestLoaded();
+  if (!custom_manifest_.has_value()) {
+    return absl::FailedPreconditionError(
+        custom_manifest_error_.empty() ? "No custom graphics manifest loaded"
+                                       : custom_manifest_error_);
+  }
+  const core::CustomGfxAsset* target = nullptr;
+  for (const auto& asset : custom_manifest_->assets) {
+    if (asset.id == asset_id) {
+      target = &asset;
+      break;
+    }
+  }
+  if (target == nullptr) {
+    return absl::NotFoundError("Custom graphics asset not found: " + asset_id);
+  }
+  if (!selected_custom_category_.empty() &&
+      target->category != selected_custom_category_) {
+    selected_custom_category_.clear();
+  }
+  if (!custom_search_.empty()) {
+    custom_search_.clear();
+  }
+  selected_custom_asset_id_ = asset_id;
+  pending_select_custom_sheets_tab_ = true;
+  custom_status_ = absl::StrFormat("Selected %s (%zu page(s))", target->id,
+                                   target->pages.size());
+  custom_status_is_error_ = false;
+  return absl::OkStatus();
 }
 
 bool SheetBrowserPanel::DrawCustomPageQuickPicker(const std::string& asset_id,

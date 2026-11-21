@@ -28,6 +28,10 @@ void DungeonEditorV2::ConfigureStagedGraphicsPreview(
     std::array<uint8_t, 16> blocks{};
     uint8_t main_blockset = 0xff;
     uint64_t palette_revision = 0;
+    zelda3::Room::WallKitPreviewMode wall_kit_preview_mode =
+        zelda3::Room::WallKitPreviewMode::kAuto;
+    uint8_t forced_wall_kit_profile_id = 0;
+    std::optional<zelda3::CompiledWallProfile> custom_wall_profile;
     uint64_t revision = 0;
   };
   auto staged_stamp = std::make_shared<StagedSourceStamp>();
@@ -54,17 +58,33 @@ void DungeonEditorV2::ConfigureStagedGraphicsPreview(
     }
     const auto palette_revision =
         gfx::PaletteManager::Get().ColorRevision(owner);
+    std::optional<zelda3::CompiledWallProfile> active_custom_wall_profile;
+    if (source->wall_kit_preview_mode() ==
+        zelda3::Room::WallKitPreviewMode::kCustomProfile) {
+      if (auto resolved = source->ResolveActiveWallProfile(); resolved.ok()) {
+        active_custom_wall_profile = std::move(*resolved);
+      }
+    }
     if (!staged_stamp->document ||
         !SameDungeonRoomDocument(*staged_stamp->document, document) ||
         staged_stamp->sheets != sheets ||
         staged_stamp->blocks != source->blocks() ||
         staged_stamp->main_blockset != source->resolved_main_blockset() ||
-        staged_stamp->palette_revision != palette_revision) {
+        staged_stamp->palette_revision != palette_revision ||
+        staged_stamp->wall_kit_preview_mode !=
+            source->wall_kit_preview_mode() ||
+        staged_stamp->forced_wall_kit_profile_id !=
+            source->forced_wall_kit_profile_id() ||
+        staged_stamp->custom_wall_profile != active_custom_wall_profile) {
       staged_stamp->document = std::move(document);
       staged_stamp->sheets = std::move(sheets);
       staged_stamp->blocks = source->blocks();
       staged_stamp->main_blockset = source->resolved_main_blockset();
       staged_stamp->palette_revision = palette_revision;
+      staged_stamp->wall_kit_preview_mode = source->wall_kit_preview_mode();
+      staged_stamp->forced_wall_kit_profile_id =
+          source->forced_wall_kit_profile_id();
+      staged_stamp->custom_wall_profile = std::move(active_custom_wall_profile);
       ++staged_stamp->revision;
     }
     return staged_stamp->revision;
@@ -89,6 +109,16 @@ void DungeonEditorV2::ConfigureStagedGraphicsPreview(
     detached.EnsureObjectsLoaded();
     ApplyDungeonRoomDocument(detached, CaptureDungeonRoomDocument(*source));
     detached.SetRenderEntranceBlockset(source->render_entrance_blockset());
+    if (source->wall_kit_preview_mode() ==
+        zelda3::Room::WallKitPreviewMode::kCustomProfile) {
+      auto resolved = source->ResolveActiveWallProfile();
+      if (resolved.ok() && resolved->has_value()) {
+        detached.SetCustomWallProfilePreview(std::move(**resolved));
+      }
+    } else {
+      detached.SetWallKitPreviewMode(source->wall_kit_preview_mode(),
+                                     source->forced_wall_kit_profile_id());
+    }
     detached.SetGraphicsSheetOverrides(sheets);
     detached.PrepareForRender();
     zelda3::RoomLayerManager layers;

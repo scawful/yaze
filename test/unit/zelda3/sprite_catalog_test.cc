@@ -192,5 +192,37 @@ TEST_F(SpriteCatalogSourceTest, RejectsTraversalAndSymlinkEscape) {
                 .code(),
             absl::StatusCode::kPermissionDenied);
 }
+
+TEST(SpriteCatalogTest, ParsesOptionalCustomGfxAndResolvesVariantOverFamily) {
+  auto doc = Fixture();
+  doc["families"][0]["custom_gfx"] = "family_custom_sheet";
+  doc["families"][0]["variants"][2]["custom_gfx"] = "variant_custom_sheet";
+
+  auto catalog = SpriteCatalog::Parse(doc.dump());
+  ASSERT_TRUE(catalog.ok()) << catalog.status();
+  const auto* family = catalog->FindFamily(0xF0);
+  ASSERT_NE(family, nullptr);
+  EXPECT_EQ(family->custom_gfx_id, "family_custom_sheet");
+  EXPECT_EQ(ResolveCustomGfxId(*family), "family_custom_sheet");
+
+  const auto maple = catalog->Resolve(0xF0, 1);
+  ASSERT_NE(maple.variant, nullptr);
+  EXPECT_TRUE(maple.variant->custom_gfx_id.empty());
+  EXPECT_EQ(ResolveCustomGfxId(*family, maple.variant), "family_custom_sheet");
+
+  const auto librarian = catalog->Resolve(0xF0, 2);
+  ASSERT_NE(librarian.variant, nullptr);
+  EXPECT_EQ(librarian.variant->custom_gfx_id, "variant_custom_sheet");
+  EXPECT_EQ(ResolveCustomGfxId(*family, librarian.variant),
+            "variant_custom_sheet");
+
+  auto empty_custom_gfx = Fixture();
+  empty_custom_gfx["families"][0]["custom_gfx"] = "";
+  EXPECT_FALSE(SpriteCatalog::Parse(empty_custom_gfx.dump()).ok());
+
+  auto non_string_custom_gfx = Fixture();
+  non_string_custom_gfx["families"][0]["variants"][0]["custom_gfx"] = 42;
+  EXPECT_FALSE(SpriteCatalog::Parse(non_string_custom_gfx.dump()).ok());
+}
 }  // namespace
 }  // namespace yaze::zelda3

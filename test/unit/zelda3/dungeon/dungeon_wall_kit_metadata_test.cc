@@ -11,7 +11,9 @@
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_wall_profile.h"
 #include "zelda3/dungeon/object_drawer.h"
+#include "zelda3/dungeon/object_tile_editor.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_layout.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_png.h"
@@ -719,6 +721,135 @@ TEST(DungeonWallKitMetadataTest,
                            [](const auto& t) { return t.tile_id == 0x190; }));
 
   EXPECT_EQ(rom.vector(), bytes);
+}
+
+TEST(DungeonWallKitMetadataTest,
+     RoomPreviewModesPropagateToRoomRenderLayoutDrawAndCaptureObjectLayout) {
+  auto bytes = BuildSyntheticWallKitRom();
+  PopulateDungeonPalettePointerTable(bytes);
+  PopulateMinimalRoomHeader(bytes, 0x20, /*palette_set=*/0x01,
+                            /*blockset=*/0x0B);
+
+  // Vanilla subtype-1 table entry for object 0x001 (tile IDs 0x010..0x017).
+  constexpr uint16_t kVanillaSub1Off = 0x0100;
+  PutLe(bytes, kRoomObjectSubtype1 + 0x001 * 2, kVanillaSub1Off, 2);
+  for (uint16_t i = 0; i < 8; ++i) {
+    PutLe(bytes, kRoomObjectTileAddress + kVanillaSub1Off + i * 2, 0x0410 + i,
+          2);
+  }
+
+  // Encode subtype-1 object 0x001 at (8, 8) into layout slot 0 for
+  // RoomLayout::Draw coverage.
+  const RoomObject layout_obj(/*id=*/0x001, /*x=*/8, /*y=*/8, /*size=*/0,
+                              /*layer=*/0);
+  const auto encoded = layout_obj.EncodeObjectToBytes();
+  const int layout_pc = static_cast<int>(LoRomPc(kRoomLayoutPointers[0]));
+  ASSERT_GE(layout_pc, 0);
+  ASSERT_LT(layout_pc + 5, static_cast<int>(bytes.size()));
+  bytes[layout_pc] = encoded.b1;
+  bytes[layout_pc + 1] = encoded.b2;
+  bytes[layout_pc + 2] = encoded.b3;
+  bytes[layout_pc + 3] = 0xFF;
+  bytes[layout_pc + 4] = 0xFF;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  auto data = std::make_unique<GameData>();
+  data->graphics_buffer.assign(256 * 4096, 0);
+  data->gfx_sheet_table.count = 255;
+  for (int i = 0; i < 20; ++i) {
+    gfx::SnesPalette pal;
+    for (int c = 0; c < 16; ++c) {
+      pal.AddColor(
+          gfx::SnesColor(static_cast<uint16_t>((i * 31 + c) & 0x7FFF)));
+    }
+    data->palette_groups.dungeon_main.AddPalette(pal);
+  }
+  data->paletteset_ids[0x01] = {0x02, 0, 0, 0};
+  data->main_blockset_ids[0x0B] = {0x60, 0x01, 0x13, 0x07,
+                                   0x11, 0x12, 0x13, 0x14};
+
+  Room room = LoadRoomHeaderFromRom(&rom, 0x20);
+  room.SetGameData(data.get());
+  room.SetTileObjects({RoomObject(0x001, /*x=*/4, /*y=*/4, /*size=*/0,
+                                  /*layer=*/0)});
+  room.bg1_buffer().EnsureBitmapInitialized();
+  room.bg2_buffer().EnsureBitmapInitialized();
+  room.object_bg1_buffer().EnsureBitmapInitialized();
+  room.object_bg2_buffer().EnsureBitmapInitialized();
+
+  ObjectTileEditor tile_editor(&rom);
+  auto capture_has_tile = [&](uint16_t tile_id) -> bool {
+    auto layout_or = tile_editor.CaptureObjectLayout(
+        /*object_id=*/0x001, room, data->palette_groups.dungeon_main);
+    if (!layout_or.ok()) {
+      return false;
+    }
+    return std::any_of(
+        layout_or->cells.begin(), layout_or->cells.end(),
+        [&](const auto& cell) { return cell.tile_info.id_ == tile_id; });
+  };
+
+  auto render_room_tile = [&]() -> uint16_t {
+    room.LoadRoomGraphics(0x0B);
+    room.MarkObjectsDirty();
+    room.RenderObjectsToBackground();
+    return room.object_bg1_buffer().GetTileAt(4, 4) & 0x03FFu;
+  };
+
+  // Default kAuto uses WKPM profile 2 replacement tiles (0x180).
+  EXPECT_EQ(render_room_tile(), 0x180u);
+  EXPECT_TRUE(capture_has_tile(0x180u));
+  EXPECT_FALSE(capture_has_tile(0x010u));
+
+  // kDisabled (Vanilla) must suppress WKPM profile tiles in both
+  // RenderObjectsToBackground and CaptureObjectLayout.
+  room.SetWallKitPreviewMode(Room::WallKitPreviewMode::kDisabled);
+  EXPECT_EQ(render_room_tile(), 0x010u);
+  EXPECT_TRUE(capture_has_tile(0x010u));
+  EXPECT_FALSE(capture_has_tile(0x180u));
+
+  // kCustomProfile propagates custom in-memory class_words into
+  // RenderObjectsToBackground, CaptureObjectLayout, and RoomLayout::Draw.
+  room.SetWallKitPreviewMode(Room::WallKitPreviewMode::kAuto);
+  room.LoadRoomGraphics(0x0B);
+  ASSERT_TRUE(room.compiled_wall_profile().has_value());
+  CompiledWallProfile custom = *room.compiled_wall_profile();
+  custom.class_words[0x001] = std::vector<uint16_t>(8, 0x0642u);
+  room.SetCustomWallProfilePreview(custom);
+  EXPECT_EQ(render_room_tile(), 0x242u);
+  EXPECT_TRUE(capture_has_tile(0x242u));
+
+  RoomLayout room_layout(&rom);
+  ASSERT_TRUE(room_layout.LoadLayout(0).ok());
+
+  auto draw_layout_tile = [&]() -> uint16_t {
+    bool has_override = false;
+    std::optional<CompiledWallProfile> wall_override;
+    EXPECT_TRUE(
+        room.ResolveWallProfileOverrideForDraw(&has_override, &wall_override)
+            .ok());
+    EXPECT_TRUE(has_override);
+
+    gfx::BackgroundBuffer layout_bg1(512, 512);
+    gfx::BackgroundBuffer layout_bg2(512, 512);
+    layout_bg1.EnsureBitmapInitialized();
+    layout_bg2.EnsureBitmapInitialized();
+    EXPECT_TRUE(room_layout
+                    .Draw(0x20, room.get_gfx_buffer().data(), layout_bg1,
+                          layout_bg2, data->palette_groups.dungeon_main,
+                          nullptr, room.floor1(), room.floor2(),
+                          has_override ? &wall_override : nullptr)
+                    .ok());
+    return layout_bg1.GetTileAt(8, 8) & 0x03FFu;
+  };
+
+  EXPECT_EQ(draw_layout_tile(), 0x242u);
+
+  room.SetWallKitPreviewMode(Room::WallKitPreviewMode::kDisabled);
+  room.LoadRoomGraphics(0x0B);
+  EXPECT_EQ(draw_layout_tile(), 0x010u);
 }
 
 }  // namespace

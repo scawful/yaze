@@ -96,6 +96,9 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void SetJumpToRoomCallback(std::function<void(int)> callback) {
     on_jump_to_room_ = std::move(callback);
   }
+  void SetPreviewChangedCallback(std::function<void(int)> callback) {
+    on_preview_changed_ = std::move(callback);
+  }
   void InvalidateAuditCache() { audit_dirty_ = true; }
 
   absl::Status SaveWordsFile();
@@ -140,6 +143,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
 
   std::function<absl::Status(int, const RoomMetadataEdit&)> on_metadata_edit_;
   std::function<void(int)> on_jump_to_room_;
+  std::function<void(int)> on_preview_changed_;
 
   // Generic discovered style/wall-profile JSON manifests.
   bool manifest_scanned_ = false;

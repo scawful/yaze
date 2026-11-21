@@ -334,6 +334,17 @@ class Room {
   const std::optional<CompiledWallProfile>& compiled_wall_profile() const {
     return compiled_wall_profile_;
   }
+  bool compiled_wall_profile_loaded() const {
+    return compiled_wall_profile_loaded_;
+  }
+  // Resolves the room's active wall profile override for ObjectDrawer /
+  // RoomLayout consumers. Sets `has_override` when a loaded profile or
+  // non-Auto preview mode supplies a concrete view (including std::nullopt
+  // for kDisabled).
+  absl::Status ResolveWallProfileOverrideForDraw(
+      bool* has_override, std::optional<CompiledWallProfile>* out) const;
+  absl::StatusOr<std::optional<CompiledWallProfile>> ResolveActiveWallProfile()
+      const;
 
   friend ResolvedGraphicsContext DescribeDungeonGraphicsContext(
       const Room& room, const GraphicsContextIdentity& identity);
@@ -1360,8 +1371,6 @@ class Room {
   std::optional<CompiledWallProfile> custom_wall_profile_override_;
   std::optional<CompiledWallProfile> compiled_wall_profile_;
   absl::Status compiled_wall_profile_status_;
-  absl::StatusOr<std::optional<CompiledWallProfile>> ResolveActiveWallProfile()
-      const;
   uint8_t resolved_main_blockset_ = 0xFF;
   uint8_t spriteset_ = 0;
   uint8_t palette_ = 0;

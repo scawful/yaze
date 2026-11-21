@@ -3,6 +3,7 @@
 #include "app/editor/code/assembly_editor.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/events/core_events.h"
+#include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/layout/layout_manager.h"
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/message/message_editor.h"
@@ -50,6 +51,12 @@ void EditorActivator::Initialize(const Dependencies& deps) {
     deps_.event_bus->Subscribe<JumpToAssemblySymbolRequestEvent>(
         [this](const JumpToAssemblySymbolRequestEvent& event) {
           JumpToAssemblySymbol(event.symbol);
+        });
+
+    deps_.event_bus->Subscribe<JumpToCustomSheetRequestEvent>(
+        [this](const JumpToCustomSheetRequestEvent& event) {
+          JumpToCustomSheet(event.asset_id, event.page_index,
+                            event.open_pixel_editor);
         });
 
     LOG_INFO("EditorActivator", "Subscribed to navigation events");
@@ -469,6 +476,45 @@ void EditorActivator::JumpToAssemblySymbol(const std::string& symbol) {
             ToastType::kWarning);
       }
       return;
+    }
+  }
+}
+
+void EditorActivator::JumpToCustomSheet(const std::string& asset_id,
+                                        std::optional<size_t> page_index,
+                                        bool open_pixel_editor) {
+  if (asset_id.empty()) {
+    return;
+  }
+
+  auto* editor_set =
+      deps_.get_current_editor_set ? deps_.get_current_editor_set() : nullptr;
+  if (!editor_set) {
+    return;
+  }
+
+  if (deps_.ensure_editor_assets_loaded) {
+    const auto status =
+        deps_.ensure_editor_assets_loaded(EditorType::kGraphics);
+    if (!status.ok()) {
+      if (deps_.toast_manager) {
+        deps_.toast_manager->Show("Failed to prepare Graphics editor: " +
+                                      std::string(status.message()),
+                                  ToastType::kError);
+      }
+      return;
+    }
+  }
+
+  SwitchToEditor(EditorType::kGraphics, /*force_visible=*/true);
+
+  if (auto* graphics_editor = editor_set->GetGraphicsEditor()) {
+    const auto status = graphics_editor->OpenCustomAssetById(
+        asset_id, page_index, open_pixel_editor);
+    if (!status.ok() && deps_.toast_manager) {
+      deps_.toast_manager->Show(
+          "Custom sheet jump failed: " + std::string(status.message()),
+          ToastType::kWarning);
     }
   }
 }

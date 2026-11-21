@@ -151,12 +151,15 @@ absl::StatusOr<SpriteCatalog> SpriteCatalog::Parse(absl::string_view text) {
     std::set<std::string> keys;
     std::set<int> ids;
     for (const auto& entry : families) {
-      CheckFields(
-          entry, {"key", "name", "main_id", "selector", "sources", "variants"});
+      CheckFields(entry, {"key", "name", "main_id", "selector", "sources",
+                          "variants", "custom_gfx"});
       SpriteCatalogFamily family;
       family.key = ReadString(entry, "key", true);
       family.name = ReadString(entry, "name", false);
       family.main_id = ReadInteger(entry.at("main_id"), 0, 0xF2);
+      if (entry.contains("custom_gfx")) {
+        family.custom_gfx_id = ReadString(entry, "custom_gfx", true);
+      }
       if (!keys.insert(family.key).second || !ids.insert(family.main_id).second)
         return absl::InvalidArgumentError("Duplicate family key or main ID");
       const auto& selector = entry.at("selector");
@@ -173,12 +176,16 @@ absl::StatusOr<SpriteCatalog> SpriteCatalog::Parse(absl::string_view text) {
       std::set<int> subtypes;
       bool found_fallback = false;
       for (const auto& variant : variants) {
-        CheckFields(variant, {"key", "name", "authored_subtype", "sources"});
+        CheckFields(variant, {"key", "name", "authored_subtype", "sources",
+                              "custom_gfx"});
         SpriteCatalogVariant parsed;
         parsed.key = ReadString(variant, "key", true);
         parsed.name = ReadString(variant, "name", false);
         parsed.authored_subtype =
             ReadInteger(variant.at("authored_subtype"), 0, 31);
+        if (variant.contains("custom_gfx")) {
+          parsed.custom_gfx_id = ReadString(variant, "custom_gfx", true);
+        }
         if (!keys.insert(parsed.key).second ||
             !subtypes.insert(parsed.authored_subtype).second) {
           return absl::InvalidArgumentError("Duplicate variant key or subtype");
@@ -213,6 +220,14 @@ const SpriteCatalogFamily* SpriteCatalog::FindFamily(int main_id) const {
       return &family;
   }
   return nullptr;
+}
+
+std::string ResolveCustomGfxId(const SpriteCatalogFamily& family,
+                               const SpriteCatalogVariant* variant) {
+  if (variant != nullptr && !variant->custom_gfx_id.empty()) {
+    return variant->custom_gfx_id;
+  }
+  return family.custom_gfx_id;
 }
 
 SpriteCatalogResolution SpriteCatalog::Resolve(int main_id,

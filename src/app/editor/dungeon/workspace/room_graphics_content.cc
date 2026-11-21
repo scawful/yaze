@@ -132,6 +132,10 @@ void RoomGraphicsContent::DrawAssignmentControls(const zelda3::Room& room) {
       room_slot && room.blockset() < data->room_blockset_ids.size();
   ImGui::Separator();
   ImGui::Text("Slot %d / Sheet %02X", selected_slot_, blocks[selected_slot_]);
+  if (room.EffectiveBlockset() != room.blockset()) {
+    ImGui::TextDisabled("Wall-kit effective blockset %02X (room %02X)",
+                        room.EffectiveBlockset(), room.blockset());
+  }
   if (editable) {
     const auto assigned =
         data->room_blockset_ids[room.blockset()][selected_slot_ - 3];

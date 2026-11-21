@@ -367,6 +367,8 @@ void SpriteEditor::DrawSpriteAssetBindings() {
       "Save the ZSM, then save the project to retain these bindings.");
   if (!current->catalog_key.empty())
     ImGui::TextWrapped("Catalog: %s", current->catalog_key.c_str());
+  DrawCustomGfxAssetJumpList(FindMatchingCustomGfxAssetsForKeyOrName(
+      current->catalog_key, current->source_label));
   if (!current->source_path.empty()) {
     ImGui::TextWrapped("Source: %s : %s", current->source_path.c_str(),
                        current->source_label.c_str());

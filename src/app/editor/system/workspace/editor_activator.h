@@ -1,7 +1,9 @@
 #ifndef YAZE_APP_EDITOR_SYSTEM_EDITOR_ACTIVATOR_H_
 #define YAZE_APP_EDITOR_SYSTEM_EDITOR_ACTIVATOR_H_
 
+#include <cstddef>
 #include <functional>
+#include <optional>
 #include <string>
 
 #include "absl/status/status.h"
@@ -88,6 +90,16 @@ class EditorActivator {
    * @param symbol Label/routine name (e.g., "HouseTag_TelepathicPlea").
    */
   void JumpToAssemblySymbol(const std::string& symbol);
+
+  /**
+   * @brief Jump to a custom manifest asset in the Graphics editor.
+   * @param asset_id CustomGfxManifest asset ID.
+   * @param page_index Optional 0-based page index to open in Pixel Editor.
+   * @param open_pixel_editor When true, opens page_index (default 0) in Pixel Editor.
+   */
+  void JumpToCustomSheet(const std::string& asset_id,
+                         std::optional<size_t> page_index = std::nullopt,
+                         bool open_pixel_editor = false);
 
  private:
   void ActivatePanelBasedEditor(EditorType type, Editor* editor);

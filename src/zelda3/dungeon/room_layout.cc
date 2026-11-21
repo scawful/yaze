@@ -106,12 +106,11 @@ absl::Status RoomLayout::LoadLayout(int layout_id, util::StopToken stop_token) {
       "Layout %d has no FF FF terminator within its fixed stream", layout_id));
 }
 
-absl::Status RoomLayout::Draw(int room_id, const uint8_t* gfx_data,
-                              gfx::BackgroundBuffer& bg1,
-                              gfx::BackgroundBuffer& bg2,
-                              const gfx::PaletteGroup& palette_group,
-                              DungeonState* state, uint8_t floor1_graphics,
-                              uint8_t floor2_graphics) const {
+absl::Status RoomLayout::Draw(
+    int room_id, const uint8_t* gfx_data, gfx::BackgroundBuffer& bg1,
+    gfx::BackgroundBuffer& bg2, const gfx::PaletteGroup& palette_group,
+    DungeonState* state, uint8_t floor1_graphics, uint8_t floor2_graphics,
+    const std::optional<CompiledWallProfile>* wall_profile_override) const {
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
@@ -123,6 +122,9 @@ absl::Status RoomLayout::Draw(int room_id, const uint8_t* gfx_data,
   ObjectDrawer drawer(rom_, room_id, gfx_data);
   drawer.SetBG1RevealMaskSource(gfx::BG1RevealMaskSource::kBG2Layout);
   drawer.SetRoomFloorGraphics(floor1_graphics, floor2_graphics);
+  if (wall_profile_override != nullptr) {
+    drawer.SetCompiledWallProfileOverride(*wall_profile_override);
+  }
 
   std::vector<RoomObject> render_objects = objects_;
   for (auto& obj : render_objects) {

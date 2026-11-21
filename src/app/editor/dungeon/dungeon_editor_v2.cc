@@ -1217,6 +1217,8 @@ absl::Status DungeonEditorV2::Load() {
       });
   wall_kit_studio_panel->SetJumpToRoomCallback(
       [this](int room_id) { OnRoomSelected(room_id, true); });
+  wall_kit_studio_panel->SetPreviewChangedCallback(
+      [this](int room_id) { RefreshRoomMetadataViews(room_id); });
   wall_kit_studio_panel_ = wall_kit_studio_panel.get();
 
   auto object_coverage_panel = CreateObjectCoveragePanel();

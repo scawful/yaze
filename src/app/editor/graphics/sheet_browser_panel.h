@@ -157,6 +157,12 @@ class SheetBrowserPanel : public WindowContent {
   // lazily if needed. Used by the Pixel Editor multi-page stepper.
   absl::Status OpenCustomAssetPage(const std::string& asset_id,
                                    size_t page_index);
+  // Switches to the Custom Sheets tab and focuses `asset_id` in its page
+  // gallery (clearing conflicting category/search filters if necessary).
+  absl::Status FocusCustomAsset(const std::string& asset_id);
+  const std::string& selected_custom_asset_id() const {
+    return selected_custom_asset_id_;
+  }
   // Draws a visual thumbnail grid picker for all pages of `asset_id` (intended
   // for popups inside the Pixel Editor context bar). Returns true if a page
   // was clicked.
@@ -301,6 +307,7 @@ class SheetBrowserPanel : public WindowContent {
   std::string selected_custom_asset_id_;
   std::string custom_status_;
   bool custom_status_is_error_ = false;
+  bool pending_select_custom_sheets_tab_ = false;
   CustomSheetPageOpener custom_sheet_opener_;
   ActiveCustomSheetQuery active_custom_sheet_query_;
   CustomGfxPreviewCache* external_preview_cache_ = nullptr;

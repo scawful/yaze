@@ -932,30 +932,74 @@ absl::Status GraphicsEditor::OpenTradeIconInPixelEditor(
   return absl::OkStatus();
 }
 
+absl::StatusOr<std::pair<core::CustomGfxManifest, core::CustomGfxAsset>>
+GraphicsEditor::ResolveCustomAssetById(const std::string& asset_id) const {
+  if (asset_id.empty()) {
+    return absl::InvalidArgumentError("Custom sheet asset ID is empty");
+  }
+  const core::CustomGfxManifest* manifest_ptr = nullptr;
+  std::optional<core::CustomGfxManifest> loaded_manifest;
+  if (sheet_browser_panel_ &&
+      sheet_browser_panel_->custom_manifest().has_value()) {
+    manifest_ptr = &(*sheet_browser_panel_->custom_manifest());
+  } else if (const auto* current_project = project()) {
+    auto loaded = core::CustomGfxManifest::Load(*current_project);
+    if (loaded.ok()) {
+      loaded_manifest = std::move(*loaded);
+      manifest_ptr = &(*loaded_manifest);
+    } else if (last_custom_manifest_.has_value()) {
+      manifest_ptr = &(*last_custom_manifest_);
+    } else {
+      return loaded.status();
+    }
+  } else if (last_custom_manifest_.has_value()) {
+    manifest_ptr = &(*last_custom_manifest_);
+  } else {
+    return absl::FailedPreconditionError(
+        "No project or custom graphics manifest loaded");
+  }
+  for (const auto& candidate : manifest_ptr->assets) {
+    if (candidate.id == asset_id) {
+      return std::make_pair(*manifest_ptr, candidate);
+    }
+  }
+  return absl::NotFoundError("Custom graphics asset not found: " + asset_id);
+}
+
+absl::Status GraphicsEditor::OpenCustomAssetById(
+    const std::string& asset_id, std::optional<size_t> page_index,
+    bool open_pixel_editor) {
+  if (sheet_browser_panel_) {
+    RETURN_IF_ERROR(sheet_browser_panel_->FocusCustomAsset(asset_id));
+  } else {
+    RETURN_IF_ERROR(ResolveCustomAssetById(asset_id).status());
+  }
+  if (dependencies_.window_manager != nullptr) {
+    dependencies_.window_manager->OpenWindow("graphics.sheet_browser_v2");
+  }
+  if (open_pixel_editor || page_index.has_value()) {
+    ASSIGN_OR_RETURN(auto resolved, ResolveCustomAssetById(asset_id));
+    RETURN_IF_ERROR(OpenCustomSheetPage(resolved.first, resolved.second,
+                                        page_index.value_or(0)));
+  } else if (dependencies_.window_manager != nullptr &&
+             ImGui::GetCurrentContext() != nullptr) {
+    const std::string window_name =
+        dependencies_.window_manager->GetWorkspaceWindowName(
+            dependencies_.session_id, "graphics.sheet_browser_v2");
+    if (!window_name.empty()) {
+      ImGui::SetWindowFocus(window_name.c_str());
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::Status GraphicsEditor::PreviewTradeSprite(int sprite_id, int /*subtype*/,
                                                 const std::string& asset_id) {
   if (!asset_id.empty()) {
-    const core::CustomGfxManifest* manifest_ptr = nullptr;
-    std::optional<core::CustomGfxManifest> loaded_manifest;
-    if (sheet_browser_panel_ &&
-        sheet_browser_panel_->custom_manifest().has_value()) {
-      manifest_ptr = &(*sheet_browser_panel_->custom_manifest());
-    } else if (last_custom_manifest_.has_value()) {
-      manifest_ptr = &(*last_custom_manifest_);
-    } else if (const auto* current_project = project()) {
-      auto loaded = core::CustomGfxManifest::Load(*current_project);
-      if (loaded.ok()) {
-        loaded_manifest = std::move(*loaded);
-        manifest_ptr = &(*loaded_manifest);
-      }
-    }
-    if (manifest_ptr != nullptr) {
-      for (const auto& candidate : manifest_ptr->assets) {
-        if (candidate.id == asset_id) {
-          RETURN_IF_ERROR(OpenCustomSheetPage(*manifest_ptr, candidate, 0));
-          break;
-        }
-      }
+    auto resolved = ResolveCustomAssetById(asset_id);
+    if (resolved.ok()) {
+      RETURN_IF_ERROR(
+          OpenCustomSheetPage(resolved->first, resolved->second, 0));
     }
   }
 

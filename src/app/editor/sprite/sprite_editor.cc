@@ -357,6 +357,8 @@ void SpriteEditor::DrawSpriteCanvas() {
           "%s ($%02X) requires external graphics (%s). This editor does not "
           "yet preview that graphics source.",
           layout->name, layout->sprite_id, layout->graphics_resource);
+      DrawCustomGfxAssetJumpList(FindMatchingCustomGfxAssetsForKeyOrName(
+          layout->graphics_resource, layout->name));
     } else {
       RenderVanillaSprite(*layout);
       if (!graphics_binding_status_.ok() || !palette_binding_status_.ok()) {

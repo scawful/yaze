@@ -20,6 +20,7 @@ struct SpriteCatalogVariant {
   std::string key;
   std::string name;
   int authored_subtype = 0;
+  std::string custom_gfx_id;
   std::vector<SpriteSourceBinding> sources;
 };
 
@@ -28,9 +29,15 @@ struct SpriteCatalogFamily {
   std::string name;
   int main_id = 0;
   std::string fallback_variant;
+  std::string custom_gfx_id;
   std::vector<SpriteSourceBinding> sources;
   std::vector<SpriteCatalogVariant> variants;
 };
+
+// Returns the explicit custom manifest asset ID for `variant` (falling back
+// to `family.custom_gfx_id`), or empty if none is declared.
+std::string ResolveCustomGfxId(const SpriteCatalogFamily& family,
+                               const SpriteCatalogVariant* variant = nullptr);
 
 struct SpriteCatalogResolution {
   // Always preserve the caller's raw value, including unknown/invalid values.

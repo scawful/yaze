@@ -12,6 +12,8 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
+#include "app/editor/events/core_events.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/gfx/types/snes_color.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -558,6 +560,9 @@ void DungeonWallKitStudioPanel::ApplyWallKitPreview(
   room.SetWallKitPreviewMode(mode, forced_profile_id);
   room.LoadRoomGraphics();
   room.RenderRoomGraphics();
+  if (on_preview_changed_) {
+    on_preview_changed_(room.id());
+  }
 }
 
 void DungeonWallKitStudioPanel::ApplyLiveWordsPreview(zelda3::Room& room) {
@@ -572,6 +577,9 @@ void DungeonWallKitStudioPanel::ApplyLiveWordsPreview(zelda3::Room& room) {
   room.SetCustomWallProfilePreview(std::move(preview));
   room.LoadRoomGraphics();
   room.RenderRoomGraphics();
+  if (on_preview_changed_) {
+    on_preview_changed_(room.id());
+  }
 }
 
 void DungeonWallKitStudioPanel::Draw(bool* p_open) {
@@ -1293,8 +1301,25 @@ void DungeonWallKitStudioPanel::DrawStageKitTab(zelda3::Room& room) {
         dungeon_kit_asset_indices_.size());
     for (size_t idx : dungeon_kit_asset_indices_) {
       const auto& asset = custom_gfx_manifest_->assets[idx];
+      ImGui::PushID(asset.id.c_str());
       ImGui::BulletText("%s (%zu pg, %s)", asset.id.c_str(), asset.pages.size(),
                         asset.label.c_str());
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Open")) {
+        if (auto* bus = ContentRegistry::Context::event_bus()) {
+          bus->Publish(JumpToCustomSheetRequestEvent::Create(asset.id));
+        }
+      }
+      if (!asset.pages.empty()) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Edit Pg 1")) {
+          if (auto* bus = ContentRegistry::Context::event_bus()) {
+            bus->Publish(JumpToCustomSheetRequestEvent::Create(
+                asset.id, size_t{0}, true));
+          }
+        }
+      }
+      ImGui::PopID();
     }
   }
 

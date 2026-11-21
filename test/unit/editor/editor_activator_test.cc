@@ -1,17 +1,27 @@
 #include "app/editor/system/workspace/editor_activator.h"
 
+#include "absl/cleanup/cleanup.h"
+#include "app/editor/events/core_events.h"
+#include "app/editor/graphics/graphics_editor.h"
+#include "app/editor/graphics/sheet_browser_panel.h"
 #include "app/editor/layout/layout_manager.h"
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/registry/event_bus.h"
 #include "app/editor/session_types.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "core/custom_gfx_manifest.h"
+#include "core/project.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 namespace yaze::editor {
@@ -343,6 +353,107 @@ TEST_F(EditorActivatorLayoutTest, PlanningSwitchFromDashboardShowsPlanning) {
   EXPECT_EQ(std::count(editor_set_.active_editors_.begin(),
                        editor_set_.active_editors_.end(), planning),
             1);
+}
+
+TEST_F(EditorActivatorLayoutTest,
+       JumpToCustomSheetEventActivatesGraphicsAndFocusesBrowser) {
+  namespace fs = std::filesystem;
+  const fs::path temp_root =
+      fs::temp_directory_path() /
+      ("yaze_activator_custom_sheet_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(temp_root / "Data/graphics/custom");
+  {
+    std::ofstream bin(temp_root / "Data/graphics/custom/alpha.bin",
+                      std::ios::binary);
+    std::vector<uint8_t> zeros(4096, 0);
+    bin.write(reinterpret_cast<const char*>(zeros.data()), zeros.size());
+  }
+  {
+    std::ofstream mf(temp_root / core::CustomGfxManifest::kDefaultRelativePath);
+    mf << R"json({
+      "schema_version": 2,
+      "assets": [{
+        "id": "boss_alpha",
+        "label": "Boss Alpha",
+        "category": "bosses",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/alpha.bin",
+        "tile_layout": {"pages": [{"offset": 0, "hex": "00", "label": "P0"}]}
+      }]
+    })json";
+  }
+
+  project::YazeProject proj;
+  proj.filepath = (temp_root / "project.yaze").string();
+  proj.code_folder = temp_root.string();
+  proj.name = "Activator Custom Sheet Test";
+  ASSERT_TRUE(proj.Save().ok());
+
+  EditorDependencies editor_deps;
+  editor_deps.window_manager = &window_manager_;
+  editor_deps.project = &proj;
+  editor_deps.session_id = 0;
+  editor_set_.ApplyDependencies(editor_deps);
+
+  absl::Cleanup cleanup([&]() {
+    editor_deps.project = nullptr;
+    editor_set_.ApplyDependencies(editor_deps);
+    std::error_code ec;
+    fs::remove_all(temp_root, ec);
+  });
+
+  bool sheet_browser_visible = false;
+  RegisterPanel(0, "graphics.sheet_browser_v2", "Graphics",
+                &sheet_browser_visible);
+  auto* gfx_editor = editor_set_.GetGraphicsEditor();
+  ASSERT_NE(gfx_editor, nullptr);
+  gfx_editor->Initialize();
+
+  EventBus bus;
+  ToastManager toast_manager;
+  EditorActivator::Dependencies custom_deps;
+  custom_deps.window_manager = &window_manager_;
+  custom_deps.layout_manager = &layout_manager_;
+  custom_deps.toast_manager = &toast_manager;
+  custom_deps.event_bus = &bus;
+  custom_deps.get_current_editor_set = [this]() {
+    return &editor_set_;
+  };
+  custom_deps.get_current_session_id = [this]() {
+    return window_manager_.GetActiveSessionId();
+  };
+  custom_deps.ensure_editor_assets_loaded = [](EditorType) {
+    return absl::OkStatus();
+  };
+  EditorActivator custom_activator;
+  custom_activator.Initialize(custom_deps);
+
+  window_manager_.CloseWindow(0, "graphics.sheet_browser_v2");
+  ASSERT_FALSE(window_manager_.IsWindowOpen(0, "graphics.sheet_browser_v2"));
+
+  bus.Publish(
+      JumpToCustomSheetRequestEvent::Create("boss_alpha", std::nullopt, false));
+
+  EXPECT_TRUE(*gfx_editor->active());
+  EXPECT_EQ(window_manager_.GetActiveCategory(), "Graphics");
+  EXPECT_TRUE(window_manager_.IsWindowOpen(0, "graphics.sheet_browser_v2"));
+  ASSERT_NE(gfx_editor->sheet_browser_panel(), nullptr);
+  EXPECT_EQ(gfx_editor->sheet_browser_panel()->selected_custom_asset_id(),
+            "boss_alpha");
+  EXPECT_TRUE(toast_manager.GetHistory().empty());
+
+  // Missing and empty targets must warn/ignore gracefully without crashing.
+  window_manager_.CloseWindow(0, "graphics.sheet_browser_v2");
+  bus.Publish(JumpToCustomSheetRequestEvent::Create("", std::nullopt, false));
+  EXPECT_FALSE(window_manager_.IsWindowOpen(0, "graphics.sheet_browser_v2"));
+  EXPECT_TRUE(toast_manager.GetHistory().empty());
+
+  bus.Publish(JumpToCustomSheetRequestEvent::Create("missing_sheet",
+                                                    std::nullopt, false));
+  EXPECT_FALSE(window_manager_.IsWindowOpen(0, "graphics.sheet_browser_v2"));
+  ASSERT_FALSE(toast_manager.GetHistory().empty());
 }
 
 }  // namespace

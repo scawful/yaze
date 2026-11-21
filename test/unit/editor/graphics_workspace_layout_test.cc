@@ -2413,5 +2413,99 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   EXPECT_TRUE(panel.sheets_loaded());
 }
 
+TEST_F(GraphicsWorkspaceLayoutTest,
+       FocusCustomAssetSelectsTabClearsFiltersAndErrorsWhenMissing) {
+  namespace fs = std::filesystem;
+  const fs::path temp_root =
+      fs::temp_directory_path() / "yaze_sheet_browser_focus_test";
+  std::error_code ec;
+  fs::remove_all(temp_root, ec);
+  absl::Cleanup cleanup([&]() {
+    std::error_code rm_ec;
+    fs::remove_all(temp_root, rm_ec);
+  });
+  fs::create_directories(temp_root / "Data/graphics/custom");
+
+  {
+    std::ofstream bin_a(temp_root / "Data/graphics/custom/alpha.bin",
+                        std::ios::binary);
+    std::vector<uint8_t> zeros(4096, 0);
+    bin_a.write(reinterpret_cast<const char*>(zeros.data()), zeros.size());
+  }
+  {
+    std::ofstream bin_b(temp_root / "Data/graphics/custom/beta.bin",
+                        std::ios::binary);
+    std::vector<uint8_t> zeros(4096, 0);
+    bin_b.write(reinterpret_cast<const char*>(zeros.data()), zeros.size());
+  }
+
+  const std::string manifest_json = R"json({
+    "schema_version": 2,
+    "assets": [
+      {
+        "id": "boss_alpha",
+        "label": "Boss Alpha",
+        "category": "bosses",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/alpha.bin",
+        "tile_layout": {"pages": [{"offset": 0, "hex": "00", "label": "Page 1"}]}
+      },
+      {
+        "id": "npc_beta",
+        "label": "NPC Beta",
+        "category": "npcs",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/beta.bin",
+        "tile_layout": {"pages": [{"offset": 0, "hex": "00", "label": "Page 1"}]}
+      }
+    ]
+  })json";
+  {
+    std::ofstream mf(temp_root / core::CustomGfxManifest::kDefaultRelativePath);
+    mf << manifest_json;
+  }
+
+  project::YazeProject proj;
+  proj.filepath = (temp_root / "project.yaze").string();
+  proj.code_folder = temp_root.string();
+  proj.name = "Focus Custom Sheet Test";
+  ASSERT_TRUE(proj.Save().ok());
+
+  CustomGfxPreviewCache cache;
+  SheetBrowserPanel browser(&state_);
+  browser.Initialize();
+  browser.SetDataSources(nullptr, data_.get(), [&]() { return &proj; });
+  browser.SetCustomPreviewCache(&cache);
+
+  const auto frame = [&] {
+    Frame([&] { EXPECT_TRUE(browser.Update().ok()); }, 760);
+  };
+  frame();
+  frame();
+
+  const absl::Status status_boss = browser.FocusCustomAsset("boss_alpha");
+  ASSERT_TRUE(status_boss.ok()) << status_boss;
+  EXPECT_EQ(browser.selected_custom_asset_id(), "boss_alpha");
+  frame();
+  EXPECT_EQ(browser.selected_custom_asset_id(), "boss_alpha");
+
+  // Focusing a different category asset must clear any prior category filter.
+  if (auto boss_pill = FindWidget("Bosses")) {
+    Click("Bosses", frame);
+  }
+  const absl::Status status_npc = browser.FocusCustomAsset("npc_beta");
+  ASSERT_TRUE(status_npc.ok()) << status_npc;
+  EXPECT_EQ(browser.selected_custom_asset_id(), "npc_beta");
+  frame();
+  EXPECT_EQ(browser.selected_custom_asset_id(), "npc_beta");
+
+  // Invalid or unknown IDs fail cleanly without clobbering active selection.
+  EXPECT_EQ(browser.FocusCustomAsset("").code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(browser.FocusCustomAsset("does_not_exist").code(),
+            absl::StatusCode::kNotFound);
+  EXPECT_EQ(browser.selected_custom_asset_id(), "npc_beta");
+}
+
 }  // namespace
 }  // namespace yaze::editor

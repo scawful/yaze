@@ -1039,6 +1039,41 @@ Room::ResolveActiveWallProfile() const {
   }
 }
 
+absl::Status Room::ResolveWallProfileOverrideForDraw(
+    bool* has_override, std::optional<CompiledWallProfile>* out) const {
+  if (has_override != nullptr) {
+    *has_override = false;
+  }
+  if (out != nullptr) {
+    out->reset();
+  }
+  if (compiled_wall_profile_loaded_) {
+    if (!compiled_wall_profile_status_.ok()) {
+      return compiled_wall_profile_status_;
+    }
+    if (has_override != nullptr) {
+      *has_override = true;
+    }
+    if (out != nullptr) {
+      *out = compiled_wall_profile_;
+    }
+    return absl::OkStatus();
+  }
+  if (wall_kit_preview_mode_ != WallKitPreviewMode::kAuto) {
+    auto resolved = ResolveActiveWallProfile();
+    if (!resolved.ok()) {
+      return resolved.status();
+    }
+    if (has_override != nullptr) {
+      *has_override = true;
+    }
+    if (out != nullptr) {
+      *out = std::move(*resolved);
+    }
+  }
+  return absl::OkStatus();
+}
+
 uint8_t Room::EffectiveBlockset() const {
   if (compiled_wall_profile_loaded_) {
     return compiled_wall_profile_ && compiled_wall_profile_->blockset !=
@@ -1782,10 +1817,22 @@ void Room::LoadLayoutTilesToBuffer() {
   // transparent within each bank. See the completed palette-fix plan in
   // docs/internal/archive/completed_features/dungeon-palette-fix-plan-2025-12.md.
 
+  bool has_wall_override = false;
+  std::optional<CompiledWallProfile> wall_override;
+  const absl::Status wall_status =
+      ResolveWallProfileOverrideForDraw(&has_wall_override, &wall_override);
+  if (!wall_status.ok()) {
+    LOG_DEBUG("RenderRoomGraphics",
+              "Layout Draw skipped for wall profile error: %s",
+              std::string(wall_status.message()).c_str());
+    return;
+  }
+
   // Draw layout objects using proper draw routines via RoomLayout
   auto status = layout_.Draw(room_id_, current_gfx16_.data(), bg1_buffer_,
                              bg2_buffer_, palette_group, dungeon_state_.get(),
-                             floor1_graphics_, floor2_graphics_);
+                             floor1_graphics_, floor2_graphics_,
+                             has_wall_override ? &wall_override : nullptr);
 
   if (!status.ok()) {
     LOG_DEBUG(
@@ -1838,11 +1885,26 @@ void Room::RenderObjectsToBackground() {
   gfx::PaletteGroup palette_group;
   palette_group.AddPalette(room_palette);
 
+  bool has_wall_override = false;
+  std::optional<CompiledWallProfile> wall_override;
+  const absl::Status wall_status =
+      ResolveWallProfileOverrideForDraw(&has_wall_override, &wall_override);
+  if (!wall_status.ok()) {
+    LOG_WARN("[RenderObjectsToBackground]",
+             "Room %03X: Wall-kit profile invalid: %s", room_id_,
+             std::string(wall_status.message()).c_str());
+    dirty_state_.objects = true;
+    return;
+  }
+
   // Use ObjectDrawer for pattern-based object rendering
   // This provides proper wall/object drawing patterns
   // Pass the room-specific graphics buffer (current_gfx16_) so objects use
   // correct tiles
   ObjectDrawer drawer(rom_, room_id_, current_gfx16_.data());
+  if (has_wall_override) {
+    drawer.SetCompiledWallProfileOverride(std::move(wall_override));
+  }
   drawer.SetRoomFloorGraphics(floor1_graphics_, floor2_graphics_);
   drawer.SetRoomTag2(static_cast<int>(tag2_));
   drawer.SetBG1RevealMaskSource(gfx::BG1RevealMaskSource::kBG2Objects);

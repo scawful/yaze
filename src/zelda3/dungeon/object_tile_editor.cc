@@ -356,6 +356,16 @@ absl::StatusOr<ObjectTileLayout> ObjectTileEditor::CaptureObjectLayout(
 
   // Create drawer and set up trace collection
   ObjectDrawer drawer(rom_, room.id(), room.get_gfx_buffer().data());
+  bool has_wall_override = false;
+  std::optional<CompiledWallProfile> wall_override;
+  const absl::Status wall_status = room.ResolveWallProfileOverrideForDraw(
+      &has_wall_override, &wall_override);
+  if (!wall_status.ok()) {
+    return wall_status;
+  }
+  if (has_wall_override) {
+    drawer.SetCompiledWallProfileOverride(std::move(wall_override));
+  }
   drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
 
   std::vector<ObjectDrawer::TileTrace> traces;

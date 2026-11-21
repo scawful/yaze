@@ -5,6 +5,8 @@
 #include <fstream>
 #include <iterator>
 
+#include "app/editor/events/core_events.h"
+#include "app/editor/registry/editor_context.h"
 #include "app/editor/sprite/sprite_authoring.h"
 #include "app/editor/sprite/sprite_graphics_source.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
@@ -621,6 +623,188 @@ TEST_F(SpriteCatalogSessionTest, RegisteredPanelsDrawWithSessionLocalContent) {
   const auto vanilla_text = draw_and_read(vanilla_panel, "vanilla_catalog");
   EXPECT_NE(vanilla_text.find("Choose a sprite catalog"), std::string::npos);
   EXPECT_EQ(vanilla_text.find("Librarian"), std::string::npos);
+}
+
+TEST_F(SpriteCatalogSessionTest,
+       CatalogAndKeyResolveManifestAssetsAndJumpToCustomSheet) {
+  fs::create_directories(root_ / "Data/graphics/custom");
+  {
+    std::ofstream bin_file(root_ / "Data/graphics/custom/maple_npc.bin",
+                           std::ios::binary);
+    std::vector<uint8_t> zeros(4096, 0);
+    bin_file.write(reinterpret_cast<const char*>(zeros.data()), zeros.size());
+  }
+
+  // Augment catalog copy so one variant explicitly names a manifest asset id
+  // while another falls back to key/name matching.
+  {
+    std::ifstream in(root_ / "catalog.json");
+    std::string json_str((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+    const std::string needle = R"("key": "oracle.librarian",)";
+    const auto pos = json_str.find(needle);
+    ASSERT_NE(pos, std::string::npos);
+    json_str.insert(pos + needle.size(),
+                    R"( "custom_gfx": "explicit_override_sheet",)");
+    std::ofstream out(root_ / "catalog.json");
+    out << json_str;
+  }
+
+  const std::string manifest_json = R"json({
+    "schema_version": 2,
+    "assets": [
+      {
+        "id": "dungeon_wall_kit",
+        "label": "Dungeon Wall Maple Kit",
+        "category": "dungeon_kits",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/maple_npc.bin",
+        "tile_layout": {"pages": [{"offset": 0, "hex": "00", "label": "Kit"}]}
+      },
+      {
+        "id": "maple_npc",
+        "label": "Maple NPC",
+        "category": "npcs",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/maple_npc.bin",
+        "tile_layout": {"pages": [
+          {"offset": 0, "hex": "00", "label": "Pg 0"},
+          {"offset": 4096, "hex": "01", "label": "Pg 1"}
+        ]}
+      },
+      {
+        "id": "explicit_override_sheet",
+        "label": "Explicit Sprite Sheet",
+        "category": "npcs",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/maple_npc.bin",
+        "tile_layout": {"pages": [{"offset": 0, "hex": "00", "label": "Pg 0"}]}
+      }
+    ]
+  })json";
+  {
+    std::ofstream mf(root_ / core::CustomGfxManifest::kDefaultRelativePath);
+    mf << manifest_json;
+  }
+  project_.code_folder = root_.string();
+
+  EventBus bus;
+  GlobalEditorContext global_ctx(bus);
+  EditorDependencies deps;
+  deps.project = &project_;
+  deps.global_context = &global_ctx;
+  deps.session_id = 7;
+
+  SpriteEditor editor;
+  editor.SetDependencies(deps);
+  ASSERT_TRUE(editor.ReloadSpriteCatalog().ok());
+  editor.RefreshCustomGfxManifestIfChanged();
+  ASSERT_TRUE(editor.custom_gfx_manifest().has_value());
+
+  const auto& catalog = editor.sprite_catalog();
+  ASSERT_TRUE(catalog.has_value());
+  const auto* family = catalog->FindFamily(0xF0);
+  ASSERT_NE(family, nullptr);
+
+  // Explicit custom_gfx wins cleanly.
+  const auto librarian = catalog->Resolve(0xF0, 2);
+  const auto lib_matches =
+      editor.FindMatchingCustomGfxAssets(*family, librarian.variant);
+  ASSERT_EQ(lib_matches.size(), 1u);
+  EXPECT_EQ(lib_matches.front()->id, "explicit_override_sheet");
+
+  // Name/key matching finds maple_npc and ignores dungeon_kits assets.
+  const auto maple = catalog->Resolve(0xF0, 1);
+  const auto maple_matches =
+      editor.FindMatchingCustomGfxAssets(*family, maple.variant);
+  ASSERT_FALSE(maple_matches.empty());
+  EXPECT_EQ(maple_matches.front()->id, "maple_npc");
+  for (const auto* m : maple_matches) {
+    EXPECT_NE(m->category, "dungeon_kits");
+  }
+
+  // Key/name helper resolves through catalog's explicit custom_gfx too.
+  const auto by_key =
+      editor.FindMatchingCustomGfxAssetsForKeyOrName("oracle.librarian", "");
+  ASSERT_EQ(by_key.size(), 1u);
+  EXPECT_EQ(by_key.front()->id, "explicit_override_sheet");
+
+  // JumpToCustomSheet validates asset & page bounds and publishes event.
+  EXPECT_EQ(editor.JumpToCustomSheet("").code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(editor.JumpToCustomSheet("nonexistent_sheet").code(),
+            absl::StatusCode::kNotFound);
+  EXPECT_EQ(editor.JumpToCustomSheet("maple_npc", size_t{99}).code(),
+            absl::StatusCode::kOutOfRange);
+
+  std::optional<JumpToCustomSheetRequestEvent> received;
+  bus.Subscribe<JumpToCustomSheetRequestEvent>(
+      [&](const JumpToCustomSheetRequestEvent& e) { received = e; });
+  ASSERT_TRUE(editor.JumpToCustomSheet("maple_npc", size_t{1}, true).ok());
+  ASSERT_TRUE(received.has_value());
+  EXPECT_EQ(received->asset_id, "maple_npc");
+  ASSERT_TRUE(received->page_index.has_value());
+  EXPECT_EQ(*received->page_index, 1u);
+  EXPECT_TRUE(received->open_pixel_editor);
+  EXPECT_EQ(received->session_id, 7u);
+
+  // Override callback suppresses event bus dispatch and forwards args.
+  std::string cb_asset;
+  std::optional<size_t> cb_page;
+  bool cb_pixel = false;
+  editor.SetJumpToCustomSheetCallback(
+      [&](const std::string& id, std::optional<size_t> page, bool pixel) {
+        cb_asset = id;
+        cb_page = page;
+        cb_pixel = pixel;
+      });
+  received.reset();
+  ASSERT_TRUE(
+      editor.JumpToCustomSheet("explicit_override_sheet", std::nullopt, false)
+          .ok());
+  EXPECT_FALSE(received.has_value());
+  EXPECT_EQ(cb_asset, "explicit_override_sheet");
+  EXPECT_FALSE(cb_page.has_value());
+  EXPECT_FALSE(cb_pixel);
+}
+
+TEST_F(SpriteCatalogSessionTest,
+       MissingManifestOrDifferentSessionClearsCustomGfxManifest) {
+  fs::create_directories(root_ / "Data/graphics");
+  const std::string manifest_json = R"json({
+    "schema_version": 2,
+    "assets": [{
+      "id": "boss_solo",
+      "label": "Boss Solo",
+      "category": "bosses",
+      "bpp": 4,
+      "yaze_4bpp_bin": "Data/graphics/boss_solo.bin",
+      "tile_layout": {"pages": [{"offset": 0, "hex": "00", "label": "P0"}]}
+    }]
+  })json";
+  {
+    std::ofstream mf(root_ / core::CustomGfxManifest::kDefaultRelativePath);
+    mf << manifest_json;
+  }
+  project_.code_folder = root_.string();
+
+  SpriteEditor editor;
+  EditorDependencies deps;
+  deps.project = &project_;
+  deps.session_id = 1;
+  editor.SetDependencies(deps);
+  editor.RefreshCustomGfxManifestIfChanged();
+  ASSERT_TRUE(editor.custom_gfx_manifest().has_value());
+
+  // Switching to a project without a manifest must clear stale cached state.
+  project::YazeProject vanilla_proj;
+  vanilla_proj.filepath = (root_ / "vanilla.yaze").string();
+  deps.project = &vanilla_proj;
+  deps.session_id = 2;
+  editor.SetDependencies(deps);
+  editor.RefreshCustomGfxManifestIfChanged();
+  EXPECT_FALSE(editor.custom_gfx_manifest().has_value());
+  EXPECT_FALSE(editor.JumpToCustomSheet("boss_solo").ok());
 }
 }  // namespace
 }  // namespace yaze::editor

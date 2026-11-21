@@ -285,6 +285,13 @@ ObjectTraceReport BuildObjectTraceReport(
   // physical tilemap entry and therefore override the matching layout word
   // used by conditional edge/cap routines.
   zelda3::ObjectDrawer drawer(rom, room.id(), room.get_gfx_buffer().data());
+  bool has_wall_override = false;
+  std::optional<zelda3::CompiledWallProfile> wall_override;
+  if (room.ResolveWallProfileOverrideForDraw(&has_wall_override, &wall_override)
+          .ok() &&
+      has_wall_override) {
+    drawer.SetCompiledWallProfileOverride(std::move(wall_override));
+  }
   drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
   drawer.SetBG1RevealMaskSource(gfx::BG1RevealMaskSource::kBG2Objects);
   gfx::BackgroundBuffer bg1(512, 512);

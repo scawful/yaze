@@ -250,6 +250,18 @@ class ObjectDrawer {
   void ClearTraceCollector();
   bool TraceOnly() const { return trace_only_; }
 
+  // Applies a pre-resolved wall-kit profile view (including std::nullopt to
+  // disable compiled profile substitution for vanilla preview).
+  void SetCompiledWallProfileOverride(
+      std::optional<CompiledWallProfile> profile) {
+    compiled_profile_ = std::move(profile);
+    compiled_profile_loaded_ = true;
+  }
+  void ClearCompiledWallProfileOverride() {
+    compiled_profile_ = std::nullopt;
+    compiled_profile_loaded_ = false;
+  }
+
  protected:
   // Draw routine function type
   using DrawRoutine = std::function<void(
