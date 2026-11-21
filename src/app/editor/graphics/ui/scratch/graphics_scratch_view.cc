@@ -129,6 +129,22 @@ GraphicsScratchView::GraphicsScratchView(GraphicsEditorState* state,
 }
 
 GraphicsScratchView::~GraphicsScratchView() {
+  if (pending_sync_.has_value()) {
+    const auto snap = sync_task_.GetSnapshot();
+    if (snap.running || !snap.finished) {
+      sync_task_.Cancel();
+      (void)sync_task_.Wait();
+      graphics_scratch_storage::RollbackStagedBinUpdate(
+          pending_sync_->staged_bin)
+          .IgnoreError();
+    } else if (!snap.status.ok() || snap.exit_code != 0 ||
+               snap.cancel_requested) {
+      graphics_scratch_storage::RollbackStagedBinUpdate(
+          pending_sync_->staged_bin)
+          .IgnoreError();
+    }
+    pending_sync_.reset();
+  }
   gfx::Arena::Get().RetireBitmap(preview_bitmap_);
   for (auto& [id, cached] : asset_bitmaps_) {
     gfx::Arena::Get().RetireBitmap(cached.bitmap);
@@ -403,6 +419,31 @@ void GraphicsScratchView::RefreshPublishedBaselines() {
   }
 }
 
+bool GraphicsScratchView::HasUnsyncedCustomChanges(uint64_t asset_id) const {
+  if (custom_bindings_.find(asset_id) == custom_bindings_.end()) {
+    return false;
+  }
+  const auto* asset = AssetById(asset_id);
+  if (!asset) {
+    return false;
+  }
+  if (asset->original_chunk.empty()) {
+    return true;
+  }
+  const auto encoded = EncodeScratchBin(*asset);
+  return !encoded.ok() || *encoded != asset->original_chunk;
+}
+
+bool GraphicsScratchView::HasAnyUnsyncedCustomChanges() const {
+  for (const auto& [asset_id, binding] : custom_bindings_) {
+    (void)binding;
+    if (HasUnsyncedCustomChanges(asset_id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 absl::Status GraphicsScratchView::CaptureSheet() {
   RETURN_IF_ERROR(PrepareCommand());
   if (!load_ok_)
@@ -598,6 +639,7 @@ absl::Status GraphicsScratchView::SaveAndSyncSelected() {
 }
 
 absl::Status GraphicsScratchView::SaveAndSyncAsset(uint64_t asset_id) {
+  PollSync().IgnoreError();
   RETURN_IF_ERROR(PrepareCommand());
   const auto* asset = AssetById(asset_id);
   if (!asset) {
@@ -609,31 +651,205 @@ absl::Status GraphicsScratchView::SaveAndSyncAsset(uint64_t asset_id) {
         "Selected scratch asset is not linked to a custom graphics manifest "
         "entry");
   }
-  for (size_t i = 0; i < asset->pixels.size(); ++i) {
-    if (!core::IsCustomGfxIndexAllowed(binding->allowed_index_mask,
-                                       asset->pixels[i])) {
-      return absl::FailedPreconditionError(absl::StrFormat(
-          "Pixel (%zu, %zu) uses forbidden palette index %u; fix before "
-          "syncing",
-          i % 128, i / 128, static_cast<unsigned>(asset->pixels[i])));
-    }
-  }
-  if (sync_task_.GetSnapshot().running) {
+  if (sync_task_.GetSnapshot().running || pending_sync_.has_value()) {
     return absl::FailedPreconditionError(
         "A repository sync command is already running");
   }
-  const std::string asset_id_str = binding->asset_id;
-  const size_t page_index = binding->page_index;
-  const std::string bin_path = binding->bin_path;
+  for (size_t i = 0; i < asset->pixels.size(); ++i) {
+    if (!core::IsCustomGfxIndexAllowed(binding->allowed_index_mask,
+                                       asset->pixels[i])) {
+      const auto err = absl::FailedPreconditionError(absl::StrFormat(
+          "Pixel (%zu, %zu) uses forbidden palette index %u; fix before "
+          "syncing",
+          i % 128, i / 128, static_cast<unsigned>(asset->pixels[i])));
+      sync_error_ = std::string(err.message());
+      failed_sync_asset_ids_.insert(asset_id);
+      return err;
+    }
+  }
+
+  auto staged_or = graphics_scratch_storage::StageCustomBinUpdate(
+      *asset, binding->bin_path, path_, export_validator_);
+  if (!staged_or.ok()) {
+    sync_error_ = std::string(staged_or.status().message());
+    failed_sync_asset_ids_.insert(asset_id);
+    return staged_or.status();
+  }
+
+  PendingSyncState pending;
+  pending.scratch_asset_id = asset->id;
+  pending.asset_id = binding->asset_id;
+  pending.page_index = binding->page_index;
+  pending.asset_label = binding->asset_label;
+  pending.synced_pixels = asset->pixels;
+  pending.bpp = asset->bpp;
+  pending.source_path = asset->source_path;
+  pending.source_offset = asset->source_offset;
+  pending.staged_bin = std::move(*staged_or);
+
   const std::string sync_cmd = binding->sync_command;
   const std::string sync_dir = binding->sync_working_dir;
-  const std::string label = binding->asset_label;
-  RETURN_IF_ERROR(ExportAssetBin(asset_id, bin_path));
-  if (on_custom_sheet_saved_) {
-    on_custom_sheet_saved_(asset_id_str, page_index);
+  sync_asset_label_ = pending.asset_label;
+  sync_error_.clear();
+  failed_sync_asset_ids_.erase(asset_id);
+  pending_sync_ = std::move(pending);
+
+  const absl::Status start_status = sync_task_.Start(sync_cmd, sync_dir);
+  if (!start_status.ok()) {
+    const absl::Status rollback_status =
+        graphics_scratch_storage::RollbackStagedBinUpdate(
+            pending_sync_->staged_bin);
+    pending_sync_.reset();
+    failed_sync_asset_ids_.insert(asset_id);
+    dirty_asset_ids_.insert(asset_id);
+    sync_error_ = std::string(start_status.message());
+    if (!rollback_status.ok()) {
+      absl::StrAppend(&sync_error_,
+                      " (rollback failed: ", rollback_status.message(), ")");
+      return absl::Status(start_status.code(), sync_error_);
+    }
+    return start_status;
   }
-  sync_asset_label_ = label;
-  return sync_task_.Start(sync_cmd, sync_dir);
+  return absl::OkStatus();
+}
+
+absl::Status GraphicsScratchView::PollSync() {
+  if (!pending_sync_.has_value()) {
+    return sync_error_.empty() ? absl::OkStatus()
+                               : absl::InternalError(sync_error_);
+  }
+  const auto snap = sync_task_.GetSnapshot();
+  if (!snap.started) {
+    return FinalizeFailedSync(absl::InternalError("Sync task failed to start"),
+                              snap);
+  }
+  if (snap.running || !snap.finished) {
+    return absl::OkStatus();
+  }
+  if (!snap.status.ok() || snap.exit_code != 0 || snap.cancel_requested) {
+    absl::Status failure = snap.status;
+    if (failure.ok()) {
+      failure = snap.cancel_requested
+                    ? absl::CancelledError("Repository sync canceled")
+                    : absl::InternalError(absl::StrFormat(
+                          "Sync failed with exit code %d", snap.exit_code));
+    }
+    return FinalizeFailedSync(failure, snap);
+  }
+  return FinalizeSucceededSync();
+}
+
+absl::Status GraphicsScratchView::WaitForSync() {
+  const absl::Status wait_status = sync_task_.Wait();
+  if (!pending_sync_.has_value()) {
+    if (!wait_status.ok()) {
+      return wait_status;
+    }
+    return sync_error_.empty() ? absl::OkStatus()
+                               : absl::InternalError(sync_error_);
+  }
+  const absl::Status poll_status = PollSync();
+  if (!poll_status.ok()) {
+    return poll_status;
+  }
+  return wait_status;
+}
+
+absl::Status GraphicsScratchView::FinalizeSucceededSync() {
+  if (!pending_sync_.has_value()) {
+    return absl::OkStatus();
+  }
+  const PendingSyncState pending = std::move(*pending_sync_);
+  pending_sync_.reset();
+
+  const auto verified_chunk = graphics_scratch_storage::ReadVerifiedBinRange(
+      pending.staged_bin.target_path, pending.staged_bin.source_offset,
+      pending.staged_bin.published_chunk.size());
+  if (!verified_chunk.ok()) {
+    const absl::Status rb =
+        graphics_scratch_storage::RollbackStagedBinUpdate(pending.staged_bin);
+    if (AssetById(pending.scratch_asset_id) != nullptr) {
+      failed_sync_asset_ids_.insert(pending.scratch_asset_id);
+      dirty_asset_ids_.insert(pending.scratch_asset_id);
+    }
+    sync_error_ = std::string(verified_chunk.status().message());
+    if (!rb.ok()) {
+      absl::StrAppend(&sync_error_, " (rollback failed: ", rb.message(), ")");
+    }
+    const absl::Status err(verified_chunk.status().code(), sync_error_);
+    SetStatus(err);
+    return err;
+  }
+
+  if (pending.staged_bin.same_source && !pending.source_path.empty()) {
+    published_chunks_[{pending.source_path, pending.source_offset,
+                       pending.bpp}] = pending.staged_bin.published_chunk;
+    RefreshPublishedBaselines();
+    dirty_ = true;
+    const auto saved = Flush();
+    if (!saved.ok()) {
+      if (AssetById(pending.scratch_asset_id) != nullptr) {
+        failed_sync_asset_ids_.insert(pending.scratch_asset_id);
+        dirty_asset_ids_.insert(pending.scratch_asset_id);
+      }
+      sync_error_ = absl::StrFormat(
+          "BIN synced, but saving scratch library failed: %s", saved.message());
+      const absl::Status err(saved.code(), sync_error_);
+      SetStatus(err);
+      if (on_custom_sheet_saved_) {
+        on_custom_sheet_saved_(pending.asset_id, pending.page_index);
+      }
+      return err;
+    }
+  } else {
+    dirty_asset_ids_.erase(pending.scratch_asset_id);
+  }
+
+  failed_sync_asset_ids_.erase(pending.scratch_asset_id);
+  if (const auto* asset = AssetById(pending.scratch_asset_id)) {
+    if (asset->pixels != pending.synced_pixels) {
+      dirty_asset_ids_.insert(pending.scratch_asset_id);
+    }
+  }
+  sync_error_.clear();
+  SetStatus(absl::OkStatus());
+  if (on_custom_sheet_saved_) {
+    on_custom_sheet_saved_(pending.asset_id, pending.page_index);
+  }
+  return absl::OkStatus();
+}
+
+absl::Status GraphicsScratchView::FinalizeFailedSync(
+    const absl::Status& failure, const BackgroundCommandTask::Snapshot& snap) {
+  if (!pending_sync_.has_value()) {
+    return failure;
+  }
+  const PendingSyncState pending = std::move(*pending_sync_);
+  pending_sync_.reset();
+
+  const absl::Status rollback_status =
+      graphics_scratch_storage::RollbackStagedBinUpdate(pending.staged_bin);
+  if (AssetById(pending.scratch_asset_id) != nullptr) {
+    failed_sync_asset_ids_.insert(pending.scratch_asset_id);
+    dirty_asset_ids_.insert(pending.scratch_asset_id);
+  }
+
+  std::string message(failure.message());
+  if (message.empty()) {
+    message =
+        snap.cancel_requested
+            ? "Repository sync canceled"
+            : absl::StrFormat("Sync failed with exit code %d", snap.exit_code);
+  }
+  if (!rollback_status.ok()) {
+    absl::StrAppend(&message, " (rollback failed: ", rollback_status.message(),
+                    ")");
+  }
+  sync_error_ = message;
+  const absl::Status result(
+      failure.ok() ? absl::StatusCode::kInternal : failure.code(), sync_error_);
+  SetStatus(result);
+  return result;
 }
 
 absl::Status GraphicsScratchView::ApplyToSheet() {
@@ -791,18 +1007,20 @@ void GraphicsScratchView::DrawCustomSheetControls(
       ImGui::TextDisabled("Palette: %s", binding->palette_label.c_str());
     }
     {
-      gui::DisabledScope disabled_sync(stroke_.has_value() || snapshot.running);
+      gui::DisabledScope disabled_sync(
+          stroke_.has_value() || snapshot.running || pending_sync_.has_value());
       if (ImGui::Button(ICON_MD_SYNC " Save & Sync to Repo")) {
         SetStatus(SaveAndSyncSelected());
       }
       HOVER_HINT(
-          "Atomically write this page back to its .bin file and run the "
-          "configured repository sync command");
+          "Stage this page into its .bin file, run the configured repository "
+          "sync command, and roll back the .bin cleanly if sync fails or is "
+          "canceled");
     }
     if (snapshot.running) {
       ImGui::SameLine();
       if (ImGui::Button(ICON_MD_STOP " Cancel Sync")) {
-        sync_task_.Cancel();
+        CancelSync();
       }
     }
   }
@@ -811,12 +1029,14 @@ void GraphicsScratchView::DrawCustomSheetControls(
       ImGui::TextColored(gui::GetInfoColor(), "Syncing %s...",
                          sync_asset_label_.c_str());
     } else if (snapshot.finished && snapshot.status.ok() &&
-               snapshot.exit_code == 0) {
+               snapshot.exit_code == 0 && sync_error_.empty()) {
       ImGui::TextColored(gui::GetSuccessColor(),
                          ICON_MD_CHECK_CIRCLE " Sync succeeded (%s, exit 0)",
                          sync_asset_label_.c_str());
-    } else if (snapshot.finished) {
-      const std::string err_msg(snapshot.status.message());
+    } else if (snapshot.finished || !sync_error_.empty()) {
+      const std::string err_msg = sync_error_.empty()
+                                      ? std::string(snapshot.status.message())
+                                      : sync_error_;
       ImGui::TextColored(
           gui::GetErrorColor(), ICON_MD_ERROR " Sync failed (%s, exit %d): %s",
           sync_asset_label_.c_str(), snapshot.exit_code, err_msg.c_str());
@@ -830,6 +1050,9 @@ void GraphicsScratchView::DrawCustomSheetControls(
         ImGui::TreePop();
       }
     }
+  } else if (!sync_error_.empty()) {
+    ImGui::TextColored(gui::GetErrorColor(), ICON_MD_ERROR " Sync failed: %s",
+                       sync_error_.c_str());
   }
 }
 
@@ -1358,21 +1581,25 @@ void GraphicsScratchView::DrawSelectedAsset() {
     }
     asset = Selected();
     ImGui::SameLine();
-    if (ImGui::SmallButton("Remove") && asset) {
-      auto before = library_;
-      const auto id = selected_id_;
-      library_.assets.erase(
-          std::remove_if(library_.assets.begin(), library_.assets.end(),
-                         [id](const auto& entry) { return entry.id == id; }),
-          library_.assets.end());
-      custom_bindings_.erase(id);
-      dirty_asset_ids_.erase(id);
-      state_->CloseScratchAssetInPixelEditor(id);
-      selected_id_ = library_.assets.empty() ? 0 : library_.assets.front().id;
-      SyncRenameBuffer();
-      Record(std::move(before), id);
-      ImGui::EndChild();
-      return;
+    {
+      gui::DisabledScope disable_remove(!asset || IsAssetSyncing(asset->id));
+      if (ImGui::SmallButton("Remove") && asset) {
+        auto before = library_;
+        const auto id = selected_id_;
+        library_.assets.erase(
+            std::remove_if(library_.assets.begin(), library_.assets.end(),
+                           [id](const auto& entry) { return entry.id == id; }),
+            library_.assets.end());
+        custom_bindings_.erase(id);
+        dirty_asset_ids_.erase(id);
+        failed_sync_asset_ids_.erase(id);
+        state_->CloseScratchAssetInPixelEditor(id);
+        selected_id_ = library_.assets.empty() ? 0 : library_.assets.front().id;
+        SyncRenameBuffer();
+        Record(std::move(before), id);
+        ImGui::EndChild();
+        return;
+      }
     }
   }
   DrawCustomSheetControls(*asset);
@@ -1413,6 +1640,7 @@ void GraphicsScratchView::DrawAdvanced() {
 
 void GraphicsScratchView::Draw(bool* p_open) {
   (void)p_open;
+  PollSync().IgnoreError();
   FinishGesture();
   RetireUnusedAssetBitmaps();
   const bool compact_stacked = ImGui::GetContentRegionAvail().x < 500.0f;

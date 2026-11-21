@@ -554,6 +554,37 @@ void GraphicsEditor::ContributeStatus(StatusBar* status_bar) {
         "Modified", absl::StrFormat("%zu", state_.modified_sheets.size()),
         std::move(modified_opts));
   }
+  if (scratch_view_) {
+    const auto sync_snap = scratch_view_->GetSyncSnapshot();
+    const std::string& sync_err = scratch_view_->last_sync_error();
+    if (sync_snap.running) {
+      StatusBarSegmentOptions sync_opts;
+      sync_opts.tooltip = absl::StrFormat("Syncing custom sheet: %s",
+                                          scratch_view_->sync_asset_label());
+      status_bar->SetCustomSegment(
+          "Sync",
+          absl::StrFormat("Syncing %s", scratch_view_->sync_asset_label()),
+          std::move(sync_opts));
+    } else if (!sync_err.empty()) {
+      std::string one_line = sync_err;
+      for (char& ch : one_line) {
+        if (ch == '\n' || ch == '\r') {
+          ch = ' ';
+        }
+      }
+      StatusBarSegmentOptions sync_opts;
+      sync_opts.tooltip = sync_err;
+      status_bar->SetCustomSegment("Sync", std::move(one_line),
+                                   std::move(sync_opts));
+    }
+    if (scratch_view_->HasPendingChanges()) {
+      StatusBarSegmentOptions scratch_opts;
+      scratch_opts.tooltip =
+          "Graphics scratch or custom sheet changes are not yet saved/synced";
+      status_bar->SetCustomSegment("Scratch", "Unsaved",
+                                   std::move(scratch_opts));
+    }
+  }
 }
 
 EditorContextSnapshot GraphicsEditor::BuildContextSnapshot() const {
@@ -1305,8 +1336,10 @@ absl::Status GraphicsEditor::Update() {
   // This Update() only handles editor-level state and keyboard shortcuts
 
   // Show store changes (undo, redo, imports) in the Arena's display copies.
-  if (scratch_view_)
+  if (scratch_view_) {
+    scratch_view_->PollSync().IgnoreError();
     scratch_view_->FinishGesture();
+  }
   SyncArenaFromStore(state_);
   RefreshGraphicsPreviewPalettes(state_);
 
