@@ -5,9 +5,11 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <vector>
 
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/gfx/types/snes_color.h"
@@ -221,19 +223,289 @@ void DungeonWallKitStudioPanel::PollBackgroundTask() {
   if (snap.finished) {
     cli_task_active_ = false;
     const bool ok = snap.status.ok() && snap.exit_code == 0;
+    const std::string detail = !snap.output_tail.empty()
+                                   ? snap.output_tail
+                                   : std::string(snap.status.message());
     const std::string msg =
         ok ? absl::StrFormat("%s succeeded.", cli_task_label_.c_str())
            : absl::StrFormat("%s failed (rc=%d): %s", cli_task_label_.c_str(),
-                             snap.exit_code, snap.output_tail.c_str());
+                             snap.exit_code, detail.c_str());
     stage_status_ = msg;
     stage_status_is_error_ = !ok;
     pattern_status_ = msg;
     pattern_status_is_error_ = !ok;
-    if (ok && cli_task_reload_after_) {
-      cli_task_reload_after_ = false;
+    const bool should_reload = ok && cli_task_reload_after_;
+    cli_task_reload_after_ = false;
+    if (should_reload) {
       SyncProjectManifests(/*force=*/true);
     }
   }
+}
+
+absl::Status DungeonWallKitStudioPanel::WaitForBackgroundTask() {
+  const absl::Status wait_st = cli_task_.Wait();
+  PollBackgroundTask();
+  const auto snap = cli_task_.GetSnapshot();
+  if (snap.finished && (!snap.status.ok() || snap.exit_code != 0)) {
+    return snap.status.ok()
+               ? absl::InternalError(pattern_status_.empty() ? stage_status_
+                                                             : pattern_status_)
+               : snap.status;
+  }
+  return wait_st;
+}
+
+absl::Status DungeonWallKitStudioPanel::SaveWordsFile() {
+  if (!words_file_.loaded()) {
+    const auto err =
+        absl::FailedPreconditionError("Load a .words.json file before saving");
+    pattern_status_ = std::string(err.message());
+    pattern_status_is_error_ = true;
+    return err;
+  }
+  const std::string path_str(words_path_buf_.data());
+  if (path_str.empty()) {
+    const auto err = absl::FailedPreconditionError(
+        "Specify a .words.json path before saving");
+    pattern_status_ = std::string(err.message());
+    pattern_status_is_error_ = true;
+    return err;
+  }
+  const absl::Status st =
+      words_file_.SaveToFile(std::filesystem::path(path_str));
+  if (!st.ok()) {
+    pattern_status_ = std::string(st.message());
+    pattern_status_is_error_ = true;
+    return st;
+  }
+  words_file_.ClearDirty();
+  pattern_status_ = "Saved .words.json cleanly.";
+  pattern_status_is_error_ = false;
+  return absl::OkStatus();
+}
+
+absl::Status DungeonWallKitStudioPanel::RebuildProfiles() {
+  SyncProjectManifests();
+  if (cli_task_active_) {
+    return absl::FailedPreconditionError(
+        "Another background script task is already running");
+  }
+  if (bound_code_folder_.empty()) {
+    const auto err = absl::FailedPreconditionError(
+        "Bind a project code_folder before rebuilding profiles");
+    pattern_status_ = std::string(err.message());
+    pattern_status_is_error_ = true;
+    return err;
+  }
+  const std::filesystem::path gen_script =
+      std::filesystem::path(bound_code_folder_) / "Scripts" / "Generate" /
+      "gen_wall_profiles.py";
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(gen_script, ec) || ec) {
+    const auto err = absl::NotFoundError(
+        "Requires Scripts/Generate/gen_wall_profiles.py inside project "
+        "code_folder");
+    pattern_status_ = std::string(err.message());
+    pattern_status_is_error_ = true;
+    return err;
+  }
+
+  if (words_file_.dirty()) {
+    const absl::Status save_st = SaveWordsFile();
+    if (!save_st.ok()) {
+      pattern_status_ = absl::StrFormat(
+          "Cannot rebuild profiles: failed to save .words.json (%s)",
+          save_st.message());
+      pattern_status_is_error_ = true;
+      return save_st;
+    }
+  }
+
+  const absl::Status start_st =
+      cli_task_.Start("python3 Scripts/Generate/gen_wall_profiles.py build",
+                      bound_code_folder_);
+  if (start_st.ok()) {
+    cli_task_active_ = true;
+    cli_task_reload_after_ = false;
+    cli_task_label_ = "Wall profile rebuild";
+    pattern_status_ = "Running gen_wall_profiles.py build...";
+    pattern_status_is_error_ = false;
+  } else {
+    pattern_status_ = std::string(start_st.message());
+    pattern_status_is_error_ = true;
+  }
+  return start_st;
+}
+
+absl::StatusOr<std::optional<zelda3::DungeonStyleManifest::RoomAssignment>>
+DungeonWallKitStudioPanel::FindWallProfileRoomOwner(int room_id) const {
+  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Room ID $%03X is out of range", room_id));
+  }
+  if (manifest_.loaded() &&
+      manifest_.kind() ==
+          zelda3::DungeonStyleManifest::Kind::kWallProfileGroups) {
+    if (auto assigned = manifest_.FindRoomAssignment(room_id);
+        assigned.has_value()) {
+      return assigned;
+    }
+  }
+
+  std::vector<std::filesystem::path> candidates = discovered_manifests_;
+  if (!bound_code_folder_.empty()) {
+    const std::filesystem::path root(bound_code_folder_);
+    auto discovered = zelda3::DungeonStyleManifest::DiscoverForProject(root);
+    candidates.insert(candidates.end(), discovered.begin(), discovered.end());
+    candidates.push_back(root / "Dungeons" / "Data" / "wall_profiles" /
+                         "wall_profiles.json");
+  }
+
+  std::set<std::filesystem::path> seen;
+  for (const auto& candidate : candidates) {
+    if (candidate.empty()) {
+      continue;
+    }
+    std::error_code ec;
+    const auto normalized = std::filesystem::weakly_canonical(candidate, ec);
+    const std::filesystem::path& key = ec ? candidate : normalized;
+    if (!seen.insert(key).second) {
+      continue;
+    }
+    ec.clear();
+    if (!std::filesystem::is_regular_file(candidate, ec) || ec) {
+      continue;
+    }
+    auto loaded = zelda3::DungeonStyleManifest::LoadFromFile(candidate);
+    if (!loaded.ok()) {
+      if (candidate.filename() == "wall_profiles.json") {
+        return absl::FailedPreconditionError(
+            absl::StrFormat("Cannot verify room ownership in '%s': %s",
+                            candidate.string(), loaded.status().message()));
+      }
+      continue;
+    }
+    if (loaded->kind() ==
+        zelda3::DungeonStyleManifest::Kind::kWallProfileGroups) {
+      if (auto assigned = loaded->FindRoomAssignment(room_id);
+          assigned.has_value()) {
+        return assigned;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+std::vector<std::string> DungeonWallKitStudioPanel::BuildStageTemplateIds()
+    const {
+  std::vector<std::string> template_ids;
+  if (custom_gfx_manifest_.has_value()) {
+    for (size_t idx : dungeon_kit_asset_indices_) {
+      template_ids.push_back(custom_gfx_manifest_->assets[idx].id);
+    }
+  }
+  template_ids.push_back("blank");
+  return template_ids;
+}
+
+absl::Status DungeonWallKitStudioPanel::StageWallKit() {
+  SyncProjectManifests();
+  if (cli_task_active_) {
+    return absl::FailedPreconditionError(
+        "Another background script task is already running");
+  }
+  const std::string new_id(stage_new_id_buf_.data());
+  if (!IsSafeKitId(new_id)) {
+    const auto err =
+        absl::InvalidArgumentError("Kit ID must match [a-z][a-z0-9_]{1,47}");
+    stage_status_ = std::string(err.message());
+    stage_status_is_error_ = true;
+    return err;
+  }
+  if (bound_code_folder_.empty()) {
+    const auto err = absl::FailedPreconditionError(
+        "Bind a project code_folder before staging a wall kit");
+    stage_status_ = std::string(err.message());
+    stage_status_is_error_ = true;
+    return err;
+  }
+  const std::filesystem::path stager_script =
+      std::filesystem::path(bound_code_folder_) / "Scripts" / "Generate" /
+      "stage_wall_kit.py";
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(stager_script, ec) || ec) {
+    const auto err = absl::NotFoundError(
+        "Requires Scripts/Generate/stage_wall_kit.py inside project "
+        "code_folder");
+    stage_status_ = std::string(err.message());
+    stage_status_is_error_ = true;
+    return err;
+  }
+
+  if (stage_register_profile_ && stage_assign_current_room_) {
+    if (current_room_id_ < 0 || current_room_id_ >= zelda3::kNumberOfRooms) {
+      const auto err = absl::FailedPreconditionError(
+          "Select a valid room before creating a wall-profile room group");
+      stage_status_ = std::string(err.message());
+      stage_status_is_error_ = true;
+      return err;
+    }
+    auto owner_or = FindWallProfileRoomOwner(current_room_id_);
+    if (!owner_or.ok()) {
+      stage_status_ = std::string(owner_or.status().message());
+      stage_status_is_error_ = true;
+      return owner_or.status();
+    }
+    if (owner_or->has_value()) {
+      const auto& owner = **owner_or;
+      std::string msg = absl::StrFormat(
+          "Cannot stage kit '%s' for Room $%03X: room is already owned by "
+          "wall-profile group '%s'",
+          new_id, current_room_id_, owner.group_or_style);
+      if (!owner.profile_name.empty()) {
+        absl::StrAppendFormat(&msg, " (profile '%s')", owner.profile_name);
+      }
+      absl::StrAppend(&msg,
+                      ". Unassign or reassign that room first, or uncheck "
+                      "room group creation.");
+      stage_status_ = msg;
+      stage_status_is_error_ = true;
+      return absl::FailedPreconditionError(msg);
+    }
+  }
+
+  const auto template_ids = BuildStageTemplateIds();
+  const int safe_tpl_idx =
+      std::clamp(stage_template_index_, 0,
+                 std::max(0, static_cast<int>(template_ids.size()) - 1));
+  const std::string& tpl_id = template_ids[static_cast<size_t>(safe_tpl_idx)];
+
+  std::string cmd = absl::StrFormat(
+      "python3 Scripts/Generate/stage_wall_kit.py stage --id %s --template %s",
+      new_id.c_str(), tpl_id.c_str());
+  const std::string label_str(stage_label_buf_.data());
+  if (!label_str.empty()) {
+    cmd += " --label " + ShellQuoteSingle(label_str);
+  }
+  if (stage_register_profile_) {
+    cmd += " --register-profile";
+    if (stage_assign_current_room_ && current_room_id_ >= 0) {
+      cmd += absl::StrFormat(" --room %03X", current_room_id_);
+    }
+  }
+
+  const absl::Status st = cli_task_.Start(cmd, bound_code_folder_);
+  if (st.ok()) {
+    cli_task_active_ = true;
+    cli_task_reload_after_ = true;
+    cli_task_label_ = "Stage wall kit '" + new_id + "'";
+    stage_status_ = "Staging '" + new_id + "' from '" + tpl_id + "'...";
+    stage_status_is_error_ = false;
+  } else {
+    stage_status_ = std::string(st.message());
+    stage_status_is_error_ = true;
+  }
+  return st;
 }
 
 const zelda3::Room* DungeonWallKitStudioPanel::LookupRoomForAudit(int room_id) {
@@ -659,16 +931,7 @@ void DungeonWallKitStudioPanel::DrawPatternEditorTab(zelda3::Room& room) {
   {
     gui::DisabledScope dis(!words_file_.loaded() || words_path_buf_[0] == '\0');
     if (ImGui::Button(words_file_.dirty() ? "Save*##Words" : "Save##Words")) {
-      const auto st =
-          words_file_.SaveToFile(std::filesystem::path(words_path_buf_.data()));
-      if (st.ok()) {
-        words_file_.ClearDirty();
-        pattern_status_ = "Saved .words.json cleanly.";
-        pattern_status_is_error_ = false;
-      } else {
-        pattern_status_ = std::string(st.message());
-        pattern_status_is_error_ = true;
-      }
+      (void)SaveWordsFile();
     }
   }
 
@@ -940,24 +1203,7 @@ void DungeonWallKitStudioPanel::DrawPatternEditorTab(zelda3::Room& room) {
       gui::DisabledScope busy(cli_task_active_);
       if (ImGui::Button(ICON_MD_BUILD
                         " Rebuild Profiles (gen_wall_profiles.py)")) {
-        if (words_file_.dirty() && words_path_buf_[0] != '\0') {
-          (void)words_file_.SaveToFile(
-              std::filesystem::path(words_path_buf_.data()));
-          words_file_.ClearDirty();
-        }
-        const auto st = cli_task_.Start(
-            "python3 Scripts/Generate/gen_wall_profiles.py build",
-            bound_code_folder_);
-        if (st.ok()) {
-          cli_task_active_ = true;
-          cli_task_reload_after_ = false;
-          cli_task_label_ = "Wall profile rebuild";
-          pattern_status_ = "Running gen_wall_profiles.py build...";
-          pattern_status_is_error_ = false;
-        } else {
-          pattern_status_ = std::string(st.message());
-          pattern_status_is_error_ = true;
-        }
+        (void)RebuildProfiles();
       }
     }
   }
@@ -1068,13 +1314,7 @@ void DungeonWallKitStudioPanel::DrawStageKitTab(zelda3::Room& room) {
   ImGui::InputTextWithHint("Display Label", "Optional human-readable name",
                            stage_label_buf_.data(), stage_label_buf_.size());
 
-  std::vector<std::string> template_ids;
-  if (custom_gfx_manifest_.has_value()) {
-    for (size_t idx : dungeon_kit_asset_indices_) {
-      template_ids.push_back(custom_gfx_manifest_->assets[idx].id);
-    }
-  }
-  template_ids.push_back("blank");
+  const std::vector<std::string> template_ids = BuildStageTemplateIds();
   stage_template_index_ =
       std::clamp(stage_template_index_, 0,
                  std::max(0, static_cast<int>(template_ids.size()) - 1));
@@ -1098,6 +1338,18 @@ void DungeonWallKitStudioPanel::DrawStageKitTab(zelda3::Room& room) {
                                     current_room_id_)
                         .c_str(),
                     &stage_assign_current_room_);
+    if (stage_assign_current_room_ && current_room_id_ >= 0 &&
+        manifest_.loaded() &&
+        manifest_.kind() ==
+            zelda3::DungeonStyleManifest::Kind::kWallProfileGroups) {
+      if (const auto owned = manifest_.FindRoomAssignment(current_room_id_);
+          owned.has_value()) {
+        ImGui::TextColored(
+            static_cast<ImVec4>(theme.warning),
+            "Warning: Room $%03X is currently assigned to group '%s'.",
+            current_room_id_, owned->group_or_style.c_str());
+      }
+    }
   }
 
   const std::string new_id(stage_new_id_buf_.data());
@@ -1120,33 +1372,7 @@ void DungeonWallKitStudioPanel::DrawStageKitTab(zelda3::Room& room) {
   {
     gui::DisabledScope dis(!id_valid || !has_stager || cli_task_active_);
     if (ImGui::Button(ICON_MD_ADD_CIRCLE " Stage New Wall GFX Type")) {
-      const std::string& tpl_id =
-          template_ids[static_cast<size_t>(stage_template_index_)];
-      std::string cmd = absl::StrFormat(
-          "python3 Scripts/Generate/stage_wall_kit.py stage --id %s --template "
-          "%s",
-          new_id.c_str(), tpl_id.c_str());
-      const std::string label_str(stage_label_buf_.data());
-      if (!label_str.empty()) {
-        cmd += " --label " + ShellQuoteSingle(label_str);
-      }
-      if (stage_register_profile_) {
-        cmd += " --register-profile";
-        if (stage_assign_current_room_ && current_room_id_ >= 0) {
-          cmd += absl::StrFormat(" --room %03X", current_room_id_);
-        }
-      }
-      const auto st = cli_task_.Start(cmd, bound_code_folder_);
-      if (st.ok()) {
-        cli_task_active_ = true;
-        cli_task_reload_after_ = true;
-        cli_task_label_ = "Stage wall kit '" + new_id + "'";
-        stage_status_ = "Staging '" + new_id + "' from '" + tpl_id + "'...";
-        stage_status_is_error_ = false;
-      } else {
-        stage_status_ = std::string(st.message());
-        stage_status_is_error_ = true;
-      }
+      (void)StageWallKit();
     }
   }
   if (!has_stager) {

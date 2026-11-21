@@ -55,6 +55,11 @@ constexpr const char* kUnifiedLayoutTip =
     "All three keep Light World, Dark World below it, and Special World to "
     "the right.";
 
+constexpr const char* kSplitLayoutTip =
+    "Show two resizable side-by-side overworld panes (OW | SW) with "
+    "independent pan and zoom.\nIncludes quick LW | SW and DW | SW presets "
+    "and optional zoom linking.";
+
 constexpr const char* kUnifiedWorldLabels[] = {"LW", "Abyss", "SW"};
 constexpr const char* kUnifiedWorldTips[] = {
     "Light World", "Dark World (Eon Abyss)",
@@ -204,9 +209,13 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
     const OverworldCanvasLayoutMode layout_mode =
         get_layout_mode ? get_layout_mode()
                         : OverworldCanvasLayoutMode::kSingleWorld;
+    const bool single_layout =
+        layout_mode == OverworldCanvasLayoutMode::kSingleWorld;
     const bool unified_layout =
         layout_mode == OverworldCanvasLayoutMode::kUnified;
-    if (ImGui::MenuItem("Single world", nullptr, !unified_layout)) {
+    const bool split_layout =
+        layout_mode == OverworldCanvasLayoutMode::kSplitView;
+    if (ImGui::MenuItem("Single world", nullptr, single_layout)) {
       on_set_layout_mode(OverworldCanvasLayoutMode::kSingleWorld);
     }
     if (ImGui::IsItemHovered()) {
@@ -218,7 +227,30 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", tr(kUnifiedLayoutTip));
     }
+    if (ImGui::MenuItem("Split View", nullptr, split_layout)) {
+      on_set_layout_mode(OverworldCanvasLayoutMode::kSplitView);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr(kSplitLayoutTip));
+    }
     DrawUnifiedWorldVisibility(/*in_menu=*/true);
+    if (split_layout) {
+      if (on_split_preset_lw_sw &&
+          ImGui::MenuItem("Preset: LW | SW", nullptr,
+                          is_split_lw_sw && is_split_lw_sw())) {
+        on_split_preset_lw_sw();
+      }
+      if (on_split_preset_dw_sw &&
+          ImGui::MenuItem("Preset: DW | SW", nullptr,
+                          is_split_dw_sw && is_split_dw_sw())) {
+        on_split_preset_dw_sw();
+      }
+      if (on_toggle_split_link_zoom &&
+          ImGui::MenuItem("Link Zoom", nullptr,
+                          is_split_link_zoom && is_split_link_zoom())) {
+        on_toggle_split_link_zoom();
+      }
+    }
     ImGui::Separator();
   }
 
@@ -289,8 +321,12 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   const OverworldCanvasLayoutMode layout_mode =
       get_layout_mode ? get_layout_mode()
                       : OverworldCanvasLayoutMode::kSingleWorld;
+  const bool single_layout =
+      layout_mode == OverworldCanvasLayoutMode::kSingleWorld;
   const bool unified_layout =
       layout_mode == OverworldCanvasLayoutMode::kUnified;
+  const bool split_layout =
+      layout_mode == OverworldCanvasLayoutMode::kSplitView;
 
   static constexpr const char* kWorldButtons[] = {"LW", "DW", "SW"};
   static constexpr const char* kWorldShortcuts[] = {"overworld.world_light",
@@ -314,7 +350,11 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
           unified_layout
               ? WithHint(absl::StrFormat("Scroll to %s", base_name).c_str(),
                          kWorldShortcuts[world_index])
-              : WithHint(base_name, kWorldShortcuts[world_index]);
+              : (split_layout
+                     ? WithHint(absl::StrFormat("Active pane: %s", base_name)
+                                    .c_str(),
+                                kWorldShortcuts[world_index])
+                     : WithHint(base_name, kWorldShortcuts[world_index]));
       ImGui::SetTooltip("%s", tip.c_str());
     }
   }
@@ -323,7 +363,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
     ImGui::SameLine(0, 6);
     if (ToolButton("Single world",
                    "Show one overworld block at a time (full editing)",
-                   !unified_layout, "SingleWorld") &&
+                   single_layout, "SingleWorld") &&
         on_set_layout_mode) {
       on_set_layout_mode(OverworldCanvasLayoutMode::kSingleWorld);
     }
@@ -332,6 +372,12 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
                    "Unified") &&
         on_set_layout_mode) {
       on_set_layout_mode(OverworldCanvasLayoutMode::kUnified);
+    }
+    ImGui::SameLine(0, 2);
+    if (ToolButton("Split View", tr(kSplitLayoutTip), split_layout,
+                   "SplitView") &&
+        on_set_layout_mode) {
+      on_set_layout_mode(OverworldCanvasLayoutMode::kSplitView);
     }
   }
   if (unified_layout && !tiny) {
@@ -463,13 +509,17 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
         }
       }
       ImGui::Separator();
-      if (ImGui::MenuItem("Single world", nullptr, !unified_layout) &&
+      if (ImGui::MenuItem("Single world", nullptr, single_layout) &&
           on_set_layout_mode) {
         on_set_layout_mode(OverworldCanvasLayoutMode::kSingleWorld);
       }
       if (ImGui::MenuItem("Unified", nullptr, unified_layout) &&
           on_set_layout_mode) {
         on_set_layout_mode(OverworldCanvasLayoutMode::kUnified);
+      }
+      if (ImGui::MenuItem("Split View", nullptr, split_layout) &&
+          on_set_layout_mode) {
+        on_set_layout_mode(OverworldCanvasLayoutMode::kSplitView);
       }
       DrawUnifiedWorldVisibility(/*in_menu=*/true);
       ImGui::Separator();

@@ -757,6 +757,24 @@ void CanvasNavigationManager::ZoomToFit() {
   pending_scroll_ = ImVec2(0.0f, 0.0f);
 }
 
+void CanvasNavigationManager::SetZoomScale(float new_scale) {
+  if (!ctx_.ow_map_canvas || !std::isfinite(new_scale) || new_scale <= 0.0f) {
+    return;
+  }
+  if (viewport_known_) {
+    SetScaleAboutAnchor(
+        new_scale, ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
+    return;
+  }
+  const int world = ctx_.current_world ? *ctx_.current_world : 0;
+  const float min_zoom =
+      LayoutFor(callbacks_)
+          .MinZoom(viewport_size_, world, DisplayedMapCount(ctx_, callbacks_),
+                   kOverworldMinZoom);
+  ctx_.ow_map_canvas->set_global_scale(
+      std::clamp(new_scale, min_zoom, kOverworldMaxZoom));
+}
+
 void CanvasNavigationManager::ResetOverworldView() {
   pending_center_map_.reset();
   pending_scroll_world_.reset();

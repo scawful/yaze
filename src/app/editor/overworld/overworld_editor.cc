@@ -166,6 +166,8 @@ OverworldEditor::~OverworldEditor() {
   }
 
   ow_map_canvas_.ClearContextMenuItems();
+  split_left_canvas_.ClearContextMenuItems();
+  split_right_canvas_.ClearContextMenuItems();
   current_gfx_canvas_.ClearContextMenuItems();
   blockset_canvas_.ClearContextMenuItems();
   graphics_bin_canvas_.ClearContextMenuItems();
@@ -410,13 +412,31 @@ void OverworldEditor::Initialize() {
     CenterOverworldView();
   };
   toolbar_->get_zoom = [this]() {
-    return ow_map_canvas_.global_scale();
+    return ActiveOverworldCanvas().global_scale();
   };
   toolbar_->get_layout_mode = [this]() {
     return canvas_layout_mode();
   };
   toolbar_->on_set_layout_mode = [this](OverworldCanvasLayoutMode mode) {
     SetCanvasLayoutMode(mode);
+  };
+  toolbar_->on_split_preset_lw_sw = [this]() {
+    ApplySplitPresetLightSpecial();
+  };
+  toolbar_->on_split_preset_dw_sw = [this]() {
+    ApplySplitPresetDarkSpecial();
+  };
+  toolbar_->is_split_lw_sw = [this]() {
+    return IsSplitView() && split_view_.IsLightSpecialPreset();
+  };
+  toolbar_->is_split_dw_sw = [this]() {
+    return IsSplitView() && split_view_.IsDarkSpecialPreset();
+  };
+  toolbar_->is_split_link_zoom = [this]() {
+    return split_view_.link_zoom();
+  };
+  toolbar_->on_toggle_split_link_zoom = [this]() {
+    SetSplitLinkZoom(!split_view_.link_zoom());
   };
   if (dependencies_.user_settings) {
     unified_world_visibility_ = OverworldWorldVisibility::FromMask(
@@ -676,6 +696,100 @@ void OverworldEditor::InitCanvasNavigationManager() {
 
   canvas_nav_ = std::make_unique<CanvasNavigationManager>();
   canvas_nav_->Initialize(ctx, callbacks);
+
+  InitSplitPaneNavigation(OverworldSplitPane::kLeft);
+  InitSplitPaneNavigation(OverworldSplitPane::kRight);
+}
+
+void OverworldEditor::InitSplitPaneNavigation(OverworldSplitPane pane) {
+  const size_t idx = pane == OverworldSplitPane::kLeft ? 0u : 1u;
+  CanvasNavigationContext ctx;
+  ctx.ow_map_canvas = &split_pane_canvas(pane);
+  ctx.overworld = &overworld_;
+  ctx.rom = rom_;
+  ctx.current_map = &split_view_.mutable_pane(pane).map_id;
+  ctx.current_world = &split_view_.mutable_pane(pane).world;
+  ctx.current_parent = &split_pane_parents_[idx];
+  ctx.current_tile16 = &current_tile16_;
+  ctx.hovered_map = &split_pane_hovered_maps_[idx];
+  ctx.current_mode = &current_mode;
+  ctx.current_map_lock = &current_map_lock_;
+  ctx.is_dragging_entity = &is_dragging_entity_;
+  ctx.maps_bmp = &maps_bmp_;
+  ctx.tile16_blockset = &tile16_blockset_;
+  ctx.blockset_selector = &blockset_selector_;
+
+  CanvasNavigationCallbacks callbacks;
+  callbacks.displayed_map_count = [this]() {
+    return DisplayedMapCount();
+  };
+  callbacks.is_project_terrain_map = [this](int map_id) {
+    return IsProjectTerrainMap(map_id);
+  };
+  callbacks.editable_tile16_count = [this]() {
+    return EditableTile16Count();
+  };
+  callbacks.refresh_overworld_map = [this]() {
+    this->RefreshOverworldMap();
+  };
+  callbacks.refresh_tile16_blockset = [this]() -> absl::Status {
+    return this->RefreshTile16Blockset();
+  };
+  callbacks.ensure_map_texture = [this](int map_index) {
+    this->EnsureMapTexture(map_index);
+  };
+  callbacks.select_map_for_editing = [this, pane](int map_index,
+                                                  bool respect_pin) {
+    if (respect_pin && current_map_lock_) {
+      return;
+    }
+    if (respect_pin && pane != split_view_.active_pane()) {
+      return;
+    }
+    if (pane != split_view_.active_pane()) {
+      this->ActivateSplitPane(pane);
+    }
+    this->SelectMapForEditing(map_index, respect_pin);
+  };
+  callbacks.pick_tile16_from_hovered_canvas = [this, pane]() -> bool {
+    if (!tile_painting_) {
+      return false;
+    }
+    tile_painting_->SetTargetContext(&split_pane_canvas(pane),
+                                     &split_view_.mutable_pane(pane).world,
+                                     &split_view_.mutable_pane(pane).map_id,
+                                     /*transfer_selection=*/false);
+    const bool picked = this->PickTile16FromHoveredCanvas();
+    if (IsSplitView() && pane != split_view_.active_pane()) {
+      const auto active = split_view_.active_pane();
+      tile_painting_->SetTargetContext(&split_pane_canvas(active),
+                                       &split_view_.mutable_pane(active).world,
+                                       &split_view_.mutable_pane(active).map_id,
+                                       /*transfer_selection=*/false);
+    }
+    return picked;
+  };
+  callbacks.is_entity_hovered = [this]() -> bool {
+    return (entity_renderer_ &&
+            entity_renderer_->hovered_entity() != nullptr) ||
+           (flight_path_overlay_ && flight_path_overlay_->IsCapturingPointer());
+  };
+  callbacks.open_map_properties = [this, pane]() {
+    ActivateSplitPane(pane);
+    OpenMapPropertiesWindow();
+  };
+  callbacks.canvas_layout = [this]() {
+    return OverworldCanvasLayout(OverworldCanvasLayoutMode::kSplitView,
+                                 unified_world_visibility_);
+  };
+
+  auto nav = std::make_unique<CanvasNavigationManager>();
+  nav->Initialize(ctx, callbacks);
+  if (pane == OverworldSplitPane::kLeft) {
+    split_left_nav_ = std::move(nav);
+  } else {
+    split_right_nav_ = std::move(nav);
+  }
 }
 
 void OverworldEditor::SetCurrentEntity(zelda3::GameEntity* entity) {
@@ -756,6 +870,9 @@ absl::Status OverworldEditor::Load() {
   }
   pending_entity_insertion_.reset();
   ow_map_canvas_.ClearContextMenuItems();
+  split_left_canvas_.ClearContextMenuItems();
+  split_right_canvas_.ClearContextMenuItems();
+  split_pane_hovered_maps_ = {{-1, -1}};
 
   if (dependencies_.window_manager) {
     dependencies_.window_manager->RegisterPanelAlias("overworld.debug_window",
@@ -960,9 +1077,9 @@ absl::Status OverworldEditor::Load() {
   if (IsProjectTerrainMap(0xA0)) {
     SelectMapForEditing(0xA0, false);
     hovered_map_ = -1;
-    if (canvas_nav_) {
-      canvas_nav_->SuspendHoverFollowUntilMouseMoves();
-      canvas_nav_->CenterOnMap(0xA0);
+    if (auto* nav = ActiveCanvasNav()) {
+      nav->SuspendHoverFollowUntilMouseMoves();
+      nav->CenterOnMap(0xA0);
     }
   }
 
@@ -1255,9 +1372,9 @@ absl::Status OverworldEditor::SaveProjectTerrainAs(
 void OverworldEditor::FocusLyraTerrain() {
   SelectMapForEditing(core::LyraTerrainDocument::kFirstMap, false);
   hovered_map_ = -1;
-  if (canvas_nav_) {
-    canvas_nav_->SuspendHoverFollowUntilMouseMoves();
-    canvas_nav_->CenterOnMap(core::LyraTerrainDocument::kFirstMap);
+  if (auto* nav = ActiveCanvasNav()) {
+    nav->SuspendHoverFollowUntilMouseMoves();
+    nav->CenterOnMap(core::LyraTerrainDocument::kFirstMap);
   }
 }
 
@@ -1273,6 +1390,17 @@ bool OverworldEditor::NormalizeCurrentSelectionState() {
   } else {
     changed = NormalizeMapSelection(current_world_, current_map_,
                                     DisplayedMapCount());
+    split_view_.Normalize(DisplayedMapCount());
+    for (OverworldSplitPane pane :
+         {OverworldSplitPane::kLeft, OverworldSplitPane::kRight}) {
+      const int map_id = split_view_.PaneMap(pane);
+      const size_t idx = pane == OverworldSplitPane::kLeft ? 0u : 1u;
+      if (const auto* map = overworld_.overworld_map(map_id)) {
+        split_pane_parents_[idx] = map->parent();
+      } else {
+        split_pane_parents_[idx] = map_id;
+      }
+    }
   }
 
   if (!IsProjectTerrainMap(current_map_)) {
@@ -1301,6 +1429,15 @@ void OverworldEditor::SelectMapForEditing(int map_id, bool respect_pin) {
     return;
   }
   EnsureUnifiedWorldVisible(OverworldCanvasLayout::WorldForMap(map_id));
+  if (IsSplitView()) {
+    const int target_world = OverworldCanvasLayout::ClampedWorldForMap(map_id);
+    if (split_view_.PaneWorld(split_view_.active_pane()) != target_world) {
+      if (auto matching = split_view_.FindPaneForWorld(target_world);
+          matching.has_value()) {
+        split_view_.SetActivePane(*matching);
+      }
+    }
+  }
   const bool project_terrain = IsProjectTerrainMap(map_id);
   const auto* map = overworld_.overworld_map(map_id);
   if (!project_terrain && !map) {
@@ -1335,6 +1472,22 @@ void OverworldEditor::SelectMapForEditing(int map_id, bool respect_pin) {
   current_map_ = map_id;
   current_world_ = OverworldCanvasLayout::ClampedWorldForMap(map_id);
   current_parent_ = map ? map->parent() : map_id;
+  if (IsSplitView()) {
+    const auto active_pane = split_view_.active_pane();
+    const size_t idx = active_pane == OverworldSplitPane::kLeft ? 0u : 1u;
+    split_view_.SetPaneMap(active_pane, current_map_, DisplayedMapCount());
+    split_pane_parents_[idx] = current_parent_;
+    if (tile_painting_) {
+      tile_painting_->SetTargetContext(
+          &split_pane_canvas(active_pane),
+          &split_view_.mutable_pane(active_pane).world,
+          &split_view_.mutable_pane(active_pane).map_id,
+          /*transfer_selection=*/!respect_pin);
+    }
+    if (entity_renderer_) {
+      entity_renderer_->SetCanvas(&split_pane_canvas(active_pane));
+    }
+  }
   if (project_terrain) {
     SetCurrentEntity(nullptr);
     entity_edit_mode_ = EntityEditMode::NONE;
@@ -1378,6 +1531,18 @@ void OverworldEditor::SwitchToWorld(int world) {
   lyra_canvas_.FinishStroke(undo_manager_);
   if (IsUnifiedCanvas()) {
     SwitchToWorldUnified(world);
+    return;
+  }
+  if (IsSplitView()) {
+    const int clamped_world = std::clamp(world, 0, 2);
+    hovered_map_ = -1;
+    if (auto matching = split_view_.FindPaneForWorld(clamped_world);
+        matching.has_value()) {
+      ActivateSplitPane(*matching);
+    } else {
+      SwitchSplitPaneWorld(split_view_.active_pane(), clamped_world,
+                           /*center=*/true);
+    }
     return;
   }
 
@@ -1754,8 +1919,8 @@ absl::StatusOr<int> OverworldEditor::ApplyTile16Stencil(
 }
 
 absl::Status OverworldEditor::CheckForCurrentMap() {
-  if (canvas_nav_)
-    return canvas_nav_->CheckForCurrentMap();
+  if (auto* nav = ActiveCanvasNav())
+    return nav->CheckForCurrentMap();
   return absl::OkStatus();
 }
 
@@ -2718,8 +2883,8 @@ void OverworldEditor::InitMapRefreshCoordinator() {
 }
 
 void OverworldEditor::HandleMapInteraction() {
-  if (canvas_nav_)
-    canvas_nav_->HandleMapInteraction();
+  if (auto* nav = ActiveCanvasNav())
+    nav->HandleMapInteraction();
 }
 
 void OverworldEditor::ScrollBlocksetCanvasToCurrentTile() {
@@ -3046,11 +3211,11 @@ void OverworldEditor::SelectAdjacentMap(int dx, int dy) {
     return;
   }
   SelectMapForEditing(target, /*respect_pin=*/false);
-  if (canvas_nav_) {
+  if (auto* nav = ActiveCanvasNav()) {
     // Hover does not replace this choice. Suspension still guards it if a
     // caller later opts back into follow.
-    canvas_nav_->SuspendHoverFollowUntilMouseMoves();
-    canvas_nav_->CenterOnMap(target);
+    nav->SuspendHoverFollowUntilMouseMoves();
+    nav->CenterOnMap(target);
   }
 }
 
@@ -3059,11 +3224,25 @@ void OverworldEditor::JumpToMap(int map_id) {
     return;
   }
   EnsureUnifiedWorldVisible(OverworldCanvasLayout::WorldForMap(map_id));
+  const int world = OverworldCanvasLayout::ClampedWorldForMap(map_id);
+  if (IsSplitView()) {
+    auto target_pane = split_view_.FindPaneForWorld(world);
+    const auto pane = target_pane.value_or(split_view_.active_pane());
+    ActivateSplitPane(pane);
+    if (split_view_.PaneWorld(pane) != world) {
+      SwitchSplitPaneWorld(pane, world, /*center=*/false);
+    }
+    SelectSplitPaneMap(pane, map_id);
+    if (auto* nav = ActiveCanvasNav()) {
+      nav->SuspendHoverFollowUntilMouseMoves();
+      nav->CenterOnMap(map_id);
+    }
+    return;
+  }
   if (!overworld_.is_loaded()) {
     set_current_map(map_id);
     return;
   }
-  const int world = OverworldCanvasLayout::ClampedWorldForMap(map_id);
   if (world != current_world_) {
     SwitchToWorld(world);
   }
@@ -3078,8 +3257,8 @@ void OverworldEditor::JumpToMap(int map_id) {
 void OverworldEditor::LocateOverworldTile(int map_id, int world_x,
                                           int world_y) {
   JumpToMap(map_id);
-  if (canvas_nav_) {
-    canvas_nav_->CenterOnWorldTile(world_x, world_y);
+  if (auto* nav = ActiveCanvasNav()) {
+    nav->CenterOnWorldTile(world_x, world_y);
   }
 }
 
@@ -3095,6 +3274,7 @@ void OverworldEditor::SetEditingMode(EditingMode mode) {
   ow_map_canvas_.SetUsageMode(mode == EditingMode::MOUSE
                                   ? gui::CanvasUsage::kEntityManipulation
                                   : gui::CanvasUsage::kTilePainting);
+  SyncSplitCanvasSettings();
 }
 
 void OverworldEditor::ToggleFlyLocations() {
@@ -3118,6 +3298,7 @@ void OverworldEditor::SetEntityEditMode(EntityEditMode mode) {
     // Entity work happens with the select tool.
     current_mode = EditingMode::MOUSE;
     ow_map_canvas_.SetUsageMode(gui::CanvasUsage::kEntityManipulation);
+    SyncSplitCanvasSettings();
   }
 }
 
@@ -3125,6 +3306,7 @@ void OverworldEditor::ToggleGrid() {
   auto config = ow_map_canvas_.GetConfig();
   config.enable_grid = !config.enable_grid;
   ow_map_canvas_.ApplyConfigSnapshot(config);
+  SyncSplitCanvasSettings();
 }
 
 bool OverworldEditor::grid_visible() const {
@@ -3319,11 +3501,24 @@ bool OverworldEditor::Tile16MenuEnabled() const {
 void OverworldEditor::ContributeStatus(StatusBar* status_bar) {
   if (!status_bar)
     return;
+  const auto& active_canvas = HoverOrActiveCanvas();
+  int status_map = current_map_;
+  int status_hover = hovered_map_;
+  if (IsSplitView()) {
+    OverworldSplitPane pane = split_view_.active_pane();
+    if (split_left_canvas_.IsMouseHovering()) {
+      pane = OverworldSplitPane::kLeft;
+    } else if (split_right_canvas_.IsMouseHovering()) {
+      pane = OverworldSplitPane::kRight;
+    }
+    status_map = split_view_.PaneMap(pane);
+    status_hover = split_pane_hovered_map(pane);
+  }
   status_bar->SetCustomSegment(
       "Map",
       FormatOverworldMapStatusSegment(
-          current_map_, EffectiveOverworldHoverMap(
-                            hovered_map_, ow_map_canvas_.IsMouseHovering())));
+          status_map, EffectiveOverworldHoverMap(
+                          status_hover, active_canvas.IsMouseHovering())));
   status_bar->SetCustomSegment("Tile16",
                                absl::StrFormat("0x%03X", current_tile16_));
   (void)ContributeHoverPosToStatusBar(status_bar);

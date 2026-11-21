@@ -196,7 +196,17 @@ void OverworldEntityRenderer::DrawSprites(const gui::CanvasRuntime& rt,
 void OverworldEntityRenderer::DrawAllEntities(
     const gui::CanvasRuntime& rt, const OverworldCanvasLayout& layout,
     int current_world, int game_state) {
-  if (layout.IsSingleWorld()) {
+  if (!layout.IsUnified()) {
+    if (layout.IsSplitView()) {
+      hovered_entity_ = nullptr;
+      DrawExitsForWorld(rt, current_world);
+      DrawEntrancesForWorld(rt, current_world);
+      DrawItemsForWorld(rt, current_world);
+      DrawSpritesForWorld(rt, current_world, game_state,
+                          /*unified_bitmap=*/true);
+      DrawFlyOverlay(rt, layout, current_world);
+      return;
+    }
     DrawExits(rt, current_world);
     DrawEntrances(rt, current_world);
     DrawItems(rt, current_world);

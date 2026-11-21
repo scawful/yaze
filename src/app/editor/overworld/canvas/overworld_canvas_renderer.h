@@ -112,6 +112,12 @@ class OverworldCanvasRenderer {
     entity_drag_exit_.reset();
     entity_drag_world_ = 0;
     entity_drag_moved_ = false;
+    split_entity_drag_pane_.reset();
+  }
+
+  void ResetSplitGestureRouting() {
+    split_tile_gesture_pane_.reset();
+    split_entity_drag_pane_.reset();
   }
 
  private:
@@ -119,13 +125,38 @@ class OverworldCanvasRenderer {
   // Internal Canvas Drawing Helpers
   // =========================================================================
 
+  bool PrepareContextMenuForCanvas(const ImVec2& screen_position,
+                                   gui::Canvas& canvas,
+                                   const class OverworldCanvasLayout& layout,
+                                   int world);
+  bool PrepareContextMenuForPane(const ImVec2& screen_position, int pane_index);
+  void DrawSplitOverworldCanvas();
+  void DrawSplitPane(int pane_index, const ImVec2& pane_size,
+                     bool* out_hovered_entity_valid,
+                     zelda3::GameEntity** out_hovered_entity);
+  bool HandleEntityDragInteraction(const gui::CanvasRuntime& canvas_rt,
+                                   const class OverworldCanvasLayout& layout,
+                                   int active_world, bool unified_layout);
+
   /// @brief Render overworld map bitmaps for the active canvas layout.
   void DrawOverworldMaps();
+  void DrawOverworldMapsForCanvas(gui::Canvas& canvas,
+                                  const class OverworldCanvasLayout& layout,
+                                  int active_world);
   void DrawUnifiedBlockChrome(const gui::CanvasRuntime& canvas_rt,
                               const class OverworldCanvasLayout& layout);
   /// Tints every placement of the current Tile16 on the visible maps.
   void DrawTile16PlacementHighlights();
+  void DrawTile16PlacementHighlightsForCanvas(
+      const gui::Canvas& canvas, const class OverworldCanvasLayout& layout,
+      int active_world);
   void DrawMapWithAreaLayers(int map_index, int map_x, int map_y, float scale);
+  void DrawMapWithAreaLayersOnCanvas(gui::Canvas& canvas, int map_index,
+                                     int map_x, int map_y, float scale);
+  void DrawEntityHoverTooltipForCanvas(const gui::Canvas& canvas);
+
+  std::optional<int> split_tile_gesture_pane_;
+  std::optional<int> split_entity_drag_pane_;
 
   // Subscreen overlay layer per map (sky, fog, lava, canopy, rain), built in
   // the map's palette and refreshed when the map's pixels change.

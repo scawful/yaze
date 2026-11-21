@@ -165,8 +165,8 @@ absl::Status OverworldEditor::FocusLiveProposal(std::string_view id) {
   if (!proposal)
     return absl::NotFoundError("No live proposal with that id");
   SelectMapForEditing(proposal->map_id, /*respect_pin=*/false);
-  if (canvas_nav_)
-    canvas_nav_->CenterOnMap(proposal->map_id);
+  if (auto* nav = ActiveCanvasNav())
+    nav->CenterOnMap(proposal->map_id);
   return absl::OkStatus();
 }
 
@@ -188,6 +188,16 @@ void OverworldEditor::DrawLiveProposalGhost() {
   const LiveProposal* proposal = live_proposals_.Selected();
   if (!proposal || proposal->decision != LiveProposalDecision::kPending)
     return;
+  if (IsSplitView() && tile_painting_->active_canvas()) {
+    const int proposal_world =
+        OverworldCanvasLayout::ClampedWorldForMap(proposal->map_id);
+    const auto pane = tile_painting_->active_canvas() == &split_left_canvas_
+                          ? OverworldSplitPane::kLeft
+                          : OverworldSplitPane::kRight;
+    if (split_view_.PaneWorld(pane) != proposal_world) {
+      return;
+    }
+  }
   auto classification = ClassifyLiveProposalCells(*proposal);
   if (!classification.ok())
     return;

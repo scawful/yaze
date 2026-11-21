@@ -118,11 +118,13 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
           {Panels::kGraphicsGfxGroupEditor, DockPosition::RightTop},
           {Panels::kGraphicsPalettesetEditor, DockPosition::RightBottom},
           {Panels::kGraphicsImageImport, DockPosition::RightBottom},
+          {Panels::kGraphicsTradeChains, DockPosition::Bottom},
       };
       preset.optional_panels = {
           Panels::kGraphicsPaletteControls,  Panels::kGraphicsUsagePreview,
           Panels::kGraphicsPlayerAnimations, Panels::kGraphicsGfxGroupEditor,
           Panels::kGraphicsPalettesetEditor, Panels::kGraphicsImageImport,
+          Panels::kGraphicsTradeChains,
       };
       break;
 

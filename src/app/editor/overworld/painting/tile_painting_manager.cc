@@ -35,6 +35,23 @@ TilePaintingManager::TilePaintingManager(const TilePaintingDependencies& deps,
                                          const TilePaintingCallbacks& callbacks)
     : deps_(deps), callbacks_(callbacks) {}
 
+void TilePaintingManager::SetTargetContext(gui::Canvas* canvas,
+                                           int* current_world, int* current_map,
+                                           bool transfer_selection) {
+  if (canvas == nullptr || current_world == nullptr || current_map == nullptr) {
+    return;
+  }
+  if (transfer_selection && deps_.ow_map_canvas != nullptr &&
+      deps_.ow_map_canvas != canvas &&
+      deps_.ow_map_canvas->select_rect_active() && brush_.valid()) {
+    external_brush_active_ = true;
+    deps_.ow_map_canvas->ClearSelection();
+  }
+  deps_.ow_map_canvas = canvas;
+  deps_.current_world = current_world;
+  deps_.current_map = current_map;
+}
+
 OverworldCanvasLayout TilePaintingManager::Layout() const {
   return callbacks_.canvas_layout ? callbacks_.canvas_layout()
                                   : OverworldCanvasLayout();
@@ -553,7 +570,7 @@ void TilePaintingManager::DrawMapCellsGhost(int map_id,
     return;
   }
   const int target_world = OverworldCanvasLayout::WorldForMap(map_id);
-  if (layout.IsSingleWorld() && target_world != *deps_.current_world) {
+  if (!layout.IsUnified() && target_world != *deps_.current_world) {
     return;
   }
   const ImVec2 block_origin_px = layout.BlockOrigin(target_world);

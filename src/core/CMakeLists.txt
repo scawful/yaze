@@ -43,6 +43,7 @@ set(YAZE_CORE_LIB_SOURCES
   palette_catalog.cc
   story_event_graph.cc
   story_event_graph_query.cc
+  trade_chain_manifest.cc
   version_manager.cc
   patch/asm_patch.cc
   patch/patch_manager.cc

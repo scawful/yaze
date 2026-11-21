@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_GRAPHICS_GRAPHICS_SCRATCH_STORAGE_H_
 
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -33,6 +34,32 @@ struct BinExportResult {
   bool same_source = false;
   std::vector<uint8_t> published_chunk;
 };
+
+struct StagedBinPublication {
+  std::filesystem::path target_path;
+  bool same_source = false;
+  bool existed_before = false;
+  size_t source_offset = 0;
+  std::string prior_bin_bytes;
+  std::string staged_bin_bytes;
+  std::vector<uint8_t> published_chunk;
+};
+
+// Validates, locks, CAS-checks any same-source chunk, preserves neighboring
+// bytes/pages, and atomically writes the staged BIN update while keeping the
+// full pre-stage container bytes in `prior_bin_bytes` for rollback.
+absl::StatusOr<StagedBinPublication> StageCustomBinUpdate(
+    const GraphicsScratchAsset& asset, const std::string& path,
+    const std::string& library_path,
+    const std::function<absl::Status(const std::string&)>& validator = {});
+
+// Atomically restores the target BIN to its pre-stage contents (or removes it
+// if it did not exist before staging).
+absl::Status RollbackStagedBinUpdate(const StagedBinPublication& staged);
+
+// Reads back and verifies `[offset, offset + size)` from a BIN container.
+absl::StatusOr<std::vector<uint8_t>> ReadVerifiedBinRange(
+    const std::filesystem::path& path, size_t offset, size_t size);
 
 // A same-source export validates and replaces the recorded chunk in its
 // container. Other destinations receive a standalone chunk. The publication

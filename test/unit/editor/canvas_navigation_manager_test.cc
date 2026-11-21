@@ -767,5 +767,52 @@ TEST(MapHoverPolicyTest, PropertiesFocusIncludesPanelPopupAndText) {
   EXPECT_FALSE(PropertiesSurfaceIsFocused(false, false, "Overworld Canvas"));
 }
 
+TEST(CanvasNavigationSetZoomScaleTest,
+     UpdatesAndClampsScaleWithoutMeasuredViewport) {
+  gui::Canvas canvas("SplitPaneTest", ImVec2(4096.0f, 4096.0f),
+                     gui::CanvasGridSize::k64x64);
+  int current_map = 0;
+  int current_world = 0;
+  int current_parent = 0;
+  int current_tile16 = 0;
+  int hovered_map = -1;
+  EditingMode mode = EditingMode::MOUSE;
+  bool map_lock = false;
+  bool dragging_entity = false;
+
+  CanvasNavigationContext ctx;
+  ctx.ow_map_canvas = &canvas;
+  ctx.current_map = &current_map;
+  ctx.current_world = &current_world;
+  ctx.current_parent = &current_parent;
+  ctx.current_tile16 = &current_tile16;
+  ctx.hovered_map = &hovered_map;
+  ctx.current_mode = &mode;
+  ctx.current_map_lock = &map_lock;
+  ctx.is_dragging_entity = &dragging_entity;
+
+  CanvasNavigationCallbacks callbacks;
+  callbacks.displayed_map_count = []() {
+    return zelda3::kExpandedMapCount;
+  };
+  callbacks.canvas_layout = []() {
+    return OverworldCanvasLayout(OverworldCanvasLayoutMode::kSplitView);
+  };
+
+  CanvasNavigationManager nav;
+  nav.Initialize(ctx, callbacks);
+  EXPECT_FALSE(nav.viewport_known());
+
+  nav.SetZoomScale(1.75f);
+  EXPECT_FLOAT_EQ(canvas.global_scale(), 1.75f);
+
+  nav.SetZoomScale(100.0f);
+  EXPECT_FLOAT_EQ(canvas.global_scale(), kOverworldMaxZoom);
+
+  nav.SetZoomScale(0.01f);
+  EXPECT_GE(canvas.global_scale(), kUnifiedOverworldMinZoomFloor);
+  EXPECT_LE(canvas.global_scale(), kOverworldMinZoom);
+}
+
 }  // namespace
 }  // namespace yaze::editor

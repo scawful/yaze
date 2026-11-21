@@ -173,6 +173,16 @@ OverworldCanvasRenderer::OverworldCanvasRenderer(OverworldEditor* editor)
         [this](const ImVec2& position) {
           return PrepareContextMenu(position);
         });
+    editor_->split_left_canvas_.SetShowBuiltinContextMenu(false);
+    editor_->split_left_canvas_.SetContextMenuOpenCallback(
+        [this](const ImVec2& position) {
+          return PrepareContextMenuForPane(position, 0);
+        });
+    editor_->split_right_canvas_.SetShowBuiltinContextMenu(false);
+    editor_->split_right_canvas_.SetContextMenuOpenCallback(
+        [this](const ImVec2& position) {
+          return PrepareContextMenuForPane(position, 1);
+        });
   }
 }
 
@@ -240,9 +250,19 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   }
   const OverworldCanvasLayout layout = editor_->GetCanvasLayout();
   const bool unified_layout = layout.IsUnified();
-  if (!lyra_preview && (editor_->current_world_ == 2 || unified_layout) &&
+  const bool split_shows_special =
+      layout.IsSplitView() &&
+      editor_->split_view_.FindPaneForWorld(2).has_value();
+  if (!lyra_preview &&
+      (editor_->current_world_ == 2 || unified_layout || split_shows_special) &&
       !editor_->lyra_canvas_status_.ok()) {
     ImGui::TextWrapped("%s", editor_->lyra_canvas_status_.ToString().c_str());
+  }
+
+  if (!lyra_preview && layout.IsSplitView()) {
+    DrawSplitOverworldCanvas();
+    editor_->DrawItemInsertPopup();
+    return;
   }
 
   // ==========================================================================
@@ -425,235 +445,9 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       return;
     }
     // --- BEGIN ENTITY DRAG/DROP LOGIC ---
-    if (!flight_path_consumed_input &&
-        editor_->current_mode == EditingMode::MOUSE &&
-        editor_->TryPlaceArmedItem()) {
-      // The click placed the item chosen from Insert Item.
-    } else if (!flight_path_consumed_input &&
-               editor_->current_mode == EditingMode::MOUSE &&
-               editor_->entity_renderer_) {
-      auto hovered_entity = editor_->entity_renderer_->hovered_entity();
-
-      if (hovered_entity && !editor_->is_dragging_entity_ &&
-          ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        // Plain select is a read: always update selection, even if a sprite
-        // cannot be dragged.
-        editor_->SetCurrentEntity(hovered_entity);
-        if (hovered_entity->entity_type_ ==
-            zelda3::GameEntity::EntityType::kItem) {
-          editor_->SelectItemByIdentity(
-              *static_cast<zelda3::OverworldItem*>(hovered_entity));
-        } else if (auto* workbench = editor_->GetWorkbench()) {
-          workbench->SetActiveEntity(hovered_entity);
-        }
-        if (hovered_entity->entity_type_ ==
-            zelda3::GameEntity::EntityType::kSprite) {
-          auto* sprite = static_cast<zelda3::Sprite*>(hovered_entity);
-          if (!editor_->ValidateSpriteEdit(sprite, *sprite).ok())
-            hovered_entity = nullptr;
-        }
-      }
-      // 1. Initiate drag
-      if (!editor_->is_dragging_entity_ && hovered_entity &&
-          ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        editor_->dragged_entity_ = hovered_entity;
-        entity_drag_origin_ = ImVec2(hovered_entity->x_, hovered_entity->y_);
-        entity_drag_position_ = entity_drag_origin_;
-        entity_drag_world_ = OverworldCanvasLayout::ClampedWorldForMap(
-            EntityMapId(*hovered_entity));
-        entity_drag_moved_ = false;
-        editor_->is_dragging_entity_ = true;
-        editor_->drag_item_snapshot_.reset();
-        entity_drag_entrance_.reset();
-        entity_drag_exit_.reset();
-        if (hovered_entity->entity_type_ ==
-            zelda3::GameEntity::EntityType::kItem) {
-          // Items have snapshot undo; capture before the drag moves it.
-          editor_->drag_item_snapshot_ = editor_->CaptureItemUndoSnapshot();
-        } else if (hovered_entity->entity_type_ ==
-                   zelda3::GameEntity::EntityType::kEntrance) {
-          entity_drag_entrance_ =
-              *static_cast<zelda3::OverworldEntrance*>(hovered_entity);
-        } else if (hovered_entity->entity_type_ ==
-                   zelda3::GameEntity::EntityType::kExit) {
-          entity_drag_exit_ =
-              *static_cast<zelda3::OverworldExit*>(hovered_entity);
-        }
-        if (editor_->dragged_entity_->entity_type_ ==
-            zelda3::GameEntity::EntityType::kExit) {
-          editor_->dragged_entity_free_movement_ = true;
-        }
-      }
-
-      // 2. Update drag
-      if (editor_->is_dragging_entity_ && editor_->dragged_entity_ &&
-          ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-        entity_drag_moved_ = true;
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImVec2 mouse_delta = ImGui::GetIO().MouseDelta;
-        float scale = canvas_rt.scale;
-        if (scale > 0.0f) {
-          if (editor_->dragged_entity_->entity_type_ ==
-                  zelda3::GameEntity::EntityType::kSprite &&
-              entity_drag_position_) {
-            entity_drag_position_->x += mouse_delta.x / scale;
-            entity_drag_position_->y += mouse_delta.y / scale;
-            ImVec2 candidate = *entity_drag_position_;
-            if (unified_layout) {
-              candidate = ClampUnifiedEntityLocalPos(
-                  editor_->overworld_, *editor_->dragged_entity_,
-                  entity_drag_world_, editor_->DisplayedMapCount(), candidate,
-                  16);
-            }
-            auto* sprite =
-                static_cast<zelda3::Sprite*>(editor_->dragged_entity_);
-            auto draft = *sprite;
-            draft.set_x(static_cast<int>(candidate.x / 16) * 16);
-            draft.set_y(static_cast<int>(candidate.y / 16) * 16);
-            if ((draft.x() != sprite->x() || draft.y() != sprite->y()) &&
-                editor_->ValidateSpriteEdit(sprite, draft).ok())
-              *sprite = std::move(draft);
-          } else {
-            editor_->dragged_entity_->x_ += mouse_delta.x / scale;
-            editor_->dragged_entity_->y_ += mouse_delta.y / scale;
-            if (unified_layout) {
-              const int grid_size =
-                  editor_->dragged_entity_free_movement_ ? 8 : 16;
-              const ImVec2 clamped = ClampUnifiedEntityLocalPos(
-                  editor_->overworld_, *editor_->dragged_entity_,
-                  entity_drag_world_, editor_->DisplayedMapCount(),
-                  ImVec2(static_cast<float>(editor_->dragged_entity_->x_),
-                         static_cast<float>(editor_->dragged_entity_->y_)),
-                  grid_size);
-              editor_->dragged_entity_->x_ = static_cast<int>(clamped.x);
-              editor_->dragged_entity_->y_ = static_cast<int>(clamped.y);
-            }
-          }
-        }
-      }
-
-      // 3. End drag
-      if (editor_->is_dragging_entity_ &&
-          ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-        if (editor_->dragged_entity_ && entity_drag_moved_) {
-          float end_scale = canvas_rt.scale > 0.0f ? canvas_rt.scale : 1.0f;
-          if (editor_->dragged_entity_->entity_type_ ==
-                  zelda3::GameEntity::EntityType::kSprite &&
-              entity_drag_origin_) {
-            auto* sprite =
-                static_cast<zelda3::Sprite*>(editor_->dragged_entity_);
-            auto draft = *sprite;
-            if (unified_layout) {
-              const ImVec2 block_origin =
-                  layout.BlockOrigin(entity_drag_world_);
-              const ImGuiIO& io = ImGui::GetIO();
-              const ImVec2 raw_local((io.MousePos.x - canvas_rt.canvas_p0.x -
-                                      canvas_rt.scrolling.x) /
-                                             end_scale -
-                                         block_origin.x,
-                                     (io.MousePos.y - canvas_rt.canvas_p0.y -
-                                      canvas_rt.scrolling.y) /
-                                             end_scale -
-                                         block_origin.y);
-              const ImVec2 clamped = ClampUnifiedEntityLocalPos(
-                  editor_->overworld_, *sprite, entity_drag_world_,
-                  editor_->DisplayedMapCount(), raw_local, 16);
-              draft.set_x(static_cast<int>(clamped.x) / 16 * 16);
-              draft.set_y(static_cast<int>(clamped.y) / 16 * 16);
-            } else {
-              MoveEntityOnGrid(&draft, canvas_rt.canvas_p0, canvas_rt.scrolling,
-                               false, end_scale);
-            }
-            // Restore the preview origin, then commit one checked Undo action.
-            sprite->set_x(static_cast<int>(entity_drag_origin_->x));
-            sprite->set_y(static_cast<int>(entity_drag_origin_->y));
-            editor_->status_.Update(editor_->ApplySpriteEdit(sprite, draft));
-          } else {
-            if (unified_layout) {
-              const ImVec2 block_origin =
-                  layout.BlockOrigin(entity_drag_world_);
-              const ImGuiIO& io = ImGui::GetIO();
-              const int grid_size =
-                  editor_->dragged_entity_free_movement_ ? 8 : 16;
-              const ImVec2 raw_local((io.MousePos.x - canvas_rt.canvas_p0.x -
-                                      canvas_rt.scrolling.x) /
-                                             end_scale -
-                                         block_origin.x,
-                                     (io.MousePos.y - canvas_rt.canvas_p0.y -
-                                      canvas_rt.scrolling.y) /
-                                             end_scale -
-                                         block_origin.y);
-              const ImVec2 clamped = ClampUnifiedEntityLocalPos(
-                  editor_->overworld_, *editor_->dragged_entity_,
-                  entity_drag_world_, editor_->DisplayedMapCount(), raw_local,
-                  grid_size);
-              editor_->dragged_entity_->set_x(static_cast<int>(clamped.x) /
-                                              grid_size * grid_size);
-              editor_->dragged_entity_->set_y(static_cast<int>(clamped.y) /
-                                              grid_size * grid_size);
-            } else {
-              MoveEntityOnGrid(editor_->dragged_entity_, canvas_rt.canvas_p0,
-                               canvas_rt.scrolling,
-                               editor_->dragged_entity_free_movement_,
-                               end_scale);
-            }
-            const int world_for_entity =
-                unified_layout ? entity_drag_world_ : editor_->current_world_;
-            // Pass overworld context for proper area size and parent resolution
-            int target_map = OverworldCanvasLayout::MapIdFromLocal(
-                world_for_entity, editor_->dragged_entity_->x_ / 512,
-                editor_->dragged_entity_->y_ / 512);
-            if (target_map >= 0 && target_map < editor_->DisplayedMapCount()) {
-              if (const auto* map =
-                      editor_->overworld_.overworld_map(target_map);
-                  map != nullptr && map->parent() != 0xFF &&
-                  editor_->overworld_.overworld_map(map->parent()) != nullptr) {
-                target_map = map->parent();
-              }
-              editor_->dragged_entity_->UpdateMapProperties(
-                  target_map, &editor_->overworld_);
-            } else {
-              editor_->dragged_entity_->UpdateMapProperties(
-                  EntityMapId(*editor_->dragged_entity_), &editor_->overworld_);
-            }
-            bool endpoint_drag = false;
-            if (entity_drag_entrance_ &&
-                editor_->dragged_entity_->entity_type_ ==
-                    zelda3::GameEntity::EntityType::kEntrance) {
-              auto* entrance = static_cast<zelda3::OverworldEntrance*>(
-                  editor_->dragged_entity_);
-              const auto after = *entrance;
-              *entrance = *entity_drag_entrance_;
-              editor_->status_.Update(
-                  editor_->ApplyEntranceEdit(entrance, after));
-              endpoint_drag = true;
-            } else if (entity_drag_exit_ &&
-                       editor_->dragged_entity_->entity_type_ ==
-                           zelda3::GameEntity::EntityType::kExit) {
-              auto* exit =
-                  static_cast<zelda3::OverworldExit*>(editor_->dragged_entity_);
-              const auto after = *exit;
-              *exit = *entity_drag_exit_;
-              editor_->status_.Update(editor_->ApplyExitEdit(exit, after));
-              endpoint_drag = true;
-            } else if (editor_->drag_item_snapshot_) {
-              // No-op if the item ended where it started.
-              editor_->PushItemUndoAction(
-                  std::move(*editor_->drag_item_snapshot_),
-                  "Move overworld item");
-            }
-            // Entrance and exit release goes through Apply*Edit, which records
-            // one Undo step and marks the ROM dirty only when the row changes.
-            if (!endpoint_drag && editor_->rom_)
-              editor_->rom_->set_dirty(true);
-          }
-        }
-        editor_->drag_item_snapshot_.reset();
-        editor_->is_dragging_entity_ = false;
-        editor_->dragged_entity_ = nullptr;
-        editor_->dragged_entity_free_movement_ = false;
-        CancelEntityDrag();
-      }
+    if (!flight_path_consumed_input) {
+      (void)HandleEntityDragInteraction(
+          canvas_rt, layout, editor_->current_world_, unified_layout);
     }
     // --- END ENTITY DRAG/DROP LOGIC ---
   }
@@ -666,6 +460,747 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   gui::EndCanvas(editor_->ow_map_canvas_, canvas_rt, frame_opts);
   ImGui::EndChild();
   editor_->DrawItemInsertPopup();
+}
+
+bool OverworldCanvasRenderer::HandleEntityDragInteraction(
+    const gui::CanvasRuntime& canvas_rt, const OverworldCanvasLayout& layout,
+    int active_world, bool unified_layout) {
+  if (editor_->current_mode != EditingMode::MOUSE) {
+    return false;
+  }
+  if (editor_->TryPlaceArmedItem()) {
+    // The click placed the item chosen from Insert Item.
+    return false;
+  }
+  if (!editor_->entity_renderer_) {
+    return false;
+  }
+  auto hovered_entity = editor_->entity_renderer_->hovered_entity();
+
+  if (hovered_entity && !editor_->is_dragging_entity_ &&
+      ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    // Plain select is a read: always update selection, even if a sprite
+    // cannot be dragged.
+    editor_->SetCurrentEntity(hovered_entity);
+    if (hovered_entity->entity_type_ == zelda3::GameEntity::EntityType::kItem) {
+      editor_->SelectItemByIdentity(
+          *static_cast<zelda3::OverworldItem*>(hovered_entity));
+    } else if (auto* workbench = editor_->GetWorkbench()) {
+      workbench->SetActiveEntity(hovered_entity);
+    }
+    if (hovered_entity->entity_type_ ==
+        zelda3::GameEntity::EntityType::kSprite) {
+      auto* sprite = static_cast<zelda3::Sprite*>(hovered_entity);
+      if (!editor_->ValidateSpriteEdit(sprite, *sprite).ok())
+        hovered_entity = nullptr;
+    }
+  }
+
+  // 1. Initiate drag
+  if (!editor_->is_dragging_entity_ && hovered_entity &&
+      ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    editor_->dragged_entity_ = hovered_entity;
+    entity_drag_origin_ = ImVec2(hovered_entity->x_, hovered_entity->y_);
+    entity_drag_position_ = entity_drag_origin_;
+    entity_drag_world_ =
+        OverworldCanvasLayout::ClampedWorldForMap(EntityMapId(*hovered_entity));
+    entity_drag_moved_ = false;
+    editor_->is_dragging_entity_ = true;
+    editor_->drag_item_snapshot_.reset();
+    entity_drag_entrance_.reset();
+    entity_drag_exit_.reset();
+    if (hovered_entity->entity_type_ == zelda3::GameEntity::EntityType::kItem) {
+      // Items have snapshot undo; capture before the drag moves it.
+      editor_->drag_item_snapshot_ = editor_->CaptureItemUndoSnapshot();
+    } else if (hovered_entity->entity_type_ ==
+               zelda3::GameEntity::EntityType::kEntrance) {
+      entity_drag_entrance_ =
+          *static_cast<zelda3::OverworldEntrance*>(hovered_entity);
+    } else if (hovered_entity->entity_type_ ==
+               zelda3::GameEntity::EntityType::kExit) {
+      entity_drag_exit_ = *static_cast<zelda3::OverworldExit*>(hovered_entity);
+    }
+    if (editor_->dragged_entity_->entity_type_ ==
+        zelda3::GameEntity::EntityType::kExit) {
+      editor_->dragged_entity_free_movement_ = true;
+    }
+  }
+
+  // 2. Update drag
+  if (editor_->is_dragging_entity_ && editor_->dragged_entity_ &&
+      ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+    entity_drag_moved_ = true;
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImVec2 mouse_delta = ImGui::GetIO().MouseDelta;
+    float scale = canvas_rt.scale;
+    if (scale > 0.0f) {
+      if (editor_->dragged_entity_->entity_type_ ==
+              zelda3::GameEntity::EntityType::kSprite &&
+          entity_drag_position_) {
+        entity_drag_position_->x += mouse_delta.x / scale;
+        entity_drag_position_->y += mouse_delta.y / scale;
+        ImVec2 candidate = *entity_drag_position_;
+        if (unified_layout) {
+          candidate = ClampUnifiedEntityLocalPos(
+              editor_->overworld_, *editor_->dragged_entity_,
+              entity_drag_world_, editor_->DisplayedMapCount(), candidate, 16);
+        }
+        auto* sprite = static_cast<zelda3::Sprite*>(editor_->dragged_entity_);
+        auto draft = *sprite;
+        draft.set_x(static_cast<int>(candidate.x / 16) * 16);
+        draft.set_y(static_cast<int>(candidate.y / 16) * 16);
+        if ((draft.x() != sprite->x() || draft.y() != sprite->y()) &&
+            editor_->ValidateSpriteEdit(sprite, draft).ok())
+          *sprite = std::move(draft);
+      } else {
+        editor_->dragged_entity_->x_ += mouse_delta.x / scale;
+        editor_->dragged_entity_->y_ += mouse_delta.y / scale;
+        if (unified_layout) {
+          const int grid_size = editor_->dragged_entity_free_movement_ ? 8 : 16;
+          const ImVec2 clamped = ClampUnifiedEntityLocalPos(
+              editor_->overworld_, *editor_->dragged_entity_,
+              entity_drag_world_, editor_->DisplayedMapCount(),
+              ImVec2(static_cast<float>(editor_->dragged_entity_->x_),
+                     static_cast<float>(editor_->dragged_entity_->y_)),
+              grid_size);
+          editor_->dragged_entity_->x_ = static_cast<int>(clamped.x);
+          editor_->dragged_entity_->y_ = static_cast<int>(clamped.y);
+        }
+      }
+    }
+  }
+
+  // 3. End drag
+  if (editor_->is_dragging_entity_ &&
+      ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+    if (editor_->dragged_entity_ && entity_drag_moved_) {
+      float end_scale = canvas_rt.scale > 0.0f ? canvas_rt.scale : 1.0f;
+      if (editor_->dragged_entity_->entity_type_ ==
+              zelda3::GameEntity::EntityType::kSprite &&
+          entity_drag_origin_) {
+        auto* sprite = static_cast<zelda3::Sprite*>(editor_->dragged_entity_);
+        auto draft = *sprite;
+        if (unified_layout) {
+          const ImVec2 block_origin = layout.BlockOrigin(entity_drag_world_);
+          const ImGuiIO& io = ImGui::GetIO();
+          const ImVec2 raw_local(
+              (io.MousePos.x - canvas_rt.canvas_p0.x - canvas_rt.scrolling.x) /
+                      end_scale -
+                  block_origin.x,
+              (io.MousePos.y - canvas_rt.canvas_p0.y - canvas_rt.scrolling.y) /
+                      end_scale -
+                  block_origin.y);
+          const ImVec2 clamped = ClampUnifiedEntityLocalPos(
+              editor_->overworld_, *sprite, entity_drag_world_,
+              editor_->DisplayedMapCount(), raw_local, 16);
+          draft.set_x(static_cast<int>(clamped.x) / 16 * 16);
+          draft.set_y(static_cast<int>(clamped.y) / 16 * 16);
+        } else {
+          MoveEntityOnGrid(&draft, canvas_rt.canvas_p0, canvas_rt.scrolling,
+                           false, end_scale);
+        }
+        // Restore the preview origin, then commit one checked Undo action.
+        sprite->set_x(static_cast<int>(entity_drag_origin_->x));
+        sprite->set_y(static_cast<int>(entity_drag_origin_->y));
+        editor_->status_.Update(editor_->ApplySpriteEdit(sprite, draft));
+      } else {
+        if (unified_layout) {
+          const ImVec2 block_origin = layout.BlockOrigin(entity_drag_world_);
+          const ImGuiIO& io = ImGui::GetIO();
+          const int grid_size = editor_->dragged_entity_free_movement_ ? 8 : 16;
+          const ImVec2 raw_local(
+              (io.MousePos.x - canvas_rt.canvas_p0.x - canvas_rt.scrolling.x) /
+                      end_scale -
+                  block_origin.x,
+              (io.MousePos.y - canvas_rt.canvas_p0.y - canvas_rt.scrolling.y) /
+                      end_scale -
+                  block_origin.y);
+          const ImVec2 clamped = ClampUnifiedEntityLocalPos(
+              editor_->overworld_, *editor_->dragged_entity_,
+              entity_drag_world_, editor_->DisplayedMapCount(), raw_local,
+              grid_size);
+          editor_->dragged_entity_->set_x(static_cast<int>(clamped.x) /
+                                          grid_size * grid_size);
+          editor_->dragged_entity_->set_y(static_cast<int>(clamped.y) /
+                                          grid_size * grid_size);
+        } else {
+          MoveEntityOnGrid(editor_->dragged_entity_, canvas_rt.canvas_p0,
+                           canvas_rt.scrolling,
+                           editor_->dragged_entity_free_movement_, end_scale);
+        }
+        const int world_for_entity =
+            unified_layout ? entity_drag_world_ : active_world;
+        // Pass overworld context for proper area size and parent resolution
+        int target_map = OverworldCanvasLayout::MapIdFromLocal(
+            world_for_entity, editor_->dragged_entity_->x_ / 512,
+            editor_->dragged_entity_->y_ / 512);
+        if (target_map >= 0 && target_map < editor_->DisplayedMapCount()) {
+          if (const auto* map = editor_->overworld_.overworld_map(target_map);
+              map != nullptr && map->parent() != 0xFF &&
+              editor_->overworld_.overworld_map(map->parent()) != nullptr) {
+            target_map = map->parent();
+          }
+          editor_->dragged_entity_->UpdateMapProperties(target_map,
+                                                        &editor_->overworld_);
+        } else {
+          editor_->dragged_entity_->UpdateMapProperties(
+              EntityMapId(*editor_->dragged_entity_), &editor_->overworld_);
+        }
+        bool endpoint_drag = false;
+        if (entity_drag_entrance_ &&
+            editor_->dragged_entity_->entity_type_ ==
+                zelda3::GameEntity::EntityType::kEntrance) {
+          auto* entrance =
+              static_cast<zelda3::OverworldEntrance*>(editor_->dragged_entity_);
+          const auto after = *entrance;
+          *entrance = *entity_drag_entrance_;
+          editor_->status_.Update(editor_->ApplyEntranceEdit(entrance, after));
+          endpoint_drag = true;
+        } else if (entity_drag_exit_ &&
+                   editor_->dragged_entity_->entity_type_ ==
+                       zelda3::GameEntity::EntityType::kExit) {
+          auto* exit =
+              static_cast<zelda3::OverworldExit*>(editor_->dragged_entity_);
+          const auto after = *exit;
+          *exit = *entity_drag_exit_;
+          editor_->status_.Update(editor_->ApplyExitEdit(exit, after));
+          endpoint_drag = true;
+        } else if (editor_->drag_item_snapshot_) {
+          // No-op if the item ended where it started.
+          editor_->PushItemUndoAction(std::move(*editor_->drag_item_snapshot_),
+                                      "Move overworld item");
+        }
+        // Entrance and exit release goes through Apply*Edit, which records
+        // one Undo step and marks the ROM dirty only when the row changes.
+        if (!endpoint_drag && editor_->rom_)
+          editor_->rom_->set_dirty(true);
+      }
+    }
+    editor_->drag_item_snapshot_.reset();
+    editor_->is_dragging_entity_ = false;
+    editor_->dragged_entity_ = nullptr;
+    editor_->dragged_entity_free_movement_ = false;
+    CancelEntityDrag();
+  }
+  return editor_->is_dragging_entity_;
+}
+
+void OverworldCanvasRenderer::DrawSplitOverworldCanvas() {
+  if (!editor_) {
+    return;
+  }
+  editor_->SyncSplitCanvasSettings();
+
+  const auto& split_view = editor_->split_view();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 active_col = theme.agent.status_active;
+
+  // Top split-view preset & zoom-link bar.
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 3.0f));
+  {
+    const bool lw_sw = split_view.IsLightSpecialPreset();
+    if (lw_sw) {
+      ImGui::PushStyleColor(ImGuiCol_Button, active_col);
+    }
+    if (ImGui::Button("LW | SW")) {
+      editor_->ApplySplitPresetLightSpecial();
+    }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "OverworldSplitView/button:PresetLwSw", "button", ImGui::GetItemID());
+    if (lw_sw) {
+      ImGui::PopStyleColor();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Set Left = Light World, Right = Special World");
+    }
+
+    ImGui::SameLine();
+    const bool dw_sw = split_view.IsDarkSpecialPreset();
+    if (dw_sw) {
+      ImGui::PushStyleColor(ImGuiCol_Button, active_col);
+    }
+    if (ImGui::Button("DW | SW")) {
+      editor_->ApplySplitPresetDarkSpecial();
+    }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "OverworldSplitView/button:PresetDwSw", "button", ImGui::GetItemID());
+    if (dw_sw) {
+      ImGui::PopStyleColor();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Set Left = Dark World, Right = Special World");
+    }
+
+    ImGui::SameLine();
+    bool link_zoom = split_view.link_zoom();
+    if (ImGui::Checkbox("Link Zoom", &link_zoom)) {
+      editor_->SetSplitLinkZoom(link_zoom);
+    }
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "OverworldSplitView/toggle:LinkZoom", "checkbox", ImGui::GetItemID());
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Keep Left and Right zoom percentages synchronized while zooming");
+    }
+
+    static constexpr const char* kWorldShortNames[3] = {"LW", "DW", "SW"};
+    const auto active = split_view.active_pane();
+    const auto& active_state = split_view.pane(active);
+    const char* pane_name =
+        active == OverworldSplitPane::kLeft ? "Left" : "Right";
+    const int world_idx = std::clamp(active_state.world, 0, 2);
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    ImGui::TextColored(active_col, "Active: %s (%s $%02X)", pane_name,
+                       kWorldShortNames[world_idx], active_state.map_id);
+  }
+  ImGui::PopStyleVar();
+
+  const ImVec2 avail = ImGui::GetContentRegionAvail();
+  constexpr float kSplitterWidth = 6.0f;
+  constexpr float kMinPaneWidth = 180.0f;
+  const float avail_w = std::max(1.0f, avail.x);
+  const float avail_h = std::max(120.0f, avail.y);
+  const float usable_w = std::max(2.0f, avail_w - kSplitterWidth);
+  float left_w = std::floor(usable_w * split_view.split_ratio());
+  if (usable_w >= kMinPaneWidth * 2.0f) {
+    left_w = std::clamp(left_w, kMinPaneWidth, usable_w - kMinPaneWidth);
+  } else {
+    left_w = std::floor(usable_w * 0.5f);
+  }
+  const float right_w = std::max(1.0f, usable_w - left_w);
+
+  zelda3::GameEntity* left_hovered = nullptr;
+  bool left_has_hover = false;
+  zelda3::GameEntity* right_hovered = nullptr;
+  bool right_has_hover = false;
+
+  DrawSplitPane(0, ImVec2(left_w, avail_h), &left_has_hover, &left_hovered);
+
+  ImGui::SameLine(0.0f, 0.0f);
+  const ImVec2 splitter_pos = ImGui::GetCursorScreenPos();
+  ImGui::InvisibleButton("##OwSplitSplitter", ImVec2(kSplitterWidth, avail_h));
+  gui::WidgetIdRegistry::Instance().RegisterWidget(
+      "OverworldSplitView/splitter:Main", "splitter", ImGui::GetItemID());
+  const bool splitter_hovered = ImGui::IsItemHovered();
+  const bool splitter_active = ImGui::IsItemActive();
+  if (splitter_hovered || splitter_active) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+  }
+  if (splitter_active && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+    const float delta = ImGui::GetIO().MouseDelta.x;
+    if (delta != 0.0f && usable_w > 0.0f) {
+      editor_->mutable_split_view().SetSplitRatio((left_w + delta) / usable_w);
+    }
+  }
+  if (splitter_hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+    editor_->mutable_split_view().SetSplitRatio(kDefaultSplitViewRatio);
+  }
+  if (splitter_hovered) {
+    ImGui::SetTooltip("Drag to resize panes (double-click to reset 50/50)");
+  }
+  {
+    ImDrawList* draw_list = ImGui::GetWindowDrawList();
+    const ImU32 bar_col =
+        ImGui::GetColorU32(splitter_active    ? ImGuiCol_SeparatorActive
+                           : splitter_hovered ? ImGuiCol_SeparatorHovered
+                                              : ImGuiCol_Separator);
+    const float mid_x = std::floor(splitter_pos.x + kSplitterWidth * 0.5f);
+    draw_list->AddLine(ImVec2(mid_x, splitter_pos.y + 4.0f),
+                       ImVec2(mid_x, splitter_pos.y + avail_h - 4.0f), bar_col,
+                       splitter_hovered || splitter_active ? 3.0f : 1.5f);
+  }
+
+  ImGui::SameLine(0.0f, 0.0f);
+  DrawSplitPane(1, ImVec2(right_w, avail_h), &right_has_hover, &right_hovered);
+
+  // Restore shared editor selection and overlay targets to the active pane.
+  const auto active_pane = editor_->split_view_.active_pane();
+  const size_t active_idx = active_pane == OverworldSplitPane::kLeft ? 0u : 1u;
+  const auto& active_state = editor_->split_view_.pane(active_pane);
+  editor_->current_world_ = active_state.world;
+  editor_->current_map_ = active_state.map_id;
+  editor_->current_parent_ = editor_->split_pane_parents_[active_idx];
+  if (editor_->overworld_.is_loaded() &&
+      !editor_->IsProjectTerrainMap(editor_->current_map_)) {
+    editor_->overworld_.set_current_world(editor_->current_world_);
+    editor_->overworld_.set_current_map(editor_->current_map_);
+  }
+  if (editor_->tile_painting_) {
+    editor_->tile_painting_->SetTargetContext(
+        &editor_->split_pane_canvas(active_pane),
+        &editor_->mutable_split_view().mutable_pane(active_pane).world,
+        &editor_->mutable_split_view().mutable_pane(active_pane).map_id,
+        /*transfer_selection=*/false);
+  }
+  if (editor_->entity_renderer_) {
+    editor_->entity_renderer_->SetCanvas(
+        &editor_->split_pane_canvas(active_pane));
+    if (editor_->split_right_canvas_.IsMouseHovering() && right_has_hover) {
+      editor_->entity_renderer_->SetHoveredEntity(right_hovered);
+    } else if (editor_->split_left_canvas_.IsMouseHovering() &&
+               left_has_hover) {
+      editor_->entity_renderer_->SetHoveredEntity(left_hovered);
+    } else {
+      editor_->entity_renderer_->ResetHoveredEntity();
+    }
+  }
+  if (editor_->split_left_canvas_.IsMouseHovering()) {
+    editor_->hovered_map_ =
+        editor_->split_pane_hovered_map(OverworldSplitPane::kLeft);
+  } else if (editor_->split_right_canvas_.IsMouseHovering()) {
+    editor_->hovered_map_ =
+        editor_->split_pane_hovered_map(OverworldSplitPane::kRight);
+  } else {
+    editor_->hovered_map_ = -1;
+  }
+  if (!editor_->is_dragging_entity_) {
+    split_entity_drag_pane_.reset();
+  }
+  if (editor_->tile_painting_ && !editor_->tile_painting_->HasActiveGesture() &&
+      !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    split_tile_gesture_pane_.reset();
+  }
+}
+
+void OverworldCanvasRenderer::DrawSplitPane(
+    int pane_index, const ImVec2& pane_size, bool* out_hovered_entity_valid,
+    zelda3::GameEntity** out_hovered_entity) {
+  if (out_hovered_entity_valid) {
+    *out_hovered_entity_valid = false;
+  }
+  if (out_hovered_entity) {
+    *out_hovered_entity = nullptr;
+  }
+  if (!editor_) {
+    return;
+  }
+
+  const auto pane =
+      pane_index == 0 ? OverworldSplitPane::kLeft : OverworldSplitPane::kRight;
+  const size_t idx = static_cast<size_t>(pane_index);
+  auto& pane_canvas = editor_->split_pane_canvas(pane);
+  auto* pane_nav = editor_->split_pane_nav(pane);
+  auto& pane_state = editor_->mutable_split_view().mutable_pane(pane);
+  const bool is_active = editor_->split_view_.active_pane() == pane;
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 active_col = theme.agent.status_active;
+
+  ImGui::PushID(pane_index);
+  ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, is_active ? 2.0f : 1.0f);
+  ImGui::PushStyleColor(
+      ImGuiCol_Border,
+      is_active ? active_col : ImGui::GetStyleColorVec4(ImGuiCol_Border));
+  const char* child_id =
+      pane == OverworldSplitPane::kLeft ? "##OwSplitLeft" : "##OwSplitRight";
+
+  if (ImGui::BeginChild(
+          child_id, pane_size, ImGuiChildFlags_Borders,
+          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+    // Compact 1-line per-pane header (focus badge + LW/DW/SW + zoom controls).
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5.0f, 2.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f));
+
+    if (is_active) {
+      ImGui::TextColored(
+          active_col, "%s",
+          pane == OverworldSplitPane::kLeft ? "[Left]" : "[Right]");
+    } else {
+      ImGui::TextDisabled("%s",
+                          pane == OverworldSplitPane::kLeft ? "Left" : "Right");
+    }
+    if (ImGui::IsItemHovered() &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+      editor_->ActivateSplitPane(pane);
+    }
+
+    static constexpr const char* kWorldShort[3] = {"LW", "DW", "SW"};
+    static constexpr const char* kWorldFull[3] = {
+        "Light World ($00-$3F)",
+        "Dark World ($40-$7F)",
+        "Special World ($80+)",
+    };
+    const int displayed_count = editor_->DisplayedMapCount();
+    for (int w = 0; w < kOverworldWorldCount; ++w) {
+      ImGui::SameLine();
+      const bool available =
+          OverworldCanvasLayout::WorldStartMap(w) < displayed_count;
+      const bool selected = pane_state.world == w;
+      ImGui::BeginDisabled(!available);
+      if (selected) {
+        ImGui::PushStyleColor(ImGuiCol_Button, active_col);
+      }
+      if (ImGui::Button(kWorldShort[w])) {
+        editor_->ActivateSplitPane(pane);
+        editor_->SwitchSplitPaneWorld(pane, w, /*center=*/true);
+      }
+      if (selected) {
+        ImGui::PopStyleColor();
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", kWorldFull[w]);
+      }
+      ImGui::EndDisabled();
+    }
+
+    ImGui::SameLine();
+    ImGui::TextDisabled("$%02X", pane_state.map_id);
+
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    if (ImGui::Button("-")) {
+      editor_->ActivateSplitPane(pane);
+      editor_->ZoomOutSplitPane(pane);
+    }
+    ImGui::SameLine();
+    const int zoom_pct =
+        static_cast<int>(std::round(pane_canvas.global_scale() * 100.0f));
+    const std::string zoom_label = absl::StrFormat("%d%%", zoom_pct);
+    if (ImGui::Button(zoom_label.c_str())) {
+      editor_->ActivateSplitPane(pane);
+      editor_->ResetSplitPaneView(pane);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Reset pane zoom to 100%%");
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("+")) {
+      editor_->ActivateSplitPane(pane);
+      editor_->ZoomInSplitPane(pane);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Fit")) {
+      editor_->ActivateSplitPane(pane);
+      editor_->ZoomFitSplitPane(pane);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Center")) {
+      editor_->ActivateSplitPane(pane);
+      editor_->CenterSplitPane(pane);
+    }
+
+    ImGui::PopStyleVar(2);
+
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_None) &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+      editor_->ActivateSplitPane(pane);
+    }
+
+    // Configure pane frame options using single-world 4096x4096 coordinates.
+    const OverworldCanvasLayout single_layout(
+        OverworldCanvasLayoutMode::kSingleWorld,
+        editor_->unified_world_visibility_);
+    const OverworldCanvasLayout split_layout(
+        OverworldCanvasLayoutMode::kSplitView,
+        editor_->unified_world_visibility_);
+
+    gui::CanvasFrameOptions frame_opts;
+    frame_opts.canvas_size = single_layout.CanvasSize();
+    frame_opts.draw_grid = true;
+    frame_opts.draw_context_menu = true;
+    frame_opts.draw_overlay = true;
+    frame_opts.render_popups = true;
+    frame_opts.use_child_window = false;
+
+    const float zoom_before = pane_canvas.global_scale();
+    gui::BeginNoPadding();
+    if (pane_nav) {
+      pane_nav->BeginCanvasViewport();
+    }
+    ImGui::BeginChild(ImGui::GetID(reinterpret_cast<void*>(
+                          static_cast<intptr_t>(101 + pane_index))),
+                      ImGui::GetContentRegionAvail(), ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_AlwaysVerticalScrollbar |
+                          ImGuiWindowFlags_AlwaysHorizontalScrollbar |
+                          ImGuiWindowFlags_NoScrollWithMouse);
+    pane_canvas.set_scrolling(ImVec2(0, 0));
+    auto canvas_rt = gui::BeginCanvas(pane_canvas, frame_opts);
+    gui::EndNoPadding();
+    if (pane_nav) {
+      pane_nav->EndCanvasViewport(canvas_rt.hovered);
+    }
+
+    if (canvas_rt.hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+                              ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                              ImGui::IsMouseClicked(ImGuiMouseButton_Middle))) {
+      if (editor_->split_view_.active_pane() != pane) {
+        editor_->ActivateSplitPane(pane);
+      }
+    }
+
+    // Temporarily scope OverworldEditor world/map fields for pane renderers.
+    const int saved_world = editor_->current_world_;
+    const int saved_map = editor_->current_map_;
+    const int saved_parent = editor_->current_parent_;
+    const int saved_hovered = editor_->hovered_map_;
+    editor_->current_world_ = pane_state.world;
+    editor_->current_map_ = pane_state.map_id;
+    editor_->current_parent_ = editor_->split_pane_parents_[idx];
+    editor_->hovered_map_ = editor_->split_pane_hovered_maps_[idx];
+
+    if (editor_->overworld_.is_loaded()) {
+      DrawOverworldMapsForCanvas(pane_canvas, single_layout, pane_state.world);
+      if (pane_nav) {
+        editor_->status_ = pane_nav->CheckForCurrentMap();
+      }
+      if (std::abs(pane_canvas.global_scale() - zoom_before) > 1e-4f) {
+        editor_->SyncSplitZoomFromPane(pane);
+      }
+
+      gui::TileDragPayload tile_drop;
+      if (canvas_rt.hovered && gui::AcceptTileDrop(&tile_drop)) {
+        editor_->ActivateSplitPane(pane);
+        editor_->RequestTile16Selection(tile_drop.tile_id);
+        editor_->SetEditingMode(EditingMode::DRAW_TILE);
+      }
+
+      const bool placing_project_entity =
+          editor_->lyra_canvas_.entity_placement_active();
+      if (pane_state.world == 2 && editor_->lyra_canvas_.loaded()) {
+        const auto assets = editor_->lyra_canvas_.PrepareMapAssets(
+            editor_->overworld_, editor_->game_state_);
+        if (!assets.ok())
+          editor_->status_ = assets;
+        editor_->lyra_canvas_.DrawSpecialWorld(canvas_rt,
+                                               single_layout.LyraTailOrigin());
+        if (editor_->show_entities_) {
+          editor_->lyra_canvas_.DrawEntities(
+              canvas_rt, pane_state.world, editor_->game_state_, single_layout);
+          if (canvas_rt.hovered) {
+            editor_->lyra_canvas_.HandleEntityInput(
+                canvas_rt, pane_state.world, editor_->overworld_,
+                editor_->undo_manager_, single_layout);
+          }
+        }
+        if (editor_->IsProjectTerrainMap(pane_state.map_id)) {
+          const ImVec2 outline_origin =
+              single_layout.MapOrigin(pane_state.map_id);
+          pane_canvas.DrawOutline(static_cast<int>(outline_origin.x),
+                                  static_cast<int>(outline_origin.y),
+                                  kOverworldMapSize, kOverworldMapSize);
+        }
+      } else if (pane_state.world != 2 && editor_->lyra_canvas_.loaded() &&
+                 editor_->show_entities_) {
+        editor_->lyra_canvas_.DrawEntities(canvas_rt, pane_state.world,
+                                           editor_->game_state_, single_layout);
+        if (canvas_rt.hovered) {
+          editor_->lyra_canvas_.HandleEntityInput(
+              canvas_rt, pane_state.world, editor_->overworld_,
+              editor_->undo_manager_, single_layout);
+        }
+      }
+
+      DrawTile16PlacementHighlightsForCanvas(pane_canvas, single_layout,
+                                             pane_state.world);
+
+      const bool tile_tool = !placing_project_entity &&
+                             (editor_->current_mode == EditingMode::DRAW_TILE ||
+                              editor_->current_mode == EditingMode::FILL_TILE);
+      const bool owns_tile_pane =
+          split_tile_gesture_pane_.has_value()
+              ? (*split_tile_gesture_pane_ == pane_index)
+              : canvas_rt.hovered;
+      if (editor_->tile_painting_ &&
+          (owns_tile_pane || (!split_tile_gesture_pane_.has_value() &&
+                              !editor_->split_left_canvas_.IsMouseHovering() &&
+                              !editor_->split_right_canvas_.IsMouseHovering() &&
+                              editor_->split_view_.active_pane() == pane))) {
+        editor_->tile_painting_->SetTargetContext(
+            &pane_canvas, &pane_state.world, &pane_state.map_id,
+            /*transfer_selection=*/false);
+      }
+      if (!tile_tool && editor_->tile_painting_ && pane_index == 0 &&
+          !split_tile_gesture_pane_.has_value()) {
+        editor_->tile_painting_->SuspendCanvasGestures();
+      }
+      editor_->DrawLiveProposalGhost();
+
+      if (editor_->entity_renderer_ && editor_->show_entities_) {
+        editor_->entity_renderer_->SetCanvas(&pane_canvas);
+        editor_->entity_renderer_->DrawAllEntities(
+            canvas_rt, split_layout, pane_state.world, editor_->game_state_);
+        if (canvas_rt.hovered) {
+          FilterHoveredEntityByMode();
+          DrawEntityHoverTooltipForCanvas(pane_canvas);
+          if (out_hovered_entity_valid) {
+            *out_hovered_entity_valid = true;
+          }
+          if (out_hovered_entity) {
+            *out_hovered_entity = editor_->entity_renderer_->hovered_entity();
+          }
+        }
+      } else if (editor_->entity_renderer_) {
+        editor_->entity_renderer_->ResetHoveredEntity();
+      }
+
+      if (editor_->collision_overlay_ &&
+          editor_->collision_overlay_->visible()) {
+        editor_->collision_overlay_->Draw(canvas_rt, split_layout,
+                                          pane_state.world, pane_state.map_id,
+                                          editor_->overworld_, editor_->rom_);
+      }
+
+      bool flight_path_consumed_input = false;
+      if (editor_->flight_path_overlay_ &&
+          editor_->flight_path_overlay_->visible()) {
+        editor_->flight_path_overlay_->SyncWithProject(
+            editor_->dependencies_.project);
+        const bool allow_flight_drag =
+            (canvas_rt.hovered ||
+             editor_->flight_path_overlay_->IsCapturingPointer()) &&
+            !placing_project_entity && !editor_->is_dragging_entity_;
+        flight_path_consumed_input =
+            editor_->flight_path_overlay_->DrawAndInteract(
+                canvas_rt, split_layout, pane_state.world, editor_->overworld_,
+                allow_flight_drag);
+      }
+
+      if (canvas_rt.hovered && pane_nav) {
+        pane_nav->HandleMapInteraction();
+      }
+
+      if (tile_tool && !flight_path_consumed_input && owns_tile_pane &&
+          editor_->tile_painting_) {
+        editor_->tile_painting_->SetTargetContext(
+            &pane_canvas, &pane_state.world, &pane_state.map_id,
+            /*transfer_selection=*/false);
+        editor_->CheckForOverworldEdits();
+        if (editor_->tile_painting_->HasActiveGesture()) {
+          split_tile_gesture_pane_ = pane_index;
+        } else if (split_tile_gesture_pane_ == pane_index &&
+                   !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+          split_tile_gesture_pane_.reset();
+        }
+      }
+
+      if (!placing_project_entity && !flight_path_consumed_input &&
+          ((canvas_rt.hovered && !split_entity_drag_pane_.has_value()) ||
+           split_entity_drag_pane_ == pane_index)) {
+        const bool was_dragging = editor_->is_dragging_entity_;
+        const bool still_dragging = HandleEntityDragInteraction(
+            canvas_rt, split_layout, pane_state.world, false);
+        if (!was_dragging && still_dragging) {
+          split_entity_drag_pane_ = pane_index;
+        }
+      }
+    }
+
+    if (editor_->split_view_.active_pane() != pane) {
+      editor_->current_world_ = saved_world;
+      editor_->current_map_ = saved_map;
+      editor_->current_parent_ = saved_parent;
+      editor_->hovered_map_ = saved_hovered;
+    }
+
+    gui::EndCanvas(pane_canvas, canvas_rt, frame_opts);
+    ImGui::EndChild();
+  }
+  ImGui::EndChild();
+  ImGui::PopStyleColor();
+  ImGui::PopStyleVar();
+  ImGui::PopID();
 }
 
 void OverworldCanvasRenderer::DrawUnifiedBlockChrome(
@@ -731,7 +1266,12 @@ void OverworldCanvasRenderer::DrawUnifiedBlockChrome(
 // drawn opaque, front overlays (fog, canopy, rain, curtains) at half alpha.
 void OverworldCanvasRenderer::DrawMapWithAreaLayers(int map_index, int map_x,
                                                     int map_y, float scale) {
-  auto& canvas = editor_->ow_map_canvas_;
+  DrawMapWithAreaLayersOnCanvas(editor_->ow_map_canvas_, map_index, map_x,
+                                map_y, scale);
+}
+
+void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
+    gui::Canvas& canvas, int map_index, int map_x, int map_y, float scale) {
   auto& bitmap = editor_->maps_bmp_[map_index];
   const float size = kOverworldMapSize * scale;
   const ImVec2 origin(canvas.zero_point().x + canvas.scrolling().x + map_x,
@@ -808,8 +1348,16 @@ OverworldCanvasRenderer::EnsureOverlayLayer(int map_index) {
 }
 
 void OverworldCanvasRenderer::DrawOverworldMaps() {
+  DrawOverworldMapsForCanvas(editor_->ow_map_canvas_,
+                             editor_->GetCanvasLayout(),
+                             editor_->current_world_);
+}
+
+void OverworldCanvasRenderer::DrawOverworldMapsForCanvas(
+    gui::Canvas& canvas, const OverworldCanvasLayout& layout,
+    int active_world) {
   // Get the current zoom scale for positioning and sizing
-  float scale = editor_->ow_map_canvas_.global_scale();
+  float scale = canvas.global_scale();
   if (scale <= 0.0f)
     scale = 1.0f;
 
@@ -819,20 +1367,17 @@ void OverworldCanvasRenderer::DrawOverworldMaps() {
   // all three worlds.
   constexpr int kMaxMapBuildsPerFrame = 4;
   int builds_this_frame = 0;
-  const OverworldCanvasLayout layout = editor_->GetCanvasLayout();
   const bool unified_layout = layout.IsUnified();
   const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
   const ImVec2 clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
-  const ImVec2 canvas_origin(editor_->ow_map_canvas_.zero_point().x +
-                                 editor_->ow_map_canvas_.scrolling().x,
-                             editor_->ow_map_canvas_.zero_point().y +
-                                 editor_->ow_map_canvas_.scrolling().y);
+  const ImVec2 canvas_origin(canvas.zero_point().x + canvas.scrolling().x,
+                             canvas.zero_point().y + canvas.scrolling().y);
   const float map_extent = kOverworldMapSize * scale;
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImU32 empty_fill = ImGui::GetColorU32(theme.editor_background);
   const ImU32 empty_border = ImGui::GetColorU32(ImGuiCol_Border);
 
-  const int first_world = unified_layout ? 0 : editor_->current_world_;
+  const int first_world = unified_layout ? 0 : active_world;
   const int end_world = unified_layout ? kOverworldWorldCount : first_world + 1;
 
   for (int world = first_world; world < end_world; ++world) {
@@ -884,7 +1429,7 @@ void OverworldCanvasRenderer::DrawOverworldMaps() {
                       editor_->maps_bmp_[world_index].is_active();
 
       if (can_draw) {
-        DrawMapWithAreaLayers(world_index, map_x, map_y, scale);
+        DrawMapWithAreaLayersOnCanvas(canvas, world_index, map_x, map_y, scale);
       } else {
         // Draw a placeholder for maps that haven't loaded yet
         ImDrawList* draw_list = ImGui::GetWindowDrawList();
@@ -916,20 +1461,25 @@ void OverworldCanvasRenderer::DrawOverworldMaps() {
 }
 
 void OverworldCanvasRenderer::DrawTile16PlacementHighlights() {
+  DrawTile16PlacementHighlightsForCanvas(editor_->ow_map_canvas_,
+                                         editor_->GetCanvasLayout(),
+                                         editor_->current_world_);
+}
+
+void OverworldCanvasRenderer::DrawTile16PlacementHighlightsForCanvas(
+    const gui::Canvas& canvas, const OverworldCanvasLayout& layout,
+    int active_world) {
   if (!highlight_tile16_uses_) {
     return;
   }
-  float scale = editor_->ow_map_canvas_.global_scale();
+  float scale = canvas.global_scale();
   if (scale <= 0.0f)
     scale = 1.0f;
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   const ImVec2 clip_min = draw_list->GetClipRectMin();
   const ImVec2 clip_max = draw_list->GetClipRectMax();
-  const ImVec2 canvas_origin(editor_->ow_map_canvas_.zero_point().x +
-                                 editor_->ow_map_canvas_.scrolling().x,
-                             editor_->ow_map_canvas_.zero_point().y +
-                                 editor_->ow_map_canvas_.scrolling().y);
-  const OverworldCanvasLayout layout = editor_->GetCanvasLayout();
+  const ImVec2 canvas_origin(canvas.zero_point().x + canvas.scrolling().x,
+                             canvas.zero_point().y + canvas.scrolling().y);
   const bool unified_layout = layout.IsUnified();
   const float map_extent = kOverworldMapSize * scale;
   const float cell = 16.0f * scale;
@@ -937,7 +1487,7 @@ void OverworldCanvasRenderer::DrawTile16PlacementHighlights() {
                          ? editor_->lyra_canvas_.document()
                          : nullptr;
   const int tile_id = editor_->current_tile16_;
-  const int first_world = unified_layout ? 0 : editor_->current_world_;
+  const int first_world = unified_layout ? 0 : active_world;
   const int end_world = unified_layout ? kOverworldWorldCount : first_world + 1;
 
   for (int world = first_world; world < end_world; ++world) {
@@ -2111,8 +2661,12 @@ void OverworldCanvasRenderer::FilterHoveredEntityByMode() {
 }
 
 void OverworldCanvasRenderer::DrawEntityHoverTooltip() {
-  if (!editor_->entity_renderer_ ||
-      !editor_->ow_map_canvas_.IsMouseHovering()) {
+  DrawEntityHoverTooltipForCanvas(editor_->ow_map_canvas_);
+}
+
+void OverworldCanvasRenderer::DrawEntityHoverTooltipForCanvas(
+    const gui::Canvas& canvas) {
+  if (!editor_->entity_renderer_ || !canvas.IsMouseHovering()) {
     return;
   }
   const auto* entity = editor_->entity_renderer_->hovered_entity();
@@ -2191,15 +2745,22 @@ void OverworldCanvasRenderer::DrawMapProperties() {
   if (editor_->sidebar_) {
     // Update live hover only while the canvas owns the cursor. Leaving the
     // canvas must not clear the last valid selection (sidebar Pin needs it).
+    const auto& hover_canvas = editor_->HoverOrActiveCanvas();
     if (editor_->tile_painting_ && editor_->overworld_.is_loaded() &&
-        editor_->ow_map_canvas_.IsMouseHovering()) {
-      const float scale = editor_->ow_map_canvas_.global_scale() > 0.0f
-                              ? editor_->ow_map_canvas_.global_scale()
+        hover_canvas.IsMouseHovering()) {
+      const float scale = hover_canvas.global_scale() > 0.0f
+                              ? hover_canvas.global_scale()
                               : 1.0f;
-      const ImVec2 mouse = editor_->ow_map_canvas_.hover_mouse_pos();
+      const ImVec2 mouse = hover_canvas.hover_mouse_pos();
       const ImVec2 canvas_pt(mouse.x / scale, mouse.y / scale);
-      const auto wp = editor_->GetCanvasLayout().WorldLocalFromCanvas(
-          canvas_pt, editor_->current_world_);
+      OverworldCanvasLayout hover_layout = editor_->GetCanvasLayout();
+      if (hover_layout.IsSplitView()) {
+        hover_layout =
+            OverworldCanvasLayout(OverworldCanvasLayoutMode::kSingleWorld,
+                                  editor_->unified_world_visibility_);
+      }
+      const auto wp = hover_layout.WorldLocalFromCanvas(
+          canvas_pt, editor_->HoverOrActiveWorld());
       absl::StatusOr<cli::overworld::AreaTileLocation> location =
           absl::OutOfRangeError("Outside overworld canvas");
       if (wp) {

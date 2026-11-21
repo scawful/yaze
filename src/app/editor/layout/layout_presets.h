@@ -212,6 +212,7 @@ class LayoutPresets {
         "graphics.gfx_group_editor";
     static constexpr const char* kGraphicsPalettesetEditor =
         "graphics.paletteset_editor";
+    static constexpr const char* kGraphicsTradeChains = "graphics.trade_chains";
 
     // Palette cards (palette_editor.cc)
     static constexpr const char* kPaletteControlPanel = "palette.control_panel";

@@ -23,6 +23,7 @@
 #include "app/editor/graphics/pixel_editor_panel.h"
 #include "app/editor/graphics/polyhedral_editor_panel.h"
 #include "app/editor/graphics/sheet_browser_panel.h"
+#include "app/editor/graphics/trade_chain_panel.h"
 #include "app/editor/graphics/ui/image_import/image_import_view.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/editor/graphics/ui/usage/usage_preview_view.h"
@@ -127,11 +128,17 @@ class GraphicsEditor : public Editor {
   // Detached assets save independently of ROM sheet serialization settings.
   absl::Status SaveScratchAssets();
   bool HasPendingScratchChanges() const {
-    return scratch_view_ && scratch_view_->HasPendingChanges();
+    return (scratch_view_ && scratch_view_->HasPendingChanges()) ||
+           (trade_chain_panel_ && trade_chain_panel_->HasPendingChanges());
   }
   absl::Status OpenCustomSheetPage(const core::CustomGfxManifest& manifest,
                                    const core::CustomGfxAsset& asset,
                                    size_t page_index);
+  absl::Status OpenTradeIconInPixelEditor(const std::string& asset_id,
+                                          const std::string& icon_source,
+                                          size_t page_index);
+  absl::Status PreviewTradeSprite(int sprite_id, int subtype,
+                                  const std::string& asset_id);
   bool HasPendingSourceChanges() const;
   bool HasPendingRomGraphicsChanges() const;
   absl::Status PrepareProjectSave();
@@ -169,7 +176,8 @@ class GraphicsEditor : public Editor {
   bool HasPendingGraphicsChanges() const {
     return state_.HasUnsavedChanges() || state_.selection.is_floating ||
            (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke()) ||
-           (scratch_view_ && scratch_view_->HasPendingChanges());
+           (scratch_view_ && scratch_view_->HasPendingChanges()) ||
+           (trade_chain_panel_ && trade_chain_panel_->HasPendingChanges());
   }
 
   // Coordinated ROM save: Save() clears the modified-sheet set, so a failed
@@ -314,6 +322,7 @@ class GraphicsEditor : public Editor {
   usage_preview::LiveOverworldProvider overworld_usage_provider_;
   std::unique_ptr<UsagePreviewView> usage_preview_view_;
   std::unique_ptr<GraphicsScratchView> scratch_view_;
+  std::unique_ptr<TradeChainPanel> trade_chain_panel_;
 
   // --- Prototype Viewer (Super Donkey / Dev Format Imports) ---
   void DrawPrototypeViewer();

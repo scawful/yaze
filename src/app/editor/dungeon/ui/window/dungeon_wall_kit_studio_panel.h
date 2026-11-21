@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "app/editor/dungeon/dungeon_room_edit.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/system/session/background_command_task.h"
@@ -25,6 +26,7 @@ class Rom;
 namespace editor {
 
 class DungeonCanvasViewer;
+struct DungeonWallKitStudioPanelTestPeer;
 
 // Unified Dungeon Wall-Kit Preview, Pattern Manipulation, Kit Staging & Room
 // Integrity Studio panel:
@@ -45,6 +47,8 @@ class DungeonCanvasViewer;
 //     incoming staircase browser, pit/holewarp safety audit, and custom
 //     collision summary & overlay toggle.
 class DungeonWallKitStudioPanel : public WindowContent {
+  friend struct DungeonWallKitStudioPanelTestPeer;
+
  public:
   DungeonWallKitStudioPanel() = default;
 
@@ -94,17 +98,32 @@ class DungeonWallKitStudioPanel : public WindowContent {
   }
   void InvalidateAuditCache() { audit_dirty_ = true; }
 
+  absl::Status SaveWordsFile();
+  absl::Status RebuildProfiles();
+  absl::Status StageWallKit();
+  absl::StatusOr<std::optional<zelda3::DungeonStyleManifest::RoomAssignment>>
+  FindWallProfileRoomOwner(int room_id) const;
+  void PollBackgroundTask();
+  absl::Status WaitForBackgroundTask();
+
+  const zelda3::DungeonWallWordsFile& words_file() const { return words_file_; }
+  const std::string& pattern_status() const { return pattern_status_; }
+  bool pattern_status_is_error() const { return pattern_status_is_error_; }
+  const std::string& stage_status() const { return stage_status_; }
+  bool stage_status_is_error() const { return stage_status_is_error_; }
+  bool cli_task_active() const { return cli_task_active_; }
+
  private:
   void SyncProjectManifests(bool force = false);
   void LoadManifestPath(const std::filesystem::path& path);
   void LoadWordsFilePath(const std::filesystem::path& path);
+  std::vector<std::string> BuildStageTemplateIds() const;
   void RefreshRoomAudits();
   const zelda3::Room* LookupRoomForAudit(int room_id);
   void ApplyWallKitPreview(zelda3::Room& room,
                            zelda3::Room::WallKitPreviewMode mode,
                            uint8_t forced_profile_id);
   void ApplyLiveWordsPreview(zelda3::Room& room);
-  void PollBackgroundTask();
 
   void DrawWallKitTab(zelda3::Room& room);
   void DrawPatternEditorTab(zelda3::Room& room);

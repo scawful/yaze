@@ -79,12 +79,19 @@ class OverworldToolbar {
   std::function<void()> on_center_map;
   std::function<float()> get_zoom;
 
-  // Canvas layout mode (Single world vs Unified overview)
+  // Canvas layout mode (Single world, Unified overview, or Split View)
   std::function<OverworldCanvasLayoutMode()> get_layout_mode;
   std::function<void(OverworldCanvasLayoutMode)> on_set_layout_mode;
   // Unified-mode world chips. The set is a user preference, not project data.
   std::function<OverworldWorldVisibility()> get_unified_worlds;
   std::function<void(OverworldWorldVisibility)> on_set_unified_worlds;
+  // Split View presets & zoom linking (shown in View menu while in Split View).
+  std::function<void()> on_split_preset_lw_sw;
+  std::function<void()> on_split_preset_dw_sw;
+  std::function<bool()> is_split_lw_sw;
+  std::function<bool()> is_split_dw_sw;
+  std::function<bool()> is_split_link_zoom;
+  std::function<void()> on_toggle_split_link_zoom;
 
   // ROM version upgrade callback (vanilla ROMs only)
   std::function<void(int)> on_upgrade_rom_version;

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <thread>
 
 #include "absl/cleanup/cleanup.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
@@ -122,6 +123,89 @@ class GraphicsScratchFileTest : public ::testing::Test {
   std::string Read() {
     std::ifstream input(path_, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(input), {});
+  }
+  struct TwoPageCustomSheetFixture {
+    std::filesystem::path bin_path;
+    std::vector<uint8_t> page0_bytes;
+    std::vector<uint8_t> page1_bytes;
+    core::CustomGfxManifest manifest;
+  };
+  TwoPageCustomSheetFixture BuildTwoPageCustomSheetFixture(
+      const std::string& sync_command) {
+    const auto data_dir = folder_ / "Data/graphics/custom";
+    EXPECT_TRUE(std::filesystem::create_directories(data_dir) ||
+                std::filesystem::is_directory(data_dir));
+
+    GraphicsScratchAsset page0_src;
+    page0_src.name = "p0";
+    page0_src.bpp = 4;
+    page0_src.pixels[0] = 9;
+    GraphicsScratchAsset page1_src;
+    page1_src.name = "p1";
+    page1_src.bpp = 4;
+    page1_src.pixels[0] = 10;
+    auto enc0 = EncodeScratchBin(page0_src);
+    auto enc1 = EncodeScratchBin(page1_src);
+    EXPECT_TRUE(enc0.ok());
+    EXPECT_TRUE(enc1.ok());
+
+    const auto custom_bin = data_dir / "sprite_yaze_4bpp.bin";
+    {
+      std::ofstream out(custom_bin, std::ios::binary | std::ios::trunc);
+      out.write(reinterpret_cast<const char*>(enc0->data()), enc0->size());
+      out.write(reinterpret_cast<const char*>(enc1->data()), enc1->size());
+      EXPECT_TRUE(out.good());
+    }
+
+    std::string primary_pal(32, '\0');
+    primary_pal[18] = 0x1F;  // index 9 = $001F (red)
+    std::string alt_pal(32, '\0');
+    alt_pal[20] = static_cast<char>(0xE0);
+    alt_pal[21] = 0x03;  // index 10 = $03E0 (green)
+    alt_pal[24] = 0x00;
+    alt_pal[25] = 0x7C;  // index 12 = $7C00 (blue)
+    {
+      std::ofstream p0(data_dir / "primary.pal", std::ios::binary);
+      p0.write(primary_pal.data(), primary_pal.size());
+      std::ofstream p1(data_dir / "alt.pal", std::ios::binary);
+      p1.write(alt_pal.data(), alt_pal.size());
+    }
+
+    const nlohmann::json manifest_json = {
+        {"schema_version", 2},
+        {"assets",
+         {{{"id", "demo_sprite"},
+           {"label", "Demo Sprite"},
+           {"category", "NPCs"},
+           {"yaze_4bpp_bin", "Data/graphics/custom/sprite_yaze_4bpp.bin"},
+           {"yaze_pal", "Data/graphics/custom/primary.pal"},
+           {"companion_pals", {{"alt", "Data/graphics/custom/alt.pal"}}},
+           {"tile_layout",
+            {{"sheet_width", 128},
+             {"sheet_height", 64},
+             {"pages",
+              {{{"offset", 0},
+                {"hex", "0x0000"},
+                {"palette", "primary"},
+                {"label", "Page 0"}},
+               {{"offset", 2048},
+                {"hex", "0x0800"},
+                {"palette", "alt"},
+                {"label", "Page 1"}}}}}},
+           {"guardrails",
+            {{"allowed_indices", {0, 9, 10, 11, 12, 13, 14, 15}}}},
+           {"sync_command", sync_command}}}}};
+
+    auto parsed = core::CustomGfxManifest::Parse(
+        manifest_json.dump(), folder_ / "Data/graphics/manifest.json", folder_);
+    EXPECT_TRUE(parsed.ok()) << parsed.status();
+    return TwoPageCustomSheetFixture{custom_bin, std::move(*enc0),
+                                     std::move(*enc1), std::move(*parsed)};
+  }
+  static std::vector<uint8_t> ReadBinaryFile(
+      const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {});
   }
   std::filesystem::path folder_, path_, bin_;
   GraphicsEditorState state_;
@@ -508,6 +592,160 @@ TEST_F(GraphicsScratchFileTest,
   ASSERT_TRUE(history_.Undo().ok());
   EXPECT_EQ(view.AssetById(id1)->pixels[1 * 128 + 5], 14);
   EXPECT_EQ(view.AssetById(id1)->pixels[1 * 128 + 6], 0);
+}
+
+TEST_F(GraphicsScratchFileTest,
+       FailedSaveAndSyncRestoresPriorBinAndPreservesDirtyState) {
+  auto fixture = BuildTwoPageCustomSheetFixture(
+      "python3 -c \"import sys; print('sync rejected invalid tile'); "
+      "sys.exit(2)\"");
+  const auto initial_bin = ReadBinaryFile(fixture.bin_path);
+  ASSERT_EQ(initial_bin.size(), 4096u);
+
+  GraphicsScratchView view(&state_, &history_, path_.string());
+  int callback_count = 0;
+  view.SetCustomSheetSavedCallback(
+      [&](const std::string&, size_t) { ++callback_count; });
+  ASSERT_TRUE(
+      view.OpenCustomSheetPage(fixture.manifest, fixture.manifest.assets[0], 1)
+          .ok());
+  const uint64_t asset_id = view.selected_id();
+  EXPECT_FALSE(view.IsAssetDirty(asset_id));
+  EXPECT_FALSE(view.HasPendingChanges());
+
+  ASSERT_TRUE(view.PaintSelectedPixel(0, 0, 12).ok());
+  EXPECT_TRUE(view.IsAssetDirty(asset_id));
+  EXPECT_TRUE(view.HasPendingChanges());
+
+  ASSERT_TRUE(view.SaveAndSyncSelected().ok());
+  const auto sync_status = view.WaitForSync();
+  EXPECT_FALSE(sync_status.ok());
+
+  // Target BIN must be rolled back byte-for-byte on failure.
+  EXPECT_EQ(ReadBinaryFile(fixture.bin_path), initial_bin);
+
+  // Asset must remain marked dirty with unsaved baseline preserved, error
+  // surfaced cleanly, and preview cache callback must NOT have fired.
+  EXPECT_TRUE(view.IsAssetDirty(asset_id));
+  EXPECT_TRUE(view.HasPendingChanges());
+  EXPECT_EQ(callback_count, 0);
+  EXPECT_NE(view.last_sync_error().find("sync rejected invalid tile"),
+            std::string::npos);
+  const auto* saved_asset = view.AssetById(asset_id);
+  ASSERT_NE(saved_asset, nullptr);
+  EXPECT_EQ(saved_asset->original_chunk, fixture.page1_bytes);
+  EXPECT_EQ(saved_asset->pixels[0], 12);
+
+  // Rebinding the asset to a fixed sync command retains the unsaved pixel edit
+  // and lets a retry succeed cleanly against the rolled-back BIN.
+  auto passing_fixture = BuildTwoPageCustomSheetFixture(
+      "python3 -c \"import pathlib; "
+      "pathlib.Path('retry_ok.txt').write_text('{id}')\"");
+  ASSERT_TRUE(view.OpenCustomSheetPage(passing_fixture.manifest,
+                                       passing_fixture.manifest.assets[0], 1)
+                  .ok());
+  EXPECT_EQ(view.selected_id(), asset_id);
+  EXPECT_EQ(view.AssetById(asset_id)->pixels[0], 12);
+  EXPECT_TRUE(view.IsAssetDirty(asset_id));
+
+  ASSERT_TRUE(view.SaveAndSyncSelected().ok());
+  ASSERT_TRUE(view.WaitForSync().ok());
+  EXPECT_EQ(callback_count, 1);
+  EXPECT_FALSE(view.IsAssetDirty(asset_id));
+  EXPECT_FALSE(view.HasPendingChanges());
+  EXPECT_TRUE(std::filesystem::exists(folder_ / "retry_ok.txt"));
+}
+
+TEST_F(GraphicsScratchFileTest,
+       CanceledSaveAndSyncRestoresPriorBinAndPreservesDirtyState) {
+  auto fixture = BuildTwoPageCustomSheetFixture(
+      "python3 -c \"import pathlib, time; "
+      "pathlib.Path('sync_started.txt').write_text('1'); time.sleep(5)\"");
+  const auto initial_bin = ReadBinaryFile(fixture.bin_path);
+  ASSERT_EQ(initial_bin.size(), 4096u);
+
+  GraphicsScratchView view(&state_, &history_, path_.string());
+  int callback_count = 0;
+  view.SetCustomSheetSavedCallback(
+      [&](const std::string&, size_t) { ++callback_count; });
+  ASSERT_TRUE(
+      view.OpenCustomSheetPage(fixture.manifest, fixture.manifest.assets[0], 1)
+          .ok());
+  const uint64_t asset_id = view.selected_id();
+  ASSERT_TRUE(view.PaintSelectedPixel(0, 0, 13).ok());
+  EXPECT_TRUE(view.IsAssetDirty(asset_id));
+
+  ASSERT_TRUE(view.SaveAndSyncSelected().ok());
+  const auto started_marker = folder_ / "sync_started.txt";
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!std::filesystem::exists(started_marker) &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(std::filesystem::exists(started_marker));
+
+  view.CancelSync();
+  EXPECT_FALSE(view.WaitForSync().ok());
+
+  EXPECT_EQ(ReadBinaryFile(fixture.bin_path), initial_bin);
+  EXPECT_TRUE(view.IsAssetDirty(asset_id));
+  EXPECT_TRUE(view.HasPendingChanges());
+  EXPECT_EQ(callback_count, 0);
+  EXPECT_FALSE(view.last_sync_error().empty());
+  EXPECT_EQ(view.AssetById(asset_id)->original_chunk, fixture.page1_bytes);
+}
+
+TEST_F(
+    GraphicsScratchFileTest,
+    SuccessfulOnePageSaveAndSyncPreservesNeighboringPageAndFiresCallbackAfterExitZero) {
+  auto fixture = BuildTwoPageCustomSheetFixture(
+      "python3 -c \"import pathlib, time; time.sleep(0.08); "
+      "pathlib.Path('synced_ok.txt').write_text('{id}')\"");
+
+  GraphicsScratchView view(&state_, &history_, path_.string());
+  std::vector<std::pair<std::string, size_t>> callback_events;
+  view.SetCustomSheetSavedCallback(
+      [&](const std::string& id, size_t page_index) {
+        callback_events.emplace_back(id, page_index);
+      });
+
+  ASSERT_TRUE(
+      view.OpenCustomSheetPage(fixture.manifest, fixture.manifest.assets[0], 1)
+          .ok());
+  const uint64_t asset_id = view.selected_id();
+  EXPECT_FALSE(view.IsAssetDirty(asset_id));
+
+  ASSERT_TRUE(view.PaintSelectedPixel(0, 0, 14).ok());
+  EXPECT_TRUE(view.IsAssetDirty(asset_id));
+  EXPECT_TRUE(view.HasPendingChanges());
+
+  ASSERT_TRUE(view.SaveAndSyncSelected().ok());
+  // Cache refresh callback must NOT fire before sync finishes with exit 0.
+  EXPECT_TRUE(callback_events.empty());
+  EXPECT_TRUE(view.IsAssetDirty(asset_id));
+
+  ASSERT_TRUE(view.WaitForSync().ok());
+  EXPECT_TRUE(view.last_sync_error().empty());
+  EXPECT_FALSE(view.IsAssetDirty(asset_id));
+  EXPECT_FALSE(view.HasPendingChanges());
+
+  const auto updated_bin = ReadBinaryFile(fixture.bin_path);
+  ASSERT_EQ(updated_bin.size(), 4096u);
+  // Neighboring Page 0 stays byte-exact.
+  EXPECT_TRUE(std::equal(fixture.page0_bytes.begin(), fixture.page0_bytes.end(),
+                         updated_bin.begin()));
+  // Page 1 baseline advanced to match encoded edited page.
+  std::vector<uint8_t> page1_disk(updated_bin.begin() + 2048,
+                                  updated_bin.end());
+  auto decoded = DecodeScratchBin(page1_disk, 4, "verify");
+  ASSERT_TRUE(decoded.ok());
+  EXPECT_EQ(decoded->pixels[0], 14);
+  EXPECT_EQ(view.AssetById(asset_id)->original_chunk, page1_disk);
+
+  ASSERT_EQ(callback_events.size(), 1u);
+  EXPECT_EQ(callback_events[0].first, "demo_sprite");
+  EXPECT_EQ(callback_events[0].second, 1u);
 }
 
 }  // namespace

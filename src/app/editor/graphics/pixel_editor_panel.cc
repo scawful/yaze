@@ -643,6 +643,7 @@ void PixelEditorPanel::DrawInspectorPopupContent() {
         {"graphics.link_sprite_editor", "Link & Mask Sprites"},
         {"graphics.gfx_group_editor", "Graphics Groups"},
         {"graphics.image_import", "Image Import"},
+        {"graphics.trade_chains", "Trade Chains"},
     };
     for (const auto& entry : panels) {
       bool open = panel_visible_(entry.id);
@@ -1531,6 +1532,8 @@ void PixelEditorPanel::DrawWorkbenchToggles() {
       {"graphics.gfx_group_editor", ICON_MD_VIEW_MODULE, "Graphics Groups",
        "Graphics Groups"},
       {"graphics.image_import", ICON_MD_IMAGE, "Image Import", "Image Import"},
+      {"graphics.trade_chains", ICON_MD_SWAP_HORIZ, "Trade Chains",
+       "Trade Chains"},
   };
   const float button_size = ImGui::GetFrameHeight();
   const float row_right =

@@ -325,6 +325,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/hack_manifest_test.cc
     unit/core/compiled_build_receipt_test.cc
     unit/core/custom_gfx_manifest_test.cc
+    unit/core/trade_chain_manifest_test.cc
     unit/core/gfx_sheet_policy_adapter_test.cc
     unit/core/gfx_sheet_source_test.cc
     unit/core/oracle_progression_test.cc
@@ -395,6 +396,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_connection_editor_test.cc
     unit/editor/dungeon_room_document_file_test.cc
     unit/editor/dungeon_room_transfer_editor_test.cc
+    unit/editor/dungeon_wall_kit_studio_panel_test.cc
     unit/editor/editor_registry_test.cc
     unit/editor/sidebar_sort_test.cc
     unit/editor/activity_bar_actions_registry_test.cc
@@ -485,6 +487,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/scratch_workspace_test.cc
     unit/editor/shape_presets_test.cc
     unit/editor/graphics_usage_preview_test.cc
+    unit/editor/trade_chain_panel_test.cc
     unit/editor/overworld_graphics_context_test.cc
     unit/editor/sprite_graphics_context_test.cc
     unit/editor/screen_graphics_context_test.cc
@@ -987,6 +990,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/right_drawer_manager_test.cc)
 
   yaze_add_focused_test_target(yaze_test_focus_wall_profile
+    unit/editor/dungeon_wall_kit_studio_panel_test.cc
     unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
