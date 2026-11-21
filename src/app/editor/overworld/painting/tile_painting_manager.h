@@ -99,6 +99,16 @@ class TilePaintingManager {
   TilePaintingManager(const TilePaintingDependencies& deps,
                       const TilePaintingCallbacks& callbacks);
 
+  /// Retarget the active canvas/world/map pointers (used in Split View to
+  /// route hover preview, painting, selection, and paste to the active pane).
+  void SetTargetContext(gui::Canvas* canvas, int* current_world,
+                        int* current_map, bool transfer_selection = true);
+
+  bool HasActiveGesture() const {
+    return paint_gesture_owned_ || selection_gesture_owned_;
+  }
+  gui::Canvas* active_canvas() const { return deps_.ow_map_canvas; }
+
   /// @brief Main entry point: check for tile edits (paint, fill, stamp).
   void CheckForOverworldEdits();
 

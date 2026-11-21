@@ -95,6 +95,14 @@ class OverworldEntityRenderer {
 
   auto hovered_entity() const { return hovered_entity_; }
   void ResetHoveredEntity() { hovered_entity_ = nullptr; }
+  void SetHoveredEntity(zelda3::GameEntity* entity) {
+    hovered_entity_ = entity;
+  }
+  void SetCanvas(gui::Canvas* canvas) {
+    if (canvas) {
+      canvas_ = canvas;
+    }
+  }
   bool show_diggable_tiles() const { return show_diggable_tiles_; }
   void set_show_diggable_tiles(bool show) { show_diggable_tiles_ = show; }
 

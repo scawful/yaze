@@ -1010,5 +1010,101 @@ TEST_F(OverworldRecordEditLifecycleTest,
   EXPECT_EQ(game_data.room_blockset_ids[0x05][1], 0x42);
 }
 
+TEST_F(OverworldRecordEditLifecycleTest,
+       SplitViewModeTransitionsPreserveScaleAndActiveSelection) {
+  EXPECT_EQ(editor_->canvas_layout_mode(),
+            OverworldCanvasLayoutMode::kSingleWorld);
+  EXPECT_FALSE(editor_->IsSplitView());
+
+  editor_->split_pane_canvas(OverworldSplitPane::kLeft).set_global_scale(1.0f);
+  editor_->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kSplitView);
+  ASSERT_TRUE(editor_->IsSplitView());
+  EXPECT_EQ(editor_->split_view().active_pane(), OverworldSplitPane::kLeft);
+  EXPECT_EQ(editor_->split_view().PaneWorld(OverworldSplitPane::kLeft), 0);
+  EXPECT_EQ(editor_->split_view().PaneWorld(OverworldSplitPane::kRight), 2);
+  EXPECT_EQ(&editor_->ActiveOverworldCanvas(),
+            &editor_->split_pane_canvas(OverworldSplitPane::kLeft));
+
+  // Switch active pane to Right (Special World) and park independent zoom.
+  editor_->ActivateSplitPane(OverworldSplitPane::kRight);
+  EXPECT_EQ(editor_->split_view().active_pane(), OverworldSplitPane::kRight);
+  EXPECT_EQ(editor_->current_world_id(), 2);
+  EXPECT_EQ(editor_->current_map_id(), 0x80);
+  EXPECT_EQ(&editor_->ActiveOverworldCanvas(),
+            &editor_->split_pane_canvas(OverworldSplitPane::kRight));
+
+  // Switching Split -> Unified -> Split retains existing split configuration.
+  editor_->split_pane_canvas(OverworldSplitPane::kRight).set_global_scale(1.5f);
+  editor_->SyncSplitZoomFromPane(OverworldSplitPane::kRight);
+  editor_->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kUnified);
+  EXPECT_TRUE(editor_->IsUnifiedCanvas());
+  editor_->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kSplitView);
+  ASSERT_TRUE(editor_->IsSplitView());
+  EXPECT_EQ(editor_->split_view().active_pane(), OverworldSplitPane::kRight);
+  EXPECT_EQ(editor_->split_view().PaneWorld(OverworldSplitPane::kLeft), 0);
+  EXPECT_EQ(editor_->split_view().PaneWorld(OverworldSplitPane::kRight), 2);
+
+  // Returning to Single World rebinds active canvas & preserves active pane's world/map.
+  editor_->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kSingleWorld);
+  EXPECT_FALSE(editor_->IsSplitView());
+  EXPECT_EQ(editor_->current_world_id(), 2);
+  EXPECT_EQ(editor_->current_map_id(), 0x80);
+}
+
+TEST_F(OverworldRecordEditLifecycleTest,
+       SplitViewWorldRoutingPresetsAndLinkedZoomWorkEndToEnd) {
+  editor_->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kSplitView);
+  ASSERT_TRUE(editor_->IsSplitView());
+
+  // Independent zoom by default.
+  editor_->SetSplitLinkZoom(false);
+  editor_->split_pane_canvas(OverworldSplitPane::kLeft).set_global_scale(1.5f);
+  editor_->SyncSplitZoomFromPane(OverworldSplitPane::kLeft);
+  EXPECT_FLOAT_EQ(
+      editor_->split_pane_canvas(OverworldSplitPane::kRight).global_scale(),
+      1.0f);
+
+  // Enabling Link Zoom mirrors active pane's scale and future changes.
+  editor_->ActivateSplitPane(OverworldSplitPane::kLeft);
+  editor_->SetSplitLinkZoom(true);
+  EXPECT_FLOAT_EQ(
+      editor_->split_pane_canvas(OverworldSplitPane::kRight).global_scale(),
+      1.5f);
+  editor_->split_pane_canvas(OverworldSplitPane::kRight).set_global_scale(2.0f);
+  editor_->SyncSplitZoomFromPane(OverworldSplitPane::kRight);
+  EXPECT_FLOAT_EQ(
+      editor_->split_pane_canvas(OverworldSplitPane::kLeft).global_scale(),
+      2.0f);
+
+  // Presets configure LW | SW and DW | SW cleanly.
+  editor_->ApplySplitPresetDarkSpecial();
+  EXPECT_EQ(editor_->split_view().PaneWorld(OverworldSplitPane::kLeft), 1);
+  EXPECT_EQ(editor_->split_view().PaneWorld(OverworldSplitPane::kRight), 2);
+  EXPECT_TRUE(editor_->split_view().IsDarkSpecialPreset());
+
+  editor_->ApplySplitPresetLightSpecial();
+  EXPECT_EQ(editor_->split_view().PaneWorld(OverworldSplitPane::kLeft), 0);
+  EXPECT_EQ(editor_->split_view().PaneWorld(OverworldSplitPane::kRight), 2);
+  EXPECT_TRUE(editor_->split_view().IsLightSpecialPreset());
+
+  // JumpToMap & SwitchToWorld target an already-visible world's pane without
+  // overwriting the other pane, or retarget the active pane for the 3rd world.
+  editor_->SelectSplitPaneMap(OverworldSplitPane::kLeft, 0x35);
+  editor_->SelectSplitPaneMap(OverworldSplitPane::kRight, 0x81);
+  editor_->JumpToMap(0x85);
+  EXPECT_EQ(editor_->split_view().active_pane(), OverworldSplitPane::kRight);
+  EXPECT_EQ(editor_->current_map_id(), 0x85);
+  EXPECT_EQ(editor_->split_view().PaneMap(OverworldSplitPane::kLeft), 0x35);
+
+  editor_->SwitchToWorld(0);
+  EXPECT_EQ(editor_->split_view().active_pane(), OverworldSplitPane::kLeft);
+  EXPECT_EQ(editor_->current_map_id(), 0x35);
+
+  editor_->SwitchToWorld(1);
+  EXPECT_EQ(editor_->split_view().active_pane(), OverworldSplitPane::kLeft);
+  EXPECT_EQ(editor_->split_view().PaneWorld(OverworldSplitPane::kLeft), 1);
+  EXPECT_EQ(editor_->split_view().PaneWorld(OverworldSplitPane::kRight), 2);
+}
+
 }  // namespace
 }  // namespace yaze::editor

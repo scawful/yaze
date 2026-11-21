@@ -56,11 +56,11 @@ void OverworldMapTextureCoordinator::ProcessDeferredTextures() {
 
   const OverworldCanvasLayout layout =
       ctx_.canvas_layout ? ctx_.canvas_layout() : OverworldCanvasLayout();
+  const bool scan_all_worlds = layout.IsUnified() || layout.IsSplitView();
   const int current_world = std::clamp(*ctx_.current_world, 0, 2);
   const int range_start =
-      layout.IsUnified() ? 0
-                         : OverworldCanvasLayout::WorldStartMap(current_world);
-  const int range_end = layout.IsUnified()
+      scan_all_worlds ? 0 : OverworldCanvasLayout::WorldStartMap(current_world);
+  const int range_end = scan_all_worlds
                             ? ctx_.overworld->inspected_map_count()
                             : std::min(range_start + kOverworldMapsPerWorld,
                                        ctx_.overworld->inspected_map_count());
