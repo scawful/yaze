@@ -2,6 +2,7 @@
 
 #include "absl/strings/str_format.h"
 #include "core/rom_settings.h"
+#include "rom/lyra_layout_descriptor.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_entrance.h"
@@ -289,19 +290,14 @@ absl::Status LoadEndpointSamples(Rom* rom, std::vector<EndpointSample>* exits,
           .address_overrides()
           .GetAddress(core::RomAddressKey::kOverworldMapParentExpanded)
           .value_or(zelda3::kOverworldMapParentIdExpanded);
-  *areas = [rom, area_enum, parent_base](int map_id) {
+  const auto expanded_layout = rom::InspectLyraLayout(rom->data(), rom->size());
+  const bool has_native_special_layout =
+      rom::IsNativeSpecialOverworldLayout(expanded_layout);
+  *areas = [rom, area_enum, parent_base, expanded_layout,
+            has_native_special_layout](int map_id) {
     AreaBounds bounds;
     bounds.parent = map_id;
-    if (map_id < 0 || map_id >= zelda3::kNumOverworldMaps) {
-      return bounds;
-    }
-    if (area_enum && rom->size() > static_cast<size_t>(parent_base + map_id)) {
-      bounds.parent = rom->data()[parent_base + map_id];
-      uint8_t size = 0;
-      if (rom->size() >
-          static_cast<size_t>(zelda3::kOverworldScreenSize + map_id)) {
-        size = rom->data()[zelda3::kOverworldScreenSize + map_id];
-      }
+    auto apply_size = [&bounds](uint8_t size) {
       switch (size) {
         case 1:
           bounds.width = 64;
@@ -318,6 +314,34 @@ absl::Status LoadEndpointSamples(Rom* rom, std::vector<EndpointSample>* exits,
         default:
           break;
       }
+    };
+    if (has_native_special_layout && map_id >= 0 &&
+        map_id < expanded_layout.capacity) {
+      if (auto parent_rec =
+              rom::LyraLayoutRecord(expanded_layout, rom->data(), rom->size(),
+                                    7, static_cast<size_t>(map_id));
+          parent_rec && !parent_rec->empty()) {
+        bounds.parent = (*parent_rec)[0];
+      }
+      if (auto size_rec =
+              rom::LyraLayoutRecord(expanded_layout, rom->data(), rom->size(),
+                                    30, static_cast<size_t>(map_id));
+          size_rec && !size_rec->empty()) {
+        apply_size((*size_rec)[0]);
+      }
+      return bounds;
+    }
+    if (map_id < 0 || map_id >= zelda3::kNumOverworldMaps) {
+      return bounds;
+    }
+    if (area_enum && rom->size() > static_cast<size_t>(parent_base + map_id)) {
+      bounds.parent = rom->data()[parent_base + map_id];
+      uint8_t size = 0;
+      if (rom->size() >
+          static_cast<size_t>(zelda3::kOverworldScreenSize + map_id)) {
+        size = rom->data()[zelda3::kOverworldScreenSize + map_id];
+      }
+      apply_size(size);
       return bounds;
     }
     if (map_id < zelda3::kDarkWorldMapIdStart &&

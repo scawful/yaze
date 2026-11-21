@@ -7,6 +7,7 @@
 #include <iostream>
 #include <optional>
 #include <sstream>
+#include <string_view>
 #include <unordered_set>
 
 #include "absl/status/status.h"
@@ -258,7 +259,7 @@ bool RegionLooksExpanded(const uint8_t* data, int start, int end) {
   if (start < 0 || end < start) {
     return false;
   }
-  const int sample = std::min(end, start + 64);
+  const int sample = std::min(end, start + 512);
   bool saw_text = false;
   bool saw_terminator = false;
   for (int i = start; i <= sample; ++i) {
@@ -269,6 +270,40 @@ bool RegionLooksExpanded(const uint8_t* data, int start, int end) {
     }
   }
   return saw_text && saw_terminator;
+}
+
+// If the default expanded bank starts with the standard 65816 bank-switch
+// loader (LDA $02 : AND #$00FF : CMP #$000E : BNE + : LDA #data : STA $00 :
+// LDA #bank : STA $02 : JML $0ED3FC), advance past the loader to the payload.
+int ResolveExpandedTextStart(const uint8_t* data, size_t size,
+                             int configured_start, int end) {
+  if (configured_start != editor::kExpandedTextDataDefault ||
+      configured_start < 0 ||
+      size < static_cast<size_t>(configured_start + 24)) {
+    return configured_start;
+  }
+  const uint8_t* p = data + configured_start;
+  const bool matches_loader =
+      p[0] == 0xA5 && p[1] == 0x02 && p[2] == 0x29 && p[3] == 0xFF &&
+      p[4] == 0x00 && p[5] == 0xC9 && p[6] == 0x0E && p[7] == 0x00 &&
+      p[8] == 0xD0 && p[10] == 0xA9 && p[13] == 0x85 && p[14] == 0x00 &&
+      p[15] == 0xA9 && p[18] == 0x85 && p[19] == 0x02 && p[20] == 0x5C &&
+      p[21] == 0xFC && p[22] == 0xD3 && p[23] == 0x0E;
+  if (!matches_loader) {
+    return configured_start;
+  }
+  const uint32_t snes_lo =
+      static_cast<uint32_t>(p[11]) | (static_cast<uint32_t>(p[12]) << 8);
+  const uint32_t snes_bank = static_cast<uint32_t>(p[16]);
+  if (snes_lo < 0x8000) {
+    return configured_start;
+  }
+  const int decoded_pc =
+      static_cast<int>(((snes_bank & 0x7Fu) << 15) | (snes_lo & 0x7FFFu));
+  if (decoded_pc > configured_start && decoded_pc <= end) {
+    return decoded_pc;
+  }
+  return configured_start;
 }
 
 bool ContainsToken(const std::string& text, const char* token) {
@@ -306,10 +341,10 @@ void CheckVanillaLeaks(const editor::MessageData& msg,
   }
 }
 
-std::optional<int> ParseAsmLiteral(const std::string& token) {
-  std::string text = token;
+std::optional<int> ParseAsmLiteral(std::string_view token) {
+  std::string_view text = absl::StripAsciiWhitespace(token);
   if (!text.empty() && text.front() == '#') {
-    text.erase(text.begin());
+    text.remove_prefix(1);
   }
   if (text.empty()) {
     return std::nullopt;
@@ -317,7 +352,7 @@ std::optional<int> ParseAsmLiteral(const std::string& token) {
   bool hex = false;
   if (text.front() == '$') {
     hex = true;
-    text.erase(text.begin());
+    text.remove_prefix(1);
   }
   if (text.empty()) {
     return std::nullopt;
@@ -325,8 +360,9 @@ std::optional<int> ParseAsmLiteral(const std::string& token) {
   int value = 0;
   try {
     size_t used = 0;
-    value = std::stoi(text, &used, hex ? 16 : 10);
-    if (used != text.size()) {
+    std::string owned(text);
+    value = std::stoi(owned, &used, hex ? 16 : 10);
+    if (used != owned.size()) {
       return std::nullopt;
     }
   } catch (const std::exception&) {
@@ -335,36 +371,109 @@ std::optional<int> ParseAsmLiteral(const std::string& token) {
   return value;
 }
 
-std::optional<int> LiteralOnLine(const std::string& line) {
-  const auto hash = line.find('#');
-  if (hash == std::string::npos) {
-    return std::nullopt;
+std::string_view StripAsmComment(std::string_view line) {
+  const auto semi = line.find(';');
+  if (semi != std::string_view::npos) {
+    line = line.substr(0, semi);
   }
-  size_t end = hash + 1;
-  if (end < line.size() && line[end] == '$') {
-    ++end;
-  }
-  while (end < line.size() &&
-         std::isxdigit(static_cast<unsigned char>(line[end]))) {
-    ++end;
-  }
-  if (end == hash + 1) {
-    return std::nullopt;
-  }
-  return ParseAsmLiteral(line.substr(hash, end - hash));
+  return absl::StripAsciiWhitespace(line);
 }
 
-bool LineStoresMessageRegister(const std::string& line) {
-  const std::string lower = absl::AsciiStrToLower(line);
+std::vector<std::string_view> SplitAsmStatements(std::string_view code) {
+  std::vector<std::string_view> parts;
+  size_t start = 0;
+  int paren_depth = 0;
+  for (size_t i = 0; i < code.size(); ++i) {
+    if (code[i] == '(') {
+      ++paren_depth;
+    } else if (code[i] == ')' && paren_depth > 0) {
+      --paren_depth;
+    } else if (code[i] == ':' && paren_depth == 0) {
+      auto chunk = absl::StripAsciiWhitespace(code.substr(start, i - start));
+      if (!chunk.empty()) {
+        parts.push_back(chunk);
+      }
+      start = i + 1;
+    }
+  }
+  auto tail = absl::StripAsciiWhitespace(code.substr(start));
+  if (!tail.empty()) {
+    parts.push_back(tail);
+  }
+  return parts;
+}
+
+std::optional<int> ParseMessageSourceLabelId(std::string_view trimmed_line) {
+  if (!absl::StartsWith(trimmed_line, "Message_") || trimmed_line.empty() ||
+      trimmed_line.back() != ':') {
+    return std::nullopt;
+  }
+  std::string_view hex = trimmed_line.substr(8, trimmed_line.size() - 9);
+  if (hex.empty()) {
+    return std::nullopt;
+  }
+  for (char c : hex) {
+    if (!std::isxdigit(static_cast<unsigned char>(c))) {
+      return std::nullopt;
+    }
+  }
+  return ParseAsmLiteral("$" + std::string(hex));
+}
+
+int ScanExpandedSourceMaxMessageCount(const std::filesystem::path& code_dir,
+                                      int base_count) {
+  int max_count = base_count;
+  std::error_code ec;
+  const auto options =
+      std::filesystem::directory_options::skip_permission_denied;
+  std::filesystem::recursive_directory_iterator it(code_dir, options, ec);
+  const std::filesystem::recursive_directory_iterator end;
+  for (; !ec && it != end; it.increment(ec)) {
+    std::error_code status_ec;
+    if (it->is_directory(status_ec) && !status_ec) {
+      const std::string name = it->path().filename().string();
+      if (!name.empty() && name.front() == '.') {
+        it.disable_recursion_pending();
+      }
+      continue;
+    }
+    if (!it->is_regular_file(status_ec) || status_ec) {
+      continue;
+    }
+    if (absl::AsciiStrToLower(it->path().extension().string()) != ".asm") {
+      continue;
+    }
+    std::ifstream file(it->path());
+    if (!file) {
+      continue;
+    }
+    std::string line;
+    while (std::getline(file, line)) {
+      if (auto id = ParseMessageSourceLabelId(StripAsmComment(line))) {
+        max_count = std::max(max_count, *id + 1);
+      }
+    }
+  }
+  return max_count;
+}
+
+bool OperandTargetsMessageRegister(std::string_view operand) {
+  const std::string lower = absl::AsciiStrToLower(operand);
   return absl::StrContains(lower, "$1cf0") ||
          absl::StrContains(lower, "$7e1cf0") ||
          absl::StrContains(lower, "$001cf0");
 }
 
-bool LineCallsShowMessage(const std::string& line) {
-  return absl::StrContains(line, "ShowMessage") ||
-         absl::StrContains(line, "ShowUnconditionalMessage");
+bool TargetCallsShowMessage(std::string_view target) {
+  return absl::StrContains(target, "ShowMessage") ||
+         absl::StrContains(target, "ShowUnconditionalMessage");
 }
+
+struct PendingRegValue {
+  int value = 0;
+  int line = 0;
+  bool wide = false;
+};
 
 void EmitFindings(resources::OutputFormatter& formatter,
                   const DiagnosticReport& report) {
@@ -416,6 +525,13 @@ std::vector<DiagnosticFinding> ScanAsmMessageReferences(
   const std::filesystem::recursive_directory_iterator end;
   for (; !ec && it != end; it.increment(ec)) {
     std::error_code status_ec;
+    if (it->is_directory(status_ec) && !status_ec) {
+      const std::string name = it->path().filename().string();
+      if (!name.empty() && name.front() == '.') {
+        it.disable_recursion_pending();
+      }
+      continue;
+    }
     if (!it->is_regular_file(status_ec) || status_ec) {
       continue;
     }
@@ -428,48 +544,156 @@ std::vector<DiagnosticFinding> ScanAsmMessageReferences(
     if (!file) {
       continue;
     }
-    std::string line;
-    std::optional<int> pending_literal;
-    int pending_line = 0;
-    int line_number = 0;
-    while (std::getline(file, line)) {
-      ++line_number;
-      if (auto literal = LiteralOnLine(line)) {
-        pending_literal = literal;
-        pending_line = line_number;
-      }
-      const bool uses_message =
-          LineCallsShowMessage(line) || LineStoresMessageRegister(line);
-      if (!uses_message || !pending_literal.has_value()) {
-        continue;
-      }
-      if (line_number - pending_line > 6) {
-        continue;
-      }
-      const int message_id = *pending_literal;
+    const auto filename = it->path().filename().string();
+    const auto generic_path = it->path().generic_string();
+    auto check_message_id = [&](int message_id, int line_number,
+                                const char* site_label) {
       const bool out_of_range =
           message_id < 0 || (message_count >= 0 && message_id >= message_count);
       const bool empty_message = empty.count(message_id) > 0;
       if (!out_of_range && !empty_message) {
-        continue;
+        return;
       }
       DiagnosticFinding finding;
       finding.id =
           out_of_range ? "asm_message_out_of_range" : "asm_message_empty";
       finding.severity = DiagnosticSeverity::kError;
       finding.message = absl::StrFormat(
-          "%s references message %d (%s) at %s:%d",
-          LineCallsShowMessage(line) ? "ShowMessage" : "STA $1CF0", message_id,
-          out_of_range ? "out of range" : "empty",
-          it->path().filename().string(), line_number);
-      finding.location =
-          absl::StrFormat("%s:%d", it->path().generic_string(), line_number);
+          "%s references message %d (%s) at %s:%d", site_label, message_id,
+          out_of_range ? "out of range" : "empty", filename, line_number);
+      finding.location = absl::StrFormat("%s:%d", generic_path, line_number);
       finding.finding_key =
           absl::StrFormat("message_doctor.%s.%d.%s.%d", finding.id, message_id,
-                          it->path().filename().string(), line_number);
+                          filename, line_number);
       finding.jump_target = JumpTarget{"message", message_id, -1, -1};
       findings.push_back(finding);
-      pending_literal.reset();
+    };
+
+    std::string line;
+    std::optional<PendingRegValue> pending_a;
+    std::optional<PendingRegValue> pending_x;
+    std::optional<PendingRegValue> pending_y;
+    auto reset_all = [&]() {
+      pending_a.reset();
+      pending_x.reset();
+      pending_y.reset();
+    };
+    int line_number = 0;
+    while (std::getline(file, line)) {
+      ++line_number;
+      const std::string_view code = StripAsmComment(line);
+      if (code.empty()) {
+        continue;
+      }
+      // Standalone label lines reset register tracking.
+      if ((code.front() == '.' || code.back() == ':') &&
+          code.find_first_of(" \t") == std::string_view::npos) {
+        reset_all();
+        continue;
+      }
+      for (std::string_view stmt : SplitAsmStatements(code)) {
+        if (stmt.empty()) {
+          continue;
+        }
+        if (stmt.front() == '%') {
+          const auto lparen = stmt.find('(');
+          const auto rparen = stmt.rfind(')');
+          const std::string_view macro_name =
+              lparen == std::string_view::npos ? stmt : stmt.substr(0, lparen);
+          if (TargetCallsShowMessage(macro_name) &&
+              lparen != std::string_view::npos &&
+              rparen != std::string_view::npos && rparen > lparen + 1) {
+            if (auto literal = ParseAsmLiteral(
+                    stmt.substr(lparen + 1, rparen - lparen - 1))) {
+              check_message_id(*literal, line_number, "ShowMessage");
+            }
+          }
+          reset_all();
+          continue;
+        }
+
+        const auto ws = stmt.find_first_of(" \t");
+        const std::string_view raw_mnemonic =
+            ws == std::string_view::npos ? stmt : stmt.substr(0, ws);
+        const std::string_view operand =
+            ws == std::string_view::npos
+                ? std::string_view{}
+                : absl::StripAsciiWhitespace(stmt.substr(ws + 1));
+
+        std::string_view base_mnemonic = raw_mnemonic;
+        std::string_view width_suffix;
+        if (const auto dot = raw_mnemonic.find('.');
+            dot != std::string_view::npos) {
+          base_mnemonic = raw_mnemonic.substr(0, dot);
+          width_suffix = raw_mnemonic.substr(dot);
+        }
+        const std::string op = absl::AsciiStrToUpper(base_mnemonic);
+        const std::string width = absl::AsciiStrToLower(width_suffix);
+
+        auto load_immediate = [&](std::optional<PendingRegValue>& reg) {
+          if (!operand.empty() && operand.front() == '#') {
+            if (auto literal = ParseAsmLiteral(operand)) {
+              const bool wide = width == ".w" || *literal > 0xFF ||
+                                (operand.size() >= 6 && operand[1] == '$');
+              reg = PendingRegValue{*literal, line_number, wide};
+              return;
+            }
+          }
+          reg.reset();
+        };
+
+        if (op == "LDA") {
+          load_immediate(pending_a);
+        } else if (op == "LDX") {
+          load_immediate(pending_x);
+        } else if (op == "LDY") {
+          load_immediate(pending_y);
+        } else if (op == "STA" || op == "STX" || op == "STY" || op == "STZ") {
+          if (OperandTargetsMessageRegister(operand)) {
+            if (op == "STZ") {
+              check_message_id(0, line_number, "STA $1CF0");
+            } else {
+              auto& reg = op == "STA" ? pending_a
+                                      : (op == "STX" ? pending_x : pending_y);
+              if (reg.has_value() && line_number - reg->line <= 6) {
+                check_message_id(reg->value, line_number, "STA $1CF0");
+                reg.reset();
+              }
+            }
+          }
+        } else if (op == "JSL" || op == "JSR") {
+          if (TargetCallsShowMessage(operand)) {
+            if (pending_a.has_value() && line_number - pending_a->line <= 6) {
+              int msg_id = pending_a->value;
+              if (pending_y.has_value() && line_number - pending_y->line <= 6 &&
+                  !pending_a->wide && msg_id >= 0 && msg_id <= 0xFF &&
+                  pending_y->value >= 0 && pending_y->value <= 0xFF) {
+                msg_id = (pending_y->value << 8) | msg_id;
+              }
+              check_message_id(msg_id, line_number, "ShowMessage");
+            }
+          }
+          reset_all();
+        } else if (op == "PLA" || op == "TXA" || op == "TYA" || op == "ADC" ||
+                   op == "SBC" || op == "AND" || op == "ORA" || op == "EOR" ||
+                   op == "ASL" || op == "LSR" || op == "ROL" || op == "ROR" ||
+                   op == "XBA" ||
+                   ((op == "INC" || op == "DEC") &&
+                    (operand.empty() ||
+                     absl::AsciiStrToUpper(operand) == "A"))) {
+          pending_a.reset();
+        } else if (op == "PLX" || op == "TAX" || op == "INX" || op == "DEX" ||
+                   op == "TSX") {
+          pending_x.reset();
+        } else if (op == "PLY" || op == "TAY" || op == "INY" || op == "DEY") {
+          pending_y.reset();
+        } else if (op == "JMP" || op == "JML" || op == "BRA" || op == "BRL" ||
+                   op == "BEQ" || op == "BNE" || op == "BCC" || op == "BCS" ||
+                   op == "BMI" || op == "BPL" || op == "BVC" || op == "BVS" ||
+                   op == "RTS" || op == "RTL" || op == "RTI") {
+          reset_all();
+        }
+      }
     }
   }
   return findings;
@@ -604,32 +828,39 @@ absl::Status MessageDoctorCommandHandler::Execute(
     valid_count++;
   }
 
+  int total_message_count = static_cast<int>(messages.size());
+  bool expanded_loaded = false;
+
   if (check_expanded) {
-    const int start = editor::GetExpandedTextDataStart();
+    const int configured_start = editor::GetExpandedTextDataStart();
     const int end = editor::GetExpandedTextDataEnd();
+    const int clamped_end = std::min(end, static_cast<int>(rom->size()) - 1);
+    const int start = ResolveExpandedTextStart(rom->data(), rom->size(),
+                                               configured_start, clamped_end);
     if (rom->size() <= static_cast<size_t>(start) ||
-        !RegionLooksExpanded(
-            rom->data(), start,
-            std::min(end, static_cast<int>(rom->size()) - 1))) {
+        !RegionLooksExpanded(rom->data(), start, clamped_end)) {
       formatter.AddField("expanded_messages", "skipped");
     } else {
       try {
         uint8_t* mutable_data = const_cast<uint8_t*>(rom->data());
-        const auto expanded = editor::ReadExpandedTextData(
-            mutable_data, start,
-            std::min(end, static_cast<int>(rom->size()) - 1));
+        const auto expanded =
+            editor::ReadExpandedTextData(mutable_data, start, clamped_end);
+        expanded_loaded = true;
+        total_message_count += static_cast<int>(expanded.size());
         formatter.AddField("expanded_messages",
                            static_cast<int>(expanded.size()));
         for (const auto& msg : expanded) {
+          const int expanded_id = static_cast<int>(messages.size()) + msg.ID;
           if (msg.Data.empty()) {
+            empty_ids.push_back(expanded_id);
             DiagnosticFinding finding;
             finding.id = "expanded_empty_message";
             finding.severity = DiagnosticSeverity::kWarning;
             finding.message =
-                absl::StrFormat("Expanded message %d is empty", msg.ID);
+                absl::StrFormat("Expanded message %d is empty", expanded_id);
             finding.finding_key = absl::StrFormat(
-                "message_doctor.expanded_empty_message.%d", msg.ID);
-            finding.jump_target = JumpTarget{"message", msg.ID, -1, -1};
+                "message_doctor.expanded_empty_message.%d", expanded_id);
+            finding.jump_target = JumpTarget{"message", expanded_id, -1, -1};
             report.AddFinding(finding);
           }
           if (check_width) {
@@ -640,10 +871,11 @@ absl::Status MessageDoctorCommandHandler::Execute(
                                                : "expanded_box_line_too_wide";
               finding.severity = DiagnosticSeverity::kWarning;
               finding.message = absl::StrFormat(
-                  "Expanded message %d exceeds the dialogue box", msg.ID);
-              finding.finding_key = absl::StrFormat(
-                  "message_doctor.%s.%d.L%d", finding.id, msg.ID, issue.line);
-              finding.jump_target = JumpTarget{"message", msg.ID, -1, -1};
+                  "Expanded message %d exceeds the dialogue box", expanded_id);
+              finding.finding_key =
+                  absl::StrFormat("message_doctor.%s.%d.L%d", finding.id,
+                                  expanded_id, issue.line);
+              finding.jump_target = JumpTarget{"message", expanded_id, -1, -1};
               report.AddFinding(finding);
             }
           }
@@ -661,9 +893,14 @@ absl::Status MessageDoctorCommandHandler::Execute(
   }
 
   if (asm_dir.has_value()) {
+    const std::filesystem::path asm_path(*asm_dir);
+    int asm_message_count = total_message_count;
+    if (check_expanded && !expanded_loaded) {
+      asm_message_count =
+          ScanExpandedSourceMaxMessageCount(asm_path, asm_message_count);
+    }
     auto asm_findings =
-        ScanAsmMessageReferences(std::filesystem::path(*asm_dir),
-                                 static_cast<int>(messages.size()), empty_ids);
+        ScanAsmMessageReferences(asm_path, asm_message_count, empty_ids);
     for (auto& finding : asm_findings) {
       report.AddFinding(finding);
     }

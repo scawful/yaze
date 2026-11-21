@@ -67,5 +67,43 @@ TEST(MessageDoctorWidthTest, AsmRefsFlagOutOfRangeAndEmptyIds) {
   EXPECT_EQ(findings[1].jump_target->id, 2);
 }
 
+TEST(MessageDoctorWidthTest,
+     AsmRefsHandleCommentsMacrosHiLoRegsDynamicLoadsAndHiddenDirs) {
+  const auto dir =
+      std::filesystem::temp_directory_path() / "yaze-message-doctor-asm-clean";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir / ".hidden_worktree");
+  {
+    std::ofstream hidden(dir / ".hidden_worktree" / "stale.asm");
+    hidden << "LDA #$00FF\nSTA $1CF0\n";
+  }
+  {
+    std::ofstream file(dir / "dialogs.asm");
+    file << "LDX.w #$021B ; MESSAGE 021B\n"
+         << "; Vanilla tail: STX $1CF0, show the message.\n"
+         << "LDA #$00 : STA $7E0010\n"
+         << "%ShowUnconditionalMessage($0E)\n"
+         << "LDA.b #$49\n"
+         << "LDY.b #$00\n"
+         << "JSL Sprite_ShowMessageUnconditional\n"
+         << "LDA.b #$00 : STA.l $7E1234\n"
+         << "LDA.w .lo, Y : BEQ .none\n"
+         << "  PHA : LDA.w .hi, Y : TAY : PLA\n"
+         << "  JSL Sprite_ShowMessageUnconditional\n"
+         << ".none\n"
+         << "%ShowUnconditionalMessage($99)\n"
+         << "LDA.b #$05\n"
+         << "LDY.b #$01\n"
+         << "JSL Sprite_ShowMessageUnconditional\n";
+  }
+  const auto findings = ScanAsmMessageReferences(dir, 0x100, {0});
+  std::filesystem::remove_all(dir);
+  // Only the genuinely out-of-range Y:A = $0105 should flag; comments, macro
+  // $0E/$99, A=$49/Y=$00, dynamic table loads, and .hidden_worktree are clean.
+  ASSERT_EQ(findings.size(), 1u);
+  EXPECT_EQ(findings[0].id, "asm_message_out_of_range");
+  EXPECT_EQ(findings[0].jump_target->id, 0x0105);
+}
+
 }  // namespace
 }  // namespace yaze::cli
