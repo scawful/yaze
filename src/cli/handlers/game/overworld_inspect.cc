@@ -823,6 +823,23 @@ const char* GraphicsSourceKindName(GraphicsSource::Kind kind) {
   return "none";
 }
 
+std::array<Tile16QuadrantDetail, 4> DecodeTile16Quadrants(
+    const gfx::Tile16& tile) {
+  std::array<Tile16QuadrantDetail, 4> quadrants;
+  const gfx::TileInfo infos[] = {tile.tile0_, tile.tile1_, tile.tile2_,
+                                 tile.tile3_};
+  for (int q = 0; q < 4; ++q) {
+    auto& detail = quadrants[q];
+    detail.word = gfx::TileInfoToWord(infos[q]);
+    detail.tile8_id = infos[q].id_;
+    detail.palette = infos[q].palette_;
+    detail.priority = infos[q].over_;
+    detail.flip_x = infos[q].horizontal_mirror_;
+    detail.flip_y = infos[q].vertical_mirror_;
+  }
+  return quadrants;
+}
+
 absl::StatusOr<Tile16Details> DescribeTile16(zelda3::Overworld& overworld,
                                              uint16_t tile_id,
                                              const std::vector<int>& screens) {
@@ -832,21 +849,12 @@ absl::StatusOr<Tile16Details> DescribeTile16(zelda3::Overworld& overworld,
         absl::StrFormat("Tile16 0x%04X has no definition (this ROM has %d)",
                         tile_id, static_cast<int>(definitions.size())));
   }
-  const auto& tile = definitions[tile_id];
-  const auto types = overworld.all_tiles_types();
   Tile16Details details;
-  const gfx::TileInfo infos[] = {tile.tile0_, tile.tile1_, tile.tile2_,
-                                 tile.tile3_};
-  for (int q = 0; q < 4; ++q) {
-    auto& detail = details.quadrants[q];
-    detail.word = gfx::TileInfoToWord(infos[q]);
-    detail.tile8_id = infos[q].id_;
-    detail.palette = infos[q].palette_;
-    detail.priority = infos[q].over_;
-    detail.flip_x = infos[q].horizontal_mirror_;
-    detail.flip_y = infos[q].vertical_mirror_;
-    if (infos[q].id_ < types.size())
-      detail.tile_type = types[infos[q].id_];
+  details.quadrants = DecodeTile16Quadrants(definitions[tile_id]);
+  const auto types = overworld.all_tiles_types();
+  for (auto& quadrant : details.quadrants) {
+    if (static_cast<size_t>(quadrant.tile8_id) < types.size())
+      quadrant.tile_type = types[quadrant.tile8_id];
   }
 
   const auto key = [](const GraphicsSource& s) {
@@ -865,7 +873,8 @@ absl::StatusOr<Tile16Details> DescribeTile16(zelda3::Overworld& overworld,
     const auto* resolved = overworld.overworld_map(source_map);
     std::array<GraphicsSource, 4> sources;
     for (int q = 0; q < 4; ++q)
-      sources[q] = resolved->GraphicsSourceForCharacter(infos[q].id_);
+      sources[q] =
+          resolved->GraphicsSourceForCharacter(details.quadrants[q].tile8_id);
     auto group =
         std::find_if(details.source_groups.begin(), details.source_groups.end(),
                      [&](const Tile16SourceGroup& g) {

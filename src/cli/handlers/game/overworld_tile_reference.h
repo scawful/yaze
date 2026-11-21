@@ -42,7 +42,8 @@ struct TileReferenceRule {
   int map = 0;
   std::vector<TileReferenceRuleCell> before;
   std::vector<TileReferenceRuleCell> after;
-  // Exact Tile16 -> four SNES words (TL,TR,BL,BR). Empty = do not check words.
+  // Global source Tile16 -> four SNES words (TL,TR,BL,BR).
+  // Empty = do not check the source definition.
   std::vector<std::pair<uint16_t, std::array<uint16_t, 4>>> definitions;
   std::vector<TileReferenceRuleCell> preserve;
   std::string reason;
@@ -85,6 +86,7 @@ struct TileReferenceInspection {
   int y = 0;
   uint16_t tile16 = 0;
   AreaTileLocation location{};
+  bool page_override = false;
   std::array<Tile16QuadrantDetail, 4> quadrants{};
   std::vector<TileNeighborCell> neighbors;  // 3x3, center included
   TileReferenceStatus status = TileReferenceStatus::kObserved;

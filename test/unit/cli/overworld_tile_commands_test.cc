@@ -3341,6 +3341,78 @@ TEST(OverworldTileReferencePolicyTest, RejectsOutOfRangeAndNonIntegerFields) {
       << object_neg.status();
 }
 
+TEST(OverworldTileReferenceTest, InspectsEffectiveQuadrantsOnPhysicalScreen) {
+  constexpr uint16_t kParent = 0x90;
+  constexpr uint16_t kBottomRight = kParent + 9;
+  constexpr uint16_t kTile = 0;  // The fixture's Tile32s all place Tile16 zero.
+  constexpr std::array<uint16_t, 4> kGlobal = {1, 0x8902, 3, 4};
+  constexpr std::array<uint16_t, 4> kPage = {1, 0x8802, 0x6202, 4};
+  test::native_overworld::NativeDirectoryFixture fixture;
+  fixture.SeedNativeSpritePrefix();
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map)
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  fixture.UpgradeToRevision4();
+  fixture.AddAuthoringMetadata();
+  fixture.AddPageTile16();
+  for (int page : {0x90, 0x91, 0x98, 0x99}) {
+    fixture.bytes[fixture.Entry(7).pc_address + page] = kParent;
+    fixture.bytes[fixture.Entry(30).pc_address + page] =
+        static_cast<uint8_t>(zelda3::AreaSizeEnum::LargeArea);
+  }
+  for (size_t i = 0; i < kGlobal.size(); ++i)
+    fixture.Word(fixture.Entry(400).pc_address + 2 * i, kGlobal[i]);
+  const rom::NativePageTile16Definition record[] = {
+      {kBottomRight, kTile, kPage}};
+  const auto rows = rom::EncodeNativePageTile16(record, 192, 16);
+  ASSERT_TRUE(rows.ok()) << rows.status();
+  std::copy(rows->begin(), rows->end(),
+            fixture.bytes.begin() + fixture.Entry(413).pc_address);
+  fixture.bytes[zelda3::overworldTilesType + 0x102] = 0x42;
+  fixture.bytes[zelda3::overworldTilesType + 0x002] = 0x27;
+  fixture.Seal();
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  zelda3::Overworld model(&rom);
+  EXPECT_TRUE(absl::IsFailedPrecondition(model.Load(&rom)));
+  rom.EnableExperimentalPageTile16();
+  const auto load_status = model.Load(&rom);
+  ASSERT_TRUE(load_status.ok()) << load_status;
+
+  overworld::TileReferenceRule rule;
+  rule.map = kParent;
+  rule.after = {{37, 38, kTile}};
+  rule.definitions = {{kTile, kGlobal}};
+  const overworld::TileReferencePolicy policy{{rule}};
+  const auto page =
+      overworld::InspectTile16Reference(model, kParent, 37, 38, &policy);
+  ASSERT_TRUE(page.ok()) << page.status();
+  EXPECT_EQ(page->location.screen_id, kBottomRight);
+  EXPECT_EQ(page->location.screen_x, 5);
+  EXPECT_EQ(page->location.screen_y, 6);
+  EXPECT_TRUE(page->page_override);
+  for (size_t i = 0; i < kPage.size(); ++i)
+    EXPECT_EQ(page->quadrants[i].word, kPage[i]);
+  EXPECT_EQ(page->quadrants[1].tile_type, 0x27);
+  EXPECT_EQ(page->quadrants[2].tile8_id, 0x202);
+  EXPECT_EQ(page->quadrants[2].tile_type, 0x27);
+  EXPECT_TRUE(page->quadrants[2].priority);
+  EXPECT_TRUE(page->quadrants[2].flip_x);
+  EXPECT_EQ(page->status, overworld::TileReferenceStatus::kVerifiedValid);
+
+  // Naming a child still takes parent-relative coordinates. This occurrence
+  // is in the parent, which inherits the global definition of the same ID.
+  const auto parent =
+      overworld::InspectTile16Reference(model, kBottomRight, 5, 6, nullptr);
+  ASSERT_TRUE(parent.ok()) << parent.status();
+  EXPECT_EQ(parent->location.screen_id, kParent);
+  EXPECT_FALSE(parent->page_override);
+  for (size_t i = 0; i < kGlobal.size(); ++i)
+    EXPECT_EQ(parent->quadrants[i].word, kGlobal[i]);
+  EXPECT_EQ(parent->quadrants[1].tile_type, 0x42);
+}
+
 TEST_F(OverworldTileRomTest, ReferenceInspectReportsNeighborsAndQuadrants) {
   handlers::OverworldTileReferenceInspectCommandHandler handler;
   auto json = RunJson(handler, {"--map=0x0D", "--x=13", "--y=5"}, &rom_);
@@ -3350,6 +3422,10 @@ TEST_F(OverworldTileRomTest, ReferenceInspectReportsNeighborsAndQuadrants) {
   EXPECT_EQ(body["map"], "0x0D");
   EXPECT_EQ(body["x"], 13);
   EXPECT_EQ(body["y"], 5);
+  EXPECT_TRUE(body.contains("screen"));
+  EXPECT_TRUE(body.contains("screen_x"));
+  EXPECT_TRUE(body.contains("screen_y"));
+  EXPECT_TRUE(body["page_override"].is_boolean());
   EXPECT_TRUE(body.contains("tile16"));
   ASSERT_TRUE(body["quadrants"].is_array());
   ASSERT_EQ(body["quadrants"].size(), 4u);
