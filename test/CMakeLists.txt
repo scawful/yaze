@@ -584,6 +584,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/rom_doctor_water_fill_test.cc
     unit/cli/overworld_doctor_tile16_test.cc
     unit/cli/overworld_allocation_commands_test.cc
+    unit/cli/overworld_exit_camera_audit_test.cc
     unit/cli/overworld_grouping_preflight_commands_test.cc
     unit/cli/graphics_doctor_test.cc
     unit/cli/rom_header_size_test.cc
