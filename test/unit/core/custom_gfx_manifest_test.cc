@@ -255,6 +255,95 @@ TEST_F(CustomGfxManifestTest,
   ASSERT_TRUE(explicit_loaded.ok()) << explicit_loaded.status();
   ASSERT_EQ(explicit_loaded->assets.size(), 1u);
   EXPECT_EQ(explicit_loaded->assets[0].id, "explicit_asset");
+  EXPECT_TRUE(explicit_loaded->assets[0].preview_poses.empty());
+}
+
+TEST_F(CustomGfxManifestTest,
+       ParsesOptionalPreviewPosesAndRejectsMalformedEntries) {
+  const std::string json = R"json({
+    "schema_version": 2,
+    "assets": [
+      {
+        "id": "npc_walker",
+        "label": "NPC Walker",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/walker.bin",
+        "preview_poses": [
+          {
+            "name": "Walk South",
+            "width_tiles": 2,
+            "height_tiles": 3,
+            "frames": [
+              {
+                "frame_ms": 150,
+                "tiles": [0, 1, 16, {"tile": 1, "h_flip": true, "page": 1}, 32, -1]
+              },
+              {
+                "tiles": [2, {"tile": 2, "h_flip": true, "v_flip": true}, 18, 19]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  })json";
+
+  auto parsed = CustomGfxManifest::Parse(
+      json, root_ / "Data/graphics/yaze_editable_manifest.json", root_);
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  ASSERT_EQ(parsed->assets.size(), 1u);
+  ASSERT_EQ(parsed->assets[0].preview_poses.size(), 1u);
+
+  const auto& pose = parsed->assets[0].preview_poses[0];
+  EXPECT_EQ(pose.name, "Walk South");
+  EXPECT_EQ(pose.width_tiles, 2);
+  EXPECT_EQ(pose.height_tiles, 3);
+  ASSERT_EQ(pose.frames.size(), 2u);
+
+  EXPECT_EQ(pose.frames[0].frame_ms, 150);
+  ASSERT_EQ(pose.frames[0].tiles.size(), 6u);
+  EXPECT_EQ(pose.frames[0].tiles[0].tile, 0);
+  EXPECT_FALSE(pose.frames[0].tiles[0].h_flip);
+  EXPECT_EQ(pose.frames[0].tiles[3].tile, 1);
+  EXPECT_TRUE(pose.frames[0].tiles[3].h_flip);
+  EXPECT_EQ(pose.frames[0].tiles[3].page, 1);
+  EXPECT_EQ(pose.frames[0].tiles[5].tile, -1);
+
+  EXPECT_EQ(pose.frames[1].frame_ms, 180);
+  ASSERT_EQ(pose.frames[1].tiles.size(), 6u);
+  EXPECT_TRUE(pose.frames[1].tiles[1].h_flip);
+  EXPECT_TRUE(pose.frames[1].tiles[1].v_flip);
+  // Short frame arrays pad trailing slots as transparent (-1).
+  EXPECT_EQ(pose.frames[1].tiles[4].tile, -1);
+  EXPECT_EQ(pose.frames[1].tiles[5].tile, -1);
+
+  const std::string bad_empty_frames = R"json({
+    "schema_version": 2,
+    "assets": [{
+      "id": "bad_pose",
+      "yaze_4bpp_bin": "Data/graphics/custom/bad.bin",
+      "preview_poses": [{"name": "Broken", "frames": []}]
+    }]
+  })json";
+  EXPECT_FALSE(
+      CustomGfxManifest::Parse(bad_empty_frames, root_ / "m.json", root_).ok());
+
+  const std::string bad_overflow_tiles = R"json({
+    "schema_version": 2,
+    "assets": [{
+      "id": "bad_tiles",
+      "yaze_4bpp_bin": "Data/graphics/custom/bad.bin",
+      "preview_poses": [{
+        "name": "Overflow",
+        "width_tiles": 1,
+        "height_tiles": 1,
+        "frames": [{"tiles": [0, 1]}]
+      }]
+    }]
+  })json";
+  EXPECT_FALSE(
+      CustomGfxManifest::Parse(bad_overflow_tiles, root_ / "m.json", root_)
+          .ok());
 }
 
 }  // namespace

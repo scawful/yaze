@@ -110,9 +110,9 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
       };
       preset.panel_positions = {
           {Panels::kGraphicsSheetEditor, DockPosition::Center},
-          {Panels::kGraphicsSheetBrowser, DockPosition::Left},
-          {Panels::kGraphicsPaletteControls, DockPosition::RightTop},
-          {Panels::kGraphicsUsagePreview, DockPosition::RightTop},
+          {Panels::kGraphicsSheetBrowser, DockPosition::RightTop},
+          {Panels::kGraphicsPaletteControls, DockPosition::RightBottom},
+          {Panels::kGraphicsUsagePreview, DockPosition::RightBottom},
           {Panels::kGraphicsScratch, DockPosition::RightBottom},
           {Panels::kGraphicsPlayerAnimations, DockPosition::Bottom},
           {Panels::kGraphicsGfxGroupEditor, DockPosition::RightTop},

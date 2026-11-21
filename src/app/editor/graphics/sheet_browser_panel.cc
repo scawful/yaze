@@ -116,17 +116,20 @@ absl::Status SheetBrowserPanel::Update() {
       (!inventory_.has_value() && inventory_error_.empty())) {
     RefreshInventory();
   }
+  DrawSourceContextBanner();
   DrawPendingSave();
   DrawSharedSheetWarning();
   if (ImGui::BeginTabBar("##SheetBrowserTabs")) {
-    const bool show_sheets = ImGui::BeginTabItem(tr("Sheets"));
+    const bool show_sheets = ImGui::BeginTabItem(
+        absl::StrFormat("%s###Sheets", tr("ROM Sheets")).c_str());
     gui::AutoRegisterLastItem("tab", "Sheets");
     if (show_sheets) {
       DrawSearchBar();
       DrawSheetGrid();
       ImGui::EndTabItem();
     }
-    const bool show_custom = ImGui::BeginTabItem(tr("Custom Sheets"));
+    const bool show_custom = ImGui::BeginTabItem(
+        absl::StrFormat("%s###Custom Sheets", tr("Custom Assets")).c_str());
     gui::AutoRegisterLastItem("tab", "Custom Sheets");
     if (show_custom) {
       ImGui::BeginChild("##CustomSheetsTab", ImVec2(0, 0));
@@ -134,10 +137,12 @@ absl::Status SheetBrowserPanel::Update() {
       ImGui::EndChild();
       ImGui::EndTabItem();
     }
-    const bool show_details = ImGui::BeginTabItem(tr("Details"));
+    const bool show_details = ImGui::BeginTabItem(
+        absl::StrFormat("%s###Details", tr("Details")).c_str());
     gui::AutoRegisterLastItem("tab", "Details");
     if (show_details) {
       ImGui::BeginChild("##SheetDetails", ImVec2(0, 0));
+      DrawActiveCustomDetails();
       DrawSelectedSheetInfo();
       if (ImGui::CollapsingHeader(tr("Catalog"))) {
         gui::AutoRegisterLastItem("header", "Catalog");
@@ -157,6 +162,107 @@ absl::Status SheetBrowserPanel::Update() {
     ImGui::EndTabBar();
   }
   return absl::OkStatus();
+}
+
+void SheetBrowserPanel::NotifyCustomSheetSynced(const std::string& asset_id,
+                                                size_t page_index) {
+  PreviewCache().InvalidatePage(asset_id, page_index);
+}
+
+void SheetBrowserPanel::DrawSourceContextBanner() {
+  const auto active_custom =
+      active_custom_sheet_query_ ? active_custom_sheet_query_() : std::nullopt;
+  if (active_custom.has_value()) {
+    EnsureCustomManifestLoaded();
+    std::string label = active_custom->first;
+    int bpp = 4;
+    size_t total_pages = 1;
+    if (custom_manifest_.has_value()) {
+      for (const auto& candidate : custom_manifest_->assets) {
+        if (candidate.id == active_custom->first) {
+          label = candidate.label;
+          bpp = candidate.bpp;
+          total_pages = std::max<size_t>(1, candidate.pages.size());
+          break;
+        }
+      }
+    }
+    ImGui::TextColored(gui::GetPrimaryVec4(), "[Custom %dbpp]", bpp);
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s · Pg %zu/%zu", label.c_str(),
+                        active_custom->second + 1, total_pages);
+  } else if (state_ != nullptr && state_->active_scratch_asset_id.has_value()) {
+    ImGui::TextColored(gui::GetInfoColor(), "[Scratch]");
+    ImGui::SameLine();
+    ImGui::TextDisabled(tr("Editing detached scratch asset"));
+  } else if (state_ != nullptr) {
+    ImGui::TextColored(gui::GetInfoColor(), "[ROM 3bpp]");
+    ImGui::SameLine();
+    ImGui::TextDisabled("Sheet $%02X%s", state_->current_sheet_id,
+                        IsSourceBackedSheet(state_->current_sheet_id)
+                            ? " · Source-backed"
+                            : "");
+  }
+  gui::AutoRegisterLastItem("text", "Browser active source badge");
+}
+
+void SheetBrowserPanel::DrawActiveCustomDetails() {
+  const auto active_custom =
+      active_custom_sheet_query_ ? active_custom_sheet_query_() : std::nullopt;
+  const std::string lookup_id = active_custom.has_value()
+                                    ? active_custom->first
+                                    : selected_custom_asset_id_;
+  if (lookup_id.empty()) {
+    return;
+  }
+  EnsureCustomManifestLoaded();
+  if (!custom_manifest_.has_value()) {
+    return;
+  }
+  const core::CustomGfxAsset* asset = nullptr;
+  for (const auto& candidate : custom_manifest_->assets) {
+    if (candidate.id == lookup_id) {
+      asset = &candidate;
+      break;
+    }
+  }
+  if (asset == nullptr) {
+    return;
+  }
+  if (!ImGui::CollapsingHeader(
+          absl::StrFormat("Custom Asset: %s###ActiveCustomDetails",
+                          asset->label.c_str())
+              .c_str(),
+          ImGuiTreeNodeFlags_DefaultOpen)) {
+    return;
+  }
+  ImGui::TextColored(gui::GetPrimaryVec4(), "[Custom %dbpp]", asset->bpp);
+  ImGui::SameLine();
+  ImGui::TextDisabled(
+      "ID: %s | Category: %s", asset->id.c_str(),
+      asset->category.empty() ? "Uncategorized" : asset->category.c_str());
+  ImGui::TextDisabled("Size: %dx%d | Pages: %zu", asset->sheet_width,
+                      asset->sheet_height,
+                      std::max<size_t>(1, asset->pages.size()));
+  if (active_custom.has_value()) {
+    ImGui::TextDisabled("Active page: %zu/%zu", active_custom->second + 1,
+                        std::max<size_t>(1, asset->pages.size()));
+  }
+  if (!asset->palette_label.empty()) {
+    ImGui::TextWrapped("Palette: %s", asset->palette_label.c_str());
+  }
+  if (!asset->yaze_4bpp_bin.empty()) {
+    ImGui::TextWrapped("Planar BIN: %s", asset->yaze_4bpp_bin.c_str());
+  }
+  if (!asset->dma_budget.empty() || asset->max_bytes > 0) {
+    ImGui::TextDisabled(
+        "Budget: %s (%llu bytes max)",
+        asset->dma_budget.empty() ? "unspecified" : asset->dma_budget.c_str(),
+        static_cast<unsigned long long>(asset->max_bytes));
+  }
+  if (!asset->preview_poses.empty()) {
+    ImGui::TextDisabled("Preview poses: %zu", asset->preview_poses.size());
+  }
 }
 
 void SheetBrowserPanel::SetDataSources(
@@ -642,11 +748,12 @@ void SheetBrowserPanel::DrawCustomAssetGallery(
         is_editing ? primary_col : (hovered ? primary_col : normal_border),
         4.0f, is_editing ? 2.0f : 1.0f);
 
-    // Header row: ellipsized asset title + right-aligned badges.
+    // Header row: ellipsized asset title + right-aligned [Custom Xbpp] badges.
     const bool multi_page = asset.pages.size() > 1;
     const std::string page_badge =
-        multi_page ? absl::StrFormat("%zu pg", asset.pages.size())
-                   : absl::StrFormat("%dbpp", asset.bpp);
+        multi_page ? absl::StrFormat("Custom %dbpp · %zu pg", asset.bpp,
+                                     asset.pages.size())
+                   : absl::StrFormat("Custom %dbpp", asset.bpp);
     const uint16_t depth_mask = core::CustomGfxFullIndexMask(asset.bpp);
     const bool restricted =
         (asset.allowed_index_mask & depth_mask) != depth_mask;
@@ -776,7 +883,8 @@ void SheetBrowserPanel::DrawCustomAssetPageGallery(
   auto& cache = PreviewCache();
 
   // Sticky Breadcrumb & Prev/Next Asset Navigation Bar.
-  if (ImGui::SmallButton(ICON_MD_ARROW_BACK " All Sheets")) {
+  if (ImGui::SmallButton(ICON_MD_ARROW_BACK
+                         " All Custom Assets###BackCustom")) {
     selected_custom_asset_id_.clear();
     return;
   }
@@ -824,9 +932,10 @@ void SheetBrowserPanel::DrawCustomAssetPageGallery(
   }
 
   // Asset header & metadata summary.
+  ImGui::TextColored(gui::GetPrimaryVec4(), "[Custom %dbpp]", asset.bpp);
+  ImGui::SameLine();
   ImGui::TextWrapped("%s", asset.label.c_str());
-  ImGui::TextDisabled("%s | %dbpp | %zu page(s)", asset.id.c_str(), asset.bpp,
-                      asset.pages.size());
+  ImGui::TextDisabled("%s | %zu page(s)", asset.id.c_str(), asset.pages.size());
   const uint16_t depth_mask = core::CustomGfxFullIndexMask(asset.bpp);
   if ((asset.allowed_index_mask & depth_mask) != depth_mask) {
     ImGui::TextColored(
@@ -1719,11 +1828,12 @@ void SheetBrowserPanel::DrawHoverInspector(int sheet_id,
 }
 
 void SheetBrowserPanel::DrawSearchBar() {
-  ImGui::Text(tr("Search:"));
+  ImGui::TextColored(gui::GetInfoColor(), "[ROM 3bpp]");
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(gui::LayoutHelpers::GetHexInputWidth());
-  if (ImGui::InputText("##SheetSearch", search_buffer_, sizeof(search_buffer_),
-                       ImGuiInputTextFlags_CharsHexadecimal)) {
+  ImGui::SetNextItemWidth(gui::LayoutHelpers::GetHexInputWidth() + 18.0f);
+  if (ImGui::InputTextWithHint("##SheetSearch", tr("Hex 00-FE"), search_buffer_,
+                               sizeof(search_buffer_),
+                               ImGuiInputTextFlags_CharsHexadecimal)) {
     // Parse hex input for sheet number
     if (strlen(search_buffer_) > 0) {
       int value = static_cast<int>(strtol(search_buffer_, nullptr, 16));

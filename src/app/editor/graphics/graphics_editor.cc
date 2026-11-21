@@ -279,6 +279,23 @@ void GraphicsEditor::Initialize() {
   usage_preview_view_->SetLiveOverworldProvider(overworld_usage_provider_);
   pixel_editor_panel_->SetSourcePreviewCallback(
       [this]() { usage_preview_view_->DrawSourcePreview(); });
+  pixel_editor_panel_->SetPreviewAssembledCallback([this]() {
+    if (usage_preview_view_) {
+      usage_preview_view_->RequestAssembledTab();
+    }
+    if (dependencies_.window_manager) {
+      dependencies_.window_manager->OpenWindow("graphics.usage_preview");
+      if (ImGui::GetCurrentContext() != nullptr) {
+        const std::string window_name =
+            dependencies_.window_manager->GetWorkspaceWindowName(
+                dependencies_.window_manager->GetActiveSessionId(),
+                "graphics.usage_preview");
+        if (!window_name.empty()) {
+          ImGui::SetWindowFocus(window_name.c_str());
+        }
+      }
+    }
+  });
 
   sheet_browser_panel_->Initialize();
   pixel_editor_panel_->Initialize();
@@ -292,6 +309,38 @@ void GraphicsEditor::Initialize() {
       [this](uint64_t id) -> const GraphicsScratchAsset* {
         return scratch_view_ ? scratch_view_->AssetById(id) : nullptr;
       });
+  usage_preview_view_->SetCustomPreviewCache(custom_preview_cache_.get());
+  usage_preview_view_->SetActiveCustomAssetProvider(
+      [this]() -> std::optional<UsagePreviewView::ActiveCustomAssetInfo> {
+        if (!state_.active_scratch_asset_id.has_value() || !scratch_view_) {
+          return std::nullopt;
+        }
+        const auto* binding =
+            scratch_view_->BindingFor(*state_.active_scratch_asset_id);
+        if (!binding) {
+          return std::nullopt;
+        }
+        const core::CustomGfxManifest* manifest_ptr = nullptr;
+        if (sheet_browser_panel_ &&
+            sheet_browser_panel_->custom_manifest().has_value()) {
+          manifest_ptr = &(*sheet_browser_panel_->custom_manifest());
+        } else if (last_custom_manifest_.has_value()) {
+          manifest_ptr = &(*last_custom_manifest_);
+        }
+        if (!manifest_ptr) {
+          return std::nullopt;
+        }
+        for (const auto& candidate : manifest_ptr->assets) {
+          if (candidate.id == binding->asset_id) {
+            UsagePreviewView::ActiveCustomAssetInfo info;
+            info.manifest = *manifest_ptr;
+            info.asset = candidate;
+            info.page_index = binding->page_index;
+            return info;
+          }
+        }
+        return std::nullopt;
+      });
   scratch_view_->SetOpenInPixelEditorCallback([this](uint64_t asset_id) {
     FinishPixelGesture();
     state_.OpenScratchAssetInPixelEditor(asset_id);
@@ -303,6 +352,12 @@ void GraphicsEditor::Initialize() {
       [this](const std::string& asset_id, size_t page_index) {
         if (custom_preview_cache_) {
           custom_preview_cache_->InvalidatePage(asset_id, page_index);
+        }
+        if (sheet_browser_panel_) {
+          sheet_browser_panel_->NotifyCustomSheetSynced(asset_id, page_index);
+        }
+        if (link_sprite_panel_) {
+          link_sprite_panel_->NotifyCustomSheetSynced(asset_id, page_index);
         }
       });
   scratch_view_->SetApplyValidator([this](uint16_t sheet) -> absl::Status {
@@ -654,11 +709,16 @@ absl::Status GraphicsEditor::OpenCustomSheetPage(
     if (pixel_editor_panel_)
       pixel_editor_panel_->SetScratchView(scratch_view_.get());
   }
+  last_custom_manifest_ = manifest;
   RETURN_IF_ERROR(
       scratch_view_->OpenCustomSheetPage(manifest, asset, page_index));
   state_.OpenScratchAssetInPixelEditor(scratch_view_->selected_id());
+  if (usage_preview_view_) {
+    usage_preview_view_->RequestAssembledTab();
+  }
   if (dependencies_.window_manager != nullptr) {
     dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
+    dependencies_.window_manager->OpenWindow("graphics.usage_preview");
     dependencies_.window_manager->OpenWindow("graphics.scratch");
   }
   return absl::OkStatus();

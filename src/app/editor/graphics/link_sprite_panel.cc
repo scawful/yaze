@@ -155,6 +155,7 @@ void LinkSpritePanel::RefreshCustomForms() {
     if (selected_form_index_ != 0) {
       selected_form_index_ = 0;
       sheets_loaded_ = false;
+      load_status_ = absl::OkStatus();
     }
     return;
   }
@@ -166,6 +167,7 @@ void LinkSpritePanel::RefreshCustomForms() {
     if (selected_form_index_ != 0) {
       selected_form_index_ = 0;
       sheets_loaded_ = false;
+      load_status_ = absl::OkStatus();
     }
     return;
   }
@@ -204,6 +206,16 @@ const core::CustomGfxAsset* LinkSpritePanel::ActiveCustomForm() const {
   return &custom_manifest_->assets[mask_asset_indices_[idx]];
 }
 
+void LinkSpritePanel::NotifyCustomSheetSynced(const std::string& asset_id,
+                                              size_t page_index) {
+  PreviewCache().InvalidatePage(asset_id, page_index);
+  const auto* active = ActiveCustomForm();
+  if (active != nullptr && active->id == asset_id) {
+    sheets_loaded_ = false;
+    load_status_ = absl::OkStatus();
+  }
+}
+
 void LinkSpritePanel::Draw(bool* p_open) {
   (void)p_open;
   (void)Update();
@@ -220,23 +232,19 @@ absl::Status LinkSpritePanel::Update() {
     RefreshCustomForms();
   }
 
-  if (!sheets_loaded_) {
+  if (!sheets_loaded_ && load_status_.ok()) {
     if (selected_form_index_ > 0) {
       auto status =
           LoadCustomFormSheets(static_cast<size_t>(selected_form_index_ - 1));
       if (!status.ok()) {
-        ImGui::TextColored(gui::GetErrorColor(),
-                           "Failed to load custom mask/player sheets: %s",
-                           std::string(status.message()).c_str());
-        return status;
+        RetireLoadedSheets();
+        load_status_ = status;
       }
     } else if (rom_ && rom_->is_loaded()) {
       auto status = LoadLinkSheets();
       if (!status.ok()) {
-        ImGui::TextColored(gui::GetErrorColor(),
-                           tr("Failed to load Link sheets: %s"),
-                           status.message().data());
-        return status;
+        RetireLoadedSheets();
+        load_status_ = status;
       }
     }
   }
@@ -246,6 +254,21 @@ absl::Status LinkSpritePanel::Update() {
     DrawVisualFormStrip();
   }
   ImGui::Separator();
+
+  if (!load_status_.ok()) {
+    ImGui::TextColored(gui::GetErrorColor(),
+                       selected_form_index_ > 0
+                           ? "Failed to load custom player/mask sheets: %s"
+                           : tr("Failed to load Link sheets: %s"),
+                       std::string(load_status_.message()).c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_REFRESH " Retry")) {
+      sheets_loaded_ = false;
+      load_status_ = absl::OkStatus();
+    }
+    gui::AutoRegisterLastItem("button", "Retry form load");
+    return load_status_;
+  }
 
   // Split layout: left side grid, right side preview
   float panel_width = ImGui::GetContentRegionAvail().x;
@@ -286,6 +309,7 @@ void LinkSpritePanel::DrawToolbar() {
       selected_form_index_ = index;
       selected_sheet_ = 0;
       sheets_loaded_ = false;
+      load_status_ = absl::OkStatus();
       action_status_.clear();
     }
   };
@@ -326,6 +350,7 @@ void LinkSpritePanel::DrawToolbar() {
     PreviewCache().Clear();
     RefreshCustomForms();
     sheets_loaded_ = false;
+    load_status_ = absl::OkStatus();
     action_status_ = "Reloaded forms from manifest/ROM.";
     action_status_is_error_ = false;
   }
@@ -461,6 +486,7 @@ void LinkSpritePanel::DrawVisualFormStrip() {
       selected_form_index_ = form_idx;
       selected_sheet_ = 0;
       sheets_loaded_ = false;
+      load_status_ = absl::OkStatus();
       action_status_.clear();
     }
   };

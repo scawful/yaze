@@ -9,10 +9,12 @@
 #include <string>
 #include <vector>
 
+#include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_scratch_asset.h"
 #include "app/editor/graphics/usage_preview.h"
 #include "app/gfx/core/bitmap.h"
+#include "core/custom_gfx_manifest.h"
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_inventory.h"
@@ -50,6 +52,29 @@ class UsagePreviewView {
   void SetScratchAssetProvider(ScratchAssetProvider provider) {
     scratch_asset_provider_ = std::move(provider);
   }
+  struct ActiveCustomAssetInfo {
+    core::CustomGfxManifest manifest;
+    core::CustomGfxAsset asset;
+    size_t page_index = 0;
+  };
+  using ActiveCustomAssetProvider =
+      std::function<std::optional<ActiveCustomAssetInfo>()>;
+  void SetActiveCustomAssetProvider(ActiveCustomAssetProvider provider) {
+    active_custom_asset_provider_ = std::move(provider);
+  }
+  void SetCustomPreviewCache(CustomGfxPreviewCache* cache) {
+    custom_preview_cache_ = cache;
+  }
+  void RequestAssembledTab() {
+    request_assembled_tab_ = true;
+    mode_ = Mode::kMetatile;
+  }
+  bool IsAssembledMode() const { return mode_ == Mode::kMetatile; }
+  int assembled_cols() const { return assembled_cols_; }
+  int assembled_rows() const { return assembled_rows_; }
+  void ApplyAssembledPreset(int cols, int rows);
+  void AutoPopulateFromTileAnchor(int anchor_tx, int anchor_ty);
+  void MirrorAssembledX();
   void Reset() { InvalidateTables(); }
   void Draw();
   // Compact single-pane preview for EmbeddedTool hosts (no tab chrome).
@@ -68,7 +93,20 @@ class UsagePreviewView {
     int tile = 0;
     bool h_flip = false;
     bool v_flip = false;
+    int page = -1;
   };
+
+  void SyncAssembledFromContext(
+      const std::optional<ActiveCustomAssetInfo>& custom_asset);
+  void ApplyPoseFrame(const core::CustomGfxPreviewPose& pose,
+                      size_t frame_index);
+  void StepPoseFrame(const core::CustomGfxPreviewPose& pose, int delta);
+  void AdvancePosePlayback(const core::CustomGfxPreviewPose& pose,
+                           float delta_ms);
+  usage_preview::PreviewImage BuildAssembledPreviewImage(
+      const GraphicsScratchAsset* scratch,
+      const std::optional<ActiveCustomAssetInfo>& custom_asset,
+      uint64_t* out_hash) const;
 
   void EnsureTables();
   void RefreshRoomContexts();
@@ -174,13 +212,32 @@ class UsagePreviewView {
   int shared_preview_room_ = -1;
   size_t shared_preview_object_ = 0;
 
-  // Live 2x2 / 16x16 metatile assembler (works for ROM sheets and 2/3/4bpp
-  // scratch/custom manifest assets).
+  // Live multi-size assembled sprite/metatile preview (works for ROM sheets
+  // and 2/3/4bpp scratch/custom manifest assets, with optional preview_poses).
   ScratchAssetProvider scratch_asset_provider_;
-  std::array<MetatileSlot, 4> metatile_slots_ = {{{0, false, false},
-                                                  {1, false, false},
-                                                  {16, false, false},
-                                                  {17, false, false}}};
+  ActiveCustomAssetProvider active_custom_asset_provider_;
+  CustomGfxPreviewCache* custom_preview_cache_ = nullptr;
+  static constexpr size_t kMaxAssembledSlots = 64;
+  std::array<MetatileSlot, kMaxAssembledSlots> metatile_slots_ = [] {
+    std::array<MetatileSlot, kMaxAssembledSlots> init{};
+    init[0] = {0, false, false, -1};
+    init[1] = {1, false, false, -1};
+    init[2] = {16, false, false, -1};
+    init[3] = {17, false, false, -1};
+    return init;
+  }();
+  int assembled_cols_ = 2;
+  int assembled_rows_ = 2;
+  bool auto_follow_selection_ = true;
+  bool request_assembled_tab_ = false;
+  std::optional<uint64_t> last_active_scratch_id_;
+  uint64_t last_assembled_source_key_ = 0;
+  bool assembled_source_initialized_ = false;
+  uint64_t last_assembled_selection_hash_ = 0;
+  int active_pose_index_ = -1;
+  size_t active_pose_frame_ = 0;
+  bool pose_playing_ = true;
+  double pose_elapsed_ms_ = 0.0;
   bool metatile_show_seams_ = true;
   float metatile_zoom_ = 6.0f;
   uint64_t metatile_hash_ = 0;

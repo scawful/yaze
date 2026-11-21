@@ -79,6 +79,7 @@ class LinkSpritePanel : public WindowContent {
       rom_ = rom;
       if (selected_form_index_ == 0) {
         sheets_loaded_ = false;
+        load_status_ = absl::OkStatus();
       }
     }
   }
@@ -92,6 +93,12 @@ class LinkSpritePanel : public WindowContent {
   void SetCustomPreviewCache(CustomGfxPreviewCache* cache) {
     external_preview_cache_ = cache;
   }
+
+  /**
+   * @brief Invalidate cached preview thumbnails for a synced custom asset page
+   *        and reload active form sheets if it is currently selected.
+   */
+  void NotifyCustomSheetSynced(const std::string& asset_id, size_t page_index);
 
   /**
    * @brief Draw the panel UI (WindowContent interface)
@@ -108,6 +115,9 @@ class LinkSpritePanel : public WindowContent {
    * @brief Check if the panel has unsaved changes
    */
   bool HasUnsavedChanges() const { return has_unsaved_changes_; }
+  int selected_form_index() const { return selected_form_index_; }
+  bool sheets_loaded() const { return sheets_loaded_; }
+  const absl::Status& last_load_status() const { return load_status_; }
 
  private:
   /**
@@ -184,6 +194,7 @@ class LinkSpritePanel : public WindowContent {
   // Loaded sheets for the currently active form (14 for ROM Link, N for masks).
   std::vector<gfx::Bitmap> link_sheets_;
   bool sheets_loaded_ = false;
+  absl::Status load_status_ = absl::OkStatus();
 
   // Custom player/mask forms discovered from yaze_editable_manifest.json.
   bool custom_manifest_loaded_ = false;
