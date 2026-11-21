@@ -72,8 +72,14 @@ void CommandRegistry::RegisterHandlers(
       metadata.category = "dungeon";
       metadata.description = "Dungeon inspection and editing";
       if (name == "dungeon-describe-room") {
+        metadata.description =
+            "Inspect a room and its optional ROM-bound object, liftable, "
+            "stair, "
+            "palette and direct entrance relationships";
         metadata.examples = {
-            "z3ed dungeon-describe-room --room=5 --format=json"};
+            "z3ed dungeon-describe-room --room=5 --format=json",
+            "z3ed dungeon-describe-room --room=0x99 --include-relationships "
+            "--rom=game.sfc --format=json"};
       } else if (name == "dungeon-pause-map-export") {
         metadata.description =
             "Export dungeon pause-map floor grids, Tile16 templates, boss "

@@ -1422,6 +1422,12 @@ struct RoomSize {
   int64_t room_size;
 };
 
+// Resolve the selected room's ordinary object table for read-only inspection.
+// Known compiled water-state dispatchers require an explicit state for their
+// selected rooms. Authoring and allocation routines retain their own policy.
+absl::StatusOr<uint32_t> ResolveRoomObjectTableForInspection(const Rom& rom,
+                                                             int room_id);
+
 // Calculates the size of a room in the ROM.
 RoomSize CalculateRoomSize(Rom* rom, int room_id);
 

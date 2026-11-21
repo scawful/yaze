@@ -250,8 +250,13 @@ struct Tile16QuadrantDetail {
   bool priority = false;
   bool flip_x = false;
   bool flip_y = false;
-  std::optional<uint8_t> tile_type;  // unset: outside the Tile8 type table
+  std::optional<uint8_t> tile_type;  // unset when the type cannot be resolved
 };
+
+// Decode the four SNES words. The caller supplies collision types from the
+// relevant global or physical-screen table.
+std::array<Tile16QuadrantDetail, 4> DecodeTile16Quadrants(
+    const gfx::Tile16& tile);
 
 // Screens whose quadrants read the same graphics sources.
 struct Tile16SourceGroup {

@@ -296,9 +296,14 @@ absl::StatusOr<TileReferenceInspection> InspectTile16Reference(
                    ResolveAreaTileForMap(overworld, map_id, x, y));
   ASSIGN_OR_RETURN(const uint16_t tile, ReadAreaTile(overworld, location));
 
-  // Quadrant words/collision never need source-group resolution. Passing an
-  // empty screen list keeps this usable without EnsureMapBuilt.
-  ASSIGN_OR_RETURN(const auto details, DescribeTile16(overworld, tile, {}));
+  const auto& definitions = overworld.tiles16();
+  if (tile >= definitions.size()) {
+    return absl::OutOfRangeError(
+        absl::StrFormat("Tile16 0x%04X has no definition (this ROM has %d)",
+                        tile, static_cast<int>(definitions.size())));
+  }
+  const auto page_tile =
+      overworld.FindPageTile16Definition(location.screen_id, tile);
 
   TileReferenceInspection out;
   out.map_id = map_id;
@@ -306,7 +311,14 @@ absl::StatusOr<TileReferenceInspection> InspectTile16Reference(
   out.y = y;
   out.tile16 = tile;
   out.location = location;
-  out.quadrants = details.quadrants;
+  out.page_override = page_tile.has_value();
+  out.quadrants =
+      DecodeTile16Quadrants(page_tile ? *page_tile : definitions[tile]);
+  if (const auto types = overworld.GetTile8CollisionTypes(location.screen_id);
+      types.ok()) {
+    for (auto& quadrant : out.quadrants)
+      quadrant.tile_type = (*types)[quadrant.tile8_id & 0x1FF];
+  }
   out.status = TileReferenceStatus::kObserved;
   out.reason = "No matching source-reference rule for this occurrence";
 
@@ -342,6 +354,7 @@ absl::StatusOr<TileReferenceInspection> InspectTile16Reference(
                      ResolveAreaTileForMap(overworld, map_id, cx, cy));
     return ReadAreaTile(overworld, loc);
   };
+  // Policy drift pins the source table by tile ID across the rule's cells.
   auto read_definition =
       [&](uint16_t id) -> absl::StatusOr<std::array<uint16_t, 4>> {
     const auto& tiles = overworld.tiles16();
@@ -457,6 +470,10 @@ absl::Status OverworldTileReferenceInspectCommandHandler::Execute(
   formatter.AddField("y", inspection.y);
   formatter.AddHexField("tile16", inspection.tile16, 3);
   formatter.AddHexField("parent_map", inspection.location.parent_map, 2);
+  formatter.AddHexField("screen", inspection.location.screen_id, 2);
+  formatter.AddField("screen_x", inspection.location.screen_x);
+  formatter.AddField("screen_y", inspection.location.screen_y);
+  formatter.AddField("page_override", inspection.page_override);
   formatter.AddField("area_width", inspection.location.area_width);
   formatter.AddField("area_height", inspection.location.area_height);
   formatter.AddField("world_x", inspection.location.world_x);

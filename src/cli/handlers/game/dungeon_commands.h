@@ -53,7 +53,9 @@ class DungeonDescribeRoomCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const {
     return "dungeon-describe-room --room <room_id> [--sprite-registry <path>] "
-           "[--include-objects] [--include-staircase-resolution] [--format "
+           "[--include-objects] [--include-staircase-resolution] "
+           "[--include-relationships] [--project-context <project.yaze>] "
+           "[--format "
            "<json|text>]";
   }
 
@@ -204,12 +206,20 @@ class DungeonSetRoomPropertyCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const { return "dungeon-set-room-property"; }
   std::string GetDescription() const {
-    return "Set a property on a dungeon room";
+    return "Save a dungeon room property by default, or preview it with "
+           "--dry-run";
   }
   std::string GetUsage() const {
     return "dungeon-set-room-property --room <room_id> --property <property> "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] "
-           "--value <value> [--manifest <path>] [--format <json|text>]";
+           "--value <value> [--dry-run] [--manifest <path>] [--format "
+           "<json|text>]";
+  }
+
+  Descriptor Describe() const override {
+    auto descriptor = resources::CommandHandler::Describe();
+    descriptor.summary = GetDescription();
+    return descriptor;
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {

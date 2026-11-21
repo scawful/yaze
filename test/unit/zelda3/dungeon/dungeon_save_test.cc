@@ -428,8 +428,15 @@ TEST_F(DungeonSaveTest, CompiledD4InspectionLoadsOriginalObjectsReadOnly) {
   ASSERT_EQ(legacy.GetTileObjects().size(), 1u);
   const auto legacy_size = CalculateRoomSize(rom_.get(), 0);
 
+  const auto expected = ReadDungeonObjectStream(*rom_, 0);
+  ASSERT_TRUE(expected.ok()) << expected.status();
   InstallCompiledD4ObjectHook();
   const auto before = rom_->vector();
+  const auto stream = InspectDungeonObjectStream(*rom_, 0);
+  ASSERT_TRUE(stream.ok()) << stream.status();
+  EXPECT_EQ(stream->encoded_stream, expected->encoded_stream);
+  EXPECT_EQ(stream->pointer_slot_pc, expected->pointer_slot_pc);
+  EXPECT_EQ(stream->data_pc, expected->data_pc);
   Room compiled(0, rom_.get());
   compiled.LoadObjects();
   ASSERT_EQ(compiled.GetTileObjects().size(), 1u);
@@ -458,6 +465,7 @@ TEST_F(DungeonSaveTest, CompiledD4InspectionRejectsMalformedHookAndHelper) {
     room.LoadObjects();
     EXPECT_TRUE(room.GetTileObjects().empty());
     EXPECT_EQ(CalculateRoomSize(&rom, 0).room_size_pointer, 0);
+    EXPECT_FALSE(InspectDungeonObjectStream(rom, 0).ok());
     EXPECT_EQ(rom.vector(), malformed);
   }
 }
@@ -490,6 +498,10 @@ TEST_F(DungeonSaveTest, CompiledD4InspectionRejectsInvalidStreamPointer) {
 
 TEST_F(DungeonSaveTest, CompiledD4InspectionDoesNotGuessDynamicWaterState) {
   InstallCompiledD4ObjectHook();
+  const auto stream = InspectDungeonObjectStream(*rom_, 0x25);
+  EXPECT_TRUE(absl::IsFailedPrecondition(stream.status()));
+  EXPECT_NE(stream.status().message().find("explicit runtime water state"),
+            std::string_view::npos);
   for (int id : {0x25, 0x37}) {
     Room room(id, rom_.get());
     room.LoadObjects();

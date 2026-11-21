@@ -2225,6 +2225,40 @@ TEST(DungeonNativeObjectRouteTest, RefusesAllocationOverNativeStorage) {
   EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
 }
 
+TEST(DungeonEditCommandsTest, SetRoomPropertyExplicitDryRunPreservesRom) {
+  for (const bool native : {false, true}) {
+    SCOPED_TRACE(native ? "native layout" : "legacy layout");
+    Rom rom;
+    if (native) {
+      ASSERT_TRUE(rom.LoadFromData(NativeObjectRouteImage()).ok());
+    } else {
+      InitializeRoomHeaderRom(&rom);
+    }
+    ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+    rom.set_filename(cleanup.rom_path.string());
+    WriteRomFile(rom, cleanup.rom_path);
+    rom.set_dirty(true);
+    const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+    const std::array<std::pair<const char*, const char*>, 2> cases = {
+        {{"tag1", "--dry-run"}, {"floor1", "--dry-run=true"}}};
+    for (const auto& [property, preview_flag] : cases) {
+      SCOPED_TRACE(property);
+      handlers::DungeonSetRoomPropertyCommandHandler handler;
+      std::string output;
+      const auto status =
+          handler.Run({"--room=0x00", std::string("--property=") + property,
+                       "--value=2", preview_flag, "--format=json"},
+                      &rom, &output);
+      ASSERT_TRUE(status.ok()) << status << output;
+      const auto report = ExpectRomFailedClosed(output, rom, baseline);
+      const auto& result = report.at("Dungeon Room Property Set");
+      EXPECT_EQ(result.at("mode"), "dry-run");
+      EXPECT_EQ(result.at("preflight_status"), "passed");
+      EXPECT_EQ(result.at("save_status"), "dry-run-skipped");
+    }
+  }
+}
+
 TEST(DungeonNativeObjectRouteTest, RoomPropertyChangesOneHeaderByte) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(NativeObjectRouteImage()).ok());
@@ -3149,6 +3183,8 @@ TEST(DungeonEditCommandsTest,
   const auto result = nlohmann::json::parse(output);
   EXPECT_FALSE(result.contains("objects"));
   EXPECT_FALSE(result.contains("staircase_resolution"));
+  EXPECT_FALSE(result.contains("inspection"));
+  EXPECT_FALSE(result.contains("pot_items"));
   // The legacy count includes the synthesized lightable-torch table object.
   EXPECT_EQ(result.at("properties").at("object_count"), 4);
   ASSERT_EQ(result.at("doors").size(), 1u);
@@ -4999,6 +5035,102 @@ void InitializePotPairingRom(Rom* rom) {
                                             0xFF, 0xFF})
                   .ok());
   rom->set_dirty(false);
+}
+
+TEST(DungeonEditCommandsTest,
+     DescribeRelationshipsBindsLiftableAndSpriteSources) {
+  Rom rom;
+  InitializePotPairingRom(&rom);
+  WriteLong(&rom, zelda3::kRoomHeaderPointer,
+            PcToSnes(kRoomHeaderPointerTablePc));
+  const uint32_t header_snes = PcToSnes(kRoomHeaderDataPc);
+  rom.mutable_data()[zelda3::kRoomHeaderPointerBank] = header_snes >> 16;
+  rom.mutable_data()[kRoomHeaderPointerTablePc] = header_snes & 0xFF;
+  rom.mutable_data()[kRoomHeaderPointerTablePc + 1] = (header_snes >> 8) & 0xFF;
+  rom.mutable_data()[zelda3::kRoomsSpritePointer] = 0x00;
+  rom.mutable_data()[zelda3::kRoomsSpritePointer + 1] = 0x80;
+  for (int room = 0; room < zelda3::kNumberOfRooms; ++room) {
+    SetRoomSpritePointer(&rom, SnesToPc(0x098000), room, zelda3::kSpritesData);
+  }
+  // A small-key marker belongs to the preceding sprite and consumes no actor slot.
+  WriteSpriteStream(&rom, zelda3::kSpritesData, 0,
+                    {3, 4, 0x10, 0xFE, 0, 0xE4, 0xFF});
+  rom.set_dirty(false);
+  const auto before = rom.vector();
+  handlers::DungeonDescribeRoomCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--room=0x00", "--include-relationships", "--format=json"},
+                  &rom, &output);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto report = nlohmann::json::parse(output);
+  EXPECT_EQ(report.at("inspection").at("runtime_qualified"), false);
+  EXPECT_EQ(
+      report.at("inspection").at("rom_body_sha256").get<std::string>().size(),
+      64u);
+  EXPECT_EQ(report.at("shared_palette").at("status"), "unavailable");
+  EXPECT_EQ(report.at("direct_entrances").at("layout"), "legacy");
+  EXPECT_TRUE(report.contains("staircase_resolution"));
+  const auto& pot = report.at("pot_items");
+  const int slot = pot.at("items").at(0).at("liftable_slot");
+  const int index = pot.at("liftables").at("slots").at(slot).at("object_index");
+  EXPECT_EQ(report.at("objects").at(index).at("object_id"), "0xFAF");
+  EXPECT_EQ(report.at("objects").at(index).at("decoded_object_index"), index);
+  EXPECT_EQ(pot.at("liftables").at("slots").at(slot).at("object_source"),
+            "room_object_stream");
+  EXPECT_EQ(report.at("objects").at(index).at("object_list"), 0);
+  ASSERT_EQ(report.at("sprites").size(), 1u);
+  EXPECT_EQ(report.at("sprites").at(0).at("index"), 0);
+  EXPECT_EQ(report.at("sprites").at(0).at("key_drop"), 1);
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonEditCommandsTest,
+     DescribeRelationshipsRejectsUnreadableSelectedHeader) {
+  Rom rom;
+  InitializePotPairingRom(
+      &rom);  // Valid room objects, invalid header pointer table.
+  handlers::DungeonDescribeRoomCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--room=0x00", "--include-relationships", "--format=json"},
+                  &rom, &output);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(std::string(status.message()).find("room-header pointer"),
+            std::string::npos);
+}
+
+TEST(DungeonEditCommandsTest, DescribeRelationshipsRejectsUnknownObjectLoader) {
+  Rom rom;
+  InitializeRoomHeaderRom(&rom);
+  // The ordinary table operand still looks usable, but the compiled loader
+  // jumps elsewhere. A dossier must inspect the actual object owner.
+  for (uint8_t opcode : {0x22, 0x4C, 0x5C}) {
+    SCOPED_TRACE(static_cast<int>(opcode));
+    rom.mutable_data()[0x8745] = opcode;
+    const auto before = rom.vector();
+    handlers::DungeonDescribeRoomCommandHandler handler;
+    std::string output;
+    const auto status =
+        handler.Run({"--room=0", "--include-relationships", "--format=json"},
+                    &rom, &output);
+    EXPECT_TRUE(absl::IsFailedPrecondition(status));
+    EXPECT_THAT(std::string(status.message()),
+                HasSubstr("Unsupported compiled room-object loader"));
+    EXPECT_EQ(rom.vector(), before);
+  }
+}
+
+TEST(DungeonEditCommandsTest, DescribeRelationshipsRefusesUnknownRoom) {
+  Rom rom;
+  InitializePotPairingRom(&rom);
+  handlers::DungeonDescribeRoomCommandHandler handler;
+  std::string output;
+  EXPECT_EQ(
+      handler.Run({"--room=0x128", "--include-relationships"}, &rom, &output)
+          .code(),
+      absl::StatusCode::kOutOfRange);
 }
 
 TEST(DungeonEditCommandsTest, ListPotItemsPairsRowsWithReplayedLiftables) {

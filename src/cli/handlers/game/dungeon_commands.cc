@@ -7,27 +7,34 @@
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "cli/handlers/game/dungeon_edit_commands.h"
+#include "cli/handlers/game/dungeon_find_commands.h"
 #include "cli/util/hex_util.h"
 #include "cli/util/sprite_label_fields.h"
 #include "core/dungeon_stream_layout_adapter.h"
 #include "core/hack_manifest.h"
+#include "core/source_artifact_publisher.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/chest_edit.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dimension_service.h"
 #include "zelda3/dungeon/dungeon_editor_system.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
+#include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/geometry/object_geometry.h"
+#include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_collision.h"
 #include "zelda3/dungeon/room_entrance.h"
@@ -49,15 +56,6 @@ constexpr uint8_t kStopTileMax = 0xBA;
 
 bool IsStopTile(uint8_t v) {
   return v >= kStopTileMin && v <= kStopTileMax;
-}
-
-bool IsEncodedRoomStreamObject(const zelda3::RoomObject& object) {
-  // Lightable torches and pushable blocks are synthesized from separate
-  // global tables after the encoded room object stream has been parsed.
-  return (object.options() & zelda3::ObjectOption::Torch) ==
-             zelda3::ObjectOption::Nothing &&
-         (object.options() & zelda3::ObjectOption::Block) ==
-             zelda3::ObjectOption::Nothing;
 }
 
 struct RoomPropertyManifestContext {
@@ -388,11 +386,42 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
     return absl::InvalidArgumentError("Invalid room ID format. Must be hex.");
   }
 
-  formatter.AddField("room_id", room_id);
+  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+    return absl::OutOfRangeError("Dungeon room ID must be in 0x000..0x127");
+  }
+  const bool relationships = parser.HasFlag("include-relationships");
+  if (relationships) {
+    ASSIGN_OR_RETURN(const auto header_pc,
+                     ResolveRoomHeaderPcStrict(*rom, room_id));
+    ASSIGN_OR_RETURN(const auto stream,
+                     zelda3::InspectDungeonObjectStream(*rom, room_id));
+    ASSIGN_OR_RETURN(const auto sprites,
+                     zelda3::ReadDungeonSpriteStream(*rom, room_id));
+    auto hash_bytes = [](const std::vector<uint8_t>& bytes) {
+      return core::ComputeSourceArtifactSha256(std::string_view(
+          reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    };
+    formatter.BeginObject("inspection");
+    formatter.AddField("schema_version", 1);
+    formatter.AddHexField("room_header_pc", header_pc, 6);
+    formatter.AddHexField("object_pointer_slot_pc", stream.pointer_slot_pc, 6);
+    formatter.AddHexField("object_stream_pc", stream.data_pc, 6);
+    formatter.AddField("rom_body_sha256", hash_bytes(rom->vector()));
+    formatter.AddField("object_stream_sha256",
+                       hash_bytes(stream.encoded_stream));
+    formatter.AddField("sprite_stream_sha256",
+                       hash_bytes(sprites.encoded_stream));
+    formatter.AddField("project_context", project_ ? project_->filepath : "");
+    formatter.AddField("runtime_qualified", false);
+    formatter.AddField("entry_scope",
+                       "direct regular entrance table rows only");
+    formatter.EndObject();
+  }
 
   // Load full room to get objects, doors, and stairs
   zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
-  const bool include_objects = parser.HasFlag("include-objects");
+  const bool include_objects =
+      relationships || parser.HasFlag("include-objects");
   const auto& tile_objects = room.GetTileObjects();
 
   formatter.AddField("status", "success");
@@ -414,11 +443,17 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
   formatter.AddField("tag1", static_cast<int>(room.tag1()));
   formatter.AddField("tag2", static_cast<int>(room.tag2()));
 
+  if (relationships) {
+    formatter.AddField("bg2_mode", room.layer2_mode());
+    formatter.AddField("collision_mode", static_cast<int>(room.collision()));
+    formatter.AddField("is_dark", room.IsDark());
+  }
+
   // Check object counts for simple heuristics
   const int object_count = include_objects
                                ? static_cast<int>(std::count_if(
                                      tile_objects.begin(), tile_objects.end(),
-                                     IsEncodedRoomStreamObject))
+                                     zelda3::UsesRoomObjectStream))
                                : static_cast<int>(tile_objects.size());
   formatter.AddField("object_count", object_count);
 
@@ -426,9 +461,18 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
 
   if (include_objects) {
     formatter.BeginArray("objects");
+    absl::Status chest_mapping;
+    if (relationships) {
+      chest_mapping = room.AreChestsLoaded()
+                          ? zelda3::ValidateChestObjectMapping(tile_objects,
+                                                               room.GetChests())
+                          : absl::FailedPreconditionError(
+                                "Chest contents table unavailable");
+    }
     int stream_index = 0;
-    for (const auto& object : tile_objects) {
-      if (!IsEncodedRoomStreamObject(object)) {
+    for (size_t index = 0; index < tile_objects.size(); ++index) {
+      const auto& object = tile_objects[index];
+      if (!zelda3::UsesRoomObjectStream(object)) {
         continue;
       }
 
@@ -445,16 +489,39 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
       formatter.AddField("y", static_cast<int>(object.y()));
       formatter.AddField("size", static_cast<int>(object.size()));
       formatter.AddField("stream_index", stream_index++);
+      if (relationships) {
+        formatter.AddField("decoded_object_index", static_cast<int>(index));
+        formatter.AddField("object_list", object.GetLayerValue());
+        if (chest_mapping.ok() && zelda3::IsStatefulChestObjectId(object.id_)) {
+          const auto reward = zelda3::ChestIndexForObject(tile_objects, index);
+          if (reward)
+            formatter.AddField("room_reward_index", static_cast<int>(*reward));
+        }
+      }
       formatter.EndObject();
     }
     formatter.EndArray();
+    if (relationships) {
+      formatter.BeginObject("chest_mapping");
+      formatter.AddField("status",
+                         chest_mapping.ok() ? "resolved" : "unavailable");
+      if (!chest_mapping.ok())
+        formatter.AddField("reason", std::string(chest_mapping.message()));
+      formatter.EndObject();
+    }
   }
 
   // Export Sprites (project names when --project-context renames the slot)
   room.LoadSprites();
   formatter.BeginArray("sprites");
+  int sprite_index = 0;
   for (const auto& sprite : room.GetSprites()) {
     formatter.BeginObject();
+    if (relationships) {
+      formatter.AddField("index", sprite_index++);
+      formatter.AddField("coordinate_space", "room_tile16");
+      formatter.AddField("key_drop", sprite.key_drop());
+    }
     formatter.AddHexField("sprite_id", sprite.id(), 2);
     util::AddSpriteNameFields(formatter, sprite.id());
     formatter.AddField("x", sprite.x());
@@ -505,7 +572,7 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
   }
   formatter.EndArray();
 
-  if (parser.HasFlag("include-staircase-resolution")) {
+  if (relationships || parser.HasFlag("include-staircase-resolution")) {
     zelda3::RoomLayout layout(rom);
     const auto layout_status = layout.LoadLayout(room.layout_id());
     auto input = zelda3::MakeRoomCollisionInput(room);
@@ -529,6 +596,10 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
       formatter.AddField("x", object.x());
       formatter.AddField("y", object.y());
       formatter.AddField("stream_index", object.GetLayerValue());
+      if (relationships) {
+        // stream_index in the legacy staircase report means the list number.
+        formatter.AddField("object_list", object.GetLayerValue());
+      }
       const char* status = "trigger_unavailable";
       switch (resolution.status) {
         case zelda3::StaircaseSlotStatus::kResolved:
@@ -577,8 +648,12 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
 
   // Export Chests
   formatter.BeginArray("chests");
+  int reward_index = 0;
   for (const auto& chest : room.GetChests()) {
     formatter.BeginObject();
+    if (relationships) {
+      formatter.AddField("room_reward_index", reward_index++);
+    }
     formatter.AddHexField("item_id", chest.id, 2);
     formatter.AddField("item_name", zelda3::GetItemReceiptLabel(chest.id));
     formatter.AddField("item_name_source",
@@ -588,6 +663,13 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
   }
   formatter.EndArray();
 
+  if (relationships) {
+    RETURN_IF_ERROR(
+        WriteDungeonPotItems(*rom, room_id, true, "pot_items", formatter));
+    RETURN_IF_ERROR(WriteDungeonRegularEntrances(
+        *rom, room_id, std::nullopt, "direct_entrances", formatter));
+    WriteDungeonSharedPaletteScope(*rom, room_id, formatter);
+  }
   return absl::OkStatus();
 }
 
@@ -987,6 +1069,13 @@ absl::Status DungeonGetRoomTilesCommandHandler::Execute(
 absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
+  bool dry_run = parser.HasFlag("dry-run");
+  if (!dry_run) {
+    if (auto value = parser.GetString("dry-run");
+        value && !absl::SimpleAtob(*value, &dry_run)) {
+      return absl::InvalidArgumentError("--dry-run expects a boolean");
+    }
+  }
   auto room_id_str = parser.GetString("room").value();
   auto property = parser.GetString("property").value();
   auto value = parser.GetString("value").value();
@@ -1000,6 +1089,9 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
   formatter.AddField("room_id", room_id);
   formatter.AddField("property", property);
   formatter.AddField("value", value);
+  if (dry_run) {
+    formatter.AddField("mode", "dry-run");
+  }
 
   if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
     const absl::Status room_status =
@@ -1180,7 +1272,7 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     const absl::Status native_status = CommitNativeDungeonCandidate(
         rom, baseline, std::move(candidate), *ranges,
         manifest_context.has_value() ? &manifest_context->manifest : nullptr,
-        !parser.HasFlag("mock-rom"), formatter,
+        !dry_run && !parser.HasFlag("mock-rom"), formatter,
         [&](const std::vector<uint8_t>& image) -> absl::Status {
           Rom scratch;
           Rom::LoadOptions options;
@@ -1198,6 +1290,9 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
           return absl::OkStatus();
         });
     if (native_status.ok()) {
+      if (dry_run) {
+        formatter.AddField("save_status", "dry-run-skipped");
+      }
       transaction.Commit();
     }
     formatter.AddField("status", native_status.ok() ? "success" : "error");
@@ -1220,7 +1315,13 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     return write_status;
   }
 
-  if (parser.HasFlag("mock-rom")) {
+  if (dry_run) {
+    // The legacy serializers operate on the caller's buffer. Roll back the
+    // staged edit and original dirty state before returning its preview.
+    transaction.Rollback();
+    formatter.AddField("preflight_status", "passed");
+    formatter.AddField("save_status", "dry-run-skipped");
+  } else if (parser.HasFlag("mock-rom")) {
     transaction.Commit();
     formatter.AddField("save_status", "mock-rom-skipped");
   } else {

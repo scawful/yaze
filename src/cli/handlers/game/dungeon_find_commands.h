@@ -16,6 +16,10 @@ class Room;
 
 namespace yaze::cli::handlers {
 
+absl::Status WriteDungeonRegularEntrances(
+    Rom& rom, std::optional<int> room_filter, std::optional<int> dungeon_filter,
+    const std::string& section, resources::OutputFormatter& formatter);
+
 // One element kind in a dungeon-find row.
 enum class DungeonFindKind { kChest, kPot, kSprite, kHeader };
 

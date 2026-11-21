@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,13 @@ class Room;
 
 namespace cli {
 namespace handlers {
+
+absl::StatusOr<uint32_t> ResolveRoomHeaderPcStrict(const Rom& rom, int room_id);
+absl::Status WriteDungeonPotItems(Rom& rom, int room_id, bool pair_liftables,
+                                  const std::string& section,
+                                  resources::OutputFormatter& formatter);
+void WriteDungeonSharedPaletteScope(const Rom& rom, int room_id,
+                                    resources::OutputFormatter& formatter);
 
 // Native special-overworld ROMs refuse generic writes. Dungeon edits on them
 // are staged into a copy of the ROM image and committed as a whole through
