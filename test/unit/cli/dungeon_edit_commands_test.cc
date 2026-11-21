@@ -3149,6 +3149,8 @@ TEST(DungeonEditCommandsTest,
   const auto result = nlohmann::json::parse(output);
   EXPECT_FALSE(result.contains("objects"));
   EXPECT_FALSE(result.contains("staircase_resolution"));
+  EXPECT_FALSE(result.contains("inspection"));
+  EXPECT_FALSE(result.contains("pot_items"));
   // The legacy count includes the synthesized lightable-torch table object.
   EXPECT_EQ(result.at("properties").at("object_count"), 4);
   ASSERT_EQ(result.at("doors").size(), 1u);
@@ -4999,6 +5001,81 @@ void InitializePotPairingRom(Rom* rom) {
                                             0xFF, 0xFF})
                   .ok());
   rom->set_dirty(false);
+}
+
+TEST(DungeonEditCommandsTest,
+     DescribeRelationshipsBindsLiftableAndSpriteSources) {
+  Rom rom;
+  InitializePotPairingRom(&rom);
+  WriteLong(&rom, zelda3::kRoomHeaderPointer,
+            PcToSnes(kRoomHeaderPointerTablePc));
+  const uint32_t header_snes = PcToSnes(kRoomHeaderDataPc);
+  rom.mutable_data()[zelda3::kRoomHeaderPointerBank] = header_snes >> 16;
+  rom.mutable_data()[kRoomHeaderPointerTablePc] = header_snes & 0xFF;
+  rom.mutable_data()[kRoomHeaderPointerTablePc + 1] = (header_snes >> 8) & 0xFF;
+  rom.mutable_data()[zelda3::kRoomsSpritePointer] = 0x00;
+  rom.mutable_data()[zelda3::kRoomsSpritePointer + 1] = 0x80;
+  for (int room = 0; room < zelda3::kNumberOfRooms; ++room) {
+    SetRoomSpritePointer(&rom, SnesToPc(0x098000), room, zelda3::kSpritesData);
+  }
+  // A small-key marker belongs to the preceding sprite and consumes no actor slot.
+  WriteSpriteStream(&rom, zelda3::kSpritesData, 0,
+                    {3, 4, 0x10, 0xFE, 0, 0xE4, 0xFF});
+  rom.set_dirty(false);
+  const auto before = rom.vector();
+  handlers::DungeonDescribeRoomCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--room=0x00", "--include-relationships", "--format=json"},
+                  &rom, &output);
+  ASSERT_TRUE(status.ok()) << status;
+  const auto report = nlohmann::json::parse(output);
+  EXPECT_EQ(report.at("inspection").at("runtime_qualified"), false);
+  EXPECT_EQ(
+      report.at("inspection").at("rom_body_sha256").get<std::string>().size(),
+      64u);
+  EXPECT_EQ(report.at("shared_palette").at("status"), "unavailable");
+  EXPECT_EQ(report.at("direct_entrances").at("layout"), "legacy");
+  EXPECT_TRUE(report.contains("staircase_resolution"));
+  const auto& pot = report.at("pot_items");
+  const int slot = pot.at("items").at(0).at("liftable_slot");
+  const int index = pot.at("liftables").at("slots").at(slot).at("object_index");
+  EXPECT_EQ(report.at("objects").at(index).at("object_id"), "0xFAF");
+  EXPECT_EQ(report.at("objects").at(index).at("decoded_object_index"), index);
+  EXPECT_EQ(pot.at("liftables").at("slots").at(slot).at("object_source"),
+            "room_object_stream");
+  EXPECT_EQ(report.at("objects").at(index).at("object_list"), 0);
+  ASSERT_EQ(report.at("sprites").size(), 1u);
+  EXPECT_EQ(report.at("sprites").at(0).at("index"), 0);
+  EXPECT_EQ(report.at("sprites").at(0).at("key_drop"), 1);
+  EXPECT_EQ(rom.vector(), before);
+  EXPECT_FALSE(rom.dirty());
+}
+
+TEST(DungeonEditCommandsTest,
+     DescribeRelationshipsRejectsUnreadableSelectedHeader) {
+  Rom rom;
+  InitializePotPairingRom(
+      &rom);  // Valid room objects, invalid header pointer table.
+  handlers::DungeonDescribeRoomCommandHandler handler;
+  std::string output;
+  const auto status =
+      handler.Run({"--room=0x00", "--include-relationships", "--format=json"},
+                  &rom, &output);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(std::string(status.message()).find("room-header pointer"),
+            std::string::npos);
+}
+
+TEST(DungeonEditCommandsTest, DescribeRelationshipsRefusesUnknownRoom) {
+  Rom rom;
+  InitializePotPairingRom(&rom);
+  handlers::DungeonDescribeRoomCommandHandler handler;
+  std::string output;
+  EXPECT_EQ(
+      handler.Run({"--room=0x128", "--include-relationships"}, &rom, &output)
+          .code(),
+      absl::StatusCode::kOutOfRange);
 }
 
 TEST(DungeonEditCommandsTest, ListPotItemsPairsRowsWithReplayedLiftables) {

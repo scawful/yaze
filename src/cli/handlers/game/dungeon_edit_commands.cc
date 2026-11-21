@@ -633,6 +633,8 @@ struct DungeonPaletteRoomMapping {
   uint32_t palette_pc = 0;
 };
 
+}  // namespace
+
 absl::StatusOr<uint32_t> ResolveRoomHeaderPcStrict(const Rom& rom,
                                                    int room_id) {
   RETURN_IF_ERROR(ValidateRoomId(room_id));
@@ -677,6 +679,8 @@ absl::StatusOr<uint32_t> ResolveRoomHeaderPcStrict(const Rom& rom,
   }
   return header_pc;
 }
+
+namespace {
 
 absl::StatusOr<DungeonPaletteRoomMapping> ResolveDungeonPaletteRoomMapping(
     const Rom& rom, int room_id) {
@@ -3047,6 +3051,20 @@ absl::Status DungeonImportRoomObjectsCommandHandler::Execute(
 // dungeon-get-palette
 // ---------------------------------------------------------------------------
 
+void WriteDungeonSharedPaletteScope(const Rom& rom, int room_id,
+                                    resources::OutputFormatter& formatter) {
+  const auto selection = ResolveDungeonPaletteSelection(rom, room_id);
+  formatter.BeginObject("shared_palette");
+  if (selection.ok()) {
+    formatter.AddField("status", "resolved");
+    AddDungeonPaletteScope(formatter, *selection);
+  } else {
+    formatter.AddField("status", "unavailable");
+    formatter.AddField("reason", std::string(selection.status().message()));
+  }
+  formatter.EndObject();
+}
+
 absl::Status DungeonGetPaletteCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
@@ -3626,14 +3644,21 @@ absl::Status DungeonListPotItemsCommandHandler::Execute(
   ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
   RETURN_IF_ERROR(ValidateRoomId(room_id));
 
-  PotItemStreamView stream;
-  ASSIGN_OR_RETURN(stream, ResolveRuntimePotItemStream(rom, room_id));
+  return WriteDungeonPotItems(*rom, room_id, parser.HasFlag("pair-liftables"),
+                              "Dungeon Pot Items", formatter);
+}
+
+absl::Status WriteDungeonPotItems(Rom& rom, int room_id, bool pair_liftables,
+                                  const std::string& section,
+                                  resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(const auto stream,
+                   ResolveRuntimePotItemStream(&rom, room_id));
   std::optional<LiftablePairing> pairing;
-  if (parser.HasFlag("pair-liftables")) {
-    pairing = PairLiftables(rom, room_id, stream.entries);
+  if (pair_liftables) {
+    pairing = PairLiftables(&rom, room_id, stream.entries);
   }
 
-  formatter.BeginObject("Dungeon Pot Items");
+  formatter.BeginObject(section);
   formatter.AddHexField("room_id", room_id, 3);
   formatter.AddHexField("pointer_slot_pc", stream.pointer_slot_pc, 6);
   formatter.AddHexField("stream_pc", stream.stream_pc, 6);
@@ -3685,6 +3710,7 @@ absl::Status DungeonListPotItemsCommandHandler::Execute(
         "tile_x/tile_y: 8-pixel tiles of the 64x64 room tilemap; "
         "object_x/object_y: object grid (8-pixel tiles); position: $0540 "
         "tilemap byte index, bit 13 = lower plane (COLMAPB)");
+    formatter.AddField("object_index_domain", "decoded_room_objects");
     formatter.BeginArray("slots");
     for (size_t i = 0; i < pairing->slots.size(); ++i) {
       const zelda3::ManipulableSlot& slot = pairing->slots[i];
@@ -3700,6 +3726,12 @@ absl::Status DungeonListPotItemsCommandHandler::Execute(
       formatter.AddField("tile_x", (slot.position >> 1) & 63);
       formatter.AddField("tile_y", (slot.position >> 7) & 63);
       formatter.AddField("object_index", static_cast<int>(slot.object_index));
+      if (zelda3::UsesRoomObjectStream(object)) {
+        formatter.AddField("object_source", "room_object_stream");
+      } else {
+        formatter.AddField("object_source", "pushable_block_table");
+        formatter.AddField("global_block_index", object.block_load_order());
+      }
       formatter.AddHexField("object_id", static_cast<uint16_t>(object.id_), 3);
       formatter.AddField("object_x", static_cast<int>(object.x()));
       formatter.AddField("object_y", static_cast<int>(object.y()));

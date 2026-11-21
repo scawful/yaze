@@ -545,9 +545,16 @@ absl::Status DungeonListEntrancesCommandHandler::Execute(
                    ParseOptionalHexArg(parser, "room", 0xFFFF));
   ASSIGN_OR_RETURN(auto dungeon_filter,
                    ParseOptionalHexArg(parser, "dungeon", 0xFF));
-  ASSIGN_OR_RETURN(auto layout, zelda3::ResolveEntranceLayout(rom->vector()));
+  return WriteDungeonRegularEntrances(*rom, room_filter, dungeon_filter,
+                                      "Dungeon Entrances", formatter);
+}
 
-  formatter.BeginObject("Dungeon Entrances");
+absl::Status WriteDungeonRegularEntrances(
+    Rom& rom, std::optional<int> room_filter, std::optional<int> dungeon_filter,
+    const std::string& section, resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(auto layout, zelda3::ResolveEntranceLayout(rom.vector()));
+
+  formatter.BeginObject(section);
   formatter.AddField("layout",
                      layout.kind == zelda3::EntranceLayoutKind::kZscreamExpanded
                          ? "zscream_expanded"
@@ -557,7 +564,7 @@ absl::Status DungeonListEntrancesCommandHandler::Execute(
   int row_count = 0;
   formatter.BeginArray("entrances");
   for (int id = 0; id < entrance_count; ++id) {
-    zelda3::RoomEntrance entrance(rom, static_cast<uint8_t>(id), false);
+    zelda3::RoomEntrance entrance(&rom, static_cast<uint8_t>(id), false);
     RETURN_IF_ERROR(entrance.load_status());
     if (room_filter.has_value() && entrance.room_ != *room_filter) {
       continue;

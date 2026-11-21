@@ -53,7 +53,9 @@ class DungeonDescribeRoomCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const {
     return "dungeon-describe-room --room <room_id> [--sprite-registry <path>] "
-           "[--include-objects] [--include-staircase-resolution] [--format "
+           "[--include-objects] [--include-staircase-resolution] "
+           "[--include-relationships] [--project-context <project.yaze>] "
+           "[--format "
            "<json|text>]";
   }
 
