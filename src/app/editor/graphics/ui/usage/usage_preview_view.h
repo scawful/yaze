@@ -69,6 +69,13 @@ class UsagePreviewView {
     request_assembled_tab_ = true;
     mode_ = Mode::kMetatile;
   }
+  void SetVanillaSpritePreviewId(int sprite_id) {
+    vanilla_sprite_id_ = std::clamp(sprite_id, 0, 255);
+    zsm_.reset();
+    zsm_loaded_path_.clear();
+    sprite_preview_.SetVanillaSprite(static_cast<uint8_t>(vanilla_sprite_id_));
+    dirty_ = true;
+  }
   bool IsAssembledMode() const { return mode_ == Mode::kMetatile; }
   int assembled_cols() const { return assembled_cols_; }
   int assembled_rows() const { return assembled_rows_; }

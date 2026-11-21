@@ -325,6 +325,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/hack_manifest_test.cc
     unit/core/compiled_build_receipt_test.cc
     unit/core/custom_gfx_manifest_test.cc
+    unit/core/trade_chain_manifest_test.cc
     unit/core/gfx_sheet_policy_adapter_test.cc
     unit/core/gfx_sheet_source_test.cc
     unit/core/oracle_progression_test.cc
@@ -486,6 +487,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/scratch_workspace_test.cc
     unit/editor/shape_presets_test.cc
     unit/editor/graphics_usage_preview_test.cc
+    unit/editor/trade_chain_panel_test.cc
     unit/editor/overworld_graphics_context_test.cc
     unit/editor/sprite_graphics_context_test.cc
     unit/editor/screen_graphics_context_test.cc

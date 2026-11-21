@@ -8,6 +8,8 @@
 // C++ standard library headers
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -23,9 +25,11 @@
 
 // Project headers
 #include "app/editor/editor_manager.h"
+#include "app/editor/events/core_events.h"
 #include "app/editor/graphics/panels/graphics_editor_panels.h"
 #include "app/editor/graphics/resolved_graphics_context_view.h"
 #include "app/editor/menu/status_bar.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/core/bitmap.h"
@@ -55,6 +59,7 @@
 #include "util/log.h"
 #include "util/macro.h"
 #include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/graphics/project_graphics_asset_catalog.h"
 
 namespace yaze {
 namespace editor {
@@ -359,6 +364,9 @@ void GraphicsEditor::Initialize() {
         if (link_sprite_panel_) {
           link_sprite_panel_->NotifyCustomSheetSynced(asset_id, page_index);
         }
+        if (trade_chain_panel_) {
+          trade_chain_panel_->NotifyCustomSheetSynced(asset_id, page_index);
+        }
       });
   scratch_view_->SetApplyValidator([this](uint16_t sheet) -> absl::Status {
     if (const auto* current = project()) {
@@ -457,6 +465,85 @@ void GraphicsEditor::Initialize() {
       std::make_unique<GraphicsImageImportPanel>([this]() {
         if (image_import_view_) {
           status_ = image_import_view_->Update();
+        }
+      }));
+
+  if (!trade_chain_panel_) {
+    trade_chain_panel_ = std::make_unique<TradeChainPanel>();
+  }
+  trade_chain_panel_->SetProjectGetter(
+      [this]() -> const project::YazeProject* { return project(); });
+  trade_chain_panel_->SetCustomPreviewCache(custom_preview_cache_.get());
+  trade_chain_panel_->SetOpenIconCallback([this](const std::string& asset_id,
+                                                 const std::string& icon_source,
+                                                 size_t page_index) {
+    return OpenTradeIconInPixelEditor(asset_id, icon_source, page_index);
+  });
+  trade_chain_panel_->SetPreviewSpriteCallback(
+      [this](int sprite_id, int subtype, const std::string& asset_id) {
+        return PreviewTradeSprite(sprite_id, subtype, asset_id);
+      });
+  trade_chain_panel_->SetLocationJumpCallback(
+      [this](core::TradeLocationKind kind, int location_id) -> absl::Status {
+        auto* bus = ContentRegistry::Context::event_bus();
+        if (bus == nullptr) {
+          return absl::FailedPreconditionError(
+              "Navigation event bus is unavailable");
+        }
+        if (kind == core::TradeLocationKind::kRoom) {
+          bus->Publish(JumpToRoomRequestEvent::Create(
+              location_id, dependencies_.session_id));
+        } else {
+          bus->Publish(JumpToMapRequestEvent::Create(location_id,
+                                                     dependencies_.session_id));
+        }
+        return absl::OkStatus();
+      });
+  trade_chain_panel_->SetSyncCallbacks(
+      [this](const std::string& asset_id) -> absl::Status {
+        if (!scratch_view_) {
+          return absl::FailedPreconditionError("Scratch view unavailable");
+        }
+        for (const auto& scratch_asset : scratch_view_->library().assets) {
+          const auto* binding = scratch_view_->BindingFor(scratch_asset.id);
+          if (binding != nullptr && binding->asset_id == asset_id) {
+            return scratch_view_->SaveAndSyncAsset(scratch_asset.id);
+          }
+        }
+        return absl::FailedPreconditionError(
+            "Open the custom asset in Pixel Editor before syncing");
+      },
+      [this](const std::string& asset_id) -> bool {
+        if (!scratch_view_ || asset_id.empty()) {
+          return false;
+        }
+        for (const auto& scratch_asset : scratch_view_->library().assets) {
+          const auto* binding = scratch_view_->BindingFor(scratch_asset.id);
+          if (binding != nullptr && binding->asset_id == asset_id) {
+            return true;
+          }
+        }
+        return false;
+      },
+      [this]() -> std::optional<BackgroundCommandTask::Snapshot> {
+        return scratch_view_ ? std::optional<BackgroundCommandTask::Snapshot>(
+                                   scratch_view_->GetSyncSnapshot())
+                             : std::nullopt;
+      },
+      [this]() -> std::string {
+        return scratch_view_ ? scratch_view_->last_sync_error() : std::string();
+      },
+      [this]() {
+        if (scratch_view_) {
+          scratch_view_->CancelSync();
+        }
+      });
+
+  window_manager->RegisterWindowContent(
+      std::make_unique<GraphicsTradeChainPanel>([this]() {
+        if (trade_chain_panel_) {
+          bool open = true;
+          trade_chain_panel_->Draw(&open);
         }
       }));
 }
@@ -724,10 +811,172 @@ GraphicsEditor::PrepareGraphicsSave() {
 }
 
 absl::Status GraphicsEditor::SaveScratchAssets() {
+  if (trade_chain_panel_ && trade_chain_panel_->HasPendingChanges()) {
+    RETURN_IF_ERROR(trade_chain_panel_->SaveManifest());
+  }
   if (!scratch_view_)
     return absl::OkStatus();
   scratch_view_->FinishGesture();
   return scratch_view_->Flush();
+}
+
+absl::Status GraphicsEditor::OpenTradeIconInPixelEditor(
+    const std::string& asset_id, const std::string& icon_source,
+    size_t page_index) {
+  if (!asset_id.empty() && sheet_browser_panel_) {
+    const absl::Status status =
+        sheet_browser_panel_->OpenCustomAssetPage(asset_id, page_index);
+    if (status.ok()) {
+      if (dependencies_.window_manager &&
+          ImGui::GetCurrentContext() != nullptr) {
+        const std::string window_name =
+            dependencies_.window_manager->GetWorkspaceWindowName(
+                dependencies_.session_id, "graphics.pixel_editor");
+        if (!window_name.empty()) {
+          ImGui::SetWindowFocus(window_name.c_str());
+        }
+      }
+      return absl::OkStatus();
+    }
+    if (icon_source.empty()) {
+      return status;
+    }
+  }
+
+  if (icon_source.empty()) {
+    return absl::FailedPreconditionError(
+        "Configure an icon_asset_id or icon_source before opening in Pixel "
+        "Editor");
+  }
+
+  std::filesystem::path code_root;
+  if (trade_chain_panel_ && !trade_chain_panel_->code_root().empty()) {
+    code_root = trade_chain_panel_->code_root();
+  } else if (const auto* current_project = project();
+             current_project != nullptr &&
+             !current_project->code_folder.empty()) {
+    code_root = current_project->GetAbsolutePath(current_project->code_folder);
+  }
+  ASSIGN_OR_RETURN(const std::filesystem::path resolved,
+                   core::ResolveTradeChainAssetPath(code_root, icon_source));
+
+  FinishPixelGesture();
+  if (!scratch_view_) {
+    scratch_view_ =
+        std::make_unique<GraphicsScratchView>(&state_, &undo_manager_);
+    if (pixel_editor_panel_) {
+      pixel_editor_panel_->SetScratchView(scratch_view_.get());
+    }
+  }
+
+  std::error_code ec;
+  const auto file_size = std::filesystem::file_size(resolved, ec);
+  if (ec || file_size == 0) {
+    return absl::NotFoundError("2BPP icon file not found: " +
+                               resolved.string());
+  }
+
+  if (file_size >= 64u * 8u * 2u) {
+    RETURN_IF_ERROR(scratch_view_->ImportBin(resolved.string(), /*bpp=*/2,
+                                             /*offset=*/0));
+  } else {
+    std::ifstream input(resolved, std::ios::binary);
+    std::vector<uint8_t> raw_bytes(std::istreambuf_iterator<char>(input), {});
+    const size_t tile_count = raw_bytes.size() / 16u;
+    if (tile_count == 0) {
+      return absl::InvalidArgumentError(
+          "2BPP icon file contains fewer than 16 bytes (1 tile)");
+    }
+    raw_bytes.resize(tile_count * 16u);
+    const int tiles_per_row = std::clamp(static_cast<int>(tile_count), 1, 16);
+    ASSIGN_OR_RETURN(auto decoded, zelda3::DecodePlanarSnesGraphics(
+                                       raw_bytes, /*bpp=*/2, tiles_per_row));
+    std::array<uint16_t, 16> pal{};
+    pal[0] = 0x0000;
+    pal[1] = 0x2108;
+    pal[2] = 0x4E73;
+    pal[3] = 0x7FFF;
+    RETURN_IF_ERROR(scratch_view_->CreateBlankAsset(
+        resolved.filename().string(), /*bpp=*/2, pal, resolved.string()));
+    const uint64_t created_id = scratch_view_->selected_id();
+    if (auto* created = scratch_view_->AssetById(created_id)) {
+      const int copy_w = std::min(128, decoded.width);
+      const int copy_h = std::min(32, decoded.height);
+      for (int y = 0; y < copy_h; ++y) {
+        for (int x = 0; x < copy_w; ++x) {
+          created->pixels[static_cast<size_t>(y) * 128u + x] =
+              decoded.pixels[static_cast<size_t>(y) * decoded.width + x] & 0x03;
+        }
+      }
+      scratch_view_->NotifyAssetPixelsMutated(created_id);
+      (void)scratch_view_->Flush();
+    }
+  }
+
+  state_.OpenScratchAssetInPixelEditor(scratch_view_->selected_id());
+  if (usage_preview_view_) {
+    usage_preview_view_->RequestAssembledTab();
+  }
+  if (dependencies_.window_manager != nullptr) {
+    dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
+    dependencies_.window_manager->OpenWindow("graphics.usage_preview");
+    if (ImGui::GetCurrentContext() != nullptr) {
+      const std::string window_name =
+          dependencies_.window_manager->GetWorkspaceWindowName(
+              dependencies_.session_id, "graphics.pixel_editor");
+      if (!window_name.empty()) {
+        ImGui::SetWindowFocus(window_name.c_str());
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status GraphicsEditor::PreviewTradeSprite(int sprite_id, int /*subtype*/,
+                                                const std::string& asset_id) {
+  if (!asset_id.empty()) {
+    const core::CustomGfxManifest* manifest_ptr = nullptr;
+    std::optional<core::CustomGfxManifest> loaded_manifest;
+    if (sheet_browser_panel_ &&
+        sheet_browser_panel_->custom_manifest().has_value()) {
+      manifest_ptr = &(*sheet_browser_panel_->custom_manifest());
+    } else if (last_custom_manifest_.has_value()) {
+      manifest_ptr = &(*last_custom_manifest_);
+    } else if (const auto* current_project = project()) {
+      auto loaded = core::CustomGfxManifest::Load(*current_project);
+      if (loaded.ok()) {
+        loaded_manifest = std::move(*loaded);
+        manifest_ptr = &(*loaded_manifest);
+      }
+    }
+    if (manifest_ptr != nullptr) {
+      for (const auto& candidate : manifest_ptr->assets) {
+        if (candidate.id == asset_id) {
+          RETURN_IF_ERROR(OpenCustomSheetPage(*manifest_ptr, candidate, 0));
+          break;
+        }
+      }
+    }
+  }
+
+  if (usage_preview_view_) {
+    if (sprite_id >= 0) {
+      usage_preview_view_->SetVanillaSpritePreviewId(sprite_id);
+    }
+    usage_preview_view_->RequestAssembledTab();
+  }
+  if (dependencies_.window_manager != nullptr) {
+    dependencies_.window_manager->OpenWindow("graphics.usage_preview");
+    if (ImGui::GetCurrentContext() != nullptr) {
+      const std::string window_name =
+          dependencies_.window_manager->GetWorkspaceWindowName(
+              dependencies_.session_id, "graphics.usage_preview");
+      if (!window_name.empty()) {
+        ImGui::SetWindowFocus(window_name.c_str());
+      }
+    }
+  }
+  return absl::OkStatus();
 }
 
 absl::Status GraphicsEditor::OpenCustomSheetPage(

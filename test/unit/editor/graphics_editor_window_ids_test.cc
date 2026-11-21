@@ -1,5 +1,6 @@
 #include "app/editor/graphics/panels/graphics_editor_panels.h"
 #include "app/editor/graphics/polyhedral_editor_panel.h"
+#include "app/editor/graphics/trade_chain_panel.h"
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 
 #include "gtest/gtest.h"
@@ -45,11 +46,17 @@ TEST(GraphicsEditorWindowIds, WrapperPanelsUseStableIds) {
 
   GraphicsUsagePreviewPanel usage(NoOpDraw);
   EXPECT_EQ(usage.GetId(), "graphics.usage_preview");
+
+  GraphicsTradeChainPanel trade_chains(NoOpDraw);
+  EXPECT_EQ(trade_chains.GetId(), "graphics.trade_chains");
 }
 
 TEST(GraphicsEditorWindowIds, PolyhedralPanelMatchesWrapperId) {
   PolyhedralEditorPanel panel(nullptr);
   EXPECT_EQ(panel.GetId(), "graphics.polyhedral");
+
+  TradeChainPanel trade_panel;
+  EXPECT_EQ(trade_panel.GetId(), "graphics.trade_chains");
 }
 
 }  // namespace yaze::editor
