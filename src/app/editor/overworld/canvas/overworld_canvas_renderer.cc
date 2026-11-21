@@ -599,13 +599,19 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
             }
             const int world_for_entity =
                 unified_layout ? entity_drag_world_ : editor_->current_world_;
-            // Pass overworld context for proper area size detection
-            const int new_map = OverworldCanvasLayout::MapIdFromLocal(
+            // Pass overworld context for proper area size and parent resolution
+            int target_map = OverworldCanvasLayout::MapIdFromLocal(
                 world_for_entity, editor_->dragged_entity_->x_ / 512,
                 editor_->dragged_entity_->y_ / 512);
-            if (new_map >= 0 && new_map < editor_->DisplayedMapCount()) {
+            if (target_map >= 0 && target_map < editor_->DisplayedMapCount()) {
+              if (const auto* map =
+                      editor_->overworld_.overworld_map(target_map);
+                  map != nullptr && map->parent() != 0xFF &&
+                  editor_->overworld_.overworld_map(map->parent()) != nullptr) {
+                target_map = map->parent();
+              }
               editor_->dragged_entity_->UpdateMapProperties(
-                  new_map, &editor_->overworld_);
+                  target_map, &editor_->overworld_);
             } else {
               editor_->dragged_entity_->UpdateMapProperties(
                   EntityMapId(*editor_->dragged_entity_), &editor_->overworld_);

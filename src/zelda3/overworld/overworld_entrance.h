@@ -137,22 +137,7 @@ class OverworldEntrance : public GameEntity {
   }
 
   void UpdateMapProperties(uint16_t map_id,
-                           const void* context = nullptr) override {
-    (void)context;  // Not used by entrances currently
-    map_id_ = map_id;
-
-    // Use normalized map_id for calculations (don't corrupt stored value)
-    uint8_t normalized_map_id = map_id % 0x40;
-    int mapX = normalized_map_id % 8;
-    int mapY = normalized_map_id / 8;
-
-    // Update game coordinates from world coordinates
-    game_x_ = static_cast<int>((std::abs(x_ - (mapX * 512)) / 16));
-    game_y_ = static_cast<int>((std::abs(y_ - (mapY * 512)) / 16));
-
-    // Calculate map position encoding for ROM save
-    map_pos_ = (uint16_t)((((game_y_) << 6) | (game_x_ & 0x3F)) << 1);
-  }
+                           const void* context = nullptr) override;
 
   // In expanded ROMs these legacy records describe overlapping, inactive
   // bytes. Keep a load snapshot so Save can reject edits instead of dropping

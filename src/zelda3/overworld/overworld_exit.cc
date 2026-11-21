@@ -62,28 +62,36 @@ void OverworldExit::UpdateMapProperties(uint16_t map_id, const void* context) {
   // UpdateMapStuff
   x_player_ = static_cast<uint16_t>(x_);
   y_player_ = static_cast<uint16_t>(y_);
-  map_id_ = map_id;
 
   // FIX Bug 3: Query actual area size from overworld
   // ZScream: ExitOW.cs:210-212
   int area_size_x = 256;
   int area_size_y = 256;
 
-  // Missing context maps use the same small-area geometry as nullptr.
-  // Checked editor operations validate destination ownership separately.
+  // Resolve child quadrants of Large/Wide/Tall areas to their parent map,
+  // matching OverworldItem/OverworldEntrance ownership rules.
   if (context != nullptr) {
     const auto* overworld = static_cast<const Overworld*>(context);
     if (const auto* map = overworld->overworld_map(map_id)) {
-      const auto area_size = map->area_size();
-      if (area_size == AreaSizeEnum::LargeArea) {
-        area_size_x = area_size_y = 768;
-      } else if (area_size == AreaSizeEnum::WideArea) {
-        area_size_x = 768;
-      } else if (area_size == AreaSizeEnum::TallArea) {
-        area_size_y = 768;
+      const int raw_parent = map->parent();
+      if (raw_parent >= 0 && raw_parent != 0xFF &&
+          overworld->overworld_map(raw_parent) != nullptr) {
+        map_id = static_cast<uint16_t>(raw_parent);
+        map = overworld->overworld_map(map_id);
+      }
+      if (map != nullptr) {
+        const auto area_size = map->area_size();
+        if (area_size == AreaSizeEnum::LargeArea) {
+          area_size_x = area_size_y = 768;
+        } else if (area_size == AreaSizeEnum::WideArea) {
+          area_size_x = 768;
+        } else if (area_size == AreaSizeEnum::TallArea) {
+          area_size_y = 768;
+        }
       }
     }
   }
+  map_id_ = map_id;
 
   // FIX Bug 5: Normalize map_id FIRST before using for calculations
   // ZScream: ExitOW.cs:214

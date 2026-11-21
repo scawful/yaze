@@ -9,7 +9,9 @@
 #include "absl/status/statusor.h"
 #include "rom/rom.h"
 #include "util/macro.h"
+#include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_layout.h"
+#include "zelda3/overworld/overworld_map.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 
 namespace yaze::zelda3 {
@@ -34,6 +36,33 @@ bool HasExpandedEntranceTables(const Rom& rom,
 }
 
 }  // namespace
+
+void OverworldEntrance::UpdateMapProperties(uint16_t map_id,
+                                            const void* context) {
+  if (context != nullptr) {
+    const auto* overworld = static_cast<const Overworld*>(context);
+    if (const auto* map = overworld->overworld_map(map_id)) {
+      const int raw_parent = map->parent();
+      if (raw_parent >= 0 && raw_parent != 0xFF &&
+          overworld->overworld_map(raw_parent) != nullptr) {
+        map_id = static_cast<uint16_t>(raw_parent);
+      }
+    }
+  }
+  map_id_ = map_id;
+
+  // Use normalized map_id for calculations (don't corrupt stored value)
+  const uint8_t normalized_map_id = static_cast<uint8_t>(map_id % 0x40);
+  const int mapX = normalized_map_id % 8;
+  const int mapY = normalized_map_id / 8;
+
+  // Update game coordinates from world coordinates
+  game_x_ = std::clamp((x_ - (mapX * 512)) / 16, 0, 63);
+  game_y_ = std::clamp((y_ - (mapY * 512)) / 16, 0, 63);
+
+  // Calculate map position encoding for ROM save
+  map_pos_ = static_cast<uint16_t>((((game_y_) << 6) | (game_x_ & 0x3F)) << 1);
+}
 
 absl::StatusOr<std::vector<OverworldEntrance>> LoadEntrances(Rom* rom) {
   return LoadEntrances(rom, core::RomSettings::Get().address_overrides());

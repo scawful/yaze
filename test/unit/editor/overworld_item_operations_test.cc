@@ -444,5 +444,65 @@ TEST_F(OverworldItemOperationsTest,
   EXPECT_EQ(item.game_y_, 10);
 }
 
+TEST_F(OverworldItemOperationsTest,
+       EntranceAndExitUpdateMapPropertiesResolveChildQuadrantToParent) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  fixture.SeedNativeSpritePrefix();
+  fixture.UpgradeToRevision4();
+  fixture.AddAuthoringMetadata();
+  fixture.bytes[0x7FD9] = 0x01;
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0x0DC2F9, 0xFFFF);
+  for (int map = 0; map < 192; ++map) {
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0xC2F9);
+  }
+  for (int map : {0xA6, 0xA7, 0xAE, 0xAF}) {
+    fixture.bytes[fixture.Entry(7).pc_address + map] = 0xA6;
+    fixture.bytes[fixture.Entry(30).pc_address + map] =
+        static_cast<uint8_t>(zelda3::AreaSizeEnum::LargeArea);
+  }
+  fixture.Seal();
+
+  ASSERT_TRUE(rom_.LoadFromData(fixture.bytes).ok());
+  zelda3::Overworld world(&rom_);
+  const auto load_status = world.Load(&rom_);
+  ASSERT_TRUE(load_status.ok()) << load_status.message();
+
+  // Position inside child quadrant 0xA7 of LargeArea 0xA6 (Shrine of Courage).
+  zelda3::OverworldEntrance entrance(3920, 2176, 0x0C, 0xA6, 0x046A, false);
+  std::vector<zelda3::OverworldEntrance> entrances = {entrance};
+  auto draft_entrance = entrance;
+  draft_entrance.x_ = 3936;
+  draft_entrance.y_ = 2176;
+  // Simulate canvas drag-release computing the raw child screen (0xA7).
+  draft_entrance.UpdateMapProperties(0xA7, &world);
+  EXPECT_EQ(draft_entrance.map_id_, 0xA6);
+  EXPECT_EQ(draft_entrance.game_x_, 54);
+  EXPECT_EQ(draft_entrance.game_y_, 8);
+  EXPECT_EQ(draft_entrance.map_pos_, 0x046C);
+
+  auto built_entrance = BuildOverworldEntranceEdit(
+      world, entrances, 0, draft_entrance, /*legacy_hole_table=*/false);
+  ASSERT_TRUE(built_entrance.ok()) << built_entrance.status().message();
+  EXPECT_EQ(built_entrance->map_id_, 0xA6);
+  EXPECT_EQ(built_entrance->map_pos_, 0x046C);
+
+  zelda3::OverworldExit exit_row(0x0053, 0xA6, 0, 0, 0, 3928, 2168, 0, 0, 0, 0,
+                                 0, 0);
+  std::vector<zelda3::OverworldExit> exits = {exit_row};
+  auto draft_exit = exit_row;
+  draft_exit.x_ = 3944;
+  draft_exit.y_ = 2168;
+  draft_exit.UpdateMapProperties(0xA7, &world);
+  EXPECT_EQ(draft_exit.map_id_, 0xA6);
+  EXPECT_EQ(draft_exit.game_x_, 54);
+  EXPECT_EQ(draft_exit.game_y_, 7);
+
+  auto built_exit = BuildOverworldExitEdit(world, exits, 0, draft_exit);
+  ASSERT_TRUE(built_exit.ok()) << built_exit.status().message();
+  EXPECT_EQ(built_exit->map_id_, 0xA6);
+  EXPECT_EQ(built_exit->x_player_, 3944);
+}
+
 }  // namespace
 }  // namespace yaze::editor
