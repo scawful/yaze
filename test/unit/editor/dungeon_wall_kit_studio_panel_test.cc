@@ -6,6 +6,7 @@
 #include <iterator>
 #include <string>
 
+#include "app/editor/system/session/background_command_task.h"
 #include "core/project.h"
 #include "gtest/gtest.h"
 #include "unique_temp_path.h"
@@ -65,6 +66,15 @@ void WriteTextFile(const fs::path& path, const std::string& content) {
 std::string ReadTextFile(const fs::path& path) {
   std::ifstream in(path, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+bool CanExecutePython3InChildShell() {
+  static const bool kAvailable = []() {
+    BackgroundCommandTask probe;
+    return probe.Start("python3 -c \"import sys\"", "").ok() &&
+           probe.Wait().ok();
+  }();
+  return kAvailable;
 }
 
 class DungeonWallKitStudioPanelTest : public ::testing::Test {
@@ -159,6 +169,10 @@ TEST_F(DungeonWallKitStudioPanelTest,
 
   // Restoring a valid path allows save + rebuild to succeed cleanly.
   DungeonWallKitStudioPanelTestPeer::SetWordsPath(panel, words_path_.string());
+  if (!CanExecutePython3InChildShell()) {
+    GTEST_SKIP() << "Working python3 executable unavailable in child shell "
+                    "PATH (e.g. Windows Store alias stub)";
+  }
   ASSERT_TRUE(panel.RebuildProfiles().ok());
   ASSERT_TRUE(panel.WaitForBackgroundTask().ok());
   EXPECT_FALSE(panel.words_file().dirty());
@@ -195,6 +209,10 @@ TEST_F(DungeonWallKitStudioPanelTest,
   EXPECT_FALSE(fs::exists(code_dir_ / "staged_ran.txt"));
 
   // Unowned room ($0AF) stages cleanly when requested.
+  if (!CanExecutePython3InChildShell()) {
+    GTEST_SKIP() << "Working python3 executable unavailable in child shell "
+                    "PATH (e.g. Windows Store alias stub)";
+  }
   panel.SetCurrentRoomId(0x0AF);
   ASSERT_TRUE(panel.StageWallKit().ok());
   ASSERT_TRUE(panel.WaitForBackgroundTask().ok());

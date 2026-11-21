@@ -5,11 +5,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <string>
+#include <string_view>
 #include <thread>
 
 #include "absl/cleanup/cleanup.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/pixel_editor_panel.h"
+#include "app/editor/system/session/background_command_task.h"
 #include "app/gfx/resource/arena.h"
 #include "gtest/gtest.h"
 #include "zelda3/game_data.h"
@@ -27,6 +30,29 @@ class PixelEditorPanelTestPeer {
   }
 };
 namespace {
+
+const std::string& ResolvePythonCommandForChildShell() {
+  static const std::string* kResolved = []() {
+    for (const char* candidate : {"python3", "python"}) {
+      BackgroundCommandTask probe;
+      if (probe.Start(std::string(candidate) + " -c \"import sys\"", "").ok() &&
+          probe.Wait().ok()) {
+        return new std::string(candidate);
+      }
+    }
+    return new std::string();
+  }();
+  return *kResolved;
+}
+
+std::string BindResolvedPythonCommand(const std::string& command) {
+  const std::string& py = ResolvePythonCommandForChildShell();
+  constexpr std::string_view kPrefix = "python3 ";
+  if (!py.empty() && command.rfind(kPrefix, 0) == 0) {
+    return py + command.substr(kPrefix.size() - 1);
+  }
+  return command;
+}
 
 TEST(GraphicsScratchAssetTest, DecodesSnesPlanesAndTileRows) {
   for (int bpp : {2, 3, 4}) {
@@ -194,7 +220,7 @@ class GraphicsScratchFileTest : public ::testing::Test {
                 {"label", "Page 1"}}}}}},
            {"guardrails",
             {{"allowed_indices", {0, 9, 10, 11, 12, 13, 14, 15}}}},
-           {"sync_command", sync_command}}}}};
+           {"sync_command", BindResolvedPythonCommand(sync_command)}}}}};
 
     auto parsed = core::CustomGfxManifest::Parse(
         manifest_json.dump(), folder_ / "Data/graphics/manifest.json", folder_);
@@ -403,6 +429,10 @@ TEST_F(GraphicsScratchFileTest, ApplyUsesSessionStoreAndOneUndoStep) {
 
 TEST_F(GraphicsScratchFileTest,
        OpensCustomManifestPageAutoLoadsPaletteGuardsIndicesAndSyncs) {
+  const std::string& python_exe = ResolvePythonCommandForChildShell();
+  if (python_exe.empty()) {
+    GTEST_SKIP() << "Working python3/python executable not found on child PATH";
+  }
   const auto data_dir = folder_ / "Data/graphics/custom";
   ASSERT_TRUE(std::filesystem::create_directories(data_dir));
 
@@ -467,13 +497,19 @@ TEST_F(GraphicsScratchFileTest,
         "guardrails": {
           "allowed_indices": [0, 9, 10, 11, 12, 13, 14, 15]
         },
-        "sync_command": "python3 -c \"import pathlib; pathlib.Path('synced.txt').write_text('{id}')\""
+        "sync_command": "__PYTHON__ -c \"import pathlib; pathlib.Path('synced.txt').write_text('{id}')\""
       }
     ]
   })json";
 
+  std::string bound_manifest = manifest_json;
+  const auto placeholder = bound_manifest.find("__PYTHON__");
+  ASSERT_NE(placeholder, std::string::npos);
+  bound_manifest.replace(placeholder, std::string("__PYTHON__").size(),
+                         python_exe);
+
   auto manifest = core::CustomGfxManifest::Parse(
-      manifest_json, folder_ / "Data/graphics/manifest.json", folder_);
+      bound_manifest, folder_ / "Data/graphics/manifest.json", folder_);
   ASSERT_TRUE(manifest.ok()) << manifest.status();
 
   GraphicsScratchView view(&state_, &history_, path_.string());
@@ -596,6 +632,9 @@ TEST_F(GraphicsScratchFileTest,
 
 TEST_F(GraphicsScratchFileTest,
        FailedSaveAndSyncRestoresPriorBinAndPreservesDirtyState) {
+  if (ResolvePythonCommandForChildShell().empty()) {
+    GTEST_SKIP() << "Working python3/python executable not found on child PATH";
+  }
   auto fixture = BuildTwoPageCustomSheetFixture(
       "python3 -c \"import sys; print('sync rejected invalid tile'); "
       "sys.exit(2)\"");
@@ -658,6 +697,9 @@ TEST_F(GraphicsScratchFileTest,
 
 TEST_F(GraphicsScratchFileTest,
        CanceledSaveAndSyncRestoresPriorBinAndPreservesDirtyState) {
+  if (ResolvePythonCommandForChildShell().empty()) {
+    GTEST_SKIP() << "Working python3/python executable not found on child PATH";
+  }
   auto fixture = BuildTwoPageCustomSheetFixture(
       "python3 -c \"import pathlib, time; "
       "pathlib.Path('sync_started.txt').write_text('1'); time.sleep(5)\"");
@@ -699,6 +741,9 @@ TEST_F(GraphicsScratchFileTest,
 TEST_F(
     GraphicsScratchFileTest,
     SuccessfulOnePageSaveAndSyncPreservesNeighboringPageAndFiresCallbackAfterExitZero) {
+  if (ResolvePythonCommandForChildShell().empty()) {
+    GTEST_SKIP() << "Working python3/python executable not found on child PATH";
+  }
   auto fixture = BuildTwoPageCustomSheetFixture(
       "python3 -c \"import pathlib, time; time.sleep(0.08); "
       "pathlib.Path('synced_ok.txt').write_text('{id}')\"");
