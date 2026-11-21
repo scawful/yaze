@@ -202,7 +202,7 @@ class DungeonSaveTest : public ::testing::Test {
     WriteLongPointer(0x280015, table_snes);
   }
 
-  // The current Oracle D4 helper also dispatches room $26.
+  // The three-room revision also dispatches room $26.
   void InstallCompiledThreeRoomD4ObjectHook(uint32_t table_snes = 0x1F8000) {
     auto data = rom_->vector();
     data.resize(0x400000);
@@ -541,6 +541,33 @@ TEST_F(DungeonSaveTest, CompiledThreeRoomD4InspectionLoadsAndRefusesRoom26) {
     EXPECT_TRUE(room.GetTileObjects().empty());
   }
   EXPECT_EQ(rom_->vector(), valid);
+}
+
+TEST_F(DungeonSaveTest, TwoRoomD4ReservoirLetsSpillwayUseTheOrdinaryTable) {
+  SetObjectRoomPointer(0x37, 0x100000);
+  const auto expected = InspectDungeonObjectStream(*rom_, 0x37);
+  ASSERT_TRUE(expected.ok()) << expected.status();
+  InstallCompiledD4ObjectHook();
+  // This revision compares the second arm against the reservoir ($26).
+  constexpr int kSecondRoomOperand = 0x28000A;
+  ASSERT_TRUE(rom_->WriteByte(kSecondRoomOperand, 0x26).ok());
+  const auto before = rom_->vector();
+  const auto spillway = InspectDungeonObjectStream(*rom_, 0x37);
+  ASSERT_TRUE(spillway.ok()) << spillway.status();
+  EXPECT_EQ(spillway->encoded_stream, expected->encoded_stream);
+  for (int id : {0x25, 0x26}) {
+    SCOPED_TRACE(id);
+    const auto state_room = InspectDungeonObjectStream(*rom_, id);
+    EXPECT_TRUE(absl::IsFailedPrecondition(state_room.status()));
+    EXPECT_NE(
+        state_room.status().message().find("explicit runtime water state"),
+        std::string_view::npos);
+  }
+  EXPECT_FALSE(ReadDungeonObjectStream(*rom_, 0x37).ok());
+  EXPECT_EQ(rom_->vector(), before);
+
+  ASSERT_TRUE(rom_->WriteByte(kSecondRoomOperand, 0x35).ok());
+  EXPECT_FALSE(InspectDungeonObjectStream(*rom_, 0x37).ok());
 }
 
 TEST_F(DungeonSaveTest, CompiledD4InspectionDoesNotAuthorizeObjectWrites) {

@@ -444,38 +444,43 @@ absl::Status GetObjectPointerTablePc(const std::vector<uint8_t>& rom_data,
     constexpr uint32_t kD4SelectObjectsSnes = 0x508000;
     constexpr size_t kD4SelectObjectsPc = 0x280000;
     constexpr size_t kD4FallbackSize = 13;
-    // Known D4 dispatch prefixes: LDA.l $7E00A0, then CMP #room / BEQ per
-    // water-state room. Each layout pins its branch offsets exactly.
-    struct D4Dispatch {
-      std::vector<uint8_t> bytes;
-      std::vector<int> state_rooms;
-    };
-    static const std::array<D4Dispatch, 2> kD4Dispatches = {{
-        {{0xAF, 0xA0, 0x00, 0x7E, 0xC9, 0x25, 0x00, 0xF0, 0x12, 0xC9, 0x37,
-          0x00, 0xF0, 0x35},
-         {0x25, 0x37}},
-        {{0xAF, 0xA0, 0x00, 0x7E, 0xC9, 0x25, 0x00, 0xF0, 0x17, 0xC9, 0x26,
-          0x00, 0xF0, 0x3A, 0xC9, 0x37, 0x00, 0xF0, 0x59},
-         {0x25, 0x26, 0x37}},
-    }};
-    const D4Dispatch* dispatch = nullptr;
-    for (const auto& candidate : kD4Dispatches) {
-      if (kD4SelectObjectsPc + candidate.bytes.size() <= rom_data.size() &&
-          std::equal(candidate.bytes.begin(), candidate.bytes.end(),
-                     rom_data.begin() + kD4SelectObjectsPc)) {
-        dispatch = &candidate;
-        break;
+    // SelectObjects loads the room ID, then emits a 16-bit CMP/BEQ per
+    // state room before the ordinary pointer load. Two-room versions select
+    // either $26 or $37 second. The three-room version selects both.
+    constexpr std::array<uint8_t, 4> kLoadRoomId = {0xAF, 0xA0, 0x00, 0x7E};
+    constexpr size_t kRoomCheckSize = 5;
+    std::array<int, 3> state_rooms = {};
+    std::array<size_t, 3> branch_targets = {};
+    size_t count = 0;
+    size_t fallback_pc = kD4SelectObjectsPc + kLoadRoomId.size();
+    if (fallback_pc <= rom_data.size() &&
+        std::equal(kLoadRoomId.begin(), kLoadRoomId.end(),
+                   rom_data.begin() + kD4SelectObjectsPc)) {
+      while (count < state_rooms.size() &&
+             fallback_pc + kRoomCheckSize <= rom_data.size() &&
+             rom_data[fallback_pc] == 0xC9 && rom_data[fallback_pc + 2] == 0 &&
+             rom_data[fallback_pc + 3] == 0xF0) {
+        state_rooms[count] = rom_data[fallback_pc + 1];
+        fallback_pc += kRoomCheckSize;
+        branch_targets[count++] = fallback_pc + rom_data[fallback_pc - 1];
       }
     }
-    const size_t fallback_pc =
-        kD4SelectObjectsPc + (dispatch ? dispatch->bytes.size() : 0);
+    // Branches must reach the known starts after the fallback, the 40-byte
+    // dam handler and (if present) the 36-byte reservoir handler.
+    const size_t dam_pc = fallback_pc + kD4FallbackSize;
+    const bool supported_dispatch =
+        state_rooms[0] == 0x25 && branch_targets[0] == dam_pc &&
+        branch_targets[1] == dam_pc + 40 &&
+        ((count == 2 && (state_rooms[1] == 0x26 || state_rooms[1] == 0x37)) ||
+         (count == 3 && state_rooms[1] == 0x26 && state_rooms[2] == 0x37 &&
+          branch_targets[2] == dam_pc + 40 + 36));
     if (kObjectLoaderHookPc + 12 > rom_data.size() ||
         rom_data[kObjectLoaderHookPc] != 0x22 ||
         read_long(kObjectLoaderHookPc + 1) != kD4SelectObjectsSnes ||
         !std::all_of(rom_data.begin() + kObjectLoaderHookPc + 4,
                      rom_data.begin() + kObjectLoaderHookPc + 12,
                      [](uint8_t byte) { return byte == 0xEA; }) ||
-        dispatch == nullptr ||
+        !supported_dispatch ||
         fallback_pc + kD4FallbackSize > rom_data.size() ||
         rom_data[fallback_pc] != 0xBF || rom_data[fallback_pc + 4] != 0x85 ||
         rom_data[fallback_pc + 5] != 0xB8 ||
@@ -493,8 +498,8 @@ absl::Status GetObjectPointerTablePc(const std::vector<uint8_t>& rom_data,
     }
     // Dispatched rooms use runtime water-state-selected streams. The captured
     // ordinary table is not a substitute for selecting that state.
-    if (std::find(dispatch->state_rooms.begin(), dispatch->state_rooms.end(),
-                  room_id) != dispatch->state_rooms.end()) {
+    if (std::find(state_rooms.begin(), state_rooms.begin() + count, room_id) !=
+        state_rooms.begin() + count) {
       return absl::FailedPreconditionError(
           "D4 water room objects require an explicit runtime water state");
     }
