@@ -1007,6 +1007,8 @@ Room::ResolveActiveWallProfile() const {
     case WallKitPreviewMode::kForcedProfile:
       return ReadCompiledWallProfileById(*rom_, forced_wall_kit_profile_id_,
                                          blockset_);
+    case WallKitPreviewMode::kCustomProfile:
+      return custom_wall_profile_override_;
     case WallKitPreviewMode::kAuto:
     default:
       if (room_id_ < 0 || room_id_ >= kNumberOfRooms) {

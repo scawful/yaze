@@ -309,6 +309,96 @@ TEST(DungeonRoomDiagnosticsTest,
   room.SetWallKitPreviewMode(Room::WallKitPreviewMode::kForcedProfile, 2);
   EXPECT_EQ(room.EffectiveBlockset(), 0x1A);
   EXPECT_EQ(room.blockset(), 0x05);  // Header byte untouched!
+
+  // Custom in-memory profile preview overrides blockset/words without ROM edit.
+  CompiledWallProfile custom = **p2;
+  custom.blockset = 0x18;
+  custom.class_words[0x001] = {0x3333};
+  room.SetCustomWallProfilePreview(custom);
+  EXPECT_EQ(room.wall_kit_preview_mode(),
+            Room::WallKitPreviewMode::kCustomProfile);
+  EXPECT_EQ(room.EffectiveBlockset(), 0x18);
+  EXPECT_EQ(room.blockset(), 0x05);
+}
+
+TEST(DungeonRoomDiagnosticsTest,
+     WallWordsFileManipulatesSwapsAndMirrorsPatterns) {
+  const std::string words_json = R"({
+    "profile": "test_kit",
+    "note": "Preserve me",
+    "classes": {
+      "061": ["$14C4","$14C5","$14C6","$14C7","$14D4","$14D5","$14D6","$14D7"],
+      "062": ["$1400","$1400","$1400","$1400","$1400","$1400","$1400","$1400"],
+      "100": ["$1580","$1590","$15A0","$1584","$1581","$1591","$15A1","$1585",
+              "$1582","$1592","$15A2","$1586","$1583","$1593","$15A3","$1587"],
+      "101": ["$0001","$0001","$0001","$0001","$0001","$0001","$0001","$0001",
+              "$0001","$0001","$0001","$0001","$0001","$0001","$0001","$0001"],
+      "102": ["$0002","$0002","$0002","$0002","$0002","$0002","$0002","$0002",
+              "$0002","$0002","$0002","$0002","$0002","$0002","$0002","$0002"],
+      "103": ["$0003","$0003","$0003","$0003","$0003","$0003","$0003","$0003",
+              "$0003","$0003","$0003","$0003","$0003","$0003","$0003","$0003"],
+      "104": ["$1588","$1598","$15A8","$158C","$1589","$1599","$15A9","$158D",
+              "$158A","$159A","$15AA","$158E","$158B","$159B","$15AB","$158F"],
+      "105": ["$0005","$0005","$0005","$0005","$0005","$0005","$0005","$0005",
+              "$0005","$0005","$0005","$0005","$0005","$0005","$0005","$0005"],
+      "106": ["$0006","$0006","$0006","$0006","$0006","$0006","$0006","$0006",
+              "$0006","$0006","$0006","$0006","$0006","$0006","$0006","$0006"],
+      "107": ["$0007","$0007","$0007","$0007","$0007","$0007","$0007","$0007",
+              "$0007","$0007","$0007","$0007","$0007","$0007","$0007","$0007"],
+      "009": ["$14E4","$14E5","$14E6","$14E7","$0CF4"]
+    }
+  })";
+
+  auto parsed_or = DungeonWallWordsFile::Parse(words_json);
+  ASSERT_TRUE(parsed_or.ok()) << parsed_or.status();
+  auto wf = std::move(*parsed_or);
+  EXPECT_EQ(wf.profile_name(), "test_kit");
+  EXPECT_EQ(wf.note(), "Preserve me");
+
+  // Derive flipped corner quads from NW ($100 and $104).
+  ASSERT_TRUE(wf.DeriveCornerQuadFromNw(0x100).ok());
+  ASSERT_TRUE(wf.DeriveCornerQuadFromNw(0x104).ok());
+  EXPECT_EQ(wf.FindClass(0x101)->at(0), static_cast<uint16_t>(0x1584 ^ 0x8000));
+  EXPECT_EQ(wf.FindClass(0x102)->at(0), static_cast<uint16_t>(0x1583 ^ 0x4000));
+  EXPECT_EQ(wf.FindClass(0x103)->at(0), static_cast<uint16_t>(0x1587 ^ 0xC000));
+
+  // Swap Outer ($100-$103) <-> Inner ($104-$107).
+  ASSERT_TRUE(wf.SwapOuterAndInnerCorners(/*lower_tier=*/false).ok());
+  EXPECT_EQ(wf.FindClass(0x100)->at(0), 0x1588);
+  EXPECT_EQ(wf.FindClass(0x104)->at(0), 0x1580);
+
+  // Derive East ($062) from West ($061) and 4 Diags from NW ($009).
+  ASSERT_TRUE(wf.DeriveEastFromWest(0x061).ok());
+  EXPECT_EQ(wf.FindClass(0x062)->at(0), static_cast<uint16_t>(0x14C7 ^ 0x4000));
+  ASSERT_TRUE(wf.DeriveDiagQuadFromNw(0x009).ok());
+  EXPECT_EQ(wf.FindClass(0x00A)->at(0), static_cast<uint16_t>(0x0CF4 ^ 0x8000));
+  EXPECT_EQ(wf.FindClass(0x00B)->at(0), static_cast<uint16_t>(0x14E4 ^ 0x4000));
+  EXPECT_EQ(wf.FindClass(0x00C)->at(0), static_cast<uint16_t>(0x0CF4 ^ 0xC000));
+
+  // Round-trip serialization preserves unknown metadata and edited words.
+  const auto out = nlohmann::json::parse(wf.Serialize());
+  EXPECT_EQ(out["note"], "Preserve me");
+  EXPECT_EQ(out["classes"]["100"][0], "$1588");
+}
+
+TEST(DungeonRoomDiagnosticsTest, StyleManifestAddProfileRegistersAndAssigns) {
+  const std::string wall_profiles_json = R"({
+    "profiles": [{"id": 1, "name": "base", "words": "base.words.json"}],
+    "groups": [{"name": "d1", "kind": "dungeon", "profile": "base", "rooms": ["009"]}]
+  })";
+  auto wp_or = DungeonStyleManifest::Parse(wall_profiles_json);
+  ASSERT_TRUE(wp_or.ok());
+  auto wp = std::move(*wp_or);
+  auto id_or =
+      wp.AddProfile("goron_mines_timber", "goron_mines_timber.words.json",
+                    "goron_mines_timber", 0x099);
+  ASSERT_TRUE(id_or.ok()) << id_or.status();
+  EXPECT_EQ(*id_or, 2);
+  EXPECT_EQ(wp.ProfileNameForId(2), "goron_mines_timber");
+  auto assigned = wp.FindRoomAssignment(0x099);
+  ASSERT_TRUE(assigned.has_value());
+  EXPECT_EQ(assigned->profile_id, 2);
+  EXPECT_EQ(assigned->group_or_style, "goron_mines_timber");
 }
 
 }  // namespace

@@ -293,6 +293,7 @@ class Room {
     kAuto = 0,
     kDisabled = 1,
     kForcedProfile = 2,
+    kCustomProfile = 3,
   };
 
   void LoadRoomGraphics(
@@ -305,9 +306,21 @@ class Room {
         forced_wall_kit_profile_id_ != forced_profile_id) {
       wall_kit_preview_mode_ = mode;
       forced_wall_kit_profile_id_ = forced_profile_id;
+      if (mode != WallKitPreviewMode::kCustomProfile) {
+        custom_wall_profile_override_.reset();
+      }
       compiled_wall_profile_loaded_ = false;
       MarkGraphicsDirty();
     }
+  }
+  // Read-only live in-memory wall-pattern preview (e.g., from Pattern Editor).
+  // Never mutates ROM headers or compiled metadata.
+  void SetCustomWallProfilePreview(CompiledWallProfile profile) {
+    wall_kit_preview_mode_ = WallKitPreviewMode::kCustomProfile;
+    forced_wall_kit_profile_id_ = profile.profile_id;
+    custom_wall_profile_override_ = std::move(profile);
+    compiled_wall_profile_loaded_ = false;
+    MarkGraphicsDirty();
   }
   WallKitPreviewMode wall_kit_preview_mode() const {
     return wall_kit_preview_mode_;
@@ -1344,6 +1357,7 @@ class Room {
   bool compiled_wall_profile_loaded_ = false;
   WallKitPreviewMode wall_kit_preview_mode_ = WallKitPreviewMode::kAuto;
   uint8_t forced_wall_kit_profile_id_ = 0;
+  std::optional<CompiledWallProfile> custom_wall_profile_override_;
   std::optional<CompiledWallProfile> compiled_wall_profile_;
   absl::Status compiled_wall_profile_status_;
   absl::StatusOr<std::optional<CompiledWallProfile>> ResolveActiveWallProfile()

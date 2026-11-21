@@ -212,6 +212,13 @@ void GraphicsEditor::Initialize() {
   image_import_view_ =
       std::make_unique<ImageImportView>(&state_, &undo_manager_);
   link_sprite_panel_ = std::make_unique<LinkSpritePanel>(&state_, rom_);
+  link_sprite_panel_->SetProjectGetter(
+      [this]() -> const project::YazeProject* { return project(); });
+  link_sprite_panel_->SetCustomSheetPageOpener(
+      [this](const core::CustomGfxManifest& manifest,
+             const core::CustomGfxAsset& asset, size_t page_index) {
+        return OpenCustomSheetPage(manifest, asset, page_index);
+      });
   gfx_group_panel_ = std::make_unique<GfxGroupEditor>();
   gfx_group_panel_->SetWorkspaceState(dependencies_.gfx_group_workspace);
   gfx_group_panel_->SetRom(rom_);

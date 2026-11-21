@@ -12,8 +12,10 @@
 #include "absl/status/status.h"
 #include "app/editor/dungeon/dungeon_room_edit.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "app/editor/system/session/background_command_task.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/icons.h"
+#include "core/custom_gfx_manifest.h"
 #include "core/project.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
@@ -24,11 +26,21 @@ namespace editor {
 
 class DungeonCanvasViewer;
 
-// Unified Dungeon Wall-Kit Preview & Room Integrity Studio panel (Track Y1):
+// Unified Dungeon Wall-Kit Preview, Pattern Manipulation, Kit Staging & Room
+// Integrity Studio panel:
 //   - Tab 1 (Wall-Kit & Styles): Live WKPM v1 / WSR1 inspection, read-only
 //     Auto / Vanilla / Force Profile [1..N] canvas auditioning, and generic
 //     project wall_profiles.json / styles.json discovery & room assignment.
-//   - Tab 2 (Integrity & Stairs): 4-slot staircase destination + reciprocity
+//   - Tab 2 (Patterns): Interactive 2D tile-matrix editor for *.words.json
+//     wall profiles (straight walls, outer corners, inner corners, diagonals,
+//     trim) with live room tile rendering, 1-click Outer<->Inner corner swap,
+//     NW->SW/NE/SE quad mirroring, live read-only canvas preview, Save, and
+//     async profile rebuild.
+//   - Tab 3 (Stage Kit): Browse project dungeon_kits assets in
+//     yaze_editable_manifest.json and scaffold/stage brand-new wall GFX types
+//     (cloning .words.json + editable 3BPP sheets + optional profile/room
+//     registration).
+//   - Tab 4 (Integrity & Stairs): 4-slot staircase destination + reciprocity
 //     audit across all 296 rooms with 1-click return-room repair (Undo-backed),
 //     incoming staircase browser, pit/holewarp safety audit, and custom
 //     collision summary & overlay toggle.
@@ -44,7 +56,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   std::string GetEditorCategory() const override { return "Dungeon"; }
   int GetPriority() const override { return 46; }
   std::string GetWorkflowGroup() const override { return "Editors"; }
-  float GetPreferredWidth() const override { return 390.0f; }
+  float GetPreferredWidth() const override { return 430.0f; }
 
   void Draw(bool* p_open) override;
 
@@ -83,16 +95,23 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void InvalidateAuditCache() { audit_dirty_ = true; }
 
  private:
-  void SyncProjectManifests();
+  void SyncProjectManifests(bool force = false);
   void LoadManifestPath(const std::filesystem::path& path);
+  void LoadWordsFilePath(const std::filesystem::path& path);
   void RefreshRoomAudits();
   const zelda3::Room* LookupRoomForAudit(int room_id);
   void ApplyWallKitPreview(zelda3::Room& room,
                            zelda3::Room::WallKitPreviewMode mode,
                            uint8_t forced_profile_id);
+  void ApplyLiveWordsPreview(zelda3::Room& room);
+  void PollBackgroundTask();
 
   void DrawWallKitTab(zelda3::Room& room);
+  void DrawPatternEditorTab(zelda3::Room& room);
+  void DrawStageKitTab(zelda3::Room& room);
   void DrawIntegrityTab(zelda3::Room& room);
+  void DrawRoomTilePickerPopup(zelda3::Room& room, uint16_t class_id,
+                               size_t word_index);
 
   Rom* rom_ = nullptr;
   project::YazeProject* project_ = nullptr;
@@ -113,7 +132,38 @@ class DungeonWallKitStudioPanel : public WindowContent {
   std::string manifest_status_;
   bool manifest_status_is_error_ = false;
 
-  // Cached per-room integrity audits and lazy header fallback for unloaded rooms.
+  // Pattern Editor state (*.words.json manipulation).
+  std::vector<std::filesystem::path> discovered_words_files_;
+  int selected_words_index_ = -1;
+  zelda3::DungeonWallWordsFile words_file_;
+  std::array<char, 512> words_path_buf_{};
+  uint16_t selected_class_id_ = 0x100;
+  int selected_word_index_ = 0;
+  int copy_source_class_index_ = 0;
+  bool auto_live_preview_ = true;
+  int tile_picker_slot_ = 6;
+  std::string pattern_status_;
+  bool pattern_status_is_error_ = false;
+
+  // Stage New Wall GFX Type state (CustomGfxManifest dungeon_kits + stager).
+  std::optional<core::CustomGfxManifest> custom_gfx_manifest_;
+  std::vector<size_t> dungeon_kit_asset_indices_;
+  std::array<char, 64> stage_new_id_buf_{};
+  std::array<char, 128> stage_label_buf_{};
+  int stage_template_index_ = 0;
+  bool stage_register_profile_ = false;
+  bool stage_assign_current_room_ = false;
+  std::string stage_status_;
+  bool stage_status_is_error_ = false;
+
+  // Shared async CLI runner for profile rebuild & kit staging scripts.
+  BackgroundCommandTask cli_task_;
+  std::string cli_task_label_;
+  bool cli_task_active_ = false;
+  bool cli_task_reload_after_ = false;
+
+  // Cached per-room integrity audits and lazy header fallback for unloaded
+  // rooms.
   bool audit_dirty_ = true;
   std::vector<std::unique_ptr<zelda3::Room>> header_fallback_cache_;
   zelda3::RoomStairAuditReport stair_audit_;

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -146,6 +147,13 @@ class DungeonStyleManifest {
   // existing room-ID hex formatting convention ("0x00C" vs "00C").
   absl::Status AssignRoom(int room_id, std::string_view target_name);
 
+  // Registers a new profile (and optional room group) into a
+  // kWallProfileGroups manifest. Returns the assigned 1-based profile ID.
+  absl::StatusOr<uint8_t> AddProfile(
+      std::string_view name, std::string_view words_file,
+      std::string_view kit_name = "",
+      std::optional<int> initial_room = std::nullopt);
+
  private:
   void RebuildIndexFromJson();
   std::string FormatRoomId(int room_id) const;
@@ -158,6 +166,79 @@ class DungeonStyleManifest {
   nlohmann::ordered_json root_;
   std::vector<ProfileInfo> profiles_;
   std::vector<GroupEntry> entries_;
+};
+
+// Describes the 2D tile grid dimensions & word storage order for a wall class.
+struct WallClassGridLayout {
+  int cols = 1;
+  int rows = 1;
+  bool column_major = true;
+  const char* role_group = "Other";
+  const char* label = "Wall Class";
+};
+
+// Returns the ALTTP tile-matrix geometry for a wall-profile object class ID
+// (e.g., $001-$004 = 2x4 col-major, $061-$064 = 4x2 row-major, $100-$10F =
+// 4x4 col-major, $009-$014 = 1x5 col-major, $03A/$03B/$076/$077/$081/$082 =
+// 2x6 or 3x4).
+WallClassGridLayout DescribeWallClassGrid(uint16_t class_id, size_t word_count);
+
+// Generic JSON loader/editor/saver for per-profile wall tile-word files
+// (`*.words.json`: {"profile": "...", "classes": {"100": ["$1453", ...]}}).
+// Preserves unknown metadata fields verbatim on save.
+class DungeonWallWordsFile {
+ public:
+  static std::vector<std::filesystem::path> DiscoverForProject(
+      const std::filesystem::path& code_folder);
+
+  static absl::StatusOr<DungeonWallWordsFile> Parse(std::string_view json_text);
+  static absl::StatusOr<DungeonWallWordsFile> LoadFromFile(
+      const std::filesystem::path& path);
+
+  absl::Status SaveToFile(const std::filesystem::path& path) const;
+  std::string Serialize() const;
+
+  bool loaded() const { return loaded_; }
+  bool dirty() const { return dirty_; }
+  void ClearDirty() { dirty_ = false; }
+  const std::string& profile_name() const { return profile_name_; }
+  const std::string& note() const { return note_; }
+  const std::string& source_path() const { return source_path_; }
+  const std::map<uint16_t, std::vector<uint16_t>>& classes() const {
+    return classes_;
+  }
+
+  const std::vector<uint16_t>* FindClass(uint16_t class_id) const;
+  absl::Status SetWord(uint16_t class_id, size_t word_index, uint16_t word);
+  absl::Status SetClassWords(uint16_t class_id,
+                             const std::vector<uint16_t>& words);
+  absl::Status CopyClass(uint16_t src_class, uint16_t dst_class);
+  absl::Status SwapClasses(uint16_t class_a, uint16_t class_b);
+
+  // Swaps outer ($100-$103 or $108-$10B) and inner ($104-$107 or $10C-$10F)
+  // corner quads in one operation.
+  absl::Status SwapOuterAndInnerCorners(bool lower_tier = false);
+
+  // Given a 4x4 NW corner class ($100, $104, $108, or $10C), derives exact
+  // V-flipped SW (+1), H-flipped NE (+2), and HV-flipped SE (+3) classes.
+  absl::Status DeriveCornerQuadFromNw(uint16_t nw_class);
+
+  // Given a 4x2 West wall class ($061 or $063), derives H-flipped East (+1).
+  absl::Status DeriveEastFromWest(uint16_t west_class);
+
+  // Given a 5-word NW diagonal class ($009, $00D, or $011), derives SW/NE/SE.
+  absl::Status DeriveDiagQuadFromNw(uint16_t nw_diag_class);
+
+ private:
+  void SyncClassToJson(uint16_t class_id);
+
+  bool loaded_ = false;
+  bool dirty_ = false;
+  std::string profile_name_;
+  std::string note_;
+  std::string source_path_;
+  nlohmann::ordered_json root_;
+  std::map<uint16_t, std::vector<uint16_t>> classes_;
 };
 
 }  // namespace yaze::zelda3

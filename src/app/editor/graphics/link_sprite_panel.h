@@ -2,7 +2,10 @@
 #define YAZE_APP_EDITOR_GRAPHICS_LINK_SPRITE_PANEL_H
 
 #include <array>
+#include <functional>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "app/editor/graphics/graphics_editor_state.h"
@@ -11,6 +14,8 @@
 #include "app/gfx/util/zspr_loader.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/icons.h"
+#include "core/custom_gfx_manifest.h"
+#include "core/project.h"
 
 namespace yaze {
 
@@ -19,18 +24,22 @@ class Rom;
 namespace editor {
 
 /**
- * @brief Dedicated panel for editing Link's 14 graphics sheets
+ * @brief Dedicated panel for viewing and editing Link & Custom Mask Form sheets
  *
  * Features:
- * - Sheet thumbnail grid (4x4 layout, 14 sheets)
- * - ZSPR import support
- * - Palette switcher (Green/Blue/Red/Bunny mail)
- * - Integration with main pixel editor
- * - Reset to vanilla option
+ * - Form switcher: ROM Link (14 sheets) + all project custom mask/player forms
+ *   discovered from Data/graphics/yaze_editable_manifest.json (Farore, Deku,
+ *   Zora, Wolf, Bunny, Minish, Garo, GBC, Moosh, Horse, MC Link, etc.)
+ * - Sheet thumbnail grid (4-column layout) rendered with real ROM / .pal colors
+ * - ZSPR import support for ROM Link
+ * - 1-click & double-click open in Scratch Pixel Editor with Save & Sync to Repo
  */
 class LinkSpritePanel : public WindowContent {
  public:
   static constexpr int kNumLinkSheets = 14;
+  using ProjectGetter = std::function<const project::YazeProject*()>;
+  using CustomSheetPageOpener = std::function<absl::Status(
+      const core::CustomGfxManifest&, const core::CustomGfxAsset&, size_t)>;
 
   /**
    * @brief Link sprite palette types
@@ -49,7 +58,7 @@ class LinkSpritePanel : public WindowContent {
   // ==========================================================================
 
   std::string GetId() const override { return "graphics.link_sprite"; }
-  std::string GetDisplayName() const override { return "Link Sprite"; }
+  std::string GetDisplayName() const override { return "Link & Mask Sprites"; }
   std::string GetIcon() const override { return ICON_MD_PERSON; }
   std::string GetEditorCategory() const override { return "Graphics"; }
   int GetPriority() const override { return 40; }
@@ -63,7 +72,21 @@ class LinkSpritePanel : public WindowContent {
    */
   void Initialize();
 
-  void SetRom(Rom* rom) { rom_ = rom; }
+  void SetRom(Rom* rom) {
+    if (rom_ != rom) {
+      rom_ = rom;
+      if (selected_form_index_ == 0) {
+        sheets_loaded_ = false;
+      }
+    }
+  }
+  void SetProjectGetter(ProjectGetter getter) {
+    project_getter_ = std::move(getter);
+    custom_manifest_loaded_ = false;
+  }
+  void SetCustomSheetPageOpener(CustomSheetPageOpener opener) {
+    custom_sheet_opener_ = std::move(opener);
+  }
 
   /**
    * @brief Draw the panel UI (WindowContent interface)
@@ -128,9 +151,12 @@ class LinkSpritePanel : public WindowContent {
   void OpenSheetInPixelEditor();
 
   /**
-   * @brief Load Link graphics sheets from ROM
+   * @brief Load Link graphics sheets from ROM or the active custom mask form
    */
   absl::Status LoadLinkSheets();
+  absl::Status LoadCustomFormSheets(size_t form_list_index);
+  void RefreshCustomForms();
+  const core::CustomGfxAsset* ActiveCustomForm() const;
 
   /**
    * @brief Apply the selected palette to Link sheets for display
@@ -144,15 +170,27 @@ class LinkSpritePanel : public WindowContent {
 
   GraphicsEditorState* state_;
   Rom* rom_;
+  ProjectGetter project_getter_;
+  CustomSheetPageOpener custom_sheet_opener_;
 
-  // Link sheets loaded from ROM
-  std::array<gfx::Bitmap, kNumLinkSheets> link_sheets_;
+  // Loaded sheets for the currently active form (14 for ROM Link, N for masks).
+  std::vector<gfx::Bitmap> link_sheets_;
   bool sheets_loaded_ = false;
+
+  // Custom player/mask forms discovered from yaze_editable_manifest.json.
+  bool custom_manifest_loaded_ = false;
+  std::string custom_manifest_key_;
+  std::optional<core::CustomGfxManifest> custom_manifest_;
+  std::vector<size_t> mask_asset_indices_;
+  // 0 = ROM Link (Base ROM); 1..N = custom mask/player form index + 1.
+  int selected_form_index_ = 0;
 
   // UI state
   int selected_sheet_ = 0;
   PaletteType selected_palette_ = PaletteType::kGreenMail;
   bool has_unsaved_changes_ = false;
+  std::string action_status_;
+  bool action_status_is_error_ = false;
 
   // Preview canvas
   gui::Canvas preview_canvas_;

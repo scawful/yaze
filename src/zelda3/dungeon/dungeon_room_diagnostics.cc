@@ -710,4 +710,493 @@ absl::Status DungeonStyleManifest::AssignRoom(int room_id,
   return absl::OkStatus();
 }
 
+absl::StatusOr<uint8_t> DungeonStyleManifest::AddProfile(
+    std::string_view name, std::string_view words_file,
+    std::string_view kit_name, std::optional<int> initial_room) {
+  if (!loaded() || kind_ != Kind::kWallProfileGroups) {
+    return absl::FailedPreconditionError(
+        "Loaded manifest does not use wall_profiles.json schema");
+  }
+  if (name.empty() || words_file.empty()) {
+    return absl::InvalidArgumentError(
+        "Profile name and words_file must not be empty");
+  }
+  uint8_t max_id = 0;
+  for (const auto& p : profiles_) {
+    if (p.name == name) {
+      return absl::AlreadyExistsError(
+          absl::StrFormat("Profile '%s' already exists in manifest", name));
+    }
+    max_id = std::max(max_id, p.id);
+  }
+  if (max_id >= 127) {
+    return absl::ResourceExhaustedError("Maximum wall profile ID reached");
+  }
+  const uint8_t new_id = static_cast<uint8_t>(max_id + 1);
+  ordered_json prof_obj = ordered_json::object();
+  prof_obj["id"] = new_id;
+  prof_obj["name"] = std::string(name);
+  prof_obj["words"] = std::string(words_file);
+  if (!kit_name.empty()) {
+    prof_obj["kit"] = std::string(kit_name);
+  }
+  root_["profiles"].push_back(std::move(prof_obj));
+
+  if (initial_room.has_value()) {
+    ordered_json grp_obj = ordered_json::object();
+    grp_obj["name"] = std::string(name);
+    grp_obj["kind"] = "room_group";
+    grp_obj["profile"] = std::string(name);
+    grp_obj["rooms"] = ordered_json::array();
+    root_["groups"].push_back(std::move(grp_obj));
+    RebuildIndexFromJson();
+    dirty_ = true;
+    if (*initial_room >= 0 && *initial_room < kNumberOfRooms) {
+      auto assign_st = AssignRoom(*initial_room, name);
+      if (!assign_st.ok()) {
+        return assign_st;
+      }
+    }
+  } else {
+    dirty_ = true;
+    RebuildIndexFromJson();
+  }
+  return new_id;
+}
+
+namespace {
+
+std::optional<uint16_t> ParseHexWordJson(const ordered_json& item) {
+  if (item.is_number_unsigned()) {
+    const uint64_t v = item.get<uint64_t>();
+    if (v <= 0xFFFF) {
+      return static_cast<uint16_t>(v);
+    }
+    return std::nullopt;
+  }
+  if (!item.is_string()) {
+    return std::nullopt;
+  }
+  std::string s = item.get<std::string>();
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
+    s.erase(s.begin());
+  }
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
+    s.pop_back();
+  }
+  if (s.empty()) {
+    return std::nullopt;
+  }
+  if (s.front() == '$') {
+    s.erase(s.begin());
+  } else if (s.size() >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    s.erase(0, 2);
+  }
+  if (s.empty() || s.size() > 4) {
+    return std::nullopt;
+  }
+  uint32_t value = 0;
+  for (char c : s) {
+    if (!std::isxdigit(static_cast<unsigned char>(c))) {
+      return std::nullopt;
+    }
+    value = (value << 4) |
+            static_cast<uint32_t>(
+                c >= '0' && c <= '9'
+                    ? (c - '0')
+                    : (std::tolower(static_cast<unsigned char>(c)) - 'a' + 10));
+  }
+  return static_cast<uint16_t>(value);
+}
+
+std::string FormatClassKey(uint16_t class_id) {
+  return absl::StrFormat("%03X", class_id);
+}
+
+std::string FormatWordHex(uint16_t word) {
+  return absl::StrFormat("$%04X", word);
+}
+
+}  // namespace
+
+WallClassGridLayout DescribeWallClassGrid(uint16_t class_id,
+                                          size_t word_count) {
+  switch (class_id) {
+    case 0x001:
+      return {2, 4, true, "Straight Walls", "$001 North Wall (Upper)"};
+    case 0x002:
+      return {2, 4, true, "Straight Walls", "$002 South Wall (Upper)"};
+    case 0x003:
+      return {2, 4, true, "Straight Walls", "$003 North Wall (Lower)"};
+    case 0x004:
+      return {2, 4, true, "Straight Walls", "$004 South Wall (Lower)"};
+    case 0x061:
+      return {4, 2, false, "Straight Walls", "$061 West Wall (Upper)"};
+    case 0x062:
+      return {4, 2, false, "Straight Walls", "$062 East Wall (Upper)"};
+    case 0x063:
+      return {4, 2, false, "Straight Walls", "$063 West Wall (Lower)"};
+    case 0x064:
+      return {4, 2, false, "Straight Walls", "$064 East Wall (Lower)"};
+    case 0x100:
+      return {4, 4, true, "Outer Corners (Upper)", "$100 NW Outer Corner"};
+    case 0x101:
+      return {4, 4, true, "Outer Corners (Upper)", "$101 SW Outer Corner"};
+    case 0x102:
+      return {4, 4, true, "Outer Corners (Upper)", "$102 NE Outer Corner"};
+    case 0x103:
+      return {4, 4, true, "Outer Corners (Upper)", "$103 SE Outer Corner"};
+    case 0x104:
+      return {4, 4, true, "Inner Corners (Upper)", "$104 NW Inner Corner"};
+    case 0x105:
+      return {4, 4, true, "Inner Corners (Upper)", "$105 SW Inner Corner"};
+    case 0x106:
+      return {4, 4, true, "Inner Corners (Upper)", "$106 NE Inner Corner"};
+    case 0x107:
+      return {4, 4, true, "Inner Corners (Upper)", "$107 SE Inner Corner"};
+    case 0x108:
+      return {4, 4, true, "Outer Corners (Lower)", "$108 NW Outer (Lower)"};
+    case 0x109:
+      return {4, 4, true, "Outer Corners (Lower)", "$109 SW Outer (Lower)"};
+    case 0x10A:
+      return {4, 4, true, "Outer Corners (Lower)", "$10A NE Outer (Lower)"};
+    case 0x10B:
+      return {4, 4, true, "Outer Corners (Lower)", "$10B SE Outer (Lower)"};
+    case 0x10C:
+      return {4, 4, true, "Inner Corners (Lower)", "$10C NW Inner (Lower)"};
+    case 0x10D:
+      return {4, 4, true, "Inner Corners (Lower)", "$10D SW Inner (Lower)"};
+    case 0x10E:
+      return {4, 4, true, "Inner Corners (Lower)", "$10E NE Inner (Lower)"};
+    case 0x10F:
+      return {4, 4, true, "Inner Corners (Lower)", "$10F SE Inner (Lower)"};
+    case 0x009:
+      return {1, 5, true, "45-Deg Diagonals", "$009 Diag NW (Upper A)"};
+    case 0x00A:
+      return {1, 5, true, "45-Deg Diagonals", "$00A Diag SW (Upper A)"};
+    case 0x00B:
+      return {1, 5, true, "45-Deg Diagonals", "$00B Diag NE (Upper A)"};
+    case 0x00C:
+      return {1, 5, true, "45-Deg Diagonals", "$00C Diag SE (Upper A)"};
+    case 0x00D:
+      return {1, 5, true, "45-Deg Diagonals", "$00D Diag NW (Upper B)"};
+    case 0x00E:
+      return {1, 5, true, "45-Deg Diagonals", "$00E Diag SW (Upper B)"};
+    case 0x00F:
+      return {1, 5, true, "45-Deg Diagonals", "$00F Diag NE (Upper B)"};
+    case 0x010:
+      return {1, 5, true, "45-Deg Diagonals", "$010 Diag SE (Upper B)"};
+    case 0x011:
+      return {1, 5, true, "45-Deg Diagonals", "$011 Diag NW (Lower)"};
+    case 0x012:
+      return {1, 5, true, "45-Deg Diagonals", "$012 Diag SW (Lower)"};
+    case 0x013:
+      return {1, 5, true, "45-Deg Diagonals", "$013 Diag NE (Lower)"};
+    case 0x014:
+      return {1, 5, true, "45-Deg Diagonals", "$014 Diag SE (Lower)"};
+    case 0x03A:
+      return {2, 6, true, "Trim & Dividers", "$03A Horiz Divider N"};
+    case 0x03B:
+      return {2, 6, true, "Trim & Dividers", "$03B Horiz Divider S"};
+    case 0x076:
+      return {4, 3, false, "Trim & Dividers", "$076 Vert Divider W"};
+    case 0x077:
+      return {4, 3, false, "Trim & Dividers", "$077 Vert Divider E"};
+    case 0x081:
+      return {4, 3, false, "Trim & Dividers", "$081 Vert Edge W"};
+    case 0x082:
+      return {4, 3, false, "Trim & Dividers", "$082 Vert Edge E"};
+    default:
+      break;
+  }
+  if (word_count == 16) {
+    return {4, 4, true, "Other", "4x4 Class"};
+  }
+  if (word_count == 8) {
+    return {2, 4, true, "Other", "2x4 Class"};
+  }
+  if (word_count == 5) {
+    return {1, 5, true, "Other", "1x5 Class"};
+  }
+  return {static_cast<int>(std::max<size_t>(1, word_count)), 1, false, "Other",
+          "Custom Class"};
+}
+
+std::vector<std::filesystem::path> DungeonWallWordsFile::DiscoverForProject(
+    const std::filesystem::path& code_folder) {
+  std::vector<std::filesystem::path> results;
+  if (code_folder.empty()) {
+    return results;
+  }
+  std::error_code ec;
+  if (!std::filesystem::exists(code_folder, ec) ||
+      !std::filesystem::is_directory(code_folder, ec)) {
+    return results;
+  }
+  const std::array<std::filesystem::path, 3> roots = {
+      code_folder / "Dungeons" / "Data" / "wall_profiles",
+      code_folder / "Data" / "graphics" / "editable" / "mc_kits",
+      code_folder / "Data" / "dungeons",
+  };
+  for (const auto& base : roots) {
+    if (!std::filesystem::exists(base, ec) ||
+        !std::filesystem::is_directory(base, ec)) {
+      continue;
+    }
+    for (auto it = std::filesystem::recursive_directory_iterator(
+             base, std::filesystem::directory_options::skip_permission_denied,
+             ec);
+         !ec && it != std::filesystem::recursive_directory_iterator();
+         it.increment(ec)) {
+      if (it.depth() > 3) {
+        it.disable_recursion_pending();
+        continue;
+      }
+      if (!it->is_regular_file(ec)) {
+        continue;
+      }
+      const std::string fname = it->path().filename().string();
+      if (fname.size() > 11 &&
+          fname.compare(fname.size() - 11, 11, ".words.json") == 0) {
+        results.push_back(it->path());
+      }
+    }
+  }
+  std::sort(results.begin(), results.end());
+  results.erase(std::unique(results.begin(), results.end()), results.end());
+  return results;
+}
+
+absl::StatusOr<DungeonWallWordsFile> DungeonWallWordsFile::Parse(
+    std::string_view json_text) {
+  ordered_json parsed;
+  try {
+    parsed = ordered_json::parse(json_text.begin(), json_text.end());
+  } catch (const std::exception& e) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Invalid .words.json: %s", e.what()));
+  }
+  if (!parsed.is_object() || !parsed.contains("classes") ||
+      !parsed["classes"].is_object()) {
+    return absl::InvalidArgumentError(
+        "Wall words JSON must contain an object 'classes' field");
+  }
+
+  DungeonWallWordsFile file;
+  file.root_ = std::move(parsed);
+  if (file.root_.contains("profile") && file.root_["profile"].is_string()) {
+    file.profile_name_ = file.root_["profile"].get<std::string>();
+  }
+  if (file.root_.contains("note") && file.root_["note"].is_string()) {
+    file.note_ = file.root_["note"].get<std::string>();
+  } else if (file.root_.contains("notes") && file.root_["notes"].is_string()) {
+    file.note_ = file.root_["notes"].get<std::string>();
+  }
+
+  for (const auto& [key, val] : file.root_["classes"].items()) {
+    auto cid = ParseHexWordJson(ordered_json(key));
+    if (!cid.has_value() || !val.is_array()) {
+      continue;
+    }
+    std::vector<uint16_t> words;
+    words.reserve(val.size());
+    for (const auto& witem : val) {
+      auto w = ParseHexWordJson(witem);
+      if (!w.has_value()) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("Invalid tile word in class '%s'", key));
+      }
+      words.push_back(*w);
+    }
+    file.classes_[*cid] = std::move(words);
+  }
+  file.loaded_ = true;
+  file.dirty_ = false;
+  return file;
+}
+
+absl::StatusOr<DungeonWallWordsFile> DungeonWallWordsFile::LoadFromFile(
+    const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    return absl::NotFoundError(
+        absl::StrFormat("Could not open wall words file '%s'", path.string()));
+  }
+  const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+  auto parsed = Parse(bytes);
+  if (!parsed.ok()) {
+    return parsed.status();
+  }
+  parsed->source_path_ = path.string();
+  return parsed;
+}
+
+std::string DungeonWallWordsFile::Serialize() const {
+  return root_.dump(1) + "\n";
+}
+
+absl::Status DungeonWallWordsFile::SaveToFile(
+    const std::filesystem::path& path) const {
+  if (!loaded_) {
+    return absl::FailedPreconditionError("No wall words file loaded");
+  }
+  return AtomicWriteString(path, Serialize());
+}
+
+const std::vector<uint16_t>* DungeonWallWordsFile::FindClass(
+    uint16_t class_id) const {
+  auto it = classes_.find(class_id);
+  return it != classes_.end() ? &it->second : nullptr;
+}
+
+void DungeonWallWordsFile::SyncClassToJson(uint16_t class_id) {
+  auto it = classes_.find(class_id);
+  if (it == classes_.end()) {
+    return;
+  }
+  ordered_json arr = ordered_json::array();
+  for (uint16_t w : it->second) {
+    arr.push_back(FormatWordHex(w));
+  }
+  root_["classes"][FormatClassKey(class_id)] = std::move(arr);
+}
+
+absl::Status DungeonWallWordsFile::SetWord(uint16_t class_id, size_t word_index,
+                                           uint16_t word) {
+  auto it = classes_.find(class_id);
+  if (it == classes_.end()) {
+    return absl::NotFoundError(
+        absl::StrFormat("Class $%03X not present in words file", class_id));
+  }
+  if (word_index >= it->second.size()) {
+    return absl::OutOfRangeError("Word index out of range");
+  }
+  if (it->second[word_index] != word) {
+    it->second[word_index] = word;
+    SyncClassToJson(class_id);
+    dirty_ = true;
+  }
+  return absl::OkStatus();
+}
+
+absl::Status DungeonWallWordsFile::SetClassWords(
+    uint16_t class_id, const std::vector<uint16_t>& words) {
+  if (!loaded_) {
+    return absl::FailedPreconditionError("No wall words file loaded");
+  }
+  classes_[class_id] = words;
+  SyncClassToJson(class_id);
+  dirty_ = true;
+  return absl::OkStatus();
+}
+
+absl::Status DungeonWallWordsFile::CopyClass(uint16_t src_class,
+                                             uint16_t dst_class) {
+  auto it = classes_.find(src_class);
+  if (it == classes_.end()) {
+    return absl::NotFoundError(
+        absl::StrFormat("Source class $%03X not found", src_class));
+  }
+  return SetClassWords(dst_class, it->second);
+}
+
+absl::Status DungeonWallWordsFile::SwapClasses(uint16_t class_a,
+                                               uint16_t class_b) {
+  auto it_a = classes_.find(class_a);
+  auto it_b = classes_.find(class_b);
+  if (it_a == classes_.end() || it_b == classes_.end()) {
+    return absl::NotFoundError(absl::StrFormat(
+        "Both classes $%03X and $%03X must exist to swap", class_a, class_b));
+  }
+  std::swap(it_a->second, it_b->second);
+  SyncClassToJson(class_a);
+  SyncClassToJson(class_b);
+  dirty_ = true;
+  return absl::OkStatus();
+}
+
+absl::Status DungeonWallWordsFile::SwapOuterAndInnerCorners(bool lower_tier) {
+  const uint16_t outer_base = lower_tier ? 0x108 : 0x100;
+  const uint16_t inner_base = lower_tier ? 0x10C : 0x104;
+  for (uint16_t i = 0; i < 4; ++i) {
+    if (!classes_.contains(outer_base + i) ||
+        !classes_.contains(inner_base + i)) {
+      return absl::NotFoundError(
+          absl::StrFormat("Missing corner class $%03X or $%03X", outer_base + i,
+                          inner_base + i));
+    }
+  }
+  for (uint16_t i = 0; i < 4; ++i) {
+    auto st = SwapClasses(outer_base + i, inner_base + i);
+    if (!st.ok()) {
+      return st;
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status DungeonWallWordsFile::DeriveCornerQuadFromNw(uint16_t nw_class) {
+  const auto* nw = FindClass(nw_class);
+  if (nw == nullptr || nw->size() != 16) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "NW corner class $%03X must have exactly 16 words", nw_class));
+  }
+  // Column-major 4x4: nw[c*4 + r].
+  std::vector<uint16_t> sw(16), ne(16), se(16);
+  for (int c = 0; c < 4; ++c) {
+    for (int r = 0; r < 4; ++r) {
+      sw[c * 4 + r] = static_cast<uint16_t>((*nw)[c * 4 + (3 - r)] ^ 0x8000);
+      ne[c * 4 + r] = static_cast<uint16_t>((*nw)[(3 - c) * 4 + r] ^ 0x4000);
+      se[c * 4 + r] =
+          static_cast<uint16_t>((*nw)[(3 - c) * 4 + (3 - r)] ^ 0xC000);
+    }
+  }
+  auto st = SetClassWords(nw_class + 1, sw);
+  if (!st.ok())
+    return st;
+  st = SetClassWords(nw_class + 2, ne);
+  if (!st.ok())
+    return st;
+  return SetClassWords(nw_class + 3, se);
+}
+
+absl::Status DungeonWallWordsFile::DeriveEastFromWest(uint16_t west_class) {
+  const auto* west = FindClass(west_class);
+  if (west == nullptr || west->size() != 8) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "West wall class $%03X must have exactly 8 words", west_class));
+  }
+  // Row-major 4x2: west[r*4 + c].
+  std::vector<uint16_t> east(8);
+  for (int r = 0; r < 2; ++r) {
+    for (int c = 0; c < 4; ++c) {
+      east[r * 4 + c] =
+          static_cast<uint16_t>((*west)[r * 4 + (3 - c)] ^ 0x4000);
+    }
+  }
+  return SetClassWords(west_class + 1, east);
+}
+
+absl::Status DungeonWallWordsFile::DeriveDiagQuadFromNw(
+    uint16_t nw_diag_class) {
+  const auto* nw = FindClass(nw_diag_class);
+  if (nw == nullptr || nw->size() != 5) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "NW diagonal class $%03X must have exactly 5 words", nw_diag_class));
+  }
+  std::vector<uint16_t> sw(5), ne(5), se(5);
+  for (int i = 0; i < 5; ++i) {
+    sw[i] = static_cast<uint16_t>((*nw)[4 - i] ^ 0x8000);
+    ne[i] = static_cast<uint16_t>((*nw)[i] ^ 0x4000);
+    se[i] = static_cast<uint16_t>((*nw)[4 - i] ^ 0xC000);
+  }
+  auto st = SetClassWords(nw_diag_class + 1, sw);
+  if (!st.ok())
+    return st;
+  st = SetClassWords(nw_diag_class + 2, ne);
+  if (!st.ok())
+    return st;
+  return SetClassWords(nw_diag_class + 3, se);
+}
+
 }  // namespace yaze::zelda3
