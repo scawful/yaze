@@ -47,14 +47,13 @@ add_library(ImGui STATIC
 target_include_directories(ImGui PUBLIC
   ${IMGUI_DIR}
   ${IMGUI_DIR}/backends
+  ${CMAKE_SOURCE_DIR}/src
 )
 
-# yaze-wide ImGui options (math operators, ...). PUBLIC so ImGui and every
-# consumer compile imgui.h with the same configuration. The absolute path keeps
-# it independent of include directories. Read the header before adding options.
-set(YAZE_IMGUI_USER_CONFIG ${CMAKE_SOURCE_DIR}/src/app/gui/core/yaze_imconfig.h)
+# Keep the configuration public so ImGui and its consumers use the same options.
+# Use an include-relative name so the macro is identical across worktrees.
 target_compile_definitions(ImGui PUBLIC
-  "IMGUI_USER_CONFIG=\"${YAZE_IMGUI_USER_CONFIG}\""
+  "IMGUI_USER_CONFIG=\"app/gui/core/yaze_imconfig.h\""
   IMGUI_DISABLE_OBSOLETE_FUNCTIONS
 )
 
