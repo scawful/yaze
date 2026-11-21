@@ -11,6 +11,7 @@
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_preview_image.h"
 #include "app/editor/graphics/graphics_scratch_asset.h"
+#include "app/editor/graphics/graphics_scratch_storage.h"
 #include "app/editor/graphics/scratch_color_id_command.h"
 #include "app/editor/registry/undo_manager.h"
 #include "app/editor/system/editor_panel.h"
@@ -43,13 +44,23 @@ class GraphicsScratchView : public WindowContent {
   int GetPriority() const override { return 28; }
   float GetPreferredWidth() const override { return 650; }
   void Draw(bool* p_open) override;
-  bool HasPendingChanges() const { return dirty_ || stroke_.has_value(); }
+  bool HasPendingChanges() const {
+    return dirty_ || stroke_.has_value() || pending_sync_.has_value() ||
+           !failed_sync_asset_ids_.empty() || HasAnyUnsyncedCustomChanges();
+  }
   bool HasActiveStroke() const { return stroke_.has_value(); }
   uint64_t selected_id() const { return selected_id_; }
   uint64_t revision() const { return revision_; }
+  bool IsAssetSyncing(uint64_t asset_id) const {
+    return pending_sync_.has_value() &&
+           pending_sync_->scratch_asset_id == asset_id;
+  }
   bool IsAssetDirty(uint64_t asset_id) const {
     return dirty_asset_ids_.count(asset_id) > 0 ||
-           (stroke_.has_value() && stroke_asset_id_ == asset_id);
+           (stroke_.has_value() && stroke_asset_id_ == asset_id) ||
+           IsAssetSyncing(asset_id) ||
+           failed_sync_asset_ids_.count(asset_id) > 0 ||
+           HasUnsyncedCustomChanges(asset_id);
   }
   absl::Status Flush();
   void FinishGesture();
@@ -84,16 +95,21 @@ class GraphicsScratchView : public WindowContent {
   absl::Status OpenCustomSheetPage(const core::CustomGfxManifest& manifest,
                                    const core::CustomGfxAsset& asset,
                                    size_t page_index);
-  // Exports the bound page back to its `.bin` container atomically and runs
-  // the asset's sync command asynchronously via BackgroundCommandTask.
+  // Stages the bound page into its `.bin` container with rollback protection
+  // and runs the asset's sync command asynchronously via BackgroundCommandTask.
+  // Published baselines, dirty state, and preview cache callbacks advance only
+  // after the sync command exits cleanly (exit 0).
   absl::Status SaveAndSyncSelected();
   absl::Status SaveAndSyncAsset(uint64_t asset_id);
+  absl::Status PollSync();
   BackgroundCommandTask::Snapshot GetSyncSnapshot() const {
     return sync_task_.GetSnapshot();
   }
   const std::string& sync_asset_label() const { return sync_asset_label_; }
+  const std::string& last_sync_error() const { return sync_error_; }
+  const std::string& last_error() const { return error_; }
   void CancelSync() { sync_task_.Cancel(); }
-  absl::Status WaitForSync() { return sync_task_.Wait(); }
+  absl::Status WaitForSync();
   const CustomSheetBinding* SelectedBinding() const;
   const CustomSheetBinding* BindingFor(uint64_t asset_id) const;
   GraphicsScratchAsset* AssetById(uint64_t asset_id);
@@ -138,12 +154,28 @@ class GraphicsScratchView : public WindowContent {
     uint64_t hash = 0;
     gfx::Bitmap bitmap;
   };
+  struct PendingSyncState {
+    uint64_t scratch_asset_id = 0;
+    std::string asset_id;
+    size_t page_index = 0;
+    std::string asset_label;
+    std::vector<uint8_t> synced_pixels;
+    int bpp = 0;
+    std::string source_path;
+    size_t source_offset = 0;
+    graphics_scratch_storage::StagedBinPublication staged_bin;
+  };
   class LibraryEdit;
   void Load();
   absl::Status Record(GraphicsScratchLibrary before,
                       uint64_t modified_asset_id = 0);
   absl::Status PrepareCommand();
   void RefreshPublishedBaselines();
+  bool HasUnsyncedCustomChanges(uint64_t asset_id) const;
+  bool HasAnyUnsyncedCustomChanges() const;
+  absl::Status FinalizeSucceededSync();
+  absl::Status FinalizeFailedSync(const absl::Status& failure,
+                                  const BackgroundCommandTask::Snapshot& snap);
   void SetStatus(absl::Status status);
   void SyncRenameBuffer();
   void DrawAssetLibrary(bool compact_stacked);
@@ -192,7 +224,10 @@ class GraphicsScratchView : public WindowContent {
   std::map<uint64_t, CustomSheetBinding> custom_bindings_;
   std::map<uint64_t, CachedAssetBitmap> asset_bitmaps_;
   BackgroundCommandTask sync_task_;
+  std::optional<PendingSyncState> pending_sync_;
+  std::set<uint64_t> failed_sync_asset_ids_;
   std::string sync_asset_label_;
+  std::string sync_error_;
   std::function<void(uint64_t)> open_in_pixel_editor_;
   std::function<void(const std::string&, size_t)> on_custom_sheet_saved_;
   std::function<absl::Status(uint16_t)> apply_validator_;

@@ -163,7 +163,7 @@ absl::StatusOr<GraphicsScratchAsset> ImportBin(const std::string& path, int bpp,
   return std::move(*asset);
 }
 
-absl::StatusOr<BinExportResult> ExportBin(
+absl::StatusOr<StagedBinPublication> StageCustomBinUpdate(
     const GraphicsScratchAsset& asset, const std::string& path,
     const std::string& library_path,
     const std::function<absl::Status(const std::string&)>& validator) {
@@ -219,10 +219,74 @@ absl::StatusOr<BinExportResult> ExportBin(
     RETURN_IF_ERROR(
         project::WriteProjectFileAtomically(target.string(), after, false));
   }
-  return BinExportResult{same_source, encoded};
+  StagedBinPublication staged;
+  staged.target_path = target;
+  staged.same_source = same_source;
+  staged.existed_before = before.has_value();
+  staged.source_offset = same_source ? asset.source_offset : 0;
+  if (before.has_value())
+    staged.prior_bin_bytes = *before;
+  staged.staged_bin_bytes = std::move(after);
+  staged.published_chunk = encoded;
+  return staged;
 #else
   return absl::UnimplementedError("BIN export requires the desktop editor");
 #endif
+}
+
+absl::Status RollbackStagedBinUpdate(const StagedBinPublication& staged) {
+#ifndef __EMSCRIPTEN__
+  if (staged.target_path.empty())
+    return absl::InvalidArgumentError("Staged BIN target path is empty");
+  ASSIGN_OR_RETURN(auto lock, core::AcquireSourceArtifactPublicationLock(
+                                  {staged.target_path},
+                                  {"graphics BIN rollback", "staged BIN"}));
+  ASSIGN_OR_RETURN(const auto current, ReadBinContainer(staged.target_path));
+  if (!staged.existed_before) {
+    if (!current.has_value())
+      return absl::OkStatus();
+    std::error_code ec;
+    if (!std::filesystem::remove(staged.target_path, ec) || ec)
+      return absl::InternalError("Cannot remove staged BIN during rollback: " +
+                                 ec.message());
+    return absl::OkStatus();
+  }
+  if (current.has_value() && *current == staged.prior_bin_bytes)
+    return absl::OkStatus();
+  if (current.has_value()) {
+    return core::PublishSourceArtifacts(
+        *lock, {{staged.target_path, current, staged.prior_bin_bytes}},
+        core::ComputeSourceArtifactSha256(*current));
+  }
+  return project::WriteProjectFileAtomically(staged.target_path.string(),
+                                             staged.prior_bin_bytes, false);
+#else
+  (void)staged;
+  return absl::UnimplementedError("BIN rollback requires the desktop editor");
+#endif
+}
+
+absl::StatusOr<std::vector<uint8_t>> ReadVerifiedBinRange(
+    const std::filesystem::path& path, size_t offset, size_t size) {
+  ASSIGN_OR_RETURN(const auto bytes, ReadBinContainer(path));
+  if (!bytes.has_value())
+    return absl::NotFoundError("Synced BIN file is missing from disk: " +
+                               path.string());
+  if (offset > bytes->size() || size > bytes->size() - offset)
+    return absl::DataLossError(
+        "Synced BIN file was truncated before baseline commit: " +
+        path.string());
+  const auto* ptr = reinterpret_cast<const uint8_t*>(bytes->data() + offset);
+  return std::vector<uint8_t>(ptr, ptr + size);
+}
+
+absl::StatusOr<BinExportResult> ExportBin(
+    const GraphicsScratchAsset& asset, const std::string& path,
+    const std::string& library_path,
+    const std::function<absl::Status(const std::string&)>& validator) {
+  ASSIGN_OR_RETURN(auto staged,
+                   StageCustomBinUpdate(asset, path, library_path, validator));
+  return BinExportResult{staged.same_source, std::move(staged.published_chunk)};
 }
 
 }  // namespace yaze::editor::graphics_scratch_storage

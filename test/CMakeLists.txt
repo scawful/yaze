@@ -395,6 +395,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_connection_editor_test.cc
     unit/editor/dungeon_room_document_file_test.cc
     unit/editor/dungeon_room_transfer_editor_test.cc
+    unit/editor/dungeon_wall_kit_studio_panel_test.cc
     unit/editor/editor_registry_test.cc
     unit/editor/sidebar_sort_test.cc
     unit/editor/activity_bar_actions_registry_test.cc
@@ -987,6 +988,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/right_drawer_manager_test.cc)
 
   yaze_add_focused_test_target(yaze_test_focus_wall_profile
+    unit/editor/dungeon_wall_kit_studio_panel_test.cc
     unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
