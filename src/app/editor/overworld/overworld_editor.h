@@ -619,12 +619,16 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   /// Rebuilt when dirty and the mouse is up, not every frame.
   void MarkTile16UsageDirty();
   const Tile16UsageSnapshot& tile16_usage_snapshot();
+  uint64_t tile16_usage_snapshot_generation() const {
+    return tile16_usage_snapshot_.generation;
+  }
   Tile16UsageFilter tile16_usage_filter() const { return tile16_usage_filter_; }
   void SetTile16UsageFilter(Tile16UsageFilter filter);
   void PrepareTile16UsageForSelector();
   void ApplyTile16UsageFilter();
   /// Map id and placement count for one Tile16. Cached until the index rebuilds.
   std::vector<std::pair<int, int>> Tile16MapsUsing(int tile_id);
+  absl::Status SelectNextUnusedTile16();
   absl::Status CloneTile16ToSlot(int dest_id);
   absl::Status CloneTile16ToFirstUnused();
   /// No-ops until a watched graphics sheet revision changes, then rebuilds the
@@ -1284,10 +1288,17 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   Tile16UsageSnapshot tile16_usage_snapshot_;
   bool tile16_usage_maps_dirty_ = true;
   bool tile16_usage_asm_dirty_ = true;
+  bool tile16_usage_scope_dirty_ = true;
+  bool tile16_usage_duplicates_dirty_ = true;
   Tile16UsageFilter tile16_usage_filter_ = Tile16UsageFilter::kAll;
   int tile16_listed_id_ = -1;
   uint64_t tile16_listed_generation_ = 0;
   std::vector<std::pair<int, int>> tile16_listed_maps_;
+  int last_dup_map_ = -1;
+  bool last_dup_ready_ = false;
+  uint64_t last_dup_gfx_revision_ = 0;
+  uint64_t last_dup_tiles16_revision_ = 0;
+  uint64_t last_dup_palette_hash_ = 0;
   uint64_t tile16_gfx_baseline_ = 0;
   bool tile16_gfx_baseline_set_ = false;
 };

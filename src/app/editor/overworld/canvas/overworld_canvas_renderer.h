@@ -11,6 +11,7 @@
 
 #include "absl/status/status.h"
 #include "absl/types/span.h"
+#include "app/editor/overworld/tile16/tile16_slot_index.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas_types.h"
 #include "app/gui/layout/adaptive_sheet_layout.h"
@@ -214,6 +215,9 @@ class OverworldCanvasRenderer {
   // Scope inputs the cached counts were built for.
   int tile16_counted_world_ = -1;
   int tile16_counted_parent_ = -1;
+  int tile16_counted_map_ = -1;
+  Tile16UsageFilter tile16_counted_filter_ = Tile16UsageFilter::kAll;
+  uint64_t tile16_counted_usage_generation_ = 0;
   std::vector<int> tile16_usage_counts_;
   char tile16_area_search_[64] = {};
   int area_size_map_index_ = -1;

@@ -355,5 +355,52 @@ TEST(OverworldGraphicsContextUiTest, Tile16EditorHoverAndStampPreviewToggles) {
   EXPECT_FALSE(editor.show_stamp_hover_preview());
 }
 
+TEST(OverworldGraphicsContextUiTest,
+     Tile16EditorSelectNextUnusedAndStepFiltered) {
+  gfx::Tilemap blockset;
+  Tile16Editor editor(nullptr, &blockset);
+
+  Tile16UsageSnapshot snapshot;
+  snapshot.tile_count = 8;
+  snapshot.map_counts = {3, 0, 2, 1, 0, 4, 0, 5};
+  snapshot.asm_hit = {0, 0, 0, 1, 0, 0, 0, 0};
+  snapshot.asm_data_available = true;
+  snapshot.duplicate_hit = {0, 0, 1, 0, 0, 1, 0, 0};
+  snapshot.duplicate_group_sizes = {0, 0, 2, 0, 0, 2, 0, 0};
+  FinalizeTile16UsageSnapshot(&snapshot);
+
+  int selected_tile = 0;
+  Tile16UsageFilter active_filter = Tile16UsageFilter::kAll;
+  Tile16Editor::Services services;
+  services.usage_snapshot = [&]() -> const Tile16UsageSnapshot& {
+    return snapshot;
+  };
+  services.usage_filter = [&]() {
+    return active_filter;
+  };
+  services.set_usage_filter = [&](Tile16UsageFilter filter) {
+    active_filter = filter;
+  };
+  services.select_tile = [&](int tile_id) -> absl::Status {
+    selected_tile = tile_id;
+    return absl::OkStatus();
+  };
+  editor.SetServices(std::move(services));
+
+  EXPECT_EQ(editor.usage_filter(), Tile16UsageFilter::kAll);
+  ASSERT_TRUE(editor.SelectNextUnusedTile16().ok());
+  EXPECT_EQ(selected_tile, 1);
+
+  editor.SetUsageFilter(Tile16UsageFilter::kDuplicates);
+  EXPECT_EQ(editor.usage_filter(), Tile16UsageFilter::kDuplicates);
+  ASSERT_TRUE(editor.StepFilteredTile16(1).ok());
+  EXPECT_EQ(selected_tile, 2);
+
+  // Backward wrap across duplicate set (from current_tile16() == 0 -> last dup
+  // slot 5).
+  ASSERT_TRUE(editor.StepFilteredTile16(-1).ok());
+  EXPECT_EQ(selected_tile, 5);
+}
+
 }  // namespace
 }  // namespace yaze::editor

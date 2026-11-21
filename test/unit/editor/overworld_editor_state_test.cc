@@ -59,6 +59,12 @@ class OverworldEditorStateTestPeer {
   static void ForceRefresh(OverworldEditor& editor, int map_id) {
     editor.ForceRefreshGraphics(map_id);
   }
+  static zelda3::Overworld& World(OverworldEditor& editor) {
+    return editor.overworld_;
+  }
+  static int CurrentMap(const OverworldEditor& editor) {
+    return editor.current_map_;
+  }
 };
 
 namespace {
@@ -1008,6 +1014,94 @@ TEST_F(OverworldRecordEditLifecycleTest,
   EXPECT_EQ(game_data.room_blockset_ids[0x05][1], 0x3B);
   ASSERT_TRUE(editor_->Redo().ok());
   EXPECT_EQ(game_data.room_blockset_ids[0x05][1], 0x42);
+}
+
+TEST(OverworldEditorStateTest,
+     TailSpecialMapsCountedInUsageSnapshotAndDuplicatesDetected) {
+  ImGuiContext* context = ImGui::CreateContext();
+  ImGui::SetCurrentContext(context);
+  ImGui::GetIO().DisplaySize = ImVec2(800, 600);
+
+  Rom rom;
+  std::vector<uint8_t> rom_data(0x200000, 0);
+  ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
+
+  OverworldEditor editor(&rom);
+  auto& world = OverworldEditorStateTestPeer::World(editor);
+  zelda3::OverworldModelTestPeer::InitializeMapSlots(world, 192);
+  world.set_has_tail_map_expansion(true);
+  OverworldEditorStateTestPeer::InitEditorPaintingForTest(editor);
+
+  // Assign distinct parents for tail map 0xA5 and configure non-empty
+  // rendered graphics + palette so duplicate Tile16 detection runs.
+  auto* map_a5 = world.mutable_overworld_map(0xA5);
+  ASSERT_NE(map_a5, nullptr);
+  map_a5->SetParent(0xA5);
+  auto* gfx = map_a5->mutable_current_graphics();
+  gfx->assign(128 * 32, 0);
+  // Tile8 #0 gets index 0, Tile8 #1 gets index 1, Tile8 #2 gets index 2.
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) {
+      (*gfx)[y * 128 + 8 + x] = 1;
+      (*gfx)[y * 128 + 16 + x] = 2;
+    }
+  }
+  auto* pal = map_a5->mutable_current_palette();
+  *pal = gfx::SnesPalette({
+      gfx::SnesColor(0x0000),
+      gfx::SnesColor(0x001F),
+      gfx::SnesColor(0x03E0),
+      gfx::SnesColor(0x7C00),
+  });
+  pal->AddColor(gfx::SnesColor(0x7FFF));
+  while (pal->size() < 16) {
+    pal->AddColor(gfx::SnesColor(0x1234));
+  }
+
+  // Define 8 Tile16 slots: 1 & 2 are visually identical non-blank duplicates
+  // (using non-zero Tile8 #1 so untouched all-zero slots stay excluded), 3 is
+  // unique and placed on tail map 0xA5, and 0 & 4..7 are blank slots.
+  auto* tiles16 = world.mutable_tiles16();
+  tiles16->assign(8, gfx::Tile16{});
+  const gfx::TileInfo t8_1(1, false, false, false, 0);
+  const gfx::TileInfo t8_2(2, false, false, false, 0);
+  (*tiles16)[1] = gfx::Tile16(t8_1, t8_1, t8_1, t8_1);
+  (*tiles16)[2] = gfx::Tile16(t8_1, t8_1, t8_1, t8_1);
+  (*tiles16)[3] = gfx::Tile16(t8_2, t8_2, t8_2, t8_2);
+
+  editor.SelectMapForEditing(0xA5, /*respect_pin=*/false);
+  EXPECT_EQ(OverworldEditorStateTestPeer::CurrentMap(editor), 0xA5);
+
+  // Place Tile16 #3 exclusively inside tail map 0xA5 (world 2, local 0x25 ->
+  // x0=160, y0=128). Note tile #0 fills map tiles 0..191 by default, so #0 is
+  // used globally.
+  auto* map_tiles = world.mutable_map_tiles();
+  map_tiles->special_world[161][129] = 3;
+
+  editor.MarkTile16UsageDirty();
+  const auto& snapshot = editor.tile16_usage_snapshot();
+  ASSERT_TRUE(snapshot.ready());
+  EXPECT_EQ(snapshot.current_map_id, 0xA5);
+  EXPECT_EQ(snapshot.map_counts[3], 1);
+  EXPECT_EQ(snapshot.current_map_counts[3], 1);
+  EXPECT_EQ(snapshot.current_world_counts[3], 1);
+  EXPECT_EQ(snapshot.duplicate_hit[1], 1);
+  EXPECT_EQ(snapshot.duplicate_hit[2], 1);
+  EXPECT_EQ(snapshot.duplicate_hit[3], 0);
+  EXPECT_EQ(snapshot.duplicate_group_sizes[1], 2);
+
+  const auto maps_using_3 = editor.Tile16MapsUsing(3);
+  ASSERT_EQ(maps_using_3.size(), 1u);
+  EXPECT_EQ(maps_using_3[0].first, 0xA5);
+  EXPECT_EQ(maps_using_3[0].second, 1);
+
+  // Starting from tile #0, SelectNextUnusedTile16 jumps to unused #1 (not #3
+  // which is placed only on tail map 0xA5!).
+  editor.RequestTile16Selection(2);
+  ASSERT_TRUE(editor.SelectNextUnusedTile16().ok());
+  EXPECT_EQ(editor.current_tile16_id(), 4);
+
+  ImGui::DestroyContext(context);
 }
 
 }  // namespace

@@ -1359,16 +1359,21 @@ std::string OverworldCanvasRenderer::Tile16ScopeLabel() const {
 std::vector<int> OverworldCanvasRenderer::Tile16ScopeMaps() const {
   const auto& maps = editor_->overworld_.overworld_maps();
   const int map_count = static_cast<int>(maps.size());
+  const int total_maps =
+      (editor_->lyra_canvas_.loaded() && editor_->lyra_canvas_.document())
+          ? std::max(map_count, core::LyraTerrainDocument::kFirstMap +
+                                    core::LyraTerrainDocument::kMapCount)
+          : map_count;
   std::vector<int> map_ids;
-  map_ids.reserve(map_count);
+  map_ids.reserve(total_maps);
   switch (tile16_scope_) {
     case Tile16UsageScope::kAllMaps:
-      for (int id = 0; id < map_count; ++id) {
+      for (int id = 0; id < total_maps; ++id) {
         map_ids.push_back(id);
       }
       break;
     case Tile16UsageScope::kCurrentWorld:
-      for (int id = 0; id < map_count; ++id) {
+      for (int id = 0; id < total_maps; ++id) {
         if (OverworldCanvasLayout::ClampedWorldForMap(id) ==
             editor_->current_world_) {
           map_ids.push_back(id);
@@ -1380,12 +1385,13 @@ std::vector<int> OverworldCanvasRenderer::Tile16ScopeMaps() const {
       const int anchor = tile16_scope_ == Tile16UsageScope::kArea
                              ? tile16_scope_area_
                              : editor_->current_map_;
-      if (anchor < 0 || anchor >= map_count) {
+      if (anchor < 0 || anchor >= total_maps) {
         break;
       }
-      const int parent = maps[anchor].parent();
-      for (int id = 0; id < map_count; ++id) {
-        if (maps[id].parent() == parent) {
+      const int parent = anchor < map_count ? maps[anchor].parent() : anchor;
+      for (int id = 0; id < total_maps; ++id) {
+        const int id_parent = id < map_count ? maps[id].parent() : id;
+        if (id_parent == parent) {
           map_ids.push_back(id);
         }
       }
@@ -1410,11 +1416,16 @@ void OverworldCanvasRenderer::RefreshTile16Order(bool grid_hovered) {
       editor_->overworld_.overworld_map(editor_->current_map_);
   const int current_parent =
       current_map != nullptr ? current_map->parent() : editor_->current_map_;
+  const Tile16UsageFilter usage_filter = editor_->tile16_usage_filter();
+  const uint64_t usage_gen = editor_->tile16_usage_snapshot_generation();
   const bool inputs_changed =
       (tile16_scope_ == Tile16UsageScope::kCurrentWorld &&
        editor_->current_world_ != tile16_counted_world_) ||
       (tile16_scope_ == Tile16UsageScope::kCurrentArea &&
-       current_parent != tile16_counted_parent_);
+       (current_parent != tile16_counted_parent_ ||
+        editor_->current_map_ != tile16_counted_map_)) ||
+      usage_filter != tile16_counted_filter_ ||
+      usage_gen != tile16_counted_usage_generation_;
   const double now = ImGui::GetTime();
   const bool busy = grid_hovered || ImGui::IsAnyMouseDown();
   const bool stale = now - tile16_last_count_time_ >= kRecountIntervalSeconds;
@@ -1424,6 +1435,18 @@ void OverworldCanvasRenderer::RefreshTile16Order(bool grid_hovered) {
 
   std::vector<int> counts(zelda3::kNumTile16Individual, 0);
   for (const int map_id : Tile16ScopeMaps()) {
+    if (editor_->IsProjectTerrainMap(map_id) &&
+        editor_->lyra_canvas_.document() != nullptr) {
+      const int index = map_id - core::LyraTerrainDocument::kFirstMap;
+      if (index >= 0 && index < core::LyraTerrainDocument::kMapCount) {
+        for (uint16_t tile : editor_->lyra_canvas_.document()->maps()[index]) {
+          if (tile < counts.size()) {
+            counts[tile]++;
+          }
+        }
+      }
+      continue;
+    }
     if (map_id <
         static_cast<int>(editor_->overworld_.overworld_maps().size())) {
       zelda3::AccumulateTile16MapUsage(
@@ -1432,38 +1455,14 @@ void OverworldCanvasRenderer::RefreshTile16Order(bool grid_hovered) {
           OverworldCanvasLayout::LocalIndex(map_id), &counts);
     }
   }
-  if (editor_->lyra_canvas_.loaded() && editor_->lyra_canvas_.document()) {
-    const auto* doc = editor_->lyra_canvas_.document();
-    const auto& lyra_maps = doc->maps();
-    for (int m = 0; m < core::LyraTerrainDocument::kMapCount; ++m) {
-      const int map_id = core::LyraTerrainDocument::kFirstMap + m;
-      bool include_map = false;
-      if (tile16_scope_ == Tile16UsageScope::kAllMaps) {
-        include_map = true;
-      } else if (tile16_scope_ == Tile16UsageScope::kCurrentWorld &&
-                 editor_->current_world_ == 2) {
-        include_map = true;
-      } else if (tile16_scope_ == Tile16UsageScope::kCurrentArea &&
-                 editor_->current_map_ == map_id) {
-        include_map = true;
-      } else if (tile16_scope_ == Tile16UsageScope::kArea &&
-                 tile16_scope_area_ == map_id) {
-        include_map = true;
-      }
-      if (include_map) {
-        for (uint16_t tile : lyra_maps[m]) {
-          if (tile < counts.size()) {
-            counts[tile]++;
-          }
-        }
-      }
-    }
-  }
   tile16_last_count_time_ = now;
   tile16_counted_world_ = editor_->current_world_;
   tile16_counted_parent_ = current_parent;
+  tile16_counted_map_ = editor_->current_map_;
+  tile16_counted_filter_ = usage_filter;
+  tile16_counted_usage_generation_ = usage_gen;
   const bool order_changed =
-      tile16_order_dirty_ || counts != tile16_usage_counts_;
+      tile16_order_dirty_ || inputs_changed || counts != tile16_usage_counts_;
   tile16_usage_counts_ = std::move(counts);
   tile16_order_dirty_ = false;
   if (!order_changed) {

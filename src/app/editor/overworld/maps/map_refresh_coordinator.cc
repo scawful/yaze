@@ -220,7 +220,9 @@ void MapRefreshCoordinator::InvalidateTile16Definitions() {
     if (auto* map = ctx_.overworld->mutable_overworld_map(id)) {
       map->SetNotBuilt();
     }
-    (*ctx_.maps_bmp)[id].set_modified(true);
+    if (ctx_.maps_bmp && id < static_cast<int>(ctx_.maps_bmp->size())) {
+      (*ctx_.maps_bmp)[id].set_modified(true);
+    }
   }
 }
 
@@ -865,6 +867,10 @@ absl::Status MapRefreshCoordinator::RefreshTile16Blockset() {
   if (!ctx_.overworld->overworld_map(*ctx_.current_map)) {
     return absl::FailedPreconditionError("Current overworld map not loaded");
   }
+  if (auto* pre_map =
+          ctx_.overworld->mutable_overworld_map(*ctx_.current_map)) {
+    PrepareMapForRefresh(ctx_, pre_map);
+  }
   RETURN_IF_ERROR(ctx_.overworld->EnsureMapBuilt(*ctx_.current_map));
   auto* current_map = ctx_.overworld->mutable_overworld_map(*ctx_.current_map);
   if (!current_map) {
@@ -896,6 +902,11 @@ absl::Status MapRefreshCoordinator::RefreshTile16Blockset() {
   // selected brush palette. Keeping that remap intact makes the source sheet,
   // held Tile8 preview, and painted Tile16 pixels agree after blockset refresh.
   ctx_.tile16_editor->set_palette(*ctx_.palette);
+  ctx_.tile16_editor->set_tile8_usage_cache_dirty(true);
+  if (ctx_.tile16_editor->blockset_loaded() &&
+      !ctx_.tile16_editor->has_pending_changes()) {
+    (void)ctx_.tile16_editor->RebuildPreviewFromCurrentGraphics();
+  }
 
   const auto& tile16_data = current_map->current_tile16_blockset();
 

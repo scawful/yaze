@@ -106,7 +106,12 @@ OverworldMap::OverworldMap(int index, Rom* rom, GameData* game_data,
   // Load parent ID from ROM data for all versions
   // This is critical for proper large map sibling coordination
   auto version = OverworldVersionHelper::GetVersion(*rom_);
-  if (OverworldVersionHelper::SupportsAreaEnum(version)) {
+  if (index_ >= kNumOverworldMaps) {
+    // Legacy parent tables only hold 160 entries (0x00..0x9F). Native 192-map
+    // layouts use CreateFromLayout(); non-descriptor tail slots default to
+    // self-parented small maps instead of reading past table bounds.
+    parent_ = index_;
+  } else if (OverworldVersionHelper::SupportsAreaEnum(version)) {
     // For v3+, parent ID is stored in expanded table (0x140998) with 160 entries
     parent_ = (*rom_)[address_overrides_
                           .GetAddress(
@@ -158,7 +163,7 @@ OverworldMap::OverworldMap(int index, Rom* rom, GameData* game_data,
   // the parent's ROM entries; Overworld re-syncs from the live parent map
   // before builds so unsaved parent edits reach the children.
   if (seed_area_parent && parent_ != index_ && parent_ >= 0 &&
-      parent_ < kNumOverworldMaps) {
+      parent_ < kExpandedMapCount) {
     OverworldMap area_parent(parent_, rom_, game_data_,
                              /*seed_area_parent=*/false);
     InheritAreaProperties(area_parent);
@@ -452,9 +457,13 @@ void OverworldMap::LoadAreaInfo() {
   // 0x03: Current version with full area size expansion and custom data support
   // 0xFF: Pure vanilla ROM (no ASM applied)
 
+  const bool has_legacy_slot = index_ >= 0 && index_ < kNumOverworldMaps;
+
   // Load message ID and area size based on ASM version. v1+ moves message
   // ids into expanded space, but only v3 supports per-map area-size enums.
-  if (OverworldVersionHelper::SupportsExpandedSpace(version)) {
+  if (!has_legacy_slot) {
+    message_id_ = 0;
+  } else if (OverworldVersionHelper::SupportsExpandedSpace(version)) {
     // Keep persistent per-screen metadata separate from parent-derived display
     // state. Unused child slots can contain distinct authored values.
     message_id_ =
@@ -475,13 +484,18 @@ void OverworldMap::LoadAreaInfo() {
 
   // Persistent colors must be loaded even when this map is never rendered.
   // LoadPalette must not replace this value during visual refreshes.
-  if (OverworldVersionHelper::SupportsCustomBGColors(version)) {
+  if (has_legacy_slot &&
+      OverworldVersionHelper::SupportsCustomBGColors(version)) {
     area_specific_bg_color_ =
         (*rom_)[OverworldCustomAreaSpecificBGPalette + (index_ * 2)] |
         ((*rom_)[OverworldCustomAreaSpecificBGPalette + (index_ * 2) + 1] << 8);
+  } else if (!has_legacy_slot) {
+    area_specific_bg_color_ = 0;
   }
 
-  if (OverworldVersionHelper::SupportsAreaEnum(version)) {
+  if (!has_legacy_slot) {
+    area_size_ = AreaSizeEnum::SmallArea;
+  } else if (OverworldVersionHelper::SupportsAreaEnum(version)) {
     switch ((*rom_)[kOverworldScreenSize + index_]) {
       case 1:
         area_size_ = AreaSizeEnum::LargeArea;
@@ -584,6 +598,18 @@ void OverworldMap::LoadAreaInfo() {
   } else {
     // Special World (SW) areas (index >= 0x80)
     // Message ID already loaded above based on ASM version
+    const bool has_sw_legacy_slot =
+        parent_ >= kSpecialWorldMapIdStart && parent_ < kNumOverworldMaps;
+    if (!has_sw_legacy_slot) {
+      sprite_graphics_.fill(0);
+      sprite_palette_.fill(0);
+      area_graphics_ = (*rom_)[kAreaGfxIdPtr + 0x00];
+      area_palette_ = (version < OverworldVersion::kZSCustomV2 ||
+                       version == OverworldVersion::kVanilla)
+                          ? (*rom_)[kOverworldMapPaletteIds + 0x00]
+                          : (*rom_)[kOverworldPalettesScreenToSetNew + 0x00];
+      return;
+    }
 
     // For v3, use expanded sprite tables with full customization support
     if (version == OverworldVersion::kZSCustomV3) {
@@ -683,6 +709,11 @@ void OverworldMap::CaptureAreaInfoBaseline() {
                        sprite_graphics_[0], sprite_graphics_[1],
                        sprite_graphics_[2], sprite_palette_[0],
                        sprite_palette_[1],  sprite_palette_[2]};
+  if (index_ < 0 || index_ >= kNumOverworldMaps) {
+    raw_area_info_.fill(0);
+    area_info_baseline_valid_ = true;
+    return;
+  }
   const int palette_table =
       OverworldVersionHelper::SupportsCustomBGColors(version)
           ? kOverworldPalettesScreenToSetNew
@@ -719,7 +750,7 @@ void OverworldMap::LoadCustomOverworldData() {
     main_palette_ = 0;
   } else if ((parent_ >= 0x40 && parent_ < 0x80) || parent_ == 0x96) {  // DW
     main_palette_ = 1;
-  } else if (parent_ >= 0x80 && parent_ < 0xA0) {  // SW
+  } else if (parent_ >= 0x80 && parent_ < kExpandedMapCount) {  // SW
     main_palette_ = 0;
   }
 
@@ -859,7 +890,7 @@ uint8_t OverworldMap::ComputeWorldBasedMainPalette() const {
     palette = 0;
   } else if ((parent_ >= 0x40 && parent_ < 0x80) || parent_ == 0x96) {  // DW
     palette = 1;
-  } else if (parent_ >= 0x80 && parent_ < 0xA0) {  // SW
+  } else if (parent_ >= 0x80 && parent_ < kExpandedMapCount) {  // SW
     palette = 0;
   }
 
@@ -879,16 +910,23 @@ uint8_t OverworldMap::ComputeWorldBasedMainPalette() const {
 }
 
 void OverworldMap::SetupCustomTileset(uint8_t asm_version) {
+  const bool has_legacy_table_slot = index_ >= 0 && index_ < kNumOverworldMaps;
+
   // Load area size for v3
   if (OverworldVersionHelper::SupportsAreaEnum(
           OverworldVersionHelper::GetVersion(*rom_))) {
-    uint8_t size_byte = (*rom_)[kOverworldScreenSize + index_];
-    area_size_ = static_cast<AreaSizeEnum>(size_byte);
+    if (has_legacy_table_slot) {
+      uint8_t size_byte = (*rom_)[kOverworldScreenSize + index_];
+      area_size_ = static_cast<AreaSizeEnum>(size_byte);
+    } else {
+      area_size_ = AreaSizeEnum::SmallArea;
+    }
     large_map_ = (area_size_ == AreaSizeEnum::LargeArea);
   }
 
   // Main Palette - check enable flag before reading from custom array
-  if ((*rom_)[OverworldCustomMainPaletteEnabled] != 0x00) {
+  if (has_legacy_table_slot &&
+      (*rom_)[OverworldCustomMainPaletteEnabled] != 0x00) {
     main_palette_ = (*rom_)[OverworldCustomMainPaletteArray + index_];
   } else {
     // Fall back to world-based hardcoded logic
@@ -896,7 +934,7 @@ void OverworldMap::SetupCustomTileset(uint8_t asm_version) {
   }
 
   // Mosaic - check enable flag before reading from custom array
-  if ((*rom_)[OverworldCustomMosaicEnabled] != 0x00) {
+  if (has_legacy_table_slot && (*rom_)[OverworldCustomMosaicEnabled] != 0x00) {
     mosaic_ = (*rom_)[OverworldCustomMosaicArray + index_] != 0x00;
     uint8_t mosaicByte = (*rom_)[OverworldCustomMosaicArray + index_];
     mosaic_expanded_ = {
@@ -933,7 +971,8 @@ void OverworldMap::SetupCustomTileset(uint8_t asm_version) {
   }
 
   // Animated GFX - check enable flag before reading from custom array
-  if ((*rom_)[OverworldCustomAnimatedGFXEnabled] != 0x00) {
+  if (has_legacy_table_slot &&
+      (*rom_)[OverworldCustomAnimatedGFXEnabled] != 0x00) {
     animated_gfx_ = (*rom_)[OverworldCustomAnimatedGFXArray + index_];
   } else {
     // Death mountain uses 0x59, others use 0x5B
@@ -951,7 +990,9 @@ void OverworldMap::SetupCustomTileset(uint8_t asm_version) {
   if ((*rom_)[OverworldCustomTileGFXGroupEnabled] != 0x00) {
     for (int i = 0; i < 8; i++) {
       custom_gfx_ids_[i] =
-          (*rom_)[OverworldCustomTileGFXGroupArray + (index_ * 8) + i];
+          has_legacy_table_slot
+              ? (*rom_)[OverworldCustomTileGFXGroupArray + (index_ * 8) + i]
+              : 0xFF;
     }
   } else {
     // Fall back to world-based GFX groups
@@ -1005,7 +1046,8 @@ void OverworldMap::SetupCustomTileset(uint8_t asm_version) {
   }
 
   // Subscreen Overlay - check enable flag before reading from custom array
-  if ((*rom_)[OverworldCustomSubscreenOverlayEnabled] != 0x00) {
+  if (has_legacy_table_slot &&
+      (*rom_)[OverworldCustomSubscreenOverlayEnabled] != 0x00) {
     subscreen_overlay_ =
         (*rom_)[OverworldCustomSubscreenOverlayArray + (index_ * 2)] |
         ((*rom_)[OverworldCustomSubscreenOverlayArray + (index_ * 2) + 1] << 8);
@@ -1551,7 +1593,8 @@ absl::Status OverworldMap::LoadPalette() {
     } else if (parent_ >= kDarkWorldMapIdStart &&
                parent_ < kSpecialWorldMapIdStart) {
       bgr = grass_pal_group[0][1];  // DW
-    } else if (parent_ >= 128 && parent_ < kNumOverworldMaps) {
+    } else if (parent_ >= kSpecialWorldMapIdStart &&
+               parent_ < kExpandedMapCount) {
       bgr = grass_pal_group[0][2];  // SW
     }
   }
