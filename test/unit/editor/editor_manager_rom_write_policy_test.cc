@@ -1013,7 +1013,8 @@ class NativeSaveReceiptIntegrationTest : public ::testing::Test {
 // All bytes below come from generated fixtures, never a user/game ROM.
 class CoordinatedSourceSaveTest : public NativeSaveReceiptIntegrationTest {
  protected:
-  void OpenSources(bool native = false, bool headered = false) {
+  void OpenSources(bool native = false, bool headered = false,
+                   bool adopt_hash_on_open = false) {
     auto fixture = test::BuildGfxSheetTestRom();
     if (native) {
       test::native_overworld::NativeDirectoryFixture directory;
@@ -1062,6 +1063,11 @@ class CoordinatedSourceSaveTest : public NativeSaveReceiptIntegrationTest {
     Write(spec_, spec.dump(2) + "\n");
     project.graphics_sheets.source_spec_sha1 =
         core::GfxSheetSource::SpecSha1(ReadText(spec_));
+    if (adopt_hash_on_open) {
+      project.rom_metadata.adopt_hash_on_open = true;
+      project.rom_metadata.expected_hash =
+          util::ComputeSha1Hex(fixture.bytes.data(), fixture.bytes.size());
+    }
     ASSERT_OK(project.Save());
     manager_.reset();
     manager_ = std::make_unique<EditorManager>();
@@ -1183,6 +1189,42 @@ TEST_F(CoordinatedSourceSaveTest,
   EXPECT_EQ(graphics_->game_data()->sheet_store.Sheet(0xFE)[0], 2);
   ASSERT_OK(graphics_->Redo());
   EXPECT_EQ(graphics_->game_data()->sheet_store.Sheet(0xFE)[0], 7);
+}
+
+TEST_F(CoordinatedSourceSaveTest,
+       NormalSaveReceiptSurvivesColdReopenWithHashAdoption) {
+  ASSERT_NO_FATAL_FAILURE(OpenSources(/*native=*/false, /*headered=*/true,
+                                      /*adopt_hash_on_open=*/true));
+  const std::filesystem::path project_path =
+      manager_->GetCurrentProject()->filepath;
+  const auto before = ReadText(source_);
+  ASSERT_NO_FATAL_FAILURE(Edit());
+  ASSERT_OK(manager_->SaveCurrentSession());
+
+  const auto saved_rom = ReadText(source_);
+  const auto saved_descriptor = ReadText(project_path);
+  const auto saved_receipt = ReadText(receipt_);
+  ASSERT_NE(saved_rom, before);
+  EXPECT_EQ(saved_rom.substr(0, 0x200), before.substr(0, 0x200));
+  const auto* rom = manager_->GetCurrentRom();
+  ASSERT_NE(rom, nullptr);
+  EXPECT_EQ(manager_->GetCurrentProject()->rom_metadata.expected_hash,
+            util::ComputeSha1Hex(rom->data(), rom->size()));
+
+  manager_.reset();
+  manager_ = std::make_unique<EditorManager>();
+  InitializeWithIsolatedSettings(*manager_, &renderer_);
+  manager_->SetAssetLoadMode(AssetLoadMode::kLazy);
+  ASSERT_OK(manager_->OpenRomOrProject(project_path.string()));
+  ASSERT_NE(manager_->GetCurrentRom(), nullptr);
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x200], 0x5A);
+  EXPECT_EQ(ReadText(source_), saved_rom);
+  EXPECT_EQ(ReadText(project_path), saved_descriptor);
+  EXPECT_EQ(ReadText(receipt_), saved_receipt);
+  const auto receipt = ReadReceipt(receipt_);
+  EXPECT_TRUE(receipt.at("bindings_complete"));
+  ExpectArtifact(receipt, "project", project_path);
+  ExpectArtifact(receipt, "rom", source_);
 }
 
 TEST_F(CoordinatedSourceSaveTest, NativeTerrainAndSourcePixelsPublishTogether) {
