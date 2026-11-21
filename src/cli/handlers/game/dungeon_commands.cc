@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
@@ -1066,6 +1067,13 @@ absl::Status DungeonGetRoomTilesCommandHandler::Execute(
 absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
+  bool dry_run = parser.HasFlag("dry-run");
+  if (!dry_run) {
+    if (auto value = parser.GetString("dry-run");
+        value && !absl::SimpleAtob(*value, &dry_run)) {
+      return absl::InvalidArgumentError("--dry-run expects a boolean");
+    }
+  }
   auto room_id_str = parser.GetString("room").value();
   auto property = parser.GetString("property").value();
   auto value = parser.GetString("value").value();
@@ -1079,6 +1087,9 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
   formatter.AddField("room_id", room_id);
   formatter.AddField("property", property);
   formatter.AddField("value", value);
+  if (dry_run) {
+    formatter.AddField("mode", "dry-run");
+  }
 
   if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
     const absl::Status room_status =
@@ -1259,7 +1270,7 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     const absl::Status native_status = CommitNativeDungeonCandidate(
         rom, baseline, std::move(candidate), *ranges,
         manifest_context.has_value() ? &manifest_context->manifest : nullptr,
-        !parser.HasFlag("mock-rom"), formatter,
+        !dry_run && !parser.HasFlag("mock-rom"), formatter,
         [&](const std::vector<uint8_t>& image) -> absl::Status {
           Rom scratch;
           Rom::LoadOptions options;
@@ -1277,6 +1288,9 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
           return absl::OkStatus();
         });
     if (native_status.ok()) {
+      if (dry_run) {
+        formatter.AddField("save_status", "dry-run-skipped");
+      }
       transaction.Commit();
     }
     formatter.AddField("status", native_status.ok() ? "success" : "error");
@@ -1299,7 +1313,13 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     return write_status;
   }
 
-  if (parser.HasFlag("mock-rom")) {
+  if (dry_run) {
+    // The legacy serializers operate on the caller's buffer. Roll back the
+    // staged edit and original dirty state before returning its preview.
+    transaction.Rollback();
+    formatter.AddField("preflight_status", "passed");
+    formatter.AddField("save_status", "dry-run-skipped");
+  } else if (parser.HasFlag("mock-rom")) {
     transaction.Commit();
     formatter.AddField("save_status", "mock-rom-skipped");
   } else {

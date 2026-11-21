@@ -2225,6 +2225,40 @@ TEST(DungeonNativeObjectRouteTest, RefusesAllocationOverNativeStorage) {
   EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
 }
 
+TEST(DungeonEditCommandsTest, SetRoomPropertyExplicitDryRunPreservesRom) {
+  for (const bool native : {false, true}) {
+    SCOPED_TRACE(native ? "native layout" : "legacy layout");
+    Rom rom;
+    if (native) {
+      ASSERT_TRUE(rom.LoadFromData(NativeObjectRouteImage()).ok());
+    } else {
+      InitializeRoomHeaderRom(&rom);
+    }
+    ScopedRomArtifactsCleanup cleanup(MakeUniqueTempRomPath());
+    rom.set_filename(cleanup.rom_path.string());
+    WriteRomFile(rom, cleanup.rom_path);
+    rom.set_dirty(true);
+    const auto baseline = CaptureRomFailClosedBaseline(rom, cleanup.rom_path);
+    const std::array<std::pair<const char*, const char*>, 2> cases = {
+        {{"tag1", "--dry-run"}, {"floor1", "--dry-run=true"}}};
+    for (const auto& [property, preview_flag] : cases) {
+      SCOPED_TRACE(property);
+      handlers::DungeonSetRoomPropertyCommandHandler handler;
+      std::string output;
+      const auto status =
+          handler.Run({"--room=0x00", std::string("--property=") + property,
+                       "--value=2", preview_flag, "--format=json"},
+                      &rom, &output);
+      ASSERT_TRUE(status.ok()) << status << output;
+      const auto report = ExpectRomFailedClosed(output, rom, baseline);
+      const auto& result = report.at("Dungeon Room Property Set");
+      EXPECT_EQ(result.at("mode"), "dry-run");
+      EXPECT_EQ(result.at("preflight_status"), "passed");
+      EXPECT_EQ(result.at("save_status"), "dry-run-skipped");
+    }
+  }
+}
+
 TEST(DungeonNativeObjectRouteTest, RoomPropertyChangesOneHeaderByte) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(NativeObjectRouteImage()).ok());
