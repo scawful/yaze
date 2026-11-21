@@ -425,10 +425,18 @@ absl::Status GetObjectPointerTablePc(const std::vector<uint8_t>& rom_data,
   };
   uint32_t table_snes = read_long(kRoomObjectPointer);
   constexpr size_t kObjectLoaderHookPc = 0x8745;
+  const uint8_t loader_opcode = rom_data[kObjectLoaderHookPc];
+  // An unconditional JMP/JML can leave the original operand intact while
+  // redirecting the load. No read-only fallback is known for these hooks.
+  if (allow_compiled_inspection &&
+      (loader_opcode == 0x4C || loader_opcode == 0x5C)) {
+    return absl::FailedPreconditionError(
+        "Unsupported compiled room-object loader jump");
+  }
   // Oracle's D4 water loader replaces both original long loads with one JSL
   // and eight NOPs. The overwritten operand can look like a valid ROM address;
   // never interpret it as a table or admit this fallback to a save plan.
-  if (rom_data[kObjectLoaderHookPc] == 0x22 || table_snes == 0xEAEAEA) {
+  if (loader_opcode == 0x22 || table_snes == 0xEAEAEA) {
     if (!allow_compiled_inspection) {
       return absl::FailedPreconditionError(
           "Compiled room-object hooks are read-only inspection inputs");

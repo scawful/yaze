@@ -5106,16 +5106,20 @@ TEST(DungeonEditCommandsTest, DescribeRelationshipsRejectsUnknownObjectLoader) {
   InitializeRoomHeaderRom(&rom);
   // The ordinary table operand still looks usable, but the compiled loader
   // jumps elsewhere. A dossier must inspect the actual object owner.
-  rom.mutable_data()[0x8745] = 0x22;
-  const auto before = rom.vector();
-  handlers::DungeonDescribeRoomCommandHandler handler;
-  std::string output;
-  const auto status = handler.Run(
-      {"--room=0", "--include-relationships", "--format=json"}, &rom, &output);
-  EXPECT_TRUE(absl::IsFailedPrecondition(status));
-  EXPECT_THAT(std::string(status.message()),
-              HasSubstr("Unsupported compiled room-object loader"));
-  EXPECT_EQ(rom.vector(), before);
+  for (uint8_t opcode : {0x22, 0x4C, 0x5C}) {
+    SCOPED_TRACE(static_cast<int>(opcode));
+    rom.mutable_data()[0x8745] = opcode;
+    const auto before = rom.vector();
+    handlers::DungeonDescribeRoomCommandHandler handler;
+    std::string output;
+    const auto status =
+        handler.Run({"--room=0", "--include-relationships", "--format=json"},
+                    &rom, &output);
+    EXPECT_TRUE(absl::IsFailedPrecondition(status));
+    EXPECT_THAT(std::string(status.message()),
+                HasSubstr("Unsupported compiled room-object loader"));
+    EXPECT_EQ(rom.vector(), before);
+  }
 }
 
 TEST(DungeonEditCommandsTest, DescribeRelationshipsRefusesUnknownRoom) {
