@@ -1326,6 +1326,8 @@ absl::Status OverworldImportMapsCommandHandler::ExecuteWithContext(
     const resources::CommandInvocationContext& context) {
   if (parser.GetString("native-source").has_value())
     return ImportNativeSourcePages(rom, parser, formatter, context, project_);
+  if (rom != nullptr && parser.HasLyraWriteAdmission())
+    rom->EnableExperimentalPageTile16();
   if (!rom || !rom->is_loaded() ||
       !rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout()))
     return absl::FailedPreconditionError(
@@ -1344,6 +1346,13 @@ absl::Status OverworldImportMapsCommandHandler::ExecuteWithContext(
   if (std::filesystem::exists(output, ec) || ec)
     return absl::AlreadyExistsError("--output must be a new file");
 
+  const auto saved_addresses = core::RomSettings::Get().address_overrides();
+  if (project_)
+    core::RomSettings::Get().SetAddressOverrides(
+        project_->rom_address_overrides);
+  auto restore_addresses = absl::MakeCleanup(
+      [&] { core::RomSettings::Get().SetAddressOverrides(saved_addresses); });
+
   Rom donor;
   Rom::LoadOptions rom_options;
   rom_options.load_resource_labels = false;
@@ -1351,6 +1360,10 @@ absl::Status OverworldImportMapsCommandHandler::ExecuteWithContext(
   // The caller's loaded ROM is never a mutation target, even for --write.
   Rom staged;
   RETURN_IF_ERROR(staged.LoadFromData(rom->vector(), rom_options));
+  if (parser.HasLyraWriteAdmission()) {
+    donor.EnableExperimentalPageTile16();
+    staged.EnableExperimentalPageTile16();
+  }
   const auto target_bytes = rom->vector();
   const auto donor_bytes = donor.vector();
   zelda3::LoadOptions options;
