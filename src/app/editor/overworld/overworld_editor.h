@@ -10,13 +10,16 @@
 #include <utility>
 #include <vector>
 
+#include <array>
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
 #include "app/editor/graphics/gfx_group_editor.h"
+
 #include "app/editor/overworld/canvas/canvas_navigation_manager.h"
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
 #include "app/editor/overworld/canvas/overworld_collision_overlay.h"
+#include "app/editor/overworld/canvas/overworld_split_view.h"
 #include "app/editor/overworld/core/interaction_coordinator.h"
 #include "app/editor/overworld/entity/entity_editing_target.h"
 #include "app/editor/overworld/entity/entity_insertion_request.h"
@@ -578,8 +581,49 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   bool IsUnifiedCanvas() const {
     return canvas_layout_mode_ == OverworldCanvasLayoutMode::kUnified;
   }
+  bool IsSplitView() const {
+    return canvas_layout_mode_ == OverworldCanvasLayoutMode::kSplitView;
+  }
   OverworldCanvasLayout GetCanvasLayout() const;
   void SetCanvasLayoutMode(OverworldCanvasLayoutMode mode);
+
+  const OverworldSplitViewState& split_view() const { return split_view_; }
+  OverworldSplitViewState& mutable_split_view() { return split_view_; }
+  gui::Canvas& split_pane_canvas(OverworldSplitPane pane) {
+    return pane == OverworldSplitPane::kLeft ? split_left_canvas_
+                                             : split_right_canvas_;
+  }
+  const gui::Canvas& split_pane_canvas(OverworldSplitPane pane) const {
+    return pane == OverworldSplitPane::kLeft ? split_left_canvas_
+                                             : split_right_canvas_;
+  }
+  CanvasNavigationManager* split_pane_nav(OverworldSplitPane pane) const {
+    return pane == OverworldSplitPane::kLeft ? split_left_nav_.get()
+                                             : split_right_nav_.get();
+  }
+  int split_pane_hovered_map(OverworldSplitPane pane) const {
+    return split_pane_hovered_maps_[pane == OverworldSplitPane::kLeft ? 0 : 1];
+  }
+  gui::Canvas& ActiveOverworldCanvas();
+  const gui::Canvas& ActiveOverworldCanvas() const;
+  gui::Canvas& HoverOrActiveCanvas();
+  const gui::Canvas& HoverOrActiveCanvas() const;
+  int HoverOrActiveWorld() const;
+  CanvasNavigationManager* ActiveCanvasNav() const;
+  void ActivateSplitPane(OverworldSplitPane pane);
+  void SwitchSplitPaneWorld(OverworldSplitPane pane, int world,
+                            bool center = true);
+  void SelectSplitPaneMap(OverworldSplitPane pane, int map_id);
+  void ApplySplitPresetLightSpecial();
+  void ApplySplitPresetDarkSpecial();
+  void SetSplitLinkZoom(bool enabled);
+  void SyncSplitZoomFromPane(OverworldSplitPane source_pane);
+  void ZoomInSplitPane(OverworldSplitPane pane);
+  void ZoomOutSplitPane(OverworldSplitPane pane);
+  void ZoomFitSplitPane(OverworldSplitPane pane);
+  void ResetSplitPaneView(OverworldSplitPane pane);
+  void CenterSplitPane(OverworldSplitPane pane);
+  void SyncSplitCanvasSettings();
   OverworldWorldVisibility unified_world_visibility() const {
     return unified_world_visibility_;
   }
@@ -1048,10 +1092,18 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   /// Item state before an in-progress canvas drag (drag undo).
   std::optional<OverworldItemsSnapshot> drag_item_snapshot_;
   bool dragged_entity_free_movement_ = false;
+  friend class OverworldEditorStateTestPeer;
+
+  void InitSplitPaneNavigation(OverworldSplitPane pane);
+
   bool current_map_lock_ = false;
   OverworldCanvasLayoutMode canvas_layout_mode_ =
       OverworldCanvasLayoutMode::kSingleWorld;
   OverworldWorldVisibility unified_world_visibility_{};
+  OverworldSplitViewState split_view_{};
+  std::array<int, 2> split_pane_parents_{{0, 0x80}};
+  std::array<int, 2> split_pane_hovered_maps_{{-1, -1}};
+  bool syncing_split_zoom_ = false;
   bool pending_skipped_native_items_warning_ = false;
   float pre_unified_scale_ = 1.0f;
 
@@ -1072,6 +1124,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   std::unique_ptr<OverworldCanvasRenderer> canvas_renderer_;
   std::unique_ptr<CanvasNavigationManager> canvas_nav_;
+  std::unique_ptr<CanvasNavigationManager> split_left_nav_;
+  std::unique_ptr<CanvasNavigationManager> split_right_nav_;
   std::unique_ptr<TilePaintingManager> tile_painting_;
   LiveProposalInbox live_proposals_;
   std::unique_ptr<zelda3::OverworldUpgradeSystem> upgrade_system_;
@@ -1244,6 +1298,10 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   gui::Canvas ow_map_canvas_{"OwMap", kOverworldCanvasSize,
                              gui::CanvasGridSize::k64x64};
+  gui::Canvas split_left_canvas_{"OwSplitLeft", kOverworldCanvasSize,
+                                 gui::CanvasGridSize::k64x64};
+  gui::Canvas split_right_canvas_{"OwSplitRight", kOverworldCanvasSize,
+                                  gui::CanvasGridSize::k64x64};
   gui::Canvas current_gfx_canvas_{"CurrentGfx", kCurrentGfxCanvasSize,
                                   gui::CanvasGridSize::k32x32};
   gui::Canvas blockset_canvas_{"OwBlockset", kBlocksetCanvasSize,

@@ -12,7 +12,27 @@ namespace yaze::editor {
 
 bool OverworldCanvasRenderer::PrepareContextMenu(
     const ImVec2& screen_position) {
-  auto& canvas = editor_->ow_map_canvas_;
+  return PrepareContextMenuForCanvas(screen_position, editor_->ow_map_canvas_,
+                                     editor_->GetCanvasLayout(),
+                                     editor_->current_world_);
+}
+
+bool OverworldCanvasRenderer::PrepareContextMenuForPane(
+    const ImVec2& screen_position, int pane_index) {
+  const auto pane =
+      pane_index == 0 ? OverworldSplitPane::kLeft : OverworldSplitPane::kRight;
+  editor_->ActivateSplitPane(pane);
+  const OverworldCanvasLayout single_layout(
+      OverworldCanvasLayoutMode::kSingleWorld,
+      editor_->unified_world_visibility_);
+  return PrepareContextMenuForCanvas(
+      screen_position, editor_->split_pane_canvas(pane), single_layout,
+      editor_->split_view_.PaneWorld(pane));
+}
+
+bool OverworldCanvasRenderer::PrepareContextMenuForCanvas(
+    const ImVec2& screen_position, gui::Canvas& canvas,
+    const OverworldCanvasLayout& layout, int world) {
   canvas.ClearContextMenuItems();
   if (editor_->overworld_.is_lyra_preview()) {
     return false;
@@ -29,9 +49,8 @@ bool OverworldCanvasRenderer::PrepareContextMenu(
     return false;
   }
   auto target = ResolveOverworldContextTarget(
-      editor_->GetCanvasLayout(), editor_->current_world_, editor_->game_state_,
-      screen_position, canvas.zero_point(), canvas.scrolling(),
-      canvas.global_scale(), editor_->DisplayedMapCount());
+      layout, world, editor_->game_state_, screen_position, canvas.zero_point(),
+      canvas.scrolling(), canvas.global_scale(), editor_->DisplayedMapCount());
   if (!target) {
     return false;
   }
@@ -182,21 +201,25 @@ void OverworldEditor::DrawItemInsertPopup() {
 }
 
 bool OverworldEditor::TryPlaceArmedItem() {
+  auto& canvas = HoverOrActiveCanvas();
   if (!item_placement_armed_ || entity_edit_mode_ != EntityEditMode::ITEMS ||
       !ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-      !ow_map_canvas_.IsMouseHovering()) {
+      !canvas.IsMouseHovering()) {
     return false;
   }
   if (entity_renderer_ && entity_renderer_->hovered_entity() != nullptr) {
     return false;
   }
-  const float scale = ow_map_canvas_.global_scale() > 0.0f
-                          ? ow_map_canvas_.global_scale()
-                          : 1.0f;
+  const float scale =
+      canvas.global_scale() > 0.0f ? canvas.global_scale() : 1.0f;
+  OverworldCanvasLayout layout = GetCanvasLayout();
+  if (layout.IsSplitView()) {
+    layout = OverworldCanvasLayout(OverworldCanvasLayoutMode::kSingleWorld,
+                                   unified_world_visibility_);
+  }
   auto target = ResolveOverworldContextTarget(
-      GetCanvasLayout(), current_world_, game_state_,
-      ow_map_canvas_.hover_mouse_pos(), ImVec2(0.0f, 0.0f), ImVec2(0.0f, 0.0f),
-      scale, DisplayedMapCount());
+      layout, HoverOrActiveWorld(), game_state_, canvas.hover_mouse_pos(),
+      ImVec2(0.0f, 0.0f), ImVec2(0.0f, 0.0f), scale, DisplayedMapCount());
   if (!target || target->map_id >= 0xA0) {
     return false;
   }

@@ -187,7 +187,7 @@ void OverworldCollisionOverlay::Draw(const gui::CanvasRuntime& rt,
     if (map_id < 0 || map_id >= max_maps) {
       return;
     }
-    if (layout.IsSingleWorld() &&
+    if (!layout.IsUnified() &&
         OverworldCanvasLayout::WorldForMap(map_id) != current_world) {
       return;
     }
@@ -202,9 +202,9 @@ void OverworldCollisionOverlay::Draw(const gui::CanvasRuntime& rt,
     draw_one_map(current_map_id);
   } else {
     const int world_start =
-        layout.IsSingleWorld() ? current_world * kOverworldMapsPerWorld : 0;
+        !layout.IsUnified() ? current_world * kOverworldMapsPerWorld : 0;
     const int world_end =
-        layout.IsSingleWorld()
+        !layout.IsUnified()
             ? std::min(max_maps, world_start + kOverworldMapsPerWorld)
             : max_maps;
     for (int map_id = world_start; map_id < world_end; ++map_id) {

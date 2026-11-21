@@ -14,6 +14,7 @@ namespace yaze::editor {
 enum class OverworldCanvasLayoutMode {
   kSingleWorld = 0,
   kUnified = 1,
+  kSplitView = 2,
 };
 
 inline constexpr int kOverworldWorldCount = 3;
@@ -169,6 +170,9 @@ class OverworldCanvasLayout {
   }
   constexpr bool IsUnified() const {
     return mode_ == OverworldCanvasLayoutMode::kUnified;
+  }
+  constexpr bool IsSplitView() const {
+    return mode_ == OverworldCanvasLayoutMode::kSplitView;
   }
   constexpr bool IsWorldVisible(int world) const {
     if (world < 0 || world >= kOverworldWorldCount) {

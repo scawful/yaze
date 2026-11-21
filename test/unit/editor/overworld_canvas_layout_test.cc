@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "app/editor/overworld/canvas/overworld_context_target.h"
+#include "app/editor/overworld/canvas/overworld_split_view.h"
 #include "gtest/gtest.h"
 #include "zelda3/common.h"
 
@@ -339,6 +340,148 @@ TEST(OverworldCanvasLayoutTest, UnifiedMinZoomReachesTheFloorForVisibleWorlds) {
   EXPECT_LE(fit * 8224.0f, viewport.x + 0.01f);
   EXPECT_LE(fit * 4096.0f, viewport.y + 0.01f);
   EXPECT_GT(fit * 8224.0f, viewport.y);
+}
+
+TEST(OverworldCanvasLayoutTest,
+     SplitViewLayoutUsesSingleWorldExtentAndReachesLowFitZoom) {
+  const OverworldCanvasLayout layout(OverworldCanvasLayoutMode::kSplitView);
+  EXPECT_TRUE(layout.IsSplitView());
+  EXPECT_FALSE(layout.IsSingleWorld());
+  EXPECT_FALSE(layout.IsUnified());
+  EXPECT_FLOAT_EQ(layout.CanvasSize().x,
+                  static_cast<float>(kOverworldWorldBlockPx));
+  EXPECT_FLOAT_EQ(layout.CanvasSize().y,
+                  static_cast<float>(kOverworldWorldBlockPx));
+  EXPECT_FLOAT_EQ(layout.BlockOrigin(0).x, 0.0f);
+  EXPECT_FLOAT_EQ(layout.BlockOrigin(2).x, 0.0f);
+  const float min_zoom =
+      layout.MinZoom(ImVec2(480.0f, 360.0f), 0, zelda3::kExpandedMapCount);
+  EXPECT_LT(min_zoom, kOverworldMinZoom);
+  EXPECT_GE(min_zoom, kUnifiedOverworldMinZoomFloor);
+}
+
+TEST(OverworldSplitViewStateTest,
+     DefaultsAndFirstEnterKeepRightSpecialWorldPaired) {
+  OverworldSplitViewState state;
+  EXPECT_FALSE(state.initialized());
+  EXPECT_EQ(state.active_pane(), OverworldSplitPane::kLeft);
+  EXPECT_EQ(state.PaneWorld(OverworldSplitPane::kLeft), 0);
+  EXPECT_EQ(state.PaneMap(OverworldSplitPane::kLeft), 0x00);
+  EXPECT_EQ(state.PaneWorld(OverworldSplitPane::kRight), 2);
+  EXPECT_EQ(state.PaneMap(OverworldSplitPane::kRight), 0x80);
+  EXPECT_FLOAT_EQ(state.split_ratio(), kDefaultSplitViewRatio);
+  EXPECT_FALSE(state.link_zoom());
+  EXPECT_TRUE(state.IsLightSpecialPreset());
+  EXPECT_FALSE(state.IsDarkSpecialPreset());
+
+  // Entering from Light World preserves the current map on Left while pairing
+  // Special World ($80) on Right.
+  state.InitializeOnFirstEnter(/*current_world=*/0, /*current_map=*/0x15,
+                               zelda3::kExpandedMapCount,
+                               /*current_zoom=*/1.25f);
+  EXPECT_TRUE(state.initialized());
+  EXPECT_EQ(state.active_pane(), OverworldSplitPane::kLeft);
+  EXPECT_EQ(state.PaneWorld(OverworldSplitPane::kLeft), 0);
+  EXPECT_EQ(state.PaneMap(OverworldSplitPane::kLeft), 0x15);
+  EXPECT_FLOAT_EQ(state.PaneZoom(OverworldSplitPane::kLeft), 1.25f);
+  EXPECT_EQ(state.PaneWorld(OverworldSplitPane::kRight), 2);
+  EXPECT_EQ(state.PaneMap(OverworldSplitPane::kRight), 0x80);
+  EXPECT_FLOAT_EQ(state.PaneZoom(OverworldSplitPane::kRight), 1.25f);
+  EXPECT_TRUE(state.IsLightSpecialPreset());
+
+  // Second entry does not clobber already-parked split panes.
+  state.InitializeOnFirstEnter(/*current_world=*/2, /*current_map=*/0x88,
+                               zelda3::kExpandedMapCount,
+                               /*current_zoom=*/0.5f);
+  EXPECT_EQ(state.PaneWorld(OverworldSplitPane::kLeft), 0);
+  EXPECT_EQ(state.PaneMap(OverworldSplitPane::kLeft), 0x15);
+
+  // Entering from Dark World keeps the default LW | SW pairing.
+  OverworldSplitViewState from_dark;
+  from_dark.InitializeOnFirstEnter(/*current_world=*/1, /*current_map=*/0x45,
+                                   zelda3::kExpandedMapCount, 1.0f);
+  EXPECT_EQ(from_dark.active_pane(), OverworldSplitPane::kLeft);
+  EXPECT_EQ(from_dark.PaneWorld(OverworldSplitPane::kLeft), 0);
+  EXPECT_EQ(from_dark.PaneWorld(OverworldSplitPane::kRight), 2);
+  EXPECT_TRUE(from_dark.IsLightSpecialPreset());
+
+  // Entering while currently viewing Special World highlights the Right pane
+  // alongside Light World on the Left rather than showing SW | SW.
+  OverworldSplitViewState from_special;
+  from_special.InitializeOnFirstEnter(/*current_world=*/2, /*current_map=*/0x85,
+                                      zelda3::kExpandedMapCount, 1.0f);
+  EXPECT_EQ(from_special.active_pane(), OverworldSplitPane::kRight);
+  EXPECT_EQ(from_special.PaneWorld(OverworldSplitPane::kLeft), 0);
+  EXPECT_EQ(from_special.PaneWorld(OverworldSplitPane::kRight), 2);
+  EXPECT_EQ(from_special.PaneMap(OverworldSplitPane::kRight), 0x85);
+}
+
+TEST(OverworldSplitViewStateTest,
+     WorldSwitchPreservesLocalOffsetAndClampsSpecialWorld) {
+  OverworldSplitViewState state;
+  ASSERT_TRUE(state.SetPaneMap(OverworldSplitPane::kLeft, 0x12,
+                               zelda3::kExpandedMapCount));
+  ASSERT_TRUE(state.SetPaneWorld(OverworldSplitPane::kLeft, 1,
+                                 zelda3::kExpandedMapCount));
+  EXPECT_EQ(state.PaneWorld(OverworldSplitPane::kLeft), 1);
+  EXPECT_EQ(state.PaneMap(OverworldSplitPane::kLeft), 0x52);
+
+  // Local offset 0x35 exceeds vanilla 160-map Special World capacity (0x80-0x9F),
+  // so switching to SW clamps cleanly inside [0x80, 0x9F].
+  ASSERT_TRUE(state.SetPaneMap(OverworldSplitPane::kLeft, 0x35,
+                               zelda3::kNumOverworldMaps));
+  ASSERT_TRUE(state.SetPaneWorld(OverworldSplitPane::kLeft, 2,
+                                 zelda3::kNumOverworldMaps));
+  EXPECT_EQ(state.PaneWorld(OverworldSplitPane::kLeft), 2);
+  EXPECT_EQ(state.PaneMap(OverworldSplitPane::kLeft),
+            zelda3::kNumOverworldMaps - 1);
+
+  // Normalize resets out-of-range maps back to the pane world's start map when
+  // switching down from expanded ROMs.
+  ASSERT_TRUE(state.SetPaneMap(OverworldSplitPane::kRight, 0xA8,
+                               zelda3::kExpandedMapCount));
+  state.Normalize(zelda3::kNumOverworldMaps);
+  EXPECT_EQ(state.PaneMap(OverworldSplitPane::kRight), 0x80);
+}
+
+TEST(OverworldSplitViewStateTest,
+     PresetsRatioClampingZoomLinkAndFindPaneRoutingWork) {
+  OverworldSplitViewState state;
+  state.ApplyPresetDarkSpecial(zelda3::kExpandedMapCount);
+  EXPECT_EQ(state.PaneWorld(OverworldSplitPane::kLeft), 1);
+  EXPECT_EQ(state.PaneWorld(OverworldSplitPane::kRight), 2);
+  EXPECT_TRUE(state.IsDarkSpecialPreset());
+
+  state.ApplyPresetLightSpecial(zelda3::kExpandedMapCount);
+  EXPECT_EQ(state.PaneWorld(OverworldSplitPane::kLeft), 0);
+  EXPECT_EQ(state.PaneWorld(OverworldSplitPane::kRight), 2);
+  EXPECT_TRUE(state.IsLightSpecialPreset());
+
+  state.SetSplitRatio(0.05f);
+  EXPECT_FLOAT_EQ(state.split_ratio(), kMinSplitViewRatio);
+  state.SetSplitRatio(0.95f);
+  EXPECT_FLOAT_EQ(state.split_ratio(), kMaxSplitViewRatio);
+
+  // Unlinked zoom keeps Left and Right independent.
+  state.SetPaneZoom(OverworldSplitPane::kLeft, 1.75f);
+  state.SetPaneZoom(OverworldSplitPane::kRight, 0.75f);
+  EXPECT_FLOAT_EQ(state.PaneZoom(OverworldSplitPane::kLeft), 1.75f);
+  EXPECT_FLOAT_EQ(state.PaneZoom(OverworldSplitPane::kRight), 0.75f);
+
+  // Enabling link_zoom synchronizes future updates from the active/source pane.
+  state.SetActivePane(OverworldSplitPane::kLeft);
+  state.SetLinkZoom(true);
+  EXPECT_FLOAT_EQ(state.PaneZoom(OverworldSplitPane::kRight), 1.75f);
+  state.SetPaneZoom(OverworldSplitPane::kRight, 2.25f);
+  EXPECT_FLOAT_EQ(state.PaneZoom(OverworldSplitPane::kLeft), 2.25f);
+
+  // FindPaneForWorld returns matching pane and prefers active_pane when both match.
+  EXPECT_EQ(state.FindPaneForWorld(0), OverworldSplitPane::kLeft);
+  EXPECT_EQ(state.FindPaneForWorld(2), OverworldSplitPane::kRight);
+  EXPECT_EQ(state.FindPaneForWorld(1), std::nullopt);
+  ASSERT_TRUE(state.SetPaneWorld(OverworldSplitPane::kRight, 0));
+  state.SetActivePane(OverworldSplitPane::kRight);
+  EXPECT_EQ(state.FindPaneForWorld(0), OverworldSplitPane::kRight);
 }
 
 }  // namespace

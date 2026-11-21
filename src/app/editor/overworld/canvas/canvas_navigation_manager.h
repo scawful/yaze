@@ -252,6 +252,9 @@ class CanvasNavigationManager {
   /// @brief Scale so the whole current world fits the viewport.
   void ZoomToFit();
 
+  /// @brief Set zoom scale directly, anchored at the viewport center.
+  void SetZoomScale(float new_scale);
+
   /// @brief Reset scroll to top-left and scale to 1.0.
   void ResetOverworldView();
 
@@ -264,6 +267,8 @@ class CanvasNavigationManager {
   void ScrollToWorldBlock(int world);
 
   bool is_panning() const { return pan_active_; }
+  bool viewport_known() const { return viewport_known_; }
+  ImVec2 viewport_size() const { return viewport_size_; }
 
   /// After keyboard map navigation: do not let residual hover-follow replace
   /// the keyboard choice until the mouse moves. Hover does not change the
