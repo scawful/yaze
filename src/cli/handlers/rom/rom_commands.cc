@@ -1,13 +1,17 @@
 #include "cli/handlers/rom/rom_commands.h"
 
+#include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <utility>
+#include <vector>
 
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
 #include "cli/util/hex_util.h"
+#include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"
@@ -164,9 +168,30 @@ absl::Status ApplyRawRomWrite(Rom* rom, uint32_t address,
     return absl::OkStatus();
   }
 
-  RETURN_IF_ERROR(rom->CheckLayoutWritable());
-  for (size_t i = 0; i < bytes.size(); ++i) {
-    RETURN_IF_ERROR(rom->WriteByte(address + i, bytes[i]));
+  // A native special-overworld (Lyra) ROM accepts a raw write through the
+  // planned non-overworld commit: the bytes must stay outside the storage
+  // that native overworld Save owns, so this cannot bypass that serializer.
+  // Other Lyra layouts keep the generic inspection-only refusal.
+  const auto lyra_layout = rom->InspectLyraLayout();
+  if (rom::IsNativeSpecialOverworldLayout(lyra_layout)) {
+    const std::vector<uint8_t> baseline = rom->vector();
+    std::vector<uint8_t> candidate = baseline;
+    std::copy(bytes.begin(), bytes.end(), candidate.begin() + address);
+    const std::pair<uint32_t, uint32_t> range{
+        address, address + static_cast<uint32_t>(bytes.size())};
+    RETURN_IF_ERROR(rom->CommitNativeNonOverworldImage(
+        baseline, std::move(candidate), {&range, 1}));
+    formatter.AddField("layout", "special_overworld_native");
+  } else if (lyra_layout.presence == rom::LyraLayoutPresence::kInvalid) {
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Invalid Lyra overworld ROM layout: %s; pass "
+                        "--allow-lyra-layout-writes or --project-context",
+                        lyra_layout.error));
+  } else {
+    RETURN_IF_ERROR(rom->CheckLayoutWritable());
+    for (size_t i = 0; i < bytes.size(); ++i) {
+      RETURN_IF_ERROR(rom->WriteByte(address + i, bytes[i]));
+    }
   }
   if (mock_rom) {
     formatter.AddField("save_status", "mock-rom-skipped");

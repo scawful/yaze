@@ -16,7 +16,9 @@ namespace handlers {
  * Dry-run unless --write: reports the bytes before and after without touching
  * the file. --write saves with a required backup and verifies the reloaded
  * file; it refuses ROMs inside an Oracle of Secrets checkout unless
- * --allow-project-rom is passed.
+ * --allow-project-rom is passed. On an admitted native special-overworld
+ * (Lyra) ROM the bytes go through Rom::CommitNativeNonOverworldImage, which
+ * refuses any range that native overworld Save owns.
  */
 absl::Status ApplyRawRomWrite(Rom* rom, uint32_t address,
                               const std::vector<uint8_t>& bytes,
@@ -56,7 +58,7 @@ class RomWriteCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "rom-write --address <hex> --data <hex_string> [--write] "
-           "[--allow-project-rom]";
+           "[--allow-project-rom] [--allow-lyra-layout-writes]";
   }
 
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {

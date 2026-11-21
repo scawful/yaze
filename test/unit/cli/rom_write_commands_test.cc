@@ -8,9 +8,12 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "absl/strings/str_format.h"
 #include "cli/handlers/graphics/hex_commands.h"
 #include "cli/handlers/rom/rom_commands.h"
 #include "cli/handlers/tools/rom_compare_commands.h"
+#include "fixtures/lyra/native_directory_fixture.h"
+#include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
 #include "unique_temp_path.h"
 
@@ -138,6 +141,47 @@ TEST_F(RomWriteCommandTest, RomCompareReportsBytesOutsideCheckedRegions) {
   auto all = RunJson(handler, {"--baseline=" + baseline.string(), "--all"});
   EXPECT_EQ(all["total_diff_bytes"], 1);
   EXPECT_EQ(all["unchecked_diff_bytes"], 0);
+}
+
+// A native special-overworld (Lyra) ROM refuses generic WriteByte, but raw
+// rom-write commits through the planned non-overworld path. Bytes that native
+// overworld Save owns stay refused.
+TEST_F(RomWriteCommandTest, RomWriteSavesOnNativeLyraRomOutsideOwnedStorage) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  const auto native = dir_ / "native.sfc";
+  WriteBytes(native, fixture.bytes);
+  ASSERT_TRUE(rom_.LoadFromFile(native.string()).ok());
+  const auto layout = rom_.InspectLyraLayout();
+  ASSERT_TRUE(rom::IsNativeSpecialOverworldLayout(layout));
+  // UnderworldExitData camera trigger Y for entry 46.
+  constexpr uint32_t kExitCameraPc = 0x161E9;
+  auto owned = rom::NativeOverworldOwnedRanges(layout, fixture.bytes.data(),
+                                               fixture.bytes.size());
+  ASSERT_TRUE(owned.ok()) << owned.status();
+  ASSERT_FALSE(owned->empty());
+  for (const auto& [begin, end] : *owned) {
+    ASSERT_FALSE(kExitCameraPc < end && begin < kExitCameraPc + 2);
+  }
+  EXPECT_FALSE(rom_.CheckLayoutWritable().ok());
+
+  handlers::RomWriteCommandHandler handler;
+  auto json =
+      RunJson(handler, {"--address=0x161E9", "--data=A8 02", "--write"});
+  ASSERT_EQ(json["save_status"], "saved") << json.dump();
+  EXPECT_EQ(json["layout"], "special_overworld_native");
+  EXPECT_EQ(json["verified_reload"], true);
+  auto expected = fixture.bytes;
+  expected[kExitCameraPc] = 0xA8;
+  expected[kExitCameraPc + 1] = 0x02;
+  EXPECT_EQ(ReadBytes(native), expected);
+
+  const uint32_t owned_pc = owned->front().first;
+  absl::Status status;
+  RunJson(handler,
+          {absl::StrFormat("--address=0x%X", owned_pc), "--data=5A", "--write"},
+          &status);
+  EXPECT_TRUE(absl::IsPermissionDenied(status)) << status;
+  EXPECT_EQ(ReadBytes(native), expected);
 }
 
 }  // namespace
