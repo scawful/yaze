@@ -25,6 +25,29 @@ struct CustomGfxPage {
   std::string label;
 };
 
+// One tile slot in an assembled preview frame for a custom graphics asset.
+// tile < 0 draws transparent; page < 0 uses the active or default page (0).
+struct CustomGfxPreviewCell {
+  int tile = -1;
+  bool h_flip = false;
+  bool v_flip = false;
+  int page = -1;
+};
+
+// One frame of an animated assembled preview pose.
+struct CustomGfxPreviewFrame {
+  std::vector<CustomGfxPreviewCell> tiles;
+  int frame_ms = 180;
+};
+
+// Optional named assembled pose sequence declared in a custom graphics asset.
+struct CustomGfxPreviewPose {
+  std::string name;
+  int width_tiles = 2;
+  int height_tiles = 2;
+  std::vector<CustomGfxPreviewFrame> frames;
+};
+
 // One entry in a project's custom graphics manifest (schema v1 or v2).
 struct CustomGfxAsset {
   std::string id;
@@ -45,6 +68,8 @@ struct CustomGfxAsset {
   // Bitmask over palette indices 0..15; bit i set means index i is allowed.
   uint16_t allowed_index_mask = 0xFFFF;
   std::vector<CustomGfxPage> pages;
+  // Optional named assembled poses (e.g. walk/idle/pose animation previews).
+  std::vector<CustomGfxPreviewPose> preview_poses;
   // Optional per-asset sync command template (supports `{id}` placeholder).
   std::string sync_command;
 };

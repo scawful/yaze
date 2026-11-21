@@ -102,6 +102,7 @@
 #include "zelda3/overworld/overworld_layout.h"
 #include "zelda3/overworld/overworld_map.h"
 #include "zelda3/overworld/overworld_version_helper.h"
+#include "zelda3/overworld/tile16_reuse_analyzer.h"
 #include "zelda3/overworld/tile16_usage_index.h"
 #include "zelda3/sprite/sprite.h"
 
@@ -333,6 +334,7 @@ void OverworldEditor::Initialize() {
     if (all_gfx_loaded_) {
       (void)this->RefreshTile16Blockset();
     }
+    this->MarkTile16UsageDirty();
     this->RefreshOverworldMap();
   });
   sidebar_->draw_project_tools = [this](int map_id, int& state) {
@@ -868,6 +870,20 @@ absl::Status OverworldEditor::Load() {
             ToastType::kSuccess);
       }
     };
+    services.usage_filter = [this]() {
+      return tile16_usage_filter_;
+    };
+    services.set_usage_filter = [this](Tile16UsageFilter filter) {
+      SetTile16UsageFilter(filter);
+    };
+    services.select_tile = [this](int tile_id) -> absl::Status {
+      if (tile_id < 0 || tile_id >= EditableTile16Count()) {
+        return absl::OutOfRangeError(
+            absl::StrFormat("Tile16 0x%03X out of range", tile_id));
+      }
+      RequestTile16Selection(tile_id);
+      return absl::OkStatus();
+    };
     tile16_editor_.SetServices(std::move(services));
   }
 
@@ -1318,33 +1334,36 @@ void OverworldEditor::SelectMapForEditing(int map_id, bool respect_pin) {
   }
   current_map_ = map_id;
   current_world_ = OverworldCanvasLayout::ClampedWorldForMap(map_id);
-  current_parent_ = project_terrain ? map_id : map->parent();
+  current_parent_ = map ? map->parent() : map_id;
   if (project_terrain) {
     SetCurrentEntity(nullptr);
     entity_edit_mode_ = EntityEditMode::NONE;
-    return;
   }
-  overworld_.set_current_map(current_map_);
-  overworld_.set_current_world(current_world_);
+  if (map != nullptr) {
+    overworld_.set_current_map(current_map_);
+    overworld_.set_current_world(current_world_);
 
-  if (all_gfx_loaded_) {
-    RefreshMapsForSheetEdits();
-  }
-  status_ = overworld_.EnsureMapBuilt(current_map_);
-  if (!status_.ok()) {
-    PRINT_IF_ERROR(status_);
-    return;
-  }
+    if (all_gfx_loaded_) {
+      RefreshMapsForSheetEdits();
+    }
+    status_ = overworld_.EnsureMapBuilt(current_map_);
+    if (!status_.ok()) {
+      PRINT_IF_ERROR(status_);
+      return;
+    }
 
-  EnsureMapTexture(current_map_);
-  if (all_gfx_loaded_) {
-    PRINT_IF_ERROR(RefreshTile16Blockset());
-    RefreshMapProperties();
-    if (map_blockset_loaded_ && tile16_editor_.blockset_loaded() &&
-        !tile16_editor_.has_pending_changes()) {
-      tile16_editor_.set_tile8_usage_cache_dirty(true);
-      PRINT_IF_ERROR(
-          tile16_editor_.SetCurrentTile(tile16_editor_.current_tile16()));
+    if (!project_terrain) {
+      EnsureMapTexture(current_map_);
+    }
+    if (all_gfx_loaded_) {
+      PRINT_IF_ERROR(RefreshTile16Blockset());
+      RefreshMapProperties();
+      if (map_blockset_loaded_ && tile16_editor_.blockset_loaded() &&
+          !tile16_editor_.has_pending_changes()) {
+        tile16_editor_.set_tile8_usage_cache_dirty(true);
+        PRINT_IF_ERROR(
+            tile16_editor_.SetCurrentTile(tile16_editor_.current_tile16()));
+      }
     }
   }
 }
@@ -3491,6 +3510,8 @@ std::string OverworldEditor::GetTile16ScopeLabel() const {
 
 void OverworldEditor::MarkTile16UsageDirty() {
   tile16_usage_maps_dirty_ = true;
+  tile16_usage_scope_dirty_ = true;
+  tile16_usage_duplicates_dirty_ = true;
   // The selector draw may rebuild the snapshot before it checks the
   // generation, so the grid order has to be marked dirty here.
   if (canvas_renderer_) {
@@ -3499,7 +3520,24 @@ void OverworldEditor::MarkTile16UsageDirty() {
 }
 
 const Tile16UsageSnapshot& OverworldEditor::tile16_usage_snapshot() {
-  if ((tile16_usage_maps_dirty_ || tile16_usage_asm_dirty_) &&
+  if (tile16_usage_snapshot_.current_map_id != current_map_ ||
+      tile16_usage_snapshot_.current_parent_id != current_parent_ ||
+      tile16_usage_snapshot_.current_world != current_world_) {
+    tile16_usage_scope_dirty_ = true;
+  }
+  const auto* active_map =
+      overworld_.is_loaded() ? overworld_.overworld_map(current_map_) : nullptr;
+  const bool dup_ready = active_map != nullptr &&
+                         !active_map->current_graphics().empty() &&
+                         !active_map->current_palette().empty();
+  const uint64_t gfx_rev = Tile16GraphicsRevision();
+  if (dup_ready != last_dup_ready_ ||
+      (dup_ready &&
+       (current_map_ != last_dup_map_ || gfx_rev != last_dup_gfx_revision_))) {
+    tile16_usage_duplicates_dirty_ = true;
+  }
+  if ((tile16_usage_maps_dirty_ || tile16_usage_asm_dirty_ ||
+       tile16_usage_scope_dirty_ || tile16_usage_duplicates_dirty_) &&
       !ImGui::IsAnyMouseDown()) {
     RebuildTile16UsageSnapshot();
   }
@@ -3547,30 +3585,73 @@ void OverworldEditor::RebuildTile16UsageSnapshot() {
     snapshot.tile_count = tile_count;
     snapshot.map_counts.assign(tile_count, 0);
     snapshot.asm_hit.assign(tile_count, 0);
+    snapshot.current_map_counts.assign(tile_count, 0);
+    snapshot.current_area_counts.assign(tile_count, 0);
+    snapshot.current_world_counts.assign(tile_count, 0);
+    snapshot.duplicate_hit.assign(tile_count, 0);
+    snapshot.duplicate_group_sizes.assign(tile_count, 0);
     tile16_usage_maps_dirty_ = true;
     tile16_usage_asm_dirty_ = true;
+    tile16_usage_scope_dirty_ = true;
+    tile16_usage_duplicates_dirty_ = true;
   }
   bool changed = false;
-  if (tile16_usage_maps_dirty_) {
+  bool counts_changed = false;
+  if (tile16_usage_maps_dirty_ || tile16_usage_scope_dirty_) {
     std::vector<int> counts(tile_count, 0);
+    std::vector<int> map_counts(tile_count, 0);
+    std::vector<int> area_counts(tile_count, 0);
+    std::vector<int> world_counts(tile_count, 0);
     if (overworld_.is_loaded()) {
-      const int map_count = overworld_.materialized_map_count();
-      for (int map_id = 0; map_id < map_count; ++map_id) {
-        if (map_id >= core::LyraTerrainDocument::kFirstMap) {
+      const int rom_map_count = overworld_.materialized_map_count();
+      const int total_maps =
+          (lyra_canvas_.loaded() && lyra_canvas_.document() != nullptr)
+              ? std::max(rom_map_count,
+                         core::LyraTerrainDocument::kFirstMap +
+                             core::LyraTerrainDocument::kMapCount)
+              : rom_map_count;
+      for (int map_id = 0; map_id < total_maps; ++map_id) {
+        const auto* map_obj =
+            map_id < rom_map_count ? overworld_.overworld_map(map_id) : nullptr;
+        const int map_parent = map_obj != nullptr ? map_obj->parent() : map_id;
+        const int map_world = zelda3::WorldForOverworldMap(map_id);
+        const bool in_map = (map_id == current_map_);
+        const bool in_area =
+            (current_parent_ >= 0 && map_parent == current_parent_);
+        const bool in_world = (map_world == current_world_);
+
+        if (IsProjectTerrainMap(map_id) && lyra_canvas_.document() != nullptr) {
+          const int index = map_id - core::LyraTerrainDocument::kFirstMap;
+          if (index >= 0 && index < core::LyraTerrainDocument::kMapCount) {
+            for (uint16_t tile : lyra_canvas_.document()->maps()[index]) {
+              if (tile < counts.size()) {
+                ++counts[tile];
+                if (in_map)
+                  ++map_counts[tile];
+                if (in_area)
+                  ++area_counts[tile];
+                if (in_world)
+                  ++world_counts[tile];
+              }
+            }
+          }
           continue;
         }
-        zelda3::AccumulateTile16MapUsage(
-            overworld_.GetMapTiles(zelda3::WorldForOverworldMap(map_id)),
-            map_id % 0x40, &counts);
-      }
-      if (lyra_canvas_.loaded() && lyra_canvas_.document() != nullptr) {
-        const auto& maps = lyra_canvas_.document()->maps();
-        for (int index = 0; index < core::LyraTerrainDocument::kMapCount;
-             ++index) {
-          for (uint16_t tile : maps[index]) {
-            if (tile < counts.size()) {
-              ++counts[tile];
-            }
+        if (map_id < rom_map_count) {
+          const auto& world_tiles = overworld_.GetMapTiles(map_world);
+          const int local_map = map_id % 0x40;
+          zelda3::AccumulateTile16MapUsage(world_tiles, local_map, &counts);
+          if (in_map) {
+            zelda3::AccumulateTile16MapUsage(world_tiles, local_map,
+                                             &map_counts);
+          }
+          if (in_area) {
+            zelda3::AccumulateTile16MapUsage(world_tiles, local_map,
+                                             &area_counts);
+          }
+          if (in_world) {
+            zelda3::AccumulateTile16MapUsage(world_tiles, local_map,
+                                             &world_counts);
           }
         }
       }
@@ -3578,8 +3659,31 @@ void OverworldEditor::RebuildTile16UsageSnapshot() {
     if (counts != snapshot.map_counts) {
       snapshot.map_counts = std::move(counts);
       changed = true;
+      counts_changed = true;
+      tile16_usage_duplicates_dirty_ = true;
+    }
+    if (map_counts != snapshot.current_map_counts) {
+      snapshot.current_map_counts = std::move(map_counts);
+      changed = true;
+    }
+    if (area_counts != snapshot.current_area_counts) {
+      snapshot.current_area_counts = std::move(area_counts);
+      changed = true;
+    }
+    if (world_counts != snapshot.current_world_counts) {
+      snapshot.current_world_counts = std::move(world_counts);
+      changed = true;
+    }
+    if (snapshot.current_map_id != current_map_ ||
+        snapshot.current_parent_id != current_parent_ ||
+        snapshot.current_world != current_world_) {
+      snapshot.current_map_id = current_map_;
+      snapshot.current_parent_id = current_parent_;
+      snapshot.current_world = current_world_;
+      changed = true;
     }
     tile16_usage_maps_dirty_ = false;
+    tile16_usage_scope_dirty_ = false;
     tile16_listed_id_ = -1;
   }
   if (tile16_usage_asm_dirty_) {
@@ -3622,9 +3726,121 @@ void OverworldEditor::RebuildTile16UsageSnapshot() {
     snapshot.asm_note = std::move(note);
     tile16_usage_asm_dirty_ = false;
   }
+  if (tile16_usage_duplicates_dirty_ || counts_changed) {
+    const auto* active_map = overworld_.is_loaded()
+                                 ? overworld_.overworld_map(current_map_)
+                                 : nullptr;
+    const bool dup_ready = active_map != nullptr &&
+                           !active_map->current_graphics().empty() &&
+                           !active_map->current_palette().empty();
+    const auto definitions = dup_ready ? overworld_.Tiles16ForMap(current_map_)
+                                       : std::vector<gfx::Tile16>{};
+    uint64_t tiles16_fp = 0;
+    if (dup_ready) {
+      uint64_t h = 1469598103934665603ULL;
+      constexpr uint64_t kPrime = 1099511628211ULL;
+      h ^= static_cast<uint64_t>(definitions.size());
+      h *= kPrime;
+      for (const auto& tile : definitions) {
+        for (const auto& info : tile.tiles_info) {
+          h ^= static_cast<uint64_t>(info.id_) |
+               (uint64_t{info.palette_} << 16) |
+               (uint64_t{info.vertical_mirror_} << 24) |
+               (uint64_t{info.horizontal_mirror_} << 25) |
+               (uint64_t{info.over_} << 26);
+          h *= kPrime;
+        }
+      }
+      tiles16_fp = h;
+    }
+    const uint64_t gfx_rev = Tile16GraphicsRevision();
+    uint64_t pal_hash = 0;
+    if (dup_ready) {
+      uint64_t h = 1469598103934665603ULL;
+      constexpr uint64_t kPrime = 1099511628211ULL;
+      const auto& pal = active_map->current_palette();
+      h ^= static_cast<uint64_t>(pal.size());
+      h *= kPrime;
+      for (size_t i = 0; i < pal.size(); ++i) {
+        h ^= static_cast<uint64_t>(pal[i].snes());
+        h *= kPrime;
+      }
+      pal_hash = h;
+    }
+    const bool key_changed =
+        tile16_usage_duplicates_dirty_ || counts_changed ||
+        dup_ready != last_dup_ready_ ||
+        (dup_ready && (current_map_ != last_dup_map_ ||
+                       tiles16_fp != last_dup_tiles16_revision_ ||
+                       gfx_rev != last_dup_gfx_revision_ ||
+                       pal_hash != last_dup_palette_hash_));
+    if (key_changed) {
+      std::vector<uint8_t> dup_hit(tile_count, 0);
+      std::vector<int> dup_sizes(tile_count, 0);
+      if (dup_ready) {
+        const int limit =
+            std::min(tile_count, static_cast<int>(definitions.size()));
+        std::unordered_map<uint64_t, std::vector<int>> groups;
+        groups.reserve(limit);
+        for (int id = 0; id < limit; ++id) {
+          const gfx::Tile16& tile = definitions[id];
+          const bool unplaced =
+              snapshot.map_counts[id] == 0 &&
+              (!snapshot.asm_data_available || snapshot.asm_hit[id] == 0);
+          bool all_zero_def = true;
+          for (const auto& info : tile.tiles_info) {
+            if (info.id_ != 0 || info.palette_ != 0 ||
+                info.horizontal_mirror_ || info.vertical_mirror_ ||
+                info.over_) {
+              all_zero_def = false;
+              break;
+            }
+          }
+          if (unplaced && all_zero_def) {
+            continue;
+          }
+          const auto pixels =
+              zelda3::RenderTile16Bgr555(tile, active_map->current_graphics(),
+                                         active_map->current_palette());
+          if (unplaced && std::all_of(pixels.begin(), pixels.end(),
+                                      [](uint16_t px) { return px == 0; })) {
+            continue;
+          }
+          groups[zelda3::HashBgr555Tile(pixels)].push_back(id);
+        }
+        for (const auto& [hash, ids] : groups) {
+          (void)hash;
+          if (ids.size() < 2) {
+            continue;
+          }
+          const int group_size = static_cast<int>(ids.size());
+          for (int id : ids) {
+            dup_hit[id] = 1;
+            dup_sizes[id] = group_size;
+          }
+        }
+      }
+      if (dup_hit != snapshot.duplicate_hit ||
+          dup_sizes != snapshot.duplicate_group_sizes) {
+        snapshot.duplicate_hit = std::move(dup_hit);
+        snapshot.duplicate_group_sizes = std::move(dup_sizes);
+        changed = true;
+      }
+      last_dup_ready_ = dup_ready;
+      last_dup_map_ = current_map_;
+      last_dup_tiles16_revision_ = tiles16_fp;
+      last_dup_gfx_revision_ = gfx_rev;
+      last_dup_palette_hash_ = pal_hash;
+    }
+    tile16_usage_duplicates_dirty_ = false;
+  }
   const int previous_unused = snapshot.unused_count;
+  const int previous_single = snapshot.single_use_count;
+  const int previous_dup = snapshot.duplicate_count;
   FinalizeTile16UsageSnapshot(&snapshot);
-  if (changed || snapshot.unused_count != previous_unused) {
+  if (changed || snapshot.unused_count != previous_unused ||
+      snapshot.single_use_count != previous_single ||
+      snapshot.duplicate_count != previous_dup) {
     ++snapshot.generation;
   }
 }
@@ -3650,24 +3866,44 @@ std::vector<std::pair<int, int>> OverworldEditor::Tile16MapsUsing(int tile_id) {
       tile16_listed_maps_.emplace_back(map_id, placements);
     }
   };
-  const int map_count = overworld_.materialized_map_count();
-  for (int map_id = 0; map_id < map_count; ++map_id) {
-    if (map_id >= core::LyraTerrainDocument::kFirstMap) {
+  const int rom_map_count = overworld_.materialized_map_count();
+  const int total_maps =
+      (lyra_canvas_.loaded() && lyra_canvas_.document() != nullptr)
+          ? std::max(rom_map_count, core::LyraTerrainDocument::kFirstMap +
+                                        core::LyraTerrainDocument::kMapCount)
+          : rom_map_count;
+  for (int map_id = 0; map_id < total_maps; ++map_id) {
+    if (IsProjectTerrainMap(map_id) && lyra_canvas_.document() != nullptr) {
+      const int index = map_id - core::LyraTerrainDocument::kFirstMap;
+      if (index >= 0 && index < core::LyraTerrainDocument::kMapCount) {
+        add_runs(map_id, zelda3::FindTile16MapPlacements(
+                             lyra_canvas_.document()->maps()[index], tile_id));
+      }
       continue;
     }
-    add_runs(map_id,
-             zelda3::FindTile16MapPlacements(
-                 overworld_.GetMapTiles(zelda3::WorldForOverworldMap(map_id)),
-                 map_id % 0x40, tile_id));
-  }
-  if (lyra_canvas_.loaded() && lyra_canvas_.document() != nullptr) {
-    const auto& maps = lyra_canvas_.document()->maps();
-    for (int index = 0; index < core::LyraTerrainDocument::kMapCount; ++index) {
-      add_runs(core::LyraTerrainDocument::kFirstMap + index,
-               zelda3::FindTile16MapPlacements(maps[index], tile_id));
+    if (map_id < rom_map_count) {
+      add_runs(map_id,
+               zelda3::FindTile16MapPlacements(
+                   overworld_.GetMapTiles(zelda3::WorldForOverworldMap(map_id)),
+                   map_id % 0x40, tile_id));
     }
   }
   return tile16_listed_maps_;
+}
+
+absl::Status OverworldEditor::SelectNextUnusedTile16() {
+  const auto next =
+      FindNextUnusedTile16(tile16_usage_snapshot(), current_tile16_);
+  if (!next.has_value()) {
+    const auto status = absl::NotFoundError("No unused Tile16 slot available");
+    if (dependencies_.toast_manager) {
+      dependencies_.toast_manager->Show(std::string(status.message()),
+                                        ToastType::kInfo);
+    }
+    return status;
+  }
+  RequestTile16Selection(*next);
+  return absl::OkStatus();
 }
 
 absl::Status OverworldEditor::CloneTile16ToSlot(int dest_id) {

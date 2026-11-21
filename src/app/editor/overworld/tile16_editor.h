@@ -57,6 +57,9 @@ class Tile16Editor : public gfx::GfxContext {
     std::function<Tile8SheetSource(int tile8_id)> describe_tile8;
     std::function<absl::Status()> sync_graphics_preview;
     std::function<void(int source_id, int dest_id)> notify_cloned;
+    std::function<Tile16UsageFilter()> usage_filter;
+    std::function<void(Tile16UsageFilter)> set_usage_filter;
+    std::function<absl::Status(int tile_id)> select_tile;
   };
   void SetServices(Services services) { services_ = std::move(services); }
   void SetHoverDetailProvider(std::function<std::string(int)> provider) {
@@ -118,6 +121,18 @@ class Tile16Editor : public gfx::GfxContext {
   }
   absl::Status CloneTile16To(int source_id, int dest_id) {
     return session_.CloneTile16To(source_id, dest_id);
+  }
+  absl::Status SelectNextUnusedTile16();
+  absl::Status StepFilteredTile16(int step);
+  Tile16UsageFilter usage_filter() const {
+    return services_.usage_filter ? services_.usage_filter()
+                                  : local_usage_filter_;
+  }
+  void SetUsageFilter(Tile16UsageFilter filter) {
+    local_usage_filter_ = filter;
+    if (services_.set_usage_filter) {
+      services_.set_usage_filter(filter);
+    }
   }
   bool has_tile16_clipboard() const { return session_.has_tile16_clipboard(); }
   absl::Status RebuildPreviewFromCurrentGraphics() {
@@ -401,6 +416,7 @@ class Tile16Editor : public gfx::GfxContext {
   bool use_transparent_for_terrain_ = false;
   int quick_group_ = 0;
   int quick_index_ = 0;
+  Tile16UsageFilter local_usage_filter_ = Tile16UsageFilter::kAll;
 };
 
 }  // namespace editor

@@ -82,5 +82,92 @@ TEST(Tile16SlotIndexTest, NextUnusedWalksForwardThenWraps) {
   EXPECT_FALSE(all.replace_order);
 }
 
+TEST(Tile16SlotIndexTest, SupportsScopedSingleUseExpandedAndDuplicateFilters) {
+  Tile16UsageSnapshot snapshot;
+  snapshot.tile_count = 0x804;
+  snapshot.map_counts.assign(snapshot.tile_count, 0);
+  snapshot.asm_hit.assign(snapshot.tile_count, 0);
+  snapshot.asm_data_available = true;
+  snapshot.current_map_counts.assign(snapshot.tile_count, 0);
+  snapshot.current_area_counts.assign(snapshot.tile_count, 0);
+  snapshot.current_world_counts.assign(snapshot.tile_count, 0);
+  snapshot.duplicate_hit.assign(snapshot.tile_count, 0);
+  snapshot.duplicate_group_sizes.assign(snapshot.tile_count, 0);
+
+  // Tile 1: multi-use global, in current map/area/world.
+  snapshot.map_counts[1] = 4;
+  snapshot.current_map_counts[1] = 1;
+  snapshot.current_area_counts[1] = 2;
+  snapshot.current_world_counts[1] = 4;
+
+  // Tile 2: single-use global (not ASM), in current area & world only.
+  snapshot.map_counts[2] = 1;
+  snapshot.current_area_counts[2] = 1;
+  snapshot.current_world_counts[2] = 1;
+
+  // Tile 3: single map count PLUS ASM reference -> NOT single-use!
+  snapshot.map_counts[3] = 1;
+  snapshot.asm_hit[3] = 1;
+  snapshot.current_world_counts[3] = 1;
+
+  // Tile 4 & 0x802: visual duplicate pair; 0x802 is also expanded ($800+) &
+  // used on current map.
+  snapshot.map_counts[4] = 2;
+  snapshot.duplicate_hit[4] = 1;
+  snapshot.duplicate_group_sizes[4] = 2;
+
+  snapshot.map_counts[0x802] = 3;
+  snapshot.current_map_counts[0x802] = 2;
+  snapshot.duplicate_hit[0x802] = 1;
+  snapshot.duplicate_group_sizes[0x802] = 2;
+
+  FinalizeTile16UsageSnapshot(&snapshot);
+  EXPECT_EQ(snapshot.single_use_count, 1);
+  EXPECT_EQ(snapshot.expanded_count, 4);
+  EXPECT_EQ(snapshot.duplicate_count, 2);
+
+  EXPECT_EQ(
+      FilterTile16DisplayOrder(snapshot, Tile16UsageFilter::kCurrentMap, {})
+          .order,
+      (std::vector<int>{1, 0x802}));
+  EXPECT_EQ(
+      FilterTile16DisplayOrder(snapshot, Tile16UsageFilter::kCurrentArea, {})
+          .order,
+      (std::vector<int>{1, 2}));
+  EXPECT_EQ(
+      FilterTile16DisplayOrder(snapshot, Tile16UsageFilter::kCurrentWorld, {})
+          .order,
+      (std::vector<int>{1, 2, 3}));
+  EXPECT_EQ(
+      FilterTile16DisplayOrder(snapshot, Tile16UsageFilter::kSingleUse, {})
+          .order,
+      (std::vector<int>{2}));
+  EXPECT_EQ(
+      FilterTile16DisplayOrder(snapshot, Tile16UsageFilter::kExpandedOnly, {})
+          .order,
+      (std::vector<int>{0x800, 0x801, 0x802, 0x803}));
+  EXPECT_EQ(
+      FilterTile16DisplayOrder(snapshot, Tile16UsageFilter::kDuplicates, {})
+          .order,
+      (std::vector<int>{4, 0x802}));
+
+  // Navigation wraps forward and backward across matching entries.
+  EXPECT_EQ(
+      FindNextMatchingTile16(snapshot, Tile16UsageFilter::kDuplicates, 4, 1),
+      0x802);
+  EXPECT_EQ(FindNextMatchingTile16(snapshot, Tile16UsageFilter::kDuplicates,
+                                   0x802, 1),
+            4);
+  EXPECT_EQ(
+      FindNextMatchingTile16(snapshot, Tile16UsageFilter::kDuplicates, 4, -1),
+      0x802);
+
+  EXPECT_EQ(AllTile16UsageFilters().size(), 9u);
+  EXPECT_STREQ(Tile16UsageFilterLabel(Tile16UsageFilter::kExpandedOnly),
+               "Expanded ($800+)");
+  EXPECT_STREQ(Tile16UsageFilterLabel(Tile16UsageFilter::kDuplicates),
+               "Duplicates");
+}
+
 }  // namespace
 }  // namespace yaze::editor

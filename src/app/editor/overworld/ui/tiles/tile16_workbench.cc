@@ -18,6 +18,7 @@
 #include "app/gfx/debug/performance/performance_profiler.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
+#include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/icons.h"
@@ -133,73 +134,44 @@ void Tile16Editor::DrawTile16Metadata() {
   const gfx::Tile16& tile = session_.current_tile16_data();
   const Tile16UsageSnapshot* snapshot =
       services_.usage_snapshot ? &services_.usage_snapshot() : nullptr;
-  const auto classification =
-      snapshot != nullptr
-          ? ClassifyTile16Slot(*snapshot, session_.current_tile16())
-          : Tile16SlotClassification{};
-  const std::string header_label =
-      snapshot != nullptr && snapshot->ready()
-          ? absl::StrFormat("%s (%d uses)###Tile16Details",
-                            tr("Tile16 details"), classification.map_uses)
-          : absl::StrFormat("%s###Tile16Details", tr("Tile16 details"));
+  const int tile_id = session_.current_tile16();
+  const auto classification = snapshot != nullptr
+                                  ? ClassifyTile16Slot(*snapshot, tile_id)
+                                  : Tile16SlotClassification{};
+  const int dup_group_size =
+      (snapshot != nullptr && tile_id >= 0 &&
+       tile_id < static_cast<int>(snapshot->duplicate_group_sizes.size()))
+          ? snapshot->duplicate_group_sizes[tile_id]
+          : 0;
+  std::string header_label;
+  if (snapshot != nullptr && snapshot->ready()) {
+    header_label =
+        dup_group_size >= 2
+            ? absl::StrFormat("%s (%d uses · Dup x%d)###Tile16Details",
+                              tr("Tile16 details & map usage"),
+                              classification.map_uses, dup_group_size)
+            : absl::StrFormat("%s (%d uses)###Tile16Details",
+                              tr("Tile16 details & map usage"),
+                              classification.map_uses);
+  } else {
+    header_label =
+        absl::StrFormat("%s###Tile16Details", tr("Tile16 details & map usage"));
+  }
   if (!ImGui::CollapsingHeader(header_label.c_str())) {
     return;
   }
 
-  if (ImGui::Button(tr("Copy##Tile16Meta"))) {
-    status_ = CopyTile16ToClipboard(session_.current_tile16());
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr("Copy this Tile16 (Ctrl+C in this panel)"));
-  }
-  ImGui::SameLine();
-  {
-    gui::DisabledScope paste_disabled(!has_tile16_clipboard());
-    if (ImGui::Button(tr("Paste##Tile16Meta"))) {
-      status_ = PasteTile16FromClipboard();
-    }
-  }
-  if (!has_tile16_clipboard()) {
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s", tr("Copy a Tile16 first."));
-    }
-  } else if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s",
-                      tr("Paste onto this Tile16 (Ctrl+V in this panel)"));
-  }
-  ImGui::SameLine();
-  const bool can_clone =
-      snapshot != nullptr && snapshot->ready() &&
-      FindFirstUnusedTile16(*snapshot, session_.current_tile16()).has_value();
-  {
-    gui::DisabledScope clone_disabled(!can_clone);
-    if (ImGui::Button(tr("Clone to next unused"))) {
-      status_ = CloneCurrentToDestination(-1);
-    }
-  }
-  if (!can_clone) {
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s", snapshot == nullptr || !snapshot->ready()
-                                  ? tr("Usage index is not ready.")
-                                  : tr("No unused slot to clone into."));
-    }
-  } else if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s",
-                      tr("Ctrl+Shift+D. One Undo restores the new slot."));
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(tr("To slot..."))) {
+  if (ImGui::Button(tr("Clone to slot..."))) {
     ImGui::OpenPopup("CloneTile16Slot");
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr("Copy this Tile16 onto a slot you choose."));
+    ImGui::SetTooltip("%s", tr("Copy this Tile16 onto a specific slot ID."));
   }
   if (ImGui::BeginPopup("CloneTile16Slot")) {
     if (ImGui::IsWindowAppearing()) {
-      const auto suggested =
-          snapshot != nullptr
-              ? FindFirstUnusedTile16(*snapshot, session_.current_tile16())
-              : std::nullopt;
+      const auto suggested = snapshot != nullptr
+                                 ? FindFirstUnusedTile16(*snapshot, tile_id)
+                                 : std::nullopt;
       clone_dest_id_ = suggested.value_or(0);
     }
     ImGui::SetNextItemWidth(gui::ScaledSize(90.0f, 0.0f).x);
@@ -223,11 +195,18 @@ void Tile16Editor::DrawTile16Metadata() {
         : classification.slot_class == Tile16SlotClass::kAsmReferenced
             ? tr("overlay/ASM only")
             : tr("used");
+    ImGui::SameLine();
     ImGui::Text(tr("Placed %d times · %s"), classification.map_uses, kind);
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", Tile16UnusedSourceText(*snapshot).c_str());
     }
-    const auto users = snapshot->asm_users.find(session_.current_tile16());
+    if (dup_group_size >= 2) {
+      gui::ThemedTextF(
+          gui::SemanticColor::Warning,
+          tr("Visual duplicate: shares rendered pixels with %d Tile16 slot(s)"),
+          dup_group_size);
+    }
+    const auto users = snapshot->asm_users.find(tile_id);
     if (classification.asm_referenced && users != snapshot->asm_users.end()) {
       ImGui::TextDisabled("%s %s", tr("Overlay/ASM:"), users->second.c_str());
     } else if (!snapshot->asm_data_available) {
@@ -408,8 +387,6 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
       DrawCompactActionStatusRow(&show_debug_info_, &show_advanced_controls_));
 
   ImGui::Separator();
-  DrawTile16Metadata();
-  ImGui::Separator();
 
   const int total_tiles =
       std::min(zelda3::ComputeTile16Count(session_.tile16_blockset()),
@@ -435,7 +412,6 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
       ImGui::BeginGroup();
-      gui::LayoutHelpers::SectionHeader(tr("Tile16 Editor"));
       draw_status.Update(DrawTile16NavigationHeader(total_tiles));
       draw_status.Update(DrawTile16EditorWorkbenchColumn(
           show_debug_info_, show_advanced_controls_));
@@ -457,7 +433,6 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
 
       ImGui::TableNextColumn();
       ImGui::BeginGroup();
-      gui::LayoutHelpers::SectionHeader(tr("Tile16 Editor"));
       draw_status.Update(DrawTile16NavigationHeader(total_tiles));
       draw_status.Update(DrawTile16EditorWorkbenchColumn(
           show_debug_info_, show_advanced_controls_));
@@ -467,6 +442,8 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
     ImGui::EndTable();
   }
 
+  ImGui::Separator();
+  DrawTile16Metadata();
   DrawPaletteSettings();
 
   return draw_status;
@@ -474,24 +451,107 @@ absl::Status Tile16Editor::UpdateTile16Edit() {
 
 absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
   gui::StyleVarGuard nav_spacing_guard(ImGuiStyleVar_ItemSpacing, ImVec2(4, 4));
+  const Tile16UsageSnapshot* snapshot =
+      services_.usage_snapshot ? &services_.usage_snapshot() : nullptr;
+  const Tile16UsageFilter filter = usage_filter();
+  const bool filtered_stepping = filter != Tile16UsageFilter::kAll &&
+                                 snapshot != nullptr && snapshot->ready();
 
-  ImGui::TextDisabled(tr("0x%03X / 0x%03X"), session_.current_tile16(),
-                      std::max(0, total_tiles - 1));
+  // Row 1: Filter selector + 1-click Pick Next Unused.
+  const std::string filter_preview =
+      snapshot != nullptr && snapshot->ready()
+          ? absl::StrFormat("%s (%d)", tr(Tile16UsageFilterLabel(filter)),
+                            CountMatchingTile16Slots(*snapshot, filter))
+          : std::string(tr(Tile16UsageFilterLabel(filter)));
+  ImGui::SetNextItemWidth(gui::ScaledSize(148.0f, 0.0f).x);
+  if (ImGui::BeginCombo("##Tile16WorkbenchFilter", filter_preview.c_str())) {
+    for (Tile16UsageFilter candidate : AllTile16UsageFilters()) {
+      const bool selected = (filter == candidate);
+      const std::string item_label =
+          snapshot != nullptr && snapshot->ready()
+              ? absl::StrFormat("%s (%d)",
+                                tr(Tile16UsageFilterLabel(candidate)),
+                                CountMatchingTile16Slots(*snapshot, candidate))
+              : std::string(tr(Tile16UsageFilterLabel(candidate)));
+      if (ImGui::Selectable(item_label.c_str(), selected)) {
+        SetUsageFilter(candidate);
+        if (candidate != Tile16UsageFilter::kAll && snapshot != nullptr &&
+            snapshot->ready() &&
+            !Tile16MatchesUsageFilter(*snapshot, candidate,
+                                      session_.current_tile16())) {
+          (void)StepFilteredTile16(1);
+        }
+      }
+      if (selected) {
+        ImGui::SetItemDefaultFocus();
+      }
+    }
+    ImGui::EndCombo();
+  }
+  gui::AutoRegisterLastItem("combo", "tile16_workbench_filter");
+  if (ImGui::IsItemHovered() && snapshot != nullptr) {
+    ImGui::SetTooltip("%s", Tile16UnusedSourceText(*snapshot).c_str());
+  }
+
+  const auto switch_tile = [&](int target) {
+    if (services_.select_tile) {
+      (void)services_.select_tile(target);
+    } else {
+      RequestTileSwitch(target);
+    }
+    session_.set_scroll_to_current(true);
+  };
+
+  const std::optional<int> next_unused =
+      snapshot != nullptr && snapshot->ready()
+          ? FindNextUnusedTile16(*snapshot, session_.current_tile16())
+          : std::nullopt;
   ImGui::SameLine();
+  {
+    gui::DisabledScope unused_disabled(!next_unused.has_value());
+    const gui::ButtonColorSet pick_colors = gui::GetPrimaryButtonColors();
+    gui::StyleColorGuard pick_unused_colors(
+        {{ImGuiCol_Button, pick_colors.button},
+         {ImGuiCol_ButtonHovered, pick_colors.hovered},
+         {ImGuiCol_ButtonActive, pick_colors.active}});
+    if (ImGui::Button(absl::StrFormat("%s %s##Tile16Workbench",
+                                      ICON_MD_NEW_LABEL, tr("Pick Next Unused"))
+                          .c_str())) {
+      status_ = SelectNextUnusedTile16();
+      session_.set_scroll_to_current(true);
+    }
+  }
+  gui::AutoRegisterLastItem("button", "tile16_pick_next_unused");
+  if (!next_unused.has_value()) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s",
+                        snapshot == nullptr || !snapshot->ready()
+                            ? tr("Usage index is not ready.")
+                            : tr("Every Tile16 slot is used or referenced."));
+    }
+  } else if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(tr("Jump to next unused Tile16 (0x%03X) · %d free (N)"),
+                      *next_unused, snapshot->unused_count);
+  }
 
-  ImGui::SetNextItemWidth(80);
+  // Row 2: Direct Tile ID jump + sequential/filtered prev & next + page status.
+  ImGui::SetNextItemWidth(74.0f);
   if (ImGui::InputInt("##JumpToTile", session_.mutable_jump_to_tile_id(), 0,
                       0)) {
     *session_.mutable_jump_to_tile_id() =
         std::clamp(session_.jump_to_tile_id(), 0, total_tiles - 1);
     if (session_.jump_to_tile_id() != session_.current_tile16()) {
-      RequestTileSwitch(session_.jump_to_tile_id());
+      if (services_.select_tile) {
+        (void)services_.select_tile(session_.jump_to_tile_id());
+      } else {
+        RequestTileSwitch(session_.jump_to_tile_id());
+      }
       session_.set_scroll_to_current(true);
     }
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(tr("Tile ID (0-%d) - navigates as you type"),
-                      total_tiles - 1);
+    ImGui::SetTooltip(tr("Tile ID (0x000-0x%03X) - navigates as you type"),
+                      std::max(0, total_tiles - 1));
   }
 
   const int total_pages = (total_tiles + Tile16EditSession::kTilesPerPage - 1) /
@@ -500,92 +560,98 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
                             Tile16EditSession::kTilesPerPage);
 
   ImGui::SameLine();
-  if (ImGui::Button("<<")) {
-    RequestTileSwitch(0);
-    session_.set_scroll_to_current(true);
+  if (ImGui::Button("<<##Tile16First")) {
+    switch_tile(0);
   }
   if (ImGui::IsItemHovered())
-    ImGui::SetTooltip(tr("First page"));
+    ImGui::SetTooltip(tr("First tile (0x000)"));
 
   ImGui::SameLine();
-  if (ImGui::Button("<")) {
-    int new_tile = std::max(
-        0, session_.current_tile16() - Tile16EditSession::kTilesPerPage);
-    RequestTileSwitch(new_tile);
-    session_.set_scroll_to_current(true);
+  if (ImGui::Button("<##Tile16Prev")) {
+    if (filtered_stepping) {
+      status_ = StepFilteredTile16(-1);
+      session_.set_scroll_to_current(true);
+    } else {
+      int new_tile = std::max(
+          0, session_.current_tile16() - Tile16EditSession::kTilesPerPage);
+      switch_tile(new_tile);
+    }
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", filtered_stepping ? tr("Previous matching Tile16")
+                                              : tr("Previous page (PageUp)"));
+  }
+
+  ImGui::SameLine();
+  if (filtered_stepping) {
+    ImGui::TextDisabled(tr("%d match"),
+                        CountMatchingTile16Slots(*snapshot, filter));
+  } else {
+    ImGui::TextDisabled(tr("P%d/%d"), session_.current_page() + 1, total_pages);
+  }
+
+  ImGui::SameLine();
+  if (ImGui::Button(">##Tile16Next")) {
+    if (filtered_stepping) {
+      status_ = StepFilteredTile16(1);
+      session_.set_scroll_to_current(true);
+    } else {
+      int new_tile =
+          std::min(total_tiles - 1, session_.current_tile16() +
+                                        Tile16EditSession::kTilesPerPage);
+      switch_tile(new_tile);
+    }
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", filtered_stepping ? tr("Next matching Tile16")
+                                              : tr("Next page (PageDown)"));
+  }
+
+  ImGui::SameLine();
+  if (ImGui::Button(">>##Tile16Last")) {
+    switch_tile(total_tiles - 1);
   }
   if (ImGui::IsItemHovered())
-    ImGui::SetTooltip(tr("Previous page (PageUp)"));
-
-  ImGui::SameLine();
-  ImGui::TextDisabled(tr("Page %d/%d"), session_.current_page() + 1,
-                      total_pages);
-
-  ImGui::SameLine();
-  if (ImGui::Button(">")) {
-    int new_tile =
-        std::min(total_tiles - 1,
-                 session_.current_tile16() + Tile16EditSession::kTilesPerPage);
-    RequestTileSwitch(new_tile);
-    session_.set_scroll_to_current(true);
-  }
-  if (ImGui::IsItemHovered())
-    ImGui::SetTooltip(tr("Next page (PageDown)"));
-
-  ImGui::SameLine();
-  if (ImGui::Button(">>")) {
-    RequestTileSwitch(total_tiles - 1);
-    session_.set_scroll_to_current(true);
-  }
-  if (ImGui::IsItemHovered())
-    ImGui::SetTooltip(tr("Last page"));
+    ImGui::SetTooltip(tr("Last tile (0x%03X)"), std::max(0, total_tiles - 1));
 
   if (gui::EditorKeyGuard::CanProcessShortcuts()) {
     if (ImGui::IsKeyPressed(ImGuiKey_PageUp)) {
       int new_tile = std::max(
           0, session_.current_tile16() - Tile16EditSession::kTilesPerPage);
-      RequestTileSwitch(new_tile);
-      session_.set_scroll_to_current(true);
+      switch_tile(new_tile);
     }
     if (ImGui::IsKeyPressed(ImGuiKey_PageDown)) {
       int new_tile =
           std::min(total_tiles - 1, session_.current_tile16() +
                                         Tile16EditSession::kTilesPerPage);
-      RequestTileSwitch(new_tile);
-      session_.set_scroll_to_current(true);
+      switch_tile(new_tile);
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Home)) {
-      RequestTileSwitch(0);
-      session_.set_scroll_to_current(true);
+      switch_tile(0);
     }
     if (ImGui::IsKeyPressed(ImGuiKey_End)) {
-      RequestTileSwitch(total_tiles - 1);
-      session_.set_scroll_to_current(true);
+      switch_tile(total_tiles - 1);
     }
 
     if (!gui::EditorKeyGuard::IsModifierHeld()) {
       if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) &&
           session_.current_tile16() > 0) {
-        RequestTileSwitch(session_.current_tile16() - 1);
-        session_.set_scroll_to_current(true);
+        switch_tile(session_.current_tile16() - 1);
       }
       if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) &&
           session_.current_tile16() < total_tiles - 1) {
-        RequestTileSwitch(session_.current_tile16() + 1);
-        session_.set_scroll_to_current(true);
+        switch_tile(session_.current_tile16() + 1);
       }
       if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) &&
           session_.current_tile16() >= Tile16EditSession::kTilesPerRow) {
-        RequestTileSwitch(session_.current_tile16() -
-                          Tile16EditSession::kTilesPerRow);
-        session_.set_scroll_to_current(true);
+        switch_tile(session_.current_tile16() -
+                    Tile16EditSession::kTilesPerRow);
       }
       if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) &&
           session_.current_tile16() + Tile16EditSession::kTilesPerRow <
               total_tiles) {
-        RequestTileSwitch(session_.current_tile16() +
-                          Tile16EditSession::kTilesPerRow);
-        session_.set_scroll_to_current(true);
+        switch_tile(session_.current_tile16() +
+                    Tile16EditSession::kTilesPerRow);
       }
     }
   }
@@ -831,6 +897,8 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     ImGui::EndGroup();
   }
 
+  draw_status.Update(DrawPrimaryActionControls());
+
   Separator();
 
   // === Compact Controls Section ===
@@ -964,10 +1032,6 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
 
   draw_status.Update(DrawBrushAndTilePaletteControls(show_debug_info));
 
-  Separator();
-
-  draw_status.Update(DrawPrimaryActionControls());
-
   // Advanced controls (collapsible)
   if (show_advanced_controls) {
     Separator();
@@ -1070,42 +1134,72 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
 absl::Status Tile16Editor::DrawCompactActionStatusRow(
     bool* show_debug_info, bool* show_advanced_controls) {
   const float available_width = ImGui::GetContentRegionAvail().x;
-  const int action_count = 4;
+  const int action_count = 5;
   const int columns = ComputeTile16CompactActionColumnCount(available_width);
   const int rows = ComputeTile16ActionRowCount(action_count, columns);
   const float row_height = ImGui::GetTextLineHeightWithSpacing() +
                            rows * ImGui::GetFrameHeightWithSpacing() +
                            ImGui::GetStyle().FramePadding.y * 2.0f;
   absl::Status action_status = absl::OkStatus();
+  const Tile16UsageSnapshot* snapshot =
+      services_.usage_snapshot ? &services_.usage_snapshot() : nullptr;
+  const int tile_id = session_.current_tile16();
 
   if (ImGui::BeginChild(
           "##Tile16CompactStatus", ImVec2(0, row_height), ImGuiChildFlags_None,
           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-    ImGui::Text(tr("Tile16 0x%03X"), session_.current_tile16());
+    ImGui::Text(tr("Tile16 0x%03X"), tile_id);
     ImGui::SameLine();
     if (const auto page_map = session_.ActivePageOverrideMapId();
         page_map.has_value()) {
-      ImGui::TextDisabled("| %s | Editing page override for map $%02X",
-                          EditModeLabel(session_.edit_mode()), *page_map);
+      gui::ThemedTextF(gui::SemanticColor::Primary, "[Map $%02X Override]",
+                       *page_map);
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip(
             "Edits update this Tile16 override on map $%02X only.\n"
-            "Global Tile16 definitions on other maps remain unchanged.\n"
-            "Use Undo/Redo to revise edits and Save to write the ROM.",
+            "Global Tile16 definitions on other maps remain unchanged.",
             *page_map);
       }
     } else {
-      ImGui::TextDisabled("| %s | Global | Live edits",
-                          EditModeLabel(session_.edit_mode()));
+      ImGui::TextDisabled("[Global]");
       if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip(
-            "Edits update every use of this global Tile16 in the document.\n"
-            "Use Undo/Redo to revise edits and Save to write the ROM.");
+            "Edits update every map placement of this global Tile16.");
       }
     }
+
+    if (snapshot != nullptr && snapshot->ready()) {
+      const auto cls = ClassifyTile16Slot(*snapshot, tile_id);
+      const int dup_size =
+          (tile_id >= 0 &&
+           tile_id < static_cast<int>(snapshot->duplicate_group_sizes.size()))
+              ? snapshot->duplicate_group_sizes[tile_id]
+              : 0;
+      ImGui::SameLine();
+      if (cls.slot_class == Tile16SlotClass::kUnused) {
+        gui::ThemedTextF(gui::SemanticColor::Success, "· Unused (%d free)",
+                         snapshot->unused_count);
+      } else if (dup_size >= 2) {
+        gui::ThemedTextF(gui::SemanticColor::Warning, "· %d uses · Dup ×%d",
+                         cls.map_uses, dup_size);
+      } else if (cls.asm_referenced) {
+        ImGui::TextDisabled("· %d uses · ASM", cls.map_uses);
+      } else {
+        ImGui::TextDisabled("· %d uses", cls.map_uses);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", Tile16UnusedSourceText(*snapshot).c_str());
+      }
+    }
+
+    if (session_.has_pending_changes()) {
+      ImGui::SameLine();
+      gui::ThemedText("· Modified", gui::SemanticColor::Warning);
+    }
+
     if (!last_history_message_.empty()) {
       ImGui::SameLine();
-      ImGui::TextDisabled("| %s", last_history_message_.c_str());
+      ImGui::TextDisabled("· %s", last_history_message_.c_str());
     }
 
     if (ImGui::BeginTable("##Tile16CompactActions", columns,
@@ -1146,6 +1240,30 @@ absl::Status Tile16Editor::DrawCompactActionStatusRow(
           ImGui::SetTooltip("Redo: %s", redo_step.c_str());
         }
       }
+
+      next_action_cell();
+      const std::optional<int> clone_dest =
+          snapshot != nullptr && snapshot->ready()
+              ? FindFirstUnusedTile16(*snapshot, tile_id)
+              : std::nullopt;
+      {
+        gui::DisabledScope clone_disabled(!clone_dest.has_value());
+        if (ImGui::Button(tr("Clone Unused##Tile16Action"),
+                          ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+          action_status = CloneCurrentToDestination(-1);
+        }
+        if (!clone_dest.has_value() &&
+            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip("%s", snapshot == nullptr || !snapshot->ready()
+                                      ? tr("Usage index is not ready.")
+                                      : tr("No unused slot to clone into."));
+        } else if (clone_dest.has_value() && ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              tr("Clone Tile16 0x%03X into unused slot 0x%03X (Ctrl+Shift+D)"),
+              tile_id, *clone_dest);
+        }
+      }
+      gui::AutoRegisterLastItem("button", "tile16_workbench_clone_unused");
 
       next_action_cell();
       const char* advanced_label = *show_advanced_controls

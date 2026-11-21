@@ -16,6 +16,7 @@
 #include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
+#include "app/editor/graphics/link_sprite_panel.h"
 #include "app/editor/graphics/palette_controls_panel.h"
 #include "app/editor/graphics/pixel_editor_panel.h"
 #include "app/editor/graphics/sheet_browser_panel.h"
@@ -53,6 +54,45 @@ class UsagePreviewViewTestPeer {
     return view.shared_room_preview_
         .ObjectRectsForObject(view.shared_preview_object_)
         .size();
+  }
+  static usage_preview::PreviewImage BuildAssembled(
+      const UsagePreviewView& view, const GraphicsScratchAsset* scratch,
+      const std::optional<UsagePreviewView::ActiveCustomAssetInfo>& custom =
+          std::nullopt) {
+    return view.BuildAssembledPreviewImage(scratch, custom, nullptr);
+  }
+  static void SyncAssembled(
+      UsagePreviewView& view,
+      const std::optional<UsagePreviewView::ActiveCustomAssetInfo>& custom =
+          std::nullopt) {
+    view.SyncAssembledFromContext(custom);
+  }
+  static void ApplyPoseFrame(UsagePreviewView& view,
+                             const core::CustomGfxPreviewPose& pose,
+                             size_t frame_idx) {
+    view.ApplyPoseFrame(pose, frame_idx);
+  }
+  static void StepPoseFrame(UsagePreviewView& view,
+                            const core::CustomGfxPreviewPose& pose, int delta) {
+    view.StepPoseFrame(pose, delta);
+  }
+  static void AdvancePose(UsagePreviewView& view,
+                          const core::CustomGfxPreviewPose& pose,
+                          float delta_ms) {
+    view.AdvancePosePlayback(pose, delta_ms);
+  }
+  static size_t ActivePoseFrame(const UsagePreviewView& view) {
+    return view.active_pose_frame_;
+  }
+  static int ActivePoseIndex(const UsagePreviewView& view) {
+    return view.active_pose_index_;
+  }
+  static const UsagePreviewView::MetatileSlot& SlotAt(
+      const UsagePreviewView& view, size_t idx) {
+    return view.metatile_slots_.at(idx);
+  }
+  static void SetFollowSelection(UsagePreviewView& view, bool follow) {
+    view.auto_follow_selection_ = follow;
   }
 };
 namespace {
@@ -722,25 +762,20 @@ TEST_F(GraphicsWorkspaceLayoutTest,
     EXPECT_LE(host->ContentSize.x, host->InnerRect.GetWidth() + 1) << width;
     auto* content = ActiveChild("##PixelEditorContent");
     ASSERT_NE(content, nullptr);
-    // The collapsed Swap color IDs row is part of the current editor. Verify
-    // that the canvas receives the actual remainder after its controls and
-    // status strip, rather than the pre-swap-row fixed pixel budget.
-    const auto swap = FindWidget("Swap color IDs");
-    ASSERT_TRUE(swap) << width;
-    ASSERT_TRUE(swap->bounds.valid) << width;
-    EXPECT_NEAR(content->Pos.y,
-                swap->bounds.max_y + ImGui::GetStyle().ItemSpacing.y, 1)
-        << width;
-    const float status_height = ImGui::GetFrameHeightWithSpacing() +
-                                ImGui::GetStyle().ItemSpacing.y + 1;
-    const float remaining_height = host->WorkRect.Max.y - content->Pos.y;
-    ASSERT_GT(remaining_height, status_height) << width;
-    EXPECT_NEAR(content->Size.y, remaining_height - status_height, 1) << width;
+    const auto pill = FindWidget("Pixel context pill");
+    ASSERT_TRUE(pill) << width;
+    ASSERT_TRUE(pill->bounds.valid) << width;
+    EXPECT_TRUE(FindWidget("Preview Assembled")) << width;
+    EXPECT_TRUE(FindWidget("Pop Out")) << width;
+    EXPECT_GE(content->Pos.y, pill->bounds.max_y) << width;
+
+    auto* toolbox = ActiveChild("##PixelToolbox");
     auto* canvas = ActiveChild("##CanvasArea");
+    ASSERT_NE(toolbox, nullptr);
     ASSERT_NE(canvas, nullptr);
-    EXPECT_GT(canvas->Size.x, width - 40) << width;
-    // WorkRect can retain the previous frame's larger content extent while
-    // controls reflow. InnerRect is this child's current visible allocation.
+    EXPECT_LT(toolbox->Pos.x, canvas->Pos.x) << width;
+    EXPECT_LE(toolbox->Pos.x + toolbox->Size.x, canvas->Pos.x + 1) << width;
+    EXPECT_GT(canvas->Size.x, width - 120) << width;
     EXPECT_NEAR(canvas->Pos.y + canvas->Size.y, content->InnerRect.Max.y, 1)
         << width;
   }
@@ -756,12 +791,21 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   // Match the shipped Karla + Material merge, including its inline-text
   // baseline offset. The default test font has no Material glyphs and cannot
   // expose the icon displacement seen in the application.
-  const auto font_dir = std::filesystem::path(__FILE__)
-                            .parent_path()
-                            .parent_path()
-                            .parent_path()
-                            .parent_path() /
-                        "assets/font";
+  std::filesystem::path font_dir = std::filesystem::path(__FILE__)
+                                       .parent_path()
+                                       .parent_path()
+                                       .parent_path()
+                                       .parent_path() /
+                                   "assets/font";
+  if (!std::filesystem::is_directory(font_dir)) {
+    for (const auto* candidate :
+         {"assets/font", "../../../assets/font", "../../../../assets/font"}) {
+      if (std::filesystem::is_directory(candidate)) {
+        font_dir = candidate;
+        break;
+      }
+    }
+  }
   const auto text_font = font_dir / "Karla-Regular.ttf";
   const auto icon_font = font_dir / "MaterialIcons-Regular.ttf";
   ASSERT_TRUE(std::filesystem::is_regular_file(text_font));
@@ -819,7 +863,8 @@ TEST_F(GraphicsWorkspaceLayoutTest,
     frame();
     auto* host = ImGui::FindWindowByName("GraphicsHost");
     ASSERT_NE(host, nullptr);
-    const auto& vertices = host->DrawList->VtxBuffer;
+    auto* toolbox = ActiveChild("##PixelToolbox");
+    ASSERT_NE(toolbox, nullptr);
     ASSERT_NE(rendered_font, nullptr);
     for (const auto& [label, icon] : controls) {
       SCOPED_TRACE(label);
@@ -831,33 +876,38 @@ TEST_F(GraphicsWorkspaceLayoutTest,
       ASSERT_NE(glyph, nullptr);
       ASSERT_TRUE(glyph->Visible);
       int complete_glyphs = 0;
-      for (int i = 0; i + 3 < vertices.Size; ++i) {
-        const auto& a = vertices[i];
-        const auto& b = vertices[i + 1];
-        const auto& c = vertices[i + 2];
-        const auto& d = vertices[i + 3];
-        if (a.uv.x != glyph->U0 || a.uv.y != glyph->V0 || b.uv.x != glyph->U1 ||
-            b.uv.y != glyph->V0 || c.uv.x != glyph->U1 || c.uv.y != glyph->V1 ||
-            d.uv.x != glyph->U0 || d.uv.y != glyph->V1 ||
-            (a.col & IM_COL32_A_MASK) == 0)
-          continue;
-        ++complete_glyphs;
-        const auto& bounds = widget->bounds;
-        EXPECT_NEAR((a.pos.x + c.pos.x) * 0.5f,
-                    (bounds.min_x + bounds.max_x) * 0.5f, 0.5f);
-        EXPECT_NEAR((a.pos.y + c.pos.y) * 0.5f,
-                    (bounds.min_y + bounds.max_y) * 0.5f, 0.5f);
-        EXPECT_GE(a.pos.x, bounds.min_x + scale);
-        EXPECT_GE(a.pos.y, bounds.min_y + scale);
-        EXPECT_LE(c.pos.x, bounds.max_x - scale);
-        EXPECT_LE(c.pos.y, bounds.max_y - scale);
-        // Disabled history buttons retain the standard disabled alpha.
-        const bool disabled =
-            std::string(label).find("pixels") != std::string::npos;
-        const int expected_alpha = static_cast<int>(
-            255 * (disabled ? ImGui::GetStyle().DisabledAlpha : 1) + 0.5f);
-        EXPECT_NEAR((a.col >> IM_COL32_A_SHIFT) & 255, expected_alpha, 1);
-      }
+      auto scan_vertices = [&](const ImVector<ImDrawVert>& vertices) {
+        for (int i = 0; i + 3 < vertices.Size; ++i) {
+          const auto& a = vertices[i];
+          const auto& b = vertices[i + 1];
+          const auto& c = vertices[i + 2];
+          const auto& d = vertices[i + 3];
+          if (a.uv.x != glyph->U0 || a.uv.y != glyph->V0 ||
+              b.uv.x != glyph->U1 || b.uv.y != glyph->V0 ||
+              c.uv.x != glyph->U1 || c.uv.y != glyph->V1 ||
+              d.uv.x != glyph->U0 || d.uv.y != glyph->V1 ||
+              (a.col & IM_COL32_A_MASK) == 0)
+            continue;
+          ++complete_glyphs;
+          const auto& bounds = widget->bounds;
+          EXPECT_NEAR((a.pos.x + c.pos.x) * 0.5f,
+                      (bounds.min_x + bounds.max_x) * 0.5f, 0.5f);
+          EXPECT_NEAR((a.pos.y + c.pos.y) * 0.5f,
+                      (bounds.min_y + bounds.max_y) * 0.5f, 0.5f);
+          EXPECT_GE(a.pos.x, bounds.min_x + scale);
+          EXPECT_GE(a.pos.y, bounds.min_y + scale);
+          EXPECT_LE(c.pos.x, bounds.max_x - scale);
+          EXPECT_LE(c.pos.y, bounds.max_y - scale);
+          // Disabled history buttons retain the standard disabled alpha.
+          const bool disabled =
+              std::string(label).find("pixels") != std::string::npos;
+          const int expected_alpha = static_cast<int>(
+              255 * (disabled ? ImGui::GetStyle().DisabledAlpha : 1) + 0.5f);
+          EXPECT_NEAR((a.col >> IM_COL32_A_SHIFT) & 255, expected_alpha, 1);
+        }
+      };
+      scan_vertices(host->DrawList->VtxBuffer);
+      scan_vertices(toolbox->DrawList->VtxBuffer);
       EXPECT_EQ(complete_glyphs, 1);
     }
     Click("Brush (P)", frame);
@@ -915,19 +965,25 @@ TEST_F(GraphicsWorkspaceLayoutTest,
       const auto undo = FindWidget("Undo pixels");
       const auto options = FindWidget("Edit options");
       ASSERT_TRUE(first && last && undo && options);
-      EXPECT_FLOAT_EQ(first->bounds.min_y, last->bounds.min_y);
-      EXPECT_FLOAT_EQ(first->bounds.min_y, options->bounds.min_y);
-      EXPECT_FLOAT_EQ(first->bounds.max_y, undo->bounds.max_y);
+      // Left Photoshop-style vertical toolbox arranges tools vertically left of
+      // the canvas rather than crowding a single horizontal top toolbar row.
+      EXPECT_LT(first->bounds.min_y, last->bounds.min_y);
+      EXPECT_LT(first->bounds.min_y, undo->bounds.min_y);
       auto* panel = ActiveChild("/Pixel_");
+      auto* toolbox = ActiveChild("##PixelToolbox");
       auto* canvas = ActiveChild("##CanvasArea");
       ASSERT_NE(panel, nullptr);
+      ASSERT_NE(toolbox, nullptr);
       ASSERT_NE(canvas, nullptr);
+      EXPECT_LT(toolbox->Pos.x, canvas->Pos.x);
+      EXPECT_LE(first->bounds.max_x, toolbox->InnerRect.Max.x + 1);
       EXPECT_LE(panel->ContentSize.x, panel->InnerRect.GetWidth() + 1);
-      EXPECT_GT(canvas->Size.x, panel->Size.x - 40 * scale);
+      EXPECT_GT(canvas->Size.x, panel->Size.x - 120 * scale);
       EXPECT_GT(canvas->Size.y, (viewport.y - 100) * 0.60f);
       for (const auto* label :
-           {"Toggle Sheet Browser", "Palette index 0", "Palette index 7",
-            "Current color", "Zoom out", "Zoom in", "Fit sheet"}) {
+           {"Toggle Sheet Browser", "Preview Assembled", "Pop Out",
+            "Palette index 0", "Palette index 7", "Current color", "Zoom out",
+            "Zoom in", "Fit sheet"}) {
         const auto widget = FindWidget(label);
         ASSERT_TRUE(widget) << label;
         EXPECT_GE(widget->bounds.min_x, panel->InnerRect.Min.x) << label;
@@ -948,7 +1004,9 @@ TEST_F(GraphicsWorkspaceLayoutTest,
         const auto widget = FindWidget(label);
         ASSERT_TRUE(widget) << label;
         EXPECT_LE(widget->bounds.max_x, panel->InnerRect.Max.x) << label;
-        EXPECT_LE(widget->bounds.max_y, canvas->Pos.y) << label;
+        EXPECT_GE(widget->bounds.min_y, canvas->Pos.y + canvas->Size.y - 2)
+            << label;
+        EXPECT_LE(widget->bounds.max_y, panel->InnerRect.Max.y) << label;
       }
       EXPECT_LE(panel->ContentSize.x, panel->InnerRect.GetWidth() + 1);
       Click("Next palette row", frame);
@@ -1002,6 +1060,11 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   EXPECT_FLOAT_EQ(state_.zoom_level, 5);
   Click("Zoom out", frame);
   EXPECT_FLOAT_EQ(state_.zoom_level, 4);
+  Click("Fit sheet", frame);
+  EXPECT_FLOAT_EQ(state_.zoom_level, 6);
+  width = 1060;
+  frame();
+  frame();
   Click("Fit sheet", frame);
   EXPECT_FLOAT_EQ(state_.zoom_level, 7);
 }
@@ -1452,7 +1515,9 @@ TEST_F(GraphicsWorkspaceLayoutTest,
       EXPECT_GE(image_vertices, 6);
       Click("Show source preview", frame);
       EXPECT_EQ(ActiveChild("##SourceUsagePreview"), nullptr);
-      EXPECT_GT(canvas->Size.x, host->Size.x - 40);
+      auto* toolbox = ActiveChild("##PixelToolbox");
+      ASSERT_NE(toolbox, nullptr);
+      EXPECT_GT(toolbox->Size.x + canvas->Size.x, host->Size.x - 48);
       Click("Show source preview", frame);
       EXPECT_NE(ActiveChild("##SourceUsagePreview"), nullptr);
     }
@@ -2057,6 +2122,295 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   EXPECT_EQ(binding->asset_id, "hero_form");
   EXPECT_EQ(binding->page_index, 1u);
   EXPECT_EQ(binding->page_count, 2u);
+}
+
+TEST_F(GraphicsWorkspaceLayoutTest,
+       PixelEditorContextBarPopOutAndPreviewAssembledCallback) {
+  PixelEditorPanel pixel(&state_, nullptr);
+  int preview_clicks = 0;
+  pixel.SetPreviewAssembledCallback([&]() { ++preview_clicks; });
+
+  const auto frame = [&] {
+    Frame([&] { EXPECT_TRUE(pixel.Update().ok()); }, 1100);
+  };
+  frame();
+  frame();
+
+  EXPECT_TRUE(FindWidget("Pixel context pill").has_value());
+  EXPECT_TRUE(FindWidget("Preview Assembled").has_value());
+  EXPECT_TRUE(FindWidget("Pop Out").has_value());
+
+  Click("Preview Assembled", frame);
+  EXPECT_EQ(preview_clicks, 1);
+
+  EXPECT_EQ(pixel.popped_out_count(), 0u);
+  Click("Pop Out", frame);
+  EXPECT_EQ(pixel.popped_out_count(), 1u);
+  EXPECT_TRUE(pixel.IsActiveCanvasPoppedOut());
+
+  // Popped-out window renders clean canvas + minimal controls without stacked
+  // metadata/inspector headers.
+  auto* popout_win =
+      ImGui::FindWindowByName("Canvas: Sheet $00###Popout_sheet_00");
+  ASSERT_NE(popout_win, nullptr);
+  EXPECT_TRUE(popout_win->Active);
+
+  // Clicking Dock ("Pop Out" button flips to Dock when active sheet is popped)
+  // returns the canvas cleanly.
+  Click("Pop Out", frame);
+  EXPECT_EQ(pixel.popped_out_count(), 0u);
+  EXPECT_FALSE(pixel.IsActiveCanvasPoppedOut());
+}
+
+TEST_F(GraphicsWorkspaceLayoutTest,
+       UsagePreviewAssembledAutoSelectsPopulatesPresetsAndPlaysPoses) {
+  UndoManager undo;
+  const std::filesystem::path scratch_path =
+      std::filesystem::temp_directory_path() /
+      "yaze_assembled_preview_test_scratch.json";
+  std::error_code ec;
+  std::filesystem::remove(scratch_path, ec);
+  absl::Cleanup cleanup([&] { std::filesystem::remove(scratch_path, ec); });
+
+  GraphicsScratchView scratch(&state_, &undo, scratch_path.string());
+  std::array<uint16_t, 16> scratch_pal{};
+  scratch_pal.fill(0x7FFF);
+  scratch_pal[0] = 0x0000;
+  auto created = scratch.CreateBlankAsset("Hero Pose Sheet", 4, scratch_pal);
+  ASSERT_TRUE(created.ok()) << created;
+  const uint64_t asset_id = scratch.selected_id();
+  GraphicsScratchAsset* asset = scratch.AssetById(asset_id);
+  ASSERT_NE(asset, nullptr);
+  // Seed recognizable pixels: tile 0 top-left = 1, tile 1 top-left = 2,
+  // tile 16 top-left = 3, tile 32 top-left = 4, tile 48 top-left = 5.
+  asset->pixels[0] = 1;
+  asset->pixels[8] = 2;
+  asset->pixels[8 * 128 + 0] = 3;
+  asset->pixels[16 * 128 + 0] = 4;
+  asset->pixels[24 * 128 + 0] = 5;
+  // Asymmetric pixel inside tile 1 at (x=1, y=0) = 6 for h_flip verification.
+  asset->pixels[8 + 1] = 6;
+
+  // Build manifest asset with an animated 16x24 pose.
+  core::CustomGfxManifest manifest;
+  manifest.schema_version = 2;
+  core::CustomGfxAsset manifest_asset;
+  manifest_asset.id = "walker";
+  manifest_asset.label = "Walker";
+  manifest_asset.bpp = 4;
+  core::CustomGfxPreviewPose pose;
+  pose.name = "Walk";
+  pose.width_tiles = 2;
+  pose.height_tiles = 3;
+  pose.frames.push_back({
+      {{0, false, false, -1},
+       {1, false, false, -1},
+       {16, false, false, -1},
+       {1, true, false, -1},
+       {32, false, false, -1},
+       {48, false, false, -1}},
+      100,
+  });
+  pose.frames.push_back({
+      {{1, true, false, -1},
+       {0, true, false, -1},
+       {16, false, true, -1},
+       {16, true, true, -1},
+       {-1, false, false, -1},
+       {-1, false, false, -1}},
+      120,
+  });
+  manifest_asset.preview_poses.push_back(pose);
+
+  UsagePreviewView view(&state_);
+  view.SetScratchAssetProvider(
+      [&](uint64_t id) { return scratch.AssetById(id); });
+
+  // Initially ROM is unloaded & no scratch active -> not forced to Assembled.
+  state_.active_scratch_asset_id = asset_id;
+  Frame([&] { view.Draw(); }, 420);
+  // Opening a custom/scratch asset automatically activates Assembled tab even
+  // when no ROM is loaded.
+  EXPECT_TRUE(view.IsAssembledMode());
+  EXPECT_TRUE(FindWidget("Assembled").has_value());
+  EXPECT_TRUE(FindWidget("Assembled preset 2x2").has_value());
+  EXPECT_TRUE(FindWidget("Assembled preset 2x3").has_value());
+  EXPECT_TRUE(FindWidget("Assembled preset 3x4").has_value());
+  EXPECT_TRUE(FindWidget("Assembled preset 4x4").has_value());
+
+  // Auto-populates from active selection without clicking Grab manually.
+  state_.selection.x = 8;
+  state_.selection.y = 8;
+  state_.selection.width = 8;
+  state_.selection.height = 8;
+  state_.selection.is_active = true;
+  state_.selection.is_floating = false;  // tile (1, 1) -> tile 17
+  UsagePreviewViewTestPeer::SyncAssembled(view);
+  EXPECT_EQ(UsagePreviewViewTestPeer::SlotAt(view, 0).tile, 17);
+  EXPECT_EQ(UsagePreviewViewTestPeer::SlotAt(view, 1).tile, 18);
+
+  // Test 1-click multi-size presets and Mirror X.
+  view.ApplyAssembledPreset(2, 3);
+  EXPECT_EQ(view.assembled_cols(), 2);
+  EXPECT_EQ(view.assembled_rows(), 3);
+  EXPECT_EQ(UsagePreviewViewTestPeer::BuildAssembled(view, asset).height, 24);
+
+  view.ApplyAssembledPreset(3, 4);
+  EXPECT_EQ(view.assembled_cols(), 3);
+  EXPECT_EQ(view.assembled_rows(), 4);
+  auto img3x4 = UsagePreviewViewTestPeer::BuildAssembled(view, asset);
+  EXPECT_EQ(img3x4.width, 24);
+  EXPECT_EQ(img3x4.height, 32);
+
+  view.ApplyAssembledPreset(4, 4);
+  EXPECT_EQ(view.assembled_cols(), 4);
+  EXPECT_EQ(view.assembled_rows(), 4);
+  auto img4x4 = UsagePreviewViewTestPeer::BuildAssembled(view, asset);
+  EXPECT_EQ(img4x4.width, 32);
+  EXPECT_EQ(img4x4.height, 32);
+
+  // Mirror X mirrors left column onto right column with h_flip toggled.
+  state_.selection.x = 0;
+  state_.selection.y = 0;
+  state_.selection.width = 8;
+  state_.selection.height = 8;
+  state_.selection.is_active = true;
+  state_.selection.is_floating = false;
+  view.ApplyAssembledPreset(2, 2);
+  view.MirrorAssembledX();
+  EXPECT_EQ(UsagePreviewViewTestPeer::SlotAt(view, 1).tile,
+            UsagePreviewViewTestPeer::SlotAt(view, 0).tile);
+  EXPECT_TRUE(UsagePreviewViewTestPeer::SlotAt(view, 1).h_flip);
+
+  // Pose playback & stepping with H/V flip and multi-frame timing.
+  UsagePreviewView::ActiveCustomAssetInfo custom_info{manifest, manifest_asset,
+                                                      0};
+  UsagePreviewViewTestPeer::ApplyPoseFrame(view, pose, 0);
+  EXPECT_EQ(view.assembled_cols(), 2);
+  EXPECT_EQ(view.assembled_rows(), 3);
+  auto pose_img0 =
+      UsagePreviewViewTestPeer::BuildAssembled(view, asset, custom_info);
+  EXPECT_EQ(pose_img0.width, 16);
+  EXPECT_EQ(pose_img0.height, 24);
+  // Slot 1 (tile 1, unflipped at y=0) keeps (x=1,y=0)=6 at x=9;
+  // slot 3 (tile 1, h_flip=true at y=8) mirrors it to x=8+6=14.
+  EXPECT_NE(pose_img0.pixels[(0 * 16 + 9) * 4 + 3], 0);
+  EXPECT_EQ(pose_img0.pixels[(0 * 16 + 14) * 4 + 3], 0);
+  EXPECT_NE(pose_img0.pixels[(8 * 16 + 14) * 4 + 3], 0);
+  EXPECT_EQ(pose_img0.pixels[(8 * 16 + 9) * 4 + 3], 0);
+  EXPECT_EQ(pose_img0.pixels[(23 * 16 + 15) * 4 + 3], 0);
+
+  // Advance timer past frame_ms (100ms) -> moves to frame 1.
+  UsagePreviewViewTestPeer::AdvancePose(view, pose, 110.0f);
+  EXPECT_EQ(UsagePreviewViewTestPeer::ActivePoseFrame(view), 1u);
+  // Frame 1 trailing slots are -1 (transparent).
+  auto pose_img1 =
+      UsagePreviewViewTestPeer::BuildAssembled(view, asset, custom_info);
+  EXPECT_EQ(pose_img1.pixels[(16 * 16 + 0) * 4 + 3], 0);
+
+  UsagePreviewViewTestPeer::StepPoseFrame(view, pose, -1);
+  EXPECT_EQ(UsagePreviewViewTestPeer::ActivePoseFrame(view), 0u);
+}
+
+TEST_F(GraphicsWorkspaceLayoutTest,
+       LinkSpritePanelKeepsFormStripOnLoadErrorAndInvalidatesSyncCache) {
+  namespace fs = std::filesystem;
+  const fs::path temp_root =
+      fs::temp_directory_path() / "yaze_link_sprite_error_strip_test";
+  std::error_code ec;
+  fs::remove_all(temp_root, ec);
+  fs::create_directories(temp_root / "Data/graphics/custom", ec);
+  absl::Cleanup cleanup([&] { fs::remove_all(temp_root, ec); });
+
+  {
+    std::ofstream bin(temp_root / "Data/graphics/custom/good_mask.bin",
+                      std::ios::binary);
+    std::string bytes(2048, '\x11');
+    bin.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  }
+  {
+    std::ofstream pal(temp_root / "Data/graphics/custom/good_mask.pal",
+                      std::ios::binary);
+    std::vector<uint8_t> pal_bytes(32, 0);
+    pal_bytes[2] = 0x1F;
+    pal_bytes[3] = 0x00;
+    pal.write(reinterpret_cast<const char*>(pal_bytes.data()), 32);
+  }
+
+  const std::string manifest_json = R"json({
+    "schema_version": 2,
+    "assets": [
+      {
+        "id": "broken_form",
+        "label": "Broken Form",
+        "category": "masks",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/missing_mask.bin",
+        "tile_layout": {"pages": [{"offset": 0, "hex": "00", "label": "Missing"}]}
+      },
+      {
+        "id": "good_form",
+        "label": "Good Form",
+        "category": "masks",
+        "bpp": 4,
+        "yaze_4bpp_bin": "Data/graphics/custom/good_mask.bin",
+        "yaze_pal": "Data/graphics/custom/good_mask.pal",
+        "tile_layout": {"pages": [{"offset": 0, "hex": "00", "label": "Base"}]}
+      }
+    ]
+  })json";
+  {
+    std::ofstream mf(temp_root / core::CustomGfxManifest::kDefaultRelativePath);
+    mf << manifest_json;
+  }
+
+  project::YazeProject proj;
+  proj.filepath = (temp_root / "project.yaze").string();
+  proj.code_folder = temp_root.string();
+  proj.name = "Link Panel Resilience Test";
+  ASSERT_TRUE(proj.Save().ok());
+
+  CustomGfxPreviewCache shared_cache;
+  LinkSpritePanel panel(&state_, nullptr);
+  panel.SetCustomPreviewCache(&shared_cache);
+  panel.SetProjectGetter([&]() { return &proj; });
+
+  absl::Status last_status;
+  const auto frame = [&] {
+    Frame([&] { last_status = panel.Update(); }, 820);
+  };
+  frame();
+  EXPECT_TRUE(last_status.ok());
+
+  // Switch to the broken custom form whose BIN does not exist.
+  ASSERT_TRUE(FindWidget("Form card broken_form").has_value());
+  ASSERT_TRUE(FindWidget("Form card good_form").has_value());
+  Click("Form card broken_form", frame);
+  EXPECT_FALSE(last_status.ok());
+
+  // Critical UX guarantee: toolbar and visual form strip MUST remain rendered
+  // and switchable even when the active form fails to load.
+  EXPECT_TRUE(FindWidget("Form card rom_link").has_value());
+  EXPECT_TRUE(FindWidget("Form card broken_form").has_value());
+  EXPECT_TRUE(FindWidget("Form card good_form").has_value());
+  EXPECT_TRUE(FindWidget("Previous form").has_value());
+  EXPECT_TRUE(FindWidget("Next form").has_value());
+  EXPECT_TRUE(FindWidget("Retry form load").has_value());
+
+  // Switching away from the failing form recovers immediately.
+  Click("Form card good_form", frame);
+  EXPECT_TRUE(last_status.ok()) << last_status;
+  EXPECT_TRUE(panel.sheets_loaded());
+  EXPECT_NE(shared_cache.Find("good_form", 0), nullptr);
+
+  // Post-sync invalidation clears cached thumbnail page and flags active form
+  // sheets for reload.
+  panel.NotifyCustomSheetSynced("good_form", 0);
+  EXPECT_EQ(shared_cache.Find("good_form", 0), nullptr);
+  EXPECT_FALSE(panel.sheets_loaded());
+  frame();
+  EXPECT_TRUE(last_status.ok());
+  EXPECT_TRUE(panel.sheets_loaded());
 }
 
 }  // namespace

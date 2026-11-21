@@ -140,6 +140,143 @@ absl::StatusOr<uint16_t> ParseAllowedIndexMask(const Json& guardrails,
   return mask;
 }
 
+absl::StatusOr<std::vector<CustomGfxPreviewPose>> ParsePreviewPoses(
+    const Json& poses_json, const std::string& asset_id) {
+  if (!poses_json.is_array()) {
+    return BadManifest("preview_poses must be an array: " + asset_id);
+  }
+  std::vector<CustomGfxPreviewPose> poses;
+  poses.reserve(poses_json.size());
+
+  for (const auto& pose_json : poses_json) {
+    if (!pose_json.is_object()) {
+      return BadManifest("preview_poses entry must be an object: " + asset_id);
+    }
+    if (!pose_json.contains("name") || !pose_json.at("name").is_string()) {
+      return BadManifest("preview_poses entry missing string name: " +
+                         asset_id);
+    }
+    CustomGfxPreviewPose pose;
+    pose.name = pose_json.at("name").get<std::string>();
+    if (pose.name.empty()) {
+      return BadManifest("preview_poses entry name cannot be empty: " +
+                         asset_id);
+    }
+    if (pose_json.contains("width_tiles")) {
+      if (!pose_json.at("width_tiles").is_number_integer() ||
+          pose_json.at("width_tiles").is_boolean()) {
+        return BadManifest("preview_poses width_tiles must be integer: " +
+                           asset_id);
+      }
+      pose.width_tiles = pose_json.at("width_tiles").get<int>();
+    }
+    if (pose_json.contains("height_tiles")) {
+      if (!pose_json.at("height_tiles").is_number_integer() ||
+          pose_json.at("height_tiles").is_boolean()) {
+        return BadManifest("preview_poses height_tiles must be integer: " +
+                           asset_id);
+      }
+      pose.height_tiles = pose_json.at("height_tiles").get<int>();
+    }
+    if (pose.width_tiles < 1 || pose.width_tiles > 8 || pose.height_tiles < 1 ||
+        pose.height_tiles > 8) {
+      return BadManifest("preview_poses dimensions must be 1..8 tiles: " +
+                         asset_id);
+    }
+    if (!pose_json.contains("frames") || !pose_json.at("frames").is_array() ||
+        pose_json.at("frames").empty()) {
+      return BadManifest("preview_poses entry requires non-empty frames: " +
+                         asset_id);
+    }
+    const size_t slot_count =
+        static_cast<size_t>(pose.width_tiles * pose.height_tiles);
+
+    for (const auto& frame_json : pose_json.at("frames")) {
+      if (!frame_json.is_object()) {
+        return BadManifest("preview_poses frame must be an object: " +
+                           asset_id);
+      }
+      CustomGfxPreviewFrame frame;
+      if (frame_json.contains("frame_ms")) {
+        if (!frame_json.at("frame_ms").is_number_integer() ||
+            frame_json.at("frame_ms").is_boolean()) {
+          return BadManifest("preview_poses frame_ms must be integer: " +
+                             asset_id);
+        }
+        frame.frame_ms = frame_json.at("frame_ms").get<int>();
+        if (frame.frame_ms <= 0) {
+          return BadManifest("preview_poses frame_ms must be > 0: " + asset_id);
+        }
+      }
+      if (!frame_json.contains("tiles") || !frame_json.at("tiles").is_array() ||
+          frame_json.at("tiles").empty()) {
+        return BadManifest("preview_poses frame requires non-empty tiles: " +
+                           asset_id);
+      }
+      const auto& tiles_json = frame_json.at("tiles");
+      if (tiles_json.size() > slot_count) {
+        return BadManifest("preview_poses frame has too many tiles for grid: " +
+                           asset_id);
+      }
+      frame.tiles.reserve(slot_count);
+      for (const auto& cell_json : tiles_json) {
+        CustomGfxPreviewCell cell;
+        if (cell_json.is_number_integer() && !cell_json.is_boolean()) {
+          cell.tile = cell_json.get<int>();
+        } else if (cell_json.is_object()) {
+          if (!cell_json.contains("tile") ||
+              !cell_json.at("tile").is_number_integer() ||
+              cell_json.at("tile").is_boolean()) {
+            return BadManifest("preview_poses tile object missing int tile: " +
+                               asset_id);
+          }
+          cell.tile = cell_json.at("tile").get<int>();
+          if (cell_json.contains("h_flip")) {
+            if (!cell_json.at("h_flip").is_boolean()) {
+              return BadManifest("preview_poses h_flip must be boolean: " +
+                                 asset_id);
+            }
+            cell.h_flip = cell_json.at("h_flip").get<bool>();
+          }
+          if (cell_json.contains("v_flip")) {
+            if (!cell_json.at("v_flip").is_boolean()) {
+              return BadManifest("preview_poses v_flip must be boolean: " +
+                                 asset_id);
+            }
+            cell.v_flip = cell_json.at("v_flip").get<bool>();
+          }
+          if (cell_json.contains("page")) {
+            if (!cell_json.at("page").is_number_integer() ||
+                cell_json.at("page").is_boolean()) {
+              return BadManifest("preview_poses page must be integer: " +
+                                 asset_id);
+            }
+            cell.page = cell_json.at("page").get<int>();
+            if (cell.page < -1) {
+              return BadManifest("preview_poses page out of range: " +
+                                 asset_id);
+            }
+          }
+        } else {
+          return BadManifest("preview_poses tile must be integer or object: " +
+                             asset_id);
+        }
+        if (cell.tile < -1 || cell.tile > 63) {
+          return BadManifest(
+              "preview_poses tile index out of range (-1..63): " + asset_id);
+        }
+        frame.tiles.push_back(cell);
+      }
+      while (frame.tiles.size() < slot_count) {
+        frame.tiles.push_back(CustomGfxPreviewCell{});
+      }
+      pose.frames.push_back(std::move(frame));
+    }
+    poses.push_back(std::move(pose));
+  }
+  return poses;
+}
+
 }  // namespace
 
 bool IsSafeCustomGfxAssetId(std::string_view id) {
@@ -526,6 +663,10 @@ absl::StatusOr<CustomGfxManifest> CustomGfxManifest::Parse(
       }
       ASSIGN_OR_RETURN(asset.allowed_index_mask,
                        ParseAllowedIndexMask(guardrails, asset.bpp));
+    }
+    if (entry.contains("preview_poses")) {
+      ASSIGN_OR_RETURN(asset.preview_poses,
+                       ParsePreviewPoses(entry.at("preview_poses"), asset.id));
     }
 
     manifest.assets.push_back(std::move(asset));

@@ -338,5 +338,54 @@ TEST_F(OverworldTest, WorldBasedSpriteFiltering) {
   EXPECT_FALSE(should_show);
 }
 
+TEST_F(OverworldTest, TailSpecialOverworldMapGuardsOutOfBoundsTables) {
+  std::vector<uint8_t> v3_rom_data(0x200000, 0x00);
+  // ZSCustomOverworld v3 enabled + custom main palette & tile GFX enabled.
+  v3_rom_data[OverworldCustomASMHasBeenApplied] = 0x03;
+  v3_rom_data[OverworldCustomMainPaletteEnabled] = 0x01;
+  v3_rom_data[OverworldCustomTileGFXGroupEnabled] = 0x01;
+  v3_rom_data[OverworldCustomAnimatedGFXEnabled] = 0x01;
+  v3_rom_data[OverworldCustomMosaicEnabled] = 0x01;
+  v3_rom_data[OverworldCustomSubscreenOverlayEnabled] = 0x01;
+
+  // Populate SW world default GFX group slots (world offset = (0xA0 & 0xC0)>>3 = 16).
+  for (int slot = 0; slot < 8; ++slot) {
+    v3_rom_data[OverworldCustomDefaultGFXGroups + 16 + slot] =
+        static_cast<uint8_t>(0x10 + slot);
+  }
+
+  // Poison bytes right past the 160-entry ZSCustomOverworld tables to prove
+  // tail maps ($A0-$BF) never read out of bounds into adjacent ROM tables.
+  v3_rom_data[kOverworldMapParentIdExpanded + 0xA0] = 0xFE;
+  v3_rom_data[kOverworldScreenSize + 0xA0] = 0x01;
+  v3_rom_data[OverworldCustomMainPaletteArray + 0xA0] = 0x77;
+  v3_rom_data[OverworldCustomTileGFXGroupArray + (0xA0 * 8)] = 0xEE;
+  v3_rom_data[OverworldCustomAnimatedGFXArray + 0xA0] = 0x66;
+  v3_rom_data[OverworldCustomMosaicArray + 0xA0] = 0x0F;
+
+  Rom v3_rom;
+  ASSERT_TRUE(v3_rom.LoadFromData(v3_rom_data).ok());
+
+  OverworldMap map_a0(0xA0, &v3_rom);
+  EXPECT_EQ(map_a0.parent(), 0xA0);
+  EXPECT_EQ(map_a0.area_size(), AreaSizeEnum::SmallArea);
+  EXPECT_EQ(map_a0.main_palette(), 0);
+  EXPECT_EQ(map_a0.animated_gfx(), 0x5B);
+  EXPECT_EQ(map_a0.subscreen_overlay(), 0x00FF);
+  for (bool dir : map_a0.mosaic_expanded()) {
+    EXPECT_FALSE(dir);
+  }
+
+  map_a0.LoadAreaGraphics();
+  for (int slot = 0; slot < 8; ++slot) {
+    EXPECT_EQ(map_a0.custom_tileset(slot), 0xFF);
+    EXPECT_EQ(map_a0.static_graphics(slot), static_cast<uint8_t>(0x10 + slot));
+  }
+
+  OverworldMap map_bf(0xBF, &v3_rom);
+  EXPECT_EQ(map_bf.parent(), 0xBF);
+  EXPECT_EQ(map_bf.main_palette(), 0);
+}
+
 }  // namespace zelda3
 }  // namespace yaze

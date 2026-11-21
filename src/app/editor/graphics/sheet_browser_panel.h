@@ -162,6 +162,7 @@ class SheetBrowserPanel : public WindowContent {
   // was clicked.
   bool DrawCustomPageQuickPicker(const std::string& asset_id,
                                  size_t current_page_index);
+  void NotifyCustomSheetSynced(const std::string& asset_id, size_t page_index);
 
  private:
   enum class SheetRangeFilter {
@@ -173,6 +174,8 @@ class SheetBrowserPanel : public WindowContent {
   bool IsSourceBackedSheet(int sheet_id) const;
   CustomGfxPreviewCache& PreviewCache();
   void EnsureCustomManifestLoaded();
+  void DrawSourceContextBanner();
+  void DrawActiveCustomDetails();
   void RefreshCustomManifest();
   void DrawCustomSheetsTab();
   void DrawCustomAssetGallery(

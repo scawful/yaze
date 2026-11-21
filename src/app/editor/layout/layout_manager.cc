@@ -333,8 +333,9 @@ struct DockSplitConfig {
         break;
       case EditorType::kGraphics:
         cfg.left = 0.16f;
-        cfg.right = 0.24f;
+        cfg.right = 0.28f;
         cfg.bottom = 0.20f;
+        cfg.vertical_split = 0.54f;
         break;
       case EditorType::kPalette:
         cfg.left = 0.16f;

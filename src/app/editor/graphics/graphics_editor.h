@@ -384,6 +384,7 @@ class GraphicsEditor : public Editor {
 
   // Last prototype import error (shown inside the Prototype Research panel).
   std::string prototype_import_feedback_;
+  std::optional<core::CustomGfxManifest> last_custom_manifest_;
 
   // Status tracking
   absl::Status status_;

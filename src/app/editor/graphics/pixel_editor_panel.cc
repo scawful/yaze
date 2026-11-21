@@ -8,6 +8,7 @@
 #include <memory>
 #include <queue>
 
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/graphics_undo_actions.h"
@@ -189,97 +190,60 @@ absl::Status PixelEditorPanel::Update() {
   }
   HandleFloatingPasteKeys();
   HandleCanvasShortcuts();
-  if (IsEditingScratch()) {
-    DrawScratchContextBar();
-  } else {
-    DrawSourceContext();
-  }
 
-  // Match every control to the current font/frame size. Mixing toolbar icon
-  // presets and normal buttons made Undo taller than the drawing tools.
-  {
-    gui::StyleVarGuard spacing_guard(
-        ImGuiStyleVar_ItemSpacing, ImVec2(4, ImGui::GetStyle().ItemSpacing.y));
-    DrawWorkbenchToggles();
-    if (!panel_visible_ && sheet_browser_visible_ &&
-        set_sheet_browser_visible_) {
-      const bool visible = sheet_browser_visible_();
-      std::optional<gui::StyleColorGuard> selected;
-      if (visible)
-        selected.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
-      if (ImGui::Button(tr("Sheets")))
-        set_sheet_browser_visible_(!visible);
-      gui::AutoRegisterLastItem("button", "Toggle Sheet Browser");
-      HOVER_HINT(visible ? "Hide Sheet Browser to expand the canvas"
-                         : "Show Sheet Browser in its previous position");
-      ImGui::SameLine();
-    }
-    DrawToolbar();
-    ImGui::SameLine();
-    const float button_size = ImGui::GetFrameHeight();
-    if (gui::CenteredIconButton(ICON_MD_TUNE "##ViewOptions", button_size)) {
-      ImGui::OpenPopup("View options");
-    }
-    gui::AutoRegisterLastItem("button", "View options");
-    HOVER_HINT("Display overlays and sheet overview");
-    if (ImGui::BeginPopup("View options")) {
-      DrawViewControls();
-      ImGui::EndPopup();
-    }
-    ImGui::SameLine();
-    if (gui::CenteredIconButton(ICON_MD_MORE_HORIZ "##PixelEditOptions",
-                                button_size)) {
-      ImGui::OpenPopup("Edit options");
-    }
-    gui::AutoRegisterLastItem("button", "Edit options");
-    HOVER_HINT("Transform, symmetry, and PNG clipboard");
-    if (ImGui::BeginPopup("Edit options")) {
-      DrawClipboardControls();
-      ImGui::EndPopup();
-    }
-    ImGui::SameLine();
-    {
-      const bool tooltip_active =
-          show_pixel_tooltip_ && state_->show_pixel_info_tooltip;
-      std::optional<gui::StyleColorGuard> tooltip_selected;
-      if (tooltip_active) {
-        tooltip_selected.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
-      }
-      if (gui::CenteredIconButton(ICON_MD_INFO_OUTLINE "##PixelTooltipToggle",
-                                  button_size)) {
-        const bool next = !tooltip_active;
-        show_pixel_tooltip_ = next;
-        state_->show_pixel_info_tooltip = next;
-      }
-    }
-    gui::AutoRegisterLastItem("button", "Pixel info tooltip");
-    HOVER_HINT("Toggle pixel coordinate and color hover tooltip");
+  DrawActiveContextBar();
+  if (!IsEditingScratch() && state_->source_context &&
+      state_->source_context->owner == state_->game_data) {
+    DrawSourceContext();
   }
   if (state_->selection.is_floating) {
     DrawClipboardControls();
   }
 
-  DrawColorPicker();
+  const auto& style = ImGui::GetStyle();
+  const float frame_h = ImGui::GetFrameHeight();
+  const float avail_w = ImGui::GetContentRegionAvail().x;
+  const bool metrics_changed =
+      std::abs(last_footer_frame_height_ - frame_h) > 0.5f ||
+      avail_w + 4.0f < last_footer_avail_w_;
+  const float estimated_rows = (avail_w < frame_h * 14.5f) ? 3.0f : 2.0f;
+  const float fallback_footer_h =
+      ImGui::GetFrameHeightWithSpacing() * estimated_rows +
+      style.ItemSpacing.y * 2.0f + 2.0f;
+  const float footer_height = (!metrics_changed && last_footer_height_ > 1.0f)
+                                  ? last_footer_height_
+                                  : fallback_footer_h;
 
-  const float status_height =
-      ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + 1;
-  ImGui::BeginChild("##PixelEditorContent", ImVec2(0, -status_height),
+  ImGui::BeginChild("##PixelEditorContent", ImVec2(0, -footer_height),
                     ImGuiChildFlags_None);
-  const ImVec2 available = ImGui::GetContentRegionAvail();
+  const ImVec2 content_avail = ImGui::GetContentRegionAvail();
+  const float btn_size = frame_h;
+  const float toolbox_width = btn_size * 2.0f + style.ItemSpacing.x +
+                              style.WindowPadding.x * 2.0f + 2.0f;
+  const float gap = style.ItemSpacing.x;
+
+  ImGui::BeginChild("##PixelToolbox", ImVec2(toolbox_width, 0),
+                    ImGuiChildFlags_Borders);
+  DrawLeftToolbox();
+  ImGui::EndChild();
+  ImGui::SameLine();
+
   const float font = ImGui::GetFontSize();
+  const float right_avail_w =
+      std::max(1.0f, content_avail.x - toolbox_width - gap);
   const bool preview = !IsEditingScratch() && show_source_preview_ &&
                        draw_source_preview_ && state_->source_context &&
                        state_->source_context->owner == state_->game_data &&
                        state_->source_context->render_preview;
-  const bool beside = preview && available.x >= 48 * font;
+  const bool beside = preview && right_avail_w >= 48 * font;
   const float preview_width =
-      std::clamp(available.x * 0.30f, 14 * font, 22 * font);
-  const float preview_height = std::min(available.y * 0.38f, 18 * font);
-  const float gap = ImGui::GetStyle().ItemSpacing.x;
+      std::clamp(right_avail_w * 0.30f, 14 * font, 22 * font);
+  const float preview_height = std::min(content_avail.y * 0.38f, 18 * font);
   const ImVec2 canvas_size(
-      beside ? std::max(1.0f, available.x - preview_width - gap) : 0,
-      preview && !beside ? std::max(1.0f, available.y - preview_height -
-                                              ImGui::GetStyle().ItemSpacing.y)
+      beside ? std::max(1.0f, right_avail_w - preview_width - gap)
+             : right_avail_w,
+      preview && !beside ? std::max(1.0f, content_avail.y - preview_height -
+                                              style.ItemSpacing.y)
                          : 0);
   if (fit_canvas_requested_) {
     ImGui::SetNextWindowScroll(ImVec2(0, 0));
@@ -289,8 +253,9 @@ absl::Status PixelEditorPanel::Update() {
   DrawCanvas();
   ImGui::EndChild();
   if (preview) {
-    if (beside)
+    if (beside) {
       ImGui::SameLine();
+    }
     ImGui::BeginChild(
         "##SourceUsagePreview",
         beside ? ImVec2(preview_width, 0) : ImVec2(0, preview_height),
@@ -300,12 +265,857 @@ absl::Status PixelEditorPanel::Update() {
   }
   ImGui::EndChild();
 
-  FinishReleasedGesture();
-  // Status bar
+  const float footer_start_y = ImGui::GetCursorPosY();
+  DrawColorPicker();
   DrawStatusBar();
+  const float footer_end_y = ImGui::GetCursorPosY();
+  last_footer_height_ =
+      std::max(fallback_footer_h * 0.5f,
+               footer_end_y - footer_start_y + style.ItemSpacing.y);
+  last_footer_frame_height_ = frame_h;
+  last_footer_avail_w_ = avail_w;
+
+  FinishReleasedGesture();
   DrawNewGraphicModal();
+  DrawPoppedOutCanvases();
 
   return absl::OkStatus();
+}
+
+bool PixelEditorPanel::IsActiveCanvasPoppedOut() const {
+  if (state_->active_scratch_asset_id.has_value()) {
+    const uint64_t id = *state_->active_scratch_asset_id;
+    return std::find(popped_out_scratch_assets_.begin(),
+                     popped_out_scratch_assets_.end(),
+                     id) != popped_out_scratch_assets_.end();
+  }
+  const uint16_t sheet_id = state_->current_sheet_id;
+  return std::find(popped_out_sheets_.begin(), popped_out_sheets_.end(),
+                   sheet_id) != popped_out_sheets_.end();
+}
+
+void PixelEditorPanel::PopOutActiveCanvas() {
+  if (state_->active_scratch_asset_id.has_value()) {
+    const uint64_t id = *state_->active_scratch_asset_id;
+    if (std::find(popped_out_scratch_assets_.begin(),
+                  popped_out_scratch_assets_.end(),
+                  id) == popped_out_scratch_assets_.end()) {
+      popped_out_scratch_assets_.push_back(id);
+    }
+    focus_popout_key_ =
+        absl::StrFormat("scratch_%llu", static_cast<unsigned long long>(id));
+    return;
+  }
+  const uint16_t sheet_id = state_->current_sheet_id;
+  if (std::find(popped_out_sheets_.begin(), popped_out_sheets_.end(),
+                sheet_id) == popped_out_sheets_.end()) {
+    popped_out_sheets_.push_back(sheet_id);
+  }
+  focus_popout_key_ = absl::StrFormat("sheet_%02X", sheet_id);
+}
+
+void PixelEditorPanel::ClosePoppedOutCanvas(uint16_t sheet_id) {
+  popped_out_sheets_.erase(std::remove(popped_out_sheets_.begin(),
+                                       popped_out_sheets_.end(), sheet_id),
+                           popped_out_sheets_.end());
+  popout_canvases_.erase(absl::StrFormat("sheet_%02X", sheet_id));
+}
+
+void PixelEditorPanel::ClosePoppedOutScratchCanvas(uint64_t asset_id) {
+  popped_out_scratch_assets_.erase(
+      std::remove(popped_out_scratch_assets_.begin(),
+                  popped_out_scratch_assets_.end(), asset_id),
+      popped_out_scratch_assets_.end());
+  popout_canvases_.erase(absl::StrFormat(
+      "scratch_%llu", static_cast<unsigned long long>(asset_id)));
+}
+
+void PixelEditorPanel::DrawActiveContextBar() {
+  gui::StyleVarGuard spacing_guard(ImGuiStyleVar_ItemSpacing,
+                                   ImVec2(4, ImGui::GetStyle().ItemSpacing.y));
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const float sp = ImGui::GetStyle().ItemSpacing.x;
+  const float btn_size = ImGui::GetFrameHeight();
+  auto place_inline = [&](float next_w) {
+    if (ImGui::GetItemRectMax().x + sp + next_w <= row_right) {
+      ImGui::SameLine();
+    }
+  };
+
+  // Context header pill: [Custom Xbpp] / [Scratch Xbpp] / [ROM 3bpp]
+  const auto draw_context_pill = [&](const std::string& label,
+                                     const ImVec4& text_color) {
+    gui::StyleColorGuard bg_guard(ImGuiCol_Button,
+                                  ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+    gui::StyleColorGuard text_guard(ImGuiCol_Text, text_color);
+    if (ImGui::SmallButton((label + "##PixelCtxPill").c_str())) {
+      ImGui::OpenPopup("Pixel Inspector");
+    }
+    gui::AutoRegisterLastItem("button", "Pixel context pill");
+  };
+
+  const GraphicsScratchAsset* scratch = ActiveScratchAsset();
+  const auto* binding = (scratch != nullptr && scratch_view_ != nullptr)
+                            ? scratch_view_->BindingFor(scratch->id)
+                            : nullptr;
+  if (binding != nullptr && scratch != nullptr) {
+    draw_context_pill(absl::StrFormat("[Custom %dbpp] %s", scratch->bpp,
+                                      binding->asset_label),
+                      gui::GetPrimaryVec4());
+    if (ImGui::IsItemHovered() && !binding->page_label.empty()) {
+      ImGui::SetTooltip("%s · Page: %s", binding->asset_label.c_str(),
+                        binding->page_label.c_str());
+    }
+
+    if (binding->page_count > 1 && custom_page_stepper_) {
+      const bool can_prev = !HasActiveStroke() && binding->page_index > 0;
+      const bool can_next =
+          !HasActiveStroke() && (binding->page_index + 1) < binding->page_count;
+      const std::string page_btn_text = absl::StrFormat(
+          "Page %zu/%zu", binding->page_index + 1, binding->page_count);
+      const float stepper_w = ImGui::CalcTextSize(page_btn_text.c_str()).x +
+                              btn_size * 2.0f + sp * 3.0f;
+      place_inline(stepper_w);
+      {
+        gui::DisabledScope prev_dis(!can_prev);
+        if (ImGui::SmallButton(ICON_MD_CHEVRON_LEFT "##PrevCustomPage") &&
+            can_prev) {
+          const auto st =
+              custom_page_stepper_(binding->asset_id, binding->page_index - 1);
+          scratch_action_status_ = st.ok() ? "" : std::string(st.message());
+          scratch_action_is_error_ = !st.ok();
+          return;
+        }
+        gui::AutoRegisterLastItem("button", "Previous custom page");
+        HOVER_HINT("Open the previous page of this custom sheet");
+      }
+      ImGui::SameLine();
+      {
+        gui::DisabledScope jump_dis(HasActiveStroke());
+        const std::string page_btn = page_btn_text + "##CustomPageJump";
+        if (ImGui::SmallButton(page_btn.c_str()) && custom_page_quick_picker_) {
+          ImGui::OpenPopup("CustomPageQuickJump");
+        }
+        gui::AutoRegisterLastItem("button", "Custom page picker");
+        HOVER_HINT("Pick any page in this custom asset");
+      }
+      if (ImGui::BeginPopup("CustomPageQuickJump")) {
+        if (custom_page_quick_picker_ &&
+            custom_page_quick_picker_(binding->asset_id, binding->page_index)) {
+          ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+      }
+      ImGui::SameLine();
+      {
+        gui::DisabledScope next_dis(!can_next);
+        if (ImGui::SmallButton(ICON_MD_CHEVRON_RIGHT "##NextCustomPage") &&
+            can_next) {
+          const auto st =
+              custom_page_stepper_(binding->asset_id, binding->page_index + 1);
+          scratch_action_status_ = st.ok() ? "" : std::string(st.message());
+          scratch_action_is_error_ = !st.ok();
+          return;
+        }
+        gui::AutoRegisterLastItem("button", "Next custom page");
+        HOVER_HINT("Open the next page of this custom sheet");
+      }
+    }
+
+    const auto sync_snap = scratch_view_->GetSyncSnapshot();
+    const float sync_w =
+        ImGui::CalcTextSize(ICON_MD_SYNC " Save & Sync").x + 12.0f;
+    place_inline(sync_w);
+    {
+      gui::DisabledScope disabled_sync(HasActiveStroke() || sync_snap.running);
+      if (ImGui::SmallButton(ICON_MD_SYNC " Save & Sync")) {
+        const auto st = scratch_view_->SaveAndSyncAsset(scratch->id);
+        scratch_action_status_ =
+            st.ok() ? "Syncing to repo..." : std::string(st.message());
+        scratch_action_is_error_ = !st.ok();
+      }
+      gui::AutoRegisterLastItem("button", "Save & Sync");
+      HOVER_HINT(
+          "Write this page to its .bin file and run the project's repository "
+          "sync command");
+    }
+    if (sync_snap.running) {
+      ImGui::SameLine();
+      if (ImGui::SmallButton(ICON_MD_STOP "##CancelSync")) {
+        scratch_view_->CancelSync();
+      }
+      HOVER_HINT("Cancel running sync");
+    } else if (sync_snap.started && sync_snap.finished) {
+      ImGui::SameLine();
+      if (sync_snap.status.ok() && sync_snap.exit_code == 0) {
+        ImGui::TextColored(gui::GetSuccessColor(), ICON_MD_CHECK_CIRCLE);
+        HOVER_HINT("Synced to repository");
+      } else {
+        ImGui::TextColored(gui::GetErrorColor(), ICON_MD_ERROR);
+        if (ImGui::IsItemHovered() && !sync_snap.output.empty()) {
+          ImGui::SetTooltip("Sync err %d: %s", sync_snap.exit_code,
+                            sync_snap.output.c_str());
+        }
+      }
+    }
+  } else if (scratch != nullptr) {
+    draw_context_pill(
+        absl::StrFormat("[Scratch %dbpp] %s", scratch->bpp, scratch->name),
+        gui::GetInfoColor());
+  } else {
+    draw_context_pill(
+        absl::StrFormat("[ROM 3bpp] Sheet $%02X", state_->current_sheet_id),
+        gui::GetInfoColor());
+  }
+
+  // Primary 1-click Preview Assembled button.
+  const float preview_w =
+      ImGui::CalcTextSize(ICON_MD_GRID_VIEW " Preview Assembled").x + 12.0f;
+  place_inline(preview_w);
+  {
+    std::optional<gui::StyleColorGuard> btn_col;
+    if (binding != nullptr) {
+      btn_col.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (ImGui::SmallButton(ICON_MD_GRID_VIEW " Preview Assembled")) {
+      if (preview_assembled_cb_) {
+        preview_assembled_cb_();
+      } else if (toggle_panel_) {
+        toggle_panel_("graphics.usage_preview");
+      }
+    }
+    gui::AutoRegisterLastItem("button", "Preview Assembled");
+    HOVER_HINT("Focus the Assembled Preview pane on the Assembled tab");
+  }
+
+  // Prominent 1-click Pop Out / Dock button for the active canvas tab.
+  const bool popped = IsActiveCanvasPoppedOut();
+  const char* popout_label =
+      popped ? (ICON_MD_TAB " Dock") : (ICON_MD_OPEN_IN_NEW " Pop Out");
+  const float popout_w = ImGui::CalcTextSize(popout_label).x + 12.0f;
+  place_inline(popout_w);
+  if (ImGui::SmallButton(popout_label)) {
+    if (popped) {
+      if (state_->active_scratch_asset_id.has_value()) {
+        ClosePoppedOutScratchCanvas(*state_->active_scratch_asset_id);
+      } else {
+        ClosePoppedOutCanvas(state_->current_sheet_id);
+      }
+    } else {
+      PopOutActiveCanvas();
+    }
+  }
+  gui::AutoRegisterLastItem("button", "Pop Out");
+  HOVER_HINT(popped ? "Return this canvas back into the main editor tabs"
+                    : "Pop out the active canvas into a clean floating window");
+
+  // Compact Sheet Browser toggle (important for narrow/full-canvas toggles).
+  if (panel_visible_ && toggle_panel_) {
+    place_inline(btn_size);
+    const bool browser_open = panel_visible_("graphics.sheet_browser_v2");
+    std::optional<gui::StyleColorGuard> sel;
+    if (browser_open) {
+      sel.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (gui::CenteredIconButton(ICON_MD_VIEW_LIST "##ToggleSheetBrowser",
+                                btn_size)) {
+      toggle_panel_("graphics.sheet_browser_v2");
+    }
+    gui::AutoRegisterLastItem("button", "Toggle Sheet Browser");
+    HOVER_HINT(browser_open ? "Hide Sheet Browser" : "Show Sheet Browser");
+  } else if (sheet_browser_visible_ && set_sheet_browser_visible_) {
+    place_inline(btn_size);
+    const bool visible = sheet_browser_visible_();
+    std::optional<gui::StyleColorGuard> sel;
+    if (visible) {
+      sel.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (gui::CenteredIconButton(ICON_MD_VIEW_LIST "##ToggleSheetBrowser",
+                                btn_size)) {
+      set_sheet_browser_visible_(!visible);
+    }
+    gui::AutoRegisterLastItem("button", "Toggle Sheet Browser");
+    HOVER_HINT(visible ? "Hide Sheet Browser to expand the canvas"
+                       : "Show Sheet Browser");
+  }
+
+  // Inspector & metadata popup (Apply to ROM, BIN export, Swap IDs, Panels).
+  place_inline(btn_size);
+  if (gui::CenteredIconButton(ICON_MD_MORE_VERT "##PixelInspectorBtn",
+                              btn_size)) {
+    ImGui::OpenPopup("Pixel Inspector");
+  }
+  gui::AutoRegisterLastItem("button", "Pixel inspector");
+  HOVER_HINT(
+      "Sheet details, Apply to ROM, BIN export, Swap colors, and panels");
+  if (ImGui::BeginPopup("Pixel Inspector")) {
+    DrawInspectorPopupContent();
+    ImGui::EndPopup();
+  }
+
+  // Compact + New graphic trigger.
+  const float new_w = ImGui::CalcTextSize(ICON_MD_ADD " New").x + 12.0f;
+  place_inline(new_w);
+  {
+    gui::StyleColorGuard new_col(ImGuiCol_Button, gui::GetPrimaryVec4());
+    if (ImGui::SmallButton(ICON_MD_ADD " New##NewGraphicBtn")) {
+      open_new_graphic_modal_ = true;
+    }
+    gui::AutoRegisterLastItem("button", "New Graphic");
+    HOVER_HINT("Create a new 2/3/4bpp graphic or import PNG/BIN");
+  }
+}
+
+void PixelEditorPanel::DrawInspectorPopupContent() {
+  if (const auto* scratch = ActiveScratchAsset();
+      scratch != nullptr && scratch_view_ != nullptr) {
+    ImGui::TextColored(gui::GetPrimaryVec4(), "%s (%dbpp)",
+                       scratch->name.c_str(), scratch->bpp);
+    if (const auto* binding = scratch_view_->BindingFor(scratch->id)) {
+      ImGui::TextDisabled("Asset ID: %s", binding->asset_id.c_str());
+      if (!binding->page_label.empty()) {
+        ImGui::TextDisabled("Page: %s (%zu/%zu)", binding->page_label.c_str(),
+                            binding->page_index + 1, binding->page_count);
+      }
+    }
+    {
+      const bool can_apply_rom =
+          !HasActiveStroke() &&
+          std::all_of(scratch->pixels.begin(), scratch->pixels.end(),
+                      [](uint8_t p) { return p <= 7; });
+      gui::DisabledScope disabled_apply(!can_apply_rom);
+      if (ImGui::Button(ICON_MD_CHECK " Apply to ROM")) {
+        const auto st = scratch_view_->ApplyAssetToSheet(scratch->id);
+        scratch_action_status_ =
+            st.ok() ? absl::StrFormat("Applied to ROM sheet %02X",
+                                      state_->current_sheet_id)
+                    : std::string(st.message());
+        scratch_action_is_error_ = !st.ok();
+      }
+      HOVER_HINT(can_apply_rom
+                     ? "Apply pixels (indices 0-7) to the active ROM sheet"
+                     : "Requires indices 0-7 to write to a 3bpp ROM sheet");
+    }
+    ImGui::SameLine();
+    {
+      gui::DisabledScope disabled_export(HasActiveStroke());
+      if (ImGui::Button(ICON_MD_FILE_DOWNLOAD " Export BIN")) {
+        const auto path =
+            util::FileDialogWrapper::ShowSaveFileDialog(scratch->name, "bin");
+        if (!path.empty()) {
+          const auto st = scratch_view_->ExportAssetBin(scratch->id, path);
+          scratch_action_status_ =
+              st.ok() ? ("Exported " + path) : std::string(st.message());
+          scratch_action_is_error_ = !st.ok();
+        }
+      }
+      HOVER_HINT("Export this 64-tile asset to a planar SNES .bin file");
+    }
+    if (!scratch_action_status_.empty()) {
+      ImGui::TextColored(scratch_action_is_error_ ? gui::GetErrorColor()
+                                                  : gui::GetSuccessColor(),
+                         "%s", scratch_action_status_.c_str());
+    }
+    ImGui::Separator();
+  } else {
+    ImGui::Text("ROM Sheet $%02X (3bpp)", state_->current_sheet_id);
+    if (state_->modified_sheets.contains(state_->current_sheet_id)) {
+      ImGui::SameLine();
+      ImGui::TextColored(gui::GetWarningColor(), "(Modified)");
+    }
+    ImGui::Separator();
+  }
+
+  DrawIndexSwapControls();
+  if (panel_visible_ && toggle_panel_) {
+    ImGui::Separator();
+    ImGui::TextDisabled(tr("Workbench Panels"));
+    struct PanelEntry {
+      const char* id;
+      const char* label;
+    };
+    const PanelEntry panels[] = {
+        {"graphics.sheet_browser_v2", "Sheet Browser"},
+        {"graphics.usage_preview", "Live / Assembled Preview"},
+        {"graphics.scratch", "Scratch Library"},
+        {"graphics.palette_controls", "Palette Rail"},
+        {"graphics.link_sprite_editor", "Link & Mask Sprites"},
+        {"graphics.gfx_group_editor", "Graphics Groups"},
+        {"graphics.image_import", "Image Import"},
+    };
+    for (const auto& entry : panels) {
+      bool open = panel_visible_(entry.id);
+      if (ImGui::Checkbox(entry.label, &open)) {
+        toggle_panel_(entry.id);
+      }
+    }
+  }
+}
+
+void PixelEditorPanel::DrawSwapColorsPopup() {
+  if (ImGui::BeginPopup("Swap color IDs")) {
+    DrawIndexSwapBody();
+    ImGui::EndPopup();
+  }
+}
+
+void PixelEditorPanel::DrawSymmetryPopup() {
+  if (ImGui::BeginPopup("Symmetry options")) {
+    ImGui::TextUnformatted(tr("Mirror mode"));
+    int mode = static_cast<int>(state_->symmetry_mode);
+    if (ImGui::RadioButton(tr("Off"), &mode, 0) ||
+        ImGui::RadioButton(tr("Mirror X (Horizontal)"), &mode, 1) ||
+        ImGui::RadioButton(tr("Mirror Y (Vertical)"), &mode, 2) ||
+        ImGui::RadioButton(tr("4-Way (X + Y)"), &mode, 3)) {
+      state_->symmetry_mode = static_cast<PixelSymmetryMode>(mode);
+    }
+    ImGui::Separator();
+    ImGui::TextUnformatted(tr("Axis bounds"));
+    int scope = static_cast<int>(state_->symmetry_scope);
+    if (ImGui::RadioButton(tr("8x8 Tile"), &scope, 0) ||
+        ImGui::RadioButton(tr("16x16 Block"), &scope, 1) ||
+        ImGui::RadioButton(tr("Active Selection"), &scope, 2)) {
+      state_->symmetry_scope = static_cast<PixelSymmetryScope>(scope);
+    }
+    ImGui::Separator();
+    ImGui::Checkbox(tr("Filled Rectangle (or hold Shift)"),
+                    &state_->rect_filled);
+    ImGui::EndPopup();
+  }
+}
+
+void PixelEditorPanel::DrawTransformPopup() {
+  if (ImGui::BeginPopup("Transform pixels")) {
+    ImGui::TextDisabled(state_->selection.is_floating
+                            ? "Target: floating paste"
+                            : (state_->selection.is_active
+                                   ? "Target: selection"
+                                   : "Target: active 8x8 tile"));
+    if (ImGui::Button(ICON_MD_FLIP " Flip H (Shift+H)")) {
+      TransformFlipHorizontal();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MD_FLIP " Flip V (Shift+V)")) {
+      TransformFlipVertical();
+    }
+    if (ImGui::Button(ICON_MD_ROTATE_RIGHT " Rotate 90° CW (Shift+R)")) {
+      TransformRotate90CW();
+    }
+    ImGui::Separator();
+    ImGui::TextUnformatted(tr("Nudge 1px (wrap)"));
+    if (ImGui::SmallButton(ICON_MD_ARROW_BACK "##NudgeL"))
+      TransformNudge(-1, 0);
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_ARROW_UPWARD "##NudgeU"))
+      TransformNudge(0, -1);
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_ARROW_DOWNWARD "##NudgeD"))
+      TransformNudge(0, 1);
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_ARROW_FORWARD "##NudgeR"))
+      TransformNudge(1, 0);
+    ImGui::EndPopup();
+  }
+}
+
+void PixelEditorPanel::DrawLeftToolbox() {
+  const float btn_size = ImGui::GetFrameHeight();
+  struct ToolDef {
+    PixelTool tool;
+    const char* icon;
+    const char* label;
+    const char* tip;
+  };
+  const ToolDef tools[] = {
+      {PixelTool::kSelect, ICON_MD_SELECT_ALL, "Select (M)",
+       "Select (M) — Marquee region for copy, swap, or transform"},
+      {PixelTool::kHand, ICON_MD_PAN_TOOL, "Hand (H)",
+       "Hand (H) — Pan canvas or Alt/wheel to zoom"},
+      {PixelTool::kPencil, ICON_MD_DRAW, "Pencil (B)",
+       "Pencil (B) — Crisp pixel-accurate drawing"},
+      {PixelTool::kBrush, ICON_MD_BRUSH, "Brush (P)",
+       "Brush (P) — Variable-width pixel brush"},
+      {PixelTool::kEraser, ICON_MD_AUTO_FIX_HIGH, "Eraser (E)",
+       "Eraser (E) — Paint transparent color 0"},
+      {PixelTool::kFill, ICON_MD_FORMAT_COLOR_FILL, "Fill (G)",
+       "Fill (G) — Flood-fill contiguous matching pixels"},
+      {PixelTool::kLine, ICON_MD_HORIZONTAL_RULE, "Line (L)",
+       "Line (L) — Straight pixel line"},
+      {PixelTool::kRectangle, ICON_MD_CROP_SQUARE, "Rectangle (R)",
+       "Rectangle (R) — Outline or Shift for filled box"},
+      {PixelTool::kEyedropper, ICON_MD_COLORIZE, "Eyedropper (I)",
+       "Eyedropper (I) — Sample pixel color (also Right-Click)"},
+  };
+
+  ImGui::TextDisabled(tr("Draw"));
+  for (size_t i = 0; i < std::size(tools); ++i) {
+    if (i % 2 == 1) {
+      ImGui::SameLine();
+    }
+    const auto& t = tools[i];
+    std::optional<gui::StyleColorGuard> selected;
+    if (state_->current_tool == t.tool) {
+      selected.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (gui::CenteredIconButton(t.icon, btn_size)) {
+      state_->SetTool(t.tool);
+    }
+    gui::AutoRegisterLastItem("button", t.label);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", t.tip);
+    }
+  }
+  // Pair slot beside Eyedropper: Brush size button ([1px..8px]).
+  ImGui::SameLine();
+  {
+    const std::string bsz_label =
+        absl::StrFormat("%d##ToolboxBrushBtn", state_->brush_size);
+    if (ImGui::Button(bsz_label.c_str(), ImVec2(btn_size, btn_size))) {
+      ImGui::OpenPopup("BrushSizePopup");
+    }
+    gui::AutoRegisterLastItem("button", "Brush size");
+    HOVER_HINT("Brush / Pencil / Eraser size (1..8px, [ / ])");
+    if (ImGui::BeginPopup("BrushSizePopup")) {
+      int brush = state_->brush_size;
+      ImGui::SetNextItemWidth(100.0f);
+      if (ImGui::SliderInt("Size##ToolboxBrushSlider", &brush, 1, 8, "%dpx")) {
+        state_->brush_size = static_cast<uint8_t>(brush);
+      }
+      ImGui::EndPopup();
+    }
+  }
+
+  ImGui::Separator();
+  ImGui::TextDisabled(tr("Edit"));
+  {
+    gui::DisabledScope undo_disabled(HasActiveStroke() || !undo_manager_ ||
+                                     !undo_manager_->CanUndo());
+    if (gui::CenteredIconButton(ICON_MD_UNDO "##ToolboxUndo", btn_size) &&
+        undo_manager_) {
+      const auto status = undo_ ? undo_() : undo_manager_->Undo();
+      history_error_ = status.ok() ? "" : std::string(status.message());
+    }
+    gui::AutoRegisterLastItem("button", "Undo pixels");
+    HOVER_HINT("Undo (Cmd/Ctrl+Z)");
+  }
+  ImGui::SameLine();
+  {
+    gui::DisabledScope redo_disabled(HasActiveStroke() || !undo_manager_ ||
+                                     !undo_manager_->CanRedo());
+    if (gui::CenteredIconButton(ICON_MD_REDO "##ToolboxRedo", btn_size) &&
+        undo_manager_) {
+      const auto status = redo_ ? redo_() : undo_manager_->Redo();
+      history_error_ = status.ok() ? "" : std::string(status.message());
+    }
+    gui::AutoRegisterLastItem("button", "Redo pixels");
+    HOVER_HINT("Redo (Cmd/Ctrl+Shift+Z)");
+  }
+
+  if (gui::CenteredIconButton(ICON_MD_MORE_HORIZ "##PixelEditOptions",
+                              btn_size)) {
+    ImGui::OpenPopup("Edit options");
+  }
+  gui::AutoRegisterLastItem("button", "Edit options");
+  HOVER_HINT("Clipboard PNG copy/cut/paste and transform options");
+  if (ImGui::BeginPopup("Edit options")) {
+    DrawClipboardControls();
+    ImGui::EndPopup();
+  }
+  ImGui::SameLine();
+  if (gui::CenteredIconButton(ICON_MD_SWAP_HORIZ "##ToolboxSwapColors",
+                              btn_size)) {
+    ImGui::OpenPopup("Swap color IDs");
+  }
+  gui::AutoRegisterLastItem("button", "Swap colors");
+  HOVER_HINT("Swap color IDs across selection");
+  DrawSwapColorsPopup();
+
+  ImGui::Separator();
+  ImGui::TextDisabled(tr("Xform"));
+  if (gui::CenteredIconButton(ICON_MD_FLIP "##ToolboxFlipH", btn_size)) {
+    TransformFlipHorizontal();
+  }
+  gui::AutoRegisterLastItem("button", "Flip H");
+  HOVER_HINT("Flip horizontal (Shift+H)");
+  ImGui::SameLine();
+  if (gui::CenteredIconButton(ICON_MD_ROTATE_90_DEGREES_CCW "##ToolboxFlipV",
+                              btn_size)) {
+    TransformFlipVertical();
+  }
+  gui::AutoRegisterLastItem("button", "Flip V");
+  HOVER_HINT("Flip vertical (Shift+V)");
+
+  if (gui::CenteredIconButton(ICON_MD_ROTATE_RIGHT "##ToolboxRotate90",
+                              btn_size)) {
+    TransformRotate90CW();
+  }
+  gui::AutoRegisterLastItem("button", "Rotate 90");
+  HOVER_HINT("Rotate 90° clockwise (Shift+R)");
+  ImGui::SameLine();
+  {
+    const bool sym_active = state_->symmetry_mode != PixelSymmetryMode::kNone;
+    std::optional<gui::StyleColorGuard> sym_sel;
+    if (sym_active) {
+      sym_sel.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (gui::CenteredIconButton(ICON_MD_COMPARE "##SymmetryPopupBtn",
+                                btn_size)) {
+      ImGui::OpenPopup("Symmetry options");
+    }
+    gui::AutoRegisterLastItem("button", "Symmetry options");
+    HOVER_HINT("Mirror X / Y / 4-Way symmetry & bounds");
+    DrawSymmetryPopup();
+  }
+
+  if (gui::CenteredIconButton(ICON_MD_TRANSFORM "##TransformPopupBtn",
+                              btn_size)) {
+    ImGui::OpenPopup("Transform pixels");
+  }
+  gui::AutoRegisterLastItem("button", "Transform pixels");
+  HOVER_HINT("All transforms and 1px wrap nudge");
+  DrawTransformPopup();
+  ImGui::SameLine();
+  if (gui::CenteredIconButton(ICON_MD_TUNE "##ViewOptions", btn_size)) {
+    ImGui::OpenPopup("View options");
+  }
+  gui::AutoRegisterLastItem("button", "View options");
+  HOVER_HINT("Pixel/tile/block grids, crosshair, brush preview, transparency");
+  if (ImGui::BeginPopup("View options")) {
+    DrawViewControls();
+    ImGui::EndPopup();
+  }
+
+  ImGui::Separator();
+  ImGui::TextDisabled(tr("View"));
+  {
+    const bool tooltip_active =
+        show_pixel_tooltip_ && state_->show_pixel_info_tooltip;
+    std::optional<gui::StyleColorGuard> tip_sel;
+    if (tooltip_active) {
+      tip_sel.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (gui::CenteredIconButton(ICON_MD_INFO_OUTLINE "##PixelTooltipToggle",
+                                btn_size)) {
+      const bool next = !tooltip_active;
+      show_pixel_tooltip_ = next;
+      state_->show_pixel_info_tooltip = next;
+    }
+    gui::AutoRegisterLastItem("button", "Pixel info tooltip");
+    HOVER_HINT("Toggle pixel coordinate & color hover tooltip");
+  }
+  ImGui::SameLine();
+  if (gui::CenteredIconButton(ICON_MD_CENTER_FOCUS_STRONG "##ToolboxFit",
+                              btn_size)) {
+    fit_canvas_requested_ = true;
+    fit_to_pane_ = false;
+  }
+  gui::AutoRegisterLastItem("button", "Toolbox fit sheet");
+  HOVER_HINT("Fit sheet cleanly into canvas");
+}
+
+void PixelEditorPanel::DrawPoppedOutCanvases() {
+  const uint16_t saved_sheet = state_->current_sheet_id;
+  const std::optional<uint64_t> saved_scratch = state_->active_scratch_asset_id;
+  bool keep_active_sheet = false;
+
+  // Render popped-out ROM sheet canvas windows (clean canvas + minimal zoom/palette).
+  std::vector<uint16_t> close_sheets;
+  for (uint16_t sheet_id : popped_out_sheets_) {
+    bool open = true;
+    const std::string key = absl::StrFormat("sheet_%02X", sheet_id);
+    const std::string title =
+        absl::StrFormat("Canvas: Sheet $%02X###Popout_%s", sheet_id, key);
+    if (focus_popout_key_ == key) {
+      ImGui::SetNextWindowFocus();
+      focus_popout_key_.clear();
+    }
+    ImGui::SetNextWindowSize(ImVec2(520, 320), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoCollapse)) {
+      state_->active_scratch_asset_id.reset();
+      state_->current_sheet_id = sheet_id;
+
+      // Minimal 1-line zoom + palette strip ONLY (no stacked metadata bars).
+      const float btn_sz = ImGui::GetFrameHeight();
+      ImGui::TextColored(gui::GetInfoColor(), "$%02X", sheet_id);
+      ImGui::SameLine();
+      if (gui::CenteredIconButton(ICON_MD_ZOOM_OUT "##PopZoomOut", btn_sz)) {
+        state_->ZoomOut();
+      }
+      ImGui::SameLine();
+      ImGui::TextDisabled("%.0fx", state_->zoom_level);
+      ImGui::SameLine();
+      if (gui::CenteredIconButton(ICON_MD_ZOOM_IN "##PopZoomIn", btn_sz)) {
+        state_->ZoomIn();
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Fit##PopFit")) {
+        fit_canvas_requested_ = true;
+      }
+      ImGui::SameLine();
+      const auto& pal = DisplayPalette();
+      constexpr auto kSwatchFlags =
+          ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder;
+      for (int i = 0; i < static_cast<int>(pal.size()) && i < 8; ++i) {
+        ImGui::SameLine(0.0f, 2.0f);
+        gui::IdScope sw_id(i);
+        ImVec4 col = gui::ConvertSnesColorToImVec4(pal[i]);
+        col.w = i == 0 ? 0.0f : 1.0f;
+        if (ImGui::ColorButton("##PopPal", col, kSwatchFlags,
+                               ImVec2(btn_sz, btn_sz))) {
+          state_->current_color_index = static_cast<uint8_t>(i);
+        }
+        if (state_->current_color_index == i) {
+          const auto p0 = ImGui::GetItemRectMin();
+          const auto p1 = ImGui::GetItemRectMax();
+          ImGui::GetWindowDrawList()->AddRect(
+              ImVec2(p0.x - 1, p0.y - 1), ImVec2(p1.x + 1, p1.y + 1),
+              ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 1.5f);
+        }
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Dock##PopDock")) {
+        open = false;
+      }
+
+      ImGui::BeginChild("##PopoutCanvasArea", ImVec2(0, 0),
+                        ImGuiChildFlags_None,
+                        ImGuiWindowFlags_HorizontalScrollbar);
+      auto& c_ptr = popout_canvases_[key];
+      if (!c_ptr) {
+        c_ptr = std::make_unique<gui::Canvas>(
+            absl::StrCat("PopoutCanvas_", key), ImVec2(128, 32),
+            gui::CanvasGridSize::k8x8);
+      }
+      active_canvas_ = c_ptr.get();
+      rendering_popout_key_ = key;
+      auto& sheet = DisplaySheet();
+      if (sheet.is_active()) {
+        DrawActiveCanvasSurface(sheet);
+      } else {
+        ImGui::TextDisabled(tr("Sheet %02X is not active"), sheet_id);
+      }
+      rendering_popout_key_.clear();
+      active_canvas_ = &canvas_;
+      if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
+          ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows) ||
+          active_stroke_popout_key_ == key) {
+        keep_active_sheet = true;
+      }
+      ImGui::EndChild();
+    }
+    ImGui::End();
+    if (!open) {
+      close_sheets.push_back(sheet_id);
+    }
+  }
+  for (uint16_t id : close_sheets) {
+    ClosePoppedOutCanvas(id);
+  }
+
+  // Render popped-out scratch / custom asset canvas windows.
+  std::vector<uint64_t> close_scratch;
+  if (scratch_view_ != nullptr) {
+    for (uint64_t asset_id : popped_out_scratch_assets_) {
+      const auto* asset = scratch_view_->AssetById(asset_id);
+      if (asset == nullptr) {
+        close_scratch.push_back(asset_id);
+        continue;
+      }
+      bool open = true;
+      const std::string key = absl::StrFormat(
+          "scratch_%llu", static_cast<unsigned long long>(asset_id));
+      const std::string title = absl::StrFormat(
+          "Canvas: %s (%dbpp)###Popout_%s", asset->name, asset->bpp, key);
+      if (focus_popout_key_ == key) {
+        ImGui::SetNextWindowFocus();
+        focus_popout_key_.clear();
+      }
+      ImGui::SetNextWindowSize(ImVec2(520, 320), ImGuiCond_FirstUseEver);
+      if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoCollapse)) {
+        state_->active_scratch_asset_id = asset_id;
+        const float btn_sz = ImGui::GetFrameHeight();
+        ImGui::TextColored(gui::GetPrimaryVec4(), "%dbpp", asset->bpp);
+        ImGui::SameLine();
+        if (gui::CenteredIconButton(ICON_MD_ZOOM_OUT "##PopSZoomOut", btn_sz)) {
+          state_->ZoomOut();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("%.0fx", state_->zoom_level);
+        ImGui::SameLine();
+        if (gui::CenteredIconButton(ICON_MD_ZOOM_IN "##PopSZoomIn", btn_sz)) {
+          state_->ZoomIn();
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Fit##PopSFit")) {
+          fit_canvas_requested_ = true;
+        }
+        const int max_colors = 1 << asset->bpp;
+        constexpr auto kSwatchFlags =
+            ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder;
+        for (int i = 0; i < max_colors; ++i) {
+          ImGui::SameLine(0.0f, 2.0f);
+          gui::IdScope sw_id(i);
+          const bool allowed = IsColorAllowed(i);
+          const uint16_t c = asset->palette[i];
+          ImVec4 col = gui::ConvertSnesColorToImVec4(gfx::SnesColor(c));
+          col.w = allowed ? (i == 0 ? 0.0f : 1.0f) : 0.35f;
+          if (ImGui::ColorButton("##PopSPal", col, kSwatchFlags,
+                                 ImVec2(btn_sz, btn_sz)) &&
+              allowed) {
+            state_->current_color_index = static_cast<uint8_t>(i);
+          }
+          if (state_->current_color_index == i) {
+            const auto p0 = ImGui::GetItemRectMin();
+            const auto p1 = ImGui::GetItemRectMax();
+            ImGui::GetWindowDrawList()->AddRect(
+                ImVec2(p0.x - 1, p0.y - 1), ImVec2(p1.x + 1, p1.y + 1),
+                ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 1.5f);
+          }
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Dock##PopSDock")) {
+          open = false;
+        }
+
+        ImGui::BeginChild("##PopoutScratchArea", ImVec2(0, 0),
+                          ImGuiChildFlags_None,
+                          ImGuiWindowFlags_HorizontalScrollbar);
+        auto& c_ptr = popout_canvases_[key];
+        if (!c_ptr) {
+          c_ptr = std::make_unique<gui::Canvas>(
+              absl::StrCat("PopoutCanvas_", key), ImVec2(128.0f, 32.0f),
+              gui::CanvasGridSize::k8x8);
+        }
+        active_canvas_ = c_ptr.get();
+        rendering_popout_key_ = key;
+        auto& sheet = DisplaySheet();
+        if (sheet.is_active()) {
+          DrawActiveCanvasSurface(sheet);
+        }
+        rendering_popout_key_.clear();
+        active_canvas_ = &canvas_;
+        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
+            ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows) ||
+            active_stroke_popout_key_ == key) {
+          keep_active_sheet = true;
+        }
+        ImGui::EndChild();
+      }
+      ImGui::End();
+      if (!open) {
+        close_scratch.push_back(asset_id);
+      }
+    }
+  }
+  for (uint64_t id : close_scratch) {
+    ClosePoppedOutScratchCanvas(id);
+  }
+
+  if (!keep_active_sheet) {
+    state_->current_sheet_id = saved_sheet;
+    state_->active_scratch_asset_id = saved_scratch;
+  }
 }
 
 gfx::SnesPalette PixelEditorPanel::DisplayPalette() const {
@@ -967,7 +1777,7 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
   const float canvas_height = sheet.height() * state_->zoom_level;
 
   // Draw canvas background
-  canvas_.DrawBackground(ImVec2(canvas_width, canvas_height));
+  ActiveCanvas().DrawBackground(ImVec2(canvas_width, canvas_height));
 
   // Draw transparency checkerboard background if enabled
   if (state_->show_transparency_grid) {
@@ -976,16 +1786,16 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
 
   // Draw the sheet texture
   if (sheet.texture()) {
-    canvas_.draw_list()->AddImage(
-        (ImTextureID)(intptr_t)sheet.texture(), canvas_.zero_point(),
-        ImVec2(canvas_.zero_point().x + canvas_width,
-               canvas_.zero_point().y + canvas_height),
+    ActiveCanvas().draw_list()->AddImage(
+        (ImTextureID)(intptr_t)sheet.texture(), ActiveCanvas().zero_point(),
+        ImVec2(ActiveCanvas().zero_point().x + canvas_width,
+               ActiveCanvas().zero_point().y + canvas_height),
         ImVec2(0, 0), ImVec2(1, 1), ImGui::GetColorU32(IM_COL32_WHITE));
   }
 
   // Draw grid if enabled
   if (state_->show_grid) {
-    canvas_.DrawGrid(8.0f * state_->zoom_level);
+    ActiveCanvas().DrawGrid(8.0f * state_->zoom_level);
   }
   DrawPixelGrids(canvas_width, canvas_height);
 
@@ -1002,14 +1812,15 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
     const ImVec2 sel_max =
         PixelToScreen(state_->selection.x + state_->selection.width,
                       state_->selection.y + state_->selection.height);
-    canvas_.draw_list()->AddRect(
+    ActiveCanvas().draw_list()->AddRect(
         sel_min, sel_max,
         ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.selection_primary)),
         0.0f, 2.0f);
-    canvas_.draw_list()->AddRect(sel_min, sel_max,
-                                 ImGui::GetColorU32(gui::ConvertColorToImVec4(
-                                     theme.border_shadow.WithAlpha(0.5f))),
-                                 0.0f, 1.0f);
+    ActiveCanvas().draw_list()->AddRect(
+        sel_min, sel_max,
+        ImGui::GetColorU32(
+            gui::ConvertColorToImVec4(theme.border_shadow.WithAlpha(0.5f))),
+        0.0f, 1.0f);
   }
 
   DrawFloatingPaste();
@@ -1030,12 +1841,12 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
                                      static_cast<int>(preview_end_.y));
 
     if (state_->current_tool == PixelTool::kLine) {
-      canvas_.draw_list()->AddLine(start, end, preview_line_color, 2.0f);
+      ActiveCanvas().draw_list()->AddLine(start, end, preview_line_color, 2.0f);
     } else if (state_->current_tool == PixelTool::kRectangle) {
       // Dragging up or left puts end before start; ImGui 1.93 draws nothing
       // for an inverted rect.
-      canvas_.draw_list()->AddRect(ImMin(start, end), ImMax(start, end),
-                                   preview_line_color, 0.0f, 2.0f);
+      ActiveCanvas().draw_list()->AddRect(ImMin(start, end), ImMax(start, end),
+                                          preview_line_color, 0.0f, 2.0f);
     }
   }
 
@@ -1051,7 +1862,7 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
     DrawBrushPreview();
   }
 
-  canvas_.DrawOverlay();
+  ActiveCanvas().DrawOverlay();
 
   // Handle mouse input
   HandleCanvasInput();
@@ -1093,11 +1904,11 @@ void PixelEditorPanel::DrawSymmetryGuide(int sheet_w, int sheet_h) {
   max_y = std::clamp(max_y, min_y, sheet_h - 1);
 
   const float zoom = state_->zoom_level;
-  const ImVec2 origin = canvas_.zero_point();
+  const ImVec2 origin = ActiveCanvas().zero_point();
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImU32 axis_col = ImGui::GetColorU32(
       gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.85f)));
-  auto* dl = canvas_.draw_list();
+  auto* dl = ActiveCanvas().draw_list();
 
   if (state_->symmetry_mode == PixelSymmetryMode::kMirrorX ||
       state_->symmetry_mode == PixelSymmetryMode::kFourWay) {
@@ -1158,8 +1969,30 @@ void PixelEditorPanel::DrawCanvas() {
       }
 
       const bool requested = state_->requested_sheet_tab == sheet_id;
-      if (ImGui::BeginTabItem(tab_label.c_str(), &open,
-                              requested ? ImGuiTabItemFlags_SetSelected : 0)) {
+      const bool selected =
+          ImGui::BeginTabItem(tab_label.c_str(), &open,
+                              requested ? ImGuiTabItemFlags_SetSelected : 0);
+      if (ImGui::BeginPopupContextItem()) {
+        const bool is_popped =
+            std::find(popped_out_sheets_.begin(), popped_out_sheets_.end(),
+                      sheet_id) != popped_out_sheets_.end();
+        if (!is_popped) {
+          if (ImGui::MenuItem(ICON_MD_OPEN_IN_NEW " Pop Out Canvas")) {
+            state_->active_scratch_asset_id.reset();
+            state_->current_sheet_id = sheet_id;
+            PopOutActiveCanvas();
+          }
+        } else {
+          if (ImGui::MenuItem(ICON_MD_TAB " Dock Back")) {
+            ClosePoppedOutCanvas(sheet_id);
+          }
+        }
+        if (ImGui::MenuItem(ICON_MD_CLOSE " Close Tab")) {
+          open = false;
+        }
+        ImGui::EndPopup();
+      }
+      if (selected) {
         if (state_->current_sheet_id != sheet_id ||
             state_->active_scratch_asset_id.has_value()) {
           FinishGesture();
@@ -1170,13 +2003,28 @@ void PixelEditorPanel::DrawCanvas() {
           state_->requested_sheet_tab.reset();
         }
 
-        auto& sheet = DisplaySheet();
-        if (!sheet.is_active()) {
-          ImGui::TextDisabled(tr("Sheet %02X is not active"), sheet_id);
-          ImGui::EndTabItem();
-          continue;
+        const bool is_popped =
+            std::find(popped_out_sheets_.begin(), popped_out_sheets_.end(),
+                      sheet_id) != popped_out_sheets_.end();
+        if (is_popped) {
+          ImGui::TextDisabled(
+              "Sheet $%02X is open in a floating canvas window.", sheet_id);
+          if (ImGui::Button(ICON_MD_OPEN_IN_NEW " Focus Floating Canvas")) {
+            focus_popout_key_ = absl::StrFormat("sheet_%02X", sheet_id);
+          }
+          ImGui::SameLine();
+          if (ImGui::Button(ICON_MD_TAB " Dock Back Here")) {
+            ClosePoppedOutCanvas(sheet_id);
+          }
+        } else {
+          auto& sheet = DisplaySheet();
+          if (!sheet.is_active()) {
+            ImGui::TextDisabled(tr("Sheet %02X is not active"), sheet_id);
+            ImGui::EndTabItem();
+            continue;
+          }
+          DrawActiveCanvasSurface(sheet);
         }
-        DrawActiveCanvasSurface(sheet);
         ImGui::EndTabItem();
       }
 
@@ -1201,9 +2049,31 @@ void PixelEditorPanel::DrawCanvas() {
             scratch_view_->IsAssetDirty(asset_id) ? "*" : "",
             static_cast<unsigned long long>(asset_id));
         const bool requested = state_->requested_scratch_tab == asset_id;
-        if (ImGui::BeginTabItem(
-                tab_label.c_str(), &open,
-                requested ? ImGuiTabItemFlags_SetSelected : 0)) {
+        const bool selected =
+            ImGui::BeginTabItem(tab_label.c_str(), &open,
+                                requested ? ImGuiTabItemFlags_SetSelected : 0);
+        if (ImGui::BeginPopupContextItem()) {
+          const bool is_popped =
+              std::find(popped_out_scratch_assets_.begin(),
+                        popped_out_scratch_assets_.end(),
+                        asset_id) != popped_out_scratch_assets_.end();
+          if (!is_popped) {
+            if (ImGui::MenuItem(ICON_MD_OPEN_IN_NEW " Pop Out Canvas")) {
+              state_->active_scratch_asset_id = asset_id;
+              scratch_view_->SelectAsset(asset_id);
+              PopOutActiveCanvas();
+            }
+          } else {
+            if (ImGui::MenuItem(ICON_MD_TAB " Dock Back")) {
+              ClosePoppedOutScratchCanvas(asset_id);
+            }
+          }
+          if (ImGui::MenuItem(ICON_MD_CLOSE " Close Tab")) {
+            open = false;
+          }
+          ImGui::EndPopup();
+        }
+        if (selected) {
           if (state_->active_scratch_asset_id != asset_id) {
             FinishGesture();
             state_->active_scratch_asset_id = asset_id;
@@ -1220,9 +2090,27 @@ void PixelEditorPanel::DrawCanvas() {
           if (requested) {
             state_->requested_scratch_tab.reset();
           }
-          auto& sheet = DisplaySheet();
-          if (sheet.is_active()) {
-            DrawActiveCanvasSurface(sheet);
+          const bool is_popped =
+              std::find(popped_out_scratch_assets_.begin(),
+                        popped_out_scratch_assets_.end(),
+                        asset_id) != popped_out_scratch_assets_.end();
+          if (is_popped) {
+            ImGui::TextDisabled(
+                "%s (%dbpp) is open in a floating canvas window.",
+                asset->name.c_str(), asset->bpp);
+            if (ImGui::Button(ICON_MD_OPEN_IN_NEW " Focus Floating Canvas")) {
+              focus_popout_key_ = absl::StrFormat(
+                  "scratch_%llu", static_cast<unsigned long long>(asset_id));
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(ICON_MD_TAB " Dock Back Here")) {
+              ClosePoppedOutScratchCanvas(asset_id);
+            }
+          } else {
+            auto& sheet = DisplaySheet();
+            if (sheet.is_active()) {
+              DrawActiveCanvasSurface(sheet);
+            }
           }
           ImGui::EndTabItem();
         }
@@ -1254,7 +2142,7 @@ void PixelEditorPanel::DrawTransparencyGrid(float canvas_width,
   const ImU32 color1 = ImGui::GetColorU32(gui::ConvertColorToImVec4(base_cell));
   const ImU32 color2 = ImGui::GetColorU32(gui::ConvertColorToImVec4(alt_cell));
 
-  ImVec2 origin = canvas_.zero_point();
+  ImVec2 origin = ActiveCanvas().zero_point();
   int cols = static_cast<int>(canvas_width / cell_size) + 1;
   int rows = static_cast<int>(canvas_height / cell_size) + 1;
 
@@ -1264,8 +2152,8 @@ void PixelEditorPanel::DrawTransparencyGrid(float canvas_width,
       ImVec2 p_min(origin.x + col * cell_size, origin.y + row * cell_size);
       ImVec2 p_max(std::min(p_min.x + cell_size, origin.x + canvas_width),
                    std::min(p_min.y + cell_size, origin.y + canvas_height));
-      canvas_.draw_list()->AddRectFilled(p_min, p_max,
-                                         is_light ? color1 : color2);
+      ActiveCanvas().draw_list()->AddRectFilled(p_min, p_max,
+                                                is_light ? color1 : color2);
     }
   }
 }
@@ -1278,24 +2166,27 @@ void PixelEditorPanel::DrawCursorCrosshair() {
       gui::ConvertColorToImVec4(theme.error.WithAlpha(0.39f)));
 
   // Vertical line through cursor pixel
-  ImVec2 v_start(cursor_screen.x + pixel_size / 2, canvas_.zero_point().y);
+  ImVec2 v_start(cursor_screen.x + pixel_size / 2,
+                 ActiveCanvas().zero_point().y);
   ImVec2 v_end(cursor_screen.x + pixel_size / 2,
-               canvas_.zero_point().y + canvas_.canvas_size().y);
-  canvas_.draw_list()->AddLine(v_start, v_end, crosshair_color, 1.0f);
+               ActiveCanvas().zero_point().y + ActiveCanvas().canvas_size().y);
+  ActiveCanvas().draw_list()->AddLine(v_start, v_end, crosshair_color, 1.0f);
 
   // Horizontal line through cursor pixel
-  ImVec2 h_start(canvas_.zero_point().x, cursor_screen.y + pixel_size / 2);
-  ImVec2 h_end(canvas_.zero_point().x + canvas_.canvas_size().x,
+  ImVec2 h_start(ActiveCanvas().zero_point().x,
+                 cursor_screen.y + pixel_size / 2);
+  ImVec2 h_end(ActiveCanvas().zero_point().x + ActiveCanvas().canvas_size().x,
                cursor_screen.y + pixel_size / 2);
-  canvas_.draw_list()->AddLine(h_start, h_end, crosshair_color, 1.0f);
+  ActiveCanvas().draw_list()->AddLine(h_start, h_end, crosshair_color, 1.0f);
 
   // Highlight current pixel with a bright outline
   ImVec2 pixel_min = cursor_screen;
   ImVec2 pixel_max(cursor_screen.x + pixel_size, cursor_screen.y + pixel_size);
-  canvas_.draw_list()->AddRect(pixel_min, pixel_max,
-                               ImGui::GetColorU32(gui::ConvertColorToImVec4(
-                                   theme.text_primary.WithAlpha(0.78f))),
-                               0.0f, 2.0f);
+  ActiveCanvas().draw_list()->AddRect(
+      pixel_min, pixel_max,
+      ImGui::GetColorU32(
+          gui::ConvertColorToImVec4(theme.text_primary.WithAlpha(0.78f))),
+      0.0f, 2.0f);
 }
 
 void PixelEditorPanel::DrawBrushPreview() {
@@ -1317,12 +2208,14 @@ void PixelEditorPanel::DrawBrushPreview() {
                               : theme.success;
   ImU32 preview_color =
       ImGui::GetColorU32(gui::ConvertColorToImVec4(tone.WithAlpha(0.20f)));
-  canvas_.draw_list()->AddRectFilled(brush_min, brush_max, preview_color);
+  ActiveCanvas().draw_list()->AddRectFilled(brush_min, brush_max,
+                                            preview_color);
 
   // Outline
   ImU32 outline_color =
       ImGui::GetColorU32(gui::ConvertColorToImVec4(tone.WithAlpha(0.78f)));
-  canvas_.draw_list()->AddRect(brush_min, brush_max, outline_color, 0.0f, 1.0f);
+  ActiveCanvas().draw_list()->AddRect(brush_min, brush_max, outline_color, 0.0f,
+                                      1.0f);
 }
 
 void PixelEditorPanel::DrawPixelInfoTooltip(const gfx::Bitmap& sheet) {
@@ -1389,8 +2282,8 @@ void PixelEditorPanel::DrawTileHighlight(const gfx::Bitmap& sheet) {
   ImVec4 sel_outline = gui::GetSelectedColor();
   sel_outline.w = 0.9f;
   const ImU32 outline_color = ImGui::GetColorU32(sel_outline);
-  canvas_.draw_list()->AddRectFilled(min, max, fill_color);
-  canvas_.draw_list()->AddRect(min, max, outline_color, 0.0f, 2.0f);
+  ActiveCanvas().draw_list()->AddRectFilled(min, max, fill_color);
+  ActiveCanvas().draw_list()->AddRect(min, max, outline_color, 0.0f, 2.0f);
 
   if (ImGui::IsMouseHoveringRect(min, max)) {
     ImGui::BeginTooltip();
@@ -1569,7 +2462,6 @@ void PixelEditorPanel::DrawColorPicker() {
     ImGui::EndGroup();
   }
   palette_reorder_.Draw(*state_, apply_palette_reorder_, HasActiveStroke());
-  DrawIndexSwapControls();
 }
 
 void PixelEditorPanel::DrawIndexSwapControls() {
@@ -1577,6 +2469,10 @@ void PixelEditorPanel::DrawIndexSwapControls() {
   gui::AutoRegisterLastItem("header", "Swap color IDs");
   if (!show_swap)
     return;
+  DrawIndexSwapBody();
+}
+
+void PixelEditorPanel::DrawIndexSwapBody() {
   ImGui::TextWrapped("%s",
                      tr("Swap matching pixels across the selection. "
                         "Palette colors stay fixed; ID 0 stays transparent."));
@@ -1773,11 +2669,17 @@ void PixelEditorPanel::DrawStatusBar() {
 
 void PixelEditorPanel::HandleCanvasInput() {
   if (!ImGui::IsItemHovered()) {
-    cursor_in_canvas_ = false;
+    if (rendering_popout_key_ == active_stroke_popout_key_) {
+      cursor_in_canvas_ = false;
+    }
     return;
   }
 
   cursor_in_canvas_ = true;
+  if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+      ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+    active_stroke_popout_key_ = rendering_popout_key_;
+  }
   ImVec2 mouse_pos = ImGui::GetMousePos();
   ImVec2 pixel_pos = ScreenToPixel(mouse_pos);
 
@@ -1907,6 +2809,7 @@ void PixelEditorPanel::FinishGesture() {
   }
   is_drawing_ = false;
   show_tool_preview_ = false;
+  active_stroke_popout_key_.clear();
   EndStroke();
 }
 
@@ -2459,8 +3362,8 @@ bool PixelEditorPanel::HandlePanInput() {
 }
 
 void PixelEditorPanel::DrawPixelGrids(float canvas_width, float canvas_height) {
-  auto* draw_list = canvas_.draw_list();
-  const ImVec2 origin = canvas_.zero_point();
+  auto* draw_list = ActiveCanvas().draw_list();
+  const ImVec2 origin = ActiveCanvas().zero_point();
   const float zoom = state_->zoom_level;
   auto lines = [&](float step, ImU32 color, float thickness) {
     for (float x = step; x < canvas_width; x += step) {
@@ -2778,7 +3681,7 @@ void PixelEditorPanel::DrawFloatingPaste() {
     return;
   }
   const auto& palette = DisplayPalette();
-  auto* draw_list = canvas_.draw_list();
+  auto* draw_list = ActiveCanvas().draw_list();
   for (int dy = 0; dy < selection.height; ++dy) {
     for (int dx = 0; dx < selection.width; ++dx) {
       const uint8_t pixel = selection.pixel_data[dy * selection.width + dx];
@@ -2810,14 +3713,16 @@ void PixelEditorPanel::DrawFloatingPaste() {
 }
 
 ImVec2 PixelEditorPanel::ScreenToPixel(ImVec2 screen_pos) {
-  float px = (screen_pos.x - canvas_.zero_point().x) / state_->zoom_level;
-  float py = (screen_pos.y - canvas_.zero_point().y) / state_->zoom_level;
+  float px =
+      (screen_pos.x - ActiveCanvas().zero_point().x) / state_->zoom_level;
+  float py =
+      (screen_pos.y - ActiveCanvas().zero_point().y) / state_->zoom_level;
   return ImVec2(px, py);
 }
 
 ImVec2 PixelEditorPanel::PixelToScreen(int x, int y) {
-  return ImVec2(canvas_.zero_point().x + x * state_->zoom_level,
-                canvas_.zero_point().y + y * state_->zoom_level);
+  return ImVec2(ActiveCanvas().zero_point().x + x * state_->zoom_level,
+                ActiveCanvas().zero_point().y + y * state_->zoom_level);
 }
 
 std::array<uint16_t, 16> PixelEditorPanel::BuildPresetPalette(int preset_index,

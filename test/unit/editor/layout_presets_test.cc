@@ -113,6 +113,21 @@ TEST(LayoutPresetsTest, GraphicsDefaultWorkbenchOmitsCatalogDock) {
   EXPECT_FALSE(ContainsPanel(preset.optional_panels, "graphics.catalog"));
   EXPECT_EQ(preset.panel_positions.count("graphics.catalog"), 0u);
 
+  auto browser_pos =
+      preset.panel_positions.find(LayoutPresets::Panels::kGraphicsSheetBrowser);
+  ASSERT_NE(browser_pos, preset.panel_positions.end());
+  EXPECT_EQ(browser_pos->second, DockPosition::RightTop);
+
+  auto preview_pos =
+      preset.panel_positions.find(LayoutPresets::Panels::kGraphicsUsagePreview);
+  ASSERT_NE(preview_pos, preset.panel_positions.end());
+  EXPECT_EQ(preview_pos->second, DockPosition::RightBottom);
+
+  auto editor_pos =
+      preset.panel_positions.find(LayoutPresets::Panels::kGraphicsSheetEditor);
+  ASSERT_NE(editor_pos, preset.panel_positions.end());
+  EXPECT_EQ(editor_pos->second, DockPosition::Center);
+
   auto scratch_pos =
       preset.panel_positions.find(LayoutPresets::Panels::kGraphicsScratch);
   ASSERT_NE(scratch_pos, preset.panel_positions.end());

@@ -276,6 +276,9 @@ void Tile16Editor::HandleKeyboardShortcuts() {
       if (ImGui::IsKeyPressed(ImGuiKey_U)) {
         session_.set_edit_mode(Tile16EditMode::kUsageProbe);
       }
+      if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_N)) {
+        status_ = SelectNextUnusedTile16();
+      }
     }
 
     // Palette shortcuts
@@ -377,6 +380,58 @@ absl::Status Tile16Editor::Redo() {
   const std::string step = session_.RedoDescription();
   RETURN_IF_ERROR(session_.Redo());
   last_history_message_ = absl::StrFormat("Redid: %s", step);
+  return absl::OkStatus();
+}
+
+absl::Status Tile16Editor::SelectNextUnusedTile16() {
+  if (!services_.usage_snapshot) {
+    return absl::FailedPreconditionError("Usage snapshot is unavailable");
+  }
+  const auto& snapshot = services_.usage_snapshot();
+  if (!snapshot.ready()) {
+    return absl::FailedPreconditionError("Usage snapshot is not ready");
+  }
+  const auto next = FindNextUnusedTile16(snapshot, session_.current_tile16());
+  if (!next.has_value()) {
+    return absl::NotFoundError("No unused Tile16 slot available");
+  }
+  if (services_.select_tile) {
+    return services_.select_tile(*next);
+  }
+  RequestTileSwitch(*next);
+  return absl::OkStatus();
+}
+
+absl::Status Tile16Editor::StepFilteredTile16(int step) {
+  const Tile16UsageFilter filter = usage_filter();
+  if (filter == Tile16UsageFilter::kAll) {
+    const int count = std::max(1, session_.editable_tile16_count());
+    const int dir = step < 0 ? -1 : 1;
+    const int next =
+        ((session_.current_tile16() + dir) % count + count) % count;
+    if (services_.select_tile) {
+      return services_.select_tile(next);
+    }
+    RequestTileSwitch(next);
+    return absl::OkStatus();
+  }
+  if (!services_.usage_snapshot) {
+    return absl::FailedPreconditionError("Usage snapshot is unavailable");
+  }
+  const auto& snapshot = services_.usage_snapshot();
+  if (!snapshot.ready()) {
+    return absl::FailedPreconditionError("Usage snapshot is not ready");
+  }
+  const auto next =
+      FindNextMatchingTile16(snapshot, filter, session_.current_tile16(), step);
+  if (!next.has_value()) {
+    return absl::NotFoundError(absl::StrFormat("No Tile16 matches filter '%s'",
+                                               Tile16UsageFilterLabel(filter)));
+  }
+  if (services_.select_tile) {
+    return services_.select_tile(*next);
+  }
+  RequestTileSwitch(*next);
   return absl::OkStatus();
 }
 

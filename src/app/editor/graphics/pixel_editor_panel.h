@@ -3,8 +3,11 @@
 
 #include <array>
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "app/editor/core/undo_manager.h"
@@ -94,6 +97,16 @@ class PixelEditorPanel : public WindowContent {
   void SetInventoryGetter(InventoryGetter getter) {
     inventory_getter_ = std::move(getter);
   }
+  void SetPreviewAssembledCallback(std::function<void()> callback) {
+    preview_assembled_cb_ = std::move(callback);
+  }
+  void PopOutActiveCanvas();
+  void ClosePoppedOutCanvas(uint16_t sheet_id);
+  void ClosePoppedOutScratchCanvas(uint64_t asset_id);
+  bool IsActiveCanvasPoppedOut() const;
+  size_t popped_out_count() const {
+    return popped_out_sheets_.size() + popped_out_scratch_assets_.size();
+  }
   void OpenNewGraphicModal() { open_new_graphic_modal_ = true; }
   // Compact canvas + tools for EmbeddedTool hosts (no sheet tabs / source split).
   void DrawEmbeddedSurface();
@@ -143,6 +156,20 @@ class PixelEditorPanel : public WindowContent {
   PaletteReorderControl palette_reorder_;
   PaletteReorderControl::Apply apply_palette_reorder_;
   void DrawSourceContext();
+  void DrawActiveContextBar();
+  void DrawInspectorPopupContent();
+  void DrawLeftToolbox();
+  void DrawIndexSwapBody();
+  void DrawSwapColorsPopup();
+  void DrawSymmetryPopup();
+  void DrawTransformPopup();
+  void DrawPoppedOutCanvases();
+  gui::Canvas& ActiveCanvas() {
+    return active_canvas_ ? *active_canvas_ : canvas_;
+  }
+  const gui::Canvas& ActiveCanvas() const {
+    return active_canvas_ ? *active_canvas_ : canvas_;
+  }
   // A palette-only display copy. Pixel tools still write the session store.
   gfx::Bitmap& DisplaySheet();
   gfx::SnesPalette DisplayPalette() const;
@@ -154,7 +181,11 @@ class PixelEditorPanel : public WindowContent {
   bool fit_to_pane_ = false;
   bool show_source_preview_ = true;
   bool show_pixel_tooltip_ = true;
+  float last_footer_height_ = 0.0f;
+  float last_footer_frame_height_ = 0.0f;
+  float last_footer_avail_w_ = 0.0f;
   std::function<void()> draw_source_preview_;
+  std::function<void()> preview_assembled_cb_;
   std::function<bool()> sheet_browser_visible_;
   std::function<void(bool)> set_sheet_browser_visible_;
   PanelVisible panel_visible_;
@@ -368,6 +399,13 @@ class PixelEditorPanel : public WindowContent {
   UndoManager* undo_manager_ = nullptr;
   gui::Canvas canvas_{"PixelEditorCanvas", ImVec2(128, 32),
                       gui::CanvasGridSize::k8x8};
+  gui::Canvas* active_canvas_ = &canvas_;
+  std::vector<uint16_t> popped_out_sheets_;
+  std::vector<uint64_t> popped_out_scratch_assets_;
+  std::map<std::string, std::unique_ptr<gui::Canvas>> popout_canvases_;
+  std::string active_stroke_popout_key_;
+  std::string rendering_popout_key_;
+  std::string focus_popout_key_;
 
   // The stroke in progress (mouse-down to mouse-up, or one paste or cut).
   std::optional<zelda3::GraphicsSheetStore::Edit> stroke_;
