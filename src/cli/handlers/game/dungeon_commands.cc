@@ -394,7 +394,7 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
     ASSIGN_OR_RETURN(const auto header_pc,
                      ResolveRoomHeaderPcStrict(*rom, room_id));
     ASSIGN_OR_RETURN(const auto stream,
-                     zelda3::ReadDungeonObjectStream(*rom, room_id));
+                     zelda3::InspectDungeonObjectStream(*rom, room_id));
     ASSIGN_OR_RETURN(const auto sprites,
                      zelda3::ReadDungeonSpriteStream(*rom, room_id));
     auto hash_bytes = [](const std::vector<uint8_t>& bytes) {
@@ -404,6 +404,8 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
     formatter.BeginObject("inspection");
     formatter.AddField("schema_version", 1);
     formatter.AddHexField("room_header_pc", header_pc, 6);
+    formatter.AddHexField("object_pointer_slot_pc", stream.pointer_slot_pc, 6);
+    formatter.AddHexField("object_stream_pc", stream.data_pc, 6);
     formatter.AddField("rom_body_sha256", hash_bytes(rom->vector()));
     formatter.AddField("object_stream_sha256",
                        hash_bytes(stream.encoded_stream));

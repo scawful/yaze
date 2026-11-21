@@ -20,6 +20,7 @@
 #include "util/macro.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/room.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -989,16 +990,22 @@ absl::StatusOr<uint32_t> DungeonObjectDoorListOffset(
   return ObjectDoorListOffset(encoded_stream);
 }
 
-absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStream(const Rom& rom,
-                                                            int room_id) {
+namespace {
+absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStreamImpl(
+    const Rom& rom, int room_id, bool compiled_inspection) {
   if (room_id < 0 || room_id >= kNumberOfRooms) {
     return absl::OutOfRangeError(
         "Object stream room is outside the room table");
   }
   DungeonStreamLayout layout;
-  layout.pointer_table_pc = kRoomObjectPointer;
   layout.pointer_encoding = DungeonPointerEncoding::kLong24;
-  ASSIGN_OR_RETURN(layout.pointer_table_pc, DecodePointer(rom, layout, 0));
+  if (compiled_inspection) {
+    ASSIGN_OR_RETURN(layout.pointer_table_pc,
+                     ResolveRoomObjectTableForInspection(rom, room_id));
+  } else {
+    layout.pointer_table_pc = kRoomObjectPointer;
+    ASSIGN_OR_RETURN(layout.pointer_table_pc, DecodePointer(rom, layout, 0));
+  }
   const uint64_t table_end = static_cast<uint64_t>(layout.pointer_table_pc) +
                              static_cast<uint64_t>(kNumberOfRooms) * 3;
   if (table_end > rom.size()) {
@@ -1048,6 +1055,20 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStream(const Rom& rom,
   record.valid = true;
   record.encoded_stream.assign(bytes.begin() + start, bytes.begin() + end);
   return record;
+}
+
+}  // namespace
+
+absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStream(const Rom& rom,
+                                                            int room_id) {
+  return ReadDungeonObjectStreamImpl(rom, room_id,
+                                     /*compiled_inspection=*/false);
+}
+
+absl::StatusOr<DungeonStreamRecord> InspectDungeonObjectStream(const Rom& rom,
+                                                               int room_id) {
+  return ReadDungeonObjectStreamImpl(rom, room_id,
+                                     /*compiled_inspection=*/true);
 }
 
 absl::StatusOr<DungeonStreamRecord> ReadDungeonSpriteStream(const Rom& rom,

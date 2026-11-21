@@ -709,6 +709,15 @@ absl::StatusOr<bool> DungeonStreamRequiresCopyOnWrite(
 
 }  // namespace
 
+absl::StatusOr<uint32_t> ResolveRoomObjectTableForInspection(const Rom& rom,
+                                                             int room_id) {
+  int table_pc = 0;
+  RETURN_IF_ERROR(GetObjectPointerTablePc(rom.vector(), &table_pc,
+                                          /*allow_compiled_inspection=*/true,
+                                          room_id));
+  return static_cast<uint32_t>(table_pc);
+}
+
 RoomSize CalculateRoomSize(Rom* rom, int room_id) {
   RoomSize room_size{};
   if (!rom || !rom->is_loaded() || rom->size() == 0 || room_id < 0 ||

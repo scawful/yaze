@@ -162,6 +162,11 @@ struct DungeonStreamWritePlan {
 absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStream(const Rom& rom,
                                                             int room_id);
 
+// Inspection also recognizes the read-only fallback of supported compiled
+// object loaders. It cannot select a live water state or authorize a write.
+absl::StatusOr<DungeonStreamRecord> InspectDungeonObjectStream(const Rom& rom,
+                                                               int room_id);
+
 // Offset from the start of an encoded object stream (header included) to the
 // first door byte, or to the final terminator of a doorless stream. The
 // runtime door pointer (kDoorPointers) must point there.
