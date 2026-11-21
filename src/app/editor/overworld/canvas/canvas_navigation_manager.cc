@@ -71,20 +71,92 @@ void SetHoveredMap(const CanvasNavigationContext& ctx, int map_id) {
   }
 }
 
-void DrawHoveredScreenHighlight(gui::Canvas& canvas,
-                                const OverworldCanvasLayout& layout,
-                                int hovered_map, int selected_map) {
-  if (hovered_map < 0 || hovered_map == selected_map) {
+struct AreaFootprint {
+  int parent_id = -1;
+  int x = 0;
+  int y = 0;
+  int width = kOverworldMapSize;
+  int height = kOverworldMapSize;
+};
+
+AreaFootprint ResolveAreaFootprint(const CanvasNavigationContext& ctx,
+                                   const CanvasNavigationCallbacks& callbacks,
+                                   const OverworldCanvasLayout& layout,
+                                   int map_id) {
+  AreaFootprint result;
+  if (map_id < 0) {
+    return result;
+  }
+  constexpr int kLargeMapSize = kOverworldMapSize * 2;
+  if (IsProjectTerrainMap(callbacks, map_id) || !ctx.overworld ||
+      !ctx.overworld->overworld_map(map_id)) {
+    const ImVec2 origin = layout.MapOrigin(map_id);
+    result.parent_id = map_id;
+    result.x = static_cast<int>(origin.x);
+    result.y = static_cast<int>(origin.y);
+    return result;
+  }
+
+  const auto* map = ctx.overworld->overworld_map(map_id);
+  const int parent_id = map->parent() >= 0 ? map->parent() : map_id;
+  const bool use_v3_area_sizes =
+      ctx.rom != nullptr &&
+      zelda3::OverworldVersionHelper::SupportsAreaEnum(
+          zelda3::OverworldVersionHelper::GetVersion(*ctx.rom));
+
+  if (use_v3_area_sizes) {
+    using zelda3::AreaSizeEnum;
+    const ImVec2 parent_origin = layout.MapOrigin(parent_id);
+    result.parent_id = parent_id;
+    result.x = static_cast<int>(parent_origin.x);
+    result.y = static_cast<int>(parent_origin.y);
+    switch (map->area_size()) {
+      case AreaSizeEnum::LargeArea:
+        result.width = kLargeMapSize;
+        result.height = kLargeMapSize;
+        break;
+      case AreaSizeEnum::WideArea:
+        result.width = kLargeMapSize;
+        result.height = kOverworldMapSize;
+        break;
+      case AreaSizeEnum::TallArea:
+        result.width = kOverworldMapSize;
+        result.height = kLargeMapSize;
+        break;
+      case AreaSizeEnum::SmallArea:
+      default:
+        break;
+    }
+    return result;
+  }
+
+  if (map->is_large_map() || map->large_index() != 0) {
+    const ImVec2 parent_origin = layout.MapOrigin(parent_id);
+    result.parent_id = parent_id;
+    result.x = static_cast<int>(parent_origin.x);
+    result.y = static_cast<int>(parent_origin.y);
+    result.width = kLargeMapSize;
+    result.height = kLargeMapSize;
+    return result;
+  }
+
+  const ImVec2 origin = layout.MapOrigin(map_id);
+  result.parent_id = map_id;
+  result.x = static_cast<int>(origin.x);
+  result.y = static_cast<int>(origin.y);
+  return result;
+}
+
+void DrawHoveredAreaHighlight(gui::Canvas& canvas, const AreaFootprint& hovered,
+                              const AreaFootprint& selected) {
+  if (hovered.parent_id < 0 || hovered.parent_id == selected.parent_id) {
     return;
   }
-  const ImVec2 origin = layout.MapOrigin(hovered_map);
-  const int x = static_cast<int>(origin.x);
-  const int y = static_cast<int>(origin.y);
   const ImVec4 color = HoverMapHighlightColor();
-  canvas.DrawOutlineWithColor(x, y, kOverworldMapSize, kOverworldMapSize,
-                              color);
-  canvas.DrawOutlineWithColor(x + 1, y + 1, kOverworldMapSize - 2,
-                              kOverworldMapSize - 2, color);
+  canvas.DrawOutlineWithColor(hovered.x, hovered.y, hovered.width,
+                              hovered.height, color);
+  canvas.DrawOutlineWithColor(hovered.x + 1, hovered.y + 1, hovered.width - 2,
+                              hovered.height - 2, color);
 }
 
 std::string PropertiesWindowChain() {
@@ -212,8 +284,6 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
     return absl::OkStatus();
   }
 
-  const int large_map_size = 1024;
-
   const auto hovered_map =
       TrackMapAtCanvasPosition(ctx_.ow_map_canvas->hover_mouse_pos());
   if (!hovered_map.has_value()) {
@@ -222,8 +292,18 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
   }
   SetHoveredMap(ctx_, *hovered_map);
 
-  // Lightweight hover identity near the cursor when it differs from selection.
-  if (ctx_.current_map && *hovered_map != *ctx_.current_map &&
+  const OverworldCanvasLayout layout = LayoutFor(callbacks_);
+  const AreaFootprint selected_footprint =
+      (ctx_.current_map && *ctx_.current_map >= 0)
+          ? ResolveAreaFootprint(ctx_, callbacks_, layout, *ctx_.current_map)
+          : AreaFootprint{};
+  const AreaFootprint hovered_footprint =
+      ResolveAreaFootprint(ctx_, callbacks_, layout, *hovered_map);
+
+  // Lightweight hover identity near the cursor only when hovering a different
+  // logical area (never spam a tooltip across quadrants of the selected area).
+  if (ctx_.current_map &&
+      hovered_footprint.parent_id != selected_footprint.parent_id &&
       ctx_.ow_map_canvas && ctx_.ow_map_canvas->IsMouseHovering()) {
     ImGui::SetTooltip(
         "%s", FormatOverworldMapStatusSegment(*ctx_.current_map, *hovered_map)
@@ -262,14 +342,12 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
       current_highlighted_map >= DisplayedMapCount(ctx_, callbacks_)) {
     return absl::OkStatus();
   }
-  const OverworldCanvasLayout layout = LayoutFor(callbacks_);
   if (IsProjectTerrainMap(callbacks_, current_highlighted_map)) {
-    const ImVec2 origin = layout.MapOrigin(current_highlighted_map);
-    ctx_.ow_map_canvas->DrawOutline(static_cast<int>(origin.x),
-                                    static_cast<int>(origin.y),
-                                    kOverworldMapSize, kOverworldMapSize);
-    DrawHoveredScreenHighlight(*ctx_.ow_map_canvas, layout, *hovered_map,
-                               current_highlighted_map);
+    ctx_.ow_map_canvas->DrawOutline(selected_footprint.x, selected_footprint.y,
+                                    selected_footprint.width,
+                                    selected_footprint.height);
+    DrawHoveredAreaHighlight(*ctx_.ow_map_canvas, hovered_footprint,
+                             selected_footprint);
     if (!hovered_project_terrain && callbacks_.ensure_map_texture) {
       callbacks_.ensure_map_texture(*hovered_map);
     }
@@ -279,63 +357,12 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
     return absl::OkStatus();
   }
 
-  // Use centralized version detection
-  auto rom_version = zelda3::OverworldVersionHelper::GetVersion(*ctx_.rom);
-  bool use_v3_area_sizes =
-      zelda3::OverworldVersionHelper::SupportsAreaEnum(rom_version);
+  ctx_.ow_map_canvas->DrawOutline(selected_footprint.x, selected_footprint.y,
+                                  selected_footprint.width,
+                                  selected_footprint.height);
 
-  // Get area size for v3+ ROMs, otherwise use legacy logic
-  if (use_v3_area_sizes) {
-    using zelda3::AreaSizeEnum;
-    auto area_size =
-        ctx_.overworld->overworld_map(current_highlighted_map)->area_size();
-    const int highlight_parent =
-        ctx_.overworld->overworld_map(current_highlighted_map)->parent();
-    const ImVec2 parent_origin = layout.MapOrigin(highlight_parent);
-    const int ox = static_cast<int>(parent_origin.x);
-    const int oy = static_cast<int>(parent_origin.y);
-
-    // Draw outline based on area size
-    switch (area_size) {
-      case AreaSizeEnum::LargeArea:
-        ctx_.ow_map_canvas->DrawOutline(ox, oy, large_map_size, large_map_size);
-        break;
-      case AreaSizeEnum::WideArea:
-        ctx_.ow_map_canvas->DrawOutline(ox, oy, large_map_size,
-                                        kOverworldMapSize);
-        break;
-      case AreaSizeEnum::TallArea:
-        ctx_.ow_map_canvas->DrawOutline(ox, oy, kOverworldMapSize,
-                                        large_map_size);
-        break;
-      case AreaSizeEnum::SmallArea:
-      default:
-        ctx_.ow_map_canvas->DrawOutline(ox, oy, kOverworldMapSize,
-                                        kOverworldMapSize);
-        break;
-    }
-  } else {
-    // Legacy logic for vanilla and v2 ROMs
-    if (ctx_.overworld->overworld_map(current_highlighted_map)
-            ->is_large_map() ||
-        ctx_.overworld->overworld_map(current_highlighted_map)->large_index() !=
-            0) {
-      const int highlight_parent =
-          ctx_.overworld->overworld_map(current_highlighted_map)->parent();
-      const ImVec2 parent_origin = layout.MapOrigin(highlight_parent);
-      ctx_.ow_map_canvas->DrawOutline(static_cast<int>(parent_origin.x),
-                                      static_cast<int>(parent_origin.y),
-                                      large_map_size, large_map_size);
-    } else {
-      const ImVec2 current_origin = layout.MapOrigin(current_highlighted_map);
-      ctx_.ow_map_canvas->DrawOutline(static_cast<int>(current_origin.x),
-                                      static_cast<int>(current_origin.y),
-                                      kOverworldMapSize, kOverworldMapSize);
-    }
-  }
-
-  DrawHoveredScreenHighlight(*ctx_.ow_map_canvas, layout, *hovered_map,
-                             current_highlighted_map);
+  DrawHoveredAreaHighlight(*ctx_.ow_map_canvas, hovered_footprint,
+                           selected_footprint);
 
   // Ensure current map has texture created for rendering
   if (callbacks_.ensure_map_texture) {
