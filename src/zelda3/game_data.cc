@@ -1042,12 +1042,13 @@ absl::Status LoadGraphics(Rom& rom, GameData& data) {
       data.raw_gfx_sheets[id] = sheet.pixels;
       std::copy(sheet.pixels.begin(), sheet.pixels.end(),
                 data.graphics_buffer.begin() + id * 4096);
-      if (data.gfx_bitmaps[id].is_active())
+      const bool was_active = data.gfx_bitmaps[id].is_active();
+      if (was_active)
         data.gfx_bitmaps[id].set_data(sheet.pixels);
       else
         data.gfx_bitmaps[id].Create(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
                                     gfx::kTilesheetDepth, sheet.pixels);
-      if (data.palette_groups.hud.size() > 0)
+      if (!was_active && data.palette_groups.hud.size() > 0)
         ApplyDefaultPalette(data.gfx_bitmaps[id],
                             data.palette_groups.hud.palette(0));
     }

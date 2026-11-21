@@ -157,6 +157,11 @@ void GraphicsEditor::Initialize() {
   sheet_browser_panel_->SetSavePlanner([this]() { return PlanGraphicsSave(); });
   sheet_browser_panel_->SetSharedSheetQuery(
       [this](uint16_t sheet_id) { return IsSharedRomSheet(sheet_id); });
+  sheet_browser_panel_->SetCustomSheetPageOpener(
+      [this](const core::CustomGfxManifest& manifest,
+             const core::CustomGfxAsset& asset, size_t page_index) {
+        return OpenCustomSheetPage(manifest, asset, page_index);
+      });
   sheet_browser_panel_->SetLabelCallbacks(
       [this](uint16_t sheet, const std::string& label) {
         return EditProject([&](project::YazeProject& target) {
@@ -577,6 +582,22 @@ absl::Status GraphicsEditor::SaveScratchAssets() {
     return absl::OkStatus();
   scratch_view_->FinishGesture();
   return scratch_view_->Flush();
+}
+
+absl::Status GraphicsEditor::OpenCustomSheetPage(
+    const core::CustomGfxManifest& manifest, const core::CustomGfxAsset& asset,
+    size_t page_index) {
+  FinishPixelGesture();
+  if (!scratch_view_) {
+    scratch_view_ =
+        std::make_unique<GraphicsScratchView>(&state_, &undo_manager_);
+  }
+  RETURN_IF_ERROR(
+      scratch_view_->OpenCustomSheetPage(manifest, asset, page_index));
+  if (dependencies_.window_manager != nullptr) {
+    dependencies_.window_manager->OpenWindow("graphics.scratch");
+  }
+  return absl::OkStatus();
 }
 
 bool GraphicsEditor::HasPendingSourceChanges() const {

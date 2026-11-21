@@ -935,6 +935,8 @@ absl::Status YazeProject::UpdateDescriptorKeyOnDisk(absl::string_view section,
     rom_metadata.expected_hash = std::string(value);
   } else if (section == "graphics_sheets" && key == "source_spec_sha1") {
     graphics_sheets.source_spec_sha1 = std::string(value);
+  } else if (section == "graphics_sheets" && key == "custom_gfx_manifest") {
+    graphics_sheets.custom_gfx_manifest = std::string(value);
   }
   return absl::OkStatus();
 #endif
@@ -2075,6 +2077,9 @@ absl::StatusOr<std::string> YazeProject::SerializeToString() const {
       file << "source_spec=" << graphics_sheets.source_spec << "\n";
     if (!graphics_sheets.source_spec_sha1.empty())
       file << "source_spec_sha1=" << graphics_sheets.source_spec_sha1 << "\n";
+    if (!graphics_sheets.custom_gfx_manifest.empty())
+      file << "custom_gfx_manifest=" << graphics_sheets.custom_gfx_manifest
+           << "\n";
     file << "reserved_sheets="
          << FormatHexUintList(graphics_sheets.reserved_sheets) << "\n";
     file << "flagged_sheets="
@@ -2585,6 +2590,8 @@ absl::Status YazeProject::ParseFromString(const std::string& content) {
         graphics_sheets.source_spec = value;
       else if (key == "source_spec_sha1")
         graphics_sheets.source_spec_sha1 = value;
+      else if (key == "custom_gfx_manifest")
+        graphics_sheets.custom_gfx_manifest = value;
       else if (key == "reserved_sheets")
         graphics_sheets.reserved_sheets = ParseHexUintList(value);
       else if (key == "flagged_sheets")

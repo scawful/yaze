@@ -1,6 +1,7 @@
 #include "core/gfx_sheet_source.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +18,7 @@
 #include "app/gfx/types/snes_tile.h"
 #include "core/project.h"
 #include "nlohmann/json.hpp"
+#include "util/indexed_png.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
 
@@ -332,6 +334,10 @@ bool MatchesSheet(const Json& entry, uint16_t id, const std::string& flag) {
          Number(entry.at("global_sheet")) == id &&
          entry.value("flag", std::string()) == flag;
 }
+bool MatchesLegacySheet(const Json& entry, uint16_t id) {
+  return entry.contains("sprite_sheet") &&
+         Number(entry.at("sprite_sheet")) + 0x73 == id;
+}
 
 // Optional atomic pair: 128 lowercase hex chars ↔ SHA256 of the 64 raw bytes.
 absl::StatusOr<std::optional<std::vector<uint8_t>>> ParseCollisionAttributes(
@@ -483,6 +489,49 @@ std::string GfxSheetSource::EncodeText(const std::vector<uint8_t>& pixels) {
   }
   return text;
 }
+absl::StatusOr<GfxSheetSource::DecodedPngSheet> GfxSheetSource::DecodePng(
+    const std::string& bytes) {
+  std::vector<uint8_t> raw(bytes.begin(), bytes.end());
+  auto decoded = util::DecodePng(raw);
+  if (!decoded.ok()) {
+    return Bad("invalid PNG sheet: " + std::string(decoded.status().message()));
+  }
+  if (!decoded->indexed || decoded->width != 128 || decoded->height != 32 ||
+      decoded->indices.size() != 4096) {
+    return Bad("PNG sheet must be an indexed 128x32 image");
+  }
+  if (std::any_of(decoded->indices.begin(), decoded->indices.end(),
+                  [](uint8_t index) { return index > 7; })) {
+    return Bad("PNG sheet indices must be 0..7");
+  }
+  DecodedPngSheet sheet;
+  sheet.pixels = std::move(decoded->indices);
+  sheet.palette = std::move(decoded->palette);
+  return sheet;
+}
+absl::StatusOr<std::string> GfxSheetSource::EncodePng(
+    const std::vector<uint8_t>& pixels,
+    const std::vector<std::array<uint8_t, 4>>& palette) {
+  if (pixels.size() != 4096 ||
+      std::any_of(pixels.begin(), pixels.end(),
+                  [](uint8_t index) { return index > 7; })) {
+    return Bad("PNG sheet needs 4096 pixels with indices 0..7");
+  }
+  std::vector<std::array<uint8_t, 4>> out_palette = palette;
+  while (out_palette.size() < 8) {
+    const size_t idx = out_palette.size();
+    const uint8_t shade = static_cast<uint8_t>((idx * 255) / 7);
+    out_palette.push_back(
+        {shade, shade, shade, static_cast<uint8_t>(idx == 0 ? 0 : 255)});
+  }
+  auto encoded = util::EncodeIndexedPng(128, 32, pixels, out_palette);
+  if (!encoded.ok()) {
+    return Bad("PNG sheet encode failed: " +
+               std::string(encoded.status().message()));
+  }
+  return std::string(reinterpret_cast<const char*>(encoded->data()),
+                     encoded->size());
+}
 absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
     const project::YazeProject& project) {
   const auto& selected = project.graphics_sheets.source_spec;
@@ -543,6 +592,7 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
     std::set<std::pair<int, std::string>> ids;
     std::map<uint16_t, Sheet> unflagged, flagged;
     std::vector<fs::path> sources;
+    bool has_global = false;
     for (const auto& entry : spec.at("sheets")) {
       const bool global = entry.contains("global_sheet");
       auto keys = global
@@ -606,24 +656,39 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
       sources.push_back(path);
       ASSIGN_OR_RETURN(auto input_bytes, Read(path));
       result.inputs_.emplace(path.string(), input_bytes);
-      if (!global)
-        continue;
       std::string extension = path.extension().string();
       std::transform(extension.begin(), extension.end(), extension.begin(),
                      [](unsigned char c) { return std::tolower(c); });
-      if (extension == ".png")
-        return Bad(
-            "PNG source publication is unsupported; source left unchanged");
-      ASSIGN_OR_RETURN(auto source, Read(path));
-      ASSIGN_OR_RETURN(auto pixels, DecodeText(source));
-      if (DecodedSha256(pixels) != digest)
-        return Bad("decoded source SHA256 mismatch");
-      ASSIGN_OR_RETURN(auto collision, ParseCollisionAttributes(entry));
-      Sheet sheet{path.string(), std::move(source), std::move(pixels), flag,
-                  std::move(collision)};
-      (flag.empty() ? unflagged : flagged).emplace(id, std::move(sheet));
+      const bool is_png = (extension == ".png");
+      std::vector<uint8_t> pixels;
+      std::vector<std::array<uint8_t, 4>> png_palette;
+      if (is_png) {
+        ASSIGN_OR_RETURN(auto decoded_png, DecodePng(input_bytes));
+        pixels = std::move(decoded_png.pixels);
+        png_palette = std::move(decoded_png.palette);
+      } else {
+        ASSIGN_OR_RETURN(pixels, DecodeText(input_bytes));
+      }
+      std::optional<std::vector<uint8_t>> collision;
+      if (global) {
+        has_global = true;
+        if (DecodedSha256(pixels) != digest)
+          return Bad("decoded source SHA256 mismatch");
+        ASSIGN_OR_RETURN(collision, ParseCollisionAttributes(entry));
+      }
+      Sheet sheet;
+      sheet.path = path.string();
+      sheet.bytes = std::move(input_bytes);
+      sheet.pixels = std::move(pixels);
+      sheet.flag = flag;
+      sheet.collision_attributes = std::move(collision);
+      sheet.is_global = global;
+      sheet.is_png = is_png;
+      sheet.png_palette = std::move(png_palette);
+      (flag.empty() ? unflagged : flagged)
+          .emplace(static_cast<uint16_t>(id), std::move(sheet));
     }
-    if (unflagged.empty() && flagged.empty())
+    if (!has_global)
       return Bad("no declared DF..FE source sheets");
     std::set<std::string> names{kD4Flag};
     for (const auto& [id, sheet] : flagged)
@@ -713,7 +778,7 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
   auto spec = Json::parse(spec_);
   // Shared artwork must retain equal hashes in both specs, whichever is open.
   auto alternate = alternate_spec_ ? Json::parse(*alternate_spec_) : Json();
-  bool changed = false, alternate_changed = false;
+  bool spec_changed = false, alternate_changed = false;
   for (const auto& [id, edited] : pixels) {
     auto found = plan.sheets.find(id);
     if (found == plan.sheets.end() || edited.size() != 4096 ||
@@ -721,7 +786,6 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
                     [](uint8_t i) { return i > 7; }))
       return Bad("save contains an unbound sheet or invalid indices");
     if (edited != found->second.pixels) {
-      changed = true;
       const auto& reserved = project.graphics_sheets.reserved_sheets;
       // Manifest sheet reservations protect compressed ROM storage, including
       // every source-owned ID emitted by the canonical producer. This route
@@ -744,22 +808,48 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
     }
     auto& sheet = found->second;
     if (sheet.pixels != edited) {
-      ASSIGN_OR_RETURN(sheet.bytes, ReplaceTextPixels(sheet.bytes, edited));
-    }
-    sheet.pixels = edited;
-    const auto digest = DecodedSha256(edited);
-    for (auto& entry : spec["sheets"])
-      if (MatchesSheet(entry, id, sheet.flag))
-        entry["decoded_sha256"] = digest;
-    if (alternate_spec_)
-      for (auto& entry : alternate["sheets"])
-        if (MatchesSheet(entry, id, sheet.flag) &&
-            entry["decoded_sha256"] != digest) {
-          entry["decoded_sha256"] = digest;
-          alternate_changed = true;
+      if (sheet.is_png) {
+        ASSIGN_OR_RETURN(sheet.bytes, EncodePng(edited, sheet.png_palette));
+      } else {
+        ASSIGN_OR_RETURN(sheet.bytes, ReplaceTextPixels(sheet.bytes, edited));
+      }
+      sheet.pixels = edited;
+      if (sheet.is_global) {
+        spec_changed = true;
+        const auto digest = DecodedSha256(edited);
+        for (auto& entry : spec["sheets"])
+          if (MatchesSheet(entry, id, sheet.flag))
+            entry["decoded_sha256"] = digest;
+        if (alternate_spec_)
+          for (auto& entry : alternate["sheets"])
+            if (MatchesSheet(entry, id, sheet.flag) &&
+                entry["decoded_sha256"] != digest) {
+              entry["decoded_sha256"] = digest;
+              alternate_changed = true;
+            }
+      } else {
+        // Legacy sprite_sheet entries pin `base_sha256` to the untouched base
+        // ROM sheet and never store `decoded_sha256`. Leave `base_sha256`
+        // untouched; only clear `identity` if an identical entry is edited.
+        for (auto& entry : spec["sheets"]) {
+          if (MatchesLegacySheet(entry, id) && entry.value("identity", false)) {
+            entry["identity"] = false;
+            spec_changed = true;
+          }
         }
+        if (alternate_spec_) {
+          for (auto& entry : alternate["sheets"]) {
+            if (MatchesLegacySheet(entry, id) &&
+                entry.value("identity", false)) {
+              entry["identity"] = false;
+              alternate_changed = true;
+            }
+          }
+        }
+      }
+    }
   }
-  plan.spec = changed ? spec.dump(2) + "\n" : spec_;
+  plan.spec = spec_changed ? spec.dump(2) + "\n" : spec_;
   plan.sha1 = SpecSha1(plan.spec);
   plan.updates.push_back({spec_path_, spec_, plan.spec});
   if (alternate_spec_)

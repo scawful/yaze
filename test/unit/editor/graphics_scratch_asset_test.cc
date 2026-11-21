@@ -305,5 +305,130 @@ TEST_F(GraphicsScratchFileTest, ApplyUsesSessionStoreAndOneUndoStep) {
   EXPECT_EQ(data->sheet_store.Sheet(0)[0], 0);
 }
 
+TEST_F(GraphicsScratchFileTest,
+       OpensCustomManifestPageAutoLoadsPaletteGuardsIndicesAndSyncs) {
+  const auto data_dir = folder_ / "Data/graphics/custom";
+  ASSERT_TRUE(std::filesystem::create_directories(data_dir));
+
+  // Two 4BPP pages (4096 bytes total). Page 0 starts with pixel 0 = index 9;
+  // Page 1 (offset 2048) starts with pixel 0 = index 10.
+  GraphicsScratchAsset page0_src;
+  page0_src.name = "p0";
+  page0_src.bpp = 4;
+  page0_src.pixels[0] = 9;
+  GraphicsScratchAsset page1_src;
+  page1_src.name = "p1";
+  page1_src.bpp = 4;
+  page1_src.pixels[0] = 10;
+  auto enc0 = EncodeScratchBin(page0_src);
+  auto enc1 = EncodeScratchBin(page1_src);
+  ASSERT_TRUE(enc0.ok());
+  ASSERT_TRUE(enc1.ok());
+
+  const auto custom_bin = data_dir / "sprite_yaze_4bpp.bin";
+  {
+    std::ofstream out(custom_bin, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(enc0->data()), enc0->size());
+    out.write(reinterpret_cast<const char*>(enc1->data()), enc1->size());
+    ASSERT_TRUE(out.good());
+  }
+
+  // Primary & companion 32-byte BGR555 .pal files.
+  std::string primary_pal(32, '\0');
+  primary_pal[18] = 0x1F;  // index 9 = $001F (red)
+  std::string alt_pal(32, '\0');
+  alt_pal[20] = static_cast<char>(0xE0);
+  alt_pal[21] = 0x03;  // index 10 = $03E0 (green)
+  alt_pal[24] = 0x00;
+  alt_pal[25] = 0x7C;  // index 12 = $7C00 (blue)
+  {
+    std::ofstream p0(data_dir / "primary.pal", std::ios::binary);
+    p0.write(primary_pal.data(), primary_pal.size());
+    std::ofstream p1(data_dir / "alt.pal", std::ios::binary);
+    p1.write(alt_pal.data(), alt_pal.size());
+  }
+
+  const std::string manifest_json = R"json({
+    "schema_version": 2,
+    "assets": [
+      {
+        "id": "demo_sprite",
+        "label": "Demo Sprite",
+        "category": "NPCs",
+        "yaze_4bpp_bin": "Data/graphics/custom/sprite_yaze_4bpp.bin",
+        "yaze_pal": "Data/graphics/custom/primary.pal",
+        "companion_pals": {
+          "alt": "Data/graphics/custom/alt.pal"
+        },
+        "tile_layout": {
+          "sheet_width": 128,
+          "sheet_height": 64,
+          "pages": [
+            {"offset": 0, "hex": "0x0000", "palette": "primary", "label": "Page 0"},
+            {"offset": 2048, "hex": "0x0800", "palette": "alt", "label": "Page 1"}
+          ]
+        },
+        "guardrails": {
+          "allowed_indices": [0, 9, 10, 11, 12, 13, 14, 15]
+        },
+        "sync_command": "python3 -c \"import pathlib; pathlib.Path('synced.txt').write_text('{id}')\""
+      }
+    ]
+  })json";
+
+  auto manifest = core::CustomGfxManifest::Parse(
+      manifest_json, folder_ / "Data/graphics/manifest.json", folder_);
+  ASSERT_TRUE(manifest.ok()) << manifest.status();
+
+  GraphicsScratchView view(&state_, &history_, path_.string());
+  ASSERT_TRUE(view.OpenCustomSheetPage(*manifest, manifest->assets[0], 1).ok());
+  ASSERT_EQ(view.library().assets.size(), 1u);
+  const auto& opened = view.library().assets.front();
+  EXPECT_EQ(opened.pixels[0], 10);
+  EXPECT_EQ(opened.palette[10], 0x03E0u);
+  EXPECT_EQ(opened.palette[12], 0x7C00u);
+
+  // Forbidden index guard refuses painting and color-id swaps into locked IDs.
+  EXPECT_TRUE(view.IsColorAllowedForSelected(0));
+  EXPECT_TRUE(view.IsColorAllowedForSelected(12));
+  EXPECT_FALSE(view.IsColorAllowedForSelected(3));
+  EXPECT_FALSE(view.PaintSelectedPixel(0, 0, 3).ok());
+  EXPECT_EQ(view.library().assets.front().pixels[0], 10);
+
+  auto bad_swap = MakeColorIdSwap(4, 10, 4);
+  ASSERT_TRUE(bad_swap.ok());
+  EXPECT_FALSE(
+      view.SwapColorIds(WholeScratchAssetSelection(opened.id), *bad_swap).ok());
+  EXPECT_EQ(view.library().assets.front().pixels[0], 10);
+
+  // Allowed pixel paint succeeds and persists via SaveAndSyncSelected.
+  ASSERT_TRUE(view.PaintSelectedPixel(0, 0, 12).ok());
+  EXPECT_EQ(view.library().assets.front().pixels[0], 12);
+
+  // Scratch library v1 JSON remains strictly valid (no extra fields leaked).
+  EXPECT_TRUE(GraphicsScratchLibrary::Parse(Read()).ok());
+
+  ASSERT_TRUE(view.SaveAndSyncSelected().ok());
+  ASSERT_TRUE(view.WaitForSync().ok());
+  const auto snap = view.GetSyncSnapshot();
+  EXPECT_TRUE(snap.finished);
+  EXPECT_EQ(snap.exit_code, 0);
+
+  // Verify page 1 updated in-place while page 0 stayed byte-exact.
+  std::ifstream bin_in(custom_bin, std::ios::binary);
+  std::vector<uint8_t> disk_bin((std::istreambuf_iterator<char>(bin_in)), {});
+  ASSERT_EQ(disk_bin.size(), 4096u);
+  EXPECT_TRUE(std::equal(enc0->begin(), enc0->end(), disk_bin.begin()));
+  std::vector<uint8_t> page1_disk(disk_bin.begin() + 2048, disk_bin.end());
+  auto decoded_p1 = DecodeScratchBin(page1_disk, 4, "check");
+  ASSERT_TRUE(decoded_p1.ok());
+  EXPECT_EQ(decoded_p1->pixels[0], 12);
+
+  // Sync command ran in code_root with substituted asset id.
+  std::ifstream marker(folder_ / "synced.txt");
+  std::string marker_text((std::istreambuf_iterator<char>(marker)), {});
+  EXPECT_EQ(marker_text, "demo_sprite");
+}
+
 }  // namespace
 }  // namespace yaze::editor

@@ -137,14 +137,16 @@ struct GraphicsSheetSettings {
   // Explicit current authoring state, rooted in code_folder.
   std::string source_spec;
   std::string source_spec_sha1;
+  // Optional manifest of custom planar graphics assets rooted in code_folder.
+  std::string custom_gfx_manifest;
   std::vector<uint16_t> reserved_sheets;
   std::vector<uint16_t> flagged_sheets;
   std::map<uint16_t, std::vector<uint16_t>> reserved_blocks;
 
   bool empty() const {
     return source_spec.empty() && source_spec_sha1.empty() &&
-           reserved_sheets.empty() && flagged_sheets.empty() &&
-           reserved_blocks.empty();
+           custom_gfx_manifest.empty() && reserved_sheets.empty() &&
+           flagged_sheets.empty() && reserved_blocks.empty();
   }
 };
 

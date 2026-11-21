@@ -29,6 +29,7 @@
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/imgui_memory_editor.h"
+#include "core/custom_gfx_manifest.h"
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
 
@@ -127,6 +128,9 @@ class GraphicsEditor : public Editor {
   bool HasPendingScratchChanges() const {
     return scratch_view_ && scratch_view_->HasPendingChanges();
   }
+  absl::Status OpenCustomSheetPage(const core::CustomGfxManifest& manifest,
+                                   const core::CustomGfxAsset& asset,
+                                   size_t page_index);
   bool HasPendingSourceChanges() const;
   bool HasPendingRomGraphicsChanges() const;
   absl::Status PrepareProjectSave();

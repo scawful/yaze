@@ -738,5 +738,140 @@ TEST_F(GfxSheetSourceTest, CollisionAttributePairRejectsLoneOrBadPayload) {
       "short hex");
 }
 
+TEST_F(GfxSheetSourceTest,
+       LoadsAndSavesLegacySpriteSheetPngAndTxtPreservingBaseSha256) {
+  const std::vector<std::array<uint8_t, 4>> custom_palette = {
+      {0, 0, 0, 0},         {24, 32, 48, 255},    {64, 96, 160, 255},
+      {112, 160, 224, 255}, {200, 160, 120, 255}, {240, 200, 160, 255},
+      {184, 56, 56, 255},   {248, 248, 248, 255}};
+  auto encoded_png = util::EncodeIndexedPng(128, 32, pixels, custom_palette);
+  ASSERT_TRUE(encoded_png.ok()) << encoded_png.status();
+  const auto png_path = root / "Data/graphics/legacy-100.png";
+  ASSERT_TRUE(util::WriteBinaryFile(png_path.string(), *encoded_png).ok());
+
+  const auto dummy_rom_path = root / "base.sfc";
+  const std::string dummy_rom_bytes(4096, '\x5A');
+  Write(dummy_rom_path, dummy_rom_bytes);
+  const auto spec_before = Read(Spec());
+
+  auto source = GfxSheetSource::Load(project);
+  ASSERT_TRUE(source.ok()) << source.status();
+  ASSERT_TRUE(source->sheets().contains(0xD7));  // sprite_sheet 0x64 + 0x73
+  ASSERT_TRUE(source->sheets().contains(0xB3));  // sprite_sheet 0x40 + 0x73
+  EXPECT_FALSE(source->sheets().at(0xD7).is_global);
+  EXPECT_TRUE(source->sheets().at(0xD7).is_png);
+  EXPECT_EQ(source->sheets().at(0xD7).png_palette, custom_palette);
+  EXPECT_FALSE(source->sheets().at(0xB3).is_global);
+  EXPECT_FALSE(source->sheets().at(0xB3).is_png);
+
+  auto edited_png = pixels;
+  edited_png[0] = 7;
+  edited_png[129] = 4;
+  auto edited_txt = pixels;
+  edited_txt[1] = 6;
+  auto plan =
+      source->Prepare(project, {{0xD7, edited_png}, {0xB3, edited_txt}});
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  // Legacy sheets with identity=false keep base_sha256 and spec SHA1 unchanged.
+  EXPECT_EQ(plan->spec, spec_before);
+  EXPECT_EQ(plan->sha1, project.graphics_sheets.source_spec_sha1);
+
+  auto candidate = project;
+  candidate.graphics_sheets.source_spec_sha1 = plan->sha1;
+  auto saved = candidate.SaveWithSourceArtifacts(
+      plan->updates, [&]() { return GfxSheetSource::Load(candidate).status(); },
+      plan->descriptor);
+  ASSERT_TRUE(saved.ok()) << saved.status();
+  project = std::move(candidate);
+  source->Commit(std::move(*plan), *saved);
+
+  // Base ROM bytes and base_sha256 remain untouched.
+  EXPECT_EQ(Read(dummy_rom_path), dummy_rom_bytes);
+  const auto spec_after = Json::parse(Read(Spec()));
+  EXPECT_EQ(spec_after["sheets"][2]["base_sha256"], std::string(64, 'a'));
+  EXPECT_EQ(spec_after["sheets"][3]["base_sha256"], std::string(64, 'a'));
+
+  auto reopened = GfxSheetSource::Load(project);
+  ASSERT_TRUE(reopened.ok()) << reopened.status();
+  EXPECT_EQ(reopened->sheets().at(0xD7).pixels, edited_png);
+  EXPECT_EQ(reopened->sheets().at(0xD7).png_palette, custom_palette);
+  EXPECT_EQ(reopened->sheets().at(0xB3).pixels, edited_txt);
+}
+
+TEST_F(GfxSheetSourceTest,
+       LegacyIdentityTrueFlipsToFalseOnEditWithoutChangingBaseSha256) {
+  spec["sheets"][3]["identity"] = true;  // sprite_sheet 0x40 -> global 0xB3
+  Bind();
+  auto source = GfxSheetSource::Load(project);
+  ASSERT_TRUE(source.ok()) << source.status();
+  auto edited = pixels;
+  edited[10] = 5;
+  auto plan = source->Prepare(project, {{0xB3, edited}});
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  const auto updated_spec = Json::parse(plan->spec);
+  EXPECT_EQ(updated_spec["sheets"][3]["identity"], false);
+  EXPECT_EQ(updated_spec["sheets"][3]["base_sha256"], std::string(64, 'a'));
+}
+
+TEST_F(GfxSheetSourceTest, GlobalSheetPngRoundTripsWithDecodedSha256) {
+  const std::vector<std::array<uint8_t, 4>> palette = {
+      {0, 0, 0, 0},         {16, 16, 16, 255},    {48, 80, 120, 255},
+      {80, 120, 180, 255},  {120, 160, 220, 255}, {160, 200, 240, 255},
+      {220, 220, 140, 255}, {255, 255, 255, 255}};
+  auto png = util::EncodeIndexedPng(128, 32, pixels, palette);
+  ASSERT_TRUE(png.ok());
+  const auto png_path = root / "Data/graphics/df-sheet.png";
+  ASSERT_TRUE(util::WriteBinaryFile(png_path.string(), *png).ok());
+  spec["sheets"][0]["source"] = "df-sheet.png";
+  Bind();
+
+  auto source = GfxSheetSource::Load(project);
+  ASSERT_TRUE(source.ok()) << source.status();
+  ASSERT_TRUE(source->sheets().at(0xDF).is_png);
+  auto edited = pixels;
+  edited[42] = 6;
+  auto plan = source->Prepare(project, {{0xDF, edited}});
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  const auto planned_spec = Json::parse(plan->spec);
+  EXPECT_EQ(planned_spec["sheets"][0]["decoded_sha256"],
+            GfxSheetSource::DecodedSha256(edited));
+  auto candidate = project;
+  candidate.graphics_sheets.source_spec_sha1 = plan->sha1;
+  auto saved = candidate.SaveWithSourceArtifacts(
+      plan->updates, [&]() { return GfxSheetSource::Load(candidate).status(); },
+      plan->descriptor);
+  ASSERT_TRUE(saved.ok()) << saved.status();
+  auto reopened = GfxSheetSource::Load(candidate);
+  ASSERT_TRUE(reopened.ok()) << reopened.status();
+  EXPECT_EQ(reopened->sheets().at(0xDF).pixels, edited);
+  EXPECT_EQ(reopened->sheets().at(0xDF).png_palette, palette);
+}
+
+TEST_F(GfxSheetSourceTest, RejectsOutOfRangeAndWrongSizedPngSheets) {
+  // Index 8 exceeds 3bpp range 0..7.
+  auto bad_pixels = pixels;
+  bad_pixels[0] = 8;
+  auto bad_idx_png = util::EncodeIndexedPng(
+      128, 32, bad_pixels,
+      std::vector<std::array<uint8_t, 4>>(16, {10, 20, 30, 255}));
+  ASSERT_TRUE(bad_idx_png.ok());
+  ASSERT_TRUE(
+      util::WriteBinaryFile((root / "Data/graphics/legacy-100.png").string(),
+                            *bad_idx_png)
+          .ok());
+  EXPECT_FALSE(GfxSheetSource::Load(project).ok());
+
+  // Wrong dimensions (64x32 instead of 128x32).
+  auto bad_size_png = util::EncodeIndexedPng(
+      64, 32, std::vector<uint8_t>(64 * 32, 0),
+      std::vector<std::array<uint8_t, 4>>(8, {0, 0, 0, 255}));
+  ASSERT_TRUE(bad_size_png.ok());
+  ASSERT_TRUE(
+      util::WriteBinaryFile((root / "Data/graphics/legacy-100.png").string(),
+                            *bad_size_png)
+          .ok());
+  EXPECT_FALSE(GfxSheetSource::Load(project).ok());
+}
+
 }  // namespace
 }  // namespace yaze::core

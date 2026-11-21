@@ -1,5 +1,9 @@
 #include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 
+#include <algorithm>
+#include <filesystem>
+
+#include "absl/strings/str_format.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_scratch_storage.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
@@ -8,6 +12,7 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/file_util.h"
@@ -130,6 +135,85 @@ GraphicsScratchAsset* GraphicsScratchView::Selected() {
   return nullptr;
 }
 
+const GraphicsScratchAsset* GraphicsScratchView::Selected() const {
+  for (const auto& asset : library_.assets)
+    if (asset.id == selected_id_)
+      return &asset;
+  return nullptr;
+}
+
+const GraphicsScratchView::CustomSheetBinding* GraphicsScratchView::BindingFor(
+    uint64_t asset_id) const {
+  const auto it = custom_bindings_.find(asset_id);
+  return it == custom_bindings_.end() ? nullptr : &it->second;
+}
+
+const GraphicsScratchView::CustomSheetBinding*
+GraphicsScratchView::SelectedBinding() const {
+  const auto* asset = Selected();
+  return asset ? BindingFor(asset->id) : nullptr;
+}
+
+bool GraphicsScratchView::IsColorAllowedForSelected(int index) const {
+  const auto* asset = Selected();
+  if (!asset) {
+    return false;
+  }
+  if (index < 0 || index >= (1 << asset->bpp)) {
+    return false;
+  }
+  const auto* binding = BindingFor(asset->id);
+  if (!binding) {
+    return true;
+  }
+  return core::IsCustomGfxIndexAllowed(binding->allowed_index_mask, index);
+}
+
+void GraphicsScratchView::EnsureSelectedColorAllowed(
+    const GraphicsScratchAsset& asset) {
+  const int max_colors = 1 << asset.bpp;
+  color_ = std::clamp(color_, 0, max_colors - 1);
+  if (IsColorAllowedForSelected(color_)) {
+    return;
+  }
+  for (int i = 1; i < max_colors; ++i) {
+    if (IsColorAllowedForSelected(i)) {
+      color_ = i;
+      return;
+    }
+  }
+  if (IsColorAllowedForSelected(0)) {
+    color_ = 0;
+  }
+}
+
+absl::Status GraphicsScratchView::PaintSelectedPixel(int x, int y,
+                                                     int color_index) {
+  auto* asset = Selected();
+  if (!asset) {
+    return absl::FailedPreconditionError("No scratch asset selected");
+  }
+  if (x < 0 || x >= 128 || y < 0 || y >= 32) {
+    return absl::OutOfRangeError("Scratch pixel coordinate out of range");
+  }
+  if (color_index < 0 || color_index >= (1 << asset->bpp)) {
+    return absl::InvalidArgumentError("Color index exceeds asset bit depth");
+  }
+  if (!IsColorAllowedForSelected(color_index)) {
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Palette index %d is forbidden by this asset's "
+                        "palette guardrail",
+                        color_index));
+  }
+  auto& pixel = asset->pixels[static_cast<size_t>(y) * 128 + x];
+  if (pixel == static_cast<uint8_t>(color_index)) {
+    return absl::OkStatus();
+  }
+  auto before = library_;
+  pixel = static_cast<uint8_t>(color_index);
+  return Record(std::move(before));
+}
+
 absl::Status GraphicsScratchView::Record(GraphicsScratchLibrary before) {
   dirty_ = true;
   history_->Push(
@@ -218,6 +302,118 @@ absl::Status GraphicsScratchView::ImportBin(const std::string& path, int bpp,
   return Record(std::move(before));
 }
 
+absl::Status GraphicsScratchView::OpenCustomSheetPage(
+    const core::CustomGfxManifest& manifest, const core::CustomGfxAsset& asset,
+    size_t page_index) {
+  RETURN_IF_ERROR(PrepareCommand());
+  if (!load_ok_)
+    return absl::FailedPreconditionError("Scratch library could not be loaded");
+  if (page_index >= asset.pages.size())
+    return absl::OutOfRangeError("Custom sheet page index out of range");
+  const auto& page = asset.pages[page_index];
+  ASSIGN_OR_RETURN(
+      const auto bin_path,
+      core::ResolveCustomGfxAssetPath(std::filesystem::path(manifest.code_root),
+                                      asset.yaze_4bpp_bin));
+  ASSIGN_OR_RETURN(const std::string sync_cmd,
+                   core::BuildCustomGfxSyncCommand(manifest, asset));
+
+  std::optional<std::array<uint16_t, 16>> loaded_palette;
+  const bool has_palette_config =
+      !asset.yaze_pal.empty() ||
+      (!page.palette_key.empty() && page.palette_key != "primary" &&
+       asset.companion_pals.contains(page.palette_key));
+  if (has_palette_config) {
+    ASSIGN_OR_RETURN(const auto pal_path,
+                     core::ResolveCustomGfxPalettePath(manifest, asset, page));
+    ASSIGN_OR_RETURN(loaded_palette, core::LoadBgr555PaletteFile(pal_path));
+  }
+
+  std::string display_name = absl::StrFormat("%s [%s]", asset.label, page.hex);
+  if (display_name.size() > 256) {
+    display_name.resize(256);
+  }
+  ASSIGN_OR_RETURN(auto imported,
+                   graphics_scratch_storage::ImportBin(
+                       bin_path.string(), asset.bpp,
+                       static_cast<size_t>(page.offset), display_name));
+  DefaultPalette(imported);
+  if (loaded_palette) {
+    imported.palette = *loaded_palette;
+  }
+
+  CustomSheetBinding binding;
+  binding.asset_id = asset.id;
+  binding.asset_label = asset.label;
+  binding.page_label = page.label;
+  binding.palette_label = asset.palette_label;
+  binding.bin_path = imported.source_path;
+  binding.page_offset = imported.source_offset;
+  binding.allowed_index_mask = asset.allowed_index_mask;
+  binding.sync_command = sync_cmd;
+  binding.sync_working_dir = manifest.code_root;
+
+  // Reuse an existing scratch entry when it already matches the same on-disk
+  // chunk so browsing pages does not spam duplicate scratch entries.
+  for (auto& existing : library_.assets) {
+    if (existing.source_path == imported.source_path &&
+        existing.source_offset == imported.source_offset &&
+        existing.bpp == imported.bpp &&
+        existing.original_chunk == imported.original_chunk) {
+      selected_id_ = existing.id;
+      custom_bindings_[existing.id] = std::move(binding);
+      if (loaded_palette && existing.palette != *loaded_palette) {
+        auto before = library_;
+        existing.palette = *loaded_palette;
+        RETURN_IF_ERROR(Record(std::move(before)));
+      }
+      EnsureSelectedColorAllowed(existing);
+      return absl::OkStatus();
+    }
+  }
+
+  auto before = library_;
+  RETURN_IF_ERROR(library_.Add(std::move(imported)));
+  selected_id_ = library_.assets.back().id;
+  custom_bindings_[selected_id_] = std::move(binding);
+  EnsureSelectedColorAllowed(library_.assets.back());
+  return Record(std::move(before));
+}
+
+absl::Status GraphicsScratchView::SaveAndSyncSelected() {
+  RETURN_IF_ERROR(PrepareCommand());
+  const auto* asset = Selected();
+  if (!asset) {
+    return absl::FailedPreconditionError("Select a scratch asset first");
+  }
+  const auto* binding = BindingFor(asset->id);
+  if (!binding) {
+    return absl::FailedPreconditionError(
+        "Selected scratch asset is not linked to a custom graphics manifest "
+        "entry");
+  }
+  for (size_t i = 0; i < asset->pixels.size(); ++i) {
+    if (!core::IsCustomGfxIndexAllowed(binding->allowed_index_mask,
+                                       asset->pixels[i])) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Pixel (%zu, %zu) uses forbidden palette index %u; fix before "
+          "syncing",
+          i % 128, i / 128, static_cast<unsigned>(asset->pixels[i])));
+    }
+  }
+  if (sync_task_.GetSnapshot().running) {
+    return absl::FailedPreconditionError(
+        "A repository sync command is already running");
+  }
+  const std::string bin_path = binding->bin_path;
+  const std::string sync_cmd = binding->sync_command;
+  const std::string sync_dir = binding->sync_working_dir;
+  const std::string label = binding->asset_label;
+  RETURN_IF_ERROR(ExportBin(bin_path));
+  sync_asset_label_ = label;
+  return sync_task_.Start(sync_cmd, sync_dir);
+}
+
 absl::Status GraphicsScratchView::ApplyToSheet() {
   RETURN_IF_ERROR(PrepareCommand());
   const auto* asset = Selected();
@@ -285,6 +481,19 @@ absl::Status GraphicsScratchView::SwapColorIds(
     return absl::OkStatus();
   auto next = library_;
   RETURN_IF_ERROR(ApplyScratchColorIdPlan(next, plan));
+  for (const auto& candidate : next.assets) {
+    const auto* binding = BindingFor(candidate.id);
+    if (!binding) {
+      continue;
+    }
+    for (uint8_t pixel : candidate.pixels) {
+      if (!core::IsCustomGfxIndexAllowed(binding->allowed_index_mask, pixel)) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "Color ID swap would write forbidden palette index %u into %s",
+            static_cast<unsigned>(pixel), binding->asset_id));
+      }
+    }
+  }
   auto before = std::move(library_);
   library_ = std::move(next);
   return Record(std::move(before));
@@ -331,11 +540,143 @@ void GraphicsScratchView::DrawColorIdSwap(
   }
 }
 
+void GraphicsScratchView::DrawCustomSheetControls(
+    const GraphicsScratchAsset& asset) {
+  const auto* binding = BindingFor(asset.id);
+  const auto snapshot = sync_task_.GetSnapshot();
+  if (!binding && !snapshot.started) {
+    return;
+  }
+  ImGui::Separator();
+  if (binding) {
+    ImGui::TextColored(gui::GetInfoColor(), ICON_MD_PALETTE " Custom Sheet: %s",
+                       binding->asset_label.c_str());
+    if (!binding->page_label.empty()) {
+      ImGui::TextDisabled("Page 0x%04llX: %s",
+                          static_cast<unsigned long long>(binding->page_offset),
+                          binding->page_label.c_str());
+    }
+    if (!binding->palette_label.empty()) {
+      ImGui::TextDisabled("Palette: %s", binding->palette_label.c_str());
+    }
+    {
+      gui::DisabledScope disabled_sync(stroke_.has_value() || snapshot.running);
+      if (ImGui::Button(ICON_MD_SYNC " Save & Sync to Repo")) {
+        SetStatus(SaveAndSyncSelected());
+      }
+      HOVER_HINT(
+          "Atomically write this page back to its .bin file and run the "
+          "configured repository sync command");
+    }
+    if (snapshot.running) {
+      ImGui::SameLine();
+      if (ImGui::Button(ICON_MD_STOP " Cancel Sync")) {
+        sync_task_.Cancel();
+      }
+    }
+  }
+  if (snapshot.started) {
+    if (snapshot.running) {
+      ImGui::TextColored(gui::GetInfoColor(), "Syncing %s...",
+                         sync_asset_label_.c_str());
+    } else if (snapshot.finished && snapshot.status.ok() &&
+               snapshot.exit_code == 0) {
+      ImGui::TextColored(gui::GetSuccessColor(),
+                         ICON_MD_CHECK_CIRCLE " Sync succeeded (%s, exit 0)",
+                         sync_asset_label_.c_str());
+    } else if (snapshot.finished) {
+      const std::string err_msg(snapshot.status.message());
+      ImGui::TextColored(
+          gui::GetErrorColor(), ICON_MD_ERROR " Sync failed (%s, exit %d): %s",
+          sync_asset_label_.c_str(), snapshot.exit_code, err_msg.c_str());
+    }
+    if (!snapshot.output.empty()) {
+      if (ImGui::TreeNode("Sync Log")) {
+        ImGui::BeginChild("##ScratchSyncLog", ImVec2(0, 120),
+                          ImGuiChildFlags_Borders);
+        ImGui::TextUnformatted(snapshot.output.c_str());
+        ImGui::EndChild();
+        ImGui::TreePop();
+      }
+    }
+  }
+}
+
 void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
   gui::AutoWidgetScope scratch_scope("Graphics/Scratch");
+  EnsureSelectedColorAllowed(asset);
+  const auto* binding = BindingFor(asset.id);
+  const int color_count = 1 << asset.bpp;
+  const uint16_t depth_mask = core::CustomGfxFullIndexMask(asset.bpp);
+
+  ImGui::SetNextItemWidth(160.0f);
   ImGui::SliderFloat("Zoom", &zoom_, 2, 8, "%.0fx");
-  color_ = std::clamp(color_, 0, (1 << asset.bpp) - 1);
-  ImGui::SliderInt("Color", &color_, 0, (1 << asset.bpp) - 1);
+  ImGui::SameLine();
+  ImGui::Checkbox("8x8 Grid", &show_grid_8x8_);
+  ImGui::SameLine();
+  ImGui::Checkbox("16x16 Grid", &show_grid_16x16_);
+
+  // Interactive SNES palette swatch strip with forbidden-index guardrail.
+  if (binding && (binding->allowed_index_mask & depth_mask) != depth_mask) {
+    const std::string summary =
+        core::FormatAllowedIndexSummary(binding->allowed_index_mask, asset.bpp);
+    ImGui::TextColored(gui::GetWarningColor(),
+                       ICON_MD_LOCK
+                       " Allowed indices: %s (other indices locked)",
+                       summary.c_str());
+  }
+  const float swatch_size = 22.0f;
+  for (int i = 0; i < color_count; ++i) {
+    if (i > 0) {
+      ImGui::SameLine(0.0f, 3.0f);
+    }
+    const bool allowed = !binding || core::IsCustomGfxIndexAllowed(
+                                         binding->allowed_index_mask, i);
+    const uint16_t c = asset.palette[i];
+    const float r = static_cast<float>(c & 31) / 31.0f;
+    const float g = static_cast<float>((c >> 5) & 31) / 31.0f;
+    const float b = static_cast<float>((c >> 10) & 31) / 31.0f;
+    const ImVec4 swatch_col(r, g, b, allowed ? 1.0f : 0.35f);
+
+    gui::IdScope swatch_id(i);
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const bool clicked =
+        ImGui::InvisibleButton("##Swatch", ImVec2(swatch_size, swatch_size));
+    auto* dl = ImGui::GetWindowDrawList();
+    const ImVec2 end(pos.x + swatch_size, pos.y + swatch_size);
+    dl->AddRectFilled(pos, end, ImGui::ColorConvertFloat4ToU32(swatch_col),
+                      2.0f);
+    if (!allowed) {
+      dl->AddLine(pos, end, IM_COL32(220, 50, 50, 230), 2.0f);
+      dl->AddRect(pos, end, IM_COL32(180, 60, 60, 200), 2.0f);
+    } else if (color_ == i) {
+      dl->AddRect(pos, end, IM_COL32(255, 255, 255, 255), 2.0f, 2.5f);
+    } else {
+      dl->AddRect(pos, end, IM_COL32(90, 90, 90, 200), 2.0f);
+    }
+    const std::string idx_text = absl::StrFormat("%X", i);
+    const float luma = 0.299f * r + 0.587f * g + 0.114f * b;
+    dl->AddText(
+        ImVec2(pos.x + 6.0f, pos.y + 4.0f),
+        luma > 0.55f ? IM_COL32(15, 15, 15, 235) : IM_COL32(245, 245, 245, 235),
+        idx_text.c_str());
+    if (clicked && allowed) {
+      color_ = i;
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::BeginTooltip();
+      ImGui::Text("Index %d (0x%X) | BGR555 $%04X", i, i, c);
+      if (i == 0) {
+        ImGui::TextDisabled("Transparent / backdrop");
+      }
+      if (!allowed) {
+        ImGui::TextColored(gui::GetErrorColor(),
+                           "Forbidden by palette guardrail (locked)");
+      }
+      ImGui::EndTooltip();
+    }
+  }
+
   ImGui::BeginChild("ScratchPixels", ImVec2(0, 32 * zoom_ + 24),
                     ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
   const auto origin = ImGui::GetCursorScreenPos();
@@ -359,22 +700,78 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
           color);
     }
   }
+  if (show_grid_8x8_) {
+    const ImU32 grid8_col = IM_COL32(255, 255, 255, 45);
+    for (int x = 8; x < 128; x += 8) {
+      if (show_grid_16x16_ && (x % 16 == 0)) {
+        continue;
+      }
+      const float px = origin.x + x * zoom_;
+      draw->AddLine(ImVec2(px, origin.y), ImVec2(px, origin.y + 32 * zoom_),
+                    grid8_col, 1.0f);
+    }
+    for (int y = 8; y < 32; y += 8) {
+      if (show_grid_16x16_ && (y % 16 == 0)) {
+        continue;
+      }
+      const float py = origin.y + y * zoom_;
+      draw->AddLine(ImVec2(origin.x, py), ImVec2(origin.x + 128 * zoom_, py),
+                    grid8_col, 1.0f);
+    }
+  }
+  if (show_grid_16x16_) {
+    const ImU32 grid16_col = IM_COL32(255, 255, 255, 115);
+    for (int x = 16; x < 128; x += 16) {
+      const float px = origin.x + x * zoom_;
+      draw->AddLine(ImVec2(px, origin.y), ImVec2(px, origin.y + 32 * zoom_),
+                    grid16_col, 1.5f);
+    }
+    const float mid_y = origin.y + 16 * zoom_;
+    draw->AddLine(ImVec2(origin.x, mid_y),
+                  ImVec2(origin.x + 128 * zoom_, mid_y), grid16_col, 1.5f);
+  }
+  int hovered_x = -1;
+  int hovered_y = -1;
+  int hovered_idx = -1;
   if (ImGui::IsItemHovered()) {
     const auto mouse = ImGui::GetMousePos();
     const int x = static_cast<int>((mouse.x - origin.x) / zoom_);
     const int y = static_cast<int>((mouse.y - origin.y) / zoom_);
     if (x >= 0 && x < 128 && y >= 0 && y < 32) {
+      hovered_x = x;
+      hovered_y = y;
       auto& pixel = asset.pixels[y * 128 + x];
-      if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
-        color_ = pixel;
+      hovered_idx = pixel;
+      if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        if (!binding ||
+            core::IsCustomGfxIndexAllowed(binding->allowed_index_mask, pixel)) {
+          color_ = pixel;
+        } else {
+          SetStatus(absl::FailedPreconditionError(
+              absl::StrFormat("Palette index %u is locked by guardrail",
+                              static_cast<unsigned>(pixel))));
+        }
+      }
       if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && pixel != color_) {
-        if (!stroke_)
-          stroke_ = library_;
-        pixel = color_;
+        if (!binding || core::IsCustomGfxIndexAllowed(
+                            binding->allowed_index_mask, color_)) {
+          if (!stroke_)
+            stroke_ = library_;
+          pixel = static_cast<uint8_t>(color_);
+        } else {
+          SetStatus(absl::FailedPreconditionError(absl::StrFormat(
+              "Palette index %d is forbidden by guardrail", color_)));
+        }
       }
     }
   }
   ImGui::EndChild();
+  if (hovered_x >= 0) {
+    const int tile_idx = (hovered_y / 8) * 16 + (hovered_x / 8);
+    ImGui::TextDisabled("Cursor: (%d, %d) | Tile 0x%02X | Index %d (0x%X)",
+                        hovered_x, hovered_y, tile_idx, hovered_idx,
+                        hovered_idx);
+  }
 }
 
 void GraphicsScratchView::DrawAssociatedPreview() {
@@ -564,6 +961,7 @@ void GraphicsScratchView::Draw(bool* p_open) {
     if (ImGui::Button("Save scratch library"))
       SetStatus(Flush());
   }
+  DrawCustomSheetControls(*asset);
   DrawColorIdSwap(*asset);
   // Swapping replaces the library; reacquire the selection before painting.
   asset = Selected();

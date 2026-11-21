@@ -1,6 +1,7 @@
 #ifndef YAZE_CORE_GFX_SHEET_SOURCE_H_
 #define YAZE_CORE_GFX_SHEET_SOURCE_H_
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -29,6 +30,17 @@ class GfxSheetSource {
     // dedicated global source sheet. Absent preserves legacy global-table
     // behavior for that sheet.
     std::optional<std::vector<uint8_t>> collision_attributes;
+    // True for expanded global_sheet entries ($DF..$FE); false for legacy
+    // sprite_sheet overrides ($0C..$66 -> global ID $7F..$D9).
+    bool is_global = true;
+    // True when the backing file is an indexed 128x32 3bpp PNG instead of text.
+    bool is_png = false;
+    // Preserved PLTE+tRNS palette entries from the source PNG.
+    std::vector<std::array<uint8_t, 4>> png_palette;
+  };
+  struct DecodedPngSheet {
+    std::vector<uint8_t> pixels;
+    std::vector<std::array<uint8_t, 4>> palette;
   };
   struct Plan {
     std::string descriptor;
@@ -54,6 +66,10 @@ class GfxSheetSource {
   static absl::StatusOr<std::vector<uint8_t>> DecodeText(
       const std::string& text);
   static std::string EncodeText(const std::vector<uint8_t>& pixels);
+  static absl::StatusOr<DecodedPngSheet> DecodePng(const std::string& bytes);
+  static absl::StatusOr<std::string> EncodePng(
+      const std::vector<uint8_t>& pixels,
+      const std::vector<std::array<uint8_t, 4>>& palette);
   static std::string SpecSha1(const std::string& bytes);
   static std::string DecodedSha256(const std::vector<uint8_t>& pixels);
 

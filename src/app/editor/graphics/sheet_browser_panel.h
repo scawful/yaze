@@ -17,6 +17,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/icons.h"
+#include "core/custom_gfx_manifest.h"
 #include "zelda3/gfx_sheet_inventory.h"
 
 namespace yaze {
@@ -128,7 +129,26 @@ class SheetBrowserPanel : public WindowContent {
     shared_sheet_query_ = std::move(query);
   }
 
+  using CustomSheetPageOpener = std::function<absl::Status(
+      const core::CustomGfxManifest&, const core::CustomGfxAsset&, size_t)>;
+  /**
+   * @brief Opens a custom manifest page in the scratch pixel editor with its
+   * associated BGR555 palette and sync binding.
+   */
+  void SetCustomSheetPageOpener(CustomSheetPageOpener opener) {
+    custom_sheet_opener_ = std::move(opener);
+  }
+
  private:
+  enum class SheetRangeFilter {
+    kAll = 0,
+    kSourceBacked = 1,
+    kExpandedSource = 2,
+  };
+
+  bool IsSourceBackedSheet(int sheet_id) const;
+  void RefreshCustomManifest();
+  void DrawCustomSheetsTab();
   /**
    * @brief Draw the search/filter bar
    */
@@ -165,6 +185,7 @@ class SheetBrowserPanel : public WindowContent {
   int filter_min_ = 0;
   int filter_max_ = gfx::kGraphicsSheetCapacity - 1;
   bool show_only_modified_ = false;
+  SheetRangeFilter range_filter_ = SheetRangeFilter::kAll;
 
   // Grid layout
   float thumbnail_scale_ = 2.0f;
@@ -218,6 +239,17 @@ class SheetBrowserPanel : public WindowContent {
   std::vector<GraphicsSavePlanEntry> save_plan_;
   std::string save_plan_error_;
   std::set<uint16_t> save_plan_sheets_;  // the dirty set the plan describes
+
+  // Custom planar graphics manifest browser (Custom Sheets tab).
+  std::optional<core::CustomGfxManifest> custom_manifest_;
+  std::string custom_manifest_error_;
+  std::string custom_manifest_key_;
+  bool custom_manifest_loaded_ = false;
+  std::string custom_search_;
+  int custom_category_index_ = 0;
+  std::string custom_status_;
+  bool custom_status_is_error_ = false;
+  CustomSheetPageOpener custom_sheet_opener_;
 };
 
 }  // namespace editor

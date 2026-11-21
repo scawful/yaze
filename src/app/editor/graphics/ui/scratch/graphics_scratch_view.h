@@ -13,8 +13,10 @@
 #include "app/editor/graphics/scratch_color_id_command.h"
 #include "app/editor/registry/undo_manager.h"
 #include "app/editor/system/editor_panel.h"
+#include "app/editor/system/session/background_command_task.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/icons.h"
+#include "core/custom_gfx_manifest.h"
 
 namespace yaze::editor {
 
@@ -44,10 +46,39 @@ class GraphicsScratchView : public WindowContent {
   bool HasActiveStroke() const { return stroke_.has_value(); }
   absl::Status Flush();
   void FinishGesture();
+  // Runtime-only link between a scratch asset and a custom graphics manifest
+  // entry (not persisted into the strict v1 scratch library JSON schema).
+  struct CustomSheetBinding {
+    std::string asset_id;
+    std::string asset_label;
+    std::string page_label;
+    std::string palette_label;
+    std::string bin_path;
+    uint64_t page_offset = 0;
+    uint16_t allowed_index_mask = 0xFFFF;
+    std::string sync_command;
+    std::string sync_working_dir;
+  };
+
   // These commands are shared by the toolbar and future source navigation.
   absl::Status CaptureSheet();
   absl::Status ImportBin(const std::string& path, int bpp, size_t offset,
                          const gfx::SnesPalette& palette = {});
+  // Imports (or selects) a custom manifest page, loads its companion BGR555
+  // palette, applies index guardrails, and binds its repo sync command.
+  absl::Status OpenCustomSheetPage(const core::CustomGfxManifest& manifest,
+                                   const core::CustomGfxAsset& asset,
+                                   size_t page_index);
+  // Exports the bound page back to its `.bin` container atomically and runs
+  // the asset's sync command asynchronously via BackgroundCommandTask.
+  absl::Status SaveAndSyncSelected();
+  BackgroundCommandTask::Snapshot GetSyncSnapshot() const {
+    return sync_task_.GetSnapshot();
+  }
+  absl::Status WaitForSync() { return sync_task_.Wait(); }
+  const CustomSheetBinding* SelectedBinding() const;
+  bool IsColorAllowedForSelected(int index) const;
+  absl::Status PaintSelectedPixel(int x, int y, int color_index);
   absl::Status ApplyToSheet();
   absl::Status ExportBin(const std::string& path);
   // One Undo step covers every affected asset; a no-op adds no history.
@@ -73,9 +104,13 @@ class GraphicsScratchView : public WindowContent {
   void RefreshPublishedBaselines();
   void SetStatus(absl::Status status);
   void DrawPixels(GraphicsScratchAsset& asset);
+  void DrawCustomSheetControls(const GraphicsScratchAsset& asset);
   void DrawColorIdSwap(const GraphicsScratchAsset& selected);
   void DrawAssociatedPreview();
   GraphicsScratchAsset* Selected();
+  const GraphicsScratchAsset* Selected() const;
+  const CustomSheetBinding* BindingFor(uint64_t asset_id) const;
+  void EnsureSelectedColorAllowed(const GraphicsScratchAsset& asset);
   GraphicsEditorState* state_;
   UndoManager* history_;
   GraphicsScratchLibrary library_;
@@ -96,6 +131,11 @@ class GraphicsScratchView : public WindowContent {
   int swap_to_id_ = 2;
   bool swap_all_at_depth_ = false;
   float zoom_ = 4;
+  bool show_grid_8x8_ = true;
+  bool show_grid_16x16_ = true;
+  std::map<uint64_t, CustomSheetBinding> custom_bindings_;
+  BackgroundCommandTask sync_task_;
+  std::string sync_asset_label_;
   std::function<absl::Status(uint16_t)> apply_validator_;
   std::function<absl::Status(const std::string&)> export_validator_;
   ScratchPreviewCallback preview_callback_;
