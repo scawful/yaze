@@ -6,15 +6,26 @@
 
 #include "absl/status/statusor.h"
 #include "cli/service/resources/command_handler.h"
+#include "nlohmann/json.hpp"
 #include "zelda3/overworld/graphics_preview.h"
 
 namespace yaze {
+namespace core {
+class GfxSheetSource;
+}  // namespace core
 namespace zelda3 {
 struct GameData;
 class OverworldMap;
 }  // namespace zelda3
 namespace cli {
 namespace handlers {
+
+// Builds the `native_source.graphics_source` provenance JSON for a bound
+// graphics source, emitting only expanded `global_sheet` ($DF..$FE) rows
+// outside the ROM's legacy pointer table (omitting legacy `sprite_sheet`
+// overrides).
+nlohmann::json BuildNativeSourceGraphicsProvenance(
+    const std::string& spec_rel_path, const core::GfxSheetSource& source);
 
 // The native-source exporter's graphics inputs: the ROM's sheet layout and,
 // with a project, its selected graphics source after its identity checks.

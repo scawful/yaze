@@ -26,6 +26,7 @@
 #include "oracle_rom_fixture.h"
 #include "rom/rom.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
+#include "util/indexed_png.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/lyra_terrain_source.h"
 #include "zelda3/overworld/overworld.h"
@@ -843,6 +844,118 @@ TEST(OverworldRenderNativeSourceTest,
     EXPECT_THAT(std::string(status.message()),
                 ::testing::HasSubstr("SHA256 mismatch"));
   }
+}
+
+TEST(OverworldRenderSourceTest,
+     NativeSourceGraphicsProvenanceOmitsLegacySpriteSheets) {
+  namespace fs = std::filesystem;
+  const auto root =
+      fs::temp_directory_path() /
+      ("yaze-ow-provenance-global-only-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(root / "Data/graphics");
+  fs::create_directories(root / "Util");
+  const absl::Cleanup cleanup = [&] {
+    std::error_code ec;
+    fs::remove_all(root, ec);
+  };
+
+  auto write_text = [](const fs::path& path, const std::string& content) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(content.data(), content.size());
+    ASSERT_TRUE(out.good());
+  };
+
+  std::vector<uint8_t> legacy_png_pixels(4096, 1);
+  legacy_png_pixels[0] = 5;
+  std::vector<uint8_t> legacy_txt_pixels(4096, 2);
+  std::vector<uint8_t> df_pixels(4096, 3);
+  df_pixels[4] = 6;
+  std::vector<uint8_t> eb_pixels(4096, 4);
+  eb_pixels[7] = 7;
+
+  auto encoded_png = util::EncodeIndexedPng(
+      128, 32, legacy_png_pixels,
+      std::vector<std::array<uint8_t, 4>>(8, {16, 32, 48, 255}));
+  ASSERT_TRUE(encoded_png.ok()) << encoded_png.status();
+  ASSERT_TRUE(
+      util::WriteBinaryFile((root / "Data/graphics/legacy-100.png").string(),
+                            *encoded_png)
+          .ok());
+  write_text(root / "Data/graphics/legacy-64.txt",
+             core::GfxSheetSource::EncodeText(legacy_txt_pixels));
+  write_text(root / "Data/graphics/df.txt",
+             core::GfxSheetSource::EncodeText(df_pixels));
+  write_text(root / "Data/graphics/eb.txt",
+             core::GfxSheetSource::EncodeText(eb_pixels));
+  write_text(root / "Util/macros.asm", "!ENABLE_SKY_OVERWORLD_GRAPHICS = 1\n");
+
+  const nlohmann::json spec = {
+      {"schema_version", 2},
+      {"start", "0x40D000"},
+      {"capacity", "0x3000"},
+      {"encoding", "lz2"},
+      {"sheets",
+       nlohmann::json::array(
+           {{{"sprite_sheet", "0x64"},
+             {"source", "legacy-100.png"},
+             {"base_sha256", std::string(64, 'a')},
+             {"identity", false},
+             {"why", "Legacy PNG sprite override ($D7)"}},
+            {{"sprite_sheet", "0x40"},
+             {"source", "legacy-64.txt"},
+             {"base_sha256", std::string(64, 'b')},
+             {"identity", false},
+             {"why", "Legacy text sprite override ($B3)"}},
+            {{"global_sheet", "0xDF"},
+             {"source", "df.txt"},
+             {"decoded_sha256", core::GfxSheetSource::DecodedSha256(df_pixels)},
+             {"why", "Expanded unflagged global sheet"}},
+            {{"global_sheet", "0xEB"},
+             {"source", "eb.txt"},
+             {"decoded_sha256", core::GfxSheetSource::DecodedSha256(eb_pixels)},
+             {"flag", "ENABLE_SKY_OVERWORLD_GRAPHICS"},
+             {"why", "Expanded flagged global sheet"}}})}};
+  const std::string spec_text = spec.dump(2) + "\n";
+  write_text(root / "Data/graphics/source_sprite_sheets.json", spec_text);
+
+  project::YazeProject project;
+  project.filepath = (root / "provenance.yaze").string();
+  project.code_folder = root.string();
+  project.name = "Mixed legacy and global source fixture";
+  project.graphics_sheets.source_spec =
+      "Data/graphics/source_sprite_sheets.json";
+  project.graphics_sheets.source_spec_sha1 =
+      core::GfxSheetSource::SpecSha1(spec_text);
+  ASSERT_TRUE(project.Save().ok());
+
+  auto source = core::GfxSheetSource::Load(project);
+  ASSERT_TRUE(source.ok()) << source.status();
+  // Graphics editor loads both legacy sprite_sheet overrides and expanded globals.
+  ASSERT_TRUE(source->sheets().contains(0xB3));
+  ASSERT_TRUE(source->sheets().contains(0xD7));
+  ASSERT_TRUE(source->sheets().contains(0xDF));
+  ASSERT_TRUE(source->sheets().contains(0xEB));
+
+  const auto provenance = handlers::BuildNativeSourceGraphicsProvenance(
+      project.graphics_sheets.source_spec, *source);
+  EXPECT_EQ(provenance.at("spec"), "Data/graphics/source_sprite_sheets.json");
+  EXPECT_EQ(provenance.at("spec_sha1"), source->spec_sha1());
+
+  const auto df_sha = core::ComputeSourceArtifactSha256(
+      {reinterpret_cast<const char*>(df_pixels.data()), df_pixels.size()});
+  const auto eb_sha = core::ComputeSourceArtifactSha256(
+      {reinterpret_cast<const char*>(eb_pixels.data()), eb_pixels.size()});
+  EXPECT_EQ(provenance.at("sheets"),
+            nlohmann::json::array({{{"sheet_id", 0xDF},
+                                    {"source", "df.txt"},
+                                    {"flag", nullptr},
+                                    {"decoded_sheet_sha256", df_sha}},
+                                   {{"sheet_id", 0xEB},
+                                    {"source", "eb.txt"},
+                                    {"flag", "ENABLE_SKY_OVERWORLD_GRAPHICS"},
+                                    {"decoded_sheet_sha256", eb_sha}}}));
 }
 
 }  // namespace

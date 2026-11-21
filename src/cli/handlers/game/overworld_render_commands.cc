@@ -361,6 +361,51 @@ absl::Status AppendNativeImportPlan(Rom& rom,
 
 }  // namespace
 
+nlohmann::json BuildNativeSourceGraphicsProvenance(
+    const std::string& spec_rel_path, const core::GfxSheetSource& source) {
+  const auto hash = [](const uint8_t* data, size_t size) {
+    return core::ComputeSourceArtifactSha256(
+        {reinterpret_cast<const char*>(data), size});
+  };
+  const auto spec_dir = std::filesystem::path(source.spec_path()).parent_path();
+  auto sheets = nlohmann::json::array();
+  for (const auto& [id, sheet] : source.sheets()) {
+    // Legacy sprite_sheet overrides ($0C..$66 -> global $7F..$D9) live inside
+    // the vanilla pointer range; native-source provenance tracks only expanded
+    // global_sheet rows ($DF..$FE) supplied outside the legacy pointer table.
+    if (!sheet.is_global) {
+      continue;
+    }
+    nlohmann::json row = {
+        {"sheet_id", id},
+        {"source", std::filesystem::path(sheet.path)
+                       .lexically_relative(spec_dir)
+                       .generic_string()},
+        {"flag", sheet.flag.empty() ? nlohmann::json(nullptr)
+                                    : nlohmann::json(sheet.flag)},
+        {"decoded_sheet_sha256",
+         hash(sheet.pixels.data(), sheet.pixels.size())}};
+    if (sheet.collision_attributes.has_value()) {
+      const auto& raw = *sheet.collision_attributes;
+      std::string hex;
+      hex.resize(raw.size() * 2);
+      static constexpr char kDigits[] = "0123456789abcdef";
+      for (size_t i = 0; i < raw.size(); ++i) {
+        hex[i * 2] = kDigits[raw[i] >> 4];
+        hex[i * 2 + 1] = kDigits[raw[i] & 0x0F];
+      }
+      row["collision_attributes_hex"] = hex;
+      row["collision_attributes_sha256"] =
+          core::ComputeSourceArtifactSha256(std::string_view(
+              reinterpret_cast<const char*>(raw.data()), raw.size()));
+    }
+    sheets.push_back(std::move(row));
+  }
+  return {{"spec", spec_rel_path},
+          {"spec_sha1", source.spec_sha1()},
+          {"sheets", std::move(sheets)}};
+}
+
 absl::Status LoadNativeSourceGameData(Rom& rom,
                                       const project::YazeProject* project,
                                       zelda3::GameData& game_data) {
@@ -758,39 +803,8 @@ absl::Status OverworldExportNativeSourceCommandHandler::Execute(
   if (game_data.gfx_sheet_source) {
     // Source rows are not in this ROM's pointer table; name what supplied them.
     const auto& source = *game_data.gfx_sheet_source;
-    const auto spec_dir =
-        std::filesystem::path(source.spec_path()).parent_path();
-    auto sheets = nlohmann::json::array();
-    for (const auto& [id, sheet] : source.sheets()) {
-      nlohmann::json row = {
-          {"sheet_id", id},
-          {"source", std::filesystem::path(sheet.path)
-                         .lexically_relative(spec_dir)
-                         .generic_string()},
-          {"flag", sheet.flag.empty() ? nlohmann::json(nullptr)
-                                      : nlohmann::json(sheet.flag)},
-          {"decoded_sheet_sha256",
-           hash(sheet.pixels.data(), sheet.pixels.size())}};
-      if (sheet.collision_attributes.has_value()) {
-        const auto& raw = *sheet.collision_attributes;
-        std::string hex;
-        hex.resize(raw.size() * 2);
-        static constexpr char kDigits[] = "0123456789abcdef";
-        for (size_t i = 0; i < raw.size(); ++i) {
-          hex[i * 2] = kDigits[raw[i] >> 4];
-          hex[i * 2 + 1] = kDigits[raw[i] & 0x0F];
-        }
-        row["collision_attributes_hex"] = hex;
-        row["collision_attributes_sha256"] =
-            core::ComputeSourceArtifactSha256(std::string_view(
-                reinterpret_cast<const char*>(raw.data()), raw.size()));
-      }
-      sheets.push_back(std::move(row));
-    }
-    result["graphics_source"] = {
-        {"spec", project_->graphics_sheets.source_spec},
-        {"spec_sha1", source.spec_sha1()},
-        {"sheets", std::move(sheets)}};
+    result["graphics_source"] = BuildNativeSourceGraphicsProvenance(
+        project_->graphics_sheets.source_spec, source);
     RETURN_IF_ERROR(source.CheckBinding(*project_));
     RETURN_IF_ERROR(source.CheckDisk());
   }
