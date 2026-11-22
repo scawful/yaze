@@ -651,6 +651,8 @@ void Controller::DoRender() const {
 }
 
 void Controller::OnExit() {
+  editor_manager_.SaveProjectViewsOnExit();
+
 #if defined(YAZE_ENABLE_IMGUI_TEST_ENGINE) && YAZE_ENABLE_IMGUI_TEST_ENGINE && \
     !defined(YAZE_GUI_TEST_TARGET)
   // Stop the test engine while its bound ImGui context is still alive.

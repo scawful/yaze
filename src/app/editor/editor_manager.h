@@ -5,11 +5,13 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -531,6 +533,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
       LoadOptionsPrompt prompt = LoadOptionsPrompt::kAsk);
   // Main-thread semantic automation; returns JSON including actual identity.
   std::string ExecuteEditorControl(const std::string& request);
+  void SaveProjectViewsOnExit();
   absl::Status CreateNewProject(
       const std::string& template_name = "Basic ROM Hack");
   absl::Status CreateNewProjectFromRom(
@@ -608,6 +611,26 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
  private:
   absl::Status DrawRomSelector() = delete;  // Moved to UICoordinator
   void InitializeProposalWorkspace();
+  enum class ProjectViewPlacement { kDocked, kDetached };
+  struct ProjectView {
+    std::string kind;
+    int id = -1;
+    std::string panel;
+    std::string title;
+    ImGuiID dock_id = 0;
+    uintptr_t platform_window_id = 0;
+    bool visible = false;
+    bool detached = false;
+  };
+  absl::Status OpenProjectView(const std::string& kind, int id,
+                               ProjectViewPlacement placement, bool focus,
+                               bool restore = false);
+  std::vector<ProjectView> GetProjectViews();
+  void RestoreProjectViews();
+  // The descriptor is part of the key so a replacement project in an
+  // existing ROM session cannot inherit a different project's targets.
+  std::map<std::pair<size_t, std::string>, std::map<std::string, int>>
+      project_views_;
   // DrawContextSensitivePanelControl removed - card control moved to sidebar
 
   // Optional loading_handle for WASM progress tracking (0 = create new)

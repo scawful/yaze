@@ -1052,7 +1052,17 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
     }
 
     animator.ApplyPanelTransitionPre(prefixed_panel_id);
-    if (window.Begin(visibility_flag)) {
+    std::optional<gui::PanelWindow::NativePlacement> native_placement;
+    if (auto view = session_state_.project_views.find(prefixed_panel_id);
+        view != session_state_.project_views.end()) {
+      native_placement.emplace(gui::PanelWindow::NativePlacement{
+          view->second.pending_dock, view->second.focus,
+          view->second.cascade_slot});
+      view->second.pending_dock.reset();
+      view->second.focus = false;
+    }
+    if (window.Begin(visibility_flag,
+                     native_placement ? &*native_placement : nullptr)) {
       ImGuiErrorRecoveryState error_state{};
       ImGui::ErrorRecoveryStoreState(&error_state);
       panel->DrawWithLazyInit(visibility_flag);
@@ -1137,6 +1147,20 @@ bool WorkspaceWindowManager::OpenWindowFloating(
   }
   pending_float_window_ids_.insert(
       GetPrefixedWindowId(session_id, ResolveBaseWindowId(base_window_id)));
+  return true;
+}
+
+bool WorkspaceWindowManager::OpenProjectViewWindow(
+    size_t session_id, const std::string& panel_id,
+    std::optional<uint32_t> dock_id, bool focus, int cascade_slot) {
+  if (!OpenWindowImpl(session_id, panel_id)) {
+    return false;
+  }
+  const auto key = GetPrefixedWindowId(session_id, panel_id);
+  auto& view = session_state_.project_views[key];
+  view = {
+      .pending_dock = dock_id, .focus = focus, .cascade_slot = cascade_slot};
+  SetWindowPinnedImpl(session_id, panel_id, true);
   return true;
 }
 

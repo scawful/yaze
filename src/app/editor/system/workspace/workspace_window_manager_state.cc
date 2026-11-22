@@ -545,6 +545,7 @@ void WorkspaceWindowManager::UnregisterSessionPanels(size_t session_id) {
                                           prefixed_card_id);
     }
     pending_float_window_ids_.erase(prefixed_card_id);
+    session_state_.project_views.erase(prefixed_card_id);
     cards_.erase(prefixed_card_id);
     centralized_visibility_.erase(prefixed_card_id);
     pinned_panels_.erase(prefixed_card_id);

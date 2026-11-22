@@ -3204,6 +3204,10 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                                           "overworld.stencil.apply",
                                           "proposal.offer",
                                           "overworld.cells.read"};
+  if (ImGui::GetCurrentContext() &&
+      (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)) {
+    response["capabilities"]["commands"].push_back("workspace.view.open");
+  }
 #ifdef _WIN32
   const auto pid = _getpid();
 #else
@@ -3323,6 +3327,37 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                                 : RunCurrentProject();
         if (!status.ok()) {
           fail(422, std::string(status.message()));
+        }
+      }
+    } else if (command == "workspace.view.open") {
+      if (!expected_editor_matches(body.at("expected"))) {
+        fail(409, "View expected identity does not match the active editor");
+      } else if (HasPendingUnsavedSessionAction()) {
+        fail(409, "Finish the pending session action before opening a view");
+      } else {
+        const auto type = body.at("kind").get<std::string>();
+        const auto& id = body.at("id");
+        const auto placement = body.value("placement", std::string("docked"));
+        if (!id.is_number_integer() || id < 0 || id > 0xFFFF ||
+            (placement != "docked" && placement != "detached")) {
+          throw std::invalid_argument(
+              "View needs an unsigned 16-bit ID and docked or detached "
+              "placement");
+        }
+        const auto status = OpenProjectView(
+            type, id.get<int>(),
+            placement == "detached" ? ProjectViewPlacement::kDetached
+                                    : ProjectViewPlacement::kDocked,
+            body.value("focus", false));
+        if (!status.ok()) {
+          fail(absl::IsNotFound(status)             ? 404
+               : absl::IsInvalidArgument(status)    ? 400
+               : absl::IsFailedPrecondition(status) ? 409
+                                                    : 422,
+               std::string(status.message()));
+        } else {
+          response["requested_view"] = {
+              {"kind", type}, {"id", id}, {"placement", placement}};
         }
       }
     } else if (command == "project.rom.swap") {
@@ -3673,6 +3708,22 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         {"detail", std::string(attempt->process_status.message())}};
   }
   state["visible_panels"] = json::array();
+  state["workspace_views"] = json::array();
+  for (const auto& view : GetProjectViews()) {
+    const char* placement = !view.platform_window_id ? "pending"
+                            : view.detached          ? "detached"
+                            : view.dock_id           ? "docked"
+                                                     : "floating";
+    state["workspace_views"].push_back(
+        {{"kind", view.kind},
+         {"id", view.id},
+         {"panel", view.panel},
+         {"title", view.title},
+         {"visible", view.visible},
+         {"placement", placement},
+         {"dock_id", view.dock_id},
+         {"platform_window_id", view.platform_window_id}});
+  }
   for (const auto& id :
        window_manager_.GetWindowsInSession(GetCurrentSessionId())) {
     if (window_manager_.IsWindowOpen(id)) {

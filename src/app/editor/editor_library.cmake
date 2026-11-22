@@ -97,6 +97,7 @@ set(
   app/editor/editor_manager_frame.cc
   app/editor/editor_manager_project_io.cc
   app/editor/editor_manager_proposals.cc
+  app/editor/editor_manager_project_views.cc
   app/editor/editor_manager_sessions.cc
   app/editor/graphics/custom_gfx_preview_cache.cc
   app/editor/graphics/gfx_group_editor.cc

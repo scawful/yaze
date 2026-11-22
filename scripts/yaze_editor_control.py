@@ -6,6 +6,8 @@ Example:
   yaze_editor_control.py proposal-load /absolute/proposal.json
   yaze_editor_control.py panel-hide dungeon.object_tile_editor
   yaze_editor_control.py status > /absolute/expected-editor.json
+  yaze_editor_control.py workspace-view-open room 0xe8 --placement detached \
+    --expected-state /absolute/expected-editor.json
   yaze_editor_control.py project-rom-swap /absolute/candidate.sfc \
     --sha256 <candidate-sha256> --expected-state /absolute/expected-editor.json
   yaze_editor_control.py proposal-offer /absolute/draft.json \
@@ -51,14 +53,15 @@ MAX_ATTACHMENT_BYTES = 8 << 20
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def swap_request(path, sha256, expected_state):
-    """Use a caller-retained status receipt, never a freshly probed identity."""
-    def digest(value):
-        if not isinstance(value, str) or len(value) != 64 or any(
-                char not in "0123456789abcdef" for char in value):
-            raise ValueError("SHA256 must contain 64 lowercase hexadecimal characters")
-        return value
+def digest(value):
+    if not isinstance(value, str) or len(value) != 64 or any(
+            char not in "0123456789abcdef" for char in value):
+        raise ValueError("SHA256 must contain 64 lowercase hexadecimal characters")
+    return value
 
+
+def read_expected_identity(expected_state):
+    """Use a caller-retained status receipt, never a freshly probed identity."""
     receipt = json.loads(expected_state.expanduser().read_text())
     if (not isinstance(receipt, dict) or receipt.get("protocol") != PROTOCOL or
             receipt.get("status") != "ok" or not isinstance(receipt.get("state"), dict)):
@@ -75,8 +78,13 @@ def swap_request(path, sha256, expected_state):
         if not isinstance(value, str) or "\0" in value or not Path(value).is_absolute():
             raise ValueError(f"Expected state has no absolute {key}")
     digest(expected["rom_sha256"])
+    return expected
+
+
+def swap_request(path, sha256, expected_state):
     return {"command": "project.rom.swap", "path": str(path.expanduser().resolve()),
-            "candidate_sha256": digest(sha256), "expected": expected}
+            "candidate_sha256": digest(sha256),
+            "expected": read_expected_identity(expected_state)}
 
 
 def proposal_draft(path):
@@ -407,6 +415,15 @@ def main():
                       help="Saved status JSON containing the expected editor identity")
     room = sub.add_parser("dungeon-select")
     room.add_argument("room", type=lambda value: int(value, 0))
+    view = sub.add_parser("workspace-view-open",
+                          help="Open a map, room, or sheet in the active project")
+    view.add_argument("kind", choices=("map", "room", "sheet"))
+    view.add_argument("id", type=lambda value: int(value, 0))
+    view.add_argument("--placement", choices=("docked", "detached"), default="docked")
+    view.add_argument("--focus", action="store_true",
+                      help="Focus the view after opening it")
+    view.add_argument("--expected-state", type=Path, required=True,
+                      help="Saved status JSON containing the expected editor identity")
     proposal = sub.add_parser("proposal-load")
     proposal.add_argument("path", type=Path)
     offer = sub.add_parser("proposal-offer",
@@ -430,6 +447,8 @@ def main():
             return 0
         swap_body = (swap_request(args.path, args.sha256, args.expected_state)
                      if args.action == "project-rom-swap" else None)
+        view_identity = (read_expected_identity(args.expected_state)
+                         if args.action == "workspace-view-open" else None)
         draft = (proposal_draft(args.path)
                  if args.action == "proposal-offer" else None)
         status = connect(args.port, args.launch, args.executable)
@@ -439,6 +458,15 @@ def main():
         if swap_body and "project.rom.swap" not in status.get(
                 "capabilities", {}).get("commands", []):
             raise RuntimeError("This editor does not support guarded project.rom.swap")
+        if args.action == "workspace-view-open":
+            if "workspace.view.open" not in status.get("capabilities", {}).get("commands", []):
+                raise RuntimeError("This editor does not support native workspace views")
+            result = command(args.port, {"command": "workspace.view.open",
+                                         "kind": args.kind, "id": args.id,
+                                         "placement": args.placement, "focus": args.focus,
+                                         "expected": view_identity})
+            print(json.dumps(result, indent=2))
+            return 0 if result.get("status") == "ok" else 1
         if args.action == "proposal-offer":
             commands = status.get("capabilities", {}).get("commands", [])
             if not {"overworld.cells.read", "proposal.offer"} <= set(commands):

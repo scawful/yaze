@@ -171,8 +171,14 @@ class PanelWindow {
   /** Next Begin() clears docking so the window opens floating. */
   void RequestForceUndock() { force_undock_ = true; }
 
+  struct NativePlacement {
+    std::optional<ImGuiID> dock_id;
+    bool focus = false;
+    int cascade_slot = 0;
+  };
   // Begin drawing the panel
-  bool Begin(bool* p_open = nullptr);
+  bool Begin(bool* p_open = nullptr,
+             const NativePlacement* native_placement = nullptr);
 
   // End drawing
   void End();

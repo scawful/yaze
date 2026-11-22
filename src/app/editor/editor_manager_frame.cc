@@ -532,6 +532,7 @@ void EditorManager::DrawInterface() {
   }
 
   // Central workspace window drawing
+  RestoreProjectViews();
   window_manager_.DrawVisibleWindows();
 
   // The Performance Dashboard is rendered by DrawSecondaryWindows below, which

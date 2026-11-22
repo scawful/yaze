@@ -37,6 +37,32 @@ saves/discards work or falls back to a file dialog for missing project ROMs.
 A failed project load restores the previous context. Proposal loading is a
 read-only preview; it does not apply a proposal to the ROM.
 
+## Native workspace views
+
+The opt-in SDL3 GPU build advertises `workspace.view.open` when native
+viewports are active. Capture one successful `status` response for the project
+and pass it to each command. Use `--port` on every call for an isolated editor
+instance.
+
+```sh
+python3 scripts/yaze_editor_control.py status > /absolute/editor-state.json
+python3 scripts/yaze_editor_control.py workspace-view-open map 0x17 --placement docked --expected-state /absolute/editor-state.json
+python3 scripts/yaze_editor_control.py workspace-view-open room 0xe8 --placement detached --expected-state /absolute/editor-state.json
+python3 scripts/yaze_editor_control.py workspace-view-open sheet 0x3a --placement detached --expected-state /absolute/editor-state.json
+```
+
+These commands use the active project's Overworld Canvas, Dungeon Workbench,
+and Pixel Editor. Repeating a kind selects that target in the same view. Native
+windows open without activation by default. Pass `--focus` to request focus.
+Poll `status.state.workspace_views` for the actual placement, dock ID and
+platform window ID once the editor draws a frame. The editor verifies the
+retained project and ROM identity before changing a view.
+
+With Restore Last Session enabled, a normal quit saves the open view targets
+alongside the editor's existing window geometry. Reopen the same project
+with the same Yaze profile to restore them. These records live in local
+app data and require no project save.
+
 ## Live Overworld Proposals (`proposal.offer`)
 
 An agent offers Tile16 changes to the person at a running editor. The offer

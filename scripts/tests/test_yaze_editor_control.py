@@ -82,6 +82,27 @@ class EditorControlClientTest(unittest.TestCase):
         self.assertEqual(request.full_url, "http://127.0.0.1:8080/api/v1/editor/control")
         self.assertEqual(request.get_header("X-yaze-control"), "1")
 
+    def test_workspace_view_reuses_saved_identity_and_defaults_to_no_focus(self):
+        saved = self.swap_receipt()
+        observed = {**saved,
+                    "capabilities": {"commands": ["workspace.view.open"]},
+                    "state": {**saved["state"], "pid": 99}}
+        rejected = {**observed, "status": "error", "http_status": 409}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "expected.json"
+            path.write_text(json.dumps(saved))
+            argv = ["control", "workspace-view-open", "room", "0xe8",
+                    "--placement", "detached", "--expected-state", str(path)]
+            with patch.object(control.sys, "argv", argv), \
+                 patch.object(control, "connect", return_value=observed), \
+                 patch.object(control, "command", return_value=rejected) as command, \
+                 patch.object(control.sys, "stdout", io.StringIO()):
+                self.assertEqual(control.main(), 1)
+            command.assert_called_once_with(8080, {
+                "command": "workspace.view.open", "kind": "room", "id": 0xE8,
+                "placement": "detached", "focus": False, "expected": saved["state"],
+            })
+
     def test_preserves_cancelled_timeout_error(self):
         body = {"protocol": control.PROTOCOL, "status": "error",
                 "error": "cancelled without execution"}

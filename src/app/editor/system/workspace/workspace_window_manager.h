@@ -6,6 +6,7 @@
 #include <functional>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -318,6 +319,9 @@ class WorkspaceWindowManager {
     return OpenWindowImpl(session_id, base_window_id);
   }
   bool OpenWindowFloating(size_t session_id, const std::string& base_window_id);
+  bool OpenProjectViewWindow(size_t session_id, const std::string& panel_id,
+                             std::optional<uint32_t> dock_id, bool focus,
+                             int cascade_slot);
   bool CloseWindow(size_t session_id, const std::string& base_window_id) {
     return CloseWindowImpl(session_id, base_window_id);
   }
@@ -1030,6 +1034,12 @@ class WorkspaceWindowManager {
     // when the user never actually opened the panel in the prior session.
     std::unordered_map<std::string, bool> pending_pinned_base_ids;
     std::unordered_set<std::string> pending_float_window_ids;
+    struct ProjectViewWindow {
+      std::optional<uint32_t> pending_dock;
+      bool focus = false;
+      int cascade_slot = 0;
+    };
+    std::unordered_map<std::string, ProjectViewWindow> project_views;
     size_t session_count = 0;
     size_t active_session = 0;
     std::unordered_map<size_t, std::vector<std::string>> session_windows;

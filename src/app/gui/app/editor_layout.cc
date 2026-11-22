@@ -268,7 +268,7 @@ void PanelWindow::AddHeaderButton(const char* icon, const char* tooltip,
   header_buttons_.push_back({icon, tooltip, callback});
 }
 
-bool PanelWindow::Begin(bool* p_open) {
+bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
   // Check visibility flag first - if provided and false, don't show the panel
   if (p_open && !*p_open) {
     imgui_begun_ = false;
@@ -409,6 +409,31 @@ bool PanelWindow::Begin(bool* p_open) {
   if (force_undock && !was_first_draw && default_size_set_) {
     // Explicit edit requests restore a usable workbench size after narrow docking.
     ImGui::SetNextWindowSize(default_size_, ImGuiCond_Always);
+  }
+
+  if (native_placement) {
+    ImGuiWindowClass window_class;
+    window_class.ViewportFlagsOverrideSet = ImGuiViewportFlags_NoAutoMerge;
+    if (native_placement->focus) {
+      ImGui::SetNextWindowFocus();
+    } else {
+      flags |= ImGuiWindowFlags_NoFocusOnAppearing;
+      window_class.ViewportFlagsOverrideSet |=
+          ImGuiViewportFlags_NoFocusOnAppearing;
+    }
+    ImGui::SetNextWindowClass(&window_class);
+    if (native_placement->dock_id.has_value()) {
+      ImGui::SetNextWindowDockID(*native_placement->dock_id, ImGuiCond_Always);
+      if (*native_placement->dock_id == 0) {
+        const auto* main = ImGui::GetMainViewport();
+        const float offset = 36.0f + 70.0f * native_placement->cascade_slot;
+        const ImVec2 size(std::min(default_size_.x, main->WorkSize.x * 0.85f),
+                          std::min(default_size_.y, main->WorkSize.y * 0.85f));
+        ImGui::SetNextWindowPos(main->WorkPos + ImVec2(offset, offset),
+                                ImGuiCond_Always);
+        ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+      }
+    }
   }
 
   // Modern panel styling

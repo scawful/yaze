@@ -4894,6 +4894,77 @@ static void RegisterNativeMapViewportTest(ImGuiTestEngine* engine) {
 #endif
 }
 
+static void RegisterNativeWorkspaceProposalTest(ImGuiTestEngine* engine) {
+#ifdef YAZE_USE_SDL3_GPU
+  const char* request = std::getenv("YAZE_GUI_NATIVE_WORKSPACE_PROPOSAL");
+  if (!request || !*request)
+    return;
+  ImGuiTestEngine_GetIO(engine).ConfigLogToTTY = true;
+  ImGuiTest* test =
+      IM_REGISTER_TEST(engine, "overworld_canvas", "native_workspace_proposal");
+  test->TestFunc = [](ImGuiTestContext* ctx) {
+    namespace fs = std::filesystem;
+    const fs::path output(std::getenv("YAZE_GUI_NATIVE_WORKSPACE_PROPOSAL"));
+    IM_CHECK(output.is_absolute() && fs::is_directory(output));
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(150);
+    while (!fs::exists(output / "review-proposal.trigger") &&
+           std::chrono::steady_clock::now() < deadline) {
+      ctx->Yield();
+    }
+    IM_CHECK(fs::exists(output / "review-proposal.trigger"));
+
+    auto* controller = Application::Instance().GetController();
+    IM_CHECK(controller != nullptr);
+    auto* manager = controller->editor_manager();
+    IM_CHECK(manager != nullptr);
+    const auto* project = manager->GetCurrentProject();
+    IM_CHECK(project && project->project_opened());
+    IM_CHECK(fs::path(project->filepath).parent_path() ==
+             output.parent_path().parent_path() /
+                 "Oracle-Map-Viewport-Verify.yazeproj");
+    auto* rom = manager->GetCurrentRom();
+    IM_CHECK(rom && rom->is_loaded() && !rom->dirty());
+
+    using namespace editor;
+    auto* overworld =
+        manager->GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(
+            EditorType::kOverworld);
+    IM_CHECK(overworld != nullptr);
+    auto& inbox = overworld->live_proposals();
+    const auto* proposal = inbox.Selected();
+    IM_CHECK(proposal && proposal->id == "private-workspace-map17-preview");
+    const auto* windows = manager->GetWindowManager();
+    const auto name = windows->GetWorkspaceWindowName(
+        manager->GetCurrentSessionId(), OverworldPanelIds::kLiveProposals);
+    ctx->SetRef(name.c_str());
+    IM_CHECK(ctx->GetWindowByRef("") != nullptr);
+    ctx->ItemClick("Diff");
+    IM_CHECK(inbox.view == LiveProposalView::kDiff);
+    ctx->ItemClick(ICON_MD_CLOSE " Reject");
+    IM_CHECK(inbox.Selected() &&
+             inbox.Selected()->decision == LiveProposalDecision::kRejected);
+    IM_CHECK(!rom->dirty());
+    const auto pending = output / "review-proposal.json.tmp";
+    {
+      std::ofstream stream(pending);
+      stream << nlohmann::json{{"id", inbox.Selected()->id},
+                               {"view", "diff"},
+                               {"decision", "rejected"},
+                               {"rom_dirty", rom->dirty()}}
+                    .dump(2);
+      IM_CHECK(stream.good());
+    }
+    std::error_code error;
+    fs::rename(pending, output / "review-proposal.json", error);
+    IM_CHECK(!error);
+  };
+  ImGuiTestEngine_QueueTest(engine, test, ImGuiTestRunFlags_RunFromCommandLine);
+#else
+  (void)engine;
+#endif
+}
+
 void RegisterOverworldUITests(ImGuiTestEngine* engine) {
   if (engine == nullptr)
     return;
@@ -4915,6 +4986,7 @@ void RegisterOverworldUITests(ImGuiTestEngine* engine) {
   RegisterLyraNativePropsReopenTest(engine);
   RegisterTile16PlacementHighlightTest(engine);
   RegisterNativeMapViewportTest(engine);
+  RegisterNativeWorkspaceProposalTest(engine);
 }
 
 }  // namespace yaze::test
