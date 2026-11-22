@@ -665,17 +665,24 @@ absl::Status OverworldExportNativeSourceCommandHandler::Execute(
         return absl::FailedPreconditionError(
             "Native compiler input needs complete ROM-resolved graphics and "
             "palettes");
+      // Hash the rows this map's world loads: a world-2 page keeps base
+      // rows that source sheets scoped to other worlds overwrite in the
+      // shared buffer.
+      const auto window_world = zelda3::WindowWorldForOverworldMap(map_id);
+      const auto sheet_hash = [&](size_t sheet) {
+        const auto span = game_data.GraphicsSheetPixels(
+            static_cast<uint16_t>(sheet), window_world);
+        return hash(span.data(), span.size());
+      };
       auto slots = nlohmann::json::array();
       for (int slot = 0; slot < 16; ++slot) {
         const size_t sheet = resolved.static_graphics(slot);
-        slots.push_back(
-            {{"slot", slot},
-             {"sheet_id", sheet},
-             {"decoded_sheet_sha256",
-              hash(game_data.graphics_buffer.data() + sheet * 0x1000, 0x1000)},
-             {"resolved_slot_sha256",
-              hash(pixels.data() + slot * 0x1000, 0x1000)},
-             {"empty", !resolved.GraphicsSlotHasSource(slot)}});
+        slots.push_back({{"slot", slot},
+                         {"sheet_id", sheet},
+                         {"decoded_sheet_sha256", sheet_hash(sheet)},
+                         {"resolved_slot_sha256",
+                          hash(pixels.data() + slot * 0x1000, 0x1000)},
+                         {"empty", !resolved.GraphicsSlotHasSource(slot)}});
       }
       std::array<uint16_t, 256> words{};
       std::string palette_bytes;
@@ -685,21 +692,18 @@ absl::Status OverworldExportNativeSourceCommandHandler::Execute(
         palette_bytes.push_back(static_cast<char>(words[color]));
         palette_bytes.push_back(static_cast<char>(words[color] >> 8));
       }
-      states.push_back(
-          {{"state", state},
-           {"slots", std::move(slots)},
-           {"palette",
-            {{"words", words},
-             {"uint16le_sha256",
-              core::ComputeSourceArtifactSha256(palette_bytes)}}},
-           {"graphics_sha256", hash(pixels.data(), pixels.size())},
-           {"animation",
-            {{"sheet_id", animation},
-             {"decoded_sheet_sha256",
-              hash(game_data.graphics_buffer.data() + animation * 0x1000,
-                   0x1000)}}},
-           {"sprite_graphics", resolved.sprite_graphics(state)},
-           {"sprite_palette", resolved.sprite_palette(state)}});
+      states.push_back({{"state", state},
+                        {"slots", std::move(slots)},
+                        {"palette",
+                         {{"words", words},
+                          {"uint16le_sha256",
+                           core::ComputeSourceArtifactSha256(palette_bytes)}}},
+                        {"graphics_sha256", hash(pixels.data(), pixels.size())},
+                        {"animation",
+                         {{"sheet_id", animation},
+                          {"decoded_sheet_sha256", sheet_hash(animation)}}},
+                        {"sprite_graphics", resolved.sprite_graphics(state)},
+                        {"sprite_palette", resolved.sprite_palette(state)}});
     }
     nlohmann::json page = {{"map_id", map_id},
                            {"parent_map_id", map->parent()},
