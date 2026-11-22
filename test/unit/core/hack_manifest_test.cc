@@ -858,6 +858,30 @@ TEST(HackManifestTest, GraphicsReservationsFollowUsableCountAndExcludeDefault) {
   ExpectManifestLoadFailure(document.dump(), "reserved_sheets[0]");
 }
 
+TEST(HackManifestTest, SourceReservationsAcceptGeneratedPackingMetadata) {
+  const auto document = Json::parse(R"json({
+    "manifest_version": 3,
+    "graphics_sheet_regions": {"reserved_sheets": ["0xDF"]},
+    "source_sprite_sheets": {
+      "schema_version": 1,
+      "spec": "Data/graphics/source_sprite_sheets.json",
+      "spec_sha256": "53b98f3ab840793a1432868dabbdbaf51ce83648d91fe2ace7dda4d2dbb01bb36",
+      "feature_flag": "enable_source_sprite_sheets",
+      "sprite_sheet_ids": ["0x6C"],
+      "global_sheet_ids": ["0xDF"],
+      "owned_region": {"pc_start": "0x205000", "pc_end": "0x208000"},
+      "global_region": {"pc_start": "0x238000", "pc_end": "0x240000"},
+      "generated_include": "Core/Generated/source_sprites/sheet_overrides.asm"
+    }
+  })json");
+  HackManifest manifest;
+  const auto status = manifest.LoadFromString(document.dump());
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_FALSE(manifest.graphics_sheet_layout().pointer_layout);
+  EXPECT_EQ(manifest.graphics_sheet_layout().reserved_sheets,
+            (std::vector<uint16_t>{0xDF}));
+}
+
 TEST(HackManifestTest, SourceReservationsKeepLegacyNativeLayoutUnchanged) {
   auto document = Json::parse(R"json({
     "manifest_version": 3,
