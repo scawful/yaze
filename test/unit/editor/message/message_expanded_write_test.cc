@@ -409,6 +409,46 @@ TEST(MessageEditorSavePlanTest, NativeLayoutAppliesExactMessagePlan) {
                            rom.vector().begin() + begin));
 }
 
+// The CLI (z3ed message-write) applies the plan without the editor.
+TEST(VanillaMessageSavePlanTest, ApplyCommitsOnNativeLayout) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  MessageData message;
+  message.Data = {0x01, kBankSwitchCommand};
+  auto plan_or = BuildVanillaMessageSavePlan({message});
+  ASSERT_TRUE(plan_or.ok()) << plan_or.status();
+
+  const auto status = ApplyVanillaMessageSavePlan(&rom, *plan_or);
+
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(rom.vector()[kTextData], 0x01);
+  EXPECT_TRUE(rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout()));
+  const auto owned = rom::NativeOverworldOwnedRanges(
+      rom.InspectLyraLayout(), fixture.bytes.data(), fixture.bytes.size());
+  ASSERT_TRUE(owned.ok()) << owned.status();
+  for (const auto& [begin, end] : *owned)
+    EXPECT_TRUE(std::equal(fixture.bytes.begin() + begin,
+                           fixture.bytes.begin() + end,
+                           rom.vector().begin() + begin));
+}
+
+TEST(VanillaMessageSavePlanTest, ApplyOnNativeLayoutKeepsOuterFence) {
+  test::native_overworld::NativeDirectoryFixture fixture;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  MessageData message;
+  message.Data = {0x01, kBankSwitchCommand};
+  auto plan_or = BuildVanillaMessageSavePlan({message});
+  ASSERT_TRUE(plan_or.ok()) << plan_or.status();
+  rom::WriteFence fence;
+  ASSERT_TRUE(fence.Allow(0, 1, "unrelated single byte").ok());
+  rom::ScopedWriteFence scope(&rom, &fence);
+
+  EXPECT_FALSE(ApplyVanillaMessageSavePlan(&rom, *plan_or).ok());
+  EXPECT_EQ(rom.vector(), fixture.bytes);
+}
+
 TEST(MessageEditorSavePlanTest, NativeLayoutRetainsOuterFenceAndDirtyDraft) {
   test::native_overworld::NativeDirectoryFixture fixture;
   Rom rom;
