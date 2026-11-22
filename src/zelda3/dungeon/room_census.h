@@ -176,6 +176,8 @@ struct RoomCensusOptions {
   // (objects, doors, chests, pot items and sprites), so callers such as the
   // Atlas read extra facts without loading all 296 rooms a second time.
   std::function<void(int room_id, const Room& room)> room_visitor;
+  // Background callers disable display names to avoid the live project labels.
+  bool resolve_sprite_names = true;
 };
 
 // Reads everything the census needs from `rom`.

@@ -355,7 +355,8 @@ class Room {
   void LoadAnimatedGraphics();
   void LoadObjects();
   void EnsureObjectsLoaded();
-  void LoadSprites();
+  // Data-only readers can skip display names from the live project labels.
+  void LoadSprites(bool resolve_names = true);
   void EnsureSpritesLoaded();
   void LoadChests();
   void LoadPotItems();

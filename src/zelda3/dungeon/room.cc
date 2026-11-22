@@ -3389,7 +3389,7 @@ void Room::HandleSpecialObjects(short oid, uint8_t posX, uint8_t posY,
   }
 }
 
-void Room::LoadSprites() {
+void Room::LoadSprites(bool resolve_names) {
   const auto& rom_data = rom()->vector();
   // Avoid duplicate entries if callers reload sprite data on the same room.
   sprites_.clear();
@@ -3430,7 +3430,7 @@ void Room::LoadSprites() {
     } else {
       sprites_.emplace_back(b3, (b2 & 0x1F), (b1 & 0x1F),
                             ((b2 & 0xE0) >> 5) + ((b1 & 0x60) >> 2),
-                            (b1 & 0x80) >> 7);
+                            (b1 & 0x80) >> 7, resolve_names);
     }
 
     sprite_address += 3;

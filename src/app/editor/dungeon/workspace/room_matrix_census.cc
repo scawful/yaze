@@ -120,6 +120,7 @@ void RoomMatrixCensusOverlay::StartComputation(Rom* rom) {
         options.stop_token = stop_token;
         options.custom_objects = &custom_objects;
         options.address_overrides = &addresses;
+        options.resolve_sprite_names = false;
         auto input = zelda3::CollectRoomCensusInput(rom_copy.get(), options);
         if (!input.ok()) {
           return input.status();

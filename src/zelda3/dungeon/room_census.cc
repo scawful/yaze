@@ -238,7 +238,7 @@ absl::StatusOr<RoomCensusInput> CollectRoomCensusInput(
       return absl::CancelledError("Room census cancelled");
     }
     Room room = LoadRoomFromRom(rom, room_id);
-    room.LoadSprites();
+    room.LoadSprites(options.resolve_sprite_names);
     RoomCensusRoomFacts& facts = input.rooms[room_id];
     ASSIGN_OR_RETURN(
         auto links,

@@ -125,6 +125,7 @@ const zelda3::RoomCensus* DungeonEditorV2::GetDungeonRenderContextCensus()
         options.manifest = &manifest;
         options.custom_objects = &custom_objects;
         options.address_overrides = &addresses;
+        options.resolve_sprite_names = false;
         return zelda3::ComputeRoomCensus(rom_copy.get(), options);
       });
   return nullptr;

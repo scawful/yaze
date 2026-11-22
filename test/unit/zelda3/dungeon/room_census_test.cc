@@ -3,6 +3,7 @@
 #include "zelda3/dungeon/room_census.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -24,9 +25,11 @@
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_census_vanilla_fingerprints.h"
 #include "zelda3/dungeon/room_layout.h"
 #include "zelda3/overworld/overworld_entrance.h"
+#include "zelda3/resource_labels.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -633,6 +636,56 @@ class RoomCensusSyntheticRomTest : public ::testing::Test {
  protected:
   std::vector<uint8_t> data_ = test::BuildRoomCensusTestRom();
 };
+
+TEST_F(RoomCensusSyntheticRomTest, SpriteFactsCanSkipLiveProjectNames) {
+  constexpr int sprite_pc = kSpritesData + 0x20;
+  const uint16_t sprite_address = static_cast<uint16_t>(PcToSnes(sprite_pc));
+  data_[test::kTestSpritePointerTablePc] = sprite_address & 0xFF;
+  data_[test::kTestSpritePointerTablePc + 1] = sprite_address >> 8;
+  const std::array<uint8_t, 11> sprite_stream{
+      0x00,              // Sort mode.
+      0x02, 0x03, 0x52,  // Project-named sprite.
+      0xFE, 0x00, 0xE4,  // Small key carried by the preceding sprite.
+      0x05, 0xE6, 0x0B,  // Falling bridge overlord, subtype 7.
+      0xFF};
+  std::copy(sprite_stream.begin(), sprite_stream.end(),
+            data_.begin() + sprite_pc);
+
+  ResourceLabelProvider::ProjectLabels project_labels{
+      {"sprite", {{"82", "Project sprite name"}}}};
+  auto& label_provider = GetResourceLabels();
+  struct RestoreLabels {
+    ResourceLabelProvider::State state;
+    ~RestoreLabels() { GetResourceLabels().RestoreState(state); }
+  } restore{label_provider.SnapshotState()};
+  label_provider.SetProjectLabels(&project_labels);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data_).ok());
+  std::vector<std::string> names;
+  RoomCensusOptions options;
+  options.room_visitor = [&](int room_id, const Room& room) {
+    if (room_id != 0) {
+      return;
+    }
+    const auto& sprites = room.GetSprites();
+    ASSERT_EQ(sprites.size(), 2u);
+    EXPECT_EQ(sprites[0].key_drop(), 1);
+    EXPECT_TRUE(sprites[1].IsOverlord());
+    names = {sprites[0].name(), sprites[1].name()};
+  };
+  auto named = CollectRoomCensusInput(&rom, options);
+  ASSERT_TRUE(named.ok()) << named.status();
+  EXPECT_THAT(names, ElementsAre("Project sprite name", kOverlordNames[0x0A]));
+
+  options.resolve_sprite_names = false;
+  names.clear();
+  auto unnamed = CollectRoomCensusInput(&rom, options);
+  ASSERT_TRUE(unnamed.ok()) << unnamed.status();
+  EXPECT_THAT(names, ElementsAre("", ""));
+  EXPECT_EQ(unnamed->rooms[0].sprite_count, 2);
+  EXPECT_EQ(unnamed->rooms[0].hole_sprite, "falling bridge (overlord 0x0B)");
+}
 
 class RoomLayoutBoundsTest : public ::testing::Test {
  protected:

@@ -58,14 +58,14 @@ class Sprite : public GameEntity {
     // Defer preview_gfx_ allocation until DrawSpriteTile() is called
   }
 
-  Sprite(uint8_t id, uint8_t x, uint8_t y, uint8_t subtype, uint8_t layer)
+  Sprite(uint8_t id, uint8_t x, uint8_t y, uint8_t subtype, uint8_t layer,
+         bool resolve_name = true)
       : id_(id), nx_(x), ny_(y), subtype_(subtype), layer_(layer) {
     x_ = x;
     y_ = y;
-    name_ = ResolveSpriteName(id);
-    if (((subtype & 0x07) == 0x07) && id > 0 && id <= 0x1A) {
-      name_ = kOverlordNames[id - 1];
-      overlord_ = 1;
+    overlord_ = (subtype & 0x07) == 0x07 && id > 0 && id <= 0x1A;
+    if (resolve_name) {
+      name_ = overlord_ ? kOverlordNames[id - 1] : ResolveSpriteName(id);
     }
   }
 
