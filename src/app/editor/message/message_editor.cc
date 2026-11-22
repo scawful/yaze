@@ -17,6 +17,7 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/message/message_id_resolver.h"
 #include "app/editor/message/message_list_query.h"
@@ -1320,6 +1321,7 @@ void MessageEditor::DrawMessageList() {
     }
   }
   gui::LayoutHelpers::EndToolbar();
+  DrawSaveStateLine();
 
   const float filter_row_width = ImGui::GetContentRegionAvail().x;
   const bool stack_filters = filter_row_width < 260.0f;
@@ -1338,11 +1340,10 @@ void MessageEditor::DrawMessageList() {
                "All\0Vanilla\0Expanded\0");
 
   if (!message_bundle_status_.empty()) {
-    const ImVec4 color = message_bundle_status_error_ ? gui::GetErrorColor()
-                                                      : gui::GetSuccessColor();
-    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    const gui::StyleColorGuard color(
+        ImGuiCol_Text, message_bundle_status_error_ ? gui::GetErrorColor()
+                                                    : gui::GetSuccessColor());
     ImGui::TextWrapped("%s", message_bundle_status_.c_str());
-    ImGui::PopStyleColor();
   }
 
   const std::vector<MessageRow> rows = CollectMessageRows(true);
@@ -2701,6 +2702,41 @@ int MessageEditor::CalculateExpandedBankUsage() const {
   }
   total += 1;  // +1 for final 0xFF
   return total;
+}
+
+std::string MessageEditor::UnsavedChangesSummary() const {
+  std::vector<std::string> parts;
+  if (dirty_state_.expanded_messages) {
+    parts.push_back(
+        ExpandedEditsAreSourceOwned()
+            ? tr("expanded messages (Preview and Publish the source)")
+            : tr("expanded messages (Save ROM)"));
+  }
+  if (dirty_state_.vanilla_messages) {
+    parts.push_back(tr("vanilla messages (Save ROM)"));
+  }
+  if (dirty_state_.font_widths) {
+    parts.push_back(tr("font widths (Save ROM)"));
+  }
+  if (parts.empty()) {
+    return {};
+  }
+  return absl::StrCat(tr("Unsaved:"), " ", absl::StrJoin(parts, ", "));
+}
+
+void MessageEditor::DrawSaveStateLine() {
+  if (list_of_texts_.empty() && expanded_messages_.empty()) {
+    return;
+  }
+  const std::string unsaved = UnsavedChangesSummary();
+  if (unsaved.empty()) {
+    ImGui::TextDisabled("%s %s", ICON_MD_CHECK, tr("All changes saved"));
+    return;
+  }
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextColored(gui::GetWarningColor(), "%s %s", ICON_MD_EDIT,
+                     unsaved.c_str());
+  ImGui::PopTextWrapPos();
 }
 
 std::string MessageEditor::NewMessageBlockedReason() const {

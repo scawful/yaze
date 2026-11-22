@@ -219,6 +219,10 @@ class MessageEditor : public Editor {
   void DrawTokenInserter(const std::vector<TextElement>& elements,
                          std::string& filter, bool use_parameter);
   void InsertTokenAtCursor(const std::string& token);
+  // Empty when nothing is pending; otherwise what is unsaved and which
+  // action keeps it ("Save ROM" or "Preview and Publish").
+  std::string UnsavedChangesSummary() const;
+  void DrawSaveStateLine();
   // Empty when a new expanded message can be added; otherwise the reason.
   std::string NewMessageBlockedReason() const;
   void NewMessageWithFeedback();
@@ -295,6 +299,7 @@ class MessageEditor : public Editor {
     kChangedSinceReview,
     kEditedThisSession,
     kPlaceholders,
+    kLongLines,
   };
   void EnsureReviewContextLoaded();
   void ReloadReviewContext();

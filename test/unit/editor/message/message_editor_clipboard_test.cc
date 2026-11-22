@@ -95,6 +95,25 @@ class MessageEditorClipboardTestPeer {
   static std::string BlockedReason(const MessageEditor& editor) {
     return editor.NewMessageBlockedReason();
   }
+
+  static std::string UnsavedSummary(const MessageEditor& editor) {
+    return editor.UnsavedChangesSummary();
+  }
+
+  static void MarkVanillaAndFontDirty(MessageEditor& editor) {
+    editor.dirty_state_.vanilla_messages = true;
+    editor.dirty_state_.font_widths = true;
+  }
+
+  static bool PassesLongLinesFilter(MessageEditor& editor, int index) {
+    editor.list_review_filter_ =
+        static_cast<int>(MessageEditor::ReviewListFilter::kLongLines);
+    MessageEditor::MessageRow row;
+    row.display_id = kBaseId + index;
+    row.expanded = true;
+    row.address = 0;
+    return editor.RowPassesReviewFilter(row);
+  }
 };
 
 namespace {
@@ -264,6 +283,27 @@ TEST_F(MessageEditorClipboardTest, NewMessageRefusedWhenBankIsFull) {
   EXPECT_NE(Peer::BlockedReason(*editor_).find("full"), std::string::npos);
   EXPECT_EQ(Peer::ExpandedCount(*editor_), 2u);
   EXPECT_FALSE(Peer::CanUndoStack(*editor_));
+}
+
+TEST_F(MessageEditorClipboardTest, UnsavedSummaryNamesPendingSaves) {
+  EXPECT_EQ(Peer::UnsavedSummary(*editor_), "");
+
+  Peer::Select(*editor_, 0, 5);
+  Peer::Type(*editor_, "Hello!");
+  // No project source layout, so expanded edits are saved to the ROM.
+  EXPECT_EQ(Peer::UnsavedSummary(*editor_),
+            "Unsaved: expanded messages (Save ROM)");
+
+  Peer::MarkVanillaAndFontDirty(*editor_);
+  EXPECT_EQ(Peer::UnsavedSummary(*editor_),
+            "Unsaved: expanded messages (Save ROM), vanilla messages (Save "
+            "ROM), font widths (Save ROM)");
+}
+
+TEST_F(MessageEditorClipboardTest, LongLinesFilterListsOnlyOverlongMessages) {
+  Peer::LoadExpanded(*editor_, {"Short line", std::string(40, 'A')});
+  EXPECT_FALSE(Peer::PassesLongLinesFilter(*editor_, 0));
+  EXPECT_TRUE(Peer::PassesLongLinesFilter(*editor_, 1));
 }
 
 }  // namespace
