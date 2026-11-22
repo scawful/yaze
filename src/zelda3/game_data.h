@@ -175,6 +175,12 @@ struct GameData : GraphicsSheetStoreHolder {
              kGfxSheetWindowMaxWorlds>
       window_sheet_revisions{};
 
+  // Special-world view of window rows when the ROM has no window header but
+  // the bound source scopes rows by world. The game keeps the base-table
+  // pointer for world 2 unless a world-2 entry claims the row, so a row
+  // claimed only by other worlds (e.g. $FA/$FB) must not leak into sea maps.
+  std::map<uint16_t, std::vector<uint8_t>> special_world_sheet_pixels;
+
   bool IsUnclaimedGraphicsSheetForWorld(
       size_t sheet, std::optional<GfxSheetWindowWorld> world) const {
     if (world.has_value() && gfx_sheet_window.has_value() && sheet <= 0xFFFFu &&
@@ -201,6 +207,14 @@ struct GameData : GraphicsSheetStoreHolder {
           offset + 0x1000u <= window_graphics_buffers[w].size()) {
         return absl::MakeConstSpan(window_graphics_buffers[w].data() + offset,
                                    0x1000u);
+      }
+    }
+    if (world == GfxSheetWindowWorld::kSpecialWorld &&
+        !gfx_sheet_window.has_value()) {
+      const auto it = special_world_sheet_pixels.find(sheet);
+      if (it != special_world_sheet_pixels.end() &&
+          it->second.size() == 0x1000u) {
+        return absl::MakeConstSpan(it->second.data(), 0x1000u);
       }
     }
     const size_t offset = static_cast<size_t>(sheet) * 0x1000u;
@@ -293,6 +307,7 @@ struct GameData : GraphicsSheetStoreHolder {
     }
     window_unclaimed_sheets = {};
     window_sheet_revisions = {};
+    special_world_sheet_pixels.clear();
     room_default_entrances.clear();
     sheet_store.Clear();
     for (auto& sheet : raw_gfx_sheets)

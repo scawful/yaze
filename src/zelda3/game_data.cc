@@ -1108,6 +1108,33 @@ absl::Status LoadGraphics(Rom& rom, GameData& data) {
     }
   }
 
+  // Without a window header, the game's world-2 emit keeps the base-table
+  // pointer for a row unless a world-2 entry claims it. Capture that view
+  // before source rows overwrite the shared buffer.
+  data.special_world_sheet_pixels.clear();
+  if (!window_layout.has_value() && data.gfx_sheet_source &&
+      !data.gfx_sheet_source->world_sheets().empty()) {
+    const auto& world_sheets = data.gfx_sheet_source->world_sheets();
+    constexpr uint8_t kSpecial =
+        static_cast<uint8_t>(GfxSheetWindowWorld::kSpecialWorld);
+    for (const auto& [id, sheet] : data.gfx_sheet_source->sheets()) {
+      const auto claimed = world_sheets.find(std::make_pair(kSpecial, id));
+      if (claimed != world_sheets.end()) {
+        if (claimed->second.pixels.size() == 0x1000u)
+          data.special_world_sheet_pixels[id] = claimed->second.pixels;
+        continue;
+      }
+      if (sheet.worlds.empty())
+        continue;  // Unscoped rows apply to every world.
+      std::vector<uint8_t> base(0x1000u, 0);
+      const size_t offset = static_cast<size_t>(id) * 0x1000u;
+      if (offset + 0x1000u <= data.graphics_buffer.size()) {
+        std::copy_n(data.graphics_buffer.begin() + offset, 0x1000u,
+                    base.begin());
+      }
+      data.special_world_sheet_pixels[id] = std::move(base);
+    }
+  }
   if (data.gfx_sheet_source && !data.gfx_sheet_source->sheets().empty()) {
     // Source rows extend the editor store only; no native pointer declaration.
     const auto& source_sheets = data.gfx_sheet_source->sheets();

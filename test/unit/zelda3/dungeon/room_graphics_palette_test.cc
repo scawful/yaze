@@ -7,6 +7,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -87,8 +88,21 @@ class RoomGraphicsSourceFiles {
     }
   }
 
+  struct Entry {
+    uint16_t id;
+    std::vector<int> worlds;  // Empty: an unscoped global row.
+    std::vector<uint8_t> pixels;
+  };
+
   absl::StatusOr<core::GfxSheetSource> Load(
       const std::map<uint16_t, std::vector<uint8_t>>& sheets) {
+    std::vector<Entry> entries;
+    for (const auto& [id, pixels] : sheets)
+      entries.push_back({id, {}, pixels});
+    return Load(entries);
+  }
+
+  absl::StatusOr<core::GfxSheetSource> Load(const std::vector<Entry>& sheets) {
     std::error_code ec;
     if (!std::filesystem::create_directory(root_, ec) || ec) {
       return absl::InternalError(
@@ -104,19 +118,24 @@ class RoomGraphicsSourceFiles {
                            {"capacity", "0x3000"},
                            {"encoding", "lz2"},
                            {"sheets", nlohmann::json::array()}};
-    for (const auto& [id, pixels] : sheets) {
-      const std::string name = std::to_string(id) + ".txt";
+    for (size_t index = 0; index < sheets.size(); ++index) {
+      const auto& [id, worlds, pixels] = sheets[index];
+      const std::string name =
+          std::to_string(id) + "-" + std::to_string(index) + ".txt";
       std::ofstream output(root_ / "Data/graphics" / name, std::ios::binary);
       output << core::GfxSheetSource::EncodeText(pixels);
       output.close();
       if (!output.good()) {
         return absl::InternalError("Cannot write private room source pixels");
       }
-      spec["sheets"].push_back(
-          {{"global_sheet", id},
-           {"source", name},
-           {"decoded_sha256", core::GfxSheetSource::DecodedSha256(pixels)},
-           {"why", "Private room decoded-consumer fixture"}});
+      nlohmann::json entry = {
+          {"global_sheet", id},
+          {"source", name},
+          {"decoded_sha256", core::GfxSheetSource::DecodedSha256(pixels)},
+          {"why", "Private room decoded-consumer fixture"}};
+      if (!worlds.empty())
+        entry["worlds"] = worlds;
+      spec["sheets"].push_back(std::move(entry));
     }
     const std::string bytes = spec.dump(2) + "\n";
     std::ofstream output(root_ / "Data/graphics/source_sprite_sheets.json",
@@ -536,6 +555,74 @@ TEST(RoomGraphicsPaletteTest, SourceOverlayCopyUsesOnlyDeclaredRows) {
     EXPECT_EQ(rom.vector(), before);
     EXPECT_FALSE(rom.dirty());
   }
+}
+
+// Without a window header, a row claimed only by other worlds must not reach
+// special-world (sea) maps: the game keeps the base-table row there.
+TEST(RoomGraphicsPaletteTest, SpecialWorldKeepsBaseRowWithoutWindowHeader) {
+  const auto fixture = ::yaze::test::BuildOracleGfxSheetTestRom();
+  auto load = [&](const core::GfxSheetSource* source) {
+    Rom rom;
+    EXPECT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+    auto data = std::make_unique<GameData>();
+    LoadOptions options;
+    if (source)
+      options.gfx_sheet_source = *source;
+    options.load_palettes = false;
+    options.load_gfx_groups = false;
+    options.populate_metadata = false;
+    options.expand_rom = false;
+    EXPECT_TRUE(LoadGameData(rom, *data, options).ok());
+    return data;
+  };
+  auto retire = [](GameData& data) {
+    for (auto& bitmap : data.gfx_bitmaps)
+      gfx::Arena::Get().RetireBitmap(bitmap);
+  };
+  auto plain = load(nullptr);
+  const auto base_fe_span = plain->GraphicsSheetPixels(0xFE);
+  ASSERT_EQ(base_fe_span.size(), 0x1000u);
+  const std::vector<uint8_t> base_fe(base_fe_span.begin(), base_fe_span.end());
+  retire(*plain);
+
+  const auto lw_fe = RoomSourcePixels(3);
+  const auto lw_df = RoomSourcePixels(1);
+  const auto sea_df = RoomSourcePixels(5);
+  const auto shared_e0 = RoomSourcePixels(6);
+  ASSERT_NE(lw_fe, base_fe);
+  RoomGraphicsSourceFiles files;
+  auto source = files.Load(
+      std::vector<RoomGraphicsSourceFiles::Entry>{{0xFE, {0}, lw_fe},
+                                                  {0xDF, {0, 1}, lw_df},
+                                                  {0xDF, {2}, sea_df},
+                                                  {0xE0, {}, shared_e0}});
+  ASSERT_TRUE(source.ok()) << source.status();
+  auto data = load(&*source);
+  const absl::Cleanup cleanup = [&] {
+    retire(*data);
+  };
+  ASSERT_FALSE(data->gfx_sheet_window.has_value());
+  auto pixels = [&](uint16_t sheet, std::optional<GfxSheetWindowWorld> w) {
+    const auto span = data->GraphicsSheetPixels(sheet, w);
+    return std::vector<uint8_t>(span.begin(), span.end());
+  };
+  constexpr auto kSea = GfxSheetWindowWorld::kSpecialWorld;
+  constexpr auto kLight = GfxSheetWindowWorld::kLightWorld;
+  // Claimed only by world 0: other callers keep the source row, sea keeps base.
+  EXPECT_EQ(pixels(0xFE, std::nullopt), lw_fe);
+  EXPECT_EQ(pixels(0xFE, kLight), lw_fe);
+  EXPECT_EQ(pixels(0xFE, kSea), base_fe);
+  // A world-2 claim wins for the sea even when another entry comes first.
+  EXPECT_EQ(pixels(0xDF, kLight), lw_df);
+  EXPECT_EQ(pixels(0xDF, kSea), sea_df);
+  // Unscoped rows are shared by every world.
+  EXPECT_EQ(pixels(0xE0, kSea), shared_e0);
+  EXPECT_FALSE(data->special_world_sheet_pixels.contains(0xE0));
+
+  GameData cleared;
+  cleared.special_world_sheet_pixels[0xFE] = base_fe;
+  cleared.Clear();
+  EXPECT_TRUE(cleared.special_world_sheet_pixels.empty());
 }
 
 TEST(RoomGraphicsPaletteTest, SheetAvailabilityNeedsRomTableOrDeclaredSource) {
