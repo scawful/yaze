@@ -709,20 +709,28 @@ void CanvasNavigationManager::EndCanvasViewport(bool canvas_item_hovered) {
   canvas_item_hovered_ = canvas_item_hovered;
   canvas_window_hovered_ = ImGui::IsWindowHovered();
   viewport_known_ = viewport_size_.x > 0.0f && viewport_size_.y > 0.0f;
+  const bool size_stable = had_viewport &&
+                           previous_size.x == viewport_size_.x &&
+                           previous_size.y == viewport_size_.y;
   if (viewport_known_ && pending_center_map_) {
     const int map = *pending_center_map_;
     // Scrollbars can change InnerRect after the first content frame. Recenter
     // until the measured size settles, then release this startup request.
-    if (had_viewport && previous_size.x == viewport_size_.x &&
-        previous_size.y == viewport_size_.y) {
+    if (size_stable) {
       pending_center_map_.reset();
     }
     CenterOnMap(map);
   }
+  if (viewport_known_ && pending_center_world_tile_) {
+    const auto [world_x, world_y] = *pending_center_world_tile_;
+    if (size_stable) {
+      pending_center_world_tile_.reset();
+    }
+    CenterOnWorldTile(world_x, world_y);
+  }
   if (viewport_known_ && pending_scroll_world_) {
     const int world = *pending_scroll_world_;
-    if (had_viewport && previous_size.x == viewport_size_.x &&
-        previous_size.y == viewport_size_.y) {
+    if (size_stable) {
       pending_scroll_world_.reset();
     }
     ScrollToWorldBlock(world);
@@ -777,6 +785,7 @@ void CanvasNavigationManager::SetZoomScale(float new_scale) {
 
 void CanvasNavigationManager::ResetOverworldView() {
   pending_center_map_.reset();
+  pending_center_world_tile_.reset();
   pending_scroll_world_.reset();
   if (ctx_.ow_map_canvas) {
     ctx_.ow_map_canvas->set_global_scale(1.0f);
@@ -795,6 +804,7 @@ void CanvasNavigationManager::CenterOnMap(int map_id) {
   if (!ctx_.ow_map_canvas || map_id < 0 || map_id >= map_count) {
     return;
   }
+  pending_center_world_tile_.reset();
   pending_scroll_world_.reset();
   // Startup jumps arrive before the canvas child has a measured viewport.
   // Wait for that size rather than placing the map's center at the top-left.
@@ -813,7 +823,15 @@ void CanvasNavigationManager::CenterOnMap(int map_id) {
 }
 
 void CanvasNavigationManager::CenterOnWorldTile(int world_x, int world_y) {
-  if (!ctx_.ow_map_canvas || !viewport_known_) {
+  if (!ctx_.ow_map_canvas) {
+    return;
+  }
+  pending_center_map_.reset();
+  pending_scroll_world_.reset();
+  if (!viewport_known_ || pending_center_world_tile_) {
+    pending_center_world_tile_ = {world_x, world_y};
+  }
+  if (!viewport_known_) {
     return;
   }
   const int world = ctx_.current_world ? *ctx_.current_world : 0;
@@ -829,6 +847,7 @@ void CanvasNavigationManager::ScrollToWorldBlock(int world) {
     return;
   }
   pending_center_map_.reset();
+  pending_center_world_tile_.reset();
   if (!viewport_known_) {
     pending_scroll_world_ = world;
     return;

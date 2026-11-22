@@ -558,6 +558,49 @@ TEST_F(CanvasNavigationManagerTest, StartupCenterWaitsForMeasuredViewport) {
   ImGui::DestroyContext(context);
 }
 
+TEST_F(CanvasNavigationManagerTest, ExactTileCenterSupersedesQueuedMapCenter) {
+  ImGuiContext* context = ImGui::CreateContext();
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(800, 600);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  callbacks_.displayed_map_count = [] {
+    return 192;
+  };
+  manager_.Initialize(ctx_, callbacks_);
+  current_world_ = 2;
+  canvas_.set_global_scale(1.5f);
+
+  // Map $A9 cell (10,15) uses world Tile16 coordinates (42,175).
+  manager_.CenterOnMap(0xA9);
+  manager_.CenterOnWorldTile(42, 175);
+  for (int frame = 0; frame < 3; ++frame) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(600, 500));
+    ImGui::Begin("Proposal cell navigation");
+    manager_.BeginCanvasViewport();
+    ImGui::BeginChild("Map viewport", ImVec2(320, 240), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_HorizontalScrollbar);
+    manager_.EndCanvasViewport(false);
+    ImGui::Dummy(ImVec2(6144, 6144));
+    if (frame == 2) {
+      const auto* window = ImGui::GetCurrentWindow();
+      EXPECT_NEAR(window->Scroll.x + window->InnerRect.GetWidth() * 0.5f,
+                  1020.0f, 1.0f);
+      EXPECT_NEAR(window->Scroll.y + window->InnerRect.GetHeight() * 0.5f,
+                  4212.0f, 1.0f);
+      EXPECT_FLOAT_EQ(canvas_.global_scale(), 1.5f);
+    }
+    ImGui::EndChild();
+    ImGui::End();
+    ImGui::Render();
+  }
+  ImGui::DestroyContext(context);
+}
+
 // ===========================================================================
 // UpdateBlocksetSelectorState - null-safety
 // ===========================================================================

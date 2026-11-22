@@ -180,6 +180,9 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
       "Map 0x%02X: %s", selected->map_id,
       CountLabel(static_cast<int>(selected->cells.size()), "cell", "cells")
           .c_str());
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_CENTER_FOCUS_STRONG " Jump to map"))
+    Remember(id, serial, editor->FocusLiveProposal(id));
   ImGui::TextColored(gui::GetInfoColor(), "%d ready", classification->ready);
   ImGui::SameLine();
   ImGui::TextColored(
@@ -190,17 +193,56 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
                      classification->already_applied);
 
   int view = static_cast<int>(inbox.view);
-  ImGui::RadioButton("After", &view,
-                     static_cast<int>(LiveProposalView::kAfter));
-  ImGui::SameLine();
-  ImGui::RadioButton("Before", &view,
+  ImGui::RadioButton("Current", &view,
                      static_cast<int>(LiveProposalView::kBefore));
   ImGui::SameLine();
-  ImGui::RadioButton("Diff", &view, static_cast<int>(LiveProposalView::kDiff));
-  inbox.view = static_cast<LiveProposalView>(view);
+  ImGui::RadioButton("Candidate", &view,
+                     static_cast<int>(LiveProposalView::kAfter));
+  ImGui::SetItemTooltip("Preview changes that still match the offered cells");
   ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_CENTER_FOCUS_STRONG " Jump to map"))
-    Remember(id, serial, editor->FocusLiveProposal(id));
+  ImGui::RadioButton("Changes", &view,
+                     static_cast<int>(LiveProposalView::kDiff));
+  inbox.view = static_cast<LiveProposalView>(view);
+
+  if (ImGui::TreeNodeEx("Review cells", ImGuiTreeNodeFlags_DefaultOpen)) {
+    const float rows = std::min<size_t>(selected->cells.size(), 6);
+    if (ImGui::BeginChild(
+            "##review_cells",
+            ImVec2(0, rows * ImGui::GetTextLineHeightWithSpacing() +
+                          2 * ImGui::GetStyle().WindowPadding.y),
+            ImGuiChildFlags_Borders)) {
+      ImGuiListClipper clipper;
+      clipper.Begin(static_cast<int>(selected->cells.size()));
+      while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+          const auto& cell = selected->cells[i];
+          const auto state = classification->states[i];
+          std::string label =
+              absl::StrFormat("(%02d, %02d)   $%03X → $%03X", cell.x, cell.y,
+                              cell.expected, cell.proposed);
+          if (state == LiveProposalCellState::kConflict) {
+            label += "   Conflict";
+          }
+          if (ImGui::Selectable(label.c_str(), inbox.selected_cell() == i)) {
+            Remember(id, serial, editor->FocusSelectedLiveProposalCell(i));
+          }
+          if (state == LiveProposalCellState::kConflict &&
+              ImGui::IsItemHovered()) {
+            const auto& conflicts = classification->conflict_cells;
+            auto conflict = std::find_if(
+                conflicts.begin(), conflicts.end(), [&](const auto& candidate) {
+                  return candidate.x == cell.x && candidate.y == cell.y;
+                });
+            if (conflict != conflicts.end()) {
+              ImGui::SetTooltip("Map currently holds $%03X", conflict->found);
+            }
+          }
+        }
+      }
+    }
+    ImGui::EndChild();
+    ImGui::TreePop();
+  }
 
   const bool pending = selected->decision == LiveProposalDecision::kPending;
   // Same rule as AcceptLiveProposalWith: Accept needs a ready cell, or cells
@@ -260,14 +302,6 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
       ImGui::TextWrapped("%s", error_.c_str());
     }
     ImGui::TextDisabled("Nothing changed. Fix the cause, then try again.");
-  }
-
-  if (!classification->conflict_cells.empty() && ImGui::TreeNode("Conflicts")) {
-    for (const auto& conflict : classification->conflict_cells) {
-      ImGui::BulletText("(%d,%d) expected 0x%03X, map has 0x%03X", conflict.x,
-                        conflict.y, conflict.expected, conflict.found);
-    }
-    ImGui::TreePop();
   }
 
   if (now)

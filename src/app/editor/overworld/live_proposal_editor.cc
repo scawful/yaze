@@ -164,9 +164,28 @@ absl::Status OverworldEditor::FocusLiveProposal(std::string_view id) {
   LiveProposal* proposal = live_proposals_.Find(id);
   if (!proposal)
     return absl::NotFoundError("No live proposal with that id");
-  SelectMapForEditing(proposal->map_id, /*respect_pin=*/false);
-  if (auto* nav = ActiveCanvasNav())
-    nav->CenterOnMap(proposal->map_id);
+  JumpToMap(proposal->map_id);
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::FocusSelectedLiveProposalCell(size_t index) {
+  const auto* proposal = live_proposals_.Selected();
+  if (proposal == nullptr || index >= proposal->cells.size()) {
+    return absl::OutOfRangeError("Selected proposal cell is unavailable");
+  }
+  const auto& cell = proposal->cells[index];
+  const auto current = ReadLiveMapCell(proposal->map_id, cell.x, cell.y);
+  if (!current.ok()) {
+    return current.status();
+  }
+  constexpr int kTilesPerMap = kOverworldMapSizePx / kTile16Size;
+  const int map_id = proposal->map_id;
+  const int world_x =
+      OverworldCanvasLayout::GridX(map_id) * kTilesPerMap + cell.x;
+  const int world_y =
+      OverworldCanvasLayout::GridY(map_id) * kTilesPerMap + cell.y;
+  live_proposals_.SelectCell(index);
+  LocateOverworldTile(map_id, world_x, world_y);
   return absl::OkStatus();
 }
 
@@ -186,7 +205,9 @@ void OverworldEditor::DrawLiveProposalGhost() {
     return;
   }
   const LiveProposal* proposal = live_proposals_.Selected();
-  if (!proposal || proposal->decision != LiveProposalDecision::kPending)
+  const auto selected_cell = live_proposals_.selected_cell();
+  if (!proposal ||
+      (proposal->decision != LiveProposalDecision::kPending && !selected_cell))
     return;
   if (IsSplitView() && tile_painting_->active_canvas()) {
     const int proposal_world =
@@ -202,25 +223,29 @@ void OverworldEditor::DrawLiveProposalGhost() {
   if (!classification.ok())
     return;
   const auto view = live_proposals_.view;
+  const bool pending = proposal->decision == LiveProposalDecision::kPending;
   std::vector<GhostCell> cells;
-  cells.reserve(proposal->cells.size());
+  cells.reserve(pending && view != LiveProposalView::kBefore
+                    ? proposal->cells.size()
+                    : 1);
   for (size_t i = 0; i < proposal->cells.size(); ++i) {
-    const auto& cell = proposal->cells[i];
+    const bool selected = selected_cell == i;
     const auto state = classification->states[i];
-    GhostCell ghost{cell.x, cell.y, cell.proposed, false, 0, 0};
-    switch (view) {
-      case LiveProposalView::kAfter:
-        ghost.draw_tile = state == LiveProposalCellState::kReady;
-        ghost.outline_color = StateColor(state, 140);
-        break;
-      case LiveProposalView::kBefore:
-        ghost.outline_color = StateColor(state, 200);
-        break;
-      case LiveProposalView::kDiff:
-        ghost.draw_tile = state == LiveProposalCellState::kReady;
-        ghost.fill_color = StateColor(state, 70);
-        ghost.outline_color = StateColor(state, 255);
-        break;
+    const auto layers =
+        ResolveLiveProposalCellPreview(view, proposal->decision, state);
+    if (!selected && !layers.draw_status) {
+      continue;
+    }
+    const auto& cell = proposal->cells[i];
+    GhostCell ghost{cell.x, cell.y, cell.proposed, layers.draw_candidate, 0, 0};
+    if (layers.draw_status) {
+      ghost.outline_color = StateColor(state, layers.tint_status ? 255 : 140);
+    }
+    if (layers.tint_status) {
+      ghost.fill_color = StateColor(state, 70);
+    }
+    if (selected) {
+      ghost.outline_color = IM_COL32_WHITE;
     }
     cells.push_back(ghost);
   }

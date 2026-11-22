@@ -512,6 +512,69 @@ TEST(LiveProposalTest, InboxReofferGetsANewSerialAndClearEmptiesIt) {
   EXPECT_EQ(inbox.selected_index(), -1);
 }
 
+TEST(LiveProposalTest, SelectedCellBelongsToOneOffer) {
+  LiveProposalInbox inbox;
+  LiveProposal original = *Parse(ValidPacket());
+  LiveProposal other = original;
+  other.id = "other";
+  EXPECT_FALSE(inbox.SelectCell(0));
+
+  inbox.Offer(original);
+  ASSERT_TRUE(inbox.SelectCell(1));
+  EXPECT_EQ(inbox.selected_cell(), 1u);
+  EXPECT_FALSE(inbox.SelectCell(original.cells.size()));
+  EXPECT_EQ(inbox.selected_cell(), 1u);
+  inbox.Select(0);
+  EXPECT_EQ(inbox.selected_cell(), 1u);
+
+  inbox.Offer(other);
+  EXPECT_FALSE(inbox.selected_cell());
+  ASSERT_TRUE(inbox.SelectCell(0));
+  inbox.Select(0);
+  EXPECT_FALSE(inbox.selected_cell());
+  ASSERT_TRUE(inbox.SelectCell(1));
+  inbox.Offer(original);
+  EXPECT_FALSE(inbox.selected_cell());
+  ASSERT_TRUE(inbox.SelectCell(0));
+  inbox.Clear();
+  EXPECT_FALSE(inbox.selected_cell());
+}
+
+TEST(LiveProposalTest, CurrentAndDecidedSuppressPreviewCandidateMarks) {
+  for (const auto decision :
+       {LiveProposalDecision::kPending, LiveProposalDecision::kAccepted,
+        LiveProposalDecision::kRejected}) {
+    const auto current = ResolveLiveProposalCellPreview(
+        LiveProposalView::kBefore, decision, LiveProposalCellState::kReady);
+    EXPECT_FALSE(current.draw_candidate);
+    EXPECT_FALSE(current.draw_status);
+    EXPECT_FALSE(current.tint_status);
+    if (decision != LiveProposalDecision::kPending) {
+      const auto decided = ResolveLiveProposalCellPreview(
+          LiveProposalView::kDiff, decision, LiveProposalCellState::kReady);
+      EXPECT_FALSE(decided.draw_candidate);
+      EXPECT_FALSE(decided.draw_status);
+      EXPECT_FALSE(decided.tint_status);
+    }
+  }
+}
+
+TEST(LiveProposalTest, CandidateOutlinesConflictWithoutPaintingOverIt) {
+  const auto conflict = ResolveLiveProposalCellPreview(
+      LiveProposalView::kAfter, LiveProposalDecision::kPending,
+      LiveProposalCellState::kConflict);
+  EXPECT_FALSE(conflict.draw_candidate);
+  EXPECT_TRUE(conflict.draw_status);
+  EXPECT_FALSE(conflict.tint_status);
+
+  const auto ready = ResolveLiveProposalCellPreview(
+      LiveProposalView::kDiff, LiveProposalDecision::kPending,
+      LiveProposalCellState::kReady);
+  EXPECT_TRUE(ready.draw_candidate);
+  EXPECT_TRUE(ready.draw_status);
+  EXPECT_TRUE(ready.tint_status);
+}
+
 const std::string kZeroSha(64, '0');
 
 TEST(LiveProposalTest, ParsesOptionalAttachments) {

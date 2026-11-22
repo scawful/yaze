@@ -226,6 +226,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   absl::Status RejectLiveProposal(std::string_view id, std::string comment);
   absl::Status CommentLiveProposal(std::string_view id, std::string comment);
   absl::Status FocusLiveProposal(std::string_view id);
+  absl::Status FocusSelectedLiveProposalCell(size_t index);
   void DrawLiveProposalGhost();
   // After a successful Undo/Redo: an accepted proposal whose written cells all
   // read `expected` again was undone (back to pending, "undone" feedback);

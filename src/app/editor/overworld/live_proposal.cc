@@ -621,7 +621,20 @@ bool SyncLiveProposalWith(LiveProposal& proposal,
   return true;
 }
 
+LiveProposalCellPreview ResolveLiveProposalCellPreview(
+    LiveProposalView view, LiveProposalDecision decision,
+    LiveProposalCellState state) {
+  if (decision != LiveProposalDecision::kPending ||
+      view == LiveProposalView::kBefore) {
+    return {};
+  }
+  return {.draw_candidate = state == LiveProposalCellState::kReady,
+          .draw_status = true,
+          .tint_status = view == LiveProposalView::kDiff};
+}
+
 int LiveProposalInbox::Offer(LiveProposal proposal) {
+  selected_cell_.reset();
   proposal.decision = LiveProposalDecision::kPending;
   proposal.offer_serial = next_offer_serial_++;
   for (size_t i = 0; i < proposals_.size(); ++i) {
@@ -639,6 +652,7 @@ int LiveProposalInbox::Offer(LiveProposal proposal) {
 void LiveProposalInbox::Clear() {
   proposals_.clear();
   selected_ = -1;
+  selected_cell_.reset();
 }
 
 LiveProposal* LiveProposalInbox::Find(std::string_view id) {
@@ -665,8 +679,20 @@ int LiveProposalInbox::PendingCount() const {
 }
 
 void LiveProposalInbox::Select(int index) {
-  if (index >= 0 && index < static_cast<int>(proposals_.size()))
+  if (index >= 0 && index < static_cast<int>(proposals_.size()) &&
+      index != selected_) {
     selected_ = index;
+    selected_cell_.reset();
+  }
+}
+
+bool LiveProposalInbox::SelectCell(size_t index) {
+  const auto* proposal = Selected();
+  if (proposal == nullptr || index >= proposal->cells.size()) {
+    return false;
+  }
+  selected_cell_ = index;
+  return true;
 }
 
 }  // namespace yaze::editor

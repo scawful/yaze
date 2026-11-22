@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,6 +34,16 @@ inline constexpr size_t kLiveProposalMaxAttachmentBytes = 8u << 20;
 enum class LiveProposalCellState { kReady, kConflict, kAlreadyApplied };
 enum class LiveProposalView { kAfter, kBefore, kDiff };
 enum class LiveProposalDecision { kPending, kAccepted, kRejected };
+
+struct LiveProposalCellPreview {
+  bool draw_candidate = false;
+  bool draw_status = false;
+  bool tint_status = false;
+};
+
+LiveProposalCellPreview ResolveLiveProposalCellPreview(
+    LiveProposalView view, LiveProposalDecision decision,
+    LiveProposalCellState state);
 
 // One PNG attached to a proposal. `path` is relative to the packet folder;
 // `sha256` names the file's exact bytes. LoadLiveProposalAttachments fills the
@@ -189,6 +200,8 @@ class LiveProposalInbox {
   int PendingCount() const;
   int selected_index() const { return selected_; }
   void Select(int index);
+  bool SelectCell(size_t index);
+  std::optional<size_t> selected_cell() const { return selected_cell_; }
   // Drops every proposal (the ROM they were offered against is gone).
   void Clear();
 
@@ -200,6 +213,7 @@ class LiveProposalInbox {
  private:
   std::vector<LiveProposal> proposals_;
   int selected_ = -1;
+  std::optional<size_t> selected_cell_;
   int next_offer_serial_ = 1;
 };
 
