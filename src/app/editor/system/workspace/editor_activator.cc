@@ -48,6 +48,11 @@ void EditorActivator::Initialize(const Dependencies& deps) {
           JumpToMessage(event.message_id);
         });
 
+    deps_.event_bus->Subscribe<CreateMessageRequestEvent>(
+        [this](const CreateMessageRequestEvent& event) {
+          OpenNewMessageForm(event);
+        });
+
     deps_.event_bus->Subscribe<JumpToAssemblySymbolRequestEvent>(
         [this](const JumpToAssemblySymbolRequestEvent& event) {
           JumpToAssemblySymbol(event.symbol);
@@ -404,6 +409,40 @@ void EditorActivator::JumpToOverworldTile(int map_id, int tile_x, int tile_y) {
   }
   if (auto* overworld = editor_set->GetOverworldEditor()) {
     overworld->LocateOverworldTile(map_id, tile_x, tile_y);
+  }
+}
+
+void EditorActivator::OpenNewMessageForm(
+    const CreateMessageRequestEvent& request) {
+  auto* editor_set =
+      deps_.get_current_editor_set ? deps_.get_current_editor_set() : nullptr;
+  if (!editor_set)
+    return;
+
+  if (deps_.ensure_editor_assets_loaded) {
+    const auto status = deps_.ensure_editor_assets_loaded(EditorType::kMessage);
+    if (!status.ok()) {
+      if (deps_.toast_manager) {
+        deps_.toast_manager->Show("Failed to prepare Message editor: " +
+                                      std::string(status.message()),
+                                  ToastType::kError);
+      }
+      return;
+    }
+  }
+
+  SwitchToEditor(EditorType::kMessage, /*force_visible=*/true);
+  if (auto* message_editor = editor_set->GetMessageEditor()) {
+    MessageEditor::NewMessageRequest form;
+    form.sprite_id = request.sprite_id;
+    form.subtype = request.subtype;
+    form.purpose = request.purpose;
+    form.where = request.where;
+    form.text = request.text;
+    form.note = request.note;
+    form.author = request.author;
+    form.on_created = request.on_created;
+    message_editor->OpenNewMessageForm(std::move(form));
   }
 }
 

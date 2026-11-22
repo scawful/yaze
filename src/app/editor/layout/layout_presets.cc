@@ -161,10 +161,12 @@ PanelLayoutPreset LayoutPresets::GetDefaultPreset(EditorType type) {
           {Panels::kSpriteVanillaEditor, DockPosition::Center},
           {Panels::kSpriteCustomEditor, DockPosition::Center},
           {Panels::kSpriteCatalog, DockPosition::Center},
+          {Panels::kSpriteDirectory, DockPosition::Center},
       };
       preset.optional_panels = {
           Panels::kSpriteCustomEditor,
           Panels::kSpriteCatalog,
+          Panels::kSpriteDirectory,
       };
       break;
 

@@ -1,0 +1,745 @@
+// Sprite Directory: one list of every sprite ID with its project metadata,
+// placements, message links, notes and dialogue ideas.
+
+#include "app/editor/sprite/sprite_directory_view.h"
+
+#include <algorithm>
+#include <array>
+#include <system_error>
+#include <utility>
+
+#include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
+#include "app/editor/events/core_events.h"
+#include "app/editor/message/message_context_index.h"
+#include "app/editor/registry/content_registry.h"
+#include "app/editor/registry/event_bus.h"
+#include "app/editor/shell/feedback/toast_manager.h"
+#include "app/gui/core/icons.h"
+#include "app/gui/core/ui_helpers.h"
+#include "core/project.h"
+#include "imgui.h"
+#include "imgui/misc/cpp/imgui_stdlib.h"
+#include "rom/rom.h"
+#include "util/i18n/tr.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
+#include "zelda3/dungeon/room.h"
+#include "zelda3/game_data.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/sprite/sprite.h"
+
+namespace yaze::editor {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr std::array<const char*, 4> kStatusFilters = {"All", "Vanilla",
+                                                       "Overridden", "New"};
+constexpr std::array<zelda3::SpriteIdeaKind, 3> kIdeaKinds = {
+    zelda3::SpriteIdeaKind::kHintNpc, zelda3::SpriteIdeaKind::kQuestNpc,
+    zelda3::SpriteIdeaKind::kOther};
+
+std::string Lower(std::string_view text) {
+  return absl::AsciiStrToLower(text);
+}
+
+ImVec4 StatusColor(zelda3::SpriteIdStatus status) {
+  switch (status) {
+    case zelda3::SpriteIdStatus::kOverridden:
+      return gui::GetWarningColor();
+    case zelda3::SpriteIdStatus::kNew:
+      return gui::GetSuccessColor();
+    case zelda3::SpriteIdStatus::kVanilla:
+      break;
+  }
+  return ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+}
+
+// Code folder when it exists, else the folder holding the project file.
+fs::path CodeRootFor(const project::YazeProject* project) {
+  if (project == nullptr)
+    return {};
+  std::error_code error;
+  if (!project->code_folder.empty()) {
+    const fs::path folder(project->GetAbsolutePath(project->code_folder));
+    if (fs::is_directory(folder, error))
+      return folder;
+  }
+  if (project->filepath.empty())
+    return {};
+  return fs::absolute(project->filepath, error).parent_path();
+}
+
+// Beside the canonical message bundle, so dialogue reviewers share one
+// folder; else beside the project file.
+fs::path NotesPathFor(const project::YazeProject* project) {
+  if (project == nullptr || project->filepath.empty())
+    return {};
+  std::error_code error;
+  const fs::path root = fs::absolute(project->filepath, error).parent_path();
+  if (error)
+    return {};
+  if (project->hack_manifest.loaded() &&
+      project->hack_manifest.message_layout().source.has_value()) {
+    const fs::path relative = fs::path(project->hack_manifest.message_layout()
+                                           .source->canonical_bundle_path)
+                                  .lexically_normal();
+    if (!relative.empty() && relative.is_relative() &&
+        !relative.has_root_name() && *relative.begin() != "..") {
+      return root / relative.parent_path() / zelda3::kSpriteNotesFileName;
+    }
+  }
+  return root / zelda3::kSpriteNotesFileName;
+}
+
+void AddPlacement(std::vector<SpritePlacement>& list,
+                  const SpritePlacement& placement) {
+  for (auto& existing : list) {
+    if (existing.kind == placement.kind &&
+        existing.location == placement.location &&
+        existing.state == placement.state &&
+        existing.subtype == placement.subtype) {
+      ++existing.count;
+      return;
+    }
+  }
+  list.push_back(placement);
+}
+
+const char* OverworldStateName(int state) {
+  switch (state) {
+    case 0:
+      return "start";
+    case 1:
+      return "after Zelda";
+    case 2:
+      return "after Agahnim";
+  }
+  return "?";
+}
+
+template <typename EventT>
+void PublishEvent(EventT event) {
+  if (auto* bus = ContentRegistry::Context::event_bus())
+    bus->Publish(event);
+}
+
+}  // namespace
+
+SpriteDirectoryView::SpriteDirectoryView()
+    : notes_(std::make_shared<NotesState>()) {}
+
+void SpriteDirectoryView::Refresh(const SpriteDirectoryContext& context) {
+  const fs::path code_root = CodeRootFor(context.project);
+  const fs::path notes_path = NotesPathFor(context.project);
+  const std::string key =
+      absl::StrCat(code_root.string(), "|", notes_path.string());
+  if (!entries_.empty() && key == source_key_)
+    return;
+  source_key_ = key;
+  code_root_ = code_root.string();
+
+  directory_problem_.clear();
+  entries_ =
+      zelda3::LoadSpriteDirectoryForCodeRoot(code_root, &directory_problem_);
+
+  // A fresh state: callbacks still holding the old one keep saving there.
+  notes_ = std::make_shared<NotesState>();
+  notes_->path = notes_path;
+  if (!notes_path.empty()) {
+    auto loaded = zelda3::LoadSpriteNotesFile(notes_path);
+    if (loaded.ok()) {
+      notes_->notes = std::move(*loaded);
+    } else {
+      notes_->problem = std::string(loaded.status().message());
+      notes_->keep_unreadable = true;
+    }
+  }
+
+  placements_scanned_ = false;
+  placements_.clear();
+  placement_problem_.clear();
+  messages_scanned_ = false;
+  message_links_.clear();
+}
+
+namespace {
+
+// Saves `state`; a file that failed to parse is copied aside first so a
+// save never destroys what was there.
+absl::Status SaveNotesState(SpriteDirectoryView::NotesState& state) {
+  if (state.path.empty())
+    return absl::FailedPreconditionError("Open a project to keep notes");
+  if (state.keep_unreadable) {
+    std::error_code error;
+    if (fs::exists(state.path, error)) {
+      fs::copy_file(state.path, fs::path(state.path.string() + ".unreadable"),
+                    fs::copy_options::overwrite_existing, error);
+      if (error) {
+        return absl::InternalError(
+            absl::StrCat("Could not keep a copy of the unreadable notes file: ",
+                         error.message()));
+      }
+    }
+    state.keep_unreadable = false;
+  }
+  return zelda3::SaveSpriteNotesFile(state.path, state.notes);
+}
+
+}  // namespace
+
+void SpriteDirectoryView::SaveNotes(const SpriteDirectoryContext& context) {
+  const auto status = SaveNotesState(*notes_);
+  if (status.ok()) {
+    notes_->problem.clear();
+    return;
+  }
+  if (context.toasts) {
+    context.toasts->Show(
+        absl::StrCat("Sprite notes not saved: ", status.message()),
+        ToastType::kError, 8.0f);
+  }
+}
+
+void SpriteDirectoryView::ScanPlacements(
+    const SpriteDirectoryContext& context) {
+  placements_.clear();
+  placement_problem_.clear();
+  placements_scanned_ = true;
+  if (context.rom == nullptr || !context.rom->is_loaded()) {
+    placement_problem_ = "Load a ROM to see where sprites are placed.";
+    return;
+  }
+
+  const int room_count = zelda3::ResolveRoomCount(context.rom);
+  for (int room_id = 0; room_id < room_count; ++room_id) {
+    zelda3::Room room = zelda3::LoadRoomHeaderFromRom(context.rom, room_id);
+    room.LoadSprites();
+    for (const auto& sprite : room.GetSprites()) {
+      if (sprite.deleted())
+        continue;
+      SpritePlacement placement;
+      placement.kind = SpritePlacement::Kind::kRoom;
+      placement.location = room_id;
+      placement.subtype = sprite.subtype();
+      AddPlacement(placements_[sprite.id() & 0xFF], placement);
+    }
+  }
+
+  auto overworld =
+      std::make_unique<zelda3::Overworld>(context.rom, context.game_data);
+  const auto status = overworld->Load(context.rom);
+  if (!status.ok()) {
+    placement_problem_ =
+        absl::StrCat("Overworld placements skipped: ", status.message());
+    return;
+  }
+  for (int state = 0; state < 3; ++state) {
+    const auto* sprites = overworld->mutable_sprites(state);
+    if (sprites == nullptr)
+      continue;
+    for (const auto& sprite : *sprites) {
+      if (sprite.deleted())
+        continue;
+      SpritePlacement placement;
+      placement.kind = SpritePlacement::Kind::kOverworld;
+      placement.location = sprite.map_id();
+      placement.state = state;
+      placement.subtype = sprite.subtype();
+      AddPlacement(placements_[sprite.id() & 0xFF], placement);
+    }
+  }
+}
+
+void SpriteDirectoryView::ScanMessageLinks() {
+  message_links_.clear();
+  messages_scanned_ = true;
+  if (code_root_.empty())
+    return;
+  MessageContextIndex index;
+  index.AddAsmSources(CollectAsmSources(code_root_));
+  for (const auto& ref : index.references()) {
+    if (ref.sprite_id < 0 || ref.sprite_id > 0xFF || ref.message_id < 0)
+      continue;
+    auto& links = message_links_[ref.sprite_id];
+    const bool seen = std::any_of(links.begin(), links.end(), [&](auto& l) {
+      return l.message_id == ref.message_id;
+    });
+    if (!seen)
+      links.push_back({ref.message_id, ref.Location(), ref.routine});
+  }
+  for (auto& [id, links] : message_links_) {
+    std::sort(links.begin(), links.end(),
+              [](auto& a, auto& b) { return a.message_id < b.message_id; });
+  }
+}
+
+bool SpriteDirectoryView::Matches(
+    const zelda3::SpriteDirectoryEntry& entry) const {
+  if (status_filter_ > 0 &&
+      static_cast<int>(entry.status) != status_filter_ - 1) {
+    return false;
+  }
+  if (only_with_notes_) {
+    auto it = notes_->notes.find(entry.id);
+    if (it == notes_->notes.end() || it->second.empty())
+      return false;
+  }
+  if (filter_.empty())
+    return true;
+  const std::string needle = Lower(filter_);
+  if (absl::StrContains(Lower(absl::StrFormat("%02x", entry.id)), needle) ||
+      absl::StrContains(Lower(entry.vanilla_name), needle) ||
+      absl::StrContains(Lower(entry.project_name), needle) ||
+      absl::StrContains(Lower(entry.group), needle)) {
+    return true;
+  }
+  for (const auto& variant : entry.variants) {
+    if (absl::StrContains(Lower(variant.label), needle))
+      return true;
+  }
+  for (const auto& name : entry.asm_names) {
+    if (absl::StrContains(Lower(name), needle))
+      return true;
+  }
+  auto it = notes_->notes.find(entry.id);
+  return it != notes_->notes.end() &&
+         absl::StrContains(Lower(it->second.note), needle);
+}
+
+void SpriteDirectoryView::Draw(const SpriteDirectoryContext& context) {
+  Refresh(context);
+  DrawToolbar(context);
+  ImGui::Separator();
+
+  const float detail_width =
+      std::max(320.0f, ImGui::GetContentRegionAvail().x * 0.45f);
+  if (ImGui::BeginChild(
+          "##sprite_directory_list",
+          ImVec2(-detail_width - ImGui::GetStyle().ItemSpacing.x, 0))) {
+    DrawTable();
+  }
+  ImGui::EndChild();
+  ImGui::SameLine();
+  if (ImGui::BeginChild("##sprite_directory_detail", ImVec2(0, 0),
+                        ImGuiChildFlags_Borders)) {
+    DrawDetail(context);
+  }
+  ImGui::EndChild();
+}
+
+void SpriteDirectoryView::DrawToolbar(const SpriteDirectoryContext& context) {
+  ImGui::SetNextItemWidth(220.0f);
+  ImGui::InputTextWithHint("##sprite_directory_filter",
+                           tr("Filter: ID, name, label, note"), &filter_);
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(130.0f);
+  ImGui::Combo("##sprite_directory_status", &status_filter_,
+               kStatusFilters.data(), static_cast<int>(kStatusFilters.size()));
+  ImGui::SameLine();
+  ImGui::Checkbox(tr("With notes"), &only_with_notes_);
+  ImGui::SameLine();
+  if (ImGui::Button(placements_scanned_ ? ICON_MD_REFRESH " Rescan"
+                                        : ICON_MD_SEARCH " Scan placements")) {
+    ScanPlacements(context);
+    ScanMessageLinks();
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s", tr("Read every dungeon room and overworld map in the loaded ROM, "
+                 "and the project ASM, to list where each sprite appears and "
+                 "which messages it shows."));
+  }
+
+  int counts[3] = {0, 0, 0};
+  for (const auto& entry : entries_)
+    ++counts[static_cast<int>(entry.status)];
+  ImGui::TextDisabled("%s", absl::StrFormat("%d vanilla, %d overridden, %d new",
+                                            counts[0], counts[1], counts[2])
+                                .c_str());
+  if (!directory_problem_.empty()) {
+    ImGui::SameLine();
+    ImGui::TextColored(gui::GetWarningColor(), ICON_MD_WARNING " %s",
+                       directory_problem_.c_str());
+  }
+  if (!notes_->problem.empty()) {
+    ImGui::TextColored(gui::GetWarningColor(), ICON_MD_WARNING " %s: %s. %s",
+                       tr("Sprite notes unreadable"), notes_->problem.c_str(),
+                       tr("The next save keeps a .unreadable copy."));
+  }
+  if (!placement_problem_.empty()) {
+    ImGui::TextColored(gui::GetWarningColor(), ICON_MD_WARNING " %s",
+                       placement_problem_.c_str());
+  }
+}
+
+void SpriteDirectoryView::DrawTable() {
+  constexpr ImGuiTableFlags kFlags =
+      ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
+      ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable |
+      ImGuiTableFlags_SizingStretchProp;
+  if (!ImGui::BeginTable("##sprite_directory_table", 6, kFlags))
+    return;
+  ImGui::TableSetupScrollFreeze(0, 1);
+  ImGui::TableSetupColumn(tr("ID"), ImGuiTableColumnFlags_WidthFixed, 36.0f);
+  ImGui::TableSetupColumn(tr("Name"), ImGuiTableColumnFlags_WidthStretch);
+  ImGui::TableSetupColumn(tr("Status"), ImGuiTableColumnFlags_WidthFixed,
+                          80.0f);
+  ImGui::TableSetupColumn(tr("Placed"), ImGuiTableColumnFlags_WidthFixed,
+                          52.0f);
+  ImGui::TableSetupColumn(tr("Msgs"), ImGuiTableColumnFlags_WidthFixed, 40.0f);
+  ImGui::TableSetupColumn(tr("Notes"), ImGuiTableColumnFlags_WidthFixed, 44.0f);
+  ImGui::TableHeadersRow();
+
+  for (const auto& entry : entries_) {
+    if (!Matches(entry))
+      continue;
+    ImGui::PushID(entry.id);
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    const std::string id_text = absl::StrFormat("$%02X", entry.id);
+    if (ImGui::Selectable(id_text.c_str(), selected_ == entry.id,
+                          ImGuiSelectableFlags_SpanAllColumns)) {
+      selected_ = entry.id;
+    }
+    ImGui::TableNextColumn();
+    const std::string name = entry.DisplayName();
+    if (entry.variants.size() > 1) {
+      ImGui::Text("%s  (%zu variants)", name.c_str(), entry.variants.size());
+    } else {
+      ImGui::TextUnformatted(name.c_str());
+    }
+    ImGui::TableNextColumn();
+    ImGui::TextColored(StatusColor(entry.status), "%s",
+                       zelda3::SpriteIdStatusName(entry.status));
+    ImGui::TableNextColumn();
+    if (placements_scanned_) {
+      int total = 0;
+      if (auto it = placements_.find(entry.id); it != placements_.end()) {
+        for (const auto& placement : it->second)
+          total += placement.count;
+      }
+      if (total > 0)
+        ImGui::Text("%d", total);
+      else
+        ImGui::TextDisabled("0");
+    } else {
+      ImGui::TextDisabled("-");
+    }
+    ImGui::TableNextColumn();
+    if (messages_scanned_) {
+      auto it = message_links_.find(entry.id);
+      const size_t count = it == message_links_.end() ? 0 : it->second.size();
+      if (count > 0)
+        ImGui::Text("%zu", count);
+      else
+        ImGui::TextDisabled("0");
+    } else {
+      ImGui::TextDisabled("-");
+    }
+    ImGui::TableNextColumn();
+    if (auto it = notes_->notes.find(entry.id);
+        it != notes_->notes.end() && !it->second.empty()) {
+      if (it->second.ideas.empty())
+        ImGui::TextUnformatted(ICON_MD_NOTES);
+      else
+        ImGui::Text(ICON_MD_LIGHTBULB "%zu", it->second.ideas.size());
+    }
+    ImGui::PopID();
+  }
+  ImGui::EndTable();
+}
+
+void SpriteDirectoryView::DrawDetail(const SpriteDirectoryContext& context) {
+  const auto found =
+      std::find_if(entries_.begin(), entries_.end(),
+                   [this](const auto& e) { return e.id == selected_; });
+  if (found == entries_.end()) {
+    ImGui::TextDisabled("%s", tr("Select a sprite to see its details, notes "
+                                 "and dialogue ideas."));
+    return;
+  }
+  const auto& entry = *found;
+  ImGui::Text("$%02X  %s", entry.id, entry.DisplayName().c_str());
+  ImGui::SameLine();
+  ImGui::TextColored(StatusColor(entry.status), "[%s]",
+                     zelda3::SpriteIdStatusName(entry.status));
+  if (entry.status != zelda3::SpriteIdStatus::kVanilla) {
+    ImGui::TextDisabled("%s %s", tr("Vanilla:"),
+                        entry.vanilla_name.empty()
+                            ? tr("(unused ID)")
+                            : entry.vanilla_name.c_str());
+  }
+  if (!entry.group.empty())
+    ImGui::TextDisabled("%s %s", tr("Group:"), entry.group.c_str());
+  for (const auto& path : entry.source_paths)
+    ImGui::BulletText("%s", path.c_str());
+
+  if (!entry.variants.empty() &&
+      ImGui::CollapsingHeader(
+          absl::StrFormat("%s (%zu)###variants", tr("Variants"),
+                          entry.variants.size())
+              .c_str(),
+          ImGuiTreeNodeFlags_DefaultOpen)) {
+    for (const auto& variant : entry.variants) {
+      ImGui::BulletText("$%02X.%02X  %s", entry.id, variant.subtype & 0xFF,
+                        variant.label.c_str());
+      ImGui::Indent();
+      if (!variant.subtype_const.empty())
+        ImGui::TextDisabled("%s", variant.subtype_const.c_str());
+      if (!variant.world_scope.empty() || !variant.room_scope.empty()) {
+        ImGui::TextDisabled("%s %s / %s", tr("Scope:"),
+                            variant.world_scope.c_str(),
+                            variant.room_scope.c_str());
+      }
+      if (!variant.placement_notes.empty())
+        ImGui::TextWrapped("%s", variant.placement_notes.c_str());
+      if (!variant.notes.empty())
+        ImGui::TextWrapped("%s", variant.notes.c_str());
+      ImGui::Unindent();
+    }
+  }
+
+  DrawPlacements(entry.id, context);
+
+  if (ImGui::CollapsingHeader(tr("Note"), ImGuiTreeNodeFlags_DefaultOpen)) {
+    const bool can_save = !notes_->path.empty();
+    if (!can_save) {
+      ImGui::TextDisabled("%s", tr("Open a project to keep notes."));
+    } else {
+      // Edit a copy so an untouched sprite does not gain an empty entry.
+      std::string note;
+      if (auto it = notes_->notes.find(entry.id); it != notes_->notes.end())
+        note = it->second.note;
+      ImGui::InputTextMultiline("##sprite_note", &note,
+                                ImVec2(-1, ImGui::GetTextLineHeight() * 4));
+      if (ImGui::IsItemEdited())
+        notes_->notes[entry.id].note = note;
+      if (ImGui::IsItemDeactivatedAfterEdit())
+        SaveNotes(context);
+      ImGui::TextDisabled("%s", notes_->path.string().c_str());
+    }
+  }
+
+  DrawIdeas(entry.id, context);
+}
+
+void SpriteDirectoryView::DrawPlacements(
+    int sprite_id, const SpriteDirectoryContext& context) {
+  if (!ImGui::CollapsingHeader(tr("Where it appears"),
+                               ImGuiTreeNodeFlags_DefaultOpen)) {
+    return;
+  }
+  if (!placements_scanned_) {
+    ImGui::TextDisabled("%s",
+                        tr("Press Scan placements to list rooms, maps and "
+                           "messages."));
+    return;
+  }
+  const auto it = placements_.find(sprite_id);
+  if (it == placements_.end() || it->second.empty()) {
+    ImGui::TextDisabled("%s", tr("Not placed in any room or overworld map."));
+  } else {
+    for (const auto& placement : it->second) {
+      std::string label;
+      if (placement.kind == SpritePlacement::Kind::kRoom) {
+        label = absl::StrFormat("Room $%03X", placement.location);
+      } else {
+        label = absl::StrFormat("Map $%02X (%s)", placement.location,
+                                OverworldStateName(placement.state));
+      }
+      if (placement.subtype != 0)
+        absl::StrAppendFormat(&label, "  sub %d", placement.subtype);
+      if (placement.count > 1)
+        absl::StrAppendFormat(&label, "  x%d", placement.count);
+      ImGui::PushID(&placement);
+      if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
+        if (placement.kind == SpritePlacement::Kind::kRoom) {
+          PublishEvent(JumpToRoomRequestEvent::Create(placement.location,
+                                                      context.session_id));
+        } else {
+          PublishEvent(JumpToMapRequestEvent::Create(placement.location,
+                                                     context.session_id));
+        }
+      }
+      ImGui::SameLine();
+      ImGui::TextUnformatted(label.c_str());
+      ImGui::PopID();
+    }
+  }
+
+  const auto links = message_links_.find(sprite_id);
+  if (links != message_links_.end() && !links->second.empty()) {
+    ImGui::Spacing();
+    ImGui::TextDisabled("%s", tr("Messages in its code:"));
+    for (const auto& link : links->second) {
+      ImGui::PushID(&link);
+      if (ImGui::SmallButton(
+              absl::StrFormat("$%04X", link.message_id & 0xFFFF).c_str())) {
+        PublishEvent(JumpToMessageRequestEvent::Create(link.message_id,
+                                                       context.session_id));
+      }
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s  %s", link.routine.c_str(),
+                          link.location.c_str());
+      ImGui::PopID();
+    }
+  }
+}
+
+void SpriteDirectoryView::DrawIdeas(int sprite_id,
+                                    const SpriteDirectoryContext& context) {
+  auto it = notes_->notes.find(sprite_id);
+  const size_t count = it == notes_->notes.end() ? 0 : it->second.ideas.size();
+  if (!ImGui::CollapsingHeader(
+          absl::StrFormat("%s (%zu)###ideas", tr("Dialogue ideas"), count)
+              .c_str(),
+          ImGuiTreeNodeFlags_DefaultOpen)) {
+    return;
+  }
+  if (notes_->path.empty()) {
+    ImGui::TextDisabled("%s", tr("Open a project to keep ideas."));
+    return;
+  }
+  ImGui::TextDisabled("%s", tr("Hint NPC or small quest ideas for this "
+                               "sprite. Draft dialogue opens a new message "
+                               "with this sprite as the speaker."));
+
+  bool commit = false;
+  int remove_index = -1;
+  if (it != notes_->notes.end()) {
+    auto& ideas = it->second.ideas;
+    for (size_t i = 0; i < ideas.size(); ++i) {
+      auto& idea = ideas[i];
+      ImGui::PushID(static_cast<int>(i));
+      ImGui::Separator();
+      ImGui::SetNextItemWidth(150.0f);
+      if (ImGui::BeginCombo("##kind", zelda3::SpriteIdeaKindLabel(idea.kind))) {
+        for (const auto option : kIdeaKinds) {
+          if (ImGui::Selectable(zelda3::SpriteIdeaKindLabel(option),
+                                idea.kind == option)) {
+            idea.kind = option;
+            commit = true;
+          }
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(-1);
+      ImGui::InputTextWithHint("##title", tr("Title"), &idea.title);
+      commit |= ImGui::IsItemDeactivatedAfterEdit();
+      ImGui::SetNextItemWidth(-1);
+      ImGui::InputTextMultiline("##text", &idea.text,
+                                ImVec2(-1, ImGui::GetTextLineHeight() * 3));
+      commit |= ImGui::IsItemDeactivatedAfterEdit();
+      ImGui::SetNextItemWidth(160.0f);
+      ImGui::InputTextWithHint("##author", tr("Author"), &idea.author);
+      if (ImGui::IsItemDeactivatedAfterEdit()) {
+        commit = true;
+        last_author_ = idea.author;
+      }
+      ImGui::SameLine();
+      if (idea.message_id >= 0) {
+        if (ImGui::Button(absl::StrFormat(ICON_MD_CHAT " Open $%04X",
+                                          idea.message_id & 0xFFFF)
+                              .c_str())) {
+          PublishEvent(JumpToMessageRequestEvent::Create(idea.message_id,
+                                                         context.session_id));
+        }
+      } else if (ImGui::Button(ICON_MD_ADD_COMMENT " Draft dialogue")) {
+        DraftDialogue(sprite_id, i, context);
+      }
+      ImGui::SameLine();
+      if (ImGui::Button(ICON_MD_DELETE))
+        ImGui::OpenPopup("##remove_idea");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("Remove this idea"));
+      if (ImGui::BeginPopup("##remove_idea")) {
+        ImGui::TextUnformatted(tr("Remove this idea from sprite_notes.json?"));
+        if (idea.message_id >= 0) {
+          ImGui::TextDisabled("%s", tr("Its drafted message stays."));
+        }
+        if (ImGui::Button(tr("Remove"))) {
+          remove_index = static_cast<int>(i);
+          ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Cancel")))
+          ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+      }
+      ImGui::PopID();
+    }
+    if (remove_index >= 0) {
+      ideas.erase(ideas.begin() + remove_index);
+      commit = true;
+    }
+  }
+
+  ImGui::Spacing();
+  if (ImGui::Button(ICON_MD_LIGHTBULB " Add idea")) {
+    zelda3::SpriteIdea idea;
+    idea.kind = zelda3::SpriteIdeaKind::kHintNpc;
+    idea.author = last_author_;
+    notes_->notes[sprite_id].ideas.push_back(std::move(idea));
+    commit = true;
+  }
+  if (commit)
+    SaveNotes(context);
+}
+
+void SpriteDirectoryView::DraftDialogue(int sprite_id, size_t idea_index,
+                                        const SpriteDirectoryContext& context) {
+  auto it = notes_->notes.find(sprite_id);
+  if (it == notes_->notes.end() || idea_index >= it->second.ideas.size())
+    return;
+  // Save first so the idea exists on disk before the message links to it.
+  SaveNotes(context);
+  const auto& idea = it->second.ideas[idea_index];
+
+  CreateMessageRequestEvent request;
+  request.sprite_id = sprite_id;
+  request.purpose = zelda3::SpriteIdeaKindLabel(idea.kind);
+  request.text = idea.text;
+  request.note = idea.title;
+  request.author = idea.author;
+  request.session_id = context.session_id;
+  std::weak_ptr<NotesState> weak = notes_;
+  ToastManager* toasts = context.toasts;
+  const std::string title = idea.title;
+  request.on_created = [weak, sprite_id, idea_index, title,
+                        toasts](int message_id) {
+    auto state = weak.lock();
+    if (!state)
+      return;
+    auto found = state->notes.find(sprite_id);
+    if (found == state->notes.end())
+      return;
+    auto& ideas = found->second.ideas;
+    // Match by index, then by title if the list changed meanwhile.
+    zelda3::SpriteIdea* target = nullptr;
+    if (idea_index < ideas.size() && ideas[idea_index].title == title)
+      target = &ideas[idea_index];
+    for (size_t i = 0; target == nullptr && i < ideas.size(); ++i) {
+      if (ideas[i].title == title && ideas[i].message_id < 0)
+        target = &ideas[i];
+    }
+    if (target == nullptr)
+      return;
+    target->message_id = message_id;
+    const auto status = SaveNotesState(*state);
+    if (!status.ok() && toasts) {
+      toasts->Show(absl::StrCat("Message linked but sprite notes not saved: ",
+                                status.message()),
+                   ToastType::kWarning, 8.0f);
+    }
+  };
+  PublishEvent(std::move(request));
+}
+
+}  // namespace yaze::editor

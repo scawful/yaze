@@ -68,6 +68,50 @@ class MessageEditAction : public UndoAction {
   ApplyFn apply_fn_;
 };
 
+/**
+ * @class MessageAddAction
+ * @brief Undoable append of one new expanded message.
+ *
+ * Undo removes the message (it is always the last one, because later
+ * actions on the undo stack are undone first); Redo appends it again.
+ */
+class MessageAddAction : public UndoAction {
+ public:
+  using AppendFn = std::function<void(const MessageData&)>;
+  using RemoveFn = std::function<void(int local_id)>;
+
+  MessageAddAction(MessageData message, int display_id, AppendFn append_fn,
+                   RemoveFn remove_fn)
+      : message_(std::move(message)),
+        display_id_(display_id),
+        append_fn_(std::move(append_fn)),
+        remove_fn_(std::move(remove_fn)) {}
+
+  absl::Status Undo() override {
+    remove_fn_(message_.ID);
+    return absl::OkStatus();
+  }
+
+  absl::Status Redo() override {
+    append_fn_(message_);
+    return absl::OkStatus();
+  }
+
+  std::string Description() const override {
+    return absl::StrFormat("Add message $%04X", display_id_ & 0xFFFF);
+  }
+
+  size_t MemoryUsage() const override {
+    return message_.Data.size() + message_.RawString.size();
+  }
+
+ private:
+  MessageData message_;
+  int display_id_;
+  AppendFn append_fn_;
+  RemoveFn remove_fn_;
+};
+
 }  // namespace editor
 }  // namespace yaze
 

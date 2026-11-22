@@ -190,8 +190,39 @@ std::string NormalizeLegacyDictionaryTokens(std::string text) {
   return text;
 }
 
+// Bank-local IDs must keep display IDs (first_expanded_id + local) inside the
+// 16-bit message ID space.
+int ExpandedIdLimit(const core::MessageLayout& layout) {
+  return std::max(0, 0x10000 - layout.first_expanded_id);
+}
+
+// The bank is [0, N) with no holes. N may exceed the manifest count: a
+// contiguous tail append is how new messages enter the source. The hack's
+// build regenerates the manifest range from the published labels.
+absl::Status ValidateContiguousBank(const ExpandedSourceBank& bank,
+                                    int minimum_count,
+                                    absl::string_view label) {
+  if (bank.size() < static_cast<size_t>(minimum_count)) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "%s must contain the complete expanded bank: expected at least %d "
+        "entries, found %zu",
+        label, minimum_count, bank.size()));
+  }
+  const int count = static_cast<int>(bank.size());
+  for (int id = 0; id < count; ++id) {
+    if (!bank.contains(id)) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "%s is missing bank-local expanded message ID %d; new messages must "
+          "be appended directly after the last one",
+          label, id));
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::StatusOr<ExpandedSourceBank> ParseExpandedBank(const Json& document,
-                                                     int expected_count,
+                                                     int minimum_count,
+                                                     int id_limit,
                                                      bool require_complete,
                                                      absl::string_view label) {
   ExpandedSourceBank bank;
@@ -203,11 +234,10 @@ absl::StatusOr<ExpandedSourceBank> ParseExpandedBank(const Json& document,
     uint64_t id_value = 0;
     if (!entry.contains("id") ||
         !ReadBoundedNonnegativeInteger(
-            entry["id"], static_cast<uint64_t>(expected_count - 1),
-            &id_value)) {
+            entry["id"], static_cast<uint64_t>(id_limit - 1), &id_value)) {
       return absl::InvalidArgumentError(
           absl::StrFormat("%s message entry ID must be an integer in [0, %d)",
-                          label, expected_count));
+                          label, id_limit));
     }
     const int id = static_cast<int>(id_value);
     if (!entry.contains("bank") || !entry["bank"].is_string() ||
@@ -261,18 +291,7 @@ absl::StatusOr<ExpandedSourceBank> ParseExpandedBank(const Json& document,
         absl::StrFormat("%s has no expanded messages", label));
   }
   if (require_complete) {
-    if (bank.size() != static_cast<size_t>(expected_count)) {
-      return absl::FailedPreconditionError(absl::StrFormat(
-          "%s must contain the complete expanded bank: expected %d entries, "
-          "found %zu",
-          label, expected_count, bank.size()));
-    }
-    for (int id = 0; id < expected_count; ++id) {
-      if (!bank.contains(id)) {
-        return absl::FailedPreconditionError(absl::StrFormat(
-            "%s is missing bank-local expanded message ID %d", label, id));
-      }
-    }
+    RETURN_IF_ERROR(ValidateContiguousBank(bank, minimum_count, label));
     uint64_t expanded_count = 0;
     uint64_t vanilla_count = 0;
     if (!document.contains("counts") || !document["counts"].is_object() ||
@@ -281,7 +300,7 @@ absl::StatusOr<ExpandedSourceBank> ParseExpandedBank(const Json& document,
             document["counts"]["expanded"],
             static_cast<uint64_t>(std::numeric_limits<int>::max()),
             &expanded_count) ||
-        expanded_count != static_cast<uint64_t>(expected_count) ||
+        expanded_count != static_cast<uint64_t>(bank.size()) ||
         !document["counts"].contains("vanilla") ||
         !ReadBoundedNonnegativeInteger(
             document["counts"]["vanilla"],
@@ -289,8 +308,8 @@ absl::StatusOr<ExpandedSourceBank> ParseExpandedBank(const Json& document,
             &vanilla_count) ||
         vanilla_count != 0) {
       return absl::FailedPreconditionError(
-          absl::StrFormat("%s counts must declare vanilla=0 and expanded=%d",
-                          label, expected_count));
+          absl::StrFormat("%s counts must declare vanilla=0 and expanded=%zu",
+                          label, bank.size()));
     }
   }
   return bank;
@@ -545,6 +564,7 @@ absl::StatusOr<MessageSourceSnapshot> LoadMessageSource(
                    ParseBundleDocument(content, "Canonical message bundle"));
   ExpandedSourceBank bank;
   ASSIGN_OR_RETURN(bank, ParseExpandedBank(document, layout.expanded_count,
+                                           ExpandedIdLimit(layout),
                                            /*require_complete=*/true,
                                            "Canonical message bundle"));
   size_t encoded_size = 1;  // Final $FF.
@@ -656,6 +676,7 @@ absl::StatusOr<MessageSourceSyncResult> SyncMessageSource(
   ASSIGN_OR_RETURN(
       merged_bank,
       ParseExpandedBank(canonical_document, layout.expanded_count,
+                        ExpandedIdLimit(layout),
                         /*require_complete=*/true, "Canonical message bundle"));
   const std::string expected_current_asm = RenderAsmInclude(
       merged_bank, layout.first_expanded_id, source_sha_before);
@@ -671,10 +692,18 @@ absl::StatusOr<MessageSourceSyncResult> SyncMessageSource(
   ASSIGN_OR_RETURN(
       incoming_bank,
       ParseExpandedBank(incoming_document, layout.expanded_count,
+                        ExpandedIdLimit(layout),
                         /*require_complete=*/false, "Incoming message bundle"));
+  const size_t canonical_count = merged_bank.size();
   for (auto& [id, message] : incoming_bank) {
     merged_bank[id] = std::move(message);
   }
+  // Incoming IDs past the canonical end are appended messages; they must
+  // continue the bank without a gap.
+  RETURN_IF_ERROR(ValidateContiguousBank(merged_bank, layout.expanded_count,
+                                         "Merged message bundle"));
+  const int merged_count = static_cast<int>(merged_bank.size());
+  const int appended_count = merged_count - static_cast<int>(canonical_count);
 
   size_t encoded_size = 1;  // Final $FF.
   for (const auto& entry : merged_bank) {
@@ -717,8 +746,9 @@ absl::StatusOr<MessageSourceSyncResult> SyncMessageSource(
       .canonical_bundle_path = canonical_bundle_path,
       .generated_asm_include_path = asm_include_path,
       .first_expanded_id = layout.first_expanded_id,
-      .last_expanded_id = layout.last_expanded_id,
-      .expanded_count = layout.expanded_count,
+      .last_expanded_id = layout.first_expanded_id + merged_count - 1,
+      .expanded_count = merged_count,
+      .appended_count = appended_count,
       .incoming_updates = static_cast<int>(incoming_bank.size()),
       .encoded_size = encoded_size,
       .capacity = capacity,
@@ -767,6 +797,7 @@ absl::StatusOr<MessageSourceSyncResult> SyncMessageSource(
         ASSIGN_OR_RETURN(
             reopened_bank,
             ParseExpandedBank(reopened_document, layout.expanded_count,
+                              ExpandedIdLimit(layout),
                               /*require_complete=*/true,
                               "Published canonical message bundle"));
         if (core::ComputeSourceArtifactSha256(reopened_canonical) !=

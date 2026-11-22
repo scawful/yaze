@@ -4,6 +4,8 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -13,6 +15,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "app/editor/editor.h"
+#include "app/editor/message/message_context_index.h"
 #include "app/editor/message/message_data.h"
 #include "app/editor/message/message_preview.h"
 #include "app/editor/message/message_review.h"
@@ -23,6 +26,7 @@
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/style.h"
 #include "rom/rom.h"
+#include "zelda3/sprite/sprite_directory.h"
 
 namespace yaze {
 namespace editor {
@@ -74,6 +78,21 @@ class MessageEditor : public Editor {
   void UpdateCurrentMessageFromText(const std::string& text);
   void ContributeStatus(StatusBar* status_bar) override;
 
+  // New Message form. Every field is optional: Create with an empty form
+  // appends an empty message, as the old New button did.
+  struct NewMessageRequest {
+    int sprite_id = -1;  // Speaker sprite; -1 = none.
+    int subtype = -1;    // Speaker variant (catalog subtype); -1 = any.
+    std::string purpose;
+    std::string where;
+    std::string text;
+    std::string note;
+    std::string author;
+    // Runs with the new display ID after Create (e.g. to link a sprite idea).
+    std::function<void(int message_id)> on_created;
+  };
+  void OpenNewMessageForm(NewMessageRequest request = {});
+
   // Jump/navigation helper used by panels (e.g. Story Event Graph).
   // Accepts vanilla IDs (0..N) and expanded IDs (expanded_base_id..).
   bool OpenMessageById(int display_id);
@@ -92,9 +111,20 @@ class MessageEditor : public Editor {
   }
   int CalculateExpandedBankUsage() const;
 
+  // Appends an empty expanded message after the last expanded ID, selects
+  // it, and records one undo step. Returns the new display ID. Fails when no
+  // expanded bank is loaded, the current draft has parse errors, or the
+  // manifest data range has no free byte left.
+  absl::StatusOr<int> AddNewExpandedMessage();
+
+  // Cut is only available inside the text field (ImGui handles it there).
+  // Copy copies the whole current message in editor format; Paste inserts
+  // clipboard text at the text cursor as one undo step.
   absl::Status Cut() override;
   absl::Status Copy() override;
   absl::Status Paste() override;
+  bool CanCut() const override { return false; }
+  void DrawEditMenuItems() override;
   absl::Status Undo() override;
   absl::Status Redo() override;
   absl::Status Find() override;
@@ -115,6 +145,7 @@ class MessageEditor : public Editor {
   friend class MessageEditorSaveTestPeer;
   friend class MessageEditorPublishGuardTestPeer;
   friend class MessageEditorListPanelTestPeer;
+  friend class MessageEditorClipboardTestPeer;
 
   enum class SaveDomain {
     kFontWidths,
@@ -207,6 +238,30 @@ class MessageEditor : public Editor {
   void DrawTokenInserter(const std::vector<TextElement>& elements,
                          std::string& filter, bool use_parameter);
   void InsertTokenAtCursor(const std::string& token);
+  // Empty when nothing is pending; otherwise what is unsaved and which
+  // action keeps it ("Save ROM" or "Preview and Publish").
+  std::string UnsavedChangesSummary() const;
+  void DrawSaveStateLine();
+  // Empty when a new expanded message can be added; otherwise the reason.
+  std::string NewMessageBlockedReason() const;
+  void DrawNewMessageForm();
+  // Appends the message the form describes, fills its text and saves the
+  // speaker/purpose note. Returns the new display ID.
+  absl::StatusOr<int> CreateMessageFromForm();
+  // "Speaker: $73 Uncle | Hint NPC | Where: ... | By ..." plus the note.
+  std::string NewMessageNoteText() const;
+  const std::vector<zelda3::SpriteDirectoryEntry>& SpeakerDirectory();
+  void AppendExpandedMessage(const MessageData& message);
+  void RemoveExpandedMessage(int local_id);
+  // Clipboard helpers. These do not touch the system clipboard, so tests can
+  // drive them without an ImGui context.
+  bool HasCurrentMessage() const;
+  std::string CurrentMessageIdLabel() const;
+  absl::Status PasteTextIntoCurrentMessage(std::string_view text);
+  absl::Status CopyCurrentMessageId();
+  void ReportClipboardResult(const absl::Status& status,
+                             const std::string& success_message,
+                             const char* failure_prefix);
   void SelectAdjacentMessage(int delta);
   void NoteLoadedMessages();
   void AcceptCurrentAsReference();
@@ -269,6 +324,7 @@ class MessageEditor : public Editor {
     kChangedSinceReview,
     kEditedThisSession,
     kPlaceholders,
+    kLongLines,
   };
   void EnsureReviewContextLoaded();
   void ReloadReviewContext();
@@ -288,6 +344,15 @@ class MessageEditor : public Editor {
   void DrawReviewCell(int display_id);
   void DrawReviewerPicker();
   void DrawMessageContext(int display_id);
+  // "Where it's used" and shared notes (message_editor_context.cc).
+  std::optional<std::filesystem::path> ContextSourceRoot() const;
+  std::string ContextIndexKey() const;
+  void EnsureContextIndexBuilt();
+  void RebuildContextIndex();
+  void LoadMessageNotes();
+  void CommitMessageNote(int display_id);
+  void DrawMessageReferences(int display_id);
+  void DrawMessageNotes(int display_id);
   void ExportForReview();
   absl::Status ExportReviewBundleToFile(const std::string& path) const;
 
@@ -303,6 +368,29 @@ class MessageEditor : public Editor {
   int review_comment_id_ = -1;
   int list_review_filter_ = 0;
   std::string new_reviewer_name_;
+
+  MessageContextIndex context_index_;
+  bool context_index_built_ = false;
+  std::string context_index_key_;
+  std::string context_index_status_;
+  std::map<int, std::string> message_notes_;
+  std::filesystem::path message_notes_path_;
+  std::string message_notes_problem_;
+  std::string notes_buffer_;
+  int notes_buffer_id_ = -1;
+
+  struct NewMessageFormState {
+    bool open = false;
+    bool focus_text = false;
+    NewMessageRequest request;
+    std::string speaker_filter;
+    std::string error;
+    std::string last_author;  // Prefills Author on the next form.
+  };
+  NewMessageFormState new_message_form_;
+  std::vector<zelda3::SpriteDirectoryEntry> speaker_directory_;
+  std::string speaker_directory_key_;
+  std::string speaker_directory_problem_;
 
   std::array<uint8_t, 0x4000> raw_font_gfx_data_;
   std::vector<std::string> parsed_messages_;

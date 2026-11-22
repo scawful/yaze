@@ -360,6 +360,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/entrance_names_issue_305_test.cc
     unit/zelda3/sprite_render_preview_test.cc
     unit/zelda3/sprite_catalog_test.cc
+    unit/zelda3/sprite_directory_test.cc
     unit/zelda3/dungeon/dungeon_stream_allocator_test.cc
     unit/cli/dungeon_spawn_report_commands_test.cc
     unit/cli/dungeon_stream_plan_commands_test.cc
@@ -370,10 +371,13 @@ if(YAZE_BUILD_TESTS)
   set(QUICK_UNIT_EDITOR_TEST_SOURCES
     unit/editor/dungeon_editor_v2_rom_safety_test.cc
     unit/editor/assembly_editor_symbol_jump_test.cc
+    unit/editor/sprite_directory_view_test.cc
     unit/editor/editor_activator_test.cc
     unit/editor/story_event_graph_navigation_test.cc
     unit/editor/message/message_list_query_test.cc
     unit/editor/message/message_review_test.cc
+    unit/editor/message/message_editor_clipboard_test.cc
+    unit/editor/message/message_context_index_test.cc
     unit/editor/message/message_expanded_write_test.cc
     unit/editor/message/message_source_publish_guard_test.cc
     unit/editor/message/message_source_sync_test.cc

@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_EVENTS_CORE_EVENTS_H_
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -329,6 +330,25 @@ struct JumpToMessageRequestEvent : public Event {
     e.session_id = session;
     return e;
   }
+};
+
+/**
+ * @brief Request to open the Message editor's New Message form, prefilled.
+ *
+ * Published by the Sprite Directory so a hint or quest NPC idea can become a
+ * draft message with its speaker recorded. Nothing is created until the user
+ * presses Create in the form; `on_created` then runs with the new message ID.
+ */
+struct CreateMessageRequestEvent : public Event {
+  int sprite_id = -1;   // Speaker sprite; -1 = none.
+  int subtype = -1;     // Speaker variant; -1 = any.
+  std::string purpose;  // "Hint NPC", "Small quest NPC", ...
+  std::string where;    // Free text: area, room, or quest step.
+  std::string text;     // Draft dialogue in message markup.
+  std::string note;     // Shared note saved beside the message.
+  std::string author;   // Who proposed it, e.g. a dialogue reviewer.
+  size_t session_id = 0;
+  std::function<void(int message_id)> on_created;
 };
 
 /**

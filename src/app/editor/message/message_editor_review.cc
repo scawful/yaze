@@ -120,6 +120,7 @@ void MessageEditor::EnsureReviewContextLoaded() {
     return;
   }
   if (project_path != review_context_project_path_) {
+    context_index_built_ = false;
     review_ = {};
     review_path_.clear();
     review_comment_id_ = -1;
@@ -342,6 +343,9 @@ bool MessageEditor::RowPassesReviewFilter(const MessageRow& row) const {
     case ReviewListFilter::kPlaceholders:
       return IsPlaceholderMessageText(ContentsForDisplayId(id)) ||
              catalog_.IsReservedSlot(id);
+    case ReviewListFilter::kLongLines:
+      return !ValidateMessageLineWidths(std::string(ContentsForDisplayId(id)))
+                  .empty();
     case ReviewListFilter::kAll:
       break;
   }
@@ -357,6 +361,7 @@ void MessageEditor::DrawReviewListFilter() {
       tr("Changed since review"),
       tr("Edited this session"),
       tr("Placeholders and reserved"),
+      tr("Lines too long"),
   };
   ImGui::SetNextItemWidth(190.0f);
   ImGui::Combo("##message_review_filter", &list_review_filter_, labels,
@@ -364,7 +369,9 @@ void MessageEditor::DrawReviewListFilter() {
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         "%s", tr("Show messages by review status. Review status comes from "
-                 "the review file chosen in Dialogue Review."));
+                 "the review file chosen in Dialogue Review. \"Lines too "
+                 "long\" lists messages with a line over the text box "
+                 "width."));
   }
 }
 
@@ -539,6 +546,7 @@ void MessageEditor::DrawReviewPanel() {
     ImGui::TextColored(gui::GetWarningColor(), "%s",
                        tr("Placeholder: this slot has no dialogue yet."));
   }
+  DrawMessageReferences(display_id);
   ImGui::Separator();
 
   if (review_path_.empty()) {
@@ -588,6 +596,7 @@ void MessageEditor::DrawReviewPanel() {
                                             : gui::GetTextSecondaryVec4(),
                        "%s", review_status_.c_str());
   }
+  DrawMessageNotes(display_id);
 
   ImGui::Separator();
   int approved = 0;

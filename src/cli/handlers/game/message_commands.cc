@@ -1886,6 +1886,7 @@ absl::Status MessageSourceSyncCommandHandler::Execute(
   formatter.AddHexField("first_expanded_id", result.first_expanded_id, 3);
   formatter.AddHexField("last_expanded_id", result.last_expanded_id, 3);
   formatter.AddField("expanded_count", result.expanded_count);
+  formatter.AddField("appended_count", result.appended_count);
   formatter.AddField("incoming_updates", result.incoming_updates);
   formatter.AddField("encoded_size", static_cast<int>(result.encoded_size));
   formatter.AddField("capacity", static_cast<int>(result.capacity));

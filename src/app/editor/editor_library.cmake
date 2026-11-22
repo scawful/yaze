@@ -155,9 +155,12 @@ set(
   app/editor/menu/status_bar.cc
   app/editor/menu/window_browser.cc
   app/editor/menu/window_sidebar.cc
+  app/editor/message/message_context_index.cc
   app/editor/message/message_data.cc
   app/editor/message/message_editor.cc
   app/editor/message/message_editor_font.cc
+  app/editor/message/message_editor_context.cc
+  app/editor/message/message_editor_new_message.cc
   app/editor/message/message_editor_review.cc
   app/editor/message/message_editor_source_ui.cc
   app/editor/message/message_preview.cc
@@ -269,6 +272,7 @@ set(
   app/editor/sprite/sprite_editor_behavior.cc
   app/editor/sprite/sprite_editor_assets.cc
   app/editor/sprite/sprite_editor_catalog.cc
+  app/editor/sprite/sprite_directory_view.cc
   app/editor/system/session/background_command_task.cc
   app/editor/system/session/default_editor_factories.cc
   app/editor/system/session/hack_manifest_save_validation.cc

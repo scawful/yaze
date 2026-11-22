@@ -106,6 +106,12 @@ void SpriteEditor::Initialize() {
       }));
   window_manager->RegisterWindowContent(
       std::make_unique<SpriteCatalogPanel>([this]() { DrawSpriteCatalog(); }));
+  window_manager->RegisterWindowContent(
+      std::make_unique<SpriteDirectoryPanel>([this]() {
+        sprite_directory_.Draw({rom_, game_data(), project(),
+                                dependencies_.session_id,
+                                dependencies_.toast_manager});
+      }));
 }
 
 absl::Status SpriteEditor::Load() {

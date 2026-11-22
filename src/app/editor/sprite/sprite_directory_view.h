@@ -1,0 +1,112 @@
+#ifndef YAZE_APP_EDITOR_SPRITE_SPRITE_DIRECTORY_VIEW_H_
+#define YAZE_APP_EDITOR_SPRITE_SPRITE_DIRECTORY_VIEW_H_
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "zelda3/sprite/sprite_directory.h"
+
+namespace yaze {
+class Rom;
+namespace project {
+struct YazeProject;
+}
+namespace zelda3 {
+struct GameData;
+}
+
+namespace editor {
+
+class ToastManager;
+
+// What the directory reads each frame. All pointers may be null.
+struct SpriteDirectoryContext {
+  Rom* rom = nullptr;
+  zelda3::GameData* game_data = nullptr;
+  project::YazeProject* project = nullptr;
+  size_t session_id = 0;
+  ToastManager* toasts = nullptr;
+};
+
+// One placement of a sprite ID in the ROM.
+struct SpritePlacement {
+  enum class Kind { kRoom, kOverworld };
+  Kind kind = Kind::kRoom;
+  int location = 0;  // Room ID or overworld map ID.
+  int state = -1;    // Overworld game state 0-2; -1 for rooms.
+  int subtype = 0;
+  int count = 1;
+};
+
+// One ASM reference to a message from a sprite's source file.
+struct SpriteMessageLink {
+  int message_id = -1;
+  std::string location;  // "path:line"
+  std::string routine;
+};
+
+// Every sprite ID $00-$FF in one list: vanilla, overridden and new, with
+// project variants, where each ID is placed, which messages its code shows,
+// and shared notes and dialogue ideas (sprite_notes.json).
+class SpriteDirectoryView {
+ public:
+  SpriteDirectoryView();
+
+  void Draw(const SpriteDirectoryContext& context);
+  void Select(int sprite_id) { selected_ = sprite_id; }
+  void ScanPlacements(const SpriteDirectoryContext& context);
+  bool placements_scanned() const { return placements_scanned_; }
+  const std::map<int, std::vector<SpritePlacement>>& placements() const {
+    return placements_;
+  }
+
+  // Notes and ideas shared with Draft dialogue callbacks, which may run
+  // after this view moves on to another project.
+  struct NotesState {
+    std::filesystem::path path;
+    zelda3::SpriteNotesMap notes;
+    std::string problem;           // Why the file could not be read, if so.
+    bool keep_unreadable = false;  // Copy the bad file aside before saving.
+  };
+
+ private:
+  void Refresh(const SpriteDirectoryContext& context);
+  void ScanMessageLinks();
+  void SaveNotes(const SpriteDirectoryContext& context);
+  void DrawToolbar(const SpriteDirectoryContext& context);
+  void DrawTable();
+  void DrawDetail(const SpriteDirectoryContext& context);
+  void DrawPlacements(int sprite_id, const SpriteDirectoryContext& context);
+  void DrawIdeas(int sprite_id, const SpriteDirectoryContext& context);
+  void DraftDialogue(int sprite_id, size_t idea_index,
+                     const SpriteDirectoryContext& context);
+  bool Matches(const zelda3::SpriteDirectoryEntry& entry) const;
+
+  std::vector<zelda3::SpriteDirectoryEntry> entries_;
+  std::string directory_problem_;
+  std::string code_root_;
+  std::string source_key_;
+
+  std::shared_ptr<NotesState> notes_;
+
+  bool placements_scanned_ = false;
+  std::map<int, std::vector<SpritePlacement>> placements_;
+  std::string placement_problem_;
+  bool messages_scanned_ = false;
+  std::map<int, std::vector<SpriteMessageLink>> message_links_;
+
+  int selected_ = -1;
+  std::string filter_;
+  int status_filter_ = 0;  // 0 all, then SpriteIdStatus + 1.
+  bool only_with_notes_ = false;
+  std::string last_author_;
+};
+
+}  // namespace editor
+}  // namespace yaze
+
+#endif  // YAZE_APP_EDITOR_SPRITE_SPRITE_DIRECTORY_VIEW_H_

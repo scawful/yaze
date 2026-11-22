@@ -17,10 +17,12 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/message/message_id_resolver.h"
 #include "app/editor/message/message_list_query.h"
 #include "app/editor/message/message_source_sync.h"
+#include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/session/hack_manifest_save_validation.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/core/bitmap.h"
@@ -312,6 +314,7 @@ absl::Status MessageEditor::Update() {
   // Panels are drawn by WorkspaceWindowManager. Shortcuts stay here so they
   // run once per frame, and only while a message window actually has focus.
   HandleMessageShortcuts();
+  DrawNewMessageForm();
   return absl::OkStatus();
 }
 
@@ -1060,11 +1063,16 @@ void MessageEditor::PreviewMessageSource() {
   source_sync_changed_ = result.changed;
   source_sync_sha_before_ = result.source_sha256_before;
   source_sync_draft_sha_ = draft_sha_or.value();
+  const std::string appended =
+      result.appended_count > 0
+          ? absl::StrFormat(" (%d new message%s)", result.appended_count,
+                            result.appended_count == 1 ? "" : "s")
+          : std::string();
   source_sync_summary_ = absl::StrFormat(
-      "%s. %d update%s, %zu / %zu bytes. SHA %s",
+      "%s. %d update%s%s, %zu / %zu bytes. SHA %s",
       result.changed ? "Source would change" : "Source already matches",
       result.incoming_updates, result.incoming_updates == 1 ? "" : "s",
-      result.encoded_size, result.capacity,
+      appended, result.encoded_size, result.capacity,
       result.proposed_source_sha256.substr(
           0, std::min<size_t>(12, result.proposed_source_sha256.size())));
   source_sync_status_ = source_sync_summary_;
@@ -1238,6 +1246,44 @@ void MessageEditor::DrawMessageHeader() {
     ImGui::SetTooltip(
         "Replace dictionary phrases in this message with [D:XX] tokens.");
   }
+
+  const bool has_message = HasCurrentMessage();
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!has_message);
+  if (ImGui::Button(ICON_MD_CONTENT_COPY "##copy_message_text")) {
+    (void)Copy();
+  }
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(has_message
+                          ? "Copy this message's text with its control codes "
+                            "(Cmd/Ctrl+C when the text field is not focused)"
+                          : "Select a message first");
+  }
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!has_message);
+  if (ImGui::Button(ICON_MD_TAG "##copy_message_id")) {
+    (void)CopyCurrentMessageId();
+  }
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        has_message ? "Copy the message ID (%s)" : "Select a message first",
+        CurrentMessageIdLabel().c_str());
+  }
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!has_message);
+  if (ImGui::Button(ICON_MD_CONTENT_PASTE "##paste_message_text")) {
+    (void)Paste();
+  }
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(has_message
+                          ? "Paste clipboard text at the text cursor "
+                            "(Cmd/Ctrl+V when the text field is not focused; "
+                            "Undo reverts it)"
+                          : "Select a message first");
+  }
 }
 
 void MessageEditor::DrawMessageList() {
@@ -1260,7 +1306,24 @@ void MessageEditor::DrawMessageList() {
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("Export message bundle for review");
   }
+  ImGui::SameLine();
+  {
+    const std::string blocked = NewMessageBlockedReason();
+    ImGui::BeginDisabled(!blocked.empty());
+    if (gui::LayoutHelpers::ToolbarButton(ICON_MD_ADD)) {
+      OpenNewMessageForm();
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s",
+                        blocked.empty()
+                            ? tr("New message: choose a speaker, purpose and "
+                                 "draft text")
+                            : blocked.c_str());
+    }
+  }
   gui::LayoutHelpers::EndToolbar();
+  DrawSaveStateLine();
 
   const float filter_row_width = ImGui::GetContentRegionAvail().x;
   const bool stack_filters = filter_row_width < 260.0f;
@@ -1390,13 +1453,25 @@ void MessageEditor::DrawMessageList() {
         open_item.icon = ICON_MD_ARROW_FORWARD;
         open_item.separator_after = true;
         items.push_back(std::move(open_item));
-        items.push_back(gui::CopyToClipboardItem("Copy Message ID",
-                                                 util::HexWord(display_id)));
+        items.push_back(gui::CopyToClipboardItem(
+            "Copy Message ID", absl::StrFormat("$%04X", display_id & 0xFFFF)));
         if (display_id >= 0 &&
             display_id < static_cast<int>(parsed_messages_.size())) {
           items.push_back(gui::CopyToClipboardItem(
               "Copy Text", parsed_messages_[display_id]));
         }
+        auto paste_item = gui::MenuItemSpec::Conditional(
+            "Paste Into Message",
+            [this, display_id]() {
+              FinalizePendingUndo();
+              if (CurrentDisplayId() != display_id) {
+                OpenMessageById(display_id);
+              }
+              (void)Paste();
+            },
+            [this]() { return current_parse_errors_.empty(); });
+        paste_item.icon = ICON_MD_CONTENT_PASTE;
+        items.push_back(std::move(paste_item));
         items.push_back(
             gui::CopyToClipboardItem("Copy Address", util::HexLong(address)));
         return items;
@@ -1743,22 +1818,21 @@ void MessageEditor::DrawExpandedMessageSettings() {
   }
   ImGui::TextDisabled(tr("%d bytes free"), remaining);
 
-  if (ImGui::Button(tr("Add New Message"))) {
-    MessageData new_message;
-    new_message.ID = expanded_messages_.back().ID + 1;
-    new_message.Address =
-        expanded_messages_.back().Address +
-        static_cast<int>(expanded_messages_.back().Data.size());
-    expanded_messages_.push_back(new_message);
-    MarkDomainDirty(SaveDomain::kExpandedMessages);
-    const int display_id = expanded_message_base_id_ + new_message.ID;
-    if (display_id >= 0 &&
-        static_cast<size_t>(display_id) >= parsed_messages_.size()) {
-      parsed_messages_.resize(display_id + 1);
+  {
+    const std::string blocked = NewMessageBlockedReason();
+    ImGui::BeginDisabled(!blocked.empty());
+    const std::string label =
+        absl::StrCat(ICON_MD_ADD " ", tr("New message"), "##new_expanded");
+    if (ImGui::Button(label.c_str())) {
+      OpenNewMessageForm();
     }
-    if (current_parse_errors_.empty()) {
-      FinalizePendingUndo();
-      OpenMessageById(display_id);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", blocked.empty()
+                    ? tr("Add a message after the last expanded ID, with "
+                         "a speaker and draft text")
+                    : blocked.c_str());
     }
   }
   if (ImGui::CollapsingHeader(tr("Advanced"))) {
@@ -2635,31 +2709,282 @@ int MessageEditor::CalculateExpandedBankUsage() const {
   return total;
 }
 
-absl::Status MessageEditor::Cut() {
-  // Ensure that text is currently selected in the text box.
-  if (!message_text_box_.text.empty()) {
-    // Cut the selected text in the control and paste it into the Clipboard.
-    message_text_box_.Cut();
+std::string MessageEditor::UnsavedChangesSummary() const {
+  std::vector<std::string> parts;
+  if (dirty_state_.expanded_messages) {
+    parts.push_back(
+        ExpandedEditsAreSourceOwned()
+            ? tr("expanded messages (Preview and Publish the source)")
+            : tr("expanded messages (Save ROM)"));
   }
-  return absl::OkStatus();
+  if (dirty_state_.vanilla_messages) {
+    parts.push_back(tr("vanilla messages (Save ROM)"));
+  }
+  if (dirty_state_.font_widths) {
+    parts.push_back(tr("font widths (Save ROM)"));
+  }
+  if (parts.empty()) {
+    return {};
+  }
+  return absl::StrCat(tr("Unsaved:"), " ", absl::StrJoin(parts, ", "));
 }
 
-absl::Status MessageEditor::Paste() {
-  // Determine if there is any text in the Clipboard to paste into the
-  if (ImGui::GetClipboardText() != nullptr) {
-    // Paste the text from the Clipboard into the text box.
-    message_text_box_.Paste();
+void MessageEditor::DrawSaveStateLine() {
+  if (list_of_texts_.empty() && expanded_messages_.empty()) {
+    return;
   }
-  return absl::OkStatus();
+  const std::string unsaved = UnsavedChangesSummary();
+  if (unsaved.empty()) {
+    ImGui::TextDisabled("%s %s", ICON_MD_CHECK, tr("All changes saved"));
+    return;
+  }
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextColored(gui::GetWarningColor(), "%s %s", ICON_MD_EDIT,
+                     unsaved.c_str());
+  ImGui::PopTextWrapPos();
+}
+
+std::string MessageEditor::NewMessageBlockedReason() const {
+  if (expanded_messages_.empty()) {
+    return "No expanded bank is loaded. Load the project source or the ROM's "
+           "expanded bank first.";
+  }
+  if (!current_parse_errors_.empty()) {
+    return "Fix the parse errors in the current message first.";
+  }
+  const int next_local_id = expanded_messages_.back().ID + 1;
+  if (expanded_message_base_id_ + next_local_id > 0xFFFF) {
+    return "The expanded bank has used every 16-bit message ID.";
+  }
+  const auto range = ExpandedInspectionRange();
+  const int capacity = range.second - range.first + 1;
+  const int used = CalculateExpandedBankUsage();
+  // An empty message costs its $7F terminator.
+  if (used + 1 > capacity) {
+    return absl::StrFormat(
+        "The expanded bank is full: %d of %d bytes used. Shorten a message "
+        "or raise the manifest data range first.",
+        used, capacity);
+  }
+  return {};
+}
+
+absl::StatusOr<int> MessageEditor::AddNewExpandedMessage() {
+  const std::string blocked = NewMessageBlockedReason();
+  if (!blocked.empty()) {
+    if (absl::StrContains(blocked, "full") ||
+        absl::StrContains(blocked, "16-bit")) {
+      return absl::ResourceExhaustedError(blocked);
+    }
+    return absl::FailedPreconditionError(blocked);
+  }
+
+  // Close the current typing session so the add is its own undo step.
+  FinalizePendingUndo();
+
+  const MessageData& last = expanded_messages_.back();
+  MessageData message;
+  message.ID = last.ID + 1;
+  message.Address = last.Address + static_cast<int>(last.Data.size()) + 1;
+  const int display_id = expanded_message_base_id_ + message.ID;
+
+  AppendExpandedMessage(message);
+  undo_manager_.Push(std::make_unique<MessageAddAction>(
+      message, display_id,
+      [this](const MessageData& added) { AppendExpandedMessage(added); },
+      [this](int local_id) { RemoveExpandedMessage(local_id); }));
+  return display_id;
+}
+
+void MessageEditor::AppendExpandedMessage(const MessageData& message) {
+  if (!expanded_messages_.empty() &&
+      message.ID != expanded_messages_.back().ID + 1) {
+    return;
+  }
+  expanded_messages_.push_back(message);
+  const size_t parsed_size =
+      static_cast<size_t>(expanded_message_base_id_ + message.ID) + 1;
+  if (parsed_messages_.size() < parsed_size) {
+    parsed_messages_.resize(parsed_size);
+  }
+  parsed_messages_[parsed_size - 1] = message.RawString;
+  MarkDomainDirty(SaveDomain::kExpandedMessages);
+  OpenMessageById(expanded_message_base_id_ + message.ID);
+}
+
+void MessageEditor::RemoveExpandedMessage(int local_id) {
+  if (expanded_messages_.empty() || expanded_messages_.back().ID != local_id) {
+    return;
+  }
+  const bool was_current =
+      current_message_is_expanded_ && current_message_index_ == local_id;
+  expanded_messages_.pop_back();
+  const size_t parsed_size =
+      static_cast<size_t>(expanded_message_base_id_ + local_id);
+  if (parsed_messages_.size() > parsed_size) {
+    parsed_messages_.resize(parsed_size);
+  }
+  MarkDomainDirty(SaveDomain::kExpandedMessages);
+  if (!was_current) {
+    return;
+  }
+  // The removed message was empty and therefore valid; drop any stale
+  // diagnostics so the previous message can open.
+  current_parse_errors_.clear();
+  current_parse_warnings_.clear();
+  if (!expanded_messages_.empty()) {
+    OpenMessageById(expanded_message_base_id_ + expanded_messages_.back().ID);
+  } else {
+    current_message_index_ = -1;
+    message_text_box_.text.clear();
+  }
+}
+
+bool MessageEditor::HasCurrentMessage() const {
+  const int count = current_message_is_expanded_
+                        ? static_cast<int>(expanded_messages_.size())
+                        : static_cast<int>(list_of_texts_.size());
+  return current_message_index_ >= 0 && current_message_index_ < count;
+}
+
+std::string MessageEditor::CurrentMessageIdLabel() const {
+  return absl::StrFormat("$%04X", CurrentDisplayId() & 0xFFFF);
+}
+
+void MessageEditor::ReportClipboardResult(const absl::Status& status,
+                                          const std::string& success_message,
+                                          const char* failure_prefix) {
+  if (dependencies_.toast_manager == nullptr) {
+    return;
+  }
+  if (status.ok()) {
+    dependencies_.toast_manager->Show(success_message, ToastType::kSuccess,
+                                      2.0f);
+    return;
+  }
+  // Same text and type as MenuOrchestrator's failure toast, so the Edit menu
+  // path shows one toast (ToastManager drops identical toasts within 1 s).
+  dependencies_.toast_manager->Show(
+      absl::StrFormat("%s failed: %s", failure_prefix, status.message()),
+      ToastType::kError);
+}
+
+absl::Status MessageEditor::Cut() {
+  // Inside the text field ImGui cuts the selection itself (the global
+  // shortcut is skipped while text input is active). Outside it there is no
+  // selection to cut, so say what to use instead.
+  const absl::Status status = absl::UnimplementedError(
+      "Cut works inside the message text field. Use Copy to copy the whole "
+      "message.");
+  if (dependencies_.toast_manager != nullptr) {
+    dependencies_.toast_manager->Show(std::string(status.message()),
+                                      ToastType::kInfo, 2.5f);
+  }
+  return status;
 }
 
 absl::Status MessageEditor::Copy() {
-  // Ensure that text is selected in the text box.
-  if (message_text_box_.selection_length > 0) {
-    // Copy the selected text to the Clipboard.
-    message_text_box_.Copy();
+  absl::Status status = absl::OkStatus();
+  if (!HasCurrentMessage()) {
+    status = absl::FailedPreconditionError("No message is selected.");
+  } else if (message_text_box_.text.empty()) {
+    status = absl::FailedPreconditionError("This message has no text.");
+  } else if (ImGui::GetCurrentContext() == nullptr) {
+    status = absl::FailedPreconditionError("The clipboard is not available.");
+  } else {
+    ImGui::SetClipboardText(message_text_box_.text.c_str());
   }
+  ReportClipboardResult(
+      status,
+      absl::StrFormat("Copied text of message %s", CurrentMessageIdLabel()),
+      "Copy");
+  return status;
+}
+
+absl::Status MessageEditor::CopyCurrentMessageId() {
+  absl::Status status = absl::OkStatus();
+  const std::string label = CurrentMessageIdLabel();
+  if (!HasCurrentMessage()) {
+    status = absl::FailedPreconditionError("No message is selected.");
+  } else if (ImGui::GetCurrentContext() == nullptr) {
+    status = absl::FailedPreconditionError("The clipboard is not available.");
+  } else {
+    ImGui::SetClipboardText(label.c_str());
+  }
+  ReportClipboardResult(status, absl::StrFormat("Copied message ID %s", label),
+                        "Copy");
+  return status;
+}
+
+absl::Status MessageEditor::Paste() {
+  absl::Status status = absl::OkStatus();
+  const char* clipboard = ImGui::GetCurrentContext() != nullptr
+                              ? ImGui::GetClipboardText()
+                              : nullptr;
+  if (clipboard == nullptr || clipboard[0] == '\0') {
+    status = absl::FailedPreconditionError("The clipboard has no text.");
+  } else {
+    status = PasteTextIntoCurrentMessage(clipboard);
+  }
+  std::string success = absl::StrFormat(
+      "Pasted into message %s (Undo reverts it)", CurrentMessageIdLabel());
+  if (status.ok() && !current_parse_errors_.empty()) {
+    success = absl::StrFormat(
+        "Pasted into message %s, but it has %d parse error(s): %s",
+        CurrentMessageIdLabel(), static_cast<int>(current_parse_errors_.size()),
+        current_parse_errors_.front());
+  }
+  ReportClipboardResult(status, success, "Paste");
+  return status;
+}
+
+absl::Status MessageEditor::PasteTextIntoCurrentMessage(std::string_view text) {
+  if (!HasCurrentMessage()) {
+    return absl::FailedPreconditionError("No message is selected.");
+  }
+  // Clipboards from Windows tools carry CRLF; the message format uses LF only.
+  std::string normalized;
+  normalized.reserve(text.size());
+  for (const char c : text) {
+    if (c != '\r') {
+      normalized.push_back(c);
+    }
+  }
+  if (normalized.empty()) {
+    return absl::InvalidArgumentError("The clipboard has no text.");
+  }
+
+  // Close any typing session first so the paste is its own undo step.
+  FinalizePendingUndo();
+  auto& body = message_text_box_.text;
+  const int pos = std::clamp(editor_cursor_, 0, static_cast<int>(body.size()));
+  body.insert(static_cast<size_t>(pos), normalized);
+  editor_cursor_ = pos + static_cast<int>(normalized.size());
+  pending_selection_start_ = editor_cursor_;
+  pending_selection_end_ = editor_cursor_;
+  if (ImGui::GetCurrentContext() != nullptr) {
+    // Drop the text field's private buffer so it shows the pasted text.
+    ImGui::ClearActiveID();
+  }
+  UpdateCurrentMessageFromText(body);
+  FinalizePendingUndo();
   return absl::OkStatus();
+}
+
+void MessageEditor::DrawEditMenuItems() {
+  if (ImGui::MenuItem(tr("Copy Message ID"), nullptr, false,
+                      HasCurrentMessage())) {
+    (void)CopyCurrentMessageId();
+  }
+  const std::string new_message_blocked = NewMessageBlockedReason();
+  if (ImGui::MenuItem(tr("New Message"), nullptr, false,
+                      new_message_blocked.empty())) {
+    OpenNewMessageForm();
+  }
+  if (!new_message_blocked.empty() &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", new_message_blocked.c_str());
+  }
 }
 
 void MessageEditor::PushUndoSnapshot() {

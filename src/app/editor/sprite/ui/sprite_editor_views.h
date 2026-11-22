@@ -33,6 +33,30 @@ class SpriteCatalogPanel : public WindowContent {
   std::function<void()> draw_;
 };
 
+// Every sprite ID in one list with placements, messages, notes and ideas.
+class SpriteDirectoryPanel : public WindowContent {
+ public:
+  explicit SpriteDirectoryPanel(std::function<void()> draw)
+      : draw_(std::move(draw)) {}
+  std::string GetId() const override { return "sprite.directory"; }
+  std::string GetDisplayName() const override { return "Sprite Directory"; }
+  std::string GetIcon() const override { return ICON_MD_LIST_ALT; }
+  std::string GetEditorCategory() const override { return "Sprite"; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::OptionalPopOut();
+  }
+  int GetPriority() const override { return 16; }
+  bool IsVisibleByDefault() const override { return false; }
+  float GetPreferredWidth() const override { return 1000.0f; }
+  void Draw(bool*) override {
+    if (draw_)
+      draw_();
+  }
+
+ private:
+  std::function<void()> draw_;
+};
+
 // =============================================================================
 // WindowContent wrappers for SpriteEditor panels
 // =============================================================================
