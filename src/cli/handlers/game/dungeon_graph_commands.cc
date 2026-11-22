@@ -70,14 +70,19 @@ const char* EntranceTableName(bool expanded) {
   return expanded ? "zscream_bank_0f" : "vanilla_bank_02";
 }
 
+std::string DoorEdgeTypeName(int direction);
+
 // Links that come from header bytes: stair slots, warp tags, the holewarp,
 // header-only bytes and teleport doors (stair slot 3 or 4).
 bool UsesHeaderByte(const zelda3::RoomLink& link) {
   return link.kind != zelda3::RoomReferenceKind::kDoor;
 }
 
-// stair1-stair4 by slot, holewarp, or teleport_door.
+// door_<dir>, stair1-stair4 by slot, holewarp, or teleport_door.
 std::string HeaderLinkType(const zelda3::RoomLink& link) {
+  if (link.kind == zelda3::RoomReferenceKind::kDoor) {
+    return DoorEdgeTypeName(link.direction);
+  }
   if (link.kind == zelda3::RoomReferenceKind::kTeleportDoor) {
     return "teleport_door";
   }
@@ -412,18 +417,37 @@ absl::Status EntranceInfoCommandHandler::Execute(
   return absl::OkStatus();
 }
 
+absl::Status DungeonDiscoverCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  const auto entrance_opt = parser.GetString("entrance");
+  const auto room_opt = parser.GetString("room");
+  const bool has_entrance_flag = parser.HasFlag("entrance");
+  const bool has_room_flag = parser.HasFlag("room");
+  if (!has_entrance_flag && !entrance_opt.has_value() && !has_room_flag &&
+      !room_opt.has_value()) {
+    return absl::InvalidArgumentError(
+        "Missing required argument: provide --entrance or --room");
+  }
+  if ((has_entrance_flag || entrance_opt.has_value()) &&
+      (has_room_flag || room_opt.has_value())) {
+    return absl::InvalidArgumentError(
+        "--entrance and --room are mutually exclusive");
+  }
+  if (entrance_opt.has_value() ? entrance_opt->empty() : has_entrance_flag) {
+    return absl::InvalidArgumentError("--entrance requires a hex ID");
+  }
+  if (room_opt.has_value() ? room_opt->empty() : has_room_flag) {
+    return absl::InvalidArgumentError("--room requires a hex ID");
+  }
+  return absl::OkStatus();
+}
+
 absl::Status DungeonDiscoverCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
-  auto entrance_id_str = parser.GetString("entrance").value();
+  auto entrance_opt = parser.GetString("entrance");
+  auto room_opt = parser.GetString("room");
   auto depth_opt = parser.GetString("depth");
-
-  int entrance_id;
-  if (!ParseHexString(entrance_id_str, &entrance_id)) {
-    return absl::InvalidArgumentError(
-        "Invalid entrance ID format. Must be hex (e.g., 0x08).");
-  }
-  RETURN_IF_ERROR(RequireRegularEntranceId(*rom, entrance_id));
 
   int max_depth = 20;
   if (depth_opt.has_value()) {
@@ -442,14 +466,38 @@ absl::Status DungeonDiscoverCommandHandler::Execute(
   if (!warp_tags.ok()) {
     return warp_tags.status();
   }
-  auto start = EntranceStart(rom, entrance_id);
-  if (!start.ok()) {
-    return start.status();
-  }
-  const int start_room = start->room_id;
 
-  // BFS over stairs, warp tags, holes and teleport doors. Only links the
-  // game can take are followed; header bytes nothing uses are listed.
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+  int start_room = -1;
+  int entrance_id = -1;
+  std::optional<zelda3::DungeonEntranceTarget> start_entrance;
+  if (entrance_opt.has_value()) {
+    if (!ParseHexString(*entrance_opt, &entrance_id)) {
+      return absl::InvalidArgumentError(
+          "Invalid entrance ID format. Must be hex (e.g., 0x08).");
+    }
+    RETURN_IF_ERROR(RequireRegularEntranceId(*rom, entrance_id));
+    auto start = EntranceStart(rom, entrance_id);
+    if (!start.ok()) {
+      return start.status();
+    }
+    start_entrance = *start;
+    start_room = start->room_id;
+  } else {
+    if (!ParseHexString(*room_opt, &start_room)) {
+      return absl::InvalidArgumentError(
+          "Invalid room ID format. Must be hex (e.g., 0x53).");
+    }
+    if (!zelda3::IsDungeonRoomId(*rom, start_room)) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Room ID 0x%X out of range (0x000-0x%03X).",
+                          start_room, room_count - 1));
+    }
+  }
+
+  // BFS over mutual neighbor doors, stairs, warp tags, holes, and teleport
+  // doors. Only strong links the game can take are followed; weak one-sided
+  // links and unused header bytes are listed without traversal.
   zelda3::RoomLinkFactsCache cache(rom);
   const auto lookup = cache.AsLookup();
   std::set<int> discovered_rooms{start_room};
@@ -463,11 +511,8 @@ absl::Status DungeonDiscoverCommandHandler::Execute(
     if (current_depth >= max_depth) {
       continue;
     }
-    for (auto& link :
-         zelda3::CollectRoomLinks(current_room, lookup, *warp_tags)) {
-      if (!UsesHeaderByte(link)) {
-        continue;
-      }
+    for (auto& link : zelda3::CollectRoomLinks(current_room, lookup, *warp_tags,
+                                               room_count)) {
       if (link.to < 0) {
         out_of_range.push_back(std::move(link));
         continue;
@@ -481,11 +526,16 @@ absl::Status DungeonDiscoverCommandHandler::Execute(
 
   RETURN_IF_ERROR(cache.status());
   formatter.BeginObject("discovery");
-  formatter.AddField("entrance_id", absl::StrFormat("0x%02X", entrance_id));
-  formatter.AddField("entrance_table", EntranceTableName(start->expanded));
+  if (start_entrance.has_value()) {
+    formatter.AddField("entrance_id", absl::StrFormat("0x%02X", entrance_id));
+    formatter.AddField("entrance_table",
+                       EntranceTableName(start_entrance->expanded));
+  }
   formatter.AddField("start_room", RoomHex(start_room));
-  formatter.AddField("dungeon_id",
-                     absl::StrFormat("0x%02X", start->dungeon_id));
+  if (start_entrance.has_value()) {
+    formatter.AddField("dungeon_id",
+                       absl::StrFormat("0x%02X", start_entrance->dungeon_id));
+  }
   formatter.AddField("max_depth", max_depth);
   formatter.AddField("rooms_discovered",
                      static_cast<int>(discovered_rooms.size()));

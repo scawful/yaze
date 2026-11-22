@@ -175,6 +175,11 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   if (const auto status = ValidateRenderScale(req.scale); !status.ok()) {
     return status;
   }
+  if (req.animated_frame < 0 || req.animated_frame >= 3) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Invalid animated_frame %d (expected 0, 1, or 2)",
+        req.animated_frame));
+  }
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
@@ -186,6 +191,16 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     return absl::InvalidArgumentError(
         absl::StrFormat("Invalid room_id 0x%02X", req.room_id));
   }
+  if (req.animated_sheet.has_value() &&
+      req.sheet_overrides.count(*req.animated_sheet) == 0 &&
+      game_data_
+          ->GraphicsSheetPixels(*req.animated_sheet,
+                                zelda3::GfxSheetWindowWorld::kDungeon)
+          .empty()) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Animated graphics sheet 0x%02X is outside the loaded graphics table",
+        *req.animated_sheet));
+  }
 
   std::lock_guard<std::mutex> lock(mu_);
   if (req.entrance_id.has_value() && req.graphics_entrance_id.has_value()) {
@@ -195,6 +210,13 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
 
   auto& custom_objects = zelda3::CustomObjectManager::Get();
   const auto saved_custom_objects = custom_objects.SnapshotState();
+  const bool had_legacy_tile_patterns =
+      !saved_custom_objects.dungeon_tile_patterns.empty();
+  const bool suppressed_legacy_tile_patterns =
+      req.ignore_legacy_tile_patterns && had_legacy_tile_patterns;
+  if (suppressed_legacy_tile_patterns) {
+    custom_objects.SetTilePatternsSource("");
+  }
   bool admitted_compiled_object32 = false;
   if (const auto mapped = saved_custom_objects.custom_file_map.find(0x32);
       mapped != saved_custom_objects.custom_file_map.end() &&
@@ -204,7 +226,7 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
         custom_objects.AdmitCompiledObject32Slots(*rom_).ok();
   }
   absl::Cleanup restore_custom_objects = [&]() {
-    if (admitted_compiled_object32) {
+    if (admitted_compiled_object32 || suppressed_legacy_tile_patterns) {
       custom_objects.RestoreState(saved_custom_objects);
     }
   };
@@ -247,6 +269,10 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   room.SetGameData(game_data_);
   if (entrance_blockset.has_value()) {
     room.SetRenderEntranceBlockset(*entrance_blockset);
+  }
+  room.SetAnimatedFrame(req.animated_frame);
+  if (req.animated_sheet.has_value()) {
+    room.SetRenderAnimatedSheet(*req.animated_sheet);
   }
   if (!req.sheet_overrides.empty()) {
     room.SetGraphicsSheetOverrides(req.sheet_overrides);
@@ -301,7 +327,16 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   result.main_blockset = room.resolved_main_blockset();
   result.effective_blockset = room.EffectiveBlockset();
   result.resolved_palette_id = room.ResolveDungeonPaletteId();
+  if (const auto animated_sheet = room.resolved_animated_sheet();
+      animated_sheet.has_value()) {
+    result.resolved_animated_sheet = *animated_sheet;
+  }
+  result.animated_frame = req.animated_frame;
   result.wall_kit_profile = room.compiled_wall_profile();
+  result.legacy_tile_patterns_configured = had_legacy_tile_patterns;
+  result.legacy_tile_patterns_active =
+      had_legacy_tile_patterns && !req.ignore_legacy_tile_patterns;
+  result.legacy_tile_patterns_ignored = req.ignore_legacy_tile_patterns;
   const auto blocks = room.blocks();
   std::copy_n(blocks.begin(), result.graphics_sheets.size(),
               result.graphics_sheets.begin());

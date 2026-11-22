@@ -70,25 +70,25 @@ class EntranceInfoCommandHandler : public resources::CommandHandler {
  * @brief Command handler for auto-discovering dungeon rooms
  *
  * Starting from an entrance (read from the table the game reads, ZScream's
- * bank $0F copy when present), performs BFS over the header links the game
- * can take (stairs, warp tags, live holes, teleport doors). Weak links are
- * listed but not followed.
+ * bank $0F copy when present) or a room ID, performs BFS over strong links
+ * the game can take (mutual grid-neighbor doors, stairs, warp tags, live
+ * holes, teleport doors). Weak links are listed in connections but not
+ * followed.
  */
 class DungeonDiscoverCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-discover"; }
   std::string GetDescription() const {
-    return "Auto-discover all rooms reachable from an entrance";
+    return "Auto-discover all rooms reachable from an entrance or room";
   }
   std::string GetUsage() const override {
-    return "dungeon-discover --rom <path> --entrance <entrance_id> "
+    return "dungeon-discover --rom <path> "
+           "[--entrance <entrance_id>|--room <room_id>] "
            "[--depth <max_depth>] [--project <code folder|.yaze>] "
            "[--format <json|text>]";
   }
 
-  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
-    return parser.RequireArgs({"entrance"});
-  }
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
 
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
                        resources::OutputFormatter& formatter) override;

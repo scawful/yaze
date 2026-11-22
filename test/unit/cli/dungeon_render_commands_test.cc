@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include "absl/cleanup/cleanup.h"
 #include "absl/flags/declare.h"
@@ -162,6 +163,76 @@ TEST(DungeonRenderServiceTest, ValidScaleStillRequiresLoadedRom) {
     request.scale = scale;
     EXPECT_TRUE(absl::IsFailedPrecondition(
         service.RenderDungeonRoom(request).status()));
+  }
+}
+
+TEST(DungeonRenderServiceTest,
+     RejectsInvalidAnimatedFramesBeforeRoomLoading) {
+  app::service::RenderService service(nullptr, nullptr);
+  for (int frame : {-1, 3, 99}) {
+    SCOPED_TRACE(frame);
+    app::service::RenderRequest request;
+    request.animated_frame = frame;
+    EXPECT_TRUE(
+        absl::IsInvalidArgument(service.RenderDungeonRoom(request).status()));
+  }
+}
+
+TEST(DungeonRenderServiceTest, RejectsOutOfRangeAnimatedSheetOverride) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  zelda3::GameData game_data;
+  game_data.graphics_buffer.assign(223 * 4096, 0);
+  app::service::RenderService service(&rom, &game_data);
+
+  app::service::RenderRequest request;
+  request.room_id = 0;
+  request.animated_sheet = 0xFE;
+  const auto status = service.RenderDungeonRoom(request).status();
+  EXPECT_TRUE(absl::IsOutOfRange(status)) << status;
+}
+
+TEST(DungeonRenderCommandsValidationTest,
+     ValidatesAnimatedSheetAndFrameFlagsAndSchema) {
+  handlers::DungeonRenderCommandHandler handler;
+  const auto schema =
+      UsageParametersToJsonSchema(ParseUsageParameters(handler.GetUsage()));
+  ASSERT_TRUE(schema["properties"].contains("animated-sheet"));
+  ASSERT_TRUE(schema["properties"].contains("animated-frame"));
+  EXPECT_EQ(schema["properties"]["animated-frame"]["enum"],
+            nlohmann::ordered_json({"0", "1", "2"}));
+
+  for (const std::vector<std::string>& valid_args : {
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-sheet=0x5D"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-sheet=5D",
+                                    "--animated-frame=2"},
+           std::vector<std::string>{"--room=0x73", "--output=out.png",
+                                    "--animated-frame=0"},
+       }) {
+    resources::ArgumentParser parser(valid_args);
+    EXPECT_TRUE(handler.ValidateArgs(parser).ok());
+  }
+
+  for (const std::vector<std::string>& invalid_args : {
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-sheet"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-sheet=0x100"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-sheet=xyz"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-frame"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-frame=-1"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-frame=3"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-frame=abc"},
+       }) {
+    resources::ArgumentParser parser(invalid_args);
+    EXPECT_FALSE(handler.ValidateArgs(parser).ok());
   }
 }
 
@@ -1658,6 +1729,365 @@ TEST(DungeonRenderWallKitTest,
   // Scoped admission restores prior manager count on exit.
   EXPECT_EQ(zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(0x32),
             11);
+}
+
+TEST(DungeonRenderWallKitTest,
+     LegacyTilePatternsOverrideWallKitUnlessSuppressed) {
+  const auto prev_state = zelda3::CustomObjectManager::Get().SnapshotState();
+  const absl::Cleanup restore_custom = [&]() {
+    zelda3::CustomObjectManager::Get().RestoreState(prev_state);
+  };
+
+  const auto nonce =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() /
+      ("yaze_wall_kit_legacy_" + std::to_string(nonce));
+  ASSERT_TRUE(std::filesystem::create_directories(dir));
+  const absl::Cleanup cleanup_dir = [&]() {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  };
+
+  const std::filesystem::path patterns_path = dir / "house_walls.asm";
+  {
+    std::ofstream out(patterns_path);
+    ASSERT_TRUE(out.is_open());
+    // Patch object 0x002 (PC 0x1E1A -> SNES $009E1A) to use palette row 2
+    // ($0802) instead of ROM's palette row 1 ($0402). Room 0xBD's WallSel
+    // profile omits object 0x002 from class_words.
+    out << "org $009E1A\ndw $0802, $0802\n";
+  }
+
+  auto build_bytes = [&]() {
+    auto fixture = test::BuildOracleGfxSheetTestRom();
+    auto bytes = std::move(fixture.bytes);
+    const auto wkpm = zelda3::test::CompiledWallProfileRom();
+    if (bytes.size() < wkpm.size()) {
+      bytes.resize(wkpm.size(), 0);
+    }
+    // Copy WKPM hook ($00:E636) and metadata/tables in bank $44 ($220000..).
+    std::copy_n(wkpm.begin() + 0x6636, 4, bytes.begin() + 0x6636);
+    std::copy(wkpm.begin() + 0x226000, wkpm.begin() + 0x226800,
+              bytes.begin() + 0x226000);
+
+    // Point gfx groups main table to $00:E073 (PC 0x6073) safely before 0x6636.
+    bytes[zelda3::kGfxGroupsPointer] = 0x73;
+    bytes[zelda3::kGfxGroupsPointer + 1] = 0xE0;
+    // Set non-zero sheet indices on room blockset 0x17 too.
+    bytes[0x6073 + 0x17 * 4 + 0] = 0x00;
+
+    // Distinct dungeon palettes so palette row 1 ($0402) vs row 2 ($0802)
+    // render visibly different pixels.
+    for (uint16_t i = 0; i < 20; ++i) {
+      const uint16_t word =
+          static_cast<uint16_t>(i * zelda3::kDungeonPaletteBytes);
+      bytes[zelda3::kDungeonPalettePointerTable + i * 2] = word & 0xFF;
+      bytes[zelda3::kDungeonPalettePointerTable + i * 2 + 1] =
+          (word >> 8) & 0xFF;
+    }
+    for (int i = 0; i < 20; ++i) {
+      for (int c = 0; c < 90; ++c) {
+        const size_t pc = zelda3::kDungeonsPalettes +
+                          static_cast<size_t>(i) * 180 +
+                          static_cast<size_t>(c) * 2;
+        const uint16_t color =
+            static_cast<uint16_t>(((i + 1) * 0x0421 + c * 0x0143) & 0x7FFF);
+        bytes[pc] = color & 0xFF;
+        bytes[pc + 1] = (color >> 8) & 0xFF;
+      }
+    }
+
+    // Room header pointer table at $01:8000 (PC 0x008000 -> no wait, put at
+    // $02:8000 PC 0x010000 so it doesn't overlap kRoomObjectSubtype1=0x8000).
+    bytes[zelda3::kRoomHeaderPointer] = 0x00;
+    bytes[zelda3::kRoomHeaderPointer + 1] = 0x80;
+    bytes[zelda3::kRoomHeaderPointer + 2] = 0x02;
+    bytes[zelda3::kRoomHeaderPointerBank] = 0x02;
+    for (int room : {0xBC, 0xBD}) {
+      bytes[0x010000 + room * 2] = 0x00;
+      bytes[0x010000 + room * 2 + 1] = 0x90;  // $02:9000 -> PC 0x011000
+    }
+
+    // Object 0x002: offset 0x02C8 from kRoomObjectTileAddress (0x1B52) ->
+    // 0x1E1A ($00:9E1A), routine 0 (1x2 horizontal).
+    bytes[zelda3::kRoomObjectSubtype1 + 0x002 * 2] = 0xC8;
+    bytes[zelda3::kRoomObjectSubtype1 + 0x002 * 2 + 1] = 0x02;
+    bytes[zelda3::kRoomObjectSubtype1 + 0x200 + 0x002 * 2] = 0x00;
+    bytes[zelda3::kRoomObjectSubtype1 + 0x200 + 0x002 * 2 + 1] = 0x00;
+    bytes[0x1E1A + 0] = 0x02;
+    bytes[0x1E1A + 1] = 0x04;  // $0402
+    bytes[0x1E1A + 2] = 0x02;
+    bytes[0x1E1A + 3] = 0x04;  // $0402
+
+    // Point kRoomObjectPointer (0x874C) -> $0E:8000 (PC 0x070000) and default
+    // every room to an empty room stream at $20:8000 (PC 0x100000).
+    bytes[zelda3::kRoomObjectPointer + 0] = 0x00;
+    bytes[zelda3::kRoomObjectPointer + 1] = 0x80;
+    bytes[zelda3::kRoomObjectPointer + 2] = 0x0E;
+    constexpr int kRoomObjTablePc = 0x070000;
+    for (int r = 0; r < zelda3::kLegacyDungeonRoomCount; ++r) {
+      const int ptr_pc = kRoomObjTablePc + r * 3;
+      bytes[ptr_pc + 0] = 0x00;
+      bytes[ptr_pc + 1] = 0x80;
+      bytes[ptr_pc + 2] = 0x20;
+    }
+    // Empty object stream (floor=0, layout=0, 3 lists terminated).
+    bytes[0x100000] = 0x00;
+    bytes[0x100001] = 0x00;
+    bytes[0x100002] = 0xFF;
+    bytes[0x100003] = 0xFF;
+    bytes[0x100004] = 0xFF;
+    bytes[0x100005] = 0xFF;
+    bytes[0x100006] = 0xF0;
+    bytes[0x100007] = 0xFF;
+
+    // Layout 0 empty stream terminated cleanly at $20:8100 (PC 0x100100).
+    const int layout_ptr_pc = zelda3::kRoomObjectLayoutPointer;
+    for (int l = 0; l < 8; ++l) {
+      bytes[layout_ptr_pc + l * 3 + 0] = 0x00;
+      bytes[layout_ptr_pc + l * 3 + 1] = 0x81;
+      bytes[layout_ptr_pc + l * 3 + 2] = 0x20;
+    }
+    bytes[0x100100] = 0xFF;
+    bytes[0x100101] = 0xFF;
+
+    // Room 0xBC & 0xBD object streams with object 0x002 at (4, 4).
+    const auto encoded =
+        zelda3::RoomObject(0x002, 4, 4, 2, 0).EncodeObjectToBytes();
+    struct RoomStreamSpec {
+      int room_id;
+      int stream_pc;
+      uint8_t addr_lo;
+    };
+    for (const auto& spec : std::array<RoomStreamSpec, 2>{
+             {{0xBC, 0x100200, 0x02}, {0xBD, 0x100400, 0x04}}}) {
+      const int ptr_pc = kRoomObjTablePc + spec.room_id * 3;
+      bytes[ptr_pc + 0] = 0x00;
+      bytes[ptr_pc + 1] = static_cast<uint8_t>(0x80 | spec.addr_lo);
+      bytes[ptr_pc + 2] = 0x20;
+      bytes[spec.stream_pc + 0] = 0x00;
+      bytes[spec.stream_pc + 1] = 0x00;
+      bytes[spec.stream_pc + 2] = encoded.b1;
+      bytes[spec.stream_pc + 3] = encoded.b2;
+      bytes[spec.stream_pc + 4] = encoded.b3;
+      bytes[spec.stream_pc + 5] = 0xFF;
+      bytes[spec.stream_pc + 6] = 0xFF;
+      bytes[spec.stream_pc + 7] = 0xFF;
+      bytes[spec.stream_pc + 8] = 0xFF;
+    }
+    return bytes;
+  };
+
+  const auto bytes = build_bytes();
+  const std::filesystem::path rom_path = dir / "wallkit.sfc";
+  {
+    std::ofstream out(rom_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    ASSERT_TRUE(out.good());
+  }
+
+  // 1. Direct RenderService check on room 0xBD (profile 1, unmapped obj 0x002).
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  auto data = std::make_unique<zelda3::GameData>();
+  ASSERT_TRUE(zelda3::LoadGameData(rom, *data).ok());
+  // Ensure nonzero pixels in tile 2 of sheet 0 and 0xFE for any blockset.
+  for (int sheet : {0, 0xFE, 0xF3}) {
+    std::fill_n(data->graphics_buffer.begin() + sheet * 4096 + 2 * 64, 64,
+                static_cast<uint8_t>(3));
+  }
+  {
+    auto& custom = zelda3::CustomObjectManager::Get();
+    custom.SetTilePatternsSource("");
+    app::service::RenderService service(&rom, data.get());
+    app::service::RenderRequest baseline_req;
+    baseline_req.room_id = 0xBD;
+    auto baseline = service.RenderDungeonRoom(baseline_req);
+    ASSERT_TRUE(baseline.ok()) << baseline.status();
+    EXPECT_FALSE(baseline->legacy_tile_patterns_active);
+
+    custom.SetTilePatternsSource(patterns_path.string());
+    app::service::RenderRequest overridden_req;
+    overridden_req.room_id = 0xBD;
+    auto overridden = service.RenderDungeonRoom(overridden_req);
+    ASSERT_TRUE(overridden.ok()) << overridden.status();
+    EXPECT_TRUE(overridden->legacy_tile_patterns_active);
+    EXPECT_NE(overridden->png_data, baseline->png_data);
+
+    app::service::RenderRequest suppressed_req;
+    suppressed_req.room_id = 0xBD;
+    suppressed_req.ignore_legacy_tile_patterns = true;
+    auto suppressed = service.RenderDungeonRoom(suppressed_req);
+    ASSERT_TRUE(suppressed.ok()) << suppressed.status();
+    EXPECT_TRUE(suppressed->legacy_tile_patterns_configured);
+    EXPECT_FALSE(suppressed->legacy_tile_patterns_active);
+    EXPECT_TRUE(suppressed->legacy_tile_patterns_ignored);
+    EXPECT_EQ(suppressed->png_data, baseline->png_data);
+    // CustomObjectManager tile patterns source restored on exit.
+    ASSERT_TRUE(custom.GetTilePatterns().ok());
+    EXPECT_NE(*custom.GetTilePatterns(), nullptr);
+    custom.SetTilePatternsSource("");
+  }
+
+  // 2. End-to-end CLI dungeon-render JSON & PNG check with --project-context.
+  project::YazeProject proj_legacy;
+  ASSERT_TRUE(proj_legacy.Create("wall_sel_legacy", dir.string()).ok());
+  proj_legacy.custom_objects_folder.clear();
+  proj_legacy.custom_object_files.clear();
+  proj_legacy.dungeon_tile_patterns = patterns_path.string();
+  ASSERT_TRUE(proj_legacy.Save().ok());
+
+  project::YazeProject proj_clean;
+  ASSERT_TRUE(proj_clean.Create("wall_sel_clean", dir.string()).ok());
+  proj_clean.custom_objects_folder.clear();
+  proj_clean.custom_object_files.clear();
+  proj_clean.dungeon_tile_patterns.clear();
+  ASSERT_TRUE(proj_clean.Save().ok());
+
+  handlers::DungeonRenderCommandHandler handler;
+  const auto read_file = [](const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in),
+                                std::istreambuf_iterator<char>());
+  };
+
+  const std::filesystem::path png_clean = dir / "bd_clean.png";
+  const std::filesystem::path png_overridden = dir / "bd_overridden.png";
+  const std::filesystem::path png_suppressed = dir / "bd_suppressed.png";
+  const std::filesystem::path png_bc = dir / "bc_legacy.png";
+
+  {
+    std::string out;
+    ASSERT_TRUE(
+        handler
+            .Run({"--rom=" + rom_path.string(),
+                  "--project-context=" + proj_clean.filepath, "--room=0xBD",
+                  "--output=" + png_clean.string(), "--format=json"},
+                 nullptr, &out)
+            .ok())
+        << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("wall_profile_source"), "compiled_wall_kit");
+    EXPECT_FALSE(json.at("legacy_tile_patterns_override_detected"));
+    EXPECT_FALSE(json.at("legacy_tile_patterns_configured"));
+    EXPECT_FALSE(json.at("legacy_tile_patterns_ignored"));
+  }
+
+  {
+    std::string out;
+    ASSERT_TRUE(
+        handler
+            .Run({"--rom=" + rom_path.string(),
+                  "--project-context=" + proj_legacy.filepath, "--room=0xBD",
+                  "--output=" + png_overridden.string(), "--format=json"},
+                 nullptr, &out)
+            .ok())
+        << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("wall_profile_source"),
+              "compiled_wall_kit_with_legacy_tile_patterns");
+    EXPECT_TRUE(json.at("legacy_tile_patterns_override_detected"));
+    EXPECT_TRUE(json.at("legacy_tile_patterns_configured"));
+    EXPECT_FALSE(json.at("legacy_tile_patterns_ignored"));
+  }
+
+  {
+    std::string out;
+    ASSERT_TRUE(handler
+                    .Run({"--rom=" + rom_path.string(),
+                          "--project-context=" + proj_legacy.filepath,
+                          "--room=0xBD", "--output=" + png_suppressed.string(),
+                          "--ignore-legacy-tile-patterns", "--format=json"},
+                         nullptr, &out)
+                    .ok())
+        << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("wall_profile_source"), "compiled_wall_kit");
+    EXPECT_FALSE(json.at("legacy_tile_patterns_override_detected"));
+    EXPECT_TRUE(json.at("legacy_tile_patterns_configured"));
+    EXPECT_TRUE(json.at("legacy_tile_patterns_ignored"));
+  }
+
+  EXPECT_NE(read_file(png_overridden), read_file(png_clean));
+  EXPECT_EQ(read_file(png_suppressed), read_file(png_clean));
+
+  {
+    std::string out;
+    ASSERT_TRUE(
+        handler
+            .Run({"--rom=" + rom_path.string(),
+                  "--project-context=" + proj_legacy.filepath, "--room=0xBC",
+                  "--output=" + png_bc.string(), "--format=json"},
+                 nullptr, &out)
+            .ok())
+        << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("wall_profile_source"), "legacy_tile_patterns");
+    EXPECT_FALSE(json.at("legacy_tile_patterns_override_detected"));
+    EXPECT_TRUE(json.at("legacy_tile_patterns_configured"));
+    EXPECT_FALSE(json.at("legacy_tile_patterns_ignored"));
+  }
+
+  {
+    std::string out;
+    EXPECT_TRUE(absl::IsInvalidArgument(
+        handler.Run({"--rom=" + rom_path.string(), "--room=0xBD",
+                     "--output=" + (dir / "bad.png").string(),
+                     "--ignore-legacy-tile-patterns=true"},
+                    nullptr, &out)));
+  }
+}
+
+TEST(DungeonRenderAnimatedSheetTest,
+     RenderServiceReportsAndOverridesAnimatedSheetAndFrame) {
+  auto bytes = zelda3::test::CompiledWallProfileRom();
+  constexpr size_t kOperandPc = 0x10275;  // LDA.l operand at USDASM $028275.
+  constexpr size_t kTablePc = 0x180000;
+  const uint32_t table_snes = PcToSnes(kTablePc);
+  for (int byte = 0; byte < 3; ++byte) {
+    bytes[kOperandPc + byte] = static_cast<uint8_t>(table_snes >> (byte * 8));
+  }
+  bytes[kTablePc + 0] = 0x5F;
+  for (uint16_t i = 0; i < 20; ++i) {
+    const uint16_t word =
+        static_cast<uint16_t>(i * zelda3::kDungeonPaletteBytes);
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2] = word & 0xFF;
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2 + 1] = (word >> 8) & 0xFF;
+  }
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  auto data = std::make_unique<zelda3::GameData>();
+  data->graphics_buffer.assign(256 * 4096, 0);
+  data->gfx_sheet_table.count = 255;
+  for (int i = 0; i < 20; ++i) {
+    gfx::SnesPalette pal;
+    for (int c = 0; c < 90; ++c) {
+      pal.AddColor(
+          gfx::SnesColor(static_cast<uint16_t>((i * 29 + c) & 0x7FFF)));
+    }
+    data->palette_groups.dungeon_main.AddPalette(pal);
+  }
+  data->paletteset_ids[0] = {0x02, 0, 0, 0};
+
+  app::service::RenderService service(&rom, data.get());
+  app::service::RenderRequest table_req;
+  table_req.room_id = 0xBC;
+  auto table_res = service.RenderDungeonRoom(table_req);
+  ASSERT_TRUE(table_res.ok()) << table_res.status();
+  EXPECT_EQ(table_res->resolved_animated_sheet, 0x5F);
+  EXPECT_EQ(table_res->animated_frame, 0);
+
+  app::service::RenderRequest override_req;
+  override_req.room_id = 0xBC;
+  override_req.animated_sheet = 0x5D;
+  override_req.animated_frame = 2;
+  auto override_res = service.RenderDungeonRoom(override_req);
+  ASSERT_TRUE(override_res.ok()) << override_res.status();
+  EXPECT_EQ(override_res->resolved_animated_sheet, 0x5D);
+  EXPECT_EQ(override_res->animated_frame, 2);
 }
 #endif
 

@@ -260,12 +260,72 @@ TEST(DungeonWallProfileCommandDiscoveryTest, RegistryExportsAllArguments) {
   ASSERT_TRUE(registry.HasCommand("dungeon-wall-profile"));
   const auto* metadata = registry.GetMetadata("dungeon-wall-profile");
   ASSERT_NE(metadata, nullptr);
-  for (const auto* option : {"--source", "--room", "--world", "--entrance",
-                             "--legacy-source", "--output"}) {
+  for (const auto* option :
+       {"--source", "--room", "--world", "--entrance", "--legacy-source",
+        "--ignore-legacy-tile-patterns", "--output"}) {
     EXPECT_NE(metadata->usage.find(option), std::string::npos);
   }
   EXPECT_NE(registry.ExportFunctionSchemas().find("dungeon-wall-profile"),
             std::string::npos);
+}
+
+TEST_F(DungeonWallProfileCommandsTest,
+       ReportsOverrideDiagnosticAndSuppressesProjectLegacyPatterns) {
+  project::YazeProject project;
+  ASSERT_TRUE(project.Create("wall_sel_diag", directory_.string()).ok());
+  project.custom_objects_folder.clear();
+  project.custom_object_files.clear();
+  project.dungeon_tile_patterns = legacy_.string();
+  ASSERT_TRUE(project.Save().ok());
+
+  handlers::DungeonWallProfileCommandHandler handler;
+  const std::string proj_arg = "--project-context=" + project.filepath;
+
+  {
+    std::string out;
+    ASSERT_TRUE(handler
+                    .Run({"--source=" + source_.string(), "--room=0x104",
+                          "--world=0", proj_arg, "--mock-rom", "--format=json"},
+                         nullptr, &out)
+                    .ok())
+        << out;
+    const auto result = Json::parse(out);
+    EXPECT_EQ(result.at("selected_profile"), "timber");
+    EXPECT_EQ(result.at("legacy_word_count"), 1);
+    EXPECT_EQ(result.at("wall_profile_source"),
+              "wall_profile_with_legacy_tile_patterns");
+    EXPECT_TRUE(result.at("legacy_tile_patterns_override_detected"));
+    EXPECT_TRUE(result.at("legacy_tile_patterns_configured"));
+    EXPECT_FALSE(result.at("legacy_tile_patterns_ignored"));
+  }
+
+  {
+    std::string out;
+    ASSERT_TRUE(
+        handler
+            .Run({"--source=" + source_.string(), "--room=0x104", "--world=0",
+                  proj_arg, "--ignore-legacy-tile-patterns", "--mock-rom",
+                  "--format=json"},
+                 nullptr, &out)
+            .ok())
+        << out;
+    const auto result = Json::parse(out);
+    EXPECT_EQ(result.at("selected_profile"), "timber");
+    EXPECT_EQ(result.at("legacy_word_count"), 0);
+    EXPECT_EQ(result.at("wall_profile_source"), "wall_profile");
+    EXPECT_FALSE(result.at("legacy_tile_patterns_override_detected"));
+    EXPECT_TRUE(result.at("legacy_tile_patterns_configured"));
+    EXPECT_TRUE(result.at("legacy_tile_patterns_ignored"));
+  }
+
+  {
+    std::string out;
+    EXPECT_TRUE(absl::IsInvalidArgument(
+        handler.Run({"--source=" + source_.string(), "--room=0x104",
+                     "--legacy-source=" + legacy_.string(),
+                     "--ignore-legacy-tile-patterns", "--mock-rom"},
+                    nullptr, &out)));
+  }
 }
 
 }  // namespace

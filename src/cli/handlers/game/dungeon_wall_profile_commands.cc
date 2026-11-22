@@ -108,6 +108,10 @@ DungeonWallProfileCommandHandler::Describe() const {
       {"--entrance", "Optional explicit entrance 0..0x84", ""},
       {"--legacy-source", "Literal legacy ASM; defaults to project descriptor",
        ""},
+      {"--ignore-legacy-tile-patterns",
+       "Ignore project dungeon_tile_patterns instead of merging legacy "
+       "words",
+       ""},
       {"--output", "Optional fresh preview ASM artifact; never overwritten",
        ""},
   };
@@ -123,6 +127,17 @@ absl::Status DungeonWallProfileCommandHandler::ValidateArgs(
       return absl::InvalidArgumentError(std::string("--") + field +
                                         " cannot be empty");
     }
+  }
+  if (parser.HasExplicitValue("ignore-legacy-tile-patterns")) {
+    return absl::InvalidArgumentError(
+        "--ignore-legacy-tile-patterns does not take a value");
+  }
+  if (parser.HasFlag("ignore-legacy-tile-patterns") &&
+      (parser.GetString("legacy-source").has_value() ||
+       parser.HasFlag("legacy-source"))) {
+    return absl::InvalidArgumentError(
+        "--legacy-source and --ignore-legacy-tile-patterns are mutually "
+        "exclusive");
   }
   return ParseContext(parser, zelda3::kMaxExpandedDungeonRooms).status();
 }
@@ -152,10 +167,14 @@ absl::Status DungeonWallProfileCommandHandler::ExecuteWithContext(
   ASSIGN_OR_RETURN(collection,
                    zelda3::LoadDungeonWallProfiles(*parser.GetString("source"),
                                                    max_room_count));
+  const bool ignore_legacy_tile_patterns =
+      parser.HasFlag("ignore-legacy-tile-patterns");
+  const bool project_configures_legacy =
+      project_ != nullptr && !project_->dungeon_tile_patterns.empty();
   zelda3::DungeonTilePatterns legacy;
   std::optional<std::string> legacy_path = parser.GetString("legacy-source");
-  if (!legacy_path && project_ != nullptr &&
-      !project_->dungeon_tile_patterns.empty()) {
+  if (!ignore_legacy_tile_patterns && !legacy_path &&
+      project_configures_legacy) {
     legacy_path = project_->GetAbsolutePath(project_->dungeon_tile_patterns);
   }
   if (legacy_path) {
@@ -237,13 +256,31 @@ absl::Status DungeonWallProfileCommandHandler::ExecuteWithContext(
   formatter.AddField("selected", resolved.profile_id().has_value());
   formatter.AddField("selected_profile", resolved.profile_id().value_or(""));
   formatter.AddField("room", context.room);
+  const uint64_t legacy_word_count = static_cast<uint64_t>(
+      resolved.patterns().words.size() - profile_addresses.size());
+  const bool has_selected_profile = resolved.profile_id().has_value();
+  const bool legacy_override_detected =
+      has_selected_profile && legacy_word_count > 0;
+  std::string wall_profile_source = "vanilla";
+  if (has_selected_profile) {
+    wall_profile_source = legacy_word_count > 0
+                              ? "wall_profile_with_legacy_tile_patterns"
+                              : "wall_profile";
+  } else if (legacy_word_count > 0) {
+    wall_profile_source = "legacy_tile_patterns";
+  }
   formatter.AddField("resolved_word_count",
                      static_cast<uint64_t>(resolved.patterns().words.size()));
   formatter.AddField("profile_word_count",
                      static_cast<uint64_t>(profile_addresses.size()));
-  formatter.AddField("legacy_word_count",
-                     static_cast<uint64_t>(resolved.patterns().words.size() -
-                                           profile_addresses.size()));
+  formatter.AddField("legacy_word_count", legacy_word_count);
+  formatter.AddField("wall_profile_source", wall_profile_source);
+  formatter.AddField("legacy_tile_patterns_override_detected",
+                     legacy_override_detected);
+  formatter.AddField("legacy_tile_patterns_configured",
+                     legacy_path.has_value() || project_configures_legacy);
+  formatter.AddField("legacy_tile_patterns_ignored",
+                     ignore_legacy_tile_patterns);
   formatter.AddField("preview_written", output.has_value());
   formatter.AddField("rom_written", false);
   formatter.AddField("scope", "preview_overlay_only_not_native_dispatch");
