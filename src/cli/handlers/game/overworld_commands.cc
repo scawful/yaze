@@ -22,6 +22,7 @@
 #include "cli/handlers/game/overworld_inspect.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
+#include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/util/hex_util.h"
 #include "cli/util/sprite_label_fields.h"
 #include "core/features.h"
@@ -782,6 +783,21 @@ absl::Status ImportNativeSourcePages(
   auto grid = target.map_tiles();
   std::vector<uint16_t> maps(selected.begin(), selected.end());
   RETURN_IF_ERROR(zelda3::ImportNativePageTile16Source(target, text, maps));
+  if (project) {
+    ASSIGN_OR_RETURN(const auto pins,
+                     overworld::LoadProjectTile16Protection(*project, staged));
+    const auto protected_rows = [&pins](const auto& rows) {
+      std::vector<rom::NativePageTile16Definition> result;
+      std::copy_if(
+          rows.begin(), rows.end(), std::back_inserter(result),
+          [&pins](const auto& row) { return pins.contains(row.tile_id); });
+      return result;
+    };
+    if (protected_rows(before_rows) != protected_rows(target.page_tile16())) {
+      return absl::FailedPreconditionError(
+          "Import would change a protected page Tile16 definition");
+    }
+  }
   int changed_cells = 0;
   for (const auto& [map, cells] : source_tiles) {
     for (int y = 0; y < 32; ++y) {
@@ -1454,6 +1470,16 @@ absl::Status OverworldImportMapsCommandHandler::ExecuteWithContext(
   for (int tile : referenced)
     if (target.tiles16()[tile] != source.tiles16()[tile])
       changed_definitions.insert(tile);
+  if (project_ && !changed_definitions.empty()) {
+    ASSIGN_OR_RETURN(const auto pins,
+                     overworld::LoadProjectTile16Protection(*project_, staged));
+    for (const int id : changed_definitions) {
+      if (pins.contains(id)) {
+        return absl::FailedPreconditionError(
+            absl::StrFormat("Import would change protected Tile16 $%03X", id));
+      }
+    }
+  }
   // Inspect every logical page, including native special pages absent in donor.
   for (int map = 0; map < target.materialized_map_count(); ++map) {
     if (selected.count(map))
