@@ -146,6 +146,7 @@ set(
   app/editor/menu/status_bar.cc
   app/editor/menu/window_browser.cc
   app/editor/menu/window_sidebar.cc
+  app/editor/message/message_context_index.cc
   app/editor/message/message_data.cc
   app/editor/message/message_editor.cc
   app/editor/message/message_editor_font.cc

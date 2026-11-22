@@ -371,6 +371,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/message/message_list_query_test.cc
     unit/editor/message/message_review_test.cc
     unit/editor/message/message_editor_clipboard_test.cc
+    unit/editor/message/message_context_index_test.cc
     unit/editor/message/message_expanded_write_test.cc
     unit/editor/message/message_source_publish_guard_test.cc
     unit/editor/message/message_source_sync_test.cc
