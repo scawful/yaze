@@ -192,6 +192,7 @@ of Secrets, `Docs/Dev/Planning/oracle_resource_labels.json`. JSON rows carry
 - `dungeon-get-room-tiles --room <hex>` *(stubbed)*
 - `dungeon-tile-types --room <hex> [--layer upper|lower|both] [--type <hex>] [--no-rows]`
 - `dungeon-set-room-property --room <hex> --property <name> --value <value> [--manifest <path>]`
+- `dungeon-room-states --room <hex> [--room-states <manifest.json>] [--state-root <dir>]`
 
 `dungeon-tile-types` prints the vanilla collision maps the game builds when a
 room loads on a new file: COLMAPA (`$7F2000`, from BG1) and COLMAPB
@@ -213,6 +214,20 @@ project objects, palettes and graphics layout. Existing `--entrance` and
 declared `copy_on_write` object-stream space is required if the edited stream
 needs relocation; the loaded project's manifest is used unless `--manifest`
 is supplied. No raw ROM addresses are accepted.
+
+`dungeon-room-states` lists the named states a room-state manifest gives a
+room (for example `low` and `high` water): the save-RAM bit condition for
+each, where its object stream and collision run list come from (a file, or
+`native` for the saved room), and whether it decodes. The manifest defaults to
+`Dungeons/room_states.json` in the project code folder; `--state-root` is the
+folder its file paths are relative to. The command exits non-zero and names
+the room and state when one cannot be decoded.
+
+`dungeon-render --room-state <name>` renders that state from its own object
+stream in detached RAM; the ROM file is not written. With it,
+`--overlays=collision` shows the state's collision and `--overlays=water`
+tints each cell by water class: dry (no tint), shallow, deep, dive, or unknown
+for a water-related cell the classifier cannot name.
 
 ```json
 {
