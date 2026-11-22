@@ -105,6 +105,37 @@ class ThemeStyleSnapshotTest : public ::testing::Test {
   ImGuiContext* imgui_context_ = nullptr;
 };
 
+TEST_F(ThemeStyleSnapshotTest, StudioAppearanceSwitchPersistsInBothDirections) {
+  auto& mgr = ThemeManager::Get();
+  ASSERT_NE(mgr.GetTheme(kCharcoalThemeName), nullptr);
+  ASSERT_NE(mgr.GetTheme(kStudioLightThemeName), nullptr);
+
+  mgr.ApplyClassicYazeTheme(DensityPreset::kCompact);
+  std::vector<std::string> applied_names;
+  mgr.SetOnThemeChangedCallback(
+      [&](const std::string& name) { applied_names.push_back(name); });
+
+  EXPECT_FALSE(mgr.IsLightAppearance());
+  mgr.ToggleStudioAppearance();
+  EXPECT_TRUE(mgr.IsLightAppearance());
+  ExpectRgbNear(mgr.GetCurrentTheme().window_bg, 247, 248, 250);
+  ExpectRgbNear(mgr.GetCurrentTheme().text_primary, 33, 38, 45);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x, 247 / 255.0f);
+  EXPECT_EQ(mgr.GetCurrentTheme().density_preset, DensityPreset::kCompact);
+
+  mgr.ToggleStudioAppearance();
+  EXPECT_FALSE(mgr.IsLightAppearance());
+  ExpectRgbNear(mgr.GetCurrentTheme().window_bg, 28, 29, 31);
+  ExpectRgbNear(mgr.GetCurrentTheme().text_primary, 236, 239, 243);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x, 28 / 255.0f);
+  EXPECT_EQ(mgr.GetCurrentTheme().density_preset, DensityPreset::kCompact);
+  mgr.SetOnThemeChangedCallback({});
+
+  EXPECT_EQ(applied_names, (std::vector<std::string>{kStudioLightThemeName,
+                                                     kCharcoalThemeName}));
+  mgr.ApplyClassicYazeTheme(DensityPreset::kNormal);
+}
+
 TEST_F(ThemeStyleSnapshotTest, ClassicYazeSemanticTokens) {
   ThemeManager::Get().ApplyClassicYazeTheme();
 
@@ -988,6 +1019,8 @@ TEST_F(ThemeStyleSnapshotTest, AuthoredBorderMetricsReachImGui) {
 
 TEST_F(ThemeStyleSnapshotTest,
        InitializeBuiltInThemesMidFrameDoesNotMutateImGuiStyle) {
+  auto& mgr = ThemeManager::Get();
+  mgr.ApplyTheme(kStudioLightThemeName);
   ImGuiStyle& style = ImGui::GetStyle();
   const ImVec4 sentinel_bg(0.11f, 0.22f, 0.33f, 0.44f);
   style.Colors[ImGuiCol_WindowBg] = sentinel_bg;
@@ -998,10 +1031,9 @@ TEST_F(ThemeStyleSnapshotTest,
   ImGui::NewFrame();
   ASSERT_TRUE(imgui_context_->WithinFrameScope);
 
-  auto& mgr = ThemeManager::Get();
   mgr.InitializeBuiltInThemes();
 
-  EXPECT_EQ(mgr.GetCurrentThemeName(), "Classic YAZE");
+  EXPECT_EQ(mgr.GetCurrentThemeName(), kStudioLightThemeName);
   EXPECT_FLOAT_EQ(ImGui::GetStyle().WindowRounding, 17.0f);
   EXPECT_FLOAT_EQ(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x, sentinel_bg.x);
   EXPECT_FLOAT_EQ(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].y, sentinel_bg.y);

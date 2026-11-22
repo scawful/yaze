@@ -48,6 +48,7 @@
 #include "imgui/imgui.h"
 #include "util/file_util.h"
 #include "util/platform_paths.h"
+#include "util/ui_thread_queue.h"
 
 namespace yaze {
 namespace editor {
@@ -325,7 +326,7 @@ bool UICoordinator::DrawMenuBarIconButton(const char* icon, const char* tooltip,
 
   bool clicked = ImGui::SmallButton(icon);
 
-  if (tooltip && ImGui::IsItemHovered()) {
+  if (tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
     ImGui::SetTooltip("%s", tooltip);
   }
 
@@ -341,13 +342,9 @@ float UICoordinator::GetMenuBarIconButtonWidth() {
 }
 
 void UICoordinator::DrawMenuBarExtras() {
-  // Right-aligned status cluster: dirty indicator, session, bell, sidebar.
+  // Right-aligned status cluster: dirty indicator, session, appearance, bell.
   // The sidebar toggle uses screen coordinates so it stays fixed when the
   // dockspace resizes due to sidebar open/close.
-  //
-  // Layout: [●][📄▾][🔔] [sidebar][⬆]
-  //         ^^^ shifts with dockspace ^^^  ^^^ fixed screen position ^^^
-
   auto* current_rom = editor_manager_->GetCurrentRom();
 
   const float item_spacing = 6.0f;
@@ -387,7 +384,7 @@ void UICoordinator::DrawMenuBarExtras() {
     panel_screen_x -= editor_manager_->right_drawer_manager()->GetDrawerWidth();
   }
 
-  // Available space for status cluster (dirty, session, bell) ends where the
+  // Available space for the status cluster ends where the
   // right-sidebar toggle begins.
   const float window_width = ImGui::GetWindowWidth();
   const float window_screen_x = ImGui::GetWindowPos().x;
@@ -412,21 +409,24 @@ void UICoordinator::DrawMenuBarExtras() {
   // Minimum required width: just the bell (always visible)
   float required_width = CalcSmallButtonWidth(ICON_MD_NOTIFICATIONS);
 
-  // Priority (highest to lowest): Bell > Dirty > Session
-
-  // Try to fit session button (medium priority)
-  bool show_session =
+  const bool show_session =
       has_multiple_sessions &&
       (required_width + session_width + item_spacing) <= available_width;
   if (show_session) {
     required_width += session_width + item_spacing;
   }
 
-  // Try to fit dirty indicator (high priority - only hide if extremely tight)
-  bool show_dirty =
+  const bool show_dirty =
       has_dirty_rom && (required_width + dirty_width) <= available_width;
   if (show_dirty) {
     required_width += dirty_width;
+  }
+
+  const float appearance_width = GetMenuBarIconButtonWidth() + item_spacing;
+  const bool show_appearance =
+      required_width + appearance_width <= available_width;
+  if (show_appearance) {
+    required_width += appearance_width;
   }
 
   // Calculate start position (right-align within available space)
@@ -457,7 +457,20 @@ void UICoordinator::DrawMenuBarExtras() {
     ImGui::SameLine();
   }
 
-  // 3. Notification bell (pass visibility flags for enhanced tooltip)
+  if (show_appearance) {
+    const bool light = gui::ThemeManager::Get().IsLightAppearance();
+    if (DrawMenuBarIconButton(light ? ICON_MD_DARK_MODE "###AppearanceMode"
+                                    : ICON_MD_LIGHT_MODE "###AppearanceMode",
+                              light ? tr("Switch to dark appearance")
+                                    : tr("Switch to light appearance"))) {
+      // Apply before the next frame, after this menu's style scopes unwind.
+      util::UiThreadQueue::Get().Post(
+          [] { gui::ThemeManager::Get().ToggleStudioAppearance(); });
+    }
+    ImGui::SameLine();
+  }
+
+  // Notification bell (pass visibility flags for enhanced tooltip)
   DrawNotificationBell(show_dirty, has_dirty_rom, show_session,
                        has_multiple_sessions);
 

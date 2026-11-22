@@ -206,37 +206,22 @@ ThemeManager& ThemeManager::Get() {
 }
 
 void ThemeManager::InitializeBuiltInThemes() {
-  // Always create fallback theme first
   CreateFallbackYazeClassic();
+  CreateBuiltInAppearanceThemes();
 
-  // Apply Classic YAZE directly to ImGui only when a context exists and is not
-  // mid-frame. Lazy initialization triggered during frame rendering must not
-  // overwrite ImGui::GetStyle() / Colors mid-frame.
-  ImGuiContext* ctx = ImGui::GetCurrentContext();
-  if (ctx != nullptr && !ctx->WithinFrameScope) {
-    ApplyClassicYazeTheme();
-  } else {
-    current_theme_name_ = "Classic YAZE";
-    Theme classic_theme = BuildClassicYazeTheme();
-    ApplySmartDefaults(classic_theme);
-    classic_theme.ApplyDensityPreset(current_theme_.density_preset);
-    current_theme_ = classic_theme;
-    transitioning_ = false;
-    transition_progress_ = 0.0f;
-  }
-
-  // Load all available theme files dynamically
   auto status = LoadAllAvailableThemes();
   if (!status.ok()) {
     LOG_ERROR("Theme Manager", "Failed to load some theme files");
   }
 
-  // Ensure we have a valid current theme (Classic is already set above)
-  // Only fallback to file themes if Classic creation failed
-  if (current_theme_name_ != "Classic YAZE") {
-    if (themes_.find("YAZE Tre") != themes_.end()) {
-      current_theme_ = themes_["YAZE Tre"];
-      current_theme_name_ = "YAZE Tre";
+  if (current_theme_name_.empty()) {
+    current_theme_ = themes_.at(kCharcoalThemeName);
+    current_theme_name_ = current_theme_.name;
+
+    // Lazy initialization can first be requested during rendering.
+    ImGuiContext* ctx = ImGui::GetCurrentContext();
+    if (ctx != nullptr && !ctx->WithinFrameScope) {
+      current_theme_.ApplyToImGui();
     }
   }
 }
@@ -248,16 +233,36 @@ absl::Status ThemeManager::LoadTheme(const std::string& theme_name) {
         absl::StrFormat("Theme '%s' not found", theme_name));
   }
 
-  current_theme_ = it->second;
-  current_theme_name_ = theme_name;
+  ApplyLoadedTheme(it->second);
+  return absl::OkStatus();
+}
+
+void ThemeManager::ApplyLoadedTheme(const Theme& theme) {
+  current_theme_ = theme;
+  current_theme_name_ = theme.name;
   current_theme_.ApplyToImGui();
   // Cancel any in-progress color transition so the requested theme applies
   // immediately and doesn't get overridden by UpdateTransition().
   transitioning_ = false;
   transition_progress_ = 0.0f;
   NotifyThemeChanged();
+}
 
-  return absl::OkStatus();
+bool ThemeManager::IsLightAppearance() const {
+  const auto& background = current_theme_.window_bg;
+  const float luma = 0.2126f * background.red + 0.7152f * background.green +
+                     0.0722f * background.blue;
+  return luma >= 0.55f;
+}
+
+void ThemeManager::ToggleStudioAppearance() {
+  Theme next = themes_.at(IsLightAppearance() ? kCharcoalThemeName
+                                              : kStudioLightThemeName);
+  const auto density = preview_active_ ? preview_original_theme_.density_preset
+                                       : current_theme_.density_preset;
+  next.ApplyDensityPreset(density);
+  preview_active_ = false;
+  ApplyLoadedTheme(next);
 }
 
 void ThemeManager::NotifyThemeChanged() {
@@ -301,8 +306,7 @@ void ThemeManager::ApplyTheme(const std::string& theme_name) {
 
   auto status = LoadTheme(theme_name);
   if (!status.ok()) {
-    // Missing or stale saved themes should land on the stable built-in
-    // default, not the experimental file-backed theme.
+    // Preserve the Classic YAZE fallback for stale saved theme names.
     ApplyClassicYazeTheme();
   }
 }

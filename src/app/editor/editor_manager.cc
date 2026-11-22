@@ -1824,11 +1824,13 @@ void EditorManager::InitializeServices() {
 
   // Restore the user's last theme. Empty (first run) or "Custom Accent"
   // (transient generated themes without a matching discovered preset) both
-  // skip restoration and keep the built-in default (Classic YAZE / YAZE Tre).
+  // use the built-in appearance. Apply it here so an early, context-free
+  // ThemeManager initialization cannot leave the backend's bootstrap style.
   const auto& last_theme = user_settings_.prefs().last_theme_name;
-  if (!last_theme.empty() && last_theme != "Custom Accent") {
-    gui::ThemeManager::Get().ApplyTheme(last_theme);
-  }
+  const bool use_default_appearance =
+      last_theme.empty() || last_theme == "Custom Accent";
+  gui::ThemeManager::Get().ApplyTheme(
+      use_default_appearance ? gui::kCharcoalThemeName : last_theme);
 
   // Initialize WASM control and session APIs for browser/agent integration
 #ifdef __EMSCRIPTEN__

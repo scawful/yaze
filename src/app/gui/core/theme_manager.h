@@ -17,6 +17,9 @@
 namespace yaze {
 namespace gui {
 
+inline constexpr char kCharcoalThemeName[] = "Yaze Charcoal";
+inline constexpr char kStudioLightThemeName[] = "Yaze Studio Light";
+
 /**
  * @enum DensityPreset
  * @brief Typography and spacing density presets
@@ -330,6 +333,8 @@ class ThemeManager {
   const Theme* GetTheme(const std::string& name) const;
   const Theme& GetCurrentTheme() const { return current_theme_; }
   const std::string& GetCurrentThemeName() const { return current_theme_name_; }
+  bool IsLightAppearance() const;
+  void ToggleStudioAppearance();
 
   // Filesystem path the current theme was loaded from (or last saved to via
   // SaveThemeToFile). Returns empty string for Classic YAZE (no file) or when
@@ -422,7 +427,7 @@ class ThemeManager {
   // spaces/apostrophes (e.g., "Majora's Moon" → majoras_moon.theme).
   std::map<std::string, std::string> theme_file_paths_;
   Theme current_theme_;
-  std::string current_theme_name_ = "Classic YAZE";
+  std::string current_theme_name_;
 
   // Preview state for hover preview in theme selector
   bool preview_active_ = false;
@@ -463,6 +468,8 @@ class ThemeManager {
   ThemeChangedCallback on_theme_changed_;
 
   void CreateFallbackYazeClassic();
+  void CreateBuiltInAppearanceThemes();
+  void ApplyLoadedTheme(const Theme& theme);
   // `declared_keys`, when non-null, receives every recognised key the file
   // actually contained. ApplySmartDefaults needs that to tell "the author
   // omitted this field" from "the author chose black": a default-constructed

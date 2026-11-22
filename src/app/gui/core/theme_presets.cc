@@ -367,8 +367,69 @@ void ThemeManager::CreateFallbackYazeClassic() {
   ApplySmartDefaults(theme);
 
   themes_["YAZE Tre"] = theme;
-  current_theme_ = theme;
-  current_theme_name_ = "YAZE Tre";
+}
+
+void ThemeManager::CreateBuiltInAppearanceThemes() {
+  for (const bool dark : {true, false}) {
+    const Color accent = dark ? RGBA(133, 169, 210) : RGBA(51, 94, 143);
+    Theme theme = GenerateThemeFromAccent(accent, dark);
+    theme.name = dark ? kCharcoalThemeName : kStudioLightThemeName;
+    theme.description = dark ? "Charcoal with a slate-blue accent"
+                             : "Soft white with a slate-blue accent";
+    theme.author = "YAZE Team";
+
+    const Color background = dark ? RGBA(28, 29, 31) : RGBA(247, 248, 250);
+    const Color surface = dark ? RGBA(35, 36, 39) : RGBA(255, 255, 255);
+    const Color chrome = dark ? RGBA(39, 41, 44) : RGBA(239, 241, 244);
+    const Color idle = dark ? RGBA(46, 48, 52) : RGBA(232, 235, 239);
+    const Color hover = dark ? RGBA(55, 58, 63) : RGBA(222, 227, 234);
+    const Color selected = dark ? RGBA(61, 73, 87) : RGBA(210, 222, 237);
+    const Color border = dark ? RGBA(66, 69, 75) : RGBA(190, 198, 210);
+
+    theme.background = theme.window_bg = background;
+    theme.surface = theme.child_bg = theme.popup_bg = theme.modal_bg = surface;
+    theme.menu_bar_bg = theme.title_bg = theme.title_bg_active = chrome;
+    theme.title_bg_collapsed = chrome;
+    theme.editor_background = background;
+    theme.docking_empty_bg = background;
+    theme.scrollbar_bg = background;
+
+    theme.button = theme.header = theme.tab = idle;
+    theme.button_hovered = theme.header_hovered = theme.tab_hovered = hover;
+    theme.button_active = theme.header_active = theme.tab_active = selected;
+    theme.tab_unfocused = theme.tab_dimmed = chrome;
+    theme.tab_unfocused_active = theme.tab_dimmed_selected = hover;
+    theme.frame_bg = surface;
+    theme.frame_bg_hovered = idle;
+    theme.frame_bg_active = selected;
+    theme.border = theme.separator = border;
+    theme.table_header_bg = chrome;
+    theme.table_border_light = theme.table_border_strong = border;
+    theme.table_row_bg_alt = chrome.WithAlpha(0.55f);
+    theme.scrollbar_grab = border;
+    theme.scrollbar_grab_hovered = theme.scrollbar_grab_active = accent;
+    theme.text_primary = dark ? RGBA(236, 239, 243) : RGBA(33, 38, 45);
+    theme.text_secondary = dark ? RGBA(174, 181, 191) : RGBA(78, 86, 98);
+    theme.text_disabled = dark ? RGBA(128, 134, 144) : RGBA(110, 117, 128);
+    theme.secondary = theme.accent;
+    theme.code_background = surface;
+    theme.agent.panel_bg = theme.agent.code_background = surface;
+    theme.agent.panel_bg_darker = background;
+    theme.agent.panel_border = border;
+    theme.agent.text_secondary = theme.agent.system_message =
+        theme.text_secondary;
+    if (!dark) {
+      theme.agent.command_text = theme.error = RGBA(166, 49, 59);
+      theme.agent.json_text = theme.warning = RGBA(123, 82, 18);
+      theme.agent.agent_message = theme.success = RGBA(33, 110, 65);
+      theme.agent.user_message = theme.info = accent;
+      theme.agent.status_error = theme.error;
+      theme.agent.status_warning = theme.warning;
+      theme.agent.status_success = theme.success;
+    }
+    theme.enable_animations = false;
+    themes_[theme.name] = std::move(theme);
+  }
 }
 
 absl::Status ThemeManager::LoadThemeFromFile(const std::string& filepath) {
