@@ -62,6 +62,10 @@ bool MatchesFilter(const std::string& lowered_filter, const std::string& text) {
 
 }  // namespace
 
+void MessageEditor::OpenNewMessageForm() {
+  OpenNewMessageForm(NewMessageRequest{});
+}
+
 void MessageEditor::OpenNewMessageForm(NewMessageRequest request) {
   if (request.author.empty()) {
     request.author = new_message_form_.last_author;
