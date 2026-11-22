@@ -4761,8 +4761,9 @@ static void RegisterNativeMapViewportTest(ImGuiTestEngine* engine) {
     IM_CHECK(manager != nullptr);
     auto* project = manager->GetCurrentProject();
     IM_CHECK(project && project->project_opened());
-    IM_CHECK(fs::path(project->filepath).parent_path() ==
-             output.parent_path() / "Oracle-Map-Viewport-Verify.yazeproj");
+    const fs::path expected_bundle = output.parent_path().parent_path() /
+                                     "Oracle-Map-Viewport-Verify.yazeproj";
+    IM_CHECK(fs::path(project->filepath).parent_path() == expected_bundle);
     auto* rom = manager->GetCurrentRom();
     IM_CHECK(rom && rom->is_loaded() && !rom->dirty());
     const auto rom_before = rom->vector();
