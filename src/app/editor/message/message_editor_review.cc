@@ -119,6 +119,7 @@ void MessageEditor::EnsureReviewContextLoaded() {
     return;
   }
   if (project_path != review_context_project_path_) {
+    context_index_built_ = false;
     review_ = {};
     review_path_.clear();
     review_comment_id_ = -1;
@@ -546,6 +547,7 @@ void MessageEditor::DrawReviewPanel() {
     ImGui::TextColored(gui::GetWarningColor(), "%s",
                        tr("Placeholder: this slot has no dialogue yet."));
   }
+  DrawMessageReferences(display_id);
   ImGui::Separator();
 
   if (review_path_.empty()) {
@@ -595,6 +597,7 @@ void MessageEditor::DrawReviewPanel() {
                                             : gui::GetTextSecondaryVec4(),
                        "%s", review_status_.c_str());
   }
+  DrawMessageNotes(display_id);
 
   ImGui::Separator();
   int approved = 0;

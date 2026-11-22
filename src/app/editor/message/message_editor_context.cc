@@ -1,0 +1,383 @@
+// "Where it's used" and shared per-message notes for the Dialogue Review
+// panel. The index itself lives in message_context_index.{h,cc}.
+#include "message_editor.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
+#include "absl/time/clock.h"
+#include "absl/time/time.h"
+#include "app/editor/shell/feedback/toast_manager.h"
+#include "app/gui/core/icons.h"
+#include "app/gui/core/ui_helpers.h"
+#include "imgui.h"
+#include "imgui/misc/cpp/imgui_stdlib.h"
+#include "util/i18n/tr.h"
+#include "zelda3/overworld/overworld_version_helper.h"
+#include "zelda3/resource_labels.h"
+
+namespace yaze::editor {
+
+namespace {
+
+constexpr size_t kMaxIndicesShown = 12;
+
+std::string JoinIndices(const std::vector<int>& indices,
+                        std::string (*label)(int)) {
+  std::vector<std::string> parts;
+  for (size_t i = 0; i < indices.size() && i < kMaxIndicesShown; ++i) {
+    const int value = indices[i];
+    std::string part = absl::StrFormat("$%02X", value);
+    if (label != nullptr) {
+      const std::string name = label(value);
+      if (!name.empty()) {
+        absl::StrAppend(&part, " ", name);
+      }
+    }
+    parts.push_back(std::move(part));
+  }
+  std::string joined = absl::StrJoin(parts, ", ");
+  if (indices.size() > kMaxIndicesShown) {
+    absl::StrAppendFormat(&joined, ", +%zu more",
+                          indices.size() - kMaxIndicesShown);
+  }
+  return joined;
+}
+
+std::string AreaLabel(int id) {
+  return zelda3::GetOverworldMapLabel(id);
+}
+std::string RoomLabel(int id) {
+  return zelda3::GetRoomLabel(id);
+}
+std::string ItemLabel(int id) {
+  return zelda3::GetItemReceiptLabel(static_cast<uint8_t>(id));
+}
+
+// Plain-language lines for one reference, shown under its location.
+std::vector<std::string> DescribeReference(const MessageReference& ref) {
+  std::vector<std::string> lines;
+  if (ref.sprite_id >= 0 || !ref.sprite_expr.empty()) {
+    std::string name = ref.sprite_expr;
+    if (name.empty()) {
+      name = zelda3::GetSpriteLabel(ref.sprite_id);
+    }
+    lines.push_back(ref.sprite_id >= 0 ? absl::StrFormat("Sprite: %s ($%02X)",
+                                                         name, ref.sprite_id)
+                                       : absl::StrFormat("Sprite: %s", name));
+  }
+  if (!ref.overworld_areas.empty()) {
+    lines.push_back(
+        absl::StrCat("Area: ", JoinIndices(ref.overworld_areas, &AreaLabel)));
+  }
+  if (!ref.rooms.empty()) {
+    lines.push_back(absl::StrCat("Room: ", JoinIndices(ref.rooms, &RoomLabel)));
+  }
+  if (!ref.indices.empty()) {
+    switch (ref.kind) {
+      case MessageRefKind::kSign:
+        lines.push_back(
+            absl::StrCat("Areas: ", JoinIndices(ref.indices, &AreaLabel)));
+        break;
+      case MessageRefKind::kTelepathy:
+        lines.push_back(
+            absl::StrCat("Rooms: ", JoinIndices(ref.indices, &RoomLabel)));
+        break;
+      case MessageRefKind::kItem:
+        lines.push_back(
+            absl::StrCat("Items: ", JoinIndices(ref.indices, &ItemLabel)));
+        break;
+      default:
+        lines.push_back(
+            absl::StrCat("Entry: ", JoinIndices(ref.indices, nullptr)));
+        break;
+    }
+  }
+  if (!ref.gates.empty()) {
+    lines.push_back(absl::StrCat("When: ", absl::StrJoin(ref.gates, "; ")));
+  }
+  if (!ref.comment.empty()) {
+    lines.push_back(absl::StrCat("Comment: ", ref.comment));
+  }
+  return lines;
+}
+
+std::string ReferenceSummary(const MessageReference& ref) {
+  std::string text =
+      absl::StrFormat("%s  %s", MessageRefKindName(ref.kind), ref.Location());
+  if (!ref.routine.empty()) {
+    absl::StrAppend(&text, "  ", ref.routine);
+  }
+  if (!ref.detail.empty()) {
+    absl::StrAppend(&text, "  (", ref.detail, ")");
+  }
+  for (const auto& line : DescribeReference(ref)) {
+    absl::StrAppend(&text, "\n    ", line);
+  }
+  if (ref.high_byte_assumed) {
+    absl::StrAppend(&text, "\n    High byte not loaded here; assumed $00");
+  }
+  return text;
+}
+
+}  // namespace
+
+std::optional<std::filesystem::path> MessageEditor::ContextSourceRoot() const {
+  const auto* project = dependencies_.project;
+  if (project != nullptr && !project->code_folder.empty()) {
+    const std::filesystem::path folder(
+        project->GetAbsolutePath(project->code_folder));
+    std::error_code error;
+    if (std::filesystem::is_directory(folder, error)) {
+      return folder;
+    }
+  }
+  return ProjectRootPath();
+}
+
+std::string MessageEditor::ContextIndexKey() const {
+  const auto root = ContextSourceRoot();
+  return absl::StrFormat(
+      "%s|%s|%p",
+      dependencies_.project ? dependencies_.project->filepath : std::string(),
+      root ? root->string() : std::string(), static_cast<const void*>(rom_));
+}
+
+void MessageEditor::EnsureContextIndexBuilt() {
+  if (context_index_built_ && context_index_key_ == ContextIndexKey()) {
+    return;
+  }
+  RebuildContextIndex();
+}
+
+void MessageEditor::RebuildContextIndex() {
+  const absl::Time start = absl::Now();
+  context_index_built_ = true;
+  context_index_key_ = ContextIndexKey();
+  context_index_.Clear();
+
+  size_t files = 0;
+  if (const auto root = ContextSourceRoot()) {
+    const auto sources = CollectAsmSources(*root);
+    files = sources.size();
+    context_index_.AddAsmSources(sources);
+  }
+  bool rom_tables = false;
+  if (rom_ != nullptr && rom_->is_loaded()) {
+    const bool expanded_signs =
+        zelda3::OverworldVersionHelper::SupportsExpandedSpace(
+            zelda3::OverworldVersionHelper::GetVersion(*rom_));
+    context_index_.AddRomTables(rom_->data(), rom_->size(),
+                                DefaultMessageRomTables(expanded_signs));
+    rom_tables = true;
+  }
+  context_index_status_ = absl::StrFormat(
+      "%zu references from %zu ASM files%s (%.2f s)",
+      context_index_.references().size(), files,
+      rom_tables ? " and the ROM's sign, telepathy and item tables" : "",
+      absl::ToDoubleSeconds(absl::Now() - start));
+  LoadMessageNotes();
+}
+
+void MessageEditor::LoadMessageNotes() {
+  message_notes_.clear();
+  message_notes_path_.clear();
+  message_notes_problem_.clear();
+  notes_buffer_id_ = -1;
+  if (!HasMessageSourceLayout()) {
+    message_notes_problem_ =
+        tr("Notes need a project with a canonical message source.");
+    return;
+  }
+  const auto bundle = ResolveCanonicalBundlePath();
+  if (!bundle.ok()) {
+    message_notes_problem_ = std::string(bundle.status().message());
+    return;
+  }
+  const auto path = bundle->parent_path() / kMessageNotesFileName;
+  auto notes = LoadMessageNotesFile(path);
+  if (!notes.ok()) {
+    // Keep the path empty so a save cannot replace a file we could not read.
+    message_notes_problem_ =
+        absl::StrCat("Notes are read-only until this file is fixed: ",
+                     notes.status().message());
+    return;
+  }
+  message_notes_ = *std::move(notes);
+  message_notes_path_ = path;
+}
+
+void MessageEditor::CommitMessageNote(int display_id) {
+  if (message_notes_path_.empty()) {
+    return;
+  }
+  const auto it = message_notes_.find(display_id);
+  const std::string previous =
+      it == message_notes_.end() ? std::string() : it->second;
+  if (previous == notes_buffer_) {
+    return;
+  }
+  auto updated = message_notes_;
+  if (notes_buffer_.empty()) {
+    updated.erase(display_id);
+  } else {
+    updated[display_id] = notes_buffer_;
+  }
+  const auto status = SaveMessageNotesFile(message_notes_path_, updated);
+  if (status.ok()) {
+    message_notes_ = std::move(updated);
+  }
+  if (dependencies_.toast_manager == nullptr) {
+    return;
+  }
+  if (!status.ok()) {
+    dependencies_.toast_manager->Show(
+        absl::StrFormat("Note not saved; it is kept in the editor. %s",
+                        status.message()),
+        ToastType::kError);
+    return;
+  }
+  dependencies_.toast_manager->Show(
+      absl::StrFormat("Saved note for $%04X to %s", display_id & 0xFFFF,
+                      message_notes_path_.filename().string()),
+      ToastType::kSuccess);
+}
+
+void MessageEditor::DrawMessageReferences(int display_id) {
+  EnsureContextIndexBuilt();
+  const auto refs = context_index_.ReferencesFor(display_id);
+  const std::string header = absl::StrFormat(
+      "%s (%zu)###message_where_used", tr("Where it's used"), refs.size());
+  if (!ImGui::CollapsingHeader(header.c_str(),
+                               ImGuiTreeNodeFlags_DefaultOpen)) {
+    return;
+  }
+  if (ImGui::SmallButton(ICON_MD_REFRESH " Rescan")) {
+    RebuildContextIndex();
+    if (dependencies_.toast_manager) {
+      dependencies_.toast_manager->Show(context_index_status_,
+                                        ToastType::kInfo);
+    }
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Scan the project's ASM files and the ROM "
+                               "tables again, for example after a code "
+                               "change."));
+  }
+  if (!refs.empty()) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_CONTENT_COPY " Copy all")) {
+      std::vector<std::string> blocks;
+      blocks.reserve(refs.size());
+      for (const auto* ref : refs) {
+        blocks.push_back(ReferenceSummary(*ref));
+      }
+      const std::string text = absl::StrFormat(
+          "$%04X\n%s\n", display_id & 0xFFFF, absl::StrJoin(blocks, "\n"));
+      ImGui::SetClipboardText(text.c_str());
+      if (dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(
+            absl::StrFormat("Copied %zu references", refs.size()),
+            ToastType::kSuccess);
+      }
+    }
+  }
+
+  if (refs.empty()) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled(
+        "%s", tr("No references found. Code that picks the ID at run time "
+                 "(for example from a computed table index) is not listed."));
+    ImGui::PopTextWrapPos();
+  }
+
+  for (size_t i = 0; i < refs.size(); ++i) {
+    const MessageReference& ref = *refs[i];
+    ImGui::PushID(static_cast<int>(i));
+    ImGui::TextColored(gui::GetInfoColor(), "%s",
+                       tr(MessageRefKindName(ref.kind)));
+    if (!ref.routine.empty()) {
+      ImGui::SameLine();
+      ImGui::TextUnformatted(ref.routine.c_str());
+    }
+    if (!ref.detail.empty()) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", ref.detail.c_str());
+    }
+
+    const std::string location = ref.Location();
+    ImGui::Indent();
+    if (ImGui::SmallButton(ICON_MD_CONTENT_COPY)) {
+      ImGui::SetClipboardText(location.c_str());
+      if (dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(
+            absl::StrFormat("Copied %s", location), ToastType::kSuccess);
+      }
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Copy the file and line"));
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted(location.c_str());
+    if (!ref.source_line.empty() && ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", ref.source_line.c_str());
+    }
+
+    ImGui::PushTextWrapPos(0.0f);
+    for (const auto& line : DescribeReference(ref)) {
+      ImGui::TextDisabled("%s", line.c_str());
+    }
+    if (ref.high_byte_assumed) {
+      ImGui::TextColored(gui::GetWarningColor(), "%s",
+                         tr("The code loads only the low byte here; the high "
+                            "byte is assumed to be $00."));
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::Unindent();
+    ImGui::PopID();
+  }
+  if (!context_index_status_.empty()) {
+    ImGui::TextDisabled("%s", context_index_status_.c_str());
+  }
+}
+
+void MessageEditor::DrawMessageNotes(int display_id) {
+  EnsureContextIndexBuilt();
+  if (!ImGui::CollapsingHeader(tr("Shared note"),
+                               ImGuiTreeNodeFlags_DefaultOpen)) {
+    return;
+  }
+  if (message_notes_path_.empty()) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(gui::GetWarningColor(), "%s",
+                       message_notes_problem_.c_str());
+    ImGui::PopTextWrapPos();
+    return;
+  }
+  if (notes_buffer_id_ != display_id) {
+    const auto it = message_notes_.find(display_id);
+    notes_buffer_ = it == message_notes_.end() ? std::string() : it->second;
+    notes_buffer_id_ = display_id;
+  }
+  ImGui::InputTextMultiline("##message_shared_note", &notes_buffer_,
+                            ImVec2(-1.0f, ImGui::GetTextLineHeight() * 3.0f));
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
+    CommitMessageNote(display_id);
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s", tr("Context for everyone, such as who says this and when. "
+                 "Saved when you leave the box. Your review comment above "
+                 "stays in your own review file."));
+  }
+  ImGui::TextDisabled("%s", message_notes_path_.filename().string().c_str());
+}
+
+}  // namespace yaze::editor

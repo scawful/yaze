@@ -1,6 +1,9 @@
 #include "app/editor/message/message_context_index.h"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -269,6 +272,35 @@ TEST(MessageNotesTest, RoundTripsAndRejectsBadKeys) {
 
   EXPECT_FALSE(ParseMessageNotes(R"({"notes":{"elder":"x"}})").ok());
   EXPECT_FALSE(ParseMessageNotes("[]").ok());
+}
+
+TEST(MessageNotesTest, FileRoundTripAndMissingFile) {
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("yaze_message_notes_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(dir);
+  const auto path = dir / kMessageNotesFileName;
+  std::filesystem::remove(path);
+
+  auto missing = LoadMessageNotesFile(path);
+  ASSERT_TRUE(missing.ok()) << missing.status();
+  EXPECT_TRUE(missing->empty());
+
+  ASSERT_TRUE(
+      SaveMessageNotesFile(path, {{0x022F, "Lady in the garden"}}).ok());
+  EXPECT_FALSE(std::filesystem::exists(path.string() + ".tmp"));
+  auto loaded = LoadMessageNotesFile(path);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  EXPECT_EQ(loaded->at(0x022F), "Lady in the garden");
+
+  {
+    std::ofstream bad(path, std::ios::trunc);
+    bad << "{not json";
+  }
+  EXPECT_FALSE(LoadMessageNotesFile(path).ok());
+  std::filesystem::remove_all(dir);
 }
 
 }  // namespace

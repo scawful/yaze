@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -13,6 +14,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "app/editor/editor.h"
+#include "app/editor/message/message_context_index.h"
 #include "app/editor/message/message_data.h"
 #include "app/editor/message/message_preview.h"
 #include "app/editor/message/message_review.h"
@@ -319,6 +321,15 @@ class MessageEditor : public Editor {
   void DrawReviewCell(int display_id);
   void DrawReviewerPicker();
   void DrawMessageContext(int display_id);
+  // "Where it's used" and shared notes (message_editor_context.cc).
+  std::optional<std::filesystem::path> ContextSourceRoot() const;
+  std::string ContextIndexKey() const;
+  void EnsureContextIndexBuilt();
+  void RebuildContextIndex();
+  void LoadMessageNotes();
+  void CommitMessageNote(int display_id);
+  void DrawMessageReferences(int display_id);
+  void DrawMessageNotes(int display_id);
   void ExportForReview();
   absl::Status ExportReviewBundleToFile(const std::string& path) const;
 
@@ -334,6 +345,16 @@ class MessageEditor : public Editor {
   int review_comment_id_ = -1;
   int list_review_filter_ = 0;
   std::string new_reviewer_name_;
+
+  MessageContextIndex context_index_;
+  bool context_index_built_ = false;
+  std::string context_index_key_;
+  std::string context_index_status_;
+  std::map<int, std::string> message_notes_;
+  std::filesystem::path message_notes_path_;
+  std::string message_notes_problem_;
+  std::string notes_buffer_;
+  int notes_buffer_id_ = -1;
 
   std::array<uint8_t, 0x4000> raw_font_gfx_data_;
   std::vector<std::string> parsed_messages_;

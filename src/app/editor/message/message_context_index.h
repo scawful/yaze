@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 
 namespace yaze::editor {
@@ -109,6 +110,11 @@ inline constexpr char kMessageNotesFileName[] = "message_notes.json";
 absl::StatusOr<std::map<int, std::string>> ParseMessageNotes(
     std::string_view json_text);
 std::string SerializeMessageNotes(const std::map<int, std::string>& notes);
+// A missing file reads as no notes. Writes go through a temp file and rename.
+absl::StatusOr<std::map<int, std::string>> LoadMessageNotesFile(
+    const std::filesystem::path& path);
+absl::Status SaveMessageNotesFile(const std::filesystem::path& path,
+                                  const std::map<int, std::string>& notes);
 
 }  // namespace yaze::editor
 

@@ -1443,4 +1443,55 @@ std::string SerializeMessageNotes(const std::map<int, std::string>& notes) {
   return json.dump(2) + "\n";
 }
 
+absl::StatusOr<std::map<int, std::string>> LoadMessageNotesFile(
+    const std::filesystem::path& path) {
+  std::error_code error;
+  if (!std::filesystem::exists(path, error)) {
+    return std::map<int, std::string>{};
+  }
+  std::ifstream input(path, std::ios::binary);
+  if (!input.is_open()) {
+    return absl::PermissionDeniedError(
+        absl::StrFormat("Cannot read %s", path.string()));
+  }
+  const std::string text((std::istreambuf_iterator<char>(input)),
+                         std::istreambuf_iterator<char>());
+  auto notes = ParseMessageNotes(text);
+  if (!notes.ok()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "%s: %s", path.filename().string(), notes.status().message()));
+  }
+  return notes;
+}
+
+absl::Status SaveMessageNotesFile(const std::filesystem::path& path,
+                                  const std::map<int, std::string>& notes) {
+  std::error_code error;
+  std::filesystem::path temp = path;
+  temp += ".tmp";
+  {
+    std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+    if (!output.is_open()) {
+      return absl::PermissionDeniedError(
+          absl::StrFormat("Cannot write %s", temp.string()));
+    }
+    output << SerializeMessageNotes(notes);
+    output.flush();
+    if (!output.good()) {
+      output.close();
+      std::filesystem::remove(temp, error);
+      return absl::DataLossError(
+          absl::StrFormat("Cannot finish writing %s", temp.string()));
+    }
+  }
+  std::filesystem::rename(temp, path, error);
+  if (error) {
+    std::error_code ignored;
+    std::filesystem::remove(temp, ignored);
+    return absl::PermissionDeniedError(absl::StrFormat(
+        "Cannot replace %s: %s", path.string(), error.message()));
+  }
+  return absl::OkStatus();
+}
+
 }  // namespace yaze::editor
