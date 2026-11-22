@@ -857,13 +857,14 @@ absl::StatusOr<std::vector<uint32_t>> ParseSourceGraphicsReservationIds(
   }
   // The generator records its source digest and packing report here. Only
   // global_sheet_ids declares the reservations used by this reader.
-  constexpr std::array<absl::string_view, 11> kAllowedKeys = {
+  constexpr std::array<absl::string_view, 13> kAllowedKeys = {
       "schema_version",   "spec",
       "spec_sha256",      "generated_include",
       "feature_flag",     "sprite_sheet_ids",
       "global_sheet_ids", "world_sheet_ids",
       "global_only_ids",  "owned_region",
-      "global_region"};
+      "global_region",    "global_overflow_region",
+      "window_region"};
   for (const auto& item : source.items()) {
     if (std::find(kAllowedKeys.begin(), kAllowedKeys.end(), item.key()) ==
         kAllowedKeys.end()) {

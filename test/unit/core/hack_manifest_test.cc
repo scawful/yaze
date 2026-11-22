@@ -871,6 +871,8 @@ TEST(HackManifestTest, SourceReservationsAcceptGeneratedPackingMetadata) {
       "global_sheet_ids": ["0xDF"],
       "owned_region": {"pc_start": "0x205000", "pc_end": "0x208000"},
       "global_region": {"pc_start": "0x238000", "pc_end": "0x240000"},
+      "global_overflow_region": {"pc_start": "0x220000", "pc_end": "0x226000"},
+      "window_region": {"bank": "0x5D", "start": "0x5DFC00", "end": "0x5DFD80", "pc_start": "0x2EFC00", "pc_end": "0x2EFD80"},
       "generated_include": "Core/Generated/source_sprites/sheet_overrides.asm"
     }
   })json");
