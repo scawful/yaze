@@ -18,6 +18,7 @@ namespace yaze {
 namespace gui {
 
 inline constexpr char kCharcoalThemeName[] = "Yaze Charcoal";
+inline constexpr char kPureBlackThemeName[] = "Pure Black";
 inline constexpr char kStudioLightThemeName[] = "Yaze Studio Light";
 
 /**
@@ -386,6 +387,11 @@ class ThemeManager {
   Theme GenerateThemeFromAccent(const Color& accent, bool dark_mode = true);
   void ApplyAccentColor(const Color& accent, bool dark_mode = true);
 
+  // Profile override for Pure Black. -1 uses the preset accent.
+  void SetPureBlackAccentRgb(int rgb);
+  int GetPureBlackAccentRgb() const { return pure_black_accent_rgb_; }
+  std::optional<Color> GetPureBlackAccentColor() const;
+
   // Integration with welcome screen
   Color GetWelcomeScreenBackground() const;
   Color GetWelcomeScreenBorder() const;
@@ -428,6 +434,7 @@ class ThemeManager {
   std::map<std::string, std::string> theme_file_paths_;
   Theme current_theme_;
   std::string current_theme_name_;
+  int pure_black_accent_rgb_ = -1;
 
   // Preview state for hover preview in theme selector
   bool preview_active_ = false;

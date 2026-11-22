@@ -37,6 +37,25 @@ TEST(ThemePersistenceTest, RoundTripPreservesName) {
   std::filesystem::remove(path);
 }
 
+TEST(ThemePersistenceTest, RoundTripPreservesPureBlackAccent) {
+  auto path = TempSettingsPath("black_accent");
+  {
+    UserSettings settings;
+    settings.SetSettingsFilePathForTesting(path.string());
+    EXPECT_EQ(settings.prefs().pure_black_accent_rgb, -1);
+    settings.prefs().last_theme_name = "Pure Black";
+    settings.prefs().pure_black_accent_rgb = 0x57C49A;
+    ASSERT_TRUE(settings.Save().ok());
+  }
+
+  UserSettings restored;
+  restored.SetSettingsFilePathForTesting(path.string());
+  ASSERT_TRUE(restored.Load().ok());
+  EXPECT_EQ(restored.prefs().last_theme_name, "Pure Black");
+  EXPECT_EQ(restored.prefs().pure_black_accent_rgb, 0x57C49A);
+  std::filesystem::remove(path);
+}
+
 TEST(ThemePersistenceTest, RoundTripTolleratesEmptyString) {
   // Empty is the first-run state; it must survive r/t without getting turned
   // into a sentinel or dropped from the JSON.

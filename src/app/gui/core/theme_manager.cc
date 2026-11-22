@@ -37,6 +37,36 @@ void ScaleCurrentStyleSpacing(float factor) {
   style->GrabMinSize *= factor;
 }
 
+void ApplyPureBlackAccent(Theme& theme, Color accent) {
+  // Lift dark choices for strokes and links. Shade fills separately so they
+  // remain readable beneath the preset's white labels.
+  const float luma =
+      0.2126f * accent.red + 0.7152f * accent.green + 0.0722f * accent.blue;
+  const float lift = luma < 0.55f ? (0.55f - luma) / (1.0f - luma) : 0.0f;
+  const Color visible{accent.red + (1.0f - accent.red) * lift,
+                      accent.green + (1.0f - accent.green) * lift,
+                      accent.blue + (1.0f - accent.blue) * lift, 1.0f};
+  const Color fill{visible.red * 0.42f, visible.green * 0.42f,
+                   visible.blue * 0.42f, 1.0f};
+
+  for (Color* role :
+       {&theme.accent, &theme.primary, &theme.text_link, &theme.check_mark,
+        &theme.slider_grab, &theme.slider_grab_active, &theme.focus_border,
+        &theme.nav_cursor, &theme.nav_windowing_highlight,
+        &theme.separator_active, &theme.scrollbar_grab_active,
+        &theme.resize_grip_hovered, &theme.resize_grip_active,
+        &theme.tab_selected_overline, &theme.tab_dimmed_selected_overline,
+        &theme.drag_drop_target, &theme.docking_preview, &theme.agent.accent}) {
+    *role = visible.WithAlpha(role->alpha);
+  }
+  for (Color* role :
+       {&theme.secondary, &theme.button_active, &theme.header_active,
+        &theme.tab_active, &theme.text_selected_bg}) {
+    *role = fill.WithAlpha(role->alpha);
+  }
+  theme.link_hover = visible.Lighter(0.12f);
+}
+
 }  // namespace
 
 void Theme::ApplyToImGui() const {
@@ -233,8 +263,34 @@ absl::Status ThemeManager::LoadTheme(const std::string& theme_name) {
         absl::StrFormat("Theme '%s' not found", theme_name));
   }
 
-  ApplyLoadedTheme(it->second);
+  if (theme_name == kPureBlackThemeName) {
+    Theme theme = it->second;
+    theme.ApplyDensityPreset(current_theme_.density_preset);
+    if (const auto accent = GetPureBlackAccentColor()) {
+      ApplyPureBlackAccent(theme, *accent);
+    }
+    ApplyLoadedTheme(theme);
+  } else {
+    ApplyLoadedTheme(it->second);
+  }
   return absl::OkStatus();
+}
+
+std::optional<Color> ThemeManager::GetPureBlackAccentColor() const {
+  const int rgb = pure_black_accent_rgb_;
+  if (rgb < 0) {
+    return std::nullopt;
+  }
+  return Color{((rgb >> 16) & 0xFF) / 255.0f, ((rgb >> 8) & 0xFF) / 255.0f,
+               (rgb & 0xFF) / 255.0f, 1.0f};
+}
+
+void ThemeManager::SetPureBlackAccentRgb(int rgb) {
+  pure_black_accent_rgb_ = rgb < 0 || rgb > 0xFFFFFF ? -1 : rgb;
+  if (current_theme_name_ == kPureBlackThemeName &&
+      ImGui::GetCurrentContext() != nullptr) {
+    LoadTheme(kPureBlackThemeName).IgnoreError();
+  }
 }
 
 void ThemeManager::ApplyLoadedTheme(const Theme& theme) {

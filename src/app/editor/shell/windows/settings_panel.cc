@@ -4,6 +4,7 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <set>
@@ -42,6 +43,7 @@
 #include "util/log.h"
 #include "util/platform_paths.h"
 #include "util/rom_hash.h"
+#include "util/ui_thread_queue.h"
 #include "zelda3/sprite/sprite.h"
 
 namespace yaze {
@@ -995,6 +997,28 @@ void SettingsPanel::DrawAppearanceSettings() {
   if (!current_theme.description.empty()) {
     gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("%s", current_theme.description.c_str());
+  }
+
+  if (theme_manager.GetCurrentThemeName() == gui::kPureBlackThemeName) {
+    const auto custom_accent = theme_manager.GetPureBlackAccentColor();
+    ImVec4 accent =
+        gui::ConvertColorToImVec4(custom_accent.value_or(current_theme.accent));
+    ImGui::TextUnformatted(tr("Accent color"));
+    ImGui::SetNextItemWidth(std::min(220.0f, ImGui::GetContentRegionAvail().x));
+    if (ImGui::ColorEdit3("##PureBlackAccent", &accent.x,
+                          ImGuiColorEditFlags_DisplayHex)) {
+      const auto byte = [](float channel) {
+        return static_cast<int>(std::lround(channel * 255.0f));
+      };
+      const int rgb =
+          (byte(accent.x) << 16) | (byte(accent.y) << 8) | byte(accent.z);
+      util::UiThreadQueue::Get().Post(
+          [rgb] { gui::ThemeManager::Get().SetPureBlackAccentRgb(rgb); });
+    }
+    if (custom_accent && ImGui::SmallButton(tr("Reset accent"))) {
+      util::UiThreadQueue::Get().Post(
+          [] { gui::ThemeManager::Get().SetPureBlackAccentRgb(-1); });
+    }
   }
 
   if (ImGui::SmallButton(ICON_MD_REFRESH " Reload themes")) {

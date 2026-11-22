@@ -1043,6 +1043,44 @@ TEST_F(ThemeStyleSnapshotTest,
   ImGui::EndFrame();
 }
 
+TEST_F(ThemeStyleSnapshotTest, PureBlackAccentPreservesSurfacesAndResets) {
+  auto& manager = ThemeManager::Get();
+  const auto* shipped = manager.GetTheme(kPureBlackThemeName);
+  ASSERT_NE(shipped, nullptr);
+  const Theme base = *shipped;
+  ASSERT_TRUE(manager.LoadTheme(kPureBlackThemeName).ok());
+  Theme compact = manager.GetCurrentTheme();
+  compact.ApplyDensityPreset(DensityPreset::kCompact);
+  manager.ReapplyTheme(compact);
+  manager.SetPureBlackAccentRgb(0x57C49A);
+  const auto& theme = manager.GetCurrentTheme();
+  EXPECT_EQ(manager.GetCurrentThemeName(), kPureBlackThemeName);
+  EXPECT_EQ(theme.density_preset, DensityPreset::kCompact);
+  EXPECT_EQ(ColorToHexString(theme.window_bg),
+            ColorToHexString(base.window_bg));
+  EXPECT_EQ(ColorToHexString(theme.text_primary),
+            ColorToHexString(base.text_primary));
+  EXPECT_EQ(ColorToHexString(theme.error), ColorToHexString(base.error));
+  EXPECT_EQ(ColorToHexString(theme.entrance_color),
+            ColorToHexString(base.entrance_color));
+  ExpectRgbNear(theme.text_link, 0x57, 0xC4, 0x9A);
+  EXPECT_LT(theme.button_active.green, theme.text_link.green);
+  EXPECT_EQ(ImGui::GetStyleColorVec4(ImGuiCol_NavCursor).y,
+            theme.nav_cursor.green);
+
+  manager.ApplyTheme(kCharcoalThemeName);
+  EXPECT_EQ(manager.GetPureBlackAccentRgb(), 0x57C49A);
+  ASSERT_TRUE(manager.LoadTheme(kPureBlackThemeName).ok());
+  ExpectRgbNear(manager.GetCurrentTheme().text_link, 0x57, 0xC4, 0x9A);
+  manager.SetPureBlackAccentRgb(0x000000);
+  EXPECT_GT(manager.GetCurrentTheme().nav_cursor.red, 0.5f);
+  manager.SetPureBlackAccentRgb(-1);
+  EXPECT_FALSE(manager.GetPureBlackAccentColor().has_value());
+  EXPECT_EQ(ColorToHexString(manager.GetCurrentTheme().accent),
+            ColorToHexString(base.accent));
+  manager.ApplyClassicYazeTheme(DensityPreset::kNormal);
+}
+
 TEST_F(ThemeStyleSnapshotTest, EntityHelperColorsTrackActiveTheme) {
   auto expect_matches_color = [](const ImVec4& actual, const Color& expected) {
     const ImVec4 converted = ConvertColorToImVec4(expected);

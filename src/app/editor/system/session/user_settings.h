@@ -79,6 +79,7 @@ class UserSettings {
 
     // Theme (last applied theme persists across restart; empty = default)
     std::string last_theme_name;
+    int pure_black_accent_rgb = -1;  // 0xRRGGBB, or -1 for the preset color.
 
     // UI language (locale code, e.g. "en"/"fr"; matches assets/i18n/<code>.json)
     std::string language_locale = "en";

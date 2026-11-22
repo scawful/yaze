@@ -1754,9 +1754,13 @@ void EditorManager::InitializeServices() {
   // rides the existing debounced-save path. Decouples ThemeManager (singleton
   // in app/gui) from UserSettings (editor-layer) — ThemeManager holds only a
   // std::function.
+  gui::ThemeManager::Get().SetPureBlackAccentRgb(
+      user_settings_.prefs().pure_black_accent_rgb);
   gui::ThemeManager::Get().SetOnThemeChangedCallback(
       [this](const std::string& theme_name) {
         user_settings_.prefs().last_theme_name = theme_name;
+        user_settings_.prefs().pure_black_accent_rgb =
+            gui::ThemeManager::Get().GetPureBlackAccentRgb();
         settings_dirty_ = true;
         settings_dirty_timestamp_ = TimingManager::Get().GetElapsedTime();
       });
