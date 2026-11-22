@@ -190,6 +190,9 @@ absl::StatusOr<Tile16Users> LoadTile16Pins(const std::string& path) {
       return absl::InvalidArgumentError(
           absl::StrFormat("Invalid Tile16 pin: %s", key));
     }
+    if (pin.contains("policy") && pin["policy"] == "warn") {
+      continue;
+    }
     auto& users = pins[static_cast<uint16_t>(id)];
     const auto found = pin.find("users");
     if (found != pin.end() && found->is_array()) {
@@ -209,15 +212,27 @@ absl::StatusOr<Tile16Users> LoadProjectTile16Protection(
   if (project.code_folder.empty()) {
     return Tile16Users{};
   }
-  const auto path =
+  const auto data_dir =
       std::filesystem::path(project.GetAbsolutePath(project.code_folder)) /
-      "Data" / "overlay_tile16_pins.json";
-  std::error_code error;
-  const bool present = std::filesystem::exists(path, error);
-  if (!present && !error) {
-    return Tile16Users{};
+      "Data";
+  Tile16Users pins;
+  bool found_ledger = false;
+  for (const char* name : {"tile16_pins.json", "overlay_tile16_pins.json"}) {
+    const auto path = data_dir / name;
+    std::error_code error;
+    const bool present = std::filesystem::exists(path, error);
+    if (!present && !error) {
+      continue;
+    }
+    ASSIGN_OR_RETURN(const auto ledger, LoadTile16Pins(path.string()));
+    found_ledger = true;
+    for (const auto& [id, users] : ledger) {
+      pins[id].insert(users.begin(), users.end());
+    }
   }
-  ASSIGN_OR_RETURN(auto pins, LoadTile16Pins(path.string()));
+  if (!found_ledger) {
+    return pins;
+  }
   // The ledger remains authoritative even on images whose compiled overlay
   // stream encoding is not supported by the usage reader.
   if (const auto overlays = CollectOverlayStreamTile16Refs(rom);

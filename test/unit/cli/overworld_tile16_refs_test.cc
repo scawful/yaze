@@ -117,6 +117,31 @@ TEST(OverworldTile16RefsTest, AsmImmediatesUseTheLastLabel) {
               ElementsAre(0x123, 0xABC));
 }
 
+TEST(OverworldTile16RefsTest, RuntimePinsKeepWarnOnlySlotsWritable) {
+  const auto pins_path =
+      std::filesystem::temp_directory_path() /
+      ("tile16_runtime_pins_" +
+       std::to_string(::testing::UnitTest::GetInstance()->random_seed()) +
+       ".json");
+  {
+    std::ofstream out(pins_path);
+    out << R"({"tile16": {
+      "001": {"def": "0000000000000000", "users": ["overlay"]},
+      "036": {"def": "0000000000000000", "policy": "block",
+              "users": ["bush match"]},
+      "DD3": {"def": "0000000000000000", "policy": "warn",
+              "users": ["old grave reveal"]}
+    }})";
+  }
+  const auto pins = overworld::LoadTile16Pins(pins_path.string());
+  std::filesystem::remove(pins_path);
+  ASSERT_TRUE(pins.ok()) << pins.status();
+  EXPECT_EQ(pins->size(), 2);
+  EXPECT_EQ(pins->at(0x001), (std::set<std::string>{"overlay"}));
+  EXPECT_EQ(pins->at(0x036), (std::set<std::string>{"bush match"}));
+  EXPECT_FALSE(pins->contains(0xDD3));
+}
+
 TEST(OverworldTile16RefsTest, PinsReportChangedAndUnpinned) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(BuildOverlayRom()).ok());

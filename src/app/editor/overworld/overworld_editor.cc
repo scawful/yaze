@@ -3735,7 +3735,7 @@ const Tile16UsageSnapshot& OverworldEditor::tile16_usage_snapshot() {
   }
   if ((tile16_usage_maps_dirty_ || tile16_usage_asm_dirty_ ||
        tile16_usage_scope_dirty_ || tile16_usage_duplicates_dirty_) &&
-      !ImGui::IsAnyMouseDown()) {
+      (!tile16_usage_snapshot_.ready() || !ImGui::IsAnyMouseDown())) {
     RebuildTile16UsageSnapshot();
   }
   return tile16_usage_snapshot_;
