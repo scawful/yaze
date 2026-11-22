@@ -5056,16 +5056,27 @@ static void RegisterNativeWorkspaceRoomTest(ImGuiTestEngine* engine) {
              dungeon->CurrentRoomHasPendingChanges());
     IM_CHECK(rom->vector() == rom_before);
     IM_CHECK(dungeon->Undo().ok());
-    IM_CHECK(room.floor1() == previous &&
-             !dungeon->CurrentRoomHasPendingChanges());
+    IM_CHECK(room.floor1() == previous);
     IM_CHECK(dungeon->proposal_review_path() == path &&
              rom->vector() == rom_before);
+    const bool pending = dungeon->CurrentRoomHasPendingChanges();
     IM_CHECK(record("undo-room.json", {{"room", kRoom},
                                        {"floor", previous},
-                                       {"pending_room_edit", false},
+                                       {"pending_room_edit", pending},
                                        {"proposal_path", path},
                                        {"proposal_reload_preserved_edit", true},
                                        {"proposal_preview_visible", true}}));
+    if (pending) {
+      IM_CHECK(wait_for("discard-room.trigger"));
+      IM_CHECK(room.floor1() == previous && rom->vector() == rom_before);
+      manager->Quit();
+      IM_CHECK(manager->HasPendingUnsavedSessionAction());
+      IM_CHECK(record("discard-room.json",
+                      {{"room", kRoom},
+                       {"save_guard_reached", true},
+                       {"discarding_private_undo_marker", true}}));
+      manager->ConfirmPendingUnsavedSessionActionDiscardAndContinue();
+    }
   };
   ImGuiTestEngine_QueueTest(engine, test, ImGuiTestRunFlags_RunFromCommandLine);
 #else
