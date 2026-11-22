@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 
 #include "absl/strings/ascii.h"
@@ -30,6 +32,7 @@
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/resource_labels.h"
 #include "zelda3/sprite/sprite.h"
 
 namespace yaze::editor {
@@ -129,6 +132,28 @@ void PublishEvent(EventT event) {
     bus->Publish(event);
 }
 
+std::optional<int> ParseHexAreaId(std::string_view raw) {
+  raw = absl::StripAsciiWhitespace(raw);
+  if (raw.empty()) {
+    return std::nullopt;
+  }
+  if (raw.size() >= 2 && raw[0] == '0' && (raw[1] == 'x' || raw[1] == 'X')) {
+    raw.remove_prefix(2);
+  } else if (raw[0] == '$') {
+    raw.remove_prefix(1);
+  }
+  if (raw.empty()) {
+    return std::nullopt;
+  }
+  const std::string digits(raw);
+  char* end = nullptr;
+  const long value = std::strtol(digits.c_str(), &end, 16);
+  if (end == nullptr || *end != '\0' || value < 0 || value > 0xBF) {
+    return std::nullopt;
+  }
+  return static_cast<int>(value);
+}
+
 }  // namespace
 
 SpriteDirectoryView::SpriteDirectoryView()
@@ -149,6 +174,14 @@ void SpriteDirectoryView::Refresh(const SpriteDirectoryContext& context) {
       zelda3::LoadSpriteDirectoryForCodeRoot(code_root, &directory_problem_);
   roster_problem_.clear();
   npc_roster_ = zelda3::LoadNpcRosterForCodeRoot(code_root, &roster_problem_);
+  quest_context_.Clear();
+  if (!code_root.empty()) {
+    quest_context_.LoadNpcRosterFile(code_root / zelda3::kProjectNpcRosterPath,
+                                     zelda3::kProjectNpcRosterPath);
+    quest_context_.LoadQuestTrackerFile(
+        code_root / "Data" / "npcs" / "quest_tracker.json",
+        "Data/npcs/quest_tracker.json");
+  }
 
   // A fresh state: callbacks still holding the old one keep saving there.
   notes_ = std::make_shared<NotesState>();
@@ -320,6 +353,18 @@ bool SpriteDirectoryView::Matches(
       return true;
     }
   }
+  for (const auto* quest : quest_context_.QuestsForSprite(entry.id)) {
+    if (absl::StrContains(Lower(quest->quest_id), needle) ||
+        absl::StrContains(Lower(quest->label), needle) ||
+        absl::StrContains(Lower(quest->category), needle)) {
+      return true;
+    }
+    for (const auto& stage : quest->stages) {
+      if (absl::StrContains(Lower(stage.label), needle)) {
+        return true;
+      }
+    }
+  }
   auto it = notes_->notes.find(entry.id);
   return it != notes_->notes.end() &&
          absl::StrContains(Lower(it->second.note), needle);
@@ -424,6 +469,10 @@ void SpriteDirectoryView::DrawTable() {
                           ImGuiSelectableFlags_SpanAllColumns)) {
       selected_ = entry.id;
     }
+    if (scroll_to_selection_ && selected_ == entry.id) {
+      ImGui::SetScrollHereY(0.25f);
+      scroll_to_selection_ = false;
+    }
     ImGui::TableNextColumn();
     const std::string name = entry.DisplayName();
     if (entry.variants.size() > 1) {
@@ -522,7 +571,8 @@ void SpriteDirectoryView::DrawDetail(const SpriteDirectoryContext& context) {
     }
   }
 
-  DrawNpcRosterSection(entry.id);
+  DrawNpcRosterSection(entry.id, context);
+  DrawLinkedQuestsSection(entry.id, context);
   DrawPlacements(entry.id, context);
 
   if (ImGui::CollapsingHeader(tr("Note"), ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -547,7 +597,8 @@ void SpriteDirectoryView::DrawDetail(const SpriteDirectoryContext& context) {
   DrawIdeas(entry.id, context);
 }
 
-void SpriteDirectoryView::DrawNpcRosterSection(int sprite_id) {
+void SpriteDirectoryView::DrawNpcRosterSection(
+    int sprite_id, const SpriteDirectoryContext& context) {
   const auto npcs = npc_roster_.NpcsForSprite(sprite_id);
   if (npcs.empty())
     return;
@@ -618,22 +669,152 @@ void SpriteDirectoryView::DrawNpcRosterSection(int sprite_id) {
           npc->width_px, npc->height_px, npc->oam_slots);
     }
     if (!npc->message_ids.empty()) {
-      std::vector<std::string> msg_hex;
-      msg_hex.reserve(npc->message_ids.size());
-      for (int id : npc->message_ids) {
-        msg_hex.push_back(absl::StrFormat("$%04X", id));
+      ImGui::TextDisabled("%s", tr("Messages:"));
+      for (size_t i = 0; i < npc->message_ids.size(); ++i) {
+        const int id = npc->message_ids[i];
+        if (i == 0 || ImGui::GetContentRegionAvail().x > 90.0f) {
+          ImGui::SameLine(0.0f, 4.0f);
+        }
+        const std::string btn =
+            absl::StrFormat("Open $%04X##npc_msg_%zu", id & 0xFFFF, i);
+        if (ImGui::SmallButton(btn.c_str())) {
+          PublishEvent(
+              JumpToMessageRequestEvent::Create(id, context.session_id));
+        }
       }
-      ImGui::TextDisabled("Messages: %s", absl::StrJoin(msg_hex, ", ").c_str());
     }
-    for (const auto& slot : npc->schedule) {
-      ImGui::TextDisabled(
-          "Schedule: area %s %02d-%02d (%s,%s) dir=%d flags=%s",
-          slot.area.c_str(), slot.start_hour, slot.end_hour, slot.x.c_str(),
-          slot.y.c_str(), slot.facing,
-          slot.flags_req.empty() ? "0" : slot.flags_req.c_str());
+    for (size_t s = 0; s < npc->schedule.size(); ++s) {
+      const auto& slot = npc->schedule[s];
+      ImGui::PushID(static_cast<int>(s));
+      if (const auto area = ParseHexAreaId(slot.area)) {
+        const std::string map_btn =
+            absl::StrFormat("Map $%02X##sched_map", *area & 0xFF);
+        if (ImGui::SmallButton(map_btn.c_str())) {
+          PublishEvent(
+              JumpToMapRequestEvent::Create(*area, context.session_id));
+        }
+        if (ImGui::IsItemHovered()) {
+          const std::string area_name = zelda3::GetOverworldMapLabel(*area);
+          ImGui::SetTooltip("Jump to Overworld Map $%02X%s%s", *area & 0xFF,
+                            area_name.empty() ? "" : " ", area_name.c_str());
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled(
+            "%02d-%02d (%s,%s) dir=%d flags=%s", slot.start_hour, slot.end_hour,
+            slot.x.c_str(), slot.y.c_str(), slot.facing,
+            slot.flags_req.empty() ? "0" : slot.flags_req.c_str());
+      } else {
+        ImGui::TextDisabled(
+            "Schedule: area %s %02d-%02d (%s,%s) dir=%d flags=%s",
+            slot.area.c_str(), slot.start_hour, slot.end_hour, slot.x.c_str(),
+            slot.y.c_str(), slot.facing,
+            slot.flags_req.empty() ? "0" : slot.flags_req.c_str());
+      }
+      ImGui::PopID();
     }
     if (!npc->notes.empty()) {
       ImGui::TextWrapped("%s", npc->notes.c_str());
+    }
+    ImGui::Unindent();
+    ImGui::PopID();
+  }
+}
+
+void SpriteDirectoryView::DrawLinkedQuestsSection(
+    int sprite_id, const SpriteDirectoryContext& context) {
+  const auto quests = quest_context_.QuestsForSprite(sprite_id);
+  if (quests.empty()) {
+    return;
+  }
+  if (!ImGui::CollapsingHeader(
+          absl::StrFormat("%s (%zu)###linked_quests", tr("Linked Quests"),
+                          quests.size())
+              .c_str(),
+          ImGuiTreeNodeFlags_DefaultOpen)) {
+    return;
+  }
+  std::unordered_set<std::string> sprite_npc_ids;
+  for (const auto* npc : npc_roster_.NpcsForSprite(sprite_id)) {
+    if (!npc->npc_id.empty()) {
+      sprite_npc_ids.insert(npc->npc_id);
+    }
+  }
+  for (size_t q_idx = 0; q_idx < quests.size(); ++q_idx) {
+    const QuestSummary& quest = *quests[q_idx];
+    ImGui::PushID(static_cast<int>(q_idx));
+    const std::string title =
+        quest.label.empty() ? quest.quest_id : quest.label;
+    ImGui::BulletText("%s", title.c_str());
+    if (!quest.category.empty() || !quest.status.empty()) {
+      ImGui::SameLine();
+      ImGui::TextDisabled(
+          "[%s%s%s]", quest.category.c_str(),
+          (!quest.category.empty() && !quest.status.empty()) ? "/" : "",
+          quest.status.c_str());
+    }
+    ImGui::Indent();
+    if (!quest.sram_symbol.empty() || !quest.sram_address.empty()) {
+      ImGui::TextDisabled("SRAM: %s %s %s", quest.sram_symbol.c_str(),
+                          quest.sram_address.c_str(), quest.bitmask.c_str());
+    }
+    bool any_matching_stage = false;
+    for (const auto& stage : quest.stages) {
+      if (stage.sprite_id == sprite_id ||
+          (!stage.npc_id.empty() && sprite_npc_ids.count(stage.npc_id) > 0)) {
+        any_matching_stage = true;
+        break;
+      }
+    }
+    for (size_t s_idx = 0; s_idx < quest.stages.size(); ++s_idx) {
+      const auto& stage = quest.stages[s_idx];
+      if (any_matching_stage && stage.sprite_id != sprite_id &&
+          (stage.npc_id.empty() || sprite_npc_ids.count(stage.npc_id) == 0)) {
+        continue;
+      }
+      ImGui::PushID(static_cast<int>(s_idx));
+      const std::string stage_name =
+          stage.label.empty() ? stage.stage_id : stage.label;
+      ImGui::TextUnformatted(stage_name.c_str());
+      if (!stage.sram_bit_const.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", stage.sram_bit_const.c_str());
+      }
+      bool drew_jump = false;
+      if (stage.location_id >= 0) {
+        if (stage.location_kind == "ow" || stage.location_kind == "overworld" ||
+            stage.location_kind == "map") {
+          const std::string btn =
+              absl::StrFormat("Map $%02X##q_map", stage.location_id & 0xFF);
+          if (ImGui::SmallButton(btn.c_str())) {
+            PublishEvent(JumpToMapRequestEvent::Create(stage.location_id,
+                                                       context.session_id));
+          }
+          drew_jump = true;
+        } else if (stage.location_kind == "room" ||
+                   stage.location_kind == "dungeon") {
+          const std::string btn =
+              absl::StrFormat("Room $%03X##q_room", stage.location_id & 0xFFF);
+          if (ImGui::SmallButton(btn.c_str())) {
+            PublishEvent(JumpToRoomRequestEvent::Create(stage.location_id,
+                                                        context.session_id));
+          }
+          drew_jump = true;
+        }
+      }
+      for (size_t m_idx = 0; m_idx < stage.message_ids.size(); ++m_idx) {
+        const int msg_id = stage.message_ids[m_idx];
+        if (drew_jump && ImGui::GetContentRegionAvail().x > 90.0f) {
+          ImGui::SameLine(0.0f, 4.0f);
+        }
+        const std::string btn =
+            absl::StrFormat("Open $%04X##q_msg_%zu", msg_id & 0xFFFF, m_idx);
+        if (ImGui::SmallButton(btn.c_str())) {
+          PublishEvent(
+              JumpToMessageRequestEvent::Create(msg_id, context.session_id));
+        }
+        drew_jump = true;
+      }
+      ImGui::PopID();
     }
     ImGui::Unindent();
     ImGui::PopID();
@@ -657,19 +838,29 @@ void SpriteDirectoryView::DrawPlacements(
     ImGui::TextDisabled("%s", tr("Not placed in any room or overworld map."));
   } else {
     for (const auto& placement : it->second) {
-      std::string label;
+      std::string btn_label;
+      std::string suffix;
       if (placement.kind == SpritePlacement::Kind::kRoom) {
-        label = absl::StrFormat("Room $%03X", placement.location);
+        btn_label = absl::StrFormat("Room $%03X", placement.location & 0xFFF);
+        const std::string room_name = zelda3::GetRoomLabel(placement.location);
+        if (!room_name.empty()) {
+          suffix = room_name;
+        }
       } else {
-        label = absl::StrFormat("Map $%02X (%s)", placement.location,
-                                OverworldStateName(placement.state));
+        btn_label = absl::StrFormat("Map $%02X", placement.location & 0xFF);
+        suffix = absl::StrFormat("(%s)", OverworldStateName(placement.state));
+        const std::string area_name =
+            zelda3::GetOverworldMapLabel(placement.location);
+        if (!area_name.empty()) {
+          absl::StrAppend(&suffix, " ", area_name);
+        }
       }
       if (placement.subtype != 0)
-        absl::StrAppendFormat(&label, "  sub %d", placement.subtype);
+        absl::StrAppendFormat(&suffix, "  sub %d", placement.subtype);
       if (placement.count > 1)
-        absl::StrAppendFormat(&label, "  x%d", placement.count);
+        absl::StrAppendFormat(&suffix, "  x%d", placement.count);
       ImGui::PushID(&placement);
-      if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
+      if (ImGui::SmallButton(btn_label.c_str())) {
         if (placement.kind == SpritePlacement::Kind::kRoom) {
           PublishEvent(JumpToRoomRequestEvent::Create(placement.location,
                                                       context.session_id));
@@ -678,8 +869,10 @@ void SpriteDirectoryView::DrawPlacements(
                                                      context.session_id));
         }
       }
-      ImGui::SameLine();
-      ImGui::TextUnformatted(label.c_str());
+      if (!suffix.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", suffix.c_str());
+      }
       ImGui::PopID();
     }
   }

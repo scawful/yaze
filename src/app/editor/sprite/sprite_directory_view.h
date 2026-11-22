@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/editor/message/message_context_index.h"
 #include "zelda3/sprite/sprite_directory.h"
 
 namespace yaze {
@@ -59,7 +60,11 @@ class SpriteDirectoryView {
 
   void Draw(const SpriteDirectoryContext& context);
   void Refresh(const SpriteDirectoryContext& context);
-  void Select(int sprite_id) { selected_ = sprite_id; }
+  void Select(int sprite_id) {
+    selected_ = sprite_id;
+    scroll_to_selection_ = true;
+  }
+  int selected() const { return selected_; }
   void ScanPlacements(const SpriteDirectoryContext& context);
   bool placements_scanned() const { return placements_scanned_; }
   const std::map<int, std::vector<SpritePlacement>>& placements() const {
@@ -67,6 +72,9 @@ class SpriteDirectoryView {
   }
   const zelda3::NpcRoster& npc_roster() const { return npc_roster_; }
   const std::string& roster_problem() const { return roster_problem_; }
+  std::vector<const QuestSummary*> LinkedQuestsFor(int sprite_id) const {
+    return quest_context_.QuestsForSprite(sprite_id);
+  }
   bool MatchesEntryForTest(const zelda3::SpriteDirectoryEntry& entry,
                            std::string_view filter) {
     filter_ = std::string(filter);
@@ -88,7 +96,10 @@ class SpriteDirectoryView {
   void DrawToolbar(const SpriteDirectoryContext& context);
   void DrawTable();
   void DrawDetail(const SpriteDirectoryContext& context);
-  void DrawNpcRosterSection(int sprite_id);
+  void DrawNpcRosterSection(int sprite_id,
+                            const SpriteDirectoryContext& context);
+  void DrawLinkedQuestsSection(int sprite_id,
+                               const SpriteDirectoryContext& context);
   void DrawPlacements(int sprite_id, const SpriteDirectoryContext& context);
   void DrawIdeas(int sprite_id, const SpriteDirectoryContext& context);
   void DraftDialogue(int sprite_id, size_t idea_index,
@@ -99,6 +110,7 @@ class SpriteDirectoryView {
   std::string directory_problem_;
   zelda3::NpcRoster npc_roster_;
   std::string roster_problem_;
+  MessageContextIndex quest_context_;
   std::string code_root_;
   std::string source_key_;
 
@@ -111,6 +123,7 @@ class SpriteDirectoryView {
   std::map<int, std::vector<SpriteMessageLink>> message_links_;
 
   int selected_ = -1;
+  bool scroll_to_selection_ = false;
   std::string filter_;
   int status_filter_ = 0;  // 0 all, then SpriteIdStatus + 1.
   bool only_with_notes_ = false;

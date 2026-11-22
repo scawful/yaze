@@ -14,6 +14,10 @@
 #include "absl/strings/str_join.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "app/editor/events/core_events.h"
+#include "app/editor/message/message_list_query.h"
+#include "app/editor/registry/content_registry.h"
+#include "app/editor/registry/event_bus.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/ui_helpers.h"
@@ -62,9 +66,57 @@ std::string ItemLabel(int id) {
   return zelda3::GetItemReceiptLabel(static_cast<uint8_t>(id));
 }
 
+template <typename EventT>
+void PublishNavigationEvent(EventT event) {
+  if (auto* bus = ContentRegistry::Context::event_bus()) {
+    bus->Publish(event);
+  }
+}
+
 // Plain-language lines for one reference, shown under its location.
 std::vector<std::string> DescribeReference(const MessageReference& ref) {
   std::vector<std::string> lines;
+  if (ref.kind == MessageRefKind::kNpcRoster) {
+    if (!ref.npc_id.empty()) {
+      std::string npc_line = absl::StrCat("NPC: ", ref.npc_id);
+      if (!ref.npc_role.empty()) {
+        absl::StrAppend(&npc_line, " (", ref.npc_role, ")");
+      }
+      if (ref.subtype >= 0) {
+        absl::StrAppendFormat(&npc_line, "  sub $%02X", ref.subtype & 0xFF);
+      }
+      lines.push_back(std::move(npc_line));
+    }
+    if (ref.trade_step >= 0) {
+      lines.push_back(ref.trade_step_label.empty()
+                          ? absl::StrFormat("Trade step: $%02X", ref.trade_step)
+                          : absl::StrFormat("Trade step: $%02X (%s)",
+                                            ref.trade_step,
+                                            ref.trade_step_label));
+    }
+  }
+  if (ref.kind == MessageRefKind::kQuest) {
+    if (!ref.quest_id.empty() || !ref.quest_category.empty()) {
+      std::string qline = absl::StrCat("Quest ID: ", ref.quest_id);
+      if (!ref.quest_category.empty()) {
+        absl::StrAppend(&qline, " [", ref.quest_category, "]");
+      }
+      if (!ref.npc_id.empty()) {
+        absl::StrAppend(&qline, "  NPC: ", ref.npc_id);
+      }
+      lines.push_back(std::move(qline));
+    }
+    if (!ref.required_items.empty()) {
+      lines.push_back(
+          absl::StrCat("Requires: ", absl::StrJoin(ref.required_items, ", ")));
+    }
+  }
+  if (ref.kind == MessageRefKind::kStoryEvent) {
+    if (!ref.scripts.empty()) {
+      lines.push_back(
+          absl::StrCat("Scripts: ", absl::StrJoin(ref.scripts, ", ")));
+    }
+  }
   if (ref.sprite_id >= 0 || !ref.sprite_expr.empty()) {
     std::string name = ref.sprite_expr;
     if (name.empty()) {
@@ -169,6 +221,13 @@ void MessageEditor::RebuildContextIndex() {
     const auto sources = CollectAsmSources(*root);
     files = sources.size();
     context_index_.AddAsmSources(sources);
+    context_index_.LoadProjectDataFiles(*root);
+  }
+  if (context_index_.registry_entries().empty() && HasMessageSourceLayout()) {
+    if (const auto bundle = ResolveCanonicalBundlePath(); bundle.ok()) {
+      context_index_.LoadMessageRegistryFile(bundle->parent_path() /
+                                             "message_registry.json");
+    }
   }
   bool rom_tables = false;
   if (rom_ != nullptr && rom_->is_loaded()) {
@@ -182,12 +241,80 @@ void MessageEditor::RebuildContextIndex() {
                          : DefaultMessageRomTables(expanded_signs));
     rom_tables = true;
   }
-  context_index_status_ = absl::StrFormat(
-      "%zu references from %zu ASM files%s (%.2f s)",
-      context_index_.references().size(), files,
-      rom_tables ? " and the ROM's sign, telepathy and item tables" : "",
-      absl::ToDoubleSeconds(absl::Now() - start));
+  context_index_status_ =
+      absl::StrFormat("%zu references from %zu ASM files%s%s (%.2f s)",
+                      context_index_.references().size(), files,
+                      rom_tables ? ", ROM tables" : "",
+                      !context_index_.quests().empty() ||
+                              !context_index_.registry_entries().empty()
+                          ? ", project JSON metadata"
+                          : "",
+                      absl::ToDoubleSeconds(absl::Now() - start));
   LoadMessageNotes();
+}
+
+std::string MessageEditor::SharedNoteFor(int display_id) const {
+  const auto it = message_notes_.find(display_id);
+  return it != message_notes_.end() ? it->second : std::string();
+}
+
+bool MessageEditor::RowPassesUsageFilter(const MessageRow& row) const {
+  const auto filter = static_cast<MessageUsageFilter>(list_usage_filter_);
+  if (filter == MessageUsageFilter::kAll) {
+    return true;
+  }
+  const int id = row.display_id;
+  const std::string_view contents = ContentsForDisplayId(id);
+  const bool has_sprite_or_npc = context_index_.HasSpriteOrNpcRef(id);
+  const bool has_quest_or_story = context_index_.HasQuestOrStoryRef(id);
+  const bool has_shared_note = !SharedNoteFor(id).empty();
+  const bool is_placeholder = IsPlaceholderMessageText(contents) ||
+                              catalog_.IsReservedSlot(id) ||
+                              context_index_.IsRegistryPlaceholder(id);
+  const bool has_any_ref = context_index_.HasAnyRef(id);
+
+  const auto* compare_layer = ActiveCompareLayer();
+  const auto* target_layer = ActiveTargetLocaleLayer();
+  const bool changed_vs_compare =
+      MessageDiffersFromVersion(contents, compare_layer, id);
+  const bool is_untranslated =
+      MessageIsUntranslated(contents, target_layer, id);
+
+  bool has_token_mismatch = false;
+  bool has_pixel_overflow = false;
+  if (filter == MessageUsageFilter::kTokenMismatch) {
+    if (target_layer != nullptr) {
+      if (const std::string* target_text = target_layer->Find(id)) {
+        has_token_mismatch =
+            !CheckMessageTokenParity(contents, *target_text).ok;
+      }
+    } else if (compare_layer != nullptr) {
+      if (const std::string* compare_text = compare_layer->Find(id)) {
+        has_token_mismatch =
+            !CheckMessageTokenParity(*compare_text, contents).ok;
+      }
+    }
+  } else if (filter == MessageUsageFilter::kPixelOverflow) {
+    std::string_view measured = contents;
+    const MessageCharmap* charmap =
+        active_charmap_.empty() ? nullptr : &active_charmap_;
+    if (target_layer != nullptr) {
+      if (const std::string* target_text = target_layer->Find(id)) {
+        measured = *target_text;
+        if (!target_layer->charmap.empty()) {
+          charmap = &target_layer->charmap;
+        }
+      }
+    }
+    has_pixel_overflow =
+        HasMessagePixelOverflow(measured, message_preview_.width_array, charmap,
+                                &message_preview_.all_dictionaries_);
+  }
+
+  return MessageUsageFilterMatches(
+      filter, has_sprite_or_npc, has_quest_or_story, has_shared_note,
+      is_placeholder, has_any_ref, changed_vs_compare, is_untranslated,
+      has_token_mismatch, has_pixel_overflow);
 }
 
 void MessageEditor::LoadMessageNotes() {
@@ -332,6 +459,126 @@ void MessageEditor::DrawMessageReferences(int display_id) {
     ImGui::TextUnformatted(location.c_str());
     if (!ref.source_line.empty() && ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", ref.source_line.c_str());
+    }
+
+    // Inline clickable jump chips for cross-editor navigation.
+    bool drew_chip = false;
+    auto next_chip = [&]() {
+      if (drew_chip) {
+        const float avail = ImGui::GetContentRegionAvail().x;
+        if (avail > 72.0f) {
+          ImGui::SameLine(0.0f, 4.0f);
+        }
+      }
+      drew_chip = true;
+    };
+
+    if (ref.sprite_id >= 0 && ref.sprite_id <= 0xFF) {
+      next_chip();
+      const std::string chip = absl::StrFormat(
+          "Sprite $%02X##jump_spr_%d", ref.sprite_id & 0xFF, ref.sprite_id);
+      if (ImGui::SmallButton(chip.c_str())) {
+        PublishNavigationEvent(JumpToSpriteDirectoryRequestEvent::Create(
+            ref.sprite_id, dependencies_.session_id));
+      }
+      if (ImGui::IsItemHovered()) {
+        const std::string name = zelda3::GetSpriteLabel(ref.sprite_id);
+        ImGui::SetTooltip("Open Sprite Directory at $%02X%s%s",
+                          ref.sprite_id & 0xFF, name.empty() ? "" : " ",
+                          name.c_str());
+      }
+    }
+
+    std::vector<int> map_targets = ref.overworld_areas;
+    if (ref.kind == MessageRefKind::kSign) {
+      for (int area : ref.indices) {
+        if (std::find(map_targets.begin(), map_targets.end(), area) ==
+            map_targets.end()) {
+          map_targets.push_back(area);
+        }
+      }
+    }
+    for (size_t m = 0; m < map_targets.size() && m < kMaxIndicesShown; ++m) {
+      const int area = map_targets[m];
+      if (area < 0)
+        continue;
+      next_chip();
+      const std::string chip =
+          absl::StrFormat("Map $%02X##jump_map_%zu", area & 0xFF, m);
+      if (ImGui::SmallButton(chip.c_str())) {
+        PublishNavigationEvent(
+            JumpToMapRequestEvent::Create(area, dependencies_.session_id));
+      }
+      if (ImGui::IsItemHovered()) {
+        const std::string name = AreaLabel(area);
+        ImGui::SetTooltip("Jump to Overworld Map $%02X%s%s", area & 0xFF,
+                          name.empty() ? "" : " ", name.c_str());
+      }
+    }
+
+    std::vector<int> room_targets = ref.rooms;
+    if (ref.kind == MessageRefKind::kTelepathy) {
+      for (int room : ref.indices) {
+        if (std::find(room_targets.begin(), room_targets.end(), room) ==
+            room_targets.end()) {
+          room_targets.push_back(room);
+        }
+      }
+    }
+    for (size_t r = 0; r < room_targets.size() && r < kMaxIndicesShown; ++r) {
+      const int room = room_targets[r];
+      if (room < 0)
+        continue;
+      next_chip();
+      const std::string chip =
+          absl::StrFormat("Room $%03X##jump_room_%zu", room & 0xFFF, r);
+      if (ImGui::SmallButton(chip.c_str())) {
+        PublishNavigationEvent(
+            JumpToRoomRequestEvent::Create(room, dependencies_.session_id));
+      }
+      if (ImGui::IsItemHovered()) {
+        const std::string name = RoomLabel(room);
+        ImGui::SetTooltip("Jump to Dungeon Room $%03X%s%s", room & 0xFFF,
+                          name.empty() ? "" : " ", name.c_str());
+      }
+    }
+
+    if (ref.kind == MessageRefKind::kStoryEvent && !ref.event_id.empty()) {
+      next_chip();
+      const std::string chip =
+          absl::StrFormat("Event %s##jump_ev", ref.event_id);
+      if (ImGui::SmallButton(chip.c_str())) {
+        PublishNavigationEvent(JumpToStoryEventRequestEvent::Create(
+            ref.event_id, dependencies_.session_id));
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Open Story Event Graph at %s (%s)",
+                          ref.event_id.c_str(), ref.event_name.c_str());
+      }
+    }
+
+    if (!ref.from_rom() && !ref.from_json() && !ref.routine.empty()) {
+      next_chip();
+      if (ImGui::SmallButton("ASM##jump_asm")) {
+        PublishNavigationEvent(JumpToAssemblySymbolRequestEvent::Create(
+            ref.routine, dependencies_.session_id));
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Jump to ASM symbol %s", ref.routine.c_str());
+      }
+    } else if (ref.kind == MessageRefKind::kStoryEvent &&
+               !ref.scripts.empty()) {
+      for (size_t s = 0; s < ref.scripts.size() && s < 4; ++s) {
+        next_chip();
+        const std::string chip = absl::StrFormat("ASM##jump_script_%zu", s);
+        if (ImGui::SmallButton(chip.c_str())) {
+          PublishNavigationEvent(JumpToAssemblySymbolRequestEvent::Create(
+              ref.scripts[s], dependencies_.session_id));
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("Jump to ASM script %s", ref.scripts[s].c_str());
+        }
+      }
     }
 
     ImGui::PushTextWrapPos(0.0f);

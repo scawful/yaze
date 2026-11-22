@@ -11,6 +11,7 @@
 #include "app/editor/session_types.h"
 #include "app/editor/shell/coordinator/ui_coordinator.h"
 #include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/workspace/editor_registry.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/animation/animator.h"
@@ -62,6 +63,16 @@ void EditorActivator::Initialize(const Dependencies& deps) {
         [this](const JumpToCustomSheetRequestEvent& event) {
           JumpToCustomSheet(event.asset_id, event.page_index,
                             event.open_pixel_editor);
+        });
+
+    deps_.event_bus->Subscribe<JumpToSpriteDirectoryRequestEvent>(
+        [this](const JumpToSpriteDirectoryRequestEvent& event) {
+          JumpToSpriteDirectory(event.sprite_id);
+        });
+
+    deps_.event_bus->Subscribe<JumpToStoryEventRequestEvent>(
+        [this](const JumpToStoryEventRequestEvent& event) {
+          JumpToStoryEvent(event.event_id);
         });
 
     LOG_INFO("EditorActivator", "Subscribed to navigation events");
@@ -436,6 +447,9 @@ void EditorActivator::OpenNewMessageForm(
     MessageEditor::NewMessageRequest form;
     form.sprite_id = request.sprite_id;
     form.subtype = request.subtype;
+    form.overworld_map_id = request.overworld_map_id;
+    form.dungeon_room_id = request.dungeon_room_id;
+    form.quest_or_event = request.quest_or_event;
     form.purpose = request.purpose;
     form.where = request.where;
     form.text = request.text;
@@ -443,6 +457,67 @@ void EditorActivator::OpenNewMessageForm(
     form.author = request.author;
     form.on_created = request.on_created;
     message_editor->OpenNewMessageForm(std::move(form));
+  }
+}
+
+void EditorActivator::JumpToSpriteDirectory(int sprite_id) {
+  if (sprite_id < 0 || sprite_id > 0xFF) {
+    LOG_WARN("EditorActivator", "Rejected invalid sprite directory target %d",
+             sprite_id);
+    if (deps_.toast_manager) {
+      deps_.toast_manager->Show(
+          "Invalid sprite ID: " + std::to_string(sprite_id),
+          ToastType::kWarning);
+    }
+    return;
+  }
+
+  auto* editor_set =
+      deps_.get_current_editor_set ? deps_.get_current_editor_set() : nullptr;
+  if (!editor_set)
+    return;
+
+  if (deps_.ensure_editor_assets_loaded) {
+    const auto status = deps_.ensure_editor_assets_loaded(EditorType::kSprite);
+    if (!status.ok()) {
+      if (deps_.toast_manager) {
+        deps_.toast_manager->Show(
+            "Failed to prepare Sprite editor: " + std::string(status.message()),
+            ToastType::kError);
+      }
+      return;
+    }
+  }
+
+  SwitchToEditor(EditorType::kSprite, /*force_visible=*/true);
+
+  if (deps_.window_manager) {
+    const size_t session_id =
+        deps_.get_current_session_id ? deps_.get_current_session_id() : 0;
+    deps_.window_manager->OpenWindow(session_id, "sprite.directory");
+  }
+
+  if (auto* sprite_editor = editor_set->GetSpriteEditor()) {
+    sprite_editor->SelectDirectorySprite(sprite_id);
+  }
+}
+
+void EditorActivator::JumpToStoryEvent(const std::string& event_id) {
+  if (event_id.empty()) {
+    return;
+  }
+  if (!deps_.window_manager) {
+    return;
+  }
+  const size_t session_id =
+      deps_.get_current_session_id ? deps_.get_current_session_id() : 0;
+  if (!deps_.window_manager->OpenWindow(session_id,
+                                        "oracle.story_event_graph")) {
+    if (deps_.toast_manager) {
+      deps_.toast_manager->Show(
+          "Story Event Graph panel is unavailable for the active project",
+          ToastType::kWarning);
+    }
   }
 }
 

@@ -1,4 +1,5 @@
 #include "app/editor/message/message_context_index.h"
+#include "app/editor/message/message_list_query.h"
 
 #include <algorithm>
 #include <chrono>
@@ -340,6 +341,335 @@ TEST(MessageNotesTest, FileRoundTripAndMissingFile) {
   }
   EXPECT_FALSE(LoadMessageNotesFile(path).ok());
   std::filesystem::remove_all(dir);
+}
+
+TEST(MessageContextIndexJsonTest,
+     IndexesNpcRosterQuestsStoryEventsAndRegistry) {
+  namespace fs = std::filesystem;
+  const fs::path root =
+      fs::temp_directory_path() /
+      ("yaze_msg_ctx_json_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(root / "Data" / "npcs");
+  fs::create_directories(root / "Data" / "planning");
+  fs::create_directories(root / "Data" / "dialogue");
+
+  {
+    std::ofstream out(root / "Data" / "npcs" / "npc_roster.json",
+                      std::ios::binary);
+    out << R"json({
+      "format": "npc_roster_v1",
+      "schema_version": 1,
+      "sprite_id": "$30",
+      "trade_steps": [
+        {"step": 5, "hex": "$05", "key": "chateau_brew", "label": "Chateau Brew"}
+      ],
+      "npcs": [
+        {
+          "npc_id": "ranch_girl",
+          "label": "Ranch Girl (Milk Stand)",
+          "sprite_id": "$30",
+          "subtype": 1,
+          "npc_role": "quest_giver",
+          "trade_step": 5,
+          "message_ids": ["$01BE", "$0108"],
+          "schedule": [
+            {"area": "$23", "start_hour": 8, "end_hour": 18}
+          ],
+          "placements": [
+            {"kind": "ow", "id": "$11"},
+            {"kind": "room", "id": "$0101"}
+          ],
+          "quest_ids": ["side_ranch_milk"]
+        }
+      ]
+    })json";
+  }
+  {
+    std::ofstream out(root / "Data" / "npcs" / "quest_tracker.json",
+                      std::ios::binary);
+    out << R"json({
+      "format": "quest_tracker_v1",
+      "schema_version": 1,
+      "quests": [
+        {
+          "quest_id": "side_ranch_milk",
+          "label": "Ranch Milk & Song of Time",
+          "category": "side",
+          "status": "shipped",
+          "sram_symbol": "SideQuestFlags",
+          "sram_address": "$7EF3D0",
+          "bitmask": "$04",
+          "stages": [
+            {
+              "stage_id": "deliver_powder",
+              "label": "Deliver Magic Powder",
+              "npc_id": "ranch_girl",
+              "location_kind": "ow",
+              "location_id": "$23",
+              "required_items": ["Magic Powder"],
+              "sets_flag": {
+                "symbol": "SideQuestFlags",
+                "address": "$7EF3D0",
+                "bit_const": "!Side_RanchHealed"
+              },
+              "message_ids": ["$01BE"]
+            },
+            {
+              "stage_id": "barn_reward",
+              "label": "Barn Ocarina Gift",
+              "npc_id": "ranch_girl",
+              "location_kind": "room",
+              "location_id": "$0104",
+              "message_ids": ["$0108"]
+            }
+          ]
+        }
+      ]
+    })json";
+  }
+  {
+    std::ofstream out(root / "Data" / "planning" / "story_events.json",
+                      std::ios::binary);
+    out << R"json({
+      "events": [
+        {
+          "id": "EV-011",
+          "name": "Wind Tribe Awakening",
+          "flags": [{"name": "GameState", "value": "2"}],
+          "locations": [
+            {"name": "Western Grove", "overworld_id": "0x2A", "room_id": "0x0108"}
+          ],
+          "scripts": ["WindTribe_Awaken"],
+          "text_ids": ["0x01BE"]
+        }
+      ]
+    })json";
+  }
+  {
+    std::ofstream out(root / "Data" / "dialogue" / "message_registry.json",
+                      std::ios::binary);
+    out << R"json({
+      "ranges": [
+        {
+          "start": "0x1BE",
+          "end": "0x1BE",
+          "status": "occupied",
+          "expected_content": "authored",
+          "owner": "ranch-girl",
+          "purpose": "Ranch Girl powder reveal and Ocarina gift"
+        },
+        {
+          "start": "0x1CC",
+          "end": "0x1D1",
+          "status": "reserved-placeholder",
+          "expected_content": "placeholder",
+          "owner": "d3-prison",
+          "purpose": "Unauthored prison sequence"
+        }
+      ]
+    })json";
+  }
+
+  MessageContextIndex index;
+  index.LoadProjectDataFiles(root);
+
+  // Verify all 3 JSON ref kinds attached to $01BE.
+  const auto refs_1be = index.ReferencesFor(0x01BE);
+  ASSERT_EQ(refs_1be.size(), 3u);
+  EXPECT_EQ(refs_1be[0]->kind, MessageRefKind::kNpcRoster);
+  EXPECT_EQ(refs_1be[0]->npc_id, "ranch_girl");
+  EXPECT_EQ(refs_1be[0]->sprite_id, 0x30);
+  EXPECT_EQ(refs_1be[0]->subtype, 1);
+  EXPECT_EQ(refs_1be[0]->trade_step, 5);
+  EXPECT_EQ(refs_1be[0]->trade_step_label, "Chateau Brew");
+  EXPECT_EQ(refs_1be[0]->overworld_areas, (std::vector<int>{0x23, 0x11}));
+  EXPECT_EQ(refs_1be[0]->rooms, (std::vector<int>{0x0101}));
+  EXPECT_FALSE(refs_1be[0]->from_rom());
+  EXPECT_TRUE(refs_1be[0]->from_json());
+
+  EXPECT_EQ(refs_1be[1]->kind, MessageRefKind::kQuest);
+  EXPECT_EQ(refs_1be[1]->quest_id, "side_ranch_milk");
+  EXPECT_EQ(refs_1be[1]->stage_label, "Deliver Magic Powder");
+  EXPECT_EQ(refs_1be[1]->sprite_id, 0x30);
+  EXPECT_EQ(refs_1be[1]->required_items,
+            (std::vector<std::string>{"Magic Powder"}));
+  ASSERT_EQ(refs_1be[1]->gates.size(), 1u);
+  EXPECT_NE(refs_1be[1]->gates[0].find("!Side_RanchHealed"), std::string::npos);
+
+  EXPECT_EQ(refs_1be[2]->kind, MessageRefKind::kStoryEvent);
+  EXPECT_EQ(refs_1be[2]->event_id, "EV-011");
+  EXPECT_EQ(refs_1be[2]->event_name, "Wind Tribe Awakening");
+  EXPECT_EQ(refs_1be[2]->scripts,
+            (std::vector<std::string>{"WindTribe_Awaken"}));
+  EXPECT_EQ(refs_1be[2]->overworld_areas, (std::vector<int>{0x2A}));
+  EXPECT_EQ(refs_1be[2]->rooms, (std::vector<int>{0x0108}));
+
+  // Registry lookup & placeholder detection.
+  const auto* reg_1be = index.RegistryEntryFor(0x01BE);
+  ASSERT_NE(reg_1be, nullptr);
+  EXPECT_EQ(reg_1be->owner, "ranch-girl");
+  EXPECT_EQ(reg_1be->status, "occupied");
+  EXPECT_FALSE(index.IsRegistryPlaceholder(0x01BE));
+
+  const auto* reg_1ce = index.RegistryEntryFor(0x01CE);
+  ASSERT_NE(reg_1ce, nullptr);
+  EXPECT_EQ(reg_1ce->owner, "d3-prison");
+  EXPECT_TRUE(index.IsRegistryPlaceholder(0x01CE));
+
+  // Reverse lookups.
+  EXPECT_EQ(index.MessagesForArea(0x23), (std::vector<int>{0x0108, 0x01BE}));
+  EXPECT_EQ(index.MessagesForArea(0x2A), (std::vector<int>{0x01BE}));
+  EXPECT_EQ(index.MessagesForRoom(0x0101), (std::vector<int>{0x0108, 0x01BE}));
+  EXPECT_EQ(index.MessagesForRoom(0x0104), (std::vector<int>{0x0108}));
+  EXPECT_EQ(index.MessagesForRoom(0x0108), (std::vector<int>{0x01BE}));
+  EXPECT_EQ(index.MessagesForSprite(0x30), (std::vector<int>{0x0108, 0x01BE}));
+
+  const auto quests_npc = index.QuestsForNpc("ranch_girl");
+  ASSERT_EQ(quests_npc.size(), 1u);
+  EXPECT_EQ(quests_npc[0]->quest_id, "side_ranch_milk");
+
+  const auto quests_spr = index.QuestsForSprite(0x30);
+  ASSERT_EQ(quests_spr.size(), 1u);
+  EXPECT_EQ(quests_spr[0]->label, "Ranch Milk & Song of Time");
+
+  // Searchable summary covers speaker, NPC, quest, story event, and registry.
+  const std::string summary = index.SearchableSummaryFor(0x01BE);
+  EXPECT_NE(summary.find("Ranch Girl"), std::string::npos);
+  EXPECT_NE(summary.find("Song of Time"), std::string::npos);
+  EXPECT_NE(summary.find("Wind Tribe"), std::string::npos);
+  EXPECT_NE(summary.find("EV-011"), std::string::npos);
+  EXPECT_NE(summary.find("Ocarina gift"), std::string::npos);
+
+  EXPECT_TRUE(index.HasSpriteOrNpcRef(0x01BE));
+  EXPECT_TRUE(index.HasQuestOrStoryRef(0x01BE));
+  EXPECT_TRUE(index.HasAnyRef(0x01BE));
+  EXPECT_FALSE(index.HasAnyRef(0x01FF));
+
+  fs::remove_all(root);
+}
+
+TEST(MessageContextIndexJsonTest,
+     OrderIndependentQuestBackfillAndMissingFiles) {
+  namespace fs = std::filesystem;
+  const fs::path empty_dir =
+      fs::temp_directory_path() /
+      ("yaze_msg_ctx_empty_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(empty_dir);
+
+  MessageContextIndex index;
+  index.LoadProjectDataFiles(empty_dir);
+  EXPECT_TRUE(index.references().empty());
+  EXPECT_TRUE(index.quests().empty());
+  EXPECT_TRUE(index.registry_entries().empty());
+
+  // Load quest tracker BEFORE npc roster: sprite link must still backfill!
+  index.AddQuestTrackerJson(R"json({
+    "quests": [{
+      "quest_id": "q_maple",
+      "label": "Maple Brew",
+      "stages": [{
+        "stage_id": "s1",
+        "label": "Talk to Maple",
+        "npc_id": "maple_witch",
+        "message_ids": ["$0195"]
+      }]
+    }]
+  })json");
+  index.AddNpcRosterJson(R"json({
+    "npcs": [{
+      "npc_id": "maple_witch",
+      "label": "Maple",
+      "sprite_id": "$47",
+      "message_ids": []
+    }]
+  })json");
+
+  EXPECT_EQ(index.MessagesForSprite(0x47), (std::vector<int>{0x0195}));
+  ASSERT_EQ(index.QuestsForSprite(0x47).size(), 1u);
+  EXPECT_EQ(index.QuestsForSprite(0x47)[0]->quest_id, "q_maple");
+
+  fs::remove_all(empty_dir);
+}
+
+TEST(MessageTextValidatorTest,
+     NormalizesSmartPunctuationAndFindsUnsupportedChars) {
+  const std::string raw =
+      "\xE2\x80\x9C"
+      "Wait"
+      "\xE2\x80\x94"
+      "don"
+      "\xE2\x80\x99"
+      "t go"
+      "\xE2\x80\xA6"
+      "\xE2\x80\x9D"
+      "[2]It"
+      "\xE2\x80\x98"
+      "s a long"
+      "\xE2\x80\x93"
+      "way home![K]";
+  const auto issues = FindUnsupportedMessageChars(raw);
+  ASSERT_EQ(issues.size(), 7u);
+  EXPECT_EQ(issues[0].line, 1);
+  EXPECT_EQ(issues[0].suggestion, "\"");
+  EXPECT_EQ(issues[1].suggestion, "-");
+  EXPECT_EQ(issues[2].suggestion, "'");
+  EXPECT_EQ(issues[3].suggestion, "[...]");
+  EXPECT_EQ(issues[4].suggestion, "\"");
+  EXPECT_EQ(issues[5].line, 2);
+  EXPECT_EQ(issues[5].suggestion, "'");
+  EXPECT_EQ(issues[6].suggestion, "-");
+
+  const std::string normalized = NormalizeAlttpPunctuation(raw);
+  EXPECT_EQ(normalized, "\"Wait-don't go[...]\"[2]It's a long-way home![K]");
+  EXPECT_TRUE(FindUnsupportedMessageChars(normalized).empty());
+
+  // Unsupported ASCII punctuation outside tokens is reported without a
+  // smart-punctuation suggestion, while [W:02] tokens stay valid.
+  const auto ascii_issues =
+      FindUnsupportedMessageChars("[W:02]Score: 100 @ barn;");
+  ASSERT_EQ(ascii_issues.size(), 3u);
+  EXPECT_EQ(ascii_issues[0].sequence, ":");
+  EXPECT_TRUE(ascii_issues[0].suggestion.empty());
+  EXPECT_EQ(ascii_issues[1].sequence, "@");
+  EXPECT_EQ(ascii_issues[2].sequence, ";");
+}
+
+TEST(MessageListContextFilterTest, UsageFilterAndContextSearch) {
+  EXPECT_TRUE(MessageUsageFilterMatches(MessageUsageFilter::kAll, false, false,
+                                        false, false, false));
+  EXPECT_TRUE(MessageUsageFilterMatches(MessageUsageFilter::kHasSpriteOrNpc,
+                                        true, false, false, false, true));
+  EXPECT_FALSE(MessageUsageFilterMatches(MessageUsageFilter::kHasSpriteOrNpc,
+                                         false, true, false, false, true));
+  EXPECT_TRUE(MessageUsageFilterMatches(MessageUsageFilter::kHasQuestOrStory,
+                                        false, true, false, false, true));
+  EXPECT_TRUE(MessageUsageFilterMatches(MessageUsageFilter::kHasSharedNote,
+                                        false, false, true, false, false));
+  EXPECT_TRUE(MessageUsageFilterMatches(MessageUsageFilter::kPlaceholders,
+                                        false, false, false, true, false));
+  EXPECT_TRUE(MessageUsageFilterMatches(MessageUsageFilter::kUnreferenced,
+                                        false, false, false, false, false));
+  EXPECT_FALSE(MessageUsageFilterMatches(MessageUsageFilter::kUnreferenced,
+                                         true, false, false, false, true));
+
+  EXPECT_TRUE(MessageListQueryMatches(
+      0x01BE, 0x100000, "Come back later!",
+      "Ranch Girl Song of Time EV-011 Wind Tribe", "Maple note", true,
+      MessageBankFilter::kExpanded, "song of time"));
+  EXPECT_TRUE(MessageListQueryMatches(
+      0x01BE, 0x100000, "Come back later!",
+      "Ranch Girl Song of Time EV-011 Wind Tribe", "Maple note", true,
+      MessageBankFilter::kExpanded, "ev-011"));
+  EXPECT_TRUE(MessageListQueryMatches(0x01BE, 0x100000, "Come back later!", "",
+                                      "Maple note", true,
+                                      MessageBankFilter::kExpanded, "maple"));
+  EXPECT_FALSE(MessageListQueryMatches(0x01BE, 0x100000, "Come back later!",
+                                       "Ranch Girl", "Maple note", true,
+                                       MessageBankFilter::kVanilla, "ranch"));
 }
 
 }  // namespace

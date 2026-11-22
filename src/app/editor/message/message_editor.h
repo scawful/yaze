@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,6 +16,8 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "app/editor/editor.h"
+#include "app/editor/message/message_charmap.h"
+#include "app/editor/message/message_comparison.h"
 #include "app/editor/message/message_context_index.h"
 #include "app/editor/message/message_data.h"
 #include "app/editor/message/message_preview.h"
@@ -34,6 +37,7 @@ namespace editor {
 class AuthoringSaveWorkflowTestPeer;
 class MessageEditorTestPeer;
 class MessageEditorSaveTestPeer;
+class MessageEditorFontSaveTestPeer;
 class MessageEditorPublishGuardTestPeer;
 class MessageEditorListPanelTestPeer;
 
@@ -75,14 +79,22 @@ class MessageEditor : public Editor {
   void DrawMessageTools();
   void DrawMessagePreview();
   void DrawReviewPanel();
+  void DrawComparisonPanel();
   void UpdateCurrentMessageFromText(const std::string& text);
   void ContributeStatus(StatusBar* status_bar) override;
+
+  const MessageCharmap& active_charmap() const { return active_charmap_; }
+  void SetActiveCharmap(MessageCharmap charmap);
+  void ApplySpanishPresetAndSynthesize();
 
   // New Message form. Every field is optional: Create with an empty form
   // appends an empty message, as the old New button did.
   struct NewMessageRequest {
-    int sprite_id = -1;  // Speaker sprite; -1 = none.
-    int subtype = -1;    // Speaker variant (catalog subtype); -1 = any.
+    int sprite_id = -1;         // Speaker sprite; -1 = none.
+    int subtype = -1;           // Speaker variant (catalog subtype); -1 = any.
+    int overworld_map_id = -1;  // Optional overworld map ($00-$BF); -1 = none.
+    int dungeon_room_id = -1;   // Optional dungeon room ($000-$13F); -1 = none.
+    std::string quest_or_event;  // Optional quest or story event label/ID.
     std::string purpose;
     std::string where;
     std::string text;
@@ -108,7 +120,8 @@ class MessageEditor : public Editor {
   bool HasUnpublishedMessageSourceChanges() const;
   bool HasPendingMessageChanges() const {
     return pending_undo_before_.has_value() || dirty_state_.vanilla_messages ||
-           dirty_state_.expanded_messages || dirty_state_.font_widths;
+           dirty_state_.expanded_messages || dirty_state_.font_widths ||
+           dirty_state_.font_graphics;
   }
   int CalculateExpandedBankUsage() const;
 
@@ -144,12 +157,14 @@ class MessageEditor : public Editor {
   friend class AuthoringSaveWorkflowTestPeer;
   friend class MessageEditorTestPeer;
   friend class MessageEditorSaveTestPeer;
+  friend class MessageEditorFontSaveTestPeer;
   friend class MessageEditorPublishGuardTestPeer;
   friend class MessageEditorListPanelTestPeer;
   friend class MessageEditorClipboardTestPeer;
 
   enum class SaveDomain {
     kFontWidths,
+    kFontGraphics,
     kVanillaMessages,
     kExpandedMessages,
   };
@@ -166,24 +181,27 @@ class MessageEditor : public Editor {
     std::vector<PlannedWrite> writes;
     std::vector<int> expanded_message_addresses;
     bool saves_font_widths = false;
+    bool saves_font_graphics = false;
     bool saves_vanilla_messages = false;
     bool saves_expanded_messages = false;
   };
 
   struct DirtyState {
     bool font_widths = false;
+    bool font_graphics = false;
     bool vanilla_messages = false;
     bool expanded_messages = false;
   };
 
-  absl::StatusOr<SavePlan> BuildSavePlan(bool include_font_widths,
-                                         bool include_vanilla_messages,
-                                         bool include_expanded_messages) const;
+  absl::StatusOr<SavePlan> BuildSavePlan(
+      bool include_font_widths, bool include_vanilla_messages,
+      bool include_expanded_messages, bool include_font_graphics = true) const;
   absl::Status ValidateSavePlan(const SavePlan& plan) const;
   absl::Status ApplySavePlan(const SavePlan& plan);
   absl::Status SaveDirtyDomains(bool include_font_widths,
                                 bool include_vanilla_messages,
-                                bool include_expanded_messages);
+                                bool include_expanded_messages,
+                                bool include_font_graphics = true);
   void MarkDomainDirty(SaveDomain domain);
   void RecordSavedDomains(const SavePlan& plan);
   void ClearSavedDomains(const DirtyState& saved);
@@ -213,6 +231,7 @@ class MessageEditor : public Editor {
   std::string source_sync_status_;
   bool source_sync_status_error_ = false;
   int list_bank_filter_ = 0;
+  int list_usage_filter_ = 0;
   bool find_panel_open_ = false;
   bool find_focus_search_ = false;
   bool find_has_match_ = false;
@@ -310,6 +329,7 @@ class MessageEditor : public Editor {
   bool AdvanceFind(bool forward);
   bool ActivateFindMatch(const MessageRow& row, size_t offset, bool wrapped);
   void OptimizeCurrentMessage();
+  void NormalizeCurrentMessagePunctuation();
   void HandleMessageShortcuts();
 
   // Replace helpers
@@ -337,6 +357,8 @@ class MessageEditor : public Editor {
   void SetReviewStatus(int display_id, ReviewStatus status);
   void CommitReviewComment(int display_id);
   std::string SceneLabelFor(int display_id) const;
+  std::string SharedNoteFor(int display_id) const;
+  bool RowPassesUsageFilter(const MessageRow& row) const;
   bool RowPassesReviewFilter(const MessageRow& row) const;
   bool IsDisplayIdEdited(int display_id) const;
   bool IsReviewStale(int display_id) const;
@@ -385,6 +407,8 @@ class MessageEditor : public Editor {
     bool focus_text = false;
     NewMessageRequest request;
     std::string speaker_filter;
+    std::string map_id_input;
+    std::string room_id_input;
     std::string error;
     std::string last_author;  // Prefills Author on the next form.
   };
@@ -437,10 +461,57 @@ class MessageEditor : public Editor {
   gfx::SnesPalette BuildFallbackFontPalette() const;
   void LoadFontGraphics();
   void RefreshFontAtlasBitmap(const std::vector<uint8_t>& font_data);
+  void RefreshFontSurfaceFromRaw();
+  void MarkFontGlyphDirty(uint8_t slot);
   void ApplyFontPalette();
   void EnsureFontTexturesReady();
   void ImportMessageBundleFromFile(const std::string& path);
   int ResolveExpandedMessageBaseId() const;
+
+  // Font & Charmap Studio state (message_editor_font.cc).
+  MessageCharmap active_charmap_;
+  std::set<uint8_t> dirty_font_glyph_slots_;
+  std::set<uint8_t> transaction_dirty_font_slots_snapshot_;
+  int selected_font_glyph_ = 0;
+  int font_paint_color_ = 2;
+  int font_copy_source_slot_ = 0;
+  int font_synth_base_slot_ = 0x1A;
+  int font_synth_accent_idx_ = 0;
+  std::string font_char_input_;
+  int font_char_input_slot_ = -1;
+  std::string font_studio_status_;
+  bool font_studio_status_error_ = false;
+
+  // Multi-version comparison & locale workspace (message_editor_compare.cc).
+  std::optional<std::filesystem::path> DialogueDirectory() const;
+  void EnsureLocaleBundlesDiscovered();
+  absl::Status LoadVersionLayerFromFile(const std::filesystem::path& path,
+                                        bool select_as_target);
+  const MessageVersionLayer* ActiveCompareLayer() const;
+  const MessageVersionLayer* ActiveTargetLocaleLayer() const;
+  MessageVersionLayer* ActiveTargetLocaleLayer();
+  void RenderPreviewSurface(MessagePreview& preview, gfx::Bitmap& bitmap,
+                            std::string_view text,
+                            const MessageCharmap* charmap);
+  bool JumpToNextMessageMatching(
+      std::function<bool(int display_id, std::string_view source_text)> pred);
+
+  std::vector<MessageVersionLayer> version_layers_;
+  int compare_layer_index_ = -1;
+  int target_locale_index_ = -1;
+  bool locale_discovery_attempted_ = false;
+  std::string locale_discovery_key_;
+  std::string compare_status_;
+  bool compare_status_error_ = false;
+  std::string compare_target_buffer_;
+  int compare_target_buffer_id_ = -1;
+  int compare_target_buffer_layer_ = -2;
+  MessagePreview compare_source_preview_;
+  MessagePreview compare_target_preview_;
+  gfx::Bitmap compare_source_bitmap_;
+  gfx::Bitmap compare_target_bitmap_;
+  std::string compare_source_preview_key_;
+  std::string compare_target_preview_key_;
 
   bool font_graphics_loaded_ = false;
   std::string message_bundle_status_;

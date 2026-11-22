@@ -374,6 +374,8 @@ if(YAZE_BUILD_TESTS)
     unit/editor/sprite_directory_view_test.cc
     unit/editor/editor_activator_test.cc
     unit/editor/story_event_graph_navigation_test.cc
+    unit/editor/message/message_charmap_test.cc
+    unit/editor/message/message_comparison_test.cc
     unit/editor/message/message_list_query_test.cc
     unit/editor/message/message_review_test.cc
     unit/editor/message/message_editor_clipboard_test.cc

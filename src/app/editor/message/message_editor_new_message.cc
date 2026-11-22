@@ -5,6 +5,8 @@
 #include "message_editor.h"
 
 #include <array>
+#include <cstdlib>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -14,19 +16,47 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "app/editor/message/message_list_query.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/i18n/tr.h"
+#include "zelda3/resource_labels.h"
 
 namespace yaze::editor {
 
 namespace {
 
-constexpr std::array<const char*, 4> kPurposePresets = {
-    "Hint NPC", "Small quest NPC", "Sign", "Other"};
+constexpr std::array<const char*, 5> kPurposePresets = {
+    "Hint NPC", "Small quest NPC", "Story Event", "Sign", "Other"};
+
+std::optional<int> ParseOptionalHexRange(std::string_view raw, int min_val,
+                                         int max_val, bool* has_text) {
+  raw = absl::StripAsciiWhitespace(raw);
+  if (has_text != nullptr) {
+    *has_text = !raw.empty();
+  }
+  if (raw.empty()) {
+    return std::nullopt;
+  }
+  if (raw.size() >= 2 && raw[0] == '0' && (raw[1] == 'x' || raw[1] == 'X')) {
+    raw.remove_prefix(2);
+  } else if (raw[0] == '$') {
+    raw.remove_prefix(1);
+  }
+  if (raw.empty()) {
+    return std::nullopt;
+  }
+  const std::string digits(raw);
+  char* end = nullptr;
+  const long value = std::strtol(digits.c_str(), &end, 16);
+  if (end == nullptr || *end != '\0' || value < min_val || value > max_val) {
+    return std::nullopt;
+  }
+  return static_cast<int>(value);
+}
 
 const zelda3::SpriteDirectoryVariant* FindVariant(
     const zelda3::SpriteDirectoryEntry& entry, int subtype) {
@@ -70,6 +100,14 @@ void MessageEditor::OpenNewMessageForm(NewMessageRequest request) {
   if (request.author.empty()) {
     request.author = new_message_form_.last_author;
   }
+  new_message_form_.map_id_input =
+      request.overworld_map_id >= 0 && request.overworld_map_id <= 0xBF
+          ? absl::StrFormat("$%02X", request.overworld_map_id)
+          : std::string();
+  new_message_form_.room_id_input =
+      request.dungeon_room_id >= 0 && request.dungeon_room_id <= 0x13F
+          ? absl::StrFormat("$%03X", request.dungeon_room_id)
+          : std::string();
   new_message_form_.request = std::move(request);
   new_message_form_.speaker_filter.clear();
   new_message_form_.error.clear();
@@ -103,6 +141,24 @@ std::string MessageEditor::NewMessageNoteText() const {
   }
   if (!request.purpose.empty()) {
     parts.push_back(request.purpose);
+  }
+  if (request.overworld_map_id >= 0 && request.overworld_map_id <= 0xBF) {
+    const std::string area =
+        zelda3::GetOverworldMapLabel(request.overworld_map_id);
+    parts.push_back(
+        area.empty()
+            ? absl::StrFormat("Map: $%02X", request.overworld_map_id)
+            : absl::StrFormat("Map: $%02X %s", request.overworld_map_id, area));
+  }
+  if (request.dungeon_room_id >= 0 && request.dungeon_room_id <= 0x13F) {
+    const std::string room = zelda3::GetRoomLabel(request.dungeon_room_id);
+    parts.push_back(
+        room.empty()
+            ? absl::StrFormat("Room: $%03X", request.dungeon_room_id)
+            : absl::StrFormat("Room: $%03X %s", request.dungeon_room_id, room));
+  }
+  if (!request.quest_or_event.empty()) {
+    parts.push_back(absl::StrCat("Quest/Event: ", request.quest_or_event));
   }
   if (!request.where.empty()) {
     parts.push_back(absl::StrCat("Where: ", request.where));
@@ -281,6 +337,48 @@ void MessageEditor::DrawNewMessageForm() {
   }
   ImGui::InputTextWithHint(tr("Where"), tr("Area, room or quest step"),
                            &request.where);
+
+  const float half_field =
+      std::max(100.0f, (ImGui::GetContentRegionAvail().x - 16.0f) * 0.35f);
+  ImGui::SetNextItemWidth(half_field);
+  ImGui::InputTextWithHint(tr("Overworld Map ID"), "$00-$BF",
+                           &form.map_id_input);
+  bool has_map_input = false;
+  const auto parsed_map =
+      ParseOptionalHexRange(form.map_id_input, 0x00, 0xBF, &has_map_input);
+  request.overworld_map_id = parsed_map.value_or(-1);
+  if (has_map_input && !parsed_map.has_value()) {
+    ImGui::SameLine();
+    ImGui::TextColored(gui::GetWarningColor(), "%s", tr("Range $00-$BF"));
+  } else if (parsed_map.has_value()) {
+    const std::string map_name = zelda3::GetOverworldMapLabel(*parsed_map);
+    if (!map_name.empty()) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", map_name.c_str());
+    }
+  }
+
+  ImGui::SetNextItemWidth(half_field);
+  ImGui::InputTextWithHint(tr("Dungeon Room ID"), "$000-$13F",
+                           &form.room_id_input);
+  bool has_room_input = false;
+  const auto parsed_room =
+      ParseOptionalHexRange(form.room_id_input, 0x000, 0x13F, &has_room_input);
+  request.dungeon_room_id = parsed_room.value_or(-1);
+  if (has_room_input && !parsed_room.has_value()) {
+    ImGui::SameLine();
+    ImGui::TextColored(gui::GetWarningColor(), "%s", tr("Range $000-$13F"));
+  } else if (parsed_room.has_value()) {
+    const std::string room_name = zelda3::GetRoomLabel(*parsed_room);
+    if (!room_name.empty()) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", room_name.c_str());
+    }
+  }
+
+  ImGui::InputTextWithHint(tr("Quest / Story Event"),
+                           tr("e.g. EV-011 or side_ranch_powdered_malon"),
+                           &request.quest_or_event);
   ImGui::InputTextWithHint(tr("Author"), tr("Who proposed it"),
                            &request.author);
 
@@ -294,6 +392,49 @@ void MessageEditor::DrawNewMessageForm() {
   ImGui::TextDisabled(
       "%s", tr("Same markup as the editor, e.g. [K] waits for a button. "
                "Leave empty to write it later."));
+
+  // Live ALTTP Text Validator & 1-click smart-punctuation normalization.
+  const auto unsupported = FindUnsupportedMessageChars(request.text);
+  const auto line_warnings = ValidateMessageLineWidths(request.text);
+  const std::string normalized_draft = NormalizeAlttpPunctuation(request.text);
+  const bool can_normalize_draft = normalized_draft != request.text;
+  if (!unsupported.empty() || !line_warnings.empty()) {
+    if (!unsupported.empty()) {
+      ImGui::TextColored(gui::GetWarningColor(),
+                         tr("Unsupported ALTTP characters (%zu):"),
+                         unsupported.size());
+      if (can_normalize_draft) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton(ICON_MD_AUTO_FIX_HIGH
+                               " Normalize punctuation##new_msg_norm")) {
+          request.text = normalized_draft;
+        }
+      }
+      for (size_t i = 0; i < unsupported.size() && i < 6; ++i) {
+        const auto& issue = unsupported[i];
+        if (!issue.suggestion.empty()) {
+          ImGui::BulletText("Line %d: '%s' -> '%s'", issue.line,
+                            issue.sequence.c_str(), issue.suggestion.c_str());
+        } else {
+          ImGui::BulletText("Line %d: '%s' (not in ALTTP font)", issue.line,
+                            issue.sequence.c_str());
+        }
+      }
+      if (unsupported.size() > 6) {
+        ImGui::TextDisabled("+%zu more unsupported characters",
+                            unsupported.size() - 6);
+      }
+    }
+    if (!line_warnings.empty()) {
+      ImGui::TextColored(gui::GetWarningColor(), tr("Lines over 32 chars:"));
+      for (const auto& warning : line_warnings) {
+        ImGui::BulletText("%s", warning.c_str());
+      }
+    }
+  } else if (!request.text.empty()) {
+    ImGui::TextColored(gui::GetSuccessColor(), ICON_MD_CHECK_CIRCLE " %s",
+                       tr("ALTTP font & 32-char line width OK"));
+  }
   ImGui::TextUnformatted(tr("Note"));
   ImGui::InputTextMultiline("##new_message_note", &request.note,
                             ImVec2(-1.0f, ImGui::GetTextLineHeight() * 3.0f));
@@ -336,6 +477,8 @@ void MessageEditor::DrawNewMessageForm() {
     if (result.ok()) {
       form.open = false;
       form.request = {};
+      form.map_id_input.clear();
+      form.room_id_input.clear();
     } else {
       form.error = std::string(result.status().message());
     }

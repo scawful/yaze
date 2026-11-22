@@ -137,5 +137,79 @@ TEST(SpriteDirectoryViewTest, RefreshLoadsProjectNpcRosterAndMatchesRoles) {
   fs::remove_all(root);
 }
 
+TEST(SpriteDirectoryViewTest, RefreshLoadsLinkedQuestsAndMatchesQuestTitle) {
+  namespace fs = std::filesystem;
+  const fs::path root =
+      fs::temp_directory_path() /
+      ("yaze_sprite_quests_view_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(root / "Data" / "npcs");
+  {
+    std::ofstream out(root / zelda3::kProjectNpcRosterPath, std::ios::binary);
+    out << R"json({
+      "format": "oracle_npc_roster_v1",
+      "schema_version": 1,
+      "npcs": [
+        {
+          "npc_id": "ranch_girl",
+          "label": "Ranch Girl",
+          "sprite_id": "$30",
+          "subtype": 1,
+          "active": true,
+          "npc_role": "quest_giver",
+          "message_ids": ["$01BE"]
+        }
+      ]
+    })json";
+  }
+  {
+    std::ofstream out(root / "Data" / "npcs" / "quest_tracker.json",
+                      std::ios::binary);
+    out << R"json({
+      "quests": [
+        {
+          "quest_id": "side_ranch_song",
+          "label": "Song of Time Delivery",
+          "category": "side",
+          "status": "shipped",
+          "sram_symbol": "SideQuestFlags",
+          "sram_address": "$7EF3D0",
+          "stages": [
+            {
+              "stage_id": "stage_1",
+              "label": "Deliver Powder",
+              "npc_id": "ranch_girl",
+              "location_kind": "ow",
+              "location_id": "$23",
+              "message_ids": ["$01BE"]
+            }
+          ]
+        }
+      ]
+    })json";
+  }
+
+  project::YazeProject project;
+  project.code_folder = root.string();
+
+  SpriteDirectoryView view;
+  SpriteDirectoryContext ctx;
+  ctx.project = &project;
+  view.Refresh(ctx);
+
+  const auto quests = view.LinkedQuestsFor(0x30);
+  ASSERT_EQ(quests.size(), 1u);
+  EXPECT_EQ(quests[0]->quest_id, "side_ranch_song");
+  EXPECT_EQ(quests[0]->label, "Song of Time Delivery");
+
+  zelda3::SpriteDirectoryEntry entry30;
+  entry30.id = 0x30;
+  entry30.vanilla_name = "Villager";
+  EXPECT_TRUE(view.MatchesEntryForTest(entry30, "Song of Time"));
+
+  fs::remove_all(root);
+}
+
 }  // namespace
 }  // namespace yaze::editor

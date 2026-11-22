@@ -340,15 +340,50 @@ struct JumpToMessageRequestEvent : public Event {
  * presses Create in the form; `on_created` then runs with the new message ID.
  */
 struct CreateMessageRequestEvent : public Event {
-  int sprite_id = -1;   // Speaker sprite; -1 = none.
-  int subtype = -1;     // Speaker variant; -1 = any.
-  std::string purpose;  // "Hint NPC", "Small quest NPC", ...
-  std::string where;    // Free text: area, room, or quest step.
-  std::string text;     // Draft dialogue in message markup.
-  std::string note;     // Shared note saved beside the message.
-  std::string author;   // Who proposed it, e.g. a dialogue reviewer.
+  int sprite_id = -1;          // Speaker sprite; -1 = none.
+  int subtype = -1;            // Speaker variant; -1 = any.
+  int overworld_map_id = -1;   // Optional overworld map ($00-$BF); -1 = none.
+  int dungeon_room_id = -1;    // Optional dungeon room ($000-$13F); -1 = none.
+  std::string quest_or_event;  // Optional quest or story event label/ID.
+  std::string purpose;         // "Hint NPC", "Small quest NPC", ...
+  std::string where;           // Free text: area, room, or quest step.
+  std::string text;            // Draft dialogue in message markup.
+  std::string note;            // Shared note saved beside the message.
+  std::string author;          // Who proposed it, e.g. a dialogue reviewer.
   size_t session_id = 0;
   std::function<void(int message_id)> on_created;
+};
+
+/**
+ * @brief Request to open the Sprite Editor's Sprite Directory at a sprite ID.
+ */
+struct JumpToSpriteDirectoryRequestEvent : public Event {
+  int sprite_id = -1;
+  size_t session_id = 0;
+
+  static JumpToSpriteDirectoryRequestEvent Create(int sprite,
+                                                  size_t session = 0) {
+    JumpToSpriteDirectoryRequestEvent e;
+    e.sprite_id = sprite;
+    e.session_id = session;
+    return e;
+  }
+};
+
+/**
+ * @brief Request to open and center the Story Event Graph on an event ID.
+ */
+struct JumpToStoryEventRequestEvent : public Event {
+  std::string event_id;
+  size_t session_id = 0;
+
+  static JumpToStoryEventRequestEvent Create(std::string id,
+                                             size_t session = 0) {
+    JumpToStoryEventRequestEvent e;
+    e.event_id = std::move(id);
+    e.session_id = session;
+    return e;
+  }
 };
 
 /**

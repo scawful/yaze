@@ -99,11 +99,16 @@
 namespace yaze {
 namespace editor {
 
+class MessageCharmap;
+
 const std::string kBankToken = "BANK";
 const std::string DICTIONARYTOKEN = "D";
 constexpr uint8_t kMessageTerminator = 0x7F;  // Marks end of message in ROM
 constexpr uint8_t DICTOFF = 0x88;  // Dictionary entries start at byte 0x88
-constexpr uint8_t kWidthArraySize = 100;
+// Stock ROM width table at $0E:CADF (PC 0x74ADF..0x74B41) has 99 bytes
+// (0x00..0x62). Byte 0x63 at PC 0x74B42 is $80 (the Bank $0E VWF bitmask
+// table) and must never be overwritten on stock ROMs.
+constexpr uint8_t kWidthArraySize = 99;
 constexpr uint8_t kBankSwitchCommand = 0x80;
 
 // Character encoding table: Maps ROM byte values to displayable characters
@@ -151,6 +156,10 @@ struct MessageParseResult {
 
 // Converts text into message bytes and captures parse errors/warnings.
 MessageParseResult ParseMessageToDataWithDiagnostics(std::string_view str);
+// Charmap-aware overload: when `charmap` is non-null, UTF-8 characters mapped
+// in `charmap` encode to their custom glyph byte before ASCII fallback.
+MessageParseResult ParseMessageToDataWithDiagnostics(
+    std::string_view str, const MessageCharmap* charmap);
 
 // Message bank for bundle import/export.
 enum class MessageBank {
@@ -483,6 +492,13 @@ ParsedElement FindMatchingElement(const std::string& str);
 // Converts a single ROM byte into its human-readable text representation
 // Handles characters, commands, special chars, and dictionary references
 std::string ParseTextDataByte(uint8_t value);
+std::string ParseTextDataByte(uint8_t value, const MessageCharmap* charmap);
+
+// Decodes raw message bytes into human-readable markup with optional charmap.
+std::string DecodeMessageBytes(
+    const std::vector<uint8_t>& bytes,
+    const std::vector<DictionaryEntry>& dictionary_entries,
+    const MessageCharmap* charmap = nullptr);
 
 // Parses a single message from ROM data starting at current_pos
 // Updates current_pos to point after the message terminator
@@ -496,6 +512,10 @@ absl::StatusOr<MessageData> ParseSingleMessage(
 std::vector<std::string> ParseMessageData(
     std::vector<MessageData>& message_data,
     const std::vector<DictionaryEntry>& dictionary_entries);
+std::vector<std::string> ParseMessageData(
+    std::vector<MessageData>& message_data,
+    const std::vector<DictionaryEntry>& dictionary_entries,
+    const MessageCharmap* charmap);
 
 constexpr int kTextData2 = 0x75F40;
 constexpr int kTextData2End = 0x773FF;

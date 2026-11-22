@@ -1,4 +1,6 @@
 #include "message_data.h"
+#include "app/editor/message/message_charmap.h"
+#include "app/editor/message/message_list_query.h"
 
 #include <algorithm>
 #include <cctype>
@@ -155,6 +157,16 @@ ParsedElement FindMatchingElement(const std::string& str) {
 }
 
 std::string ParseTextDataByte(uint8_t value) {
+  return ParseTextDataByte(value, nullptr);
+}
+
+std::string ParseTextDataByte(uint8_t value, const MessageCharmap* charmap) {
+  if (charmap != nullptr) {
+    if (auto mapped = charmap->DecodeByte(value)) {
+      return std::string(*mapped);
+    }
+  }
+
   if (CharEncoder.contains(value)) {
     char c = CharEncoder.at(value);
     std::string str = "";
@@ -227,6 +239,11 @@ std::vector<uint8_t> ParseMessageToData(std::string str) {
 }
 
 MessageParseResult ParseMessageToDataWithDiagnostics(std::string_view str) {
+  return ParseMessageToDataWithDiagnostics(str, nullptr);
+}
+
+MessageParseResult ParseMessageToDataWithDiagnostics(
+    std::string_view str, const MessageCharmap* charmap) {
   MessageParseResult result;
   std::string temp_string(str);
   size_t pos = 0;
@@ -280,6 +297,23 @@ MessageParseResult ParseMessageToDataWithDiagnostics(std::string_view str) {
       }
 
       pos = close + 1;
+      continue;
+    }
+
+    const size_t seq_len = Utf8SequenceLength(temp_string, pos);
+    const std::string_view seq(temp_string.data() + pos, seq_len);
+    if (charmap != nullptr) {
+      if (auto mapped = charmap->EncodeChar(seq)) {
+        result.bytes.push_back(*mapped);
+        pos += seq_len;
+        continue;
+      }
+    }
+
+    if (seq_len > 1) {
+      result.errors.push_back(absl::StrFormat(
+          "Unsupported character '%s' at position %zu", seq, pos));
+      pos += seq_len;
       continue;
     }
 
@@ -650,64 +684,81 @@ absl::StatusOr<MessageData> ParseSingleMessage(
   return absl::InvalidArgumentError("message terminator not found");
 }
 
+std::string DecodeMessageBytes(
+    const std::vector<uint8_t>& bytes,
+    const std::vector<DictionaryEntry>& dictionary_entries,
+    const MessageCharmap* charmap) {
+  std::string parsed_message;
+  for (size_t pos = 0; pos < bytes.size(); ++pos) {
+    const uint8_t byte = bytes[pos];
+
+    // Check for text commands first (they may have arguments to skip).
+    auto text_element = FindMatchingCommand(byte);
+    if (text_element != std::nullopt) {
+      if (text_element->ID == kScrollVertical || text_element->ID == kLine2 ||
+          text_element->ID == kLine3) {
+        parsed_message.append("\n");
+      }
+      if (text_element->HasArgument && pos + 1 < bytes.size()) {
+        const uint8_t arg_byte = bytes[pos + 1];
+        parsed_message.append(text_element->GetParamToken(arg_byte));
+        pos++;
+      } else {
+        parsed_message.append(text_element->GetParamToken());
+      }
+      continue;
+    }
+
+    // Custom locale charmap takes precedence over repurposed special/vanilla
+    // glyph slots (0x00..0x66).
+    if (charmap != nullptr) {
+      if (auto mapped = charmap->DecodeByte(byte)) {
+        parsed_message.append(*mapped);
+        continue;
+      }
+    }
+
+    auto special_element = FindMatchingSpecial(byte);
+    if (special_element != std::nullopt) {
+      parsed_message.append(special_element->GetParamToken());
+      continue;
+    }
+
+    if (byte >= DICTOFF && byte < (DICTOFF + 97)) {
+      DictionaryEntry dic_entry;
+      for (const auto& entry : dictionary_entries) {
+        if (entry.ID == byte - DICTOFF) {
+          dic_entry = entry;
+          break;
+        }
+      }
+      parsed_message.append(dic_entry.Contents);
+      continue;
+    }
+
+    if (CharEncoder.contains(byte)) {
+      parsed_message.push_back(CharEncoder.at(byte));
+    }
+  }
+  return parsed_message;
+}
+
 std::vector<std::string> ParseMessageData(
     std::vector<MessageData>& message_data,
     const std::vector<DictionaryEntry>& dictionary_entries) {
+  return ParseMessageData(message_data, dictionary_entries, nullptr);
+}
+
+std::vector<std::string> ParseMessageData(
+    std::vector<MessageData>& message_data,
+    const std::vector<DictionaryEntry>& dictionary_entries,
+    const MessageCharmap* charmap) {
   std::vector<std::string> parsed_messages;
-
+  parsed_messages.reserve(message_data.size());
   for (auto& message : message_data) {
-    std::string parsed_message = "";
-    // Use index-based loop to properly skip argument bytes
-    for (size_t pos = 0; pos < message.Data.size(); ++pos) {
-      uint8_t byte = message.Data[pos];
-
-      // Check for text commands first (they may have arguments to skip)
-      auto text_element = FindMatchingCommand(byte);
-      if (text_element != std::nullopt) {
-        // Add newline for certain commands
-        if (text_element->ID == kScrollVertical || text_element->ID == kLine2 ||
-            text_element->ID == kLine3) {
-          parsed_message.append("\n");
-        }
-        // If command has an argument, get it from next byte and skip it
-        if (text_element->HasArgument && pos + 1 < message.Data.size()) {
-          uint8_t arg_byte = message.Data[pos + 1];
-          parsed_message.append(text_element->GetParamToken(arg_byte));
-          pos++;  // Skip the argument byte
-        } else {
-          parsed_message.append(text_element->GetParamToken());
-        }
-        continue;  // Move to next byte
-      }
-
-      // Check for special characters
-      auto special_element = FindMatchingSpecial(byte);
-      if (special_element != std::nullopt) {
-        parsed_message.append(special_element->GetParamToken());
-        continue;
-      }
-
-      // Check for dictionary entries
-      if (byte >= DICTOFF && byte < (DICTOFF + 97)) {
-        DictionaryEntry dic_entry;
-        for (const auto& entry : dictionary_entries) {
-          if (entry.ID == byte - DICTOFF) {
-            dic_entry = entry;
-            break;
-          }
-        }
-        parsed_message.append(dic_entry.Contents);
-        continue;
-      }
-
-      // Finally check for regular characters
-      if (CharEncoder.contains(byte)) {
-        parsed_message.push_back(CharEncoder.at(byte));
-      }
-    }
-    parsed_messages.push_back(parsed_message);
+    parsed_messages.push_back(
+        DecodeMessageBytes(message.Data, dictionary_entries, charmap));
   }
-
   return parsed_messages;
 }
 
