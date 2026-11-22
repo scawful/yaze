@@ -62,6 +62,8 @@ set(
   app/editor/dungeon/interaction/sprite_interaction_handler.cc
   app/editor/dungeon/interaction/tile_object_handler.cc
   app/editor/dungeon/dungeon_proposal_overlay.cc
+  app/editor/dungeon/dungeon_canvas_room_states.cc
+  app/editor/dungeon/room_state_preview.cc
   app/editor/dungeon/dungeon_editor_v2_minecart.cc
   app/editor/dungeon/dungeon_editor_v2_minecart_nodes.cc
   app/editor/dungeon/dungeon_canvas_minecart_nodes.cc

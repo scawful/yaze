@@ -81,6 +81,29 @@ TileColor CollisionColor(uint8_t tile) {
   return {140, 140, 140, 120};  // other non-zero — grey
 }
 
+// Color for one cell of a room state's effective collision. Water and pits get
+// their own colors; everything else falls back to CollisionColor.
+TileColor EffectiveCollisionColor(uint8_t tile) {
+  switch (tile) {
+    case 0x08:
+      return {30, 80, 235, 150};  // deep water — blue
+    case 0x09:
+      return {90, 210, 255, 130};  // shallow water — light blue
+    case 0x0A:
+      return {160, 120, 255, 150};  // water hop / context — violet
+    case 0x20:
+      return {255, 0, 0, 150};  // pit — red
+    default:
+      return CollisionColor(tile);
+  }
+}
+
+TileColor WaterClassColor(zelda3::WaterCellClass cell_class) {
+  const zelda3::WaterCellClassRgba tint =
+      zelda3::WaterCellClassTint(cell_class);
+  return {tint.r, tint.g, tint.b, tint.a};
+}
+
 // 3x5 glyphs for overlay labels; each row is 3 bits, MSB = left column.
 const uint8_t* GlyphFor(char c) {
   static const uint8_t kDigits[16][5] = {
@@ -219,7 +242,15 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
 #endif
 
   // Load room data from ROM (header, objects, pots, torches, blocks, pits).
-  zelda3::Room room = zelda3::LoadRoomFromRom(rom_, req.room_id);
+  // A room state replaces only the object stream; nothing is written.
+  if (req.room_state.has_value() && req.room_state->room_id != req.room_id) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Room state '%s' belongs to room 0x%02X, not requested room 0x%02X",
+        req.room_state->definition.name, req.room_state->room_id, req.room_id));
+  }
+  zelda3::Room room = req.room_state.has_value()
+                          ? zelda3::LoadRoomForState(rom_, *req.room_state)
+                          : zelda3::LoadRoomFromRom(rom_, req.room_id);
   room.SetGameData(game_data_);
   if (entrance_blockset.has_value()) {
     room.SetRenderEntranceBlockset(*entrance_blockset);
@@ -258,9 +289,22 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     return rgba_or.status();
   auto rgba = std::move(rgba_or).value();
 
+  // The collision the game ends up with: drawn room, custom collision, then
+  // the state's run list. Needed for a room state and for the water tint.
+  std::optional<zelda3::RoomStateCollision> effective;
+  if (req.room_state.has_value() ||
+      (req.overlay_flags & RenderOverlay::kWater) != 0) {
+    static const std::vector<zelda3::RoomStateCollisionRun> kNoRuns;
+    effective = zelda3::ComputeRoomStateCollision(
+        *rom_, room,
+        req.room_state.has_value() ? req.room_state->collision_runs : kNoRuns);
+  }
+
   // Paint overlays directly into the RGBA buffer.
   if (req.overlay_flags != RenderOverlay::kNone) {
-    ApplyOverlays(rgba, out_w, out_h, room, req.overlay_flags, req.scale);
+    ApplyOverlays(rgba, out_w, out_h, room, req.overlay_flags, req.scale,
+                  effective.has_value() ? &*effective : nullptr,
+                  req.room_state.has_value());
   }
 
   // Encode to PNG.
@@ -278,6 +322,12 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   const auto blocks = room.blocks();
   std::copy_n(blocks.begin(), result.graphics_sheets.size(),
               result.graphics_sheets.begin());
+  if (effective.has_value()) {
+    result.has_water_classes = true;
+    result.water_cells = zelda3::ClassifyRoomWater(effective->maps).counts;
+    result.state_collision_cells =
+        static_cast<int>(effective->state_written.count());
+  }
   return result;
 }
 
@@ -647,7 +697,9 @@ absl::StatusOr<std::vector<uint8_t>> RenderService::BitmapToRgba(
 
 void RenderService::ApplyOverlays(std::vector<uint8_t>& rgba, int width,
                                   int height, const zelda3::Room& room,
-                                  uint32_t flags, float scale) {
+                                  uint32_t flags, float scale,
+                                  const zelda3::RoomStateCollision* effective,
+                                  bool room_state_collision) {
   HeadlessOverlayRenderer draw(rgba, width, height, scale);
 
   // Tile grid — draw first so other overlays paint on top.
@@ -662,8 +714,49 @@ void RenderService::ApplyOverlays(std::vector<uint8_t>& rgba, int width,
     }
   }
 
+  // Water classes — tint under the other overlays so outlines stay readable.
+  if ((flags & RenderOverlay::kWater) && effective != nullptr) {
+    const auto water = zelda3::ClassifyRoomWater(effective->maps);
+    for (int ty = 0; ty < 64; ++ty) {
+      for (int tx = 0; tx < 64; ++tx) {
+        const auto c = WaterClassColor(water.at(tx, ty));
+        if (c.a == 0)
+          continue;
+        draw.DrawFilledRect(static_cast<float>(tx * 8),
+                            static_cast<float>(ty * 8), 8.0f, 8.0f, c.r, c.g,
+                            c.b, c.a);
+      }
+    }
+  }
+
+  // A room state shows the collision the game ends up with on both maps: the
+  // upper map (COLMAPA) where it is non-zero, else the lower map (COLMAPB).
+  // Cells the state's run list wrote are outlined, including cells it cleared.
+  const bool state_collision = room_state_collision && effective != nullptr &&
+                               (flags & RenderOverlay::kCollision) != 0;
+  if (state_collision) {
+    for (int ty = 0; ty < 64; ++ty) {
+      for (int tx = 0; tx < 64; ++tx) {
+        const uint8_t upper = effective->maps.upper(tx, ty);
+        const uint8_t val = upper != 0 ? upper : effective->maps.lower(tx, ty);
+        const auto c = EffectiveCollisionColor(val);
+        const float px = static_cast<float>(tx * 8);
+        const float py = static_cast<float>(ty * 8);
+        if (c.a != 0) {
+          draw.DrawFilledRect(px, py, 8.0f, 8.0f, c.r, c.g, c.b, c.a);
+        }
+        const size_t cell = static_cast<size_t>(ty) * 64 + tx;
+        if (effective->state_written.test(cell) ||
+            effective->state_written.test(cell + zelda3::kCollisionMapTiles)) {
+          draw.DrawRect(px, py, 8.0f, 8.0f, 255, 235, 60, 230);
+        }
+      }
+    }
+  }
+
   // Custom collision overlay — one colored square per non-zero tile.
-  if ((flags & RenderOverlay::kCollision) || (flags & RenderOverlay::kTrack)) {
+  if (!state_collision && ((flags & RenderOverlay::kCollision) ||
+                           (flags & RenderOverlay::kTrack))) {
     const auto& cc = room.custom_collision();
     if (cc.has_data) {
       for (int ty = 0; ty < 64; ++ty) {

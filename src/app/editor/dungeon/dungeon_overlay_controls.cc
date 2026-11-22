@@ -83,6 +83,9 @@ void DrawDungeonOverlayControls(DungeonCanvasViewer& viewer) {
   bool pots = viewer.ArePotItemsVisible();
   if (ImGui::Checkbox(tr("Pot items"), &pots))
     viewer.SetPotItemsVisible(pots);
+  bool water_classes = viewer.show_water_class_overlay();
+  if (ImGui::Checkbox(tr("Water classes"), &water_classes))
+    viewer.set_show_water_class_overlay(water_classes);
 }
 
 bool GetDungeonOverlayControlEnabled(const DungeonCanvasViewer& viewer,

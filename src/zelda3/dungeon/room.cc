@@ -755,6 +755,26 @@ Room LoadRoomFromRom(Rom* rom, int room_id) {
   return room;
 }
 
+Room LoadRoomFromRomWithObjectStream(Rom* rom, int room_id,
+                                     absl::Span<const uint8_t> encoded_stream) {
+  // The header, chests, pots, torches, blocks and pits are the saved room's;
+  // only the object stream (floors, layout, objects, doors) is replaced. This
+  // matches a game-side selector that swaps the object pointer before the draw.
+  Room room = LoadRoomHeaderFromRom(rom, room_id);
+  room.LoadObjectsFromEncodedStream(encoded_stream);
+  room.LoadChests();
+  room.LoadPotItems();
+  room.LoadTorches();
+  room.LoadBlocks();
+  room.LoadPits();
+
+  room.SetLoaded(true);
+  room.ClearSaveDirtyState();
+  room.ClearCustomCollisionDirty();
+  room.ClearWaterFillDirty();
+  return room;
+}
+
 Room LoadRoomHeaderFromRom(Rom* rom, int room_id) {
   Room room(room_id, rom);
 
@@ -2086,8 +2106,46 @@ void Room::LoadObjects() {
   MarkObjectsDirty();
 }
 
+void Room::LoadObjectsFromEncodedStream(
+    absl::Span<const uint8_t> encoded_stream) {
+  // Same steps as LoadObjects(), with the stream bytes supplied by the caller
+  // instead of the room's pointer-table slot. Nothing here marks the room as
+  // having unsaved changes; the ROM is only read.
+  if (encoded_stream.size() >= 2) {
+    if (is_floor_) {
+      floor1_graphics_ = static_cast<uint8_t>(encoded_stream[0] & 0x0F);
+      floor2_graphics_ = static_cast<uint8_t>((encoded_stream[0] >> 4) & 0x0F);
+    }
+    layout_id_ = static_cast<uint8_t>((encoded_stream[1] >> 2) & 0x07);
+  }
+
+  if (!chests_dirty()) {
+    LoadChests();
+  }
+
+  ParseObjectsFromBytes(encoded_stream.data(),
+                        static_cast<int>(encoded_stream.size()), 2);
+
+  if (!custom_collision_dirty_) {
+    if (auto res = LoadCustomCollisionMap(rom_, room_id_); res.ok()) {
+      custom_collision_ = std::move(res.value());
+    }
+    custom_collision_dirty_ = false;
+  }
+  objects_loaded_ = true;
+  MarkGraphicsDirty();
+  MarkLayoutDirty();
+  MarkObjectsDirty();
+}
+
 void Room::ParseObjectsFromLocation(int objects_location) {
   const auto& rom_data = rom()->vector();
+  ParseObjectsFromBytes(rom_data.data(), static_cast<int>(rom_->size()),
+                        objects_location);
+}
+
+void Room::ParseObjectsFromBytes(const uint8_t* data, int data_size,
+                                 int objects_location) {
 
   // Clear existing objects before parsing to prevent accumulation on reload
   tile_objects_.clear();
@@ -2106,14 +2164,14 @@ void Room::ParseObjectsFromLocation(int objects_location) {
 
   // Enhanced parsing loop with bounds checking
   // ASM: Main object loop logic (implicit in structure)
-  while (!end_read && pos < (int)rom_->size()) {
+  while (!end_read && pos < data_size) {
     // Check if we have enough bytes to read
-    if (pos + 1 >= (int)rom_->size()) {
+    if (pos + 1 >= data_size) {
       break;
     }
 
-    b1 = rom_data[pos];
-    b2 = rom_data[pos + 1];
+    b1 = data[pos];
+    b2 = data[pos + 1];
 
     // ASM Marker: 0xFF 0xFF - End of object list (next list in USDASM order).
     // Stored in RoomObject::layer_ as list index for EncodeObjects():
@@ -2144,11 +2202,11 @@ void Room::ParseObjectsFromLocation(int objects_location) {
     }
 
     // Check if we have enough bytes for object data
-    if (pos + 2 >= (int)rom_->size()) {
+    if (pos + 2 >= data_size) {
       break;
     }
 
-    b3 = rom_data[pos + 2];
+    b3 = data[pos + 2];
     if (door) {
       pos += 2;
     } else {

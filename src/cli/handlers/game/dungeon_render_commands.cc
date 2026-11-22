@@ -11,6 +11,7 @@
 #include "absl/strings/str_format.h"
 #include "app/service/render_service.h"
 #include "cli/handlers/game/dungeon_render_object_plan.h"
+#include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/service/resources/command_context.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/gfx_sheet_source.h"
@@ -19,6 +20,7 @@
 #include "util/macro.h"
 #include "zelda3/dungeon/room_default_entrance.h"
 #include "zelda3/dungeon/room_entrance.h"
+#include "zelda3/dungeon/room_state_manifest.h"
 #include "zelda3/game_data.h"
 
 namespace yaze {
@@ -34,7 +36,8 @@ absl::Status RejectPreviewInputAliases(
     ASSIGN_OR_RETURN(const bool alias, resources::PathsAlias(output, input));
     if (alias) {
       return absl::InvalidArgumentError(
-          "PNG output aliases a read-only object-plan/manifest input");
+          "PNG output aliases a read-only object-plan, manifest or "
+          "room-state input");
     }
   }
   return absl::OkStatus();
@@ -85,6 +88,8 @@ uint32_t ParseOverlays(const std::string& s) {
       flags |= app::service::RenderOverlay::kTileTypes;
     else if (tok == "items")
       flags |= app::service::RenderOverlay::kItems;
+    else if (tok == "water")
+      flags |= app::service::RenderOverlay::kWater;
     else if (tok == "all")
       flags = app::service::RenderOverlay::kAll;
   }
@@ -152,6 +157,18 @@ absl::Status DungeonRenderCommandHandler::ValidateArgs(
     return absl::InvalidArgumentError(
         "--object-plan previews authoring edits; it cannot be combined with "
         "--compiled-build-receipt");
+  }
+  RETURN_IF_ERROR(ValidateRoomStateArgs(parser));
+  const bool has_room_state = parser.GetString("room-state").has_value();
+  if (has_room_state && parser.GetString("object-plan").has_value()) {
+    return absl::InvalidArgumentError(
+        "--room-state and --object-plan both replace the room's object "
+        "stream; pass one");
+  }
+  if (!has_room_state && (parser.GetString("room-states").has_value() ||
+                          parser.GetString("state-root").has_value())) {
+    return absl::InvalidArgumentError(
+        "--room-states and --state-root require --room-state");
   }
   if (const auto scale = parser.GetString("scale"); scale.has_value()) {
     RETURN_IF_ERROR(app::service::ParseRenderScale(*scale).status());
@@ -222,6 +239,35 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     }
   }
 
+  // Resolve --room-state before any rendering. The state's object stream and
+  // collision list are decoded from their files into RAM; no ROM image, on
+  // disk or in memory, is written. A state that cannot be decoded fails here
+  // with an error naming the room and the state.
+  std::optional<RoomStateInputs> room_state_inputs;
+  std::optional<zelda3::ResolvedRoomState> room_state;
+  if (const auto state_name = parser.GetString("room-state");
+      state_name.has_value()) {
+    ASSIGN_OR_RETURN(room_state_inputs, LoadRoomStateInputs(parser, project_));
+    ASSIGN_OR_RETURN(
+        const auto manifest_input,
+        resources::ResolveStableArtifactPath(room_state_inputs->manifest_path));
+    preview_inputs.push_back(manifest_input);
+    ASSIGN_OR_RETURN(room_state, zelda3::ResolveRoomState(
+                                     room_state_inputs->manifest, room_id,
+                                     *state_name, room_state_inputs->root));
+    for (const auto* source :
+         {&room_state->definition.objects, &room_state->definition.collision}) {
+      if (source->native) {
+        continue;
+      }
+      ASSIGN_OR_RETURN(const auto state_file,
+                       resources::ResolveStableArtifactPath(
+                           room_state_inputs->root / source->file));
+      preview_inputs.push_back(state_file);
+    }
+    RETURN_IF_ERROR(RejectPreviewInputAliases(resolved_output, preview_inputs));
+  }
+
   // Parse --overlays (optional, default none).
   uint32_t overlay_flags = app::service::RenderOverlay::kNone;
   if (auto ov = parser.GetString("overlays"); ov.has_value()) {
@@ -289,6 +335,14 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   ASSIGN_OR_RETURN(req.entrance_id, ParseOptionalEntranceId(parser));
   ASSIGN_OR_RETURN(req.graphics_entrance_id,
                    ParseOptionalEntranceId(parser, "graphics-entrance"));
+  std::optional<bool> state_objects_match_saved;
+  if (room_state.has_value()) {
+    auto matches = zelda3::RoomStateObjectsMatchSaved(*rom, *room_state);
+    if (matches.ok()) {
+      state_objects_match_saved = *matches;
+    }
+    req.room_state = *room_state;
+  }
 
   auto result_or = render_service.RenderDungeonRoom(req);
   if (!result_or.ok())
@@ -333,6 +387,30 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     formatter.AddField("objects_before", preview->objects_before);
     formatter.AddField("objects_after", preview->objects_after);
     formatter.AddField("rom_file_written", false);
+    formatter.EndObject();
+  }
+  if (room_state.has_value()) {
+    formatter.BeginObject("room_state");
+    AddRoomStateDefinitionFields(formatter, room_state->definition);
+    formatter.AddField("manifest", room_state_inputs->manifest_path.string());
+    formatter.AddField("state_root", room_state_inputs->root.string());
+    formatter.AddField("mode", "ram_only");
+    if (state_objects_match_saved.has_value()) {
+      formatter.AddField("objects_match_saved", *state_objects_match_saved);
+    }
+    formatter.AddField("object_stream_bytes",
+                       static_cast<int>(room_state->object_stream.size()));
+    formatter.AddField("state_collision_cells", result.state_collision_cells);
+    formatter.AddField("rom_file_written", false);
+    formatter.EndObject();
+  }
+  if (result.has_water_classes) {
+    formatter.BeginObject("water_cells");
+    for (int cls = 0; cls < zelda3::kWaterCellClassCount; ++cls) {
+      formatter.AddField(
+          zelda3::WaterCellClassName(static_cast<zelda3::WaterCellClass>(cls)),
+          result.water_cells[cls]);
+    }
     formatter.EndObject();
   }
   if (req.entrance_id.has_value()) {

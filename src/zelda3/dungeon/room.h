@@ -303,6 +303,11 @@ class Room {
   void RenderObjectsToBackground();
   void LoadAnimatedGraphics();
   void LoadObjects();
+  // Loads objects, doors, floors and layout from an encoded object stream
+  // (two header bytes first) that is not the room's saved stream, for example
+  // a room state's stream. Read-only with respect to the ROM and to the room's
+  // save-dirty state.
+  void LoadObjectsFromEncodedStream(absl::Span<const uint8_t> encoded_stream);
   void EnsureObjectsLoaded();
   void LoadSprites();
   void EnsureSpritesLoaded();
@@ -1080,6 +1085,8 @@ class Room {
   }
   // Enhanced object parsing methods
   void ParseObjectsFromLocation(int objects_location);
+  void ParseObjectsFromBytes(const uint8_t* data, int data_size,
+                             int objects_location);
   void HandleSpecialObjects(short oid, uint8_t posX, uint8_t posY,
                             int& nbr_of_staircase);
 
@@ -1363,6 +1370,12 @@ class Room {
 
 // Loads a room from the ROM.
 Room LoadRoomFromRom(Rom* rom, int room_id);
+
+// Loads the saved room, then replaces its object stream with `encoded_stream`
+// (two header bytes first). The returned room has no unsaved changes and must
+// not be saved: it is a view of a state the game selects at runtime.
+Room LoadRoomFromRomWithObjectStream(Rom* rom, int room_id,
+                                     absl::Span<const uint8_t> encoded_stream);
 
 // Loads only the room header (metadata) from the ROM.
 Room LoadRoomHeaderFromRom(Rom* rom, int room_id);

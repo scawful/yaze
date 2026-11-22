@@ -433,6 +433,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/object_tile_editor_panel_test.cc
     unit/editor/object_coverage_panel_test.cc
     unit/editor/dungeon_proposal_overlay_test.cc
+    unit/editor/room_state_preview_test.cc
     unit/editor/minecart_track_source_test.cc
     unit/editor/minecart_track_editor_panel_test.cc
     unit/editor/minecart_collision_tool_test.cc
@@ -515,6 +516,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_edit_commands_test.cc
     unit/cli/dungeon_track_collision_commands_test.cc
     unit/cli/editor_completion_command_handlers_test.cc
+    unit/zelda3/dungeon/room_state_manifest_test.cc
     unit/zelda3/dungeon/water_fill_zone_test.cc
     unit/zelda3/dungeon/custom_collision_reserved_region_test.cc
     unit/zelda3/dungeon/custom_collision_json_test.cc

@@ -43,6 +43,7 @@
 // Room-based plans and tools must follow canvas.h's ImGui math configuration.
 #include "app/editor/dungeon/dungeon_connection_edit.h"
 #include "app/editor/dungeon/dungeon_room_transfer.h"
+#include "app/editor/dungeon/room_state_preview.h"
 #include "app/editor/dungeon/ui/crumble/crumble_floor_view.h"
 #include "app/editor/dungeon/ui/minecart/minecart_canvas_tool.h"
 #include "app/editor/dungeon/ui/minecart/minecart_collision_tool.h"
@@ -586,6 +587,18 @@ class DungeonCanvasViewer {
     show_water_fill_overlay_ = show;
   }
   bool show_water_fill_overlay() const { return show_water_fill_overlay_; }
+  // Tints each cell by what its collision says about water (shallow, deep,
+  // dive, unknown) for the room or the previewed room state.
+  void set_show_water_class_overlay(bool show) {
+    show_water_class_overlay_ = show;
+  }
+  bool show_water_class_overlay() const { return show_water_class_overlay_; }
+  // True while the canvas shows a read-only room state from the project's
+  // room-state manifest instead of the saved room.
+  bool IsPreviewingRoomState(int room_id) const {
+    return room_state_preview_.previewing(room_id);
+  }
+  RoomStatePreview& room_state_preview() { return room_state_preview_; }
 
   // Overlay toggles (used by settings panels / workbench UI).
   bool show_track_collision_overlay() const {
@@ -986,6 +999,13 @@ class DungeonCanvasViewer {
   void DrawRecentRoomBreadcrumbs(int room_id);
   void DrawLayerControls(zelda3::Room& room, int room_id);
   void DrawCompactLayerToggles(int room_id);
+  // Room-state switcher and read-only state preview
+  // (dungeon_canvas_room_states.cc).
+  void DrawRoomStateSwitcher(int room_id);
+  void SelectRoomState(int room_id, const std::string& state_name);
+  void DrawRoomStatePreviewContent(const gui::CanvasRuntime& rt, int room_id);
+  void DrawRoomWaterClassOverlay(const gui::CanvasRuntime& rt,
+                                 const zelda3::Room& room, bool state_preview);
   void PopulateCanvasContextMenu(int room_id);
   void AddInteractionContextMenuItems(int room_id);
   void AddLoadedRoomContextMenuItems(int room_id);
@@ -1155,6 +1175,9 @@ class DungeonCanvasViewer {
   // The primary output is pinned because Canvas retains its Bitmap pointer.
   // Connected previews keep stable outputs for rooms visible this frame.
   RoomCompositeOutput primary_composite_output_;
+  // Composite for the detached room-state preview room; never the saved room.
+  RoomCompositeOutput preview_composite_output_;
+  uint64_t preview_composite_generation_ = 0;
   struct ConnectedRoomCompositeEntry {
     std::unique_ptr<RoomCompositeOutput> output;
     int last_used_frame = -1;
@@ -1192,6 +1215,7 @@ class DungeonCanvasViewer {
                                  zelda3::Room& room, int room_id);
   bool show_crumble_floor_ = false;
   CrumbleFloorView crumble_floor_view_;
+  RoomStatePreview room_state_preview_;
   bool show_minecart_tracks_ = false;
   bool is_pinned_ = false;
   std::function<void(bool)> pin_callback_;
@@ -1218,6 +1242,7 @@ class DungeonCanvasViewer {
   bool show_custom_objects_overlay_ = false;
   bool show_custom_collision_overlay_ = false;
   bool show_water_fill_overlay_ = false;
+  bool show_water_class_overlay_ = false;
   bool show_room_details_ = false;
   MetadataEditCallback metadata_edit_callback_;
   MetadataBatchEditCallback metadata_batch_edit_callback_;

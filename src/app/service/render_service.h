@@ -14,6 +14,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_state_manifest.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/graphics_preview.h"
 
@@ -34,7 +35,10 @@ constexpr uint32_t kGrid = 1 << 5;          // 8×8 tile grid
 constexpr uint32_t kTileTypes = 1 << 6;     // vanilla pits ($7F2000/$7F3000)
 constexpr uint32_t kItems = 1 << 7;         // pot-item and key-drop indicators
 constexpr uint32_t kSpriteLabels = 1 << 8;  // sprite boxes + "ID Name" text
-constexpr uint32_t kAll = ~0u;
+// Tint each cell by its water class (shallow, deep, dive, unknown). The tint
+// covers floor art, so kAll leaves it out; request it by name.
+constexpr uint32_t kWater = 1 << 9;
+constexpr uint32_t kAll = ~0u & ~kWater;
 }  // namespace RenderOverlay
 
 // Overworld overlay bitmask for OverworldRenderRequest::overlay_flags.
@@ -100,6 +104,11 @@ struct RenderRequest {
   // Actual entrance whose main graphics remain inherited while moving to
   // another room. Preview only; mutually exclusive with entrance_id.
   std::optional<int> graphics_entrance_id;
+  // Render the room as one of its runtime states (see room_state_manifest.h)
+  // instead of the saved room. Read-only: the state's object stream is drawn
+  // from memory and its collision run list is applied to a copy of the maps.
+  // With a state, the collision overlay shows the state's effective collision.
+  std::optional<zelda3::ResolvedRoomState> room_state;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,
@@ -115,6 +124,11 @@ struct RenderResult {
   std::array<uint16_t, 8> graphics_sheets{};
   // Objects in project-defined slots drawn without project data.
   int project_objects_without_data = 0;
+  // Filled when a room state or the water overlay was requested: cells per
+  // zelda3::WaterCellClass, and the cells the state's run list wrote.
+  bool has_water_classes = false;
+  std::array<int, zelda3::kWaterCellClassCount> water_cells{};
+  int state_collision_cells = 0;
 };
 
 // Metadata about a dungeon room — no rendering required.
@@ -158,8 +172,12 @@ class RenderService {
                                                     int width, int height);
 
   // Paint requested overlays into an RGBA buffer (CPU rasterizer).
+  // `effective` is the room's full collision (with any room state applied);
+  // null when no room state or water overlay was requested.
   void ApplyOverlays(std::vector<uint8_t>& rgba, int width, int height,
-                     const zelda3::Room& room, uint32_t flags, float scale);
+                     const zelda3::Room& room, uint32_t flags, float scale,
+                     const zelda3::RoomStateCollision* effective = nullptr,
+                     bool room_state_collision = false);
 
   // Encode an RGBA buffer to PNG bytes.
   absl::StatusOr<std::vector<uint8_t>> EncodePng(
