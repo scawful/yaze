@@ -92,9 +92,14 @@ class MessageEditor : public Editor {
   }
   int CalculateExpandedBankUsage() const;
 
+  // Cut is only available inside the text field (ImGui handles it there).
+  // Copy copies the whole current message in editor format; Paste inserts
+  // clipboard text at the text cursor as one undo step.
   absl::Status Cut() override;
   absl::Status Copy() override;
   absl::Status Paste() override;
+  bool CanCut() const override { return false; }
+  void DrawEditMenuItems() override;
   absl::Status Undo() override;
   absl::Status Redo() override;
   absl::Status Find() override;
@@ -115,6 +120,7 @@ class MessageEditor : public Editor {
   friend class MessageEditorSaveTestPeer;
   friend class MessageEditorPublishGuardTestPeer;
   friend class MessageEditorListPanelTestPeer;
+  friend class MessageEditorClipboardTestPeer;
 
   enum class SaveDomain {
     kFontWidths,
@@ -207,6 +213,15 @@ class MessageEditor : public Editor {
   void DrawTokenInserter(const std::vector<TextElement>& elements,
                          std::string& filter, bool use_parameter);
   void InsertTokenAtCursor(const std::string& token);
+  // Clipboard helpers. These do not touch the system clipboard, so tests can
+  // drive them without an ImGui context.
+  bool HasCurrentMessage() const;
+  std::string CurrentMessageIdLabel() const;
+  absl::Status PasteTextIntoCurrentMessage(std::string_view text);
+  absl::Status CopyCurrentMessageId();
+  void ReportClipboardResult(const absl::Status& status,
+                             const std::string& success_message,
+                             const char* failure_prefix);
   void SelectAdjacentMessage(int delta);
   void NoteLoadedMessages();
   void AcceptCurrentAsReference();

@@ -370,6 +370,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/story_event_graph_navigation_test.cc
     unit/editor/message/message_list_query_test.cc
     unit/editor/message/message_review_test.cc
+    unit/editor/message/message_editor_clipboard_test.cc
     unit/editor/message/message_expanded_write_test.cc
     unit/editor/message/message_source_publish_guard_test.cc
     unit/editor/message/message_source_sync_test.cc

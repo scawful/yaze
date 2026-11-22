@@ -21,6 +21,7 @@
 #include "app/editor/message/message_id_resolver.h"
 #include "app/editor/message/message_list_query.h"
 #include "app/editor/message/message_source_sync.h"
+#include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/session/hack_manifest_save_validation.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/core/bitmap.h"
@@ -1237,6 +1238,44 @@ void MessageEditor::DrawMessageHeader() {
     ImGui::SetTooltip(
         "Replace dictionary phrases in this message with [D:XX] tokens.");
   }
+
+  const bool has_message = HasCurrentMessage();
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!has_message);
+  if (ImGui::Button(ICON_MD_CONTENT_COPY "##copy_message_text")) {
+    (void)Copy();
+  }
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(has_message
+                          ? "Copy this message's text with its control codes "
+                            "(Cmd/Ctrl+C when the text field is not focused)"
+                          : "Select a message first");
+  }
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!has_message);
+  if (ImGui::Button(ICON_MD_TAG "##copy_message_id")) {
+    (void)CopyCurrentMessageId();
+  }
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        has_message ? "Copy the message ID (%s)" : "Select a message first",
+        CurrentMessageIdLabel().c_str());
+  }
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!has_message);
+  if (ImGui::Button(ICON_MD_CONTENT_PASTE "##paste_message_text")) {
+    (void)Paste();
+  }
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(has_message
+                          ? "Paste clipboard text at the text cursor "
+                            "(Cmd/Ctrl+V when the text field is not focused; "
+                            "Undo reverts it)"
+                          : "Select a message first");
+  }
 }
 
 void MessageEditor::DrawMessageList() {
@@ -1390,13 +1429,25 @@ void MessageEditor::DrawMessageList() {
         open_item.icon = ICON_MD_ARROW_FORWARD;
         open_item.separator_after = true;
         items.push_back(std::move(open_item));
-        items.push_back(gui::CopyToClipboardItem("Copy Message ID",
-                                                 util::HexWord(display_id)));
+        items.push_back(gui::CopyToClipboardItem(
+            "Copy Message ID", absl::StrFormat("$%04X", display_id & 0xFFFF)));
         if (display_id >= 0 &&
             display_id < static_cast<int>(parsed_messages_.size())) {
           items.push_back(gui::CopyToClipboardItem(
               "Copy Text", parsed_messages_[display_id]));
         }
+        auto paste_item = gui::MenuItemSpec::Conditional(
+            "Paste Into Message",
+            [this, display_id]() {
+              FinalizePendingUndo();
+              if (CurrentDisplayId() != display_id) {
+                OpenMessageById(display_id);
+              }
+              (void)Paste();
+            },
+            [this]() { return current_parse_errors_.empty(); });
+        paste_item.icon = ICON_MD_CONTENT_PASTE;
+        items.push_back(std::move(paste_item));
         items.push_back(
             gui::CopyToClipboardItem("Copy Address", util::HexLong(address)));
         return items;
@@ -2633,31 +2684,142 @@ int MessageEditor::CalculateExpandedBankUsage() const {
   return total;
 }
 
-absl::Status MessageEditor::Cut() {
-  // Ensure that text is currently selected in the text box.
-  if (!message_text_box_.text.empty()) {
-    // Cut the selected text in the control and paste it into the Clipboard.
-    message_text_box_.Cut();
-  }
-  return absl::OkStatus();
+bool MessageEditor::HasCurrentMessage() const {
+  const int count = current_message_is_expanded_
+                        ? static_cast<int>(expanded_messages_.size())
+                        : static_cast<int>(list_of_texts_.size());
+  return current_message_index_ >= 0 && current_message_index_ < count;
 }
 
-absl::Status MessageEditor::Paste() {
-  // Determine if there is any text in the Clipboard to paste into the
-  if (ImGui::GetClipboardText() != nullptr) {
-    // Paste the text from the Clipboard into the text box.
-    message_text_box_.Paste();
+std::string MessageEditor::CurrentMessageIdLabel() const {
+  return absl::StrFormat("$%04X", CurrentDisplayId() & 0xFFFF);
+}
+
+void MessageEditor::ReportClipboardResult(const absl::Status& status,
+                                          const std::string& success_message,
+                                          const char* failure_prefix) {
+  if (dependencies_.toast_manager == nullptr) {
+    return;
   }
-  return absl::OkStatus();
+  if (status.ok()) {
+    dependencies_.toast_manager->Show(success_message, ToastType::kSuccess,
+                                      2.0f);
+    return;
+  }
+  // Same text and type as MenuOrchestrator's failure toast, so the Edit menu
+  // path shows one toast (ToastManager drops identical toasts within 1 s).
+  dependencies_.toast_manager->Show(
+      absl::StrFormat("%s failed: %s", failure_prefix, status.message()),
+      ToastType::kError);
+}
+
+absl::Status MessageEditor::Cut() {
+  // Inside the text field ImGui cuts the selection itself (the global
+  // shortcut is skipped while text input is active). Outside it there is no
+  // selection to cut, so say what to use instead.
+  const absl::Status status = absl::UnimplementedError(
+      "Cut works inside the message text field. Use Copy to copy the whole "
+      "message.");
+  if (dependencies_.toast_manager != nullptr) {
+    dependencies_.toast_manager->Show(std::string(status.message()),
+                                      ToastType::kInfo, 2.5f);
+  }
+  return status;
 }
 
 absl::Status MessageEditor::Copy() {
-  // Ensure that text is selected in the text box.
-  if (message_text_box_.selection_length > 0) {
-    // Copy the selected text to the Clipboard.
-    message_text_box_.Copy();
+  absl::Status status = absl::OkStatus();
+  if (!HasCurrentMessage()) {
+    status = absl::FailedPreconditionError("No message is selected.");
+  } else if (message_text_box_.text.empty()) {
+    status = absl::FailedPreconditionError("This message has no text.");
+  } else if (ImGui::GetCurrentContext() == nullptr) {
+    status = absl::FailedPreconditionError("The clipboard is not available.");
+  } else {
+    ImGui::SetClipboardText(message_text_box_.text.c_str());
   }
+  ReportClipboardResult(
+      status,
+      absl::StrFormat("Copied text of message %s", CurrentMessageIdLabel()),
+      "Copy");
+  return status;
+}
+
+absl::Status MessageEditor::CopyCurrentMessageId() {
+  absl::Status status = absl::OkStatus();
+  const std::string label = CurrentMessageIdLabel();
+  if (!HasCurrentMessage()) {
+    status = absl::FailedPreconditionError("No message is selected.");
+  } else if (ImGui::GetCurrentContext() == nullptr) {
+    status = absl::FailedPreconditionError("The clipboard is not available.");
+  } else {
+    ImGui::SetClipboardText(label.c_str());
+  }
+  ReportClipboardResult(status, absl::StrFormat("Copied message ID %s", label),
+                        "Copy");
+  return status;
+}
+
+absl::Status MessageEditor::Paste() {
+  absl::Status status = absl::OkStatus();
+  const char* clipboard = ImGui::GetCurrentContext() != nullptr
+                              ? ImGui::GetClipboardText()
+                              : nullptr;
+  if (clipboard == nullptr || clipboard[0] == '\0') {
+    status = absl::FailedPreconditionError("The clipboard has no text.");
+  } else {
+    status = PasteTextIntoCurrentMessage(clipboard);
+  }
+  std::string success = absl::StrFormat(
+      "Pasted into message %s (Undo reverts it)", CurrentMessageIdLabel());
+  if (status.ok() && !current_parse_errors_.empty()) {
+    success = absl::StrFormat(
+        "Pasted into message %s, but it has %d parse error(s): %s",
+        CurrentMessageIdLabel(), static_cast<int>(current_parse_errors_.size()),
+        current_parse_errors_.front());
+  }
+  ReportClipboardResult(status, success, "Paste");
+  return status;
+}
+
+absl::Status MessageEditor::PasteTextIntoCurrentMessage(std::string_view text) {
+  if (!HasCurrentMessage()) {
+    return absl::FailedPreconditionError("No message is selected.");
+  }
+  // Clipboards from Windows tools carry CRLF; the message format uses LF only.
+  std::string normalized;
+  normalized.reserve(text.size());
+  for (const char c : text) {
+    if (c != '\r') {
+      normalized.push_back(c);
+    }
+  }
+  if (normalized.empty()) {
+    return absl::InvalidArgumentError("The clipboard has no text.");
+  }
+
+  // Close any typing session first so the paste is its own undo step.
+  FinalizePendingUndo();
+  auto& body = message_text_box_.text;
+  const int pos = std::clamp(editor_cursor_, 0, static_cast<int>(body.size()));
+  body.insert(static_cast<size_t>(pos), normalized);
+  editor_cursor_ = pos + static_cast<int>(normalized.size());
+  pending_selection_start_ = editor_cursor_;
+  pending_selection_end_ = editor_cursor_;
+  if (ImGui::GetCurrentContext() != nullptr) {
+    // Drop the text field's private buffer so it shows the pasted text.
+    ImGui::ClearActiveID();
+  }
+  UpdateCurrentMessageFromText(body);
+  FinalizePendingUndo();
   return absl::OkStatus();
+}
+
+void MessageEditor::DrawEditMenuItems() {
+  if (ImGui::MenuItem(tr("Copy Message ID"), nullptr, false,
+                      HasCurrentMessage())) {
+    (void)CopyCurrentMessageId();
+  }
 }
 
 void MessageEditor::PushUndoSnapshot() {
