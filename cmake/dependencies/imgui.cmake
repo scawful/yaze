@@ -10,8 +10,12 @@ set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/ext/imgui)
 if(YAZE_USE_SDL3)
   set(IMGUI_BACKEND_SOURCES
     ${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
-    ${IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp
   )
+  if(YAZE_USE_SDL3_GPU)
+    list(APPEND IMGUI_BACKEND_SOURCES ${IMGUI_DIR}/backends/imgui_impl_sdlgpu3.cpp)
+  else()
+    list(APPEND IMGUI_BACKEND_SOURCES ${IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
+  endif()
   message(STATUS "Using ImGui SDL3 backend")
 else()
   set(IMGUI_BACKEND_SOURCES

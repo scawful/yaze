@@ -4,9 +4,9 @@
 #include <array>
 #include <vector>
 
-#include "SDL.h"
 #include "app/gfx/types/snes_color_math.h"
 #include "app/gfx/types/snes_palette.h"
+#include "app/platform/sdl_compat.h"
 #include "util/log.h"
 
 namespace yaze {
@@ -21,7 +21,7 @@ void ApplySDLPaletteToBitmap(SDL_Surface* src_surface,
   if (!src_surface || !src_surface->format)
     return;
 
-  SDL_Palette* src_pal = src_surface->format->palette;
+  SDL_Palette* src_pal = platform::GetSurfacePalette(src_surface);
   if (!src_pal || src_pal->ncolors == 0)
     return;
 
@@ -146,7 +146,8 @@ void RoomLayerManager::CompositeToOutput(Room& room,
   // Copy palette from first available visible layer
   auto CopyPaletteIfNeeded = [&](const gfx::Bitmap& src_bitmap) {
     if (!palette_copied && src_bitmap.surface()) {
-      if (const auto* palette = src_bitmap.surface()->format->palette) {
+      if (const auto* palette =
+              platform::GetSurfacePalette(src_bitmap.surface())) {
         std::copy_n(palette->colors, std::min(palette->ncolors, 256),
                     pal_lut.begin());
       }
@@ -471,7 +472,7 @@ void RoomLayerManager::CompositeToOutput(Room& room,
   if (output.surface()) {
     // IMPORTANT: Use the same transparency setup as room.cc's set_dungeon_palette
     // Color key on index 255 (unused in 90-color dungeon palette)
-    SDL_SetColorKey(output.surface(), true_color ? SDL_FALSE : SDL_TRUE, 255);
+    platform::SetSurfaceColorKey(output.surface(), !true_color, 255);
     SDL_SetSurfaceBlendMode(output.surface(), SDL_BLENDMODE_BLEND);
 
     // Apply DarkRoom effect if merge type is 0x08

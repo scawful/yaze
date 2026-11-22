@@ -547,7 +547,7 @@ absl::Status ObjectTileEditor::RenderLayoutToBitmap(
     bitmap.SetPalette(BuildCombinedPaletteBanks(palette));
   }
   if (bitmap.surface()) {
-    SDL_SetColorKey(bitmap.surface(), SDL_TRUE, 255);
+    platform::SetSurfaceColorKey(bitmap.surface(), true, 255);
     SDL_SetSurfaceBlendMode(bitmap.surface(), SDL_BLENDMODE_BLEND);
   }
 
@@ -592,7 +592,7 @@ absl::Status ObjectTileEditor::BuildTile8Atlas(
         BuildPaddedPaletteBank(palette.palette_ref(resolved_palette)));
   }
   if (atlas.surface()) {
-    SDL_SetColorKey(atlas.surface(), SDL_TRUE, 255);
+    platform::SetSurfaceColorKey(atlas.surface(), true, 255);
     SDL_SetSurfaceBlendMode(atlas.surface(), SDL_BLENDMODE_BLEND);
   }
 

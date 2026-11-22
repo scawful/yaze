@@ -1706,7 +1706,7 @@ void Room::RenderRoomGraphics() {
       bmp.SetPalette(render_palette);
       if (bmp.surface()) {
         // Set color key to 255 for proper alpha blending (undrawn areas)
-        SDL_SetColorKey(bmp.surface(), SDL_TRUE, 255);
+        platform::SetSurfaceColorKey(bmp.surface(), true, 255);
         SDL_SetSurfaceBlendMode(bmp.surface(), SDL_BLENDMODE_BLEND);
       }
     };

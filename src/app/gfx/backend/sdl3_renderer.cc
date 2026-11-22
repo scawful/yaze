@@ -23,6 +23,29 @@ SDL3Renderer::~SDL3Renderer() {
  * Use SDL_SetRenderVSync() separately for vsync control.
  */
 bool SDL3Renderer::Initialize(SDL_Window* window) {
+#ifdef YAZE_USE_SDL3_GPU
+  constexpr SDL_GPUShaderFormat kShaderFormats =
+      SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL |
+      SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB;
+  gpu_device_ = SDL_CreateGPUDevice(kShaderFormats, false, nullptr);
+  if (gpu_device_ && SDL_ClaimWindowForGPUDevice(gpu_device_, window)) {
+    window_ = window;
+    // SDL handles uploads and atlas rendering on the same device that
+    // presents ImGui windows. ImGui owns all window render passes.
+    renderer_ = SDL_CreateGPURenderer(gpu_device_, nullptr);
+  }
+  if (renderer_) {
+    // SDL requires a render target when submitting an offscreen frame.
+    offscreen_target_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32,
+                                          SDL_TEXTUREACCESS_TARGET, 1, 1);
+  }
+  if (!offscreen_target_ ||
+      !SDL_SetRenderTarget(renderer_, offscreen_target_)) {
+    SDL_Log("SDL GPU renderer initialization failed: %s", SDL_GetError());
+    Shutdown();
+    return false;
+  }
+#else
   // Create an SDL3 renderer.
   // SDL3 API: SDL_CreateRenderer(window, driver_name)
   // Pass nullptr to let SDL choose the best available driver.
@@ -33,12 +56,11 @@ bool SDL3Renderer::Initialize(SDL_Window* window) {
     return false;
   }
 
-  // Set blend mode for transparency support.
-  SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
-
   // Enable vsync for smoother rendering.
   SDL_SetRenderVSync(renderer_, 1);
+#endif
 
+  SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
   return true;
 }
 
@@ -50,6 +72,17 @@ void SDL3Renderer::Shutdown() {
     SDL_DestroyRenderer(renderer_);
     renderer_ = nullptr;
   }
+#ifdef YAZE_USE_SDL3_GPU
+  offscreen_target_ = nullptr;
+  if (gpu_device_) {
+    if (window_) {
+      SDL_ReleaseWindowFromGPUDevice(gpu_device_, window_);
+      window_ = nullptr;
+    }
+    SDL_DestroyGPUDevice(gpu_device_);
+    gpu_device_ = nullptr;
+  }
+#endif
 }
 
 /**
@@ -159,6 +192,11 @@ void SDL3Renderer::UnlockTexture(TextureHandle texture) {
  * @brief Clears the screen with the current draw color.
  */
 void SDL3Renderer::Clear() {
+#ifdef YAZE_USE_SDL3_GPU
+  if (SDL_GetRenderTarget(renderer_) == offscreen_target_) {
+    return;
+  }
+#endif
   SDL_RenderClear(renderer_);
 }
 
@@ -166,7 +204,9 @@ void SDL3Renderer::Clear() {
  * @brief Presents the rendered frame to the screen.
  */
 void SDL3Renderer::Present() {
+#ifndef YAZE_USE_SDL3_GPU
   SDL_RenderPresent(renderer_);
+#endif
 }
 
 /**
@@ -191,6 +231,11 @@ void SDL3Renderer::RenderCopy(TextureHandle texture, const SDL_Rect* srcrect,
  * @brief Sets the render target.
  */
 void SDL3Renderer::SetRenderTarget(TextureHandle texture) {
+#ifdef YAZE_USE_SDL3_GPU
+  if (!texture) {
+    texture = offscreen_target_;
+  }
+#endif
   SDL_SetRenderTarget(renderer_, static_cast<SDL_Texture*>(texture));
 }
 

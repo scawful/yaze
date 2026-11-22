@@ -257,7 +257,7 @@ void Bitmap::Create(int width, int height, int depth, int format,
   }
 
   // Pooled surfaces may retain the previous view's presentation state.
-  SDL_SetColorKey(surface_, SDL_FALSE, 0);
+  platform::SetSurfaceColorKey(surface_, false, 0);
   SDL_SetSurfaceColorMod(surface_, 255, 255, 255);
   SDL_SetSurfaceAlphaMod(surface_, 255);
   SDL_SetSurfaceBlendMode(surface_, SDL_BLENDMODE_NONE);
@@ -396,10 +396,10 @@ void Bitmap::CopySurfaceState(const Bitmap& other) {
                                       palette->colors + palette->ncolors));
   }
   Uint32 key;
-  if (SDL_GetColorKey(other.surface_, &key) == 0) {
-    SDL_SetColorKey(surface_, SDL_TRUE, key);
+  if (platform::GetSurfaceColorKey(other.surface_, &key)) {
+    platform::SetSurfaceColorKey(surface_, true, key);
   } else {
-    SDL_SetColorKey(surface_, SDL_FALSE, 0);
+    platform::SetSurfaceColorKey(surface_, false, 0);
   }
   Uint8 r, g, b, a;
   SDL_GetSurfaceColorMod(other.surface_, &r, &g, &b);
@@ -427,7 +427,7 @@ SDL_Color Bitmap::ReadColor(int x, int y) const {
     return {0, 0, 0, 0};
   SDL_Color color = palette->colors[data_[pixel]];
   Uint32 key;
-  if (SDL_GetColorKey(surface_, &key) == 0 && key == data_[pixel])
+  if (platform::GetSurfaceColorKey(surface_, &key) && key == data_[pixel])
     color.a = 0;
   return color;
 }
@@ -596,7 +596,7 @@ void Bitmap::SetPaletteWithTransparent(const SnesPalette& palette, size_t index,
 
   // CRITICAL FIX: Enable RLE acceleration and set color key for transparency
   // SDL ignores palette alpha for INDEX8 unless color key is set or blending is enabled
-  SDL_SetColorKey(surface_, SDL_TRUE, 0);
+  platform::SetSurfaceColorKey(surface_, true, 0);
   SDL_SetSurfaceBlendMode(surface_, SDL_BLENDMODE_BLEND);
 }
 

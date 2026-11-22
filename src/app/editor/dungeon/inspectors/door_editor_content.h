@@ -5,12 +5,9 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include "app/editor/dungeon/ui/workbench/dungeon_browser.h"
-
-#include <SDL.h>
-
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "app/editor/dungeon/ui/workbench/dungeon_browser.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gui/core/icons.h"
 #include "zelda3/dungeon/door_types.h"

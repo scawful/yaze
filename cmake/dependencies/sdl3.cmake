@@ -4,11 +4,19 @@
 include(cmake/CPM.cmake)
 include(cmake/dependencies.lock)
 
-message(STATUS "Setting up SDL3 ${SDL3_VERSION} with CPM.cmake")
+set(_yaze_sdl3_version ${SDL3_VERSION})
+if(YAZE_USE_SDL3_GPU)
+  set(_yaze_sdl3_version ${SDL3_GPU_VERSION})
+endif()
+message(STATUS "Setting up SDL3 ${_yaze_sdl3_version} with CPM.cmake")
 
 # Try to use system packages first if requested
 if(YAZE_USE_SYSTEM_DEPS)
-  find_package(SDL3 QUIET)
+  if(YAZE_USE_SDL3_GPU)
+    find_package(SDL3 3.4 QUIET)
+  else()
+    find_package(SDL3 QUIET)
+  endif()
   if(SDL3_FOUND)
     message(STATUS "Using system SDL3")
     if(NOT TARGET yaze_sdl3)
@@ -26,9 +34,9 @@ endif()
 # Use CPM to fetch SDL3
 CPMAddPackage(
   NAME SDL3
-  VERSION ${SDL3_VERSION}
+  VERSION ${_yaze_sdl3_version}
   GITHUB_REPOSITORY libsdl-org/SDL
-  GIT_TAG release-${SDL3_VERSION}
+  GIT_TAG release-${_yaze_sdl3_version}
   OPTIONS
     "SDL_SHARED OFF"
     "SDL_STATIC ON"

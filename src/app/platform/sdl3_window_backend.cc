@@ -14,7 +14,11 @@
 #include "app/gui/core/style.h"
 #include "app/platform/font_loader.h"
 #include "imgui/backends/imgui_impl_sdl3.h"
+#ifdef YAZE_USE_SDL3_GPU
+#include "imgui/backends/imgui_impl_sdlgpu3.h"
+#else
 #include "imgui/backends/imgui_impl_sdlrenderer3.h"
+#endif
 #include "imgui/imgui.h"
 #include "util/log.h"
 #include "util/platform_paths.h"
@@ -35,6 +39,68 @@ namespace {
 // Marks wake events ("YAZE" in ASCII) so other SDL_EVENT_USER users are not
 // mistaken for wakes.
 constexpr Sint32 kWakeEventCode = 0x59415A45;
+
+#ifdef YAZE_USE_SDL3_GPU
+void ResolveGpuTextures(ImDrawData* draw_data) {
+  if (!draw_data) {
+    return;
+  }
+  for (ImDrawList* list : draw_data->CmdLists) {
+    for (ImDrawCmd& draw : list->CmdBuffer) {
+      if (draw.UserCallback || draw.TexRef._TexData) {
+        continue;
+      }
+      // Editor panels use SDL_Texture IDs. Font and other ImGui-managed
+      // textures are already represented by ImGui's GPU-side texture data.
+      auto* texture = reinterpret_cast<SDL_Texture*>(
+          static_cast<uintptr_t>(draw.TexRef.GetTexID()));
+      void* gpu_texture =
+          texture ? SDL_GetPointerProperty(SDL_GetTextureProperties(texture),
+                                           SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER,
+                                           nullptr)
+                  : nullptr;
+      if (gpu_texture) {
+        draw.TexRef = ImTextureRef(reinterpret_cast<ImTextureID>(gpu_texture));
+      } else {
+        // Skip a texture that has no backing resource on the GPU device.
+        draw.ClipRect = ImVec4(0, 0, 0, 0);
+      }
+    }
+  }
+}
+
+void RenderMainGpuWindow(SDL_GPUDevice* device, SDL_Window* window,
+                         ImDrawData* draw_data) {
+  if (!draw_data || draw_data->DisplaySize.x <= 0.0f ||
+      draw_data->DisplaySize.y <= 0.0f) {
+    return;
+  }
+  SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device);
+  if (!commands) {
+    return;
+  }
+  SDL_GPUTexture* swapchain = nullptr;
+  if (!SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &swapchain,
+                                             nullptr, nullptr) ||
+      !swapchain) {
+    SDL_CancelGPUCommandBuffer(commands);
+    return;
+  }
+  ImGui_ImplSDLGPU3_PrepareDrawData(draw_data, commands);
+  SDL_GPUColorTargetInfo target{};
+  target.texture = swapchain;
+  target.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+  target.load_op = SDL_GPU_LOADOP_CLEAR;
+  target.store_op = SDL_GPU_STOREOP_STORE;
+  SDL_GPURenderPass* pass =
+      SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+  if (pass) {
+    ImGui_ImplSDLGPU3_RenderDrawData(draw_data, commands, pass);
+    SDL_EndGPURenderPass(pass);
+  }
+  SDL_SubmitGPUCommandBuffer(commands);
+}
+#endif
 }  // namespace
 
 bool PushWakeEvent() {
@@ -173,6 +239,16 @@ bool SDL3WindowBackend::PollEvent(WindowEvent& out_event) {
     // Let ImGui process the event first
     if (imgui_initialized_) {
       ImGui_ImplSDL3_ProcessEvent(&sdl_event);
+    }
+
+    // ImGui owns detached windows. Their lifecycle events must not close,
+    // resize, or hide the editor's main window.
+    if (sdl_event.type >= SDL_EVENT_WINDOW_FIRST &&
+        sdl_event.type <= SDL_EVENT_WINDOW_LAST &&
+        (!window_ ||
+         sdl_event.window.windowID != SDL_GetWindowID(window_.get()))) {
+      out_event = {};
+      return true;
     }
 
     // Convert to platform-agnostic event
@@ -445,9 +521,11 @@ absl::Status SDL3WindowBackend::InitializeImGui(gfx::IRenderer* renderer) {
   gui::ConfigureImGuiDiagnostics(io);
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-  // Note: ViewportsEnable is intentionally NOT set for SDL3 + SDL_Renderer.
-  // imgui_impl_sdlrenderer3 has no multi-viewport support, so windows dragged
-  // outside the main window would not render.
+#ifdef YAZE_USE_SDL3_GPU
+  if (!(SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_HIDDEN)) {
+    io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+  }
+#endif
 
   // Ensure macOS-style behavior (Cmd acts as Ctrl for shortcuts)
 #ifdef __APPLE__
@@ -471,26 +549,50 @@ absl::Status SDL3WindowBackend::InitializeImGui(gfx::IRenderer* renderer) {
       static_cast<SDL_Renderer*>(renderer->GetBackendRenderer());
 
   if (!sdl_renderer) {
+    ImGui::DestroyContext();
     return absl::InternalError("Failed to get SDL renderer from IRenderer");
   }
 
+#ifdef YAZE_USE_SDL3_GPU
+  auto* device = SDL_GetGPURendererDevice(sdl_renderer);
+  if (!device || !ImGui_ImplSDL3_InitForSDLGPU(window_.get())) {
+    ImGui::DestroyContext();
+    return absl::InternalError("Failed to initialize ImGui SDL3 GPU platform");
+  }
+  ImGui_ImplSDLGPU3_InitInfo gpu_info;
+  gpu_info.Device = device;
+  gpu_info.ColorTargetFormat =
+      SDL_GetGPUSwapchainTextureFormat(device, window_.get());
+  if (gpu_info.ColorTargetFormat == SDL_GPU_TEXTUREFORMAT_INVALID ||
+      !ImGui_ImplSDLGPU3_Init(&gpu_info)) {
+    ImGui_ImplSDL3_Shutdown();
+    ImGui::DestroyContext();
+    return absl::InternalError("Failed to initialize ImGui SDL3 GPU renderer");
+  }
+#else
   // Note: SDL3 uses different ImGui backend functions
   if (!ImGui_ImplSDL3_InitForSDLRenderer(window_.get(), sdl_renderer)) {
+    ImGui::DestroyContext();
     return absl::InternalError("ImGui_ImplSDL3_InitForSDLRenderer failed");
   }
 
   if (!ImGui_ImplSDLRenderer3_Init(sdl_renderer)) {
     ImGui_ImplSDL3_Shutdown();
+    ImGui::DestroyContext();
     return absl::InternalError("ImGui_ImplSDLRenderer3_Init failed");
   }
+#endif
 
-  // Load fonts
-  RETURN_IF_ERROR(LoadPackageFonts());
+  imgui_initialized_ = true;
+  const auto fonts_status = LoadPackageFonts();
+  if (!fonts_status.ok()) {
+    ShutdownImGui();
+    return fonts_status;
+  }
 
   // Apply default style
   gui::ColorsYaze();
 
-  imgui_initialized_ = true;
   LOG_INFO("SDL3WindowBackend", "ImGui initialized successfully");
   return absl::OkStatus();
 }
@@ -501,7 +603,11 @@ void SDL3WindowBackend::ShutdownImGui() {
   }
 
   LOG_INFO("SDL3WindowBackend", "Shutting down ImGui implementations...");
+#ifdef YAZE_USE_SDL3_GPU
+  ImGui_ImplSDLGPU3_Shutdown();
+#else
   ImGui_ImplSDLRenderer3_Shutdown();
+#endif
   ImGui_ImplSDL3_Shutdown();
 
   LOG_INFO("SDL3WindowBackend", "Destroying ImGui context...");
@@ -515,7 +621,11 @@ void SDL3WindowBackend::NewImGuiFrame() {
     return;
   }
 
+#ifdef YAZE_USE_SDL3_GPU
+  ImGui_ImplSDLGPU3_NewFrame();
+#else
   ImGui_ImplSDLRenderer3_NewFrame();
+#endif
   ImGui_ImplSDL3_NewFrame();
 }
 
@@ -527,6 +637,29 @@ void SDL3WindowBackend::RenderImGui(gfx::IRenderer* renderer) {
   // Finalize ImGui frame and render draw data
   ImGui::Render();
 
+#ifdef YAZE_USE_SDL3_GPU
+  auto* sdl_renderer =
+      static_cast<SDL_Renderer*>(renderer->GetBackendRenderer());
+  auto* device = SDL_GetGPURendererDevice(sdl_renderer);
+  // Submit pending SDL texture uploads before sampling them from ImGui's
+  // separate GPU command buffers. A flush alone does not submit them.
+  if (!SDL_RenderPresent(sdl_renderer)) {
+    LOG_ERROR("SDL3WindowBackend", "Offscreen GPU submit failed: %s",
+              SDL_GetError());
+    return;
+  }
+  ImDrawData* main = ImGui::GetDrawData();
+  ResolveGpuTextures(main);
+  RenderMainGpuWindow(device, window_.get(), main);
+  if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
+    ImGui::UpdatePlatformWindows();
+    const ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+    for (int i = 1; i < platform_io.Viewports.Size; ++i) {
+      ResolveGpuTextures(platform_io.Viewports[i]->DrawData);
+    }
+    ImGui::RenderPlatformWindowsDefault();
+  }
+#else
   if (renderer) {
     SDL_Renderer* sdl_renderer =
         static_cast<SDL_Renderer*>(renderer->GetBackendRenderer());
@@ -535,12 +668,7 @@ void SDL3WindowBackend::RenderImGui(gfx::IRenderer* renderer) {
     }
   }
 
-  // Multi-viewport support
-  ImGuiIO& io = ImGui::GetIO();
-  if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
-    ImGui::UpdatePlatformWindows();
-    ImGui::RenderPlatformWindowsDefault();
-  }
+#endif
 }
 
 }  // namespace platform

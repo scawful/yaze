@@ -77,6 +77,11 @@ class SDL3Renderer : public IRenderer {
   // Unlike SDL2Renderer, we don't use a custom deleter because SDL3 has
   // different cleanup semantics and we want explicit control over shutdown.
   SDL_Renderer* renderer_ = nullptr;
+#ifdef YAZE_USE_SDL3_GPU
+  SDL_Window* window_ = nullptr;
+  SDL_GPUDevice* gpu_device_ = nullptr;
+  SDL_Texture* offscreen_target_ = nullptr;
+#endif
 };
 
 }  // namespace gfx

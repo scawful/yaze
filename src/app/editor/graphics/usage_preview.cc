@@ -126,7 +126,7 @@ PreviewImage SnapshotBitmap(const gfx::Bitmap& bitmap) {
   }
   Uint32 color_key;
   if (bitmap.IsIndexed() &&
-      SDL_GetColorKey(bitmap.surface(), &color_key) == 0 &&
+      platform::GetSurfaceColorKey(bitmap.surface(), &color_key) &&
       color_key < image.colors.size()) {
     image.colors[color_key].a = 0;
   }

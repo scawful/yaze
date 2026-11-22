@@ -392,6 +392,22 @@ inline SDL_Surface* ConvertSurfaceFormat(SDL_Surface* surface, uint32_t format,
 #endif
 }
 
+inline bool SetSurfaceColorKey(SDL_Surface* surface, bool enabled, Uint32 key) {
+#ifdef YAZE_USE_SDL3
+  return SDL_SetSurfaceColorKey(surface, enabled, key);
+#else
+  return SDL_SetColorKey(surface, enabled ? SDL_TRUE : SDL_FALSE, key) == 0;
+#endif
+}
+
+inline bool GetSurfaceColorKey(SDL_Surface* surface, Uint32* key) {
+#ifdef YAZE_USE_SDL3
+  return SDL_GetSurfaceColorKey(surface, key);
+#else
+  return SDL_GetColorKey(surface, key) == 0;
+#endif
+}
+
 /**
  * @brief Get the palette attached to a surface.
  */

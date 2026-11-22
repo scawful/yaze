@@ -47,7 +47,7 @@ bool ApplyRoomPaletteToGhost(const zelda3::Room& room, gfx::Bitmap& ghost) {
     colors[255] = {0, 0, 0, 0};
     ghost.SetPalette(colors);
     if (ghost.surface()) {
-      SDL_SetColorKey(ghost.surface(), SDL_TRUE, 255);
+      platform::SetSurfaceColorKey(ghost.surface(), true, 255);
       SDL_SetSurfaceBlendMode(ghost.surface(), SDL_BLENDMODE_BLEND);
     }
     return true;

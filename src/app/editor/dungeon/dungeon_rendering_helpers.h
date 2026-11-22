@@ -2,15 +2,14 @@
 #define YAZE_APP_EDITOR_DUNGEON_DUNGEON_RENDERING_HELPERS_H
 
 #include <algorithm>
+#include <array>
+#include <bitset>
 #include <cstdint>
 #include <utility>
 #include <vector>
 
+#include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
-
-#include <SDL.h>
-#include <array>
-#include <bitset>
 
 namespace yaze::zelda3 {
 class Room;

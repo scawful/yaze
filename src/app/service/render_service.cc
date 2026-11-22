@@ -27,7 +27,6 @@
 #include "zelda3/overworld/overworld_version_helper.h"
 #include "zelda3/resource_labels.h"
 
-#include <SDL.h>
 #ifdef YAZE_CLI_HAS_PNG
 #include <png.h>
 #endif

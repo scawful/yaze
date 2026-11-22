@@ -658,6 +658,12 @@ void Controller::OnExit() {
 #endif
 
   if (renderer_) {
+#ifdef YAZE_USE_SDL3_GPU
+    // Secondary ImGui windows release their swapchains on the live GPU device.
+    if (window_backend_) {
+      window_backend_->ShutdownImGui();
+    }
+#endif
     // Retired handles contain no Bitmap pointers and are safe to destroy once
     // the final submitted frame is no longer using them.
     gfx::Arena::Get().DrainRetiredBitmaps(renderer_.get());

@@ -18,6 +18,7 @@ set(SDL2_VERSION "2.30.0" CACHE STRING "SDL2 version")
 # license: zlib
 
 set(SDL3_VERSION "3.2.26" CACHE STRING "SDL3 version")
+set(SDL3_GPU_VERSION "3.4.18" CACHE STRING "SDL3 version for the GPU renderer")
 # source: https://github.com/libsdl-org/SDL
 # license: zlib
 

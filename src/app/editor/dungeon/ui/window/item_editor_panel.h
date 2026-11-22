@@ -8,13 +8,12 @@
 #include <vector>
 #include "app/editor/dungeon/ui/workbench/dungeon_browser.h"
 
-#include <SDL.h>
-
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
 

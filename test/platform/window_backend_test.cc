@@ -78,6 +78,31 @@ TEST(WindowBackendFactoryTest, NativeQuitEventDoesNotDeactivateBackend) {
   }
 }
 
+#ifdef YAZE_USE_SDL3
+TEST(WindowBackendFactoryTest, ForeignWindowCloseIsNotAnEditorClose) {
+  const bool initialized_events = SDL_WasInit(SDL_INIT_EVENTS) != 0;
+  if (!initialized_events && !SDL_InitSubSystem(SDL_INIT_EVENTS)) {
+    GTEST_SKIP() << "SDL event subsystem unavailable: " << SDL_GetError();
+  }
+
+  auto backend = WindowBackendFactory::Create(WindowBackendType::SDL3);
+  SDL_Event close_event{};
+  close_event.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+  close_event.window.windowID = 57;
+  EXPECT_TRUE(SDL_PushEvent(&close_event)) << SDL_GetError();
+
+  WindowEvent event;
+  event.type = WindowEventType::Close;
+  EXPECT_TRUE(backend->PollEvent(event));
+  EXPECT_EQ(event.type, WindowEventType::None);
+  EXPECT_FALSE(event.has_native_event);
+
+  if (!initialized_events) {
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+  }
+}
+#endif
+
 }  // namespace test
 }  // namespace platform
 }  // namespace yaze
