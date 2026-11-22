@@ -9,6 +9,16 @@
 namespace yaze {
 namespace gfx {
 
+namespace {
+#ifdef YAZE_USE_SDL3_GPU
+// A native SDL GPU format exposes the backing texture for ImGui viewports.
+// SDL can emulate other formats for its renderer without exposing that handle.
+constexpr SDL_PixelFormat kEditorTextureFormat = SDL_PIXELFORMAT_RGBA32;
+#else
+constexpr SDL_PixelFormat kEditorTextureFormat = SDL_PIXELFORMAT_RGBA8888;
+#endif
+}  // namespace
+
 SDL3Renderer::SDL3Renderer() = default;
 
 SDL3Renderer::~SDL3Renderer() {
@@ -92,17 +102,13 @@ void SDL3Renderer::Shutdown() {
  * that are updated frequently.
  */
 TextureHandle SDL3Renderer::CreateTexture(int width, int height) {
-  // SDL3 texture creation is largely unchanged from SDL2.
-  return static_cast<TextureHandle>(SDL_CreateTexture(
-      renderer_, static_cast<SDL_PixelFormat>(SDL_PIXELFORMAT_RGBA8888),
-      static_cast<SDL_TextureAccess>(SDL_TEXTUREACCESS_STREAMING), width,
-      height));
+  return SDL_CreateTexture(renderer_, kEditorTextureFormat,
+                           SDL_TEXTUREACCESS_STREAMING, width, height);
 }
 
 TextureHandle SDL3Renderer::CreateRenderTargetTexture(int width, int height) {
-  return static_cast<TextureHandle>(SDL_CreateTexture(
-      renderer_, static_cast<SDL_PixelFormat>(SDL_PIXELFORMAT_RGBA8888),
-      static_cast<SDL_TextureAccess>(SDL_TEXTUREACCESS_TARGET), width, height));
+  return SDL_CreateTexture(renderer_, kEditorTextureFormat,
+                           SDL_TEXTUREACCESS_TARGET, width, height);
 }
 
 /**
@@ -139,11 +145,9 @@ void SDL3Renderer::UpdateTexture(TextureHandle texture, const Bitmap& bitmap) {
     return;
   }
 
-  // Convert the bitmap's surface to RGBA8888 format for compatibility with the
-  // texture.
-  // SDL3 API: SDL_ConvertSurface(surface, format) - no flags parameter
+  // Upload pixels in the format used to create the editor texture.
   SDL_Surface* converted_surface =
-      SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA8888);
+      SDL_ConvertSurface(surface, kEditorTextureFormat);
 
   if (!converted_surface || !converted_surface->pixels) {
     if (converted_surface) {
