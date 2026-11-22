@@ -110,6 +110,39 @@ absl::StatusOr<std::vector<uint8_t>> EncodeIndexedPng(
   return out;
 }
 
+absl::StatusOr<std::vector<uint8_t>> EncodeRgbaPng(
+    int width, int height, const std::vector<uint8_t>& rgba) {
+  if (width <= 0 || height <= 0 ||
+      rgba.size() != static_cast<size_t>(width) * height * 4) {
+    return absl::InvalidArgumentError("PNG size does not match pixel count");
+  }
+  const size_t stride = static_cast<size_t>(width) * 4;
+  std::vector<uint8_t> raw;
+  raw.reserve(static_cast<size_t>(height) * (stride + 1));
+  for (int y = 0; y < height; ++y) {
+    raw.push_back(0);  // filter: none
+    raw.insert(raw.end(), rgba.begin() + y * stride,
+               rgba.begin() + (y + 1) * stride);
+  }
+  mz_ulong compressed_size = mz_compressBound(raw.size());
+  std::vector<uint8_t> compressed(compressed_size);
+  if (mz_compress2(compressed.data(), &compressed_size, raw.data(), raw.size(),
+                   MZ_DEFAULT_COMPRESSION) != MZ_OK) {
+    return absl::InternalError("PNG deflate failed");
+  }
+  compressed.resize(compressed_size);
+
+  std::vector<uint8_t> out(kSignature, kSignature + 8);
+  std::vector<uint8_t> header;
+  PutU32(header, static_cast<uint32_t>(width));
+  PutU32(header, static_cast<uint32_t>(height));
+  header.insert(header.end(), {8, 6, 0, 0, 0});  // 8-bit RGBA
+  PutChunk(out, "IHDR", header);
+  PutChunk(out, "IDAT", compressed);
+  PutChunk(out, "IEND", {});
+  return out;
+}
+
 absl::StatusOr<PngImage> DecodePng(const std::vector<uint8_t>& bytes) {
   if (bytes.size() < 8 || std::memcmp(bytes.data(), kSignature, 8) != 0) {
     return absl::InvalidArgumentError("Not a PNG file");

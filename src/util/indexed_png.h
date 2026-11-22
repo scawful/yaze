@@ -36,6 +36,11 @@ absl::StatusOr<std::vector<uint8_t>> EncodeIndexedPng(
     int width, int height, const std::vector<uint8_t>& indices,
     const std::vector<std::array<uint8_t, 4>>& palette);
 
+/// Encodes an 8-bit RGBA PNG (color type 6). `rgba` holds 4 bytes per pixel,
+/// row-major. Uses miniz, so it works in builds without libpng.
+absl::StatusOr<std::vector<uint8_t>> EncodeRgbaPng(
+    int width, int height, const std::vector<uint8_t>& rgba);
+
 absl::StatusOr<PngImage> DecodePng(const std::vector<uint8_t>& bytes);
 
 /// Reads width and height from the PNG signature and the leading IHDR chunk

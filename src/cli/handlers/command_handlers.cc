@@ -26,6 +26,7 @@
 #include "cli/handlers/game/oracle_smoke_check_commands.h"
 #include "cli/handlers/game/overworld_commands.h"
 #include "cli/handlers/game/overworld_copy_writer_commands.h"
+#include "cli/handlers/game/overworld_walk_commands.h"
 #include "cli/handlers/game/overworld_graph_commands.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
@@ -273,6 +274,7 @@ CreateCliCommandHandlers() {
       std::make_unique<OverworldPlanNativeImportCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16RemapCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16DefineCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldWalkCommandHandler>());
   handlers.push_back(std::make_unique<LyraCrcCheckCommandHandler>());
   handlers.push_back(std::make_unique<LyraCrcRefreshCommandHandler>());
 
