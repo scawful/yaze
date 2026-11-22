@@ -358,6 +358,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/entrance_names_issue_305_test.cc
     unit/zelda3/sprite_render_preview_test.cc
     unit/zelda3/sprite_catalog_test.cc
+    unit/zelda3/sprite_directory_test.cc
     unit/zelda3/dungeon/dungeon_stream_allocator_test.cc
     unit/cli/dungeon_spawn_report_commands_test.cc
     unit/cli/dungeon_stream_plan_commands_test.cc
