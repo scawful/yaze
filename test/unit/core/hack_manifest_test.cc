@@ -859,7 +859,7 @@ TEST(HackManifestTest, GraphicsReservationsFollowUsableCountAndExcludeDefault) {
 }
 
 TEST(HackManifestTest, SourceReservationsAcceptGeneratedPackingMetadata) {
-  const auto document = Json::parse(R"json({
+  auto document = Json::parse(R"json({
     "manifest_version": 3,
     "graphics_sheet_regions": {"reserved_sheets": ["0xDF"]},
     "source_sprite_sheets": {
@@ -871,6 +871,16 @@ TEST(HackManifestTest, SourceReservationsAcceptGeneratedPackingMetadata) {
       "global_sheet_ids": ["0xDF"],
       "owned_region": {"pc_start": "0x205000", "pc_end": "0x208000"},
       "global_region": {"pc_start": "0x238000", "pc_end": "0x240000"},
+      "global_overflow_region": {
+        "start": "0x448000", "end": "0x44E000", "end_exclusive": true,
+        "pc_start": "0x220000", "pc_end": "0x226000", "size": 24576,
+        "global_sheet_ids": "0xDF-0xFE"
+      },
+      "window_region": {
+        "bank": "0x5D", "start": "0x5DFC00", "end": "0x5DFD80",
+        "end_exclusive": true, "pc_start": "0x2EFC00",
+        "pc_end": "0x2EFD80", "size": 384
+      },
       "generated_include": "Core/Generated/source_sprites/sheet_overrides.asm"
     }
   })json");
@@ -880,6 +890,9 @@ TEST(HackManifestTest, SourceReservationsAcceptGeneratedPackingMetadata) {
   EXPECT_FALSE(manifest.graphics_sheet_layout().pointer_layout);
   EXPECT_EQ(manifest.graphics_sheet_layout().reserved_sheets,
             (std::vector<uint16_t>{0xDF}));
+
+  document["source_sprite_sheets"]["window_regions"] = Json::object();
+  ExpectManifestLoadFailure(document.dump(), "unknown key 'window_regions'");
 }
 
 TEST(HackManifestTest, SourceReservationsKeepLegacyNativeLayoutUnchanged) {
