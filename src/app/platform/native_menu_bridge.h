@@ -52,6 +52,8 @@ enum class MenuAction : int {
   kOpenProject,
   kSave,
   kSaveAs,
+  kBuildProject,
+  kRunProject,
   kCloseRom,
   // Edit
   kUndo,
@@ -60,8 +62,10 @@ enum class MenuAction : int {
   kCopy,
   kPaste,
   kSelectAll,
+  kOpenMenuTilemap,
   // View
   kToggleSidebar,
+  kOpenProposalWorkbench,
   kToggleFullScreen,
   // Window
   kMinimize,
@@ -136,19 +140,20 @@ struct ResolvedItem {
 
 // Resolve one item against the live ShortcutManager (may be null).
 ResolvedItem ResolveItem(const editor::ShortcutManager* shortcuts,
-                         MenuAction action);
+                         MenuAction action, bool detached_window = false);
 
 // True when the NSMenu should perform `chord` as a key equivalent. Everything
 // else must fall through to SDL/ImGui.
 bool IsNativeOwnedChord(const editor::ShortcutManager* shortcuts,
-                        const KeyChord& chord);
+                        const KeyChord& chord, bool detached_window = false);
 
 // Gate for the root NSMenu's performKeyEquivalent:. False for every chord
 // ImGui owns (a ShortcutManager binding or an ImGui-owned item); true for
 // native-owned chords and for chords of items AppKit inserts itself
 // (Emoji & Symbols, Dictation), which ImGui never sees as shortcuts.
 bool ShouldMenuPerformKeyEquivalent(const editor::ShortcutManager* shortcuts,
-                                    const KeyChord& chord);
+                                    const KeyChord& chord,
+                                    bool detached_window = false);
 
 // Editor state and side effects the menu needs. Implemented over
 // EditorManager in app_delegate.mm and by a fake in unit tests.
@@ -157,6 +162,7 @@ class NativeMenuHost {
   virtual ~NativeMenuHost() = default;
   virtual editor::ShortcutManager* shortcut_manager() = 0;
   virtual bool HasLoadedRom() const = 0;
+  virtual bool HasActiveProject() const = 0;
   virtual bool HasCurrentEditor() const = 0;
   virtual bool CanUndo() const = 0;
   virtual bool CanRedo() const = 0;

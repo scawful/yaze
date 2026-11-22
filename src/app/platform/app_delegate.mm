@@ -23,6 +23,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#if defined(YAZE_ENABLE_IMGUI_TEST_ENGINE) && YAZE_ENABLE_IMGUI_TEST_ENGINE
+#include <filesystem>
+#include <fstream>
+#endif
 #include <string>
 #include <vector>
 
@@ -43,7 +47,9 @@
 #include "app/service/editor_http_server.h"
 #endif
 
-#ifndef YAZE_USE_SDL3
+#ifdef YAZE_USE_SDL3
+#include <SDL3/SDL.h>
+#else
 #include <SDL.h>
 #endif
 
@@ -87,6 +93,13 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
     }
     auto* rom = manager->GetCurrentRom();
     return rom != nullptr && rom->is_loaded();
+  }
+
+  bool HasActiveProject() const override {
+    auto* manager = CurrentEditorManager();
+    return manager && manager->GetCurrentProject()->project_opened() &&
+           manager->IsCurrentProjectContextOwnedBySession(
+               manager->GetCurrentSessionId());
   }
 
   bool HasCurrentEditor() const override {
@@ -173,6 +186,12 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
           }
           break;
         }
+        case nm::MenuAction::kBuildProject:
+          m->QueueBuildCurrentProject();
+          break;
+        case nm::MenuAction::kRunProject:
+          (void)m->RunCurrentProject();
+          break;
         case nm::MenuAction::kCloseRom:
           m->CloseCurrentSession();
           break;
@@ -189,6 +208,17 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
         case nm::MenuAction::kToggleSidebar:
           m->window_manager().ToggleSidebarVisibility();
           break;
+        case nm::MenuAction::kOpenMenuTilemap:
+          m->OpenEditorAndPanelsFromFlags("Screen", "screen.menu_tilemap");
+          break;
+        case nm::MenuAction::kOpenProposalWorkbench: {
+          auto& windows = m->window_manager();
+          const auto session_id = m->GetCurrentSessionId();
+          if (windows.OpenWindow(session_id, "proposal.workbench")) {
+            windows.SetWindowPinned(session_id, "proposal.workbench", true);
+          }
+          break;
+        }
         case nm::MenuAction::kKeyboardShortcuts:
           if (auto* ui = m->ui_coordinator()) {
             ui->ShowShortcutsBrowser();
@@ -271,45 +301,93 @@ void ApplyChordToItem(NSMenuItem* item, const nm::ResolvedItem& resolved) {
   item.keyEquivalentModifierMask = ModifierFlagsForChord(resolved.chord);
 }
 
-#ifndef YAZE_USE_SDL3
 SDL_EventFilter g_prev_sdl_filter = nullptr;
 void* g_prev_sdl_filter_userdata = nullptr;
 
+NSWindow* DetachedWindowForId(Uint32 window_id) {
+#ifdef YAZE_USE_SDL3_GPU
+  if (window_id != 0 && ImGui::GetCurrentContext()) {
+    const auto* viewport = ImGui::FindViewportByPlatformHandle(
+        reinterpret_cast<void*>(static_cast<uintptr_t>(window_id)));
+    if (viewport && viewport != ImGui::GetMainViewport()) {
+      if (SDL_Window* window = SDL_GetWindowFromID(window_id)) {
+        return (__bridge NSWindow*)SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window),
+            SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+      }
+    }
+  }
+#else
+  (void)window_id;
+#endif
+  return nil;
+}
+
+NSWindow* FocusedDetachedWindow() {
+#ifdef YAZE_USE_SDL3_GPU
+  if (SDL_Window* focused = SDL_GetKeyboardFocus()) {
+    NSWindow* window = DetachedWindowForId(SDL_GetWindowID(focused));
+    if (window == [NSApp keyWindow]) {
+      return window;
+    }
+  }
+#endif
+  return nil;
+}
+
 nm::KeyChord ChordFromSdlKey(const SDL_KeyboardEvent& key) {
   nm::KeyChord chord;
+#ifdef YAZE_USE_SDL3
+  const SDL_Keycode sym = key.key;
+  const SDL_Keymod mod = key.mod;
+  chord.command = (mod & SDL_KMOD_GUI) != 0;
+  chord.shift = (mod & SDL_KMOD_SHIFT) != 0;
+  chord.option = (mod & SDL_KMOD_ALT) != 0;
+  chord.control = (mod & SDL_KMOD_CTRL) != 0;
+#else
   const SDL_Keycode sym = key.keysym.sym;
-  if (sym < 0x20 || sym > 0x7e) {
-    return chord;
-  }
   const Uint16 mod = key.keysym.mod;
-  chord.key = static_cast<char>(sym >= 'A' && sym <= 'Z' ? sym - 'A' + 'a' : sym);
   chord.command = (mod & KMOD_GUI) != 0;
   chord.shift = (mod & KMOD_SHIFT) != 0;
   chord.option = (mod & KMOD_ALT) != 0;
   chord.control = (mod & KMOD_CTRL) != 0;
+#endif
+  if (sym < 0x20 || sym > 0x7e) {
+    return chord;
+  }
+  chord.key = static_cast<char>(sym >= 'A' && sym <= 'Z' ? sym - 'A' + 'a' : sym);
   return chord;
 }
+
+#ifdef YAZE_USE_SDL3
+using SdlFilterResult = bool;
+#else
+using SdlFilterResult = int;
+#endif
 
 // SDL's Cocoa pump turns every NSEvent into an SDL key event *before*
 // [NSApp sendEvent:] lets NSMenu perform key equivalents. For chords the
 // native menu owns, drop the SDL copy so ImGui/ShortcutManager never sees it
 // (ShortcutManager matches modifiers loosely: Ctrl+Cmd+F would also fire Find).
-int YazeNativeMenuSdlFilter(void* userdata, SDL_Event* event) {
+SdlFilterResult YazeNativeMenuSdlFilter(void* userdata, SDL_Event* event) {
   (void)userdata;
   if (event != nullptr &&
-      (event->type == SDL_KEYDOWN || event->type == SDL_KEYUP)) {
+      (event->type == yaze::platform::kEventKeyDown ||
+       event->type == yaze::platform::kEventKeyUp) &&
+      [NSThread isMainThread]) {
     const nm::KeyChord chord = ChordFromSdlKey(event->key);
     if (chord.valid() &&
-        nm::IsNativeOwnedChord(MenuHost().shortcut_manager(), chord)) {
-      return 0;
+        nm::IsNativeOwnedChord(
+            MenuHost().shortcut_manager(), chord,
+            DetachedWindowForId(event->key.windowID) != nil)) {
+      return false;
     }
   }
   if (g_prev_sdl_filter != nullptr) {
     return g_prev_sdl_filter(g_prev_sdl_filter_userdata, event);
   }
-  return 1;
+  return true;
 }
-#endif  // YAZE_USE_SDL3
 
 }  // namespace
 
@@ -321,8 +399,17 @@ int YazeNativeMenuSdlFilter(void* userdata, SDL_Event* event) {
 @implementation YazeMainMenu
 - (BOOL)performKeyEquivalent:(NSEvent*)event {
   const nm::KeyChord chord = ChordFromNSEvent(event);
+  NSWindow* detached_window = FocusedDetachedWindow();
+  const auto close = nm::ResolveItem(MenuHost().shortcut_manager(),
+                                     nm::MenuAction::kCloseRom,
+                                     detached_window != nil);
+  if (detached_window && close.chord == chord) {
+    // AppKit routes this through the same close request as the red button.
+    [detached_window performClose:self];
+    return YES;
+  }
   if (!nm::ShouldMenuPerformKeyEquivalent(MenuHost().shortcut_manager(),
-                                          chord)) {
+                                          chord, detached_window != nil)) {
     return NO;
   }
   return [super performKeyEquivalent:event];
@@ -339,7 +426,14 @@ int YazeNativeMenuSdlFilter(void* userdata, SDL_Event* event) {
 @implementation YazeMenuController
 
 - (void)performMenuAction:(NSMenuItem*)sender {
-  nm::PerformAction(MenuHost(), static_cast<nm::MenuAction>(sender.tag));
+  const auto action = static_cast<nm::MenuAction>(sender.tag);
+  if (action == nm::MenuAction::kCloseRom) {
+    if (NSWindow* detached_window = FocusedDetachedWindow()) {
+      [detached_window performClose:sender];
+      return;
+    }
+  }
+  nm::PerformAction(MenuHost(), action);
 }
 
 - (void)openRecentFile:(NSMenuItem*)sender {
@@ -357,6 +451,9 @@ int YazeNativeMenuSdlFilter(void* userdata, SDL_Event* event) {
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
   if (item.action == @selector(performMenuAction:)) {
     const auto action = static_cast<nm::MenuAction>(item.tag);
+    if (action == nm::MenuAction::kCloseRom && FocusedDetachedWindow()) {
+      return YES;
+    }
     if (action == nm::MenuAction::kUndo || action == nm::MenuAction::kRedo) {
       std::string title = action == nm::MenuAction::kUndo ? "Undo" : "Redo";
       if (auto* manager = CurrentEditorManager()) {
@@ -418,13 +515,17 @@ int YazeNativeMenuSdlFilter(void* userdata, SDL_Event* event) {
     return;
   }
   auto* shortcuts = MenuHost().shortcut_manager();
+  const bool detached_window = FocusedDetachedWindow() != nil;
   for (NSMenuItem* item in menu.itemArray) {
     if (item.isSeparatorItem || item.hasSubmenu || item.tag < 0 ||
         item.tag >= static_cast<NSInteger>(nm::MenuAction::kCount)) {
       continue;
     }
-    ApplyChordToItem(item, nm::ResolveItem(
-                               shortcuts, static_cast<nm::MenuAction>(item.tag)));
+    const auto action = static_cast<nm::MenuAction>(item.tag);
+    if (action == nm::MenuAction::kCloseRom) {
+      item.title = detached_window ? @"Close Window" : @"Close ROM";
+    }
+    ApplyChordToItem(item, nm::ResolveItem(shortcuts, action, detached_window));
   }
 }
 
@@ -538,6 +639,9 @@ void InstallNativeMainMenu() {
   AddActionItem(fileMenu, nm::MenuAction::kSave);
   AddActionItem(fileMenu, nm::MenuAction::kSaveAs);
   [fileMenu addItem:[NSMenuItem separatorItem]];
+  AddActionItem(fileMenu, nm::MenuAction::kBuildProject);
+  AddActionItem(fileMenu, nm::MenuAction::kRunProject);
+  [fileMenu addItem:[NSMenuItem separatorItem]];
   AddActionItem(fileMenu, nm::MenuAction::kCloseRom);
 
   NSMenu* editMenu = AddTopLevelMenu(mainMenu, @"Edit");
@@ -548,9 +652,12 @@ void InstallNativeMainMenu() {
   AddActionItem(editMenu, nm::MenuAction::kCopy);
   AddActionItem(editMenu, nm::MenuAction::kPaste);
   AddActionItem(editMenu, nm::MenuAction::kSelectAll);
+  [editMenu addItem:[NSMenuItem separatorItem]];
+  AddActionItem(editMenu, nm::MenuAction::kOpenMenuTilemap);
 
   NSMenu* viewMenu = AddTopLevelMenu(mainMenu, @"View");
   AddActionItem(viewMenu, nm::MenuAction::kToggleSidebar);
+  AddActionItem(viewMenu, nm::MenuAction::kOpenProposalWorkbench);
   [viewMenu addItem:[NSMenuItem separatorItem]];
   AddActionItem(viewMenu, nm::MenuAction::kToggleFullScreen);
 
@@ -569,7 +676,6 @@ void InstallNativeMainMenu() {
   [NSApp setWindowsMenu:windowMenu];
   [NSApp setHelpMenu:helpMenu];
 
-#ifndef YAZE_USE_SDL3
   SDL_EventFilter existing = nullptr;
   void* existing_userdata = nullptr;
   if (SDL_GetEventFilter(&existing, &existing_userdata) &&
@@ -578,7 +684,16 @@ void InstallNativeMainMenu() {
     g_prev_sdl_filter_userdata = existing_userdata;
   }
   SDL_SetEventFilter(YazeNativeMenuSdlFilter, nullptr);
-#endif
+}
+
+void RemoveNativeMenuEventFilter() {
+  SDL_EventFilter existing = nullptr;
+  if (SDL_GetEventFilter(&existing, nullptr) &&
+      existing == YazeNativeMenuSdlFilter) {
+    SDL_SetEventFilter(g_prev_sdl_filter, g_prev_sdl_filter_userdata);
+  }
+  g_prev_sdl_filter = nullptr;
+  g_prev_sdl_filter_userdata = nullptr;
 }
 
 std::string DescribeChord(const nm::KeyChord& chord) {
@@ -619,6 +734,7 @@ void DumpNativeMenu(const char* phase) {
     return;
   }
   auto* shortcuts = MenuHost().shortcut_manager();
+  const bool detached_window = FocusedDetachedWindow() != nil;
   std::fprintf(out, "== phase=%s shortcut_manager=%s rom_loaded=%d\n", phase,
                shortcuts ? "yes" : "no", MenuHost().HasLoadedRom() ? 1 : 0);
   NSMenu* mainMenu = [NSApp mainMenu];
@@ -643,7 +759,7 @@ void DumpNativeMenu(const char* phase) {
       if (item.tag >= 0 &&
           item.tag < static_cast<NSInteger>(nm::MenuAction::kCount)) {
         const auto r = nm::ResolveItem(
-            shortcuts, static_cast<nm::MenuAction>(item.tag));
+            shortcuts, static_cast<nm::MenuAction>(item.tag), detached_window);
         owner = OwnerName(r.owner);
         resolved_chord = DescribeChord(r.chord);
       }
@@ -700,7 +816,7 @@ void DumpNativeMenu(const char* phase) {
     const nm::KeyChord chord = ChordFromNSEvent(ev);
     // Only call into AppKit for chords the gate declines; a declined chord
     // performs nothing, so the probe has no side effects.
-    if (nm::ShouldMenuPerformKeyEquivalent(shortcuts, chord)) {
+    if (nm::ShouldMenuPerformKeyEquivalent(shortcuts, chord, detached_window)) {
       std::fprintf(out, "selfcheck nsmenu %s gate=native (not probed)\n",
                    probe.label);
       continue;
@@ -710,7 +826,6 @@ void DumpNativeMenu(const char* phase) {
                  probe.label, performed ? 1 : 0);
   }
 
-#ifndef YAZE_USE_SDL3
   // Self-check 2: the SDL filter keeps ImGui-owned chords and drops the SDL
   // copy of native-owned ones (evaluated directly, no events are posted).
   struct SdlProbe {
@@ -718,27 +833,90 @@ void DumpNativeMenu(const char* phase) {
     SDL_Keycode sym;
     Uint16 mod;
   };
+#ifdef YAZE_USE_SDL3
+  constexpr Uint16 kGui = SDL_KMOD_LGUI;
+  constexpr Uint16 kCtrl = SDL_KMOD_LCTRL;
+  constexpr Uint16 kAlt = SDL_KMOD_LALT;
+#else
+  constexpr Uint16 kGui = KMOD_LGUI;
+  constexpr Uint16 kCtrl = KMOD_LCTRL;
+  constexpr Uint16 kAlt = KMOD_LALT;
+#endif
   const SdlProbe sdl_probes[] = {
-      {"Cmd+S", SDLK_s, KMOD_LGUI},
-      {"Cmd+Q", SDLK_q, KMOD_LGUI},
-      {"Cmd+W", SDLK_w, KMOD_LGUI},
-      {"Cmd+,", SDLK_COMMA, KMOD_LGUI},
-      {"Cmd+M", SDLK_m, KMOD_LGUI},
-      {"Ctrl+Cmd+F", SDLK_f, static_cast<Uint16>(KMOD_LGUI | KMOD_LCTRL)},
-      {"Opt+Cmd+H", SDLK_h, static_cast<Uint16>(KMOD_LGUI | KMOD_LALT)},
-      {"Cmd+H", SDLK_h, KMOD_LGUI},
+      {"Cmd+S", 's', kGui},
+      {"Cmd+Q", 'q', kGui},
+      {"Cmd+W", 'w', kGui},
+      {"Cmd+,", ',', kGui},
+      {"Cmd+M", 'm', kGui},
+      {"Ctrl+Cmd+F", 'f', static_cast<Uint16>(kGui | kCtrl)},
+      {"Opt+Cmd+H", 'h', static_cast<Uint16>(kGui | kAlt)},
+      {"Cmd+H", 'h', kGui},
   };
   for (const SdlProbe& probe : sdl_probes) {
     SDL_Event ev{};
-    ev.type = SDL_KEYDOWN;
+    ev.type = yaze::platform::kEventKeyDown;
+#ifdef YAZE_USE_SDL3
+    ev.key.key = probe.sym;
+    ev.key.mod = probe.mod;
+    if (detached_window) {
+      ev.key.windowID = SDL_GetWindowID(SDL_GetKeyboardFocus());
+    }
+#else
     ev.key.keysym.sym = probe.sym;
     ev.key.keysym.mod = probe.mod;
+#endif
     const int keep = YazeNativeMenuSdlFilter(nullptr, &ev);
     std::fprintf(out, "selfcheck sdlfilter %s keep=%d\n", probe.label, keep);
   }
-#endif
   std::fclose(out);
 }
+
+#if defined(YAZE_ENABLE_IMGUI_TEST_ENGINE) && YAZE_ENABLE_IMGUI_TEST_ENGINE
+// The private acceptance driver can exercise these real NSMenu items from
+// its own Space. No keyboard events are injected into the user's active app.
+void PollNativeMenuTestActions() {
+  const char* path = std::getenv("YAZE_NATIVE_MENU_TEST_DIR");
+  if (path == nullptr || path[0] == '\0') {
+    return;
+  }
+  struct Probe {
+    const char* stem;
+    NSString* menu;
+    NSString* item;
+  };
+  const Probe probes[] = {
+      {"native-menu-view", @"View", @"Proposal Workbench"},
+      {"native-menu-edit", @"Edit", @"Zelda Menu Editor"},
+      {"native-menu-file", @"File", @"Close ROM"},
+  };
+  for (const auto& probe : probes) {
+    const auto base = std::filesystem::path(path) / probe.stem;
+    auto trigger = base;
+    auto result = base;
+    trigger += ".trigger";
+    result += ".result";
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(trigger, error) || error ||
+        std::filesystem::exists(result, error) || error) {
+      continue;
+    }
+    NSMenu* menu = [[[NSApp mainMenu] itemWithTitle:probe.menu] submenu];
+    NSMenuItem* item = [menu itemWithTitle:probe.item];
+    const bool dispatched = item && [g_menu_controller validateMenuItem:item] &&
+                            [NSApp sendAction:item.action
+                                           to:item.target
+                                         from:item];
+    auto temp = base;
+    temp += ".tmp";
+    std::ofstream out(temp);
+    out << "dispatched=" << dispatched << '\n';
+    out.close();
+    if (out) {
+      std::filesystem::rename(temp, result, error);
+    }
+  }
+}
+#endif
 
 }  // namespace
 
@@ -823,6 +1001,9 @@ extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
   bool late_dump_done = false;
   while (app.IsReady() && app.GetController()->IsActive()) {
     @autoreleasepool {
+#if defined(YAZE_ENABLE_IMGUI_TEST_ENGINE) && YAZE_ENABLE_IMGUI_TEST_ENGINE
+      PollNativeMenuTestActions();
+#endif
       app.Tick();
       if (!late_dump_done &&
           std::chrono::steady_clock::now() - started > std::chrono::seconds(10)) {
@@ -835,6 +1016,9 @@ extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
 #if defined(YAZE_HTTP_API_ENABLED)
   if (api_server) api_server->Stop();
 #endif
+  if (app.IsReady()) {
+    RemoveNativeMenuEventFilter();
+  }
   app.Shutdown();
   return EXIT_SUCCESS;
 }

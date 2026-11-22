@@ -41,6 +41,7 @@ class FakeHost : public NativeMenuHost {
 
   editor::ShortcutManager* shortcut_manager() override { return shortcuts_; }
   bool HasLoadedRom() const override { return rom_loaded; }
+  bool HasActiveProject() const override { return has_project; }
   bool HasCurrentEditor() const override { return has_editor; }
   bool CanUndo() const override { return has_editor; }
   bool CanRedo() const override { return has_editor; }
@@ -66,6 +67,7 @@ class FakeHost : public NativeMenuHost {
   }
 
   bool rom_loaded = false;
+  bool has_project = false;
   bool has_editor = false;
   bool text_input = false;
   std::vector<std::function<void()>> deferred;
@@ -408,20 +410,45 @@ TEST_F(NativeMenuBridgeTest, ValidationTracksRomAndEditorState) {
   EXPECT_FALSE(IsActionEnabled(host, MenuAction::kSave));
   EXPECT_FALSE(IsActionEnabled(host, MenuAction::kSaveAs));
   EXPECT_FALSE(IsActionEnabled(host, MenuAction::kCloseRom));
+  EXPECT_FALSE(IsActionEnabled(host, MenuAction::kOpenMenuTilemap));
+  EXPECT_FALSE(IsActionEnabled(host, MenuAction::kBuildProject));
+  EXPECT_FALSE(IsActionEnabled(host, MenuAction::kRunProject));
   EXPECT_FALSE(IsActionEnabled(host, MenuAction::kUndo));
   EXPECT_FALSE(IsActionEnabled(host, MenuAction::kSelectAll));
   EXPECT_TRUE(IsActionEnabled(host, MenuAction::kOpenRom));
   EXPECT_TRUE(IsActionEnabled(host, MenuAction::kSettings));
+  EXPECT_TRUE(IsActionEnabled(host, MenuAction::kOpenProposalWorkbench));
 
   host.rom_loaded = true;
   host.has_editor = true;
   EXPECT_TRUE(IsActionEnabled(host, MenuAction::kSave));
   EXPECT_TRUE(IsActionEnabled(host, MenuAction::kCloseRom));
+  EXPECT_TRUE(IsActionEnabled(host, MenuAction::kOpenMenuTilemap));
+  EXPECT_FALSE(IsActionEnabled(host, MenuAction::kBuildProject));
   EXPECT_TRUE(IsActionEnabled(host, MenuAction::kUndo));
   EXPECT_TRUE(IsActionEnabled(host, MenuAction::kCopy));
   EXPECT_FALSE(IsActionEnabled(host, MenuAction::kSelectAll));
   host.text_input = true;
   EXPECT_TRUE(IsActionEnabled(host, MenuAction::kSelectAll));
+  host.has_project = true;
+  EXPECT_TRUE(IsActionEnabled(host, MenuAction::kBuildProject));
+  EXPECT_TRUE(IsActionEnabled(host, MenuAction::kRunProject));
+}
+
+TEST_F(NativeMenuBridgeTest, DetachedCloseChordBelongsToAppKit) {
+  const KeyChord chord{.key = 'w', .command = true};
+  EXPECT_EQ(ResolveItem(&shortcuts_, MenuAction::kCloseRom).owner,
+            ChordOwner::kImGui);
+  EXPECT_FALSE(ShouldMenuPerformKeyEquivalent(&shortcuts_, chord));
+
+  const auto detached = ResolveItem(&shortcuts_, MenuAction::kCloseRom, true);
+  EXPECT_EQ(detached.chord, chord);
+  EXPECT_EQ(detached.owner, ChordOwner::kNative);
+  EXPECT_EQ(detached.dispatch, Dispatch::kCocoa);
+  EXPECT_TRUE(IsNativeOwnedChord(&shortcuts_, chord, true));
+  EXPECT_TRUE(ShouldMenuPerformKeyEquivalent(&shortcuts_, chord, true));
+  EXPECT_FALSE(ShouldMenuPerformKeyEquivalent(
+      &shortcuts_, KeyChord{.key = 's', .command = true}, true));
 }
 
 TEST(NativeMenuRecentTest, LabelsUseFileName) {

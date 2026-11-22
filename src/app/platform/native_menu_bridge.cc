@@ -133,6 +133,10 @@ const std::vector<ActionSpec>& ActionSpecs() {
      Dispatch::kShortcut, Dispatch::kHost, false},
     {MenuAction::kSaveAs, "Save As\xE2\x80\xA6", "Save As", CmdShift('s'),
      Dispatch::kShortcut, Dispatch::kHost, false},
+    {MenuAction::kBuildProject, "Build Project", nullptr, kNoChord,
+     Dispatch::kHost, Dispatch::kHost, false},
+    {MenuAction::kRunProject, "Run Project Output", nullptr, kNoChord,
+     Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kCloseRom, "Close ROM", "Close ROM", Cmd('w'),
      Dispatch::kShortcut, Dispatch::kHost, false},
     // Edit
@@ -150,9 +154,13 @@ const std::vector<ActionSpec>& ActionSpecs() {
      Dispatch::kTextOrShortcut, Dispatch::kTextOrShortcut, true},
     {MenuAction::kSelectAll, "Select All", nullptr, Cmd('a'),
      Dispatch::kTextOrShortcut, Dispatch::kTextOrShortcut, true},
+    {MenuAction::kOpenMenuTilemap, "Zelda Menu Editor", nullptr, kNoChord,
+     Dispatch::kHost, Dispatch::kHost, false},
     // View
     {MenuAction::kToggleSidebar, "Toggle Sidebar", "view.toggle_activity_bar",
      kNoChord, Dispatch::kShortcut, Dispatch::kHost, false},
+    {MenuAction::kOpenProposalWorkbench, "Proposal Workbench", nullptr,
+     kNoChord, Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kToggleFullScreen, "Enter Full Screen", nullptr, CmdCtrl('f'),
      Dispatch::kCocoa, Dispatch::kCocoa, false},
     // Window
@@ -218,7 +226,10 @@ ImGuiKey ImGuiKeyFromChordKey(char key) {
 }
 
 ResolvedItem ResolveItem(const editor::ShortcutManager* shortcuts,
-                         MenuAction action) {
+                         MenuAction action, bool detached_window) {
+  if (detached_window && action == MenuAction::kCloseRom) {
+    return {Cmd('w'), ChordOwner::kNative, Dispatch::kCocoa};
+  }
   ResolvedItem result;
   const ActionSpec* spec = FindSpec(action);
   if (spec == nullptr) {
@@ -257,7 +268,7 @@ ResolvedItem ResolveItem(const editor::ShortcutManager* shortcuts,
 }
 
 bool IsNativeOwnedChord(const editor::ShortcutManager* shortcuts,
-                        const KeyChord& chord) {
+                        const KeyChord& chord, bool detached_window) {
   if (!chord.valid()) {
     return false;
   }
@@ -266,7 +277,8 @@ bool IsNativeOwnedChord(const editor::ShortcutManager* shortcuts,
       // Fast path: native ownership only ever comes from a default chord.
       continue;
     }
-    const ResolvedItem item = ResolveItem(shortcuts, spec.action);
+    const ResolvedItem item =
+        ResolveItem(shortcuts, spec.action, detached_window);
     if (item.owner == ChordOwner::kNative && item.chord == chord) {
       return true;
     }
@@ -275,19 +287,21 @@ bool IsNativeOwnedChord(const editor::ShortcutManager* shortcuts,
 }
 
 bool ShouldMenuPerformKeyEquivalent(const editor::ShortcutManager* shortcuts,
-                                    const KeyChord& chord) {
+                                    const KeyChord& chord,
+                                    bool detached_window) {
   if (!chord.valid()) {
     // Function keys, arrows, etc. never map to a ShortcutManager chord here.
     return true;
   }
-  if (IsNativeOwnedChord(shortcuts, chord)) {
+  if (IsNativeOwnedChord(shortcuts, chord, detached_window)) {
     return true;
   }
   if (ExactShortcutConflict(shortcuts, chord)) {
     return false;
   }
   for (const auto& spec : ActionSpecs()) {
-    const ResolvedItem item = ResolveItem(shortcuts, spec.action);
+    const ResolvedItem item =
+        ResolveItem(shortcuts, spec.action, detached_window);
     if (item.owner == ChordOwner::kImGui && item.chord == chord) {
       return false;
     }
@@ -300,7 +314,11 @@ bool IsActionEnabled(NativeMenuHost& host, MenuAction action) {
     case MenuAction::kSave:
     case MenuAction::kSaveAs:
     case MenuAction::kCloseRom:
+    case MenuAction::kOpenMenuTilemap:
       return host.HasLoadedRom();
+    case MenuAction::kBuildProject:
+    case MenuAction::kRunProject:
+      return host.HasActiveProject();
     case MenuAction::kUndo:
       return host.HasCurrentEditor() && host.CanUndo();
     case MenuAction::kRedo:
