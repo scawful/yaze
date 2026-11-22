@@ -6,6 +6,10 @@ set(
   zelda3/atlas/dungeon_atlas.cc
   zelda3/atlas/dungeon_door_edges.cc
   zelda3/common.cc
+  zelda3/cutscene/attract_scene.cc
+  zelda3/cutscene/attract_scene_compile.cc
+  zelda3/cutscene/attract_scene_edit.cc
+  zelda3/cutscene/attract_scene_import.cc
   zelda3/cutscene/cutscene_shot.cc
   zelda3/dungeon/chest_edit.cc
   zelda3/dungeon/custom_collision.cc
