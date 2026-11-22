@@ -165,6 +165,76 @@ TEST(DungeonRenderServiceTest, ValidScaleStillRequiresLoadedRom) {
   }
 }
 
+TEST(DungeonRenderServiceTest,
+     RejectsInvalidAnimatedFramesBeforeRoomLoading) {
+  app::service::RenderService service(nullptr, nullptr);
+  for (int frame : {-1, 3, 99}) {
+    SCOPED_TRACE(frame);
+    app::service::RenderRequest request;
+    request.animated_frame = frame;
+    EXPECT_TRUE(
+        absl::IsInvalidArgument(service.RenderDungeonRoom(request).status()));
+  }
+}
+
+TEST(DungeonRenderServiceTest, RejectsOutOfRangeAnimatedSheetOverride) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  zelda3::GameData game_data;
+  game_data.graphics_buffer.assign(223 * 4096, 0);
+  app::service::RenderService service(&rom, &game_data);
+
+  app::service::RenderRequest request;
+  request.room_id = 0;
+  request.animated_sheet = 0xFE;
+  const auto status = service.RenderDungeonRoom(request).status();
+  EXPECT_TRUE(absl::IsOutOfRange(status)) << status;
+}
+
+TEST(DungeonRenderCommandsValidationTest,
+     ValidatesAnimatedSheetAndFrameFlagsAndSchema) {
+  handlers::DungeonRenderCommandHandler handler;
+  const auto schema =
+      UsageParametersToJsonSchema(ParseUsageParameters(handler.GetUsage()));
+  ASSERT_TRUE(schema["properties"].contains("animated-sheet"));
+  ASSERT_TRUE(schema["properties"].contains("animated-frame"));
+  EXPECT_EQ(schema["properties"]["animated-frame"]["enum"],
+            nlohmann::ordered_json({"0", "1", "2"}));
+
+  for (const std::vector<std::string>& valid_args : {
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-sheet=0x5D"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-sheet=5D",
+                                    "--animated-frame=2"},
+           std::vector<std::string>{"--room=0x73", "--output=out.png",
+                                    "--animated-frame=0"},
+       }) {
+    resources::ArgumentParser parser(valid_args);
+    EXPECT_TRUE(handler.ValidateArgs(parser).ok());
+  }
+
+  for (const std::vector<std::string>& invalid_args : {
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-sheet"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-sheet=0x100"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-sheet=xyz"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-frame"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-frame=-1"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-frame=3"},
+           std::vector<std::string>{"--room=0x53", "--output=out.png",
+                                    "--animated-frame=abc"},
+       }) {
+    resources::ArgumentParser parser(invalid_args);
+    EXPECT_FALSE(handler.ValidateArgs(parser).ok());
+  }
+}
+
 #ifndef YAZE_CLI_HAS_PNG
 TEST(DungeonRenderServiceTest, MissingPngEncoderNeverReturnsRawRgbaAsPng) {
   Rom rom;
@@ -1658,6 +1728,56 @@ TEST(DungeonRenderWallKitTest,
   // Scoped admission restores prior manager count on exit.
   EXPECT_EQ(zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(0x32),
             11);
+}
+
+TEST(DungeonRenderAnimatedSheetTest,
+     RenderServiceReportsAndOverridesAnimatedSheetAndFrame) {
+  auto bytes = zelda3::test::CompiledWallProfileRom();
+  constexpr size_t kOperandPc = 0x10275;  // LDA.l operand at USDASM $028275.
+  constexpr size_t kTablePc = 0x180000;
+  const uint32_t table_snes = PcToSnes(kTablePc);
+  for (int byte = 0; byte < 3; ++byte) {
+    bytes[kOperandPc + byte] = static_cast<uint8_t>(table_snes >> (byte * 8));
+  }
+  bytes[kTablePc + 0] = 0x5F;
+  for (uint16_t i = 0; i < 20; ++i) {
+    const uint16_t word =
+        static_cast<uint16_t>(i * zelda3::kDungeonPaletteBytes);
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2] = word & 0xFF;
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2 + 1] = (word >> 8) & 0xFF;
+  }
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  auto data = std::make_unique<zelda3::GameData>();
+  data->graphics_buffer.assign(256 * 4096, 0);
+  data->gfx_sheet_table.count = 255;
+  for (int i = 0; i < 20; ++i) {
+    gfx::SnesPalette pal;
+    for (int c = 0; c < 90; ++c) {
+      pal.AddColor(
+          gfx::SnesColor(static_cast<uint16_t>((i * 29 + c) & 0x7FFF)));
+    }
+    data->palette_groups.dungeon_main.AddPalette(pal);
+  }
+  data->paletteset_ids[0] = {0x02, 0, 0, 0};
+
+  app::service::RenderService service(&rom, data.get());
+  app::service::RenderRequest table_req;
+  table_req.room_id = 0xBC;
+  auto table_res = service.RenderDungeonRoom(table_req);
+  ASSERT_TRUE(table_res.ok()) << table_res.status();
+  EXPECT_EQ(table_res->resolved_animated_sheet, 0x5F);
+  EXPECT_EQ(table_res->animated_frame, 0);
+
+  app::service::RenderRequest override_req;
+  override_req.room_id = 0xBC;
+  override_req.animated_sheet = 0x5D;
+  override_req.animated_frame = 2;
+  auto override_res = service.RenderDungeonRoom(override_req);
+  ASSERT_TRUE(override_res.ok()) << override_res.status();
+  EXPECT_EQ(override_res->resolved_animated_sheet, 0x5D);
+  EXPECT_EQ(override_res->animated_frame, 2);
 }
 #endif
 

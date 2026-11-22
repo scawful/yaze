@@ -176,6 +176,11 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   if (const auto status = ValidateRenderScale(req.scale); !status.ok()) {
     return status;
   }
+  if (req.animated_frame < 0 || req.animated_frame >= 3) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Invalid animated_frame %d (expected 0, 1, or 2)",
+        req.animated_frame));
+  }
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
@@ -186,6 +191,16 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   if (req.room_id < 0 || req.room_id >= room_count) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Invalid room_id 0x%02X", req.room_id));
+  }
+  if (req.animated_sheet.has_value() &&
+      req.sheet_overrides.count(*req.animated_sheet) == 0 &&
+      game_data_
+          ->GraphicsSheetPixels(*req.animated_sheet,
+                                zelda3::GfxSheetWindowWorld::kDungeon)
+          .empty()) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Animated graphics sheet 0x%02X is outside the loaded graphics table",
+        *req.animated_sheet));
   }
 
   std::lock_guard<std::mutex> lock(mu_);
@@ -249,6 +264,10 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   if (entrance_blockset.has_value()) {
     room.SetRenderEntranceBlockset(*entrance_blockset);
   }
+  room.SetAnimatedFrame(req.animated_frame);
+  if (req.animated_sheet.has_value()) {
+    room.SetRenderAnimatedSheet(*req.animated_sheet);
+  }
   if (!req.sheet_overrides.empty()) {
     room.SetGraphicsSheetOverrides(req.sheet_overrides);
   }
@@ -302,6 +321,11 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   result.main_blockset = room.resolved_main_blockset();
   result.effective_blockset = room.EffectiveBlockset();
   result.resolved_palette_id = room.ResolveDungeonPaletteId();
+  if (const auto animated_sheet = room.resolved_animated_sheet();
+      animated_sheet.has_value()) {
+    result.resolved_animated_sheet = *animated_sheet;
+  }
+  result.animated_frame = req.animated_frame;
   result.wall_kit_profile = room.compiled_wall_profile();
   const auto blocks = room.blocks();
   std::copy_n(blocks.begin(), result.graphics_sheets.size(),

@@ -101,6 +101,11 @@ struct RenderRequest {
   // Actual entrance whose main graphics remain inherited while moving to
   // another room. Preview only; mutually exclusive with entrance_id.
   std::optional<int> graphics_entrance_id;
+  // Optional animated graphics sheet ID override for VRAM tiles $1B0-$1BF.
+  // Preview only; does not modify the ROM animated sheet lookup table.
+  std::optional<uint8_t> animated_sheet;
+  // Animated tile frame index [0, 2] matching the 3-frame hardware cycle.
+  int animated_frame = 0;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,
@@ -115,6 +120,8 @@ struct RenderResult {
   int main_blockset = -1;
   int effective_blockset = -1;
   int resolved_palette_id = -1;
+  int resolved_animated_sheet = -1;
+  int animated_frame = 0;
   std::array<uint16_t, 8> graphics_sheets{};
   std::optional<zelda3::WallKitRoomProfile> wall_kit_profile;
   // Objects in project-defined slots drawn without project data.

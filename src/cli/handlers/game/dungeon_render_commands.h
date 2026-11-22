@@ -14,6 +14,7 @@ namespace handlers {
 //           [--overlays=collision,track,sprites,sprite-labels,objects,grid,
 //                       camera,tiletype,items,all]
 //           [--scale=<float>] [--entrance=<hex_id>|--graphics-entrance=<hex_id>]
+//           [--animated-sheet=<hex>] [--animated-frame=<0|1|2>]
 //           [--project-context=<project.yaze>]
 //           [--compiled-build-receipt=<build.json>]
 //           [--object-plan=<plan.json>] [--manifest=<manifest.json>]
@@ -41,6 +42,7 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
            "camera,tiletype,items,all] "
            "[--scale=<float>] "
            "[--entrance=<hex_id>|--graphics-entrance=<hex_id>] "
+           "[--animated-sheet=<hex>] [--animated-frame=<0|1|2>] "
            "[--project-context=<project.yaze>] "
            "[--compiled-build-receipt=<build.json>] "
            "[--object-plan=<plan.json>] [--manifest=<manifest.json>]";
@@ -67,6 +69,13 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
         {"graphics-entrance",
          "Preview graphics inherited from an actual regular entrance; mutually "
          "exclusive with entrance",
+         ""},
+        {"animated-sheet",
+         "Preview an alternate animated graphics sheet (hex byte) in VRAM "
+         "tiles $1B0-$1BF without mutating the ROM",
+         ""},
+        {"animated-frame",
+         "Animated tile frame index (0, 1, or 2; default 0)",
          ""},
         {"project-context",
          "Project file supplying custom objects such as Oracle rails; place "

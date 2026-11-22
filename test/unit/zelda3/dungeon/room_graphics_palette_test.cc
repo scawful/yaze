@@ -741,6 +741,57 @@ TEST(RoomGraphicsPaletteTest,
   }
   EXPECT_EQ(pixels[0x1B0 * 64 - 1], 1);
   EXPECT_EQ(pixels[0x1D0 * 64], 1);
+  EXPECT_EQ(room.resolved_animated_sheet(), 95);
+}
+
+TEST(RoomGraphicsPaletteTest, AnimatedGraphicsOverrideAndFrameSelection) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  constexpr int kOperandPc = 0x10275;  // LDA.l operand at USDASM $028275.
+  constexpr int kRelocatedTablePc = 0x180000;
+  const uint32_t table_snes = PcToSnes(kRelocatedTablePc);
+  for (int byte = 0; byte < 3; ++byte) {
+    rom.mutable_data()[kOperandPc + byte] = table_snes >> (byte * 8);
+  }
+  rom.mutable_data()[kRelocatedTablePc + 7] = 0x5F;
+  const auto original_rom = rom.vector();
+
+  GameData game_data;
+  game_data.graphics_buffer.assign(223 * 4096, 1);
+  // Populate 3 distinct 1024-byte frames on common sheet $5C, table sheet $5F,
+  // and preview override sheet $5D.
+  for (int frame = 0; frame < 3; ++frame) {
+    std::fill_n(game_data.graphics_buffer.begin() + 0x5C * 4096 + frame * 1024,
+                1024, static_cast<uint8_t>(2 + frame));
+    std::fill_n(game_data.graphics_buffer.begin() + 0x5D * 4096 + frame * 1024,
+                1024, static_cast<uint8_t>(10 + frame));
+    std::fill_n(game_data.graphics_buffer.begin() + 0x5F * 4096 + frame * 1024,
+                1024, static_cast<uint8_t>(20 + frame));
+  }
+
+  Room room(0, &rom, &game_data);
+  room.SetRenderAnimatedSheet(0x5D);
+  room.SetAnimatedFrame(2);
+  room.LoadRoomGraphics(/*entrance_blockset=*/7);
+  room.CopyRoomGraphicsToBuffer();
+
+  EXPECT_EQ(room.resolved_animated_sheet(), 0x5D);
+  EXPECT_EQ(room.animated_frame(), 2);
+  const auto& pixels = room.get_gfx_buffer();
+  EXPECT_EQ(pixels[0x1B0 * 64], 12);
+  EXPECT_EQ(pixels[0x1B0 * 64 + 1023], 12);
+  EXPECT_EQ(pixels[0x1C0 * 64], 4);
+  EXPECT_EQ(pixels[0x1C0 * 64 + 1023], 4);
+  EXPECT_EQ(rom.vector(), original_rom);
+
+  // Clearing the override falls back to the ROM animated table ($5F) on the
+  // requested frame.
+  room.SetRenderAnimatedSheet(std::nullopt);
+  room.SetAnimatedFrame(1);
+  room.CopyRoomGraphicsToBuffer();
+  EXPECT_EQ(room.resolved_animated_sheet(), 0x5F);
+  EXPECT_EQ(room.get_gfx_buffer()[0x1B0 * 64], 21);
+  EXPECT_EQ(room.get_gfx_buffer()[0x1C0 * 64], 3);
 }
 
 TEST(RoomGraphicsPaletteTest,
@@ -768,6 +819,7 @@ TEST(RoomGraphicsPaletteTest,
     const auto& pixels = room.get_gfx_buffer();
     EXPECT_EQ(pixels[0x1B0 * 64], 1);
     EXPECT_EQ(pixels[0x1C0 * 64], 2);
+    EXPECT_FALSE(room.resolved_animated_sheet().has_value());
   }
 }
 

@@ -2143,12 +2143,13 @@ void Room::RenderObjectsToBackground() {
 // Room rendering no longer depends on Arena graphics sheets
 
 void Room::LoadAnimatedGraphics() {
+  resolved_animated_sheet_.reset();
   if (!rom_ || !rom_->is_loaded() || !game_data_) {
     return;
   }
   constexpr size_t kFrameBytes = 1024;
   // The runtime cycles three frames ($008703-$00870B); the current editor
-  // preview uses frame zero.
+  // preview defaults to frame zero unless overridden.
   if (animated_frame_ < 0 || animated_frame_ >= 3) {
     return;
   }
@@ -2173,6 +2174,12 @@ void Room::LoadAnimatedGraphics() {
   // Keep decoded pixels in the left half of each tile's palette.
   copy_frame(0x5C, 0x1C0 * 64);
 
+  if (render_animated_sheet_.has_value()) {
+    resolved_animated_sheet_ = *render_animated_sheet_;
+    copy_frame(*render_animated_sheet_, 0x1B0 * 64);
+    return;
+  }
+
   // gfx_animated_pointer is the PC offset of the LDA.l operand at $028275,
   // not the table address. Follow its 24-bit pointer so relocated hack tables
   // work too. The runtime indexes AnimatedTileSheets with $0AA1 (main group).
@@ -2189,6 +2196,7 @@ void Room::LoadAnimatedGraphics() {
                                                : blockset_);
   const auto sheet = rom_->ReadByte(SnesToPc(*table_snes) + main_group);
   if (sheet.ok()) {
+    resolved_animated_sheet_ = *sheet;
     copy_frame(*sheet, 0x1B0 * 64);
   }
 }

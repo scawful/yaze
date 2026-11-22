@@ -839,6 +839,7 @@ class Room {
     if (blockset_ != bs) {
       blockset_ = bs;
       resolved_main_blockset_ = 0xFF;
+      resolved_animated_sheet_.reset();
       compiled_wall_profile_loaded_ = false;
       MarkHeaderDirty();
       MarkGraphicsDirty();
@@ -855,6 +856,20 @@ class Room {
     if (render_entrance_blockset_ != entrance_blockset) {
       render_entrance_blockset_ = entrance_blockset;
       resolved_main_blockset_ = 0xFF;
+      resolved_animated_sheet_.reset();
+      MarkGraphicsDirty();
+    }
+  }
+  void SetRenderAnimatedSheet(std::optional<uint8_t> animated_sheet) {
+    if (render_animated_sheet_ != animated_sheet) {
+      render_animated_sheet_ = animated_sheet;
+      resolved_animated_sheet_.reset();
+      MarkGraphicsDirty();
+    }
+  }
+  void SetAnimatedFrame(int frame) {
+    if (animated_frame_ != frame) {
+      animated_frame_ = frame;
       MarkGraphicsDirty();
     }
   }
@@ -1094,6 +1109,13 @@ class Room {
   uint8_t EffectiveBlockset() const;
   uint8_t render_entrance_blockset() const { return render_entrance_blockset_; }
   uint8_t resolved_main_blockset() const { return resolved_main_blockset_; }
+  std::optional<uint8_t> render_animated_sheet() const {
+    return render_animated_sheet_;
+  }
+  std::optional<uint8_t> resolved_animated_sheet() const {
+    return resolved_animated_sheet_;
+  }
+  int animated_frame() const { return animated_frame_; }
   uint8_t spriteset() const { return spriteset_; }
   uint8_t palette() const { return palette_; }
 
@@ -1372,6 +1394,8 @@ class Room {
   std::optional<CompiledWallProfile> compiled_wall_profile_;
   absl::Status compiled_wall_profile_status_;
   uint8_t resolved_main_blockset_ = 0xFF;
+  std::optional<uint8_t> render_animated_sheet_;
+  std::optional<uint8_t> resolved_animated_sheet_;
   uint8_t spriteset_ = 0;
   uint8_t palette_ = 0;
   uint8_t layout_id_ = 0;

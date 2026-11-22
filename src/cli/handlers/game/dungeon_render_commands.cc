@@ -1,5 +1,6 @@
 #include "cli/handlers/game/dungeon_render_commands.h"
 
+#include <cstdint>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -57,6 +58,40 @@ absl::StatusOr<std::optional<int>> ParseOptionalEntranceId(
     return absl::OutOfRangeError("Regular dungeon entrance ID is out of range");
   }
   return std::optional<int>(entrance_id);
+}
+
+absl::StatusOr<std::optional<uint8_t>> ParseOptionalAnimatedSheet(
+    const resources::ArgumentParser& parser) {
+  if (!parser.GetString("animated-sheet").has_value()) {
+    if (parser.HasFlag("animated-sheet")) {
+      return absl::InvalidArgumentError(
+          "--animated-sheet requires a hexadecimal sheet ID (0x00-0xFF)");
+    }
+    return std::optional<uint8_t>();
+  }
+  ASSIGN_OR_RETURN(const int sheet_id, parser.GetHex("animated-sheet"));
+  if (sheet_id < 0 || sheet_id > 0xFF) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Animated graphics sheet 0x%X is out of range (0x00-0xFF)", sheet_id));
+  }
+  return std::optional<uint8_t>(static_cast<uint8_t>(sheet_id));
+}
+
+absl::StatusOr<int> ParseOptionalAnimatedFrame(
+    const resources::ArgumentParser& parser) {
+  if (!parser.GetString("animated-frame").has_value()) {
+    if (parser.HasFlag("animated-frame")) {
+      return absl::InvalidArgumentError(
+          "--animated-frame requires an integer frame index (0, 1, or 2)");
+    }
+    return 0;
+  }
+  ASSIGN_OR_RETURN(const int frame, parser.GetInt("animated-frame"));
+  if (frame < 0 || frame >= 3) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Invalid --animated-frame value %d (expected 0, 1, or 2)", frame));
+  }
+  return frame;
 }
 
 // Parse overlays from a comma-separated string into RenderOverlay flags.
@@ -167,7 +202,9 @@ absl::Status DungeonRenderCommandHandler::ValidateArgs(
         "--entrance and --graphics-entrance are mutually exclusive");
   }
   RETURN_IF_ERROR(ParseOptionalEntranceId(parser).status());
-  return ParseOptionalEntranceId(parser, "graphics-entrance").status();
+  RETURN_IF_ERROR(ParseOptionalEntranceId(parser, "graphics-entrance").status());
+  RETURN_IF_ERROR(ParseOptionalAnimatedSheet(parser).status());
+  return ParseOptionalAnimatedFrame(parser).status();
 }
 
 absl::Status DungeonRenderCommandHandler::Execute(
@@ -249,6 +286,10 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   ASSIGN_OR_RETURN(
       const auto parsed_graphics_entrance_id,
       ParseOptionalEntranceId(parser, "graphics-entrance", entrance_count));
+  ASSIGN_OR_RETURN(const auto parsed_animated_sheet,
+                   ParseOptionalAnimatedSheet(parser));
+  ASSIGN_OR_RETURN(const int parsed_animated_frame,
+                   ParseOptionalAnimatedFrame(parser));
 
   // Load GameData (palette groups, tileset tables). Sheet pixels always come
   // from the loaded ROM; the project's graphics source is never selected here.
@@ -300,6 +341,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   req.scale = scale;
   req.entrance_id = parsed_entrance_id;
   req.graphics_entrance_id = parsed_graphics_entrance_id;
+  req.animated_sheet = parsed_animated_sheet;
+  req.animated_frame = parsed_animated_frame;
 
   auto result_or = render_service.RenderDungeonRoom(req);
   if (!result_or.ok())
@@ -369,6 +412,13 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     formatter.EndObject();
   }
   formatter.AddHexField("main_blockset", result.main_blockset, 2);
+  if (result.resolved_animated_sheet >= 0) {
+    formatter.AddHexField("animated_sheet", result.resolved_animated_sheet, 2);
+  }
+  formatter.AddField("animated_frame", result.animated_frame);
+  if (req.animated_sheet.has_value()) {
+    formatter.AddField("animated_sheet_override", true);
+  }
   if (result.wall_kit_profile.has_value()) {
     const auto& wall_kit = *result.wall_kit_profile;
     formatter.BeginObject("wall_kit_profile");
