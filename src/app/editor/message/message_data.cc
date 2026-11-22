@@ -12,6 +12,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "core/rom_settings.h"
+#include "rom/lyra_layout_descriptor.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"
 #include "rom/write_fence.h"
@@ -1525,6 +1526,22 @@ absl::Status ApplyVanillaMessageSavePlan(Rom* rom,
     }
     RETURN_IF_ERROR(
         fence.Allow(write.start(), write.end(), "VanillaMessageBank"));
+  }
+
+  // Native layouts refuse generic writes; their commit checks every changed
+  // byte against these ranges and the native overworld storage.
+  if (rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+    const auto baseline = rom->vector();
+    auto candidate = baseline;
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    for (const VanillaMessageWrite& write : plan.writes()) {
+      std::copy(write.bytes().begin(), write.bytes().end(),
+                candidate.begin() + write.start());
+      ranges.emplace_back(static_cast<uint32_t>(write.start()),
+                          static_cast<uint32_t>(write.end()));
+    }
+    return rom->CommitNativeNonOverworldImage(baseline, std::move(candidate),
+                                              ranges);
   }
 
   ScopedRomTransaction transaction(*rom);
