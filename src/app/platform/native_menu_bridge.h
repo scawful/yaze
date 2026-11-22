@@ -52,6 +52,7 @@ enum class MenuAction : int {
   kOpenProject,
   kSave,
   kSaveAs,
+  kProjectManagement,
   kBuildProject,
   kRunProject,
   kCloseRom,
@@ -62,14 +63,20 @@ enum class MenuAction : int {
   kCopy,
   kPaste,
   kSelectAll,
+  kFind,
   kOpenMenuTilemap,
   // View
   kToggleSidebar,
+  kToggleSidePanel,
+  kToggleRightSidebar,
+  kSwitchEditor,
   kOpenProposalWorkbench,
   kToggleFullScreen,
   // Window
   kMinimize,
   kZoom,
+  kShowMainWindow,
+  kFindWindow,
   kBringAllToFront,
   // Help
   kKeyboardShortcuts,
@@ -166,6 +173,11 @@ class NativeMenuHost {
   virtual bool HasCurrentEditor() const = 0;
   virtual bool CanUndo() const = 0;
   virtual bool CanRedo() const = 0;
+  virtual bool CanFind() const = 0;
+  virtual bool CanShowMainWindow() const = 0;
+  virtual bool IsActivityBarVisible() const = 0;
+  virtual bool IsSidePanelExpanded() const = 0;
+  virtual bool IsRightSidebarExpanded() const = 0;
   virtual bool WantsTextInput() const = 0;
   // Run `action` at the start of the next ImGui frame (EditorManager's
   // deferred-action queue), where ShortcutManager callbacks normally run.
@@ -179,6 +191,7 @@ class NativeMenuHost {
 };
 
 bool IsActionEnabled(NativeMenuHost& host, MenuAction action);
+bool IsActionChecked(const NativeMenuHost& host, MenuAction action);
 
 // Perform a menu click. Returns false when the action is a Cocoa selector the
 // caller must route through the responder chain itself.

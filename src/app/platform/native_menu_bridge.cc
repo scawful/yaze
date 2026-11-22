@@ -133,6 +133,8 @@ const std::vector<ActionSpec>& ActionSpecs() {
      Dispatch::kShortcut, Dispatch::kHost, false},
     {MenuAction::kSaveAs, "Save As\xE2\x80\xA6", "Save As", CmdShift('s'),
      Dispatch::kShortcut, Dispatch::kHost, false},
+    {MenuAction::kProjectManagement, "Project Management\xE2\x80\xA6", nullptr,
+     kNoChord, Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kBuildProject, "Build Project", nullptr, kNoChord,
      Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kRunProject, "Run Project Output", nullptr, kNoChord,
@@ -154,10 +156,19 @@ const std::vector<ActionSpec>& ActionSpecs() {
      Dispatch::kTextOrShortcut, Dispatch::kTextOrShortcut, true},
     {MenuAction::kSelectAll, "Select All", nullptr, Cmd('a'),
      Dispatch::kTextOrShortcut, Dispatch::kTextOrShortcut, true},
+    {MenuAction::kFind, "Find", "Find", Cmd('f'),
+     Dispatch::kShortcut, Dispatch::kHost, false},
     {MenuAction::kOpenMenuTilemap, "Zelda Menu Editor", nullptr, kNoChord,
      Dispatch::kHost, Dispatch::kHost, false},
     // View
-    {MenuAction::kToggleSidebar, "Toggle Sidebar", "view.toggle_activity_bar",
+    {MenuAction::kToggleSidebar, "Show Activity Bar",
+     "view.toggle_activity_bar", kNoChord, Dispatch::kShortcut, Dispatch::kHost,
+     false},
+    {MenuAction::kToggleSidePanel, "Show Side Panel", "view.toggle_side_panel",
+     kNoChord, Dispatch::kShortcut, Dispatch::kHost, false},
+    {MenuAction::kToggleRightSidebar, "Show Right Sidebar", nullptr, kNoChord,
+     Dispatch::kHost, Dispatch::kHost, false},
+    {MenuAction::kSwitchEditor, "Switch Editor\xE2\x80\xA6", "Editor Selection",
      kNoChord, Dispatch::kShortcut, Dispatch::kHost, false},
     {MenuAction::kOpenProposalWorkbench, "Proposal Workbench", nullptr,
      kNoChord, Dispatch::kHost, Dispatch::kHost, false},
@@ -168,6 +179,10 @@ const std::vector<ActionSpec>& ActionSpecs() {
      Dispatch::kCocoa, Dispatch::kCocoa, false},
     {MenuAction::kZoom, "Zoom", nullptr, kNoChord,
      Dispatch::kCocoa, Dispatch::kCocoa, false},
+    {MenuAction::kShowMainWindow, "Show Main Window", nullptr, kNoChord,
+     Dispatch::kHost, Dispatch::kHost, false},
+    {MenuAction::kFindWindow, "Find Window\xE2\x80\xA6", "Window Finder",
+     kNoChord, Dispatch::kShortcut, Dispatch::kHost, false},
     {MenuAction::kBringAllToFront, "Bring All to Front", nullptr, kNoChord,
      Dispatch::kCocoa, Dispatch::kCocoa, false},
     // Help
@@ -315,7 +330,9 @@ bool IsActionEnabled(NativeMenuHost& host, MenuAction action) {
     case MenuAction::kSaveAs:
     case MenuAction::kCloseRom:
     case MenuAction::kOpenMenuTilemap:
+    case MenuAction::kSwitchEditor:
       return host.HasLoadedRom();
+    case MenuAction::kProjectManagement:
     case MenuAction::kBuildProject:
     case MenuAction::kRunProject:
       return host.HasActiveProject();
@@ -329,8 +346,27 @@ bool IsActionEnabled(NativeMenuHost& host, MenuAction action) {
       return host.WantsTextInput() || host.HasCurrentEditor();
     case MenuAction::kSelectAll:
       return host.WantsTextInput();
+    case MenuAction::kFind:
+      return host.CanFind();
+    case MenuAction::kToggleSidePanel:
+      return host.IsActivityBarVisible();
+    case MenuAction::kShowMainWindow:
+      return host.CanShowMainWindow();
     default:
       return true;
+  }
+}
+
+bool IsActionChecked(const NativeMenuHost& host, MenuAction action) {
+  switch (action) {
+    case MenuAction::kToggleSidebar:
+      return host.IsActivityBarVisible();
+    case MenuAction::kToggleSidePanel:
+      return host.IsActivityBarVisible() && host.IsSidePanelExpanded();
+    case MenuAction::kToggleRightSidebar:
+      return host.IsRightSidebarExpanded();
+    default:
+      return false;
   }
 }
 

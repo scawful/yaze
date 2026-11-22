@@ -37,14 +37,7 @@
 
 namespace yaze::editor {
 
-namespace {
-
-// Matches Global Font Scale slider in settings_panel.cc (0.5–2.0).
-constexpr float kUiFontScaleStep = 0.05f;
-constexpr float kUiFontScaleMin = 0.5f;
-constexpr float kUiFontScaleMax = 2.0f;
-
-Editor* EditorForEditShortcut(EditorManager* manager) {
+Editor* ResolveEditTarget(EditorManager* manager) {
   if (!manager) {
     return nullptr;
   }
@@ -77,6 +70,13 @@ Editor* EditorForEditShortcut(EditorManager* manager) {
   }
   return manager->GetCurrentEditor();
 }
+
+namespace {
+
+// Matches Global Font Scale slider in settings_panel.cc (0.5–2.0).
+constexpr float kUiFontScaleStep = 0.05f;
+constexpr float kUiFontScaleMin = 0.5f;
+constexpr float kUiFontScaleMax = 2.0f;
 
 void AdjustUiFontScaleBy(EditorManager* editor_manager, float delta) {
   if (!editor_manager || ImGui::GetIO().WantTextInput) {
@@ -421,7 +421,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Undo", {ImGuiMod_Ctrl, ImGuiKey_Z},
       [editor_manager]() {
-        if (auto* editor = EditorForEditShortcut(editor_manager)) {
+        if (auto* editor = ResolveEditTarget(editor_manager)) {
           editor->Undo();
         }
       },
@@ -430,7 +430,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Redo", {ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_Z},
       [editor_manager]() {
-        if (auto* editor = EditorForEditShortcut(editor_manager)) {
+        if (auto* editor = ResolveEditTarget(editor_manager)) {
           editor->Redo();
         }
       },
@@ -440,7 +440,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Redo (Alt)", {ImGuiMod_Ctrl, ImGuiKey_Y},
       [editor_manager]() {
-        if (auto* editor = EditorForEditShortcut(editor_manager)) {
+        if (auto* editor = ResolveEditTarget(editor_manager)) {
           editor->Redo();
         }
       },
@@ -449,7 +449,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Cut", {ImGuiMod_Ctrl, ImGuiKey_X},
       [editor_manager]() {
-        if (auto* editor = EditorForEditShortcut(editor_manager)) {
+        if (auto* editor = ResolveEditTarget(editor_manager)) {
           editor->Cut();
         }
       },
@@ -458,7 +458,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Copy", {ImGuiMod_Ctrl, ImGuiKey_C},
       [editor_manager]() {
-        if (auto* editor = EditorForEditShortcut(editor_manager)) {
+        if (auto* editor = ResolveEditTarget(editor_manager)) {
           editor->Copy();
         }
       },
@@ -467,7 +467,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Paste", {ImGuiMod_Ctrl, ImGuiKey_V},
       [editor_manager]() {
-        if (auto* editor = EditorForEditShortcut(editor_manager)) {
+        if (auto* editor = ResolveEditTarget(editor_manager)) {
           editor->Paste();
         }
       },
@@ -476,8 +476,9 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Find", {ImGuiMod_Ctrl, ImGuiKey_F},
       [editor_manager]() {
-        if (editor_manager && editor_manager->GetCurrentEditor()) {
-          editor_manager->GetCurrentEditor()->Find();
+        if (auto* editor = ResolveEditTarget(editor_manager);
+            editor && editor->CanFind()) {
+          (void)editor->Find();
         }
       },
       Shortcut::Scope::kEditor);

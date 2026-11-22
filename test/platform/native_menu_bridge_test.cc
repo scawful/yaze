@@ -45,6 +45,13 @@ class FakeHost : public NativeMenuHost {
   bool HasCurrentEditor() const override { return has_editor; }
   bool CanUndo() const override { return has_editor; }
   bool CanRedo() const override { return has_editor; }
+  bool CanFind() const override { return can_find; }
+  bool CanShowMainWindow() const override { return main_window_available; }
+  bool IsActivityBarVisible() const override { return activity_bar_visible; }
+  bool IsSidePanelExpanded() const override { return side_panel_expanded; }
+  bool IsRightSidebarExpanded() const override {
+    return right_sidebar_expanded;
+  }
   bool WantsTextInput() const override { return text_input; }
   void Defer(std::function<void()> action) override {
     deferred.push_back(std::move(action));
@@ -70,6 +77,11 @@ class FakeHost : public NativeMenuHost {
   bool has_project = false;
   bool has_editor = false;
   bool text_input = false;
+  bool can_find = false;
+  bool main_window_available = false;
+  bool activity_bar_visible = false;
+  bool side_panel_expanded = false;
+  bool right_sidebar_expanded = false;
   std::vector<std::function<void()>> deferred;
   std::vector<ImGuiKey> injected;
   std::vector<MenuAction> host_actions;
@@ -333,6 +345,57 @@ TEST_F(NativeMenuBridgeTest, MissingShortcutFallsBackToHostAction) {
   EXPECT_TRUE(PerformAction(host, MenuAction::kQuit));
   ASSERT_EQ(host.host_actions.size(), 1u);
   EXPECT_EQ(host.host_actions[0], MenuAction::kQuit);
+}
+
+TEST_F(NativeMenuBridgeTest, FindMenuUsesTheEditorShortcutOnce) {
+  FakeHost host(&shortcuts_);
+  EXPECT_FALSE(IsActionEnabled(host, MenuAction::kFind));
+  host.can_find = true;
+  EXPECT_TRUE(IsActionEnabled(host, MenuAction::kFind));
+  EXPECT_EQ(ResolveItem(&shortcuts_, MenuAction::kFind, true).owner,
+            ChordOwner::kImGui);
+  EXPECT_FALSE(
+      ShouldMenuPerformKeyEquivalent(&shortcuts_, Chord('f', true), true));
+  EXPECT_TRUE(PerformAction(host, MenuAction::kFind));
+  EXPECT_EQ(find_calls_, 0);
+  host.RunDeferred();
+  EXPECT_EQ(find_calls_, 1);
+  EXPECT_TRUE(host.host_actions.empty());
+}
+
+TEST_F(NativeMenuBridgeTest, SidebarItemsReflectIndependentVisibility) {
+  FakeHost host(&shortcuts_);
+  host.side_panel_expanded = true;
+  EXPECT_FALSE(IsActionEnabled(host, MenuAction::kToggleSidePanel));
+  EXPECT_FALSE(IsActionChecked(host, MenuAction::kToggleSidePanel));
+
+  host.activity_bar_visible = true;
+  EXPECT_TRUE(IsActionEnabled(host, MenuAction::kToggleSidePanel));
+  EXPECT_TRUE(IsActionChecked(host, MenuAction::kToggleSidebar));
+  EXPECT_TRUE(IsActionChecked(host, MenuAction::kToggleSidePanel));
+  EXPECT_FALSE(IsActionChecked(host, MenuAction::kToggleRightSidebar));
+
+  host.side_panel_expanded = false;
+  host.right_sidebar_expanded = true;
+  EXPECT_TRUE(IsActionChecked(host, MenuAction::kToggleSidebar));
+  EXPECT_FALSE(IsActionChecked(host, MenuAction::kToggleSidePanel));
+  EXPECT_TRUE(IsActionChecked(host, MenuAction::kToggleRightSidebar));
+}
+
+TEST_F(NativeMenuBridgeTest, WindowAndProjectActionsUseSharedHost) {
+  FakeHost host(&shortcuts_);
+  EXPECT_FALSE(IsActionEnabled(host, MenuAction::kShowMainWindow));
+  EXPECT_FALSE(IsActionEnabled(host, MenuAction::kProjectManagement));
+
+  host.main_window_available = true;
+  host.has_project = true;
+  EXPECT_TRUE(IsActionEnabled(host, MenuAction::kShowMainWindow));
+  EXPECT_TRUE(IsActionEnabled(host, MenuAction::kProjectManagement));
+  EXPECT_TRUE(PerformAction(host, MenuAction::kShowMainWindow));
+  EXPECT_TRUE(PerformAction(host, MenuAction::kProjectManagement));
+  EXPECT_EQ(host.host_actions,
+            (std::vector<MenuAction>{MenuAction::kShowMainWindow,
+                                     MenuAction::kProjectManagement}));
 }
 
 // One physical ⌘S must produce exactly one save: the native menu declines

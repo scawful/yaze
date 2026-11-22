@@ -12,6 +12,7 @@
 #import "app/editor/shell/feedback/popup_manager.h"
 #import "app/editor/shell/feedback/toast_manager.h"
 #include "absl/strings/str_format.h"
+#import "app/editor/system/commands/shortcut_configurator.h"
 #import "app/editor/system/commands/shortcut_manager.h"
 #import "app/editor/system/workspace/workspace_window_manager.h"
 #import "app/platform/native_menu_bridge.h"
@@ -76,6 +77,17 @@ yaze::editor::EditorManager* CurrentEditorManager() {
   return app.GetController()->editor_manager();
 }
 
+// The key window may be a detached panel. Both SDL backends provide the actual
+// main NSWindow through ImGui's main viewport. Never focus it across Spaces.
+NSWindow* MainWindowOnActiveSpace() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return nil;
+  }
+  NSWindow* window =
+      (__bridge NSWindow*)ImGui::GetMainViewport()->PlatformHandleRaw;
+  return [window isOnActiveSpace] ? window : nil;
+}
+
 // NativeMenuHost over the live EditorManager. Every side effect is queued on
 // EditorManager's deferred-action queue so it runs inside the next ImGui
 // frame, exactly where ShortcutManager callbacks run for keyboard chords.
@@ -103,8 +115,7 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
   }
 
   bool HasCurrentEditor() const override {
-    auto* manager = CurrentEditorManager();
-    return manager != nullptr && manager->GetCurrentEditor() != nullptr;
+    return yaze::editor::ResolveEditTarget(CurrentEditorManager()) != nullptr;
   }
 
   // Not every editor keeps its history in the shared UndoManager (palette and
@@ -114,6 +125,31 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
   // UndoManager description when there is one.
   bool CanUndo() const override { return HasCurrentEditor(); }
   bool CanRedo() const override { return HasCurrentEditor(); }
+
+  bool CanFind() const override {
+    auto* editor = yaze::editor::ResolveEditTarget(CurrentEditorManager());
+    return editor && editor->CanFind();
+  }
+
+  bool CanShowMainWindow() const override {
+    return MainWindowOnActiveSpace() != nil;
+  }
+
+  bool IsActivityBarVisible() const override {
+    auto* manager = CurrentEditorManager();
+    return manager && manager->window_manager().IsSidebarVisible();
+  }
+
+  bool IsSidePanelExpanded() const override {
+    auto* manager = CurrentEditorManager();
+    return manager && manager->window_manager().IsSidebarExpanded();
+  }
+
+  bool IsRightSidebarExpanded() const override {
+    auto* manager = CurrentEditorManager();
+    auto* drawers = manager ? manager->right_drawer_manager() : nullptr;
+    return drawers && drawers->IsDrawerExpanded();
+  }
 
   bool WantsTextInput() const override {
     return ImGui::GetCurrentContext() != nullptr &&
@@ -186,6 +222,10 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
           }
           break;
         }
+        case nm::MenuAction::kProjectManagement:
+          [MainWindowOnActiveSpace() makeKeyAndOrderFront:nil];
+          m->ShowProjectManagement();
+          break;
         case nm::MenuAction::kBuildProject:
           m->QueueBuildCurrentProject();
           break;
@@ -196,17 +236,44 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
           m->CloseCurrentSession();
           break;
         case nm::MenuAction::kUndo:
-          if (auto* editor = m->GetCurrentEditor()) {
+          if (auto* editor = yaze::editor::ResolveEditTarget(m)) {
             (void)editor->Undo();
           }
           break;
         case nm::MenuAction::kRedo:
-          if (auto* editor = m->GetCurrentEditor()) {
+          if (auto* editor = yaze::editor::ResolveEditTarget(m)) {
             (void)editor->Redo();
+          }
+          break;
+        case nm::MenuAction::kFind:
+          if (auto* editor = yaze::editor::ResolveEditTarget(m);
+              editor && editor->CanFind()) {
+            (void)editor->Find();
           }
           break;
         case nm::MenuAction::kToggleSidebar:
           m->window_manager().ToggleSidebarVisibility();
+          break;
+        case nm::MenuAction::kToggleSidePanel:
+          m->window_manager().ToggleSidebarExpanded();
+          break;
+        case nm::MenuAction::kToggleRightSidebar:
+          if (auto* drawers = m->right_drawer_manager()) {
+            drawers->ToggleLastDrawer();
+          }
+          break;
+        case nm::MenuAction::kSwitchEditor:
+          if (auto* ui = m->ui_coordinator()) {
+            ui->ShowEditorSelection();
+          }
+          break;
+        case nm::MenuAction::kShowMainWindow:
+          [MainWindowOnActiveSpace() makeKeyAndOrderFront:nil];
+          break;
+        case nm::MenuAction::kFindWindow:
+          if (auto* ui = m->ui_coordinator()) {
+            ui->ShowPanelFinder();
+          }
           break;
         case nm::MenuAction::kOpenMenuTilemap:
           m->OpenEditorAndPanelsFromFlags("Screen", "screen.menu_tilemap");
@@ -456,18 +523,19 @@ SdlFilterResult YazeNativeMenuSdlFilter(void* userdata, SDL_Event* event) {
     }
     if (action == nm::MenuAction::kUndo || action == nm::MenuAction::kRedo) {
       std::string title = action == nm::MenuAction::kUndo ? "Undo" : "Redo";
-      if (auto* manager = CurrentEditorManager()) {
-        if (auto* editor = manager->GetCurrentEditor()) {
-          const std::string desc = action == nm::MenuAction::kUndo
-                                       ? editor->GetUndoDescription()
-                                       : editor->GetRedoDescription();
-          if (!desc.empty()) {
-            title += " " + desc;
-          }
+      if (auto* editor = yaze::editor::ResolveEditTarget(CurrentEditorManager())) {
+        const std::string desc = action == nm::MenuAction::kUndo
+                                     ? editor->GetUndoDescription()
+                                     : editor->GetRedoDescription();
+        if (!desc.empty()) {
+          title += " " + desc;
         }
       }
       item.title = [NSString stringWithUTF8String:title.c_str()];
     }
+    item.state = nm::IsActionChecked(MenuHost(), action)
+                     ? NSControlStateValueOn
+                     : NSControlStateValueOff;
     return nm::IsActionEnabled(MenuHost(), action) ? YES : NO;
   }
   if (item.action == @selector(openRecentFile:)) {
@@ -639,6 +707,7 @@ void InstallNativeMainMenu() {
   AddActionItem(fileMenu, nm::MenuAction::kSave);
   AddActionItem(fileMenu, nm::MenuAction::kSaveAs);
   [fileMenu addItem:[NSMenuItem separatorItem]];
+  AddActionItem(fileMenu, nm::MenuAction::kProjectManagement);
   AddActionItem(fileMenu, nm::MenuAction::kBuildProject);
   AddActionItem(fileMenu, nm::MenuAction::kRunProject);
   [fileMenu addItem:[NSMenuItem separatorItem]];
@@ -653,10 +722,15 @@ void InstallNativeMainMenu() {
   AddActionItem(editMenu, nm::MenuAction::kPaste);
   AddActionItem(editMenu, nm::MenuAction::kSelectAll);
   [editMenu addItem:[NSMenuItem separatorItem]];
+  AddActionItem(editMenu, nm::MenuAction::kFind);
   AddActionItem(editMenu, nm::MenuAction::kOpenMenuTilemap);
 
   NSMenu* viewMenu = AddTopLevelMenu(mainMenu, @"View");
   AddActionItem(viewMenu, nm::MenuAction::kToggleSidebar);
+  AddActionItem(viewMenu, nm::MenuAction::kToggleSidePanel);
+  AddActionItem(viewMenu, nm::MenuAction::kToggleRightSidebar);
+  [viewMenu addItem:[NSMenuItem separatorItem]];
+  AddActionItem(viewMenu, nm::MenuAction::kSwitchEditor);
   AddActionItem(viewMenu, nm::MenuAction::kOpenProposalWorkbench);
   [viewMenu addItem:[NSMenuItem separatorItem]];
   AddActionItem(viewMenu, nm::MenuAction::kToggleFullScreen);
@@ -665,6 +739,8 @@ void InstallNativeMainMenu() {
   AddActionItem(windowMenu, nm::MenuAction::kMinimize);
   AddActionItem(windowMenu, nm::MenuAction::kZoom);
   [windowMenu addItem:[NSMenuItem separatorItem]];
+  AddActionItem(windowMenu, nm::MenuAction::kShowMainWindow);
+  AddActionItem(windowMenu, nm::MenuAction::kFindWindow);
   AddActionItem(windowMenu, nm::MenuAction::kBringAllToFront);
 
   NSMenu* helpMenu = AddTopLevelMenu(mainMenu, @"Help");
