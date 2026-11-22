@@ -15,6 +15,7 @@ namespace handlers {
 //                       camera,tiletype,items,all]
 //           [--scale=<float>] [--entrance=<hex_id>|--graphics-entrance=<hex_id>]
 //           [--project-context=<project.yaze>]
+//           [--ignore-legacy-tile-patterns]
 //           [--compiled-build-receipt=<build.json>]
 //           [--object-plan=<plan.json>] [--manifest=<manifest.json>]
 // Example: dungeon-render --room=0x056 --entrance=0x79 --output=castle79.png
@@ -42,6 +43,7 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
            "[--scale=<float>] "
            "[--entrance=<hex_id>|--graphics-entrance=<hex_id>] "
            "[--project-context=<project.yaze>] "
+           "[--ignore-legacy-tile-patterns] "
            "[--compiled-build-receipt=<build.json>] "
            "[--object-plan=<plan.json>] [--manifest=<manifest.json>]";
   }
@@ -71,6 +73,10 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
         {"project-context",
          "Project file supplying custom objects such as Oracle rails; place "
          "after the subcommand",
+         ""},
+        {"ignore-legacy-tile-patterns",
+         "Suppress project dungeon_tile_patterns during rendering so WallSel "
+         "wall profiles/kits do not fall back to legacy house wall patterns",
          ""},
         {"compiled-build-receipt",
          "Oracle build receipt (oos168x.build.json) proving --rom is the "

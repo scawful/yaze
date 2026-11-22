@@ -34,6 +34,7 @@ class CommandContext {
     std::optional<std::string> rom_path;
     std::optional<std::string> symbols_path;
     std::optional<std::string> project_context_path;
+    bool ignore_legacy_tile_patterns = false;
     bool use_mock_rom = false;
     std::string format = "json";  // "json" or "text"
     bool verbose = false;
@@ -133,6 +134,11 @@ class ArgumentParser {
    * @brief Check if a flag is present
    */
   bool HasFlag(const std::string& name) const;
+
+  /**
+   * @brief Check if an argument was passed with an explicit `--name=...` value
+   */
+  bool HasExplicitValue(const std::string& name) const;
 
   /**
    * @brief Admit revision-5 Lyra layout writes.

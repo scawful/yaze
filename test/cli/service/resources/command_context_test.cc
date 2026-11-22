@@ -129,6 +129,21 @@ TEST_F(CommandContextTest,
     EXPECT_EQ((*patterns)->words.at(0x1E3A), 0x4890);
   }
   EXPECT_EQ(manager.SnapshotState(), state);
+
+  {
+    CommandContext::Config config;
+    config.use_mock_rom = true;
+    config.project_context_path = project.filepath;
+    config.ignore_legacy_tile_patterns = true;
+    CommandContext context(config);
+    ASSERT_TRUE(context.GetRom().ok());
+    ASSERT_NE(context.GetProjectContext(), nullptr);
+    EXPECT_FALSE(context.GetProjectContext()->dungeon_tile_patterns.empty());
+    const auto patterns = manager.GetTilePatterns();
+    ASSERT_TRUE(patterns.ok());
+    EXPECT_EQ(*patterns, nullptr);
+  }
+  EXPECT_EQ(manager.SnapshotState(), state);
 }
 
 TEST_F(CommandContextTest,

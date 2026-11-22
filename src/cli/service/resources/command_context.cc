@@ -268,7 +268,8 @@ absl::Status CommandContext::ApplyProjectRuntimeContext() {
   }
 
   zelda3::CustomObjectManager::Get().SetTilePatternsSource(
-      active_project.dungeon_tile_patterns.empty()
+      (config_.ignore_legacy_tile_patterns ||
+       active_project.dungeon_tile_patterns.empty())
           ? ""
           : active_project.GetAbsolutePath(
                 active_project.dungeon_tile_patterns));
@@ -433,6 +434,16 @@ bool ArgumentParser::HasFlag(const std::string& name) const {
   std::string flag = "--" + name;
   for (const auto& arg : args_) {
     if (arg == flag) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool ArgumentParser::HasExplicitValue(const std::string& name) const {
+  const std::string prefix = "--" + name + "=";
+  for (const auto& arg : args_) {
+    if (absl::StartsWith(arg, prefix)) {
       return true;
     }
   }
