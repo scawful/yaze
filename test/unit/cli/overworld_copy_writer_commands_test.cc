@@ -556,5 +556,120 @@ TEST_F(CopyWriterCommandTest,
   EXPECT_EQ(crc_report["stale"], false);
 }
 
+TEST_F(CopyWriterCommandTest, DefineWritesQuadrantsToACopyOnly) {
+  std::vector<uint8_t> image(0x200000, 0);
+  image[0x140145] = 3;  // ZSCustomOverworld v3: expanded tile16
+  for (int q = 0; q < 4; ++q)
+    SetWord(image, kTable + 0xF2B * 8 + q * 2, 0x08AA);
+  const auto input = Save("input.sfc", image);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(input.string()).ok());
+  handlers::OverworldTile16DefineCommandHandler handler;
+  absl::Status status;
+  // TL and BR are quadrant objects; TR and BL are raw words.
+  // BR: vflip=1, hflip=1, priority=0, palette 6, char 0x07C -> 0xD87C.
+  const std::string defs =
+      R"([{"id":"F2B","name":"seam","before":["08AA","08AA","08AA","08AA"],)"
+      R"("quads":[{"char":"0A0","pal":6},"1883","1883",)"
+      R"({"char":"07C","pal":6,"h":true,"v":1}]}])";
+
+  auto dry = RunJson(handler, rom, {"--defs=" + defs}, &status);
+  ASSERT_TRUE(status.ok()) << status << dry.dump();
+  EXPECT_EQ(dry["mode"], "dry-run");
+  EXPECT_EQ(dry["tile16_table_pc"], "0x1E8000");
+  EXPECT_EQ(dry["problem_count"], 0);
+  EXPECT_EQ(dry["changed_tile16_count"], 1);
+  ASSERT_EQ(dry["tiles"].size(), 1u);
+  EXPECT_EQ(dry["tiles"][0]["tile16"], "0xF2B");
+  EXPECT_EQ(dry["tiles"][0]["name"], "seam");
+  EXPECT_EQ(dry["tiles"][0]["allocated"], false);
+  EXPECT_EQ(dry["tiles"][0]["new"][0], "0x18A0");
+  EXPECT_EQ(dry["tiles"][0]["new"][3], "0xD87C");
+  EXPECT_EQ(ReadFile(input), image);
+
+  const auto out = dir_ / "copy.sfc";
+  auto copy = RunJson(handler, rom, {"--defs=" + defs, "--out=" + out.string()},
+                      &status);
+  ASSERT_TRUE(status.ok()) << status << copy.dump();
+  EXPECT_EQ(copy["mode"], "copy");
+  EXPECT_EQ(copy["verified_reload"], true);
+  auto expected = image;
+  const uint16_t words[4] = {0x18A0, 0x1883, 0x1883, 0xD87C};
+  for (int q = 0; q < 4; ++q)
+    SetWord(expected, kTable + 0xF2B * 8 + q * 2, words[q]);
+  EXPECT_EQ(ReadFile(out), expected);
+  EXPECT_EQ(ReadFile(input), image);
+  EXPECT_FALSE(std::filesystem::exists(dir_ / "copy.sfc.partial"));
+
+  // --defs as a file with a {"tiles": [...]} wrapper reads the same.
+  const auto defs_file = dir_ / "defs.json";
+  std::ofstream(defs_file) << R"({"tiles":)" << defs << "}";
+  const auto out2 = dir_ / "copy2.sfc";
+  RunJson(handler, rom,
+          {"--defs=" + defs_file.string(), "--out=" + out2.string()}, &status);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(ReadFile(out2), expected);
+}
+
+TEST_F(CopyWriterCommandTest, DefineRefusesTheWholeBatchOnAnyProblem) {
+  std::vector<uint8_t> image(0x200000, 0);
+  image[0x140145] = 3;
+  SetWord(image, kTable + 0x100 * 8, 0x1234);
+  const auto input = Save("input.sfc", image);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(input.string()).ok());
+  handlers::OverworldTile16DefineCommandHandler handler;
+  absl::Status status;
+  // Entry 1 is fine; entry 2 has a stale before; entry 3 repeats entry 1.
+  const std::string defs =
+      R"([{"id":"101","quads":["0001","0002","0003","0004"]},)"
+      R"({"id":"100","before":["0000","0000","0000","0000"],)"
+      R"("quads":["0001","0002","0003","0004"]},)"
+      R"({"id":"101","quads":["0005","0006","0007","0008"]}])";
+  const auto out = dir_ / "refused.sfc";
+  auto report = RunJson(handler, rom,
+                        {"--defs=" + defs, "--out=" + out.string()}, &status);
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  EXPECT_EQ(report["problem_count"], 2) << report.dump();
+  EXPECT_EQ(report["write_status"], "refused");
+  EXPECT_FALSE(std::filesystem::exists(out));
+  EXPECT_EQ(ReadFile(input), image);
+
+  // A quadrant list that is not exactly four words is a problem too.
+  RunJson(handler, rom, {R"(--defs=[{"id":"102","quads":["0001"]}])"}, &status);
+  EXPECT_FALSE(status.ok());
+}
+
+TEST_F(CopyWriterCommandTest, DefineOnLyraImageUsesEntry400AndRefreshesCrcs) {
+  NativeDirectoryFixture fixture;
+  const size_t table = fixture.Entry(400).pc_address;
+  ASSERT_NE(table, kTable);
+  fixture.Seal();
+  const auto input = Save("lyra.sfc", fixture.bytes);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(input.string()).ok());
+  handlers::OverworldTile16DefineCommandHandler handler;
+  absl::Status status;
+
+  const auto out = dir_ / "lyra_define.sfc";
+  auto copy =
+      RunJson(handler, rom,
+              {R"(--defs=[{"id":"10","quads":["1DC2","1DC3","1DD2","1DD3"]}])",
+               "--out=" + out.string()},
+              &status);
+  ASSERT_TRUE(status.ok()) << status << copy.dump();
+  EXPECT_EQ(copy["tile16_table_source"], "lyra_directory_entry_400");
+  EXPECT_EQ(copy["lyra_layout"], "valid");
+  ASSERT_EQ(copy["lyra_crc_refreshed"].size(), 1u);
+  EXPECT_EQ(copy["lyra_crc_refreshed"][0]["id"], 400);
+  const auto written = ReadFile(out);
+  EXPECT_EQ(Word(written, table + 0x10 * 8), 0x1DC2);
+  EXPECT_EQ(Word(written, table + 0x10 * 8 + 6), 0x1DD3);
+  const auto reopened = rom::InspectLyraLayout(written.data(), written.size());
+  EXPECT_EQ(reopened.presence, rom::LyraLayoutPresence::kValid)
+      << reopened.error;
+  EXPECT_EQ(ReadFile(input), fixture.bytes);
+}
+
 }  // namespace
 }  // namespace yaze::cli

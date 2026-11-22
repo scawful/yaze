@@ -2,6 +2,7 @@
 #define YAZE_APP_SERVICE_HEADLESS_OVERLAY_RENDERER_H_
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace yaze {
@@ -35,6 +36,11 @@ class HeadlessOverlayRenderer {
   // Bresenham line.
   void DrawLine(float x0, float y0, float x1, float y1, uint8_t r, uint8_t g,
                 uint8_t b, uint8_t a);
+
+  // Text with a dark backing box in a 3x5 font (digits, A-Z, space, colon;
+  // other characters leave a gap). Font pixels are 2x2 buffer pixels.
+  void DrawLabel(float x, float y, const std::string& text, uint8_t r,
+                 uint8_t g, uint8_t b);
 
  private:
   // Alpha-blend src onto dst at pixel (px, py). Out-of-bounds writes are

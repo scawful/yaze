@@ -8,14 +8,18 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
+#include "cli/handlers/game/overworld_tile16_refs.h"
+#include "nlohmann/json.hpp"
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
 #include "util/hex.h"
@@ -161,6 +165,97 @@ void AddCrcReport(resources::OutputFormatter& formatter,
       AddCrcEntry(formatter, entry);
   }
   formatter.EndArray();
+}
+
+struct Tile16Table {
+  size_t pc = 0;
+  int count = zelda3::NumberOfMap16Ex;
+  std::string source;
+  bool lyra = false;
+};
+
+// Admits the image for a tile16 table write and finds the table: Lyra
+// directory entry 400 on a native OOSOW192 image, otherwise the expanded map16
+// table. An image loaded as Lyra stays protected even if its descriptor was
+// damaged in memory (Rom::InspectLyraLayout reports kInvalid).
+absl::StatusOr<Tile16Table> ResolveTile16Table(
+    Rom* rom, const resources::ArgumentParser& parser,
+    absl::string_view command) {
+  if (parser.HasLyraWriteAdmission()) {
+    rom->EnableExperimentalPageTile16();
+  }
+  const auto layout = rom->InspectLyraLayout();
+  if (layout.presence == rom::LyraLayoutPresence::kInvalid) {
+    if (layout.revision == 5 && !rom->experimental_page_tile16()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Lyra revision-5 layout writes require --allow-lyra-layout-writes "
+          "(or --experimental-page-tile16): %s",
+          layout.error));
+    }
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Lyra layout is invalid (%s). Run `z3ed lyra-crc-check --rom=<image>`; "
+        "if only CRCs are stale, `z3ed lyra-crc-refresh --rom=<image> "
+        "--out=<copy>` writes a copy to edit instead.",
+        layout.error));
+  }
+  Tile16Table table;
+  table.lyra = layout.presence == rom::LyraLayoutPresence::kValid;
+  if (rom::IsNativeSpecialOverworldLayout(layout)) {
+    // The descriptor owns table addresses; ROM settings are not consulted.
+    const auto entry =
+        std::find_if(layout.entries.begin(), layout.entries.end(),
+                     [](const auto& e) { return e.id == kLyraTile16TableId; });
+    if (entry == layout.entries.end() || entry->stride != kTile16Bytes) {
+      return absl::FailedPreconditionError(
+          "Lyra directory has no 8-byte tile16 table (entry 400)");
+    }
+    table.pc = entry->pc_address;
+    table.count = entry->count;
+    table.source = "lyra_directory_entry_400";
+    return table;
+  }
+  const auto profile = zelda3::DetectOverworldRomProfile(*rom);
+  if (!profile.has_expanded_tile16) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "%s needs expanded tile16 definitions (ZSCustomOverworld v3 or the "
+        "expanded tile16 flag)",
+        command));
+  }
+  table.pc = static_cast<size_t>(zelda3::GetMap16TilesExpanded());
+  table.source = "expanded_map16";
+  return table;
+}
+
+// The input passed the strict validator, so every stale CRC in `staged` comes
+// from the table edit. Refreshes through the shared writer, proves the result
+// validates, and requires every refreshed entry to overlap the table.
+absl::Status RefreshTile16TableCrcs(std::vector<uint8_t>& staged,
+                                    const Tile16Table& table,
+                                    std::vector<rom::LyraCrcEntry>* refreshed) {
+  if (!table.lyra)
+    return absl::OkStatus();
+  rom::LyraCrcReport before;
+  ASSIGN_OR_RETURN(staged, rom::RefreshLyraLayoutCrcs(staged, &before));
+  ASSIGN_OR_RETURN(const auto after,
+                   rom::CheckLyraLayoutCrcs(staged.data(), staged.size()));
+  if (after.stale()) {
+    return absl::InternalError(
+        "Edited Lyra image still has stale directory CRCs");
+  }
+  const size_t table_end =
+      table.pc + static_cast<size_t>(table.count) * kTile16Bytes;
+  for (const auto& entry : before.entries) {
+    if (!entry.stale())
+      continue;
+    if (entry.pc_address >= table_end ||
+        entry.pc_address + entry.length <= table.pc) {
+      return absl::InternalError(absl::StrFormat(
+          "Tile16 edit staled Lyra entry %d outside the tile16 table",
+          entry.id));
+    }
+    refreshed->push_back(entry);
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace
@@ -349,53 +444,12 @@ absl::Status OverworldTile16RemapCommandHandler::ExecuteWithContext(
                                                         invocation_context));
   }
 
-  if (parser.HasLyraWriteAdmission()) {
-    rom->EnableExperimentalPageTile16();
-  }
-
-  // Session attribution: an image loaded as Lyra stays protected even if its
-  // descriptor was damaged in memory (Rom::InspectLyraLayout reports kInvalid).
-  const auto layout = rom->InspectLyraLayout();
-  if (layout.presence == rom::LyraLayoutPresence::kInvalid) {
-    if (layout.revision == 5 && !rom->experimental_page_tile16()) {
-      return absl::FailedPreconditionError(absl::StrFormat(
-          "Lyra revision-5 layout writes require --allow-lyra-layout-writes "
-          "(or --experimental-page-tile16): %s",
-          layout.error));
-    }
-    return absl::FailedPreconditionError(absl::StrFormat(
-        "Lyra layout is invalid (%s). Run `z3ed lyra-crc-check --rom=<image>`; "
-        "if only CRCs are stale, `z3ed lyra-crc-refresh --rom=<image> "
-        "--out=<copy>` writes a copy to remap instead.",
-        layout.error));
-  }
-  const bool lyra = layout.presence == rom::LyraLayoutPresence::kValid;
-
-  size_t table_pc = 0;
-  int tile_count = zelda3::NumberOfMap16Ex;
-  std::string table_source;
-  if (rom::IsNativeSpecialOverworldLayout(layout)) {
-    // The descriptor owns table addresses; ROM settings are not consulted.
-    const auto entry =
-        std::find_if(layout.entries.begin(), layout.entries.end(),
-                     [](const auto& e) { return e.id == kLyraTile16TableId; });
-    if (entry == layout.entries.end() || entry->stride != kTile16Bytes) {
-      return absl::FailedPreconditionError(
-          "Lyra directory has no 8-byte tile16 table (entry 400)");
-    }
-    table_pc = entry->pc_address;
-    tile_count = entry->count;
-    table_source = "lyra_directory_entry_400";
-  } else {
-    const auto profile = zelda3::DetectOverworldRomProfile(*rom);
-    if (!profile.has_expanded_tile16) {
-      return absl::FailedPreconditionError(
-          "overworld-tile16-remap needs expanded tile16 definitions "
-          "(ZSCustomOverworld v3 or the expanded tile16 flag)");
-    }
-    table_pc = static_cast<size_t>(zelda3::GetMap16TilesExpanded());
-    table_source = "expanded_map16";
-  }
+  ASSIGN_OR_RETURN(const Tile16Table table,
+                   ResolveTile16Table(rom, parser, "overworld-tile16-remap"));
+  const bool lyra = table.lyra;
+  const size_t table_pc = table.pc;
+  const int tile_count = table.count;
+  const std::string& table_source = table.source;
   int first = 0;
   int last = tile_count - 1;
   if (const auto tiles = parser.GetString("tiles"); tiles.has_value()) {
@@ -426,30 +480,7 @@ absl::Status OverworldTile16RemapCommandHandler::ExecuteWithContext(
   }
 
   std::vector<rom::LyraCrcEntry> refreshed;
-  if (lyra) {
-    // The input passed the strict validator, so every stale CRC now comes
-    // from the remap. Refresh through the shared writer and prove it.
-    rom::LyraCrcReport before;
-    ASSIGN_OR_RETURN(staged, rom::RefreshLyraLayoutCrcs(staged, &before));
-    ASSIGN_OR_RETURN(const auto after,
-                     rom::CheckLyraLayoutCrcs(staged.data(), staged.size()));
-    if (after.stale()) {
-      return absl::InternalError(
-          "Remapped Lyra image still has stale directory CRCs");
-    }
-    const size_t table_end =
-        table_pc + static_cast<size_t>(tile_count) * kTile16Bytes;
-    for (const auto& entry : before.entries) {
-      if (!entry.stale())
-        continue;
-      if (entry.pc_address >= table_end ||
-          entry.pc_address + entry.length <= table_pc) {
-        return absl::InternalError(absl::StrFormat(
-            "Remap staled Lyra entry %d outside the tile16 table", entry.id));
-      }
-      refreshed.push_back(entry);
-    }
-  }
+  RETURN_IF_ERROR(RefreshTile16TableCrcs(staged, table, &refreshed));
 
   bool verified = false;
   if (output.has_value()) {
@@ -480,6 +511,415 @@ absl::Status OverworldTile16RemapCommandHandler::ExecuteWithContext(
     for (uint16_t word : change.new_words)
       formatter.AddArrayItem(Hex(word, 4));
     formatter.EndArray();
+    formatter.EndObject();
+  }
+  formatter.EndArray();
+  formatter.BeginArray("lyra_crc_refreshed");
+  for (const auto& entry : refreshed)
+    AddCrcEntry(formatter, entry);
+  formatter.EndArray();
+  if (output.has_value()) {
+    formatter.AddField("output", output->string());
+    formatter.AddField("verified_reload", verified);
+  }
+  return absl::OkStatus();
+}
+
+// ---------------------------------------------------------------------------
+// overworld-tile16-define
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr uint16_t kPriorityBit = 0x2000;
+constexpr uint16_t kHFlipBit = 0x4000;
+constexpr uint16_t kVFlipBit = 0x8000;
+
+using QuadWords = std::array<uint16_t, 4>;
+
+struct Tile16Define {
+  int index = 0;
+  std::string name;
+  bool auto_id = false;
+  int id = -1;
+  QuadWords words{};
+  std::optional<QuadWords> before;
+  QuadWords old_words{};
+};
+
+absl::StatusOr<int> DefsHexInt(const nlohmann::json& value,
+                               const std::string& what) {
+  if (value.is_number_integer())
+    return value.get<int>();
+  int parsed = 0;
+  if (value.is_string() &&
+      ::yaze::util::ParseHexString(value.get<std::string>(), &parsed)) {
+    return parsed;
+  }
+  return absl::InvalidArgumentError(
+      absl::StrFormat("%s must be a hex string or an integer", what));
+}
+
+absl::StatusOr<bool> DefsFlag(const nlohmann::json& quad,
+                              std::initializer_list<const char*> keys,
+                              const std::string& what) {
+  for (const char* key : keys) {
+    if (!quad.contains(key))
+      continue;
+    const auto& value = quad[key];
+    if (value.is_boolean())
+      return value.get<bool>();
+    if (value.is_number_integer() &&
+        (value.get<int>() == 0 || value.get<int>() == 1)) {
+      return value.get<int>() == 1;
+    }
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s.%s must be true/false or 0/1", what, key));
+  }
+  return false;
+}
+
+// A quadrant is a raw word (number or hex string) or
+// {char, pal|palette, pri|priority, h|hflip, v|vflip}.
+absl::StatusOr<uint16_t> ParseQuadWord(const nlohmann::json& quad,
+                                       const std::string& what) {
+  if (!quad.is_object()) {
+    ASSIGN_OR_RETURN(const int word, DefsHexInt(quad, what));
+    if (word < 0 || word > 0xFFFF) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s word must be 0000-FFFF", what));
+    }
+    return static_cast<uint16_t>(word);
+  }
+  if (!quad.contains("char")) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s needs \"char\" (hex tile8 id)", what));
+  }
+  ASSIGN_OR_RETURN(const int tile8, DefsHexInt(quad["char"], what + ".char"));
+  if (tile8 < 0 || tile8 >= kCharCount) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s.char must be 000-3FF", what));
+  }
+  int palette = 0;
+  for (const char* key : {"pal", "palette"}) {
+    if (!quad.contains(key))
+      continue;
+    if (!quad[key].is_number_integer() || quad[key].get<int>() < 0 ||
+        quad[key].get<int>() >= kPaletteCount) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.%s must be an integer 0-7", what, key));
+    }
+    palette = quad[key].get<int>();
+  }
+  ASSIGN_OR_RETURN(const bool priority,
+                   DefsFlag(quad, {"pri", "priority"}, what));
+  ASSIGN_OR_RETURN(const bool hflip, DefsFlag(quad, {"h", "hflip"}, what));
+  ASSIGN_OR_RETURN(const bool vflip, DefsFlag(quad, {"v", "vflip"}, what));
+  return static_cast<uint16_t>(
+      tile8 | (palette << kPaletteShift) | (priority ? kPriorityBit : 0) |
+      (hflip ? kHFlipBit : 0) | (vflip ? kVFlipBit : 0));
+}
+
+absl::StatusOr<QuadWords> ParseQuadWords(const nlohmann::json& value,
+                                         const std::string& what) {
+  if (!value.is_array() || value.size() != 4) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "%s must be an array of 4 quadrants (TL, TR, BL, BR)", what));
+  }
+  QuadWords words{};
+  for (size_t q = 0; q < 4; ++q) {
+    ASSIGN_OR_RETURN(
+        words[q],
+        ParseQuadWord(value[q],
+                      absl::StrFormat("%s[%d]", what, static_cast<int>(q))));
+  }
+  return words;
+}
+
+absl::StatusOr<nlohmann::json> LoadDefsJson(const std::string& arg) {
+  std::string text = arg;
+  const auto first = text.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos ||
+      (text[first] != '[' && text[first] != '{')) {
+    std::ifstream file(arg, std::ios::binary);
+    if (!file) {
+      return absl::NotFoundError(
+          absl::StrFormat("Cannot read --defs file: %s", arg));
+    }
+    text.assign(std::istreambuf_iterator<char>(file),
+                std::istreambuf_iterator<char>());
+  }
+  nlohmann::json doc = nlohmann::json::parse(text, nullptr, false);
+  if (doc.is_discarded())
+    return absl::InvalidArgumentError("--defs is not valid JSON");
+  if (doc.is_object() && doc.contains("tiles"))
+    doc = doc["tiles"];
+  if (!doc.is_array() || doc.empty()) {
+    return absl::InvalidArgumentError(
+        "--defs must be a non-empty JSON array of {id, quads, before?, "
+        "name?} (or an object with a \"tiles\" array)");
+  }
+  return doc;
+}
+
+absl::StatusOr<Tile16Define> ParseTile16Define(const nlohmann::json& entry,
+                                               int index) {
+  const std::string where = absl::StrFormat("defs[%d]", index);
+  if (!entry.is_object()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s must be an object", where));
+  }
+  Tile16Define def;
+  def.index = index;
+  if (entry.contains("name") && entry["name"].is_string())
+    def.name = entry["name"].get<std::string>();
+  if (!entry.contains("id")) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s needs \"id\" (hex or \"auto\")", where));
+  }
+  if (entry["id"].is_string() &&
+      absl::EqualsIgnoreCase(entry["id"].get<std::string>(), "auto")) {
+    def.auto_id = true;
+  } else {
+    ASSIGN_OR_RETURN(def.id, DefsHexInt(entry["id"], where + ".id"));
+  }
+  const char* quads_key = entry.contains("quads") ? "quads" : "words";
+  if (!entry.contains(quads_key)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s needs \"quads\" (4 quadrants)", where));
+  }
+  ASSIGN_OR_RETURN(def.words,
+                   ParseQuadWords(entry[quads_key], where + "." + quads_key));
+  if (entry.contains("before")) {
+    ASSIGN_OR_RETURN(def.before,
+                     ParseQuadWords(entry["before"], where + ".before"));
+  }
+  return def;
+}
+
+void AddWords(resources::OutputFormatter& formatter, const char* key,
+              const QuadWords& words) {
+  formatter.BeginArray(key);
+  for (uint16_t word : words)
+    formatter.AddArrayItem(Hex(word, 4));
+  formatter.EndArray();
+}
+
+}  // namespace
+
+resources::CommandHandler::Descriptor
+OverworldTile16DefineCommandHandler::Describe() const {
+  Descriptor descriptor;
+  descriptor.display_name = "Overworld Tile16 Define";
+  descriptor.summary =
+      "Write tile16 definitions (4 tile8 quadrants with flip, palette and "
+      "priority) to explicit or auto-allocated free IDs. Dry run by default; "
+      "--out writes a copy, never the input. Lyra images keep valid CRCs.";
+  descriptor.todo_reference = "todo#oracle-z3ed-behavior";
+  descriptor.entries = {
+      {"--defs",
+       "JSON file or inline JSON: [{id|\"auto\", quads[4], before?, name?}]",
+       ""},
+      {"--out", "Write the edited image to this new file", ""},
+      {"--asm-root",
+       "Also treat `#$0hhh` constants in .asm files under this dir as used "
+       "when allocating \"auto\" IDs",
+       ""},
+      {"--alloc-from", "Lowest hex ID \"auto\" may take (default 0)", ""},
+      {"--allow-lyra-layout-writes",
+       "Admit revision-5 Lyra layout writes; alias of "
+       "--experimental-page-tile16",
+       ""},
+  };
+  return descriptor;
+}
+
+absl::Status OverworldTile16DefineCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  const auto defs = parser.GetString("defs");
+  if (!defs.has_value() || defs->empty()) {
+    return absl::InvalidArgumentError("--defs=<file.json|json> is required");
+  }
+  if (const auto from = parser.GetString("alloc-from"); from.has_value()) {
+    int value = 0;
+    if (!::yaze::util::ParseHexString(*from, &value)) {
+      return absl::InvalidArgumentError("--alloc-from must be a hex ID");
+    }
+  }
+  if (const auto out = OutputArg(parser); out.has_value() && out->empty()) {
+    return absl::InvalidArgumentError("--out must name a file");
+  }
+  return absl::OkStatus();
+}
+
+absl::Status OverworldTile16DefineCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  return ExecuteWithContext(rom, parser, formatter, ContextFromRom(rom));
+}
+
+absl::Status OverworldTile16DefineCommandHandler::ExecuteWithContext(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter,
+    const resources::CommandInvocationContext& invocation_context) {
+  RETURN_IF_ERROR(ValidateArgs(parser));
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+  ASSIGN_OR_RETURN(const nlohmann::json doc,
+                   LoadDefsJson(*parser.GetString("defs")));
+  int alloc_from = 0;
+  if (const auto from = parser.GetString("alloc-from"); from.has_value()) {
+    ::yaze::util::ParseHexString(*from, &alloc_from);
+  }
+  const auto asm_root = parser.GetString("asm-root");
+  std::optional<std::filesystem::path> output;
+  if (const auto out = OutputArg(parser); out.has_value()) {
+    ASSIGN_OR_RETURN(output, resources::ResolveStableArtifactPath(*out));
+    RETURN_IF_ERROR(resources::RejectArtifactRomAliases("--out", *output,
+                                                        invocation_context));
+  }
+  ASSIGN_OR_RETURN(const Tile16Table table,
+                   ResolveTile16Table(rom, parser, "overworld-tile16-define"));
+
+  // Every problem is collected; any problem refuses the whole batch.
+  std::vector<std::string> problems;
+  std::vector<Tile16Define> defs;
+  std::set<int> explicit_ids;
+  int auto_count = 0;
+  for (size_t i = 0; i < doc.size(); ++i) {
+    auto parsed = ParseTile16Define(doc[i], static_cast<int>(i));
+    if (!parsed.ok()) {
+      problems.push_back(std::string(parsed.status().message()));
+      continue;
+    }
+    Tile16Define def = std::move(*parsed);
+    if (def.auto_id) {
+      ++auto_count;
+    } else if (def.id < 0 || def.id >= table.count) {
+      problems.push_back(absl::StrFormat(
+          "defs[%d]: id 0x%X is outside the %d-entry tile16 table", def.index,
+          def.id, table.count));
+      continue;
+    } else if (!explicit_ids.insert(def.id).second) {
+      problems.push_back(absl::StrFormat(
+          "defs[%d]: id 0x%03X appears more than once", def.index, def.id));
+      continue;
+    }
+    defs.push_back(std::move(def));
+  }
+
+  overworld::FreeTile16Stats free_stats;
+  int free_candidates = 0;
+  if (auto_count > 0) {
+    ASSIGN_OR_RETURN(const auto free_ids,
+                     overworld::CollectFreeTile16Ids(rom, {}, asm_root,
+                                                     table.count, &free_stats));
+    auto next = free_ids.begin();
+    for (auto& def : defs) {
+      if (!def.auto_id)
+        continue;
+      while (next != free_ids.end() &&
+             (*next < alloc_from || explicit_ids.count(*next))) {
+        ++next;
+      }
+      if (next == free_ids.end()) {
+        problems.push_back(absl::StrFormat(
+            "defs[%d]: no free tile16 ID left at or above 0x%03X", def.index,
+            alloc_from));
+        continue;
+      }
+      def.id = *next++;
+    }
+    for (uint16_t id : free_ids) {
+      if (id >= alloc_from && !explicit_ids.count(id))
+        ++free_candidates;
+    }
+  }
+
+  std::vector<uint8_t> staged = rom->vector();
+  const size_t table_end =
+      table.pc + static_cast<size_t>(table.count) * kTile16Bytes;
+  if (table_end > staged.size()) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Tile16 table 0x%06X..0x%06X lies outside the %d-byte image", table.pc,
+        table_end, staged.size()));
+  }
+  int changed_count = 0;
+  for (auto& def : defs) {
+    if (def.id < 0)
+      continue;
+    const size_t base = table.pc + static_cast<size_t>(def.id) * kTile16Bytes;
+    for (size_t q = 0; q < 4; ++q)
+      def.old_words[q] = ReadWord(staged, base + q * 2);
+    if (def.before.has_value() && *def.before != def.old_words) {
+      problems.push_back(
+          absl::StrFormat("defs[%d]: id 0x%03X before guard mismatch (rom has "
+                          "%04X %04X %04X %04X)",
+                          def.index, def.id, def.old_words[0], def.old_words[1],
+                          def.old_words[2], def.old_words[3]));
+    }
+    if (def.old_words != def.words)
+      ++changed_count;
+  }
+
+  formatter.AddField("mode", std::string(output ? "copy" : "dry-run"));
+  formatter.AddField("tile16_table_pc", Hex(table.pc, 6));
+  formatter.AddField("tile16_table_source", table.source);
+  formatter.AddField("tile16_table_count", table.count);
+  formatter.AddField("lyra_layout",
+                     std::string(table.lyra ? "valid" : "absent"));
+  formatter.AddField("def_count", static_cast<int>(doc.size()));
+  formatter.AddField("auto_count", auto_count);
+  if (auto_count > 0) {
+    formatter.AddField("alloc_from", Hex(alloc_from, 3));
+    formatter.AddField("free_candidates", free_candidates);
+    formatter.AddField("screens_scanned", free_stats.screens_scanned);
+    if (asm_root.has_value()) {
+      formatter.AddField("asm_root", *asm_root);
+      formatter.AddField("asm_files_scanned", free_stats.asm_files_scanned);
+    }
+  }
+  formatter.AddField("problem_count", static_cast<int>(problems.size()));
+  if (!problems.empty()) {
+    formatter.BeginArray("problems");
+    for (const auto& problem : problems)
+      formatter.AddArrayItem(problem);
+    formatter.EndArray();
+    formatter.AddField("write_status", std::string("refused"));
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "overworld-tile16-define refused: %d problem(s); nothing written",
+        static_cast<int>(problems.size())));
+  }
+
+  for (const auto& def : defs) {
+    const size_t base = table.pc + static_cast<size_t>(def.id) * kTile16Bytes;
+    for (size_t q = 0; q < 4; ++q) {
+      staged[base + q * 2] = static_cast<uint8_t>(def.words[q]);
+      staged[base + q * 2 + 1] = static_cast<uint8_t>(def.words[q] >> 8);
+    }
+  }
+  std::vector<rom::LyraCrcEntry> refreshed;
+  RETURN_IF_ERROR(RefreshTile16TableCrcs(staged, table, &refreshed));
+
+  bool verified = false;
+  if (output.has_value()) {
+    RETURN_IF_ERROR(WriteImageCopy(*rom, staged, *output, invocation_context));
+    verified = true;
+  }
+
+  formatter.AddField("changed_tile16_count", changed_count);
+  formatter.BeginArray("tiles");
+  for (const auto& def : defs) {
+    formatter.BeginObject();
+    formatter.AddField("index", def.index);
+    if (!def.name.empty())
+      formatter.AddField("name", def.name);
+    formatter.AddField("tile16", Hex(def.id, 3));
+    formatter.AddField("allocated", def.auto_id);
+    formatter.AddField("changed", def.old_words != def.words);
+    AddWords(formatter, "old", def.old_words);
+    AddWords(formatter, "new", def.words);
     formatter.EndObject();
   }
   formatter.EndArray();

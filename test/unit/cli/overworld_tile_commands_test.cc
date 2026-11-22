@@ -22,8 +22,10 @@
 #include "app/gfx/types/snes_tile.h"
 #include "app/gfx/util/palette_manager.h"
 #include "cli/handlers/game/overworld_commands.h"
+#include "cli/handlers/game/overworld_copy_writer_commands.h"
 #include "cli/handlers/game/overworld_inspect.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
+#include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/handlers/game/overworld_tile_reference.h"
 #include "cli/handlers/game/terrain_catalog_commands.h"
 #include "cli/handlers/tools/overworld_validate_commands.h"
@@ -1407,6 +1409,180 @@ TEST_F(OverworldTileRomTest, SetTileWriteRefusesOracleCheckoutRom) {
   absl::Status status;
   RunJson(handler, {"--map=0x40", "--x=1", "--y=1", "--tile=0x0001", "--write"},
           &rom, &status);
+  EXPECT_TRUE(absl::IsPermissionDenied(status)) << status;
+  EXPECT_EQ(ReadBytes(work), file_before);
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+}
+
+namespace {
+
+std::filesystem::path WriteChangesFile(const std::filesystem::path& dir,
+                                       const nlohmann::json& changes) {
+  std::filesystem::create_directories(dir);
+  const auto path = dir / "changes.json";
+  std::ofstream(path) << changes.dump();
+  return path;
+}
+
+}  // namespace
+
+TEST_F(OverworldTileRomTest, SetTilesWriteAppliesEveryChangeInOneSave) {
+  const auto dir = test::UniqueTempPath("ow_tiles_write");
+  const auto work = CopyRomTo(rom_path_, dir);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(work.string()).ok());
+
+  struct Want {
+    int map, x, y;
+  };
+  const std::vector<Want> wants = {
+      {0x04, 10, 10}, {0x04, 11, 10}, {0x40, 40, 10}};
+  nlohmann::json changes = nlohmann::json::array();
+  std::vector<std::pair<overworld::AreaTileLocation, uint16_t>> expected;
+  for (const auto& want : wants) {
+    auto location =
+        overworld::ResolveAreaTileForMap(*overworld_, want.map, want.x, want.y);
+    ASSERT_TRUE(location.ok()) << location.status();
+    const uint16_t current =
+        RawWorldTile(location->world, location->world_x, location->world_y);
+    const uint16_t replacement = current == 0x0001 ? 0x0002 : 0x0001;
+    changes.push_back({{"map", absl::StrFormat("0x%02X", want.map)},
+                       {"x", want.x},
+                       {"y", want.y},
+                       {"before", absl::StrFormat("%X", current)},
+                       {"after", absl::StrFormat("%X", replacement)}});
+    expected.emplace_back(*location, replacement);
+  }
+  const auto changes_path = WriteChangesFile(dir, changes);
+
+  handlers::OverworldSetTilesCommandHandler handler;
+  auto json =
+      RunJson(handler, {"--changes=" + changes_path.string(), "--write"}, &rom);
+  auto& write = json["Overworld Tiles Write"];
+  ASSERT_EQ(write["save_status"], "saved") << json.dump();
+  EXPECT_EQ(write["tiles_to_change"], 3);
+  EXPECT_EQ(write["bytes_outside_save_ranges"], 0);
+  EXPECT_EQ(write["readback_mismatches"], 0);
+  ASSERT_EQ(write["changes"].size(), 3u);
+  for (const auto& row : write["changes"]) {
+    EXPECT_EQ(row["readback_ok"], true) << row.dump();
+  }
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(work.string()).ok());
+  zelda3::Overworld after(&reopened);
+  ASSERT_TRUE(after.Load(&reopened).ok());
+  int differences = 0;
+  for (int world = 0; world < 3; ++world) {
+    const auto& want_grid = overworld_->GetMapTiles(world);
+    const auto& got_grid = after.GetMapTiles(world);
+    for (int x = 0; x < 256; ++x)
+      for (int y = 0; y < 256; ++y)
+        differences += want_grid[x][y] != got_grid[x][y];
+  }
+  EXPECT_EQ(differences, 3);
+  for (const auto& [location, tile] : expected) {
+    EXPECT_EQ(
+        after.GetMapTiles(location.world)[location.world_x][location.world_y],
+        tile);
+  }
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_F(OverworldTileRomTest, SetTilesDryRunReportsReadbackAndWritesNothing) {
+  const auto dir = test::UniqueTempPath("ow_tiles_dry");
+  const auto work = CopyRomTo(rom_path_, dir);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(work.string()).ok());
+  const auto memory_before = rom.vector();
+  const auto file_before = ReadBytes(work);
+
+  const uint16_t current = RawWorldTile(1, 40, 10);
+  const uint16_t replacement = current == 0x0001 ? 0x0002 : 0x0001;
+  const auto changes_path = WriteChangesFile(
+      dir, nlohmann::json::array({{{"map", "40"},
+                                   {"x", 40},
+                                   {"y", "10"},
+                                   {"after", static_cast<int>(replacement)}}}));
+  handlers::OverworldSetTilesCommandHandler handler;
+  auto json = RunJson(handler, {"--changes=" + changes_path.string()}, &rom);
+  auto& write = json["Overworld Tiles Write"];
+  EXPECT_EQ(write["mode"], "dry-run");
+  EXPECT_EQ(write["write_status"], "dry-run");
+  EXPECT_EQ(write["verified_grid"], true);
+  ASSERT_EQ(write["changes"].size(), 1u);
+  EXPECT_EQ(HexField(write["changes"][0]["readback"]), replacement);
+  EXPECT_EQ(HexField(write["changes"][0]["tile_before"]), current);
+  EXPECT_EQ(rom.vector(), memory_before);
+  EXPECT_EQ(ReadBytes(work), file_before);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_F(OverworldTileRomTest, SetTilesBeforeMismatchRefusesWholeBatch) {
+  const auto dir = test::UniqueTempPath("ow_tiles_guard");
+  const auto work = CopyRomTo(rom_path_, dir);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(work.string()).ok());
+  const auto memory_before = rom.vector();
+  const auto file_before = ReadBytes(work);
+
+  auto location = overworld::ResolveAreaTileForMap(*overworld_, 0x04, 10, 10);
+  ASSERT_TRUE(location.ok()) << location.status();
+  const uint16_t current =
+      RawWorldTile(0, location->world_x, location->world_y);
+  const uint16_t wrong = static_cast<uint16_t>(current ^ 0x0001);
+  const auto changes_path = WriteChangesFile(
+      dir, nlohmann::json::array(
+               {{{"map", "0x04"}, {"x", 10}, {"y", 10}, {"after", "0001"}},
+                {{"map", "0x04"},
+                 {"x", 11},
+                 {"y", 10},
+                 {"before", absl::StrFormat("%X", wrong)},
+                 {"after", "0002"}},
+                // Same world tile as the first entry: refused as a duplicate.
+                {{"map", "0x04"}, {"x", 10}, {"y", 10}, {"after", "0003"}}}));
+  // Point the guard at the second entry's real tile.
+  auto second = overworld::ResolveAreaTileForMap(*overworld_, 0x04, 11, 10);
+  ASSERT_TRUE(second.ok());
+  if (RawWorldTile(0, second->world_x, second->world_y) == wrong) {
+    GTEST_SKIP() << "fixture tile happens to equal the wrong guard";
+  }
+
+  handlers::OverworldSetTilesCommandHandler handler;
+  absl::Status status;
+  auto json =
+      RunJson(handler, {"--changes=" + changes_path.string(), "--write"}, &rom,
+              &status);
+  EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  if (!json.is_discarded()) {
+    auto& write = json["Overworld Tiles Write"];
+    EXPECT_EQ(write["write_status"], "refused");
+    EXPECT_EQ(write["problem_count"], 2);
+  }
+  EXPECT_EQ(rom.vector(), memory_before);
+  EXPECT_EQ(ReadBytes(work), file_before);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_F(OverworldTileRomTest, SetTilesWriteRefusesOracleCheckoutRom) {
+  const auto root = test::UniqueTempPath("ow_tiles_checkout");
+  const auto work = CopyRomTo(rom_path_, root / "Roms");
+  std::ofstream(root / "Oracle_main.asm") << "; main\n";
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromFile(work.string()).ok());
+  const auto file_before = ReadBytes(work);
+  const auto changes_path = WriteChangesFile(
+      root, nlohmann::json::array(
+                {{{"map", "0x40"}, {"x", 1}, {"y", 1}, {"after", "0001"}}}));
+
+  handlers::OverworldSetTilesCommandHandler handler;
+  absl::Status status;
+  RunJson(handler, {"--changes=" + changes_path.string(), "--write"}, &rom,
+          &status);
   EXPECT_TRUE(absl::IsPermissionDenied(status)) << status;
   EXPECT_EQ(ReadBytes(work), file_before);
   std::error_code ec;
@@ -3725,6 +3901,37 @@ TEST(OverworldSetMosaicCommandTest, WriteRefusesExistingOutput) {
   std::string text;
   kept >> text;
   EXPECT_EQ(text, "keep");
+}
+
+TEST_F(OverworldTileRomTest, DefineAutoAllocatesTheIdsRefsFreeReports) {
+  handlers::OverworldTile16RefsCommandHandler refs;
+  auto free_json = RunJson(refs, {"--free"}, &rom_);
+  auto& free_report = free_json.contains("Overworld Tile16 References")
+                          ? free_json["Overworld Tile16 References"]
+                          : free_json;
+  ASSERT_GE(free_report["free"].size(), 3u) << free_report.dump();
+  const int first = HexField(free_report["free"][0]);
+  const int second = HexField(free_report["free"][1]);
+  const int third = HexField(free_report["free"][2]);
+
+  // An explicit id equal to the lowest free id is skipped by allocation.
+  const std::string defs =
+      absl::StrFormat(R"([{"id":"auto","quads":["0001","0002","0003","0004"]},)"
+                      R"({"id":"%03X","quads":["0005","0006","0007","0008"]},)"
+                      R"({"id":"auto","quads":["0009","000A","000B","000C"]}])",
+                      first);
+  handlers::OverworldTile16DefineCommandHandler define;
+  const auto memory_before = rom_.vector();
+  auto json = RunJson(define, {"--defs=" + defs}, &rom_);
+  auto& report = json.contains("Tile16 Define") ? json["Tile16 Define"] : json;
+  EXPECT_EQ(report["mode"], "dry-run");
+  EXPECT_EQ(report["auto_count"], 2);
+  ASSERT_EQ(report["tiles"].size(), 3u) << report.dump();
+  EXPECT_EQ(HexField(report["tiles"][0]["tile16"]), second);
+  EXPECT_EQ(report["tiles"][0]["allocated"], true);
+  EXPECT_EQ(HexField(report["tiles"][1]["tile16"]), first);
+  EXPECT_EQ(HexField(report["tiles"][2]["tile16"]), third);
+  EXPECT_EQ(rom_.vector(), memory_before);
 }
 
 }  // namespace

@@ -49,6 +49,37 @@ class OverworldInspectSpecialEntrancesCommandHandler
                        resources::OutputFormatter& formatter) override;
 };
 
+// Batch form of overworld-set-tile: every change is guarded and resolved
+// first, then all edits share one save, one backup and one reload check.
+class OverworldSetTilesCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const { return "overworld-set-tiles"; }
+  std::string GetDescription() const {
+    return "Write many tile16 ids in one verified save (dry-run by default). "
+           "--changes is a JSON array (file or inline) of {map, x, y, "
+           "before?, after}; coordinates match overworld-get-tile. Any "
+           "before mismatch or bad entry refuses the whole batch. Reports a "
+           "per-tile readback from a fresh reload";
+  }
+  std::string GetUsage() const {
+    return "overworld-set-tiles --changes <file.json|inline-json> [--write] "
+           "[--allow-project-rom] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16] [--format "
+           "<json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    return parser.RequireArgs({"changes"});
+  }
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+  absl::Status ExecuteWithContext(
+      Rom* rom, const resources::ArgumentParser& parser,
+      resources::OutputFormatter& formatter,
+      const resources::CommandInvocationContext& invocation_context) override;
+};
+
 class OverworldSetTileCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const { return "overworld-set-tile"; }

@@ -76,6 +76,22 @@ TEST(IndexedPngTest, EncodeDecodeRoundTripsIndicesAndPalette) {
   EXPECT_EQ(image->palette, palette);  // alpha comes back through tRNS
 }
 
+TEST(IndexedPngTest, EncodeRgbaRoundTripsPixels) {
+  std::vector<uint8_t> rgba(7 * 5 * 4);
+  for (size_t i = 0; i < rgba.size(); ++i) {
+    rgba[i] = static_cast<uint8_t>((i * 37) & 0xFF);
+  }
+  auto png = EncodeRgbaPng(7, 5, rgba);
+  ASSERT_TRUE(png.ok()) << png.status();
+  auto image = DecodePng(*png);
+  ASSERT_TRUE(image.ok()) << image.status();
+  EXPECT_FALSE(image->indexed);
+  EXPECT_EQ(image->width, 7);
+  EXPECT_EQ(image->height, 5);
+  EXPECT_EQ(image->rgba, rgba);
+  EXPECT_FALSE(EncodeRgbaPng(7, 5, std::vector<uint8_t>(10)).ok());
+}
+
 TEST(IndexedPngTest, DecodesPacked4BitIndexedRows) {
   // 3x1 pixels: indices 1, 2, 3 packed as 0x12 0x30.
   const auto png = BuildPng(3, 1, 4, 3, {0, 0x12, 0x30},

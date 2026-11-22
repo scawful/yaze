@@ -15,6 +15,7 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -196,30 +197,78 @@ absl::Status VerifyTileGridRoundTrip(const Rom& rom,
   return absl::OkStatus();
 }
 
+struct TileEdit {
+  overworld::AreaTileLocation location;
+  uint16_t tile_id = 0;
+};
+
+// Reads each edited position back from a fresh load of `rom`'s bytes.
+absl::StatusOr<std::vector<uint16_t>> ReadBackTiles(
+    const Rom& rom, const std::vector<TileEdit>& edits) {
+  Rom reloaded;
+  Rom::LoadOptions options;
+  options.load_resource_labels = false;
+  RETURN_IF_ERROR(reloaded.LoadFromData(rom.vector(), options));
+  reloaded.AdoptExperimentalPageTile16(rom);
+  zelda3::Overworld actual(&reloaded);
+  RETURN_IF_ERROR(actual.Load(&reloaded));
+  std::vector<uint16_t> tiles;
+  tiles.reserve(edits.size());
+  for (const auto& edit : edits) {
+    ASSIGN_OR_RETURN(const uint16_t tile,
+                     overworld::ReadAreaTile(actual, edit.location));
+    tiles.push_back(tile);
+  }
+  return tiles;
+}
+
 // Dry-run and --write run the same save path on the in-memory ROM and verify
-// that a fresh load reads back the edited grid; only --write commits it.
-absl::Status ApplyTileEdit(Rom& rom, zelda3::Overworld& overworld,
-                           const overworld::AreaTileLocation& location,
-                           uint16_t tile_id, bool do_write, bool mock_rom,
-                           resources::OutputFormatter& formatter) {
-  ASSIGN_OR_RETURN(const uint16_t before,
-                   overworld::ReadAreaTile(overworld, location));
-  if (before == tile_id) {
+// that a fresh load reads back the edited grid; only --write commits it. All
+// edits share one transaction, one save and one backup. With `readback`, each
+// edited position is also read from a fresh load of the verified image.
+absl::Status ApplyTileEdits(Rom& rom, zelda3::Overworld& overworld,
+                            const std::vector<TileEdit>& edits, bool do_write,
+                            bool mock_rom,
+                            resources::OutputFormatter& formatter,
+                            std::vector<uint16_t>* readback = nullptr) {
+  std::vector<const TileEdit*> pending;
+  for (const auto& edit : edits) {
+    ASSIGN_OR_RETURN(const uint16_t before,
+                     overworld::ReadAreaTile(overworld, edit.location));
+    if (before != edit.tile_id)
+      pending.push_back(&edit);
+  }
+  if (pending.empty()) {
     formatter.AddField("write_status", "not-needed");
+    if (readback != nullptr) {
+      ASSIGN_OR_RETURN(*readback, ReadBackTiles(rom, edits));
+    }
     return absl::OkStatus();
   }
 
   const std::vector<uint8_t> before_rom = rom.vector();
   overworld.ReResolveLayoutFromRom();
-  RETURN_IF_ERROR(overworld.resolved_layout().CheckOperation(
-      zelda3::OverworldLayoutDomain::kTerrainPointers,
-      zelda3::OverworldLayoutOperation::kMutateModel, location.map_id, 0));
+  std::set<int> checked_maps;
+  for (const TileEdit* edit : pending) {
+    if (!checked_maps.insert(edit->location.map_id).second)
+      continue;
+    RETURN_IF_ERROR(overworld.resolved_layout().CheckOperation(
+        zelda3::OverworldLayoutDomain::kTerrainPointers,
+        zelda3::OverworldLayoutOperation::kMutateModel, edit->location.map_id,
+        0));
+  }
   ScopedRomTransaction transaction(rom);
   auto rollback_baseline =
       absl::MakeCleanup([&] { overworld.RollbackSavedMapTiles(); });
-  RETURN_IF_ERROR(overworld::WriteAreaTile(overworld, location, tile_id));
+  for (const TileEdit* edit : pending) {
+    RETURN_IF_ERROR(
+        overworld::WriteAreaTile(overworld, edit->location, edit->tile_id));
+  }
   RETURN_IF_ERROR(SaveOverworldTileGrid(rom, overworld));
   RETURN_IF_ERROR(VerifyTileGridRoundTrip(rom, overworld));
+  if (readback != nullptr) {
+    ASSIGN_OR_RETURN(*readback, ReadBackTiles(rom, edits));
+  }
 
   // Every changed byte must fall inside the regions an overworld map save is
   // documented to own (tile32 quadrants, tile16 table, compressed map banks
@@ -284,6 +333,14 @@ absl::Status ApplyTileEdit(Rom& rom, zelda3::Overworld& overworld,
   }
   formatter.AddField("verified_reload", true);
   return absl::OkStatus();
+}
+
+absl::Status ApplyTileEdit(Rom& rom, zelda3::Overworld& overworld,
+                           const overworld::AreaTileLocation& location,
+                           uint16_t tile_id, bool do_write, bool mock_rom,
+                           resources::OutputFormatter& formatter) {
+  return ApplyTileEdits(rom, overworld, {TileEdit{location, tile_id}}, do_write,
+                        mock_rom, formatter);
 }
 
 }  // namespace
@@ -1873,6 +1930,270 @@ absl::Status OverworldSetTileCommandHandler::ExecuteWithContext(
   const absl::Status status = ApplyTileEdit(*rom, overworld, location,
                                             static_cast<uint16_t>(tile_value),
                                             do_write, mock_rom, formatter);
+  if (!status.ok()) {
+    formatter.AddField("error", std::string(status.message()));
+  }
+  formatter.EndObject();
+  return status;
+}
+
+namespace {
+
+// Map and tile ids are hex (numbers are taken as-is); coordinates are decimal
+// unless 0x-prefixed. Mirrors the single-tile command's argument rules.
+absl::StatusOr<int> JsonHexValue(const nlohmann::json& value,
+                                 const std::string& what) {
+  if (value.is_number_integer())
+    return value.get<int>();
+  int parsed = 0;
+  if (value.is_string() && ParseHexString(value.get<std::string>(), &parsed))
+    return parsed;
+  return absl::InvalidArgumentError(
+      absl::StrFormat("%s must be a hex string or an integer", what));
+}
+
+absl::StatusOr<int> JsonCoordinateValue(const nlohmann::json& value,
+                                        const std::string& what) {
+  if (value.is_number_integer())
+    return value.get<int>();
+  if (value.is_string()) {
+    const std::string text = value.get<std::string>();
+    int parsed = 0;
+    if (absl::StartsWithIgnoreCase(text, "0x")) {
+      if (ParseHexString(text, &parsed))
+        return parsed;
+    } else if (absl::SimpleAtoi(text, &parsed)) {
+      return parsed;
+    }
+  }
+  return absl::InvalidArgumentError(absl::StrFormat(
+      "%s must be a decimal coordinate (or 0x-prefixed hex)", what));
+}
+
+absl::StatusOr<nlohmann::json> LoadChangesJson(const std::string& arg) {
+  std::string text = arg;
+  const auto first = text.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos ||
+      (text[first] != '[' && text[first] != '{')) {
+    std::ifstream file(arg, std::ios::binary);
+    if (!file) {
+      return absl::NotFoundError(
+          absl::StrFormat("Cannot read --changes file: %s", arg));
+    }
+    text.assign(std::istreambuf_iterator<char>(file),
+                std::istreambuf_iterator<char>());
+  }
+  nlohmann::json doc = nlohmann::json::parse(text, nullptr, false);
+  if (doc.is_discarded())
+    return absl::InvalidArgumentError("--changes is not valid JSON");
+  if (doc.is_object() && doc.contains("changes"))
+    doc = doc["changes"];
+  if (!doc.is_array() || doc.empty()) {
+    return absl::InvalidArgumentError(
+        "--changes must be a non-empty JSON array of {map, x, y, before?, "
+        "after} (or an object with a \"changes\" array)");
+  }
+  return doc;
+}
+
+struct BatchTileChange {
+  int index = 0;
+  TileEdit edit;
+  uint16_t current = 0;
+  std::optional<int> expected_before;
+};
+
+}  // namespace
+
+absl::Status OverworldSetTilesCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  resources::CommandInvocationContext invocation_context;
+  if (rom != nullptr) {
+    invocation_context.active_rom_path = std::filesystem::path(rom->filename());
+  }
+  return ExecuteWithContext(rom, parser, formatter, invocation_context);
+}
+
+absl::Status OverworldSetTilesCommandHandler::ExecuteWithContext(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter,
+    const resources::CommandInvocationContext& invocation_context) {
+  if (rom != nullptr && parser.HasLyraWriteAdmission())
+    rom->EnableExperimentalPageTile16();
+  const bool do_write = parser.HasFlag("write");
+  const bool mock_rom = parser.HasFlag("mock-rom");
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+  ASSIGN_OR_RETURN(const nlohmann::json changes_doc,
+                   LoadChangesJson(parser.GetString("changes").value_or("")));
+
+  if (auto path = parser.GetString("manifest"); path.has_value()) {
+    core::HackManifest manifest;
+    RETURN_IF_ERROR(manifest.LoadFromFile(*path));
+    RETURN_IF_ERROR(rom->AttachLyraPrivateReservation(manifest));
+  }
+
+  const auto active_path = invocation_context.active_rom_path.value_or(
+      std::filesystem::path(rom->filename()));
+  if (do_write && !mock_rom && !parser.HasFlag("allow-project-rom") &&
+      IsOracleProjectRomPath(active_path)) {
+    return absl::PermissionDeniedError(absl::StrFormat(
+        "Refusing --write to %s: it is inside an Oracle of Secrets checkout "
+        "(Oracle_main.asm next to its Roms/ folder). Copy the ROM and write "
+        "the copy, or pass --allow-project-rom deliberately.",
+        active_path.string()));
+  }
+
+  std::optional<Rom> preview_rom;
+  if (!do_write) {
+    preview_rom.emplace(*rom);
+    rom = &*preview_rom;
+  }
+  zelda3::Overworld overworld(rom);
+  RETURN_IF_ERROR(overworld.Load(rom));
+  const int map_count = TileCommandMapCount(rom);
+  const int tile16_count = static_cast<int>(overworld.tiles16().size());
+
+  // Resolve and guard every entry before any edit: one bad entry refuses the
+  // whole batch.
+  std::vector<BatchTileChange> changes;
+  std::vector<std::string> problems;
+  std::map<std::array<int, 3>, int> seen;  // world, world_x, world_y -> index
+  for (size_t i = 0; i < changes_doc.size(); ++i) {
+    const auto& entry = changes_doc[i];
+    const int index = static_cast<int>(i);
+    auto fail = [&](const std::string& message) {
+      problems.push_back(absl::StrFormat("change %d: %s", index, message));
+    };
+    if (!entry.is_object()) {
+      fail("not an object");
+      continue;
+    }
+    const auto* after_key = entry.contains("after")  ? "after"
+                            : entry.contains("tile") ? "tile"
+                                                     : nullptr;
+    if (!entry.contains("map") || !entry.contains("x") ||
+        !entry.contains("y") || after_key == nullptr) {
+      fail("needs map, x, y and after");
+      continue;
+    }
+    auto map_id = JsonHexValue(entry["map"], "map");
+    auto x = JsonCoordinateValue(entry["x"], "x");
+    auto y = JsonCoordinateValue(entry["y"], "y");
+    auto after = JsonHexValue(entry[after_key], after_key);
+    for (const absl::Status& status :
+         {map_id.status(), x.status(), y.status(), after.status()}) {
+      if (!status.ok())
+        fail(std::string(status.message()));
+    }
+    if (!map_id.ok() || !x.ok() || !y.ok() || !after.ok())
+      continue;
+    if (auto status = ValidateMapId(*map_id, map_count); !status.ok()) {
+      fail(std::string(status.message()));
+      continue;
+    }
+    if (*after < 0 || *after >= tile16_count) {
+      fail(absl::StrFormat(
+          "tile 0x%04X is past the last tile16 definition (0x%04X)", *after,
+          tile16_count - 1));
+      continue;
+    }
+    auto location =
+        overworld::ResolveAreaTileForMap(overworld, *map_id, *x, *y);
+    if (!location.ok()) {
+      fail(std::string(location.status().message()));
+      continue;
+    }
+    const std::array<int, 3> key = {location->world, location->world_x,
+                                    location->world_y};
+    if (auto [it, inserted] = seen.emplace(key, index); !inserted) {
+      fail(absl::StrFormat("same world tile as change %d", it->second));
+      continue;
+    }
+    auto current = overworld::ReadAreaTile(overworld, *location);
+    if (!current.ok()) {
+      fail(std::string(current.status().message()));
+      continue;
+    }
+    BatchTileChange change;
+    change.index = index;
+    change.edit = TileEdit{*location, static_cast<uint16_t>(*after)};
+    change.current = *current;
+    if (entry.contains("before") && !entry["before"].is_null()) {
+      auto before = JsonHexValue(entry["before"], "before");
+      if (!before.ok()) {
+        fail(std::string(before.status().message()));
+        continue;
+      }
+      change.expected_before = *before;
+      if (*before != *current) {
+        fail(absl::StrFormat("map 0x%02X (%d,%d) is 0x%04X, before says 0x%04X",
+                             *map_id, *x, *y, *current, *before));
+      }
+    }
+    changes.push_back(change);
+  }
+
+  formatter.BeginObject("Overworld Tiles Write");
+  formatter.AddField("mode", do_write ? "write" : "dry-run");
+  formatter.AddField("change_count", static_cast<int>(changes_doc.size()));
+  int to_change = 0;
+  for (const auto& change : changes)
+    to_change += change.current != change.edit.tile_id ? 1 : 0;
+  formatter.AddField("tiles_to_change", to_change);
+  formatter.AddField("problem_count", static_cast<int>(problems.size()));
+  if (!problems.empty()) {
+    formatter.BeginArray("problems");
+    for (const auto& problem : problems)
+      formatter.AddArrayItem(problem);
+    formatter.EndArray();
+    formatter.AddField("write_status", "refused");
+    formatter.EndObject();
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "%d of %d change(s) failed validation or their before guard; nothing "
+        "was written. First: %s",
+        static_cast<int>(problems.size()), static_cast<int>(changes_doc.size()),
+        problems.front()));
+  }
+
+  std::vector<TileEdit> edits;
+  edits.reserve(changes.size());
+  for (const auto& change : changes)
+    edits.push_back(change.edit);
+  std::vector<uint16_t> readback;
+  absl::Status status = ApplyTileEdits(*rom, overworld, edits, do_write,
+                                       mock_rom, formatter, &readback);
+  int readback_mismatches = 0;
+  if (readback.size() == changes.size()) {
+    formatter.BeginArray("changes");
+    for (size_t i = 0; i < changes.size(); ++i) {
+      const auto& change = changes[i];
+      const auto& loc = change.edit.location;
+      const bool matches = readback[i] == change.edit.tile_id;
+      readback_mismatches += matches ? 0 : 1;
+      formatter.BeginObject();
+      formatter.AddField("index", change.index);
+      formatter.AddHexField("map_id", loc.map_id, 2);
+      formatter.AddField("x", loc.area_x);
+      formatter.AddField("y", loc.area_y);
+      formatter.AddHexField("screen", loc.screen_id, 2);
+      formatter.AddField("screen_x", loc.screen_x);
+      formatter.AddField("screen_y", loc.screen_y);
+      formatter.AddHexField("tile_before", change.current, 4);
+      formatter.AddHexField("tile_after", change.edit.tile_id, 4);
+      formatter.AddHexField("readback", readback[i], 4);
+      formatter.AddField("readback_ok", matches);
+      formatter.EndObject();
+    }
+    formatter.EndArray();
+    formatter.AddField("readback_mismatches", readback_mismatches);
+    if (status.ok() && readback_mismatches > 0) {
+      status = absl::DataLossError(absl::StrFormat(
+          "%d edited tile(s) did not read back", readback_mismatches));
+    }
+  }
   if (!status.ok()) {
     formatter.AddField("error", std::string(status.message()));
   }

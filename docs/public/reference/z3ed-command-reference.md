@@ -396,6 +396,10 @@ commands that name the flag explicitly, such as `--native-source` imports and
 - `overworld-describe-map --screen <hex>`
 - `overworld-get-tile --map <hex> --x <area_tile_x> --y <area_tile_y>`
 - `overworld-set-tile --map <hex> --x <area_tile_x> --y <area_tile_y> --tile <hex> [--write] [--allow-project-rom]`
+- `overworld-set-tiles --changes <file.json|json> [--write] [--allow-project-rom]`
+- `overworld-tile16-define --rom=<image> --defs=<file.json|json> [--out=<copy.sfc>] [--asm-root=<dir>] [--alloc-from=<hex>]`
+- `overworld-walk --map=<hex> [--walkable=00,22,48,64,65] [--bushes] [--min-cells=40] [--points=<file.json|json>] [--from=<name,...>] [--png=<out.png>]`
+- `overworld-board --maps=<hex,...> (--before=<rom> | --before-maps=<hex,...>) --out=<board.png> [--crop=x,y,w,h] [--labels=BEFORE,AFTER] [--highlight=outline|fill|none] [--max-changes=256]`
 - `overworld-find-tile --tile <hex> [--map <hex>] [--world <light|dark|special>]`
 - `overworld-list-warps [--screen <hex>]`
 - `overworld-list-sprites [--screen <hex>] [--phase <0|1|2>]`
@@ -508,6 +512,66 @@ ROM inside an Oracle of Secrets checkout unless `--allow-project-rom`.
 ```bash
 z3ed overworld-get-tile --map=0x40 --x=40 --y=10 --rom=copy.sfc
 z3ed overworld-set-tile --map=0x40 --x=40 --y=10 --tile=0x0255 --rom=copy.sfc
+```
+
+#### `overworld-set-tiles`
+Batch form of `overworld-set-tile`: one transaction, one save and one backup.
+`--changes` is a JSON array (inline or a file) of
+`{"map", "x", "y", "before"?, "after"}`. `map`, `before` and `after` take hex
+strings or integers; `x`/`y` are area tile coordinates of the parent area, as
+for `overworld-set-tile`. Every entry is resolved and checked before anything
+changes: a bad entry or a `before` that does not match the current tile16
+refuses the whole batch. Dry run by default; the readback comes from a fresh
+reload. Same save-range, `DATA_LOSS` and `--allow-project-rom` rules as
+`overworld-set-tile`.
+
+```bash
+z3ed overworld-set-tiles --rom=copy.sfc \
+  --changes='[{"map":"0x58","x":12,"y":20,"before":"0x0F2B","after":"0x0FFA"}]'
+```
+
+#### `overworld-tile16-define`
+Writes tile16 definitions. `--defs` is a JSON array (or `{"tiles": [...]}`);
+each entry has `id` (hex or `"auto"`), `quads` (four tile8 quadrants in
+TL, TR, BL, BR order, each a raw word or `{char, pal, pri, h, v}`), an
+optional four-word `before` guard, and an optional `name`.
+Every problem (parse, range, duplicate id, `before` mismatch, no free id) is
+collected and refuses the whole batch. `"auto"` takes the lowest free tile16
+ids at or above `--alloc-from`, using the `overworld-tile16-refs --free` scan
+(pass `--asm-root` so overlay references count as used). Dry run by default;
+`--out` writes a verified copy and refreshes the Lyra CRCs on Lyra images.
+
+#### `overworld-walk`
+Floods the walkable tile8 cells of a whole area (small, large, wide or tall;
+any child screen resolves to its parent) from the collision table. Cells whose
+collision type is in `--walkable` are open; `--bushes` also opens type `$50`.
+Components are 4-connected; ones smaller than `--min-cells` are not listed.
+Each component reports its cell count, bounds and the tile16 span it touches
+on each area edge. Entrances, exits, holes and `--points` (`[{name, x, y,
+map?}]`, area tile16 coordinates) are attached to the components under or
+around their tile. `--from` names seeds and marks every item as reachable or
+not; entrances and exits are named `entrance:<index>` and `exit:<index>`.
+`--png` draws the components over an area render. Read only.
+
+```bash
+z3ed overworld-walk --rom=copy.sfc --map=0x58 --bushes --from=entrance:12 --format=json
+```
+
+#### `overworld-board`
+Renders the same areas from two sources side by side in one PNG: the loaded
+ROM is the after panel (right), and the before panel (left) is a second ROM
+(`--before`) or other maps of the loaded ROM (`--before-maps`). Areas are
+placed on one canvas by their world screen position; all maps must be in one
+world, and both sides must make the same canvas size. `--crop` picks a box in
+canvas pixels. Tile16 id changes get a red box, tiles with the same id but
+different pixels (graphics or palette changes) an orange one, and yellow lines
+mark area seams. The JSON lists changes in the `overworld-set-tiles` shape,
+addressed to the before maps, so a cropped diff can be replayed. Read only;
+`--out` may not alias either ROM.
+
+```bash
+z3ed overworld-board --rom=after.sfc --before=before.sfc --maps=0x58,0x5A \
+  --crop=448,256,800,656 --labels=before,after --out=board.png
 ```
 
 #### Sprite phases
