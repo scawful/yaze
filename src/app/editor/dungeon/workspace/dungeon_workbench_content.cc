@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <sstream>
@@ -370,7 +371,55 @@ bool DungeonWorkbenchContent::LoadProposalOverlay(const std::string& path) {
   proposal_overlay_ = std::move(*overlay);
   loaded_proposal_path_ = path;
   proposal_error_.clear();
+  proposal_group_status_.clear();
+  proposal_markup_.Open(std::filesystem::u8path(path));
   return true;
+}
+
+void DungeonWorkbenchContent::DrawProposalObjectGroups(
+    DungeonCanvasViewer& viewer, const DungeonProposalOverlay& overlay) {
+  if (overlay.object_groups.empty()) {
+    return;
+  }
+  ImGui::TextDisabled("%s", tr("Object groups"));
+  for (const auto& group : overlay.object_groups) {
+    ImGui::PushID(group.id.c_str());
+    const bool is_current_room =
+        current_room_id_ && *current_room_id_ == group.room_id;
+    ImGui::BeginDisabled(!is_current_room);
+    if (ImGui::SmallButton(tr("Select in Workbench"))) {
+      auto* rooms = viewer.rooms();
+      const auto* room =
+          rooms ? rooms->GetIfMaterialized(group.room_id) : nullptr;
+      if (!room || !room->IsLoaded()) {
+        proposal_group_status_ =
+            tr("Open the room canvas to select this group.");
+      } else {
+        auto matches = ResolveProposalObjectGroup(group, group.room_id,
+                                                  room->GetTileObjects());
+        if (matches.ok()) {
+          layout_state_.show_connected_canvas_view = false;
+          split_view_enabled_ = false;
+          auto& interaction = viewer.object_interaction();
+          interaction.SetCurrentRoom(rooms, group.room_id);
+          interaction.SetSelectedObjects(*matches);
+          const auto& first = room->GetTileObjects()[matches->front()];
+          viewer.ScrollToTile(first.x(), first.y());
+          proposal_group_status_ =
+              tr("Group selected. Drag its objects together in the Workbench.");
+        } else {
+          proposal_group_status_ = std::string(matches.status().message());
+        }
+      }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::TextWrapped("%s · $%02X", group.label.c_str(), group.room_id);
+    ImGui::PopID();
+  }
+  if (!proposal_group_status_.empty()) {
+    ImGui::TextWrapped("%s", proposal_group_status_.c_str());
+  }
 }
 
 void DungeonWorkbenchContent::DrawProposalPreviewWindow(
@@ -434,15 +483,23 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
     ImGui::SameLine();
     ImGui::TextDisabled("(%s)", overlay.status.c_str());
   }
-  ImGui::TextDisabled("%s",
-                      tr("Read-only preview. Nothing here edits the ROM."));
+  ImGui::TextDisabled("%s", tr("Preview and markup leave the room unchanged."));
 
   // Layer and view controls.
+  const float layer_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const auto& style = ImGui::GetStyle();
   ImGui::Checkbox(tr("Show proposal"), &proposal_show_overlay_);
   ImGui::BeginDisabled(!proposal_show_overlay_);
   for (size_t i = 0; i < overlay.layers.size(); ++i) {
     const auto& layer = overlay.layers[i];
-    ImGui::SameLine();
+    const float layer_width =
+        12.0f + 4.0f + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+        ImGui::CalcTextSize(layer.label.c_str(), nullptr, true).x;
+    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + layer_width <=
+        layer_right) {
+      ImGui::SameLine();
+    }
     const uint32_t c = layer.color_rgba;
     ImGui::ColorButton(
         absl::StrFormat("##ProposalLayerSwatch%d", i).c_str(),
@@ -461,8 +518,12 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
   }
   ImGui::EndDisabled();
 
+  ImGui::Checkbox(tr("Fit Room"), &proposal_fit_to_view_);
+  ImGui::SameLine();
   ImGui::SetNextItemWidth(160.0f);
-  ImGui::SliderFloat(tr("Zoom"), &proposal_scale_, 0.5f, 2.0f, "%.2fx");
+  ImGui::BeginDisabled(proposal_fit_to_view_);
+  ImGui::SliderFloat(tr("Zoom"), &proposal_scale_, 0.25f, 2.0f, "%.2fx");
+  ImGui::EndDisabled();
   if (on_room_selected_) {
     for (const auto& room : overlay.rooms) {
       ImGui::SameLine();
@@ -473,6 +534,7 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
       }
     }
   }
+  DrawProposalObjectGroups(viewer, overlay);
 
   // Rooms with the overlay. Reserve space for notes below.
   const float notes_height =
@@ -484,7 +546,8 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
                         ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_HorizontalScrollbar)) {
     viewer.DrawProposalPreview(overlay, proposal_layer_visible_,
-                               proposal_show_overlay_, proposal_scale_);
+                               proposal_show_overlay_, proposal_scale_,
+                               &proposal_markup_, proposal_fit_to_view_);
   }
   ImGui::EndChild();
 

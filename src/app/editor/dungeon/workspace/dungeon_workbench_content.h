@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "app/editor/dungeon/dungeon_proposal_markup.h"
 #include "app/editor/dungeon/dungeon_proposal_overlay.h"
 #include "app/editor/dungeon/dungeon_workbench_state.h"
 #include "app/editor/system/editor_panel.h"
@@ -289,6 +290,8 @@ class DungeonWorkbenchContent : public WindowContent {
   void DrawPitDamageControls(int room_id, bool compact = false);
   void DrawDungeonMapPopup(DungeonCanvasViewer& viewer);
   void DrawProposalPreviewWindow(DungeonCanvasViewer& viewer);
+  void DrawProposalObjectGroups(DungeonCanvasViewer& viewer,
+                                const DungeonProposalOverlay& overlay);
   DungeonMapPanel* GetEmbeddedDungeonMap(DungeonCanvasViewer& viewer);
   void SetAllSaveFlags(bool value);
 
@@ -369,10 +372,13 @@ class DungeonWorkbenchContent : public WindowContent {
   bool show_proposal_preview_ = false;
   char proposal_path_[1024] = {};
   std::optional<DungeonProposalOverlay> proposal_overlay_;
+  DungeonProposalMarkup proposal_markup_;
   std::string proposal_error_;
+  std::string proposal_group_status_;
   std::string loaded_proposal_path_;
   std::vector<char> proposal_layer_visible_;
   bool proposal_show_overlay_ = true;
+  bool proposal_fit_to_view_ = true;
   float proposal_scale_ = 1.0f;
   uint16_t pit_damage_replacement_room_id_ = 0;
   uint16_t pit_damage_victim_room_id_ = 0;
