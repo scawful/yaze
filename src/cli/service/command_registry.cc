@@ -307,6 +307,12 @@ void CommandRegistry::RegisterHandlers(
             "z3ed overworld-allocation --rom=zelda3.sfc",
             "z3ed overworld-allocation --rom=oos168x.sfc "
             "--project=Oracle-of-Secrets.yaze --tail-check --format=json"};
+      } else if (name == "overworld-exit-camera-audit") {
+        metadata.description =
+            "Read-only check of UnderworldExitData camera triggers vs scroll";
+        metadata.examples = {
+            "z3ed overworld-exit-camera-audit --rom=zelda3.sfc",
+            "z3ed overworld-exit-camera-audit --rom=oos168x.sfc --format=json"};
       } else if (name == "overworld-grouping-preflight") {
         metadata.description =
             "Read-only tall/wide/large grouping preflight before Save";

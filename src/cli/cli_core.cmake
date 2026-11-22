@@ -124,6 +124,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/oracle_doctor_commands.cc
   cli/handlers/tools/message_doctor_commands.cc
   cli/handlers/tools/overworld_allocation_commands.cc
+  cli/handlers/tools/overworld_exit_camera_audit_commands.cc
   cli/handlers/tools/overworld_grouping_preflight_commands.cc
   cli/handlers/tools/overworld_connectivity.cc
   cli/handlers/tools/overworld_doctor_commands.cc
