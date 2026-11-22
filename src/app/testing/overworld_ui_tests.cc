@@ -5049,6 +5049,12 @@ static void RegisterNativeWorkspaceRoomTest(ImGuiTestEngine* engine) {
     IM_CHECK(preview && preview->WasActive);
     IM_CHECK(room.floor1() == edited &&
              dungeon->CurrentRoomHasPendingChanges());
+    ctx->SetRef(preview->Name);
+    ctx->ItemClick(ICON_MD_REFRESH " Reload");
+    IM_CHECK(dungeon->proposal_review_path() == path);
+    IM_CHECK(room.floor1() == edited &&
+             dungeon->CurrentRoomHasPendingChanges());
+    IM_CHECK(rom->vector() == rom_before);
     IM_CHECK(dungeon->Undo().ok());
     IM_CHECK(room.floor1() == previous &&
              !dungeon->CurrentRoomHasPendingChanges());
@@ -5058,6 +5064,7 @@ static void RegisterNativeWorkspaceRoomTest(ImGuiTestEngine* engine) {
                                        {"floor", previous},
                                        {"pending_room_edit", false},
                                        {"proposal_path", path},
+                                       {"proposal_reload_preserved_edit", true},
                                        {"proposal_preview_visible", true}}));
   };
   ImGuiTestEngine_QueueTest(engine, test, ImGuiTestRunFlags_RunFromCommandLine);
