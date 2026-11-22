@@ -70,6 +70,31 @@ class MessageEditorClipboardTestPeer {
   static std::string CurrentIdLabel(const MessageEditor& editor) {
     return editor.CurrentMessageIdLabel();
   }
+
+  static size_t ExpandedCount(const MessageEditor& editor) {
+    return editor.expanded_messages_.size();
+  }
+
+  static size_t ParsedCount(const MessageEditor& editor) {
+    return editor.parsed_messages_.size();
+  }
+
+  static int CurrentIndex(const MessageEditor& editor) {
+    return editor.current_message_is_expanded_ ? editor.current_message_index_
+                                               : -1;
+  }
+
+  static bool ExpandedDirty(const MessageEditor& editor) {
+    return editor.dirty_state_.expanded_messages;
+  }
+
+  static void SetParseError(MessageEditor& editor) {
+    editor.current_parse_errors_ = {"unknown command"};
+  }
+
+  static std::string BlockedReason(const MessageEditor& editor) {
+    return editor.NewMessageBlockedReason();
+  }
 };
 
 namespace {
@@ -152,6 +177,93 @@ TEST_F(MessageEditorClipboardTest, PasteWithoutSelectedMessageFails) {
 TEST_F(MessageEditorClipboardTest, CopyIdUsesDisplayIdInHex) {
   Peer::Select(*editor_, 1, /*cursor=*/0);
   EXPECT_EQ(Peer::CurrentIdLabel(*editor_), "$018E");
+}
+
+TEST_F(MessageEditorClipboardTest, NewMessageTakesNextIdAndIsSelected) {
+  Peer::Select(*editor_, 0, /*cursor=*/0);
+
+  const auto display_id = editor_->AddNewExpandedMessage();
+  ASSERT_TRUE(display_id.ok()) << display_id.status();
+  EXPECT_EQ(*display_id, Peer::kBaseId + 2);  // $018F after $018D, $018E
+  ASSERT_EQ(Peer::ExpandedCount(*editor_), 3u);
+  EXPECT_EQ(Peer::Stored(*editor_, 2).ID, 2);
+  EXPECT_TRUE(Peer::Stored(*editor_, 2).Data.empty());
+  // The address follows the previous message and its $7F terminator.
+  EXPECT_EQ(Peer::Stored(*editor_, 2).Address,
+            Peer::Stored(*editor_, 1).Address +
+                static_cast<int>(Peer::Stored(*editor_, 1).Data.size()) + 1);
+  EXPECT_EQ(Peer::ParsedCount(*editor_),
+            static_cast<size_t>(Peer::kBaseId + 3));
+  EXPECT_EQ(Peer::CurrentIndex(*editor_), 2);
+  EXPECT_EQ(Peer::CurrentIdLabel(*editor_), "$018F");
+  EXPECT_EQ(Peer::EditorText(*editor_), "");
+  EXPECT_TRUE(Peer::ExpandedDirty(*editor_));
+
+  // The new message is immediately editable.
+  ASSERT_TRUE(Peer::PasteText(*editor_, "Fresh").ok());
+  EXPECT_EQ(Peer::Stored(*editor_, 2).Data, ParseMessageToData("Fresh"));
+}
+
+TEST_F(MessageEditorClipboardTest, NewMessageUndoRemovesItAndRedoRestores) {
+  Peer::Select(*editor_, 1, /*cursor=*/5);
+  Peer::Type(*editor_, "Other!");  // pending typing session
+
+  ASSERT_TRUE(editor_->AddNewExpandedMessage().ok());
+  ASSERT_EQ(Peer::ExpandedCount(*editor_), 3u);
+
+  // First undo removes only the new message and reselects the previous last.
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(Peer::ExpandedCount(*editor_), 2u);
+  EXPECT_EQ(Peer::ParsedCount(*editor_),
+            static_cast<size_t>(Peer::kBaseId + 2));
+  EXPECT_EQ(Peer::CurrentIndex(*editor_), 1);
+  EXPECT_EQ(Peer::Stored(*editor_, 1).ContentsParsed, "Other!");
+
+  ASSERT_TRUE(editor_->Redo().ok());
+  ASSERT_EQ(Peer::ExpandedCount(*editor_), 3u);
+  EXPECT_EQ(Peer::CurrentIndex(*editor_), 2);
+
+  // Undo twice: the new message goes, then the typing session.
+  ASSERT_TRUE(editor_->Undo().ok());
+  ASSERT_TRUE(editor_->Undo().ok());
+  EXPECT_EQ(Peer::ExpandedCount(*editor_), 2u);
+  EXPECT_EQ(Peer::Stored(*editor_, 1).ContentsParsed, "Other");
+}
+
+TEST_F(MessageEditorClipboardTest, NewMessageRefusedWithoutExpandedBank) {
+  Peer::LoadExpanded(*editor_, {});
+
+  const auto display_id = editor_->AddNewExpandedMessage();
+  EXPECT_EQ(display_id.status().code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(Peer::ExpandedCount(*editor_), 0u);
+  EXPECT_FALSE(Peer::CanUndoStack(*editor_));
+}
+
+TEST_F(MessageEditorClipboardTest, NewMessageRefusedWhileDraftHasParseErrors) {
+  Peer::Select(*editor_, 0, /*cursor=*/0);
+  Peer::SetParseError(*editor_);
+
+  const auto display_id = editor_->AddNewExpandedMessage();
+  EXPECT_EQ(display_id.status().code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(Peer::ExpandedCount(*editor_), 2u);
+  EXPECT_FALSE(Peer::CanUndoStack(*editor_));
+}
+
+TEST_F(MessageEditorClipboardTest, NewMessageRefusedWhenBankIsFull) {
+  // Without a project manifest the capacity is the ROM settings range.
+  const int capacity =
+      GetExpandedTextDataEnd() - GetExpandedTextDataStart() + 1;
+  // Usage = each message plus its $7F, plus the final $FF. Fill it exactly.
+  const int filler = capacity - (5 + 1) - 1 - 1;
+  ASSERT_GT(filler, 0);
+  Peer::LoadExpanded(*editor_, {"Hello", std::string(filler, 'A')});
+  ASSERT_EQ(editor_->CalculateExpandedBankUsage(), capacity);
+
+  const auto display_id = editor_->AddNewExpandedMessage();
+  EXPECT_EQ(display_id.status().code(), absl::StatusCode::kResourceExhausted);
+  EXPECT_NE(Peer::BlockedReason(*editor_).find("full"), std::string::npos);
+  EXPECT_EQ(Peer::ExpandedCount(*editor_), 2u);
+  EXPECT_FALSE(Peer::CanUndoStack(*editor_));
 }
 
 }  // namespace

@@ -92,6 +92,12 @@ class MessageEditor : public Editor {
   }
   int CalculateExpandedBankUsage() const;
 
+  // Appends an empty expanded message after the last expanded ID, selects
+  // it, and records one undo step. Returns the new display ID. Fails when no
+  // expanded bank is loaded, the current draft has parse errors, or the
+  // manifest data range has no free byte left.
+  absl::StatusOr<int> AddNewExpandedMessage();
+
   // Cut is only available inside the text field (ImGui handles it there).
   // Copy copies the whole current message in editor format; Paste inserts
   // clipboard text at the text cursor as one undo step.
@@ -213,6 +219,11 @@ class MessageEditor : public Editor {
   void DrawTokenInserter(const std::vector<TextElement>& elements,
                          std::string& filter, bool use_parameter);
   void InsertTokenAtCursor(const std::string& token);
+  // Empty when a new expanded message can be added; otherwise the reason.
+  std::string NewMessageBlockedReason() const;
+  void NewMessageWithFeedback();
+  void AppendExpandedMessage(const MessageData& message);
+  void RemoveExpandedMessage(int local_id);
   // Clipboard helpers. These do not touch the system clipboard, so tests can
   // drive them without an ImGui context.
   bool HasCurrentMessage() const;

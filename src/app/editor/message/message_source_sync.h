@@ -39,8 +39,11 @@ struct MessageSourceSyncResult {
   std::filesystem::path generated_asm_include_path;
 
   int first_expanded_id = 0;
+  // Bank size after the merge. It may exceed the manifest count when the
+  // incoming bundle appends new messages after the last canonical ID.
   int last_expanded_id = 0;
   int expanded_count = 0;
+  int appended_count = 0;
   int incoming_updates = 0;
   size_t encoded_size = 0;
   size_t capacity = 0;

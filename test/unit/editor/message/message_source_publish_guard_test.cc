@@ -1014,6 +1014,51 @@ TEST(OracleExpandedSourceAcceptance, ReopenedBuiltBankContainsTheEditedLine) {
             << ComputeMessageSourceSha256(ReadText(patched_rom)) << "\n";
 }
 
+TEST(MessageSourcePublishGuardTest, NewMessagePublishesAndSurvivesReopen) {
+  PublishFixture fixture;
+  const auto rom_before = fixture.rom.vector();
+  MessageEditor editor(&fixture.rom, fixture.dependencies);
+  ASSERT_TRUE(MessageEditorPublishGuardTestPeer::LoadCanonical(editor).ok());
+
+  const auto display_id = editor.AddNewExpandedMessage();
+  ASSERT_TRUE(display_id.ok()) << display_id.status();
+  EXPECT_EQ(*display_id, 0x18F);
+  ASSERT_EQ(MessageEditorPublishGuardTestPeer::ExpandedCount(editor), 3u);
+  MessageEditorPublishGuardTestPeer::SetExpandedText(editor, 2, "Gamma");
+  MessageEditorPublishGuardTestPeer::MarkExpandedDirty(editor);
+
+  MessageEditorPublishGuardTestPeer::Preview(editor);
+  ASSERT_TRUE(MessageEditorPublishGuardTestPeer::Ready(editor))
+      << MessageEditorPublishGuardTestPeer::Status(editor);
+  EXPECT_NE(
+      MessageEditorPublishGuardTestPeer::Status(editor).find("1 new message"),
+      std::string::npos)
+      << MessageEditorPublishGuardTestPeer::Status(editor);
+  MessageEditorPublishGuardTestPeer::Publish(editor);
+  ASSERT_FALSE(MessageEditorPublishGuardTestPeer::StatusError(editor))
+      << MessageEditorPublishGuardTestPeer::Status(editor);
+  EXPECT_FALSE(MessageEditorPublishGuardTestPeer::ExpandedDirty(editor));
+
+  const auto bundle = ParseExpandedBundle(ReadText(fixture.canonical));
+  ASSERT_EQ(bundle.size(), 3u);
+  EXPECT_EQ(bundle.at(0), "Alpha");
+  EXPECT_EQ(bundle.at(1), "Beta");
+  EXPECT_EQ(bundle.at(2), "Gamma");
+  const auto include = AsmMessageBlocks(
+      ReadText(fixture.root.path() / "Core/Generated/expanded_messages.asm"));
+  EXPECT_TRUE(include.contains("Message_18F"));
+  // Source-owned banks never write the ROM.
+  EXPECT_EQ(fixture.rom.vector(), rom_before);
+  EXPECT_FALSE(fixture.rom.dirty());
+
+  MessageEditor reopened(&fixture.rom, fixture.dependencies);
+  ASSERT_TRUE(MessageEditorPublishGuardTestPeer::LoadCanonical(reopened).ok());
+  ASSERT_EQ(MessageEditorPublishGuardTestPeer::ExpandedCount(reopened), 3u);
+  EXPECT_EQ(MessageEditorPublishGuardTestPeer::ExpandedText(reopened, 2),
+            "Gamma");
+  EXPECT_EQ(MessageEditorPublishGuardTestPeer::ExpandedId(reopened, 2), 2);
+}
+
 TEST(MessageSourcePublishGuardTest, RomInspectionUsesTheManifestDataStart) {
   PublishFixture fixture;
   const int manifest_start = static_cast<int>(SnesToPc(0x2F8026));

@@ -652,6 +652,109 @@ TEST(MessageSourceSyncTest, RejectsManifestCapacityOverflow) {
               HasSubstr("manifest capacity"));
 }
 
+TEST(MessageSourceSyncTest, AppendsNewMessageAfterLastCanonicalId) {
+  ScopedTempDir temp;
+  SourceFixture fixture(temp.path());
+  // The editor exports the whole bank, so an append arrives as ID 3 beside
+  // the unchanged IDs 0-2.
+  WriteText(fixture.incoming,
+            Bundle({{0, "A"}, {1, "B"}, {2, "C"}, {3, "New"}}));
+  const std::string before = ReadText(fixture.canonical);
+  const std::string sha_before = ComputeMessageSourceSha256(before);
+
+  auto result_or =
+      SyncMessageSource(fixture.project, fixture.incoming,
+                        {.write = true, .expected_source_sha256 = sha_before});
+
+  ASSERT_TRUE(result_or.ok()) << result_or.status();
+  EXPECT_TRUE(result_or->wrote);
+  EXPECT_EQ(result_or->expanded_count, 4);
+  EXPECT_EQ(result_or->appended_count, 1);
+  EXPECT_EQ(result_or->last_expanded_id, 0x190);
+  EXPECT_EQ(ReadText(fixture.canonical),
+            Bundle({{0, "A"}, {1, "B"}, {2, "C"}, {3, "New"}}));
+  const std::string include = ReadText(fixture.include);
+  EXPECT_THAT(include, HasSubstr("Message_18F:"));
+  EXPECT_THAT(include, HasSubstr("Message_190:"));
+
+  // Reopen: the stale manifest still says 3, but the canonical bank of 4 is
+  // complete and contiguous, so it loads with the appended message.
+  auto snapshot_or = LoadMessageSource(fixture.project);
+  ASSERT_TRUE(snapshot_or.ok()) << snapshot_or.status();
+  ASSERT_EQ(snapshot_or->messages.size(), 4u);
+  EXPECT_EQ(snapshot_or->messages[3].ID, 3);
+  EXPECT_EQ(snapshot_or->messages[3].RawString, "New");
+
+  // A later edit against the 4-message canonical bank still syncs.
+  WriteText(fixture.incoming, Subset(3, "Newer"));
+  auto second_or = SyncMessageSource(fixture.project, fixture.incoming);
+  ASSERT_TRUE(second_or.ok()) << second_or.status();
+  EXPECT_EQ(second_or->expanded_count, 4);
+  EXPECT_EQ(second_or->appended_count, 0);
+}
+
+TEST(MessageSourceSyncTest, RejectsAppendThatLeavesAGap) {
+  ScopedTempDir temp;
+  SourceFixture fixture(temp.path());
+  WriteText(fixture.incoming, Subset(4, "Gap"));
+  const std::string before = ReadText(fixture.canonical);
+
+  auto result_or = SyncMessageSource(fixture.project, fixture.incoming);
+
+  ASSERT_FALSE(result_or.ok());
+  EXPECT_EQ(result_or.status().code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_THAT(std::string(result_or.status().message()),
+              HasSubstr("missing bank-local expanded message ID 3"));
+  EXPECT_EQ(ReadText(fixture.canonical), before);
+  EXPECT_FALSE(fs::exists(fixture.include));
+}
+
+TEST(MessageSourceSyncTest, RejectsCanonicalBankWithGapAfterManifestCount) {
+  ScopedTempDir temp;
+  SourceFixture fixture(temp.path());
+  WriteText(fixture.canonical,
+            Bundle({{0, "A"}, {1, "B"}, {2, "C"}, {4, "E"}}));
+
+  auto snapshot_or = LoadMessageSource(fixture.project);
+
+  ASSERT_FALSE(snapshot_or.ok());
+  EXPECT_EQ(snapshot_or.status().code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_THAT(std::string(snapshot_or.status().message()),
+              HasSubstr("missing bank-local expanded message ID 3"));
+}
+
+TEST(MessageSourceSyncTest, RejectsCanonicalCountsThatDisagreeWithBankSize) {
+  ScopedTempDir temp;
+  SourceFixture fixture(temp.path());
+  WriteText(fixture.canonical,
+            Bundle({{0, "A"}, {1, "B"}, {2, "C"}, {3, "D"}}, /*count=*/3));
+
+  auto snapshot_or = LoadMessageSource(fixture.project);
+
+  ASSERT_FALSE(snapshot_or.ok());
+  EXPECT_THAT(std::string(snapshot_or.status().message()),
+              HasSubstr("expanded=4"));
+}
+
+TEST(MessageSourceSyncTest, AppendStillRespectsManifestCapacity) {
+  ScopedTempDir temp;
+  // 0x2F8026..0x2F802D is 8 bytes. A, B, C plus terminators use 7.
+  auto project =
+      MakeProject(temp.path(), Manifest("Core/generated/messages.asm",
+                                        /*data_end=*/"0x2F802D"));
+  const fs::path canonical = temp.path() / "Data/Messages/expanded.json";
+  const fs::path incoming = temp.path() / "incoming.json";
+  WriteText(canonical, Bundle({{0, "A"}, {1, "B"}, {2, "C"}}));
+  WriteText(incoming, Subset(3, "D"));
+
+  auto result_or = SyncMessageSource(project, incoming);
+
+  ASSERT_FALSE(result_or.ok());
+  EXPECT_EQ(result_or.status().code(), absl::StatusCode::kResourceExhausted);
+  EXPECT_THAT(std::string(result_or.status().message()),
+              HasSubstr("manifest capacity"));
+}
+
 TEST(MessageSourceSyncTest, RejectsCaseVariantOfPersistentLockAsTarget) {
   ScopedTempDir temp;
   auto project = MakeProject(

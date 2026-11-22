@@ -1064,11 +1064,16 @@ void MessageEditor::PreviewMessageSource() {
   source_sync_changed_ = result.changed;
   source_sync_sha_before_ = result.source_sha256_before;
   source_sync_draft_sha_ = draft_sha_or.value();
+  const std::string appended =
+      result.appended_count > 0
+          ? absl::StrFormat(" (%d new message%s)", result.appended_count,
+                            result.appended_count == 1 ? "" : "s")
+          : std::string();
   source_sync_summary_ = absl::StrFormat(
-      "%s. %d update%s, %zu / %zu bytes. SHA %s",
+      "%s. %d update%s%s, %zu / %zu bytes. SHA %s",
       result.changed ? "Source would change" : "Source already matches",
       result.incoming_updates, result.incoming_updates == 1 ? "" : "s",
-      result.encoded_size, result.capacity,
+      appended, result.encoded_size, result.capacity,
       result.proposed_source_sha256.substr(
           0, std::min<size_t>(12, result.proposed_source_sha256.size())));
   source_sync_status_ = source_sync_summary_;
@@ -1297,6 +1302,22 @@ void MessageEditor::DrawMessageList() {
   }
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("Export message bundle for review");
+  }
+  ImGui::SameLine();
+  {
+    const std::string blocked = NewMessageBlockedReason();
+    ImGui::BeginDisabled(!blocked.empty());
+    if (gui::LayoutHelpers::ToolbarButton(ICON_MD_ADD)) {
+      NewMessageWithFeedback();
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", blocked.empty()
+                    ? tr("New message: append an empty message after the "
+                         "last expanded ID")
+                    : blocked.c_str());
+    }
   }
   gui::LayoutHelpers::EndToolbar();
 
@@ -1794,22 +1815,20 @@ void MessageEditor::DrawExpandedMessageSettings() {
   }
   ImGui::TextDisabled(tr("%d bytes free"), remaining);
 
-  if (ImGui::Button(tr("Add New Message"))) {
-    MessageData new_message;
-    new_message.ID = expanded_messages_.back().ID + 1;
-    new_message.Address =
-        expanded_messages_.back().Address +
-        static_cast<int>(expanded_messages_.back().Data.size());
-    expanded_messages_.push_back(new_message);
-    MarkDomainDirty(SaveDomain::kExpandedMessages);
-    const int display_id = expanded_message_base_id_ + new_message.ID;
-    if (display_id >= 0 &&
-        static_cast<size_t>(display_id) >= parsed_messages_.size()) {
-      parsed_messages_.resize(display_id + 1);
+  {
+    const std::string blocked = NewMessageBlockedReason();
+    ImGui::BeginDisabled(!blocked.empty());
+    const std::string label =
+        absl::StrCat(ICON_MD_ADD " ", tr("New message"), "##new_expanded");
+    if (ImGui::Button(label.c_str())) {
+      NewMessageWithFeedback();
     }
-    if (current_parse_errors_.empty()) {
-      FinalizePendingUndo();
-      OpenMessageById(display_id);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s", blocked.empty()
+                    ? tr("Append an empty message after the last expanded ID")
+                    : blocked.c_str());
     }
   }
   if (ImGui::CollapsingHeader(tr("Advanced"))) {
@@ -2684,6 +2703,124 @@ int MessageEditor::CalculateExpandedBankUsage() const {
   return total;
 }
 
+std::string MessageEditor::NewMessageBlockedReason() const {
+  if (expanded_messages_.empty()) {
+    return "No expanded bank is loaded. Load the project source or the ROM's "
+           "expanded bank first.";
+  }
+  if (!current_parse_errors_.empty()) {
+    return "Fix the parse errors in the current message first.";
+  }
+  const int next_local_id = expanded_messages_.back().ID + 1;
+  if (expanded_message_base_id_ + next_local_id > 0xFFFF) {
+    return "The expanded bank has used every 16-bit message ID.";
+  }
+  const auto range = ExpandedInspectionRange();
+  const int capacity = range.second - range.first + 1;
+  const int used = CalculateExpandedBankUsage();
+  // An empty message costs its $7F terminator.
+  if (used + 1 > capacity) {
+    return absl::StrFormat(
+        "The expanded bank is full: %d of %d bytes used. Shorten a message "
+        "or raise the manifest data range first.",
+        used, capacity);
+  }
+  return {};
+}
+
+absl::StatusOr<int> MessageEditor::AddNewExpandedMessage() {
+  const std::string blocked = NewMessageBlockedReason();
+  if (!blocked.empty()) {
+    if (absl::StrContains(blocked, "full") ||
+        absl::StrContains(blocked, "16-bit")) {
+      return absl::ResourceExhaustedError(blocked);
+    }
+    return absl::FailedPreconditionError(blocked);
+  }
+
+  // Close the current typing session so the add is its own undo step.
+  FinalizePendingUndo();
+
+  const MessageData& last = expanded_messages_.back();
+  MessageData message;
+  message.ID = last.ID + 1;
+  message.Address = last.Address + static_cast<int>(last.Data.size()) + 1;
+  const int display_id = expanded_message_base_id_ + message.ID;
+
+  AppendExpandedMessage(message);
+  undo_manager_.Push(std::make_unique<MessageAddAction>(
+      message, display_id,
+      [this](const MessageData& added) { AppendExpandedMessage(added); },
+      [this](int local_id) { RemoveExpandedMessage(local_id); }));
+  return display_id;
+}
+
+void MessageEditor::AppendExpandedMessage(const MessageData& message) {
+  if (!expanded_messages_.empty() &&
+      message.ID != expanded_messages_.back().ID + 1) {
+    return;
+  }
+  expanded_messages_.push_back(message);
+  const size_t parsed_size =
+      static_cast<size_t>(expanded_message_base_id_ + message.ID) + 1;
+  if (parsed_messages_.size() < parsed_size) {
+    parsed_messages_.resize(parsed_size);
+  }
+  parsed_messages_[parsed_size - 1] = message.RawString;
+  MarkDomainDirty(SaveDomain::kExpandedMessages);
+  OpenMessageById(expanded_message_base_id_ + message.ID);
+}
+
+void MessageEditor::RemoveExpandedMessage(int local_id) {
+  if (expanded_messages_.empty() || expanded_messages_.back().ID != local_id) {
+    return;
+  }
+  const bool was_current =
+      current_message_is_expanded_ && current_message_index_ == local_id;
+  expanded_messages_.pop_back();
+  const size_t parsed_size =
+      static_cast<size_t>(expanded_message_base_id_ + local_id);
+  if (parsed_messages_.size() > parsed_size) {
+    parsed_messages_.resize(parsed_size);
+  }
+  MarkDomainDirty(SaveDomain::kExpandedMessages);
+  if (!was_current) {
+    return;
+  }
+  // The removed message was empty and therefore valid; drop any stale
+  // diagnostics so the previous message can open.
+  current_parse_errors_.clear();
+  current_parse_warnings_.clear();
+  if (!expanded_messages_.empty()) {
+    OpenMessageById(expanded_message_base_id_ + expanded_messages_.back().ID);
+  } else {
+    current_message_index_ = -1;
+    message_text_box_.text.clear();
+  }
+}
+
+void MessageEditor::NewMessageWithFeedback() {
+  auto display_id_or = AddNewExpandedMessage();
+  if (dependencies_.toast_manager == nullptr) {
+    return;
+  }
+  if (!display_id_or.ok()) {
+    dependencies_.toast_manager->Show(
+        absl::StrFormat("New message failed: %s",
+                        display_id_or.status().message()),
+        ToastType::kError);
+    return;
+  }
+  const std::string where =
+      ExpandedEditsAreSourceOwned()
+          ? "Preview and Publish the ASM source to keep it"
+          : "Save the ROM to keep it";
+  dependencies_.toast_manager->Show(
+      absl::StrFormat("Added message $%04X. %s.", *display_id_or & 0xFFFF,
+                      where),
+      ToastType::kSuccess, 4.0f);
+}
+
 bool MessageEditor::HasCurrentMessage() const {
   const int count = current_message_is_expanded_
                         ? static_cast<int>(expanded_messages_.size())
@@ -2819,6 +2956,15 @@ void MessageEditor::DrawEditMenuItems() {
   if (ImGui::MenuItem(tr("Copy Message ID"), nullptr, false,
                       HasCurrentMessage())) {
     (void)CopyCurrentMessageId();
+  }
+  const std::string new_message_blocked = NewMessageBlockedReason();
+  if (ImGui::MenuItem(tr("New Message"), nullptr, false,
+                      new_message_blocked.empty())) {
+    NewMessageWithFeedback();
+  }
+  if (!new_message_blocked.empty() &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", new_message_blocked.c_str());
   }
 }
 
