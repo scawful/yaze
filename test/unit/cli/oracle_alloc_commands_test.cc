@@ -1,0 +1,373 @@
+#include "cli/handlers/game/oracle_alloc_commands.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "absl/status/status.h"
+#include "cli/service/command_registry.h"
+#include "nlohmann/json.hpp"
+#include "rom/expanded_tables_descriptor.h"
+#include "rom/rom.h"
+#include "rom/snes.h"
+#include "test_utils/expanded_entrance_fixture.h"
+#include "unit/zelda3/dungeon/room_census_test_rom.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/entrance_layout.h"
+#include "zelda3/overworld/overworld_entrance.h"
+#include "zelda3/overworld/overworld_exit.h"
+#include "zelda3/overworld/overworld_version_helper.h"
+
+namespace yaze::cli::handlers {
+namespace {
+
+void Put16(std::vector<uint8_t>* rom, size_t pc, uint16_t val) {
+  (*rom)[pc + 0] = static_cast<uint8_t>(val & 0xFFu);
+  (*rom)[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFFu);
+}
+
+void Put24(std::vector<uint8_t>* rom, size_t pc, uint32_t val) {
+  (*rom)[pc + 0] = static_cast<uint8_t>(val & 0xFFu);
+  (*rom)[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFFu);
+  (*rom)[pc + 2] = static_cast<uint8_t>((val >> 16) & 0xFFu);
+}
+
+void Put32(std::vector<uint8_t>* rom, size_t pc, uint32_t val) {
+  (*rom)[pc + 0] = static_cast<uint8_t>(val & 0xFFu);
+  (*rom)[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFFu);
+  (*rom)[pc + 2] = static_cast<uint8_t>((val >> 16) & 0xFFu);
+  (*rom)[pc + 3] = static_cast<uint8_t>((val >> 24) & 0xFFu);
+}
+
+void SeedTerminatedVanillaRoomStreams(std::vector<uint8_t>* rom,
+                                      int room_count) {
+  auto base = zelda3::test::BuildRoomCensusTestRom();
+  if (rom->size() < base.size()) {
+    rom->resize(base.size(), 0x00);
+  }
+  std::copy(base.begin(), base.end(), rom->begin());
+  if (room_count > zelda3::kLegacyDungeonRoomCount) {
+    constexpr uint32_t kExtSprSnes = 0x0009EABC;
+    constexpr uint32_t kExtMsgSnes = 0x000FFEA0;
+    const uint32_t header_table_pc =
+        SnesToPc(zelda3::test::kTestHeaderTableSnes);
+    const uint32_t ext_spr_pc = SnesToPc(kExtSprSnes);
+    const uint16_t empty_sprite_ptr =
+        static_cast<uint16_t>(PcToSnes(zelda3::kSpritesData) & 0xFFFFu);
+    const uint32_t empty_obj_snes = PcToSnes(zelda3::test::kTestObjectDataPc);
+    for (int room = zelda3::kLegacyDungeonRoomCount; room < room_count;
+         ++room) {
+      Put24(rom, zelda3::test::kTestObjectPointerTablePc + room * 3,
+            empty_obj_snes);
+      Put16(rom, header_table_pc + room * 2, zelda3::test::kTestDefaultHeader);
+      const int extra_idx = room - zelda3::kLegacyDungeonRoomCount;
+      Put16(rom, ext_spr_pc + extra_idx * 2, empty_sprite_ptr);
+      Put16(rom, SnesToPc(kExtMsgSnes) + extra_idx * 2, 0x0000);
+    }
+  }
+}
+
+std::vector<uint8_t> BuildLegacyTestRom() {
+  std::vector<uint8_t> rom(0x200000, 0);
+  SeedTerminatedVanillaRoomStreams(&rom, 296);
+  rom[zelda3::kOverworldEntranceExpandedFlagPos] = 0xB8;
+  Put24(&rom, zelda3::kChestsDataPointer1, 0x01F672);
+  Put16(&rom, zelda3::kChestsLengthPointer, 10 * 3);
+
+  // Mark exits 0..9 active, 10..78 deleted.
+  for (int i = 0; i < zelda3::kNumOverworldExits; ++i) {
+    const uint16_t coord = i < 10 ? 0x0100 : 0xFFFF;
+    Put16(&rom, zelda3::OWExitYPlayer + i * 2, coord);
+    Put16(&rom, zelda3::OWExitXPlayer + i * 2, coord);
+  }
+  // Mark OW entrances 0..19 active, 20..128 deleted.
+  for (int i = 0; i < zelda3::kNumOverworldEntrances; ++i) {
+    Put16(&rom, zelda3::kOverworldEntrancePos + i * 2,
+          i < 20 ? 0x0100 : 0xFFFF);
+  }
+  // Mark holes 0..4 active, 5..18 deleted.
+  for (int i = 0; i < zelda3::kNumOverworldHoles; ++i) {
+    Put16(&rom, zelda3::kOverworldHolePos + i * 2, i < 5 ? 0x0200 : 0xFFFF);
+  }
+  // Mark dungeon entrances 0..0x10 used via non-zero room word.
+  for (int i = 0; i <= 0x10; ++i) {
+    Put16(
+        &rom,
+        zelda3::kLegacyEntranceLayout.address(zelda3::EntranceField::kRoom, i),
+        0x0002);
+  }
+  return rom;
+}
+
+std::vector<uint8_t> BuildStageAExpandedTestRom() {
+  std::vector<uint8_t> rom(0x400000, 0);
+  SeedTerminatedVanillaRoomStreams(&rom, 320);
+
+  // Extended sprite & message tables for 24 extra rooms (320 total) at $09/$0F
+  constexpr uint32_t kExtSprSnes = 0x0009EABC;
+  constexpr uint32_t kExtMsgSnes = 0x000FFEA0;
+  yaze::test::InstallExpandedEntranceLoader(rom);
+  yaze::test::InstallExpandedRoomMetadata(rom, /*room_count=*/320, kExtSprSnes,
+                                          kExtMsgSnes, /*ext_ent_count=*/255);
+
+  const uint32_t exits_snes = rom::kExpandedTablesHeaderSnes + 0x0040u;
+  const uint32_t holes_snes = rom::kExpandedTablesHeaderSnes + 0x1740u;
+  const uint32_t chests_snes = rom::kExpandedTablesHeaderSnes + 0x1880u;
+
+  const size_t base = rom::kExpandedTablesHeaderPc;
+  rom[base + 0x00] = 'O';
+  rom[base + 0x01] = 'O';
+  rom[base + 0x02] = 'S';
+  rom[base + 0x03] = 'X';
+  Put16(&rom, base + 0x04, rom::kExpandedTablesSupportedVersion);
+  Put16(&rom, base + 0x06, rom::kExpandedTablesSupportedFlagsMask);
+  Put16(&rom, base + 0x08, rom::kExpandedExitCapacity);
+  Put16(&rom, base + 0x0A, rom::kExpandedOwEntranceCapacity);
+  Put16(&rom, base + 0x0C, rom::kExpandedHoleCapacity);
+  Put16(&rom, base + 0x0E, rom::kExpandedChestCapacity);
+  rom[base + 0x10] = rom::kExpandedDungeonIdCapacity;
+  rom[base + 0x11] = rom::kExpandedOwEntranceBaseCount;
+  Put16(&rom, base + 0x12, rom::kExpandedOwEntranceMinExtPlaneBytes);
+  Put32(&rom, base + 0x14, exits_snes);
+  Put32(&rom, base + 0x18, 0x001BB96Fu);
+  Put32(&rom, base + 0x1C, 0x005E8000u);
+  Put32(&rom, base + 0x20, holes_snes);
+  Put32(&rom, base + 0x24, chests_snes);
+  Put16(&rom, base + 0x30, 0x0140);
+  Put16(&rom, base + 0x32, 0x0008);
+
+  // Fill exits $00..$4E, leave $4F..$FF deleted.
+  const uint32_t exits_pc = SnesToPc(exits_snes);
+  for (int i = 0; i < 256; ++i) {
+    const bool deleted = i >= 0x4F;
+    Put16(&rom, exits_pc + i * 2, deleted ? 0xFFFF : 0x0011);
+    Put16(&rom, exits_pc + 9 * 256 + i * 2, deleted ? 0xFFFF : 0x0100);
+    Put16(&rom, exits_pc + 11 * 256 + i * 2, deleted ? 0xFFFF : 0x0100);
+  }
+
+  // Fill OW entrances 0..129 active, 130..255 deleted.
+  const uint32_t base_pc = SnesToPc(0x001BB96Fu);
+  for (int i = 0; i < 129; ++i) {
+    Put16(&rom, base_pc + 2 * 129 + i * 2, 0x0120);
+    rom[base_pc + 4 * 129 + i] = 0x02;
+  }
+  const uint32_t ext_pc = SnesToPc(0x005E8000u);
+  for (int i = 0; i <= 127; ++i) {
+    const bool active = (i == 0);  // Unified row 129 active.
+    Put16(&rom, ext_pc + i * 2, active ? 0x0005 : 0xFFFF);
+    Put16(&rom, ext_pc + 256 + i * 2, active ? 0x0120 : 0xFFFF);
+    rom[ext_pc + 512 + i] = active ? 0x03 : 0xFF;
+  }
+
+  // Fill holes 0..18 active, 19..63 deleted.
+  const uint32_t holes_pc = SnesToPc(holes_snes);
+  for (int i = 0; i < 64; ++i) {
+    const bool deleted = i >= 19;
+    Put16(&rom, holes_pc + i * 2, deleted ? 0xFFFF : 0x0200);
+    Put16(&rom, holes_pc + 2 * 64 + i * 2, deleted ? 0xFFFF : 0x0001);
+    rom[holes_pc + 4 * 64 + i] = deleted ? 0xFF : 0x04;
+  }
+
+  // Fill dungeon entrances 0x00..0x84 with room=0x0003, leaving 0x85..0xFE free
+  // (including ZScream legacy spillover bytes at 0x85..0x86 matching legacy).
+  for (int i = 0; i < 0x85; ++i) {
+    Put16(&rom,
+          zelda3::kExpandedEntranceLayout.address(zelda3::EntranceField::kRoom,
+                                                  i),
+          0x0003);
+  }
+  for (int id : {0x85, 0x86}) {
+    Put16(
+        &rom,
+        zelda3::kLegacyEntranceLayout.address(zelda3::EntranceField::kRoom, id),
+        0x2121);
+    Put16(&rom,
+          zelda3::kLegacyEntranceLayout.address(
+              zelda3::EntranceField::kYPosition, id),
+          0x0187);
+    Put16(&rom,
+          zelda3::kLegacyEntranceLayout.address(
+              zelda3::EntranceField::kXPosition, id),
+          0x017F);
+    rom[zelda3::kLegacyEntranceLayout.address(zelda3::EntranceField::kDungeon,
+                                              id)] = 0x01;
+    Put16(&rom,
+          zelda3::kExpandedEntranceLayout.address(zelda3::EntranceField::kRoom,
+                                                  id),
+          0x2121);
+    Put16(&rom,
+          zelda3::kExpandedEntranceLayout.address(
+              zelda3::EntranceField::kYPosition, id),
+          0x0187);
+    Put16(&rom,
+          zelda3::kExpandedEntranceLayout.address(
+              zelda3::EntranceField::kXPosition, id),
+          0x017F);
+    rom[zelda3::kExpandedEntranceLayout.address(zelda3::EntranceField::kDungeon,
+                                                id)] = 0x01;
+  }
+
+  // Set 170 packed chest records at $68:B880 (> 168!).
+  Put24(&rom, zelda3::kChestsDataPointer1, chests_snes);
+  Put16(&rom, zelda3::kChestsLengthPointer, 170 * 3);
+  return rom;
+}
+
+TEST(OracleAllocCommandsTest, LegacyRomStatusAndDeterministicNext) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(BuildLegacyTestRom()).ok());
+
+  OracleAllocStatusCommandHandler status_handler;
+  std::string out;
+  ASSERT_TRUE(status_handler.Run({"--json"}, &rom, &out).ok()) << out;
+  const auto j = nlohmann::json::parse(out, nullptr, false);
+  ASSERT_FALSE(j.is_discarded()) << out;
+
+  EXPECT_FALSE(j["layout"]["oosr_present"].get<bool>());
+  EXPECT_FALSE(j["layout"]["oosx_present"].get<bool>());
+  EXPECT_EQ(j["layout"]["room_count"], 296);
+  EXPECT_EQ(j["slots"]["exit"]["capacity"], 79);
+  EXPECT_EQ(j["slots"]["exit"]["next_id"], 10);
+  EXPECT_EQ(j["slots"]["ow-entrance"]["capacity"], 129);
+  EXPECT_EQ(j["slots"]["ow-entrance"]["next_id"], 20);
+  EXPECT_EQ(j["slots"]["hole"]["capacity"], 19);
+  EXPECT_EQ(j["slots"]["hole"]["next_id"], 5);
+  EXPECT_EQ(j["slots"]["chest"]["capacity"], 168);
+  EXPECT_EQ(j["slots"]["chest"]["next_id"], 10);
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["capacity"], 133);
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["next_id"], 0x11);
+  EXPECT_EQ(j["slots"]["dungeon-id"]["capacity"], 14);
+
+  OracleAllocNextCommandHandler next_handler;
+  out.clear();
+  ASSERT_TRUE(next_handler.Run({"--kind=exit", "--json"}, &rom, &out).ok());
+  const auto exit_j = nlohmann::json::parse(out);
+  EXPECT_EQ(exit_j["next_id"], 10);
+  EXPECT_EQ(exit_j["next_id_hex"], "0x0A");
+}
+
+TEST(OracleAllocCommandsTest, ExpandedOosrAndOosxStageAStatusAndNext) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(BuildStageAExpandedTestRom()).ok());
+
+  OracleAllocStatusCommandHandler status_handler;
+  std::string out;
+  ASSERT_TRUE(status_handler.Run({"--json"}, &rom, &out).ok()) << out;
+  const auto j = nlohmann::json::parse(out, nullptr, false);
+  ASSERT_FALSE(j.is_discarded()) << out;
+
+  EXPECT_TRUE(j["layout"]["oosr_present"].get<bool>());
+  EXPECT_TRUE(j["layout"]["oosx_present"].get<bool>());
+  EXPECT_EQ(j["layout"]["oosx_flags"], "0x001F");
+  EXPECT_EQ(j["layout"]["room_count"], 320);
+  EXPECT_EQ(j["layout"]["regular_entrance_count"], 255);
+
+  EXPECT_EQ(j["slots"]["room"]["capacity"], 320);
+  EXPECT_EQ(j["slots"]["room"]["next_id"], 0x128);
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["capacity"], 255);
+  EXPECT_EQ(j["slots"]["dungeon-entrance"]["next_id"], 0x85);
+  EXPECT_EQ(j["slots"]["ow-entrance"]["capacity"], 256);
+  EXPECT_EQ(j["slots"]["ow-entrance"]["used"], 130);
+  EXPECT_EQ(j["slots"]["ow-entrance"]["next_id"], 130);
+  EXPECT_EQ(j["slots"]["exit"]["capacity"], 256);
+  EXPECT_EQ(j["slots"]["exit"]["source"], "OOSX $68:A040");
+  EXPECT_EQ(j["slots"]["exit"]["next_id"], 0x4F);
+  EXPECT_EQ(j["slots"]["hole"]["capacity"], 64);
+  EXPECT_EQ(j["slots"]["hole"]["source"], "OOSX $68:B740");
+  EXPECT_EQ(j["slots"]["hole"]["next_id"], 19);
+  EXPECT_EQ(j["slots"]["chest"]["capacity"], 512);
+  EXPECT_EQ(j["slots"]["chest"]["source"], "OOSX $68:B880");
+  EXPECT_EQ(j["slots"]["chest"]["used"], 170);
+  EXPECT_EQ(j["slots"]["chest"]["next_id"], 170);
+  EXPECT_EQ(j["slots"]["dungeon-id"]["capacity"], 16);
+
+  OracleAllocNextCommandHandler next_handler;
+  for (const auto& [kind, expected_id, expected_region] :
+       std::vector<std::tuple<std::string, int, std::string>>{
+           {"room", 0x128, "oosr-tail"},
+           {"dungeon-entrance", 0x85, "oosr-extended"},
+           {"ow-entrance", 130, "oosx-ext"},
+           {"exit", 0x4F, "oosx-exits"},
+           {"hole", 19, "oosx-holes"},
+           {"chest", 170, "oosx-chests"},
+       }) {
+    out.clear();
+    ASSERT_TRUE(next_handler.Run({"--kind=" + kind, "--json"}, &rom, &out).ok())
+        << kind;
+    const auto alloc_j = nlohmann::json::parse(out);
+    EXPECT_EQ(alloc_j["next_id"], expected_id) << kind;
+    EXPECT_EQ(alloc_j["region"], expected_region) << kind;
+  }
+
+  // Batch count allocation for dense chest table returns consecutive IDs.
+  out.clear();
+  ASSERT_TRUE(
+      next_handler.Run({"--kind=chest", "--count=3", "--json"}, &rom, &out)
+          .ok());
+  const auto chest_batch = nlohmann::json::parse(out);
+  ASSERT_EQ(chest_batch["allocated"].size(), 3u);
+  EXPECT_EQ(chest_batch["allocated"][0]["id"], 170);
+  EXPECT_EQ(chest_batch["allocated"][1]["id"], 171);
+  EXPECT_EQ(chest_batch["allocated"][2]["id"], 172);
+}
+
+TEST(OracleAllocCommandsTest, FailClosedExhaustedInvalidAndMergedErrors) {
+  auto bytes = BuildStageAExpandedTestRom();
+  // Fill all 512 chest slots -> chest allocation returns ResourceExhausted.
+  Put16(&bytes, zelda3::kChestsLengthPointer, 512 * 3);
+  Rom full_rom;
+  ASSERT_TRUE(full_rom.LoadFromData(bytes).ok());
+
+  OracleAllocNextCommandHandler next_handler;
+  std::string out;
+  EXPECT_EQ(
+      next_handler.Run({"--kind=chest", "--json"}, &full_rom, &out).code(),
+      absl::StatusCode::kResourceExhausted);
+  EXPECT_EQ(
+      next_handler.Run({"--kind=bogus", "--json"}, &full_rom, &out).code(),
+      absl::StatusCode::kInvalidArgument);
+
+  // Malformed OOSX fails closed in status & next.
+  bytes[rom::kExpandedTablesHeaderPc + 0x07] = 0x80;  // unsupported flag bit
+  Rom corrupt_rom;
+  ASSERT_TRUE(corrupt_rom.LoadFromData(bytes).ok());
+  OracleAllocStatusCommandHandler status_handler;
+  EXPECT_EQ(status_handler.Run({"--json"}, &corrupt_rom, &out).code(),
+            absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(
+      next_handler.Run({"--kind=exit", "--json"}, &corrupt_rom, &out).code(),
+      absl::StatusCode::kFailedPrecondition);
+
+  // Non-OOSX ZScream combined holes layout blocks independent --kind=hole.
+  auto zscream_bytes = BuildLegacyTestRom();
+  zscream_bytes[zelda3::OverworldCustomASMHasBeenApplied] = 0x03;
+  zscream_bytes[zelda3::kOverworldEntranceExpandedFlagPos] = 0x00;
+  Rom zscream_rom;
+  ASSERT_TRUE(zscream_rom.LoadFromData(zscream_bytes).ok());
+  EXPECT_EQ(
+      next_handler.Run({"--kind=hole", "--json"}, &zscream_rom, &out).code(),
+      absl::StatusCode::kFailedPrecondition);
+}
+
+TEST(OracleAllocCommandsTest, RegisteredInOracleCategoryAndTextFormat) {
+  auto& registry = CommandRegistry::Instance();
+  const auto commands = registry.GetCommandsInCategory("oracle");
+  EXPECT_NE(std::find(commands.begin(), commands.end(), "oracle-alloc-status"),
+            commands.end());
+  EXPECT_NE(std::find(commands.begin(), commands.end(), "oracle-alloc-next"),
+            commands.end());
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(BuildLegacyTestRom()).ok());
+  OracleAllocStatusCommandHandler status_handler;
+  std::string out;
+  ASSERT_TRUE(status_handler.Run({"--format=text"}, &rom, &out).ok());
+  EXPECT_NE(out.find("ow-entrance"), std::string::npos);
+  EXPECT_NE(out.find("chest"), std::string::npos);
+}
+
+}  // namespace
+}  // namespace yaze::cli::handlers

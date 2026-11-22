@@ -301,6 +301,13 @@ absl::Status OverworldLayout::CheckOperation(OverworldLayoutDomain domain,
         "Map 0x%02X is outside supported overworld IDs", map_id));
   }
 
+  if (expanded_tables_invalid) {
+    return absl::FailedPreconditionError(
+        expanded_tables_error.empty()
+            ? "Invalid expanded tables descriptor header"
+            : expanded_tables_error);
+  }
+
   if (lyra_layout.presence == rom::LyraLayoutPresence::kInvalid) {
     return absl::FailedPreconditionError(
         lyra_layout.error.empty() ? "Invalid Lyra overworld descriptor"
@@ -448,6 +455,16 @@ absl::Status OverworldLayout::CheckOperation(OverworldLayoutDomain domain,
 OverworldLayout InspectOverworldLayout(const Rom& rom,
                                        const OverworldLayoutOptions& options) {
   OverworldLayout layout;
+  const auto expanded_tables_status = rom::InspectExpandedTables(rom.vector());
+  if (!expanded_tables_status.ok()) {
+    layout.expanded_tables_invalid = true;
+    layout.expanded_tables_error =
+        std::string(expanded_tables_status.status().message());
+    AppendDiagnostic(&layout, layout.expanded_tables_error);
+  } else if (expanded_tables_status->has_value()) {
+    layout.has_expanded_tables = true;
+    layout.expanded_tables = *expanded_tables_status;
+  }
   layout.zscream_layout = zscream::DetectLayout(rom);
   layout.lyra_layout = rom.InspectLyraLayout();
   layout.asm_version = OverworldVersionHelper::GetAsmVersion(rom);
@@ -483,7 +500,28 @@ OverworldLayout InspectOverworldLayout(const Rom& rom,
       !layout.is_vanilla && (layout.supports_area_enum || tile16_flag != 0x0F);
   layout.has_expanded_tile32 =
       !layout.is_vanilla && (layout.supports_area_enum || tile32_flag != 0x04);
-  layout.has_expanded_entrances = !layout.is_vanilla && entrance_flag != 0xB8;
+  const bool has_split_ow_entrances =
+      layout.expanded_tables.has_value() &&
+      layout.expanded_tables->has_ow_entrances_256();
+  const bool has_independent_expanded_holes =
+      layout.expanded_tables.has_value() &&
+      layout.expanded_tables->has_holes_64();
+  const bool has_expanded_exits = layout.expanded_tables.has_value() &&
+                                  layout.expanded_tables->has_exits_256();
+
+  layout.has_expanded_entrances =
+      has_split_ow_entrances || (!layout.is_vanilla && entrance_flag != 0xB8);
+  layout.holes_merged_with_entrances =
+      !has_split_ow_entrances && !has_independent_expanded_holes &&
+      !layout.is_vanilla && entrance_flag != 0xB8;
+  layout.entrance_capacity = has_split_ow_entrances
+                                 ? layout.expanded_tables->ow_ent_capacity
+                                 : (layout.has_expanded_entrances ? 256 : 129);
+  layout.exit_capacity =
+      has_expanded_exits ? layout.expanded_tables->exit_capacity : 0x4F;
+  layout.hole_capacity = has_independent_expanded_holes
+                             ? layout.expanded_tables->hole_capacity
+                             : 0x13;
 
   layout.materialized_model_slots = kNumOverworldMaps;
   layout.special_storage_slots = 0x20;
@@ -782,27 +820,85 @@ OverworldLayout InspectOverworldLayout(const Rom& rom,
                      table.id);
     }
   }
-  const int entrance_count = layout.has_expanded_entrances ? 256 : 129;
-  const std::array<int, 3> entrance_tables =
-      layout.has_expanded_entrances
-          ? std::array<
-                int, 3>{options.Address(
-                            core::RomAddressKey::kOverworldEntranceMapExpanded,
-                            kOverworldEntranceMapExpanded),
-                        options.Address(
-                            core::RomAddressKey::kOverworldEntrancePosExpanded,
-                            kOverworldEntrancePosExpanded),
-                        options.Address(
-                            core::RomAddressKey::kOverworldEntranceIdExpanded,
-                            kOverworldEntranceEntranceIdExpanded)}
-          : std::array<int, 3>{kOverworldEntranceMap, kOverworldEntrancePos,
-                               kOverworldEntranceEntranceId};
-  for (int i = 0; i < 3; ++i) {
-    const int stride = i == 2 ? 1 : 2;
-    SetTableRecord(
-        &layout, OverworldLayoutDomain::kEntities, entrance_tables[i], 0,
-        entrance_count, stride,
-        SpanStatus(rom, entrance_tables[i], entrance_count * stride));
+  if (layout.expanded_tables.has_value() &&
+      layout.expanded_tables->has_ow_entrances_256()) {
+    const auto& desc = *layout.expanded_tables;
+    SetTableRecord(&layout, OverworldLayoutDomain::kEntities,
+                   static_cast<int>(desc.ow_ent_base_map_pc()), 0,
+                   desc.ow_ent_base_count, 2,
+                   SpanStatus(rom, static_cast<int>(desc.ow_ent_base_map_pc()),
+                              desc.ow_ent_base_count * 2),
+                   "ow_ent_base_map");
+    SetTableRecord(&layout, OverworldLayoutDomain::kEntities,
+                   static_cast<int>(desc.ow_ent_base_pos_pc()), 0,
+                   desc.ow_ent_base_count, 2,
+                   SpanStatus(rom, static_cast<int>(desc.ow_ent_base_pos_pc()),
+                              desc.ow_ent_base_count * 2),
+                   "ow_ent_base_pos");
+    SetTableRecord(&layout, OverworldLayoutDomain::kEntities,
+                   static_cast<int>(desc.ow_ent_base_id_pc()), 0,
+                   desc.ow_ent_base_count, 1,
+                   SpanStatus(rom, static_cast<int>(desc.ow_ent_base_id_pc()),
+                              desc.ow_ent_base_count),
+                   "ow_ent_base_id");
+    SetTableRecord(&layout, OverworldLayoutDomain::kEntities,
+                   static_cast<int>(desc.ow_ent_ext_map_pc()),
+                   desc.ow_ent_base_count, desc.ow_ent_ext_capacity(), 2,
+                   SpanStatus(rom, static_cast<int>(desc.ow_ent_ext_map_pc()),
+                              desc.ow_ent_ext_capacity() * 2),
+                   "ow_ent_ext_map");
+    SetTableRecord(&layout, OverworldLayoutDomain::kEntities,
+                   static_cast<int>(desc.ow_ent_ext_pos_pc()),
+                   desc.ow_ent_base_count, desc.ow_ent_ext_capacity(), 2,
+                   SpanStatus(rom, static_cast<int>(desc.ow_ent_ext_pos_pc()),
+                              desc.ow_ent_ext_capacity() * 2),
+                   "ow_ent_ext_pos");
+    SetTableRecord(&layout, OverworldLayoutDomain::kEntities,
+                   static_cast<int>(desc.ow_ent_ext_id_pc()),
+                   desc.ow_ent_base_count, desc.ow_ent_ext_capacity(), 1,
+                   SpanStatus(rom, static_cast<int>(desc.ow_ent_ext_id_pc()),
+                              desc.ow_ent_ext_capacity()),
+                   "ow_ent_ext_id");
+    if (desc.has_exits_256()) {
+      SetTableRecord(&layout, OverworldLayoutDomain::kEntities,
+                     static_cast<int>(desc.exits_span.pc_begin), 0,
+                     desc.exit_capacity, 23,
+                     SpanStatus(rom, static_cast<int>(desc.exits_span.pc_begin),
+                                static_cast<int>(desc.exits_span.size())),
+                     "ow_exits_expanded");
+    }
+    if (desc.has_holes_64()) {
+      SetTableRecord(&layout, OverworldLayoutDomain::kEntities,
+                     static_cast<int>(desc.holes_span.pc_begin), 0,
+                     desc.hole_capacity, 5,
+                     SpanStatus(rom, static_cast<int>(desc.holes_span.pc_begin),
+                                static_cast<int>(desc.holes_span.size())),
+                     "ow_holes_expanded");
+    }
+  } else {
+    const int entrance_count = layout.has_expanded_entrances ? 256 : 129;
+    const std::array<int, 3> entrance_tables =
+        layout.has_expanded_entrances
+            ? std::array<
+                  int,
+                  3>{options.Address(
+                         core::RomAddressKey::kOverworldEntranceMapExpanded,
+                         kOverworldEntranceMapExpanded),
+                     options.Address(
+                         core::RomAddressKey::kOverworldEntrancePosExpanded,
+                         kOverworldEntrancePosExpanded),
+                     options.Address(
+                         core::RomAddressKey::kOverworldEntranceIdExpanded,
+                         kOverworldEntranceEntranceIdExpanded)}
+            : std::array<int, 3>{kOverworldEntranceMap, kOverworldEntrancePos,
+                                 kOverworldEntranceEntranceId};
+    for (int i = 0; i < 3; ++i) {
+      const int stride = i == 2 ? 1 : 2;
+      SetTableRecord(
+          &layout, OverworldLayoutDomain::kEntities, entrance_tables[i], 0,
+          entrance_count, stride,
+          SpanStatus(rom, entrance_tables[i], entrance_count * stride));
+    }
   }
   for (const int pc : {kOverworldSpriteset, kOverworldSpritePaletteIds}) {
     SetTableRecord(&layout, OverworldLayoutDomain::kMapProperties, pc, 0, 256,

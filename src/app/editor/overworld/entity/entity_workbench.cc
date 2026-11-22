@@ -373,7 +373,7 @@ absl::Status OverworldEditor::ApplyEntranceEdit(
     records = overworld_.mutable_holes();
     row = FindRecordRow(*records, target);
     if (row && rom_ &&
-        zelda3::DetectOverworldRomProfile(*rom_).has_expanded_entrances) {
+        zelda3::DetectOverworldRomProfile(*rom_).holes_merged_with_entrances) {
       return absl::FailedPreconditionError(
           "Select the hole's row in the expanded entrance table");
     }

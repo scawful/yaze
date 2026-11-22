@@ -7,6 +7,8 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_format.h"
+#include "rom/expanded_tables_descriptor.h"
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"
@@ -16,6 +18,139 @@
 
 namespace yaze::zelda3 {
 namespace {
+
+OverworldEntrance DecodeHoleRecord(uint16_t map_id, uint16_t map_pos,
+                                   uint8_t entrance_id, int index) {
+  const int p = (map_pos + 0x400) >> 1;
+  const int x = p % 64;
+  const int y = p >> 6;
+  OverworldEntrance hole(
+      (x * 16) + (((map_id % 64) - (((map_id % 64) / 8) * 8)) * 512),
+      (y * 16) + (((map_id % 64) / 8) * 512), entrance_id, map_id,
+      static_cast<uint16_t>(map_pos + 0x400), true);
+  hole.deleted = (map_pos == 0xFFFF);
+  hole.entity_id_ = index;
+  hole.RememberHoleSourceState(index);
+  return hole;
+}
+
+absl::StatusOr<std::vector<OverworldEntrance>> LoadExpandedEntrances(
+    Rom* rom, const rom::ExpandedTablesDescriptor& desc) {
+  std::vector<OverworldEntrance> entrances;
+  entrances.reserve(desc.ow_ent_capacity);
+  for (uint16_t i = 0; i < desc.ow_ent_capacity; ++i) {
+    uint32_t map_pc = 0;
+    uint32_t pos_pc = 0;
+    uint32_t id_pc = 0;
+    const bool is_ext = i >= desc.ow_ent_base_count;
+    if (!is_ext) {
+      map_pc = desc.ow_ent_base_map_pc() + i * 2u;
+      pos_pc = desc.ow_ent_base_pos_pc() + i * 2u;
+      id_pc = desc.ow_ent_base_id_pc() + i;
+    } else {
+      const uint16_t ext_idx = i - desc.ow_ent_base_count;
+      map_pc = desc.ow_ent_ext_map_pc() + ext_idx * 2u;
+      pos_pc = desc.ow_ent_ext_pos_pc() + ext_idx * 2u;
+      id_pc = desc.ow_ent_ext_id_pc() + ext_idx;
+    }
+    ASSIGN_OR_RETURN(const auto map_id,
+                     rom->ReadWord(static_cast<int>(map_pc)));
+    ASSIGN_OR_RETURN(const auto map_pos,
+                     rom->ReadWord(static_cast<int>(pos_pc)));
+    ASSIGN_OR_RETURN(const auto entrance_id,
+                     rom->ReadByte(static_cast<int>(id_pc)));
+    const int p = map_pos >> 1;
+    const int x = p % 64;
+    const int y = p >> 6;
+    const bool deleted =
+        is_ext ? (map_pos == 0xFFFF || map_id == 0xFFFF) : (map_pos == 0xFFFF);
+    entrances.emplace_back((x * 16) + ((map_id % 8) * 512),
+                           (y * 16) + (((map_id % 64) / 8) * 512), entrance_id,
+                           map_id, map_pos, false);
+    entrances.back().deleted = deleted;
+    entrances.back().entity_id_ = i;
+  }
+  return entrances;
+}
+
+absl::Status SaveExpandedEntrances(
+    Rom* rom, const rom::ExpandedTablesDescriptor& desc,
+    const std::vector<OverworldEntrance>& entrances) {
+  if (entrances.size() > desc.ow_ent_capacity) {
+    return absl::InvalidArgumentError(
+        "Too many records for the expanded entrance table");
+  }
+  for (size_t i = 0; i < entrances.size(); ++i) {
+    const auto& record = entrances[i];
+    if (i < desc.ow_ent_base_count) {
+      RETURN_IF_ERROR(
+          rom->WriteShort(static_cast<int>(desc.ow_ent_base_map_pc() + i * 2u),
+                          record.map_id_));
+      RETURN_IF_ERROR(
+          rom->WriteShort(static_cast<int>(desc.ow_ent_base_pos_pc() + i * 2u),
+                          record.deleted ? 0xFFFF : record.map_pos_));
+      RETURN_IF_ERROR(rom->WriteByte(
+          static_cast<int>(desc.ow_ent_base_id_pc() + i), record.entrance_id_));
+    } else {
+      const size_t ext_idx = i - desc.ow_ent_base_count;
+      RETURN_IF_ERROR(rom->WriteShort(
+          static_cast<int>(desc.ow_ent_ext_map_pc() + ext_idx * 2u),
+          record.deleted ? 0xFFFF : record.map_id_));
+      RETURN_IF_ERROR(rom->WriteShort(
+          static_cast<int>(desc.ow_ent_ext_pos_pc() + ext_idx * 2u),
+          record.deleted ? 0xFFFF : record.map_pos_));
+      RETURN_IF_ERROR(
+          rom->WriteByte(static_cast<int>(desc.ow_ent_ext_id_pc() + ext_idx),
+                         record.deleted ? 0xFF : record.entrance_id_));
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::StatusOr<std::vector<OverworldEntrance>> LoadExpandedHoles(
+    Rom* rom, const rom::ExpandedTablesDescriptor& desc) {
+  std::vector<OverworldEntrance> holes;
+  holes.reserve(desc.hole_capacity);
+  for (uint16_t i = 0; i < desc.hole_capacity; ++i) {
+    ASSIGN_OR_RETURN(
+        const auto map_id,
+        rom->ReadWord(static_cast<int>(desc.holes_area_pc() + i * 2u)));
+    ASSIGN_OR_RETURN(
+        const auto map_pos,
+        rom->ReadWord(static_cast<int>(desc.holes_pos_pc() + i * 2u)));
+    ASSIGN_OR_RETURN(
+        const auto entrance_id,
+        rom->ReadByte(static_cast<int>(desc.holes_entrance_pc() + i)));
+    holes.push_back(DecodeHoleRecord(map_id, map_pos, entrance_id, i));
+  }
+  return holes;
+}
+
+absl::Status SaveExpandedHoles(Rom* rom,
+                               const rom::ExpandedTablesDescriptor& desc,
+                               const std::vector<OverworldEntrance>& holes) {
+  if (holes.size() < desc.hole_capacity) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Saving expanded holes requires all %u records", desc.hole_capacity));
+  }
+  for (uint16_t i = 0; i < desc.hole_capacity; ++i) {
+    const auto& hole = holes[i];
+    RETURN_IF_ERROR(
+        rom->WriteShort(static_cast<int>(desc.holes_area_pc() + i * 2u),
+                        hole.deleted ? 0xFFFF : hole.map_id_));
+    const uint16_t rom_map_pos =
+        hole.deleted ? 0xFFFF
+                     : static_cast<uint16_t>(hole.map_pos_ >= 0x400
+                                                 ? hole.map_pos_ - 0x400
+                                                 : hole.map_pos_);
+    RETURN_IF_ERROR(rom->WriteShort(
+        static_cast<int>(desc.holes_pos_pc() + i * 2u), rom_map_pos));
+    RETURN_IF_ERROR(
+        rom->WriteByte(static_cast<int>(desc.holes_entrance_pc() + i),
+                       hole.deleted ? 0xFF : hole.entrance_id_));
+  }
+  return absl::OkStatus();
+}
 
 bool HasExpandedEntranceTables(const Rom& rom,
                                const core::RomAddressOverrides& addresses) {
@@ -72,6 +207,10 @@ absl::StatusOr<std::vector<OverworldEntrance>> LoadEntrances(
     Rom* rom, const core::RomAddressOverrides& addresses) {
   if (!rom)
     return absl::InvalidArgumentError("Cannot load entrances without a ROM");
+  ASSIGN_OR_RETURN(const auto expanded_desc, rom::InspectExpandedTables(*rom));
+  if (expanded_desc.has_value() && expanded_desc->has_ow_entrances_256()) {
+    return LoadExpandedEntrances(rom, *expanded_desc);
+  }
   std::vector<OverworldEntrance> entrances;
   int ow_entrance_map_ptr = kOverworldEntranceMap;
   int ow_entrance_pos_ptr = kOverworldEntrancePos;
@@ -123,6 +262,10 @@ absl::StatusOr<std::vector<OverworldEntrance>> LoadEntrances(
 absl::StatusOr<std::vector<OverworldEntrance>> LoadHoles(Rom* rom) {
   if (!rom)
     return absl::InvalidArgumentError("Cannot load holes without a ROM");
+  ASSIGN_OR_RETURN(const auto expanded_desc, rom::InspectExpandedTables(*rom));
+  if (expanded_desc.has_value() && expanded_desc->has_holes_64()) {
+    return LoadExpandedHoles(rom, *expanded_desc);
+  }
   constexpr int kNumHoles = 0x13;
   std::vector<OverworldEntrance> holes;
   for (int i = 0; i < kNumHoles; i++) {
@@ -130,16 +273,7 @@ absl::StatusOr<std::vector<OverworldEntrance>> LoadHoles(Rom* rom) {
     ASSIGN_OR_RETURN(auto map_pos, rom->ReadWord(kOverworldHolePos + (i * 2)));
     ASSIGN_OR_RETURN(auto entrance_id,
                      rom->ReadByte(kOverworldHoleEntrance + i));
-    int p = (map_pos + 0x400) >> 1;
-    int x = (p % 64);
-    int y = (p >> 6);
-    holes.emplace_back(
-        (x * 16) + (((map_id % 64) - (((map_id % 64) / 8) * 8)) * 512),
-        (y * 16) + (((map_id % 64) / 8) * 512), entrance_id, map_id,
-        (uint16_t)(map_pos + 0x400), true);
-    holes.back().deleted = map_pos == 0xFFFF;
-    holes.back().entity_id_ = i;
-    holes.back().RememberHoleSourceState(i);
+    holes.push_back(DecodeHoleRecord(map_id, map_pos, entrance_id, i));
   }
   return holes;
 }
@@ -166,6 +300,10 @@ absl::Status SaveEntrances(Rom* rom,
   RETURN_IF_ERROR(layout.CheckOperation(OverworldLayoutDomain::kEntities,
                                         OverworldLayoutOperation::kSerialize,
                                         -1, 0));
+  ASSIGN_OR_RETURN(const auto expanded_desc, rom::InspectExpandedTables(*rom));
+  if (expanded_desc.has_value() && expanded_desc->has_ow_entrances_256()) {
+    return SaveExpandedEntrances(rom, *expanded_desc, entrances);
+  }
   if (entrances.size() > (expanded_entrances
                               ? 256u
                               : static_cast<size_t>(kNumOverworldEntrances))) {
@@ -229,7 +367,14 @@ absl::Status SaveEntrances(Rom* rom,
 }
 
 absl::Status SaveHoles(Rom* rom, const std::vector<OverworldEntrance>& holes) {
-  if (!rom || holes.size() < kNumOverworldHoles) {
+  if (!rom) {
+    return absl::InvalidArgumentError("Cannot save holes without a ROM");
+  }
+  ASSIGN_OR_RETURN(const auto expanded_desc, rom::InspectExpandedTables(*rom));
+  if (expanded_desc.has_value() && expanded_desc->has_holes_64()) {
+    return SaveExpandedHoles(rom, *expanded_desc, holes);
+  }
+  if (holes.size() < kNumOverworldHoles) {
     return absl::InvalidArgumentError(
         "Saving holes requires a ROM and all 19 records");
   }

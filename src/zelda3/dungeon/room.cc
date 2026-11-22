@@ -21,6 +21,7 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/platform/sdl_compat.h"
+#include "rom/expanded_tables_descriptor.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"
@@ -3449,6 +3450,14 @@ void Room::LoadChests() {
       kChestsLengthPointer + 1 >= static_cast<int>(rom_data.size())) {
     return;
   }
+  const auto expanded = rom::InspectExpandedTables(rom_data);
+  if (!expanded.ok()) {
+    return;
+  }
+  const size_t capacity_records =
+      (expanded->has_value() && (*expanded)->has_chests_512())
+          ? static_cast<size_t>((*expanded)->chest_capacity)
+          : static_cast<size_t>(kChestTableCapacityRecords);
 
   const int cpos = static_cast<int>(SnesToPc(
       (static_cast<uint32_t>(rom_data[kChestsDataPointer1 + 2]) << 16) |
@@ -3462,7 +3471,7 @@ void Room::LoadChests() {
                        ? rom_data.size() - static_cast<size_t>(cpos)
                        : 0);
   const size_t record_count = std::min<size_t>(
-      bounded_byte_length / kChestTableRecordSize, kChestTableCapacityRecords);
+      bounded_byte_length / kChestTableRecordSize, capacity_records);
 
   for (size_t i = 0; i < record_count; ++i) {
     const size_t offset =

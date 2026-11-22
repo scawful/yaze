@@ -13,14 +13,14 @@ namespace yaze::rom {
 absl::Status ValidateNativeAuthoringSpriteTransition(
     const NativeOverworldAuthoringMetadata& expected,
     const NativeOverworldAuthoringMetadata& proposed,
-    uint16_t materialized_count) {
+    uint16_t materialized_count, uint16_t max_return_count) {
   if (expected.schema_version != proposed.schema_version)
     return absl::FailedPreconditionError(
         "Sprite Save cannot change the native authoring metadata schema");
-  const auto before =
-      EncodeNativeOverworldAuthoringMetadata(expected, materialized_count);
-  const auto after =
-      EncodeNativeOverworldAuthoringMetadata(proposed, materialized_count);
+  const auto before = EncodeNativeOverworldAuthoringMetadata(
+      expected, materialized_count, max_return_count);
+  const auto after = EncodeNativeOverworldAuthoringMetadata(
+      proposed, materialized_count, max_return_count);
   if (!before.ok())
     return before.status();
   if (!after.ok())
@@ -94,7 +94,8 @@ absl::Status Invalid() {
 
 absl::StatusOr<NativeOverworldAuthoringMetadata>
 DecodeNativeOverworldAuthoringMetadata(std::span<const uint8_t> bytes,
-                                       uint16_t materialized_count) {
+                                       uint16_t materialized_count,
+                                       uint16_t max_return_count) {
   if ((materialized_count != 160 && materialized_count != 192) ||
       bytes.size() != kNativeAuthoringMetadataSize ||
       std::memcmp(bytes.data(), kMagic, 8) != 0 ||
@@ -162,7 +163,7 @@ DecodeNativeOverworldAuthoringMetadata(std::span<const uint8_t> bytes,
         placement.value =
             NativeAuthoringDoorPlacement{p[8], p[9], p[10], entrance, row};
       } else {
-        if (row && *row >= 0x4F)
+        if (row && *row >= max_return_count)
           return Invalid();
         placement.value =
             NativeAuthoringReturnPlacement{p[8], p[9], p[10], target, row};
@@ -181,7 +182,7 @@ DecodeNativeOverworldAuthoringMetadata(std::span<const uint8_t> bytes,
 absl::StatusOr<std::array<uint8_t, kNativeAuthoringMetadataSize>>
 EncodeNativeOverworldAuthoringMetadata(
     const NativeOverworldAuthoringMetadata& metadata,
-    uint16_t materialized_count) {
+    uint16_t materialized_count, uint16_t max_return_count) {
   if (metadata.placements.size() > kNativeAuthoringMetadataSlots ||
       (metadata.schema_version != 1 && metadata.schema_version != 2))
     return Invalid();
@@ -233,8 +234,8 @@ EncodeNativeOverworldAuthoringMetadata(
     }
   }
   // One validation path for callers and serialized input. No ROM is mutated.
-  const auto validated =
-      DecodeNativeOverworldAuthoringMetadata(bytes, materialized_count);
+  const auto validated = DecodeNativeOverworldAuthoringMetadata(
+      bytes, materialized_count, max_return_count);
   if (!validated.ok())
     return validated.status();
   return bytes;

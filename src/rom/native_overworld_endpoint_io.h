@@ -42,6 +42,11 @@ struct NativeOverworldEntranceEdit {
   NativeOverworldEntranceRow expected;
   NativeOverworldEntranceRow value;
 };
+struct NativeOverworldHoleEdit {
+  uint16_t row = 0;
+  NativeOverworldEntranceRow expected;
+  NativeOverworldEntranceRow value;
+};
 struct NativeOverworldReturnEdit {
   uint16_t row = 0;
   NativeOverworldReturnRow expected;
@@ -49,6 +54,7 @@ struct NativeOverworldReturnEdit {
 };
 struct NativeOverworldEndpointEdits {
   std::vector<NativeOverworldEntranceEdit> entrances;
+  std::vector<NativeOverworldHoleEdit> holes;
   std::vector<NativeOverworldReturnEdit> returns;
 };
 struct NativeOverworldEndpointWrite {
@@ -74,7 +80,8 @@ PlanNativeOverworldEndpointSave(const std::vector<uint8_t>& baseline,
 absl::Status ValidateNativeAuthoringEndpointTransition(
     const NativeOverworldAuthoringMetadata& expected,
     const NativeOverworldAuthoringMetadata& proposed,
-    uint16_t materialized_count, const NativeOverworldEndpointEdits& edits);
+    uint16_t materialized_count, const NativeOverworldEndpointEdits& edits,
+    uint16_t max_return_count = 0x4F);
 
 // Checks bound endpoint identities against actual runtime rows and native
 // parent/size geometry. Metadata uses physical 32x32-page coordinates; runtime

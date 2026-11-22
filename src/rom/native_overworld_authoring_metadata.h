@@ -92,12 +92,13 @@ struct NativeOverworldAuthoringMetadata {
 // materialized_count is the validated native map domain (160 or 192).
 absl::StatusOr<NativeOverworldAuthoringMetadata>
 DecodeNativeOverworldAuthoringMetadata(std::span<const uint8_t> bytes,
-                                       uint16_t materialized_count);
+                                       uint16_t materialized_count,
+                                       uint16_t max_return_count = 0x4F);
 
 absl::StatusOr<std::array<uint8_t, kNativeAuthoringMetadataSize>>
 EncodeNativeOverworldAuthoringMetadata(
     const NativeOverworldAuthoringMetadata& metadata,
-    uint16_t materialized_count);
+    uint16_t materialized_count, uint16_t max_return_count = 0x4F);
 
 // Sprite-only normal Save preserves schema, identities, order and endpoints.
 // Reactivating an existing sprite identity supports Undo after Save; allocating
@@ -105,7 +106,7 @@ EncodeNativeOverworldAuthoringMetadata(
 absl::Status ValidateNativeAuthoringSpriteTransition(
     const NativeOverworldAuthoringMetadata& expected,
     const NativeOverworldAuthoringMetadata& proposed,
-    uint16_t materialized_count);
+    uint16_t materialized_count, uint16_t max_return_count = 0x4F);
 
 }  // namespace yaze::rom
 

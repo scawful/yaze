@@ -248,7 +248,7 @@ EntityMutationService::MutationResult EntityMutationService::DeleteEntrance(
   }
   if (legacy_holes && overworld_.rom() &&
       zelda3::DetectOverworldRomProfile(*overworld_.rom())
-          .has_expanded_entrances) {
+          .holes_merged_with_entrances) {
     result.status = absl::FailedPreconditionError(
         "Select the hole's row in the expanded entrance table");
     return result;

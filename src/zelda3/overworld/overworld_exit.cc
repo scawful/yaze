@@ -8,6 +8,8 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_format.h"
+#include "rom/expanded_tables_descriptor.h"
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/common.h"
@@ -15,10 +17,160 @@
 #include "zelda3/overworld/overworld_version_helper.h"
 
 namespace yaze::zelda3 {
+namespace {
+
+absl::Status SyncSpecialReturnScreen(Rom* rom, uint16_t room_id, uint8_t map_id,
+                                     bool destination_changed) {
+  if (!destination_changed) {
+    return absl::OkStatus();
+  }
+  if (room_id == 0x0180) {
+    return rom->WriteByte(kSpecialOverworldReturnScreen + 0, map_id & 0xFF);
+  }
+  if (room_id == 0x0181) {
+    return rom->WriteByte(kSpecialOverworldReturnScreen + 2, map_id & 0xFF);
+  }
+  if (room_id == 0x0182) {
+    return rom->WriteByte(kSpecialOverworldReturnScreen + 4, map_id & 0xFF);
+  }
+  return absl::OkStatus();
+}
+
+absl::StatusOr<std::vector<OverworldExit>> LoadExpandedExits(
+    Rom* rom, const rom::ExpandedTablesDescriptor& desc) {
+  std::vector<OverworldExit> exits;
+  exits.reserve(desc.exit_capacity);
+  for (uint16_t i = 0; i < desc.exit_capacity; ++i) {
+    uint16_t exit_room_id = 0;
+    uint8_t exit_map_id = 0;
+    uint16_t exit_vram = 0;
+    uint16_t exit_y_scroll = 0;
+    uint16_t exit_x_scroll = 0;
+    uint16_t exit_y_player = 0;
+    uint16_t exit_x_player = 0;
+    uint16_t exit_y_camera = 0;
+    uint16_t exit_x_camera = 0;
+    uint8_t exit_scroll_mod_y = 0;
+    uint8_t exit_scroll_mod_x = 0;
+    uint16_t exit_door_type_1 = 0;
+    uint16_t exit_door_type_2 = 0;
+    RETURN_IF_ERROR(rom->ReadTransaction(
+        exit_room_id, static_cast<int>(desc.exits_room_id_pc() + i * 2u),
+        exit_map_id, static_cast<int>(desc.exits_map_id_pc() + i), exit_vram,
+        static_cast<int>(desc.exits_vram_pc() + i * 2u), exit_y_scroll,
+        static_cast<int>(desc.exits_y_scroll_pc() + i * 2u), exit_x_scroll,
+        static_cast<int>(desc.exits_x_scroll_pc() + i * 2u), exit_y_player,
+        static_cast<int>(desc.exits_y_player_pc() + i * 2u), exit_x_player,
+        static_cast<int>(desc.exits_x_player_pc() + i * 2u), exit_y_camera,
+        static_cast<int>(desc.exits_y_camera_pc() + i * 2u), exit_x_camera,
+        static_cast<int>(desc.exits_x_camera_pc() + i * 2u), exit_scroll_mod_y,
+        static_cast<int>(desc.exits_scroll_mod_y_pc() + i), exit_scroll_mod_x,
+        static_cast<int>(desc.exits_scroll_mod_x_pc() + i), exit_door_type_1,
+        static_cast<int>(desc.exits_door_type_1_pc() + i * 2u),
+        exit_door_type_2,
+        static_cast<int>(desc.exits_door_type_2_pc() + i * 2u)));
+
+    const bool deleted = exit_room_id == 0xFFFF ||
+                         (exit_x_player == 0xFFFF && exit_y_player == 0xFFFF);
+    exits.emplace_back(exit_room_id, exit_map_id, exit_vram, exit_y_scroll,
+                       exit_x_scroll, exit_y_player, exit_x_player,
+                       exit_y_camera, exit_x_camera, exit_scroll_mod_y,
+                       exit_scroll_mod_x, exit_door_type_1, exit_door_type_2,
+                       deleted);
+  }
+  return exits;
+}
+
+absl::Status SaveExpandedExits(Rom* rom,
+                               const rom::ExpandedTablesDescriptor& desc,
+                               const std::vector<OverworldExit>& exits) {
+  if (exits.size() < desc.exit_capacity) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Saving expanded exits requires all %u records", desc.exit_capacity));
+  }
+  if (kSpecialOverworldReturnScreen + 5 > rom->vector().size()) {
+    return absl::OutOfRangeError(
+        "ROM does not contain special overworld return screen bytes");
+  }
+  for (uint16_t i = 0; i < desc.exit_capacity; ++i) {
+    ASSIGN_OR_RETURN(
+        const uint16_t orig_room_id,
+        rom->ReadWord(static_cast<int>(desc.exits_room_id_pc() + i * 2u)));
+    ASSIGN_OR_RETURN(
+        const uint8_t orig_map_id,
+        rom->ReadByte(static_cast<int>(desc.exits_map_id_pc() + i)));
+    ASSIGN_OR_RETURN(
+        const uint16_t orig_y_player,
+        rom->ReadWord(static_cast<int>(desc.exits_y_player_pc() + i * 2u)));
+    ASSIGN_OR_RETURN(
+        const uint16_t orig_x_player,
+        rom->ReadWord(static_cast<int>(desc.exits_x_player_pc() + i * 2u)));
+
+    const bool orig_deleted =
+        orig_room_id == 0xFFFF ||
+        (orig_y_player == 0xFFFF && orig_x_player == 0xFFFF);
+    const bool destination_changed =
+        exits[i].deleted_ != orig_deleted ||
+        (!exits[i].deleted_ && (exits[i].room_id_ != orig_room_id ||
+                                exits[i].map_id_ != orig_map_id));
+
+    RETURN_IF_ERROR(
+        rom->WriteShort(static_cast<int>(desc.exits_room_id_pc() + i * 2u),
+                        exits[i].deleted_ ? 0xFFFF : exits[i].room_id_));
+    RETURN_IF_ERROR(
+        rom->WriteByte(static_cast<int>(desc.exits_map_id_pc() + i),
+                       static_cast<uint8_t>(exits[i].map_id_ & 0xFF)));
+    RETURN_IF_ERROR(rom->WriteShort(
+        static_cast<int>(desc.exits_vram_pc() + i * 2u), exits[i].map_pos_));
+    RETURN_IF_ERROR(
+        rom->WriteShort(static_cast<int>(desc.exits_y_scroll_pc() + i * 2u),
+                        exits[i].y_scroll_));
+    RETURN_IF_ERROR(
+        rom->WriteShort(static_cast<int>(desc.exits_x_scroll_pc() + i * 2u),
+                        exits[i].x_scroll_));
+    RETURN_IF_ERROR(
+        rom->WriteShort(static_cast<int>(desc.exits_y_player_pc() + i * 2u),
+                        exits[i].deleted_ ? 0xFFFF : exits[i].y_player_));
+    RETURN_IF_ERROR(
+        rom->WriteShort(static_cast<int>(desc.exits_x_player_pc() + i * 2u),
+                        exits[i].deleted_ ? 0xFFFF : exits[i].x_player_));
+    RETURN_IF_ERROR(
+        rom->WriteShort(static_cast<int>(desc.exits_y_camera_pc() + i * 2u),
+                        exits[i].y_camera_));
+    RETURN_IF_ERROR(
+        rom->WriteShort(static_cast<int>(desc.exits_x_camera_pc() + i * 2u),
+                        exits[i].x_camera_));
+    RETURN_IF_ERROR(
+        rom->WriteByte(static_cast<int>(desc.exits_scroll_mod_y_pc() + i),
+                       exits[i].scroll_mod_y_));
+    RETURN_IF_ERROR(
+        rom->WriteByte(static_cast<int>(desc.exits_scroll_mod_x_pc() + i),
+                       exits[i].scroll_mod_x_));
+    RETURN_IF_ERROR(
+        rom->WriteShort(static_cast<int>(desc.exits_door_type_1_pc() + i * 2u),
+                        exits[i].door_type_1_));
+    RETURN_IF_ERROR(
+        rom->WriteShort(static_cast<int>(desc.exits_door_type_2_pc() + i * 2u),
+                        exits[i].door_type_2_));
+
+    if (!exits[i].deleted_) {
+      RETURN_IF_ERROR(SyncSpecialReturnScreen(
+          rom, exits[i].room_id_, static_cast<uint8_t>(exits[i].map_id_ & 0xFF),
+          destination_changed));
+    }
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
 
 absl::StatusOr<std::vector<OverworldExit>> LoadExits(Rom* rom) {
   if (rom == nullptr) {
     return absl::InvalidArgumentError("Cannot load exits without a ROM");
+  }
+  ASSIGN_OR_RETURN(const auto expanded, rom::InspectExpandedTables(*rom));
+  if (expanded.has_value() && expanded->has_exits_256()) {
+    return LoadExpandedExits(rom, *expanded);
   }
   const int NumberOfOverworldExits = 0x4F;
   std::vector<OverworldExit> exits;
@@ -148,6 +300,10 @@ void OverworldExit::UpdateMapProperties(uint16_t map_id, const void* context) {
 absl::Status SaveExits(Rom* rom, const std::vector<OverworldExit>& exits) {
   if (rom == nullptr) {
     return absl::InvalidArgumentError("Cannot save exits without a ROM");
+  }
+  ASSIGN_OR_RETURN(const auto expanded, rom::InspectExpandedTables(*rom));
+  if (expanded.has_value() && expanded->has_exits_256()) {
+    return SaveExpandedExits(rom, *expanded, exits);
   }
   if (exits.size() < kNumOverworldExits) {
     return absl::InvalidArgumentError("Saving exits requires all 79 records");

@@ -6,6 +6,8 @@
 #include <span>
 #include <utility>
 
+#include "absl/strings/str_format.h"
+#include "rom/expanded_tables_descriptor.h"
 #include "rom/lyra_layout_descriptor.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld_exit.h"
@@ -45,6 +47,7 @@ PlanNativeOverworldEndpointSave(const std::vector<uint8_t>& baseline,
     return absl::FailedPreconditionError(
         "Native endpoint planning requires a valid native layout");
   }
+  ASSIGN_OR_RETURN(const auto expanded_tables, InspectExpandedTables(baseline));
   if (final_image.empty())
     final_image = baseline;
   if (final_image.size() != baseline.size())
@@ -100,51 +103,162 @@ PlanNativeOverworldEndpointSave(const std::vector<uint8_t>& baseline,
         static_cast<uint16_t>((shape == 1 || shape == 3) ? 64 : 32)};
   };
   if (!edits.entrances.empty()) {
-    RETURN_IF_ERROR(check_span(kEntranceFlag, 1));
-    const bool expanded = baseline[kEntranceFlag] != 0xB8;
-    const auto& tables = expanded ? kExpandedEntrances : kEntrances;
-    const uint16_t count = expanded ? 256 : 129;
-    for (size_t field = 0; field < tables.size(); ++field)
-      RETURN_IF_ERROR(check_span(tables[field], count * (field == 2 ? 1 : 2)));
-    for (const auto& edit : edits.entrances) {
-      if (edit.row >= count)
-        return absl::OutOfRangeError(
-            "Native entrance row exceeds table capacity");
-      if (edit.value.position != 0xFFFF) {
-        ASSIGN_OR_RETURN(auto area,
-                         geometry(expanded ? edit.value.map_word & 0x7FFF
-                                           : edit.value.map_word));
-        if ((edit.value.position & 1) || edit.value.position >= 0x2000)
+    if (expanded_tables.has_value() &&
+        expanded_tables->has_ow_entrances_256()) {
+      RETURN_IF_ERROR(check_span(expanded_tables->ow_ent_base_span.pc_begin,
+                                 expanded_tables->ow_ent_base_span.size()));
+      RETURN_IF_ERROR(check_span(expanded_tables->ow_ent_ext_span.pc_begin,
+                                 expanded_tables->ow_ent_ext_span.size()));
+      const uint16_t count = expanded_tables->ow_ent_capacity;
+      for (const auto& edit : edits.entrances) {
+        if (edit.row >= count)
+          return absl::OutOfRangeError(
+              "Native entrance row exceeds table capacity");
+        const bool is_ext = edit.row >= expanded_tables->ow_ent_base_count;
+        const bool deleted = edit.value.position == 0xFFFF;
+        if (is_ext && deleted &&
+            (edit.value.map_word != 0xFFFF || edit.value.entrance_id != 0xFF)) {
           return absl::InvalidArgumentError(
-              "Native entrance position is not a packed area tile");
-        if (((edit.value.position >> 1) & 63) >= area[2] ||
-            (edit.value.position >> 7) >= area[3])
-          return absl::InvalidArgumentError(
-              "Native entrance position is outside its area dimensions");
+              "Deleted expanded entrance row requires 0xFFFF/0xFFFF/0xFF");
+        }
+        if (!deleted) {
+          ASSIGN_OR_RETURN(auto area, geometry(edit.value.map_word));
+          if ((edit.value.position & 1) || edit.value.position >= 0x2000)
+            return absl::InvalidArgumentError(
+                "Native entrance position is not a packed area tile");
+          if (((edit.value.position >> 1) & 63) >= area[2] ||
+              (edit.value.position >> 7) >= area[3])
+            return absl::InvalidArgumentError(
+                "Native entrance position is outside its area dimensions");
+        }
+        const uint32_t map_pc =
+            is_ext ? expanded_tables->ow_ent_ext_map_pc() +
+                         (edit.row - expanded_tables->ow_ent_base_count) * 2u
+                   : expanded_tables->ow_ent_base_map_pc() + edit.row * 2u;
+        const uint32_t pos_pc =
+            is_ext ? expanded_tables->ow_ent_ext_pos_pc() +
+                         (edit.row - expanded_tables->ow_ent_base_count) * 2u
+                   : expanded_tables->ow_ent_base_pos_pc() + edit.row * 2u;
+        const uint32_t id_pc =
+            is_ext ? expanded_tables->ow_ent_ext_id_pc() +
+                         (edit.row - expanded_tables->ow_ent_base_count)
+                   : expanded_tables->ow_ent_base_id_pc() + edit.row;
+        RETURN_IF_ERROR(
+            stage(map_pc, edit.expected.map_word, edit.value.map_word, 2));
+        RETURN_IF_ERROR(
+            stage(pos_pc, edit.expected.position, edit.value.position, 2));
+        RETURN_IF_ERROR(
+            stage(id_pc, edit.expected.entrance_id, edit.value.entrance_id, 1));
       }
-      RETURN_IF_ERROR(stage(tables[0] + edit.row * 2, edit.expected.map_word,
-                            edit.value.map_word, 2));
-      RETURN_IF_ERROR(stage(tables[1] + edit.row * 2, edit.expected.position,
-                            edit.value.position, 2));
-      RETURN_IF_ERROR(stage(tables[2] + edit.row, edit.expected.entrance_id,
-                            edit.value.entrance_id, 1));
+    } else {
+      RETURN_IF_ERROR(check_span(kEntranceFlag, 1));
+      const bool expanded = baseline[kEntranceFlag] != 0xB8;
+      const auto& tables = expanded ? kExpandedEntrances : kEntrances;
+      const uint16_t count = expanded ? 256 : 129;
+      for (size_t field = 0; field < tables.size(); ++field)
+        RETURN_IF_ERROR(
+            check_span(tables[field], count * (field == 2 ? 1 : 2)));
+      for (const auto& edit : edits.entrances) {
+        if (edit.row >= count)
+          return absl::OutOfRangeError(
+              "Native entrance row exceeds table capacity");
+        if (edit.value.position != 0xFFFF) {
+          ASSIGN_OR_RETURN(auto area,
+                           geometry(expanded ? edit.value.map_word & 0x7FFF
+                                             : edit.value.map_word));
+          if ((edit.value.position & 1) || edit.value.position >= 0x2000)
+            return absl::InvalidArgumentError(
+                "Native entrance position is not a packed area tile");
+          if (((edit.value.position >> 1) & 63) >= area[2] ||
+              (edit.value.position >> 7) >= area[3])
+            return absl::InvalidArgumentError(
+                "Native entrance position is outside its area dimensions");
+        }
+        RETURN_IF_ERROR(stage(tables[0] + edit.row * 2, edit.expected.map_word,
+                              edit.value.map_word, 2));
+        RETURN_IF_ERROR(stage(tables[1] + edit.row * 2, edit.expected.position,
+                              edit.value.position, 2));
+        RETURN_IF_ERROR(stage(tables[2] + edit.row, edit.expected.entrance_id,
+                              edit.value.entrance_id, 1));
+      }
+    }
+  }
+  if (!edits.holes.empty()) {
+    if (!expanded_tables.has_value() || !expanded_tables->has_holes_64()) {
+      return absl::FailedPreconditionError(
+          "Native Save does not publish edits to the legacy hole table");
+    }
+    RETURN_IF_ERROR(check_span(expanded_tables->holes_span.pc_begin,
+                               expanded_tables->holes_span.size()));
+    for (const auto& edit : edits.holes) {
+      if (edit.row >= expanded_tables->hole_capacity)
+        return absl::OutOfRangeError("Native hole row exceeds table capacity");
+      const bool deleted = edit.value.position == 0xFFFF &&
+                           edit.value.map_word == 0xFFFF &&
+                           edit.value.entrance_id == 0xFF;
+      if (!deleted) {
+        if (edit.value.position == 0xFFFF || edit.value.map_word == 0xFFFF) {
+          return absl::InvalidArgumentError(
+              "Native hole deletion requires 0xFFFF/0xFFFF/0xFF");
+        }
+        ASSIGN_OR_RETURN(auto area, geometry(edit.value.map_word));
+        const uint16_t shifted =
+            static_cast<uint16_t>(edit.value.position + 0x400);
+        if ((shifted & 1) || shifted >= 0x2000)
+          return absl::InvalidArgumentError(
+              "Native hole position is not a packed area tile");
+        if (((shifted >> 1) & 63) >= area[2] || (shifted >> 7) >= area[3])
+          return absl::InvalidArgumentError(
+              "Native hole position is outside its area dimensions");
+      }
+      RETURN_IF_ERROR(stage(expanded_tables->holes_area_pc() + edit.row * 2u,
+                            edit.expected.map_word, edit.value.map_word, 2));
+      RETURN_IF_ERROR(stage(expanded_tables->holes_pos_pc() + edit.row * 2u,
+                            edit.expected.position, edit.value.position, 2));
+      RETURN_IF_ERROR(stage(expanded_tables->holes_entrance_pc() + edit.row,
+                            edit.expected.entrance_id, edit.value.entrance_id,
+                            1));
     }
   }
   if (!edits.returns.empty()) {
-    for (size_t field = 0; field < kReturns.size(); ++field)
+    const bool oosx_exits =
+        expanded_tables.has_value() && expanded_tables->has_exits_256();
+    const uint16_t return_count =
+        oosx_exits ? expanded_tables->exit_capacity : kReturnCount;
+    const std::array<uint32_t, 13> return_bases =
+        oosx_exits
+            ? std::array<uint32_t, 13>{expanded_tables->exits_room_id_pc(),
+                                       expanded_tables->exits_map_id_pc(),
+                                       expanded_tables->exits_vram_pc(),
+                                       expanded_tables->exits_y_scroll_pc(),
+                                       expanded_tables->exits_x_scroll_pc(),
+                                       expanded_tables->exits_y_player_pc(),
+                                       expanded_tables->exits_x_player_pc(),
+                                       expanded_tables->exits_y_camera_pc(),
+                                       expanded_tables->exits_x_camera_pc(),
+                                       expanded_tables->exits_scroll_mod_y_pc(),
+                                       expanded_tables->exits_scroll_mod_x_pc(),
+                                       expanded_tables->exits_door_type_1_pc(),
+                                       expanded_tables->exits_door_type_2_pc()}
+            : kReturns;
+    for (size_t field = 0; field < return_bases.size(); ++field)
       RETURN_IF_ERROR(
-          check_span(kReturns[field], kReturnCount * kReturnWidths[field]));
+          check_span(return_bases[field], return_count * kReturnWidths[field]));
     for (const auto& edit : edits.returns) {
-      if (edit.row >= kReturnCount)
+      if (edit.row >= return_count)
         return absl::OutOfRangeError(
             "Native return row exceeds table capacity");
-      const bool deleted =
-          edit.value.player_x == 0xFFFF && edit.value.player_y == 0xFFFF;
+      const bool deleted = oosx_exits ? (edit.value.room == 0xFFFF &&
+                                         edit.value.player_x == 0xFFFF &&
+                                         edit.value.player_y == 0xFFFF)
+                                      : (edit.value.player_x == 0xFFFF &&
+                                         edit.value.player_y == 0xFFFF);
       if (!deleted) {
         ASSIGN_OR_RETURN(auto area, geometry(edit.value.map));
-        if (edit.value.player_x == 0xFFFF || edit.value.player_y == 0xFFFF)
+        if (edit.value.player_x == 0xFFFF || edit.value.player_y == 0xFFFF ||
+            (oosx_exits && edit.value.room == 0xFFFF))
           return absl::InvalidArgumentError(
-              "Native return deletion requires both player coordinates");
+              "Native return deletion requires complete deletion sentinel");
         if (edit.value.player_x < area[0] || edit.value.player_y < area[1] ||
             edit.value.player_x >= area[0] + area[2] * 16 ||
             edit.value.player_y >= area[1] + area[3] * 16)
@@ -153,13 +267,14 @@ PlanNativeOverworldEndpointSave(const std::vector<uint8_t>& baseline,
       }
       const auto expected = Fields(edit.expected);
       const auto value = Fields(edit.value);
-      for (size_t field = 0; field < kReturns.size(); ++field)
-        RETURN_IF_ERROR(stage(kReturns[field] + edit.row * kReturnWidths[field],
-                              expected[field], value[field],
-                              kReturnWidths[field]));
+      for (size_t field = 0; field < return_bases.size(); ++field)
+        RETURN_IF_ERROR(
+            stage(return_bases[field] + edit.row * kReturnWidths[field],
+                  expected[field], value[field], kReturnWidths[field]));
       // Match the ordinary writer: preserve auxiliary bytes unless an authored
       // destination change selects one of the three special return rooms.
-      if ((edit.expected.room != edit.value.room ||
+      if (!deleted &&
+          (edit.expected.room != edit.value.room ||
            edit.expected.map != edit.value.map) &&
           edit.value.room >= 0x180 && edit.value.room <= 0x182) {
         const uint32_t pc = kSpecialReturnMaps + (edit.value.room - 0x180) * 2;
@@ -174,9 +289,10 @@ PlanNativeOverworldEndpointSave(const std::vector<uint8_t>& baseline,
 absl::Status ValidateNativeAuthoringEndpointTransition(
     const NativeOverworldAuthoringMetadata& expected,
     const NativeOverworldAuthoringMetadata& proposed,
-    uint16_t materialized_count, const NativeOverworldEndpointEdits& edits) {
-  const auto encoded =
-      EncodeNativeOverworldAuthoringMetadata(proposed, materialized_count);
+    uint16_t materialized_count, const NativeOverworldEndpointEdits& edits,
+    uint16_t max_return_count) {
+  const auto encoded = EncodeNativeOverworldAuthoringMetadata(
+      proposed, materialized_count, max_return_count);
   if (!encoded.ok())
     return encoded.status();
   if (proposed.schema_version < expected.schema_version)
@@ -231,8 +347,8 @@ absl::Status ValidateNativeAuthoringEndpointTransition(
         "Native authoring schema upgrade requires an endpoint binding");
   // Keep the original allocator/order/sprite checks rather than introduce a
   // parallel identity policy. Only the explicitly authorized endpoints differ.
-  return ValidateNativeAuthoringSpriteTransition(expected, sprite_only,
-                                                 materialized_count);
+  return ValidateNativeAuthoringSpriteTransition(
+      expected, sprite_only, materialized_count, max_return_count);
 }
 
 absl::Status ValidateNativeEndpointPlacementWitness(
@@ -242,8 +358,13 @@ absl::Status ValidateNativeEndpointPlacementWitness(
   if (!IsNativeSpecialOverworldLayout(layout) || !layout.has_authoring_metadata)
     return absl::FailedPreconditionError(
         "Native endpoint witness requires a valid metadata layout");
-  const auto encoded =
-      EncodeNativeOverworldAuthoringMetadata(metadata, layout.capacity);
+  ASSIGN_OR_RETURN(const auto expanded_tables, InspectExpandedTables(image));
+  const uint16_t max_return_count =
+      (expanded_tables.has_value() && expanded_tables->has_exits_256())
+          ? expanded_tables->exit_capacity
+          : kReturnCount;
+  const auto encoded = EncodeNativeOverworldAuthoringMetadata(
+      metadata, layout.capacity, max_return_count);
   if (!encoded.ok())
     return encoded.status();
   auto word = [&](size_t pc) -> uint16_t {
@@ -279,29 +400,75 @@ absl::Status ValidateNativeEndpointPlacementWitness(
     if (const auto* door =
             std::get_if<NativeAuthoringDoorPlacement>(&placement.value)) {
       ASSIGN_OR_RETURN(auto position, page_position(*door));
-      const bool expanded = image[kEntranceFlag] != 0xB8;
-      const auto& tables = expanded ? kExpandedEntrances : kEntrances;
-      if (*door->trigger_row >= (expanded ? 256 : 129))
-        return absl::FailedPreconditionError(
-            "Native door binding exceeds runtime entrance capacity");
-      const size_t row = *door->trigger_row;
-      const NativeOverworldEntranceRow saved = {word(tables[0] + row * 2),
-                                                word(tables[1] + row * 2),
-                                                image[tables[2] + row]};
+      NativeOverworldEntranceRow saved{};
+      if (expanded_tables.has_value() &&
+          expanded_tables->has_ow_entrances_256()) {
+        if (*door->trigger_row >= expanded_tables->ow_ent_capacity)
+          return absl::FailedPreconditionError(
+              "Native door binding exceeds runtime entrance capacity");
+        const size_t row = *door->trigger_row;
+        const bool is_ext = row >= expanded_tables->ow_ent_base_count;
+        const size_t idx =
+            is_ext ? (row - expanded_tables->ow_ent_base_count) : row;
+        const uint32_t map_pc =
+            (is_ext ? expanded_tables->ow_ent_ext_map_pc()
+                    : expanded_tables->ow_ent_base_map_pc()) +
+            idx * 2u;
+        const uint32_t pos_pc =
+            (is_ext ? expanded_tables->ow_ent_ext_pos_pc()
+                    : expanded_tables->ow_ent_base_pos_pc()) +
+            idx * 2u;
+        const uint32_t id_pc = (is_ext ? expanded_tables->ow_ent_ext_id_pc()
+                                       : expanded_tables->ow_ent_base_id_pc()) +
+                               idx;
+        saved = {word(map_pc), word(pos_pc), image[id_pc]};
+      } else {
+        const bool expanded = image[kEntranceFlag] != 0xB8;
+        const auto& tables = expanded ? kExpandedEntrances : kEntrances;
+        if (*door->trigger_row >= (expanded ? 256 : 129))
+          return absl::FailedPreconditionError(
+              "Native door binding exceeds runtime entrance capacity");
+        const size_t row = *door->trigger_row;
+        saved = {word(tables[0] + row * 2), word(tables[1] + row * 2),
+                 image[tables[2] + row]};
+      }
       if (saved.map_word != position[0] ||
           saved.position != ((position[2] << 7) | (position[1] << 1)) ||
           saved.entrance_id != *door->entrance_id)
         return absl::FailedPreconditionError(
             "Native door placement witness differs from its runtime row");
-      rows.entrances.push_back({static_cast<uint16_t>(row), saved, saved});
+      rows.entrances.push_back({*door->trigger_row, saved, saved});
     } else {
       const auto& back =
           std::get<NativeAuthoringReturnPlacement>(placement.value);
       ASSIGN_OR_RETURN(auto position, page_position(back));
       const size_t row = *back.return_row;
+      const bool oosx_exits =
+          expanded_tables.has_value() && expanded_tables->has_exits_256();
+      const uint16_t return_cap =
+          oosx_exits ? expanded_tables->exit_capacity : kReturnCount;
+      if (row >= return_cap)
+        return absl::FailedPreconditionError(
+            "Native return binding exceeds runtime exit capacity");
+      const std::array<uint32_t, 13> return_bases =
+          oosx_exits ? std::array<uint32_t,
+                                  13>{expanded_tables->exits_room_id_pc(),
+                                      expanded_tables->exits_map_id_pc(),
+                                      expanded_tables->exits_vram_pc(),
+                                      expanded_tables->exits_y_scroll_pc(),
+                                      expanded_tables->exits_x_scroll_pc(),
+                                      expanded_tables->exits_y_player_pc(),
+                                      expanded_tables->exits_x_player_pc(),
+                                      expanded_tables->exits_y_camera_pc(),
+                                      expanded_tables->exits_x_camera_pc(),
+                                      expanded_tables->exits_scroll_mod_y_pc(),
+                                      expanded_tables->exits_scroll_mod_x_pc(),
+                                      expanded_tables->exits_door_type_1_pc(),
+                                      expanded_tables->exits_door_type_2_pc()}
+                     : kReturns;
       std::array<uint16_t, 13> fields{};
       for (size_t field = 0; field < fields.size(); ++field) {
-        const size_t pc = kReturns[field] + row * kReturnWidths[field];
+        const size_t pc = return_bases[field] + row * kReturnWidths[field];
         fields[field] = kReturnWidths[field] == 1 ? image[pc] : word(pc);
       }
       const NativeOverworldReturnRow saved = {fields[0],

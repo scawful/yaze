@@ -217,7 +217,8 @@ absl::Status Overworld::RestoreNativeEndpointPlacement(
   candidate.schema_version = PlacementSchema(
       candidate, native_authoring_metadata_baseline_->schema_version);
   const auto encoded = rom::EncodeNativeOverworldAuthoringMetadata(
-      candidate, materialized_map_count());
+      candidate, materialized_map_count(),
+      static_cast<uint16_t>(resolved_layout_.exit_capacity));
   if (!encoded.ok())
     return encoded.status();
   if (placement.state == rom::NativePlacementState::kBound) {
@@ -358,7 +359,8 @@ absl::Status Overworld::ReserveNativeAuthoringSpritePlacement(int phase,
             static_cast<uint8_t>((x / 16) | sprite->overworld_x_flags()),
             sprite->id()}}});
   const auto encoded = rom::EncodeNativeOverworldAuthoringMetadata(
-      draft, materialized_map_count());
+      draft, materialized_map_count(),
+      static_cast<uint16_t>(resolved_layout_.exit_capacity));
   if (!encoded.ok())
     return encoded.status();
   native_authoring_metadata_draft_ = std::move(draft);

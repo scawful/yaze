@@ -305,6 +305,8 @@ struct OverworldRomProfile {
   bool has_expanded_tile16 = false;
   bool has_expanded_tile32 = false;
   bool has_expanded_entrances = false;
+  bool holes_merged_with_entrances = false;
+  bool has_expanded_tables = false;
   bool has_tail_map_expansion = false;
   // Detected ROM map-slot storage (160 or 192). Not write authority.
   int editable_map_count = kSpecialWorldMapIdStart + 0x20;
@@ -354,6 +356,8 @@ inline OverworldRomProfile ToOverworldRomProfile(
   profile.has_expanded_tile16 = layout.has_expanded_tile16;
   profile.has_expanded_tile32 = layout.has_expanded_tile32;
   profile.has_expanded_entrances = layout.has_expanded_entrances;
+  profile.holes_merged_with_entrances = layout.holes_merged_with_entrances;
+  profile.has_expanded_tables = layout.has_expanded_tables;
   profile.has_tail_map_expansion = layout.has_validated_ea_tail();
   switch (layout.layout_kind) {
     case OverworldLayout::LayoutKind::kLegacy:
@@ -906,6 +910,9 @@ class Overworld {
   auto expanded_tile16() const { return expanded_tile16_; }
   auto expanded_tile32() const { return expanded_tile32_; }
   auto expanded_entrances() const { return expanded_entrances_; }
+  bool holes_merged_with_entrances() const {
+    return holes_merged_with_entrances_;
+  }
   bool has_tail_map_expansion() const { return has_tail_map_expansion_; }
   void set_has_tail_map_expansion(bool v) { has_tail_map_expansion_ = v; }
   const OverworldLayout& resolved_layout() const { return resolved_layout_; }
@@ -991,6 +998,7 @@ class Overworld {
   bool expanded_tile16_ = false;
   bool expanded_tile32_ = false;
   bool expanded_entrances_ = false;
+  bool holes_merged_with_entrances_ = false;
   bool has_tail_map_expansion_ = false;
   OverworldLayoutOptions layout_inspect_options_;
   bool layout_options_bound_ = false;

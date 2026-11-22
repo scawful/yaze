@@ -315,7 +315,7 @@ absl::StatusOr<zelda3::OverworldEntrance*> InsertEntrance(
     return absl::FailedPreconditionError("Overworld not loaded");
   }
 
-  if (is_hole && overworld->expanded_entrances()) {
+  if (is_hole && overworld->holes_merged_with_entrances()) {
     return absl::FailedPreconditionError(
         "Expanded holes use existing combined entrance table rows");
   }

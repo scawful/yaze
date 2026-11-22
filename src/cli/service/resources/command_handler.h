@@ -211,6 +211,11 @@ class CommandHandler {
   virtual std::string GetDefaultFormat() const { return "json"; }
 
   /**
+   * @brief Whether boolean `--json` flag selects JSON output format.
+   */
+  virtual bool SupportsJsonFlag() const { return false; }
+
+  /**
    * @brief Get the output title for formatting
    */
   virtual std::string GetOutputTitle() const { return "Result"; }

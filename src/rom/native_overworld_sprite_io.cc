@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "rom/expanded_tables_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
 #include "rom/native_overworld_storage.h"
 
@@ -117,8 +118,15 @@ PlanNativeOverworldSpriteSave(
     return absl::InvalidArgumentError(
         "Native placement witness requires authoring metadata in layout");
   if (placement_witness) {
+    const auto expanded_tables = InspectExpandedTables(baseline);
+    if (!expanded_tables.ok())
+      return expanded_tables.status();
+    const uint16_t max_return_count =
+        (expanded_tables->has_value() && (*expanded_tables)->has_exits_256())
+            ? (*expanded_tables)->exit_capacity
+            : 0x4F;
     const auto encoded = EncodeNativeOverworldAuthoringMetadata(
-        *placement_witness, layout.capacity);
+        *placement_witness, layout.capacity, max_return_count);
     if (!encoded.ok())
       return encoded.status();
     const auto& metadata = Entry(layout, kNativeAuthoringMetadataTableId);

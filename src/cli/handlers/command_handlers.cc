@@ -20,6 +20,7 @@
 #include "cli/handlers/game/message_commands.h"
 #include "cli/handlers/game/minecart_commands.h"
 #include "cli/handlers/game/music_commands.h"
+#include "cli/handlers/game/oracle_alloc_commands.h"
 #include "cli/handlers/game/oracle_doctor_commands.h"
 #include "cli/handlers/game/oracle_menu_commands.h"
 #include "cli/handlers/game/oracle_smoke_check_commands.h"
@@ -99,6 +100,8 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<MusicTracksCommandHandler>());
 
   // Oracle menu tooling
+  handlers.push_back(std::make_unique<OracleAllocStatusCommandHandler>());
+  handlers.push_back(std::make_unique<OracleAllocNextCommandHandler>());
   handlers.push_back(std::make_unique<OracleMenuIndexCommandHandler>());
   handlers.push_back(std::make_unique<OracleMenuSetOffsetCommandHandler>());
   handlers.push_back(std::make_unique<OracleMenuValidateCommandHandler>());

@@ -9,6 +9,7 @@
 
 #include "absl/status/status.h"
 #include "core/rom_settings.h"
+#include "rom/expanded_tables_descriptor.h"
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
 #include "zelda.h"
@@ -123,6 +124,14 @@ struct OverworldLayout {
   bool has_expanded_tile16 = false;
   bool has_expanded_tile32 = false;
   bool has_expanded_entrances = false;
+  bool holes_merged_with_entrances = false;
+  bool has_expanded_tables = false;
+  bool expanded_tables_invalid = false;
+  std::string expanded_tables_error;
+  std::optional<rom::ExpandedTablesDescriptor> expanded_tables;
+  int entrance_capacity = 129;
+  int exit_capacity = 0x4F;
+  int hole_capacity = 0x13;
   bool v3_pool_codec_valid = false;
 
   MapSlotStorage map_storage = MapSlotStorage::kStandard160;

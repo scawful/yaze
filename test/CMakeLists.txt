@@ -625,6 +625,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_oracle_preflight_test.cc
     unit/cli/dungeon_map_commands_test.cc
     unit/cli/oracle_smoke_check_test.cc
+    unit/cli/oracle_alloc_commands_test.cc
     unit/cli/oracle_menu_commands_test.cc
     unit/cli/palette_commands_test.cc
     unit/cli/project_bundle_verify_test.cc
@@ -732,6 +733,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/overworld_default_gfx_group_test.cc
     unit/zelda3/overworld_version_helper_test.cc
     unit/zelda3/overworld_layout_test.cc
+    unit/zelda3/expanded_tables_layout_test.cc
     unit/zelda3/zscream_custom_layout_test.cc
     unit/zelda3/overworld_allocation_test.cc
     unit/zelda3/overworld_grouping_preflight_test.cc

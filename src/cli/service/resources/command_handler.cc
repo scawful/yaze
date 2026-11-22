@@ -180,8 +180,9 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
 
   // 3. Get format string (output format). Some commands reuse --format for
   //    data formatting (hex/ascii/both). If so, fall back to default output.
-  std::string format_str =
-      parser.GetString("format").value_or(GetDefaultFormat());
+  std::string format_str = parser.GetString("format").value_or(
+      (SupportsJsonFlag() && parser.HasFlag("json")) ? "json"
+                                                     : GetDefaultFormat());
 
   // 4. Create output formatter
   auto formatter_or = OutputFormatter::FromString(format_str);

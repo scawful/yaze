@@ -7,6 +7,7 @@
 
 #include "absl/status/statusor.h"
 #include "app/editor/dungeon/dungeon_selection_edit.h"
+#include "rom/expanded_tables_descriptor.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 
 namespace yaze::editor {
@@ -27,7 +28,7 @@ inline constexpr size_t kMaxDungeonRoomDocumentBytes = 1024 * 1024;
 inline constexpr size_t kMaxDungeonRoomDocumentObjects = 4096;
 // A room may retain residual records from the entire fixed shared chest table.
 inline constexpr size_t kMaxDungeonRoomDocumentChestRecords =
-    zelda3::kChestTableCapacityRecords;
+    rom::kExpandedChestCapacity;
 // UI recovery is keyed by a status payload, not localized error text.
 inline constexpr char kRoomTransferSharedHeaderPayload[] =
     "yaze.room-transfer.shared-header";

@@ -1,4 +1,5 @@
 #include "rom/lyra_layout_descriptor.h"
+#include "rom/expanded_tables_descriptor.h"
 #include "rom/native_overworld_authoring_metadata.h"
 #include "rom/native_overworld_endpoint_io.h"
 #include "rom/native_overworld_item_io.h"
@@ -547,13 +548,21 @@ LyraLayoutInspection InspectNativeLayout(const uint8_t* image, size_t size,
       if (U16(image + pal_rows->pc_address + word * 2) > 0x7FFF)
         return bad("Native revision-4 palette word out of range");
     if (authoring) {
+      const auto expanded_tables =
+          InspectExpandedTables(std::span<const uint8_t>(image, size));
+      if (!expanded_tables.ok())
+        return bad(std::string(expanded_tables.status().message()));
+      const uint16_t max_return_count =
+          (expanded_tables->has_value() && (*expanded_tables)->has_exits_256())
+              ? (*expanded_tables)->exit_capacity
+              : 0x4F;
       const auto* metadata = FindEntry(result, kNativeAuthoringMetadataTableId);
       if (!metadata)
         return bad("Native authoring metadata record missing");
       const auto decoded = DecodeNativeOverworldAuthoringMetadata(
           {image + metadata->pc_address,
            static_cast<size_t>(metadata->count) * metadata->stride},
-          materialized);
+          materialized, max_return_count);
       if (!decoded.ok())
         return bad(std::string(decoded.status().message()));
       result.has_authoring_metadata = true;
@@ -1421,6 +1430,11 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
                 candidate.begin() + native);
   }
   std::optional<NativeOverworldAuthoringMetadata> saved_endpoint_metadata;
+  ASSIGN_OR_RETURN(const auto expanded_tables, InspectExpandedTables(baseline));
+  const uint16_t max_return_count =
+      (expanded_tables.has_value() && expanded_tables->has_exits_256())
+          ? expanded_tables->exit_capacity
+          : 0x4F;
   if (layout.has_authoring_metadata) {
     const auto* meta_entry = FindEntry(layout, kNativeAuthoringMetadataTableId);
     if (!meta_entry ||
@@ -1431,7 +1445,7 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
                      DecodeNativeOverworldAuthoringMetadata(
                          {baseline.data() + meta_entry->pc_address,
                           kNativeAuthoringMetadataSize},
-                         layout.capacity));
+                         layout.capacity, max_return_count));
     RETURN_IF_ERROR(ValidateNativeEndpointPlacementWitness(
         baseline, *saved_endpoint_metadata));
     if (baseline_metadata) {
@@ -1440,7 +1454,8 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
             "Native authoring metadata baseline witness disagrees with ROM");
       RETURN_IF_ERROR(ValidateNativeAuthoringEndpointTransition(
           *baseline_metadata, *publish_metadata, layout.capacity,
-          endpoints ? *endpoints : NativeOverworldEndpointEdits{}));
+          endpoints ? *endpoints : NativeOverworldEndpointEdits{},
+          max_return_count));
       const auto old_witness =
           PlanNativeOverworldSpriteSave(baseline, {}, baseline_metadata);
       if (!old_witness.ok())
@@ -1448,7 +1463,8 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
     }
     if (publish_metadata) {
       ASSIGN_OR_RETURN(auto encoded, EncodeNativeOverworldAuthoringMetadata(
-                                         *publish_metadata, layout.capacity));
+                                         *publish_metadata, layout.capacity,
+                                         max_return_count));
       if (!std::equal(encoded.begin(), encoded.end(),
                       baseline.begin() + meta_entry->pc_address))
         changed(kNativeAuthoringMetadataTableId);

@@ -10,6 +10,7 @@
 #include "absl/strings/str_join.h"
 #include "app/editor/message/message_data.h"
 #include "cli/handlers/tools/diagnostic_types.h"
+#include "rom/expanded_tables_descriptor.h"
 #include "rom/hm_support.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/water_fill_zone.h"
@@ -617,6 +618,34 @@ absl::Status RomDoctorCommandHandler::Execute(
       }
     } else if (verbose) {
       formatter.AddField("gfx_sheet_window_present", false);
+    }
+  }
+
+  // 8. Validate OOSX v1 expanded table descriptor header and spans at $68:A000.
+  {
+    auto expanded_or = yaze::rom::InspectExpandedTables(*rom);
+    if (!expanded_or.ok()) {
+      formatter.AddField("expanded_tables_present", true);
+      formatter.AddField("expanded_tables_valid", false);
+      DiagnosticFinding finding;
+      finding.id = "expanded_tables_invalid";
+      finding.severity = DiagnosticSeverity::kError;
+      finding.message =
+          absl::StrFormat("Expanded tables descriptor validation failed: %s",
+                          expanded_or.status().message());
+      finding.location = "$68:A000 (0x342000)";
+      finding.suggested_action =
+          "Rebuild or restore the ROM's OOSX descriptor header and table "
+          "spans at $68:A000.";
+      finding.fixable = false;
+      report.AddFinding(finding);
+    } else if (expanded_or->has_value()) {
+      formatter.AddField("expanded_tables_present", true);
+      formatter.AddField("expanded_tables_valid", true);
+      formatter.AddField("expanded_tables_flags",
+                         absl::StrFormat("0x%04X", (*expanded_or)->flags));
+    } else if (verbose) {
+      formatter.AddField("expanded_tables_present", false);
     }
   }
 

@@ -238,6 +238,7 @@ absl::Status Overworld::Load(Rom* rom) {
   // Cache ROM version to avoid repeated detection (called 160+ times otherwise)
   cached_version_ = profile.version;
   expanded_entrances_ = profile.has_expanded_entrances;
+  holes_merged_with_entrances_ = profile.holes_merged_with_entrances;
   has_tail_map_expansion_ = profile.has_tail_map_expansion;
 
   // Phase 1: Tile Assembly (can be parallelized)
@@ -351,11 +352,13 @@ absl::Status Overworld::Load(Rom* rom) {
                      });
     if (it != descriptor_layout_.entries.end() &&
         it->pc_address + rom::kNativeAuthoringMetadataSize <= rom_->size()) {
-      ASSIGN_OR_RETURN(native_authoring_metadata_draft_,
-                       rom::DecodeNativeOverworldAuthoringMetadata(
-                           {rom_->data() + it->pc_address,
-                            rom::kNativeAuthoringMetadataSize},
-                           static_cast<uint16_t>(materialized_map_count())));
+      ASSIGN_OR_RETURN(
+          native_authoring_metadata_draft_,
+          rom::DecodeNativeOverworldAuthoringMetadata(
+              {rom_->data() + it->pc_address,
+               rom::kNativeAuthoringMetadataSize},
+              static_cast<uint16_t>(materialized_map_count()),
+              static_cast<uint16_t>(resolved_layout_.exit_capacity)));
       native_authoring_metadata_baseline_ = native_authoring_metadata_draft_;
       RETURN_IF_ERROR(BindNativeEndpointPlacements());
     }
@@ -413,6 +416,7 @@ absl::Status Overworld::BuildLyraTerrainPreview(
   const auto profile = ToOverworldRomProfile(resolved_layout_);
   cached_version_ = profile.version;
   expanded_entrances_ = profile.has_expanded_entrances;
+  holes_merged_with_entrances_ = profile.holes_merged_with_entrances;
   has_tail_map_expansion_ = profile.has_tail_map_expansion;
   tiles16_.clear();
   page_tile16_.clear();
@@ -3547,7 +3551,8 @@ absl::Status Overworld::SaveEntrances() {
     return absl::InvalidArgumentError("Cannot save entrances without a ROM");
   }
   const bool expanded = resolved_layout_.has_expanded_entrances;
-  if (expanded) {
+  const bool holes_merged = resolved_layout_.holes_merged_with_entrances;
+  if (holes_merged) {
     if (all_holes_.size() != kNumOverworldHoles) {
       return absl::FailedPreconditionError(
           "Legacy hole source rows are missing");
@@ -3562,7 +3567,7 @@ absl::Status Overworld::SaveEntrances() {
   RETURN_IF_ERROR(
       ::yaze::zelda3::SaveEntrances(rom_, all_entrances_, expanded,
                                     layout_inspect_options_.address_overrides));
-  if (!expanded) {
+  if (!holes_merged) {
     RETURN_IF_ERROR(SaveHoles(rom_, all_holes_));
   }
   return absl::OkStatus();

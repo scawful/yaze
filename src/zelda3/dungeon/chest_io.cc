@@ -10,12 +10,27 @@
 
 #include "absl/strings/str_format.h"
 #include "absl/types/span.h"
+#include "rom/expanded_tables_descriptor.h"
+#include "rom/lyra_layout_descriptor.h"
 #include "rom/snes.h"
 #include "rom/transaction.h"
 #include "rom/write_fence.h"
 #include "util/macro.h"
 
 namespace yaze::zelda3 {
+namespace {
+
+absl::StatusOr<int> ResolveChestTableCapacityRecords(
+    std::span<const uint8_t> rom_data) {
+  ASSIGN_OR_RETURN(const auto expanded, rom::InspectExpandedTables(rom_data));
+  if (expanded.has_value() && expanded->has_chests_512()) {
+    return static_cast<int>(expanded->chest_capacity);
+  }
+  return kChestTableCapacityRecords;
+}
+
+}  // namespace
+
 absl::StatusOr<std::vector<std::pair<uint32_t, uint32_t>>>
 GetChestTableWriteRanges(const Rom* rom) {
   if (rom == nullptr || !rom->is_loaded()) {
@@ -26,6 +41,10 @@ GetChestTableWriteRanges(const Rom* rom) {
       kChestsDataPointer1 + 2 >= static_cast<int>(rom_data.size())) {
     return absl::OutOfRangeError("Chest pointers out of range");
   }
+  ASSIGN_OR_RETURN(const int capacity_records,
+                   ResolveChestTableCapacityRecords(rom_data));
+  const size_t capacity_bytes =
+      static_cast<size_t>(capacity_records) * kChestTableRecordSize;
 
   const uint32_t data_pointer =
       (static_cast<uint32_t>(rom_data[kChestsDataPointer1 + 2]) << 16) |
@@ -33,12 +52,10 @@ GetChestTableWriteRanges(const Rom* rom) {
       rom_data[kChestsDataPointer1];
   const uint32_t data_pc = SnesToPc(data_pointer);
   if (data_pc > rom_data.size() ||
-      static_cast<size_t>(kChestTableCapacityBytes) >
-          rom_data.size() - static_cast<size_t>(data_pc)) {
+      capacity_bytes > rom_data.size() - static_cast<size_t>(data_pc)) {
     return absl::OutOfRangeError("Chest data region out of range");
   }
-  const uint32_t data_end =
-      data_pc + static_cast<uint32_t>(kChestTableCapacityBytes);
+  const uint32_t data_end = data_pc + static_cast<uint32_t>(capacity_bytes);
   const auto overlaps = [](uint32_t begin, uint32_t end, uint32_t other_begin,
                            uint32_t other_end) {
     return begin < other_end && other_begin < end;
@@ -194,6 +211,9 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
     return plan;
   }
 
+  ASSIGN_OR_RETURN(const int capacity_records,
+                   ResolveChestTableCapacityRecords(rom_data));
+  const int capacity_bytes = capacity_records * kChestTableRecordSize;
   ASSIGN_OR_RETURN(auto potential_ranges, GetChestTableWriteRanges(rom));
   plan.data_pc = potential_ranges[1].first;
   std::copy_n(rom_data.begin() + kChestsDataPointer1,
@@ -203,12 +223,12 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
                             rom_data[kChestsLengthPointer]);
   plan.original_capacity_bytes.assign(
       rom_data.begin() + plan.data_pc,
-      rom_data.begin() + plan.data_pc + kChestTableCapacityBytes);
-  if (plan.original_byte_length > kChestTableCapacityBytes ||
+      rom_data.begin() + plan.data_pc + capacity_bytes);
+  if (plan.original_byte_length > capacity_bytes ||
       (plan.original_byte_length % kChestTableRecordSize) != 0) {
     return absl::FailedPreconditionError(absl::StrFormat(
         "Chest table byte length %d is invalid (capacity %d)",
-        static_cast<int>(plan.original_byte_length), kChestTableCapacityBytes));
+        static_cast<int>(plan.original_byte_length), capacity_bytes));
   }
 
   const auto physical_records = ParsePhysicalRomChests(
@@ -233,10 +253,10 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
       final_record_count += dirty_rooms[room_id]->GetChests().size();
     }
   }
-  if (final_record_count > static_cast<size_t>(kChestTableCapacityRecords))
+  if (final_record_count > static_cast<size_t>(capacity_records))
     return absl::ResourceExhaustedError(absl::StrFormat(
         "Chest table has %d records; capacity is %d",
-        static_cast<int>(final_record_count), kChestTableCapacityRecords));
+        static_cast<int>(final_record_count), capacity_records));
 
   using Sequence = std::vector<PhysicalChestRecord>;
   std::vector<Sequence> desired(max_room_count);
@@ -429,19 +449,34 @@ absl::Status ApplyChestSavePlan(
         "Chest save plan does not match canonical serialization");
   }
 
-  yaze::ScopedRomTransaction transaction(*rom);
   yaze::rom::WriteFence fence;
   for (const ChestWriteRun& write : plan.writes) {
     RETURN_IF_ERROR(fence.Allow(write.pc, write.end(), "ChestTableExactDelta"));
   }
-  yaze::rom::ScopedWriteFence scope(rom, &fence);
-  for (const ChestWriteRun& write : plan.writes) {
-    RETURN_IF_ERROR(rom->WriteVector(write.pc, write.replacement_bytes));
+  if (rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
+    const auto baseline = rom_data;
+    auto candidate = baseline;
+    std::vector<std::pair<uint32_t, uint32_t>> allowed;
+    allowed.reserve(plan.writes.size());
+    for (const ChestWriteRun& write : plan.writes) {
+      std::copy(write.replacement_bytes.begin(), write.replacement_bytes.end(),
+                candidate.begin() + write.pc);
+      allowed.emplace_back(write.pc, write.end());
+    }
+    yaze::rom::ScopedWriteFence scope(rom, &fence);
+    RETURN_IF_ERROR(rom->CommitNativeNonOverworldImage(
+        baseline, std::move(candidate), allowed));
+  } else {
+    yaze::ScopedRomTransaction transaction(*rom);
+    yaze::rom::ScopedWriteFence scope(rom, &fence);
+    for (const ChestWriteRun& write : plan.writes) {
+      RETURN_IF_ERROR(rom->WriteVector(write.pc, write.replacement_bytes));
+    }
+    transaction.Commit();
   }
   for (const ChestDirtyRoomState& state : plan.dirty_rooms) {
     const_cast<Room*>(room_lookup(state.room_id))->ClearChestsDirty();
   }
-  transaction.Commit();
   return absl::OkStatus();
 }
 
