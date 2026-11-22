@@ -44,6 +44,7 @@ TEST(OverworldStructureAuditTest, CommandsAreRegistered) {
   EXPECT_TRUE(registry.HasCommand("overworld-waterfall-anatomy"));
   EXPECT_TRUE(registry.HasCommand("overworld-water-edge-silhouette"));
   EXPECT_TRUE(registry.HasCommand("overworld-sheet-context-tile-leak"));
+  EXPECT_TRUE(registry.HasCommand("overworld-placement-audit"));
 }
 
 TEST(OverworldStructureAuditTest, SkyRimInterruptAndOrphanVanilla) {
@@ -175,6 +176,116 @@ TEST(OverworldStructureAuditTest, SheetLeakUsesTheMajorityContext) {
     EXPECT_EQ(finding.home_palette, 3);
     EXPECT_EQ(finding.here_palette, 1);
   }
+}
+
+TEST(OverworldStructureAuditTest, PlacementAuditFlagsGroundHazardsAndOob) {
+  MapGrid map = Grid(0x2D, 0x010);
+  Put(&map, 5, 5, 0x020);   // solid tree/cliff (4/4)
+  Put(&map, 6, 5, 0x021);   // solid edge (2/4)
+  Put(&map, 7, 5, 0x030);   // deep water
+  Put(&map, 8, 5, 0x040);   // pit
+  Put(&map, 9, 5, 0x050);   // jump ledge
+  Put(&map, 10, 5, 0x060);  // interactive blocker (bush/sign)
+  Put(&map, 11, 5, 0x070);  // doorway threshold (0x27)
+  // Isolated 1x1 walkable pocket surrounded by solid tiles at (20, 20).
+  Put(&map, 20, 19, 0x020);
+  Put(&map, 20, 21, 0x020);
+  Put(&map, 19, 20, 0x020);
+  Put(&map, 21, 20, 0x020);
+
+  Tile16CollisionCatalog catalog;
+  catalog.base_quadrants.assign(0x080, {0x00, 0x00, 0x00, 0x00});
+  catalog.base_quadrants[0x020] = {0x01, 0x01, 0x01, 0x01};
+  catalog.base_quadrants[0x021] = {0x01, 0x01, 0x00, 0x00};
+  catalog.base_quadrants[0x030] = {0x08, 0x08, 0x08, 0x08};
+  catalog.base_quadrants[0x040] = {0x20, 0x20, 0x20, 0x20};
+  catalog.base_quadrants[0x050] = {0x28, 0x28, 0x28, 0x28};
+  catalog.base_quadrants[0x060] = {0x50, 0x50, 0x50, 0x50};
+  catalog.base_quadrants[0x070] = {0x27, 0x27, 0x01, 0x01};
+
+  const std::vector<SpritePlacementInput> sprites = {
+      {0x2D, 32, 32, 1, 0, 2, 2, 0x52},     // open grass -> ok
+      {0x2D, 32, 32, 1, 1, 5, 5, 0x52},     // solid_embedded -> error
+      {0x2D, 32, 32, 1, 2, 6, 5, 0x52},     // solid_edge -> warning
+      {0x2D, 32, 32, 1, 3, 7, 5, 0x52},     // deep_water -> error
+      {0x2D, 32, 32, 1, 4, 8, 5, 0x52},     // pit -> error
+      {0x2D, 32, 32, 1, 5, 9, 5, 0x52},     // ledge -> error
+      {0x2D, 32, 32, 1, 6, 10, 5, 0x52},    // interactive_blocker -> warning
+      {0x2D, 32, 32, 1, 7, 11, 5, 0x52},    // doorway -> ok
+      {0x2D, 32, 32, 1, 8, 20, 20, 0x52},   // trapped pocket -> warning
+      {0x2D, 32, 32, 2, 0, 40, 40, 0x52},   // oob -> error
+  };
+
+  const PlacementAuditReport report =
+      AuditSpritePlacements({map}, catalog, sprites, {});
+  EXPECT_EQ(report.maps_scanned, 1);
+  EXPECT_EQ(report.placements_scanned, 10);
+  EXPECT_EQ(report.ok_count, 2);
+  EXPECT_EQ(report.error_count, 5);
+  EXPECT_EQ(report.warning_count, 3);
+  ASSERT_EQ(report.findings.size(), 8u);
+
+  auto count_kind = [&](const std::string& kind) {
+    int n = 0;
+    for (const auto& f : report.findings) {
+      if (f.kind == kind) ++n;
+    }
+    return n;
+  };
+  EXPECT_EQ(count_kind("solid_embedded"), 1);
+  EXPECT_EQ(count_kind("solid_edge"), 1);
+  EXPECT_EQ(count_kind("deep_water"), 1);
+  EXPECT_EQ(count_kind("pit"), 1);
+  EXPECT_EQ(count_kind("ledge"), 1);
+  EXPECT_EQ(count_kind("interactive_blocker"), 1);
+  EXPECT_EQ(count_kind("trapped"), 1);
+  EXPECT_EQ(count_kind("oob"), 1);
+}
+
+TEST(OverworldStructureAuditTest,
+     PlacementAuditHonorsHabitatsLargeAreasAndPageOverrides) {
+  MapGrid nw = Grid(0xB0, 0x010);
+  MapGrid se = Grid(0xB9, 0x010);
+  Put(&nw, 3, 3, 0x030);  // deep water
+  Put(&nw, 4, 4, 0x020);  // solid tree
+  Put(&se, 8, 3, 0x015);  // tile overridden as solid ONLY on screen 0xB9
+
+  Tile16CollisionCatalog catalog;
+  catalog.base_quadrants.assign(0x040, {0x00, 0x00, 0x00, 0x00});
+  catalog.base_quadrants[0x020] = {0x01, 0x01, 0x01, 0x01};
+  catalog.base_quadrants[0x030] = {0x08, 0x08, 0x08, 0x08};
+  catalog.page_overrides.push_back({0xB9, 0x015, {0x01, 0x01, 0x01, 0x01}});
+
+  const std::vector<SpritePlacementInput> sprites = {
+      {0xB0, 64, 64, 1, 0, 3, 3, 0x55},    // water-only Zora on water -> ok
+      {0xB0, 64, 64, 1, 1, 2, 2, 0x55},    // water-only Zora on grass -> error
+      {0xB0, 64, 64, 1, 2, 4, 4, 0x00},    // aerial Raven on solid -> ok
+      {0xB0, 64, 64, 2, 0, 40, 35, 0x52},  // SE quadrant 0xB9 (8,3) -> solid
+  };
+
+  PlacementAuditOptions opts;
+  opts.world = 2;
+  const PlacementAuditReport report =
+      AuditSpritePlacements({nw, se}, catalog, sprites, opts);
+  EXPECT_EQ(report.placements_scanned, 4);
+  EXPECT_EQ(report.ok_count, 2);
+  EXPECT_EQ(report.error_count, 2);
+  ASSERT_EQ(report.findings.size(), 2u);
+
+  EXPECT_EQ(report.findings[0].map_id, 0xB0);
+  EXPECT_EQ(report.findings[0].kind, "water_required");
+  EXPECT_EQ(report.findings[1].map_id, 0xB9);
+  EXPECT_EQ(report.findings[1].local_x, 8);
+  EXPECT_EQ(report.findings[1].local_y, 3);
+  EXPECT_EQ(report.findings[1].kind, "solid_embedded");
+
+  // Verify phase & include_ok filtering.
+  opts.phase = 1;
+  opts.include_ok = true;
+  const PlacementAuditReport p1 =
+      AuditSpritePlacements({nw, se}, catalog, sprites, opts);
+  EXPECT_EQ(p1.placements_scanned, 3);
+  EXPECT_EQ(p1.findings.size(), 3u);
 }
 
 }  // namespace

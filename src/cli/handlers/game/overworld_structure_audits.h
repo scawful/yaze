@@ -132,6 +132,89 @@ GrammarReport AuditSheetContextLeaks(const std::vector<MapGrid>& maps,
                                      const SheetLeakCatalog& catalog,
                                      const GrammarOptions& options = {});
 
+// Semantic collision class derived from one OverworldTileTypes byte.
+enum class TileTerrainClass {
+  kWalkable,
+  kShallowWater,
+  kDeepWater,
+  kLedge,
+  kPit,
+  kInteractive,
+  kSolid,
+};
+
+TileTerrainClass ClassifyOverworldTileType(uint8_t tile_type);
+const char* TileTerrainClassName(TileTerrainClass terrain_class);
+
+// 4-quadrant OverworldTileTypes per Tile16, with optional per-map page
+// overrides (TL, TR, BL, BR).
+struct Tile16CollisionCatalog {
+  std::vector<std::array<uint8_t, 4>> base_quadrants;
+  struct Override {
+    int map_id = 0;
+    uint16_t tile_id = 0;
+    std::array<uint8_t, 4> quadrants{};
+  };
+  std::vector<Override> page_overrides;
+};
+
+struct SpritePlacementInput {
+  int parent_map = 0;
+  int area_width = kOwMapSide;
+  int area_height = kOwMapSide;
+  int phase = 1;
+  int list_index = 0;
+  int area_x = 0;
+  int area_y = 0;
+  uint8_t sprite_id = 0;
+};
+
+struct PlacementAuditOptions {
+  // -1 scans every world. 0 light, 1 dark, 2 special.
+  int world = -1;
+  std::optional<int> only_map;
+  std::optional<int> phase;
+  std::optional<uint8_t> sprite_id;
+  bool include_ok = false;
+};
+
+struct PlacementFinding {
+  std::string severity;  // "error", "warning", or "ok"
+  std::string kind;
+  int parent_map = 0;
+  int map_id = 0;
+  int phase = 0;
+  int list_index = 0;
+  int x = 0;
+  int y = 0;
+  int local_x = 0;
+  int local_y = 0;
+  uint8_t sprite_id = 0;
+  std::string habitat;
+  uint16_t tile16 = 0;
+  bool has_tile16 = false;
+  std::array<uint8_t, 4> quadrant_types{};
+  std::array<TileTerrainClass, 4> quadrant_classes{};
+  int walkable_neighbors = 0;
+  std::string detail;
+};
+
+struct PlacementAuditReport {
+  int maps_scanned = 0;
+  int placements_scanned = 0;
+  int ok_count = 0;
+  int error_count = 0;
+  int warning_count = 0;
+  std::vector<PlacementFinding> findings;
+};
+
+// Audits overworld sprite placements against underlying Tile16 4-quadrant
+// collision types across game-state phases 0/1/2.
+PlacementAuditReport AuditSpritePlacements(
+    const std::vector<MapGrid>& maps, const Tile16CollisionCatalog& catalog,
+    const std::vector<SpritePlacementInput>& sprites,
+    const PlacementAuditOptions& options = {});
+
 class OverworldSkyCliffRimCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override {
@@ -201,6 +284,24 @@ class OverworldSheetContextLeakCommandHandler
   std::string GetUsage() const override {
     return "overworld-sheet-context-tile-leak [--map <hex>] "
            "[--world <light|dark|special|all>] [--format <json|text>]";
+  }
+  bool AcceptsCompiledBuildReceipt() const override { return true; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+class OverworldPlacementAuditCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "overworld-placement-audit"; }
+  std::string GetOutputTitle() const override {
+    return "Overworld Sprite Placement Audit";
+  }
+  std::string GetUsage() const override {
+    return "overworld-placement-audit [--map <hex>] "
+           "[--world <light|dark|special|all>] [--phase <0|1|2>] "
+           "[--sprite <hex>] [--include-ok] [--format <json|text>]";
   }
   bool AcceptsCompiledBuildReceipt() const override { return true; }
   Descriptor Describe() const override;

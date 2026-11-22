@@ -258,6 +258,8 @@ CreateCliCommandHandlers() {
   handlers.push_back(
       std::make_unique<OverworldSheetContextLeakCommandHandler>());
   handlers.push_back(
+      std::make_unique<OverworldPlacementAuditCommandHandler>());
+  handlers.push_back(
       std::make_unique<OverworldTileReferenceInspectCommandHandler>());
   handlers.push_back(std::make_unique<OverworldExportGraphCommandHandler>());
   handlers.push_back(std::make_unique<OverworldRenderCommandHandler>());
