@@ -2359,6 +2359,10 @@ void DungeonEditorV2::add_room(int room_id) {
   OnRoomSelected(room_id);
 }
 
+void DungeonEditorV2::SelectWorkspaceRoom(int room_id) {
+  OnRoomSelected(room_id, /*request_focus=*/false);
+}
+
 void DungeonEditorV2::OpenRegularEntrance(int entrance_id) {
   int active_count = zelda3::kNumRegularDungeonEntrances;
   if (rom() && rom()->is_loaded()) {

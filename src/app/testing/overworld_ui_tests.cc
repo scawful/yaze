@@ -20,6 +20,7 @@
 #include "app/application.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
+#include "app/editor/dungeon/dungeon_room_edit.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/ui/ui_constants.h"
@@ -4965,6 +4966,106 @@ static void RegisterNativeWorkspaceProposalTest(ImGuiTestEngine* engine) {
 #endif
 }
 
+static void RegisterNativeWorkspaceRoomTest(ImGuiTestEngine* engine) {
+#ifdef YAZE_USE_SDL3_GPU
+  const char* request = std::getenv("YAZE_GUI_NATIVE_WORKSPACE_ROOM");
+  if (!request || !*request)
+    return;
+  ImGuiTestEngine_GetIO(engine).ConfigLogToTTY = true;
+  ImGuiTest* test =
+      IM_REGISTER_TEST(engine, "dungeon", "native_workspace_room_proposal");
+  test->TestFunc = [](ImGuiTestContext* ctx) {
+    namespace fs = std::filesystem;
+    using nlohmann::json;
+    const fs::path output(std::getenv("YAZE_GUI_NATIVE_WORKSPACE_ROOM"));
+    IM_CHECK(output.is_absolute() && fs::is_directory(output));
+    auto wait_for = [&](const char* trigger) {
+      const auto limit =
+          std::chrono::steady_clock::now() + std::chrono::seconds(150);
+      do {
+        if (fs::is_regular_file(output / trigger))
+          return true;
+        ctx->Yield();
+      } while (std::chrono::steady_clock::now() < limit);
+      return false;
+    };
+    auto record = [&](const char* file, const json& values) {
+      const auto pending = (output / file).string() + ".tmp";
+      {
+        std::ofstream stream(pending);
+        stream << values.dump(2);
+        if (!stream.good())
+          return false;
+      }
+      std::error_code error;
+      fs::rename(pending, output / file, error);
+      return !error;
+    };
+    IM_CHECK(wait_for("edit-room.trigger"));
+
+    auto* controller = Application::Instance().GetController();
+    IM_CHECK(controller != nullptr);
+    auto* manager = controller->editor_manager();
+    IM_CHECK(manager != nullptr);
+    const auto* project = manager->GetCurrentProject();
+    IM_CHECK(project && fs::path(project->filepath).parent_path() ==
+                            output / "Goron-Workspace-Verify.yazeproj");
+    auto* rom = manager->GetCurrentRom();
+    IM_CHECK(rom && rom->is_loaded() && !rom->dirty());
+    const auto rom_before = rom->vector();
+    using namespace editor;
+    auto* dungeon =
+        manager->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+            EditorType::kDungeon);
+    constexpr int kRoom = 0x88;
+    IM_CHECK(dungeon && dungeon->current_room_id() == kRoom &&
+             dungeon->rooms()[kRoom].IsLoaded());
+    const auto name = manager->GetWindowManager()->GetWorkspaceWindowName(
+        manager->GetCurrentSessionId(), "dungeon.workbench");
+    const auto* window = ImGui::FindWindowByName(name.c_str());
+    IM_CHECK(window && window->Viewport &&
+             window->Viewport != ImGui::GetMainViewport());
+
+    auto& room = dungeon->rooms()[kRoom];
+    const int previous = room.floor1();
+    const int edited = previous == 0 ? 1 : 0;
+    IM_CHECK(dungeon
+                 ->EditRoomMetadata(kRoom, {.field = RoomMetadataField::kFloor1,
+                                            .value = edited})
+                 .ok());
+    IM_CHECK(room.floor1() == edited &&
+             dungeon->CurrentRoomHasPendingChanges());
+    IM_CHECK(rom->vector() == rom_before);
+    IM_CHECK(record("edit-room.json", {{"room", kRoom},
+                                       {"original_floor", previous},
+                                       {"edited_floor", edited},
+                                       {"pending_room_edit", true}}));
+    IM_CHECK(wait_for("undo-room.trigger"));
+
+    const auto path = dungeon->proposal_review_path();
+    const auto* preview = ImGui::FindWindowByName(
+        ICON_MD_PREVIEW " Proposal Preview##DungeonProposalPreview");
+    IM_CHECK(!path.empty() && fs::path(path).parent_path() == output);
+    IM_CHECK(preview && preview->WasActive);
+    IM_CHECK(room.floor1() == edited &&
+             dungeon->CurrentRoomHasPendingChanges());
+    IM_CHECK(dungeon->Undo().ok());
+    IM_CHECK(room.floor1() == previous &&
+             !dungeon->CurrentRoomHasPendingChanges());
+    IM_CHECK(dungeon->proposal_review_path() == path &&
+             rom->vector() == rom_before);
+    IM_CHECK(record("undo-room.json", {{"room", kRoom},
+                                       {"floor", previous},
+                                       {"pending_room_edit", false},
+                                       {"proposal_path", path},
+                                       {"proposal_preview_visible", true}}));
+  };
+  ImGuiTestEngine_QueueTest(engine, test, ImGuiTestRunFlags_RunFromCommandLine);
+#else
+  (void)engine;
+#endif
+}
+
 void RegisterOverworldUITests(ImGuiTestEngine* engine) {
   if (engine == nullptr)
     return;
@@ -4987,6 +5088,7 @@ void RegisterOverworldUITests(ImGuiTestEngine* engine) {
   RegisterTile16PlacementHighlightTest(engine);
   RegisterNativeMapViewportTest(engine);
   RegisterNativeWorkspaceProposalTest(engine);
+  RegisterNativeWorkspaceRoomTest(engine);
 }
 
 }  // namespace yaze::test

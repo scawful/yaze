@@ -92,7 +92,7 @@ absl::Status EditorManager::OpenProjectView(const std::string& kind, int id,
       if (!dungeon || id >= static_cast<int>(dungeon->rooms().size())) {
         return absl::NotFoundError("Room is unavailable in the active project");
       }
-      dungeon->OnRoomSelected(id, /*request_focus=*/false);
+      dungeon->SelectWorkspaceRoom(id);
       if (!dungeon->rooms()[id].IsLoaded()) {
         return absl::NotFoundError("Room data could not be loaded");
       }
