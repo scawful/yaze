@@ -222,6 +222,8 @@ absl::Status CommandHandler::Run(const std::vector<std::string>& args,
 
   // Check for --mock-rom flag
   config.use_mock_rom = parser.HasFlag("mock-rom");
+  config.ignore_legacy_tile_patterns =
+      parser.HasFlag("ignore-legacy-tile-patterns");
 
   CommandContext context(config);
 

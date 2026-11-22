@@ -40,6 +40,7 @@ using zelda3::test::TestObjectBytes;
 using zelda3::test::TestRoomStream;
 
 constexpr int kNorth = 0;
+constexpr int kSouth = 1;
 constexpr int kWest = 2;
 constexpr int kEast = 3;
 constexpr int kStreamPc = zelda3::test::kTestObjectDataPc + 0x400;
@@ -578,6 +579,85 @@ TEST_F(DungeonGraphLinksTest,
   };
   EXPECT_TRUE(has_room_id("0x128"));
   EXPECT_TRUE(has_room_id("0x13F"));
+}
+
+TEST_F(DungeonGraphLinksTest,
+       DiscoverFollowsMutualNorthDoorAndKeepsWeakDoorsAndStairs) {
+  std::vector<uint8_t> data = BuildGraphTestRom();
+  // Expanded entrance 0x0C -> room 0x053 (dungeon 0x02).
+  data[0x078000 + 0x0C * 2] = 0x53;
+  data[0x078000 + 0x0C * 2 + 1] = 0x00;
+  data[0x079800 + 0x0C] = 0x02;
+
+  // Room 0x053: north door -> 0x043 (mutual), east outer door -> 0x054
+  // (one-sided).
+  SetTestRoom(data, 0x053, kStreamPc + 0x1000,
+              TestRoomStream({}, {TestDoorBytes(1, kNorth, 0x00),
+                                  TestDoorBytes(6, kEast, 0x00)}),
+              0x9600, Header(0));
+  // Room 0x043: south door -> 0x053, plus stair1 (object 0x138) -> 0x042.
+  SetTestRoom(data, 0x043, kStreamPc + 0x1040,
+              TestRoomStream({TestObjectBytes(0x138, 8, 8)},
+                             {TestDoorBytes(7, kSouth, 0x00)}),
+              0x9610, Header(0, {0x42, 0, 0, 0}));
+  ASSERT_TRUE(rom_.LoadFromData(data).ok());
+
+  handlers::DungeonDiscoverCommandHandler discover;
+  for (const auto& start_arg :
+       {std::string("--entrance=0x0C"), std::string("--room=0x53")}) {
+    SCOPED_TRACE(start_arg);
+    const auto discovery = Run(discover, {start_arg}, "discovery");
+    EXPECT_EQ(discovery.at("start_room"), "0x053");
+    EXPECT_EQ(discovery.at("rooms_discovered"), 3);
+
+    std::set<std::string> rooms;
+    for (const auto& room : discovery.at("discovered_rooms")) {
+      rooms.insert(room.at("room_id"));
+    }
+    EXPECT_EQ(rooms, (std::set<std::string>{"0x042", "0x043", "0x053"}));
+
+    bool saw_north_53_43 = false;
+    bool saw_south_43_53 = false;
+    bool saw_weak_east_53_54 = false;
+    bool saw_stair_43_42 = false;
+    for (const auto& edge : discovery.at("connections")) {
+      const std::string from = edge.at("from");
+      const std::string to = edge.at("to");
+      const std::string type = edge.at("type");
+      const std::string kind = edge.at("kind");
+      const bool strong = edge.at("strong");
+      if (from == "0x053" && to == "0x043") {
+        saw_north_53_43 = true;
+        EXPECT_EQ(type, "door_north");
+        EXPECT_EQ(kind, "door");
+        EXPECT_TRUE(strong);
+      } else if (from == "0x043" && to == "0x053") {
+        saw_south_43_53 = true;
+        EXPECT_EQ(type, "door_south");
+        EXPECT_EQ(kind, "door");
+        EXPECT_TRUE(strong);
+      } else if (from == "0x053" && to == "0x054") {
+        saw_weak_east_53_54 = true;
+        EXPECT_EQ(type, "door_east");
+        EXPECT_EQ(kind, "door");
+        EXPECT_FALSE(strong);
+      } else if (from == "0x043" && to == "0x042") {
+        saw_stair_43_42 = true;
+        EXPECT_EQ(type, "stair1");
+        EXPECT_EQ(kind, "stair");
+        EXPECT_TRUE(strong);
+      }
+    }
+    EXPECT_TRUE(saw_north_53_43);
+    EXPECT_TRUE(saw_south_43_53);
+    EXPECT_TRUE(saw_weak_east_53_54);
+    EXPECT_TRUE(saw_stair_43_42);
+  }
+
+  std::string output;
+  EXPECT_TRUE(absl::IsInvalidArgument(discover.Run({}, &rom_, &output)));
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      discover.Run({"--entrance=0x0C", "--room=0x53"}, &rom_, &output)));
 }
 
 }  // namespace

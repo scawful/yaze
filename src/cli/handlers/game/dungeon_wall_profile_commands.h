@@ -13,6 +13,7 @@ class DungeonWallProfileCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "dungeon-wall-profile --source=<profiles.json> --room=<id> "
            "[--world=<0|1>] [--entrance=<id>] [--legacy-source=<patterns.asm>] "
+           "[--ignore-legacy-tile-patterns] "
            "[--output=<fresh-preview.asm>]";
   }
   Descriptor Describe() const override;

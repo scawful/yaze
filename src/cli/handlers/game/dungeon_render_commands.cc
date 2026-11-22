@@ -166,6 +166,10 @@ absl::Status DungeonRenderCommandHandler::ValidateArgs(
     return absl::InvalidArgumentError(
         "--entrance and --graphics-entrance are mutually exclusive");
   }
+  if (parser.HasExplicitValue("ignore-legacy-tile-patterns")) {
+    return absl::InvalidArgumentError(
+        "--ignore-legacy-tile-patterns does not take a value");
+  }
   RETURN_IF_ERROR(ParseOptionalEntranceId(parser).status());
   return ParseOptionalEntranceId(parser, "graphics-entrance").status();
 }
@@ -300,6 +304,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   req.scale = scale;
   req.entrance_id = parsed_entrance_id;
   req.graphics_entrance_id = parsed_graphics_entrance_id;
+  req.ignore_legacy_tile_patterns =
+      parser.HasFlag("ignore-legacy-tile-patterns");
 
   auto result_or = render_service.RenderDungeonRoom(req);
   if (!result_or.ok())
@@ -385,6 +391,28 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
                        static_cast<int>(wall_kit.class_words.size()));
     formatter.EndObject();
   }
+  const bool has_wall_kit = result.wall_kit_profile.has_value();
+  const bool legacy_patterns_configured =
+      (project_ != nullptr && !project_->dungeon_tile_patterns.empty()) ||
+      result.legacy_tile_patterns_configured;
+  const bool legacy_patterns_active = result.legacy_tile_patterns_active;
+  const bool legacy_tile_patterns_override_detected =
+      has_wall_kit && legacy_patterns_active;
+  std::string wall_profile_source = "vanilla";
+  if (has_wall_kit) {
+    wall_profile_source = legacy_patterns_active
+                              ? "compiled_wall_kit_with_legacy_tile_patterns"
+                              : "compiled_wall_kit";
+  } else if (legacy_patterns_active) {
+    wall_profile_source = "legacy_tile_patterns";
+  }
+  formatter.AddField("wall_profile_source", wall_profile_source);
+  formatter.AddField("legacy_tile_patterns_override_detected",
+                     legacy_tile_patterns_override_detected);
+  formatter.AddField("legacy_tile_patterns_configured",
+                     legacy_patterns_configured);
+  formatter.AddField("legacy_tile_patterns_ignored",
+                     result.legacy_tile_patterns_ignored);
   AddDefaultEntranceReport(formatter, game_data, room_id);
   formatter.AddField("project_objects_without_data",
                      result.project_objects_without_data);

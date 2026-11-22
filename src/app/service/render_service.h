@@ -101,6 +101,8 @@ struct RenderRequest {
   // Actual entrance whose main graphics remain inherited while moving to
   // another room. Preview only; mutually exclusive with entrance_id.
   std::optional<int> graphics_entrance_id;
+  // Suppress legacy CustomObjectManager dungeon_tile_patterns for this render.
+  bool ignore_legacy_tile_patterns = false;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,
@@ -117,6 +119,11 @@ struct RenderResult {
   int resolved_palette_id = -1;
   std::array<uint16_t, 8> graphics_sheets{};
   std::optional<zelda3::WallKitRoomProfile> wall_kit_profile;
+  // Legacy CustomObjectManager dungeon_tile_patterns state observed for this
+  // render (configured before suppression, active during draw, or ignored).
+  bool legacy_tile_patterns_configured = false;
+  bool legacy_tile_patterns_active = false;
+  bool legacy_tile_patterns_ignored = false;
   // Objects in project-defined slots drawn without project data.
   int project_objects_without_data = 0;
 };

@@ -196,6 +196,13 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
 
   auto& custom_objects = zelda3::CustomObjectManager::Get();
   const auto saved_custom_objects = custom_objects.SnapshotState();
+  const bool had_legacy_tile_patterns =
+      !saved_custom_objects.dungeon_tile_patterns.empty();
+  const bool suppressed_legacy_tile_patterns =
+      req.ignore_legacy_tile_patterns && had_legacy_tile_patterns;
+  if (suppressed_legacy_tile_patterns) {
+    custom_objects.SetTilePatternsSource("");
+  }
   bool admitted_compiled_object32 = false;
   if (const auto mapped = saved_custom_objects.custom_file_map.find(0x32);
       mapped != saved_custom_objects.custom_file_map.end() &&
@@ -205,7 +212,7 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
         custom_objects.AdmitCompiledObject32Slots(*rom_).ok();
   }
   absl::Cleanup restore_custom_objects = [&]() {
-    if (admitted_compiled_object32) {
+    if (admitted_compiled_object32 || suppressed_legacy_tile_patterns) {
       custom_objects.RestoreState(saved_custom_objects);
     }
   };
@@ -303,6 +310,10 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   result.effective_blockset = room.EffectiveBlockset();
   result.resolved_palette_id = room.ResolveDungeonPaletteId();
   result.wall_kit_profile = room.compiled_wall_profile();
+  result.legacy_tile_patterns_configured = had_legacy_tile_patterns;
+  result.legacy_tile_patterns_active =
+      had_legacy_tile_patterns && !req.ignore_legacy_tile_patterns;
+  result.legacy_tile_patterns_ignored = req.ignore_legacy_tile_patterns;
   const auto blocks = room.blocks();
   std::copy_n(blocks.begin(), result.graphics_sheets.size(),
               result.graphics_sheets.begin());
