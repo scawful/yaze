@@ -940,28 +940,104 @@ absl::Status LoadGraphics(Rom& rom, GameData& data) {
       core::RomAddressKey::kOverworldGfxPtr3,
       version_constants.kOverworldGfxPtr3);
 
+  ASSIGN_OR_RETURN(const auto window_layout, ResolveGfxSheetWindowLayout(rom));
+
   const auto* layout =
       data.gfx_sheet_layout ? &*data.gfx_sheet_layout : nullptr;
   if (layout) {
     RETURN_IF_ERROR(ValidateResolvedGfxSheetLayout(rom, *layout));
   }
-  // Without an explicit layout, follow Oracle's bank $23 reader when the ROM
-  // installs it; otherwise read the vanilla arrays.
-  data.gfx_sheet_table =
-      layout ? GfxSheetPointerTable{layout->tables.bank, layout->tables.high,
-                                    layout->tables.low,
-                                    layout->usable_sheet_count, false}
-             : ResolveGfxSheetPointerTable(rom, gfx_ptr1, gfx_ptr2, gfx_ptr3);
+  // Without an explicit layout, follow the per-world window global table when
+  // present, or the bank $23 reader; otherwise read the vanilla arrays.
+  if (layout) {
+    data.gfx_sheet_table = GfxSheetPointerTable{
+        layout->tables.bank, layout->tables.high, layout->tables.low,
+        layout->usable_sheet_count, false};
+  } else if (window_layout.has_value()) {
+    data.gfx_sheet_table = GfxSheetPointerTable{
+        window_layout->global_tables.bank, window_layout->global_tables.high,
+        window_layout->global_tables.low, kNumGfxSheets,
+        /*oracle_expanded=*/true};
+  } else {
+    data.gfx_sheet_table =
+        ResolveGfxSheetPointerTable(rom, gfx_ptr1, gfx_ptr2, gfx_ptr3);
+  }
   const auto& table = data.gfx_sheet_table;
   const size_t sheet_count = table.count;
   const GfxSheetPointerTables tables{table.bank_pc, table.high_pc,
                                      table.low_pc};
+
+  // Pre-decode all 4 per-world window slots ($DF..$FE) before replacing live
+  // pixels so a corrupt pointer or stream fails closed cleanly.
+  std::array<std::vector<uint8_t>, kGfxSheetWindowMaxWorlds> staged_windows;
+  std::array<std::array<bool, kGfxSheetWindowDefaultCount>,
+             kGfxSheetWindowMaxWorlds>
+      staged_window_unclaimed{};
+  std::array<std::array<uint64_t, kGfxSheetWindowDefaultCount>,
+             kGfxSheetWindowMaxWorlds>
+      staged_window_revisions{};
+  if (window_layout.has_value()) {
+    for (uint8_t w = 0; w < window_layout->world_count; ++w) {
+      const auto world = static_cast<GfxSheetWindowWorld>(w);
+      auto& world_buf = staged_windows[w];
+      world_buf.assign(
+          static_cast<size_t>(window_layout->window_count) * 0x1000u, 0);
+      for (uint16_t slot = 0; slot < window_layout->window_count; ++slot) {
+        const uint16_t sheet =
+            static_cast<uint16_t>(window_layout->window_base + slot);
+        auto raw_or =
+            ReadGfxSheetDataForWorld(rom, sheet, *window_layout, world);
+        if (raw_or.status().code() == absl::StatusCode::kNotFound) {
+          staged_window_unclaimed[w][slot] = true;
+          staged_window_revisions[w][slot] = 1;
+          continue;
+        }
+        if (!raw_or.ok()) {
+          return raw_or.status();
+        }
+        if (raw_or->size() != kGfxSheet3bppBytes) {
+          return absl::DataLossError(absl::StrFormat(
+              "Graphics sheet 0x%02X (%.*s) decodes to 0x%zX bytes; a 3bpp "
+              "sheet needs 0x%zX",
+              sheet, static_cast<int>(GfxSheetWindowWorldName(world).size()),
+              GfxSheetWindowWorldName(world).data(), raw_or->size(),
+              kGfxSheet3bppBytes));
+        }
+        auto pixels = gfx::SnesTo8bppSheet(*raw_or, 3);
+        pixels.resize(0x1000u, 0);
+        std::copy_n(pixels.begin(), 0x1000u,
+                    world_buf.begin() + slot * 0x1000u);
+        staged_window_revisions[w][slot] = 1;
+      }
+    }
+  }
+
   // A matching body hash does not prove the streams are valid. Decode every
   // requested explicit 3bpp sheet before replacing pixels/revisions/diagnostics.
   std::vector<SheetLoadResult> decoded_sheets;
   if (layout) {
     decoded_sheets.reserve(sheet_count);
     for (uint32_t i = 0; i < sheet_count; ++i) {
+      if (window_layout.has_value() && i >= window_layout->window_base) {
+        const auto& bytes = rom.vector();
+        if (static_cast<size_t>(tables.bank) + i < bytes.size() &&
+            static_cast<size_t>(tables.high) + i < bytes.size() &&
+            static_cast<size_t>(tables.low) + i < bytes.size()) {
+          const uint32_t snes =
+              (static_cast<uint32_t>(bytes[tables.bank + i]) << 16) |
+              (static_cast<uint32_t>(bytes[tables.high + i]) << 8) |
+              bytes[tables.low + i];
+          if (snes == 0x000000u || snes == 0xFFFFFFu) {
+            SheetLoadResult unclaimed;
+            unclaimed.is_compressed = true;
+            unclaimed.decompression_succeeded = true;
+            unclaimed.is_bpp3 = true;
+            unclaimed.data.assign(kGfxSheet3bppBytes, 0);
+            decoded_sheets.push_back(std::move(unclaimed));
+            continue;
+          }
+        }
+      }
       ASSIGN_OR_RETURN(
           auto decoded,
           LoadSheetRaw(rom, i, tables.bank, tables.high, tables.low, layout));
@@ -1056,7 +1132,7 @@ absl::Status LoadGraphics(Rom& rom, GameData& data) {
   // Expanded rows the table leaves unclaimed decode to nothing unless the
   // bound source supplies them. An explicit layout validates every row.
   data.unclaimed_gfx_sheets.clear();
-  if (!layout) {
+  if (!layout || window_layout.has_value()) {
     const auto& bytes = rom.vector();
     for (uint32_t i = kLegacyNumGfxSheets; i < sheet_count; ++i) {
       if (static_cast<size_t>(tables.bank) + i >= bytes.size() ||
@@ -1075,6 +1151,18 @@ absl::Status LoadGraphics(Rom& rom, GameData& data) {
         data.unclaimed_gfx_sheets.insert(static_cast<uint16_t>(i));
       }
     }
+  }
+  data.gfx_sheet_window = window_layout;
+  if (window_layout.has_value()) {
+    data.window_graphics_buffers = std::move(staged_windows);
+    data.window_unclaimed_sheets = staged_window_unclaimed;
+    data.window_sheet_revisions = staged_window_revisions;
+  } else {
+    for (auto& buf : data.window_graphics_buffers) {
+      buf.clear();
+    }
+    data.window_unclaimed_sheets = {};
+    data.window_sheet_revisions = {};
   }
   // The sheets were appended through the graphics_buffer alias.
   data.sheet_store.MarkAllSheetsChanged();

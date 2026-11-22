@@ -21,7 +21,8 @@ class GfxExportCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "gfx-export"; }
   std::string GetUsage() const override {
-    return "gfx-export --sheet <id> --png <file> [--block <0-15>] "
+    return "gfx-export --sheet <id> --png <file> "
+           "[--world <lw|dw|special|dungeon|0-3>] [--block <0-15>] "
            "[--count <n>] [--palette gray|rgb:...|room-bg:<room>:<row>|"
            "room-sprite:<room>:<row>|room-slot:<room>:<slot>:<row>] [--json "
            "<file>]";
@@ -56,7 +57,8 @@ class GfxImportCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "gfx-import"; }
   std::string GetUsage() const override {
-    return "gfx-import --sheet <id> --png <file> [--block <0-15>] "
+    return "gfx-import --sheet <id> --png <file> "
+           "[--world <lw|dw|special|dungeon|0-3>] [--block <0-15>] "
            "[--palette ...] [--diff-png <file>] "
            "[--project-context <path.yaze>] "
            "(--dry-run | --write --out <rom file>)";

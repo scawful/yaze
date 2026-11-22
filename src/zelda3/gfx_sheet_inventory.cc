@@ -7,9 +7,11 @@
 #include <utility>
 
 #include "absl/strings/str_format.h"
+#include "app/gfx/types/graphics_sheet_constants.h"
 #include "app/gfx/util/compression.h"
 #include "nlohmann/json.hpp"
 #include "rom/snes.h"
+#include "util/macro.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
@@ -98,14 +100,26 @@ absl::StatusOr<GfxSheetInventory> BuildGfxSheetInventory(
   if (!rom.is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
+  ASSIGN_OR_RETURN(const auto window, ResolveGfxSheetWindowLayout(rom));
+  if (options.window_world.has_value() && !window.has_value()) {
+    return absl::FailedPreconditionError(
+        "ROM has no per-world graphics sheet window header at $0F:FED0 "
+        "(PC 0x07FED0)");
+  }
   const auto& bytes = rom.vector();
   GfxSheetInventory inventory;
   inventory.overworld_areas = areas;
   inventory.rooms = rooms;
+  inventory.has_window = window.has_value();
+  inventory.window_world = options.window_world;
 
   // Sheets.
-  inventory.sheets.resize(kGfxSheetCount);
-  for (uint16_t gfx = 0; gfx < kGfxSheetCount; ++gfx) {
+  const size_t total_sheets =
+      window.has_value()
+          ? static_cast<size_t>(window->window_base) + window->window_count
+          : kGfxSheetCount;
+  inventory.sheets.resize(total_sheets);
+  for (uint16_t gfx = 0; gfx < total_sheets; ++gfx) {
     auto& entry = inventory.sheets[gfx];
     entry.gfx = gfx;
     entry.kind = GetGfxSheetStorageKind(gfx);
@@ -121,7 +135,14 @@ absl::StatusOr<GfxSheetInventory> BuildGfxSheetInventory(
     }
     entry.engine_loaded = entry.kind != GfxSheetStorageKind::kCompressed3bpp;
 
-    auto pc = ReadGfxSheetPc(rom, gfx);
+    absl::StatusOr<uint32_t> pc;
+    if (window.has_value()) {
+      const std::optional<GfxSheetWindowWorld> target_world =
+          window->ContainsSheet(gfx) ? options.window_world : std::nullopt;
+      pc = ReadGfxSheetPcForWorld(rom, gfx, *window, target_world);
+    } else {
+      pc = ReadGfxSheetPc(rom, gfx);
+    }
     if (!pc.ok()) {
       entry.error = std::string(pc.status().message());
       continue;
@@ -226,6 +247,16 @@ absl::StatusOr<GfxSheetInventory> BuildGfxSheetInventory(
   // Usage per sheet.
   for (auto& entry : inventory.sheets) {
     const int gfx = entry.gfx;
+    const bool filter_world = options.window_world.has_value() &&
+                              window.has_value() &&
+                              window->ContainsSheet(entry.gfx);
+    auto area_matches_world = [&](const OverworldAreaGfxInfo& info) {
+      if (!filter_world) {
+        return true;
+      }
+      return *options.window_world != GfxSheetWindowWorld::kDungeon &&
+             info.world == static_cast<int>(*options.window_world);
+    };
     auto& use = entry.usage;
     for (int n = 0; n < kMainBlocksetCount; ++n) {
       if (Contains(inventory.main_blocksets[n], gfx)) {
@@ -238,7 +269,7 @@ absl::StatusOr<GfxSheetInventory> BuildGfxSheetInventory(
       }
     }
     for (const auto& [area, info] : areas) {
-      if (Contains(info.static_graphics, gfx)) {
+      if (area_matches_world(info) && Contains(info.static_graphics, gfx)) {
         use.ow_areas_static.push_back(area);
       }
     }
@@ -254,14 +285,18 @@ absl::StatusOr<GfxSheetInventory> BuildGfxSheetInventory(
                                   set);
       };
       for (const auto& [area, info] : areas) {
-        if (std::any_of(info.sprite_graphics.begin(),
+        if (area_matches_world(info) &&
+            std::any_of(info.sprite_graphics.begin(),
                         info.sprite_graphics.end(), uses_set)) {
           use.ow_areas_sprite.push_back(area);
         }
       }
-      for (const auto& [room, info] : rooms) {
-        if (uses_set(info.spriteset + kDungeonSpritesetBase)) {
-          use.rooms_sprite.push_back(room);
+      if (!filter_world ||
+          *options.window_world == GfxSheetWindowWorld::kDungeon) {
+        for (const auto& [room, info] : rooms) {
+          if (uses_set(info.spriteset + kDungeonSpritesetBase)) {
+            use.rooms_sprite.push_back(room);
+          }
         }
       }
       if (auto it = options.sprite_value_labels.find(value);
@@ -629,6 +664,13 @@ nlohmann::json GfxSheetInventoryToJson(const GfxSheetInventory& inventory) {
     }
     sheet["unreferenced"] = entry.unreferenced;
     sheets.push_back(std::move(sheet));
+  }
+  if (inventory.has_window) {
+    out["window_present"] = true;
+    if (inventory.window_world.has_value()) {
+      out["window_world"] =
+          std::string(GfxSheetWindowWorldName(*inventory.window_world));
+    }
   }
   out["sheets"] = std::move(sheets);
 

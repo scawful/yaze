@@ -15,6 +15,7 @@
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/strip.h"
+#include "app/gfx/types/graphics_sheet_constants.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/project.h"
 #include "nlohmann/json.hpp"
@@ -55,8 +56,10 @@ absl::StatusOr<uint16_t> ParseSheet(const resources::ArgumentParser& parser) {
     return absl::InvalidArgumentError("--sheet is required");
   }
   ASSIGN_OR_RETURN(int sheet, ParseNumber(*text, "--sheet"));
-  if (sheet < 0 || sheet >= static_cast<int>(zelda3::kGfxSheetCount)) {
-    return absl::InvalidArgumentError("--sheet must be 0-222");
+  if (sheet < 0 || sheet >= static_cast<int>(gfx::kGraphicsSheetCapacity)) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--sheet must be 0-%zu (0x00-0x%02zX)", gfx::kGraphicsSheetCapacity - 1,
+        gfx::kGraphicsSheetCapacity - 1));
   }
   if (zelda3::GetGfxSheetStorageKind(static_cast<uint16_t>(sheet)) ==
       zelda3::GfxSheetStorageKind::kCompressed2bpp) {
@@ -64,6 +67,51 @@ absl::StatusOr<uint16_t> ParseSheet(const resources::ArgumentParser& parser) {
         "2bpp sheets (113, 114, 218+) are not supported");
   }
   return static_cast<uint16_t>(sheet);
+}
+
+absl::StatusOr<std::optional<zelda3::GfxSheetWindowWorld>> ParseOptionalWorld(
+    const resources::ArgumentParser& parser) {
+  auto text = parser.GetString("world");
+  if (!text.has_value()) {
+    return std::optional<zelda3::GfxSheetWindowWorld>{std::nullopt};
+  }
+  ASSIGN_OR_RETURN(auto world, zelda3::ParseGfxSheetWindowWorld(*text));
+  return std::optional<zelda3::GfxSheetWindowWorld>{world};
+}
+
+absl::StatusOr<std::optional<zelda3::GfxSheetWindowLayout>>
+ValidateWindowSheetSelection(const Rom& rom, uint16_t sheet,
+                             std::optional<zelda3::GfxSheetWindowWorld> world,
+                             bool require_world_in_window) {
+  ASSIGN_OR_RETURN(const auto window, zelda3::ResolveGfxSheetWindowLayout(rom));
+  if (!window.has_value()) {
+    if (world.has_value()) {
+      return absl::FailedPreconditionError(
+          "ROM has no per-world graphics sheet window header at $0F:FED0 "
+          "(PC 0x07FED0)");
+    }
+    if (sheet >= zelda3::kGfxSheetCount) {
+      return absl::InvalidArgumentError("--sheet must be 0-222");
+    }
+    return window;
+  }
+  if (world.has_value() && !window->ContainsSheet(sheet)) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--world only applies to per-world window sheets 0x%02X-0x%02X; "
+        "sheet 0x%02X is global",
+        window->window_base,
+        static_cast<uint16_t>(window->window_base) + window->window_count - 1,
+        sheet));
+  }
+  if (require_world_in_window && window->ContainsSheet(sheet) &&
+      !world.has_value()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Sheet 0x%02X is in the per-world window (0x%02X-0x%02X); pass "
+        "--world <lw|dw|special|dungeon>",
+        sheet, window->window_base,
+        static_cast<uint16_t>(window->window_base) + window->window_count - 1));
+  }
+  return window;
 }
 
 absl::StatusOr<int> ParseIntArg(const resources::ArgumentParser& parser,
@@ -452,12 +500,31 @@ absl::Status GfxExportCommandHandler::Execute(
     resources::OutputFormatter& formatter) {
   RETURN_IF_ERROR(RequireUsGfxTables(*rom));
   ASSIGN_OR_RETURN(const uint16_t sheet, ParseSheet(parser));
+  ASSIGN_OR_RETURN(const auto world, ParseOptionalWorld(parser));
+  ASSIGN_OR_RETURN(const auto window, ValidateWindowSheetSelection(
+                                          *rom, sheet, world,
+                                          /*require_world_in_window=*/false));
   ASSIGN_OR_RETURN(const int block, ParseIntArg(parser, "block", 0));
   ASSIGN_OR_RETURN(const int count, ParseIntArg(parser, "count", 16 - block));
   std::optional<zelda3::RoomSheetPaletteContext> context;
   ASSIGN_OR_RETURN(const auto palette,
                    ResolvePalette(*rom, parser, sheet, &context));
-  ASSIGN_OR_RETURN(const auto data, zelda3::ReadGfxSheetData(*rom, sheet));
+  const auto data_or =
+      window.has_value()
+          ? zelda3::ReadGfxSheetDataForWorld(*rom, sheet, *window, world)
+          : zelda3::ReadGfxSheetData(*rom, sheet);
+  if (!data_or.ok()) {
+    if (window.has_value() && window->ContainsSheet(sheet) &&
+        !world.has_value() &&
+        data_or.status().code() == absl::StatusCode::kNotFound) {
+      return absl::NotFoundError(absl::StrFormat(
+          "Sheet 0x%02X has an unclaimed global fallback row; pass --world "
+          "<lw|dw|special|dungeon>",
+          sheet));
+    }
+    return data_or.status();
+  }
+  const auto& data = *data_or;
   ASSIGN_OR_RETURN(const auto png,
                    zelda3::ExportSheetBlocksPng(data, palette, block, count));
   const std::string path = *parser.GetString("png");
@@ -469,6 +536,9 @@ absl::Status GfxExportCommandHandler::Execute(
   nlohmann::json metadata = {{"sheet", sheet},        {"png", path},
                              {"first_block", block},  {"block_count", count},
                              {"colors_rgb", palette}, {"transparent_index", 0}};
+  if (world.has_value()) {
+    metadata["world"] = std::string(zelda3::GfxSheetWindowWorldName(*world));
+  }
   if (context.has_value())
     metadata["room_context"] = PaletteContextJson(*context);
   RETURN_IF_ERROR(util::WriteBinaryFile(path, png));
@@ -476,6 +546,10 @@ absl::Status GfxExportCommandHandler::Execute(
     RETURN_IF_ERROR(WriteJson(*json_path, metadata));
 
   formatter.AddField("sheet", absl::StrFormat("0x%02X", sheet));
+  if (world.has_value()) {
+    formatter.AddField("world",
+                       std::string(zelda3::GfxSheetWindowWorldName(*world)));
+  }
   formatter.AddField("png", path);
   formatter.AddField("blocks",
                      absl::StrFormat("%d-%d", block, block + count - 1));
@@ -517,6 +591,10 @@ absl::Status GfxImportCommandHandler::Execute(
   }
   RETURN_IF_ERROR(RequireUsGfxTables(*rom));
   ASSIGN_OR_RETURN(const uint16_t sheet, ParseSheet(parser));
+  ASSIGN_OR_RETURN(const auto world, ParseOptionalWorld(parser));
+  ASSIGN_OR_RETURN(const auto window, ValidateWindowSheetSelection(
+                                          *rom, sheet, world,
+                                          /*require_world_in_window=*/true));
   ASSIGN_OR_RETURN(const int block, ParseIntArg(parser, "block", 0));
   std::optional<zelda3::RoomSheetPaletteContext> context;
   ASSIGN_OR_RETURN(const auto palette,
@@ -525,7 +603,21 @@ absl::Status GfxImportCommandHandler::Execute(
     formatter.AddRawJsonField("room_context",
                               PaletteContextJson(*context).dump());
   }
-  ASSIGN_OR_RETURN(const auto current, zelda3::ReadGfxSheetData(*rom, sheet));
+  std::vector<uint8_t> current;
+  if (window.has_value()) {
+    auto read_or =
+        zelda3::ReadGfxSheetDataForWorld(*rom, sheet, *window, world);
+    if (read_or.status().code() == absl::StatusCode::kNotFound &&
+        world.has_value() && window->ContainsSheet(sheet)) {
+      current.assign(zelda3::kGfxSheet3bppBytes, 0);
+    } else if (!read_or.ok()) {
+      return read_or.status();
+    } else {
+      current = std::move(*read_or);
+    }
+  } else {
+    ASSIGN_OR_RETURN(current, zelda3::ReadGfxSheetData(*rom, sheet));
+  }
   const std::string png_path = *parser.GetString("png");
   const auto diff_png = parser.GetString("diff-png");
   std::vector<std::string> paths = {png_path};
@@ -547,8 +639,9 @@ absl::Status GfxImportCommandHandler::Execute(
     RETURN_IF_ERROR(util::WriteBinaryFile(*diff_png, diff));
   }
   bool reserved = false;
-  const auto shared_by = SheetSharedBy(
-      *rom, sheet, core::BuildGfxSheetInventoryOptions(project_), &reserved);
+  auto inv_options = core::BuildGfxSheetInventoryOptions(project_, world);
+  inv_options.window_world = world;
+  const auto shared_by = SheetSharedBy(*rom, sheet, inv_options, &reserved);
 
   // Run the real writer on a copy of the ROM buffer; the diff is exactly
   // what --write would change.
@@ -557,10 +650,14 @@ absl::Status GfxImportCommandHandler::Execute(
     ASSIGN_OR_RETURN(policy, core::BuildGfxSheetWritePolicy(*project_));
   }
   Rom simulated = *rom;
-  const auto written =
-      zelda3::WriteGfxSheet(simulated, sheet, imported.snes_3bpp, policy);
+  const auto written = zelda3::WriteGfxSheetForWorld(
+      simulated, sheet, world, imported.snes_3bpp, policy);
 
   formatter.AddField("sheet", absl::StrFormat("0x%02X", sheet));
+  if (world.has_value()) {
+    formatter.AddField("world",
+                       std::string(zelda3::GfxSheetWindowWorldName(*world)));
+  }
   formatter.AddField("png", png_path);
   formatter.AddField("changed_blocks",
                      absl::StrJoin(imported.changed_blocks, " "));
@@ -768,14 +865,22 @@ absl::Status GfxRoomImportCommandHandler::Execute(
     ASSIGN_OR_RETURN(policy, core::BuildGfxSheetWritePolicy(*project_));
   }
   Rom simulated = *rom;
+  ASSIGN_OR_RETURN(const auto window,
+                   zelda3::ResolveGfxSheetWindowLayout(*rom));
   const auto all_sets =
       zelda3::ResolveAllRoomBackgroundSets(*rom, *context.data);
   nlohmann::json sheets = nlohmann::json::array();
   std::string refusal;
   std::vector<int> affected_rooms;
   for (const auto& import : imports) {
-    auto written = zelda3::WriteGfxSheet(simulated, import.sheet,
-                                         import.result.snes_3bpp, policy);
+    const std::optional<zelda3::GfxSheetWindowWorld> target_world =
+        (window.has_value() && window->ContainsSheet(import.sheet))
+            ? std::optional<
+                  zelda3::GfxSheetWindowWorld>{zelda3::GfxSheetWindowWorld::
+                                                   kDungeon}
+            : std::nullopt;
+    auto written = zelda3::WriteGfxSheetForWorld(
+        simulated, import.sheet, target_world, import.result.snes_3bpp, policy);
     nlohmann::json entry = {
         {"sheet", absl::StrFormat("0x%02X", import.sheet)},
         {"slots", import.slots},

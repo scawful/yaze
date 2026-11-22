@@ -1395,8 +1395,8 @@ void Room::CopyRoomGraphicsToBuffer() {
       continue;
     }
 
-    // Each 8BPP sheet is 4096 bytes (128x32 pixels): a preview override, or
-    // the ROM graphics buffer.
+    // Each 8BPP sheet is 4096 bytes (128x32 pixels): a preview override,
+    // per-world dungeon window slot ($DF..$FE), or global ROM buffer.
     const uint8_t* src = GraphicsSheetSource(sheet_id);
     if (src == nullptr) {
       LOG_ERROR("Room", "Graphics offset out of bounds: %d (size: %zu)",
@@ -1439,7 +1439,7 @@ void Room::CopyRoomGraphicsToBuffer() {
 
 const uint8_t* Room::GraphicsSheetSource(int sheet_id) const {
   constexpr size_t kSheetBytes = 4096;
-  if (sheet_id < 0) {
+  if (sheet_id < 0 || sheet_id > 0xFFFF) {
     return nullptr;
   }
   const auto it =
@@ -1451,12 +1451,12 @@ const uint8_t* Room::GraphicsSheetSource(int sheet_id) const {
   if (game_data_ == nullptr) {
     return nullptr;
   }
-  const auto& graphics = game_data_->graphics_buffer;
-  const size_t offset = static_cast<size_t>(sheet_id) * kSheetBytes;
-  if (offset + kSheetBytes > graphics.size()) {
+  const auto span = game_data_->GraphicsSheetPixels(
+      static_cast<uint16_t>(sheet_id), GfxSheetWindowWorld::kDungeon);
+  if (span.size() != kSheetBytes) {
     return nullptr;
   }
-  return graphics.data() + offset;
+  return span.data();
 }
 
 void Room::RecordSourceSheet(int sheet_id) {
@@ -1465,7 +1465,8 @@ void Room::RecordSourceSheet(int sheet_id) {
     return;
   }
   const auto sheet = static_cast<uint16_t>(sheet_id);
-  const uint64_t revision = game_data_->sheet_store.Revision(sheet);
+  const uint64_t revision =
+      game_data_->GraphicsSheetRevision(sheet, GfxSheetWindowWorld::kDungeon);
   for (auto& [id, recorded] : source_sheet_revisions_) {
     if (id == sheet) {
       recorded = revision;
@@ -1481,7 +1482,8 @@ bool Room::SourceSheetsChanged() const {
   }
   for (const auto& [sheet, recorded] : source_sheet_revisions_) {
     if (graphics_sheet_overrides_.count(sheet) == 0 &&
-        game_data_->sheet_store.Revision(sheet) != recorded) {
+        game_data_->GraphicsSheetRevision(
+            sheet, GfxSheetWindowWorld::kDungeon) != recorded) {
       return true;
     }
   }

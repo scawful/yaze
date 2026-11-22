@@ -114,8 +114,10 @@ absl::StatusOr<zelda3::ResolvedGfxSheetLayout> ResolveGfxSheetLayout(
 absl::StatusOr<zelda3::GfxSheetWritePolicy> BuildGfxSheetWritePolicy(
     const HackManifest& manifest) {
   const auto& declared = manifest.graphics_sheet_layout().pointer_layout;
-  if (declared && (declared->physical_table_rows != zelda3::kGfxSheetCount ||
-                   declared->usable_sheet_count != zelda3::kGfxSheetCount)) {
+  const auto& window = manifest.graphics_sheet_window();
+  if (declared && !window.has_value() &&
+      (declared->physical_table_rows != zelda3::kGfxSheetCount ||
+       declared->usable_sheet_count != zelda3::kGfxSheetCount)) {
     return absl::FailedPreconditionError(
         "Expanded graphics layouts are read-only; graphics sheet writes "
         "require full physical-row alias accounting and source publication");
@@ -144,6 +146,16 @@ absl::StatusOr<zelda3::GfxSheetWritePolicy> BuildGfxSheetWritePolicy(
   }
   policy.reserved_sheets.insert(layout.reserved_sheets.begin(),
                                 layout.reserved_sheets.end());
+  if (window.has_value()) {
+    policy.has_world_reserved_sheets = true;
+    for (const auto& world : window->worlds) {
+      if (world.id >= 0 &&
+          static_cast<size_t>(world.id) < policy.world_reserved_sheets.size()) {
+        policy.world_reserved_sheets[static_cast<size_t>(world.id)].insert(
+            world.reserved_sheets.begin(), world.reserved_sheets.end());
+      }
+    }
+  }
 
   const HackManifest* manifest_ptr = &manifest;
   policy.check_write = [manifest_ptr](uint32_t begin,
@@ -182,6 +194,12 @@ absl::StatusOr<zelda3::GfxSheetWritePolicy> BuildGfxSheetWritePolicy(
 
 zelda3::GfxSheetInventoryOptions BuildGfxSheetInventoryOptions(
     const project::YazeProject* project) {
+  return BuildGfxSheetInventoryOptions(project, std::nullopt);
+}
+
+zelda3::GfxSheetInventoryOptions BuildGfxSheetInventoryOptions(
+    const project::YazeProject* project,
+    std::optional<zelda3::GfxSheetWindowWorld> world) {
   zelda3::GfxSheetInventoryOptions options;
   if (project == nullptr) {
     return options;
@@ -196,6 +214,16 @@ zelda3::GfxSheetInventoryOptions BuildGfxSheetInventoryOptions(
       project->hack_manifest.graphics_sheet_layout().reserved_sheets;
   options.reserved_sheets.insert(manifest_reserved.begin(),
                                  manifest_reserved.end());
+  if (world.has_value() &&
+      project->hack_manifest.graphics_sheet_window().has_value()) {
+    for (const auto& entry :
+         project->hack_manifest.graphics_sheet_window()->worlds) {
+      if (entry.id == static_cast<int>(*world)) {
+        options.reserved_sheets.insert(entry.reserved_sheets.begin(),
+                                       entry.reserved_sheets.end());
+      }
+    }
+  }
   return options;
 }
 

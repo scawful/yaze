@@ -832,6 +832,10 @@ absl::StatusOr<GraphicsSheetPointerLayout> ParseGraphicsSheetPointerLayout(
   return layout;
 }
 
+// Legacy default when no descriptor is present. Core does not depend on
+// zelda3's graphics models or their maximum storage capacity.
+constexpr uint32_t kLegacyGraphicsSheetCount = 223;
+
 // These IDs protect logical source sheets against ROM writes. They do not
 // declare native pointer rows or authorize a source publication. The producer's
 // spec path is provenance in the manifest namespace; it is never opened here.
@@ -851,6 +855,36 @@ absl::StatusOr<std::vector<uint32_t>> ParseSourceGraphicsReservationIds(
                         "provenance and global_sheet_ids array",
                         kSection));
   }
+  constexpr std::array<absl::string_view, 7> kAllowedKeys = {
+      "schema_version",    "spec",
+      "generated_include", "feature_flag",
+      "global_sheet_ids",  "world_sheet_ids",
+      "global_only_ids"};
+  for (const auto& item : source.items()) {
+    if (std::find(kAllowedKeys.begin(), kAllowedKeys.end(), item.key()) ==
+        kAllowedKeys.end()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "%s contains unknown key '%s'", kSection, item.key()));
+    }
+  }
+  if (source.contains("generated_include")) {
+    if (!source["generated_include"].is_string() ||
+        source["generated_include"].get<std::string>().empty() ||
+        source["generated_include"].get<std::string>().find('\0') !=
+            std::string::npos) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "%s.generated_include must be a nonempty string", kSection));
+    }
+  }
+  if (source.contains("feature_flag") && !source["feature_flag"].is_null()) {
+    if (!source["feature_flag"].is_string() ||
+        source["feature_flag"].get<std::string>().find('\0') !=
+            std::string::npos) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.feature_flag must be a string", kSection));
+    }
+  }
+
   std::vector<uint32_t> ids;
   size_t index = 0;
   for (const Json& value : source["global_sheet_ids"]) {
@@ -867,6 +901,77 @@ absl::StatusOr<std::vector<uint32_t>> ParseSourceGraphicsReservationIds(
     ids.push_back(id);
     ++index;
   }
+
+  if (source.contains("global_only_ids")) {
+    const Json& global_only = source["global_only_ids"];
+    if (!global_only.is_array()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.global_only_ids must be an array", kSection));
+    }
+    std::vector<uint32_t> global_ids;
+    size_t g_index = 0;
+    for (const Json& value : global_only) {
+      uint32_t id = 0;
+      ASSIGN_OR_RETURN(
+          id, ParseStrictHexValue(
+                  value,
+                  absl::StrFormat("%s.global_only_ids[%zu]", kSection, g_index),
+                  /*maximum=*/kLegacyGraphicsSheetCount - 1));
+      if (std::find(global_ids.begin(), global_ids.end(), id) !=
+          global_ids.end()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "%s.global_only_ids contains duplicate sheet 0x%02X", kSection,
+            id));
+      }
+      global_ids.push_back(id);
+      ++g_index;
+    }
+  }
+
+  if (source.contains("world_sheet_ids")) {
+    const Json& world_map = source["world_sheet_ids"];
+    if (!world_map.is_object()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.world_sheet_ids must be an object", kSection));
+    }
+    for (const auto& [world_key, list] : world_map.items()) {
+      if (world_key != "0" && world_key != "1" && world_key != "2" &&
+          world_key != "3") {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "%s.world_sheet_ids has invalid world key '%s' (expected 0-3)",
+            kSection, world_key));
+      }
+      if (!list.is_array()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "%s.world_sheet_ids.%s must be an array", kSection, world_key));
+      }
+      std::vector<uint32_t> world_ids;
+      size_t w_index = 0;
+      for (const Json& value : list) {
+        const auto field = absl::StrFormat("%s.world_sheet_ids.%s[%zu]",
+                                           kSection, world_key, w_index);
+        uint32_t id = 0;
+        ASSIGN_OR_RETURN(id,
+                         ParseStrictHexValue(value, field, /*maximum=*/0xFE));
+        if (id < kLegacyGraphicsSheetCount) {
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "%s sheet 0x%02X must be >= 0x%02X", field, id,
+              static_cast<unsigned>(kLegacyGraphicsSheetCount)));
+        }
+        if (std::find(world_ids.begin(), world_ids.end(), id) !=
+            world_ids.end()) {
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "%s.world_sheet_ids.%s contains duplicate sheet 0x%02X", kSection,
+              world_key, id));
+        }
+        world_ids.push_back(id);
+        if (std::find(ids.begin(), ids.end(), id) == ids.end()) {
+          ids.push_back(id);
+        }
+        ++w_index;
+      }
+    }
+  }
   return ids;
 }
 
@@ -875,9 +980,6 @@ absl::StatusOr<GraphicsSheetLayout> ParseGraphicsSheetLayout(
     const std::unordered_map<DungeonStreamType, DungeonStreamLayout>&
         dungeon_stream_layouts) {
   constexpr const char* kSection = "graphics_sheet_regions";
-  // Legacy default when no descriptor is present. Core does not depend on
-  // zelda3's graphics models or their maximum storage capacity.
-  constexpr uint32_t kLegacyGraphicsSheetCount = 223;
   GraphicsSheetLayout layout;
   if (!root.contains(kSection)) {
     return layout;
@@ -976,6 +1078,284 @@ absl::StatusOr<GraphicsSheetLayout> ParseGraphicsSheetLayout(
   return layout;
 }
 
+absl::StatusOr<std::optional<GraphicsSheetWindowManifest>>
+ParseGraphicsSheetWindow(const Json& root, int manifest_version) {
+  constexpr const char* kSection = "graphics_sheet_window";
+  if (!root.contains(kSection)) {
+    return std::optional<GraphicsSheetWindowManifest>{std::nullopt};
+  }
+  if (manifest_version < 3) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s requires manifest_version 3 or newer", kSection));
+  }
+  const Json& section = root[kSection];
+  if (!section.is_object()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s must be an object", kSection));
+  }
+  constexpr std::array<absl::string_view, 16> kAllowedKeys = {
+      "schema_version",   "header_magic",
+      "header_version",   "header_snes",
+      "header_pc",        "header_size",
+      "window_base",      "window_count",
+      "default_sheet_id", "world_count",
+      "plane_stride",     "window_tables_snes",
+      "window_tables_pc", "window_tables_size",
+      "layout",           "worlds"};
+  for (const auto& item : section.items()) {
+    if (std::find(kAllowedKeys.begin(), kAllowedKeys.end(), item.key()) ==
+        kAllowedKeys.end()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "%s contains unknown key '%s'", kSection, item.key()));
+    }
+  }
+  for (absl::string_view required : kAllowedKeys) {
+    if (!section.contains(required)) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.%s is required", kSection, required));
+    }
+  }
+
+  GraphicsSheetWindowManifest parsed;
+  ASSIGN_OR_RETURN(parsed.schema_version,
+                   ParseBoundedNonnegativeInteger(
+                       section["schema_version"],
+                       "graphics_sheet_window.schema_version", 10));
+  if (parsed.schema_version != 1) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.schema_version must be integer 1");
+  }
+
+  if (!section["header_magic"].is_string()) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.header_magic must be a string");
+  }
+  parsed.header_magic = section["header_magic"].get<std::string>();
+  if (parsed.header_magic.size() != 4 ||
+      static_cast<uint8_t>(parsed.header_magic[0]) != 0x4F ||
+      static_cast<uint8_t>(parsed.header_magic[1]) != 0x4F ||
+      static_cast<uint8_t>(parsed.header_magic[2]) != 0x53 ||
+      static_cast<uint8_t>(parsed.header_magic[3]) != 0x47) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.header_magic must be the 4-byte 'OOSG' "
+        "signature");
+  }
+
+  ASSIGN_OR_RETURN(parsed.header_version,
+                   ParseBoundedNonnegativeInteger(
+                       section["header_version"],
+                       "graphics_sheet_window.header_version", 10));
+  if (parsed.header_version != 1) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.header_version must be integer 1");
+  }
+
+  ASSIGN_OR_RETURN(parsed.header_snes,
+                   ParseLoRomAddress(section, "header_snes", kSection));
+  ASSIGN_OR_RETURN(parsed.header_pc,
+                   ParseStrictHexValue(section["header_pc"],
+                                       "graphics_sheet_window.header_pc",
+                                       /*maximum=*/0xFFFFFF));
+  if (SnesToPc(parsed.header_snes) != parsed.header_pc) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "graphics_sheet_window.header_snes ($%06X -> PC 0x%06X) does not match "
+        "header_pc (0x%06X)",
+        parsed.header_snes, SnesToPc(parsed.header_snes), parsed.header_pc));
+  }
+
+  ASSIGN_OR_RETURN(
+      const int header_size_int,
+      ParseBoundedNonnegativeInteger(section["header_size"],
+                                     "graphics_sheet_window.header_size", 256));
+  if (header_size_int != 32) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.header_size must be integer 32");
+  }
+  parsed.header_size = static_cast<uint32_t>(header_size_int);
+
+  ASSIGN_OR_RETURN(const uint32_t window_base_u32,
+                   ParseStrictHexValue(section["window_base"],
+                                       "graphics_sheet_window.window_base",
+                                       /*maximum=*/0xFE));
+  if (window_base_u32 != kLegacyGraphicsSheetCount) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.window_base must be 0xDF");
+  }
+  parsed.window_base = static_cast<uint16_t>(window_base_u32);
+
+  ASSIGN_OR_RETURN(
+      const int window_count_int,
+      ParseBoundedNonnegativeInteger(
+          section["window_count"], "graphics_sheet_window.window_count", 256));
+  if (window_count_int != 32) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.window_count must be integer 32");
+  }
+  parsed.window_count = static_cast<uint16_t>(window_count_int);
+
+  ASSIGN_OR_RETURN(const uint32_t default_sheet_u32,
+                   ParseStrictHexValue(section["default_sheet_id"],
+                                       "graphics_sheet_window.default_sheet_id",
+                                       /*maximum=*/0xFF));
+  if (default_sheet_u32 != 0xFFu) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.default_sheet_id must be 0xFF");
+  }
+  parsed.default_sheet_id = static_cast<uint16_t>(default_sheet_u32);
+
+  ASSIGN_OR_RETURN(
+      const int world_count_int,
+      ParseBoundedNonnegativeInteger(section["world_count"],
+                                     "graphics_sheet_window.world_count", 16));
+  if (world_count_int != 4) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.world_count must be integer 4");
+  }
+  parsed.world_count = static_cast<uint8_t>(world_count_int);
+
+  ASSIGN_OR_RETURN(
+      const int plane_stride_int,
+      ParseBoundedNonnegativeInteger(
+          section["plane_stride"], "graphics_sheet_window.plane_stride", 4096));
+  if (plane_stride_int != parsed.window_count * parsed.world_count) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.plane_stride must equal window_count * "
+        "world_count (128)");
+  }
+  parsed.plane_stride = static_cast<uint16_t>(plane_stride_int);
+
+  ASSIGN_OR_RETURN(parsed.window_tables_snes,
+                   ParseLoRomAddress(section, "window_tables_snes", kSection));
+  ASSIGN_OR_RETURN(parsed.window_tables_pc,
+                   ParseStrictHexValue(section["window_tables_pc"],
+                                       "graphics_sheet_window.window_tables_pc",
+                                       /*maximum=*/0xFFFFFF));
+  if (SnesToPc(parsed.window_tables_snes) != parsed.window_tables_pc) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "graphics_sheet_window.window_tables_snes ($%06X -> PC 0x%06X) does "
+        "not match window_tables_pc (0x%06X)",
+        parsed.window_tables_snes, SnesToPc(parsed.window_tables_snes),
+        parsed.window_tables_pc));
+  }
+
+  ASSIGN_OR_RETURN(const int window_tables_size_int,
+                   ParseBoundedNonnegativeInteger(
+                       section["window_tables_size"],
+                       "graphics_sheet_window.window_tables_size", 0x8000));
+  if (window_tables_size_int != 3 * parsed.plane_stride) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.window_tables_size must equal 3 * plane_stride "
+        "(384)");
+  }
+  parsed.window_tables_size = static_cast<uint32_t>(window_tables_size_int);
+  if ((parsed.window_tables_snes & 0xFFFFu) + parsed.window_tables_size >
+      0x10000u) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.window_tables_snes crosses a LoROM bank "
+        "boundary");
+  }
+  if ((parsed.header_snes & 0xFFFFu) + parsed.header_size > 0x10000u) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.header_snes crosses a LoROM bank boundary");
+  }
+  RETURN_IF_ERROR(ValidateDisjointRanges(
+      {{parsed.header_pc, parsed.header_pc + parsed.header_size,
+        "graphics_sheet_window.header_pc"},
+       {parsed.window_tables_pc,
+        parsed.window_tables_pc + parsed.window_tables_size,
+        "graphics_sheet_window.window_tables_pc"}},
+      "graphics_sheet_window spans"));
+
+  if (!section["layout"].is_string() || section["layout"] != "plane_soa") {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.layout must be 'plane_soa'");
+  }
+  parsed.layout = "plane_soa";
+
+  const Json& worlds = section["worlds"];
+  if (!worlds.is_array() || worlds.size() != parsed.world_count) {
+    return absl::InvalidArgumentError(
+        "graphics_sheet_window.worlds must be an array of 4 objects");
+  }
+  std::array<bool, 4> seen_worlds{};
+  constexpr std::array<absl::string_view, 4> kWorldKeys = {
+      "id", "name", "selector", "reserved_sheets"};
+  for (size_t w_idx = 0; w_idx < worlds.size(); ++w_idx) {
+    const Json& world_json = worlds[w_idx];
+    const std::string world_path =
+        absl::StrFormat("graphics_sheet_window.worlds[%zu]", w_idx);
+    if (!world_json.is_object()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s must be an object", world_path));
+    }
+    for (const auto& item : world_json.items()) {
+      if (std::find(kWorldKeys.begin(), kWorldKeys.end(), item.key()) ==
+          kWorldKeys.end()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "%s contains unknown key '%s'", world_path, item.key()));
+      }
+    }
+    for (absl::string_view req : kWorldKeys) {
+      if (!world_json.contains(req)) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("%s.%s is required", world_path, req));
+      }
+    }
+    GraphicsSheetWindowWorldManifest world;
+    ASSIGN_OR_RETURN(world.id, ParseBoundedNonnegativeInteger(
+                                   world_json["id"], world_path + ".id", 3));
+    if (seen_worlds[static_cast<size_t>(world.id)]) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "graphics_sheet_window.worlds has duplicate world id %d", world.id));
+    }
+    seen_worlds[static_cast<size_t>(world.id)] = true;
+    if (!world_json["name"].is_string() ||
+        world_json["name"].get<std::string>().empty() ||
+        world_json["name"].get<std::string>().find('\0') != std::string::npos) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.name must be a nonempty string", world_path));
+    }
+    world.name = world_json["name"].get<std::string>();
+    if (!world_json["selector"].is_string() ||
+        world_json["selector"].get<std::string>().empty() ||
+        world_json["selector"].get<std::string>().find('\0') !=
+            std::string::npos) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.selector must be a nonempty string", world_path));
+    }
+    world.selector = world_json["selector"].get<std::string>();
+
+    const Json& reserved = world_json["reserved_sheets"];
+    if (!reserved.is_array()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("%s.reserved_sheets must be an array", world_path));
+    }
+    for (size_t s_idx = 0; s_idx < reserved.size(); ++s_idx) {
+      uint32_t sheet = 0;
+      ASSIGN_OR_RETURN(
+          sheet, ParseStrictHexValue(reserved[s_idx],
+                                     absl::StrFormat("%s.reserved_sheets[%zu]",
+                                                     world_path, s_idx),
+                                     /*maximum=*/0xFE));
+      if (sheet < parsed.window_base) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "%s.reserved_sheets[%zu] (0x%02X) must be in 0xDF-0xFE", world_path,
+            s_idx, sheet));
+      }
+      if (std::find(world.reserved_sheets.begin(), world.reserved_sheets.end(),
+                    static_cast<uint16_t>(sheet)) !=
+          world.reserved_sheets.end()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "%s.reserved_sheets contains duplicate sheet 0x%02X", world_path,
+            sheet));
+      }
+      world.reserved_sheets.push_back(static_cast<uint16_t>(sheet));
+    }
+    parsed.worlds.push_back(std::move(world));
+  }
+  return std::optional<GraphicsSheetWindowManifest>{std::move(parsed)};
+}
+
 }  // namespace
 
 void HackManifest::Reset() {
@@ -997,6 +1377,7 @@ void HackManifest::Reset() {
   minecart_track_layout_ = MinecartTrackLayout{};
   dungeon_stream_layouts_.clear();
   graphics_sheet_layout_ = GraphicsSheetLayout{};
+  graphics_sheet_window_.reset();
   build_pipeline_ = BuildPipeline{};
   project_registry_ = ProjectRegistry{};
   oracle_progression_state_.reset();
@@ -1102,6 +1483,16 @@ absl::Status HackManifest::LoadFromString(const std::string& json_content) {
   ASSIGN_OR_RETURN(graphics_sheet_layout,
                    ParseGraphicsSheetLayout(root, manifest_version_,
                                             dungeon_stream_layouts));
+
+  std::optional<GraphicsSheetWindowManifest> graphics_sheet_window;
+  ASSIGN_OR_RETURN(graphics_sheet_window,
+                   ParseGraphicsSheetWindow(root, manifest_version_));
+  if (graphics_sheet_window.has_value() &&
+      root.contains("source_sprite_sheets")) {
+    RETURN_IF_ERROR(
+        ParseSourceGraphicsReservationIds(root["source_sprite_sheets"])
+            .status());
+  }
 
   ParsedProtectedRegions protected_regions;
   ASSIGN_OR_RETURN(protected_regions,
@@ -1377,6 +1768,7 @@ absl::Status HackManifest::LoadFromString(const std::string& json_content) {
   editor_managed_regions_ = std::move(editor_managed_regions);
   dungeon_stream_layouts_ = std::move(dungeon_stream_layouts);
   graphics_sheet_layout_ = std::move(graphics_sheet_layout);
+  graphics_sheet_window_ = std::move(graphics_sheet_window);
   loaded_ = true;
   return absl::OkStatus();
 }

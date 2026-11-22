@@ -1718,4 +1718,149 @@ TEST(HackManifestTest, UpdatesStoryEventsFromOracleProgressionState) {
   EXPECT_EQ(graph1.nodes()[1].status, StoryNodeStatus::kAvailable);
 }
 
+TEST(HackManifestTest, ParsesGraphicsSheetWindowAndPerWorldSourceClaims) {
+  const auto doc = Json::parse(R"json({
+    "manifest_version": 3,
+    "graphics_sheet_regions": {
+      "allocation_regions": [{"start": "0x369000", "end": "0x36D000"}],
+      "reserved_sheets": ["0x7B", "0xF7"]
+    },
+    "source_sprite_sheets": {
+      "schema_version": 1,
+      "spec": "Data/graphics/source_sprite_sheets.json",
+      "generated_include": "Core/Generated/gfx_sheet_window.asm",
+      "feature_flag": "ENABLE_EXPANDED_GRAPHICS_TABLE",
+      "global_sheet_ids": ["0xDF", "0xFE"],
+      "global_only_ids": ["0x7B"],
+      "world_sheet_ids": {
+        "0": ["0xDF", "0xE3"],
+        "1": ["0xF7", "0xF8"],
+        "2": ["0xE4", "0xEB"],
+        "3": ["0xDF", "0xF3"]
+      }
+    },
+    "graphics_sheet_window": {
+      "schema_version": 1,
+      "header_magic": "OOSG",
+      "header_version": 1,
+      "header_snes": "0x0FFED0",
+      "header_pc": "0x07FED0",
+      "header_size": 32,
+      "window_base": "0xDF",
+      "window_count": 32,
+      "default_sheet_id": "0xFF",
+      "world_count": 4,
+      "plane_stride": 128,
+      "window_tables_snes": "0x6D8000",
+      "window_tables_pc": "0x368000",
+      "window_tables_size": 384,
+      "layout": "plane_soa",
+      "worlds": [
+        {"id": 0, "name": "LW", "selector": "INDOORS==0 && OWSCR<=0x3F", "reserved_sheets": ["0xDF", "0xE3"]},
+        {"id": 1, "name": "DW", "selector": "INDOORS==0 && 0x40<=OWSCR<=0x7F", "reserved_sheets": ["0xF7", "0xF8"]},
+        {"id": 2, "name": "Special", "selector": "INDOORS==0 && 0x80<=OWSCR<=0xBF", "reserved_sheets": ["0xE4", "0xEB"]},
+        {"id": 3, "name": "Dungeon", "selector": "INDOORS!=0", "reserved_sheets": ["0xDF", "0xF3"]}
+      ]
+    }
+  })json");
+
+  HackManifest manifest;
+  ASSERT_TRUE(manifest.LoadFromString(doc.dump()).ok())
+      << manifest.LoadFromString(doc.dump());
+  ASSERT_TRUE(manifest.graphics_sheet_window().has_value());
+  const auto& win = *manifest.graphics_sheet_window();
+  EXPECT_EQ(win.header_magic, "OOSG");
+  EXPECT_EQ(win.header_version, 1);
+  EXPECT_EQ(win.header_snes, 0x0FFED0u);
+  EXPECT_EQ(win.header_pc, 0x07FED0u);
+  EXPECT_EQ(win.window_base, 0xDFu);
+  EXPECT_EQ(win.window_count, 32u);
+  EXPECT_EQ(win.default_sheet_id, 0xFFu);
+  EXPECT_EQ(win.world_count, 4u);
+  EXPECT_EQ(win.plane_stride, 128u);
+  EXPECT_EQ(win.window_tables_snes, 0x6D8000u);
+  EXPECT_EQ(win.window_tables_pc, 0x368000u);
+  EXPECT_EQ(win.window_tables_size, 384u);
+  EXPECT_EQ(win.layout, "plane_soa");
+  ASSERT_EQ(win.worlds.size(), 4u);
+  EXPECT_EQ(win.worlds[1].name, "DW");
+  EXPECT_EQ(win.worlds[1].reserved_sheets, (std::vector<uint16_t>{0xF7, 0xF8}));
+}
+
+TEST(HackManifestTest, RejectsMalformedGraphicsSheetWindowAndWorldClaims) {
+  const auto base = Json::parse(R"json({
+    "manifest_version": 3,
+    "source_sprite_sheets": {
+      "schema_version": 1,
+      "spec": "Data/graphics/source_sprite_sheets.json",
+      "global_sheet_ids": ["0xDF"],
+      "world_sheet_ids": {"1": ["0xF7"]}
+    },
+    "graphics_sheet_window": {
+      "schema_version": 1,
+      "header_magic": "OOSG",
+      "header_version": 1,
+      "header_snes": "0x0FFED0",
+      "header_pc": "0x07FED0",
+      "header_size": 32,
+      "window_base": "0xDF",
+      "window_count": 32,
+      "default_sheet_id": "0xFF",
+      "world_count": 4,
+      "plane_stride": 128,
+      "window_tables_snes": "0x6D8000",
+      "window_tables_pc": "0x368000",
+      "window_tables_size": 384,
+      "layout": "plane_soa",
+      "worlds": [
+        {"id": 0, "name": "LW", "selector": "w0", "reserved_sheets": []},
+        {"id": 1, "name": "DW", "selector": "w1", "reserved_sheets": ["0xF7"]},
+        {"id": 2, "name": "Special", "selector": "w2", "reserved_sheets": []},
+        {"id": 3, "name": "Dungeon", "selector": "w3", "reserved_sheets": []}
+      ]
+    }
+  })json");
+
+  {
+    auto d = base;
+    d["graphics_sheet_window"]["header_magic"] = "BAD!";
+    ExpectManifestLoadFailure(d.dump(), "header_magic");
+  }
+  {
+    auto d = base;
+    d["graphics_sheet_window"]["header_pc"] = "0x07FEE0";
+    ExpectManifestLoadFailure(d.dump(), "does not match header_pc");
+  }
+  {
+    auto d = base;
+    d["graphics_sheet_window"]["window_tables_pc"] = "0x368100";
+    ExpectManifestLoadFailure(d.dump(), "does not match window_tables_pc");
+  }
+  {
+    auto d = base;
+    d["graphics_sheet_window"]["worlds"][1]["reserved_sheets"] = {"0x7B"};
+    ExpectManifestLoadFailure(d.dump(), "0xDF-0xFE");
+  }
+  {
+    auto d = base;
+    d["graphics_sheet_window"]["worlds"][1]["id"] = 0;
+    ExpectManifestLoadFailure(d.dump(), "duplicate world id");
+  }
+  {
+    auto d = base;
+    d["source_sprite_sheets"]["world_sheet_ids"] = {{"4", {"0xF7"}}};
+    ExpectManifestLoadFailure(d.dump(), "invalid world key");
+  }
+  {
+    auto d = base;
+    d["source_sprite_sheets"]["world_sheet_ids"] = {{"0", {"0x7B"}}};
+    ExpectManifestLoadFailure(d.dump(), "must be >= 0xDF");
+  }
+  {
+    auto d = base;
+    d["graphics_sheet_window"]["layout"] = "interleaved";
+    ExpectManifestLoadFailure(d.dump(), "plane_soa");
+  }
+}
+
 }  // namespace yaze::core

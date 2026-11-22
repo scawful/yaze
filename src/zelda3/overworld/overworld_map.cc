@@ -1280,9 +1280,11 @@ void OverworldMap::LoadAreaGraphics() {
 
   graphics_warning_.clear();
   if (game_data_ != nullptr) {
+    const auto window_world = WindowWorldForOverworldMap(index_);
     std::string unclaimed;
     for (int slot = 0; slot < 8; ++slot) {
-      if (game_data_->IsUnclaimedGraphicsSheet(static_graphics_[slot])) {
+      if (game_data_->IsUnclaimedGraphicsSheetForWorld(static_graphics_[slot],
+                                                       window_world)) {
         absl::StrAppendFormat(&unclaimed, "%sslot %d sheet $%02X",
                               unclaimed.empty() ? "" : ", ", slot,
                               static_graphics_[slot]);
@@ -1854,12 +1856,13 @@ bool OverworldMap::HasSourceSheet(int i) const {
 void OverworldMap::RecordSourceSheetRevisions() {
   source_assignments_recorded_ = true;
   source_explicit_zero_bg_mask_ = explicit_zero_bg_mask();
+  const auto window_world = WindowWorldForOverworldMap(index_);
   for (int i = 0; i < kNumSourceSheets; i++) {
     const uint16_t sheet = SourceSheetForRevision(i);
     source_sheet_revisions_[i] =
         game_data_ != nullptr && HasSourceSheet(i) &&
                 graphics_sheet_overrides_.count(sheet) == 0
-            ? game_data_->sheet_store.Revision(sheet)
+            ? game_data_->GraphicsSheetRevision(sheet, window_world)
             : 0;
   }
 }
@@ -1874,10 +1877,12 @@ bool OverworldMap::SourceSheetsChanged() const {
       ResolveStaticGraphics() != static_graphics_) {
     return true;
   }
+  const auto window_world = WindowWorldForOverworldMap(index_);
   for (int i = 0; i < kNumSourceSheets; i++) {
     const uint16_t sheet = SourceSheetForRevision(i);
     if (HasSourceSheet(i) && graphics_sheet_overrides_.count(sheet) == 0 &&
-        game_data_->sheet_store.Revision(sheet) != source_sheet_revisions_[i]) {
+        game_data_->GraphicsSheetRevision(sheet, window_world) !=
+            source_sheet_revisions_[i]) {
       return true;
     }
   }
@@ -1891,6 +1896,20 @@ void OverworldMap::ProcessGraphicsBuffer(int index, int static_graphics_offset,
       it != graphics_sheet_overrides_.end() &&
       it->second.size() == static_cast<size_t>(size)) {
     all_gfx = it->second.data();
+    static_graphics_offset = 0;
+  } else if (game_data_ != nullptr &&
+             all_gfx == game_data_->graphics_buffer.data() && size == 0x1000 &&
+             static_graphics_offset >= 0 && static_graphics_offset <= 0xFFFF) {
+    const auto span = game_data_->GraphicsSheetPixels(
+        static_cast<uint16_t>(static_graphics_offset),
+        WindowWorldForOverworldMap(index_));
+    if (span.size() != static_cast<size_t>(size)) {
+      for (int i = 0; i < size; i++) {
+        current_gfx_[(index * size) + i] = 0x00;
+      }
+      return;
+    }
+    all_gfx = span.data();
     static_graphics_offset = 0;
   } else if (static_graphics_offset * size + size >
              static_cast<int>(game_data_ ? game_data_->graphics_buffer.size()
@@ -1926,7 +1945,7 @@ OverworldMap::GraphicsCharacterSource OverworldMap::GraphicsSourceForCharacter(
   if (game_data_ == nullptr) {
     return source;
   }
-  const size_t store_size = game_data_->graphics_buffer.size();
+  const auto window_world = WindowWorldForOverworldMap(index_);
   // Mirrors CopyAnimatedSheetIntoSlot7(); a character row is 0x400 bytes.
   const int row_offset = (character % 64) / 16 * 0x400;
   const bool animated_top =
@@ -1940,9 +1959,8 @@ OverworldMap::GraphicsCharacterSource OverworldMap::GraphicsSourceForCharacter(
         source.sheet_override = true;
         return source;
       }
-    } else if (static_cast<size_t>(animated_sheet_) * 0x1000 +
-                   kAnimatedSheetSlotBytes <=
-               store_size) {
+    } else if (game_data_->GraphicsSheetPixels(animated_sheet_, window_world)
+                   .size() >= static_cast<size_t>(kAnimatedSheetSlotBytes)) {
       source.kind = Kind::kAnimatedSheet;
       source.sheet = animated_sheet_;
       return source;
@@ -1957,7 +1975,10 @@ OverworldMap::GraphicsCharacterSource OverworldMap::GraphicsSourceForCharacter(
           graphics_sheet_overrides_.find(static_cast<uint16_t>(sheet));
       it != graphics_sheet_overrides_.end() && it->second.size() == 0x1000) {
     source.sheet_override = true;
-  } else if (static_cast<size_t>(sheet) * 0x1000 + 0x1000 > store_size) {
+  } else if (game_data_
+                 ->GraphicsSheetPixels(static_cast<uint16_t>(sheet),
+                                       window_world)
+                 .size() < 0x1000u) {
     return source;
   }
   source.kind = Kind::kSheet;
@@ -2020,13 +2041,14 @@ void OverworldMap::CopyAnimatedSheetIntoSlot7() {
     }
     return;
   }
-  const size_t src = static_cast<size_t>(animated_sheet_) * 0x1000;
-  if (src + kAnimatedSheetSlotBytes > game_data_->graphics_buffer.size() ||
+  const auto span = game_data_->GraphicsSheetPixels(
+      animated_sheet_, WindowWorldForOverworldMap(index_));
+  if (span.size() < static_cast<size_t>(kAnimatedSheetSlotBytes) ||
       dst + kAnimatedSheetSlotBytes > current_gfx_.size()) {
     return;
   }
-  std::copy_n(game_data_->graphics_buffer.begin() + src,
-              kAnimatedSheetSlotBytes, current_gfx_.begin() + dst);
+  std::copy_n(span.begin(), kAnimatedSheetSlotBytes,
+              current_gfx_.begin() + dst);
 }
 
 absl::Status OverworldMap::BuildTiles16Gfx(std::vector<gfx::Tile16>& tiles16,

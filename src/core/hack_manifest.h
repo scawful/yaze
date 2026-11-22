@@ -243,6 +243,38 @@ struct GraphicsSheetLayout {
 };
 
 /**
+ * @brief Per-world metadata entry inside a graphics sheet window declaration.
+ */
+struct GraphicsSheetWindowWorldManifest {
+  int id = 0;
+  std::string name;
+  std::string selector;
+  std::vector<uint16_t> reserved_sheets;
+};
+
+/**
+ * @brief Metadata contract for the ROM's $0F:FED0 per-world $DF-$FE window.
+ */
+struct GraphicsSheetWindowManifest {
+  int schema_version = 1;
+  std::string header_magic;
+  int header_version = 1;
+  uint32_t header_snes = 0;
+  uint32_t header_pc = 0;
+  uint32_t header_size = 32;
+  uint16_t window_base = 0xDF;
+  uint16_t window_count = 32;
+  uint16_t default_sheet_id = 0xFF;
+  uint8_t world_count = 4;
+  uint16_t plane_stride = 128;
+  uint32_t window_tables_snes = 0;
+  uint32_t window_tables_pc = 0;
+  uint32_t window_tables_size = 384;
+  std::string layout;
+  std::vector<GraphicsSheetWindowWorldManifest> worlds;
+};
+
+/**
  * @brief A conflict detected when yaze wants to write to an ASM-owned address.
  */
 struct WriteConflict {
@@ -495,6 +527,14 @@ class HackManifest {
     return graphics_sheet_layout_;
   }
 
+  /**
+   * @brief Per-world $DF-$FE graphics sheet window declaration when present.
+   */
+  [[nodiscard]] const std::optional<GraphicsSheetWindowManifest>&
+  graphics_sheet_window() const {
+    return graphics_sheet_window_;
+  }
+
   // ─── Protected Regions ──────────────────────────────────
 
   [[nodiscard]] const std::vector<ProtectedRegion>& protected_regions() const {
@@ -632,6 +672,7 @@ class HackManifest {
 
   // Optional graphics-sheet free space and reserved sheets.
   GraphicsSheetLayout graphics_sheet_layout_{};
+  std::optional<GraphicsSheetWindowManifest> graphics_sheet_window_;
 
   // Build pipeline
   BuildPipeline build_pipeline_;

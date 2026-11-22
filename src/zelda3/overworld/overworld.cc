@@ -1457,7 +1457,7 @@ absl::Status Overworld::BuildMapWithTilesetCache(int map_index,
                                  world_type, tiles16_, GetMapTiles(world_type),
                                  nullptr);
   }
-  const TilesetCacheKey key{map.tileset_key(), map.explicit_zero_bg_mask()};
+  const TilesetCacheKey key = MakeTilesetCacheKey(map_index, map);
   const uint64_t fingerprint = Tiles16Fingerprint();
 
   const TilesetRevisions revisions = SheetRevisionsForKey(key);
@@ -1505,15 +1505,39 @@ absl::Status Overworld::BuildMapWithTilesetCache(int map_index,
   return absl::OkStatus();
 }
 
+Overworld::TilesetCacheKey Overworld::MakeTilesetCacheKey(
+    int map_index, const OverworldMap& map) const {
+  uint8_t window_tag = 0xFF;
+  const OverworldTilesetKey tileset_key = map.tileset_key();
+  if (game_data_ != nullptr && game_data_->gfx_sheet_window.has_value()) {
+    if (const auto w = WindowWorldForOverworldMap(map_index)) {
+      const auto& win = *game_data_->gfx_sheet_window;
+      if (std::any_of(tileset_key.begin(), tileset_key.end(),
+                      [&](uint8_t s) { return win.ContainsSheet(s); })) {
+        window_tag = static_cast<uint8_t>(*w);
+      }
+    }
+  }
+  return {tileset_key, map.explicit_zero_bg_mask(), window_tag};
+}
+
 Overworld::TilesetRevisions Overworld::SheetRevisionsForKey(
     const TilesetCacheKey& key) const {
   TilesetRevisions revisions{};
   if (game_data_ == nullptr) {
     return revisions;
   }
-  for (size_t i = 0; i < key.first.size(); ++i) {
-    if (key.first[i] != 0 || (i < 8 && (key.second & (1U << i)) != 0)) {
-      revisions[i] = game_data_->sheet_store.Revision(key.first[i]);
+  const auto& sheets = std::get<0>(key);
+  const uint8_t mask = std::get<1>(key);
+  const uint8_t window_tag = std::get<2>(key);
+  const std::optional<GfxSheetWindowWorld> world =
+      window_tag < kGfxSheetWindowMaxWorlds
+          ? std::optional<GfxSheetWindowWorld>(
+                static_cast<GfxSheetWindowWorld>(window_tag))
+          : std::nullopt;
+  for (size_t i = 0; i < sheets.size(); ++i) {
+    if (sheets[i] != 0 || (i < 8 && (mask & (1U << i)) != 0)) {
+      revisions[i] = game_data_->GraphicsSheetRevision(sheets[i], world);
     }
   }
   return revisions;
@@ -1522,10 +1546,12 @@ Overworld::TilesetRevisions Overworld::SheetRevisionsForKey(
 void Overworld::InvalidateTilesetCacheForSheet(int sheet) {
   for (auto it = tileset_cache_.begin(); it != tileset_cache_.end();) {
     const auto& key = it->first;
-    if ((sheet == 0 && key.second != 0) ||
+    const auto& sheets = std::get<0>(key);
+    const uint8_t mask = std::get<1>(key);
+    if ((sheet == 0 && mask != 0) ||
         (sheet != 0 &&
-         std::find(key.first.begin(), key.first.end(),
-                   static_cast<uint8_t>(sheet)) != key.first.end())) {
+         std::find(sheets.begin(), sheets.end(), static_cast<uint8_t>(sheet)) !=
+             sheets.end())) {
       it = tileset_cache_.erase(it);
     } else {
       ++it;
@@ -1723,8 +1749,7 @@ void Overworld::InvalidateMapCache(int map_index) {
   // re-reads the graphics buffer.
   if (static_cast<size_t>(map_index) < overworld_maps_.size()) {
     const auto& map = overworld_maps_[map_index];
-    tileset_cache_.erase(
-        TilesetCacheKey{map.tileset_key(), map.explicit_zero_bg_mask()});
+    tileset_cache_.erase(MakeTilesetCacheKey(map_index, map));
   }
 
   // Also mark the map as needing rebuild

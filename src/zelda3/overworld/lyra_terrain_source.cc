@@ -472,14 +472,15 @@ absl::StatusOr<std::string> DescribeLyraNativeMapAssets(
       palette.size() != 256)
     return absl::FailedPreconditionError(
         "Lyra inspection requires complete native resolved assets");
+  const auto window_world = WindowWorldForOverworldMap(source.index());
   for (int slot = 0; slot < 16; ++slot) {
-    if ((static_cast<size_t>(source.static_graphics(slot)) + 1) * 0x1000 >
-        data->graphics_buffer.size())
+    if (data->GraphicsSheetPixels(source.static_graphics(slot), window_world)
+            .size() != 0x1000u)
       return absl::OutOfRangeError(
           "Lyra inspection source sheet is unavailable");
   }
-  if ((static_cast<size_t>(source.animated_sheet()) + 1) * 0x1000 >
-      data->graphics_buffer.size())
+  if (data->GraphicsSheetPixels(source.animated_sheet(), window_world).size() !=
+      0x1000u)
     return absl::OutOfRangeError(
         "Lyra inspection animation sheet is unavailable");
   if (source.animated_sheet() == 0)
@@ -499,22 +500,21 @@ absl::StatusOr<std::string> DescribeLyraNativeMapAssets(
   // A copied map can retain sheet overrides independently of GraphicsPreview.
   // Require the actual rendered bytes to agree with the native source whose
   // identity we export. Do not rebuild or mutate the supplied resolver result.
+  const auto animated_pixels =
+      data->GraphicsSheetPixels(source.animated_sheet(), window_world);
   for (int slot = 0; slot < 16; ++slot) {
-    const size_t sheet = effective_sheet(slot);
+    const uint16_t sheet = static_cast<uint16_t>(effective_sheet(slot));
+    const auto sheet_pixels = data->GraphicsSheetPixels(sheet, window_world);
     const int bias =
         slot == 0 || slot == 3 || slot == 4 || slot == 5 ? 0x88 : 0;
     for (size_t offset = 0; offset < 0x1000; ++offset) {
       uint8_t expected = 0;
       if (slot == 7 && offset < 0x800) {
-        expected =
-            data->graphics_buffer[static_cast<size_t>(source.animated_sheet()) *
-                                      0x1000 +
-                                  offset];
+        expected = animated_pixels[offset];
       } else if (sheet != 0 || (slot < 8 && p.graphics_sheets[slot] == 0)) {
         // Explicit saved BG sheet zero is real, unlike BuildTileset's legacy
         // empty-slot sentinel; the shared loader resolves it directly.
-        expected = static_cast<uint8_t>(
-            data->graphics_buffer[sheet * 0x1000 + offset] + bias);
+        expected = static_cast<uint8_t>(sheet_pixels[offset] + bias);
       }
       if (pixels[slot * 0x1000 + offset] != expected)
         return absl::FailedPreconditionError(
@@ -540,10 +540,10 @@ absl::StatusOr<std::string> DescribeLyraNativeMapAssets(
         {reinterpret_cast<const char*>(pixels.data() + offset), count});
   };
   const auto sheet_hash = [&](int sheet) {
+    const auto span =
+        data->GraphicsSheetPixels(static_cast<uint16_t>(sheet), window_world);
     return core::ComputeSourceArtifactSha256(
-        {reinterpret_cast<const char*>(data->graphics_buffer.data() +
-                                       static_cast<size_t>(sheet) * 0x1000),
-         0x1000});
+        {reinterpret_cast<const char*>(span.data()), span.size()});
   };
   const auto context = DescribeOverworldGraphicsContext(source);
   auto slots = nlohmann::json::array();

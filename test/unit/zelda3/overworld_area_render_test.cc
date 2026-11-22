@@ -7,12 +7,17 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "rom/rom.h"
+#include "unique_temp_path.h"
+#include "unit/zelda3/gfx_sheet_test_rom.h"
+#include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
+#include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_map.h"
 
@@ -544,6 +549,117 @@ TEST(OverworldAreaRenderTest, BoundMainAndAnimExtensionsRenderExtendedRows) {
   EXPECT_NE(missing_anim.message().find("overworld_anim_palette_extension_pc"),
             std::string::npos)
       << missing_anim;
+}
+
+TEST(OverworldAreaRenderTest,
+     PerWorldWindowProvidesDarkWorldParityAndDungeonIsolation) {
+  auto fixture = test::BuildWindowGfxSheetTestRom();
+  auto make_solid_sheet = [](uint8_t color) {
+    std::vector<uint8_t> snes(0x600u, 0x00u);
+    for (size_t tile = 0; tile < 64u; ++tile) {
+      for (size_t y = 0; y < 8u; ++y) {
+        snes[tile * 24u + y * 2u] = (color & 1u) ? 0xFFu : 0x00u;
+        snes[tile * 24u + y * 2u + 1u] = (color & 2u) ? 0xFFu : 0x00u;
+        snes[tile * 24u + 16u + y] = (color & 4u) ? 0xFFu : 0x00u;
+      }
+    }
+    return snes;
+  };
+  const auto lw_sheet = make_solid_sheet(1);
+  const auto dw_sheet = make_solid_sheet(2);
+  const auto sp_sheet = make_solid_sheet(3);
+  const auto dg_sheet = make_solid_sheet(4);
+
+  uint32_t cursor = 0x369000u;
+  cursor = test::StoreWindowCompressedSheet(
+      fixture.bytes, GfxSheetWindowWorld::kLightWorld, 0xF7, cursor, lw_sheet);
+  cursor = test::StoreWindowCompressedSheet(
+      fixture.bytes, GfxSheetWindowWorld::kDarkWorld, 0xF7, cursor, dw_sheet);
+  cursor = test::StoreWindowCompressedSheet(fixture.bytes,
+                                            GfxSheetWindowWorld::kSpecialWorld,
+                                            0xF7, cursor, sp_sheet);
+  cursor = test::StoreWindowCompressedSheet(
+      fixture.bytes, GfxSheetWindowWorld::kDungeon, 0xF7, cursor, dg_sheet);
+  ASSERT_LT(cursor, 0x370000u);
+
+  // Set up minimal ZSCustomOverworld v3 maps in LW (0x00), DW (0x40),
+  // Special (0x80) that all assign sheet 0xF7 into BG slot 1.
+  fixture.bytes[OverworldCustomASMHasBeenApplied] = 0x03;
+  fixture.bytes[OverworldCustomTileGFXGroupEnabled] = 0xFF;
+  for (int i = 0; i < kNumOverworldMaps; ++i) {
+    fixture.bytes[kOverworldMapParentIdExpanded + i] = static_cast<uint8_t>(i);
+    fixture.bytes[kOverworldScreenSize + i] = 0x00;
+    for (int s = 0; s < 8; ++s) {
+      fixture.bytes[OverworldCustomTileGFXGroupArray + i * 8 + s] = 0xFF;
+    }
+  }
+  for (int map_id : {0x00, 0x40, 0x80}) {
+    fixture.bytes[OverworldCustomTileGFXGroupArray + map_id * 8 + 1] = 0xF7;
+  }
+
+  auto rom = LoadRom(fixture.bytes);
+  GameData data(rom.get());
+  ASSERT_TRUE(LoadGraphics(*rom, data).ok());
+  ASSERT_TRUE(data.gfx_sheet_window.has_value());
+
+  OverworldMap lw_map(0x00, rom.get(), &data);
+  OverworldMap dw_map(0x40, rom.get(), &data);
+  OverworldMap sp_map(0x80, rom.get(), &data);
+  lw_map.LoadAreaGraphics();
+  dw_map.LoadAreaGraphics();
+  sp_map.LoadAreaGraphics();
+  ASSERT_TRUE(lw_map.BuildTileset().ok());
+  ASSERT_TRUE(dw_map.BuildTileset().ok());
+  ASSERT_TRUE(sp_map.BuildTileset().ok());
+
+  // Slot 1 uses the low half (colors 0..7): pixels reflect exact world sheet color!
+  EXPECT_EQ(lw_map.current_graphics()[1 * 0x1000u + 0], 1u);
+  EXPECT_EQ(dw_map.current_graphics()[1 * 0x1000u + 0], 2u);
+  EXPECT_EQ(sp_map.current_graphics()[1 * 0x1000u + 0], 3u);
+
+  // Also verify Room (Dungeon world = 3) sees dungeon window sheet 0xF7.
+  Room room(0, rom.get(), &data);
+  room.mutable_blocks()[4] = 0xF7;
+  room.CopyRoomGraphicsToBuffer();
+  EXPECT_EQ(room.get_gfx_buffer()[4 * 0x1000u], 4u);
+
+  // Write updated DW 0xF7 sheet (color 6) -> save/reopen -> Dark World parity.
+  const auto dw_updated = make_solid_sheet(6);
+  GfxSheetWritePolicy policy;
+  policy.allocation_regions.push_back(
+      {test::GfxSheetTestRom::kFreeStart, test::GfxSheetTestRom::kFreeEnd});
+  auto write_res = WriteGfxSheetForWorld(
+      *rom, 0xF7, GfxSheetWindowWorld::kDarkWorld, dw_updated, policy);
+  ASSERT_TRUE(write_res.ok()) << write_res.status();
+
+  const auto saved_path = test::UniqueTempPath("dw_window_parity", ".sfc");
+  ASSERT_TRUE(
+      rom->SaveToFile(Rom::SaveSettings{.filename = saved_path.string()}).ok());
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(saved_path.string()).ok());
+  std::filesystem::remove(saved_path);
+
+  GameData reopened_data(&reopened);
+  ASSERT_TRUE(LoadGraphics(reopened, reopened_data).ok());
+  OverworldMap lw2(0x00, &reopened, &reopened_data);
+  OverworldMap dw2(0x40, &reopened, &reopened_data);
+  lw2.LoadAreaGraphics();
+  dw2.LoadAreaGraphics();
+  ASSERT_TRUE(lw2.BuildTileset().ok());
+  ASSERT_TRUE(dw2.BuildTileset().ok());
+  EXPECT_EQ(lw2.current_graphics()[1 * 0x1000u + 0], 1u);
+  EXPECT_EQ(dw2.current_graphics()[1 * 0x1000u + 0], 6u);
+  EXPECT_EQ(
+      reopened_data.GraphicsSheetPixels(0xF7, GfxSheetWindowWorld::kDungeon)[0],
+      4u);
+
+  // Fail closed when LoadGraphics encounters a corrupt claimed window pointer.
+  auto bad_bytes = fixture.bytes;
+  bad_bytes[0x368000u + 32 + (0xF7 - 0xDF)] = 0x7E;  // WRAM bank $7E
+  auto bad_rom = LoadRom(bad_bytes);
+  GameData bad_data(bad_rom.get());
+  EXPECT_FALSE(LoadGraphics(*bad_rom, bad_data).ok());
 }
 
 }  // namespace

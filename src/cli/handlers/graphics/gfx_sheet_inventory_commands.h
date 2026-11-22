@@ -20,7 +20,8 @@ class GfxSheetInventoryCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "gfx-sheet-inventory"; }
 
   std::string GetUsage() const override {
-    return "gfx-sheet-inventory [--reserved 0x7B,0x7C] [--flagged 0xD4,0xD6] "
+    return "gfx-sheet-inventory [--world 0-3|lw|dw|special|dungeon] "
+           "[--reserved 0x7B,0x7C] [--flagged 0xD4,0xD6] "
            "[--labels-csv <Spritesets.csv>] [--out <file.json>] "
            "[--format json|text]";
   }

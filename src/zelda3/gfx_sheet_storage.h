@@ -6,12 +6,15 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/string_view.h"
 #include "rom/rom.h"
 
 namespace yaze::zelda3 {
@@ -144,6 +147,11 @@ struct GfxSheetWritePolicy {
   std::vector<GfxSheetPcRange> allocation_regions;
   // Sheets that must never be written.
   std::set<uint16_t> reserved_sheets;
+  // Per-world sheets in the $DF..$FE window that must never be written.
+  std::array<std::set<uint16_t>, 4> world_reserved_sheets;
+  // When true, world_reserved_sheets governs $DF..$FE world writes instead of
+  // reserved_sheets alone (reserved_sheets still protects global slots).
+  bool has_world_reserved_sheets = false;
   // 16x16 blocks (0-15) per sheet whose pixels must not change.
   std::map<uint16_t, std::vector<uint16_t>> reserved_blocks;
   // Returns an error when [begin, end) must not be written (for example a
@@ -204,6 +212,98 @@ absl::StatusOr<GfxSheetInPlaceWrite> PlanGfxSheetInPlaceWrite(
     const Rom& rom, uint16_t sheet_id, const std::vector<uint8_t>& snes_3bpp,
     const GfxSheetWritePolicy& policy,
     const GfxSheetPointerTables& tables = {});
+
+// ---------------------------------------------------------------------------
+// Per-world $DF..$FE sheet window layout (header at $0F:FED0, PC 0x07FED0)
+// ---------------------------------------------------------------------------
+
+inline constexpr uint32_t kGfxSheetWindowHeaderPc = 0x07FED0;
+inline constexpr uint32_t kGfxSheetWindowHeaderSnes = 0x0FFED0;
+inline constexpr size_t kGfxSheetWindowHeaderSize = 32;
+inline constexpr uint16_t kGfxSheetWindowVersion = 1;
+inline constexpr uint16_t kGfxSheetWindowDefaultBase = 0xDF;
+inline constexpr uint16_t kGfxSheetWindowDefaultCount = 0x20;
+inline constexpr uint8_t kGfxSheetWindowDefaultWorldCount = 4;
+inline constexpr uint16_t kGfxSheetWindowDefaultPlaneStride = 0x0080;
+inline constexpr size_t kGfxSheetWindowMaxWorlds = 4;
+
+enum class GfxSheetWindowWorld : uint8_t {
+  kLightWorld = 0,
+  kDarkWorld = 1,
+  kSpecialWorld = 2,
+  kDungeon = 3,
+};
+
+std::string_view GfxSheetWindowWorldName(GfxSheetWindowWorld world);
+absl::StatusOr<GfxSheetWindowWorld> ParseGfxSheetWindowWorld(
+    absl::string_view text);
+
+// Maps overworld area index ($00..$3F LW, $40..$7F DW, $80..$BF Special) to
+// its per-world window selector; indices >= $C0 fall back to the global table.
+std::optional<GfxSheetWindowWorld> WindowWorldForOverworldMap(int map_id);
+
+struct GfxSheetWindowLayout {
+  uint16_t version = 0;
+  uint8_t window_base = kGfxSheetWindowDefaultBase;
+  uint8_t window_count = kGfxSheetWindowDefaultCount;
+  uint8_t world_count = kGfxSheetWindowDefaultWorldCount;
+  uint8_t flags = 0;
+  uint16_t plane_stride = kGfxSheetWindowDefaultPlaneStride;
+  uint32_t reserved = 0;
+
+  uint32_t window_tables_snes = 0;
+  uint32_t window_tables_pc = 0;
+  uint32_t window_tables_size = 0;
+
+  uint32_t global_bank_snes = 0;
+  uint32_t global_high_snes = 0;
+  uint32_t global_low_snes = 0;
+  GfxSheetPointerTables global_tables;
+
+  bool ContainsSheet(uint16_t sheet_id) const {
+    return sheet_id >= window_base &&
+           sheet_id < static_cast<uint16_t>(window_base) + window_count;
+  }
+
+  size_t PlaneIndex(GfxSheetWindowWorld world, uint16_t sheet_id) const {
+    return static_cast<size_t>(world) * window_count + (sheet_id - window_base);
+  }
+
+  uint32_t ReadWorldSlotSnes(const Rom& rom, GfxSheetWindowWorld world,
+                             uint16_t sheet_id) const;
+  bool IsWorldSlotUnclaimed(const Rom& rom, GfxSheetWindowWorld world,
+                            uint16_t sheet_id) const;
+};
+
+// Inspects the 32-byte window header at PC 0x07FED0 ($0F:FED0).
+// Returns std::nullopt when the 4-byte signature is absent or the ROM ends
+// before the header. Fails closed when the signature is present but any
+// version, geometry, LoROM pointer, or span-overlap check fails.
+absl::StatusOr<std::optional<GfxSheetWindowLayout>> ResolveGfxSheetWindowLayout(
+    const Rom& rom);
+
+absl::StatusOr<uint32_t> ReadGfxSheetPcForWorld(
+    const Rom& rom, uint16_t sheet_id, const GfxSheetWindowLayout& window,
+    std::optional<GfxSheetWindowWorld> world);
+absl::StatusOr<uint32_t> ReadGfxSheetPcForWorld(
+    const Rom& rom, uint16_t sheet_id,
+    std::optional<GfxSheetWindowWorld> world);
+
+absl::StatusOr<GfxSheetExtent> ReadGfxSheetExtentForWorld(
+    const Rom& rom, uint16_t sheet_id, const GfxSheetWindowLayout& window,
+    std::optional<GfxSheetWindowWorld> world);
+
+absl::StatusOr<std::vector<uint8_t>> ReadGfxSheetDataForWorld(
+    const Rom& rom, uint16_t sheet_id, const GfxSheetWindowLayout& window,
+    std::optional<GfxSheetWindowWorld> world);
+absl::StatusOr<std::vector<uint8_t>> ReadGfxSheetDataForWorld(
+    const Rom& rom, uint16_t sheet_id,
+    std::optional<GfxSheetWindowWorld> world);
+
+absl::StatusOr<GfxSheetWriteResult> WriteGfxSheetForWorld(
+    Rom& rom, uint16_t sheet_id, std::optional<GfxSheetWindowWorld> world,
+    const std::vector<uint8_t>& snes_3bpp,
+    const GfxSheetWritePolicy& policy = GfxSheetWritePolicy{});
 
 }  // namespace yaze::zelda3
 

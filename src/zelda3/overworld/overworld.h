@@ -8,6 +8,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -1095,7 +1096,10 @@ class Overworld {
   // GraphicsSheetStore revision of each sheet in an OverworldTilesetKey.
   using TilesetRevisions =
       std::array<uint64_t, std::tuple_size_v<OverworldTilesetKey>>;
-  using TilesetCacheKey = std::pair<OverworldTilesetKey, uint8_t>;
+  // (sheets, explicit_zero_bg_mask, window_world_tag or 0xFF when global)
+  using TilesetCacheKey = std::tuple<OverworldTilesetKey, uint8_t, uint8_t>;
+  TilesetCacheKey MakeTilesetCacheKey(int map_index,
+                                      const OverworldMap& map) const;
   TilesetRevisions SheetRevisionsForKey(const TilesetCacheKey& key) const;
 
   struct TilesetCacheEntry {

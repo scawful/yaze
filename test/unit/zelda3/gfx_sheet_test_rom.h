@@ -212,6 +212,92 @@ inline std::map<uint16_t, std::vector<uint8_t>> ReadAllGfxSheets(
   return sheets;
 }
 
+inline void WriteLe16(std::vector<uint8_t>& rom, uint32_t pc, uint16_t value) {
+  rom[pc] = static_cast<uint8_t>(value & 0xFFu);
+  rom[pc + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+}
+
+inline void WriteLe32(std::vector<uint8_t>& rom, uint32_t pc, uint32_t value) {
+  rom[pc] = static_cast<uint8_t>(value & 0xFFu);
+  rom[pc + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+  rom[pc + 2] = static_cast<uint8_t>((value >> 16) & 0xFFu);
+  rom[pc + 3] = static_cast<uint8_t>((value >> 24) & 0xFFu);
+}
+
+inline void InstallWindowHeader(std::vector<uint8_t>& rom,
+                                uint32_t window_tables_snes = 0x006D8000u,
+                                uint32_t global_bank_snes = 0x0023FD00u,
+                                uint32_t global_high_snes = 0x0023FE00u,
+                                uint32_t global_low_snes = 0x0023FF00u) {
+  if (rom.size() < 0x400000u) {
+    rom.resize(0x400000u, 0xFFu);
+  }
+  const uint32_t h = zelda3::kGfxSheetWindowHeaderPc;
+  rom[h + 0] = 0x4F;
+  rom[h + 1] = 0x4F;
+  rom[h + 2] = 0x53;
+  rom[h + 3] = 0x47;
+  WriteLe16(rom, h + 4, 1);
+  rom[h + 6] = 0xDF;
+  rom[h + 7] = 0x20;
+  rom[h + 8] = 0x04;
+  rom[h + 9] = 0x00;
+  WriteLe16(rom, h + 10, 0x0080);
+  WriteLe32(rom, h + 12, window_tables_snes);
+  WriteLe32(rom, h + 16, global_bank_snes);
+  WriteLe32(rom, h + 20, global_high_snes);
+  WriteLe32(rom, h + 24, global_low_snes);
+  WriteLe32(rom, h + 28, 0);
+}
+
+inline void ClearWindowTableRows(std::vector<uint8_t>& rom,
+                                 uint32_t window_tables_pc = 0x368000u) {
+  std::fill_n(rom.begin() + window_tables_pc, 384u, 0x00u);
+}
+
+inline void SetWindowSlotPointer(std::vector<uint8_t>& rom,
+                                 zelda3::GfxSheetWindowWorld world,
+                                 uint16_t sheet_id, uint32_t pc,
+                                 bool fast_rom = false,
+                                 uint32_t window_tables_pc = 0x368000u) {
+  const size_t idx =
+      static_cast<size_t>(world) * zelda3::kGfxSheetWindowDefaultCount +
+      (sheet_id - zelda3::kGfxSheetWindowDefaultBase);
+  uint8_t bank = static_cast<uint8_t>(pc >> 15);
+  if (fast_rom || bank >= 0x7Eu) {
+    bank |= 0x80u;
+  }
+  const uint16_t addr = static_cast<uint16_t>(0x8000u | (pc & 0x7FFFu));
+  rom[window_tables_pc + idx] = bank;
+  rom[window_tables_pc + 128u + idx] = static_cast<uint8_t>(addr >> 8);
+  rom[window_tables_pc + 256u + idx] = static_cast<uint8_t>(addr & 0xFFu);
+}
+
+inline uint32_t StoreWindowCompressedSheet(
+    std::vector<uint8_t>& rom, zelda3::GfxSheetWindowWorld world,
+    uint16_t sheet_id, uint32_t pc, const std::vector<uint8_t>& contents,
+    bool fast_rom = false, uint32_t window_tables_pc = 0x368000u) {
+  int stored_size = 0;
+  auto stored = gfx::HyruleMagicCompress(
+      contents.data(), static_cast<int>(contents.size()), &stored_size,
+      /*flag=*/0);
+  stored.resize(stored_size);
+  std::copy(stored.begin(), stored.end(), rom.begin() + pc);
+  SetWindowSlotPointer(rom, world, sheet_id, pc, fast_rom, window_tables_pc);
+  return pc + static_cast<uint32_t>(stored.size());
+}
+
+inline GfxSheetTestRom BuildWindowGfxSheetTestRom() {
+  auto fixture = BuildOracleGfxSheetTestRom();
+  InstallWindowHeader(fixture.bytes);
+  ClearWindowTableRows(fixture.bytes);
+  // Leave free space strictly unfilled (0xFF) in [0xE0000, 0xF0000) and clear
+  // [0x369000, 0x370000) for per-world streams.
+  std::fill(fixture.bytes.begin() + GfxSheetTestRom::kFreeStart,
+            fixture.bytes.begin() + GfxSheetTestRom::kFreeEnd, 0xFFu);
+  return fixture;
+}
+
 }  // namespace yaze::test
 
 #endif  // YAZE_TEST_UNIT_ZELDA3_GFX_SHEET_TEST_ROM_H

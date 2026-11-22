@@ -789,5 +789,129 @@ TEST(GfxSheetStorageTest,
   EXPECT_EQ(ec_readback->data, ec_data);
 }
 
+TEST(GfxSheetStorageTest, WindowHeaderAbsentAndFailClosedCases) {
+  {
+    const auto vanilla = BuildGfxSheetTestRom();
+    Rom rom = LoadTestRom(vanilla.bytes);
+    auto win = zelda3::ResolveGfxSheetWindowLayout(rom);
+    ASSERT_TRUE(win.ok()) << win.status();
+    EXPECT_FALSE(win->has_value());
+    EXPECT_FALSE(zelda3::WriteGfxSheetForWorld(
+                     rom, 0xDF, zelda3::GfxSheetWindowWorld::kDarkWorld,
+                     IncompressibleSheet(0x11), PolicyWithFreeSpace())
+                     .ok());
+  }
+
+  auto make_bad = [](auto mutate) {
+    auto fixture = BuildWindowGfxSheetTestRom();
+    mutate(fixture.bytes);
+    Rom rom = LoadTestRom(fixture.bytes);
+    return zelda3::ResolveGfxSheetWindowLayout(rom);
+  };
+
+  EXPECT_FALSE(make_bad([](auto& b) {
+                 WriteLe16(b, zelda3::kGfxSheetWindowHeaderPc + 4, 2);
+               }).ok());
+  EXPECT_FALSE(make_bad([](auto& b) {
+                 b[zelda3::kGfxSheetWindowHeaderPc + 6] = 0xDE;
+               }).ok());
+  EXPECT_FALSE(make_bad([](auto& b) {
+                 b[zelda3::kGfxSheetWindowHeaderPc + 7] = 0x10;
+               }).ok());
+  EXPECT_FALSE(make_bad([](auto& b) {
+                 b[zelda3::kGfxSheetWindowHeaderPc + 8] = 3;
+               }).ok());
+  EXPECT_FALSE(make_bad([](auto& b) {
+                 WriteLe16(b, zelda3::kGfxSheetWindowHeaderPc + 10, 64);
+               }).ok());
+  EXPECT_FALSE(make_bad([](auto& b) {
+                 WriteLe32(b, zelda3::kGfxSheetWindowHeaderPc + 12,
+                           0x006D7000u);
+               }).ok());
+  EXPECT_FALSE(make_bad([](auto& b) {
+                 WriteLe32(b, zelda3::kGfxSheetWindowHeaderPc + 12,
+                           0x007E8000u);
+               }).ok());
+  EXPECT_FALSE(make_bad([](auto& b) {
+                 WriteLe32(b, zelda3::kGfxSheetWindowHeaderPc + 12,
+                           0x006DFF00u);
+               }).ok());
+  EXPECT_FALSE(make_bad([](auto& b) {
+                 WriteLe32(b, zelda3::kGfxSheetWindowHeaderPc + 12,
+                           0x000FFED0u);
+               }).ok());
+  EXPECT_FALSE(make_bad([](auto& b) {
+                 WriteLe32(b, zelda3::kGfxSheetWindowHeaderPc + 12,
+                           0x0023FD00u);
+               }).ok());
+}
+
+TEST(GfxSheetStorageTest,
+     FourWorldWindowsRoundTripSaveReopenAndAliasIsolation) {
+  auto fixture = BuildWindowGfxSheetTestRom();
+  const auto lw_init = MakeTestSheetContents(0x301, zelda3::kGfxSheet3bppBytes);
+  const auto dw_init = MakeTestSheetContents(0x302, zelda3::kGfxSheet3bppBytes);
+  const auto dungeon_init =
+      MakeTestSheetContents(0x304, zelda3::kGfxSheet3bppBytes);
+
+  uint32_t cursor = 0x369000u;
+  const uint32_t lw_pc = cursor;
+  cursor = StoreWindowCompressedSheet(fixture.bytes,
+                                      zelda3::GfxSheetWindowWorld::kLightWorld,
+                                      0xF7, lw_pc, lw_init);
+  // Alias Special world 0xF7 directly onto Light world 0xF7's compressed stream.
+  SetWindowSlotPointer(fixture.bytes,
+                       zelda3::GfxSheetWindowWorld::kSpecialWorld, 0xF7, lw_pc);
+  cursor = StoreWindowCompressedSheet(fixture.bytes,
+                                      zelda3::GfxSheetWindowWorld::kDarkWorld,
+                                      0xF7, cursor, dw_init);
+  cursor = StoreWindowCompressedSheet(fixture.bytes,
+                                      zelda3::GfxSheetWindowWorld::kDungeon,
+                                      0xF7, cursor, dungeon_init);
+  ASSERT_LT(cursor, 0x370000u);
+
+  Rom rom = LoadTestRom(fixture.bytes);
+  auto policy = PolicyWithFreeSpace();
+
+  // Overwriting LW 0xF7 with larger incompressible data must relocate rather
+  // than corrupting aliased Special 0xF7.
+  const auto lw_edit = IncompressibleSheet(0x4101);
+  auto lw_write = zelda3::WriteGfxSheetForWorld(
+      rom, 0xF7, zelda3::GfxSheetWindowWorld::kLightWorld, lw_edit, policy);
+  ASSERT_TRUE(lw_write.ok()) << lw_write.status();
+  EXPECT_EQ(lw_write->placement, GfxSheetPlacement::kRelocated);
+
+  // Overwriting DW 0xF7 must leave LW, Special, Dungeon, and global rows untouched.
+  const auto dw_edit = IncompressibleSheet(0x4202);
+  auto dw_write = zelda3::WriteGfxSheetForWorld(
+      rom, 0xF7, zelda3::GfxSheetWindowWorld::kDarkWorld, dw_edit, policy);
+  ASSERT_TRUE(dw_write.ok()) << dw_write.status();
+
+  const auto temp_rom = UniqueTempPath("window_4worlds_roundtrip", ".sfc");
+  ASSERT_TRUE(
+      rom.SaveToFile(Rom::SaveSettings{.filename = temp_rom.string()}).ok());
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(temp_rom.string()).ok());
+  std::filesystem::remove(temp_rom);
+
+  const auto win = zelda3::ResolveGfxSheetWindowLayout(reopened);
+  ASSERT_TRUE(win.ok() && win->has_value());
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(
+                reopened, 0xF7, zelda3::GfxSheetWindowWorld::kLightWorld),
+            lw_edit);
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(
+                reopened, 0xF7, zelda3::GfxSheetWindowWorld::kDarkWorld),
+            dw_edit);
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(
+                reopened, 0xF7, zelda3::GfxSheetWindowWorld::kSpecialWorld),
+            lw_init);
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(
+                reopened, 0xF7, zelda3::GfxSheetWindowWorld::kDungeon),
+            dungeon_init);
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(reopened, 0x10, std::nullopt),
+            fixture.sheets.at(0x10));
+}
+
 }  // namespace
 }  // namespace yaze::test

@@ -13,6 +13,7 @@
 #include "rom/hm_support.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/water_fill_zone.h"
+#include "zelda3/gfx_sheet_storage.h"
 
 namespace yaze::cli {
 
@@ -534,6 +535,86 @@ absl::Status RomDoctorCommandHandler::Execute(
     } else if (verbose) {
       formatter.AddField("water_fill_zone_count",
                          static_cast<int>(zones_or.value().size()));
+    }
+  }
+
+  // 7. Validate OOSG v1 per-world $DF-$FE 3BPP sheet window header and slots.
+  {
+    auto window_or = yaze::zelda3::ResolveGfxSheetWindowLayout(*rom);
+    if (!window_or.ok()) {
+      formatter.AddField("gfx_sheet_window_present", true);
+      formatter.AddField("gfx_sheet_window_valid", false);
+      DiagnosticFinding finding;
+      finding.id = "gfx_sheet_window_invalid";
+      finding.severity = DiagnosticSeverity::kError;
+      finding.message =
+          absl::StrFormat("Graphics sheet window parse failed: %s",
+                          window_or.status().message());
+      finding.location = "$0F:FED0 (0x07FED0)";
+      finding.suggested_action =
+          "Rebuild or restore the ROM's OOSG header and $6D:8000 / $23:FD00 "
+          "graphics sheet tables.";
+      finding.fixable = false;
+      report.AddFinding(finding);
+    } else if (window_or->has_value()) {
+      const auto& win = **window_or;
+      formatter.AddField("gfx_sheet_window_present", true);
+      int active_slots = 0;
+      int slot_errors = 0;
+      for (uint8_t w = 0; w < win.world_count; ++w) {
+        const auto world = static_cast<yaze::zelda3::GfxSheetWindowWorld>(w);
+        for (uint16_t s = 0; s < win.window_count; ++s) {
+          const uint16_t sheet = static_cast<uint16_t>(win.window_base + s);
+          auto ext =
+              yaze::zelda3::ReadGfxSheetExtentForWorld(*rom, sheet, win, world);
+          if (ext.status().code() == absl::StatusCode::kNotFound) {
+            continue;
+          }
+          if (!ext.ok()) {
+            ++slot_errors;
+            DiagnosticFinding finding;
+            finding.id = "gfx_sheet_window_slot_invalid";
+            finding.severity = DiagnosticSeverity::kError;
+            finding.message = absl::StrFormat(
+                "Per-world window slot invalid (%.*s sheet 0x%02X): %s",
+                static_cast<int>(
+                    yaze::zelda3::GfxSheetWindowWorldName(world).size()),
+                yaze::zelda3::GfxSheetWindowWorldName(world).data(), sheet,
+                ext.status().message());
+            finding.location =
+                absl::StrFormat("$6D:8000 (world=%u, sheet=0x%02X)", w, sheet);
+            finding.fixable = false;
+            report.AddFinding(finding);
+            continue;
+          }
+          if (ext->decoded_size != yaze::zelda3::kGfxSheet3bppBytes) {
+            ++slot_errors;
+            DiagnosticFinding finding;
+            finding.id = "gfx_sheet_window_slot_invalid";
+            finding.severity = DiagnosticSeverity::kError;
+            finding.message = absl::StrFormat(
+                "Per-world window sheet 0x%02X (%.*s) decodes to 0x%zX bytes "
+                "(expected 0x%zX)",
+                sheet,
+                static_cast<int>(
+                    yaze::zelda3::GfxSheetWindowWorldName(world).size()),
+                yaze::zelda3::GfxSheetWindowWorldName(world).data(),
+                ext->decoded_size, yaze::zelda3::kGfxSheet3bppBytes);
+            finding.location =
+                absl::StrFormat("$6D:8000 (world=%u, sheet=0x%02X)", w, sheet);
+            finding.fixable = false;
+            report.AddFinding(finding);
+            continue;
+          }
+          ++active_slots;
+        }
+      }
+      formatter.AddField("gfx_sheet_window_valid", slot_errors == 0);
+      if (verbose) {
+        formatter.AddField("gfx_sheet_window_active_slots", active_slots);
+      }
+    } else if (verbose) {
+      formatter.AddField("gfx_sheet_window_present", false);
     }
   }
 

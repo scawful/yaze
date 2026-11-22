@@ -1,6 +1,8 @@
 #ifndef YAZE_CORE_GFX_SHEET_POLICY_ADAPTER_H_
 #define YAZE_CORE_GFX_SHEET_POLICY_ADAPTER_H_
 
+#include <optional>
+
 #include "absl/status/statusor.h"
 #include "core/compiled_build_receipt.h"
 #include "core/hack_manifest.h"
@@ -53,6 +55,12 @@ absl::StatusOr<zelda3::GfxSheetWritePolicy> BuildGfxSheetWritePolicy(
 // project yields empty options.
 zelda3::GfxSheetInventoryOptions BuildGfxSheetInventoryOptions(
     const project::YazeProject* project);
+
+// Same as above, also merging per-world reserved sheets from
+// `hack_manifest.graphics_sheet_window()` when `world` is specified.
+zelda3::GfxSheetInventoryOptions BuildGfxSheetInventoryOptions(
+    const project::YazeProject* project,
+    std::optional<zelda3::GfxSheetWindowWorld> world);
 
 }  // namespace yaze::core
 

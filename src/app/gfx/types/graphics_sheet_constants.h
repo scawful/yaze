@@ -9,6 +9,10 @@ namespace yaze::gfx {
 // always the default-sheet sentinel, never a stored graphics sheet.
 inline constexpr size_t kLegacyGraphicsSheetCount = 0xDF;
 inline constexpr size_t kGraphicsSheetCapacity = 0xFF;
+inline constexpr size_t kGraphicsSheetWindowBase = kLegacyGraphicsSheetCount;
+inline constexpr size_t kGraphicsSheetWindowSlotCount =
+    kGraphicsSheetCapacity - kLegacyGraphicsSheetCount;
+inline constexpr size_t kGraphicsSheetWindowWorldCount = 4;
 
 }  // namespace yaze::gfx
 

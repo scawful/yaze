@@ -890,5 +890,96 @@ INSTANTIATE_TEST_SUITE_P(OracleAndVanilla, RoomSheetPaletteRomTest,
                          ::testing::Values("YAZE_TEST_ROM_OOS",
                                            "YAZE_TEST_ROM_VANILLA"));
 
+TEST(GfxSheetPngCommandTest,
+     PerWorldWindowExportAndImportIsolateWorldsAndFailClosed) {
+  // 1. Non-OOSG ROM rejects --world and 0xDF+ sheets.
+  {
+    auto non_window = BuildGfxSheetTestRom();
+    non_window.bytes[0x7FD9] = 0x01;
+    Rom plain_rom;
+    ASSERT_TRUE(plain_rom.LoadFromData(non_window.bytes).ok());
+    cli::GfxExportCommandHandler exporter;
+    absl::Status status;
+    RunCommand(exporter,
+               {"--sheet=0xF7", "--world=dw",
+                "--png=" + UniqueTempPath("no_win", ".png").string()},
+               plain_rom, &status);
+    EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+  }
+
+  // 2. OOSG ROM exports and imports DW sheet 0xF7 without altering LW sheet 0xF7.
+  auto fixture = BuildWindowGfxSheetTestRom();
+  const auto lw_orig = MakeTestSheetContents(0x701, zelda3::kGfxSheet3bppBytes);
+  auto dw_orig = MakeTestSheetContents(0x702, zelda3::kGfxSheet3bppBytes);
+  // Seed block 0 with incompressible noise so clearing/painting block 0
+  // compresses smaller and fits cleanly in place without needing relocation.
+  for (int tile : zelda3::GfxSheetBlockTiles(0)) {
+    for (int i = 0; i < 24; ++i) {
+      dw_orig[static_cast<size_t>(tile) * 24u + i] =
+          static_cast<uint8_t>((tile * 53 + i * 97 + 19) & 0xFFu);
+    }
+  }
+  uint32_t cursor = 0x369000u;
+  cursor = StoreWindowCompressedSheet(fixture.bytes,
+                                      zelda3::GfxSheetWindowWorld::kLightWorld,
+                                      0xF7, cursor, lw_orig);
+  StoreWindowCompressedSheet(fixture.bytes,
+                             zelda3::GfxSheetWindowWorld::kDarkWorld, 0xF7,
+                             cursor, dw_orig);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+
+  const auto png_path = UniqueTempPath("win_dw_f7", ".png");
+  const auto out_rom_path = UniqueTempPath("win_dw_f7_out", ".sfc");
+  cli::GfxExportCommandHandler exporter;
+  const auto exported = RunCommand(
+      exporter, {"--sheet=0xF7", "--world=dw", "--png=" + png_path.string()},
+      rom);
+  EXPECT_EQ(exported.value("world", ""), "dw");
+
+  auto png_bytes = util::ReadBinaryFile(png_path.string());
+  ASSERT_TRUE(png_bytes.ok());
+  auto image = Decode(*png_bytes);
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < 16; ++x) {
+      image.indices[y * 128 + x] = 5;
+    }
+  }
+  std::vector<std::array<uint8_t, 4>> pal(8, {0, 0, 0, 255});
+  ASSERT_TRUE(
+      util::WriteBinaryFile(png_path.string(),
+                            *util::EncodeIndexedPng(image.width, image.height,
+                                                    image.indices, pal))
+          .ok());
+
+  cli::GfxImportCommandHandler importer;
+  // Missing --world on 0xF7 fails closed.
+  {
+    absl::Status missing_world;
+    RunCommand(importer,
+               {"--sheet=0xF7", "--png=" + png_path.string(), "--dry-run"}, rom,
+               &missing_world);
+    EXPECT_EQ(missing_world.code(), absl::StatusCode::kInvalidArgument);
+  }
+  const auto import_res =
+      RunCommand(importer,
+                 {"--sheet=0xF7", "--world=dw", "--png=" + png_path.string(),
+                  "--write", "--out=" + out_rom_path.string()},
+                 rom);
+  EXPECT_EQ(import_res.value("world", ""), "dw");
+  EXPECT_EQ(import_res.value("write_status", ""), "ok");
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(out_rom_path.string()).ok());
+  std::filesystem::remove(png_path);
+  std::filesystem::remove(out_rom_path);
+  EXPECT_EQ(*zelda3::ReadGfxSheetDataForWorld(
+                reopened, 0xF7, zelda3::GfxSheetWindowWorld::kLightWorld),
+            lw_orig);
+  EXPECT_NE(*zelda3::ReadGfxSheetDataForWorld(
+                reopened, 0xF7, zelda3::GfxSheetWindowWorld::kDarkWorld),
+            dw_orig);
+}
+
 }  // namespace
 }  // namespace yaze::test

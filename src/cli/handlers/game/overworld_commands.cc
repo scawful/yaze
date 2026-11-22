@@ -757,8 +757,10 @@ absl::Status ImportNativeSourcePages(
       // stored row. That row is still written, so it must name real sheets
       // too ($FF means "world default").
       const auto& stored = desired.pages[map].graphics;
+      const auto window_world = zelda3::WindowWorldForOverworldMap(map);
       for (size_t slot = 0; slot < stored.size(); ++slot) {
-        if (stored[slot] != 0xFF && !game_data->HasGraphicsSheet(stored[slot]))
+        if (stored[slot] != 0xFF &&
+            !game_data->HasGraphicsSheetForWorld(stored[slot], window_world))
           return absl::OutOfRangeError(absl::StrFormat(
               "A stored native graphics sheet is unavailable: page $%02X "
               "slot %d sheet $%02X is in neither the ROM table nor the bound "

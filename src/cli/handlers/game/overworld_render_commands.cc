@@ -437,15 +437,18 @@ absl::Status LoadNativeSourceGameData(Rom& rom,
 absl::Status CheckNativeResolvedSheets(const zelda3::OverworldMap& resolved,
                                        const zelda3::GameData& game_data,
                                        int map_id, int state) {
+  const auto window_world = zelda3::WindowWorldForOverworldMap(map_id);
   for (int slot = 0; slot < 16; ++slot) {
-    if (!game_data.HasGraphicsSheet(resolved.static_graphics(slot)))
+    if (!game_data.HasGraphicsSheetForWorld(resolved.static_graphics(slot),
+                                            window_world))
       return absl::OutOfRangeError(absl::StrFormat(
           "A resolved native graphics sheet is unavailable: map $%02X "
           "phase %d sheet $%02X is in neither the ROM table nor the bound "
           "graphics source",
           map_id, state, resolved.static_graphics(slot)));
   }
-  if (!game_data.HasGraphicsSheet(resolved.animated_sheet()))
+  if (!game_data.HasGraphicsSheetForWorld(resolved.animated_sheet(),
+                                          window_world))
     return absl::OutOfRangeError(
         "A resolved native animation sheet is unavailable");
   return absl::OkStatus();
@@ -1203,6 +1206,15 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
     formatter.AddField("graphics_preview_manifest", graphics_preview.manifest);
   }
   formatter.AddField("graphics_preview_applied", result.graphics_preview);
+  if (game_data.gfx_sheet_window.has_value()) {
+    const auto window_world =
+        zelda3::WindowWorldForOverworldMap(result.parent_screen);
+    formatter.AddField(
+        "graphics_window_world",
+        window_world.has_value()
+            ? std::string(zelda3::GfxSheetWindowWorldName(*window_world))
+            : std::string("global"));
+  }
   formatter.BeginArray("screens");
   for (int s : result.screens)
     formatter.AddArrayItem(absl::StrFormat("0x%02X", s));

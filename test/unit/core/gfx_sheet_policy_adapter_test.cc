@@ -360,5 +360,68 @@ TEST(GfxSheetPolicyAdapterTest, ProjectGraphicsSheetsRoundTripAndMerge) {
   EXPECT_EQ(options.reserved_sheets, (std::set<uint16_t>{0x7B, 0x7C}));
 }
 
+TEST(GfxSheetPolicyAdapterTest,
+     WindowedManifestBuildsPerWorldPolicyAndProtectsWorldClaims) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(MakeLayoutRomBytes()).ok());
+  HackManifest manifest;
+  const std::string json = R"json({
+    "manifest_version": 3,
+    "graphics_sheet_regions": {
+      "allocation_regions": [{"start": "0x1C8000", "end": "0x1D8000"}],
+      "reserved_sheets": ["0x7B"],
+      "pointer_layout": {
+        "bank_pc": "0x11FD00", "high_pc": "0x11FE00", "low_pc": "0x11FF00",
+        "physical_table_rows": 256, "usable_sheet_count": 255, "default_sheet_id": 255,
+        "rom_sha1": ")json" +
+                           util::ComputeSha1Hex(rom.data(), rom.size()) +
+                           R"json(",
+        "rom_role": "compiled",
+        "source_path": "Data/graphics/source_sprite_sheets.json",
+        "source_sha1": "0123456789abcdef0123456789abcdef01234567"
+      }
+    },
+    "graphics_sheet_window": {
+      "schema_version": 1,
+      "header_magic": "OOSG",
+      "header_version": 1,
+      "header_snes": "0x0FFED0",
+      "header_pc": "0x07FED0",
+      "header_size": 32,
+      "window_base": "0xDF",
+      "window_count": 32,
+      "default_sheet_id": "0xFF",
+      "world_count": 4,
+      "plane_stride": 128,
+      "window_tables_snes": "0x6D8000",
+      "window_tables_pc": "0x368000",
+      "window_tables_size": 384,
+      "layout": "plane_soa",
+      "worlds": [
+        {"id": 0, "name": "LW", "selector": "w0", "reserved_sheets": ["0xDF"]},
+        {"id": 1, "name": "DW", "selector": "w1", "reserved_sheets": ["0xF7", "0xF8"]},
+        {"id": 2, "name": "Special", "selector": "w2", "reserved_sheets": ["0xE4"]},
+        {"id": 3, "name": "Dungeon", "selector": "w3", "reserved_sheets": ["0xE0"]}
+      ]
+    }
+  })json";
+  ASSERT_TRUE(manifest.LoadFromString(json).ok())
+      << manifest.LoadFromString(json);
+  auto policy = BuildGfxSheetWritePolicy(manifest);
+  ASSERT_TRUE(policy.ok()) << policy.status();
+  EXPECT_TRUE(policy->has_world_reserved_sheets);
+  EXPECT_EQ(policy->world_reserved_sheets[0], (std::set<uint16_t>{0xDF}));
+  EXPECT_EQ(policy->world_reserved_sheets[1], (std::set<uint16_t>{0xF7, 0xF8}));
+  EXPECT_EQ(policy->world_reserved_sheets[2], (std::set<uint16_t>{0xE4}));
+  EXPECT_EQ(policy->world_reserved_sheets[3], (std::set<uint16_t>{0xE0}));
+  EXPECT_EQ(policy->reserved_sheets, (std::set<uint16_t>{0x7B}));
+
+  project::YazeProject project;
+  project.hack_manifest = std::move(manifest);
+  const auto dw_inv = BuildGfxSheetInventoryOptions(
+      &project, zelda3::GfxSheetWindowWorld::kDarkWorld);
+  EXPECT_EQ(dw_inv.reserved_sheets, (std::set<uint16_t>{0x7B, 0xF7, 0xF8}));
+}
+
 }  // namespace
 }  // namespace yaze::core

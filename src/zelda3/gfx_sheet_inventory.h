@@ -102,15 +102,21 @@ struct GfxSheetInventoryOptions {
   std::map<uint16_t, std::vector<uint16_t>> reserved_blocks;
   // Names per spriteset value, for example from Oracle's Spritesets sheet.
   std::map<uint8_t, std::set<std::string>> sprite_value_labels;
+  // When set and the ROM provides a $0F:FED0 per-world $DF..$FE window,
+  // inventory entries 0xDF..0xFE read that world's window rows and area/room
+  // usage filters to that world.
+  std::optional<GfxSheetWindowWorld> window_world;
 };
 
 struct GfxSheetInventory {
-  std::vector<GfxSheetInventoryEntry> sheets;  // kGfxSheetCount entries
+  std::vector<GfxSheetInventoryEntry> sheets;
   std::vector<std::array<uint8_t, 4>> spritesets;
   std::vector<std::array<uint8_t, 8>> main_blocksets;
   std::vector<std::array<uint8_t, 4>> room_blocksets;
   std::map<int, OverworldAreaGfxInfo> overworld_areas;
   std::map<int, RoomGfxInfo> rooms;
+  bool has_window = false;
+  std::optional<GfxSheetWindowWorld> window_world;
 };
 
 /// Reads the sheet pointer tables and group tables and joins usage from the

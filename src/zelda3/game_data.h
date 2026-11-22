@@ -1,6 +1,7 @@
 #ifndef YAZE_ZELDA3_GAME_DATA_H
 #define YAZE_ZELDA3_GAME_DATA_H
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -10,6 +11,7 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/types/span.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/types/graphics_sheet_constants.h"
 #include "app/gfx/types/snes_palette.h"
@@ -161,6 +163,91 @@ struct GameData : GraphicsSheetStoreHolder {
            unclaimed_gfx_sheets.contains(static_cast<uint16_t>(sheet));
   }
 
+  // Present when the loaded ROM contains a valid 32-byte per-world $DF..$FE
+  // sheet window header at $0F:FED0 (PC 0x07FED0).
+  std::optional<GfxSheetWindowLayout> gfx_sheet_window;
+  std::array<std::vector<uint8_t>, kGfxSheetWindowMaxWorlds>
+      window_graphics_buffers;
+  std::array<std::array<bool, kGfxSheetWindowDefaultCount>,
+             kGfxSheetWindowMaxWorlds>
+      window_unclaimed_sheets{};
+  std::array<std::array<uint64_t, kGfxSheetWindowDefaultCount>,
+             kGfxSheetWindowMaxWorlds>
+      window_sheet_revisions{};
+
+  bool IsUnclaimedGraphicsSheetForWorld(
+      size_t sheet, std::optional<GfxSheetWindowWorld> world) const {
+    if (world.has_value() && gfx_sheet_window.has_value() && sheet <= 0xFFFFu &&
+        gfx_sheet_window->ContainsSheet(static_cast<uint16_t>(sheet))) {
+      const size_t slot = sheet - gfx_sheet_window->window_base;
+      const size_t w = static_cast<size_t>(*world);
+      if (w < window_unclaimed_sheets.size() &&
+          slot < window_unclaimed_sheets[w].size()) {
+        return window_unclaimed_sheets[w][slot];
+      }
+    }
+    return IsUnclaimedGraphicsSheet(sheet);
+  }
+
+  absl::Span<const uint8_t> GraphicsSheetPixels(
+      uint16_t sheet,
+      std::optional<GfxSheetWindowWorld> world = std::nullopt) const {
+    if (world.has_value() && gfx_sheet_window.has_value() &&
+        gfx_sheet_window->ContainsSheet(sheet)) {
+      const size_t w = static_cast<size_t>(*world);
+      const size_t slot = sheet - gfx_sheet_window->window_base;
+      const size_t offset = slot * 0x1000u;
+      if (w < window_graphics_buffers.size() &&
+          offset + 0x1000u <= window_graphics_buffers[w].size()) {
+        return absl::MakeConstSpan(window_graphics_buffers[w].data() + offset,
+                                   0x1000u);
+      }
+    }
+    const size_t offset = static_cast<size_t>(sheet) * 0x1000u;
+    if (offset + 0x1000u <= graphics_buffer.size()) {
+      return absl::MakeConstSpan(graphics_buffer.data() + offset, 0x1000u);
+    }
+    return {};
+  }
+
+  uint64_t GraphicsSheetRevision(
+      uint16_t sheet,
+      std::optional<GfxSheetWindowWorld> world = std::nullopt) const {
+    if (world.has_value() && gfx_sheet_window.has_value() &&
+        gfx_sheet_window->ContainsSheet(sheet)) {
+      const size_t w = static_cast<size_t>(*world);
+      const size_t slot = sheet - gfx_sheet_window->window_base;
+      if (w < window_sheet_revisions.size() &&
+          slot < window_sheet_revisions[w].size()) {
+        return window_sheet_revisions[w][slot];
+      }
+    }
+    return sheet_store.Revision(sheet);
+  }
+
+  void SetWindowSheetPixels(GfxSheetWindowWorld world, uint16_t sheet,
+                            absl::Span<const uint8_t> pixels) {
+    if (!gfx_sheet_window.has_value() ||
+        !gfx_sheet_window->ContainsSheet(sheet) || pixels.size() != 0x1000u) {
+      return;
+    }
+    const size_t w = static_cast<size_t>(world);
+    const size_t slot = sheet - gfx_sheet_window->window_base;
+    if (w >= window_graphics_buffers.size() ||
+        slot >= kGfxSheetWindowDefaultCount) {
+      return;
+    }
+    if (window_graphics_buffers[w].size() <
+        gfx_sheet_window->window_count * 0x1000u) {
+      window_graphics_buffers[w].resize(
+          gfx_sheet_window->window_count * 0x1000u, 0);
+    }
+    std::copy_n(pixels.begin(), 0x1000u,
+                window_graphics_buffers[w].begin() + slot * 0x1000u);
+    window_unclaimed_sheets[w][slot] = false;
+    ++window_sheet_revisions[w][slot];
+  }
+
   // Diagnostics
   GraphicsLoadDiagnostics diagnostics;
 
@@ -183,11 +270,29 @@ struct GameData : GraphicsSheetStoreHolder {
            (sheet + 1) * 0x1000 <= graphics_buffer.size();
   }
 
+  bool HasGraphicsSheetForWorld(
+      size_t sheet, std::optional<GfxSheetWindowWorld> world) const {
+    if (world.has_value() && gfx_sheet_window.has_value() && sheet <= 0xFFFFu &&
+        gfx_sheet_window->ContainsSheet(static_cast<uint16_t>(sheet))) {
+      const size_t w = static_cast<size_t>(*world);
+      const size_t slot = sheet - gfx_sheet_window->window_base;
+      return w < window_graphics_buffers.size() &&
+             (slot + 1) * 0x1000u <= window_graphics_buffers[w].size();
+    }
+    return HasGraphicsSheet(sheet);
+  }
+
   void Clear() {
     gfx_groups_loaded = false;
     gfx_main_group_address = 0;
     gfx_sheet_table = GfxSheetPointerTable();
     unclaimed_gfx_sheets.clear();
+    gfx_sheet_window.reset();
+    for (auto& buf : window_graphics_buffers) {
+      buf.clear();
+    }
+    window_unclaimed_sheets = {};
+    window_sheet_revisions = {};
     room_default_entrances.clear();
     sheet_store.Clear();
     for (auto& sheet : raw_gfx_sheets)

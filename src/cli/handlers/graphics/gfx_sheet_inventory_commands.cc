@@ -12,6 +12,7 @@
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/strip.h"
+#include "app/gfx/types/graphics_sheet_constants.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/project.h"
 #include "nlohmann/json.hpp"
@@ -42,10 +43,10 @@ absl::StatusOr<std::set<uint16_t>> ParseSheetList(const std::string& value,
     uint32_t sheet = 0;
     const bool ok = hex ? yaze::util::ParseHexString(part, &sheet)
                         : absl::SimpleAtoi(part, &sheet);
-    if (!ok || sheet >= zelda3::kGfxSheetCount) {
+    if (!ok || sheet >= gfx::kGraphicsSheetCapacity) {
       return absl::InvalidArgumentError(
           absl::StrFormat("--%s: '%s' is not a sheet id (0-%zu)", flag,
-                          std::string(part), zelda3::kGfxSheetCount - 1));
+                          std::string(part), gfx::kGraphicsSheetCapacity - 1));
     }
     sheets.insert(static_cast<uint16_t>(sheet));
   }
@@ -66,8 +67,14 @@ absl::Status GfxSheetInventoryCommandHandler::Execute(
         "$7FD9 = 0); gfx-sheet-inventory supports US-table ROMs only");
   }
 
+  std::optional<zelda3::GfxSheetWindowWorld> world;
+  if (auto world_arg = parser.GetString("world"); world_arg.has_value()) {
+    ASSIGN_OR_RETURN(world, zelda3::ParseGfxSheetWindowWorld(*world_arg));
+  }
+
   zelda3::GfxSheetInventoryOptions options =
-      core::BuildGfxSheetInventoryOptions(project_);
+      core::BuildGfxSheetInventoryOptions(project_, world);
+  options.window_world = world;
   if (auto reserved = parser.GetString("reserved"); reserved.has_value()) {
     ASSIGN_OR_RETURN(auto sheets, ParseSheetList(*reserved, "reserved"));
     options.reserved_sheets.insert(sheets.begin(), sheets.end());

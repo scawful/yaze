@@ -252,5 +252,45 @@ TEST(GfxSheetInventoryRomTest, AreaCollectorMatchesTheBuiltOverworld) {
   }
 }
 
+TEST(GfxSheetInventoryTest, WindowedRomInventoryReportsWorldSpecificSheets) {
+  auto fixture = BuildWindowGfxSheetTestRom();
+  const auto dw_art = MakeTestSheetContents(0x5F7, zelda3::kGfxSheet3bppBytes);
+  const auto lw_art = MakeTestSheetContents(0x6F7, zelda3::kGfxSheet3bppBytes);
+  uint32_t cursor = 0x369000u;
+  cursor = StoreWindowCompressedSheet(fixture.bytes,
+                                      zelda3::GfxSheetWindowWorld::kDarkWorld,
+                                      0xF7, cursor, dw_art);
+  StoreWindowCompressedSheet(fixture.bytes,
+                             zelda3::GfxSheetWindowWorld::kLightWorld, 0xF7,
+                             cursor, lw_art);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+
+  zelda3::GfxSheetInventoryOptions dw_opts;
+  dw_opts.window_world = zelda3::GfxSheetWindowWorld::kDarkWorld;
+  dw_opts.reserved_sheets = {0xF7};
+  auto inv = zelda3::BuildGfxSheetInventory(rom, {}, {}, dw_opts);
+  ASSERT_TRUE(inv.ok()) << inv.status();
+  EXPECT_TRUE(inv->has_window);
+  EXPECT_EQ(inv->sheets.size(), 255u);
+  EXPECT_TRUE(inv->sheets[0xF7].reserved);
+  EXPECT_TRUE(inv->sheets[0xF7].has_block_stats);
+
+  const auto json = zelda3::GfxSheetInventoryToJson(*inv);
+  EXPECT_TRUE(json.value("window_present", false));
+  EXPECT_EQ(json.value("window_world", ""), "dw");
+
+  // Unclaimed DW slot (0xE0) reports unclaimed error, not crash.
+  EXPECT_FALSE(inv->sheets[0xE0].has_block_stats);
+  EXPECT_FALSE(inv->sheets[0xE0].error.empty());
+
+  // CLI gfx-sheet-inventory --world=dw works end to end.
+  cli::GfxSheetInventoryCommandHandler cmd;
+  std::string out;
+  ASSERT_TRUE(cmd.Run({"--world=dw", "--format=json"}, &rom, &out).ok());
+  EXPECT_NE(out.find("\"window_world\": \"dw\""), std::string::npos) << out;
+}
+
 }  // namespace
 }  // namespace yaze::test

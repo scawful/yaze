@@ -7,6 +7,7 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "app/gfx/types/graphics_sheet_constants.h"
 #include "app/gfx/types/snes_tile.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
@@ -394,15 +395,25 @@ std::vector<RoomBackgroundSet> ResolveAllRoomBackgroundSets(
 
 absl::StatusOr<std::vector<uint8_t>> ExportRoomBackgroundPng(
     const Rom& rom, const RoomBackgroundSet& set, const SheetPalette& palette) {
+  ASSIGN_OR_RETURN(const auto window, ResolveGfxSheetWindowLayout(rom));
+  const size_t max_sheet =
+      window.has_value() ? gfx::kGraphicsSheetCapacity : kGfxSheetCount;
   constexpr int kHeight = kSheetHeight * 8;
   std::vector<uint8_t> indices(static_cast<size_t>(kSheetWidth) * kHeight, 0);
   for (int slot = 0; slot < 8; ++slot) {
     const uint16_t sheet = set.sheets[slot];
-    if (sheet >= kGfxSheetCount ||
+    if (sheet >= max_sheet ||
         GetGfxSheetStorageKind(sheet) == GfxSheetStorageKind::kCompressed2bpp) {
       continue;
     }
-    ASSIGN_OR_RETURN(const auto data, ReadGfxSheetData(rom, sheet));
+    std::vector<uint8_t> data;
+    if (window.has_value()) {
+      ASSIGN_OR_RETURN(data,
+                       ReadGfxSheetDataForWorld(rom, sheet, *window,
+                                                GfxSheetWindowWorld::kDungeon));
+    } else {
+      ASSIGN_OR_RETURN(data, ReadGfxSheetData(rom, sheet));
+    }
     const auto pixels = gfx::SnesTo8bppSheet(data, 3);
     for (int y = 0; y < kSheetHeight; ++y) {
       for (int x = 0; x < kSheetWidth; ++x) {
@@ -427,6 +438,9 @@ absl::StatusOr<std::vector<RoomSheetImport>> ImportRoomBackgroundPng(
         "A room background PNG is 128x256 (8 stacked sheets); got %dx%d",
         png.width, png.height));
   }
+  ASSIGN_OR_RETURN(const auto window, ResolveGfxSheetWindowLayout(rom));
+  const size_t max_sheet =
+      window.has_value() ? gfx::kGraphicsSheetCapacity : kGfxSheetCount;
   std::vector<RoomSheetImport> imports;
   std::map<uint16_t, std::pair<int, std::vector<uint8_t>>> seen;
   for (int slot = 0; slot < 8; ++slot) {
@@ -448,11 +462,17 @@ absl::StatusOr<std::vector<RoomSheetImport>> ImportRoomBackgroundPng(
     }
 
     const bool writable =
-        sheet < kGfxSheetCount &&
+        sheet < max_sheet &&
         GetGfxSheetStorageKind(sheet) != GfxSheetStorageKind::kCompressed2bpp;
     std::vector<uint8_t> current(kGfxSheet3bppBytes, 0);
     if (writable) {
-      ASSIGN_OR_RETURN(current, ReadGfxSheetData(rom, sheet));
+      if (window.has_value()) {
+        ASSIGN_OR_RETURN(
+            current, ReadGfxSheetDataForWorld(rom, sheet, *window,
+                                              GfxSheetWindowWorld::kDungeon));
+      } else {
+        ASSIGN_OR_RETURN(current, ReadGfxSheetData(rom, sheet));
+      }
     }
     auto result = ImportSheetBlocksPng(current, band, 0, palette);
     if (!result.ok()) {
