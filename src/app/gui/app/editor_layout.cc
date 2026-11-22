@@ -427,8 +427,12 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
       if (*native_placement->dock_id == 0) {
         const auto* main = ImGui::GetMainViewport();
         const float offset = 36.0f + 70.0f * native_placement->cascade_slot;
-        const ImVec2 size(std::min(default_size_.x, main->WorkSize.x * 0.85f),
-                          std::min(default_size_.y, main->WorkSize.y * 0.85f));
+        // An editor canvas without a size preference needs a useful viewport
+        // on first detach, rather than the generic compact panel size.
+        const ImVec2 preferred =
+            default_size_set_ ? default_size_ : ImVec2(880.0f, 640.0f);
+        const ImVec2 size(std::min(preferred.x, main->WorkSize.x * 0.85f),
+                          std::min(preferred.y, main->WorkSize.y * 0.85f));
         ImGui::SetNextWindowPos(main->WorkPos + ImVec2(offset, offset),
                                 ImGuiCond_Always);
         ImGui::SetNextWindowSize(size, ImGuiCond_Always);

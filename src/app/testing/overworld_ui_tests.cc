@@ -4940,9 +4940,9 @@ static void RegisterNativeWorkspaceProposalTest(ImGuiTestEngine* engine) {
         manager->GetCurrentSessionId(), OverworldPanelIds::kLiveProposals);
     ctx->SetRef(name.c_str());
     IM_CHECK(ctx->GetWindowByRef("") != nullptr);
-    ctx->ItemClick("Diff");
+    ctx->ItemNavActivate("Diff");
     IM_CHECK(inbox.view == LiveProposalView::kDiff);
-    ctx->ItemClick(ICON_MD_CLOSE " Reject");
+    ctx->ItemNavActivate(ICON_MD_CLOSE " Reject");
     IM_CHECK(inbox.Selected() &&
              inbox.Selected()->decision == LiveProposalDecision::kRejected);
     IM_CHECK(!rom->dirty());
@@ -5050,7 +5050,7 @@ static void RegisterNativeWorkspaceRoomTest(ImGuiTestEngine* engine) {
     IM_CHECK(room.floor1() == edited &&
              dungeon->CurrentRoomHasPendingChanges());
     ctx->SetRef(preview->Name);
-    ctx->ItemClick(ICON_MD_REFRESH " Reload");
+    ctx->ItemNavActivate(ICON_MD_REFRESH " Reload");
     IM_CHECK(dungeon->proposal_review_path() == path);
     IM_CHECK(room.floor1() == edited &&
              dungeon->CurrentRoomHasPendingChanges());

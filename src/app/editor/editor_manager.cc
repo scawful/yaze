@@ -3591,14 +3591,21 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         if (!loaded.ok()) {
           fail(422, std::string(loaded.message()));
         } else if (auto* dungeon = dungeon_editor()) {
-          SwitchToEditor(EditorType::kDungeon, true);
           if (command == "dungeon.select") {
+            SwitchToEditor(EditorType::kDungeon, true);
             dungeon->add_room(room);
             dungeon->FocusRoom(room);
             if (dungeon->current_room_id() != room) {
               fail(422, "Dungeon room selection did not complete");
             }
           } else {
+            const auto views = GetProjectViews();
+            const bool room_is_detached =
+                std::any_of(views.begin(), views.end(), [](const auto& view) {
+                  return view.kind == "room" && view.visible && view.detached;
+                });
+            if (!room_is_detached)
+              SwitchToEditor(EditorType::kDungeon, true);
             const auto status = dungeon->LoadProposalForReview(path);
             if (!status.ok())
               fail(422, std::string(status.message()));

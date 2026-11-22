@@ -965,7 +965,8 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
       if (panel->GetEditorCategory() == browser_state_.active_category ||
           descriptor.category == browser_state_.active_category) {
         should_draw = true;
-      } else if (IsWindowPinnedImpl(active_session_, base_panel_id)) {
+      } else if (IsWindowPinnedImpl(active_session_, base_panel_id) ||
+                 session_state_.project_views.contains(prefixed_panel_id)) {
         should_draw = true;
       }
     }
@@ -1160,7 +1161,6 @@ bool WorkspaceWindowManager::OpenProjectViewWindow(
   auto& view = session_state_.project_views[key];
   view = {
       .pending_dock = dock_id, .focus = focus, .cascade_slot = cascade_slot};
-  SetWindowPinnedImpl(session_id, panel_id, true);
   return true;
 }
 
