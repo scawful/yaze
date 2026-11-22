@@ -1,0 +1,118 @@
+# Gallery Dark
+# Optional screenshot theme. Cool neutral ink, flat corners, no glow.
+# Spacing stays on the app density preset: this format has no padding keys.
+name=Gallery Dark
+description=Cool neutral dark surfaces for screenshots, with flat corners and high-contrast text
+author=YAZE Team
+version=1.0
+
+[colors]
+# Primary colors
+primary=120,170,210,255
+secondary=110,122,136,255
+accent=156,206,255,255
+background=17,19,22,255
+surface=25,28,32,255
+
+# Status colors
+error=255,138,128,255
+warning=255,205,92,255
+success=126,214,150,255
+info=140,196,255,255
+
+# Text colors
+text_primary=236,239,242,255
+text_secondary=186,194,202,255
+text_disabled=122,130,138,255
+
+# Window colors
+window_bg=17,19,22,255
+child_bg=25,28,32,255
+popup_bg=21,24,28,255
+
+# Interactive elements
+button=34,38,43,255
+button_hovered=46,51,58,255
+button_active=40,56,70,255
+frame_bg=23,26,30,255
+frame_bg_hovered=32,36,41,255
+frame_bg_active=38,44,52,255
+
+# Navigation
+header=34,38,43,255
+header_hovered=46,51,58,255
+header_active=40,56,70,255
+tab=21,24,28,255
+tab_hovered=36,40,46,255
+tab_active=28,32,37,255
+menu_bar_bg=17,19,22,255
+title_bg=14,16,18,255
+title_bg_active=30,34,39,255
+title_bg_collapsed=17,19,22,255
+
+# Borders and separators
+border=92,100,110,255
+border_shadow=0,0,0,0
+separator=92,100,110,255
+separator_hovered=130,140,152,255
+separator_active=156,206,255,255
+
+# Scrollbars
+scrollbar_bg=17,19,22,255
+scrollbar_grab=52,58,66,255
+scrollbar_grab_hovered=72,80,90,255
+scrollbar_grab_active=156,206,255,255
+
+# Resize grips
+resize_grip=236,239,242,40
+resize_grip_hovered=156,206,255,180
+resize_grip_active=156,206,255,230
+
+# Controls
+check_mark=156,206,255,255
+slider_grab=156,206,255,255
+slider_grab_active=190,220,255,255
+
+# Tables
+table_header_bg=30,34,39,255
+table_border_strong=92,100,110,255
+table_border_light=48,54,62,255
+table_row_bg=0,0,0,0
+table_row_bg_alt=255,255,255,10
+
+# Links
+text_link=156,206,255,255
+
+# Navigation and special
+input_text_cursor=236,239,242,255
+nav_cursor=156,206,255,255
+nav_windowing_highlight=156,206,255,200
+nav_windowing_dim_bg=0,0,0,150
+modal_window_dim_bg=0,0,0,160
+text_selected_bg=120,170,210,90
+drag_drop_target=156,206,255,220
+
+# Docking
+docking_preview=156,206,255,160
+docking_empty_bg=14,16,18,255
+
+# Tree lines
+tree_lines=110,120,132,200
+
+# Tab variations
+tab_dimmed=18,20,23,255
+tab_dimmed_selected=26,30,35,255
+tab_dimmed_selected_overline=156,206,255,255
+tab_selected_overline=156,206,255,255
+
+[style]
+window_rounding=2.0
+frame_rounding=2.0
+scrollbar_rounding=2.0
+grab_rounding=2.0
+tab_rounding=2.0
+window_border_size=1.0
+frame_border_size=1.0
+enable_animations=false
+enable_glow_effects=false
+animation_speed=1.0

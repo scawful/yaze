@@ -141,6 +141,54 @@ inline ImVec4 ConvertColorToImVec4(const Color& color) {
   return ImVec4(color.red, color.green, color.blue, color.alpha);
 }
 
+// sRGB relative luminance in 0..1. Used to choose a theme text token that
+// stays readable on a control fill. ImGui does not do this itself.
+inline float LinearizeSrgbChannel(float channel) {
+  channel = std::clamp(channel, 0.0f, 1.0f);
+  return channel <= 0.04045f ? channel / 12.92f
+                             : std::pow((channel + 0.055f) / 1.055f, 2.4f);
+}
+
+inline float RelativeLuminance(const ImVec4& color) {
+  return 0.2126f * LinearizeSrgbChannel(color.x) +
+         0.7152f * LinearizeSrgbChannel(color.y) +
+         0.0722f * LinearizeSrgbChannel(color.z);
+}
+
+inline float ContrastRatio(const ImVec4& a, const ImVec4& b) {
+  const float lighter = std::max(RelativeLuminance(a), RelativeLuminance(b));
+  const float darker = std::min(RelativeLuminance(a), RelativeLuminance(b));
+  return (lighter + 0.05f) / (darker + 0.05f);
+}
+
+// Blends a translucent control fill over the surface it is drawn on.
+inline ImVec4 CompositeColor(const ImVec4& foreground,
+                             const ImVec4& background) {
+  const float alpha = std::clamp(foreground.w, 0.0f, 1.0f);
+  return ImVec4(foreground.x * alpha + background.x * (1.0f - alpha),
+                foreground.y * alpha + background.y * (1.0f - alpha),
+                foreground.z * alpha + background.z * (1.0f - alpha), 1.0f);
+}
+
+// Picks the candidate theme color with the highest contrast against `fill`.
+// Alpha is forced to 1 so a translucent background token cannot fade a label.
+template <typename... Candidates>
+inline ImVec4 TextColorForFill(const ImVec4& fill,
+                               const Candidates&... candidates) {
+  ImVec4 best(1.0f, 1.0f, 1.0f, 1.0f);
+  float best_ratio = -1.0f;
+  auto consider = [&](ImVec4 candidate) {
+    candidate.w = 1.0f;
+    const float ratio = ContrastRatio(fill, candidate);
+    if (ratio > best_ratio) {
+      best_ratio = ratio;
+      best = candidate;
+    }
+  };
+  (consider(candidates), ...);
+  return best;
+}
+
 inline std::string ColorToHexString(const Color& color) {
   return absl::StrFormat("%02X%02X%02X%02X", static_cast<int>(color.red * 255),
                          static_cast<int>(color.green * 255),

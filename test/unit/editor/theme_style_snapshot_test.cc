@@ -37,6 +37,8 @@ std::vector<std::string> ShippedFileThemeNames() {
           "Dracula",
           "Forest",
           "Forest Light",
+          "Gallery Dark",
+          "Gallery Light",
           "Gruvbox",
           "Majora's Moon",
           "Maroon",

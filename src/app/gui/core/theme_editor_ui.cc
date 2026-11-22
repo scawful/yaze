@@ -7,6 +7,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "util/file_util.h"
@@ -15,6 +16,21 @@
 
 namespace yaze {
 namespace gui {
+
+namespace {
+
+// Preview fills are the theme being edited, which may not be applied yet.
+// Pick among that theme's own text and surface tokens.
+ImVec4 LabelForThemeFill(const ImVec4& fill, const Theme& theme) {
+  const ImVec4 backdrop = ConvertColorToImVec4(theme.window_bg);
+  return TextColorForFill(CompositeColor(fill, backdrop),
+                          ConvertColorToImVec4(theme.text_primary),
+                          ConvertColorToImVec4(theme.text_secondary),
+                          ConvertColorToImVec4(theme.background),
+                          ConvertColorToImVec4(theme.surface));
+}
+
+}  // namespace
 
 void ThemeManager::ShowThemeSelector(bool* p_open) {
   if (!p_open || !*p_open)
@@ -58,9 +74,12 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
     {
       std::optional<StyleColorGuard> classic_guard;
       if (is_classic_active) {
-        classic_guard.emplace(ImGuiCol_Button,
-                              ImVec4(0.36f, 0.45f, 0.36f,
-                                     1.0f));  // allttpLightGreen
+        const ImVec4 classic_fill(0.36f, 0.45f, 0.36f,
+                                  1.0f);  // allttpLightGreen
+        classic_guard.emplace(std::initializer_list<StyleColorGuard::Entry>{
+            {ImGuiCol_Button, classic_fill},
+            {ImGuiCol_Text, LabelForThemeFill(classic_fill, GetCurrentTheme())},
+        });
       }
 
       if (ImGui::Button(
@@ -98,20 +117,30 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
           (name == current_theme_name_) ||
           (IsPreviewActive() && name == editor_ui_.hovered_theme_name);
 
-      bool button_hovered = false;
+      const std::string label = absl::StrFormat(
+          "%s %s", is_current ? ICON_MD_CHECK : ICON_MD_CIRCLE, name);
+      const ImGuiStyle& style = ImGui::GetStyle();
+      constexpr float kSwatch = 20.0f;
+      const float available_width = ImGui::GetContentRegionAvail().x;
+      const float swatch_width = (kSwatch + style.ItemSpacing.x) * 3;
+      const bool show_swatches =
+          available_width >= ImGui::CalcTextSize(label.c_str()).x +
+                                 style.FramePadding.x * 2 + swatch_width;
+      const float button_width =
+          show_swatches ? available_width - swatch_width : -1.0f;
+      const float row_height = std::max(kSwatch, ImGui::GetFrameHeight());
+      bool row_hovered;
       {
         std::optional<StyleColorGuard> current_guard;
         if (is_current) {
-          current_guard.emplace(ImGuiCol_Button,
-                                ConvertColorToImVec4(theme.accent));
+          const ImVec4 accent = ConvertColorToImVec4(theme.accent);
+          current_guard.emplace(std::initializer_list<StyleColorGuard::Entry>{
+              {ImGuiCol_Button, accent},
+              {ImGuiCol_Text, LabelForThemeFill(accent, theme)},
+          });
         }
 
-        if (ImGui::Button(
-                absl::StrFormat("%s %s",
-                                is_current ? ICON_MD_CHECK : ICON_MD_CIRCLE,
-                                name.c_str())
-                    .c_str(),
-                ImVec2(-1, 40))) {
+        if (ImGui::Button(label.c_str(), ImVec2(button_width, row_height))) {
           // End preview before applying (to restore original first)
           if (IsPreviewActive()) {
             EndPreview();
@@ -120,30 +149,22 @@ void ThemeManager::ShowThemeSelector(bool* p_open) {
         }
 
         // Check hover state for live preview
-        button_hovered = ImGui::IsItemHovered();
+        row_hovered = ImGui::IsItemHovered();
       }
 
-      // Show theme preview colors
-      ImGui::SameLine();
-      ImGui::ColorButton(absl::StrFormat("##primary_%s", name.c_str()).c_str(),
-                         ConvertColorToImVec4(theme.primary),
-                         ImGuiColorEditFlags_NoTooltip, ImVec2(20, 20));
-      bool color1_hovered = ImGui::IsItemHovered();
-      ImGui::SameLine();
-      ImGui::ColorButton(
-          absl::StrFormat("##secondary_%s", name.c_str()).c_str(),
-          ConvertColorToImVec4(theme.secondary), ImGuiColorEditFlags_NoTooltip,
-          ImVec2(20, 20));
-      bool color2_hovered = ImGui::IsItemHovered();
-      ImGui::SameLine();
-      ImGui::ColorButton(absl::StrFormat("##accent_%s", name.c_str()).c_str(),
-                         ConvertColorToImVec4(theme.accent),
-                         ImGuiColorEditFlags_NoTooltip, ImVec2(20, 20));
-      bool color3_hovered = ImGui::IsItemHovered();
-
-      // If hovering any part of this theme row, show tooltip and trigger preview
-      bool row_hovered =
-          button_hovered || color1_hovered || color2_hovered || color3_hovered;
+      if (show_swatches) {
+        IdScope row_id(name.c_str());
+        const auto draw_swatch = [&](const char* id, Color color) {
+          ImGui::SameLine();
+          ImGui::ColorButton(id, ConvertColorToImVec4(color),
+                             ImGuiColorEditFlags_NoTooltip,
+                             ImVec2(kSwatch, kSwatch));
+          row_hovered |= ImGui::IsItemHovered();
+        };
+        draw_swatch("Primary", theme.primary);
+        draw_swatch("Secondary", theme.secondary);
+        draw_swatch("Accent", theme.accent);
+      }
 
       if (row_hovered) {
         any_theme_hovered = true;
@@ -453,14 +474,24 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
 
         // Accent Color Generator Section
         {
-          StyleColorGuard child_bg_guard(ImGuiCol_ChildBg,
-                                         ImVec4(0.1f, 0.1f, 0.12f, 0.5f));
-          ImGui::BeginChild("AccentGenerator", ImVec2(0, 120),
+          const ImGuiStyle& style = ImGui::GetStyle();
+          const ImVec4 child_bg = ConvertColorToImVec4(edit_theme.child_bg);
+          const ImVec4 child_text = LabelForThemeFill(child_bg, edit_theme);
+          // Fixed 120px clips the preview row once density padding grows.
+          const float generator_height =
+              style.WindowPadding.y * 2.0f +
+              ImGui::GetTextLineHeightWithSpacing() +
+              ImGui::GetFrameHeightWithSpacing() +
+              std::max(24.0f, ImGui::GetFrameHeight()) + style.ItemSpacing.y;
+          StyleColorGuard child_colors({
+              {ImGuiCol_ChildBg, child_bg},
+              {ImGuiCol_Text, child_text},
+          });
+          ImGui::BeginChild("AccentGenerator", ImVec2(0, generator_height),
                             ImGuiChildFlags_Borders);
 
-          ImGui::TextColored(ImVec4(0.7f, 0.8f, 1.0f, 1.0f),
-                             tr("%s Generate Theme from Accent Color"),
-                             ICON_MD_AUTO_FIX_HIGH);
+          ImGui::Text(tr("%s Generate Theme from Accent Color"),
+                      ICON_MD_AUTO_FIX_HIGH);
           ImGui::Separator();
 
           Color& accent_picker_color = editor_ui_.accent_picker_color;
@@ -537,7 +568,14 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
             apply_live_preview();
           }
           ImGui::TableNextColumn();
-          ImGui::Button(tr("Primary Preview"), ImVec2(-1, 30));
+          {
+            const ImVec4 fill = ConvertColorToImVec4(edit_theme.primary);
+            StyleColorGuard preview_guard({
+                {ImGuiCol_Button, fill},
+                {ImGuiCol_Text, LabelForThemeFill(fill, edit_theme)},
+            });
+            ImGui::Button(tr("Primary Preview"), ImVec2(-1, 0));
+          }
 
           // Secondary color
           ImGui::TableNextRow();
@@ -553,8 +591,11 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
           }
           ImGui::TableNextColumn();
           {
-            StyleColorGuard sec_guard(ImGuiCol_Button, secondary);
-            ImGui::Button(tr("Secondary Preview"), ImVec2(-1, 30));
+            StyleColorGuard sec_guard({
+                {ImGuiCol_Button, secondary},
+                {ImGuiCol_Text, LabelForThemeFill(secondary, edit_theme)},
+            });
+            ImGui::Button(tr("Secondary Preview"), ImVec2(-1, 0));
           }
 
           // Accent color
@@ -570,8 +611,11 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
           }
           ImGui::TableNextColumn();
           {
-            StyleColorGuard acc_guard(ImGuiCol_Button, accent);
-            ImGui::Button(tr("Accent Preview"), ImVec2(-1, 30));
+            StyleColorGuard acc_guard({
+                {ImGuiCol_Button, accent},
+                {ImGuiCol_Text, LabelForThemeFill(accent, edit_theme)},
+            });
+            ImGui::Button(tr("Accent Preview"), ImVec2(-1, 0));
           }
 
           // Background color
@@ -1302,89 +1346,75 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
         ImGui::Separator();
 
         // Density Preset Selector
-        ImGui::TextColored(ImVec4(0.7f, 0.8f, 1.0f, 1.0f),
-                           tr("%s Quick Presets"), ICON_MD_TUNE);
+        {
+          StyleColorGuard preset_heading(
+              ImGuiCol_Text, ConvertColorToImVec4(edit_theme.text_primary));
+          ImGui::Text(tr("%s Quick Presets"), ICON_MD_TUNE);
+        }
         ImGui::Spacing();
 
         // Get current preset
         int current_preset = static_cast<int>(edit_theme.density_preset);
 
+        // 20x12 padding inside a fixed 130px button clips "Comfortable".
+        // Use the theme's button padding and size the control to its label.
+        const float preset_pad = LayoutHelpers::GetButtonPadding();
         StyleVarGuard preset_vars({
-            {ImGuiStyleVar_FramePadding, ImVec2(20, 12)},
-            {ImGuiStyleVar_ItemSpacing, ImVec2(12, 0)},
+            {ImGuiStyleVar_FramePadding,
+             ImVec2(preset_pad, preset_pad * 0.75f)},
+            {ImGuiStyleVar_ItemSpacing,
+             ImVec2(LayoutHelpers::GetStandardSpacing(),
+                    ImGui::GetStyle().ItemSpacing.y)},
         });
 
-        // Compact button
-        bool is_compact = (current_preset == 0);
-        {
-          std::optional<StyleColorGuard> compact_guard;
-          if (is_compact) {
-            compact_guard.emplace(
-                ImGuiCol_Button,
-                ImVec4(edit_theme.accent.red, edit_theme.accent.green,
-                       edit_theme.accent.blue, 0.8f));
+        const float content_right =
+            ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        float row_right = ImGui::GetCursorScreenPos().x;
+        bool placed_preset = false;
+        const ImVec4 accent_fill(edit_theme.accent.red, edit_theme.accent.green,
+                                 edit_theme.accent.blue, 0.8f);
+        auto draw_preset = [&](const char* label, bool selected,
+                               DensityPreset preset, const char* tooltip) {
+          const ImVec2 text_size = ImGui::CalcTextSize(label);
+          const ImVec2 frame = ImGui::GetStyle().FramePadding;
+          const ImVec2 button_size(text_size.x + frame.x * 2.0f,
+                                   text_size.y + frame.y * 2.0f);
+          const float spacing = ImGui::GetStyle().ItemSpacing.x;
+          if (placed_preset &&
+              row_right + spacing + button_size.x <= content_right + 0.5f) {
+            ImGui::SameLine();
           }
-          if (ImGui::Button(
-                  absl::StrFormat("%s Compact", ICON_MD_COMPRESS).c_str(),
-                  ImVec2(130, 50))) {
-            edit_theme.ApplyDensityPreset(DensityPreset::kCompact);
+          std::optional<StyleColorGuard> selected_guard;
+          if (selected) {
+            selected_guard.emplace(
+                std::initializer_list<StyleColorGuard::Entry>{
+                    {ImGuiCol_Button, accent_fill},
+                    {ImGuiCol_Text, LabelForThemeFill(accent_fill, edit_theme)},
+                });
+          }
+          if (ImGui::Button(label, button_size)) {
+            edit_theme.ApplyDensityPreset(preset);
             apply_live_preview();
           }
-        }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(
-              tr("Dense UI with smaller widgets and tighter spacing\n"
-                 "Best for: Information-dense workflows"));
-        }
-
-        ImGui::SameLine();
-
-        // Normal button
-        bool is_normal = (current_preset == 1);
-        {
-          std::optional<StyleColorGuard> normal_guard;
-          if (is_normal) {
-            normal_guard.emplace(
-                ImGuiCol_Button,
-                ImVec4(edit_theme.accent.red, edit_theme.accent.green,
-                       edit_theme.accent.blue, 0.8f));
+          row_right = ImGui::GetItemRectMax().x;
+          placed_preset = true;
+          if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", tooltip);
           }
-          if (ImGui::Button(absl::StrFormat("%s Normal", ICON_MD_CHECK).c_str(),
-                            ImVec2(130, 50))) {
-            edit_theme.ApplyDensityPreset(DensityPreset::kNormal);
-            apply_live_preview();
-          }
-        }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(
-              tr("Balanced spacing and widget sizes\n"
-                 "Best for: General use"));
-        }
+        };
 
-        ImGui::SameLine();
-
-        // Comfortable button
-        bool is_comfortable = (current_preset == 2);
-        {
-          std::optional<StyleColorGuard> comfortable_guard;
-          if (is_comfortable) {
-            comfortable_guard.emplace(
-                ImGuiCol_Button,
-                ImVec4(edit_theme.accent.red, edit_theme.accent.green,
-                       edit_theme.accent.blue, 0.8f));
-          }
-          if (ImGui::Button(
-                  absl::StrFormat("%s Comfortable", ICON_MD_EXPAND).c_str(),
-                  ImVec2(130, 50))) {
-            edit_theme.ApplyDensityPreset(DensityPreset::kComfortable);
-            apply_live_preview();
-          }
-        }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(
-              tr("Spacious layout with larger click targets\n"
-                 "Best for: Touch screens, accessibility"));
-        }
+        draw_preset(absl::StrFormat("%s Compact", ICON_MD_COMPRESS).c_str(),
+                    current_preset == 0, DensityPreset::kCompact,
+                    tr("Dense UI with smaller widgets and tighter spacing\n"
+                       "Best for: Information-dense workflows"));
+        draw_preset(absl::StrFormat("%s Normal", ICON_MD_CHECK).c_str(),
+                    current_preset == 1, DensityPreset::kNormal,
+                    tr("Balanced spacing and widget sizes\n"
+                       "Best for: General use"));
+        draw_preset(absl::StrFormat("%s Comfortable", ICON_MD_EXPAND).c_str(),
+                    current_preset == 2, DensityPreset::kComfortable,
+                    tr("Spacious layout with larger click targets\n"
+                       "Best for: Touch screens, accessibility"));
 
         ImGui::Spacing();
         ImGui::Separator();
@@ -1524,12 +1554,32 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
 
     ImGui::Separator();
 
-    if (ImGui::Button(tr("Preview Theme"))) {
+    // These actions used to share one SameLine run and clipped once the
+    // native window was narrower than the combined labels.
+    const float action_right =
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    float action_row_right = ImGui::GetCursorScreenPos().x;
+    bool placed_action = false;
+    auto theme_action = [&](const char* label) {
+      const ImVec2 text_size = ImGui::CalcTextSize(label);
+      const ImVec2 frame = ImGui::GetStyle().FramePadding;
+      const float width = text_size.x + frame.x * 2.0f;
+      const float spacing = ImGui::GetStyle().ItemSpacing.x;
+      if (placed_action &&
+          action_row_right + spacing + width <= action_right + 0.5f) {
+        ImGui::SameLine();
+      }
+      placed_action = true;
+      const bool clicked = ImGui::Button(label);
+      action_row_right = ImGui::GetItemRectMax().x;
+      return clicked;
+    };
+
+    if (theme_action(tr("Preview Theme"))) {
       ApplyTheme(edit_theme);
     }
 
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Reset to Current"))) {
+    if (theme_action(tr("Reset to Current"))) {
       edit_theme = current_theme_;
       // Safe string copy with bounds checking
       size_t name_len =
@@ -1559,8 +1609,7 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
       }
     }
 
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Save Theme"))) {
+    if (theme_action(tr("Save Theme"))) {
       edit_theme.name = std::string(theme_name);
       edit_theme.description = std::string(theme_description);
       edit_theme.author = std::string(theme_author);
@@ -1573,8 +1622,6 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
       theme_backup_made = false;
     }
 
-    ImGui::SameLine();
-
     // Save Over Current button - overwrites the current theme file
     std::string current_file_path = GetCurrentThemeFilePath();
     bool can_save_over = !current_file_path.empty();
@@ -1582,7 +1629,7 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
     {
       DisabledScope disabled_save(!can_save_over);
 
-      if (ImGui::Button(tr("Save Over Current"))) {
+      if (theme_action(tr("Save Over Current"))) {
         edit_theme.name = std::string(theme_name);
         edit_theme.description = std::string(theme_description);
         edit_theme.author = std::string(theme_author);
@@ -1612,8 +1659,7 @@ void ThemeManager::ShowSimpleThemeEditor(bool* p_open) {
       ImGui::EndTooltip();
     }
 
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Save to File..."))) {
+    if (theme_action(tr("Save to File..."))) {
       edit_theme.name = std::string(theme_name);
       edit_theme.description = std::string(theme_description);
       edit_theme.author = std::string(theme_author);
