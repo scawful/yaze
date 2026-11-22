@@ -316,6 +316,7 @@ absl::Status MessageEditor::Update() {
   // Panels are drawn by WorkspaceWindowManager. Shortcuts stay here so they
   // run once per frame, and only while a message window actually has focus.
   HandleMessageShortcuts();
+  DrawNewMessageForm();
   return absl::OkStatus();
 }
 
@@ -1309,15 +1310,15 @@ void MessageEditor::DrawMessageList() {
     const std::string blocked = NewMessageBlockedReason();
     ImGui::BeginDisabled(!blocked.empty());
     if (gui::LayoutHelpers::ToolbarButton(ICON_MD_ADD)) {
-      NewMessageWithFeedback();
+      OpenNewMessageForm();
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip(
-          "%s", blocked.empty()
-                    ? tr("New message: append an empty message after the "
-                         "last expanded ID")
-                    : blocked.c_str());
+      ImGui::SetTooltip("%s",
+                        blocked.empty()
+                            ? tr("New message: choose a speaker, purpose and "
+                                 "draft text")
+                            : blocked.c_str());
     }
   }
   gui::LayoutHelpers::EndToolbar();
@@ -1822,13 +1823,14 @@ void MessageEditor::DrawExpandedMessageSettings() {
     const std::string label =
         absl::StrCat(ICON_MD_ADD " ", tr("New message"), "##new_expanded");
     if (ImGui::Button(label.c_str())) {
-      NewMessageWithFeedback();
+      OpenNewMessageForm();
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip(
           "%s", blocked.empty()
-                    ? tr("Append an empty message after the last expanded ID")
+                    ? tr("Add a message after the last expanded ID, with "
+                         "a speaker and draft text")
                     : blocked.c_str());
     }
   }
@@ -2835,28 +2837,6 @@ void MessageEditor::RemoveExpandedMessage(int local_id) {
   }
 }
 
-void MessageEditor::NewMessageWithFeedback() {
-  auto display_id_or = AddNewExpandedMessage();
-  if (dependencies_.toast_manager == nullptr) {
-    return;
-  }
-  if (!display_id_or.ok()) {
-    dependencies_.toast_manager->Show(
-        absl::StrFormat("New message failed: %s",
-                        display_id_or.status().message()),
-        ToastType::kError);
-    return;
-  }
-  const std::string where =
-      ExpandedEditsAreSourceOwned()
-          ? "Preview and Publish the ASM source to keep it"
-          : "Save the ROM to keep it";
-  dependencies_.toast_manager->Show(
-      absl::StrFormat("Added message $%04X. %s.", *display_id_or & 0xFFFF,
-                      where),
-      ToastType::kSuccess, 4.0f);
-}
-
 bool MessageEditor::HasCurrentMessage() const {
   const int count = current_message_is_expanded_
                         ? static_cast<int>(expanded_messages_.size())
@@ -2996,7 +2976,7 @@ void MessageEditor::DrawEditMenuItems() {
   const std::string new_message_blocked = NewMessageBlockedReason();
   if (ImGui::MenuItem(tr("New Message"), nullptr, false,
                       new_message_blocked.empty())) {
-    NewMessageWithFeedback();
+    OpenNewMessageForm();
   }
   if (!new_message_blocked.empty() &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {

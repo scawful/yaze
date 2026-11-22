@@ -11,6 +11,7 @@
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
 #include "app/editor/sprite/panels/sprite_editor_panels.h"
+#include "app/editor/sprite/sprite_directory_view.h"
 #include "app/editor/sprite/sprite_drawer.h"
 #include "app/editor/sprite/sprite_undo_actions.h"
 #include "app/editor/sprite/zsprite.h"
@@ -154,6 +155,7 @@ class SpriteEditor : public Editor {
   void DrawSpriteCatalog();
   void RefreshCatalogIfChanged();
   std::optional<zelda3::SpriteCatalog> sprite_catalog_;
+  SpriteDirectoryView sprite_directory_;
   std::optional<zelda3::SpriteSourceDocument> catalog_source_;
   absl::Status catalog_status_;
   absl::Status catalog_source_status_;

@@ -226,6 +226,7 @@ class LayoutPresets {
     static constexpr const char* kSpriteVanillaEditor = "sprite.vanilla_editor";
     static constexpr const char* kSpriteCustomEditor = "sprite.custom_editor";
     static constexpr const char* kSpriteCatalog = "sprite.catalog";
+    static constexpr const char* kSpriteDirectory = "sprite.directory";
 
     // Screen cards (screen_editor.cc)
     static constexpr const char* kScreenDungeonMaps = "screen.dungeon_maps";

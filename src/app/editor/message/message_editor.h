@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -25,6 +26,7 @@
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/style.h"
 #include "rom/rom.h"
+#include "zelda3/sprite/sprite_directory.h"
 
 namespace yaze {
 namespace editor {
@@ -75,6 +77,21 @@ class MessageEditor : public Editor {
   void DrawReviewPanel();
   void UpdateCurrentMessageFromText(const std::string& text);
   void ContributeStatus(StatusBar* status_bar) override;
+
+  // New Message form. Every field is optional: Create with an empty form
+  // appends an empty message, as the old New button did.
+  struct NewMessageRequest {
+    int sprite_id = -1;  // Speaker sprite; -1 = none.
+    int subtype = -1;    // Speaker variant (catalog subtype); -1 = any.
+    std::string purpose;
+    std::string where;
+    std::string text;
+    std::string note;
+    std::string author;
+    // Runs with the new display ID after Create (e.g. to link a sprite idea).
+    std::function<void(int message_id)> on_created;
+  };
+  void OpenNewMessageForm(NewMessageRequest request = {});
 
   // Jump/navigation helper used by panels (e.g. Story Event Graph).
   // Accepts vanilla IDs (0..N) and expanded IDs (expanded_base_id..).
@@ -227,7 +244,13 @@ class MessageEditor : public Editor {
   void DrawSaveStateLine();
   // Empty when a new expanded message can be added; otherwise the reason.
   std::string NewMessageBlockedReason() const;
-  void NewMessageWithFeedback();
+  void DrawNewMessageForm();
+  // Appends the message the form describes, fills its text and saves the
+  // speaker/purpose note. Returns the new display ID.
+  absl::StatusOr<int> CreateMessageFromForm();
+  // "Speaker: $73 Uncle | Hint NPC | Where: ... | By ..." plus the note.
+  std::string NewMessageNoteText() const;
+  const std::vector<zelda3::SpriteDirectoryEntry>& SpeakerDirectory();
   void AppendExpandedMessage(const MessageData& message);
   void RemoveExpandedMessage(int local_id);
   // Clipboard helpers. These do not touch the system clipboard, so tests can
@@ -355,6 +378,19 @@ class MessageEditor : public Editor {
   std::string message_notes_problem_;
   std::string notes_buffer_;
   int notes_buffer_id_ = -1;
+
+  struct NewMessageFormState {
+    bool open = false;
+    bool focus_text = false;
+    NewMessageRequest request;
+    std::string speaker_filter;
+    std::string error;
+    std::string last_author;  // Prefills Author on the next form.
+  };
+  NewMessageFormState new_message_form_;
+  std::vector<zelda3::SpriteDirectoryEntry> speaker_directory_;
+  std::string speaker_directory_key_;
+  std::string speaker_directory_problem_;
 
   std::array<uint8_t, 0x4000> raw_font_gfx_data_;
   std::vector<std::string> parsed_messages_;

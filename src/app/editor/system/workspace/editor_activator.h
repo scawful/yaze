@@ -18,6 +18,7 @@ class WorkspaceWindowManager;
 class LayoutManager;
 class UICoordinator;
 class ToastManager;
+struct CreateMessageRequestEvent;
 
 /**
  * @class EditorActivator
@@ -81,6 +82,7 @@ class EditorActivator {
    * @param message_id Vanilla or expanded message ID.
    */
   void JumpToMessage(int message_id);
+  void OpenNewMessageForm(const CreateMessageRequestEvent& request);
 
   /**
    * @brief Jump to an assembly symbol definition in the Assembly editor.
