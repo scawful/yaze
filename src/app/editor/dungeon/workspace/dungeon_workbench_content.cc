@@ -344,6 +344,7 @@ void DungeonWorkbenchContent::RequestDungeonMapPopup() {
 
 void DungeonWorkbenchContent::RequestProposalPreview() {
   show_proposal_preview_ = true;
+  focus_proposal_preview_ = true;
 }
 
 bool DungeonWorkbenchContent::LoadProposalOverlay(const std::string& path) {
@@ -426,6 +427,11 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
     DungeonCanvasViewer& viewer) {
   if (!show_proposal_preview_) {
     return;
+  }
+  if (focus_proposal_preview_) {
+    ImGui::SetNextWindowFocus();
+    ImGui::SetNextWindowCollapsed(false);
+    focus_proposal_preview_ = false;
   }
   ImGui::SetNextWindowSize(ImVec2(1120.0f, 700.0f), ImGuiCond_FirstUseEver);
   if (!ImGui::Begin(ICON_MD_PREVIEW " Proposal Preview##DungeonProposalPreview",

@@ -322,6 +322,8 @@ class WorkspaceWindowManager {
   bool OpenProjectViewWindow(size_t session_id, const std::string& panel_id,
                              std::optional<uint32_t> dock_id, bool focus,
                              int cascade_slot);
+  bool IsProjectViewWindow(size_t session_id,
+                           const std::string& panel_id) const;
   bool CloseWindow(size_t session_id, const std::string& base_window_id) {
     return CloseWindowImpl(session_id, base_window_id);
   }

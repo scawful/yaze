@@ -132,6 +132,9 @@ class UICoordinator {
   /// Opens the command palette prefilled with `window:` (replaces the old
   /// standalone Window Finder modal).
   void ShowPanelFinder();
+  // Registered by a native shell that can reveal the main window on its Space.
+  void SetMainWorkspaceActions(std::function<bool()> can_show,
+                               std::function<void()> show);
   void ShowWindowBrowser() { show_panel_browser_ = true; }
   /// Searchable shortcut map grouped by menu IA (File / View / Drawers / …).
   void ShowShortcutsBrowser() { show_shortcuts_browser_ = true; }
@@ -303,6 +306,8 @@ class UICoordinator {
   StartupSurface current_startup_surface_ = StartupSurface::kWelcome;
 
   // Command Palette state
+  std::function<bool()> can_show_main_workspace_;
+  std::function<void()> show_main_workspace_;
   CommandPalette command_palette_;
   bool command_palette_initialized_ = false;
   bool command_history_loaded_ = false;
@@ -321,6 +326,7 @@ class UICoordinator {
   std::string command_palette_goto_rom_sha256_;
   int command_palette_goto_map_count_ = 0;
 
+  void RegisterWorkspacePaletteCommands(size_t session_id);
   void SaveCommandPaletteHistory();
 
   // Window Finder state (legacy modal; ShowPanelFinder now seeds the palette)

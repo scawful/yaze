@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -95,6 +96,45 @@ TEST(UICoordinatorWorkflowTest, RegistersProjectBuildAndRunCommands) {
   EXPECT_TRUE(has_command("Build & Run: Build Project"));
   EXPECT_TRUE(has_command("Build & Run: Run Project Output"));
   EXPECT_TRUE(has_command("Build & Run: Workflow Output"));
+}
+
+TEST(UICoordinatorWorkflowTest, WorkspaceCommandsUseLiveAvailability) {
+  ScopedImGuiContext imgui;
+  auto renderer = std::make_unique<gfx::NullRenderer>();
+  auto manager = std::make_unique<EditorManager>();
+  ::yaze::test::InitializeWithIsolatedSettings(*manager, renderer.get());
+  auto* ui = manager->ui_coordinator();
+  ASSERT_NE(ui, nullptr);
+
+  bool main_available = false;
+  int reveal_count = 0;
+  ui->SetMainWorkspaceActions([&]() { return main_available; },
+                              [&]() { ++reveal_count; });
+
+  auto find_workspace_command = [ui, &manager](const std::string& name) {
+    ui->InitializeCommandPalette(manager->GetCurrentSessionId());
+    const auto commands = ui->command_palette()->GetVisibleCommands();
+    const auto match = std::find_if(
+        commands.begin(), commands.end(),
+        [&name](const CommandEntry& command) { return command.name == name; });
+    return match == commands.end() ? std::function<void()>{} : match->callback;
+  };
+  EXPECT_FALSE(find_workspace_command("Show Current Dungeon Room"));
+  EXPECT_FALSE(find_workspace_command("Show Dungeon Proposal Preview"));
+  EXPECT_FALSE(find_workspace_command("Show Main Workspace"));
+  EXPECT_TRUE(find_workspace_command("Window Finder"));
+  EXPECT_TRUE(find_workspace_command("Toggle Activity Bar"));
+  EXPECT_TRUE(find_workspace_command("Toggle Side Panel"));
+
+  main_available = true;
+  auto reveal = find_workspace_command("Show Main Workspace");
+  ASSERT_TRUE(reveal);
+  reveal();
+  EXPECT_EQ(reveal_count, 1);
+
+  main_available = false;
+  reveal();
+  EXPECT_EQ(reveal_count, 1);
 }
 
 }  // namespace

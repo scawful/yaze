@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/strings/match.h"
@@ -20,12 +21,14 @@
 #include "app/editor/agent/ui/review_boards/review_boards_view.h"
 #endif
 #include "app/editor/core/content_registry.h"
+#include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/editor.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/layout/window_delegate.h"
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/session_types.h"
 #include "app/editor/shell/coordinator/welcome_screen.h"
 #include "app/editor/shell/feedback/popup_manager.h"
 #include "app/editor/shell/feedback/toast_manager.h"
@@ -35,6 +38,7 @@
 #include "app/editor/system/session/project_manager.h"
 #include "app/editor/system/session/rom_file_manager.h"
 #include "app/editor/system/session/session_coordinator.h"
+#include "app/editor/system/workspace/panel_host.h"
 #include "app/gui/core/background_renderer.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
@@ -698,6 +702,12 @@ void UICoordinator::ShowCommandPalette(const char* initial_query) {
 void UICoordinator::ShowPanelFinder() {
   // Consolidate window discovery into the command palette (`window:` prefix).
   ShowCommandPalette("window: ");
+}
+
+void UICoordinator::SetMainWorkspaceActions(std::function<bool()> can_show,
+                                            std::function<void()> show) {
+  can_show_main_workspace_ = std::move(can_show);
+  show_main_workspace_ = std::move(show);
 }
 
 void UICoordinator::SetCommandPaletteVisible(bool visible) {
@@ -1610,9 +1620,78 @@ void UICoordinator::DrawShortcutsBrowser() {
   }
 }
 
+void UICoordinator::RegisterWorkspacePaletteCommands(size_t session_id) {
+  if (can_show_main_workspace_ && show_main_workspace_ &&
+      can_show_main_workspace_()) {
+    command_palette_.AddCommand(
+        "Show Main Workspace", CommandCategory::kView,
+        "Focus the main editor window on the current Space", "", [this]() {
+          if (can_show_main_workspace_ && show_main_workspace_ &&
+              can_show_main_workspace_()) {
+            show_main_workspace_();
+          }
+        });
+  }
+
+  const auto active_dungeon = [this, session_id]() -> DungeonEditorV2* {
+    if (!editor_manager_ ||
+        editor_manager_->GetCurrentSessionId() != session_id) {
+      return nullptr;
+    }
+    const auto* editors = editor_manager_->GetCurrentEditorSet();
+    if (!editors) {
+      return nullptr;
+    }
+    auto* dungeon = static_cast<DungeonEditorV2*>(
+        editors->GetExistingEditor(EditorType::kDungeon));
+    return dungeon && dungeon->IsRomLoaded() ? dungeon : nullptr;
+  };
+  const auto* dungeon = active_dungeon();
+  if (!dungeon) {
+    return;
+  }
+
+  const auto reveal_workbench = [this, active_dungeon,
+                                 session_id]() -> DungeonEditorV2* {
+    auto* dungeon = active_dungeon();
+    if (!dungeon) {
+      return nullptr;
+    }
+    constexpr char kWorkbench[] = "dungeon.workbench";
+    // Project views and pinned windows are already drawn across editor
+    // categories. Preserve the active editor when the workbench is one of them.
+    if (window_manager_.GetActiveCategory() != "Dungeon" &&
+        !window_manager_.IsProjectViewWindow(session_id, kWorkbench) &&
+        !window_manager_.IsWindowPinned(session_id, kWorkbench)) {
+      editor_manager_->SwitchToEditor(EditorType::kDungeon);
+    }
+    WindowHost host(&window_manager_);
+    const bool opened = ImGui::GetCurrentContext()
+                            ? host.OpenAndFocusWindow(session_id, kWorkbench)
+                            : host.OpenWindow(session_id, kWorkbench);
+    return opened ? dungeon : nullptr;
+  };
+
+  command_palette_.AddCommand(
+      "Show Current Dungeon Room", CommandCategory::kView,
+      "Focus the current room in Dungeon Workbench", "",
+      [reveal_workbench]() { (void)reveal_workbench(); });
+  if (!dungeon->proposal_review_path().empty()) {
+    command_palette_.AddCommand(
+        "Show Dungeon Proposal Preview", CommandCategory::kView,
+        "Open the preview for the currently loaded room proposal", "",
+        [reveal_workbench]() {
+          if (auto* dungeon = reveal_workbench()) {
+            dungeon->RevealLoadedProposal();
+          }
+        });
+  }
+}
+
 void UICoordinator::InitializeCommandPalette(size_t session_id) {
   command_palette_.Clear();
   RefreshWorkflowActions();
+  RegisterWorkspacePaletteCommands(session_id);
 
   // Register panel commands
   command_palette_.RegisterProvider(
@@ -1624,6 +1703,10 @@ void UICoordinator::InitializeCommandPalette(size_t session_id) {
         &window_manager_, &editor_manager_->user_settings(), session_id));
 
     if (auto* drawers = editor_manager_->right_drawer_manager()) {
+      command_palette_.AddCommand(
+          "Toggle Right Sidebar", CommandCategory::kView,
+          "Open or close the last used right sidebar", "",
+          [drawers]() { drawers->ToggleLastDrawer(); });
       command_palette_.RegisterProvider(
           std::make_unique<DrawerCommandsProvider>(
               [drawers](int drawer_type) {

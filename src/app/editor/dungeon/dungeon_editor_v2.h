@@ -273,6 +273,8 @@ class DungeonEditorV2 : public Editor {
   void SetGraphicsPreviewEntrance(int entrance_id);
   absl::Status LoadProposalForReview(const std::string& path);
   std::string proposal_review_path() const;
+  // Reveal the preview with its current overlay and review state.
+  void RevealLoadedProposal();
 
   // Agent/Automation controls
   void SelectObject(int obj_id);

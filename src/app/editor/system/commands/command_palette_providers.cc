@@ -55,6 +55,12 @@ std::string LookupShortcutHint(const ShortcutManager* shortcut_manager,
 std::string PaletteNameForShortcut(const std::string& name) {
   if (!CommandPalette::IsInternalCommandId(name))
     return name;
+  if (name == "view.toggle_activity_bar") {
+    return "Toggle Activity Bar";
+  }
+  if (name == "view.toggle_side_panel") {
+    return "Toggle Side Panel";
+  }
   // "switch.<EditorType>" -> "Switch to <Editor Name>" so it merges with the
   // palette's "Switch to: <Category> Editor" entry and lends it Ctrl+<n>.
   if (absl::StartsWith(name, "switch.")) {

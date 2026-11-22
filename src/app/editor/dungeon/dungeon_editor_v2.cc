@@ -2387,6 +2387,12 @@ std::string DungeonEditorV2::proposal_review_path() const {
   return workbench_panel_ ? workbench_panel_->loaded_proposal_path() : "";
 }
 
+void DungeonEditorV2::RevealLoadedProposal() {
+  if (workbench_panel_ && workbench_panel_->proposal_overlay()) {
+    workbench_panel_->RequestProposalPreview();
+  }
+}
+
 absl::Status DungeonEditorV2::LoadProposalForReview(const std::string& path) {
   if (!workbench_panel_) {
     return absl::FailedPreconditionError("Dungeon Workbench is not loaded");

@@ -370,6 +370,7 @@ class DungeonWorkbenchContent : public WindowContent {
 
   // Proposal Preview window state (read-only review of layout proposals).
   bool show_proposal_preview_ = false;
+  bool focus_proposal_preview_ = false;
   char proposal_path_[1024] = {};
   std::optional<DungeonProposalOverlay> proposal_overlay_;
   DungeonProposalMarkup proposal_markup_;

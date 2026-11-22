@@ -1164,6 +1164,12 @@ bool WorkspaceWindowManager::OpenProjectViewWindow(
   return true;
 }
 
+bool WorkspaceWindowManager::IsProjectViewWindow(
+    size_t session_id, const std::string& panel_id) const {
+  return session_state_.project_views.contains(
+      GetPrefixedWindowId(session_id, ResolveBaseWindowId(panel_id)));
+}
+
 bool WorkspaceWindowManager::OpenWindowImpl(size_t session_id,
                                             const std::string& base_card_id) {
   const std::string canonical_base_id = ResolveBaseWindowId(base_card_id);
