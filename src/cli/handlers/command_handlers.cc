@@ -272,6 +272,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(
       std::make_unique<OverworldPlanNativeImportCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16RemapCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldTile16DefineCommandHandler>());
   handlers.push_back(std::make_unique<LyraCrcCheckCommandHandler>());
   handlers.push_back(std::make_unique<LyraCrcRefreshCommandHandler>());
 

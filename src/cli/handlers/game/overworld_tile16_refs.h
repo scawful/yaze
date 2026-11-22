@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -48,6 +49,21 @@ std::set<uint16_t> CollectAsmTile16Constants(const std::string& asm_text);
 // and merges CollectAsmTile16Constants results.
 absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
     const std::string& root, int* files_scanned = nullptr);
+
+// Tile16 IDs below `limit` that no map screen, overlay stream or (when
+// `asm_root` is set) `#$0hhh` ASM constant uses. Loads the overworld from
+// `rom`. `stats` (optional) receives the counts the refs command prints.
+struct FreeTile16Stats {
+  int screens_scanned = 0;
+  int map_used_ids = 0;
+  int stream_ids = 0;
+  int asm_files_scanned = 0;
+  int asm_constant_ids = 0;
+};
+absl::StatusOr<std::vector<uint16_t>> CollectFreeTile16Ids(
+    Rom* rom, const Tile16Users& extra_refs,
+    const std::optional<std::string>& asm_root, int limit,
+    FreeTile16Stats* stats = nullptr);
 
 // Lowercase hex of the ID's 8-byte definition (pin file format).
 absl::StatusOr<std::string> Tile16DefinitionHex(const Rom& rom, uint16_t id);

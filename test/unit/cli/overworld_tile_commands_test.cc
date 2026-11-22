@@ -22,8 +22,10 @@
 #include "app/gfx/types/snes_tile.h"
 #include "app/gfx/util/palette_manager.h"
 #include "cli/handlers/game/overworld_commands.h"
+#include "cli/handlers/game/overworld_copy_writer_commands.h"
 #include "cli/handlers/game/overworld_inspect.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
+#include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/handlers/game/overworld_tile_reference.h"
 #include "cli/handlers/game/terrain_catalog_commands.h"
 #include "cli/handlers/tools/overworld_validate_commands.h"
@@ -3899,6 +3901,37 @@ TEST(OverworldSetMosaicCommandTest, WriteRefusesExistingOutput) {
   std::string text;
   kept >> text;
   EXPECT_EQ(text, "keep");
+}
+
+TEST_F(OverworldTileRomTest, DefineAutoAllocatesTheIdsRefsFreeReports) {
+  handlers::OverworldTile16RefsCommandHandler refs;
+  auto free_json = RunJson(refs, {"--free"}, &rom_);
+  auto& free_report = free_json.contains("Overworld Tile16 References")
+                          ? free_json["Overworld Tile16 References"]
+                          : free_json;
+  ASSERT_GE(free_report["free"].size(), 3u) << free_report.dump();
+  const int first = HexField(free_report["free"][0]);
+  const int second = HexField(free_report["free"][1]);
+  const int third = HexField(free_report["free"][2]);
+
+  // An explicit id equal to the lowest free id is skipped by allocation.
+  const std::string defs =
+      absl::StrFormat(R"([{"id":"auto","quads":["0001","0002","0003","0004"]},)"
+                      R"({"id":"%03X","quads":["0005","0006","0007","0008"]},)"
+                      R"({"id":"auto","quads":["0009","000A","000B","000C"]}])",
+                      first);
+  handlers::OverworldTile16DefineCommandHandler define;
+  const auto memory_before = rom_.vector();
+  auto json = RunJson(define, {"--defs=" + defs}, &rom_);
+  auto& report = json.contains("Tile16 Define") ? json["Tile16 Define"] : json;
+  EXPECT_EQ(report["mode"], "dry-run");
+  EXPECT_EQ(report["auto_count"], 2);
+  ASSERT_EQ(report["tiles"].size(), 3u) << report.dump();
+  EXPECT_EQ(HexField(report["tiles"][0]["tile16"]), second);
+  EXPECT_EQ(report["tiles"][0]["allocated"], true);
+  EXPECT_EQ(HexField(report["tiles"][1]["tile16"]), first);
+  EXPECT_EQ(HexField(report["tiles"][2]["tile16"]), third);
+  EXPECT_EQ(rom_.vector(), memory_before);
 }
 
 }  // namespace

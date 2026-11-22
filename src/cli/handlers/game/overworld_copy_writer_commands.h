@@ -87,6 +87,39 @@ class OverworldTile16RemapCommandHandler : public resources::CommandHandler {
   std::string GetOutputTitle() const override { return "Tile16 Char Remap"; }
 };
 
+// Writes tile16 definitions: four quadrant words each (TL, TR, BL, BR), given
+// as raw words or {char, pal, pri, h, v}. `"id": "auto"` takes the lowest free
+// ID at or above --alloc-from (free = unused by map screens, overlay streams
+// and, with --asm-root, `#$0hhh` ASM constants). An optional `before` (four
+// words) guards each entry; any mismatch or bad entry refuses the batch.
+// Dry run by default; --out writes a complete copy and reads it back. Lyra
+// images get refreshed directory CRCs, as in overworld-tile16-remap.
+//
+// --defs is a JSON file or inline JSON: [{"id", "name"?, "quads", "before"?}]
+// or {"tiles": [...]}.
+class OverworldTile16DefineCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "overworld-tile16-define"; }
+  std::string GetUsage() const override {
+    return "overworld-tile16-define --rom=<image> --defs=<file.json|json> "
+           "[--out=<copy.sfc>] [--asm-root=<dir>] [--alloc-from=<hex>] "
+           "[--allow-lyra-layout-writes|--experimental-page-tile16]";
+  }
+  Descriptor Describe() const override;
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+  absl::Status ExecuteWithContext(
+      Rom* rom, const resources::ArgumentParser& parser,
+      resources::OutputFormatter& formatter,
+      const resources::CommandInvocationContext& invocation_context) override;
+
+ private:
+  std::string GetDefaultFormat() const override { return "json"; }
+  std::string GetOutputTitle() const override { return "Tile16 Define"; }
+};
+
 // OOSOW192 Lyra directory CRC check. Lists stale entry CRCs and the descriptor
 // CRC; exits nonzero (FailedPrecondition, JSON still printed) when any is
 // stale. Uses the InspectLyraLayout decoder; no second parser.

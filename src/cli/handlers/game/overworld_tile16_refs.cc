@@ -245,6 +245,46 @@ absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
   return ids;
 }
 
+absl::StatusOr<std::vector<uint16_t>> CollectFreeTile16Ids(
+    Rom* rom, const Tile16Users& extra_refs,
+    const std::optional<std::string>& asm_root, int limit,
+    FreeTile16Stats* stats) {
+  ASSIGN_OR_RETURN(Tile16Users refs, CollectOverlayStreamTile16Refs(*rom));
+  const int stream_ids = static_cast<int>(refs.size());
+  for (const auto& [id, users] : extra_refs)
+    refs[id].insert(users.begin(), users.end());
+  zelda3::Overworld ow(rom);
+  RETURN_IF_ERROR(ow.Load(rom));
+  ASSIGN_OR_RETURN(const auto usage, CollectTileUsage(ow, TileUsageQuery{}));
+  std::set<uint16_t> map_used;
+  for (const auto& tile : usage.tiles) {
+    if (tile.count > 0)
+      map_used.insert(tile.tile_id);
+  }
+  std::set<uint16_t> asm_constants;
+  int asm_files = 0;
+  if (asm_root.has_value()) {
+    ASSIGN_OR_RETURN(asm_constants,
+                     CollectAsmTile16ConstantsFromDir(*asm_root, &asm_files));
+  }
+  std::vector<uint16_t> free_ids;
+  for (int id = 0; id < limit; ++id) {
+    const auto t = static_cast<uint16_t>(id);
+    if (map_used.count(t) || refs.count(t) || asm_constants.count(t)) {
+      continue;
+    }
+    free_ids.push_back(t);
+  }
+  if (stats != nullptr) {
+    stats->screens_scanned = usage.screens_scanned;
+    stats->map_used_ids = static_cast<int>(map_used.size());
+    stats->stream_ids = stream_ids;
+    stats->asm_files_scanned = asm_files;
+    stats->asm_constant_ids = static_cast<int>(asm_constants.size());
+  }
+  return free_ids;
+}
+
 }  // namespace overworld
 
 namespace handlers {
@@ -306,37 +346,18 @@ absl::Status OverworldTile16RefsCommandHandler::Execute(
     }
     formatter.EndArray();
   } else {
-    zelda3::Overworld ow(rom);
-    RETURN_IF_ERROR(ow.Load(rom));
-    ASSIGN_OR_RETURN(const auto usage, overworld::CollectTileUsage(
-                                           ow, overworld::TileUsageQuery{}));
-    std::set<uint16_t> map_used;
-    for (const auto& tile : usage.tiles) {
-      if (tile.count > 0)
-        map_used.insert(tile.tile_id);
-    }
-    std::set<uint16_t> asm_constants;
-    int asm_files = 0;
-    if (asm_root.has_value()) {
-      ASSIGN_OR_RETURN(
-          asm_constants,
-          overworld::CollectAsmTile16ConstantsFromDir(*asm_root, &asm_files));
-    }
-    std::vector<uint16_t> free_ids;
-    for (int id = 0; id < overworld::kExpandedTile16Count; ++id) {
-      const auto t = static_cast<uint16_t>(id);
-      if (map_used.count(t) || refs.count(t) || asm_constants.count(t)) {
-        continue;
-      }
-      free_ids.push_back(t);
-    }
-    formatter.AddField("screens_scanned", usage.screens_scanned);
-    formatter.AddField("map_used_ids", static_cast<int>(map_used.size()));
+    // `refs` already holds the stream IDs plus any --overlay-asm IDs.
+    overworld::FreeTile16Stats stats;
+    ASSIGN_OR_RETURN(
+        const auto free_ids,
+        overworld::CollectFreeTile16Ids(
+            rom, refs, asm_root, overworld::kExpandedTile16Count, &stats));
+    formatter.AddField("screens_scanned", stats.screens_scanned);
+    formatter.AddField("map_used_ids", stats.map_used_ids);
     if (asm_root.has_value()) {
       formatter.AddField("asm_root", *asm_root);
-      formatter.AddField("asm_files_scanned", asm_files);
-      formatter.AddField("asm_constant_ids",
-                         static_cast<int>(asm_constants.size()));
+      formatter.AddField("asm_files_scanned", stats.asm_files_scanned);
+      formatter.AddField("asm_constant_ids", stats.asm_constant_ids);
     }
     formatter.AddField("free_count", static_cast<int>(free_ids.size()));
     formatter.BeginArray("free");
