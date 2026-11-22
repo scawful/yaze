@@ -1104,6 +1104,13 @@ extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
 
   if (app.IsReady()) {
     @autoreleasepool {
+      if (auto* manager = CurrentEditorManager()) {
+        if (auto* ui = manager->ui_coordinator()) {
+          ui->SetMainWorkspaceActions(
+              []() { return MainWindowOnActiveSpace() != nil; },
+              ShowNativeMainWindow);
+        }
+      }
       InstallNativeMainMenu();
       DumpNativeMenu("install");
     }
