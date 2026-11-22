@@ -389,6 +389,11 @@ absl::Status OverworldBoardCommandHandler::ExecuteWithContext(
     if (out_aliases_before)
       return absl::InvalidArgumentError("--out must not overwrite --before");
     RETURN_IF_ERROR(before_rom.LoadFromFile(*before));
+    // The invocation's page-Tile16 admission (CLI flag, env, or project
+    // opt-in) covers both read-only sources; the runtime only applied it to
+    // the loaded ROM.
+    if (rom->experimental_page_tile16())
+      before_rom.EnableExperimentalPageTile16();
     separate_before.rom = &before_rom;
     RETURN_IF_ERROR(OpenSource(separate_before));
     before_source = &separate_before;
