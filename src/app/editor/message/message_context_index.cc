@@ -5,15 +5,20 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 
 #include "absl/status/status.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "nlohmann/json.hpp"
+#include "zelda3/resource_labels.h"
 
 namespace yaze::editor {
 
@@ -1219,6 +1224,12 @@ const char* MessageRefKindName(MessageRefKind kind) {
       return "Telepathic tile";
     case MessageRefKind::kItem:
       return "Item";
+    case MessageRefKind::kNpcRoster:
+      return "NPC Roster";
+    case MessageRefKind::kQuest:
+      return "Quest";
+    case MessageRefKind::kStoryEvent:
+      return "Story Event";
   }
   return "?";
 }
@@ -1226,6 +1237,9 @@ const char* MessageRefKindName(MessageRefKind kind) {
 std::string MessageReference::Location() const {
   if (from_rom()) {
     return absl::StrFormat("%s @ PC 0x%06X", file, rom_offset);
+  }
+  if (from_json() || line <= 0) {
+    return file;
   }
   return absl::StrFormat("%s:%d", file, line);
 }
@@ -1262,15 +1276,960 @@ std::vector<MessageRomTableSpec> DefaultMessageRomTables(
   return tables;
 }
 
+namespace {
+
+std::optional<int> ParseHexOrIntText(std::string_view raw,
+                                     bool default_hex = true) {
+  raw = Trim(raw);
+  if (raw.empty()) {
+    return std::nullopt;
+  }
+  int base = default_hex ? 16 : 0;
+  if (raw.size() >= 2 && raw[0] == '0' && (raw[1] == 'x' || raw[1] == 'X')) {
+    raw.remove_prefix(2);
+    base = 16;
+  } else if (raw[0] == '$') {
+    raw.remove_prefix(1);
+    base = 16;
+  }
+  if (raw.empty()) {
+    return std::nullopt;
+  }
+  const std::string copy(raw);
+  char* end = nullptr;
+  const long value = std::strtol(copy.c_str(), &end, base);
+  if (end == nullptr || *end != '\0' || value < 0 ||
+      value > std::numeric_limits<int>::max()) {
+    return std::nullopt;
+  }
+  return static_cast<int>(value);
+}
+
+std::optional<int> ParseJsonIdField(const nlohmann::json& value,
+                                    bool default_hex = true) {
+  if (value.is_number_integer()) {
+    const int64_t n = value.get<int64_t>();
+    if (n < 0 || n > std::numeric_limits<int>::max()) {
+      return std::nullopt;
+    }
+    return static_cast<int>(n);
+  }
+  if (value.is_number_unsigned()) {
+    const uint64_t u = value.get<uint64_t>();
+    if (u > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+      return std::nullopt;
+    }
+    return static_cast<int>(u);
+  }
+  if (value.is_string()) {
+    return ParseHexOrIntText(value.get<std::string>(), default_hex);
+  }
+  return std::nullopt;
+}
+
+std::string JsonStringField(const nlohmann::json& obj, const char* key) {
+  if (!obj.is_object()) {
+    return {};
+  }
+  const auto it = obj.find(key);
+  if (it == obj.end() || !it->is_string()) {
+    return {};
+  }
+  return it->get<std::string>();
+}
+
+int JsonIntField(const nlohmann::json& obj, const char* key, int fallback) {
+  if (!obj.is_object()) {
+    return fallback;
+  }
+  const auto it = obj.find(key);
+  if (it == obj.end()) {
+    return fallback;
+  }
+  if (it->is_number_integer()) {
+    return it->get<int>();
+  }
+  if (it->is_string()) {
+    if (auto parsed = ParseHexOrIntText(it->get<std::string>(), false)) {
+      return *parsed;
+    }
+  }
+  return fallback;
+}
+
+void PushUniqueInt(std::vector<int>& vec, int value) {
+  if (std::find(vec.begin(), vec.end(), value) == vec.end()) {
+    vec.push_back(value);
+  }
+}
+
+std::optional<std::string> ReadOptionalTextFile(const fs::path& path) {
+  std::error_code error;
+  if (path.empty() || !fs::is_regular_file(path, error)) {
+    return std::nullopt;
+  }
+  std::ifstream input(path, std::ios::binary);
+  if (!input.is_open()) {
+    return std::nullopt;
+  }
+  return std::string((std::istreambuf_iterator<char>(input)),
+                     std::istreambuf_iterator<char>());
+}
+
+std::vector<int> SortedUnique(const std::vector<int>& values) {
+  std::vector<int> out = values;
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+  return out;
+}
+
+}  // namespace
+
 void MessageContextIndex::Clear() {
   refs_.clear();
   by_id_.clear();
+  by_area_.clear();
+  by_room_.clear();
+  by_sprite_.clear();
+  registry_by_id_.clear();
+  registry_ranges_.clear();
+  quests_.clear();
+  quest_index_by_id_.clear();
+  npc_to_sprite_.clear();
+  npc_quest_ids_.clear();
+  searchable_summary_cache_.clear();
   file_count_ = 0;
 }
 
+void MessageContextIndex::IndexReferenceReverseLookups(
+    const MessageReference& ref) {
+  if (ref.message_id < 0) {
+    return;
+  }
+  for (int area : ref.overworld_areas) {
+    if (area >= 0) {
+      by_area_[area].push_back(ref.message_id);
+    }
+  }
+  for (int room : ref.rooms) {
+    if (room >= 0) {
+      by_room_[room].push_back(ref.message_id);
+    }
+  }
+  if (ref.kind == MessageRefKind::kSign) {
+    for (int area : ref.indices) {
+      if (area >= 0) {
+        by_area_[area].push_back(ref.message_id);
+      }
+    }
+  } else if (ref.kind == MessageRefKind::kTelepathy) {
+    for (int room : ref.indices) {
+      if (room >= 0) {
+        by_room_[room].push_back(ref.message_id);
+      }
+    }
+  }
+  if (ref.sprite_id >= 0) {
+    by_sprite_[ref.sprite_id].push_back(ref.message_id);
+  }
+}
+
 void MessageContextIndex::Add(MessageReference ref) {
+  searchable_summary_cache_.erase(ref.message_id);
   by_id_.emplace(ref.message_id, refs_.size());
+  IndexReferenceReverseLookups(ref);
   refs_.push_back(std::move(ref));
+}
+
+void MessageContextIndex::BackfillQuestSpriteLinks() {
+  for (auto& quest : quests_) {
+    for (auto& stage : quest.stages) {
+      if (stage.sprite_id < 0 && !stage.npc_id.empty()) {
+        if (auto it = npc_to_sprite_.find(stage.npc_id);
+            it != npc_to_sprite_.end() && it->second >= 0) {
+          stage.sprite_id = it->second;
+        }
+      }
+    }
+  }
+  for (auto& ref : refs_) {
+    if (ref.kind == MessageRefKind::kQuest && ref.sprite_id < 0 &&
+        !ref.npc_id.empty()) {
+      if (auto it = npc_to_sprite_.find(ref.npc_id);
+          it != npc_to_sprite_.end() && it->second >= 0) {
+        ref.sprite_id = it->second;
+        by_sprite_[ref.sprite_id].push_back(ref.message_id);
+        searchable_summary_cache_.erase(ref.message_id);
+      }
+    }
+  }
+}
+
+void MessageContextIndex::AddNpcRosterJson(std::string_view json_text,
+                                           std::string_view source_path) {
+  if (json_text.empty()) {
+    return;
+  }
+  const nlohmann::json root =
+      nlohmann::json::parse(json_text.begin(), json_text.end(), nullptr,
+                            /*allow_exceptions=*/false);
+  if (root.is_discarded() || !root.is_object()) {
+    return;
+  }
+
+  std::map<int, std::string> trade_step_labels;
+  if (root.contains("trade_steps") && root["trade_steps"].is_array()) {
+    for (const auto& step_json : root["trade_steps"]) {
+      if (!step_json.is_object()) {
+        continue;
+      }
+      const int step = JsonIntField(step_json, "step", -1);
+      if (step >= 0) {
+        std::string label = JsonStringField(step_json, "label");
+        if (label.empty()) {
+          label = JsonStringField(step_json, "key");
+        }
+        trade_step_labels[step] = std::move(label);
+      }
+    }
+  }
+
+  int default_sprite_id = -1;
+  if (root.contains("sprite_id")) {
+    if (auto parsed = ParseJsonIdField(root["sprite_id"])) {
+      default_sprite_id = *parsed;
+    }
+  }
+
+  if (!root.contains("npcs") || !root["npcs"].is_array()) {
+    return;
+  }
+
+  const std::string file_label = source_path.empty()
+                                     ? std::string("Data/npcs/npc_roster.json")
+                                     : std::string(source_path);
+  for (const auto& npc : root["npcs"]) {
+    if (!npc.is_object()) {
+      continue;
+    }
+    const std::string npc_id = JsonStringField(npc, "npc_id");
+    const std::string label = JsonStringField(npc, "label");
+    int sprite_id = default_sprite_id;
+    if (npc.contains("sprite_id")) {
+      if (auto parsed = ParseJsonIdField(npc["sprite_id"])) {
+        sprite_id = *parsed;
+      }
+    }
+    const int subtype = JsonIntField(npc, "subtype", -1);
+    const std::string npc_role = JsonStringField(npc, "npc_role");
+    const int trade_step = JsonIntField(npc, "trade_step", -1);
+    const std::string notes = JsonStringField(npc, "notes");
+
+    std::string trade_label;
+    if (trade_step >= 0) {
+      if (auto it = trade_step_labels.find(trade_step);
+          it != trade_step_labels.end()) {
+        trade_label = it->second;
+      }
+    }
+
+    if (!npc_id.empty()) {
+      if (sprite_id >= 0) {
+        npc_to_sprite_[npc_id] = sprite_id;
+      }
+      if (npc.contains("quest_ids") && npc["quest_ids"].is_array()) {
+        auto& qids = npc_quest_ids_[npc_id];
+        for (const auto& qid : npc["quest_ids"]) {
+          if (qid.is_string()) {
+            const std::string value = qid.get<std::string>();
+            if (!value.empty() &&
+                std::find(qids.begin(), qids.end(), value) == qids.end()) {
+              qids.push_back(value);
+            }
+          }
+        }
+      }
+    }
+
+    std::vector<int> areas;
+    std::vector<int> rooms;
+    if (npc.contains("schedule") && npc["schedule"].is_array()) {
+      for (const auto& slot : npc["schedule"]) {
+        if (!slot.is_object()) {
+          continue;
+        }
+        if (slot.contains("area")) {
+          if (auto area = ParseJsonIdField(slot["area"])) {
+            PushUniqueInt(areas, *area);
+          }
+        }
+        if (slot.contains("room")) {
+          if (auto room = ParseJsonIdField(slot["room"])) {
+            PushUniqueInt(rooms, *room);
+          }
+        }
+      }
+    }
+    if (npc.contains("placements") && npc["placements"].is_array()) {
+      for (const auto& placement : npc["placements"]) {
+        if (!placement.is_object() || !placement.contains("id")) {
+          continue;
+        }
+        const std::string kind = Lower(JsonStringField(placement, "kind"));
+        if (auto loc_id = ParseJsonIdField(placement["id"])) {
+          if (kind == "ow" || kind == "overworld" || kind == "map") {
+            PushUniqueInt(areas, *loc_id);
+          } else if (kind == "room" || kind == "dungeon") {
+            PushUniqueInt(rooms, *loc_id);
+          }
+        }
+      }
+    }
+    if (npc.contains("rooms") && npc["rooms"].is_array()) {
+      for (const auto& r : npc["rooms"]) {
+        if (auto room = ParseJsonIdField(r)) {
+          PushUniqueInt(rooms, *room);
+        }
+      }
+    }
+    if (npc.contains("room_scope") && npc["room_scope"].is_string()) {
+      if (auto room = ParseHexOrIntText(npc["room_scope"].get<std::string>())) {
+        PushUniqueInt(rooms, *room);
+      }
+    }
+
+    if (!npc.contains("message_ids") || !npc["message_ids"].is_array()) {
+      continue;
+    }
+    std::vector<std::string> detail_parts;
+    if (!npc_role.empty()) {
+      detail_parts.push_back(npc_role);
+    }
+    if (subtype >= 0) {
+      detail_parts.push_back(absl::StrFormat("sub $%02X", subtype & 0xFF));
+    }
+    if (trade_step >= 0) {
+      detail_parts.push_back(
+          trade_label.empty()
+              ? absl::StrFormat("trade $%02X", trade_step)
+              : absl::StrFormat("trade $%02X (%s)", trade_step, trade_label));
+    }
+    const std::string detail = absl::StrJoin(detail_parts, " | ");
+
+    for (const auto& msg_val : npc["message_ids"]) {
+      const auto msg_id = ParseJsonIdField(msg_val);
+      if (!msg_id.has_value() || *msg_id < 0 || *msg_id > max_message_id_) {
+        continue;
+      }
+      MessageReference ref;
+      ref.message_id = *msg_id;
+      ref.kind = MessageRefKind::kNpcRoster;
+      ref.file = file_label;
+      ref.routine = label.empty() ? npc_id : label;
+      ref.detail = detail;
+      ref.comment = notes;
+      ref.sprite_id = sprite_id;
+      ref.subtype = subtype;
+      ref.npc_id = npc_id;
+      ref.npc_label = label;
+      ref.npc_role = npc_role;
+      ref.trade_step = trade_step;
+      ref.trade_step_label = trade_label;
+      ref.overworld_areas = areas;
+      ref.rooms = rooms;
+      Add(std::move(ref));
+    }
+  }
+
+  BackfillQuestSpriteLinks();
+}
+
+void MessageContextIndex::AddQuestTrackerJson(std::string_view json_text,
+                                              std::string_view source_path) {
+  if (json_text.empty()) {
+    return;
+  }
+  const nlohmann::json root =
+      nlohmann::json::parse(json_text.begin(), json_text.end(), nullptr,
+                            /*allow_exceptions=*/false);
+  if (root.is_discarded() || !root.is_object() || !root.contains("quests") ||
+      !root["quests"].is_array()) {
+    return;
+  }
+
+  const std::string file_label =
+      source_path.empty() ? std::string("Data/npcs/quest_tracker.json")
+                          : std::string(source_path);
+
+  for (const auto& q : root["quests"]) {
+    if (!q.is_object()) {
+      continue;
+    }
+    QuestSummary quest;
+    quest.quest_id = JsonStringField(q, "quest_id");
+    quest.label = JsonStringField(q, "label");
+    quest.category = JsonStringField(q, "category");
+    quest.status = JsonStringField(q, "status");
+    quest.sram_symbol = JsonStringField(q, "sram_symbol");
+    quest.sram_address = JsonStringField(q, "sram_address");
+    quest.bitmask = JsonStringField(q, "bitmask");
+    quest.notes = JsonStringField(q, "notes");
+
+    if (q.contains("stages") && q["stages"].is_array()) {
+      for (const auto& st : q["stages"]) {
+        if (!st.is_object()) {
+          continue;
+        }
+        QuestStageSummary stage;
+        stage.stage_id = JsonStringField(st, "stage_id");
+        stage.label = JsonStringField(st, "label");
+        stage.npc_id = JsonStringField(st, "npc_id");
+        if (!stage.npc_id.empty()) {
+          if (auto it = npc_to_sprite_.find(stage.npc_id);
+              it != npc_to_sprite_.end()) {
+            stage.sprite_id = it->second;
+          }
+        }
+        stage.location_kind = Lower(JsonStringField(st, "location_kind"));
+        if (st.contains("location_id")) {
+          if (auto loc = ParseJsonIdField(st["location_id"])) {
+            stage.location_id = *loc;
+          }
+        }
+        if (st.contains("sets_flag") && st["sets_flag"].is_object()) {
+          const auto& flag = st["sets_flag"];
+          stage.sram_symbol = JsonStringField(flag, "symbol");
+          stage.sram_address = JsonStringField(flag, "address");
+          stage.sram_bit_const = JsonStringField(flag, "bit_const");
+        }
+        if (stage.sram_symbol.empty()) {
+          stage.sram_symbol = quest.sram_symbol;
+        }
+        if (stage.sram_address.empty()) {
+          stage.sram_address = quest.sram_address;
+        }
+        if (st.contains("required_items") && st["required_items"].is_array()) {
+          for (const auto& item : st["required_items"]) {
+            if (item.is_string()) {
+              const std::string val = item.get<std::string>();
+              if (!val.empty()) {
+                stage.required_items.push_back(val);
+              }
+            }
+          }
+        }
+        if (st.contains("message_ids") && st["message_ids"].is_array()) {
+          for (const auto& msg_val : st["message_ids"]) {
+            const auto msg_id = ParseJsonIdField(msg_val);
+            if (!msg_id.has_value() || *msg_id < 0 ||
+                *msg_id > max_message_id_) {
+              continue;
+            }
+            stage.message_ids.push_back(*msg_id);
+          }
+        }
+
+        std::string gate;
+        if (!stage.sram_symbol.empty()) {
+          gate = stage.sram_symbol;
+        }
+        if (!stage.sram_address.empty()) {
+          if (!gate.empty()) {
+            absl::StrAppend(&gate, " (", stage.sram_address, ")");
+          } else {
+            gate = stage.sram_address;
+          }
+        }
+        if (!stage.sram_bit_const.empty()) {
+          if (!gate.empty()) {
+            absl::StrAppend(&gate, " ", stage.sram_bit_const);
+          } else {
+            gate = stage.sram_bit_const;
+          }
+        }
+
+        for (int msg_id : stage.message_ids) {
+          MessageReference ref;
+          ref.message_id = msg_id;
+          ref.kind = MessageRefKind::kQuest;
+          ref.file = file_label;
+          ref.routine = quest.label.empty() ? quest.quest_id : quest.label;
+          ref.detail = stage.label.empty() ? stage.stage_id : stage.label;
+          ref.quest_id = quest.quest_id;
+          ref.quest_label = quest.label;
+          ref.quest_category = quest.category;
+          ref.stage_label = stage.label;
+          ref.npc_id = stage.npc_id;
+          ref.sprite_id = stage.sprite_id;
+          ref.required_items = stage.required_items;
+          if (!gate.empty()) {
+            ref.gates.push_back(gate);
+          }
+          if (stage.location_id >= 0) {
+            if (stage.location_kind == "ow" ||
+                stage.location_kind == "overworld" ||
+                stage.location_kind == "map") {
+              ref.overworld_areas.push_back(stage.location_id);
+            } else if (stage.location_kind == "room" ||
+                       stage.location_kind == "dungeon") {
+              ref.rooms.push_back(stage.location_id);
+            }
+          }
+          Add(std::move(ref));
+        }
+
+        quest.stages.push_back(std::move(stage));
+      }
+    }
+
+    const size_t quest_idx = quests_.size();
+    if (!quest.quest_id.empty()) {
+      quest_index_by_id_[quest.quest_id] = quest_idx;
+    }
+    quests_.push_back(std::move(quest));
+  }
+}
+
+void MessageContextIndex::AddStoryEventsJson(std::string_view json_text,
+                                             std::string_view source_path) {
+  if (json_text.empty()) {
+    return;
+  }
+  const nlohmann::json root =
+      nlohmann::json::parse(json_text.begin(), json_text.end(), nullptr,
+                            /*allow_exceptions=*/false);
+  if (root.is_discarded() || !root.is_object() || !root.contains("events") ||
+      !root["events"].is_array()) {
+    return;
+  }
+
+  const std::string file_label =
+      source_path.empty() ? std::string("Data/planning/story_events.json")
+                          : std::string(source_path);
+
+  for (const auto& ev : root["events"]) {
+    if (!ev.is_object()) {
+      continue;
+    }
+    std::string event_id = JsonStringField(ev, "stable_id");
+    if (event_id.empty()) {
+      event_id = JsonStringField(ev, "id");
+    }
+    if (event_id.empty()) {
+      event_id = JsonStringField(ev, "key");
+    }
+    const std::string name = JsonStringField(ev, "name");
+    const std::string notes = JsonStringField(ev, "notes");
+
+    std::vector<std::string> flags;
+    if (ev.contains("flags") && ev["flags"].is_array()) {
+      for (const auto& f : ev["flags"]) {
+        if (f.is_string()) {
+          const std::string val = f.get<std::string>();
+          if (!val.empty()) {
+            flags.push_back(val);
+          }
+        } else if (f.is_object()) {
+          std::string desc = JsonStringField(f, "name");
+          const std::string val = JsonStringField(f, "value");
+          const std::string reg = JsonStringField(f, "register");
+          const int bit = JsonIntField(f, "bit", -1);
+          if (!val.empty()) {
+            absl::StrAppend(&desc, "=", val);
+          }
+          if (!reg.empty() && bit >= 0) {
+            absl::StrAppendFormat(&desc, " (%s bit %d)", reg, bit);
+          }
+          if (!desc.empty()) {
+            flags.push_back(std::move(desc));
+          }
+        }
+      }
+    }
+
+    std::vector<int> areas;
+    std::vector<int> rooms;
+    if (ev.contains("locations") && ev["locations"].is_array()) {
+      for (const auto& loc : ev["locations"]) {
+        if (!loc.is_object()) {
+          continue;
+        }
+        if (loc.contains("overworld_id")) {
+          if (auto ow = ParseJsonIdField(loc["overworld_id"])) {
+            PushUniqueInt(areas, *ow);
+          }
+        }
+        if (loc.contains("special_world_id")) {
+          if (auto sw = ParseJsonIdField(loc["special_world_id"])) {
+            PushUniqueInt(areas, *sw);
+          }
+        }
+        if (loc.contains("room_id")) {
+          if (auto room = ParseJsonIdField(loc["room_id"])) {
+            PushUniqueInt(rooms, *room);
+          }
+        }
+      }
+    }
+
+    std::vector<std::string> scripts;
+    if (ev.contains("scripts") && ev["scripts"].is_array()) {
+      for (const auto& sc : ev["scripts"]) {
+        if (sc.is_string()) {
+          const std::string val = sc.get<std::string>();
+          if (!val.empty()) {
+            scripts.push_back(val);
+          }
+        } else if (sc.is_object()) {
+          std::string val = JsonStringField(sc, "ref");
+          if (val.empty()) {
+            val = JsonStringField(sc, "script_id");
+          }
+          if (val.empty()) {
+            val = JsonStringField(sc, "symbol");
+          }
+          if (val.empty()) {
+            val = JsonStringField(sc, "id");
+          }
+          if (!val.empty()) {
+            scripts.push_back(std::move(val));
+          }
+        }
+      }
+    }
+
+    const auto* msg_arr =
+        ev.contains("text_ids") && ev["text_ids"].is_array()
+            ? &ev["text_ids"]
+            : (ev.contains("message_ids") && ev["message_ids"].is_array()
+                   ? &ev["message_ids"]
+                   : nullptr);
+    if (msg_arr == nullptr) {
+      continue;
+    }
+
+    for (const auto& tid : *msg_arr) {
+      const auto msg_id = ParseJsonIdField(tid);
+      if (!msg_id.has_value() || *msg_id < 0 || *msg_id > max_message_id_) {
+        continue;
+      }
+      MessageReference ref;
+      ref.message_id = *msg_id;
+      ref.kind = MessageRefKind::kStoryEvent;
+      ref.file = file_label;
+      ref.routine = event_id;
+      ref.detail = name;
+      ref.event_id = event_id;
+      ref.event_name = name;
+      ref.comment = notes;
+      ref.gates = flags;
+      ref.overworld_areas = areas;
+      ref.rooms = rooms;
+      ref.scripts = scripts;
+      Add(std::move(ref));
+    }
+  }
+}
+
+void MessageContextIndex::AddMessageRegistryJson(std::string_view json_text) {
+  if (json_text.empty()) {
+    return;
+  }
+  const nlohmann::json root =
+      nlohmann::json::parse(json_text.begin(), json_text.end(), nullptr,
+                            /*allow_exceptions=*/false);
+  if (root.is_discarded() || !root.is_object() || !root.contains("ranges") ||
+      !root["ranges"].is_array()) {
+    return;
+  }
+
+  for (const auto& item : root["ranges"]) {
+    if (!item.is_object() || !item.contains("start") || !item.contains("end")) {
+      continue;
+    }
+    const auto start = ParseJsonIdField(item["start"]);
+    const auto end = ParseJsonIdField(item["end"]);
+    if (!start.has_value() || !end.has_value() || *end < *start) {
+      continue;
+    }
+    MessageRegistryEntry entry;
+    entry.start = *start;
+    entry.end = *end;
+    entry.owner = JsonStringField(item, "owner");
+    entry.status = JsonStringField(item, "status");
+    entry.purpose = JsonStringField(item, "purpose");
+    entry.expected_content = JsonStringField(item, "expected_content");
+
+    registry_ranges_.push_back(entry);
+    const int capped_end = std::min(*end, max_message_id_);
+    for (int id = *start; id <= capped_end; ++id) {
+      registry_by_id_[id] = entry;
+      searchable_summary_cache_.erase(id);
+    }
+  }
+}
+
+void MessageContextIndex::LoadNpcRosterFile(const fs::path& path,
+                                            std::string_view source_path) {
+  if (auto text = ReadOptionalTextFile(path)) {
+    AddNpcRosterJson(*text, source_path);
+  }
+}
+
+void MessageContextIndex::LoadQuestTrackerFile(const fs::path& path,
+                                               std::string_view source_path) {
+  if (auto text = ReadOptionalTextFile(path)) {
+    AddQuestTrackerJson(*text, source_path);
+  }
+}
+
+void MessageContextIndex::LoadStoryEventsFile(const fs::path& path,
+                                              std::string_view source_path) {
+  if (auto text = ReadOptionalTextFile(path)) {
+    AddStoryEventsJson(*text, source_path);
+  }
+}
+
+void MessageContextIndex::LoadMessageRegistryFile(const fs::path& path) {
+  if (auto text = ReadOptionalTextFile(path)) {
+    AddMessageRegistryJson(*text);
+  }
+}
+
+void MessageContextIndex::LoadProjectDataFiles(const fs::path& code_root) {
+  if (code_root.empty()) {
+    return;
+  }
+  LoadNpcRosterFile(code_root / "Data" / "npcs" / "npc_roster.json",
+                    "Data/npcs/npc_roster.json");
+  LoadQuestTrackerFile(code_root / "Data" / "npcs" / "quest_tracker.json",
+                       "Data/npcs/quest_tracker.json");
+  const fs::path primary_story =
+      code_root / "Data" / "planning" / "story_events.json";
+  std::error_code error;
+  if (fs::is_regular_file(primary_story, error)) {
+    LoadStoryEventsFile(primary_story, "Data/planning/story_events.json");
+  } else {
+    LoadStoryEventsFile(
+        code_root / "Docs" / "Dev" / "Planning" / "story_events.json",
+        "Docs/Dev/Planning/story_events.json");
+  }
+  LoadMessageRegistryFile(code_root / "Data" / "dialogue" /
+                          "message_registry.json");
+}
+
+const MessageRegistryEntry* MessageContextIndex::RegistryEntryFor(
+    int display_id) const {
+  if (auto it = registry_by_id_.find(display_id); it != registry_by_id_.end()) {
+    return &it->second;
+  }
+  for (const auto& range : registry_ranges_) {
+    if (display_id >= range.start && display_id <= range.end) {
+      return &range;
+    }
+  }
+  return nullptr;
+}
+
+std::vector<int> MessageContextIndex::MessagesForArea(int area_id) const {
+  const auto it = by_area_.find(area_id);
+  if (it == by_area_.end()) {
+    return {};
+  }
+  return SortedUnique(it->second);
+}
+
+std::vector<int> MessageContextIndex::MessagesForRoom(int room_id) const {
+  const auto it = by_room_.find(room_id);
+  if (it == by_room_.end()) {
+    return {};
+  }
+  return SortedUnique(it->second);
+}
+
+std::vector<int> MessageContextIndex::MessagesForSprite(int sprite_id) const {
+  const auto it = by_sprite_.find(sprite_id);
+  if (it == by_sprite_.end()) {
+    return {};
+  }
+  return SortedUnique(it->second);
+}
+
+std::vector<const QuestSummary*> MessageContextIndex::QuestsForNpc(
+    std::string_view npc_id) const {
+  std::vector<const QuestSummary*> out;
+  if (npc_id.empty()) {
+    return out;
+  }
+  std::unordered_set<std::string> seen;
+  const std::string key(npc_id);
+  for (const auto& quest : quests_) {
+    const bool matches_stage = std::any_of(
+        quest.stages.begin(), quest.stages.end(),
+        [&](const QuestStageSummary& st) { return st.npc_id == key; });
+    if (matches_stage && seen.insert(quest.quest_id).second) {
+      out.push_back(&quest);
+    }
+  }
+  if (auto it = npc_quest_ids_.find(key); it != npc_quest_ids_.end()) {
+    for (const auto& qid : it->second) {
+      if (auto qit = quest_index_by_id_.find(qid);
+          qit != quest_index_by_id_.end() &&
+          seen.insert(quests_[qit->second].quest_id).second) {
+        out.push_back(&quests_[qit->second]);
+      }
+    }
+  }
+  return out;
+}
+
+std::vector<const QuestSummary*> MessageContextIndex::QuestsForSprite(
+    int sprite_id) const {
+  std::vector<const QuestSummary*> out;
+  if (sprite_id < 0) {
+    return out;
+  }
+  std::unordered_set<std::string> npc_ids;
+  for (const auto& [npc_id, spr_id] : npc_to_sprite_) {
+    if (spr_id == sprite_id) {
+      npc_ids.insert(npc_id);
+    }
+  }
+
+  std::unordered_set<std::string> linked_quest_ids;
+  for (const auto& npc_id : npc_ids) {
+    if (auto it = npc_quest_ids_.find(npc_id); it != npc_quest_ids_.end()) {
+      linked_quest_ids.insert(it->second.begin(), it->second.end());
+    }
+  }
+
+  std::unordered_set<std::string> seen;
+  for (const auto& quest : quests_) {
+    bool match = linked_quest_ids.count(quest.quest_id) > 0;
+    if (!match) {
+      for (const auto& stage : quest.stages) {
+        if (stage.sprite_id == sprite_id ||
+            (!stage.npc_id.empty() && npc_ids.count(stage.npc_id) > 0)) {
+          match = true;
+          break;
+        }
+      }
+    }
+    if (match && seen.insert(quest.quest_id).second) {
+      out.push_back(&quest);
+    }
+  }
+  return out;
+}
+
+std::string MessageContextIndex::SearchableSummaryFor(int message_id) const {
+  if (auto it = searchable_summary_cache_.find(message_id);
+      it != searchable_summary_cache_.end()) {
+    return it->second;
+  }
+  std::vector<std::string> parts;
+  auto add_non_empty = [&](std::string_view s) {
+    if (!s.empty()) {
+      parts.emplace_back(s);
+    }
+  };
+
+  for (const auto* ref : ReferencesFor(message_id)) {
+    add_non_empty(ref->routine);
+    add_non_empty(ref->detail);
+    add_non_empty(ref->comment);
+    if (ref->sprite_id >= 0) {
+      parts.push_back(absl::StrFormat("$%02X", ref->sprite_id & 0xFF));
+      add_non_empty(ref->sprite_expr);
+      add_non_empty(zelda3::GetSpriteLabel(ref->sprite_id));
+    }
+    add_non_empty(ref->npc_id);
+    add_non_empty(ref->npc_label);
+    add_non_empty(ref->npc_role);
+    add_non_empty(ref->trade_step_label);
+    add_non_empty(ref->quest_id);
+    add_non_empty(ref->quest_label);
+    add_non_empty(ref->quest_category);
+    add_non_empty(ref->stage_label);
+    for (const auto& item : ref->required_items) {
+      add_non_empty(item);
+    }
+    add_non_empty(ref->event_id);
+    add_non_empty(ref->event_name);
+    for (const auto& script : ref->scripts) {
+      add_non_empty(script);
+    }
+    for (const auto& gate : ref->gates) {
+      add_non_empty(gate);
+    }
+    auto add_area = [&](int area) {
+      parts.push_back(absl::StrFormat("$%02X", area & 0xFF));
+      add_non_empty(zelda3::GetOverworldMapLabel(area));
+    };
+    auto add_room = [&](int room) {
+      parts.push_back(absl::StrFormat("$%03X", room & 0xFFF));
+      add_non_empty(zelda3::GetRoomLabel(room));
+    };
+    for (int area : ref->overworld_areas) {
+      add_area(area);
+    }
+    for (int room : ref->rooms) {
+      add_room(room);
+    }
+    if (ref->kind == MessageRefKind::kSign) {
+      for (int area : ref->indices) {
+        add_area(area);
+      }
+    } else if (ref->kind == MessageRefKind::kTelepathy) {
+      for (int room : ref->indices) {
+        add_room(room);
+      }
+    }
+  }
+
+  if (const auto* reg = RegistryEntryFor(message_id)) {
+    add_non_empty(reg->owner);
+    add_non_empty(reg->status);
+    add_non_empty(reg->purpose);
+  }
+
+  std::string summary = absl::StrJoin(parts, " ");
+  searchable_summary_cache_.emplace(message_id, summary);
+  return summary;
+}
+
+bool MessageContextIndex::HasSpriteOrNpcRef(int message_id) const {
+  auto [begin, end] = by_id_.equal_range(message_id);
+  for (auto it = begin; it != end; ++it) {
+    const auto& ref = refs_[it->second];
+    if (ref.kind == MessageRefKind::kSprite ||
+        ref.kind == MessageRefKind::kNpcRoster || ref.sprite_id >= 0 ||
+        !ref.npc_id.empty()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MessageContextIndex::HasQuestOrStoryRef(int message_id) const {
+  auto [begin, end] = by_id_.equal_range(message_id);
+  for (auto it = begin; it != end; ++it) {
+    const auto& ref = refs_[it->second];
+    if (ref.kind == MessageRefKind::kQuest ||
+        ref.kind == MessageRefKind::kStoryEvent) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MessageContextIndex::HasAnyRef(int message_id) const {
+  return by_id_.find(message_id) != by_id_.end();
+}
+
+bool MessageContextIndex::IsRegistryPlaceholder(int message_id) const {
+  const auto* reg = RegistryEntryFor(message_id);
+  return reg != nullptr && reg->IsPlaceholderStatus();
 }
 
 void MessageContextIndex::AddAsmSources(

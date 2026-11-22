@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace yaze {
 namespace editor {
@@ -20,6 +21,38 @@ enum class MessageBankFilter {
   kVanilla = 1,
   kExpanded = 2,
 };
+
+// Context-based usage filter next to the bank filter in the Message List.
+enum class MessageUsageFilter {
+  kAll = 0,
+  kHasSpriteOrNpc = 1,
+  kHasQuestOrStory = 2,
+  kHasSharedNote = 3,
+  kPlaceholders = 4,
+  kUnreferenced = 5,
+};
+
+inline bool MessageUsageFilterMatches(MessageUsageFilter filter,
+                                      bool has_sprite_or_npc,
+                                      bool has_quest_or_story,
+                                      bool has_shared_note, bool is_placeholder,
+                                      bool has_any_ref) {
+  switch (filter) {
+    case MessageUsageFilter::kAll:
+      return true;
+    case MessageUsageFilter::kHasSpriteOrNpc:
+      return has_sprite_or_npc;
+    case MessageUsageFilter::kHasQuestOrStory:
+      return has_quest_or_story;
+    case MessageUsageFilter::kHasSharedNote:
+      return has_shared_note;
+    case MessageUsageFilter::kPlaceholders:
+      return is_placeholder;
+    case MessageUsageFilter::kUnreferenced:
+      return !has_any_ref;
+  }
+  return true;
+}
 
 inline char AsciiLower(unsigned char c) {
   return static_cast<char>(std::tolower(c));
@@ -120,6 +153,34 @@ inline bool MessageListQueryMatches(int display_id, uint32_t address,
     return true;
   }
   return HexDigitsContain(address, 6, query);
+}
+
+// Context-aware overload: also checks the indexed context summary (speaker,
+// NPC, quest, story event, area/room, registry owner/purpose) and shared note.
+inline bool MessageListQueryMatches(int display_id, uint32_t address,
+                                    std::string_view contents,
+                                    std::string_view context_summary,
+                                    std::string_view shared_note, bool expanded,
+                                    MessageBankFilter bank,
+                                    std::string_view query) {
+  if (bank == MessageBankFilter::kVanilla && expanded) {
+    return false;
+  }
+  if (bank == MessageBankFilter::kExpanded && !expanded) {
+    return false;
+  }
+  if (query.empty()) {
+    return true;
+  }
+  if (MessageListQueryMatches(display_id, address, contents, expanded, bank,
+                              query)) {
+    return true;
+  }
+  if (!context_summary.empty() &&
+      ContainsCaseInsensitive(context_summary, query)) {
+    return true;
+  }
+  return !shared_note.empty() && ContainsCaseInsensitive(shared_note, query);
 }
 
 inline bool IsWordChar(std::string_view text, size_t index) {
@@ -286,6 +347,167 @@ inline bool HasMultilineMessageProse(std::string_view text) {
   if (line_letters > 0)
     ++nonempty_lines;
   return nonempty_lines >= 2 && total_letters >= 20;
+}
+
+// ===========================================================================
+// ALTTP Message Text Validation & Smart-Punctuation Normalization
+// ===========================================================================
+
+struct UnsupportedMessageChar {
+  size_t byte_offset = 0;
+  int line = 1;
+  std::string sequence;    // Raw UTF-8 character or byte sequence.
+  std::string suggestion;  // Non-empty when NormalizeAlttpPunctuation fixes it.
+};
+
+inline bool IsAlttpSupportedAsciiChar(unsigned char c) {
+  if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+      (c >= '0' && c <= '9')) {
+    return true;
+  }
+  switch (c) {
+    case '!':
+    case '?':
+    case '-':
+    case '.':
+    case ',':
+    case '>':
+    case '(':
+    case ')':
+    case '"':
+    case '\'':
+    case ' ':
+    case '<':
+    case '_':
+      return true;
+    default:
+      return false;
+  }
+}
+
+inline size_t Utf8SequenceLength(std::string_view text, size_t pos) {
+  if (pos >= text.size()) {
+    return 0;
+  }
+  const unsigned char lead = static_cast<unsigned char>(text[pos]);
+  size_t len = 1;
+  if ((lead & 0xE0) == 0xC0) {
+    len = 2;
+  } else if ((lead & 0xF0) == 0xE0) {
+    len = 3;
+  } else if ((lead & 0xF8) == 0xF0) {
+    len = 4;
+  }
+  if (pos + len > text.size()) {
+    return 1;
+  }
+  for (size_t i = 1; i < len; ++i) {
+    if ((static_cast<unsigned char>(text[pos + i]) & 0xC0) != 0x80) {
+      return 1;
+    }
+  }
+  return len;
+}
+
+// Maps common Unicode punctuation pasted from prose tools onto ALTTP equivalents.
+inline std::string_view AlttpPunctuationReplacement(std::string_view seq) {
+  if (seq == "\xE2\x80\x94" ||  // U+2014 em dash
+      seq == "\xE2\x80\x93" ||  // U+2013 en dash
+      seq == "\xE2\x80\x91" ||  // U+2011 non-breaking hyphen
+      seq == "\xE2\x88\x92") {  // U+2212 minus sign
+    return "-";
+  }
+  if (seq == "\xE2\x80\x9C" ||  // U+201C left double quotation mark
+      seq == "\xE2\x80\x9D") {  // U+201D right double quotation mark
+    return "\"";
+  }
+  if (seq == "\xE2\x80\x98" ||  // U+2018 left single quotation mark
+      seq == "\xE2\x80\x99") {  // U+2019 right single quotation mark
+    return "'";
+  }
+  if (seq == "\xE2\x80\xA6") {  // U+2026 horizontal ellipsis
+    return "[...]";
+  }
+  if (seq == "\xC2\xA0") {  // U+00A0 non-breaking space
+    return " ";
+  }
+  return {};
+}
+
+// Replaces unsupported smart punctuation with ALTTP-encodable equivalents,
+// leaving [COMMAND] tokens intact.
+inline std::string NormalizeAlttpPunctuation(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  size_t pos = 0;
+  while (pos < text.size()) {
+    if (text[pos] == '[') {
+      const size_t close = text.find(']', pos + 1);
+      if (close != std::string_view::npos) {
+        out.append(text.substr(pos, close - pos + 1));
+        pos = close + 1;
+        continue;
+      }
+    }
+    const size_t len = Utf8SequenceLength(text, pos);
+    const std::string_view seq = text.substr(pos, len);
+    const std::string_view replacement = AlttpPunctuationReplacement(seq);
+    if (!replacement.empty()) {
+      out.append(replacement);
+    } else {
+      out.append(seq);
+    }
+    pos += len;
+  }
+  return out;
+}
+
+// Finds characters outside the ALTTP font table (ignoring [TOKEN] markup and
+// literal newlines). Multi-byte UTF-8 punctuation is reported as a single entry
+// with its normalization suggestion when applicable.
+inline std::vector<UnsupportedMessageChar> FindUnsupportedMessageChars(
+    std::string_view text) {
+  std::vector<UnsupportedMessageChar> issues;
+  int line = 1;
+  size_t pos = 0;
+  while (pos < text.size()) {
+    const unsigned char ch = static_cast<unsigned char>(text[pos]);
+    if (ch == '\r') {
+      ++pos;
+      continue;
+    }
+    if (ch == '\n') {
+      ++line;
+      ++pos;
+      continue;
+    }
+    if (ch == '[') {
+      const size_t close = text.find(']', pos + 1);
+      if (close != std::string_view::npos) {
+        const std::string_view token = text.substr(pos + 1, close - pos - 1);
+        if (token == "1" || token == "2" || token == "3" || token == "V" ||
+            token == "K") {
+          ++line;
+        }
+        pos = close + 1;
+        continue;
+      }
+    }
+    if (ch < 0x80) {
+      if (!IsAlttpSupportedAsciiChar(ch)) {
+        issues.push_back(
+            {pos, line, std::string(1, static_cast<char>(ch)), {}});
+      }
+      ++pos;
+      continue;
+    }
+    const size_t len = Utf8SequenceLength(text, pos);
+    const std::string_view seq = text.substr(pos, len);
+    issues.push_back({pos, line, std::string(seq),
+                      std::string(AlttpPunctuationReplacement(seq))});
+    pos += len;
+  }
+  return issues;
 }
 
 }  // namespace editor

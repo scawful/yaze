@@ -161,6 +161,10 @@ class SpriteEditor : public Editor {
                : nullptr;
   }
 
+  /** Navigate to a sprite ID in the Sprite Directory panel. */
+  void SelectDirectorySprite(int sprite_id);
+  int selected_directory_sprite() const { return sprite_directory_.selected(); }
+
   void set_rom(Rom* rom) { rom_ = rom; }
   Rom* rom() const { return rom_; }
 

@@ -16,8 +16,11 @@
 #include "absl/strings/str_join.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "app/editor/events/core_events.h"
 #include "app/editor/message/message_list_query.h"
 #include "app/editor/message/message_source_sync.h"
+#include "app/editor/registry/content_registry.h"
+#include "app/editor/registry/event_bus.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
@@ -491,10 +494,40 @@ void MessageEditor::DrawReviewerPicker() {
 }
 
 void MessageEditor::DrawMessageContext(int display_id) {
+  EnsureContextIndexBuilt();
   const std::string title = catalog_.TitleFor(display_id);
   const auto* range = catalog_.RangeFor(display_id);
-  if (title.empty() && range == nullptr) {
-    if (!catalog_.empty()) {
+  const auto* reg = context_index_.RegistryEntryFor(display_id);
+
+  const std::string owner =
+      reg != nullptr && !reg->owner.empty()
+          ? reg->owner
+          : (range != nullptr ? range->owner : std::string());
+  const std::string status =
+      reg != nullptr && !reg->status.empty()
+          ? reg->status
+          : (range != nullptr ? range->status : std::string());
+  const std::string purpose =
+      reg != nullptr && !reg->purpose.empty()
+          ? reg->purpose
+          : (range != nullptr ? range->purpose : std::string());
+  const int reg_start =
+      reg != nullptr ? reg->start : (range != nullptr ? range->start : -1);
+  const int reg_end =
+      reg != nullptr ? reg->end : (range != nullptr ? range->end : -1);
+
+  std::vector<const MessageReference*> quest_and_story_refs;
+  for (const auto* ref : context_index_.ReferencesFor(display_id)) {
+    if (ref->kind == MessageRefKind::kQuest ||
+        ref->kind == MessageRefKind::kStoryEvent) {
+      quest_and_story_refs.push_back(ref);
+    }
+  }
+
+  const bool has_registry =
+      !owner.empty() || !status.empty() || !purpose.empty();
+  if (title.empty() && !has_registry && quest_and_story_refs.empty()) {
+    if (!catalog_.empty() || !context_index_.registry_entries().empty()) {
       ImGui::TextDisabled("%s", tr("No registry entry or script title."));
     }
     return;
@@ -502,20 +535,64 @@ void MessageEditor::DrawMessageContext(int display_id) {
   if (!title.empty()) {
     ImGui::TextWrapped("%s", title.c_str());
   }
-  if (range != nullptr) {
-    const bool occupied = range->status == "occupied";
-    const ImVec4 color =
-        occupied ? gui::GetTextSecondaryVec4() : gui::GetWarningColor();
-    if (range->start == range->end) {
-      ImGui::TextColored(color, "%s  %s  $%03X", range->owner.c_str(),
-                         range->status.c_str(), range->start);
-    } else {
-      ImGui::TextColored(color, "%s  %s  $%03X-$%03X", range->owner.c_str(),
-                         range->status.c_str(), range->start, range->end);
+  if (has_registry) {
+    const bool disputed_or_placeholder =
+        status == "reserved-placeholder" || status == "reservation-disputed" ||
+        status == "unallocated" || (!status.empty() && status != "occupied");
+    if (!owner.empty()) {
+      gui::StatusBadge(owner.c_str(), gui::ButtonType::Info);
     }
-    if (!range->purpose.empty()) {
+    if (!status.empty()) {
+      if (!owner.empty()) {
+        ImGui::SameLine();
+      }
+      gui::StatusBadge(status.c_str(), disputed_or_placeholder
+                                           ? gui::ButtonType::Warning
+                                           : gui::ButtonType::Success);
+    }
+    if (reg_start >= 0 && reg_end >= reg_start) {
+      ImGui::SameLine();
+      if (reg_start == reg_end) {
+        ImGui::TextDisabled("$%03X", reg_start);
+      } else {
+        ImGui::TextDisabled("$%03X-$%03X", reg_start, reg_end);
+      }
+    }
+    if (!purpose.empty()) {
       gui::TextWrapScope wrap_scope(0.0f);
-      ImGui::TextDisabled("%s", range->purpose.c_str());
+      ImGui::TextColored(disputed_or_placeholder ? gui::GetWarningColor()
+                                                 : gui::GetTextSecondaryVec4(),
+                         "%s", purpose.c_str());
+    }
+  }
+  if (!quest_and_story_refs.empty()) {
+    for (size_t i = 0; i < quest_and_story_refs.size(); ++i) {
+      const MessageReference& ref = *quest_and_story_refs[i];
+      ImGui::PushID(static_cast<int>(i));
+      if (ref.kind == MessageRefKind::kQuest) {
+        const std::string quest_badge =
+            ref.quest_category.empty()
+                ? std::string(tr("Quest"))
+                : absl::StrCat("Quest: ", ref.quest_category);
+        gui::StatusBadge(quest_badge.c_str(), gui::ButtonType::Info);
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s%s%s", ref.routine.c_str(),
+                           ref.stage_label.empty() ? "" : " - ",
+                           ref.stage_label.c_str());
+      } else if (ref.kind == MessageRefKind::kStoryEvent) {
+        if (!ref.event_id.empty()) {
+          if (ImGui::SmallButton(
+                  absl::StrFormat("Event %s##hdr_ev", ref.event_id).c_str())) {
+            if (auto* bus = ContentRegistry::Context::event_bus()) {
+              bus->Publish(JumpToStoryEventRequestEvent::Create(
+                  ref.event_id, dependencies_.session_id));
+            }
+          }
+          ImGui::SameLine();
+        }
+        ImGui::TextWrapped("%s", ref.event_name.c_str());
+      }
+      ImGui::PopID();
     }
   }
 }

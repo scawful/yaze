@@ -402,7 +402,8 @@ void MessageEditor::ContributeStatus(StatusBar* status_bar) {
       "Lines", absl::StrFormat("%d", message_preview_.text_line + 1));
   const int shown = static_cast<int>(CollectMessageRows(true).size());
   const int total = static_cast<int>(CollectMessageRows(false).size());
-  if (!list_filter_.empty() || list_bank_filter_ != 0) {
+  if (!list_filter_.empty() || list_bank_filter_ != 0 ||
+      list_usage_filter_ != 0) {
     status_bar->SetCustomSegment("Shown",
                                  absl::StrFormat("%d/%d", shown, total));
   }
@@ -439,15 +440,22 @@ std::vector<MessageEditor::MessageRow> MessageEditor::CollectMessageRows(
   const auto consider = [&](int display_id, bool expanded, uint32_t address) {
     const MessageRow row{display_id, expanded, address};
     if (apply_filter) {
+      const std::string context_summary =
+          list_filter_.empty()
+              ? std::string()
+              : context_index_.SearchableSummaryFor(display_id);
+      const std::string shared_note =
+          list_filter_.empty() ? std::string() : SharedNoteFor(display_id);
       const bool query_matches =
-          MessageListQueryMatches(display_id, address,
-                                  ContentsForDisplayId(display_id), expanded,
-                                  bank, list_filter_) ||
+          MessageListQueryMatches(
+              display_id, address, ContentsForDisplayId(display_id),
+              context_summary, shared_note, expanded, bank, list_filter_) ||
           (!list_filter_.empty() &&
            MessageListQueryMatches(display_id, address,
                                    SceneLabelFor(display_id), expanded, bank,
                                    list_filter_));
-      if (!query_matches || !RowPassesReviewFilter(row)) {
+      if (!query_matches || !RowPassesUsageFilter(row) ||
+          !RowPassesReviewFilter(row)) {
         return;
       }
     }
@@ -633,6 +641,28 @@ void MessageEditor::OptimizeCurrentMessage() {
   replace_status_ = "Applied dictionary compression";
   replace_status_error_ = false;
   find_panel_open_ = true;
+}
+
+void MessageEditor::NormalizeCurrentMessagePunctuation() {
+  const std::string normalized =
+      NormalizeAlttpPunctuation(message_text_box_.text);
+  if (normalized == message_text_box_.text) {
+    replace_status_ = "Punctuation is already ALTTP-compatible";
+    replace_status_error_ = false;
+    return;
+  }
+  message_text_box_.text = normalized;
+  pending_selection_start_ = 0;
+  pending_selection_end_ = 0;
+  editor_cursor_ = 0;
+  ImGui::ClearActiveID();
+  UpdateCurrentMessageFromText(normalized);
+  FinalizePendingUndo();
+  replace_status_ = "Normalized smart punctuation for ALTTP font";
+  replace_status_error_ = false;
+  if (dependencies_.toast_manager) {
+    dependencies_.toast_manager->Show(replace_status_, ToastType::kSuccess);
+  }
 }
 
 void MessageEditor::DrawFindBar() {
@@ -1247,6 +1277,26 @@ void MessageEditor::DrawMessageHeader() {
         "Replace dictionary phrases in this message with [D:XX] tokens.");
   }
 
+  const bool can_normalize =
+      HasCurrentMessage() &&
+      NormalizeAlttpPunctuation(message_text_box_.text) !=
+          message_text_box_.text;
+  ImGui::SameLine();
+  {
+    gui::DisabledScope disabled_normalize(!can_normalize);
+    if (ImGui::Button(ICON_MD_AUTO_FIX_HIGH " Normalize punctuation")) {
+      NormalizeCurrentMessagePunctuation();
+    }
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "%s", can_normalize
+                  ? tr("Replace unsupported Unicode punctuation (em/en dash, "
+                       "curly quotes, ellipsis) with ALTTP font equivalents")
+                  : tr("No unsupported smart punctuation found in this "
+                       "message"));
+  }
+
   const bool has_message = HasCurrentMessage();
   ImGui::SameLine();
   ImGui::BeginDisabled(!has_message);
@@ -1288,6 +1338,10 @@ void MessageEditor::DrawMessageHeader() {
 
 void MessageEditor::DrawMessageList() {
   EnsureReviewContextLoaded();
+  if (!context_index_built_ && (dependencies_.project != nullptr ||
+                                (rom_ != nullptr && rom_->is_loaded()))) {
+    EnsureContextIndexBuilt();
+  }
   DrawExpandedSourceBanner();
   gui::LayoutHelpers::BeginToolbar("##MessageListTools");
   if (gui::LayoutHelpers::ToolbarButton(ICON_MD_UPLOAD)) {
@@ -1326,13 +1380,16 @@ void MessageEditor::DrawMessageList() {
   DrawSaveStateLine();
 
   const float filter_row_width = ImGui::GetContentRegionAvail().x;
-  const bool stack_filters = filter_row_width < 260.0f;
-  const float bank_filter_width = std::min(110.0f, filter_row_width);
+  const float spacing = ImGui::GetStyle().ItemSpacing.x;
+  const bool stack_filters = filter_row_width < 390.0f;
+  const float bank_filter_width = std::min(100.0f, filter_row_width);
+  const float usage_filter_width = std::min(138.0f, filter_row_width);
   ImGui::SetNextItemWidth(
       stack_filters ? filter_row_width
                     : std::max(1.0f, filter_row_width - bank_filter_width -
-                                         ImGui::GetStyle().ItemSpacing.x));
-  ImGui::InputTextWithHint("##message_filter", "Filter by text, ID, or address",
+                                         usage_filter_width - spacing * 2.0f));
+  ImGui::InputTextWithHint("##message_filter",
+                           "Filter by text, ID, speaker, quest, event, or note",
                            &list_filter_);
   if (!stack_filters) {
     ImGui::SameLine();
@@ -1340,6 +1397,16 @@ void MessageEditor::DrawMessageList() {
   ImGui::SetNextItemWidth(bank_filter_width);
   ImGui::Combo("##message_bank", &list_bank_filter_,
                "All\0Vanilla\0Expanded\0");
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(usage_filter_width);
+  ImGui::Combo("##message_usage_filter", &list_usage_filter_,
+               "All\0Has Sprite/NPC\0Has Quest/Story\0Has Shared "
+               "Note\0Placeholders\0Unreferenced\0");
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s", tr("Filter messages by indexed usage (ASM, NPC roster, quests, "
+                 "story events, shared notes, or placeholders)."));
+  }
 
   if (!message_bundle_status_.empty()) {
     const ImVec4 color = message_bundle_status_error_ ? gui::GetErrorColor()
@@ -1370,6 +1437,7 @@ void MessageEditor::DrawMessageList() {
     empty.on_action = [this]() {
       list_filter_.clear();
       list_bank_filter_ = 0;
+      list_usage_filter_ = 0;
       list_review_filter_ = 0;
     };
     gui::DrawEmptyState(empty);
@@ -1602,10 +1670,22 @@ void MessageEditor::DrawCurrentMessage() {
   }
 
   if (has_diagnostics) {
+    const auto unsupported_chars =
+        FindUnsupportedMessageChars(message_text_box_.text);
+    const bool has_fixable_punct =
+        NormalizeAlttpPunctuation(message_text_box_.text) !=
+        message_text_box_.text;
     if (ImGui::BeginChild("##MessageDiagnostics", ImVec2(0, 72),
                           ImGuiChildFlags_Borders)) {
       if (!current_parse_errors_.empty()) {
         ImGui::TextColored(gui::GetErrorColor(), tr("Message parse errors"));
+        if (has_fixable_punct) {
+          ImGui::SameLine();
+          if (ImGui::SmallButton(ICON_MD_AUTO_FIX_HIGH
+                                 " Normalize punctuation##diag_norm")) {
+            NormalizeCurrentMessagePunctuation();
+          }
+        }
         for (const auto& error : current_parse_errors_) {
           ImGui::BulletText("%s", error.c_str());
         }
@@ -1616,6 +1696,11 @@ void MessageEditor::DrawCurrentMessage() {
         for (const auto& warning : current_parse_warnings_) {
           ImGui::BulletText("%s", warning.c_str());
         }
+      }
+      if (!unsupported_chars.empty() && current_parse_errors_.empty()) {
+        ImGui::TextColored(gui::GetWarningColor(),
+                           tr("Unsupported characters (%zu)"),
+                           unsupported_chars.size());
       }
     }
     ImGui::EndChild();

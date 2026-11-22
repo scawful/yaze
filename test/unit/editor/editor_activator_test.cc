@@ -10,6 +10,7 @@
 #include "app/editor/registry/event_bus.h"
 #include "app/editor/session_types.h"
 #include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/project.h"
@@ -454,6 +455,59 @@ TEST_F(EditorActivatorLayoutTest,
                                                     std::nullopt, false));
   EXPECT_FALSE(window_manager_.IsWindowOpen(0, "graphics.sheet_browser_v2"));
   ASSERT_FALSE(toast_manager.GetHistory().empty());
+}
+
+TEST_F(EditorActivatorLayoutTest,
+       JumpToSpriteDirectoryAndStoryEventOpenExpectedPanels) {
+  bool sprite_directory_visible = false;
+  bool story_graph_visible = false;
+  RegisterPanel(0, "sprite.directory", "Sprite", &sprite_directory_visible);
+  RegisterPanel(0, "oracle.story_event_graph", "Agent", &story_graph_visible);
+
+  auto* sprite_editor = editor_set_.GetSpriteEditor();
+  ASSERT_NE(sprite_editor, nullptr);
+
+  EventBus bus;
+  ToastManager toast_manager;
+  bool prepared_sprite = false;
+  EditorActivator::Dependencies nav_deps;
+  nav_deps.window_manager = &window_manager_;
+  nav_deps.layout_manager = &layout_manager_;
+  nav_deps.toast_manager = &toast_manager;
+  nav_deps.event_bus = &bus;
+  nav_deps.get_current_editor_set = [this]() {
+    return &editor_set_;
+  };
+  nav_deps.get_current_session_id = [this]() {
+    return window_manager_.GetActiveSessionId();
+  };
+  nav_deps.ensure_editor_assets_loaded = [&](EditorType type) {
+    if (type == EditorType::kSprite) {
+      prepared_sprite = true;
+    }
+    return absl::OkStatus();
+  };
+  EditorActivator nav_activator;
+  nav_activator.Initialize(nav_deps);
+
+  bus.Publish(JumpToSpriteDirectoryRequestEvent::Create(0x30));
+  EXPECT_TRUE(prepared_sprite);
+  EXPECT_TRUE(*sprite_editor->active());
+  EXPECT_EQ(window_manager_.GetActiveCategory(), "Sprite");
+  EXPECT_TRUE(window_manager_.IsWindowOpen(0, "sprite.directory"));
+  EXPECT_EQ(sprite_editor->selected_directory_sprite(), 0x30);
+  EXPECT_TRUE(toast_manager.GetHistory().empty());
+
+  // Out-of-range sprite IDs warn without changing selection.
+  bus.Publish(JumpToSpriteDirectoryRequestEvent::Create(0x1FF));
+  EXPECT_EQ(sprite_editor->selected_directory_sprite(), 0x30);
+  ASSERT_FALSE(toast_manager.GetHistory().empty());
+  EXPECT_EQ(toast_manager.GetHistory().front().type, ToastType::kWarning);
+
+  // Story event jump opens the Story Event Graph panel.
+  ASSERT_FALSE(window_manager_.IsWindowOpen(0, "oracle.story_event_graph"));
+  bus.Publish(JumpToStoryEventRequestEvent::Create("EV-011"));
+  EXPECT_TRUE(window_manager_.IsWindowOpen(0, "oracle.story_event_graph"));
 }
 
 }  // namespace

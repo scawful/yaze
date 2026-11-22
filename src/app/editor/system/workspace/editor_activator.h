@@ -88,6 +88,18 @@ class EditorActivator {
   void OpenNewMessageForm(const CreateMessageRequestEvent& request);
 
   /**
+   * @brief Jump to a sprite ID in the Sprite Editor's Sprite Directory panel.
+   * @param sprite_id Sprite ID ($00-$FF).
+   */
+  void JumpToSpriteDirectory(int sprite_id);
+
+  /**
+   * @brief Open and focus the Story Event Graph panel on an event ID.
+   * @param event_id Story event identifier (e.g., "EV-011").
+   */
+  void JumpToStoryEvent(const std::string& event_id);
+
+  /**
    * @brief Jump to an assembly symbol definition in the Assembly editor.
    * @param symbol Label/routine name (e.g., "HouseTag_TelepathicPlea").
    */

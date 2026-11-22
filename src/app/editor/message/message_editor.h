@@ -81,8 +81,11 @@ class MessageEditor : public Editor {
   // New Message form. Every field is optional: Create with an empty form
   // appends an empty message, as the old New button did.
   struct NewMessageRequest {
-    int sprite_id = -1;  // Speaker sprite; -1 = none.
-    int subtype = -1;    // Speaker variant (catalog subtype); -1 = any.
+    int sprite_id = -1;         // Speaker sprite; -1 = none.
+    int subtype = -1;           // Speaker variant (catalog subtype); -1 = any.
+    int overworld_map_id = -1;  // Optional overworld map ($00-$BF); -1 = none.
+    int dungeon_room_id = -1;   // Optional dungeon room ($000-$13F); -1 = none.
+    std::string quest_or_event;  // Optional quest or story event label/ID.
     std::string purpose;
     std::string where;
     std::string text;
@@ -213,6 +216,7 @@ class MessageEditor : public Editor {
   std::string source_sync_status_;
   bool source_sync_status_error_ = false;
   int list_bank_filter_ = 0;
+  int list_usage_filter_ = 0;
   bool find_panel_open_ = false;
   bool find_focus_search_ = false;
   bool find_has_match_ = false;
@@ -310,6 +314,7 @@ class MessageEditor : public Editor {
   bool AdvanceFind(bool forward);
   bool ActivateFindMatch(const MessageRow& row, size_t offset, bool wrapped);
   void OptimizeCurrentMessage();
+  void NormalizeCurrentMessagePunctuation();
   void HandleMessageShortcuts();
 
   // Replace helpers
@@ -337,6 +342,8 @@ class MessageEditor : public Editor {
   void SetReviewStatus(int display_id, ReviewStatus status);
   void CommitReviewComment(int display_id);
   std::string SceneLabelFor(int display_id) const;
+  std::string SharedNoteFor(int display_id) const;
+  bool RowPassesUsageFilter(const MessageRow& row) const;
   bool RowPassesReviewFilter(const MessageRow& row) const;
   bool IsDisplayIdEdited(int display_id) const;
   bool IsReviewStale(int display_id) const;
@@ -385,6 +392,8 @@ class MessageEditor : public Editor {
     bool focus_text = false;
     NewMessageRequest request;
     std::string speaker_filter;
+    std::string map_id_input;
+    std::string room_id_input;
     std::string error;
     std::string last_author;  // Prefills Author on the next form.
   };

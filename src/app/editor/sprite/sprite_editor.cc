@@ -267,6 +267,16 @@ void SpriteEditor::SelectVanillaSprite(int sprite_id) {
     active_sprites_.push_back(sprite_id);
 }
 
+void SpriteEditor::SelectDirectorySprite(int sprite_id) {
+  if (sprite_id < 0 || sprite_id >= 256)
+    return;
+  sprite_directory_.Select(sprite_id);
+  if (dependencies_.window_manager) {
+    dependencies_.window_manager->OpenWindow(dependencies_.session_id,
+                                             "sprite.directory");
+  }
+}
+
 const zelda3::SpriteOamLayout* SpriteEditor::CurrentPreviewLayout() const {
   const auto id = static_cast<uint8_t>(current_sprite_id_);
   const auto* override = zelda3::SpriteOamRegistry::GetPreviewOverride(

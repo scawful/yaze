@@ -1,7 +1,9 @@
 #ifndef YAZE_APP_EDITOR_ORACLE_PANELS_STORY_EVENT_GRAPH_PANEL_H
 #define YAZE_APP_EDITOR_ORACLE_PANELS_STORY_EVENT_GRAPH_PANEL_H
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -47,8 +49,94 @@ namespace yaze::editor {
  */
 class StoryEventGraphPanel : public WindowContent {
  public:
-  StoryEventGraphPanel() = default;
-  ~StoryEventGraphPanel() override { DetachLiveListener(); }
+  StoryEventGraphPanel() { EnsureJumpSubscription(); }
+  ~StoryEventGraphPanel() override {
+    DetachJumpListener();
+    DetachLiveListener();
+  }
+
+  /**
+   * @brief Subscribe explicitly to an EventBus (useful in unit tests).
+   */
+  void SubscribeToEventBus(EventBus* bus) {
+    if (bus == jump_event_bus_) {
+      return;
+    }
+    DetachJumpListener();
+    jump_event_bus_ = bus;
+    if (jump_event_bus_ != nullptr) {
+      jump_handler_id_ =
+          jump_event_bus_->Subscribe<JumpToStoryEventRequestEvent>(
+              [this](const JumpToStoryEventRequestEvent& event) {
+                SelectAndFocusEvent(event.event_id);
+              });
+    }
+  }
+
+  /**
+   * @brief Select a story event node and center the viewport on it.
+   */
+  void SelectAndFocusEvent(const std::string& event_id) {
+    if (event_id.empty()) {
+      return;
+    }
+    pending_focus_event_id_ = event_id;
+    selected_node_ = event_id;
+    focus_window_on_next_draw_ = true;
+    if (const auto* graph = GetStoryGraph();
+        graph != nullptr && graph->loaded()) {
+      ApplyPendingEventFocus(*graph);
+    }
+  }
+
+  bool ApplyPendingEventFocus(const core::StoryEventGraph& graph) {
+    if (pending_focus_event_id_.empty()) {
+      return false;
+    }
+    const core::StoryEventNode* target = graph.GetNode(pending_focus_event_id_);
+    if (target == nullptr) {
+      std::string want_lower = pending_focus_event_id_;
+      std::transform(want_lower.begin(), want_lower.end(), want_lower.begin(),
+                     [](unsigned char c) { return std::tolower(c); });
+      for (const auto& candidate : graph.nodes()) {
+        std::string id_lower = candidate.id;
+        std::transform(id_lower.begin(), id_lower.end(), id_lower.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+        if (id_lower == want_lower) {
+          target = &candidate;
+          break;
+        }
+      }
+    }
+    pending_focus_event_id_.clear();
+    if (target == nullptr) {
+      return false;
+    }
+    selected_node_ = target->id;
+    if (hide_non_matching_) {
+      filter_query_.clear();
+      hide_non_matching_ = false;
+      show_completed_ = true;
+      show_available_ = true;
+      show_locked_ = true;
+      show_blocked_ = true;
+      filter_dirty_ = true;
+    }
+    scroll_x_ = -target->pos_x * zoom_;
+    scroll_y_ = -target->pos_y * zoom_;
+    return true;
+  }
+
+  const std::string& selected_node() const { return selected_node_; }
+  float scroll_x() const { return scroll_x_; }
+  float scroll_y() const { return scroll_y_; }
+  float zoom() const { return zoom_; }
+  void set_zoom(float zoom) { zoom_ = zoom; }
+  void SetHideNonMatchingForTest(bool hide, std::string query = "") {
+    hide_non_matching_ = hide;
+    filter_query_ = std::move(query);
+    filter_dirty_ = true;
+  }
 
   /**
    * @brief Inject manifest pointer (called by host editor or lazy-resolved).
@@ -82,6 +170,12 @@ class StoryEventGraphPanel : public WindowContent {
   float GetPreferredWidth() const override { return 600.0f; }
 
   void Draw(bool* /*p_open*/) override {
+    EnsureJumpSubscription();
+    if (focus_window_on_next_draw_) {
+      ImGui::SetWindowFocus();
+      focus_window_on_next_draw_ = false;
+    }
+
     if (!IsEnabled()) {
       ImGui::TextDisabled("%s", GetDisabledTooltip().c_str());
       return;
@@ -112,6 +206,9 @@ class StoryEventGraphPanel : public WindowContent {
     if (graph == nullptr || !graph->loaded()) {
       ImGui::TextDisabled(tr("No story events data available"));
       return;
+    }
+    if (!pending_focus_event_id_.empty()) {
+      ApplyPendingEventFocus(*graph);
     }
 
     // Controls row
@@ -369,6 +466,14 @@ class StoryEventGraphPanel : public WindowContent {
 
     ImGui::TextWrapped("%s", node->name.c_str());
     ImGui::TextDisabled("%s", node->id.c_str());
+    if (ImGui::SmallButton(ICON_MD_ADD_COMMENT " + Draft message")) {
+      PublishDraftMessageForNode(*node);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "%s", tr("Open the New Message form pre-filled with this story "
+                   "event's name, locations, and flags."));
+    }
     ImGui::Separator();
 
     if (!node->flags.empty()) {
@@ -519,6 +624,27 @@ class StoryEventGraphPanel : public WindowContent {
     if (auto* bus = ContentRegistry::Context::event_bus()) {
       bus->Publish(JumpToAssemblySymbolRequestEvent::Create(symbol));
     }
+  }
+
+  void PublishDraftMessageForNode(const core::StoryEventNode& node) const {
+    if (auto* bus = ContentRegistry::Context::event_bus()) {
+      bus->Publish(BuildDraftMessageRequestForStoryNode(node));
+    }
+  }
+
+  void EnsureJumpSubscription() {
+    auto* bus = ContentRegistry::Context::event_bus();
+    if (bus != nullptr && bus != jump_event_bus_) {
+      SubscribeToEventBus(bus);
+    }
+  }
+
+  void DetachJumpListener() {
+    if (jump_event_bus_ != nullptr && jump_handler_id_ != 0) {
+      jump_event_bus_->Unsubscribe(jump_handler_id_);
+    }
+    jump_event_bus_ = nullptr;
+    jump_handler_id_ = 0;
   }
 
   uint64_t ComputeProgressionFingerprint() const {
@@ -870,6 +996,10 @@ class StoryEventGraphPanel : public WindowContent {
   }
 
   core::HackManifest* manifest_ = nullptr;
+  EventBus* jump_event_bus_ = nullptr;
+  EventBus::HandlerId jump_handler_id_ = 0;
+  std::string pending_focus_event_id_;
+  bool focus_window_on_next_draw_ = false;
   std::string selected_node_;
   float scroll_x_ = 0;
   float scroll_y_ = 0;
