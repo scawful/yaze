@@ -522,6 +522,7 @@ absl::Status SDL3WindowBackend::InitializeImGui(gfx::IRenderer* renderer) {
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 #ifdef YAZE_USE_SDL3_GPU
+  io.ConfigViewportsNoDecoration = false;
   if (!(SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_HIDDEN)) {
     io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
   }
