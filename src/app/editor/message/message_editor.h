@@ -91,7 +91,8 @@ class MessageEditor : public Editor {
     // Runs with the new display ID after Create (e.g. to link a sprite idea).
     std::function<void(int message_id)> on_created;
   };
-  void OpenNewMessageForm(NewMessageRequest request = {});
+  void OpenNewMessageForm();
+  void OpenNewMessageForm(NewMessageRequest request);
 
   // Jump/navigation helper used by panels (e.g. Story Event Graph).
   // Accepts vanilla IDs (0..N) and expanded IDs (expanded_base_id..).
