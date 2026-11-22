@@ -283,12 +283,9 @@ void Application::Tick() {
     return;
   }
 
-  if (!controller_->IsActive()) {
-    // Window closed
-    // LOG_INFO("App", "Controller became inactive");
+  if (controller_->IsActive()) {
+    controller_->DoRender();
   }
-
-  controller_->DoRender();
 
   // Publish FrameEndEvent for cleanup operations
   if (auto* bus = editor::ContentRegistry::Context::event_bus()) {

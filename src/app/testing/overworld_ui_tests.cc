@@ -4798,10 +4798,13 @@ static void RegisterNativeMapViewportTest(ImGuiTestEngine* engine) {
     IM_CHECK(dock_id != 0 && main_id != 0 && panel()->Viewport == main);
     IM_CHECK(ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable);
     IM_CHECK_EQ(overworld->current_map_id(), kMap);
+    const std::string main_title =
+        SDL_GetWindowTitle(SDL_GetWindowFromID(main_id));
     IM_CHECK(record("docked-before", {{"session", session},
                                       {"map", kMap},
                                       {"dock_id", dock_id},
-                                      {"sdl_id", main_id}}));
+                                      {"sdl_id", main_id},
+                                      {"title", main_title}}));
 
     ImGuiIO& io = ImGui::GetIO();
     const bool no_auto_merge = io.ConfigViewportsNoAutoMerge;
@@ -4878,7 +4881,8 @@ static void RegisterNativeMapViewportTest(ImGuiTestEngine* engine) {
     IM_CHECK(record("reopened", {{"session", session},
                                  {"map", kMap},
                                  {"dock_id", dock_id},
-                                 {"sdl_id", main_id}}));
+                                 {"sdl_id", main_id},
+                                 {"title", main_title}}));
     IM_CHECK(wait_for([&] { return fs::exists(output / "finish"); }, 45));
     ctx->LogInfo("Oracle native map viewport round trip passed");
     manager->Quit();
