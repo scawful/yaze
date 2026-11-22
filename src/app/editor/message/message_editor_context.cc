@@ -264,16 +264,57 @@ bool MessageEditor::RowPassesUsageFilter(const MessageRow& row) const {
     return true;
   }
   const int id = row.display_id;
+  const std::string_view contents = ContentsForDisplayId(id);
   const bool has_sprite_or_npc = context_index_.HasSpriteOrNpcRef(id);
   const bool has_quest_or_story = context_index_.HasQuestOrStoryRef(id);
   const bool has_shared_note = !SharedNoteFor(id).empty();
-  const bool is_placeholder =
-      IsPlaceholderMessageText(ContentsForDisplayId(id)) ||
-      catalog_.IsReservedSlot(id) || context_index_.IsRegistryPlaceholder(id);
+  const bool is_placeholder = IsPlaceholderMessageText(contents) ||
+                              catalog_.IsReservedSlot(id) ||
+                              context_index_.IsRegistryPlaceholder(id);
   const bool has_any_ref = context_index_.HasAnyRef(id);
-  return MessageUsageFilterMatches(filter, has_sprite_or_npc,
-                                   has_quest_or_story, has_shared_note,
-                                   is_placeholder, has_any_ref);
+
+  const auto* compare_layer = ActiveCompareLayer();
+  const auto* target_layer = ActiveTargetLocaleLayer();
+  const bool changed_vs_compare =
+      MessageDiffersFromVersion(contents, compare_layer, id);
+  const bool is_untranslated =
+      MessageIsUntranslated(contents, target_layer, id);
+
+  bool has_token_mismatch = false;
+  bool has_pixel_overflow = false;
+  if (filter == MessageUsageFilter::kTokenMismatch) {
+    if (target_layer != nullptr) {
+      if (const std::string* target_text = target_layer->Find(id)) {
+        has_token_mismatch =
+            !CheckMessageTokenParity(contents, *target_text).ok;
+      }
+    } else if (compare_layer != nullptr) {
+      if (const std::string* compare_text = compare_layer->Find(id)) {
+        has_token_mismatch =
+            !CheckMessageTokenParity(*compare_text, contents).ok;
+      }
+    }
+  } else if (filter == MessageUsageFilter::kPixelOverflow) {
+    std::string_view measured = contents;
+    const MessageCharmap* charmap =
+        active_charmap_.empty() ? nullptr : &active_charmap_;
+    if (target_layer != nullptr) {
+      if (const std::string* target_text = target_layer->Find(id)) {
+        measured = *target_text;
+        if (!target_layer->charmap.empty()) {
+          charmap = &target_layer->charmap;
+        }
+      }
+    }
+    has_pixel_overflow =
+        HasMessagePixelOverflow(measured, message_preview_.width_array, charmap,
+                                &message_preview_.all_dictionaries_);
+  }
+
+  return MessageUsageFilterMatches(
+      filter, has_sprite_or_npc, has_quest_or_story, has_shared_note,
+      is_placeholder, has_any_ref, changed_vs_compare, is_untranslated,
+      has_token_mismatch, has_pixel_overflow);
 }
 
 void MessageEditor::LoadMessageNotes() {

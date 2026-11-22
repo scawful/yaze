@@ -1,9 +1,11 @@
 #ifndef YAZEE_MESSAGE_PREVIEW_H_
 #define YAZEE_MESSAGE_PREVIEW_H_
 
+#include <array>
 #include <string>
 #include <vector>
 
+#include "app/editor/message/message_charmap.h"
 #include "app/editor/message/message_data.h"
 
 namespace yaze {
@@ -36,7 +38,8 @@ struct MessagePreview {
   // Line numbers where scroll breaks occur (populated during preview render)
   std::vector<int> scroll_marker_lines;
 
-  std::array<uint8_t, kWidthArraySize> width_array = {0};
+  std::array<uint8_t, kDialogueGlyphSlotCount> width_array = {0};
+  const MessageCharmap* active_charmap = nullptr;
   std::vector<uint8_t> font_gfx16_data_;
   std::vector<uint8_t> font_gfx16_data_2_;
   std::vector<uint8_t> current_preview_data_;

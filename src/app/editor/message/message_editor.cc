@@ -100,6 +100,9 @@ void MessageEditor::Initialize() {
   window_manager->RegisterWindowContent(
       std::make_unique<MessagePreviewPanel>([this]() { DrawPreviewPanel(); }));
   window_manager->RegisterWindowContent(
+      std::make_unique<MessageComparisonPanel>(
+          [this]() { DrawComparisonPanel(); }));
+  window_manager->RegisterWindowContent(
       std::make_unique<MessageReviewPanel>([this]() { DrawReviewPanel(); }));
   window_manager->RegisterWindowContent(
       std::make_unique<FontAtlasPanel>([this]() { DrawFontAtlas(); }));
@@ -111,8 +114,12 @@ void MessageEditor::Initialize() {
   // Show message list by default
   window_manager->OpenWindow(session_id, "message.message_list");
 
-  for (int i = 0; i < kWidthArraySize; i++) {
-    message_preview_.width_array[i] = rom()->data()[kCharactersWidth + i];
+  message_preview_.width_array.fill(6);
+  if (rom() && rom()->size() >=
+                   static_cast<size_t>(kCharactersWidth + kWidthArraySize)) {
+    for (int i = 0; i < kWidthArraySize; i++) {
+      message_preview_.width_array[i] = rom()->data()[kCharactersWidth + i];
+    }
   }
 
   message_preview_.all_dictionaries_ = BuildDictionaryEntries(rom());
@@ -410,7 +417,7 @@ void MessageEditor::ContributeStatus(StatusBar* status_bar) {
   if (!current_parse_errors_.empty()) {
     status_bar->SetEditorMode("Parse error");
   } else if (dirty_state_.vanilla_messages || dirty_state_.expanded_messages ||
-             dirty_state_.font_widths) {
+             dirty_state_.font_widths || dirty_state_.font_graphics) {
     status_bar->SetEditorMode("Unsaved");
   } else {
     status_bar->SetEditorMode("Dialogue");
@@ -1338,6 +1345,7 @@ void MessageEditor::DrawMessageHeader() {
 
 void MessageEditor::DrawMessageList() {
   EnsureReviewContextLoaded();
+  EnsureLocaleBundlesDiscovered();
   if (!context_index_built_ && (dependencies_.project != nullptr ||
                                 (rom_ != nullptr && rom_->is_loaded()))) {
     EnsureContextIndexBuilt();
@@ -1401,11 +1409,32 @@ void MessageEditor::DrawMessageList() {
   ImGui::SetNextItemWidth(usage_filter_width);
   ImGui::Combo("##message_usage_filter", &list_usage_filter_,
                "All\0Has Sprite/NPC\0Has Quest/Story\0Has Shared "
-               "Note\0Placeholders\0Unreferenced\0");
+               "Note\0Placeholders\0Unreferenced\0Changed vs "
+               "Compare\0Untranslated\0Token Mismatch\0Pixel Overflow\0");
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         "%s", tr("Filter messages by indexed usage (ASM, NPC roster, quests, "
-                 "story events, shared notes, or placeholders)."));
+                 "story events, shared notes, placeholders) or translation "
+                 "status (Compare, Untranslated, Token Mismatch, Overflow)."));
+  }
+
+  if (const auto* target = ActiveTargetLocaleLayer()) {
+    std::vector<std::pair<int, std::string>> source_pairs;
+    const auto all_rows = CollectMessageRows(false);
+    source_pairs.reserve(all_rows.size());
+    for (const auto& r : all_rows) {
+      source_pairs.emplace_back(
+          r.display_id, std::string(ContentsForDisplayId(r.display_id)));
+    }
+    const auto progress = ComputeTranslationProgress(
+        source_pairs, target, ActiveCompareLayer(),
+        message_preview_.width_array, &message_preview_.all_dictionaries_);
+    const std::string bar_text = absl::StrFormat(
+        "%s: %d/%d (%.0f%%) | %d tok | %d px", target->label,
+        progress.translated, progress.total, progress.CompletionPercent(),
+        progress.token_mismatches, progress.pixel_overflows);
+    ImGui::ProgressBar(progress.CompletionPercent() / 100.0f, ImVec2(-1.0f, 0),
+                       bar_text.c_str());
   }
 
   if (!message_bundle_status_.empty()) {
@@ -2064,7 +2093,8 @@ void MessageEditor::UpdateCurrentMessageFromText(const std::string& text) {
   MarkDomainDirty(current_message_is_expanded_ ? SaveDomain::kExpandedMessages
                                                : SaveDomain::kVanillaMessages);
 
-  auto parse_result = ParseMessageToDataWithDiagnostics(text);
+  auto parse_result = ParseMessageToDataWithDiagnostics(
+      text, active_charmap_.empty() ? nullptr : &active_charmap_);
   current_parse_errors_ = parse_result.errors;
   current_parse_warnings_ = parse_result.warnings;
   if (!parse_result.ok()) {
@@ -2355,12 +2385,13 @@ absl::Status MessageEditor::Save() {
 
   return SaveDirtyDomains(/*include_font_widths=*/true,
                           /*include_vanilla_messages=*/true,
-                          /*include_expanded_messages=*/true);
+                          /*include_expanded_messages=*/true,
+                          /*include_font_graphics=*/true);
 }
 
 absl::StatusOr<MessageEditor::SavePlan> MessageEditor::BuildSavePlan(
     bool include_font_widths, bool include_vanilla_messages,
-    bool include_expanded_messages) const {
+    bool include_expanded_messages, bool include_font_graphics) const {
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
@@ -2369,10 +2400,41 @@ absl::StatusOr<MessageEditor::SavePlan> MessageEditor::BuildSavePlan(
 
   if (include_font_widths && dirty_state_.font_widths) {
     plan.saves_font_widths = true;
+    // Clamp strictly to kWidthArraySize (99 bytes: 0x00..0x62, PC
+    // 0x74ADF..0x74B41) so byte 0x63 at PC 0x74B42 ($0E:CB42 = $80 VWF
+    // bitmask) is never overwritten on stock ROMs.
     plan.writes.push_back(
         {SaveDomain::kFontWidths, kCharactersWidth,
-         std::vector<uint8_t>(message_preview_.width_array.begin(),
-                              message_preview_.width_array.end())});
+         std::vector<uint8_t>(
+             message_preview_.width_array.begin(),
+             message_preview_.width_array.begin() + kWidthArraySize)});
+  }
+
+  if (include_font_graphics && dirty_state_.font_graphics) {
+    const auto safe_ranges =
+        ComputeSafeFontGraphicsWriteRanges(dirty_font_glyph_slots_);
+    if (!safe_ranges.empty()) {
+      plan.saves_font_graphics = true;
+      for (const auto& [pc_start, pc_end] : safe_ranges) {
+        if (pc_start < kFontGraphicsRomPc || pc_end > kFontGraphicsSafeEndPc ||
+            pc_end <= pc_start) {
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "Refused unsafe font graphics write range [0x%06X, 0x%06X)",
+              pc_start, pc_end));
+        }
+        const size_t rel_start =
+            static_cast<size_t>(pc_start - kFontGraphicsRomPc);
+        const size_t rel_end = static_cast<size_t>(pc_end - kFontGraphicsRomPc);
+        if (rel_end > raw_font_gfx_data_.size()) {
+          return absl::OutOfRangeError(
+              "Font graphics write range exceeds 2bpp buffer");
+        }
+        plan.writes.push_back(
+            {SaveDomain::kFontGraphics, pc_start,
+             std::vector<uint8_t>(raw_font_gfx_data_.begin() + rel_start,
+                                  raw_font_gfx_data_.begin() + rel_end)});
+      }
+    }
   }
 
   if (include_vanilla_messages && dirty_state_.vanilla_messages) {
@@ -2417,7 +2479,9 @@ absl::StatusOr<MessageEditor::SavePlan> MessageEditor::BuildSavePlan(
 
     for (size_t index = 0; index < expanded_messages_.size(); ++index) {
       const auto& message = expanded_messages_[index];
-      auto parsed = ParseMessageToDataWithDiagnostics(message.RawString);
+      auto parsed = ParseMessageToDataWithDiagnostics(
+          message.RawString,
+          active_charmap_.empty() ? nullptr : &active_charmap_);
       if (!parsed.ok()) {
         return absl::InvalidArgumentError(
             absl::StrFormat("Expanded message %d is invalid: %s",
@@ -2503,6 +2567,9 @@ absl::Status MessageEditor::ApplySavePlan(const SavePlan& plan) {
       case SaveDomain::kFontWidths:
         label = "MessageFontWidths";
         break;
+      case SaveDomain::kFontGraphics:
+        label = "MessageFontGraphics";
+        break;
       case SaveDomain::kVanillaMessages:
         label = "VanillaMessageBank";
         break;
@@ -2549,10 +2616,12 @@ absl::Status MessageEditor::ApplySavePlan(const SavePlan& plan) {
 
 absl::Status MessageEditor::SaveDirtyDomains(bool include_font_widths,
                                              bool include_vanilla_messages,
-                                             bool include_expanded_messages) {
-  ASSIGN_OR_RETURN(const SavePlan plan,
-                   BuildSavePlan(include_font_widths, include_vanilla_messages,
-                                 include_expanded_messages));
+                                             bool include_expanded_messages,
+                                             bool include_font_graphics) {
+  ASSIGN_OR_RETURN(
+      const SavePlan plan,
+      BuildSavePlan(include_font_widths, include_vanilla_messages,
+                    include_expanded_messages, include_font_graphics));
   RETURN_IF_ERROR(ValidateSavePlan(plan));
   RETURN_IF_ERROR(ApplySavePlan(plan));
   RecordSavedDomains(plan);
@@ -2562,7 +2631,8 @@ absl::Status MessageEditor::SaveDirtyDomains(bool include_font_widths,
 absl::Status MessageEditor::SaveExpandedMessages() {
   return SaveDirtyDomains(/*include_font_widths=*/false,
                           /*include_vanilla_messages=*/false,
-                          /*include_expanded_messages=*/true);
+                          /*include_expanded_messages=*/true,
+                          /*include_font_graphics=*/false);
 }
 
 absl::Status MessageEditor::BeginSaveTransaction() {
@@ -2571,6 +2641,7 @@ absl::Status MessageEditor::BeginSaveTransaction() {
         "Message save transaction is already active");
   }
   transaction_dirty_snapshot_ = dirty_state_;
+  transaction_dirty_font_slots_snapshot_ = dirty_font_glyph_slots_;
   transaction_saved_domains_ = {};
   transaction_expanded_address_snapshot_.clear();
   transaction_expanded_address_snapshot_.reserve(expanded_messages_.size());
@@ -2586,6 +2657,7 @@ void MessageEditor::RollbackSaveTransaction() {
     return;
   }
   dirty_state_ = transaction_dirty_snapshot_;
+  dirty_font_glyph_slots_ = transaction_dirty_font_slots_snapshot_;
   for (size_t index = 0; index < expanded_messages_.size() &&
                          index < transaction_expanded_address_snapshot_.size();
        ++index) {
@@ -2594,6 +2666,7 @@ void MessageEditor::RollbackSaveTransaction() {
   }
   SyncCurrentExpandedMessageAddress();
   transaction_dirty_snapshot_ = {};
+  transaction_dirty_font_slots_snapshot_.clear();
   transaction_saved_domains_ = {};
   transaction_expanded_address_snapshot_.clear();
   save_transaction_active_ = false;
@@ -2605,6 +2678,7 @@ void MessageEditor::CommitSaveTransaction() {
   }
   ClearSavedDomains(transaction_saved_domains_);
   transaction_dirty_snapshot_ = {};
+  transaction_dirty_font_slots_snapshot_.clear();
   transaction_saved_domains_ = {};
   transaction_expanded_address_snapshot_.clear();
   save_transaction_active_ = false;
@@ -2617,6 +2691,10 @@ void MessageEditor::MarkDomainDirty(SaveDomain domain) {
     case SaveDomain::kFontWidths:
       dirty = &dirty_state_.font_widths;
       transaction_saved = &transaction_saved_domains_.font_widths;
+      break;
+    case SaveDomain::kFontGraphics:
+      dirty = &dirty_state_.font_graphics;
+      transaction_saved = &transaction_saved_domains_.font_graphics;
       break;
     case SaveDomain::kVanillaMessages:
       dirty = &dirty_state_.vanilla_messages;
@@ -2641,13 +2719,14 @@ void MessageEditor::MarkDomainDirty(SaveDomain domain) {
 }
 
 void MessageEditor::RecordSavedDomains(const SavePlan& plan) {
-  DirtyState saved{plan.saves_font_widths, plan.saves_vanilla_messages,
-                   plan.saves_expanded_messages};
+  DirtyState saved{plan.saves_font_widths, plan.saves_font_graphics,
+                   plan.saves_vanilla_messages, plan.saves_expanded_messages};
   if (!save_transaction_active_) {
     ClearSavedDomains(saved);
     return;
   }
   transaction_saved_domains_.font_widths |= saved.font_widths;
+  transaction_saved_domains_.font_graphics |= saved.font_graphics;
   transaction_saved_domains_.vanilla_messages |= saved.vanilla_messages;
   transaction_saved_domains_.expanded_messages |= saved.expanded_messages;
 }
@@ -2655,6 +2734,10 @@ void MessageEditor::RecordSavedDomains(const SavePlan& plan) {
 void MessageEditor::ClearSavedDomains(const DirtyState& saved) {
   if (saved.font_widths) {
     dirty_state_.font_widths = false;
+  }
+  if (saved.font_graphics) {
+    dirty_state_.font_graphics = false;
+    dirty_font_glyph_slots_.clear();
   }
   if (saved.vanilla_messages) {
     dirty_state_.vanilla_messages = false;
@@ -2678,8 +2761,8 @@ absl::Status MessageEditor::LoadCanonicalExpandedSource() {
         "The project hack manifest does not define messages.source");
   }
   if (dirty_state_.expanded_messages || dirty_state_.vanilla_messages ||
-      dirty_state_.font_widths || pending_undo_before_.has_value() ||
-      !current_parse_errors_.empty()) {
+      dirty_state_.font_widths || dirty_state_.font_graphics ||
+      pending_undo_before_.has_value() || !current_parse_errors_.empty()) {
     return absl::FailedPreconditionError(
         "The Message editor has pending edits; canonical source was not "
         "loaded");
@@ -2807,6 +2890,9 @@ std::string MessageEditor::UnsavedChangesSummary() const {
   }
   if (dirty_state_.font_widths) {
     parts.push_back(tr("font widths (Save ROM)"));
+  }
+  if (dirty_state_.font_graphics) {
+    parts.push_back(tr("font glyphs (Save ROM)"));
   }
   if (parts.empty()) {
     return {};

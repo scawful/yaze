@@ -87,7 +87,7 @@ void MessagePreview::DrawCharacterToPreview(const std::vector<uint8_t>& text) {
       continue;
     }
 
-    if (value < 100) {
+    if (value < kDialogueGlyphSlotCount) {
       int srcy = value >> 4;
       int srcx = value & 0xF;
 
@@ -98,7 +98,16 @@ void MessagePreview::DrawCharacterToPreview(const std::vector<uint8_t>& text) {
 
       DrawTileToPreview(text_position, text_line * 16, srcx, srcy,
                         kDialogueFontPalette, 1, 2);
-      text_position += width_array[value];
+      uint8_t advance = width_array[value];
+      if (active_charmap != nullptr) {
+        if (auto override_w = active_charmap->WidthOverrideFor(value)) {
+          advance = *override_w;
+        }
+      }
+      if (advance == 0 && value >= kStockRomWidthTableSize) {
+        advance = 6;
+      }
+      text_position += advance;
     } else if (value == kLine1) {
       text_position = 0;
       text_line = 0;

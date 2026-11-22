@@ -30,13 +30,17 @@ enum class MessageUsageFilter {
   kHasSharedNote = 3,
   kPlaceholders = 4,
   kUnreferenced = 5,
+  kChangedVsCompare = 6,
+  kUntranslated = 7,
+  kTokenMismatch = 8,
+  kPixelOverflow = 9,
 };
 
-inline bool MessageUsageFilterMatches(MessageUsageFilter filter,
-                                      bool has_sprite_or_npc,
-                                      bool has_quest_or_story,
-                                      bool has_shared_note, bool is_placeholder,
-                                      bool has_any_ref) {
+inline bool MessageUsageFilterMatches(
+    MessageUsageFilter filter, bool has_sprite_or_npc, bool has_quest_or_story,
+    bool has_shared_note, bool is_placeholder, bool has_any_ref,
+    bool changed_vs_compare = false, bool is_untranslated = false,
+    bool has_token_mismatch = false, bool has_pixel_overflow = false) {
   switch (filter) {
     case MessageUsageFilter::kAll:
       return true;
@@ -50,6 +54,14 @@ inline bool MessageUsageFilterMatches(MessageUsageFilter filter,
       return is_placeholder;
     case MessageUsageFilter::kUnreferenced:
       return !has_any_ref;
+    case MessageUsageFilter::kChangedVsCompare:
+      return changed_vs_compare;
+    case MessageUsageFilter::kUntranslated:
+      return is_untranslated;
+    case MessageUsageFilter::kTokenMismatch:
+      return has_token_mismatch;
+    case MessageUsageFilter::kPixelOverflow:
+      return has_pixel_overflow;
   }
   return true;
 }
