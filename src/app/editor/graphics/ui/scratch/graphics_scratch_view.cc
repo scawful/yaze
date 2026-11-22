@@ -694,7 +694,10 @@ absl::Status GraphicsScratchView::SaveAndSyncAsset(uint64_t asset_id) {
   failed_sync_asset_ids_.erase(asset_id);
   pending_sync_ = std::move(pending);
 
-  const absl::Status start_status = sync_task_.Start(sync_cmd, sync_dir);
+  // The project's toolchain is selected before launching the editor.
+  const absl::Status start_status = sync_task_.Start(
+      sync_cmd, sync_dir, {}, BackgroundCommandLifetime::kContainedChildTree,
+      BackgroundCommandShell::kNonLogin);
   if (!start_status.ok()) {
     const absl::Status rollback_status =
         graphics_scratch_storage::RollbackStagedBinUpdate(

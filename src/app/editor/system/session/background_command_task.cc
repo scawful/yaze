@@ -193,7 +193,7 @@ BackgroundCommandTask::~BackgroundCommandTask() {
 absl::Status BackgroundCommandTask::Start(
     const std::string& command, const std::string& directory,
     const std::map<std::string, std::string>& environment,
-    BackgroundCommandLifetime lifetime) {
+    BackgroundCommandLifetime lifetime, BackgroundCommandShell shell) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (started_ && !finished_) {
     return absl::FailedPreconditionError("Task is already running");
@@ -235,8 +235,9 @@ absl::Status BackgroundCommandTask::Start(
   output_tail_.clear();
   status_ = absl::UnknownError("Task is running");
   lifetime_ = lifetime;
-  worker_ = std::thread(&BackgroundCommandTask::WorkerMain, this, command,
-                        directory, std::move(*child_environment), lifetime);
+  worker_ =
+      std::thread(&BackgroundCommandTask::WorkerMain, this, command, directory,
+                  std::move(*child_environment), lifetime, shell);
   return absl::OkStatus();
 }
 
@@ -278,10 +279,10 @@ absl::Status BackgroundCommandTask::Wait() {
   return status_;
 }
 
-void BackgroundCommandTask::WorkerMain(std::string command,
-                                       std::string directory,
-                                       std::vector<std::string> environment,
-                                       BackgroundCommandLifetime lifetime) {
+void BackgroundCommandTask::WorkerMain(
+    std::string command, std::string directory,
+    std::vector<std::string> environment, BackgroundCommandLifetime lifetime,
+    [[maybe_unused]] BackgroundCommandShell shell) {
 #if defined(_WIN32)
   WorkerMainWindows(std::move(command), std::move(directory),
                     std::move(environment), lifetime);
@@ -350,7 +351,9 @@ void BackgroundCommandTask::WorkerMain(std::string command,
         _exit(127);
       }
     }
-    execle("/bin/sh", "sh", "-lc", command.c_str(), static_cast<char*>(nullptr),
+    const char* flags =
+        shell == BackgroundCommandShell::kNonLogin ? "-c" : "-lc";
+    execle("/bin/sh", "sh", flags, command.c_str(), static_cast<char*>(nullptr),
            environment_pointers.data());
     _exit(127);
   }

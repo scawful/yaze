@@ -19,6 +19,11 @@ enum class BackgroundCommandLifetime {
   kDetachedLauncher,
 };
 
+enum class BackgroundCommandShell {
+  kLogin,
+  kNonLogin,
+};
+
 class BackgroundCommandTask {
  public:
   struct Snapshot {
@@ -43,10 +48,12 @@ class BackgroundCommandTask {
 
   // Overrides affect only the child. An empty value replaces any inherited
   // value with an empty string.
-  absl::Status Start(const std::string& command, const std::string& directory,
-                     const std::map<std::string, std::string>& environment = {},
-                     BackgroundCommandLifetime lifetime =
-                         BackgroundCommandLifetime::kContainedChildTree);
+  absl::Status Start(
+      const std::string& command, const std::string& directory,
+      const std::map<std::string, std::string>& environment = {},
+      BackgroundCommandLifetime lifetime =
+          BackgroundCommandLifetime::kContainedChildTree,
+      BackgroundCommandShell shell = BackgroundCommandShell::kLogin);
   void Cancel();
   Snapshot GetSnapshot() const;
   absl::Status Wait();
@@ -54,7 +61,8 @@ class BackgroundCommandTask {
  private:
   void WorkerMain(std::string command, std::string directory,
                   std::vector<std::string> environment,
-                  BackgroundCommandLifetime lifetime);
+                  BackgroundCommandLifetime lifetime,
+                  BackgroundCommandShell shell);
 #ifdef _WIN32
   void WorkerMainWindows(std::string command, std::string directory,
                          std::vector<std::string> environment,

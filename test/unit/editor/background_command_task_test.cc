@@ -66,6 +66,17 @@ class ScopedEnvVar {
 
 constexpr char kInheritedVariable[] = "YAZE_BG_ENV_INHERITED";
 
+TEST(BackgroundCommandTaskTest, NonLoginShellPreservesSelectedPath) {
+  const std::string toolchain = "/editor-selected/bin:/usr/bin:/bin";
+  BackgroundCommandTask task;
+  ASSERT_TRUE(task.Start("printf '%s' \"$PATH\"", "", {{"PATH", toolchain}},
+                         BackgroundCommandLifetime::kContainedChildTree,
+                         BackgroundCommandShell::kNonLogin)
+                  .ok());
+  ASSERT_TRUE(task.Wait().ok());
+  EXPECT_EQ(task.GetSnapshot().output, toolchain);
+}
+
 TEST(BackgroundCommandTaskTest, StreamsOutputWhileRunning) {
   BackgroundCommandTask task;
   ASSERT_TRUE(
