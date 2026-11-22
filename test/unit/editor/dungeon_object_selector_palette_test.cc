@@ -17,6 +17,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui_internal.h"
+#include "rom/rom.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_symbology.h"
 #include "zelda3/dungeon/dungeon_object_editor.h"
@@ -1902,6 +1903,87 @@ TEST(DungeonObjectRoutineSymbologyTest, UnmappedObjectBadgeIsQuestionMark) {
   const auto sym = zelda3::GetSymbologyForObject(0x0140);
   EXPECT_EQ(sym.badge, "?");
   EXPECT_EQ(sym.family, "Unmapped");
+}
+
+TEST(DungeonObjectSelectorCustomRuntimeTest,
+     AdmittedSixteenSlotObject32FormatsConfiguredUpperSlotNames) {
+  ScopedSelectorCustomObjectState custom_state;
+  const std::vector<std::string> files = {
+      "furnace.bin",
+      "firewood.bin",
+      "ice_chair.bin",
+      "track_floor_T_N.bin",
+      "track_floor_T_S.bin",
+      "track_floor_T_E.bin",
+      "track_floor_T_W.bin",
+      "track_T_N.bin",
+      "track_T_S.bin",
+      "track_T_E.bin",
+      "track_T_W.bin",
+      "timber_kettle.bin",
+      "sky_crack_hairline.bin",
+      "sky_crack_vent.bin",
+      "sky_crack_fissure.bin",
+      "sky_crack_diag.bin",
+  };
+  std::vector<std::vector<uint8_t>> payloads;
+  for (size_t i = 0; i < files.size(); ++i) {
+    std::vector<uint8_t> bin = {0x01, 0x00, static_cast<uint8_t>(0x30 + i),
+                                0x28, 0x00, 0x00};
+    ASSERT_TRUE(custom_state.WriteRawAsset(files[i], bin));
+    payloads.push_back(std::move(bin));
+  }
+
+  std::vector<uint8_t> rom_bytes(0x200000, 0);
+  auto put16 = [&](size_t addr, uint16_t val) {
+    rom_bytes[addr] = static_cast<uint8_t>(val & 0xFF);
+    rom_bytes[addr + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
+  };
+  constexpr size_t kWrapper = 0xB541;
+  put16(0x8264, static_cast<uint16_t>(kWrapper));
+  rom_bytes[kWrapper + 0] = 0x22;
+  rom_bytes[kWrapper + 1] = 0x00;
+  rom_bytes[kWrapper + 2] = 0x81;
+  rom_bytes[kWrapper + 3] = 0x2C;
+  rom_bytes[kWrapper + 4] = 0x60;
+
+  constexpr size_t kBankPc = 0x2C * 0x8000;
+  constexpr size_t kHandlerPc = kBankPc + 0x0100;
+  const std::vector<uint8_t> prologue = {
+      0x8B, 0x4B, 0xAB, 0xDA, 0x64, 0x03, 0xA5, 0x00, 0x48, 0xA5, 0x02,
+      0x48, 0xA5, 0xB2, 0x0A, 0x0A, 0x05, 0xB4, 0x0A, 0xAA, 0xBD};
+  std::copy(prologue.begin(), prologue.end(), rom_bytes.begin() + kHandlerPc);
+  constexpr uint16_t kTableSnes = 0x8200;
+  const uint16_t objects_snes =
+      static_cast<uint16_t>(kTableSnes + 2 * payloads.size());
+  put16(kHandlerPc + 21, kTableSnes);
+  rom_bytes[kHandlerPc + 23] = 0xAA;
+  rom_bytes[kHandlerPc + 24] = 0xBD;
+  put16(kHandlerPc + 25, objects_snes);
+  const size_t table_pc = kBankPc + (kTableSnes & 0x7FFFu);
+  const size_t objects_pc = kBankPc + (objects_snes & 0x7FFFu);
+  size_t next_offset = 0;
+  for (size_t i = 0; i < payloads.size(); ++i) {
+    put16(table_pc + 2 * i, static_cast<uint16_t>(next_offset));
+    std::copy(payloads[i].begin(), payloads[i].end(),
+              rom_bytes.begin() + objects_pc + next_offset);
+    next_offset += payloads[i].size();
+  }
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+  auto& custom = zelda3::CustomObjectManager::Get();
+  custom.SetObjectFileMap({{0x32, files}});
+  ASSERT_TRUE(custom.AdmitCompiledObject32Slots(rom).ok());
+
+  for (int subtype = 0; subtype < 16; ++subtype) {
+    EXPECT_TRUE(IsDungeonCustomObjectRuntimeSlot(0x32, subtype));
+  }
+  EXPECT_FALSE(IsDungeonCustomObjectRuntimeSlot(0x32, 16));
+  EXPECT_EQ(GetDungeonCustomObjectSlotName(0x32, 2), "Ice chair");
+  EXPECT_EQ(GetDungeonCustomObjectSlotName(0x32, 0x0B), "Timber kettle");
+  EXPECT_EQ(GetDungeonCustomObjectSlotName(0x32, 0x0C), "Sky crack hairline");
+  EXPECT_EQ(GetDungeonCustomObjectSlotName(0x32, 0x0F), "Sky crack diag");
 }
 
 }  // namespace

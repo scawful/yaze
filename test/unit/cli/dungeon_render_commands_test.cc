@@ -18,6 +18,7 @@
 
 #include <gtest/gtest.h>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "absl/strings/str_format.h"
@@ -33,11 +34,13 @@
 #include "unit/zelda3/compiled_wall_profile_test_rom.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/rom_hash.h"
+#include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/dungeon_wall_profile.h"
 #include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_layer_manager.h"
 
@@ -1506,6 +1509,136 @@ TEST(DungeonRenderWallKitTest,
   ASSERT_TRUE(unprofiled.ok()) << unprofiled.status();
   EXPECT_FALSE(unprofiled->wall_kit_profile.has_value());
   EXPECT_EQ(unprofiled->resolved_palette_id, 1);
+}
+
+TEST(DungeonRenderWallKitTest,
+     RenderServiceAdmitsCompiledObject32SlotsAndRestoresManagerState) {
+  const auto prev_state = zelda3::CustomObjectManager::Get().SnapshotState();
+  const bool prev_flag = core::FeatureFlags::get().kEnableCustomObjects;
+  const std::filesystem::path custom_dir =
+      std::filesystem::temp_directory_path() /
+      ("yaze_render_obj32_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(custom_dir);
+  absl::Cleanup cleanup = [&]() {
+    core::FeatureFlags::get().kEnableCustomObjects = prev_flag;
+    zelda3::DrawRoutineRegistry::Get().RefreshFeatureFlagMappings();
+    zelda3::CustomObjectManager::Get().RestoreState(prev_state);
+    std::error_code ec;
+    std::filesystem::remove_all(custom_dir, ec);
+  };
+
+  std::vector<std::string> files = {
+      "furnace.bin",         "firewood.bin",        "ice_chair.bin",
+      "track_floor_T_N.bin", "track_floor_T_S.bin", "track_floor_T_E.bin",
+      "track_floor_T_W.bin", "track_T_N.bin",       "track_T_S.bin",
+      "track_T_E.bin",       "track_T_W.bin",       "slot_0b.bin",
+      "slot_0c.bin",         "slot_0d.bin",         "slot_0e.bin",
+      "slot_0f.bin",
+  };
+  std::vector<std::vector<uint8_t>> payloads;
+  for (size_t i = 0; i < files.size(); ++i) {
+    std::vector<uint8_t> bin = {0x01, 0x00, static_cast<uint8_t>(0x30 + i),
+                                0x28, 0x00, 0x00};
+    std::ofstream out(custom_dir / files[i],
+                      std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bin.data()), bin.size());
+    payloads.push_back(std::move(bin));
+  }
+
+  auto bytes = zelda3::test::CompiledWallProfileRom();
+  for (uint16_t i = 0; i < 20; ++i) {
+    const uint16_t word =
+        static_cast<uint16_t>(i * zelda3::kDungeonPaletteBytes);
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2] = word & 0xFF;
+    bytes[zelda3::kDungeonPalettePointerTable + i * 2 + 1] = (word >> 8) & 0xFF;
+  }
+  auto put16 = [&](size_t addr, uint16_t val) {
+    bytes[addr] = static_cast<uint8_t>(val & 0xFF);
+    bytes[addr + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
+  };
+  constexpr size_t kWrapper = 0xB541;
+  put16(0x8264, static_cast<uint16_t>(kWrapper));
+  bytes[kWrapper + 0] = 0x22;
+  bytes[kWrapper + 1] = 0x00;
+  bytes[kWrapper + 2] = 0x81;
+  bytes[kWrapper + 3] = 0x2C;
+  bytes[kWrapper + 4] = 0x60;
+
+  constexpr size_t kBankPc = 0x2C * 0x8000;
+  constexpr size_t kHandlerPc = kBankPc + 0x0100;
+  const std::vector<uint8_t> prologue = {
+      0x8B, 0x4B, 0xAB, 0xDA, 0x64, 0x03, 0xA5, 0x00, 0x48, 0xA5, 0x02,
+      0x48, 0xA5, 0xB2, 0x0A, 0x0A, 0x05, 0xB4, 0x0A, 0xAA, 0xBD};
+  std::copy(prologue.begin(), prologue.end(), bytes.begin() + kHandlerPc);
+  constexpr uint16_t kTableSnes = 0x8200;
+  const uint16_t objects_snes =
+      static_cast<uint16_t>(kTableSnes + 2 * payloads.size());
+  put16(kHandlerPc + 21, kTableSnes);
+  bytes[kHandlerPc + 23] = 0xAA;
+  bytes[kHandlerPc + 24] = 0xBD;
+  put16(kHandlerPc + 25, objects_snes);
+  const size_t table_pc = kBankPc + (kTableSnes & 0x7FFFu);
+  const size_t objects_pc = kBankPc + (objects_snes & 0x7FFFu);
+  size_t next_offset = 0;
+  for (size_t i = 0; i < payloads.size(); ++i) {
+    put16(table_pc + 2 * i, static_cast<uint16_t>(next_offset));
+    std::copy(payloads[i].begin(), payloads[i].end(),
+              bytes.begin() + objects_pc + next_offset);
+    next_offset += payloads[i].size();
+  }
+
+  // Place object 0x32 subtype 0x0F in room 0xBC's object stream.
+  constexpr size_t kRoomStreamPc = 0x100200;
+  const uint32_t ptr_pc = zelda3::kRoomObjectPointer + 0xBC * 3;
+  bytes[ptr_pc + 0] = 0x00;
+  bytes[ptr_pc + 1] = 0x82;
+  bytes[ptr_pc + 2] = 0x20;  // $20:8200 -> PC 0x100200
+  const auto encoded =
+      zelda3::RoomObject(0x32, 6, 8, 0x0F, 0).EncodeObjectToBytes();
+  bytes[kRoomStreamPc + 0] = 0x00;
+  bytes[kRoomStreamPc + 1] = 0x00;
+  bytes[kRoomStreamPc + 2] = encoded.b1;
+  bytes[kRoomStreamPc + 3] = encoded.b2;
+  bytes[kRoomStreamPc + 4] = encoded.b3;
+  bytes[kRoomStreamPc + 5] = 0xFF;
+  bytes[kRoomStreamPc + 6] = 0xFF;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  auto data = std::make_unique<zelda3::GameData>();
+  data->graphics_buffer.assign(256 * 4096, 0);
+  data->gfx_sheet_table.count = 255;
+  for (int i = 0; i < 20; ++i) {
+    gfx::SnesPalette pal;
+    for (int c = 0; c < 90; ++c) {
+      pal.AddColor(
+          gfx::SnesColor(static_cast<uint16_t>((i * 29 + c) & 0x7FFF)));
+    }
+    data->palette_groups.dungeon_main.AddPalette(pal);
+  }
+  data->paletteset_ids[0] = {0x02, 0, 0, 0};
+
+  core::FeatureFlags::get().kEnableCustomObjects = true;
+  zelda3::DrawRoutineRegistry::Get().RefreshFeatureFlagMappings();
+  auto& custom = zelda3::CustomObjectManager::Get();
+  custom.Initialize(custom_dir.string());
+  custom.SetObjectFileMap({{0x32, files}});
+  // Capacity stays 11 before scoped render admission.
+  ASSERT_EQ(zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(0x32),
+            11);
+
+  app::service::RenderService service(&rom, data.get());
+  app::service::RenderRequest req;
+  req.room_id = 0xBC;
+  auto res = service.RenderDungeonRoom(req);
+  ASSERT_TRUE(res.ok()) << res.status();
+  EXPECT_EQ(res->project_objects_without_data, 0);
+  // Scoped admission restores prior manager count on exit.
+  EXPECT_EQ(zelda3::CustomObjectManager::RuntimeSubtypeCountForObject(0x32),
+            11);
 }
 #endif
 

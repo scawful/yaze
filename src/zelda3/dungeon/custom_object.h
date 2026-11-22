@@ -16,6 +16,7 @@
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
 
 namespace yaze {
+class Rom;
 namespace zelda3 {
 
 /**
@@ -163,11 +164,14 @@ class CustomObjectManager {
     std::string base_path;
     std::unordered_map<int, std::vector<std::string>> custom_file_map;
     std::string dungeon_tile_patterns;
-    // Object 0x32 Oracle capacity is 11 unless AdmitObject32PrisonSlots succeeds.
+    // Object 0x32 capacity defaults to 11 unless a project/ROM admission path
+    // raises it (up to kObject32MaxSlots = 16).
     int object32_runtime_count = 11;
 
     bool operator==(const State&) const = default;
   };
+
+  static constexpr int kObject32MaxSlots = 16;
 
   static CustomObjectManager& Get();
 
@@ -189,6 +193,7 @@ class CustomObjectManager {
   void ActivateRuntimeContext(uint64_t context_id, const State& state);
   void ActivateStandaloneContext();
   void RemoveRuntimeContext(uint64_t context_id);
+  std::optional<State> RuntimeContextState(uint64_t context_id) const;
   std::optional<uint64_t> active_runtime_context_id() const {
     return active_runtime_context_id_;
   }
@@ -219,6 +224,11 @@ class CustomObjectManager {
       const std::unordered_map<std::string, std::string>& expected_sha256);
   void ClearObject32PrisonSlots();
   static const std::vector<std::string>& Object32PrisonAppendFilenames();
+
+  // Verifies a loaded ROM's compiled 0x32 dispatch table and payload stream
+  // against the active project mapping (1..kObject32MaxSlots) and admits that
+  // capacity (at least 11). On mismatch, clears any non-prison expansion.
+  absl::StatusOr<int> AdmitCompiledObject32Slots(const Rom& rom);
 
   // Canonical Oracle object IDs backed by fixed external runtime assets.
   static const std::array<int, 3>& RuntimeObjectIds();

@@ -52,6 +52,34 @@ zelda3::CustomObjectManager::State BuildCustomObjectRuntimeState(
   };
 }
 
+void SyncObject32RuntimeSlots(zelda3::CustomObjectManager& manager,
+                              const project::YazeProject& project,
+                              const Rom* rom) {
+  if (project.feature_flags.kEnableObject32PrisonSlots) {
+    const auto admitted =
+        manager.AdmitObject32PrisonSlots(project.custom_object_asset_sha256);
+    if (!admitted.ok()) {
+      manager.ClearObject32PrisonSlots();
+      LOG_WARN("CustomObjectManager",
+               "Object32 prison slot admission refused: %s",
+               std::string(admitted.message()).c_str());
+    }
+    return;
+  }
+  manager.ClearObject32PrisonSlots();
+  if (rom != nullptr && rom->is_loaded()) {
+    (void)manager.AdmitCompiledObject32Slots(*rom);
+  }
+}
+
+bool MatchesProjectCustomObjectShape(
+    const zelda3::CustomObjectManager::State& lhs,
+    const zelda3::CustomObjectManager::State& rhs) {
+  return lhs.base_path == rhs.base_path &&
+         lhs.custom_file_map == rhs.custom_file_map &&
+         lhs.dungeon_tile_patterns == rhs.dungeon_tile_patterns;
+}
+
 }  // namespace
 
 void EditorManager::BindProjectContextToSession(
@@ -106,26 +134,17 @@ void EditorManager::ApplyCurrentProjectRuntimeContext() {
   auto& custom_object_manager = zelda3::CustomObjectManager::Get();
   const auto custom_object_state =
       BuildCustomObjectRuntimeState(current_project_);
+  const Rom* active_rom = nullptr;
   if (session_coordinator_ != nullptr &&
       session_coordinator_->GetActiveRomSession() != nullptr) {
-    custom_object_manager.ActivateRuntimeContext(
-        session_coordinator_->GetActiveRomSession()->session_id(),
-        custom_object_state);
+    auto* active_session = session_coordinator_->GetActiveRomSession();
+    active_rom = &active_session->rom;
+    custom_object_manager.ActivateRuntimeContext(active_session->session_id(),
+                                                 custom_object_state);
   } else {
     custom_object_manager.RestoreState(custom_object_state);
   }
-  if (current_project_.feature_flags.kEnableObject32PrisonSlots) {
-    const auto admitted = custom_object_manager.AdmitObject32PrisonSlots(
-        current_project_.custom_object_asset_sha256);
-    if (!admitted.ok()) {
-      custom_object_manager.ClearObject32PrisonSlots();
-      LOG_WARN("CustomObjectManager",
-               "Object32 prison slot admission refused: %s",
-               std::string(admitted.message()).c_str());
-    }
-  } else {
-    custom_object_manager.ClearObject32PrisonSlots();
-  }
+  SyncObject32RuntimeSlots(custom_object_manager, current_project_, active_rom);
 
   if (current_project_.project_opened()) {
     rom_lifecycle_.ApplyDefaultBackupPolicy(
@@ -243,25 +262,35 @@ void EditorManager::HandleSessionSwitched(size_t new_index, RomSession* session,
     if (session) {
       core::FeatureFlags::get() = session->feature_flags;
       runtime_feature_flags_session_id_ = session->session_id();
-      const auto custom_object_state =
+      auto custom_object_state =
           session->project_context.has_value()
               ? BuildCustomObjectRuntimeState(*session->project_context)
               : zelda3::CustomObjectManager::State{};
-      zelda3::CustomObjectManager::Get().ActivateRuntimeContext(
-          session->session_id(), custom_object_state);
-      if (session->project_context.has_value() &&
-          session->project_context->feature_flags.kEnableObject32PrisonSlots) {
-        const auto admitted =
-            zelda3::CustomObjectManager::Get().AdmitObject32PrisonSlots(
-                session->project_context->custom_object_asset_sha256);
-        if (!admitted.ok()) {
-          zelda3::CustomObjectManager::Get().ClearObject32PrisonSlots();
-          LOG_WARN("CustomObjectManager",
-                   "Object32 prison slot admission refused: %s",
-                   std::string(admitted.message()).c_str());
+      auto& custom_object_manager = zelda3::CustomObjectManager::Get();
+      const auto existing_state =
+          custom_object_manager.RuntimeContextState(session->session_id());
+      const bool prison_enabled =
+          session->project_context.has_value() &&
+          session->project_context->feature_flags.kEnableObject32PrisonSlots;
+      const bool can_preserve_admitted_count =
+          existing_state.has_value() &&
+          MatchesProjectCustomObjectShape(*existing_state,
+                                          custom_object_state) &&
+          (prison_enabled ? existing_state->object32_runtime_count == 13
+                          : existing_state->object32_runtime_count != 13);
+      if (can_preserve_admitted_count) {
+        custom_object_state.object32_runtime_count =
+            existing_state->object32_runtime_count;
+      }
+      custom_object_manager.ActivateRuntimeContext(session->session_id(),
+                                                   custom_object_state);
+      if (!can_preserve_admitted_count) {
+        if (session->project_context.has_value()) {
+          SyncObject32RuntimeSlots(custom_object_manager,
+                                   *session->project_context, &session->rom);
+        } else {
+          custom_object_manager.ClearObject32PrisonSlots();
         }
-      } else {
-        zelda3::CustomObjectManager::Get().ClearObject32PrisonSlots();
       }
     } else {
       runtime_feature_flags_session_id_.reset();

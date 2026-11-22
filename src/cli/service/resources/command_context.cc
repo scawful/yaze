@@ -284,6 +284,10 @@ absl::Status CommandContext::ApplyProjectRuntimeContext() {
     }
   } else {
     zelda3::CustomObjectManager::Get().ClearObject32PrisonSlots();
+    if (active_rom_ != nullptr && active_rom_->is_loaded()) {
+      (void)zelda3::CustomObjectManager::Get().AdmitCompiledObject32Slots(
+          *active_rom_);
+    }
   }
   // Do not render a partial preview when an explicitly configured source is
   // invalid. Restore immediately so a retry cannot skip the failed load.

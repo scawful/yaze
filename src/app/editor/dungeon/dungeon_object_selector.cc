@@ -202,6 +202,20 @@ bool IsMinecartGraphicsRuntimeSlot(int object_id, int subtype) {
          zelda3::IsMinecartTrackGraphicsSubtype(object_id, subtype);
 }
 
+std::string FormatCustomObjectFilenameLabel(const std::string& filename) {
+  if (filename.empty()) {
+    return "Unknown custom runtime slot";
+  }
+  std::string stem = std::filesystem::path(filename).stem().string();
+  if (stem.empty()) {
+    return "Unknown custom runtime slot";
+  }
+  std::replace(stem.begin(), stem.end(), '_', ' ');
+  stem[0] =
+      static_cast<char>(std::toupper(static_cast<unsigned char>(stem[0])));
+  return stem;
+}
+
 std::string GetDungeonCustomObjectSlotName(int object_id, int subtype) {
   static constexpr std::array<const char*, 16> kObject31Names = {
       "Pit track horizontal",           "Pit track vertical",
@@ -230,7 +244,24 @@ std::string GetDungeonCustomObjectSlotName(int object_id, int subtype) {
     return kObject31Names[subtype];
   }
   if (object_id == 0x32 && subtype >= 0 &&
-      subtype < static_cast<int>(kObject32Names.size())) {
+      IsDungeonCustomObjectRuntimeSlot(object_id, subtype)) {
+    const auto binding = zelda3::CustomObjectManager::Get().ResolveSlotBinding(
+        object_id, subtype);
+    if (subtype >= static_cast<int>(kObject32Names.size())) {
+      return (binding.ok() && !binding->filename.empty())
+                 ? FormatCustomObjectFilenameLabel(binding->filename)
+                 : "Unknown custom runtime slot";
+    }
+    const auto& defaults =
+        zelda3::CustomObjectManager::DefaultSubtypeFilenamesForObject(0x32);
+    if (binding.ok() &&
+        binding->origin ==
+            zelda3::CustomObjectMappingOrigin::kConfiguredFilename &&
+        !binding->filename.empty() &&
+        (subtype >= static_cast<int>(defaults.size()) ||
+         binding->filename != defaults[static_cast<size_t>(subtype)])) {
+      return FormatCustomObjectFilenameLabel(binding->filename);
+    }
     return kObject32Names[subtype];
   }
   if (object_id == 0x54 && subtype >= 0 &&
@@ -1530,12 +1561,14 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
     const char* label;
     const char* description;
   };
-  static constexpr std::array<CustomAssetFamily, 3> kFamilies = {{
+  const std::string object32_label = absl::StrFormat(
+      "Ice & Custom Props (%d)", obj_manager.GetSubtypeCount(0x32));
+  const std::array<CustomAssetFamily, 3> kFamilies = {{
       {0x31, "Tracks + Props (16)",
        "Minecart tile layouts, the Sword House wall object, and a small "
        "statue"},
-      {0x32, "Ice + Minish Props (5)",
-       "Furnace, firewood, chair, Minish stump, and Minish wall hole assets"},
+      {0x32, object32_label.c_str(),
+       "Custom object 0x32 layouts configured for the active project"},
       {0x54, "Boss Bodies (2)", "Kydreeok and Manhandla body tilemaps"},
   }};
   const CustomAssetFamily* selected_family = &kFamilies.front();

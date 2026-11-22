@@ -6,6 +6,7 @@
 #include <mutex>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
@@ -189,6 +190,23 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     return absl::InvalidArgumentError(
         "Direct and inherited graphics entrances are mutually exclusive");
   }
+
+  auto& custom_objects = zelda3::CustomObjectManager::Get();
+  const auto saved_custom_objects = custom_objects.SnapshotState();
+  bool admitted_compiled_object32 = false;
+  if (const auto mapped = saved_custom_objects.custom_file_map.find(0x32);
+      mapped != saved_custom_objects.custom_file_map.end() &&
+      mapped->second.size() >
+          static_cast<size_t>(saved_custom_objects.object32_runtime_count)) {
+    admitted_compiled_object32 =
+        custom_objects.AdmitCompiledObject32Slots(*rom_).ok();
+  }
+  absl::Cleanup restore_custom_objects = [&]() {
+    if (admitted_compiled_object32) {
+      custom_objects.RestoreState(saved_custom_objects);
+    }
+  };
+
   std::optional<uint8_t> entrance_blockset;
   const auto context_entrance =
       req.entrance_id.has_value() ? req.entrance_id : req.graphics_entrance_id;

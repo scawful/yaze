@@ -15,6 +15,7 @@
 #include "core/source_artifact_publisher.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "rom/rom.h"
 #include "unique_temp_path.h"
 
 namespace yaze::zelda3 {
@@ -1270,6 +1271,151 @@ TEST_F(CustomObjectManagerTest,
   CustomObjectManager::Get().SetObjectFileMap({{0x32, oversized}});
   EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x32), 11);
   EXPECT_TRUE(CustomObjectManager::Get().ResolveFilename(0x32, 0x0B).empty());
+}
+
+std::vector<uint8_t> BuildSyntheticCompiledObject32RomBytes(
+    const std::vector<std::vector<uint8_t>>& payloads) {
+  std::vector<uint8_t> rom(0x200000, 0);
+  auto put16 = [&](size_t addr, uint16_t val) {
+    rom[addr] = static_cast<uint8_t>(val & 0xFF);
+    rom[addr + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
+  };
+  constexpr size_t kWrapper = 0xB541;  // Bank $01 wrapper ($01:B541)
+  put16(0x8264, static_cast<uint16_t>(kWrapper));
+  // JSL $2C8100 ; RTS
+  rom[kWrapper + 0] = 0x22;
+  rom[kWrapper + 1] = 0x00;
+  rom[kWrapper + 2] = 0x81;
+  rom[kWrapper + 3] = 0x2C;
+  rom[kWrapper + 4] = 0x60;
+
+  constexpr size_t kBankPc = 0x2C * 0x8000;
+  constexpr size_t kHandlerPc = kBankPc + 0x0100;
+  const std::vector<uint8_t> prologue = {
+      0x8B, 0x4B, 0xAB, 0xDA, 0x64, 0x03, 0xA5, 0x00, 0x48, 0xA5, 0x02,
+      0x48, 0xA5, 0xB2, 0x0A, 0x0A, 0x05, 0xB4, 0x0A, 0xAA, 0xBD};
+  std::copy(prologue.begin(), prologue.end(), rom.begin() + kHandlerPc);
+  constexpr uint16_t kTableSnes = 0x8200;
+  const uint16_t objects_snes =
+      static_cast<uint16_t>(kTableSnes + 2 * payloads.size());
+  put16(kHandlerPc + 21, kTableSnes);
+  rom[kHandlerPc + 23] = 0xAA;
+  rom[kHandlerPc + 24] = 0xBD;
+  put16(kHandlerPc + 25, objects_snes);
+
+  const size_t table_pc = kBankPc + (kTableSnes & 0x7FFFu);
+  const size_t objects_pc = kBankPc + (objects_snes & 0x7FFFu);
+  size_t next_offset = 0;
+  for (size_t i = 0; i < payloads.size(); ++i) {
+    put16(table_pc + 2 * i, static_cast<uint16_t>(next_offset));
+    std::copy(payloads[i].begin(), payloads[i].end(),
+              rom.begin() + objects_pc + next_offset);
+    next_offset += payloads[i].size();
+  }
+  return rom;
+}
+
+TEST_F(CustomObjectManagerTest,
+       AdmitCompiledObject32SlotsSupportsAllSixteenVariants) {
+  std::vector<std::string> filenames = {
+      "furnace.bin",
+      "firewood.bin",
+      "ice_chair.bin",
+      "track_floor_T_N.bin",
+      "track_floor_T_S.bin",
+      "track_floor_T_E.bin",
+      "track_floor_T_W.bin",
+      "track_T_N.bin",
+      "track_T_S.bin",
+      "track_T_E.bin",
+      "track_T_W.bin",
+      "timber_kettle.bin",
+      "sky_crack_hairline.bin",
+      "sky_crack_vent.bin",
+      "sky_crack_fissure.bin",
+      "sky_crack_diag.bin",
+  };
+  ASSERT_EQ(filenames.size(), 16u);
+
+  std::vector<std::vector<uint8_t>> payloads;
+  for (size_t i = 0; i < filenames.size(); ++i) {
+    std::vector<uint8_t> bin = {0x01, 0x00, static_cast<uint8_t>(0x30 + i),
+                                0x28, 0x00, 0x00};
+    WriteBinaryFile(filenames[i], bin);
+    payloads.push_back(std::move(bin));
+  }
+
+  auto& manager = CustomObjectManager::Get();
+  manager.SetObjectFileMap({{0x32, filenames}});
+  // Mapping alone does not unlock slots past 11 without ROM proof.
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x32), 11);
+  EXPECT_TRUE(
+      absl::IsOutOfRange(manager.GetObjectInternal(0x32, 0x0C).status()));
+
+  Rom rom;
+  ASSERT_TRUE(
+      rom.LoadFromData(BuildSyntheticCompiledObject32RomBytes(payloads)).ok());
+
+  const auto admitted = manager.AdmitCompiledObject32Slots(rom);
+  ASSERT_TRUE(admitted.ok()) << admitted.status();
+  EXPECT_EQ(*admitted, 16);
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x32), 16);
+  EXPECT_EQ(manager.GetSubtypeCount(0x32), 16);
+
+  const auto snapshot = manager.CaptureRenderSnapshot(true);
+  for (int subtype = 0; subtype < 16; ++subtype) {
+    EXPECT_EQ(manager.ResolveFilename(0x32, subtype), filenames[subtype]);
+    const auto obj = manager.GetObjectInternal(0x32, subtype);
+    const auto snap_obj = snapshot.GetObject(0x32, subtype);
+    ASSERT_TRUE(obj.ok()) << obj.status();
+    ASSERT_TRUE(snap_obj.ok()) << snap_obj.status();
+    ASSERT_EQ((*obj)->tiles.size(), 1u);
+    EXPECT_EQ((*obj)->tiles[0].tile_data, 0x2830 + subtype);
+    EXPECT_EQ((*snap_obj)->tiles[0].tile_data, 0x2830 + subtype);
+  }
+}
+
+TEST_F(CustomObjectManagerTest,
+       AdmitCompiledObject32SlotsRejectsMismatchAndClearsPriorExpansion) {
+  std::vector<std::string> filenames =
+      CustomObjectManager::DefaultSubtypeFilenamesForObject(0x32);
+  for (int i = 11; i < 16; ++i) {
+    filenames.push_back("extra_slot_" + std::to_string(i) + ".bin");
+  }
+  std::vector<std::vector<uint8_t>> payloads;
+  for (size_t i = 0; i < filenames.size(); ++i) {
+    std::vector<uint8_t> bin = {0x01, 0x00, static_cast<uint8_t>(0x10 + i),
+                                0x28, 0x00, 0x00};
+    WriteBinaryFile(filenames[i], bin);
+    payloads.push_back(std::move(bin));
+  }
+
+  auto& manager = CustomObjectManager::Get();
+  manager.SetObjectFileMap({{0x32, filenames}});
+
+  auto rom_bytes = BuildSyntheticCompiledObject32RomBytes(payloads);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+  ASSERT_TRUE(manager.AdmitCompiledObject32Slots(rom).ok());
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x32), 16);
+
+  // Tamper with one compiled payload byte in ROM (slot 0x0E) -> must fail and
+  // reset runtime count back to 11.
+  const size_t objects_pc = 0x2C * 0x8000 + 0x0200 + 2 * payloads.size();
+  rom_bytes[objects_pc + 14 * 6 + 2] ^= 0xFF;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+  EXPECT_TRUE(absl::IsFailedPrecondition(
+      manager.AdmitCompiledObject32Slots(rom).status()));
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x32), 11);
+  EXPECT_TRUE(
+      absl::IsOutOfRange(manager.GetObjectInternal(0x32, 0x0B).status()));
+
+  // More than 16 entries must also be rejected cleanly.
+  filenames.push_back("seventeenth.bin");
+  manager.SetObjectFileMap({{0x32, filenames}});
+  EXPECT_TRUE(
+      absl::IsOutOfRange(manager.AdmitCompiledObject32Slots(rom).status()));
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x32), 11);
 }
 
 }  // namespace

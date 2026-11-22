@@ -15,6 +15,7 @@
 #include "rom/rom.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
+#include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze {
@@ -595,6 +596,95 @@ TEST_F(OutputFormatterTest, HandlesEmptyArrays) {
 
   std::string output = formatter.GetOutput();
   EXPECT_THAT(output, ::testing::HasSubstr("\"empty_array\": []"));
+}
+
+TEST_F(CommandContextTest,
+       ProjectContextAdmitsCompiledObject32SixteenSlotsFromRomAndRestores) {
+  const std::filesystem::path custom_dir = temp_root_ / "compiled32" / "custom";
+  std::filesystem::create_directories(custom_dir);
+
+  std::vector<std::string> files = {
+      "furnace.bin",         "firewood.bin",        "ice_chair.bin",
+      "track_floor_T_N.bin", "track_floor_T_S.bin", "track_floor_T_E.bin",
+      "track_floor_T_W.bin", "track_T_N.bin",       "track_T_S.bin",
+      "track_T_E.bin",       "track_T_W.bin",       "slot_0b.bin",
+      "slot_0c.bin",         "slot_0d.bin",         "slot_0e.bin",
+      "slot_0f.bin",
+  };
+  std::vector<std::vector<uint8_t>> payloads;
+  for (size_t i = 0; i < files.size(); ++i) {
+    std::vector<uint8_t> bin = {0x01, 0x00, static_cast<uint8_t>(0x40 + i),
+                                0x28, 0x00, 0x00};
+    std::ofstream out(custom_dir / files[i],
+                      std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bin.data()), bin.size());
+    payloads.push_back(std::move(bin));
+  }
+
+  std::vector<uint8_t> rom_bytes(0x200000, 0);
+  auto put16 = [&](size_t addr, uint16_t val) {
+    rom_bytes[addr] = static_cast<uint8_t>(val & 0xFF);
+    rom_bytes[addr + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
+  };
+  constexpr size_t kWrapper = 0xB541;
+  put16(0x8264, static_cast<uint16_t>(kWrapper));
+  rom_bytes[kWrapper + 0] = 0x22;
+  rom_bytes[kWrapper + 1] = 0x00;
+  rom_bytes[kWrapper + 2] = 0x81;
+  rom_bytes[kWrapper + 3] = 0x2C;
+  rom_bytes[kWrapper + 4] = 0x60;
+
+  constexpr size_t kBankPc = 0x2C * 0x8000;
+  constexpr size_t kHandlerPc = kBankPc + 0x0100;
+  const std::vector<uint8_t> prologue = {
+      0x8B, 0x4B, 0xAB, 0xDA, 0x64, 0x03, 0xA5, 0x00, 0x48, 0xA5, 0x02,
+      0x48, 0xA5, 0xB2, 0x0A, 0x0A, 0x05, 0xB4, 0x0A, 0xAA, 0xBD};
+  std::copy(prologue.begin(), prologue.end(), rom_bytes.begin() + kHandlerPc);
+  constexpr uint16_t kTableSnes = 0x8200;
+  const uint16_t objects_snes =
+      static_cast<uint16_t>(kTableSnes + 2 * payloads.size());
+  put16(kHandlerPc + 21, kTableSnes);
+  rom_bytes[kHandlerPc + 23] = 0xAA;
+  rom_bytes[kHandlerPc + 24] = 0xBD;
+  put16(kHandlerPc + 25, objects_snes);
+  const size_t table_pc = kBankPc + (kTableSnes & 0x7FFFu);
+  const size_t objects_pc = kBankPc + (objects_snes & 0x7FFFu);
+  size_t next_offset = 0;
+  for (size_t i = 0; i < payloads.size(); ++i) {
+    put16(table_pc + 2 * i, static_cast<uint16_t>(next_offset));
+    std::copy(payloads[i].begin(), payloads[i].end(),
+              rom_bytes.begin() + objects_pc + next_offset);
+    next_offset += payloads[i].size();
+  }
+
+  Rom compiled_rom;
+  ASSERT_TRUE(compiled_rom.LoadFromData(rom_bytes).ok());
+
+  project::YazeProject project;
+  ASSERT_TRUE(project.Create("compiled32", temp_root_.string()).ok());
+  project.feature_flags.kEnableCustomObjects = true;
+  project.custom_objects_folder = custom_dir.string();
+  project.custom_object_files[0x32] = files;
+  ASSERT_TRUE(project.Save().ok());
+
+  {
+    CommandContext::Config config;
+    config.external_rom_context = &compiled_rom;
+    config.project_context_path = project.filepath;
+    CommandContext context(config);
+    ASSERT_TRUE(context.GetRom().ok());
+    EXPECT_EQ(zelda3::CustomObjectManager::Get().GetSubtypeCount(0x32), 16);
+    auto obj_f =
+        zelda3::CustomObjectManager::Get().GetObjectInternal(0x32, 0x0F);
+    ASSERT_TRUE(obj_f.ok()) << obj_f.status();
+    EXPECT_EQ((*obj_f)->tiles[0].tile_data, 0x284F);
+    EXPECT_EQ(zelda3::CountProjectObjectsWithoutData(
+                  {zelda3::RoomObject(0x32, 10, 10, 0x0F, 0)}),
+              0);
+  }
+
+  EXPECT_EQ(zelda3::CustomObjectManager::Get().GetSubtypeCount(0x32),
+            previous_custom_object_state_.object32_runtime_count);
 }
 
 }  // namespace resources

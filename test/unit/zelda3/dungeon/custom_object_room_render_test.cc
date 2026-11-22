@@ -16,6 +16,7 @@
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/dungeon_block_codec.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_layout.h"
 #include "zelda3/game_data.h"
@@ -740,6 +741,104 @@ TEST_F(CustomObjectRoomRenderTest,
   EXPECT_TRUE(room.AreObjectsLoaded())
       << "Clearing objects in-editor should keep the room in an explicit "
          "loaded state";
+}
+
+TEST_F(CustomObjectRoomRenderTest,
+       AdmittedObject32SixteenSlotDrawsAllUpperSubtypesToRoomCanvas) {
+  const std::vector<std::string> files = {
+      "furnace.bin",
+      "firewood.bin",
+      "ice_chair.bin",
+      "track_floor_T_N.bin",
+      "track_floor_T_S.bin",
+      "track_floor_T_E.bin",
+      "track_floor_T_W.bin",
+      "track_T_N.bin",
+      "track_T_S.bin",
+      "track_T_E.bin",
+      "track_T_W.bin",
+      "timber_kettle.bin",
+      "sky_crack_hairline.bin",
+      "sky_crack_vent.bin",
+      "sky_crack_fissure.bin",
+      "sky_crack_diag.bin",
+  };
+  EnableCustomObjects(files, /*object_id=*/0x32);
+
+  std::vector<std::vector<uint8_t>> payloads;
+  for (size_t i = 0; i < files.size(); ++i) {
+    // tile_id=0 (seeded with visible pixels), pal=2 (word 0x0800 + i)
+    const uint16_t tile_word =
+        (i >= 11) ? 0x0800 : static_cast<uint16_t>(0x0800 + i);
+    WriteSingleTileCustomObjectFile(files[i], tile_word);
+    std::vector<uint8_t> bin = {
+        0x01,
+        0x00,
+        static_cast<uint8_t>(tile_word & 0xFF),
+        static_cast<uint8_t>(tile_word >> 8),
+        0x00,
+        0x00,
+    };
+    payloads.push_back(std::move(bin));
+  }
+
+  // Install compiled Object 0x32 16-slot handler/table into rom_.
+  std::vector<uint8_t> bytes(0x200000, 0);
+  auto put16 = [&](size_t addr, uint16_t val) {
+    bytes[addr] = static_cast<uint8_t>(val & 0xFF);
+    bytes[addr + 1] = static_cast<uint8_t>((val >> 8) & 0xFF);
+  };
+  constexpr size_t kWrapper = 0xB541;
+  put16(0x8264, static_cast<uint16_t>(kWrapper));
+  bytes[kWrapper + 0] = 0x22;
+  bytes[kWrapper + 1] = 0x00;
+  bytes[kWrapper + 2] = 0x81;
+  bytes[kWrapper + 3] = 0x2C;
+  bytes[kWrapper + 4] = 0x60;
+
+  constexpr size_t kBankPc = 0x2C * 0x8000;
+  constexpr size_t kHandlerPc = kBankPc + 0x0100;
+  const std::vector<uint8_t> prologue = {
+      0x8B, 0x4B, 0xAB, 0xDA, 0x64, 0x03, 0xA5, 0x00, 0x48, 0xA5, 0x02,
+      0x48, 0xA5, 0xB2, 0x0A, 0x0A, 0x05, 0xB4, 0x0A, 0xAA, 0xBD};
+  std::copy(prologue.begin(), prologue.end(), bytes.begin() + kHandlerPc);
+  constexpr uint16_t kTableSnes = 0x8200;
+  const uint16_t objects_snes =
+      static_cast<uint16_t>(kTableSnes + 2 * payloads.size());
+  put16(kHandlerPc + 21, kTableSnes);
+  bytes[kHandlerPc + 23] = 0xAA;
+  bytes[kHandlerPc + 24] = 0xBD;
+  put16(kHandlerPc + 25, objects_snes);
+  const size_t table_pc = kBankPc + (kTableSnes & 0x7FFFu);
+  const size_t objects_pc = kBankPc + (objects_snes & 0x7FFFu);
+  size_t next_offset = 0;
+  for (size_t i = 0; i < payloads.size(); ++i) {
+    put16(table_pc + 2 * i, static_cast<uint16_t>(next_offset));
+    std::copy(payloads[i].begin(), payloads[i].end(),
+              bytes.begin() + objects_pc + next_offset);
+    next_offset += payloads[i].size();
+  }
+  ASSERT_TRUE(rom_->LoadFromData(bytes).ok());
+
+  ASSERT_TRUE(
+      CustomObjectManager::Get().AdmitCompiledObject32Slots(*rom_).ok());
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x32), 16);
+
+  Room room = MakeRoomWithObjects({
+      RoomObject(/*id=*/0x32, /*x=*/3, /*y=*/4, /*size=*/0x0C, /*layer=*/2),
+      RoomObject(/*id=*/0x32, /*x=*/8, /*y=*/9, /*size=*/0x0F, /*layer=*/2),
+  });
+  EXPECT_EQ(CountProjectObjectsWithoutData(room.GetTileObjects()), 0);
+  RenderObjectBuffers(room);
+
+  const auto& bitmap = room.object_bg1_buffer().bitmap();
+  ASSERT_TRUE(bitmap.is_active());
+  for (const auto& [tx, ty] : {std::pair{3, 4}, std::pair{8, 9}}) {
+    const int pixel = PixelIndex(bitmap, tx * 8, ty * 8);
+    ASSERT_LT(pixel, static_cast<int>(bitmap.size()));
+    EXPECT_EQ(bitmap.data()[pixel], kPaletteTwoRightSlotPixel);
+    EXPECT_EQ(room.object_bg1_buffer().coverage_data()[pixel], 1);
+  }
 }
 
 }  // namespace

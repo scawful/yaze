@@ -14,6 +14,7 @@
 
 #include "absl/strings/str_format.h"
 #include "core/source_artifact_publisher.h"
+#include "rom/rom.h"
 #include "util/log.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/geometry/object_geometry.h"
@@ -529,6 +530,115 @@ namespace {
 
 constexpr int kObject32DefaultCount = 11;
 constexpr int kObject32PrisonCount = 13;
+constexpr size_t kObject32RoutinePointerPc = 0x8264;
+
+uint16_t ReadLe16(const uint8_t* data, size_t offset) {
+  return static_cast<uint16_t>(data[offset]) |
+         (static_cast<uint16_t>(data[offset + 1]) << 8);
+}
+
+absl::StatusOr<int> VerifyCompiledObject32Slots(
+    const Rom& rom, const CustomObjectManager::State& state) {
+  const size_t rom_size = static_cast<size_t>(rom.size());
+  if (!rom.is_loaded() || rom_size <= kObject32RoutinePointerPc + 1) {
+    return absl::FailedPreconditionError(
+        "ROM is too small for custom object 0x32 dispatch verification");
+  }
+  const auto mapped = state.custom_file_map.find(0x32);
+  if (mapped == state.custom_file_map.end() || mapped->second.empty()) {
+    return absl::FailedPreconditionError(
+        "Project has no configured 0x32 custom object file mapping");
+  }
+  const auto& files = mapped->second;
+  if (files.size() >
+      static_cast<size_t>(CustomObjectManager::kObject32MaxSlots)) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Object 0x32 mapping length %zu exceeds 4-bit subtype capacity (%d)",
+        files.size(), CustomObjectManager::kObject32MaxSlots));
+  }
+
+  const uint8_t* data = rom.data();
+  const size_t wrapper = ReadLe16(data, kObject32RoutinePointerPc);
+  if (wrapper < 0x8000u || wrapper > 0xFFFBu || wrapper + 5 > rom_size ||
+      data[wrapper] != 0x22 || data[wrapper + 4] != 0x60) {
+    return absl::FailedPreconditionError(
+        "ROM 0x32 routine pointer does not dispatch via bank $01 JSL/RTS");
+  }
+
+  const size_t bank_pc =
+      static_cast<size_t>(data[wrapper + 3] & 0x7Fu) * 0x8000u;
+  const uint16_t handler_snes = ReadLe16(data, wrapper + 1);
+  if (handler_snes < 0x8000u) {
+    return absl::FailedPreconditionError(
+        "ROM 0x32 handler address lies outside LoROM bank window");
+  }
+  const size_t handler_pc = bank_pc + (handler_snes & 0x7FFFu);
+
+  // Match: LDA $B2 : ASL : ASL : ORA $B4 : ASL : TAX : LDA table,X : TAX : LDA data,X
+  static constexpr std::array<uint8_t, 9> kDecoderPattern = {
+      0xA5, 0xB2, 0x0A, 0x0A, 0x05, 0xB4, 0x0A, 0xAA, 0xBD};
+  constexpr size_t kHandlerScanWindow = 48;
+  const size_t scan_end =
+      std::min<size_t>(rom_size, handler_pc + kHandlerScanWindow);
+  if (handler_pc >= scan_end) {
+    return absl::FailedPreconditionError(
+        "ROM 0x32 handler offset exceeds ROM size");
+  }
+  const auto* scan_begin = data + handler_pc;
+  const auto* scan_limit = data + scan_end;
+  const auto* match = std::search(
+      scan_begin, scan_limit, kDecoderPattern.begin(), kDecoderPattern.end());
+  if (match == scan_limit) {
+    return absl::FailedPreconditionError(
+        "ROM 0x32 handler does not match subtype-indexed table dispatcher");
+  }
+  const size_t op_pc = static_cast<size_t>(match - data);
+  if (op_pc + 15 > rom_size || data[op_pc + 11] != 0xAA ||
+      data[op_pc + 12] != 0xBD) {
+    return absl::FailedPreconditionError(
+        "ROM 0x32 handler indirect data load instruction mismatch");
+  }
+
+  const uint16_t table_snes = ReadLe16(data, op_pc + 9);
+  const uint16_t objects_snes = ReadLe16(data, op_pc + 13);
+  if (table_snes < 0x8000u || objects_snes < 0x8000u) {
+    return absl::FailedPreconditionError(
+        "ROM 0x32 offset/data tables lie outside LoROM bank window");
+  }
+  const size_t table_pc = bank_pc + (table_snes & 0x7FFFu);
+  const size_t objects_pc = bank_pc + (objects_snes & 0x7FFFu);
+  if (objects_pc != table_pc + 2 * files.size() || objects_pc > rom_size) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "ROM 0x32 table span does not match %zu configured slots",
+        files.size()));
+  }
+
+  size_t next_offset = 0;
+  for (size_t i = 0; i < files.size(); ++i) {
+    const unsigned slot_idx = static_cast<unsigned>(i);
+    if (files[i].empty()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Compiled 0x32 slot 0x%02X has no mapped asset", slot_idx));
+    }
+    if (ReadLe16(data, table_pc + 2 * i) != next_offset) {
+      return absl::FailedPreconditionError(
+          absl::StrFormat("ROM 0x32 offset mismatch at slot 0x%02X", slot_idx));
+    }
+    ASSIGN_OR_RETURN(const auto asset,
+                     LoadCustomObjectAsset(state.base_path, files[i]));
+    const auto& bytes = asset.source_bytes;
+    if (bytes.size() > rom_size - objects_pc - next_offset ||
+        !std::equal(bytes.begin(), bytes.end(),
+                    data + objects_pc + next_offset)) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "ROM 0x32 compiled payload mismatch at slot 0x%02X (%s)", slot_idx,
+          files[i]));
+    }
+    next_offset += bytes.size();
+  }
+
+  return std::max(kObject32DefaultCount, static_cast<int>(files.size()));
+}
 
 const std::vector<std::string>& Object32PrisonAppendFilenamesInternal() {
   static const std::vector<std::string> kAppend = {
@@ -697,6 +807,15 @@ void CustomObjectManager::RemoveRuntimeContext(uint64_t context_id) {
     active_runtime_context_id_.reset();
   }
   runtime_contexts_.erase(context_id);
+}
+
+std::optional<CustomObjectManager::State>
+CustomObjectManager::RuntimeContextState(uint64_t context_id) const {
+  const auto it = runtime_contexts_.find(context_id);
+  if (it == runtime_contexts_.end()) {
+    return std::nullopt;
+  }
+  return it->second.state;
 }
 
 const std::vector<std::string>* CustomObjectManager::ResolveFileList(
@@ -872,6 +991,25 @@ void CustomObjectManager::ClearObject32PrisonSlots() {
     mapped->second.resize(static_cast<size_t>(kObject32DefaultCount));
   }
   InvalidateCaches();
+}
+
+absl::StatusOr<int> CustomObjectManager::AdmitCompiledObject32Slots(
+    const Rom& rom) {
+  auto& state = ActiveContext().state;
+  const auto verified = VerifyCompiledObject32Slots(rom, state);
+  if (!verified.ok()) {
+    if (state.object32_runtime_count != kObject32DefaultCount &&
+        state.object32_runtime_count != kObject32PrisonCount) {
+      state.object32_runtime_count = kObject32DefaultCount;
+      InvalidateCaches();
+    }
+    return verified.status();
+  }
+  if (state.object32_runtime_count != *verified) {
+    state.object32_runtime_count = *verified;
+    InvalidateCaches();
+  }
+  return *verified;
 }
 
 const std::array<int, 3>& CustomObjectManager::RuntimeObjectIds() {
