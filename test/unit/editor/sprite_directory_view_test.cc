@@ -1,11 +1,15 @@
 #include "app/editor/sprite/sprite_directory_view.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "core/project.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "test_utils/expanded_entrance_fixture.h"
@@ -80,6 +84,57 @@ TEST(SpriteDirectoryViewTest, ScanPlacementsIncludesExpandedDungeonRooms) {
   };
   EXPECT_TRUE(has_room_placement(0x73, 0x128));
   EXPECT_TRUE(has_room_placement(0xF5, 0x13F));
+}
+
+TEST(SpriteDirectoryViewTest, RefreshLoadsProjectNpcRosterAndMatchesRoles) {
+  namespace fs = std::filesystem;
+  const fs::path root =
+      fs::temp_directory_path() /
+      ("yaze_sprite_roster_view_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(root / "Data" / "npcs");
+  {
+    std::ofstream out(root / zelda3::kProjectNpcRosterPath, std::ios::binary);
+    out << R"json({
+      "format": "oracle_npc_roster_v1",
+      "schema_version": 1,
+      "trade_steps": [
+        {"step": 2, "hex": "$02", "key": "milk", "label": "Warm Milk"}
+      ],
+      "npcs": [
+        {
+          "npc_id": "donor_merchant",
+          "label": "Traveling Merchant",
+          "sprite_id": "$30",
+          "subtype": 1,
+          "active": true,
+          "npc_role": "merchant",
+          "trade_step": 2
+        }
+      ]
+    })json";
+  }
+
+  project::YazeProject project;
+  project.code_folder = root.string();
+
+  SpriteDirectoryView view;
+  SpriteDirectoryContext ctx;
+  ctx.project = &project;
+  view.Refresh(ctx);
+  EXPECT_TRUE(view.roster_problem().empty()) << view.roster_problem();
+  ASSERT_EQ(view.npc_roster().NpcsForSprite(0x30).size(), 1u);
+  EXPECT_EQ(view.npc_roster().TradeStepLabel(2), "Warm Milk");
+
+  zelda3::SpriteDirectoryEntry entry30;
+  entry30.id = 0x30;
+  entry30.vanilla_name = "Villager";
+  EXPECT_TRUE(view.MatchesEntryForTest(entry30, "Traveling Merchant"));
+  EXPECT_TRUE(view.MatchesEntryForTest(entry30, "Warm Milk"));
+  EXPECT_FALSE(view.MatchesEntryForTest(entry30, "unmatched_filter"));
+
+  fs::remove_all(root);
 }
 
 }  // namespace

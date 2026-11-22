@@ -147,6 +147,8 @@ void SpriteDirectoryView::Refresh(const SpriteDirectoryContext& context) {
   directory_problem_.clear();
   entries_ =
       zelda3::LoadSpriteDirectoryForCodeRoot(code_root, &directory_problem_);
+  roster_problem_.clear();
+  npc_roster_ = zelda3::LoadNpcRosterForCodeRoot(code_root, &roster_problem_);
 
   // A fresh state: callbacks still holding the old one keep saving there.
   notes_ = std::make_shared<NotesState>();
@@ -307,6 +309,17 @@ bool SpriteDirectoryView::Matches(
     if (absl::StrContains(Lower(name), needle))
       return true;
   }
+  for (const auto* npc : npc_roster_.NpcsForSprite(entry.id)) {
+    if (absl::StrContains(Lower(npc->npc_id), needle) ||
+        absl::StrContains(Lower(npc->label), needle) ||
+        absl::StrContains(Lower(npc->npc_role), needle) ||
+        absl::StrContains(Lower(npc->donor_source), needle) ||
+        absl::StrContains(Lower(npc->asset_id), needle) ||
+        absl::StrContains(Lower(npc_roster_.TradeStepLabel(npc->trade_step)),
+                          needle)) {
+      return true;
+    }
+  }
   auto it = notes_->notes.find(entry.id);
   return it != notes_->notes.end() &&
          absl::StrContains(Lower(it->second.note), needle);
@@ -366,6 +379,10 @@ void SpriteDirectoryView::DrawToolbar(const SpriteDirectoryContext& context) {
     ImGui::SameLine();
     ImGui::TextColored(gui::GetWarningColor(), ICON_MD_WARNING " %s",
                        directory_problem_.c_str());
+  }
+  if (!roster_problem_.empty()) {
+    ImGui::TextColored(gui::GetWarningColor(), ICON_MD_WARNING " %s",
+                       roster_problem_.c_str());
   }
   if (!notes_->problem.empty()) {
     ImGui::TextColored(gui::GetWarningColor(), ICON_MD_WARNING " %s: %s. %s",
@@ -505,6 +522,7 @@ void SpriteDirectoryView::DrawDetail(const SpriteDirectoryContext& context) {
     }
   }
 
+  DrawNpcRosterSection(entry.id);
   DrawPlacements(entry.id, context);
 
   if (ImGui::CollapsingHeader(tr("Note"), ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -527,6 +545,99 @@ void SpriteDirectoryView::DrawDetail(const SpriteDirectoryContext& context) {
   }
 
   DrawIdeas(entry.id, context);
+}
+
+void SpriteDirectoryView::DrawNpcRosterSection(int sprite_id) {
+  const auto npcs = npc_roster_.NpcsForSprite(sprite_id);
+  if (npcs.empty())
+    return;
+  if (!ImGui::CollapsingHeader(absl::StrFormat("%s (%zu)###npc_roster",
+                                               tr("NPC Roster"), npcs.size())
+                                   .c_str(),
+                               ImGuiTreeNodeFlags_DefaultOpen)) {
+    return;
+  }
+  for (const auto* npc : npcs) {
+    ImGui::PushID(npc);
+    const char* state = npc->active ? "[Active]" : "[Catalog]";
+    const std::string title =
+        npc->label.empty()
+            ? npc->npc_id
+            : absl::StrFormat("%s (%s)", npc->label, npc->npc_id);
+    if (npc->subtype >= 0) {
+      ImGui::BulletText("%s $%02X.%02X  %s", state, sprite_id, npc->subtype,
+                        title.c_str());
+    } else {
+      ImGui::BulletText("%s (unassigned)  %s", state, title.c_str());
+    }
+    ImGui::Indent();
+    if (!npc->subtype_const.empty()) {
+      ImGui::TextDisabled("%s", npc->subtype_const.c_str());
+    }
+    if (!npc->npc_role.empty() || npc->trade_step >= 0 ||
+        npc->trade_give_step >= 0) {
+      std::string meta;
+      if (!npc->npc_role.empty()) {
+        absl::StrAppend(&meta, "Role: ", npc->npc_role);
+      }
+      if (npc->trade_step >= 0) {
+        const std::string step_label =
+            npc_roster_.TradeStepLabel(npc->trade_step);
+        if (!meta.empty())
+          meta += "  |  ";
+        absl::StrAppendFormat(&meta, "Trade req: $%02X", npc->trade_step);
+        if (!step_label.empty())
+          absl::StrAppend(&meta, " (", step_label, ")");
+      }
+      if (npc->trade_give_step >= 0) {
+        const std::string give_label =
+            npc_roster_.TradeStepLabel(npc->trade_give_step);
+        if (!meta.empty())
+          meta += "  |  ";
+        absl::StrAppendFormat(&meta, "Gives: $%02X", npc->trade_give_step);
+        if (!give_label.empty())
+          absl::StrAppend(&meta, " (", give_label, ")");
+      }
+      ImGui::TextUnformatted(meta.c_str());
+    }
+    if (!npc->asset_id.empty() || !npc->editable_png.empty() ||
+        !npc->bank.empty()) {
+      const std::string bank_suffix = npc->bank.empty()
+                                          ? std::string{}
+                                          : absl::StrCat("  Bank ", npc->bank);
+      ImGui::TextDisabled(
+          "Asset: %s  PNG: %s%s",
+          npc->asset_id.empty() ? "-" : npc->asset_id.c_str(),
+          npc->editable_png.empty() ? "-" : npc->editable_png.c_str(),
+          bank_suffix.c_str());
+    }
+    if (!npc->donor_source.empty() || npc->width_px > 0 || npc->oam_slots > 0) {
+      ImGui::TextDisabled(
+          "Donor: %s  (%dx%d px, %d OAM)",
+          npc->donor_source.empty() ? "-" : npc->donor_source.c_str(),
+          npc->width_px, npc->height_px, npc->oam_slots);
+    }
+    if (!npc->message_ids.empty()) {
+      std::vector<std::string> msg_hex;
+      msg_hex.reserve(npc->message_ids.size());
+      for (int id : npc->message_ids) {
+        msg_hex.push_back(absl::StrFormat("$%04X", id));
+      }
+      ImGui::TextDisabled("Messages: %s", absl::StrJoin(msg_hex, ", ").c_str());
+    }
+    for (const auto& slot : npc->schedule) {
+      ImGui::TextDisabled(
+          "Schedule: area %s %02d-%02d (%s,%s) dir=%d flags=%s",
+          slot.area.c_str(), slot.start_hour, slot.end_hour, slot.x.c_str(),
+          slot.y.c_str(), slot.facing,
+          slot.flags_req.empty() ? "0" : slot.flags_req.c_str());
+    }
+    if (!npc->notes.empty()) {
+      ImGui::TextWrapped("%s", npc->notes.c_str());
+    }
+    ImGui::Unindent();
+    ImGui::PopID();
+  }
 }
 
 void SpriteDirectoryView::DrawPlacements(

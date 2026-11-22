@@ -19,6 +19,8 @@ struct SpriteBehaviorAction {
   bool bounce_tiles = false;
   int timer_ticks = 0;
   int timer_next = -1;
+  std::string npc_role;
+  int trade_step = -1;
 };
 
 struct SpriteBehavior {
@@ -26,6 +28,8 @@ struct SpriteBehavior {
       profile;  // Empty disables the model; oracle_actions_v1 supported.
   std::array<std::string, 3> source_sha256;  // macros, functions, symbols.
   std::vector<SpriteBehaviorAction> actions;
+  std::string npc_role;
+  int trade_step = -1;
 };
 }  // namespace yaze::project
 #endif

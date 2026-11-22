@@ -117,6 +117,72 @@ TEST(SpriteBehaviorTest, BehaviorAssetsUseV2AndKeepV1Compatible) {
   EXPECT_FALSE(project::SpriteAssetFromJson(json).ok());
 }
 
+TEST(SpriteBehaviorTest,
+     NpcRoleAndTradeStepRoundTripCleanlyOnV1V2V3AndActions) {
+  project::SpriteAssetBinding v1;
+  v1.zsm_path = "villager.zsm";
+  auto v1_json = project::SpriteAssetToJson(v1);
+  EXPECT_EQ(v1_json["version"], 1);
+  EXPECT_FALSE(v1_json.contains("npc_role"));
+  EXPECT_FALSE(v1_json.contains("trade_step"));
+
+  v1.npc_role = "trade";
+  v1.trade_step = 3;
+  v1_json = project::SpriteAssetToJson(v1);
+  EXPECT_EQ(v1_json["version"], 1);
+  EXPECT_EQ(v1_json["npc_role"], "trade");
+  EXPECT_EQ(v1_json["trade_step"], 3);
+  auto v1_parsed = project::SpriteAssetFromJson(v1_json);
+  ASSERT_TRUE(v1_parsed.ok()) << v1_parsed.status();
+  EXPECT_EQ(v1_parsed->npc_role, "trade");
+  EXPECT_EQ(v1_parsed->trade_step, 3);
+
+  project::SpriteAssetBinding v3;
+  v3.zsm_path = "villager.zsm";
+  v3.npc_role = "merchant";
+  v3.trade_step = 0;
+  v3.graphics_sources[0].kind = "bin";
+  v3.graphics_sources[0].path = "npc.bin";
+  v3.graphics_sources[0].bpp = 4;
+  v3.behavior = ExampleBehavior();
+  v3.behavior.npc_role = "merchant";
+  v3.behavior.trade_step = 5;
+  v3.behavior.actions[0].npc_role = "quest";
+  v3.behavior.actions[0].trade_step = 2;
+
+  const auto v3_json = project::SpriteAssetToJson(v3);
+  EXPECT_EQ(v3_json["version"], 3);
+  EXPECT_EQ(v3_json["behavior"]["npc_role"], "merchant");
+  EXPECT_EQ(v3_json["behavior"]["trade_step"], 5);
+  EXPECT_EQ(v3_json["behavior"]["actions"][0]["npc_role"], "quest");
+  EXPECT_EQ(v3_json["behavior"]["actions"][0]["trade_step"], 2);
+  EXPECT_FALSE(v3_json["behavior"]["actions"][1].contains("npc_role"));
+  EXPECT_FALSE(v3_json["behavior"]["actions"][1].contains("trade_step"));
+
+  const auto v3_parsed = project::SpriteAssetFromJson(v3_json);
+  ASSERT_TRUE(v3_parsed.ok()) << v3_parsed.status();
+  EXPECT_EQ(v3_parsed->npc_role, "merchant");
+  EXPECT_EQ(v3_parsed->trade_step, 0);
+  EXPECT_EQ(v3_parsed->behavior.npc_role, "merchant");
+  EXPECT_EQ(v3_parsed->behavior.trade_step, 5);
+  EXPECT_EQ(v3_parsed->behavior.actions[0].npc_role, "quest");
+  EXPECT_EQ(v3_parsed->behavior.actions[0].trade_step, 2);
+
+  // Reject out-of-range trade_step or oversized/control-char npc_role.
+  auto bad = v1_json;
+  bad["trade_step"] = 256;
+  EXPECT_FALSE(project::SpriteAssetFromJson(bad).ok());
+  bad = v1_json;
+  bad["npc_role"] = std::string(33, 'x');
+  EXPECT_FALSE(project::SpriteAssetFromJson(bad).ok());
+  auto bad_beh = v3_json["behavior"];
+  bad_beh["trade_step"] = -2;
+  EXPECT_FALSE(project::SpriteBehaviorFromJson(bad_beh).ok());
+  bad_beh = v3_json["behavior"];
+  bad_beh["actions"][0]["npc_role"] = "bad\nrole";
+  EXPECT_FALSE(project::SpriteBehaviorFromJson(bad_beh).ok());
+}
+
 class SpriteBehaviorSourceTest : public ::testing::Test {
  protected:
   void SetUp() override {

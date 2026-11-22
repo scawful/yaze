@@ -41,6 +41,12 @@ inline nlohmann::json SpriteAssetToJson(const SpriteAssetBinding& asset) {
                                             {"offset", source.offset},
                                             {"bpp", source.bpp}});
   }
+  if (!asset.npc_role.empty()) {
+    result["npc_role"] = asset.npc_role;
+  }
+  if (asset.trade_step >= 0) {
+    result["trade_step"] = asset.trade_step;
+  }
   return result;
 }
 
@@ -54,12 +60,21 @@ inline absl::StatusOr<SpriteAssetBinding> SpriteAssetFromJson(
       return invalid();
     const bool graphics_version = value.at("version") == 3;
     const bool has_behavior = value.contains("behavior");
+    SpriteAssetBinding asset;
+    bool has_npc_role = false;
+    bool has_trade_step = false;
+    if (!internal::ParseOptionalNpcRoleAndTradeStep(
+            value, &asset.npc_role, &asset.trade_step, &has_npc_role,
+            &has_trade_step)) {
+      return invalid();
+    }
     if ((value.at("version") != 1 && value.at("version") != 2 &&
          !graphics_version) ||
         (!graphics_version && has_behavior != (value.at("version") == 2)) ||
-        value.size() != 9 + (has_behavior ? 1 : 0) + (graphics_version ? 1 : 0))
+        value.size() != 9 + (has_behavior ? 1 : 0) +
+                            (graphics_version ? 1 : 0) +
+                            (has_npc_role ? 1 : 0) + (has_trade_step ? 1 : 0))
       return invalid();
-    SpriteAssetBinding asset;
     if (has_behavior) {
       auto behavior = SpriteBehaviorFromJson(value.at("behavior"));
       if (!behavior.ok())

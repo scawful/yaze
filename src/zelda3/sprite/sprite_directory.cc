@@ -273,6 +273,297 @@ std::vector<SpriteDirectoryEntry> LoadSpriteDirectoryForCodeRoot(
 
 // ---------------------------------------------------------------------------
 
+std::string NpcRoster::TradeStepLabel(int step) const {
+  if (step < 0)
+    return {};
+  for (const auto& spec : trade_steps) {
+    if (spec.step == step) {
+      if (!spec.label.empty())
+        return spec.label;
+      if (!spec.key.empty())
+        return spec.key;
+      return spec.hex;
+    }
+  }
+  return {};
+}
+
+std::vector<const NpcRosterEntry*> NpcRoster::NpcsForSprite(
+    int sprite_id) const {
+  std::vector<const NpcRosterEntry*> matches;
+  for (const auto& entry : npcs) {
+    if (entry.sprite_id == sprite_id)
+      matches.push_back(&entry);
+  }
+  return matches;
+}
+
+absl::StatusOr<NpcRoster> ParseProjectNpcRoster(std::string_view json_text) {
+  nlohmann::json json =
+      nlohmann::json::parse(json_text.begin(), json_text.end(), nullptr,
+                            /*allow_exceptions=*/false);
+  if (json.is_discarded() || !json.is_object()) {
+    return absl::InvalidArgumentError("npc_roster.json is not a JSON object");
+  }
+  const std::string format = StringField(json, "format");
+  if (format != "oracle_npc_roster_v1") {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Unknown npc_roster.json format \"%s\"; expected "
+                        "\"oracle_npc_roster_v1\"",
+                        format));
+  }
+  if (!json.contains("schema_version") ||
+      !json["schema_version"].is_number_integer() ||
+      json["schema_version"].get<int>() != 1) {
+    return absl::InvalidArgumentError(
+        "npc_roster.json schema_version must be 1");
+  }
+
+  NpcRoster roster;
+  roster.schema_version = 1;
+  roster.default_palette = StringField(json, "default_palette");
+  roster.default_palette_rom_pc = StringField(json, "default_palette_rom_pc");
+  if (json.contains("sprite_id")) {
+    int id = -1;
+    if (!ParseHexId(json["sprite_id"], &id) || id < 0 || id > 0xFF) {
+      return absl::InvalidArgumentError(
+          "npc_roster.json sprite_id must be in $00-$FF");
+    }
+    roster.default_sprite_id = id;
+  }
+
+  if (json.contains("trade_steps")) {
+    if (!json["trade_steps"].is_array()) {
+      return absl::InvalidArgumentError(
+          "npc_roster.json trade_steps must be an array");
+    }
+    for (const auto& step_json : json["trade_steps"]) {
+      if (!step_json.is_object() || !step_json.contains("step") ||
+          !step_json["step"].is_number_integer()) {
+        return absl::InvalidArgumentError(
+            "npc_roster.json trade_steps entry missing integer step");
+      }
+      const int step = step_json["step"].get<int>();
+      if (step < 0 || step > 0xFF) {
+        return absl::InvalidArgumentError(
+            "npc_roster.json trade_steps step must be 0..255");
+      }
+      NpcTradeStepSpec spec;
+      spec.step = step;
+      spec.hex = StringField(step_json, "hex");
+      spec.key = StringField(step_json, "key");
+      spec.const_name = StringField(step_json, "const");
+      spec.label = StringField(step_json, "label");
+      roster.trade_steps.push_back(std::move(spec));
+    }
+  }
+
+  if (!json.contains("npcs"))
+    return roster;
+  if (!json["npcs"].is_array()) {
+    return absl::InvalidArgumentError("npc_roster.json npcs must be an array");
+  }
+  for (const auto& item : json["npcs"]) {
+    if (!item.is_object()) {
+      return absl::InvalidArgumentError(
+          "npc_roster.json npcs entry must be an object");
+    }
+    NpcRosterEntry entry;
+    entry.npc_id = StringField(item, "npc_id");
+    if (entry.npc_id.empty()) {
+      return absl::InvalidArgumentError(
+          "npc_roster.json npcs entry missing npc_id");
+    }
+    entry.label = StringField(item, "label");
+    if (!item.contains("sprite_id") ||
+        !ParseHexId(item["sprite_id"], &entry.sprite_id) ||
+        entry.sprite_id < 0 || entry.sprite_id > 0xFF) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "npc_roster.json \"%s\" has invalid sprite_id", entry.npc_id));
+    }
+    if (item.contains("subtype")) {
+      if (!item["subtype"].is_number_integer()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "npc_roster.json \"%s\" subtype must be an integer", entry.npc_id));
+      }
+      entry.subtype = item["subtype"].get<int>();
+      if (entry.subtype < -1 || entry.subtype > 0xFF) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "npc_roster.json \"%s\" subtype out of range -1..255",
+            entry.npc_id));
+      }
+    }
+    entry.subtype_hex = StringField(item, "subtype_hex");
+    entry.subtype_const = StringField(item, "subtype_const");
+    if (item.contains("active")) {
+      if (!item["active"].is_boolean()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "npc_roster.json \"%s\" active must be boolean", entry.npc_id));
+      }
+      entry.active = item["active"].get<bool>();
+    }
+    if (item.contains("pack_id")) {
+      if (!item["pack_id"].is_number_integer() ||
+          item["pack_id"].get<int>() < -1) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "npc_roster.json \"%s\" pack_id must be >= -1", entry.npc_id));
+      }
+      entry.pack_id = item["pack_id"].get<int>();
+    }
+    entry.asset_id = StringField(item, "asset_id");
+    entry.editable_png = StringField(item, "editable_png");
+    entry.compiled_4bpp = StringField(item, "compiled_4bpp");
+    entry.bank = StringField(item, "bank");
+    entry.donor_source = StringField(item, "donor_source");
+    if (item.contains("size_px")) {
+      const auto& size_px = item["size_px"];
+      if (!size_px.is_array() || size_px.size() != 2 ||
+          !size_px[0].is_number_integer() || !size_px[1].is_number_integer() ||
+          size_px[0].get<int>() < 0 || size_px[1].get<int>() < 0) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "npc_roster.json \"%s\" size_px must be [w, h]", entry.npc_id));
+      }
+      entry.width_px = size_px[0].get<int>();
+      entry.height_px = size_px[1].get<int>();
+    }
+    if (item.contains("oam_slots")) {
+      if (!item["oam_slots"].is_number_integer() ||
+          item["oam_slots"].get<int>() < 0) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "npc_roster.json \"%s\" oam_slots must be >= 0", entry.npc_id));
+      }
+      entry.oam_slots = item["oam_slots"].get<int>();
+    }
+    entry.npc_role = StringField(item, "npc_role");
+    if (entry.npc_role.size() > 32 ||
+        entry.npc_role.find_first_of("\r\n\0", 0, 3) != std::string::npos) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "npc_roster.json \"%s\" npc_role invalid", entry.npc_id));
+    }
+    auto parse_step = [&](const char* field, int* out) -> absl::Status {
+      if (!item.contains(field))
+        return absl::OkStatus();
+      if (!item[field].is_number_integer()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "npc_roster.json \"%s\" %s must be integer", entry.npc_id, field));
+      }
+      const int v = item[field].get<int>();
+      if (v < -1 || v > 0xFF) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("npc_roster.json \"%s\" %s out of range -1..255",
+                            entry.npc_id, field));
+      }
+      *out = v;
+      return absl::OkStatus();
+    };
+    if (auto status = parse_step("trade_step", &entry.trade_step); !status.ok())
+      return status;
+    if (auto status = parse_step("trade_give_step", &entry.trade_give_step);
+        !status.ok()) {
+      return status;
+    }
+    if (item.contains("message_ids")) {
+      if (!item["message_ids"].is_array()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "npc_roster.json \"%s\" message_ids must be an array",
+            entry.npc_id));
+      }
+      for (const auto& msg : item["message_ids"]) {
+        int msg_id = -1;
+        if (!ParseHexId(msg, &msg_id) || msg_id < 0 || msg_id > 0xFFFF) {
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "npc_roster.json \"%s\" invalid message_id", entry.npc_id));
+        }
+        entry.message_ids.push_back(msg_id);
+      }
+    }
+    if (item.contains("schedule")) {
+      if (!item["schedule"].is_array()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "npc_roster.json \"%s\" schedule must be an array", entry.npc_id));
+      }
+      for (const auto& slot_json : item["schedule"]) {
+        if (!slot_json.is_object()) {
+          return absl::InvalidArgumentError(absl::StrFormat(
+              "npc_roster.json \"%s\" schedule entry must be object",
+              entry.npc_id));
+        }
+        NpcScheduleEntry slot;
+        slot.area = StringField(slot_json, "area");
+        if (slot_json.contains("start_hour")) {
+          if (!slot_json["start_hour"].is_number_integer()) {
+            return absl::InvalidArgumentError("schedule start_hour invalid");
+          }
+          slot.start_hour = slot_json["start_hour"].get<int>();
+          if (slot.start_hour < 0 || slot.start_hour > 23) {
+            return absl::InvalidArgumentError(
+                "schedule start_hour must be 0..23");
+          }
+        }
+        if (slot_json.contains("end_hour")) {
+          if (!slot_json["end_hour"].is_number_integer()) {
+            return absl::InvalidArgumentError("schedule end_hour invalid");
+          }
+          slot.end_hour = slot_json["end_hour"].get<int>();
+          if (slot.end_hour < 0 || slot.end_hour > 23) {
+            return absl::InvalidArgumentError(
+                "schedule end_hour must be 0..23");
+          }
+        }
+        slot.flags_req = StringField(slot_json, "flags_req");
+        if (slot_json.contains("facing")) {
+          if (!slot_json["facing"].is_number_integer()) {
+            return absl::InvalidArgumentError("schedule facing invalid");
+          }
+          slot.facing = slot_json["facing"].get<int>();
+          if (slot.facing < 0 || slot.facing > 1) {
+            return absl::InvalidArgumentError("schedule facing must be 0..1");
+          }
+        }
+        slot.x = StringField(slot_json, "x");
+        slot.y = StringField(slot_json, "y");
+        entry.schedule.push_back(std::move(slot));
+      }
+    }
+    entry.notes = StringField(item, "notes");
+    roster.npcs.push_back(std::move(entry));
+  }
+  return roster;
+}
+
+absl::StatusOr<NpcRoster> LoadProjectNpcRoster(
+    const std::filesystem::path& path) {
+  std::error_code error;
+  if (path.empty() || !std::filesystem::exists(path, error))
+    return NpcRoster{};
+  auto text = ReadSmallFile(path);
+  if (!text.ok())
+    return text.status();
+  auto roster = ParseProjectNpcRoster(*text);
+  if (!roster.ok()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "%s: %s", path.filename().string(), roster.status().message()));
+  }
+  return roster;
+}
+
+NpcRoster LoadNpcRosterForCodeRoot(const std::filesystem::path& code_root,
+                                   std::string* problem) {
+  if (problem != nullptr)
+    problem->clear();
+  if (code_root.empty())
+    return NpcRoster{};
+  auto roster = LoadProjectNpcRoster(code_root / kProjectNpcRosterPath);
+  if (!roster.ok()) {
+    if (problem != nullptr)
+      *problem = std::string(roster.status().message());
+    return NpcRoster{};
+  }
+  return *std::move(roster);
+}
+
+// ---------------------------------------------------------------------------
+
 const char* SpriteIdeaKindName(SpriteIdeaKind kind) {
   switch (kind) {
     case SpriteIdeaKind::kHintNpc:

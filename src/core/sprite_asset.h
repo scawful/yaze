@@ -35,6 +35,8 @@ struct SpriteAssetBinding {
   std::array<SpriteGraphicsSource, 8> graphics_sources;
   std::array<SpritePaletteBinding, 8> palette_rows;
   SpriteBehavior behavior;
+  std::string npc_role;
+  int trade_step = -1;
 };
 
 }  // namespace yaze::project

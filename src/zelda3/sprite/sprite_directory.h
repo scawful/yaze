@@ -77,6 +77,70 @@ std::vector<SpriteDirectoryEntry> BuildSpriteDirectory(
 
 // Where a project keeps its sprite catalog, relative to its code folder.
 inline constexpr char kProjectSpriteCatalogPath[] = "Data/sprite_catalog.json";
+inline constexpr char kProjectNpcRosterPath[] = "Data/npcs/npc_roster.json";
+
+struct NpcTradeStepSpec {
+  int step = 0;
+  std::string hex;
+  std::string key;
+  std::string const_name;
+  std::string label;
+};
+
+struct NpcScheduleEntry {
+  std::string area;
+  int start_hour = 0;
+  int end_hour = 0;
+  std::string flags_req;
+  int facing = 0;
+  std::string x;
+  std::string y;
+};
+
+struct NpcRosterEntry {
+  std::string npc_id;
+  std::string label;
+  int sprite_id = -1;
+  int subtype = -1;
+  std::string subtype_hex;
+  std::string subtype_const;
+  bool active = false;
+  int pack_id = -1;
+  std::string asset_id;
+  std::string editable_png;
+  std::string compiled_4bpp;
+  std::string bank;
+  std::string donor_source;
+  int width_px = 0;
+  int height_px = 0;
+  int oam_slots = 0;
+  std::string npc_role;
+  int trade_step = -1;
+  int trade_give_step = -1;
+  std::vector<int> message_ids;
+  std::vector<NpcScheduleEntry> schedule;
+  std::string notes;
+};
+
+struct NpcRoster {
+  int schema_version = 0;
+  std::string default_palette;
+  std::string default_palette_rom_pc;
+  int default_sprite_id = -1;
+  std::vector<NpcTradeStepSpec> trade_steps;
+  std::vector<NpcRosterEntry> npcs;
+
+  bool empty() const { return npcs.empty() && trade_steps.empty(); }
+  // Looks up a step's human label from `trade_steps`; empty when undeclared.
+  std::string TradeStepLabel(int step) const;
+  std::vector<const NpcRosterEntry*> NpcsForSprite(int sprite_id) const;
+};
+
+absl::StatusOr<NpcRoster> ParseProjectNpcRoster(std::string_view json_text);
+absl::StatusOr<NpcRoster> LoadProjectNpcRoster(
+    const std::filesystem::path& path);
+NpcRoster LoadNpcRosterForCodeRoot(const std::filesystem::path& code_root,
+                                   std::string* problem = nullptr);
 
 // The full directory for a project code folder. An empty `code_root`, a
 // missing catalog or a bad one gives the vanilla list; `problem` (optional)

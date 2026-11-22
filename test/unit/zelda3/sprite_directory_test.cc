@@ -153,5 +153,93 @@ TEST(SpriteNotesTest, SavesThroughTempFileAndReloads) {
   fs::remove_all(dir);
 }
 
+TEST(SpriteDirectoryTest, ParsesNpcRosterAndLooksUpTradeSteps) {
+  constexpr char kRoster[] = R"json({
+    "format": "oracle_npc_roster_v1",
+    "schema_version": 1,
+    "default_palette": "lw_sp4_universal",
+    "default_palette_rom_pc": "0x1BD272",
+    "sprite_id": "$30",
+    "trade_steps": [
+      {"step": 1, "hex": "$01", "key": "bottle", "const": "!Trade_Bottle",
+       "label": "Empty Bottle"}
+    ],
+    "npcs": [
+      {
+        "npc_id": "donor_villager",
+        "label": "Town Donor",
+        "sprite_id": "$30",
+        "subtype": 4,
+        "subtype_hex": "$04",
+        "subtype_const": "!Sub_TownDonor",
+        "active": true,
+        "pack_id": 2,
+        "asset_id": "npc_town_donor",
+        "editable_png": "Data/graphics/npcs/town_donor_editable.png",
+        "compiled_4bpp": "Data/graphics/npcs/town_donor.4bpp",
+        "bank": "$6B",
+        "donor_source": "mc_pack_04.png",
+        "size_px": [16, 24],
+        "oam_slots": 4,
+        "npc_role": "trade",
+        "trade_step": 1,
+        "trade_give_step": 2,
+        "message_ids": ["0x0210", 529],
+        "schedule": [
+          {"area": "$23", "start_hour": 6, "end_hour": 18,
+           "flags_req": "$00", "facing": 1, "x": "$0400", "y": "$0500"}
+        ],
+        "notes": "Stands by the fountain."
+      },
+      {
+        "npc_id": "inactive_catalog",
+        "label": "Catalog Donor",
+        "sprite_id": "$30",
+        "subtype": -1,
+        "active": false,
+        "pack_id": -1,
+        "asset_id": "npc_catalog_donor",
+        "editable_png": "Data/graphics/npcs/catalog_editable.png",
+        "npc_role": "ambient",
+        "trade_step": -1,
+        "trade_give_step": -1
+      }
+    ]
+  })json";
+
+  const auto parsed = ParseProjectNpcRoster(kRoster);
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  EXPECT_EQ(parsed->schema_version, 1);
+  EXPECT_EQ(parsed->default_sprite_id, 0x30);
+  EXPECT_EQ(parsed->TradeStepLabel(1), "Empty Bottle");
+  EXPECT_EQ(parsed->TradeStepLabel(99), "");
+  const auto for_30 = parsed->NpcsForSprite(0x30);
+  ASSERT_EQ(for_30.size(), 2u);
+  EXPECT_TRUE(for_30[0]->active);
+  EXPECT_EQ(for_30[0]->bank, "$6B");
+  EXPECT_EQ(for_30[0]->width_px, 16);
+  EXPECT_EQ(for_30[0]->height_px, 24);
+  EXPECT_EQ(for_30[0]->message_ids, (std::vector<int>{0x0210, 529}));
+  ASSERT_EQ(for_30[0]->schedule.size(), 1u);
+  EXPECT_EQ(for_30[0]->schedule[0].start_hour, 6);
+  EXPECT_FALSE(for_30[1]->active);
+  EXPECT_EQ(for_30[1]->subtype, -1);
+
+  EXPECT_FALSE(
+      ParseProjectNpcRoster(R"({"format":"bad","schema_version":1})").ok());
+  EXPECT_FALSE(ParseProjectNpcRoster(
+                   R"({"format":"oracle_npc_roster_v1","schema_version":2})")
+                   .ok());
+  EXPECT_FALSE(ParseProjectNpcRoster(
+                   R"({"format":"oracle_npc_roster_v1","schema_version":1,
+              "npcs":[{"npc_id":"x","sprite_id":"$10",
+                       "schedule":[{"start_hour":24}]}]})")
+                   .ok());
+  auto missing =
+      LoadProjectNpcRoster(fs::temp_directory_path() / "no_such_roster.json");
+  ASSERT_TRUE(missing.ok());
+  EXPECT_TRUE(missing->empty());
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "zelda3/sprite/sprite_directory.h"
@@ -57,11 +58,19 @@ class SpriteDirectoryView {
   SpriteDirectoryView();
 
   void Draw(const SpriteDirectoryContext& context);
+  void Refresh(const SpriteDirectoryContext& context);
   void Select(int sprite_id) { selected_ = sprite_id; }
   void ScanPlacements(const SpriteDirectoryContext& context);
   bool placements_scanned() const { return placements_scanned_; }
   const std::map<int, std::vector<SpritePlacement>>& placements() const {
     return placements_;
+  }
+  const zelda3::NpcRoster& npc_roster() const { return npc_roster_; }
+  const std::string& roster_problem() const { return roster_problem_; }
+  bool MatchesEntryForTest(const zelda3::SpriteDirectoryEntry& entry,
+                           std::string_view filter) {
+    filter_ = std::string(filter);
+    return Matches(entry);
   }
 
   // Notes and ideas shared with Draft dialogue callbacks, which may run
@@ -74,12 +83,12 @@ class SpriteDirectoryView {
   };
 
  private:
-  void Refresh(const SpriteDirectoryContext& context);
   void ScanMessageLinks();
   void SaveNotes(const SpriteDirectoryContext& context);
   void DrawToolbar(const SpriteDirectoryContext& context);
   void DrawTable();
   void DrawDetail(const SpriteDirectoryContext& context);
+  void DrawNpcRosterSection(int sprite_id);
   void DrawPlacements(int sprite_id, const SpriteDirectoryContext& context);
   void DrawIdeas(int sprite_id, const SpriteDirectoryContext& context);
   void DraftDialogue(int sprite_id, size_t idea_index,
@@ -88,6 +97,8 @@ class SpriteDirectoryView {
 
   std::vector<zelda3::SpriteDirectoryEntry> entries_;
   std::string directory_problem_;
+  zelda3::NpcRoster npc_roster_;
+  std::string roster_problem_;
   std::string code_root_;
   std::string source_key_;
 
