@@ -614,6 +614,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_sprite_audits_test.cc
     unit/cli/overworld_copy_writer_commands_test.cc
     unit/cli/overworld_walk_commands_test.cc
+    unit/cli/overworld_board_commands_test.cc
     unit/cli/terrain_catalog_command_test.cc
     unit/cli/rom_write_commands_test.cc
     unit/cli/dungeon_room_destination_high_byte_test.cc

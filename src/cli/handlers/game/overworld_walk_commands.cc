@@ -11,6 +11,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "absl/strings/numbers.h"
@@ -18,6 +19,7 @@
 #include "absl/strings/str_split.h"
 #include "absl/strings/strip.h"
 #include "app/service/render_service.h"
+#include "cli/handlers/game/overworld_inspect.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
@@ -213,26 +215,11 @@ absl::StatusOr<AreaLayout> ResolveArea(const zelda3::Overworld& overworld,
   const auto* parent_map = overworld.overworld_map(area.parent);
   if (parent_map == nullptr)
     return absl::InternalError("Overworld parent map missing after load");
-  switch (parent_map->area_size()) {
-    case zelda3::AreaSizeEnum::LargeArea:
-      area.cols = area.rows = 2;
-      area.size = "large";
-      break;
-    case zelda3::AreaSizeEnum::WideArea:
-      area.cols = 2;
-      area.size = "wide";
-      break;
-    case zelda3::AreaSizeEnum::TallArea:
-      area.rows = 2;
-      area.size = "tall";
-      break;
-    case zelda3::AreaSizeEnum::SmallArea:
-      break;
-  }
-  if (area.size == "small" && parent_map->is_large_map()) {
-    area.cols = area.rows = 2;
-    area.size = "large";
-  }
+  std::tie(area.cols, area.rows) = overworld::AreaScreenSpan(*parent_map);
+  area.size = area.cols == 2 && area.rows == 2 ? "large"
+              : area.cols == 2                 ? "wide"
+              : area.rows == 2                 ? "tall"
+                                               : "small";
   for (int dy = 0; dy < area.rows; ++dy) {
     for (int dx = 0; dx < area.cols; ++dx) {
       const int screen = area.parent + dx + dy * 8;
