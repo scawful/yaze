@@ -114,8 +114,18 @@ absl::Status EditorManager::OpenProjectView(const std::string& kind, int id,
       return absl::InvalidArgumentError("Unsupported workspace view");
   }
 
+  RETURN_IF_ERROR(PlaceProjectView(session_id, target->panel, target->slot,
+                                   placement, focus, restore));
+  project_views_[{session_id, current_project_.filepath}][kind] = id;
+  return absl::OkStatus();
+}
+
+absl::Status EditorManager::PlaceProjectView(size_t session_id,
+                                             const char* panel_id, int slot,
+                                             ProjectViewPlacement placement,
+                                             bool focus, bool restore) {
   const auto name =
-      window_manager_.GetWorkspaceWindowName(session_id, target->panel);
+      window_manager_.GetWorkspaceWindowName(session_id, panel_id);
   const auto* window = ImGui::FindWindowByName(name.c_str());
   std::optional<ImGuiID> dock_id;
   if (placement == ProjectViewPlacement::kDetached) {
@@ -136,11 +146,10 @@ absl::Status EditorManager::OpenProjectView(const std::string& kind, int id,
         return absl::FailedPreconditionError("Main editor dock is not ready");
     }
   }
-  if (!window_manager_.OpenProjectViewWindow(session_id, target->panel, dock_id,
-                                             focus, target->slot)) {
+  if (!window_manager_.OpenProjectViewWindow(session_id, panel_id, dock_id,
+                                             focus, slot)) {
     return absl::FailedPreconditionError("Editor panel is unavailable");
   }
-  project_views_[{session_id, current_project_.filepath}][kind] = id;
   return absl::OkStatus();
 }
 
@@ -190,6 +199,34 @@ std::vector<EditorManager::ProjectView> EditorManager::GetProjectViews() {
     views.push_back(std::move(view));
   }
   return views;
+}
+
+std::optional<EditorManager::ProjectView>
+EditorManager::FindDetachedProjectView(uintptr_t platform_window_id) {
+  if (platform_window_id == 0) {
+    return std::nullopt;
+  }
+  for (const auto& view : GetProjectViews()) {
+    if (view.visible && view.detached && view.dock_id == 0 &&
+        view.platform_window_id == platform_window_id) {
+      return view;
+    }
+  }
+  return std::nullopt;
+}
+
+bool EditorManager::CanDockProjectView(uintptr_t platform_window_id) {
+  return FindDetachedProjectView(platform_window_id).has_value();
+}
+
+absl::Status EditorManager::DockProjectView(uintptr_t platform_window_id) {
+  const auto view = FindDetachedProjectView(platform_window_id);
+  if (!view) {
+    return absl::NotFoundError("The detached project view is no longer open");
+  }
+  const auto* target = FindViewKind(view->kind);
+  return PlaceProjectView(GetCurrentSessionId(), target->panel, target->slot,
+                          ProjectViewPlacement::kDocked, /*focus=*/true);
 }
 
 void EditorManager::SaveProjectViewsOnExit() {

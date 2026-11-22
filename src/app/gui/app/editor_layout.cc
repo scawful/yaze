@@ -19,6 +19,27 @@
 namespace yaze {
 namespace gui {
 
+ImGuiWindowFlags NativeDetachedTitleBarFlags(const char* window_name) {
+#if defined(__APPLE__) && defined(YAZE_USE_SDL3_GPU)
+  // A detach request is not enough. Retain the title until the platform owns
+  // this window's decorated viewport.
+  if (ImGui::GetCurrentContext() &&
+      (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)) {
+    const auto* window = ImGui::FindWindowByName(window_name);
+    const auto* viewport = window ? window->Viewport : nullptr;
+    if (window && window->ViewportOwned && window->DockId == 0 && viewport &&
+        viewport != ImGui::GetMainViewport() &&
+        viewport->PlatformWindowCreated && viewport->PlatformHandleRaw &&
+        !(viewport->Flags & ImGuiViewportFlags_NoDecoration)) {
+      return ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse;
+    }
+  }
+#else
+  (void)window_name;
+#endif
+  return ImGuiWindowFlags_None;
+}
+
 // ============================================================================
 // PanelWindow Static Variables (for duplicate rendering detection)
 // ============================================================================
@@ -321,6 +342,11 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
   if (headless_) {
     flags |= ImGuiWindowFlags_NoTitleBar;
     flags |= ImGuiWindowFlags_NoCollapse;
+  }
+
+  // Restore the ImGui title on the first redock frame.
+  if (native_placement && native_placement->dock_id.value_or(0) == 0) {
+    flags |= NativeDetachedTitleBarFlags(window_name_.c_str());
   }
 
   // Control docking

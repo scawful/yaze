@@ -76,6 +76,7 @@ enum class MenuAction : int {
   kMinimize,
   kZoom,
   kShowMainWindow,
+  kDockProjectView,
   kFindWindow,
   kBringAllToFront,
   // Help
@@ -175,6 +176,7 @@ class NativeMenuHost {
   virtual bool CanRedo() const = 0;
   virtual bool CanFind() const = 0;
   virtual bool CanShowMainWindow() const = 0;
+  virtual bool CanDockProjectView() const = 0;
   virtual bool IsActivityBarVisible() const = 0;
   virtual bool IsSidePanelExpanded() const = 0;
   virtual bool IsRightSidebarExpanded() const = 0;

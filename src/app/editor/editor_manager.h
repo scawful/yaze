@@ -608,6 +608,10 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
     return project_management_panel_.get();
   }
 
+  // Native Window-menu actions are bound to the focused project viewport.
+  bool CanDockProjectView(uintptr_t platform_window_id);
+  absl::Status DockProjectView(uintptr_t platform_window_id);
+
  private:
   absl::Status DrawRomSelector() = delete;  // Moved to UICoordinator
   void InitializeProposalWorkspace();
@@ -625,7 +629,12 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status OpenProjectView(const std::string& kind, int id,
                                ProjectViewPlacement placement, bool focus,
                                bool restore = false);
+  absl::Status PlaceProjectView(size_t session_id, const char* panel_id,
+                                int slot, ProjectViewPlacement placement,
+                                bool focus, bool restore = false);
   std::vector<ProjectView> GetProjectViews();
+  std::optional<ProjectView> FindDetachedProjectView(
+      uintptr_t platform_window_id);
   void RestoreProjectViews();
   // The descriptor is part of the key so a replacement project in an
   // existing ROM session cannot inherit a different project's targets.

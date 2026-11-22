@@ -58,6 +58,11 @@ Poll `status.state.workspace_views` for the actual placement, dock ID and
 platform window ID once the editor draws a frame. The editor verifies the
 retained project and ROM identity before changing a view.
 
+On macOS, these detached views use the native title bar. With a detached view
+focused, choose **Window → Dock Project View** to return it to the main editor
+on the current Space. The `--placement docked` option uses the same view
+placement service.
+
 With Restore Last Session enabled, a normal quit saves the open view targets
 alongside the editor's existing window geometry. Reopen the same project
 with the same Yaze profile to restore them. These records live in local

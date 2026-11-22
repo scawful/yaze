@@ -47,6 +47,7 @@ class FakeHost : public NativeMenuHost {
   bool CanRedo() const override { return has_editor; }
   bool CanFind() const override { return can_find; }
   bool CanShowMainWindow() const override { return main_window_available; }
+  bool CanDockProjectView() const override { return can_dock_project_view; }
   bool IsActivityBarVisible() const override { return activity_bar_visible; }
   bool IsSidePanelExpanded() const override { return side_panel_expanded; }
   bool IsRightSidebarExpanded() const override {
@@ -79,6 +80,7 @@ class FakeHost : public NativeMenuHost {
   bool text_input = false;
   bool can_find = false;
   bool main_window_available = false;
+  bool can_dock_project_view = false;
   bool activity_bar_visible = false;
   bool side_panel_expanded = false;
   bool right_sidebar_expanded = false;
@@ -385,16 +387,22 @@ TEST_F(NativeMenuBridgeTest, SidebarItemsReflectIndependentVisibility) {
 TEST_F(NativeMenuBridgeTest, WindowAndProjectActionsUseSharedHost) {
   FakeHost host(&shortcuts_);
   EXPECT_FALSE(IsActionEnabled(host, MenuAction::kShowMainWindow));
+  EXPECT_FALSE(IsActionEnabled(host, MenuAction::kDockProjectView));
   EXPECT_FALSE(IsActionEnabled(host, MenuAction::kProjectManagement));
 
   host.main_window_available = true;
   host.has_project = true;
   EXPECT_TRUE(IsActionEnabled(host, MenuAction::kShowMainWindow));
+  EXPECT_FALSE(IsActionEnabled(host, MenuAction::kDockProjectView));
+  host.can_dock_project_view = true;
+  EXPECT_TRUE(IsActionEnabled(host, MenuAction::kDockProjectView));
   EXPECT_TRUE(IsActionEnabled(host, MenuAction::kProjectManagement));
   EXPECT_TRUE(PerformAction(host, MenuAction::kShowMainWindow));
+  EXPECT_TRUE(PerformAction(host, MenuAction::kDockProjectView));
   EXPECT_TRUE(PerformAction(host, MenuAction::kProjectManagement));
   EXPECT_EQ(host.host_actions,
             (std::vector<MenuAction>{MenuAction::kShowMainWindow,
+                                     MenuAction::kDockProjectView,
                                      MenuAction::kProjectManagement}));
 }
 

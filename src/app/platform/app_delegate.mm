@@ -88,6 +88,12 @@ NSWindow* MainWindowOnActiveSpace() {
   return [window isOnActiveSpace] ? window : nil;
 }
 
+void ShowNativeMainWindow() {
+  [MainWindowOnActiveSpace() makeKeyAndOrderFront:nil];
+}
+
+uintptr_t FocusedDetachedWindowId();
+
 // NativeMenuHost over the live EditorManager. Every side effect is queued on
 // EditorManager's deferred-action queue so it runs inside the next ImGui
 // frame, exactly where ShortcutManager callbacks run for keyboard chords.
@@ -133,6 +139,12 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
 
   bool CanShowMainWindow() const override {
     return MainWindowOnActiveSpace() != nil;
+  }
+
+  bool CanDockProjectView() const override {
+    auto* manager = CurrentEditorManager();
+    return MainWindowOnActiveSpace() && manager &&
+           manager->CanDockProjectView(FocusedDetachedWindowId());
   }
 
   bool IsActivityBarVisible() const override {
@@ -181,7 +193,10 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
     if (manager == nullptr) {
       return;
     }
-    manager->QueueDeferredAction([action]() {
+    const uintptr_t dock_view_id = action == nm::MenuAction::kDockProjectView
+                                       ? FocusedDetachedWindowId()
+                                       : 0;
+    manager->QueueDeferredAction([action, dock_view_id]() {
       auto* m = CurrentEditorManager();
       if (m == nullptr) {
         return;
@@ -223,7 +238,7 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
           break;
         }
         case nm::MenuAction::kProjectManagement:
-          [MainWindowOnActiveSpace() makeKeyAndOrderFront:nil];
+          ShowNativeMainWindow();
           m->ShowProjectManagement();
           break;
         case nm::MenuAction::kBuildProject:
@@ -268,7 +283,18 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
           }
           break;
         case nm::MenuAction::kShowMainWindow:
-          [MainWindowOnActiveSpace() makeKeyAndOrderFront:nil];
+          ShowNativeMainWindow();
+          break;
+        case nm::MenuAction::kDockProjectView:
+          if (NSWindow* main = MainWindowOnActiveSpace()) {
+            const auto status = m->DockProjectView(dock_view_id);
+            if (status.ok()) {
+              [main makeKeyAndOrderFront:nil];
+            } else {
+              m->toast_manager()->Show(std::string(status.message()),
+                                       yaze::editor::ToastType::kError);
+            }
+          }
           break;
         case nm::MenuAction::kFindWindow:
           if (auto* ui = m->ui_coordinator()) {
@@ -400,6 +426,15 @@ NSWindow* FocusedDetachedWindow() {
   }
 #endif
   return nil;
+}
+
+uintptr_t FocusedDetachedWindowId() {
+#ifdef YAZE_USE_SDL3_GPU
+  if (FocusedDetachedWindow()) {
+    return SDL_GetWindowID(SDL_GetKeyboardFocus());
+  }
+#endif
+  return 0;
 }
 
 nm::KeyChord ChordFromSdlKey(const SDL_KeyboardEvent& key) {
@@ -740,6 +775,7 @@ void InstallNativeMainMenu() {
   AddActionItem(windowMenu, nm::MenuAction::kZoom);
   [windowMenu addItem:[NSMenuItem separatorItem]];
   AddActionItem(windowMenu, nm::MenuAction::kShowMainWindow);
+  AddActionItem(windowMenu, nm::MenuAction::kDockProjectView);
   AddActionItem(windowMenu, nm::MenuAction::kFindWindow);
   AddActionItem(windowMenu, nm::MenuAction::kBringAllToFront);
 

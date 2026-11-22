@@ -12,6 +12,10 @@
 namespace yaze {
 namespace gui {
 
+// Opt-in chrome policy for a window that has its own route back to the main
+// workspace. Pass the full, stable ImGui window name used by Begin().
+ImGuiWindowFlags NativeDetachedTitleBarFlags(const char* window_name);
+
 /**
  * @class Toolset
  * @brief Ultra-compact toolbar that merges mode buttons with settings

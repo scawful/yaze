@@ -181,6 +181,8 @@ const std::vector<ActionSpec>& ActionSpecs() {
      Dispatch::kCocoa, Dispatch::kCocoa, false},
     {MenuAction::kShowMainWindow, "Show Main Window", nullptr, kNoChord,
      Dispatch::kHost, Dispatch::kHost, false},
+    {MenuAction::kDockProjectView, "Dock Project View", nullptr, kNoChord,
+     Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kFindWindow, "Find Window\xE2\x80\xA6", "Window Finder",
      kNoChord, Dispatch::kShortcut, Dispatch::kHost, false},
     {MenuAction::kBringAllToFront, "Bring All to Front", nullptr, kNoChord,
@@ -352,6 +354,8 @@ bool IsActionEnabled(NativeMenuHost& host, MenuAction action) {
       return host.IsActivityBarVisible();
     case MenuAction::kShowMainWindow:
       return host.CanShowMainWindow();
+    case MenuAction::kDockProjectView:
+      return host.CanDockProjectView();
     default:
       return true;
   }
