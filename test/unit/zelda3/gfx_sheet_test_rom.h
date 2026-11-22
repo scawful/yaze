@@ -225,7 +225,7 @@ inline void WriteLe32(std::vector<uint8_t>& rom, uint32_t pc, uint32_t value) {
 }
 
 inline void InstallWindowHeader(std::vector<uint8_t>& rom,
-                                uint32_t window_tables_snes = 0x006D8000u,
+                                uint32_t window_tables_snes = 0x005DFC00u,
                                 uint32_t global_bank_snes = 0x0023FD00u,
                                 uint32_t global_high_snes = 0x0023FE00u,
                                 uint32_t global_low_snes = 0x0023FF00u) {
@@ -251,7 +251,7 @@ inline void InstallWindowHeader(std::vector<uint8_t>& rom,
 }
 
 inline void ClearWindowTableRows(std::vector<uint8_t>& rom,
-                                 uint32_t window_tables_pc = 0x368000u) {
+                                 uint32_t window_tables_pc = 0x2EFC00u) {
   std::fill_n(rom.begin() + window_tables_pc, 384u, 0x00u);
 }
 
@@ -259,7 +259,7 @@ inline void SetWindowSlotPointer(std::vector<uint8_t>& rom,
                                  zelda3::GfxSheetWindowWorld world,
                                  uint16_t sheet_id, uint32_t pc,
                                  bool fast_rom = false,
-                                 uint32_t window_tables_pc = 0x368000u) {
+                                 uint32_t window_tables_pc = 0x2EFC00u) {
   const size_t idx =
       static_cast<size_t>(world) * zelda3::kGfxSheetWindowDefaultCount +
       (sheet_id - zelda3::kGfxSheetWindowDefaultBase);
@@ -276,7 +276,7 @@ inline void SetWindowSlotPointer(std::vector<uint8_t>& rom,
 inline uint32_t StoreWindowCompressedSheet(
     std::vector<uint8_t>& rom, zelda3::GfxSheetWindowWorld world,
     uint16_t sheet_id, uint32_t pc, const std::vector<uint8_t>& contents,
-    bool fast_rom = false, uint32_t window_tables_pc = 0x368000u) {
+    bool fast_rom = false, uint32_t window_tables_pc = 0x2EFC00u) {
   int stored_size = 0;
   auto stored = gfx::HyruleMagicCompress(
       contents.data(), static_cast<int>(contents.size()), &stored_size,
@@ -291,8 +291,8 @@ inline GfxSheetTestRom BuildWindowGfxSheetTestRom() {
   auto fixture = BuildOracleGfxSheetTestRom();
   InstallWindowHeader(fixture.bytes);
   ClearWindowTableRows(fixture.bytes);
-  // Leave free space strictly unfilled (0xFF) in [0xE0000, 0xF0000) and clear
-  // [0x369000, 0x370000) for per-world streams.
+  // Leave free space strictly unfilled (0xFF) in [0xE0000, 0xF0000) and
+  // [0x2F0000, 0x2F8000) for per-world streams.
   std::fill(fixture.bytes.begin() + GfxSheetTestRom::kFreeStart,
             fixture.bytes.begin() + GfxSheetTestRom::kFreeEnd, 0xFFu);
   return fixture;

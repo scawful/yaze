@@ -1154,6 +1154,23 @@ absl::Status LoadGraphics(Rom& rom, GameData& data) {
   }
   data.gfx_sheet_window = window_layout;
   if (window_layout.has_value()) {
+    if (data.gfx_sheet_source &&
+        !data.gfx_sheet_source->world_sheets().empty()) {
+      for (const auto& [key, sheet] : data.gfx_sheet_source->world_sheets()) {
+        const size_t w = key.first;
+        const uint16_t id = key.second;
+        if (w >= window_layout->world_count ||
+            !window_layout->ContainsSheet(id) ||
+            sheet.pixels.size() != 0x1000u) {
+          continue;
+        }
+        const size_t slot = id - window_layout->window_base;
+        std::copy_n(sheet.pixels.begin(), 0x1000u,
+                    staged_windows[w].begin() + slot * 0x1000u);
+        staged_window_unclaimed[w][slot] = false;
+        ++staged_window_revisions[w][slot];
+      }
+    }
     data.window_graphics_buffers = std::move(staged_windows);
     data.window_unclaimed_sheets = staged_window_unclaimed;
     data.window_sheet_revisions = staged_window_revisions;

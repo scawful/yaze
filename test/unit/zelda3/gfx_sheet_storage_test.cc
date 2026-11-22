@@ -854,7 +854,7 @@ TEST(GfxSheetStorageTest,
   const auto dungeon_init =
       MakeTestSheetContents(0x304, zelda3::kGfxSheet3bppBytes);
 
-  uint32_t cursor = 0x369000u;
+  uint32_t cursor = 0x2F0000u;
   const uint32_t lw_pc = cursor;
   cursor = StoreWindowCompressedSheet(fixture.bytes,
                                       zelda3::GfxSheetWindowWorld::kLightWorld,
@@ -868,7 +868,7 @@ TEST(GfxSheetStorageTest,
   cursor = StoreWindowCompressedSheet(fixture.bytes,
                                       zelda3::GfxSheetWindowWorld::kDungeon,
                                       0xF7, cursor, dungeon_init);
-  ASSERT_LT(cursor, 0x370000u);
+  ASSERT_LT(cursor, 0x2F8000u);
 
   Rom rom = LoadTestRom(fixture.bytes);
   auto policy = PolicyWithFreeSpace();

@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/statusor.h"
@@ -37,6 +38,8 @@ class GfxSheetSource {
     bool is_png = false;
     // Preserved PLTE+tRNS palette entries from the source PNG.
     std::vector<std::array<uint8_t, 4>> png_palette;
+    // Optional per-world window assignments ([0..3]) for global_sheet rows.
+    std::vector<uint8_t> worlds;
   };
   struct DecodedPngSheet {
     std::vector<uint8_t> pixels;
@@ -48,6 +51,7 @@ class GfxSheetSource {
     std::string sha1;
     std::vector<SourceArtifactUpdate> updates;
     std::map<uint16_t, Sheet> sheets;
+    std::map<std::pair<uint8_t, uint16_t>, Sheet> world_sheets;
   };
   struct SpecSha1MismatchInfo {
     std::string spec_path;
@@ -74,6 +78,11 @@ class GfxSheetSource {
   static std::string DecodedSha256(const std::vector<uint8_t>& pixels);
 
   const std::map<uint16_t, Sheet>& sheets() const { return sheets_; }
+  const std::map<std::pair<uint8_t, uint16_t>, Sheet>& world_sheets() const {
+    return world_sheets_;
+  }
+  const Sheet* FindSheet(uint16_t id,
+                         std::optional<uint8_t> world = std::nullopt) const;
   const std::map<std::string, std::string>& inputs() const { return inputs_; }
   const std::string& spec_path() const { return spec_path_; }
   const std::string& spec_sha1() const { return spec_sha1_; }
@@ -102,6 +111,7 @@ class GfxSheetSource {
   std::string alternate_spec_path_;
   std::optional<std::string> alternate_spec_;
   std::map<uint16_t, Sheet> sheets_;
+  std::map<std::pair<uint8_t, uint16_t>, Sheet> world_sheets_;
 };
 }  // namespace yaze::core
 #endif

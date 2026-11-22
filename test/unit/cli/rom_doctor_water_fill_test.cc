@@ -42,7 +42,7 @@ TEST(RomDoctorGfxSheetWindowTest,
       0x1F7, yaze::zelda3::kGfxSheet3bppBytes);
   yaze::test::StoreWindowCompressedSheet(
       fixture.bytes, yaze::zelda3::GfxSheetWindowWorld::kDarkWorld, 0xF7,
-      0x369000u, sample);
+      0x2F0000u, sample);
 
   // 1. Valid OOSG ROM reports gfx_sheet_window_valid=true and no window findings.
   {
@@ -64,7 +64,7 @@ TEST(RomDoctorGfxSheetWindowTest,
     yaze::test::SetWindowSlotPointer(
         bad_slot, yaze::zelda3::GfxSheetWindowWorld::kDarkWorld, 0xF7,
         0x008000u);
-    bad_slot[0x368000u + 32 + (0xF7 - 0xDF)] = 0x7E;  // WRAM bank $7E
+    bad_slot[0x2EFC00u + 32 + (0xF7 - 0xDF)] = 0x7E;  // WRAM bank $7E
     Rom rom;
     ASSERT_TRUE(rom.LoadFromData(bad_slot).ok());
     RomDoctorCommandHandler handler;

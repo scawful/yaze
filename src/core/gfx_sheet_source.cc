@@ -329,10 +329,42 @@ bool SupportedHeader(const Json& spec) {
          (spec.at("encoding") == "stored" || spec.at("encoding") == "lz2") &&
          spec.at("sheets").is_array() && !spec.at("sheets").empty();
 }
-bool MatchesSheet(const Json& entry, uint16_t id, const std::string& flag) {
-  return entry.contains("global_sheet") &&
-         Number(entry.at("global_sheet")) == id &&
-         entry.value("flag", std::string()) == flag;
+absl::StatusOr<std::vector<uint8_t>> ParseEntryWorlds(const Json& entry) {
+  std::vector<uint8_t> worlds;
+  if (!entry.contains("worlds")) {
+    return worlds;
+  }
+  const Json& value = entry.at("worlds");
+  if (!value.is_array() || value.empty()) {
+    return Bad("worlds must be a non-empty array");
+  }
+  for (const Json& elem : value) {
+    if (!elem.is_number_integer() || elem.is_boolean()) {
+      return Bad("worlds entries must be integer world IDs 0..3");
+    }
+    const int64_t raw = elem.get<int64_t>();
+    if (raw < 0 || raw > 3) {
+      return Bad("worlds entries must be in 0..3");
+    }
+    const uint8_t world = static_cast<uint8_t>(raw);
+    if (std::find(worlds.begin(), worlds.end(), world) != worlds.end()) {
+      return Bad("duplicate world ID in worlds");
+    }
+    worlds.push_back(world);
+  }
+  std::sort(worlds.begin(), worlds.end());
+  return worlds;
+}
+
+bool MatchesSheet(const Json& entry, uint16_t id, const std::string& flag,
+                  const std::vector<uint8_t>& worlds) {
+  if (!entry.contains("global_sheet") ||
+      Number(entry.at("global_sheet")) != id ||
+      entry.value("flag", std::string()) != flag) {
+    return false;
+  }
+  auto parsed = ParseEntryWorlds(entry);
+  return parsed.ok() && *parsed == worlds;
 }
 bool MatchesLegacySheet(const Json& entry, uint16_t id) {
   return entry.contains("sprite_sheet") &&
@@ -588,9 +620,11 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
         return Bad("D4 sheet spec must preserve every standard sheet entry");
     }
     // A flagged global assembles only under its define and then replaces the
-    // unflagged entry for that ID (Scripts/Generate/sheet_overrides.py).
-    std::set<std::pair<int, std::string>> ids;
+    // unflagged entry for that (id, world scope).
+    std::map<std::pair<int, std::string>, std::set<int>> seen_worlds;
     std::map<uint16_t, Sheet> unflagged, flagged;
+    std::map<std::pair<uint8_t, uint16_t>, Sheet> world_unflagged,
+        world_flagged;
     std::vector<fs::path> sources;
     bool has_global = false;
     for (const auto& entry : spec.at("sheets")) {
@@ -602,6 +636,8 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
                                               "base_sha256", "identity", "why"};
       if (global && entry.contains("flag"))
         keys.insert("flag");
+      if (global && entry.contains("worlds"))
+        keys.insert("worlds");
       // Optional authenticated collision payload is global-only and atomic.
       if (global && (entry.contains("collision_attributes_hex") ||
                      entry.contains("collision_attributes_sha256"))) {
@@ -610,6 +646,7 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
       }
       if (!Keys(entry, keys))
         return Bad("invalid sheet entry keys");
+      ASSIGN_OR_RETURN(std::vector<uint8_t> worlds, ParseEntryWorlds(entry));
       std::string flag;
       if (keys.contains("flag")) {
         if (!entry.at("flag").is_string() ||
@@ -624,10 +661,27 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
       // Bounds precede conversion/addition: JSON integers must never wrap to
       // another logical ID (Python's integers do not narrow).
       const int id = static_cast<int>(source_id) + (global ? 0 : 0x73);
-      if (!ids.insert({id, flag}).second)
-        return Bad("duplicate logical sheet ID");
-      if (!flag.empty() && flagged.contains(id))
-        return Bad("only one flagged variant per global sheet");
+      auto& id_seen = seen_worlds[{id, flag}];
+      if (worlds.empty()) {
+        if (!id_seen.empty())
+          return Bad("duplicate logical sheet ID");
+        id_seen.insert(-1);
+      } else {
+        if (id_seen.count(-1) != 0)
+          return Bad("duplicate logical sheet ID");
+        for (uint8_t w : worlds) {
+          if (!id_seen.insert(static_cast<int>(w)).second)
+            return Bad("duplicate logical sheet ID");
+        }
+      }
+      if (!flag.empty()) {
+        if (worlds.empty() && flagged.contains(id))
+          return Bad("only one flagged variant per global sheet");
+        for (uint8_t w : worlds) {
+          if (world_flagged.contains({w, static_cast<uint16_t>(id)}))
+            return Bad("only one flagged variant per global sheet");
+        }
+      }
       const auto why = entry.at("why").get<std::string>();
       if (why.find_first_of("\r\n") != std::string::npos)
         return Bad("why must be one line");
@@ -685,13 +739,28 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
       sheet.is_global = global;
       sheet.is_png = is_png;
       sheet.png_palette = std::move(png_palette);
-      (flag.empty() ? unflagged : flagged)
-          .emplace(static_cast<uint16_t>(id), std::move(sheet));
+      sheet.worlds = worlds;
+      const uint16_t sheet_id = static_cast<uint16_t>(id);
+      if (worlds.empty()) {
+        (flag.empty() ? unflagged : flagged)
+            .emplace(sheet_id, std::move(sheet));
+      } else {
+        auto& dest_world = flag.empty() ? world_unflagged : world_flagged;
+        for (uint8_t w : worlds) {
+          dest_world.emplace(std::make_pair(w, sheet_id), sheet);
+        }
+        // Retain the first global_sheet entry by ID for legacy callers that do
+        // not select a world window yet.
+        (flag.empty() ? unflagged : flagged)
+            .emplace(sheet_id, std::move(sheet));
+      }
     }
     if (!has_global)
       return Bad("no declared DF..FE source sheets");
     std::set<std::string> names{kD4Flag};
     for (const auto& [id, sheet] : flagged)
+      names.insert(sheet.flag);
+    for (const auto& [key, sheet] : world_flagged)
       names.insert(sheet.flag);
     ASSIGN_OR_RETURN(auto values, ReadFlags(root, names, result.defines_));
     // Like the producer, an undefined D4 flag selects the standard spec.
@@ -709,6 +778,16 @@ absl::StatusOr<GfxSheetSource> GfxSheetSource::Load(
         return Bad("!" + sheet.flag + " is not a literal integer");
       if (*value->second != 0)
         result.sheets_.insert_or_assign(id, std::move(sheet));
+    }
+    result.world_sheets_ = std::move(world_unflagged);
+    for (auto& [key, sheet] : world_flagged) {
+      const auto value = values.find(sheet.flag);
+      if (value == values.end())
+        return Bad("!" + sheet.flag + " is not defined");
+      if (!value->second)
+        return Bad("!" + sheet.flag + " is not a literal integer");
+      if (*value->second != 0)
+        result.world_sheets_.insert_or_assign(key, std::move(sheet));
     }
   } catch (const std::exception& e) {
     return Bad(e.what());
@@ -775,6 +854,7 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
   Plan plan;
   plan.descriptor = descriptor_;
   plan.sheets = sheets_;
+  plan.world_sheets = world_sheets_;
   auto spec = Json::parse(spec_);
   // Shared artwork must retain equal hashes in both specs, whichever is open.
   auto alternate = alternate_spec_ ? Json::parse(*alternate_spec_) : Json();
@@ -818,15 +898,22 @@ absl::StatusOr<GfxSheetSource::Plan> GfxSheetSource::Prepare(
         spec_changed = true;
         const auto digest = DecodedSha256(edited);
         for (auto& entry : spec["sheets"])
-          if (MatchesSheet(entry, id, sheet.flag))
+          if (MatchesSheet(entry, id, sheet.flag, sheet.worlds))
             entry["decoded_sha256"] = digest;
         if (alternate_spec_)
           for (auto& entry : alternate["sheets"])
-            if (MatchesSheet(entry, id, sheet.flag) &&
+            if (MatchesSheet(entry, id, sheet.flag, sheet.worlds) &&
                 entry["decoded_sha256"] != digest) {
               entry["decoded_sha256"] = digest;
               alternate_changed = true;
             }
+        for (uint8_t w : sheet.worlds) {
+          if (auto wit = plan.world_sheets.find({w, id});
+              wit != plan.world_sheets.end()) {
+            wit->second.bytes = sheet.bytes;
+            wit->second.pixels = edited;
+          }
+        }
       } else {
         // Legacy sprite_sheet entries pin `base_sha256` to the untouched base
         // ROM sheet and never store `decoded_sha256`. Leave `base_sha256`
@@ -877,5 +964,20 @@ void GfxSheetSource::Commit(Plan plan, std::string descriptor) {
   spec_ = std::move(plan.spec);
   spec_sha1_ = std::move(plan.sha1);
   sheets_ = std::move(plan.sheets);
+  world_sheets_ = std::move(plan.world_sheets);
+}
+
+const GfxSheetSource::Sheet* GfxSheetSource::FindSheet(
+    uint16_t id, std::optional<uint8_t> world) const {
+  if (world.has_value()) {
+    if (const auto wit = world_sheets_.find({*world, id});
+        wit != world_sheets_.end()) {
+      return &wit->second;
+    }
+  }
+  if (const auto it = sheets_.find(id); it != sheets_.end()) {
+    return &it->second;
+  }
+  return nullptr;
 }
 }  // namespace yaze::core

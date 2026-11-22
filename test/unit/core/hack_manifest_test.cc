@@ -1751,8 +1751,8 @@ TEST(HackManifestTest, ParsesGraphicsSheetWindowAndPerWorldSourceClaims) {
       "default_sheet_id": "0xFF",
       "world_count": 4,
       "plane_stride": 128,
-      "window_tables_snes": "0x6D8000",
-      "window_tables_pc": "0x368000",
+      "window_tables_snes": "0x5DFC00",
+      "window_tables_pc": "0x2EFC00",
       "window_tables_size": 384,
       "layout": "plane_soa",
       "worlds": [
@@ -1778,8 +1778,8 @@ TEST(HackManifestTest, ParsesGraphicsSheetWindowAndPerWorldSourceClaims) {
   EXPECT_EQ(win.default_sheet_id, 0xFFu);
   EXPECT_EQ(win.world_count, 4u);
   EXPECT_EQ(win.plane_stride, 128u);
-  EXPECT_EQ(win.window_tables_snes, 0x6D8000u);
-  EXPECT_EQ(win.window_tables_pc, 0x368000u);
+  EXPECT_EQ(win.window_tables_snes, 0x5DFC00u);
+  EXPECT_EQ(win.window_tables_pc, 0x2EFC00u);
   EXPECT_EQ(win.window_tables_size, 384u);
   EXPECT_EQ(win.layout, "plane_soa");
   ASSERT_EQ(win.worlds.size(), 4u);
@@ -1808,8 +1808,8 @@ TEST(HackManifestTest, RejectsMalformedGraphicsSheetWindowAndWorldClaims) {
       "default_sheet_id": "0xFF",
       "world_count": 4,
       "plane_stride": 128,
-      "window_tables_snes": "0x6D8000",
-      "window_tables_pc": "0x368000",
+      "window_tables_snes": "0x5DFC00",
+      "window_tables_pc": "0x2EFC00",
       "window_tables_size": 384,
       "layout": "plane_soa",
       "worlds": [

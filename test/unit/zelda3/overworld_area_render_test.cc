@@ -570,7 +570,7 @@ TEST(OverworldAreaRenderTest,
   const auto sp_sheet = make_solid_sheet(3);
   const auto dg_sheet = make_solid_sheet(4);
 
-  uint32_t cursor = 0x369000u;
+  uint32_t cursor = 0x2F0000u;
   cursor = test::StoreWindowCompressedSheet(
       fixture.bytes, GfxSheetWindowWorld::kLightWorld, 0xF7, cursor, lw_sheet);
   cursor = test::StoreWindowCompressedSheet(
@@ -580,7 +580,7 @@ TEST(OverworldAreaRenderTest,
                                             0xF7, cursor, sp_sheet);
   cursor = test::StoreWindowCompressedSheet(
       fixture.bytes, GfxSheetWindowWorld::kDungeon, 0xF7, cursor, dg_sheet);
-  ASSERT_LT(cursor, 0x370000u);
+  ASSERT_LT(cursor, 0x2F8000u);
 
   // Set up minimal ZSCustomOverworld v3 maps in LW (0x00), DW (0x40),
   // Special (0x80) that all assign sheet 0xF7 into BG slot 1.
@@ -656,7 +656,7 @@ TEST(OverworldAreaRenderTest,
 
   // Fail closed when LoadGraphics encounters a corrupt claimed window pointer.
   auto bad_bytes = fixture.bytes;
-  bad_bytes[0x368000u + 32 + (0xF7 - 0xDF)] = 0x7E;  // WRAM bank $7E
+  bad_bytes[0x2EFC00u + 32 + (0xF7 - 0xDF)] = 0x7E;  // WRAM bank $7E
   auto bad_rom = LoadRom(bad_bytes);
   GameData bad_data(bad_rom.get());
   EXPECT_FALSE(LoadGraphics(*bad_rom, bad_data).ok());

@@ -873,5 +873,66 @@ TEST_F(GfxSheetSourceTest, RejectsOutOfRangeAndWrongSizedPngSheets) {
   EXPECT_FALSE(GfxSheetSource::Load(project).ok());
 }
 
+TEST_F(GfxSheetSourceTest,
+       GlobalSheetEntriesAcceptPerWorldWindowScopesAndRejectInvalidWorlds) {
+  auto lw_pixels = pixels;
+  lw_pixels[0] = 3;
+  auto dg_pixels = pixels;
+  dg_pixels[0] = 5;
+  Write(root / "Data/graphics/df-lw.txt",
+        GfxSheetSource::EncodeText(lw_pixels));
+  Write(root / "Data/graphics/df-dg.txt",
+        GfxSheetSource::EncodeText(dg_pixels));
+  spec["sheets"] = Json::array({
+      {{"global_sheet", "0xDF"},
+       {"worlds", {0}},
+       {"source", "df-lw.txt"},
+       {"decoded_sha256", GfxSheetSource::DecodedSha256(lw_pixels)},
+       {"why", "LW world sheet"}},
+      {{"global_sheet", "0xDF"},
+       {"worlds", {3}},
+       {"source", "df-dg.txt"},
+       {"decoded_sha256", GfxSheetSource::DecodedSha256(dg_pixels)},
+       {"why", "Dungeon world sheet"}},
+  });
+  Bind();
+
+  auto loaded = GfxSheetSource::Load(project);
+  ASSERT_TRUE(loaded.ok()) << loaded.status();
+  const auto* lw_sheet = loaded->FindSheet(0xDF, 0);
+  const auto* dg_sheet = loaded->FindSheet(0xDF, 3);
+  ASSERT_NE(lw_sheet, nullptr);
+  ASSERT_NE(dg_sheet, nullptr);
+  EXPECT_EQ(lw_sheet->pixels, lw_pixels);
+  EXPECT_EQ(dg_sheet->pixels, dg_pixels);
+
+  // Overlapping world claims, empty/invalid worlds, and sprite_sheet worlds reject.
+  const Json valid = spec;
+  spec = valid;
+  spec["sheets"][1]["worlds"] = {0, 3};
+  Bind();
+  EXPECT_FALSE(GfxSheetSource::Load(project).ok());
+
+  spec = valid;
+  spec["sheets"][0]["worlds"] = Json::array();
+  Bind();
+  EXPECT_FALSE(GfxSheetSource::Load(project).ok());
+
+  spec = valid;
+  spec["sheets"][0]["worlds"] = {4};
+  Bind();
+  EXPECT_FALSE(GfxSheetSource::Load(project).ok());
+
+  spec = valid;
+  spec["sheets"].push_back({{"sprite_sheet", "0x40"},
+                            {"worlds", {0}},
+                            {"source", "legacy-100.png"},
+                            {"base_sha256", std::string(64, 'a')},
+                            {"identity", false},
+                            {"why", "invalid on legacy sprite_sheet"}});
+  Bind();
+  EXPECT_FALSE(GfxSheetSource::Load(project).ok());
+}
+
 }  // namespace
 }  // namespace yaze::core

@@ -919,7 +919,7 @@ TEST(GfxSheetPngCommandTest,
           static_cast<uint8_t>((tile * 53 + i * 97 + 19) & 0xFFu);
     }
   }
-  uint32_t cursor = 0x369000u;
+  uint32_t cursor = 0x2F0000u;
   cursor = StoreWindowCompressedSheet(fixture.bytes,
                                       zelda3::GfxSheetWindowWorld::kLightWorld,
                                       0xF7, cursor, lw_orig);

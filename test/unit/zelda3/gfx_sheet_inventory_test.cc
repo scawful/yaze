@@ -256,7 +256,7 @@ TEST(GfxSheetInventoryTest, WindowedRomInventoryReportsWorldSpecificSheets) {
   auto fixture = BuildWindowGfxSheetTestRom();
   const auto dw_art = MakeTestSheetContents(0x5F7, zelda3::kGfxSheet3bppBytes);
   const auto lw_art = MakeTestSheetContents(0x6F7, zelda3::kGfxSheet3bppBytes);
-  uint32_t cursor = 0x369000u;
+  uint32_t cursor = 0x2F0000u;
   cursor = StoreWindowCompressedSheet(fixture.bytes,
                                       zelda3::GfxSheetWindowWorld::kDarkWorld,
                                       0xF7, cursor, dw_art);

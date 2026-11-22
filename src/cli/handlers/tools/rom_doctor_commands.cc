@@ -552,8 +552,8 @@ absl::Status RomDoctorCommandHandler::Execute(
                           window_or.status().message());
       finding.location = "$0F:FED0 (0x07FED0)";
       finding.suggested_action =
-          "Rebuild or restore the ROM's OOSG header and $6D:8000 / $23:FD00 "
-          "graphics sheet tables.";
+          "Rebuild or restore the ROM's OOSG header and per-world ($5D:FC00) / "
+          "global ($23:FD00) graphics sheet tables.";
       finding.fixable = false;
       report.AddFinding(finding);
     } else if (window_or->has_value()) {
@@ -582,7 +582,8 @@ absl::Status RomDoctorCommandHandler::Execute(
                 yaze::zelda3::GfxSheetWindowWorldName(world).data(), sheet,
                 ext.status().message());
             finding.location =
-                absl::StrFormat("$6D:8000 (world=%u, sheet=0x%02X)", w, sheet);
+                absl::StrFormat("$%06X (world=%u, sheet=0x%02X)",
+                                win.window_tables_snes, w, sheet);
             finding.fixable = false;
             report.AddFinding(finding);
             continue;
@@ -601,7 +602,8 @@ absl::Status RomDoctorCommandHandler::Execute(
                 yaze::zelda3::GfxSheetWindowWorldName(world).data(),
                 ext->decoded_size, yaze::zelda3::kGfxSheet3bppBytes);
             finding.location =
-                absl::StrFormat("$6D:8000 (world=%u, sheet=0x%02X)", w, sheet);
+                absl::StrFormat("$%06X (world=%u, sheet=0x%02X)",
+                                win.window_tables_snes, w, sheet);
             finding.fixable = false;
             report.AddFinding(finding);
             continue;
