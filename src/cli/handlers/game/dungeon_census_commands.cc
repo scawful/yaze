@@ -235,10 +235,11 @@ absl::Status DungeonRoomCensusCommandHandler::Execute(
   }
   if (auto room_arg = parser.GetString("room"); room_arg.has_value()) {
     int room_id = -1;
+    const int room_count = static_cast<int>(census.rooms.size());
     if (!util::ParseHexString(*room_arg, &room_id) || room_id < 0 ||
-        room_id >= zelda3::kRoomCensusRoomCount) {
-      return absl::InvalidArgumentError(
-          "--room must be a hex room id 0x000-0x127");
+        room_id >= room_count) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "--room must be a hex room id 0x000-0x%03X", room_count - 1));
     }
     rooms.push_back(room_id);
   } else {

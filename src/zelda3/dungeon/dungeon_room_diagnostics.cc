@@ -16,6 +16,7 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 #include "rom/rom.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/pit_damage_table.h"
 
 namespace yaze::zelda3 {
@@ -54,7 +55,7 @@ std::optional<int> ParseRoomIdJson(const ordered_json& value,
                                    bool* saw_0x_prefix = nullptr) {
   if (value.is_number_integer()) {
     const int64_t n = value.get<int64_t>();
-    if (n >= 0 && n < kNumberOfRooms) {
+    if (n >= 0 && n < kMaxNumberOfRooms) {
       return static_cast<int>(n);
     }
     return std::nullopt;
@@ -92,7 +93,7 @@ std::optional<int> ParseRoomIdJson(const ordered_json& value,
   try {
     size_t used = 0;
     const long long parsed = std::stoll(hex, &used, 16);
-    if (used != hex.size() || parsed < 0 || parsed >= kNumberOfRooms) {
+    if (used != hex.size() || parsed < 0 || parsed >= kMaxNumberOfRooms) {
       return std::nullopt;
     }
     return static_cast<int>(parsed);
@@ -176,7 +177,7 @@ RoomStairAuditReport AuditRoomStairs(
     int room_id, const std::function<const Room*(int)>& room_lookup) {
   RoomStairAuditReport report;
   report.room_id = room_id;
-  if (!room_lookup || room_id < 0 || room_id >= kNumberOfRooms) {
+  if (!room_lookup || room_id < 0 || room_id >= kMaxNumberOfRooms) {
     return report;
   }
 
@@ -192,7 +193,7 @@ RoomStairAuditReport AuditRoomStairs(
   }
 
   // Scan all rooms to discover incoming staircase references into `room_id`.
-  for (int other_id = 0; other_id < kNumberOfRooms; ++other_id) {
+  for (int other_id = 0; other_id < kMaxNumberOfRooms; ++other_id) {
     if (other_id == room_id) {
       continue;
     }
@@ -325,9 +326,12 @@ RoomPitAuditReport AuditRoomPits(const Rom* rom, const Room& room) {
     return report;
   }
 
+  const int room_count = (rom && rom->is_loaded())
+                             ? ResolveRoomCount(rom->vector())
+                             : kNumberOfRooms;
   const bool valid_hw = report.raw_holewarp != 0 &&
                         report.holewarp_destination_room >= 0 &&
-                        report.holewarp_destination_room < kNumberOfRooms &&
+                        report.holewarp_destination_room < room_count &&
                         report.holewarp_destination_room != room.id();
   if (valid_hw) {
     report.classification = RoomPitClassification::kHolewarpValid;
@@ -593,7 +597,7 @@ std::optional<std::string> DungeonStyleManifest::ProfileNameForId(
 
 std::optional<DungeonStyleManifest::RoomAssignment>
 DungeonStyleManifest::FindRoomAssignment(int room_id) const {
-  if (!loaded() || room_id < 0 || room_id >= kNumberOfRooms) {
+  if (!loaded() || room_id < 0 || room_id >= kMaxNumberOfRooms) {
     return std::nullopt;
   }
   for (const auto& entry : entries_) {
@@ -614,7 +618,7 @@ absl::Status DungeonStyleManifest::AssignRoom(int room_id,
   if (!loaded()) {
     return absl::FailedPreconditionError("No dungeon style manifest loaded");
   }
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  if (room_id < 0 || room_id >= kMaxNumberOfRooms) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Room ID 0x%03X out of range", room_id));
   }
@@ -751,7 +755,7 @@ absl::StatusOr<uint8_t> DungeonStyleManifest::AddProfile(
     root_["groups"].push_back(std::move(grp_obj));
     RebuildIndexFromJson();
     dirty_ = true;
-    if (*initial_room >= 0 && *initial_room < kNumberOfRooms) {
+    if (*initial_room >= 0 && *initial_room < kMaxNumberOfRooms) {
       auto assign_st = AssignRoom(*initial_room, name);
       if (!assign_st.ok()) {
         return assign_st;

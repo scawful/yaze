@@ -9,6 +9,7 @@
 #include "rom/rom.h"
 #include "util/json.h"
 #include "util/ui_thread_queue.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld.h"
@@ -473,7 +474,8 @@ grpc::Status RomServiceImpl::ReadDungeonRoom(
   }
 
   uint32_t room_id = request->room_id();
-  if (room_id >= 296) {
+  if (room_id >=
+      static_cast<uint32_t>(zelda3::ResolveRoomCount(rom->vector()))) {
     return grpc::Status(grpc::StatusCode::OUT_OF_RANGE, "Invalid room_id");
   }
 

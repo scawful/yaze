@@ -142,7 +142,8 @@ absl::StatusOr<uint32_t> FindCustomCollisionRoomEndPc(
 
 absl::Status ValidateCustomCollisionDoesNotOverlapWaterFillReserved(
     const std::vector<uint8_t>& rom_data) {
-  const int ptrs_size = kNumberOfRooms * 3;
+  const int room_count = ResolveRoomCount(rom_data);
+  const int ptrs_size = room_count * 3;
   if (kCustomCollisionRoomPointers + ptrs_size >
       static_cast<int>(rom_data.size())) {
     // Vanilla ROMs don't have the expanded collision bank or pointer table.
@@ -150,7 +151,7 @@ absl::Status ValidateCustomCollisionDoesNotOverlapWaterFillReserved(
     return absl::OkStatus();
   }
 
-  for (int room_id = 0; room_id < kNumberOfRooms; ++room_id) {
+  for (int room_id = 0; room_id < room_count; ++room_id) {
     const int ptr_offset = kCustomCollisionRoomPointers + (room_id * 3);
     if (ptr_offset + 2 >= static_cast<int>(rom_data.size())) {
       return absl::OutOfRangeError("Collision pointer table out of range");

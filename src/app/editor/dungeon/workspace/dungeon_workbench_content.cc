@@ -354,7 +354,10 @@ bool DungeonWorkbenchContent::LoadProposalOverlay(const std::string& path) {
   }
   std::stringstream buffer;
   buffer << file.rdbuf();
-  auto overlay = ParseDungeonProposalOverlay(buffer.str());
+  const int max_room_id = (rom_ && rom_->is_loaded())
+                              ? zelda3::ResolveRoomCount(rom_->vector()) - 1
+                              : kProposalDefaultMaxRoomId;
+  auto overlay = ParseDungeonProposalOverlay(buffer.str(), max_room_id);
   if (!overlay.ok()) {
     // Keep the previously loaded overlay visible; show why the new one failed.
     proposal_error_ = std::string(overlay.status().message());
@@ -1326,8 +1329,11 @@ void DungeonWorkbenchContent::BuildRoomDungeonCache() {
   constexpr int kVanillaCount =
       static_cast<int>(sizeof(kShortNames) / sizeof(kShortNames[0]));
 
+  const int room_count = (rom_ && rom_->is_loaded())
+                             ? zelda3::ResolveRoomCount(rom_->vector())
+                             : zelda3::kNumberOfRooms;
   auto AddRoom = [&](int room_id, int dungeon_id) {
-    if (room_id < 0 || room_id >= zelda3::kNumberOfRooms)
+    if (room_id < 0 || room_id >= room_count)
       return;
     if (room_dungeon_cache_.contains(room_id))
       return;  // Entrance wins over spawn.
@@ -1350,8 +1356,7 @@ void DungeonWorkbenchContent::BuildRoomDungeonCache() {
   }
   for (int i = 0; i < active_entrances; ++i) {
     zelda3::RoomEntrance ent(rom_, static_cast<uint8_t>(i), false);
-    if (!ent.load_status().ok() || ent.room_ < 0 ||
-        ent.room_ >= zelda3::kNumberOfRooms)
+    if (!ent.load_status().ok() || ent.room_ < 0 || ent.room_ >= room_count)
       continue;
     int did = ent.dungeon_id_;
     if (did >= 0 && did < kVanillaCount) {
@@ -1560,8 +1565,10 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
     if (auto res = gui::InputHexWordEx("##PitDamageReplacementRoom",
                                        &edit_value, 88.0f, true);
         res.ShouldApply()) {
+      const int room_limit =
+          table ? table->room_count_limit() : zelda3::kNumberOfRooms;
       pit_damage_replacement_room_id_ =
-          std::min<uint16_t>(edit_value, zelda3::kNumberOfRooms - 1);
+          std::min<uint16_t>(edit_value, static_cast<uint16_t>(room_limit - 1));
     }
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
@@ -1604,8 +1611,10 @@ void DungeonWorkbenchContent::DrawPitDamageControls(int room_id, bool compact) {
     if (auto res = gui::InputHexWordEx("##PitDamageVictimRoom", &edit_value,
                                        88.0f, true);
         res.ShouldApply()) {
+      const int room_limit =
+          table ? table->room_count_limit() : zelda3::kNumberOfRooms;
       pit_damage_victim_room_id_ =
-          std::min<uint16_t>(edit_value, zelda3::kNumberOfRooms - 1);
+          std::min<uint16_t>(edit_value, static_cast<uint16_t>(room_limit - 1));
     }
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(tr("This room will stop dealing pit damage."));

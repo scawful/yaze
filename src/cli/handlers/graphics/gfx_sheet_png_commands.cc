@@ -23,6 +23,7 @@
 #include "util/hex.h"
 #include "util/indexed_png.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/game_data.h"
 #include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/gfx_sheet_png.h"
@@ -268,8 +269,10 @@ absl::StatusOr<RoomContext> LoadRoomContext(
     return absl::InvalidArgumentError("--room is required");
   }
   ASSIGN_OR_RETURN(const int room, ParseNumber(*room_text, "--room"));
-  if (room < 0 || room >= zelda3::kNumDungeonRooms) {
-    return absl::InvalidArgumentError("--room must be 0x000-0x127");
+  const int room_count = zelda3::ResolveRoomCount(rom.vector());
+  if (room < 0 || room >= room_count) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("--room must be 0x000-0x%03X", room_count - 1));
   }
   RoomContext context;
   ASSIGN_OR_RETURN(context.row, ParseIntArg(parser, "row", 2));

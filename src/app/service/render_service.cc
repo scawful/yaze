@@ -14,6 +14,8 @@
 #include "app/platform/sdl_compat.h"
 #include "app/service/headless_overlay_renderer.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
+#include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/game_tilemap_comparison.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
@@ -180,7 +182,8 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   if (!game_data_) {
     return absl::FailedPreconditionError("GameData not available");
   }
-  if (req.room_id < 0 || req.room_id >= zelda3::kNumberOfRooms) {
+  const int room_count = zelda3::ResolveRoomCount(rom_->vector());
+  if (req.room_id < 0 || req.room_id >= room_count) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Invalid room_id 0x%02X", req.room_id));
   }
@@ -212,7 +215,11 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
       req.entrance_id.has_value() ? req.entrance_id : req.graphics_entrance_id;
   if (context_entrance.has_value()) {
     const int entrance_id = *context_entrance;
-    if (entrance_id < 0 || entrance_id >= zelda3::kNumRegularDungeonEntrances) {
+    ASSIGN_OR_RETURN(const auto entrance_layout,
+                     zelda3::ResolveEntranceLayout(rom_->vector()));
+    const int entrance_count =
+        zelda3::ActiveRegularEntranceCount(entrance_layout);
+    if (entrance_id < 0 || entrance_id >= entrance_count) {
       return absl::OutOfRangeError(
           "Regular dungeon entrance ID is out of range");
     }
@@ -601,7 +608,10 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
 
 absl::StatusOr<RoomMetadata> RenderService::GetDungeonRoomMetadata(
     int room_id) {
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  const int room_count = (rom_ && rom_->is_loaded())
+                             ? zelda3::ResolveRoomCount(rom_->vector())
+                             : zelda3::kNumberOfRooms;
+  if (room_id < 0 || room_id >= room_count) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Invalid room_id 0x%02X", room_id));
   }

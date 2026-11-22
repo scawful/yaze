@@ -49,8 +49,9 @@ class PitDamageTable;
 class Room;
 
 inline constexpr int kDungeonRoomCount = 0x128;
+inline constexpr int kMaxDungeonRoomCount = 0x140;
 // Legacy regular-entrance count (IDs 0x00-0x84). Expanded layouts use
-// ActiveRegularEntranceCount, which is 0x100.
+// ActiveRegularEntranceCount (up to 0x100, or 0xFF when metadata specifies it).
 inline constexpr int kDungeonEntranceCount = 0x85;
 // Door type 0x46: tile attribute 0x89 on east and west walls.
 inline constexpr uint8_t kTeleportDoorType = 0x46;
@@ -152,16 +153,21 @@ using RoomLinkFactsLookup = std::function<const RoomLinkFacts*(int room_id)>;
 // Links whose destination is not a room keep `raw_to` and have `to` = -1.
 std::vector<RoomLink> CollectRoomLinks(
     int room_id, const RoomLinkFactsLookup& facts,
-    const std::set<uint8_t>& warp_tag_ids = {});
+    const std::set<uint8_t>& warp_tag_ids = {},
+    int room_count = kDungeonRoomCount);
 
 bool IsDungeonRoomId(int room_id);
+bool IsDungeonRoomId(int room_id, int room_count);
+bool IsDungeonRoomId(const Rom& rom, int room_id);
 
 // Grid neighbor for an edge transition, or -1 when it would leave the row or
 // the $A1 page, or is not a room.
-int DungeonNeighborRoom(int room_id, int direction);
+int DungeonNeighborRoom(int room_id, int direction,
+                        int room_count = kDungeonRoomCount);
 
 // ResolveHeaderDestinationRoom, or -1 when the result is not a room.
-int CheckedHeaderDestinationRoom(int source_room_id, uint8_t header_byte);
+int CheckedHeaderDestinationRoom(int source_room_id, uint8_t header_byte,
+                                 int room_count = kDungeonRoomCount);
 
 // True only for a validated supported ZScream expanded entrance layout.
 // ReadDungeonEntranceTarget rejects malformed layouts instead of falling back.
@@ -219,6 +225,7 @@ class RoomLinkFactsCache {
   // First load/scan failure, including a room reached indirectly by AsLookup.
   // Callers must check this before publishing a graph built with the lookup.
   const absl::Status& status() const { return status_; }
+  int room_count() const { return static_cast<int>(facts_.size()); }
 
  private:
   Rom* rom_;

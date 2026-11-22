@@ -37,6 +37,7 @@
 #include "rom/transaction.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/lyra_terrain_source.h"
@@ -1507,6 +1508,7 @@ absl::Status OverworldImportMapsCommandHandler::ExecuteWithContext(
   }
   // The OW selector table overlaps UnderworldPaletteSets. A room selecting a
   // changed row is a foreign owner even when its header bytes stay unchanged.
+  const int room_count = zelda3::ResolveRoomCount(staged.vector());
   if (!changed_rows.empty()) {
     // LoadRoomHeaderFromRom returns a default room on invalid pointers. Check
     // its input spans first so that fallback cannot conceal a foreign owner.
@@ -1518,8 +1520,11 @@ absl::Status OverworldImportMapsCommandHandler::ExecuteWithContext(
     if (table < 0)
       return absl::FailedPreconditionError(
           "Dungeon header table is unavailable");
-    for (int room = 0; room < zelda3::kNumberOfRooms; ++room) {
+    for (int room = 0; room < room_count; ++room) {
       ASSIGN_OR_RETURN(const auto pointer, staged.ReadWord(table + room * 2));
+      if (room >= zelda3::kNumberOfRooms && pointer < 0x8000u) {
+        continue;
+      }
       const int pc = SnesToPc((bank << 16) | pointer);
       if (pc < 0 || static_cast<size_t>(pc) + 14 > staged.size())
         return absl::FailedPreconditionError(
@@ -1529,7 +1534,7 @@ absl::Status OverworldImportMapsCommandHandler::ExecuteWithContext(
   for (int row : changed_rows) {
     ASSIGN_OR_RETURN(const int index,
                      ImportPaletteSetIndex(target, target_data, row));
-    for (int room = 0; room < zelda3::kNumberOfRooms; ++room)
+    for (int room = 0; room < room_count; ++room)
       if (zelda3::LoadRoomHeaderFromRom(&staged, room).palette() == index)
         return absl::FailedPreconditionError(
             absl::StrFormat("Palette group $%02X overlaps dungeon palette set "

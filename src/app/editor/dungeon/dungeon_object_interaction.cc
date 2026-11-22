@@ -140,7 +140,8 @@ void DungeonObjectInteraction::UpdateCollisionPainting(
   auto [room_x, room_y] =
       CanvasToRoomCoordinates(static_cast<int>(canvas_mouse_pos.x),
                               static_cast<int>(canvas_mouse_pos.y));
-  if (rooms_ && current_room_id_ >= 0 && current_room_id_ < 296) {
+  if (rooms_ && current_room_id_ >= 0 &&
+      current_room_id_ < static_cast<int>(rooms_->size())) {
     auto& room = (*rooms_)[current_room_id_];
     auto& state = mode_manager_.GetModeState();
     const bool erase =
@@ -220,7 +221,8 @@ void DungeonObjectInteraction::UpdateWaterFillPainting(
   auto [room_x, room_y] =
       CanvasToRoomCoordinates(static_cast<int>(canvas_mouse_pos.x),
                               static_cast<int>(canvas_mouse_pos.y));
-  if (rooms_ && current_room_id_ >= 0 && current_room_id_ < 296) {
+  if (rooms_ && current_room_id_ >= 0 &&
+      current_room_id_ < static_cast<int>(rooms_->size())) {
     auto& room = (*rooms_)[current_room_id_];
     auto& state = mode_manager_.GetModeState();
 
@@ -415,7 +417,8 @@ void DungeonObjectInteraction::CheckForObjectSelection() {
 }
 
 void DungeonObjectInteraction::DrawSelectionHighlights() {
-  if (!rooms_ || current_room_id_ < 0 || current_room_id_ >= 296)
+  if (!rooms_ || current_room_id_ < 0 ||
+      current_room_id_ >= static_cast<int>(rooms_->size()))
     return;
 
   auto& room = (*rooms_)[current_room_id_];

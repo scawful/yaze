@@ -7,6 +7,7 @@
 #include "absl/strings/str_format.h"
 #include "cli/handlers/tools/diagnostic_types.h"
 #include "rom/rom.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_validator.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
@@ -15,9 +16,6 @@
 namespace yaze::cli {
 
 namespace {
-
-// Number of rooms in vanilla ALTTP
-constexpr int kNumRooms = 296;
 
 // Room header pointer table location
 constexpr uint32_t kRoomHeaderPointer = 0x882D;
@@ -189,12 +187,14 @@ absl::Status DungeonDoctorCommandHandler::Execute(
   int warning_rooms = 0;
   int error_rooms = 0;
 
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+
   if (room_id_arg.ok()) {
     // Single room mode
     int room_id = room_id_arg.value();
-    if (room_id < 0 || room_id >= kNumRooms) {
+    if (room_id < 0 || room_id >= room_count) {
       return absl::InvalidArgumentError(
-          absl::StrFormat("Room ID must be between 0 and %d", kNumRooms - 1));
+          absl::StrFormat("Room ID must be between 0 and %d", room_count - 1));
     }
 
     auto diag = DiagnoseRoom(rom, room_id);
@@ -226,10 +226,10 @@ absl::Status DungeonDoctorCommandHandler::Execute(
   } else if (all_rooms) {
     // All rooms mode
     if (!is_json) {
-      std::cout << "\nAnalyzing all " << kNumRooms << " rooms...\n";
+      std::cout << "\nAnalyzing all " << room_count << " rooms...\n";
     }
 
-    for (int room_id = 0; room_id < kNumRooms; ++room_id) {
+    for (int room_id = 0; room_id < room_count; ++room_id) {
       auto diag = DiagnoseRoom(rom, room_id);
       diagnostics.push_back(diag);
       total_objects += diag.object_count;
@@ -265,11 +265,11 @@ absl::Status DungeonDoctorCommandHandler::Execute(
     if (!is_json) {
       std::cout << "\nAnalyzing " << sample_rooms.size()
                 << " sample rooms...\n";
-      std::cout << "(Use --all to analyze all " << kNumRooms << " rooms)\n";
+      std::cout << "(Use --all to analyze all " << room_count << " rooms)\n";
     }
 
     for (int room_id : sample_rooms) {
-      if (room_id >= kNumRooms)
+      if (room_id >= room_count)
         continue;
       auto diag = DiagnoseRoom(rom, room_id);
       diagnostics.push_back(diag);

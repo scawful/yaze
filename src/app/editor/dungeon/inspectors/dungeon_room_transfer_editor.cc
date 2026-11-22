@@ -254,11 +254,14 @@ void DrawDungeonRoomTransferEditor(DungeonCanvasViewer& viewer) {
     ImGui::TextWrapped(
         "Destinations are preserved by default. Copied links may need changes "
         "for the new room.");
+    const int max_room_count = viewer.rooms()
+                                   ? static_cast<int>(viewer.rooms()->size())
+                                   : zelda3::kNumberOfRooms;
     valid_source = state.import_json
                        ? !state.json.empty() &&
                              state.json.size() <= kMaxDungeonRoomDocumentBytes
                        : state.source_room_id >= 0 &&
-                             state.source_room_id < zelda3::kNumberOfRooms &&
+                             state.source_room_id < max_room_count &&
                              state.source_room_id != target;
     {
       gui::DisabledScope preview_disabled(!valid_source || state.domains == 0);

@@ -17,7 +17,9 @@ using namespace dungeon_ui;  // NOLINT(google-build-using-namespace)
 }  // namespace
 
 bool DungeonCanvasViewer::ValidateRoomCanvasRequest(int room_id) {
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  const int room_count =
+      rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
+  if (room_id < 0 || room_id >= room_count) {
     ImGui::Text(tr("Invalid room ID: %d"), room_id);
     return false;
   }

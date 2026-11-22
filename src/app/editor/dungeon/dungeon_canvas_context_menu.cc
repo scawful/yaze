@@ -159,7 +159,7 @@ DungeonCanvasViewer::GetObjectUnderContextCursor(int room_id) {
 
 std::optional<size_t> DungeonCanvasViewer::GetObjectIndexUnderContextCursor(
     int room_id) {
-  if (!rooms_ || room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  if (!rooms_ || room_id < 0 || room_id >= static_cast<int>(rooms_->size())) {
     return std::nullopt;
   }
 
@@ -198,7 +198,7 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
   const bool has_clipboard = interaction.HasClipboardData();
   const bool placing_object = interaction.IsObjectLoaded();
   const bool valid_room =
-      rooms_ && room_id >= 0 && room_id < zelda3::kNumberOfRooms;
+      rooms_ && room_id >= 0 && room_id < static_cast<int>(rooms_->size());
   bool has_room_stream_object = false;
   bool has_special_layer_object = false;
   if (has_selection && valid_room) {
@@ -453,7 +453,8 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildRoomContextMenu(int room_id) {
   }
   room_menu.subitems.emplace_back(
       "Re-render Room", ICON_MD_REFRESH, [this, room_id]() {
-        if (rooms_ && room_id >= 0 && room_id < zelda3::kNumberOfRooms) {
+        if (rooms_ && room_id >= 0 &&
+            room_id < static_cast<int>(rooms_->size())) {
           (*rooms_)[room_id].RenderRoomGraphics();
         }
       });
@@ -471,7 +472,8 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildReportContextMenu(int room_id) {
   report_menu.icon = ICON_MD_BUG_REPORT;
   report_menu.subitems.emplace_back(
       "Room Rendering...", ICON_MD_BUG_REPORT, [this, room_id]() {
-        if (!rooms_ || room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+        if (!rooms_ || room_id < 0 ||
+            room_id >= static_cast<int>(rooms_->size())) {
           return;
         }
         OpenIssueReportPopup(
@@ -484,7 +486,8 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildReportContextMenu(int room_id) {
       });
   report_menu.subitems.emplace_back(
       "Room Palette...", ICON_MD_PALETTE, [this, room_id]() {
-        if (!rooms_ || room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+        if (!rooms_ || room_id < 0 ||
+            room_id >= static_cast<int>(rooms_->size())) {
           return;
         }
         OpenIssueReportPopup(
@@ -498,7 +501,8 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildReportContextMenu(int room_id) {
       object_interaction_.HasEntitySelection()) {
     report_menu.subitems.emplace_back(
         "Current Selection...", ICON_MD_FACT_CHECK, [this, room_id]() {
-          if (!rooms_ || room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+          if (!rooms_ || room_id < 0 ||
+              room_id >= static_cast<int>(rooms_->size())) {
             return;
           }
           OpenIssueReportPopup(
@@ -554,7 +558,8 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildCopyExportContextMenu(
   copy_export_menu.icon = ICON_MD_CONTENT_COPY;
   copy_export_menu.subitems.emplace_back(
       "Copy Room Summary", ICON_MD_ASSIGNMENT, [this, room_id]() {
-        if (!rooms_ || room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+        if (!rooms_ || room_id < 0 ||
+            room_id >= static_cast<int>(rooms_->size())) {
           return;
         }
         ImGui::SetClipboardText(
@@ -564,7 +569,7 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildCopyExportContextMenu(
       "Copy Room ID", ICON_MD_CONTENT_COPY, [room_id]() {
         ImGui::SetClipboardText(absl::StrFormat("0x%03X", room_id).c_str());
       });
-  if (rooms_ && room_id >= 0 && room_id < zelda3::kNumberOfRooms) {
+  if (rooms_ && room_id >= 0 && room_id < static_cast<int>(rooms_->size())) {
     const std::string room_label = zelda3::GetRoomLabel(room_id);
     copy_export_menu.subitems.emplace_back(
         "Copy Room Name", ICON_MD_CONTENT_COPY,
@@ -572,7 +577,8 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildCopyExportContextMenu(
   }
   copy_export_menu.subitems.emplace_back(
       "Copy Layout Template", ICON_MD_CONTENT_COPY, [this, room_id]() {
-        if (!rooms_ || room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+        if (!rooms_ || room_id < 0 ||
+            room_id >= static_cast<int>(rooms_->size())) {
           return;
         }
         auto& room = (*rooms_)[room_id];
@@ -855,14 +861,16 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildDebugContextMenu(int room_id) {
 
   debug_menu.subitems.push_back(
       gui::CanvasMenuItem("Force Reload", ICON_MD_REFRESH, [this, room_id]() {
-        if (rooms_ && room_id >= 0 && room_id < zelda3::kNumberOfRooms) {
+        if (rooms_ && room_id >= 0 &&
+            room_id < static_cast<int>(rooms_->size())) {
           (*rooms_)[room_id].ReloadGraphics(current_entrance_blockset_);
         }
       }));
 
   debug_menu.subitems.push_back(
       gui::CanvasMenuItem("Log Room State", ICON_MD_PRINT, [this, room_id]() {
-        if (!rooms_ || room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+        if (!rooms_ || room_id < 0 ||
+            room_id >= static_cast<int>(rooms_->size())) {
           return;
         }
         const auto& room = (*rooms_)[room_id];

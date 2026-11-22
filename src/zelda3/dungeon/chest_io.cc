@@ -177,9 +177,10 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
     return absl::OutOfRangeError("Chest pointers out of range");
   }
 
+  const int max_room_count = ResolveRoomCount(rom_data);
   ChestSavePlan plan;
-  plan.room_limit = std::min(room_count, kNumberOfRooms);
-  std::vector<const Room*> dirty_rooms(kNumberOfRooms, nullptr);
+  plan.room_limit = std::min(room_count, max_room_count);
+  std::vector<const Room*> dirty_rooms(max_room_count, nullptr);
   for (int room_id = 0; room_id < plan.room_limit; ++room_id) {
     const Room* room = room_lookup(room_id);
     if (room != nullptr && room->chests_dirty()) {
@@ -217,9 +218,9 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
     return absl::OutOfRangeError("Chest data region is truncated");
   }
 
-  std::vector<size_t> old_counts(kNumberOfRooms, 0);
+  std::vector<size_t> old_counts(max_room_count, 0);
   for (const PhysicalChestRecord& record : physical_records) {
-    if (record.room_id() < kNumberOfRooms) {
+    if (record.room_id() < max_room_count) {
       ++old_counts[record.room_id()];
     }
   }
@@ -238,11 +239,11 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
         static_cast<int>(final_record_count), kChestTableCapacityRecords));
 
   using Sequence = std::vector<PhysicalChestRecord>;
-  std::vector<Sequence> desired(kNumberOfRooms);
+  std::vector<Sequence> desired(max_room_count);
   for (const auto& record : physical_records)
-    if (record.room_id() < kNumberOfRooms)
+    if (record.room_id() < max_room_count)
       desired[record.room_id()].push_back(record);
-  std::vector<Sequence> edited(kNumberOfRooms);
+  std::vector<Sequence> edited(max_room_count);
   for (const auto& state : plan.dirty_rooms) {
     auto& records = edited[state.room_id];
     for (size_t at = 0; at < state.encoded_chests.size(); at += 3)
@@ -255,10 +256,10 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
   // Keep all original slots in place until their room explicitly removes an
   // occurrence. New occurrences retain the existing append-by-room policy.
   std::vector<std::optional<PhysicalChestRecord>> slots;
-  std::vector<size_t> seen(kNumberOfRooms, 0);
+  std::vector<size_t> seen(max_room_count, 0);
   for (const auto& record : physical_records) {
     const auto room_id = record.room_id();
-    if (room_id >= kNumberOfRooms || !dirty_rooms[room_id]) {
+    if (room_id >= max_room_count || !dirty_rooms[room_id]) {
       slots.push_back(record);
       continue;
     }
@@ -300,7 +301,7 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
     if (donor <= final_record_count)
       return absl::InternalError("Chest tail-fill has no surviving donor");
     --donor;
-    if (slots[donor]->room_id() >= kNumberOfRooms)
+    if (slots[donor]->room_id() >= max_room_count)
       return absl::FailedPreconditionError(
           "Cannot relocate an opaque chest record");
     slots[hole] = slots[donor];
@@ -311,12 +312,12 @@ absl::StatusOr<ChestSavePlan> BuildChestSavePlanImpl(
       return absl::InternalError(
           "Chest tail-fill left an active record beyond the prefix");
 
-  std::vector<Sequence> actual(kNumberOfRooms);
+  std::vector<Sequence> actual(max_room_count);
   std::vector<uint8_t> replacement_bytes;
   replacement_bytes.reserve(final_record_count * kChestTableRecordSize);
   for (size_t i = 0; i < final_record_count; ++i) {
     const auto& record = *slots[i];
-    if (record.room_id() < kNumberOfRooms)
+    if (record.room_id() < max_room_count)
       actual[record.room_id()].push_back(record);
     else if (i >= physical_records.size() || record != physical_records[i])
       return absl::FailedPreconditionError(

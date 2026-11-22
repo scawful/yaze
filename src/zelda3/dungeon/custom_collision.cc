@@ -34,7 +34,7 @@ absl::StatusOr<CustomCollisionMap> LoadCustomCollisionMap(Rom* rom,
   if (!rom || !rom->is_loaded()) {
     return absl::InvalidArgumentError("ROM not loaded");
   }
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  if (room_id < 0 || room_id >= ResolveRoomCount(rom->vector())) {
     return absl::OutOfRangeError("Room id out of range");
   }
 
@@ -187,7 +187,7 @@ absl::StatusOr<std::string> DumpCustomCollisionRoomsToJsonString(
   root["version"] = 1;
   json arr = json::array();
   for (const auto& r : sorted) {
-    if (r.room_id < 0 || r.room_id >= kNumberOfRooms) {
+    if (r.room_id < 0 || r.room_id >= kMaxNumberOfRooms) {
       continue;
     }
 
@@ -290,7 +290,7 @@ LoadCustomCollisionRoomsFromJsonString(const std::string& json_content) {
                                                   : json();
     const auto room_id_opt = parse_int(room_v);
     if (!room_id_opt.has_value() || *room_id_opt < 0 ||
-        *room_id_opt >= kNumberOfRooms) {
+        *room_id_opt >= kMaxNumberOfRooms) {
       return absl::InvalidArgumentError(
           "Invalid room_id in custom collision JSON");
     }
@@ -386,7 +386,10 @@ LoadCustomCollisionRoomsFromJsonString(const std::string& json_content) {
 
 absl::StatusOr<std::string> DumpCustomCollisionSourceFromRom(Rom* rom) {
   std::vector<CustomCollisionRoomEntry> rooms;
-  for (int room_id = 0; room_id < kNumberOfRooms; ++room_id) {
+  const int room_count = (rom && rom->is_loaded())
+                             ? ResolveRoomCount(rom->vector())
+                             : kNumberOfRooms;
+  for (int room_id = 0; room_id < room_count; ++room_id) {
     auto map = LoadCustomCollisionMap(rom, room_id);
     if (!map.ok()) {
       return map.status();

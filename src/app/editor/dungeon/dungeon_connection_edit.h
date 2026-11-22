@@ -33,8 +33,9 @@ struct DungeonConnectionPlan {
 // Ordinary outer-wall normal doors only. Internal seams, exits, markers,
 // shutters, key doors and explicit destinations require other authoring rules.
 // Geometric adjacency never wraps rows or crosses a 256-room engine page.
-absl::StatusOr<int> DungeonConnectionTargetRoom(int source_room_id,
-                                                const zelda3::Room::Door& door);
+absl::StatusOr<int> DungeonConnectionTargetRoom(
+    int source_room_id, const zelda3::Room::Door& door,
+    int room_count = zelda3::kNumberOfRooms);
 
 // Pure two-room preflight: retains unrelated records, never writes room or ROM
 // state, and rejects ambiguous/overlapping endpoints rather than choosing one.

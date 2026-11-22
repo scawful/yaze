@@ -178,9 +178,10 @@ std::string FormatDungeonStaircaseIssueDescription(
     const DungeonStaircaseIssue& issue);
 
 // Returns the room id adjacent to `room_id` in the given direction, or -1 if
-// no such neighbor exists (out of the 16x16 room matrix).
-inline int NeighborRoomId(int room_id, zelda3::DoorDirection dir) {
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+// no such neighbor exists within [0, room_count).
+inline int NeighborRoomId(int room_id, zelda3::DoorDirection dir,
+                          int room_count = zelda3::kNumberOfRooms) {
+  if (room_id < 0 || room_id >= room_count) {
     return -1;
   }
 
@@ -204,8 +205,7 @@ inline int NeighborRoomId(int room_id, zelda3::DoorDirection dir) {
       break;
   }
 
-  return (candidate >= 0 && candidate < zelda3::kNumberOfRooms) ? candidate
-                                                                : -1;
+  return (candidate >= 0 && candidate < room_count) ? candidate : -1;
 }
 
 // Returns the opposite cardinal direction (N<->S, E<->W).
@@ -547,7 +547,9 @@ class DungeonCanvasViewer {
   // - If a swap callback exists (workbench mode), swap in-place.
   // - Otherwise, use the navigation callback (opens/switches room view).
   void NavigateToRoom(int target_room) {
-    if (target_room < 0 || target_room >= zelda3::kNumberOfRooms) {
+    const int room_count =
+        rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
+    if (target_room < 0 || target_room >= room_count) {
       return;
     }
     if (room_swap_callback_) {
@@ -930,9 +932,11 @@ class DungeonCanvasViewer {
       bool connected_to_start = false;
     };
 
-    std::array<bool, zelda3::kNumberOfRooms> room_mask{};
-    std::array<RoomPlacement, zelda3::kNumberOfRooms> room_positions{};
-    std::array<std::string, zelda3::kNumberOfRooms> room_floor_labels{};
+    std::array<bool, zelda3::kMaxExpandedDungeonRooms> room_mask{};
+    std::array<RoomPlacement, zelda3::kMaxExpandedDungeonRooms>
+        room_positions{};
+    std::array<std::string, zelda3::kMaxExpandedDungeonRooms>
+        room_floor_labels{};
     std::vector<std::string> floor_order;
     std::vector<DungeonConnectedRoomLink> links;
     std::map<int, DungeonConnectedRoomLinkDiagnostics> room_diagnostics;

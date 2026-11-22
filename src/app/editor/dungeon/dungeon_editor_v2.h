@@ -803,10 +803,10 @@ class DungeonEditorV2 : public Editor {
   int GetOrCreateRoomPanelSlotId(int room_id);
   void ReleaseRoomPanelSlotId(int room_id);
 
-  // Defensive guard: returns true iff room_id is within the valid range
-  // [0, kNumberOfRooms). Use this instead of open-coded range checks.
-  static bool IsValidRoomId(int room_id) {
-    return room_id >= 0 && room_id < zelda3::kNumberOfRooms;
+  // Defensive guard: returns true iff room_id is within the active ROM's valid
+  // room range [0, rooms_.size()). Use this instead of open-coded checks.
+  bool IsValidRoomId(int room_id) const {
+    return room_id >= 0 && room_id < static_cast<int>(rooms_.size());
   }
 };
 

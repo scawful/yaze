@@ -18,6 +18,7 @@
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
+#include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/room_default_entrance.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/game_data.h"
@@ -42,7 +43,8 @@ absl::Status RejectPreviewInputAliases(
 }
 
 absl::StatusOr<std::optional<int>> ParseOptionalEntranceId(
-    const resources::ArgumentParser& parser, const char* option = "entrance") {
+    const resources::ArgumentParser& parser, const char* option = "entrance",
+    int entrance_limit = zelda3::kMaxRegularDungeonEntrances) {
   if (!parser.GetString(option).has_value()) {
     if (parser.HasFlag(option)) {
       return absl::InvalidArgumentError(absl::StrFormat(
@@ -51,7 +53,7 @@ absl::StatusOr<std::optional<int>> ParseOptionalEntranceId(
     return std::optional<int>();
   }
   ASSIGN_OR_RETURN(const int entrance_id, parser.GetHex(option));
-  if (entrance_id < 0 || entrance_id >= zelda3::kNumRegularDungeonEntrances) {
+  if (entrance_id < 0 || entrance_id >= entrance_limit) {
     return absl::OutOfRangeError("Regular dungeon entrance ID is out of range");
   }
   return std::optional<int>(entrance_id);
@@ -238,6 +240,15 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   if (!rom || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
+  ASSIGN_OR_RETURN(const auto entrance_layout,
+                   zelda3::ResolveEntranceLayout(rom->vector()));
+  const int entrance_count =
+      zelda3::ActiveRegularEntranceCount(entrance_layout);
+  ASSIGN_OR_RETURN(const auto parsed_entrance_id,
+                   ParseOptionalEntranceId(parser, "entrance", entrance_count));
+  ASSIGN_OR_RETURN(
+      const auto parsed_graphics_entrance_id,
+      ParseOptionalEntranceId(parser, "graphics-entrance", entrance_count));
 
   // Load GameData (palette groups, tileset tables). Sheet pixels always come
   // from the loaded ROM; the project's graphics source is never selected here.
@@ -287,9 +298,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   req.room_id = room_id;
   req.overlay_flags = overlay_flags;
   req.scale = scale;
-  ASSIGN_OR_RETURN(req.entrance_id, ParseOptionalEntranceId(parser));
-  ASSIGN_OR_RETURN(req.graphics_entrance_id,
-                   ParseOptionalEntranceId(parser, "graphics-entrance"));
+  req.entrance_id = parsed_entrance_id;
+  req.graphics_entrance_id = parsed_graphics_entrance_id;
 
   auto result_or = render_service.RenderDungeonRoom(req);
   if (!result_or.ok())

@@ -1403,7 +1403,7 @@ void DungeonEditorV2::HandleDungeonPaletteChanged(
     gui::DungeonPaletteChange change) {
   InvalidateDungeonPaletteUsers(change);
 
-  std::array<bool, zelda3::kNumberOfRooms> rendered_rooms{};
+  std::array<bool, zelda3::kMaxExpandedDungeonRooms> rendered_rooms{};
   auto render_once = [this, &rendered_rooms](int room_id) {
     if (room_id < 0 || room_id >= static_cast<int>(rooms_.size()) ||
         room_id >= static_cast<int>(rendered_rooms.size()) ||
@@ -1942,7 +1942,7 @@ void DungeonEditorV2::ReleaseRoomPanelSlotId(int room_id) {
 
 void DungeonEditorV2::DrawRoomTab(int room_id) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  if (room_id < 0 || room_id >= 0x128) {
+  if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
     ImGui::Text(tr("Invalid room ID: %d"), room_id);
     return;
   }

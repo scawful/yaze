@@ -256,11 +256,22 @@ const char* RoomDoorRoleName(RoomDoorRole role) {
 }
 
 bool IsDungeonRoomId(int room_id) {
-  return room_id >= 0 && room_id < kDungeonRoomCount;
+  return IsDungeonRoomId(room_id, kDungeonRoomCount);
 }
 
-int DungeonNeighborRoom(int room_id, int direction) {
-  if (!IsDungeonRoomId(room_id)) {
+bool IsDungeonRoomId(int room_id, int room_count) {
+  return room_id >= 0 && room_id < room_count;
+}
+
+bool IsDungeonRoomId(const Rom& rom, int room_id) {
+  if (!rom.is_loaded()) {
+    return IsDungeonRoomId(room_id);
+  }
+  return IsDungeonRoomId(room_id, ResolveRoomCount(rom.vector()));
+}
+
+int DungeonNeighborRoom(int room_id, int direction, int room_count) {
+  if (!IsDungeonRoomId(room_id, room_count)) {
     return -1;
   }
   const int low = room_id & 0xFF;
@@ -281,12 +292,13 @@ int DungeonNeighborRoom(int room_id, int direction) {
       target = col < 15 ? room_id + 1 : -1;
       break;
   }
-  return IsDungeonRoomId(target) ? target : -1;
+  return IsDungeonRoomId(target, room_count) ? target : -1;
 }
 
-int CheckedHeaderDestinationRoom(int source_room_id, uint8_t header_byte) {
+int CheckedHeaderDestinationRoom(int source_room_id, uint8_t header_byte,
+                                 int room_count) {
   const int room = ResolveHeaderDestinationRoom(source_room_id, header_byte);
-  return IsDungeonRoomId(room) ? room : -1;
+  return IsDungeonRoomId(room, room_count) ? room : -1;
 }
 
 bool UsesExpandedEntranceTables(const Rom& rom) {
@@ -494,9 +506,10 @@ absl::StatusOr<RoomLinkFacts> CollectRoomLinkFacts(
 
 std::vector<RoomLink> CollectRoomLinks(int room_id,
                                        const RoomLinkFactsLookup& lookup,
-                                       const std::set<uint8_t>& warp_tag_ids) {
+                                       const std::set<uint8_t>& warp_tag_ids,
+                                       int room_count) {
   std::vector<RoomLink> links;
-  if (!IsDungeonRoomId(room_id) || !lookup) {
+  if (!IsDungeonRoomId(room_id, room_count) || !lookup) {
     return links;
   }
   const RoomLinkFacts* self = lookup(room_id);
@@ -505,13 +518,13 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
   }
   const RoomLinkFacts& f = *self;
   auto facts_of = [&](int room) -> const RoomLinkFacts* {
-    return IsDungeonRoomId(room) ? lookup(room) : nullptr;
+    return IsDungeonRoomId(room, room_count) ? lookup(room) : nullptr;
   };
   auto make = [&](RoomReferenceKind kind, int raw_to) {
     RoomLink link;
     link.from = room_id;
     link.raw_to = raw_to;
-    link.to = IsDungeonRoomId(raw_to) ? raw_to : -1;
+    link.to = IsDungeonRoomId(raw_to, room_count) ? raw_to : -1;
     link.kind = kind;
     return link;
   };
@@ -561,7 +574,8 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
       links.push_back(std::move(link));
       continue;
     }
-    const int neighbor = DungeonNeighborRoom(room_id, door.direction);
+    const int neighbor =
+        DungeonNeighborRoom(room_id, door.direction, room_count);
     if (neighbor < 0) {
       continue;
     }
@@ -692,7 +706,10 @@ std::vector<RoomLink> CollectRoomLinks(int room_id,
 }
 
 RoomLinkFactsCache::RoomLinkFactsCache(Rom* rom)
-    : rom_(rom), facts_(kDungeonRoomCount) {
+    : rom_(rom),
+      facts_(rom != nullptr && rom->is_loaded()
+                 ? ResolveRoomCount(rom->vector())
+                 : kDungeonRoomCount) {
   if (rom_ != nullptr && rom_->is_loaded()) {
     auto table = std::make_unique<PitDamageTable>();
     if (PitDamageTable::LoadFromRom(rom_, table.get()).ok()) {
@@ -704,8 +721,8 @@ RoomLinkFactsCache::RoomLinkFactsCache(Rom* rom)
 RoomLinkFactsCache::~RoomLinkFactsCache() = default;
 
 const RoomLinkFacts* RoomLinkFactsCache::Get(int room_id) {
-  if (!status_.ok() || !IsDungeonRoomId(room_id) || rom_ == nullptr ||
-      !rom_->is_loaded()) {
+  if (!status_.ok() || !IsDungeonRoomId(room_id, room_count()) ||
+      rom_ == nullptr || !rom_->is_loaded()) {
     return nullptr;
   }
   auto& slot = facts_[room_id];

@@ -1112,14 +1112,14 @@ TEST(HackManifestTest, RejectsInvalidDungeonStreamPointerMetadata) {
   ExpectManifestLoadFailure(ManifestWithDungeonStreams(R"json({
         "objects": {
           "pointer_table":"0x028000",
-          "pointer_count":297,
+          "pointer_count":321,
           "pointer_encoding":"long24",
           "strategy":"copy_on_write",
           "data_regions":[{"start":"0x298000","end":"0x2A8000"}],
           "allocation_regions":[{"start":"0x29C000","end":"0x2A8000"}]
         }
       })json"),
-                            "must be in [1, 296]");
+                            "must be in [1, 320]");
 
   ExpectManifestLoadFailure(ManifestWithDungeonStreams(R"json({
         "objects": {
@@ -1131,7 +1131,21 @@ TEST(HackManifestTest, RejectsInvalidDungeonStreamPointerMetadata) {
           "allocation_regions":[{"start":"0x29C000","end":"0x2A8000"}]
         }
       })json"),
-                            "must be in [1, 296]");
+                            "must be in [1, 320]");
+
+  HackManifest expanded_manifest;
+  EXPECT_TRUE(expanded_manifest
+                  .LoadFromString(ManifestWithDungeonStreams(R"json({
+        "objects": {
+          "pointer_table":"0x028000",
+          "pointer_count":320,
+          "pointer_encoding":"long24",
+          "strategy":"copy_on_write",
+          "data_regions":[{"start":"0x298000","end":"0x2A8000"}],
+          "allocation_regions":[{"start":"0x29C000","end":"0x2A8000"}]
+        }
+      })json"))
+                  .ok());
 
   ExpectManifestLoadFailure(ManifestWithDungeonStreams(R"json({
         "sprites": {

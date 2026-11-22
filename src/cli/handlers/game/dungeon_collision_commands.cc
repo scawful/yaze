@@ -33,6 +33,7 @@
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/oracle_rom_safety_preflight.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/water_fill_zone.h"
@@ -90,14 +91,14 @@ absl::StatusOr<std::unordered_set<int>> ParseTileFilter(
   return tiles;
 }
 
-absl::StatusOr<int> ParseRoomIdToken(absl::string_view token) {
+absl::StatusOr<int> ParseRoomIdToken(absl::string_view token, int room_count) {
   std::string trimmed = std::string(absl::StripAsciiWhitespace(token));
   int room_id = 0;
   if (!ParseHexString(trimmed, &room_id)) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Invalid room ID: %s", trimmed));
   }
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  if (room_id < 0 || room_id >= room_count) {
     return absl::OutOfRangeError(
         absl::StrFormat("Room ID out of range: 0x%02X", room_id));
   }
@@ -105,13 +106,14 @@ absl::StatusOr<int> ParseRoomIdToken(absl::string_view token) {
 }
 
 absl::StatusOr<std::vector<int>> ParseRoomSelection(
-    const resources::ArgumentParser& parser) {
+    const resources::ArgumentParser& parser, int room_count) {
   std::vector<int> room_ids;
   bool any_explicit = false;
 
   if (auto room_opt = parser.GetString("room"); room_opt.has_value()) {
     any_explicit = true;
-    ASSIGN_OR_RETURN(int room_id, ParseRoomIdToken(room_opt.value()));
+    ASSIGN_OR_RETURN(int room_id,
+                     ParseRoomIdToken(room_opt.value(), room_count));
     room_ids.push_back(room_id);
   }
 
@@ -119,7 +121,7 @@ absl::StatusOr<std::vector<int>> ParseRoomSelection(
     any_explicit = true;
     for (absl::string_view token :
          absl::StrSplit(rooms_opt.value(), ',', absl::SkipEmpty())) {
-      ASSIGN_OR_RETURN(int room_id, ParseRoomIdToken(token));
+      ASSIGN_OR_RETURN(int room_id, ParseRoomIdToken(token, room_count));
       room_ids.push_back(room_id);
     }
   }
@@ -127,15 +129,15 @@ absl::StatusOr<std::vector<int>> ParseRoomSelection(
   if (parser.HasFlag("all")) {
     any_explicit = true;
     room_ids.clear();
-    room_ids.reserve(zelda3::kNumberOfRooms);
-    for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    room_ids.reserve(room_count);
+    for (int room_id = 0; room_id < room_count; ++room_id) {
       room_ids.push_back(room_id);
     }
   }
 
   if (!any_explicit) {
-    room_ids.reserve(zelda3::kNumberOfRooms);
-    for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    room_ids.reserve(room_count);
+    for (int room_id = 0; room_id < room_count; ++room_id) {
       room_ids.push_back(room_id);
     }
   }
@@ -992,7 +994,9 @@ absl::Status DungeonExportCustomCollisionJsonCommandHandler::ExecuteWithContext(
   int requested_rooms = 0;
   int exported_room_count = 0;
   const absl::Status status = [&]() -> absl::Status {
-    ASSIGN_OR_RETURN(const auto room_ids, ParseRoomSelection(parser));
+    ASSIGN_OR_RETURN(
+        const auto room_ids,
+        ParseRoomSelection(parser, zelda3::ResolveRoomCount(rom->vector())));
     out_path = parser.GetString("out").value();
     requested_rooms = static_cast<int>(room_ids.size());
     report["out_path"] = out_path;
@@ -1124,9 +1128,10 @@ absl::Status DungeonImportCustomCollisionJsonCommandHandler::Execute(
 
     // Keep room storage on the heap: zelda3::Room is large enough that a full
     // `kNumberOfRooms` array can overflow stack frames in optimized builds.
+    const int room_count = zelda3::ResolveRoomCount(rom->vector());
     std::vector<zelda3::Room> rooms;
-    rooms.reserve(zelda3::kNumberOfRooms);
-    for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    rooms.reserve(room_count);
+    for (int room_id = 0; room_id < room_count; ++room_id) {
       rooms.emplace_back(room_id, rom, nullptr);
     }
 
@@ -1167,7 +1172,7 @@ absl::Status DungeonImportCustomCollisionJsonCommandHandler::Execute(
 
     int replace_all_clears = 0;
     if (replace_all) {
-      for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+      for (int room_id = 0; room_id < room_count; ++room_id) {
         if (touched_rooms.contains(room_id)) {
           continue;
         }
@@ -1257,7 +1262,9 @@ absl::Status DungeonExportWaterFillJsonCommandHandler::ExecuteWithContext(
   int exported_zone_count = 0;
   const absl::Status status = [&]() -> absl::Status {
     out_path = parser.GetString("out").value();
-    ASSIGN_OR_RETURN(const auto room_ids, ParseRoomSelection(parser));
+    ASSIGN_OR_RETURN(
+        const auto room_ids,
+        ParseRoomSelection(parser, zelda3::ResolveRoomCount(rom->vector())));
     requested_rooms = static_cast<int>(room_ids.size());
     report["out_path"] = out_path;
     report["requested_rooms"] = requested_rooms;

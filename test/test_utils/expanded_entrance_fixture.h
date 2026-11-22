@@ -42,5 +42,35 @@ inline void InstallExpandedEntranceLoader(std::vector<uint8_t>& data) {
   put(0x15AC2, {0xBD, 0x00, 0x9C});
   put(0x15ACB, {0xBD, 0x00, 0x9C});
 }
+
+// Writes the 32-byte expanded dungeon room descriptor at PC 0x07FE80
+// ($0F:FE80..$0F:FE9F) using the exact binary layout.
+inline void InstallExpandedRoomMetadata(std::vector<uint8_t>& data,
+                                        uint16_t room_count = 320,
+                                        uint32_t ext_spr_ptr_snes = 0x0009EABC,
+                                        uint32_t ext_msg_tbl_snes = 0x000FFEA0,
+                                        uint16_t ext_ent_count = 255) {
+  auto put16 = [&](size_t pc, uint16_t value) {
+    data[pc] = static_cast<uint8_t>(value & 0xFFu);
+    data[pc + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+  };
+  auto put32 = [&](size_t pc, uint32_t value) {
+    data[pc] = static_cast<uint8_t>(value & 0xFFu);
+    data[pc + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+    data[pc + 2] = static_cast<uint8_t>((value >> 16) & 0xFFu);
+    data[pc + 3] = static_cast<uint8_t>((value >> 24) & 0xFFu);
+  };
+  constexpr size_t kBase = 0x07FE80;
+  std::fill(data.begin() + kBase, data.begin() + kBase + 32, 0x00);
+  data[kBase + 0x00] = 0x4F;
+  data[kBase + 0x01] = 0x4F;
+  data[kBase + 0x02] = 0x53;
+  data[kBase + 0x03] = 0x52;
+  put16(kBase + 0x04, 1);  // version
+  put16(kBase + 0x06, room_count);
+  put32(kBase + 0x08, ext_spr_ptr_snes);
+  put32(kBase + 0x0C, ext_msg_tbl_snes);
+  put16(kBase + 0x10, ext_ent_count);
+}
 }  // namespace yaze::test
 #endif

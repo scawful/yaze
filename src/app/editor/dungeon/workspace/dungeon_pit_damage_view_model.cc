@@ -8,14 +8,15 @@
 namespace yaze::editor {
 namespace {
 
-bool IsValidRoomId(uint16_t room_id) {
-  return room_id < zelda3::kNumberOfRooms;
+bool IsValidRoomId(uint16_t room_id, int room_count) {
+  return room_id < room_count;
 }
 
 std::optional<uint16_t> FirstPitDamageMember(
     const zelda3::PitDamageTable& table) {
+  const int room_count = table.room_count_limit();
   for (uint16_t room_id : table.room_ids()) {
-    if (IsValidRoomId(room_id)) {
+    if (IsValidRoomId(room_id, room_count)) {
       return room_id;
     }
   }
@@ -24,10 +25,11 @@ std::optional<uint16_t> FirstPitDamageMember(
 
 std::optional<uint16_t> FirstNonPitDamageRoom(
     const zelda3::PitDamageTable& table, uint16_t fallback) {
-  if (IsValidRoomId(fallback) && !table.Contains(fallback)) {
+  const int room_count = table.room_count_limit();
+  if (IsValidRoomId(fallback, room_count) && !table.Contains(fallback)) {
     return fallback;
   }
-  for (uint16_t room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+  for (uint16_t room_id = 0; room_id < room_count; ++room_id) {
     if (!table.Contains(room_id)) {
       return room_id;
     }
@@ -40,7 +42,7 @@ absl::Status ValidateTableAndRoom(zelda3::PitDamageTable* table,
   if (table == nullptr) {
     return absl::InvalidArgumentError("Pit damage table is unavailable");
   }
-  if (!IsValidRoomId(room_id)) {
+  if (!IsValidRoomId(room_id, table->room_count_limit())) {
     return absl::InvalidArgumentError(
         absl::StrFormat("%s room 0x%03X is outside the dungeon room range",
                         room_label, room_id));
@@ -55,7 +57,9 @@ PitDamageMembershipState BuildPitDamageMembershipState(
     uint16_t replacement_fallback, uint16_t victim_fallback) {
   PitDamageMembershipState state;
   state.table_available = table != nullptr;
-  state.room_valid = room_id >= 0 && room_id < zelda3::kNumberOfRooms;
+  const int room_count =
+      table != nullptr ? table->room_count_limit() : zelda3::kNumberOfRooms;
+  state.room_valid = room_id >= 0 && room_id < room_count;
   if (!state.table_available || !state.room_valid) {
     return state;
   }

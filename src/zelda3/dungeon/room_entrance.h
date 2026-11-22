@@ -181,6 +181,7 @@ class RoomEntrance {
       return;
     }
     loaded_layout_kind_ = layout->kind;
+    loaded_regular_entrance_count_ = ActiveRegularEntranceCount(*layout);
 
     room_ = static_cast<short>(
         (rom->data()[layout->table(EntranceField::kRoom) + (entrance_id * 2) +
@@ -277,6 +278,9 @@ class RoomEntrance {
   const absl::Status& load_status() const { return load_status_; }
   std::optional<EntranceLayoutKind> loaded_layout_kind() const {
     return loaded_layout_kind_;
+  }
+  int loaded_regular_entrance_count() const {
+    return loaded_regular_entrance_count_;
   }
   bool dirty() const { return dirty_; }
   void MarkDirty() { dirty_ = true; }
@@ -417,6 +421,7 @@ class RoomEntrance {
  private:
   absl::Status load_status_;
   std::optional<EntranceLayoutKind> loaded_layout_kind_;
+  int loaded_regular_entrance_count_ = kNumRegularDungeonEntrances;
   bool dirty_ = false;
   bool is_spawn_point_ = false;
 };
@@ -468,10 +473,12 @@ inline absl::Status ValidateRegularDungeonEntranceForSave(
     return absl::FailedPreconditionError(
         "Dungeon entrance layout changed since load; reload entrances");
   }
-  if (entrance.room_ < 0 || entrance.room_ >= kNumberOfRooms) {
+  ASSIGN_OR_RETURN(const auto room_layout,
+                   ResolveDungeonRoomLayout(rom.vector()));
+  if (entrance.room_ < 0 || entrance.room_ >= room_layout.room_count) {
     return absl::OutOfRangeError(absl::StrFormat(
         "Regular dungeon entrance 0x%02X room ID %d is outside [0, %d)",
-        entrance_id, entrance.room_, kNumberOfRooms));
+        entrance_id, entrance.room_, room_layout.room_count));
   }
 
   for (const auto& [begin, end] :

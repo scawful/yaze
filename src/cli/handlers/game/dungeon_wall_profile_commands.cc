@@ -9,7 +9,9 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "core/source_artifact_publisher.h"
+#include "rom/rom.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
 #include "zelda3/dungeon/dungeon_wall_profile.h"
 
@@ -17,7 +19,7 @@ namespace yaze::cli::handlers {
 namespace {
 
 absl::StatusOr<zelda3::WallProfileContext> ParseContext(
-    const resources::ArgumentParser& parser) {
+    const resources::ArgumentParser& parser, int max_room_count) {
   zelda3::WallProfileContext context;
   ASSIGN_OR_RETURN(context.room, parser.GetInt("room"));
   if (parser.GetString("world")) {
@@ -30,7 +32,7 @@ absl::StatusOr<zelda3::WallProfileContext> ParseContext(
     ASSIGN_OR_RETURN(entrance, parser.GetInt("entrance"));
     context.entrance = entrance;
   }
-  if (context.room < 0 || context.room > 0x127 ||
+  if (context.room < 0 || context.room >= max_room_count ||
       (context.world && (*context.world < 0 || *context.world > 1))) {
     return absl::InvalidArgumentError("Wall profile context is out of range");
   }
@@ -122,7 +124,7 @@ absl::Status DungeonWallProfileCommandHandler::ValidateArgs(
                                         " cannot be empty");
     }
   }
-  return ParseContext(parser).status();
+  return ParseContext(parser, zelda3::kMaxExpandedDungeonRooms).status();
 }
 
 absl::Status DungeonWallProfileCommandHandler::Execute(
@@ -137,15 +139,19 @@ absl::Status DungeonWallProfileCommandHandler::Execute(
 }
 
 absl::Status DungeonWallProfileCommandHandler::ExecuteWithContext(
-    Rom* /*rom*/, const resources::ArgumentParser& parser,
+    Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter,
     const resources::CommandInvocationContext& invocation) {
   RETURN_IF_ERROR(ValidateArgs(parser));
+  const int max_room_count = (rom != nullptr && rom->is_loaded())
+                                 ? zelda3::ResolveRoomCount(rom->vector())
+                                 : zelda3::kLegacyDungeonRoomCount;
   zelda3::WallProfileContext context;
-  ASSIGN_OR_RETURN(context, ParseContext(parser));
+  ASSIGN_OR_RETURN(context, ParseContext(parser, max_room_count));
   std::shared_ptr<const zelda3::DungeonWallProfileCollection> collection;
-  ASSIGN_OR_RETURN(
-      collection, zelda3::LoadDungeonWallProfiles(*parser.GetString("source")));
+  ASSIGN_OR_RETURN(collection,
+                   zelda3::LoadDungeonWallProfiles(*parser.GetString("source"),
+                                                   max_room_count));
   zelda3::DungeonTilePatterns legacy;
   std::optional<std::string> legacy_path = parser.GetString("legacy-source");
   if (!legacy_path && project_ != nullptr &&
@@ -155,8 +161,9 @@ absl::Status DungeonWallProfileCommandHandler::ExecuteWithContext(
   if (legacy_path) {
     ASSIGN_OR_RETURN(legacy, zelda3::LoadDungeonTilePatterns(*legacy_path));
   }
-  ASSIGN_OR_RETURN(zelda3::ResolvedWallProfile resolved,
-                   zelda3::ResolveWallProfile(*collection, context, legacy));
+  ASSIGN_OR_RETURN(
+      zelda3::ResolvedWallProfile resolved,
+      zelda3::ResolveWallProfile(*collection, context, legacy, max_room_count));
 
   std::set<uint32_t> profile_addresses;
   if (resolved.profile_id()) {

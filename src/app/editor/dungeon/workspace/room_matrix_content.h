@@ -150,10 +150,12 @@ class RoomMatrixContent : public WindowContent {
 
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
-    // 16 wide x 19 tall = 304 cells (296 rooms + 8 empty)
+    // 16 columns; rows grow from 19 (296 rooms) up to 20 (320 rooms).
     constexpr int kRoomsPerRow = 16;
-    constexpr int kRoomsPerCol = 19;
-    constexpr int kTotalRooms = 0x128;  // 296 rooms (0x00-0x127)
+    const int total_rooms =
+        rooms_ ? static_cast<int>(rooms_->size())
+               : static_cast<int>(DungeonRoomStore::kRoomCount);
+    const int kRoomsPerCol = (total_rooms + kRoomsPerRow - 1) / kRoomsPerRow;
     constexpr float kCellSpacing = 1.0f;
 
     Rom* census_rom = rooms_ ? rooms_->rom() : nullptr;
@@ -164,7 +166,7 @@ class RoomMatrixContent : public WindowContent {
     float preview_height = 0.0f;
     if (fixed_preview_mode_) {
       if (preview_room_id_ < 0)
-        preview_room_id_ = std::clamp(*current_room_id_, 0, kTotalRooms - 1);
+        preview_room_id_ = std::clamp(*current_room_id_, 0, total_rooms - 1);
       const float height = std::max(1.0f, ImGui::GetContentRegionAvail().y);
       preview_height = std::min(
           requested_preview_height_,
@@ -209,7 +211,7 @@ class RoomMatrixContent : public WindowContent {
     for (int row = 0; row < kRoomsPerCol; row++) {
       for (int col = 0; col < kRoomsPerRow; col++) {
         int room_id = room_index;
-        bool is_valid_room = (room_id < kTotalRooms);
+        bool is_valid_room = (room_id < total_rooms);
         const bool matches_filter =
             MatchesSearchFilter(room_id) &&
             (!census_on || census_.MatchesChips(room_id));
@@ -320,7 +322,7 @@ class RoomMatrixContent : public WindowContent {
           gui::ItemContextMenu(nullptr, [&, room_id]() {
             const bool can_swap =
                 on_room_swap_ && current_room_id_ && *current_room_id_ >= 0 &&
-                *current_room_id_ < kTotalRooms && *current_room_id_ != room_id;
+                *current_room_id_ < total_rooms && *current_room_id_ != room_id;
 
             std::vector<gui::MenuItemSpec> items;
             items.emplace_back(is_open ? "Focus Room" : "Open in Workbench",
@@ -485,7 +487,7 @@ class RoomMatrixContent : public WindowContent {
   zelda3::Room* HoverPreviewRoom(int room_id) {
     Rom* rom = rooms_ ? rooms_->rom() : nullptr;
     if (rom == nullptr || !rom->is_loaded() || room_id < 0 ||
-        room_id >= static_cast<int>(DungeonRoomStore::kRoomCount)) {
+        room_id >= static_cast<int>(rooms_->size())) {
       return nullptr;
     }
     const auto* source = rooms_->GetIfMaterialized(room_id);
@@ -666,8 +668,7 @@ class RoomMatrixContent : public WindowContent {
   }
 
   std::optional<std::pair<int, int>> GetRoomMetadata(int room_id) const {
-    if (!rooms_ || room_id < 0 ||
-        room_id >= static_cast<int>(DungeonRoomStore::kRoomCount)) {
+    if (!rooms_ || room_id < 0 || room_id >= static_cast<int>(rooms_->size())) {
       return std::nullopt;
     }
 
@@ -694,7 +695,7 @@ class RoomMatrixContent : public WindowContent {
   ImU32 GetRoomColor(int room_id, const gui::Theme& theme) const {
     if (rooms_ && rooms_->rom() && rooms_->rom()->is_loaded() &&
         rooms_->game_data() && room_id >= 0 &&
-        room_id < static_cast<int>(DungeonRoomStore::kRoomCount)) {
+        room_id < static_cast<int>(rooms_->size())) {
       const auto& palettes = rooms_->game_data()->palette_groups.dungeon_main;
       if (!palettes.empty()) {
         int palette_id;

@@ -49,7 +49,7 @@ struct DungeonWallKitMetadata {
   static constexpr size_t kStaticSlot6TileLimit = 48;
   static constexpr uint8_t kNoOverride = 0xFF;
   static constexpr uint8_t kMaxPaletteOffset = 0x26;
-  static constexpr uint16_t kMaxRoomCount = 0x128;
+  static constexpr uint16_t kMaxRoomCount = 0x140;
   static constexpr uint8_t kMaxClassCount = 128;
   static constexpr uint8_t kMaxProfileCount = 128;
   static constexpr uint16_t kMaxWordSpanBytes = 30;  // 16-word WRAM window

@@ -86,8 +86,9 @@ bool DungeonConnectionPlan::changed() const {
 }
 
 absl::StatusOr<int> DungeonConnectionTargetRoom(int source_room_id,
-                                                const Door& door) {
-  if (source_room_id < 0 || source_room_id >= zelda3::kNumberOfRooms) {
+                                                const Door& door,
+                                                int room_count) {
+  if (source_room_id < 0 || source_room_id >= room_count) {
     return absl::InvalidArgumentError("Source room is outside the room table");
   }
   if (static_cast<unsigned>(door.direction) > 3 || door.position >= 12) {
@@ -130,7 +131,7 @@ absl::StatusOr<int> DungeonConnectionTargetRoom(int source_room_id,
       }
       break;
   }
-  if (target_room_id < 0 || target_room_id >= zelda3::kNumberOfRooms) {
+  if (target_room_id < 0 || target_room_id >= room_count) {
     return absl::FailedPreconditionError(
         "No adjacent room exists at this room-table boundary");
   }

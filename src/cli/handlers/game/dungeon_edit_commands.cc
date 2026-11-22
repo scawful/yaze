@@ -28,6 +28,7 @@
 #include "rom/write_fence.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/chest_edit.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/object_draw_code.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
@@ -80,11 +81,14 @@ absl::StatusOr<int> GetOptionalInt(const resources::ArgumentParser& parser,
   return parsed.value();
 }
 
-absl::Status ValidateRoomId(int room_id) {
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+absl::Status ValidateRoomId(int room_id, const Rom* rom = nullptr) {
+  const int room_count = (rom != nullptr && rom->is_loaded())
+                             ? zelda3::ResolveRoomCount(rom->vector())
+                             : zelda3::kNumberOfRooms;
+  if (room_id < 0 || room_id >= room_count) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Room ID out of range: 0x%X (expected 0x00-0x%02X)",
-                        room_id, zelda3::kNumberOfRooms - 1));
+                        room_id, room_count - 1));
   }
   return absl::OkStatus();
 }
@@ -447,8 +451,9 @@ absl::Status SavePlacedObject(
   const auto lookup = [&](int id) -> const zelda3::Room* {
     return id == room_id ? &room : nullptr;
   };
-  ASSIGN_OR_RETURN(auto plan, zelda3::BuildChestSavePlan(
-                                  rom, zelda3::kNumberOfRooms, lookup));
+  const int room_count = zelda3::ResolveRoomCount(rom);
+  ASSIGN_OR_RETURN(auto plan,
+                   zelda3::BuildChestSavePlan(rom, room_count, lookup));
   ASSIGN_OR_RETURN(auto object_ranges, room.GetObjectSaveWriteRanges(layout));
   auto chest_ranges = plan.write_ranges();
   // Preserve unused chest capacity as well as the current changed records.
@@ -637,7 +642,7 @@ struct DungeonPaletteRoomMapping {
 
 absl::StatusOr<uint32_t> ResolveRoomHeaderPcStrict(const Rom& rom,
                                                    int room_id) {
-  RETURN_IF_ERROR(ValidateRoomId(room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, &rom));
   if (!IsValidRomRange(rom, zelda3::kRoomHeaderPointer, 3) ||
       !IsValidRomRange(rom, zelda3::kRoomHeaderPointerBank, 1)) {
     return absl::FailedPreconditionError(
@@ -764,8 +769,27 @@ absl::StatusOr<DungeonPaletteSelection> ResolveDungeonPaletteSelection(
   DungeonPaletteSelection selection;
   ASSIGN_OR_RETURN(selection.selected,
                    ResolveDungeonPaletteRoomMapping(rom, room_id));
-  selection.affected_rooms.reserve(zelda3::kNumberOfRooms);
-  for (int candidate = 0; candidate < zelda3::kNumberOfRooms; ++candidate) {
+  const int room_count = zelda3::ResolveRoomCount(rom);
+  uint32_t header_table_pc = 0;
+  if (room_count > zelda3::kNumberOfRooms &&
+      IsValidRomRange(rom, zelda3::kRoomHeaderPointer, 3)) {
+    if (auto table_snes = rom.ReadLong(zelda3::kRoomHeaderPointer);
+        table_snes.ok() && IsLoRomDataPointer(*table_snes)) {
+      header_table_pc = SnesToPc(*table_snes);
+    }
+  }
+  selection.affected_rooms.reserve(room_count);
+  for (int candidate = 0; candidate < room_count; ++candidate) {
+    if (candidate >= zelda3::kNumberOfRooms && header_table_pc != 0) {
+      const uint64_t slot_pc = static_cast<uint64_t>(header_table_pc) +
+                               static_cast<uint64_t>(candidate) * 2u;
+      if (IsValidRomRange(rom, slot_pc, 2)) {
+        if (auto word = rom.ReadWord(static_cast<int>(slot_pc));
+            word.ok() && *word < 0x8000u) {
+          continue;
+        }
+      }
+    }
     auto mapping_or = ResolveDungeonPaletteRoomMapping(rom, candidate);
     if (!mapping_or.ok()) {
       return absl::Status(
@@ -972,16 +996,16 @@ struct DoorTypeTarget {
 absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
     Rom* rom, int room_id, int x, int y,
     const StreamSaveManifestContext& manifest_context) {
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
   if (manifest_context.allocator_layout.pointer_encoding !=
       zelda3::DungeonPointerEncoding::kLong24) {
     return absl::FailedPreconditionError(
         "Dungeon object manifest pointer encoding must be long24");
   }
-  if (manifest_context.allocator_layout.pointer_count !=
-      zelda3::kNumberOfRooms) {
+  if (manifest_context.allocator_layout.pointer_count != room_count) {
     return absl::FailedPreconditionError(absl::StrFormat(
         "Dungeon object manifest pointer_count must equal %d rooms",
-        zelda3::kNumberOfRooms));
+        room_count));
   }
 
   uint32_t runtime_pointer_table_snes = 0;
@@ -1048,8 +1072,7 @@ absl::StatusOr<DoorTypeTarget> ResolveDoorTypeTarget(
           stream.logical_end_pc));
     }
   }
-  for (int other_room_id = 0; other_room_id < zelda3::kNumberOfRooms;
-       ++other_room_id) {
+  for (int other_room_id = 0; other_room_id < room_count; ++other_room_id) {
     if (other_room_id == room_id) {
       continue;
     }
@@ -1247,9 +1270,10 @@ absl::StatusOr<PotItemStreamView> ResolveRuntimePotItemStream(Rom* rom,
     return absl::InvalidArgumentError("ROM not loaded");
   }
 
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
   const uint64_t pointer_table_end =
       static_cast<uint64_t>(zelda3::kRoomItemsPointers) +
-      static_cast<uint64_t>(zelda3::kNumberOfRooms) * 2u;
+      static_cast<uint64_t>(room_count) * 2u;
   if (pointer_table_end > rom->size()) {
     return absl::OutOfRangeError(
         "Complete pot-item pointer table is outside ROM");
@@ -1540,10 +1564,11 @@ struct PotItemTarget {
 absl::StatusOr<PotItemTarget> ResolvePotItemTarget(
     Rom* rom, int room_id, int index,
     const PotItemManifestContext& manifest_context) {
-  if (manifest_context.layout.pointer_count != zelda3::kNumberOfRooms) {
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+  if (manifest_context.layout.pointer_count != room_count) {
     return absl::FailedPreconditionError(absl::StrFormat(
         "Dungeon pot-item manifest pointer_count must equal %d rooms",
-        zelda3::kNumberOfRooms));
+        room_count));
   }
 
   zelda3::DungeonStreamInventory inventory;
@@ -1663,10 +1688,11 @@ absl::StatusOr<AppendPotItemContext> PrepareAppendPotItemContext(
   AppendPotItemContext context;
   ASSIGN_OR_RETURN(context.manifest_context,
                    LoadPotItemManifestContext(parser));
-  if (context.manifest_context.layout.pointer_count != zelda3::kNumberOfRooms) {
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+  if (context.manifest_context.layout.pointer_count != room_count) {
     return absl::FailedPreconditionError(absl::StrFormat(
         "Dungeon pot-item manifest pointer_count must equal %d rooms",
-        zelda3::kNumberOfRooms));
+        room_count));
   }
   ASSIGN_OR_RETURN(
       context.inventory,
@@ -2089,7 +2115,12 @@ absl::Status DungeonApplyObjectPlanCommandHandler::ValidateArgs(
     }
   }
   ASSIGN_OR_RETURN(const int room_id, parser.GetInt("room"));
-  return ValidateRoomId(room_id);
+  if (room_id < 0 || room_id >= zelda3::kMaxExpandedDungeonRooms) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Room ID out of range: 0x%X (expected 0x00-0x%02X)",
+                        room_id, zelda3::kMaxExpandedDungeonRooms - 1));
+  }
+  return absl::OkStatus();
 }
 
 absl::Status DungeonApplyObjectPlanCommandHandler::Execute(
@@ -2105,6 +2136,7 @@ absl::Status DungeonApplyObjectPlanCommandHandler::Execute(
     RETURN_IF_ERROR(ValidateDungeonWriteBaseline(*rom, true));
   }
   ASSIGN_OR_RETURN(const int room_id, parser.GetInt("room"));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
   ASSIGN_OR_RETURN(const auto input, resources::ResolveStableArtifactPath(
                                          *parser.GetString("object-plan")));
   ASSIGN_OR_RETURN(const auto plan, LoadDungeonObjectPlanFile(input));
@@ -2197,7 +2229,7 @@ absl::Status DungeonPlaceSpriteCommandHandler::Execute(
   if (!ParseHexString(sprite_id_str, &sprite_id)) {
     return absl::InvalidArgumentError("Invalid sprite ID. Must be hex.");
   }
-  auto room_status = ValidateRoomId(room_id);
+  auto room_status = ValidateRoomId(room_id, rom);
   if (!room_status.ok()) {
     return room_status;
   }
@@ -2300,7 +2332,7 @@ absl::Status DungeonRemoveSpriteCommandHandler::Execute(
   if (!ParseHexString(room_id_str, &room_id)) {
     return absl::InvalidArgumentError("Invalid room ID. Must be hex.");
   }
-  auto room_status = ValidateRoomId(room_id);
+  auto room_status = ValidateRoomId(room_id, rom);
   if (!room_status.ok()) {
     return room_status;
   }
@@ -2418,7 +2450,7 @@ absl::Status DungeonMoveSpriteCommandHandler::Execute(
   if (!ParseHexString(room_id_str, &room_id)) {
     return absl::InvalidArgumentError("Invalid room ID. Must be hex.");
   }
-  RETURN_IF_ERROR(ValidateRoomId(room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
   ASSIGN_OR_RETURN(const int index, GetRequiredInt(parser, "index"));
   ASSIGN_OR_RETURN(const int x, GetRequiredInt(parser, "x"));
   ASSIGN_OR_RETURN(const int y, GetRequiredInt(parser, "y"));
@@ -2494,7 +2526,7 @@ absl::Status DungeonPlaceObjectCommandHandler::Execute(
   if (!ParseHexString(object_id_str, &object_id)) {
     return absl::InvalidArgumentError("Invalid object ID. Must be hex.");
   }
-  auto room_status = ValidateRoomId(room_id);
+  auto room_status = ValidateRoomId(room_id, rom);
   if (!room_status.ok()) {
     return room_status;
   }
@@ -2697,7 +2729,7 @@ absl::Status DungeonRemoveObjectCommandHandler::Execute(
     resources::OutputFormatter& formatter) {
   int room_id = 0;
   ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
-  RETURN_IF_ERROR(ValidateRoomId(room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
 
   int remove_index = 0;
   ASSIGN_OR_RETURN(remove_index, GetRequiredInt(parser, "index"));
@@ -2860,7 +2892,7 @@ absl::Status DungeonImportRoomObjectsCommandHandler::Execute(
     resources::OutputFormatter& formatter) {
   int room_id = 0;
   ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
-  RETURN_IF_ERROR(ValidateRoomId(room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
   std::string source_path;
   ASSIGN_OR_RETURN(source_path, GetRequiredString(parser, "source-rom"));
   std::optional<StreamSaveManifestContext> manifest_context;
@@ -3070,7 +3102,7 @@ absl::Status DungeonGetPaletteCommandHandler::Execute(
     resources::OutputFormatter& formatter) {
   int room_id = 0;
   ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
-  RETURN_IF_ERROR(ValidateRoomId(room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
 
   std::optional<int> requested_index;
   if (parser.GetString("index").has_value()) {
@@ -3158,7 +3190,7 @@ absl::Status DungeonSetPaletteColorCommandHandler::Execute(
   ASSIGN_OR_RETURN(expected_color, GetRequiredHex(parser, "expect-color"));
   ASSIGN_OR_RETURN(replacement_color, GetRequiredHex(parser, "color"));
 
-  RETURN_IF_ERROR(ValidateRoomId(room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
   RETURN_IF_ERROR(ValidateDungeonPaletteColorIndex(color_index));
   if (expected_palette_set < 0 || expected_palette_set > 0xFF) {
     return absl::InvalidArgumentError(
@@ -3301,7 +3333,7 @@ absl::Status DungeonSetDoorTypeCommandHandler::Execute(
     resources::OutputFormatter& formatter) {
   int room_id = 0;
   ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
-  RETURN_IF_ERROR(ValidateRoomId(room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
 
   int x = 0;
   int y = 0;
@@ -3498,7 +3530,7 @@ absl::Status DungeonRemoveDoorCommandHandler::Execute(
     resources::OutputFormatter& formatter) {
   int room_id = 0;
   ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
-  RETURN_IF_ERROR(ValidateRoomId(room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
 
   int x = 0;
   int y = 0;
@@ -3642,7 +3674,7 @@ absl::Status DungeonListPotItemsCommandHandler::Execute(
     resources::OutputFormatter& formatter) {
   int room_id = 0;
   ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
-  RETURN_IF_ERROR(ValidateRoomId(room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
 
   return WriteDungeonPotItems(*rom, room_id, parser.HasFlag("pair-liftables"),
                               "Dungeon Pot Items", formatter);
@@ -3800,7 +3832,7 @@ absl::Status DungeonSetPotItemCommandHandler::Execute(
   int expected_item = 0;
   int new_item = 0;
   ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
-  RETURN_IF_ERROR(ValidateRoomId(room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
   ASSIGN_OR_RETURN(index, GetRequiredInt(parser, "index"));
   ASSIGN_OR_RETURN(expected_position,
                    GetRequiredHex(parser, "expect-position"));
@@ -4057,7 +4089,7 @@ absl::Status DungeonAppendPotItemCommandHandler::Execute(
   int item = 0;
   int expect_count = 0;
   ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
-  RETURN_IF_ERROR(ValidateRoomId(room_id));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
   ASSIGN_OR_RETURN(tile_x, GetRequiredInt(parser, "x"));
   ASSIGN_OR_RETURN(tile_y, GetRequiredInt(parser, "y"));
   ASSIGN_OR_RETURN(item, GetRequiredHex(parser, "item"));
@@ -4304,7 +4336,7 @@ absl::Status DungeonSetCollisionTileCommandHandler::Execute(
   if (!ParseHexString(room_id_str, &room_id)) {
     return absl::InvalidArgumentError("Invalid room ID. Must be hex.");
   }
-  auto room_status = ValidateRoomId(room_id);
+  auto room_status = ValidateRoomId(room_id, rom);
   if (!room_status.ok()) {
     return room_status;
   }

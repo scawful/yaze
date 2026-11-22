@@ -4,6 +4,7 @@
 #include "core/rom_settings.h"
 #include "rom/lyra_layout_descriptor.h"
 #include "zelda3/dungeon/room_entrance.h"
+#include "zelda3/dungeon/room_links.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_entrance.h"
 #include "zelda3/overworld/overworld_exit.h"
@@ -267,14 +268,10 @@ absl::Status LoadEndpointSamples(Rom* rom, std::vector<EndpointSample>* exits,
     sample.empty = !entrance.deleted && entrance.map_pos_ == 0 &&
                    entrance.entrance_id_ == 0 && entrance.map_id_ == 0;
     if (!sample.deleted && !sample.empty) {
-      const int room_addr =
-          zelda3::kEntranceRoom + static_cast<int>(entrance.entrance_id_) * 2;
-      if (entrance.entrance_id_ < zelda3::kEntranceTotal &&
-          rom->size() > static_cast<size_t>(room_addr + 1)) {
-        auto room = rom->ReadWord(room_addr);
-        if (room.ok()) {
-          sample.room_id = *room;
-        }
+      auto target =
+          zelda3::ReadDungeonEntranceTarget(*rom, entrance.entrance_id_);
+      if (target.has_value()) {
+        sample.room_id = target->room_id;
       } else if (expanded_rooms) {
         sample.room_id = -1;
       }

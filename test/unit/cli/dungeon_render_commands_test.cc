@@ -655,13 +655,21 @@ TEST_F(DungeonRenderCommandsTest,
     out << sentinel;
   }
   handlers::DungeonRenderCommandHandler handler;
-  for (const char* id :
-       {"", "nope", "0x29junk", "-1", "0x100000000", "85", "FF"}) {
+  for (const char* id : {"", "nope", "0x29junk", "-1", "0x100000000", "100"}) {
     SCOPED_TRACE(id);
     std::string formatted;
     const auto status = handler.Run(
         {"--room=0x95", "--output", output.string(), "--graphics-entrance", id},
         nullptr, &formatted);
+    EXPECT_TRUE(absl::IsInvalidArgument(status) || absl::IsOutOfRange(status))
+        << status;
+  }
+  for (const char* id : {"85", "FF"}) {
+    SCOPED_TRACE(id);
+    std::string formatted;
+    const auto status = handler.Run(
+        {"--room=0x95", "--output", output.string(), "--graphics-entrance", id},
+        &rom_, &formatted);
     EXPECT_TRUE(absl::IsInvalidArgument(status) || absl::IsOutOfRange(status))
         << status;
   }
@@ -752,12 +760,23 @@ TEST_F(DungeonRenderCommandsTest,
   }
   handlers::DungeonRenderCommandHandler handler;
   for (const char* value :
-       {"", "nope", "0x79junk", "-1", "0x100000000", "85", "0xFF"}) {
+       {"", "nope", "0x79junk", "-1", "0x100000000", "0x100"}) {
     SCOPED_TRACE(value);
     std::string formatted;
     const auto status = handler.Run({"--room=0", "--output", output.string(),
                                      "--scale=1", "--entrance", value},
                                     nullptr, &formatted);
+    EXPECT_TRUE(absl::IsInvalidArgument(status) || absl::IsOutOfRange(status))
+        << status;
+    EXPECT_EQ(ReadBytes(output),
+              (std::vector<uint8_t>(sentinel.begin(), sentinel.end())));
+  }
+  for (const char* value : {"85", "0xFF"}) {
+    SCOPED_TRACE(value);
+    std::string formatted;
+    const auto status = handler.Run({"--room=0", "--output", output.string(),
+                                     "--scale=1", "--entrance", value},
+                                    &rom_, &formatted);
     EXPECT_TRUE(absl::IsInvalidArgument(status) || absl::IsOutOfRange(status))
         << status;
     EXPECT_EQ(ReadBytes(output),

@@ -370,10 +370,9 @@ absl::Status OverworldExportGraphCommandHandler::Execute(
       info.name = absl::StrFormat("Entrance %d", entrance.entrance_id_);
     }
 
-    // Resolve the same active table as the dungeon model. Do not activate
-    // expanded IDs outside the editor's existing regular entrance count.
+    // Resolve the same active table as the dungeon model.
     uint8_t entrance_id = entrance.entrance_id_;
-    if (entrance_id < zelda3::kNumRegularDungeonEntrances) {
+    if (entrance_id < zelda3::ActiveRegularEntranceCount(entrance_layout)) {
       ASSIGN_OR_RETURN(auto room_id,
                        rom->ReadWord(entrance_layout.address(
                            zelda3::EntranceField::kRoom, entrance_id)));
@@ -413,7 +412,7 @@ absl::Status OverworldExportGraphCommandHandler::Execute(
     }
 
     uint8_t entrance_id = hole.entrance_id_;
-    if (entrance_id < zelda3::kNumRegularDungeonEntrances) {
+    if (entrance_id < zelda3::ActiveRegularEntranceCount(entrance_layout)) {
       ASSIGN_OR_RETURN(auto room_id,
                        rom->ReadWord(entrance_layout.address(
                            zelda3::EntranceField::kRoom, entrance_id)));

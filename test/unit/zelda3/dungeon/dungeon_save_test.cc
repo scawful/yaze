@@ -14,6 +14,7 @@
 #include "rom/snes.h"
 #include "rom/write_fence.h"
 #include "test_utils/expanded_entrance_fixture.h"
+#include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/dungeon_block_codec.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
@@ -5556,6 +5557,291 @@ TEST_F(DungeonSaveRelocatedPotTest,
   EXPECT_EQ(status.code(), absl::StatusCode::kResourceExhausted) << status;
   EXPECT_EQ(rom_->vector(), before);
   EXPECT_EQ(rom_->data()[kRelocatedEnd], 0x5A);
+}
+
+TEST(ExpandedRoomLayoutTest, VanillaAndPlainZscreamDefaultsPreserved) {
+  std::vector<uint8_t> vanilla_bytes(0x200000, 0);
+  Rom vanilla;
+  ASSERT_TRUE(vanilla.LoadFromData(vanilla_bytes).ok());
+
+  const auto vanilla_rooms = ResolveDungeonRoomLayout(vanilla);
+  ASSERT_TRUE(vanilla_rooms.ok()) << vanilla_rooms.status();
+  EXPECT_EQ(vanilla_rooms->kind, DungeonRoomLayoutKind::kLegacy);
+  EXPECT_EQ(vanilla_rooms->room_count, 296);
+  EXPECT_FALSE(IsValidDungeonRoomId(vanilla.vector(), 0x128));
+  EXPECT_FALSE(ResolveRoomMessageIdPc(vanilla.vector(), 0x128).ok());
+  EXPECT_FALSE(
+      ResolveRoomSpritePointerSlot(vanilla.vector(), kRoomsSpritePointer, 0x128)
+          .ok());
+  const auto vanilla_ent = ResolveEntranceLayout(vanilla.vector());
+  ASSERT_TRUE(vanilla_ent.ok()) << vanilla_ent.status();
+  EXPECT_EQ(ActiveRegularEntranceCount(*vanilla_ent), 0x85);
+
+  std::vector<uint8_t> zscream_bytes(0x200000, 0);
+  yaze::test::InstallExpandedEntranceLoader(zscream_bytes);
+  Rom zscream;
+  ASSERT_TRUE(zscream.LoadFromData(zscream_bytes).ok());
+
+  const auto zscream_rooms = ResolveDungeonRoomLayout(zscream);
+  ASSERT_TRUE(zscream_rooms.ok()) << zscream_rooms.status();
+  EXPECT_EQ(zscream_rooms->kind, DungeonRoomLayoutKind::kLegacy);
+  EXPECT_EQ(zscream_rooms->room_count, 296);
+  const auto zscream_ent = ResolveEntranceLayout(zscream.vector());
+  ASSERT_TRUE(zscream_ent.ok()) << zscream_ent.status();
+  EXPECT_EQ(ActiveRegularEntranceCount(*zscream_ent), 0x100);
+  EXPECT_TRUE(RegularDungeonEntranceWriteRanges(zscream, 0xFF).ok());
+  EXPECT_TRUE(RoomEntrance(&zscream, 0xFF).load_status().ok());
+}
+
+TEST(ExpandedRoomLayoutTest,
+     ExpandedRoomDescriptorControlsEntrancesAndSplitTables) {
+  std::vector<uint8_t> data(0x200000, 0);
+  yaze::test::InstallExpandedEntranceLoader(data);
+  yaze::test::InstallExpandedRoomMetadata(data, /*room_count=*/320,
+                                          /*ext_spr_ptr_snes=*/0x0009EABC,
+                                          /*ext_msg_tbl_snes=*/0x000FFEA0,
+                                          /*ext_ent_count=*/255);
+
+  auto put16 = [&](int pc, uint16_t val) {
+    data[pc] = static_cast<uint8_t>(val & 0xFFu);
+    data[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFFu);
+  };
+  auto put24 = [&](int pc, uint32_t val) {
+    data[pc] = static_cast<uint8_t>(val & 0xFFu);
+    data[pc + 1] = static_cast<uint8_t>((val >> 8) & 0xFFu);
+    data[pc + 2] = static_cast<uint8_t>((val >> 16) & 0xFFu);
+  };
+
+  // Bank $22 headers ($22:8000 = 0x110000), object table ($1F:8000 =
+  // 0x0F8000, just before kDoorPointers 0x0F83C0), Bank $09 primary sprite
+  // table ($09:D2B2 = 0x04D2B2), extended sprites ($09:EABC = 0x04EABC),
+  // pot table ($01:DB69), collision pointers (0x128090).
+  put24(kRoomHeaderPointer, 0x228000);
+  data[kRoomHeaderPointerBank] = 0x22;
+  put24(kRoomObjectPointer, PcToSnes(0x0F8000));
+  put16(kRoomsSpritePointer, 0xD2B2);
+  data[kRoomItemsBankOpcode] = 0xA9;
+  data[kRoomItemsBankOperand] = 0x01;
+  data[kRoomItemsBankOperandHigh] = 0x00;
+
+  // Room layouts terminator (layout 0..7) so object loads stay bounded.
+  for (uint32_t layout_ptr : kRoomLayoutPointers) {
+    put16(SnesToPc(layout_ptr), 0xFFFF);
+  }
+
+  // Empty shared streams for legacy/unused rooms, plus dedicated slots for
+  // 0x000, 0x128, and 0x13F.
+  constexpr int kObjDefaultPc = 0x139000;
+  constexpr int kObj128Pc = 0x138000;
+  constexpr int kObj13FPc = 0x138100;
+  constexpr int kDoorDefaultPc = 0x13A000;
+  constexpr int kDoor128Pc = 0x13A100;
+  constexpr int kDoor13FPc = 0x13A200;
+  for (int pc : {kObjDefaultPc, kObj128Pc, kObj13FPc}) {
+    std::copy_n(std::array<uint8_t, 10>{0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+                                        0xF0, 0xFF, 0xFF, 0xFF}
+                    .begin(),
+                10, data.begin() + pc);
+  }
+  for (int pc : {kDoorDefaultPc, kDoor128Pc, kDoor13FPc}) {
+    put16(pc, 0xFFFF);
+  }
+  constexpr int kSprEmptyPc = 0x04EAEC;
+  constexpr int kSpr0Pc = 0x04D880;
+  constexpr int kSpr128Pc = 0x04EB00;
+  data[kSprEmptyPc] = 0x00;
+  data[kSprEmptyPc + 1] = 0xFF;
+  data[kSpr0Pc] = 0x00;
+  data[kSpr0Pc + 1] = 0xFF;
+  data[kSpr128Pc] = 0x00;
+  data[kSpr128Pc + 1] = 0xFF;
+
+  constexpr int kPotEmptyPc = 0x00E600;
+  constexpr int kPot128Pc = 0x00E000;
+  put16(kPotEmptyPc, 0xFFFF);
+  put16(kPot128Pc, 0xFFFF);
+
+  for (int room_id = 0; room_id < 320; ++room_id) {
+    put24(0x0F8000 + room_id * 3, PcToSnes(kObjDefaultPc));
+    put24(kDoorPointers + room_id * 3, PcToSnes(kDoorDefaultPc));
+    put16(kRoomItemsPointers + room_id * 2,
+          static_cast<uint16_t>(PcToSnes(kPotEmptyPc)));
+    if (room_id < 296) {
+      put16(0x110000 + room_id * 2, 0x9000);
+      put16(0x04D2B2 + room_id * 2,
+            static_cast<uint16_t>(PcToSnes(kSprEmptyPc)));
+    } else {
+      put16(0x04EABC + (room_id - 296) * 2,
+            static_cast<uint16_t>(PcToSnes(kSprEmptyPc)));
+    }
+  }
+  // Leave room 0x129 header word unauthored (0x0000) to confirm graceful load,
+  // while room 0x128 & 0x13F have dedicated Bank $22 headers and streams.
+  put16(0x110000 + 0x128 * 2, 0xB650);
+  put16(0x110000 + 0x13F * 2, 0xB670);
+  put24(0x0F8000 + 0x128 * 3, PcToSnes(kObj128Pc));
+  put24(0x0F8000 + 0x13F * 3, PcToSnes(kObj13FPc));
+  put24(kDoorPointers + 0x128 * 3, PcToSnes(kDoor128Pc));
+  put24(kDoorPointers + 0x13F * 3, PcToSnes(kDoor13FPc));
+  put16(0x04D2B2 + 0 * 2, static_cast<uint16_t>(PcToSnes(kSpr0Pc)));
+  put16(0x04EABC + (0x128 - 296) * 2,
+        static_cast<uint16_t>(PcToSnes(kSpr128Pc)));
+  put16(kRoomItemsPointers + 0x128 * 2,
+        static_cast<uint16_t>(PcToSnes(kPot128Pc)));
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+
+  // 1. Entrance cap 255 ($00..$FE): $FE valid, $FF rejected, $85 -> $0128.
+  const auto ent_layout = ResolveEntranceLayout(rom.vector());
+  ASSERT_TRUE(ent_layout.ok()) << ent_layout.status();
+  EXPECT_EQ(ActiveRegularEntranceCount(*ent_layout), 255);
+  EXPECT_TRUE(RoomEntrance(&rom, 0xFE).load_status().ok());
+  EXPECT_FALSE(RoomEntrance(&rom, 0xFF).load_status().ok());
+  EXPECT_FALSE(RegularDungeonEntranceWriteRanges(rom, 0xFF).ok());
+  EXPECT_TRUE(RegularDungeonEntranceWriteRanges(rom, 0xFE).ok());
+
+  RoomEntrance ent85(&rom, 0x85);
+  ASSERT_TRUE(ent85.load_status().ok()) << ent85.load_status();
+  ent85.room_ = 0x128;
+  ent85.blockset_ = 0x12;
+  ent85.dungeon_id_ = 0x05;
+  ent85.MarkDirty();
+  ASSERT_TRUE(ent85.Save(&rom, 0x85).ok());
+  RoomEntrance ent_ff;
+  ent_ff.entrance_id_ = 0xFF;
+  ent_ff.room_ = 0x10;
+  EXPECT_FALSE(ValidateRegularDungeonEntranceForSave(rom, ent_ff, 0xFF).ok());
+
+  const auto defaults = ComputeRoomDefaultEntrances(rom);
+  ASSERT_EQ(defaults.size(), 320u);
+  EXPECT_EQ(defaults[0x128].entrance_id, 0x85);
+  EXPECT_EQ(defaults[0x128].main_blockset, 0x12);
+
+  // 2. Unauthored slot $129 header (< 0x8000) loads cleanly without crash.
+  Room r129 = LoadRoomHeaderFromRom(&rom, 0x129);
+  EXPECT_EQ(r129.id(), 0x129);
+
+  // 3. Header & split message ID table ($0F:FEA0) save/reload for 0x128 & 0x13F.
+  Room r128 = LoadRoomHeaderFromRom(&rom, 0x128);
+  r128.SetPalette(0x13);
+  r128.SetMessageId(0x1234);
+  ASSERT_TRUE(r128.SaveRoomHeader().ok());
+  EXPECT_EQ(rom.ReadWord(0x07FEA0 + (0x128 - 296) * 2).value(), 0x1234);
+  EXPECT_EQ(rom.ReadWord(kMessagesIdDungeon + 0 * 2).value(), 0x0000);
+  Room r128_reloaded = LoadRoomHeaderFromRom(&rom, 0x128);
+  EXPECT_EQ(r128_reloaded.palette(), 0x13);
+  EXPECT_EQ(r128_reloaded.message_id(), 0x1234);
+
+  // 4. Split Bank $09 sprites ($09:EABC) & relocation avoids extended table.
+  r128.LoadSprites();
+  r128.GetSprites().emplace_back(0x10, 5, 6, 0, 0);
+  r128.MarkSpritesDirty();
+  ASSERT_TRUE(r128.SaveSprites().ok());
+  Room r128_spr = LoadRoomHeaderFromRom(&rom, 0x128);
+  r128_spr.LoadSprites();
+  ASSERT_EQ(r128_spr.GetSprites().size(), 1u);
+  EXPECT_EQ(r128_spr.GetSprites()[0].id(), 0x10);
+
+  const std::array<uint8_t, 32> ext_table_before = [&]() {
+    std::array<uint8_t, 32> copy{};
+    std::copy_n(rom.data() + 0x04EABC, 32, copy.begin());
+    return copy;
+  }();
+  const auto reloc =
+      PlanBank09SpriteRelocation(rom.vector(), 0, {0x00, 0x10, 0x20, 0xFF},
+                                 /*require_inhabited_vanilla_region=*/true);
+  ASSERT_TRUE(reloc.ok()) << reloc.status();
+  EXPECT_GE(reloc->target_data_pc, 0x04EAECu);
+  for (size_t i = 0; i < ext_table_before.size(); ++i) {
+    EXPECT_EQ(rom.data()[0x04EABC + i], ext_table_before[i]);
+  }
+
+  // 5. Objects, pot items, and custom collision for room 0x128 & 0x13F.
+  Room r13f = LoadRoomHeaderFromRom(&rom, 0x13F);
+  r13f.LoadObjects();
+  r13f.SetTileObjects({RoomObject(0x001, 4, 5, 0, 0)});
+  const absl::Status r13f_save_status = r13f.SaveObjects();
+  ASSERT_TRUE(r13f_save_status.ok()) << r13f_save_status;
+  Room r13f_reloaded = LoadRoomHeaderFromRom(&rom, 0x13F);
+  r13f_reloaded.LoadObjects();
+  ASSERT_EQ(r13f_reloaded.GetTileObjects().size(), 1u);
+  EXPECT_EQ(r13f_reloaded.GetTileObjects()[0].id_, 0x001);
+
+  std::vector<Room> all_rooms(320);
+  all_rooms[0x128] = LoadRoomHeaderFromRom(&rom, 0x128);
+  all_rooms[0x128].GetPotItems().push_back(PotItem{0x1234, 0x07});
+  all_rooms[0x128].MarkPotItemsDirty();
+  ASSERT_TRUE(SaveAllPotItems(&rom, all_rooms).ok());
+  all_rooms[0x128].GetPotItems().clear();
+  all_rooms[0x128].LoadPotItems();
+  ASSERT_EQ(all_rooms[0x128].GetPotItems().size(), 1u);
+  EXPECT_EQ(all_rooms[0x128].GetPotItems()[0].item, 0x07);
+
+  all_rooms[0x13F] = LoadRoomHeaderFromRom(&rom, 0x13F);
+  all_rooms[0x13F].custom_collision().SetOverride(70, 0x18);
+  all_rooms[0x13F].MarkCustomCollisionDirty();
+  ASSERT_TRUE(SaveAllCollision(&rom, absl::MakeSpan(all_rooms)).ok());
+  const auto col = LoadCustomCollisionMap(&rom, 0x13F);
+  ASSERT_TRUE(col.ok()) << col.status();
+  EXPECT_TRUE(col->has_data);
+  EXPECT_EQ(col->tiles[70], 0x18);
+}
+
+TEST(ExpandedRoomLayoutTest, MalformedExpandedRoomDescriptorFailsClosed) {
+  std::vector<uint8_t> base(0x200000, 0);
+  yaze::test::InstallExpandedEntranceLoader(base);
+  yaze::test::InstallExpandedRoomMetadata(base, 320, 0x0009EABC, 0x000FFEA0,
+                                          255);
+
+  const auto check_invalid = [&](const std::vector<uint8_t>& mutated) {
+    const auto room_layout = ResolveDungeonRoomLayout(mutated);
+    EXPECT_FALSE(room_layout.ok());
+    EXPECT_TRUE(absl::IsFailedPrecondition(room_layout.status()));
+    EXPECT_FALSE(ResolveEntranceLayout(mutated).ok());
+  };
+
+  {
+    auto bad = base;
+    bad[0x07FE84] = 2;  // unsupported version
+    check_invalid(bad);
+  }
+  {
+    auto bad = base;
+    bad[0x07FE86] = 0x41;  // 321 (> 320)
+    bad[0x07FE87] = 0x01;
+    check_invalid(bad);
+  }
+  {
+    auto bad = base;
+    bad[0x07FE86] = 0x27;  // 295 (< 296)
+    bad[0x07FE87] = 0x01;
+    check_invalid(bad);
+  }
+  {
+    auto bad = base;
+    bad[0x07FE90] = 0x84;  // ext_ent_count 132 (< 133)
+    bad[0x07FE91] = 0x00;
+    check_invalid(bad);
+  }
+  {
+    auto bad = base;
+    bad[0x07FE8A] = 0x0A;  // wrong bank for sprite table (not bank $09)
+    check_invalid(bad);
+  }
+  {
+    auto bad = base;
+    // Overlap message table with metadata at $0F:FE80.
+    bad[0x07FE8C] = 0x80;
+    bad[0x07FE8D] = 0xFE;
+    bad[0x07FE8E] = 0x0F;
+    check_invalid(bad);
+  }
+  {
+    auto truncated = base;
+    truncated.resize(0x07FE90);
+    check_invalid(truncated);
+  }
 }
 
 }  // namespace test

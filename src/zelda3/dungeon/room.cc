@@ -504,13 +504,14 @@ absl::Status GetObjectPointerTablePc(const std::vector<uint8_t>& rom_data,
           "D4 water room objects require an explicit runtime water state");
     }
   }
+  const int room_count = ResolveRoomCount(rom_data);
   if ((table_snes & 0xFFFF) < 0x8000 || ((table_snes >> 16) & 0x7F) >= 0x7E ||
-      (table_snes & 0xFFFF) + kNumberOfRooms * 3 > 0x10000) {
+      (table_snes & 0xFFFF) + room_count * 3 > 0x10000) {
     return absl::FailedPreconditionError(
         "Object pointer table is not a mapped contiguous LoROM table");
   }
   const int pc = static_cast<int>(SnesToPc(table_snes));
-  if (pc < 0 || pc + (kNumberOfRooms * 3) > static_cast<int>(rom_data.size())) {
+  if (pc < 0 || pc + (room_count * 3) > static_cast<int>(rom_data.size())) {
     return absl::OutOfRangeError("Object pointer table is out of range");
   }
 
@@ -520,7 +521,8 @@ absl::Status GetObjectPointerTablePc(const std::vector<uint8_t>& rom_data,
 
 uint32_t ReadRoomObjectAddressSnes(const std::vector<uint8_t>& rom_data,
                                    int table_pc, int room_id) {
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  const int room_count = ResolveRoomCount(rom_data);
+  if (room_id < 0 || room_id >= room_count) {
     return 0;
   }
   const int ptr_off = table_pc + (room_id * 3);
@@ -545,15 +547,16 @@ int ReadRoomObjectAddressPc(const std::vector<uint8_t>& rom_data, int table_pc,
 absl::StatusOr<PhysicalStreamInfo> GetObjectStreamInfo(
     const std::vector<uint8_t>& rom_data, int room_id,
     bool allow_compiled_inspection = false) {
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  const int room_count = ResolveRoomCount(rom_data);
+  if (room_id < 0 || room_id >= room_count) {
     return absl::OutOfRangeError("Room ID out of range");
   }
   int table_pc = 0;
   RETURN_IF_ERROR(GetObjectPointerTablePc(rom_data, &table_pc,
                                           allow_compiled_inspection, room_id));
 
-  std::vector<int> addresses(kNumberOfRooms, -1);
-  for (int id = 0; id < kNumberOfRooms; ++id) {
+  std::vector<int> addresses(room_count, -1);
+  for (int id = 0; id < room_count; ++id) {
     addresses[id] = ReadRoomObjectAddressPc(rom_data, table_pc, id);
   }
   const int hard_end = GetDungeonObjectDataRegionEnd(addresses[room_id]);
@@ -587,10 +590,11 @@ absl::Status GetSpritePointerTablePc(const std::vector<uint8_t>& rom_data,
 
 int ReadRoomSpriteAddressPc(const std::vector<uint8_t>& rom_data, int table_pc,
                             int room_id) {
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  const auto slot = ResolveRoomSpritePointerSlot(rom_data, table_pc, room_id);
+  if (!slot.ok()) {
     return -1;
   }
-  const int ptr_off = table_pc + (room_id * 2);
+  const int ptr_off = static_cast<int>(slot->slot_pc);
   if (ptr_off < 0 || ptr_off + 1 >= static_cast<int>(rom_data.size())) {
     return -1;
   }
@@ -600,7 +604,8 @@ int ReadRoomSpriteAddressPc(const std::vector<uint8_t>& rom_data, int table_pc,
   if (pointer < 0x8000) {
     return -1;
   }
-  const int sprite_address = static_cast<int>(SnesToPc((0x09 << 16) | pointer));
+  const int sprite_address = static_cast<int>(
+      SnesToPc((static_cast<uint32_t>(slot->bank) << 16) | pointer));
   return sprite_address >= 0 &&
                  sprite_address < static_cast<int>(rom_data.size())
              ? sprite_address
@@ -609,18 +614,27 @@ int ReadRoomSpriteAddressPc(const std::vector<uint8_t>& rom_data, int table_pc,
 
 absl::StatusOr<PhysicalStreamInfo> GetSpriteStreamInfo(
     const std::vector<uint8_t>& rom_data, int room_id) {
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  ASSIGN_OR_RETURN(const auto room_layout, ResolveDungeonRoomLayout(rom_data));
+  if (room_id < 0 || room_id >= room_layout.room_count) {
     return absl::OutOfRangeError("Room ID out of range");
   }
   int table_pc = 0;
   RETURN_IF_ERROR(GetSpritePointerTablePc(rom_data, &table_pc));
 
-  std::vector<int> addresses(kNumberOfRooms, -1);
-  for (int id = 0; id < kNumberOfRooms; ++id) {
+  std::vector<int> addresses(room_layout.room_count, -1);
+  for (int id = 0; id < room_layout.room_count; ++id) {
     addresses[id] = ReadRoomSpriteAddressPc(rom_data, table_pc, id);
   }
-  const int hard_end =
+  int hard_end =
       std::min(static_cast<int>(rom_data.size()), kSpritesDataEndExclusive);
+  if (room_layout.is_expanded() && room_layout.extra_room_count() > 0 &&
+      addresses[room_id] >= 0) {
+    const int ext_spr_pc =
+        static_cast<int>(room_layout.extended_sprite_pointer_pc);
+    if (ext_spr_pc > addresses[room_id] && ext_spr_pc < hard_end) {
+      hard_end = ext_spr_pc;
+    }
+  }
   PhysicalStreamInfo info = AnalyzePhysicalStream(addresses, room_id, hard_end);
   if (info.address < 0 || info.address >= hard_end) {
     return absl::OutOfRangeError("Sprite stream pointer is out of range");
@@ -734,7 +748,7 @@ absl::StatusOr<uint32_t> ResolveRoomObjectTableForInspection(const Rom& rom,
 RoomSize CalculateRoomSize(Rom* rom, int room_id) {
   RoomSize room_size{};
   if (!rom || !rom->is_loaded() || rom->size() == 0 || room_id < 0 ||
-      room_id >= kNumberOfRooms) {
+      room_id >= ResolveRoomCount(rom->vector())) {
     return room_size;
   }
 
@@ -784,7 +798,8 @@ Room LoadRoomFromRom(Rom* rom, int room_id) {
 Room LoadRoomHeaderFromRom(Rom* rom, int room_id) {
   Room room(room_id, rom);
 
-  if (!rom || !rom->is_loaded() || rom->size() == 0) {
+  if (!rom || !rom->is_loaded() || rom->size() == 0 || room_id < 0 ||
+      room_id >= ResolveRoomCount(rom->vector())) {
     return room;
   }
 
@@ -812,9 +827,15 @@ Room LoadRoomHeaderFromRom(Rom* rom, int room_id) {
     return room;
   }
 
-  int address = (rom->data()[kRoomHeaderPointerBank] << 16) +
-                (rom->data()[table_offset + 1] << 8) +
-                rom->data()[table_offset];
+  const uint16_t header_word =
+      static_cast<uint16_t>(rom->data()[table_offset]) |
+      (static_cast<uint16_t>(rom->data()[table_offset + 1]) << 8);
+  // Expanded slots ($128..$13F) leave unpopulated header words as 0x0000, while
+  // synthetic test ROMs may store legacy headers at 0x0000 -> PC 0.
+  if (room_id >= kNumberOfRooms && header_word < 0x8000) {
+    return room;
+  }
+  int address = (rom->data()[kRoomHeaderPointerBank] << 16) + header_word;
 
   auto header_location = SnesToPc(address);
 
@@ -884,9 +905,9 @@ Room LoadRoomHeaderFromRom(Rom* rom, int room_id) {
                   (rom->data()[table_offset_2 + 1] << 8) +
                   rom->data()[table_offset_2];
 
-  int msg_addr = kMessagesIdDungeon + (room_id * 2);
-  if (msg_addr >= 0 && msg_addr + 1 < static_cast<int>(rom->size())) {
-    uint16_t msg_val = (rom->data()[msg_addr + 1] << 8) | rom->data()[msg_addr];
+  if (auto msg_pc = ResolveRoomMessageIdPc(rom->vector(), room_id);
+      msg_pc.ok()) {
+    uint16_t msg_val = (rom->data()[*msg_pc + 1] << 8) | rom->data()[*msg_pc];
     room.SetMessageId(msg_val);
   }
 
@@ -1037,7 +1058,7 @@ Room::ResolveActiveWallProfile() const {
       return custom_wall_profile_override_;
     case WallKitPreviewMode::kAuto:
     default:
-      if (room_id_ < 0 || room_id_ >= kNumberOfRooms) {
+      if (room_id_ < 0 || room_id_ >= ResolveRoomCount(rom_->vector())) {
         return std::optional<CompiledWallProfile>(std::nullopt);
       }
       return ReadCompiledWallProfile(*rom_, room_id_, blockset_);
@@ -2480,15 +2501,39 @@ int FindMaxUsedSpriteAddressInData(const std::vector<uint8_t>& rom_data) {
     return kSpritesDataEndExclusive;
   }
 
+  const auto room_layout = ResolveDungeonRoomLayout(rom_data);
+  const int room_count =
+      room_layout.ok() ? room_layout->room_count : kNumberOfRooms;
   const int sprite_table_end = sprite_pointer + (kNumberOfRooms * 2);
+  int ext_spr_table_begin = -1;
+  int ext_spr_table_end = -1;
+  if (room_layout.ok() && room_layout->is_expanded() &&
+      room_layout->extra_room_count() > 0 &&
+      room_layout->extended_sprite_pointer_pc > 0) {
+    ext_spr_table_begin =
+        static_cast<int>(room_layout->extended_sprite_pointer_pc);
+    ext_spr_table_end =
+        ext_spr_table_begin + (room_layout->extra_room_count() * 2);
+  }
+  const auto in_pointer_table = [&](int addr) {
+    if (addr >= sprite_pointer && addr < sprite_table_end) {
+      return true;
+    }
+    return ext_spr_table_begin >= 0 && addr >= ext_spr_table_begin &&
+           addr < ext_spr_table_end;
+  };
+
   int max_used = std::min(hard_end, std::max(kSpritesData, sprite_table_end));
+  if (ext_spr_table_begin >= kSpritesDataEmptyRoom &&
+      ext_spr_table_begin < hard_end) {
+    max_used = std::max(max_used, std::min(hard_end, ext_spr_table_end));
+  }
   std::unordered_set<int> visited_addresses;
-  for (int room_id = 0; room_id < kNumberOfRooms; ++room_id) {
+  for (int room_id = 0; room_id < room_count; ++room_id) {
     const int sprite_address =
         ReadRoomSpriteAddressPc(rom_data, sprite_pointer, room_id);
     if (sprite_address < 0 || sprite_address >= hard_end ||
-        (sprite_address >= sprite_pointer &&
-         sprite_address < sprite_table_end)) {
+        in_pointer_table(sprite_address)) {
       continue;
     }
     if (!visited_addresses.insert(sprite_address).second) {
@@ -2519,7 +2564,8 @@ absl::StatusOr<SpriteRelocationPlan> PlanBank09SpriteRelocation(
     const std::vector<uint8_t>& rom_data, int room_id,
     const std::vector<uint8_t>& encoded_bytes,
     bool require_inhabited_vanilla_region) {
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  ASSIGN_OR_RETURN(const auto room_layout, ResolveDungeonRoomLayout(rom_data));
+  if (room_id < 0 || room_id >= room_layout.room_count) {
     return absl::OutOfRangeError("Room ID out of range");
   }
   if (encoded_bytes.empty() || encoded_bytes.back() != 0xFF ||
@@ -2531,6 +2577,22 @@ absl::StatusOr<SpriteRelocationPlan> PlanBank09SpriteRelocation(
   int sprite_pointer = 0;
   RETURN_IF_ERROR(GetSpritePointerTablePc(rom_data, &sprite_pointer));
   const int sprite_table_end = sprite_pointer + (kNumberOfRooms * 2);
+  int ext_spr_table_begin = -1;
+  int ext_spr_table_end = -1;
+  if (room_layout.is_expanded() && room_layout.extra_room_count() > 0 &&
+      room_layout.extended_sprite_pointer_pc > 0) {
+    ext_spr_table_begin =
+        static_cast<int>(room_layout.extended_sprite_pointer_pc);
+    ext_spr_table_end =
+        ext_spr_table_begin + (room_layout.extra_room_count() * 2);
+  }
+  const auto in_pointer_table = [&](int addr) {
+    if (addr >= sprite_pointer && addr < sprite_table_end) {
+      return true;
+    }
+    return ext_spr_table_begin >= 0 && addr >= ext_spr_table_begin &&
+           addr < ext_spr_table_end;
+  };
   constexpr int kBank09PcStart = 0x48000;
   constexpr int kBank09PcEnd = 0x50000;
   if (sprite_pointer < kBank09PcStart || sprite_table_end > kBank09PcEnd) {
@@ -2542,8 +2604,7 @@ absl::StatusOr<SpriteRelocationPlan> PlanBank09SpriteRelocation(
       ReadRoomSpriteAddressPc(rom_data, sprite_pointer, room_id);
   if (old_sprite_address < 0 ||
       old_sprite_address >= static_cast<int>(rom_data.size()) ||
-      (old_sprite_address >= sprite_pointer &&
-       old_sprite_address < sprite_table_end)) {
+      in_pointer_table(old_sprite_address)) {
     return absl::OutOfRangeError("Sprite address out of range");
   }
 
@@ -2553,10 +2614,9 @@ absl::StatusOr<SpriteRelocationPlan> PlanBank09SpriteRelocation(
     bool inhabited = old_sprite_address >= kSpritesDataEmptyRoom &&
                      old_sprite_address < hard_end;
     if (!inhabited) {
-      for (int r = 0; r < kNumberOfRooms; ++r) {
+      for (int r = 0; r < room_layout.room_count; ++r) {
         const int addr = ReadRoomSpriteAddressPc(rom_data, sprite_pointer, r);
-        if (addr < 0 || addr >= hard_end ||
-            (addr >= sprite_pointer && addr < sprite_table_end)) {
+        if (addr < 0 || addr >= hard_end || in_pointer_table(addr)) {
           continue;
         }
         const int stream_end =
@@ -2617,9 +2677,12 @@ absl::StatusOr<SpriteRelocationPlan> PlanBank09SpriteRelocation(
         write_pos));
   }
 
-  const int ptr_off = sprite_pointer + (room_id * 2);
+  ASSIGN_OR_RETURN(const auto ptr_slot, ResolveRoomSpritePointerSlot(
+                                            rom_data, sprite_pointer, room_id));
+  const int ptr_off = static_cast<int>(ptr_slot.slot_pc);
   const uint32_t source_snes =
-      0x090000u | static_cast<uint32_t>(rom_data[ptr_off]) |
+      (static_cast<uint32_t>(ptr_slot.bank) << 16) |
+      static_cast<uint32_t>(rom_data[ptr_off]) |
       (static_cast<uint32_t>(rom_data[ptr_off + 1]) << 8);
 
   SpriteRelocationPlan plan;
@@ -3018,7 +3081,7 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanSpriteSave(
   }
 
   const auto& rom_data = rom_->vector();
-  if (room_id_ < 0 || room_id_ >= kNumberOfRooms) {
+  if (room_id_ < 0 || room_id_ >= ResolveRoomCount(rom_data)) {
     return absl::OutOfRangeError("Room ID out of range");
   }
 
@@ -3127,6 +3190,9 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanRoomHeaderSave() const {
   }
 
   const auto& rom_data = rom()->vector();
+  if (room_id_ < 0 || room_id_ >= ResolveRoomCount(rom_data)) {
+    return absl::OutOfRangeError("Room ID out of range");
+  }
   if (kRoomHeaderPointer < 0 ||
       kRoomHeaderPointer + 2 >= static_cast<int>(rom_data.size())) {
     return absl::OutOfRangeError("Room header pointer out of range");
@@ -3147,8 +3213,13 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanRoomHeaderSave() const {
     return absl::OutOfRangeError("Room header table offset out of range");
   }
 
-  int address = (rom_data[kRoomHeaderPointerBank] << 16) +
-                (rom_data[table_offset + 1] << 8) + rom_data[table_offset];
+  const uint16_t header_word =
+      static_cast<uint16_t>(rom_data[table_offset]) |
+      (static_cast<uint16_t>(rom_data[table_offset + 1]) << 8);
+  if (room_id_ >= kNumberOfRooms && header_word < 0x8000) {
+    return absl::OutOfRangeError("Room header pointer is null or invalid");
+  }
+  int address = (rom_data[kRoomHeaderPointerBank] << 16) + header_word;
   int header_location = SnesToPc(address);
 
   if (header_location < 0 ||
@@ -3179,10 +3250,8 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanRoomHeaderSave() const {
   const uint8_t byte8 = static_cast<uint8_t>(
       (rom_data[header_location + 8] & 0xFC) | (staircase_plane(3) & 0x03));
 
-  int msg_addr = kMessagesIdDungeon + (room_id_ * 2);
-  if (msg_addr < 0 || msg_addr + 1 >= static_cast<int>(rom_data.size())) {
-    return absl::OutOfRangeError("Message ID address out of range");
-  }
+  ASSIGN_OR_RETURN(const uint32_t msg_addr,
+                   ResolveRoomMessageIdPc(rom_data, room_id_));
 
   StreamSavePlan plan;
   plan.direct_writes.emplace_back(
@@ -3322,7 +3391,7 @@ void Room::LoadSprites() {
   // Avoid duplicate entries if callers reload sprite data on the same room.
   sprites_.clear();
   sprites_loaded_ = false;
-  if (room_id_ < 0 || room_id_ >= kNumberOfRooms) {
+  if (room_id_ < 0 || room_id_ >= ResolveRoomCount(rom_data)) {
     return;
   }
 
@@ -3523,7 +3592,7 @@ struct TorchSegment {
 
 // Parse current ROM torch blob in authoring order for preserve-merge.
 std::vector<TorchSegment> ParseRomTorchSegments(
-    const std::vector<uint8_t>& rom_data, int bytes_count) {
+    const std::vector<uint8_t>& rom_data, int bytes_count, int max_room_count) {
   std::vector<TorchSegment> segments;
   int i = 0;
   while (i + 1 < bytes_count && i < kTorchesMaxSize) {
@@ -3541,7 +3610,7 @@ std::vector<TorchSegment> ParseRomTorchSegments(
       continue;
     }
     uint16_t room_id = (b2 << 8) | b1;
-    if (room_id >= kNumberOfRooms) {
+    if (room_id >= max_room_count) {
       i += 2;
       continue;
     }
@@ -3654,11 +3723,13 @@ absl::StatusOr<TorchSavePlan> BuildTorchSavePlan(const Rom* rom, int room_count,
       static_cast<uint64_t>(kTorchData) + existing_count > rom_data.size()) {
     return absl::OutOfRangeError("Torch data is out of range");
   }
-  auto rom_segments = ParseRomTorchSegments(rom_data, existing_count);
+  const int max_room_count = ResolveRoomCount(rom_data);
+  auto rom_segments =
+      ParseRomTorchSegments(rom_data, existing_count, max_room_count);
 
   TorchSavePlan plan;
   auto& bytes = plan.bytes;
-  const int room_limit = std::clamp(room_count, 0, kNumberOfRooms);
+  const int room_limit = std::clamp(room_count, 0, max_room_count);
   plan.room_limit = room_limit;
   std::vector<bool> owned_rooms(room_limit, false);
   std::vector<bool> seen_original_room(room_limit, false);
@@ -4276,8 +4347,10 @@ absl::Status SaveAllCollisionImpl(Rom* rom, int room_count,
   // dropping user-authored collision changes on ROMs that don't support the
   // expanded collision bank.
   const auto& rom_data = rom->vector();
-  const int ptrs_size = kNumberOfRooms * 3;
-  const bool has_ptr_table = HasCustomCollisionPointerTable(rom_data.size());
+  const int max_room_count = ResolveRoomCount(rom_data);
+  const int ptrs_size = max_room_count * 3;
+  const bool has_ptr_table =
+      HasCustomCollisionPointerTable(rom_data.size(), max_room_count);
   const bool has_data_region = HasCustomCollisionDataRegion(rom_data.size());
 
   if (!has_ptr_table) {
@@ -4315,7 +4388,7 @@ absl::Status SaveAllCollisionImpl(Rom* rom, int room_count,
                   "CustomCollisionData"));
   yaze::rom::ScopedWriteFence scope(rom, &fence);
 
-  const int room_limit = std::min(room_count, kNumberOfRooms);
+  const int room_limit = std::min(room_count, max_room_count);
   for (int room_id = 0; room_id < room_limit; ++room_id) {
     const Room* room = room_lookup(room_id);
     if (room == nullptr || !room->custom_collision_dirty()) {
@@ -4387,7 +4460,7 @@ bool IsVanillaRoomItemsDataBank(uint8_t data_bank) {
 // offset outside the ROM image.
 int ReadRoomPotItemAddressPc(const std::vector<uint8_t>& rom_data, int room_id,
                              uint8_t data_bank) {
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  if (room_id < 0 || room_id >= ResolveRoomCount(rom_data)) {
     return -1;
   }
   if (!IsRoomItemsDataBankReadable(data_bank)) {
@@ -4410,17 +4483,18 @@ int ReadRoomPotItemAddressPc(const std::vector<uint8_t>& rom_data, int room_id,
 
 absl::StatusOr<PhysicalStreamInfo> GetPotItemStreamInfo(
     const std::vector<uint8_t>& rom_data, int room_id) {
-  if (kRoomItemsPointers + (kNumberOfRooms * 2) >
+  const int max_room_count = ResolveRoomCount(rom_data);
+  if (kRoomItemsPointers + (max_room_count * 2) >
       static_cast<int>(rom_data.size())) {
     return absl::OutOfRangeError("Room items pointer table out of range");
   }
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  if (room_id < 0 || room_id >= max_room_count) {
     return absl::OutOfRangeError("Room ID out of range");
   }
 
   const uint8_t data_bank = ResolveRoomItemsDataBank(rom_data);
-  std::vector<int> addresses(kNumberOfRooms, -1);
-  for (int id = 0; id < kNumberOfRooms; ++id) {
+  std::vector<int> addresses(max_room_count, -1);
+  for (int id = 0; id < max_room_count; ++id) {
     addresses[id] = ReadRoomPotItemAddressPc(rom_data, id, data_bank);
   }
   // Vanilla bank $01 shares its bank with code, so streams must end before
@@ -4449,12 +4523,13 @@ absl::Status SaveAllPotItemsImpl(
     return absl::InvalidArgumentError("ROM not loaded");
   }
   const auto& rom_data = rom->vector();
-  if (kRoomItemsPointers + (kNumberOfRooms * 2) >
+  const int max_room_count = ResolveRoomCount(rom_data);
+  if (kRoomItemsPointers + (max_room_count * 2) >
       static_cast<int>(rom_data.size())) {
     return absl::OutOfRangeError("Room items pointer table out of range");
   }
 
-  const int room_limit = std::min(room_count, kNumberOfRooms);
+  const int room_limit = std::min(room_count, max_room_count);
   if (repack_layout != nullptr) {
     std::vector<DungeonStreamReplacement> replacements;
     for (int room_id = 0; room_id < room_limit; ++room_id) {

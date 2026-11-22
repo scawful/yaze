@@ -18,6 +18,7 @@
 #include "core/rom_settings.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
+#include "test_utils/expanded_entrance_fixture.h"
 #include "unique_temp_path.h"
 #include "unit/zelda3/dungeon/room_census_test_rom.h"
 #include "zelda3/dungeon/custom_object.h"
@@ -1026,6 +1027,86 @@ TEST_F(RoomCensusSyntheticRomTest, ReadsWarpsEntrancesAndHighByte) {
   EXPECT_EQ(census.free_count, kRoomCensusRoomCount - 4);
   EXPECT_EQ(census.reclaimable_count, 0);
   EXPECT_FALSE(census.expanded_entrance_tables);
+}
+
+TEST_F(RoomCensusSyntheticRomTest,
+       ExpandedRoomsAndEntrance85TrackOwnershipAndStairLinks) {
+  yaze::test::InstallExpandedEntranceLoader(data_);
+  yaze::test::InstallExpandedRoomMetadata(data_, /*room_count=*/320,
+                                          /*ext_spr_ptr_snes=*/0x0009EABC,
+                                          /*ext_msg_tbl_snes=*/0x000FFEA0,
+                                          /*ext_ent_count=*/255);
+
+  auto write_word = [&](int pc, uint16_t value) {
+    data_[pc] = static_cast<uint8_t>(value & 0xFFu);
+    data_[pc + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+  };
+  auto write_long = [&](int pc, uint32_t value) {
+    data_[pc] = static_cast<uint8_t>(value & 0xFFu);
+    data_[pc + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+    data_[pc + 2] = static_cast<uint8_t>((value >> 16) & 0xFFu);
+  };
+
+  // Populate extended object/header/sprite tables for rooms 0x128..0x13F.
+  const uint32_t header_table_pc = SnesToPc(test::kTestHeaderTableSnes);
+  for (int room = kRoomCensusRoomCount; room < 320; ++room) {
+    write_long(test::kTestObjectPointerTablePc + room * 3,
+               PcToSnes(test::kTestObjectDataPc));
+    write_word(header_table_pc + room * 2, test::kTestDefaultHeader);
+    write_word(0x04EABC + (room - kRoomCensusRoomCount) * 2,
+               static_cast<uint16_t>(PcToSnes(kSpritesData)));
+  }
+
+  // Point room 0x104's stair slot 0 to 0x29 -> 0x129 (header-only link
+  // preserves high bit 0x100).
+  test::SetTestRoom(
+      data_, 0x104, test::kTestObjectDataPc + 0x200,
+      test::TestRoomStream({test::TestObjectBytes(0xFCA, 10, 10)}), 0x9020,
+      []() {
+        std::array<uint8_t, 14> hdr{};
+        hdr[test::kTestHeaderHolewarp] = 0x05;
+        hdr[test::kTestHeaderStair1] = 0x29;
+        return hdr;
+      }());
+
+  // Point room 0x128's warp tile (0xFCA) to holewarp 0x29 -> strongly reaches
+  // 0x129 across expanded rooms.
+  test::SetTestRoom(
+      data_, 0x128, test::kTestObjectDataPc + 0x300,
+      test::TestRoomStream({test::TestObjectBytes(0xFCA, 10, 10)}), 0x9500,
+      []() {
+        std::array<uint8_t, 14> hdr{};
+        hdr[test::kTestHeaderHolewarp] = 0x29;
+        return hdr;
+      }());
+
+  // Assign expanded entrance 0x85 -> room 0x128 (dungeon 0x02) and bind OW
+  // slot 1 to entrance 0x85.
+  write_word(0x078000 + 0x85 * 2, 0x0128);
+  data_[0x079800 + 0x85] = 0x02;
+  write_word(kOverworldEntranceMap + 2, 0x0001);
+  write_word(kOverworldEntrancePos + 2, 0x0002);
+  data_[kOverworldEntranceEntranceId + 1] = 0x85;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data_).ok());
+  auto census_or = ComputeRoomCensus(&rom);
+  ASSERT_TRUE(census_or.ok()) << census_or.status();
+  const RoomCensus& census = *census_or;
+  EXPECT_TRUE(census.expanded_entrance_tables);
+  EXPECT_EQ(static_cast<int>(census.rooms.size()), 320);
+  EXPECT_TRUE(census.rooms[0x128].reached);
+  EXPECT_EQ(census.rooms[0x128].status, RoomCensusStatus::kInUse);
+  EXPECT_TRUE(census.rooms[0x129].reached);
+  EXPECT_EQ(census.rooms[0x129].status, RoomCensusStatus::kInUse);
+  EXPECT_EQ(census.rooms[0x13F].status, RoomCensusStatus::kFree);
+
+  RoomLinkFactsCache cache(&rom);
+  EXPECT_EQ(cache.room_count(), 320);
+  const auto links = CollectRoomLinks(0x104, cache.AsLookup(), {}, 320);
+  EXPECT_TRUE(std::any_of(links.begin(), links.end(), [](const RoomLink& link) {
+    return link.kind == RoomReferenceKind::kHeaderOnly && link.to == 0x129;
+  }));
 }
 
 }  // namespace

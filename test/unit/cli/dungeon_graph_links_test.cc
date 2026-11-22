@@ -18,6 +18,7 @@
 #include "cli/handlers/game/dungeon_census_commands.h"
 #include "cli/handlers/game/dungeon_commands.h"
 #include "cli/handlers/game/dungeon_graph_commands.h"
+#include "cli/handlers/game/dungeon_group_commands.h"
 #include "cli/service/resources/resource_context_builder.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
@@ -472,6 +473,111 @@ TEST_F(DungeonGraphLinksTest, IndirectMalformedRoomDoesNotBecomeAWeakLink) {
       absl::IsDataLoss(discover.Run({"--entrance=0x05"}, &rom_, &output)));
   EXPECT_TRUE(
       absl::IsDataLoss(room_graph.Run({"--entrance=0x05"}, &rom_, &output)));
+}
+
+TEST_F(DungeonGraphLinksTest,
+       ExpandedRoomsAndEntrance255LimitWorkThroughCliCommands) {
+  std::vector<uint8_t> data = BuildGraphTestRom();
+  yaze::test::InstallExpandedRoomMetadata(data, /*room_count=*/320,
+                                          /*ext_spr_ptr_snes=*/0x0009EABC,
+                                          /*ext_msg_tbl_snes=*/0x000FFEA0,
+                                          /*ext_ent_count=*/255);
+  auto write_word = [&](int pc, uint16_t value) {
+    data[pc] = static_cast<uint8_t>(value & 0xFFu);
+    data[pc + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+  };
+  auto write_long = [&](int pc, uint32_t value) {
+    data[pc] = static_cast<uint8_t>(value & 0xFFu);
+    data[pc + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+    data[pc + 2] = static_cast<uint8_t>((value >> 16) & 0xFFu);
+  };
+
+  const uint32_t header_table_pc = SnesToPc(zelda3::test::kTestHeaderTableSnes);
+  for (int room = zelda3::kLegacyDungeonRoomCount; room < 320; ++room) {
+    write_long(zelda3::test::kTestObjectPointerTablePc + room * 3,
+               PcToSnes(zelda3::test::kTestObjectDataPc));
+    write_word(header_table_pc + room * 2, zelda3::test::kTestDefaultHeader);
+    write_word(0x04EABC + (room - zelda3::kLegacyDungeonRoomCount) * 2,
+               static_cast<uint16_t>(PcToSnes(zelda3::kSpritesData)));
+  }
+
+  // Dedicated header and message ID for room 0x128; stair1 -> 0x29 (0x129).
+  SetTestRoom(data, 0x128, kStreamPc + 0x200,
+              TestRoomStream({TestObjectBytes(0x001, 8, 8)}), 0x9500,
+              Header(0x00, {0x29, 0, 0, 0}));
+  write_word(0x07FEA0 + (0x128 - 296) * 2, 0x0246);
+
+  // Ent $85 -> Rm $0128 (dungeon 0x03); Ent $FE valid -> Rm $013F.
+  write_word(0x078000 + 0x85 * 2, 0x0128);
+  data[0x079800 + 0x85] = 0x03;
+  write_word(0x078000 + 0xFE * 2, 0x013F);
+  data[0x079800 + 0xFE] = 0x03;
+
+  ASSERT_TRUE(rom_.LoadFromData(data).ok());
+
+  const auto run_json = [&](resources::CommandHandler& handler,
+                            const std::vector<std::string>& args) {
+    std::string output;
+    std::vector<std::string> all = args;
+    all.push_back("--format=json");
+    const auto status = handler.Run(all, &rom_, &output);
+    EXPECT_TRUE(status.ok()) << status << "\n" << output;
+    if (!status.ok()) {
+      return nlohmann::json::object();
+    }
+    return nlohmann::json::parse(output);
+  };
+
+  handlers::DungeonGetEntranceCommandHandler get_entrance;
+  const auto ent85 = run_json(get_entrance, {"--entrance=0x85"});
+  EXPECT_EQ(ent85.at("room_id"), "0x0128");
+  const auto ent_fe = run_json(get_entrance, {"--entrance=0xFE"});
+  EXPECT_EQ(ent_fe.at("room_id"), "0x013F");
+  std::string out_ff;
+  EXPECT_TRUE(absl::IsOutOfRange(
+      get_entrance.Run({"--entrance=0xFF"}, &rom_, &out_ff)));
+
+  handlers::DungeonSetRoomPropertyCommandHandler set_prop;
+  const auto set_res =
+      Run(set_prop,
+          {"--room=0x128", "--property=palette", "--value=0x05", "--mock-rom"},
+          "Dungeon Room Property Set");
+  EXPECT_EQ(set_res.at("status"), "success");
+
+  handlers::DungeonDescribeRoomCommandHandler describe;
+  const auto desc = run_json(describe, {"--room=0x128"});
+  EXPECT_EQ(desc.at("room_id"), 0x128);
+  EXPECT_EQ(desc.at("properties").at("palette"), 5);
+
+  handlers::DungeonGraphCommandHandler graph_cmd;
+  const auto g128 = Run(graph_cmd, {"--room=0x128"}, "dungeon_graph");
+  EXPECT_EQ(g128.at("stats").at("total_rooms_scanned"), 1);
+  ASSERT_EQ(g128.at("edges").size(), 1u);
+  EXPECT_EQ(g128.at("edges").at(0).at("to"), "0x129");
+  const auto gall = Run(graph_cmd, {}, "dungeon_graph");
+  EXPECT_EQ(gall.at("stats").at("total_rooms_scanned"), 320);
+
+  handlers::DungeonRoomCensusCommandHandler census_cmd;
+  auto cen = run_json(census_cmd, {"--room=0x128"});
+  if (!cen.contains("rooms")) {
+    ASSERT_EQ(cen.size(), 1u);
+    cen = cen.begin().value();
+  }
+  ASSERT_EQ(cen.at("rooms").size(), 1u);
+  EXPECT_EQ(cen.at("rooms").at(0).at("room"), "0x128");
+
+  handlers::DungeonGroupCommandHandler groups_cmd;
+  const auto grp = Run(groups_cmd, {"--dungeon=0x03"}, "dungeon_groups");
+  ASSERT_EQ(grp.at("dungeons").size(), 1u);
+  const auto& rooms_json = grp.at("dungeons").at(0).at("rooms");
+  auto has_room_id = [&](const std::string& target_id) {
+    return std::any_of(
+        rooms_json.begin(), rooms_json.end(), [&](const nlohmann::json& entry) {
+          return entry.contains("id") && entry.at("id") == target_id;
+        });
+  };
+  EXPECT_TRUE(has_room_id("0x128"));
+  EXPECT_TRUE(has_room_id("0x13F"));
 }
 
 }  // namespace

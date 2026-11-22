@@ -34,6 +34,7 @@
 #include "util/indexed_png.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/game_data.h"
@@ -356,8 +357,9 @@ std::vector<RoomChestMarker> CollectRoomChestsForMap(
   if (rom == nullptr || !rom->is_loaded()) {
     return markers;
   }
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
   for (int room_id : room_ids) {
-    if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+    if (room_id < 0 || room_id >= room_count) {
       continue;
     }
     zelda3::Room room = zelda3::LoadRoomHeaderFromRom(rom, room_id);

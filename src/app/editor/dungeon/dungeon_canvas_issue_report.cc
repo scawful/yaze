@@ -641,7 +641,8 @@ std::string DungeonCanvasViewer::BuildDrawIssueReport(const zelda3::Room& room,
   // Context-menu actions run inside BeginCanvas, before the normal room draw
   // pass. Rebind at the diagnostic boundary too, so palette sampling remains
   // correct even if the surrounding canvas order changes in the future.
-  if (rooms_ != nullptr && room_id >= 0 && room_id < zelda3::kNumberOfRooms &&
+  if (rooms_ != nullptr && room_id >= 0 &&
+      room_id < static_cast<int>(rooms_->size()) &&
       rooms_->GetIfMaterialized(room_id) == &room) {
     PrepareRoomCompositeBitmap(room_id);
   }

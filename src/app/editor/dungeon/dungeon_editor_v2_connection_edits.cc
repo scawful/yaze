@@ -107,10 +107,11 @@ absl::StatusOr<DungeonConnectionPlan> DungeonEditorV2::PreviewDoorConnection(
   if (request.source_door_index >= source->GetDoors().size()) {
     return absl::OutOfRangeError("Selected door is no longer available");
   }
-  ASSIGN_OR_RETURN(const int target_id,
-                   DungeonConnectionTargetRoom(
-                       request.source_room_id,
-                       source->GetDoors()[request.source_door_index]));
+  ASSIGN_OR_RETURN(
+      const int target_id,
+      DungeonConnectionTargetRoom(request.source_room_id,
+                                  source->GetDoors()[request.source_door_index],
+                                  static_cast<int>(rooms_.size())));
   RETURN_IF_ERROR(EnsureConnectionRoomLoaded(target_id));
   return PlanDungeonDoorConnection(*source, *rooms_.GetIfLoaded(target_id),
                                    request);

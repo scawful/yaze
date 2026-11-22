@@ -33,7 +33,6 @@ namespace yaze::editor {
 namespace {
 
 constexpr float kEntranceWidth = 220.0f;
-constexpr int kDungeonRoomCount = 0x128;
 constexpr float kMaxComparePickerWidth = 420.0f;
 constexpr float kCompareSearchListHeight = 220.0f;
 // Within-cluster gap: tighter for buttons that share a purpose (pane toggles,
@@ -253,11 +252,14 @@ bool DrawToolbarActionButton(const char* id, const char* label,
 // Selecting a room both starts comparison and chooses its target.
 void DrawCompareContents(const DungeonWorkbenchToolbarParams& p) {
   ImGui::TextUnformatted(tr("Compare with room"));
+  const int room_count =
+      (p.primary_viewer && p.primary_viewer->rooms())
+          ? static_cast<int>(p.primary_viewer->rooms()->size())
+          : zelda3::kNumberOfRooms;
   uint16_t room =
-      static_cast<uint16_t>(std::clamp(*p.compare_room_id, 0, 0x127));
+      static_cast<uint16_t>(std::clamp(*p.compare_room_id, 0, room_count - 1));
   if (auto result = gui::InputHexWordEx("Room ID", &room, 90.0f, true);
-      result.ShouldApply() && room < kDungeonRoomCount &&
-      room != *p.current_room_id) {
+      result.ShouldApply() && room < room_count && room != *p.current_room_id) {
     *p.compare_room_id = room;
     *p.split_view_enabled = true;
     p.layout->show_connected_canvas_view = false;
@@ -290,7 +292,7 @@ void DrawCompareContents(const DungeonWorkbenchToolbarParams& p) {
                  [](unsigned char c) { return std::tolower(c); });
   ImGui::BeginChild(kToolbarPopupIdCompareSearchList,
                     ImVec2(0, kCompareSearchListHeight), ImGuiChildFlags_None);
-  for (int id = 0; id < kDungeonRoomCount; ++id) {
+  for (int id = 0; id < room_count; ++id) {
     if (id == *p.current_room_id)
       continue;
     const std::string label = absl::StrFormat(
@@ -762,8 +764,12 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
                            "Hide inspector", "Show inspector");
     ImGui::SameLine(0.0f, kToolbarClusterGap);
   }
+  const int nav_room_count =
+      (p.primary_viewer && p.primary_viewer->rooms())
+          ? static_cast<int>(p.primary_viewer->rooms()->size())
+          : zelda3::kNumberOfRooms;
   DungeonRoomNavWidget::Draw("WorkbenchNav", *p.current_room_id,
-                             p.on_room_selected);
+                             p.on_room_selected, nav_room_count);
   if (visibility.stitched_rooms) {
     ImGui::SameLine(0.0f, kToolbarClusterGap);
     DrawCanvasModeSelector(p, layout);

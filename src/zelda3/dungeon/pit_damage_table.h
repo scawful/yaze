@@ -6,6 +6,7 @@
 
 #include "absl/status/status.h"
 #include "rom/rom.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
 
 namespace yaze {
 namespace zelda3 {
@@ -26,8 +27,12 @@ class PitDamageTable {
   void ClearDirty() { dirty_ = false; }
   bool dirty() const { return dirty_; }
 
+  void SetRoomCountLimit(int room_count) { max_room_count_ = room_count; }
+  int room_count_limit() const { return max_room_count_; }
+
  private:
   std::vector<uint16_t> room_ids_;
+  int max_room_count_ = kNumberOfRooms;
   bool dirty_ = false;
 };
 

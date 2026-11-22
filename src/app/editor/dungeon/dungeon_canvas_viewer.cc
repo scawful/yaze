@@ -136,7 +136,9 @@ absl::Status DungeonCanvasViewer::DeleteChest(int room_id, size_t index) {
 }
 
 void DungeonCanvasViewer::RecordVisitedRoom(int room_id) {
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  const int room_count =
+      rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
+  if (room_id < 0 || room_id >= room_count) {
     return;
   }
 

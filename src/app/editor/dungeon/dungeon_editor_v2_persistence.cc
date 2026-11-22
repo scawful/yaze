@@ -301,7 +301,8 @@ std::vector<std::pair<uint32_t, uint32_t>>
 CollectDirtyCustomCollisionWriteRanges(const Rom* rom,
                                        const DungeonRoomStore& rooms) {
   std::vector<std::pair<uint32_t, uint32_t>> ranges;
-  const int pointer_table_size = zelda3::kNumberOfRooms * 3;
+  const int room_count = static_cast<int>(rooms.size());
+  const int pointer_table_size = room_count * 3;
   if (rom == nullptr || !rom->is_loaded() ||
       zelda3::kCustomCollisionRoomPointers + pointer_table_size >
           static_cast<int>(rom->size()) ||
@@ -757,7 +758,8 @@ absl::Status DungeonEditorV2::ValidateSaveScope(int only_room,
 
 absl::Status DungeonEditorV2::ValidateRoomHeaderOwnership(const Rom& rom,
                                                           int room_id) {
-  if (!IsValidRoomId(room_id)) {
+  const int room_count = zelda3::ResolveRoomCount(rom.vector());
+  if (room_id < 0 || room_id >= room_count) {
     return absl::InvalidArgumentError("Invalid room ID");
   }
   ASSIGN_OR_RETURN(const auto table_snes,
@@ -771,8 +773,7 @@ absl::Status DungeonEditorV2::ValidateRoomHeaderOwnership(const Rom& rom,
     return absl::FailedPreconditionError("Invalid room header pointer table");
   }
   const auto table_pc = SnesToPc(table_snes);
-  if (static_cast<uint64_t>(table_pc) + zelda3::kNumberOfRooms * 2 >
-      rom.size()) {
+  if (static_cast<uint64_t>(table_pc) + room_count * 2 > rom.size()) {
     return absl::FailedPreconditionError(
         "Room header pointer table is truncated");
   }
@@ -782,7 +783,7 @@ absl::Status DungeonEditorV2::ValidateRoomHeaderOwnership(const Rom& rom,
     return absl::FailedPreconditionError(
         absl::StrFormat("Room %03X header pointer is invalid", room_id));
   }
-  for (int other_id = 0; other_id < zelda3::kNumberOfRooms; ++other_id) {
+  for (int other_id = 0; other_id < room_count; ++other_id) {
     if (other_id == room_id)
       continue;
     ASSIGN_OR_RETURN(const auto other_header,
@@ -1107,10 +1108,9 @@ std::vector<std::pair<uint32_t, uint32_t>> DungeonEditorV2::CollectWriteRanges()
           ranges.emplace_back(header_location, header_location + 14);
         }
       }
-      const int message_address = zelda3::kMessagesIdDungeon + (room_id * 2);
-      if (message_address >= 0 &&
-          message_address + 1 < static_cast<int>(rom_data.size())) {
-        ranges.emplace_back(message_address, message_address + 2);
+      if (auto message_pc = zelda3::ResolveRoomMessageIdPc(rom_data, room_id);
+          message_pc.ok()) {
+        ranges.emplace_back(*message_pc, *message_pc + 2);
       }
     }
   });
@@ -1355,10 +1355,9 @@ absl::Status DungeonEditorV2::SaveRoomData(int room_id) {
           ranges.emplace_back(header_location, header_location + 14);
         }
       }
-      const int message_address = zelda3::kMessagesIdDungeon + (room_id * 2);
-      if (message_address >= 0 &&
-          message_address + 1 < static_cast<int>(rom_data.size())) {
-        ranges.emplace_back(message_address, message_address + 2);
+      if (auto message_pc = zelda3::ResolveRoomMessageIdPc(rom_data, room_id);
+          message_pc.ok()) {
+        ranges.emplace_back(*message_pc, *message_pc + 2);
       }
     }
 

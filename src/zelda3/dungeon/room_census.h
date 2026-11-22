@@ -97,7 +97,8 @@ struct RoomCensusOwnerGroup {
 };
 
 struct RoomCensusInput {
-  std::vector<RoomCensusRoomFacts> rooms;  // kRoomCensusRoomCount entries.
+  int room_count = kRoomCensusRoomCount;
+  std::vector<RoomCensusRoomFacts> rooms;  // `room_count` entries.
   std::vector<RoomCensusEntranceFact> entrances;
   // Project dungeon ownership. Empty: derive owners from entrances.
   std::vector<RoomCensusOwnerGroup> project_owners;

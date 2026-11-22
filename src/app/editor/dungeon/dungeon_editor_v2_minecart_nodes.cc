@@ -21,7 +21,8 @@ bool IsRail(uint8_t value) {
 absl::Status ValidateUnusedCartIdentity(const DungeonRoomStore& rooms,
                                         const Rom& rom, int target_room,
                                         int identity) {
-  for (int id = 0; id < zelda3::kNumberOfRooms; ++id) {
+  const int room_count = static_cast<int>(rooms.size());
+  for (int id = 0; id < room_count; ++id) {
     if (id == target_room)
       continue;
     if (const auto* authored = rooms.GetIfMaterialized(id);
@@ -94,8 +95,11 @@ absl::StatusOr<MinecartNodePlacement> PreviewMinecartNodePlacement(
   if (layer != 0)
     return absl::FailedPreconditionError(
         "Minecart nodes require the upper layer");
-  if (room.id() < 0 || room.id() >= zelda3::kNumberOfRooms || tile_x < 0 ||
-      tile_y < 0 || tile_x > 62 || tile_y > 62 || tile_x % 2 || tile_y % 2)
+  const int room_count = (room.rom() && room.rom()->is_loaded())
+                             ? zelda3::ResolveRoomCount(room.rom()->vector())
+                             : zelda3::kNumberOfRooms;
+  if (room.id() < 0 || room.id() >= room_count || tile_x < 0 || tile_y < 0 ||
+      tile_x > 62 || tile_y > 62 || tile_x % 2 || tile_y % 2)
     return absl::InvalidArgumentError(
         "Place the node inside the room on the 16 pixel sprite grid");
   if (brush.id < 0 || brush.id >= static_cast<int>(kMinecartTrackSlotCount))

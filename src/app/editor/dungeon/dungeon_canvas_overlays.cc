@@ -667,8 +667,8 @@ gfx::Bitmap* DungeonCanvasViewer::PrepareConnectedRoomCompositeBitmap(
 
 gfx::Bitmap* DungeonCanvasViewer::PrepareRoomCompositeWithOutput(
     int room_id, RoomCompositeOutput& output) {
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms || !rooms_ || !rom_ ||
-      !rom_->is_loaded()) {
+  if (!rooms_ || !rom_ || !rom_->is_loaded() || room_id < 0 ||
+      room_id >= static_cast<int>(rooms_->size())) {
     return nullptr;
   }
 
@@ -693,7 +693,7 @@ gfx::Bitmap* DungeonCanvasViewer::PrepareRoomCompositeWithOutput(
 }
 
 bool DungeonCanvasViewer::DrawRoomBackgroundLayers(int room_id) {
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms || !rooms_) {
+  if (!rooms_ || room_id < 0 || room_id >= static_cast<int>(rooms_->size())) {
     return false;
   }
 

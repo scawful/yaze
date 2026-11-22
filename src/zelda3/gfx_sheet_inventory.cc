@@ -12,6 +12,7 @@
 #include "rom/snes.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_map.h"
@@ -311,13 +312,20 @@ std::map<int, RoomGfxInfo> CollectRoomGfx(const Rom& rom) {
   const uint32_t table = SnesToPc((bytes[kRoomHeaderPointer + 2] << 16) |
                                   (bytes[kRoomHeaderPointer + 1] << 8) |
                                   bytes[kRoomHeaderPointer]);
-  for (int room = 0; room < kNumDungeonRooms; ++room) {
+  const int room_count =
+      rom.is_loaded() ? ResolveRoomCount(bytes) : kNumDungeonRooms;
+  for (int room = 0; room < room_count; ++room) {
     const int64_t slot = static_cast<int64_t>(table) + room * 2;
     if (!in_range(slot, 2)) {
       continue;
     }
-    const uint32_t header = SnesToPc((bytes[kRoomHeaderPointerBank] << 16) |
-                                     (bytes[slot + 1] << 8) | bytes[slot]);
+    const uint16_t ptr_word = static_cast<uint16_t>(bytes[slot]) |
+                              (static_cast<uint16_t>(bytes[slot + 1]) << 8);
+    if (room >= kNumDungeonRooms && ptr_word < 0x8000u) {
+      continue;
+    }
+    const uint32_t header =
+        SnesToPc((bytes[kRoomHeaderPointerBank] << 16) | ptr_word);
     // LoadRoomHeaderFromRom requires 14 readable header bytes.
     if (!in_range(header, 14)) {
       continue;
@@ -383,13 +391,15 @@ absl::StatusOr<RoomsetUsageReport> DescribeRoomsetUsage(
   RoomsetUsageReport report;
   report.uses_live_overworld =
       live_overworld != nullptr && live_overworld->is_loaded();
+  const int room_count =
+      rom.is_loaded() ? ResolveRoomCount(rom.vector()) : kNumDungeonRooms;
   std::map<int, RoomGfxInfo> scanned_rooms;
   for (const auto& [id, info] : rooms) {
-    if (id >= 0 && id < kNumDungeonRooms) {
+    if (id >= 0 && id < room_count) {
       scanned_rooms.emplace(id, info);
     }
   }
-  report.unscanned_rooms = kNumDungeonRooms - scanned_rooms.size();
+  report.unscanned_rooms = room_count - scanned_rooms.size();
 
   std::map<int, OverworldAreaGfxInfo> scanned_areas;
   std::map<int, OverworldRoomsetSource> sources;
@@ -465,9 +475,11 @@ absl::StatusOr<MainGroupUsageReport> DescribeMainGroupUsage(
   report.slot7_bottom_half_only = slot == 7;
   report.uses_live_overworld =
       live_overworld != nullptr && live_overworld->is_loaded();
+  const int room_count =
+      rom.is_loaded() ? ResolveRoomCount(rom.vector()) : kNumDungeonRooms;
   int scanned_rooms = 0;
   for (const auto& [id, info] : rooms) {
-    if (id < 0 || id >= kNumDungeonRooms) {
+    if (id < 0 || id >= room_count) {
       continue;
     }
     ++scanned_rooms;
@@ -501,7 +513,7 @@ absl::StatusOr<MainGroupUsageReport> DescribeMainGroupUsage(
         break;
     }
   }
-  report.unscanned_rooms = kNumDungeonRooms - scanned_rooms;
+  report.unscanned_rooms = room_count - scanned_rooms;
 
   const bool can_scan_rom =
       rom.size() >=

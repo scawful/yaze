@@ -156,11 +156,13 @@ OracleRomSafetyPreflightResult RunOracleRomSafetyPreflight(
     }
   }
 
+  const int room_count = ResolveRoomCount(rom->vector());
+
   if (options.validate_custom_collision_maps &&
       HasCustomCollisionWriteSupport(rom_size)) {
     const int max_errors = std::max(1, options.max_collision_errors);
     int collision_errors = 0;
-    for (int room_id = 0; room_id < kNumberOfRooms; ++room_id) {
+    for (int room_id = 0; room_id < room_count; ++room_id) {
       auto map_or = LoadCustomCollisionMap(rom, room_id);
       if (map_or.ok()) {
         continue;
@@ -191,11 +193,11 @@ OracleRomSafetyPreflightResult RunOracleRomSafetyPreflight(
   if (!options.room_ids_requiring_custom_collision.empty() &&
       HasCustomCollisionWriteSupport(rom_size)) {
     for (int room_id : options.room_ids_requiring_custom_collision) {
-      if (room_id < 0 || room_id >= kNumberOfRooms) {
+      if (room_id < 0 || room_id >= room_count) {
         AddError(&result, "ORACLE_REQUIRED_ROOM_OUT_OF_RANGE",
                  absl::StrFormat(
                      "Required room 0x%02X is out of valid range (0..0x%02X)",
-                     room_id, kNumberOfRooms - 1),
+                     room_id, room_count - 1),
                  absl::StatusCode::kInvalidArgument);
         continue;
       }

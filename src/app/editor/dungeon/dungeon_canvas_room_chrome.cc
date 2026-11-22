@@ -347,7 +347,9 @@ void DungeonCanvasViewer::DisplayObjectInfo(const gui::CanvasRuntime& rt,
 absl::Status DungeonCanvasViewer::LoadAndRenderRoomGraphics(int room_id) {
   LOG_DEBUG("[LoadAndRender]", "START room_id=%d", room_id);
 
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  const int room_count =
+      rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
+  if (room_id < 0 || room_id >= room_count) {
     LOG_DEBUG("[LoadAndRender]", "ERROR: Invalid room ID");
     return absl::InvalidArgumentError("Invalid room ID");
   }
@@ -439,21 +441,23 @@ void DungeonCanvasViewer::DrawRoomNavigation(int room_id) {
     return;
   }
 
-  auto room_if_valid = [](int candidate) -> std::optional<int> {
-    if (candidate < 0 || candidate >= zelda3::kNumberOfRooms) {
+  const int room_count =
+      rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
+  auto room_if_valid = [room_count](int candidate) -> std::optional<int> {
+    if (candidate < 0 || candidate >= room_count) {
       return std::nullopt;
     }
     return candidate;
   };
 
-  const auto north =
-      room_if_valid(NeighborRoomId(room_id, zelda3::DoorDirection::North));
-  const auto south =
-      room_if_valid(NeighborRoomId(room_id, zelda3::DoorDirection::South));
-  const auto west =
-      room_if_valid(NeighborRoomId(room_id, zelda3::DoorDirection::West));
-  const auto east =
-      room_if_valid(NeighborRoomId(room_id, zelda3::DoorDirection::East));
+  const auto north = room_if_valid(
+      NeighborRoomId(room_id, zelda3::DoorDirection::North, room_count));
+  const auto south = room_if_valid(
+      NeighborRoomId(room_id, zelda3::DoorDirection::South, room_count));
+  const auto west = room_if_valid(
+      NeighborRoomId(room_id, zelda3::DoorDirection::West, room_count));
+  const auto east = room_if_valid(
+      NeighborRoomId(room_id, zelda3::DoorDirection::East, room_count));
 
   auto make_tooltip = [&](const std::optional<int>& target,
                           const char* direction) -> std::string {

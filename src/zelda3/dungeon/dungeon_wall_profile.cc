@@ -135,7 +135,11 @@ ResolvedWallProfile::ResolvedWallProfile(std::optional<std::string> profile_id,
     : profile_id_(std::move(profile_id)), patterns_(std::move(patterns)) {}
 
 absl::StatusOr<std::shared_ptr<const DungeonWallProfileCollection>>
-ParseDungeonWallProfiles(absl::string_view source) {
+ParseDungeonWallProfiles(absl::string_view source, int max_room_count) {
+  if (max_room_count < 1 || max_room_count > kMaxExpandedDungeonRooms) {
+    return absl::InvalidArgumentError(
+        "Wall profile room limit is out of range");
+  }
   if (source.size() > kWallProfileMaxSourceBytes) {
     return absl::ResourceExhaustedError("Wall profile source exceeds 1 MiB");
   }
@@ -275,7 +279,9 @@ ParseDungeonWallProfiles(absl::string_view source) {
                          {"room", "profile"}, "binding");
     if (!status.ok())
       return status;
-    auto room = ReadUnsigned(item["room"], 0x127, "binding.room");
+    auto room =
+        ReadUnsigned(item["room"], static_cast<uint64_t>(max_room_count - 1),
+                     "binding.room");
     if (!room.ok())
       return room.status();
     auto profile = ReadIdentifier(item["profile"], "binding.profile");
@@ -321,7 +327,7 @@ ParseDungeonWallProfiles(absl::string_view source) {
 }
 
 absl::StatusOr<std::shared_ptr<const DungeonWallProfileCollection>>
-LoadDungeonWallProfiles(const std::string& path) {
+LoadDungeonWallProfiles(const std::string& path, int max_room_count) {
   std::error_code error;
   const bool exists = std::filesystem::exists(path, error);
   if (error) {
@@ -346,7 +352,7 @@ LoadDungeonWallProfiles(const std::string& path) {
   source.resize(static_cast<size_t>(input.gcount()));
   if (input.bad())
     return absl::DataLossError("Cannot read wall profile source: " + path);
-  auto parsed = ParseDungeonWallProfiles(source);
+  auto parsed = ParseDungeonWallProfiles(source, max_room_count);
   if (!parsed.ok())
     return parsed.status();
   const auto canonical = std::filesystem::canonical(path, error);
@@ -360,8 +366,10 @@ LoadDungeonWallProfiles(const std::string& path) {
 
 absl::StatusOr<ResolvedWallProfile> ResolveWallProfile(
     const DungeonWallProfileCollection& collection,
-    const WallProfileContext& context, const DungeonTilePatterns& legacy) {
-  if (context.room < 0 || context.room > 0x127 ||
+    const WallProfileContext& context, const DungeonTilePatterns& legacy,
+    int max_room_count) {
+  if (max_room_count < 1 || max_room_count > kMaxExpandedDungeonRooms ||
+      context.room < 0 || context.room >= max_room_count ||
       (context.world && (*context.world < 0 || *context.world > 1)) ||
       (context.entrance &&
        (*context.entrance < 0 || *context.entrance > 0xFF))) {

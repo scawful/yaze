@@ -14,7 +14,7 @@ namespace yaze::editor {
 
 std::optional<std::pair<int, int>> MinecartLocalPosition(
     const MinecartTrack& track) {
-  if (track.room_id < 0 || track.room_id >= zelda3::kNumberOfRooms)
+  if (track.room_id < 0 || track.room_id >= zelda3::kMaxExpandedDungeonRooms)
     return {};
   const int x = track.start_x - (track.room_id & 15) * 512;
   const int y = track.start_y - (track.room_id >> 4) * 512;

@@ -420,8 +420,10 @@ DoorInteractionHandler::BuildPairBadgeOverlay(const zelda3::Room::Door& door,
   const bool ordinary = door.type == zelda3::DoorType::NormalDoor ||
                         door.type == zelda3::DoorType::NormalDoorLower;
   if (ordinary) {
+    const int room_count = ctx_->rooms ? static_cast<int>(ctx_->rooms->size())
+                                       : zelda3::kNumberOfRooms;
     const auto target =
-        DungeonConnectionTargetRoom(ctx_->current_room_id, door);
+        DungeonConnectionTargetRoom(ctx_->current_room_id, door, room_count);
     if (!target.ok()) {
       return std::nullopt;
     }
@@ -465,8 +467,10 @@ DoorInteractionHandler::BuildPairBadgeOverlay(const zelda3::Room::Door& door,
         }
       }
     }
-  } else if (const int neighbor =
-                 NeighborRoomId(ctx_->current_room_id, door.direction);
+  } else if (const int neighbor = NeighborRoomId(
+                 ctx_->current_room_id, door.direction,
+                 ctx_->rooms ? static_cast<int>(ctx_->rooms->size())
+                             : zelda3::kNumberOfRooms);
              neighbor < 0) {
     badge.label = "edge";
     badge.color = neutral_badge;

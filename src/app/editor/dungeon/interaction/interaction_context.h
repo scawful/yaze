@@ -142,10 +142,10 @@ struct InteractionContext {
    * @return Pointer to room, or nullptr if invalid
    */
   zelda3::Room* GetCurrentRoom() const {
-    if (!rooms || !dungeon_coords::IsValidRoomId(current_room_id)) {
+    if (!rooms) {
       return nullptr;
     }
-    return &(*rooms)[current_room_id];
+    return rooms->TryEnsureRoom(current_room_id);
   }
 
   /**
@@ -153,10 +153,10 @@ struct InteractionContext {
    * @return Const pointer to room, or nullptr if invalid
    */
   const zelda3::Room* GetCurrentRoomConst() const {
-    if (!rooms || !dungeon_coords::IsValidRoomId(current_room_id)) {
+    if (!rooms) {
       return nullptr;
     }
-    return &(*rooms)[current_room_id];
+    return rooms->TryEnsureRoom(current_room_id);
   }
 
   bool IsObjectVisibleForSelection(const zelda3::RoomObject& object) const {

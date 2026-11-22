@@ -158,7 +158,7 @@ ImU32 GetConnectedFloorColor(
     const gui::Theme& theme,
     const DungeonCanvasViewer::ConnectedRoomGraphData& graph, int room_id,
     float alpha) {
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  if (room_id < 0 || room_id >= static_cast<int>(graph.room_mask.size())) {
     return ImGui::GetColorU32(WithAlpha(theme.text_secondary, alpha));
   }
   const std::string& floor_label =
@@ -174,7 +174,8 @@ int CountConnectedRoomsOnFloor(
     const DungeonCanvasViewer::ConnectedRoomGraphData& graph,
     const std::string& floor_label) {
   int count = 0;
-  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+  for (int room_id = 0; room_id < static_cast<int>(graph.room_mask.size());
+       ++room_id) {
     if (!graph.room_mask[static_cast<size_t>(room_id)]) {
       continue;
     }
@@ -494,7 +495,9 @@ ConnectedCanvasOverviewActions DrawConnectedCanvasOverview(
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
     const ImVec2 mouse = ImGui::GetMousePos();
     if (map_hovered) {
-      for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+      for (int room_id = 0;
+           room_id < static_cast<int>(connected_graph.room_mask.size());
+           ++room_id) {
         if (!connected_graph.room_mask[static_cast<size_t>(room_id)]) {
           continue;
         }
@@ -540,7 +543,9 @@ ConnectedCanvasOverviewActions DrawConnectedCanvasOverview(
           1.0f);
     }
 
-    for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    for (int room_id = 0;
+         room_id < static_cast<int>(connected_graph.room_mask.size());
+         ++room_id) {
       if (!connected_graph.room_mask[static_cast<size_t>(room_id)]) {
         continue;
       }
@@ -584,7 +589,8 @@ ConnectedCanvasOverviewActions DrawConnectedCanvasOverview(
     }
 
     auto draw_room_tag = [&](int room_id, ImU32 fill_color) {
-      if (room_id < 0 || room_id >= zelda3::kNumberOfRooms ||
+      if (room_id < 0 ||
+          room_id >= static_cast<int>(connected_graph.room_mask.size()) ||
           !connected_graph.room_mask[static_cast<size_t>(room_id)]) {
         return;
       }
@@ -702,8 +708,8 @@ ConnectedCanvasOverviewActions DrawConnectedCanvasOverview(
 }  // namespace
 
 ImVec2 DungeonCanvasViewer::GetConnectedContentSize(int center_room_id) {
-  if (center_room_id < 0 || center_room_id >= zelda3::kNumberOfRooms ||
-      !rooms_) {
+  if (!rooms_ || center_room_id < 0 ||
+      center_room_id >= static_cast<int>(rooms_->size())) {
     return ImVec2(0.0f, 0.0f);
   }
   if (connected_graph_cache_start_room_id_ != center_room_id) {
@@ -720,9 +726,11 @@ float DungeonCanvasViewer::ConnectedCanvasScale() const {
 }
 
 void DungeonCanvasViewer::DrawNearbyRoomPreviews(int room_id, float height) {
+  const int room_count =
+      rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
   if (!ImGui::GetCurrentContext() || !rom_ || !rom_->is_loaded() || !rooms_ ||
-      room_id < 0 || room_id >= zelda3::kNumberOfRooms ||
-      !std::isfinite(height) || height <= 0.0f) {
+      room_id < 0 || room_id >= room_count || !std::isfinite(height) ||
+      height <= 0.0f) {
     return;
   }
 
@@ -743,7 +751,7 @@ void DungeonCanvasViewer::DrawNearbyRoomPreviews(int room_id, float height) {
   size_t count = 0;
   for (const auto& link : connected_graph_cache_.links) {
     if (link.from_room_id != room_id || link.to_room_id == room_id ||
-        link.to_room_id < 0 || link.to_room_id >= zelda3::kNumberOfRooms) {
+        link.to_room_id < 0 || link.to_room_id >= room_count) {
       continue;
     }
     if (std::any_of(neighbors.begin(), neighbors.begin() + count,
@@ -853,7 +861,9 @@ void DungeonCanvasViewer::DrawNearbyRoomPreviews(int room_id, float height) {
 }
 
 void DungeonCanvasViewer::DrawConnectedToolbarControls(int center_room_id) {
-  if (center_room_id >= 0 && center_room_id < zelda3::kNumberOfRooms && rom_ &&
+  const int room_count =
+      rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
+  if (center_room_id >= 0 && center_room_id < room_count && rom_ &&
       rom_->is_loaded() && rooms_) {
     if (connected_graph_cache_start_room_id_ != center_room_id) {
       connected_graph_cache_ = BuildConnectedRoomGraph(center_room_id);
@@ -987,7 +997,9 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
   CancelMinecartGesture();
   crumble_floor_view_.Stop();
   current_room_id_ = center_room_id;
-  if (center_room_id < 0 || center_room_id >= zelda3::kNumberOfRooms) {
+  const int room_count =
+      rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
+  if (center_room_id < 0 || center_room_id >= room_count) {
     ImGui::Text(tr("Invalid room ID: %d"), center_room_id);
     return std::nullopt;
   }
@@ -1220,7 +1232,8 @@ std::optional<int> DungeonCanvasViewer::DrawConnectedRoomMatrix(
 
   std::vector<int> visible_rooms;
   visible_rooms.reserve(static_cast<size_t>(connected_room_count));
-  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+  for (int room_id = 0; room_id < static_cast<int>(connected_rooms.size());
+       ++room_id) {
     if (!connected_rooms[static_cast<size_t>(room_id)]) {
       continue;
     }

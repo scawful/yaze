@@ -214,10 +214,12 @@ absl::StatusOr<DungeonStreamLayout> ValidateAndNormalizeLayout(
   if (rom.size() > std::numeric_limits<uint32_t>::max()) {
     return absl::OutOfRangeError("ROM is too large for PC-native layout");
   }
-  if (input.pointer_count == 0 || input.pointer_count > kNumberOfRooms) {
+  const int max_rooms = ResolveRoomCount(rom.vector());
+  if (input.pointer_count == 0 ||
+      input.pointer_count > static_cast<uint32_t>(max_rooms)) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Pointer count %u is outside supported range 1..%d",
-                        input.pointer_count, kNumberOfRooms));
+                        input.pointer_count, max_rooms));
   }
 
   DungeonStreamLayout layout = input;
@@ -284,9 +286,8 @@ absl::StatusOr<DungeonStreamLayout> ValidateAndNormalizeLayout(
 
   DungeonStreamPcRange door_pointer_range;
   if (layout.kind == DungeonStreamKind::kObject) {
-    const uint64_t door_pointer_end =
-        static_cast<uint64_t>(kDoorPointers) +
-        static_cast<uint64_t>(kNumberOfRooms) * 3u;
+    const uint64_t door_pointer_end = static_cast<uint64_t>(kDoorPointers) +
+                                      static_cast<uint64_t>(max_rooms) * 3u;
     if (door_pointer_end > rom_size) {
       return absl::OutOfRangeError(
           "Complete object door-pointer table is outside the source ROM");
@@ -493,15 +494,18 @@ absl::StatusOr<uint32_t> ParseStream(std::span<const uint8_t> bytes,
 
 absl::StatusOr<DungeonStreamRecord> ReadFixedBankRoomStream(
     const Rom& rom, int room_id, DungeonStreamKind kind) {
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
-    return absl::OutOfRangeError(
-        "Dungeon stream room is outside the room table");
-  }
   if (!rom.is_loaded()) {
     return absl::InvalidArgumentError("ROM not loaded");
   }
   if (rom.size() > std::numeric_limits<uint32_t>::max()) {
     return absl::OutOfRangeError("ROM is too large for PC-native stream reads");
+  }
+  ASSIGN_OR_RETURN(const auto room_layout,
+                   ResolveDungeonRoomLayout(rom.vector()));
+  const int max_rooms = room_layout.room_count;
+  if (room_id < 0 || room_id >= max_rooms) {
+    return absl::OutOfRangeError(
+        "Dungeon stream room is outside the room table");
   }
   DungeonStreamLayout layout;
   layout.kind = kind;
@@ -517,7 +521,9 @@ absl::StatusOr<DungeonStreamRecord> ReadFixedBankRoomStream(
         std::span<const uint8_t>(rom.data(), rom.size()));
     layout.pointer_table_pc = kRoomItemsPointers;
   }
-  const uint32_t table_end = layout.pointer_table_pc + kNumberOfRooms * 2;
+  const uint32_t primary_count =
+      kind == DungeonStreamKind::kSprite ? kNumberOfRooms : max_rooms;
+  const uint32_t table_end = layout.pointer_table_pc + primary_count * 2;
   const uint32_t table_bank_end =
       ((layout.pointer_table_pc / kLoRomBankSize) + 1) * kLoRomBankSize;
   if (table_end > rom.size() || table_end > table_bank_end) {
@@ -530,7 +536,27 @@ absl::StatusOr<DungeonStreamRecord> ReadFixedBankRoomStream(
     return absl::FailedPreconditionError(
         "Dungeon stream pointer table overlaps its live pointer source");
   }
-  ASSIGN_OR_RETURN(const uint32_t start, DecodePointer(rom, layout, room_id));
+  DungeonStreamPcRange ext_sprite_table{};
+  if (kind == DungeonStreamKind::kSprite && room_layout.is_expanded() &&
+      room_layout.extra_room_count() > 0) {
+    ext_sprite_table = {
+        room_layout.extended_sprite_pointer_pc,
+        room_layout.extended_sprite_pointer_pc +
+            static_cast<uint32_t>(room_layout.extra_room_count()) * 2u};
+  }
+  const auto decode_room_pointer =
+      [&](int target_room) -> absl::StatusOr<uint32_t> {
+    if (kind == DungeonStreamKind::kSprite && target_room >= kNumberOfRooms) {
+      DungeonStreamLayout ext_layout = layout;
+      ext_layout.pointer_table_pc = room_layout.extended_sprite_pointer_pc;
+      ext_layout.pointer_bank = static_cast<uint8_t>(
+          (room_layout.extended_sprite_pointer_snes >> 16) & 0x7Fu);
+      return DecodePointer(rom, ext_layout,
+                           static_cast<uint32_t>(target_room - kNumberOfRooms));
+    }
+    return DecodePointer(rom, layout, static_cast<uint32_t>(target_room));
+  };
+  ASSIGN_OR_RETURN(const uint32_t start, decode_room_pointer(room_id));
   uint32_t limit =
       std::min<uint32_t>(static_cast<uint32_t>(rom.size()),
                          ((start / kLoRomBankSize) + 1) * kLoRomBankSize);
@@ -544,7 +570,11 @@ absl::StatusOr<DungeonStreamRecord> ReadFixedBankRoomStream(
       start < kRoomItemsDataEnd) {
     limit = std::min(limit, static_cast<uint32_t>(kRoomItemsDataEnd));
   }
-  for (const auto& metadata : {pointer_table, pointer_source}) {
+  for (const auto& metadata :
+       {pointer_table, pointer_source, ext_sprite_table}) {
+    if (metadata.begin >= metadata.end) {
+      continue;
+    }
     if (ContainsAddress(metadata, start)) {
       return absl::FailedPreconditionError(
           "Dungeon stream pointer resolves inside pointer metadata");
@@ -554,8 +584,8 @@ absl::StatusOr<DungeonStreamRecord> ReadFixedBankRoomStream(
     }
   }
   const uint32_t storage_limit = limit;
-  for (int other = 0; other < kNumberOfRooms; ++other) {
-    const auto address = DecodePointer(rom, layout, other);
+  for (int other = 0; other < max_rooms; ++other) {
+    const auto address = decode_room_pointer(other);
     if (address.ok() && *address > start) {
       limit = std::min(limit, *address);
     }
@@ -573,7 +603,11 @@ absl::StatusOr<DungeonStreamRecord> ReadFixedBankRoomStream(
   ASSIGN_OR_RETURN(const uint32_t end, ParseStream(bytes, kind, start, limit));
   DungeonStreamRecord record;
   record.room_id = room_id;
-  record.pointer_slot_pc = layout.pointer_table_pc + room_id * 2;
+  record.pointer_slot_pc =
+      (kind == DungeonStreamKind::kSprite && room_id >= kNumberOfRooms)
+          ? (room_layout.extended_sprite_pointer_pc +
+             static_cast<uint32_t>(room_id - kNumberOfRooms) * 2u)
+          : (layout.pointer_table_pc + static_cast<uint32_t>(room_id) * 2u);
   record.data_pc = start;
   record.logical_end_pc = end;
   record.valid = true;
@@ -827,9 +861,11 @@ absl::Status ValidatePlanAgainstInventory(
             "Repack-all plans currently support only fixed-bank pot-item "
             "streams");
       }
-      if (plan.layout.pointer_count != kNumberOfRooms) {
-        return absl::InvalidArgumentError(absl::StrFormat(
-            "Pot-item repack requires exactly %d pointers", kNumberOfRooms));
+      if (plan.layout.pointer_count != kNumberOfRooms &&
+          plan.layout.pointer_count != kMaxExpandedDungeonRooms) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("Pot-item repack requires %d or %d pointers",
+                            kNumberOfRooms, kMaxExpandedDungeonRooms));
       }
       if (plan.layout.allocation_ranges.size() != 1) {
         return absl::InvalidArgumentError(
@@ -993,7 +1029,8 @@ absl::StatusOr<uint32_t> DungeonObjectDoorListOffset(
 namespace {
 absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStreamImpl(
     const Rom& rom, int room_id, bool compiled_inspection) {
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  const int max_rooms = ResolveRoomCount(rom.vector());
+  if (room_id < 0 || room_id >= max_rooms) {
     return absl::OutOfRangeError(
         "Object stream room is outside the room table");
   }
@@ -1007,7 +1044,7 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStreamImpl(
     ASSIGN_OR_RETURN(layout.pointer_table_pc, DecodePointer(rom, layout, 0));
   }
   const uint64_t table_end = static_cast<uint64_t>(layout.pointer_table_pc) +
-                             static_cast<uint64_t>(kNumberOfRooms) * 3;
+                             static_cast<uint64_t>(max_rooms) * 3;
   if (table_end > rom.size()) {
     return absl::OutOfRangeError("Object stream pointer table is truncated");
   }
@@ -1021,8 +1058,8 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStreamImpl(
                                            static_cast<uint32_t>(table_end)};
   const DungeonStreamPcRange pointer_source{kRoomObjectPointer,
                                             kRoomObjectPointer + 3};
-  const DungeonStreamPcRange door_table{kDoorPointers,
-                                        kDoorPointers + kNumberOfRooms * 3};
+  const DungeonStreamPcRange door_table{
+      kDoorPointers, kDoorPointers + static_cast<uint32_t>(max_rooms) * 3u};
   uint32_t limit =
       std::min<uint32_t>(static_cast<uint32_t>(rom.size()),
                          ((start / kLoRomBankSize) + 1) * kLoRomBankSize);
@@ -1039,7 +1076,7 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStreamImpl(
       limit = std::min(limit, table.begin);
     }
   }
-  for (int other = 0; other < kNumberOfRooms; ++other) {
+  for (int other = 0; other < max_rooms; ++other) {
     const auto address = DecodePointer(rom, layout, other);
     if (address.ok() && *address > start) {
       limit = std::min(limit, *address);
@@ -1305,9 +1342,11 @@ absl::StatusOr<DungeonStreamWritePlan> PlanDungeonStreamRepack(
     return absl::InvalidArgumentError(
         "Repack-all currently supports only fixed-bank pot-item streams");
   }
-  if (inventory.layout.pointer_count != kNumberOfRooms) {
-    return absl::InvalidArgumentError(absl::StrFormat(
-        "Pot-item repack requires exactly %d pointers", kNumberOfRooms));
+  if (inventory.layout.pointer_count != kNumberOfRooms &&
+      inventory.layout.pointer_count != kMaxExpandedDungeonRooms) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Pot-item repack requires %d or %d pointers",
+                        kNumberOfRooms, kMaxExpandedDungeonRooms));
   }
   if (inventory.layout.allocation_ranges.size() != 1) {
     return absl::InvalidArgumentError(

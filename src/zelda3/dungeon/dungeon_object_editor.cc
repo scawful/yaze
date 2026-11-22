@@ -70,7 +70,9 @@ absl::Status DungeonObjectEditor::LoadRoom(int room_id) {
     return absl::InvalidArgumentError("ROM is null");
   }
 
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  const int room_count =
+      rom_->is_loaded() ? ResolveRoomCount(rom_->vector()) : kNumberOfRooms;
+  if (room_id < 0 || room_id >= room_count) {
     return absl::InvalidArgumentError("Invalid room ID");
   }
 

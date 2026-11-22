@@ -7,6 +7,7 @@
 #include "cli/handlers/tools/diagnostic_types.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/game_data.h"
 
 namespace yaze {
@@ -18,23 +19,24 @@ namespace {
 void ValidateSpritePointerTable(Rom* rom, DiagnosticReport& report,
                                 bool verbose) {
   const auto& data = rom->vector();
+  const int room_count = zelda3::ResolveRoomCount(data);
 
-  // Check sprite pointers for all 296 rooms
+  // Check sprite pointers for all rooms
   int invalid_count = 0;
-  for (int room = 0; room < zelda3::kNumberOfRooms; ++room) {
-    uint32_t ptr_addr = zelda3::kRoomsSpritePointer + (room * 2);
-
-    if (ptr_addr + 1 >= rom->size()) {
+  for (int room = 0; room < room_count; ++room) {
+    auto slot_or = zelda3::ResolveRoomSpritePointerSlot(
+        data, zelda3::kRoomsSpritePointer, room);
+    if (!slot_or.ok()) {
       DiagnosticFinding finding;
       finding.id = "sprite_ptr_out_of_bounds";
       finding.severity = DiagnosticSeverity::kCritical;
-      finding.message = absl::StrFormat(
-          "Sprite pointer table address 0x%06X is beyond ROM size", ptr_addr);
+      finding.message = std::string(slot_or.status().message());
       finding.location = absl::StrFormat("Room %d", room);
       finding.fixable = false;
       report.AddFinding(finding);
       return;
     }
+    const uint32_t ptr_addr = slot_or->slot_pc;
 
     // Read 2-byte pointer (little endian)
     uint16_t ptr = data[ptr_addr] | (data[ptr_addr + 1] << 8);
@@ -139,9 +141,11 @@ void ValidateRoomSprites(Rom* rom, int room_id, DiagnosticReport& report,
   const auto& data = rom->vector();
 
   // Get sprite pointer for this room
-  uint32_t ptr_addr = zelda3::kRoomsSpritePointer + (room_id * 2);
-  if (ptr_addr + 1 >= rom->size())
+  auto slot_or = zelda3::ResolveRoomSpritePointerSlot(
+      data, zelda3::kRoomsSpritePointer, room_id);
+  if (!slot_or.ok())
     return;
+  const uint32_t ptr_addr = slot_or->slot_pc;
 
   uint16_t ptr = data[ptr_addr] | (data[ptr_addr + 1] << 8);
   uint32_t sprite_addr = 0x090000 + ptr;
@@ -217,11 +221,14 @@ void CheckCommonSpriteIssues(Rom* rom, DiagnosticReport& report) {
   const auto& data = rom->vector();
 
   // Check for zeroed sprite pointer table (corruption sign)
+  const int room_count = zelda3::ResolveRoomCount(data);
   int zero_pointers = 0;
-  for (int room = 0; room < zelda3::kNumberOfRooms; ++room) {
-    uint32_t ptr_addr = zelda3::kRoomsSpritePointer + (room * 2);
-    if (ptr_addr + 1 >= rom->size())
+  for (int room = 0; room < room_count; ++room) {
+    auto slot_or = zelda3::ResolveRoomSpritePointerSlot(
+        data, zelda3::kRoomsSpritePointer, room);
+    if (!slot_or.ok())
       break;
+    const uint32_t ptr_addr = slot_or->slot_pc;
 
     uint16_t ptr = data[ptr_addr] | (data[ptr_addr + 1] << 8);
     if (ptr == 0x0000) {
@@ -262,11 +269,12 @@ absl::Status SpriteDoctorCommandHandler::Execute(
   bool single_room = room_arg.ok();
   int target_room = single_room ? *room_arg : -1;
 
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+
   if (single_room) {
-    if (target_room < 0 || target_room >= zelda3::kNumberOfRooms) {
-      return absl::InvalidArgumentError(
-          absl::StrFormat("Room ID %d out of range (0-%d)", target_room,
-                          zelda3::kNumberOfRooms - 1));
+    if (target_room < 0 || target_room >= room_count) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Room ID %d out of range (0-%d)", target_room, room_count - 1));
     }
   }
 
@@ -285,7 +293,7 @@ absl::Status SpriteDoctorCommandHandler::Execute(
     ValidateRoomSprites(rom, target_room, report, total_sprites, empty_rooms);
     rooms_scanned = 1;
   } else if (scan_all) {
-    for (int room = 0; room < zelda3::kNumberOfRooms; ++room) {
+    for (int room = 0; room < room_count; ++room) {
       ValidateRoomSprites(rom, room, report, total_sprites, empty_rooms);
       rooms_scanned++;
     }
@@ -300,7 +308,7 @@ absl::Status SpriteDoctorCommandHandler::Execute(
       sample_rooms.push_back(i);
 
     for (int room : sample_rooms) {
-      if (room < zelda3::kNumberOfRooms) {
+      if (room < room_count) {
         ValidateRoomSprites(rom, room, report, total_sprites, empty_rooms);
         rooms_scanned++;
       }

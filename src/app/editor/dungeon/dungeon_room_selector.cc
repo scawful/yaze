@@ -50,9 +50,11 @@ void DungeonRoomSelector::DrawRoomBrowser(
 
 void DungeonRoomSelector::RebuildRoomFilterCache() {
   filtered_room_indices_.clear();
-  filtered_room_indices_.reserve(zelda3::kNumberOfRooms);
+  const int room_count =
+      rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
+  filtered_room_indices_.reserve(room_count);
 
-  for (int i = 0; i < zelda3::kNumberOfRooms; ++i) {
+  for (int i = 0; i < room_count; ++i) {
     std::string display_name =
         dungeon_project_labels::GetRoomLabel(project_, i);
     if (room_filter_.PassFilter(display_name.c_str()) &&
@@ -92,9 +94,11 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
   }
 
   if (show_room_id_input) {
+    const int room_count =
+        rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
     if (gui::InputHexWord("Room ID", &current_room_id_, 50.f, true)) {
-      if (current_room_id_ >= zelda3::kNumberOfRooms) {
-        current_room_id_ = static_cast<uint16_t>(zelda3::kNumberOfRooms - 1);
+      if (current_room_id_ >= room_count) {
+        current_room_id_ = static_cast<uint16_t>(room_count - 1);
       }
 
       // Publish selection changed event

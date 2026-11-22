@@ -22,6 +22,7 @@
 #include "rom/lyra_layout_descriptor.h"
 #include "rom/rom.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_object.h"
@@ -152,15 +153,17 @@ absl::StatusOr<Json> LoadDungeonObjectPlanFile(
 absl::StatusOr<DungeonRenderObjectPreview> StageDungeonRenderObjectPlan(
     const Rom& source, int room_id, const Json& plan,
     const core::HackManifest* manifest) {
-  if (!source.is_loaded() || room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  const int room_count = source.is_loaded()
+                             ? zelda3::ResolveRoomCount(source.vector())
+                             : zelda3::kNumberOfRooms;
+  if (!source.is_loaded() || room_id < 0 || room_id >= room_count) {
     return absl::InvalidArgumentError(
         "Object plan requires a loaded ROM and valid room");
   }
   RETURN_IF_ERROR(CheckKeys(plan, {"version", "room", "rom_sha256", "edits"},
                             {"object_stream_sha256"}));
   ASSIGN_OR_RETURN(const int version, Integer(plan, "version", 1));
-  ASSIGN_OR_RETURN(const int plan_room,
-                   Integer(plan, "room", zelda3::kNumberOfRooms - 1));
+  ASSIGN_OR_RETURN(const int plan_room, Integer(plan, "room", room_count - 1));
   if (version != 1 || plan_room != room_id) {
     return absl::FailedPreconditionError(
         "Object-plan version or room does not match invocation");

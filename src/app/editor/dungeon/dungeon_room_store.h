@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "rom/rom.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
 
@@ -14,12 +15,15 @@ namespace yaze::editor {
 class DungeonRoomStore {
  public:
   static constexpr size_t kRoomCount = zelda3::kNumberOfRooms;
+  static constexpr size_t kMaxRoomCount = zelda3::kMaxExpandedDungeonRooms;
 
   DungeonRoomStore() = default;
   explicit DungeonRoomStore(Rom* rom, zelda3::GameData* game_data = nullptr)
-      : rom_(rom), game_data_(game_data) {}
+      : rom_(rom),
+        game_data_(game_data),
+        active_room_count_(zelda3::ResolveRoomCount(rom)) {}
 
-  size_t size() const { return kRoomCount; }
+  size_t size() const { return active_room_count_; }
 
   zelda3::Room& operator[](size_t index) { return EnsureRoom(index); }
   const zelda3::Room& operator[](size_t index) const {
@@ -32,7 +36,7 @@ class DungeonRoomStore {
   }
 
   const zelda3::Room* TryEnsureRoom(int room_id) const {
-    if (room_id < 0 || room_id >= static_cast<int>(kRoomCount)) {
+    if (room_id < 0 || room_id >= static_cast<int>(active_room_count_)) {
       return nullptr;
     }
     return &EnsureRoom(static_cast<size_t>(room_id));
@@ -44,7 +48,7 @@ class DungeonRoomStore {
   }
 
   const zelda3::Room* GetIfMaterialized(int room_id) const {
-    if (room_id < 0 || room_id >= static_cast<int>(kRoomCount)) {
+    if (room_id < 0 || room_id >= static_cast<int>(active_room_count_)) {
       return nullptr;
     }
     return rooms_[room_id].get();
@@ -62,7 +66,15 @@ class DungeonRoomStore {
 
   void SetRom(Rom* rom) {
     rom_ = rom;
+    RefreshRoomCount();
     ForEachMaterialized([rom](int, zelda3::Room& room) { room.SetRom(rom); });
+  }
+
+  void RefreshRoomCount() {
+    active_room_count_ = static_cast<size_t>(zelda3::ResolveRoomCount(rom_));
+    for (size_t i = active_room_count_; i < kMaxRoomCount; ++i) {
+      rooms_[i].reset();
+    }
   }
 
   void SetGameData(zelda3::GameData* game_data) {
@@ -82,7 +94,7 @@ class DungeonRoomStore {
 
   template <typename Fn>
   void ForEachMaterialized(Fn&& fn) {
-    for (size_t i = 0; i < rooms_.size(); ++i) {
+    for (size_t i = 0; i < active_room_count_; ++i) {
       if (rooms_[i]) {
         fn(static_cast<int>(i), *rooms_[i]);
       }
@@ -91,7 +103,7 @@ class DungeonRoomStore {
 
   template <typename Fn>
   void ForEachMaterialized(Fn&& fn) const {
-    for (size_t i = 0; i < rooms_.size(); ++i) {
+    for (size_t i = 0; i < active_room_count_; ++i) {
       if (rooms_[i]) {
         fn(static_cast<int>(i), *rooms_[i]);
       }
@@ -133,7 +145,8 @@ class DungeonRoomStore {
 
   Rom* rom_ = nullptr;
   zelda3::GameData* game_data_ = nullptr;
-  mutable std::array<std::unique_ptr<zelda3::Room>, kRoomCount> rooms_;
+  size_t active_room_count_ = kRoomCount;
+  mutable std::array<std::unique_ptr<zelda3::Room>, kMaxRoomCount> rooms_;
 };
 
 }  // namespace yaze::editor

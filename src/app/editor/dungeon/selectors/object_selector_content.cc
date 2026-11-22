@@ -348,7 +348,7 @@ void ObjectSelectorContent::DrawInteractionSummary(
 
   auto* rooms = object_selector_.get_rooms();
   if (rooms && current_room_id_ >= 0 &&
-      current_room_id_ < zelda3::kNumberOfRooms) {
+      current_room_id_ < static_cast<int>(rooms->size())) {
     const auto& room = (*rooms)[current_room_id_];
     size_t object_count = room.GetTileObjects().size();
     size_t sprite_count = room.GetSprites().size();

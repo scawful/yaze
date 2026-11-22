@@ -45,7 +45,10 @@ float DungeonLayerControlsWidth() {
 void DrawDungeonLayerControls(DungeonCanvasViewer& viewer, int room_id,
                               float height) {
   (void)height;
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms)
+  const int room_count = viewer.rooms()
+                             ? static_cast<int>(viewer.rooms()->size())
+                             : zelda3::kNumberOfRooms;
+  if (room_id < 0 || room_id >= room_count)
     return;
   gui::IdScope layers_scope("DungeonLayers");
   gui::AutoWidgetScope scope("Dungeon/Layers");

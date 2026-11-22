@@ -1628,6 +1628,23 @@ absl::Status SaveAllPotItems(Rom* rom, int room_count,
                              const std::function<const Room*(int)>& room_lookup,
                              const DungeonStreamLayout* repack_layout);
 
+inline absl::StatusOr<DungeonRoomLayout> ResolveDungeonRoomLayout(
+    const Rom& rom) {
+  if (!rom.is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+  return ResolveDungeonRoomLayout(rom.vector());
+}
+
+inline int ResolveRoomCount(const Rom& rom) {
+  return rom.is_loaded() ? ResolveRoomCount(rom.vector()) : kNumberOfRooms;
+}
+
+inline int ResolveRoomCount(const Rom* rom) {
+  return (rom != nullptr && rom->is_loaded()) ? ResolveRoomCount(rom->vector())
+                                              : kNumberOfRooms;
+}
+
 // RoomEffect names defined in room.cc to avoid static initialization order issues
 extern const std::string RoomEffect[8];
 

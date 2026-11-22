@@ -34,14 +34,15 @@ void CustomCollisionPanel::Draw(bool* p_open) {
   }
 
   const size_t rom_size = viewer_->rom()->vector().size();
+  const int room_count = zelda3::ResolveRoomCount(viewer_->rom()->vector());
   const int ptr_table_end =
-      zelda3::kCustomCollisionRoomPointers + (zelda3::kNumberOfRooms * 3);
+      zelda3::kCustomCollisionRoomPointers + (room_count * 3);
   const bool collision_table_present =
-      zelda3::HasCustomCollisionPointerTable(rom_size);
+      zelda3::HasCustomCollisionPointerTable(rom_size, room_count);
   const bool collision_data_region_present =
       zelda3::HasCustomCollisionDataRegion(rom_size);
   const bool collision_save_supported =
-      zelda3::HasCustomCollisionWriteSupport(rom_size);
+      collision_table_present && collision_data_region_present;
   if (!collision_table_present) {
     ImGui::TextColored(theme.agent.status_error, ICON_MD_ERROR
                        " Custom collision table missing (use an "
@@ -63,7 +64,7 @@ void CustomCollisionPanel::Draw(bool* p_open) {
 
   auto* rooms = viewer_->rooms();
   int room_id = viewer_->current_room_id();
-  if (room_id < 0 || room_id >= 296) {
+  if (room_id < 0 || room_id >= static_cast<int>(rooms->size())) {
     ImGui::TextDisabled(ICON_MD_INFO " Invalid room ID.");
     return;
   }

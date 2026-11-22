@@ -81,7 +81,7 @@ absl::Status ValidateTransferTorchSource(const Rom& rom, int room_id) {
     // Standalone end markers are tolerated by the existing table reader.
     if (segment_room == 0xFFFF)
       continue;
-    if (segment_room >= zelda3::kNumberOfRooms) {
+    if (segment_room >= zelda3::ResolveRoomCount(rom.vector())) {
       return absl::FailedPreconditionError(
           "Torch table has an invalid room ID");
     }
@@ -180,8 +180,8 @@ absl::Status DungeonEditorV2::EnsureRoomTransferLoaded(int room_id) {
     RETURN_IF_ERROR(zelda3::ReadDungeonPotItemStream(*rom_, room_id).status());
   }
   if ((!existing || !existing->AreObjectsLoaded()) &&
-      rom_->size() >=
-          zelda3::kCustomCollisionRoomPointers + zelda3::kNumberOfRooms * 3) {
+      zelda3::HasCustomCollisionPointerTable(
+          rom_->size(), zelda3::ResolveRoomCount(rom_->vector()))) {
     RETURN_IF_ERROR(zelda3::LoadCustomCollisionMap(rom_, room_id).status());
   }
   RETURN_IF_ERROR(EnsureConnectionRoomLoaded(room_id));

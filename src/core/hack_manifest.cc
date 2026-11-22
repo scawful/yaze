@@ -284,7 +284,7 @@ absl::StatusOr<uint32_t> ParseLoRomAddress(const Json& object,
 absl::StatusOr<uint32_t> ParsePointerCount(const Json& object,
                                            const std::string& path) {
   constexpr const char* kField = "pointer_count";
-  constexpr uint32_t kMaxDungeonPointerCount = 296;
+  constexpr uint32_t kMaxDungeonPointerCount = 320;
   if (!object.contains(kField)) {
     return absl::InvalidArgumentError(
         absl::StrFormat("%s.%s is required", path, kField));

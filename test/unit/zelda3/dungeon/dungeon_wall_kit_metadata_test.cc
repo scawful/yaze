@@ -852,5 +852,27 @@ TEST(DungeonWallKitMetadataTest,
   EXPECT_EQ(draw_layout_tile(), 0x010u);
 }
 
+TEST(DungeonWallKitMetadataTest, DecodesExpandedRoomCountWallProfile) {
+  SyntheticWallKitLayout layout;
+  layout.room_count = 0x140;
+  std::vector<uint8_t> bytes = BuildSyntheticWallKitRom(layout);
+  PutSnesLe(bytes, layout.room_profile() + 0x128, 1, 1);
+  PutSnesLe(bytes, layout.room_profile() + 0x13F, 1, 1);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  for (int room_id : {0x128, 0x13F}) {
+    auto profile = ReadCompiledWallProfile(rom, room_id);
+    ASSERT_TRUE(profile.ok()) << profile.status();
+    ASSERT_TRUE(profile->has_value());
+    EXPECT_EQ((*profile)->profile_id, 1);
+    EXPECT_EQ((*profile)->palette, 0x22);
+  }
+  auto oob = ReadCompiledWallProfile(rom, 0x140);
+  EXPECT_FALSE(oob.ok());
+  EXPECT_TRUE(absl::IsOutOfRange(oob.status()));
+}
+
 }  // namespace
 }  // namespace yaze::zelda3

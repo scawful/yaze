@@ -341,7 +341,9 @@ absl::Status DungeonWallKitStudioPanel::RebuildProfiles() {
 
 absl::StatusOr<std::optional<zelda3::DungeonStyleManifest::RoomAssignment>>
 DungeonWallKitStudioPanel::FindWallProfileRoomOwner(int room_id) const {
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  const int room_count =
+      rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kMaxNumberOfRooms;
+  if (room_id < 0 || room_id >= room_count) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Room ID $%03X is out of range", room_id));
   }
@@ -445,7 +447,9 @@ absl::Status DungeonWallKitStudioPanel::StageWallKit() {
   }
 
   if (stage_register_profile_ && stage_assign_current_room_) {
-    if (current_room_id_ < 0 || current_room_id_ >= zelda3::kNumberOfRooms) {
+    const int room_count =
+        rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kMaxNumberOfRooms;
+    if (current_room_id_ < 0 || current_room_id_ >= room_count) {
       const auto err = absl::FailedPreconditionError(
           "Select a valid room before creating a wall-profile room group");
       stage_status_ = std::string(err.message());
@@ -511,7 +515,12 @@ absl::Status DungeonWallKitStudioPanel::StageWallKit() {
 }
 
 const zelda3::Room* DungeonWallKitStudioPanel::LookupRoomForAudit(int room_id) {
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  const int room_count = rooms_
+                             ? static_cast<int>(rooms_->size())
+                             : (rom_ && rom_->is_loaded()
+                                    ? zelda3::ResolveRoomCount(rom_->vector())
+                                    : zelda3::kNumberOfRooms);
+  if (room_id < 0 || room_id >= room_count) {
     return nullptr;
   }
   if (rooms_ != nullptr) {
@@ -522,8 +531,8 @@ const zelda3::Room* DungeonWallKitStudioPanel::LookupRoomForAudit(int room_id) {
   if (rom_ == nullptr || !rom_->is_loaded()) {
     return nullptr;
   }
-  if (header_fallback_cache_.empty()) {
-    header_fallback_cache_.resize(zelda3::kNumberOfRooms);
+  if (static_cast<int>(header_fallback_cache_.size()) < room_count) {
+    header_fallback_cache_.resize(room_count);
   }
   if (!header_fallback_cache_[static_cast<size_t>(room_id)]) {
     header_fallback_cache_[static_cast<size_t>(room_id)] =
@@ -540,7 +549,7 @@ void DungeonWallKitStudioPanel::RefreshRoomAudits() {
   custom_collision_count_ = 0;
 
   if (rooms_ == nullptr || current_room_id_ < 0 ||
-      current_room_id_ >= zelda3::kNumberOfRooms) {
+      current_room_id_ >= static_cast<int>(rooms_->size())) {
     return;
   }
   const auto* room = rooms_->GetIfMaterialized(current_room_id_);
@@ -588,7 +597,7 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
   PollBackgroundTask();
 
   if (rooms_ == nullptr || current_room_id_ < 0 ||
-      current_room_id_ >= zelda3::kNumberOfRooms) {
+      current_room_id_ >= static_cast<int>(rooms_->size())) {
     ImGui::TextDisabled("Select a dungeon room to inspect wall-kits & stairs.");
     return;
   }

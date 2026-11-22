@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <span>
 
+#include "zelda3/dungeon/dungeon_room_layout.h"
+
 namespace yaze {
 namespace zelda3 {
 
@@ -138,7 +140,9 @@ constexpr int kDungeonSpritePointers =
     0x090000;  // Dungeon sprite pointer table
 
 // === Messages ===
-constexpr int kMessagesIdDungeon = 0x3F61D;  // Dungeon message IDs
+constexpr int kMessagesIdDungeon =
+    kLegacyMessagesIdDungeonPc;  // Dungeon message IDs
+static_assert(kMessagesIdDungeon == 0x3F61D);
 
 // === Custom Collision (ZScream expanded region) ===
 constexpr int kCustomCollisionRoomPointers = 0x128090;  // 296 rooms × 3 bytes
@@ -161,7 +165,10 @@ constexpr int kWaterFillTableEnd = kCustomCollisionDataEnd;
 constexpr int kCustomCollisionDataSoftEnd = kWaterFillTableStart;
 
 // === Room Metadata ===
-constexpr int kNumberOfRooms = 296;  // Total dungeon rooms (0x00-0x127)
+constexpr int kNumberOfRooms =
+    kLegacyDungeonRoomCount;  // Legacy dungeon rooms (0x00-0x127)
+constexpr int kMaxNumberOfRooms =
+    kMaxExpandedDungeonRooms;  // Maximum expanded rooms (0x000-0x13F)
 
 // Stair objects (special handling)
 constexpr uint16_t kStairsObjects[] = {0x139, 0x138, 0x13B, 0x12E, 0x12D};
@@ -170,10 +177,12 @@ constexpr uint16_t kStairsObjects[] = {0x139, 0x138, 0x13B, 0x12E, 0x12D};
 // These helpers centralize "does this ROM support feature X?" checks so the
 // UI and save pipeline enforce the same boundaries.
 
-constexpr bool HasCustomCollisionPointerTable(std::size_t rom_size) {
-  return static_cast<std::size_t>(kCustomCollisionRoomPointers) +
-             static_cast<std::size_t>(kNumberOfRooms * 3) <=
-         rom_size;
+constexpr bool HasCustomCollisionPointerTable(std::size_t rom_size,
+                                              int room_count = kNumberOfRooms) {
+  return room_count >= 0 &&
+         static_cast<std::size_t>(kCustomCollisionRoomPointers) +
+                 static_cast<std::size_t>(room_count) * 3u <=
+             rom_size;
 }
 
 constexpr bool HasCustomCollisionDataRegion(std::size_t rom_size) {

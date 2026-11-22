@@ -18,6 +18,7 @@
 #include "zelda3/dungeon/dimension_service.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_types.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_state.h"
 #include "zelda3/dungeon/geometry/object_geometry.h"
 #include "zelda3/dungeon/object_dimensions.h"
@@ -35,7 +36,6 @@ constexpr int kType2Start = 0x100;
 constexpr int kType2End = 0x13F;
 constexpr int kType3Start = 0xF80;
 constexpr int kType3End = 0xFFF;
-constexpr int kNumRooms = 296;
 
 struct TraceBounds {
   bool has_tiles = false;
@@ -653,11 +653,12 @@ absl::Status DungeonObjectValidateCommandHandler::Execute(
   if (size_arg.ok() && (size_arg.value() < 0 || size_arg.value() > 0x0F)) {
     return absl::InvalidArgumentError("Object size must be between 0 and 15");
   }
+  const int room_count = zelda3::ResolveRoomCount(rom);
   const bool room_mode = room_arg.ok();
   const int room_id = room_mode ? room_arg.value() : -1;
-  if (room_mode && (room_id < 0 || room_id >= kNumRooms)) {
+  if (room_mode && (room_id < 0 || room_id >= room_count)) {
     return absl::InvalidArgumentError(
-        absl::StrFormat("Room ID must be between 0 and %d", kNumRooms - 1));
+        absl::StrFormat("Room ID must be between 0 and %d", room_count - 1));
   }
   if (room_mode && (size_arg.ok() || all_sizes)) {
     return absl::InvalidArgumentError(

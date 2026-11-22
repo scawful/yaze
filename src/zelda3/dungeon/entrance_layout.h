@@ -12,6 +12,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
 
 namespace yaze::zelda3 {
@@ -47,6 +48,7 @@ struct EntranceLayout {
   // ZScream `.entranceExtra` (PC 0x7A000). Bit 0 makes Link face down on entry.
   // Zero means this layout has no extra byte.
   uint32_t extra_table = 0;
+  int regular_entrance_count = kNumRegularDungeonEntrances;
 
   uint32_t table(EntranceField field) const {
     return tables[static_cast<size_t>(field)].first;
@@ -58,16 +60,15 @@ struct EntranceLayout {
 };
 
 // Legacy rows are IDs 0x00-0x84. A validated ZScream expansion addresses
-// 0x00-0xFF; the word tables are spaced $200 bytes apart and the byte tables
-// $100, so 256 records do not overrun the next field.
+// up to 0x00-0xFF; the word tables are spaced $200 bytes apart and the byte
+// tables $100, so 256 records do not overrun the next field. Expanded room
+// metadata may specify 255 rows (0x00-0xFE) to keep 0xFF reserved.
 inline constexpr int kExpandedRegularDungeonEntrances =
     kMaxRegularDungeonEntrances;
 static_assert(kExpandedRegularDungeonEntrances == 0x100);
 
 constexpr int ActiveRegularEntranceCount(const EntranceLayout& layout) {
-  return layout.kind == EntranceLayoutKind::kZscreamExpanded
-             ? kExpandedRegularDungeonEntrances
-             : kNumRegularDungeonEntrances;
+  return layout.regular_entrance_count;
 }
 
 inline constexpr EntranceLayout kLegacyEntranceLayout{
@@ -88,7 +89,9 @@ inline constexpr EntranceLayout kLegacyEntranceLayout{
       {0x1561A, 1},
       {0x1569F, 1},
       {0x15724, 2},
-      {0x1582E, 1}}}};
+      {0x1582E, 1}}},
+    0,
+    kNumRegularDungeonEntrances};
 
 inline constexpr EntranceLayout kExpandedEntranceLayout{
     EntranceLayoutKind::kZscreamExpanded,
@@ -109,7 +112,8 @@ inline constexpr EntranceLayout kExpandedEntranceLayout{
       {0x79C00, 1},
       {0x79D00, 2},
       {0x79F00, 1}}},
-    0x7A000};
+    0x7A000,
+    kExpandedRegularDungeonEntrances};
 static_assert(kExpandedEntranceLayout.extra_table == 0x7A000);
 static_assert(kLegacyEntranceLayout.extra_table == 0);
 static_assert(ActiveRegularEntranceCount(kExpandedEntranceLayout) == 0x100);
@@ -194,6 +198,13 @@ inline absl::StatusOr<EntranceLayout> ResolveEntranceLayout(
       if (!operand_matches(pc, 0xBD, table)) {
         return invalid("secondary loader table operand does not match");
       }
+    }
+    const auto room_layout = ResolveDungeonRoomLayout(data);
+    if (!room_layout.ok()) {
+      return room_layout.status();
+    }
+    if (room_layout->is_expanded() && room_layout->regular_entrance_count > 0) {
+      layout.regular_entrance_count = room_layout->regular_entrance_count;
     }
   }
   const int entrance_count = ActiveRegularEntranceCount(layout);

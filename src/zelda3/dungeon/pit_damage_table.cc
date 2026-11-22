@@ -54,6 +54,7 @@ absl::Status PitDamageTable::LoadFromRom(Rom* rom, PitDamageTable* out) {
   }
 
   out->room_ids_ = std::move(room_ids);
+  out->max_room_count_ = ResolveRoomCount(rom_data);
   out->dirty_ = false;
   return absl::OkStatus();
 }
@@ -76,10 +77,12 @@ absl::Status PitDamageTable::SaveToRom(Rom* rom) const {
         "PitDamageTable entry count %zu does not match ROM table capacity %d",
         room_ids_.size(), expected_entries));
   }
-  std::vector<bool> seen(kNumberOfRooms, false);
+  const int max_rooms =
+      rom->is_loaded() ? ResolveRoomCount(rom_data) : max_room_count_;
+  std::vector<bool> seen(max_rooms, false);
   for (size_t index = 0; index < room_ids_.size(); ++index) {
     const uint16_t room_id = room_ids_[index];
-    if (room_id >= kNumberOfRooms) {
+    if (room_id >= max_rooms) {
       return absl::InvalidArgumentError(absl::StrFormat(
           "PitDamageTable room 0x%03X at index %zu is outside the dungeon "
           "room range",
@@ -122,7 +125,7 @@ void PitDamageTable::SetRoomIds(std::vector<uint16_t> room_ids) {
 
 absl::Status PitDamageTable::ReplaceRoomId(uint16_t old_room_id,
                                            uint16_t new_room_id) {
-  if (new_room_id >= kNumberOfRooms) {
+  if (new_room_id >= max_room_count_) {
     return absl::InvalidArgumentError(absl::StrFormat(
         "Replacement room 0x%03X is outside the dungeon room range",
         new_room_id));

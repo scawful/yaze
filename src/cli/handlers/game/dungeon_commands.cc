@@ -31,8 +31,10 @@
 #include "zelda3/dungeon/dimension_service.h"
 #include "zelda3/dungeon/dungeon_editor_system.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
+#include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/geometry/object_geometry.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/room.h"
@@ -180,17 +182,11 @@ CollectRoomHeaderWriteRanges(const Rom& rom, int room_id) {
     return absl::OutOfRangeError("Selected room header is outside the ROM");
   }
 
-  const uint64_t message_pc =
-      static_cast<uint64_t>(zelda3::kMessagesIdDungeon) +
-      static_cast<uint64_t>(room_id) * 2u;
-  if (message_pc + 2u > rom.size()) {
-    return absl::OutOfRangeError("Selected room message ID is outside the ROM");
-  }
+  ASSIGN_OR_RETURN(const uint32_t message_pc,
+                   zelda3::ResolveRoomMessageIdPc(rom.vector(), room_id));
 
   return std::vector<std::pair<uint32_t, uint32_t>>{
-      {header_pc, header_pc + 14u},
-      {static_cast<uint32_t>(message_pc),
-       static_cast<uint32_t>(message_pc + 2u)}};
+      {header_pc, header_pc + 14u}, {message_pc, message_pc + 2u}};
 }
 
 absl::Status ValidateRoomHeaderManifestConflicts(
@@ -386,8 +382,10 @@ absl::Status DungeonDescribeRoomCommandHandler::Execute(
     return absl::InvalidArgumentError("Invalid room ID format. Must be hex.");
   }
 
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
-    return absl::OutOfRangeError("Dungeon room ID must be in 0x000..0x127");
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+  if (room_id < 0 || room_id >= room_count) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Dungeon room ID must be in 0x000..0x%03X", room_count - 1));
   }
   const bool relationships = parser.HasFlag("include-relationships");
   if (relationships) {
@@ -696,9 +694,15 @@ absl::Status DungeonListChestsCommandHandler::Execute(
                                         ? absl::StrFormat("0x%02X", room_filter)
                                         : "all");
 
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+  if (has_room_filter && (room_filter < 0 || room_filter >= room_count)) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Dungeon room ID must be in 0x000..0x%03X", room_count - 1));
+  }
+
   formatter.BeginArray("rooms");
   int start_room = has_room_filter ? room_filter : 0;
-  int end_room = has_room_filter ? room_filter : zelda3::kNumberOfRooms - 1;
+  int end_room = has_room_filter ? room_filter : room_count - 1;
 
   for (int room_id = start_room; room_id <= end_room; ++room_id) {
     total_rooms++;
@@ -779,7 +783,11 @@ absl::Status DungeonGetEntranceCommandHandler::Execute(
     return WriteDungeonSpawnPointReport(rom, entrance_id, formatter, "");
   }
 
-  if (entrance_id < 0 || entrance_id >= zelda3::kNumRegularDungeonEntrances) {
+  ASSIGN_OR_RETURN(const auto entrance_layout,
+                   zelda3::ResolveEntranceLayout(rom->vector()));
+  const int entrance_count =
+      zelda3::ActiveRegularEntranceCount(entrance_layout);
+  if (entrance_id < 0 || entrance_id >= entrance_count) {
     return absl::OutOfRangeError("Regular dungeon entrance ID is out of range");
   }
   zelda3::RoomEntrance entrance(rom, static_cast<uint8_t>(entrance_id), false);
@@ -1093,7 +1101,8 @@ absl::Status DungeonSetRoomPropertyCommandHandler::Execute(
     formatter.AddField("mode", "dry-run");
   }
 
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+  if (room_id < 0 || room_id >= room_count) {
     const absl::Status room_status =
         absl::InvalidArgumentError("Invalid room ID");
     formatter.AddField("status", "error");

@@ -237,7 +237,11 @@ absl::Status ValidateDungeonRoomDocumentForInterchange(
 absl::StatusOr<DungeonRoomTransferPlan> PlanDungeonRoomTransfer(
     const zelda3::Room& target, const DungeonRoomDocument& source,
     DungeonRoomTransferOptions options) {
-  if (target.id() < 0 || target.id() >= zelda3::kNumberOfRooms ||
+  const int max_room_count =
+      (target.rom() && target.rom()->is_loaded())
+          ? zelda3::ResolveRoomCount(target.rom()->vector())
+          : zelda3::kNumberOfRooms;
+  if (target.id() < 0 || target.id() >= max_room_count ||
       (options.domains & ~kTransferAll) != 0) {
     return absl::InvalidArgumentError(
         "Invalid room transfer destination or domains");

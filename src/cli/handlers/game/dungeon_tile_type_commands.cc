@@ -11,6 +11,7 @@
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/game_tilemap_comparison.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_collision.h"
@@ -118,14 +119,15 @@ absl::Status DungeonTileTypesCommandHandler::ValidateArgs(
 absl::Status DungeonTileTypesCommandHandler::Execute(
     Rom* rom, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
-  int room_id = 0;
-  if (!util::ParseHexString(parser.GetString("room").value(), &room_id) ||
-      room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
-    return absl::InvalidArgumentError(
-        "Invalid room ID. Must be hex in range 0x000-0x127.");
-  }
   if (rom == nullptr || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
+  }
+  int room_id = 0;
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+  if (!util::ParseHexString(parser.GetString("room").value(), &room_id) ||
+      room_id < 0 || room_id >= room_count) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Invalid room ID. Must be hex in range 0x000-0x%03X.", room_count - 1));
   }
   int match_type = kPitType;
   if (const auto type = parser.GetString("type"); type.has_value()) {

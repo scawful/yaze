@@ -520,16 +520,16 @@ absl::Status WriteTrackCollision(Rom* rom, int room_id,
   if (!rom || !rom->is_loaded()) {
     return absl::InvalidArgumentError("ROM not loaded");
   }
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
-    return absl::OutOfRangeError("Room ID out of range");
-  }
-
   const auto& data = rom->vector();
   if (data.empty()) {
     return absl::FailedPreconditionError("ROM vector is empty");
   }
+  const int room_count = ResolveRoomCount(data);
+  if (room_id < 0 || room_id >= room_count) {
+    return absl::OutOfRangeError("Room ID out of range");
+  }
 
-  const int ptrs_size = kNumberOfRooms * 3;
+  const int ptrs_size = room_count * 3;
   if (kCustomCollisionRoomPointers + ptrs_size >
       static_cast<int>(data.size())) {
     return absl::FailedPreconditionError(
@@ -590,8 +590,8 @@ absl::Status WriteTrackCollision(Rom* rom, int room_id,
                static_cast<size_t>(kCustomCollisionDataSoftEnd));
   uint32_t max_used_pc = static_cast<uint32_t>(kCustomCollisionDataPosition);
   std::vector<CollisionBlob> blobs;
-  blobs.reserve(kNumberOfRooms);
-  for (int r = 0; r < kNumberOfRooms; ++r) {
+  blobs.reserve(room_count);
+  for (int r = 0; r < room_count; ++r) {
     int ptr_offset = kCustomCollisionRoomPointers + (r * 3);
     if (ptr_offset + 2 >= static_cast<int>(data.size()))
       continue;

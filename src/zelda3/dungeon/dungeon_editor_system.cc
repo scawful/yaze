@@ -22,7 +22,9 @@ absl::Status SaveSingleRoomState(Rom* rom, Room& room) {
   // preserve every other room's ROM data when saving a single room. Using the
   // full dungeon range keeps the save behavior consistent with the editor-level
   // save path and avoids truncating data for rooms after the edited one.
-  const int room_limit = kNumberOfRooms;
+  const int room_limit = (rom && rom->is_loaded())
+                             ? ResolveRoomCount(rom->vector())
+                             : kNumberOfRooms;
   auto room_lookup_const = [&room](int room_id) -> const Room* {
     return room_id == room.id() ? &room : nullptr;
   };
@@ -107,10 +109,13 @@ absl::Status DungeonEditorSystem::SaveDungeon() {
     return GetManagedRoom(room_id);
   };
 
-  RETURN_IF_ERROR(SaveAllTorches(rom_, kNumberOfRooms, room_lookup_const));
-  RETURN_IF_ERROR(SaveAllCollision(rom_, kNumberOfRooms, room_lookup_mut));
-  RETURN_IF_ERROR(SaveAllChests(rom_, kNumberOfRooms, room_lookup_const));
-  RETURN_IF_ERROR(SaveAllPotItems(rom_, kNumberOfRooms, room_lookup_const));
+  const int room_limit = (rom_ && rom_->is_loaded())
+                             ? ResolveRoomCount(rom_->vector())
+                             : kNumberOfRooms;
+  RETURN_IF_ERROR(SaveAllTorches(rom_, room_limit, room_lookup_const));
+  RETURN_IF_ERROR(SaveAllCollision(rom_, room_limit, room_lookup_mut));
+  RETURN_IF_ERROR(SaveAllChests(rom_, room_limit, room_lookup_const));
+  RETURN_IF_ERROR(SaveAllPotItems(rom_, room_limit, room_lookup_const));
 
   editor_state_.is_dirty = false;
   editor_state_.last_save_time = std::chrono::steady_clock::now();
@@ -127,7 +132,10 @@ absl::Status DungeonEditorSystem::ReloadRoom(int room_id) {
 }
 
 absl::Status DungeonEditorSystem::SetCurrentRoom(int room_id) {
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  const int room_limit = (rom_ && rom_->is_loaded())
+                             ? ResolveRoomCount(rom_->vector())
+                             : kNumberOfRooms;
+  if (room_id < 0 || room_id >= room_limit) {
     return absl::InvalidArgumentError("Invalid room ID");
   }
 
@@ -143,7 +151,10 @@ int DungeonEditorSystem::GetCurrentRoom() const {
 }
 
 absl::StatusOr<Room> DungeonEditorSystem::GetRoom(int room_id) {
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  const int room_limit = (rom_ && rom_->is_loaded())
+                             ? ResolveRoomCount(rom_->vector())
+                             : kNumberOfRooms;
+  if (room_id < 0 || room_id >= room_limit) {
     return absl::InvalidArgumentError("Invalid room ID");
   }
 
@@ -242,7 +253,10 @@ absl::Status DungeonEditorSystem::RefreshRomBackedState(Room* external_room,
   ClearHistory();
   editor_state_.is_dirty = false;
 
-  if (current_room_id < 0 || current_room_id >= kNumberOfRooms) {
+  const int room_limit = (rom_ && rom_->is_loaded())
+                             ? ResolveRoomCount(rom_->vector())
+                             : kNumberOfRooms;
+  if (current_room_id < 0 || current_room_id >= room_limit) {
     return absl::OkStatus();
   }
   editor_state_.current_room_id = current_room_id;
@@ -300,7 +314,9 @@ absl::Status DungeonEditorSystem::LoadRoomData(int room_id) {
   if (!rom_)
     return absl::InvalidArgumentError("ROM is null");
 
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  const int room_limit =
+      rom_->is_loaded() ? ResolveRoomCount(rom_->vector()) : kNumberOfRooms;
+  if (room_id < 0 || room_id >= room_limit) {
     return absl::InvalidArgumentError("Invalid room ID");
   }
 
@@ -320,7 +336,9 @@ absl::Status DungeonEditorSystem::SaveRoomData(int room_id) {
   if (!rom_)
     return absl::InvalidArgumentError("ROM is null");
 
-  if (room_id < 0 || room_id >= kNumberOfRooms) {
+  const int room_limit =
+      rom_->is_loaded() ? ResolveRoomCount(rom_->vector()) : kNumberOfRooms;
+  if (room_id < 0 || room_id >= room_limit) {
     return absl::InvalidArgumentError("Invalid room ID");
   }
 

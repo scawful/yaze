@@ -83,7 +83,9 @@ RoomMainBlocksetResolution ResolveRoomMainBlockset(
 }
 
 std::vector<RoomDefaultEntrance> ComputeRoomDefaultEntrances(Rom& rom) {
-  std::vector<RoomDefaultEntrance> result(kNumberOfRooms);
+  const int room_count =
+      rom.is_loaded() ? ResolveRoomCount(rom.vector()) : kNumberOfRooms;
+  std::vector<RoomDefaultEntrance> result(room_count);
   if (!rom.is_loaded()) {
     return result;
   }
@@ -113,7 +115,7 @@ std::vector<RoomDefaultEntrance> ComputeRoomDefaultEntrances(Rom& rom) {
 
   // 1. Direct entrances.
   for (const EntranceInfo& entrance : entrances) {
-    if (entrance.room < 0 || entrance.room >= kNumberOfRooms) {
+    if (entrance.room < 0 || entrance.room >= room_count) {
       continue;
     }
     RoomDefaultEntrance& slot = result[static_cast<size_t>(entrance.room)];
@@ -202,7 +204,7 @@ std::vector<RoomDefaultEntrance> ComputeRoomDefaultEntrances(Rom& rom) {
   bool changed = true;
   while (changed) {
     changed = false;
-    for (int room = 0; room < kNumberOfRooms; ++room) {
+    for (int room = 0; room < room_count; ++room) {
       if (result[static_cast<size_t>(room)].source !=
           RoomEntranceSource::kNone) {
         continue;
@@ -210,7 +212,7 @@ std::vector<RoomDefaultEntrance> ComputeRoomDefaultEntrances(Rom& rom) {
       for (int neighbour : {room - 1, room + 1, room - 16, room + 16}) {
         const bool adjacent = neighbour / 16 == room / 16 ||
                               neighbour == room - 16 || neighbour == room + 16;
-        if (neighbour < 0 || neighbour >= kNumberOfRooms || !adjacent) {
+        if (neighbour < 0 || neighbour >= room_count || !adjacent) {
           continue;
         }
         const RoomDefaultEntrance& from =

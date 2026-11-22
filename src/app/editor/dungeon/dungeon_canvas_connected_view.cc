@@ -172,13 +172,15 @@ DungeonConnectedRoomLinkDiagnostics CollectDungeonConnectedRoomLinkDiagnostics(
   DungeonConnectedRoomLinkDiagnostics result;
 
   const auto& doors = room.GetDoors();
+  const int active_room_count = zelda3::ResolveRoomCount(room.rom());
   for (size_t door_index = 0; door_index < doors.size(); ++door_index) {
     const auto& door = doors[door_index];
     if (!zelda3::IsRoomConnectionDoorType(door.type)) {
       continue;
     }
 
-    const int neighbor = NeighborRoomId(room_id, door.direction);
+    const int neighbor =
+        NeighborRoomId(room_id, door.direction, active_room_count);
     if (neighbor < 0) {
       continue;
     }
@@ -229,8 +231,7 @@ DungeonConnectedRoomLinkDiagnostics CollectDungeonConnectedRoomLinkDiagnostics(
     // $A0 and keeps $A1, so $119 slot $1D leads to $11D; zero is not a
     // sentinel for a consumed slot.
     const int stair_room = room.staircase_destination_room(slot);
-    const bool header_valid =
-        stair_room >= 0 && stair_room < zelda3::kNumberOfRooms;
+    const bool header_valid = stair_room >= 0 && stair_room < active_room_count;
     if (slot_consumed[slot]) {
       if (header_valid) {
         DungeonConnectedRoomLink link;
@@ -392,7 +393,7 @@ std::string FormatDungeonStaircaseIssueDescription(
 zelda3::Room* DungeonCanvasViewer::EnsureRoomLoadedForConnectedView(
     int room_id) {
   if (!rooms_ || !rom_ || !rom_->is_loaded() || room_id < 0 ||
-      room_id >= zelda3::kNumberOfRooms) {
+      room_id >= static_cast<int>(rooms_->size())) {
     return nullptr;
   }
 
@@ -428,7 +429,9 @@ bool DungeonCanvasViewer::RoomHasNonExitDoorInDirection(
 DungeonCanvasViewer::ConnectedRoomGraphData
 DungeonCanvasViewer::BuildConnectedRoomGraph(int start_room_id) {
   ConnectedRoomGraphData graph;
-  if (start_room_id < 0 || start_room_id >= zelda3::kNumberOfRooms) {
+  const int active_room_count =
+      rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
+  if (start_room_id < 0 || start_room_id >= active_room_count) {
     return graph;
   }
 
@@ -448,7 +451,7 @@ DungeonCanvasViewer::BuildConnectedRoomGraph(int start_room_id) {
           dungeon_project_labels::FindDungeonForRoom(project_, start_room_id)) {
     graph.dungeon_scope_active = true;
     for (const auto& dungeon_room : dungeon->rooms) {
-      if (dungeon_room.id < 0 || dungeon_room.id >= zelda3::kNumberOfRooms) {
+      if (dungeon_room.id < 0 || dungeon_room.id >= active_room_count) {
         continue;
       }
       scoped_room_ids.insert(dungeon_room.id);
@@ -517,7 +520,8 @@ DungeonCanvasViewer::BuildConnectedRoomGraph(int start_room_id) {
 
   auto place_room = [&](int room_id, std::pair<int, int> desired_placement,
                         bool connected_to_start) {
-    if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+    if (room_id < 0 || room_id >= active_room_count ||
+        room_id >= static_cast<int>(graph.room_mask.size())) {
       return;
     }
     const size_t index = static_cast<size_t>(room_id);
@@ -583,7 +587,7 @@ DungeonCanvasViewer::BuildConnectedRoomGraph(int start_room_id) {
     const auto& outgoing_links = outgoing_diagnostics.links;
 
     for (const auto& link : outgoing_links) {
-      if (link.to_room_id < 0 || link.to_room_id >= zelda3::kNumberOfRooms) {
+      if (link.to_room_id < 0 || link.to_room_id >= active_room_count) {
         continue;
       }
 

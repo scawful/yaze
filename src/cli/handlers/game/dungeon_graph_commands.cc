@@ -134,10 +134,11 @@ absl::StatusOr<zelda3::DungeonEntranceTarget> EntranceStart(Rom* rom,
     return absl::OutOfRangeError(absl::StrFormat(
         "Entrance 0x%02X table entry is outside the ROM.", entrance_id));
   }
-  if (!zelda3::IsDungeonRoomId(target->room_id)) {
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
+  if (!zelda3::IsDungeonRoomId(*rom, target->room_id)) {
     return absl::FailedPreconditionError(absl::StrFormat(
-        "Entrance 0x%02X points at room 0x%04X, outside 0x000-0x127.",
-        entrance_id, target->room_id));
+        "Entrance 0x%02X points at room 0x%04X, outside 0x000-0x%03X.",
+        entrance_id, target->room_id, room_count - 1));
   }
   return *target;
 }
@@ -165,6 +166,7 @@ absl::Status DungeonGraphCommandHandler::Execute(
   auto room_id_opt = parser.GetString("room");
   auto dungeon_id_opt = parser.GetString("dungeon");
 
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
   int room_filter = -1;
   int dungeon_filter = -1;
   if (room_id_opt.has_value()) {
@@ -172,9 +174,10 @@ absl::Status DungeonGraphCommandHandler::Execute(
       return absl::InvalidArgumentError(
           "Invalid room ID format. Must be hex (e.g., 0x07).");
     }
-    if (!zelda3::IsDungeonRoomId(room_filter)) {
-      return absl::InvalidArgumentError(absl::StrFormat(
-          "Room ID 0x%X out of range (0x000-0x127).", room_filter));
+    if (!zelda3::IsDungeonRoomId(*rom, room_filter)) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Room ID 0x%X out of range (0x000-0x%03X).",
+                          room_filter, room_count - 1));
     }
   }
   if (dungeon_id_opt.has_value()) {
@@ -194,7 +197,7 @@ absl::Status DungeonGraphCommandHandler::Execute(
   // --dungeon: rooms the census assigns to that dungeon ID (entrances from
   // the table the game reads, flooded over the same links), not only rooms an
   // entrance leads into directly.
-  std::vector<int> room_dungeon(zelda3::kDungeonRoomCount, -1);
+  std::vector<int> room_dungeon(room_count, -1);
   if (dungeon_filter >= 0) {
     zelda3::RoomCensusOptions options;
     options.manifest = has_project ? &manifest : nullptr;
@@ -225,8 +228,7 @@ absl::Status DungeonGraphCommandHandler::Execute(
   std::set<int> rooms_with_edges;
 
   const int start_room = (room_filter >= 0) ? room_filter : 0;
-  const int end_room =
-      (room_filter >= 0) ? room_filter : zelda3::kDungeonRoomCount - 1;
+  const int end_room = (room_filter >= 0) ? room_filter : room_count - 1;
   for (int room_id = start_room; room_id <= end_room; ++room_id) {
     if (dungeon_filter >= 0 && room_dungeon[room_id] != dungeon_filter) {
       continue;
@@ -243,7 +245,8 @@ absl::Status DungeonGraphCommandHandler::Execute(
     }
     node.holewarp =
         zelda3::ResolveHeaderDestinationRoom(room_id, facts->holewarp_byte);
-    for (auto& link : zelda3::CollectRoomLinks(room_id, lookup, *warp_tags)) {
+    for (auto& link :
+         zelda3::CollectRoomLinks(room_id, lookup, *warp_tags, room_count)) {
       if (!UsesHeaderByte(link)) {
         continue;
       }

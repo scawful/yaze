@@ -14,9 +14,8 @@ namespace yaze::editor {
 namespace {
 
 constexpr int kRoomMatrixCols = 16;
-constexpr int kRoomMatrixRows = 19;
-std::optional<int> RoomIfValid(int candidate) {
-  if (candidate < 0 || candidate >= zelda3::kNumberOfRooms) {
+std::optional<int> RoomIfValid(int candidate, int room_count) {
+  if (candidate < 0 || candidate >= room_count) {
     return std::nullopt;
   }
   return candidate;
@@ -59,26 +58,29 @@ bool ArrowButtonWithTooltip(const char* id, ImGuiDir dir,
 }  // namespace
 
 DungeonRoomNavWidget::Neighbors DungeonRoomNavWidget::GetNeighbors(
-    int room_id) {
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+    int room_id, int room_count) {
+  if (room_id < 0 || room_id >= room_count) {
     return {};
   }
 
   const int col = room_id % kRoomMatrixCols;
   const int row = room_id / kRoomMatrixCols;
+  const int rows = (room_count + kRoomMatrixCols - 1) / kRoomMatrixCols;
 
-  // Note: the matrix has empty slots in the final row; RoomIfValid handles it.
+  // Note: the matrix may have empty slots in the final row; RoomIfValid handles it.
   Neighbors out;
-  out.west = RoomIfValid(col > 0 ? room_id - 1 : -1);
-  out.east = RoomIfValid(col < (kRoomMatrixCols - 1) ? room_id + 1 : -1);
-  out.north = RoomIfValid(row > 0 ? room_id - kRoomMatrixCols : -1);
-  out.south =
-      RoomIfValid(row < (kRoomMatrixRows - 1) ? room_id + kRoomMatrixCols : -1);
+  out.west = RoomIfValid(col > 0 ? room_id - 1 : -1, room_count);
+  out.east =
+      RoomIfValid(col < (kRoomMatrixCols - 1) ? room_id + 1 : -1, room_count);
+  out.north = RoomIfValid(row > 0 ? room_id - kRoomMatrixCols : -1, room_count);
+  out.south = RoomIfValid(row < (rows - 1) ? room_id + kRoomMatrixCols : -1,
+                          room_count);
   return out;
 }
 
 bool DungeonRoomNavWidget::Draw(const char* id, int room_id,
-                                const std::function<void(int)>& on_navigate) {
+                                const std::function<void(int)>& on_navigate,
+                                int room_count) {
   gui::IdScope nav_scope(id);
 
   char room_text[9];
@@ -90,7 +92,8 @@ bool DungeonRoomNavWidget::Draw(const char* id, int room_id,
                        ImGuiInputTextFlags_CharsHexadecimal |
                            ImGuiInputTextFlags_EnterReturnsTrue);
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Room ID (hexadecimal, 000-127). Press Enter to open.");
+    ImGui::SetTooltip("Room ID (hexadecimal, 000-%03X). Press Enter to open.",
+                      room_count - 1);
   }
   bool navigated = false;
   if (submitted && on_navigate) {
@@ -99,14 +102,14 @@ bool DungeonRoomNavWidget::Draw(const char* id, int room_id,
         room_text, room_text + std::strlen(room_text), requested_room, 16);
     if (parsed.ec == std::errc{} &&
         parsed.ptr == room_text + std::strlen(room_text) &&
-        requested_room != room_id && RoomIfValid(requested_room)) {
+        requested_room != room_id && RoomIfValid(requested_room, room_count)) {
       on_navigate(requested_room);
       navigated = true;
     }
   }
   ImGui::SameLine();
 
-  const Neighbors n = GetNeighbors(room_id);
+  const Neighbors n = GetNeighbors(room_id, room_count);
   const std::string tip_w = MakeTooltip(n.west, "West");
   const std::string tip_n = MakeTooltip(n.north, "North");
   const std::string tip_s = MakeTooltip(n.south, "South");

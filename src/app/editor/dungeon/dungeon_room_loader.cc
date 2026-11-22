@@ -16,6 +16,7 @@
 #include "app/gfx/types/snes_palette.h"
 #include "util/log.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 
 namespace yaze::editor {
@@ -24,7 +25,8 @@ absl::Status DungeonRoomLoader::LoadRoom(int room_id, zelda3::Room& room) {
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
-  if (room_id < 0 || room_id >= 0x128) {
+  const int room_count = zelda3::ResolveRoomCount(rom_->vector());
+  if (room_id < 0 || room_id >= room_count) {
     return absl::InvalidArgumentError("Invalid room ID");
   }
 
@@ -51,7 +53,7 @@ absl::Status DungeonRoomLoader::LoadAllRooms(DungeonRoomStore& rooms) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
 
-  constexpr int kTotalRooms = 0x100 + 40;  // 296 rooms
+  const int kTotalRooms = static_cast<int>(rooms.size());
 
   // Data structures for collecting results
   std::vector<std::pair<int, zelda3::RoomSize>> room_size_results;

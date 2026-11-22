@@ -6,6 +6,7 @@
 #include "core/project.h"
 #include "util/hex.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
 #include "zelda3/graphics/resolved_graphics_context.h"
@@ -72,7 +73,9 @@ absl::Status GraphicsContextCommandHandler::Execute(
     RETURN_IF_ERROR(map.LoadPalette());
     context = zelda3::DescribeOverworldGraphicsContext(map, identity);
   } else {
-    ASSIGN_OR_RETURN(const int room_id, ParseId(parser, "room", 0x128));
+    ASSIGN_OR_RETURN(
+        const int room_id,
+        ParseId(parser, "room", zelda3::ResolveRoomCount(rom->vector())));
     zelda3::Room room = zelda3::LoadRoomFromRom(rom, room_id);
     room.SetGameData(&data);
     room.LoadRoomGraphics();

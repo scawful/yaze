@@ -544,10 +544,9 @@ class DungeonEntrancesPanel : public WindowContent {
     int active_entrances = zelda3::kNumRegularDungeonEntrances;
     if (entrances_ != nullptr) {
       const auto& sample = (*entrances_)[kNumSpawnPoints];
-      if (sample.loaded_layout_kind().has_value() &&
-          *sample.loaded_layout_kind() ==
-              zelda3::EntranceLayoutKind::kZscreamExpanded) {
-        active_entrances = zelda3::kMaxRegularDungeonEntrances;
+      if (sample.load_status().ok() &&
+          sample.loaded_layout_kind().has_value()) {
+        active_entrances = sample.loaded_regular_entrance_count();
       }
     }
     const int kTotalEntries = kNumSpawnPoints + active_entrances;

@@ -9,7 +9,9 @@
 #include "absl/strings/str_format.h"
 #include "cli/util/hex_util.h"
 #include "rom/rom.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
+#include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_links.h"
@@ -29,7 +31,6 @@ constexpr int kDungeonsStartRooms = 0x7939;  // Start room per dungeon
 constexpr int kDungeonsEndRooms = 0x792D;    // End room per dungeon (unused)
 constexpr int kDungeonsBossRooms = 0x10954;  // Boss room per dungeon
 constexpr int kNumberOfDungeons = 14;        // Vanilla dungeons
-constexpr int kNumberOfEntrances = zelda3::kNumRegularDungeonEntrances;
 
 // Dungeon names (vanilla + common custom slots)
 const std::vector<std::string> kDungeonNames = {
@@ -125,8 +126,12 @@ absl::Status DungeonGroupCommandHandler::Execute(
   }
 
   // Scan entrances to find room->dungeon mappings
+  ASSIGN_OR_RETURN(const auto entrance_layout,
+                   zelda3::ResolveEntranceLayout(rom->vector()));
+  const int entrance_count =
+      zelda3::ActiveRegularEntranceCount(entrance_layout);
   std::map<int, int> room_to_dungeon;
-  for (int entrance_id = 0; entrance_id < kNumberOfEntrances; ++entrance_id) {
+  for (int entrance_id = 0; entrance_id < entrance_count; ++entrance_id) {
     zelda3::RoomEntrance entrance(rom, static_cast<uint8_t>(entrance_id),
                                   false);
     RETURN_IF_ERROR(entrance.load_status());
@@ -170,8 +175,9 @@ absl::Status DungeonGroupCommandHandler::Execute(
   }
 
   // Find rooms not assigned to any dungeon
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
   std::set<int> unassigned_rooms;
-  for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+  for (int room_id = 0; room_id < room_count; ++room_id) {
     if (room_to_dungeon.find(room_id) == room_to_dungeon.end()) {
       unassigned_rooms.insert(room_id);
     }

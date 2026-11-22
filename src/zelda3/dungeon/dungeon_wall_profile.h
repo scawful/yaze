@@ -10,6 +10,7 @@
 
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 
@@ -83,9 +84,9 @@ class DungeonWallProfileCollection {
 
  private:
   friend absl::StatusOr<std::shared_ptr<const DungeonWallProfileCollection>>
-  ParseDungeonWallProfiles(absl::string_view source);
+  ParseDungeonWallProfiles(absl::string_view source, int max_room_count);
   friend absl::StatusOr<std::shared_ptr<const DungeonWallProfileCollection>>
-  LoadDungeonWallProfiles(const std::string& path);
+  LoadDungeonWallProfiles(const std::string& path, int max_room_count);
 
   DungeonWallProfileCollection(std::vector<DungeonWallProfile> profiles,
                                std::vector<DungeonWallProfileBinding> bindings,
@@ -108,7 +109,8 @@ class ResolvedWallProfile {
  private:
   friend absl::StatusOr<ResolvedWallProfile> ResolveWallProfile(
       const DungeonWallProfileCollection& collection,
-      const WallProfileContext& context, const DungeonTilePatterns& legacy);
+      const WallProfileContext& context, const DungeonTilePatterns& legacy,
+      int max_room_count);
 
   ResolvedWallProfile(std::optional<std::string> profile_id,
                       DungeonTilePatterns patterns);
@@ -121,9 +123,11 @@ class ResolvedWallProfile {
 // invalid identifiers, overlapping profile spans and resource excesses reject
 // the whole source. All addresses are aligned headerless bank-00 pattern PCs.
 absl::StatusOr<std::shared_ptr<const DungeonWallProfileCollection>>
-ParseDungeonWallProfiles(absl::string_view source);
+ParseDungeonWallProfiles(absl::string_view source,
+                         int max_room_count = kLegacyDungeonRoomCount);
 absl::StatusOr<std::shared_ptr<const DungeonWallProfileCollection>>
-LoadDungeonWallProfiles(const std::string& path);
+LoadDungeonWallProfiles(const std::string& path,
+                        int max_room_count = kLegacyDungeonRoomCount);
 
 // Chooses the matching binding with the most optional constraints. Equal-best
 // matches are an error, even if they name the same profile. Equal-rank
@@ -131,7 +135,8 @@ LoadDungeonWallProfiles(const std::string& path);
 // legacy snapshot exactly.
 absl::StatusOr<ResolvedWallProfile> ResolveWallProfile(
     const DungeonWallProfileCollection& collection,
-    const WallProfileContext& context, const DungeonTilePatterns& legacy);
+    const WallProfileContext& context, const DungeonTilePatterns& legacy,
+    int max_room_count = kLegacyDungeonRoomCount);
 
 }  // namespace yaze::zelda3
 

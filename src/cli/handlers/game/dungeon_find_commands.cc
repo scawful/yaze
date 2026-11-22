@@ -384,7 +384,8 @@ absl::Status DungeonFindCommandHandler::ValidateArgs(
     return filter.status();
   }
   if (parser.GetString("room").has_value()) {
-    auto room = ParseHexArg(parser, "room", zelda3::kNumberOfRooms - 1);
+    auto room =
+        ParseHexArg(parser, "room", zelda3::kMaxExpandedDungeonRooms - 1);
     if (!room.ok())
       return room.status();
   }
@@ -402,10 +403,11 @@ absl::Status DungeonFindCommandHandler::Execute(
   const DungeonFindFilter filter = *filter_or;
   RETURN_IF_ERROR(ValidateDungeonFindFilter(filter));
 
+  const int room_count = zelda3::ResolveRoomCount(rom->vector());
   int start_room = 0;
-  int end_room = zelda3::kNumberOfRooms - 1;
+  int end_room = room_count - 1;
   if (parser.GetString("room").has_value()) {
-    auto room = ParseHexArg(parser, "room", zelda3::kNumberOfRooms - 1);
+    auto room = ParseHexArg(parser, "room", room_count - 1);
     if (!room.ok())
       return room.status();
     start_room = end_room = *room;

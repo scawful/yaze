@@ -13,6 +13,7 @@
 #include "gtest/gtest.h"
 #include "imgui/imgui_internal.h"
 #include "rom/snes.h"
+#include "test_utils/expanded_entrance_fixture.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/game_data.h"
 
@@ -401,6 +402,35 @@ TEST(RoomMatrixPreviewIsolationTest,
   EXPECT_FALSE(RoomMatrixContentTestPeer::HasComposite(matrix));
   rooms.SetRom(&rom);
   gfx::Arena::Get().ClearTextureQueue();
+}
+
+TEST_F(RoomMatrixFixedPreviewTest,
+       RoomStoreTracksExpandedRoomCountAndMatrixRenders320Rooms) {
+  std::vector<uint8_t> legacy_bytes(0x200000, 0);
+  Rom legacy_rom;
+  ASSERT_TRUE(legacy_rom.LoadFromData(legacy_bytes).ok());
+
+  DungeonRoomStore store(&legacy_rom, nullptr);
+  EXPECT_EQ(store.size(), 296u);
+  EXPECT_NE(store.TryEnsureRoom(0x127), nullptr);
+  EXPECT_EQ(store.TryEnsureRoom(0x128), nullptr);
+
+  std::vector<uint8_t> expanded_bytes(0x200000, 0);
+  yaze::test::InstallExpandedEntranceLoader(expanded_bytes);
+  yaze::test::InstallExpandedRoomMetadata(expanded_bytes, 320, 0x0009EABC,
+                                          0x000FFEA0, 255);
+  Rom expanded_rom;
+  ASSERT_TRUE(expanded_rom.LoadFromData(expanded_bytes).ok());
+
+  store.SetRom(&expanded_rom);
+  EXPECT_EQ(store.size(), 320u);
+  EXPECT_NE(store.TryEnsureRoom(0x128), nullptr);
+  EXPECT_NE(store.TryEnsureRoom(0x13F), nullptr);
+  EXPECT_EQ(store.TryEnsureRoom(0x140), nullptr);
+
+  store.SetRom(&legacy_rom);
+  EXPECT_EQ(store.size(), 296u);
+  EXPECT_EQ(store.TryEnsureRoom(0x128), nullptr);
 }
 
 }  // namespace

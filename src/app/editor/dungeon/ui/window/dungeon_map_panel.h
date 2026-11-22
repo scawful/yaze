@@ -275,7 +275,9 @@ class DungeonMapPanel : public WindowContent {
       ImVec2 room_max(room_min.x + kRoomWidth, room_min.y + kRoomHeight);
 
       // Check if room is valid
-      if (room_id < 0 || room_id >= 0x128)
+      const int room_count =
+          rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
+      if (room_id < 0 || room_id >= room_count)
         continue;
 
       bool is_current = (*current_room_id_ == room_id);
@@ -585,9 +587,11 @@ class DungeonMapPanel : public WindowContent {
         if (ImGui::Selectable(kPresets[i].name, selected_preset_ == i)) {
           selected_preset_ = i;
           ClearRooms();
+          const int room_count = rooms_ ? static_cast<int>(rooms_->size())
+                                        : zelda3::kNumberOfRooms;
           for (int j = 0; j < kPresets[i].count; j++) {
             int room_id = kPresets[i].start_room + j;
-            if (room_id < 0x128) {
+            if (room_id < room_count) {
               dungeon_room_ids_.push_back(room_id);
             }
           }

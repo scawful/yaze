@@ -31,7 +31,9 @@ SheetColor ToSheetColor(const SDL_Color& color) {
 }
 
 absl::StatusOr<Room> LoadRoomWithPalettes(Rom& rom, GameData& data, int room) {
-  if (room < 0 || room >= kNumberOfRooms) {
+  const int room_count =
+      rom.is_loaded() ? ResolveRoomCount(rom.vector()) : kNumberOfRooms;
+  if (room < 0 || room >= room_count) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Room 0x%X is out of range", room));
   }

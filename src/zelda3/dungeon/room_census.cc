@@ -148,8 +148,9 @@ absl::StatusOr<std::vector<std::vector<uint16_t>>> ComputeRoomFingerprints(
   if (rom == nullptr || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM is not loaded");
   }
-  std::vector<std::vector<uint16_t>> out(kRooms);
-  for (int room_id = 0; room_id < kRooms; ++room_id) {
+  const int room_count = ResolveRoomCount(rom->vector());
+  std::vector<std::vector<uint16_t>> out(room_count);
+  for (int room_id = 0; room_id < room_count; ++room_id) {
     if (stop_token.stop_requested()) {
       return absl::CancelledError("Room census cancelled");
     }
@@ -170,7 +171,7 @@ std::vector<RoomCensusOwnerGroup> RoomCensusOwnersFromProject(
     group.id = dungeon.id;
     group.name = dungeon.name.empty() ? dungeon.id : dungeon.name;
     for (const auto& room : dungeon.rooms) {
-      if (room.id >= 0 && room.id < kRooms) {
+      if (room.id >= 0 && room.id < kMaxDungeonRoomCount) {
         group.rooms.push_back(room.id);
       }
     }
@@ -206,8 +207,12 @@ absl::StatusOr<RoomCensusInput> CollectRoomCensusInput(
   if (rom == nullptr || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM is not loaded");
   }
+  ASSIGN_OR_RETURN(const auto room_layout,
+                   ResolveDungeonRoomLayout(rom->vector()));
+  const int room_count = room_layout.room_count;
   RoomCensusInput input;
-  input.rooms.resize(kRooms);
+  input.room_count = room_count;
+  input.rooms.resize(room_count);
 
   PitDamageTable pit_table;
   const bool has_pit_table = PitDamageTable::LoadFromRom(rom, &pit_table).ok();
@@ -228,7 +233,7 @@ absl::StatusOr<RoomCensusInput> CollectRoomCensusInput(
     input.vanilla_baseline_source = "built-in US 1.0 fingerprints";
   }
 
-  for (int room_id = 0; room_id < kRooms; ++room_id) {
+  for (int room_id = 0; room_id < room_count; ++room_id) {
     if (options.stop_token.stop_requested()) {
       return absl::CancelledError("Room census cancelled");
     }
@@ -253,8 +258,9 @@ absl::StatusOr<RoomCensusInput> CollectRoomCensusInput(
     if (input.has_vanilla_baseline) {
       const auto fingerprint = FingerprintRoom(room);
       const std::vector<uint16_t> vanilla =
-          !vanilla_from_rom.empty() ? vanilla_from_rom[room_id]
-                                    : BuiltinVanillaRoomFingerprint(room_id);
+          room_id < static_cast<int>(vanilla_from_rom.size())
+              ? vanilla_from_rom[room_id]
+              : BuiltinVanillaRoomFingerprint(room_id);
       facts.vanilla_similarity =
           RoomFingerprintSimilarity(fingerprint, vanilla);
     }
@@ -271,7 +277,7 @@ absl::StatusOr<RoomCensusInput> CollectRoomCensusInput(
   auto add_entrance = [&](int entrance_id, RoomReferenceKind kind,
                           std::string placement, int ow_map) {
     const auto entry = ReadDungeonEntranceTarget(*rom, entrance_id);
-    if (!entry.has_value() || !IsDungeonRoomId(entry->room_id)) {
+    if (!entry.has_value() || !IsDungeonRoomId(entry->room_id, room_count)) {
       return;
     }
     RoomCensusEntranceFact fact;
@@ -408,29 +414,33 @@ std::string FormatRoomBlockSummary(const std::vector<int>& rooms_in) {
 }
 
 RoomCensus BuildRoomCensus(const RoomCensusInput& input) {
+  const int room_count = std::clamp(
+      std::max(input.room_count, static_cast<int>(input.rooms.size())), kRooms,
+      kMaxDungeonRoomCount);
   RoomCensus census;
-  census.rooms.resize(kRooms);
+  census.rooms.resize(room_count);
   census.has_vanilla_baseline = input.has_vanilla_baseline;
   census.vanilla_baseline_source = input.vanilla_baseline_source;
   census.expanded_entrance_tables = input.expanded_entrance_tables;
 
   std::vector<RoomCensusRoomFacts> facts = input.rooms;
-  facts.resize(kRooms);
-  for (int i = 0; i < kRooms; ++i) {
+  facts.resize(room_count);
+  for (int i = 0; i < room_count; ++i) {
     facts[i].room_id = i;
   }
 
   // ---- Edges -------------------------------------------------------------
   // Shared with the z3ed graph commands (room_links.h). Links whose
-  // destination is not a room (a header byte past 0x127) are dropped here;
+  // destination is not a room are dropped here;
   // the lookup never indexes `facts` out of range.
   const RoomLinkFactsLookup lookup =
-      [&facts](int room) -> const RoomLinkFacts* {
-    return IsDungeonRoomId(room) ? &facts[room] : nullptr;
+      [&facts, room_count](int room) -> const RoomLinkFacts* {
+    return IsDungeonRoomId(room, room_count) ? &facts[room] : nullptr;
   };
-  std::vector<std::vector<RoomLink>> out_edges(kRooms);
-  for (int room = 0; room < kRooms; ++room) {
-    for (auto& link : CollectRoomLinks(room, lookup, input.warp_tag_ids)) {
+  std::vector<std::vector<RoomLink>> out_edges(room_count);
+  for (int room = 0; room < room_count; ++room) {
+    for (auto& link :
+         CollectRoomLinks(room, lookup, input.warp_tag_ids, room_count)) {
       if (link.to >= 0) {
         out_edges[room].push_back(std::move(link));
       }
@@ -438,7 +448,7 @@ RoomCensus BuildRoomCensus(const RoomCensusInput& input) {
   }
 
   // Inbound references.
-  for (int room = 0; room < kRooms; ++room) {
+  for (int room = 0; room < room_count; ++room) {
     for (const auto& edge : out_edges[room]) {
       if (edge.to == room) {
         continue;  // A room does not reach itself.
@@ -453,7 +463,7 @@ RoomCensus BuildRoomCensus(const RoomCensusInput& input) {
   }
   std::vector<int> roots;
   for (const auto& entrance : input.entrances) {
-    if (entrance.room_id < 0 || entrance.room_id >= kRooms) {
+    if (entrance.room_id < 0 || entrance.room_id >= room_count) {
       continue;
     }
     RoomReference ref;
@@ -489,7 +499,7 @@ RoomCensus BuildRoomCensus(const RoomCensusInput& input) {
     return facts[room].object_count == 0 ||
            (facts[room].object_count <= 1 && facts[room].sprite_count <= 1);
   };
-  std::vector<bool> reached(kRooms, false);
+  std::vector<bool> reached(room_count, false);
   std::deque<int> queue;
   for (int root : roots) {
     if (!reached[root]) {
@@ -516,17 +526,18 @@ RoomCensus BuildRoomCensus(const RoomCensusInput& input) {
   // ROM (and the project's warp tags). A stale grid entry (Oracle's bank $0A
   // grids still list 0x01 under dungeon ID 0x02) keeps the room in use until
   // the grid is edited: the pause map still draws it.
-  std::vector<int> map_dungeon(kRooms, -1);
-  std::vector<bool> map_ref_added(kRooms, false);
+  std::vector<int> map_dungeon(room_count, -1);
+  std::vector<bool> map_ref_added(room_count, false);
   for (bool changed = true; changed;) {
     changed = false;
     for (size_t map = 0; map < input.pause_map_rooms.size(); ++map) {
       const auto& rooms = input.pause_map_rooms[map];
-      const bool active = std::any_of(
-          rooms.begin(), rooms.end(),
-          [&](int room) { return IsDungeonRoomId(room) && reached[room]; });
+      const bool active =
+          std::any_of(rooms.begin(), rooms.end(), [&](int room) {
+            return IsDungeonRoomId(room, room_count) && reached[room];
+          });
       for (int room : rooms) {
-        if (room < 0 || room >= kRooms) {
+        if (room < 0 || room >= room_count) {
           continue;
         }
         if (map_dungeon[room] < 0) {
@@ -566,8 +577,8 @@ RoomCensus BuildRoomCensus(const RoomCensusInput& input) {
   }
 
   // ---- Owners ------------------------------------------------------------
-  std::vector<int> owner_of(kRooms, -1);
-  std::vector<bool> project_listed(kRooms, false);
+  std::vector<int> owner_of(room_count, -1);
+  std::vector<bool> project_listed(room_count, false);
   census.owners_from_project = !input.project_owners.empty();
   for (const auto& group : input.project_owners) {
     RoomCensusOwner owner;
@@ -577,7 +588,7 @@ RoomCensus BuildRoomCensus(const RoomCensusInput& input) {
     const int index = static_cast<int>(census.owners.size());
     census.owners.push_back(owner);
     for (int room : group.rooms) {
-      if (room >= 0 && room < kRooms && owner_of[room] < 0) {
+      if (room >= 0 && room < room_count && owner_of[room] < 0) {
         owner_of[room] = index;
         project_listed[room] = true;
       }
@@ -632,7 +643,7 @@ RoomCensus BuildRoomCensus(const RoomCensusInput& input) {
   std::vector<const RoomCensusEntranceFact*> ordered;
   for (const auto& entrance : input.entrances) {
     if (entrance.kind != RoomReferenceKind::kUnplacedEntrance &&
-        entrance.room_id >= 0 && entrance.room_id < kRooms) {
+        entrance.room_id >= 0 && entrance.room_id < room_count) {
       ordered.push_back(&entrance);
     }
   }
@@ -660,7 +671,7 @@ RoomCensus BuildRoomCensus(const RoomCensusInput& input) {
         owner_of[start] = owner;
       }
       std::deque<int> q{start};
-      std::vector<bool> seen(kRooms, false);
+      std::vector<bool> seen(room_count, false);
       seen[start] = true;
       while (!q.empty()) {
         const int room = q.front();
@@ -683,7 +694,7 @@ RoomCensus BuildRoomCensus(const RoomCensusInput& input) {
   };
   flood(/*owner_edges_only=*/true);
   // Rooms on a dungeon's pause map belong to that dungeon.
-  for (int room = 0; room < kRooms; ++room) {
+  for (int room = 0; room < room_count; ++room) {
     if (owner_of[room] < 0 && reached[room] && map_dungeon[room] >= 0) {
       owner_of[room] = derived_owner_index(map_dungeon[room]);
     }
@@ -691,7 +702,7 @@ RoomCensus BuildRoomCensus(const RoomCensusInput& input) {
   flood(/*owner_edges_only=*/false);
 
   // ---- Classify ----------------------------------------------------------
-  for (int room = 0; room < kRooms; ++room) {
+  for (int room = 0; room < room_count; ++room) {
     const auto& f = facts[room];
     RoomCensusEntry& entry = census.rooms[room];
     entry.room_id = room;
