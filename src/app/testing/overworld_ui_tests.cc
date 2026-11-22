@@ -33,6 +33,7 @@
 #include "core/proposal_workspace.h"
 #include "core/source_artifact_publisher.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "nlohmann/json.hpp"
 #include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
@@ -4713,6 +4714,181 @@ static void RegisterTile16PlacementHighlightTest(ImGuiTestEngine* engine) {
 #endif
 }
 
+static void RegisterNativeMapViewportTest(ImGuiTestEngine* engine) {
+#ifdef YAZE_USE_SDL3_GPU
+  const char* request = std::getenv("YAZE_GUI_NATIVE_MAP_VIEWPORT");
+  if (!request || !*request) {
+    return;
+  }
+  ImGuiTestEngine_GetIO(engine).ConfigLogToTTY = true;
+  ImGuiTest* test = IM_REGISTER_TEST(engine, "overworld_canvas",
+                                     "native_viewport_round_trip");
+  test->TestFunc = [](ImGuiTestContext* ctx) {
+    namespace fs = std::filesystem;
+    using nlohmann::json;
+    const fs::path output(std::getenv("YAZE_GUI_NATIVE_MAP_VIEWPORT"));
+    IM_CHECK(output.is_absolute() && fs::is_directory(output));
+    const auto wait_for = [&](auto ready, int seconds) {
+      const auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+      do {
+        if (ready()) {
+          return true;
+        }
+        ctx->Yield();
+      } while (!ctx->IsError() && std::chrono::steady_clock::now() < deadline);
+      return false;
+    };
+    const auto record = [&](const char* phase, const json& values) {
+      const fs::path path = output / (std::string(phase) + ".json");
+      const fs::path pending = path.string() + ".tmp";
+      {
+        std::ofstream stream(pending);
+        stream << values.dump(2) << '\n';
+        if (!stream.good()) {
+          return false;
+        }
+      }
+      std::error_code error;
+      fs::rename(pending, path, error);
+      return !error;
+    };
+    IM_CHECK(wait_for([&] { return fs::exists(output / "admit"); }, 60));
+
+    auto* controller = Application::Instance().GetController();
+    IM_CHECK(controller != nullptr);
+    auto* manager = controller->editor_manager();
+    IM_CHECK(manager != nullptr);
+    auto* project = manager->GetCurrentProject();
+    IM_CHECK(project && project->project_opened());
+    IM_CHECK(fs::path(project->filepath).parent_path() ==
+             output.parent_path() / "Oracle-Map-Viewport-Verify.yazeproj");
+    auto* rom = manager->GetCurrentRom();
+    IM_CHECK(rom && rom->is_loaded() && !rom->dirty());
+    const auto rom_before = rom->vector();
+    const size_t session = manager->GetCurrentSessionId();
+    auto* editors = manager->GetCurrentEditorSet();
+    IM_CHECK(editors != nullptr);
+    auto* overworld = editors->GetEditorAs<editor::OverworldEditor>(
+        editor::EditorType::kOverworld);
+    IM_CHECK(overworld && overworld->overworld().is_loaded());
+
+    constexpr char kPanel[] = "overworld.canvas";
+    constexpr int kMap = 0x17;
+    auto& windows = manager->window_manager();
+    IM_CHECK(windows.OpenWindow(session, kPanel));
+    const std::string name = windows.GetWorkspaceWindowName(session, kPanel);
+    IM_CHECK(!name.empty());
+    const auto panel = [&] {
+      return ImGui::FindWindowByName(name.c_str());
+    };
+    IM_CHECK(wait_for([&] { return panel() && panel()->WasActive; }, 15));
+    if (!overworld->map_pinned()) {
+      overworld->ToggleMapLock();
+    }
+    overworld->JumpToMap(kMap);
+    ctx->Yield(8);
+    ImGuiViewport* main = ImGui::GetMainViewport();
+    const ImGuiID dock_id = panel()->DockId;
+    const auto native_id = [](const ImGuiViewport* viewport) {
+      return static_cast<SDL_WindowID>(
+          reinterpret_cast<intptr_t>(viewport->PlatformHandle));
+    };
+    const SDL_WindowID main_id = native_id(main);
+    IM_CHECK(dock_id != 0 && main_id != 0 && panel()->Viewport == main);
+    IM_CHECK(ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable);
+    IM_CHECK_EQ(overworld->current_map_id(), kMap);
+    IM_CHECK(record("docked-before", {{"session", session},
+                                      {"map", kMap},
+                                      {"dock_id", dock_id},
+                                      {"sdl_id", main_id}}));
+
+    ImGuiIO& io = ImGui::GetIO();
+    const bool no_auto_merge = io.ConfigViewportsNoAutoMerge;
+    io.ConfigViewportsNoAutoMerge = true;
+    ImGui::DockBuilderDockWindow(name.c_str(), 0);
+    ImGui::SetWindowPos(panel(), main->WorkPos + ImVec2(72, 72));
+    ImGui::SetWindowSize(panel(), ImVec2(720, 560));
+    IM_CHECK(wait_for(
+        [&] {
+          return panel()->Viewport != main && native_id(panel()->Viewport) != 0;
+        },
+        15));
+    const SDL_WindowID detached_id = native_id(panel()->Viewport);
+    IM_CHECK(detached_id != main_id && SDL_GetWindowFromID(detached_id));
+    const std::string native_title =
+        SDL_GetWindowTitle(SDL_GetWindowFromID(detached_id));
+    IM_CHECK(record("detached", {{"session", session},
+                                 {"map", kMap},
+                                 {"sdl_id", detached_id},
+                                 {"title", native_title}}));
+    IM_CHECK(wait_for([&] { return fs::exists(output / "admit-input"); }, 45));
+
+    ctx->SetRef(panel());
+    const auto map_item = ctx->ItemInfo("**/OwMap");
+    IM_CHECK(map_item.Window && map_item.Window->Viewport != main);
+    const ImRect visible = map_item.RectFull;
+    const ImRect clip = map_item.Window->InnerClipRect;
+    ImRect target = visible;
+    target.ClipWith(clip);
+    IM_CHECK(target.GetWidth() > 24 && target.GetHeight() > 24);
+    const float zoom_before = overworld->ow_map_canvas().global_scale();
+    ctx->MouseSetViewport(map_item.Window);
+    ctx->MouseMoveToPos(target.GetCenter());
+    ctx->Yield(3);
+    ctx->KeyDown(ImGuiMod_Ctrl);
+    ctx->MouseWheelY(2.0f);
+    ctx->KeyUp(ImGuiMod_Ctrl);
+    IM_CHECK(wait_for(
+        [&] { return overworld->ow_map_canvas().global_scale() > zoom_before; },
+        5));
+    IM_CHECK(record(
+        "input", {{"session", session},
+                  {"map", kMap},
+                  {"zoom_before", zoom_before},
+                  {"zoom_after", overworld->ow_map_canvas().global_scale()}}));
+
+    // The supervisor requests close on the detached OS window only.
+    IM_CHECK(wait_for(
+        [&] {
+          return !windows.IsWindowOpen(session, kPanel) &&
+                 !SDL_GetWindowFromID(detached_id);
+        },
+        45));
+    IM_CHECK(SDL_GetWindowFromID(main_id) != nullptr);
+    IM_CHECK_EQ(manager->GetCurrentSessionId(), session);
+    IM_CHECK(manager->GetCurrentRom() == rom);
+    IM_CHECK(record("closed", {{"session", session}, {"sdl_id", main_id}}));
+    IM_CHECK(wait_for([&] { return fs::exists(output / "admit-reopen"); }, 45));
+
+    io.ConfigViewportsNoAutoMerge = no_auto_merge;
+    IM_CHECK(ImGui::DockBuilderGetNode(dock_id));
+    ImGui::DockBuilderDockWindow(name.c_str(), dock_id);
+    IM_CHECK(windows.OpenWindow(session, kPanel));
+    IM_CHECK(wait_for(
+        [&] {
+          return panel() && panel()->WasActive && panel()->DockId == dock_id &&
+                 panel()->Viewport == main;
+        },
+        15));
+    IM_CHECK_EQ(manager->GetCurrentSessionId(), session);
+    IM_CHECK_EQ(overworld->current_map_id(), kMap);
+    IM_CHECK(manager->GetCurrentRom() == rom && rom->vector() == rom_before);
+    IM_CHECK(!rom->dirty());
+    IM_CHECK(record("reopened", {{"session", session},
+                                 {"map", kMap},
+                                 {"dock_id", dock_id},
+                                 {"sdl_id", main_id}}));
+    IM_CHECK(wait_for([&] { return fs::exists(output / "finish"); }, 45));
+    ctx->LogInfo("Oracle native map viewport round trip passed");
+    manager->Quit();
+  };
+  ImGuiTestEngine_QueueTest(engine, test, ImGuiTestRunFlags_RunFromCommandLine);
+#else
+  (void)engine;
+#endif
+}
+
 void RegisterOverworldUITests(ImGuiTestEngine* engine) {
   if (engine == nullptr)
     return;
@@ -4733,6 +4909,7 @@ void RegisterOverworldUITests(ImGuiTestEngine* engine) {
   RegisterLyraNativePropsSaveTest(engine);
   RegisterLyraNativePropsReopenTest(engine);
   RegisterTile16PlacementHighlightTest(engine);
+  RegisterNativeMapViewportTest(engine);
 }
 
 }  // namespace yaze::test
