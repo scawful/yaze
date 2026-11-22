@@ -17,6 +17,7 @@ set(
   app/editor/dungeon/dungeon_canvas_issue_report.cc
   app/editor/dungeon/dungeon_canvas_overlays.cc
   app/editor/dungeon/dungeon_canvas_proposal_preview.cc
+  app/editor/dungeon/dungeon_proposal_markup.cc
   app/editor/dungeon/dungeon_canvas_room_chrome.cc
   app/editor/dungeon/dungeon_canvas_room_frame.cc
   app/editor/dungeon/dungeon_canvas_room_render.cc

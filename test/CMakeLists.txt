@@ -444,6 +444,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/object_tile_editor_panel_test.cc
     unit/editor/object_coverage_panel_test.cc
     unit/editor/dungeon_proposal_overlay_test.cc
+    unit/editor/dungeon_proposal_markup_test.cc
     unit/editor/minecart_track_source_test.cc
     unit/editor/minecart_track_editor_panel_test.cc
     unit/editor/minecart_collision_tool_test.cc

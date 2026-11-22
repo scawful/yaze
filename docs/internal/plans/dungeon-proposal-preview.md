@@ -1,6 +1,6 @@
 # Dungeon Proposal Preview (v1)
 
-Status: v1 preview supports room shapes, actor anchors, object suggestions, and optional ordered scene steps. Verification receipts belong to each candidate; the format itself does not establish gameplay acceptance.
+Status: v1 preview supports room shapes, actor anchors, object suggestions, optional ordered scene steps, and saved review markup. Verification receipts belong to each candidate; the format itself does not establish gameplay acceptance.
 
 ## Purpose
 
@@ -20,6 +20,20 @@ Controls: "Show proposal" toggle, one checkbox per layer, zoom (0.5x–2.0x),
 (room, tile, and the label/detail of shapes under the cursor).
 
 If a reload fails, the window keeps the last good overlay and shows the error.
+
+## Mark up a proposal
+
+1. Choose **Pen** or **Arrow** and drag on a room. Choose **Comment** and
+   click a point to enter a pinned note. Hover a saved pin to read its note.
+2. Choose **Inspect** for normal hover details, or toggle **Show markup**
+   to hide all saved marks without removing them.
+3. **Reload** refreshes both layers. Saved marks stay anchored when zoom or
+   the proposal revision changes.
+
+Marks are stored in `<proposal file>.feedback.json` beside the proposal.
+The sidecar uses room-local pixels and records the proposal SHA-256 for each
+entry. The proposal JSON, ROM, and room undo history are independent of markup.
+An invalid or unrelated feedback file is left intact and reported.
 
 When editor control is enabled, `scripts/yaze_editor_control.py proposal-load /absolute/proposal.json` opens the same preview without a file dialog.
 Optional scene steps add **All steps**, **Preview step**, **Previous**, and **Next**. A selected step filters the layers; it does not turn a manually hidden layer back on.

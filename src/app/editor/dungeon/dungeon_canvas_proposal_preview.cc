@@ -75,6 +75,36 @@ void DrawArrow(ImDrawList* draw_list, ImVec2 a, ImVec2 b, ImU32 color,
                                color);
 }
 
+void DrawMarkup(ImDrawList* draw_list, const ProposalMarkupEntry& entry,
+                ImVec2 origin, float scale, bool is_draft) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 color = ImGui::GetColorU32(static_cast<ImVec4>(
+      theme.agent.proposal_accent.WithAlpha(is_draft ? 0.75f : 1.0f)));
+  const auto to_screen = [origin, scale](ProposalMarkupPoint p) {
+    return ImVec2(origin.x + p.x * scale, origin.y + p.y * scale);
+  };
+  if (entry.kind == ProposalMarkupKind::kComment) {
+    const ImVec2 pin = to_screen(entry.points.front());
+    draw_list->AddCircleFilled(pin, 7.0f, color);
+    draw_list->AddCircle(pin, 7.0f, ImGui::GetColorU32(ImGuiCol_Text), 0, 1.5f);
+    if (!is_draft) {
+      DrawOutlinedText(draw_list, ImVec2(pin.x + 9, pin.y - 7),
+                       ImGui::GetColorU32(ImGuiCol_Text),
+                       absl::StrFormat("#%u", entry.id));
+    }
+  } else if (entry.kind == ProposalMarkupKind::kArrow) {
+    DrawArrow(draw_list, to_screen(entry.points.front()),
+              to_screen(entry.points.back()), color, scale);
+  } else if (entry.points.size() > 1) {
+    std::vector<ImVec2> points;
+    points.reserve(entry.points.size());
+    for (const auto p : entry.points)
+      points.push_back(to_screen(p));
+    draw_list->AddPolyline(points.data(), static_cast<int>(points.size()),
+                           color, std::max(2.0f, 2.0f * scale));
+  }
+}
+
 // UI-only selection, scoped to the preview window and proposal title. Loading
 // an older proposal with no steps continues to show its complete overlay.
 int DrawProposalStepSelector(const DungeonProposalOverlay& overlay) {
@@ -269,7 +299,8 @@ ImVec2 DungeonCanvasViewer::GetProposalPreviewContentSize(
 
 void DungeonCanvasViewer::DrawProposalPreview(
     const DungeonProposalOverlay& overlay,
-    const std::vector<char>& layer_visible, bool show_overlay, float scale) {
+    const std::vector<char>& layer_visible, bool show_overlay, float scale,
+    DungeonProposalMarkup* markup, bool fit_to_view) {
   if (!rom_ || !rom_->is_loaded() || !rooms_) {
     ImGui::TextDisabled("%s", tr("Load a ROM to render the proposal rooms."));
     return;
@@ -278,6 +309,45 @@ void DungeonCanvasViewer::DrawProposalPreview(
     return;
   }
   const int selected_step = DrawProposalStepSelector(overlay);
+  auto& gesture = proposal_markup_gesture_;
+  using Tool = ProposalMarkupGesture::Tool;
+  if (gesture.session != markup) {
+    gesture = {};
+    gesture.session = markup;
+  }
+  if (markup && gesture.generation != markup->generation()) {
+    gesture.draft.reset();
+    gesture.dragging = false;
+    gesture.generation = markup->generation();
+  }
+  if (markup) {
+    ImGui::Checkbox(tr("Show markup"), &gesture.show);
+    ImGui::BeginDisabled(!gesture.show || !markup->ready() || gesture.draft);
+    const auto tool_button = [&](const char* label, Tool tool) {
+      ImGui::SameLine();
+      if (ImGui::RadioButton(label, gesture.tool == tool)) {
+        gesture.tool = tool;
+      }
+    };
+    tool_button(tr("Inspect"), Tool::kInspect);
+    tool_button(tr("Pen"), Tool::kPen);
+    tool_button(tr("Arrow"), Tool::kArrow);
+    tool_button(tr("Comment"), Tool::kComment);
+    ImGui::EndDisabled();
+    if (gesture.draft && !gesture.dragging &&
+        gesture.draft->kind != ProposalMarkupKind::kComment) {
+      if (ImGui::SmallButton(tr("Retry saving markup")) &&
+          markup->Add(*gesture.draft)) {
+        gesture.draft.reset();
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton(tr("Discard draft"))) {
+        gesture.draft.reset();
+      }
+    }
+    if (!markup->error().empty())
+      ImGui::TextWrapped("%s", markup->error().c_str());
+  }
 
   // Prepare every room composite first, then upload textures once so a newly
   // opened preview draws in the same frame.
@@ -293,8 +363,18 @@ void DungeonCanvasViewer::DrawProposalPreview(
   gfx::Arena::Get().ProcessTextureQueue(renderer_);
 
   const ImVec2 origin = ImGui::GetCursorScreenPos();
+  if (fit_to_view) {
+    const ImVec2 available = ImGui::GetContentRegionAvail();
+    const ImVec2 natural = GetProposalPreviewContentSize(overlay, 1.0f);
+    const float width_scale = (available.x - 2.0f) / natural.x;
+    const float height_scale = (available.y - kProposalLabelHeight - 2.0f) /
+                               (natural.y - kProposalLabelHeight);
+    scale = std::clamp(std::min(width_scale, height_scale), 0.1f, 2.0f);
+  }
   const ImVec2 content = GetProposalPreviewContentSize(overlay, scale);
   ImGui::InvisibleButton("##DungeonProposalPreviewSurface", content);
+  const bool markup_hovered = ImGui::IsItemHovered();
+  const bool pointer_down = ImGui::IsItemClicked(ImGuiMouseButton_Left);
   const bool surface_hovered =
       ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal);
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
@@ -340,11 +420,66 @@ void DungeonCanvasViewer::DrawProposalPreview(
     const float local_x = (mouse.x - room_min.x) / scale;
     const float local_y = (mouse.y - room_min.y) / scale;
 
-    if (!show_overlay) {
-      continue;
+    if (markup && gesture.show && markup->ready() &&
+        gesture.tool != Tool::kInspect) {
+      const bool pointer_in_room =
+          markup_hovered && mouse.x >= room_min.x && mouse.x < room_max.x &&
+          mouse.y >= room_min.y && mouse.y < room_max.y;
+      if (pointer_in_room)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+      const ProposalMarkupPoint point{
+          static_cast<int>(
+              std::clamp(local_x, 0.0f,
+                         static_cast<float>(kProposalMarkupRoomPixels - 1))),
+          static_cast<int>(
+              std::clamp(local_y, 0.0f,
+                         static_cast<float>(kProposalMarkupRoomPixels - 1)))};
+      if (pointer_in_room && pointer_down && !gesture.draft) {
+        auto& entry = gesture.draft.emplace();
+        entry.room_id = room.room_id;
+        entry.points.push_back(point);
+        switch (gesture.tool) {
+          case Tool::kComment:
+            entry.kind = ProposalMarkupKind::kComment;
+            gesture.comment.fill('\0');
+            ImGui::OpenPopup(tr("Add pinned comment"));
+            break;
+          case Tool::kArrow:
+            entry.kind = ProposalMarkupKind::kArrow;
+            entry.points.push_back(point);
+            gesture.dragging = true;
+            break;
+          case Tool::kPen:
+            gesture.dragging = true;
+            break;
+          case Tool::kInspect:
+            break;
+        }
+      }
+      if (gesture.dragging && gesture.draft->room_id == room.room_id) {
+        auto& points = gesture.draft->points;
+        if (gesture.draft->kind == ProposalMarkupKind::kArrow) {
+          points.back() = point;
+        } else if (point != points.back() &&
+                   points.size() < kProposalMarkupMaxPoints) {
+          points.push_back(point);
+        }
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+          gesture.dragging = false;
+          const bool empty =
+              points.size() < 2 ||
+              (gesture.draft->kind == ProposalMarkupKind::kArrow &&
+               points.front() == points.back());
+          if (empty || markup->Add(*gesture.draft))
+            gesture.draft.reset();
+        } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+          gesture.dragging = false;
+          gesture.draft.reset();
+        }
+      }
     }
     draw_list->PushClipRect(room_min, room_max, true);
-    for (size_t li = 0; li < overlay.layers.size(); ++li) {
+    for (size_t li = 0; show_overlay && li < overlay.layers.size(); ++li) {
       if (li < layer_visible.size() && !layer_visible[li]) {
         continue;
       }
@@ -356,8 +491,9 @@ void DungeonCanvasViewer::DrawProposalPreview(
           continue;
         }
         DrawProposalShape(draw_list, shape, layer, room_min, scale);
-        if (mouse_in_room && ProposalShapeHitTest(shape, local_x, local_y,
-                                                  6.0f / scale + 2.0f)) {
+        if (mouse_in_room && !gesture.dragging &&
+            ProposalShapeHitTest(shape, local_x, local_y,
+                                 6.0f / scale + 2.0f)) {
           std::string line = layer.label;
           if (!shape.label.empty()) {
             line += ": " + shape.label;
@@ -379,15 +515,71 @@ void DungeonCanvasViewer::DrawProposalPreview(
         }
       }
     }
+    if (markup && gesture.show) {
+      for (const auto& entry : markup->entries()) {
+        if (entry.room_id != room.room_id)
+          continue;
+        DrawMarkup(draw_list, entry, room_min, scale, false);
+        if (mouse_in_room && !gesture.dragging &&
+            entry.kind == ProposalMarkupKind::kComment &&
+            std::hypot(local_x - entry.points.front().x,
+                       local_y - entry.points.front().y) *
+                    scale <=
+                10.0f) {
+          hover_lines.push_back(
+              absl::StrFormat("#%u %s", entry.id, entry.text));
+        }
+      }
+      if (gesture.draft && gesture.draft->room_id == room.room_id) {
+        DrawMarkup(draw_list, *gesture.draft, room_min, scale, true);
+      }
+    }
     draw_list->PopClipRect();
 
-    if (mouse_in_room) {
+    if (mouse_in_room && !gesture.dragging &&
+        (show_overlay || !hover_lines.empty())) {
       hover_lines.insert(
           hover_lines.begin(),
           absl::StrFormat("Room $%02X  tile (%d, %d)", room.room_id,
                           static_cast<int>(local_x) / kProposalTilePixels,
                           static_cast<int>(local_y) / kProposalTilePixels));
     }
+  }
+
+  if (markup && ImGui::BeginPopupModal(tr("Add pinned comment"), nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (!gesture.draft || gesture.draft->kind != ProposalMarkupKind::kComment) {
+      ImGui::CloseCurrentPopup();
+    } else {
+      const auto& pin = gesture.draft->points.front();
+      ImGui::Text("Room $%02X (%d, %d)", gesture.draft->room_id,
+                  pin.x / kProposalTilePixels, pin.y / kProposalTilePixels);
+      if (ImGui::IsWindowAppearing()) {
+        ImGui::SetKeyboardFocusHere();
+      }
+      ImGui::InputTextMultiline(tr("##Pinned comment text"),
+                                gesture.comment.data(), gesture.comment.size(),
+                                ImVec2(300.0f, 85.0f));
+      const std::string text(gesture.comment.data());
+      ImGui::BeginDisabled(text.find_first_not_of(" \t\r\n") ==
+                           std::string::npos);
+      if (ImGui::Button(tr("Save comment"))) {
+        gesture.draft->text = text;
+        if (markup->Add(*gesture.draft)) {
+          gesture.draft.reset();
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      if (ImGui::Button(tr("Cancel"))) {
+        gesture.draft.reset();
+        ImGui::CloseCurrentPopup();
+      }
+      if (!markup->error().empty())
+        ImGui::TextWrapped("%s", markup->error().c_str());
+    }
+    ImGui::EndPopup();
   }
 
   if (!hover_lines.empty()) {

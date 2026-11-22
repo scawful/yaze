@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "app/editor/dungeon/dungeon_entrance_camera.h"
+#include "app/editor/dungeon/dungeon_proposal_markup.h"
 #include "app/editor/dungeon/dungeon_proposal_overlay.h"
 #include "app/editor/dungeon/dungeon_room_composite.h"
 #include "app/editor/dungeon/dungeon_room_edit.h"
@@ -303,7 +304,9 @@ class DungeonCanvasViewer {
   // visible layers drawn on top. Never edits room data.
   void DrawProposalPreview(const DungeonProposalOverlay& overlay,
                            const std::vector<char>& layer_visible,
-                           bool show_overlay, float scale);
+                           bool show_overlay, float scale,
+                           DungeonProposalMarkup* markup = nullptr,
+                           bool fit_to_view = false);
   ImVec2 GetProposalPreviewContentSize(const DungeonProposalOverlay& overlay,
                                        float scale) const;
   void DrawConnectedToolbarControls(int center_room_id);
@@ -973,6 +976,18 @@ class DungeonCanvasViewer {
       DungeonEditorPaletteRefreshTest_CachedPanelPaletteRefreshSurvivesWorkbenchModeAndPreservesRoomPalette_Test;
   friend class
       DungeonEditorPaletteRefreshTest_DungeonMainNotificationSkipsUnrelatedCachedViewerWork_Test;
+
+  struct ProposalMarkupGesture {
+    enum class Tool { kInspect, kPen, kArrow, kComment };
+    const DungeonProposalMarkup* session = nullptr;
+    uint64_t generation = 0;
+    Tool tool = Tool::kInspect;
+    std::optional<ProposalMarkupEntry> draft;
+    std::array<char, kProposalMarkupMaxCommentBytes + 1> comment{};
+    bool dragging = false;
+    bool show = true;
+  };
+  ProposalMarkupGesture proposal_markup_gesture_;
 
   struct ChangePingRect {
     int x = 0;
