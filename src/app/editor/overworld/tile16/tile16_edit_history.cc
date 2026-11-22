@@ -164,6 +164,7 @@ absl::Status Tile16EditSession::ApplyDefinitions(
          edit.tile_id >= static_cast<int>(document_definitions_->size()))) {
       return absl::OutOfRangeError("Tile16 edit is outside the document");
     }
+    RETURN_IF_ERROR(CheckWritable(edit.tile_id));
     if (edit.map_id.has_value()) {
       if (!document_definitions_ || !page_overworld_) {
         return absl::FailedPreconditionError(
@@ -231,6 +232,7 @@ absl::Status Tile16EditSession::ValidateDefinitionImport(
       return absl::InvalidArgumentError(
           "Tile16 import contains a duplicate destination");
     }
+    RETURN_IF_ERROR(CheckWritable(edit.tile_id));
     if (edit.map_id.has_value()) {
       if (!document_definitions_ || !page_overworld_) {
         return absl::FailedPreconditionError(
@@ -316,6 +318,7 @@ absl::Status Tile16EditSession::ImportDefinitions(
 
 absl::Status Tile16EditSession::RunEdit(
     const std::function<absl::Status()>& operation, uint64_t edit_group) {
+  RETURN_IF_ERROR(CheckWritable(current_tile16_));
   // A map stroke must enter history before the following definition edit.
   if (before_edit_)
     before_edit_();

@@ -1,5 +1,7 @@
 #include "cli/handlers/game/overworld_copy_writer_commands.h"
 
+#include "cli/handlers/game/overworld_tile16_refs.h"
+
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -292,6 +294,7 @@ OverworldTile16RemapCommandHandler::Describe() const {
   descriptor.entries = {
       {"--map", "Repeatable rule PAL:CHAR[,CHAR..]=NEWCHAR (hex chars)", ""},
       {"--tiles", "Optional hex tile16 range A-B (default: whole table)", ""},
+      {"--pins", "Reject changes to IDs in an overlay Tile16 pin ledger", ""},
       {"--out", "Write the remapped image to this new file", ""},
       {"--allow-lyra-layout-writes",
        "Admit revision-5 Lyra layout writes; alias of "
@@ -404,6 +407,23 @@ absl::Status OverworldTile16RemapCommandHandler::ExecuteWithContext(
   std::vector<uint8_t> staged = rom->vector();
   ASSIGN_OR_RETURN(const auto changes,
                    RemapTile16Chars(staged, table_pc, first, last, rules));
+
+  overworld::Tile16Users protected_ids;
+  if (project_) {
+    ASSIGN_OR_RETURN(protected_ids,
+                     overworld::LoadProjectTile16Protection(*project_, *rom));
+  }
+  if (const auto path = parser.GetString("pins"); path && !path->empty()) {
+    ASSIGN_OR_RETURN(const auto pins, overworld::LoadTile16Pins(*path));
+    protected_ids.insert(pins.begin(), pins.end());
+  }
+  for (const auto& change : changes) {
+    if (protected_ids.contains(change.tile16)) {
+      return absl::FailedPreconditionError(
+          absl::StrFormat("Tile16 $%03X is protected by the overlay pin policy",
+                          change.tile16));
+    }
+  }
 
   std::vector<rom::LyraCrcEntry> refreshed;
   if (lyra) {

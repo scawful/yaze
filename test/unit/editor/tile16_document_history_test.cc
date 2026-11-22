@@ -85,6 +85,28 @@ class Tile16DocumentHistoryTest : public testing::Test {
   std::vector<size_t> published_;
 };
 
+TEST_F(Tile16DocumentHistoryTest, ProtectedDestinationsRejectWholeBatch) {
+  session_.SetWriteGuard([](int id) {
+    return id == 1 ? absl::FailedPreconditionError("protected Tile16")
+                   : absl::OkStatus();
+  });
+  ASSERT_TRUE(session_.CopyTile16RangeToClipboard(3, 2).ok());
+  EXPECT_EQ(session_.PasteTile16RangeAt(0).code(),
+            absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(session_.CloneTile16To(0, 1).code(),
+            absl::StatusCode::kFailedPrecondition);
+  ASSERT_TRUE(session_.SetCurrentTile(1).ok());
+  EXPECT_EQ(session_.ApplyPaletteToAll(6).code(),
+            absl::StatusCode::kFailedPrecondition);
+  ExpectDefinition(overworld_.tiles16()[0], initial_);
+  EXPECT_FALSE(rom_.dirty());
+  EXPECT_FALSE(session_.CanUndo());
+  EXPECT_TRUE(published_.empty());
+  EXPECT_EQ(boundaries_, 0);
+  ASSERT_TRUE(session_.CloneTile16To(0, 2).ok());
+  ASSERT_TRUE(session_.Undo().ok());
+}
+
 TEST_F(Tile16DocumentHistoryTest, EditsApplyToDocumentWithoutWritingRomBytes) {
   ASSERT_TRUE(session_.ApplyPaletteToAll(6).ok());
   EXPECT_EQ(overworld_.tiles16()[0].tile0_.palette_, 6);

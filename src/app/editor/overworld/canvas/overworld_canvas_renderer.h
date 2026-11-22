@@ -197,6 +197,7 @@ class OverworldCanvasRenderer {
     }
   };
   /// Returns true when the click only changed the range, so the brush stays.
+  bool IsTile16IdOrder() const;
   bool HandleTile16RangeClick(int tile_id, bool right_click);
   void DrawTile16RangeStatus();
   void DrawTile16RangeOverlay();

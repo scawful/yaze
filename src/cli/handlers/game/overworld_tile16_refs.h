@@ -13,6 +13,9 @@
 #include "rom/rom.h"
 
 namespace yaze {
+namespace project {
+class YazeProject;
+}
 namespace cli {
 namespace overworld {
 
@@ -51,6 +54,13 @@ absl::StatusOr<std::set<uint16_t>> CollectAsmTile16ConstantsFromDir(
 
 // Lowercase hex of the ID's 8-byte definition (pin file format).
 absl::StatusOr<std::string> Tile16DefinitionHex(const Rom& rom, uint16_t id);
+
+// Read the IDs and consumers from the overlay Tile16 pin ledger.
+absl::StatusOr<Tile16Users> LoadTile16Pins(const std::string& path);
+
+// A ledger under the project's code folder opts the project into protection.
+absl::StatusOr<Tile16Users> LoadProjectTile16Protection(
+    const project::YazeProject& project, const Rom& rom);
 
 struct Tile16PinChange {
   uint16_t id = 0;

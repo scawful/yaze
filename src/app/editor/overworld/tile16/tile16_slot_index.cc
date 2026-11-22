@@ -55,6 +55,9 @@ void FinalizeTile16UsageSnapshot(Tile16UsageSnapshot* snapshot) {
   }
   const int expanded_threshold = std::max(0, snapshot->expanded_threshold);
   for (int id = 0; id < snapshot->tile_count; ++id) {
+    if (snapshot->protected_ids.contains(id)) {
+      continue;
+    }
     const Tile16SlotClassification classification =
         ClassifyTile16Slot(*snapshot, id);
     if (IsCountedUnused(classification)) {
@@ -106,7 +109,8 @@ std::optional<int> FindNextUnusedTile16(const Tile16UsageSnapshot& snapshot,
   }
   for (int step = 1; step <= snapshot.tile_count; ++step) {
     const int id = (from + step) % snapshot.tile_count;
-    if (IsCountedUnused(ClassifyTile16Slot(snapshot, id))) {
+    if (!snapshot.protected_ids.contains(id) &&
+        IsCountedUnused(ClassifyTile16Slot(snapshot, id))) {
       return id;
     }
   }
@@ -122,7 +126,8 @@ std::optional<int> FindFirstUnusedTile16(const Tile16UsageSnapshot& snapshot,
     if (id == exclude) {
       continue;
     }
-    if (IsCountedUnused(ClassifyTile16Slot(snapshot, id))) {
+    if (!snapshot.protected_ids.contains(id) &&
+        IsCountedUnused(ClassifyTile16Slot(snapshot, id))) {
       return id;
     }
   }
@@ -131,7 +136,8 @@ std::optional<int> FindFirstUnusedTile16(const Tile16UsageSnapshot& snapshot,
 
 bool Tile16MatchesUsageFilter(const Tile16UsageSnapshot& snapshot,
                               Tile16UsageFilter filter, int tile_id) {
-  if (!snapshot.ready() || tile_id < 0 || tile_id >= snapshot.tile_count) {
+  if (!snapshot.ready() || tile_id < 0 || tile_id >= snapshot.tile_count ||
+      snapshot.protected_ids.contains(tile_id)) {
     return false;
   }
   switch (filter) {
@@ -165,9 +171,11 @@ int CountMatchingTile16Slots(const Tile16UsageSnapshot& snapshot,
   }
   switch (filter) {
     case Tile16UsageFilter::kAll:
-      return snapshot.tile_count;
+      return snapshot.tile_count -
+             static_cast<int>(snapshot.protected_ids.size());
     case Tile16UsageFilter::kUsed:
-      return std::max(0, snapshot.tile_count - snapshot.unused_count);
+      return CountMatchingTile16Slots(snapshot, Tile16UsageFilter::kAll) -
+             snapshot.unused_count;
     case Tile16UsageFilter::kUnused:
       return snapshot.unused_count;
     case Tile16UsageFilter::kSingleUse:
@@ -254,7 +262,8 @@ Tile16DisplayFilterResult FilterTile16DisplayOrder(
     const Tile16UsageSnapshot& snapshot, Tile16UsageFilter filter,
     const std::vector<int>& preferred_order) {
   Tile16DisplayFilterResult result;
-  if (filter == Tile16UsageFilter::kAll || !snapshot.ready()) {
+  if (!snapshot.ready() ||
+      (filter == Tile16UsageFilter::kAll && snapshot.protected_ids.empty())) {
     return result;
   }
   const auto keep = [&](int id) {
@@ -281,8 +290,10 @@ Tile16DisplayFilterResult FilterTile16DisplayOrder(
   for (int id : preferred_order) {
     push(id);
   }
-  for (int id = 0; id < snapshot.tile_count; ++id) {
-    push(id);
+  if (filter != Tile16UsageFilter::kAll || preferred_order.empty()) {
+    for (int id = 0; id < snapshot.tile_count; ++id) {
+      push(id);
+    }
   }
   return result;
 }

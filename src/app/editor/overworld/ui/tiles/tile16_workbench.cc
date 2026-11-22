@@ -135,6 +135,10 @@ void Tile16Editor::DrawTile16Metadata() {
   const Tile16UsageSnapshot* snapshot =
       services_.usage_snapshot ? &services_.usage_snapshot() : nullptr;
   const int tile_id = session_.current_tile16();
+  const auto writable = session_.CheckWritable(tile_id);
+  if (!writable.ok()) {
+    ImGui::TextWrapped("%s", writable.message().data());
+  }
   const auto classification = snapshot != nullptr
                                   ? ClassifyTile16Slot(*snapshot, tile_id)
                                   : Tile16SlotClassification{};

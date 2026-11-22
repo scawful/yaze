@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace yaze::editor {
@@ -54,6 +55,7 @@ struct Tile16UsageSnapshot {
   // Why overlay/ASM data is missing, or "overlay streams" when it loaded.
   std::string asm_note;
   std::unordered_map<int, std::string> asm_users;
+  std::unordered_set<int> protected_ids;
   int unused_count = 0;
 
   // Optional scoped usage and duplicate metadata populated when an active

@@ -29,6 +29,21 @@ Tile16UsageSnapshot Sample(bool asm_available) {
   return Snapshot({3, 0, 0, 0, 1}, {2}, asm_available);
 }
 
+TEST(Tile16SlotIndexTest, ProtectedSlotsAreHiddenAndNeverAllocated) {
+  auto snapshot = Sample(true);
+  snapshot.protected_ids = {0, 1, 2};
+  FinalizeTile16UsageSnapshot(&snapshot);
+  auto all = FilterTile16DisplayOrder(snapshot, Tile16UsageFilter::kAll, {});
+  EXPECT_TRUE(all.replace_order);
+  EXPECT_EQ(all.order, (std::vector<int>{3, 4}));
+  auto used = FilterTile16DisplayOrder(snapshot, Tile16UsageFilter::kUsed, {});
+  EXPECT_EQ(used.order, (std::vector<int>{4}));
+  EXPECT_EQ(FindNextUnusedTile16(snapshot, 0), 3);
+  EXPECT_EQ(FindFirstUnusedTile16(snapshot, 3), std::nullopt);
+  EXPECT_EQ(CountMatchingTile16Slots(snapshot, Tile16UsageFilter::kAll), 2);
+  EXPECT_EQ(CountMatchingTile16Slots(snapshot, Tile16UsageFilter::kUsed), 1);
+}
+
 TEST(Tile16SlotIndexTest, ClassifiesUsedUnusedAndAsmReferences) {
   const auto loaded = Sample(true);
   EXPECT_EQ(ClassifyTile16Slot(loaded, 0).slot_class, Tile16SlotClass::kUsed);

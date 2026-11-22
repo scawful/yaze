@@ -37,6 +37,7 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "imgui/imgui.h"
 
 // Project headers
@@ -897,6 +898,7 @@ absl::Status OverworldEditor::Load() {
     sidebar_->InvalidateTile16ReferenceContext();
 
   RETURN_IF_ERROR(LoadGraphics());
+  LoadTile16Protection();
   if (overworld_.is_lyra_preview()) {
     lyra_loaded_rom_sha1_ = util::ComputeSha1Hex(rom_->data(), rom_->size());
     all_gfx_loaded_ = true;
@@ -3758,8 +3760,7 @@ void OverworldEditor::PrepareTile16UsageForSelector() {
 }
 
 void OverworldEditor::ApplyTile16UsageFilter() {
-  if (blockset_selector_ == nullptr ||
-      tile16_usage_filter_ == Tile16UsageFilter::kAll) {
+  if (blockset_selector_ == nullptr) {
     return;
   }
   const std::vector<int> preferred = blockset_selector_->has_display_order()
@@ -3772,12 +3773,53 @@ void OverworldEditor::ApplyTile16UsageFilter() {
   }
 }
 
+void OverworldEditor::LoadTile16Protection() {
+  protected_tile16_.clear();
+  tile16_protection_status_ = absl::OkStatus();
+  tile16_usage_snapshot_ = {};
+  tile16_editor_.SetWriteGuard([this](int id) {
+    if (!tile16_protection_status_.ok()) {
+      return tile16_protection_status_;
+    }
+    const auto it = protected_tile16_.find(id);
+    if (it != protected_tile16_.end()) {
+      return absl::FailedPreconditionError(
+          absl::StrFormat("Tile16 $%03X is protected (%s)", id, it->second));
+    }
+    return absl::OkStatus();
+  });
+
+  const auto* owner = TerrainProject();
+  if (!owner) {
+    owner = dependencies_.project;
+  }
+  if (!owner) {
+    return;
+  }
+  const auto pins = cli::overworld::LoadProjectTile16Protection(*owner, *rom_);
+  if (!pins.ok()) {
+    tile16_protection_status_ = absl::FailedPreconditionError(absl::StrFormat(
+        "Tile16 edits are locked: %s", pins.status().message()));
+    LOG_WARN("OverworldEditor", "%s",
+             tile16_protection_status_.ToString().c_str());
+    return;
+  }
+  for (const auto& [id, users] : *pins) {
+    protected_tile16_.emplace(id, absl::StrJoin(users, ", "));
+  }
+}
+
 void OverworldEditor::RebuildTile16UsageSnapshot() {
   const int tile_count = std::max(1, EditableTile16Count());
   auto& snapshot = tile16_usage_snapshot_;
   if (snapshot.tile_count != tile_count) {
     snapshot = {};
     snapshot.tile_count = tile_count;
+    for (const auto& entry : protected_tile16_) {
+      if (entry.first < tile_count) {
+        snapshot.protected_ids.insert(entry.first);
+      }
+    }
     snapshot.map_counts.assign(tile_count, 0);
     snapshot.asm_hit.assign(tile_count, 0);
     snapshot.current_map_counts.assign(tile_count, 0);

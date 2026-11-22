@@ -1643,14 +1643,22 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   // scrollbar), has no padding or border, and never scrolls horizontally.
   ImGui::SameLine();
   if (editor_->blockset_selector_->DrawFilterBar()) {
-    editor_->RequestTile16Selection(
-        editor_->blockset_selector_->GetSelectedTileID());
+    const int id = editor_->blockset_selector_->GetSelectedTileID();
+    const auto writable = editor_->tile16_editor_.CheckWritable(id);
+    if (writable.ok()) {
+      editor_->RequestTile16Selection(id);
+    } else {
+      editor_->blockset_selector_->SetSelectedTile(editor_->current_tile16_);
+      if (editor_->dependencies_.toast_manager) {
+        editor_->dependencies_.toast_manager->Show(
+            std::string(writable.message()), ToastType::kWarning);
+      }
+    }
   }
   DrawTile16ViewControls();
   RefreshTile16Order(tile16_grid_hovered_);
   // A range exists only in Tile ID order and only around the current brush.
-  if (editor_->blockset_selector_->has_display_order() ||
-      tile16_range_.anchor != editor_->current_tile16_) {
+  if (!IsTile16IdOrder() || tile16_range_.anchor != editor_->current_tile16_) {
     tile16_range_ = {};
   }
   DrawTile16RangeStatus();
@@ -1708,8 +1716,7 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     if (tile16_range_.active() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
       tile16_range_ = {};
     }
-    if (ImGui::GetIO().KeyShift &&
-        editor_->blockset_selector_->has_display_order()) {
+    if (ImGui::GetIO().KeyShift && !IsTile16IdOrder()) {
       ImGui::SetTooltip(
           "%s", tr("Range select works in Tile ID order. Sort by Tile ID to "
                    "use it."));
@@ -1717,6 +1724,12 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   }
   ImGui::EndChild();
   return absl::OkStatus();
+}
+
+bool OverworldCanvasRenderer::IsTile16IdOrder() const {
+  return tile16_sort_ == zelda3::Tile16SortMode::kTileId &&
+         !tile16_hide_unused_ &&
+         editor_->tile16_usage_filter() == Tile16UsageFilter::kAll;
 }
 
 bool OverworldCanvasRenderer::HandleTile16RangeClick(int tile_id,
@@ -1734,11 +1747,23 @@ bool OverworldCanvasRenderer::HandleTile16RangeClick(int tile_id,
     tile16_range_ = {};
     return false;
   }
-  if (!ImGui::GetIO().KeyShift || selector->has_display_order()) {
+  if (!ImGui::GetIO().KeyShift || !IsTile16IdOrder()) {
     tile16_range_ = {};
     return false;
   }
   const int brush = editor_->current_tile16_;
+  for (int id = std::min(brush, tile_id); id <= std::max(brush, tile_id);
+       ++id) {
+    const auto writable = editor_->tile16_editor_.CheckWritable(id);
+    if (!writable.ok()) {
+      if (editor_->dependencies_.toast_manager) {
+        editor_->dependencies_.toast_manager->Show(
+            std::string(writable.message()), ToastType::kWarning);
+      }
+      selector->SetSelectedTile(brush);
+      return true;
+    }
+  }
   if (tile16_range_.anchor != brush) {
     tile16_range_ = {brush, brush};
   }
@@ -1825,10 +1850,19 @@ void OverworldCanvasRenderer::AddTile16DefinitionMenuItems() {
   const auto& clipboard = editor_->tile16_editor_.range_clipboard();
   const int paste_count = clipboard.count();
   std::string blocker =
-      clipboard.has_data() ? Tile16RangePasteBlocker(
-                                 paste_count, first,
-                                 selector->has_display_order(), project_terrain)
-                           : std::string(tr("Copy Tile16 definitions first."));
+      clipboard.has_data()
+          ? Tile16RangePasteBlocker(paste_count, first, !IsTile16IdOrder(),
+                                    project_terrain)
+          : std::string(tr("Copy Tile16 definitions first."));
+  if (blocker.empty() && first >= 0) {
+    for (int id = first; id < first + paste_count; ++id) {
+      const auto writable = editor_->tile16_editor_.CheckWritable(id);
+      if (!writable.ok()) {
+        blocker = std::string(writable.message());
+        break;
+      }
+    }
+  }
   gui::CanvasMenuItem paste_item;
   paste_item.label =
       clipboard.has_data()

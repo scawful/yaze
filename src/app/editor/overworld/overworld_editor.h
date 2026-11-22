@@ -1338,12 +1338,15 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   int palette_listener_id_ = -1;
 
+  void LoadTile16Protection();
   void RebuildTile16UsageSnapshot();
   void NoteTile16GraphicsBaseline();
   uint64_t Tile16GraphicsRevision() const;
   absl::Status RefreshTile16PreviewAfterGraphicsEdit();
 
   Tile16UsageSnapshot tile16_usage_snapshot_;
+  std::unordered_map<int, std::string> protected_tile16_;
+  absl::Status tile16_protection_status_;
   bool tile16_usage_maps_dirty_ = true;
   bool tile16_usage_asm_dirty_ = true;
   bool tile16_usage_scope_dirty_ = true;

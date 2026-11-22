@@ -8,9 +8,11 @@
 #include <sstream>
 #include <system_error>
 
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "cli/handlers/game/overworld_inspect.h"
+#include "core/project.h"
 #include "nlohmann/json.hpp"
 #include "rom/lyra_layout_descriptor.h"
 #include "util/macro.h"
@@ -170,6 +172,61 @@ absl::StatusOr<std::string> Tile16DefinitionHex(const Rom& rom, uint16_t id) {
     hex += absl::StrFormat("%02x", rom.vector()[start + i]);
   }
   return hex;
+}
+
+absl::StatusOr<Tile16Users> LoadTile16Pins(const std::string& path) {
+  ASSIGN_OR_RETURN(const auto text, ReadTextFile(path));
+  const auto root = nlohmann::json::parse(text, nullptr, false);
+  if (!root.is_object() || !root.contains("tile16") ||
+      !root["tile16"].is_object()) {
+    return absl::InvalidArgumentError(
+        "Tile16 pin file needs a \"tile16\" object");
+  }
+  Tile16Users pins;
+  for (const auto& [key, pin] : root["tile16"].items()) {
+    uint32_t id = 0;
+    if (!absl::SimpleHexAtoi(key, &id) || id >= kExpandedTile16Count ||
+        !pin.is_object() || !pin.contains("def") || !pin["def"].is_string()) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Invalid Tile16 pin: %s", key));
+    }
+    auto& users = pins[static_cast<uint16_t>(id)];
+    const auto found = pin.find("users");
+    if (found != pin.end() && found->is_array()) {
+      for (const auto& user : *found) {
+        if (user.is_string())
+          users.insert(user.get<std::string>());
+      }
+    }
+    if (users.empty())
+      users.insert("overlay pin ledger");
+  }
+  return pins;
+}
+
+absl::StatusOr<Tile16Users> LoadProjectTile16Protection(
+    const project::YazeProject& project, const Rom& rom) {
+  if (project.code_folder.empty()) {
+    return Tile16Users{};
+  }
+  const auto path =
+      std::filesystem::path(project.GetAbsolutePath(project.code_folder)) /
+      "Data" / "overlay_tile16_pins.json";
+  std::error_code error;
+  const bool present = std::filesystem::exists(path, error);
+  if (!present && !error) {
+    return Tile16Users{};
+  }
+  ASSIGN_OR_RETURN(auto pins, LoadTile16Pins(path.string()));
+  // The ledger remains authoritative even on images whose compiled overlay
+  // stream encoding is not supported by the usage reader.
+  if (const auto overlays = CollectOverlayStreamTile16Refs(rom);
+      overlays.ok()) {
+    for (const auto& [id, users] : *overlays) {
+      pins[id].insert(users.begin(), users.end());
+    }
+  }
+  return pins;
 }
 
 absl::StatusOr<Tile16PinReport> CompareTile16Pins(

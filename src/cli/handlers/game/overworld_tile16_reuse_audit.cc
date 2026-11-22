@@ -17,7 +17,6 @@
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/util/hex_util.h"
-#include "nlohmann/json.hpp"
 #include "util/macro.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld.h"
@@ -47,25 +46,6 @@ absl::StatusOr<int> ParseHexMapArg(const std::string& raw,
         absl::StrFormat("%s must be a valid hex map ID ($00-$BF)", flag));
   }
   return value;
-}
-
-absl::Status ParsePinsProtectedIds(const std::string& pins_json,
-                                   std::set<uint16_t>* out) {
-  nlohmann::json root = nlohmann::json::parse(pins_json, nullptr, false);
-  if (root.is_discarded() || !root.is_object() || !root.contains("tile16") ||
-      !root["tile16"].is_object()) {
-    return absl::InvalidArgumentError(
-        "--pins file must be a JSON object containing a \"tile16\" object");
-  }
-  for (const auto& [key, val] : root["tile16"].items()) {
-    (void)val;
-    uint32_t id = 0;
-    if (absl::SimpleHexAtoi(key, &id) &&
-        id < static_cast<uint32_t>(overworld::kExpandedTile16Count)) {
-      out->insert(static_cast<uint16_t>(id));
-    }
-  }
-  return absl::OkStatus();
 }
 
 std::string HexId(uint16_t id) {
@@ -179,9 +159,11 @@ absl::Status OverworldTile16ReuseAuditCommandHandler::Execute(
   }
   if (const auto pins_path = parser.GetString("pins");
       pins_path.has_value() && !pins_path->empty()) {
-    ASSIGN_OR_RETURN(const std::string text,
-                     ReadTextFile(*pins_path, "--pins"));
-    RETURN_IF_ERROR(ParsePinsProtectedIds(text, &options.protected_ids));
+    ASSIGN_OR_RETURN(const auto pins, overworld::LoadTile16Pins(*pins_path));
+    for (const auto& [id, users] : pins) {
+      (void)users;
+      options.protected_ids.insert(id);
+    }
   }
   if (const auto asm_path = parser.GetString("overlay-asm");
       asm_path.has_value() && !asm_path->empty()) {

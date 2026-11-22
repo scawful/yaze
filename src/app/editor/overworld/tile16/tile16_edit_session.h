@@ -77,6 +77,12 @@ class Tile16EditSession {
   }
   std::optional<int> ActivePageOverrideMapId() const;
   std::optional<int> ActivePageOverrideMapIdFor(int tile_id) const;
+  void SetWriteGuard(std::function<absl::Status(int)> guard) {
+    write_guard_ = std::move(guard);
+  }
+  absl::Status CheckWritable(int id) const {
+    return write_guard_ ? write_guard_(id) : absl::OkStatus();
+  }
   bool has_shared_history() const { return history_ != &undo_manager_; }
   // Document Save writes only this many definitions (3752 without expanded
   // Tile16), so ids at or past it cannot be selected or edited.
@@ -441,6 +447,7 @@ class Tile16EditSession {
   std::map<int, gfx::Tile16> document_edits_;
   std::map<int, gfx::Bitmap> edited_tile_bitmaps_;
   std::vector<zelda3::Tile8PixelData> current_gfx_individual_;
+  std::function<absl::Status(int)> write_guard_;
   std::function<void()> before_edit_;
   std::function<void(const std::vector<Tile16Commit>&)> on_document_changed_;
   std::function<absl::Status(const std::vector<Tile16Commit>&)>

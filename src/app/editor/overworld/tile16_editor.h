@@ -134,6 +134,12 @@ class Tile16Editor : public gfx::GfxContext {
       services_.set_usage_filter(filter);
     }
   }
+  void SetWriteGuard(std::function<absl::Status(int)> guard) {
+    session_.SetWriteGuard(std::move(guard));
+  }
+  absl::Status CheckWritable(int id) const {
+    return session_.CheckWritable(id);
+  }
   bool has_tile16_clipboard() const { return session_.has_tile16_clipboard(); }
   absl::Status RebuildPreviewFromCurrentGraphics() {
     return session_.RebuildPreviewFromCurrentGraphics();
