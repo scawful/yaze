@@ -1,12 +1,18 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_DUNGEON_PROPOSAL_OVERLAY_H_
 #define YAZE_APP_EDITOR_DUNGEON_DUNGEON_PROPOSAL_OVERLAY_H_
 
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "absl/status/statusor.h"
+
+namespace yaze::zelda3 {
+class RoomObject;
+}
 
 namespace yaze::editor {
 
@@ -74,6 +80,23 @@ struct ProposalStep {
   std::vector<std::string> layer_ids;
 };
 
+// An exact authored room-stream object. These references are independent of
+// editor selection indices, which can change when other objects are inserted.
+struct ProposalObjectRef {
+  int object_id = 0;
+  ProposalTile tile;
+  int size = 0;
+  int object_list = 0;
+  bool operator==(const ProposalObjectRef&) const = default;
+};
+
+struct ProposalObjectGroup {
+  std::string id;
+  std::string label;
+  int room_id = 0;
+  std::vector<ProposalObjectRef> objects;
+};
+
 struct DungeonProposalOverlay {
   std::string title;
   std::string status;
@@ -81,6 +104,7 @@ struct DungeonProposalOverlay {
   std::vector<ProposalRoom> rooms;  // display order, left to right
   std::vector<ProposalLayer> layers;
   std::vector<ProposalStep> steps;  // optional ordered cutscene/route preview
+  std::vector<ProposalObjectGroup> object_groups;
 };
 
 // Parses and validates overlay JSON. Rejects unknown formats/versions,
@@ -88,6 +112,12 @@ struct DungeonProposalOverlay {
 // malformed colors. `max_room_id` is inclusive.
 absl::StatusOr<DungeonProposalOverlay> ParseDungeonProposalOverlay(
     std::string_view json_text, int max_room_id = kProposalDefaultMaxRoomId);
+
+// Resolves all members against the active room before replacing its selection.
+// A missing, ambiguous, or different-room match rejects the whole group.
+absl::StatusOr<std::vector<size_t>> ResolveProposalObjectGroup(
+    const ProposalObjectGroup& group, int room_id,
+    std::span<const zelda3::RoomObject> objects);
 
 // "#RRGGBB" or "#RRGGBBAA" -> 0xRRGGBBAA (alpha defaults to 0xFF).
 absl::StatusOr<uint32_t> ParseProposalColor(std::string_view text);

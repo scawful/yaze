@@ -74,6 +74,40 @@ Example shapes inside an existing layer:
 
 Existing version-1 documents without steps or new shape types retain their full preview.
 
+An optional root `object_groups` list makes assemblies available for selection
+in the Dungeon Workbench. Each group has a unique `id`, optional `label`, listed
+`room`, and at least two `objects` with explicit `object_id`, `tile`, `size`,
+and raw stream `list` (0–2). For instance, two pit bed records at the same
+coordinates can be distinguished by their object lists.
+
+```json
+"object_groups": [{
+  "id": "south-shaft",
+  "label": "South shaft",
+  "room": "$88",
+  "objects": [
+    {"object_id": "$C2", "tile": [34, 48], "size": 6, "list": 0},
+    {"object_id": "$007", "tile": [36, 48], "size": 1, "list": 0},
+    {"object_id": "$068", "tile": [40, 50], "size": 3, "list": 0},
+    {"object_id": "$008", "tile": [36, 58], "size": 1, "list": 0},
+    {"object_id": "$067", "tile": [34, 50], "size": 3, "list": 0},
+    {"object_id": "$118", "tile": [34, 48], "size": 0, "list": 0},
+    {"object_id": "$11A", "tile": [40, 48], "size": 0, "list": 0},
+    {"object_id": "$11B", "tile": [40, 58], "size": 0, "list": 0},
+    {"object_id": "$119", "tile": [34, 58], "size": 0, "list": 0},
+    {"object_id": "$C2", "tile": [34, 48], "size": 6, "list": 1}
+  ]
+}]
+```
+
+Use exact records from the currently authored room and include all pieces of
+the intended assembly. The editor resolves every member against the active
+room before it selects any of them. Missing, changed, and ambiguous records
+need an updated group. The resulting selection uses the ordinary canvas
+drag, nudge, and Undo controls. A group move preserves its relative offsets
+at the room boundary. Separate collision and connection data use their own
+editing tools.
+
 The parser rejects: wrong format or version, no rooms, duplicate rooms,
 room ids out of range, shapes on rooms not in `rooms`, tiles outside 0–63,
 bad colors, duplicate layer ids, invalid actor directions or offsets, invalid object IDs or footprints, and missing or duplicate step references.

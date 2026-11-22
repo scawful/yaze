@@ -4,10 +4,12 @@
 #include <cmath>
 #include <set>
 #include <string>
+#include <tuple>
 
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "nlohmann/json.hpp"
+#include "zelda3/dungeon/object_layer_semantics.h"
 
 namespace yaze::editor {
 namespace {
@@ -89,6 +91,83 @@ std::string OptionalString(const json& object, const char* key) {
     return {};
   }
   return it->get<std::string>();
+}
+
+absl::StatusOr<int> ParseObjectId(const json& object,
+                                  const std::string& where) {
+  auto id = object.find("object_id");
+  if (id == object.end()) {
+    return Invalid(where, "missing object_id");
+  }
+  auto parsed_id = ParseRoomId(*id, where + " object_id", 0xFFF);
+  if (!parsed_id.ok()) {
+    return parsed_id.status();
+  }
+  if (!(*parsed_id <= 0xF7 || (*parsed_id >= 0x100 && *parsed_id <= 0x13F) ||
+        *parsed_id >= 0xF80)) {
+    return Invalid(where, "object_id is not an encodable dungeon object");
+  }
+  return *parsed_id;
+}
+
+absl::StatusOr<ProposalObjectGroup> ParseObjectGroup(
+    const json& entry, const std::string& where, const std::set<int>& room_ids,
+    int max_room_id) {
+  if (!entry.is_object() || !entry.contains("room")) {
+    return Invalid(where, "object group needs room");
+  }
+  ProposalObjectGroup group;
+  group.id = OptionalString(entry, "id");
+  if (group.id.empty()) {
+    return Invalid(where, "object group needs id");
+  }
+  group.label = OptionalString(entry, "label");
+  if (group.label.empty()) {
+    group.label = group.id;
+  }
+  auto room = ParseRoomId(entry["room"], where, max_room_id);
+  if (!room.ok()) {
+    return room.status();
+  }
+  if (!room_ids.contains(*room)) {
+    return Invalid(where, "object group room is not listed in \"rooms\"");
+  }
+  group.room_id = *room;
+
+  auto members = entry.find("objects");
+  if (members == entry.end() || !members->is_array() || members->size() < 2) {
+    return Invalid(where, "object group needs at least two objects");
+  }
+  std::set<std::tuple<int, int, int, int, int>> seen;
+  for (size_t i = 0; i < members->size(); ++i) {
+    const auto& member = (*members)[i];
+    const std::string location = absl::StrFormat("%s objects[%d]", where, i);
+    if (!member.is_object() || !member.contains("tile") ||
+        !member.contains("size") || !member.contains("list")) {
+      return Invalid(location, "member needs object_id, tile, size and list");
+    }
+    auto id = ParseObjectId(member, location);
+    auto tile = ParseTile(member["tile"], location);
+    auto size = ParseInteger(member["size"], location, "size", 0, 255);
+    auto list = ParseInteger(member["list"], location, "list", 0, 2);
+    if (!id.ok()) {
+      return id.status();
+    }
+    if (!tile.ok()) {
+      return tile.status();
+    }
+    if (!size.ok()) {
+      return size.status();
+    }
+    if (!list.ok()) {
+      return list.status();
+    }
+    if (!seen.emplace(*id, tile->x, tile->y, *size, *list).second) {
+      return Invalid(location, "repeated object group member");
+    }
+    group.objects.push_back({*id, *tile, *size, *list});
+  }
+  return group;
 }
 
 absl::StatusOr<ProposalShape> ParseShape(const json& value,
@@ -184,18 +263,9 @@ absl::StatusOr<ProposalShape> ParseShape(const json& value,
       }
     } else if (type == "object") {
       shape.type = ProposalShapeType::kObject;
-      auto id = value.find("object_id");
-      if (id == value.end())
-        return Invalid(where, "object needs object_id");
-      // Object IDs use the same decimal/$hex/0xhex notation as room IDs.
-      auto parsed_id = ParseRoomId(*id, where + " object_id", 0xFFF);
+      auto parsed_id = ParseObjectId(value, where);
       if (!parsed_id.ok())
         return parsed_id.status();
-      if (!(*parsed_id <= 0xF7 ||
-            (*parsed_id >= 0x100 && *parsed_id <= 0x13F) ||
-            *parsed_id >= 0xF80)) {
-        return Invalid(where, "object_id is not an encodable dungeon object");
-      }
       shape.object_id = *parsed_id;
       for (const char* field : {"size", "list"}) {
         if (auto entry = value.find(field); entry != value.end()) {
@@ -411,7 +481,71 @@ absl::StatusOr<DungeonProposalOverlay> ParseDungeonProposalOverlay(
       overlay.steps.push_back(std::move(step));
     }
   }
+  if (auto groups = root.find("object_groups"); groups != root.end()) {
+    if (!groups->is_array()) {
+      return Invalid("root", "object_groups must be a list");
+    }
+    std::set<std::string> group_ids;
+    for (size_t i = 0; i < groups->size(); ++i) {
+      auto group = ParseObjectGroup((*groups)[i],
+                                    absl::StrFormat("object_groups[%d]", i),
+                                    room_ids, max_room_id);
+      if (!group.ok()) {
+        return group.status();
+      }
+      if (!group_ids.insert(group->id).second) {
+        return Invalid("object_groups",
+                       absl::StrFormat("duplicate group id \"%s\"", group->id));
+      }
+      overlay.object_groups.push_back(std::move(*group));
+    }
+  }
   return overlay;
+}
+
+absl::StatusOr<std::vector<size_t>> ResolveProposalObjectGroup(
+    const ProposalObjectGroup& group, int room_id,
+    std::span<const zelda3::RoomObject> objects) {
+  if (room_id != group.room_id) {
+    return absl::FailedPreconditionError("The group's room is not active");
+  }
+  if (group.objects.size() < 2) {
+    return absl::InvalidArgumentError("An object group needs multiple members");
+  }
+
+  std::vector<size_t> indices;
+  indices.reserve(group.objects.size());
+  for (const auto& member : group.objects) {
+    size_t match = objects.size();
+    for (size_t index = 0; index < objects.size(); ++index) {
+      const auto& object = objects[index];
+      if (!zelda3::UsesRoomObjectStream(object) ||
+          object.id_ != member.object_id || object.x_ != member.tile.x ||
+          object.y_ != member.tile.y || object.size_ != member.size ||
+          object.GetLayerValue() != member.object_list) {
+        continue;
+      }
+      if (match != objects.size()) {
+        return absl::FailedPreconditionError(absl::StrFormat(
+            "More than one object matches $%03X at (%d, %d), size %d, list %d",
+            member.object_id, member.tile.x, member.tile.y, member.size,
+            member.object_list));
+      }
+      match = index;
+    }
+    if (match == objects.size()) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Missing or changed object $%03X at (%d, %d), size %d, list %d",
+          member.object_id, member.tile.x, member.tile.y, member.size,
+          member.object_list));
+    }
+    if (std::find(indices.begin(), indices.end(), match) != indices.end()) {
+      return absl::InvalidArgumentError("The group references an object twice");
+    }
+    indices.push_back(match);
+  }
+  std::sort(indices.begin(), indices.end());
+  return indices;
 }
 
 ProposalPixelRect ProposalTileRectToPixels(ProposalTile a, ProposalTile b) {

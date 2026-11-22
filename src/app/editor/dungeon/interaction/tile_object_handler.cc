@@ -830,13 +830,23 @@ bool TileObjectHandler::MoveObjects(int room_id,
   auto& objects = room->GetTileObjects();
   const auto before = objects;
   auto candidate = before;
+  const bool multi_object = indices.size() > 1;
   for (size_t index : indices) {
-    if (index < candidate.size()) {
-      candidate[index].x_ =
-          std::clamp(static_cast<int>(candidate[index].x_) + delta_x, 0, 63);
-      candidate[index].y_ =
-          std::clamp(static_cast<int>(candidate[index].y_) + delta_y, 0, 63);
+    if (index >= candidate.size()) {
+      return RejectMutation(absl::FailedPreconditionError(
+          "The selected object no longer exists"));
     }
+    auto& object = candidate[index];
+    const int64_t x = static_cast<int64_t>(object.x_) + delta_x;
+    const int64_t y = static_cast<int64_t>(object.y_) + delta_y;
+    // Preserve relative positions for an assembly. The single-object drag
+    // retains its existing edge clamp.
+    if (multi_object && (x < 0 || x > 63 || y < 0 || y > 63)) {
+      return RejectMutation(absl::OutOfRangeError(
+          "The move would take part of the selection outside the room"));
+    }
+    object.x_ = static_cast<uint8_t>(std::clamp<int64_t>(x, 0, 63));
+    object.y_ = static_cast<uint8_t>(std::clamp<int64_t>(y, 0, 63));
   }
   if (SameAuthoredObjects(objects, candidate)) {
     return false;

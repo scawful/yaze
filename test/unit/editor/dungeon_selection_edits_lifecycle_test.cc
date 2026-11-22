@@ -6,6 +6,7 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
+#include "app/editor/dungeon/dungeon_proposal_overlay.h"
 #include "app/editor/dungeon/dungeon_selection_edit.h"
 #include "app/gfx/resource/arena.h"
 #include "core/features.h"
@@ -695,6 +696,55 @@ TEST_P(DungeonSelectionEditsLifecycleTest,
       << doors.mutation_status();
   ASSERT_TRUE(editor_->Undo().ok());
   EXPECT_EQ(room_->GetDoors()[0].type, zelda3::DoorType::NormalDoor);
+  EXPECT_EQ(rom_.vector(), bytes);
+}
+
+TEST_P(DungeonSelectionEditsLifecycleTest,
+       ProposalGroupMovePreservesObjectOrderAndUsesOneUndo) {
+  room_->GetTileObjects().emplace_back(0x02, 20, 18, 0, 1);
+  room_->ClearSaveDirtyState();
+  const auto before = CaptureDungeonSelectionEditState(*room_);
+  const auto bytes = rom_.vector();
+  const ProposalObjectGroup group{
+      .id = "shaft",
+      .room_id = 0,
+      .objects = {{0xF99, {12, 12}, before.objects[1].size_, 1},
+                  {0x01, {8, 8}, 0, 0}}};
+  const auto indices = ResolveProposalObjectGroup(group, 0, before.objects);
+  ASSERT_TRUE(indices.ok()) << indices.status();
+  interaction().SetSelectedObjects(*indices);
+  EXPECT_EQ(UndoDepth(), 0u);
+  EXPECT_FALSE(room_->HasUnsavedChanges());
+
+  auto& handler = coordinator().tile_handler();
+  ExpectRejectedWithoutChanges([&] {
+    EXPECT_FALSE(handler.MoveObjects(0, *indices, 52, 0));
+    return handler.mutation_status();
+  });
+  ExpectRejectedWithoutChanges([&] {
+    EXPECT_FALSE(handler.MoveObjects(0, {indices->front(), 99}, 1, 0));
+    return handler.mutation_status();
+  });
+
+  ASSERT_TRUE(handler.MoveObjects(0, *indices, 1, 2))
+      << handler.mutation_status();
+  auto moved = before;
+  for (size_t index : *indices) {
+    moved.objects[index].x_ += 1;
+    moved.objects[index].y_ += 2;
+  }
+  ExpectRoomData(*room_, moved);
+  EXPECT_TRUE(room_->object_stream_dirty());
+  EXPECT_EQ(UndoDepth(), 1u);
+  EXPECT_EQ(rom_.vector(), bytes);
+  EXPECT_FALSE(
+      ResolveProposalObjectGroup(group, 0, room_->GetTileObjects()).ok());
+
+  ASSERT_TRUE(editor_->Undo().ok());
+  ExpectRoomData(*room_, before);
+  EXPECT_EQ(interaction().GetSelectedObjectIndices(), *indices);
+  ASSERT_TRUE(editor_->Redo().ok());
+  ExpectRoomData(*room_, moved);
   EXPECT_EQ(rom_.vector(), bytes);
 }
 

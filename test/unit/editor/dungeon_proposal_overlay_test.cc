@@ -4,6 +4,7 @@
 #include <string>
 
 #include "gtest/gtest.h"
+#include "zelda3/dungeon/room_object.h"
 
 namespace yaze::editor {
 namespace {
@@ -37,6 +38,7 @@ TEST(DungeonProposalOverlayTest, ParsesRoomsLayersAndShapes) {
   EXPECT_EQ(overlay->rooms[0].room_id, 0x87);
   EXPECT_EQ(overlay->rooms[0].label, "dock");
   EXPECT_EQ(overlay->rooms[1].room_id, 0x77);
+  EXPECT_TRUE(overlay->object_groups.empty());
 
   ASSERT_EQ(overlay->layers.size(), 2u);
   const auto& floor = overlay->layers[0];
@@ -58,6 +60,77 @@ TEST(DungeonProposalOverlayTest, ParsesRoomsLayersAndShapes) {
   EXPECT_EQ(rail.shapes[0].tiles.size(), 3u);
   EXPECT_EQ(rail.shapes[1].type, ProposalShapeType::kMarker);
   EXPECT_EQ(rail.shapes[2].type, ProposalShapeType::kRemove);
+}
+
+std::string WithGroups(const std::string& groups) {
+  return R"({"format":"yaze-dungeon-proposal-overlay","version":1,
+             "rooms":["$88"],"layers":[],"object_groups":)" +
+         groups + "}";
+}
+
+TEST(DungeonProposalOverlayTest, ResolvesNamedGroupByAuthoredObjectIdentity) {
+  auto overlay = ParseDungeonProposalOverlay(WithGroups(R"([
+    {"id":"shaft","label":"South shaft","room":"$88","objects":[
+      {"object_id":"$C2","tile":[36,50],"size":2,"list":0},
+      {"object_id":"$C2","tile":[36,50],"size":2,"list":1}
+    ]}
+  ])"));
+  ASSERT_TRUE(overlay.ok()) << overlay.status();
+  ASSERT_EQ(overlay->object_groups.size(), 1u);
+  const auto& group = overlay->object_groups.front();
+  EXPECT_EQ(group.id, "shaft");
+  EXPECT_EQ(group.label, "South shaft");
+  EXPECT_EQ(group.room_id, 0x88);
+
+  const std::vector<zelda3::RoomObject> objects = {
+      {0xC2, 36, 50, 2, 1}, {0xC2, 36, 50, 1, 0}, {0xC2, 36, 50, 2, 0}};
+  auto selection = ResolveProposalObjectGroup(group, 0x88, objects);
+  ASSERT_TRUE(selection.ok()) << selection.status();
+  EXPECT_EQ(*selection, (std::vector<size_t>{0, 2}));
+  EXPECT_FALSE(ResolveProposalObjectGroup(group, 0x89, objects).ok());
+
+  auto special = objects;
+  special[2].set_options(zelda3::ObjectOption::Torch);
+  EXPECT_FALSE(ResolveProposalObjectGroup(group, 0x88, special).ok());
+  special[2] = objects[2];
+  special[2].x_++;
+  EXPECT_FALSE(ResolveProposalObjectGroup(group, 0x88, special).ok());
+
+  auto ambiguous = objects;
+  ambiguous.push_back(objects[0]);
+  EXPECT_FALSE(ResolveProposalObjectGroup(group, 0x88, ambiguous).ok());
+}
+
+TEST(DungeonProposalOverlayTest, RejectsIncompleteAndDuplicateGroupMembers) {
+  const std::string first =
+      R"({"object_id":194,"tile":[36,50],"size":2,"list":0})";
+  const std::string second =
+      R"({"object_id":194,"tile":[36,50],"size":2,"list":1})";
+  const auto group = [](const std::string& members) {
+    return R"({"id":"shaft","room":"$88","objects":[)" + members + "]}";
+  };
+  EXPECT_FALSE(ParseDungeonProposalOverlay(WithGroups("true")).ok());
+  EXPECT_FALSE(
+      ParseDungeonProposalOverlay(WithGroups("[" + group(first) + "]")).ok());
+  EXPECT_FALSE(ParseDungeonProposalOverlay(
+                   WithGroups("[" + group(first + "," + first) + "]"))
+                   .ok());
+  EXPECT_FALSE(
+      ParseDungeonProposalOverlay(
+          WithGroups(
+              "[" +
+              group(first + R"(,{"object_id":194,"tile":[1,1],"size":2})") +
+              "]"))
+          .ok());
+  const auto valid = group(first + "," + second);
+  EXPECT_FALSE(
+      ParseDungeonProposalOverlay(WithGroups("[" + valid + "," + valid + "]"))
+          .ok());
+  const auto unlisted =
+      std::string(R"({"id":"shaft","room":"$89","objects":[)") + first + "," +
+      second + "]}";
+  EXPECT_FALSE(
+      ParseDungeonProposalOverlay(WithGroups("[" + unlisted + "]")).ok());
 }
 
 std::string WithShape(const std::string& shape) {
