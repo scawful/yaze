@@ -208,7 +208,7 @@ if(YAZE_PREFER_SYSTEM_GRPC OR YAZE_USE_SYSTEM_DEPS)
       # headers win on some ARM64 machines. Prefer the exact formula include
       # directory as a normal -I path so headers and dylibs stay ABI-aligned.
       set(_YAZE_GRPC_INCLUDE_DIR "")
-      if(APPLE AND YAZE_HOMEBREW_AVAILABLE)
+      if(APPLE)
         yaze_homebrew_find_package(grpc RESULT_VAR _yaze_grpc_hb)
         if(_yaze_grpc_hb AND
            EXISTS "${_yaze_grpc_hb}/include/grpcpp/grpcpp.h")
