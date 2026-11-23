@@ -1,5 +1,7 @@
 #include "room.h"
 
+#include "zelda3/dungeon/abyss_gbc_style.h"
+
 #include <yaze.h>
 
 #include <algorithm>
@@ -1488,6 +1490,16 @@ void Room::CopyRoomGraphicsToBuffer() {
   LoadAnimatedGraphics();
 }
 
+void Room::SetAbyssStylePreview(
+    std::shared_ptr<const abyss_gbc::StyleView> view) {
+  if (abyss_style_preview_ == view)
+    return;
+  abyss_style_preview_ = std::move(view);
+  SetDungeonPaletteOverride(abyss_style_preview_
+                                ? std::optional(abyss_style_preview_->palette)
+                                : std::nullopt);
+}
+
 const uint8_t* Room::GraphicsSheetSource(int sheet_id) const {
   constexpr size_t kSheetBytes = 4096;
   if (sheet_id < 0 || sheet_id > 0xFFFF) {
@@ -1499,9 +1511,14 @@ const uint8_t* Room::GraphicsSheetSource(int sheet_id) const {
       it->second.size() == kSheetBytes) {
     return it->second.data();
   }
-  if (game_data_ == nullptr) {
-    return nullptr;
+  if (abyss_style_preview_) {
+    const auto& sheets = abyss_style_preview_->sheet_overrides;
+    auto base = sheets.find(static_cast<uint16_t>(sheet_id));
+    if (base != sheets.end() && base->second.size() == kSheetBytes)
+      return base->second.data();
   }
+  if (game_data_ == nullptr)
+    return nullptr;
   const auto span = game_data_->GraphicsSheetPixels(
       static_cast<uint16_t>(sheet_id), GfxSheetWindowWorld::kDungeon);
   if (span.size() != kSheetBytes) {
@@ -1896,11 +1913,12 @@ void Room::LoadLayoutTilesToBuffer() {
   if (dungeon_pal_group.empty())
     return;
 
-  const int palette_id = ResolveDungeonPaletteId();
+  const int palette_id = ResolveRenderPaletteId();
   auto room_palette = dungeon_palette_override_.has_value() &&
                               !dungeon_palette_override_->empty()
                           ? *dungeon_palette_override_
                           : dungeon_pal_group[palette_id];
+  ApplyBackgroundPaletteOverrides(background_palette_overrides_, &room_palette);
   gfx::PaletteGroup palette_group;
   palette_group.AddPalette(room_palette);
   // Palette chunking follows direct CGRAM row mirroring: tile palette bits
@@ -1972,11 +1990,12 @@ void Room::RenderObjectsToBackground() {
   if (dungeon_pal_group.empty())
     return;
 
-  const int palette_id = ResolveDungeonPaletteId();
+  const int palette_id = ResolveRenderPaletteId();
   auto room_palette = dungeon_palette_override_.has_value() &&
                               !dungeon_palette_override_->empty()
                           ? *dungeon_palette_override_
                           : dungeon_pal_group[palette_id];
+  ApplyBackgroundPaletteOverrides(background_palette_overrides_, &room_palette);
   // Dungeon palettes are 90-color palettes for 3BPP graphics (8-color strides)
   // Pass the full palette to ObjectDrawer so it can handle all palette indices
   gfx::PaletteGroup palette_group;

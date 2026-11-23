@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -52,13 +53,14 @@ class DungeonAbyssGbcController {
  private:
   struct Applied {
     uint64_t generation = 0;
-    std::string style;  // "" when nothing is substituted.
+    std::shared_ptr<const zelda3::abyss_gbc::StyleView> view;
   };
 
   void EnsureLoaded();
   void Reload();
   // nullptr when the style's sheets cannot be built; the error is kept.
-  const zelda3::abyss_gbc::StyleView* ViewForStyle(const std::string& name);
+  std::shared_ptr<const zelda3::abyss_gbc::StyleView> ViewForStyle(
+      const std::string& name);
   std::string GeneratedStyleForRoom(int room_id) const;
 
   const project::YazeProject* project_ = nullptr;
@@ -67,7 +69,8 @@ class DungeonAbyssGbcController {
   absl::Status load_status_;
   std::optional<zelda3::abyss_gbc::StyleConfig> config_;
   std::optional<zelda3::abyss_gbc::Coverage> coverage_;
-  std::map<std::string, zelda3::abyss_gbc::StyleView> views_;
+  std::map<std::string, std::shared_ptr<const zelda3::abyss_gbc::StyleView>>
+      views_;
   std::map<std::string, absl::Status> view_errors_;
 
   bool gbc_view_ = false;

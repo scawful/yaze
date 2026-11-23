@@ -84,10 +84,10 @@ void DungeonAbyssGbcController::Reload() {
   }
 }
 
-const abyss::StyleView* DungeonAbyssGbcController::ViewForStyle(
+std::shared_ptr<const abyss::StyleView> DungeonAbyssGbcController::ViewForStyle(
     const std::string& name) {
   if (auto it = views_.find(name); it != views_.end()) {
-    return &it->second;
+    return it->second;
   }
   if (view_errors_.count(name) != 0 || !coverage_.has_value()) {
     return nullptr;
@@ -103,7 +103,9 @@ const abyss::StyleView* DungeonAbyssGbcController::ViewForStyle(
     view_errors_[name] = view.status();
     return nullptr;
   }
-  return &views_.emplace(name, std::move(*view)).first->second;
+  return views_
+      .emplace(name, std::make_shared<const abyss::StyleView>(std::move(*view)))
+      .first->second;
 }
 
 std::string DungeonAbyssGbcController::GeneratedStyleForRoom(
@@ -121,37 +123,19 @@ std::string DungeonAbyssGbcController::GeneratedStyleForRoom(
 }
 
 void DungeonAbyssGbcController::ApplyToRoom(zelda3::Room& room) {
-  auto& applied = applied_[room.id()];
-  if (applied.generation == generation_) {
-    return;
-  }
-  applied.generation = generation_;
-
-  std::string wanted;
-  const abyss::StyleView* view = nullptr;
-  if (gbc_view_) {
+  if (gbc_view_)
     EnsureLoaded();
-    if (config_.has_value()) {
+  auto& applied = applied_[room.id()];
+  if (applied.generation != generation_) {
+    applied.view.reset();
+    if (gbc_view_ && config_) {
       const auto assignment = config_->StyleForRoom(room.id());
-      if (assignment.style != nullptr) {
-        view = ViewForStyle(assignment.style->name);
-        if (view != nullptr) {
-          wanted = assignment.style->name;
-        }
-      }
+      if (assignment.style)
+        applied.view = ViewForStyle(assignment.style->name);
     }
+    applied.generation = generation_;
   }
-  if (wanted == applied.style) {
-    return;
-  }
-  if (view != nullptr) {
-    room.SetGraphicsSheetOverrides(view->sheet_overrides);
-    room.SetDungeonPaletteOverride(view->palette);
-  } else {
-    room.SetGraphicsSheetOverrides({});
-    room.SetDungeonPaletteOverride(std::nullopt);
-  }
-  applied.style = wanted;
+  room.SetAbyssStylePreview(applied.view);
 }
 
 void DungeonAbyssGbcController::DrawRoomControls(zelda3::Room& room,

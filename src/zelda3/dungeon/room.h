@@ -38,6 +38,9 @@
 
 namespace yaze {
 namespace zelda3 {
+namespace abyss_gbc {
+struct StyleView;
+}
 
 class DungeonState;
 class Room;
@@ -1240,6 +1243,8 @@ class Room {
   /// preview show unsaved graphics edits without writing the ROM or the
   /// shared GameData. Entries of the wrong size are ignored. Marks graphics
   /// dirty so the next RenderRoomGraphics() picks them up.
+  // Generated world art is the base layer beneath editable wall-kit previews.
+  void SetAbyssStylePreview(std::shared_ptr<const abyss_gbc::StyleView> view);
   void SetGraphicsSheetOverrides(
       std::map<uint16_t, std::vector<uint8_t>> overrides) {
     graphics_sheet_overrides_ = std::move(overrides);
@@ -1398,6 +1403,7 @@ class Room {
   void RecordSourceSheet(int sheet_id);
 
   std::array<uint8_t, 0x10000> current_gfx16_;
+  std::shared_ptr<const abyss_gbc::StyleView> abyss_style_preview_;
   std::map<uint16_t, std::vector<uint8_t>> graphics_sheet_overrides_;
   std::map<uint8_t, uint16_t> background_palette_overrides_;
   bool ignore_tile_patterns_preview_ = false;

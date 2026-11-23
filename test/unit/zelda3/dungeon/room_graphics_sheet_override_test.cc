@@ -6,6 +6,7 @@
 
 #include "rom/rom.h"
 #include "rom/snes.h"
+#include "zelda3/dungeon/abyss_gbc_style.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
 
@@ -48,6 +49,33 @@ TEST(RoomGraphicsSheetOverrideTest, OverrideReplacesOnlyThatSheet) {
   EXPECT_EQ(gfx[5 * kSheetBytes + 5], 1);
   // The shared buffer is untouched.
   EXPECT_EQ(game_data.graphics_buffer[4 * kSheetBytes + 5], 1);
+}
+
+TEST(RoomGraphicsSheetOverrideTest,
+     ClearingKitRestoresAbyssAndClearingAbyssPreservesKit) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  GameData data;
+  data.graphics_buffer.assign(16 * kSheetBytes, 1);
+  Room room(0, &rom, &data);
+  room.mutable_blocks()[4] = 4;
+  auto style = std::make_shared<abyss_gbc::StyleView>();
+  style->sheet_overrides[4].assign(kSheetBytes, 2);
+  auto pixel = [&] {
+    room.CopyRoomGraphicsToBuffer();
+    return room.get_gfx_buffer()[4 * kSheetBytes];
+  };
+  room.SetAbyssStylePreview(style);
+  EXPECT_EQ(pixel(), 2);
+  room.SetGraphicsSheetOverrides({{4, std::vector<uint8_t>(kSheetBytes, 3)}});
+  EXPECT_EQ(pixel(), 3);
+  room.SetGraphicsSheetOverrides({});
+  EXPECT_EQ(pixel(), 2);
+  room.SetGraphicsSheetOverrides({{4, std::vector<uint8_t>(kSheetBytes, 3)}});
+  room.SetAbyssStylePreview(nullptr);
+  EXPECT_EQ(pixel(), 3);
+  room.SetGraphicsSheetOverrides({});
+  EXPECT_EQ(pixel(), 1);
 }
 
 TEST(RoomGraphicsSheetOverrideTest, WrongSizedOverrideFallsBackToGameData) {
