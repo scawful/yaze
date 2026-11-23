@@ -284,6 +284,7 @@ void DungeonWallKitStudioPanel::PollBackgroundTask() {
     pattern_status_is_error_ = !ok;
     const bool should_reload = ok && cli_task_reload_after_;
     cli_task_reload_after_ = false;
+    InvalidateWallKitMetadataCache();
     if (should_reload) {
       SyncProjectManifests(/*force=*/true);
     }
@@ -333,6 +334,7 @@ absl::Status DungeonWallKitStudioPanel::SaveWordsFile() {
 }
 
 absl::Status DungeonWallKitStudioPanel::RebuildProfiles() {
+  InvalidateWallKitMetadataCache();
   SyncProjectManifests();
   if (cli_task_active_) {
     return absl::FailedPreconditionError(
@@ -811,6 +813,7 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
   if (ImGui::SmallButton(ICON_MD_REFRESH " Re-Audit")) {
     header_fallback_cache_.clear();
     audit_dirty_ = true;
+    InvalidateWallKitMetadataCache();
     RefreshRoomAudits();
     SyncProjectManifests(/*force=*/true);
   }
@@ -866,6 +869,37 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
   }
 }
 
+const absl::StatusOr<std::optional<zelda3::DungeonWallKitMetadata>>&
+DungeonWallKitStudioPanel::GetOrLoadWallKitMetadata() {
+  WallKitMetadataCacheKey key;
+  if (rom_ != nullptr) {
+    key.rom = rom_;
+    key.is_loaded = rom_->is_loaded();
+    key.size = rom_->size();
+    key.object_tile_revision = rom_->object_tile_revision();
+    const auto& bytes = rom_->vector();
+    constexpr size_t kDispatchPc = zelda3::DungeonWallKitMetadata::kDispatchPc;
+    if (bytes.size() >= kDispatchPc + key.dispatch_bytes.size()) {
+      key.has_dispatch_bytes = true;
+      std::copy_n(bytes.data() + kDispatchPc, key.dispatch_bytes.size(),
+                  key.dispatch_bytes.data());
+    }
+  }
+
+  if (!wall_kit_metadata_cache_valid_ || wall_kit_metadata_cache_key_ != key) {
+    if (rom_ != nullptr && rom_->is_loaded()) {
+      wall_kit_metadata_cache_ = zelda3::LoadWallKitMetadata(*rom_);
+      ++wall_kit_metadata_load_count_;
+    } else {
+      wall_kit_metadata_cache_ =
+          std::optional<zelda3::DungeonWallKitMetadata>(std::nullopt);
+    }
+    wall_kit_metadata_cache_key_ = key;
+    wall_kit_metadata_cache_valid_ = true;
+  }
+  return wall_kit_metadata_cache_;
+}
+
 void DungeonWallKitStudioPanel::DrawWallKitTab(zelda3::Room& room) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
@@ -874,7 +908,7 @@ void DungeonWallKitStudioPanel::DrawWallKitTab(zelda3::Room& room) {
                      ICON_MD_MEMORY " Compiled Wall-Kit Metadata (WKPM)");
   std::optional<zelda3::DungeonWallKitMetadata> metadata;
   if (rom_ != nullptr && rom_->is_loaded()) {
-    auto meta_or = zelda3::LoadWallKitMetadata(*rom_);
+    const auto& meta_or = GetOrLoadWallKitMetadata();
     if (!meta_or.ok()) {
       const std::string err(meta_or.status().message());
       ImGui::TextColored(static_cast<ImVec4>(theme.error),

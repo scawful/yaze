@@ -339,7 +339,7 @@ absl::Status DungeonEditorV2::EnsureMinecartTrackEditorPanel() {
   if (workbench_panel_ != nullptr) {
     workbench_panel_->SetEmbeddedToolPanels(
         room_tag_editor_panel_, custom_collision_panel_, water_fill_panel_,
-        minecart_track_editor_panel_);
+        minecart_track_editor_panel_, wall_kit_studio_panel_);
     workbench_panel_->SetObjectCoverageContent(object_coverage_panel_);
   }
 
@@ -1450,7 +1450,7 @@ absl::Status DungeonEditorV2::Load() {
   if (workbench_panel_) {
     workbench_panel_->SetEmbeddedToolPanels(
         room_tag_editor_panel_, custom_collision_panel_, water_fill_panel_,
-        minecart_track_editor_panel_);
+        minecart_track_editor_panel_, wall_kit_studio_panel_);
     workbench_panel_->SetObjectCoverageContent(object_coverage_panel_);
     workbench_panel_->SetEmbeddedEditorPanels(
         object_selector_panel_, door_editor_panel_, sprite_editor_panel_,

@@ -26,6 +26,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "util/log.h"
 #include "zelda3/dungeon/custom_collision.h"
 #include "zelda3/dungeon/track_collision_generator.h"
@@ -1306,7 +1307,7 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
             if (is_picking_this) {
               pick_guard.emplace(ImGuiCol_Button, gui::GetWarningColor());
             }
-            if (ImGui::SmallButton(ICON_MD_MY_LOCATION)) {
+            if (gui::SmallIconButton(ICON_MD_MY_LOCATION)) {
               if (is_picking_this) {
                 CancelCoordinatePicking();
               } else {
@@ -1324,7 +1325,7 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
         ImGui::TableNextColumn();
         {
           gui::IdScope goto_scope(track.id + 1000);
-          if (ImGui::SmallButton(ICON_MD_ARROW_FORWARD)) {
+          if (gui::SmallIconButton(ICON_MD_ARROW_FORWARD)) {
             if (room_navigation_callback_) {
               room_navigation_callback_(track.room_id);
             }
@@ -1533,7 +1534,7 @@ void MinecartTrackEditorPanel::Draw(bool* p_open) {
       ImGui::SameLine();
       {
         gui::IdScope room_scope(room_id);
-        if (ImGui::SmallButton(ICON_MD_ARROW_FORWARD)) {
+        if (gui::SmallIconButton(ICON_MD_ARROW_FORWARD)) {
           if (room_navigation_callback_) {
             room_navigation_callback_(room_id);
           }

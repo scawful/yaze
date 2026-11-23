@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_DUNGEON_ROOM_SELECTOR_H
 #define YAZE_APP_EDITOR_DUNGEON_DUNGEON_ROOM_SELECTOR_H
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -24,6 +25,8 @@ struct YazeProject;
 
 namespace editor {
 
+struct DungeonRoomSelectorTestPeer;
+
 /**
  * @brief Intent for room selection in the dungeon editor.
  */
@@ -37,6 +40,8 @@ enum class RoomSelectionIntent {
  * @brief Handles room and entrance selection UI
  */
 class DungeonRoomSelector {
+  friend struct DungeonRoomSelectorTestPeer;
+
  public:
   explicit DungeonRoomSelector(Rom* rom = nullptr) : rom_(rom) {}
 
@@ -50,17 +55,27 @@ class DungeonRoomSelector {
 
   // Unified context setter (preferred)
   void SetContext(EditorContext ctx) {
-    rom_ = ctx.rom;
+    SetRom(ctx.rom);
     game_data_ = ctx.game_data;
   }
   EditorContext context() const { return {rom_, game_data_}; }
 
   // Individual setters for compatibility
-  void SetRom(Rom* rom) { rom_ = rom; }
+  void SetRom(Rom* rom) {
+    if (rom_ != rom) {
+      rom_ = rom;
+      InvalidateRoomLabelCache();
+    }
+  }
   Rom* rom() const { return rom_; }
   void SetGameData(zelda3::GameData* game_data) { game_data_ = game_data; }
   zelda3::GameData* game_data() const { return game_data_; }
-  void SetProject(const project::YazeProject* project) { project_ = project; }
+  void SetProject(const project::YazeProject* project) {
+    if (project_ != project) {
+      project_ = project;
+      InvalidateRoomLabelCache();
+    }
+  }
 
   // Room selection
   void set_current_room_id(uint16_t room_id) {
@@ -82,7 +97,12 @@ class DungeonRoomSelector {
   int current_entrance_id() const { return current_entrance_id_; }
 
   // Room data access
-  void set_rooms(DungeonRoomStore* rooms) { rooms_ = rooms; }
+  void set_rooms(DungeonRoomStore* rooms) {
+    if (rooms_ != rooms) {
+      rooms_ = rooms;
+      InvalidateRoomLabelCache();
+    }
+  }
   void set_entrances(std::array<zelda3::RoomEntrance,
                                 zelda3::kNumDungeonEntranceSlots>* entrances) {
     entrances_ = entrances;
@@ -119,6 +139,26 @@ class DungeonRoomSelector {
 
   // Get dungeon name from blockset value (public utility)
   static const char* GetBlocksetGroupName(uint8_t blockset);
+
+  void set_show_hover_details(bool show) { show_hover_details_ = show; }
+  bool show_hover_details() const { return show_hover_details_; }
+
+  // Room label/filter cache & hover controls
+  void InvalidateRoomLabelCache() {
+    room_label_cache_valid_ = false;
+    room_filter_cache_dirty_ = true;
+  }
+  bool show_hover_details() const { return show_hover_details_; }
+  void set_show_hover_details(bool show) { show_hover_details_ = show; }
+  size_t room_label_cache_rebuilds_for_testing() const {
+    return room_label_cache_rebuilds_;
+  }
+  size_t room_filter_cache_rebuilds_for_testing() const {
+    return room_filter_cache_rebuilds_;
+  }
+  const std::vector<std::string>& cached_room_labels_for_testing() const {
+    return cached_room_labels_;
+  }
 
  private:
   Rom* rom_ = nullptr;
@@ -164,16 +204,43 @@ class DungeonRoomSelector {
   };
   EntityTypeFilter entity_type_filter_ = kFilterAll;
 
-  // Cached filtered indices for virtualization
+  struct RoomLabelCacheKey {
+    const Rom* rom = nullptr;
+    uint64_t rom_revision = 0;
+    size_t rom_size = 0;
+    const project::YazeProject* project = nullptr;
+    bool project_opened = false;
+    int room_count = 0;
+    uint64_t project_labels_hash = 0;
+
+    bool operator==(const RoomLabelCacheKey& other) const = default;
+  };
+
+  // Cached formatted room labels and filtered indices for virtualization
+  std::vector<std::string> cached_room_labels_;
+  bool room_label_cache_valid_ = false;
+  RoomLabelCacheKey room_label_cache_key_{};
+  size_t room_label_cache_rebuilds_ = 0;
+
   std::vector<int> filtered_room_indices_;
   std::vector<int> filtered_entrance_indices_;
+  bool room_filter_cache_dirty_ = true;
   std::string last_room_filter_;
+  EntityTypeFilter last_entity_type_filter_ = kFilterAll;
+  uint64_t last_entity_filter_signature_ = 0;
+  size_t room_filter_cache_rebuilds_ = 0;
   std::string last_entrance_filter_;
   RoomCompositeOutput room_tooltip_composite_;
+  bool show_hover_details_ = false;
 
+  RoomLabelCacheKey ComputeRoomLabelCacheKey() const;
+  uint64_t ComputeEntityFilterSignature() const;
+  bool EnsureRoomLabelCache();
+  const std::string& GetCachedRoomLabel(int room_id) const;
   void RebuildRoomFilterCache();
   void RebuildEntranceFilterCache();
   bool PassesEntityTypeFilter(int room_id) const;
+  void DrawRoomHoverTooltip(int room_id, const std::string& display_name);
   void DrawRoomSelectorInternal(RoomSelectionIntent single_click_intent,
                                 bool show_room_id_input);
   void DrawEntranceSelectorInternal(bool show_properties);

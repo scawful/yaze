@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,6 +26,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "zelda3/resource_labels.h"
@@ -138,7 +141,8 @@ bool IconToggleButton(const char* id, const char* icon_on, const char* icon_off,
     gui::IdScope toggle_scope(id);
     gui::StyleColorGuard btn_guard(ImGuiCol_Button,
                                    active ? col_active : col_btn);
-    pressed = ImGui::Button(active ? icon_on : icon_off, ImVec2(btn_w, btn));
+    pressed = gui::CenteredIconButton(active ? icon_on : icon_off,
+                                      ImVec2(btn_w, btn));
 
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", active ? tooltip_on : tooltip_off);
@@ -236,7 +240,19 @@ bool DrawToolbarActionButton(const char* id, const char* label,
   bool pressed = false;
   {
     gui::IdScope action_scope(id);
-    pressed = gui::ToggleButton(label, active, size);
+    if (gui::IsSingleGlyphIconLabel(label)) {
+      std::optional<gui::StyleColorGuard> btn_colors;
+      if (active) {
+        btn_colors.emplace(std::initializer_list<gui::StyleColorGuard::Entry>{
+            {ImGuiCol_Button, gui::GetAccentColor()},
+            {ImGuiCol_ButtonHovered, gui::GetAccentColor()},
+            {ImGuiCol_ButtonActive, gui::GetAccentColor()},
+        });
+      }
+      pressed = gui::CenteredIconButton(label, size);
+    } else {
+      pressed = gui::ToggleButton(label, active, size);
+    }
     {
       gui::AutoWidgetScope scope("Dungeon/WorkbenchToolbar");
       gui::AutoRegisterLastItem("button", id, tooltip ? tooltip : label);
