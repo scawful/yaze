@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <system_error>
 
@@ -113,11 +114,22 @@ std::filesystem::path DefaultLocalUpdaterScriptPath(
 }
 
 absl::StatusOr<std::string> GetRunningExecutableSha256() {
+  // The executable identity belongs to this running process. The staged
+  // channel can advance between polls, so only cache the running digest.
+  static std::mutex mutex;
+  static std::string running_digest;
+  const std::lock_guard lock(mutex);
+  if (!running_digest.empty())
+    return running_digest;
+
   auto exe_or = util::PlatformPaths::GetExecutablePath();
   if (!exe_or.ok()) {
     return exe_or.status();
   }
-  return ComputeSourceArtifactFileSha256(*exe_or);
+  auto digest = ComputeSourceArtifactFileSha256(*exe_or);
+  if (digest.ok())
+    running_digest = *digest;
+  return digest;
 }
 
 absl::StatusOr<LocalUpdateStatus> CheckLocalUpdateChannel(
