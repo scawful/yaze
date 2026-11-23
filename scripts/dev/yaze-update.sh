@@ -15,9 +15,10 @@ usage() {
   cat <<'EOF'
 Usage:
   yaze-update --status
-  yaze-update --stage [worktree_dir] [--stage-only] [--relaunch [--project PATH]]
-  yaze-update --build [worktree_dir] [--stage-only] [--relaunch [--project PATH]]
-  yaze-update [--wait-pid PID] [--relaunch [--project PATH]]
+  yaze-update --arm-dungeon [ROOM] [--project PATH] [--port PORT]
+  yaze-update --stage [worktree_dir] [--stage-only] [--relaunch [--project PATH [--room ROOM]]]
+  yaze-update --build [worktree_dir] [--stage-only] [--relaunch [--project PATH [--room ROOM]]]
+  yaze-update [--wait-pid PID] [--relaunch [--project PATH [--room ROOM]]]
 
 Manage local qualified builds and atomic updates for /Applications/yaze.app.
 EOF
@@ -49,44 +50,30 @@ resolve_bin_dir() {
   return 1
 }
 
+room_helper() {
+  local companion
+  companion="$(dirname "${BASH_SOURCE[0]}")/yaze_update_resume.py"
+  if [[ ! -f "$companion" ]]; then
+    companion="$HOME/.yaze/bin/yaze_update_resume.py"
+  fi
+  /usr/bin/python3 "$companion" "$APP_DST" "$ORACLE_YAZE_LINK" "$QUAL_ROOT" "$@"
+}
+
 is_app_running() {
-  # macOS ps/pgrep command lines can contain an app path as data. Ask the
-  # kernel which executable each Yaze process actually mapped.
-  # An optional bundle restricts the check to a single staging destination.
-  ! /usr/bin/python3 - "$APP_DST" "$ORACLE_YAZE_LINK" "$QUAL_ROOT" "${1:-}" <<'PYPROC'
-import ctypes
-import os
-from pathlib import Path
-import re
-import subprocess
-import sys
+  # A probe error conservatively prevents replacing the current app bundle.
+  ! room_helper running "$@"
+}
 
-installed, oracle, qualified, target = sys.argv[1:]
-binary = Path("Contents/MacOS/yaze")
-bundles = [target] if target else [installed, oracle]
-executables = {(Path(bundle) / binary).resolve() for bundle in bundles}
-root = Path(qualified).resolve()
-candidates = subprocess.run(
-    ["/usr/bin/pgrep", "-x", "yaze"], stdout=subprocess.PIPE, text=True)
-if candidates.returncode not in (0, 1):
-    sys.exit("Could not enumerate running Yaze processes.")
-
-libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
-path = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
-for pid in candidates.stdout.splitlines():
-    if libproc.proc_pidpath(int(pid), path, len(path)) <= 0:
-        continue  # Process exited or is inaccessible.
-    executable = Path(os.fsdecode(path.value))
-    if executable in executables:
-        sys.exit(1)
-    if not target and executable.is_relative_to(root):
-        relative = executable.relative_to(root)
-        # The stage_worktree layout uses the full Git object ID.
-        if (len(relative.parts) == 5 and
-                re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", relative.parts[0]) and
-                Path(*relative.parts[1:]) == Path("yaze.app") / binary):
-            sys.exit(1)
-PYPROC
+parse_room() {
+  local value="$1"
+  if [[ "$value" =~ ^0[xX]([0-9A-Fa-f]{1,4})$ ]]; then
+    printf '%d\n' "$((16#${BASH_REMATCH[1]}))"
+  elif [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value <= 65535 )); then
+    printf '%d\n' "$((10#$value))"
+  else
+    printf 'Error: room must be a decimal or hexadecimal number from 0 to 65535.\n' >&2
+    return 2
+  fi
 }
 
 print_status() {
@@ -254,7 +241,10 @@ PY
 
 relaunch_app() {
   local project_path="$1"
-  if [[ -n "$project_path" ]]; then
+  local room="${2:-}"
+  if [[ -n "$room" ]]; then
+    /usr/bin/open -a "$APP_DST" --args "--rom_file=$project_path" "--editor=Dungeon" "--room=$room"
+  elif [[ -n "$project_path" ]]; then
     /usr/bin/open -a "$APP_DST" --args "--rom_file=$project_path"
   else
     /usr/bin/open -a "$APP_DST"
@@ -265,6 +255,7 @@ install_latest() {
   local wait_pid="$1"
   local do_relaunch="$2"
   local project_path="$3"
+  local room="${4:-}"
 
   if [[ -n "$wait_pid" ]]; then
     local i=0
@@ -276,6 +267,11 @@ install_latest() {
       fi
       /bin/sleep 0.1
     done
+  fi
+
+  if [[ "$do_relaunch" == 1 && -n "$wait_pid" && -n "$project_path" && -z "$room" &&
+        -f "$QUAL_ROOT/.dungeon-resume/armed-$wait_pid.json" ]]; then
+    room=$(room_helper consume "$wait_pid" "$project_path" "$$") || room=""
   fi
 
   if is_app_running; then
@@ -353,7 +349,7 @@ install_latest() {
 
   printf 'Installed %s (%s)\n' "$APP_DST" "$actual_sha"
   if [[ "$do_relaunch" == "1" ]]; then
-    relaunch_app "$project_path"
+    relaunch_app "$project_path" "$room"
   fi
 }
 
@@ -366,6 +362,9 @@ worktree="$DEFAULT_REPO"
 stage_only=0
 wait_pid=""
 project_path=""
+room=""
+arm_requested=0
+port=""
 relaunch=0
 
 while [[ $# -gt 0 ]]; do
@@ -402,6 +401,26 @@ while [[ $# -gt 0 ]]; do
       fi
       shift 2
       ;;
+    --arm-dungeon)
+      arm_requested=1
+      shift
+      if [[ $# -gt 0 && "$1" != --* ]]; then
+        room=$(parse_room "$1")
+        shift
+      fi
+      ;;
+    --room)
+      room=$(parse_room "${2:-}")
+      shift 2
+      ;;
+    --port)
+      if [[ ! "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || (( 10#$2 > 65535 )); then
+        printf 'Error: --port requires a TCP port.\n' >&2
+        exit 2
+      fi
+      port="$2"
+      shift 2
+      ;;
     --project)
       if [[ -z "${2:-}" || "$2" == --* ]]; then
         printf 'Error: --project requires a path.\n' >&2
@@ -426,6 +445,26 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$arm_requested" == 1 ]]; then
+  if [[ "$mode" != install || -n "$wait_pid" || "$stage_only" == 1 || "$relaunch" == 1 ]]; then
+    printf 'Error: --arm-dungeon must run separately from status, stage or install.\n' >&2
+    exit 2
+  fi
+  arm_args=(arm)
+  [[ -z "$room" ]] || arm_args+=(--room "$room")
+  [[ -z "$port" ]] || arm_args+=(--port "$port")
+  [[ -z "$project_path" ]] || arm_args+=(--project "$project_path")
+  room_helper "${arm_args[@]}"
+  exit
+fi
+if [[ -n "$port" || ( -n "$room" && -z "$project_path" ) ]]; then
+  printf 'Error: --port requires --arm-dungeon; --room requires --project.\n' >&2
+  exit 2
+fi
+if [[ -n "$wait_pid" && ! "$wait_pid" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'Error: --wait-pid requires a positive PID.\n' >&2
+  exit 2
+fi
 if [[ -n "$project_path" && "$relaunch" != "1" ]]; then
   printf 'Error: --project requires --relaunch.\n' >&2
   exit 2
@@ -447,7 +486,7 @@ case "$mode" in
       if is_app_running && [[ -z "$wait_pid" ]]; then
         printf "Yaze is running; staged update only. Click 'Update & Relaunch' in Yaze to finish.\n"
       else
-        install_latest "$wait_pid" "$relaunch" "$project_path"
+        install_latest "$wait_pid" "$relaunch" "$project_path" "$room"
       fi
     fi
     ;;
@@ -457,11 +496,11 @@ case "$mode" in
       if is_app_running && [[ -z "$wait_pid" ]]; then
         printf "Yaze is running; staged update only. Click 'Update & Relaunch' in Yaze to finish.\n"
       else
-        install_latest "$wait_pid" "$relaunch" "$project_path"
+        install_latest "$wait_pid" "$relaunch" "$project_path" "$room"
       fi
     fi
     ;;
   install)
-    install_latest "$wait_pid" "$relaunch" "$project_path"
+    install_latest "$wait_pid" "$relaunch" "$project_path" "$room"
     ;;
 esac
