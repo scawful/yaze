@@ -31,13 +31,13 @@ struct WallKitPreviewSource {
   std::vector<std::string> page_labels;
   std::vector<WallKitPaletteFile> palette_files;  // sorted by name
   // Kit words file: "<dir>/<asset id>.words.json", else the only
-  // "*.words.json" in the kit folder.
+  // "*.words.json" in the kit folder, else the registered profile words.
   std::optional<std::filesystem::path> words_file;
   std::vector<std::string> warnings;
 };
 
 // Reads the kit's graphics pages (decoded), their palette files and any
-// words file next to the graphics. Missing palettes or pages become warnings;
+// local or registered words file. Missing palettes or pages become warnings;
 // an unreadable graphics file is an error.
 absl::StatusOr<WallKitPreviewSource> LoadWallKitPreviewSource(
     const CustomGfxManifest& manifest, const CustomGfxAsset& asset);

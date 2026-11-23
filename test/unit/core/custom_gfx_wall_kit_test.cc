@@ -43,7 +43,8 @@ class CustomGfxWallKitTest : public testing::Test {
   absl::StatusOr<CustomGfxManifest> Manifest(int pages) {
     std::string page_json;
     for (int i = 0; i < pages; ++i) {
-      if (i > 0) page_json += ",";
+      if (i > 0)
+        page_json += ",";
       page_json += "{\"offset\": " + std::to_string(i * 2048) +
                    ", \"hex\": \"0x" + std::to_string(i) + "\"," +
                    (i == 1 ? "\"palette\": \"doors\", " : "") +
@@ -130,6 +131,28 @@ TEST_F(CustomGfxWallKitTest, ShortBinAndNoWordsBecomeWarnings) {
   EXPECT_TRUE(source->pages[1].pixels.empty());
   EXPECT_FALSE(source->warnings.empty());
   EXPECT_FALSE(source->words_file.has_value());
+}
+
+TEST_F(CustomGfxWallKitTest, ResolvesRegisteredWordsOutsideTheGraphicsFolder) {
+  WriteBytes(kit_ / "kit_yaze_4bpp.bin", std::string(2048, '\0'));
+  const auto profiles = root_ / "Dungeons/Data/wall_profiles";
+  fs::create_directories(profiles);
+  WriteBytes(profiles / "marble.words.json", "{}");
+  WriteBytes(profiles / "wall_profiles.json",
+             R"({"profiles":[{"id":1,"name":"spire","kit":"mc_redrock",
+                             "words":"marble.words.json"}],"groups":[]})");
+  auto manifest = Manifest(1);
+  ASSERT_TRUE(manifest.ok());
+  auto source = LoadWallKitPreviewSource(*manifest, manifest->assets[0]);
+  ASSERT_TRUE(source.ok()) << source.status();
+  ASSERT_TRUE(source->words_file.has_value());
+  EXPECT_EQ(*source->words_file, fs::canonical(profiles / "marble.words.json"));
+
+  WriteBytes(kit_ / "mc_redrock.words.json", "{}");
+  source = LoadWallKitPreviewSource(*manifest, manifest->assets[0]);
+  ASSERT_TRUE(source.ok());
+  ASSERT_TRUE(source->words_file.has_value());
+  EXPECT_EQ(*source->words_file, fs::canonical(kit_ / "mc_redrock.words.json"));
 }
 
 TEST_F(CustomGfxWallKitTest, MissingBinIsAnError) {
