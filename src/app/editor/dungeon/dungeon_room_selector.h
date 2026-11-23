@@ -140,9 +140,6 @@ class DungeonRoomSelector {
   // Get dungeon name from blockset value (public utility)
   static const char* GetBlocksetGroupName(uint8_t blockset);
 
-  void set_show_hover_details(bool show) { show_hover_details_ = show; }
-  bool show_hover_details() const { return show_hover_details_; }
-
   // Room label/filter cache & hover controls
   void InvalidateRoomLabelCache() {
     room_label_cache_valid_ = false;
