@@ -56,6 +56,7 @@ set(
   zelda3/dungeon/room_links.cc
   zelda3/dungeon/room_object.cc
   zelda3/dungeon/track_collision_generator.cc
+  zelda3/dungeon/room_state_manifest.cc
   zelda3/dungeon/water_fill_zone.cc
   zelda3/formats/offsets.cc
   zelda3/game_data.cc

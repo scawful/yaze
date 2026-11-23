@@ -5,6 +5,8 @@
 #include <vector>
 
 #include "app/editor/dungeon/dungeon_connection_edit.h"
+#include "app/gui/core/agent_theme.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "zelda3/dungeon/dimension_service.h"
@@ -155,6 +157,8 @@ void DungeonCanvasViewer::RecordVisitedRoom(int room_id) {
 void DungeonCanvasViewer::SetProject(const project::YazeProject* project) {
   if (project_ != project) {
     crumble_floor_view_.Reset();
+    room_state_preview_.Reset();
+    preview_composite_output_.Retire();
     InvalidateExternalSpriteResources();
   }
   project_ = project;
@@ -357,6 +361,8 @@ void DungeonCanvasViewer::RefreshRomBackedState(Rom* rom,
 
 void DungeonCanvasViewer::ResetRoomCompositeOutputs() {
   primary_composite_output_.Retire();
+  preview_composite_output_.Retire();
+  room_state_preview_.InvalidateRender();
   connected_composite_outputs_.clear();
   connected_composite_prune_frame_ = -1;
 }
@@ -391,6 +397,7 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
   ImGui::BeginGroup();
   SyncCanvasConfigFromViewerState();
   zelda3::Room* active_room = PrepareActiveRoomForCanvasFrame(room_id);
+  room_state_preview_.Sync(rom_, game_data_, project_);
   if (header_visible_)
     DrawCompactLayerToggles(room_id);
   if (header_visible_ && minecart_track_panel_ && object_interaction_enabled_) {
@@ -433,7 +440,19 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
     }
   }
 
-  PopulateCanvasContextMenu(room_id);
+  // A room-state preview is a detached, read-only room. The saved room's
+  // edit menu and tools stay off the canvas until the saved room is back.
+  const bool previewing_state =
+      active_room != nullptr && IsPreviewingRoomState(room_id);
+  if (previewing_state) {
+    canvas_.ClearContextMenuItems();
+    gui::CanvasMenuItem back_item(
+        "Back to saved room", ICON_MD_EDIT,
+        [this, room_id]() { SelectRoomState(room_id, std::string()); });
+    canvas_.AddContextMenuItem(std::move(back_item));
+  } else {
+    PopulateCanvasContextMenu(room_id);
+  }
 
   // Workbench, Standalone, and Compare share one fitted, centered viewport.
   // Free navigation belongs to Overview, not an ImGui bitmap scrollbar.
@@ -468,7 +487,9 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
   DrawHeaderHiddenMetadataHud(room_id);
   DrawPersistentDebugWindows(room_id);
 
-  if (active_room != nullptr) {
+  if (previewing_state) {
+    DrawRoomStatePreviewContent(canvas_rt, room_id);
+  } else if (active_room != nullptr) {
     DrawRoomCanvasContent(canvas_rt, *active_room, room_id);
     DrawRoomCanvasOverlays(canvas_rt, *active_room, room_id);
     DrawChangePingOverlay(canvas_rt, *active_room);
@@ -495,6 +516,7 @@ void DungeonCanvasViewer::UpdateRoomCanvasShortcutFocus(bool hovered,
 bool DungeonCanvasViewer::HasRoomCanvasShortcutFocusForFrame(
     int frame_index) const {
   return object_interaction_enabled_ && !crumble_floor_view_.rehearsing() &&
+         !IsPreviewingRoomState(current_room_id_) &&
          room_canvas_shortcut_focus_ &&
          room_canvas_last_draw_frame_ == frame_index;
 }

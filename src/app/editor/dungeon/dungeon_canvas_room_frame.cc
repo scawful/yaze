@@ -91,6 +91,7 @@ void DungeonCanvasViewer::HandleRoomCanvasNavigation(
   auto& io = ImGui::GetIO();
   if (canvas_rt.hovered && (io.MouseWheel != 0 || io.MouseWheelH != 0)) {
     const bool tool_active = crumble_floor_view_.rehearsing() ||
+                             IsPreviewingRoomState(current_room_id_) ||
                              (minecart_track_panel_ &&
                               (minecart_track_panel_->canvas_editing() ||
                                minecart_track_panel_->collision_stamping() ||

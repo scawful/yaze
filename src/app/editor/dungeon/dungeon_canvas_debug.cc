@@ -316,6 +316,10 @@ void DungeonCanvasViewer::DrawRoomCanvasOverlays(const gui::CanvasRuntime& rt,
                                                   room_origin, scale, room);
   }
 
+  if (show_water_class_overlay_) {
+    DrawRoomWaterClassOverlay(rt, room, /*state_preview=*/false);
+  }
+
   if (show_camera_quadrant_overlay_) {
     DungeonRenderingHelpers::DrawCameraQuadrantOverlay(
         ImGui::GetWindowDrawList(), room_origin, scale, room);

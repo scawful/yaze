@@ -12,13 +12,15 @@ namespace handlers {
 // Usage:
 //   dungeon-render --room=<id> --output=<path.png>
 //           [--overlays=collision,track,sprites,sprite-labels,objects,grid,
-//                       camera,tiletype,items,all]
+//                       camera,tiletype,items,water,all]
 //           [--scale=<float>] [--entrance=<hex_id>|--graphics-entrance=<hex_id>]
 //           [--animated-sheet=<hex>] [--animated-frame=<0|1|2>]
 //           [--project-context=<project.yaze>]
 //           [--ignore-legacy-tile-patterns]
 //           [--compiled-build-receipt=<build.json>]
 //           [--object-plan=<plan.json>] [--manifest=<manifest.json>]
+//           [--room-state=<name>] [--room-states=<manifest.json>]
+//           [--state-root=<dir>]
 // Example: dungeon-render --room=0x056 --entrance=0x79 --output=castle79.png
 //
 // --entrance requires the entrance to lead directly into the room.
@@ -32,6 +34,16 @@ namespace handlers {
 // loaded ROM must be its output. Graphics pixels come from the compiled ROM;
 // custom objects and labels come from the current project descriptor.
 //
+// --room-state renders one named state of the room from the room-state
+// manifest (see dungeon-room-states): that state's object stream replaces the
+// saved one in RAM, and --overlays=collision shows that state's collision,
+// with the cells its collision list writes outlined. --overlays=water tints
+// each cell by its water class and is not part of "all". No ROM is written. A
+// state that cannot be decoded exits non-zero and names the room and state.
+// Example: dungeon-render --room=0x25 --room-state=high
+//          --overlays=collision,water --project-context=<project.yaze>
+//          --output=room25-high.png
+//
 // Writes a PNG file to --output. Exits non-zero on failure.
 // Designed for agentic workflows where a long-lived server is inconvenient.
 class DungeonRenderCommandHandler : public resources::CommandHandler {
@@ -40,14 +52,16 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "dungeon-render --room=<id> --output=<path.png> "
            "[--overlays=collision,track,sprites,sprite-labels,objects,grid,"
-           "camera,tiletype,items,all] "
+           "camera,tiletype,items,water,all] "
            "[--scale=<float>] "
            "[--entrance=<hex_id>|--graphics-entrance=<hex_id>] "
            "[--animated-sheet=<hex>] [--animated-frame=<0|1|2>] "
            "[--project-context=<project.yaze>] "
            "[--ignore-legacy-tile-patterns] "
            "[--compiled-build-receipt=<build.json>] "
-           "[--object-plan=<plan.json>] [--manifest=<manifest.json>]";
+           "[--object-plan=<plan.json>] [--manifest=<manifest.json>] "
+           "[--room-state=<name>] [--room-states=<manifest.json>] "
+           "[--state-root=<dir>]";
   }
 
   bool AcceptsCompiledBuildReceipt() const override { return true; }
@@ -66,6 +80,18 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
          "Optional existing dungeon stream allocation manifest for "
          "object-plan; "
          "otherwise uses the loaded project's manifest",
+         ""},
+        {"room-state",
+         "Render one named state of the room (see dungeon-room-states); its "
+         "object stream and collision are read into RAM, never written",
+         ""},
+        {"room-states",
+         "Room-state manifest JSON for room-state; defaults to "
+         "Dungeons/room_states.json in the project's code folder",
+         ""},
+        {"state-root",
+         "Folder the manifest's state files are relative to; defaults to the "
+         "project's code folder, else the manifest's folder",
          ""},
         {"entrance", "Actual entrance directly into the requested room", ""},
         {"graphics-entrance",
