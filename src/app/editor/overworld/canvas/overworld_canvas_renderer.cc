@@ -1656,7 +1656,6 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   // Tile lookup and filtering share the scale row; only the grid scrolls.
   // The child fills the panel width (the panel's preferred width is grid +
   // scrollbar), has no padding or border, and never scrolls horizontally.
-  ImGui::SameLine();
   if (editor_->blockset_selector_->DrawFilterBar()) {
     const int id = editor_->blockset_selector_->GetSelectedTileID();
     const auto writable = editor_->tile16_editor_.CheckWritable(id);
@@ -2204,65 +2203,30 @@ gfx::Bitmap* OverworldCanvasRenderer::ResolveTile16SelectorAtlas(
 }
 
 void OverworldCanvasRenderer::DrawTile16ViewControls() {
-  constexpr const char* kSortLabels[] = {"Most used", "Tile ID"};
-  int sort = tile16_sort_ == zelda3::Tile16SortMode::kUsage ? 0 : 1;
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextDisabled("%s", tr("Sort"));
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(gui::ScaledSize(96.0f, 0.0f).x);
-  if (ImGui::Combo("##Tile16Sort", &sort, kSortLabels,
-                   IM_ARRAYSIZE(kSortLabels))) {
-    tile16_sort_ = sort == 0 ? zelda3::Tile16SortMode::kUsage
-                             : zelda3::Tile16SortMode::kTileId;
-    tile16_order_dirty_ = true;
-  }
-  gui::AutoRegisterLastItem("combo", "tile16_sort");
-
-  ImGui::SameLine();
-  std::string scope_label = Tile16ScopeLabel();
-  constexpr size_t kMaxScopeButtonChars = 18;
-  if (scope_label.size() > kMaxScopeButtonChars) {
-    scope_label = scope_label.substr(0, kMaxScopeButtonChars - 3) + "...";
-  }
-  const std::string button_label =
-      absl::StrFormat("%s %s%s###Tile16UsageScopeButton", ICON_MD_FILTER_LIST,
-                      scope_label, tile16_hide_unused_ ? "*" : "");
-  if (ImGui::Button(button_label.c_str())) {
+  if (ImGui::Button(tr("View##Tile16")))
     ImGui::OpenPopup("Tile16UsageScope");
-  }
   gui::AutoRegisterLastItem("button", "tile16_usage_scope");
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(tr("Maps that usage counts and \"Hide unused\" use"));
-  }
 
-  ImGui::SameLine();
-  if (gui::ToggleButton(ICON_MD_HIGHLIGHT "##Tile16HighlightUses",
-                        highlight_tile16_uses_)) {
-    highlight_tile16_uses_ = !highlight_tile16_uses_;
-  }
-  gui::AutoRegisterLastItem("button", "tile16_highlight_uses");
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        tr("Highlight where Tile16 0x%03X is placed in this world"),
-        editor_->current_tile16_);
-  }
-
-  ImGui::SameLine();
-  if (gui::ToggleButton(ICON_MD_INFO_OUTLINE "##Tile16HoverTooltips",
-                        show_tile_hover_tooltips_)) {
-    SetShowTileHoverTooltips(!show_tile_hover_tooltips_);
-  }
-  gui::AutoRegisterLastItem("button", "tile16_hover_tooltips");
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        "%s", show_tile_hover_tooltips_
-                  ? tr("Tile hover preview tooltips: ON (click to disable)")
-                  : tr("Tile hover preview tooltips: OFF (hold Alt to peek)"));
-  }
-
-  ImGui::SetNextWindowSizeConstraints(ImVec2(260.0f, 0.0f),
+  ImGui::SetNextWindowSizeConstraints(ImVec2(250.0f, 0.0f),
                                       ImVec2(380.0f, 480.0f));
   if (ImGui::BeginPopup("Tile16UsageScope")) {
+    const char* sort_labels[] = {tr("Most used"), tr("Tile ID")};
+    int sort = tile16_sort_ == zelda3::Tile16SortMode::kUsage ? 0 : 1;
+    if (ImGui::Combo(tr("Sort"), &sort, sort_labels,
+                     IM_ARRAYSIZE(sort_labels))) {
+      tile16_sort_ = sort == 0 ? zelda3::Tile16SortMode::kUsage
+                               : zelda3::Tile16SortMode::kTileId;
+      tile16_order_dirty_ = true;
+    }
+    gui::AutoRegisterLastItem("combo", "tile16_sort");
+    ImGui::Checkbox(tr("Highlight placements"), &highlight_tile16_uses_);
+    gui::AutoRegisterLastItem("checkbox", "tile16_highlight_uses");
+    bool previews = show_tile_hover_tooltips_;
+    if (ImGui::Checkbox(tr("Tile hover previews"), &previews))
+      SetShowTileHoverTooltips(previews);
+    gui::AutoRegisterLastItem("checkbox", "tile16_hover_tooltips");
+    ImGui::Separator();
     ImGui::TextDisabled("%s", tr("Count placements in"));
     const auto scope_radio = [this](const char* label, Tile16UsageScope scope) {
       if (ImGui::RadioButton(label, tile16_scope_ == scope)) {

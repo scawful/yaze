@@ -445,6 +445,10 @@ bool DungeonObjectSelector::DrawMinecartPalette() {
 
 void DungeonObjectSelector::DrawWorkbenchBrowser() {
   gui::AutoWidgetScope scope("Dungeon/ObjectBrowser");
+  DrawNewObjectDialog();
+  if (!custom_object_action_error_.empty()) {
+    ImGui::TextWrapped("%s", custom_object_action_error_.c_str());
+  }
   SynchronizeCustomObjectGeneration();
   constexpr const char* categories[] = {
       "All objects", "Walls", "Floors", "Decorations", "Interactive",
@@ -600,6 +604,7 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
 }
 
 void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
+  DrawNewObjectDialog();
   if (browser_mode_ == BrowserMode::kObjects &&
       !custom_object_action_error_.empty()) {
     ImGui::TextWrapped("%s", custom_object_action_error_.c_str());
@@ -943,6 +948,20 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
   DrawBrowserNameStrip(name_strip, browser_name);
 }
 
+void DungeonObjectSelector::DrawNewObjectDialog() {
+  if (const auto created = create_dialog_.Draw()) {
+    InvalidatePreviewCache();
+    SynchronizeCustomObjectGeneration();
+    custom_asset_family_id_ = created->first;
+    custom_asset_subtype_ = created->second;
+    const absl::Status open_status =
+        OpenExistingCustomObjectEditor(static_cast<int16_t>(created->first),
+                                       created->second, current_room_id_);
+    custom_object_action_error_ =
+        open_status.ok() ? std::string() : std::string(open_status.message());
+  }
+}
+
 void DungeonObjectSelector::DrawObjectContextMenu(int object_id, int subtype) {
   if (!ImGui::BeginPopupContextItem("##ObjectActions"))
     return;
@@ -969,6 +988,16 @@ void DungeonObjectSelector::DrawObjectContextMenu(int object_id, int subtype) {
         "Tile editing is available for straight walls, 4x4 corners, "
         "fixed 2x2 objects and custom assets. This layout is not supported "
         "yet.");
+  }
+  if (core::FeatureFlags::get().kEnableCustomObjects) {
+    if (ImGui::MenuItem(tr("New custom object..."), nullptr, false,
+                        create_dialog_.has_host())) {
+      create_dialog_.Open(subtype >= 0 ? object_id : custom_asset_family_id_);
+    }
+    if (!create_dialog_.has_host() &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", tr("Open a project to create custom objects"));
+    }
   }
   ImGui::Separator();
   if (ImGui::BeginMenu("Details")) {
@@ -1486,57 +1515,20 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
   auto& obj_manager = zelda3::CustomObjectManager::Get();
   const std::string custom_base_path = obj_manager.GetBasePath();
 
-  ImGui::TextColored(theme.primary,
-                     ICON_MD_PRECISION_MANUFACTURING " Custom Assets");
-  {
-    gui::TextWrapScope wrap_scope(0.0f);
-    int runtime_asset_count = 0;
-    for (const int obj_id : zelda3::CustomObjectManager::RuntimeObjectIds()) {
-      runtime_asset_count += obj_manager.GetSubtypeCount(obj_id);
-    }
-    ImGui::TextColored(
-        theme.text_secondary, "%s",
-        absl::StrFormat("Manage the %d runtime assets used by Oracle custom "
-                        "objects.",
-                        runtime_asset_count)
-            .c_str());
-    ImGui::TextDisabled(
-        "%s", tr("New custom object adds a subtype to 0x31, 0x32 or 0x54 and "
-                 "shows the Oracle source lines that declare it."));
+  if (ImGui::SmallButton(ICON_MD_REFRESH "##ReloadCustomAssets")) {
+    obj_manager.ReloadAll();
+    SynchronizeCustomObjectGeneration();
+    custom_object_action_error_.clear();
   }
-  ImGui::Separator();
-
-  if (ImGui::BeginTable(
-          "##CustomObjectToolbar", 2,
-          ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) {
-    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 2.0f);
-    ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed,
-                            180.0f);
-    ImGui::TableNextRow();
-
-    ImGui::TableNextColumn();
-    if (custom_base_path.empty()) {
-      ImGui::TextColored(theme.warning, ICON_MD_WARNING
-                         " Custom object folder is not configured.");
-    } else {
-      ImGui::TextColored(theme.text_secondary, ICON_MD_FOLDER " Asset folder");
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", custom_base_path.c_str());
-      }
-    }
-
-    ImGui::TableNextColumn();
-    if (ImGui::Button(ICON_MD_REFRESH " Reload Assets", ImVec2(-1, 0))) {
-      obj_manager.ReloadAll();
-      SynchronizeCustomObjectGeneration();
-      custom_object_action_error_.clear();
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          tr("Refresh custom object and external sprite previews from disk. "
-             "Unsaved room and tile edits are kept."));
-    }
-    ImGui::EndTable();
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", tr("Reload assets from disk"));
+  ImGui::SameLine();
+  if (custom_base_path.empty()) {
+    ImGui::TextWrapped("%s", tr("Choose an asset folder in project settings."));
+  } else {
+    ImGui::TextDisabled("%s", tr("Asset folder"));
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", custom_base_path.c_str());
   }
 
   if (!core::FeatureFlags::get().kEnableCustomObjects) {
@@ -1554,22 +1546,13 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
                kObjectGridDensityLabels,
                IM_ARRAYSIZE(kObjectGridDensityLabels));
 
-  {
-    gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextColored(
-        theme.text_secondary, ICON_MD_INFO
-        " Track tile layouts are assets here; routes and collision are managed "
-        "in Minecart Tracks.");
-  }
-  ImGui::Spacing();
-
   struct CustomAssetFamily {
     int object_id;
     const char* label;
     const char* description;
   };
-  const std::string object31_label = absl::StrFormat(
-      "Tracks + Props (%d)", obj_manager.GetSubtypeCount(0x31));
+  const std::string object31_label =
+      absl::StrFormat("Tracks + Props (%d)", obj_manager.GetSubtypeCount(0x31));
   const std::string object32_label = absl::StrFormat(
       "Ice & Custom Props (%d)", obj_manager.GetSubtypeCount(0x32));
   const std::string object54_label = absl::StrFormat(
@@ -1607,10 +1590,8 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
     }
     ImGui::EndCombo();
   }
-  {
-    gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextDisabled("%s", tr(selected_family->description));
-  }
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", tr(selected_family->description));
 
   {
     gui::DisabledScope disabled(!create_dialog_.has_host());
@@ -1622,19 +1603,7 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip("%s", tr("Open a project to create custom objects"));
   } else if (create_dialog_.has_host() && ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr("Create a new subtype: .bin file, project "
-                               "mapping and Oracle source lines"));
-  }
-  if (const auto created = create_dialog_.Draw()) {
-    InvalidatePreviewCache();
-    SynchronizeCustomObjectGeneration();
-    custom_asset_family_id_ = created->first;
-    custom_asset_subtype_ = created->second;
-    const absl::Status open_status = OpenExistingCustomObjectEditor(
-        static_cast<int16_t>(created->first), created->second,
-        current_room_id_);
-    custom_object_action_error_ =
-        open_status.ok() ? std::string() : std::string(open_status.message());
+    ImGui::SetTooltip("%s", tr("Create a custom object in this family"));
   }
 
   const auto name_strip = ReserveBrowserNameStrip();

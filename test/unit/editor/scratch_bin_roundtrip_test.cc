@@ -11,6 +11,16 @@
 namespace yaze::editor {
 
 struct GraphicsScratchBinTestPeer {
+  static std::vector<uint64_t> MatchingIds(GraphicsScratchView& view,
+                                           const std::string& query) {
+    const bool changed = view.asset_filter_ != query;
+    view.asset_filter_ = query;
+    view.RefreshAssetFilter(changed);
+    std::vector<uint64_t> ids;
+    for (size_t index : view.filtered_asset_indices_)
+      ids.push_back(view.library_.assets.at(index).id);
+    return ids;
+  }
   static absl::Status Paint(GraphicsScratchView& view, uint8_t value) {
     auto before = view.library_;
     view.Selected()->pixels[0] = value;
@@ -57,6 +67,28 @@ class ScratchBinRoundtripTest : public ::testing::Test {
   GraphicsEditorState state_;
   UndoManager history_;
 };
+
+TEST_F(ScratchBinRoundtripTest, FilterTracksSheetNameSourceAndUndo) {
+  GraphicsScratchView view(&state_, &history_, library_.string());
+  ASSERT_TRUE(view.CreateBlankAsset("Leaf", 4, {}, "Canopy").ok());
+  const uint64_t leaf_id = view.selected_id();
+  ASSERT_TRUE(view.ImportBin(bin_.string(), 4, 6144).ok());
+  const uint64_t imported_id = view.selected_id();
+  EXPECT_EQ(GraphicsScratchBinTestPeer::MatchingIds(view, "CANOPY"),
+            std::vector<uint64_t>({leaf_id}));
+  EXPECT_EQ(GraphicsScratchBinTestPeer::MatchingIds(view, "SPRITE-PAGE"),
+            std::vector<uint64_t>({imported_id}));
+  EXPECT_EQ(GraphicsScratchBinTestPeer::MatchingIds(view, "leaf"),
+            std::vector<uint64_t>({leaf_id}));
+  EXPECT_EQ(view.selected_id(), imported_id);
+
+  ASSERT_TRUE(view.RenameSelected("Leaf shadow").ok());
+  EXPECT_EQ(GraphicsScratchBinTestPeer::MatchingIds(view, "leaf"),
+            std::vector<uint64_t>({leaf_id, imported_id}));
+  ASSERT_TRUE(history_.Undo().ok());
+  EXPECT_EQ(GraphicsScratchBinTestPeer::MatchingIds(view, "leaf"),
+            std::vector<uint64_t>({leaf_id}));
+}
 
 TEST_F(ScratchBinRoundtripTest,
        PatchesImportedRangeWithoutTruncatingOtherSlots) {

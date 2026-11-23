@@ -864,6 +864,9 @@ void DungeonWorkbenchContent::DrawSidebarContent() {
 }
 
 void DungeonWorkbenchContent::Draw(bool* p_open) {
+  if (on_focused_ && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) {
+    on_focused_();
+  }
   (void)p_open;
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
@@ -1209,6 +1212,12 @@ void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,
       ImGui::PopID();
     };
     header("room_matrix_toggle", "Room Matrix", show_room_matrix_);
+    if (open_and_focus_standalone_tool_ &&
+        ImGui::BeginPopupContextItem("##RoomMatrixHeaderMenu")) {
+      if (ImGui::MenuItem(tr("Open matrix window")))
+        open_and_focus_standalone_tool_("dungeon.room_matrix");
+      ImGui::EndPopup();
+    }
     if (show_room_matrix_) {
       const bool entrance_body =
           show_entrance_list_ && entrance_navigator_content_;
@@ -1228,12 +1237,8 @@ void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,
                             ImGuiChildFlags_None,
                             ImGuiWindowFlags_NoScrollbar |
                                 ImGuiWindowFlags_NoScrollWithMouse)) {
-        if (is_standalone_tool_open_ &&
-            is_standalone_tool_open_("dungeon.room_matrix")) {
-          if (ImGui::Button("Focus Matrix Window") &&
-              open_and_focus_standalone_tool_)
-            open_and_focus_standalone_tool_("dungeon.room_matrix");
-        } else if (room_matrix_content_) {
+        if (room_matrix_content_) {
+          gui::AutoWidgetScope scope("Dungeon/Workbench/Matrix");
           room_matrix_content_->DrawInWorkbench(
               std::min(144.0f, matrix_height * .30f));
         } else {

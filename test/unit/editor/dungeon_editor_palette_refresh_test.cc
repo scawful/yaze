@@ -188,6 +188,10 @@ class DungeonEditorPaletteRefreshTestPeer {
     return editor->object_selector_panel_;
   }
 
+  static void OpenStandaloneRoom(DungeonEditorV2* editor, int room_id) {
+    editor->OnRoomSelected(room_id, RoomSelectionIntent::kOpenStandalone);
+  }
+
   static void SelectRoom(DungeonEditorV2* editor, int room_id) {
     editor->OnRoomSelected(room_id, /*request_focus=*/false);
   }
@@ -398,6 +402,8 @@ TEST_F(DungeonEditorPaletteRefreshTest,
 
   editor->SetWorkbenchWorkflowMode(false, /*show_toast=*/false);
   ASSERT_FALSE(editor->IsWorkbenchWorkflowEnabled());
+  EXPECT_FALSE(windows.IsWindowOpen(0, "dungeon.room_matrix"));
+  ASSERT_TRUE(windows.OpenWindow(0, "dungeon.room_matrix"));
   auto* standalone =
       DungeonEditorPaletteRefreshTestPeer::GetViewerForRoom(editor.get(), 0);
   ASSERT_NE(standalone, nullptr);
@@ -424,6 +430,8 @@ TEST_F(DungeonEditorPaletteRefreshTest,
 
   editor->SetWorkbenchWorkflowMode(true, /*show_toast=*/false);
   ASSERT_TRUE(editor->IsWorkbenchWorkflowEnabled());
+  EXPECT_TRUE(windows.IsWindowOpen(0, "dungeon.room_matrix"));
+  EXPECT_TRUE(windows.IsWindowOpen(0, "dungeon.room_0"));
   EXPECT_EQ(
       DungeonEditorPaletteRefreshTestPeer::GetWorkbenchViewer(editor.get())
           ->project(),
@@ -442,6 +450,12 @@ TEST_F(DungeonEditorPaletteRefreshTest,
   EXPECT_EQ(room.GetTileObjects().front().x_, retained_object.x_);
   EXPECT_EQ(room.GetTileObjects().front().y_, retained_object.y_);
   EXPECT_TRUE(room.HasUnsavedChanges());
+  DungeonEditorPaletteRefreshTestPeer::OpenStandaloneRoom(editor.get(), 0);
+  EXPECT_TRUE(editor->IsWorkbenchWorkflowEnabled());
+  EXPECT_TRUE(windows.IsWindowOpen(0, "dungeon.room_0"));
+  EXPECT_EQ(
+      DungeonEditorPaletteRefreshTestPeer::GetViewerForRoom(editor.get(), 0),
+      standalone);
 }
 
 TEST_F(DungeonEditorPaletteRefreshTest,

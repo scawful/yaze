@@ -133,6 +133,9 @@ const zelda3::RoomCensus* DungeonEditorV2::GetDungeonRenderContextCensus()
 
 void DungeonEditorV2::InvalidateDungeonRenderContextCensus() {
   dungeon_render_context_census_stop_.request_stop();
+  if (workbench_matrix_) {
+    workbench_matrix_->census_overlay().Invalidate();
+  }
   if (room_matrix_panel_) {
     room_matrix_panel_->census_overlay().Invalidate();
   }

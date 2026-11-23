@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
@@ -27,11 +28,13 @@
 namespace yaze::editor {
 namespace {
 
-void DefaultPalette(GraphicsScratchAsset& asset) {
+std::array<uint16_t, 16> DefaultPalette(int bpp) {
+  std::array<uint16_t, 16> palette;
   for (int i = 0; i < 16; ++i) {
-    const int level = i * 31 / ((1 << asset.bpp) - 1);
-    asset.palette[i] = std::min(level, 31) * 0x421;
+    const int level = i * 31 / ((1 << bpp) - 1);
+    palette[i] = std::min(level, 31) * 0x421;
   }
+  return palette;
 }
 
 uint64_t HashScratchAssetVisual(const GraphicsScratchAsset& asset) {
@@ -593,7 +596,7 @@ absl::Status GraphicsScratchView::CaptureSheet() {
   const auto pixels = store->Sheet(state_->current_sheet_id);
   asset.pixels.assign(pixels.begin(), pixels.end());
   asset.source = "Sheet " + std::to_string(state_->current_sheet_id);
-  DefaultPalette(asset);
+  asset.palette = DefaultPalette(asset.bpp);
   const auto& bitmap = gfx::Arena::Get().gfx_sheets()[state_->current_sheet_id];
   if (const auto* target = state_->SourceTarget()) {
     for (size_t i = 0; i < target->palette.size() && i < 16; ++i)
@@ -674,7 +677,7 @@ absl::Status GraphicsScratchView::ImportBin(const std::string& path, int bpp,
   ASSIGN_OR_RETURN(auto imported, graphics_scratch_storage::ImportBin(
                                       path, bpp, offset, asset_name_));
   auto* asset = &imported;
-  DefaultPalette(*asset);
+  asset->palette = DefaultPalette(asset->bpp);
   for (size_t i = 0; i < palette.size() && i < 16; ++i)
     asset->palette[i] = palette[i].snes();
   auto before = library_;
@@ -721,7 +724,7 @@ absl::Status GraphicsScratchView::OpenCustomSheetPage(
                    graphics_scratch_storage::ImportBin(
                        bin_path.string(), asset.bpp,
                        static_cast<size_t>(page.offset), display_name));
-  DefaultPalette(imported);
+  imported.palette = DefaultPalette(imported.bpp);
   if (loaded_palette) {
     imported.palette = *loaded_palette;
   }
@@ -1512,9 +1515,9 @@ void GraphicsScratchView::AcceptSheetDrops() {
 }
 
 void GraphicsScratchView::DrawAssetThumb(const GraphicsScratchAsset& asset,
-                                         float width, float height) {
+                                         ImVec2 origin, float width,
+                                         float height) {
   auto* draw = ImGui::GetWindowDrawList();
-  const ImVec2 origin = ImGui::GetCursorScreenPos();
   gfx::Bitmap* bitmap = EnsureAssetBitmap(asset);
   if (bitmap && bitmap->texture()) {
     draw->AddImage((ImTextureID)(intptr_t)bitmap->texture(), origin,
@@ -1537,6 +1540,22 @@ void GraphicsScratchView::DrawAssetThumb(const GraphicsScratchAsset& asset,
   }
 }
 
+void GraphicsScratchView::RefreshAssetFilter(bool query_changed) {
+  if (asset_filter_.empty() ||
+      (!query_changed && filter_revision_ == revision_))
+    return;
+  filtered_asset_indices_.clear();
+  for (size_t i = 0; i < library_.assets.size(); ++i) {
+    const auto& asset = library_.assets[i];
+    if (absl::StrContainsIgnoreCase(asset.name, asset_filter_) ||
+        absl::StrContainsIgnoreCase(asset.source, asset_filter_) ||
+        absl::StrContainsIgnoreCase(asset.source_path, asset_filter_)) {
+      filtered_asset_indices_.push_back(i);
+    }
+  }
+  filter_revision_ = revision_;
+}
+
 void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked) {
   const ImVec2 shelf_size =
       compact_stacked
@@ -1547,45 +1566,17 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked) {
   AcceptSheetDrops();
   ImGui::TextUnformatted("Scratch Library");
   ImGui::SameLine();
-  ImGui::TextDisabled("(%zu)", library_.assets.size());
+  const bool can_create = load_ok_ && !stroke_.has_value();
+  bool new_sheet = false;
+  {
+    gui::DisabledScope disabled(!can_create);
+    new_sheet = ImGui::SmallButton(ICON_MD_ADD " New");
+  }
   if (!error_.empty())
     ImGui::TextColored(gui::GetWarningColor(), "%s", error_.c_str());
-  {
-    gui::DisabledScope disabled_library(!load_ok_ || stroke_.has_value());
-    ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##ScratchName", "New asset name", &asset_name_);
-    ImGui::SetNextItemWidth(-1);
-    ImGui::SliderInt("##ScratchBpp", &bpp_, 2, 4, "%d bpp");
-    const float half_w = std::max(60.0f, (ImGui::GetContentRegionAvail().x -
-                                          ImGui::GetStyle().ItemSpacing.x) *
-                                             0.5f);
-    if (ImGui::Button(ICON_MD_ADD " New", ImVec2(half_w, 0))) {
-      auto before = library_;
-      GraphicsScratchAsset asset;
-      asset.name = asset_name_.empty() ? "Untitled sheet" : asset_name_;
-      asset.bpp = bpp_;
-      DefaultPalette(asset);
-      const auto status = library_.Add(std::move(asset));
-      if (status.ok()) {
-        selected_id_ = library_.assets.back().id;
-        SyncRenameBuffer();
-        Record(std::move(before), selected_id_);
-        if (open_in_pixel_editor_)
-          open_in_pixel_editor_(selected_id_);
-      } else {
-        SetStatus(status);
-      }
-    }
-    HOVER_HINT("Create a new blank scratch asset and open it in Pixel Editor");
-    ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_CONTENT_COPY " Capture", ImVec2(-1, 0))) {
-      const auto status = CaptureSheet();
-      SetStatus(status);
-      if (status.ok() && open_in_pixel_editor_)
-        open_in_pixel_editor_(selected_id_);
-    }
-    HOVER_HINT("Capture the current ROM sheet, or drop a sheet/tile here");
-  }
+  ImGui::SetNextItemWidth(-1);
+  const bool filter_changed = ImGui::InputTextWithHint(
+      "##ScratchFilter", "Filter by name or source", &asset_filter_);
   ImGui::Separator();
   ImGui::BeginChild("##ScratchAssetList", ImVec2(0, 0), ImGuiChildFlags_None);
   AcceptSheetDrops();
@@ -1594,62 +1585,128 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked) {
       ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.warning));
   const ImU32 active_canvas_col =
       ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.accent));
-  for (const auto& asset : library_.assets) {
-    gui::IdScope asset_scope(static_cast<int>(asset.id));
-    const bool selected = asset.id == selected_id_;
-    const bool in_pixel_editor = state_->active_scratch_asset_id.has_value() &&
-                                 *state_->active_scratch_asset_id == asset.id;
-    const ImVec2 row_min = ImGui::GetCursorScreenPos();
-    if (ImGui::Selectable("##ScratchAssetRow", selected,
-                          ImGuiSelectableFlags_AllowDoubleClick,
-                          ImVec2(0, 44))) {
-      selected_id_ = asset.id;
-      SyncRenameBuffer();
-      if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
-          open_in_pixel_editor_) {
-        open_in_pixel_editor_(asset.id);
+  RefreshAssetFilter(filter_changed);
+  const bool filtering = !asset_filter_.empty();
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float row_height =
+      2 * (ImGui::GetTextLineHeight() + style.FramePadding.y) +
+      style.ItemInnerSpacing.y;
+  const int count = static_cast<int>(filtering ? filtered_asset_indices_.size()
+                                               : library_.assets.size());
+  ImGuiListClipper clipper;
+  clipper.Begin(count, row_height + style.ItemSpacing.y);
+  while (clipper.Step()) {
+    for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+      const auto& asset =
+          library_.assets[filtering ? filtered_asset_indices_[i] : i];
+      gui::IdScope asset_scope(static_cast<int>(asset.id));
+      const bool selected = asset.id == selected_id_;
+      const bool in_pixel_editor =
+          state_->active_scratch_asset_id.has_value() &&
+          *state_->active_scratch_asset_id == asset.id;
+      const ImVec2 row_min = ImGui::GetCursorScreenPos();
+      if (ImGui::Selectable("##ScratchAssetRow", selected,
+                            ImGuiSelectableFlags_AllowDoubleClick,
+                            ImVec2(0, row_height))) {
+        selected_id_ = asset.id;
+        SyncRenameBuffer();
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
+            open_in_pixel_editor_) {
+          open_in_pixel_editor_(asset.id);
+        }
+      }
+      const ImVec2 row_max = ImGui::GetItemRectMax();
+      const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal);
+      if (ImGui::BeginPopupContextItem("##ScratchAssetActions")) {
+        if (ImGui::MenuItem("Edit pixels", nullptr, false,
+                            static_cast<bool>(open_in_pixel_editor_))) {
+          selected_id_ = asset.id;
+          SyncRenameBuffer();
+          open_in_pixel_editor_(asset.id);
+        }
+        if (ImGui::MenuItem("New sheet...", nullptr, false, can_create))
+          new_sheet = true;
+        ImGui::EndPopup();
+      }
+      const float thumb_w = std::min(88.0f, (row_max.x - row_min.x) * 0.36f);
+      const float thumb_h = std::min(row_height, thumb_w * 0.25f);
+      const ImVec2 thumb_pos(row_min.x + style.FramePadding.x,
+                             row_min.y + (row_height - thumb_h) * 0.5f);
+      DrawAssetThumb(asset, thumb_pos, thumb_w, thumb_h);
+      auto* draw = ImGui::GetWindowDrawList();
+      const float text_x = thumb_pos.x + thumb_w + style.ItemSpacing.x;
+      const float max_text_w = std::max(0.0f, row_max.x - text_x - 16.0f);
+      const ImVec2 text_pos(text_x, row_min.y + style.FramePadding.y);
+      DrawClippedEllipsisText(draw, text_pos, max_text_w,
+                              ImGui::GetColorU32(ImGuiCol_Text), asset.name);
+      const auto* binding = BindingFor(asset.id);
+      const std::string meta =
+          binding ? absl::StrFormat("%dbpp | Custom", asset.bpp)
+                  : absl::StrFormat("%dbpp", asset.bpp);
+      DrawClippedEllipsisText(
+          draw, ImVec2(text_pos.x, text_pos.y + ImGui::GetTextLineHeight() + 1),
+          max_text_w,
+          in_pixel_editor ? active_canvas_col
+                          : ImGui::GetColorU32(ImGuiCol_TextDisabled),
+          in_pixel_editor ? (meta + " | Editing") : meta);
+      if (IsAssetDirty(asset.id)) {
+        draw->AddCircleFilled(ImVec2(row_max.x - 8, row_min.y + 12), 4.0f,
+                              dirty_col);
+      }
+      if (hovered) {
+        ImGui::BeginTooltip();
+        ImGui::TextUnformatted(asset.name.c_str());
+        if (!asset.source.empty())
+          ImGui::TextUnformatted(asset.source.c_str());
+        ImGui::EndTooltip();
       }
     }
-    const ImVec2 row_max = ImGui::GetItemRectMax();
-    ImGui::SetCursorScreenPos(ImVec2(row_min.x + 4, row_min.y + 10));
-    DrawAssetThumb(asset, 88, 22);
-    auto* draw = ImGui::GetWindowDrawList();
-    const float text_x = row_min.x + 98.0f;
-    const float max_text_w = std::max(10.0f, row_max.x - text_x - 16.0f);
-    const ImVec2 text_pos(text_x, row_min.y + 5.0f);
-    DrawClippedEllipsisText(draw, text_pos, max_text_w,
-                            ImGui::GetColorU32(ImGuiCol_Text), asset.name);
-    const auto* binding = BindingFor(asset.id);
-    const std::string meta = binding
-                                 ? absl::StrFormat("%dbpp | Custom", asset.bpp)
-                                 : absl::StrFormat("%dbpp", asset.bpp);
-    DrawClippedEllipsisText(
-        draw, ImVec2(text_pos.x, text_pos.y + ImGui::GetTextLineHeight() + 1),
-        max_text_w,
-        in_pixel_editor ? active_canvas_col
-                        : ImGui::GetColorU32(ImGuiCol_TextDisabled),
-        in_pixel_editor ? (meta + " | Editing") : meta);
-    if (IsAssetDirty(asset.id)) {
-      draw->AddCircleFilled(ImVec2(row_max.x - 8, row_min.y + 12), 4.0f,
-                            dirty_col);
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::BeginTooltip();
-      ImGui::TextUnformatted(asset.name.c_str());
-      ImGui::TextDisabled(
-          "%d bpp | %s", asset.bpp,
-          asset.source.empty() ? "Scratch" : asset.source.c_str());
-      ImGui::TextDisabled("Double-click to edit with full Pixel Editor tools");
-      ImGui::EndTooltip();
-    }
-    ImGui::SetCursorScreenPos(ImVec2(row_min.x, row_min.y + 44));
+  }
+  if (ImGui::BeginPopupContextWindow(
+          "##ScratchLibraryActions",
+          ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+    if (ImGui::MenuItem("New sheet...", nullptr, false, can_create))
+      new_sheet = true;
+    ImGui::EndPopup();
   }
   if (library_.assets.empty()) {
-    ImGui::TextWrapped(
-        "No scratch assets yet. Drop any sheet here, click New / Capture, "
-        "or open a 4bpp asset from Custom Sheets.");
+    ImGui::TextDisabled("Drop a sheet here or create one.");
+  } else if (count == 0) {
+    ImGui::TextDisabled("No matching sheets");
+    if (ImGui::SmallButton("Clear filter"))
+      asset_filter_.clear();
   }
   ImGui::EndChild();
+
+  if (new_sheet)
+    ImGui::OpenPopup("New scratch sheet");
+  if (ImGui::BeginPopup("New scratch sheet")) {
+    if (ImGui::IsWindowAppearing())
+      ImGui::SetKeyboardFocusHere();
+    const bool enter = ImGui::InputText("Name", &asset_name_,
+                                        ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SliderInt("Color depth", &bpp_, 2, 4, "%d bpp");
+    {
+      gui::DisabledScope disabled(!can_create);
+      const bool create = ImGui::Button("Create blank sheet");
+      ImGui::SameLine();
+      const bool capture = ImGui::Button("Capture current sheet");
+      if (can_create && (enter || create || capture)) {
+        const auto status =
+            capture
+                ? CaptureSheet()
+                : CreateBlankAsset(asset_name_, bpp_, DefaultPalette(bpp_), "");
+        SetStatus(status);
+        if (status.ok()) {
+          asset_filter_.clear();
+          ImGui::CloseCurrentPopup();
+          if (open_in_pixel_editor_)
+            open_in_pixel_editor_(selected_id_);
+        }
+      }
+    }
+    ImGui::EndPopup();
+  }
   ImGui::EndChild();
 }
 
@@ -1761,6 +1818,8 @@ void GraphicsScratchView::DrawAdvanced() {
   ImGui::TextWrapped("Library: %s", path_.c_str());
   {
     gui::DisabledScope disabled_library(!load_ok_ || stroke_.has_value());
+    ImGui::InputText("Import name", &asset_name_);
+    ImGui::SliderInt("Import color depth", &bpp_, 2, 4, "%d bpp");
     ImGui::InputText("BIN path", &bin_path_);
     ImGui::InputInt("BIN byte offset", &bin_offset_);
     bin_offset_ = std::max(0, bin_offset_);

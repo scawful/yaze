@@ -97,11 +97,11 @@ TEST(WindowSidebarTest, SidebarSectionForInfersRoomsFromCardId) {
 TEST(WindowSidebarTest, OmitsWindowModeTargetsInWorkbench) {
   EXPECT_TRUE(
       WindowSidebar::ShouldOmitWindowInSidebar("dungeon.room_selector", true));
-  EXPECT_TRUE(
+  EXPECT_FALSE(
       WindowSidebar::ShouldOmitWindowInSidebar("dungeon.room_matrix", true));
   EXPECT_TRUE(WindowSidebar::ShouldOmitWindowInSidebar(
       "dungeon.entrance_properties", true));
-  EXPECT_TRUE(
+  EXPECT_FALSE(
       WindowSidebar::ShouldOmitWindowInSidebar("dungeon.room_298", true));
   EXPECT_FALSE(
       WindowSidebar::ShouldOmitWindowInSidebar("dungeon.workbench", true));
@@ -124,8 +124,9 @@ TEST(WindowSidebarTest, RoomToolsAndNonNumericSuffixesAreNotRoomWindows) {
   }
   for (const char* id :
        {"dungeon.room_0", "dungeon.room_42", "dungeon.room_295"}) {
-    EXPECT_TRUE(WindowSidebar::IsDungeonWindowModeTarget(id));
-    EXPECT_TRUE(WindowSidebar::ShouldOmitWindowInSidebar(id, true));
+    SCOPED_TRACE(id);
+    EXPECT_FALSE(WindowSidebar::IsDungeonWindowModeTarget(id));
+    EXPECT_FALSE(WindowSidebar::ShouldOmitWindowInSidebar(id, true));
     WindowDescriptor window{};
     window.card_id = id;
     EXPECT_EQ(WindowSidebar::SidebarSectionFor(window), "Rooms");
@@ -217,12 +218,16 @@ TEST_F(WindowSidebarFrameTest,
 TEST_F(WindowSidebarFrameTest, WorkbenchSearchIncludesStandaloneRoomTools) {
   RegisterWindow("dungeon.room_graphics", "Room Graphics Tool");
   RegisterWindow("dungeon.room_tags", "Room Tags Tool");
+  RegisterWindow("dungeon.room_matrix", "Room Matrix");
+  RegisterWindow("dungeon.room_42", "Room 42");
   WindowSidebar sidebar(manager_, []() { return true; });
   WindowSidebarTestPeer::SetSearch(sidebar, "Room");
   DrawFrame(sidebar);
   const std::string text = DrawFrame(sidebar);
   EXPECT_NE(text.find("Room Graphics Tool"), std::string::npos);
   EXPECT_NE(text.find("Room Tags Tool"), std::string::npos);
+  EXPECT_NE(text.find("Room Matrix"), std::string::npos);
+  EXPECT_NE(text.find("Room 42"), std::string::npos);
 }
 
 TEST_F(WindowSidebarFrameTest,

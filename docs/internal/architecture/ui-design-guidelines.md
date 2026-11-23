@@ -110,11 +110,15 @@ Use the same production draw function in Lab and the editor. Lab's Room List sup
 
 For a single-widget iteration, run `build/presets/mac-editor/bin/Debug/lab --room-navigation`. To capture the same fixture without opening a desktop window, run `SDL_VIDEODRIVER=dummy build/presets/mac-editor/bin/Debug/lab --room-navigation --snapshot-bmp /tmp/room-navigation.bmp`.
 
+The Overworld Tile16 selector keeps the usage filter on the first row. Tile actions live beside it. Search and view settings occupy a second row, so the tile grid keeps its width. Show action availability when the menu opens. For asset lists, right-click targets the clicked asset, Edit opens its existing editor, and New works from either a row or empty space. Each detached surface owns its hover, scroll and keyboard focus while document edits and undo belong to the session.
+
+Run `build/presets/mac-editor/bin/Debug/lab --tile16-selector` to try the production toolbar and tile grid on a 64-tile indexed fixture. For a 240 px preview without a native window, use `SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software build/presets/mac-editor/bin/Debug/lab --tile16-selector --snapshot-bmp /tmp/tile16.bmp`.
+
 ## 10. Next build boundaries
 
 | Candidate | First extraction and reason | Acceptance |
 | --- | --- | --- |
-| Overworld tile selectors | Extract the view and its selection callbacks from the editor. The chooser can use a small indexed tile fixture in Lab. | A selector edit rebuilds one view; opening and committing a selection still updates the real editor. |
+| Overworld tile selectors | The usage toolbar and slot model now share a small target with Lab. Next, isolate sort/scope and atlas selection from the canvas renderer. | Confirm a change to the shared toolbar relinks the Lab or editor without rebuilding the editor archive. |
 | Dungeon inspectors | Group inspectors that consume the same room model; keep ROM writes, undo and session ownership in the editor. | A field edit rebuilds that group; edit, undo, save and reopen still agree. |
 | Panel registration | Give each optional domain one explicit registration entry point, first for a single small domain. | Compare the registered IDs and factories in the app and the GUI tests on macOS and Windows before removing force-load. |
 

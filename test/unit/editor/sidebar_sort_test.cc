@@ -97,27 +97,12 @@ TEST(SidebarSortTest, OrderEntriesNotInInputAreIgnored) {
   EXPECT_EQ(out, Vec({"Dungeon", "Overworld"}));
 }
 
-// Mode-parity contract: Dungeon Workbench mode no longer hides per-tool
-// standalone windows from the sidebar / Window Browser. The Tools inspector
-// embeds the same WindowContent instance until the user pops it out; the two
-// presentations are mutually exclusive. The previous
-// `IsDungeonWorkbenchLocalToolWindow` policy was removed in the 2026-04-26
-// polish pass; only navigation-mode handling (room selector / room matrix /
-// per-room windows) remains as a workflow switch concern.
-//
-// `IsDungeonWindowModeTarget` matches `dungeon.room_*` by prefix because
-// per-room windows use ids like `dungeon.room_42`. That prefix-match also
-// catches `dungeon.room_graphics` and `dungeon.room_tags`, which is fine: the
-// per-room close loop now only runs in `SetWorkbenchWorkflowMode`, where it is
-// scoped to the explicit workflow toggle and skips pinned windows.
-TEST(SidebarSortTest, DungeonWindowModeTargetsCoverRoomPrefixedWindows) {
+TEST(SidebarSortTest, OnlyRoomSelectorAndEntranceWindowsRequireWindowMode) {
   EXPECT_TRUE(
       WindowSidebar::IsDungeonWindowModeTarget("dungeon.room_selector"));
-  EXPECT_TRUE(WindowSidebar::IsDungeonWindowModeTarget("dungeon.room_matrix"));
-  EXPECT_TRUE(WindowSidebar::IsDungeonWindowModeTarget("dungeon.room_42"));
+  EXPECT_FALSE(WindowSidebar::IsDungeonWindowModeTarget("dungeon.room_matrix"));
+  EXPECT_FALSE(WindowSidebar::IsDungeonWindowModeTarget("dungeon.room_42"));
 
-  // Non-room ids never match — including the standalone tool windows that
-  // previously lived under `IsDungeonWorkbenchLocalToolWindow`.
   EXPECT_FALSE(WindowSidebar::IsDungeonWindowModeTarget("dungeon.workbench"));
   EXPECT_FALSE(
       WindowSidebar::IsDungeonWindowModeTarget("dungeon.object_selector"));

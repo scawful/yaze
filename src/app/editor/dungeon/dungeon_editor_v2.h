@@ -562,6 +562,8 @@ class DungeonEditorV2 : public Editor {
   // Workbench panel pointer (owned by WorkspaceWindowManager, stored for notifications).
   class DungeonWorkbenchContent* workbench_panel_ = nullptr;
   RoomMatrixContent* room_matrix_panel_ = nullptr;
+  std::unique_ptr<RoomMatrixContent> workbench_matrix_;
+  std::optional<int> focused_standalone_room_;
   DungeonEntrancesPanel* entrance_navigator_panel_ = nullptr;
 
   // Palette management

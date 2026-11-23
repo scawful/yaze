@@ -125,6 +125,9 @@ class DungeonWorkbenchContent : public WindowContent {
                                WindowContent* item_editor,
                                WindowContent* room_graphics,
                                WindowContent* palette_editor);
+  void SetFocusedCallback(std::function<void()> callback) {
+    on_focused_ = std::move(callback);
+  }
   void SetNavigationPanels(RoomMatrixContent* room_matrix,
                            DungeonEntrancesPanel* entrances) {
     room_matrix_content_ = room_matrix;
@@ -399,6 +402,7 @@ class DungeonWorkbenchContent : public WindowContent {
   WindowContent* item_editor_content_ = nullptr;
   WindowContent* room_graphics_content_ = nullptr;
   WindowContent* palette_editor_content_ = nullptr;
+  std::function<void()> on_focused_;
   RoomMatrixContent* room_matrix_content_ = nullptr;
   DungeonEntrancesPanel* entrance_navigator_content_ = nullptr;
 };

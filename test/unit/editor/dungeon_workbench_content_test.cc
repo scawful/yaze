@@ -627,6 +627,10 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   DungeonWorkbenchContentTestPeer::SetViewer(content, &viewer);
   ImVector<int> active_rooms;
   RoomMatrixContent matrix(&room_id, &active_rooms, [](int) {});
+  RoomMatrixContent floating_matrix(&room_id, &active_rooms, [](int) {});
+  content.SetStandaloneToolCallbacks(
+      [](const std::string& id) { return id == "dungeon.room_matrix"; },
+      [](const std::string&) { return true; });
   FakeWorkbenchToolContent objects("dungeon.object_selector");
   std::array<zelda3::RoomEntrance, zelda3::kNumDungeonEntranceSlots> records{};
   std::array<zelda3::DungeonSpawnPoint, zelda3::kNumDungeonSpawnPoints>
@@ -651,6 +655,12 @@ TEST(DungeonWorkbenchNavigatorUiTest,
     DungeonWorkbenchContentTestPeer::DrawInspectorPane(content, viewer, 280,
                                                        inspector_height);
     ImGui::End();
+    ImGui::SetNextWindowPos(ImVec2(360, 20), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(320, 720), ImGuiCond_Always);
+    ImGui::Begin("FloatingMatrixHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    floating_matrix.Draw(nullptr);
+    ImGui::End();
     ImGui::Render();
   };
   const auto settle = [&]() {
@@ -670,6 +680,17 @@ TEST(DungeonWorkbenchNavigatorUiTest,
     }
     return nullptr;
   };
+
+  content.FocusRoomMatrix();
+  settle();
+  std::vector<ImGuiID> first_cell_ids;
+  for (const auto& [path, widget] :
+       gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
+    if (widget.label == "Room 0x000")
+      first_cell_ids.push_back(widget.imgui_id);
+  }
+  ASSERT_EQ(first_cell_ids.size(), 2u);
+  EXPECT_NE(first_cell_ids[0], first_cell_ids[1]);
 
   for (float spacing : {4.0f, 6.0f, 8.0f, 12.0f}) {
     SCOPED_TRACE(spacing);

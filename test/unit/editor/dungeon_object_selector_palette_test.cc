@@ -445,6 +445,59 @@ TEST_F(DungeonObjectSelectorBrowsingTest, CustomCardHoverIsQuiet) {
 }
 
 TEST_F(DungeonObjectSelectorBrowsingTest,
+       RightClickNewOpensDialogWithoutPlacement) {
+  core::FeatureFlags::get().kEnableCustomObjects = true;
+  int opened = 0;
+  selector_->SetCustomObjectAuthoringHost(
+      {
+          .project_paths = [&]() -> absl::StatusOr<CustomObjectProjectPaths> {
+            ++opened;
+            return absl::FailedPreconditionError("No project");
+          },
+          .commit_mapping =
+              [](int, std::vector<std::string>) {
+                ADD_FAILURE()
+                    << "Opening the dialog must not write project mappings";
+                return absl::OkStatus();
+              },
+          .refresh_slots = [] {},
+      });
+  DungeonObjectSelectorTestAccess::ShowSingleObject(*selector_);
+  Frame();
+  Frame();
+  ImGuiWindow* grid = nullptr;
+  for (auto* window : context_->Windows) {
+    if (window->Active &&
+        std::string(window->Name).find("##ObjectGrid") != std::string::npos) {
+      grid = window;
+      break;
+    }
+  }
+  ASSERT_NE(grid, nullptr);
+  ASSERT_TRUE(HoverItem(grid, grid->GetID(0)));
+  ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+  Frame();
+  ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+  Frame();
+  Frame();
+  ASSERT_EQ(context_->OpenPopupStack.size(), 1);
+  auto* menu = context_->OpenPopupStack.back().Window;
+  ASSERT_NE(menu, nullptr);
+  ASSERT_TRUE(HoverItem(menu, menu->GetID("New custom object...")));
+  ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  Frame();
+  ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  Frame();
+  Frame();
+  ASSERT_EQ(context_->OpenPopupStack.size(), 1);
+  ASSERT_NE(context_->OpenPopupStack.back().Window, nullptr);
+  EXPECT_TRUE(context_->OpenPopupStack.back().Window->Flags &
+              ImGuiWindowFlags_Modal);
+  EXPECT_EQ(opened, 1);
+  EXPECT_EQ(selector_->selected_object_id_for_testing(), -1);
+}
+
+TEST_F(DungeonObjectSelectorBrowsingTest,
        DetailsRequiresContextActionAndDoesNotPlace) {
   DungeonRoomStore rooms;
   rooms[5].SetLoaded(true);

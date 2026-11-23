@@ -198,6 +198,7 @@ class DungeonObjectSelector {
   // References for custom-object management.
   std::function<absl::Status(int, const zelda3::RoomObject&)>
       edit_object_tiles_callback_;
+  void DrawNewObjectDialog();
   void DrawObjectContextMenu(int object_id, int subtype = -1);
   void DrawObjectDetails(int object_id, int subtype);
   ObjectTileEditorPanel* tile_editor_panel_ = nullptr;

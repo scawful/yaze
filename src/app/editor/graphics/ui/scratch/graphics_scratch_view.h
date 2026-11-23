@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_preview_image.h"
@@ -187,6 +188,7 @@ class GraphicsScratchView : public WindowContent {
                                   const BackgroundCommandTask::Snapshot& snap);
   void SetStatus(absl::Status status);
   void SyncRenameBuffer();
+  void RefreshAssetFilter(bool query_changed);
   void DrawAssetLibrary(bool compact_stacked);
   void DrawSelectedAsset();
   void DrawAdvanced();
@@ -194,8 +196,8 @@ class GraphicsScratchView : public WindowContent {
   void DrawCustomSheetControls(const GraphicsScratchAsset& asset);
   void DrawColorIdSwap(const GraphicsScratchAsset& selected);
   void DrawAssociatedPreview();
-  void DrawAssetThumb(const GraphicsScratchAsset& asset, float width,
-                      float height);
+  void DrawAssetThumb(const GraphicsScratchAsset& asset, ImVec2 origin,
+                      float width, float height);
   gfx::Bitmap* EnsureAssetBitmap(const GraphicsScratchAsset& asset);
   void RetireUnusedAssetBitmaps();
   void AcceptSheetDrops();
@@ -218,6 +220,9 @@ class GraphicsScratchView : public WindowContent {
   bool load_ok_ = false;
   bool dirty_ = false;
   std::string error_;
+  std::string asset_filter_;
+  std::vector<size_t> filtered_asset_indices_;
+  uint64_t filter_revision_ = 0;
   std::string asset_name_ = "Untitled sheet";
   std::string rename_buffer_;
   std::string bin_path_;

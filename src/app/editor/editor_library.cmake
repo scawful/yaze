@@ -243,7 +243,6 @@ set(
   app/editor/overworld/tile16_editor.cc
   app/editor/overworld/tile16/tile16_edit_session.cc
   app/editor/overworld/tile16/tile16_edit_history.cc
-  app/editor/overworld/tile16/tile16_slot_index.cc
   app/editor/overworld/ui/tiles/area_graphics_controls.cc
   app/editor/overworld/ui/tiles/overworld_sheet_preview.cc
   app/editor/overworld/ui/tiles/tile16_workbench.cc
@@ -415,6 +414,14 @@ target_link_libraries(yaze_editor_system_shortcuts PUBLIC
 # Dependencies: yaze_app_core_lib, yaze_gfx, yaze_gui, yaze_zelda3, ImGui
 # ============================================================================
 
+# Shared by the editor and the ROM-free Lab without the Overworld controller.
+add_library(yaze_tile16_selector STATIC
+  app/editor/overworld/tile16/tile16_slot_index.cc
+  app/editor/overworld/ui/tiles/tile16_selector_toolbar.cc
+)
+target_link_libraries(yaze_tile16_selector PRIVATE yaze_gui yaze_util ImGui)
+set_target_properties(yaze_tile16_selector PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_library(yaze_editor_widgets STATIC app/editor/dungeon/widgets/dungeon_room_nav_widget.cc)
 target_link_libraries(yaze_editor_widgets PRIVATE yaze_zelda3 ImGui)
 set_target_properties(yaze_editor_widgets PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -430,6 +437,7 @@ add_library(yaze_editor STATIC ${YAZE_APP_EDITOR_SRC})
 
 target_link_libraries(yaze_editor INTERFACE "$<TARGET_OBJECTS:yaze_sprite_directory>")
 target_link_libraries(yaze_editor PUBLIC
+  yaze_tile16_selector
   yaze_editor_widgets
   yaze_editor_system_panels
   yaze_editor_system_session

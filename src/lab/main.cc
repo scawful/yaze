@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -14,6 +15,7 @@
 #include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
 #include "lab/layout_designer/layout_designer_window.h"
+#include "lab/tile16_selector_preview.h"
 #include "util/log.h"
 #include "util/ui_thread_queue.h"
 
@@ -235,14 +237,11 @@ void DrawDockspace() {
   ImGui::SetNextWindowSize(viewport->WorkSize);
   ImGui::SetNextWindowViewport(viewport->ID);
 
-  ImGuiWindowFlags window_flags = ImGuiWindowFlags_NoDocking |
-                                  ImGuiWindowFlags_NoTitleBar |
-                                  ImGuiWindowFlags_NoCollapse |
-                                  ImGuiWindowFlags_NoResize |
-                                  ImGuiWindowFlags_NoMove |
-                                  ImGuiWindowFlags_NoBringToFrontOnFocus |
-                                  ImGuiWindowFlags_NoNavFocus |
-                                  ImGuiWindowFlags_NoBackground;
+  ImGuiWindowFlags window_flags =
+      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoTitleBar |
+      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
+      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus |
+      ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBackground;
 
   yaze::gui::StyleVarGuard dockspace_vars(
       {{ImGuiStyleVar_WindowRounding, 0.0f},
@@ -257,7 +256,7 @@ void DrawDockspace() {
 }
 
 void DrawLabPanels(const yaze::editor::PanelManager& panel_manager,
-                   int& room_id) {
+                   int& room_id, yaze::lab::Tile16SelectorPreview& tiles) {
   const auto* room_selector =
       panel_manager.GetWindowDescriptor(kLabSessionId, "dungeon.room_selector");
   const auto& descriptors = panel_manager.GetAllWindowDescriptors();
@@ -267,7 +266,8 @@ void DrawLabPanels(const yaze::editor::PanelManager& panel_manager,
     }
 
     bool open = true;
-    bool* open_ptr = descriptor.visibility_flag ? descriptor.visibility_flag : &open;
+    bool* open_ptr =
+        descriptor.visibility_flag ? descriptor.visibility_flag : &open;
     const std::string title = descriptor.GetWindowTitle();
 
     if (ImGui::Begin(title.c_str(), open_ptr)) {
@@ -275,6 +275,10 @@ void DrawLabPanels(const yaze::editor::PanelManager& panel_manager,
         yaze::editor::DungeonRoomNavWidget::Draw(
             "room_navigation", room_id,
             [&](int selected) { room_id = selected; });
+      } else if (&descriptor ==
+                 panel_manager.GetWindowDescriptor(
+                     kLabSessionId, "overworld.tile16_selector")) {
+        tiles.Draw();
       } else {
         ImGui::TextDisabled("%s", descriptor.display_name.c_str());
       }
@@ -287,22 +291,30 @@ void DrawLabPanels(const yaze::editor::PanelManager& panel_manager,
 
 int main(int argc, char** argv) {
   bool preview_room = false;
+  bool preview_tiles = false;
   const char* snapshot = nullptr;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
     if (arg == "--room-navigation") {
       preview_room = true;
+    } else if (arg == "--tile16-selector") {
+      preview_tiles = true;
     } else if (arg == "--snapshot-bmp" && i + 1 < argc) {
       snapshot = argv[++i];
     } else {
       std::fprintf(stderr,
-                   "Usage: lab [--room-navigation] [--snapshot-bmp FILE]\n");
+                   "Usage: lab [--room-navigation | --tile16-selector] "
+                   "[--snapshot-bmp FILE]\n");
       return EXIT_FAILURE;
     }
   }
 
-  yaze::util::LogManager::instance().configure(
-      yaze::util::LogLevel::INFO, "", std::set<std::string>{});
+  if (preview_tiles && preview_room) {
+    std::fprintf(stderr, "Choose one Lab preview at a time.\n");
+    return EXIT_FAILURE;
+  }
+  yaze::util::LogManager::instance().configure(yaze::util::LogLevel::INFO, "",
+                                               std::set<std::string>{});
 
   auto window_backend = yaze::platform::WindowBackendFactory::Create(
       yaze::platform::WindowBackendFactory::GetDefaultType());
@@ -312,8 +324,8 @@ int main(int argc, char** argv) {
 
   yaze::platform::WindowConfig config;
   config.title = "Yaze Lab";
-  config.width = preview_room ? 420 : 1400;
-  config.height = preview_room ? 150 : 900;
+  config.width = preview_tiles ? 240 : (preview_room ? 420 : 1400);
+  config.height = preview_tiles ? 300 : (preview_room ? 150 : 900);
   config.hidden = snapshot != nullptr;
   config.resizable = true;
   config.high_dpi = false;
@@ -334,7 +346,7 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  if (snapshot || preview_room) {
+  if (snapshot || preview_room || preview_tiles) {
     ImGui::GetIO().IniFilename = nullptr;
   }
   yaze::editor::PanelManager panel_manager;
@@ -344,6 +356,9 @@ int main(int argc, char** argv) {
   layout_designer.Initialize(&panel_manager);
   layout_designer.Open();
 
+  std::unique_ptr<yaze::lab::Tile16SelectorPreview> tiles;
+  if (!preview_room)
+    tiles = std::make_unique<yaze::lab::Tile16SelectorPreview>(*renderer);
   int room_id = 0x1F;
   auto last_input = std::chrono::steady_clock::now();
   bool running = true;
@@ -371,22 +386,26 @@ int main(int argc, char** argv) {
     window_backend->NewImGuiFrame();
     ImGui::NewFrame();
 
-    if (preview_room) {
+    if (preview_room || preview_tiles) {
       const auto* viewport = ImGui::GetMainViewport();
       ImGui::SetNextWindowPos(viewport->WorkPos);
       ImGui::SetNextWindowSize(viewport->WorkSize);
-      if (ImGui::Begin("Room navigation", nullptr,
+      if (ImGui::Begin(preview_room ? "Room navigation" : "Tile16", nullptr,
                        ImGuiWindowFlags_NoDecoration)) {
-        ImGui::TextUnformatted("Room navigation");
-        yaze::editor::DungeonRoomNavWidget::Draw(
-            "room_navigation", room_id,
-            [&](int selected) { room_id = selected; });
+        if (preview_tiles && tiles) {
+          tiles->Draw();
+        } else {
+          ImGui::TextUnformatted("Room navigation");
+          yaze::editor::DungeonRoomNavWidget::Draw(
+              "room_navigation", room_id,
+              [&](int selected) { room_id = selected; });
+        }
       }
       ImGui::End();
     } else {
       DrawDockspace();
       layout_designer.Draw();
-      DrawLabPanels(panel_manager, room_id);
+      DrawLabPanels(panel_manager, room_id, *tiles);
     }
 
     ImGui::Render();
@@ -418,6 +437,7 @@ int main(int argc, char** argv) {
     renderer->Present();
   }
 
+  tiles.reset();
   window_backend->ShutdownImGui();
   renderer->Shutdown();
   window_backend->Shutdown();

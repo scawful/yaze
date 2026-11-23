@@ -3,6 +3,7 @@
 # ==============================================================================
 
 set(YAZE_LAB_SRC
+  lab/tile16_selector_preview.cc
   lab/main.cc
   lab/layout_designer/layout_designer_window.cc
   lab/layout_designer/layout_serialization.cc
@@ -33,6 +34,7 @@ target_include_directories(yaze_lab PUBLIC
 )
 
 target_link_libraries(yaze_lab PRIVATE
+  yaze_tile16_selector
   yaze_editor_widgets
   yaze_editor_system_panels
   yaze_app_core_lib

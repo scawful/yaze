@@ -389,29 +389,9 @@ void DungeonEditorV2::SynchronizeCustomObjectAssets() {
 
 namespace {
 
-bool IsTransientDungeonRoomWindowId(const std::string& card_id) {
-  constexpr const char* kPrefix = "dungeon.room_";
-  constexpr size_t kPrefixLength = 13;
-  if (card_id.rfind(kPrefix, 0) != 0 || card_id.size() <= kPrefixLength) {
-    return false;
-  }
-  return std::all_of(card_id.begin() + kPrefixLength, card_id.end(),
-                     [](unsigned char ch) { return std::isdigit(ch) != 0; });
-}
-
 bool IsWorkbenchNavigationWindowId(const std::string& card_id) {
-  constexpr std::array<const char*, 3> kWorkbenchNavigationPanelIds = {
-      DungeonEditorV2::kRoomSelectorId,
-      "dungeon.entrance_properties",
-      DungeonEditorV2::kRoomMatrixId,
-  };
-
-  return IsTransientDungeonRoomWindowId(card_id) ||
-         std::any_of(kWorkbenchNavigationPanelIds.begin(),
-                     kWorkbenchNavigationPanelIds.end(),
-                     [&card_id](const char* navigation_id) {
-                       return card_id == navigation_id;
-                     });
+  return card_id == DungeonEditorV2::kRoomSelectorId ||
+         card_id == "dungeon.entrance_properties";
 }
 
 }  // namespace
@@ -436,6 +416,12 @@ DungeonEditorV2::~DungeonEditorV2() {
 void DungeonEditorV2::PrepareForSessionTeardown() {
   dungeon_render_context_census_shutdown_ = true;
   InvalidateDungeonRenderContextCensus();
+  if (workbench_matrix_) {
+    workbench_panel_->SetNavigationPanels(nullptr, nullptr);
+    workbench_panel_->SetFocusedCallback({});
+    workbench_matrix_->DetachRuntimeContext();
+    workbench_matrix_.reset();
+  }
   if (room_matrix_panel_) {
     room_matrix_panel_->DetachRuntimeContext();
     room_matrix_panel_ = nullptr;
@@ -535,6 +521,9 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
   }
   if (object_tile_editor_panel_) {
     object_tile_editor_panel_->Close();
+  }
+  if (workbench_matrix_) {
+    workbench_matrix_->InvalidatePreviewCache();
   }
   if (room_matrix_panel_) {
     room_matrix_panel_->InvalidatePreviewCache();
@@ -966,7 +955,7 @@ void DungeonEditorV2::Initialize() {
   window_manager->RegisterWindowContent(std::make_unique<RoomBrowserContent>(
       &room_selector_, [this](int room_id) { OnRoomSelected(room_id); }));
 
-  {
+  auto make_matrix = [this]() {
     auto matrix_panel = std::make_unique<RoomMatrixContent>(
         &current_room_id_, &active_rooms_,
         [this](int room_id) { OnRoomSelected(room_id); },
@@ -983,9 +972,15 @@ void DungeonEditorV2::Initialize() {
           return dependencies_.project ? &dependencies_.project->hack_manifest
                                        : nullptr;
         });
-    room_matrix_panel_ = matrix_panel.get();
-    window_manager->RegisterWindowContent(std::move(matrix_panel));
-  }
+    matrix_panel->SetPreviewEntranceBlocksetResolver([this](int room_id) {
+      return ResolveSelectedEntranceBlocksetForRoom(room_id);
+    });
+    return matrix_panel;
+  };
+  auto matrix_panel = make_matrix();
+  room_matrix_panel_ = matrix_panel.get();
+  window_manager->RegisterWindowContent(std::move(matrix_panel));
+  workbench_matrix_ = make_matrix();
 
   {
     auto workbench = std::make_unique<DungeonWorkbenchContent>(
@@ -1021,6 +1016,12 @@ void DungeonEditorV2::Initialize() {
         },
         [this](bool enabled) { QueueWorkbenchWorkflowMode(enabled); }, rom_);
     workbench_panel_ = workbench.get();
+    workbench_panel_->SetFocusedCallback([this] {
+      if (focused_standalone_room_) {
+        focused_standalone_room_.reset();
+        SyncPanelsToRoom(current_room_id_);
+      }
+    });
     workbench_panel_->SetPrimaryCanvasDrawnCallback(
         [this](DungeonCanvasViewer& viewer) {
           ConsumeRoomCanvasDeleteShortcut(viewer);
@@ -1073,7 +1074,7 @@ void DungeonEditorV2::Initialize() {
     window_manager->RegisterWindowContent(std::move(entrances_panel));
   }
   if (workbench_panel_) {
-    workbench_panel_->SetNavigationPanels(room_matrix_panel_,
+    workbench_panel_->SetNavigationPanels(workbench_matrix_.get(),
                                           entrance_navigator_panel_);
     workbench_panel_->SetRoomRenderContextCallback(
         [this](int room_id) { ApplyEntranceRenderContext(room_id); });
@@ -1081,11 +1082,6 @@ void DungeonEditorV2::Initialize() {
         [this](int room_id, std::optional<std::string> label) {
           return ApplyRoomLabelEdit(room_id, std::move(label));
         });
-  }
-  if (room_matrix_panel_) {
-    room_matrix_panel_->SetPreviewEntranceBlocksetResolver([this](int room_id) {
-      return ResolveSelectedEntranceBlocksetForRoom(room_id);
-    });
   }
 
   // Note: RoomGraphicsContent and PaletteEditorContent are registered
@@ -1677,6 +1673,7 @@ bool DungeonEditorV2::CanHandleDungeonNavigationShortcut() const {
   const bool navigator_owns_focus =
       (room_matrix_panel_ != nullptr &&
        room_matrix_panel_->OwnsNavigationShortcutFocus()) ||
+      (workbench_matrix_ && workbench_matrix_->OwnsNavigationShortcutFocus()) ||
       (entrance_navigator_panel_ != nullptr &&
        entrance_navigator_panel_->OwnsNavigationShortcutFocus());
   return canvas_owns_focus || navigator_owns_focus;
@@ -1712,7 +1709,7 @@ bool DungeonEditorV2::NavigateToAdjacentRoom(
   if (next_room < 0) {
     return false;
   }
-  if (IsWorkbenchWorkflowEnabled()) {
+  if (IsWorkbenchWorkflowEnabled() && !focused_standalone_room_) {
     OnRoomSelected(next_room, /*request_focus=*/false);
   } else {
     SwapRoomInPanel(current_room_id_, next_room);
@@ -1724,7 +1721,7 @@ bool DungeonEditorV2::CycleRoomSelection(int direction) {
   if (direction == 0) {
     return false;
   }
-  if (IsWorkbenchWorkflowEnabled()) {
+  if (IsWorkbenchWorkflowEnabled() && !focused_standalone_room_) {
     if (recent_rooms_.size() <= 1) {
       return false;
     }
@@ -1758,7 +1755,8 @@ bool DungeonEditorV2::CycleRoomSelection(int direction) {
   const int count = active_rooms_.size();
   const int next_index =
       (current_index + (direction > 0 ? 1 : -1) + count) % count;
-  OnRoomSelected(active_rooms_[next_index]);
+  OnRoomSelected(active_rooms_[next_index],
+                 RoomSelectionIntent::kOpenStandalone);
   return true;
 }
 
@@ -1883,6 +1881,7 @@ void DungeonEditorV2::SetWorkbenchWorkflowMode(bool enabled, bool show_toast) {
 
   const size_t session_id = window_manager->GetActiveSessionId();
   const bool was_enabled = IsWorkbenchWorkflowEnabled();
+  focused_standalone_room_.reset();
 
   if (enabled) {
     window_manager->OpenWindow(session_id, "dungeon.workbench");
@@ -1890,10 +1889,7 @@ void DungeonEditorV2::SetWorkbenchWorkflowMode(bool enabled, bool show_toast) {
     if (!was_enabled) {
       workbench_suspended_navigation_window_ids_.clear();
 
-      // The Workbench replaces room navigation, but not standalone editing
-      // tools. Keep those tool windows open so user-owned HM/ZS-style layouts
-      // survive workflow switches; the embedded inspector yields ownership to
-      // any standalone tool that is already visible.
+      // Retain independently opened room and matrix windows across this switch.
       for (const auto& descriptor :
            window_manager->GetWindowsInCategory(session_id, "Dungeon")) {
         const std::string& card_id = descriptor.card_id;
@@ -1908,7 +1904,9 @@ void DungeonEditorV2::SetWorkbenchWorkflowMode(bool enabled, bool show_toast) {
     }
   } else {
     window_manager->CloseWindow(session_id, "dungeon.workbench");
-    window_manager->OpenWindow(session_id, kRoomMatrixId);
+    if (!workbench_panel_) {
+      window_manager->OpenWindow(session_id, kRoomMatrixId);
+    }
     window_manager->OpenWindow(session_id, "dungeon.entrance_properties");
     if (current_room_id_ >= 0) {
       ShowRoomPanel(current_room_id_);
@@ -1963,6 +1961,11 @@ void DungeonEditorV2::DrawRoomPanels() {
       active_rooms_.erase(active_rooms_.Data + i);
       ReleaseRoomPanelSlotId(room_id);
       // Clean up viewer
+      if (focused_standalone_room_ == room_id) {
+        focused_standalone_room_.reset();
+        if (IsWorkbenchWorkflowEnabled())
+          SyncPanelsToRoom(current_room_id_);
+      }
       room_viewers_.Erase(room_id);
       i--;
       continue;
@@ -1994,7 +1997,10 @@ void DungeonEditorV2::DrawRoomPanels() {
     ImGui::SetNextWindowDockID(room_dock_id_, ImGuiCond_FirstUseEver);
 
     if (room_card->Begin(&open)) {
-      if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) {
+      if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+          (current_room_id_ != room_id ||
+           focused_standalone_room_ != room_id)) {
+        focused_standalone_room_ = room_id;
         OnRoomSelected(room_id, /*request_focus=*/false);
       }
       DrawRoomTab(room_id);
@@ -2008,6 +2014,11 @@ void DungeonEditorV2::DrawRoomPanels() {
 
       room_cards_.erase(room_id);
       active_rooms_.erase(active_rooms_.Data + i);
+      if (focused_standalone_room_ == room_id) {
+        focused_standalone_room_.reset();
+        if (IsWorkbenchWorkflowEnabled())
+          SyncPanelsToRoom(current_room_id_);
+      }
       room_viewers_.Erase(room_id);
       ReleaseRoomPanelSlotId(room_id);
       i--;
@@ -2075,30 +2086,20 @@ void DungeonEditorV2::DrawRoomTab(int room_id) {
     }
   }
 
-  if (room.IsLoaded()) {
-    ImGui::TextColored(theme.success, ICON_MD_CHECK " Loaded");
-  } else {
-    ImGui::TextColored(theme.error, ICON_MD_PENDING " Not Loaded");
-  }
-  ImGui::SameLine();
-  ImGui::TextDisabled(tr("Objects: %zu"), room.GetTileObjects().size());
-
   if (core::FeatureFlags::get().dungeon.kUseWorkbench &&
       !IsWorkbenchWorkflowEnabled()) {
-    ImGui::SameLine();
     const std::string return_label = absl::StrFormat(
         ICON_MD_WORKSPACES " Workbench##return_workbench_%03X", room_id);
     if (ImGui::SmallButton(return_label.c_str())) {
       QueueWorkbenchWorkflowMode(true);
     }
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          tr("Switch back to the integrated Dungeon Workbench workflow."));
+      ImGui::SetTooltip("%s", tr("Open Dungeon Workbench"));
     }
+    ImGui::SameLine();
   }
 
   // Warp to Room button — sends room ID to running Mesen2 emulator
-  ImGui::SameLine();
   {
     auto client = emu::mesen::MesenClientRegistry::GetClient();
     bool connected = client && client->IsConnected();
@@ -2213,17 +2214,15 @@ void DungeonEditorV2::OnRoomSelected(int room_id, RoomSelectionIntent intent) {
       OnRoomSelected(room_id, /*request_focus=*/true);
       break;
     case RoomSelectionIntent::kOpenStandalone: {
-      // Explicitly pivot to panel workflow when user asks for standalone room.
       if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
         return;
       }
-      if (IsWorkbenchWorkflowEnabled()) {
-        SetWorkbenchWorkflowMode(false);
-      }
-      // Update shared state (same as OnRoomSelected with request_focus=true)
+      focused_standalone_room_ = room_id;
       OnRoomSelected(room_id, /*request_focus=*/false);
-      // Now force-open a standalone panel for this room
       ShowRoomPanel(room_id);
+      if (ImGui::GetCurrentContext()) {
+        FocusRoom(room_id);
+      }
       break;
     }
     case RoomSelectionIntent::kPreview:
@@ -2236,6 +2235,9 @@ void DungeonEditorV2::OnRoomSelected(int room_id, bool request_focus) {
   if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
     LOG_WARN("DungeonEditorV2", "Ignoring invalid room selection: %d", room_id);
     return;
+  }
+  if (request_focus || focused_standalone_room_ != room_id) {
+    focused_standalone_room_.reset();
   }
   if (room_id != current_room_id_ && workbench_panel_) {
     workbench_panel_->NotifyRoomChanged(current_room_id_);
@@ -2900,7 +2902,10 @@ void DungeonEditorV2::ProcessPendingSwap() {
   // Clean up old room's card and viewer
   room_cards_.erase(old_room_id);
 
-  // Update current selection
+  // The panel keeps its focus and viewer when it changes rooms.
+  if (focused_standalone_room_ == old_room_id) {
+    focused_standalone_room_ = new_room_id;
+  }
   OnRoomSelected(new_room_id, /*request_focus=*/false);
 }
 
@@ -2956,56 +2961,56 @@ void DungeonEditorV2::WireViewerPanelCallbacks(DungeonCanvasViewer* viewer) {
     return;
   }
 
-  viewer->SetShowObjectPanelCallback([this]() {
-    if (IsWorkbenchWorkflowEnabled() && workbench_panel_) {
+  viewer->SetShowObjectPanelCallback([this, viewer]() {
+    if (viewer == workbench_viewer_.get() && workbench_panel_) {
       workbench_panel_->OpenObjectSelectorTool();
       OpenWindow("dungeon.workbench");
       return;
     }
     OpenWindow(kObjectSelectorId);
   });
-  viewer->SetShowSpritePanelCallback([this]() {
-    if (IsWorkbenchWorkflowEnabled() && workbench_panel_) {
+  viewer->SetShowSpritePanelCallback([this, viewer]() {
+    if (viewer == workbench_viewer_.get() && workbench_panel_) {
       workbench_panel_->OpenSpriteTool();
       OpenWindow("dungeon.workbench");
       return;
     }
     OpenWindow("dungeon.sprite_editor");
   });
-  viewer->SetShowItemPanelCallback([this]() {
-    if (IsWorkbenchWorkflowEnabled() && workbench_panel_) {
+  viewer->SetShowItemPanelCallback([this, viewer]() {
+    if (viewer == workbench_viewer_.get() && workbench_panel_) {
       workbench_panel_->OpenItemTool();
       OpenWindow("dungeon.workbench");
       return;
     }
     OpenWindow("dungeon.item_editor");
   });
-  viewer->SetShowRoomListCallback([this]() {
-    if (IsWorkbenchWorkflowEnabled() && workbench_panel_) {
+  viewer->SetShowRoomListCallback([this, viewer]() {
+    if (viewer == workbench_viewer_.get() && workbench_panel_) {
       workbench_panel_->FocusRoomMatrix();
       OpenWindow("dungeon.workbench");
       return;
     }
     OpenWindow(DungeonEditorV2::kRoomSelectorId);
   });
-  viewer->SetShowRoomMatrixCallback([this]() {
-    if (IsWorkbenchWorkflowEnabled() && workbench_panel_) {
+  viewer->SetShowRoomMatrixCallback([this, viewer]() {
+    if (viewer == workbench_viewer_.get() && workbench_panel_) {
       workbench_panel_->FocusRoomMatrix();
       OpenWindow("dungeon.workbench");
       return;
     }
     OpenWindow(kRoomMatrixId);
   });
-  viewer->SetShowEntranceListCallback([this]() {
-    if (IsWorkbenchWorkflowEnabled() && workbench_panel_) {
+  viewer->SetShowEntranceListCallback([this, viewer]() {
+    if (viewer == workbench_viewer_.get() && workbench_panel_) {
       workbench_panel_->FocusEntranceBrowser();
       OpenWindow("dungeon.workbench");
       return;
     }
     OpenWindow("dungeon.entrance_properties");
   });
-  viewer->SetShowRoomGraphicsCallback([this]() {
-    if (IsWorkbenchWorkflowEnabled() && workbench_panel_) {
+  viewer->SetShowRoomGraphicsCallback([this, viewer]() {
+    if (viewer == workbench_viewer_.get() && workbench_panel_) {
       workbench_panel_->OpenRoomGraphicsTool();
       OpenWindow("dungeon.workbench");
       return;
@@ -3016,8 +3021,8 @@ void DungeonEditorV2::WireViewerPanelCallbacks(DungeonCanvasViewer* viewer) {
       [this](int room_id, const zelda3::RoomObject& object) {
         FocusObjectCoverage(room_id, object);
       });
-  viewer->SetShowDoorEditorCallback([this]() {
-    if (IsWorkbenchWorkflowEnabled() && workbench_panel_) {
+  viewer->SetShowDoorEditorCallback([this, viewer]() {
+    if (viewer == workbench_viewer_.get() && workbench_panel_) {
       workbench_panel_->OpenDoorTool();
       OpenWindow("dungeon.workbench");
       return;
@@ -3090,8 +3095,7 @@ SpriteInteractionHandler* DungeonEditorV2::ActorProposalHandler(int room_id) {
 }
 
 DungeonCanvasViewer* DungeonEditorV2::GetViewerForRoom(int room_id) {
-  if (IsWorkbenchWorkflowEnabled()) {
-    (void)room_id;
+  if (IsWorkbenchWorkflowEnabled() && focused_standalone_room_ != room_id) {
     return GetWorkbenchViewer();
   }
 
@@ -3135,13 +3139,13 @@ DungeonCanvasViewer* DungeonEditorV2::GetStandaloneViewerForRoom(int room_id) {
   // Creating a new viewer - Insert will handle LRU and eviction
   {
     auto viewer = std::make_unique<DungeonCanvasViewer>(rom_);
-    viewer->SetCompactHeaderMode(false);
-    viewer->SetRoomDetailsExpanded(true);
+    viewer->SetCompactHeaderMode(true);
+    viewer->SetRoomDetailsExpanded(false);
     DungeonCanvasViewer* viewer_ptr = viewer.get();
     ConfigureEditableViewer(viewer_ptr);
     viewer->SetRoomNavigationCallback([this](int target_room) {
       if (target_room >= 0 && target_room < static_cast<int>(rooms_.size())) {
-        OnRoomSelected(target_room);
+        OnRoomSelected(target_room, RoomSelectionIntent::kOpenStandalone);
       }
     });
     // Swap callback swaps the room in the current panel instead of opening new
