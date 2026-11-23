@@ -195,6 +195,8 @@ class OverworldCanvasRenderer {
   enum class Tile16UsageScope { kAllMaps, kCurrentWorld, kCurrentArea, kArea };
   void DrawTile16ViewControls();
   void DrawTile16AreaPicker();
+  gfx::Bitmap* ResolveTile16SelectorAtlas(bool* out_ready,
+                                          bool* out_using_scope_preview);
   std::vector<int> Tile16ScopeMaps() const;
   /// Recounts placements at most twice a second, and never while the mouse is
   /// down or over the grid, so tiles don't move under the cursor.
@@ -273,6 +275,9 @@ class OverworldCanvasRenderer {
   Tile16UsageFilter tile16_counted_filter_ = Tile16UsageFilter::kAll;
   uint64_t tile16_counted_usage_generation_ = 0;
   std::vector<int> tile16_usage_counts_;
+  gfx::Bitmap tile16_scope_preview_atlas_;
+  int tile16_scope_preview_map_ = -1;
+  uint64_t tile16_scope_preview_serial_ = 0;
   char tile16_area_search_[64] = {};
   int area_size_map_index_ = -1;
   int last_map_area_size_ = 0;

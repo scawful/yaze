@@ -1676,6 +1676,33 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   }
   DrawTile16RangeStatus();
 
+  bool atlas_ready = false;
+  bool using_scope_preview = false;
+  gfx::Bitmap* atlas_ptr =
+      ResolveTile16SelectorAtlas(&atlas_ready, &using_scope_preview);
+  if (using_scope_preview) {
+    ImGui::TextDisabled(tr("Graphics: %02X %s"), tile16_scope_area_,
+                        zelda3::GetOverworldMapLabel(tile16_scope_area_).c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Current map##ResetTile16ScopeGfx"))) {
+      tile16_scope_ = Tile16UsageScope::kCurrentArea;
+      tile16_order_dirty_ = true;
+    }
+  }
+  if (editor_->current_tile16_ >= 0 &&
+      editor_->blockset_selector_->CellOfTile(editor_->current_tile16_) < 0) {
+    ImGui::TextDisabled(tr("Selected 0x%03X hidden by filter"),
+                        editor_->current_tile16_);
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Show##ShowHiddenTile16"))) {
+      tile16_hide_unused_ = false;
+      tile16_scope_ = Tile16UsageScope::kAllMaps;
+      editor_->SetTile16UsageFilter(Tile16UsageFilter::kAll);
+      tile16_order_dirty_ = true;
+      editor_->ScrollBlocksetCanvasToCurrentTile();
+    }
+  }
+
   // Padding is read at BeginChild; pop it right away so the grid's tooltip
   // and context menu keep normal popup padding.
   bool grid_visible = false;
@@ -1691,13 +1718,8 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     return absl::OkStatus();
   }
 
-  const bool project_terrain =
-      editor_->IsProjectTerrainMap(editor_->current_map_);
   gfx::Bitmap& atlas =
-      project_terrain ? editor_->lyra_canvas_.MapAtlas(editor_->current_map_)
-                      : editor_->tile16_blockset_.atlas;
-  bool atlas_ready =
-      atlas.is_active() && (project_terrain || editor_->map_blockset_loaded_);
+      atlas_ptr != nullptr ? *atlas_ptr : editor_->tile16_blockset_.atlas;
   // Adaptive tile cells can extend beyond the legacy fixed canvas bounds.
   // Size this selector's hit area to its displayed grid, including filters.
   const ImVec2 grid_size = editor_->blockset_selector_->GetGridContentSize();
@@ -2086,7 +2108,95 @@ void OverworldCanvasRenderer::ResetTile16Order() {
     editor_->blockset_selector_->ClearDisplayOrder();
   }
   tile16_usage_counts_.clear();
+  tile16_scope_preview_map_ = -1;
+  tile16_scope_preview_serial_ = 0;
   tile16_order_dirty_ = true;
+}
+
+gfx::Bitmap* OverworldCanvasRenderer::ResolveTile16SelectorAtlas(
+    bool* out_ready, bool* out_using_scope_preview) {
+  if (out_using_scope_preview) {
+    *out_using_scope_preview = false;
+  }
+  const int current_map_id = editor_->current_map_;
+  const auto* active_map = editor_->overworld_.overworld_map(current_map_id);
+  const int current_parent =
+      active_map != nullptr ? active_map->parent() : current_map_id;
+
+  // When the user explicitly scopes the Tile16 selector to another area (e.g.,
+  // Red Rock Desert $36 while editing Dark World), render the grid with that
+  // area's own graphics sheets and palette so per-world/area custom tiles
+  // (like OOSG $F9) display accurately instead of blank/wrong tiles.
+  if (tile16_scope_ == Tile16UsageScope::kArea && editor_->overworld_.is_loaded()) {
+    const int target_map_id = tile16_scope_area_;
+    if (editor_->IsProjectTerrainMap(target_map_id)) {
+      gfx::Bitmap& lyra_atlas = editor_->lyra_canvas_.MapAtlas(target_map_id);
+      if (out_ready) {
+        *out_ready = lyra_atlas.is_active();
+      }
+      if (out_using_scope_preview) {
+        *out_using_scope_preview = (target_map_id != current_parent);
+      }
+      return &lyra_atlas;
+    }
+    if (target_map_id >= 0 &&
+        target_map_id <
+            static_cast<int>(editor_->overworld_.overworld_maps().size())) {
+      const auto* scoped_map = editor_->overworld_.overworld_map(target_map_id);
+      const int scoped_parent =
+          scoped_map != nullptr ? scoped_map->parent() : target_map_id;
+      if (scoped_parent != current_parent) {
+        if (scoped_map != nullptr && !scoped_map->is_built()) {
+          (void)editor_->overworld_.EnsureMapBuilt(scoped_parent);
+          scoped_map = editor_->overworld_.overworld_map(scoped_parent);
+        }
+        if (scoped_map != nullptr && scoped_map->is_built() &&
+            !scoped_map->current_tile16_blockset().empty()) {
+          const uint64_t serial = scoped_map->bitmap_serial();
+          if (tile16_scope_preview_map_ != scoped_parent ||
+              tile16_scope_preview_serial_ != serial ||
+              !tile16_scope_preview_atlas_.is_active()) {
+            const auto& blockset_data = scoped_map->current_tile16_blockset();
+            if (!tile16_scope_preview_atlas_.is_active()) {
+              tile16_scope_preview_atlas_.Create(0x80, 0x2000, 8,
+                                                 blockset_data);
+            } else {
+              tile16_scope_preview_atlas_.set_data(blockset_data);
+            }
+            tile16_scope_preview_atlas_.SetPalette(
+                scoped_map->current_palette());
+            if (tile16_scope_preview_atlas_.is_active() &&
+                tile16_scope_preview_atlas_.surface()) {
+              gfx::Arena::Get().QueueTextureCommand(
+                  tile16_scope_preview_atlas_.texture()
+                      ? gfx::Arena::TextureCommandType::UPDATE
+                      : gfx::Arena::TextureCommandType::CREATE,
+                  &tile16_scope_preview_atlas_);
+            }
+            tile16_scope_preview_map_ = scoped_parent;
+            tile16_scope_preview_serial_ = serial;
+          }
+          if (out_ready) {
+            *out_ready = tile16_scope_preview_atlas_.is_active();
+          }
+          if (out_using_scope_preview) {
+            *out_using_scope_preview = true;
+          }
+          return &tile16_scope_preview_atlas_;
+        }
+      }
+    }
+  }
+
+  const bool project_terrain = editor_->IsProjectTerrainMap(current_map_id);
+  gfx::Bitmap& atlas =
+      project_terrain ? editor_->lyra_canvas_.MapAtlas(current_map_id)
+                      : editor_->tile16_blockset_.atlas;
+  if (out_ready) {
+    *out_ready =
+        atlas.is_active() && (project_terrain || editor_->map_blockset_loaded_);
+  }
+  return &atlas;
 }
 
 void OverworldCanvasRenderer::DrawTile16ViewControls() {
@@ -2156,7 +2266,12 @@ void OverworldCanvasRenderer::DrawTile16ViewControls() {
         tile16_order_dirty_ = true;
       }
     };
-    scope_radio(tr("All maps"), Tile16UsageScope::kAllMaps);
+    if (ImGui::RadioButton(tr("All maps"),
+                           tile16_scope_ == Tile16UsageScope::kAllMaps)) {
+      tile16_scope_ = Tile16UsageScope::kAllMaps;
+      tile16_hide_unused_ = false;
+      tile16_order_dirty_ = true;
+    }
     scope_radio(tr("Current world"), Tile16UsageScope::kCurrentWorld);
     scope_radio(tr("Current area"), Tile16UsageScope::kCurrentArea);
     if (ImGui::Checkbox(tr("Hide unused tiles"), &tile16_hide_unused_)) {
@@ -2196,6 +2311,7 @@ void OverworldCanvasRenderer::DrawTile16AreaPicker() {
       if (ImGui::Selectable(row.c_str(), selected)) {
         tile16_scope_ = Tile16UsageScope::kArea;
         tile16_scope_area_ = id;
+        tile16_hide_unused_ = true;
         tile16_order_dirty_ = true;
         ImGui::CloseCurrentPopup();
       }
