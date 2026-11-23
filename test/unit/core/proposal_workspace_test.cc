@@ -197,7 +197,8 @@ TEST_F(ProposalWorkspaceTest, NoteDraftRefusesSymlink) {
   fs::create_symlink(root_ / "baseline.rom", ProposalNoteDraftPath(*workspace));
   EXPECT_FALSE(ReadProposalNoteDraft(*workspace).ok());
   EXPECT_FALSE(WriteProposalNoteDraft(*workspace, "note").ok());
-  EXPECT_EQ(Hash("baseline.rom"), packet_["baseline_rom_sha256"]);
+  EXPECT_EQ(Hash("baseline.rom"),
+            packet_["baseline_rom_sha256"].get<std::string>());
 }
 
 TEST_F(ProposalWorkspaceTest, RecognizesOnlyProposalDraftProjects) {
