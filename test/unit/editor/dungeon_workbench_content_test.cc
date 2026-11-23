@@ -24,6 +24,7 @@
 #include "app/editor/dungeon/inspectors/door_editor_content.h"
 #include "app/editor/dungeon/ui/window/custom_collision_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_entrances_panel.h"
+#include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
 #include "app/editor/dungeon/ui/window/item_editor_panel.h"
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "app/editor/dungeon/ui/window/sprite_editor_panel.h"
@@ -36,6 +37,7 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "core/features.h"
 #include "core/project.h"
 #include "dungeon_workbench_test_peer.h"
@@ -490,6 +492,7 @@ TEST(DungeonWorkbenchNavigatorUiTest,
       {"palette", ICON_MD_PALETTE},
       {"minecart", ICON_MD_TRAIN},
       {"custom_collision", ICON_MD_GRID_ON},
+      {"wall_kit", ICON_MD_AUTO_FIX_HIGH},
   };
   const auto widget =
       [](const char* id) -> std::optional<gui::WidgetIdRegistry::WidgetInfo> {
@@ -597,6 +600,9 @@ TEST(DungeonWorkbenchNavigatorUiTest,
       EXPECT_FLOAT_EQ(ImGui::GetStyle().ButtonTextAlign.y, 1);
       ASSERT_NO_FATAL_FAILURE(click("entrance"));
       EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "entrance");
+      ASSERT_NO_FATAL_FAILURE(click("wall_kit"));
+      EXPECT_STREQ(content.GetSidebarModeIdForTesting(),
+                   "dungeon.wall_kit_studio");
       ASSERT_NO_FATAL_FAILURE(click("objects"));
       EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "objects");
     }
@@ -2527,6 +2533,8 @@ TEST(DungeonWorkbenchContentLayoutTest,
       {&DungeonWorkbenchContent::OpenWaterFillTool, "water_fill"},
       {&DungeonWorkbenchContent::OpenMinecartTool, "minecart"},
       {&DungeonWorkbenchContent::OpenObjectCoverageTool, "object_coverage"},
+      {&DungeonWorkbenchContent::OpenWallKitStudioTool,
+       "dungeon.wall_kit_studio"},
   };
 
   for (const auto& step : steps) {
@@ -3380,6 +3388,205 @@ TEST_F(
   EXPECT_TRUE(reopened_room12->HasOverride(7 * 64 + 7));
   EXPECT_EQ(reopened_room12->tiles[7 * 64 + 7], 0x00);
   EXPECT_FALSE(reopened_room12->HasOverride(3 * 64 + 3));
+}
+
+struct DungeonRoomSelectorTestPeer {
+  static void DrawHoverTooltip(DungeonRoomSelector& selector, int room_id,
+                               const std::string& display_name) {
+    selector.DrawRoomHoverTooltip(room_id, display_name);
+  }
+  static void SetFilter(DungeonRoomSelector& selector, const char* text) {
+    std::snprintf(selector.room_filter_.InputBuf,
+                  sizeof(selector.room_filter_.InputBuf), "%s", text);
+    selector.room_filter_.Build();
+  }
+  static const std::vector<int>& FilteredRoomIndices(
+      const DungeonRoomSelector& selector) {
+    return selector.filtered_room_indices_;
+  }
+};
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       WallKitStudioSurfacesInRailQuickActionsAndPicker) {
+  // Backward-compatible 4-arg call keeps WallKitStudio safely unavailable.
+  content_.SetEmbeddedToolPanels(nullptr, nullptr, nullptr, &tracks_);
+  content_.OpenWallKitStudioTool();
+  EXPECT_TRUE(content_.IsToolInspectorActiveForTesting());
+  EXPECT_STREQ(content_.GetActiveToolIdForTesting(), "dungeon.wall_kit_studio");
+  content_.FocusRoomInspector();
+  EXPECT_FALSE(content_.IsToolInspectorActiveForTesting());
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  rooms_.SetRom(&rom);
+  rooms_[0].SetLoaded(true);
+
+  DungeonWallKitStudioPanel wall_kit;
+  wall_kit.SetRom(&rom);
+  wall_kit.SetProject(&project_);
+  wall_kit.SetRooms(&rooms_);
+  wall_kit.SetCurrentRoomId(0);
+
+  std::string standalone_opened;
+  content_.SetStandaloneToolCallbacks([](const std::string&) { return false; },
+                                      [&](const std::string& id) {
+                                        standalone_opened = id;
+                                        return true;
+                                      });
+  content_.SetEmbeddedToolPanels(nullptr, nullptr, nullptr, &tracks_,
+                                 &wall_kit);
+
+  // 1. Left-rail button opens Wall-Kit & Room Studio.
+  show_library_ = true;
+  Frame();
+  Click("wall_kit");
+  EXPECT_STREQ(content_.GetSidebarModeIdForTesting(),
+               "dungeon.wall_kit_studio");
+  EXPECT_STREQ(content_.GetActiveToolIdForTesting(), "dungeon.wall_kit_studio");
+  EXPECT_EQ(wall_kit.rooms(), &rooms_);
+
+  // Switching back to Room clears active tool state cleanly.
+  Click("back_to_inspect");
+  Frame();
+  EXPECT_FALSE(content_.IsToolInspectorActiveForTesting());
+  EXPECT_STREQ(content_.GetSidebarModeIdForTesting(), "room");
+
+  // 2. Sidebar quick-actions menu exposes Wall-Kit & Room Studio.
+  Click("sidebar_quick_actions");
+  Click("sidebar_wall_kit_studio");
+  EXPECT_TRUE(content_.IsToolInspectorActiveForTesting());
+  EXPECT_STREQ(content_.GetActiveToolIdForTesting(), "dungeon.wall_kit_studio");
+
+  // 3. Pop out opens standalone tool by WallKitStudio's panel ID.
+  Click("pop_out_tool");
+  EXPECT_EQ(standalone_opened, "dungeon.wall_kit_studio");
+  EXPECT_FALSE(content_.IsToolInspectorActiveForTesting());
+
+  // 4. Room tools picker opens Wall-Kit & Room Studio from inspector header.
+  show_library_ = false;
+  Frame();
+  Click("tool_picker");
+  Click("tool_dungeon.wall_kit_studio");
+  EXPECT_TRUE(content_.IsToolInspectorActiveForTesting());
+  EXPECT_STREQ(content_.GetActiveToolIdForTesting(), "dungeon.wall_kit_studio");
+
+  content_.FocusRoomInspector();
+  wall_kit.SetCanvasViewer(nullptr);
+  wall_kit.SetRom(nullptr);
+  rooms_.SetRom(nullptr);
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       RoomContextHeaderUsesSquareSmallIconButtons) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  rooms_.SetRom(&rom);
+  project_.name = "IconButtonTest";
+  project_.filepath = "/tmp/icon_button_test.yaze";
+  content_.SetRoomLabelEditCallback(
+      [](int, std::optional<std::string>) { return absl::OkStatus(); });
+  viewer_.SetProject(&project_);
+
+  show_room_context_row_ = true;
+  Frame();
+  Frame();
+  const auto rename_btn = Find("rename_room_button");
+  ASSERT_TRUE(rename_btn.has_value());
+  EXPECT_TRUE(rename_btn->visible);
+  EXPECT_FLOAT_EQ(rename_btn->bounds.max_x - rename_btn->bounds.min_x,
+                  rename_btn->bounds.max_y - rename_btn->bounds.min_y);
+  rooms_.SetRom(nullptr);
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       RoomSelectorHoverDefaultsOffAndCachesRoomLabels) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  project_.name = "RoomCacheTest";
+  project_.filepath = "/tmp/room_cache_test.yaze";
+
+  DungeonRoomSelector selector(&rom);
+  selector.SetProject(&project_);
+  EXPECT_FALSE(selector.show_hover_details());
+
+  auto draw_selector = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(320, 480), ImGuiCond_Always);
+    ImGui::Begin("RoomSelectorHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    selector.DrawRoomBrowser();
+    DungeonRoomSelectorTestPeer::DrawHoverTooltip(selector, 0, "Room Zero");
+    ImGui::End();
+    ImGui::Render();
+  };
+
+  auto tooltip_active = []() {
+    auto* tip = ImGui::FindWindowByName("##Tooltip_00");
+    return tip != nullptr && tip->Active;
+  };
+
+  // Frame 1 builds label and filter caches; steady frames hit both caches.
+  draw_selector();
+  EXPECT_EQ(selector.room_label_cache_rebuilds_for_testing(), 1u);
+  EXPECT_EQ(selector.room_filter_cache_rebuilds_for_testing(), 1u);
+  EXPECT_FALSE(tooltip_active());
+
+  for (int i = 0; i < 4; ++i) {
+    draw_selector();
+  }
+  EXPECT_EQ(selector.room_label_cache_rebuilds_for_testing(), 1u);
+  EXPECT_EQ(selector.room_filter_cache_rebuilds_for_testing(), 1u);
+
+  // Project room-override mutation invalidates labels & filter automatically.
+  dungeon_project_labels::SetRoomLabel(&project_, 0x05, "Sunlit Atrium");
+  draw_selector();
+  EXPECT_EQ(selector.room_label_cache_rebuilds_for_testing(), 2u);
+  EXPECT_EQ(selector.room_filter_cache_rebuilds_for_testing(), 2u);
+  ASSERT_GT(selector.cached_room_labels_for_testing().size(), 5u);
+  EXPECT_EQ(selector.cached_room_labels_for_testing()[5], "Sunlit Atrium");
+
+  // Subsequent steady frames reuse cached labels & filter results.
+  draw_selector();
+  draw_selector();
+  EXPECT_EQ(selector.room_label_cache_rebuilds_for_testing(), 2u);
+  EXPECT_EQ(selector.room_filter_cache_rebuilds_for_testing(), 2u);
+
+  // Changing filter text rebuilds filter indices without rebuilding room labels.
+  DungeonRoomSelectorTestPeer::SetFilter(selector, "Sunlit");
+  draw_selector();
+  EXPECT_EQ(selector.room_label_cache_rebuilds_for_testing(), 2u);
+  EXPECT_EQ(selector.room_filter_cache_rebuilds_for_testing(), 3u);
+  ASSERT_EQ(DungeonRoomSelectorTestPeer::FilteredRoomIndices(selector).size(),
+            1u);
+  EXPECT_EQ(DungeonRoomSelectorTestPeer::FilteredRoomIndices(selector)[0], 5);
+  draw_selector();
+  EXPECT_EQ(selector.room_filter_cache_rebuilds_for_testing(), 3u);
+
+  // Holding Alt peeks hover tooltip even while toggle is OFF.
+  ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, true);
+  draw_selector();
+  EXPECT_TRUE(tooltip_active());
+  ImGui::GetIO().AddKeyEvent(ImGuiMod_Alt, false);
+  draw_selector();
+  EXPECT_FALSE(tooltip_active());
+
+  // Clicking the compact eye toggle persists hover previews ON.
+  const auto toggle = Find("room_hover_details_toggle");
+  ASSERT_TRUE(toggle.has_value());
+  ASSERT_TRUE(toggle->visible);
+  auto& io = ImGui::GetIO();
+  io.AddMousePosEvent((toggle->bounds.min_x + toggle->bounds.max_x) * 0.5f,
+                      (toggle->bounds.min_y + toggle->bounds.max_y) * 0.5f);
+  draw_selector();
+  io.AddMouseButtonEvent(0, true);
+  draw_selector();
+  io.AddMouseButtonEvent(0, false);
+  draw_selector();
+  io.AddMousePosEvent(-1000.0f, -1000.0f);
+  draw_selector();
+  EXPECT_TRUE(selector.show_hover_details());
+  EXPECT_TRUE(tooltip_active());
 }
 
 }  // namespace

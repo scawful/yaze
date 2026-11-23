@@ -9,9 +9,12 @@
 #include <string>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
 #include "app/editor/dungeon/ui/window/object_tile_editor_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
+#include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "core/features.h"
 #include "framework/mock_renderer.h"
 #include "gmock/gmock.h"
@@ -1984,6 +1987,94 @@ TEST(DungeonObjectSelectorCustomRuntimeTest,
   EXPECT_EQ(GetDungeonCustomObjectSlotName(0x32, 0x0B), "Timber kettle");
   EXPECT_EQ(GetDungeonCustomObjectSlotName(0x32, 0x0C), "Sky crack hairline");
   EXPECT_EQ(GetDungeonCustomObjectSlotName(0x32, 0x0F), "Sky crack diag");
+}
+
+TEST(DungeonObjectSelectorPaletteTest,
+     DefaultsToIconsViewAndHoverPreviewsOffWithAltPeek) {
+  DungeonObjectSelector selector;
+  EXPECT_EQ(selector.browser_view(), workbench::DungeonBrowserView::kIcons);
+  EXPECT_FALSE(selector.show_hover_details());
+
+  // Shared helper gates tooltips strictly on toggle || Alt.
+  EXPECT_FALSE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      selector.show_hover_details(), /*alt_held=*/false));
+  EXPECT_TRUE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      selector.show_hover_details(), /*alt_held=*/true));
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  selector.SetRom(&rom);
+
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  absl::Cleanup cleanup = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+  };
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(900.0f, 700.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.ConfigInputTrickleEventQueue = false;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  auto frame = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(320.0f, 480.0f), ImGuiCond_Always);
+    ImGui::Begin("ObjectSelectorHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    selector.DrawWorkbenchBrowser();
+    ImGui::End();
+    ImGui::Render();
+  };
+
+  auto find_widget =
+      [](const char* id) -> std::optional<gui::WidgetIdRegistry::WidgetInfo> {
+    for (const auto& [path, info] :
+         gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
+      if (info.label == id) {
+        return info;
+      }
+    }
+    return std::nullopt;
+  };
+
+  auto click_widget = [&](const char* id) {
+    frame();
+    const auto target = find_widget(id);
+    ASSERT_TRUE(target.has_value()) << id;
+    ASSERT_TRUE(target->visible) << id;
+    io.AddMousePosEvent((target->bounds.min_x + target->bounds.max_x) * 0.5f,
+                        (target->bounds.min_y + target->bounds.max_y) * 0.5f);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+  };
+
+  frame();
+  EXPECT_EQ(selector.browser_view(), workbench::DungeonBrowserView::kIcons);
+  const auto hover_toggle = find_widget("hover_details_toggle");
+  ASSERT_TRUE(hover_toggle.has_value());
+  EXPECT_TRUE(hover_toggle->visible);
+
+  // Clicking the List selectable toggles back to List view and Icons restores.
+  ASSERT_NO_FATAL_FAILURE(click_widget("view_list"));
+  EXPECT_EQ(selector.browser_view(), workbench::DungeonBrowserView::kList);
+  ASSERT_NO_FATAL_FAILURE(click_widget("view_icons"));
+  EXPECT_EQ(selector.browser_view(), workbench::DungeonBrowserView::kIcons);
+
+  // Clicking hover_details_toggle enables hover previews without Alt.
+  ASSERT_NO_FATAL_FAILURE(click_widget("hover_details_toggle"));
+  EXPECT_TRUE(selector.show_hover_details());
+  EXPECT_TRUE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      selector.show_hover_details(), /*alt_held=*/false));
 }
 
 }  // namespace

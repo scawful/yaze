@@ -25,7 +25,9 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "core/features.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/custom_object.h"  // For CustomObjectManager
@@ -425,7 +427,9 @@ bool DungeonObjectSelector::DrawMinecartPalette() {
             top, ImGui::GetColorU32(ImGuiCol_TextDisabled),
             status.ok() ? "Preview..." : "Missing");
       }
-      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+          gui::TileSelectorWidget::ShouldShowHoverTooltip(
+              show_hover_details_, ImGui::GetIO().KeyAlt)) {
         ImGui::BeginTooltip();
         ImGui::TextUnformatted(name.c_str());
         ImGui::TextUnformatted(status.ok()
@@ -450,9 +454,13 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
       "All objects", "Walls", "Floors", "Decorations", "Interactive",
       "Stairs",      "Doors", "Chests", "Special",     "Custom assets"};
   workbench::DrawDungeonBrowserControls(browser_state_, categories);
-  workbench::DrawDungeonBrowserViewControls(browser_state_);
+  workbench::DrawDungeonBrowserViewControls(browser_state_,
+                                            &show_hover_details_);
   const bool icons =
       browser_state_.view == workbench::DungeonBrowserView::kIcons;
+  const bool show_hover_tooltip =
+      gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_details_,
+                                                      ImGui::GetIO().KeyAlt);
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
   if (browser_state_.category == 9) {
     if (!core::FeatureFlags::get().kEnableCustomObjects) {
@@ -514,11 +522,12 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
           const auto badge = absl::StrFormat("%02X:%02X", asset.id, asset.slot);
           picked = icons ? workbench::DrawDungeonBrowserIcon(
                                asset.id, asset.name, selected, layout.item_size,
-                               preview, badge)
+                               preview, badge, show_hover_tooltip)
                          : workbench::DrawDungeonBrowserRow(
-                               asset.id, asset.name, selected, preview, badge);
+                               asset.id, asset.name, selected, preview, badge,
+                               show_hover_tooltip);
         }
-        if (!status.ok() &&
+        if (!status.ok() && show_hover_tooltip &&
             ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
           ImGui::SetTooltip("%s", std::string(status.message()).c_str());
         if (picked && status.ok())
@@ -578,11 +587,12 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
         return DrawObjectPreview(MakePreviewObject(id), pos, size);
       };
       const bool picked =
-          icons ? workbench::DrawDungeonBrowserIcon(id, name,
-                                                    selected_object_id_ == id,
-                                                    layout.item_size, preview)
+          icons ? workbench::DrawDungeonBrowserIcon(
+                      id, name, selected_object_id_ == id, layout.item_size,
+                      preview, {}, show_hover_tooltip)
                 : workbench::DrawDungeonBrowserRow(
-                      id, name, selected_object_id_ == id, preview);
+                      id, name, selected_object_id_ == id, preview, {},
+                      show_hover_tooltip);
       if (picked)
         SelectObject(id);
       gui::AutoRegisterLastItem("selectable",
@@ -675,8 +685,7 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
                              sizeof(object_search_buffer_));
     if (has_search) {
       ImGui::SameLine(0.0f, control_spacing);
-      if (ImGui::Button(ICON_MD_CLOSE "##ClearSearch",
-                        ImVec2(clear_btn_w, 0.0f))) {
+      if (gui::SmallIconButton(ICON_MD_CLOSE "##ClearSearch", clear_btn_w)) {
         object_search_buffer_[0] = '\0';
       }
       if (ImGui::IsItemHovered()) {
@@ -695,8 +704,7 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
                         kObjectGridDensityLabels[object_grid_density_]);
     }
     ImGui::SameLine(0.0f, control_spacing);
-    if (ImGui::Button(ICON_MD_TUNE "##ObjectSelectorMore",
-                      ImVec2(more_btn_w, 0.0f))) {
+    if (gui::SmallIconButton(ICON_MD_TUNE "##ObjectSelectorMore", more_btn_w)) {
       ImGui::OpenPopup("##ObjectSelectorOptionsPopup");
     }
     if (ImGui::IsItemHovered()) {
@@ -746,6 +754,12 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
         ImGui::SetTooltip(
             tr("Show rendered object thumbnails in the selector.\n"
                "Requires a room to be loaded and may cost some performance."));
+      }
+      ImGui::Checkbox(tr("Hover details (Alt)"), &show_hover_details_);
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            tr("Show object details tooltip on hover.\n"
+               "Hold Alt anytime to peek while disabled."));
       }
       ImGui::SeparatorText(tr("Card size"));
       for (int density = 0; density < 3; ++density) {
@@ -932,6 +946,12 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
 
         if (item_hovered) {
           browser_name = absl::StrFormat("0x%03X  %s", obj_id, full_name);
+          if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
+                  show_hover_details_, ImGui::GetIO().KeyAlt)) {
+            ImGui::BeginTooltip();
+            DrawObjectDetails(obj_id, -1);
+            ImGui::EndTooltip();
+          }
         }
 
         current_column = (current_column + 1) % columns;
@@ -1568,8 +1588,8 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
     const char* label;
     const char* description;
   };
-  const std::string object31_label = absl::StrFormat(
-      "Tracks + Props (%d)", obj_manager.GetSubtypeCount(0x31));
+  const std::string object31_label =
+      absl::StrFormat("Tracks + Props (%d)", obj_manager.GetSubtypeCount(0x31));
   const std::string object32_label = absl::StrFormat(
       "Ice & Custom Props (%d)", obj_manager.GetSubtypeCount(0x32));
   const std::string object54_label = absl::StrFormat(
@@ -1630,9 +1650,9 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
     SynchronizeCustomObjectGeneration();
     custom_asset_family_id_ = created->first;
     custom_asset_subtype_ = created->second;
-    const absl::Status open_status = OpenExistingCustomObjectEditor(
-        static_cast<int16_t>(created->first), created->second,
-        current_room_id_);
+    const absl::Status open_status =
+        OpenExistingCustomObjectEditor(static_cast<int16_t>(created->first),
+                                       created->second, current_room_id_);
     custom_object_action_error_ =
         open_status.ok() ? std::string() : std::string(open_status.message());
   }
@@ -1754,6 +1774,12 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
         if (item_hovered) {
           browser_name =
               absl::StrFormat("0x%02X:%02X  %s", obj_id, subtype, subtype_name);
+          if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
+                  show_hover_details_, ImGui::GetIO().KeyAlt)) {
+            ImGui::BeginTooltip();
+            DrawObjectDetails(obj_id, subtype);
+            ImGui::EndTooltip();
+          }
         }
 
         custom_col = (custom_col + 1) % columns;

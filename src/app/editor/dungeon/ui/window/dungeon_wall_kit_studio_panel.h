@@ -2,6 +2,8 @@
 #define YAZE_APP_EDITOR_DUNGEON_UI_WINDOW_DUNGEON_WALL_KIT_STUDIO_PANEL_H_
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -78,6 +80,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
       rom_ = rom;
       header_fallback_cache_.clear();
       audit_dirty_ = true;
+      InvalidateWallKitMetadataCache();
     }
   }
   void SetProject(project::YazeProject* project) {
@@ -90,6 +93,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
     rooms_ = rooms;
     audit_dirty_ = true;
   }
+  DungeonRoomStore* rooms() const { return rooms_; }
   void SetCurrentRoomId(int room_id) {
     if (current_room_id_ != room_id) {
       current_room_id_ = room_id;
@@ -108,7 +112,16 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void SetPreviewChangedCallback(std::function<void(int)> callback) {
     on_preview_changed_ = std::move(callback);
   }
-  void InvalidateAuditCache() { audit_dirty_ = true; }
+  void InvalidateAuditCache() {
+    audit_dirty_ = true;
+    InvalidateWallKitMetadataCache();
+  }
+  void InvalidateWallKitMetadataCache() {
+    wall_kit_metadata_cache_valid_ = false;
+  }
+  size_t wall_kit_metadata_load_count_for_testing() const {
+    return wall_kit_metadata_load_count_;
+  }
 
   absl::Status SaveWordsFile();
   absl::Status RebuildProfiles();
@@ -190,6 +203,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void ApplyKitTryOn(zelda3::Room& room);
   void StopKitTryOn(zelda3::Room& room);
   void RefreshOverlayInfo(const zelda3::Room& room);
+  const absl::StatusOr<std::optional<zelda3::DungeonWallKitMetadata>>&
+  GetOrLoadWallKitMetadata();
 
   Rom* rom_ = nullptr;
   project::YazeProject* project_ = nullptr;
@@ -273,6 +288,25 @@ class DungeonWallKitStudioPanel : public WindowContent {
   std::string cli_task_label_;
   bool cli_task_active_ = false;
   bool cli_task_reload_after_ = false;
+
+  // Cached WKPM / WSR1 metadata parsed from `rom_`, keyed by ROM identity,
+  // loaded state, size, object-tile revision, and palette dispatch bytes.
+  struct WallKitMetadataCacheKey {
+    const Rom* rom = nullptr;
+    bool is_loaded = false;
+    size_t size = 0;
+    uint64_t object_tile_revision = 0;
+    std::array<uint8_t, 6> dispatch_bytes{};
+    bool has_dispatch_bytes = false;
+
+    bool operator==(const WallKitMetadataCacheKey& other) const = default;
+  };
+  bool wall_kit_metadata_cache_valid_ = false;
+  WallKitMetadataCacheKey wall_kit_metadata_cache_key_{};
+  absl::StatusOr<std::optional<zelda3::DungeonWallKitMetadata>>
+      wall_kit_metadata_cache_ =
+          std::optional<zelda3::DungeonWallKitMetadata>(std::nullopt);
+  size_t wall_kit_metadata_load_count_ = 0;
 
   // Cached per-room integrity audits and lazy header fallback for unloaded
   // rooms.

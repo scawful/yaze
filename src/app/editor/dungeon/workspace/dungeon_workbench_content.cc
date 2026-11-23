@@ -25,6 +25,7 @@
 #include "app/editor/dungeon/ui/window/custom_collision_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_entrances_panel.h"
 #include "app/editor/dungeon/ui/window/dungeon_map_panel.h"
+#include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
 #include "app/editor/dungeon/ui/window/item_editor_panel.h"
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "app/editor/dungeon/ui/window/room_tag_editor_panel.h"
@@ -293,11 +294,13 @@ void DungeonWorkbenchContent::SetRom(Rom* rom) {
 
 void DungeonWorkbenchContent::SetEmbeddedToolPanels(
     RoomTagEditorPanel* room_tags, CustomCollisionPanel* custom_collision,
-    WaterFillPanel* water_fill, MinecartTrackEditorPanel* minecart_tracks) {
+    WaterFillPanel* water_fill, MinecartTrackEditorPanel* minecart_tracks,
+    DungeonWallKitStudioPanel* wall_kit_studio) {
   room_tag_panel_ = room_tags;
   custom_collision_panel_ = custom_collision;
   water_fill_panel_ = water_fill;
   minecart_track_panel_ = minecart_tracks;
+  wall_kit_studio_panel_ = wall_kit_studio;
 }
 
 void DungeonWorkbenchContent::SetEmbeddedEditorPanels(
@@ -614,6 +617,10 @@ void DungeonWorkbenchContent::OpenObjectCoverageTool() {
   OpenTool(WorkbenchTool::ObjectCoverage);
 }
 
+void DungeonWorkbenchContent::OpenWallKitStudioTool() {
+  OpenTool(WorkbenchTool::WallKitStudio);
+}
+
 bool DungeonWorkbenchContent::IsToolInspectorActiveForTesting() const {
   return inspector_mode_ == InspectorMode::Tools;
 }
@@ -705,9 +712,15 @@ void DungeonWorkbenchContent::DrawSidebarHeader(float button_size,
   workbench::DrawPaneHeader(
       "##DungeonWorkbenchSidebarHeader", "", label, label, nullptr, compact,
       action_width, [&]() {
-        if (workbench::DrawHeaderIconAction("SidebarQuickActions",
-                                            ICON_MD_MORE_HORIZ, button_size,
-                                            "Room tools"))
+        const bool open_quick_actions = workbench::DrawHeaderIconAction(
+            "SidebarQuickActions", ICON_MD_MORE_HORIZ, button_size,
+            "Room tools");
+        {
+          gui::AutoWidgetScope scope("Dungeon/Workbench");
+          gui::AutoRegisterLastItem("button", "sidebar_quick_actions",
+                                    "Room tools");
+        }
+        if (open_quick_actions)
           ImGui::OpenPopup("##WorkbenchSidebarQuickActions");
         if (ImGui::BeginPopup("##WorkbenchSidebarQuickActions")) {
           if (ImGui::MenuItem("Dungeon overview"))
@@ -716,6 +729,14 @@ void DungeonWorkbenchContent::DrawSidebarHeader(float button_size,
             RequestDungeonMapPopup();
           if (ImGui::MenuItem("Proposal Preview..."))
             RequestProposalPreview();
+          if (ImGui::MenuItem("Wall-Kit & Room Studio", nullptr,
+                              sidebar_mode_ == SidebarMode::Tools &&
+                                  active_tool_ == WorkbenchTool::WallKitStudio))
+            OpenWallKitStudioTool();
+          {
+            gui::AutoWidgetScope scope("Dungeon/Workbench");
+            gui::AutoRegisterLastItem("menu_item", "sidebar_wall_kit_studio");
+          }
           ImGui::Separator();
           if (ImGui::MenuItem("Keyboard Shortcuts", nullptr, false,
                               static_cast<bool>(open_keyboard_shortcuts_)))
@@ -789,6 +810,8 @@ void DungeonWorkbenchContent::DrawSidebarModeTabs() {
        SidebarMode::Tools},
       {"custom_collision", ICON_MD_GRID_ON, "Collision",
        WorkbenchTool::CustomCollision, SidebarMode::Tools},
+      {"wall_kit", ICON_MD_AUTO_FIX_HIGH, "Walls", WorkbenchTool::WallKitStudio,
+       SidebarMode::Tools},
   };
   for (const auto& choice : tools)
     draw(choice.id, choice.icon, choice.label,
@@ -1200,8 +1223,8 @@ void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,
     }
     const auto header = [](const char* id, const char* label, bool& expanded) {
       ImGui::PushID(id);
-      if (ImGui::SmallButton(expanded ? ICON_MD_EXPAND_MORE
-                                      : ICON_MD_CHEVRON_RIGHT))
+      if (gui::SmallIconButton(expanded ? ICON_MD_EXPAND_MORE
+                                        : ICON_MD_CHEVRON_RIGHT))
         expanded = !expanded;
       gui::AutoRegisterLastItem("button", id);
       ImGui::SameLine();
@@ -1791,6 +1814,10 @@ void DungeonWorkbenchContent::OpenTool(WorkbenchTool tool) {
   if (tool == WorkbenchTool::None) {
     return;
   }
+  if (active_tool_ == WorkbenchTool::WallKitStudio &&
+      tool != WorkbenchTool::WallKitStudio && wall_kit_studio_panel_) {
+    wall_kit_studio_panel_->OnClose();
+  }
   active_tool_ = tool;
   if (minecart_track_panel_) {
     minecart_track_panel_->CancelNodePlacement();
@@ -1843,6 +1870,8 @@ WindowContent* DungeonWorkbenchContent::GetWorkbenchToolContent(
       return minecart_track_panel_;
     case WorkbenchTool::ObjectCoverage:
       return object_coverage_content_;
+    case WorkbenchTool::WallKitStudio:
+      return wall_kit_studio_panel_;
     case WorkbenchTool::ObjectSelector:
       return object_selector_content_;
     case WorkbenchTool::DoorEditor:
@@ -1877,6 +1906,10 @@ bool DungeonWorkbenchContent::IsStandaloneToolOpen(WorkbenchTool tool) const {
 
 void DungeonWorkbenchContent::CloseToolInspector() {
   if (inspector_mode_ == InspectorMode::Tools) {
+    if (active_tool_ == WorkbenchTool::WallKitStudio &&
+        wall_kit_studio_panel_) {
+      wall_kit_studio_panel_->OnClose();
+    }
     if (minecart_track_panel_) {
       minecart_track_panel_->set_collision_stamping(false);
       minecart_track_panel_->CancelNodePlacement();
@@ -1924,6 +1957,8 @@ const char* DungeonWorkbenchContent::GetWorkbenchToolId(
       return "minecart";
     case WorkbenchTool::ObjectCoverage:
       return "object_coverage";
+    case WorkbenchTool::WallKitStudio:
+      return "dungeon.wall_kit_studio";
     case WorkbenchTool::ObjectSelector:
       return "object_selector";
     case WorkbenchTool::DoorEditor:
@@ -1955,6 +1990,8 @@ const char* DungeonWorkbenchContent::GetWorkbenchToolShortLabel(
       return "Minecart Tracks";
     case WorkbenchTool::ObjectCoverage:
       return "Object Coverage";
+    case WorkbenchTool::WallKitStudio:
+      return "Wall Kits";
     case WorkbenchTool::ObjectSelector:
       return "Object Selector";
     case WorkbenchTool::DoorEditor:
@@ -1986,6 +2023,8 @@ const char* DungeonWorkbenchContent::GetWorkbenchToolUnavailableMessage(
       return "Minecart track tools are not available.";
     case WorkbenchTool::ObjectCoverage:
       return "Object coverage is not available.";
+    case WorkbenchTool::WallKitStudio:
+      return "Wall-Kit & Room Studio is not available.";
     case WorkbenchTool::ObjectSelector:
       return "Object selector is not available.";
     case WorkbenchTool::DoorEditor:
@@ -2055,6 +2094,19 @@ void DungeonWorkbenchContent::DrawWorkbenchTool(DungeonCanvasViewer& viewer,
       draw_window_content(object_coverage_content_,
                           GetWorkbenchToolUnavailableMessage(tool));
       break;
+    case WorkbenchTool::WallKitStudio:
+      if (!wall_kit_studio_panel_) {
+        ImGui::TextDisabled("%s", GetWorkbenchToolUnavailableMessage(tool));
+        break;
+      }
+      wall_kit_studio_panel_->SetRom(rom_);
+      if (wall_kit_studio_panel_->rooms() != viewer.rooms()) {
+        wall_kit_studio_panel_->SetRooms(viewer.rooms());
+      }
+      wall_kit_studio_panel_->SetCurrentRoomId(room_id);
+      wall_kit_studio_panel_->SetCanvasViewer(&viewer);
+      wall_kit_studio_panel_->Draw(nullptr);
+      break;
     case WorkbenchTool::ObjectSelector:
       if (auto* selector =
               dynamic_cast<ObjectSelectorContent*>(object_selector_content_)) {
@@ -2093,10 +2145,10 @@ void DungeonWorkbenchContent::DrawWorkbenchTool(DungeonCanvasViewer& viewer,
 
 void DungeonWorkbenchContent::DrawInspectorToolPicker() {
   constexpr WorkbenchTool tools[] = {
-      WorkbenchTool::RoomGraphics,  WorkbenchTool::Palette,
-      WorkbenchTool::RoomTags,      WorkbenchTool::CustomCollision,
-      WorkbenchTool::WaterFill,     WorkbenchTool::MinecartTracks,
-      WorkbenchTool::ObjectCoverage};
+      WorkbenchTool::RoomGraphics,   WorkbenchTool::Palette,
+      WorkbenchTool::RoomTags,       WorkbenchTool::CustomCollision,
+      WorkbenchTool::WaterFill,      WorkbenchTool::MinecartTracks,
+      WorkbenchTool::ObjectCoverage, WorkbenchTool::WallKitStudio};
   const bool pressed = ImGui::Button("Room tools");
   {
     gui::AutoWidgetScope scope("Dungeon/Workbench");

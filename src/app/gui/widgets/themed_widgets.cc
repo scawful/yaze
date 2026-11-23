@@ -11,6 +11,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
+#include "app/gui/widgets/centered_icon_button.h"
 
 namespace yaze {
 namespace gui {
@@ -182,6 +183,7 @@ bool ThemedIconButton(const char* icon, const char* tooltip, const ImVec2& size,
                   : (is_active ? ConvertColorToImVec4(theme.text_primary)
                                : ConvertColorToImVec4(theme.text_secondary));
 
+  const bool single_glyph = IsSingleGlyphIconLabel(icon);
   bool clicked = false;
   bool hovered = false;
   {
@@ -189,7 +191,7 @@ bool ThemedIconButton(const char* icon, const char* tooltip, const ImVec2& size,
         {ImGuiCol_Button, bg_color},
         {ImGuiCol_ButtonHovered, ConvertColorToImVec4(theme.button_hovered)},
         {ImGuiCol_ButtonActive, ConvertColorToImVec4(theme.button_active)},
-        {ImGuiCol_Text, text_color},
+        {ImGuiCol_Text, single_glyph ? ImVec4(0, 0, 0, 0) : text_color},
     });
 
     {
@@ -214,6 +216,10 @@ bool ThemedIconButton(const char* icon, const char* tooltip, const ImVec2& size,
       overlay.w *= hover_t * 0.3f;  // Subtle overlay
       draw_list->AddRectFilled(rect_min, rect_max, ImGui::GetColorU32(overlay),
                                ImGui::GetStyle().FrameRounding);
+    }
+
+    if (single_glyph && ImGui::IsItemVisible()) {
+      DrawCenteredButtonGlyph(icon, ImGui::GetColorU32(text_color));
     }
   }
 
@@ -250,6 +256,7 @@ bool TransparentIconButton(const char* icon, const ImVec2& size,
     }
   }
 
+  const bool single_glyph = IsSingleGlyphIconLabel(icon);
   bool clicked = false;
   bool hovered = false;
   {
@@ -259,7 +266,7 @@ bool TransparentIconButton(const char* icon, const ImVec2& size,
         {ImGuiCol_Button, ImVec4(0, 0, 0, 0)},
         {ImGuiCol_ButtonHovered, ImVec4(0, 0, 0, 0)},
         {ImGuiCol_ButtonActive, ConvertColorToImVec4(theme.header_active)},
-        {ImGuiCol_Text, text_color},
+        {ImGuiCol_Text, single_glyph ? ImVec4(0, 0, 0, 0) : text_color},
     });
 
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
@@ -271,6 +278,9 @@ bool TransparentIconButton(const char* icon, const ImVec2& size,
       StyleVarGuard align_guard(ImGuiStyleVar_ButtonTextAlign,
                                 ImVec2(0.5f, 0.5f));
       clicked = ImGui::Button(icon, size);
+    }
+    if (single_glyph && ImGui::IsItemVisible()) {
+      DrawCenteredButtonGlyph(icon, ImGui::GetColorU32(text_color));
     }
 
     hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);

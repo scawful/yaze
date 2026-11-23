@@ -20,6 +20,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -323,7 +324,7 @@ ConnectedControlsCompactActions DrawConnectedControlsCompact(
   }
 
   ImGui::SameLine(0.0f, 6.0f);
-  if (ImGui::SmallButton(ICON_MD_FIT_SCREEN "##ConnectedFit")) {
+  if (gui::SmallIconButton(ICON_MD_FIT_SCREEN "##ConnectedFit")) {
     actions.fit = true;
   }
   if (ImGui::IsItemHovered()) {
@@ -331,7 +332,7 @@ ConnectedControlsCompactActions DrawConnectedControlsCompact(
   }
 
   ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_RESTART_ALT "##ConnectedReset")) {
+  if (gui::SmallIconButton(ICON_MD_RESTART_ALT "##ConnectedReset")) {
     actions.reset = true;
   }
   if (ImGui::IsItemHovered()) {

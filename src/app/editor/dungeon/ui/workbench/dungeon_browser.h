@@ -9,6 +9,8 @@
 #include <string_view>
 
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/icons.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor::workbench {
@@ -47,10 +49,21 @@ inline void DrawDungeonBrowserControls(
     ImGui::SetTooltip("Sort by ID or name.");
 }
 
-inline void DrawDungeonBrowserViewControls(DungeonBrowserState& state) {
-  if (ImGui::BeginTable(
-          "##BrowserView", 2,
-          ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
+inline void DrawDungeonBrowserViewControls(DungeonBrowserState& state,
+                                           bool* show_hover_details = nullptr) {
+  const ImGuiTableFlags table_flags =
+      (show_hover_details != nullptr ? ImGuiTableFlags_SizingStretchProp
+                                     : ImGuiTableFlags_SizingStretchSame) |
+      ImGuiTableFlags_NoPadOuterX;
+  if (ImGui::BeginTable("##BrowserView", show_hover_details != nullptr ? 3 : 2,
+                        table_flags)) {
+    if (show_hover_details != nullptr) {
+      ImGui::TableSetupColumn("List", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+      ImGui::TableSetupColumn("Icons", ImGuiTableColumnFlags_WidthStretch,
+                              1.0f);
+      ImGui::TableSetupColumn("Hover", ImGuiTableColumnFlags_WidthFixed,
+                              ImGui::GetFrameHeight());
+    }
     ImGui::TableNextColumn();
     if (ImGui::Selectable("List", state.view == DungeonBrowserView::kList, 0,
                           ImVec2(ImGui::GetContentRegionAvail().x, 0)))
@@ -61,6 +74,24 @@ inline void DrawDungeonBrowserViewControls(DungeonBrowserState& state) {
                           ImVec2(ImGui::GetContentRegionAvail().x, 0)))
       state.view = DungeonBrowserView::kIcons;
     gui::AutoRegisterLastItem("selectable", "view_icons");
+    if (show_hover_details != nullptr) {
+      ImGui::TableNextColumn();
+      if (gui::SmallIconButton(*show_hover_details ? ICON_MD_VISIBILITY
+                                   "##BrowserHoverDetails"
+                                                   : ICON_MD_VISIBILITY_OFF
+                                   "##BrowserHoverDetails")) {
+        *show_hover_details = !*show_hover_details;
+      }
+      gui::AutoRegisterLastItem("button", "hover_details_toggle",
+                                "Toggle hover details (hold Alt to peek)");
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "%s",
+            *show_hover_details
+                ? "Hover details: ON (click to hide; hold Alt to peek)"
+                : "Hover details: OFF (click to enable, or hold Alt to peek)");
+      }
+    }
     ImGui::EndTable();
   }
 }
@@ -92,7 +123,8 @@ inline bool DungeonBrowserMatches(std::string_view query, int id,
 
 template <typename DrawPreview>
 bool DrawDungeonBrowserRow(int id, const std::string& name, bool selected,
-                           DrawPreview preview, std::string_view badge = {}) {
+                           DrawPreview preview, std::string_view badge = {},
+                           bool show_tooltip = true) {
   const float height = std::max(28.0f, ImGui::GetTextLineHeight() + 10.0f);
   const ImVec2 pos = ImGui::GetCursorScreenPos();
   const bool pressed =
@@ -119,7 +151,7 @@ bool DrawDungeonBrowserRow(int id, const std::string& name, bool selected,
                          pos.y + (height - ImGui::GetTextLineHeight()) * .5f),
                   ImGui::GetColorU32(ImGuiCol_TextDisabled), id_text.c_str());
   }
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+  if (show_tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
     ImGui::SetTooltip("%s ($%03X)", name.c_str(), id);
   ImGui::LogText("%03X  %s\n", id, name.c_str());
   return pressed;
@@ -128,7 +160,8 @@ bool DrawDungeonBrowserRow(int id, const std::string& name, bool selected,
 template <typename DrawPreview>
 bool DrawDungeonBrowserIcon(int id, const std::string& name, bool selected,
                             float width, DrawPreview preview,
-                            std::string_view badge = {}) {
+                            std::string_view badge = {},
+                            bool show_tooltip = true) {
   width = std::max(width, 1.0f);
   const float line_height = ImGui::GetTextLineHeight();
   const float padding = std::min(3.0f, width * 0.08f);
@@ -157,7 +190,7 @@ bool DrawDungeonBrowserIcon(int id, const std::string& name, bool selected,
                   ImGui::GetColorU32(ImGuiCol_TextDisabled), id_text.c_str());
     draw->PopClipRect();
   }
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+  if (show_tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
     ImGui::SetTooltip("%s ($%03X)%s%s", name.c_str(), id,
                       badge.empty() ? "" : " - ",
                       badge.empty() ? "" : std::string(badge).c_str());
