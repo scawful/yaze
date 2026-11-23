@@ -1,8 +1,7 @@
 set(_YAZE_NEEDS_AGENT FALSE)
 
 # yaze_agent keeps the external CLI harness (SubprocessRunner), one
-# OpenAI-compatible local server client, the editor control HTTP server, and
-# the proposal registry used by the proposal drawer.
+# OpenAI-compatible local server client, and the editor control HTTP server.
 
 set(YAZE_AGENT_CORE_SOURCES
   cli/service/ai/ai_service.cc
@@ -10,22 +9,49 @@ set(YAZE_AGENT_CORE_SOURCES
   cli/service/ai/openai_compatible_client.cc
   cli/service/ai/agent_backend_registry.cc
   cli/handlers/agent/agent_backend_commands.cc
-  cli/service/planning/proposal_registry.cc
   cli/service/planning/tile16_proposal_generator.cc
   cli/service/api/http_server.cc
   cli/service/api/api_handlers.cc
   cli/service/api/bonjour_publisher.cc
 )
 
+if(YAZE_ENABLE_AGENT_CLI AND (YAZE_BUILD_CLI OR YAZE_BUILD_Z3ED))
+  set(_YAZE_NEEDS_AGENT TRUE)
+endif()
+if(YAZE_BUILD_AGENT_UI)
+  set(_YAZE_NEEDS_AGENT TRUE)
+endif()
+if(YAZE_BUILD_TESTS AND NOT YAZE_MINIMAL_BUILD)
+  set(_YAZE_NEEDS_AGENT TRUE)
+endif()
+if(YAZE_ENABLE_HTTP_API)
+  set(_YAZE_NEEDS_AGENT TRUE)
+endif()
+
+if(NOT _YAZE_NEEDS_AGENT AND NOT EMSCRIPTEN)
+  add_library(yaze_agent INTERFACE)
+  message(STATUS "yaze_agent stubbed out (agent CLI/UI disabled)")
+  return()
+endif()
+
+# The proposal drawer in the workspace panels needs only this data store.
+# Keep the editor shell and Lab independent of agents and the CLI dispatcher.
+add_library(yaze_proposal_registry STATIC cli/service/planning/proposal_registry.cc)
+target_link_libraries(yaze_proposal_registry PUBLIC yaze_common yaze_util ${ABSL_TARGETS})
+if(TARGET nlohmann_json::nlohmann_json)
+  target_link_libraries(yaze_proposal_registry PUBLIC nlohmann_json::nlohmann_json)
+endif()
+set_target_properties(yaze_proposal_registry PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 if(EMSCRIPTEN)
   # Browser builds do not spawn local CLIs or listen with cpp-httplib.
   set(YAZE_AGENT_CORE_SOURCES
     cli/service/ai/ai_service.cc
-    cli/service/planning/proposal_registry.cc
     cli/service/planning/tile16_proposal_generator.cc
   )
   add_library(yaze_agent STATIC ${YAZE_AGENT_CORE_SOURCES})
   target_link_libraries(yaze_agent PUBLIC
+    yaze_proposal_registry
     yaze_cli_core
     yaze_common
     yaze_util
@@ -46,28 +72,10 @@ if(EMSCRIPTEN)
   return()
 endif()
 
-if(YAZE_ENABLE_AGENT_CLI AND (YAZE_BUILD_CLI OR YAZE_BUILD_Z3ED))
-  set(_YAZE_NEEDS_AGENT TRUE)
-endif()
-if(YAZE_BUILD_AGENT_UI)
-  set(_YAZE_NEEDS_AGENT TRUE)
-endif()
-if(YAZE_BUILD_TESTS AND NOT YAZE_MINIMAL_BUILD)
-  set(_YAZE_NEEDS_AGENT TRUE)
-endif()
-if(YAZE_ENABLE_HTTP_API)
-  set(_YAZE_NEEDS_AGENT TRUE)
-endif()
-
-if(NOT _YAZE_NEEDS_AGENT)
-  add_library(yaze_agent INTERFACE)
-  message(STATUS "yaze_agent stubbed out (agent CLI/UI disabled)")
-  return()
-endif()
-
 add_library(yaze_agent STATIC ${YAZE_AGENT_CORE_SOURCES})
 
 target_link_libraries(yaze_agent PUBLIC
+  yaze_proposal_registry
   yaze_cli_core
   yaze_common
   yaze_util

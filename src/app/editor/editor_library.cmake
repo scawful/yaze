@@ -374,8 +374,8 @@ target_link_libraries(yaze_editor_system_panels PUBLIC
   ImGui
 )
 
-if(TARGET yaze_agent)
-  target_link_libraries(yaze_editor_system_panels PUBLIC yaze_agent)
+if(TARGET yaze_proposal_registry)
+  target_link_libraries(yaze_editor_system_panels PUBLIC yaze_proposal_registry)
 endif()
 
 target_link_libraries(yaze_editor_system_session PUBLIC
