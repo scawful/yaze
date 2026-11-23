@@ -1490,12 +1490,19 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
                      ICON_MD_PRECISION_MANUFACTURING " Custom Assets");
   {
     gui::TextWrapScope wrap_scope(0.0f);
-    ImGui::TextColored(theme.text_secondary,
-                       tr("Manage the 21 fixed runtime assets used by Oracle "
-                          "custom objects."));
+    int runtime_asset_count = 0;
+    for (const int obj_id : zelda3::CustomObjectManager::RuntimeObjectIds()) {
+      runtime_asset_count += obj_manager.GetSubtypeCount(obj_id);
+    }
+    ImGui::TextColored(
+        theme.text_secondary, "%s",
+        absl::StrFormat("Manage the %d runtime assets used by Oracle custom "
+                        "objects.",
+                        runtime_asset_count)
+            .c_str());
     ImGui::TextDisabled(
-        "%s", tr("New subtypes require an ASM dispatch-table change; this "
-                 "browser edits or places existing slots only."));
+        "%s", tr("New custom object adds a subtype to 0x31, 0x32 or 0x54 and "
+                 "shows the Oracle source lines that declare it."));
   }
   ImGui::Separator();
 
@@ -1561,15 +1568,20 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
     const char* label;
     const char* description;
   };
+  const std::string object31_label =
+      absl::StrFormat("Tracks + Props (%d)", obj_manager.GetSubtypeCount(0x31));
   const std::string object32_label = absl::StrFormat(
       "Ice & Custom Props (%d)", obj_manager.GetSubtypeCount(0x32));
+  const std::string object54_label = absl::StrFormat(
+      "Boss Bodies + Sprite Objects (%d)", obj_manager.GetSubtypeCount(0x54));
   const std::array<CustomAssetFamily, 3> kFamilies = {{
-      {0x31, "Tracks + Props (16)",
+      {0x31, object31_label.c_str(),
        "Minecart tile layouts, the Sword House wall object, and a small "
        "statue"},
       {0x32, object32_label.c_str(),
        "Custom object 0x32 layouts configured for the active project"},
-      {0x54, "Boss Bodies (2)", "Kydreeok and Manhandla body tilemaps"},
+      {0x54, object54_label.c_str(),
+       "Kydreeok and Manhandla body tilemaps, then any new 0x54 objects"},
   }};
   const CustomAssetFamily* selected_family = &kFamilies.front();
   for (const auto& family : kFamilies) {
@@ -1598,6 +1610,31 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
   {
     gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("%s", tr(selected_family->description));
+  }
+
+  {
+    gui::DisabledScope disabled(!create_dialog_.has_host());
+    if (ImGui::Button(ICON_MD_ADD " New custom object...", ImVec2(-1, 0))) {
+      create_dialog_.Open(custom_asset_family_id_);
+    }
+  }
+  if (!create_dialog_.has_host() &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr("Open a project to create custom objects"));
+  } else if (create_dialog_.has_host() && ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Create a new subtype: .bin file, project "
+                               "mapping and Oracle source lines"));
+  }
+  if (const auto created = create_dialog_.Draw()) {
+    InvalidatePreviewCache();
+    SynchronizeCustomObjectGeneration();
+    custom_asset_family_id_ = created->first;
+    custom_asset_subtype_ = created->second;
+    const absl::Status open_status =
+        OpenExistingCustomObjectEditor(static_cast<int16_t>(created->first),
+                                       created->second, current_room_id_);
+    custom_object_action_error_ =
+        open_status.ok() ? std::string() : std::string(open_status.message());
   }
 
   const auto name_strip = ReserveBrowserNameStrip();

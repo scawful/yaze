@@ -43,6 +43,7 @@ set(
   app/editor/dungeon/dungeon_room_transfer_json.cc
   app/editor/dungeon/dungeon_editor_v2_object_coverage.cc
   app/editor/dungeon/dungeon_object_interaction.cc
+  app/editor/dungeon/custom_object_create_dialog.cc
   app/editor/dungeon/dungeon_object_selector.cc
   app/editor/dungeon/dungeon_overlay_controls.cc
   app/editor/dungeon/dungeon_render_context.cc

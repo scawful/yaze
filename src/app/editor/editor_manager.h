@@ -593,6 +593,13 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   // Rebuilds the process-wide label provider from the current project; call
   // after mutating current_project_.resource_labels in place.
   void RefreshResourceLabelProvider();
+  // Replaces the [custom_objects] filename list for one ID, binds it to the
+  // owning session, marks the project dirty and re-runs custom-object slot
+  // admission (including object_handler.asm source admission).
+  absl::Status SetCurrentProjectCustomObjectFiles(
+      size_t session_id, int object_id, std::vector<std::string> filenames);
+  // Re-reads object_handler.asm after an explicit source edit.
+  void RefreshCurrentProjectCustomObjectSlots();
   core::VersionManager* GetVersionManager() { return version_manager_; }
 
   // Show project management panel in right sidebar
