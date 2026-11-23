@@ -126,15 +126,46 @@ void AgentUiController::SetRomContext(Rom* rom) {
 }
 
 void AgentUiController::SetProjectContext(project::YazeProject* project) {
-  project_ = project;
-#ifdef YAZE_HAS_AGENT_DESK_UI
-  if (desk_view_) {
-    desk_view_->SetProjectContext(project);
+  const std::string filepath = project ? project->filepath : "";
+  const std::string app_data =
+      project ? project->workspace_folders.app_data_folder : "";
+  const std::string boards = project ? project->planning.review_boards_dir : "";
+  const std::string proposals = project ? project->planning.proposals_dir : "";
+  const std::string proposal_folder =
+      project ? project->workspace_folders.proposal_folder : "";
+  const size_t sid =
+      window_manager_ ? window_manager_->GetActiveSessionId() : 0;
+
+  const bool project_changed =
+      !has_cached_project_ || project_ != project ||
+      cached_filepath_ != filepath || cached_app_data_dir_ != app_data ||
+      cached_boards_dir_ != boards || cached_proposals_dir_ != proposals ||
+      cached_proposal_folder_ != proposal_folder;
+
+  if (!project_changed &&
+      (review_view_synced_ && review_view_synced_sid_ == sid)) {
+    return;
   }
-  if (runner_view_) {
-    runner_view_->SetProjectContext(project);
+
+  project_ = project;
+  has_cached_project_ = true;
+  cached_filepath_ = filepath;
+  cached_app_data_dir_ = app_data;
+  cached_boards_dir_ = boards;
+  cached_proposals_dir_ = proposals;
+  cached_proposal_folder_ = proposal_folder;
+
+#ifdef YAZE_HAS_AGENT_DESK_UI
+  if (project_changed) {
+    if (desk_view_) {
+      desk_view_->SetProjectContext(project);
+    }
+    if (runner_view_) {
+      runner_view_->SetProjectContext(project);
+    }
   }
 #endif
+  SyncReviewBoardsViewContext(/*force_rescan_showcase=*/false);
 }
 
 void AgentUiController::SetAsarWrapperContext(
@@ -244,6 +275,35 @@ void AgentUiController::RefreshInbox() {
 #endif
 }
 
+void AgentUiController::SetReviewActionCallback(ReviewActionCallback callback) {
+  review_action_callback_ = std::move(callback);
+  review_view_synced_ = false;
+  SyncReviewBoardsViewContext(/*force_rescan_showcase=*/false);
+}
+
+void AgentUiController::SyncReviewBoardsViewContext(
+    bool force_rescan_showcase) {
+  if (!window_manager_) {
+    return;
+  }
+  const size_t sid = window_manager_->GetActiveSessionId();
+  auto* view = dynamic_cast<ReviewBoardsView*>(
+      window_manager_->GetWindowContent(sid, "agent.review_boards"));
+  if (!view) {
+    review_view_synced_ = false;
+    return;
+  }
+  view->SetProjectContext(project_);
+  if (review_action_callback_) {
+    view->SetActionHandler(review_action_callback_);
+  }
+  if (force_rescan_showcase) {
+    view->OpenShowcase("", /*force_rescan=*/true);
+  }
+  review_view_synced_ = true;
+  review_view_synced_sid_ = sid;
+}
+
 void AgentUiController::OpenReviewBoard(const std::string& board_id,
                                         const std::string& boards_dir) {
   if (!window_manager_) {
@@ -258,12 +318,43 @@ void AgentUiController::OpenReviewBoard(const std::string& board_id,
   auto* view = dynamic_cast<ReviewBoardsView*>(
       window_manager_->GetWindowContent(sid, "agent.review_boards"));
   if (view) {
+    view->SetProjectContext(project_);
+    if (review_action_callback_) {
+      view->SetActionHandler(review_action_callback_);
+    }
+    review_view_synced_ = true;
+    review_view_synced_sid_ = sid;
     if (!boards_dir.empty()) {
       view->SetBoardsDirectory(boards_dir);
     }
     if (!board_id.empty()) {
+      view->SetActiveTab(ReviewBoardsView::ViewTab::kBoards);
       view->SelectBoardById(board_id);
     }
+  }
+}
+
+void AgentUiController::OpenReviewShowcase(const std::string& card_id,
+                                           bool force_rescan) {
+  if (!window_manager_) {
+    return;
+  }
+  const size_t sid = window_manager_->GetActiveSessionId();
+  if (window_manager_->GetWindowContent(sid, "agent.review_boards") ==
+      nullptr) {
+    window_manager_->RegisterRegistryWindowContentsForSession(sid);
+  }
+  window_manager_->OpenWindow(sid, "agent.review_boards");
+  auto* view = dynamic_cast<ReviewBoardsView*>(
+      window_manager_->GetWindowContent(sid, "agent.review_boards"));
+  if (view) {
+    view->SetProjectContext(project_);
+    if (review_action_callback_) {
+      view->SetActionHandler(review_action_callback_);
+    }
+    review_view_synced_ = true;
+    review_view_synced_sid_ = sid;
+    view->OpenShowcase(card_id, force_rescan);
   }
 }
 

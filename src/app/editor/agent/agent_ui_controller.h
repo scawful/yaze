@@ -25,6 +25,7 @@ class AgentEditor;
 class AgentUIContext;
 class AgentDeskView;
 class AgentRunnerView;
+struct AgentReviewActionChip;
 
 // Coordinates the modern Agent & Review Desk (`agent.desk`), Agent Runner
 // (`agent.runner`), and Right Drawer agent/proposal views. Compiles to a
@@ -70,6 +71,11 @@ class AgentUiController {
   void RefreshInbox();
   void OpenReviewBoard(const std::string& board_id,
                        const std::string& boards_dir = "");
+  void OpenReviewShowcase(const std::string& card_id = "",
+                          bool force_rescan = true);
+  using ReviewActionCallback =
+      std::function<absl::Status(const AgentReviewActionChip&)>;
+  void SetReviewActionCallback(ReviewActionCallback callback);
   void OpenLiveProposals(int map_id = -1);
   void OpenFullDesk();
 
@@ -77,7 +83,18 @@ class AgentUiController {
   AgentRunnerView* runner_view() const { return runner_view_.get(); }
 
  private:
+  void SyncReviewBoardsViewContext(bool force_rescan_showcase = false);
+
   std::function<absl::Status(const std::string&)> open_character_;
+  ReviewActionCallback review_action_callback_;
+  bool has_cached_project_ = false;
+  std::string cached_filepath_;
+  std::string cached_app_data_dir_;
+  std::string cached_boards_dir_;
+  std::string cached_proposals_dir_;
+  std::string cached_proposal_folder_;
+  bool review_view_synced_ = false;
+  size_t review_view_synced_sid_ = 0;
   ToastManager* toast_manager_ = nullptr;
   ProposalDrawer* proposal_drawer_ = nullptr;
   RightDrawerManager* right_drawer_manager_ = nullptr;

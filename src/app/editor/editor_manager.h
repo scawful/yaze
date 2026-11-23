@@ -89,6 +89,7 @@ struct AppConfig;
 
 namespace editor {
 
+struct AgentReviewActionChip;
 std::optional<EditorType> ParseEditorTypeFromString(absl::string_view name);
 class EditorManagerLayoutTestPeer;
 class ExpandedGraphicsLoadTestPeer;
@@ -540,6 +541,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
       LoadOptionsPrompt prompt = LoadOptionsPrompt::kAsk);
   // Main-thread semantic automation; returns JSON including actual identity.
   std::string ExecuteEditorControl(const std::string& request);
+  absl::Status ExecuteAgentShowcaseAction(const AgentReviewActionChip& chip);
+  void RefreshWorkflowActionsIfChanged();
+  int workflow_refresh_count_for_test() const {
+    return workflow_refresh_count_for_test_;
+  }
   void SaveProjectViewsOnExit();
   absl::Status CreateNewProject(
       const std::string& template_name = "Basic ROM Hack");
@@ -1065,6 +1071,15 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool local_update_ready_ = false;
   core::LocalUpdateStatus cached_local_update_status_;
   std::chrono::steady_clock::time_point last_update_poll_time_{};
+
+  bool was_project_editor_active_ = false;
+  bool workflow_refresh_cached_ = false;
+  bool workflow_project_opened_ = false;
+  std::string workflow_project_filepath_;
+  Rom* workflow_rom_ptr_ = nullptr;
+  bool workflow_rom_loaded_ = false;
+  size_t workflow_session_id_ = 0;
+  int workflow_refresh_count_for_test_ = 0;
 
 #ifdef YAZE_WITH_GRPC
   CanvasAutomationServiceImpl* canvas_automation_service_ = nullptr;

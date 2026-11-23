@@ -18,6 +18,8 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
+#include "absl/time/clock.h"
+#include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 #include "util/indexed_png.h"
@@ -499,6 +501,106 @@ bool CompareBoardByMode(const ReviewBoard& a, const ReviewBoard& b,
   return a.id < b.id;
 }
 
+absl::StatusOr<ReviewBoardImage> DecodePngBytesToReviewBoardImage(
+    const std::vector<uint8_t>& bytes, std::string_view label) {
+  int width = 0;
+  int height = 0;
+  if (!util::ReadPngHeaderSize(bytes, width, height)) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Image %s is not a readable PNG: no IHDR header", label));
+  }
+  if (width <= 0 || height <= 0 || width > kReviewBoardMaxImageSide ||
+      height > kReviewBoardMaxImageSide) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Image %s is %dx%d; each side must be 1..%d px", label,
+                        width, height, kReviewBoardMaxImageSide));
+  }
+  auto png = util::DecodePng(bytes);
+  if (!png.ok()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Image %s is not a readable PNG: %s", label, png.status().message()));
+  }
+  if (png->width != width || png->height != height) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Image %s decoded to a different size than its header", label));
+  }
+  std::vector<uint8_t> rgba;
+  if (png->indexed) {
+    rgba.resize(png->indices.size() * 4);
+    for (size_t i = 0; i < png->indices.size(); ++i) {
+      const uint8_t entry = png->indices[i];
+      const auto color = entry < png->palette.size()
+                             ? png->palette[entry]
+                             : std::array<uint8_t, 4>{0, 0, 0, 0};
+      for (int c = 0; c < 4; ++c)
+        rgba[i * 4 + c] = color[c];
+    }
+  } else {
+    rgba = std::move(png->rgba);
+  }
+  ReviewBoardImage image;
+  image.width = width;
+  image.height = height;
+  image.rgba = std::make_shared<const std::vector<uint8_t>>(std::move(rgba));
+  return image;
+}
+
+std::string OptStr(const nlohmann::json& object, const char* field) {
+  if (!object.is_object() || !object.contains(field) ||
+      object.at(field).is_null()) {
+    return "";
+  }
+  if (!object.at(field).is_string()) {
+    throw std::invalid_argument(std::string(field) + " must be a string");
+  }
+  return object.at(field).get<std::string>();
+}
+
+std::optional<int> OptInt(const nlohmann::json& object, const char* field) {
+  if (!object.is_object() || !object.contains(field) ||
+      object.at(field).is_null()) {
+    return std::nullopt;
+  }
+  const auto& v = object.at(field);
+  if (v.is_boolean() || !v.is_number_integer()) {
+    throw std::invalid_argument(std::string(field) + " must be an integer");
+  }
+  const int64_t val = v.get<int64_t>();
+  if (val < std::numeric_limits<int>::min() ||
+      val > std::numeric_limits<int>::max()) {
+    throw std::invalid_argument(std::string(field) + " is out of range");
+  }
+  return static_cast<int>(val);
+}
+
+void ValidateOptionalRange(const std::optional<int>& value, int min_v,
+                           int max_v, const char* field) {
+  if (!value.has_value()) {
+    return;
+  }
+  if (*value < min_v || *value > max_v) {
+    throw std::invalid_argument(absl::StrFormat("%s (%d) must be in %d..%d",
+                                                field, *value, min_v, max_v));
+  }
+}
+
+void ValidateActionTargets(const AgentReviewActionChip& chip) {
+  ValidateOptionalRange(chip.room_id, 0, 511, "room_id");
+  ValidateOptionalRange(chip.map_id, 0, 0xBF, "map_id");
+  ValidateOptionalRange(chip.tile_x, 0, 63, "tile_x");
+  ValidateOptionalRange(chip.tile_y, 0, 63, "tile_y");
+  if (chip.tile_x.has_value() != chip.tile_y.has_value()) {
+    throw std::invalid_argument("tile_x and tile_y must be provided together");
+  }
+  if (chip.tile_x.has_value() && !chip.map_id.has_value()) {
+    throw std::invalid_argument("tile_x and tile_y require map_id");
+  }
+  ValidateOptionalRange(chip.profile_id, 0, 255, "profile_id");
+  ValidateOptionalRange(chip.sheet_id, 0, 222, "sheet_id");
+  ValidateOptionalRange(chip.page, 0, 255, "page");
+  ValidateOptionalRange(chip.sprite_id, 0, 255, "sprite_id");
+}
+
 }  // namespace
 
 absl::StatusOr<ReviewBoard> ParseReviewBoard(std::string_view json_text,
@@ -536,6 +638,7 @@ absl::StatusOr<ReviewBoard> ParseReviewBoard(std::string_view json_text,
     board.author = Str(root, "author");
     board.group = Str(root, "group");
     board.created_at = Str(root, "created_at");
+    board.created_at_time = ParseReviewBoardTimestamp(board.created_at);
     board.status = Str(root, "status");
     board.status_reason = Str(root, "status_reason");
     if (root.contains("order") && !root.at("order").is_boolean() &&
@@ -687,11 +790,8 @@ std::optional<absl::Time> ParseReviewBoardTimestamp(std::string_view text) {
   return std::nullopt;
 }
 
-std::string FormatReviewBoardAge(std::string_view created_at, absl::Time now) {
-  const auto ts = ParseReviewBoardTimestamp(created_at);
-  if (!ts.has_value())
-    return {};
-  const absl::Duration age = now - *ts;
+std::string FormatReviewBoardAge(absl::Time ts, absl::Time now) {
+  const absl::Duration age = now - ts;
   if (age < absl::Minutes(1))
     return "now";
   if (age < absl::Hours(1)) {
@@ -704,6 +804,13 @@ std::string FormatReviewBoardAge(std::string_view created_at, absl::Time now) {
   if (days < 60)
     return absl::StrFormat("%dd", static_cast<int>(days));
   return absl::StrFormat("%dw", static_cast<int>(days / 7));
+}
+
+std::string FormatReviewBoardAge(std::string_view created_at, absl::Time now) {
+  const auto ts = ParseReviewBoardTimestamp(created_at);
+  if (!ts.has_value())
+    return {};
+  return FormatReviewBoardAge(*ts, now);
 }
 
 ReviewBoardScan ScanReviewBoards(const fs::path& dir) {
@@ -1259,47 +1366,7 @@ absl::StatusOr<ReviewBoardImage> LoadReviewBoardImage(const ReviewBoard& board,
     return absl::FailedPreconditionError(
         absl::StrFormat("Image %s does not match its sha256", media.path));
   }
-  int width = 0;
-  int height = 0;
-  if (!util::ReadPngHeaderSize(*bytes, width, height)) {
-    return absl::InvalidArgumentError(absl::StrFormat(
-        "Image %s is not a readable PNG: no IHDR header", media.path));
-  }
-  if (width <= 0 || height <= 0 || width > kReviewBoardMaxImageSide ||
-      height > kReviewBoardMaxImageSide) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Image %s is %dx%d; each side must be 1..%d px",
-                        media.path, width, height, kReviewBoardMaxImageSide));
-  }
-  auto png = util::DecodePng(*bytes);
-  if (!png.ok()) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Image %s is not a readable PNG: %s", media.path,
-                        png.status().message()));
-  }
-  if (png->width != width || png->height != height) {
-    return absl::InvalidArgumentError(absl::StrFormat(
-        "Image %s decoded to a different size than its header", media.path));
-  }
-  std::vector<uint8_t> rgba;
-  if (png->indexed) {
-    rgba.resize(png->indices.size() * 4);
-    for (size_t i = 0; i < png->indices.size(); ++i) {
-      const uint8_t entry = png->indices[i];
-      const auto color = entry < png->palette.size()
-                             ? png->palette[entry]
-                             : std::array<uint8_t, 4>{0, 0, 0, 0};
-      for (int c = 0; c < 4; ++c)
-        rgba[i * 4 + c] = color[c];
-    }
-  } else {
-    rgba = std::move(png->rgba);
-  }
-  ReviewBoardImage image;
-  image.width = width;
-  image.height = height;
-  image.rgba = std::make_shared<const std::vector<uint8_t>>(std::move(rgba));
-  return image;
+  return DecodePngBytesToReviewBoardImage(*bytes, media.path);
 }
 
 absl::StatusOr<fs::path> DefaultReviewBoardsDirectory() {
@@ -1307,6 +1374,662 @@ absl::StatusOr<fs::path> DefaultReviewBoardsDirectory() {
   if (!app_data.ok())
     return app_data.status();
   return *app_data / "review_boards";
+}
+
+absl::StatusOr<fs::path> DefaultAgentReviewsDirectory(
+    const project::YazeProject* project) {
+  if (project != nullptr && !project->filepath.empty()) {
+    std::error_code ec;
+    const fs::path fp(project->filepath);
+    if (fs::is_directory(fp, ec)) {
+      return (fp / ".workspace" / "reviews").lexically_normal();
+    }
+    return fs::path(project->GetAbsolutePath(".workspace/reviews"));
+  }
+  if (project != nullptr &&
+      !project->workspace_folders.app_data_folder.empty()) {
+    return (fs::path(project->workspace_folders.app_data_folder) / "reviews")
+        .lexically_normal();
+  }
+  auto app_data = util::PlatformPaths::GetAppDataDirectory();
+  if (!app_data.ok()) {
+    return app_data.status();
+  }
+  return *app_data / "reviews";
+}
+
+std::string SanitizeAgentReviewCardId(std::string_view raw_id,
+                                      std::string_view fallback_title) {
+  std::string_view source = absl::StripAsciiWhitespace(raw_id);
+  if (source.empty()) {
+    source = absl::StripAsciiWhitespace(fallback_title);
+  }
+  if (absl::EndsWith(source, ".json")) {
+    source.remove_suffix(5);
+  }
+  std::string slug;
+  slug.reserve(std::min<size_t>(source.size(), 64));
+  bool prev_dash = false;
+  for (unsigned char uc : source) {
+    const char c = static_cast<char>(uc);
+    const char lower = absl::ascii_tolower(c);
+    const bool keep = (lower >= 'a' && lower <= 'z') ||
+                      (lower >= '0' && lower <= '9') || lower == '_' ||
+                      lower == '.';
+    if (keep) {
+      if (lower == '.' && (slug.empty() || slug.back() == '.')) {
+        continue;
+      }
+      slug.push_back(lower);
+      prev_dash = false;
+    } else if (!slug.empty() && !prev_dash) {
+      slug.push_back('-');
+      prev_dash = true;
+    }
+    if (slug.size() >= 64) {
+      break;
+    }
+  }
+  while (!slug.empty() &&
+         (slug.back() == '-' || slug.back() == '_' || slug.back() == '.')) {
+    slug.pop_back();
+  }
+  if (slug.empty() || slug == "." || slug == ".." || !ValidId(slug)) {
+    return "card";
+  }
+  return slug;
+}
+
+absl::StatusOr<AgentReviewCard> ParseAgentReviewCard(
+    std::string_view json_text, const fs::path& file_path) {
+  const nlohmann::json root = nlohmann::json::parse(json_text, nullptr, false);
+  if (root.is_discarded() || !root.is_object()) {
+    return absl::InvalidArgumentError("Review card JSON must be an object");
+  }
+  try {
+    AgentReviewCard card;
+    const std::string schema = OptStr(root, "schema");
+    if (!schema.empty()) {
+      if (schema != kAgentReviewCardSchema) {
+        return absl::InvalidArgumentError(
+            absl::StrFormat("Unsupported review card schema '%s'", schema));
+      }
+      card.schema = schema;
+    }
+
+    card.id = std::string(absl::StripAsciiWhitespace(OptStr(root, "id")));
+    if (card.id.empty() && !file_path.empty()) {
+      card.id = file_path.stem().string();
+    }
+    if (card.id.empty() || !ValidId(card.id) ||
+        absl::EndsWith(card.id, ".json")) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Review card id '%s' must be 1..96 of [a-z0-9._-]", card.id));
+    }
+
+    card.title = std::string(absl::StripAsciiWhitespace(Str(root, "title")));
+    if (card.title.empty() || card.title.size() > 200) {
+      return absl::InvalidArgumentError(
+          "Review card title must be 1..200 characters");
+    }
+    card.agent = std::string(absl::StripAsciiWhitespace(OptStr(root, "agent")));
+    if (card.agent.empty()) {
+      card.agent = "agent";
+    }
+    if (card.agent.size() > 64) {
+      return absl::InvalidArgumentError(
+          "Review card agent must be <= 64 characters");
+    }
+    card.summary = OptStr(root, "summary");
+    card.created_at =
+        std::string(absl::StripAsciiWhitespace(OptStr(root, "created_at")));
+    if (!card.created_at.empty()) {
+      card.created_at_time = ParseReviewBoardTimestamp(card.created_at);
+    }
+
+    card.room_id = OptInt(root, "room_id");
+    card.map_id = OptInt(root, "map_id");
+    card.tile_x = OptInt(root, "tile_x");
+    card.tile_y = OptInt(root, "tile_y");
+    card.kit_id = OptStr(root, "kit_id");
+    card.profile_id = OptInt(root, "profile_id");
+    card.sheet_id = OptInt(root, "sheet_id");
+    card.asset_id = OptStr(root, "asset_id");
+    card.sheet_page = OptInt(root, "sheet_page");
+    if (!card.sheet_page.has_value()) {
+      card.sheet_page = OptInt(root, "page");
+    }
+    card.sprite_id = OptInt(root, "sprite_id");
+    card.proposal_path = OptStr(root, "proposal_path");
+    card.editor = OptStr(root, "editor");
+    card.panel = OptStr(root, "panel");
+
+    AgentReviewActionChip card_targets;
+    card_targets.room_id = card.room_id;
+    card_targets.map_id = card.map_id;
+    card_targets.tile_x = card.tile_x;
+    card_targets.tile_y = card.tile_y;
+    card_targets.profile_id = card.profile_id;
+    card_targets.sheet_id = card.sheet_id;
+    card_targets.page = card.sheet_page;
+    card_targets.sprite_id = card.sprite_id;
+    ValidateActionTargets(card_targets);
+
+    card.screenshot_paths = StrList(root, "screenshot_paths");
+    if (card.screenshot_paths.size() > 16) {
+      return absl::InvalidArgumentError(
+          "Review card screenshot_paths cannot exceed 16 items");
+    }
+    for (const auto& shot : card.screenshot_paths) {
+      if (absl::StripAsciiWhitespace(shot).empty()) {
+        return absl::InvalidArgumentError(
+            "Review card screenshot_paths cannot contain empty paths");
+      }
+    }
+
+    if (root.contains("actions") && !root.at("actions").is_null()) {
+      if (!root.at("actions").is_array()) {
+        return absl::InvalidArgumentError("actions must be a list");
+      }
+      const auto& actions = root.at("actions");
+      if (actions.size() > 16) {
+        return absl::InvalidArgumentError("actions cannot exceed 16 items");
+      }
+      for (const auto& item : actions) {
+        if (!item.is_object()) {
+          return absl::InvalidArgumentError("Each action must be an object");
+        }
+        AgentReviewActionChip chip;
+        chip.label =
+            std::string(absl::StripAsciiWhitespace(Str(item, "label")));
+        chip.command =
+            std::string(absl::StripAsciiWhitespace(Str(item, "command")));
+        if (chip.label.empty() || chip.command.empty()) {
+          return absl::InvalidArgumentError(
+              "Each action requires non-empty label and command");
+        }
+        chip.room_id = OptInt(item, "room_id");
+        chip.map_id = OptInt(item, "map_id");
+        chip.tile_x = OptInt(item, "tile_x");
+        chip.tile_y = OptInt(item, "tile_y");
+        chip.kit_id = OptStr(item, "kit_id");
+        chip.profile_id = OptInt(item, "profile_id");
+        chip.clear = BoolOr(item, "clear", false);
+        chip.sheet_id = OptInt(item, "sheet_id");
+        chip.asset_id = OptStr(item, "asset_id");
+        chip.page = OptInt(item, "page");
+        chip.sprite_id = OptInt(item, "sprite_id");
+        chip.proposal_path = OptStr(item, "proposal_path");
+        chip.editor = OptStr(item, "editor");
+        chip.panel = OptStr(item, "panel");
+        ValidateActionTargets(chip);
+        card.actions.push_back(std::move(chip));
+      }
+    }
+
+    card.file_path = file_path;
+    return card;
+  } catch (const std::exception& e) {
+    return absl::InvalidArgumentError(e.what());
+  }
+}
+
+std::string SerializeAgentReviewCard(const AgentReviewCard& card) {
+  nlohmann::json root = nlohmann::json::object();
+  root["schema"] =
+      card.schema.empty() ? std::string(kAgentReviewCardSchema) : card.schema;
+  root["id"] = card.id;
+  root["title"] = card.title;
+  root["agent"] = card.agent.empty() ? "agent" : card.agent;
+  if (!card.created_at.empty()) {
+    root["created_at"] = card.created_at;
+  }
+  if (!card.summary.empty()) {
+    root["summary"] = card.summary;
+  }
+  if (card.room_id.has_value())
+    root["room_id"] = *card.room_id;
+  if (card.map_id.has_value())
+    root["map_id"] = *card.map_id;
+  if (card.tile_x.has_value())
+    root["tile_x"] = *card.tile_x;
+  if (card.tile_y.has_value())
+    root["tile_y"] = *card.tile_y;
+  if (!card.kit_id.empty())
+    root["kit_id"] = card.kit_id;
+  if (card.profile_id.has_value())
+    root["profile_id"] = *card.profile_id;
+  if (card.sheet_id.has_value())
+    root["sheet_id"] = *card.sheet_id;
+  if (!card.asset_id.empty())
+    root["asset_id"] = card.asset_id;
+  if (card.sheet_page.has_value())
+    root["sheet_page"] = *card.sheet_page;
+  if (card.sprite_id.has_value())
+    root["sprite_id"] = *card.sprite_id;
+  if (!card.proposal_path.empty())
+    root["proposal_path"] = card.proposal_path;
+  if (!card.editor.empty())
+    root["editor"] = card.editor;
+  if (!card.panel.empty())
+    root["panel"] = card.panel;
+  if (!card.screenshot_paths.empty()) {
+    root["screenshot_paths"] = card.screenshot_paths;
+  }
+  if (!card.actions.empty()) {
+    nlohmann::json actions_json = nlohmann::json::array();
+    for (const auto& chip : card.actions) {
+      nlohmann::json item = {{"label", chip.label}, {"command", chip.command}};
+      if (chip.room_id.has_value())
+        item["room_id"] = *chip.room_id;
+      if (chip.map_id.has_value())
+        item["map_id"] = *chip.map_id;
+      if (chip.tile_x.has_value())
+        item["tile_x"] = *chip.tile_x;
+      if (chip.tile_y.has_value())
+        item["tile_y"] = *chip.tile_y;
+      if (!chip.kit_id.empty())
+        item["kit_id"] = chip.kit_id;
+      if (chip.profile_id.has_value())
+        item["profile_id"] = *chip.profile_id;
+      if (chip.clear)
+        item["clear"] = true;
+      if (chip.sheet_id.has_value())
+        item["sheet_id"] = *chip.sheet_id;
+      if (!chip.asset_id.empty())
+        item["asset_id"] = chip.asset_id;
+      if (chip.page.has_value())
+        item["page"] = *chip.page;
+      if (chip.sprite_id.has_value())
+        item["sprite_id"] = *chip.sprite_id;
+      if (!chip.proposal_path.empty())
+        item["proposal_path"] = chip.proposal_path;
+      if (!chip.editor.empty())
+        item["editor"] = chip.editor;
+      if (!chip.panel.empty())
+        item["panel"] = chip.panel;
+      actions_json.push_back(std::move(item));
+    }
+    root["actions"] = std::move(actions_json);
+  }
+  return root.dump(2) + "\n";
+}
+
+absl::Status WriteAgentReviewCard(const fs::path& dir, AgentReviewCard& card) {
+  if (dir.empty()) {
+    return absl::InvalidArgumentError("Review cards directory is empty");
+  }
+  std::error_code ec;
+  if (fs::is_symlink(dir, ec)) {
+    return absl::FailedPreconditionError(
+        "Review cards directory cannot be a symlink");
+  }
+  if (!fs::exists(dir, ec)) {
+    fs::create_directories(dir, ec);
+    if (ec) {
+      return absl::UnavailableError(
+          absl::StrFormat("Could not create review cards directory %s: %s",
+                          dir.string(), ec.message()));
+    }
+  } else if (!fs::is_directory(dir, ec)) {
+    return absl::FailedPreconditionError(
+        absl::StrFormat("%s is not a directory", dir.string()));
+  }
+
+  const bool auto_id = card.id.empty();
+  if (auto_id) {
+    const std::string base = SanitizeAgentReviewCardId("", card.title);
+    std::string candidate = base;
+    for (int suffix = 2; suffix < 1000; ++suffix) {
+      if (!fs::exists(dir / (candidate + ".json"), ec)) {
+        break;
+      }
+      const std::string tag = absl::StrFormat("-%d", suffix);
+      std::string prefix =
+          base.substr(0, std::min<size_t>(base.size(), 96 - tag.size()));
+      candidate = prefix + tag;
+    }
+    card.id = std::move(candidate);
+  } else if (!ValidId(card.id) || absl::EndsWith(card.id, ".json")) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Review card id '%s' must be 1..96 of [a-z0-9._-]", card.id));
+  }
+
+  if (card.created_at.empty()) {
+    const absl::Time now = absl::Now();
+    card.created_at =
+        absl::FormatTime("%Y-%m-%dT%H:%M:%SZ", now, absl::UTCTimeZone());
+    card.created_at_time = now;
+  } else if (!card.created_at_time.has_value()) {
+    card.created_at_time = ParseReviewBoardTimestamp(card.created_at);
+  }
+
+  const std::string serialized = SerializeAgentReviewCard(card);
+  auto validated = ParseAgentReviewCard(serialized, dir / (card.id + ".json"));
+  if (!validated.ok()) {
+    return validated.status();
+  }
+  card = *validated;
+
+  const fs::path target = dir / (card.id + ".json");
+  if (fs::is_symlink(target, ec)) {
+    return absl::FailedPreconditionError(
+        absl::StrFormat("Refusing to overwrite symlink %s", target.string()));
+  }
+
+  static std::atomic<uint64_t> temp_seq{0};
+  const fs::path temp =
+      dir / absl::StrFormat(".%s.tmp.%llu", card.id,
+                            static_cast<unsigned long long>(temp_seq.fetch_add(
+                                1, std::memory_order_relaxed)));
+  {
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    out << serialized;
+    out.flush();
+    if (!out) {
+      fs::remove(temp, ec);
+      return absl::UnavailableError(
+          absl::StrFormat("Could not write %s", temp.string()));
+    }
+  }
+  fs::rename(temp, target, ec);
+  if (ec) {
+    fs::remove(temp, ec);
+    return absl::UnavailableError(absl::StrFormat(
+        "Could not replace %s: %s", target.string(), ec.message()));
+  }
+  card.file_path = target;
+  return absl::OkStatus();
+}
+
+absl::Status DismissAgentReviewCard(const fs::path& dir, std::string_view id) {
+  if (dir.empty()) {
+    return absl::InvalidArgumentError("Review cards directory is empty");
+  }
+  if (!ValidId(id) || absl::EndsWith(id, ".json")) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Review card id '%s' must be 1..96 of [a-z0-9._-]", id));
+  }
+  const fs::path target = dir / (std::string(id) + ".json");
+  std::error_code ec;
+  const fs::file_status st = fs::symlink_status(target, ec);
+  if (ec == std::errc::no_such_file_or_directory ||
+      st.type() == fs::file_type::not_found) {
+    return absl::NotFoundError(
+        absl::StrFormat("Review card '%s' not found", id));
+  }
+  if (ec) {
+    return absl::UnavailableError(absl::StrFormat(
+        "Could not inspect %s: %s", target.string(), ec.message()));
+  }
+  if (fs::is_symlink(st) || st.type() != fs::file_type::regular) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Refusing to remove non-regular file %s", target.string()));
+  }
+  if (!fs::remove(target, ec) || ec) {
+    return absl::UnavailableError(absl::StrFormat(
+        "Could not remove %s: %s", target.string(), ec.message()));
+  }
+  return absl::OkStatus();
+}
+
+bool RescanAgentReviewCardsIncremental(const fs::path& dir,
+                                       AgentReviewCardScan& scan,
+                                       AgentReviewCardWatcherState& state) {
+  bool changed = false;
+  if (state.root != dir) {
+    changed =
+        !state.files.empty() || !scan.cards.empty() || !scan.errors.empty();
+    state = AgentReviewCardWatcherState{};
+    state.root = dir;
+    scan = AgentReviewCardScan{};
+  }
+  if (dir.empty()) {
+    return changed;
+  }
+
+  std::error_code ec;
+  if (!fs::exists(dir, ec) || ec || !fs::is_directory(dir, ec) || ec) {
+    if (!state.files.empty() || !scan.cards.empty() || !scan.errors.empty()) {
+      state.files.clear();
+      state.cards_by_name.clear();
+      state.errors_by_name.clear();
+      scan = AgentReviewCardScan{};
+      return true;
+    }
+    return changed;
+  }
+
+  std::unordered_set<std::string> seen;
+  for (const auto& entry : fs::directory_iterator(dir, ec)) {
+    if (ec)
+      break;
+    const std::string filename = entry.path().filename().string();
+    if (filename.empty() || filename.front() == '.' ||
+        entry.path().extension() != ".json") {
+      continue;
+    }
+    std::error_code st_ec;
+    const fs::file_status st = entry.symlink_status(st_ec);
+    if (st_ec || fs::is_symlink(st) || st.type() != fs::file_type::regular) {
+      continue;
+    }
+    const auto mtime = entry.last_write_time(st_ec);
+    if (st_ec)
+      continue;
+    const std::uintmax_t size = entry.file_size(st_ec);
+    if (st_ec)
+      continue;
+
+    seen.insert(filename);
+    const auto existing_it = state.files.find(filename);
+    if (existing_it != state.files.end() && existing_it->second.present &&
+        existing_it->second.mtime == mtime &&
+        existing_it->second.size == size) {
+      continue;
+    }
+
+    changed = true;
+    state.files[filename] = AgentReviewCardFileStamp{true, mtime, size};
+    state.cards_by_name.erase(filename);
+    state.errors_by_name.erase(filename);
+
+    if (size > 1024 * 1024) {
+      state.errors_by_name[filename] = "Review card JSON exceeds 1 MiB limit";
+      continue;
+    }
+    std::ifstream in(entry.path(), std::ios::binary);
+    if (!in) {
+      state.errors_by_name[filename] = "Could not open review card file";
+      continue;
+    }
+    std::string text((std::istreambuf_iterator<char>(in)),
+                     std::istreambuf_iterator<char>());
+    auto parsed = ParseAgentReviewCard(text, entry.path());
+    if (parsed.ok()) {
+      state.cards_by_name[filename] = std::move(*parsed);
+    } else {
+      state.errors_by_name[filename] = std::string(parsed.status().message());
+    }
+  }
+
+  for (auto it = state.files.begin(); it != state.files.end();) {
+    if (seen.find(it->first) == seen.end()) {
+      state.cards_by_name.erase(it->first);
+      state.errors_by_name.erase(it->first);
+      it = state.files.erase(it);
+      changed = true;
+    } else {
+      ++it;
+    }
+  }
+
+  if (changed) {
+    scan.cards.clear();
+    scan.errors.clear();
+    scan.cards.reserve(state.cards_by_name.size());
+    for (const auto& [name, card] : state.cards_by_name) {
+      scan.cards.push_back(card);
+    }
+    std::sort(
+        scan.cards.begin(), scan.cards.end(),
+        [](const AgentReviewCard& a, const AgentReviewCard& b) {
+          if (a.created_at_time.has_value() != b.created_at_time.has_value()) {
+            return a.created_at_time.has_value();
+          }
+          if (a.created_at_time.has_value() &&
+              *a.created_at_time != *b.created_at_time) {
+            return *a.created_at_time > *b.created_at_time;
+          }
+          if (a.created_at != b.created_at) {
+            return a.created_at > b.created_at;
+          }
+          return a.id < b.id;
+        });
+    scan.errors.reserve(state.errors_by_name.size());
+    for (const auto& [name, msg] : state.errors_by_name) {
+      scan.errors.push_back(ReviewBoardScanError{(dir / name).string(), msg});
+    }
+  }
+  return changed;
+}
+
+AgentReviewCardScan ScanAgentReviewCards(const fs::path& dir) {
+  AgentReviewCardScan scan;
+  AgentReviewCardWatcherState state;
+  RescanAgentReviewCardsIncremental(dir, scan, state);
+  return scan;
+}
+
+std::vector<AgentReviewActionChip> BuildEffectiveReviewActions(
+    const AgentReviewCard& card) {
+  std::vector<AgentReviewActionChip> out = card.actions;
+  std::unordered_set<std::string> covered_commands;
+  for (const auto& chip : out) {
+    covered_commands.insert(chip.command);
+  }
+  if (card.room_id.has_value() && !covered_commands.count("dungeon.select")) {
+    AgentReviewActionChip chip;
+    chip.label = "Open Room";
+    chip.command = "dungeon.select";
+    chip.room_id = card.room_id;
+    out.push_back(std::move(chip));
+  }
+  if (card.room_id.has_value() &&
+      (!card.kit_id.empty() || card.profile_id.has_value()) &&
+      !covered_commands.count("wall_kit.preview")) {
+    AgentReviewActionChip chip;
+    chip.label = "Try Wall Kit";
+    chip.command = "wall_kit.preview";
+    chip.room_id = card.room_id;
+    chip.kit_id = card.kit_id;
+    chip.profile_id = card.profile_id;
+    out.push_back(std::move(chip));
+  }
+  if (card.map_id.has_value() && !covered_commands.count("overworld.select")) {
+    AgentReviewActionChip chip;
+    chip.label = "Jump Map";
+    chip.command = "overworld.select";
+    chip.map_id = card.map_id;
+    chip.tile_x = card.tile_x;
+    chip.tile_y = card.tile_y;
+    out.push_back(std::move(chip));
+  }
+  if ((card.sheet_id.has_value() || !card.asset_id.empty()) &&
+      !covered_commands.count("graphics.select")) {
+    AgentReviewActionChip chip;
+    chip.label = "Open Sheet";
+    chip.command = "graphics.select";
+    chip.sheet_id = card.sheet_id;
+    chip.asset_id = card.asset_id;
+    chip.page = card.sheet_page;
+    out.push_back(std::move(chip));
+  }
+  if (card.sprite_id.has_value() && !covered_commands.count("sprite.select")) {
+    AgentReviewActionChip chip;
+    chip.label = "Select Sprite";
+    chip.command = "sprite.select";
+    chip.sprite_id = card.sprite_id;
+    out.push_back(std::move(chip));
+  }
+  if (!card.proposal_path.empty() && !covered_commands.count("proposal.load")) {
+    AgentReviewActionChip chip;
+    chip.label = "Open Proposal";
+    chip.command = "proposal.load";
+    chip.proposal_path = card.proposal_path;
+    out.push_back(std::move(chip));
+  }
+  if (!card.panel.empty() && !covered_commands.count("panel.open")) {
+    AgentReviewActionChip chip;
+    chip.label = "Open Panel";
+    chip.command = "panel.open";
+    chip.panel = card.panel;
+    out.push_back(std::move(chip));
+  }
+  if (!card.editor.empty() && !covered_commands.count("editor.switch")) {
+    AgentReviewActionChip chip;
+    chip.label = "Open Editor";
+    chip.command = "editor.switch";
+    chip.editor = card.editor;
+    out.push_back(std::move(chip));
+  }
+  return out;
+}
+
+absl::StatusOr<ReviewBoardImage> LoadAgentReviewScreenshot(
+    const AgentReviewCard& card, size_t index, const fs::path& project_root) {
+  if (index >= card.screenshot_paths.size()) {
+    return absl::OutOfRangeError("No such review card screenshot");
+  }
+  const std::string& raw = card.screenshot_paths[index];
+  if (absl::StripAsciiWhitespace(raw).empty()) {
+    return absl::InvalidArgumentError("Screenshot path is empty");
+  }
+  const fs::path input(raw);
+  std::error_code ec;
+  fs::path resolved;
+  if (input.is_absolute()) {
+    resolved = input;
+  } else {
+    if (!ValidRelativePath(raw)) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Screenshot path %s must not traverse directories", raw));
+    }
+    if (!project_root.empty()) {
+      const fs::path candidate = (project_root / input).lexically_normal();
+      if (fs::exists(candidate, ec) || card.file_path.empty()) {
+        resolved = candidate;
+      }
+    }
+    if (resolved.empty() && !card.file_path.empty()) {
+      resolved = (card.file_path.parent_path() / input).lexically_normal();
+    }
+    if (resolved.empty()) {
+      return absl::FailedPreconditionError(
+          "Relative screenshot path requires a project root or card file path");
+    }
+  }
+  const fs::file_status st = fs::symlink_status(resolved, ec);
+  if (ec) {
+    return absl::NotFoundError(absl::StrFormat(
+        "Screenshot %s could not be read: %s", raw, ec.message()));
+  }
+  if (fs::is_symlink(st) || st.type() != fs::file_type::regular) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Screenshot %s is not a regular file", raw));
+  }
+  const std::uintmax_t size = fs::file_size(resolved, ec);
+  if (ec || size > kReviewBoardMaxImageBytes) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Screenshot %s exceeds %d MiB limit", raw,
+                        static_cast<int>(kReviewBoardMaxImageBytes >> 20)));
+  }
+  auto bytes = util::ReadBinaryFile(resolved.string());
+  if (!bytes.ok() || bytes->size() > kReviewBoardMaxImageBytes) {
+    return absl::NotFoundError(
+        absl::StrFormat("Screenshot %s could not be read", raw));
+  }
+  return DecodePngBytesToReviewBoardImage(*bytes, raw);
 }
 
 }  // namespace yaze::editor

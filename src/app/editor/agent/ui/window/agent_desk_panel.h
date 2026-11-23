@@ -148,9 +148,23 @@ class AgentDeskView {
   AgentDeskCallbacks callbacks_;
 
   std::string cached_project_path_;
+  const AgentInboxCounts& CachedInboxCounts();
+  const std::vector<int>& CachedFilteredEntries();
+
   std::string cached_boards_dir_;
   std::string cached_proposals_dir_;
+  bool has_cached_project_context_ = false;
+  std::string cached_raw_boards_dir_;
+  std::string cached_raw_proposals_dir_;
+  std::string cached_raw_proposal_folder_;
   core::PlanningOpsSnapshot snapshot_;
+  size_t snapshot_revision_ = 1;
+  size_t cached_inbox_counts_revision_ = 0;
+  AgentInboxCounts cached_inbox_counts_;
+  size_t cached_filtered_revision_ = 0;
+  AgentInboxFilter cached_filter_mode_ = AgentInboxFilter::kAll;
+  std::string cached_filter_query_;
+  std::vector<int> cached_filtered_entries_;
   bool loaded_once_ = false;
   bool needs_refresh_ = true;
   uint64_t last_dir_signature_ = 0;

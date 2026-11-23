@@ -16,15 +16,19 @@
 #include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/agent/review_board.h"
+#include "app/editor/agent/ui/review_boards/review_boards_view.h"
 #include "app/editor/core/content_registry.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/message/message_editor.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/shell/dialogs/rom_load_options_dialog.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/shell/windows/project_management_panel.h"
+#include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/session/project_build_workflow.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "app/gfx/resource/arena.h"
@@ -5511,6 +5515,181 @@ TEST_F(EditorControlRomSwapTest, CellsReadReportsLiveTilesWithoutWrites) {
     EXPECT_EQ(refused["status"], "error") << bad.dump();
     EXPECT_FALSE(refused.contains("cells")) << refused.dump();
   }
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_bytes_before);
+  EXPECT_EQ(ReadFile(rom_path_), rom_file_before);
+}
+
+TEST_F(EditorControlRomSwapTest,
+       CapabilitiesAndNavigationValidationRejectBadInputs) {
+  const auto status = Execute({{"command", "status"}});
+  ASSERT_EQ(status["http_status"], 200);
+  const auto& commands = status["capabilities"]["commands"];
+  for (const char* expected_cmd :
+       {"editor.switch", "panel.open", "overworld.select", "graphics.select",
+        "sprite.select", "wall_kit.preview", "review.publish", "review.list",
+        "review.dismiss"}) {
+    EXPECT_NE(std::find(commands.begin(), commands.end(), expected_cmd),
+              commands.end())
+        << expected_cmd;
+  }
+
+  // editor.switch supports Planning, Oracle, Dungeon, etc., and rejects unknown.
+  const auto sw_plan =
+      Execute({{"command", "editor.switch"}, {"editor", "Planning"}});
+  EXPECT_EQ(sw_plan["http_status"], 200) << sw_plan.dump();
+  EXPECT_EQ(sw_plan["category"], "Planning");
+
+  const auto sw_oracle =
+      Execute({{"command", "editor.switch"}, {"editor", "Oracle"}});
+  EXPECT_EQ(sw_oracle["http_status"], 200) << sw_oracle.dump();
+  EXPECT_EQ(sw_oracle["editor"], "Oracle");
+
+  EXPECT_EQ(Execute({{"command", "editor.switch"},
+                     {"editor", "Bogus"}})["http_status"],
+            400);
+
+  // panel.open opens a registered panel ID and rejects unknown / non-bool focus.
+  const auto opened = Execute({{"command", "panel.open"},
+                               {"panel", "agent.review_boards"},
+                               {"focus", true}});
+  EXPECT_EQ(opened["http_status"], 200) << opened.dump();
+  EXPECT_TRUE(opened["panel_visible"].get<bool>());
+  EXPECT_EQ(Execute({{"command", "panel.open"},
+                     {"panel", "no.such.panel"}})["http_status"],
+            404);
+  EXPECT_EQ(Execute({{"command", "panel.open"},
+                     {"panel", "agent.review_boards"},
+                     {"focus", "yes"}})["http_status"],
+            400);
+
+  // Strict validation on overworld.select, graphics.select, sprite.select,
+  // and wall_kit.preview.
+  for (const auto& bad : std::vector<nlohmann::json>{
+           {{"command", "overworld.select"}, {"map_id", 0xC0}},
+           {{"command", "overworld.select"}, {"map_id", true}},
+           {{"command", "overworld.select"}, {"map_id", 0}, {"tile_x", 5}},
+           {{"command", "graphics.select"}},
+           {{"command", "graphics.select"}, {"sheet_id", 1}, {"asset_id", "a"}},
+           {{"command", "graphics.select"}, {"sheet_id", 223}},
+           {{"command", "graphics.select"}, {"asset_id", "a"}, {"page", -1}},
+           {{"command", "sprite.select"}},
+           {{"command", "sprite.select"}, {"sprite_id", 1}, {"actor_id", 2}},
+           {{"command", "sprite.select"}, {"sprite_id", 256}},
+           {{"command", "wall_kit.preview"}, {"room_id", 0}},
+           {{"command", "wall_kit.preview"}, {"room_id", -1}, {"clear", true}},
+           {{"command", "wall_kit.preview"},
+            {"room_id", 0},
+            {"profile_id", 256}},
+       }) {
+    const auto resp = Execute(bad);
+    EXPECT_EQ(resp["http_status"], 400) << bad.dump() << " -> " << resp.dump();
+  }
+  ExpectUnchanged();
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ReviewPublishListDismissAndShowcaseActionCallback) {
+  const auto pub = Execute({{"command", "review.publish"},
+                            {"title", "Room 0x12 Wall Kit"},
+                            {"agent", "codex"},
+                            {"summary", "Preview stone kit"},
+                            {"room_id", 0x12},
+                            {"kit_id", "stone_alt"},
+                            {"editor", "Planning"}});
+  ASSERT_EQ(pub["http_status"], 200) << pub.dump();
+  const std::string card_id = pub["card"]["id"].get<std::string>();
+  EXPECT_EQ(card_id, "room-0x12-wall-kit");
+  EXPECT_TRUE(
+      std::filesystem::exists(pub["card"]["file_path"].get<std::string>()));
+
+  const auto listed = Execute({{"command", "review.list"}});
+  ASSERT_EQ(listed["http_status"], 200);
+  ASSERT_EQ(listed["cards"].size(), 1u);
+  EXPECT_EQ(listed["cards"][0]["id"], card_id);
+
+  // Showcase chip action callback routes cleanly back through EditorManager.
+  AgentReviewActionChip chip;
+  chip.label = "Open Editor";
+  chip.command = "editor.switch";
+  chip.editor = "Planning";
+  EXPECT_TRUE(manager_->ExecuteAgentShowcaseAction(chip).ok());
+
+  // Invalid publish / dismiss inputs fail cleanly without mutating disk.
+  EXPECT_EQ(Execute({{"command", "review.publish"},
+                     {"summary", "no title"}})["http_status"],
+            400);
+  EXPECT_EQ(Execute({{"command", "review.dismiss"},
+                     {"id", "../escape"}})["http_status"],
+            400);
+
+  const auto dismissed =
+      Execute({{"command", "review.dismiss"}, {"id", card_id}});
+  ASSERT_EQ(dismissed["http_status"], 200) << dismissed.dump();
+  EXPECT_TRUE(dismissed["dismissed"].get<bool>());
+  EXPECT_EQ(
+      Execute({{"command", "review.dismiss"}, {"id", card_id}})["http_status"],
+      404);
+  EXPECT_TRUE(Execute({{"command", "review.list"}})["cards"].empty());
+  ExpectUnchanged();
+}
+
+TEST_F(EditorControlRomSwapTest, WorkflowActionRefreshCacheSkipsSteadyFrames) {
+  manager_->RefreshWorkflowActionsIfChanged();
+  const int baseline = manager_->workflow_refresh_count_for_test();
+  EXPECT_GT(baseline, 0);
+  for (int i = 0; i < 10; ++i) {
+    manager_->RefreshWorkflowActionsIfChanged();
+  }
+  EXPECT_EQ(manager_->workflow_refresh_count_for_test(), baseline);
+}
+
+TEST_F(EditorControlRomSwapTest,
+       LiveNavigationAndWallKitPreviewAreReadOnlyOnRom) {
+  const char* fixture = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!fixture || !*fixture) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM copy";
+  }
+  std::filesystem::copy_file(fixture, rom_path_,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_OK(manager_->ReloadProjectRom());
+  const auto rom_bytes_before = manager_->GetCurrentRom()->vector();
+  const std::string rom_file_before = ReadFile(rom_path_);
+
+  const auto ow_resp = Execute({{"command", "overworld.select"},
+                                {"map_id", 2},
+                                {"tile_x", 10},
+                                {"tile_y", 12}});
+  ASSERT_EQ(ow_resp["http_status"], 200) << ow_resp.dump();
+  EXPECT_EQ(ow_resp["current_map_id"], 2);
+
+  const auto gfx_resp =
+      Execute({{"command", "graphics.select"}, {"sheet_id", 10}});
+  ASSERT_EQ(gfx_resp["http_status"], 200) << gfx_resp.dump();
+  EXPECT_EQ(gfx_resp["current_sheet_id"], 10);
+
+  const auto spr_resp =
+      Execute({{"command", "sprite.select"}, {"sprite_id", 5}});
+  ASSERT_EQ(spr_resp["http_status"], 200) << spr_resp.dump();
+  EXPECT_EQ(spr_resp["selected_sprite_id"], 5);
+
+  const auto wk_prev = Execute(
+      {{"command", "wall_kit.preview"}, {"room_id", 0x12}, {"profile_id", 1}});
+  ASSERT_EQ(wk_prev["http_status"], 200) << wk_prev.dump();
+  EXPECT_TRUE(wk_prev["read_only"].get<bool>());
+  EXPECT_FALSE(wk_prev["room_dirty"].get<bool>());
+
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetDungeonEditor();
+  ASSERT_NE(dungeon, nullptr);
+  EXPECT_EQ(dungeon->rooms()[0x12].wall_kit_preview_mode(),
+            zelda3::Room::WallKitPreviewMode::kForcedProfile);
+
+  const auto wk_clear = Execute(
+      {{"command", "wall_kit.preview"}, {"room_id", 0x12}, {"clear", true}});
+  ASSERT_EQ(wk_clear["http_status"], 200) << wk_clear.dump();
+  EXPECT_EQ(dungeon->rooms()[0x12].wall_kit_preview_mode(),
+            zelda3::Room::WallKitPreviewMode::kAuto);
+  EXPECT_FALSE(wk_clear["room_dirty"].get<bool>());
+
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_bytes_before);
   EXPECT_EQ(ReadFile(rom_path_), rom_file_before);
 }
