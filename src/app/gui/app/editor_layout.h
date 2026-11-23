@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_GUI_EDITOR_LAYOUT_H
 #define YAZE_APP_GUI_EDITOR_LAYOUT_H
 
+#include <array>
 #include <functional>
 #include <optional>
 #include <string>
@@ -177,6 +178,7 @@ class PanelWindow {
 
   struct NativePlacement {
     std::optional<ImGuiID> dock_id;
+    std::optional<std::array<float, 4>> frame;
     bool focus = false;
     int cascade_slot = 0;
   };

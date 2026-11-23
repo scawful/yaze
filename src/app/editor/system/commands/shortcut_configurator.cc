@@ -37,15 +37,15 @@
 
 namespace yaze::editor {
 
-Editor* ResolveEditTarget(EditorManager* manager) {
+Editor* ResolveEditorForEditCommand(EditorManager* manager) {
   if (!manager) {
     return nullptr;
   }
   const auto* ctx = ImGui::GetCurrentContext();
   const auto* focused = ctx ? ctx->NavWindow : nullptr;
-  const auto* viewport = focused ? focused->Viewport : nullptr;
-  if (viewport && viewport != ImGui::GetMainViewport() &&
-      (viewport->Flags & ImGuiViewportFlags_IsFocused)) {
+  const auto* root = focused ? focused->RootWindow : nullptr;
+  if (root && (root->Active || root->WasActive) &&
+      (!root->DockNode || root->DockTabIsVisible)) {
     const size_t session = manager->GetCurrentSessionId();
     auto& windows = manager->window_manager();
     auto* editors = manager->GetCurrentEditorSet();
@@ -54,7 +54,7 @@ Editor* ResolveEditTarget(EditorManager* manager) {
         continue;
       }
       const auto name = windows.GetWorkspaceWindowName(session, id);
-      if (ImGui::FindWindowByName(name.c_str()) != focused->RootWindow) {
+      if (ImGui::FindWindowByName(name.c_str()) != root) {
         continue;
       }
       const auto* panel = windows.GetWindowDescriptor(session, id);
@@ -421,7 +421,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Undo", {ImGuiMod_Ctrl, ImGuiKey_Z},
       [editor_manager]() {
-        if (auto* editor = ResolveEditTarget(editor_manager)) {
+        if (auto* editor = ResolveEditorForEditCommand(editor_manager)) {
           editor->Undo();
         }
       },
@@ -430,7 +430,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Redo", {ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_Z},
       [editor_manager]() {
-        if (auto* editor = ResolveEditTarget(editor_manager)) {
+        if (auto* editor = ResolveEditorForEditCommand(editor_manager)) {
           editor->Redo();
         }
       },
@@ -440,7 +440,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Redo (Alt)", {ImGuiMod_Ctrl, ImGuiKey_Y},
       [editor_manager]() {
-        if (auto* editor = ResolveEditTarget(editor_manager)) {
+        if (auto* editor = ResolveEditorForEditCommand(editor_manager)) {
           editor->Redo();
         }
       },
@@ -449,7 +449,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Cut", {ImGuiMod_Ctrl, ImGuiKey_X},
       [editor_manager]() {
-        if (auto* editor = ResolveEditTarget(editor_manager)) {
+        if (auto* editor = ResolveEditorForEditCommand(editor_manager)) {
           editor->Cut();
         }
       },
@@ -458,7 +458,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Copy", {ImGuiMod_Ctrl, ImGuiKey_C},
       [editor_manager]() {
-        if (auto* editor = ResolveEditTarget(editor_manager)) {
+        if (auto* editor = ResolveEditorForEditCommand(editor_manager)) {
           editor->Copy();
         }
       },
@@ -467,7 +467,7 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
   RegisterIfValid(
       shortcut_manager, "Paste", {ImGuiMod_Ctrl, ImGuiKey_V},
       [editor_manager]() {
-        if (auto* editor = ResolveEditTarget(editor_manager)) {
+        if (auto* editor = ResolveEditorForEditCommand(editor_manager)) {
           editor->Paste();
         }
       },

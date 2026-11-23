@@ -18,6 +18,7 @@
 #include "app/editor/shell/feedback/feature_hint_manager.h"
 #include "app/editor/shell/feedback/popup_manager.h"
 #include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/system/commands/shortcut_configurator.h"
 #include "app/editor/system/commands/shortcut_manager.h"
 #include "app/editor/system/editor_registry.h"
 #include "app/editor/system/session/project_manager.h"
@@ -1371,7 +1372,7 @@ void MenuOrchestrator::OnRevertRom() {
 // Edit menu actions - delegate to current editor
 void MenuOrchestrator::OnUndo() {
   if (editor_manager_) {
-    auto* current_editor = editor_manager_->GetCurrentEditor();
+    auto* current_editor = ResolveEditorForEditCommand(editor_manager_);
     if (current_editor) {
       // Capture description before undo moves the action to the redo stack
       std::string desc = current_editor->GetUndoDescription();
@@ -1392,7 +1393,7 @@ void MenuOrchestrator::OnUndo() {
 
 void MenuOrchestrator::OnRedo() {
   if (editor_manager_) {
-    auto* current_editor = editor_manager_->GetCurrentEditor();
+    auto* current_editor = ResolveEditorForEditCommand(editor_manager_);
     if (current_editor) {
       // Capture description before redo moves the action to the undo stack
       std::string desc = current_editor->GetRedoDescription();
@@ -1415,7 +1416,7 @@ void MenuOrchestrator::OnCut() {
   if (!editor_manager_) {
     return;
   }
-  auto* current_editor = editor_manager_->GetCurrentEditor();
+  auto* current_editor = ResolveEditorForEditCommand(editor_manager_);
   if (!current_editor) {
     return;
   }
@@ -1438,7 +1439,7 @@ void MenuOrchestrator::OnCopy() {
   if (!editor_manager_) {
     return;
   }
-  auto* current_editor = editor_manager_->GetCurrentEditor();
+  auto* current_editor = ResolveEditorForEditCommand(editor_manager_);
   if (!current_editor) {
     return;
   }
@@ -1461,7 +1462,7 @@ void MenuOrchestrator::OnPaste() {
   if (!editor_manager_) {
     return;
   }
-  auto* current_editor = editor_manager_->GetCurrentEditor();
+  auto* current_editor = ResolveEditorForEditCommand(editor_manager_);
   if (!current_editor) {
     return;
   }
@@ -1484,7 +1485,7 @@ void MenuOrchestrator::OnFind() {
   if (!editor_manager_) {
     return;
   }
-  auto* current_editor = editor_manager_->GetCurrentEditor();
+  auto* current_editor = ResolveEditorForEditCommand(editor_manager_);
   if (!current_editor) {
     return;
   }
@@ -1944,38 +1945,32 @@ bool MenuOrchestrator::HasMultipleSessions() const {
 }
 
 bool MenuOrchestrator::CurrentEditorCanUndo() const {
-  const Editor* editor =
-      editor_manager_ ? editor_manager_->GetCurrentEditor() : nullptr;
+  const Editor* editor = ResolveEditorForEditCommand(editor_manager_);
   return editor != nullptr && editor->CanUndo();
 }
 
 bool MenuOrchestrator::CurrentEditorCanRedo() const {
-  const Editor* editor =
-      editor_manager_ ? editor_manager_->GetCurrentEditor() : nullptr;
+  const Editor* editor = ResolveEditorForEditCommand(editor_manager_);
   return editor != nullptr && editor->CanRedo();
 }
 
 bool MenuOrchestrator::CurrentEditorCanCut() const {
-  const Editor* editor =
-      editor_manager_ ? editor_manager_->GetCurrentEditor() : nullptr;
+  const Editor* editor = ResolveEditorForEditCommand(editor_manager_);
   return editor != nullptr && editor->CanCut();
 }
 
 bool MenuOrchestrator::CurrentEditorCanCopy() const {
-  const Editor* editor =
-      editor_manager_ ? editor_manager_->GetCurrentEditor() : nullptr;
+  const Editor* editor = ResolveEditorForEditCommand(editor_manager_);
   return editor != nullptr && editor->CanCopy();
 }
 
 bool MenuOrchestrator::CurrentEditorCanPaste() const {
-  const Editor* editor =
-      editor_manager_ ? editor_manager_->GetCurrentEditor() : nullptr;
+  const Editor* editor = ResolveEditorForEditCommand(editor_manager_);
   return editor != nullptr && editor->CanPaste();
 }
 
 bool MenuOrchestrator::CurrentEditorCanFind() const {
-  const Editor* editor =
-      editor_manager_ ? editor_manager_->GetCurrentEditor() : nullptr;
+  const Editor* editor = ResolveEditorForEditCommand(editor_manager_);
   return editor != nullptr && editor->CanFind();
 }
 

@@ -39,9 +39,12 @@ struct ShortcutDependencies {
   UserSettings* user_settings = nullptr;
 };
 
-// Detached editor panels own edit actions while focused. Otherwise use the
-// active editor; native menu validation and shortcuts must agree on the target.
-Editor* ResolveEditTarget(EditorManager* manager);
+// Editor behind the focused workspace panel, or the selected editor for
+// commands invoked outside an editor panel. File actions use the session.
+Editor* ResolveEditorForEditCommand(EditorManager* manager);
+inline Editor* ResolveEditTarget(EditorManager* manager) {
+  return ResolveEditorForEditCommand(manager);
+}
 
 void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
                               ShortcutManager* shortcut_manager);

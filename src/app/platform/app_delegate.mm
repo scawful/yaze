@@ -121,7 +121,8 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
   }
 
   bool HasCurrentEditor() const override {
-    return yaze::editor::ResolveEditTarget(CurrentEditorManager()) != nullptr;
+    auto* manager = CurrentEditorManager();
+    return yaze::editor::ResolveEditorForEditCommand(manager) != nullptr;
   }
 
   // Not every editor keeps its history in the shared UndoManager (palette and
@@ -251,12 +252,12 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
           m->CloseCurrentSession();
           break;
         case nm::MenuAction::kUndo:
-          if (auto* editor = yaze::editor::ResolveEditTarget(m)) {
+          if (auto* editor = yaze::editor::ResolveEditorForEditCommand(m)) {
             (void)editor->Undo();
           }
           break;
         case nm::MenuAction::kRedo:
-          if (auto* editor = yaze::editor::ResolveEditTarget(m)) {
+          if (auto* editor = yaze::editor::ResolveEditorForEditCommand(m)) {
             (void)editor->Redo();
           }
           break;
@@ -558,12 +559,14 @@ SdlFilterResult YazeNativeMenuSdlFilter(void* userdata, SDL_Event* event) {
     }
     if (action == nm::MenuAction::kUndo || action == nm::MenuAction::kRedo) {
       std::string title = action == nm::MenuAction::kUndo ? "Undo" : "Redo";
-      if (auto* editor = yaze::editor::ResolveEditTarget(CurrentEditorManager())) {
-        const std::string desc = action == nm::MenuAction::kUndo
-                                     ? editor->GetUndoDescription()
-                                     : editor->GetRedoDescription();
-        if (!desc.empty()) {
-          title += " " + desc;
+      if (auto* manager = CurrentEditorManager()) {
+        if (auto* editor = yaze::editor::ResolveEditorForEditCommand(manager)) {
+          const std::string desc = action == nm::MenuAction::kUndo
+                                       ? editor->GetUndoDescription()
+                                       : editor->GetRedoDescription();
+          if (!desc.empty()) {
+            title += " " + desc;
+          }
         }
       }
       item.title = [NSString stringWithUTF8String:title.c_str()];
@@ -999,6 +1002,7 @@ void PollNativeMenuTestActions() {
   const Probe probes[] = {
       {"native-menu-view", @"View", @"Proposal Workbench"},
       {"native-menu-edit", @"Edit", @"Zelda Menu Editor"},
+      {"native-menu-undo", @"Edit", nil},
       {"native-menu-file", @"File", @"Close ROM"},
   };
   for (const auto& probe : probes) {
@@ -1013,7 +1017,15 @@ void PollNativeMenuTestActions() {
       continue;
     }
     NSMenu* menu = [[[NSApp mainMenu] itemWithTitle:probe.menu] submenu];
-    NSMenuItem* item = [menu itemWithTitle:probe.item];
+    NSMenuItem* item = probe.item ? [menu itemWithTitle:probe.item] : nil;
+    if (!probe.item) {
+      for (NSMenuItem* candidate in menu.itemArray) {
+        if (candidate.tag == static_cast<NSInteger>(nm::MenuAction::kUndo)) {
+          item = candidate;
+          break;
+        }
+      }
+    }
     const bool dispatched = item && [g_menu_controller validateMenuItem:item] &&
                             [NSApp sendAction:item.action
                                            to:item.target

@@ -1,4 +1,7 @@
 #include "app/editor/menu/activity_bar.h"
+
+#include "app/editor/layout/layout_coordinator.h"
+#include "imgui/imgui_internal.h"
 #include "util/i18n/tr.h"
 
 #include <algorithm>
@@ -142,19 +145,24 @@ void ActivityBar::Render(
   if (!window_manager_.IsSidebarVisible())
     return;
 
-  // When the startup dashboard is active there are no meaningful left-panel
-  // cards; keep the activity rail visible but collapse the side panel.
+  // Dashboard suppresses the panel without changing the expanded preference.
   const bool dashboard_active =
       (active_category == WorkspaceWindowManager::kDashboardCategory);
-  if (dashboard_active && window_manager_.IsSidebarExpanded()) {
-    window_manager_.SetSidebarExpanded(false);
-  }
-
   DrawActivityBarStrip(
       session_id, active_category, all_categories, active_editor_categories,
       has_rom, std::move(is_rom_dirty), std::move(pending_dungeon_rooms));
 
   if (window_manager_.IsSidebarExpanded() && !dashboard_active) {
+    const float viewport_width = ImGui::GetMainViewport()->WorkSize.x;
+    const auto* drawer = ImGui::FindWindowByName("##RightPanel");
+    if (drawer && drawer->Active &&
+        LayoutCoordinator::ResolveWorkspaceChromeBudget(
+            viewport_width, WorkspaceWindowManager::GetSidebarWidth(),
+            window_manager_.GetActiveSidePanelWidth(viewport_width),
+            drawer->SizeFull.x)
+            .side_panels_overlay) {
+      return;  // The open drawer has the single compact overlay.
+    }
     DrawSidePanel(session_id, active_category, has_rom);
   }
 }
