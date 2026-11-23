@@ -21,6 +21,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "core/actor_proposal.h"
 #include "core/project.h"
 #include "core/project_editor_lock.h"
 #include "core/project_plan_agent.h"
@@ -1534,6 +1535,8 @@ const char* UnifiedProposalKindName(UnifiedProposalKind kind) {
   switch (kind) {
     case UnifiedProposalKind::kReviewBoard:
       return "review_board";
+    case UnifiedProposalKind::kActor:
+      return "character";
     case UnifiedProposalKind::kLiveOverworld:
       return "live_overworld";
     case UnifiedProposalKind::kLandingRequest:
@@ -1555,6 +1558,16 @@ absl::StatusOr<ValidatedProposalPacket> ValidateProposalPacket(
   out.schema = schema;
   out.sha256 = ComputeSourceArtifactSha256(json_text);
 
+  if (schema == kActorProposalSchema) {
+    auto actor = ParseActorProposal(json_text);
+    if (!actor.ok())
+      return actor.status();
+    out.kind = UnifiedProposalKind::kActor;
+    out.id = actor->id;
+    out.title = actor->name;
+    out.default_filename = "proposal.json";
+    return out;
+  }
   if (schema == kOpsLiveOverworldProposalSchema) {
     out.kind = UnifiedProposalKind::kLiveOverworld;
     out.id = OptionalString(root, "id");
@@ -1805,7 +1818,8 @@ UnifiedProposalScan ScanUnifiedProposals(const fs::path& review_boards_dir,
         continue;
       }
       const std::string schema = OptionalString(root, "schema");
-      if (schema != kOpsLiveOverworldProposalSchema &&
+      if (schema != kActorProposalSchema &&
+          schema != kOpsLiveOverworldProposalSchema &&
           schema != kLandingRequestSchema && schema != kPlanAgentUpdateSchema) {
         if (cand.strict_named) {
           scan.errors.push_back(
@@ -1834,7 +1848,13 @@ UnifiedProposalScan ScanUnifiedProposals(const fs::path& review_boards_dir,
       entry.feedback_path = fb_path.string();
       const std::string fb_decision = ReadSiblingProposalDecision(fb_path);
 
-      if (validated->kind == UnifiedProposalKind::kLiveOverworld) {
+      if (validated->kind == UnifiedProposalKind::kActor) {
+        entry.target =
+            absl::StrFormat("%s:0x%02X", OptionalString(root, "domain"),
+                            root.at("target").get<int>());
+        entry.status = fb_decision.empty() ? "pending" : fb_decision;
+        entry.waiting_on_user = ProposalStatusIsWaiting(entry.status);
+      } else if (validated->kind == UnifiedProposalKind::kLiveOverworld) {
         entry.author = OptionalString(root, "author");
         const std::string why = OptionalString(root, "why");
         const size_t cell_count =

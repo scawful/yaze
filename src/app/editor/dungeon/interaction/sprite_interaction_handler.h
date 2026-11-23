@@ -87,6 +87,8 @@ class SpriteInteractionHandler : public BaseEntityHandler {
    */
   void DeleteSelected();
   void DeleteAll();
+  absl::Status AddSpriteAt(uint8_t id, int x, int y, int subtype = 0,
+                           int layer = 0, int key_drop = 0);
   bool NudgeSelected(int delta_x, int delta_y);
   // ROM sprite fields: 5-bit coordinates/subtype, one-bit layer, key drop 0..2.
   // Rejects reserved stream terminators and hidden key-marker encodings too.
@@ -141,7 +143,9 @@ class SpriteInteractionHandler : public BaseEntityHandler {
   /**
    * @brief Place sprite at position
    */
-  void PlaceSpriteAtPosition(int canvas_x, int canvas_y);
+  void PlaceSpriteAtPosition(int canvas_x, int canvas_y,
+                             std::optional<uint8_t> id = {}, int subtype = 0,
+                             int layer = 0, int key_drop = 0);
 
   /**
    * @brief Convert canvas to sprite coordinates (16-pixel grid)

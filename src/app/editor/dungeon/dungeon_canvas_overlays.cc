@@ -153,9 +153,22 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
 
   const auto& selected =
       object_interaction_.entity_coordinator().GetSelectedEntities();
+  auto ghost = character_preview.lock();
+  const bool preview = ghost && ghost->Visible() && ghost->target == room.id();
   const auto& sprites = room.GetSprites();
-  for (size_t index = 0; index < sprites.size(); ++index) {
-    const auto& sprite = sprites[index];
+  std::optional<zelda3::Sprite> proposed_sprite;
+  if (preview && ghost->position && ghost->art.empty()) {
+    proposed_sprite.emplace(ghost->sprite_id,
+                            static_cast<uint8_t>(ghost->position->x / 16),
+                            static_cast<uint8_t>(ghost->position->y / 16),
+                            ghost->subtype, ghost->layer);
+  }
+  for (size_t index = 0; index < sprites.size() + proposed_sprite.has_value();
+       ++index) {
+    if (preview && ghost->original_index == index)
+      continue;
+    const auto& sprite =
+        index < sprites.size() ? sprites[index] : *proposed_sprite;
     const int canvas_x = sprite.x() * 16;
     const int canvas_y = sprite.y() * 16;
 
@@ -225,6 +238,11 @@ void DungeonCanvasViewer::RenderSprites(const gui::CanvasRuntime& rt,
         gui::DrawText(rt, sprite_text, canvas_x, canvas_y);
     }
   }
+  if (preview)
+    ghost->Draw(
+        rt.draw_list,
+        {rt.canvas_p0.x + rt.scrolling.x, rt.canvas_p0.y + rt.scrolling.y},
+        rt.scale);
 }
 
 void DungeonCanvasViewer::RenderPotItems(const gui::CanvasRuntime& rt,

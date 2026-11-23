@@ -328,6 +328,18 @@ TEST(PlanningOpsIndexTest,
   EXPECT_EQ(*saved_wm, "2026-11-18T12:15:00Z");
 }
 
+TEST(PlanningOpsIndexTest, FindsStagedCharacterInProposalInbox) {
+  ScopedDir temp(test::UniqueTempPath("character-inbox"));
+  const auto directory = temp.path() / "proposals";
+  WriteFile(
+      directory / "keeper" / "proposal.json",
+      R"({"schema":"yaze.actor_proposal.v1","id":"keeper","name":"Keeper","domain":"dungeon","target":287,"sprite_id":232,"instance":0,"expected":[[5,21,0,0,0]],"destination":[6,21]})");
+  auto inbox = ScanUnifiedProposals(temp.path() / "boards", directory);
+  ASSERT_TRUE(inbox.errors.empty());
+  ASSERT_EQ(inbox.proposals.size(), 1u);
+  EXPECT_EQ(inbox.proposals[0].kind, UnifiedProposalKind::kActor);
+  EXPECT_EQ(inbox.proposals[0].title, "Keeper");
+}
 TEST(PlanningOpsIndexTest, ScansUnifiedProposalsAndParsesLandingRequest) {
   ScopedDir dir(test::UniqueTempPath("planning_ops_unified_proposals"));
   const fs::path boards_dir = dir.path() / "review_boards";

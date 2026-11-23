@@ -103,6 +103,8 @@ const char* KindBadgeLabel(core::UnifiedProposalKind kind) {
   switch (kind) {
     case core::UnifiedProposalKind::kReviewBoard:
       return "Review";
+    case core::UnifiedProposalKind::kActor:
+      return "Character";
     case core::UnifiedProposalKind::kLiveOverworld:
       return "Overworld";
     case core::UnifiedProposalKind::kLandingRequest:
@@ -117,6 +119,7 @@ ImVec4 KindBadgeColor(core::UnifiedProposalKind kind) {
   switch (kind) {
     case core::UnifiedProposalKind::kReviewBoard:
       return gui::GetInfoColor();
+    case core::UnifiedProposalKind::kActor:
     case core::UnifiedProposalKind::kLiveOverworld:
       return gui::GetSuccessColor();
     case core::UnifiedProposalKind::kLandingRequest:
@@ -160,7 +163,8 @@ bool MatchesFilter(const core::UnifiedProposalEntry& entry,
     case AgentInboxFilter::kReviewBoards:
       return entry.kind == core::UnifiedProposalKind::kReviewBoard;
     case AgentInboxFilter::kLiveProposals:
-      return entry.kind == core::UnifiedProposalKind::kLiveOverworld;
+      return entry.kind == core::UnifiedProposalKind::kLiveOverworld ||
+             entry.kind == core::UnifiedProposalKind::kActor;
     case AgentInboxFilter::kLandingRequests:
       return entry.kind == core::UnifiedProposalKind::kLandingRequest;
     case AgentInboxFilter::kPlanUpdates:
@@ -185,6 +189,7 @@ AgentInboxCounts CountAgentInboxEntries(
       case core::UnifiedProposalKind::kReviewBoard:
         ++counts.review_boards;
         break;
+      case core::UnifiedProposalKind::kActor:
       case core::UnifiedProposalKind::kLiveOverworld:
         ++counts.live_proposals;
         break;
@@ -607,6 +612,12 @@ void AgentDeskView::DrawInboxList(const std::vector<int>& visible_indices,
             callbacks_.on_open_review_board) {
           callbacks_.on_open_review_board(entry.id,
                                           snapshot_.review_boards_dir);
+        } else if (entry.kind == core::UnifiedProposalKind::kActor &&
+                   callbacks_.on_open_character) {
+          auto status = callbacks_.on_open_character(entry.packet_path);
+          if (!status.ok() && toast_manager_)
+            toast_manager_->Show(std::string(status.message()),
+                                 ToastType::kError);
         } else if (entry.kind == core::UnifiedProposalKind::kLiveOverworld &&
                    callbacks_.on_open_live_proposals) {
           const auto target = core::PlanTarget::Parse(entry.target);
@@ -896,6 +907,14 @@ void AgentDeskView::DrawEntryDetail(const core::UnifiedProposalEntry& entry,
   switch (entry.kind) {
     case core::UnifiedProposalKind::kReviewBoard:
       DrawReviewBoardDetail(entry, compact);
+      break;
+    case core::UnifiedProposalKind::kActor:
+      ImGui::TextWrapped("Character proposal for %s", entry.target.c_str());
+      if (callbacks_.on_open_character && ImGui::Button("Review character")) {
+        const auto s = callbacks_.on_open_character(entry.packet_path);
+        if (!s.ok() && toast_manager_)
+          toast_manager_->Show(std::string(s.message()), ToastType::kError);
+      }
       break;
     case core::UnifiedProposalKind::kLiveOverworld:
       DrawLiveProposalDetail(entry, compact);

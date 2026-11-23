@@ -631,6 +631,38 @@ TEST_F(GraphicsScratchFileTest,
 }
 
 TEST_F(GraphicsScratchFileTest,
+       FailedProjectSaveRestoresBothCharacterPagesForRetry) {
+  if (ResolvePythonCommandForChildShell().empty())
+    GTEST_SKIP() << "Python is required for the fixture's source converter";
+  auto fixture = BuildTwoPageCustomSheetFixture("python3 -c \"pass\"");
+  const auto original = ReadBinaryFile(fixture.bin_path);
+  GraphicsScratchView view(&state_, &history_, path_.string());
+  std::array<uint64_t, 2> ids;
+  for (size_t i = 0; i < ids.size(); ++i) {
+    ASSERT_TRUE(view.OpenCustomSheetPage(fixture.manifest,
+                                         fixture.manifest.assets[0], i)
+                    .ok());
+    ids[i] = view.selected_id();
+    const int before = view.AssetById(ids[i])->pixels[0];
+    ASSERT_TRUE(view.ApplyCharacterPixels(ids[i], {{0, 0, before, 12}}).ok());
+  }
+  auto saved = view.SaveCharacterPages([&] {
+    EXPECT_NE(ReadBinaryFile(fixture.bin_path), original);
+    return absl::AbortedError("Project changed during Save");
+  });
+  EXPECT_EQ(saved.code(), absl::StatusCode::kAborted);
+  EXPECT_EQ(ReadBinaryFile(fixture.bin_path), original);
+  for (auto id : ids) {
+    EXPECT_EQ(view.AssetById(id)->pixels[0], 12);
+    EXPECT_TRUE(view.IsAssetDirty(id));
+  }
+  ASSERT_TRUE(view.SaveCharacterPages().ok());
+  EXPECT_NE(ReadBinaryFile(fixture.bin_path), original);
+  for (auto id : ids)
+    EXPECT_FALSE(view.IsAssetDirty(id));
+}
+
+TEST_F(GraphicsScratchFileTest,
        FailedSaveAndSyncRestoresPriorBinAndPreservesDirtyState) {
   if (ResolvePythonCommandForChildShell().empty()) {
     GTEST_SKIP() << "Working python3/python executable not found on child PATH";

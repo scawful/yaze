@@ -126,7 +126,16 @@ class GraphicsEditor : public Editor {
   // ROM serializer only; the caller owns scratch-asset publication separately.
   absl::Status SaveRomData();
   // Detached assets save independently of ROM sheet serialization settings.
-  absl::Status SaveScratchAssets();
+  absl::Status SaveScratchAssets(
+      const std::function<absl::Status()>& save_project = {});
+  absl::Status ApplyCharacterSheet(uint16_t sheet,
+                                   const std::vector<core::ActorPixel>& edits);
+  void ShowCharacterDraft(uint64_t id);
+  GraphicsScratchView* character_artwork() { return scratch_view_.get(); }
+  bool HasIndependentPendingScratchChanges() const {
+    return (scratch_view_ && scratch_view_->HasIndependentPendingChanges()) ||
+           (trade_chain_panel_ && trade_chain_panel_->HasPendingChanges());
+  }
   bool HasPendingScratchChanges() const {
     return (scratch_view_ && scratch_view_->HasPendingChanges()) ||
            (trade_chain_panel_ && trade_chain_panel_->HasPendingChanges());

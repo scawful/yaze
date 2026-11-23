@@ -1,7 +1,9 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_OVERWORLD_ENTITY_RENDERER_H
 #define YAZE_APP_EDITOR_OVERWORLD_OVERWORLD_ENTITY_RENDERER_H
 
+#include <memory>
 #include <vector>
+#include "app/editor/sprite/actor_canvas_preview.h"
 
 #include "app/editor/overworld/canvas/overworld_canvas_layout.h"
 #include "app/gfx/core/bitmap.h"
@@ -52,6 +54,7 @@ bool ShouldRenderEntityLabels(float scale);
  */
 class OverworldEntityRenderer {
  public:
+  std::weak_ptr<ActorCanvasPreview> character_preview;
   OverworldEntityRenderer(zelda3::Overworld* overworld, gui::Canvas* canvas,
                           std::vector<gfx::Bitmap>* sprite_previews)
       : overworld_(overworld),

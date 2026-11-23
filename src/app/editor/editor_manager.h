@@ -549,6 +549,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status OpenLyraTerrain();
   absl::Status OpenLyraTerrainFromPath(const std::string& path);
   absl::Status SaveProject();
+  absl::Status ReviewCharacterPacket(std::string_view bytes);
   absl::Status SaveProposalDraft();
   absl::Status SaveProjectAs();
   absl::Status SaveProjectAs(const std::string& filepath);

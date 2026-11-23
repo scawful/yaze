@@ -1,5 +1,6 @@
 // Related header
 #include "editor_manager.h"
+#include "core/actor_proposal.h"
 
 // C system headers
 #include <cctype>
@@ -3481,6 +3482,17 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       } else if (!identity_matches) {
         fail(409,
              "Proposal expected identity does not match the active editor");
+      } else if (json::parse(bytes).value("schema", std::string{}) ==
+                 core::kActorProposalSchema) {
+        const auto status = ReviewCharacterPacket(bytes);
+        if (!status.ok())
+          fail(absl::IsFailedPrecondition(status) ? 409 : 422,
+               std::string(status.message()));
+        else {
+          const auto actor = json::parse(bytes);
+          response["id"] = actor.at("id");
+          response["target"] = actor.at("target");
+        }
       } else {
         const auto loaded = EnsureEditorAssetsLoaded(EditorType::kOverworld);
         auto* editors = GetCurrentEditorSet();
@@ -4661,7 +4673,8 @@ absl::Status EditorManager::SaveProject() {
          save_session->project_file_editor_state.modified) ||
         (dungeon && dungeon->HasPendingProjectDraftChanges()) ||
         (overworld && overworld->HasPendingProjectDraftChanges()) ||
-        (source_editor && source_editor->HasPendingScratchChanges()) ||
+        (source_editor &&
+         source_editor->HasIndependentPendingScratchChanges()) ||
         (message && message->HasUnpublishedMessageSourceChanges()))
       return absl::FailedPreconditionError(
           "Coordinated Save cannot publish pending scratch, sprite, planning, "
@@ -4805,12 +4818,23 @@ absl::Status EditorManager::SaveProject() {
     if (prepared_rom)
       RETURN_IF_ERROR(rom_file_manager_.CreateSaveBackup(prepared_rom->rom));
     RETURN_IF_ERROR(RetireNativeSaveTransfer("rebound"));
-    auto saved = candidate.SaveWithSourceArtifacts(
-        std::move(updates),
-        [&]() { return core::GfxSheetSource::Load(candidate).status(); },
-        source_plan->descriptor);
-    status = saved.status();
-    if (saved.ok()) {
+    std::string saved_descriptor;
+    auto save_project = [&]() -> absl::Status {
+      ASSIGN_OR_RETURN(
+          saved_descriptor,
+          candidate.SaveWithSourceArtifacts(
+              std::move(updates),
+              [&]() { return core::GfxSheetSource::Load(candidate).status(); },
+              source_plan->descriptor));
+      return absl::OkStatus();
+    };
+    // The converter and project publisher both acquire the publication lock.
+    // Finish each converter before opening the project transaction. If it
+    // fails, the character save restores the source pages for a retry.
+    status = (source_editor && source_editor->HasPendingScratchChanges())
+                 ? source_editor->SaveScratchAssets(save_project)
+                 : save_project();
+    if (status.ok()) {
       if (prepared_rom) {
         prepared_rom->rom->set_dirty(false);
         prepared_rom->Commit();
@@ -4821,9 +4845,10 @@ absl::Status EditorManager::SaveProject() {
       current_project_ = std::move(candidate);
       if (source_editor && save_session->game_data.gfx_sheet_source)
         source_editor->ProjectSourceSaveCommitted(std::move(*source_plan),
-                                                  std::move(*saved));
+                                                  std::move(saved_descriptor));
       else
-        graphics_source->Commit(std::move(*source_plan), std::move(*saved));
+        graphics_source->Commit(std::move(*source_plan),
+                                std::move(saved_descriptor));
     }
   } else {
     ApplyProjectSaveSettings(&current_project_, /*include_recent_files=*/true);

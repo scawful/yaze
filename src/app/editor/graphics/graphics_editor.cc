@@ -3,6 +3,7 @@
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_usage_palette.h"
 #include "app/editor/graphics/palette_pixel_command.h"
+#include "app/editor/graphics/pixel_index_command.h"
 #include "util/i18n/tr.h"
 
 // C++ standard library headers
@@ -812,14 +813,15 @@ GraphicsEditor::PrepareGraphicsSave() {
   return prepared;
 }
 
-absl::Status GraphicsEditor::SaveScratchAssets() {
+absl::Status GraphicsEditor::SaveScratchAssets(
+    const std::function<absl::Status()>& save_project) {
   if (trade_chain_panel_ && trade_chain_panel_->HasPendingChanges()) {
     RETURN_IF_ERROR(trade_chain_panel_->SaveManifest());
   }
   if (!scratch_view_)
-    return absl::OkStatus();
+    return save_project ? save_project() : absl::OkStatus();
   scratch_view_->FinishGesture();
-  return scratch_view_->Flush();
+  return scratch_view_->SaveCharacterPages(save_project);
 }
 
 absl::Status GraphicsEditor::OpenTradeIconInPixelEditor(
@@ -1618,6 +1620,47 @@ absl::Status GraphicsEditor::ImportScratchBin(const std::string& path, int bpp,
   FinishPixelGesture();
   dependencies_.window_manager->OpenWindow("graphics.scratch");
   return scratch_view_->ImportBin(path, bpp, offset, palette);
+}
+
+void GraphicsEditor::ShowCharacterDraft(uint64_t id) {
+  if (!scratch_view_)
+    return;
+  scratch_view_->SelectAsset(id);
+  state_.OpenScratchAssetInPixelEditor(id);
+  if (dependencies_.window_manager) {
+    dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
+    dependencies_.window_manager->OpenWindow("graphics.usage_preview");
+  }
+}
+absl::Status GraphicsEditor::ApplyCharacterSheet(
+    uint16_t sheet, const std::vector<core::ActorPixel>& edits) {
+  FinishPixelGesture();
+  if (edits.empty())
+    return absl::OkStatus();
+  if (!state_.game_data || !state_.game_data->sheet_store.HasSheet(sheet))
+    return absl::FailedPreconditionError("Character sheet is unavailable");
+  const auto pixels = state_.game_data->sheet_store.Sheet(sheet);
+  std::vector<uint8_t> after(pixels.begin(), pixels.end());
+  std::map<uint16_t, uint64_t> masks;
+  for (const auto& p : edits) {
+    if (p.x < 0 || p.x >= 128 || p.y < 0 || p.y >= 32 || p.after < 0 ||
+        p.after > 7)
+      return absl::InvalidArgumentError(
+          "Pixel is outside this native character sheet");
+    auto& cell = after[p.y * 128 + p.x];
+    if (cell != p.before)
+      return absl::FailedPreconditionError(
+          "Character artwork changed at an offered pixel");
+    cell = p.after;
+    masks[p.y / 8 * 16 + p.x / 8] |= uint64_t{1} << (p.y % 8 * 8 + p.x % 8);
+  }
+  std::vector<PixelIndexTarget> targets;
+  for (const auto& [tile, mask] : masks)
+    targets.push_back({sheet, tile, mask});
+  ASSIGN_OR_RETURN(auto plan, PlanPixelIndexReplacement(
+                                  state_, targets, {{sheet, std::move(after)}},
+                                  "Edit character artwork"));
+  return ApplyPixelIndexPlan(state_, undo_manager_, plan);
 }
 
 void GraphicsEditor::SetScratchPreview(std::string label,

@@ -120,7 +120,9 @@ absl::StatusOr<zelda3::OverworldExit*> InsertExit(zelda3::Overworld* overworld,
 absl::StatusOr<zelda3::Sprite*> InsertSprite(zelda3::Overworld* overworld,
                                              ImVec2 mouse_pos, int current_map,
                                              int game_state,
-                                             uint8_t sprite_id = 0);
+                                             uint8_t sprite_id = 0,
+                                             uint8_t x_flags = 0,
+                                             uint8_t y_flags = 0);
 
 /**
  * @brief Insert a new item at the specified position

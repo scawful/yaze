@@ -3027,6 +3027,27 @@ void DungeonEditorV2::WireViewerPanelCallbacks(DungeonCanvasViewer* viewer) {
   });
 }
 
+void DungeonEditorV2::ShowActorPreview(
+    int room_id, const std::shared_ptr<ActorCanvasPreview>& ghost) {
+  if (room_id == current_room_id_) {
+    if (auto* viewer = GetViewerForRoom(room_id)) {
+      viewer->SetSpritesVisible(true);
+      viewer->character_preview = ghost;
+    }
+  }
+}
+SpriteInteractionHandler* DungeonEditorV2::ActorProposalHandler(int room_id) {
+  if (room_id != current_room_id_ || room_id < 0 || room_id >= rooms_.size())
+    return nullptr;
+  auto* viewer = GetViewerForRoom(room_id);
+  if (!viewer || viewer->header_read_only() ||
+      !viewer->IsObjectInteractionEnabled())
+    return nullptr;
+  // Navigation can select this room before its first canvas frame.
+  viewer->object_interaction().SetCurrentRoom(&rooms_, room_id);
+  return &viewer->object_interaction().entity_coordinator().sprite_handler();
+}
+
 DungeonCanvasViewer* DungeonEditorV2::GetViewerForRoom(int room_id) {
   if (IsWorkbenchWorkflowEnabled()) {
     (void)room_id;

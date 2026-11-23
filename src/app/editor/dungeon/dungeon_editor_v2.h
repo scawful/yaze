@@ -264,6 +264,9 @@ class DungeonEditorV2 : public Editor {
   void add_room(int room_id);
   // Select the active workbench room without moving keyboard focus.
   void SelectWorkspaceRoom(int room_id);
+  void ShowActorPreview(int room_id,
+                        const std::shared_ptr<ActorCanvasPreview>& ghost);
+  SpriteInteractionHandler* ActorProposalHandler(int room_id);
   // Opens the room of regular entrance `entrance_id` (0x00-0x84, the overworld
   // entrance numbering) with that entrance's render context.
   void OpenRegularEntrance(int entrance_id);

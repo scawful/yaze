@@ -84,34 +84,41 @@ EntityMutationService::MutationResult EntityMutationService::InsertEntity(
           "Cannot insert item: " + std::string(res.status().message());
     }
   } else if (type == "sprite") {
-    auto res = editor::InsertSprite(&overworld_, pos, map_id, game_state, 0x00);
-    if (res.ok()) {
-      result.entity = *res;
-      if (history_) {
-        auto after = **res;
-        auto before = after;
-        before.set_deleted(true);
-        const size_t row =
-            *res - overworld_.mutable_sprites(game_state)->data();
-        history_->Push(
-            std::make_unique<OverworldRecordEditAction<zelda3::Sprite>>(
-                before, after,
-                MakeOverworldSpriteRestore(overworld_, game_state, row,
-                                           after.placement_id(),
-                                           sprite_notify_),
-                "Insert overworld sprite"));
-      }
-      if (sprite_notify_)
-        sprite_notify_(*res);
-    } else {
-      result.status = res.status();
-      result.error_message =
-          "Cannot insert sprite: " + std::string(res.status().message());
-    }
+    return InsertSpriteAt(pos, map_id, game_state, 0);
   } else {
     result.status = absl::InvalidArgumentError("Unknown entity type: " + type);
   }
 
+  return result;
+}
+
+EntityMutationService::MutationResult EntityMutationService::InsertSpriteAt(
+    ImVec2 pos, int map_id, int game_state, uint8_t sprite_id, uint8_t x_flags,
+    uint8_t y_flags) {
+  MutationResult result;
+  auto res = editor::InsertSprite(&overworld_, pos, map_id, game_state,
+                                  sprite_id, x_flags, y_flags);
+  if (res.ok()) {
+    result.entity = *res;
+    if (history_) {
+      auto after = **res;
+      auto before = after;
+      before.set_deleted(true);
+      const size_t row = *res - overworld_.mutable_sprites(game_state)->data();
+      history_->Push(
+          std::make_unique<OverworldRecordEditAction<zelda3::Sprite>>(
+              before, after,
+              MakeOverworldSpriteRestore(overworld_, game_state, row,
+                                         after.placement_id(), sprite_notify_),
+              "Insert overworld sprite"));
+    }
+    if (sprite_notify_)
+      sprite_notify_(*res);
+  } else {
+    result.status = res.status();
+    result.error_message =
+        "Cannot insert sprite: " + std::string(res.status().message());
+  }
   return result;
 }
 

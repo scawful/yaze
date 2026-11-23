@@ -136,7 +136,14 @@ void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
                                                   int world, int game_state,
                                                   bool unified_bitmap) {
   const bool draw_labels = ShouldRenderEntityLabels(rt.scale);
-  for (auto& sprite : *overworld_->mutable_sprites(game_state)) {
+  auto& records = *overworld_->mutable_sprites(game_state);
+  auto ghost = character_preview.lock();
+  const bool preview =
+      ghost && ghost->Visible() && ghost->phase == game_state &&
+      OverworldCanvasLayout::WorldForMap(ghost->target) == world;
+  for (auto& sprite : records) {
+    if (preview && ghost->original_index == size_t(&sprite - records.data()))
+      continue;
     if (!sprite.deleted() &&
         OverworldCanvasLayout::WorldForMap(sprite.map_id()) == world) {
       int sprite_x = sprite.x_;
@@ -169,6 +176,19 @@ void OverworldEntityRenderer::DrawSpritesForWorld(const gui::CanvasRuntime& rt,
       }
     }
   }
+  if (preview && ghost->position && ghost->art.empty() && sprite_previews_ &&
+      ghost->sprite_id < sprite_previews_->size() &&
+      (*sprite_previews_)[ghost->sprite_id].is_active()) {
+    gui::DrawBitmap(rt, (*sprite_previews_)[ghost->sprite_id],
+                    static_cast<int>(ghost->position->x * rt.scale),
+                    static_cast<int>(ghost->position->y * rt.scale),
+                    2.f * rt.scale, 255);
+  }
+  if (preview)
+    ghost->Draw(
+        rt.draw_list,
+        {rt.canvas_p0.x + rt.scrolling.x, rt.canvas_p0.y + rt.scrolling.y},
+        rt.scale);
 }
 
 void OverworldEntityRenderer::DrawEntrances(const gui::CanvasRuntime& rt,

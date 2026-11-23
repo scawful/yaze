@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_AGENT_AGENT_UI_CONTROLLER_H_
 #define YAZE_APP_EDITOR_AGENT_AGENT_UI_CONTROLLER_H_
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -31,6 +32,10 @@ class AgentRunnerView;
 class AgentUiController {
  public:
   AgentUiController();
+  void SetCharacterProposalCallback(
+      std::function<absl::Status(const std::string&)> open) {
+    open_character_ = std::move(open);
+  }
   ~AgentUiController();
 
   AgentUiController(const AgentUiController&) = delete;
@@ -72,6 +77,7 @@ class AgentUiController {
   AgentRunnerView* runner_view() const { return runner_view_.get(); }
 
  private:
+  std::function<absl::Status(const std::string&)> open_character_;
   ToastManager* toast_manager_ = nullptr;
   ProposalDrawer* proposal_drawer_ = nullptr;
   RightDrawerManager* right_drawer_manager_ = nullptr;

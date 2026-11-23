@@ -445,6 +445,10 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   }
 
   /// @brief Access the entity mutation service
+  void ShowActorPreview(const std::shared_ptr<ActorCanvasPreview>& ghost) {
+    if (entity_renderer_)
+      entity_renderer_->character_preview = ghost;
+  }
   EntityMutationService* entity_mutation_service() {
     return entity_mutation_service_.get();
   }

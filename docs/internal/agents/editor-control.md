@@ -185,6 +185,38 @@ each history entry names its `group`:
   accepted group whose changed cells differ from its last entry. Undo of the
   Accept ends adjustment capture for that group.
 
+## Character proposals in the dungeon and overworld editors
+
+Stage a named actor with `z3ed proposal-offer --packet actor.json --project project.yaze --stage-only`. Scawful can open it from Agent Desk with **Review character** or choose the JSON file in Proposal Workbench. The same command accepts `--port` for an already authorized editor-control session. **Show in room** or **Show on map** opens the owning scene. **Before** and **After** compare the selected pose in place. **Edit Graphics** opens a detached pixel draft with the frame's palette. Placement and artwork each have their own accept and reject buttons. Use ordinary Undo in the editor that owns the accepted change and ordinary Save to publish it.
+
+A `yaze.actor_proposal.v1` packet targets one character. For example, this moves the Happy Mask Salesman and changes one pixel on his standing frame.
+
+```json
+{
+  "schema": "yaze.actor_proposal.v1",
+  "id": "mask-shop-salesman",
+  "name": "Happy Mask Salesman",
+  "domain": "dungeon",
+  "target": 287,
+  "sprite_id": 232,
+  "instance": 0,
+  "expected": [[5, 21, 0, 0, 0]],
+  "destination": [6, 21],
+  "frame": {
+    "asset": "mm_hms", "page": 0, "label": "Standing with backpack",
+    "width": 5, "anchor_x": -3, "anchor_y": -16,
+    "tiles": [0,1,2,3,-1,16,17,18,19,-1,32,33,34,35,-1,48,49,50,51,-1],
+    "underlay": [-1,8,9,10,11,-1,24,25,26,27,-1,40,41,42,43,-1,56,57,58,59]
+  },
+  "pixels": [[6,19,9,12]]
+}
+```
+
+- `expected` contains **all** live placements of this sprite type in stream order for this room or parent map and phase. Dungeon rows are `[x,y,subtype,layer,key_drop]`. Overworld rows are `[x,y,x_flags,y_flags,0]` with an optional sixth native placement ID. Use area-local 16-pixel tile coordinates. Overworld packets require `phase` from 0 through 2.
+- `instance` selects a row in that list. Use `-1` to add, a null destination to remove, or the original coordinates for an art-only change. New dungeon actors accept `properties` with `subtype`, `layer` and `key_drop`. New overworld actors accept `x_flags` and `y_flags`.
+- Use the project's custom artwork manifest for the asset and page. Native 3bpp frames use `"native":{"slot":4,"sheet":131,"palette":2}` in place of `asset` and `page`. The editor checks the scene's sheet assignment. A world-specific override needs its own source editor. Tile indices are page-local, in display order, with `-1` for a blank. The optional underlay sits behind the foreground.
+- Each pixel is `[page_x,page_y,original_index,new_index]`. Use the same packet ID and original guards for a revision. A different scene, actor, or artwork binding needs a new ID. The review retains manual destination and brush edits across an offer. Use the shared artwork panel to see other scene references, asset names and palette users.
+
 ## Background Save, Build and Run
 
 These commands run on the existing editor thread and call the normal session

@@ -1,4 +1,5 @@
 #include "app/editor/sprite/sprite_graphics_context.h"
+#include "app/editor/sprite/actor_review.h"
 
 #include "app/editor/sprite/zsprite.h"
 #include "gtest/gtest.h"
@@ -7,6 +8,92 @@
 namespace yaze::editor {
 namespace {
 
+constexpr char kTwoActors[] = R"({
+  "schema":"yaze.actor_proposal.v1","id":"keeper","name":"Keeper",
+  "domain":"dungeon","target":287,"sprite_id":232,"instance":1,
+  "expected":[[5,21,0,0,0],[6,21,0,0,0]],"destination":[7,21],
+  "frame":{"asset":"keeper","page":0,"label":"Standing","width":1,"tiles":[0]},
+  "pixels":[[2,3,1,2]]
+})";
+
+TEST(ActorReviewTest, ReofferKeepsManualMoveAndOriginalInstance) {
+  auto actor = core::ParseActorProposal(kTwoActors);
+  ASSERT_TRUE(actor.ok()) << actor.status();
+  ActorReview review;
+  ASSERT_TRUE(review.Offer(*actor).ok());
+  ASSERT_TRUE(review.SetDestination({8, 21}).ok());
+  actor->destination = {{9, 21}};
+  ASSERT_TRUE(review.Offer(*actor).ok());
+  EXPECT_EQ(review.Selected()->destination->at(0), 8);
+  auto swapped = actor->expected;
+  std::swap(swapped[0], swapped[1]);
+  EXPECT_FALSE(core::CheckActorPlacement(*actor, swapped).ok());
+  actor->instance = 0;
+  EXPECT_FALSE(review.Offer(*actor).ok());
+  EXPECT_EQ(review.Selected()->offered.instance, 1);
+}
+TEST(ActorReviewTest, WithdrawingPixelsCannotChangeTheirOriginalBinding) {
+  auto actor = core::ParseActorProposal(kTwoActors);
+  ASSERT_TRUE(actor.ok());
+  ActorReview review;
+  ASSERT_TRUE(review.Offer(*actor).ok());
+  auto withdrawn = *actor;
+  withdrawn.frame.reset();
+  withdrawn.pixels.clear();
+  ASSERT_TRUE(review.Offer(withdrawn).ok());
+  actor->pixels[0].before = 4;
+  EXPECT_FALSE(review.Offer(*actor).ok());
+  actor->pixels[0].before = 1;
+  actor->frame->page = 1;
+  EXPECT_FALSE(review.Offer(*actor).ok());
+}
+TEST(ActorReviewTest, FrameUsesPaletteAndPreservesForegroundOverBackpack) {
+  auto actor = core::ParseActorProposal(kTwoActors);
+  ASSERT_TRUE(actor.ok());
+  auto frame = *actor->frame;
+  frame.underlay = {1};
+  GraphicsScratchAsset art;
+  art.palette[3] = 0x001F;
+  art.pixels[0] = 3;
+  art.pixels[8] = 2;
+  art.pixels[9] = 2;
+  auto image = RenderActorFrame(frame, art, {{0, 0, 3, 4}});
+  ASSERT_EQ(image.pixels.size(), 64u);
+  EXPECT_EQ(image.pixels[0], 4);
+  EXPECT_EQ(image.pixels[1], 2);
+  EXPECT_EQ(image.colors[3].r, 255);
+  EXPECT_EQ(art.pixels[0], 3);
+}
+
+TEST(ActorReviewTest, NativeFramesGuardPaletteAndSubtileBounds) {
+  auto packet = nlohmann::json::parse(kTwoActors);
+  auto& frame = packet["frame"];
+  frame.erase("asset");
+  frame.erase("page");
+  frame["native"] = {{"slot", 4}, {"sheet", 131}, {"palette", 2}};
+  ASSERT_TRUE(core::ParseActorProposal(packet.dump()).ok());
+  packet["pixels"][0][3] = 8;
+  EXPECT_FALSE(core::ParseActorProposal(packet.dump()).ok());
+  packet["pixels"][0] = {24, 0, 1, 3};
+  EXPECT_FALSE(core::ParseActorProposal(packet.dump()).ok());
+}
+TEST(ActorReviewTest, InsertAndRemoveKeepDistinctPlacementGuards) {
+  auto packet = nlohmann::json::parse(kTwoActors);
+  packet.erase("pixels");
+  packet.erase("frame");
+  packet["instance"] = -1;
+  packet["properties"] = {{"subtype", 5}, {"layer", 1}, {"key_drop", 2}};
+  auto add = core::ParseActorProposal(packet.dump());
+  ASSERT_TRUE(add.ok()) << add.status();
+  EXPECT_EQ(add->insertion_properties, (std::array<int, 3>{5, 1, 2}));
+  packet["destination"] = nullptr;
+  EXPECT_FALSE(core::ParseActorProposal(packet.dump()).ok());
+  packet["instance"] = 1;
+  packet.erase("properties");
+  auto remove = core::ParseActorProposal(packet.dump());
+  ASSERT_TRUE(remove.ok()) << remove.status();
+  EXPECT_TRUE(core::CheckActorPlacement(*remove, remove->expected).ok());
+}
 gfx::PaletteGroup TestPalettes() {
   gfx::PaletteGroup group;
   for (int row = 0; row < 8; ++row) {
