@@ -211,7 +211,7 @@ if(NOT YAZE_PLATFORM_IOS)
     target_link_libraries(yaze_cli_core PUBLIC PNG::PNG)
     target_compile_definitions(yaze_cli_core PUBLIC YAZE_CLI_HAS_PNG)
   else()
-    message(WARNING "libpng not found — dungeon-render command will fail to link")
+    message(STATUS "Using bundled miniz for headless PNG encoding")
   endif()
 endif()
 

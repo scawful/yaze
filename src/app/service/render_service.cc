@@ -13,6 +13,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/platform/sdl_compat.h"
 #include "app/service/headless_overlay_renderer.h"
+#include "util/indexed_png.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/entrance_layout.h"
@@ -283,9 +284,6 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     entrance_blockset = entrance.blockset_;
   }
 
-#ifndef YAZE_CLI_HAS_PNG
-  return absl::UnimplementedError("PNG encoding unavailable (libpng missing)");
-#endif
 
   // Load room data from ROM (header, objects, pots, torches, blocks, pits).
   // A room state replaces only the object stream; nothing is written.
@@ -444,9 +442,6 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
     return absl::InvalidArgumentError("Sprite phase must be 0, 1, or 2");
   }
 
-#ifndef YAZE_CLI_HAS_PNG
-  return absl::UnimplementedError("PNG encoding unavailable (libpng missing)");
-#endif
 
   std::lock_guard<std::mutex> lock(mu_);
 
@@ -1010,8 +1005,8 @@ absl::StatusOr<std::vector<uint8_t>> RenderService::EncodePng(
 }
 #else
 absl::StatusOr<std::vector<uint8_t>> RenderService::EncodePng(
-    const std::vector<uint8_t>& /*rgba*/, int /*width*/, int /*height*/) {
-  return absl::UnimplementedError("PNG encoding unavailable (libpng missing)");
+    const std::vector<uint8_t>& rgba, int width, int height) {
+  return util::EncodeRgbaPng(width, height, rgba);
 }
 #endif
 
