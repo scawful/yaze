@@ -73,6 +73,8 @@ void Arrow(ImDrawList* draw, ImVec2 from, ImVec2 to, ImU32 color, float scale) {
 void DrawNote(const LiveProposalNote& note, const MapOverlayFrame& frame,
               ImU32 stroke) {
   auto* draw = frame.draw;
+  // The panel lists the whole label; the map shows a short form.
+  const std::string label = ShortNoteLabel(note.label);
   const ImU32 text = IM_COL32(255, 255, 255, 255);
   const ImU32 fill = (stroke & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 70);
   auto at = [&](int x, int y) {
@@ -88,7 +90,7 @@ void DrawNote(const LiveProposalNote& note, const MapOverlayFrame& frame,
           at(std::max(pts[0].x, pts[1].x), std::max(pts[0].y, pts[1].y));
       draw->AddRectFilled(a, b, fill);
       draw->AddRect(a, b, stroke, 0.0f, 2.0f);
-      OutlinedText(draw, ImVec2(a.x + 3, a.y + 2), text, note.label);
+      OutlinedText(draw, ImVec2(a.x + 3, a.y + 2), text, label);
       break;
     }
     case ProposalShapeType::kPath: {
@@ -102,7 +104,7 @@ void DrawNote(const LiveProposalNote& note, const MapOverlayFrame& frame,
       const ImVec2 b = line.back();
       Arrow(draw, a, b, stroke, frame.scale);
       OutlinedText(draw, ImVec2((a.x + b.x) * 0.5f + 4, (a.y + b.y) * 0.5f + 4),
-                   text, note.label);
+                   text, label);
       break;
     }
     case ProposalShapeType::kActor: {
@@ -122,7 +124,7 @@ void DrawNote(const LiveProposalNote& note, const MapOverlayFrame& frame,
       }
       draw->AddRectFilled(a, b, fill, 3.0f * frame.scale);
       draw->AddRect(a, b, stroke, 3.0f * frame.scale, 2.0f);
-      OutlinedText(draw, ImVec2(b.x + 4, a.y), text, note.label);
+      OutlinedText(draw, ImVec2(b.x + 4, a.y), text, label);
       break;
     }
     case ProposalShapeType::kMarker:
@@ -131,7 +133,7 @@ void DrawNote(const LiveProposalNote& note, const MapOverlayFrame& frame,
       const float r = std::max(5.0f, 5.0f * frame.scale);
       draw->AddCircleFilled(c, r, stroke);
       draw->AddCircle(c, r, text, 0, 1.5f);
-      OutlinedText(draw, ImVec2(c.x + r + 3, c.y - 7), text, note.label);
+      OutlinedText(draw, ImVec2(c.x + r + 3, c.y - 7), text, label);
       break;
     }
   }

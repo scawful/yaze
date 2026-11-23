@@ -879,6 +879,18 @@ TEST(LiveProposalV2Test, ParsesGroupsMultiMapCellsAndNotes) {
   EXPECT_FALSE(LiveProposalGroupBounds(*proposal, 0, 0x59).has_value());
 }
 
+TEST(LiveProposalV2Test, ShortNoteLabelCutsLongLabelsForTheCanvas) {
+  EXPECT_EQ(ShortNoteLabel("Octorok"), "Octorok");
+  EXPECT_EQ(ShortNoteLabel(std::string(48, 'a')), std::string(48, 'a'));
+  // Cut at the last space in the last third, then "...".
+  EXPECT_EQ(ShortNoteLabel("Girl Maku stands in the nook above the spring", 24),
+            "Girl Maku stands in...");
+  // No space near the end: hard cut.
+  EXPECT_EQ(ShortNoteLabel(std::string(60, 'b'), 10), "bbbbbbb...");
+  EXPECT_LE(ShortNoteLabel(std::string(169, 'c')).size(),
+            static_cast<size_t>(kLiveProposalCanvasNoteLabel));
+}
+
 TEST(LiveProposalV2Test, RejectsInvalidV2Packets) {
   const auto rejects = [](const std::function<void(json&)>& edit) {
     json packet = V2Packet();
@@ -908,6 +920,15 @@ TEST(LiveProposalV2Test, RejectsInvalidV2Packets) {
   EXPECT_TRUE(rejects([](json& p) { p["notes"][2]["points"] = {{1, 2}}; }));
   EXPECT_TRUE(rejects([](json& p) { p["notes"][0]["points"] = {{1024, 0}}; }));
   EXPECT_TRUE(rejects([](json& p) { p["notes"][0]["points"] = {{1}}; }));
+  // Note labels are review sentences: the spring-terrace packet uses 169.
+  EXPECT_FALSE(
+      rejects([](json& p) { p["notes"][0]["label"] = std::string(169, 'a'); }));
+  EXPECT_FALSE(rejects([](json& p) {
+    p["notes"][0]["label"] = std::string(kLiveProposalMaxNoteLabel, 'a');
+  }));
+  EXPECT_TRUE(rejects([](json& p) {
+    p["notes"][0]["label"] = std::string(kLiveProposalMaxNoteLabel + 1, 'a');
+  }));
   EXPECT_TRUE(rejects([](json& p) {
     p["cells"] = json::array();
     for (int i = 0; i <= kLiveProposalMaxCells; ++i) {

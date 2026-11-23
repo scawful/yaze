@@ -39,6 +39,10 @@ inline constexpr int kLiveProposalMapCells = 1024;
 inline constexpr int kLiveProposalMaxGroups = 64;
 inline constexpr int kLiveProposalMaxNotes = 256;
 inline constexpr int kLiveProposalMaxNotePoints = 64;
+// Note labels are review text (packets use sentences of 100-170 chars). The
+// panel shows the whole label; the canvas draws a short form.
+inline constexpr int kLiveProposalMaxNoteLabel = 400;
+inline constexpr int kLiveProposalCanvasNoteLabel = 48;
 inline constexpr std::string_view kLiveProposalImplicitGroup = "all";
 // Images an agent attaches to a proposal (mockups, before/after renders,
 // design sheets). They are shown in the Proposals panel and never written.
@@ -182,6 +186,11 @@ std::optional<LiveProposalCellBounds> LiveProposalGroupBounds(
 // "1 cell", "2 cells": count text for the inbox panel and result lines.
 std::string CountLabel(int count, std::string_view singular,
                        std::string_view plural);
+
+// The canvas form of a note label: at most `max_chars` bytes, cut at the last
+// space when one is near the end, with "..." appended when shortened.
+std::string ShortNoteLabel(std::string_view label,
+                           size_t max_chars = kLiveProposalCanvasNoteLabel);
 
 struct LiveProposalConflict {
   int x = 0;

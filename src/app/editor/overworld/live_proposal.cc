@@ -143,6 +143,18 @@ std::string CountLabel(int count, std::string_view singular,
   return absl::StrFormat("%d %s", count, count == 1 ? singular : plural);
 }
 
+std::string ShortNoteLabel(std::string_view label, size_t max_chars) {
+  if (label.size() <= max_chars)
+    return std::string(label);
+  const size_t keep = max_chars > 3 ? max_chars - 3 : 0;
+  size_t cut = keep;
+  // Prefer a word boundary in the last third; labels are ASCII sentences.
+  const size_t space = label.rfind(' ', keep);
+  if (space != std::string_view::npos && space >= keep * 2 / 3)
+    cut = space;
+  return std::string(label.substr(0, cut)) + "...";
+}
+
 namespace {
 
 constexpr uint32_t kGroupPalette[] = {0x4FC3F7FF, 0xFFB74DFF, 0x81C784FF,
@@ -415,9 +427,11 @@ absl::StatusOr<LiveProposal> ParseLiveProposal(std::string_view json_text,
           }
         }
         note.label = OptionalString(item, "label");
-        if (note.label.size() > 80) {
+        if (note.label.size() >
+            static_cast<size_t>(kLiveProposalMaxNoteLabel)) {
           return absl::InvalidArgumentError(
-              "Note label is longer than 80 characters");
+              absl::StrFormat("Note label is longer than %d characters",
+                              kLiveProposalMaxNoteLabel));
         }
         if (!item.contains("points") || !item.at("points").is_array() ||
             item.at("points").size() > kLiveProposalMaxNotePoints) {

@@ -428,8 +428,10 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
                          : note.type == ProposalShapeType::kActor ? "actor"
                          : note.type == ProposalShapeType::kRect  ? "rect"
                                                                   : "marker";
-      ImGui::BulletText("%s on 0x%02X%s%s", type, note.map_id,
-                        note.label.empty() ? "" : ": ", note.label.c_str());
+      // Labels are review sentences; wrap them instead of widening the panel.
+      ImGui::Bullet();
+      ImGui::TextWrapped("%s on 0x%02X%s%s", type, note.map_id,
+                         note.label.empty() ? "" : ": ", note.label.c_str());
     }
     ImGui::TreePop();
   }
