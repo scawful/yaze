@@ -629,7 +629,13 @@ void PianoRollView::DrawToolbar(const MusicSong* song, const MusicBank* bank) {
   }
 
   // --- Instrument Group ---
-  if (bank && bank->GetInstrumentCount() > 0 && !song->segments.empty()) {
+  if (song && bank && bank->GetInstrumentCount() > 0 &&
+      !song->segments.empty() && active_segment_index_ >= 0 &&
+      active_segment_index_ < static_cast<int>(song->segments.size()) &&
+      active_channel_index_ >= 0 &&
+      active_channel_index_ <
+          static_cast<int>(
+              song->segments[active_segment_index_].tracks.size())) {
     // Sync preview instrument to active channel's last SetInstrument command.
     const auto& segment = song->segments[active_segment_index_];
     int channel_inst = GetChannelInstrument(
