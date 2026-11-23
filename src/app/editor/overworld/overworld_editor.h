@@ -222,10 +222,22 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // Live Tile16 at a map-local cell, including unsaved edits: the value an
   // offer classifies against. Same map rules as OfferLiveProposal.
   absl::StatusOr<uint16_t> ReadLiveMapCell(int map_id, int x, int y) const;
-  absl::StatusOr<int> AcceptLiveProposal(std::string_view id);
-  absl::Status RejectLiveProposal(std::string_view id, std::string comment);
-  absl::Status CommentLiveProposal(std::string_view id, std::string comment);
-  absl::Status FocusLiveProposal(std::string_view id);
+  // Decisions act on one group (index into LiveProposal::groups; v1 packets
+  // have only group 0).
+  absl::StatusOr<int> AcceptLiveProposal(std::string_view id, int group = 0);
+  absl::Status RejectLiveProposal(std::string_view id, std::string comment,
+                                  int group = 0);
+  absl::Status CommentLiveProposal(
+      std::string_view id, std::string comment, int group = 0,
+      std::optional<LiveProposalCellRef> cell = std::nullopt);
+  // "Done adjusting" (trigger "done_adjusting") for an accepted group.
+  absl::StatusOr<int> RecordLiveProposalAdjustments(std::string_view id,
+                                                    int group,
+                                                    std::string_view trigger);
+  // Save: an "adjusted" entry for every accepted group whose cells changed.
+  void RecordLiveProposalAdjustmentsOnSave();
+  // Jumps to the group's first map (group -1: the proposal's map).
+  absl::Status FocusLiveProposal(std::string_view id, int group = -1);
   absl::Status FocusSelectedLiveProposalCell(size_t index);
   void DrawLiveProposalGhost();
   // After a successful Undo/Redo: an accepted proposal whose written cells all

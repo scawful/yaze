@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/core/panel_registration.h"
@@ -176,21 +178,20 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
                        std::string(classification.status().message()).c_str());
     return;
   }
+  const std::vector<int> maps = LiveProposalMaps(*selected);
+  std::string map_text;
+  for (int map_id : maps)
+    map_text +=
+        absl::StrFormat("%s0x%02X", map_text.empty() ? "" : " ", map_id);
+  if (map_text.empty())
+    map_text = absl::StrFormat("0x%02X", selected->map_id);
   ImGui::Text(
-      "Map 0x%02X: %s", selected->map_id,
+      "%s %s: %s", maps.size() > 1 ? "Maps" : "Map", map_text.c_str(),
       CountLabel(static_cast<int>(selected->cells.size()), "cell", "cells")
           .c_str());
   ImGui::SameLine();
   if (ImGui::SmallButton(ICON_MD_CENTER_FOCUS_STRONG " Jump to map"))
     Remember(id, serial, editor->FocusLiveProposal(id));
-  ImGui::TextColored(gui::GetInfoColor(), "%d ready", classification->ready);
-  ImGui::SameLine();
-  ImGui::TextColored(
-      gui::GetErrorColor(), "%s",
-      CountLabel(classification->conflicts, "conflict", "conflicts").c_str());
-  ImGui::SameLine();
-  ImGui::TextColored(gui::GetSuccessColor(), "%d already applied",
-                     classification->already_applied);
 
   int view = static_cast<int>(inbox.view);
   ImGui::RadioButton("Current", &view,
@@ -204,38 +205,203 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
                      static_cast<int>(LiveProposalView::kDiff));
   inbox.view = static_cast<LiveProposalView>(view);
 
-  if (ImGui::TreeNodeEx("Review cells", ImGuiTreeNodeFlags_DefaultOpen)) {
-    const float rows = std::min<size_t>(selected->cells.size(), 6);
+  // Per-group counts from the whole-proposal classification.
+  struct GroupCounts {
+    int cells = 0, ready = 0, conflicts = 0, applied = 0;
+  };
+  std::vector<GroupCounts> counts(selected->groups.size());
+  for (size_t i = 0; i < selected->cells.size(); ++i) {
+    auto& c = counts[selected->cells[i].group];
+    ++c.cells;
+    switch (classification->states[i]) {
+      case LiveProposalCellState::kReady:
+        ++c.ready;
+        break;
+      case LiveProposalCellState::kConflict:
+        ++c.conflicts;
+        break;
+      case LiveProposalCellState::kAlreadyApplied:
+        ++c.applied;
+        break;
+    }
+  }
+
+  // 1. Groups: one row each, colored like its canvas outline.
+  ImGui::SeparatorText(
+      CountLabel(static_cast<int>(selected->groups.size()), "group", "groups")
+          .c_str());
+  int group = inbox.selected_group();
+  for (int g = 0; g < static_cast<int>(selected->groups.size()); ++g) {
+    const auto& entry = selected->groups[g];
+    const auto& c = counts[g];
+    gui::IdScope group_scope(g);
+    const uint32_t rgba = entry.color_rgba;
+    ImGui::ColorButton(
+        "##color",
+        ImVec4(((rgba >> 24) & 0xFF) / 255.0f, ((rgba >> 16) & 0xFF) / 255.0f,
+               ((rgba >> 8) & 0xFF) / 255.0f, 1.0f),
+        ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder,
+        ImVec2(ImGui::GetTextLineHeight(), ImGui::GetTextLineHeight()));
+    ImGui::SameLine();
+    const std::string row =
+        c.cells == 0
+            ? absl::StrFormat("[%s] %s  (notes only)",
+                              DecisionLabel(entry.decision), entry.label)
+            : absl::StrFormat(
+                  "[%s] %s  %d ready%s", DecisionLabel(entry.decision),
+                  entry.label, c.ready,
+                  c.conflicts > 0
+                      ? absl::StrFormat(
+                            ", %s",
+                            CountLabel(c.conflicts, "conflict", "conflicts"))
+                      : std::string());
+    if (ImGui::Selectable(row.c_str(), g == group)) {
+      inbox.SelectGroup(g);
+      group = g;
+    }
+    if (!entry.why.empty())
+      ImGui::SetItemTooltip("%s", entry.why.c_str());
+  }
+  if (group < 0 || group >= static_cast<int>(selected->groups.size()))
+    return;
+
+  // 2. The selected group's decision row.
+  const auto& current = selected->groups[group];
+  const auto& c = counts[group];
+  ImGui::SeparatorText(current.label.c_str());
+  if (!current.why.empty())
+    ImGui::TextWrapped("%s", current.why.c_str());
+  if (c.cells > 0) {
+    ImGui::TextColored(gui::GetInfoColor(), "%d ready", c.ready);
+    ImGui::SameLine();
+    ImGui::TextColored(
+        gui::GetErrorColor(), "%s",
+        CountLabel(c.conflicts, "conflict", "conflicts").c_str());
+    ImGui::SameLine();
+    ImGui::TextColored(gui::GetSuccessColor(), "%d already applied", c.applied);
+    ImGui::SameLine();
+  }
+  if (ImGui::SmallButton(ICON_MD_CENTER_FOCUS_STRONG " Jump##group"))
+    Remember(id, serial, editor->FocusLiveProposal(id, group));
+
+  const bool pending = current.decision == LiveProposalDecision::kPending;
+  // Same rule as AcceptLiveProposalWith: Accept needs a ready cell, or cells
+  // that already hold their proposed tile (then it records the decision and
+  // writes nothing).
+  const bool acceptable = c.ready > 0 || c.applied > 0;
+  {
+    gui::DisabledScope disabled_accept(!pending || !acceptable);
+    const std::string accept =
+        c.ready > 0 ? absl::StrFormat(ICON_MD_CHECK " Accept %s",
+                                      CountLabel(c.ready, "cell", "cells"))
+                    : std::string(ICON_MD_CHECK " Accept (already applied)");
+    if (ImGui::Button(accept.c_str()))
+      Remember(id, serial, editor->AcceptLiveProposal(id, group).status());
+    ImGui::SetItemTooltip("Writes this group's ready cells as one undo step");
+  }
+  if (pending && !acceptable) {
+    ImGui::SameLine();
+    ImGui::TextDisabled(c.cells == 0 ? "Notes only" : "No cell still matches");
+  }
+  ImGui::SameLine();
+  {
+    gui::DisabledScope disabled_reject(!pending);
+    if (ImGui::Button(ICON_MD_CLOSE " Reject")) {
+      const auto status = editor->RejectLiveProposal(id, comment_, group);
+      Remember(id, serial, status);
+      if (status.ok())  // keep the comment for a retry
+        comment_[0] = '\0';
+    }
+  }
+  // After Accept the person may touch up the area; this reports what they
+  // changed (Save reports it too).
+  if (current.decision == LiveProposalDecision::kAccepted &&
+      !current.adjust_baseline.empty()) {
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MD_DONE_ALL " Done adjusting")) {
+      Remember(
+          id, serial,
+          editor->RecordLiveProposalAdjustments(id, group, "done_adjusting")
+              .status());
+    }
+    ImGui::SetItemTooltip(
+        "Tell the agent which cells you changed around this group");
+  }
+
+  // A comment on the selected cell when one of this group's cells is
+  // selected, else on the whole group.
+  std::optional<LiveProposalCellRef> comment_cell;
+  if (const auto cell_index = inbox.selected_cell();
+      cell_index && *cell_index < selected->cells.size() &&
+      selected->cells[*cell_index].group == group) {
+    const auto& cell = selected->cells[*cell_index];
+    comment_cell = LiveProposalCellRef{cell.map_id, cell.x, cell.y};
+  }
+  ImGui::InputTextWithHint(
+      "##comment",
+      comment_cell ? "Comment on the selected cell" : "Comment on this group",
+      comment_, sizeof(comment_));
+  ImGui::SameLine();
+  {
+    gui::DisabledScope disabled_comment(comment_[0] == '\0');
+    if (ImGui::Button(ICON_MD_SEND " Send")) {
+      const auto status =
+          editor->CommentLiveProposal(id, comment_, group, comment_cell);
+      Remember(id, serial, status);
+      if (status.ok())
+        comment_[0] = '\0';
+    }
+  }
+
+  // 3. The group's cells, for reviewing one at a time.
+  std::vector<int> rows;
+  for (int i = 0; i < static_cast<int>(selected->cells.size()); ++i) {
+    if (selected->cells[i].group != group)
+      continue;
+    if (inbox.conflicts_only &&
+        classification->states[i] != LiveProposalCellState::kConflict)
+      continue;
+    rows.push_back(i);
+  }
+  if (c.cells > 0 &&
+      ImGui::TreeNodeEx(
+          absl::StrFormat("Cells (%d)###cells", c.cells).c_str())) {
+    ImGui::Checkbox("Conflicts only", &inbox.conflicts_only);
+    const float shown = std::min<size_t>(std::max<size_t>(rows.size(), 1), 6);
     if (ImGui::BeginChild(
             "##review_cells",
-            ImVec2(0, rows * ImGui::GetTextLineHeightWithSpacing() +
+            ImVec2(0, shown * ImGui::GetTextLineHeightWithSpacing() +
                           2 * ImGui::GetStyle().WindowPadding.y),
             ImGuiChildFlags_Borders)) {
+      if (rows.empty())
+        ImGui::TextDisabled("No conflicts in this group");
       ImGuiListClipper clipper;
-      clipper.Begin(static_cast<int>(selected->cells.size()));
+      clipper.Begin(static_cast<int>(rows.size()));
       while (clipper.Step()) {
-        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+        for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
+          const int i = rows[r];
           const auto& cell = selected->cells[i];
           const auto state = classification->states[i];
-          std::string label =
-              absl::StrFormat("(%02d, %02d)   $%03X → $%03X", cell.x, cell.y,
-                              cell.expected, cell.proposed);
-          if (state == LiveProposalCellState::kConflict) {
+          std::string label = absl::StrFormat(
+              "%s(%02d, %02d)   $%03X → $%03X",
+              maps.size() > 1 ? absl::StrFormat("0x%02X ", cell.map_id)
+                              : std::string(),
+              cell.x, cell.y, cell.expected, cell.proposed);
+          if (state == LiveProposalCellState::kConflict)
             label += "   Conflict";
-          }
-          if (ImGui::Selectable(label.c_str(), inbox.selected_cell() == i)) {
+          label += absl::StrFormat("##cell%d", i);
+          if (ImGui::Selectable(label.c_str(), inbox.selected_cell() == i))
             Remember(id, serial, editor->FocusSelectedLiveProposalCell(i));
-          }
           if (state == LiveProposalCellState::kConflict &&
               ImGui::IsItemHovered()) {
             const auto& conflicts = classification->conflict_cells;
             auto conflict = std::find_if(
                 conflicts.begin(), conflicts.end(), [&](const auto& candidate) {
-                  return candidate.x == cell.x && candidate.y == cell.y;
+                  return candidate.map_id == cell.map_id &&
+                         candidate.x == cell.x && candidate.y == cell.y;
                 });
-            if (conflict != conflicts.end()) {
+            if (conflict != conflicts.end())
               ImGui::SetTooltip("Map currently holds $%03X", conflict->found);
-            }
           }
         }
       }
@@ -244,49 +410,28 @@ void LiveProposalsPanel::Draw(bool* /*p_open*/) {
     ImGui::TreePop();
   }
 
-  const bool pending = selected->decision == LiveProposalDecision::kPending;
-  // Same rule as AcceptLiveProposalWith: Accept needs a ready cell, or cells
-  // that already hold their proposed tile (then it records the decision and
-  // writes nothing).
-  const bool acceptable =
-      classification->ready > 0 || classification->already_applied > 0;
-  {
-    gui::DisabledScope disabled_accept(!pending || !acceptable);
-    const std::string accept =
-        classification->ready > 0
-            ? absl::StrFormat(
-                  ICON_MD_CHECK " Accept %s",
-                  CountLabel(classification->ready, "cell", "cells"))
-            : std::string(ICON_MD_CHECK " Accept (already applied)");
-    if (ImGui::Button(accept.c_str()))
-      Remember(id, serial, editor->AcceptLiveProposal(id).status());
+  // 4. Notes: context drawn on the canvas, never applied.
+  int note_count = 0;
+  for (const auto& note : selected->notes) {
+    if (note.group == group || note.group < 0)
+      ++note_count;
   }
-  if (pending && !acceptable) {
-    ImGui::SameLine();
-    ImGui::TextDisabled("No cell still matches");
-  }
-  ImGui::SameLine();
-  {
-    gui::DisabledScope disabled_reject(!pending);
-    if (ImGui::Button(ICON_MD_CLOSE " Reject")) {
-      const auto status = editor->RejectLiveProposal(id, comment_);
-      Remember(id, serial, status);
-      if (status.ok())  // keep the comment for a retry
-        comment_[0] = '\0';
+  if (note_count > 0 &&
+      ImGui::TreeNodeEx(
+          absl::StrFormat("Notes (%d)###notes", note_count).c_str(),
+          ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::TextDisabled("Drawn on the map only; Accept never writes them.");
+    for (const auto& note : selected->notes) {
+      if (note.group != group && note.group >= 0)
+        continue;
+      const char* type = note.type == ProposalShapeType::kPath    ? "path"
+                         : note.type == ProposalShapeType::kActor ? "actor"
+                         : note.type == ProposalShapeType::kRect  ? "rect"
+                                                                  : "marker";
+      ImGui::BulletText("%s on 0x%02X%s%s", type, note.map_id,
+                        note.label.empty() ? "" : ": ", note.label.c_str());
     }
-  }
-
-  ImGui::InputTextWithHint("##comment", "Comment for the agent", comment_,
-                           sizeof(comment_));
-  ImGui::SameLine();
-  {
-    gui::DisabledScope disabled_comment(comment_[0] == '\0');
-    if (ImGui::Button(ICON_MD_SEND " Send")) {
-      const auto status = editor->CommentLiveProposal(id, comment_);
-      Remember(id, serial, status);
-      if (status.ok())
-        comment_[0] = '\0';
-    }
+    ImGui::TreePop();
   }
 
   // Re-fetch: a button above may have changed the result text.

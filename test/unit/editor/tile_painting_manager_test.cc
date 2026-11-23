@@ -1506,6 +1506,19 @@ TEST_F(TilePaintingManagerGestureTest,
   EXPECT_FALSE(rom_.dirty());
 }
 
+// v1-shaped cells on ROM map 1, one implicit group.
+std::vector<LiveProposalCell> MapOneCells(
+    const std::vector<GuardedTileCell>& cells) {
+  std::vector<LiveProposalCell> out;
+  for (const auto& cell : cells) {
+    LiveProposalCell one;
+    static_cast<GuardedTileCell&>(one) = cell;
+    one.map_id = 1;
+    out.push_back(one);
+  }
+  return out;
+}
+
 TEST_F(TilePaintingManagerGestureTest,
        LiveProposalPartialAcceptSkipsConflictsInOneUndoStep) {
   auto& world = overworld_->mutable_map_tiles()->light_world;
@@ -1516,10 +1529,11 @@ TEST_F(TilePaintingManagerGestureTest,
   LiveProposal proposal;
   proposal.id = "partial";
   proposal.map_id = 1;
-  proposal.cells = {{0, 0, 1, 3}, {1, 0, 2, 4}, {2, 0, 0, 5}};
+  proposal.cells = MapOneCells({{0, 0, 1, 3}, {1, 0, 2, 4}, {2, 0, 0, 5}});
+  proposal.groups = {LiveProposalGroup{.id = "all", .label = "all"}};
   const auto classification =
-      ClassifyLiveProposal(proposal, [&](int x, int y) -> uint16_t {
-        return *manager_->ReadMapCell(1, x, y);
+      ClassifyLiveProposal(proposal, [&](int map_id, int x, int y) -> uint16_t {
+        return *manager_->ReadMapCell(map_id, x, y);
       });
   EXPECT_EQ(classification.ready, 1);
   EXPECT_EQ(classification.conflicts, 1);
@@ -1527,8 +1541,9 @@ TEST_F(TilePaintingManagerGestureTest,
   ASSERT_EQ(classification.conflict_cells.size(), 1u);
   EXPECT_EQ(classification.conflict_cells[0].found, 9);
 
-  const auto changed =
-      manager_->ApplyGuardedCells(1, classification.ready_cells);
+  const auto changed = manager_->ApplyGuardedCells(
+      1, std::vector<GuardedTileCell>(classification.ready_cells.begin(),
+                                      classification.ready_cells.end()));
   ASSERT_TRUE(changed.ok()) << changed.status();
   EXPECT_EQ(*changed, 1);
   EXPECT_EQ(world[32][0], 3);
@@ -1548,7 +1563,8 @@ TEST_F(TilePaintingManagerGestureTest,
   LiveProposal proposal;
   proposal.id = "real-manager";
   proposal.map_id = 1;
-  proposal.cells = {{0, 0, 1, 3}, {1, 0, 2, 4}, {2, 0, 0, 5}};
+  proposal.cells = MapOneCells({{0, 0, 1, 3}, {1, 0, 2, 4}, {2, 0, 0, 5}});
+  proposal.groups = {LiveProposalGroup{.id = "all", .label = "all"}};
 
   std::vector<LiveProposalFeedbackEntry> history;
   absl::Status write_error = absl::OkStatus();
@@ -1556,8 +1572,11 @@ TEST_F(TilePaintingManagerGestureTest,
   hooks.read = [&](int map_id, int x, int y) {
     return manager_->ReadMapCell(map_id, x, y);
   };
-  hooks.apply = [&](int map_id, const std::vector<GuardedTileCell>& cells) {
-    return manager_->ApplyGuardedCells(map_id, cells);
+  hooks.apply = [&](const std::vector<LiveProposalCell>& cells) {
+    std::vector<GuardedMapCell> map_cells;
+    for (const auto& cell : cells)
+      map_cells.push_back({cell.map_id, cell});
+    return manager_->ApplyGuardedMapCells(map_cells);
   };
   hooks.write_feedback = [&](const LiveProposal&,
                              const LiveProposalFeedbackEntry& entry) {
@@ -1606,7 +1625,7 @@ TEST_F(TilePaintingManagerGestureTest,
     world[point[2]][point[3]] = static_cast<uint16_t>(point[4]);
   ASSERT_TRUE(SyncLiveProposalWith(proposal, hooks));
   EXPECT_EQ(proposal.decision, LiveProposalDecision::kPending);
-  EXPECT_TRUE(proposal.undone);
+  EXPECT_TRUE(proposal.groups[0].undone);
   EXPECT_EQ(history.back().decision, "undone");
   EXPECT_EQ(world[33][0], 9);
 

@@ -2051,6 +2051,7 @@ absl::Status OverworldEditor::SaveRomData() {
             ToastType::kWarning);
       }
     }
+    RecordLiveProposalAdjustmentsOnSave();
     return absl::OkStatus();
   }
   RETURN_IF_ERROR(rom_->CheckLayoutWritable());
@@ -2129,6 +2130,8 @@ absl::Status OverworldEditor::SaveRomData() {
     RETURN_IF_ERROR(zelda3::ApplyOverworldSpriteSave(*rom_, sprite_plan));
   }
   save_transaction.Commit();
+  // Accepted proposal groups the person edited since report it on Save.
+  RecordLiveProposalAdjustmentsOnSave();
   return absl::OkStatus();
 }
 

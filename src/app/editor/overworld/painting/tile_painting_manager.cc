@@ -464,40 +464,77 @@ absl::Status TilePaintingManager::PaintPatternForWorld(int world,
 
 absl::StatusOr<int> TilePaintingManager::ApplyGuardedCells(
     int map_id, const std::vector<GuardedTileCell>& cells) {
-  if (map_id < 0 || map_id >= deps_.overworld->materialized_map_count()) {
+  std::vector<GuardedMapCell> map_cells;
+  map_cells.reserve(cells.size());
+  for (const auto& cell : cells)
+    map_cells.push_back({map_id, cell});
+  if (map_cells.empty() &&
+      (map_id < 0 || map_id >= deps_.overworld->materialized_map_count())) {
     return absl::OutOfRangeError("Stencil map is outside the ROM map model");
   }
-  const int target_world = OverworldCanvasLayout::WorldForMap(map_id);
+  return ApplyGuardedMapCells(map_cells);
+}
+
+absl::StatusOr<int> TilePaintingManager::ApplyGuardedMapCells(
+    const std::vector<GuardedMapCell>& cells) {
+  if (cells.empty()) {
+    return absl::InvalidArgumentError("Stencil has no cells");
+  }
+  const int target_world = OverworldCanvasLayout::WorldForMap(cells[0].map_id);
+  for (const auto& entry : cells) {
+    if (entry.map_id < 0 ||
+        entry.map_id >= deps_.overworld->materialized_map_count()) {
+      return absl::OutOfRangeError("Stencil map is outside the ROM map model");
+    }
+    if (OverworldCanvasLayout::WorldForMap(entry.map_id) != target_world) {
+      return absl::InvalidArgumentError(
+          "Stencil spans two worlds; one undo step covers one world");
+    }
+  }
   if (Layout().IsSingleWorld() && target_world != *deps_.current_world) {
     return absl::FailedPreconditionError(
         "Stencil map is not in the displayed world");
   }
-  if (cells.empty()) {
-    return absl::InvalidArgumentError("Stencil has no cells");
-  }
-  const int origin_x = OverworldCanvasLayout::GridX(map_id) * kTilesPerMap;
-  const int origin_y = OverworldCanvasLayout::GridY(map_id) * kTilesPerMap;
-  std::vector<bool> seen(kTilesPerMap * kTilesPerMap, false);
+  const bool several_maps = std::any_of(
+      cells.begin(), cells.end(),
+      [&](const GuardedMapCell& c) { return c.map_id != cells[0].map_id; });
+  const auto where = [&](const GuardedMapCell& entry) {
+    return several_maps
+               ? absl::StrFormat("(%d,%d) on map 0x%02X", entry.cell.x,
+                                 entry.cell.y, entry.map_id)
+               : absl::StrFormat("(%d,%d)", entry.cell.x, entry.cell.y);
+  };
+  std::vector<bool> seen(
+      static_cast<size_t>(kOverworldMapsPerWorld) * kTilesPerMap * kTilesPerMap,
+      false);
   int mismatches = 0;
   std::string first_mismatch;
-  for (const auto& cell : cells) {
+  for (const auto& entry : cells) {
+    const auto& cell = entry.cell;
     if (cell.x < 0 || cell.x >= kTilesPerMap || cell.y < 0 ||
         cell.y >= kTilesPerMap) {
-      return absl::InvalidArgumentError(absl::StrFormat(
-          "Stencil cell (%d,%d) is outside the map", cell.x, cell.y));
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Stencil cell %s is outside the map", where(entry)));
     }
     if (cell.proposed >= zelda3::kNumTile16Individual) {
       return absl::InvalidArgumentError(
-          absl::StrFormat("Stencil cell (%d,%d) proposes invalid Tile16 0x%X",
-                          cell.x, cell.y, cell.proposed));
+          absl::StrFormat("Stencil cell %s proposes invalid Tile16 0x%X",
+                          where(entry), cell.proposed));
     }
-    const int index = cell.y * kTilesPerMap + cell.x;
+    const size_t index =
+        (static_cast<size_t>(OverworldCanvasLayout::LocalIndex(entry.map_id)) *
+             kTilesPerMap +
+         cell.y) *
+            kTilesPerMap +
+        cell.x;
     if (seen[index]) {
       return absl::InvalidArgumentError(
-          absl::StrFormat("Stencil repeats cell (%d,%d)", cell.x, cell.y));
+          absl::StrFormat("Stencil repeats cell %s", where(entry)));
     }
     seen[index] = true;
-    const TilePosition position{origin_x + cell.x, origin_y + cell.y};
+    const TilePosition position{
+        OverworldCanvasLayout::GridX(entry.map_id) * kTilesPerMap + cell.x,
+        OverworldCanvasLayout::GridY(entry.map_id) * kTilesPerMap + cell.y};
     if (IsProjectTileForWorld(target_world, position)) {
       return absl::FailedPreconditionError(
           "Stencil cells must be ROM map tiles, not project terrain");
@@ -507,8 +544,8 @@ absl::StatusOr<int> TilePaintingManager::ApplyGuardedCells(
       return current.status();
     }
     if (*current != cell.expected && mismatches++ == 0) {
-      first_mismatch = absl::StrFormat("(%d,%d) expected 0x%03X, found 0x%03X",
-                                       cell.x, cell.y, cell.expected, *current);
+      first_mismatch = absl::StrFormat("%s expected 0x%03X, found 0x%03X",
+                                       where(entry), cell.expected, *current);
     }
   }
   if (mismatches > 0) {
@@ -520,9 +557,14 @@ absl::StatusOr<int> TilePaintingManager::ApplyGuardedCells(
   FinalizePendingPaint();
   ChangedMaps changed_maps{};
   int changed = 0;
-  for (const auto& cell : cells) {
-    if (PaintWorldTile(target_world, {origin_x + cell.x, origin_y + cell.y},
-                       cell.proposed, changed_maps)) {
+  for (const auto& entry : cells) {
+    const TilePosition position{
+        OverworldCanvasLayout::GridX(entry.map_id) * kTilesPerMap +
+            entry.cell.x,
+        OverworldCanvasLayout::GridY(entry.map_id) * kTilesPerMap +
+            entry.cell.y};
+    if (PaintWorldTile(target_world, position, entry.cell.proposed,
+                       changed_maps)) {
       ++changed;
     }
   }
@@ -533,6 +575,40 @@ absl::StatusOr<int> TilePaintingManager::ApplyGuardedCells(
   callbacks_.finalize_paint_operation();
   RefreshChangedMaps(changed_maps);
   return changed;
+}
+
+std::optional<MapOverlayFrame> TilePaintingManager::MapOverlayFrameFor(
+    int map_id) const {
+  if (map_id < 0 || map_id >= deps_.overworld->materialized_map_count())
+    return std::nullopt;
+  const OverworldCanvasLayout layout = Layout();
+  const int world = OverworldCanvasLayout::WorldForMap(map_id);
+  if (world >= kOverworldWorldCount)
+    return std::nullopt;
+  if (!layout.IsUnified() && world != *deps_.current_world)
+    return std::nullopt;
+  auto& canvas = *deps_.ow_map_canvas;
+  auto* draw = canvas.draw_list();
+  if (!draw)
+    return std::nullopt;
+  const float scale = canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
+  const ImVec2 block = layout.BlockOrigin(world);
+  MapOverlayFrame frame;
+  frame.scale = scale;
+  frame.draw = draw;
+  frame.origin = ImVec2(canvas.zero_point().x + canvas.scrolling().x +
+                            (block.x + OverworldCanvasLayout::GridX(map_id) *
+                                           kOverworldMapSizePx) *
+                                scale,
+                        canvas.zero_point().y + canvas.scrolling().y +
+                            (block.y + OverworldCanvasLayout::GridY(map_id) *
+                                           kOverworldMapSizePx) *
+                                scale);
+  frame.clip_min = canvas.zero_point();
+  frame.clip_max =
+      ImVec2(canvas.zero_point().x + canvas.canvas_size().x * scale,
+             canvas.zero_point().y + canvas.canvas_size().y * scale);
+  return frame;
 }
 
 absl::StatusOr<uint16_t> TilePaintingManager::ReadMapCell(int map_id, int x,

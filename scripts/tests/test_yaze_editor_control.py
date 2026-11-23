@@ -354,6 +354,32 @@ class EditorControlClientTest(unittest.TestCase):
                 self.assertEqual(command.call_count, len(reads))
                 self.assertFalse(out.exists())
 
+    def test_v2_draft_keeps_actor_moves_and_requires(self):
+        draft = {"id": "dream", "title": "Dream", "groups": [{"id": "inflow"}],
+                 "cells": [{"map_id": 88, "group": "inflow", "x": 1, "y": 2,
+                            "expected": 5, "proposed": 6}],
+                 "notes": [{"group": "inflow", "map_id": 88, "type": "actor",
+                            "points": [[10, 20], [40, 20]]}],
+                 "requires": [{"kind": "tile16_define", "ids": ["0xF2B", 3932],
+                               "defs": "defs.json", "note": "dropped"}]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "draft.json"
+            path.write_text(json.dumps(draft))
+            parsed = control.proposal_draft(path)
+            read = {"status": "ok", "map_id": 88,
+                    "cells": [{"x": 1, "y": 2, "tile16": 5}],
+                    "state": self.swap_receipt()["state"]}
+            packet, _, _ = control.proposal_packet(parsed, [read])
+            self.assertEqual(packet["notes"][0]["points"], [[10, 20], [40, 20]])
+            self.assertEqual(packet["requires"], [{"kind": "tile16_define",
+                                                   "ids": ["0xF2B", 3932],
+                                                   "defs": "defs.json"}])
+            for bad in ([{"kind": "sprite", "ids": [1]}],
+                        [{"kind": "tile16_define", "ids": ["F2B"]}]):
+                path.write_text(json.dumps(dict(draft, requires=bad)))
+                with self.assertRaises(ValueError):
+                    control.proposal_draft(path)
+
     def test_rejects_unrelated_service(self):
         opener = Mock()
         opener.open.return_value = io.BytesIO(b'{"status":"ok"}')

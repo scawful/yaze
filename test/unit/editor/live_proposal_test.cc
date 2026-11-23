@@ -7,7 +7,9 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -39,6 +41,20 @@ json ValidPacket() {
 
 absl::StatusOr<LiveProposal> Parse(const json& packet) {
   return ParseLiveProposal(packet.dump(), 0xA0, 0x1000);
+}
+
+constexpr int kMap = 0x28;
+
+LiveProposalCell Cell(int x, int y, uint16_t expected, uint16_t proposed,
+                      int map_id = kMap, int group = 0) {
+  LiveProposalCell cell;
+  cell.x = x;
+  cell.y = y;
+  cell.expected = expected;
+  cell.proposed = proposed;
+  cell.map_id = map_id;
+  cell.group = group;
+  return cell;
 }
 
 TEST(LiveProposalTest, ParsesAValidPacket) {
@@ -88,9 +104,9 @@ TEST(LiveProposalTest, RejectsInvalidPackets) {
 
 TEST(LiveProposalTest, ClassifiesReadyConflictAndAlreadyApplied) {
   LiveProposal proposal;
-  proposal.cells = {{0, 0, 1, 2}, {1, 0, 1, 2}, {2, 0, 1, 2}};
+  proposal.cells = {Cell(0, 0, 1, 2), Cell(1, 0, 1, 2), Cell(2, 0, 1, 2)};
   const auto result =
-      ClassifyLiveProposal(proposal, [](int x, int) -> uint16_t {
+      ClassifyLiveProposal(proposal, [](int, int x, int) -> uint16_t {
         return x == 0 ? 1 : x == 1 ? 2 : 7;
       });
   EXPECT_EQ(result.ready, 1);
@@ -256,33 +272,38 @@ TEST(LiveProposalTest, RejectsCellsThatChangeNothingAndOutOfRangeIntegers) {
 // in memory. `apply` mirrors ApplyGuardedCells: it re-checks every cell and
 // writes all or none.
 struct FakeEditor {
-  std::map<std::pair<int, int>, uint16_t> tiles;
+  std::map<std::tuple<int, int, int>, uint16_t> tiles;  // (map, x, y)
   std::vector<LiveProposalFeedbackEntry> history;
+  std::vector<LiveProposalAnnotationDraft> pins;
   int apply_calls = 0;
+  std::vector<size_t> apply_sizes;
   absl::Status apply_error = absl::OkStatus();
   absl::Status write_error = absl::OkStatus();
 
-  uint16_t At(int x, int y) const {
-    auto it = tiles.find({x, y});
+  uint16_t At(int x, int y) const { return At(kMap, x, y); }
+  uint16_t At(int map_id, int x, int y) const {
+    auto it = tiles.find({map_id, x, y});
     return it == tiles.end() ? 0 : it->second;
   }
 
   LiveProposalHooks Hooks() {
     LiveProposalHooks hooks;
-    hooks.read = [this](int, int x, int y) -> absl::StatusOr<uint16_t> {
-      return At(x, y);
+    hooks.read = [this](int map_id, int x, int y) -> absl::StatusOr<uint16_t> {
+      return At(map_id, x, y);
     };
-    hooks.apply = [this](int, const std::vector<GuardedTileCell>& cells)
-        -> absl::StatusOr<int> {
+    hooks.apply =
+        [this](
+            const std::vector<LiveProposalCell>& cells) -> absl::StatusOr<int> {
       ++apply_calls;
+      apply_sizes.push_back(cells.size());
       if (!apply_error.ok())
         return apply_error;
       for (const auto& cell : cells) {
-        if (At(cell.x, cell.y) != cell.expected)
+        if (At(cell.map_id, cell.x, cell.y) != cell.expected)
           return absl::AbortedError("cell changed");
       }
       for (const auto& cell : cells)
-        tiles[{cell.x, cell.y}] = cell.proposed;
+        tiles[{cell.map_id, cell.x, cell.y}] = cell.proposed;
       return static_cast<int>(cells.size());
     };
     hooks.write_feedback = [this](const LiveProposal&,
@@ -292,35 +313,39 @@ struct FakeEditor {
       history.push_back(entry);
       return absl::OkStatus();
     };
+    hooks.pin_annotation = [this](const LiveProposalAnnotationDraft& draft) {
+      pins.push_back(draft);
+      return absl::OkStatus();
+    };
     hooks.rom_path = "/private/test.sfc";
     hooks.at_utc = "2026-11-16T15:00:00Z";
     return hooks;
   }
 
-  void Restore(const std::vector<GuardedTileCell>& cells) {
+  void Restore(const std::vector<LiveProposalCell>& cells) {
     for (const auto& cell : cells)
-      tiles[{cell.x, cell.y}] = cell.expected;
+      tiles[{cell.map_id, cell.x, cell.y}] = cell.expected;
   }
-  void Redo(const std::vector<GuardedTileCell>& cells) {
+  void Redo(const std::vector<LiveProposalCell>& cells) {
     for (const auto& cell : cells)
-      tiles[{cell.x, cell.y}] = cell.proposed;
+      tiles[{cell.map_id, cell.x, cell.y}] = cell.proposed;
   }
 };
 
 LiveProposal ThreeCellProposal() {
   LiveProposal proposal = *Parse(ValidPacket());
-  proposal.cells = {{0, 0, 1, 2}, {1, 0, 1, 2}, {2, 0, 1, 2}};
+  proposal.cells = {Cell(0, 0, 1, 2), Cell(1, 0, 1, 2), Cell(2, 0, 1, 2)};
   return proposal;
 }
 
 TEST(LiveProposalTest, AcceptSkipsACellEditedAfterTheOffer) {
   FakeEditor editor;
-  editor.tiles = {{{0, 0}, 1}, {{1, 0}, 1}, {{2, 0}, 1}};
+  editor.tiles = {{{kMap, 0, 0}, 1}, {{kMap, 1, 0}, 1}, {{kMap, 2, 0}, 1}};
   LiveProposal proposal = ThreeCellProposal();
   // The person paints (1,0) between the offer and Accept; (2,0) already
   // holds the proposed tile.
-  editor.tiles[{1, 0}] = 7;
-  editor.tiles[{2, 0}] = 2;
+  editor.tiles[{kMap, 1, 0}] = 7;
+  editor.tiles[{kMap, 2, 0}] = 2;
   auto applied = AcceptLiveProposalWith(proposal, editor.Hooks());
   ASSERT_TRUE(applied.ok()) << applied.status();
   EXPECT_EQ(*applied, 1);
@@ -334,13 +359,13 @@ TEST(LiveProposalTest, AcceptSkipsACellEditedAfterTheOffer) {
   EXPECT_EQ(editor.history[0].already_applied, 1);
   ASSERT_EQ(editor.history[0].conflicts.size(), 1u);
   EXPECT_EQ(editor.history[0].conflicts[0].found, 7);
-  ASSERT_EQ(proposal.applied_cells.size(), 1u);
-  EXPECT_EQ(proposal.applied_cells[0].x, 0);
+  ASSERT_EQ(proposal.groups[0].applied_cells.size(), 1u);
+  EXPECT_EQ(proposal.groups[0].applied_cells[0].x, 0);
 }
 
 TEST(LiveProposalTest, AcceptWritesNoCellWhenFeedbackFailsAndCanRetry) {
   FakeEditor editor;
-  editor.tiles = {{{0, 0}, 1}, {{1, 0}, 1}, {{2, 0}, 1}};
+  editor.tiles = {{{kMap, 0, 0}, 1}, {{kMap, 1, 0}, 1}, {{kMap, 2, 0}, 1}};
   LiveProposal proposal = ThreeCellProposal();
   editor.write_error = absl::PermissionDeniedError("read-only folder");
   EXPECT_FALSE(AcceptLiveProposalWith(proposal, editor.Hooks()).ok());
@@ -360,12 +385,12 @@ TEST(LiveProposalTest, AcceptWritesNoCellWhenFeedbackFailsAndCanRetry) {
 
 TEST(LiveProposalTest, AcceptThatFailsToWriteCellsStaysPending) {
   FakeEditor editor;
-  editor.tiles = {{{0, 0}, 1}, {{1, 0}, 1}, {{2, 0}, 1}};
+  editor.tiles = {{{kMap, 0, 0}, 1}, {{kMap, 1, 0}, 1}, {{kMap, 2, 0}, 1}};
   LiveProposal proposal = ThreeCellProposal();
   editor.apply_error = absl::FailedPreconditionError("Lyra preview");
   EXPECT_FALSE(AcceptLiveProposalWith(proposal, editor.Hooks()).ok());
   EXPECT_EQ(proposal.decision, LiveProposalDecision::kPending);
-  EXPECT_TRUE(proposal.applied_cells.empty());
+  EXPECT_TRUE(proposal.groups[0].applied_cells.empty());
   ASSERT_EQ(editor.history.size(), 2u);
   EXPECT_EQ(editor.history[0].decision, "accepted");
   EXPECT_EQ(editor.history[1].decision, "accept_failed");
@@ -374,7 +399,7 @@ TEST(LiveProposalTest, AcceptThatFailsToWriteCellsStaysPending) {
 
 TEST(LiveProposalTest, AcceptRefusesWhenEveryCellConflicts) {
   FakeEditor editor;
-  editor.tiles = {{{0, 0}, 5}, {{1, 0}, 5}, {{2, 0}, 5}};
+  editor.tiles = {{{kMap, 0, 0}, 5}, {{kMap, 1, 0}, 5}, {{kMap, 2, 0}, 5}};
   LiveProposal proposal = ThreeCellProposal();
   EXPECT_FALSE(AcceptLiveProposalWith(proposal, editor.Hooks()).ok());
   EXPECT_EQ(proposal.decision, LiveProposalDecision::kPending);
@@ -384,10 +409,10 @@ TEST(LiveProposalTest, AcceptRefusesWhenEveryCellConflicts) {
 
 TEST(LiveProposalTest, UndoReturnsToPendingAndRedoAcceptsAgain) {
   FakeEditor editor;
-  editor.tiles = {{{0, 0}, 1}, {{1, 0}, 1}, {{2, 0}, 7}};
+  editor.tiles = {{{kMap, 0, 0}, 1}, {{kMap, 1, 0}, 1}, {{kMap, 2, 0}, 7}};
   LiveProposal proposal = ThreeCellProposal();
   ASSERT_TRUE(AcceptLiveProposalWith(proposal, editor.Hooks()).ok());
-  const auto written = proposal.applied_cells;
+  const auto written = proposal.groups[0].applied_cells;
   ASSERT_EQ(written.size(), 2u);
 
   // Nothing changed on the map: no sync.
@@ -396,13 +421,13 @@ TEST(LiveProposalTest, UndoReturnsToPendingAndRedoAcceptsAgain) {
   editor.Restore(written);  // Undo
   ASSERT_TRUE(SyncLiveProposalWith(proposal, editor.Hooks()));
   EXPECT_EQ(proposal.decision, LiveProposalDecision::kPending);
-  EXPECT_TRUE(proposal.undone);
+  EXPECT_TRUE(proposal.groups[0].undone);
   EXPECT_EQ(editor.history.back().decision, "undone");
 
   editor.Redo(written);  // Redo
   ASSERT_TRUE(SyncLiveProposalWith(proposal, editor.Hooks()));
   EXPECT_EQ(proposal.decision, LiveProposalDecision::kAccepted);
-  EXPECT_FALSE(proposal.undone);
+  EXPECT_FALSE(proposal.groups[0].undone);
   EXPECT_EQ(editor.history.back().decision, "redone");
   EXPECT_EQ(editor.history.back().cells_applied, 2);
 
@@ -413,7 +438,7 @@ TEST(LiveProposalTest, UndoReturnsToPendingAndRedoAcceptsAgain) {
   ASSERT_TRUE(again.ok()) << again.status();
   EXPECT_EQ(*again, 2);
   EXPECT_EQ(proposal.decision, LiveProposalDecision::kAccepted);
-  EXPECT_FALSE(proposal.undone);
+  EXPECT_FALSE(proposal.groups[0].undone);
   std::vector<std::string> decisions;
   for (const auto& entry : editor.history)
     decisions.push_back(entry.decision);
@@ -423,10 +448,10 @@ TEST(LiveProposalTest, UndoReturnsToPendingAndRedoAcceptsAgain) {
 
 TEST(LiveProposalTest, UndoSyncFollowsTheMapEvenWhenFeedbackFails) {
   FakeEditor editor;
-  editor.tiles = {{{0, 0}, 1}, {{1, 0}, 1}, {{2, 0}, 1}};
+  editor.tiles = {{{kMap, 0, 0}, 1}, {{kMap, 1, 0}, 1}, {{kMap, 2, 0}, 1}};
   LiveProposal proposal = ThreeCellProposal();
   ASSERT_TRUE(AcceptLiveProposalWith(proposal, editor.Hooks()).ok());
-  editor.Restore(proposal.applied_cells);
+  editor.Restore(proposal.groups[0].applied_cells);
   editor.write_error = absl::PermissionDeniedError("disk full");
   ASSERT_TRUE(SyncLiveProposalWith(proposal, editor.Hooks()));
   EXPECT_EQ(proposal.decision, LiveProposalDecision::kPending);
@@ -464,14 +489,14 @@ TEST(LiveProposalTest, RejectAndCommentAddToTheHistory) {
 TEST(LiveProposalTest, DecisionsReachTheFeedbackFileOnDisk) {
   TempDir dir;
   FakeEditor editor;
-  editor.tiles = {{{0, 0}, 1}, {{1, 0}, 1}, {{2, 0}, 1}};
+  editor.tiles = {{{kMap, 0, 0}, 1}, {{kMap, 1, 0}, 1}, {{kMap, 2, 0}, 1}};
   LiveProposal proposal = ThreeCellProposal();
   proposal.packet_path = (dir.path() / "proposal.json").string();
   auto hooks = editor.Hooks();
   hooks.write_feedback = WriteLiveProposalFeedback;
   ASSERT_TRUE(CommentLiveProposalWith(proposal, "ok", hooks).ok());
   ASSERT_TRUE(AcceptLiveProposalWith(proposal, hooks).ok());
-  editor.Restore(proposal.applied_cells);
+  editor.Restore(proposal.groups[0].applied_cells);
   ASSERT_TRUE(SyncLiveProposalWith(proposal, hooks));
   const auto feedback = ReadJson(dir.path() / "feedback-woods-trail.a.json");
   EXPECT_EQ(feedback["status"], "pending");
@@ -755,6 +780,493 @@ TEST(LiveProposalTest, RefusesHugePngHeaderBeforeDecoding) {
   EXPECT_NE(std::string(status.message()).find("60000x60000"),
             std::string::npos)
       << status;
+}
+
+// --- Schema v2: groups, multi-map cells, notes -----------------------------
+
+// Two cell groups (trail on 0x58; pond on 0x58 and 0x59), one notes-only
+// group, and a proposal-wide note.
+json V2Packet() {
+  return {
+      {"schema", "yaze.overworld_live_proposal.v2"},
+      {"id", "dream-stream.p1"},
+      {"author", "Claude"},
+      {"title", "Dream Stream"},
+      {"groups",
+       {{{"id", "trail"},
+         {"label", "Trail"},
+         {"why", "Walkable bank"},
+         {"color", "#FF8800"}},
+        {{"id", "pond"}, {"label", "Pond"}},
+        {{"id", "sprites"}, {"label", "Sprite moves"}}}},
+      {"cells",
+       {{{"map_id", 0x58},
+         {"group", "trail"},
+         {"x", 4},
+         {"y", 4},
+         {"expected", 1},
+         {"proposed", 2}},
+        {{"map_id", 0x58},
+         {"group", "trail"},
+         {"x", 6},
+         {"y", 5},
+         {"expected", 1},
+         {"proposed", 2}},
+        {{"map_id", 0x58},
+         {"group", "pond"},
+         {"x", 20},
+         {"y", 20},
+         {"expected", 1},
+         {"proposed", 3}},
+        // Same x/y on another map is a different cell.
+        {{"map_id", 0x59},
+         {"group", "pond"},
+         {"x", 20},
+         {"y", 20},
+         {"expected", 1},
+         {"proposed", 3}}}},
+      {"notes",
+       {{{"group", "sprites"},
+         {"map_id", 0x58},
+         {"type", "actor"},
+         {"points", {{64, 80}}},
+         {"label", "Octorok"}},
+        {{"group", "sprites"},
+         {"map_id", 0x58},
+         {"type", "path"},
+         {"points", {{64, 80}, {128, 80}}},
+         {"label", "moves east"}},
+        {{"map_id", 0x59}, {"type", "rect"}, {"points", {{0, 0}, {32, 32}}}}}}};
+}
+
+FakeEditor V2Editor() {
+  FakeEditor editor;
+  for (const auto& [map_id, x, y] : std::vector<std::tuple<int, int, int>>{
+           {0x58, 4, 4}, {0x58, 6, 5}, {0x58, 20, 20}, {0x59, 20, 20}}) {
+    editor.tiles[{map_id, x, y}] = 1;
+  }
+  return editor;
+}
+
+TEST(LiveProposalV2Test, ParsesGroupsMultiMapCellsAndNotes) {
+  auto proposal = Parse(V2Packet());
+  ASSERT_TRUE(proposal.ok()) << proposal.status();
+  EXPECT_EQ(proposal->schema_version, 2);
+  ASSERT_EQ(proposal->groups.size(), 3u);
+  EXPECT_EQ(proposal->groups[0].id, "trail");
+  EXPECT_EQ(proposal->groups[0].why, "Walkable bank");
+  EXPECT_EQ(proposal->groups[0].color_rgba, 0xFF8800FFu);
+  EXPECT_EQ(proposal->groups[1].label, "Pond");
+  ASSERT_EQ(proposal->cells.size(), 4u);
+  EXPECT_EQ(proposal->cells[3].map_id, 0x59);
+  EXPECT_EQ(proposal->cells[3].group, 1);
+  EXPECT_EQ(proposal->map_id, 0x58);  // first cell's map without a top-level
+  EXPECT_EQ(LiveProposalMaps(*proposal), (std::vector<int>{0x58, 0x59}));
+  EXPECT_EQ(LiveProposalGroupCellCount(*proposal, 0), 2);
+  EXPECT_EQ(LiveProposalGroupCellCount(*proposal, 2), 0);
+  ASSERT_EQ(proposal->notes.size(), 3u);
+  EXPECT_EQ(proposal->notes[0].type, ProposalShapeType::kActor);
+  EXPECT_EQ(proposal->notes[0].group, 2);
+  EXPECT_EQ(proposal->notes[1].points.size(), 2u);
+  EXPECT_EQ(proposal->notes[2].group, -1);
+  EXPECT_EQ(proposal->notes[2].map_id, 0x59);
+  const auto bounds = LiveProposalGroupBounds(*proposal, 0, 0x58);
+  ASSERT_TRUE(bounds.has_value());
+  EXPECT_EQ(bounds->x0, 4);
+  EXPECT_EQ(bounds->y0, 4);
+  EXPECT_EQ(bounds->x1, 6);
+  EXPECT_EQ(bounds->y1, 5);
+  EXPECT_FALSE(LiveProposalGroupBounds(*proposal, 0, 0x59).has_value());
+}
+
+TEST(LiveProposalV2Test, RejectsInvalidV2Packets) {
+  const auto rejects = [](const std::function<void(json&)>& edit) {
+    json packet = V2Packet();
+    edit(packet);
+    return !Parse(packet).ok();
+  };
+  EXPECT_FALSE(rejects([](json&) {}));
+  EXPECT_TRUE(rejects([](json& p) { p["cells"][0]["group"] = "nope"; }));
+  EXPECT_TRUE(rejects([](json& p) { p["cells"][0].erase("group"); }));
+  EXPECT_TRUE(rejects([](json& p) { p["cells"][0].erase("map_id"); }));
+  EXPECT_TRUE(rejects([](json& p) { p["cells"][0]["map_id"] = 0xA0; }));
+  EXPECT_TRUE(rejects([](json& p) { p["groups"][1]["id"] = "trail"; }));
+  EXPECT_TRUE(rejects([](json& p) { p["groups"][0]["id"] = "../x"; }));
+  EXPECT_TRUE(rejects([](json& p) { p["groups"][0]["color"] = "orange"; }));
+  EXPECT_TRUE(rejects([](json& p) { p["groups"] = json::array(); }));
+  EXPECT_TRUE(rejects([](json& p) { p["cells"][3]["map_id"] = 0x58; }));
+  // One group is one undo step, so it stays in one world.
+  EXPECT_TRUE(rejects([](json& p) { p["cells"][3]["map_id"] = 0x19; }));
+  EXPECT_TRUE(rejects([](json& p) { p["notes"][0]["type"] = "arrow"; }));
+  EXPECT_TRUE(rejects([](json& p) { p["notes"][0]["group"] = "nope"; }));
+  // An actor is one spot, or a move [from, to]; three points is neither.
+  EXPECT_FALSE(
+      rejects([](json& p) { p["notes"][0]["points"] = {{1, 2}, {3, 4}}; }));
+  EXPECT_TRUE(rejects(
+      [](json& p) { p["notes"][0]["points"] = {{1, 2}, {3, 4}, {5, 6}}; }));
+  EXPECT_TRUE(rejects([](json& p) { p["notes"][1]["points"] = {{1, 2}}; }));
+  EXPECT_TRUE(rejects([](json& p) { p["notes"][2]["points"] = {{1, 2}}; }));
+  EXPECT_TRUE(rejects([](json& p) { p["notes"][0]["points"] = {{1024, 0}}; }));
+  EXPECT_TRUE(rejects([](json& p) { p["notes"][0]["points"] = {{1}}; }));
+  EXPECT_TRUE(rejects([](json& p) {
+    p["cells"] = json::array();
+    for (int i = 0; i <= kLiveProposalMaxCells; ++i) {
+      p["cells"].push_back({{"map_id", 0x40 + i / 1024},
+                            {"group", "trail"},
+                            {"x", i % 32},
+                            {"y", i / 32 % 32},
+                            {"expected", 0},
+                            {"proposed", 1}});
+    }
+  }));
+  // Exactly the cap parses: four full maps.
+  json full = V2Packet();
+  full["cells"] = json::array();
+  for (int i = 0; i < kLiveProposalMaxCells; ++i) {
+    full["cells"].push_back({{"map_id", 0x40 + i / 1024},
+                             {"group", "trail"},
+                             {"x", i % 32},
+                             {"y", i / 32 % 32},
+                             {"expected", 0},
+                             {"proposed", 1}});
+  }
+  auto parsed = Parse(full);
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  EXPECT_EQ(parsed->cells.size(), static_cast<size_t>(kLiveProposalMaxCells));
+
+  // v1 refuses v2 fields instead of ignoring them.
+  json v1 = ValidPacket();
+  v1["groups"] = V2Packet()["groups"];
+  EXPECT_FALSE(Parse(v1).ok());
+  json v1_notes = ValidPacket();
+  v1_notes["notes"] = json::array();
+  EXPECT_FALSE(Parse(v1_notes).ok());
+}
+
+TEST(LiveProposalV2Test, V1PacketHasOneImplicitGroupAndV1ShapedFeedback) {
+  LiveProposal proposal = *Parse(ValidPacket());
+  ASSERT_EQ(proposal.groups.size(), 1u);
+  EXPECT_EQ(proposal.groups[0].id, kLiveProposalImplicitGroup);
+  EXPECT_EQ(proposal.groups[0].label, "Woods trail A");
+  for (const auto& cell : proposal.cells) {
+    EXPECT_EQ(cell.map_id, 0x28);
+    EXPECT_EQ(cell.group, 0);
+  }
+  FakeEditor editor;
+  editor.tiles = {{{kMap, 0, 0}, 1}, {{kMap, 31, 31}, 0x10}};
+  ASSERT_TRUE(AcceptLiveProposalWith(proposal, editor.Hooks()).ok());
+  ASSERT_EQ(editor.history.size(), 1u);
+  EXPECT_TRUE(editor.history[0].group.empty());
+  auto text = BuildLiveProposalFeedback(proposal, editor.history[0], "");
+  ASSERT_TRUE(text.ok()) << text.status();
+  const auto feedback = json::parse(*text);
+  EXPECT_FALSE(feedback.contains("groups"));
+  EXPECT_FALSE(feedback.contains("maps"));
+  EXPECT_FALSE(feedback["history"][0].contains("group"));
+  EXPECT_EQ(feedback["history"][0]["cells_total"], 2);
+}
+
+TEST(LiveProposalV2Test, AcceptWritesOneGroupAcrossMapsInOneStep) {
+  FakeEditor editor = V2Editor();
+  LiveProposal proposal = *Parse(V2Packet());
+  auto applied = AcceptLiveProposalWith(proposal, editor.Hooks(), 1);
+  ASSERT_TRUE(applied.ok()) << applied.status();
+  EXPECT_EQ(*applied, 2);
+  // Both pond cells, on two maps, went through one apply (one undo step).
+  EXPECT_EQ(editor.apply_calls, 1);
+  EXPECT_EQ(editor.apply_sizes, (std::vector<size_t>{2}));
+  EXPECT_EQ(editor.At(0x58, 20, 20), 3);
+  EXPECT_EQ(editor.At(0x59, 20, 20), 3);
+  EXPECT_EQ(editor.At(0x58, 4, 4), 1);  // trail untouched
+  EXPECT_EQ(proposal.groups[1].decision, LiveProposalDecision::kAccepted);
+  EXPECT_EQ(proposal.groups[0].decision, LiveProposalDecision::kPending);
+  EXPECT_EQ(proposal.decision, LiveProposalDecision::kPending);
+  ASSERT_EQ(editor.history.size(), 1u);
+  EXPECT_EQ(editor.history[0].group, "pond");
+  EXPECT_NE(proposal.last_result.find("Pond: Accepted"), std::string::npos)
+      << proposal.last_result;
+
+  // A group is decided once; a notes-only group never takes a decision.
+  EXPECT_FALSE(AcceptLiveProposalWith(proposal, editor.Hooks(), 1).ok());
+  EXPECT_FALSE(AcceptLiveProposalWith(proposal, editor.Hooks(), 2).ok());
+  EXPECT_FALSE(AcceptLiveProposalWith(proposal, editor.Hooks(), 3).ok());
+
+  ASSERT_TRUE(
+      RejectLiveProposalWith(proposal, "keep the bank", editor.Hooks(), 0)
+          .ok());
+  EXPECT_EQ(editor.history.back().group, "trail");
+  // Every cell group is decided; one was accepted.
+  EXPECT_EQ(proposal.decision, LiveProposalDecision::kAccepted);
+  EXPECT_EQ(editor.apply_calls, 1);
+}
+
+TEST(LiveProposalV2Test, ParsesRequiresAndRejectsBadEntries) {
+  json packet = V2Packet();
+  packet["requires"] = {{{"kind", "tile16_define"},
+                         {"ids", {"0xF2B", "0xf5c", 0xFF9}},
+                         {"defs", "defs.json"}}};
+  auto parsed = Parse(packet);
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  ASSERT_EQ(parsed->prerequisites.size(), 1u);
+  EXPECT_EQ(parsed->prerequisites[0].tile16_ids,
+            (std::vector<int>{0xF2B, 0xF5C, 0xFF9}));
+  EXPECT_EQ(parsed->prerequisites[0].defs, "defs.json");
+
+  const auto rejects = [](const std::function<void(json&)>& edit) {
+    json p = V2Packet();
+    p["requires"] = {{{"kind", "tile16_define"}, {"ids", {"0xF2B"}}}};
+    edit(p);
+    return !Parse(p).ok();
+  };
+  EXPECT_FALSE(rejects([](json&) {}));
+  EXPECT_TRUE(rejects([](json& p) { p["requires"][0]["kind"] = "sprite"; }));
+  EXPECT_TRUE(
+      rejects([](json& p) { p["requires"][0]["ids"] = json::array(); }));
+  EXPECT_TRUE(rejects([](json& p) { p["requires"][0]["ids"] = {"F2B"}; }));
+  EXPECT_TRUE(rejects([](json& p) { p["requires"][0]["ids"] = {"0xZZ"}; }));
+  EXPECT_TRUE(rejects([](json& p) { p["requires"][0]["ids"] = {0x1000}; }));
+  EXPECT_TRUE(rejects([](json& p) { p["requires"][0]["ids"] = {-1}; }));
+  EXPECT_TRUE(rejects([](json& p) { p["requires"] = "defs.json"; }));
+  json v1 = ValidPacket();
+  v1["requires"] = packet["requires"];
+  EXPECT_FALSE(Parse(v1).ok());
+}
+
+TEST(LiveProposalV2Test, AcceptRefusesWhileARequiredTile16IsBlank) {
+  FakeEditor editor = V2Editor();
+  json packet = V2Packet();
+  packet["requires"] = {{{"kind", "tile16_define"},
+                         {"ids", {"0xF2B", "0xF5C"}},
+                         {"defs", "defs.json"}}};
+  LiveProposal proposal = *Parse(packet);
+  std::set<int> defined = {0xF2B};
+  LiveProposalHooks hooks = editor.Hooks();
+  hooks.tile16_defined = [&defined](int id) -> absl::StatusOr<bool> {
+    return defined.count(id) > 0;
+  };
+
+  auto refused = AcceptLiveProposalWith(proposal, hooks, 0);
+  ASSERT_FALSE(refused.ok());
+  EXPECT_EQ(refused.status().code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(refused.status().message().find(
+                "Missing prerequisite tile16 defs: 0xF5C"),
+            std::string::npos)
+      << refused.status();
+  EXPECT_NE(refused.status().message().find("defs.json"), std::string::npos);
+  // Nothing written; the group stays pending; the agent hears why.
+  EXPECT_EQ(editor.apply_calls, 0);
+  EXPECT_EQ(editor.At(0x58, 4, 4), 1);
+  EXPECT_EQ(proposal.groups[0].decision, LiveProposalDecision::kPending);
+  ASSERT_EQ(editor.history.size(), 1u);
+  EXPECT_EQ(editor.history[0].decision, "accept_failed");
+  EXPECT_NE(proposal.last_result.find("0xF5C"), std::string::npos);
+
+  // An editor that cannot check definitions refuses too.
+  LiveProposalHooks blind = editor.Hooks();
+  EXPECT_FALSE(AcceptLiveProposalWith(proposal, blind, 0).ok());
+  EXPECT_EQ(editor.apply_calls, 0);
+
+  // Once every required Tile16 is defined, Accept goes through.
+  defined.insert(0xF5C);
+  auto applied = AcceptLiveProposalWith(proposal, hooks, 0);
+  ASSERT_TRUE(applied.ok()) << applied.status();
+  EXPECT_EQ(*applied, 2);
+  EXPECT_EQ(editor.At(0x58, 4, 4), 2);
+
+  // Without requires the hook is never needed.
+  FakeEditor plain = V2Editor();
+  LiveProposal no_requires = *Parse(V2Packet());
+  EXPECT_TRUE(AcceptLiveProposalWith(no_requires, plain.Hooks(), 0).ok());
+}
+
+TEST(LiveProposalV2Test, NotesAreNeverApplied) {
+  FakeEditor editor = V2Editor();
+  LiveProposal proposal = *Parse(V2Packet());
+  ASSERT_TRUE(AcceptLiveProposalWith(proposal, editor.Hooks(), 0).ok());
+  ASSERT_TRUE(AcceptLiveProposalWith(proposal, editor.Hooks(), 1).ok());
+  // Only the four cells were written; the note points (e.g. 64,80 ->
+  // cell 4,5) are untouched and no apply carried more than the cells.
+  EXPECT_EQ(editor.apply_sizes, (std::vector<size_t>{2, 2}));
+  EXPECT_EQ(editor.tiles.size(), 4u);
+}
+
+TEST(LiveProposalV2Test, UndoAndRedoSyncPerGroup) {
+  FakeEditor editor = V2Editor();
+  LiveProposal proposal = *Parse(V2Packet());
+  ASSERT_TRUE(AcceptLiveProposalWith(proposal, editor.Hooks(), 0).ok());
+  ASSERT_TRUE(AcceptLiveProposalWith(proposal, editor.Hooks(), 1).ok());
+  editor.Restore(proposal.groups[1].applied_cells);  // Undo the pond step
+  ASSERT_TRUE(SyncLiveProposalWith(proposal, editor.Hooks()));
+  EXPECT_EQ(proposal.groups[0].decision, LiveProposalDecision::kAccepted);
+  EXPECT_EQ(proposal.groups[1].decision, LiveProposalDecision::kPending);
+  EXPECT_TRUE(proposal.groups[1].undone);
+  EXPECT_EQ(editor.history.back().decision, "undone");
+  EXPECT_EQ(editor.history.back().group, "pond");
+  editor.Redo(proposal.groups[1].applied_cells);
+  ASSERT_TRUE(SyncLiveProposalWith(proposal, editor.Hooks()));
+  EXPECT_EQ(proposal.groups[1].decision, LiveProposalDecision::kAccepted);
+  EXPECT_EQ(proposal.decision, LiveProposalDecision::kAccepted);
+}
+
+TEST(LiveProposalV2Test, CommentCarriesAnAnnotationDraftAndChangesNothing) {
+  FakeEditor editor = V2Editor();
+  LiveProposal proposal = *Parse(V2Packet());
+  const auto before = editor.tiles;
+  ASSERT_TRUE(
+      CommentLiveProposalWith(proposal, "widen the trail", editor.Hooks(), 0)
+          .ok());
+  ASSERT_EQ(editor.history.size(), 1u);
+  // A copy: later comments grow `history` and would invalidate a reference.
+  const LiveProposalFeedbackEntry group_entry = editor.history[0];
+  EXPECT_EQ(group_entry.decision, "commented");
+  EXPECT_EQ(group_entry.group, "trail");
+  EXPECT_FALSE(group_entry.cell.has_value());
+  ASSERT_TRUE(group_entry.annotation.has_value());
+  EXPECT_EQ(group_entry.annotation->target, "map:0x58");
+  EXPECT_EQ(group_entry.annotation->link, "proposal:dream-stream.p1#trail");
+  // Group bounds (4,4)-(6,5) in map pixels, inclusive of the last cell.
+  EXPECT_EQ(group_entry.annotation->x0, 64);
+  EXPECT_EQ(group_entry.annotation->y0, 64);
+  EXPECT_EQ(group_entry.annotation->x1, 112);
+  EXPECT_EQ(group_entry.annotation->y1, 96);
+  EXPECT_EQ(group_entry.annotation->note, "widen the trail");
+
+  // A comment on one cell of the pond, on the second map.
+  ASSERT_TRUE(CommentLiveProposalWith(proposal, "deeper here", editor.Hooks(),
+                                      1, LiveProposalCellRef{0x59, 20, 20})
+                  .ok());
+  const auto& cell_entry = editor.history.back();
+  ASSERT_TRUE(cell_entry.cell.has_value());
+  EXPECT_EQ(cell_entry.cell->map_id, 0x59);
+  EXPECT_EQ(cell_entry.annotation->target, "map:0x59");
+  EXPECT_EQ(cell_entry.annotation->x0, 320);
+  EXPECT_EQ(cell_entry.annotation->x1, 336);
+
+  // A cell outside the group is refused; a notes-only group frames its notes.
+  EXPECT_FALSE(CommentLiveProposalWith(proposal, "x", editor.Hooks(), 0,
+                                       LiveProposalCellRef{0x59, 20, 20})
+                   .ok());
+  ASSERT_TRUE(
+      CommentLiveProposalWith(proposal, "move less", editor.Hooks(), 2).ok());
+  EXPECT_EQ(editor.history.back().annotation->target, "map:0x58");
+  EXPECT_EQ(editor.history.back().annotation->x0, 64);
+  EXPECT_EQ(editor.history.back().annotation->x1, 128);
+
+  // The pin hook got every draft; no tile changed and nothing was applied.
+  EXPECT_EQ(editor.pins.size(), 3u);
+  EXPECT_EQ(editor.apply_calls, 0);
+  EXPECT_EQ(editor.tiles, before);
+  EXPECT_EQ(proposal.decision, LiveProposalDecision::kPending);
+
+  auto text = BuildLiveProposalFeedback(proposal, group_entry, "");
+  ASSERT_TRUE(text.ok()) << text.status();
+  const auto item = json::parse(*text)["history"][0];
+  EXPECT_EQ(item["group"], "trail");
+  EXPECT_EQ(item["annotation"]["target"], "map:0x58");
+  EXPECT_EQ(item["annotation"]["shapes"][0]["type"], "rect");
+  EXPECT_EQ(item["cells_total"], 2);
+}
+
+TEST(LiveProposalV2Test, AdjustmentsRecordChangesNearAnAcceptedGroup) {
+  FakeEditor editor = V2Editor();
+  LiveProposal proposal = *Parse(V2Packet());
+  auto hooks = editor.Hooks();
+  // Not accepted yet: nothing to compare against.
+  EXPECT_FALSE(
+      RecordLiveProposalAdjustmentsWith(proposal, 0, hooks, "done_adjusting")
+          .ok());
+  ASSERT_TRUE(AcceptLiveProposalWith(proposal, hooks, 0).ok());
+  // Bounds (4,4)-(6,5) plus one cell: x 3..7, y 3..6.
+  EXPECT_EQ(proposal.groups[0].adjust_baseline.size(), 5u * 4u);
+
+  // Nothing changed: Save writes nothing, Done adjusting writes an empty entry.
+  EXPECT_EQ(*RecordLiveProposalAdjustmentsWith(proposal, 0, hooks, "save"), -1);
+  EXPECT_EQ(
+      *RecordLiveProposalAdjustmentsWith(proposal, 0, hooks, "done_adjusting"),
+      0);
+  EXPECT_EQ(editor.history.back().decision, "adjusted");
+  EXPECT_TRUE(editor.history.back().adjusted.empty());
+
+  // scawful nudges one accepted cell and paints a neighbour; a far cell
+  // and the other map are outside the margin.
+  editor.tiles[{0x58, 4, 4}] = 9;
+  editor.tiles[{0x58, 7, 6}] = 5;
+  editor.tiles[{0x58, 8, 6}] = 5;
+  editor.tiles[{0x59, 4, 4}] = 5;
+  auto count =
+      RecordLiveProposalAdjustmentsWith(proposal, 0, hooks, "done_adjusting");
+  ASSERT_TRUE(count.ok()) << count.status();
+  EXPECT_EQ(*count, 2);
+  const auto& entry = editor.history.back();
+  EXPECT_EQ(entry.group, "trail");
+  EXPECT_EQ(entry.adjusted_trigger, "done_adjusting");
+  ASSERT_EQ(entry.adjusted.size(), 2u);
+  EXPECT_EQ(entry.adjusted[0].x, 4);
+  EXPECT_EQ(entry.adjusted[0].before, 2);
+  EXPECT_EQ(entry.adjusted[0].after, 9);
+  EXPECT_TRUE(entry.adjusted[0].in_proposal);
+  EXPECT_EQ(entry.adjusted[0].proposed, 2);
+  EXPECT_EQ(entry.adjusted[1].x, 7);
+  EXPECT_EQ(entry.adjusted[1].before, 0);
+  EXPECT_EQ(entry.adjusted[1].after, 5);
+  EXPECT_FALSE(entry.adjusted[1].in_proposal);
+
+  // Save with the same state adds nothing; a new change is recorded once.
+  const size_t entries = editor.history.size();
+  EXPECT_EQ(*RecordLiveProposalAdjustmentsWith(proposal, 0, hooks, "save"), -1);
+  EXPECT_EQ(editor.history.size(), entries);
+  editor.tiles[{0x58, 3, 3}] = 6;
+  EXPECT_EQ(*RecordLiveProposalAdjustmentsWith(proposal, 0, hooks, "save"), 3);
+  EXPECT_EQ(editor.history.back().adjusted_trigger, "save");
+  EXPECT_EQ(*RecordLiveProposalAdjustmentsWith(proposal, 0, hooks, "save"), -1);
+
+  auto text = BuildLiveProposalFeedback(proposal, editor.history.back(), "");
+  ASSERT_TRUE(text.ok()) << text.status();
+  const auto item = json::parse(*text)["history"][0];
+  EXPECT_EQ(item["decision"], "adjusted");
+  EXPECT_EQ(item["trigger"], "save");
+  ASSERT_EQ(item["adjusted"].size(), 3u);
+  EXPECT_EQ(item["adjusted"][0]["before"], 0);
+  EXPECT_EQ(item["adjusted"][0]["after"], 6);
+  EXPECT_FALSE(item["adjusted"][0].contains("proposed"));
+  // An undo drops the baseline, so adjustments need a fresh Accept.
+  editor.Restore(proposal.groups[0].applied_cells);
+  editor.tiles[{0x58, 4, 4}] = 1;
+  ASSERT_TRUE(SyncLiveProposalWith(proposal, hooks));
+  EXPECT_FALSE(
+      RecordLiveProposalAdjustmentsWith(proposal, 0, hooks, "save").ok());
+}
+
+TEST(LiveProposalV2Test, ReofferResetsEveryGroup) {
+  FakeEditor editor = V2Editor();
+  LiveProposalInbox inbox;
+  inbox.Offer(*Parse(V2Packet()));
+  LiveProposal* offered = inbox.Find("dream-stream.p1");
+  ASSERT_NE(offered, nullptr);
+  ASSERT_TRUE(AcceptLiveProposalWith(*offered, editor.Hooks(), 0).ok());
+  LiveProposal again = *offered;  // a stale copy still marked accepted
+  inbox.Offer(again);
+  offered = inbox.Find("dream-stream.p1");
+  EXPECT_EQ(offered->groups[0].decision, LiveProposalDecision::kPending);
+  EXPECT_TRUE(offered->groups[0].applied_cells.empty());
+  EXPECT_TRUE(offered->groups[0].adjust_baseline.empty());
+  EXPECT_EQ(inbox.selected_group(), 0);
+}
+
+TEST(LiveProposalV2Test, ClassifyCountsOneGroupButKeepsEveryState) {
+  FakeEditor editor = V2Editor();
+  editor.tiles[{0x59, 20, 20}] = 7;  // conflict in the pond
+  LiveProposal proposal = *Parse(V2Packet());
+  auto pond = ClassifyLiveProposalWith(proposal, editor.Hooks(), 1);
+  ASSERT_TRUE(pond.ok());
+  EXPECT_EQ(pond->ready, 1);
+  EXPECT_EQ(pond->conflicts, 1);
+  ASSERT_EQ(pond->conflict_cells.size(), 1u);
+  EXPECT_EQ(pond->conflict_cells[0].map_id, 0x59);
+  EXPECT_EQ(pond->states.size(), 4u);
+  auto all = ClassifyLiveProposalWith(proposal, editor.Hooks());
+  ASSERT_TRUE(all.ok());
+  EXPECT_EQ(all->ready, 3);
 }
 
 TEST(LiveProposalTest, CountLabelUsesSingularOnlyForOne) {
