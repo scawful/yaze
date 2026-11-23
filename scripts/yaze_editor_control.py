@@ -16,7 +16,13 @@ Example:
 proposal-offer reads the live map (unsaved edits included) for each draft cell,
 writes <out-dir>/<id>/proposal.json with those values as `expected`, and offers
 it to the running editor. The draft is {id, title, author, why, map_id,
-cells: [{x, y, proposed}], attachments: [{path, caption}]}. Up to 4 optional
+cells: [{x, y, proposed}], attachments: [{path, caption}]}. A draft with
+`groups` or `notes` becomes a v2 packet: groups: [{id, label, color, why}],
+each cell names its `group` and may give its own `map_id` (up to 4096 cells
+over several maps, one live read per map), and notes: [{group, map_id,
+type: marker|path|actor|rect, points: [[x, y], ...], label}] in map pixels are
+drawn on the canvas but never applied (an actor point is the sprite's
+top-left). The person accepts, rejects or comments on each group. Up to 4 optional
 PNG attachments (mockups, before/after renders) are copied into
 <out-dir>/<id>/attachments/ and shown next to the proposal; a relative path is
 read from the draft's folder. Nothing is written to the map until the person at
@@ -47,6 +53,12 @@ import urllib.request
 
 PROTOCOL = "yaze-editor-control/v1"
 PROPOSAL_SCHEMA = "yaze.overworld_live_proposal.v1"
+PROPOSAL_SCHEMA_V2 = "yaze.overworld_live_proposal.v2"
+MAX_CELLS_V1 = 1024
+MAX_CELLS_V2 = 4096
+MAX_GROUPS = 64
+MAX_NOTES = 256
+NOTE_TYPES = {"marker": 1, "actor": 1, "rect": 2, "path": None}
 PROPOSAL_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 MAX_ATTACHMENTS = 4
 MAX_ATTACHMENT_BYTES = 8 << 20
@@ -101,23 +113,80 @@ def proposal_draft(path):
     for field in ("author", "why"):
         if not isinstance(draft.get(field, ""), str):
             raise ValueError(f"Draft {field} must be a string")
-    if type(draft.get("map_id")) is not int or draft["map_id"] < 0:
-        raise ValueError("Draft map_id must be a nonnegative integer")
+    v2 = "groups" in draft or "notes" in draft
+    draft["_v2"] = v2
+    if "map_id" in draft or not v2:
+        if type(draft.get("map_id")) is not int or draft["map_id"] < 0:
+            raise ValueError("Draft map_id must be a nonnegative integer")
+    groups = draft.get("groups", [])
+    if v2:
+        if not isinstance(groups, list) or not 1 <= len(groups) <= MAX_GROUPS:
+            raise ValueError(f"Draft groups must be a list of 1-{MAX_GROUPS} objects")
+        for group in groups:
+            if (not isinstance(group, dict) or not isinstance(group.get("id"), str)
+                    or not PROPOSAL_ID.fullmatch(group["id"])):
+                raise ValueError("Each group needs an id of [A-Za-z0-9._-]")
+            for field in ("label", "color", "why"):
+                if not isinstance(group.get(field, ""), str):
+                    raise ValueError(f"Group {group['id']} {field} must be a string")
+        names = [group["id"] for group in groups]
+        if len(set(names)) != len(names):
+            raise ValueError("Draft repeats a group id")
+    group_ids = {group["id"] for group in groups}
+    limit = MAX_CELLS_V2 if v2 else MAX_CELLS_V1
     cells = draft.get("cells")
-    if not isinstance(cells, list) or not 1 <= len(cells) <= 1024:
-        raise ValueError("Draft needs 1-1024 cells")
+    if not isinstance(cells, list) or not 1 <= len(cells) <= limit:
+        raise ValueError(f"Draft needs 1-{limit} cells")
     seen = set()
     for cell in cells:
         if not isinstance(cell, dict) or any(
                 type(cell.get(key)) is not int for key in ("x", "y", "proposed")):
             raise ValueError("Each draft cell needs integer x, y and proposed")
+        map_id = cell.get("map_id", draft.get("map_id")) if v2 else draft["map_id"]
+        if type(map_id) is not int or map_id < 0:
+            raise ValueError(f"Cell ({cell['x']},{cell['y']}) needs a map_id")
+        cell["map_id"] = map_id
+        where = f"({cell['x']},{cell['y']}) on map 0x{map_id:02X}"
         if not (0 <= cell["x"] < 32 and 0 <= cell["y"] < 32):
-            raise ValueError(f"Cell ({cell['x']},{cell['y']}) is outside the 32x32 map")
+            raise ValueError(f"Cell {where} is outside the 32x32 map")
         if not 0 <= cell["proposed"] <= 0xFFFF:
-            raise ValueError(f"Cell ({cell['x']},{cell['y']}) proposed is not a Tile16 ID")
-        if (cell["x"], cell["y"]) in seen:
-            raise ValueError(f"Draft repeats cell ({cell['x']},{cell['y']})")
-        seen.add((cell["x"], cell["y"]))
+            raise ValueError(f"Cell {where} proposed is not a Tile16 ID")
+        if v2 and cell.get("group") not in group_ids:
+            raise ValueError(f"Cell {where} needs a group from the draft groups")
+        if (map_id, cell["x"], cell["y"]) in seen:
+            raise ValueError(f"Draft repeats cell {where}")
+        seen.add((map_id, cell["x"], cell["y"]))
+    notes = draft.get("notes", [])
+    if not isinstance(notes, list) or len(notes) > MAX_NOTES:
+        raise ValueError(f"Draft notes must be a list of at most {MAX_NOTES}")
+    for note in notes:
+        if not isinstance(note, dict) or note.get("type") not in NOTE_TYPES:
+            raise ValueError("Each note needs a type: marker, path, actor or rect")
+        if "group" in note and note["group"] not in group_ids:
+            raise ValueError(f"Note names unknown group {note['group']!r}")
+        points = note.get("points")
+        if (not isinstance(points, list) or any(
+                not isinstance(p, list) or len(p) != 2 or
+                any(type(v) is not int for v in p) for p in points)):
+            raise ValueError("Note points must be [x, y] integer pairs in map pixels")
+        want = NOTE_TYPES[note["type"]]
+        # An actor is one spot, or a move [from, to].
+        allowed = ((1, 2) if note["type"] == "actor" else
+                   (want,) if want is not None else None)
+        if (allowed is not None and len(points) not in allowed) or (
+                allowed is None and len(points) < 2):
+            raise ValueError(f"A {note['type']} note has the wrong number of points")
+    requires = draft.get("requires", [])
+    if not isinstance(requires, list):
+        raise ValueError("Draft requires must be a list")
+    for item in requires:
+        if not isinstance(item, dict) or item.get("kind") != "tile16_define":
+            raise ValueError("Each requires entry needs kind tile16_define")
+        ids = item.get("ids")
+        if not isinstance(ids, list) or not ids or any(
+                not (type(v) is int or (isinstance(v, str) and v[:2].lower() == "0x"))
+                for v in ids):
+            raise ValueError("requires ids must be integers or 0x hex strings")
     attachments = draft.get("attachments", [])
     if not isinstance(attachments, list) or len(attachments) > MAX_ATTACHMENTS:
         raise ValueError(f"Draft attachments must be a list of at most {MAX_ATTACHMENTS}")
@@ -184,44 +253,85 @@ def copy_attachments(draft, folder):
     return entries
 
 
-def proposal_packet(draft, read):
-    """Packet + expected identity from one overworld.cells.read response.
+def draft_maps(draft):
+    """Map IDs in first-seen order."""
+    return list(dict.fromkeys(cell["map_id"] for cell in draft["cells"]))
 
-    Cells whose live tile already equals `proposed` are dropped: accepting them
-    would change nothing. Returns (packet, expected, unchanged_cells).
+
+def proposal_packet(draft, reads):
+    """Packet + expected identity from overworld.cells.read responses.
+
+    `reads` holds one response per map (a single response is accepted for a
+    one-map draft). Every read must report the same editor identity. Cells
+    whose live tile already equals `proposed` are dropped: accepting them would
+    change nothing. Returns (packet, expected, unchanged_cells).
     """
-    if read.get("status") != "ok" or read.get("map_id") != draft["map_id"]:
-        raise RuntimeError("Live map read failed: " + str(read.get("error", read)))
-    live = {(cell["x"], cell["y"]): cell["tile16"] for cell in read["cells"]}
+    if isinstance(reads, dict):
+        reads = [reads]
+    live, identity = {}, None
+    for read in reads:
+        if read.get("status") != "ok":
+            raise RuntimeError("Live map read failed: " + str(read.get("error", read)))
+        state = read.get("state") or {}
+        expected = {key: state.get(key) for key in
+                    ("pid", "session_id", "project_path", "rom_path", "rom_sha256")}
+        if any(value is None for value in expected.values()):
+            raise RuntimeError("Editor has no loaded project ROM identity")
+        if identity is not None and expected != identity:
+            raise RuntimeError("Editor identity changed between map reads")
+        identity = expected
+        for cell in read["cells"]:
+            live[(read.get("map_id"), cell["x"], cell["y"])] = cell["tile16"]
+    v2 = draft.get("_v2", False)
     cells, unchanged = [], []
     for cell in draft["cells"]:
-        key = (cell["x"], cell["y"])
+        map_id = cell.get("map_id", draft.get("map_id"))
+        key = (map_id, cell["x"], cell["y"])
         if key not in live:
             raise RuntimeError(f"Live map read did not return cell {key}")
         if live[key] == cell["proposed"]:
-            unchanged.append({"x": key[0], "y": key[1]})
+            unchanged.append({"map_id": map_id, "x": key[1], "y": key[2]} if v2
+                             else {"x": key[1], "y": key[2]})
             continue
-        cells.append({"x": key[0], "y": key[1], "expected": live[key],
-                      "proposed": cell["proposed"]})
+        entry = {"x": key[1], "y": key[2], "expected": live[key],
+                 "proposed": cell["proposed"]}
+        if v2:
+            entry = {"map_id": map_id, "group": cell["group"], **entry}
+        cells.append(entry)
     if not cells:
         raise RuntimeError("Every draft cell already holds its proposed tile")
-    packet = {"schema": PROPOSAL_SCHEMA, "id": draft["id"], "title": draft["title"],
-              "author": draft.get("author", ""), "why": draft.get("why", ""),
-              "map_id": draft["map_id"], "cells": cells}
-    state = read.get("state") or {}
-    expected = {key: state.get(key) for key in
-                ("pid", "session_id", "project_path", "rom_path", "rom_sha256")}
-    if any(value is None for value in expected.values()):
-        raise RuntimeError("Editor has no loaded project ROM identity")
-    return packet, expected, unchanged
+    packet = {"schema": PROPOSAL_SCHEMA_V2 if v2 else PROPOSAL_SCHEMA,
+              "id": draft["id"], "title": draft["title"],
+              "author": draft.get("author", ""), "why": draft.get("why", "")}
+    if "map_id" in draft:
+        packet["map_id"] = draft["map_id"]
+    if v2:
+        packet["groups"] = [{key: group[key] for key in ("id", "label", "color", "why")
+                             if key in group} for group in draft["groups"]]
+    packet["cells"] = cells
+    if v2 and draft.get("notes"):
+        packet["notes"] = [{key: note[key] for key in
+                            ("group", "map_id", "type", "points", "label")
+                            if key in note} for note in draft["notes"]]
+    if v2 and draft.get("requires"):
+        # Tile16 IDs that must be defined before Accept; yaze checks them.
+        packet["requires"] = [{key: item[key] for key in ("kind", "ids", "defs")
+                               if key in item} for item in draft["requires"]]
+    return packet, identity, unchanged
 
 
 def offer_proposal(port, draft, out_dir):
-    """Read live cells, write the packet, and offer it. Never retries."""
-    read = command(port, {"command": "overworld.cells.read",
-                          "map_id": draft["map_id"],
-                          "cells": [{"x": c["x"], "y": c["y"]} for c in draft["cells"]]})
-    packet, expected, unchanged = proposal_packet(draft, read)
+    """Read live cells (one read per map), write the packet, and offer it.
+
+    Never retries.
+    """
+    reads = []
+    for map_id in draft_maps(draft):
+        reads.append(command(port, {
+            "command": "overworld.cells.read", "map_id": map_id,
+            "cells": [{"x": c["x"], "y": c["y"]} for c in draft["cells"]
+                      if c["map_id"] == map_id]}))
+    packet, expected, unchanged = proposal_packet(draft, reads)
     folder = packet_folder(out_dir, draft["id"])
     attachments = copy_attachments(draft, folder)
     if attachments:

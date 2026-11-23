@@ -78,6 +78,23 @@ struct GuardedTileCell {
   uint16_t proposed = 0;
 };
 
+/// A guarded cell on a named ROM map, for stencils that span several maps.
+struct GuardedMapCell {
+  int map_id = 0;
+  GuardedTileCell cell;
+};
+
+/// Screen-space frame for drawing over one ROM map: `origin` is the map's
+/// top-left pixel on screen and `scale` converts map pixels to screen pixels.
+/// `draw` is clipped to the canvas between PushMapOverlayClip and PopClipRect.
+struct MapOverlayFrame {
+  ImVec2 origin;
+  float scale = 1.0f;
+  ImDrawList* draw = nullptr;
+  ImVec2 clip_min;
+  ImVec2 clip_max;
+};
+
 /// One map-local cell of a read-only overlay drawn over the canvas (a live
 /// proposal ghost). `draw_tile` draws `tile` with the map's own graphics;
 /// zero colors skip the fill or outline.
@@ -136,6 +153,15 @@ class TilePaintingManager {
   /// `expected` refuses the whole stencil. Returns the number of cells changed.
   absl::StatusOr<int> ApplyGuardedCells(
       int map_id, const std::vector<GuardedTileCell>& cells);
+
+  /// The same guard over cells on several ROM maps of one world: all or none,
+  /// one undo step. Maps in different worlds are refused.
+  absl::StatusOr<int> ApplyGuardedMapCells(
+      const std::vector<GuardedMapCell>& cells);
+
+  /// Where one ROM map sits on the canvas this frame, or nullopt when the map
+  /// is not displayed (another world in Single view, or a hidden block).
+  std::optional<MapOverlayFrame> MapOverlayFrameFor(int map_id) const;
 
   /// Live Tile16 at a map-local cell of any ROM map (unsaved edits included).
   absl::StatusOr<uint16_t> ReadMapCell(int map_id, int x, int y) const;

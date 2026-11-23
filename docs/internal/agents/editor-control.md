@@ -107,13 +107,76 @@ ghost over the real canvas (After / Before / Diff) while that panel is open.
   file cannot be written (or exists but does not parse, or names another id,
   which is refused, never overwritten), nothing changes and the panel shows
   the error for a retry. History entries: `accepted`, `accept_failed`,
-  `rejected`, `commented`, `undone`, `redone`.
+  `rejected`, `commented`, `undone`, `redone`, `adjusted`.
 - Undo of an accepted step returns the proposal to pending (ghost shown again,
   `undone` entry); Redo accepts it again (`redone`).
 - Re-offering the same `id` replaces it and resets it to pending.
 - Accepted cells are unsaved edits like any brush stroke. They reach the ROM
   file on the person's Save, **or on the next autosave when autosave is on**.
   Offer, Reject and Comment never write the ROM.
+
+### Schema v2: groups, several maps, notes
+
+`yaze.overworld_live_proposal.v2` labels the parts of a change so the person
+can decide each part on its own. v1 packets keep loading unchanged (one
+implicit group `all`); a v1 packet with `groups` or `notes` is refused.
+
+```json
+{"schema": "yaze.overworld_live_proposal.v2", "id": "dream-stream.p1",
+ "title": "Dream Stream", "author": "Claude", "why": "...",
+ "groups": [{"id": "trail", "label": "Trail", "why": "Walkable bank",
+             "color": "#FF8800"},
+            {"id": "sprites", "label": "Sprite moves"}],
+ "cells": [{"map_id": 88, "group": "trail", "x": 4, "y": 4,
+            "expected": 1, "proposed": 2}],
+ "notes": [{"group": "sprites", "map_id": 88, "type": "actor",
+            "points": [[64, 80]], "label": "Octorok"},
+           {"group": "sprites", "map_id": 88, "type": "path",
+            "points": [[64, 80], [128, 80]], "label": "moves east"}]}
+```
+
+- At most 4096 cells, 64 groups, 256 notes. Every cell names a declared
+  `group` and a `map_id` (a top-level `map_id` is the default). A cell is
+  unique per (map, x, y), so the same x/y on two maps is two cells.
+- A group is one undo step, so all its cells stay in one world (LW, DW or
+  special); the parser refuses a group that spans worlds. `color` is
+  `#RRGGBB`; without it the panel picks one.
+- Notes are drawn, never applied: no Accept writes a note, and a group with
+  only notes takes Reject and Comment but not Accept. `type` is `marker`
+  (1 point), `actor` (1 point: the sprite's top-left; 2 points for a move, `[from, to]`), `path` (2+ points) or
+  `rect` (2 corners). Points are map pixels (-512..1023, 64 per note). A
+  note without `group` belongs to the whole proposal.
+- The canvas outlines and labels each group on each of its maps. The panel
+  lists the groups with Accept / Reject / Comment each and a
+  **Conflicts only** filter. The proposal is pending while any group with
+  cells is pending, then accepted if any group was accepted.
+- `requires` (optional) lists prerequisites. The only kind is
+  `{"kind": "tile16_define", "ids": ["0xF2B", 3932], "defs": "defs.json"}`
+  (ids are integers or `0x` hex strings, at most 256 in all). Accept of any
+  group refuses with `Missing prerequisite tile16 defs: 0xF2B, ... (define
+  them from defs.json first)` while a listed Tile16 is blank in the loaded
+  ROM (all four Tile8 words `0x08AA`), writes no cell, keeps the group
+  pending and records an `accept_failed` entry. yaze never applies `defs`;
+  define the tiles first (for example with z3ed `tile16-define`), then Accept.
+- `proposal.offer` also returns `maps` (sorted ROM map ids), `groups`
+  (`id`, `label`, `cells`) and `notes` (count). `overworld.cells.read`
+  reads one map per call (at most 1024 cells); read each map in turn.
+
+v2 feedback adds `maps` and a `groups` object (`{"trail": "accepted"}`), and
+each history entry names its `group`:
+
+- `commented` entries carry `annotation`: a canvas-annotation draft with
+  `target` (`map:0x58`), `link` (`proposal:<id>#<group>`), `map_id`, one
+  `rect` shape (the group bounds in map pixels, or the 16 px cell when the
+  person commented on one cell, also given as `cell`) and `note`.
+  `TODO(canvas-annotations)`: the editor does not pin it on the canvas yet.
+- `adjusted` entries record what the person changed after Accept: every cell
+  inside the group's bounds plus one cell on each side whose tile differs
+  from right after Accept, as `{map_id, x, y, before, after, in_proposal,
+  proposed?}`, and `trigger`. **Done adjusting** always writes one (an empty
+  list means the accepted cells were kept). Save writes one for each
+  accepted group whose changed cells differ from its last entry. Undo of the
+  Accept ends adjustment capture for that group.
 
 ## Background Save, Build and Run
 

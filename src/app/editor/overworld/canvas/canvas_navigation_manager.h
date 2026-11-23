@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -339,6 +340,7 @@ class CanvasNavigationManager {
   // Scroll to apply at the next BeginCanvasViewport.
   std::optional<ImVec2> pending_scroll_;
   std::optional<int> pending_center_map_;
+  std::optional<std::pair<int, int>> pending_center_world_tile_;
   std::optional<int> pending_scroll_world_;
 
   // Wheel state

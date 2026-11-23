@@ -3495,6 +3495,16 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             const int map_id = proposal->map_id;
             const size_t cells = proposal->cells.size();
             const size_t attachments = proposal->attachments.size();
+            const size_t notes = proposal->notes.size();
+            const std::vector<int> maps = LiveProposalMaps(*proposal);
+            json groups = json::array();
+            for (int g = 0; g < static_cast<int>(proposal->groups.size());
+                 ++g) {
+              groups.push_back(
+                  {{"id", proposal->groups[g].id},
+                   {"label", proposal->groups[g].label},
+                   {"cells", LiveProposalGroupCellCount(*proposal, g)}});
+            }
             const auto offered =
                 overworld->OfferLiveProposal(*std::move(proposal));
             if (!offered.ok()) {
@@ -3510,6 +3520,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               response["id"] = id;
               response["map_id"] = map_id;
               response["cells"] = cells;
+              response["maps"] = maps;
+              response["groups"] = std::move(groups);
+              response["notes"] = notes;
               response["ready"] = offered->ready;
               response["conflicts"] = offered->conflicts;
               response["already_applied"] = offered->already_applied;
@@ -3537,7 +3550,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       std::vector<std::pair<int, int>> wanted;
       if (body.contains("cells")) {
         if (!body.at("cells").is_array() ||
-            body.at("cells").size() > kLiveProposalMaxCells) {
+            body.at("cells").size() > kLiveProposalMapCells) {
+          // One map per read; a multi-map proposal reads each map in turn.
           throw std::invalid_argument("cells must be an array of at most 1024");
         }
         for (const auto& cell : body.at("cells")) {
