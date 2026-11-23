@@ -12,10 +12,12 @@ namespace zelda3 {
 
 namespace {
 
-absl::Status SaveSingleRoomState(Rom* rom, Room& room) {
-  RETURN_IF_ERROR(room.SaveObjects());
-  RETURN_IF_ERROR(room.SaveObjectStreamHeader());
-  RETURN_IF_ERROR(room.SaveSprites());
+absl::Status SaveSingleRoomState(Rom* rom, Room& room,
+                                 const DungeonStreamLayout* object_layout,
+                                 const DungeonStreamLayout* sprite_layout) {
+  RETURN_IF_ERROR(room.SaveObjects(object_layout));
+  RETURN_IF_ERROR(room.SaveObjectStreamHeader(object_layout));
+  RETURN_IF_ERROR(room.SaveSprites(sprite_layout));
   RETURN_IF_ERROR(room.SaveRoomHeader());
 
   // Room-indexed tables (torches, chests, pot items, custom collision) must
@@ -58,6 +60,7 @@ absl::Status DungeonEditorSystem::Initialize() {
 
   // Initialize object editor
   object_editor_ = std::make_shared<DungeonObjectEditor>(rom_);
+  object_editor_->SetObjectStreamLayout(object_stream_layout_);
   RETURN_IF_ERROR(object_editor_->InitializeEditor());
 
   return absl::OkStatus();
@@ -87,6 +90,10 @@ absl::Status DungeonEditorSystem::SaveDungeon() {
     }
   }
 
+  const DungeonStreamLayout* object_layout =
+      object_stream_layout_.has_value() ? &*object_stream_layout_ : nullptr;
+  const DungeonStreamLayout* sprite_layout =
+      sprite_stream_layout_.has_value() ? &*sprite_stream_layout_ : nullptr;
   for (int room_id : room_ids) {
     Room* room = GetManagedRoom(room_id);
     if (room == nullptr) {
@@ -96,9 +103,9 @@ absl::Status DungeonEditorSystem::SaveDungeon() {
     if (room == nullptr || !room->IsLoaded()) {
       continue;
     }
-    RETURN_IF_ERROR(room->SaveObjects());
-    RETURN_IF_ERROR(room->SaveObjectStreamHeader());
-    RETURN_IF_ERROR(room->SaveSprites());
+    RETURN_IF_ERROR(room->SaveObjects(object_layout));
+    RETURN_IF_ERROR(room->SaveObjectStreamHeader(object_layout));
+    RETURN_IF_ERROR(room->SaveSprites(sprite_layout));
     RETURN_IF_ERROR(room->SaveRoomHeader());
   }
 
@@ -164,6 +171,7 @@ absl::StatusOr<Room> DungeonEditorSystem::GetRoom(int room_id) {
 std::shared_ptr<DungeonObjectEditor> DungeonEditorSystem::GetObjectEditor() {
   if (!object_editor_) {
     object_editor_ = std::make_shared<DungeonObjectEditor>(rom_);
+    object_editor_->SetObjectStreamLayout(object_stream_layout_);
     (void)object_editor_->InitializeEditor();
     (void)BindObjectEditorToCurrentRoom();
   }
@@ -238,6 +246,16 @@ void DungeonEditorSystem::SetExternalRoom(Room* room) {
   }
 }
 
+void DungeonEditorSystem::SetDungeonStreamLayouts(
+    std::optional<DungeonStreamLayout> object_layout,
+    std::optional<DungeonStreamLayout> sprite_layout) {
+  object_stream_layout_ = std::move(object_layout);
+  sprite_stream_layout_ = std::move(sprite_layout);
+  if (object_editor_) {
+    object_editor_->SetObjectStreamLayout(object_stream_layout_);
+  }
+}
+
 absl::Status DungeonEditorSystem::RefreshRomBackedState(Room* external_room,
                                                         int current_room_id) {
   // Move the shared object editor away from managed Room storage before
@@ -299,13 +317,17 @@ Room* DungeonEditorSystem::GetManagedRoom(int room_id) {
 }
 
 absl::Status DungeonEditorSystem::SaveManagedRoom(Room& room) {
-  return SaveSingleRoomState(rom_, room);
+  return SaveSingleRoomState(
+      rom_, room,
+      object_stream_layout_.has_value() ? &*object_stream_layout_ : nullptr,
+      sprite_stream_layout_.has_value() ? &*sprite_stream_layout_ : nullptr);
 }
 
 absl::Status DungeonEditorSystem::InitializeObjectEditor() {
   if (!object_editor_) {
     object_editor_ = std::make_shared<DungeonObjectEditor>(rom_);
   }
+  object_editor_->SetObjectStreamLayout(object_stream_layout_);
   RETURN_IF_ERROR(object_editor_->InitializeEditor());
   return BindObjectEditorToCurrentRoom();
 }

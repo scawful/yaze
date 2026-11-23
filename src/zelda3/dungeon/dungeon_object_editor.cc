@@ -119,8 +119,10 @@ absl::Status DungeonObjectEditor::SaveRoom() {
     }
   }
 
-  // Save room objects back to ROM (Phase 1, Task 1.3)
-  return current_room_->SaveObjects();
+  // Save room objects back to ROM (Phase 1, Task 1.3), using an optional
+  // copy-on-write stream layout when provided by the active project manifest.
+  return current_room_->SaveObjects(
+      object_stream_layout_.has_value() ? &*object_stream_layout_ : nullptr);
 }
 
 absl::Status DungeonObjectEditor::ClearRoom() {
@@ -2068,6 +2070,11 @@ void DungeonObjectEditor::SetExternalRoom(Room* room) {
   if (room_changed_callback_) {
     room_changed_callback_();
   }
+}
+
+void DungeonObjectEditor::SetObjectStreamLayout(
+    std::optional<DungeonStreamLayout> layout) {
+  object_stream_layout_ = std::move(layout);
 }
 
 // Factory function

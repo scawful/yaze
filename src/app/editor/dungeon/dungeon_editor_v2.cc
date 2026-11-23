@@ -66,6 +66,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
+#include "core/dungeon_stream_layout_adapter.h"
 #include "core/features.h"
 #include "core/project.h"
 #include "rom/snes.h"
@@ -146,6 +147,40 @@ void DungeonEditorV2::SetDependencies(const EditorDependencies& deps) {
     }
     ConfigureMinecartProjectCallbacks();
   }
+  SyncDungeonEditorSystemStreamLayouts();
+}
+
+void DungeonEditorV2::SyncDungeonEditorSystemStreamLayouts() {
+  if (!dungeon_editor_system_) {
+    return;
+  }
+  std::optional<zelda3::DungeonStreamLayout> object_layout;
+  std::optional<zelda3::DungeonStreamLayout> sprite_layout;
+  if (dependencies_.project && dependencies_.project->hack_manifest.loaded()) {
+    const auto& manifest = dependencies_.project->hack_manifest;
+    const auto load_cow = [&](core::DungeonStreamType type,
+                              std::optional<zelda3::DungeonStreamLayout>* out) {
+      const auto* manifest_layout = manifest.GetDungeonStreamLayout(type);
+      if (manifest_layout == nullptr ||
+          manifest_layout->strategy !=
+              core::DungeonWriteStrategy::kCopyOnWrite) {
+        return;
+      }
+      auto converted =
+          core::ToDungeonStreamAllocatorLayout(type, *manifest_layout);
+      if (converted.ok()) {
+        *out = std::move(*converted);
+      } else {
+        LOG_WARN("DungeonEditorV2",
+                 "Ignoring invalid COW dungeon stream layout: %s",
+                 converted.status().message().data());
+      }
+    };
+    load_cow(core::DungeonStreamType::kObjects, &object_layout);
+    load_cow(core::DungeonStreamType::kSprites, &sprite_layout);
+  }
+  dungeon_editor_system_->SetDungeonStreamLayouts(std::move(object_layout),
+                                                  std::move(sprite_layout));
 }
 
 void DungeonEditorV2::ConfigureMinecartProjectCallbacks() {
@@ -564,6 +599,7 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
 
   if (dungeon_editor_system_) {
     dungeon_editor_system_->SetGameData(game_data_);
+    SyncDungeonEditorSystemStreamLayouts();
     auto* current_room = IsValidRoomId(current_room_id_)
                              ? rooms_.GetIfMaterialized(current_room_id_)
                              : nullptr;
@@ -750,6 +786,7 @@ void DungeonEditorV2::Initialize() {
       dungeon_editor_system_->SetGameData(game_data_);
     }
   }
+  SyncDungeonEditorSystemStreamLayouts();
 
   // Setup docking class for room windows
   room_window_class_.DockingAllowUnclassed = true;
@@ -1123,8 +1160,10 @@ absl::Status DungeonEditorV2::Load() {
         std::move(palette_panel), WorkbenchTool());
   }
 
-  dungeon_editor_system_ = std::make_unique<zelda3::DungeonEditorSystem>(rom_);
+  dungeon_editor_system_ =
+      std::make_unique<zelda3::DungeonEditorSystem>(rom_, game_data_);
   (void)dungeon_editor_system_->Initialize();
+  SyncDungeonEditorSystemStreamLayouts();
   dungeon_editor_system_->SetCurrentRoom(current_room_id_);
 
   // Initialize browse-only object selector and the dedicated object editor.

@@ -14,6 +14,7 @@
 #include "app/gfx/types/snes_palette.h"
 #include "app/platform/window.h"
 #include "rom/rom.h"
+#include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/dungeon_validator.h"
 #include "zelda3/dungeon/object_templates.h"
 #include "zelda3/dungeon/room.h"
@@ -197,6 +198,10 @@ class DungeonObjectEditor {
   // Configuration
   void SetROM(Rom* rom);
   void SetExternalRoom(Room* room);
+  void SetObjectStreamLayout(std::optional<DungeonStreamLayout> layout);
+  const std::optional<DungeonStreamLayout>& object_stream_layout() const {
+    return object_stream_layout_;
+  }
   void SetConfig(const EditorConfig& config);
   EditorConfig GetConfig() const { return config_; }
   void SetSnapToGrid(bool enabled);
@@ -262,6 +267,7 @@ class DungeonObjectEditor {
   Rom* rom_;
   Room* current_room_ = nullptr;
   std::unique_ptr<Room> owned_room_;
+  std::optional<DungeonStreamLayout> object_stream_layout_;
 
   SelectionState selection_state_;
   EditingState editing_state_;

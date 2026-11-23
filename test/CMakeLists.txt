@@ -788,6 +788,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/pot_item_position_test.cc
     unit/zelda3/dungeon/dungeon_save_test.cc
     unit/zelda3/dungeon/dungeon_editor_system_test.cc
+    unit/zelda3/dungeon_stream_auto_relocation_test.cc
     unit/zelda3/dungeon/room_census_test.cc
     unit/zelda3/atlas/atlas_annotations_test.cc
     unit/zelda3/atlas/dungeon_atlas_synthetic_test.cc

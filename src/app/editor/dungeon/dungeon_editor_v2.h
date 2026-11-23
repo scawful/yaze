@@ -373,6 +373,7 @@ class DungeonEditorV2 : public Editor {
   friend class DungeonEditorEntrancePropertiesTestPeer;
   friend class DungeonEditorV2RegularEntranceTestPeer;
   friend class DungeonEditorV2ReloadTestPeer;
+  friend class DungeonStreamAutoRelocationTestPeer;
   friend class AuthoringSaveWorkflowTestPeer;
   friend class DungeonPaletteSourceTestPeer;
   friend class DungeonEditorV2ShortcutTestPeer;
@@ -815,6 +816,8 @@ class DungeonEditorV2 : public Editor {
   bool IsValidRoomId(int room_id) const {
     return room_id >= 0 && room_id < static_cast<int>(rooms_.size());
   }
+
+  void SyncDungeonEditorSystemStreamLayouts();
 };
 
 }  // namespace editor

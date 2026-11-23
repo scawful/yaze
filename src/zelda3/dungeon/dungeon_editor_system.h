@@ -4,6 +4,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -12,6 +13,7 @@
 #include "absl/status/statusor.h"
 #include "dungeon_object_editor.h"
 #include "rom/rom.h"
+#include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_object.h"
 #include "zelda3/game_data.h"
@@ -78,6 +80,15 @@ class DungeonEditorSystem {
   // ROM management
   void SetROM(Rom* rom);
   void SetExternalRoom(Room* room);
+  void SetDungeonStreamLayouts(
+      std::optional<DungeonStreamLayout> object_layout,
+      std::optional<DungeonStreamLayout> sprite_layout);
+  const std::optional<DungeonStreamLayout>& object_stream_layout() const {
+    return object_stream_layout_;
+  }
+  const std::optional<DungeonStreamLayout>& sprite_stream_layout() const {
+    return sprite_stream_layout_;
+  }
   // Discards managed rooms decoded from prior bytes while preserving this
   // system and its shared object-editor instance.
   absl::Status RefreshRomBackedState(Room* external_room, int current_room_id);
@@ -94,6 +105,8 @@ class DungeonEditorSystem {
   GameData* game_data_ = nullptr;
   std::shared_ptr<DungeonObjectEditor> object_editor_;
   Room* external_room_ = nullptr;
+  std::optional<DungeonStreamLayout> object_stream_layout_;
+  std::optional<DungeonStreamLayout> sprite_stream_layout_;
 
   EditorState editor_state_;
 
