@@ -5,7 +5,6 @@
 #include <vector>
 
 #include "app/editor/dungeon/dungeon_connection_edit.h"
-#include "app/gui/core/agent_theme.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"

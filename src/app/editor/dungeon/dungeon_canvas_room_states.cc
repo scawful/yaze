@@ -12,7 +12,7 @@
 #include "app/editor/dungeon/ui/window/minecart_track_editor_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/resource/bitmap_texture_queue.h"
-#include "app/gui/core/agent_theme.h"
+#include "app/gui/core/theme_manager.h"
 #include "dungeon_canvas_viewer.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -43,10 +43,12 @@ std::string StateDisplayName(const zelda3::RoomStateDefinition& state) {
 }  // namespace
 
 void DungeonCanvasViewer::DrawRoomStateSwitcher(int room_id) {
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 status_error = gui::ConvertColorToImVec4(theme.error);
+  const ImVec4 status_warning = gui::ConvertColorToImVec4(theme.warning);
   if (!room_state_preview_.manifest_error().empty()) {
     ImGui::SameLine();
-    ImGui::TextColored(theme.status_error, "%s",
+    ImGui::TextColored(status_error, "%s",
                        tr("Room states: manifest error"));
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s\n%s",
@@ -116,7 +118,7 @@ void DungeonCanvasViewer::DrawRoomStateSwitcher(int room_id) {
 
   if (room_state_preview_.previewing(room_id)) {
     ImGui::SameLine();
-    ImGui::TextColored(theme.status_warning, "%s", tr("Preview, not editable"));
+    ImGui::TextColored(status_warning, "%s", tr("Preview, not editable"));
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
           "%s", room_state_preview_.objects_match_saved()
@@ -130,7 +132,7 @@ void DungeonCanvasViewer::DrawRoomStateSwitcher(int room_id) {
   const std::string_view error = room_state_preview_.select_error(room_id);
   if (!error.empty()) {
     ImGui::SameLine();
-    ImGui::TextColored(theme.status_error, "%s", std::string(error).c_str());
+    ImGui::TextColored(status_error, "%s", std::string(error).c_str());
   }
 }
 
@@ -198,7 +200,8 @@ void DungeonCanvasViewer::DrawRoomStatePreviewContent(
   if (rt.draw_list == nullptr) {
     return;
   }
-  const auto& theme = AgentUI::GetTheme();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 status_warning = gui::ConvertColorToImVec4(theme.warning);
   const std::string badge = absl::StrFormat(
       "%s: %s - %s", tr("PREVIEW"), room_state_preview_.selected_state(room_id),
       tr("not editable"));
@@ -209,9 +212,9 @@ void DungeonCanvasViewer::DrawRoomStatePreviewContent(
   rt.draw_list->AddRectFilled(badge_min, badge_max, IM_COL32(0, 0, 0, 200),
                               4.0f);
   rt.draw_list->AddRect(badge_min, badge_max,
-                        ImGui::GetColorU32(theme.status_warning), 4.0f);
+                        ImGui::GetColorU32(status_warning), 4.0f);
   rt.draw_list->AddText(ImVec2(badge_min.x + 6.0f, badge_min.y + 4.0f),
-                        ImGui::GetColorU32(theme.status_warning),
+                        ImGui::GetColorU32(status_warning),
                         badge.c_str());
 }
 
