@@ -103,6 +103,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/overworld_copy_writer_commands.cc
   cli/handlers/game/overworld_walk_commands.cc
   cli/handlers/game/overworld_board_commands.cc
+  cli/handlers/game/overworld_lyra_table_audit_commands.cc
   cli/handlers/game/overworld_sprite_edit_commands.cc
 
   cli/handlers/net/net_commands.cc

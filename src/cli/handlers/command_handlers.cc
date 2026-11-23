@@ -29,6 +29,7 @@
 #include "cli/handlers/game/overworld_board_commands.h"
 #include "cli/handlers/game/overworld_walk_commands.h"
 #include "cli/handlers/game/overworld_graph_commands.h"
+#include "cli/handlers/game/overworld_lyra_table_audit_commands.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
 #include "cli/handlers/game/overworld_structure_audits.h"
@@ -253,6 +254,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldTileConnectCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldTile16ReuseAuditCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldLyraTableAuditCommandHandler>());
   handlers.push_back(std::make_unique<OverworldSkyCliffRimCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldWaterfallAnatomyCommandHandler>());
@@ -260,8 +262,7 @@ CreateCliCommandHandlers() {
       std::make_unique<OverworldWaterEdgeSilhouetteCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldSheetContextLeakCommandHandler>());
-  handlers.push_back(
-      std::make_unique<OverworldPlacementAuditCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldPlacementAuditCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldTileReferenceInspectCommandHandler>());
   handlers.push_back(std::make_unique<OverworldExportGraphCommandHandler>());
