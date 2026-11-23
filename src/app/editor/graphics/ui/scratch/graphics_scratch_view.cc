@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_scratch_storage.h"
@@ -301,6 +302,140 @@ void GraphicsScratchView::EnsureSelectedColorAllowed(
   if (IsColorAllowedForSelected(0)) {
     color_ = 0;
   }
+}
+
+absl::StatusOr<uint64_t> GraphicsScratchView::CreateCharacterDraft(
+    GraphicsScratchAsset asset) {
+  RETURN_IF_ERROR(PrepareCommand());
+  asset.source_path.clear();
+  asset.source_offset = 0;
+  asset.original_chunk.clear();
+  asset.source = "Character proposal draft";
+  auto before = library_;
+  RETURN_IF_ERROR(library_.Add(std::move(asset)));
+  selected_id_ = library_.assets.back().id;
+  SyncRenameBuffer();
+  RETURN_IF_ERROR(Record(std::move(before), selected_id_));
+  return selected_id_;
+}
+
+absl::Status GraphicsScratchView::ReplaceCharacterDraft(
+    uint64_t id, std::vector<uint8_t> pixels) {
+  auto* asset = AssetById(id);
+  if (!asset || !asset->source_path.empty() || BindingFor(id) ||
+      pixels.size() != asset->pixels.size() || stroke_)
+    return absl::FailedPreconditionError(
+        "Finish the character brush stroke before refreshing the offer");
+  if (asset->pixels == pixels)
+    return absl::OkStatus();
+  auto before = library_;
+  asset->pixels = std::move(pixels);
+  return Record(std::move(before), id);
+}
+
+bool GraphicsScratchView::HasIndependentPendingChanges() const {
+  if (dirty_ || stroke_ || pending_sync_)
+    return true;
+  for (const auto& [id, binding] : custom_bindings_)
+    if (!character_pages_.contains(id) &&
+        (failed_sync_asset_ids_.contains(id) || HasUnsyncedCustomChanges(id)))
+      return true;
+  return false;
+}
+absl::Status GraphicsScratchView::SaveCharacterPages(
+    const std::function<absl::Status()>& save_project) {
+  if (pending_sync_ &&
+      character_pages_.contains(pending_sync_->scratch_asset_id))
+    RETURN_IF_ERROR(WaitForSync());
+  // Check every original range before publishing the first page. A later
+  // converter failure restores already-published pages through the same
+  // source converter, preserving the accepted pixels for a retry.
+  std::vector<std::pair<uint64_t, std::vector<uint8_t>>> originals;
+  for (auto id : character_pages_) {
+    if (!HasUnsyncedCustomChanges(id))
+      continue;
+    const auto* a = AssetById(id);
+    ASSIGN_OR_RETURN(auto disk, graphics_scratch_storage::ReadVerifiedBinRange(
+                                    a->source_path, a->source_offset,
+                                    a->original_chunk.size()));
+    if (disk != a->original_chunk)
+      return absl::FailedPreconditionError(
+          "Character artwork changed on disk before Save: " + a->name);
+    ASSIGN_OR_RETURN(auto original, DecodeScratchBin(disk, a->bpp, a->name));
+    originals.emplace_back(id, std::move(original.pixels));
+  }
+  auto publish = [this](uint64_t id) -> absl::Status {
+    RETURN_IF_ERROR(SaveAndSyncAsset(id));
+    return WaitForSync();
+  };
+  size_t published = 0;
+  absl::Status status;
+  while (published < originals.size()) {
+    status = publish(originals[published].first);
+    if (!status.ok()) {
+      // The converter may have committed its BIN before a scratch-library
+      // flush failed. Include that page when its new baseline is recorded.
+      if (!HasUnsyncedCustomChanges(originals[published].first))
+        ++published;
+      break;
+    }
+    ++published;
+  }
+  if (status.ok())
+    status = Flush();
+  if (status.ok() && save_project)
+    status = save_project();
+  if (!status.ok()) {
+    std::string rollback_error;
+    while (published > 0) {
+      auto& [id, old] = originals[--published];
+      auto* a = AssetById(id);
+      auto accepted = a->pixels;
+      a->pixels = std::move(old);
+      auto restored = publish(id);
+      a = AssetById(id);
+      a->pixels = std::move(accepted);
+      dirty_ = true;
+      dirty_asset_ids_.insert(id);
+      if (!restored.ok())
+        absl::StrAppend(&rollback_error, " ", restored.message());
+    }
+    auto flushed = Flush();
+    if (!flushed.ok())
+      absl::StrAppend(&rollback_error, " ", flushed.message());
+    if (!rollback_error.empty())
+      return absl::AbortedError(absl::StrCat(
+          status.message(),
+          ". Could not finish restoring an earlier character page:",
+          rollback_error));
+  }
+  return status;
+}
+
+absl::Status GraphicsScratchView::ApplyCharacterPixels(
+    uint64_t id, const std::vector<core::ActorPixel>& pixels) {
+  auto* asset = AssetById(id);
+  if (!asset || !BindingFor(id) || stroke_ || pending_sync_)
+    return absl::FailedPreconditionError(
+        "Finish editing the bound character page first");
+  if (!character_pages_.contains(id) && HasUnsyncedCustomChanges(id))
+    return absl::FailedPreconditionError(
+        "Finish the existing edit to this source page before accepting the "
+        "character artwork");
+  for (const auto& p : pixels) {
+    if (p.x < 0 || p.x >= 128 || p.y < 0 || p.y >= 32 ||
+        !IsColorAllowedForAsset(id, p.after))
+      return absl::InvalidArgumentError(
+          "Pixel is outside this character's palette or page");
+    if (asset->pixels[p.y * 128 + p.x] != p.before)
+      return absl::FailedPreconditionError(
+          "Artwork changed at an offered pixel");
+  }
+  auto before = library_;
+  for (const auto& p : pixels)
+    asset->pixels[p.y * 128 + p.x] = p.after;
+  character_pages_.insert(id);
+  return Record(std::move(before), id);
 }
 
 absl::Status GraphicsScratchView::PaintSelectedPixel(int x, int y,

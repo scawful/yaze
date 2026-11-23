@@ -1,9 +1,13 @@
 #include "app/editor/editor_manager.h"
 
 #include <filesystem>
+#include "app/editor/agent/agent_ui_controller.h"
+#include "nlohmann/json.hpp"
 
 #include "app/application.h"
 #include "app/editor/shell/windows/proposal_workspace_panel.h"
+#include "app/editor/sprite/actor_review.h"
+#include "app/editor/sprite/sprite_editor.h"
 #include "core/native_save_receipt.h"
 #include "core/proposal_workspace.h"
 #include "util/file_util.h"
@@ -23,35 +27,64 @@ AppConfig ProposalStartup(const core::ProposalWorkspace& proposal) {
 }
 }  // namespace
 
+absl::Status EditorManager::ReviewCharacterPacket(std::string_view bytes) {
+  ASSIGN_OR_RETURN(auto actor, core::ParseActorProposal(bytes));
+  RETURN_IF_ERROR(EnsureEditorAssetsLoaded(EditorType::kSprite));
+  auto* set = GetCurrentEditorSet();
+  auto* sprites = set ? set->GetSpriteEditor() : nullptr;
+  if (!sprites)
+    return absl::FailedPreconditionError("Open the character's ROM session");
+  const auto* selected = sprites->actor_review().Selected();
+  const bool reoffer = selected && selected->offered.id == actor.id;
+  RETURN_IF_ERROR(sprites->actor_review().Offer(std::move(actor)));
+  if (!reoffer)
+    RETURN_IF_ERROR(sprites->actor_review().ShowScene(*this));
+  window_manager_.OpenWindow("proposal.workbench");
+  return absl::OkStatus();
+}
 void EditorManager::InitializeProposalWorkspace() {
-  window_manager_.RegisterWindowContent(
-      std::make_unique<ProposalWorkspacePanel>(
-          [this]() { return current_project_.filepath; },
-          [this]() { return SaveProposalDraft(); },
-          [this](const core::ProposalWorkspace& proposal) {
-            ProcessStartupActions(ProposalStartup(proposal));
-          },
-          [this]() -> absl::Status {
-            if (HasAnySessionPendingUnsavedWork() ||
-                HasPendingUnsavedSessionAction())
-              return absl::FailedPreconditionError(
-                  "Save or close pending edits before opening a proposal");
-            const auto selected = util::FileDialogWrapper::ShowOpenFileDialog(
-                util::FileDialogOptions{{{"Proposal packet", "json"}}});
-            if (selected.empty())
-              return absl::CancelledError("Open cancelled");
-            if (std::filesystem::path(selected).filename() != "proposal.json")
-              return absl::InvalidArgumentError(
-                  "Select the proposal.json packet");
-            ASSIGN_OR_RETURN(
-                auto proposal,
-                core::LoadProposalWorkspace(
-                    std::filesystem::path(selected).parent_path()));
-            RETURN_IF_ERROR(OpenRomOrProjectInternal(
-                proposal.project_file.string(), false));
-            ProcessStartupActions(ProposalStartup(proposal));
-            return absl::OkStatus();
-          }));
+  if (auto* agent = GetAgentUiController())
+    agent->SetCharacterProposalCallback([this](const std::string& path) {
+      return ReviewCharacterPacket(util::LoadFile(path));
+    });
+  window_manager_.RegisterWindowContent(std::make_unique<
+                                        ProposalWorkspacePanel>(
+      [this]() { return current_project_.filepath; },
+      [this]() { return SaveProposalDraft(); },
+      [this](const core::ProposalWorkspace& proposal) {
+        ProcessStartupActions(ProposalStartup(proposal));
+      },
+      [this]() -> absl::Status {
+        const auto selected = util::FileDialogWrapper::ShowOpenFileDialog(
+            util::FileDialogOptions{{{"Proposal packet", "json"}}});
+        if (selected.empty())
+          return absl::CancelledError("Open cancelled");
+        const auto bytes = util::LoadFile(selected);
+        const auto packet = nlohmann::json::parse(bytes, nullptr, false);
+        if (packet.is_object() &&
+            packet.value("schema", std::string{}) == core::kActorProposalSchema)
+          return ReviewCharacterPacket(bytes);
+        if (HasAnySessionPendingUnsavedWork() ||
+            HasPendingUnsavedSessionAction())
+          return absl::FailedPreconditionError(
+              "Save or close pending edits before opening a proposal project");
+        if (std::filesystem::path(selected).filename() != "proposal.json")
+          return absl::InvalidArgumentError("Select the proposal.json packet");
+        ASSIGN_OR_RETURN(auto proposal,
+                         core::LoadProposalWorkspace(
+                             std::filesystem::path(selected).parent_path()));
+        RETURN_IF_ERROR(
+            OpenRomOrProjectInternal(proposal.project_file.string(), false));
+        ProcessStartupActions(ProposalStartup(proposal));
+        return absl::OkStatus();
+      },
+      [this]() {
+        auto* set = GetCurrentEditorSet();
+        auto* sprite = set ? static_cast<SpriteEditor*>(
+                                 set->GetExistingEditor(EditorType::kSprite))
+                           : nullptr;
+        return sprite && sprite->actor_review().Draw(*sprite, *this);
+      }));
 }
 
 absl::Status EditorManager::SaveProposalDraft() {

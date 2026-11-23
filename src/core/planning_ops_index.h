@@ -200,6 +200,7 @@ absl::StatusOr<LandingRequest> ParseLandingRequest(std::string_view json_text);
 enum class UnifiedProposalKind {
   kReviewBoard,
   kLiveOverworld,
+  kActor,
   kLandingRequest,
   kPlanAgentUpdate,
 };

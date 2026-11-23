@@ -53,6 +53,10 @@ class EntityMutationService {
                               const OverworldContextTarget& target,
                               uint8_t item_id = 0);
 
+  MutationResult InsertSpriteAt(ImVec2 pos, int map, int phase,
+                                uint8_t sprite_id, uint8_t x_flags = 0,
+                                uint8_t y_flags = 0);
+
   MutationResult DeleteItem(const zelda3::OverworldItem& item_identity);
   MutationResult DeleteSprite(zelda3::Sprite* sprite, int game_state);
   MutationResult DeleteEntrance(zelda3::OverworldEntrance* entrance);

@@ -5,12 +5,14 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "absl/status/status.h"
+
 #include "app/editor/editor.h"
 #include "app/editor/sprite/panels/sprite_editor_panels.h"
 #include "app/editor/sprite/sprite_directory_view.h"
@@ -50,14 +52,14 @@ constexpr ImGuiTableFlags kSpriteTableFlags =
  * editor table, drawing the sprite canvas, and drawing the current sheets.
  * Supports both vanilla ROM sprites and custom ZSM format sprites.
  */
+class ActorReview;
 class SpriteEditor : public Editor {
   friend class AuthoringSaveWorkflowTestPeer;
   friend struct SpriteEditorPreviewTestPeer;
 
  public:
-  explicit SpriteEditor(Rom* rom = nullptr) : rom_(rom) {
-    type_ = EditorType::kSprite;
-  }
+  explicit SpriteEditor(Rom* rom = nullptr);
+  ~SpriteEditor() override;
 
   void Initialize() override;
   absl::Status Load() override;
@@ -165,7 +167,8 @@ class SpriteEditor : public Editor {
   void SelectDirectorySprite(int sprite_id);
   int selected_directory_sprite() const { return sprite_directory_.selected(); }
 
-  void set_rom(Rom* rom) { rom_ = rom; }
+  ActorReview& actor_review();
+  void set_rom(Rom* rom);
   Rom* rom() const { return rom_; }
 
  private:
@@ -399,6 +402,7 @@ class SpriteEditor : public Editor {
   // Common State
   // ============================================================
   absl::Status status_;
+  std::unique_ptr<ActorReview> actor_review_;
   Rom* rom_;
 };
 

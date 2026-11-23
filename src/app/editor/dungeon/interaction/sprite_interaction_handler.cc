@@ -431,8 +431,24 @@ bool SpriteInteractionHandler::UpdateSprite(size_t index, uint8_t id, int x,
   return true;
 }
 
-void SpriteInteractionHandler::PlaceSpriteAtPosition(int canvas_x,
-                                                     int canvas_y) {
+absl::Status SpriteInteractionHandler::AddSpriteAt(uint8_t id, int x, int y,
+                                                   int subtype, int layer,
+                                                   int key_drop) {
+  auto valid = ValidateSpriteProperties(id, x, y, subtype, layer, key_drop);
+  if (!valid.ok())
+    return valid;
+  PlaceSpriteAtPosition(x * 16, y * 16, id, subtype, layer, key_drop);
+  if (!mutation_status_.ok())
+    return mutation_status_;
+  if (was_placement_blocked())
+    return absl::FailedPreconditionError("Room cannot accept another sprite");
+  return absl::OkStatus();
+}
+
+void SpriteInteractionHandler::PlaceSpriteAtPosition(int canvas_x, int canvas_y,
+                                                     std::optional<uint8_t> id,
+                                                     int subtype, int layer,
+                                                     int key_drop) {
   mutation_status_ = absl::OkStatus();
   if (!HasValidContext()) {
     placement_block_reason_ = PlacementBlockReason::kInvalidRoom;
@@ -460,8 +476,10 @@ void SpriteInteractionHandler::PlaceSpriteAtPosition(int canvas_x,
   sprite_y = std::clamp(sprite_y, 0, dungeon_coords::kSpriteGridMax);
 
   // Create the sprite
-  zelda3::Sprite new_sprite(preview_sprite_id_, static_cast<uint8_t>(sprite_x),
-                            static_cast<uint8_t>(sprite_y), 0, 0);
+  zelda3::Sprite new_sprite(id.value_or(preview_sprite_id_),
+                            static_cast<uint8_t>(sprite_x),
+                            static_cast<uint8_t>(sprite_y), subtype, layer);
+  new_sprite.set_key_drop(key_drop);
   auto candidate = room->GetSprites();
   candidate.push_back(std::move(new_sprite));
   if (!PreflightSprites(candidate)) {

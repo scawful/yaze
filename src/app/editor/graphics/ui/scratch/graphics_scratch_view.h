@@ -18,6 +18,7 @@
 #include "app/editor/system/session/background_command_task.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/icons.h"
+#include "core/actor_proposal.h"
 #include "core/custom_gfx_manifest.h"
 
 namespace yaze::editor {
@@ -63,6 +64,13 @@ class GraphicsScratchView : public WindowContent {
            HasUnsyncedCustomChanges(asset_id);
   }
   absl::Status Flush();
+  absl::StatusOr<uint64_t> CreateCharacterDraft(GraphicsScratchAsset asset);
+  absl::Status ReplaceCharacterDraft(uint64_t id, std::vector<uint8_t> pixels);
+  absl::Status SaveCharacterPages(
+      const std::function<absl::Status()>& save_project = {});
+  bool HasIndependentPendingChanges() const;
+  absl::Status ApplyCharacterPixels(
+      uint64_t id, const std::vector<core::ActorPixel>& pixels);
   void FinishGesture();
   // Runtime-only link between a scratch asset and a custom graphics manifest
   // entry (not persisted into the strict v1 scratch library JSON schema).
@@ -150,6 +158,7 @@ class GraphicsScratchView : public WindowContent {
   }
 
  private:
+  std::set<uint64_t> character_pages_;
   struct CachedAssetBitmap {
     uint64_t hash = 0;
     gfx::Bitmap bitmap;

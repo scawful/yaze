@@ -8,6 +8,9 @@ namespace yaze::editor {
 
 void ProposalWorkspacePanel::Draw(bool* p_open) {
   (void)p_open;
+  if (characters_ && characters_() &&
+      !ImGui::CollapsingHeader("Other proposal projects"))
+    return;
   if (ImGui::Button("Open proposal...")) {
     const auto opened = open_();
     result_ = opened.ok() ? "" : std::string(opened.message());

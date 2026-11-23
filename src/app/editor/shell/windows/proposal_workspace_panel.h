@@ -21,11 +21,13 @@ class ProposalWorkspacePanel : public WindowContent {
   using EditTarget = std::function<void(const core::ProposalWorkspace&)>;
   using OpenProposal = std::function<absl::Status()>;
   ProposalWorkspacePanel(ProjectPath path, SaveDraft save, EditTarget edit,
-                         OpenProposal open)
+                         OpenProposal open,
+                         std::function<bool()> characters = {})
       : project_path_(std::move(path)),
         save_(std::move(save)),
         edit_(std::move(edit)),
-        open_(std::move(open)) {}
+        open_(std::move(open)),
+        characters_(std::move(characters)) {}
   std::string GetId() const override { return "proposal.workbench"; }
   std::string GetDisplayName() const override { return "Proposal"; }
   std::string GetIcon() const override { return ICON_MD_EDIT; }
@@ -44,6 +46,7 @@ class ProposalWorkspacePanel : public WindowContent {
   SaveDraft save_;
   EditTarget edit_;
   OpenProposal open_;
+  std::function<bool()> characters_;
   std::string loaded_project_;
   std::string error_;
   std::string result_;

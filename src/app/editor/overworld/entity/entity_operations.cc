@@ -438,8 +438,8 @@ absl::StatusOr<zelda3::OverworldExit*> InsertExit(zelda3::Overworld* overworld,
 
 absl::StatusOr<zelda3::Sprite*> InsertSprite(zelda3::Overworld* overworld,
                                              ImVec2 mouse_pos, int current_map,
-                                             int game_state,
-                                             uint8_t sprite_id) {
+                                             int game_state, uint8_t sprite_id,
+                                             uint8_t x_flags, uint8_t y_flags) {
   if (!overworld || !overworld->is_loaded()) {
     return absl::FailedPreconditionError("Overworld not loaded");
   }
@@ -465,6 +465,10 @@ absl::StatusOr<zelda3::Sprite*> InsertSprite(zelda3::Overworld* overworld,
     return sprite.status();
   }
 
+  if (((x_flags | y_flags) & 0x3F) || ((sprite->ny() & 0x3F) | y_flags) == 0xFF)
+    return absl::InvalidArgumentError(
+        "Invalid sprite coordinate flags or end-of-list position");
+  sprite->set_overworld_coordinate_flags(x_flags, y_flags);
   // Add new sprite to the game state array (ZScream: SpriteMode.cs:34-35)
   auto& sprites = *overworld->mutable_sprites(game_state);
 

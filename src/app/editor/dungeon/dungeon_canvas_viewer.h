@@ -12,6 +12,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+#include "app/editor/sprite/actor_canvas_preview.h"
 
 #include "app/editor/dungeon/dungeon_entrance_camera.h"
 #include "app/editor/dungeon/dungeon_proposal_markup.h"
@@ -472,6 +473,7 @@ class DungeonCanvasViewer {
 
   // Best-effort "current room" context for auxiliary panels that are driven by
   // whichever room the viewer is currently drawing.
+  std::weak_ptr<ActorCanvasPreview> character_preview;
   int current_room_id() const { return current_room_id_; }
 
   // Workbench/Inspector integration.

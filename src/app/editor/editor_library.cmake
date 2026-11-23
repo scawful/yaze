@@ -144,6 +144,8 @@ set(
   app/editor/graphics/palette_reorder_control.cc
   app/editor/graphics/screen_graphics_context.cc
   app/editor/overworld/overworld_graphics_context.cc
+  app/editor/sprite/actor_review.cc
+  app/editor/sprite/actor_canvas_preview.cc
   app/editor/sprite/sprite_graphics_context.cc
   app/editor/graphics/usage_preview.cc
   app/editor/graphics/ui/usage/usage_preview_view.cc

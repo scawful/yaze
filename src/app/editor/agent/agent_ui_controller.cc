@@ -75,6 +75,7 @@ void AgentUiController::Initialize(ToastManager* toast_manager,
   desk_callbacks.on_open_live_proposals = [this](int map_id) {
     OpenLiveProposals(map_id);
   };
+  desk_callbacks.on_open_character = open_character_;
   desk_callbacks.on_open_full_desk = [this]() {
     OpenFullDesk();
   };

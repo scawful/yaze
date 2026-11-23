@@ -76,6 +76,7 @@ struct AgentDeskCallbacks {
                      const std::string& boards_dir)>
       on_open_review_board;
   std::function<void(int map_id)> on_open_live_proposals;
+  std::function<absl::Status(const std::string&)> on_open_character;
   std::function<void()> on_open_full_desk;
   std::function<void(const std::string& title, const std::string& context,
                      const std::string& prompt)>

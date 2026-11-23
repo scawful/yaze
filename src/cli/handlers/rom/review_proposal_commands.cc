@@ -793,12 +793,13 @@ absl::Status ProposalOfferCommandHandler::Execute(
   ASSIGN_OR_RETURN(const int port, parser.GetInt("port"));
   formatter.AddField("port", port);
 
-  if (validated.kind != core::UnifiedProposalKind::kLiveOverworld) {
+  if (validated.kind != core::UnifiedProposalKind::kLiveOverworld &&
+      validated.kind != core::UnifiedProposalKind::kActor) {
     formatter.AddField("live_offered", false);
     formatter.AddField("live_offer_skipped", true);
     formatter.AddField("live_offer_reason",
                        "HTTP editor control offer only applies to "
-                       "yaze.overworld_live_proposal.v1 packets");
+                       "overworld and character proposals");
     return absl::OkStatus();
   }
 
