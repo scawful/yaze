@@ -840,6 +840,10 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   ShortcutManager shortcut_manager_;
   UserSettings user_settings_;
 
+  // Registered windows unsubscribe during destruction. Declare the bus first
+  // so it outlives the window manager and its panels.
+  EventBus event_bus_;
+
   // New delegated components (dependency injection architecture)
   WorkspaceWindowManager
       window_manager_;  // Window management with session awareness
@@ -1026,8 +1030,6 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   std::vector<std::function<void()>> deferred_actions_;
   std::atomic<int> pending_editor_deferred_actions_{0};
   std::atomic<uint64_t> ui_sync_frame_id_{0};
-  // Core Event Bus and Context
-  EventBus event_bus_;
   std::unique_ptr<GlobalEditorContext> editor_context_;
   std::unique_ptr<workflow::HackWorkflowBackend> hack_workflow_backend_;
 

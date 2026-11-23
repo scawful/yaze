@@ -12,6 +12,7 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/layout/layout_coordinator.h"
+#include "app/editor/oracle/panels/story_event_graph_panel.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/gfx/backend/irenderer.h"
@@ -325,6 +326,28 @@ TEST_F(EditorManagerSpriteLifecycleTest,
   ASSERT_TRUE(editor_manager_->SaveProject().ok());
   EXPECT_FALSE(sprite_->HasPendingSpriteChanges());
   EXPECT_FALSE(EditorManagerLayoutTestPeer::HasPendingWork(*editor_manager_));
+}
+
+TEST_F(EditorManagerTest, DestroysStoryGraphWhileEventBusIsAlive) {
+  // The bus owns the only strong reference once registration is complete.
+  // This checks destruction order even on allocators that mask a stale access.
+  struct ObservedStoryGraph : StoryEventGraphPanel {
+    std::weak_ptr<int> handler_lifetime;
+    std::string GetId() const override { return "test.story_graph_shutdown"; }
+    ~ObservedStoryGraph() override { EXPECT_FALSE(handler_lifetime.expired()); }
+  };
+
+  auto* bus = ContentRegistry::Context::event_bus();
+  ASSERT_NE(bus, nullptr);
+  auto panel = std::make_unique<ObservedStoryGraph>();
+  auto lifetime = std::make_shared<int>(0);
+  panel->handler_lifetime = lifetime;
+  bus->Subscribe<JumpToStoryEventRequestEvent>([lifetime](const auto&) {});
+  lifetime.reset();
+  panel->SubscribeToEventBus(bus);
+  editor_manager_->window_manager().RegisterRegistryWindowContent(
+      std::move(panel));
+  editor_manager_.reset();
 }
 
 TEST_F(EditorManagerTest, UpdateWithoutCrash) {
