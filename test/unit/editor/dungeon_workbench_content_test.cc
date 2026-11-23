@@ -108,6 +108,22 @@ class DungeonCanvasViewerTestPeer {
   }
 };
 
+struct DungeonRoomSelectorTestPeer {
+  static void DrawHoverTooltip(DungeonRoomSelector& selector, int room_id,
+                               const std::string& display_name) {
+    selector.DrawRoomHoverTooltip(room_id, display_name);
+  }
+  static void SetFilter(DungeonRoomSelector& selector, const char* text) {
+    std::snprintf(selector.room_filter_.InputBuf,
+                  sizeof(selector.room_filter_.InputBuf), "%s", text);
+    selector.room_filter_.Build();
+  }
+  static const std::vector<int>& FilteredRoomIndices(
+      const DungeonRoomSelector& selector) {
+    return selector.filtered_room_indices_;
+  }
+};
+
 namespace {
 
 constexpr float kMinCanvasWidth = 420.0f;
@@ -3410,22 +3426,6 @@ TEST_F(
   EXPECT_EQ(reopened_room12->tiles[7 * 64 + 7], 0x00);
   EXPECT_FALSE(reopened_room12->HasOverride(3 * 64 + 3));
 }
-
-struct DungeonRoomSelectorTestPeer {
-  static void DrawHoverTooltip(DungeonRoomSelector& selector, int room_id,
-                               const std::string& display_name) {
-    selector.DrawRoomHoverTooltip(room_id, display_name);
-  }
-  static void SetFilter(DungeonRoomSelector& selector, const char* text) {
-    std::snprintf(selector.room_filter_.InputBuf,
-                  sizeof(selector.room_filter_.InputBuf), "%s", text);
-    selector.room_filter_.Build();
-  }
-  static const std::vector<int>& FilteredRoomIndices(
-      const DungeonRoomSelector& selector) {
-    return selector.filtered_room_indices_;
-  }
-};
 
 TEST_F(DungeonWorkbenchResetUiTest,
        WallKitStudioSurfacesInRailQuickActionsAndPicker) {
