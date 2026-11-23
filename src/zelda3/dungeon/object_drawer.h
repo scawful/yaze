@@ -2,6 +2,8 @@
 #define YAZE_APP_ZELDA3_DUNGEON_OBJECT_DRAWER_H
 
 #include <functional>
+#include <map>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -266,6 +268,13 @@ class ObjectDrawer {
   // dungeon_tile_patterns source overlay for this drawer.
   void SetIgnoreTilePatterns(bool ignore) { ignore_tile_patterns_ = ignore; }
 
+  // Read-only live tile word overrides keyed by headerless bank-00 PC address.
+  // Takes priority over dungeon_tile_patterns and ROM data during preview.
+  void SetTilePatternWordOverrides(
+      const std::map<uint32_t, uint16_t>* overrides) {
+    tile_pattern_word_overrides_ = overrides;
+  }
+
  protected:
   // Draw routine function type
   using DrawRoutine = std::function<void(
@@ -354,10 +363,15 @@ class ObjectDrawer {
   static void TraceHookThunk(gfx::BackgroundBuffer* bg, int tile_x, int tile_y,
                              const gfx::TileInfo& tile_info, void* user_data);
 
+  std::shared_ptr<const DungeonTilePatterns> ResolveActiveTilePatterns() const;
+  uint16_t ReadObjectDataWord(
+      int pc_addr, const DungeonTilePatterns* patterns = nullptr) const;
+
   TraceContext trace_context_{};
   std::vector<TileTrace>* trace_collector_ = nullptr;
   bool trace_only_ = false;
   bool ignore_tile_patterns_ = false;
+  const std::map<uint32_t, uint16_t>* tile_pattern_word_overrides_ = nullptr;
 
   // Optional job-owned snapshot; caller keeps it alive through drawing.
   const CustomObjectRenderSnapshot* custom_objects_ = nullptr;

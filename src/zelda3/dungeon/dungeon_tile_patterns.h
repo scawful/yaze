@@ -2,11 +2,20 @@
 #define YAZE_ZELDA3_DUNGEON_DUNGEON_TILE_PATTERNS_H_
 
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <string>
+#include <string_view>
+#include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "zelda3/dungeon/door_types.h"
+
+namespace yaze {
+class Rom;
+}  // namespace yaze
 
 namespace yaze::zelda3 {
 
@@ -23,6 +32,24 @@ struct DungeonTilePatterns {
   std::map<uint32_t, uint16_t> words;  // Headerless PC offset -> tilemap word.
 };
 
+struct ResolvedTilePatternCell {
+  int col = 0;
+  int row = 0;
+  uint32_t pc_address = 0;  // Headerless bank-00 PC offset ($1B52-$7FFE).
+  uint16_t word = 0;
+  bool overridden_by_patterns = false;
+};
+
+struct ResolvedTilePatternGrid {
+  std::string label;
+  int cols = 0;
+  int rows = 0;
+  bool column_major = true;
+  bool read_only_non_bank00 = false;
+  std::vector<ResolvedTilePatternCell> cells;
+  std::string note;
+};
+
 // Supports comments, labels, optional `lorom`, `org $00xxxx` and literal `dw`
 // lists in the bank-00 object-data range. Literal `assert pc() == $00xxxx`
 // checks the current address, with an optional quoted message. Other directives,
@@ -37,6 +64,31 @@ absl::StatusOr<DungeonTilePatterns> LoadDungeonTilePatterns(
 absl::Status PublishDungeonTilePatterns(
     const DungeonTilePatterns& expected,
     const std::map<uint32_t, uint16_t>& replacements);
+
+// Resolves a door's tile pattern matrix in ROM (with optional pattern overlay)
+// for inspection and live override editing.
+absl::StatusOr<ResolvedTilePatternGrid> ResolveDoorTilePattern(
+    const Rom* rom, DoorDirection direction, DoorType type,
+    const DungeonTilePatterns* patterns = nullptr);
+
+// Resolves a dungeon room object's tile pattern matrix in ROM (with optional
+// pattern overlay) using ObjectParser / ObjectDrawer semantics.
+absl::StatusOr<ResolvedTilePatternGrid> ResolveObjectTilePattern(
+    Rom* rom, int16_t object_id, const DungeonTilePatterns* patterns = nullptr);
+
+// Formats sparse headerless bank-00 PC word overrides as valid LoROM
+// dungeon_tile_patterns ASM (`org $00xxxx`, literal `dw`, `assert pc()`).
+std::string SerializeDungeonTilePatternsAsm(
+    const std::map<uint32_t, uint16_t>& overrides,
+    std::string_view header_comment = "");
+
+// Updates an existing .asm pattern file in place (preserving existing comments
+// and assertions for owned addresses, appending new `org`/`dw`/`assert` blocks
+// for unowned addresses) or creates a new valid pattern ASM file atomically.
+absl::Status SaveStagedDungeonTilePatterns(
+    const std::filesystem::path& target_path,
+    const std::map<uint32_t, uint16_t>& overrides,
+    std::string_view header_comment = "");
 
 }  // namespace yaze::zelda3
 

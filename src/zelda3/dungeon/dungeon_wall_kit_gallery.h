@@ -47,8 +47,8 @@ std::vector<uint8_t> WallKitPixelsToRoomSheet(std::span<const uint8_t> pixels);
 
 // A 3bpp palette (colours 1-7) placed in one CGRAM row half.
 struct WallKitPaletteRowPatch {
-  int row = 0;          // CGRAM row 2-7 (dungeon background rows)
-  int half_offset = 0;  // 0 = columns 1-7, 8 = columns 9-15
+  int row = 0;                       // CGRAM row 2-7 (dungeon background rows)
+  int half_offset = 0;               // 0 = columns 1-7, 8 = columns 9-15
   std::array<uint16_t, 8> colors{};  // BGR555; colors[0] is transparent
   std::string source;                // display name of the palette file
 };
@@ -60,9 +60,9 @@ std::map<uint8_t, uint16_t> WallKitPaletteRowPatchesToCgram(
 
 // One decoded wall-kit page and the palette file it is drawn with.
 struct WallKitPageSheet {
-  int slot = -1;                // graphics block 0-7, -1 when unknown
+  int slot = -1;                   // graphics block 0-7, -1 when unknown
   std::optional<int> remap_sheet;  // vanilla sheet the page was drawn for
-  std::vector<uint8_t> pixels;  // decoded indexed pixels, 128 px wide
+  std::vector<uint8_t> pixels;     // decoded indexed pixels, 128 px wide
   std::optional<int> palette_row;
   std::array<uint16_t, 16> palette{};
   bool has_palette = false;
@@ -106,13 +106,14 @@ struct WallKitUsage {
 bool WallKitIdMatchesProfile(std::string_view kit_id,
                              const DungeonStyleManifest::ProfileInfo& profile);
 
-// Finds the first profile matching `kit_id` and every group/room using it.
+// Finds the first profile matching `kit_id` (or `words_file_stem` when
+// non-empty) and every group/room using it.
 WallKitUsage FindWallKitUsage(std::string_view kit_id,
-                              const DungeonStyleManifest& manifest);
+                              const DungeonStyleManifest& manifest,
+                              std::string_view words_file_stem = "");
 
 // "rooms $098 $099 … (+3) · groups d6_f1" or "not used by any room".
-std::string FormatWallKitUsage(const WallKitUsage& usage,
-                               size_t max_rooms = 6);
+std::string FormatWallKitUsage(const WallKitUsage& usage, size_t max_rooms = 6);
 
 // Object ids (from `object_ids`) whose parsed tiles differ when the project
 // tile-pattern overlay is applied. Sorted and unique; ids that fail to parse

@@ -149,6 +149,23 @@ ObjectParser::ResolveTileReadRanges(int16_t object_id) {
   return ranges;
 }
 
+absl::StatusOr<std::vector<uint32_t>>
+ObjectParser::ResolveTileReadWordAddresses(int16_t object_id) {
+  if (tile_word_address_collector_ != nullptr) {
+    return absl::FailedPreconditionError(
+        "Object tile word address resolution is already active");
+  }
+
+  std::vector<uint32_t> addresses;
+  tile_word_address_collector_ = &addresses;
+  const auto parsed_or = ParseObject(object_id);
+  tile_word_address_collector_ = nullptr;
+  if (!parsed_or.ok()) {
+    return parsed_or.status();
+  }
+  return addresses;
+}
+
 absl::StatusOr<ObjectRoutineInfo> ObjectParser::ParseObjectRoutine(
     int16_t object_id) {
   if (rom_ == nullptr) {
@@ -545,6 +562,10 @@ absl::StatusOr<std::vector<gfx::TileInfo>> ObjectParser::ReadTileData(
 
   for (int i = 0; i < tile_count; i++) {
     int tile_offset = address + (i * 2);  // 2 bytes per tile word
+    if (tile_word_address_collector_ != nullptr) {
+      tile_word_address_collector_->push_back(
+          static_cast<uint32_t>(tile_offset));
+    }
 
     // Read 1 word (2 bytes) per tile - this is the SNES tile format
     uint16_t tile_word =
@@ -553,6 +574,11 @@ absl::StatusOr<std::vector<gfx::TileInfo>> ObjectParser::ReadTileData(
     if (patterns_ != nullptr) {
       const auto it = patterns_->words.find(static_cast<uint32_t>(tile_offset));
       if (it != patterns_->words.end())
+        tile_word = it->second;
+    }
+    if (word_overrides_ != nullptr) {
+      const auto it = word_overrides_->find(static_cast<uint32_t>(tile_offset));
+      if (it != word_overrides_->end())
         tile_word = it->second;
     }
     auto tile_info = gfx::WordToTileInfo(tile_word);

@@ -271,6 +271,49 @@ void ObjectDrawer::DrawUsingRegistryRoutine(
   }
 }
 
+std::shared_ptr<const DungeonTilePatterns>
+ObjectDrawer::ResolveActiveTilePatterns() const {
+  if (ignore_tile_patterns_) {
+    return nullptr;
+  }
+  auto patterns = custom_objects_ != nullptr
+                      ? custom_objects_->tile_patterns()
+                      : CustomObjectManager::Get().GetTilePatterns();
+  if (!patterns.ok() || !*patterns) {
+    return nullptr;
+  }
+  return *patterns;
+}
+
+uint16_t ObjectDrawer::ReadObjectDataWord(
+    int pc_addr, const DungeonTilePatterns* patterns) const {
+  if (pc_addr < 0) {
+    return 0;
+  }
+  const uint32_t key = static_cast<uint32_t>(pc_addr);
+  if (tile_pattern_word_overrides_ != nullptr) {
+    if (const auto it = tile_pattern_word_overrides_->find(key);
+        it != tile_pattern_word_overrides_->end()) {
+      return it->second;
+    }
+  }
+  if (!ignore_tile_patterns_ && patterns != nullptr) {
+    if (const auto it = patterns->words.find(key);
+        it != patterns->words.end()) {
+      return it->second;
+    }
+  }
+  if (rom_ == nullptr) {
+    return 0;
+  }
+  const auto& rom_data = rom_->vector();
+  if (pc_addr + 1 >= static_cast<int>(rom_data.size())) {
+    return 0;
+  }
+  return static_cast<uint16_t>(rom_data[pc_addr] |
+                               (rom_data[pc_addr + 1] << 8));
+}
+
 absl::Status ObjectDrawer::DrawObject(
     const RoomObject& object, gfx::BackgroundBuffer& bg1,
     gfx::BackgroundBuffer& bg2, const gfx::PaletteGroup& palette_group,
@@ -385,8 +428,12 @@ absl::Status ObjectDrawer::DrawObject(
   if (!patterns.ok())
     return patterns.status();
   std::vector<gfx::TileInfo> source_tiles;
-  if (*patterns && !ignore_tile_patterns_) {
-    ObjectParser parser(rom_, patterns->get());
+  const bool has_word_overrides = tile_pattern_word_overrides_ != nullptr &&
+                                  !tile_pattern_word_overrides_->empty();
+  if ((*patterns && !ignore_tile_patterns_) || has_word_overrides) {
+    const DungeonTilePatterns* active_patterns =
+        (!ignore_tile_patterns_ && *patterns) ? patterns->get() : nullptr;
+    ObjectParser parser(rom_, active_patterns, tile_pattern_word_overrides_);
     auto parsed = parser.ParseObject(object.id_);
     if (!parsed.ok())
       return parsed.status();
@@ -1770,6 +1817,8 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
   constexpr int kFancyDungeonExitObjectOffset = 0x2656;
   constexpr int kCaveExitLightObjectOffset = 0x26F6;
   const auto& rom_data = rom_->data();
+  const auto active_patterns_ptr = ResolveActiveTilePatterns();
+  const DungeonTilePatterns* active_patterns = active_patterns_ptr.get();
 
   // RoomDraw_FlagDoorsAndGetFinalType ($01B152): an eye-watch door sets its
   // own $068C bit at room load unless it is the door the player just came
@@ -1858,7 +1907,7 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
     }
 
     const uint16_t tile_word = static_cast<uint16_t>(
-        (rom_data[addr] | (rom_data[addr + 1] << 8)) | word_mask);
+        ReadObjectDataWord(addr, active_patterns) | word_mask);
     draw_tile_word(target, tile_x, tile_y, tile_word);
     return true;
   };
@@ -2507,9 +2556,8 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
 
       draw_from_object_data(bg1, explosion_tile_x, segment_tile_y,
                             /*width=*/2, /*height=*/6, tile_data_addr);
-      const uint16_t fill_word =
-          rom_data[tile_data_addr + (kFillWordIndex * 2)] |
-          (rom_data[tile_data_addr + (kFillWordIndex * 2) + 1] << 8);
+      const uint16_t fill_word = ReadObjectDataWord(
+          tile_data_addr + (kFillWordIndex * 2), active_patterns);
       draw_repeated_tile(bg1, explosion_tile_x + 2, segment_tile_y,
                          /*width=*/18, /*height=*/6, fill_word);
       draw_from_object_data(bg1, explosion_tile_x + 20, segment_tile_y,
@@ -3198,6 +3246,8 @@ absl::Status ObjectDrawer::DrawLampCones(const RoomObject& object,
       {0x16DC, 0x0514}, {0x17F6, 0x0554}, {0x1914, 0x1514}, {0x1A2A, 0x1554}};
   constexpr int kConeSize = 12;
   const auto& rom_data = rom_->vector();
+  const auto active_patterns_ptr = ResolveActiveTilePatterns();
+  const DungeonTilePatterns* active_patterns = active_patterns_ptr.get();
   SetTraceContext(object, RoomObject::LayerType::BG2);
   for (const Cone& cone : kCones) {
     const int base = kRoomObjectTileAddress + cone.data_offset;
@@ -3210,8 +3260,7 @@ absl::Status ObjectDrawer::DrawLampCones(const RoomObject& object,
     for (int row = 0; row < kConeSize; ++row) {
       for (int column = 0; column < kConeSize; ++column) {
         const int word_address = base + (row * kConeSize + column) * 2;
-        const uint16_t word = static_cast<uint16_t>(
-            rom_data[word_address] | (rom_data[word_address + 1] << 8));
+        const uint16_t word = ReadObjectDataWord(word_address, active_patterns);
         WriteTile8(bg2, origin % 64 + column, origin / 64 + row,
                    gfx::WordToTileInfo(word));
       }
@@ -3230,13 +3279,14 @@ absl::Status ObjectDrawer::DrawAgahnimsWindows(
   // past $2000 bytes continue into the lower tilemap at $7E4000, as in WRAM.
   const auto& rom_data = rom_->vector();
   const int anchor = object.y_ * 0x80 + object.x_ * 2;
+  const auto active_patterns_ptr = ResolveActiveTilePatterns();
+  const DungeonTilePatterns* active_patterns = active_patterns_ptr.get();
   auto read_word = [&](int data_offset) -> uint16_t {
     const int address = kRoomObjectTileAddress + data_offset;
     if (address < 0 || address + 1 >= static_cast<int>(rom_data.size())) {
       return 0;
     }
-    return static_cast<uint16_t>(rom_data[address] |
-                                 (rom_data[address + 1] << 8));
+    return ReadObjectDataWord(address, active_patterns);
   };
   auto tile_at = [&](int store, int x) -> std::pair<int, int> {
     return {((store - 0x2000 + x) / 2) % 64, ((store - 0x2000 + x) / 2) / 64};
@@ -3337,12 +3387,13 @@ absl::Status ObjectDrawer::DrawBigDecor10x8(const RoomObject& object,
     return absl::OutOfRangeError(
         absl::StrFormat("Big decor data out of range: 0x%X", data_pc));
   }
+  const auto active_patterns_ptr = ResolveActiveTilePatterns();
+  const DungeonTilePatterns* active_patterns = active_patterns_ptr.get();
   SetTraceContext(object, layer);
   for (int row = 0; row < kRows; ++row) {
     for (int column = 0; column < kColumns; ++column) {
       const int address = data_pc + (row * kColumns + column) * 2;
-      const uint16_t word = static_cast<uint16_t>(rom_data[address] |
-                                                  (rom_data[address + 1] << 8));
+      const uint16_t word = ReadObjectDataWord(address, active_patterns);
       WriteTile8(target_bg, object.x_ + column, object.y_ + row,
                  gfx::WordToTileInfo(word));
     }
@@ -3357,13 +3408,14 @@ absl::Status ObjectDrawer::DrawVitreousGoo(const RoomObject& object,
   // STA.l $7E4000,X, i.e. always BG2, then a 3x2 block from obj22DA at
   // $4592/$4612 (column +9, rows +11 and +12).
   const auto& rom_data = rom_->vector();
+  const auto active_patterns_ptr = ResolveActiveTilePatterns();
+  const DungeonTilePatterns* active_patterns = active_patterns_ptr.get();
   auto read_word = [&](int data_offset) -> uint16_t {
     const int address = kRoomObjectTileAddress + data_offset;
     if (address < 0 || address + 1 >= static_cast<int>(rom_data.size())) {
       return 0;
     }
-    return static_cast<uint16_t>(rom_data[address] |
-                                 (rom_data[address + 1] << 8));
+    return ReadObjectDataWord(address, active_patterns);
   };
   SetTraceContext(object, RoomObject::LayerType::BG2);
   for (int column = 0; column < 22; ++column) {
@@ -3465,9 +3517,10 @@ absl::Status ObjectDrawer::DrawRoomDrawObjectData2x2(
         "RoomDrawObjectData 2x2 out of range: base=0x%X", base));
   }
 
+  const auto active_patterns_ptr = ResolveActiveTilePatterns();
+  const DungeonTilePatterns* active_patterns = active_patterns_ptr.get();
   auto read_word = [&](int off) -> uint16_t {
-    return static_cast<uint16_t>(rom_data[off]) |
-           (static_cast<uint16_t>(rom_data[off + 1]) << 8);
+    return ReadObjectDataWord(off, active_patterns);
   };
 
   const uint16_t w0 = read_word(base + 0);

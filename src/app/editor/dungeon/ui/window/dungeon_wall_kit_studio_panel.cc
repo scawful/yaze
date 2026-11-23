@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
@@ -16,13 +18,18 @@
 #include "app/editor/graphics/custom_gfx_preview_cache.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/gfx/types/snes_color.h"
+#include "app/gui/core/color.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/door_types.h"
+#include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
+#include "zelda3/dungeon/dungeon_tile_patterns.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
+#include "zelda3/dungeon/room_object.h"
 #include "zelda3/game_data.h"
 
 namespace yaze::editor {
@@ -67,10 +74,12 @@ std::string ShellQuoteSingle(const std::string& text) {
 std::array<ImU32, 16> BuildRoomPaletteColors(const zelda3::Room& room,
                                              int pal_row) {
   std::array<ImU32, 16> out{};
-  out[0] = IM_COL32(22, 22, 30, 255);
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  out[0] = ImGui::GetColorU32(ImGuiCol_FrameBg);
+  const ImU32 fallback =
+      ImGui::GetColorU32(static_cast<ImVec4>(theme.text_secondary));
   for (int i = 1; i < 16; ++i) {
-    const int shade = 30 + i * 14;
-    out[static_cast<size_t>(i)] = IM_COL32(shade, shade, shade, 255);
+    out[static_cast<size_t>(i)] = fallback;
   }
   const auto* gd = room.game_data();
   if (gd == nullptr || gd->palette_groups.dungeon_main.empty()) {
@@ -85,8 +94,8 @@ std::array<ImU32, 16> BuildRoomPaletteColors(const zelda3::Room& room,
   for (int i = 1; i < 16; ++i) {
     const size_t src = base + static_cast<size_t>(i - 1);
     if (src < full_pal.size()) {
-      const auto rgb = gfx::ConvertSnesToRgb(full_pal[src].snes());
-      out[static_cast<size_t>(i)] = IM_COL32(rgb.red, rgb.green, rgb.blue, 255);
+      out[static_cast<size_t>(i)] =
+          ImGui::GetColorU32(gui::ConvertSnesColorToImVec4(full_pal[src]));
     }
   }
   return out;
@@ -141,14 +150,21 @@ DungeonWallKitStudioPanel::DungeonWallKitStudioPanel()
 DungeonWallKitStudioPanel::~DungeonWallKitStudioPanel() = default;
 
 void DungeonWallKitStudioPanel::OnClose() {
-  if (try_on_asset_.has_value() && rooms_ != nullptr) {
-    if (auto* room = rooms_->GetIfMaterialized(try_on_room_id_)) {
-      StopKitTryOn(*room);
-      return;
+  if (rooms_ != nullptr) {
+    if (try_on_asset_.has_value()) {
+      if (auto* room = rooms_->GetIfMaterialized(try_on_room_id_)) {
+        StopKitTryOn(*room);
+      }
+    }
+    if (!live_pattern_word_overrides_.empty() && live_pattern_room_id_ >= 0) {
+      if (auto* room = rooms_->GetIfMaterialized(live_pattern_room_id_)) {
+        ClearLiveTilePatternOverrides(*room);
+      }
     }
   }
   try_on_asset_.reset();
   try_on_room_id_ = -1;
+  live_pattern_room_id_ = -1;
 }
 
 void DungeonWallKitStudioPanel::SyncProjectManifests(bool force) {
@@ -195,7 +211,17 @@ void DungeonWallKitStudioPanel::SyncProjectManifests(bool force) {
           }
         }
       }
+      if (!project_->dungeon_tile_patterns.empty()) {
+        CopyToBuffer(project_->GetAbsolutePath(project_->dungeon_tile_patterns),
+                     staged_asm_path_buf_.data(), staged_asm_path_buf_.size());
+      } else {
+        CopyToBuffer((root / "Dungeons" / "staged_tile_patterns.asm").string(),
+                     staged_asm_path_buf_.data(), staged_asm_path_buf_.size());
+      }
     }
+  } else if (project_ != nullptr && !project_->dungeon_tile_patterns.empty()) {
+    CopyToBuffer(project_->GetAbsolutePath(project_->dungeon_tile_patterns),
+                 staged_asm_path_buf_.data(), staged_asm_path_buf_.size());
   }
 }
 
@@ -611,6 +637,126 @@ void DungeonWallKitStudioPanel::ApplyLiveWordsPreview(zelda3::Room& room) {
   }
 }
 
+void DungeonWallKitStudioPanel::ApplyLiveTilePatternOverrides(
+    zelda3::Room& room) {
+  live_pattern_room_id_ = room.id();
+  room.SetTilePatternWordOverrides(live_pattern_word_overrides_);
+  room.RenderRoomGraphics();
+  if (on_preview_changed_) {
+    on_preview_changed_(room.id());
+  }
+}
+
+void DungeonWallKitStudioPanel::ClearLiveTilePatternOverrides(
+    zelda3::Room& room) {
+  live_pattern_word_overrides_.clear();
+  live_pattern_room_id_ = -1;
+  room.ClearTilePatternWordOverrides();
+  room.RenderRoomGraphics();
+  if (on_preview_changed_) {
+    on_preview_changed_(room.id());
+  }
+}
+
+bool DungeonWallKitStudioPanel::HasRebuildScript() const {
+  if (bound_code_folder_.empty()) {
+    return false;
+  }
+  const std::filesystem::path gen_script =
+      std::filesystem::path(bound_code_folder_) / "Scripts" / "Generate" /
+      "gen_wall_profiles.py";
+  std::error_code ec;
+  return std::filesystem::is_regular_file(gen_script, ec) && !ec;
+}
+
+std::string DungeonWallKitStudioPanel::WordsFileStemForAsset(
+    size_t asset_index) const {
+  auto it = kit_gallery_.find(asset_index);
+  if (it == kit_gallery_.end() || !it->second.source.has_value() ||
+      !it->second.source->words_file.has_value()) {
+    return "";
+  }
+  std::string name = it->second.source->words_file->filename().string();
+  if (name.size() > 11 && name.substr(name.size() - 11) == ".words.json") {
+    name.resize(name.size() - 11);
+  }
+  return name;
+}
+
+absl::Status DungeonWallKitStudioPanel::AssignKitOrProfileToRoom(
+    int room_id, std::string_view kit_id, std::string_view profile_name,
+    std::string_view words_file_rel) {
+  if (!manifest_.loaded() ||
+      manifest_.kind() !=
+          zelda3::DungeonStyleManifest::Kind::kWallProfileGroups) {
+    return absl::FailedPreconditionError(
+        "Load a wall_profiles.json manifest before assigning rooms");
+  }
+  std::optional<zelda3::DungeonStyleManifest::ProfileInfo> target_profile;
+  if (!profile_name.empty()) {
+    for (const auto& p : manifest_.profiles()) {
+      if (p.name == profile_name) {
+        target_profile = p;
+        break;
+      }
+    }
+  }
+  if (!target_profile.has_value() && !kit_id.empty()) {
+    const zelda3::WallKitUsage usage = zelda3::FindWallKitUsage(
+        kit_id, manifest_,
+        words_file_rel.empty() ? std::string_view{} : words_file_rel);
+    target_profile = usage.profile;
+  }
+  if (!target_profile.has_value()) {
+    if (!kit_id.empty() && !words_file_rel.empty()) {
+      auto added =
+          manifest_.AddProfile(kit_id, words_file_rel, kit_id, room_id);
+      if (!added.ok()) {
+        return added.status();
+      }
+      manifest_status_ = absl::StrFormat(
+          "Registered profile '%s' (#%u) and bound Room $%03X (Save & Rebuild "
+          "to compile).",
+          kit_id, *added, room_id);
+      manifest_status_is_error_ = false;
+      edit_status_ = manifest_status_;
+      edit_status_is_error_ = false;
+      return absl::OkStatus();
+    }
+    return absl::NotFoundError(
+        "No matching profile in wall_profiles.json (stage or register it in "
+        "Stage Kit first)");
+  }
+
+  std::string target_group;
+  for (const auto& entry : manifest_.entries()) {
+    if (entry.profile_name == target_profile->name ||
+        (entry.profile_name.empty() && entry.profile_id != 0 &&
+         entry.profile_id == target_profile->id)) {
+      target_group = entry.name;
+      break;
+    }
+  }
+  if (target_group.empty()) {
+    RETURN_IF_ERROR(manifest_.CreateGroupForProfile(
+        target_profile->name, target_profile->name, room_id));
+    manifest_status_ = absl::StrFormat(
+        "Created group '%s' for profile '%s' and bound Room $%03X (Save & "
+        "Rebuild).",
+        target_profile->name, target_profile->name, room_id);
+  } else {
+    RETURN_IF_ERROR(manifest_.AssignRoom(room_id, target_group));
+    manifest_status_ = absl::StrFormat(
+        "Assigned Room $%03X to group '%s' (profile '%s'). Save & Rebuild to "
+        "compile.",
+        room_id, target_group, target_profile->name);
+  }
+  manifest_status_is_error_ = false;
+  edit_status_ = manifest_status_;
+  edit_status_is_error_ = false;
+  return absl::OkStatus();
+}
+
 void DungeonWallKitStudioPanel::Draw(bool* p_open) {
   (void)p_open;
   SyncProjectManifests();
@@ -641,6 +787,20 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
       try_on_room_id_ = -1;
     }
   }
+  if (!live_pattern_word_overrides_.empty() &&
+      live_pattern_room_id_ != current_room_id_) {
+    if (live_pattern_room_id_ >= 0) {
+      if (auto* old_room = rooms_->GetIfMaterialized(live_pattern_room_id_)) {
+        old_room->ClearTilePatternWordOverrides();
+        old_room->RenderRoomGraphics();
+      }
+    }
+    if (auto_live_preview_) {
+      ApplyLiveTilePatternOverrides(*room);
+    } else {
+      live_pattern_room_id_ = current_room_id_;
+    }
+  }
 
   gui::IdScope panel_scope("DungeonWallKitStudioPanel");
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
@@ -665,8 +825,9 @@ void DungeonWallKitStudioPanel::Draw(bool* p_open) {
     }
 
     const std::string pat_label =
-        words_file_.dirty() ? std::string(ICON_MD_GRID_VIEW " Patterns*")
-                            : std::string(ICON_MD_GRID_VIEW " Patterns");
+        (words_file_.dirty() || !live_pattern_word_overrides_.empty())
+            ? std::string(ICON_MD_GRID_VIEW " Patterns*")
+            : std::string(ICON_MD_GRID_VIEW " Patterns");
     if (ImGui::BeginTabItem(pat_label.c_str())) {
       DrawPatternEditorTab(*room);
       ImGui::EndTabItem();
@@ -822,7 +983,14 @@ void DungeonWallKitStudioPanel::DrawWallKitTab(zelda3::Room& room) {
   ImGui::Separator();
   ImGui::Spacing();
 
-  // --- Section 2: Generic Project Style / Wall-Profile Manifest ---
+  // --- Section 2: Project Wall-Kit Gallery ---
+  DrawKitGallery(room);
+
+  ImGui::Spacing();
+  ImGui::Separator();
+  ImGui::Spacing();
+
+  // --- Section 3: Generic Project Style / Wall-Profile Manifest ---
   ImGui::TextColored(static_cast<ImVec4>(theme.accent),
                      ICON_MD_DESCRIPTION " Project Style / Profile Manifest");
 
@@ -934,14 +1102,339 @@ void DungeonWallKitStudioPanel::DrawWallKitTab(zelda3::Room& room) {
           "Unsaved manifest edits (click Save to write JSON, then rebuild "
           "project wall profiles to update compiled ROM).");
     }
+
+    if (manifest_.kind() ==
+            zelda3::DungeonStyleManifest::Kind::kWallProfileGroups &&
+        !manifest_.profiles().empty()) {
+      ImGui::Spacing();
+      ImGui::TextColored(static_cast<ImVec4>(theme.accent),
+                         ICON_MD_LIST " Profiles & Words-Only Entries");
+      if (ImGui::BeginTable("##WallProfilesTable", 5,
+                            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                                ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 34.0f);
+        ImGui::TableSetupColumn("Profile");
+        ImGui::TableSetupColumn("Words");
+        ImGui::TableSetupColumn("Usage");
+        ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed,
+                                155.0f);
+        ImGui::TableHeadersRow();
+
+        for (const auto& p : manifest_.profiles()) {
+          gui::IdScope row_scope(p.name.c_str());
+          ImGui::TableNextRow();
+
+          ImGui::TableNextColumn();
+          ImGui::Text("#%u", p.id);
+
+          ImGui::TableNextColumn();
+          ImGui::TextUnformatted(p.name.c_str());
+          if (p.kit.empty()) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("[words-only]");
+          }
+
+          ImGui::TableNextColumn();
+          if (p.words_file.empty()) {
+            ImGui::TextDisabled("(none)");
+          } else {
+            ImGui::TextWrapped("%s", p.words_file.c_str());
+          }
+
+          std::string first_group;
+          int room_count = 0;
+          bool used_here = false;
+          for (const auto& entry : manifest_.entries()) {
+            const bool match =
+                entry.profile_name == p.name ||
+                (entry.profile_name.empty() && entry.profile_id != 0 &&
+                 entry.profile_id == p.id);
+            if (!match) {
+              continue;
+            }
+            if (first_group.empty()) {
+              first_group = entry.name;
+            }
+            room_count += static_cast<int>(entry.rooms.size());
+            if (std::find(entry.rooms.begin(), entry.rooms.end(), room.id()) !=
+                entry.rooms.end()) {
+              used_here = true;
+            }
+          }
+
+          ImGui::TableNextColumn();
+          if (used_here) {
+            ImGui::TextColored(gui::GetSuccessColor(), "%s (%d) *",
+                               first_group.c_str(), room_count);
+          } else if (!first_group.empty()) {
+            ImGui::Text("%s (%d)", first_group.c_str(), room_count);
+          } else {
+            ImGui::TextDisabled("no group");
+          }
+
+          ImGui::TableNextColumn();
+          if (metadata.has_value() && p.id > 0 &&
+              p.id <= metadata->profile_count) {
+            if (ImGui::SmallButton("Preview")) {
+              ApplyWallKitPreview(
+                  room, zelda3::Room::WallKitPreviewMode::kForcedProfile, p.id);
+            }
+            ImGui::SameLine();
+          }
+          if (!p.words_file.empty()) {
+            std::filesystem::path words_candidate;
+            for (const auto& wp : discovered_words_files_) {
+              if (wp.filename().string() == p.words_file) {
+                words_candidate = wp;
+                break;
+              }
+            }
+            if (words_candidate.empty() && !bound_code_folder_.empty()) {
+              const auto fallback = std::filesystem::path(bound_code_folder_) /
+                                    "Dungeons" / "Data" / "wall_profiles" /
+                                    p.words_file;
+              std::error_code ec;
+              if (std::filesystem::is_regular_file(fallback, ec) && !ec) {
+                words_candidate = fallback;
+              }
+            }
+            if (!words_candidate.empty()) {
+              if (ImGui::SmallButton("Words")) {
+                LoadWordsFilePath(words_candidate);
+              }
+              ImGui::SameLine();
+            }
+          }
+          const char* assign_lbl = first_group.empty() ? "Bind Room" : "Assign";
+          if (ImGui::SmallButton(assign_lbl)) {
+            const auto st = AssignKitOrProfileToRoom(room.id(), p.kit, p.name,
+                                                     p.words_file);
+            if (!st.ok()) {
+              manifest_status_ = std::string(st.message());
+              manifest_status_is_error_ = true;
+            }
+          }
+        }
+        ImGui::EndTable();
+      }
+    }
   }
 }
 
 void DungeonWallKitStudioPanel::DrawPatternEditorTab(zelda3::Room& room) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
-  ImGui::TextColored(static_cast<ImVec4>(theme.accent), ICON_MD_GRID_VIEW
-                     " Wall Pattern Matrix Editor (.words.json)");
+  ImGui::TextColored(static_cast<ImVec4>(theme.accent),
+                     ICON_MD_GRID_VIEW " Draw-Pattern Studio");
+  int target = static_cast<int>(pattern_target_);
+  if (ImGui::RadioButton("Walls (.words.json)", &target,
+                         static_cast<int>(PatternStudioTarget::kWalls))) {
+    pattern_target_ = PatternStudioTarget::kWalls;
+    selected_pattern_cell_index_ = 0;
+  }
+  ImGui::SameLine();
+  if (ImGui::RadioButton("Doors", &target,
+                         static_cast<int>(PatternStudioTarget::kDoors))) {
+    pattern_target_ = PatternStudioTarget::kDoors;
+    selected_pattern_cell_index_ = 0;
+  }
+  ImGui::SameLine();
+  if (ImGui::RadioButton("Objects", &target,
+                         static_cast<int>(PatternStudioTarget::kObjects))) {
+    pattern_target_ = PatternStudioTarget::kObjects;
+    selected_pattern_cell_index_ = 0;
+  }
+  if (!live_pattern_word_overrides_.empty()) {
+    ImGui::SameLine();
+    ImGui::TextColored(static_cast<ImVec4>(theme.warning), "[%zu staged]",
+                       live_pattern_word_overrides_.size());
+  }
+  ImGui::Separator();
+
+  switch (pattern_target_) {
+    case PatternStudioTarget::kWalls:
+      DrawWallsPatternSubtab(room);
+      break;
+    case PatternStudioTarget::kDoors:
+      DrawDoorsPatternSubtab(room);
+      break;
+    case PatternStudioTarget::kObjects:
+      DrawObjectsPatternSubtab(room);
+      break;
+  }
+
+  if (pattern_target_ != PatternStudioTarget::kWalls ||
+      !live_pattern_word_overrides_.empty()) {
+    ImGui::Spacing();
+    ImGui::Separator();
+    DrawStageAsmBar(room);
+  }
+
+  if (!pattern_status_.empty()) {
+    ImGui::Spacing();
+    ImGui::TextColored(pattern_status_is_error_
+                           ? static_cast<ImVec4>(theme.error)
+                           : static_cast<ImVec4>(theme.success),
+                       "%s", pattern_status_.c_str());
+  }
+}
+
+void DungeonWallKitStudioPanel::DrawPatternMatrixAndInspector(
+    zelda3::Room& room,
+    const std::vector<zelda3::ResolvedTilePatternCell>& cells, int cols,
+    int rows, bool column_major,
+    const std::function<void(size_t cell_idx, uint16_t next_word)>&
+        on_word_changed,
+    const std::function<void(size_t cell_idx)>& on_revert_cell) {
+  if (cells.empty() || cols <= 0 || rows <= 0) {
+    ImGui::TextDisabled("No tile cells resolved.");
+    return;
+  }
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImU32 sel_col = ImGui::GetColorU32(static_cast<ImVec4>(theme.accent));
+  const ImU32 staged_col = ImGui::GetColorU32(gui::GetWarningColor());
+  const ImU32 asm_col = ImGui::GetColorU32(gui::GetInfoColor());
+  const ImU32 border_col = ImGui::GetColorU32(ImGuiCol_Border);
+
+  ImGui::TextDisabled("Grid (%dx%d %s) — click any tile cell to edit:", cols,
+                      rows, column_major ? "column-major" : "row-major");
+  constexpr float kTilePx = 36.0f;
+  constexpr float kGap = 4.0f;
+  const float grid_w = cols * (kTilePx + kGap) + 4.0f;
+  const float grid_h = rows * (kTilePx + kGap) + 4.0f;
+  const float box_w =
+      std::min(ImGui::GetContentRegionAvail().x, grid_w + 16.0f);
+  const float box_h = std::min(340.0f, grid_h + 12.0f);
+
+  selected_pattern_cell_index_ = std::clamp(selected_pattern_cell_index_, 0,
+                                            static_cast<int>(cells.size()) - 1);
+
+  auto effective_word = [&](const zelda3::ResolvedTilePatternCell& c,
+                            bool* is_staged) -> uint16_t {
+    if (c.pc_address != 0) {
+      if (const auto it = live_pattern_word_overrides_.find(c.pc_address);
+          it != live_pattern_word_overrides_.end()) {
+        if (is_staged != nullptr) {
+          *is_staged = true;
+        }
+        return it->second;
+      }
+    }
+    if (is_staged != nullptr) {
+      *is_staged = false;
+    }
+    return c.word;
+  };
+
+  ImGui::BeginChild("##PatternMatrixGrid", ImVec2(box_w, box_h),
+                    ImGuiChildFlags_Borders,
+                    ImGuiWindowFlags_HorizontalScrollbar);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  ImGui::Dummy(ImVec2(grid_w, grid_h));
+  for (size_t idx = 0; idx < cells.size(); ++idx) {
+    const auto& cell = cells[idx];
+    bool is_staged = false;
+    const uint16_t word = effective_word(cell, &is_staged);
+    const ImVec2 cell_pos(origin.x + 2.0f + cell.col * (kTilePx + kGap),
+                          origin.y + 2.0f + cell.row * (kTilePx + kGap));
+    DrawRoomTile8(dl, room, word, cell_pos, kTilePx);
+    const bool is_sel = static_cast<int>(idx) == selected_pattern_cell_index_;
+    const ImU32 rect_col =
+        is_sel      ? sel_col
+        : is_staged ? staged_col
+                    : (cell.overridden_by_patterns ? asm_col : border_col);
+    const float thickness = is_sel ? 2.5f : (is_staged ? 2.0f : 1.0f);
+    dl->AddRect(cell_pos, ImVec2(cell_pos.x + kTilePx, cell_pos.y + kTilePx),
+                rect_col, 0.0f, thickness, 0);
+
+    ImGui::SetCursorScreenPos(cell_pos);
+    if (ImGui::InvisibleButton(absl::StrFormat("##PatCell_%zu", idx).c_str(),
+                               ImVec2(kTilePx, kTilePx))) {
+      selected_pattern_cell_index_ = static_cast<int>(idx);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::BeginTooltip();
+      ImGui::Text("Cell (r=%d, c=%d) word[%zu] = $%04X", cell.row, cell.col,
+                  idx, word);
+      ImGui::Text("Tile $%03X | Pal %u | %s%s%s", word & 0x3FF,
+                  (word >> 10) & 7, (word & 0x4000) ? "H " : "",
+                  (word & 0x8000) ? "V " : "", (word & 0x2000) ? "PRI" : "bg");
+      if (cell.pc_address != 0) {
+        ImGui::Text("PC $%06X (SNES $00:%04X)%s%s", cell.pc_address,
+                    cell.pc_address + 0x8000u, is_staged ? " [staged]" : "",
+                    cell.overridden_by_patterns ? " [ASM]" : "");
+      }
+      ImGui::EndTooltip();
+    }
+  }
+  ImGui::EndChild();
+
+  // --- Selected Cell Inspector ---
+  const size_t sel_idx = static_cast<size_t>(selected_pattern_cell_index_);
+  const auto& sel_cell = cells[sel_idx];
+  bool sel_staged = false;
+  uint16_t cur_word = effective_word(sel_cell, &sel_staged);
+
+  int tile_id = cur_word & 0x03FF;
+  int pal = (cur_word >> 10) & 0x07;
+  bool pri = (cur_word & 0x2000) != 0;
+  bool hflip = (cur_word & 0x4000) != 0;
+  bool vflip = (cur_word & 0x8000) != 0;
+
+  bool word_changed = false;
+  if (sel_cell.pc_address != 0) {
+    ImGui::Text("Word[%zu] = $%04X  |  PC $%06X ($00:%04X)", sel_idx, cur_word,
+                sel_cell.pc_address, sel_cell.pc_address + 0x8000u);
+  } else {
+    ImGui::Text("Word[%zu] = $%04X", sel_idx, cur_word);
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_APPS " Pick Room Tile")) {
+    tile_picker_slot_ = std::clamp(tile_id / 64, 0, 7);
+    ImGui::OpenPopup("##RoomTilePickerPopup");
+  }
+  if (sel_staged && on_revert_cell) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_UNDO " Revert")) {
+      on_revert_cell(sel_idx);
+    }
+  }
+  DrawRoomTilePickerPopup(room, cur_word, [&](uint16_t next_word) {
+    on_word_changed(sel_idx, next_word);
+  });
+
+  ImGui::SetNextItemWidth(115.0f);
+  if (ImGui::InputInt("Tile ID (hex)", &tile_id, 1, 16,
+                      ImGuiInputTextFlags_CharsHexadecimal)) {
+    tile_id = std::clamp(tile_id, 0, 0x3FF);
+    word_changed = true;
+  }
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(76.0f);
+  if (ImGui::InputInt("Pal", &pal, 1, 1)) {
+    pal = std::clamp(pal, 0, 7);
+    word_changed = true;
+  }
+  if (ImGui::Checkbox("H-Flip", &hflip))
+    word_changed = true;
+  ImGui::SameLine();
+  if (ImGui::Checkbox("V-Flip", &vflip))
+    word_changed = true;
+  ImGui::SameLine();
+  if (ImGui::Checkbox("Priority", &pri))
+    word_changed = true;
+
+  if (word_changed) {
+    const uint16_t next_word = static_cast<uint16_t>(
+        (tile_id & 0x3FF) | ((pal & 7) << 10) | (pri ? 0x2000 : 0) |
+        (hflip ? 0x4000 : 0) | (vflip ? 0x8000 : 0));
+    on_word_changed(sel_idx, next_word);
+  }
+}
+
+void DungeonWallKitStudioPanel::DrawWallsPatternSubtab(zelda3::Room& room) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
   if (!discovered_words_files_.empty()) {
     const std::string curr_name =
@@ -988,16 +1481,9 @@ void DungeonWallKitStudioPanel::DrawPatternEditorTab(zelda3::Room& room) {
     ImGui::TextDisabled(
         "Load a *.words.json file above (or stage a new wall kit in Stage "
         "Kit tab) to inspect and manipulate wall/corner tile patterns.");
-    if (!pattern_status_.empty()) {
-      ImGui::TextColored(pattern_status_is_error_
-                             ? static_cast<ImVec4>(theme.error)
-                             : static_cast<ImVec4>(theme.text_secondary),
-                         "%s", pattern_status_.c_str());
-    }
     return;
   }
 
-  // Class selector dropdown with descriptive labels.
   std::vector<uint16_t> class_ids;
   class_ids.reserve(words_file_.classes().size());
   for (const auto& [cid, _] : words_file_.classes()) {
@@ -1026,114 +1512,32 @@ void DungeonWallKitStudioPanel::DrawPatternEditorTab(zelda3::Room& room) {
       if (ImGui::Selectable(item.c_str(), cid == selected_class_id_)) {
         selected_class_id_ = cid;
         selected_word_index_ = 0;
+        selected_pattern_cell_index_ = 0;
       }
     }
     ImGui::EndCombo();
   }
 
-  // --- Visual 2D Tile Matrix ---
+  std::vector<zelda3::ResolvedTilePatternCell> wall_cells;
+  wall_cells.reserve(active_words->size());
+  for (size_t idx = 0; idx < active_words->size(); ++idx) {
+    const int col = layout.column_major ? static_cast<int>(idx / layout.rows)
+                                        : static_cast<int>(idx % layout.cols);
+    const int row = layout.column_major ? static_cast<int>(idx % layout.rows)
+                                        : static_cast<int>(idx / layout.cols);
+    wall_cells.push_back({col, row, 0, (*active_words)[idx], false});
+  }
+
   ImGui::Spacing();
-  ImGui::TextDisabled(
-      "Grid (%dx%d %s) — click any tile cell to edit:", layout.cols,
-      layout.rows, layout.column_major ? "column-major" : "row-major");
-  constexpr float kTilePx = 36.0f;
-  constexpr float kGap = 4.0f;
-  const float grid_w = layout.cols * (kTilePx + kGap) + 4.0f;
-  const float grid_h = layout.rows * (kTilePx + kGap) + 4.0f;
-  ImGui::BeginChild("##PatternMatrixGrid",
-                    ImVec2(grid_w + 16.0f, grid_h + 8.0f),
-                    ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
-  ImDrawList* dl = ImGui::GetWindowDrawList();
-  const ImVec2 origin = ImGui::GetCursorScreenPos();
-  for (int r = 0; r < layout.rows; ++r) {
-    for (int c = 0; c < layout.cols; ++c) {
-      const size_t widx = static_cast<size_t>(
-          layout.column_major ? (c * layout.rows + r) : (r * layout.cols + c));
-      if (widx >= active_words->size()) {
-        continue;
-      }
-      const uint16_t word = (*active_words)[widx];
-      const ImVec2 cell_pos(origin.x + 2.0f + c * (kTilePx + kGap),
-                            origin.y + 2.0f + r * (kTilePx + kGap));
-      DrawRoomTile8(dl, room, word, cell_pos, kTilePx);
-      const bool is_sel = static_cast<int>(widx) == selected_word_index_;
-      dl->AddRect(
-          cell_pos, ImVec2(cell_pos.x + kTilePx, cell_pos.y + kTilePx),
-          is_sel ? IM_COL32(255, 220, 80, 255) : IM_COL32(110, 120, 140, 200),
-          0.0f, is_sel ? 2.5f : 1.0f, 0);
-
-      ImGui::SetCursorScreenPos(cell_pos);
-      if (ImGui::InvisibleButton(absl::StrFormat("##PatCell_%zu", widx).c_str(),
-                                 ImVec2(kTilePx, kTilePx))) {
-        selected_word_index_ = static_cast<int>(widx);
-      }
-      if (ImGui::IsItemHovered()) {
-        ImGui::BeginTooltip();
-        ImGui::Text("Cell (r=%d, c=%d) word[%zu] = $%04X", r, c, widx, word);
-        ImGui::Text("Tile $%03X | Pal %u | %s%s%s", word & 0x3FF,
-                    (word >> 10) & 7, (word & 0x4000) ? "H " : "",
-                    (word & 0x8000) ? "V " : "",
-                    (word & 0x2000) ? "PRI" : "bg");
-        ImGui::EndTooltip();
-      }
-    }
-  }
-  ImGui::EndChild();
-
-  // --- Selected Cell Editor ---
-  selected_word_index_ =
-      std::clamp(selected_word_index_, 0,
-                 std::max(0, static_cast<int>(active_words->size()) - 1));
-  uint16_t cur_word =
-      (*active_words)[static_cast<size_t>(selected_word_index_)];
-  int tile_id = cur_word & 0x03FF;
-  int pal = (cur_word >> 10) & 0x07;
-  bool pri = (cur_word & 0x2000) != 0;
-  bool hflip = (cur_word & 0x4000) != 0;
-  bool vflip = (cur_word & 0x8000) != 0;
-
-  bool word_changed = false;
-  ImGui::Text("Word[%d] = $%04X", selected_word_index_, cur_word);
-  ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_APPS " Pick Room Tile")) {
-    tile_picker_slot_ = std::clamp(tile_id / 64, 0, 7);
-    ImGui::OpenPopup("##RoomTilePickerPopup");
-  }
-  DrawRoomTilePickerPopup(room, selected_class_id_,
-                          static_cast<size_t>(selected_word_index_));
-
-  ImGui::SetNextItemWidth(115.0f);
-  if (ImGui::InputInt("Tile ID (hex)", &tile_id, 1, 16,
-                      ImGuiInputTextFlags_CharsHexadecimal)) {
-    tile_id = std::clamp(tile_id, 0, 0x3FF);
-    word_changed = true;
-  }
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(76.0f);
-  if (ImGui::InputInt("Pal", &pal, 1, 1)) {
-    pal = std::clamp(pal, 0, 7);
-    word_changed = true;
-  }
-  if (ImGui::Checkbox("H-Flip", &hflip))
-    word_changed = true;
-  ImGui::SameLine();
-  if (ImGui::Checkbox("V-Flip", &vflip))
-    word_changed = true;
-  ImGui::SameLine();
-  if (ImGui::Checkbox("Priority", &pri))
-    word_changed = true;
-
-  if (word_changed) {
-    const uint16_t next_word = static_cast<uint16_t>(
-        (tile_id & 0x3FF) | ((pal & 7) << 10) | (pri ? 0x2000 : 0) |
-        (hflip ? 0x4000 : 0) | (vflip ? 0x8000 : 0));
-    (void)words_file_.SetWord(selected_class_id_,
-                              static_cast<size_t>(selected_word_index_),
-                              next_word);
-    if (auto_live_preview_) {
-      ApplyLiveWordsPreview(room);
-    }
-  }
+  DrawPatternMatrixAndInspector(
+      room, wall_cells, layout.cols, layout.rows, layout.column_major,
+      [&](size_t idx, uint16_t next_word) {
+        selected_word_index_ = static_cast<int>(idx);
+        (void)words_file_.SetWord(selected_class_id_, idx, next_word);
+        if (auto_live_preview_) {
+          ApplyLiveWordsPreview(room);
+        }
+      });
 
   // --- 1-Click Pattern Operations ---
   ImGui::Spacing();
@@ -1200,7 +1604,6 @@ void DungeonWallKitStudioPanel::DrawPatternEditorTab(zelda3::Room& room) {
     }
   }
 
-  // Copy class from another class in the same words file.
   copy_source_class_index_ =
       std::clamp(copy_source_class_index_, 0,
                  std::max(0, static_cast<int>(class_ids.size()) - 1));
@@ -1242,41 +1645,332 @@ void DungeonWallKitStudioPanel::DrawPatternEditorTab(zelda3::Room& room) {
     ApplyWallKitPreview(room, zelda3::Room::WallKitPreviewMode::kAuto, 0);
   }
 
-  // Optional project profile rebuild command when gen_wall_profiles.py exists.
-  if (!bound_code_folder_.empty()) {
-    const std::filesystem::path gen_script =
-        std::filesystem::path(bound_code_folder_) / "Scripts" / "Generate" /
-        "gen_wall_profiles.py";
-    std::error_code ec;
-    if (std::filesystem::is_regular_file(gen_script, ec) && !ec) {
-      gui::DisabledScope busy(cli_task_active_);
-      if (ImGui::Button(ICON_MD_BUILD
-                        " Rebuild Profiles (gen_wall_profiles.py)")) {
-        (void)RebuildProfiles();
+  if (HasRebuildScript()) {
+    gui::DisabledScope busy(cli_task_active_);
+    if (ImGui::Button(ICON_MD_BUILD
+                      " Rebuild Profiles (gen_wall_profiles.py)")) {
+      (void)RebuildProfiles();
+    }
+  }
+}
+
+void DungeonWallKitStudioPanel::DrawDoorsPatternSubtab(zelda3::Room& room) {
+  if (rom_ == nullptr || !rom_->is_loaded()) {
+    ImGui::TextDisabled("Load a ROM to inspect and edit door tile patterns.");
+    return;
+  }
+
+  if (!room.GetDoors().empty()) {
+    ImGui::TextDisabled("Room doors:");
+    std::set<std::pair<int, int>> seen_doors;
+    for (size_t i = 0; i < room.GetDoors().size(); ++i) {
+      const auto& d = room.GetDoors()[i];
+      const std::pair<int, int> key{static_cast<int>(d.direction),
+                                    static_cast<int>(d.type)};
+      if (!seen_doors.insert(key).second) {
+        continue;
+      }
+      ImGui::SameLine();
+      const char* dir_short =
+          d.direction == zelda3::DoorDirection::North   ? "N"
+          : d.direction == zelda3::DoorDirection::South ? "S"
+          : d.direction == zelda3::DoorDirection::West  ? "W"
+                                                        : "E";
+      const std::string chip = absl::StrFormat(
+          "%s $%02X##RmDoor_%zu", dir_short, static_cast<uint8_t>(d.type), i);
+      if (ImGui::SmallButton(chip.c_str())) {
+        selected_door_dir_ = d.direction;
+        selected_door_type_ = d.type;
+        selected_pattern_cell_index_ = 0;
       }
     }
   }
 
-  if (!pattern_status_.empty()) {
-    ImGui::TextColored(pattern_status_is_error_
-                           ? static_cast<ImVec4>(theme.error)
-                           : static_cast<ImVec4>(theme.success),
-                       "%s", pattern_status_.c_str());
+  int dir_val = static_cast<int>(selected_door_dir_);
+  static constexpr std::array<std::pair<zelda3::DoorDirection, const char*>, 4>
+      kDirs = {{{zelda3::DoorDirection::North, "North"},
+                {zelda3::DoorDirection::South, "South"},
+                {zelda3::DoorDirection::West, "West"},
+                {zelda3::DoorDirection::East, "East"}}};
+  for (size_t i = 0; i < kDirs.size(); ++i) {
+    if (i > 0) {
+      ImGui::SameLine();
+    }
+    if (ImGui::RadioButton(kDirs[i].second, &dir_val,
+                           static_cast<int>(kDirs[i].first))) {
+      selected_door_dir_ = kDirs[i].first;
+      selected_pattern_cell_index_ = 0;
+    }
+  }
+
+  const std::string cur_door_lbl =
+      absl::StrFormat("$%02X - %s", static_cast<uint8_t>(selected_door_type_),
+                      zelda3::GetDoorTypeName(selected_door_type_));
+  ImGui::SetNextItemWidth(-1.0f);
+  if (ImGui::BeginCombo("Door Type", cur_door_lbl.c_str())) {
+    for (int t = 0; t <= 0x66; t += 2) {
+      const auto dt = static_cast<zelda3::DoorType>(t);
+      const std::string_view name = zelda3::GetDoorTypeName(dt);
+      const std::string lbl = absl::StrFormat("$%02X - %s", t, name);
+      if (ImGui::Selectable(lbl.c_str(), dt == selected_door_type_)) {
+        selected_door_type_ = dt;
+        selected_pattern_cell_index_ = 0;
+      }
+    }
+    ImGui::EndCombo();
+  }
+
+  auto patterns_or = zelda3::CustomObjectManager::Get().GetTilePatterns();
+  const zelda3::DungeonTilePatterns* active_patterns =
+      (!room.ignore_tile_patterns_preview() && patterns_or.ok() && *patterns_or)
+          ? patterns_or->get()
+          : nullptr;
+  auto grid_or = zelda3::ResolveDoorTilePattern(
+      rom_, selected_door_dir_, selected_door_type_, active_patterns);
+  if (!grid_or.ok()) {
+    ImGui::TextColored(gui::GetWarningColor(), "%s",
+                       std::string(grid_or.status().message()).c_str());
+    return;
+  }
+
+  if (!grid_or->note.empty()) {
+    ImGui::TextDisabled("%s", grid_or->note.c_str());
+  }
+  const auto& cells = grid_or->cells;
+  DrawPatternMatrixAndInspector(
+      room, cells, grid_or->cols, grid_or->rows, grid_or->column_major,
+      [&](size_t idx, uint16_t next_word) {
+        if (idx < cells.size() && cells[idx].pc_address != 0) {
+          live_pattern_word_overrides_[cells[idx].pc_address] = next_word;
+          if (auto_live_preview_) {
+            ApplyLiveTilePatternOverrides(room);
+          }
+        }
+      },
+      [&](size_t idx) {
+        if (idx < cells.size() && cells[idx].pc_address != 0) {
+          live_pattern_word_overrides_.erase(cells[idx].pc_address);
+          if (live_pattern_word_overrides_.empty()) {
+            ClearLiveTilePatternOverrides(room);
+          } else if (auto_live_preview_) {
+            ApplyLiveTilePatternOverrides(room);
+          }
+        }
+      });
+}
+
+void DungeonWallKitStudioPanel::DrawObjectsPatternSubtab(zelda3::Room& room) {
+  if (rom_ == nullptr || !rom_->is_loaded()) {
+    ImGui::TextDisabled(
+        "Load a ROM to inspect and edit dungeon object tile patterns.");
+    return;
+  }
+
+  if (!room.GetTileObjects().empty()) {
+    std::vector<int16_t> unique_ids;
+    std::set<int16_t> seen;
+    for (const auto& obj : room.GetTileObjects()) {
+      if (seen.insert(obj.id_).second) {
+        unique_ids.push_back(obj.id_);
+      }
+    }
+    const std::string rm_lbl =
+        absl::StrFormat("Select from room (%zu objects)...", unique_ids.size());
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##RoomObjectShortcut", rm_lbl.c_str())) {
+      for (int16_t id : unique_ids) {
+        const std::string item = absl::StrFormat(
+            "$%03X - %s", static_cast<uint16_t>(id), zelda3::GetObjectName(id));
+        if (ImGui::Selectable(item.c_str(), id == selected_object_id_)) {
+          selected_object_id_ = id;
+          selected_pattern_cell_index_ = 0;
+        }
+      }
+      ImGui::EndCombo();
+    }
+  }
+
+  ImGui::SetNextItemWidth(-130.0f);
+  ImGui::InputTextWithHint("##ObjPatFilter", "Filter objects ($hex or name)...",
+                           object_filter_buf_.data(),
+                           object_filter_buf_.size());
+  ImGui::SameLine();
+  int obj_hex = static_cast<int>(static_cast<uint16_t>(selected_object_id_));
+  ImGui::SetNextItemWidth(120.0f);
+  if (ImGui::InputInt("ID##ObjHex", &obj_hex, 1, 16,
+                      ImGuiInputTextFlags_CharsHexadecimal)) {
+    obj_hex = std::clamp(obj_hex, 0, 0xFFF);
+    selected_object_id_ = static_cast<int16_t>(obj_hex);
+    selected_pattern_cell_index_ = 0;
+  }
+
+  const std::string cur_obj_lbl =
+      absl::StrFormat("$%03X - %s", static_cast<uint16_t>(selected_object_id_),
+                      zelda3::GetObjectName(selected_object_id_));
+  const std::string filter_lower =
+      absl::AsciiStrToLower(object_filter_buf_.data());
+  ImGui::SetNextItemWidth(-1.0f);
+  if (ImGui::BeginCombo("##MappedObjectCombo", cur_obj_lbl.c_str())) {
+    for (int16_t id : zelda3::DrawRoutineRegistry::Get().GetMappedObjectIds()) {
+      const std::string name = zelda3::GetObjectName(id);
+      const std::string label =
+          absl::StrFormat("$%03X - %s", static_cast<uint16_t>(id), name);
+      if (!filter_lower.empty() &&
+          !absl::StrContains(absl::AsciiStrToLower(label), filter_lower)) {
+        continue;
+      }
+      if (ImGui::Selectable(label.c_str(), id == selected_object_id_)) {
+        selected_object_id_ = id;
+        selected_pattern_cell_index_ = 0;
+      }
+    }
+    ImGui::EndCombo();
+  }
+
+  auto patterns_or = zelda3::CustomObjectManager::Get().GetTilePatterns();
+  const zelda3::DungeonTilePatterns* active_patterns =
+      (!room.ignore_tile_patterns_preview() && patterns_or.ok() && *patterns_or)
+          ? patterns_or->get()
+          : nullptr;
+  auto grid_or = zelda3::ResolveObjectTilePattern(rom_, selected_object_id_,
+                                                  active_patterns);
+  if (!grid_or.ok()) {
+    ImGui::TextColored(gui::GetWarningColor(), "%s",
+                       std::string(grid_or.status().message()).c_str());
+    return;
+  }
+
+  if (!grid_or->note.empty()) {
+    ImGui::TextDisabled("%s", grid_or->note.c_str());
+  }
+  if (grid_or->read_only_non_bank00) {
+    ImGui::TextColored(gui::GetWarningColor(),
+                       "Some tiles lie outside bank-00 RoomDrawObjectData.");
+  }
+
+  const auto& cells = grid_or->cells;
+  DrawPatternMatrixAndInspector(
+      room, cells, grid_or->cols, grid_or->rows, grid_or->column_major,
+      [&](size_t idx, uint16_t next_word) {
+        if (idx < cells.size() && cells[idx].pc_address != 0) {
+          live_pattern_word_overrides_[cells[idx].pc_address] = next_word;
+          if (auto_live_preview_) {
+            ApplyLiveTilePatternOverrides(room);
+          }
+        }
+      },
+      [&](size_t idx) {
+        if (idx < cells.size() && cells[idx].pc_address != 0) {
+          live_pattern_word_overrides_.erase(cells[idx].pc_address);
+          if (live_pattern_word_overrides_.empty()) {
+            ClearLiveTilePatternOverrides(room);
+          } else if (auto_live_preview_) {
+            ApplyLiveTilePatternOverrides(room);
+          }
+        }
+      });
+}
+
+void DungeonWallKitStudioPanel::DrawStageAsmBar(zelda3::Room& room) {
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  ImGui::TextColored(static_cast<ImVec4>(theme.accent),
+                     ICON_MD_CODE " Stage Tile-Pattern ASM");
+  ImGui::Checkbox("Auto-Preview on Room Canvas##StageAsmAuto",
+                  &auto_live_preview_);
+  {
+    gui::DisabledScope no_overrides(live_pattern_word_overrides_.empty());
+    if (ImGui::SmallButton(ICON_MD_VISIBILITY " Preview Now##StageAsm")) {
+      ApplyLiveTilePatternOverrides(room);
+      pattern_status_ = absl::StrFormat(
+          "Applied %zu live tile-pattern override(s) to Room $%03X.",
+          live_pattern_word_overrides_.size(), room.id());
+      pattern_status_is_error_ = false;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_CLEAR " Clear Live Preview")) {
+      ClearLiveTilePatternOverrides(room);
+      pattern_status_ = "Cleared live tile-pattern overrides.";
+      pattern_status_is_error_ = false;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_CONTENT_COPY " Copy ASM")) {
+      const std::string asm_text = zelda3::SerializeDungeonTilePatternsAsm(
+          live_pattern_word_overrides_, "Staged from Yaze Draw-Pattern Studio");
+      ImGui::SetClipboardText(asm_text.c_str());
+      pattern_status_ =
+          absl::StrFormat("Copied %zu override(s) as LoROM ASM to clipboard.",
+                          live_pattern_word_overrides_.size());
+      pattern_status_is_error_ = false;
+    }
+  }
+  ImGui::SameLine();
+  ImGui::Checkbox("ASM Preview", &show_staged_asm_preview_);
+
+  if (show_staged_asm_preview_) {
+    std::string preview_text =
+        live_pattern_word_overrides_.empty()
+            ? std::string(
+                  "; Edit any Door or Object cell above to stage "
+                  "bank-00 ASM overrides.")
+            : zelda3::SerializeDungeonTilePatternsAsm(
+                  live_pattern_word_overrides_,
+                  "Staged from Yaze Draw-Pattern Studio");
+    ImGui::InputTextMultiline("##StagedAsmPreviewText", preview_text.data(),
+                              preview_text.size() + 1, ImVec2(-1.0f, 110.0f),
+                              ImGuiInputTextFlags_ReadOnly);
+  }
+
+  ImGui::SetNextItemWidth(-130.0f);
+  ImGui::InputTextWithHint(
+      "##StagedAsmPath", "Target .asm path (e.g. house_walls.asm)...",
+      staged_asm_path_buf_.data(), staged_asm_path_buf_.size());
+  ImGui::SameLine();
+  {
+    gui::DisabledScope save_dis(live_pattern_word_overrides_.empty() ||
+                                staged_asm_path_buf_[0] == '\0');
+    if (ImGui::Button(ICON_MD_SAVE " Save / Merge ASM")) {
+      const std::filesystem::path target_path(staged_asm_path_buf_.data());
+      const absl::Status st = zelda3::SaveStagedDungeonTilePatterns(
+          target_path, live_pattern_word_overrides_,
+          "Staged from Yaze Draw-Pattern Studio");
+      if (st.ok()) {
+        zelda3::CustomObjectManager::Get().ReloadAll();
+        overlay_room_id_ = -1;
+        bool matches_project = false;
+        if (project_ != nullptr && !project_->dungeon_tile_patterns.empty()) {
+          std::error_code ec;
+          const auto p_canon = std::filesystem::weakly_canonical(
+              project_->GetAbsolutePath(project_->dungeon_tile_patterns), ec);
+          const auto t_canon =
+              std::filesystem::weakly_canonical(target_path, ec);
+          matches_project = !ec && p_canon == t_canon;
+        }
+        if (matches_project) {
+          ClearLiveTilePatternOverrides(room);
+        } else {
+          room.RenderRoomGraphics();
+          if (on_preview_changed_) {
+            on_preview_changed_(room.id());
+          }
+        }
+        pattern_status_ = absl::StrFormat("Saved pattern overrides to %s.",
+                                          target_path.filename().string());
+        pattern_status_is_error_ = false;
+      } else {
+        pattern_status_ = std::string(st.message());
+        pattern_status_is_error_ = true;
+      }
+    }
   }
 }
 
-void DungeonWallKitStudioPanel::DrawRoomTilePickerPopup(zelda3::Room& room,
-                                                        uint16_t class_id,
-                                                        size_t word_index) {
+void DungeonWallKitStudioPanel::DrawRoomTilePickerPopup(
+    zelda3::Room& room, uint16_t cur_word,
+    const std::function<void(uint16_t next_word)>& on_pick) {
   if (!ImGui::BeginPopup("##RoomTilePickerPopup")) {
     return;
   }
-  const auto* cw = words_file_.FindClass(class_id);
-  if (cw == nullptr || word_index >= cw->size()) {
-    ImGui::EndPopup();
-    return;
-  }
-  const uint16_t cur_word = (*cw)[word_index];
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const int pal = (cur_word >> 10) & 7;
 
   ImGui::Text("Pick Room Tile (Slot %d, $%03X..$%03X):", tile_picker_slot_,
@@ -1294,6 +1988,7 @@ void DungeonWallKitStudioPanel::DrawRoomTilePickerPopup(zelda3::Room& room,
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImVec2 base = ImGui::GetCursorScreenPos();
   ImGui::Dummy(ImVec2(16 * (kPickPx + 2), 4 * (kPickPx + 2)));
+  const ImU32 sel_col = ImGui::GetColorU32(static_cast<ImVec4>(theme.accent));
   for (int tr = 0; tr < 4; ++tr) {
     for (int tc = 0; tc < 16; ++tc) {
       const uint16_t cid =
@@ -1303,17 +1998,16 @@ void DungeonWallKitStudioPanel::DrawRoomTilePickerPopup(zelda3::Room& room,
           static_cast<uint16_t>(cid | ((pal & 7) << 10));
       DrawRoomTile8(dl, room, sample_word, p, kPickPx);
       if ((cur_word & 0x3FF) == cid) {
-        dl->AddRect(p, ImVec2(p.x + kPickPx, p.y + kPickPx),
-                    IM_COL32(255, 220, 80, 255), 0.0f, 2.0f, 0);
+        dl->AddRect(p, ImVec2(p.x + kPickPx, p.y + kPickPx), sel_col, 0.0f,
+                    2.0f, 0);
       }
       ImGui::SetCursorScreenPos(p);
       if (ImGui::InvisibleButton(absl::StrFormat("##PickT_%u", cid).c_str(),
                                  ImVec2(kPickPx, kPickPx))) {
         const uint16_t updated =
             static_cast<uint16_t>((cur_word & 0xFC00) | (cid & 0x3FF));
-        (void)words_file_.SetWord(class_id, word_index, updated);
-        if (auto_live_preview_) {
-          ApplyLiveWordsPreview(room);
+        if (on_pick) {
+          on_pick(updated);
         }
         ImGui::CloseCurrentPopup();
       }
@@ -1326,9 +2020,47 @@ void DungeonWallKitStudioPanel::DrawRoomTilePickerPopup(zelda3::Room& room,
 }
 
 void DungeonWallKitStudioPanel::DrawStageKitTab(zelda3::Room& room) {
+  (void)room;
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
-  DrawKitGallery(room);
+  ImGui::TextColored(static_cast<ImVec4>(theme.accent),
+                     ICON_MD_INVENTORY " Project Wall-Kit Inventory");
+  if (ImGui::BeginTable("##StageInventorySummary", 2,
+                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                            ImGuiTableFlags_SizingStretchProp)) {
+    ImGui::TableSetupColumn("Category");
+    ImGui::TableSetupColumn("Count / Binding");
+    ImGui::TableHeadersRow();
+
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::TextUnformatted("Custom GFX Kits");
+    ImGui::TableNextColumn();
+    ImGui::Text("%zu kit(s)", dungeon_kit_asset_indices_.size());
+
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::TextUnformatted("Manifest Profiles");
+    ImGui::TableNextColumn();
+    ImGui::Text("%zu profile(s) · %zu group(s)", manifest_.profiles().size(),
+                manifest_.entries().size());
+
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::TextUnformatted(".words.json Files");
+    ImGui::TableNextColumn();
+    ImGui::Text("%zu file(s)", discovered_words_files_.size());
+
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::TextUnformatted("Tile-Pattern ASM");
+    ImGui::TableNextColumn();
+    ImGui::TextDisabled(
+        "%s", (project_ != nullptr && !project_->dungeon_tile_patterns.empty())
+                  ? project_->dungeon_tile_patterns.c_str()
+                  : "(none)");
+    ImGui::EndTable();
+  }
 
   ImGui::Spacing();
   ImGui::Separator();
@@ -1438,8 +2170,7 @@ void RestoreWallMode(zelda3::Room& room, zelda3::Room::WallKitPreviewMode mode,
   using Mode = zelda3::Room::WallKitPreviewMode;
   if (mode == Mode::kCustomProfile && live_words.loaded()) {
     zelda3::CompiledWallProfile preview;
-    if (const auto& active = room.compiled_wall_profile();
-        active.has_value()) {
+    if (const auto& active = room.compiled_wall_profile(); active.has_value()) {
       preview = *active;
     }
     preview.class_words = live_words.classes();
@@ -1492,19 +2223,76 @@ void DungeonWallKitStudioPanel::DrawKitGallery(zelda3::Room& room) {
         "Data/graphics/yaze_editable_manifest.json.");
     return;
   }
+
+  ImGui::SetNextItemWidth(180.0f);
+  ImGui::InputTextWithHint("##KitFilter", "Filter kits...",
+                           kit_filter_buf_.data(), kit_filter_buf_.size());
+  ImGui::SameLine();
+  int f_val = static_cast<int>(kit_gallery_filter_);
+  static constexpr std::array<std::pair<KitGalleryFilter, const char*>, 4>
+      kFilterLabels = {{{KitGalleryFilter::kAll, "All"},
+                        {KitGalleryFilter::kInUse, "In Use"},
+                        {KitGalleryFilter::kHasWords, "Has Words"},
+                        {KitGalleryFilter::kUnassigned, "Unused"}}};
+  for (size_t i = 0; i < kFilterLabels.size(); ++i) {
+    if (i > 0) {
+      ImGui::SameLine();
+    }
+    if (ImGui::RadioButton(kFilterLabels[i].second, &f_val,
+                           static_cast<int>(kFilterLabels[i].first))) {
+      kit_gallery_filter_ = kFilterLabels[i].first;
+    }
+  }
+
+  const std::string filter_lower =
+      absl::AsciiStrToLower(kit_filter_buf_.data());
+  std::vector<size_t> visible_indices;
+  visible_indices.reserve(dungeon_kit_asset_indices_.size());
+  for (size_t idx : dungeon_kit_asset_indices_) {
+    const auto& asset = custom_gfx_manifest_->assets[idx];
+    if (!filter_lower.empty()) {
+      const bool match_id =
+          absl::StrContains(absl::AsciiStrToLower(asset.id), filter_lower);
+      const bool match_label =
+          absl::StrContains(absl::AsciiStrToLower(asset.label), filter_lower);
+      if (!match_id && !match_label) {
+        continue;
+      }
+    }
+    KitGalleryEntry& entry = GalleryEntry(idx);
+    const zelda3::WallKitUsage usage = zelda3::FindWallKitUsage(
+        asset.id, manifest_, WordsFileStemForAsset(idx));
+    const bool has_words =
+        entry.source.has_value() && entry.source->words_file.has_value();
+    if (kit_gallery_filter_ == KitGalleryFilter::kInUse && !usage.used()) {
+      continue;
+    }
+    if (kit_gallery_filter_ == KitGalleryFilter::kHasWords && !has_words) {
+      continue;
+    }
+    if (kit_gallery_filter_ == KitGalleryFilter::kUnassigned && usage.used()) {
+      continue;
+    }
+    visible_indices.push_back(idx);
+  }
+
   ImGui::TextDisabled(
-      "%zu kit(s). Try on previews a kit on room $%03X without saving.",
-      dungeon_kit_asset_indices_.size(), room.id());
+      "%zu / %zu kit(s) shown. Try on previews on room $%03X without saving.",
+      visible_indices.size(), dungeon_kit_asset_indices_.size(), room.id());
+
+  if (visible_indices.empty()) {
+    ImGui::TextDisabled("No wall kits match the current filter.");
+    return;
+  }
 
   kit_thumb_cache_->BeginFrame();
   const float avail = ImGui::GetContentRegionAvail().x;
-  const int columns =
-      std::clamp(static_cast<int>(avail / 210.0f), 1, 4);
+  const int columns = std::clamp(static_cast<int>(avail / 210.0f), 1, 4);
   if (ImGui::BeginTable("##KitGallery", columns,
                         ImGuiTableFlags_Borders |
                             ImGuiTableFlags_SizingStretchSame |
                             ImGuiTableFlags_PadOuterX)) {
-    for (size_t idx : dungeon_kit_asset_indices_) {
+    for (size_t idx : visible_indices) {
       ImGui::TableNextColumn();
       DrawKitCard(room, idx, ImGui::GetContentRegionAvail().x);
     }
@@ -1539,10 +2327,10 @@ void DungeonWallKitStudioPanel::DrawKitCard(zelda3::Room& room,
     DrawCustomPageThumbnail(draw, preview, min, max);
     ImGui::Dummy(ImVec2(thumb_w, max.y - min.y));
     if (ImGui::IsItemHovered()) {
-      const std::string label = page < asset.pages.size() &&
-                                        !asset.pages[page].label.empty()
-                                    ? asset.pages[page].label
-                                    : absl::StrFormat("Page %zu", page + 1);
+      const std::string label =
+          page < asset.pages.size() && !asset.pages[page].label.empty()
+              ? asset.pages[page].label
+              : absl::StrFormat("Page %zu", page + 1);
       if (preview != nullptr && preview->failed) {
         ImGui::SetTooltip("%s\n%s", label.c_str(), preview->error.c_str());
       } else {
@@ -1551,24 +2339,22 @@ void DungeonWallKitStudioPanel::DrawKitCard(zelda3::Room& room,
     }
   }
   if (trying && shown_pages > 0) {
-    draw->AddRect(thumbs_min,
-                  ImVec2(thumbs_min.x + thumb_w, ImGui::GetItemRectMax().y),
-                  ImGui::GetColorU32(static_cast<ImVec4>(theme.accent)), 0.0f,
-                  2.0f);
+    draw->AddRect(
+        thumbs_min, ImVec2(thumbs_min.x + thumb_w, ImGui::GetItemRectMax().y),
+        ImGui::GetColorU32(static_cast<ImVec4>(theme.accent)), 0.0f, 2.0f);
   }
 
-  ImGui::TextWrapped("%s", asset.label.empty() ? asset.id.c_str()
-                                               : asset.label.c_str());
+  ImGui::TextWrapped(
+      "%s", asset.label.empty() ? asset.id.c_str() : asset.label.c_str());
   const size_t palette_count =
       entry.source.has_value() ? entry.source->palette_files.size() : 0;
-  ImGui::TextDisabled("%s  |  %zu page(s)  |  %zu palette(s)",
-                      asset.id.c_str(), asset.pages.size(), palette_count);
+  ImGui::TextDisabled("%s  |  %zu page(s)  |  %zu palette(s)", asset.id.c_str(),
+                      asset.pages.size(), palette_count);
 
-  const zelda3::WallKitUsage usage =
-      zelda3::FindWallKitUsage(asset.id, manifest_);
-  const bool used_here =
-      std::find(usage.rooms.begin(), usage.rooms.end(), room.id()) !=
-      usage.rooms.end();
+  const zelda3::WallKitUsage usage = zelda3::FindWallKitUsage(
+      asset.id, manifest_, WordsFileStemForAsset(asset_index));
+  const bool used_here = std::find(usage.rooms.begin(), usage.rooms.end(),
+                                   room.id()) != usage.rooms.end();
   if (used_here) {
     ImGui::TextColored(gui::GetSuccessColor(),
                        ICON_MD_CHECK_CIRCLE " Room $%03X uses this kit",
@@ -1585,25 +2371,24 @@ void DungeonWallKitStudioPanel::DrawKitCard(zelda3::Room& room,
     ImGui::TextColored(gui::GetErrorColor(), "Cannot preview: %s",
                        entry.load_error.c_str());
   } else if (entry.source.has_value() && !entry.source->words_file) {
-    ImGui::TextColored(gui::GetWarningColor(),
-                       ICON_MD_INFO " No words file: try-on keeps the room's "
-                                    "current wall words.");
+    ImGui::TextColored(gui::GetWarningColor(), ICON_MD_INFO
+                       " No words file: try-on keeps the room's "
+                       "current wall words.");
   }
 
-  const bool can_try =
-      entry.source.has_value() && !entry.source->pages.empty();
+  const bool can_try = entry.source.has_value() && !entry.source->pages.empty();
   if (trying) {
     if (ImGui::SmallButton(ICON_MD_STOP " Stop preview")) {
       StopKitTryOn(room);
     }
   } else {
-    ImGui::BeginDisabled(!can_try);
-    if (ImGui::SmallButton(ICON_MD_VISIBILITY " Try on this room")) {
-      StartKitTryOn(room, asset_index);
+    {
+      gui::DisabledScope try_dis(!can_try);
+      if (ImGui::SmallButton(ICON_MD_VISIBILITY " Try on")) {
+        StartKitTryOn(room, asset_index);
+      }
     }
-    ImGui::EndDisabled();
-    if (!can_try &&
-        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    if (!can_try && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
       ImGui::SetTooltip("%s", entry.load_error.empty()
                                   ? "This kit has no graphics pages."
                                   : entry.load_error.c_str());
@@ -1622,6 +2407,37 @@ void DungeonWallKitStudioPanel::DrawKitCard(zelda3::Room& room,
         bus->Publish(
             JumpToCustomSheetRequestEvent::Create(asset.id, size_t{0}, true));
       }
+    }
+  }
+  if (manifest_.loaded() &&
+      manifest_.kind() ==
+          zelda3::DungeonStyleManifest::Kind::kWallProfileGroups &&
+      !used_here) {
+    const std::string words_rel =
+        (entry.source.has_value() && entry.source->words_file.has_value())
+            ? entry.source->words_file->filename().string()
+            : std::string();
+    const bool can_assign = usage.profile.has_value() || !words_rel.empty();
+    gui::DisabledScope assign_dis(!can_assign);
+    const char* btn_lbl = usage.groups.empty() && usage.profile.has_value()
+                              ? ICON_MD_LINK " Bind Room"
+                              : ICON_MD_ADD_LINK " Assign Room";
+    if (ImGui::SmallButton(btn_lbl)) {
+      const auto st = AssignKitOrProfileToRoom(
+          room.id(), asset.id,
+          usage.profile.has_value() ? usage.profile->name : std::string_view{},
+          words_rel);
+      if (!st.ok()) {
+        manifest_status_ = std::string(st.message());
+        manifest_status_is_error_ = true;
+      }
+    }
+  }
+  if (entry.source.has_value() && entry.source->words_file.has_value()) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_GRID_VIEW " Edit Words")) {
+      LoadWordsFilePath(*entry.source->words_file);
+      pattern_target_ = PatternStudioTarget::kWalls;
     }
   }
 }
@@ -1671,8 +2487,8 @@ void DungeonWallKitStudioPanel::ApplyKitTryOn(zelda3::Room& room) {
   const auto blocks = room.blocks();
   zelda3::WallKitRoomPreview preview = zelda3::BuildWallKitRoomPreview(
       source.pages, std::span<const uint8_t>(blocks.data(), blocks.size()),
-      [&room](int slot) { return room.BackgroundPaletteOffset(slot); },
-      variant, variant_name);
+      [&room](int slot) { return room.BackgroundPaletteOffset(slot); }, variant,
+      variant_name);
 
   try_on_notes_ = std::move(preview.notes);
   try_on_notes_.insert(try_on_notes_.end(), source.warnings.begin(),
@@ -1695,7 +2511,8 @@ void DungeonWallKitStudioPanel::ApplyKitTryOn(zelda3::Room& room) {
     } else {
       try_on_notes_.push_back(absl::StrCat(
           "Words file not used: ", source.words_file->filename().string(),
-          words.ok() ? " is empty" : absl::StrCat(" (", words.status().message(), ")")));
+          words.ok() ? " is empty"
+                     : absl::StrCat(" (", words.status().message(), ")")));
     }
   }
   if (!try_on_words_applied_) {
@@ -1738,24 +2555,71 @@ void DungeonWallKitStudioPanel::DrawKitTryOnBanner(zelda3::Room& room) {
   gui::IdScope banner_scope("##KitTryOnBanner");
 
   ImGui::Separator();
-  ImGui::TextColored(gui::GetInfoColor(),
-                     ICON_MD_VISIBILITY " Trying kit '%s' on room $%03X. "
-                                        "Preview only; nothing is saved.",
-                     asset.label.empty() ? asset.id.c_str()
-                                         : asset.label.c_str(),
-                     room.id());
+  ImGui::TextColored(
+      gui::GetInfoColor(),
+      ICON_MD_VISIBILITY
+      " Trying kit '%s' on room $%03X. "
+      "Preview only; nothing is saved.",
+      asset.label.empty() ? asset.id.c_str() : asset.label.c_str(), room.id());
   ImGui::SameLine();
   if (ImGui::SmallButton(ICON_MD_CLOSE " Stop preview")) {
     StopKitTryOn(room);
     return;
   }
+  if (manifest_.loaded() &&
+      manifest_.kind() ==
+          zelda3::DungeonStyleManifest::Kind::kWallProfileGroups) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_ADD_LINK " Assign to Room")) {
+      const std::string words_rel =
+          (entry.source.has_value() && entry.source->words_file.has_value())
+              ? entry.source->words_file->filename().string()
+              : std::string();
+      const auto st = AssignKitOrProfileToRoom(room.id(), asset.id,
+                                               std::string_view{}, words_rel);
+      if (!st.ok()) {
+        edit_status_ = std::string(st.message());
+        edit_status_is_error_ = true;
+      }
+    }
+  }
+  if (entry.source.has_value() && entry.source->words_file.has_value()) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_GRID_VIEW " Edit Words##Banner")) {
+      LoadWordsFilePath(*entry.source->words_file);
+      pattern_target_ = PatternStudioTarget::kWalls;
+    }
+  }
+  if (manifest_.dirty() && manifest_path_buf_[0] != '\0') {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_SAVE " Save Manifest*")) {
+      const auto st = manifest_.SaveToFile(
+          std::filesystem::path(manifest_path_buf_.data()));
+      if (st.ok()) {
+        manifest_.ClearDirty();
+        manifest_status_ = "Saved manifest JSON cleanly.";
+        manifest_status_is_error_ = false;
+      } else {
+        manifest_status_ = std::string(st.message());
+        manifest_status_is_error_ = true;
+      }
+    }
+  }
+  if (HasRebuildScript()) {
+    ImGui::SameLine();
+    gui::DisabledScope busy(cli_task_active_);
+    if (ImGui::SmallButton(ICON_MD_BUILD " Rebuild##Banner")) {
+      (void)RebuildProfiles();
+    }
+  }
 
   if (entry.source.has_value() && !entry.source->palette_files.empty()) {
     const auto& files = entry.source->palette_files;
     const bool kit_default =
-        try_on_variant_ < 0 || static_cast<size_t>(try_on_variant_) >= files.size();
-    const std::string current =
-        kit_default ? std::string(kKitPalettesLabel) : files[try_on_variant_].name;
+        try_on_variant_ < 0 ||
+        static_cast<size_t>(try_on_variant_) >= files.size();
+    const std::string current = kit_default ? std::string(kKitPalettesLabel)
+                                            : files[try_on_variant_].name;
     bool changed = false;
     ImGui::SetNextItemWidth(240.0f);
     if (ImGui::BeginCombo("Wall palette", current.c_str())) {

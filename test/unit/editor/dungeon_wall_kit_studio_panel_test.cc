@@ -6,10 +6,14 @@
 #include <iterator>
 #include <string>
 
+#include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/system/session/background_command_task.h"
 #include "core/project.h"
 #include "gtest/gtest.h"
+#include "imgui/imgui.h"
+#include "rom/rom.h"
 #include "unique_temp_path.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
 
 namespace yaze::editor {
 
@@ -49,6 +53,41 @@ struct DungeonWallKitStudioPanelTestPeer {
     std::memcpy(panel.stage_label_buf_.data(), label.data(), lbl_len);
     panel.stage_register_profile_ = register_profile;
     panel.stage_assign_current_room_ = assign_current_room;
+  }
+  static absl::Status AssignRoom(DungeonWallKitStudioPanel& panel, int room_id,
+                                 std::string_view kit_id,
+                                 std::string_view profile_name,
+                                 std::string_view words_file_rel = "") {
+    return panel.AssignKitOrProfileToRoom(room_id, kit_id, profile_name,
+                                          words_file_rel);
+  }
+  static const zelda3::DungeonStyleManifest& Manifest(
+      const DungeonWallKitStudioPanel& panel) {
+    return panel.manifest_;
+  }
+  static void SetLiveWordOverride(DungeonWallKitStudioPanel& panel,
+                                  uint32_t pc_addr, uint16_t word) {
+    panel.live_pattern_word_overrides_[pc_addr] = word;
+  }
+  static void ApplyLiveOverrides(DungeonWallKitStudioPanel& panel,
+                                 zelda3::Room& room) {
+    panel.ApplyLiveTilePatternOverrides(room);
+  }
+  static bool LiveOverridesEmpty(const DungeonWallKitStudioPanel& panel) {
+    return panel.live_pattern_word_overrides_.empty();
+  }
+  static void DrawPatternsAndStageTabs(DungeonWallKitStudioPanel& panel,
+                                       zelda3::Room& room) {
+    panel.pattern_target_ =
+        DungeonWallKitStudioPanel::PatternStudioTarget::kWalls;
+    panel.DrawPatternEditorTab(room);
+    panel.pattern_target_ =
+        DungeonWallKitStudioPanel::PatternStudioTarget::kDoors;
+    panel.DrawDoorsPatternSubtab(room);
+    panel.pattern_target_ =
+        DungeonWallKitStudioPanel::PatternStudioTarget::kObjects;
+    panel.DrawObjectsPatternSubtab(room);
+    panel.DrawStageKitTab(room);
   }
 };
 
@@ -238,6 +277,127 @@ TEST_F(DungeonWallKitStudioPanelTest,
   EXPECT_TRUE(panel.stage_status_is_error());
   EXPECT_FALSE(panel.cli_task_active());
   EXPECT_FALSE(fs::exists(code_dir_ / "staged_ran.txt"));
+}
+
+TEST_F(DungeonWallKitStudioPanelTest,
+       FindWallKitUsageMatchesWordsStemAndAssignCreatesGroupForProfile) {
+  WriteTextFile(wall_profiles_path_, R"({
+  "profiles": [
+    {"id": 1, "name": "stone_keep", "kit": "stone_keep", "words": "stone_keep.words.json"},
+    {"id": 2, "name": "glacia_frozen_timber", "kit": "glacia_estate_timber", "words": "glacia_frozen_timber.words.json"}
+  ],
+  "groups": [
+    {"name": "north_bastion", "profile": "stone_keep", "rooms": ["0x0AE"]}
+  ]
+})");
+
+  DungeonWallKitStudioPanel panel;
+  panel.SetProject(&project_);
+  DungeonWallKitStudioPanelTestPeer::SyncManifests(panel, /*force=*/true);
+
+  // When kit_id mismatches profile.kit, words_file_stem still links the profile.
+  const auto stem_usage = zelda3::FindWallKitUsage(
+      "glacia_custom_kit", DungeonWallKitStudioPanelTestPeer::Manifest(panel),
+      "glacia_frozen_timber");
+  ASSERT_TRUE(stem_usage.profile.has_value());
+  EXPECT_EQ(stem_usage.profile->name, "glacia_frozen_timber");
+
+  // Assigning a room to a profile that has no group yet creates a group cleanly.
+  ASSERT_TRUE(DungeonWallKitStudioPanelTestPeer::AssignRoom(
+                  panel, 0x0B0, "", "glacia_frozen_timber")
+                  .ok());
+  EXPECT_TRUE(DungeonWallKitStudioPanelTestPeer::Manifest(panel).dirty());
+  const auto owner_new = panel.FindWallProfileRoomOwner(0x0B0);
+  ASSERT_TRUE(owner_new.ok());
+  ASSERT_TRUE(owner_new->has_value());
+  EXPECT_EQ((*owner_new)->group_or_style, "glacia_frozen_timber");
+  EXPECT_EQ((*owner_new)->profile_name, "glacia_frozen_timber");
+
+  // Assigning a room by kit_id attaches to that profile's existing group.
+  ASSERT_TRUE(DungeonWallKitStudioPanelTestPeer::AssignRoom(panel, 0x0B1,
+                                                            "stone_keep", "")
+                  .ok());
+  const auto owner_existing = panel.FindWallProfileRoomOwner(0x0B1);
+  ASSERT_TRUE(owner_existing.ok());
+  ASSERT_TRUE(owner_existing->has_value());
+  EXPECT_EQ((*owner_existing)->group_or_style, "north_bastion");
+}
+
+TEST_F(DungeonWallKitStudioPanelTest,
+       OnCloseClearsLiveTilePatternWordOverridesWithoutDirtyingRoom) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  const auto original_bytes = rom.vector();
+
+  DungeonRoomStore rooms(&rom);
+  DungeonWallKitStudioPanel panel;
+  panel.SetRom(&rom);
+  panel.SetRooms(&rooms);
+  panel.SetCurrentRoomId(0x005);
+
+  auto& room = rooms[0x005];
+  int preview_callback_count = 0;
+  panel.SetPreviewChangedCallback([&](int room_id) {
+    EXPECT_EQ(room_id, 0x005);
+    ++preview_callback_count;
+  });
+
+  DungeonWallKitStudioPanelTestPeer::SetLiveWordOverride(panel, 0x1E3A, 0x4890);
+  DungeonWallKitStudioPanelTestPeer::ApplyLiveOverrides(panel, room);
+  EXPECT_EQ(preview_callback_count, 1);
+  ASSERT_EQ(room.tile_pattern_word_overrides().size(), 1u);
+  EXPECT_EQ(room.tile_pattern_word_overrides().at(0x1E3A), 0x4890);
+  EXPECT_FALSE(room.HasUnsavedChanges());
+  EXPECT_EQ(rom.vector(), original_bytes);
+
+  panel.OnClose();
+  EXPECT_EQ(preview_callback_count, 2);
+  EXPECT_TRUE(room.tile_pattern_word_overrides().empty());
+  EXPECT_TRUE(DungeonWallKitStudioPanelTestPeer::LiveOverridesEmpty(panel));
+  EXPECT_FALSE(room.HasUnsavedChanges());
+  EXPECT_EQ(rom.vector(), original_bytes);
+}
+
+TEST_F(DungeonWallKitStudioPanelTest,
+       HeadlessDrawAcrossStudioTabsAndTargetsDoesNotCrash) {
+  Rom rom;
+  std::vector<uint8_t> rom_bytes(0x100000, 0);
+  rom_bytes[zelda3::kDoorGfxUp] = 0x00;
+  rom_bytes[zelda3::kDoorGfxUp + 1] = 0x03;
+  rom_bytes[0x8002] = 0xE8;
+  rom_bytes[0x8003] = 0x02;
+  ASSERT_TRUE(rom.LoadFromData(rom_bytes).ok());
+
+  DungeonRoomStore rooms(&rom);
+  auto& room = rooms[0x001];
+
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280.0f, 900.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  DungeonWallKitStudioPanel panel;
+  panel.SetProject(&project_);
+  panel.SetRom(&rom);
+  panel.SetRooms(&rooms);
+  panel.SetCurrentRoomId(0x001);
+
+  ImGui::NewFrame();
+  if (ImGui::Begin("WallKitStudioTest")) {
+    panel.Draw(nullptr);
+    DungeonWallKitStudioPanelTestPeer::DrawPatternsAndStageTabs(panel, room);
+  }
+  ImGui::End();
+  ImGui::EndFrame();
+
+  panel.OnClose();
+  ImGui::DestroyContext(ctx);
+  ImGui::SetCurrentContext(previous);
 }
 
 }  // namespace

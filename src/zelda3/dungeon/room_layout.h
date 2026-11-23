@@ -1,6 +1,8 @@
 #ifndef YAZE_APP_ZELDA3_DUNGEON_ROOM_LAYOUT_H
 #define YAZE_APP_ZELDA3_DUNGEON_ROOM_LAYOUT_H
 
+#include <cstdint>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -30,12 +32,14 @@ class RoomLayout {
   // Render the layout objects into the provided buffers. When
   // `wall_profile_override` is non-null, its optional profile (including
   // std::nullopt for vanilla preview) overrides ROM auto-discovery.
-  absl::Status Draw(int room_id, const uint8_t* gfx_data,
-                    gfx::BackgroundBuffer& bg1, gfx::BackgroundBuffer& bg2,
-                    const gfx::PaletteGroup& palette_group, DungeonState* state,
-                    uint8_t floor1_graphics, uint8_t floor2_graphics,
-                    const std::optional<CompiledWallProfile>*
-                        wall_profile_override = nullptr) const;
+  absl::Status Draw(
+      int room_id, const uint8_t* gfx_data, gfx::BackgroundBuffer& bg1,
+      gfx::BackgroundBuffer& bg2, const gfx::PaletteGroup& palette_group,
+      DungeonState* state, uint8_t floor1_graphics, uint8_t floor2_graphics,
+      const std::optional<CompiledWallProfile>* wall_profile_override = nullptr,
+      bool ignore_tile_patterns = false,
+      const std::map<uint32_t, uint16_t>* tile_pattern_word_overrides =
+          nullptr) const;
 
   const std::vector<RoomObject>& GetObjects() const { return objects_; }
 

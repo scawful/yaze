@@ -2,6 +2,7 @@
 #define YAZE_APP_ZELDA3_DUNGEON_OBJECT_PARSER_H
 
 #include <cstdint>
+#include <map>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -104,8 +105,14 @@ struct ObjectTileReadRange {
  */
 class ObjectParser {
  public:
-  explicit ObjectParser(Rom* rom, const DungeonTilePatterns* patterns = nullptr)
-      : rom_(rom), patterns_(patterns) {}
+  explicit ObjectParser(
+      Rom* rom, const DungeonTilePatterns* patterns = nullptr,
+      const std::map<uint32_t, uint16_t>* word_overrides = nullptr)
+      : rom_(rom), patterns_(patterns), word_overrides_(word_overrides) {}
+
+  void SetWordOverrides(const std::map<uint32_t, uint16_t>* word_overrides) {
+    word_overrides_ = word_overrides;
+  }
 
   /**
    * @brief Parse object data directly from ROM
@@ -123,6 +130,13 @@ class ObjectParser {
    * not turn a resolution error into an empty impact set.
    */
   absl::StatusOr<std::vector<ObjectTileReadRange>> ResolveTileReadRanges(
+      int16_t object_id);
+
+  /**
+   * @brief Resolve the exact headerless PC address of each tile word read by
+   *        ParseObject(object_id), in read order.
+   */
+  absl::StatusOr<std::vector<uint32_t>> ResolveTileReadWordAddresses(
       int16_t object_id);
 
   /**
@@ -227,7 +241,9 @@ class ObjectParser {
 
   Rom* rom_;
   const DungeonTilePatterns* patterns_ = nullptr;
+  const std::map<uint32_t, uint16_t>* word_overrides_ = nullptr;
   std::vector<ObjectTileReadRange>* tile_read_range_collector_ = nullptr;
+  std::vector<uint32_t>* tile_word_address_collector_ = nullptr;
 };
 
 }  // namespace zelda3

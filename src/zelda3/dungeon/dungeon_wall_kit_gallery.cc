@@ -147,7 +147,8 @@ WallKitRoomPreview BuildWallKitRoomPreview(
           page.slot, *page.remap_sheet, sheet_id));
     }
 
-    const bool use_variant = page.primary_palette && primary_variant.has_value();
+    const bool use_variant =
+        page.primary_palette && primary_variant.has_value();
     if (!page.palette_row.has_value() || (!page.has_palette && !use_variant)) {
       continue;
     }
@@ -184,12 +185,32 @@ bool WallKitIdMatchesProfile(std::string_view kit_id,
   return kit_id == profile.name;
 }
 
+namespace {
+
+std::string WordsFileStem(std::string_view words_file) {
+  const size_t slash = words_file.find_last_of("/\\");
+  if (slash != std::string_view::npos) {
+    words_file.remove_prefix(slash + 1);
+  }
+  if (words_file.size() > 11 &&
+      words_file.substr(words_file.size() - 11) == ".words.json") {
+    words_file.remove_suffix(11);
+  } else if (const size_t dot = words_file.rfind('.');
+             dot != std::string_view::npos) {
+    words_file.remove_suffix(words_file.size() - dot);
+  }
+  return std::string(words_file);
+}
+
+}  // namespace
+
 WallKitUsage FindWallKitUsage(std::string_view kit_id,
-                              const DungeonStyleManifest& manifest) {
+                              const DungeonStyleManifest& manifest,
+                              std::string_view words_file_stem) {
   WallKitUsage usage;
-  // Exact kit/name matches win over suffix matches.
+  // Exact kit/name matches win over suffix and words-stem matches.
   for (const auto& profile : manifest.profiles()) {
-    if (kit_id == profile.kit || kit_id == profile.name) {
+    if (!kit_id.empty() && (kit_id == profile.kit || kit_id == profile.name)) {
       usage.profile = profile;
       break;
     }
@@ -197,6 +218,16 @@ WallKitUsage FindWallKitUsage(std::string_view kit_id,
   if (!usage.profile.has_value()) {
     for (const auto& profile : manifest.profiles()) {
       if (WallKitIdMatchesProfile(kit_id, profile)) {
+        usage.profile = profile;
+        break;
+      }
+    }
+  }
+  if (!usage.profile.has_value() && !words_file_stem.empty()) {
+    const std::string target_stem = WordsFileStem(words_file_stem);
+    for (const auto& profile : manifest.profiles()) {
+      if (!profile.words_file.empty() &&
+          WordsFileStem(profile.words_file) == target_stem) {
         usage.profile = profile;
         break;
       }

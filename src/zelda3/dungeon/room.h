@@ -1273,6 +1273,27 @@ class Room {
   bool ignore_tile_patterns_preview() const {
     return ignore_tile_patterns_preview_;
   }
+  /// Preview only: override specific bank-00 PC tile words live in memory
+  /// without touching the ROM, GameData, or pattern ASM files.
+  void SetTilePatternWordOverrides(std::map<uint32_t, uint16_t> overrides) {
+    if (tile_pattern_word_overrides_ == overrides) {
+      return;
+    }
+    tile_pattern_word_overrides_ = std::move(overrides);
+    MarkGraphicsDirty();
+    dirty_state_.objects = true;
+  }
+  void ClearTilePatternWordOverrides() {
+    if (tile_pattern_word_overrides_.empty()) {
+      return;
+    }
+    tile_pattern_word_overrides_.clear();
+    MarkGraphicsDirty();
+    dirty_state_.objects = true;
+  }
+  const std::map<uint32_t, uint16_t>& tile_pattern_word_overrides() const {
+    return tile_pattern_word_overrides_;
+  }
   /// Applies `overrides` to a 90-colour dungeon main palette (rows 2-7).
   static void ApplyBackgroundPaletteOverrides(
       const std::map<uint8_t, uint16_t>& overrides,
@@ -1368,6 +1389,7 @@ class Room {
   std::map<uint16_t, std::vector<uint8_t>> graphics_sheet_overrides_;
   std::map<uint8_t, uint16_t> background_palette_overrides_;
   bool ignore_tile_patterns_preview_ = false;
+  std::map<uint32_t, uint16_t> tile_pattern_word_overrides_;
   // Sheet id and store revision of each store sheet in current_gfx16_.
   std::vector<std::pair<uint16_t, uint64_t>> source_sheet_revisions_;
   uint64_t graphics_revision_ = 0;

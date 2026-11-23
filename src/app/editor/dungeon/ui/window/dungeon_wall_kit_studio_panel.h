@@ -20,8 +20,10 @@
 #include "core/custom_gfx_manifest.h"
 #include "core/custom_gfx_wall_kit.h"
 #include "core/project.h"
-#include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
+#include "zelda3/dungeon/door_types.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
+#include "zelda3/dungeon/dungeon_tile_patterns.h"
+#include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 
 namespace yaze {
@@ -124,23 +126,54 @@ class DungeonWallKitStudioPanel : public WindowContent {
   bool cli_task_active() const { return cli_task_active_; }
 
  private:
+  enum class PatternStudioTarget : uint8_t {
+    kWalls = 0,
+    kDoors = 1,
+    kObjects = 2,
+  };
+  enum class KitGalleryFilter : uint8_t {
+    kAll = 0,
+    kInUse = 1,
+    kHasWords = 2,
+    kUnassigned = 3,
+  };
+
   void SyncProjectManifests(bool force = false);
   void LoadManifestPath(const std::filesystem::path& path);
   void LoadWordsFilePath(const std::filesystem::path& path);
   std::vector<std::string> BuildStageTemplateIds() const;
+  bool HasRebuildScript() const;
+  std::string WordsFileStemForAsset(size_t asset_index) const;
+  absl::Status AssignKitOrProfileToRoom(int room_id, std::string_view kit_id,
+                                        std::string_view profile_name,
+                                        std::string_view words_file_rel = "");
   void RefreshRoomAudits();
   const zelda3::Room* LookupRoomForAudit(int room_id);
   void ApplyWallKitPreview(zelda3::Room& room,
                            zelda3::Room::WallKitPreviewMode mode,
                            uint8_t forced_profile_id);
   void ApplyLiveWordsPreview(zelda3::Room& room);
+  void ApplyLiveTilePatternOverrides(zelda3::Room& room);
+  void ClearLiveTilePatternOverrides(zelda3::Room& room);
 
   void DrawWallKitTab(zelda3::Room& room);
   void DrawPatternEditorTab(zelda3::Room& room);
+  void DrawWallsPatternSubtab(zelda3::Room& room);
+  void DrawDoorsPatternSubtab(zelda3::Room& room);
+  void DrawObjectsPatternSubtab(zelda3::Room& room);
+  void DrawStageAsmBar(zelda3::Room& room);
+  void DrawPatternMatrixAndInspector(
+      zelda3::Room& room,
+      const std::vector<zelda3::ResolvedTilePatternCell>& cells, int cols,
+      int rows, bool column_major,
+      const std::function<void(size_t cell_idx, uint16_t next_word)>&
+          on_word_changed,
+      const std::function<void(size_t cell_idx)>& on_revert_cell = {});
   void DrawStageKitTab(zelda3::Room& room);
   void DrawIntegrityTab(zelda3::Room& room);
-  void DrawRoomTilePickerPopup(zelda3::Room& room, uint16_t class_id,
-                               size_t word_index);
+  void DrawRoomTilePickerPopup(
+      zelda3::Room& room, uint16_t current_word,
+      const std::function<void(uint16_t next_word)>& on_pick);
 
   // Kit gallery (Stage Kit tab): cards with thumbnails, usage and try-on.
   struct KitGalleryEntry {
@@ -190,10 +223,22 @@ class DungeonWallKitStudioPanel : public WindowContent {
   int tile_picker_slot_ = 6;
   std::string pattern_status_;
   bool pattern_status_is_error_ = false;
+  PatternStudioTarget pattern_target_ = PatternStudioTarget::kWalls;
+  zelda3::DoorDirection selected_door_dir_ = zelda3::DoorDirection::North;
+  zelda3::DoorType selected_door_type_ = zelda3::DoorType::NormalDoor;
+  int16_t selected_object_id_ = 0x001;
+  std::array<char, 64> object_filter_buf_{};
+  int selected_pattern_cell_index_ = 0;
+  int live_pattern_room_id_ = -1;
+  std::map<uint32_t, uint16_t> live_pattern_word_overrides_;
+  std::array<char, 512> staged_asm_path_buf_{};
+  bool show_staged_asm_preview_ = false;
 
   // Stage New Wall GFX Type state (CustomGfxManifest dungeon_kits + stager).
   std::optional<core::CustomGfxManifest> custom_gfx_manifest_;
   std::vector<size_t> dungeon_kit_asset_indices_;
+  std::array<char, 64> kit_filter_buf_{};
+  KitGalleryFilter kit_gallery_filter_ = KitGalleryFilter::kAll;
   std::array<char, 64> stage_new_id_buf_{};
   std::array<char, 128> stage_label_buf_{};
   int stage_template_index_ = 0;

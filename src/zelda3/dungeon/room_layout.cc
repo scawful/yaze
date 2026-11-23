@@ -110,7 +110,9 @@ absl::Status RoomLayout::Draw(
     int room_id, const uint8_t* gfx_data, gfx::BackgroundBuffer& bg1,
     gfx::BackgroundBuffer& bg2, const gfx::PaletteGroup& palette_group,
     DungeonState* state, uint8_t floor1_graphics, uint8_t floor2_graphics,
-    const std::optional<CompiledWallProfile>* wall_profile_override) const {
+    const std::optional<CompiledWallProfile>* wall_profile_override,
+    bool ignore_tile_patterns,
+    const std::map<uint32_t, uint16_t>* tile_pattern_word_overrides) const {
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
@@ -122,6 +124,8 @@ absl::Status RoomLayout::Draw(
   ObjectDrawer drawer(rom_, room_id, gfx_data);
   drawer.SetBG1RevealMaskSource(gfx::BG1RevealMaskSource::kBG2Layout);
   drawer.SetRoomFloorGraphics(floor1_graphics, floor2_graphics);
+  drawer.SetIgnoreTilePatterns(ignore_tile_patterns);
+  drawer.SetTilePatternWordOverrides(tile_pattern_word_overrides);
   if (wall_profile_override != nullptr) {
     drawer.SetCompiledWallProfileOverride(*wall_profile_override);
   }

@@ -1,14 +1,25 @@
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "absl/strings/ascii.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/strip.h"
 #include "core/source_artifact_publisher.h"
+#include "rom/rom.h"
+#include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_diagnostics.h"
+#include "zelda3/dungeon/object_parser.h"
+#include "zelda3/dungeon/room_object.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -16,6 +27,9 @@ namespace {
 constexpr size_t kMaxSourceBytes = 65536;
 constexpr uint32_t kFirstPatternPc = 0x1B52;
 constexpr uint32_t kPatternBankEnd = 0x8000;
+constexpr int kNorthCurtainClosedOffset = 0x078A;
+constexpr int kFancyDungeonExitObjectOffset = 0x2656;
+constexpr int kCaveExitLightObjectOffset = 0x26F6;
 
 std::optional<uint32_t> HexLiteral(absl::string_view text, size_t digits) {
   text = absl::StripAsciiWhitespace(text);
@@ -82,6 +96,275 @@ bool IsLabel(absl::string_view text) {
       return false;
   }
   return true;
+}
+
+bool IsValidBank00PatternPc(uint32_t pc) {
+  return pc >= kFirstPatternPc && pc + 2 <= kPatternBankEnd && (pc & 1u) == 0;
+}
+
+uint16_t ReadRomWordRaw(const std::vector<uint8_t>& rom_data, int pc) {
+  return static_cast<uint16_t>(rom_data[pc] | (rom_data[pc + 1] << 8));
+}
+
+uint16_t ResolveWordFromRomAndPatterns(const std::vector<uint8_t>& rom_data,
+                                       uint32_t pc_address,
+                                       const DungeonTilePatterns* patterns,
+                                       bool* overridden) {
+  uint16_t word = ReadRomWordRaw(rom_data, static_cast<int>(pc_address));
+  if (overridden != nullptr) {
+    *overridden = false;
+  }
+  if (patterns != nullptr) {
+    if (const auto it = patterns->words.find(pc_address);
+        it != patterns->words.end()) {
+      word = it->second;
+      if (overridden != nullptr) {
+        *overridden = true;
+      }
+    }
+  }
+  return word;
+}
+
+uint16_t ResolveDoorTableRenderType(DoorDirection direction,
+                                    uint16_t raw_type) {
+  switch (raw_type) {
+    case static_cast<uint16_t>(DoorType::BigKeyDoor):
+      return direction == DoorDirection::South
+                 ? static_cast<uint16_t>(DoorType::NormalDoor)
+                 : raw_type;
+    case static_cast<uint16_t>(DoorType::BottomSidedShutter):
+      return (direction == DoorDirection::North ||
+              direction == DoorDirection::West)
+                 ? static_cast<uint16_t>(DoorType::DoubleSidedShutter)
+                 : static_cast<uint16_t>(DoorType::NormalDoor);
+    case static_cast<uint16_t>(DoorType::TopSidedShutter):
+      return (direction == DoorDirection::North ||
+              direction == DoorDirection::West)
+                 ? static_cast<uint16_t>(DoorType::NormalDoor)
+                 : static_cast<uint16_t>(DoorType::DoubleSidedShutter);
+    case static_cast<uint16_t>(DoorType::BottomShutterLower):
+      return (direction == DoorDirection::North ||
+              direction == DoorDirection::West)
+                 ? static_cast<uint16_t>(DoorType::DoubleSidedShutterLower)
+                 : static_cast<uint16_t>(DoorType::NormalDoorOneSidedShutter);
+    case static_cast<uint16_t>(DoorType::TopShutterLower):
+      return (direction == DoorDirection::North ||
+              direction == DoorDirection::West)
+                 ? static_cast<uint16_t>(DoorType::NormalDoorOneSidedShutter)
+                 : static_cast<uint16_t>(DoorType::DoubleSidedShutterLower);
+    default:
+      return raw_type;
+  }
+}
+
+const char* DoorDirectionLabel(DoorDirection dir) {
+  switch (dir) {
+    case DoorDirection::North:
+      return "North";
+    case DoorDirection::South:
+      return "South";
+    case DoorDirection::West:
+      return "West";
+    case DoorDirection::East:
+      return "East";
+  }
+  return "Unknown";
+}
+
+bool IsWallProfileKnownClass(uint16_t object_id) {
+  return (object_id >= 0x001 && object_id <= 0x004) ||
+         (object_id >= 0x061 && object_id <= 0x064) ||
+         (object_id >= 0x100 && object_id <= 0x10F) ||
+         (object_id >= 0x009 && object_id <= 0x014) || object_id == 0x03A ||
+         object_id == 0x03B || object_id == 0x076 || object_id == 0x077 ||
+         object_id == 0x081 || object_id == 0x082;
+}
+
+void DetermineObjectGridShape(int16_t object_id, size_t word_count, int* cols,
+                              int* rows, bool* column_major,
+                              std::string* note) {
+  const uint16_t uid = static_cast<uint16_t>(object_id);
+  if (IsWallProfileKnownClass(uid)) {
+    const auto gl = DescribeWallClassGrid(uid, word_count);
+    *cols = gl.cols;
+    *rows = gl.rows;
+    *column_major = gl.column_major;
+    return;
+  }
+
+  switch (uid) {
+    case 0x137:
+      *cols = 20;
+      *rows = 4;
+      *column_major = true;
+      *note = "Dam Floodgate: cols 0-9 closed, cols 10-19 water-open";
+      return;
+    case 0xF99:
+      *cols = 4;
+      *rows = 2;
+      *column_major = true;
+      *note = "Chest: cols 0-1 closed, cols 2-3 open";
+      return;
+    case 0xFB1:
+      *cols = 8;
+      *rows = 3;
+      *column_major = true;
+      *note = "Big Chest: cols 0-3 closed, cols 4-7 open";
+      return;
+    case 0xFC7:
+      *cols = 8;
+      *rows = 4;
+      *column_major = true;
+      *note = "Bombable Floor: cols 0-3 intact, cols 4-7 bombed";
+      return;
+    case 0xF80:
+      *cols = 8;
+      *rows = 4;
+      *column_major = true;
+      *note = "Empty/Spitting Water Face pair";
+      return;
+    case 0x13C:
+      *cols = 6;
+      *rows = 4;
+      *column_major = true;
+      return;
+    case 0x13F:
+      *cols = 8;
+      *rows = 7;
+      *column_major = true;
+      return;
+    case 0x135:
+    case 0x136:
+      *cols = 4;
+      *rows = 2;
+      *column_major = true;
+      return;
+    case 0x122:
+    case 0x128:
+      *cols = 4;
+      *rows = 5;
+      *column_major = true;
+      return;
+    case 0x123:
+    case 0x13D:
+    case 0xFF9:
+    case 0x138:
+    case 0x139:
+    case 0x13A:
+    case 0x13B:
+      *cols = 4;
+      *rows = 3;
+      *column_major = true;
+      return;
+    case 0x12C:
+      *cols = 3;
+      *rows = 6;
+      *column_major = true;
+      return;
+    case 0x13E:
+      *cols = 6;
+      *rows = 3;
+      *column_major = true;
+      return;
+    case 0xFF4:
+      *cols = 8;
+      *rows = 8;
+      *column_major = true;
+      return;
+    case 0xFF8:
+      *cols = 8;
+      *rows = 4;
+      *column_major = true;
+      return;
+    case 0x047:
+      *cols = 3;
+      *rows = 5;
+      *column_major = true;
+      return;
+    case 0x048:
+    case 0x04C:
+      *cols = 3;
+      *rows = 3;
+      *column_major = true;
+      return;
+    case 0x0CD:
+    case 0x0CE:
+      *cols = 6;
+      *rows = 4;
+      *column_major = true;
+      return;
+    default:
+      break;
+  }
+
+  auto& registry = DrawRoutineRegistry::Get();
+  const int routine_id = registry.GetRoutineIdForObject(object_id);
+  const DrawRoutineInfo* info =
+      routine_id >= 0 ? registry.GetRoutineInfo(routine_id) : nullptr;
+  const int n = static_cast<int>(word_count);
+  const bool row_major_downwards =
+      routine_id == DrawRoutineIds::kDownwards4x2_1to15or26 ||
+      routine_id == DrawRoutineIds::kDownwards4x2_1to16_BothBG ||
+      routine_id == DrawRoutineIds::kDownwardsDecor4x2spaced4_1to16;
+  if (info != nullptr && info->base_width > 0 && info->base_height > 0 &&
+      info->base_width * info->base_height == n) {
+    *cols = info->base_width;
+    *rows = info->base_height;
+    *column_major = !row_major_downwards;
+    return;
+  }
+  if (n % 4 == 0 && n >= 4 && n <= 16) {
+    *cols = n / 4;
+    *rows = 4;
+    *column_major = true;
+    return;
+  }
+  if (n % 2 == 0 && n >= 2 && n <= 16) {
+    *cols = n / 2;
+    *rows = 2;
+    *column_major = true;
+    return;
+  }
+  *cols = std::clamp(n, 1, 8);
+  *rows = std::max(1, (n + *cols - 1) / *cols);
+  *column_major = false;
+}
+
+std::string SerializeBlocksOnly(const std::map<uint32_t, uint16_t>& overrides) {
+  std::string out;
+  auto it = overrides.begin();
+  while (it != overrides.end()) {
+    if (!IsValidBank00PatternPc(it->first)) {
+      ++it;
+      continue;
+    }
+    const uint32_t start_pc = it->first;
+    std::vector<uint16_t> words;
+    uint32_t expected_pc = start_pc;
+    while (it != overrides.end() && it->first == expected_pc &&
+           IsValidBank00PatternPc(it->first)) {
+      words.push_back(it->second);
+      expected_pc += 2;
+      ++it;
+    }
+    const uint32_t start_snes = start_pc + 0x8000u;
+    const uint32_t end_snes = expected_pc + 0x8000u;
+    absl::StrAppendFormat(&out, "org $%06X\n", start_snes);
+    for (size_t i = 0; i < words.size(); i += 8) {
+      out += "  dw ";
+      const size_t chunk_end = std::min(words.size(), i + 8);
+      for (size_t j = i; j < chunk_end; ++j) {
+        if (j > i) {
+          out += ", ";
+        }
+        absl::StrAppendFormat(&out, "$%04X", words[j]);
+      }
+      out += "\n";
+    }
+    absl::StrAppendFormat(&out, "assert pc() == $%06X\n\n", end_snes);
+  }
+  return out;
 }
 
 }  // namespace
@@ -247,6 +530,353 @@ absl::Status PublishDungeonTilePatterns(
         .before = expected.source_text,
         .after = after}},
       core::ComputeSourceArtifactSha256(expected.source_text));
+}
+
+absl::StatusOr<ResolvedTilePatternGrid> ResolveDoorTilePattern(
+    const Rom* rom, DoorDirection direction, DoorType type,
+    const DungeonTilePatterns* patterns) {
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+  const auto& rom_data = rom->vector();
+  const std::string door_label =
+      absl::StrFormat("%s %s ($%02X)", DoorDirectionLabel(direction),
+                      GetDoorTypeName(type), static_cast<uint8_t>(type));
+
+  const bool is_nonvisual_marker =
+      type == DoorType::DungeonSwapMarker ||
+      type == DoorType::LayerSwapMarker ||
+      (type == DoorType::ExitMarker && (direction == DoorDirection::North ||
+                                        direction == DoorDirection::South));
+  if (is_nonvisual_marker || type == DoorType::UnusedCaveExit) {
+    return absl::InvalidArgumentError(
+        door_label +
+        " is non-visual or priority-only and has no tile pattern table");
+  }
+
+  ResolvedTilePatternGrid grid;
+  grid.label = door_label;
+
+  auto populate =
+      [&](int base_addr, int width, int height,
+          bool col_major) -> absl::StatusOr<ResolvedTilePatternGrid> {
+    if (base_addr < 0 ||
+        base_addr + width * height * 2 > static_cast<int>(rom_data.size())) {
+      return absl::OutOfRangeError(
+          absl::StrFormat("%s tile data out of ROM bounds at PC 0x%06X",
+                          door_label, base_addr));
+    }
+    grid.cols = width;
+    grid.rows = height;
+    grid.column_major = col_major;
+    grid.cells.reserve(static_cast<size_t>(width * height));
+    if (col_major) {
+      for (int c = 0; c < width; ++c) {
+        for (int r = 0; r < height; ++r) {
+          const uint32_t pc =
+              static_cast<uint32_t>(base_addr + (c * height + r) * 2);
+          bool over = false;
+          const uint16_t w =
+              ResolveWordFromRomAndPatterns(rom_data, pc, patterns, &over);
+          grid.cells.push_back({c, r, pc, w, over});
+          if (!IsValidBank00PatternPc(pc)) {
+            grid.read_only_non_bank00 = true;
+          }
+        }
+      }
+    } else {
+      for (int r = 0; r < height; ++r) {
+        for (int c = 0; c < width; ++c) {
+          const uint32_t pc =
+              static_cast<uint32_t>(base_addr + (r * width + c) * 2);
+          bool over = false;
+          const uint16_t w =
+              ResolveWordFromRomAndPatterns(rom_data, pc, patterns, &over);
+          grid.cells.push_back({c, r, pc, w, over});
+          if (!IsValidBank00PatternPc(pc)) {
+            grid.read_only_non_bank00 = true;
+          }
+        }
+      }
+    }
+    return grid;
+  };
+
+  if (direction == DoorDirection::North && type == DoorType::CurtainDoor) {
+    grid.note = "Closed north curtain uses fixed 4x4 table obj078A";
+    return populate(kRoomObjectTileAddress + kNorthCurtainClosedOffset, 4, 4,
+                    true);
+  }
+  if (direction == DoorDirection::North && type == DoorType::ExplodingWall) {
+    const int entry_addr = kDoorGfxUp + 0x54;
+    if (entry_addr + 1 >= static_cast<int>(rom_data.size())) {
+      return absl::OutOfRangeError("Exploding wall table out of range");
+    }
+    const int base_addr =
+        kRoomObjectTileAddress + ReadRomWordRaw(rom_data, entry_addr);
+    grid.note =
+        "Closed exploding wall draws nothing; showing North open-segment "
+        "replacement words";
+    return populate(base_addr, 5, 5, true);
+  }
+  if (direction == DoorDirection::South) {
+    switch (type) {
+      case DoorType::FancyDungeonExit:
+      case DoorType::FancyDungeonExitLower:
+        grid.note = "South Fancy Dungeon Exit uses 10x8 row-major obj2656";
+        return populate(kRoomObjectTileAddress + kFancyDungeonExitObjectOffset,
+                        10, 8, false);
+      case DoorType::ExitLower:
+      case DoorType::CaveExit:
+      case DoorType::LitCaveExitLower:
+        grid.note = "South Cave Exit uses 4x4 column-major obj26F6";
+        return populate(kRoomObjectTileAddress + kCaveExitLightObjectOffset, 4,
+                        4, true);
+      default:
+        break;
+    }
+  }
+
+  int offset_table_addr = kDoorGfxUp;
+  switch (direction) {
+    case DoorDirection::North:
+      offset_table_addr = kDoorGfxUp;
+      break;
+    case DoorDirection::South:
+      offset_table_addr = kDoorGfxDown;
+      break;
+    case DoorDirection::West:
+      offset_table_addr = kDoorGfxLeft;
+      break;
+    case DoorDirection::East:
+      offset_table_addr = kDoorGfxRight;
+      break;
+  }
+  const uint16_t resolved_type =
+      ResolveDoorTableRenderType(direction, static_cast<uint16_t>(type));
+  const int table_entry_addr = offset_table_addr + resolved_type;
+  if (table_entry_addr < 0 ||
+      table_entry_addr + 1 >= static_cast<int>(rom_data.size())) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Door offset entry out of ROM bounds at PC 0x%06X", table_entry_addr));
+  }
+  const uint16_t tile_offset = ReadRomWordRaw(rom_data, table_entry_addr);
+  const int tile_data_addr = kRoomObjectTileAddress + tile_offset;
+  const DoorDimensions dims = GetDoorDimensions(direction);
+  return populate(tile_data_addr, dims.width_tiles, dims.height_tiles, true);
+}
+
+absl::StatusOr<ResolvedTilePatternGrid> ResolveObjectTilePattern(
+    Rom* rom, int16_t object_id, const DungeonTilePatterns* patterns) {
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM not loaded");
+  }
+  const auto& rom_data = rom->vector();
+  const uint16_t uid = static_cast<uint16_t>(object_id);
+  ResolvedTilePatternGrid grid;
+  grid.label = absl::StrFormat("$%03X %s", uid, GetObjectName(object_id));
+
+  if (uid == 0xF95 || uid == 0xFF2) {
+    int data_pc = kRoomObjectTileAddress + 0x1DFA;
+    if (uid == 0xFF2) {
+      const int entry = kRoomObjectSubtype3 + (uid - 0xF80) * 2;
+      if (entry < 0 || entry + 1 >= static_cast<int>(rom_data.size())) {
+        return absl::OutOfRangeError("Trinexx shell data offset out of range");
+      }
+      data_pc = kRoomObjectTileAddress +
+                static_cast<int16_t>(ReadRomWordRaw(rom_data, entry));
+    }
+    if (data_pc < 0 || data_pc + 160 > static_cast<int>(rom_data.size())) {
+      return absl::OutOfRangeError("Big decor object tile data out of range");
+    }
+    grid.cols = 10;
+    grid.rows = 8;
+    grid.column_major = false;
+    grid.cells.reserve(80);
+    for (int r = 0; r < 8; ++r) {
+      for (int c = 0; c < 10; ++c) {
+        const uint32_t pc = static_cast<uint32_t>(data_pc + (r * 10 + c) * 2);
+        bool over = false;
+        const uint16_t w =
+            ResolveWordFromRomAndPatterns(rom_data, pc, patterns, &over);
+        grid.cells.push_back({c, r, pc, w, over});
+        if (!IsValidBank00PatternPc(pc)) {
+          grid.read_only_non_bank00 = true;
+        }
+      }
+    }
+    return grid;
+  }
+
+  ObjectParser parser(rom, patterns);
+  ASSIGN_OR_RETURN(const auto addrs,
+                   parser.ResolveTileReadWordAddresses(object_id));
+  if (addrs.empty()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Object $%03X has no editable ROM tile words", uid));
+  }
+
+  DetermineObjectGridShape(object_id, addrs.size(), &grid.cols, &grid.rows,
+                           &grid.column_major, &grid.note);
+  grid.cells.reserve(addrs.size());
+
+  for (size_t idx = 0; idx < addrs.size(); ++idx) {
+    const uint32_t pc = addrs[idx];
+    const int col = grid.column_major ? static_cast<int>(idx / grid.rows)
+                                      : static_cast<int>(idx % grid.cols);
+    const int row = grid.column_major ? static_cast<int>(idx % grid.rows)
+                                      : static_cast<int>(idx / grid.cols);
+    bool over = false;
+    uint16_t w = 0;
+    if (static_cast<size_t>(pc) + 1 < rom_data.size()) {
+      w = ResolveWordFromRomAndPatterns(rom_data, pc, patterns, &over);
+    }
+    grid.cells.push_back({col, row, pc, w, over});
+    if (!IsValidBank00PatternPc(pc)) {
+      grid.read_only_non_bank00 = true;
+    }
+  }
+  return grid;
+}
+
+std::string SerializeDungeonTilePatternsAsm(
+    const std::map<uint32_t, uint16_t>& overrides,
+    std::string_view header_comment) {
+  std::string out;
+  if (!header_comment.empty()) {
+    for (absl::string_view line : absl::StrSplit(header_comment, '\n')) {
+      absl::StrAppend(&out, "; ", line, "\n");
+    }
+    out += "\n";
+  }
+  out += "lorom\n\n";
+  out += SerializeBlocksOnly(overrides);
+  return out;
+}
+
+absl::Status SaveStagedDungeonTilePatterns(
+    const std::filesystem::path& target_path,
+    const std::map<uint32_t, uint16_t>& overrides,
+    std::string_view header_comment) {
+  if (target_path.empty()) {
+    return absl::InvalidArgumentError("Target .asm path must not be empty");
+  }
+  if (overrides.empty()) {
+    return absl::InvalidArgumentError(
+        "No staged tile pattern overrides to save");
+  }
+  for (const auto& [pc, _] : overrides) {
+    if (!IsValidBank00PatternPc(pc)) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "PC address 0x%06X is not an aligned bank-00 RoomDrawObjectData "
+          "word ($1B52-$7FFE)",
+          pc));
+    }
+  }
+
+  std::error_code ec;
+  const bool exists = std::filesystem::exists(target_path, ec);
+  if (ec) {
+    return absl::InternalError("Cannot inspect target pattern path: " +
+                               ec.message());
+  }
+
+  if (!exists) {
+    if (target_path.has_parent_path()) {
+      std::filesystem::create_directories(target_path.parent_path(), ec);
+      if (ec) {
+        return absl::PermissionDeniedError(
+            "Cannot create directory for pattern ASM: " + ec.message());
+      }
+    }
+    auto lock = core::AcquireSourceArtifactPublicationLock(
+        {target_path}, {"dungeon tile patterns", "dungeon pattern source"});
+    if (!lock.ok()) {
+      return lock.status();
+    }
+    if (std::filesystem::exists(target_path, ec)) {
+      return absl::AbortedError(
+          "Pattern file appeared while acquiring publication lock");
+    }
+    const std::string text =
+        SerializeDungeonTilePatternsAsm(overrides, header_comment);
+    auto verified = ParseDungeonTilePatterns(text);
+    if (!verified.ok()) {
+      return verified.status();
+    }
+    const std::filesystem::path tmp_path =
+        target_path.string() + ".tmp." + std::to_string(overrides.size());
+    {
+      std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+      out.write(text.data(), static_cast<std::streamsize>(text.size()));
+      if (!out.good()) {
+        std::filesystem::remove(tmp_path, ec);
+        return absl::DataLossError("Failed writing staged pattern ASM");
+      }
+    }
+    std::filesystem::rename(tmp_path, target_path, ec);
+    if (ec) {
+      std::filesystem::remove(tmp_path, ec);
+      return absl::DataLossError("Failed replacing staged pattern ASM: " +
+                                 ec.message());
+    }
+    return absl::OkStatus();
+  }
+
+  auto lock = core::AcquireSourceArtifactPublicationLock(
+      {target_path}, {"dungeon tile patterns", "dungeon pattern source"});
+  if (!lock.ok()) {
+    return lock.status();
+  }
+  auto current = LoadDungeonTilePatterns(target_path.string());
+  if (!current.ok()) {
+    return current.status();
+  }
+
+  std::map<size_t, std::pair<size_t, uint16_t>, std::greater<size_t>> edits;
+  std::map<uint32_t, uint16_t> new_blocks;
+  for (const auto& [pc, word] : overrides) {
+    const auto tok = current->tokens.find(pc);
+    if (tok != current->tokens.end()) {
+      edits.emplace(tok->second.offset,
+                    std::make_pair(tok->second.length, word));
+    } else {
+      new_blocks.emplace(pc, word);
+    }
+  }
+
+  std::string after = current->source_text;
+  for (const auto& [offset, edit] : edits) {
+    after.replace(offset, edit.first, absl::StrFormat("$%04X", edit.second));
+  }
+  if (!new_blocks.empty()) {
+    if (!after.empty() && after.back() != '\n') {
+      after.push_back('\n');
+    }
+    after += "\n";
+    if (!header_comment.empty()) {
+      for (absl::string_view line : absl::StrSplit(header_comment, '\n')) {
+        absl::StrAppend(&after, "; ", line, "\n");
+      }
+    }
+    after += SerializeBlocksOnly(new_blocks);
+  }
+
+  auto parsed = ParseDungeonTilePatterns(after);
+  if (!parsed.ok()) {
+    return parsed.status();
+  }
+  auto expected_words = current->words;
+  for (const auto& [pc, word] : overrides) {
+    expected_words[pc] = word;
+  }
+  if (parsed->words != expected_words) {
+    return absl::DataLossError("Staged pattern save changed unrelated words");
+  }
+  return core::PublishSourceArtifacts(
+      **lock,
+      {{.target = target_path, .before = current->source_text, .after = after}},
+      core::ComputeSourceArtifactSha256(current->source_text));
 }
 
 }  // namespace yaze::zelda3

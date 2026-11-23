@@ -768,6 +768,47 @@ absl::StatusOr<uint8_t> DungeonStyleManifest::AddProfile(
   return new_id;
 }
 
+absl::Status DungeonStyleManifest::CreateGroupForProfile(
+    std::string_view group_name, std::string_view profile_name,
+    std::optional<int> initial_room) {
+  if (!loaded() || kind_ != Kind::kWallProfileGroups) {
+    return absl::FailedPreconditionError(
+        "Loaded manifest does not use wall_profiles.json schema");
+  }
+  if (group_name.empty() || profile_name.empty()) {
+    return absl::InvalidArgumentError(
+        "Group name and profile name must not be empty");
+  }
+  const bool profile_exists =
+      std::any_of(profiles_.begin(), profiles_.end(),
+                  [&](const ProfileInfo& p) { return p.name == profile_name; });
+  if (!profile_exists) {
+    return absl::NotFoundError(
+        absl::StrFormat("Unknown profile '%s'", profile_name));
+  }
+  const bool group_exists =
+      std::any_of(entries_.begin(), entries_.end(),
+                  [&](const GroupEntry& e) { return e.name == group_name; });
+  if (group_exists) {
+    return absl::AlreadyExistsError(
+        absl::StrFormat("Group '%s' already exists in manifest", group_name));
+  }
+
+  ordered_json grp_obj = ordered_json::object();
+  grp_obj["name"] = std::string(group_name);
+  grp_obj["kind"] = "room_group";
+  grp_obj["profile"] = std::string(profile_name);
+  grp_obj["rooms"] = ordered_json::array();
+  root_["groups"].push_back(std::move(grp_obj));
+  dirty_ = true;
+  RebuildIndexFromJson();
+
+  if (initial_room.has_value()) {
+    return AssignRoom(*initial_room, group_name);
+  }
+  return absl::OkStatus();
+}
+
 namespace {
 
 std::optional<uint16_t> ParseHexWordJson(const ordered_json& item) {

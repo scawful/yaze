@@ -154,6 +154,12 @@ class DungeonStyleManifest {
       std::string_view kit_name = "",
       std::optional<int> initial_room = std::nullopt);
 
+  // Creates a new room group bound to an existing profile in a
+  // kWallProfileGroups manifest and optionally assigns `initial_room`.
+  absl::Status CreateGroupForProfile(
+      std::string_view group_name, std::string_view profile_name,
+      std::optional<int> initial_room = std::nullopt);
+
  private:
   void RebuildIndexFromJson();
   std::string FormatRoomId(int room_id) const;

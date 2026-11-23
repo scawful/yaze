@@ -1909,10 +1909,13 @@ void Room::LoadLayoutTilesToBuffer() {
   }
 
   // Draw layout objects using proper draw routines via RoomLayout
-  auto status = layout_.Draw(room_id_, current_gfx16_.data(), bg1_buffer_,
-                             bg2_buffer_, palette_group, dungeon_state_.get(),
-                             floor1_graphics_, floor2_graphics_,
-                             has_wall_override ? &wall_override : nullptr);
+  auto status = layout_.Draw(
+      room_id_, current_gfx16_.data(), bg1_buffer_, bg2_buffer_, palette_group,
+      dungeon_state_.get(), floor1_graphics_, floor2_graphics_,
+      has_wall_override ? &wall_override : nullptr,
+      ignore_tile_patterns_preview_,
+      tile_pattern_word_overrides_.empty() ? nullptr
+                                           : &tile_pattern_word_overrides_);
 
   if (!status.ok()) {
     LOG_DEBUG(
@@ -1987,6 +1990,9 @@ void Room::RenderObjectsToBackground() {
   }
   drawer.SetRoomFloorGraphics(floor1_graphics_, floor2_graphics_);
   drawer.SetIgnoreTilePatterns(ignore_tile_patterns_preview_);
+  drawer.SetTilePatternWordOverrides(tile_pattern_word_overrides_.empty()
+                                         ? nullptr
+                                         : &tile_pattern_word_overrides_);
   drawer.SetRoomTag2(static_cast<int>(tag2_));
   drawer.SetBG1RevealMaskSource(gfx::BG1RevealMaskSource::kBG2Objects);
   // NOTE: Routines marked draws_to_both_bgs explicitly write both tilemaps.
