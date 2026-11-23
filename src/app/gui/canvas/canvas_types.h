@@ -40,6 +40,18 @@ constexpr bool RoleAllowsBitmapMutation(CanvasRole role) {
          role == CanvasRole::kCompositeOutput;
 }
 
+// A canvas claims a mouse sequence only on a press inside that view.
+struct RectangleDrag {
+  enum class Event { kNone, kPressed, kDragging, kCompleted };
+
+  Event Update(bool hovered, ImGuiMouseButton button, ImVec2 snapped_position);
+  ImVec2 anchor{0, 0};
+
+ private:
+  int captured_frame_ = -2;
+  bool dragging_ = false;
+};
+
 struct CanvasRuntime {
   ImDrawList* draw_list = nullptr;
   ImVec2 canvas_p0 = ImVec2(0, 0);

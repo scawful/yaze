@@ -35,6 +35,8 @@ namespace gui {
  * Processes right-click drag to select multiple tiles in a rectangular region.
  * Returns event when selection completes.
  *
+ * @param drag Capture state owned by this canvas
+ * @param hovered Whether this view owns the hovered canvas item
  * @param geometry Canvas geometry (position, size, scale)
  * @param current_map Current map ID for coordinate calculation
  * @param tile_size Logical tile size (before scaling)
@@ -43,8 +45,8 @@ namespace gui {
  * @return RectSelectionEvent with selection results
  */
 RectSelectionEvent HandleRectangleSelection(
-    const CanvasGeometry& geometry, int current_map, float tile_size,
-    ImDrawList* draw_list,
+    RectangleDrag& drag, const CanvasGeometry& geometry, int current_map,
+    float tile_size, ImDrawList* draw_list, bool hovered,
     ImGuiMouseButton mouse_button = ImGuiMouseButton_Right);
 
 /**

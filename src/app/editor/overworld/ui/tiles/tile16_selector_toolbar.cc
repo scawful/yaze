@@ -7,6 +7,38 @@
 
 namespace yaze::editor {
 
+std::optional<Tile16UsageFilter> DrawTile16UsagePicker(
+    const char* id, const char* automation_id, const Tile16UsageSnapshot* usage,
+    Tile16UsageFilter filter) {
+  std::optional<Tile16UsageFilter> choice;
+  if (ImGui::BeginCombo(id, tr(Tile16UsageFilterLabel(filter)))) {
+    for (auto candidate : AllTile16UsageFilters()) {
+      const bool selected = candidate == filter;
+      std::string label = tr(Tile16UsageFilterLabel(candidate));
+      if (usage && usage->ready()) {
+        label += absl::StrFormat(" (%d)",
+                                 CountMatchingTile16Slots(*usage, candidate));
+      }
+      if (ImGui::Selectable(label.c_str(), selected))
+        choice = candidate;
+      if (selected)
+        ImGui::SetItemDefaultFocus();
+    }
+    ImGui::EndCombo();
+  }
+  gui::AutoRegisterLastItem("combo", automation_id);
+  if (usage && ImGui::IsItemHovered()) {
+    if (filter == Tile16UsageFilter::kDuplicates) {
+      ImGui::SetTooltip("%s", tr("Tiles with identical pixels in the current "
+                                 "graphics and palette."));
+    } else {
+      ImGui::SetTooltip("%s", Tile16UnusedSourceText(*usage).c_str());
+    }
+  }
+
+  return choice;
+}
+
 Tile16ToolbarAction DrawTile16SelectorToolbar(const Tile16UsageSnapshot& usage,
                                               Tile16UsageFilter filter,
                                               int selected_tile) {
@@ -18,27 +50,8 @@ Tile16ToolbarAction DrawTile16SelectorToolbar(const Tile16UsageSnapshot& usage,
                             ImGui::GetStyle().ItemSpacing.x;
   const bool same_line = combo_width >= 3 * ImGui::GetFrameHeight();
   ImGui::SetNextItemWidth(same_line ? combo_width : -1.0f);
-  if (ImGui::BeginCombo("##Tile16UsageFilter",
-                        tr(Tile16UsageFilterLabel(filter)))) {
-    for (auto candidate : AllTile16UsageFilters()) {
-      const bool selected = candidate == filter;
-      std::string label = tr(Tile16UsageFilterLabel(candidate));
-      if (usage.ready()) {
-        label += absl::StrFormat(" (%d)",
-                                 CountMatchingTile16Slots(usage, candidate));
-      }
-      if (ImGui::Selectable(label.c_str(), selected))
-        action.filter = candidate;
-      if (selected)
-        ImGui::SetItemDefaultFocus();
-    }
-    ImGui::EndCombo();
-  }
-  gui::AutoRegisterLastItem("combo", "tile16_usage_filter");
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", Tile16UnusedSourceText(usage).c_str());
-  }
-
+  action.filter = DrawTile16UsagePicker("##Tile16UsageFilter",
+                                        "tile16_usage_filter", &usage, filter);
   if (same_line)
     ImGui::SameLine();
   if (ImGui::Button(more))

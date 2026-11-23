@@ -244,7 +244,10 @@ void DrawSelectRect(const CanvasRuntime& rt, int current_map, int tile_size,
   constexpr int small_map_size = 0x200;
   constexpr uint32_t kWhite = IM_COL32(255, 255, 255, 255);
 
-  if (!rt.hovered) {
+  const ImVec2 drag_end_pos = AlignPosToGridHelper(mouse_pos, scaled_size);
+  const auto action = selection.rectangle_drag.Update(
+      rt.hovered, ImGuiMouseButton_Right, drag_end_pos);
+  if (action == RectangleDrag::Event::kNone) {
     return;
   }
 
@@ -260,7 +263,7 @@ void DrawSelectRect(const CanvasRuntime& rt, int current_map, int tile_size,
     superX = (current_map - 0x80) % 8;
   }
 
-  if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+  if (action == RectangleDrag::Event::kPressed) {
     ImVec2 painter_pos = AlignPosToGridHelper(mouse_pos, scaled_size);
     int world_x = static_cast<int>(painter_pos.x / scale);
     int world_y = static_cast<int>(painter_pos.y / scale);
@@ -274,35 +277,28 @@ void DrawSelectRect(const CanvasRuntime& rt, int current_map, int tile_size,
         ImVec2(static_cast<float>(index_x), static_cast<float>(index_y));
     selection.selected_points.clear();
     selection.select_rect_active = false;
-
-    selection.drag_start_pos = AlignPosToGridHelper(mouse_pos, scaled_size);
   }
 
-  ImVec2 drag_end_pos = AlignPosToGridHelper(mouse_pos, scaled_size);
-  if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+  const ImVec2 anchor = selection.rectangle_drag.anchor;
+  if (action == RectangleDrag::Event::kDragging) {
     // Order the tile corners before adding the tile size: dragging up or left
     // otherwise inverts the rect, and ImGui 1.93 draws nothing for it.
-    const float min_x = std::min(selection.drag_start_pos.x, drag_end_pos.x);
-    const float min_y = std::min(selection.drag_start_pos.y, drag_end_pos.y);
-    const float max_x = std::max(selection.drag_start_pos.x, drag_end_pos.x);
-    const float max_y = std::max(selection.drag_start_pos.y, drag_end_pos.y);
+    const float min_x = std::min(anchor.x, drag_end_pos.x);
+    const float min_y = std::min(anchor.y, drag_end_pos.y);
+    const float max_x = std::max(anchor.x, drag_end_pos.x);
+    const float max_y = std::max(anchor.y, drag_end_pos.y);
     auto start = ImVec2(origin.x + min_x, origin.y + min_y);
     auto end =
         ImVec2(origin.x + max_x + scaled_size, origin.y + max_y + scaled_size);
     rt.draw_list->AddRect(start, end, kWhite);
-    selection.dragging = true;
   }
 
-  if (selection.dragging && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
-    selection.dragging = false;
-
+  if (action == RectangleDrag::Event::kCompleted) {
     constexpr int tile16_size = 16;
     int start_x =
-        static_cast<int>(std::floor(selection.drag_start_pos.x / scaled_size)) *
-        tile16_size;
+        static_cast<int>(std::floor(anchor.x / scaled_size)) * tile16_size;
     int start_y =
-        static_cast<int>(std::floor(selection.drag_start_pos.y / scaled_size)) *
-        tile16_size;
+        static_cast<int>(std::floor(anchor.y / scaled_size)) * tile16_size;
     int end_x = static_cast<int>(std::floor(drag_end_pos.x / scaled_size)) *
                 tile16_size;
     int end_y = static_cast<int>(std::floor(drag_end_pos.y / scaled_size)) *
@@ -335,8 +331,7 @@ void DrawSelectRect(const CanvasRuntime& rt, int current_map, int tile_size,
 
     selection.selected_points.clear();
     selection.selected_points.push_back(
-        ImVec2(selection.drag_start_pos.x / scale,
-               selection.drag_start_pos.y / scale));
+        ImVec2(anchor.x / scale, anchor.y / scale));
     selection.selected_points.push_back(
         ImVec2(drag_end_pos.x / scale, drag_end_pos.y / scale));
     selection.select_rect_active = true;

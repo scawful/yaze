@@ -1265,6 +1265,7 @@ void Canvas::DrawSelectRect(int current_map, int tile_size, float scale) {
   // Update hover state
   is_hovered_ = IsItemHovered();
   if (!is_hovered_) {
+    selection_.rectangle_drag.Update(false, ImGuiMouseButton_Right, {});
     return;
   }
 
@@ -1272,8 +1273,7 @@ void Canvas::DrawSelectRect(int current_map, int tile_size, float scale) {
   CanvasRuntime rt = BuildCurrentRuntime();
   rt.scale = scale;  // Use the passed scale, not global_scale_
 
-  // Sync legacy fields into persistent selection_ so drag_start_pos and
-  // dragging survive across frames while keeping legacy members synchronized.
+  // The in-progress drag belongs to selection_ across frames.
   selection_.selected_tiles = selected_tiles_;
   selection_.selected_tile_pos = selected_tile_pos_;
   selection_.select_rect_active = select_rect_active_;

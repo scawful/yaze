@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/canvas/canvas_draw.h"
 #include "testing.h"
 
 namespace yaze {
@@ -282,28 +283,117 @@ TEST_F(CanvasCoordinateSyncTest, MapBoundaries_1024x1024) {
   }
 }
 
-TEST_F(CanvasCoordinateSyncTest,
-       CanvasSelectionClearResetsDragAndInstancesStayIndependent) {
-  gui::CanvasSelection a;
-  gui::CanvasSelection b;
-
-  a.dragging = true;
-  a.drag_start_pos = ImVec2(128.0f, 256.0f);
-  a.select_rect_active = true;
-  a.selected_tile_pos = ImVec2(4.0f, 5.0f);
-
-  EXPECT_FALSE(b.dragging);
-  EXPECT_FLOAT_EQ(b.drag_start_pos.x, 0.0f);
-  EXPECT_FLOAT_EQ(b.drag_start_pos.y, 0.0f);
-
-  a.Clear();
-  EXPECT_FALSE(a.dragging);
-  EXPECT_FLOAT_EQ(a.drag_start_pos.x, 0.0f);
-  EXPECT_FLOAT_EQ(a.drag_start_pos.y, 0.0f);
-  EXPECT_FALSE(a.select_rect_active);
-  EXPECT_FLOAT_EQ(a.selected_tile_pos.x, -1.0f);
-  EXPECT_FLOAT_EQ(a.selected_tile_pos.y, -1.0f);
+TEST_F(CanvasCoordinateSyncTest, CanvasSelectionClearResetsDragAndSelection) {
+  gui::CanvasSelection selection;
+  selection.rectangle_drag.anchor = ImVec2(128, 256);
+  selection.select_rect_active = true;
+  selection.selected_tile_pos = ImVec2(4, 5);
+  selection.Clear();
+  EXPECT_FLOAT_EQ(selection.rectangle_drag.anchor.x, 0);
+  EXPECT_FLOAT_EQ(selection.rectangle_drag.anchor.y, 0);
+  EXPECT_FALSE(selection.select_rect_active);
+  EXPECT_FLOAT_EQ(selection.selected_tile_pos.x, -1);
+  EXPECT_FLOAT_EQ(selection.selected_tile_pos.y, -1);
 }
+
+// Exercise the editor draw path and the event-based tile interaction handler
+// with the same sequence of real ImGui mouse frames.
+class CanvasRectangleCaptureTest : public ::testing::TestWithParam<bool> {
+ protected:
+  struct Surface {
+    gui::CanvasSelection selection;
+    gui::CanvasInteractionHandler handler;
+  };
+
+  void SetUp() override {
+    previous_context_ = ImGui::GetCurrentContext();
+    context_ = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context_);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(320, 200);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.ConfigInputTrickleEventQueue = false;
+  }
+
+  void TearDown() override {
+    ImGui::DestroyContext(context_);
+    ImGui::SetCurrentContext(previous_context_);
+  }
+
+  void Frame(Surface* left, Surface* right, float x, float y, bool down) {
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(x, y);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, down);
+    ImGui::NewFrame();
+    if (left)
+      Draw(*left, 0, x < 128);
+    if (right)
+      Draw(*right, 128, x >= 128);
+    ImGui::EndFrame();
+  }
+
+  void Draw(Surface& surface, float origin_x, bool hovered) {
+    gui::CanvasRuntime rt;
+    rt.canvas_p0 = ImVec2(origin_x, 0);
+    rt.canvas_sz = ImVec2(128, 128);
+    rt.hovered = hovered;
+    rt.draw_list = ImGui::GetBackgroundDrawList();
+    if (GetParam()) {
+      surface.handler.DrawSelectRect(0, rt.draw_list, rt.canvas_p0, {}, 1.0f,
+                                     16, hovered);
+    } else {
+      gui::DrawSelectRect(rt, 0, 16, 1.0f, surface.selection);
+    }
+  }
+
+  const std::vector<ImVec2>& Tiles(const Surface& surface) const {
+    return GetParam() ? surface.handler.GetSelectedTiles()
+                      : surface.selection.selected_tiles;
+  }
+
+  ImGuiContext* previous_context_ = nullptr;
+  ImGuiContext* context_ = nullptr;
+};
+
+TEST_P(CanvasRectangleCaptureTest, ReleaseInSecondCanvasDoesNotSelectThere) {
+  Surface a, b;
+  Frame(&a, &b, 40, 40, true);
+  Frame(&a, &b, 24, 24, true);
+  Frame(&a, &b, 152, 40, true);
+  Frame(&a, &b, 152, 40, false);
+  EXPECT_TRUE(Tiles(a).empty());
+  EXPECT_TRUE(Tiles(b).empty());
+  EXPECT_FALSE(a.selection.select_rect_active);
+  EXPECT_FALSE(a.handler.IsRectSelectActive());
+
+  // B can still start its own rectangle and drag up and to the left.
+  Frame(&a, &b, 168, 40, true);
+  Frame(&a, &b, 136, 8, true);
+  Frame(&a, &b, 136, 8, false);
+  ASSERT_EQ(Tiles(b).size(), 9u);
+  EXPECT_FLOAT_EQ(Tiles(b).front().x, 0);
+  EXPECT_FLOAT_EQ(Tiles(b).back().y, 2);
+}
+
+TEST_P(CanvasRectangleCaptureTest, ClosingOriginDuringDragDropsCapture) {
+  auto a = std::make_unique<Surface>();
+  Surface b;
+  Frame(a.get(), &b, 8, 8, true);
+  Frame(a.get(), &b, 40, 40, true);
+  a.reset();
+  Frame(nullptr, &b, 152, 40, true);
+  Surface reopened;
+  Frame(&reopened, &b, 40, 40, false);
+  EXPECT_TRUE(Tiles(reopened).empty());
+  EXPECT_TRUE(Tiles(b).empty());
+}
+
+INSTANTIATE_TEST_SUITE_P(BothDrawPaths, CanvasRectangleCaptureTest,
+                         ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool>& info) {
+                           return info.param ? "InteractionHandler" : "Runtime";
+                         });
 
 }  // namespace test
 }  // namespace yaze

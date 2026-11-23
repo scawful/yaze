@@ -12,6 +12,7 @@
 #include "app/editor/overworld/tile16/tile16_editor_action_state.h"
 #include "app/editor/overworld/tile16/tile16_editor_shortcuts.h"
 #include "app/editor/overworld/tile16/tile8_source_interaction.h"
+#include "app/editor/overworld/ui/tiles/tile16_selector_toolbar.h"
 #include "app/editor/overworld/ui/ui_constants.h"
 #include "app/gfx/backend/irenderer.h"
 #include "app/gfx/core/bitmap.h"
@@ -461,40 +462,22 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
   const bool filtered_stepping = filter != Tile16UsageFilter::kAll &&
                                  snapshot != nullptr && snapshot->ready();
 
-  // Row 1: Filter selector + 1-click Pick Next Unused.
-  const std::string filter_preview =
-      snapshot != nullptr && snapshot->ready()
-          ? absl::StrFormat("%s (%d)", tr(Tile16UsageFilterLabel(filter)),
-                            CountMatchingTile16Slots(*snapshot, filter))
-          : std::string(tr(Tile16UsageFilterLabel(filter)));
-  ImGui::SetNextItemWidth(gui::ScaledSize(148.0f, 0.0f).x);
-  if (ImGui::BeginCombo("##Tile16WorkbenchFilter", filter_preview.c_str())) {
-    for (Tile16UsageFilter candidate : AllTile16UsageFilters()) {
-      const bool selected = (filter == candidate);
-      const std::string item_label =
-          snapshot != nullptr && snapshot->ready()
-              ? absl::StrFormat("%s (%d)",
-                                tr(Tile16UsageFilterLabel(candidate)),
-                                CountMatchingTile16Slots(*snapshot, candidate))
-              : std::string(tr(Tile16UsageFilterLabel(candidate)));
-      if (ImGui::Selectable(item_label.c_str(), selected)) {
-        SetUsageFilter(candidate);
-        if (candidate != Tile16UsageFilter::kAll && snapshot != nullptr &&
-            snapshot->ready() &&
-            !Tile16MatchesUsageFilter(*snapshot, candidate,
-                                      session_.current_tile16())) {
-          (void)StepFilteredTile16(1);
-        }
-      }
-      if (selected) {
-        ImGui::SetItemDefaultFocus();
-      }
+  const char* next_label = tr("Next unused");
+  const float pick_width =
+      ImGui::CalcTextSize(next_label).x + 2 * ImGui::GetStyle().FramePadding.x;
+  const float filter_width = ImGui::GetContentRegionAvail().x - pick_width -
+                             ImGui::GetStyle().ItemSpacing.x;
+  const bool same_line = filter_width >= 3 * ImGui::GetFrameHeight();
+  ImGui::SetNextItemWidth(same_line ? filter_width : -1.0f);
+  if (auto choice =
+          DrawTile16UsagePicker("##Tile16WorkbenchFilter",
+                                "tile16_workbench_filter", snapshot, filter)) {
+    SetUsageFilter(*choice);
+    if (*choice != Tile16UsageFilter::kAll && snapshot && snapshot->ready() &&
+        !Tile16MatchesUsageFilter(*snapshot, *choice,
+                                  session_.current_tile16())) {
+      (void)StepFilteredTile16(1);
     }
-    ImGui::EndCombo();
-  }
-  gui::AutoRegisterLastItem("combo", "tile16_workbench_filter");
-  if (ImGui::IsItemHovered() && snapshot != nullptr) {
-    ImGui::SetTooltip("%s", Tile16UnusedSourceText(*snapshot).c_str());
   }
 
   const auto switch_tile = [&](int target) {
@@ -510,7 +493,8 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
       snapshot != nullptr && snapshot->ready()
           ? FindNextUnusedTile16(*snapshot, session_.current_tile16())
           : std::nullopt;
-  ImGui::SameLine();
+  if (same_line)
+    ImGui::SameLine();
   {
     gui::DisabledScope unused_disabled(!next_unused.has_value());
     const gui::ButtonColorSet pick_colors = gui::GetPrimaryButtonColors();
@@ -518,9 +502,7 @@ absl::Status Tile16Editor::DrawTile16NavigationHeader(int total_tiles) {
         {{ImGuiCol_Button, pick_colors.button},
          {ImGuiCol_ButtonHovered, pick_colors.hovered},
          {ImGuiCol_ButtonActive, pick_colors.active}});
-    if (ImGui::Button(absl::StrFormat("%s %s##Tile16Workbench",
-                                      ICON_MD_NEW_LABEL, tr("Pick Next Unused"))
-                          .c_str())) {
+    if (ImGui::Button(next_label)) {
       status_ = SelectNextUnusedTile16();
       session_.set_scroll_to_current(true);
     }

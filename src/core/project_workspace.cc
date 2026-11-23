@@ -341,7 +341,7 @@ bool ContainsAsciiSubstringIgnoreCase(std::string_view haystack,
 
 bool PathStartsWithDirectoryPrefix(std::string_view candidate,
                                    std::string_view prefix) {
-  if (prefix.empty() || candidate.size() < prefix.size()) {
+  if (prefix.empty()) {
     return false;
   }
   std::string clean_prefix(prefix);
@@ -349,7 +349,11 @@ bool PathStartsWithDirectoryPrefix(std::string_view candidate,
          (clean_prefix.back() == '/' || clean_prefix.back() == '\\')) {
     clean_prefix.pop_back();
   }
+#ifdef _WIN32
+  if (!absl::StartsWithIgnoreCase(candidate, clean_prefix)) {
+#else
   if (!absl::StartsWith(candidate, clean_prefix)) {
+#endif
     return false;
   }
   return candidate.size() == clean_prefix.size() ||
@@ -564,7 +568,7 @@ bool IsEligibleGlobalLastProjectPath(const std::string& project_path) {
   }
   namespace fs = std::filesystem;
   const fs::path normalized = fs::path(project_path).lexically_normal();
-  const std::string norm_str = normalized.string();
+  const std::string norm_str = normalized.generic_string();
   if (absl::EndsWithIgnoreCase(norm_str, ".yaze-proposal")) {
     return false;
   }
@@ -576,14 +580,14 @@ bool IsEligibleGlobalLastProjectPath(const std::string& project_path) {
   std::error_code ec;
   const fs::path sys_tmp = fs::temp_directory_path(ec);
   if (!ec && !sys_tmp.empty()) {
-    const std::string tmp_str = sys_tmp.lexically_normal().string();
+    const std::string tmp_str = sys_tmp.lexically_normal().generic_string();
     if (PathStartsWithDirectoryPrefix(norm_str, tmp_str)) {
       return false;
     }
     const fs::path canonical_tmp = fs::weakly_canonical(sys_tmp, ec);
     if (!ec && !canonical_tmp.empty() &&
         PathStartsWithDirectoryPrefix(
-            norm_str, canonical_tmp.lexically_normal().string())) {
+            norm_str, canonical_tmp.lexically_normal().generic_string())) {
       return false;
     }
   }

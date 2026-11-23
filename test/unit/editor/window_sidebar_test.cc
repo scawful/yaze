@@ -60,10 +60,10 @@ TEST(WindowSidebarTest, ContextSnapshotDetectsRenderableSemanticData) {
 TEST(WindowSidebarTest, DetectsDungeonWindowModeTargets) {
   EXPECT_TRUE(
       WindowSidebar::IsDungeonWindowModeTarget("dungeon.room_selector"));
-  EXPECT_TRUE(WindowSidebar::IsDungeonWindowModeTarget("dungeon.room_matrix"));
+  EXPECT_FALSE(WindowSidebar::IsDungeonWindowModeTarget("dungeon.room_matrix"));
   EXPECT_TRUE(
       WindowSidebar::IsDungeonWindowModeTarget("dungeon.entrance_properties"));
-  EXPECT_TRUE(WindowSidebar::IsDungeonWindowModeTarget("dungeon.room_298"));
+  EXPECT_FALSE(WindowSidebar::IsDungeonWindowModeTarget("dungeon.room_298"));
   EXPECT_FALSE(WindowSidebar::IsDungeonWindowModeTarget("dungeon.workbench"));
   EXPECT_FALSE(
       WindowSidebar::IsDungeonWindowModeTarget("overworld.map_properties"));

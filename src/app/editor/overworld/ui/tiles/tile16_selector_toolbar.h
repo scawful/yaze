@@ -11,6 +11,11 @@ struct Tile16ToolbarAction {
   bool clone_selected = false;
 };
 
+// Shares the nine usage filters between the painting palette and tile editor.
+std::optional<Tile16UsageFilter> DrawTile16UsagePicker(
+    const char* id, const char* automation_id, const Tile16UsageSnapshot* usage,
+    Tile16UsageFilter filter);
+
 // Uses the current window width. The owner applies actions to its document.
 Tile16ToolbarAction DrawTile16SelectorToolbar(const Tile16UsageSnapshot& usage,
                                               Tile16UsageFilter filter,

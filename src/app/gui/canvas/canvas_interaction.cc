@@ -9,19 +9,37 @@
 namespace yaze {
 namespace gui {
 
-namespace {
-
-// Static state for rectangle selection (temporary until we have proper state
-// management)
-struct SelectRectState {
-  ImVec2 drag_start_pos = ImVec2(-1, -1);
-  bool is_dragging = false;
-};
-
-// Per-canvas rectangle selection drag state (thread-local for tests).
-thread_local SelectRectState g_select_rect_state;
-
-}  // namespace
+RectangleDrag::Event RectangleDrag::Update(bool hovered,
+                                           ImGuiMouseButton button,
+                                           ImVec2 snapped_position) {
+  const int frame = ImGui::GetFrameCount();
+  if (ImGui::IsMouseClicked(button)) {
+    *this = {};
+    if (hovered) {
+      anchor = snapped_position;
+      captured_frame_ = frame;
+      return Event::kPressed;
+    }
+  }
+  // A hidden or closed view may miss the release. Only a continuously drawn
+  // owner may finish the gesture.
+  if (captured_frame_ < frame - 1) {
+    return Event::kNone;
+  }
+  if (!ImGui::IsMouseDown(button)) {
+    const bool completed =
+        hovered && dragging_ && ImGui::IsMouseReleased(button);
+    captured_frame_ = -2;
+    dragging_ = false;
+    return completed ? Event::kCompleted : Event::kNone;
+  }
+  captured_frame_ = frame;
+  if (hovered && ImGui::IsMouseDragging(button)) {
+    dragging_ = true;
+    return Event::kDragging;
+  }
+  return Event::kNone;
+}
 
 // ============================================================================
 // Helper Functions
@@ -58,20 +76,22 @@ ImVec2 CanvasToTileGrid(ImVec2 canvas_pos, float tile_size,
 // Rectangle Selection Implementation
 // ============================================================================
 
-RectSelectionEvent HandleRectangleSelection(const CanvasGeometry& geometry,
+RectSelectionEvent HandleRectangleSelection(RectangleDrag& drag,
+                                            const CanvasGeometry& geometry,
                                             int current_map, float tile_size,
-                                            ImDrawList* draw_list,
+                                            ImDrawList* draw_list, bool hovered,
                                             ImGuiMouseButton mouse_button) {
   RectSelectionEvent event;
   event.current_map = current_map;
 
-  if (!IsMouseInCanvas(geometry)) {
-    return event;
-  }
-
   const ImVec2 mouse_pos = GetMouseInCanvasSpace(geometry);
   const float scaled_size =
       tile_size * geometry.scaled_size.x / geometry.canvas_sz.x;
+  const ImVec2 drag_end_pos = AlignToGrid(mouse_pos, scaled_size);
+  const auto action = drag.Update(hovered, mouse_button, drag_end_pos);
+  if (action == RectangleDrag::Event::kNone) {
+    return event;
+  }
   constexpr int kSmallMapSize = 0x200;  // 512 pixels
 
   // Calculate super X/Y accounting for world offset
@@ -92,10 +112,7 @@ RectSelectionEvent HandleRectangleSelection(const CanvasGeometry& geometry,
   }
 
   // Handle mouse button press - start selection
-  if (ImGui::IsMouseClicked(mouse_button)) {
-    g_select_rect_state.drag_start_pos = AlignToGrid(mouse_pos, scaled_size);
-    g_select_rect_state.is_dragging = false;
-
+  if (action == RectangleDrag::Event::kPressed) {
     // Single tile selection on click
     ImVec2 painter_pos = AlignToGrid(mouse_pos, scaled_size);
     int painter_x = static_cast<int>(painter_pos.x);
@@ -113,38 +130,32 @@ RectSelectionEvent HandleRectangleSelection(const CanvasGeometry& geometry,
   }
 
   // Handle dragging - draw preview rectangle
-  ImVec2 drag_end_pos = AlignToGrid(mouse_pos, scaled_size);
-  if (ImGui::IsMouseDragging(mouse_button) && draw_list) {
-    g_select_rect_state.is_dragging = true;
+  if (action == RectangleDrag::Event::kDragging && draw_list) {
     event.is_active = true;
-    event.start_pos = g_select_rect_state.drag_start_pos;
+    event.start_pos = drag.anchor;
     event.end_pos = drag_end_pos;
 
     // Draw preview rectangle
-    auto start =
-        ImVec2(geometry.canvas_p0.x + g_select_rect_state.drag_start_pos.x,
-               geometry.canvas_p0.y + g_select_rect_state.drag_start_pos.y);
+    auto start = ImVec2(geometry.canvas_p0.x + drag.anchor.x,
+                        geometry.canvas_p0.y + drag.anchor.y);
     auto end = ImVec2(geometry.canvas_p0.x + drag_end_pos.x + tile_size,
                       geometry.canvas_p0.y + drag_end_pos.y + tile_size);
     draw_list->AddRect(start, end, IM_COL32(255, 255, 255, 255));
   }
 
   // Handle mouse release - complete selection
-  if (g_select_rect_state.is_dragging && !ImGui::IsMouseDown(mouse_button)) {
-    g_select_rect_state.is_dragging = false;
+  if (action == RectangleDrag::Event::kCompleted) {
     event.is_complete = true;
     event.is_active = false;
-    event.start_pos = g_select_rect_state.drag_start_pos;
+    event.start_pos = drag.anchor;
     event.end_pos = drag_end_pos;
 
     // Calculate selected tiles
     constexpr int kTile16Size = 16;
-    int start_x = static_cast<int>(std::floor(
-                      g_select_rect_state.drag_start_pos.x / scaled_size)) *
-                  kTile16Size;
-    int start_y = static_cast<int>(std::floor(
-                      g_select_rect_state.drag_start_pos.y / scaled_size)) *
-                  kTile16Size;
+    int start_x =
+        static_cast<int>(std::floor(drag.anchor.x / scaled_size)) * kTile16Size;
+    int start_y =
+        static_cast<int>(std::floor(drag.anchor.y / scaled_size)) * kTile16Size;
     int end_x = static_cast<int>(std::floor(drag_end_pos.x / scaled_size)) *
                 kTile16Size;
     int end_y = static_cast<int>(std::floor(drag_end_pos.y / scaled_size)) *

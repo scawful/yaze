@@ -546,14 +546,17 @@ TEST(ProjectWorkspaceTest, GlobalLastProjectRoundTripAndPreservesComments) {
 }
 
 TEST(ProjectWorkspaceTest, CanonicalTargetAndEligibilityFilterWorkAsExpected) {
-  EXPECT_EQ(CanonicalProjectOpenTarget("/a/Oracle.yazeproj/project.yaze"),
-            "/a/Oracle.yazeproj");
+  EXPECT_EQ(
+      fs::path(CanonicalProjectOpenTarget("/a/Oracle.yazeproj/project.yaze")),
+      fs::path("/a/Oracle.yazeproj"));
   EXPECT_EQ(CanonicalProjectOpenTarget("/a/Plain.yaze"), "/a/Plain.yaze");
 
   EXPECT_TRUE(IsEligibleGlobalLastProjectPath(
       "/Users/scawful/Zelda/Projects/Oracle-of-Secrets/"
       "Oracle-of-Secrets.yazeproj"));
   EXPECT_FALSE(IsEligibleGlobalLastProjectPath(""));
+  EXPECT_FALSE(IsEligibleGlobalLastProjectPath(
+      (fs::temp_directory_path() / "Temp.yazeproj").string()));
   EXPECT_FALSE(IsEligibleGlobalLastProjectPath("/tmp/Temp.yazeproj"));
   EXPECT_FALSE(IsEligibleGlobalLastProjectPath("/private/tmp/Temp.yaze"));
   EXPECT_FALSE(IsEligibleGlobalLastProjectPath(

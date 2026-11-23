@@ -111,6 +111,7 @@
 #include "core/native_save_receipt.h"
 #include "core/palette_catalog.h"
 #include "core/project.h"
+#include "core/project_workspace.h"
 #include "core/rom_settings.h"
 #include "core/source_artifact_publisher.h"
 #include "editor/core/content_registry.h"
@@ -4769,6 +4770,18 @@ absl::Status EditorManager::TriggerUpdateAndRelaunch() {
   const std::string log_str =
       log_dir.empty() ? "/dev/null" : (log_dir / "yaze-update.log").string();
 
+  std::string resume_project;
+  if (current_project_.project_opened() &&
+      IsCurrentProjectContextOwnedBySession(GetCurrentSessionId())) {
+    const auto target =
+        project::CanonicalProjectOpenTarget(current_project_.filepath);
+    resume_project = std::filesystem::absolute(target, ec).string();
+    if (ec) {
+      return absl::FailedPreconditionError(absl::StrCat(
+          "Cannot resolve the project path for relaunch: ", ec.message()));
+    }
+  }
+
   const pid_t child = fork();
   if (child < 0) {
     return absl::InternalError("Failed to spawn yaze-update helper process");
@@ -4791,8 +4804,14 @@ absl::Status EditorManager::TriggerUpdateAndRelaunch() {
         close(log_fd);
       }
     }
-    execl(script_str.c_str(), script_str.c_str(), "--wait-pid", pid_str.c_str(),
-          "--relaunch", static_cast<char*>(nullptr));
+    if (resume_project.empty()) {
+      execl(script_str.c_str(), script_str.c_str(), "--wait-pid",
+            pid_str.c_str(), "--relaunch", static_cast<char*>(nullptr));
+    } else {
+      execl(script_str.c_str(), script_str.c_str(), "--wait-pid",
+            pid_str.c_str(), "--relaunch", "--project", resume_project.c_str(),
+            static_cast<char*>(nullptr));
+    }
     _exit(127);
   }
 

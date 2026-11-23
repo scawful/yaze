@@ -12,6 +12,7 @@
 #include "app/editor/dungeon/ui/window/object_tile_editor_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
+#include "app/gui/automation/widget_id_registry.h"
 #include "core/features.h"
 #include "framework/mock_renderer.h"
 #include "gmock/gmock.h"
@@ -43,6 +44,7 @@ struct DungeonObjectSelectorTestAccess {
 
   static void ShowCustomAssets(DungeonObjectSelector& selector) {
     selector.browser_mode_ = DungeonObjectSelector::BrowserMode::kCustomAssets;
+    selector.browser_state_.category = 9;  // Custom assets in the workbench.
   }
 
   static void ShowSingleObject(DungeonObjectSelector& selector) {
@@ -628,45 +630,47 @@ TEST(DungeonObjectSelectorPaletteTest,
   io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
   DungeonObjectSelector selector;
   DungeonObjectSelectorTestAccess::ShowCustomAssets(selector);
-  bool found_reload_action = false;
-  ImVec2 reload_center;
-  auto frame = [&]() {
-    ImGui::NewFrame();
-    ImGui::SetNextWindowPos(ImVec2(30, 30));
-    ImGui::SetNextWindowSize(ImVec2(640, 400));
-    ImGui::Begin(
-        "SelectorAssetRefreshTest", nullptr,
-        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar);
-    const ImGuiID toolbar_id = ImGui::GetID("##CustomObjectToolbar");
-    selector.DrawObjectAssetBrowser();
-    if (const ImGuiTable* toolbar = ImGui::TableFindByID(toolbar_id)) {
-      found_reload_action = toolbar->ColumnsCount == 2;
-      if (found_reload_action) {
-        const auto& action_column = toolbar->Columns[1];
-        reload_center =
-            ImVec2((action_column.WorkMinX + action_column.WorkMaxX) * 0.5f,
-                   (toolbar->RowPosY1 + toolbar->RowPosY2) * 0.5f);
-      }
-    }
-    ImGui::End();
-    ImGui::Render();
-  };
-  frame();
-  ASSERT_TRUE(found_reload_action)
-      << "Disabling custom-object rendering must not hide asset refresh";
+  auto& registry = gui::WidgetIdRegistry::Instance();
   auto& manager = zelda3::CustomObjectManager::Get();
-  const uint64_t generation = manager.asset_generation();
-  const auto invalidations = selector.preview_cache_invalidations_for_testing();
-
-  io.AddMousePosEvent(reload_center.x, reload_center.y);
-  io.AddMouseButtonEvent(0, true);
-  frame();
-  io.AddMouseButtonEvent(0, false);
-  frame();
-
-  EXPECT_NE(manager.asset_generation(), generation)
-      << "Clicking the visible Reload Assets button must request a refresh";
-  EXPECT_GT(selector.preview_cache_invalidations_for_testing(), invalidations);
+  for (bool in_workbench : {false, true}) {
+    SCOPED_TRACE(in_workbench);
+    const auto frame = [&]() {
+      registry.Clear();
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos(ImVec2(30, 30));
+      ImGui::SetNextWindowSize(ImVec2(360, 400));
+      ImGui::Begin(
+          "SelectorAssetRefreshTest", nullptr,
+          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar);
+      if (in_workbench)
+        selector.DrawWorkbenchBrowser();
+      else
+        selector.DrawObjectAssetBrowser();
+      ImGui::End();
+      ImGui::Render();
+    };
+    frame();
+    frame();
+    const auto reload = registry.GetWidgetInfo(
+        in_workbench ? "Dungeon/ObjectBrowser/button:reload_assets"
+                     : "button:reload_assets");
+    ASSERT_TRUE(reload.has_value() && reload->visible && reload->enabled);
+    const auto generation = manager.asset_generation();
+    const auto invalidations =
+        selector.preview_cache_invalidations_for_testing();
+    const auto& bounds = reload->bounds;
+    io.AddMousePosEvent((bounds.min_x + bounds.max_x) * 0.5f,
+                        (bounds.min_y + bounds.max_y) * 0.5f);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    EXPECT_NE(manager.asset_generation(), generation);
+    EXPECT_GT(selector.preview_cache_invalidations_for_testing(),
+              invalidations);
+  }
+  registry.Clear();
   EXPECT_FALSE(core::FeatureFlags::get().kEnableCustomObjects);
 }
 

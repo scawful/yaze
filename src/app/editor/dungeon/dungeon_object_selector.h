@@ -188,6 +188,7 @@ class DungeonObjectSelector {
   std::string GetObjectTypeSymbol(int object_id);
   absl::Status GetCustomObjectAssetStatus(int object_id, int subtype);
   void DrawCustomObjectAssetBrowser();
+  void DrawReloadAssetsButton();
   absl::Status OpenExistingCustomObjectEditor(int16_t object_id, int subtype,
                                               int room_id);
 
@@ -199,6 +200,8 @@ class DungeonObjectSelector {
   std::function<absl::Status(int, const zelda3::RoomObject&)>
       edit_object_tiles_callback_;
   void DrawNewObjectDialog();
+  void DrawNewObjectMenuItem(int family_id);
+  void DrawLibraryContextMenu();
   void DrawObjectContextMenu(int object_id, int subtype = -1);
   void DrawObjectDetails(int object_id, int subtype);
   ObjectTileEditorPanel* tile_editor_panel_ = nullptr;

@@ -459,6 +459,7 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
       browser_state_.view == workbench::DungeonBrowserView::kIcons;
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
   if (browser_state_.category == 9) {
+    DrawReloadAssetsButton();
     if (!core::FeatureFlags::get().kEnableCustomObjects) {
       ImGui::TextDisabled("Custom objects are disabled");
       return;
@@ -537,6 +538,7 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
       }
       if (assets.empty())
         ImGui::TextDisabled("No matches");
+      DrawLibraryContextMenu();
     }
     ImGui::EndChild();
     return;
@@ -599,6 +601,7 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
     }
     if (entries.empty())
       ImGui::TextDisabled("No matches");
+    DrawLibraryContextMenu();
   }
   ImGui::EndChild();
 }
@@ -942,6 +945,7 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
         current_column = (current_column + 1) % columns;
       }  // end object loop
     }  // end range loop
+    DrawLibraryContextMenu();
   }
 
   ImGui::EndChild();
@@ -959,6 +963,27 @@ void DungeonObjectSelector::DrawNewObjectDialog() {
                                        created->second, current_room_id_);
     custom_object_action_error_ =
         open_status.ok() ? std::string() : std::string(open_status.message());
+  }
+}
+
+void DungeonObjectSelector::DrawNewObjectMenuItem(int family_id) {
+  if (ImGui::MenuItem(tr("New custom object..."), nullptr, false,
+                      create_dialog_.has_host())) {
+    create_dialog_.Open(family_id);
+  }
+  if (!create_dialog_.has_host() &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr("Open a project to create custom objects"));
+  }
+}
+
+void DungeonObjectSelector::DrawLibraryContextMenu() {
+  if (core::FeatureFlags::get().kEnableCustomObjects &&
+      ImGui::BeginPopupContextWindow(
+          "##LibraryActions",
+          ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+    DrawNewObjectMenuItem(custom_asset_family_id_);
+    ImGui::EndPopup();
   }
 }
 
@@ -989,16 +1014,8 @@ void DungeonObjectSelector::DrawObjectContextMenu(int object_id, int subtype) {
         "fixed 2x2 objects and custom assets. This layout is not supported "
         "yet.");
   }
-  if (core::FeatureFlags::get().kEnableCustomObjects) {
-    if (ImGui::MenuItem(tr("New custom object..."), nullptr, false,
-                        create_dialog_.has_host())) {
-      create_dialog_.Open(subtype >= 0 ? object_id : custom_asset_family_id_);
-    }
-    if (!create_dialog_.has_host() &&
-        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s", tr("Open a project to create custom objects"));
-    }
-  }
+  if (core::FeatureFlags::get().kEnableCustomObjects)
+    DrawNewObjectMenuItem(subtype >= 0 ? object_id : custom_asset_family_id_);
   ImGui::Separator();
   if (ImGui::BeginMenu("Details")) {
     DrawObjectDetails(object_id, subtype);
@@ -1510,18 +1527,23 @@ absl::Status DungeonObjectSelector::OpenExistingCustomObjectEditor(
   return absl::OkStatus();
 }
 
+void DungeonObjectSelector::DrawReloadAssetsButton() {
+  if (ImGui::SmallButton(tr("Reload assets"))) {
+    zelda3::CustomObjectManager::Get().ReloadAll();
+    SynchronizeCustomObjectGeneration();
+    custom_object_action_error_.clear();
+  }
+  gui::AutoRegisterLastItem("button", "reload_assets");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", tr("Reload assets from disk"));
+}
+
 void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   auto& obj_manager = zelda3::CustomObjectManager::Get();
   const std::string custom_base_path = obj_manager.GetBasePath();
 
-  if (ImGui::SmallButton(ICON_MD_REFRESH "##ReloadCustomAssets")) {
-    obj_manager.ReloadAll();
-    SynchronizeCustomObjectGeneration();
-    custom_object_action_error_.clear();
-  }
-  if (ImGui::IsItemHovered())
-    ImGui::SetTooltip("%s", tr("Reload assets from disk"));
+  DrawReloadAssetsButton();
   ImGui::SameLine();
   if (custom_base_path.empty()) {
     ImGui::TextWrapped("%s", tr("Choose an asset folder in project settings."));

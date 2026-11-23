@@ -15,9 +15,9 @@ usage() {
   cat <<'EOF'
 Usage:
   yaze-update --status
-  yaze-update --stage [worktree_dir] [--stage-only] [--relaunch]
-  yaze-update --build [worktree_dir] [--stage-only] [--relaunch]
-  yaze-update [--wait-pid PID] [--relaunch]
+  yaze-update --stage [worktree_dir] [--stage-only] [--relaunch [--project PATH]]
+  yaze-update --build [worktree_dir] [--stage-only] [--relaunch [--project PATH]]
+  yaze-update [--wait-pid PID] [--relaunch [--project PATH]]
 
 Manage local qualified builds and atomic updates for /Applications/yaze.app.
 EOF
@@ -50,7 +50,43 @@ resolve_bin_dir() {
 }
 
 is_app_running() {
-  /usr/bin/pgrep -f "$APP_DST/Contents/MacOS/yaze" >/dev/null 2>&1
+  # macOS ps/pgrep command lines can contain an app path as data. Ask the
+  # kernel which executable each Yaze process actually mapped.
+  # An optional bundle restricts the check to a single staging destination.
+  ! /usr/bin/python3 - "$APP_DST" "$ORACLE_YAZE_LINK" "$QUAL_ROOT" "${1:-}" <<'PYPROC'
+import ctypes
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+installed, oracle, qualified, target = sys.argv[1:]
+binary = Path("Contents/MacOS/yaze")
+bundles = [target] if target else [installed, oracle]
+executables = {(Path(bundle) / binary).resolve() for bundle in bundles}
+root = Path(qualified).resolve()
+candidates = subprocess.run(
+    ["/usr/bin/pgrep", "-x", "yaze"], stdout=subprocess.PIPE, text=True)
+if candidates.returncode not in (0, 1):
+    sys.exit("Could not enumerate running Yaze processes.")
+
+libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+path = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+for pid in candidates.stdout.splitlines():
+    if libproc.proc_pidpath(int(pid), path, len(path)) <= 0:
+        continue  # Process exited or is inaccessible.
+    executable = Path(os.fsdecode(path.value))
+    if executable in executables:
+        sys.exit(1)
+    if not target and executable.is_relative_to(root):
+        relative = executable.relative_to(root)
+        # The stage_worktree layout uses the full Git object ID.
+        if (len(relative.parts) == 5 and
+                re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", relative.parts[0]) and
+                Path(*relative.parts[1:]) == Path("yaze.app") / binary):
+            sys.exit(1)
+PYPROC
 }
 
 print_status() {
@@ -132,6 +168,10 @@ stage_worktree() {
 
   local qual_dir="$QUAL_ROOT/$full_sha"
   local staging_app="$qual_dir/yaze.app.staging"
+  if [[ -d "$qual_dir/yaze.app" ]] && is_app_running "$qual_dir/yaze.app"; then
+    printf 'Cannot replace the running qualified bundle at %s. Stage a different commit or close this copy first.\n' "$qual_dir/yaze.app" >&2
+    return 1
+  fi
   mkdir -p "$qual_dir"
   rm -rf "$staging_app"
   rsync -a --delete "$src_app/" "$staging_app/"
@@ -212,9 +252,19 @@ PY
   rm -f "$bak"
 }
 
+relaunch_app() {
+  local project_path="$1"
+  if [[ -n "$project_path" ]]; then
+    /usr/bin/open -a "$APP_DST" --args "--rom_file=$project_path"
+  else
+    /usr/bin/open -a "$APP_DST"
+  fi
+}
+
 install_latest() {
   local wait_pid="$1"
   local do_relaunch="$2"
+  local project_path="$3"
 
   if [[ -n "$wait_pid" ]]; then
     local i=0
@@ -229,7 +279,7 @@ install_latest() {
   fi
 
   if is_app_running; then
-    printf "Error: %s is running. Close it or trigger 'Update & Relaunch' from inside Yaze.\n" "$APP_DST" >&2
+    printf "Error: a managed copy of Yaze is running. Close it or trigger 'Update & Relaunch' from inside Yaze.\n" >&2
     return 1
   fi
 
@@ -303,14 +353,19 @@ install_latest() {
 
   printf 'Installed %s (%s)\n' "$APP_DST" "$actual_sha"
   if [[ "$do_relaunch" == "1" ]]; then
-    /usr/bin/open -a "$APP_DST"
+    relaunch_app "$project_path"
   fi
 }
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return
+fi
 
 mode="install"
 worktree="$DEFAULT_REPO"
 stage_only=0
 wait_pid=""
+project_path=""
 relaunch=0
 
 while [[ $# -gt 0 ]]; do
@@ -347,6 +402,14 @@ while [[ $# -gt 0 ]]; do
       fi
       shift 2
       ;;
+    --project)
+      if [[ -z "${2:-}" || "$2" == --* ]]; then
+        printf 'Error: --project requires a path.\n' >&2
+        exit 2
+      fi
+      project_path="$2"
+      shift 2
+      ;;
     --relaunch)
       relaunch=1
       shift
@@ -362,6 +425,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -n "$project_path" && "$relaunch" != "1" ]]; then
+  printf 'Error: --project requires --relaunch.\n' >&2
+  exit 2
+fi
 
 case "$mode" in
   status)
@@ -379,7 +447,7 @@ case "$mode" in
       if is_app_running && [[ -z "$wait_pid" ]]; then
         printf "Yaze is running; staged update only. Click 'Update & Relaunch' in Yaze to finish.\n"
       else
-        install_latest "$wait_pid" "$relaunch"
+        install_latest "$wait_pid" "$relaunch" "$project_path"
       fi
     fi
     ;;
@@ -389,11 +457,11 @@ case "$mode" in
       if is_app_running && [[ -z "$wait_pid" ]]; then
         printf "Yaze is running; staged update only. Click 'Update & Relaunch' in Yaze to finish.\n"
       else
-        install_latest "$wait_pid" "$relaunch"
+        install_latest "$wait_pid" "$relaunch" "$project_path"
       fi
     fi
     ;;
   install)
-    install_latest "$wait_pid" "$relaunch"
+    install_latest "$wait_pid" "$relaunch" "$project_path"
     ;;
 esac

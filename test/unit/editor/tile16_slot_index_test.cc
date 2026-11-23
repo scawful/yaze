@@ -2,7 +2,10 @@
 
 #include <string>
 
+#include "app/editor/overworld/ui/tiles/tile16_selector_toolbar.h"
+#include "app/gui/automation/widget_id_registry.h"
 #include "gtest/gtest.h"
+#include "imgui/imgui_internal.h"
 
 namespace yaze::editor {
 namespace {
@@ -27,6 +30,150 @@ Tile16UsageSnapshot Snapshot(std::vector<int> counts, std::vector<int> asm_ids,
 // IDs: 0 used on maps, 1 unused, 2 overlay-only, 3 unused, 4 used on maps.
 Tile16UsageSnapshot Sample(bool asm_available) {
   return Snapshot({3, 0, 0, 0, 1}, {2}, asm_available);
+}
+
+class Tile16SelectorToolbarTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    previous_ = ImGui::GetCurrentContext();
+    context_ = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context_);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.DisplaySize = ImVec2(640, 480);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Frame();
+    Frame();
+  }
+
+  void TearDown() override {
+    registry_.Clear();
+    ImGui::DestroyContext(context_);
+    ImGui::SetCurrentContext(previous_);
+  }
+
+  void Frame() {
+    registry_.Clear();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20, 20));
+    ImGui::SetNextWindowSize(ImVec2(108, 180));
+    ImGui::Begin("Tile16 toolbar", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_HorizontalScrollbar);
+    const auto action = DrawTile16SelectorToolbar(usage_, filter_, selected_);
+    if (action.filter)
+      filter_ = *action.filter;
+    if (action.select_tile)
+      selected_ = *action.select_tile;
+    if (action.clone_selected)
+      ++clones_;
+    if (ImGui::GetItemID() == ImGui::GetID("Actions"))
+      actions_ = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  void Click(ImVec2 point) {
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(point.x, point.y);
+    Frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    Frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    Frame();
+    Frame();
+  }
+
+  void ClickRegistered(const char* path) {
+    const auto widget = registry_.GetWidgetInfo(path);
+    ASSERT_TRUE(widget.has_value()) << path;
+    ASSERT_TRUE(widget->visible && widget->enabled) << path;
+    const auto& bounds = widget->bounds;
+    Click(ImVec2((bounds.min_x + bounds.max_x) / 2,
+                 (bounds.min_y + bounds.max_y) / 2));
+  }
+
+  void CloneShortcut() {
+    auto& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddKeyEvent(ImGuiMod_Shift, true);
+    io.AddKeyEvent(ImGuiKey_D, true);
+    Frame();
+    io.AddKeyEvent(ImGuiKey_D, false);
+    io.AddKeyEvent(ImGuiMod_Shift, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    Frame();
+  }
+
+  gui::WidgetIdRegistry& registry_ = gui::WidgetIdRegistry::Instance();
+  ImGuiContext* previous_ = nullptr;
+  ImGuiContext* context_ = nullptr;
+  Tile16UsageSnapshot usage_ = Sample(true);
+  Tile16UsageFilter filter_ = Tile16UsageFilter::kAll;
+  int selected_ = 1;
+  int clones_ = 0;
+  ImRect actions_;
+};
+
+TEST_F(Tile16SelectorToolbarTest,
+       NarrowHostWrapsAndDispatchesFilterAndActions) {
+  const auto combo = registry_.GetWidgetInfo("combo:tile16_usage_filter");
+  ASSERT_TRUE(combo.has_value());
+  auto* host = ImGui::FindWindowByName("Tile16 toolbar");
+  ASSERT_NE(host, nullptr);
+  EXPECT_GE(actions_.Min.y, combo->bounds.max_y);
+  EXPECT_GT(actions_.GetWidth(), 0);
+  EXPECT_LE(combo->bounds.max_x, host->InnerClipRect.Max.x);
+  EXPECT_LE(actions_.Max.x, host->InnerClipRect.Max.x);
+  EXPECT_FLOAT_EQ(host->ScrollMax.x, 0.0f);
+  ASSERT_NO_FATAL_FAILURE(ClickRegistered("combo:tile16_usage_filter"));
+  ASSERT_EQ(context_->OpenPopupStack.Size, 1);
+  auto* popup = context_->OpenPopupStack.back().Window;
+  ASSERT_NE(popup, nullptr);
+  // The combo choices use real ImGui Selectables. Locate the desired item
+  // by its rendered ID so spacing and font size can change independently.
+  const auto target = popup->GetID("Unused (2)");
+  const float x = popup->WorkRect.GetCenter().x;
+  for (float y = popup->InnerClipRect.Min.y + 1;
+       y < popup->InnerClipRect.Max.y && context_->HoveredId != target;
+       y += 3) {
+    ImGui::GetIO().AddMousePosEvent(x, y);
+    Frame();
+  }
+  ASSERT_EQ(context_->HoveredId, target);
+  Click(ImGui::GetIO().MousePos);
+  EXPECT_EQ(filter_, Tile16UsageFilter::kUnused);
+
+  Click(actions_.GetCenter());
+  ASSERT_NO_FATAL_FAILURE(ClickRegistered("menu_item:tile16_next_unused"));
+  EXPECT_EQ(selected_, 3);
+  EXPECT_EQ(clones_, 0);
+  Click(actions_.GetCenter());
+  ASSERT_NO_FATAL_FAILURE(ClickRegistered("menu_item:tile16_clone_unused"));
+  EXPECT_EQ(clones_, 1);
+  CloneShortcut();
+  EXPECT_EQ(clones_, 2);
+}
+
+TEST_F(Tile16SelectorToolbarTest, UnindexedActionsAndShortcutCannotAllocate) {
+  usage_ = {};
+  Frame();
+  Click(actions_.GetCenter());
+  for (const char* path :
+       {"menu_item:tile16_next_unused", "menu_item:tile16_clone_unused"}) {
+    const auto widget = registry_.GetWidgetInfo(path);
+    ASSERT_TRUE(widget.has_value()) << path;
+    EXPECT_FALSE(widget->enabled);
+  }
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+  Frame();
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+  Frame();
+  ASSERT_EQ(context_->OpenPopupStack.Size, 0);
+  CloneShortcut();
+  EXPECT_EQ(clones_, 0);
+  EXPECT_EQ(selected_, 1);
 }
 
 TEST(Tile16SlotIndexTest, ProtectedSlotsAreHiddenAndNeverAllocated) {

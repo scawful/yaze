@@ -28,6 +28,7 @@ void CanvasInteractionHandler::ClearState() {
   hover_points_.clear();
   selected_points_.clear();
   selected_tiles_.clear();
+  rectangle_drag_ = {};
   drawn_tile_pos_ = ImVec2(-1, -1);
   mouse_pos_in_canvas_ = ImVec2(0, 0);
   selected_tile_pos_ = ImVec2(-1, -1);
@@ -249,21 +250,22 @@ bool CanvasInteractionHandler::DrawSelectRect(
     int current_map, ImDrawList* draw_list, ImVec2 canvas_p0, ImVec2 scrolling,
     float global_scale, float tile_size, bool is_hovered) {
   if (!is_hovered) {
+    rectangle_drag_.Update(false, ImGuiMouseButton_Right, {});
+    if (selected_points_.empty())
+      rect_select_active_ = false;
     return false;
   }
 
-  // Create CanvasGeometry from parameters
   CanvasGeometry geometry;
   geometry.canvas_p0 = canvas_p0;
   geometry.scrolling = scrolling;
   geometry.scaled_size =
       ImVec2(tile_size * global_scale, tile_size * global_scale);
-  geometry.canvas_sz =
-      ImVec2(tile_size, tile_size);  // Will be updated if needed
+  geometry.canvas_sz = ImVec2(tile_size, tile_size);
 
   // Call new event-based function
   RectSelectionEvent event = HandleRectangleSelection(
-      geometry, current_map, tile_size, draw_list, ImGuiMouseButton_Right);
+      rectangle_drag_, geometry, current_map, tile_size, draw_list, is_hovered);
 
   // Update internal state for backward compatibility
   if (event.is_complete) {

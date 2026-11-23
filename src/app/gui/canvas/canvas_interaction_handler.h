@@ -5,6 +5,7 @@
 
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/render/tilemap.h"
+#include "app/gui/canvas/canvas_types.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -194,6 +195,7 @@ class CanvasInteractionHandler {
   ImVec2 drawn_tile_pos_ = ImVec2(-1, -1);     // Last drawn tile position
   ImVec2 mouse_pos_in_canvas_ = ImVec2(0, 0);  // Current mouse in canvas space
   ImVec2 selected_tile_pos_ = ImVec2(-1, -1);  // Single tile selection
+  RectangleDrag rectangle_drag_;
   bool rect_select_active_ = false;
   bool is_dragging_tile_ = false;
   ImVec2 start_drag_pos_ = ImVec2(0, 0);
