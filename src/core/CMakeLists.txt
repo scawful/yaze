@@ -32,6 +32,7 @@ set(YAZE_CORE_LIB_SOURCES
   project_editor_lock.cc
   project_workspace.cc
   proposal_workspace.cc
+  canvas_annotation.cc
   build_run_acceptance_admission.cc
   project_native_import.cc
   project_plan.cc

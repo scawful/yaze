@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/statusor.h"
@@ -34,6 +35,7 @@ constexpr uint32_t kGrid = 1 << 5;          // 8×8 tile grid
 constexpr uint32_t kTileTypes = 1 << 6;     // vanilla pits ($7F2000/$7F3000)
 constexpr uint32_t kItems = 1 << 7;         // pot-item and key-drop indicators
 constexpr uint32_t kSpriteLabels = 1 << 8;  // sprite boxes + "ID Name" text
+constexpr uint32_t kAnnotations = 1 << 9;   // notes drawn on the room in yaze
 constexpr uint32_t kAll = ~0u;
 }  // namespace RenderOverlay
 
@@ -87,6 +89,9 @@ struct OverworldRenderResult {
   std::vector<std::string> warnings;
 };
 
+// A connected line in unscaled room pixels (0-511).
+using RenderPolyline = std::vector<std::pair<float, float>>;
+
 struct RenderRequest {
   int room_id = 0;
   uint32_t overlay_flags = RenderOverlay::kNone;
@@ -100,6 +105,10 @@ struct RenderRequest {
   // Actual entrance whose main graphics remain inherited while moving to
   // another room. Preview only; mutually exclusive with entrance_id.
   std::optional<int> graphics_entrance_id;
+  // Outlines drawn on top when overlay_flags has kAnnotations. The caller
+  // supplies them (z3ed reads the project's annotations.json), so the render
+  // service needs no annotation model.
+  std::vector<RenderPolyline> annotation_lines;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,
@@ -159,7 +168,8 @@ class RenderService {
 
   // Paint requested overlays into an RGBA buffer (CPU rasterizer).
   void ApplyOverlays(std::vector<uint8_t>& rgba, int width, int height,
-                     const zelda3::Room& room, uint32_t flags, float scale);
+                     const zelda3::Room& room, uint32_t flags, float scale,
+                     const std::vector<RenderPolyline>& annotation_lines = {});
 
   // Encode an RGBA buffer to PNG bytes.
   absl::StatusOr<std::vector<uint8_t>> EncodePng(

@@ -1,6 +1,7 @@
 #include "cli/service/agent/tool_registration.h"
 #include "cli/service/agent/tool_registry.h"
 
+#include "cli/handlers/game/annotation_commands.h"
 #include "cli/handlers/game/dialogue_commands.h"
 #include "cli/handlers/game/dungeon_collision_commands.h"
 #include "cli/handlers/game/dungeon_commands.h"
@@ -166,6 +167,12 @@ void RegisterBuiltinAgentTools(ToolRegistry& registry) {
       "List dungeon object tile footprints from draw routines",
       "dungeon-object-extents --room=<id>", {}, true, false,
       DungeonObjectExtentsCommandHandler)
+  REGISTER_BUILTIN_AGENT_TOOL(
+      "annotation-list", "dungeon",
+      "List notes drawn on rooms, maps and sheets with what lies under them",
+      "annotation-list --project-context=<project.yaze> [--target=room:<id>] "
+      "[--status=open]",
+      {}, false, false, AnnotationListCommandHandler)
   REGISTER_BUILTIN_AGENT_TOOL("dungeon-list-custom-collision", "dungeon",
                               "List custom collision tiles for a room",
                               "dungeon-list-custom-collision --room=<id>", {},

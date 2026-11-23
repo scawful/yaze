@@ -2106,6 +2106,10 @@ absl::Status OverworldEditor::RenameProjectResourceLabelWithUndo(
 }
 
 absl::Status OverworldEditor::Undo() {
+  // While the Annotate tool is on, Undo steps through annotation changes.
+  // They have their own history and never touch map data.
+  if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
+    return canvas_renderer_->annotation_tool().Undo();
   FinishScratchEdit("Edit scratch layout");
   lyra_canvas_.FinishStroke(undo_manager_);
   if (is_lyra_preview() && !lyra_a0_terrain_writable()) {
@@ -2119,6 +2123,8 @@ absl::Status OverworldEditor::Undo() {
 }
 
 absl::Status OverworldEditor::Redo() {
+  if (canvas_renderer_ && canvas_renderer_->annotation_tool().active())
+    return canvas_renderer_->annotation_tool().Redo();
   FinishScratchEdit("Edit scratch layout");
   lyra_canvas_.FinishStroke(undo_manager_);
   if (is_lyra_preview() && !lyra_a0_terrain_writable()) {

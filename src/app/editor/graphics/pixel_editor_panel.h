@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "absl/status/status.h"
+#include "app/editor/annotation/annotation_canvas_tool.h"
 #include "app/editor/core/undo_manager.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/palette_reorder_control.h"
@@ -95,6 +96,16 @@ class PixelEditorPanel : public WindowContent {
   }
   void SetPaletteReorderCallback(PaletteReorderControl::Apply apply) {
     apply_palette_reorder_ = std::move(apply);
+  }
+  // The project whose annotations.json holds the marks drawn on sheets.
+  void SetProjectProvider(std::function<const project::YazeProject*()> get) {
+    project_provider_ = std::move(get);
+  }
+  // Annotate tool of the sheet canvas. Marks are stored in sheet pixels and
+  // never change sheet data.
+  AnnotationCanvasTool& annotation_tool() { return annotation_tool_; }
+  const AnnotationCanvasTool& annotation_tool() const {
+    return annotation_tool_;
   }
 
  private:
@@ -285,6 +296,15 @@ class PixelEditorPanel : public WindowContent {
    */
   void DrawTileHighlight(const gfx::Bitmap& sheet);
 
+  // Points the Annotate tool at the current sheet.
+  void SyncAnnotationTarget();
+  // Draws the tool's controls on their own toolbar row.
+  void DrawAnnotationControls();
+  // Draws the marks over the sheet. Returns true while the Annotate tool has
+  // the pointer, which means no pixel tool may run this frame.
+  bool DrawAnnotationLayer(float canvas_width, float canvas_height,
+                           bool canvas_hovered);
+
   friend class PixelEditorPanelTestPeer;
   friend class AuthoringSaveWorkflowTestPeer;
 
@@ -293,6 +313,8 @@ class PixelEditorPanel : public WindowContent {
   UndoManager* undo_manager_ = nullptr;
   gui::Canvas canvas_{"PixelEditorCanvas", ImVec2(128, 32),
                       gui::CanvasGridSize::k8x8};
+  AnnotationCanvasTool annotation_tool_;
+  std::function<const project::YazeProject*()> project_provider_;
 
   // The stroke in progress (mouse-down to mouse-up, or one paste or cut).
   std::optional<zelda3::GraphicsSheetStore::Edit> stroke_;

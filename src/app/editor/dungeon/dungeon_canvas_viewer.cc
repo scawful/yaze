@@ -397,8 +397,10 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
       object_interaction_.CancelPlacement();
       object_interaction_.mode_manager().CancelCurrentMode();
       minecart_track_panel_->set_canvas_editing(tracks);
-      if (tracks)
+      if (tracks) {
         crumble_floor_view_.Stop();
+        annotation_tool_.Stop();
+      }
       CancelMinecartGesture();
     }
   }
@@ -416,6 +418,7 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
     const bool was_rehearsing = crumble_floor_view_.rehearsing();
     crumble_floor_view_.DrawControls(object_interaction_enabled_);
     if (!was_rehearsing && crumble_floor_view_.rehearsing()) {
+      annotation_tool_.Stop();
       object_interaction_.HandleMouseRelease();
       object_interaction_.CancelPlacement();
       object_interaction_.mode_manager().CancelCurrentMode();
@@ -429,6 +432,8 @@ void DungeonCanvasViewer::DrawDungeonCanvas(int room_id) {
       }
     }
   }
+
+  DrawAnnotationControls(room_id);
 
   PopulateCanvasContextMenu(room_id);
 
@@ -487,10 +492,38 @@ void DungeonCanvasViewer::UpdateRoomCanvasShortcutFocus(bool hovered,
   }
 }
 
+void DungeonCanvasViewer::CancelRoomEditGesturesForTool() {
+  object_interaction_.HandleMouseRelease();
+  object_interaction_.CancelPlacement();
+  object_interaction_.mode_manager().CancelCurrentMode();
+  CancelMinecartGesture();
+  if (minecart_track_panel_) {
+    minecart_track_panel_->set_canvas_editing(false);
+    minecart_track_panel_->set_collision_stamping(false);
+    minecart_track_panel_->CancelNodePlacement();
+  }
+}
+
+void DungeonCanvasViewer::DrawAnnotationControls(int room_id) {
+  annotation_tool_.Sync(project_, {core::AnnotationTargetKind::kRoom, room_id},
+                        core::kAnnotationRoomTiles, core::kAnnotationRoomTiles);
+  if (!header_visible_)
+    return;
+  const bool was_active = annotation_tool_.active();
+  annotation_tool_.DrawControls(object_interaction_enabled_);
+  if (!was_active && annotation_tool_.active()) {
+    // Annotating takes the pointer: end any room edit in flight first. Room
+    // object selection is left alone so it is still there afterwards.
+    CancelRoomEditGesturesForTool();
+    crumble_floor_view_.Stop();
+  }
+}
+
 bool DungeonCanvasViewer::HasRoomCanvasShortcutFocusForFrame(
     int frame_index) const {
+  // While annotating, Delete and Escape belong to the annotation tool.
   return object_interaction_enabled_ && !crumble_floor_view_.rehearsing() &&
-         room_canvas_shortcut_focus_ &&
+         !annotation_tool_.active() && room_canvas_shortcut_focus_ &&
          room_canvas_last_draw_frame_ == frame_index;
 }
 

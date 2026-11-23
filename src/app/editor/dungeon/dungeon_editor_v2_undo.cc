@@ -59,6 +59,7 @@
 #include "dungeon_editor_v2.h"
 #include "imgui/imgui.h"
 #include "rom/snes.h"
+#include "util/i18n/tr.h"
 #include "util/log.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_object.h"
@@ -184,6 +185,24 @@ void DungeonEditorV2::FinalizePendingUndoActions() {
 }
 
 absl::Status DungeonEditorV2::Undo() {
+  // While annotating, Undo belongs to the annotation history. The room's own
+  // edit history is not read or changed.
+  if (auto* viewer = GetViewerForRoom(current_room_id_);
+      viewer != nullptr && viewer->annotation_tool().active()) {
+    AnnotationCanvasTool& tool = viewer->annotation_tool();
+    const bool had_change = tool.CanUndo();
+    const absl::Status status = tool.Undo();
+    if (dependencies_.toast_manager) {
+      dependencies_.toast_manager->Show(
+          had_change ? (status.ok() ? tr("Undid annotation change")
+                                    : std::string(status.message()))
+                     : tr("No annotation change to undo. Leave Annotate to "
+                          "undo room edits."),
+          status.ok() || !had_change ? ToastType::kInfo : ToastType::kError,
+          2.5f);
+    }
+    return had_change ? status : absl::OkStatus();
+  }
   FinalizePendingUndoActions();
   const std::string description = undo_manager_.GetUndoDescription();
   undo_restore_triggered_ping_ = false;
@@ -206,6 +225,22 @@ absl::Status DungeonEditorV2::Undo() {
 }
 
 absl::Status DungeonEditorV2::Redo() {
+  if (auto* viewer = GetViewerForRoom(current_room_id_);
+      viewer != nullptr && viewer->annotation_tool().active()) {
+    AnnotationCanvasTool& tool = viewer->annotation_tool();
+    const bool had_change = tool.CanRedo();
+    const absl::Status status = tool.Redo();
+    if (dependencies_.toast_manager) {
+      dependencies_.toast_manager->Show(
+          had_change ? (status.ok() ? tr("Redid annotation change")
+                                    : std::string(status.message()))
+                     : tr("No annotation change to redo. Leave Annotate to "
+                          "redo room edits."),
+          status.ok() || !had_change ? ToastType::kInfo : ToastType::kError,
+          2.5f);
+    }
+    return had_change ? status : absl::OkStatus();
+  }
   FinalizePendingUndoActions();
   const std::string description = undo_manager_.GetRedoDescription();
   undo_restore_triggered_ping_ = false;

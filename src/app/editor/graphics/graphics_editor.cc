@@ -104,6 +104,8 @@ void GraphicsEditor::Initialize() {
   };
   pixel_editor_panel_->SetHistoryCallbacks([this] { return Undo(); },
                                            [this] { return Redo(); });
+  pixel_editor_panel_->SetProjectProvider(
+      [this]() -> const project::YazeProject* { return project(); });
   pixel_editor_panel_->SetScratchCallback([this] {
     FinishPixelGesture();
     dependencies_.window_manager->OpenWindow("graphics.scratch");
@@ -914,6 +916,10 @@ absl::Status GraphicsEditor::Update() {
 }
 
 absl::Status GraphicsEditor::Undo() {
+  // While the Annotate tool is on, Undo steps through annotation changes.
+  // They have their own history and never touch sheet data.
+  if (pixel_editor_panel_ && pixel_editor_panel_->annotation_tool().active())
+    return pixel_editor_panel_->annotation_tool().Undo();
   if (pixel_editor_panel_)
     pixel_editor_panel_->FinishReleasedGesture();
   if (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke())
@@ -928,6 +934,8 @@ absl::Status GraphicsEditor::Undo() {
 }
 
 absl::Status GraphicsEditor::Redo() {
+  if (pixel_editor_panel_ && pixel_editor_panel_->annotation_tool().active())
+    return pixel_editor_panel_->annotation_tool().Redo();
   if (pixel_editor_panel_)
     pixel_editor_panel_->FinishReleasedGesture();
   if (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke())

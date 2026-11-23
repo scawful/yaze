@@ -39,6 +39,8 @@ class MessageSearchCommandHandler;
 class ResourceListCommandHandler;
 class ResourceSearchCommandHandler;
 
+class AnnotationListCommandHandler;
+class AnnotationReplyCommandHandler;
 class DungeonListSpritesCommandHandler;
 class DungeonDescribeRoomCommandHandler;
 class DungeonListChestsCommandHandler;

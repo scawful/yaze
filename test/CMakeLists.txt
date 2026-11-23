@@ -340,6 +340,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/source_artifact_publisher_test.cc
     unit/core/native_save_receipt_test.cc
     unit/core/proposal_workspace_test.cc
+    unit/core/canvas_annotation_test.cc
     unit/core/build_run_acceptance_admission_test.cc
     unit/editor/proposal_workspace_save_test.cc
     unit/rom/rom_diff_test.cc
@@ -511,6 +512,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/dungeon_object_validate_test.cc
     unit/cli/dungeon_collision_json_commands_test.cc
     unit/cli/dungeon_render_commands_test.cc
+    unit/cli/annotation_commands_test.cc
     unit/cli/dungeon_wall_profile_commands_test.cc
     unit/cli/dungeon_edit_commands_test.cc
     unit/cli/dungeon_track_collision_commands_test.cc
@@ -675,6 +677,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/dungeon_usage_tracker_test.cc
     unit/editor/dungeon_entrance_edit_policy_test.cc
     unit/editor/crumble_floor_test.cc
+    unit/editor/canvas_annotation_tool_test.cc
     unit/editor/dungeon_overlay_controls_test.cc
     unit/editor/toast_dedup_test.cc
     unit/editor/feature_hint_manager_test.cc

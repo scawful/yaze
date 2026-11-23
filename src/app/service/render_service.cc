@@ -260,7 +260,8 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
 
   // Paint overlays directly into the RGBA buffer.
   if (req.overlay_flags != RenderOverlay::kNone) {
-    ApplyOverlays(rgba, out_w, out_h, room, req.overlay_flags, req.scale);
+    ApplyOverlays(rgba, out_w, out_h, room, req.overlay_flags, req.scale,
+                  req.annotation_lines);
   }
 
   // Encode to PNG.
@@ -645,9 +646,10 @@ absl::StatusOr<std::vector<uint8_t>> RenderService::BitmapToRgba(
   return rgba;
 }
 
-void RenderService::ApplyOverlays(std::vector<uint8_t>& rgba, int width,
-                                  int height, const zelda3::Room& room,
-                                  uint32_t flags, float scale) {
+void RenderService::ApplyOverlays(
+    std::vector<uint8_t>& rgba, int width, int height, const zelda3::Room& room,
+    uint32_t flags, float scale,
+    const std::vector<RenderPolyline>& annotation_lines) {
   HeadlessOverlayRenderer draw(rgba, width, height, scale);
 
   // Tile grid — draw first so other overlays paint on top.
@@ -746,6 +748,35 @@ void RenderService::ApplyOverlays(std::vector<uint8_t>& rgba, int width,
   if (flags & RenderOverlay::kCameraQuads) {
     draw.DrawLine(256, 0, 256, 511, 200, 200, 255, 120);
     draw.DrawLine(0, 256, 511, 256, 200, 200, 255, 120);
+  }
+
+  // Annotations — drawn last so a mark is never hidden by another overlay.
+  // DrawLine is one output pixel wide, so each segment is drawn as a dark
+  // band with a bright core that stays readable on any room palette. The
+  // offsets are in output pixels, so the band has no gaps at any scale.
+  if (flags & RenderOverlay::kAnnotations && scale > 0.0f) {
+    const int core = std::max(1, static_cast<int>(std::lround(scale)));
+    const float step = 1.0f / scale;
+    const auto draw_band = [&draw, step](const RenderPolyline& line,
+                                         int half_width, uint8_t r, uint8_t g,
+                                         uint8_t b) {
+      for (size_t i = 1; i < line.size(); ++i) {
+        for (int dy = -half_width; dy <= half_width; ++dy) {
+          for (int dx = -half_width; dx <= half_width; ++dx) {
+            draw.DrawLine(line[i - 1].first + dx * step,
+                          line[i - 1].second + dy * step,
+                          line[i].first + dx * step, line[i].second + dy * step,
+                          r, g, b, 255);
+          }
+        }
+      }
+    };
+    for (const auto& line : annotation_lines) {
+      draw_band(line, core + 1, 20, 20, 20);
+    }
+    for (const auto& line : annotation_lines) {
+      draw_band(line, core, 255, 64, 200);
+    }
   }
 }
 

@@ -309,6 +309,29 @@ bool DungeonCanvasViewer::DrawCrumbleCanvas(const gui::CanvasRuntime& rt) {
                                         room_canvas_shortcut_focus_);
 }
 
+bool DungeonCanvasViewer::DrawAnnotationCanvas(const gui::CanvasRuntime& rt) {
+  // Another tool or a non-select object mode took the pointer: leave Annotate.
+  if (annotation_tool_.active() &&
+      (!object_interaction_.mode_manager().IsSelectMode() ||
+       crumble_floor_view_.rehearsing() ||
+       (minecart_track_panel_ && (minecart_track_panel_->canvas_editing() ||
+                                  minecart_track_panel_->collision_stamping() ||
+                                  minecart_track_panel_->placement_brush())))) {
+    annotation_tool_.Stop();
+  }
+  const DungeonCanvasTransform transform(rt.canvas_p0, rt.scrolling, rt.scale);
+  AnnotationCanvasFrame frame;
+  frame.draw_list = rt.draw_list;
+  frame.clip_min = rt.canvas_p0;
+  frame.clip_max = {rt.canvas_p0.x + rt.canvas_sz.x,
+                    rt.canvas_p0.y + rt.canvas_sz.y};
+  frame.origin = transform.RoomPixelsToScreen({0.0f, 0.0f});
+  frame.pixels_per_unit = core::kAnnotationRoomTilePixels * transform.scale();
+  frame.hovered = rt.hovered;
+  frame.shortcut_focus = room_canvas_shortcut_focus_;
+  return annotation_tool_.DrawCanvas(frame, object_interaction_enabled_);
+}
+
 void DungeonCanvasViewer::DrawRoomCanvasContent(
     const gui::CanvasRuntime& canvas_rt, zelda3::Room& room, int room_id) {
   PrepareRoomStateForCanvas(room, room_id);
@@ -324,9 +347,13 @@ void DungeonCanvasViewer::DrawRoomCanvasContent(
 
   RenderEntityOverlay(canvas_rt, room);
 
-  const bool crumble_owns_input = DrawCrumbleCanvas(canvas_rt);
-  const bool tool_owns_input =
-      crumble_owns_input || DrawMinecartCanvas(canvas_rt, room, room_id);
+  // Annotations are a layer over the room. The Annotate tool takes the pointer
+  // before any room tool and never writes room data.
+  const bool annotation_owns_input = DrawAnnotationCanvas(canvas_rt);
+  const bool crumble_owns_input =
+      !annotation_owns_input && DrawCrumbleCanvas(canvas_rt);
+  const bool tool_owns_input = annotation_owns_input || crumble_owns_input ||
+                               DrawMinecartCanvas(canvas_rt, room, room_id);
   if (object_interaction_enabled_ && !tool_owns_input) {
     object_interaction_.HandleCanvasMouseInput();
     object_interaction_.CheckForObjectSelection();
