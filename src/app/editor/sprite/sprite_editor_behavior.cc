@@ -64,7 +64,7 @@ absl::StatusOr<std::string> SpriteEditor::ExportCurrentSpriteBehavior(
 }
 
 void SpriteEditor::DrawSpriteBehaviorPanel() {
-  if (!current_sprite_binding())
+  if (!current_custom_sprite() || !current_sprite_binding())
     return;
   auto behavior = current_sprite_binding()->behavior;
   ImGui::TextWrapped(
@@ -110,27 +110,38 @@ void SpriteEditor::DrawSpriteBehaviorPanel() {
     changed = true;
   }
   const auto& animations = current_custom_sprite()->animations;
+  const bool valid_animation =
+      action.animation >= 0 &&
+      action.animation < static_cast<int>(animations.size());
   const char* animation_name =
-      action.animation < static_cast<int>(animations.size())
-          ? animations[action.animation].frame_name.c_str()
-          : "Missing animation";
+      valid_animation ? (animations[action.animation].frame_name.empty()
+                             ? "Unnamed"
+                             : animations[action.animation].frame_name.c_str())
+                      : "Missing animation";
   if (ImGui::BeginCombo("Animation", animation_name)) {
     for (size_t i = 0; i < animations.size(); ++i) {
       gui::IdScope anim_scope(static_cast<int>(i));
-      if (ImGui::Selectable(animations[i].frame_name.c_str(),
+      const char* item_name = animations[i].frame_name.empty()
+                                  ? "Unnamed"
+                                  : animations[i].frame_name.c_str();
+      if (ImGui::Selectable(item_name,
                             action.animation == static_cast<int>(i))) {
-        action.animation = i;
+        action.animation = static_cast<int>(i);
         changed = true;
       }
     }
     ImGui::EndCombo();
   }
-  if (ImGui::Button("Preview action animation") &&
-      action.animation < static_cast<int>(animations.size())) {
+  if (ImGui::Button("Preview action animation") && valid_animation) {
     current_animation_index_ = action.animation;
-    current_frame_ = animations[action.animation].frame_start;
+    const auto& frames = current_custom_sprite()->editor.Frames;
+    current_frame_ =
+        frames.empty()
+            ? -1
+            : std::clamp<int>(animations[action.animation].frame_start, 0,
+                              static_cast<int>(frames.size()) - 1);
     frame_timer_ = 0;
-    animation_playing_ = true;
+    animation_playing_ = !frames.empty();
     preview_needs_update_ = true;
   }
   ImGui::TextDisabled(

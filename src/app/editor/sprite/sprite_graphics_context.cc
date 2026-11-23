@@ -26,7 +26,7 @@ absl::StatusOr<GraphicsEditContext> Make(const zsprite::Frame& frame,
                                          const zelda3::GameData* owner,
                                          const std::string& source_label,
                                          const std::string& sheet_source) {
-  if (!owner || oam_index < 0 ||
+  if (!owner || frame_index < 0 || oam_index < 0 ||
       oam_index >= static_cast<int>(frame.Tiles.size())) {
     return absl::InvalidArgumentError("Select a sprite frame and OAM tile");
   }
@@ -128,7 +128,7 @@ absl::StatusOr<usage_preview::PreviewImage> RenderFrameBuffer(
         "Sprite frame needs eight complete graphics slots");
   constexpr int kSize = 256;
   gfx::Bitmap canvas(kSize, kSize, 8, std::vector<uint8_t>(kSize * kSize, 0));
-  SpriteDrawer drawer(buffer.data());
+  SpriteDrawer drawer(buffer.data(), buffer.size());
   drawer.DrawFrame(canvas, frame, 128, 128);
   usage_preview::PreviewImage image;
   image.width = kSize;

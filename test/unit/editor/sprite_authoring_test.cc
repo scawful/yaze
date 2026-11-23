@@ -1,6 +1,8 @@
 #include "app/editor/sprite/sprite_authoring.h"
 
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <limits>
 
 #include "zelda3/sprite/sprite_catalog.h"
@@ -150,6 +152,53 @@ TEST(SpriteAuthoringTest, DrawTablesRoundTripPreservesEveryTileField) {
       text = "  dw !offset, 8";
   }
   EXPECT_FALSE(sprite_authoring::ImportDrawTables(lines, 0).ok());
+}
+
+TEST(SpriteAuthoringTest,
+     ImportDrawTablesAcceptsNegativeHexBinaryOffsetsAndUppercaseDirectives) {
+  const std::vector<std::string> lines = {
+      ".start_index", "  DB 0",     ".nbr_of_tiles", "  DB 0", ".x_offsets",
+      "  DW -$08",    ".y_offsets", "  DW -%10000",  ".chr",   "  DB $10",
+      ".properties",  "  DB $39",   ".sizes",        "  DB 2",
+  };
+  auto imported = sprite_authoring::ImportDrawTables(lines, 0);
+  ASSERT_TRUE(imported.ok()) << imported.status();
+  ASSERT_EQ(imported->size(), 1u);
+  ASSERT_EQ((*imported)[0].Tiles.size(), 1u);
+  EXPECT_EQ(sprite_authoring::OffsetX((*imported)[0].Tiles[0]), -8);
+  EXPECT_EQ(sprite_authoring::OffsetY((*imported)[0].Tiles[0]), -16);
+
+  auto bad_double_neg = lines;
+  bad_double_neg[5] = "  DW --8";
+  EXPECT_FALSE(sprite_authoring::ImportDrawTables(bad_double_neg, 0).ok());
+
+  auto bad_neg_byte = lines;
+  bad_neg_byte[9] = "  DB -$01";
+  EXPECT_FALSE(sprite_authoring::ImportDrawTables(bad_neg_byte, 0).ok());
+}
+
+TEST(SpriteAuthoringTest, ZsmSaveNormalizesBoolBytesAndEmptyStatRoundTrip) {
+  const auto path = std::filesystem::temp_directory_path() /
+                    "yaze_zsm_bool_roundtrip_test.zsm";
+  zsprite::ZSprite sprite;
+  sprite.Reset();
+  sprite.editor.Frames.resize(1);
+  zsprite::OamTile tile(128, 112, true, false, 0x10, 2, true, 3);
+  // Simulate a non-canonical bool bit pattern in memory.
+  uint8_t dirty_bool = 0x42;
+  std::memcpy(&tile.mirror_y, &dirty_bool, 1);
+  sprite.editor.Frames[0].Tiles.push_back(tile);
+  sprite.property_health.Text.clear();
+  ASSERT_TRUE(sprite.Save(path.string()).ok());
+
+  zsprite::ZSprite reloaded;
+  ASSERT_TRUE(reloaded.Load(path.string()).ok());
+  ASSERT_EQ(reloaded.editor.Frames.size(), 1u);
+  ASSERT_EQ(reloaded.editor.Frames[0].Tiles.size(), 1u);
+  EXPECT_TRUE(reloaded.editor.Frames[0].Tiles[0].mirror_y);
+  EXPECT_EQ(reloaded.property_health.Text, "0");
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
 }
 
 TEST(SpriteAuthoringTest, ImportDoesNotCrossGlobalLabelBoundary) {

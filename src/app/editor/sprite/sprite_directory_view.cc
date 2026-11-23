@@ -23,6 +23,8 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "core/project.h"
 #include "imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -190,24 +192,65 @@ void DrawStageMessageLink(int id, size_t session_id) {
     PublishEvent(JumpToMessageRequestEvent::Create(id, session_id));
 }
 
+bool ShouldWrapInlineButton(const char* sample_label) {
+  const float line_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const float next_w = ImGui::CalcTextSize(sample_label).x +
+                       ImGui::GetStyle().FramePadding.x * 2.0f + 4.0f;
+  return (line_right - ImGui::GetItemRectMax().x) < next_w;
+}
+
+void DrawFieldHeader(const char* label, bool differs) {
+  ImGui::TextDisabled("%s", label);
+  if (differs) {
+    ImGui::SameLine();
+    ImGui::TextColored(gui::GetInfoColor(), "%s", tr("[diff]"));
+  }
+}
+
 void DrawStageDetails(const QuestStageSummary& stage,
                       const zelda3::NpcRoster& roster,
-                      const SpriteDirectoryContext& context) {
+                      const SpriteDirectoryContext& context,
+                      int current_sprite_id,
+                      const QuestStageSummary* compare_other,
+                      bool show_hover_details, int* requested_sprite_select) {
   const auto actor =
       std::find_if(roster.npcs.begin(), roster.npcs.end(),
                    [&](const auto& npc) { return npc.npc_id == stage.npc_id; });
   const auto& actor_name = actor != roster.npcs.end() && !actor->label.empty()
                                ? actor->label
                                : stage.npc_id;
-  ImGui::TextDisabled("%s", tr("NPC"));
+  DrawFieldHeader(tr("NPC"),
+                  compare_other && compare_other->npc_id != stage.npc_id);
   ImGui::TextWrapped(
       "%s", actor_name.empty() ? tr("Unspecified") : actor_name.c_str());
+  if (stage.sprite_id >= 0) {
+    if (stage.sprite_id == current_sprite_id) {
+      ImGui::TextDisabled("%s", tr("(this sprite)"));
+    } else {
+      if (ImGui::SmallButton(
+              absl::StrFormat("Sprite $%02X##stage_spr", stage.sprite_id)
+                  .c_str())) {
+        if (requested_sprite_select)
+          *requested_sprite_select = stage.sprite_id;
+      }
+      if (show_hover_details && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tr("Select this sprite in the directory"));
+      }
+    }
+  }
 
-  ImGui::TextDisabled("%s", tr("Location"));
+  const bool loc_differs =
+      compare_other && (compare_other->location_kind != stage.location_kind ||
+                        compare_other->location_id != stage.location_id);
+  DrawFieldHeader(tr("Location"), loc_differs);
   if (!DrawStageLocation(stage, context.session_id, true))
     ImGui::TextUnformatted(tr("Unspecified"));
 
-  ImGui::TextDisabled("%s", tr("Requires"));
+  const bool req_differs =
+      compare_other && (compare_other->required_items != stage.required_items ||
+                        compare_other->required_flags != stage.required_flags);
+  DrawFieldHeader(tr("Requires"), req_differs);
   if (stage.required_items.empty() && stage.required_flags.empty())
     ImGui::TextUnformatted(tr("None listed"));
   for (const auto& item : stage.required_items)
@@ -215,19 +258,31 @@ void DrawStageDetails(const QuestStageSummary& stage,
   for (const auto& flag : stage.required_flags)
     ImGui::TextWrapped("%s", flag.c_str());
 
-  ImGui::TextDisabled("%s", tr("Reward"));
+  DrawFieldHeader(tr("Reward"), compare_other && compare_other->grants_item !=
+                                                     stage.grants_item);
   ImGui::TextWrapped("%s", stage.grants_item.empty()
                                ? tr("None listed")
                                : stage.grants_item.c_str());
   if (!stage.sets_flag.empty()) {
-    ImGui::TextDisabled("%s", tr("Sets flag"));
+    DrawFieldHeader(
+        tr("Sets flag"),
+        compare_other && compare_other->sets_flag != stage.sets_flag);
     ImGui::TextWrapped("%s", stage.sets_flag.c_str());
   }
+  if (!stage.sram_bit_const.empty()) {
+    DrawFieldHeader(
+        tr("SRAM bit"),
+        compare_other && compare_other->sram_bit_const != stage.sram_bit_const);
+    ImGui::TextWrapped("%s", stage.sram_bit_const.c_str());
+  }
 
-  ImGui::TextDisabled("%s", tr("Dialogue"));
+  DrawFieldHeader(tr("Dialogue"), compare_other && compare_other->message_ids !=
+                                                       stage.message_ids);
   if (stage.message_ids.empty())
     ImGui::TextUnformatted(tr("None listed"));
-  for (int id : stage.message_ids) {
+  for (size_t i = 0; i < stage.message_ids.size(); ++i) {
+    const int id = stage.message_ids[i];
+    ImGui::PushID(static_cast<int>(i));
     DrawStageMessageLink(id, context.session_id);
     const auto text =
         context.dialogue_text ? context.dialogue_text(id) : std::string_view{};
@@ -240,6 +295,7 @@ void DrawStageDetails(const QuestStageSummary& stage,
       preview += "...";
     if (!preview.empty())
       ImGui::TextWrapped("%s", preview.c_str());
+    ImGui::PopID();
   }
 }
 
@@ -502,6 +558,11 @@ void SpriteDirectoryView::Draw(const SpriteDirectoryContext& context) {
   ImGui::EndChild();
 }
 
+bool SpriteDirectoryView::ShouldShowHoverDetails() const {
+  return gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_details_,
+                                                         ImGui::GetIO().KeyAlt);
+}
+
 void SpriteDirectoryView::DrawToolbar(const SpriteDirectoryContext& context) {
   ImGui::SetNextItemWidth(220.0f);
   ImGui::InputTextWithHint("##sprite_directory_filter",
@@ -520,11 +581,23 @@ void SpriteDirectoryView::DrawToolbar(const SpriteDirectoryContext& context) {
     ScanPlacements(context);
     ScanMessageLinks();
   }
-  if (ImGui::IsItemHovered()) {
+  if (ShouldShowHoverDetails() && ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         "%s", tr("Read every dungeon room and overworld map in the loaded ROM, "
                  "and the project ASM, to list where each sprite appears and "
                  "which messages it shows."));
+  }
+  ImGui::SameLine();
+  const std::string hover_label =
+      absl::StrFormat("%s %s##DirectoryHoverDetails", ICON_MD_INFO_OUTLINE,
+                      tr("Hover Details"));
+  if (gui::ToggleButton(hover_label.c_str(), show_hover_details_)) {
+    show_hover_details_ = !show_hover_details_;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", show_hover_details_
+                                ? tr("Hover details: ON (click to hide)")
+                                : tr("Hover details: OFF (hold Alt to peek)"));
   }
 
   int counts[3] = {0, 0, 0};
@@ -789,7 +862,7 @@ void SpriteDirectoryView::DrawNpcRosterSection(
       ImGui::TextDisabled("%s", tr("Messages:"));
       for (size_t i = 0; i < npc->message_ids.size(); ++i) {
         const int id = npc->message_ids[i];
-        if (i == 0 || ImGui::GetContentRegionAvail().x > 90.0f) {
+        if (!ShouldWrapInlineButton("Open $FFFF")) {
           ImGui::SameLine(0.0f, 4.0f);
         }
         const std::string btn =
@@ -810,7 +883,7 @@ void SpriteDirectoryView::DrawNpcRosterSection(
           PublishEvent(
               JumpToMapRequestEvent::Create(*area, context.session_id));
         }
-        if (ImGui::IsItemHovered()) {
+        if (ShouldShowHoverDetails() && ImGui::IsItemHovered()) {
           const std::string area_name = zelda3::GetOverworldMapLabel(*area);
           ImGui::SetTooltip("Jump to Overworld Map $%02X%s%s", *area & 0xFF,
                             area_name.empty() ? "" : " ", area_name.c_str());
@@ -850,6 +923,7 @@ void SpriteDirectoryView::DrawLinkedQuestsSection(
           ImGuiTreeNodeFlags_DefaultOpen)) {
     return;
   }
+  int requested_sprite_select = -1;
   ImGui::PushID(source_key_.c_str());
   ImGui::PushID(sprite_id);
   for (const auto* linked : quests) {
@@ -888,8 +962,31 @@ void SpriteDirectoryView::DrawLinkedQuestsSection(
                                                   ? initial + 1
                                                   : std::max(0, initial - 1)),
                      0, count - 1)};
+      if (count > 1 && selected[0] == selected[1]) {
+        selected[1] = (selected[0] + 1) % count;
+      }
+      if (count > 1) {
+        ImGui::TextDisabled("%d %s", count, tr("stages"));
+        ImGui::SameLine();
+        if (gui::CenteredIconButton(ICON_MD_SWAP_HORIZ "##swap_stages",
+                                    ImGui::GetFrameHeight())) {
+          std::swap(selected[0], selected[1]);
+        }
+        if (ShouldShowHoverDetails() && ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("%s", tr("Swap Stage A and Stage B"));
+        }
+        if (first != quest.stages.end() && selected[0] != initial) {
+          ImGui::SameLine();
+          if (ImGui::SmallButton(tr("Focus sprite stage"))) {
+            const int prev = selected[0];
+            selected[0] = initial;
+            if (selected[1] == selected[0])
+              selected[1] = prev;
+          }
+        }
+      }
       const int columns =
-          count > 1 && ImGui::GetContentRegionAvail().x > 480.0f ? 2 : 1;
+          count > 1 && ImGui::GetContentRegionAvail().x > 380.0f ? 2 : 1;
       if (ImGui::BeginTable(
               "stage_comparison", columns,
               ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersInnerV)) {
@@ -900,15 +997,47 @@ void SpriteDirectoryView::DrawLinkedQuestsSection(
             ImGui::TextDisabled("%s",
                                 side == 0 ? tr("Stage A") : tr("Stage B"));
             const int old = selected[side];
-            selected[side] = DrawStageSelector(quest.stages, old);
-            if (selected[side] != old && selected[side] == selected[1 - side])
-              selected[1 - side] = old;
+            int next = old;
+            ImGui::BeginDisabled(old <= 0);
+            if (gui::CenteredIconButton(ICON_MD_CHEVRON_LEFT "##prev_stage",
+                                        ImGui::GetFrameHeight()) &&
+                old > 0) {
+              next = old - 1;
+            }
+            ImGui::EndDisabled();
+            if (ShouldShowHoverDetails() && ImGui::IsItemHovered()) {
+              ImGui::SetTooltip("%s", tr("Previous stage"));
+            }
+            ImGui::SameLine(0.0f, 2.0f);
+            ImGui::BeginDisabled(old + 1 >= count);
+            if (gui::CenteredIconButton(ICON_MD_CHEVRON_RIGHT "##next_stage",
+                                        ImGui::GetFrameHeight()) &&
+                old + 1 < count) {
+              next = old + 1;
+            }
+            ImGui::EndDisabled();
+            if (ShouldShowHoverDetails() && ImGui::IsItemHovered()) {
+              ImGui::SetTooltip("%s", tr("Next stage"));
+            }
+            ImGui::SameLine(0.0f, 4.0f);
+            const int picked = DrawStageSelector(quest.stages, old);
+            if (picked != old)
+              next = picked;
+            if (next != old) {
+              selected[side] = next;
+              if (selected[side] == selected[1 - side])
+                selected[1 - side] = old;
+            }
           } else {
             ImGui::TextWrapped("%s",
                                QuestStageName(quest.stages[0], 0).c_str());
           }
           const auto& stage = quest.stages[selected[side]];
-          DrawStageDetails(stage, npc_roster_, context);
+          const QuestStageSummary* compare_other =
+              count > 1 ? &quest.stages[selected[1 - side]] : nullptr;
+          DrawStageDetails(stage, npc_roster_, context, sprite_id,
+                           compare_other, ShouldShowHoverDetails(),
+                           &requested_sprite_select);
           ImGui::PopID();
         }
         ImGui::EndTable();
@@ -928,11 +1057,14 @@ void SpriteDirectoryView::DrawLinkedQuestsSection(
           ImGui::TextDisabled("%s", stage.sram_bit_const.c_str());
         }
         bool has_link = DrawStageLocation(stage, context.session_id, false);
-        for (int id : stage.message_ids) {
-          if (has_link && ImGui::GetContentRegionAvail().x > 90.0f)
+        for (size_t i = 0; i < stage.message_ids.size(); ++i) {
+          const int id = stage.message_ids[i];
+          ImGui::PushID(static_cast<int>(i));
+          if (has_link && !ShouldWrapInlineButton("Open $FFFF"))
             ImGui::SameLine();
           DrawStageMessageLink(id, context.session_id);
           has_link = true;
+          ImGui::PopID();
         }
         ImGui::PopID();
       }
@@ -942,6 +1074,9 @@ void SpriteDirectoryView::DrawLinkedQuestsSection(
   }
   ImGui::PopID();
   ImGui::PopID();
+  if (requested_sprite_select >= 0) {
+    Select(requested_sprite_select);
+  }
 }
 
 void SpriteDirectoryView::DrawPlacements(
@@ -1082,9 +1217,10 @@ void SpriteDirectoryView::DrawIdeas(int sprite_id,
         DraftDialogue(sprite_id, i, context);
       }
       ImGui::SameLine();
-      if (ImGui::Button(ICON_MD_DELETE))
+      if (gui::CenteredIconButton(ICON_MD_DELETE "##remove_idea_btn",
+                                  ImGui::GetFrameHeight()))
         ImGui::OpenPopup("##remove_idea");
-      if (ImGui::IsItemHovered())
+      if (ShouldShowHoverDetails() && ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", tr("Remove this idea"));
       if (ImGui::BeginPopup("##remove_idea")) {
         ImGui::TextUnformatted(tr("Remove this idea from sprite_notes.json?"));

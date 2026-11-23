@@ -30,6 +30,7 @@ void SpriteEditor::ApplyCurrentSpriteBinding() {
   behavior_status_ = absl::OkStatus();
   if (const auto* binding = current_sprite_binding()) {
     std::copy(binding->sheets.begin(), binding->sheets.end(), current_sheets_);
+    custom_sync_.valid = false;
     gfx_buffer_loaded_ = false;
     preview_needs_update_ = true;
     source_checked_ = false;
@@ -60,7 +61,7 @@ absl::Status SpriteEditor::CreateSpriteAssetFromVanilla(int sprite_id) {
     copy.editor.Frames[0] = sprite_authoring::CopyVanillaLayout(*layout);
   custom_sprite_bindings_.back().catalog_key =
       "vanilla." + std::to_string(sprite_id);
-  gfx_buffer_loaded_ = false;
+  ApplyCurrentSpriteBinding();
   if (dependencies_.window_manager) {
     auto visible = dependencies_.window_manager->GetVisibleWindowIds(
         dependencies_.session_id);
@@ -122,7 +123,7 @@ absl::Status SpriteEditor::OpenBoundBinInScratch(int slot) {
           "Save the project to resolve this BIN path");
     path = std::filesystem::path(project()->filepath).parent_path() / path;
   }
-  RefreshSpritePreviewGraphics(true);
+  RefreshSpritePreviewGraphics(true, true);
   RETURN_IF_ERROR(graphics_binding_status_);
   RETURN_IF_ERROR(palette_binding_status_);
   int palette = 0;
@@ -272,6 +273,8 @@ absl::Status SpriteEditor::SetSpriteGraphics(
 }
 
 absl::Status SpriteEditor::OpenSpriteAsset(const std::string& path) {
+  if (path.empty())
+    return absl::InvalidArgumentError("Sprite asset path is empty");
   CommitUndoTransaction();
   const auto absolute =
       std::filesystem::absolute(path).lexically_normal().string();
@@ -287,7 +290,9 @@ absl::Status SpriteEditor::OpenSpriteAsset(const std::string& path) {
         custom_sprites_[current_custom_sprite_index_].animations.empty() ? -1
                                                                          : 0;
     selected_tile_index_ = -1;
+    selected_routine_index_ = -1;
     animation_playing_ = false;
+    frame_timer_ = 0.0f;
     ApplyCurrentSpriteBinding();
     (void)CheckCurrentSpriteSource();
     return absl::OkStatus();
