@@ -78,7 +78,10 @@ void CommandRegistry::RegisterHandlers(
         metadata.description =
             "Read-only comparison of dungeon rooms between a ROM and a "
             "baseline ROM: objects, sprites and doors added, removed or "
-            "moved, header fields and custom collision cells changed";
+            "moved, header fields and custom collision cells changed; a room "
+            "with unchanged data reports shared art changes (object tile "
+            "words, graphics sheets, palette) and differing render cells; "
+            "--graphics-entrance pins both renders to one entrance";
         metadata.examples = {
             "z3ed dungeon-room-diff --rom=after.sfc --baseline=before.sfc "
             "--room=0x25",

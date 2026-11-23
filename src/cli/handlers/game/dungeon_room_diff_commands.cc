@@ -1,9 +1,15 @@
 #include "cli/handlers/game/dungeon_room_diff_commands.h"
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
+#include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -15,6 +21,8 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
+#include "app/gfx/core/bitmap.h"
+#include "app/gfx/types/snes_tile.h"
 #include "cli/handlers/game/dungeon_commands.h"
 #include "cli/handlers/game/entity_diff.h"
 #include "cli/util/hex_util.h"
@@ -23,10 +31,15 @@
 #include "rom/rom.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_collision.h"
+#include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/dimension_service.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/object_parser.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/dungeon/room_entrance.h"
+#include "zelda3/dungeon/room_layer_manager.h"
 #include "zelda3/dungeon/room_object.h"
+#include "zelda3/game_data.h"
 #include "zelda3/resource_labels.h"
 #include "zelda3/sprite/sprite.h"
 
@@ -46,6 +59,247 @@ std::string HexId(int value, int width = 2) {
 std::string RoomIdText(int room_id) {
   return absl::StrFormat("0x%02X", room_id);
 }
+
+constexpr int kSheetSlots = 16;
+constexpr int kTilesPerSheet = 64;
+constexpr int kTilePixels = 64;
+// The room graphics buffer is 16 tiles (128 bytes) wide, one byte per pixel.
+constexpr int kGfxBufferStride = 128;
+
+// The source a shared-art entry names, as the sentences and JSON print it.
+std::string SharedArtText(const RoomDiffSharedArt& art) {
+  if (art.kind == "object_tile_words") {
+    return absl::StrFormat("object %s tile words",
+                           HexId(art.id, art.hex_width));
+  }
+  if (art.kind == "graphics_sheet") {
+    if (art.id_before != art.id) {
+      return absl::StrFormat("graphics sheet slot %d changed from %s to %s",
+                             art.slot, HexId(art.id_before, art.hex_width),
+                             HexId(art.id, art.hex_width));
+    }
+    return absl::StrFormat("graphics sheet %s pixels",
+                           HexId(art.id, art.hex_width));
+  }
+  return absl::StrFormat("palette %s colors", HexId(art.id, art.hex_width));
+}
+
+bool HasRender(const RoomArtSnapshot& art) {
+  return art.render_width > 0 && art.render_height > 0 &&
+         art.render_rgba.size() ==
+             static_cast<size_t>(art.render_width) * art.render_height * 4;
+}
+
+// True when a palette entry the room draws differs. Entries no pixel of
+// either render uses (the HUD rows, in most rooms) are not this room's
+// change. Unknown usage counts every entry as used.
+bool DrawnPaletteDiffers(const RoomArtSnapshot& before,
+                         const RoomArtSnapshot& after) {
+  if (before.palette_colors == after.palette_colors) {
+    return false;
+  }
+  if (before.palette_colors.size() != after.palette_colors.size() ||
+      before.palette_indices_used.empty() ||
+      after.palette_indices_used.empty()) {
+    return true;
+  }
+  for (size_t index = 0; index < after.palette_colors.size(); ++index) {
+    if (before.palette_colors[index] == after.palette_colors[index]) {
+      continue;
+    }
+    const int key = static_cast<int>(index);
+    if (before.palette_indices_used.count(key) > 0 ||
+        after.palette_indices_used.count(key) > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// 8x8 cells whose pixels differ. Renders of different sizes differ in every
+// cell of the larger one.
+int CountDifferingCells(const RoomArtSnapshot& before,
+                        const RoomArtSnapshot& after) {
+  const int width = std::max(before.render_width, after.render_width);
+  const int height = std::max(before.render_height, after.render_height);
+  const int columns = (width + 7) / 8;
+  const int rows = (height + 7) / 8;
+  if (before.render_width != after.render_width ||
+      before.render_height != after.render_height) {
+    return columns * rows;
+  }
+  int count = 0;
+  for (int cell_y = 0; cell_y < rows; ++cell_y) {
+    for (int cell_x = 0; cell_x < columns; ++cell_x) {
+      const int x0 = cell_x * 8;
+      const size_t bytes =
+          static_cast<size_t>(std::min(x0 + 8, width) - x0) * 4;
+      bool differs = false;
+      for (int y = cell_y * 8; y < std::min(cell_y * 8 + 8, height); ++y) {
+        const size_t offset = (static_cast<size_t>(y) * width + x0) * 4;
+        if (std::memcmp(before.render_rgba.data() + offset,
+                        after.render_rgba.data() + offset, bytes) != 0) {
+          differs = true;
+          break;
+        }
+      }
+      if (differs) {
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
+// Loads one ROM's game data once, on first use, and reads what each room
+// draws from. A game-data or render failure is recorded in the snapshot, not
+// returned: the room data diff stays valid without it.
+class RoomArtLoader {
+ public:
+  // graphics_entrance: the regular entrance whose main graphics every room is
+  // drawn with (dungeon-render --graphics-entrance). Unset: each ROM's own
+  // default for the room.
+  RoomArtLoader(Rom* rom, std::optional<int> graphics_entrance)
+      : rom_(rom), graphics_entrance_(graphics_entrance) {}
+
+  RoomArtSnapshot Load(int room_id, const std::vector<int>& object_ids) {
+    RoomArtSnapshot art;
+    std::set<int> tile_ids;
+    // The words the renderer draws: a project context's tile patterns replace
+    // the ROM's words for the objects they cover (see ObjectDrawer).
+    const auto patterns = zelda3::CustomObjectManager::Get().GetTilePatterns();
+    zelda3::ObjectParser parser(rom_,
+                                patterns.ok() ? patterns->get() : nullptr);
+    for (int object_id : object_ids) {
+      std::vector<uint16_t> words;
+      const auto tiles = parser.ParseObject(static_cast<int16_t>(object_id));
+      if (tiles.ok()) {
+        words.reserve(tiles->size());
+        for (const gfx::TileInfo& tile : *tiles) {
+          words.push_back(gfx::TileInfoToWord(tile));
+          tile_ids.insert(tile.id_ & 0x3FF);
+        }
+      }
+      art.object_tile_words[object_id] = std::move(words);
+    }
+
+    if (!EnsureGameData()) {
+      art.render_error = game_data_error_;
+      return art;
+    }
+    // The same steps dungeon-render takes before it encodes the image.
+    zelda3::Room room = zelda3::LoadRoomFromRom(rom_, room_id);
+    room.SetGameData(game_data_.get());
+    if (graphics_entrance_.has_value()) {
+      const zelda3::RoomEntrance entrance(
+          rom_, static_cast<uint8_t>(*graphics_entrance_), false);
+      if (!entrance.load_status().ok()) {
+        art.render_error = absl::StrFormat(
+            "graphics entrance 0x%02X did not load: %s", *graphics_entrance_,
+            entrance.load_status().message());
+        return art;
+      }
+      if (entrance.blockset_ >= game_data_->main_blockset_ids.size()) {
+        art.render_error = absl::StrFormat(
+            "graphics entrance 0x%02X main blockset 0x%02X is outside the "
+            "loaded table",
+            *graphics_entrance_, entrance.blockset_);
+        return art;
+      }
+      room.SetRenderEntranceBlockset(entrance.blockset_);
+    }
+    // Same image as dungeon-render without overlays: the editor's pot-item
+    // markers are not part of the room and draw with HUD palette rows.
+    room.SetDrawItemIndicators(false);
+    room.LoadSprites();
+    room.LoadRoomGraphics();
+    if (!room.compiled_wall_profile_status().ok()) {
+      art.render_error =
+          std::string(room.compiled_wall_profile_status().message());
+      return art;
+    }
+    room.RenderRoomGraphics();
+    zelda3::RoomLayerManager layer_manager;
+    layer_manager.ApplyLayerMerging(room.layer_merging());
+    layer_manager.ApplyRoomEffect(room.effect());
+    layer_manager.ApplyGameLayerRegisters(room.GameLayerRegisters());
+    const gfx::Bitmap& composite = room.GetCompositeBitmap(layer_manager);
+    if (!composite.is_active() || composite.width() <= 0 ||
+        composite.height() <= 0) {
+      art.render_error = "the room render produced no image";
+      return art;
+    }
+    art.render_width = composite.width();
+    art.render_height = composite.height();
+    art.render_rgba = composite.ToRgba();
+    // The composite is an indexed image: its bytes say which palette entries
+    // the room draws (255 is the transparent key).
+    const auto& indexed = composite.vector();
+    if (composite.IsIndexed() &&
+        indexed.size() == static_cast<size_t>(composite.width()) *
+                              static_cast<size_t>(composite.height())) {
+      std::array<bool, 256> seen{};
+      for (uint8_t index : indexed) {
+        seen[index] = true;
+      }
+      for (int index = 0; index < 255; ++index) {
+        if (seen[index]) {
+          art.palette_indices_used.insert(index);
+        }
+      }
+    }
+
+    const auto blocks = room.blocks();
+    for (int slot = 0; slot < kSheetSlots; ++slot) {
+      art.sheet_ids.push_back(blocks[slot]);
+    }
+    const auto& gfx_buffer = room.get_gfx_buffer();
+    for (int tile_id : tile_ids) {
+      const size_t base =
+          static_cast<size_t>(tile_id / 16) * 8 * kGfxBufferStride +
+          static_cast<size_t>(tile_id % 16) * 8;
+      std::vector<uint8_t> pixels;
+      pixels.reserve(kTilePixels);
+      for (int row = 0; row < 8; ++row) {
+        const size_t offset =
+            base + static_cast<size_t>(row) * kGfxBufferStride;
+        pixels.insert(pixels.end(), gfx_buffer.begin() + offset,
+                      gfx_buffer.begin() + offset + 8);
+      }
+      art.tile_pixels[tile_id] = std::move(pixels);
+    }
+    art.palette_id = room.palette();
+    for (const SDL_Color& color : room.rendered_palette()) {
+      art.palette_colors.push_back((static_cast<uint32_t>(color.r) << 24) |
+                                   (static_cast<uint32_t>(color.g) << 16) |
+                                   (static_cast<uint32_t>(color.b) << 8) |
+                                   static_cast<uint32_t>(color.a));
+    }
+    return art;
+  }
+
+ private:
+  bool EnsureGameData() {
+    if (!tried_) {
+      tried_ = true;
+      auto data = std::make_unique<zelda3::GameData>();
+      const absl::Status status = zelda3::LoadGameData(*rom_, *data);
+      if (status.ok()) {
+        game_data_ = std::move(data);
+      } else {
+        game_data_error_ =
+            absl::StrCat("game data did not load: ", status.message());
+      }
+    }
+    return game_data_ != nullptr;
+  }
+
+  Rom* rom_;
+  std::optional<int> graphics_entrance_;
+  bool tried_ = false;
+  std::unique_ptr<zelda3::GameData> game_data_;
+  std::string game_data_error_;
+};
 
 bool SameObject(const RoomDiffObject& lhs, const RoomDiffObject& rhs) {
   return lhs.kind == rhs.kind && lhs.id == rhs.id && lhs.size == rhs.size &&
@@ -294,6 +548,25 @@ json BuildRoomDiffJson(const RoomDiffResult& diff) {
     collision["cells"].push_back(std::move(entry));
   }
   room["collision"] = std::move(collision);
+
+  room["shared_art_changed"] = json::array();
+  for (const auto& art : diff.shared_art_changed) {
+    json entry;
+    entry["kind"] = art.kind;
+    entry["id"] = HexId(art.id, art.hex_width);
+    if (art.kind == "graphics_sheet") {
+      entry["slot"] = art.slot;
+      entry["id_before"] = HexId(art.id_before, art.hex_width);
+    }
+    entry["text"] = SharedArtText(art);
+    room["shared_art_changed"].push_back(std::move(entry));
+  }
+  if (diff.rendered_cells_differ < 0) {
+    room["rendered_cells_differ"] = nullptr;
+  } else {
+    room["rendered_cells_differ"] = diff.rendered_cells_differ;
+  }
+  room["render_note"] = diff.render_note;
   return room;
 }
 
@@ -411,6 +684,25 @@ absl::Status ParseRoomId(const std::string& text, int* room_id) {
   return absl::OkStatus();
 }
 
+// --graphics-entrance: the regular entrance whose main graphics both ROMs
+// draw every compared room with. Same meaning as in dungeon-render.
+absl::StatusOr<std::optional<int>> ParseGraphicsEntrance(
+    const resources::ArgumentParser& parser) {
+  constexpr char kOption[] = "graphics-entrance";
+  if (!parser.GetString(kOption).has_value()) {
+    if (parser.HasFlag(kOption)) {
+      return absl::InvalidArgumentError(
+          "--graphics-entrance requires a hexadecimal regular entrance ID");
+    }
+    return std::optional<int>();
+  }
+  ASSIGN_OR_RETURN(const int entrance_id, parser.GetHex(kOption));
+  if (entrance_id < 0 || entrance_id >= zelda3::kNumRegularDungeonEntrances) {
+    return absl::OutOfRangeError("Regular dungeon entrance ID is out of range");
+  }
+  return std::optional<int>(entrance_id);
+}
+
 }  // namespace
 
 bool RoomDiffResult::HasObjectChanges() const {
@@ -429,9 +721,17 @@ bool RoomDiffResult::HasDoorChanges() const {
          !doors_changed.empty();
 }
 
-bool RoomDiffResult::HasChanges() const {
+bool RoomDiffResult::HasDataChanges() const {
   return HasObjectChanges() || HasSpriteChanges() || HasDoorChanges() ||
          !header_changed.empty() || !collision_changed.empty();
+}
+
+bool RoomDiffResult::HasSharedArtChanges() const {
+  return !shared_art_changed.empty() || rendered_cells_differ > 0;
+}
+
+bool RoomDiffResult::HasChanges() const {
+  return HasDataChanges() || HasSharedArtChanges();
 }
 
 std::vector<std::string> RoomDiffResult::ChangedCategories() const {
@@ -451,7 +751,105 @@ std::vector<std::string> RoomDiffResult::ChangedCategories() const {
   if (!collision_changed.empty()) {
     categories.push_back("collision");
   }
+  if (HasSharedArtChanges()) {
+    categories.push_back("shared_art");
+  }
   return categories;
+}
+
+void ApplyRoomArtDiff(const RoomArtSnapshot& before,
+                      const RoomArtSnapshot& after, RoomDiffResult* diff) {
+  if (diff == nullptr || diff->HasDataChanges()) {
+    return;
+  }
+  diff->shared_art_changed.clear();
+  diff->rendered_cells_differ = -1;
+  diff->render_note.clear();
+
+  // Object tile words that differ for an object the room uses. They explain a
+  // render difference; they are the detector only when no render exists.
+  std::vector<RoomDiffSharedArt> tile_word_changes;
+  std::set<int> object_ids;
+  for (const auto& [id, words] : before.object_tile_words) {
+    object_ids.insert(id);
+  }
+  for (const auto& [id, words] : after.object_tile_words) {
+    object_ids.insert(id);
+  }
+  static const std::vector<uint16_t> kNoWords;
+  for (int id : object_ids) {
+    const auto before_it = before.object_tile_words.find(id);
+    const auto after_it = after.object_tile_words.find(id);
+    const auto& before_words = before_it == before.object_tile_words.end()
+                                   ? kNoWords
+                                   : before_it->second;
+    const auto& after_words =
+        after_it == after.object_tile_words.end() ? kNoWords : after_it->second;
+    if (before_words != after_words) {
+      RoomDiffSharedArt art;
+      art.kind = "object_tile_words";
+      art.id = id;
+      art.id_before = id;
+      tile_word_changes.push_back(std::move(art));
+    }
+  }
+
+  if (!HasRender(before) || !HasRender(after)) {
+    diff->shared_art_changed = std::move(tile_word_changes);
+    if (!before.render_error.empty()) {
+      diff->render_note = absl::StrCat("baseline ROM: ", before.render_error);
+    } else if (!after.render_error.empty()) {
+      diff->render_note = absl::StrCat("ROM: ", after.render_error);
+    } else {
+      diff->render_note = "the room was not rendered";
+    }
+    return;
+  }
+  // The render is the detector. Words that differ in the ROM but draw the
+  // same image (a patched build beside a project ROM whose tile patterns
+  // supply the same walls) are not a change to the room.
+  diff->rendered_cells_differ = CountDifferingCells(before, after);
+  if (diff->rendered_cells_differ == 0) {
+    return;
+  }
+  diff->shared_art_changed = std::move(tile_word_changes);
+
+  // Sheets and palette explain a render difference; a sheet can change in
+  // tiles this room never draws, so they are named only when the render
+  // differs: a sheet only for tiles the room's objects use, the palette only
+  // for entries a pixel uses.
+  if (before.sheet_ids.size() == after.sheet_ids.size()) {
+    for (size_t slot = 0; slot < after.sheet_ids.size(); ++slot) {
+      bool pixels_differ = false;
+      for (const auto& [tile_id, pixels] : after.tile_pixels) {
+        if (tile_id / kTilesPerSheet != static_cast<int>(slot)) {
+          continue;
+        }
+        const auto before_it = before.tile_pixels.find(tile_id);
+        if (before_it != before.tile_pixels.end() &&
+            before_it->second != pixels) {
+          pixels_differ = true;
+          break;
+        }
+      }
+      if (!pixels_differ) {
+        continue;
+      }
+      RoomDiffSharedArt art;
+      art.kind = "graphics_sheet";
+      art.id = after.sheet_ids[slot];
+      art.id_before = before.sheet_ids[slot];
+      art.slot = static_cast<int>(slot);
+      diff->shared_art_changed.push_back(std::move(art));
+    }
+  }
+  if (DrawnPaletteDiffers(before, after)) {
+    RoomDiffSharedArt art;
+    art.kind = "palette";
+    art.id = after.palette_id;
+    art.id_before = before.palette_id;
+    diff->shared_art_changed.push_back(std::move(art));
+  }
 }
 
 RoomDiffResult DiffRoomSnapshots(const RoomDiffSnapshot& before,
@@ -708,6 +1106,16 @@ std::vector<std::string> RoomDiffSentences(const RoomDiffResult& diff) {
           CollisionValue(first.after)));
     }
     index = next;
+  }
+
+  for (const RoomDiffSharedArt& art : diff.shared_art_changed) {
+    lines.push_back(absl::StrCat("room data unchanged; shared art changed: ",
+                                 SharedArtText(art)));
+  }
+  if (diff.rendered_cells_differ > 0) {
+    lines.push_back(
+        absl::StrFormat("room data unchanged; rendered cells differ: %d",
+                        diff.rendered_cells_differ));
   }
 
   return lines;
@@ -993,11 +1401,22 @@ absl::StatusOr<RoomDiffSnapshot> LoadRoomDiffSnapshot(Rom* rom, int room_id,
   return MakeRoomDiffSnapshot(room, room_id, with_bounds);
 }
 
+std::vector<int> RoomDiffObjectIds(const RoomDiffSnapshot& snapshot) {
+  std::set<int> ids;
+  for (const RoomDiffObject& object : snapshot.objects) {
+    if (object.kind == "object") {
+      ids.insert(object.id);
+    }
+  }
+  return std::vector<int>(ids.begin(), ids.end());
+}
+
 absl::Status DungeonRoomDiffCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
   if (!parser.GetString("baseline").has_value()) {
     return absl::InvalidArgumentError("Missing required --baseline argument");
   }
+  RETURN_IF_ERROR(ParseGraphicsEntrance(parser).status());
   const int selectors = (parser.GetString("room").has_value() ? 1 : 0) +
                         (parser.GetString("rooms").has_value() ? 1 : 0) +
                         (parser.HasFlag("all") ? 1 : 0);
@@ -1054,12 +1473,43 @@ absl::Status DungeonRoomDiffCommandHandler::Execute(
 
   std::vector<RoomDiffResult> diffs;
   diffs.reserve(room_ids.size());
-  for (int room_id : room_ids) {
+  // Object ids of each room whose data is equal, for the shared-art check.
+  std::vector<std::vector<int>> art_object_ids(room_ids.size());
+  for (size_t index = 0; index < room_ids.size(); ++index) {
+    const int room_id = room_ids[index];
     ASSIGN_OR_RETURN(const RoomDiffSnapshot before,
                      LoadRoomDiffSnapshot(&baseline, room_id, with_bounds));
     ASSIGN_OR_RETURN(const RoomDiffSnapshot after,
                      LoadRoomDiffSnapshot(rom, room_id, with_bounds));
     diffs.push_back(DiffRoomSnapshots(before, after));
+    if (!diffs.back().HasDataChanges()) {
+      art_object_ids[index] = RoomDiffObjectIds(after);
+    }
+  }
+
+  // A room whose data is equal can still draw differently, because object
+  // tile words, graphics sheets and palettes are shared. This runs after every
+  // room data diff: loading game data may expand the in-memory ROM.
+  ASSIGN_OR_RETURN(const std::optional<int> graphics_entrance,
+                   ParseGraphicsEntrance(parser));
+  RoomArtLoader baseline_art(&baseline, graphics_entrance);
+  RoomArtLoader rom_art(rom, graphics_entrance);
+  std::vector<std::string> render_not_compared;
+  std::string first_render_note;
+  for (size_t index = 0; index < room_ids.size(); ++index) {
+    RoomDiffResult& diff = diffs[index];
+    if (diff.HasDataChanges()) {
+      continue;
+    }
+    ApplyRoomArtDiff(baseline_art.Load(room_ids[index], art_object_ids[index]),
+                     rom_art.Load(room_ids[index], art_object_ids[index]),
+                     &diff);
+    if (!diff.render_note.empty()) {
+      render_not_compared.push_back(RoomIdText(diff.room_id));
+      if (first_render_note.empty()) {
+        first_render_note = diff.render_note;
+      }
+    }
   }
 
   int overlay_shapes = 0;
@@ -1109,6 +1559,15 @@ absl::Status DungeonRoomDiffCommandHandler::Execute(
         "x/y are 16px cells, tile_x/tile_y the same place in 8px tiles";
     report["compared"] = diffs.size();
     report["changed_rooms"] = changed_ids;
+    // Rooms with equal data whose renders could not be compared.
+    report["render_not_compared"] = render_not_compared;
+    // Entrance whose main graphics both renders used; null = each ROM's own
+    // default for the room.
+    if (graphics_entrance.has_value()) {
+      report["graphics_entrance"] = HexId(*graphics_entrance);
+    } else {
+      report["graphics_entrance"] = nullptr;
+    }
     if (all) {
       report["details"] = json::array();
       for (const RoomDiffResult& diff : diffs) {
@@ -1142,12 +1601,23 @@ absl::Status DungeonRoomDiffCommandHandler::Execute(
     for (const std::string& id : changed_ids) {
       absl::StrAppend(&text, id, "\n");
     }
+    if (!render_not_compared.empty()) {
+      // Kept off stdout so the id list stays one id per line.
+      std::cerr << "note: renders not compared for "
+                << render_not_compared.size()
+                << " rooms with unchanged data: " << first_render_note << "\n";
+    }
   } else {
     for (const RoomDiffResult& diff : diffs) {
       const std::string prefix =
           single ? std::string()
                  : absl::StrFormat("room %s: ", RoomIdText(diff.room_id));
-      const std::vector<std::string> lines = RoomDiffSentences(diff);
+      std::vector<std::string> lines = RoomDiffSentences(diff);
+      if (!diff.render_note.empty()) {
+        // Not a change, and not "no changes" either: say what was skipped.
+        lines.push_back(absl::StrCat(
+            "room data unchanged; render not compared: ", diff.render_note));
+      }
       if (lines.empty()) {
         absl::StrAppend(&text, "room ", RoomIdText(diff.room_id),
                         ": no changes\n");

@@ -22,11 +22,14 @@
 #include "rom/snes.h"
 #include "unit/zelda3/dungeon/room_census_test_rom.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/room_object.h"
 
 namespace yaze::cli {
 namespace {
 
+using handlers::ApplyRoomArtDiff;
 using handlers::DiffRoomSnapshots;
+using handlers::RoomArtSnapshot;
 using handlers::RoomDiffDoor;
 using handlers::RoomDiffJson;
 using handlers::RoomDiffObject;
@@ -408,6 +411,238 @@ TEST(DungeonRoomDiffCollisionTest, SameCellsAreNoChange) {
 }
 
 // ---------------------------------------------------------------------------
+// Shared art: equal room data that draws differently
+// ---------------------------------------------------------------------------
+
+// A room that uses object 0xF98, with a rendered image of `size` x `size`
+// pixels (0 = not rendered).
+RoomArtSnapshot Art(int size = 16) {
+  RoomArtSnapshot art;
+  art.object_tile_words[0xF98] = {0x0841, 0x0842, 0x0851, 0x0852};
+  art.render_width = size;
+  art.render_height = size;
+  art.render_rgba.assign(static_cast<size_t>(size) * size * 4, 0x40);
+  if (size > 0) {
+    art.sheet_ids.assign(16, 0x00);
+    art.sheet_ids[1] = 0x5A;
+    art.tile_pixels[0x41] = std::vector<uint8_t>(64, 0x01);  // sheet slot 1
+    art.palette_id = 0x07;
+    art.palette_colors = {0x000000FF, 0x204060FF, 0x102030FF};
+    art.palette_indices_used = {0, 1};  // entry 2 is never drawn
+  } else {
+    art.render_error = "game data did not load";
+  }
+  return art;
+}
+
+// The diff of a room whose data is the same in both ROMs.
+RoomDiffResult UnchangedRoom() {
+  RoomDiffSnapshot snapshot = Snapshot(0x18);
+  snapshot.objects = {Obj(0xF98, 27, 29, 2), Obj(0xF98, 27, 31, 2)};
+  return DiffRoomSnapshots(snapshot, snapshot);
+}
+
+void ChangePixel(RoomArtSnapshot* art, int x, int y) {
+  art->render_rgba[(static_cast<size_t>(y) * art->render_width + x) * 4] ^=
+      0xFF;
+}
+
+TEST(DungeonRoomDiffSharedArtTest, EqualArtIsNoChange) {
+  RoomDiffResult diff = UnchangedRoom();
+  ApplyRoomArtDiff(Art(), Art(), &diff);
+
+  EXPECT_FALSE(diff.HasChanges());
+  EXPECT_EQ(diff.rendered_cells_differ, 0);
+  EXPECT_TRUE(diff.render_note.empty());
+  EXPECT_TRUE(RoomDiffSentences(diff).empty());
+
+  const auto json = nlohmann::json::parse(RoomDiffJson(diff));
+  EXPECT_EQ(json.at("changed"), false);
+  EXPECT_TRUE(json.at("shared_art_changed").empty());
+  EXPECT_EQ(json.at("rendered_cells_differ"), 0);
+  EXPECT_EQ(json.at("render_note"), "");
+}
+
+TEST(DungeonRoomDiffSharedArtTest, ChangedTileWordsAreNotNoChanges) {
+  RoomDiffResult diff = UnchangedRoom();
+  RoomArtSnapshot after = Art();
+  after.object_tile_words[0xF98][1] = 0x0862;
+  ChangePixel(&after, 9, 1);
+  ChangePixel(&after, 3, 12);
+  ApplyRoomArtDiff(Art(), after, &diff);
+
+  EXPECT_TRUE(diff.HasChanges());
+  EXPECT_FALSE(diff.HasDataChanges());
+  EXPECT_TRUE(diff.HasSharedArtChanges());
+  EXPECT_EQ(diff.ChangedCategories(), std::vector<std::string>{"shared_art"});
+  EXPECT_EQ(RoomDiffSentences(diff),
+            (std::vector<std::string>{
+                "room data unchanged; shared art changed: object 0xF98 tile "
+                "words",
+                "room data unchanged; rendered cells differ: 2"}));
+
+  const auto json = nlohmann::json::parse(RoomDiffJson(diff));
+  EXPECT_EQ(json.at("changed"), true);
+  EXPECT_EQ(json.at("categories"), nlohmann::json::array({"shared_art"}));
+  ASSERT_EQ(json.at("shared_art_changed").size(), 1u);
+  EXPECT_EQ(json.at("shared_art_changed")[0].at("kind"), "object_tile_words");
+  EXPECT_EQ(json.at("shared_art_changed")[0].at("id"), "0xF98");
+  EXPECT_EQ(json.at("shared_art_changed")[0].at("text"),
+            "object 0xF98 tile words");
+  EXPECT_EQ(json.at("rendered_cells_differ"), 2);
+}
+
+TEST(DungeonRoomDiffSharedArtTest, TileWordsAreReportedWithoutARender) {
+  RoomDiffResult diff = UnchangedRoom();
+  RoomArtSnapshot after = Art(0);
+  after.object_tile_words[0xF98][0] = 0x0843;
+  ApplyRoomArtDiff(Art(0), after, &diff);
+
+  EXPECT_TRUE(diff.HasChanges());
+  EXPECT_EQ(diff.rendered_cells_differ, -1);
+  EXPECT_EQ(diff.render_note, "baseline ROM: game data did not load");
+  EXPECT_EQ(RoomDiffSentences(diff),
+            std::vector<std::string>{"room data unchanged; shared art "
+                                     "changed: object 0xF98 tile words"});
+  const auto json = nlohmann::json::parse(RoomDiffJson(diff));
+  EXPECT_TRUE(json.at("rendered_cells_differ").is_null());
+}
+
+TEST(DungeonRoomDiffSharedArtTest, RenderNotComparedIsNotAChange) {
+  RoomDiffResult diff = UnchangedRoom();
+  ApplyRoomArtDiff(Art(), Art(0), &diff);
+
+  EXPECT_FALSE(diff.HasChanges());
+  EXPECT_EQ(diff.rendered_cells_differ, -1);
+  EXPECT_EQ(diff.render_note, "ROM: game data did not load");
+}
+
+TEST(DungeonRoomDiffSharedArtTest, RenderDifferenceWithoutANamedSource) {
+  RoomDiffResult diff = UnchangedRoom();
+  RoomArtSnapshot after = Art();
+  // Two pixels in one 8x8 cell, one pixel in another.
+  ChangePixel(&after, 0, 0);
+  ChangePixel(&after, 7, 7);
+  ChangePixel(&after, 8, 8);
+  ApplyRoomArtDiff(Art(), after, &diff);
+
+  EXPECT_TRUE(diff.HasChanges());
+  EXPECT_TRUE(diff.shared_art_changed.empty());
+  EXPECT_EQ(RoomDiffSentences(diff),
+            std::vector<std::string>{
+                "room data unchanged; rendered cells differ: 2"});
+}
+
+TEST(DungeonRoomDiffSharedArtTest,
+     SheetAndPaletteAreNamedOnlyWhenTheRenderDiffers) {
+  RoomArtSnapshot after = Art();
+  after.tile_pixels[0x41][5] = 0x02;
+  after.palette_colors[1] = 0x204080FF;
+
+  // The sheet and palette bytes differ, the drawn room does not.
+  RoomDiffResult same_render = UnchangedRoom();
+  ApplyRoomArtDiff(Art(), after, &same_render);
+  EXPECT_FALSE(same_render.HasChanges());
+  EXPECT_TRUE(RoomDiffSentences(same_render).empty());
+
+  ChangePixel(&after, 4, 4);
+  RoomDiffResult diff = UnchangedRoom();
+  ApplyRoomArtDiff(Art(), after, &diff);
+  EXPECT_EQ(RoomDiffSentences(diff),
+            (std::vector<std::string>{
+                "room data unchanged; shared art changed: graphics sheet 0x5A "
+                "pixels",
+                "room data unchanged; shared art changed: palette 0x07 colors",
+                "room data unchanged; rendered cells differ: 1"}));
+
+  const auto json = nlohmann::json::parse(RoomDiffJson(diff));
+  ASSERT_EQ(json.at("shared_art_changed").size(), 2u);
+  EXPECT_EQ(json.at("shared_art_changed")[0].at("kind"), "graphics_sheet");
+  EXPECT_EQ(json.at("shared_art_changed")[0].at("id"), "0x5A");
+  EXPECT_EQ(json.at("shared_art_changed")[0].at("slot"), 1);
+  EXPECT_EQ(json.at("shared_art_changed")[1].at("kind"), "palette");
+}
+
+TEST(DungeonRoomDiffSharedArtTest,
+     DifferentTileWordsWithEqualRendersIsNoChange) {
+  // A patched build beside a project ROM: the ROM words differ, the project's
+  // tile patterns draw the same walls. The render decides.
+  RoomDiffResult diff = UnchangedRoom();
+  RoomArtSnapshot after = Art();
+  after.object_tile_words[0xF98][1] = 0x0862;
+  ApplyRoomArtDiff(Art(), after, &diff);
+
+  EXPECT_FALSE(diff.HasChanges());
+  EXPECT_EQ(diff.rendered_cells_differ, 0);
+  EXPECT_TRUE(diff.shared_art_changed.empty());
+  EXPECT_TRUE(RoomDiffSentences(diff).empty());
+}
+
+TEST(DungeonRoomDiffSharedArtTest, PaletteIsNamedOnlyForDrawnEntries) {
+  // Entry 2 differs and no pixel uses it: not this room's change.
+  RoomArtSnapshot after = Art();
+  after.palette_colors[2] = 0x1020F0FF;
+  ChangePixel(&after, 4, 4);
+  RoomDiffResult undrawn = UnchangedRoom();
+  ApplyRoomArtDiff(Art(), after, &undrawn);
+  EXPECT_EQ(RoomDiffSentences(undrawn),
+            std::vector<std::string>{
+                "room data unchanged; rendered cells differ: 1"});
+
+  // Drawn in the new render only: named.
+  after.palette_indices_used.insert(2);
+  RoomDiffResult drawn = UnchangedRoom();
+  ApplyRoomArtDiff(Art(), after, &drawn);
+  EXPECT_TRUE(Contains(RoomDiffSentences(drawn),
+                       "room data unchanged; shared art changed: palette "
+                       "0x07 colors"));
+
+  // Usage not known on one side: every entry counts as drawn.
+  RoomArtSnapshot unknown = Art();
+  unknown.palette_indices_used.clear();
+  after.palette_indices_used = {0, 1};
+  RoomDiffResult fallback = UnchangedRoom();
+  ApplyRoomArtDiff(unknown, after, &fallback);
+  EXPECT_TRUE(Contains(RoomDiffSentences(fallback),
+                       "room data unchanged; shared art changed: palette "
+                       "0x07 colors"));
+}
+
+TEST(DungeonRoomDiffSharedArtTest, SwappedSheetNamesBothSheetIds) {
+  RoomArtSnapshot after = Art();
+  after.sheet_ids[1] = 0x5B;
+  after.tile_pixels[0x41][0] = 0x03;
+  ChangePixel(&after, 4, 4);
+  RoomDiffResult diff = UnchangedRoom();
+  ApplyRoomArtDiff(Art(), after, &diff);
+
+  EXPECT_TRUE(Contains(RoomDiffSentences(diff),
+                       "room data unchanged; shared art changed: graphics "
+                       "sheet slot 1 changed from 0x5A to 0x5B"));
+}
+
+TEST(DungeonRoomDiffSharedArtTest, RoomWithDataChangesIsNotArtChecked) {
+  RoomDiffSnapshot before = Snapshot(0x18);
+  before.objects = {Obj(0xF98, 27, 29, 2)};
+  RoomDiffSnapshot after_room = Snapshot(0x18);
+  after_room.objects = {Obj(0xF98, 27, 30, 2)};
+  RoomDiffResult diff = DiffRoomSnapshots(before, after_room);
+
+  RoomArtSnapshot after = Art();
+  after.object_tile_words[0xF98][1] = 0x0862;
+  ChangePixel(&after, 4, 4);
+  ApplyRoomArtDiff(Art(), after, &diff);
+
+  EXPECT_TRUE(diff.HasDataChanges());
+  EXPECT_FALSE(diff.HasSharedArtChanges());
+  EXPECT_EQ(diff.rendered_cells_differ, -1);
+  EXPECT_EQ(diff.ChangedCategories(), std::vector<std::string>{"objects"});
+  for (const std::string& line : RoomDiffSentences(diff)) {
+    EXPECT_EQ(line.find("room data unchanged"), std::string::npos) << line;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // JSON and overlay
 // ---------------------------------------------------------------------------
 
@@ -576,6 +811,30 @@ std::vector<uint8_t> BuildAfterRom() {
   return data;
 }
 
+// Room 0x30 holds object 0x110 at (8,8) in both ROMs. Only the first tile word
+// the object draws from differs between the ROMs built here.
+constexpr int kArtRoom = 0x30;
+constexpr int kArtObject = 0x110;
+constexpr uint16_t kArtRoomHeader = 0x9060;
+constexpr int kArtStreamPc = zelda3::test::kTestObjectDataPc + 0x300;
+constexpr uint16_t kArtTileOffset = 0x0800;
+
+std::vector<uint8_t> BuildSharedArtRom(uint16_t first_tile_word) {
+  auto data = zelda3::test::BuildRoomCensusTestRom();
+  zelda3::test::SetTestRoom(
+      data, kArtRoom, kArtStreamPc,
+      zelda3::test::TestRoomStream(
+          {zelda3::test::TestObjectBytes(kArtObject, 8, 8)}),
+      kArtRoomHeader, std::array<uint8_t, 14>{});
+  const int pointer_pc = zelda3::kRoomObjectSubtype2 + (kArtObject - 0x100) * 2;
+  data[pointer_pc] = kArtTileOffset & 0xFF;
+  data[pointer_pc + 1] = kArtTileOffset >> 8;
+  const int tile_pc = zelda3::kRoomObjectTileAddress + kArtTileOffset;
+  data[tile_pc] = first_tile_word & 0xFF;
+  data[tile_pc + 1] = first_tile_word >> 8;
+  return data;
+}
+
 std::vector<std::string> NonEmptyLines(const std::string& text) {
   std::vector<std::string> lines;
   std::istringstream stream(text);
@@ -706,6 +965,55 @@ TEST_F(DungeonRoomDiffCommandTest, UnchangedRoomSaysNoChanges) {
   EXPECT_EQ(json.at("rooms")[0].at("changed"), false);
 }
 
+// Equal room data, different object tile words, and a test ROM with no
+// graphics: both sides draw the same blank room. The render is the detector,
+// so the command reports no change and says the render was compared.
+TEST_F(DungeonRoomDiffCommandTest, TileWordsThatDrawTheSameRoomAreNoChange) {
+  const std::filesystem::path art_baseline = dir_ / "art_baseline.sfc";
+  const auto baseline = BuildSharedArtRom(0x0841);
+  std::ofstream file(art_baseline, std::ios::binary | std::ios::trunc);
+  file.write(reinterpret_cast<const char*>(baseline.data()),
+             static_cast<std::streamsize>(baseline.size()));
+  file.close();
+  ASSERT_TRUE(file.good());
+  Rom art_rom;
+  ASSERT_TRUE(art_rom.LoadFromData(BuildSharedArtRom(0x0862)).ok());
+
+  const std::string room_arg = "--room=0x30";
+  const std::string baseline_arg = "--baseline=" + art_baseline.string();
+  {
+    handlers::DungeonRoomDiffCommandHandler handler;
+    std::string output;
+    ASSERT_TRUE(handler.Run({room_arg, baseline_arg}, &art_rom, &output).ok());
+    EXPECT_EQ(NonEmptyLines(output),
+              std::vector<std::string>{"room 0x30: no changes"})
+        << output;
+  }
+  {
+    handlers::DungeonRoomDiffCommandHandler handler;
+    std::string output;
+    ASSERT_TRUE(
+        handler
+            .Run({room_arg, baseline_arg, "--format=json"}, &art_rom, &output)
+            .ok());
+    const auto json = nlohmann::json::parse(output);
+    EXPECT_TRUE(json.at("changed_rooms").empty());
+    EXPECT_TRUE(json.at("render_not_compared").empty()) << output;
+    EXPECT_TRUE(json.at("graphics_entrance").is_null());
+    const auto& room = json.at("rooms")[0];
+    EXPECT_EQ(room.at("changed"), false);
+    EXPECT_TRUE(room.at("shared_art_changed").empty());
+    EXPECT_EQ(room.at("rendered_cells_differ"), 0);
+    EXPECT_EQ(room.at("render_note"), "");
+  }
+  {
+    handlers::DungeonRoomDiffCommandHandler handler;
+    std::string output;
+    ASSERT_TRUE(handler.Run({"--all", baseline_arg}, &art_rom, &output).ok());
+    EXPECT_FALSE(Contains(NonEmptyLines(output), "0x30")) << output;
+  }
+}
+
 TEST_F(DungeonRoomDiffCommandTest, RoomsListIsSortedAndPrefixed) {
   std::string output;
   ASSERT_TRUE(Run({"--rooms=0x72,0x10,0x25"}, &output).ok());
@@ -776,6 +1084,9 @@ TEST_F(DungeonRoomDiffCommandTest, RejectsBadSelectors) {
   EXPECT_FALSE(Run({"--room=0x25", "--all"}, &output).ok());
   EXPECT_FALSE(Run({"--room=zz"}, &output).ok());
   EXPECT_FALSE(Run({"--room=0x200"}, &output).ok());
+  // A graphics entrance that is not a regular entrance ID.
+  EXPECT_FALSE(Run({"--room=0x25", "--graphics-entrance=zz"}, &output).ok());
+  EXPECT_FALSE(Run({"--room=0x25", "--graphics-entrance=0x400"}, &output).ok());
   // A baseline that does not exist.
   EXPECT_FALSE(
       handler

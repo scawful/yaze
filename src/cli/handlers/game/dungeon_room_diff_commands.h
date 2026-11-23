@@ -1,6 +1,9 @@
 #ifndef YAZE_SRC_CLI_HANDLERS_GAME_DUNGEON_ROOM_DIFF_COMMANDS_H_
 #define YAZE_SRC_CLI_HANDLERS_GAME_DUNGEON_ROOM_DIFF_COMMANDS_H_
 
+#include <cstdint>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -76,6 +79,44 @@ struct RoomDiffSnapshot {
   std::vector<int> collision;
 };
 
+// What a room draws from outside its own data: the shared tables and sheets
+// that decide how its objects look. Compared only when the room data is equal
+// in both ROMs.
+struct RoomArtSnapshot {
+  // Tile words of each distinct tile object the room uses, keyed by object
+  // id, as the object parser reads them from the ROM.
+  std::map<int, std::vector<uint16_t>> object_tile_words;
+  // Graphics sheet id in each of the room's 16 sheet slots (64 tiles each).
+  // Empty when the graphics were not loaded.
+  std::vector<int> sheet_ids;
+  // The 64 pixel bytes of every 8x8 tile the object tile words name, keyed by
+  // tile id (sheet slot = tile id / 64).
+  std::map<int, std::vector<uint8_t>> tile_pixels;
+  int palette_id = 0;
+  std::vector<uint32_t> palette_colors;  // 0xRRGGBBAA, the rendered palette
+  // Palette indices at least one pixel of the render uses. Empty when not
+  // known; every index then counts as used.
+  std::set<int> palette_indices_used;
+  // The room's composite render as RGBA bytes. Empty when not rendered.
+  int render_width = 0;
+  int render_height = 0;
+  std::vector<uint8_t> render_rgba;
+  // Why the room could not be rendered; empty when it was.
+  std::string render_error;
+};
+
+// One shared source that differs between the two ROMs.
+struct RoomDiffSharedArt {
+  // "object_tile_words", "graphics_sheet" or "palette"
+  std::string kind;
+  int id = 0;  // object id, sheet id (after ROM) or palette id
+  int hex_width = 2;
+  int slot = -1;  // sheet slot for "graphics_sheet"; -1 otherwise
+  // Sheet id in the baseline ROM for "graphics_sheet"; equal to id unless the
+  // slot holds another sheet.
+  int id_before = 0;
+};
+
 struct RoomDiffObjectRef {
   int index = 0;  // position in the room's object list
   RoomDiffObject object;
@@ -148,12 +189,26 @@ struct RoomDiffResult {
   std::vector<RoomDiffHeaderChange> header_changed;
   std::vector<RoomDiffCollisionCell> collision_changed;  // sorted by y, x
 
+  // Shared art, filled by ApplyRoomArtDiff for a room whose data above is
+  // equal in both ROMs. Order: object tile words by object id, graphics
+  // sheets by slot, palette.
+  std::vector<RoomDiffSharedArt> shared_art_changed;
+  // 8x8 cells that differ between the two renders. -1: not compared.
+  int rendered_cells_differ = -1;
+  // Why the renders were not compared although the room data is equal; empty
+  // when they were compared or when the room data differs.
+  std::string render_note;
+
   bool HasObjectChanges() const;
   bool HasSpriteChanges() const;
   bool HasDoorChanges() const;
+  // True when the room data (objects, sprites, doors, header, collision)
+  // differs.
+  bool HasDataChanges() const;
+  bool HasSharedArtChanges() const;
   bool HasChanges() const;
   // Changed categories in a fixed order: objects, sprites, doors, header,
-  // collision.
+  // collision, shared_art.
   std::vector<std::string> ChangedCategories() const;
 };
 
@@ -162,7 +217,17 @@ struct RoomDiffResult {
 RoomDiffResult DiffRoomSnapshots(const RoomDiffSnapshot& before,
                                  const RoomDiffSnapshot& after);
 
-// One plain sentence per change, in a fixed order.
+// Compares what an unchanged room draws and records the result in `diff`.
+// The two renders are the detector: equal renders mean no change, whatever
+// the ROM bytes say. Differing object tile words, graphics sheets and the
+// palette are named only as sources of a render difference. Without a render
+// on both sides, differing object tile words alone are reported, with
+// render_note. Does nothing when the room data differs.
+void ApplyRoomArtDiff(const RoomArtSnapshot& before,
+                      const RoomArtSnapshot& after, RoomDiffResult* diff);
+
+// One plain sentence per change, in a fixed order. Shared-art sentences start
+// with "room data unchanged; ".
 std::vector<std::string> RoomDiffSentences(const RoomDiffResult& diff);
 
 // Stable JSON object for one room (keys in a fixed order, arrays sorted by
@@ -186,20 +251,27 @@ RoomDiffSnapshot MakeRoomDiffSnapshot(const zelda3::Room& room, int room_id,
 absl::StatusOr<RoomDiffSnapshot> LoadRoomDiffSnapshot(Rom* rom, int room_id,
                                                       bool with_bounds);
 
+// Distinct tile-object ids of a room ("object" entries only), sorted.
+std::vector<int> RoomDiffObjectIds(const RoomDiffSnapshot& snapshot);
+
 /**
  * @brief Compare dungeon rooms between two ROMs: objects, sprites, doors,
- * header fields and custom collision.
+ * header fields and custom collision. A room whose data is equal is also
+ * checked for shared-art changes (object tile words, graphics sheets, palette)
+ * and for a different render.
  */
 class DungeonRoomDiffCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-room-diff"; }
   std::string GetDescription() const {
     return "Compare dungeon rooms between a ROM and a baseline ROM: objects, "
-           "sprites, doors, header fields and custom collision";
+           "sprites, doors, header fields, custom collision, and shared art "
+           "for rooms whose data is unchanged";
   }
   std::string GetUsage() const override {
     return "dungeon-room-diff --baseline <before.sfc> [--room <hex id>] "
            "[--rooms <hex id,...>] [--all] [--emit-overlay <path.json>] "
+           "[--graphics-entrance <hex id>] "
            "[--sprite-registry <path>] [--format <json|text>]";
   }
   std::string GetDefaultFormat() const override { return "text"; }
