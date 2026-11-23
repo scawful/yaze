@@ -142,6 +142,7 @@
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/oracle_rom_safety_preflight.h"

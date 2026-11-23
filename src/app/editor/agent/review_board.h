@@ -20,7 +20,7 @@
 #include "app/editor/agent/play_catalog.h"
 
 namespace yaze::project {
-class YazeProject;
+struct YazeProject;
 }  // namespace yaze::project
 
 namespace yaze::editor {
@@ -307,6 +307,11 @@ struct AgentReviewCard {
   std::vector<std::string> screenshot_paths;
   std::vector<AgentReviewActionChip> actions;
   std::filesystem::path file_path;
+};
+
+struct ReviewBoardScanError {
+  std::string path;
+  std::string message;
 };
 
 struct AgentReviewCardScan {
