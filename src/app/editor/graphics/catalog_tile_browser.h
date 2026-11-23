@@ -44,6 +44,7 @@ struct CatalogTileBrowserState {
   const void* destination_owner = nullptr;
   int destination_sheet = -1;
   bool default_attempted = false;
+  bool show_hover_details_ = false;
   std::string asset_cache_id;
   std::optional<CatalogAssetPreview> asset_preview;
   CatalogArtRect art_selection;
@@ -70,6 +71,25 @@ absl::Status ApplyCatalogArtToObject(CatalogTileBrowserState& browser,
 void CancelCatalogArtPreview(CatalogTileBrowserState& browser);
 absl::Status ValidateCatalogArtPreview(CatalogTileBrowserState& browser,
                                        const GraphicsEditorState& destination);
+
+struct CatalogTileBrowserFocusRequest {
+  std::string search;
+  std::string asset_id_or_name;
+  std::optional<CatalogResourceKind> kind;
+  bool palettes_only = false;
+  std::string catalog_path;
+};
+
+void RequestCatalogTileBrowserFocus(
+    const CatalogTileBrowserFocusRequest& request);
+std::optional<CatalogTileBrowserFocusRequest>
+ConsumeCatalogTileBrowserFocusRequest();
+void ClearCatalogTileBrowserFocusRequest();
+
+int FindCatalogSourceMatchIndex(const std::vector<CatalogSheetSource>& sources,
+                                const std::string& query);
+int CatalogKindFilterIndexFor(std::optional<CatalogResourceKind> kind,
+                              bool palettes_only = false);
 
 void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
                             GraphicsEditorState& destination,

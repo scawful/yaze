@@ -35,6 +35,7 @@ class OracleValidationPanel : public WindowContent {
   float GetPreferredWidth() const override;
 
   void Draw(bool* p_open) override;
+  bool show_hover_details() const { return show_hover_details_; }
 
  private:
   static std::string DefaultRomPath();
@@ -49,7 +50,21 @@ class OracleValidationPanel : public WindowContent {
   void DrawPreflightCards(const oracle_validation::PreflightResult& preflight);
   void DrawDoctorResult(const oracle_validation::DoctorResult& doctor);
   void JumpToFinding(const oracle_validation::DoctorFinding& finding);
+  void DrawZ3dkArtifactSummary();
   void DrawRawOutput(const oracle_validation::OracleRunResult& result);
+
+  struct Z3dkArtifactCache {
+    double last_poll_time = -10.0;
+    std::string project_key;
+    bool has_lint = false;
+    int lint_errors = 0;
+    int lint_warnings = 0;
+    std::string first_lint_ref;
+    bool has_annotations = false;
+    int annotations_count = 0;
+    bool has_hooks = false;
+    int hooks_count = 0;
+  };
 
   std::string rom_path_ = DefaultRomPath();
   int min_d6_track_rooms_ = 4;
@@ -60,6 +75,10 @@ class OracleValidationPanel : public WindowContent {
   std::string doctor_mode_ = "auto";
   std::string baseline_path_;
   int finding_filter_ = 0;
+  int finding_severity_filter_ = 0;
+  std::string finding_search_;
+  bool show_hover_details_ = false;
+  Z3dkArtifactCache z3dk_cache_;
 
   bool running_ = false;
   std::future<oracle_validation::OracleRunResult> pending_;

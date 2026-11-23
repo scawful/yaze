@@ -1,6 +1,7 @@
 #include "app/editor/oracle/panels/annotation_overlay_panel.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -10,7 +11,11 @@
 #include "app/editor/annotation/annotation_store_registry.h"
 #include "app/editor/core/content_registry.h"
 #include "app/editor/core/panel_registration.h"
+#include "app/editor/oracle/oracle_workflow_navigation.h"
+#include "app/editor/oracle/oracle_workflow_ui.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/empty_state.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
@@ -44,6 +49,15 @@ std::string FirstLine(const std::string& note) {
   return line;
 }
 
+bool ContainsCaseInsensitive(std::string haystack, std::string needle) {
+  const auto lower = [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  };
+  std::transform(haystack.begin(), haystack.end(), haystack.begin(), lower);
+  std::transform(needle.begin(), needle.end(), needle.begin(), lower);
+  return haystack.find(needle) != std::string::npos;
+}
+
 }  // namespace
 
 void AnnotationOverlayPanel::Report(const absl::Status& status,
@@ -72,6 +86,25 @@ bool AnnotationOverlayPanel::PassesFilters(
   if (filter_priority_ > 0 &&
       static_cast<int>(annotation.priority) != filter_priority_ - 1) {
     return false;
+  }
+  if (!search_filter_.empty()) {
+    bool match = ContainsCaseInsensitive(annotation.note, search_filter_) ||
+                 ContainsCaseInsensitive(
+                     core::AnnotationTargetToString(annotation.target),
+                     search_filter_) ||
+                 ContainsCaseInsensitive(annotation.id, search_filter_);
+    if (!match) {
+      for (const auto& reply : annotation.replies) {
+        if (ContainsCaseInsensitive(reply.text, search_filter_) ||
+            ContainsCaseInsensitive(reply.link, search_filter_)) {
+          match = true;
+          break;
+        }
+      }
+    }
+    if (!match) {
+      return false;
+    }
   }
   return true;
 }
@@ -117,6 +150,9 @@ void AnnotationOverlayPanel::DrawForStore(
         std::string(legacy_import_status.message()).c_str());
   }
 
+  DrawWorkflowPanelStrip("oracle.annotations");
+  DrawHoverDetailsToggle(&show_hover_details_, "##AnnotationHover");
+  ImGui::Separator();
   DrawFilters();
   ImGui::Separator();
   DrawList(store);
@@ -141,7 +177,7 @@ void AnnotationOverlayPanel::DrawFilters() {
   ImGui::InputInt(tr("Id##annot_filter_id"), &filter_id_, 1, 16,
                   ImGuiInputTextFlags_CharsHexadecimal);
   filter_id_ = std::max(filter_id_, -1);
-  if (ImGui::IsItemHovered())
+  if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_))
     ImGui::SetTooltip("%s", tr("Room, map or sheet id in hex. -1 shows all."));
   ImGui::SameLine();
   if (ImGui::SmallButton(tr("Any##annot_filter_any")))
@@ -153,6 +189,16 @@ void AnnotationOverlayPanel::DrawFilters() {
   ImGui::SetNextItemWidth(width);
   ImGui::Combo(tr("Priority##annot_filter_priority"), &filter_priority_,
                "All\0Note\0Bug\0Blocker\0");
+  ImGui::SetNextItemWidth(width * 2.2f);
+  ImGui::InputTextWithHint(
+      "##annot_search", tr("Filter note, target, reply..."), &search_filter_);
+  if (!search_filter_.empty()) {
+    ImGui::SameLine();
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearAnnotSearch",
+                                ImGui::GetFrameHeight())) {
+      search_filter_.clear();
+    }
+  }
 }
 
 void AnnotationOverlayPanel::DrawList(core::CanvasAnnotationStore* store) {
@@ -185,6 +231,7 @@ void AnnotationOverlayPanel::DrawList(core::CanvasAnnotationStore* store) {
           filter_id_ = -1;
           filter_status_ = 1;
           filter_priority_ = 0;
+          search_filter_.clear();
         };
       }
       gui::DrawEmptyState(empty);
@@ -230,7 +277,8 @@ void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
   if (ImGui::SmallButton(tr("Undo##annot_panel")))
     Report(store->Undo(), tr("Annotation change undone."));
   ImGui::EndDisabled();
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+      ShouldShowHoverDetails(show_hover_details_)) {
     ImGui::SetTooltip("%s", can_undo ? tr("Undo the last annotation change.")
                                      : tr("No annotation change to undo."));
   }
@@ -240,7 +288,8 @@ void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
   if (ImGui::SmallButton(tr("Redo##annot_panel")))
     Report(store->Redo(), tr("Annotation change redone."));
   ImGui::EndDisabled();
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+      ShouldShowHoverDetails(show_hover_details_)) {
     ImGui::SetTooltip("%s", can_redo ? tr("Redo the annotation change.")
                                      : tr("No annotation change to redo."));
   }
@@ -267,9 +316,16 @@ void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
   }
 
   ImGui::SameLine();
+  const std::string target_str =
+      core::AnnotationTargetToString(selected->target);
+  if (ImGui::SmallButton((std::string(ICON_MD_OPEN_IN_NEW " Open ") +
+                          target_str + "##annot_open_target")
+                             .c_str())) {
+    (void)DispatchProjectWorkflowTargetJump(target_str);
+  }
+  ImGui::SameLine();
   ImGui::TextDisabled(
-      "%s", absl::StrFormat("%s  %s  %s  %d %s  %s",
-                            core::AnnotationTargetToString(selected->target),
+      "%s", absl::StrFormat("%s  %s  %s  %d %s  %s", target_str,
                             core::AnnotationStatusName(selected->status),
                             selected->created_at,
                             static_cast<int>(selected->shapes.size()),
@@ -299,7 +355,8 @@ void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
       return;
   }
   ImGui::EndDisabled();
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !changed)
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !changed &&
+      ShouldShowHoverDetails(show_hover_details_))
     ImGui::SetTooltip("%s", tr("The note and priority are unchanged."));
 
   ImGui::SameLine();
@@ -333,9 +390,18 @@ void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
     if (!reply.link.empty()) {
       ImGui::PushID(&reply);
       gui::ColoredText(reply.link.c_str(), gui::GetInfoColor());
+      if (ResolveWorkflowTarget(reply.link).kind !=
+          WorkflowTargetKind::kUnknown) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Open##annot_reply_open"))) {
+          (void)DispatchProjectWorkflowTargetJump(reply.link);
+        }
+      }
       ImGui::SameLine();
-      if (ImGui::SmallButton(tr("Copy##annot_reply_link")))
+      if (gui::CenteredIconButton(ICON_MD_CONTENT_COPY "##CopyAnnotReplyLink",
+                                  ImGui::GetFrameHeight())) {
         ImGui::SetClipboardText(reply.link.c_str());
+      }
       ImGui::PopID();
     }
   }
@@ -349,7 +415,7 @@ void AnnotationOverlayPanel::DrawDetail(core::CanvasAnnotationStore* store) {
   const bool send = ImGui::Button(tr("Reply##annot_panel"));
   ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
-      reply_text_.empty()) {
+      reply_text_.empty() && ShouldShowHoverDetails(show_hover_details_)) {
     ImGui::SetTooltip("%s", tr("Type a reply first."));
   }
   if ((enter || send) && !reply_text_.empty()) {
@@ -399,7 +465,7 @@ void AnnotationOverlayPanel::DrawAddRoomNote(
   }
   ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
-      new_room_note_.empty()) {
+      new_room_note_.empty() && ShouldShowHoverDetails(show_hover_details_)) {
     ImGui::SetTooltip("%s", tr("Type the note first."));
   }
 }
