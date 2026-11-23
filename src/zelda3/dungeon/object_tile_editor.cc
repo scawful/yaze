@@ -257,6 +257,38 @@ void ObjectTileLayout::RevertAll() {
   }
 }
 
+absl::StatusOr<ObjectTileLayoutCopyResult>
+ObjectTileLayout::CopyArrangementFrom(const ObjectTileLayout& source) {
+  const bool same_shape =
+      source.bounds_width == bounds_width &&
+      source.bounds_height == bounds_height &&
+      source.cells.size() == cells.size() &&
+      std::all_of(cells.begin(), cells.end(), [&source](const Cell& cell) {
+        return source.FindCell(cell.rel_x, cell.rel_y) != nullptr;
+      });
+  if (!same_shape) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Object 0x%03X has a %dx%d layout with %d tiles; object 0x%03X is "
+        "%dx%d with %d tiles",
+        source.object_id, source.bounds_width, source.bounds_height,
+        static_cast<int>(source.cells.size()), object_id, bounds_width,
+        bounds_height, static_cast<int>(cells.size())));
+  }
+  ObjectTileLayoutCopyResult result;
+  for (auto& cell : cells) {
+    const Cell* from = source.FindCell(cell.rel_x, cell.rel_y);
+    const uint16_t word = gfx::TileInfoToWord(from->tile_info);
+    if (word == gfx::TileInfoToWord(cell.tile_info)) {
+      ++result.unchanged;
+      continue;
+    }
+    cell.tile_info = gfx::WordToTileInfo(word);
+    cell.modified = word != cell.original_word;
+    ++result.changed;
+  }
+  return result;
+}
+
 // =============================================================================
 // ObjectTileEditor
 // =============================================================================
@@ -402,6 +434,28 @@ absl::StatusOr<ObjectTileLayout> ObjectTileEditor::CaptureObjectLayout(
 
 bool ObjectTileEditor::IsEditableStandardObject(int16_t object_id) {
   return ShapeForObject(object_id).has_value();
+}
+
+bool ObjectTileEditor::HaveSameEditableShape(int16_t a, int16_t b) {
+  const auto shape_a = ShapeForObject(a);
+  const auto shape_b = ShapeForObject(b);
+  return shape_a && shape_b && shape_a->width == shape_b->width &&
+         shape_a->height == shape_b->height &&
+         shape_a->row_major == shape_b->row_major;
+}
+
+std::vector<int16_t> ObjectTileEditor::EditableObjectsWithSameShape(
+    int16_t object_id) {
+  std::vector<int16_t> ids;
+  if (!IsEditableStandardObject(object_id))
+    return ids;
+  // ShapeForObject only covers Subtype 1 (< 0x100) and Subtype 2
+  // (0x100-0x13F) IDs, so this bounded scan finds every member.
+  for (int16_t id = 0; id < 0x140; ++id) {
+    if (id != object_id && HaveSameEditableShape(object_id, id))
+      ids.push_back(id);
+  }
+  return ids;
 }
 
 absl::StatusOr<ObjectTileLayout> ObjectTileEditor::CaptureEditableObjectLayout(

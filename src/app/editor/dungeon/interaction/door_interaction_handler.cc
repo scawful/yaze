@@ -767,6 +767,72 @@ bool DoorInteractionHandler::UpdateDoor(size_t index, zelda3::DoorType type,
   return true;
 }
 
+DoorInteractionHandler::DoorTypeBulkResult DoorInteractionHandler::SetDoorsType(
+    const std::vector<size_t>& indices, zelda3::DoorType new_type) {
+  mutation_status_ = absl::OkStatus();
+  DoorTypeBulkResult result;
+  const auto raw_type = static_cast<uint8_t>(new_type);
+  if ((raw_type & 1) != 0 || raw_type > 0x66) {
+    result.status = absl::InvalidArgumentError(
+        absl::StrFormat("Door type 0x%02X is not a valid door type", raw_type));
+    mutation_status_ = result.status;
+    if (mutation_error_callback_)
+      mutation_error_callback_(mutation_status_);
+    return result;
+  }
+  if (!HasValidContext()) {
+    result.status = absl::FailedPreconditionError("No dungeon room is open");
+    return result;
+  }
+  auto* room = GetCurrentRoom();
+  if (!room) {
+    result.status = absl::FailedPreconditionError("No dungeon room is open");
+    return result;
+  }
+  auto candidate = room->GetDoors();
+  std::vector<bool> seen(candidate.size(), false);
+  for (const size_t index : indices) {
+    if (index >= candidate.size() || seen[index])
+      continue;
+    seen[index] = true;
+    auto& door = candidate[index];
+    if (door.type == new_type) {
+      ++result.unchanged;
+      continue;
+    }
+    door.type = new_type;
+    const auto [b1, b2] = door.EncodeBytes();
+    door.byte1 = b1;
+    door.byte2 = b2;
+    ++result.changed;
+  }
+  if (result.changed == 0)
+    return result;
+  if (!PreflightDoors(candidate)) {
+    result.status = mutation_status_;
+    result.changed = 0;
+    return result;
+  }
+  room = GetCurrentRoom();
+  ctx_->NotifyMutation(MutationDomain::kDoors);
+  room->GetDoors() = std::move(candidate);
+  room->MarkObjectStreamDirty();
+  ctx_->NotifyInvalidateCache(MutationDomain::kDoors);
+  ctx_->NotifyEntityChanged();
+  return result;
+}
+
+DoorInteractionHandler::DoorTypeBulkResult
+DoorInteractionHandler::SetAllDoorsType(zelda3::DoorType new_type) {
+  std::vector<size_t> indices;
+  if (const auto* room = GetCurrentRoom(); room && HasValidContext()) {
+    indices.resize(room->GetDoors().size());
+    for (size_t i = 0; i < indices.size(); ++i)
+      indices[i] = i;
+  }
+  return SetDoorsType(indices, new_type);
+}
+
 void DoorInteractionHandler::PlaceDoorAtSnappedPosition(int canvas_x,
                                                         int canvas_y) {
   mutation_status_ = absl::OkStatus();

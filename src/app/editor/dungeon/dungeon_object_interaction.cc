@@ -61,6 +61,12 @@ void DungeonObjectInteraction::HandleCanvasMouseInput() {
   const bool pointer_within_room =
       dungeon_coords::IsWithinBounds(canvas_mouse_x, canvas_mouse_y);
 
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape) && replace_armed_) {
+    replace_armed_ = false;
+    ReportBulkEdit("Replace cancelled", false);
+    return;
+  }
+
   // Handle Escape key to cancel any active placement mode
   if (ImGui::IsKeyPressed(ImGuiKey_Escape) &&
       entity_coordinator_.IsPlacementActive()) {
@@ -819,6 +825,98 @@ bool DungeonObjectInteraction::SetObjectId(size_t index, int16_t id) {
   entity_coordinator_.tile_handler().UpdateObjectsId(current_room_id_, {index},
                                                      id);
   return true;
+}
+
+std::string DungeonObjectInteraction::DescribeReplaceResult(
+    const TileObjectHandler::ReplaceIdResult& result, int16_t id) {
+  std::string message;
+  if (result.changed > 0) {
+    message = absl::StrFormat("Replaced %d object%s with $%03X",
+                              static_cast<int>(result.changed),
+                              result.changed == 1 ? "" : "s", id);
+  } else {
+    message = absl::StrFormat("No objects changed to $%03X", id);
+  }
+  if (result.unchanged > 0) {
+    absl::StrAppendFormat(&message, "; %d already $%03X",
+                          static_cast<int>(result.unchanged), id);
+  }
+  if (result.skipped_special > 0) {
+    absl::StrAppendFormat(&message, "; %d torch/block skipped",
+                          static_cast<int>(result.skipped_special));
+  }
+  return message;
+}
+
+std::string DungeonObjectInteraction::DescribeDoorTypeResult(
+    const DoorInteractionHandler::DoorTypeBulkResult& result,
+    zelda3::DoorType type) {
+  const std::string name(zelda3::GetDoorTypeName(type));
+  std::string message =
+      result.changed > 0 ? absl::StrFormat("Set %d door%s to %s",
+                                           static_cast<int>(result.changed),
+                                           result.changed == 1 ? "" : "s", name)
+                         : absl::StrFormat("No doors changed to %s", name);
+  if (result.unchanged > 0) {
+    absl::StrAppendFormat(&message, "; %d already %s",
+                          static_cast<int>(result.unchanged), name);
+  }
+  return message;
+}
+
+DoorInteractionHandler::DoorTypeBulkResult
+DungeonObjectInteraction::SetAllDoorsType(zelda3::DoorType type) {
+  auto result = entity_coordinator_.door_handler().SetAllDoorsType(type);
+  if (result.status.ok())
+    ReportBulkEdit(DescribeDoorTypeResult(result, type), result.changed > 0);
+  return result;
+}
+
+DoorInteractionHandler::DoorTypeBulkResult
+DungeonObjectInteraction::SetSelectedDoorsType(zelda3::DoorType type) {
+  std::vector<size_t> indices;
+  if (HasEntitySelection()) {
+    const auto entity = GetSelectedEntity();
+    if (entity.type == EntityType::Door)
+      indices.push_back(entity.index);
+  }
+  auto result = entity_coordinator_.door_handler().SetDoorsType(indices, type);
+  if (result.status.ok())
+    ReportBulkEdit(DescribeDoorTypeResult(result, type), result.changed > 0);
+  return result;
+}
+
+TileObjectHandler::ReplaceIdResult
+DungeonObjectInteraction::ReplaceSelectedObjectsId(int16_t id) {
+  replace_armed_ = false;
+  auto result = entity_coordinator_.tile_handler().ReplaceObjectsId(
+      current_room_id_, selection_.GetSelectedIndices(), id);
+  // Rejections already reach the user through the mutation error callback.
+  if (result.status.ok()) {
+    ReportBulkEdit(DescribeReplaceResult(result, id), result.changed > 0);
+  }
+  return result;
+}
+
+size_t DungeonObjectInteraction::SelectObjectsWithSameId(size_t anchor_index,
+                                                         bool same_layer_only) {
+  if (!rooms_ || current_room_id_ < 0 ||
+      current_room_id_ >= static_cast<int>(rooms_->size())) {
+    return 0;
+  }
+  const auto& objects = (*rooms_)[current_room_id_].GetTileObjects();
+  if (anchor_index >= objects.size()) {
+    return 0;
+  }
+  const auto& anchor = objects[anchor_index];
+  std::optional<zelda3::RoomObject::LayerType> layer;
+  if (same_layer_only) {
+    layer = anchor.layer_;
+  }
+  auto matches =
+      TileObjectHandler::FindObjectsWithId(objects, anchor.id_, layer);
+  SetSelectedObjects(matches);
+  return matches.size();
 }
 
 bool DungeonObjectInteraction::SetObjectSize(size_t index, uint8_t size) {

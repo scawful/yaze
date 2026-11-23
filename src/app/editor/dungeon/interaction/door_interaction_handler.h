@@ -120,6 +120,20 @@ class DoorInteractionHandler : public BaseEntityHandler {
   bool UpdateDoor(size_t index, zelda3::DoorType type,
                   zelda3::DoorDirection direction, uint8_t position);
 
+  struct DoorTypeBulkResult {
+    size_t changed = 0;
+    size_t unchanged = 0;
+    absl::Status status;
+  };
+  /// Set the type of every listed door in one mutation (one undo step).
+  /// Position and direction are kept. Duplicate and out-of-range indices are
+  /// ignored; doors that already have the type count as unchanged. Nothing is
+  /// committed when no door changes or the preflight rejects the candidate.
+  DoorTypeBulkResult SetDoorsType(const std::vector<size_t>& indices,
+                                  zelda3::DoorType new_type);
+  /// SetDoorsType over every door in the current room.
+  DoorTypeBulkResult SetAllDoorsType(zelda3::DoorType new_type);
+
   // Preflight is read-only and runs before history or room data changes.
   using DoorMutationPreflight =
       std::function<absl::Status(int, const std::vector<zelda3::Room::Door>&)>;

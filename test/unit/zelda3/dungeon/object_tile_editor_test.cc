@@ -509,6 +509,104 @@ TEST(ObjectTileLayoutTest, ModificationsAndRevert) {
   EXPECT_EQ(layout.cells[0].tile_info.id_, 0x100);
 }
 
+namespace {
+ObjectTileLayout MakeSquareLayout(int16_t object_id, int size,
+                                  uint16_t first_tile_id) {
+  ObjectTileLayout layout;
+  layout.object_id = object_id;
+  layout.bounds_width = size;
+  layout.bounds_height = size;
+  for (int y = 0; y < size; ++y) {
+    for (int x = 0; x < size; ++x) {
+      ObjectTileLayout::Cell cell;
+      cell.rel_x = x;
+      cell.rel_y = y;
+      cell.tile_info =
+          gfx::TileInfo(static_cast<uint16_t>(first_tile_id + y * size + x), 2,
+                        false, false, false);
+      cell.original_word = gfx::TileInfoToWord(cell.tile_info);
+      layout.cells.push_back(cell);
+    }
+  }
+  return layout;
+}
+}  // namespace
+
+TEST(ObjectTileLayoutTest, CopyArrangementFromSameShapeMarksOnlyChangedCells) {
+  auto target = MakeSquareLayout(0x11F, 2, 0x100);
+  auto source = MakeSquareLayout(0x120, 2, 0x200);
+  source.cells[3].tile_info = target.cells[3].tile_info;  // one shared word
+
+  const auto result_or = target.CopyArrangementFrom(source);
+  ASSERT_TRUE(result_or.ok()) << result_or.status();
+  EXPECT_EQ(result_or->changed, 3u);
+  EXPECT_EQ(result_or->unchanged, 1u);
+  for (size_t i = 0; i < target.cells.size(); ++i) {
+    EXPECT_EQ(gfx::TileInfoToWord(target.cells[i].tile_info),
+              gfx::TileInfoToWord(source.cells[i].tile_info));
+  }
+  EXPECT_TRUE(target.cells[0].modified);
+  EXPECT_FALSE(target.cells[3].modified);
+
+  // Revert restores the target's own tiles, so the copy rides Apply/Revert.
+  target.RevertAll();
+  EXPECT_FALSE(target.HasModifications());
+  EXPECT_EQ(target.cells[0].tile_info.id_, 0x100);
+}
+
+TEST(ObjectTileLayoutTest, CopyArrangementFromRejectsDifferentShape) {
+  auto target = MakeSquareLayout(0x11F, 2, 0x100);
+  const auto before = target.cells;
+  const auto source = MakeSquareLayout(0x100, 4, 0x200);
+
+  const auto result_or = target.CopyArrangementFrom(source);
+  EXPECT_TRUE(absl::IsInvalidArgument(result_or.status()));
+  EXPECT_FALSE(target.HasModifications());
+  for (size_t i = 0; i < target.cells.size(); ++i) {
+    EXPECT_EQ(target.cells[i].tile_info.id_, before[i].tile_info.id_);
+  }
+}
+
+TEST(ObjectTileEditorTest, EditableShapeClassesGroupMatchingSourceUnits) {
+  EXPECT_TRUE(ObjectTileEditor::HaveSameEditableShape(0x11F, 0x120));
+  EXPECT_TRUE(ObjectTileEditor::HaveSameEditableShape(0x01, 0x03));
+  EXPECT_TRUE(ObjectTileEditor::HaveSameEditableShape(0x100, 0x107));
+  EXPECT_FALSE(ObjectTileEditor::HaveSameEditableShape(0x01, 0x61));
+  EXPECT_FALSE(ObjectTileEditor::HaveSameEditableShape(0x11F, 0x100));
+  EXPECT_FALSE(ObjectTileEditor::HaveSameEditableShape(0x11F, 0x11E));
+
+  EXPECT_THAT(ObjectTileEditor::EditableObjectsWithSameShape(0x11F),
+              ::testing::ElementsAre(0x120));
+  EXPECT_THAT(ObjectTileEditor::EditableObjectsWithSameShape(0x01),
+              ::testing::ElementsAre(0x02, 0x03, 0x04));
+  EXPECT_EQ(ObjectTileEditor::EditableObjectsWithSameShape(0x100).size(), 7u);
+  EXPECT_TRUE(ObjectTileEditor::EditableObjectsWithSameShape(0x11E).empty());
+}
+
+TEST(ObjectTileEditorTest, CopiedLayoutBuildsWritePlanForTargetSource) {
+  ScopedCustomObjectsDisabled disable_custom_objects;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(MakeEditableObjectRomData()).ok());
+  Room room(/*room_id=*/0, &rom, /*game_data=*/nullptr);
+  gfx::PaletteGroup palette;
+  ObjectTileEditor editor(&rom);
+
+  auto target_or = editor.CaptureEditableObjectLayout(0x11F, room, palette);
+  ASSERT_TRUE(target_or.ok()) << target_or.status();
+  auto source_or = editor.CaptureEditableObjectLayout(0x120, room, palette);
+  ASSERT_TRUE(source_or.ok()) << source_or.status();
+
+  const auto result_or = target_or->CopyArrangementFrom(*source_or);
+  ASSERT_TRUE(result_or.ok()) << result_or.status();
+  ASSERT_GT(result_or->changed, 0u);
+
+  const auto original = rom.vector();
+  const auto plan_or = editor.BuildStandardWritePlan(*target_or);
+  ASSERT_TRUE(plan_or.ok()) << plan_or.status();
+  EXPECT_EQ(plan_or->writes().size(), result_or->changed);
+  EXPECT_EQ(rom.vector(), original);  // planning never mutates the ROM
+}
+
 TEST(ObjectTileEditorTest,
      GenericCaptureIsPreviewOnlyAndCannotAuthorizeStandardWrites) {
   ScopedCustomObjectsDisabled disable_custom_objects;

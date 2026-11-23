@@ -11,11 +11,13 @@
 #include "app/editor/dungeon/dungeon_selection_snapshot.h"
 #include "app/editor/dungeon/inspectors/dungeon_connection_editor.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
+#include "util/i18n/tr.h"
 #include "zelda3/dungeon/door_position.h"
 #include "zelda3/sprite/sprite.h"
 
@@ -206,6 +208,31 @@ void DrawDoor(DungeonCanvasViewer& viewer, size_t index,
   if (changed) {
     viewer.object_interaction().entity_coordinator().door_handler().UpdateDoor(
         index, door.type, door.direction, door.position);
+  }
+  {
+    // Bulk: give every door in the room this door's type (one undo step).
+    const auto& room_doors =
+        (*viewer.rooms())[viewer.current_room_id()].GetDoors();
+    if (index < room_doors.size() && room_doors.size() > 1) {
+      const auto type = room_doors[index].type;
+      gui::DisabledScope disabled(viewer.header_read_only() ||
+                                  !viewer.IsObjectInteractionEnabled());
+      const std::string label =
+          absl::StrFormat("%s %s##DoorTypeAll", ICON_MD_DONE_ALL,
+                          absl::StrFormat("Use this type for all %zu doors",
+                                          room_doors.size()));
+      if (ImGui::Button(label.c_str())) {
+        viewer.object_interaction().SetAllDoorsType(type);
+      }
+      gui::AutoRegisterLastItem("button", "DoorTypeAll");
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", viewer.header_read_only()
+                                    ? tr("This room is read-only.")
+                                    : tr("Set every door in this room "
+                                         "to this door's type. One "
+                                         "undo step."));
+      }
+    }
   }
 
   ImGui::Spacing();

@@ -1690,6 +1690,103 @@ TEST_F(TileObjectHandlerTest, UpdateObjectIdWithSameIdIsNoOp) {
   EXPECT_FALSE(rooms_[0].object_stream_dirty());
 }
 
+TEST_F(TileObjectHandlerTest, ReplaceObjectsIdChangesAllInOneMutation) {
+  AddTestObjects({CreateTestObject(1, 1, 0x00, 0x02),
+                  CreateTestObject(5, 5, 0x00, 0x03),
+                  CreateTestObject(9, 9, 0x00, 0x04)});
+  rooms_[0].ClearSaveDirtyState();
+  mutation_count_ = 0;
+
+  auto result = handler_.ReplaceObjectsId(0, {0, 1, 2}, 0x01);
+
+  ASSERT_TRUE(result.status.ok());
+  EXPECT_EQ(result.changed, 3u);
+  EXPECT_EQ(result.unchanged, 0u);
+  EXPECT_EQ(result.skipped_special, 0u);
+  EXPECT_EQ(mutation_count_, 1);
+  for (const auto& object : rooms_[0].GetTileObjects()) {
+    EXPECT_EQ(object.id_, 0x01);
+  }
+  EXPECT_TRUE(rooms_[0].object_stream_dirty());
+}
+
+TEST_F(TileObjectHandlerTest, ReplaceObjectsIdCountsUnchangedAndDuplicates) {
+  AddTestObjects(
+      {CreateTestObject(1, 1, 0x00, 0x01), CreateTestObject(5, 5, 0x00, 0x02)});
+  mutation_count_ = 0;
+
+  auto result = handler_.ReplaceObjectsId(0, {0, 1, 1, 0}, 0x01);
+
+  ASSERT_TRUE(result.status.ok());
+  EXPECT_EQ(result.changed, 1u);
+  EXPECT_EQ(result.unchanged, 1u);
+  EXPECT_EQ(mutation_count_, 1);
+}
+
+TEST_F(TileObjectHandlerTest, ReplaceObjectsIdAllUnchangedIsNoOp) {
+  AddTestObjects(
+      {CreateTestObject(1, 1, 0x00, 0x01), CreateTestObject(5, 5, 0x00, 0x01)});
+  rooms_[0].ClearSaveDirtyState();
+  mutation_count_ = 0;
+
+  auto result = handler_.ReplaceObjectsId(0, {0, 1}, 0x01);
+
+  ASSERT_TRUE(result.status.ok());
+  EXPECT_EQ(result.changed, 0u);
+  EXPECT_EQ(result.unchanged, 2u);
+  EXPECT_EQ(mutation_count_, 0);
+  EXPECT_FALSE(rooms_[0].object_stream_dirty());
+}
+
+TEST_F(TileObjectHandlerTest, ReplaceObjectsIdSkipsTorchInMixedSelection) {
+  AddTestObjects({CreateTestObject(1, 1, 0x00, 0x02)});
+  auto torch = CreateTestObject(10, 10, 0x00, 0x150);
+  torch.set_options(zelda3::ObjectOption::Torch);
+  rooms_[0].AddTileObject(torch);
+  mutation_count_ = 0;
+
+  auto result = handler_.ReplaceObjectsId(0, {0, 1}, 0x01);
+
+  ASSERT_TRUE(result.status.ok());
+  EXPECT_EQ(result.changed, 1u);
+  EXPECT_EQ(result.skipped_special, 1u);
+  EXPECT_EQ(mutation_count_, 1);
+  EXPECT_EQ(rooms_[0].GetTileObjects()[0].id_, 0x01);
+  EXPECT_EQ(rooms_[0].GetTileObjects()[1].id_, 0x150);
+}
+
+TEST_F(TileObjectHandlerTest, ReplaceObjectsIdRejectsPushableBlockTarget) {
+  AddTestObjects({CreateTestObject(1, 1, 0x00, 0x02)});
+  mutation_count_ = 0;
+
+  auto result = handler_.ReplaceObjectsId(0, {0}, 0xE00);
+
+  EXPECT_FALSE(result.status.ok());
+  EXPECT_EQ(result.changed, 0u);
+  EXPECT_EQ(mutation_count_, 0);
+  EXPECT_EQ(rooms_[0].GetTileObjects()[0].id_, 0x02);
+}
+
+TEST_F(TileObjectHandlerTest, FindObjectsWithIdFiltersByLayer) {
+  std::vector<zelda3::RoomObject> objects = {
+      CreateLayeredTestObject(0, 0, zelda3::RoomObject::LayerType::BG1, 0x00,
+                              0x01),
+      CreateLayeredTestObject(1, 1, zelda3::RoomObject::LayerType::BG2, 0x00,
+                              0x01),
+      CreateLayeredTestObject(2, 2, zelda3::RoomObject::LayerType::BG1, 0x00,
+                              0x02),
+      CreateLayeredTestObject(3, 3, zelda3::RoomObject::LayerType::BG1, 0x00,
+                              0x01),
+  };
+
+  EXPECT_EQ(TileObjectHandler::FindObjectsWithId(objects, 0x01),
+            (std::vector<size_t>{0, 1, 3}));
+  EXPECT_EQ(TileObjectHandler::FindObjectsWithId(
+                objects, 0x01, zelda3::RoomObject::LayerType::BG1),
+            (std::vector<size_t>{0, 3}));
+  EXPECT_TRUE(TileObjectHandler::FindObjectsWithId(objects, 0x99).empty());
+}
+
 TEST_F(TileObjectHandlerTest, UpdateObjectLayer) {
   AddTestObjects({CreateTestObject(5, 5, 0x00, 0x01)});
 

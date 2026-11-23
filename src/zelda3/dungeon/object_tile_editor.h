@@ -94,6 +94,14 @@ struct ObjectTileSourceImpact {
 };
 
 /**
+ * @brief Outcome of seeding one layout's tile words from another layout.
+ */
+struct ObjectTileLayoutCopyResult {
+  size_t changed = 0;    // Cells whose tile word now differs from before.
+  size_t unchanged = 0;  // Cells that already held the source word.
+};
+
+/**
  * @brief Editable tile8 layout captured from an object's draw trace
  *
  * Built by running an object draw in trace_only mode and normalizing
@@ -140,6 +148,14 @@ struct ObjectTileLayout {
 
   bool HasModifications() const;
   void RevertAll();
+
+  // Copy every tile word from `source` into the cell at the same relative
+  // position. The two layouts must have identical bounds and cell positions;
+  // otherwise nothing changes and InvalidArgument is returned. Cells whose
+  // word moves away from original_word are marked modified, so the normal
+  // Apply/Revert path writes or discards the copy.
+  absl::StatusOr<ObjectTileLayoutCopyResult> CopyArrangementFrom(
+      const ObjectTileLayout& source);
 };
 
 /**
@@ -224,6 +240,14 @@ class ObjectTileEditor {
                                                           int subtype);
 
   static bool IsEditableStandardObject(int16_t object_id);
+
+  // True when both objects are editable standard objects whose source unit
+  // has the same width, height and word order ("shape class").
+  static bool HaveSameEditableShape(int16_t a, int16_t b);
+
+  // Every editable standard object in `object_id`'s shape class, excluding
+  // `object_id` itself, in ascending ID order. Empty when not editable.
+  static std::vector<int16_t> EditableObjectsWithSameShape(int16_t object_id);
 
   // Render: draw layout to preview bitmap using room's gfx buffer
   absl::Status RenderLayoutToBitmap(const ObjectTileLayout& layout,

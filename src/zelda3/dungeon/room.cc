@@ -1117,6 +1117,30 @@ uint8_t Room::EffectiveBlockset() const {
 }
 
 int Room::ResolveDungeonPaletteId() const {
+  return ResolveDungeonPaletteIdFor(palette_);
+}
+
+std::optional<uint8_t> Room::WallKitPaletteSelector() const {
+  if (compiled_wall_profile_loaded_) {
+    if (compiled_wall_profile_ && compiled_wall_profile_->palette !=
+                                      DungeonWallKitMetadata::kNoOverride) {
+      return compiled_wall_profile_->palette;
+    }
+    return std::nullopt;
+  }
+  const auto compiled = ResolveActiveWallProfile();
+  if (compiled.ok() && compiled->has_value() &&
+      (*compiled)->palette != DungeonWallKitMetadata::kNoOverride) {
+    return (*compiled)->palette;
+  }
+  return std::nullopt;
+}
+
+bool Room::HasWallKitPaletteOverride() const {
+  return rom_ != nullptr && WallKitPaletteSelector().has_value();
+}
+
+int Room::ResolveDungeonPaletteIdFor(uint8_t header_palette) const {
   if (!game_data_ || !rom_)
     return 0;
   const auto& group = game_data_->palette_groups.dungeon_main;
@@ -1124,30 +1148,17 @@ int Room::ResolveDungeonPaletteId() const {
   if (num_palettes == 0)
     return 0;
 
-  std::optional<uint8_t> override_palette;
-  if (compiled_wall_profile_loaded_) {
-    if (compiled_wall_profile_ && compiled_wall_profile_->palette !=
-                                      DungeonWallKitMetadata::kNoOverride) {
-      override_palette = compiled_wall_profile_->palette;
-    }
-  } else {
-    const auto compiled = ResolveActiveWallProfile();
-    if (compiled.ok() && compiled->has_value() &&
-        (*compiled)->palette != DungeonWallKitMetadata::kNoOverride) {
-      override_palette = (*compiled)->palette;
-    }
-  }
-
-  int id = palette_;
+  const std::optional<uint8_t> override_palette = WallKitPaletteSelector();
+  int id = header_palette;
   if (override_palette.has_value()) {
     const auto word =
         rom_->ReadWord(kDungeonPalettePointerTable + *override_palette);
     if (word.ok()) {
       id = word.value() / kDungeonPaletteBytes;
     }
-  } else if (palette_ < game_data_->paletteset_ids.size() &&
-             !game_data_->paletteset_ids[palette_].empty()) {
-    const auto offset = game_data_->paletteset_ids[palette_][0];
+  } else if (header_palette < game_data_->paletteset_ids.size() &&
+             !game_data_->paletteset_ids[header_palette].empty()) {
+    const auto offset = game_data_->paletteset_ids[header_palette][0];
     const auto word = rom_->ReadWord(kDungeonPalettePointerTable + offset);
     if (word.ok()) {
       id = word.value() / kDungeonPaletteBytes;
@@ -1651,7 +1662,7 @@ void Room::RenderRoomGraphics() {
   if (dungeon_pal_group.empty())
     return;
 
-  const int palette_id = ResolveDungeonPaletteId();
+  const int palette_id = ResolveRenderPaletteId();
   auto bg1_palette = dungeon_pal_group[palette_id];
 
   object_bg1_buffer_.EnsureBitmapInitialized();

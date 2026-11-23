@@ -251,6 +251,23 @@ void DungeonWorkbenchContent::DrawSelectedObjectActions(
     if (action(ICON_MD_FLIP_TO_BACK " To back", "object_to_back")) {
       handler.SendToBack(room_id, indices);
     }
+    if (action(ICON_MD_SELECT_ALL " Select same ID", "select_same_id")) {
+      const bool same_layer = ImGui::GetIO().KeyShift;
+      const size_t n = interaction.SelectObjectsWithSameId(index, same_layer);
+      interaction.ReportBulkEdit(
+          absl::StrFormat("Selected %d object%s%s", static_cast<int>(n),
+                          n == 1 ? "" : "s",
+                          same_layer ? " on this layer" : ""),
+          false);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Select every object in this room with this "
+                                 "ID. Shift-click: this layer only."));
+    }
+    if (action(ICON_MD_FIND_REPLACE " Replace with...", "replace_object_id")) {
+      interaction.ArmReplaceSelection();
+      OpenObjectSelectorTool();
+    }
     ImGui::EndTable();
   }
 }
@@ -373,6 +390,30 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
         ImGui::SameLine();
         if (ImGui::SmallButton(tr("BG2 overlay / Lower (BG2)##BulkPlacement1")))
           tile_handler.UpdateObjectsLayer(room_id, selection_copy, 1);
+      }
+
+      ImGui::Spacing();
+      ImGui::TextDisabled(tr("Object ID (set all)"));
+      if (ImGui::SmallButton(ICON_MD_FIND_REPLACE " Replace with...##BulkId")) {
+        interaction.ArmReplaceSelection();
+        OpenObjectSelectorTool();
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "%s", tr("Pick an object in the selector; every selected object "
+                     "takes its ID in one undo step. Torches and blocks are "
+                     "skipped."));
+      }
+      if (const auto* brush = interaction.GetPlacementPreview()) {
+        ImGui::SameLine();
+        const int16_t brush_id = brush->id_;
+        if (ImGui::SmallButton(absl::StrFormat(ICON_MD_BRUSH
+                                               " Brush $%03X##BulkIdBrush",
+                                               brush_id)
+                                   .c_str())) {
+          (void)interaction.ReplaceSelectedObjectsId(brush_id);
+          interaction.CancelPlacement();
+        }
       }
 
       ImGui::Spacing();
