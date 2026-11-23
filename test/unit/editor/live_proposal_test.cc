@@ -1327,6 +1327,13 @@ TEST(LiveProposalV2Test, RawReofferCannotRebaseAConflictingTile) {
   EXPECT_EQ(
       ClassifyLiveProposalWith(*inbox.Selected(), editor.Hooks())->conflicts,
       1);
+  // Withdrawing a cell for one revision does not let a later packet
+  // present the user's correction as the original.
+  auto withdrawn = V2Packet();
+  withdrawn["cells"].erase(3);
+  ASSERT_TRUE(inbox.Offer(*Parse(withdrawn)).ok());
+  EXPECT_FALSE(inbox.Offer(*Parse(packet)).ok());
+  ASSERT_TRUE(inbox.Offer(*Parse(V2Packet())).ok());
   editor.tiles[{0x59, 20, 20}] = 1;  // user restores the expected tile
   EXPECT_EQ(
       ClassifyLiveProposalWith(*inbox.Selected(), editor.Hooks())->conflicts,

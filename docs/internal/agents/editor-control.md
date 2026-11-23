@@ -101,7 +101,7 @@ ghost over the real canvas (After / Before / Diff) while that panel is open.
   proposal's map is in the displayed world. Otherwise it selects that map,
   and says so, only when no map is pinned.
 - **Reject** and **Comment** change no tile; a comment keeps it pending.
-- Every decision appends to `feedback-<id>.json` beside the packet
+- Every decision appends to `feedback-<id>.json` beside the first offered packet
   (`yaze.overworld_live_proposal_feedback.v1`), so packets may share a folder.
   The feedback entry is written before Accept or Reject takes effect: if the
   file cannot be written (or exists but does not parse, or names another id,
@@ -110,7 +110,14 @@ ghost over the real canvas (After / Before / Diff) while that panel is open.
   `rejected`, `commented`, `undone`, `redone`, `adjusted`.
 - Undo of an accepted step returns the proposal to pending (ghost shown again,
   `undone` entry); Redo accepts it again (`redone`).
-- Re-offering the same `id` replaces it and resets it to pending.
+- For a revision, reuse the proposal ID and the builder's `--out-dir`. The
+  builder keeps each supplied `expected` tile. For a cell without one, it
+  records the live tile on first offer and reuses that original across revisions.
+  A cell still conflicts while the live tile differs from both original and proposed.
+- In the same editor session, unchanged groups keep their decisions, undo
+  tracking, comments and post-Accept adjustment records. New or revised groups
+  return to review. Group and cell order may change. Read `feedback_path` in
+  the offer response to follow the original comment history.
 - Accepted cells are unsaved edits like any brush stroke. They reach the ROM
   file on the person's Save, **or on the next autosave when autosave is on**.
   Offer, Reject and Comment never write the ROM.

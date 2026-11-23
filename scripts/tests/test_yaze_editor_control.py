@@ -191,6 +191,12 @@ class EditorControlClientTest(unittest.TestCase):
             revised = offer([9, 12, 20])
             self.assertEqual([c["expected"] for c in revised], [5, 6, 14])
             self.assertEqual([c["proposed"] for c in revised], [10, 12, 15])
+            withdrawn = cells.pop(0)
+            self.write_draft(directory, cells=cells)
+            self.assertEqual(len(offer([12, 20])), 2)
+            cells.insert(0, withdrawn)
+            self.write_draft(directory, cells=cells)
+            self.assertEqual(offer([9, 12, 20]), revised)
             cells[0]["expected"] = 9
             self.write_draft(directory, cells=cells)
             with self.assertRaisesRegex(ValueError, "changes the original"):

@@ -4,10 +4,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -411,6 +413,10 @@ class LiveProposalInbox {
   bool conflicts_only = false;
 
  private:
+  // First guard at each location across all revisions of an ID, including
+  // withdrawn cells. Session state, independent of any particular packet.
+  using OriginalTiles = std::map<std::tuple<int, int, int>, uint16_t>;
+  std::map<std::string, OriginalTiles> original_tiles_;
   std::vector<LiveProposal> proposals_;
   int selected_ = -1;
   std::optional<size_t> selected_cell_;

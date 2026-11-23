@@ -263,7 +263,7 @@ def draft_maps(draft):
 
 
 def prior_originals(path, proposal_id):
-    """Load the previous offer's guards, including cells omitted as no-ops."""
+    """Load the previous offer's guards, including previously omitted cells."""
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError(f"Expected a regular proposal packet: {path}")
     if not path.exists():
@@ -273,8 +273,8 @@ def prior_originals(path, proposal_id):
             packet.get("schema") not in (PROPOSAL_SCHEMA, PROPOSAL_SCHEMA_V2)):
         raise ValueError(f"Previous packet does not match proposal {proposal_id}")
     originals = {}
-    for field in ("cells", "unchanged_originals"):
-        cells = packet.get(field, [] if field == "unchanged_originals" else None)
+    for field in ("cells", "retained_originals"):
+        cells = packet.get(field, [] if field == "retained_originals" else None)
         if not isinstance(cells, list):
             raise ValueError(f"Invalid {field} in {path}")
         for cell in cells:
@@ -314,7 +314,8 @@ def proposal_packet(draft, reads, originals=None):
             live[(read.get("map_id"), cell["x"], cell["y"])] = cell["tile16"]
     v2 = draft.get("_v2", False)
     originals = {} if originals is None else originals
-    cells, unchanged, unchanged_originals = [], [], []
+    retained = dict(originals)
+    cells, unchanged = [], []
     for cell in draft["cells"]:
         map_id = cell.get("map_id", draft.get("map_id"))
         key = (map_id, cell["x"], cell["y"])
@@ -324,11 +325,11 @@ def proposal_packet(draft, reads, originals=None):
         if key in originals and original != originals[key]:
             raise ValueError(f"Revision changes the original tile at {key}")
         if original == cell["proposed"]:
-            unchanged_originals.append({"map_id": map_id, "x": key[1], "y": key[2],
-                                        "expected": original})
+            retained[key] = original
             unchanged.append({"map_id": map_id, "x": key[1], "y": key[2]} if v2
                              else {"x": key[1], "y": key[2]})
             continue
+        retained.pop(key, None)
         entry = {"x": key[1], "y": key[2], "expected": original,
                  "proposed": cell["proposed"]}
         if v2:
@@ -345,8 +346,12 @@ def proposal_packet(draft, reads, originals=None):
         packet["groups"] = [{key: group[key] for key in ("id", "label", "color", "why")
                              if key in group} for group in draft["groups"]]
     packet["cells"] = cells
-    if unchanged_originals:
-        packet["unchanged_originals"] = unchanged_originals
+    if retained:
+        # No-op and withdrawn cells are never offered to the editor. If they
+        # return in a later draft, the original guard still belongs to this ID.
+        packet["retained_originals"] = [
+            {"map_id": m, "x": x, "y": y, "expected": value}
+            for (m, x, y), value in sorted(retained.items())]
     if v2 and draft.get("notes"):
         packet["notes"] = [{key: note[key] for key in
                             ("group", "map_id", "type", "points", "label")

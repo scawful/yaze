@@ -8,7 +8,6 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
-#include <map>
 #include <random>
 #include <system_error>
 #include <tuple>
@@ -1427,12 +1426,12 @@ auto GroupNotes(const LiveProposal& proposal, int group) {
   return notes;
 }
 
-absl::Status CheckOriginalTiles(const LiveProposal& previous,
-                                const LiveProposal& revision) {
-  std::map<std::tuple<int, int, int>, uint16_t> originals;
-  for (const auto& cell : previous.cells)
-    originals.emplace(std::tuple{cell.map_id, cell.x, cell.y}, cell.expected);
-  for (const auto& cell : revision.cells) {
+}  // namespace
+
+absl::StatusOr<int> LiveProposalInbox::Offer(LiveProposal proposal) {
+  LiveProposal* previous = Find(proposal.id);
+  auto& originals = original_tiles_[proposal.id];
+  for (const auto& cell : proposal.cells) {
     const auto it = originals.find({cell.map_id, cell.x, cell.y});
     if (it != originals.end() && it->second != cell.expected) {
       return absl::FailedPreconditionError(absl::StrFormat(
@@ -1441,17 +1440,9 @@ absl::Status CheckOriginalTiles(const LiveProposal& previous,
           cell.map_id, cell.x, cell.y, it->second));
     }
   }
-  return absl::OkStatus();
-}
 
-}  // namespace
-
-absl::StatusOr<int> LiveProposalInbox::Offer(LiveProposal proposal) {
-  LiveProposal* previous = Find(proposal.id);
-  if (previous) {
-    if (auto status = CheckOriginalTiles(*previous, proposal); !status.ok())
-      return status;
-  }
+  for (const auto& cell : proposal.cells)
+    originals.emplace(std::tuple{cell.map_id, cell.x, cell.y}, cell.expected);
 
   selected_cell_.reset();
   selected_group_ = 0;
@@ -1508,6 +1499,7 @@ absl::StatusOr<int> LiveProposalInbox::Offer(LiveProposal proposal) {
 }
 
 void LiveProposalInbox::Clear() {
+  original_tiles_.clear();
   proposals_.clear();
   selected_ = -1;
   selected_cell_.reset();
