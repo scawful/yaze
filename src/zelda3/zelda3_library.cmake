@@ -12,6 +12,7 @@ set(
   zelda3/dungeon/custom_object.cc
   zelda3/dungeon/dungeon_room_diagnostics.cc
   zelda3/dungeon/dungeon_tile_patterns.cc
+  zelda3/dungeon/dungeon_wall_kit_gallery.cc
   zelda3/dungeon/dungeon_wall_kit_metadata.cc
   zelda3/dungeon/dungeon_wall_profile.cc
   zelda3/dungeon/dimension_service.cc

@@ -262,6 +262,10 @@ class ObjectDrawer {
     compiled_profile_loaded_ = false;
   }
 
+  // Preview only: draw object tiles from the ROM, skipping the project's
+  // dungeon_tile_patterns source overlay for this drawer.
+  void SetIgnoreTilePatterns(bool ignore) { ignore_tile_patterns_ = ignore; }
+
  protected:
   // Draw routine function type
   using DrawRoutine = std::function<void(
@@ -353,6 +357,7 @@ class ObjectDrawer {
   TraceContext trace_context_{};
   std::vector<TileTrace>* trace_collector_ = nullptr;
   bool trace_only_ = false;
+  bool ignore_tile_patterns_ = false;
 
   // Optional job-owned snapshot; caller keeps it alive through drawing.
   const CustomObjectRenderSnapshot* custom_objects_ = nullptr;

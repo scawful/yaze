@@ -1220,6 +1220,34 @@ class Room {
     return graphics_sheet_overrides_;
   }
 
+  /// BGR555 colours to draw instead of the room's dungeon palette, keyed by
+  /// CGRAM index (row * 16 + column). Only background rows 2-7, columns 1-15
+  /// apply. A preview never writes the ROM or GameData palettes. Marks
+  /// graphics dirty so the next RenderRoomGraphics() uses them.
+  void SetBackgroundPaletteOverrides(std::map<uint8_t, uint16_t> overrides) {
+    background_palette_overrides_ = std::move(overrides);
+    MarkGraphicsDirty();
+  }
+  const std::map<uint8_t, uint16_t>& background_palette_overrides() const {
+    return background_palette_overrides_;
+  }
+  /// Preview only: render this room's objects without the project's
+  /// dungeon_tile_patterns overlay. Never changes the ROM or the overlay file.
+  void SetIgnoreTilePatternsPreview(bool ignore) {
+    if (ignore_tile_patterns_preview_ == ignore) {
+      return;
+    }
+    ignore_tile_patterns_preview_ = ignore;
+    MarkObjectsDirty();
+  }
+  bool ignore_tile_patterns_preview() const {
+    return ignore_tile_patterns_preview_;
+  }
+  /// Applies `overrides` to a 90-colour dungeon main palette (rows 2-7).
+  static void ApplyBackgroundPaletteOverrides(
+      const std::map<uint8_t, uint16_t>& overrides,
+      gfx::SnesPalette* dungeon_palette);
+
   /// True when a sheet this room copied from GameData's sheet store has a
   /// newer store revision than the copy (an unsaved graphics edit).
   /// PrepareForRender() rebuilds the room then. Override sheets are not
@@ -1308,6 +1336,8 @@ class Room {
 
   std::array<uint8_t, 0x10000> current_gfx16_;
   std::map<uint16_t, std::vector<uint8_t>> graphics_sheet_overrides_;
+  std::map<uint8_t, uint16_t> background_palette_overrides_;
+  bool ignore_tile_patterns_preview_ = false;
   // Sheet id and store revision of each store sheet in current_gfx16_.
   std::vector<std::pair<uint16_t, uint64_t>> source_sheet_revisions_;
   uint64_t graphics_revision_ = 0;

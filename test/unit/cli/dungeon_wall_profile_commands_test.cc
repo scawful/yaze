@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "cli/handlers/game/dungeon_render_commands.h"
 #include "cli/service/command_registry.h"
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
@@ -325,6 +326,30 @@ TEST_F(DungeonWallProfileCommandsTest,
                      "--legacy-source=" + legacy_.string(),
                      "--ignore-legacy-tile-patterns", "--mock-rom"},
                     nullptr, &out)));
+  }
+}
+
+TEST(DungeonRenderTryWallKitTest, ValidatesKitIdAndReceiptConflict) {
+  handlers::DungeonRenderCommandHandler handler;
+  EXPECT_NE(handler.GetUsage().find("--try-wall-kit=<asset id>"),
+            std::string::npos);
+  {
+    resources::ArgumentParser parser(
+        std::vector<std::string>{"--room=0x98", "--output=out.png",
+                                 "--try-wall-kit=shrine_power_redrock"});
+    EXPECT_TRUE(handler.ValidateArgs(parser).ok());
+  }
+  for (const std::vector<std::string>& invalid_args : {
+           std::vector<std::string>{"--room=0x98", "--output=out.png",
+                                    "--try-wall-kit"},
+           std::vector<std::string>{"--room=0x98", "--output=out.png",
+                                    "--try-wall-kit=../escape"},
+           std::vector<std::string>{"--room=0x98", "--output=out.png",
+                                    "--try-wall-kit=redrock",
+                                    "--compiled-build-receipt=b.json"},
+       }) {
+    resources::ArgumentParser parser(invalid_args);
+    EXPECT_FALSE(handler.ValidateArgs(parser).ok());
   }
 }
 

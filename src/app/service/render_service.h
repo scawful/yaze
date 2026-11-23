@@ -13,6 +13,7 @@
 #include "absl/strings/string_view.h"
 #include "app/gfx/core/bitmap.h"
 #include "rom/rom.h"
+#include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/game_data.h"
@@ -108,6 +109,11 @@ struct RenderRequest {
   std::optional<uint8_t> animated_sheet;
   // Animated tile frame index [0, 2] matching the 3-frame hardware cycle.
   int animated_frame = 0;
+  // Render-only wall-kit try-on: these pages replace the room's wall sheets
+  // and palette rows (zelda3::BuildWallKitRoomPreview). Preview only.
+  std::vector<zelda3::WallKitPageSheet> wall_kit_pages;
+  // Wall words for the try-on. Empty keeps the room's own words.
+  std::map<uint16_t, std::vector<uint16_t>> wall_kit_class_words;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,
@@ -133,6 +139,8 @@ struct RenderResult {
   bool legacy_tile_patterns_ignored = false;
   // Objects in project-defined slots drawn without project data.
   int project_objects_without_data = 0;
+  // Wall-kit try-on: which sheets and palette rows the kit replaced.
+  std::vector<std::string> wall_kit_notes;
 };
 
 // Metadata about a dungeon room — no rendering required.

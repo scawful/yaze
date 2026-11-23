@@ -325,6 +325,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/hack_manifest_test.cc
     unit/core/compiled_build_receipt_test.cc
     unit/core/custom_gfx_manifest_test.cc
+    unit/core/custom_gfx_wall_kit_test.cc
     unit/core/trade_chain_manifest_test.cc
     unit/core/gfx_sheet_policy_adapter_test.cc
     unit/core/gfx_sheet_source_test.cc
@@ -763,6 +764,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/room_object_encoding_test.cc
     unit/zelda3/custom_object_test.cc
     unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
+    unit/zelda3/dungeon/dungeon_wall_kit_gallery_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
     unit/zelda3/dungeon/dungeon_tile_patterns_test.cc
@@ -1004,9 +1006,21 @@ if(YAZE_BUILD_TESTS)
   yaze_add_focused_test_target(yaze_test_focus_wall_profile
     unit/editor/dungeon_wall_kit_studio_panel_test.cc
     unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
+    unit/zelda3/dungeon/dungeon_wall_kit_gallery_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
+    unit/core/custom_gfx_wall_kit_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
     unit/cli/dungeon_wall_profile_commands_test.cc)
+
+  # Room graphics, palette overrides, tile-pattern overlay and object drawing.
+  yaze_add_focused_test_target(yaze_test_focus_room_render
+    unit/zelda3/dungeon/room_graphics_palette_test.cc
+    unit/zelda3/dungeon/room_graphics_sheet_override_test.cc
+    unit/zelda3/dungeon/dungeon_tile_patterns_test.cc
+    unit/zelda3/dungeon/object_drawer_registry_replay_test.cc
+    unit/zelda3/dungeon/object_drawing_comprehensive_test.cc
+    unit/zelda3/dungeon/custom_object_room_render_test.cc
+    unit/dungeon_object_drawer_test.cc)
 
   yaze_add_focused_test_target(yaze_test_focus_graphics_art
     unit/editor/catalog_tile_transfer_test.cc

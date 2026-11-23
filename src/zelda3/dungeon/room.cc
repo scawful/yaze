@@ -1324,6 +1324,25 @@ void Room::PrepareForRender(std::optional<uint8_t> entrance_blockset) {
   }
 }
 
+void Room::ApplyBackgroundPaletteOverrides(
+    const std::map<uint8_t, uint16_t>& overrides,
+    gfx::SnesPalette* dungeon_palette) {
+  if (dungeon_palette == nullptr) {
+    return;
+  }
+  for (const auto& [cgram_index, bgr555] : overrides) {
+    const int row = cgram_index / 16;
+    const int col = cgram_index % 16;
+    if (row < 2 || row > 7 || col == 0) {
+      continue;
+    }
+    const size_t index = static_cast<size_t>((row - 2) * 15 + (col - 1));
+    if (index < dungeon_palette->size()) {
+      (*dungeon_palette)[index] = gfx::SnesColor(bgr555);
+    }
+  }
+}
+
 int Room::BackgroundPaletteOffset(int block) const {
   // USDASM grounding (bank_00.asm LoadBackgroundGraphics):
   // The engine expands 3BPP graphics to 4BPP in two modes:
@@ -1653,6 +1672,7 @@ void Room::RenderRoomGraphics() {
 
   const int palette_id = ResolveDungeonPaletteId();
   auto bg1_palette = dungeon_pal_group[palette_id];
+  ApplyBackgroundPaletteOverrides(background_palette_overrides_, &bg1_palette);
 
   object_bg1_buffer_.EnsureBitmapInitialized();
   object_bg2_buffer_.EnsureBitmapInitialized();
@@ -1935,6 +1955,7 @@ void Room::RenderObjectsToBackground() {
     drawer.SetCompiledWallProfileOverride(std::move(wall_override));
   }
   drawer.SetRoomFloorGraphics(floor1_graphics_, floor2_graphics_);
+  drawer.SetIgnoreTilePatterns(ignore_tile_patterns_preview_);
   drawer.SetRoomTag2(static_cast<int>(tag2_));
   drawer.SetBG1RevealMaskSource(gfx::BG1RevealMaskSource::kBG2Objects);
   // NOTE: Routines marked draws_to_both_bgs explicitly write both tilemaps.

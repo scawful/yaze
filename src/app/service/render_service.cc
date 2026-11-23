@@ -178,8 +178,7 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   }
   if (req.animated_frame < 0 || req.animated_frame >= 3) {
     return absl::InvalidArgumentError(absl::StrFormat(
-        "Invalid animated_frame %d (expected 0, 1, or 2)",
-        req.animated_frame));
+        "Invalid animated_frame %d (expected 0, 1, or 2)", req.animated_frame));
   }
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
@@ -286,6 +285,34 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   // Load graphics sheets and render tiles to BackgroundBuffers (CPU only).
   room.LoadRoomGraphics();
   RETURN_IF_ERROR(room.compiled_wall_profile_status());
+  std::vector<std::string> wall_kit_notes;
+  if (!req.wall_kit_pages.empty()) {
+    // Same mapping as the dungeon editor's "Try on this room": the loaded
+    // blocks say which sheet each kit page replaces.
+    const auto blocks = room.blocks();
+    zelda3::WallKitRoomPreview kit = zelda3::BuildWallKitRoomPreview(
+        req.wall_kit_pages,
+        std::span<const uint8_t>(blocks.data(), blocks.size()),
+        [&room](int slot) { return room.BackgroundPaletteOffset(slot); });
+    auto sheets = req.sheet_overrides;
+    for (auto& [sheet, pixels] : kit.sheet_overrides) {
+      sheets[sheet] = std::move(pixels);
+    }
+    room.SetGraphicsSheetOverrides(std::move(sheets));
+    room.SetBackgroundPaletteOverrides(std::move(kit.palette_overrides));
+    if (!req.wall_kit_class_words.empty()) {
+      zelda3::CompiledWallProfile profile;
+      if (const auto& active = room.compiled_wall_profile();
+          active.has_value()) {
+        profile = *active;
+      }
+      profile.class_words = req.wall_kit_class_words;
+      room.SetCustomWallProfilePreview(std::move(profile));
+    }
+    wall_kit_notes = std::move(kit.notes);
+    room.LoadRoomGraphics();
+    RETURN_IF_ERROR(room.compiled_wall_profile_status());
+  }
   room.RenderRoomGraphics();
 
   // Composite all layers to a single Bitmap (CPU, SDL surface with palette).
@@ -338,6 +365,7 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   result.legacy_tile_patterns_active =
       had_legacy_tile_patterns && !req.ignore_legacy_tile_patterns;
   result.legacy_tile_patterns_ignored = req.ignore_legacy_tile_patterns;
+  result.wall_kit_notes = std::move(wall_kit_notes);
   const auto blocks = room.blocks();
   std::copy_n(blocks.begin(), result.graphics_sheets.size(),
               result.graphics_sheets.begin());
