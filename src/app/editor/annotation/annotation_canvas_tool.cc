@@ -81,9 +81,9 @@ void DrawShape(const AnnotationCanvasFrame& frame,
                                            (color & 0x00FFFFFF) | 0x33000000);
     }
     frame.draw_list->AddPolyline(screen.data(), static_cast<int>(screen.size()),
-                                 shadow, ImDrawFlags_None, thickness + 2.0f);
+                                 shadow, thickness + 2.0f, ImDrawFlags_None);
     frame.draw_list->AddPolyline(screen.data(), static_cast<int>(screen.size()),
-                                 color, ImDrawFlags_None, thickness);
+                                 color, thickness, ImDrawFlags_None);
     first = false;
   }
 }

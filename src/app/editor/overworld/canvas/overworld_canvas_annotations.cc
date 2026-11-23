@@ -127,7 +127,7 @@ bool OverworldCanvasRenderer::DrawAnnotationLayer(
     canvas_rt.draw_list->PushClipRect(frame.clip_min, frame.clip_max, true);
     canvas_rt.draw_list->AddRect(frame.origin, max,
                                  ImGui::GetColorU32(gui::GetAccentColor()),
-                                 0.0f, 0, 2.0f);
+                                 0.0f, 2.0f, ImDrawFlags_None);
     canvas_rt.draw_list->PopClipRect();
   }
   return annotation_tool_.DrawCanvas(frame, /*interactive=*/true);
