@@ -424,7 +424,7 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
     ImGui::SetNextWindowClass(&window_class);
     if (native_placement->dock_id.has_value()) {
       ImGui::SetNextWindowDockID(*native_placement->dock_id, ImGuiCond_Always);
-      if (*native_placement->dock_id == 0) {
+      if (*native_placement->dock_id == 0 && !native_placement->frame) {
         const auto* main = ImGui::GetMainViewport();
         const float offset = 36.0f + 70.0f * native_placement->cascade_slot;
         // An editor canvas without a size preference needs a useful viewport
@@ -437,6 +437,11 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
                                 ImGuiCond_Always);
         ImGui::SetNextWindowSize(size, ImGuiCond_Always);
       }
+    }
+    if (native_placement->frame) {
+      const auto& [x, y, width, height] = *native_placement->frame;
+      ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
     }
   }
 

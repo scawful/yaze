@@ -939,6 +939,7 @@ void RightDrawerManager::Draw() {
   // Position panel: slides from right edge. At animation=1.0, fully visible.
   // At animation=0.0, fully off-screen to the right.
   float panel_x = viewport->WorkPos.x + viewport_width - animated_width;
+  ImGui::SetNextWindowViewport(viewport->ID);
   ImGui::SetNextWindowPos(ImVec2(panel_x, viewport->WorkPos.y + top_inset));
   ImGui::SetNextWindowSize(ImVec2(full_width, viewport_height));
 

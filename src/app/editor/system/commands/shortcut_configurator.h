@@ -39,6 +39,10 @@ struct ShortcutDependencies {
   UserSettings* user_settings = nullptr;
 };
 
+// Editor behind the focused workspace panel, or the selected editor for
+// commands invoked outside an editor panel. File actions use the session.
+Editor* ResolveEditorForEditCommand(EditorManager* manager);
+
 void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
                               ShortcutManager* shortcut_manager);
 

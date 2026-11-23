@@ -373,6 +373,31 @@ void EditorManager::DrawInterface() {
   UpdateSystemUIs();
   RunEmulator();
 
+  const bool prefer_dashboard_only =
+      dashboard_mode_override_ == StartupVisibility::kShow &&
+      startup_editor_hint_.empty() && startup_panel_hints_.empty();
+  std::string sidebar_category = window_manager_.GetActiveCategory();
+  if (!prefer_dashboard_only && sidebar_category.empty()) {
+    sidebar_category = GetPreferredStartupCategory(
+        "", EditorRegistry::GetAllEditorCategories());
+    if (!sidebar_category.empty()) {
+      window_manager_.SetActiveCategory(sidebar_category, /*notify=*/false);
+      SyncEditorContextForCategory(sidebar_category);
+      auto it =
+          user_settings_.prefs().panel_visibility_state.find(sidebar_category);
+      if (it != user_settings_.prefs().panel_visibility_state.end()) {
+        window_manager_.RestoreVisibilityState(
+            window_manager_.GetActiveSessionId(), it->second);
+      }
+    }
+  }
+
+  // Draw right panel
+  if (right_drawer_manager_) {
+    right_drawer_manager_->SetRom(GetCurrentRom());
+    right_drawer_manager_->Draw();
+  }
+
   // Draw sidebar
   if (ui_coordinator_ && ui_coordinator_->IsPanelSidebarVisible()) {
     auto all_categories = EditorRegistry::GetAllEditorCategories();
@@ -404,25 +429,6 @@ void EditorManager::DrawInterface() {
       }
     }
 
-    const bool prefer_dashboard_only =
-        dashboard_mode_override_ == StartupVisibility::kShow &&
-        startup_editor_hint_.empty() && startup_panel_hints_.empty();
-    std::string sidebar_category = window_manager_.GetActiveCategory();
-    if (!prefer_dashboard_only && sidebar_category.empty() &&
-        !all_categories.empty()) {
-      sidebar_category = GetPreferredStartupCategory("", all_categories);
-      if (!sidebar_category.empty()) {
-        window_manager_.SetActiveCategory(sidebar_category, /*notify=*/false);
-        SyncEditorContextForCategory(sidebar_category);
-        auto it = user_settings_.prefs().panel_visibility_state.find(
-            sidebar_category);
-        if (it != user_settings_.prefs().panel_visibility_state.end()) {
-          window_manager_.RestoreVisibilityState(
-              window_manager_.GetActiveSessionId(), it->second);
-        }
-      }
-    }
-
     auto has_rom_callback = [this]() -> bool {
       auto* rom = GetCurrentRom();
       return rom && rom->is_loaded();
@@ -447,12 +453,6 @@ void EditorManager::DrawInterface() {
                             has_rom_callback, is_rom_dirty_callback,
                             pending_dungeon_rooms_callback);
     }
-  }
-
-  // Draw right panel
-  if (right_drawer_manager_) {
-    right_drawer_manager_->SetRom(GetCurrentRom());
-    right_drawer_manager_->Draw();
   }
 
   // Update and draw status bar

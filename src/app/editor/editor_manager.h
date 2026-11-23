@@ -3,6 +3,7 @@
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -622,9 +623,10 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
     bool visible = false;
     bool detached = false;
   };
-  absl::Status OpenProjectView(const std::string& kind, int id,
-                               ProjectViewPlacement placement, bool focus,
-                               bool restore = false);
+  absl::Status OpenProjectView(
+      const std::string& kind, int id, ProjectViewPlacement placement,
+      bool focus, bool restore = false,
+      std::optional<std::array<float, 4>> frame = std::nullopt);
   std::vector<ProjectView> GetProjectViews();
   void RestoreProjectViews();
   // The descriptor is part of the key so a replacement project in an

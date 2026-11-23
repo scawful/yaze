@@ -1057,9 +1057,10 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
     if (auto view = session_state_.project_views.find(prefixed_panel_id);
         view != session_state_.project_views.end()) {
       native_placement.emplace(gui::PanelWindow::NativePlacement{
-          view->second.pending_dock, view->second.focus,
-          view->second.cascade_slot});
-      view->second.pending_dock.reset();
+          .dock_id = std::exchange(view->second.pending_dock, std::nullopt),
+          .frame = std::exchange(view->second.pending_frame, std::nullopt),
+          .focus = view->second.focus,
+          .cascade_slot = view->second.cascade_slot});
       view->second.focus = false;
     }
     if (window.Begin(visibility_flag,
@@ -1153,14 +1154,17 @@ bool WorkspaceWindowManager::OpenWindowFloating(
 
 bool WorkspaceWindowManager::OpenProjectViewWindow(
     size_t session_id, const std::string& panel_id,
-    std::optional<uint32_t> dock_id, bool focus, int cascade_slot) {
+    std::optional<uint32_t> dock_id, bool focus, int cascade_slot,
+    std::optional<std::array<float, 4>> frame) {
   if (!OpenWindowImpl(session_id, panel_id)) {
     return false;
   }
   const auto key = GetPrefixedWindowId(session_id, panel_id);
   auto& view = session_state_.project_views[key];
-  view = {
-      .pending_dock = dock_id, .focus = focus, .cascade_slot = cascade_slot};
+  view = {.pending_dock = dock_id,
+          .pending_frame = frame,
+          .focus = focus,
+          .cascade_slot = cascade_slot};
   return true;
 }
 

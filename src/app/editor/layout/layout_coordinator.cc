@@ -76,7 +76,9 @@ LayoutCoordinator::GetWorkspaceChromeBudget() const {
       window_manager_->IsSidebarVisible();
   if (show_left_chrome) {
     activity_width = WorkspaceWindowManager::GetSidebarWidth();
-    if (window_manager_->IsSidebarExpanded()) {
+    if (window_manager_->IsSidebarExpanded() &&
+        window_manager_->GetActiveCategory() !=
+            WorkspaceWindowManager::kDashboardCategory) {
       left_panel_width =
           window_manager_->GetActiveSidePanelWidth(viewport_width);
     }

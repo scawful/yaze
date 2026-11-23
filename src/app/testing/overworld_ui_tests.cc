@@ -4979,6 +4979,7 @@ static void RegisterNativeWorkspaceRoomTest(ImGuiTestEngine* engine) {
     using nlohmann::json;
     const fs::path output(std::getenv("YAZE_GUI_NATIVE_WORKSPACE_ROOM"));
     IM_CHECK(output.is_absolute() && fs::is_directory(output));
+    const bool layout_pass = fs::is_regular_file(output / "layout-pass");
     auto wait_for = [&](const char* trigger) {
       const auto limit =
           std::chrono::steady_clock::now() + std::chrono::seconds(150);
@@ -5024,7 +5025,7 @@ static void RegisterNativeWorkspaceRoomTest(ImGuiTestEngine* engine) {
         manager->GetCurrentSessionId(), "dungeon.workbench");
     const auto* window = ImGui::FindWindowByName(name.c_str());
     IM_CHECK(window && window->Viewport &&
-             window->Viewport != ImGui::GetMainViewport());
+             ((window->Viewport == ImGui::GetMainViewport()) == layout_pass));
 
     auto& room = dungeon->rooms()[kRoom];
     const int previous = room.floor1();
@@ -5040,6 +5041,84 @@ static void RegisterNativeWorkspaceRoomTest(ImGuiTestEngine* engine) {
                                        {"original_floor", previous},
                                        {"edited_floor", edited},
                                        {"pending_room_edit", true}}));
+    if (layout_pass) {
+      auto* manager_windows = manager->GetWindowManager();
+      auto* drawer = manager->right_drawer_manager();
+      IM_CHECK(drawer && manager_windows);
+      IM_CHECK(manager->GetCurrentEditor()->type() == EditorType::kOverworld);
+      ctx->SetRef(name.c_str());
+      ctx->WindowFocus("");
+      ctx->Yield(2);
+      IM_CHECK(ImGui::GetCurrentContext()->NavWindow &&
+               ImGui::GetCurrentContext()->NavWindow->RootWindow == window);
+      ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+      ctx->Yield(2);
+      IM_CHECK(room.floor1() == previous);
+      ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z);
+      ctx->Yield(2);
+      IM_CHECK(room.floor1() == edited);
+      {
+        std::ofstream trigger(output / "native-menu-undo.trigger");
+        IM_CHECK(trigger.good());
+      }
+      IM_CHECK(wait_for("native-menu-undo.result"));
+      ctx->Yield(3);
+      IM_CHECK(room.floor1() == previous && rom->vector() == rom_before);
+      IM_CHECK(manager->GetCurrentEditor()->type() == EditorType::kOverworld);
+      IM_CHECK(record("focused-edit.json", {{"keyboard_undo", true},
+                                            {"keyboard_redo", true},
+                                            {"native_menu_undo", true},
+                                            {"room", kRoom},
+                                            {"dock", window->DockId},
+                                            {"main_editor", "Overworld"}}));
+
+      IM_CHECK(wait_for("narrow.trigger"));
+      manager_windows->SetSidebarVisible(true);
+      manager_windows->SetSidebarExpanded(true);
+      drawer->OpenDrawer(RightDrawerManager::DrawerType::kProject);
+      ctx->Yield(30);
+      const auto* canvas = ImGui::FindWindowByName("DockSpaceWindow");
+      const auto* rail = ImGui::FindWindowByName("##ActivityBar");
+      const auto* left = ImGui::FindWindowByName("##SidePanel");
+      const auto* right = ImGui::FindWindowByName("##RightPanel");
+      const float main_width = ImGui::GetMainViewport()->WorkSize.x;
+      IM_CHECK(main_width < 900.0f && canvas && rail && rail->WasActive &&
+               right && right->WasActive &&
+               right->Viewport == ImGui::GetMainViewport());
+      IM_CHECK(!left || !left->WasActive);
+      IM_CHECK(manager_windows->IsSidebarExpanded() &&
+               canvas->Size.x >= main_width - 60.0f);
+      IM_CHECK(
+          record("narrow-overlay.json", {{"main_width", main_width},
+                                         {"canvas_width", canvas->Size.x},
+                                         {"drawer_width", right->Size.x},
+                                         {"activity_rail_visible", true},
+                                         {"left_overlay_visible", false}}));
+
+      IM_CHECK(wait_for("close-drawer.trigger"));
+      drawer->CloseDrawer();
+      ctx->Yield(40);
+      left = ImGui::FindWindowByName("##SidePanel");
+      IM_CHECK(left && left->WasActive && manager_windows->IsSidebarExpanded());
+
+      manager_windows->SetActiveCategory(
+          WorkspaceWindowManager::kDashboardCategory);
+      ctx->Yield(3);
+      IM_CHECK(manager_windows->IsSidebarExpanded());
+      manager->SwitchToEditor(EditorType::kOverworld, /*force_visible=*/true);
+      ctx->Yield(3);
+      IM_CHECK(left->WasActive && manager_windows->IsSidebarExpanded());
+      IM_CHECK(record("sidebar-restore.json",
+                      {{"left_panel_returns", true},
+                       {"dashboard_preserved_expanded", true}}));
+      IM_CHECK(wait_for("quit-layout.trigger"));
+      manager->Quit();
+      if (manager->HasPendingUnsavedSessionAction()) {
+        manager->ConfirmPendingUnsavedSessionActionDiscardAndContinue();
+      }
+      return;
+    }
+
     IM_CHECK(wait_for("undo-room.trigger"));
 
     const auto path = dungeon->proposal_review_path();

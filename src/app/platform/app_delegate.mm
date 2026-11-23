@@ -12,6 +12,7 @@
 #import "app/editor/shell/feedback/popup_manager.h"
 #import "app/editor/shell/feedback/toast_manager.h"
 #include "absl/strings/str_format.h"
+#import "app/editor/system/commands/shortcut_configurator.h"
 #import "app/editor/system/commands/shortcut_manager.h"
 #import "app/editor/system/workspace/workspace_window_manager.h"
 #import "app/platform/native_menu_bridge.h"
@@ -104,7 +105,7 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
 
   bool HasCurrentEditor() const override {
     auto* manager = CurrentEditorManager();
-    return manager != nullptr && manager->GetCurrentEditor() != nullptr;
+    return yaze::editor::ResolveEditorForEditCommand(manager) != nullptr;
   }
 
   // Not every editor keeps its history in the shared UndoManager (palette and
@@ -196,12 +197,12 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
           m->CloseCurrentSession();
           break;
         case nm::MenuAction::kUndo:
-          if (auto* editor = m->GetCurrentEditor()) {
+          if (auto* editor = yaze::editor::ResolveEditorForEditCommand(m)) {
             (void)editor->Undo();
           }
           break;
         case nm::MenuAction::kRedo:
-          if (auto* editor = m->GetCurrentEditor()) {
+          if (auto* editor = yaze::editor::ResolveEditorForEditCommand(m)) {
             (void)editor->Redo();
           }
           break;
@@ -457,7 +458,7 @@ SdlFilterResult YazeNativeMenuSdlFilter(void* userdata, SDL_Event* event) {
     if (action == nm::MenuAction::kUndo || action == nm::MenuAction::kRedo) {
       std::string title = action == nm::MenuAction::kUndo ? "Undo" : "Redo";
       if (auto* manager = CurrentEditorManager()) {
-        if (auto* editor = manager->GetCurrentEditor()) {
+        if (auto* editor = yaze::editor::ResolveEditorForEditCommand(manager)) {
           const std::string desc = action == nm::MenuAction::kUndo
                                        ? editor->GetUndoDescription()
                                        : editor->GetRedoDescription();
@@ -887,6 +888,7 @@ void PollNativeMenuTestActions() {
   const Probe probes[] = {
       {"native-menu-view", @"View", @"Proposal Workbench"},
       {"native-menu-edit", @"Edit", @"Zelda Menu Editor"},
+      {"native-menu-undo", @"Edit", nil},
       {"native-menu-file", @"File", @"Close ROM"},
   };
   for (const auto& probe : probes) {
@@ -901,7 +903,15 @@ void PollNativeMenuTestActions() {
       continue;
     }
     NSMenu* menu = [[[NSApp mainMenu] itemWithTitle:probe.menu] submenu];
-    NSMenuItem* item = [menu itemWithTitle:probe.item];
+    NSMenuItem* item = probe.item ? [menu itemWithTitle:probe.item] : nil;
+    if (!probe.item) {
+      for (NSMenuItem* candidate in menu.itemArray) {
+        if (candidate.tag == static_cast<NSInteger>(nm::MenuAction::kUndo)) {
+          item = candidate;
+          break;
+        }
+      }
+    }
     const bool dispatched = item && [g_menu_controller validateMenuItem:item] &&
                             [NSApp sendAction:item.action
                                            to:item.target

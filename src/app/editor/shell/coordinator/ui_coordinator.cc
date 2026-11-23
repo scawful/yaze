@@ -2203,10 +2203,13 @@ bool UICoordinator::ShouldShowDashboard() const {
 }
 
 bool UICoordinator::ShouldShowActivityBar() const {
-  // Sidebar would consume the entire screen on compact (iPhone portrait)
+#if (defined(__APPLE__) && TARGET_OS_IOS == 1) || defined(__ANDROID__) || \
+    defined(__EMSCRIPTEN__)
+  // The compact mobile surface supplies its own editor navigation.
   if (IsCompactLayout()) {
     return false;
   }
+#endif
 
   // Activity Bar hidden on cold start (welcome screen)
   // Only show after ROM is loaded

@@ -105,12 +105,13 @@ class ToastManager {
   void Draw() {
     if (toasts_.empty())
       return;
-    ImGuiIO& io = ImGui::GetIO();
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
     const auto now = now_();
 
     // Position toasts from the top-right, below menu bar
-    ImVec2 pos(io.DisplaySize.x - 16.f, 48.f);
+    ImVec2 pos(viewport->WorkPos.x + viewport->WorkSize.x - 16.0f,
+               viewport->WorkPos.y + 48.0f);
 
     // Iterate copy so we can mutate ttl while drawing ordered from newest.
     for (auto it = toasts_.begin(); it != toasts_.end();) {
@@ -158,12 +159,13 @@ class ToastManager {
           break;
       }
 
+      ImGui::SetNextWindowViewport(viewport->ID);
       ImGui::SetNextWindowBgAlpha(bg.w);
       ImGui::SetNextWindowPos(pos, ImGuiCond_Always, ImVec2(1.f, 0.f));
       ImGuiWindowFlags flags =
           ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
-          ImGuiWindowFlags_NoFocusOnAppearing;
+          ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+          ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing;
 
       gui::StyleColorGuard color_guard({{ImGuiCol_WindowBg, bg},
                                         {ImGuiCol_Text, text_color},
@@ -187,7 +189,7 @@ class ToastManager {
       if (ImGui::Begin(window_name, nullptr, flags)) {
         // Constrain width so long migrant tips wrap instead of spanning the
         // display.
-        const float max_width = std::min(360.f, io.DisplaySize.x * 0.4f);
+        const float max_width = std::min(360.0f, viewport->WorkSize.x * 0.4f);
         {
           gui::TextWrapScope wrap_scope(ImGui::GetCursorPos().x + max_width);
           ImGui::TextUnformatted(t.message.c_str());

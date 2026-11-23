@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_SYSTEM_WORKSPACE_WINDOW_MANAGER_H_
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <list>
@@ -321,7 +322,8 @@ class WorkspaceWindowManager {
   bool OpenWindowFloating(size_t session_id, const std::string& base_window_id);
   bool OpenProjectViewWindow(size_t session_id, const std::string& panel_id,
                              std::optional<uint32_t> dock_id, bool focus,
-                             int cascade_slot);
+                             int cascade_slot,
+                             std::optional<std::array<float, 4>> frame);
   bool CloseWindow(size_t session_id, const std::string& base_window_id) {
     return CloseWindowImpl(session_id, base_window_id);
   }
@@ -1036,6 +1038,7 @@ class WorkspaceWindowManager {
     std::unordered_set<std::string> pending_float_window_ids;
     struct ProjectViewWindow {
       std::optional<uint32_t> pending_dock;
+      std::optional<std::array<float, 4>> pending_frame;
       bool focus = false;
       int cascade_slot = 0;
     };
