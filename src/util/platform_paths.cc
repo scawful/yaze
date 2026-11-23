@@ -28,6 +28,38 @@
 namespace yaze {
 namespace util {
 
+std::string FindCompanionZ3edPath(const std::filesystem::path& executable) {
+#ifdef _WIN32
+  constexpr const char* kZ3edName = "z3ed.exe";
+#else
+  constexpr const char* kZ3edName = "z3ed";
+#endif
+  const auto directory = executable.parent_path();
+  std::vector<std::filesystem::path> candidates = {directory / kZ3edName};
+  // Installs and builds place z3ed beside yaze.app, whose executable is
+  // <root>/yaze.app/Contents/MacOS/yaze.
+  if (directory.filename() == "MacOS" &&
+      directory.parent_path().filename() == "Contents") {
+    candidates.push_back(directory.parent_path().parent_path().parent_path() /
+                         kZ3edName);
+  }
+  for (const auto& candidate : candidates) {
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(candidate, error)) {
+      continue;
+    }
+#ifndef _WIN32
+    const auto perms = std::filesystem::status(candidate, error).permissions();
+    if (error || (perms & std::filesystem::perms::owner_exec) ==
+                     std::filesystem::perms::none) {
+      continue;
+    }
+#endif
+    return candidate.lexically_normal().string();
+  }
+  return {};
+}
+
 absl::StatusOr<std::filesystem::path> PlatformPaths::GetExecutablePath() {
   std::filesystem::path executable;
 #if defined(_WIN32)

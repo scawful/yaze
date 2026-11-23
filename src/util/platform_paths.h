@@ -9,6 +9,8 @@
 namespace yaze {
 namespace util {
 
+std::string FindCompanionZ3edPath(const std::filesystem::path& executable);
+
 /**
  * @brief Cross-platform utilities for file system paths
  *

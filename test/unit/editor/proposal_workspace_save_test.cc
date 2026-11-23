@@ -4,6 +4,8 @@
 #include <memory>
 
 #include "app/application.h"
+#include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/dungeon/dungeon_room_edit.h"
 #include "app/editor/editor_manager.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "core/gfx_sheet_source.h"
@@ -16,6 +18,7 @@
 #include "imgui/imgui_internal.h"
 #include "nlohmann/json.hpp"
 #include "oracle_rom_fixture.h"
+#include "util/platform_paths.h"
 #include "util/rom_hash.h"
 
 namespace yaze::editor {
@@ -156,6 +159,50 @@ TEST_F(ProposalWorkspaceSaveTest, CleanSourceDraftGetsItsOwnCommittedSave) {
   ASSERT_TRUE(identity.ok()) << identity.status();
   EXPECT_GE(identity->generation, 1u);
   EXPECT_EQ(Hash(root_ / "baseline.rom"), Hash(draft_ / "rom"));
+}
+
+TEST_F(ProposalWorkspaceSaveTest, OrdinarySaveExportsChangedRoomHeader) {
+  const auto executable = util::PlatformPaths::GetExecutablePath();
+  ASSERT_TRUE(executable.ok());
+  if (util::FindCompanionZ3edPath(*executable).empty())
+    GTEST_SKIP() << "Build the companion z3ed for semantic feedback";
+  constexpr int room_id = 0x88;
+  auto packet = json::parse(std::ifstream(root_ / "proposal.json"));
+  packet["domain"] = "dungeon";
+  packet["target"] = room_id;
+  packet["graphics_entrance_slot"] = 0x27;
+  Write("proposal.json", packet.dump());
+
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  dungeon->Initialize();
+  ASSERT_TRUE(dungeon->Load().ok());
+  dungeon->SelectWorkspaceRoom(room_id);
+  const auto original =
+      zelda3::LoadRoomHeaderFromRom(manager_->GetCurrentRom(), room_id);
+  const int palette = original.palette() == 7 ? 8 : 7;
+  ASSERT_TRUE(
+      dungeon->EditRoomMetadata(room_id, {RoomMetadataField::kPalette, palette})
+          .ok());
+  const auto saved = manager_->SaveCurrentSession(false);
+  ASSERT_TRUE(saved.ok()) << saved;
+
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile((draft_ / "rom").string()).ok());
+  EXPECT_EQ(zelda3::LoadRoomHeaderFromRom(&reopened, room_id).palette(),
+            palette);
+  std::vector<fs::path> feedback;
+  for (const auto& entry : fs::directory_iterator(root_)) {
+    if (entry.path().filename().string().starts_with("feedback-"))
+      feedback.push_back(entry.path());
+  }
+  ASSERT_EQ(feedback.size(), 1u);
+  const auto diff =
+      json::parse(std::ifstream(feedback.front())).at("semantic_diff");
+  ASSERT_EQ(diff.at("status"), "compared") << diff;
+  const auto& changes = diff.at("report").at("rooms").at(0).at("header");
+  ASSERT_EQ(changes.size(), 1u);
+  EXPECT_EQ(changes.at(0).at("field"), "palette");
 }
 
 class ProposalStartupPanelTest

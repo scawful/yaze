@@ -14,6 +14,7 @@
 #include "app/editor/system/session/background_command_task.h"
 #include "app/editor/system/session/project_workflow_status.h"
 #include "core/project.h"
+#include "util/platform_paths.h"
 
 namespace yaze::editor {
 
@@ -110,7 +111,7 @@ std::string ProjectBuildResultKey(size_t session_id,
 
 // Returns the z3ed shipped beside `executable` (same directory, or beside the
 // enclosing macOS .app bundle), or an empty string when none is present.
-std::string FindCompanionZ3edPath(const std::filesystem::path& executable);
+using util::FindCompanionZ3edPath;
 
 absl::StatusOr<std::map<std::string, std::string>>
 BuildProjectCommandEnvironment(const project::YazeProject& project,

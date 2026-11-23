@@ -3073,7 +3073,7 @@ void EditorManager::FinishPendingRomSaveAttempt(const absl::Status& status) {
   rom_lifecycle_.FinishPendingRomSaveAttempt(status);
 }
 
-absl::Status EditorManager::SaveCurrentSession(bool allow_dialogs) {
+absl::Status EditorManager::SaveCurrentSessionImpl(bool allow_dialogs) {
   // An established ROM save owns its confirmation and one-shot exemptions.
   if (rom_lifecycle_.HasPendingRomSave()) {
     if (!allow_dialogs)

@@ -621,6 +621,8 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status DockProjectView(uintptr_t platform_window_id);
 
  private:
+  absl::Status SaveCurrentSessionImpl(bool allow_dialogs);
+  absl::Status SaveProposalDraftImpl(bool export_feedback);
   absl::Status DrawRomSelector() = delete;  // Moved to UICoordinator
   void InitializeProposalWorkspace();
   enum class ProjectViewPlacement { kDocked, kDetached };

@@ -14,6 +14,7 @@ set(YAZE_UTIL_SRC
   # Source publication is a low-level filesystem transaction used by both
   # core project services and Zelda3 asset editors. Keep the existing public
   # core/ API path while owning its implementation below those consumers.
+  cli/service/ai/subprocess_runner.cc  # Shared direct-argv child process runner
   core/source_artifact_publisher.cc
   util/bps.cc
   util/crash_handler.cc

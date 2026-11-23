@@ -430,6 +430,7 @@ json BuildRoomDiffJson(const RoomDiffResult& diff) {
   room["room"] = RoomIdText(diff.room_id);
   room["changed"] = diff.HasChanges();
   room["categories"] = diff.ChangedCategories();
+  room["changes"] = RoomDiffSentences(diff);
 
   json objects;
   objects["before_count"] = diff.objects_before;
@@ -669,16 +670,17 @@ std::vector<CollisionRect> CollisionRects(
   return rects;
 }
 
-absl::Status ParseRoomId(const std::string& text, int* room_id) {
+absl::Status ParseRoomId(const std::string& text, int room_count,
+                         int* room_id) {
   int value = 0;
   if (!util::ParseHexString(text, &value)) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Invalid room ID \"%s\" (expected hex)", text));
   }
-  if (value < 0 || value >= zelda3::kNumberOfRooms) {
+  if (value < 0 || value >= room_count) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Room ID out of range: 0x%X (rooms are 0x00-0x%X)",
-                        value, zelda3::kNumberOfRooms - 1));
+                        value, room_count - 1));
   }
   *room_id = value;
   return absl::OkStatus();
@@ -1387,7 +1389,7 @@ absl::StatusOr<RoomDiffSnapshot> LoadRoomDiffSnapshot(Rom* rom, int room_id,
   if (rom == nullptr || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM is not loaded");
   }
-  if (room_id < 0 || room_id >= zelda3::kNumberOfRooms) {
+  if (room_id < 0 || room_id >= zelda3::ResolveRoomCount(rom)) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Room ID out of range: 0x%X", room_id));
   }
@@ -1439,24 +1441,27 @@ absl::Status DungeonRoomDiffCommandHandler::Execute(
     baseline.EnableExperimentalPageTile16();
   }
 
+  const int room_count = std::min(zelda3::ResolveRoomCount(rom),
+                                  zelda3::ResolveRoomCount(baseline));
   const bool all = parser.HasFlag("all");
   const bool single = parser.GetString("room").has_value();
   std::vector<int> room_ids;
   if (all) {
-    for (int room_id = 0; room_id < zelda3::kNumberOfRooms; ++room_id) {
+    for (int room_id = 0; room_id < room_count; ++room_id) {
       room_ids.push_back(room_id);
     }
   } else if (single) {
     int room_id = 0;
-    RETURN_IF_ERROR(ParseRoomId(*parser.GetString("room"), &room_id));
+    RETURN_IF_ERROR(
+        ParseRoomId(*parser.GetString("room"), room_count, &room_id));
     room_ids.push_back(room_id);
   } else {
     const std::string list = parser.GetString("rooms").value_or("");
     for (absl::string_view part :
          absl::StrSplit(list, ',', absl::SkipWhitespace())) {
       int room_id = 0;
-      RETURN_IF_ERROR(
-          ParseRoomId(std::string(absl::StripAsciiWhitespace(part)), &room_id));
+      RETURN_IF_ERROR(ParseRoomId(std::string(absl::StripAsciiWhitespace(part)),
+                                  room_count, &room_id));
       if (std::find(room_ids.begin(), room_ids.end(), room_id) ==
           room_ids.end()) {
         room_ids.push_back(room_id);
