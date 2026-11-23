@@ -119,6 +119,9 @@ struct QuestStageSummary {
   std::string sram_symbol;
   std::string sram_address;
   std::string sram_bit_const;
+  std::string sets_flag;  // Only the flag explicitly written by this stage.
+  std::vector<std::string> required_flags;
+  std::string grants_item;
   std::vector<std::string> required_items;
   std::vector<int> message_ids;
 };

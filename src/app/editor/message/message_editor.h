@@ -109,6 +109,8 @@ class MessageEditor : public Editor {
   // Jump/navigation helper used by panels (e.g. Story Event Graph).
   // Accepts vanilla IDs (0..N) and expanded IDs (expanded_base_id..).
   bool OpenMessageById(int display_id);
+  // Read the loaded dialogue without changing the message selection.
+  std::string_view ContentsForDisplayId(int display_id) const;
 
   absl::Status Save() override;
   absl::Status BeginSaveTransaction() override;
@@ -251,7 +253,6 @@ class MessageEditor : public Editor {
 
   std::vector<MessageRow> CollectMessageRows(bool apply_filter) const;
   int CurrentDisplayId() const;
-  std::string_view ContentsForDisplayId(int display_id) const;
   void DrawFindBar();
   void DrawMessageHeader();
   void DrawMessageStructure();

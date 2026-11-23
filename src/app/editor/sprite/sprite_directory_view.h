@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_SPRITE_SPRITE_DIRECTORY_VIEW_H_
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -32,6 +33,7 @@ struct SpriteDirectoryContext {
   project::YazeProject* project = nullptr;
   size_t session_id = 0;
   ToastManager* toasts = nullptr;
+  std::function<std::string_view(int)> dialogue_text;
 };
 
 // One placement of a sprite ID in the ROM.
