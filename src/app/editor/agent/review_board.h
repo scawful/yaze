@@ -19,6 +19,10 @@
 #include "absl/time/time.h"
 #include "app/editor/agent/play_catalog.h"
 
+namespace yaze::project {
+class YazeProject;
+}  // namespace yaze::project
+
 namespace yaze::editor {
 
 // A review board is a design an agent wants the user to look at: images, notes,
@@ -33,6 +37,8 @@ inline constexpr std::string_view kReviewBoardFeedbackSchemaV2 =
     "yaze.review_board_feedback.v2";
 inline constexpr std::string_view kReviewBoardFeedbackSchema =
     kReviewBoardFeedbackSchemaV2;
+inline constexpr std::string_view kAgentReviewCardSchema =
+    "yaze.agent_review_card.v1";
 inline constexpr std::string_view kReviewBoardFileName = "board.json";
 inline constexpr int kReviewBoardMaxMedia = 8;
 inline constexpr int kReviewBoardMaxQuestions = 12;
@@ -115,6 +121,7 @@ struct ReviewBoard {
   std::string author;
   std::string group;
   std::string created_at;
+  std::optional<absl::Time> created_at_time;
   std::string subject_kind;  // map | room | area | "" (none)
   std::string subject_id;    // "$4B", "$0D9/$0DA", ...
   std::string subject_label;
@@ -201,6 +208,7 @@ std::vector<int> SortedReviewBoardIndices(
 std::optional<absl::Time> ParseReviewBoardTimestamp(std::string_view text);
 
 // Formats compact relative age ("now", "15m", "3h", "2d", "3w") or "" if unset.
+std::string FormatReviewBoardAge(absl::Time created_at, absl::Time now);
 std::string FormatReviewBoardAge(std::string_view created_at, absl::Time now);
 
 // The last yaze decision ("looks_good", "needs_changes") or "" when none.
@@ -253,6 +261,101 @@ absl::StatusOr<ReviewBoardImage> LoadReviewBoardImage(const ReviewBoard& board,
 
 // Default boards folder: <app data>/review_boards.
 absl::StatusOr<std::filesystem::path> DefaultReviewBoardsDirectory();
+
+// Structured review cards pushed directly by agents (or loopback RPC) into
+// `<project>/.workspace/reviews/*.json` for live in-app preview & jump chips.
+struct AgentReviewActionChip {
+  std::string label;
+  std::string command;
+  std::optional<int> room_id;
+  std::optional<int> map_id;
+  std::optional<int> tile_x;
+  std::optional<int> tile_y;
+  std::string kit_id;
+  std::optional<int> profile_id;
+  bool clear = false;
+  std::optional<int> sheet_id;
+  std::string asset_id;
+  std::optional<int> page;
+  std::optional<int> sprite_id;
+  std::string proposal_path;
+  std::string editor;
+  std::string panel;
+};
+
+struct AgentReviewCard {
+  std::string schema = "yaze.agent_review_card.v1";
+  std::string id;
+  std::string title;
+  std::string agent;
+  std::string summary;
+  std::string created_at;
+  std::optional<absl::Time> created_at_time;
+  std::optional<int> room_id;
+  std::optional<int> map_id;
+  std::optional<int> tile_x;
+  std::optional<int> tile_y;
+  std::string kit_id;
+  std::optional<int> profile_id;
+  std::optional<int> sheet_id;
+  std::string asset_id;
+  std::optional<int> sheet_page;
+  std::optional<int> sprite_id;
+  std::string proposal_path;
+  std::string editor;
+  std::string panel;
+  std::vector<std::string> screenshot_paths;
+  std::vector<AgentReviewActionChip> actions;
+  std::filesystem::path file_path;
+};
+
+struct AgentReviewCardScan {
+  std::vector<AgentReviewCard> cards;
+  std::vector<ReviewBoardScanError> errors;
+};
+
+struct AgentReviewCardFileStamp {
+  bool present = false;
+  std::filesystem::file_time_type mtime{};
+  std::uintmax_t size = 0;
+};
+
+struct AgentReviewCardWatcherState {
+  std::filesystem::path root;
+  std::map<std::string, AgentReviewCardFileStamp> files;
+  std::map<std::string, AgentReviewCard> cards_by_name;
+  std::map<std::string, std::string> errors_by_name;
+};
+
+absl::StatusOr<std::filesystem::path> DefaultAgentReviewsDirectory(
+    const project::YazeProject* project);
+
+absl::StatusOr<AgentReviewCard> ParseAgentReviewCard(
+    std::string_view json_text, const std::filesystem::path& file_path = {});
+
+std::string SerializeAgentReviewCard(const AgentReviewCard& card);
+
+std::string SanitizeAgentReviewCardId(std::string_view raw_id,
+                                      std::string_view fallback_title = {});
+
+absl::Status WriteAgentReviewCard(const std::filesystem::path& dir,
+                                  AgentReviewCard& card);
+
+absl::Status DismissAgentReviewCard(const std::filesystem::path& dir,
+                                    std::string_view id);
+
+bool RescanAgentReviewCardsIncremental(const std::filesystem::path& dir,
+                                       AgentReviewCardScan& scan,
+                                       AgentReviewCardWatcherState& state);
+
+AgentReviewCardScan ScanAgentReviewCards(const std::filesystem::path& dir);
+
+std::vector<AgentReviewActionChip> BuildEffectiveReviewActions(
+    const AgentReviewCard& card);
+
+absl::StatusOr<ReviewBoardImage> LoadAgentReviewScreenshot(
+    const AgentReviewCard& card, size_t index,
+    const std::filesystem::path& project_root = {});
 
 }  // namespace yaze::editor
 

@@ -1,12 +1,15 @@
 #ifndef YAZE_APP_EDITOR_AGENT_UI_REVIEW_BOARDS_REVIEW_BOARDS_VIEW_H_
 #define YAZE_APP_EDITOR_AGENT_UI_REVIEW_BOARDS_REVIEW_BOARDS_VIEW_H_
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "absl/time/time.h"
@@ -16,6 +19,10 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/core/icons.h"
 #include "imgui/imgui.h"
+
+namespace yaze::project {
+class YazeProject;
+}  // namespace yaze::project
 
 namespace yaze::editor {
 
@@ -97,12 +104,32 @@ class ReviewBoardsView : public WindowContent {
   float GetPreferredWidth() const override { return 1080.0f; }
   float GetPreferredHeight() const override { return 720.0f; }
   void Draw(bool* p_open) override;
+  void OnClose() override;
+
+  enum class ViewTab { kShowcase = 0, kBoards = 1 };
+  using ActionHandler =
+      std::function<absl::Status(const AgentReviewActionChip&)>;
 
   // Command palette & automation entry points.
   void ForceRefresh();
   void SelectNextWaiting();
   void SelectBoardById(const std::string& id);
   void SetBoardsDirectory(const std::filesystem::path& dir);
+  void SetProjectContext(const project::YazeProject* project);
+  void SetReviewsDirectory(const std::filesystem::path& dir,
+                           const std::filesystem::path& project_root = {});
+  void SetActionHandler(ActionHandler handler);
+  void OpenShowcase(const std::string& card_id = "", bool force_rescan = true);
+  void SetActiveTab(ViewTab tab) { active_tab_ = tab; }
+  ViewTab active_tab() const { return active_tab_; }
+  void SetShowcaseExpanded(const std::string& card_id, bool expanded);
+  bool IsShowcaseExpanded(const std::string& card_id) const;
+  size_t LoadedShowcaseTextureCount() const {
+    return showcase_textures_.size();
+  }
+  const AgentReviewCardScan& showcase_scan() const { return showcase_scan_; }
+  bool show_hover_details() const { return show_hover_details_; }
+  void set_show_hover_details(bool enabled) { show_hover_details_ = enabled; }
   void SetDraftAnswer(const std::string& board_id,
                       const std::string& question_id, ReviewBoardAnswer answer);
   bool IsDraftStaleAfterRepublish(const std::string& board_id) const;
@@ -163,9 +190,30 @@ class ReviewBoardsView : public WindowContent {
   void OpenImageViewer(int media_index);
   void DrawImageViewerModal(const ReviewBoard& board);
 
+  struct ShowcaseTexture {
+    int width = 0;
+    int height = 0;
+    std::unique_ptr<gfx::Bitmap> bitmap;
+  };
+  struct ShowcaseCardTextures {
+    std::string source_key;
+    std::vector<ShowcaseTexture> textures;
+    std::vector<std::string> errors;
+  };
+
   void DrawToolbar();
   void DrawList();
   void DrawDetail(ReviewBoard& board);
+  void DrawShowcase();
+  void RescanShowcase(bool reset_watcher);
+  void EnsureShowcaseTexturesLoaded(const AgentReviewCard& card);
+  void ReleaseShowcaseTextures();
+  void ReleaseShowcaseCardTextures(const std::string& card_id);
+  void DismissShowcaseCard(const std::string& card_id);
+  void TriggerActionChip(const AgentReviewActionChip& chip);
+  bool ShouldShowHoverTooltip() const;
+  std::string CachedBoardAge(const ReviewBoard& board);
+  std::string CachedCardAge(const AgentReviewCard& card);
   void DrawQuestions(const ReviewBoard& board, BoardDraft& draft);
   void DrawOptionThumbnail(const ReviewBoard& board, int media_index);
   void DrawMedia(const ReviewBoard& board);
@@ -181,6 +229,33 @@ class ReviewBoardsView : public WindowContent {
   absl::Time last_rescan_at_ = absl::InfinitePast();
   ReviewBoardScan scan_;
   ReviewBoardWatcherState watcher_state_;
+
+  // Live agent showcase cards (<project>/.workspace/reviews/*.json).
+  ViewTab active_tab_ = ViewTab::kBoards;
+  bool force_select_view_tab_ = false;
+  bool showcase_tab_pinned_ = false;
+  std::filesystem::path reviews_dir_;
+  std::filesystem::path project_root_;
+  std::string reviews_dir_error_;
+  bool showcase_scanned_ = false;
+  absl::Time last_showcase_rescan_at_ = absl::InfinitePast();
+  AgentReviewCardScan showcase_scan_;
+  AgentReviewCardWatcherState showcase_watcher_;
+  std::string selected_showcase_id_;
+  std::unordered_set<std::string> expanded_showcase_cards_;
+  std::unordered_map<std::string, ShowcaseCardTextures> showcase_textures_;
+  ActionHandler action_handler_;
+  std::string showcase_status_;
+  bool showcase_status_is_error_ = false;
+  bool show_hover_details_ = false;
+
+  // Cached per-scan metadata & relative ages (rebuilt only on scan/30s).
+  std::array<int, 5> cached_filter_counts_{};
+  std::vector<std::string> cached_groups_;
+  std::vector<std::string> cached_authors_;
+  absl::Time cached_age_at_ = absl::InfinitePast();
+  std::unordered_map<std::string, std::string> cached_board_ages_;
+  std::unordered_map<std::string, std::string> cached_card_ages_;
 
   ReviewBoardFilter filter_ = ReviewBoardFilter::kWaitingOnYou;
   bool force_select_filter_tab_ = false;
