@@ -297,4 +297,56 @@ absl::StatusOr<fs::path> ExportProposalFeedback(
   return absl::UnimplementedError("Proposal workspaces require JSON support");
 #endif
 }
+
+fs::path ProposalNoteDraftPath(const ProposalWorkspace& workspace) {
+  return workspace.root / "note-draft.txt";
+}
+
+absl::StatusOr<std::string> ReadProposalNoteDraft(
+    const ProposalWorkspace& workspace) {
+  const auto path = ProposalNoteDraftPath(workspace);
+  std::error_code error;
+  if (fs::is_symlink(path, error))
+    return absl::FailedPreconditionError("Proposal note draft is a symlink");
+  if (!fs::exists(path, error))
+    return std::string();
+  std::ifstream stream(path, std::ios::binary);
+  if (!stream)
+    return absl::InvalidArgumentError("Cannot read " + path.string());
+  std::stringstream contents;
+  contents << stream.rdbuf();
+  return contents.str();
+}
+
+absl::Status WriteProposalNoteDraft(const ProposalWorkspace& workspace,
+                                    const std::string& note) {
+  if (workspace.root.empty())
+    return absl::FailedPreconditionError("No proposal is loaded");
+  const auto path = ProposalNoteDraftPath(workspace);
+  std::error_code error;
+  if (fs::is_symlink(path, error))
+    return absl::FailedPreconditionError("Proposal note draft is a symlink");
+  if (note.empty()) {
+    fs::remove(path, error);
+    if (error)
+      return absl::InternalError("Cannot remove " + path.string());
+    return absl::OkStatus();
+  }
+  return project::WriteProjectFileAtomically(path.string(), note, true);
+}
+
+bool IsProposalDraftProject(const std::string& project_path) {
+  if (project_path.empty())
+    return false;
+  std::error_code error;
+  const fs::path descriptor(project_path);
+  const auto root = descriptor.parent_path().parent_path();
+  if (root.empty() || !fs::is_regular_file(root / "proposal.json", error))
+    return false;
+  const auto workspace = LoadProposalWorkspace(root);
+  if (!workspace.ok())
+    return false;
+  return fs::weakly_canonical(descriptor, error) == workspace->project_file &&
+         !error;
+}
 }  // namespace yaze::core

@@ -51,7 +51,22 @@ void EditorManager::InitializeProposalWorkspace() {
                 proposal.project_file.string(), false));
             ProcessStartupActions(ProposalStartup(proposal));
             return absl::OkStatus();
+          },
+          [this](bool pinned) {
+            window_manager_.SetWindowPinned(GetCurrentSessionId(),
+                                            "proposal.workbench", pinned);
           }));
+}
+
+void EditorManager::OpenProposalWorkbench() {
+  const auto session_id = GetCurrentSessionId();
+  if (!window_manager_.OpenWindow(session_id, "proposal.workbench"))
+    return;
+  // Pin across editors only for a proposal draft; on any other project the
+  // panel just offers Open proposal... in the Project category.
+  window_manager_.SetWindowPinned(
+      session_id, "proposal.workbench",
+      core::IsProposalDraftProject(current_project_.filepath));
 }
 
 absl::Status EditorManager::SaveProposalDraft() {

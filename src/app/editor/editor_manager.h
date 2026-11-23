@@ -550,6 +550,8 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status OpenLyraTerrainFromPath(const std::string& path);
   absl::Status SaveProject();
   absl::Status SaveProposalDraft();
+  // View > Proposal Workbench: opens the panel; pins it only on a proposal.
+  void OpenProposalWorkbench();
   absl::Status SaveProjectAs();
   absl::Status SaveProjectAs(const std::string& filepath);
   absl::Status AutosaveActiveSession();

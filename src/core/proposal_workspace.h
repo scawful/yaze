@@ -38,5 +38,21 @@ absl::Status ValidateProposalProjectBindings(
 absl::StatusOr<std::filesystem::path> ExportProposalFeedback(
     const ProposalWorkspace& workspace, const std::string& note);
 
+// The unsent "What changed?" note lives beside proposal.json, outside the
+// draft project, so it never appears as a changed draft file.
+std::filesystem::path ProposalNoteDraftPath(const ProposalWorkspace& workspace);
+
+// Returns an empty note when no draft exists. Refuses a symlinked draft.
+absl::StatusOr<std::string> ReadProposalNoteDraft(
+    const ProposalWorkspace& workspace);
+
+// Atomically replaces the note draft. An empty note removes the draft file.
+absl::Status WriteProposalNoteDraft(const ProposalWorkspace& workspace,
+                                    const std::string& note);
+
+// True when `project_path` is the draft project of a loadable proposal
+// packet (the packet root is two folders above the descriptor).
+bool IsProposalDraftProject(const std::string& project_path);
+
 }  // namespace yaze::core
 #endif  // YAZE_CORE_PROPOSAL_WORKSPACE_H_
