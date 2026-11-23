@@ -247,6 +247,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
           }
         });
     editor_->NormalizeCurrentSelectionState();
+    DrawAnnotationControls();
   }
   const OverworldCanvasLayout layout = editor_->GetCanvasLayout();
   const bool unified_layout = layout.IsUnified();
@@ -348,6 +349,11 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
     }
     const bool placing_project_entity =
         editor_->lyra_canvas_.entity_placement_active();
+    if (placing_project_entity)
+      annotation_tool_.Stop();
+    // While the Annotate tool is on it owns the pointer: no tile painting,
+    // entity edits or map selection. The editing mode is left as it was.
+    const bool annotating = annotation_tool_.active();
     const bool draw_special_project_terrain =
         editor_->lyra_canvas_.loaded() &&
         ((unified_layout && layout.IsWorldVisible(2)) ||
@@ -362,9 +368,11 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       if (editor_->show_entities_) {
         editor_->lyra_canvas_.DrawEntities(canvas_rt, editor_->current_world_,
                                            editor_->game_state_, layout);
-        editor_->lyra_canvas_.HandleEntityInput(
-            canvas_rt, editor_->current_world_, editor_->overworld_,
-            editor_->undo_manager_, layout);
+        if (!annotating) {
+          editor_->lyra_canvas_.HandleEntityInput(
+              canvas_rt, editor_->current_world_, editor_->overworld_,
+              editor_->undo_manager_, layout);
+        }
       }
       if (editor_->IsProjectTerrainMap(editor_->current_map_)) {
         const ImVec2 outline_origin = layout.MapOrigin(editor_->current_map_);
@@ -378,7 +386,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       editor_->lyra_canvas_.FinishStroke(editor_->undo_manager_);
     }
     DrawTile16PlacementHighlights();
-    const bool tile_tool = !placing_project_entity &&
+    const bool tile_tool = !placing_project_entity && !annotating &&
                            (editor_->current_mode == EditingMode::DRAW_TILE ||
                             editor_->current_mode == EditingMode::FILL_TILE);
     if (!tile_tool && editor_->tile_painting_)
@@ -390,9 +398,11 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
         editor_->lyra_canvas_.loaded() && editor_->show_entities_) {
       editor_->lyra_canvas_.DrawEntities(canvas_rt, editor_->current_world_,
                                          editor_->game_state_, layout);
-      editor_->lyra_canvas_.HandleEntityInput(
-          canvas_rt, editor_->current_world_, editor_->overworld_,
-          editor_->undo_manager_, layout);
+      if (!annotating) {
+        editor_->lyra_canvas_.HandleEntityInput(
+            canvas_rt, editor_->current_world_, editor_->overworld_,
+            editor_->undo_manager_, layout);
+      }
     }
     // Draw all entities using the new CanvasRuntime-based methods
     if (editor_->entity_renderer_ && editor_->show_entities_) {
@@ -431,9 +441,12 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
 
     // Always refresh hover preview: when the canvas is not hovered this clears
     // hovered_map_ so the status bar falls back to the selected map.
-    if (canvas_rt.hovered) {
+    if (canvas_rt.hovered && !annotating) {
       editor_->HandleMapInteraction();
     }
+
+    // Annotation marks draw above the maps and entities.
+    DrawAnnotationLayer(canvas_rt, layout);
 
     if (tile_tool && !flight_path_consumed_input) {
       editor_->CheckForOverworldEdits();
@@ -445,7 +458,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
       return;
     }
     // --- BEGIN ENTITY DRAG/DROP LOGIC ---
-    if (!flight_path_consumed_input) {
+    if (!annotating && !flight_path_consumed_input) {
       (void)HandleEntityDragInteraction(
           canvas_rt, layout, editor_->current_world_, unified_layout);
     }

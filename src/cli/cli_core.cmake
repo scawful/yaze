@@ -66,6 +66,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/graphics/palette_commands.cc
   cli/handlers/graphics/sprite_commands.cc
 
+  cli/handlers/game/annotation_commands.cc
   cli/handlers/game/atlas_commands.cc
   cli/handlers/game/dialogue_commands.cc
   cli/handlers/game/dungeon_collision_commands.cc

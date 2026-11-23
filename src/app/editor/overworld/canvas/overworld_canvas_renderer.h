@@ -11,6 +11,7 @@
 
 #include "absl/status/status.h"
 #include "absl/types/span.h"
+#include "app/editor/annotation/annotation_canvas_tool.h"
 #include "app/editor/overworld/tile16/tile16_slot_index.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas_types.h"
@@ -24,6 +25,7 @@
 namespace yaze {
 namespace editor {
 
+class OverworldCanvasLayout;
 class OverworldEditor;
 
 /// Why pasting `count` copied Tile16 definitions at `dest` is blocked, or an
@@ -120,7 +122,24 @@ class OverworldCanvasRenderer {
     split_entity_drag_pane_.reset();
   }
 
+  // The Annotate tool and annotation layer of the map canvas.
+  AnnotationCanvasTool& annotation_tool() { return annotation_tool_; }
+  const AnnotationCanvasTool& annotation_tool() const {
+    return annotation_tool_;
+  }
+  // The map the Annotate tool draws on, or -1 before the first frame.
+  int annotation_map() const { return annotation_map_; }
+
  private:
+  // Annotation layer (overworld_canvas_annotations.cc). Annotations are kept
+  // in the project's annotations.json and never touch map data.
+  void SyncAnnotationTarget();
+  void DrawAnnotationControls();
+  // Draws every displayed map's marks and, while annotating, handles the
+  // pointer. Returns true while the tool owns canvas input.
+  bool DrawAnnotationLayer(const gui::CanvasRuntime& canvas_rt,
+                           const OverworldCanvasLayout& layout);
+
   // =========================================================================
   // Internal Canvas Drawing Helpers
   // =========================================================================
@@ -215,6 +234,9 @@ class OverworldCanvasRenderer {
   // =========================================================================
 
   OverworldEditor* editor_;  ///< Non-owning pointer to the parent editor
+  AnnotationCanvasTool annotation_tool_;
+  int annotation_map_ = -1;
+  int last_editor_map_ = -1;
   std::optional<ImVec2> entity_drag_origin_;
   std::optional<ImVec2> entity_drag_position_;
   // Full row before a canvas drag, so release can commit one Undo action.

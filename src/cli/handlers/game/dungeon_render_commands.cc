@@ -1,6 +1,7 @@
 #include "cli/handlers/game/dungeon_render_commands.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -11,9 +12,11 @@
 
 #include "absl/strings/str_format.h"
 #include "app/service/render_service.h"
+#include "cli/handlers/game/annotation_commands.h"
 #include "cli/handlers/game/dungeon_render_object_plan.h"
 #include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/service/resources/command_context.h"
+#include "core/canvas_annotation.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/gfx_sheet_source.h"
 #include "nlohmann/json.hpp"
@@ -128,10 +131,27 @@ uint32_t ParseOverlays(const std::string& s) {
       flags |= app::service::RenderOverlay::kItems;
     else if (tok == "water")
       flags |= app::service::RenderOverlay::kWater;
+    else if (tok == "annotations")
+      flags |= app::service::RenderOverlay::kAnnotations;
     else if (tok == "all")
       flags = app::service::RenderOverlay::kAll;
   }
   return flags;
+}
+
+// True when the overlay list names `annotations` itself. `all` also turns the
+// layer on, but only when the call says where the annotation file is.
+bool OverlaysNameAnnotations(const std::string& s) {
+  std::istringstream ss(s);
+  std::string tok;
+  while (std::getline(ss, tok, ',')) {
+    tok.erase(0, tok.find_first_not_of(" \t"));
+    if (!tok.empty())
+      tok.erase(tok.find_last_not_of(" \t") + 1);
+    if (tok == "annotations")
+      return true;
+  }
+  return false;
 }
 
 // Which entrance the default graphics come from, and the others that could
@@ -314,8 +334,24 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
 
   // Parse --overlays (optional, default none).
   uint32_t overlay_flags = app::service::RenderOverlay::kNone;
+  bool annotations_requested = false;
   if (auto ov = parser.GetString("overlays"); ov.has_value()) {
     overlay_flags = ParseOverlays(ov.value());
+    annotations_requested = OverlaysNameAnnotations(ov.value());
+  }
+
+  // The annotation layer reads the project's annotations.json. Naming the
+  // layer without a file to read is an error; `all` skips it quietly.
+  std::optional<std::filesystem::path> annotation_file;
+  if (overlay_flags & app::service::RenderOverlay::kAnnotations) {
+    auto file_or = ResolveAnnotationFileArg(parser);
+    if (file_or.ok()) {
+      annotation_file = *file_or;
+    } else if (annotations_requested) {
+      return absl::InvalidArgumentError(
+          "--overlays=annotations needs --project-context=<project.yaze> or "
+          "--annotations=<annotations.json>");
+    }
   }
 
   // Parse --scale (optional, default 1.0, finite 0.25–8.0).
@@ -403,6 +439,13 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     }
     req.room_state = *room_state;
   }
+  int annotations_drawn = 0;
+  if (annotation_file.has_value()) {
+    ASSIGN_OR_RETURN(const auto annotation_document,
+                     core::LoadCanvasAnnotationFile(*annotation_file));
+    req.annotation_lines = RoomAnnotationRenderLines(
+        annotation_document, room_id, &annotations_drawn);
+  }
 
   auto result_or = render_service.RenderDungeonRoom(req);
   if (!result_or.ok())
@@ -437,6 +480,10 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
   formatter.AddField("width", result.width);
   formatter.AddField("height", result.height);
   formatter.AddField("size_bytes", static_cast<int>(result.png_data.size()));
+  if (annotation_file.has_value()) {
+    formatter.AddField("annotations_file", annotation_file->string());
+    formatter.AddField("annotations_drawn", annotations_drawn);
+  }
   if (preview.has_value()) {
     formatter.BeginObject("object_plan");
     formatter.AddField("mode", "ram_only");

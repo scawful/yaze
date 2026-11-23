@@ -65,6 +65,9 @@ set(
   app/editor/dungeon/interaction/item_interaction_handler.cc
   app/editor/dungeon/interaction/sprite_interaction_handler.cc
   app/editor/dungeon/interaction/tile_object_handler.cc
+  app/editor/annotation/annotation_canvas_controller.cc
+  app/editor/annotation/annotation_canvas_tool.cc
+  app/editor/annotation/annotation_store_registry.cc
   app/editor/dungeon/dungeon_proposal_overlay.cc
   app/editor/dungeon/dungeon_canvas_room_states.cc
   app/editor/dungeon/room_state_preview.cc
@@ -190,6 +193,7 @@ set(
   app/editor/oracle/panels/story_event_graph_panel.cc
   app/editor/overworld/automation.cc
   app/editor/overworld/canvas/canvas_navigation_manager.cc
+  app/editor/overworld/canvas/overworld_canvas_annotations.cc
   app/editor/overworld/canvas/overworld_canvas_layout.cc
   app/editor/overworld/canvas/overworld_canvas_renderer.cc
   app/editor/overworld/canvas/overworld_collision_overlay.cc

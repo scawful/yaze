@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/statusor.h"
@@ -39,6 +40,7 @@ constexpr uint32_t kSpriteLabels = 1 << 8;  // sprite boxes + "ID Name" text
 // Tint each cell by its water class (shallow, deep, dive, unknown). The tint
 // covers floor art, so kAll leaves it out; request it by name.
 constexpr uint32_t kWater = 1 << 9;
+constexpr uint32_t kAnnotations = 1 << 10;  // notes drawn on the room in yaze
 constexpr uint32_t kAll = ~0u & ~kWater;
 }  // namespace RenderOverlay
 
@@ -92,6 +94,9 @@ struct OverworldRenderResult {
   std::vector<std::string> warnings;
 };
 
+// A connected line in unscaled room pixels (0-511).
+using RenderPolyline = std::vector<std::pair<float, float>>;
+
 struct RenderRequest {
   int room_id = 0;
   uint32_t overlay_flags = RenderOverlay::kNone;
@@ -117,6 +122,10 @@ struct RenderRequest {
   // from memory and its collision run list is applied to a copy of the maps.
   // With a state, the collision overlay shows the state's effective collision.
   std::optional<zelda3::ResolvedRoomState> room_state;
+  // Outlines drawn on top when overlay_flags has kAnnotations. The caller
+  // supplies them (z3ed reads the project's annotations.json), so the render
+  // service needs no annotation model.
+  std::vector<RenderPolyline> annotation_lines;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,
@@ -195,7 +204,8 @@ class RenderService {
   void ApplyOverlays(std::vector<uint8_t>& rgba, int width, int height,
                      const zelda3::Room& room, uint32_t flags, float scale,
                      const zelda3::RoomStateCollision* effective = nullptr,
-                     bool room_state_collision = false);
+                     bool room_state_collision = false,
+                     const std::vector<RenderPolyline>& annotation_lines = {});
 
   // Encode an RGBA buffer to PNG bytes.
   absl::StatusOr<std::vector<uint8_t>> EncodePng(

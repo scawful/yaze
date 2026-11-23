@@ -42,6 +42,7 @@
 #include "zelda3/sprite/sprite_oam_tables.h"
 
 // Room-based plans and tools must follow canvas.h's ImGui math configuration.
+#include "app/editor/annotation/annotation_canvas_tool.h"
 #include "app/editor/dungeon/dungeon_connection_edit.h"
 #include "app/editor/dungeon/dungeon_room_transfer.h"
 #include "app/editor/dungeon/room_state_preview.h"
@@ -661,6 +662,12 @@ class DungeonCanvasViewer {
     if (!show)
       crumble_floor_view_.Stop();
   }
+  // The Annotate tool and annotation layer for this room canvas. Marks are
+  // kept in the project's annotations.json, never in room data.
+  AnnotationCanvasTool& annotation_tool() { return annotation_tool_; }
+  const AnnotationCanvasTool& annotation_tool() const {
+    return annotation_tool_;
+  }
   bool show_minecart_tracks() const { return show_minecart_tracks_; }
   void set_show_minecart_tracks(bool show) { show_minecart_tracks_ = show; }
   bool show_track_collision_legend() const {
@@ -1235,6 +1242,13 @@ class DungeonCanvasViewer {
   bool show_crumble_floor_ = false;
   CrumbleFloorView crumble_floor_view_;
   RoomStatePreview room_state_preview_;
+  // Syncs the annotation tool to the room and draws its controls row.
+  void DrawAnnotationControls(int room_id);
+  // Draws the annotation layer; true while the Annotate tool owns input.
+  bool DrawAnnotationCanvas(const gui::CanvasRuntime& rt);
+  // Drops any in-flight room edit gesture before another tool takes input.
+  void CancelRoomEditGesturesForTool();
+  AnnotationCanvasTool annotation_tool_;
   bool show_minecart_tracks_ = false;
   bool is_pinned_ = false;
   std::function<void(bool)> pin_callback_;

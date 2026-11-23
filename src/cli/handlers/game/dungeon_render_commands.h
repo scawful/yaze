@@ -12,7 +12,8 @@ namespace handlers {
 // Usage:
 //   dungeon-render --room=<id> --output=<path.png>
 //           [--overlays=collision,track,sprites,sprite-labels,objects,grid,
-//                       camera,tiletype,items,water,all]
+//                       camera,tiletype,items,water,annotations,all]
+//           [--annotations=<annotations.json>]
 //           [--scale=<float>] [--entrance=<hex_id>|--graphics-entrance=<hex_id>]
 //           [--animated-sheet=<hex>] [--animated-frame=<0|1|2>]
 //           [--project-context=<project.yaze>]
@@ -28,6 +29,10 @@ namespace handlers {
 // Example: dungeon-render --room=0x095 --graphics-entrance=0x29 --output=sky95.png
 //
 // --project-context loads project custom objects; expanded hacks need it.
+//
+// --overlays=annotations draws the notes drawn on this room in yaze (every
+// annotation that is not closed). The file is --annotations=<file>, or
+// annotations.json beside the --project-context project.
 //
 // --compiled-build-receipt renders a compiled ROM with its authoring project:
 // the receipt must bind the project ROM, code folder and build target, and the
@@ -52,7 +57,8 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
   std::string GetUsage() const override {
     return "dungeon-render --room=<id> --output=<path.png> "
            "[--overlays=collision,track,sprites,sprite-labels,objects,grid,"
-           "camera,tiletype,items,water,all] "
+           "camera,tiletype,items,water,annotations,all] "
+           "[--annotations=<annotations.json>] "
            "[--scale=<float>] "
            "[--entrance=<hex_id>|--graphics-entrance=<hex_id>] "
            "[--animated-sheet=<hex>] [--animated-frame=<0|1|2>] "
@@ -94,6 +100,10 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
          "project's code folder, else the manifest's folder",
          ""},
         {"entrance", "Actual entrance directly into the requested room", ""},
+        {"annotations",
+         "annotations.json read by --overlays=annotations; default is the "
+         "file beside the --project-context project",
+         ""},
         {"graphics-entrance",
          "Preview graphics inherited from an actual regular entrance; mutually "
          "exclusive with entrance",
