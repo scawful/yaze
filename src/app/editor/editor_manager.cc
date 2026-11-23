@@ -1,5 +1,6 @@
 // Related header
 #include "editor_manager.h"
+#include "app/editor/music/music_editor.h"
 #include "core/actor_proposal.h"
 
 // C system headers
@@ -1857,7 +1858,13 @@ void EditorManager::SetupComponentCallbacks() {
 }
 
 bool EditorManager::WantsContinuousFrames() const {
-  return emulator_.running() || gfx::Arena::Get().HasPendingTextures() ||
+  const auto* editors = GetCurrentEditorSet();
+  const auto* music = editors
+                          ? static_cast<const MusicEditor*>(
+                                editors->GetExistingEditor(EditorType::kMusic))
+                          : nullptr;
+  return (music && music->IsPlaying()) || emulator_.running() ||
+         gfx::Arena::Get().HasPendingTextures() ||
          pending_editor_deferred_actions_.load(std::memory_order_relaxed) > 0;
 }
 

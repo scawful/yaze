@@ -249,6 +249,7 @@ absl::Status Controller::OnEntry(std::string filename) {
     config.hidden = true;
   }
 
+  window_hidden_ = config.hidden || app_config.headless;
   RETURN_IF_ERROR(window_backend_->Initialize(config));
 
   // From here on, service threads hand editor work to this thread through
@@ -319,15 +320,16 @@ void Controller::OnInput() {
     return;
 
   // Idle pacing. With nothing to animate and no input for a while, wait for
-  // the next event instead of drawing at the display rate: 10 fps after
-  // util::kMainLoopIdleAfter of quiet, 4 fps while the window is hidden or
+  // the next event instead of drawing at the display rate: 1 Hz after
+  // util::kMainLoopIdleAfter of quiet, 0.5 Hz while the window is hidden or
   // minimized (see util::MainLoopEventWaitMs). Any
   // event (mouse move, key, window change) wakes the loop at once, and work
   // that needs frames (emulator, music, texture uploads, UI tests,
   // screenshots) keeps full rate. Queued UI-thread tasks also skip the wait;
   // tasks posted during the wait end it through WakeEventLoop().
   {
-    bool busy = editor_manager_.WantsContinuousFrames() ||
+    bool busy = gui::ThemeManager::Get().IsTransitioning() ||
+                editor_manager_.WantsContinuousFrames() ||
                 editor_control_queue_.pending();
     {
       std::lock_guard<std::mutex> lock(screenshot_mutex_);
@@ -347,7 +349,11 @@ void Controller::OnInput() {
     idle.ui_tasks_pending = util::UiThreadQueue::Get().HasPendingTasks();
     idle.window_hidden = window_hidden_;
     idle.quiet_for = std::chrono::steady_clock::now() - last_event_time_;
-    const int wait_ms = util::MainLoopEventWaitMs(idle);
+    int wait_ms = util::MainLoopEventWaitMs(idle);
+    if (!idle.window_hidden && ImGui::GetCurrentContext() &&
+        (ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive())) {
+      wait_ms = std::min(wait_ms, 100);  // caret and held controls
+    }
     if (!idle.busy && !idle.ui_tasks_pending) {
       // Write batched log lines before going quiet, so they are on disk if
       // the app then crashes or is killed.
@@ -428,7 +434,9 @@ void Controller::OnInput() {
 
 absl::StatusOr<std::string> Controller::RequestEditorControl(
     const std::string& json) {
-  return editor_control_queue_.Submit(json);
+  return editor_control_queue_.Submit(json, std::chrono::seconds(5), [] {
+    util::UiThreadQueue::Get().Post([] {});
+  });
 }
 
 absl::Status Controller::OnLoad() {
@@ -621,6 +629,24 @@ void Controller::DoRender() const {
     return;
   }
 
+  if (window_hidden_ && ImGui::GetPlatformIO().Viewports.Size <= 1) {
+    bool needs_backbuffer;
+    {
+      std::lock_guard lock(screenshot_mutex_);
+      needs_backbuffer = !screenshot_requests_.empty();
+    }
+#if defined(YAZE_ENABLE_IMGUI_TEST_ENGINE) && YAZE_ENABLE_IMGUI_TEST_ENGINE
+    auto& manager = test::TestManager::Get();
+    needs_backbuffer |= manager.IsTestRunning();
+    if (auto* engine = manager.GetUITestEngine())
+      needs_backbuffer |= !ImGuiTestEngine_IsTestQueueEmpty(engine);
+#endif
+    if (!needs_backbuffer) {
+      ImGui::EndFrame();
+      gfx::Arena::Get().DrainRetiredBitmaps(renderer_.get());
+      return;
+    }
+  }
   renderer_->Clear();
 
   // Render ImGui draw data and handle viewports via backend

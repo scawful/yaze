@@ -21,7 +21,8 @@ class EditorControlQueue {
  public:
   absl::StatusOr<std::string> Submit(
       std::string json,
-      std::chrono::milliseconds queue_timeout = std::chrono::seconds(5)) {
+      std::chrono::milliseconds queue_timeout = std::chrono::seconds(5),
+      const std::function<void()>& on_queued = {}) {
     auto request = std::make_shared<Request>();
     request->json = std::move(json);
     auto result = request->result.get_future();
@@ -32,6 +33,8 @@ class EditorControlQueue {
       }
       requests_.push(request);
     }
+    if (on_queued)
+      on_queued();
     if (result.wait_for(queue_timeout) != std::future_status::ready) {
       int queued = 0;
       if (request->state.compare_exchange_strong(queued, 2)) {

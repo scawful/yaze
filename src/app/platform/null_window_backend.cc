@@ -1,6 +1,8 @@
 // null_window_backend.cc - Null Window Backend Implementation (Headless)
 
 #include "app/platform/null_window_backend.h"
+
+#include <algorithm>
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/imgui_diagnostics.h"
 #include "app/platform/font_loader.h"
@@ -43,6 +45,11 @@ absl::Status NullWindowBackend::Initialize(const WindowConfig& config) {
   LOG_INFO("NullWindowBackend", "Initializing headless window backend...");
   initialized_ = true;
   active_ = true;
+  last_imgui_frame_ = {};
+  {
+    std::lock_guard lock(wake_mutex_);
+    wake_pending_ = false;
+  }
   width_ = config.width > 0 ? config.width : 1280;
   height_ = config.height > 0 ? config.height : 720;
   return absl::OkStatus();
@@ -61,6 +68,22 @@ absl::Status NullWindowBackend::Shutdown() {
 
   initialized_ = false;
   return absl::OkStatus();
+}
+
+bool NullWindowBackend::WaitForEvent(int timeout_ms) {
+  std::unique_lock lock(wake_mutex_);
+  bool pending = wake_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                                   [this] { return wake_pending_; });
+  wake_pending_ = false;
+  return pending;
+}
+
+void NullWindowBackend::WakeEventLoop() {
+  {
+    std::lock_guard lock(wake_mutex_);
+    wake_pending_ = true;
+  }
+  wake_cv_.notify_one();
 }
 
 bool NullWindowBackend::PollEvent(WindowEvent& out_event) {
@@ -147,7 +170,13 @@ void NullWindowBackend::NewImGuiFrame() {
     // backend was configured with instead.
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)width_, (float)height_);
-    io.DeltaTime = 1.0f / 60.0f;
+    const auto now = std::chrono::steady_clock::now();
+    if (last_imgui_frame_.time_since_epoch().count() != 0) {
+      io.DeltaTime = std::max(
+          0.000001f,
+          std::chrono::duration<float>(now - last_imgui_frame_).count());
+    }
+    last_imgui_frame_ = now;
   }
 }
 
