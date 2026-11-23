@@ -26,6 +26,7 @@
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -1090,7 +1091,8 @@ absl::Status OverworldEditor::DrawScratchSpace() {
                            static_cast<float>(pat.y + pat.height - 1));
               }
               SameLine();
-              if (SmallButton(ICON_MD_DELETE)) {
+              if (gui::CenteredIconButton(ICON_MD_DELETE "##DeletePattern",
+                                          ImGui::GetFrameHeight())) {
                 pending_delete = pat.id;
               }
             }

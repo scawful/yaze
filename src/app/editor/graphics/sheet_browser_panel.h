@@ -94,6 +94,8 @@ class SheetBrowserPanel : public WindowContent {
   const std::optional<zelda3::GfxSheetInventory>& inventory() const {
     return inventory_;
   }
+  bool show_hover_details() const { return show_hover_details_; }
+  void set_show_hover_details(bool show) { show_hover_details_ = show; }
 
   using LabelSetter =
       std::function<absl::Status(uint16_t sheet, const std::string& label)>;
@@ -308,10 +310,13 @@ class SheetBrowserPanel : public WindowContent {
   std::string custom_status_;
   bool custom_status_is_error_ = false;
   bool pending_select_custom_sheets_tab_ = false;
+  bool ShouldShowHoverDetails() const;
+
   CustomSheetPageOpener custom_sheet_opener_;
   ActiveCustomSheetQuery active_custom_sheet_query_;
   CustomGfxPreviewCache* external_preview_cache_ = nullptr;
   std::unique_ptr<CustomGfxPreviewCache> owned_preview_cache_;
+  bool show_hover_details_ = false;
 };
 
 }  // namespace editor

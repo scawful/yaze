@@ -23,6 +23,8 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
@@ -39,7 +41,8 @@ constexpr std::array<const char*, 8> kSlotHeaders = {
     "S4 Local", "S5 Local", "S6 Local", "S7 Anim",
 };
 
-void DrawPaletteStrip(const gfx::SnesPalette& palette) {
+void DrawPaletteStrip(const gfx::SnesPalette& palette,
+                      bool show_hover_details) {
   if (palette.empty()) {
     ImGui::TextDisabled("%s", tr("Palette not loaded."));
     return;
@@ -77,11 +80,14 @@ void DrawPaletteStrip(const gfx::SnesPalette& palette) {
       if (hovered) {
         const std::string snes_str = gui::SnesColorToSnesString(color);
         const std::string rgb_str = gui::SnesColorToRgbString(color);
-        ImGui::BeginTooltip();
-        ImGui::Text(tr("Row %d Col %X (#%02X)"), row, col, idx);
-        ImGui::Text("SNES: %s | RGB: %s", snes_str.c_str(), rgb_str.c_str());
-        ImGui::TextDisabled(tr("Click to copy %s"), snes_str.c_str());
-        ImGui::EndTooltip();
+        if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
+                show_hover_details, ImGui::GetIO().KeyAlt)) {
+          ImGui::BeginTooltip();
+          ImGui::Text(tr("Row %d Col %X (#%02X)"), row, col, idx);
+          ImGui::Text("SNES: %s | RGB: %s", snes_str.c_str(), rgb_str.c_str());
+          ImGui::TextDisabled(tr("Click to copy %s"), snes_str.c_str());
+          ImGui::EndTooltip();
+        }
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
           ImGui::SetClipboardText(snes_str.c_str());
           last_copied_snes = color.snes();
@@ -279,29 +285,46 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
   const bool show_enable_gfx_save =
       group_editable && !core::FeatureFlags::get().kSaveGfxGroups;
   const bool has_win_mgr = editor->dependencies_.window_manager != nullptr;
+  const bool show_hover_details = editor->show_tile_hover_tooltips();
   const auto& style = ImGui::GetStyle();
-  auto small_btn_w = [&](const char* label) {
+  const float icon_btn_size = ImGui::GetFrameHeight();
+  auto btn_w = [&](const char* label) {
     return ImGui::CalcTextSize(label, nullptr, true).x +
            style.FramePadding.x * 2.0f;
   };
-  float actions_w = small_btn_w(ICON_MD_PALETTE);
+  const char* hover_toggle_label =
+      ICON_MD_INFO_OUTLINE " Hover Details##AreaGfxHoverDetails";
+  float actions_w =
+      btn_w(hover_toggle_label) + style.ItemSpacing.x + icon_btn_size;
   if (has_win_mgr) {
-    actions_w += style.ItemSpacing.x + small_btn_w(ICON_MD_LAYERS);
+    actions_w += style.ItemSpacing.x + icon_btn_size;
   }
   const char* enable_save_label = ICON_MD_WARNING " Enable Gfx Save";
   if (show_enable_gfx_save) {
-    actions_w += style.ItemSpacing.x + small_btn_w(enable_save_label);
+    actions_w += style.ItemSpacing.x + btn_w(enable_save_label);
   }
 
   const float banner_right =
       ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
   ImGui::AlignTextToFramePadding();
   ImGui::TextDisabled("%s", banner_text.c_str());
-  ImGui::SameLine();
-  if (ImGui::GetCursorPosX() + actions_w <= banner_right) {
+  const float text_end_x =
+      ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetScrollX();
+  if (text_end_x + style.ItemSpacing.x + actions_w <= banner_right) {
+    ImGui::SameLine();
     ImGui::SetCursorPosX(banner_right - actions_w);
   }
-  if (ImGui::SmallButton(ICON_MD_PALETTE "##AreaGfxBannerPalette")) {
+  if (gui::ToggleButton(hover_toggle_label, show_hover_details)) {
+    editor->SetShowTileHoverTooltips(!show_hover_details);
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", show_hover_details
+                                ? tr("Hover details: ON (click to hide)")
+                                : tr("Hover details: OFF (hold Alt to peek)"));
+  }
+  ImGui::SameLine();
+  if (gui::CenteredIconButton(ICON_MD_PALETTE "##AreaGfxBannerPalette",
+                              icon_btn_size)) {
     if (auto* mgr =
             static_cast<EditorManager*>(editor->dependencies_.custom_data)) {
       (void)mgr->EnsureEditorAssetsLoaded(EditorType::kPalette);
@@ -313,7 +336,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
   }
   if (has_win_mgr) {
     ImGui::SameLine();
-    if (ImGui::SmallButton(ICON_MD_LAYERS "##AreaGfxBannerGroups")) {
+    if (gui::CenteredIconButton(ICON_MD_LAYERS "##AreaGfxBannerGroups",
+                                icon_btn_size)) {
       editor->dependencies_.window_manager->OpenWindow(
           OverworldPanelIds::kGfxGroups);
     }
@@ -412,18 +436,21 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                 ImGui::GetColorU32(ImGuiCol_Border));
           }
           if (ImGui::IsItemHovered()) {
-            ImGui::BeginTooltip();
-            if (preview && preview->texture()) {
-              ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
-                           ImVec2(256.0f, 64.0f));
+            if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
+                    show_hover_details, ImGui::GetIO().KeyAlt)) {
+              ImGui::BeginTooltip();
+              if (preview && preview->texture()) {
+                ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
+                             ImVec2(256.0f, 64.0f));
+              }
+              ImGui::Text(tr("Sheet $%02X, palette row %d %s"), resolved,
+                          OverworldSlotPreviewRow(slot),
+                          zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot)
+                              ? tr("high")
+                              : tr("low"));
+              ImGui::TextDisabled(tr("Double-click thumbnail to edit"));
+              ImGui::EndTooltip();
             }
-            ImGui::Text(tr("Sheet $%02X, palette row %d %s"), resolved,
-                        OverworldSlotPreviewRow(slot),
-                        zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot)
-                            ? tr("high")
-                            : tr("low"));
-            ImGui::TextDisabled(tr("Double-click thumbnail to edit"));
-            ImGui::EndTooltip();
             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
               editor->status_.Update(
                   editor->OpenSheetInGraphicsEditor(resolved));
@@ -434,13 +461,15 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           const bool group_slot = group_editable && slot >= 3 && slot <= 6;
           if (custom_slot) {
             uint8_t raw_val = map->custom_tileset(slot);
-            const float input_w =
-                std::max(36.0f, ImGui::GetContentRegionAvail().x - 52.0f);
+            const float input_w = std::max(
+                36.0f, ImGui::GetContentRegionAvail().x -
+                           2.0f * (icon_btn_size + style.ItemSpacing.x));
             if (gui::InputHexByte("##SlotVal", &raw_val, 0xFF, input_w)) {
               apply_prop(OverworldPropertyField::kCustomTileset, slot, raw_val);
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton(ICON_MD_SEARCH)) {
+            if (gui::CenteredIconButton(ICON_MD_SEARCH "##CustomSlotSearch",
+                                        icon_btn_size)) {
               ImGui::OpenPopup("##CustomSlotSheetPicker");
             }
             if (ImGui::IsItemHovered()) {
@@ -449,7 +478,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                                 slot, resolved);
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
+            if (gui::CenteredIconButton(ICON_MD_OPEN_IN_NEW "##CustomSlotOpen",
+                                        icon_btn_size)) {
               editor->status_.Update(
                   editor->OpenSheetInGraphicsEditor(resolved));
             }
@@ -467,15 +497,17 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           } else if (group_slot) {
             uint8_t group_val =
                 editor->game_data_->room_blockset_ids[area_gfx][slot - 3];
-            const float input_w =
-                std::max(36.0f, ImGui::GetContentRegionAvail().x - 52.0f);
+            const float input_w = std::max(
+                36.0f, ImGui::GetContentRegionAvail().x -
+                           2.0f * (icon_btn_size + style.ItemSpacing.x));
             if (gui::InputHexByte("##GroupSlotVal", &group_val, 0xFE,
                                   input_w)) {
               editor->status_.Update(editor->EditVanillaAreaGfxGroupSlot(
                   area_gfx, slot - 3, group_val));
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton(ICON_MD_SEARCH)) {
+            if (gui::CenteredIconButton(ICON_MD_SEARCH "##GroupSlotSearch",
+                                        icon_btn_size)) {
               ImGui::OpenPopup("##VanillaSlotSheetPicker");
             }
             if (ImGui::IsItemHovered()) {
@@ -485,7 +517,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                   slot, resolved);
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
+            if (gui::CenteredIconButton(ICON_MD_OPEN_IN_NEW "##GroupSlotOpen",
+                                        icon_btn_size)) {
               editor->status_.Update(
                   editor->OpenSheetInGraphicsEditor(resolved));
             }
@@ -503,7 +536,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           } else {
             ImGui::TextDisabled("$%02X", resolved);
             ImGui::SameLine();
-            if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
+            if (gui::CenteredIconButton(ICON_MD_OPEN_IN_NEW "##StaticSlotOpen",
+                                        icon_btn_size)) {
               editor->status_.Update(
                   editor->OpenSheetInGraphicsEditor(resolved));
             }
@@ -593,7 +627,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
         ImGui::EndTable();
       }
       ImGui::Separator();
-      DrawPaletteStrip(map->current_palette());
+      DrawPaletteStrip(map->current_palette(), show_hover_details);
       ImGui::EndTabItem();
     }
 

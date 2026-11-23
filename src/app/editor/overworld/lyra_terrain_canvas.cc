@@ -9,6 +9,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/core/undo_action.h"
+#include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/theme_manager.h"
@@ -390,7 +391,10 @@ LyraTerrainCanvas::ResolveMapAssets(zelda3::Overworld& overworld,
         128, height, 8,
         std::vector<uint8_t>(blockset.begin(), blockset.begin() + bytes));
     result->atlas.SetPalette(source.current_palette());
-    result->graphics.Create(128, 512, 8, pixels);
+    const auto remapped_graphics = BuildRemappedTile8AreaGraphics(pixels);
+    const int gfx_height =
+        std::max(1, static_cast<int>(remapped_graphics.size() / 128));
+    result->graphics.Create(128, gfx_height, 8, remapped_graphics);
     result->graphics.SetPalette(source.current_palette());
     gfx::Arena::Get().QueueTextureCommand(
         gfx::Arena::TextureCommandType::CREATE, &result->atlas);

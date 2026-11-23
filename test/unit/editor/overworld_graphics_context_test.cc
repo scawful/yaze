@@ -7,6 +7,14 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "app/editor/graphics/gfx_group_editor.h"
+#include "app/editor/graphics/gfx_group_workspace_state.h"
+#include "app/editor/graphics/graphics_editor.h"
+#include "app/editor/graphics/graphics_editor_state.h"
+#include "app/editor/graphics/link_sprite_panel.h"
+#include "app/editor/graphics/pixel_editor_panel.h"
+#include "app/editor/graphics/sheet_browser_panel.h"
+#include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/tile16_editor.h"
 #include "app/gfx/types/snes_color.h"
@@ -347,12 +355,94 @@ TEST_F(OverworldGraphicsContextTest,
 TEST(OverworldGraphicsContextUiTest, Tile16EditorHoverAndStampPreviewToggles) {
   gfx::Tilemap blockset;
   Tile16Editor editor(nullptr, &blockset);
-  EXPECT_TRUE(editor.show_hover_tooltips());
+  EXPECT_FALSE(editor.show_hover_tooltips());
   EXPECT_TRUE(editor.show_stamp_hover_preview());
+  editor.SetShowHoverTooltips(true);
+  EXPECT_TRUE(editor.show_hover_tooltips());
   editor.SetShowHoverTooltips(false);
   editor.SetShowStampHoverPreview(false);
   EXPECT_FALSE(editor.show_hover_tooltips());
   EXPECT_FALSE(editor.show_stamp_hover_preview());
+}
+
+TEST(OverworldGraphicsContextUiTest,
+     AreaGraphicsSelectorAndCanvasDefaultDisableHoverTooltips) {
+  EXPECT_FALSE(AreaGraphicsSelectorConfig().show_hover_tooltip);
+
+  OverworldCanvasRenderer renderer(nullptr);
+  EXPECT_FALSE(renderer.show_tile_hover_tooltips());
+  renderer.SetShowTileHoverTooltips(true);
+  EXPECT_TRUE(renderer.show_tile_hover_tooltips());
+  renderer.SetShowTileHoverTooltips(false);
+  EXPECT_FALSE(renderer.show_tile_hover_tooltips());
+}
+
+TEST(OverworldGraphicsContextUiTest,
+     GraphicsEditorAndPanelsDisableHoverDetailsAndRequestSheetTab) {
+  GraphicsEditorState state;
+  EXPECT_FALSE(state.show_pixel_info_tooltip);
+
+  // Switching to an already-open sheet must request tab focus so DrawCanvas
+  // does not snap back to the prior tab.
+  state.open_sheets = {0x00, 0x05};
+  state.current_sheet_id = 0x00;
+  state.SelectSheet(0x05);
+  EXPECT_EQ(state.current_sheet_id, 0x05);
+  EXPECT_EQ(state.requested_sheet_tab, std::optional<uint16_t>(0x05));
+
+  GraphicsEditor gfx_editor;
+  EXPECT_FALSE(gfx_editor.show_hover_details());
+  gfx_editor.SetShowHoverDetails(true);
+  EXPECT_TRUE(gfx_editor.show_hover_details());
+  EXPECT_TRUE(gfx_editor.state().show_pixel_info_tooltip);
+
+  SheetBrowserPanel browser(&state);
+  EXPECT_FALSE(browser.show_hover_details());
+  browser.set_show_hover_details(true);
+  EXPECT_TRUE(browser.show_hover_details());
+
+  PixelEditorPanel pixel_panel(&state, nullptr, nullptr);
+  EXPECT_FALSE(pixel_panel.show_hover_details());
+  pixel_panel.set_show_hover_details(true);
+  EXPECT_TRUE(pixel_panel.show_hover_details());
+  EXPECT_TRUE(state.show_pixel_info_tooltip);
+
+  LinkSpritePanel link_panel(&state, nullptr);
+  EXPECT_FALSE(link_panel.show_hover_details());
+  link_panel.set_show_hover_details(true);
+  EXPECT_TRUE(link_panel.show_hover_details());
+
+  GfxGroupEditor group_panel;
+  EXPECT_FALSE(group_panel.show_hover_details());
+  group_panel.set_show_hover_details(true);
+  EXPECT_TRUE(group_panel.show_hover_details());
+}
+
+TEST(OverworldGraphicsContextUiTest,
+     GfxGroupEditorClampsOutOfRangePaletteIndex) {
+  zelda3::GameData data;
+  gfx::SnesPalette p0(std::vector<gfx::SnesColor>{gfx::SnesColor(1, 2, 3)});
+  gfx::SnesPalette p1(std::vector<gfx::SnesColor>{gfx::SnesColor(4, 5, 6)});
+  data.palette_groups.swords.AddPalette(p0);
+  data.palette_groups.swords.AddPalette(p1);
+
+  GfxGroupWorkspaceState ws;
+  ws.selected_palette_category = gfx::PaletteCategory::kSword;
+  ws.selected_palette_index = 99;
+
+  GfxGroupEditor editor;
+  editor.SetWorkspaceState(&ws);
+  editor.SetGameData(&data);
+  editor.UpdateCurrentPalette();
+  EXPECT_EQ(ws.selected_palette_index, 1u);
+  ASSERT_NE(editor.current_palette(), nullptr);
+  EXPECT_EQ((*editor.current_palette())[0].snes(), p1[0].snes());
+
+  ws.selected_palette_category = gfx::PaletteCategory::kShield;
+  ws.selected_palette_index = 5;
+  editor.UpdateCurrentPalette();
+  EXPECT_EQ(ws.selected_palette_index, 0u);
+  EXPECT_EQ(editor.current_palette(), nullptr);
 }
 
 TEST(OverworldGraphicsContextUiTest,
