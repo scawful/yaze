@@ -23,7 +23,8 @@ SDL3AudioBackend::~SDL3AudioBackend() {
 
 bool SDL3AudioBackend::Initialize(const AudioConfig& config) {
   if (initialized_) {
-    LOG_WARN("AudioBackend", "SDL3 backend already initialized, shutting down first");
+    LOG_WARN("AudioBackend",
+             "SDL3 backend already initialized, shutting down first");
     Shutdown();
   }
 
@@ -31,20 +32,22 @@ bool SDL3AudioBackend::Initialize(const AudioConfig& config) {
 
   // Set up the audio specification for SDL3
   SDL_AudioSpec spec;
-  spec.format = (config.format == SampleFormat::INT16) ? SDL_AUDIO_S16 : SDL_AUDIO_F32;
+  spec.format =
+      (config.format == SampleFormat::INT16) ? SDL_AUDIO_S16 : SDL_AUDIO_F32;
   spec.channels = config.channels;
   spec.freq = config.sample_rate;
 
   // SDL3 uses stream-based API - open audio device stream
   audio_stream_ = SDL_OpenAudioDeviceStream(
       SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,  // Use default playback device
-      &spec,                               // Desired spec
-      nullptr,                             // Callback (nullptr for stream mode)
-      nullptr                              // User data
+      &spec,                              // Desired spec
+      nullptr,                            // Callback (nullptr for stream mode)
+      nullptr                             // User data
   );
 
   if (!audio_stream_) {
-    LOG_ERROR("AudioBackend", "SDL3: Failed to open audio stream: %s", SDL_GetError());
+    LOG_ERROR("AudioBackend", "SDL3: Failed to open audio stream: %s",
+              SDL_GetError());
     return false;
   }
 
@@ -60,7 +63,8 @@ bool SDL3AudioBackend::Initialize(const AudioConfig& config) {
   // Get actual device format information
   SDL_AudioSpec obtained_spec;
   if (SDL_GetAudioDeviceFormat(device_id_, &obtained_spec, nullptr) < 0) {
-    LOG_WARN("AudioBackend", "SDL3: Could not query device format: %s", SDL_GetError());
+    LOG_WARN("AudioBackend", "SDL3: Could not query device format: %s",
+             SDL_GetError());
     // Use requested values as fallback
     device_format_ = spec.format;
     device_channels_ = spec.channels;
@@ -71,18 +75,20 @@ bool SDL3AudioBackend::Initialize(const AudioConfig& config) {
     device_freq_ = obtained_spec.freq;
 
     // Update config if we got different values
-    if (device_freq_ != config_.sample_rate || device_channels_ != config_.channels) {
+    if (device_freq_ != config_.sample_rate ||
+        device_channels_ != config_.channels) {
       LOG_WARN("AudioBackend",
                "SDL3: Audio spec mismatch - wanted %dHz %dch, got %dHz %dch",
-               config_.sample_rate, config_.channels, device_freq_, device_channels_);
+               config_.sample_rate, config_.channels, device_freq_,
+               device_channels_);
       config_.sample_rate = device_freq_;
       config_.channels = device_channels_;
     }
   }
 
   LOG_INFO("AudioBackend",
-           "SDL3 audio initialized: %dHz, %d channels, format=%d",
-           device_freq_, device_channels_, device_format_);
+           "SDL3 audio initialized: %dHz, %d channels, format=%d", device_freq_,
+           device_channels_, device_format_);
 
   initialized_ = true;
   resampling_enabled_ = false;
@@ -92,7 +98,8 @@ bool SDL3AudioBackend::Initialize(const AudioConfig& config) {
 
   // Start playback immediately
   if (SDL_ResumeAudioDevice(device_id_) < 0) {
-    LOG_ERROR("AudioBackend", "SDL3: Failed to resume audio device: %s", SDL_GetError());
+    LOG_ERROR("AudioBackend", "SDL3: Failed to resume audio device: %s",
+              SDL_GetError());
     Shutdown();
     return false;
   }
@@ -171,7 +178,7 @@ void SDL3AudioBackend::Clear() {
 }
 
 bool SDL3AudioBackend::QueueSamples(const int16_t* samples, int num_samples) {
-  if (!initialized_ || !audio_stream_ || !samples) {
+  if (!initialized_ || !audio_stream_ || !samples || num_samples <= 0) {
     return false;
   }
 
@@ -180,7 +187,8 @@ bool SDL3AudioBackend::QueueSamples(const int16_t* samples, int num_samples) {
     int result = SDL_PutAudioStreamData(audio_stream_, samples,
                                         num_samples * sizeof(int16_t));
     if (result < 0) {
-      LOG_ERROR("AudioBackend", "SDL3: SDL_PutAudioStreamData failed: %s", SDL_GetError());
+      LOG_ERROR("AudioBackend", "SDL3: SDL_PutAudioStreamData failed: %s",
+                SDL_GetError());
       return false;
     }
     return true;
@@ -203,7 +211,8 @@ bool SDL3AudioBackend::QueueSamples(const int16_t* samples, int num_samples) {
   int result = SDL_PutAudioStreamData(audio_stream_, scaled_samples.data(),
                                       num_samples * sizeof(int16_t));
   if (result < 0) {
-    LOG_ERROR("AudioBackend", "SDL3: SDL_PutAudioStreamData failed: %s", SDL_GetError());
+    LOG_ERROR("AudioBackend", "SDL3: SDL_PutAudioStreamData failed: %s",
+              SDL_GetError());
     return false;
   }
 
@@ -211,7 +220,7 @@ bool SDL3AudioBackend::QueueSamples(const int16_t* samples, int num_samples) {
 }
 
 bool SDL3AudioBackend::QueueSamples(const float* samples, int num_samples) {
-  if (!initialized_ || !audio_stream_ || !samples) {
+  if (!initialized_ || !audio_stream_ || !samples || num_samples <= 0) {
     return false;
   }
 
@@ -233,7 +242,8 @@ bool SDL3AudioBackend::QueueSamples(const float* samples, int num_samples) {
 bool SDL3AudioBackend::QueueSamplesNative(const int16_t* samples,
                                           int frames_per_channel, int channels,
                                           int native_rate) {
-  if (!initialized_ || !samples) {
+  if (!initialized_ || !samples || frames_per_channel <= 0 || channels <= 0 ||
+      native_rate <= 0) {
     return false;
   }
 
@@ -251,11 +261,13 @@ bool SDL3AudioBackend::QueueSamplesNative(const int16_t* samples,
     }
   }
 
-  const int bytes_in = frames_per_channel * channels * static_cast<int>(sizeof(int16_t));
+  const int bytes_in =
+      frames_per_channel * channels * static_cast<int>(sizeof(int16_t));
 
   // Put data into resampling stream
   if (SDL_PutAudioStreamData(resampling_stream_, samples, bytes_in) < 0) {
-    LOG_ERROR("AudioBackend", "SDL3: Failed to put data in resampling stream: %s",
+    LOG_ERROR("AudioBackend",
+              "SDL3: Failed to put data in resampling stream: %s",
               SDL_GetError());
     return false;
   }
@@ -279,9 +291,8 @@ bool SDL3AudioBackend::QueueSamplesNative(const int16_t* samples,
   }
 
   // Get resampled data
-  int bytes_read = SDL_GetAudioStreamData(resampling_stream_,
-                                          resample_buffer_.data(),
-                                          available_bytes);
+  int bytes_read = SDL_GetAudioStreamData(
+      resampling_stream_, resample_buffer_.data(), available_bytes);
   if (bytes_read < 0) {
     LOG_ERROR("AudioBackend", "SDL3: Failed to get resampled data: %s",
               SDL_GetError());
@@ -312,8 +323,8 @@ AudioStatus SDL3AudioBackend::GetStatus() const {
   }
 
   // Calculate queued frames
-  int bytes_per_frame = config_.channels *
-                       (config_.format == SampleFormat::INT16 ? 2 : 4);
+  int bytes_per_frame =
+      config_.channels * (config_.format == SampleFormat::INT16 ? 2 : 4);
   if (bytes_per_frame > 0) {
     status.queued_frames = status.queued_bytes / bytes_per_frame;
   }
@@ -410,8 +421,7 @@ void SDL3AudioBackend::SetAudioStreamResampling(bool enable, int native_rate,
   native_channels_ = channels;
   resample_buffer_.clear();
 
-  LOG_INFO("AudioBackend",
-           "SDL3: Resampling enabled: %dHz %dch -> %dHz %dch",
+  LOG_INFO("AudioBackend", "SDL3: Resampling enabled: %dHz %dch -> %dHz %dch",
            native_rate, channels, device_freq_, device_channels_);
 }
 

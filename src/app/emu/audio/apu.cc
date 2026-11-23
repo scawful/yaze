@@ -42,8 +42,6 @@ static const uint8_t bootRom[0x40] = {
     0xf4, 0x10, 0xeb, 0xba, 0xf6, 0xda, 0x00, 0xba, 0xf4, 0xc4, 0xf4,
     0xdd, 0x5d, 0xd0, 0xdb, 0x1f, 0x00, 0x00, 0xc0, 0xff};
 
-
-
 void Apu::Init() {
   ram.resize(0x10000);
   for (int i = 0; i < 0x10000; i++) {
@@ -55,13 +53,15 @@ void Apu::Reset() {
   LOG_DEBUG("APU", "Reset called");
   spc700_.Reset(true);
   dsp_.Reset();
-  for (int i = 0; i < 0x10000; i++) {
-    ram[i] = 0;
-  }
+  ram.assign(0x10000, 0);
   rom_readable_ = true;
   dsp_adr_ = 0;
-  LOG_INFO("APU", "Init: Num=%llu, Den=%llu, Ratio=%.4f", kApuCyclesNumerator, kApuCyclesDenominator, (double)kApuCyclesNumerator / kApuCyclesDenominator);
+  LOG_INFO("APU", "Init: Num=%llu, Den=%llu, Ratio=%.4f", kApuCyclesNumerator,
+           kApuCyclesDenominator,
+           (double)kApuCyclesNumerator / kApuCyclesDenominator);
   cycles_ = 0;
+  target_apu_cycles_ = 0;
+  master_cycle_remainder_ = 0;
   transfer_size_ = 0;
   in_transfer_ = false;
   last_master_cycles_ = 0;  // Reset the master cycle delta tracking
@@ -85,141 +85,67 @@ void Apu::Reset() {
             spc700_.read_word(0xFFFE));
 }
 
+void Apu::StepOneInstruction() {
+  const uint16_t old_pc = spc700_.PC;
+  const uint64_t cycles_before = cycles_;
+
+  // Execute one complete SPC700 instruction and get exact cycle count.
+  // Memory accesses inside Step() already call Cycle() via callbacks_.
+  const int spc_cycles = spc700_.Step();
+
+  if (handshake_tracker_) {
+    handshake_tracker_->OnSpcPCChange(old_pc, spc700_.PC);
+  }
+
+  // Pad only any remaining uncounted cycles so SPC700 runs at 1x speed
+  // instead of double-counting bus cycles.
+  uint64_t executed_cycles = cycles_ - cycles_before;
+  while (executed_cycles < static_cast<uint64_t>(spc_cycles)) {
+    Cycle();
+    ++executed_cycles;
+  }
+}
+
+void Apu::RunApuCycles(uint64_t apu_cycles) {
+  if (apu_cycles == 0) {
+    return;
+  }
+  const uint64_t goal = cycles_ + apu_cycles;
+  while (cycles_ < goal) {
+    StepOneInstruction();
+  }
+  target_apu_cycles_ = std::max(target_apu_cycles_, cycles_);
+}
+
+void Apu::SyncMasterCycles(uint64_t master_cycles) {
+  last_master_cycles_ = master_cycles;
+  target_apu_cycles_ = cycles_;
+  master_cycle_remainder_ = 0;
+}
+
 void Apu::RunCycles(uint64_t master_cycles) {
+  if (master_cycles <= last_master_cycles_) {
+    return;
+  }
+
   // Track master cycle delta (only advance by the difference since last call)
-  uint64_t master_delta = master_cycles - last_master_cycles_;
+  const uint64_t master_delta = master_cycles - last_master_cycles_;
   last_master_cycles_ = master_cycles;
 
-  // Convert CPU master cycles to APU cycles using fixed-point ratio (no
-  // floating-point drift)
-  // Target APU cycle count is derived from master clock ratio:
-  // APU Clock (~1.024MHz) / Master Clock (~21.477MHz)
-  // target_apu_cycles = cycles_ + (master_delta * numerator) / denominator
-  // This ensures the APU stays perfectly synchronized with the CPU over long periods.
-  uint64_t numerator =
+  // Convert CPU master cycles to APU cycles using exact fixed-point remainder
+  // accumulation so tight CPU poll loops never drop fractional APU cycles.
+  const uint64_t numerator =
       memory_.pal_timing() ? kApuCyclesNumeratorPal : kApuCyclesNumerator;
-  uint64_t denominator =
+  const uint64_t denominator =
       memory_.pal_timing() ? kApuCyclesDenominatorPal : kApuCyclesDenominator;
 
-  const uint64_t target_apu_cycles =
-      cycles_ + (master_delta * numerator) / denominator;
+  master_cycle_remainder_ += master_delta * numerator;
+  const uint64_t delta_apu_cycles = master_cycle_remainder_ / denominator;
+  master_cycle_remainder_ %= denominator;
+  target_apu_cycles_ += delta_apu_cycles;
 
-  // Debug: Log cycle ratio periodically
-  static uint64_t last_debug_log = 0;
-  static uint64_t total_master_delta = 0;
-  static uint64_t total_apu_cycles_run = 0;
-  static int call_count = 0;
-  uint64_t apu_before = cycles_;
-  uint64_t expected_this_call = (master_delta * numerator) / denominator;
-  total_master_delta += master_delta;
-  call_count++;
-
-  // Log first few calls and periodically after
-  static int verbose_log_count = 0;
-  if (verbose_log_count < 10 || (call_count % 1000 == 0)) {
-    LOG_INFO("APU", "RunCycles ENTRY: master_delta=%llu, expected=%llu, cycles_=%llu, target=%llu",
-             master_delta, expected_this_call, cycles_, target_apu_cycles);
-    verbose_log_count++;
-  }
-
-  // Watchdog to detect infinite loops
-  static uint64_t last_log_cycle = 0;
-  static uint16_t last_pc = 0;
-  static int stuck_counter = 0;
-  // Log Timer 0 fires per frame (Diagnostic)
-  // static int timer0_fires = 0; // Unused
-  // static int timer0_log = 0;
-  static bool logged_transfer_state = false;
-
-  while (cycles_ < target_apu_cycles) {
-    // Execute one SPC700 opcode (variable cycles) then advance APU cycles
-    // accordingly.
-    uint16_t old_pc = spc700_.PC;
-    uint16_t current_pc = spc700_.PC;
-
-    // IPL ROM protocol analysis - let it run to see what happens
-    // Log IPL ROM transfer loop activity (every 1000 cycles when in critical
-    // range)
-    static uint64_t last_ipl_log = 0;
-    if (rom_readable_ && current_pc >= 0xFFD6 && current_pc <= 0xFFED) {
-      if (cycles_ - last_ipl_log > 10000) {
-        LOG_DEBUG("APU",
-                  "IPL ROM loop: PC=$%04X Y=$%02X Ports: F4=$%02X F5=$%02X "
-                  "F6=$%02X F7=$%02X",
-                  current_pc, spc700_.Y, in_ports_[0], in_ports_[1],
-                  in_ports_[2], in_ports_[3]);
-        LOG_DEBUG("APU",
-                  "  Out ports: F4=$%02X F5=$%02X F6=$%02X F7=$%02X ZP: "
-                  "$00=$%02X $01=$%02X",
-                  out_ports_[0], out_ports_[1], out_ports_[2], out_ports_[3],
-                  ram[0x00], ram[0x01]);
-        last_ipl_log = cycles_;
-      }
-    }
-
-    // Detect if SPC is stuck in tight loop
-    if (current_pc == last_pc) {
-      stuck_counter++;
-      if (stuck_counter > 10000 && cycles_ - last_log_cycle > 10000) {
-        LOG_DEBUG("APU", "SPC700 stuck at PC=$%04X for %d iterations",
-                  current_pc, stuck_counter);
-        LOG_DEBUG("APU", "Port Status: F4=$%02X F5=$%02X F6=$%02X F7=$%02X",
-                  in_ports_[0], in_ports_[1], in_ports_[2], in_ports_[3]);
-        LOG_DEBUG("APU", "Out Ports: F4=$%02X F5=$%02X F6=$%02X F7=$%02X",
-                  out_ports_[0], out_ports_[1], out_ports_[2], out_ports_[3]);
-        LOG_DEBUG("APU", "IPL ROM enabled: %s", rom_readable_ ? "YES" : "NO");
-        LOG_DEBUG("APU", "SPC700 Y=$%02X, ZP $00=$%02X $01=$%02X", spc700_.Y,
-                  ram[0x00], ram[0x01]);
-        if (!logged_transfer_state && ram[0x00] == 0x19 && ram[0x01] == 0x00) {
-          LOG_DEBUG("APU", "Uploaded byte at $0019 = $%02X", ram[0x0019]);
-          logged_transfer_state = true;
-        }
-        last_log_cycle = cycles_;
-        stuck_counter = 0;
-      }
-    } else {
-      stuck_counter = 0;
-    }
-    last_pc = current_pc;
-
-    // Execute one complete SPC700 instruction and get exact cycle count
-    // Step() returns the precise number of cycles consumed by the instruction
-    int spc_cycles = spc700_.Step();
-
-    if (handshake_tracker_) {
-      handshake_tracker_->OnSpcPCChange(old_pc, spc700_.PC);
-    }
-
-    // Advance APU cycles based on actual SPC700 instruction timing
-    // Each Cycle() call: ticks DSP every 32 cycles, updates timers, increments
-    // cycles_
-    for (int i = 0; i < spc_cycles; ++i) {
-      Cycle();
-    }
-  }
-
-  // Debug: track APU cycles actually run vs expected
-  uint64_t apu_actually_run = cycles_ - apu_before;
-  total_apu_cycles_run += apu_actually_run;
-
-  // Log exit for first few calls
-  if (verbose_log_count <= 10) {
-    LOG_INFO("APU", "RunCycles EXIT: ran=%llu, expected=%llu, overshoot=%lld, cycles_=%llu",
-             apu_actually_run, expected_this_call,
-             (int64_t)apu_actually_run - (int64_t)expected_this_call,
-             cycles_);
-  }
-
-  // Log every ~1M APU cycles
-  if (cycles_ - last_debug_log > 1000000) {
-    uint64_t expected_apu = (total_master_delta * numerator) / denominator;
-    double ratio = (double)total_apu_cycles_run / (double)expected_apu;
-    LOG_INFO("APU", "TIMING: calls=%d, master_delta=%llu, expected_apu=%llu, actual_apu=%llu, ratio=%.2fx",
-             call_count, total_master_delta, expected_apu, total_apu_cycles_run, ratio);
-    last_debug_log = cycles_;
-    total_master_delta = 0;
-    total_apu_cycles_run = 0;
-    call_count = 0;
+  while (cycles_ < target_apu_cycles_) {
+    StepOneInstruction();
   }
 }
 
@@ -246,8 +172,6 @@ void Apu::Cycle() {
   }
 
   cycles_++;
-  
-
 }
 
 uint8_t Apu::Read(uint16_t adr) {
@@ -424,24 +348,31 @@ void Apu::SpcIdle(bool waiting) {
 }
 
 void Apu::SaveState(std::ostream& stream) {
-  stream.write(reinterpret_cast<const char*>(&rom_readable_), sizeof(rom_readable_));
+  stream.write(reinterpret_cast<const char*>(&rom_readable_),
+               sizeof(rom_readable_));
   stream.write(reinterpret_cast<const char*>(&dsp_adr_), sizeof(dsp_adr_));
   stream.write(reinterpret_cast<const char*>(&cycles_), sizeof(cycles_));
-  stream.write(reinterpret_cast<const char*>(&transfer_size_), sizeof(transfer_size_));
-  stream.write(reinterpret_cast<const char*>(&in_transfer_), sizeof(in_transfer_));
-  
+  stream.write(reinterpret_cast<const char*>(&transfer_size_),
+               sizeof(transfer_size_));
+  stream.write(reinterpret_cast<const char*>(&in_transfer_),
+               sizeof(in_transfer_));
+
   stream.write(reinterpret_cast<const char*>(timer_.data()), sizeof(timer_));
-  
-  stream.write(reinterpret_cast<const char*>(in_ports_.data()), sizeof(in_ports_));
-  stream.write(reinterpret_cast<const char*>(out_ports_.data()), sizeof(out_ports_));
-  
+
+  stream.write(reinterpret_cast<const char*>(in_ports_.data()),
+               sizeof(in_ports_));
+  stream.write(reinterpret_cast<const char*>(out_ports_.data()),
+               sizeof(out_ports_));
+
   constexpr uint32_t kMaxRamSize = 0x10000;
-  uint32_t ram_size = static_cast<uint32_t>(std::min<uint32_t>(ram.size(), kMaxRamSize));
+  uint32_t ram_size =
+      static_cast<uint32_t>(std::min<uint32_t>(ram.size(), kMaxRamSize));
   stream.write(reinterpret_cast<const char*>(&ram_size), sizeof(ram_size));
   if (ram_size > 0) {
-    stream.write(reinterpret_cast<const char*>(ram.data()), ram_size * sizeof(uint8_t));
+    stream.write(reinterpret_cast<const char*>(ram.data()),
+                 ram_size * sizeof(uint8_t));
   }
-  
+
   dsp_.SaveState(stream);
   spc700_.SaveState(stream);
 }
@@ -452,27 +383,30 @@ void Apu::LoadState(std::istream& stream) {
   stream.read(reinterpret_cast<char*>(&cycles_), sizeof(cycles_));
   stream.read(reinterpret_cast<char*>(&transfer_size_), sizeof(transfer_size_));
   stream.read(reinterpret_cast<char*>(&in_transfer_), sizeof(in_transfer_));
-  
+
   stream.read(reinterpret_cast<char*>(timer_.data()), sizeof(timer_));
-  
+
   stream.read(reinterpret_cast<char*>(in_ports_.data()), sizeof(in_ports_));
   stream.read(reinterpret_cast<char*>(out_ports_.data()), sizeof(out_ports_));
 
-  uint32_t ram_size;
+  uint32_t ram_size = 0;
   stream.read(reinterpret_cast<char*>(&ram_size), sizeof(ram_size));
   constexpr uint32_t kMaxRamSize = 0x10000;
   uint32_t safe_size = std::min<uint32_t>(ram_size, kMaxRamSize);
-  ram.resize(safe_size);
+  ram.assign(kMaxRamSize, 0);
   if (safe_size > 0) {
-    stream.read(reinterpret_cast<char*>(ram.data()), safe_size * sizeof(uint8_t));
+    stream.read(reinterpret_cast<char*>(ram.data()),
+                safe_size * sizeof(uint8_t));
   }
   if (ram_size > safe_size) {
     std::vector<char> discard((ram_size - safe_size) * sizeof(uint8_t));
     stream.read(discard.data(), discard.size());
   }
-  
+
   dsp_.LoadState(stream);
   spc700_.LoadState(stream);
+  target_apu_cycles_ = cycles_;
+  master_cycle_remainder_ = 0;
 }
 
 void Apu::BootstrapDirect(uint16_t entry_point) {
@@ -483,10 +417,12 @@ void Apu::BootstrapDirect(uint16_t entry_point) {
   ram[0xF1] = 0x80;
   rom_readable_ = false;
 
-  // 2. Set SPC700 PC to driver entry point
-  spc700_.PC = entry_point;
+  // 2. Clear any pending Reset()/STOP state so the next Step() executes at
+  //    entry_point rather than jumping through $FFFE-$FFFF.
+  spc700_.ClearPendingResetAndStop();
 
-  // 3. Initialize SPC state for driver execution
+  // 3. Set SPC700 PC to driver entry point and initialize registers
+  spc700_.PC = entry_point;
   spc700_.SP = 0xEF;  // Stack pointer at typical location
   spc700_.A = 0;
   spc700_.X = 0;
@@ -511,8 +447,10 @@ void Apu::BootstrapDirect(uint16_t entry_point) {
   // 6. Reset transfer tracking state
   in_transfer_ = false;
   transfer_size_ = 0;
+  target_apu_cycles_ = cycles_;
 
-  LOG_INFO("APU", "BootstrapDirect complete: IPL ROM disabled, driver ready at $%04X",
+  LOG_INFO("APU",
+           "BootstrapDirect complete: IPL ROM disabled, driver ready at $%04X",
            entry_point);
 }
 

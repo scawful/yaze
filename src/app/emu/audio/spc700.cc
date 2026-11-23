@@ -648,8 +648,8 @@ void Spc700::ExecuteInstructions(uint8_t opcode) {
     }
     case 0x5a: {  // cmpw dp
       uint16_t low = 0;
-      // uint16_t high = dp_word(&low);
-      uint16_t value = read_word(low) ^ 0xffff;
+      uint16_t high = dp_word(&low);
+      uint16_t value = (read(low) | (read(high) << 8)) ^ 0xffff;
       uint16_t ya = A | (Y << 8);
       int result = ya + value + 1;
       PSW.C = result > 0xffff;
@@ -1317,16 +1317,19 @@ void Spc700::ExecuteInstructions(uint8_t opcode) {
       break;
     }
     case 0xe6: {  // mov A, (X)
-      uint16_t adr = X;
+      uint16_t adr = X | (PSW.P << 8);
       A = read(adr);
       PSW.Z = (A == 0);
       PSW.N = (A & 0x80);
       break;
     }
     case 0xe7: {  // mov A, [dp+X]
-      uint16_t dp_adr = (PSW.P << 8) | ReadOpcode();
+      uint8_t dp_byte = ReadOpcode();
       callbacks_.idle(false);
-      uint16_t adr = read_word(dp_adr + X);
+      uint8_t eff_dp = static_cast<uint8_t>(dp_byte + X);
+      uint16_t dp_adr = (PSW.P << 8) | eff_dp;
+      uint16_t dp_hi = (PSW.P << 8) | static_cast<uint8_t>(eff_dp + 1);
+      uint16_t adr = read(dp_adr) | (read(dp_hi) << 8);
       A = read(adr);
       PSW.Z = (A == 0);
       PSW.N = (A & 0x80);

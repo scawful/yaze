@@ -115,7 +115,12 @@ class MusicEditor : public Editor {
   bool CanPaste() const override { return false; }
 
   // Set the ROM pointer
-  void set_rom(Rom* rom) { rom_ = rom; }
+  void set_rom(Rom* rom) {
+    rom_ = rom;
+    if (music_player_) {
+      music_player_->SetRom(rom);
+    }
+  }
 
   // Get the ROM pointer
   Rom* rom() const { return rom_; }
@@ -225,7 +230,7 @@ class MusicEditor : public Editor {
   struct SongPianoRollWindow {
     std::shared_ptr<gui::PanelWindow> card;
     std::unique_ptr<editor::music::PianoRollView> view;
-    bool* visible_flag = nullptr;
+    std::unique_ptr<bool> visible_flag;
   };
   std::unordered_map<int, SongPianoRollWindow> song_piano_rolls_;
 

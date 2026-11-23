@@ -47,7 +47,10 @@ class Snes {
   void Init(const std::vector<uint8_t>& rom_data);
   void Reset(bool hard = false);
   void RunFrame();
-  void RunAudioFrame();  // Audio-focused frame: runs CPU+APU, skips PPU rendering
+  void
+  RunAudioFrame();  // Audio-focused frame: runs CPU+APU, skips PPU rendering
+  void
+  RunSpcAudioFrame();  // Runs APU/SPC700+DSP for one frame without 65816 CPU
   void CatchUpApu();
   void HandleInput();
   void RunCycle();
@@ -123,7 +126,8 @@ class Snes {
   std::vector<uint8_t> rom_data;
 
   bool running_ = false;
-  bool audio_only_mode_ = false;  // Skip PPU rendering for audio-focused playback
+  bool audio_only_mode_ =
+      false;  // Skip PPU rendering for audio-focused playback
 
   // ram
   uint8_t ram[0x20000];

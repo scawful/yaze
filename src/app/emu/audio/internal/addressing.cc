@@ -13,7 +13,10 @@ uint16_t Spc700::ind() {
 uint16_t Spc700::idx() {
   uint8_t pointer = ReadOpcode();
   callbacks_.idle(false);
-  return read_word(((pointer + X) & 0xff) | (PSW.P << 8));
+  uint8_t eff = static_cast<uint8_t>(pointer + X);
+  uint16_t lo = eff | (PSW.P << 8);
+  uint16_t hi = static_cast<uint8_t>(eff + 1) | (PSW.P << 8);
+  return read(lo) | (read(hi) << 8);
 }
 
 uint16_t Spc700::dpx() {
@@ -42,7 +45,9 @@ uint16_t Spc700::abs_y() {
 
 uint16_t Spc700::idy() {
   uint8_t pointer = ReadOpcode();
-  uint16_t adr = read_word(pointer | (PSW.P << 8));
+  uint16_t lo = pointer | (PSW.P << 8);
+  uint16_t hi = static_cast<uint8_t>(pointer + 1) | (PSW.P << 8);
+  uint16_t adr = read(lo) | (read(hi) << 8);
   callbacks_.idle(false);
   return (adr + Y) & 0xffff;
 }
@@ -81,7 +86,7 @@ uint16_t Spc700::imm() {
 }
 
 // Direct page
-uint8_t Spc700::dp() {
+uint16_t Spc700::dp() {
   return ReadOpcode() | (PSW.P << 8);
 }
 

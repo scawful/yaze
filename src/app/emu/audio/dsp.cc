@@ -259,9 +259,9 @@ void Dsp::CycleChannel(int ch) {
   }
   // get current brr header and get sample address
   channel[ch].brrHeader = aram_[channel[ch].decodeOffset];
-  uint16_t samplePointer = dirPage + 4 * channel[ch].srcn;
-  if (channel[ch].startDelay == 0)
-    samplePointer += 2;
+  uint16_t samplePointer =
+      (dirPage + 4 * channel[ch].srcn + (channel[ch].startDelay == 0 ? 2 : 0)) &
+      0xffff;
   uint16_t sampleAdr =
       aram_[samplePointer] | (aram_[(samplePointer + 1) & 0xffff] << 8);
   // handle starting of sample
@@ -294,8 +294,8 @@ void Dsp::CycleChannel(int ch) {
   // The & ~1 clears the bottom bit, a quirk of the SNES DSP
   sample = ((sample * channel[ch].gain) >> 11) & ~1;
 
-  // handle reset and release
-  if (reset || (channel[ch].brrHeader & 0x03) == 1) {
+  // handle reset
+  if (reset) {
     channel[ch].adsrState = 3;  // go to release
     channel[ch].gain = 0;
   }
@@ -321,6 +321,11 @@ void Dsp::CycleChannel(int ch) {
       if (channel[ch].brrHeader & 0x1) {
         channel[ch].decodeOffset = sampleAdr;
         ram[0x7c] |= 1 << ch;  // set ENDx
+        if ((channel[ch].brrHeader & 0x03) == 1) {
+          // Non-looping sample finished its final block: enter release & mute.
+          channel[ch].adsrState = 3;
+          channel[ch].gain = 0;
+        }
       } else {
         channel[ch].decodeOffset += 9;
       }
@@ -434,9 +439,9 @@ int16_t Dsp::GetSample(int ch) {
 void Dsp::DecodeBrr(int ch) {
   int shift = channel[ch].brrHeader >> 4;
   int filter = (channel[ch].brrHeader & 0xc) >> 2;
-  int bOff = channel[ch].bufferOffset;
-  int old = channel[ch].decodeBuffer[bOff == 0 ? 11 : bOff - 1] >> 1;
-  int older = channel[ch].decodeBuffer[bOff == 0 ? 10 : bOff - 2] >> 1;
+  int bOff = channel[ch].bufferOffset % 12;
+  int old = channel[ch].decodeBuffer[(bOff + 11) % 12] >> 1;
+  int older = channel[ch].decodeBuffer[(bOff + 10) % 12] >> 1;
   uint8_t curByte = 0;
   for (int i = 0; i < 4; i++) {
     int s = 0;
@@ -466,13 +471,13 @@ void Dsp::DecodeBrr(int ch) {
         s += 2 * old + ((13 * -old) >> 6) - older + ((3 * older) >> 4);
         break;
     }
-    channel[ch].decodeBuffer[bOff + i] = clamp16(s) * 2;  // cuts off bit 15
+    const int write_idx = (bOff + i) % 12;
+    channel[ch].decodeBuffer[write_idx] =
+        static_cast<int16_t>(static_cast<uint16_t>(clamp16(s)) << 1);
     older = old;
-    old = channel[ch].decodeBuffer[bOff + i] >> 1;
+    old = channel[ch].decodeBuffer[write_idx] >> 1;
   }
-  channel[ch].bufferOffset += 4;
-  if (channel[ch].bufferOffset >= 12)
-    channel[ch].bufferOffset = 0;
+  channel[ch].bufferOffset = static_cast<uint8_t>((bOff + 4) % 12);
 }
 
 void Dsp::HandleNoise() {
@@ -723,6 +728,9 @@ inline int16_t InterpolateHermite(int16_t p0, int16_t p1, int16_t p2,
 
 void Dsp::GetSamples(int16_t* sample_data, int samples_per_frame,
                      bool pal_timing) {
+  if (!sample_data || samples_per_frame <= 0) {
+    return;
+  }
   // Resample from native samples-per-frame based on precise SNES timing.
   // NTSC: 32040 Hz / 60.0988 Hz/frame = ~533.122 samples/frame
   // PAL:  32040 Hz / 50.007 Hz/frame = ~640.71 samples/frame
@@ -1011,6 +1019,10 @@ void Dsp::LoadState(std::istream& stream) {
     stream.read(reinterpret_cast<char*>(&ch.volumeL), sizeof(ch.volumeL));
     stream.read(reinterpret_cast<char*>(&ch.volumeR), sizeof(ch.volumeR));
     read_bool(&ch.echoEnable);
+    if (ch.bufferOffset >= 12) {
+      ch.bufferOffset %= 12;
+    }
+    ch.adsrState &= 0x03;
   };
   for (auto& ch : channel) {
     read_channel(ch);

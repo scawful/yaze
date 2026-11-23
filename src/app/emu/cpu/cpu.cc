@@ -16,6 +16,11 @@
 namespace yaze {
 namespace emu {
 
+Cpu::~Cpu() {
+  delete disassembly_viewer_;
+  disassembly_viewer_ = nullptr;
+}
+
 debug::DisassemblyViewer& Cpu::disassembly_viewer() {
   if (disassembly_viewer_ == nullptr) {
     disassembly_viewer_ = new debug::DisassemblyViewer();

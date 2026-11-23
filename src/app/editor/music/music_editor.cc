@@ -28,6 +28,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
@@ -115,6 +116,33 @@ void MusicEditor::Initialize() {
     LOG_WARN("MusicEditor",
              "No emulator available to inject into MusicPlayer!");
   }
+
+  // Wire view callbacks regardless of window_manager_ availability so both
+  // standalone and panel views can preview instruments/samples and open songs.
+  song_browser_view_.SetOnSongSelected(
+      [this](int index) { current_song_index_ = index; });
+  song_browser_view_.SetOnOpenTracker([this](int index) { OpenSong(index); });
+  song_browser_view_.SetOnOpenPianoRoll(
+      [this](int index) { OpenSongPianoRoll(index); });
+  song_browser_view_.SetOnExportAsm(
+      [this](int index) { ExportSongToAsm(index); });
+  song_browser_view_.SetOnImportAsm(
+      [this](int index) { ImportSongFromAsm(index); });
+  song_browser_view_.SetOnEdit([this]() { MarkMusicDirty(); });
+
+  instrument_editor_view_.SetOnEditCallback([this]() { MarkMusicDirty(); });
+  instrument_editor_view_.SetOnPreviewCallback([this](int index) {
+    if (music_player_) {
+      music_player_->PreviewInstrument(index);
+    }
+  });
+
+  sample_editor_view_.SetOnEditCallback([this]() { MarkMusicDirty(); });
+  sample_editor_view_.SetOnPreviewCallback([this](int index) {
+    if (music_player_) {
+      music_player_->PreviewSample(index);
+    }
+  });
 
   if (!dependencies_.window_manager)
     return;
@@ -279,7 +307,12 @@ void MusicEditor::TogglePlayPause() {
   } else if (state.is_paused) {
     music_player_->Resume();
   } else {
-    music_player_->PlaySong(state.playing_song_index);
+    const int target_song = state.playing_song_index >= 0
+                                ? state.playing_song_index
+                                : current_song_index_;
+    if (target_song >= 0) {
+      music_player_->PlaySong(target_song);
+    }
   }
 }
 
@@ -480,7 +513,6 @@ absl::Status MusicEditor::Update() {
       if (dependencies_.window_manager) {
         dependencies_.window_manager->UnregisterWindow(card_id);
       }
-      delete window.visible_flag;
       it = song_piano_rolls_.erase(it);
       continue;
     }
@@ -528,7 +560,7 @@ absl::Status MusicEditor::Update() {
                                  : editor::music::PlaybackState{};
       window.view->SetPlaybackState(state.is_playing, state.is_paused,
                                     state.current_tick);
-      window.view->Draw(song);
+      window.view->Draw(song, &music_bank_);
     }
     window.card->End();
 
@@ -537,7 +569,6 @@ absl::Status MusicEditor::Update() {
       if (dependencies_.window_manager) {
         dependencies_.window_manager->UnregisterPanel(card_id);
       }
-      delete window.visible_flag;
       it = song_piano_rolls_.erase(it);
     } else {
       ++it;
@@ -789,9 +820,9 @@ void MusicEditor::OpenSongPianoRoll(int song_index) {
                       song_index + 1, song_name, song_index);
 
   SongPianoRollWindow window;
-  window.visible_flag = new bool(true);
+  window.visible_flag = std::make_unique<bool>(true);
   window.card = std::make_shared<gui::PanelWindow>(
-      card_title.c_str(), ICON_MD_PIANO, window.visible_flag);
+      card_title.c_str(), ICON_MD_PIANO, window.visible_flag.get());
   window.card->SetDefaultSize(900, 450);
   window.view = std::make_unique<editor::music::PianoRollView>();
   window.view->SetActiveChannel(0);
@@ -862,7 +893,8 @@ void MusicEditor::DrawSongTrackerWindow(int song_index) {
     }
 
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_STOP)) {
+    if (gui::CenteredIconButton(ICON_MD_STOP "##StopSong",
+                                ImGui::GetFrameHeight())) {
       music_player_->Stop();
     }
     if (ImGui::IsItemHovered())
@@ -922,7 +954,8 @@ void MusicEditor::DrawSongTrackerWindow(int song_index) {
     ImGui::SetTooltip(tr("Playback speed (0.25x - 2.0x) - use mouse wheel"));
 
   ImGui::SameLine();
-  if (ImGui::Button(ICON_MD_PIANO)) {
+  if (gui::CenteredIconButton(ICON_MD_PIANO "##OpenPianoRoll",
+                              ImGui::GetFrameHeight())) {
     OpenSongPianoRoll(song_index);
   }
   if (ImGui::IsItemHovered())
@@ -1237,7 +1270,8 @@ void MusicEditor::DrawToolset() {
   const bool rom_loaded = rom_ && rom_->is_loaded();
   {
     gui::DisabledScope disabled_reload(!rom_loaded);
-    if (ImGui::Button(ICON_MD_REFRESH)) {
+    if (gui::CenteredIconButton(ICON_MD_REFRESH "##ReloadBank",
+                                ImGui::GetFrameHeight())) {
       music_bank_.LoadFromRom(*rom_);
       song_names_.clear();
     }
@@ -1290,8 +1324,8 @@ void MusicEditor::DrawToolset() {
       uint16_t offset = dsp.GetSampleOffset();
 
       float scope_values[128] = {};
-      // Handle ring buffer wrap-around correctly (buffer size is 0x400 samples)
-      constexpr int kBufferSize = 0x400;
+      // Handle ring buffer wrap-around correctly (DSP buffer size is 0x800 frames)
+      constexpr int kBufferSize = 0x800;
       for (int i = 0; i < 128; i++) {
         int sample_idx = ((offset - 128 + i + kBufferSize) & (kBufferSize - 1));
         scope_values[i] = static_cast<float>(buffer[sample_idx * 2]) /

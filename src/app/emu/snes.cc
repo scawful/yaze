@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -174,8 +175,8 @@ void Snes::Init(const std::vector<uint8_t>& rom_data) {
   memory_.Initialize(rom_data);
   Reset(true);
 
-  running_ = true;
-  LOG_DEBUG("SNES", "Emulator initialization complete");
+  running_ = !rom_data.empty();
+  LOG_DEBUG("SNES", "Emulator initialization complete (running=%d)", running_);
 }
 
 void Snes::Reset(bool hard) {
@@ -230,18 +231,39 @@ void Snes::Reset(bool hard) {
 }
 
 void Snes::RunFrame() {
-  while (in_vblank_) {
+  if (!running_ || cpu_.stopped()) {
+    return;
+  }
+
+  constexpr int kMaxOpcodesPerFrame = 2000000;
+  int opcodes = 0;
+
+  while (in_vblank_ && opcodes < kMaxOpcodesPerFrame) {
+    const uint64_t cycles_before = cycles_;
     cpu_.RunOpcode();
+    ++opcodes;
+    if (cycles_ == cycles_before) {
+      return;  // Breakpoint pause or halted CPU
+    }
   }
 
   uint32_t frame = frames_;
 
-  while (!in_vblank_ && frame == frames_) {
+  while (!in_vblank_ && frame == frames_ && opcodes < kMaxOpcodesPerFrame) {
+    const uint64_t cycles_before = cycles_;
     cpu_.RunOpcode();
+    ++opcodes;
+    if (cycles_ == cycles_before) {
+      return;  // Breakpoint pause or halted CPU
+    }
   }
 }
 
 void Snes::RunAudioFrame() {
+  if (!running_ || cpu_.stopped()) {
+    return;
+  }
+
   // Audio-focused frame execution: runs CPU+APU but skips PPU rendering
   // This maintains CPU-APU communication timing while reducing overhead
   // Used by MusicEditor for authentic audio playback
@@ -250,19 +272,45 @@ void Snes::RunAudioFrame() {
 
   audio_only_mode_ = true;
 
+  constexpr int kMaxOpcodesPerFrame = 2000000;
+  int opcodes = 0;
+
   // Run through vblank if we're in it
-  while (in_vblank_) {
+  while (in_vblank_ && opcodes < kMaxOpcodesPerFrame) {
+    const uint64_t cycles_before = cycles_;
     cpu_.RunOpcode();
+    ++opcodes;
+    if (cycles_ == cycles_before) {
+      audio_only_mode_ = false;
+      return;
+    }
   }
 
   uint32_t frame = frames_;
 
   // Run until next vblank
-  while (!in_vblank_ && frame == frames_) {
+  while (!in_vblank_ && frame == frames_ && opcodes < kMaxOpcodesPerFrame) {
+    const uint64_t cycles_before = cycles_;
     cpu_.RunOpcode();
+    ++opcodes;
+    if (cycles_ == cycles_before) {
+      audio_only_mode_ = false;
+      return;
+    }
   }
 
   audio_only_mode_ = false;
+}
+
+void Snes::RunSpcAudioFrame() {
+  // Advance SPC700 + S-DSP for one SNES frame without executing the 65816 CPU
+  // so boot code cannot clobber $2140-$2143 or ARAM during Direct SPC playback.
+  const double apu_cycles_exact =
+      (32040.0 * 32.0) / (memory_.pal_timing() ? 50.007 : 60.0988);
+  const uint64_t apu_cycles =
+      static_cast<uint64_t>(std::llround(apu_cycles_exact));
+  apu_.RunApuCycles(apu_cycles);
+  apu_.dsp().NewFrame();
 }
 
 void Snes::CatchUpApu() {
@@ -826,10 +874,14 @@ int Snes::GetAccessTime(uint32_t adr) {
 
 uint8_t Snes::CpuRead(uint32_t adr) {
   cpu_.set_int_delay(false);
-  const int cycles = access_time[adr] - 4;
-  HandleDma(this, &memory_, cycles);
-  RunCycles(cycles);
-  uint8_t rv = Read(adr);
+  const uint32_t masked_adr = adr & 0xffffff;
+  const int cycles = masked_adr < access_time.size()
+                         ? access_time[masked_adr]
+                         : GetAccessTime(masked_adr);
+  const int lead_cycles = std::max(0, cycles - 4);
+  HandleDma(this, &memory_, lead_cycles);
+  RunCycles(lead_cycles);
+  uint8_t rv = Read(masked_adr);
   HandleDma(this, &memory_, 4);
   RunCycles(4);
   return rv;
@@ -837,10 +889,13 @@ uint8_t Snes::CpuRead(uint32_t adr) {
 
 void Snes::CpuWrite(uint32_t adr, uint8_t val) {
   cpu_.set_int_delay(false);
-  const int cycles = access_time[adr];
+  const uint32_t masked_adr = adr & 0xffffff;
+  const int cycles = masked_adr < access_time.size()
+                         ? access_time[masked_adr]
+                         : GetAccessTime(masked_adr);
   HandleDma(this, &memory_, cycles);
   RunCycles(cycles);
-  Write(adr, val);
+  Write(masked_adr, val);
 }
 
 void Snes::CpuIdle(bool waiting) {
@@ -1141,6 +1196,7 @@ absl::Status Snes::loadState(const std::string& path) {
   if (!core_loaded || !cpu_loaded || !ppu_loaded || !apu_loaded) {
     return absl::FailedPreconditionError("Missing required chunks in state");
   }
+  apu_.SyncMasterCycles(cycles_);
   return absl::OkStatus();
 }
 
