@@ -304,9 +304,8 @@ class AnnotationToolFrameTest : public ::testing::Test {
     io.ConfigInputTrickleEventQueue = false;
     io.DisplaySize = {900, 700};
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.Fonts->AddFontDefault();
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     dir_ = MakeTempDir("frame");
     store_ = std::make_unique<core::CanvasAnnotationStore>(
         dir_ / std::string(core::kCanvasAnnotationFileName));
@@ -487,9 +486,8 @@ class DungeonRoomAnnotationTest : public ::testing::Test {
     io.ConfigInputTrickleEventQueue = false;
     io.DisplaySize = {1024, 768};
     io.DeltaTime = 1.0f / 60.0f;
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    io.Fonts->AddFontDefault();
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     gfx::Arena::Get().ClearTextureQueue();
 
     ASSERT_TRUE(rom_.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
