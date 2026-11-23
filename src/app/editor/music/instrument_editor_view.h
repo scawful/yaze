@@ -30,7 +30,9 @@ class InstrumentEditorView {
   /**
    * @brief Set callback for when edits occur (to trigger undo save).
    */
-  void SetOnEditCallback(std::function<void()> callback) { on_edit_ = callback; }
+  void SetOnEditCallback(std::function<void()> callback) {
+    on_edit_ = callback;
+  }
 
   /**
    * @brief Set callback for instrument preview.
@@ -47,7 +49,8 @@ class InstrumentEditorView {
 
   // State
   int selected_instrument_index_ = 0;
-  
+  bool show_hover_details_ = false;
+
   // Plot data
   std::vector<float> plot_x_;
   std::vector<float> plot_y_;
@@ -62,4 +65,3 @@ class InstrumentEditorView {
 }  // namespace yaze
 
 #endif  // YAZE_EDITOR_MUSIC_INSTRUMENT_EDITOR_VIEW_H
-

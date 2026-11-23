@@ -2,11 +2,14 @@
 #include "util/i18n/tr.h"
 
 #include <algorithm>
+#include <optional>
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -162,6 +165,21 @@ void TrackerView::DrawToolbar(MusicSong* song) {
         ticks_per_row_ = 1;
     }
   }
+
+  ImGui::SameLine();
+  {
+    std::optional<gui::StyleColorGuard> hint_guard;
+    if (show_hover_details_) {
+      hint_guard.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (gui::CenteredIconButton(ICON_MD_INFO_OUTLINE "##TrackerHoverHints",
+                                ImGui::GetFrameHeight())) {
+      show_hover_details_ = !show_hover_details_;
+    }
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(tr("Toggle hover cell details (hold Alt to peek)"));
+  }
 }
 
 void TrackerView::DrawGrid(MusicSong* song, const MusicBank* bank) {
@@ -300,7 +318,8 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
       case TrackEvent::Type::Note:
         ImGui::TextColored(ImColor(GetColorNote()), "%s",
                            event.note.GetNoteName().c_str());
-        if (ImGui::IsItemHovered()) {
+        if ((show_hover_details_ || ImGui::GetIO().KeyAlt) &&
+            ImGui::IsItemHovered()) {
           ImGui::SetTooltip(tr("Note: %s\nDuration: %d\nVelocity: %d"),
                             event.note.GetNoteName().c_str(),
                             event.note.duration, event.note.velocity);
@@ -344,7 +363,8 @@ void TrackerView::DrawEventCell(MusicTrack& track, int event_index,
         }
 
         ImGui::TextColored(ImColor(color), "%s", label.c_str());
-        if (ImGui::IsItemHovered()) {
+        if ((show_hover_details_ || ImGui::GetIO().KeyAlt) &&
+            ImGui::IsItemHovered()) {
           ImGui::SetTooltip(tr("%s\nOpcode: %02X\nParams: %02X %02X %02X"),
                             tooltip.c_str(), event.command.opcode,
                             event.command.params[0], event.command.params[1],

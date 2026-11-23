@@ -2,13 +2,24 @@
 
 #include <chrono>
 #include <cmath>
+#include <memory>
 #include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "app/editor/music/music_editor.h"
+#include "app/editor/music/music_player.h"
+#include "app/emu/audio/audio_backend.h"
 #include "app/gfx/backend/null_renderer.h"
+#include "app/gfx/types/snes_palette.h"
+#include "app/gui/widgets/dungeon_object_emulator_preview.h"
+#ifdef YAZE_ENABLE_GRPC
+#include "app/emu/internal_emulator_adapter.h"
+#endif
 #include "rom/rom.h"
+#include "zelda3/game_data.h"
+#include "zelda3/music/music_bank.h"
 
 namespace yaze::emu {
 namespace {
@@ -104,6 +115,163 @@ TEST(EmulatorTest, RunAfterRuntimeReloadKeepsEmulatingWithoutATexture) {
   EXPECT_TRUE(emulator.running());
   EXPECT_GT(emulator.snes().mutable_cycles(), 0u)
       << "frames ran and skipped the missing texture";
+}
+
+TEST(EmulatorTest, NullRomAndStoppedSnesDoNotCrashOrHang) {
+  Emulator emulator;
+  // Uninitialized SNES before Init() must not OOB access_time on CpuRead.
+  EXPECT_EQ(emulator.snes().CpuRead(0x01000000), 0x00);
+
+  // Stopped SNES RunFrame / RunAudioFrame must return immediately.
+  emulator.snes().RunFrame();
+  emulator.snes().RunAudioFrame();
+
+  // Null renderer + null ROM must not dereference null ROM pointer.
+  emulator.Run(nullptr);
+  gfx::NullRenderer renderer;
+  emulator.set_renderer(&renderer);
+  emulator.Run(nullptr);
+
+  // Breakpoint pausing inside RunFrame must return cleanly without hanging.
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(MakeTestRomData()).ok());
+  ASSERT_TRUE(emulator.EnsureInitialized(&rom));
+  emulator.snes().cpu().on_breakpoint_hit_ = [](uint32_t) {
+    return true;
+  };
+  emulator.snes().RunFrame();
+  EXPECT_EQ(emulator.snes().mutable_cycles(), 0u);
+}
+
+TEST(EmulatorTest, SpcOnlyAudioFrameAdvancesApuWithoutRunning65816Cpu) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(MakeTestRomData()).ok());
+
+  audio::NullAudioBackend null_audio;
+  audio::AudioConfig cfg;
+  cfg.sample_rate = 48000;
+  cfg.channels = 2;
+  cfg.buffer_frames = 1024;
+  ASSERT_TRUE(null_audio.Initialize(cfg));
+  null_audio.SetAudioStreamResampling(true, 32040, 2);
+
+  Emulator emulator;
+  emulator.SetExternalAudioBackend(&null_audio);
+  ASSERT_TRUE(emulator.EnsureInitialized(&rom));
+  emulator.set_running(true);
+  emulator.set_spc_only_audio_mode(true);
+
+  const uint16_t pc_before = emulator.snes().cpu().PC;
+  const uint8_t pb_before = emulator.snes().cpu().PB;
+  const uint64_t apu_before = emulator.snes().apu().GetCycles();
+
+  emulator.RunAudioFrame();
+
+  EXPECT_EQ(emulator.snes().cpu().PC, pc_before);
+  EXPECT_EQ(emulator.snes().cpu().PB, pb_before);
+  EXPECT_GT(emulator.snes().apu().GetCycles(), apu_before);
+  EXPECT_GT(null_audio.GetTotalQueuedFrames(), 0u);
+  EXPECT_GT(emulator.GetMetrics().audio_frames_queued, 0u);
+}
+
+#ifdef YAZE_ENABLE_GRPC
+TEST(EmulatorTest, InternalEmulatorAdapterGuardsUninitializedState) {
+  Emulator emulator;
+  InternalEmulatorAdapter adapter(&emulator);
+  EXPECT_TRUE(adapter.IsConnected());
+  EXPECT_FALSE(adapter.IsRunning());
+
+  EXPECT_FALSE(adapter.Step(1).ok());
+  EXPECT_FALSE(adapter.ReadByte(0x7E0000).ok());
+  EXPECT_FALSE(adapter.WriteByte(0x7E0000, 0x42).ok());
+  CpuStateSnapshot snap{};
+  EXPECT_FALSE(adapter.GetCpuState(&snap).ok());
+  EXPECT_FALSE(adapter.GetCpuState(nullptr).ok());
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(MakeTestRomData()).ok());
+  ASSERT_TRUE(emulator.EnsureInitialized(&rom));
+  EXPECT_TRUE(adapter.Step(0).ok());
+  EXPECT_FALSE(adapter.GetCpuState(nullptr).ok());
+  EXPECT_TRUE(adapter.GetCpuState(&snap).ok());
+}
+#endif
+
+TEST(EmulatorTest, MusicPlayerGuardsNullBankAndChannelBounds) {
+  zelda3::music::MusicBank bank;
+  editor::music::MusicPlayer empty_player(nullptr);
+  EXPECT_FALSE(empty_player.IsAudioReady());
+  empty_player.PlaySong(0);
+  empty_player.PreviewInstrument(0);
+  empty_player.PreviewSample(0);
+  empty_player.SeekToSegment(-1);
+
+  zelda3::music::MusicSegment segment;
+  EXPECT_EQ(empty_player.ResolveInstrumentForEvent(segment, -1, 0), nullptr);
+  EXPECT_EQ(empty_player.ResolveInstrumentForEvent(segment, 8, 0), nullptr);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(MakeTestRomData()).ok());
+  yaze::editor::MusicEditor music_editor(&rom);
+  EXPECT_EQ(music_editor.rom(), &rom);
+
+  // SetRom forwards to MusicPlayer once initialized, and Initialize sets up
+  // view callbacks even without a WorkspaceWindowManager.
+  music_editor.Initialize();
+  music_editor.set_rom(nullptr);
+  EXPECT_EQ(music_editor.rom(), nullptr);
+  music_editor.set_rom(&rom);
+  EXPECT_EQ(music_editor.rom(), &rom);
+
+  yaze::editor::music::MusicPlayer player(&bank);
+  EXPECT_FALSE(player.IsAudioReady());
+  player.SetRom(&rom);
+  EXPECT_TRUE(player.IsAudioReady());
+
+  zelda3::music::MusicSong song;
+  song.name = "Test";
+  song.segments.resize(1);
+  zelda3::music::TrackEvent note_evt;
+  note_evt.type = zelda3::music::TrackEvent::Type::Note;
+  note_evt.note.pitch = 0x80 + 36;
+  // Out-of-range channels must safely ignore note previews.
+  player.PreviewNote(song, note_evt, 0, -1);
+  player.PreviewNote(song, note_evt, 0, 8);
+}
+
+TEST(EmulatorTest, DungeonObjectEmulatorPreviewReturnTrapExitsWithoutTimeout) {
+  // Synthetic LoROM with a Type-1 object 0 drawing handler at $01:9000 = RTL
+  // and minimal empty GameData palette so TriggerEmulatedRender reaches the CPU loop.
+  auto rom_data = MakeTestRomData();
+  rom_data[0x8000] = 0x00;  // data offset lo
+  rom_data[0x8001] = 0x00;  // data offset hi
+  rom_data[0x8200] = 0x00;  // handler $9000 lo
+  rom_data[0x8201] = 0x90;  // handler $9000 hi
+  rom_data[0x9000] = 0x6B;  // RTL opcode at $01:9000
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
+  gfx::NullRenderer renderer;
+  zelda3::GameData game_data(&rom);
+  gfx::SnesPalette pal;
+  for (int i = 0; i < 90; ++i) {
+    pal.AddColor(gfx::SnesColor(0));
+  }
+  game_data.palette_groups.dungeon_main.AddPalette(pal);
+
+  gui::DungeonObjectEmulatorPreview preview;
+  preview.Initialize(&renderer, &rom, &game_data);
+  preview.TriggerEmulatedRender();
+
+  EXPECT_TRUE(preview.last_error().empty()) << preview.last_error();
+  EXPECT_GT(preview.last_cycle_count(), 0);
+  EXPECT_LT(preview.last_cycle_count(), 100)
+      << "RTL to $01:FF00 trap must exit immediately without hitting 100k "
+         "timeout";
+
+  // Re-initializing preview must invalidate cached state cleanly.
+  preview.Initialize(&renderer, &rom, nullptr);
+  EXPECT_TRUE(preview.static_render_dirty());
 }
 
 }  // namespace

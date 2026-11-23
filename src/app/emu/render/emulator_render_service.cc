@@ -454,9 +454,10 @@ absl::Status EmulatorRenderService::ExecuteHandler(int handler_addr,
   cpu.X = data_offset;
   cpu.Y = tilemap_pos;
 
-  // Setup STP trap for return detection
+  // Setup return trap address for RTL detection.
+  // Bank $01 is ROM, so cart_writeLorom ignores writes to $01:FF00; detect
+  // handler return directly by checking PB:PC against trap_addr.
   const uint16_t trap_addr = 0xFF00;
-  snes_->Write(0x01FF00, 0xDB);  // STP opcode
 
   // Push return address
   uint16_t sp = cpu.SP();
@@ -467,12 +468,15 @@ absl::Status EmulatorRenderService::ExecuteHandler(int handler_addr,
 
   cpu.PC = handler_addr;
 
-  // Execute until STP or timeout
+  // Execute until return trap, STP, or timeout
   int max_opcodes = 100000;
   int opcodes = 0;
   auto& apu = snes_->apu();
 
   while (opcodes < max_opcodes) {
+    if (cpu.PB == 0x01 && cpu.PC == trap_addr) {
+      break;
+    }
     uint32_t current_addr = (cpu.PB << 16) | cpu.PC;
     uint8_t current_opcode = snes_->Read(current_addr);
     if (current_opcode == 0xDB) {

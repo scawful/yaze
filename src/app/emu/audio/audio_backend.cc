@@ -64,18 +64,28 @@ bool SDL2AudioBackend::QueueSamplesNative(const int16_t* /*samples*/,
   return false;
 }
 
-AudioStatus SDL2AudioBackend::GetStatus() const { return {}; }
-bool SDL2AudioBackend::IsInitialized() const { return false; }
-AudioConfig SDL2AudioBackend::GetConfig() const { return config_; }
+AudioStatus SDL2AudioBackend::GetStatus() const {
+  return {};
+}
+bool SDL2AudioBackend::IsInitialized() const {
+  return false;
+}
+AudioConfig SDL2AudioBackend::GetConfig() const {
+  return config_;
+}
 
 void SDL2AudioBackend::SetVolume(float /*volume*/) {}
-float SDL2AudioBackend::GetVolume() const { return 0.0f; }
+float SDL2AudioBackend::GetVolume() const {
+  return 0.0f;
+}
 
 void SDL2AudioBackend::SetAudioStreamResampling(bool /*enable*/,
                                                 int /*native_rate*/,
                                                 int /*channels*/) {}
 
-bool SDL2AudioBackend::IsAudioStreamEnabled() const { return false; }
+bool SDL2AudioBackend::IsAudioStreamEnabled() const {
+  return false;
+}
 
 #else
 
@@ -84,9 +94,10 @@ SDL2AudioBackend::~SDL2AudioBackend() {
 }
 
 bool SDL2AudioBackend::Initialize(const AudioConfig& config) {
+  std::lock_guard<std::mutex> lock(mutex_);
   if (initialized_) {
     LOG_WARN("AudioBackend", "Already initialized, shutting down first");
-    Shutdown();
+    ShutdownLocked();
   }
 
   config_ = config;
@@ -112,8 +123,10 @@ bool SDL2AudioBackend::Initialize(const AudioConfig& config) {
   // This prevents issues where SDL reports a weird frequency (e.g. 32040Hz)
   // but the hardware actually runs at 48000Hz, causing pitch/speed issues.
   // SDL will handle internal resampling if the hardware doesn't support 48000Hz.
-  int allowed_changes = SDL_AUDIO_ALLOW_FORMAT_CHANGE | SDL_AUDIO_ALLOW_CHANNELS_CHANGE;
-#if defined(__APPLE__) && (TARGET_OS_IPHONE == 1 || TARGET_IPHONE_SIMULATOR == 1)
+  int allowed_changes =
+      SDL_AUDIO_ALLOW_FORMAT_CHANGE | SDL_AUDIO_ALLOW_CHANNELS_CHANGE;
+#if defined(__APPLE__) && \
+    (TARGET_OS_IPHONE == 1 || TARGET_IPHONE_SIMULATOR == 1)
   SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "ambient");
 #endif
   device_id_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, allowed_changes);
@@ -138,9 +151,10 @@ bool SDL2AudioBackend::Initialize(const AudioConfig& config) {
     config_.channels = have.channels;
   }
 
-  LOG_INFO("AudioBackend",
-           "SDL2 audio initialized: %dHz, %d channels, buffer: want=%d, have=%d",
-           have.freq, have.channels, want.samples, have.samples);
+  LOG_INFO(
+      "AudioBackend",
+      "SDL2 audio initialized: %dHz, %d channels, buffer: want=%d, have=%d",
+      have.freq, have.channels, want.samples, have.samples);
   LOG_INFO("AudioBackend",
            "Device actual: freq=%d, format=0x%04X, channels=%d (device_id=%u)",
            device_freq_, device_format_, device_channels_, device_id_);
@@ -161,6 +175,11 @@ bool SDL2AudioBackend::Initialize(const AudioConfig& config) {
 }
 
 void SDL2AudioBackend::Shutdown() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ShutdownLocked();
+}
+
+void SDL2AudioBackend::ShutdownLocked() {
   if (!initialized_)
     return;
 
@@ -183,32 +202,43 @@ void SDL2AudioBackend::Shutdown() {
 }
 
 void SDL2AudioBackend::Play() {
-  if (!initialized_) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_ || device_id_ == 0) {
     LOG_WARN("AudioBackend", "Play() called but not initialized!");
     return;
   }
   SDL_AudioStatus status_before = SDL_GetAudioDeviceStatus(device_id_);
   SDL_PauseAudioDevice(device_id_, 0);
   SDL_AudioStatus status_after = SDL_GetAudioDeviceStatus(device_id_);
-  LOG_INFO("AudioBackend", "Play() device=%u: status %d -> %d (0=stopped,1=playing,2=paused)",
+  LOG_INFO("AudioBackend",
+           "Play() device=%u: status %d -> %d (0=stopped,1=playing,2=paused)",
            device_id_, status_before, status_after);
 }
 
 void SDL2AudioBackend::Pause() {
-  if (!initialized_)
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_ || device_id_ == 0)
     return;
   SDL_PauseAudioDevice(device_id_, 1);
 }
 
 void SDL2AudioBackend::Stop() {
+  std::lock_guard<std::mutex> lock(mutex_);
   if (!initialized_)
     return;
-  Clear();
-  SDL_PauseAudioDevice(device_id_, 1);
+  ClearLocked();
+  if (device_id_ != 0) {
+    SDL_PauseAudioDevice(device_id_, 1);
+  }
 }
 
 void SDL2AudioBackend::Clear() {
-  if (!initialized_)
+  std::lock_guard<std::mutex> lock(mutex_);
+  ClearLocked();
+}
+
+void SDL2AudioBackend::ClearLocked() {
+  if (!initialized_ || device_id_ == 0)
     return;
   uint32_t before = SDL_GetQueuedAudioSize(device_id_);
   SDL_ClearQueuedAudio(device_id_);
@@ -216,17 +246,25 @@ void SDL2AudioBackend::Clear() {
     SDL_AudioStreamClear(audio_stream_);
   }
   uint32_t after = SDL_GetQueuedAudioSize(device_id_);
-  LOG_INFO("AudioBackend", "Clear() device=%u: queue %u -> %u bytes", device_id_, before, after);
+  LOG_INFO("AudioBackend", "Clear() device=%u: queue %u -> %u bytes",
+           device_id_, before, after);
 }
 
 bool SDL2AudioBackend::QueueSamples(const int16_t* samples, int num_samples) {
-  if (!initialized_ || !samples)
+  std::lock_guard<std::mutex> lock(mutex_);
+  return QueueSamplesInt16Locked(samples, num_samples);
+}
+
+bool SDL2AudioBackend::QueueSamplesInt16Locked(const int16_t* samples,
+                                               int num_samples) {
+  if (!initialized_ || device_id_ == 0 || !samples || num_samples <= 0)
     return false;
 
   // Periodic logging (debug only, very infrequent)
   static int queue_log = 0;
   if (++queue_log % 2000 == 0) {
-    LOG_DEBUG("AudioBackend", "QueueSamples: %d samples to device %u", num_samples, device_id_);
+    LOG_DEBUG("AudioBackend", "QueueSamples: %d samples to device %u",
+              num_samples, device_id_);
   }
 
   if (volume_ == 1.0f) {
@@ -277,7 +315,8 @@ bool SDL2AudioBackend::QueueSamples(const int16_t* samples, int num_samples) {
 }
 
 bool SDL2AudioBackend::QueueSamples(const float* samples, int num_samples) {
-  if (!initialized_ || !samples)
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_ || !samples || num_samples <= 0)
     return false;
 
   // Convert float to int16
@@ -287,12 +326,13 @@ bool SDL2AudioBackend::QueueSamples(const float* samples, int num_samples) {
     int_samples[i] = static_cast<int16_t>(scaled * 32767.0f);
   }
 
-  return QueueSamples(int_samples.data(), num_samples);
+  return QueueSamplesInt16Locked(int_samples.data(), num_samples);
 }
 
 bool SDL2AudioBackend::QueueSamplesNative(const int16_t* samples,
                                           int frames_per_channel, int channels,
                                           int native_rate) {
+  std::lock_guard<std::mutex> lock(mutex_);
   // DIAGNOSTIC: Track which backend instance is calling (per-instance, not static)
   call_count_++;
   if (call_count_ <= 2 || call_count_ % 1000 == 0) {
@@ -300,15 +340,17 @@ bool SDL2AudioBackend::QueueSamplesNative(const int16_t* samples,
               "QueueSamplesNative [device=%u]: frames=%d, ch=%d, native=%dHz, "
               "stream_enabled=%d, stream=%p, device_freq=%dHz, calls=%d",
               device_id_, frames_per_channel, channels, native_rate,
-              audio_stream_enabled_, static_cast<void*>(audio_stream_), device_freq_,
-              call_count_);
+              audio_stream_enabled_, static_cast<void*>(audio_stream_),
+              device_freq_, call_count_);
   }
 
-  if (!initialized_ || samples == nullptr) {
+  if (!initialized_ || samples == nullptr || frames_per_channel <= 0 ||
+      channels <= 0 || native_rate <= 0) {
     static int init_fail_log = 0;
     if (++init_fail_log % 300 == 0) {
-      LOG_WARN("AudioBackend", "QueueSamplesNative: FAILED (init=%d, samples=%p)",
-               initialized_, samples);
+      LOG_WARN("AudioBackend",
+               "QueueSamplesNative: FAILED (init=%d, samples=%p)", initialized_,
+               samples);
     }
     return false;
   }
@@ -316,7 +358,9 @@ bool SDL2AudioBackend::QueueSamplesNative(const int16_t* samples,
   if (!audio_stream_enabled_ || audio_stream_ == nullptr) {
     static int stream_fail_log = 0;
     if (++stream_fail_log % 600 == 0) {
-      LOG_WARN("AudioBackend", "QueueSamplesNative: STREAM DISABLED (enabled=%d, stream=%p) - Audio will play at WRONG SPEED!",
+      LOG_WARN("AudioBackend",
+               "QueueSamplesNative: STREAM DISABLED (enabled=%d, stream=%p) - "
+               "Audio will play at WRONG SPEED!",
                audio_stream_enabled_, static_cast<void*>(audio_stream_));
     }
     return false;
@@ -324,11 +368,13 @@ bool SDL2AudioBackend::QueueSamplesNative(const int16_t* samples,
 
   static int native_log = 0;
   if (++native_log % 300 == 0) {
-      LOG_DEBUG("AudioBackend", "QueueSamplesNative: %d frames (Native: %d, Stream: %d)", frames_per_channel, native_rate, stream_native_rate_);
+    LOG_DEBUG("AudioBackend",
+              "QueueSamplesNative: %d frames (Native: %d, Stream: %d)",
+              frames_per_channel, native_rate, stream_native_rate_);
   }
 
   if (native_rate != stream_native_rate_ || channels != config_.channels) {
-    SetAudioStreamResampling(true, native_rate, channels);
+    SetAudioStreamResamplingLocked(true, native_rate, channels);
     if (audio_stream_ == nullptr) {
       return false;
     }
@@ -340,7 +386,8 @@ bool SDL2AudioBackend::QueueSamplesNative(const int16_t* samples,
   if (SDL_AudioStreamPut(audio_stream_, samples, bytes_in) < 0) {
     static int put_log = 0;
     if (++put_log % 60 == 0) {
-      LOG_ERROR("AudioBackend", "SDL_AudioStreamPut failed: %s", SDL_GetError());
+      LOG_ERROR("AudioBackend", "SDL_AudioStreamPut failed: %s",
+                SDL_GetError());
     }
     return false;
   }
@@ -365,31 +412,38 @@ bool SDL2AudioBackend::QueueSamplesNative(const int16_t* samples,
     stream_buffer_.resize(available_samples);
   }
 
-  int bytes_read = SDL_AudioStreamGet(audio_stream_, stream_buffer_.data(),
-                                      available_bytes);
+  int bytes_read =
+      SDL_AudioStreamGet(audio_stream_, stream_buffer_.data(), available_bytes);
   if (bytes_read < 0) {
     static int get_log = 0;
     if (++get_log % 60 == 0) {
-      LOG_ERROR("AudioBackend", "SDL_AudioStreamGet failed: %s", SDL_GetError());
+      LOG_ERROR("AudioBackend", "SDL_AudioStreamGet failed: %s",
+                SDL_GetError());
     }
     return false;
+  }
+
+  const int samples_read = bytes_read / static_cast<int>(sizeof(int16_t));
+  if (samples_read <= 0) {
+    return true;
   }
 
   // Debug resampling ratio occasionally
   static int log_counter = 0;
   if (++log_counter % 600 == 0) {
     LOG_DEBUG("AudioBackend",
-              "Resample trace: In=%d bytes (%dHz), Out=%d bytes (%dHz)", bytes_in,
-              stream_native_rate_, bytes_read, device_freq_);
+              "Resample trace: In=%d bytes (%dHz), Out=%d bytes (%dHz)",
+              bytes_in, stream_native_rate_, bytes_read, device_freq_);
   }
 
-  return QueueSamples(stream_buffer_.data(), available_samples);
+  return QueueSamplesInt16Locked(stream_buffer_.data(), samples_read);
 }
 
 AudioStatus SDL2AudioBackend::GetStatus() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   AudioStatus status;
 
-  if (!initialized_)
+  if (!initialized_ || device_id_ == 0)
     return status;
 
   status.is_playing =
@@ -399,14 +453,17 @@ AudioStatus SDL2AudioBackend::GetStatus() const {
   // Calculate queued frames (each frame = channels * sample_size)
   int bytes_per_frame =
       config_.channels * (config_.format == SampleFormat::INT16 ? 2 : 4);
-  status.queued_frames = status.queued_bytes / bytes_per_frame;
+  if (bytes_per_frame > 0) {
+    status.queued_frames = status.queued_bytes / bytes_per_frame;
+  }
 
   // Check for underrun (queue too low while playing)
   if (status.is_playing && status.queued_frames < 100) {
     status.has_underrun = true;
     static int underrun_log = 0;
     if (++underrun_log % 300 == 0) {
-      LOG_WARN("AudioBackend", "Audio underrun risk: queued_frames=%u (device=%u)",
+      LOG_WARN("AudioBackend",
+               "Audio underrun risk: queued_frames=%u (device=%u)",
                status.queued_frames, device_id_);
     }
   }
@@ -415,15 +472,24 @@ AudioStatus SDL2AudioBackend::GetStatus() const {
 }
 
 bool SDL2AudioBackend::IsInitialized() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   return initialized_;
 }
 
 AudioConfig SDL2AudioBackend::GetConfig() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   return config_;
 }
 
 void SDL2AudioBackend::SetAudioStreamResampling(bool enable, int native_rate,
                                                 int channels) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  SetAudioStreamResamplingLocked(enable, native_rate, channels);
+}
+
+void SDL2AudioBackend::SetAudioStreamResamplingLocked(bool enable,
+                                                      int native_rate,
+                                                      int channels) {
   if (!initialized_)
     return;
 
@@ -472,14 +538,17 @@ void SDL2AudioBackend::SetAudioStreamResampling(bool enable, int native_rate,
 }
 
 void SDL2AudioBackend::SetVolume(float volume) {
+  std::lock_guard<std::mutex> lock(mutex_);
   volume_ = std::clamp(volume, 0.0f, 1.0f);
 }
 
 float SDL2AudioBackend::GetVolume() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   return volume_;
 }
 
 bool SDL2AudioBackend::IsAudioStreamEnabled() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   return audio_stream_enabled_ && audio_stream_ != nullptr;
 }
 
@@ -490,6 +559,7 @@ bool SDL2AudioBackend::IsAudioStreamEnabled() const {
 // ============================================================================
 
 bool NullAudioBackend::Initialize(const AudioConfig& config) {
+  std::lock_guard<std::mutex> lock(mutex_);
   config_ = config;
   initialized_ = true;
   playing_ = false;
@@ -502,20 +572,26 @@ bool NullAudioBackend::Initialize(const AudioConfig& config) {
 }
 
 void NullAudioBackend::Shutdown() {
+  std::lock_guard<std::mutex> lock(mutex_);
   initialized_ = false;
   playing_ = false;
   LOG_INFO("AudioBackend", "Null audio backend shut down");
 }
 
 void NullAudioBackend::Play() {
-  if (initialized_) playing_ = true;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (initialized_)
+    playing_ = true;
 }
 
 void NullAudioBackend::Pause() {
-  if (initialized_) playing_ = false;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (initialized_)
+    playing_ = false;
 }
 
 void NullAudioBackend::Stop() {
+  std::lock_guard<std::mutex> lock(mutex_);
   if (initialized_) {
     playing_ = false;
     current_queued_bytes_ = 0;
@@ -523,11 +599,14 @@ void NullAudioBackend::Stop() {
 }
 
 void NullAudioBackend::Clear() {
+  std::lock_guard<std::mutex> lock(mutex_);
   current_queued_bytes_ = 0;
 }
 
 bool NullAudioBackend::QueueSamples(const int16_t* samples, int num_samples) {
-  if (!initialized_ || !samples) return false;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_ || !samples || num_samples <= 0)
+    return false;
 
   total_queued_samples_ += num_samples;
   current_queued_bytes_ += num_samples * sizeof(int16_t);
@@ -535,7 +614,9 @@ bool NullAudioBackend::QueueSamples(const int16_t* samples, int num_samples) {
 }
 
 bool NullAudioBackend::QueueSamples(const float* samples, int num_samples) {
-  if (!initialized_ || !samples) return false;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_ || !samples || num_samples <= 0)
+    return false;
 
   total_queued_samples_ += num_samples;
   current_queued_bytes_ += num_samples * sizeof(float);
@@ -545,7 +626,11 @@ bool NullAudioBackend::QueueSamples(const float* samples, int num_samples) {
 bool NullAudioBackend::QueueSamplesNative(const int16_t* samples,
                                           int frames_per_channel, int channels,
                                           int native_rate) {
-  if (!initialized_ || !samples) return false;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!initialized_ || !samples || frames_per_channel <= 0 || channels <= 0 ||
+      native_rate <= 0) {
+    return false;
+  }
 
   // Track frames queued (for timing verification)
   total_queued_frames_ += frames_per_channel;
@@ -556,33 +641,41 @@ bool NullAudioBackend::QueueSamplesNative(const int16_t* samples,
 }
 
 AudioStatus NullAudioBackend::GetStatus() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   AudioStatus status;
   status.is_playing = playing_;
   status.queued_bytes = static_cast<uint32_t>(current_queued_bytes_);
-  status.queued_frames = static_cast<uint32_t>(current_queued_bytes_ /
-                         (config_.channels * sizeof(int16_t)));
+  const uint64_t bytes_per_frame =
+      static_cast<uint64_t>(std::max(1, config_.channels)) * sizeof(int16_t);
+  status.queued_frames =
+      static_cast<uint32_t>(current_queued_bytes_ / bytes_per_frame);
   status.has_underrun = false;
   return status;
 }
 
 bool NullAudioBackend::IsInitialized() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   return initialized_;
 }
 
 AudioConfig NullAudioBackend::GetConfig() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   return config_;
 }
 
 void NullAudioBackend::SetVolume(float volume) {
+  std::lock_guard<std::mutex> lock(mutex_);
   volume_ = std::clamp(volume, 0.0f, 1.0f);
 }
 
 float NullAudioBackend::GetVolume() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   return volume_;
 }
 
 void NullAudioBackend::SetAudioStreamResampling(bool enable, int native_rate,
-                                                 int channels) {
+                                                int channels) {
+  std::lock_guard<std::mutex> lock(mutex_);
   audio_stream_enabled_ = enable;
   stream_native_rate_ = native_rate;
   stream_channels_ = channels;
@@ -591,10 +684,12 @@ void NullAudioBackend::SetAudioStreamResampling(bool enable, int native_rate,
 }
 
 bool NullAudioBackend::IsAudioStreamEnabled() const {
+  std::lock_guard<std::mutex> lock(mutex_);
   return audio_stream_enabled_;
 }
 
 void NullAudioBackend::ResetCounters() {
+  std::lock_guard<std::mutex> lock(mutex_);
   total_queued_samples_ = 0;
   total_queued_frames_ = 0;
   current_queued_bytes_ = 0;
@@ -618,7 +713,8 @@ std::unique_ptr<IAudioBackend> AudioBackendFactory::Create(BackendType type) {
 #ifdef YAZE_USE_SDL3
       return std::make_unique<SDL3AudioBackend>();
 #else
-      LOG_ERROR("AudioBackend", "SDL3 backend requested but not compiled with SDL3 support");
+      LOG_ERROR("AudioBackend",
+                "SDL3 backend requested but not compiled with SDL3 support");
       return std::make_unique<SDL2AudioBackend>();
 #endif
 
@@ -626,7 +722,8 @@ std::unique_ptr<IAudioBackend> AudioBackendFactory::Create(BackendType type) {
 #ifdef __EMSCRIPTEN__
       return std::make_unique<WasmAudioBackend>();
 #else
-      LOG_ERROR("AudioBackend", "WASM backend requested but not compiled for Emscripten");
+      LOG_ERROR("AudioBackend",
+                "WASM backend requested but not compiled for Emscripten");
       return std::make_unique<SDL2AudioBackend>();
 #endif
 

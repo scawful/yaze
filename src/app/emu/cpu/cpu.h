@@ -37,8 +37,9 @@ class InstructionEntry {
 class Cpu {
  public:
   explicit Cpu(Memory& mem) : memory(mem) {}
+  ~Cpu();
   void Reset(bool hard = false);
-  
+
   void SaveState(std::ostream& stream);
   void LoadState(std::istream& stream);
 
