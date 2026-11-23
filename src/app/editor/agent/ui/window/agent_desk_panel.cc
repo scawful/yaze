@@ -263,6 +263,24 @@ absl::StatusOr<core::PlanAgentFileResult> ApplyPlanAgentUpdatePacket(
 
 void AgentDeskView::SetProjectContext(project::YazeProject* project) {
   const std::string new_path = project ? project->filepath : "";
+  const std::string new_raw_boards =
+      project ? project->planning.review_boards_dir : "";
+  const std::string new_raw_proposals =
+      project ? project->planning.proposals_dir : "";
+  const std::string new_raw_proposal_folder =
+      project ? project->workspace_folders.proposal_folder : "";
+  if (has_cached_project_context_ && project_ == project &&
+      new_path == cached_project_path_ &&
+      new_raw_boards == cached_raw_boards_dir_ &&
+      new_raw_proposals == cached_raw_proposals_dir_ &&
+      new_raw_proposal_folder == cached_raw_proposal_folder_) {
+    return;
+  }
+  has_cached_project_context_ = true;
+  cached_raw_boards_dir_ = new_raw_boards;
+  cached_raw_proposals_dir_ = new_raw_proposals;
+  cached_raw_proposal_folder_ = new_raw_proposal_folder;
+
   const std::string new_boards =
       project ? project->ReviewBoardsDirectoryPath() : "";
   const std::string new_proposals =
@@ -318,6 +336,7 @@ void AgentDeskView::LoadSnapshotForTest(core::PlanningOpsSnapshot snapshot) {
 }
 
 void AgentDeskView::InvalidateDetailCaches() {
+  ++snapshot_revision_;
   landing_cache_path_.clear();
   cached_landing_.reset();
   landing_error_.clear();
@@ -524,8 +543,28 @@ std::string AgentDeskView::BuildActivePlanSummary() const {
   return absl::StrJoin(parts, " | ");
 }
 
+const AgentInboxCounts& AgentDeskView::CachedInboxCounts() {
+  if (cached_inbox_counts_revision_ != snapshot_revision_) {
+    cached_inbox_counts_ = CountAgentInboxEntries(snapshot_.proposals);
+    cached_inbox_counts_revision_ = snapshot_revision_;
+  }
+  return cached_inbox_counts_;
+}
+
+const std::vector<int>& AgentDeskView::CachedFilteredEntries() {
+  if (cached_filtered_revision_ != snapshot_revision_ ||
+      cached_filter_mode_ != filter_ || cached_filter_query_ != search_query_) {
+    cached_filtered_entries_ =
+        FilterAgentInboxEntries(snapshot_.proposals, filter_, search_query_);
+    cached_filtered_revision_ = snapshot_revision_;
+    cached_filter_mode_ = filter_;
+    cached_filter_query_ = search_query_;
+  }
+  return cached_filtered_entries_;
+}
+
 void AgentDeskView::DrawFilterBar(bool compact) {
-  const AgentInboxCounts counts = CountAgentInboxEntries(snapshot_.proposals);
+  const AgentInboxCounts& counts = CachedInboxCounts();
 
   struct Chip {
     AgentInboxFilter id;
@@ -975,8 +1014,7 @@ void AgentDeskView::Draw() {
   EnsureFreshSnapshot();
   DrawFilterBar(/*compact=*/false);
 
-  const std::vector<int> visible =
-      FilterAgentInboxEntries(snapshot_.proposals, filter_, search_query_);
+  const std::vector<int>& visible = CachedFilteredEntries();
   if (selected_id_.empty() && !visible.empty()) {
     const auto& first = snapshot_.proposals[static_cast<size_t>(visible[0])];
     selected_id_ = first.id;
@@ -1031,8 +1069,7 @@ void AgentDeskView::DrawCompactInbox() {
   EnsureFreshSnapshot();
   DrawFilterBar(/*compact=*/true);
 
-  const std::vector<int> visible =
-      FilterAgentInboxEntries(snapshot_.proposals, filter_, search_query_);
+  const std::vector<int>& visible = CachedFilteredEntries();
 
   const float avail_y = ImGui::GetContentRegionAvail().y;
   const float list_h = std::clamp(avail_y * 0.44f, 140.0f, 260.0f);
