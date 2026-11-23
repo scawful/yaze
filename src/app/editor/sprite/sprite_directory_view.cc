@@ -21,6 +21,7 @@
 #include "app/editor/registry/event_bus.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/gui/core/icons.h"
+#include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
 #include "imgui.h"
@@ -512,8 +513,10 @@ void SpriteDirectoryView::DrawToolbar(const SpriteDirectoryContext& context) {
   ImGui::SameLine();
   ImGui::Checkbox(tr("With notes"), &only_with_notes_);
   ImGui::SameLine();
-  if (ImGui::Button(placements_scanned_ ? ICON_MD_REFRESH " Rescan"
-                                        : ICON_MD_SEARCH " Scan placements")) {
+  if (ImGui::Button(placements_scanned_ ? ICON_MD_REFRESH
+                        " Rescan###scan_placements"
+                                        : ICON_MD_SEARCH
+                        " Scan placements###scan_placements")) {
     ScanPlacements(context);
     ScanMessageLinks();
   }
@@ -558,14 +561,18 @@ void SpriteDirectoryView::DrawTable() {
   if (!ImGui::BeginTable("##sprite_directory_table", 6, kFlags))
     return;
   ImGui::TableSetupScrollFreeze(0, 1);
-  ImGui::TableSetupColumn(tr("ID"), ImGuiTableColumnFlags_WidthFixed, 36.0f);
-  ImGui::TableSetupColumn(tr("Name"), ImGuiTableColumnFlags_WidthStretch);
-  ImGui::TableSetupColumn(tr("Status"), ImGuiTableColumnFlags_WidthFixed,
-                          80.0f);
-  ImGui::TableSetupColumn(tr("Placed"), ImGuiTableColumnFlags_WidthFixed,
-                          52.0f);
-  ImGui::TableSetupColumn(tr("Msgs"), ImGuiTableColumnFlags_WidthFixed, 40.0f);
-  ImGui::TableSetupColumn(tr("Notes"), ImGuiTableColumnFlags_WidthFixed, 44.0f);
+  ImGui::TableSetupColumn(gui::ColumnLabel(tr("ID"), "id").c_str(),
+                          ImGuiTableColumnFlags_WidthFixed, 36.0f);
+  ImGui::TableSetupColumn(gui::ColumnLabel(tr("Name"), "name").c_str(),
+                          ImGuiTableColumnFlags_WidthStretch);
+  ImGui::TableSetupColumn(gui::ColumnLabel(tr("Status"), "status").c_str(),
+                          ImGuiTableColumnFlags_WidthFixed, 80.0f);
+  ImGui::TableSetupColumn(gui::ColumnLabel(tr("Placed"), "placed").c_str(),
+                          ImGuiTableColumnFlags_WidthFixed, 52.0f);
+  ImGui::TableSetupColumn(gui::ColumnLabel(tr("Msgs"), "messages").c_str(),
+                          ImGuiTableColumnFlags_WidthFixed, 40.0f);
+  ImGui::TableSetupColumn(gui::ColumnLabel(tr("Notes"), "notes").c_str(),
+                          ImGuiTableColumnFlags_WidthFixed, 44.0f);
   ImGui::TableHeadersRow();
 
   for (const auto& entry : entries_) {

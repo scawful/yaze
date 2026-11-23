@@ -14,6 +14,9 @@ set(YAZE_LAB_SRC
 )
 
 add_executable(yaze_lab ${YAZE_LAB_SRC})
+if(NOT YAZE_BUILD_LAB)
+  set_target_properties(yaze_lab PROPERTIES EXCLUDE_FROM_ALL TRUE)
+endif()
 set_target_properties(yaze_lab PROPERTIES OUTPUT_NAME "lab")
 
 target_precompile_headers(yaze_lab PRIVATE
@@ -30,6 +33,7 @@ target_include_directories(yaze_lab PUBLIC
 )
 
 target_link_libraries(yaze_lab PRIVATE
+  yaze_editor_widgets
   yaze_editor_system_panels
   yaze_app_core_lib
   yaze_gui

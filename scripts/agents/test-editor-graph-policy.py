@@ -128,6 +128,12 @@ build_names = {preset["name"] for preset in presets["buildPresets"]}
 if "mac-editor" not in build_names:
     errors.append("mac-editor build preset is missing")
 
+builds = {preset["name"]: preset for preset in presets["buildPresets"]}
+for name, target in (("mac-editor", "yaze"), ("mac-editor-lab", "yaze_lab")):
+    preset = builds.get(name, {})
+    if preset.get("configurePreset") != "mac-editor" or preset.get("targets") != [target]:
+        errors.append(f"{name} must reuse mac-editor and build only {target}")
+
 if errors:
     print("\n".join(errors), file=sys.stderr)
     raise SystemExit(1)

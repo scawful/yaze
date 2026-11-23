@@ -49,10 +49,11 @@ class LayoutSerializer {
  private:
   // Helper methods for converting individual components
   static std::string SerializePanel(const LayoutPanel& panel);
-  static std::string SerializeDockNode(const DockNode& node);
-  
+  static std::string SerializeDockNode(const DesignerDockNode& node);
+
   static LayoutPanel DeserializePanel(const std::string& json);
-  static std::unique_ptr<DockNode> DeserializeDockNode(const std::string& json);
+  static std::unique_ptr<DesignerDockNode> DeserializeDockNode(
+      const std::string& json);
 };
 
 }  // namespace layout_designer

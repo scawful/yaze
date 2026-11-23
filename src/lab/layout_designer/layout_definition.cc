@@ -7,10 +7,10 @@ namespace editor {
 namespace layout_designer {
 
 // ============================================================================
-// DockNode Implementation
+// DesignerDockNode Implementation
 // ============================================================================
 
-void DockNode::AddPanel(const LayoutPanel& panel) {
+void DesignerDockNode::AddPanel(const LayoutPanel& panel) {
   if (type == DockNodeType::Split) {
     // Can only add panels to leaf/root nodes
     return;
@@ -18,7 +18,7 @@ void DockNode::AddPanel(const LayoutPanel& panel) {
   panels.push_back(panel);
 }
 
-void DockNode::Split(ImGuiDir direction, float ratio) {
+void DesignerDockNode::Split(ImGuiDir direction, float ratio) {
   if (type == DockNodeType::Split) {
     // Already split
     return;
@@ -29,17 +29,17 @@ void DockNode::Split(ImGuiDir direction, float ratio) {
   split_ratio = ratio;
   
   // Move existing panels to left child
-  child_left = std::make_unique<DockNode>();
+  child_left = std::make_unique<DesignerDockNode>();
   child_left->type = DockNodeType::Leaf;
   child_left->panels = std::move(panels);
   panels.clear();
   
   // Create empty right child
-  child_right = std::make_unique<DockNode>();
+  child_right = std::make_unique<DesignerDockNode>();
   child_right->type = DockNodeType::Leaf;
 }
 
-LayoutPanel* DockNode::FindPanel(const std::string& panel_id) {
+LayoutPanel* DesignerDockNode::FindPanel(const std::string& panel_id) {
   if (type == DockNodeType::Leaf) {
     for (auto& panel : panels) {
       if (panel.panel_id == panel_id) {
@@ -64,7 +64,7 @@ LayoutPanel* DockNode::FindPanel(const std::string& panel_id) {
   return nullptr;
 }
 
-size_t DockNode::CountPanels() const {
+size_t DesignerDockNode::CountPanels() const {
   if (type == DockNodeType::Leaf || type == DockNodeType::Root) {
     return panels.size();
   }
@@ -79,8 +79,8 @@ size_t DockNode::CountPanels() const {
   return count;
 }
 
-std::unique_ptr<DockNode> DockNode::Clone() const {
-  auto clone = std::make_unique<DockNode>();
+std::unique_ptr<DesignerDockNode> DesignerDockNode::Clone() const {
+  auto clone = std::make_unique<DesignerDockNode>();
   clone->type = type;
   clone->node_id = node_id;
   clone->split_dir = split_dir;
@@ -106,7 +106,7 @@ LayoutDefinition LayoutDefinition::CreateEmpty(const std::string& name) {
   LayoutDefinition layout;
   layout.name = name;
   layout.description = "Empty layout";
-  layout.root = std::make_unique<DockNode>();
+  layout.root = std::make_unique<DesignerDockNode>();
   layout.root->type = DockNodeType::Root;
   
   auto now = std::chrono::system_clock::now();
@@ -150,8 +150,9 @@ std::vector<LayoutPanel*> LayoutDefinition::GetAllPanels() const {
   }
   
   // Recursive helper to collect panels
-  std::function<void(DockNode*)> collect = [&](DockNode* node) {
-    if (!node) return;
+  std::function<void(DesignerDockNode*)> collect = [&](DesignerDockNode* node) {
+    if (!node)
+      return;
     
     if (node->type == DockNodeType::Leaf) {
       for (auto& panel : node->panels) {
@@ -162,7 +163,7 @@ std::vector<LayoutPanel*> LayoutDefinition::GetAllPanels() const {
       collect(node->child_right.get());
     }
   };
-  
+
   collect(root.get());
   return result;
 }
@@ -183,8 +184,8 @@ bool LayoutDefinition::Validate(std::string* error_message) const {
   }
   
   // Validate that split nodes have both children
-  std::function<bool(const DockNode*)> validate_node = 
-      [&](const DockNode* node) -> bool {
+  std::function<bool(const DesignerDockNode*)> validate_node =
+      [&](const DesignerDockNode* node) -> bool {
     if (!node) {
       if (error_message) {
         *error_message = "Null node found in tree";
@@ -217,7 +218,7 @@ bool LayoutDefinition::Validate(std::string* error_message) const {
     
     return true;
   };
-  
+
   return validate_node(root.get());
 }
 

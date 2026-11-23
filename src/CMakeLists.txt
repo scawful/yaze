@@ -182,7 +182,7 @@ if(YAZE_BUILD_GUI)
 endif()
 
 # Build lab sandbox target
-if(YAZE_BUILD_LAB)
+if(YAZE_BUILD_GUI OR YAZE_BUILD_LAB)
   include(lab/lab.cmake)
 endif()
 

@@ -97,54 +97,56 @@ bool ApplyLayoutToDockspace(LayoutDefinition* layout_def,
     return false;
   }
 
-  std::function<void(DockNode*, ImGuiID)> build_tree = [&](DockNode* node,
-                                                           ImGuiID node_id) {
-    if (!node)
-      return;
+  std::function<void(DesignerDockNode*, ImGuiID)> build_tree =
+      [&](DesignerDockNode* node, ImGuiID node_id) {
+        if (!node)
+          return;
 
-    if (node->IsSplit() && node->child_left && node->child_right) {
-      DockSplitResult split =
-          facade.Split(node_id, node->split_dir, node->split_ratio);
+        if (node->IsSplit() && node->child_left && node->child_right) {
+          DockSplitResult split =
+              facade.Split(node_id, node->split_dir, node->split_ratio);
 
-      DockNode* first = node->child_left.get();
-      DockNode* second = node->child_right.get();
-      ImGuiID first_id = split.first;
-      ImGuiID second_id = split.second;
+          DesignerDockNode* first = node->child_left.get();
+          DesignerDockNode* second = node->child_right.get();
+          ImGuiID first_id = split.first;
+          ImGuiID second_id = split.second;
 
-      // Preserve the visual intent for Right/Down splits
-      if (node->split_dir == ImGuiDir_Right ||
-          node->split_dir == ImGuiDir_Down) {
-        first = node->child_right.get();
-        second = node->child_left.get();
-      }
+          // Preserve the visual intent for Right/Down splits
+          if (node->split_dir == ImGuiDir_Right ||
+              node->split_dir == ImGuiDir_Down) {
+            first = node->child_right.get();
+            second = node->child_left.get();
+          }
 
-      build_tree(first, first_id);
-      build_tree(second, second_id);
-      return;
-    }
+          build_tree(first, first_id);
+          build_tree(second, second_id);
+          return;
+        }
 
-    // Leaf/root: dock panels here
-    for (const auto& panel : node->panels) {
-      const PanelDescriptor* desc =
-          panel_manager->GetPanelDescriptor(session_id, panel.panel_id);
-      if (!desc) {
-        LOG_WARN("LayoutDesigner",
-                 "Skipping panel '%s' (descriptor not found for session %zu)",
-                 panel.panel_id.c_str(), session_id);
-        continue;
-      }
+        // Leaf/root: dock panels here
+        for (const auto& panel : node->panels) {
+          const PanelDescriptor* desc =
+              panel_manager->GetWindowDescriptor(session_id, panel.panel_id);
+          if (!desc) {
+            LOG_WARN(
+                "LayoutDesigner",
+                "Skipping panel '%s' (descriptor not found for session %zu)",
+                panel.panel_id.c_str(), session_id);
+            continue;
+          }
 
-      std::string window_title = desc->GetWindowTitle();
-      if (window_title.empty()) {
-        LOG_WARN("LayoutDesigner", "Skipping panel '%s' (missing window title)",
-                 panel.panel_id.c_str());
-        continue;
-      }
+          std::string window_title = desc->GetWindowTitle();
+          if (window_title.empty()) {
+            LOG_WARN("LayoutDesigner",
+                     "Skipping panel '%s' (missing window title)",
+                     panel.panel_id.c_str());
+            continue;
+          }
 
-      panel_manager->ShowPanel(session_id, panel.panel_id);
-      facade.DockWindow(window_title, node_id);
-    }
-  };
+          panel_manager->OpenWindow(session_id, panel.panel_id);
+          facade.DockWindow(window_title, node_id);
+        }
+      };
 
   build_tree(layout_def->root.get(), dockspace_id);
   facade.Finish();
@@ -152,13 +154,8 @@ bool ApplyLayoutToDockspace(LayoutDefinition* layout_def,
 }
 }  // namespace
 
-void LayoutDesignerWindow::Initialize(PanelManager* panel_manager,
-                                      LayoutManager* layout_manager,
-                                      EditorManager* editor_manager) {
+void LayoutDesignerWindow::Initialize(PanelManager* panel_manager) {
   panel_manager_ = panel_manager;
-  layout_manager_ = layout_manager;
-  editor_manager_ = editor_manager;
-  LOG_INFO("LayoutDesigner", "Initialized with PanelManager and LayoutManager");
 }
 
 void LayoutDesignerWindow::Open() {
@@ -267,7 +264,7 @@ void LayoutDesignerWindow::DrawMenuBar() {
       }
       if (ImGui::BeginMenu(ICON_MD_WIDGETS " Import Panel Design")) {
         if (panel_manager_) {
-          auto panels = panel_manager_->GetAllPanelDescriptors();
+          auto panels = panel_manager_->GetAllWindowDescriptors();
           for (const auto& [pid, desc] : panels) {
             if (ImGui::MenuItem(desc.display_name.c_str())) {
               ImportPanelDesign(pid);
@@ -643,8 +640,8 @@ void LayoutDesignerWindow::DrawCanvas() {
   }
 }
 
-void LayoutDesignerWindow::DrawDockNode(DockNode* node, const ImVec2& pos,
-                                        const ImVec2& size) {
+void LayoutDesignerWindow::DrawDockNode(DesignerDockNode* node,
+                                        const ImVec2& pos, const ImVec2& size) {
   if (!node)
     return;
 
@@ -856,7 +853,7 @@ void LayoutDesignerWindow::DrawPanelProperties(LayoutPanel* panel) {
   ImGui::SliderInt("Priority", &panel->priority, 0, 1000);
 }
 
-void LayoutDesignerWindow::DrawNodeProperties(DockNode* node) {
+void LayoutDesignerWindow::DrawNodeProperties(DesignerDockNode* node) {
   if (!node)
     return;
 
@@ -971,8 +968,8 @@ std::string LayoutDesignerWindow::GenerateDockBuilderCode() const {
                  current_layout_->name, current_layout_->name));
 
   // Helper to generate split code
-  std::function<void(DockNode*, std::string)> generate_splits =
-      [&](DockNode* node, std::string parent_id_var) {
+  std::function<void(DesignerDockNode*, std::string)> generate_splits =
+      [&](DesignerDockNode* node, std::string parent_id_var) {
         if (!node || node->IsLeaf()) {
           // Apply flags to leaf node if any
           if (node && node->flags != ImGuiDockNodeFlags_None) {
@@ -1042,8 +1039,8 @@ std::string LayoutDesignerWindow::GenerateDockBuilderCode() const {
       };
 
   // Helper to generate dock code
-  std::function<void(DockNode*, std::string)> generate_docking =
-      [&](DockNode* node, std::string node_id_var) {
+  std::function<void(DesignerDockNode*, std::string)> generate_docking =
+      [&](DesignerDockNode* node, std::string node_id_var) {
         if (!node)
           return;
 
@@ -1105,7 +1102,8 @@ std::string LayoutDesignerWindow::GenerateLayoutPresetCode() const {
 
   // Append comments about panel flags
   bool has_flags = false;
-  std::function<void(DockNode*)> check_flags = [&](DockNode* node) {
+  std::function<void(DesignerDockNode*)> check_flags = [&](DesignerDockNode*
+                                                               node) {
     if (!node)
       return;
     for (const auto& panel : node->panels) {
@@ -1127,7 +1125,8 @@ std::string LayoutDesignerWindow::GenerateLayoutPresetCode() const {
   return code;
 }
 
-void LayoutDesignerWindow::DrawDockNodeTree(DockNode* node, int& node_index) {
+void LayoutDesignerWindow::DrawDockNodeTree(DesignerDockNode* node,
+                                            int& node_index) {
   if (!node)
     return;
 
@@ -1216,7 +1215,7 @@ void LayoutDesignerWindow::DrawDockNodeTree(DockNode* node, int& node_index) {
   }
 }
 
-void LayoutDesignerWindow::DeleteNode(DockNode* node_to_delete) {
+void LayoutDesignerWindow::DeleteNode(DesignerDockNode* node_to_delete) {
   if (!current_layout_ || !current_layout_->root ||
       node_to_delete == current_layout_->root.get()) {
     LOG_WARN("LayoutDesigner", "Cannot delete root node");
@@ -1226,10 +1225,11 @@ void LayoutDesignerWindow::DeleteNode(DockNode* node_to_delete) {
   PushUndoState();
 
   // Find parent of node_to_delete
-  DockNode* parent = nullptr;
+  DesignerDockNode* parent = nullptr;
   bool is_left_child = false;
 
-  std::function<bool(DockNode*)> find_parent = [&](DockNode* n) -> bool {
+  std::function<bool(DesignerDockNode*)> find_parent =
+      [&](DesignerDockNode* n) -> bool {
     if (!n || n->IsLeaf())
       return false;
 
@@ -1254,7 +1254,7 @@ void LayoutDesignerWindow::DeleteNode(DockNode* node_to_delete) {
 
   if (find_parent(current_layout_->root.get())) {
     // Replace parent with the OTHER child
-    std::unique_ptr<DockNode> other_child;
+    std::unique_ptr<DesignerDockNode> other_child;
     if (is_left_child) {
       other_child = std::move(parent->child_right);
     } else {
@@ -1285,7 +1285,8 @@ void LayoutDesignerWindow::DeletePanel(LayoutPanel* panel_to_delete) {
 
   PushUndoState();
 
-  std::function<bool(DockNode*)> find_and_delete = [&](DockNode* n) -> bool {
+  std::function<bool(DesignerDockNode*)> find_and_delete =
+      [&](DesignerDockNode* n) -> bool {
     if (!n)
       return false;
 
@@ -1368,7 +1369,7 @@ LayoutDesignerWindow::GetAvailablePanels() const {
 
   if (panel_manager_) {
     // Query real panels from PanelManager
-    auto all_descriptors = panel_manager_->GetAllPanelDescriptors();
+    auto all_descriptors = panel_manager_->GetAllWindowDescriptors();
 
     for (const auto& [panel_id, descriptor] : all_descriptors) {
       PalettePanel panel;
@@ -1514,7 +1515,7 @@ void LayoutDesignerWindow::ImportFromRuntime() {
   current_layout_->description = "Imported from runtime state";
 
   // Get all visible panels
-  auto all_panels = panel_manager_->GetAllPanelDescriptors();
+  auto all_panels = panel_manager_->GetAllWindowDescriptors();
 
   // Add visible panels to layout
   for (const auto& [panel_id, descriptor] : all_panels) {
@@ -1543,7 +1544,7 @@ void LayoutDesignerWindow::ImportPanelDesign(const std::string& panel_id) {
     return;
   }
 
-  auto all_panels = panel_manager_->GetAllPanelDescriptors();
+  auto all_panels = panel_manager_->GetAllWindowDescriptors();
   auto it = all_panels.find(panel_id);
 
   if (it == all_panels.end()) {
@@ -1574,9 +1575,8 @@ void LayoutDesignerWindow::PreviewLayout() {
     LOG_WARN("LayoutDesigner", "No layout loaded; cannot preview");
     return;
   }
-  if (!layout_manager_ || !panel_manager_) {
-    LOG_WARN("LayoutDesigner",
-             "Preview requires LayoutManager and PanelManager");
+  if (!panel_manager_) {
+    LOG_WARN("LayoutDesigner", "Preview requires a panel catalog");
     return;
   }
 
@@ -1599,7 +1599,7 @@ void LayoutDesignerWindow::PreviewLayout() {
 }
 
 void LayoutDesignerWindow::DrawDropZones(const ImVec2& pos, const ImVec2& size,
-                                         DockNode* target_node) {
+                                         DesignerDockNode* target_node) {
   if (!target_node) {
     LOG_WARN("DragDrop", "DrawDropZones called with null target_node");
     return;
@@ -1756,7 +1756,7 @@ LayoutDesignerWindow::ResolvePanelById(const std::string& panel_id) const {
   }
 
   if (panel_manager_) {
-    const auto& descriptors = panel_manager_->GetAllPanelDescriptors();
+    const auto& descriptors = panel_manager_->GetAllWindowDescriptors();
     auto it = descriptors.find(panel_id);
     if (it != descriptors.end()) {
       PalettePanel panel;
@@ -1786,7 +1786,7 @@ void LayoutDesignerWindow::AddPanelToTarget(const PalettePanel& panel) {
     return;
   }
 
-  DockNode* target = drop_target_node_;
+  DesignerDockNode* target = drop_target_node_;
   if (!target) {
     target = current_layout_->root.get();
   }
@@ -1826,7 +1826,7 @@ void LayoutDesignerWindow::AddPanelToTarget(const PalettePanel& panel) {
 
   target->Split(drop_direction_, split_ratio);
 
-  DockNode* child =
+  DesignerDockNode* child =
       (drop_direction_ == ImGuiDir_Left || drop_direction_ == ImGuiDir_Up)
           ? target->child_left.get()
           : target->child_right.get();

@@ -91,7 +91,6 @@ set(
   app/editor/dungeon/ui/window/room_tag_editor_panel.cc
   app/editor/dungeon/ui/window/sprite_editor_panel.cc
   app/editor/dungeon/ui/window/object_coverage_panel.cc
-  app/editor/dungeon/widgets/dungeon_room_nav_widget.cc
   app/editor/dungeon/widgets/dungeon_status_bar.cc
   app/editor/dungeon/widgets/dungeon_workbench_toolbar.cc
   app/editor/dungeon/workspace/dungeon_pit_damage_view_model.cc
@@ -264,7 +263,6 @@ set(
   app/editor/palette/palette_editor_catalog.cc
   app/editor/palette/palette_group_panel.cc
   app/editor/palette/palette_utility.cc
-  app/editor/registry/content_registry.cc
   app/editor/registry/undo_manager.cc
   app/editor/session_types.cc
   app/editor/shell/coordinator/recent_projects_model.cc
@@ -295,6 +293,7 @@ set(
 
 set(
   YAZE_EDITOR_SYSTEM_PANELS_SRC
+  app/editor/registry/content_registry.cc
   app/editor/layout/layout_coordinator.cc
   app/editor/layout/layout_designer/dock_tree.cc
   app/editor/layout/layout_designer/dock_tree_hit_test.cc
@@ -416,6 +415,10 @@ target_link_libraries(yaze_editor_system_shortcuts PUBLIC
 # Dependencies: yaze_app_core_lib, yaze_gfx, yaze_gui, yaze_zelda3, ImGui
 # ============================================================================
 
+add_library(yaze_editor_widgets STATIC app/editor/dungeon/widgets/dungeon_room_nav_widget.cc)
+target_link_libraries(yaze_editor_widgets PRIVATE yaze_zelda3 ImGui)
+set_target_properties(yaze_editor_widgets PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 # SpriteEditor owns the view by value. Link the object into final consumers so
 # editing its presentation never rebuilds the editor archive. Direct objects
 # also resolve calls back into the editor without a circular static library.
@@ -427,13 +430,12 @@ add_library(yaze_editor STATIC ${YAZE_APP_EDITOR_SRC})
 
 target_link_libraries(yaze_editor INTERFACE "$<TARGET_OBJECTS:yaze_sprite_directory>")
 target_link_libraries(yaze_editor PUBLIC
+  yaze_editor_widgets
   yaze_editor_system_panels
   yaze_editor_system_session
   yaze_editor_system_shortcuts
   yaze_app_core_lib
   yaze_cli_editor_shared
-  # Tile16 reference inspector (Map Properties) calls cli::overworld helpers.
-  yaze_cli_core
   yaze_rom
   yaze_gfx
   yaze_gui
