@@ -14,6 +14,7 @@
 #include "absl/strings/string_view.h"
 #include "app/gfx/core/bitmap.h"
 #include "rom/rom.h"
+#include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_state_manifest.h"
@@ -126,6 +127,11 @@ struct RenderRequest {
   // supplies them (z3ed reads the project's annotations.json), so the render
   // service needs no annotation model.
   std::vector<RenderPolyline> annotation_lines;
+  // Render-only wall-kit try-on: these pages replace the room's wall sheets
+  // and palette rows (zelda3::BuildWallKitRoomPreview). Preview only.
+  std::vector<zelda3::WallKitPageSheet> wall_kit_pages;
+  // Wall words for the try-on. Empty keeps the room's own words.
+  std::map<uint16_t, std::vector<uint16_t>> wall_kit_class_words;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,
@@ -156,6 +162,8 @@ struct RenderResult {
   bool has_water_classes = false;
   std::array<int, zelda3::kWaterCellClassCount> water_cells{};
   int state_collision_cells = 0;
+  // Wall-kit try-on: which sheets and palette rows the kit replaced.
+  std::vector<std::string> wall_kit_notes;
 };
 
 // Metadata about a dungeon room — no rendering required.

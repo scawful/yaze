@@ -1,0 +1,269 @@
+#include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
+
+#include <algorithm>
+#include <cctype>
+
+#include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
+#include "rom/rom.h"
+#include "zelda3/dungeon/object_parser.h"
+
+namespace yaze::zelda3 {
+namespace {
+
+char Lower(char c) {
+  return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+}
+
+bool IsDigit(char c) {
+  return std::isdigit(static_cast<unsigned char>(c)) != 0;
+}
+
+bool EndsWith(std::string_view text, std::string_view suffix) {
+  return text.size() >= suffix.size() &&
+         text.substr(text.size() - suffix.size()) == suffix;
+}
+
+}  // namespace
+
+std::optional<int> ParseWallKitPageSlot(std::string_view page_label) {
+  size_t i = 0;
+  while (i < page_label.size() &&
+         std::isspace(static_cast<unsigned char>(page_label[i]))) {
+    ++i;
+  }
+  constexpr std::string_view kSlot = "slot";
+  if (page_label.size() < i + kSlot.size()) {
+    return std::nullopt;
+  }
+  for (size_t k = 0; k < kSlot.size(); ++k) {
+    if (Lower(page_label[i + k]) != kSlot[k]) {
+      return std::nullopt;
+    }
+  }
+  i += kSlot.size();
+  while (i < page_label.size() && page_label[i] == ' ') {
+    ++i;
+  }
+  if (i >= page_label.size() || !IsDigit(page_label[i])) {
+    return std::nullopt;
+  }
+  if (i + 1 < page_label.size() && IsDigit(page_label[i + 1])) {
+    return std::nullopt;
+  }
+  const int slot = page_label[i] - '0';
+  return slot <= 7 ? std::optional<int>(slot) : std::nullopt;
+}
+
+std::optional<int> ParseWallKitPageRemapSheet(std::string_view page_label) {
+  std::string lower(page_label);
+  std::transform(lower.begin(), lower.end(), lower.begin(), Lower);
+  const size_t remap = lower.find(" remap");
+  if (remap == std::string::npos) {
+    return std::nullopt;
+  }
+  const size_t dollar = lower.rfind('$', remap);
+  if (dollar == std::string::npos || remap - dollar - 1 < 1 ||
+      remap - dollar - 1 > 2) {
+    return std::nullopt;
+  }
+  int value = 0;
+  for (size_t i = dollar + 1; i < remap; ++i) {
+    const char c = lower[i];
+    if (IsDigit(c)) {
+      value = value * 16 + (c - '0');
+    } else if (c >= 'a' && c <= 'f') {
+      value = value * 16 + (c - 'a' + 10);
+    } else {
+      return std::nullopt;
+    }
+  }
+  return value;
+}
+
+std::optional<int> ParseWallKitPaletteRow(std::string_view file_name) {
+  std::string lower(file_name);
+  std::transform(lower.begin(), lower.end(), lower.begin(), Lower);
+  size_t pos = 0;
+  while ((pos = lower.find("row", pos)) != std::string::npos) {
+    const size_t digit = pos + 3;
+    if (digit < lower.size() && IsDigit(lower[digit]) &&
+        (digit + 1 >= lower.size() || !IsDigit(lower[digit + 1]))) {
+      const int row = lower[digit] - '0';
+      if (row <= 7) {
+        return row;
+      }
+    }
+    pos = digit;
+  }
+  return std::nullopt;
+}
+
+std::vector<uint8_t> WallKitPixelsToRoomSheet(std::span<const uint8_t> pixels) {
+  std::vector<uint8_t> sheet(kWallKitRoomSheetBytes, 0);
+  const size_t n = std::min(pixels.size(), sheet.size());
+  for (size_t i = 0; i < n; ++i) {
+    sheet[i] = pixels[i] & 0x07;
+  }
+  return sheet;
+}
+
+std::map<uint8_t, uint16_t> WallKitPaletteRowPatchesToCgram(
+    std::span<const WallKitPaletteRowPatch> patches) {
+  std::map<uint8_t, uint16_t> out;
+  for (const auto& patch : patches) {
+    if (patch.row < 2 || patch.row > 7) {
+      continue;
+    }
+    const int half = patch.half_offset >= 8 ? 8 : 0;
+    for (int c = 1; c < 8; ++c) {
+      out[static_cast<uint8_t>(patch.row * 16 + half + c)] =
+          patch.colors[c] & 0x7FFF;
+    }
+  }
+  return out;
+}
+
+WallKitRoomPreview BuildWallKitRoomPreview(
+    std::span<const WallKitPageSheet> pages,
+    std::span<const uint8_t> room_blocks,
+    const std::function<int(int)>& palette_half_for_slot,
+    const std::optional<std::array<uint16_t, 16>>& primary_variant,
+    std::string_view variant_name) {
+  WallKitRoomPreview preview;
+  for (const auto& page : pages) {
+    if (page.slot < 0 || page.slot > 7 ||
+        static_cast<size_t>(page.slot) >= room_blocks.size()) {
+      preview.notes.push_back(
+          "page without a Slot 0-7 label skipped (no target block)");
+      continue;
+    }
+    const uint16_t sheet_id = room_blocks[page.slot];
+    preview.sheet_overrides[sheet_id] = WallKitPixelsToRoomSheet(page.pixels);
+    if (page.remap_sheet.has_value() && *page.remap_sheet != sheet_id) {
+      preview.notes.push_back(absl::StrFormat(
+          "slot %d: kit page was drawn for sheet $%02X; this room has $%02X "
+          "there, so floor or other non-wall tiles in that sheet show kit art",
+          page.slot, *page.remap_sheet, sheet_id));
+    }
+
+    const bool use_variant = page.primary_palette && primary_variant.has_value();
+    if (!page.palette_row.has_value() || (!page.has_palette && !use_variant)) {
+      continue;
+    }
+    WallKitPaletteRowPatch patch;
+    patch.row = *page.palette_row;
+    patch.half_offset =
+        palette_half_for_slot ? palette_half_for_slot(page.slot) : 0;
+    const auto& words = use_variant ? *primary_variant : page.palette;
+    std::copy_n(words.begin(), patch.colors.size(), patch.colors.begin());
+    patch.source = use_variant ? std::string(variant_name) : page.palette_name;
+    const bool duplicate = std::any_of(
+        preview.patches.begin(), preview.patches.end(), [&](const auto& p) {
+          return p.row == patch.row && p.half_offset == patch.half_offset &&
+                 p.colors == patch.colors;
+        });
+    if (!duplicate) {
+      preview.patches.push_back(std::move(patch));
+    }
+  }
+  preview.palette_overrides = WallKitPaletteRowPatchesToCgram(preview.patches);
+  return preview;
+}
+
+bool WallKitIdMatchesProfile(std::string_view kit_id,
+                             const DungeonStyleManifest::ProfileInfo& profile) {
+  if (kit_id.empty()) {
+    return false;
+  }
+  if (!profile.kit.empty() &&
+      (kit_id == profile.kit ||
+       EndsWith(kit_id, std::string("_") + profile.kit))) {
+    return true;
+  }
+  return kit_id == profile.name;
+}
+
+WallKitUsage FindWallKitUsage(std::string_view kit_id,
+                              const DungeonStyleManifest& manifest) {
+  WallKitUsage usage;
+  // Exact kit/name matches win over suffix matches.
+  for (const auto& profile : manifest.profiles()) {
+    if (kit_id == profile.kit || kit_id == profile.name) {
+      usage.profile = profile;
+      break;
+    }
+  }
+  if (!usage.profile.has_value()) {
+    for (const auto& profile : manifest.profiles()) {
+      if (WallKitIdMatchesProfile(kit_id, profile)) {
+        usage.profile = profile;
+        break;
+      }
+    }
+  }
+  if (!usage.profile.has_value()) {
+    return usage;
+  }
+  for (const auto& entry : manifest.entries()) {
+    const bool same_profile =
+        entry.profile_name == usage.profile->name ||
+        (entry.profile_name.empty() && entry.profile_id != 0 &&
+         entry.profile_id == usage.profile->id);
+    if (!same_profile) {
+      continue;
+    }
+    usage.groups.push_back(entry.name);
+    usage.rooms.insert(usage.rooms.end(), entry.rooms.begin(),
+                       entry.rooms.end());
+  }
+  std::sort(usage.rooms.begin(), usage.rooms.end());
+  usage.rooms.erase(std::unique(usage.rooms.begin(), usage.rooms.end()),
+                    usage.rooms.end());
+  return usage;
+}
+
+std::string FormatWallKitUsage(const WallKitUsage& usage, size_t max_rooms) {
+  if (!usage.used()) {
+    return "not used by any room";
+  }
+  std::vector<std::string> rooms;
+  for (size_t i = 0; i < usage.rooms.size() && i < max_rooms; ++i) {
+    rooms.push_back(absl::StrFormat("$%03X", usage.rooms[i]));
+  }
+  std::string text = "rooms " + absl::StrJoin(rooms, " ");
+  if (usage.rooms.size() > max_rooms) {
+    absl::StrAppendFormat(&text, " (+%zu)", usage.rooms.size() - max_rooms);
+  }
+  if (!usage.groups.empty()) {
+    text += " · groups " + absl::StrJoin(usage.groups, ", ");
+  }
+  return text;
+}
+
+std::vector<int> FindTilePatternChangedObjects(
+    Rom* rom, const DungeonTilePatterns& patterns,
+    std::span<const int> object_ids) {
+  std::vector<int> changed;
+  if (rom == nullptr || patterns.words.empty()) {
+    return changed;
+  }
+  std::vector<int> ids(object_ids.begin(), object_ids.end());
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  ObjectParser plain(rom);
+  ObjectParser overlaid(rom, &patterns);
+  for (const int id : ids) {
+    auto base = plain.ParseObject(static_cast<int16_t>(id));
+    auto with = overlaid.ParseObject(static_cast<int16_t>(id));
+    if (!base.ok() || !with.ok()) {
+      continue;
+    }
+    if (*base != *with) {
+      changed.push_back(id);
+    }
+  }
+  return changed;
+}
+
+}  // namespace yaze::zelda3

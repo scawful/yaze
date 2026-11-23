@@ -17,11 +17,14 @@
 #include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/service/resources/command_context.h"
 #include "core/canvas_annotation.h"
+#include "core/custom_gfx_manifest.h"
+#include "core/custom_gfx_wall_kit.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/gfx_sheet_source.h"
 #include "nlohmann/json.hpp"
 #include "rom/rom.h"
 #include "util/macro.h"
+#include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/entrance_layout.h"
 #include "zelda3/dungeon/room_default_entrance.h"
@@ -242,6 +245,20 @@ absl::Status DungeonRenderCommandHandler::ValidateArgs(
     return absl::InvalidArgumentError(
         "--ignore-legacy-tile-patterns does not take a value");
   }
+  if (parser.GetString("try-wall-kit").has_value() ||
+      parser.HasFlag("try-wall-kit")) {
+    const auto kit = parser.GetString("try-wall-kit");
+    if (!kit.has_value() || !core::IsSafeCustomGfxAssetId(*kit)) {
+      return absl::InvalidArgumentError(
+          "--try-wall-kit requires a custom graphics asset id");
+    }
+    if (parser.GetString("compiled-build-receipt").has_value() ||
+        parser.HasFlag("compiled-build-receipt")) {
+      return absl::InvalidArgumentError(
+          "--try-wall-kit previews project art; it cannot be combined with "
+          "--compiled-build-receipt");
+    }
+  }
   RETURN_IF_ERROR(ParseOptionalEntranceId(parser).status());
   RETURN_IF_ERROR(ParseOptionalEntranceId(parser, "graphics-entrance").status());
   RETURN_IF_ERROR(ParseOptionalAnimatedSheet(parser).status());
@@ -447,6 +464,39 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
         annotation_document, room_id, &annotations_drawn);
   }
 
+  // Render-only kit try-on, the same mapping as the dungeon editor gallery.
+  std::optional<core::WallKitPreviewSource> try_kit;
+  if (const auto kit_id = parser.GetString("try-wall-kit");
+      kit_id.has_value()) {
+    if (project_ == nullptr) {
+      return absl::FailedPreconditionError(
+          "--try-wall-kit requires --project-context");
+    }
+    ASSIGN_OR_RETURN(auto gfx_manifest, core::CustomGfxManifest::Load(*project_));
+    const core::CustomGfxAsset* asset = nullptr;
+    for (const auto& candidate : gfx_manifest.assets) {
+      if (candidate.id == *kit_id) {
+        asset = &candidate;
+        break;
+      }
+    }
+    if (asset == nullptr) {
+      return absl::NotFoundError(absl::StrFormat(
+          "No custom graphics asset '%s' in the project manifest", *kit_id));
+    }
+    ASSIGN_OR_RETURN(try_kit,
+                     core::LoadWallKitPreviewSource(gfx_manifest, *asset));
+    req.wall_kit_pages = try_kit->pages;
+    if (try_kit->words_file.has_value()) {
+      ASSIGN_OR_RETURN(
+          auto words,
+          zelda3::DungeonWallWordsFile::LoadFromFile(*try_kit->words_file));
+      if (words.loaded()) {
+        req.wall_kit_class_words = words.classes();
+      }
+    }
+  }
+
   auto result_or = render_service.RenderDungeonRoom(req);
   if (!result_or.ok())
     return result_or.status();
@@ -518,6 +568,26 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
           zelda3::WaterCellClassName(static_cast<zelda3::WaterCellClass>(cls)),
           result.water_cells[cls]);
     }
+    formatter.EndObject();
+  }
+  if (try_kit.has_value()) {
+    formatter.BeginObject("try_wall_kit");
+    formatter.AddField("asset_id", try_kit->asset_id);
+    formatter.AddField("pages", static_cast<int>(try_kit->pages.size()));
+    formatter.AddField("words_applied", !req.wall_kit_class_words.empty());
+    formatter.AddField(
+        "words_file", try_kit->words_file.has_value()
+                          ? try_kit->words_file->filename().string()
+                          : std::string("none; room keeps its own words"));
+    formatter.BeginArray("notes");
+    for (const auto& note : result.wall_kit_notes) {
+      formatter.AddArrayItem(note);
+    }
+    for (const auto& warning : try_kit->warnings) {
+      formatter.AddArrayItem(warning);
+    }
+    formatter.EndArray();
+    formatter.AddField("rom_file_written", false);
     formatter.EndObject();
   }
   if (req.entrance_id.has_value()) {

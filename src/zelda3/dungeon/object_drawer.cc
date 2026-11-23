@@ -385,7 +385,7 @@ absl::Status ObjectDrawer::DrawObject(
   if (!patterns.ok())
     return patterns.status();
   std::vector<gfx::TileInfo> source_tiles;
-  if (*patterns) {
+  if (*patterns && !ignore_tile_patterns_) {
     ObjectParser parser(rom_, patterns->get());
     auto parsed = parser.ParseObject(object.id_);
     if (!parsed.ok())

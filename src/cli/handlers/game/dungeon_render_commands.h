@@ -18,6 +18,7 @@ namespace handlers {
 //           [--animated-sheet=<hex>] [--animated-frame=<0|1|2>]
 //           [--project-context=<project.yaze>]
 //           [--ignore-legacy-tile-patterns]
+//           [--try-wall-kit=<asset id>]
 //           [--compiled-build-receipt=<build.json>]
 //           [--object-plan=<plan.json>] [--manifest=<manifest.json>]
 //           [--room-state=<name>] [--room-states=<manifest.json>]
@@ -64,6 +65,7 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
            "[--animated-sheet=<hex>] [--animated-frame=<0|1|2>] "
            "[--project-context=<project.yaze>] "
            "[--ignore-legacy-tile-patterns] "
+           "[--try-wall-kit=<asset id>] "
            "[--compiled-build-receipt=<build.json>] "
            "[--object-plan=<plan.json>] [--manifest=<manifest.json>] "
            "[--room-state=<name>] [--room-states=<manifest.json>] "
@@ -122,6 +124,11 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
         {"ignore-legacy-tile-patterns",
          "Suppress project dungeon_tile_patterns during rendering so WallSel "
          "wall profiles/kits do not fall back to legacy house wall patterns",
+         ""},
+        {"try-wall-kit",
+         "Preview a project wall kit (custom graphics asset id) on the room: "
+         "its pages, palettes and words file replace the room's wall art in "
+         "RAM only; needs --project-context",
          ""},
         {"compiled-build-receipt",
          "Oracle build receipt (oos168x.build.json) proving --rom is the "

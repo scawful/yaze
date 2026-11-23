@@ -4,6 +4,7 @@
 #include <array>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,7 +18,9 @@
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gui/core/icons.h"
 #include "core/custom_gfx_manifest.h"
+#include "core/custom_gfx_wall_kit.h"
 #include "core/project.h"
+#include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 
@@ -25,6 +28,7 @@ namespace yaze {
 class Rom;
 namespace editor {
 
+class CustomGfxPreviewCache;
 class DungeonCanvasViewer;
 struct DungeonWallKitStudioPanelTestPeer;
 
@@ -50,7 +54,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
   friend struct DungeonWallKitStudioPanelTestPeer;
 
  public:
-  DungeonWallKitStudioPanel() = default;
+  DungeonWallKitStudioPanel();
+  ~DungeonWallKitStudioPanel() override;
 
   std::string GetId() const override { return "dungeon.wall_kit_studio"; }
   std::string GetDisplayName() const override {
@@ -63,6 +68,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
   float GetPreferredWidth() const override { return 430.0f; }
 
   void Draw(bool* p_open) override;
+  // Ends any kit try-on so a closed panel leaves no preview on the room.
+  void OnClose() override;
 
   void SetRom(Rom* rom) {
     if (rom_ != rom) {
@@ -135,6 +142,22 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void DrawRoomTilePickerPopup(zelda3::Room& room, uint16_t class_id,
                                size_t word_index);
 
+  // Kit gallery (Stage Kit tab): cards with thumbnails, usage and try-on.
+  struct KitGalleryEntry {
+    std::optional<core::WallKitPreviewSource> source;
+    std::string load_error;
+  };
+  KitGalleryEntry& GalleryEntry(size_t asset_index);
+  void ClearKitGallery();
+  void DrawKitGallery(zelda3::Room& room);
+  void DrawKitCard(zelda3::Room& room, size_t asset_index, float width);
+  void DrawKitTryOnBanner(zelda3::Room& room);
+  void DrawOverlayBadge(zelda3::Room& room);
+  void StartKitTryOn(zelda3::Room& room, size_t asset_index);
+  void ApplyKitTryOn(zelda3::Room& room);
+  void StopKitTryOn(zelda3::Room& room);
+  void RefreshOverlayInfo(const zelda3::Room& room);
+
   Rom* rom_ = nullptr;
   project::YazeProject* project_ = nullptr;
   DungeonRoomStore* rooms_ = nullptr;
@@ -178,6 +201,27 @@ class DungeonWallKitStudioPanel : public WindowContent {
   bool stage_assign_current_room_ = false;
   std::string stage_status_;
   bool stage_status_is_error_ = false;
+
+  // Kit gallery and try-on preview. The try-on only sets render-time
+  // overrides on the Room; it never writes the ROM or marks the room dirty.
+  std::map<size_t, KitGalleryEntry> kit_gallery_;
+  std::unique_ptr<CustomGfxPreviewCache> kit_thumb_cache_;
+  std::optional<size_t> try_on_asset_;
+  int try_on_room_id_ = -1;
+  int try_on_variant_ = -1;  // -1 = kit's own palettes
+  bool try_on_words_applied_ = false;
+  std::vector<std::string> try_on_notes_;
+  zelda3::Room::WallKitPreviewMode try_on_prior_mode_ =
+      zelda3::Room::WallKitPreviewMode::kAuto;
+  uint8_t try_on_prior_forced_id_ = 0;
+
+  // Project dungeon_tile_patterns overlay badge for the open room.
+  int overlay_room_id_ = -1;
+  size_t overlay_object_count_ = 0;
+  const void* overlay_source_ = nullptr;
+  std::string overlay_file_name_;
+  std::string overlay_error_;
+  std::vector<int> overlay_changed_objects_;
 
   // Shared async CLI runner for profile rebuild & kit staging scripts.
   BackgroundCommandTask cli_task_;
