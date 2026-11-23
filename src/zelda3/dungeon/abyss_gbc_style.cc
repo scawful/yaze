@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <fstream>
 #include <iterator>
 #include <span>
@@ -15,6 +16,7 @@
 #include "absl/strings/str_join.h"
 #include "app/gfx/types/snes_tile.h"
 #include "app/gfx/util/compression.h"
+#include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 
 namespace yaze::zelda3::abyss_gbc {
@@ -270,19 +272,25 @@ absl::StatusOr<int> ParseRoomId(std::string_view text) {
   }
   if (!text.empty() && text[0] == '#') {
     text.remove_prefix(1);
-    if (text.empty() || !std::all_of(text.begin(), text.end(), [](char c) {
-          return std::isdigit(static_cast<unsigned char>(c)) != 0;
-        })) {
+    int value = 0;
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || value < 0 ||
+        value >= kRoomCount) {
       return absl::InvalidArgumentError("Invalid decimal room id");
     }
-    return std::stoi(std::string(text));
+    return value;
   }
   if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
     text.remove_prefix(2);
   } else if (!text.empty() && text[0] == '$') {
     text.remove_prefix(1);
   }
-  return HexValue(text);
+  auto value = HexValue(text);
+  if (value.ok() && *value >= kRoomCount)
+    return absl::InvalidArgumentError(
+        "Room id outside the expanded dungeon table");
+  return value;
 }
 
 absl::StatusOr<StyleConfig> StyleConfig::Parse(std::string_view text) {
@@ -552,6 +560,10 @@ absl::StatusOr<bool> SetRoomStyleInFile(const std::filesystem::path& path,
                                         int room_id,
                                         std::string_view style_name,
                                         bool voter) {
+  auto lock = core::AcquireSourceArtifactPublicationLock(
+      {path}, {"Abyss GBC style", "styles.json"});
+  if (!lock.ok())
+    return lock.status();
   auto text = ReadText(path);
   if (!text.ok()) {
     return text.status();
@@ -565,31 +577,11 @@ absl::StatusOr<bool> SetRoomStyleInFile(const std::filesystem::path& path,
   if (!changed) {
     return false;
   }
-  std::filesystem::path temp = path;
-  temp += ".yaze-tmp";
-  {
-    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      return absl::PermissionDeniedError(
-          absl::StrFormat("Cannot write %s", temp.string()));
-    }
-    out << *updated;
-    out.flush();
-    if (!out) {
-      std::error_code ignored;
-      std::filesystem::remove(temp, ignored);
-      return absl::DataLossError(
-          absl::StrFormat("Short write to %s", temp.string()));
-    }
-  }
-  std::error_code ec;
-  std::filesystem::rename(temp, path, ec);
-  if (ec) {
-    std::error_code ignored;
-    std::filesystem::remove(temp, ignored);
-    return absl::InternalError(
-        absl::StrFormat("Cannot replace %s: %s", path.string(), ec.message()));
-  }
+  auto status =
+      core::PublishSourceArtifacts(**lock, {{path, *text, *updated}},
+                                   core::ComputeSourceArtifactSha256(*text));
+  if (!status.ok())
+    return status;
   return true;
 }
 

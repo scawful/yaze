@@ -186,8 +186,18 @@ TEST(AbyssGbcSetRoomStyleTest, RefusesUnknownStyleAndLastVoter) {
   auto last = SetRoomStyleInText(kStyles, 0x104, "", false);
   EXPECT_EQ(last.status().code(), absl::StatusCode::kFailedPrecondition);
 
-  auto range = SetRoomStyleInText(kStyles, 0x128, "house", false);
+  auto range = SetRoomStyleInText(kStyles, 0x140, "house", false);
   EXPECT_EQ(range.status().code(), absl::StatusCode::kInvalidArgument);
+}
+
+TEST(AbyssGbcSetRoomStyleTest, LastExpandedRoomRoundTrips) {
+  auto text = SetRoomStyleInText(kStyles, 0x13f, "house", false);
+  ASSERT_TRUE(text.ok()) << text.status();
+  auto parsed = StyleConfig::Parse(*text);
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  ASSERT_NE(parsed->StyleForRoom(0x13f).style, nullptr);
+  EXPECT_EQ(parsed->StyleForRoom(0x13f).style->name, "house");
+  EXPECT_FALSE(ParseRoomId("#9999999999999999999999999").ok());
 }
 
 TEST(AbyssGbcSetRoomStyleTest, FileEditWritesOnlyOnChange) {

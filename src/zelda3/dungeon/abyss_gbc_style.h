@@ -10,6 +10,7 @@
 
 #include "absl/status/statusor.h"
 #include "app/gfx/types/snes_palette.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 
 namespace yaze::zelda3::abyss_gbc {
 
@@ -27,7 +28,7 @@ namespace yaze::zelda3::abyss_gbc {
 inline constexpr char kDataDirRelative[] = "Dungeons/Data/abyss_gbc";
 inline constexpr char kStylesFileName[] = "styles.json";
 inline constexpr char kCoverageFileName[] = "coverage.json";
-inline constexpr int kRoomCount = 0x128;
+inline constexpr int kRoomCount = kMaxExpandedDungeonRooms;
 // Rows 2-7 of a dungeon palette, 15 colors each (the generator's PAL_DATA
 // patch writes exactly this many words).
 inline constexpr int kPaletteWordCount = 90;
