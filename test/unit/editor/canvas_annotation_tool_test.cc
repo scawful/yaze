@@ -407,6 +407,42 @@ TEST_F(AnnotationToolFrameTest, MapEllipseOpensTheNoteBoxAndSavesMapPixels) {
   EXPECT_EQ(reloaded->annotations, store_->document().annotations);
 }
 
+TEST_F(AnnotationToolFrameTest,
+       CompactControlsUseZeroHeightWhenInactiveAndCountOpenNotes) {
+  const core::AnnotationTarget map{core::AnnotationTargetKind::kMap, 0x2A};
+  const auto draw_compact_only = [&]() -> float {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos({0, 0});
+    ImGui::SetNextWindowSize({600, 400});
+    ImGui::Begin("CompactAnnotHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    tool_.SyncStore(store_.get(), map, core::kAnnotationMapPixels,
+                    core::kAnnotationMapPixels);
+    const float y_before = ImGui::GetCursorScreenPos().y;
+    tool_.DrawControls(/*interactive=*/true, /*include_toggles=*/false);
+    const float y_after = ImGui::GetCursorScreenPos().y;
+    ImGui::End();
+    ImGui::Render();
+    return y_after - y_before;
+  };
+
+  EXPECT_FLOAT_EQ(draw_compact_only(), 0.0f);
+  EXPECT_TRUE(tool_.has_store());
+  EXPECT_EQ(tool_.OpenAnnotationCount(), 0);
+
+  tool_.set_active(true);
+  EXPECT_GT(draw_compact_only(), ImGui::GetFrameHeight());
+
+  tool_.controller().set_tool(AnnotationTool::kRect);
+  DragMouse(map, core::kAnnotationMapPixels, {150, 150}, {240, 220});
+  ASSERT_TRUE(tool_.controller().has_pending());
+  tool_.SetNoteDraft("open check", core::AnnotationPriority::kNote);
+  ASSERT_TRUE(tool_.SaveNote().ok());
+  EXPECT_EQ(tool_.OpenAnnotationCount(), 1);
+
+  tool_.Stop();
+  EXPECT_FLOAT_EQ(draw_compact_only(), 0.0f);
+}
+
 TEST_F(AnnotationToolFrameTest, SheetMarksScaleWithZoom) {
   // A 128x128 sheet shown at 4x: 512 screen pixels wide.
   const core::AnnotationTarget sheet{core::AnnotationTargetKind::kSheet, 0x73};

@@ -12,6 +12,7 @@
 // C++ standard library headers
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -233,6 +234,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   // as the full Map Properties panel.
   if (!lyra_preview && editor_->rom_ != nullptr && editor_->rom_->is_loaded() &&
       editor_->overworld_.is_loaded() && editor_->toolbar_) {
+    SyncAnnotationTarget();
     editor_->toolbar_->shortcuts = editor_->dependencies_.shortcut_manager;
     editor_->toolbar_->Draw(
         editor_->current_world_, editor_->current_map_,
@@ -1681,8 +1683,9 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
   gfx::Bitmap* atlas_ptr =
       ResolveTile16SelectorAtlas(&atlas_ready, &using_scope_preview);
   if (using_scope_preview) {
-    ImGui::TextDisabled(tr("Graphics: %02X %s"), tile16_scope_area_,
-                        zelda3::GetOverworldMapLabel(tile16_scope_area_).c_str());
+    ImGui::TextDisabled(
+        tr("Graphics: %02X %s"), tile16_scope_area_,
+        zelda3::GetOverworldMapLabel(tile16_scope_area_).c_str());
     ImGui::SameLine();
     if (ImGui::SmallButton(tr("Current map##ResetTile16ScopeGfx"))) {
       tile16_scope_ = Tile16UsageScope::kCurrentArea;
@@ -2127,7 +2130,8 @@ gfx::Bitmap* OverworldCanvasRenderer::ResolveTile16SelectorAtlas(
   // Red Rock Desert $36 while editing Dark World), render the grid with that
   // area's own graphics sheets and palette so per-world/area custom tiles
   // (like OOSG $F9) display accurately instead of blank/wrong tiles.
-  if (tile16_scope_ == Tile16UsageScope::kArea && editor_->overworld_.is_loaded()) {
+  if (tile16_scope_ == Tile16UsageScope::kArea &&
+      editor_->overworld_.is_loaded()) {
     const int target_map_id = tile16_scope_area_;
     if (editor_->IsProjectTerrainMap(target_map_id)) {
       gfx::Bitmap& lyra_atlas = editor_->lyra_canvas_.MapAtlas(target_map_id);
@@ -2189,9 +2193,9 @@ gfx::Bitmap* OverworldCanvasRenderer::ResolveTile16SelectorAtlas(
   }
 
   const bool project_terrain = editor_->IsProjectTerrainMap(current_map_id);
-  gfx::Bitmap& atlas =
-      project_terrain ? editor_->lyra_canvas_.MapAtlas(current_map_id)
-                      : editor_->tile16_blockset_.atlas;
+  gfx::Bitmap& atlas = project_terrain
+                           ? editor_->lyra_canvas_.MapAtlas(current_map_id)
+                           : editor_->tile16_blockset_.atlas;
   if (out_ready) {
     *out_ready =
         atlas.is_active() && (project_terrain || editor_->map_blockset_loaded_);
@@ -2566,23 +2570,25 @@ absl::Status OverworldCanvasRenderer::DrawAreaGraphics() {
     }
   }
 
-  if (!project_graphics) {
-    DrawAreaGraphicsControls(editor_);
-    ImGui::Separator();
-  }
+  auto draw_tile8_tab = [this, project_graphics, graphics_map]() {
+    gfx::Bitmap* sheet = nullptr;
+    if (project_graphics) {
+      sheet = editor_->lyra_canvas_.MapGraphics(editor_->current_map_);
+    } else if (editor_->current_graphics_set_.contains(graphics_map)) {
+      sheet = editor_->current_graphics_set_[graphics_map].get();
+    }
+    if (sheet == nullptr) {
+      ImGui::TextDisabled("%s", tr("Area graphics are not loaded"));
+      return;
+    }
+    DrawAreaGraphicsSheet(*sheet, 0.0f);
+  };
 
-  DrawSheetScaleControl("##AreaGraphicsScale", &area_graphics_scale_mode_);
-  gfx::Bitmap* sheet = nullptr;
-  if (project_graphics) {
-    sheet = editor_->lyra_canvas_.MapGraphics(editor_->current_map_);
-  } else if (editor_->current_graphics_set_.contains(graphics_map)) {
-    sheet = editor_->current_graphics_set_[graphics_map].get();
+  if (!project_graphics) {
+    DrawAreaGraphicsControls(editor_, draw_tile8_tab);
+  } else {
+    draw_tile8_tab();
   }
-  if (sheet == nullptr) {
-    ImGui::TextDisabled("%s", tr("Area graphics are not loaded"));
-    return absl::OkStatus();
-  }
-  DrawAreaGraphicsSheet(*sheet, 0.0f);
   return absl::OkStatus();
 }
 
@@ -2682,8 +2688,35 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
           2.0f * config.draw_offset.x);
   selector->SetDisplayScale(layout.display_scale);
 
-  ImGui::Text("Tile8 $%03X; type: %s", selected,
+  DrawSheetScaleControl("##AreaGraphicsScale", &area_graphics_scale_mode_);
+  ImGui::SameLine();
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text("Tile8 $%03X (%s)", selected,
               Tile8CollisionLabel(selected, area_tile8_types_).c_str());
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_BRUSH "##AreaGfxUseBrush")) {
+    editor_->status_.Update(editor_->tile16_editor_.SelectTile8(selected));
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Use as Tile16 Brush"));
+  }
+  ImGui::SameLine();
+  {
+    gui::DisabledScope edit_disabled(!tile8_source.available);
+    if (ImGui::SmallButton(ICON_MD_EDIT "##AreaGfxEditSheet")) {
+      editor_->status_.Update(editor_->OpenTile8InGraphicsEditor(selected));
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      if (tile8_source.available) {
+        ImGui::SetTooltip(
+            tr("Edit Sheet $%02X in Graphics Editor with this map's live "
+               "palette and preview"),
+            tile8_source.sheet_id);
+      } else {
+        ImGui::SetTooltip("%s", tr("No graphics sheet for this Tile8"));
+      }
+    }
+  }
   ImGui::SameLine();
   if (gui::ToggleButton(ICON_MD_INFO_OUTLINE "##AreaGfxHoverTooltips",
                         show_tile_hover_tooltips_)) {
@@ -2695,19 +2728,39 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
                   ? tr("Tile hover preview tooltips: ON (click to disable)")
                   : tr("Tile hover preview tooltips: OFF (hold Alt to peek)"));
   }
-  if (tile8_source.available) {
-    ImGui::SameLine();
-    const std::string edit_label =
-        absl::StrFormat("%s Sheet $%02X##AreaGfxEditSheet", ICON_MD_EDIT,
-                        tile8_source.sheet_id);
-    if (ImGui::SmallButton(edit_label.c_str())) {
-      editor_->status_.Update(editor_->OpenTile8InGraphicsEditor(selected));
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          tr("Edit Sheet $%02X in Graphics Editor with this map's live "
-             "palette and preview"),
-          tile8_source.sheet_id);
+
+  if (!editor_->IsProjectTerrainMap(editor_->current_map_)) {
+    if (const auto* map =
+            editor_->overworld_.overworld_map(editor_->current_map_)) {
+      const int active_slot = std::clamp(selected / 64, 0, 7);
+      const auto& style = ImGui::GetStyle();
+      const float max_x =
+          ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+      for (int s = 0; s < 8; ++s) {
+        gui::IdScope slot_jump_id(s);
+        const uint16_t slot_sheet = map->static_graphics(s);
+        const std::string btn_label =
+            absl::StrFormat("S%d:$%02X", s, slot_sheet);
+        const float btn_w = ImGui::CalcTextSize(btn_label.c_str()).x +
+                            style.FramePadding.x * 2.0f;
+        if (s > 0 &&
+            ImGui::GetItemRectMax().x + style.ItemSpacing.x + btn_w <= max_x) {
+          ImGui::SameLine(0, 2);
+        }
+        std::optional<gui::StyleColorGuard> active_guard;
+        if (s == active_slot) {
+          active_guard.emplace(ImGuiCol_Button, gui::GetAccentColor());
+        }
+        if (ImGui::SmallButton(btn_label.c_str())) {
+          selector->SetSelectedTile(s * 64);
+          selector->ScrollToTile(s * 64);
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              tr("Jump to Slot %d (Sheet $%02X, Tile8 $%03X-$%03X)"), s,
+              slot_sheet, s * 64, s * 64 + 63);
+        }
+      }
     }
   }
 

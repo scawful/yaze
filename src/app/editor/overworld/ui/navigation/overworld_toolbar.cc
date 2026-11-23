@@ -266,6 +266,11 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
          are_fly_locations_visible, on_toggle_fly_locations);
   toggle(ICON_MD_VISIBILITY, "Overlay preview\nDraw this map's overlay",
          nullptr, is_overlay_preview_enabled, on_toggle_overlay_preview);
+  if (on_toggle_annotation_notes) {
+    toggle(ICON_MD_COMMENT,
+           "Annotation notes\nShow or hide map review marks and notes", nullptr,
+           are_annotation_notes_visible, on_toggle_annotation_notes);
+  }
   if (in_menu) {
     ImGui::Separator();
   }
@@ -477,12 +482,17 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   };
   // Match the actual buttons and gaps below. Shorten secondary labels before
   // moving tools into overflow; input fields do not imply a narrow toolbar.
-  const float drawing_width =
-      button_width(ICON_MD_MOUSE) + button_width(ICON_MD_DRAW) +
-      button_width(ICON_MD_FORMAT_COLOR_FILL) +
-      button_width(ICON_MD_GRASS " Insert Item") + 3.0f * 2.0f;
+  const auto drawing_width = [&](bool compact_labels) {
+    return button_width(ICON_MD_MOUSE) + button_width(ICON_MD_DRAW) +
+           button_width(ICON_MD_FORMAT_COLOR_FILL) +
+           button_width(compact_labels ? ICON_MD_GRASS
+                                       : ICON_MD_GRASS " Insert Item") +
+           (on_toggle_annotate ? button_width(ICON_MD_EDIT_NOTE) + 2.0f
+                               : 0.0f) +
+           3.0f * 2.0f;
+  };
   const auto tools_width = [&](bool compact_labels) {
-    return 3.0f * 13.0f + drawing_width +
+    return 3.0f * 13.0f + drawing_width(compact_labels) +
            button_width(compact_labels ? ICON_MD_PLACE : entity_label) +
            button_width(compact_labels ? ICON_MD_VISIBILITY : "View") + 2.0f +
            button_width(compact_labels ? ICON_MD_WINDOW : "Windows");
@@ -565,12 +575,28 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   {
     gui::DisabledScope insert_disabled(project_terrain);
     ImGui::SameLine(0, 2);
-    if (ToolButton(ICON_MD_GRASS " Insert Item",
+    if (ToolButton(compact ? ICON_MD_GRASS : ICON_MD_GRASS " Insert Item",
                    "Pick an item from the list, then click the map to place it",
                    false, "Insert Item")) {
       if (on_insert_item) {
         on_insert_item();
       }
+    }
+  }
+  if (on_toggle_annotate) {
+    const int open_notes =
+        get_open_annotation_count ? get_open_annotation_count() : 0;
+    const std::string annotate_tip =
+        open_notes > 0
+            ? absl::StrFormat(
+                  "Annotate (%d open)\nDraw review marks and notes on the map",
+                  open_notes)
+            : std::string("Annotate\nDraw review marks and notes on the map");
+    gui::DisabledScope annotate_disabled(can_annotate && !can_annotate());
+    ImGui::SameLine(0, 2);
+    if (ToolButton(ICON_MD_EDIT_NOTE, annotate_tip.c_str(),
+                   is_annotating && is_annotating(), "Annotate")) {
+      on_toggle_annotate();
     }
   }
   {

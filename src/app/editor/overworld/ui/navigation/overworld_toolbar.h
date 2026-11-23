@@ -61,6 +61,12 @@ class OverworldToolbar {
   std::function<void(EntityEditMode)> on_set_entity_mode;
   std::function<void()> on_insert_item;
   std::function<void()> on_open_map_properties;
+  std::function<bool()> can_annotate;
+  std::function<bool()> is_annotating;
+  std::function<void()> on_toggle_annotate;
+  std::function<int()> get_open_annotation_count;
+  std::function<bool()> are_annotation_notes_visible;
+  std::function<void()> on_toggle_annotation_notes;
 
   // View
   std::function<void()> on_toggle_overlay_preview;

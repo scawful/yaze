@@ -51,8 +51,10 @@ class AnnotationCanvasTool {
                  const core::AnnotationTarget& target, double extent_w,
                  double extent_h);
 
-  // The Annotate and Notes toggles, and while annotating the tool row.
-  void DrawControls(bool interactive);
+  // The Annotate and Notes toggles (when `include_toggles` is true), and while
+  // annotating the tool row. When `include_toggles` is false and inactive, draws
+  // only load errors (using 0 vertical space when healthy and inactive).
+  void DrawControls(bool interactive, bool include_toggles = true);
   // Draws the layer and, while annotating, handles the pointer and keys.
   // Returns true while the tool owns canvas input, so the caller skips its
   // own editing for the frame.
@@ -68,6 +70,8 @@ class AnnotationCanvasTool {
 
   bool active() const { return active_; }
   void set_active(bool active);
+  bool has_store() const { return controller_.store() != nullptr; }
+  int OpenAnnotationCount() const;
   // Leaves the tool. Marks stay visible.
   void Stop() { set_active(false); }
   bool layer_visible() const { return layer_visible_; }

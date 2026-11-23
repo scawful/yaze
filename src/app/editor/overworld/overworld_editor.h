@@ -818,7 +818,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   friend class NativePropertySaveTestPeer;
   friend class OverworldEditorStateTestPeer;
   friend class ShapePresetsTestPeer;
-  friend void DrawAreaGraphicsControls(OverworldEditor* editor);
+  friend void DrawAreaGraphicsControls(
+      OverworldEditor* editor, const std::function<void()>& draw_tile8_tab);
   void DrawProjectGraphicsSource();
   void DrawProjectGraphicsImport();
   std::string ProjectGraphicsPath() const;

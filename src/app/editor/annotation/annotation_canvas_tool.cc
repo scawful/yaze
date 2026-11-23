@@ -5,9 +5,11 @@
 #include <utility>
 #include <vector>
 
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/annotation/annotation_store_registry.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/project.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
@@ -199,6 +201,21 @@ bool AnnotationCanvasTool::CanRedo() const {
   return controller_.store() != nullptr && controller_.store()->CanRedo();
 }
 
+int AnnotationCanvasTool::OpenAnnotationCount() const {
+  const core::CanvasAnnotationStore* store = controller_.store();
+  if (store == nullptr) {
+    return 0;
+  }
+  int open = 0;
+  for (const core::CanvasAnnotation* annotation :
+       store->ForTarget(controller_.target())) {
+    if (annotation->status != core::AnnotationStatus::kClosed) {
+      ++open;
+    }
+  }
+  return open;
+}
+
 void AnnotationCanvasTool::Report(const absl::Status& status,
                                   const char* ok_message) {
   feedback_is_error_ = !status.ok();
@@ -314,56 +331,65 @@ absl::Status AnnotationCanvasTool::DeleteSelected() {
   return status;
 }
 
-void AnnotationCanvasTool::DrawControls(bool interactive) {
-  gui::AutoWidgetScope scope("Annotations");
-  ImGui::PushID(this);
+void AnnotationCanvasTool::DrawControls(bool interactive,
+                                        bool include_toggles) {
   core::CanvasAnnotationStore* store = controller_.store();
   const bool has_store = store != nullptr;
-
-  bool active = active_;
-  ImGui::BeginDisabled(!interactive || !has_store);
-  if (ImGui::Checkbox(tr("Annotate##annot"), &active))
-    set_active(active);
-  gui::AutoRegisterLastItem("checkbox", "Annotate",
-                            "Draw notes on this canvas");
-  ImGui::EndDisabled();
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip(
-        "%s",
-        has_store
-            ? tr("Circle an area and write a note for agents. Marks are "
-                 "saved in annotations.json next to the project file, never "
-                 "in the ROM.")
-            : tr("Open a project to keep annotations. They are saved next to "
-                 "the project file."));
-  }
-
-  ImGui::SameLine();
-  ImGui::BeginDisabled(!has_store);
-  ImGui::Checkbox(tr("Notes##annot_layer"), &layer_visible_);
-  gui::AutoRegisterLastItem("checkbox", "Notes", "Show annotation marks");
-  ImGui::EndDisabled();
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", tr("Show or hide annotation marks."));
-  }
-
-  if (has_store) {
-    int open = 0;
-    for (const core::CanvasAnnotation* annotation :
-         store->ForTarget(controller_.target())) {
-      if (annotation->status != core::AnnotationStatus::kClosed)
-        ++open;
-    }
-    if (open > 0) {
-      ImGui::SameLine();
-      ImGui::TextDisabled(tr("%d open"), open);
-    }
-    if (!store->load_status().ok()) {
+  if (!include_toggles && !active_) {
+    if (has_store && !store->load_status().ok()) {
       gui::ColoredTextF(
           gui::GetErrorColor(),
           tr("annotations.json could not be read and was left unchanged: %s"),
           std::string(store->load_status().message()).c_str());
     }
+    return;
+  }
+
+  gui::AutoWidgetScope scope("Annotations");
+  ImGui::PushID(this);
+
+  if (include_toggles) {
+    bool active = active_;
+    ImGui::BeginDisabled(!interactive || !has_store);
+    if (ImGui::Checkbox(tr("Annotate##annot"), &active))
+      set_active(active);
+    gui::AutoRegisterLastItem("checkbox", "Annotate",
+                              "Draw notes on this canvas");
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(
+          "%s",
+          has_store
+              ? tr("Circle an area and write a note for agents. Marks are "
+                   "saved in annotations.json next to the project file, never "
+                   "in the ROM.")
+              : tr("Open a project to keep annotations. They are saved next to "
+                   "the project file."));
+    }
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!has_store);
+    ImGui::Checkbox(tr("Notes##annot_layer"), &layer_visible_);
+    gui::AutoRegisterLastItem("checkbox", "Notes", "Show annotation marks");
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", tr("Show or hide annotation marks."));
+    }
+
+    if (has_store) {
+      const int open = OpenAnnotationCount();
+      if (open > 0) {
+        ImGui::SameLine();
+        ImGui::TextDisabled(tr("%d open"), open);
+      }
+    }
+  }
+
+  if (has_store && !store->load_status().ok()) {
+    gui::ColoredTextF(
+        gui::GetErrorColor(),
+        tr("annotations.json could not be read and was left unchanged: %s"),
+        std::string(store->load_status().message()).c_str());
   }
 
   if (!active_) {
@@ -424,6 +450,14 @@ void AnnotationCanvasTool::DrawControls(bool interactive) {
   if (ImGui::Checkbox(tr("Show closed##annot"), &show_closed))
     controller_.set_show_closed(show_closed);
   gui::AutoRegisterLastItem("checkbox", "Annotation Show Closed");
+  if (!include_toggles) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(
+            absl::StrCat(ICON_MD_CLOSE " ", tr("Done##annot_done")).c_str())) {
+      set_active(false);
+    }
+    gui::AutoRegisterLastItem("button", "Annotation Done");
+  }
 
   DrawSelectionControls();
   ImGui::EndDisabled();

@@ -357,6 +357,9 @@ void OverworldEditor::Initialize() {
     SwitchToWorld(world);
   };
   toolbar_->on_set_mode = [this](EditingMode mode) {
+    if (canvas_renderer_) {
+      canvas_renderer_->annotation_tool().Stop();
+    }
     SetEditingMode(mode);
   };
   toolbar_->on_set_entity_mode = [this](EntityEditMode mode) {
@@ -367,6 +370,33 @@ void OverworldEditor::Initialize() {
   };
   toolbar_->on_open_map_properties = [this]() {
     OpenMapPropertiesWindow();
+  };
+  toolbar_->can_annotate = [this]() {
+    return canvas_renderer_ && canvas_renderer_->annotation_tool().has_store();
+  };
+  toolbar_->is_annotating = [this]() {
+    return canvas_renderer_ && canvas_renderer_->annotation_tool().active();
+  };
+  toolbar_->on_toggle_annotate = [this]() {
+    if (canvas_renderer_) {
+      auto& tool = canvas_renderer_->annotation_tool();
+      tool.set_active(!tool.active());
+    }
+  };
+  toolbar_->get_open_annotation_count = [this]() {
+    return canvas_renderer_
+               ? canvas_renderer_->annotation_tool().OpenAnnotationCount()
+               : 0;
+  };
+  toolbar_->are_annotation_notes_visible = [this]() {
+    return canvas_renderer_ &&
+           canvas_renderer_->annotation_tool().layer_visible();
+  };
+  toolbar_->on_toggle_annotation_notes = [this]() {
+    if (canvas_renderer_) {
+      auto& tool = canvas_renderer_->annotation_tool();
+      tool.set_layer_visible(!tool.layer_visible());
+    }
   };
   toolbar_->on_toggle_overlay_preview = [this]() {
     show_overlay_preview_ = !show_overlay_preview_;

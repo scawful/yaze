@@ -283,6 +283,23 @@ class AuthoringSaveWorkflowTestPeer {
         });
   }
 
+  static OverworldToolbar& ToolbarOf(OverworldEditor& editor) {
+    return *editor.toolbar_;
+  }
+
+  static void DrawAnnotationControls(OverworldEditor& editor) {
+    editor.canvas_renderer_->annotation_tool().DrawControls(
+        /*interactive=*/true, /*include_toggles=*/false);
+  }
+
+  static void DrawOverworldCanvas(OverworldEditor& editor) {
+    editor.DrawOverworldCanvas();
+  }
+
+  static absl::Status DrawAreaGraphics(OverworldEditor& editor) {
+    return editor.canvas_renderer_->DrawAreaGraphics();
+  }
+
   static absl::Status DrawOverworld(OverworldEditor& editor) {
     ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     ImGui::NewFrame();
@@ -654,6 +671,9 @@ class AuthoringSaveWorkflowTest : public ::testing::Test {
     }
     if (text.find("dungeon_tile_patterns=") != std::string::npos) {
       ReplaceAssignment(&text, "dungeon_tile_patterns", "");
+    }
+    if (text.find("overworld_graphics_preview=") != std::string::npos) {
+      ReplaceAssignment(&text, "overworld_graphics_preview", "");
     }
     ReplaceAssignment(&text, "code_folder", ".");
     ReplaceAssignment(&text, "assets_folder", ".");
@@ -5571,7 +5591,7 @@ TEST_F(AuthoringSaveWorkflowTest,
     EXPECT_LE(window->DC.CursorMaxPos.y - start.y, ImGui::GetFontSize() + 6.0f);
     if (dock_width >= 680.0f) {
       for (const char* tool : {"Select", "Paint", "Fill", "Insert Item",
-                               "Entities", "View", "Windows"}) {
+                               "Annotate", "Entities", "View", "Windows"}) {
         const auto info = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
             std::string("OverworldToolbar/button:") + tool);
         ASSERT_TRUE(info.has_value()) << tool;
@@ -7453,6 +7473,122 @@ TEST_F(AuthoringSaveWorkflowTest,
       core::BuildGfxSheetWritePolicy(*manager_->GetCurrentProject());
   ASSERT_OK(after_policy.status());
   EXPECT_EQ(after_policy->reserved_sheets.count(0xDF), 1u);
+}
+
+TEST_F(AuthoringSaveWorkflowTest,
+       OverworldAnnotationToggleMovesToToolbarAndAreaGraphicsUsesTabs) {
+  const auto fixture = CopyProject("yaze-ow-annot-and-gfx-tabs");
+  Open(fixture);
+  auto* overworld = LoadedOverworld(manager_.get());
+  ASSERT_NE(overworld, nullptr);
+  overworld->SelectMapForEditing(0, false);
+  ASSERT_EQ(overworld->current_map_id(), 0);
+
+  ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  auto& toolbar = AuthoringSaveWorkflowTestPeer::ToolbarOf(*overworld);
+  ASSERT_TRUE(toolbar.on_toggle_annotate);
+  ASSERT_TRUE(toolbar.on_toggle_annotation_notes);
+  ASSERT_TRUE(toolbar.are_annotation_notes_visible);
+  ASSERT_TRUE(toolbar.is_annotating);
+  ASSERT_TRUE(toolbar.can_annotate);
+
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos(ImVec2(0, 0));
+  ImGui::SetNextWindowSize(ImVec2(980, 600), ImGuiCond_Always);
+  ImGui::Begin("OwCanvasSyncHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+  AuthoringSaveWorkflowTestPeer::DrawOverworldCanvas(*overworld);
+  ImGui::End();
+  ImGui::Render();
+  EXPECT_TRUE(toolbar.can_annotate());
+
+  const auto draw_annot = [&]() -> float {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(980, 400), ImGuiCond_Always);
+    ImGui::Begin("OwAnnotStripHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    AuthoringSaveWorkflowTestPeer::DrawToolbar(*overworld);
+    const float y_before = ImGui::GetCursorScreenPos().y;
+    AuthoringSaveWorkflowTestPeer::DrawAnnotationControls(*overworld);
+    const float y_after = ImGui::GetCursorScreenPos().y;
+    ImGui::End();
+    ImGui::Render();
+    return y_after - y_before;
+  };
+
+  EXPECT_FALSE(toolbar.is_annotating());
+  EXPECT_FLOAT_EQ(draw_annot(), 0.0f);
+
+  toolbar.on_toggle_annotate();
+  EXPECT_TRUE(toolbar.is_annotating());
+  EXPECT_GT(draw_annot(), ImGui::GetFrameHeight());
+
+  toolbar.on_set_mode(EditingMode::DRAW_TILE);
+  EXPECT_FALSE(toolbar.is_annotating());
+  EXPECT_FLOAT_EQ(draw_annot(), 0.0f);
+
+  const bool initial_notes_visible = toolbar.are_annotation_notes_visible();
+  toolbar.on_toggle_annotation_notes();
+  EXPECT_EQ(toolbar.are_annotation_notes_visible(), !initial_notes_visible);
+  toolbar.on_toggle_annotation_notes();
+  EXPECT_EQ(toolbar.are_annotation_notes_visible(), initial_notes_visible);
+
+  auto render_area_gfx = [&](int focus_tab_index) -> std::string {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(640, 720));
+    ImGui::Begin("OwAreaGfxHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    auto* window = ImGui::GetCurrentWindow();
+    ImGuiTabBar* tab_bar = ImGui::GetCurrentContext()->TabBars.GetByKey(
+        window->GetID("##OverworldAreaGraphicsTabs"));
+    if (tab_bar != nullptr && focus_tab_index >= 0 &&
+        focus_tab_index < tab_bar->Tabs.Size) {
+      ImGui::TabBarQueueFocus(tab_bar, &tab_bar->Tabs[focus_tab_index]);
+    }
+    ImGui::LogToBuffer();
+    EXPECT_OK(AuthoringSaveWorkflowTestPeer::DrawAreaGraphics(*overworld));
+    const std::string text(ImGui::GetCurrentContext()->LogBuffer.c_str());
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::Render();
+    return text;
+  };
+
+  // Frame 1: Banner + Tab 1 ("Sheets").
+  const std::string sheets_text = render_area_gfx(-1);
+  EXPECT_NE(sheets_text.find("Area $00"), std::string::npos);
+  EXPECT_NE(sheets_text.find("S0 Main"), std::string::npos);
+
+  ImGuiTabBar* tab_bar = nullptr;
+  for (int i = 0; i < ImGui::GetCurrentContext()->TabBars.GetMapSize(); ++i) {
+    if (ImGuiTabBar* candidate =
+            ImGui::GetCurrentContext()->TabBars.TryGetMapData(i)) {
+      if (candidate->Tabs.Size == 3) {
+        tab_bar = candidate;
+        break;
+      }
+    }
+  }
+  ASSERT_NE(tab_bar, nullptr);
+  ASSERT_EQ(tab_bar->Tabs.Size, 3);
+  EXPECT_STREQ(ImGui::TabBarGetTabName(tab_bar, &tab_bar->Tabs[0]), "Sheets");
+  EXPECT_STREQ(ImGui::TabBarGetTabName(tab_bar, &tab_bar->Tabs[1]),
+               "Tile8 Grid");
+  EXPECT_STREQ(ImGui::TabBarGetTabName(tab_bar, &tab_bar->Tabs[2]), "Palettes");
+
+  // Frame 2: Switch to Tab 2 ("Tile8 Grid") and verify action bar + slot jumps.
+  render_area_gfx(1);
+  const std::string tile8_text = render_area_gfx(-1);
+  EXPECT_NE(tile8_text.find("Tile8 $"), std::string::npos);
+  EXPECT_NE(tile8_text.find("S0:$"), std::string::npos);
+
+  // Frame 3: Switch to Tab 3 ("Palettes") and verify row-labeled swatch grid.
+  render_area_gfx(2);
+  const std::string pal_text = render_area_gfx(-1);
+  EXPECT_NE(pal_text.find("R0"), std::string::npos);
+  EXPECT_NE(pal_text.find("R7"), std::string::npos);
+  EXPECT_EQ(util::ComputeFileSha1Hex(fixture.rom.string()),
+            fixture.source_hash);
 }
 
 }  // namespace

@@ -47,7 +47,8 @@ void OverworldCanvasRenderer::SyncAnnotationTarget() {
 
 void OverworldCanvasRenderer::DrawAnnotationControls() {
   SyncAnnotationTarget();
-  annotation_tool_.DrawControls(true);
+  annotation_tool_.DrawControls(/*interactive=*/true,
+                                /*include_toggles=*/false);
 }
 
 bool OverworldCanvasRenderer::DrawAnnotationLayer(

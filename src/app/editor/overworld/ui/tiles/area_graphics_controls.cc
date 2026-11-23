@@ -7,18 +7,21 @@
 #include <string>
 #include <vector>
 
-#include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
-
+#include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/overworld/maps/map_properties.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
+#include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "core/features.h"
 #include "imgui/imgui.h"
@@ -31,42 +34,67 @@
 namespace yaze::editor {
 namespace {
 
+constexpr std::array<const char*, 8> kSlotHeaders = {
+    "S0 Main",  "S1 Main",  "S2 Main",  "S3 Local",
+    "S4 Local", "S5 Local", "S6 Local", "S7 Anim",
+};
+
 void DrawPaletteStrip(const gfx::SnesPalette& palette) {
   if (palette.empty()) {
-    ImGui::TextDisabled(tr("Palette not loaded."));
+    ImGui::TextDisabled("%s", tr("Palette not loaded."));
     return;
   }
+  static uint16_t last_copied_snes = 0;
+  static bool has_copied_snes = false;
+
   const int color_count = static_cast<int>(palette.size());
   const int rows = std::min(8, (color_count + 15) / 16);
-  const float cell = 12.0f;
-  const float pad = 1.0f;
-  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  const float cell = 14.0f;
+  const float pad = 2.0f;
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   const ImU32 border = ImGui::GetColorU32(ImGuiCol_Border);
+  const ImU32 hover_border = ImGui::GetColorU32(gui::GetAccentColor());
 
   for (int row = 0; row < rows; ++row) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("R%d", row);
+    ImGui::SameLine(30.0f);
+    const ImVec2 row_origin = ImGui::GetCursorScreenPos();
+    int cols_in_row = 0;
     for (int col = 0; col < 16; ++col) {
       const int idx = row * 16 + col;
       if (idx >= color_count) {
         break;
       }
-      const ImVec2 p0(origin.x + col * (cell + pad),
-                      origin.y + row * (cell + pad));
+      cols_in_row = col + 1;
+      const ImVec2 p0(row_origin.x + col * (cell + pad), row_origin.y + 2.0f);
       const ImVec2 p1(p0.x + cell, p0.y + cell);
       const auto& color = palette[idx];
-      const ImVec4 rgba(color.rgb().x / 255.0f, color.rgb().y / 255.0f,
-                        color.rgb().z / 255.0f, 1.0f);
+      const ImVec4 rgba = gui::ConvertSnesColorToImVec4(color);
       draw_list->AddRectFilled(p0, p1, ImGui::GetColorU32(rgba));
-      draw_list->AddRect(p0, p1, border);
-      if (ImGui::IsMouseHoveringRect(p0, p1)) {
+      const bool hovered = ImGui::IsMouseHoveringRect(p0, p1);
+      draw_list->AddRect(p0, p1, hovered ? hover_border : border);
+      if (hovered) {
+        const std::string snes_str = gui::SnesColorToSnesString(color);
+        const std::string rgb_str = gui::SnesColorToRgbString(color);
         ImGui::BeginTooltip();
-        ImGui::Text(tr("Row %d Col %X (#%02X): $%04X"), row, col, idx,
-                    color.snes());
+        ImGui::Text(tr("Row %d Col %X (#%02X)"), row, col, idx);
+        ImGui::Text("SNES: %s | RGB: %s", snes_str.c_str(), rgb_str.c_str());
+        ImGui::TextDisabled(tr("Click to copy %s"), snes_str.c_str());
         ImGui::EndTooltip();
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+          ImGui::SetClipboardText(snes_str.c_str());
+          last_copied_snes = color.snes();
+          has_copied_snes = true;
+        }
       }
     }
+    ImGui::Dummy(
+        ImVec2(std::max(1, cols_in_row) * (cell + pad), cell + pad + 2.0f));
   }
-  ImGui::Dummy(ImVec2(16 * (cell + pad), rows * (cell + pad) + 2.0f));
+  if (has_copied_snes) {
+    ImGui::TextDisabled(tr("Copied $%04X to clipboard"), last_copied_snes);
+  }
 }
 
 OverworldSheetPreviewCache& SheetPreviewCache() {
@@ -85,6 +113,18 @@ gfx::Bitmap* SyncSlotSheetPreview(zelda3::GameData* data, uint16_t sheet,
   return SheetPreviewCache().Sync(key, pixels, slot_palette);
 }
 
+bool SheetMatchesFilter(int id, const std::string& filter_lower) {
+  if (filter_lower.empty()) {
+    return true;
+  }
+  const std::string hex_plain = absl::StrFormat("%02x", id);
+  const std::string hex_dollar = absl::StrFormat("$%02x", id);
+  const std::string dec_str = absl::StrFormat("%d", id);
+  return absl::StrContains(hex_plain, filter_lower) ||
+         absl::StrContains(hex_dollar, filter_lower) ||
+         absl::StrContains(dec_str, filter_lower);
+}
+
 void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
                           bool allow_default_ff, bool allow_inherit_00,
                           zelda3::GameData* data,
@@ -93,6 +133,16 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
   if (!ImGui::BeginPopup(popup_id)) {
     return;
   }
+  static char filter_buf[32] = "";
+  if (ImGui::IsWindowAppearing()) {
+    filter_buf[0] = '\0';
+  }
+  ImGui::SetNextItemWidth(300.0f);
+  ImGui::InputTextWithHint("##SheetPickerFilter",
+                           tr("Filter sheet hex ($1A) or decimal..."),
+                           filter_buf, sizeof(filter_buf));
+  const std::string filter_lower = absl::AsciiStrToLower(filter_buf);
+
   if (allow_default_ff &&
       ImGui::Selectable(tr("$FF - World Default"), current_value == 0xFF)) {
     on_select(0xFF);
@@ -107,33 +157,48 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
     ImGui::Separator();
   }
 
-  ImGui::BeginChild("##AreaGfxSheetPickerList", ImVec2(290.0f, 260.0f),
+  ImGui::BeginChild("##AreaGfxSheetPickerList", ImVec2(340.0f, 270.0f),
                     ImGuiChildFlags_None);
-  const int limit = zelda3::kNumGfxSheets;
-  for (int id = 0; id < limit; ++id) {
-    if (allow_inherit_00 && id == 0) {
-      continue;
-    }
-    if (zelda3::GetGfxSheetStorageKind(static_cast<uint16_t>(id)) ==
-        zelda3::GfxSheetStorageKind::kCompressed2bpp) {
-      continue;
-    }
-    if (!data || !data->sheet_store.HasSheet(static_cast<uint16_t>(id))) {
-      continue;
-    }
-    gui::IdScope sheet_id(id);
-    if (auto* preview = SyncSlotSheetPreview(data, static_cast<uint16_t>(id),
-                                             slot_palette)) {
-      if (auto* tex = preview->texture()) {
-        ImGui::Image((ImTextureID)(intptr_t)tex, ImVec2(64.0f, 16.0f));
-        ImGui::SameLine();
+  if (ImGui::BeginTable("##AreaGfxSheetPickerTable", 2,
+                        ImGuiTableFlags_SizingStretchSame |
+                            ImGuiTableFlags_BordersInnerV |
+                            ImGuiTableFlags_RowBg)) {
+    int col_index = 0;
+    const int limit = zelda3::kNumGfxSheets;
+    for (int id = 0; id < limit; ++id) {
+      if (allow_inherit_00 && id == 0) {
+        continue;
+      }
+      if (zelda3::GetGfxSheetStorageKind(static_cast<uint16_t>(id)) ==
+          zelda3::GfxSheetStorageKind::kCompressed2bpp) {
+        continue;
+      }
+      if (!data || !data->sheet_store.HasSheet(static_cast<uint16_t>(id))) {
+        continue;
+      }
+      if (!SheetMatchesFilter(id, filter_lower)) {
+        continue;
+      }
+      if (col_index % 2 == 0) {
+        ImGui::TableNextRow();
+      }
+      ImGui::TableNextColumn();
+      ++col_index;
+      gui::IdScope sheet_id(id);
+      if (auto* preview = SyncSlotSheetPreview(data, static_cast<uint16_t>(id),
+                                               slot_palette)) {
+        if (auto* tex = preview->texture()) {
+          ImGui::Image((ImTextureID)(intptr_t)tex, ImVec2(64.0f, 16.0f));
+          ImGui::SameLine();
+        }
+      }
+      const std::string label = absl::StrFormat("$%02X (%d)", id, id);
+      if (ImGui::Selectable(label.c_str(), current_value == id)) {
+        on_select(static_cast<uint8_t>(id));
+        ImGui::CloseCurrentPopup();
       }
     }
-    const std::string label = absl::StrFormat("Sheet $%02X (%d)", id, id);
-    if (ImGui::Selectable(label.c_str(), current_value == id)) {
-      on_select(static_cast<uint8_t>(id));
-      ImGui::CloseCurrentPopup();
-    }
+    ImGui::EndTable();
   }
   ImGui::EndChild();
   ImGui::EndPopup();
@@ -141,10 +206,12 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
 
 }  // namespace
 
-void DrawAreaGraphicsControls(OverworldEditor* editor) {
+void DrawAreaGraphicsControls(OverworldEditor* editor,
+                              const std::function<void()>& draw_tile8_tab) {
   if (!editor || !editor->rom_ || !editor->rom_->is_loaded() ||
       !editor->overworld_.is_loaded()) {
-    ImGui::TextDisabled(tr("Load an overworld ROM to inspect area graphics."));
+    ImGui::TextDisabled("%s",
+                        tr("Load an overworld ROM to inspect area graphics."));
     return;
   }
 
@@ -153,7 +220,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
   const int property_map = selected ? selected->parent() : selected_map;
   const auto* map = editor->overworld_.overworld_map(property_map);
   if (!map) {
-    ImGui::TextDisabled(tr("Current overworld map not loaded."));
+    ImGui::TextDisabled("%s", tr("Current overworld map not loaded."));
     return;
   }
 
@@ -197,251 +264,340 @@ void DrawAreaGraphicsControls(OverworldEditor* editor) {
       shared_group && area_gfx < editor->game_data_->room_blockset_ids.size();
   const gfx::SnesPalette& map_palette = map->current_palette();
 
-  const float grid_width = ImGui::GetContentRegionAvail().x;
-  const int columns = grid_width < 520.0f ? 2 : 4;
-  if (ImGui::BeginTable(
-          "##OwSheetSlotGrid", columns,
-          ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_PadOuterX)) {
-    for (int slot = 0; slot < 8; ++slot) {
-      if (slot % columns == 0) {
-        ImGui::TableNextRow();
+  // 1-line Area banner with right-aligned quick actions.
+  const std::string mode_badge =
+      custom_tile_gfx ? std::string(tr("Per-Map Custom"))
+      : roomset_source == zelda3::OverworldRoomsetSource::kSharedSessionGroup
+          ? absl::StrFormat("%s $%02X", tr("Group"), area_gfx)
+          : std::string(tr("Native"));
+  const std::string banner_text =
+      selected_map != property_map
+          ? absl::StrFormat("Area $%02X (Map $%02X) · %s", property_map,
+                            selected_map, mode_badge)
+          : absl::StrFormat("Area $%02X · %s", property_map, mode_badge);
+
+  const bool show_enable_gfx_save =
+      group_editable && !core::FeatureFlags::get().kSaveGfxGroups;
+  const bool has_win_mgr = editor->dependencies_.window_manager != nullptr;
+  const auto& style = ImGui::GetStyle();
+  auto small_btn_w = [&](const char* label) {
+    return ImGui::CalcTextSize(label, nullptr, true).x +
+           style.FramePadding.x * 2.0f;
+  };
+  float actions_w = small_btn_w(ICON_MD_PALETTE);
+  if (has_win_mgr) {
+    actions_w += style.ItemSpacing.x + small_btn_w(ICON_MD_LAYERS);
+  }
+  const char* enable_save_label = ICON_MD_WARNING " Enable Gfx Save";
+  if (show_enable_gfx_save) {
+    actions_w += style.ItemSpacing.x + small_btn_w(enable_save_label);
+  }
+
+  const float banner_right =
+      ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled("%s", banner_text.c_str());
+  ImGui::SameLine();
+  if (ImGui::GetCursorPosX() + actions_w <= banner_right) {
+    ImGui::SetCursorPosX(banner_right - actions_w);
+  }
+  if (ImGui::SmallButton(ICON_MD_PALETTE "##AreaGfxBannerPalette")) {
+    if (auto* mgr =
+            static_cast<EditorManager*>(editor->dependencies_.custom_data)) {
+      (void)mgr->EnsureEditorAssetsLoaded(EditorType::kPalette);
+      mgr->SwitchToEditor(EditorType::kPalette, true);
+    }
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Open Palette Editor"));
+  }
+  if (has_win_mgr) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_LAYERS "##AreaGfxBannerGroups")) {
+      editor->dependencies_.window_manager->OpenWindow(
+          OverworldPanelIds::kGfxGroups);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Open GFX Groups"));
+    }
+  }
+  if (show_enable_gfx_save) {
+    ImGui::SameLine();
+    gui::StyleColorGuard warn_text(ImGuiCol_Text, gui::GetWarningColor());
+    if (ImGui::SmallButton(enable_save_label)) {
+      core::FeatureFlags::get().kSaveGfxGroups = true;
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "%s",
+          tr("Save Gfx Groups is off; group edits won't save to ROM yet.\n"
+             "Click to enable Save Gfx Groups."));
+    }
+  }
+
+  ImGui::Separator();
+
+  if (ImGui::BeginTabBar("##OverworldAreaGraphicsTabs")) {
+    if (ImGui::BeginTabItem(tr("Sheets"))) {
+      // Config bar
+      if (supports_v3 && !native_descriptor) {
+        bool custom_gfx_enabled = custom_tile_gfx;
+        if (ImGui::Checkbox(tr("Per-Map Custom GFX"), &custom_gfx_enabled)) {
+          editor->status_.Update(
+              editor->SetZSCustomTileGfxGroupsEnabled(custom_gfx_enabled));
+        }
+        ImGui::SameLine();
       }
-      ImGui::TableNextColumn();
-      gui::IdScope slot_id(slot);
-      const uint16_t resolved = map->static_graphics(slot);
-      const gfx::SnesPalette slot_palette =
-          OverworldSlotPreviewPalette(map_palette, slot);
-      ImGui::Text(tr("Slot %d"), slot);
-      const float preview_w = std::max(48.0f, ImGui::GetContentRegionAvail().x);
-      const float preview_h = preview_w * (32.0f / 128.0f);
-      auto* preview =
-          SyncSlotSheetPreview(editor->game_data_, resolved, slot_palette);
-      if (preview && preview->texture()) {
-        ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
-                     ImVec2(preview_w, preview_h));
+      if (custom_tile_gfx && !native_descriptor) {
+        uint8_t anim = map->animated_gfx();
+        const bool can_anim =
+            can_edit(OverworldPropertyField::kAnimatedGraphics);
+        {
+          gui::DisabledScope disabled(!can_anim);
+          if (gui::InputHexByte(tr("Anim GFX"), &anim, 0xFF, 52.0f)) {
+            apply_prop(OverworldPropertyField::kAnimatedGraphics, 0, anim);
+          }
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled(tr("-> $%02X"), map->animated_sheet());
+      } else if (!native_descriptor) {
+        const bool can_area_gfx =
+            can_edit(OverworldPropertyField::kAreaGraphics);
+        {
+          gui::DisabledScope disabled(!can_area_gfx);
+          if (gui::InputHexByte(tr("Area Group"), &area_gfx, 0xFF, 52.0f)) {
+            apply_prop(OverworldPropertyField::kAreaGraphics, 0, area_gfx);
+          }
+        }
       } else {
-        const ImVec2 origin = ImGui::GetCursorScreenPos();
-        ImGui::Dummy(ImVec2(preview_w, preview_h));
-        ImGui::GetWindowDrawList()->AddRect(
-            origin, ImVec2(origin.x + preview_w, origin.y + preview_h),
-            ImGui::GetColorU32(ImGuiCol_Border));
-      }
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(tr("Sheet $%02X, palette row %d %s"), resolved,
-                          OverworldSlotPreviewRow(slot),
-                          zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot)
-                              ? tr("high")
-                              : tr("low"));
+        ImGui::TextDisabled(
+            "%s", tr("Area graphics are driven by the native descriptor."));
       }
 
-      const bool custom_slot = custom_tile_gfx && !native_descriptor;
-      const bool group_slot = group_editable && slot >= 3 && slot <= 6;
-      if (custom_slot) {
-        uint8_t raw_val = map->custom_tileset(slot);
-        const float input_w =
-            std::max(36.0f, ImGui::GetContentRegionAvail().x - 52.0f);
-        if (gui::InputHexByte("##SlotVal", &raw_val, 0xFF, input_w)) {
-          apply_prop(OverworldPropertyField::kCustomTileset, slot, raw_val);
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton(ICON_MD_SEARCH)) {
-          ImGui::OpenPopup("##CustomSlotSheetPicker");
-        }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(tr("Choose sheet for slot %d ($FF uses the world "
-                               "default, now $%02X)"),
-                            slot, resolved);
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
-          editor->status_.Update(editor->OpenSheetInGraphicsEditor(resolved));
-        }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(tr("Open Sheet $%02X in Graphics Editor"),
-                            resolved);
-        }
-        DrawSheetPickerPopup(
-            "##CustomSlotSheetPicker", raw_val, /*allow_default_ff=*/true,
-            /*allow_inherit_00=*/false, editor->game_data_, slot_palette,
-            [&](uint8_t picked) {
-              apply_prop(OverworldPropertyField::kCustomTileset, slot, picked);
-            });
-      } else if (group_slot) {
-        uint8_t group_val =
-            editor->game_data_->room_blockset_ids[area_gfx][slot - 3];
-        const float input_w =
-            std::max(36.0f, ImGui::GetContentRegionAvail().x - 52.0f);
-        if (gui::InputHexByte("##GroupSlotVal", &group_val, 0xFE, input_w)) {
-          editor->status_.Update(editor->EditVanillaAreaGfxGroupSlot(
-              area_gfx, slot - 3, group_val));
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton(ICON_MD_SEARCH)) {
-          ImGui::OpenPopup("##VanillaSlotSheetPicker");
-        }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(
-              tr("Choose the shared group sheet for slot %d ($00 inherits "
-                 "main, now $%02X)"),
-              slot, resolved);
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
-          editor->status_.Update(editor->OpenSheetInGraphicsEditor(resolved));
-        }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(tr("Open Sheet $%02X in Graphics Editor"),
-                            resolved);
-        }
-        DrawSheetPickerPopup(
-            "##VanillaSlotSheetPicker", group_val, /*allow_default_ff=*/false,
-            /*allow_inherit_00=*/true, editor->game_data_, slot_palette,
-            [&](uint8_t picked) {
+      ImGui::Spacing();
+
+      const float grid_width = ImGui::GetContentRegionAvail().x;
+      const int columns = grid_width < 520.0f ? 2 : 4;
+      if (ImGui::BeginTable("##OwSheetSlotGrid", columns,
+                            ImGuiTableFlags_SizingStretchSame |
+                                ImGuiTableFlags_BordersInnerV |
+                                ImGuiTableFlags_PadOuterX)) {
+        for (int slot = 0; slot < 8; ++slot) {
+          if (slot % columns == 0) {
+            ImGui::TableNextRow();
+          }
+          ImGui::TableNextColumn();
+          gui::IdScope slot_id(slot);
+          const uint16_t resolved = map->static_graphics(slot);
+          const gfx::SnesPalette slot_palette =
+              OverworldSlotPreviewPalette(map_palette, slot);
+
+          ImGui::TextDisabled("%s", tr(kSlotHeaders[slot]));
+          ImGui::SameLine();
+          ImGui::Text("$%02X", resolved);
+
+          const float preview_w =
+              std::max(48.0f, ImGui::GetContentRegionAvail().x);
+          const float preview_h = preview_w * (32.0f / 128.0f);
+          auto* preview =
+              SyncSlotSheetPreview(editor->game_data_, resolved, slot_palette);
+          if (preview && preview->texture()) {
+            ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
+                         ImVec2(preview_w, preview_h));
+          } else {
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
+            ImGui::Dummy(ImVec2(preview_w, preview_h));
+            ImGui::GetWindowDrawList()->AddRect(
+                origin, ImVec2(origin.x + preview_w, origin.y + preview_h),
+                ImGui::GetColorU32(ImGuiCol_Border));
+          }
+          if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            if (preview && preview->texture()) {
+              ImGui::Image((ImTextureID)(intptr_t)preview->texture(),
+                           ImVec2(256.0f, 64.0f));
+            }
+            ImGui::Text(tr("Sheet $%02X, palette row %d %s"), resolved,
+                        OverworldSlotPreviewRow(slot),
+                        zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot)
+                            ? tr("high")
+                            : tr("low"));
+            ImGui::TextDisabled(tr("Double-click thumbnail to edit"));
+            ImGui::EndTooltip();
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+              editor->status_.Update(
+                  editor->OpenSheetInGraphicsEditor(resolved));
+            }
+          }
+
+          const bool custom_slot = custom_tile_gfx && !native_descriptor;
+          const bool group_slot = group_editable && slot >= 3 && slot <= 6;
+          if (custom_slot) {
+            uint8_t raw_val = map->custom_tileset(slot);
+            const float input_w =
+                std::max(36.0f, ImGui::GetContentRegionAvail().x - 52.0f);
+            if (gui::InputHexByte("##SlotVal", &raw_val, 0xFF, input_w)) {
+              apply_prop(OverworldPropertyField::kCustomTileset, slot, raw_val);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(ICON_MD_SEARCH)) {
+              ImGui::OpenPopup("##CustomSlotSheetPicker");
+            }
+            if (ImGui::IsItemHovered()) {
+              ImGui::SetTooltip(tr("Choose sheet for slot %d ($FF uses the "
+                                   "world default, now $%02X)"),
+                                slot, resolved);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
+              editor->status_.Update(
+                  editor->OpenSheetInGraphicsEditor(resolved));
+            }
+            if (ImGui::IsItemHovered()) {
+              ImGui::SetTooltip(tr("Open Sheet $%02X in Graphics Editor"),
+                                resolved);
+            }
+            DrawSheetPickerPopup(
+                "##CustomSlotSheetPicker", raw_val, /*allow_default_ff=*/true,
+                /*allow_inherit_00=*/false, editor->game_data_, slot_palette,
+                [&](uint8_t picked) {
+                  apply_prop(OverworldPropertyField::kCustomTileset, slot,
+                             picked);
+                });
+          } else if (group_slot) {
+            uint8_t group_val =
+                editor->game_data_->room_blockset_ids[area_gfx][slot - 3];
+            const float input_w =
+                std::max(36.0f, ImGui::GetContentRegionAvail().x - 52.0f);
+            if (gui::InputHexByte("##GroupSlotVal", &group_val, 0xFE,
+                                  input_w)) {
               editor->status_.Update(editor->EditVanillaAreaGfxGroupSlot(
-                  area_gfx, slot - 3, picked));
-            });
+                  area_gfx, slot - 3, group_val));
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(ICON_MD_SEARCH)) {
+              ImGui::OpenPopup("##VanillaSlotSheetPicker");
+            }
+            if (ImGui::IsItemHovered()) {
+              ImGui::SetTooltip(
+                  tr("Choose the shared group sheet for slot %d ($00 inherits "
+                     "main, now $%02X)"),
+                  slot, resolved);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
+              editor->status_.Update(
+                  editor->OpenSheetInGraphicsEditor(resolved));
+            }
+            if (ImGui::IsItemHovered()) {
+              ImGui::SetTooltip(tr("Open Sheet $%02X in Graphics Editor"),
+                                resolved);
+            }
+            DrawSheetPickerPopup(
+                "##VanillaSlotSheetPicker", group_val,
+                /*allow_default_ff=*/false, /*allow_inherit_00=*/true,
+                editor->game_data_, slot_palette, [&](uint8_t picked) {
+                  editor->status_.Update(editor->EditVanillaAreaGfxGroupSlot(
+                      area_gfx, slot - 3, picked));
+                });
+          } else {
+            ImGui::TextDisabled("$%02X", resolved);
+            ImGui::SameLine();
+            if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
+              editor->status_.Update(
+                  editor->OpenSheetInGraphicsEditor(resolved));
+            }
+            if (ImGui::IsItemHovered()) {
+              ImGui::SetTooltip(tr("Open Sheet $%02X in Graphics Editor"),
+                                resolved);
+            }
+          }
+        }
+        ImGui::EndTable();
+      }
+      if (editor->renderer_) {
+        gfx::Arena::Get().ProcessTextureQueue(editor->renderer_);
+      }
+      ImGui::EndTabItem();
+    }
+
+    if (ImGui::BeginTabItem(tr("Tile8 Grid"))) {
+      if (draw_tile8_tab) {
+        draw_tile8_tab();
       } else {
-        ImGui::TextDisabled("$%02X", resolved);
-        ImGui::SameLine();
-        if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW)) {
-          editor->status_.Update(editor->OpenSheetInGraphicsEditor(resolved));
+        ImGui::TextDisabled("%s", tr("Tile8 grid unavailable."));
+      }
+      ImGui::EndTabItem();
+    }
+
+    if (ImGui::BeginTabItem(tr("Palettes"))) {
+      if (ImGui::BeginTable("##OwAreaPaletteTable", 2,
+                            ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        uint8_t area_pal = map->area_palette();
+        const bool can_area_pal =
+            can_edit(OverworldPropertyField::kAreaPalette);
+        {
+          gui::DisabledScope disabled(!can_area_pal);
+          if (gui::InputHexByte(tr("Area Pal"), &area_pal, 0xFF, 52.0f)) {
+            apply_prop(OverworldPropertyField::kAreaPalette, 0, area_pal);
+          }
         }
-        if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip(tr("Open Sheet $%02X in Graphics Editor"),
-                            resolved);
+
+        uint8_t main_pal = map->render_main_palette();
+        const bool can_main_pal =
+            custom_main_pal && can_edit(OverworldPropertyField::kMainPalette);
+        {
+          gui::DisabledScope disabled(!can_main_pal);
+          if (gui::InputHexByte(tr("Main Pal"), &main_pal, 0xFF, 52.0f)) {
+            apply_prop(OverworldPropertyField::kMainPalette, 0, main_pal);
+          }
         }
-      }
-    }
-    ImGui::EndTable();
-  }
-  if (editor->renderer_) {
-    gfx::Arena::Get().ProcessTextureQueue(editor->renderer_);
-  }
-
-  if (ImGui::CollapsingHeader(tr("Palettes"), ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::TextDisabled(tr("Area $%02X (Map $%02X)"), property_map,
-                        selected_map);
-    ImGui::SameLine();
-    if (ImGui::SmallButton(tr("Palette Editor"))) {
-      if (auto* mgr =
-              static_cast<EditorManager*>(editor->dependencies_.custom_data)) {
-        (void)mgr->EnsureEditorAssetsLoaded(EditorType::kPalette);
-        mgr->SwitchToEditor(EditorType::kPalette, true);
-      }
-    }
-
-    uint8_t area_pal = map->area_palette();
-    const bool can_area_pal = can_edit(OverworldPropertyField::kAreaPalette);
-    {
-      gui::DisabledScope disabled(!can_area_pal);
-      if (gui::InputHexByte(tr("Area Pal"), &area_pal, 0xFF, 52.0f)) {
-        apply_prop(OverworldPropertyField::kAreaPalette, 0, area_pal);
-      }
-    }
-
-    if (supports_v2) {
-      ImGui::SameLine();
-      bool mp_enabled = custom_main_pal;
-      if (ImGui::Checkbox(tr("Custom Main##AreaGfxCustomMainPal"),
-                          &mp_enabled)) {
-        editor->status_.Update(
-            editor->SetZSCustomMainPaletteEnabled(mp_enabled));
-      }
-    }
-
-    uint8_t main_pal = map->render_main_palette();
-    const bool can_main_pal =
-        custom_main_pal && can_edit(OverworldPropertyField::kMainPalette);
-    {
-      gui::DisabledScope disabled(!can_main_pal);
-      if (gui::InputHexByte(tr("Main Pal"), &main_pal, 0xFF, 52.0f)) {
-        apply_prop(OverworldPropertyField::kMainPalette, 0, main_pal);
-      }
-    }
-    if (!can_main_pal) {
-      if (supports_v2 && !custom_main_pal &&
-          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip(
-            tr("Enable Custom Main Palette to edit per-area main palette"));
-      }
-    }
-
-    const int phase = std::clamp(editor->game_state_, 0, 2);
-    uint8_t spr_pal = map->sprite_palette(phase);
-    const bool can_spr_pal =
-        can_edit(OverworldPropertyField::kSpritePalette, phase);
-    ImGui::SameLine();
-    {
-      gui::DisabledScope disabled(!can_spr_pal);
-      if (gui::InputHexByte(
-              absl::StrFormat("%s P%d", tr("Spr Pal"), phase).c_str(), &spr_pal,
-              0xFF, 52.0f)) {
-        apply_prop(OverworldPropertyField::kSpritePalette, phase, spr_pal);
-      }
-    }
-
-    DrawPaletteStrip(map->current_palette());
-  }
-
-  if (ImGui::CollapsingHeader(tr("Area Graphics & Sheets"),
-                              ImGuiTreeNodeFlags_DefaultOpen)) {
-    const char* mode_label =
-        custom_tile_gfx ? tr("Mode: ZSCustom Per-Map")
-        : roomset_source == zelda3::OverworldRoomsetSource::kSharedSessionGroup
-            ? tr("Mode: Vanilla / Group")
-            : tr("Mode: Native / Independent");
-    ImGui::TextDisabled("%s", mode_label);
-
-    if (supports_v3 && !native_descriptor) {
-      ImGui::SameLine();
-      bool custom_gfx_enabled = custom_tile_gfx;
-      if (ImGui::Checkbox(tr("Per-Map Custom GFX"), &custom_gfx_enabled)) {
-        editor->status_.Update(
-            editor->SetZSCustomTileGfxGroupsEnabled(custom_gfx_enabled));
-      }
-    }
-
-    if (custom_tile_gfx && !native_descriptor) {
-      uint8_t anim = map->animated_gfx();
-      const bool can_anim = can_edit(OverworldPropertyField::kAnimatedGraphics);
-      {
-        gui::DisabledScope disabled(!can_anim);
-        if (gui::InputHexByte(tr("Anim GFX"), &anim, 0xFF, 52.0f)) {
-          apply_prop(OverworldPropertyField::kAnimatedGraphics, 0, anim);
+        if (!can_main_pal && supports_v2 && !custom_main_pal &&
+            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip(
+              tr("Enable Custom Main Palette to edit per-area main palette"));
         }
-      }
-      ImGui::SameLine();
-      ImGui::TextDisabled(tr("-> $%02X"), map->animated_sheet());
-    } else if (!native_descriptor) {
-      const bool can_area_gfx = can_edit(OverworldPropertyField::kAreaGraphics);
-      {
-        gui::DisabledScope disabled(!can_area_gfx);
-        if (gui::InputHexByte(tr("Area Group"), &area_gfx, 0xFF, 52.0f)) {
-          apply_prop(OverworldPropertyField::kAreaGraphics, 0, area_gfx);
-        }
-      }
 
-      if (editor->dependencies_.window_manager) {
-        ImGui::SameLine();
-        if (ImGui::SmallButton(tr("GFX Groups"))) {
-          editor->dependencies_.window_manager->OpenWindow(
-              OverworldPanelIds::kGfxGroups);
+        ImGui::TableNextColumn();
+        const int phase = std::clamp(editor->game_state_, 0, 2);
+        uint8_t spr_pal = map->sprite_palette(phase);
+        const bool can_spr_pal =
+            can_edit(OverworldPropertyField::kSpritePalette, phase);
+        {
+          gui::DisabledScope disabled(!can_spr_pal);
+          if (gui::InputHexByte(
+                  absl::StrFormat("%s P%d", tr("Spr Pal"), phase).c_str(),
+                  &spr_pal, 0xFF, 52.0f)) {
+            apply_prop(OverworldPropertyField::kSpritePalette, phase, spr_pal);
+          }
         }
-      }
 
-      if (group_editable && !core::FeatureFlags::get().kSaveGfxGroups) {
-        ImGui::TextColored(
-            gui::GetWarningColor(),
-            tr("Save Gfx Groups is off; group edits won't save yet."));
-        ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Enable"))) {
-          core::FeatureFlags::get().kSaveGfxGroups = true;
+        if (supports_v2) {
+          bool mp_enabled = custom_main_pal;
+          if (ImGui::Checkbox(tr("Custom Main##AreaGfxCustomMainPal"),
+                              &mp_enabled)) {
+            editor->status_.Update(
+                editor->SetZSCustomMainPaletteEnabled(mp_enabled));
+          }
+          ImGui::SameLine();
         }
+        if (ImGui::SmallButton(tr("Palette Editor"))) {
+          if (auto* mgr = static_cast<EditorManager*>(
+                  editor->dependencies_.custom_data)) {
+            (void)mgr->EnsureEditorAssetsLoaded(EditorType::kPalette);
+            mgr->SwitchToEditor(EditorType::kPalette, true);
+          }
+        }
+        ImGui::EndTable();
       }
-    } else {
-      ImGui::TextDisabled(
-          tr("Area graphics are driven by the native descriptor."));
+      ImGui::Separator();
+      DrawPaletteStrip(map->current_palette());
+      ImGui::EndTabItem();
     }
+
+    ImGui::EndTabBar();
   }
 }
 
