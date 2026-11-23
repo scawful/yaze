@@ -12,6 +12,7 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/graphics/graphics_editor.h"
+#include "app/editor/message/message_editor.h"
 #include "app/editor/sprite/sprite_authoring.h"
 #include "app/editor/sprite/sprite_drawer.h"
 #include "app/editor/sprite/sprite_editor_internal.h"
@@ -108,9 +109,28 @@ void SpriteEditor::Initialize() {
       std::make_unique<SpriteCatalogPanel>([this]() { DrawSpriteCatalog(); }));
   window_manager->RegisterWindowContent(
       std::make_unique<SpriteDirectoryPanel>([this]() {
-        sprite_directory_.Draw({rom_, game_data(), project(),
-                                dependencies_.session_id,
-                                dependencies_.toast_manager});
+        std::optional<const MessageEditor*> messages;
+        sprite_directory_.Draw(
+            {rom_, game_data(), project(), dependencies_.session_id,
+             dependencies_.toast_manager, [this, &messages](int id) {
+               if (!messages) {
+                 auto* manager =
+                     static_cast<EditorManager*>(dependencies_.custom_data);
+                 const EditorSet* editors = nullptr;
+                 if (manager &&
+                     manager->GetCurrentSessionId() ==
+                         dependencies_.session_id &&
+                     manager->EnsureEditorAssetsLoaded(EditorType::kMessage)
+                         .ok()) {
+                   editors = manager->GetCurrentEditorSet();
+                 }
+                 messages = editors ? editors->GetEditorAs<MessageEditor>(
+                                          EditorType::kMessage)
+                                    : nullptr;
+               }
+               return *messages ? (*messages)->ContentsForDisplayId(id)
+                                : std::string_view{};
+             }});
       }));
 }
 

@@ -1338,6 +1338,18 @@ std::string JsonStringField(const nlohmann::json& obj, const char* key) {
   return it->get<std::string>();
 }
 
+std::string QuestFlagLabel(const nlohmann::json& flag) {
+  if (!flag.is_object())
+    return {};
+  std::vector<std::string> fields;
+  for (const char* key : {"symbol", "address", "bitmask", "bit_const"}) {
+    auto value = JsonStringField(flag, key);
+    if (!value.empty())
+      fields.push_back(std::move(value));
+  }
+  return absl::StrJoin(fields, " ");
+}
+
 int JsonIntField(const nlohmann::json& obj, const char* key, int fallback) {
   if (!obj.is_object()) {
     return fallback;
@@ -1698,6 +1710,7 @@ void MessageContextIndex::AddQuestTrackerJson(std::string_view json_text,
         }
         if (st.contains("sets_flag") && st["sets_flag"].is_object()) {
           const auto& flag = st["sets_flag"];
+          stage.sets_flag = QuestFlagLabel(flag);
           stage.sram_symbol = JsonStringField(flag, "symbol");
           stage.sram_address = JsonStringField(flag, "address");
           stage.sram_bit_const = JsonStringField(flag, "bit_const");
@@ -1707,6 +1720,14 @@ void MessageContextIndex::AddQuestTrackerJson(std::string_view json_text,
         }
         if (stage.sram_address.empty()) {
           stage.sram_address = quest.sram_address;
+        }
+        stage.grants_item = JsonStringField(st, "grants_item");
+        if (st.contains("required_flags") && st["required_flags"].is_array()) {
+          for (const auto& flag : st["required_flags"]) {
+            auto label = QuestFlagLabel(flag);
+            if (!label.empty())
+              stage.required_flags.push_back(std::move(label));
+          }
         }
         if (st.contains("required_items") && st["required_items"].is_array()) {
           for (const auto& item : st["required_items"]) {

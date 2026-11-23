@@ -10,6 +10,8 @@
 #include <gtest/gtest.h>
 
 #include "core/project.h"
+#include "imgui.h"
+#include "imgui_internal.h"
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "test_utils/expanded_entrance_fixture.h"
@@ -137,7 +139,7 @@ TEST(SpriteDirectoryViewTest, RefreshLoadsProjectNpcRosterAndMatchesRoles) {
   fs::remove_all(root);
 }
 
-TEST(SpriteDirectoryViewTest, RefreshLoadsLinkedQuestsAndMatchesQuestTitle) {
+TEST(SpriteDirectoryViewTest, RendersComparedStagesAcrossDifferentNpcs) {
   namespace fs = std::filesystem;
   const fs::path root =
       fs::temp_directory_path() /
@@ -159,6 +161,8 @@ TEST(SpriteDirectoryViewTest, RefreshLoadsLinkedQuestsAndMatchesQuestTitle) {
           "active": true,
           "npc_role": "quest_giver",
           "message_ids": ["$01BE"]
+        }, {
+          "npc_id": "barn_keeper", "label": "Barn Keeper", "sprite_id": "$31"
         }
       ]
     })json";
@@ -182,7 +186,14 @@ TEST(SpriteDirectoryViewTest, RefreshLoadsLinkedQuestsAndMatchesQuestTitle) {
               "npc_id": "ranch_girl",
               "location_kind": "ow",
               "location_id": "$23",
+              "required_items": ["Magic Powder"],
+              "required_flags": [{"symbol":"VillageFlags", "bitmask":"$04"}],
+              "sets_flag": {"symbol":"SideQuestFlags","bit_const":"!Healed"},
               "message_ids": ["$01BE"]
+            }, {
+              "stage_id": "claim", "label": "Collect Song", "npc_id": "barn_keeper",
+              "location_kind": "room", "location_id": "$104",
+              "message_ids": ["$023A"], "grants_item": "Ocarina"
             }
           ]
         }
@@ -208,6 +219,50 @@ TEST(SpriteDirectoryViewTest, RefreshLoadsLinkedQuestsAndMatchesQuestTitle) {
   entry30.vanilla_name = "Villager";
   EXPECT_TRUE(view.MatchesEntryForTest(entry30, "Song of Time"));
 
+  ctx.dialogue_text = [](int id) -> std::string_view {
+    return id == 0x23A ? "[W:02]Keep this[2]song.[K]The next page."
+                       : "Bring the powder.";
+  };
+  view.Select(0x30);
+  auto* previous = ImGui::GetCurrentContext();
+  auto* imgui = ImGui::CreateContext();
+  ImGui::SetCurrentContext(imgui);
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  auto draw = [&](float width, int expand_depth) {
+    io.DisplaySize = ImVec2(width, 2200);
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::Begin("SpriteDirectoryPreview");
+    ImGui::LogToBuffer(expand_depth);
+    view.Draw(ctx);
+    const std::string rendered = imgui->LogBuffer.c_str();
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::Render();
+    return rendered;
+  };
+
+  draw(1600.0f, 0);
+  const auto compact = draw(1600.0f, 0);
+  EXPECT_NE(compact.find("Open $01BE"), std::string::npos);
+  EXPECT_EQ(compact.find("Keep this song."), std::string::npos);
+  for (float width : {1600.0f, 800.0f}) {
+    const auto rendered = draw(width, 10);
+    EXPECT_EQ(rendered.find("[W:02]"), std::string::npos);
+    EXPECT_EQ(rendered.find("The next page."), std::string::npos);
+    for (const char* expected :
+         {"Stage A", "Stage B", "Ranch Girl", "Barn Keeper", "Map $23",
+          "Room $104", "Magic Powder", "VillageFlags $04",
+          "SideQuestFlags !Healed", "Open $01BE", "Bring the powder.",
+          "Open $023A", "Keep this song.", "Ocarina"}) {
+      EXPECT_NE(rendered.find(expected), std::string::npos)
+          << expected << " at " << width;
+    }
+  }
+  ImGui::DestroyContext(imgui);
+  ImGui::SetCurrentContext(previous);
   fs::remove_all(root);
 }
 
