@@ -1513,11 +1513,18 @@ Overworld::TilesetCacheKey Overworld::MakeTilesetCacheKey(
     int map_index, const OverworldMap& map) const {
   uint8_t window_tag = 0xFF;
   const OverworldTilesetKey tileset_key = map.tileset_key();
-  if (game_data_ != nullptr && game_data_->gfx_sheet_window.has_value()) {
+  if (game_data_ != nullptr) {
     if (const auto w = WindowWorldForOverworldMap(map_index)) {
-      const auto& win = *game_data_->gfx_sheet_window;
-      if (std::any_of(tileset_key.begin(), tileset_key.end(),
-                      [&](uint8_t s) { return win.ContainsSheet(s); })) {
+      if (game_data_->gfx_sheet_window.has_value()) {
+        const auto& win = *game_data_->gfx_sheet_window;
+        if (std::any_of(tileset_key.begin(), tileset_key.end(),
+                        [&](uint8_t s) { return win.ContainsSheet(s); })) {
+          window_tag = static_cast<uint8_t>(*w);
+        }
+      } else if (std::any_of(
+                     tileset_key.begin(), tileset_key.end(), [&](uint8_t s) {
+                       return game_data_->HasSourceWorldSheetForWorld(s, *w);
+                     })) {
         window_tag = static_cast<uint8_t>(*w);
       }
     }

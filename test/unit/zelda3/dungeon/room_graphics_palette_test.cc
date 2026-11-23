@@ -589,13 +589,17 @@ TEST(RoomGraphicsPaletteTest, SpecialWorldKeepsBaseRowWithoutWindowHeader) {
   const auto lw_df = RoomSourcePixels(1);
   const auto sea_df = RoomSourcePixels(5);
   const auto shared_e0 = RoomSourcePixels(6);
+  const auto loomi_f7 = RoomSourcePixels(2);
+  const auto windmill_f7 = RoomSourcePixels(4);
   ASSERT_NE(lw_fe, base_fe);
   RoomGraphicsSourceFiles files;
   auto source = files.Load(
       std::vector<RoomGraphicsSourceFiles::Entry>{{0xFE, {0}, lw_fe},
                                                   {0xDF, {0, 1}, lw_df},
                                                   {0xDF, {2}, sea_df},
-                                                  {0xE0, {}, shared_e0}});
+                                                  {0xE0, {}, shared_e0},
+                                                  {0xF7, {2, 3}, loomi_f7},
+                                                  {0xF7, {1}, windmill_f7}});
   ASSERT_TRUE(source.ok()) << source.status();
   auto data = load(&*source);
   const absl::Cleanup cleanup = [&] {
@@ -608,21 +612,35 @@ TEST(RoomGraphicsPaletteTest, SpecialWorldKeepsBaseRowWithoutWindowHeader) {
   };
   constexpr auto kSea = GfxSheetWindowWorld::kSpecialWorld;
   constexpr auto kLight = GfxSheetWindowWorld::kLightWorld;
-  // Claimed only by world 0: other callers keep the source row, sea keeps base.
+  constexpr auto kDark = GfxSheetWindowWorld::kDarkWorld;
+  constexpr auto kDungeon = GfxSheetWindowWorld::kDungeon;
+  // Claimed only by world 0: light gets source row, other worlds keep base.
   EXPECT_EQ(pixels(0xFE, std::nullopt), lw_fe);
   EXPECT_EQ(pixels(0xFE, kLight), lw_fe);
+  EXPECT_EQ(pixels(0xFE, kDark), base_fe);
   EXPECT_EQ(pixels(0xFE, kSea), base_fe);
+  EXPECT_EQ(pixels(0xFE, kDungeon), base_fe);
   // A world-2 claim wins for the sea even when another entry comes first.
   EXPECT_EQ(pixels(0xDF, kLight), lw_df);
+  EXPECT_EQ(pixels(0xDF, kDark), lw_df);
   EXPECT_EQ(pixels(0xDF, kSea), sea_df);
+  // A world-1 claim (e.g. Abyss Windmill $F7) wins for Dark World even when a
+  // world-[2,3] entry (Loomi $F7) appears earlier in the spec.
+  EXPECT_EQ(pixels(0xF7, kDark), windmill_f7);
+  EXPECT_EQ(pixels(0xF7, kSea), loomi_f7);
+  EXPECT_EQ(pixels(0xF7, kDungeon), loomi_f7);
   // Unscoped rows are shared by every world.
   EXPECT_EQ(pixels(0xE0, kSea), shared_e0);
   EXPECT_FALSE(data->special_world_sheet_pixels.contains(0xE0));
 
   GameData cleared;
   cleared.special_world_sheet_pixels[0xFE] = base_fe;
+  cleared.source_world_sheet_pixels[static_cast<size_t>(kDark)][0xF7] =
+      windmill_f7;
   cleared.Clear();
   EXPECT_TRUE(cleared.special_world_sheet_pixels.empty());
+  EXPECT_TRUE(
+      cleared.source_world_sheet_pixels[static_cast<size_t>(kDark)].empty());
 }
 
 TEST(RoomGraphicsPaletteTest, SheetAvailabilityNeedsRomTableOrDeclaredSource) {

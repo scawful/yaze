@@ -175,11 +175,27 @@ struct GameData : GraphicsSheetStoreHolder {
              kGfxSheetWindowMaxWorlds>
       window_sheet_revisions{};
 
-  // Special-world view of window rows when the ROM has no window header but
-  // the bound source scopes rows by world. The game keeps the base-table
-  // pointer for world 2 unless a world-2 entry claims the row, so a row
-  // claimed only by other worlds (e.g. $FA/$FB) must not leak into sea maps.
+  // Per-world view of window rows when the ROM has no window header but the
+  // bound source scopes rows by world. The game keeps the base-table pointer
+  // for world w unless a world-w entry claims the row, so a row claimed only
+  // by other worlds (e.g. $F7/$F8 Loomi in worlds [2,3] vs Windmill in world 1,
+  // or $FA/$FB in other worlds vs sea maps) must not leak across worlds.
+  std::array<std::map<uint16_t, std::vector<uint8_t>>, kGfxSheetWindowMaxWorlds>
+      source_world_sheet_pixels;
+  // Legacy alias populated alongside source_world_sheet_pixels[kSpecialWorld]
+  // for existing callers/tests.
   std::map<uint16_t, std::vector<uint8_t>> special_world_sheet_pixels;
+
+  bool HasSourceWorldSheetForWorld(uint16_t sheet,
+                                   GfxSheetWindowWorld world) const {
+    const size_t w = static_cast<size_t>(world);
+    if (w < source_world_sheet_pixels.size() &&
+        source_world_sheet_pixels[w].contains(sheet)) {
+      return true;
+    }
+    return world == GfxSheetWindowWorld::kSpecialWorld &&
+           special_world_sheet_pixels.contains(sheet);
+  }
 
   bool IsUnclaimedGraphicsSheetForWorld(
       size_t sheet, std::optional<GfxSheetWindowWorld> world) const {
@@ -209,12 +225,21 @@ struct GameData : GraphicsSheetStoreHolder {
                                    0x1000u);
       }
     }
-    if (world == GfxSheetWindowWorld::kSpecialWorld &&
-        !gfx_sheet_window.has_value()) {
-      const auto it = special_world_sheet_pixels.find(sheet);
-      if (it != special_world_sheet_pixels.end() &&
-          it->second.size() == 0x1000u) {
-        return absl::MakeConstSpan(it->second.data(), 0x1000u);
+    if (world.has_value() && !gfx_sheet_window.has_value()) {
+      const size_t w = static_cast<size_t>(*world);
+      if (w < source_world_sheet_pixels.size()) {
+        const auto it = source_world_sheet_pixels[w].find(sheet);
+        if (it != source_world_sheet_pixels[w].end() &&
+            it->second.size() == 0x1000u) {
+          return absl::MakeConstSpan(it->second.data(), 0x1000u);
+        }
+      }
+      if (*world == GfxSheetWindowWorld::kSpecialWorld) {
+        const auto it = special_world_sheet_pixels.find(sheet);
+        if (it != special_world_sheet_pixels.end() &&
+            it->second.size() == 0x1000u) {
+          return absl::MakeConstSpan(it->second.data(), 0x1000u);
+        }
       }
     }
     const size_t offset = static_cast<size_t>(sheet) * 0x1000u;
@@ -307,6 +332,9 @@ struct GameData : GraphicsSheetStoreHolder {
     }
     window_unclaimed_sheets = {};
     window_sheet_revisions = {};
+    for (auto& world_map : source_world_sheet_pixels) {
+      world_map.clear();
+    }
     special_world_sheet_pixels.clear();
     room_default_entrances.clear();
     sheet_store.Clear();
