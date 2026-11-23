@@ -50,7 +50,7 @@ inline void DrawWorkflowPanelStrip(const char* current_window_id) {
   }};
 
   const float max_right =
-      ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
   const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
   bool first_on_row = true;
 
