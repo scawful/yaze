@@ -5,8 +5,10 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -56,6 +58,7 @@
 #include "app/emu/emulator.h"
 #include "app/startup_flags.h"
 #include "core/gfx_sheet_source.h"
+#include "core/local_update_channel.h"
 #include "core/project.h"
 #include "core/project_editor_lock.h"
 #include "core/project_workspace.h"
@@ -461,6 +464,9 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool HasDuplicateSession(const std::string& filepath);
   void RenameSession(size_t index, const std::string& new_name);
   void Quit();
+  bool CanTriggerUpdateAndRelaunch() const;
+  absl::Status TriggerUpdateAndRelaunch();
+  void PollExternalRomChangeForTest();
 
   bool HasPendingUnsavedSessionAction() const;
   std::string GetPendingUnsavedSessionActionPrompt() const;
@@ -738,6 +744,12 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void ProcessInput();
   void UpdateEditorState();
   void PollProjectWorkflowTasks();
+  void RefreshWatchedRomFingerprint();
+  void PollExternalRomChange();
+  void PollLocalUpdateChannel();
+  void RecordOpenedProjectPath(const std::string& project_filepath,
+                               bool allow_dialogs);
+  void MaybeAdoptGraphicsSpecSha1OnOpen(size_t previous_session_count);
   void DrawInterface();
   void DrawSecondaryWindows();
   void UpdateSystemUIs();
@@ -1037,6 +1049,17 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   std::atomic<uint64_t> ui_sync_frame_id_{0};
   std::unique_ptr<GlobalEditorContext> editor_context_;
   std::unique_ptr<workflow::HackWorkflowBackend> hack_workflow_backend_;
+
+  std::string watched_rom_path_;
+  std::filesystem::file_time_type watched_rom_mtime_{};
+  uintmax_t watched_rom_size_ = 0;
+  bool has_watched_rom_fingerprint_ = false;
+  bool external_rom_change_noticed_ = false;
+  std::chrono::steady_clock::time_point last_rom_poll_time_{};
+
+  bool local_update_ready_ = false;
+  core::LocalUpdateStatus cached_local_update_status_;
+  std::chrono::steady_clock::time_point last_update_poll_time_{};
 
 #ifdef YAZE_WITH_GRPC
   CanvasAutomationServiceImpl* canvas_automation_service_ = nullptr;

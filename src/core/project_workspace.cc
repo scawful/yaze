@@ -321,6 +321,282 @@ absl::Status UpdateBundleManifestRomChecksum(const fs::path& bundle_dir,
   return absl::OkStatus();
 }
 
+namespace {
+
+std::string TrimIniToken(std::string_view sv) {
+  const auto first = sv.find_first_not_of(" \t\r\n");
+  if (first == std::string_view::npos) {
+    return "";
+  }
+  const auto last = sv.find_last_not_of(" \t\r\n");
+  return std::string(sv.substr(first, last - first + 1));
+}
+
+bool ContainsAsciiSubstringIgnoreCase(std::string_view haystack,
+                                      std::string_view needle) {
+  std::string lower_h = absl::AsciiStrToLower(haystack);
+  std::string lower_n = absl::AsciiStrToLower(needle);
+  return absl::StrContains(lower_h, lower_n);
+}
+
+bool PathStartsWithDirectoryPrefix(std::string_view candidate,
+                                   std::string_view prefix) {
+  if (prefix.empty() || candidate.size() < prefix.size()) {
+    return false;
+  }
+  std::string clean_prefix(prefix);
+  while (clean_prefix.size() > 1 &&
+         (clean_prefix.back() == '/' || clean_prefix.back() == '\\')) {
+    clean_prefix.pop_back();
+  }
+  if (!absl::StartsWith(candidate, clean_prefix)) {
+    return false;
+  }
+  return candidate.size() == clean_prefix.size() ||
+         candidate[clean_prefix.size()] == '/' ||
+         candidate[clean_prefix.size()] == '\\';
+}
+
+}  // namespace
+
+std::filesystem::path DefaultGlobalSettingsPath() {
+  const char* home = std::getenv("HOME");
+#ifdef _WIN32
+  if (home == nullptr || *home == '\0') {
+    home = std::getenv("USERPROFILE");
+  }
+#endif
+  if (home == nullptr || *home == '\0') {
+    return {};
+  }
+  return std::filesystem::path(home) / ".yaze" / "yaze_settings.ini";
+}
+
+std::string ReadGlobalLastProjectPath(
+    const std::filesystem::path& settings_path) {
+  namespace fs = std::filesystem;
+  const fs::path target =
+      settings_path.empty() ? DefaultGlobalSettingsPath() : settings_path;
+  if (target.empty()) {
+    return "";
+  }
+  std::error_code ec;
+  if (!fs::is_regular_file(target, ec) || ec) {
+    return "";
+  }
+  std::ifstream in(target, std::ios::binary);
+  if (!in) {
+    return "";
+  }
+
+  std::string current_section;
+  std::string last_project;
+  bool restore_disabled = false;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    const std::string trimmed = TrimIniToken(line);
+    if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';') {
+      continue;
+    }
+    if (trimmed.front() == '[' && trimmed.back() == ']') {
+      current_section = absl::AsciiStrToLower(TrimIniToken(
+          std::string_view(trimmed).substr(1, trimmed.size() - 2)));
+      continue;
+    }
+    if (!current_section.empty() && current_section != "general") {
+      continue;
+    }
+    const size_t eq = trimmed.find('=');
+    if (eq == std::string::npos) {
+      continue;
+    }
+    const std::string key = absl::AsciiStrToLower(
+        TrimIniToken(std::string_view(trimmed).substr(0, eq)));
+    const std::string val =
+        TrimIniToken(std::string_view(trimmed).substr(eq + 1));
+    if (key == "restore_last_session") {
+      const std::string lower_val = absl::AsciiStrToLower(val);
+      restore_disabled = (lower_val == "0" || lower_val == "false");
+    } else if (key == "last_project_path") {
+      last_project = val;
+    }
+  }
+  if (restore_disabled) {
+    return "";
+  }
+  return last_project;
+}
+
+absl::Status RecordGlobalLastProjectPath(
+    const std::string& project_path,
+    const std::filesystem::path& settings_path) {
+  namespace fs = std::filesystem;
+  const fs::path target =
+      settings_path.empty() ? DefaultGlobalSettingsPath() : settings_path;
+  if (target.empty()) {
+    return absl::FailedPreconditionError("HOME is not set");
+  }
+  std::error_code ec;
+  if (!target.parent_path().empty()) {
+    fs::create_directories(target.parent_path(), ec);
+    if (ec) {
+      return absl::PermissionDeniedError(
+          absl::StrFormat("cannot create settings directory %s: %s",
+                          target.parent_path().string(), ec.message()));
+    }
+  }
+
+  std::vector<std::string> lines;
+  std::string newline = "\n";
+  if (fs::exists(target, ec) && !ec) {
+    std::ifstream in(target, std::ios::binary);
+    if (!in) {
+      return absl::PermissionDeniedError(
+          absl::StrFormat("cannot read %s", target.string()));
+    }
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    const std::string content = buffer.str();
+    if (content.find("\r\n") != std::string::npos) {
+      newline = "\r\n";
+    }
+    std::istringstream stream(content);
+    std::string line;
+    while (std::getline(stream, line)) {
+      if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+      }
+      lines.push_back(line);
+    }
+  }
+
+  const std::string replacement_line = "last_project_path=" + project_path;
+  bool replaced = false;
+  size_t insert_after_last_rom = std::string::npos;
+  std::string current_section;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const std::string trimmed = TrimIniToken(lines[i]);
+    if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';') {
+      continue;
+    }
+    if (trimmed.front() == '[' && trimmed.back() == ']') {
+      current_section = absl::AsciiStrToLower(TrimIniToken(
+          std::string_view(trimmed).substr(1, trimmed.size() - 2)));
+      continue;
+    }
+    if (!current_section.empty() && current_section != "general") {
+      continue;
+    }
+    const size_t eq = trimmed.find('=');
+    if (eq == std::string::npos) {
+      continue;
+    }
+    const std::string key = absl::AsciiStrToLower(
+        TrimIniToken(std::string_view(trimmed).substr(0, eq)));
+    if (key == "last_project_path") {
+      lines[i] = replacement_line;
+      replaced = true;
+      break;
+    }
+    if (key == "last_rom_path") {
+      insert_after_last_rom = i;
+    }
+  }
+
+  if (!replaced) {
+    if (insert_after_last_rom != std::string::npos) {
+      lines.insert(lines.begin() +
+                       static_cast<std::ptrdiff_t>(insert_after_last_rom + 1),
+                   replacement_line);
+    } else {
+      lines.push_back(replacement_line);
+    }
+  }
+
+  std::ostringstream out_text;
+  for (const auto& line : lines) {
+    out_text << line << newline;
+  }
+
+  const fs::path tmp = target.string() + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      return absl::PermissionDeniedError(
+          absl::StrFormat("cannot write %s", tmp.string()));
+    }
+    out << out_text.str();
+    if (!out) {
+      fs::remove(tmp, ec);
+      return absl::DataLossError(
+          absl::StrFormat("short write to %s", tmp.string()));
+    }
+  }
+  fs::rename(tmp, target, ec);
+  if (ec) {
+    fs::remove(tmp, ec);
+    return absl::InternalError(absl::StrFormat("cannot replace %s: %s",
+                                               target.string(), ec.message()));
+  }
+  return absl::OkStatus();
+}
+
+std::string CanonicalProjectOpenTarget(const std::string& project_filepath) {
+  if (project_filepath.empty()) {
+    return "";
+  }
+  namespace fs = std::filesystem;
+  const fs::path p = fs::path(project_filepath).lexically_normal();
+  if (absl::AsciiStrToLower(p.filename().string()) == "project.yaze" &&
+      absl::AsciiStrToLower(p.parent_path().extension().string()) ==
+          ".yazeproj") {
+    return p.parent_path().string();
+  }
+  return project_filepath;
+}
+
+bool IsEligibleGlobalLastProjectPath(const std::string& project_path) {
+  if (project_path.empty()) {
+    return false;
+  }
+  namespace fs = std::filesystem;
+  const fs::path normalized = fs::path(project_path).lexically_normal();
+  const std::string norm_str = normalized.string();
+  if (absl::EndsWithIgnoreCase(norm_str, ".yaze-proposal")) {
+    return false;
+  }
+  if (PathStartsWithDirectoryPrefix(norm_str, "/tmp") ||
+      PathStartsWithDirectoryPrefix(norm_str, "/private/tmp") ||
+      PathStartsWithDirectoryPrefix(norm_str, "/var/folders")) {
+    return false;
+  }
+  std::error_code ec;
+  const fs::path sys_tmp = fs::temp_directory_path(ec);
+  if (!ec && !sys_tmp.empty()) {
+    const std::string tmp_str = sys_tmp.lexically_normal().string();
+    if (PathStartsWithDirectoryPrefix(norm_str, tmp_str)) {
+      return false;
+    }
+    const fs::path canonical_tmp = fs::weakly_canonical(sys_tmp, ec);
+    if (!ec && !canonical_tmp.empty() &&
+        PathStartsWithDirectoryPrefix(
+            norm_str, canonical_tmp.lexically_normal().string())) {
+      return false;
+    }
+  }
+  for (const auto& part : normalized) {
+    const std::string lower_part = absl::AsciiStrToLower(part.string());
+    if (lower_part == "proposals" || lower_part == "sandboxes" ||
+        ContainsAsciiSubstringIgnoreCase(lower_part, ".yaze-proposal")) {
+      return false;
+    }
+  }
+  return true;
+}
+
 std::string RomHashToRecordOnOpen(const std::string& expected_hash,
                                   const std::string& rom_sha1,
                                   const std::string& rom_crc32) {

@@ -516,5 +516,51 @@ TEST(ProjectWorkspaceTest, UpdateProjectDescriptorKeyPreservesSymlinkTarget) {
   EXPECT_THAT(ReadFile(real_path), HasSubstr("expected_hash=cafebabe\n"));
 }
 
+TEST(ProjectWorkspaceTest, GlobalLastProjectRoundTripAndPreservesComments) {
+  ScopedDir dir(yaze::test::UniqueTempPath("global_last_project"));
+  const fs::path ini = dir.path() / "nested" / "yaze_settings.ini";
+
+  EXPECT_TRUE(ReadGlobalLastProjectPath(ini).empty());
+
+  const std::string target_bundle =
+      "/Users/scawful/Zelda/Projects/Oracle.yazeproj";
+  ASSERT_TRUE(RecordGlobalLastProjectPath(target_bundle, ini).ok());
+  EXPECT_EQ(ReadGlobalLastProjectPath(ini), target_bundle);
+
+  WriteFile(ini,
+            "# keep comment\n"
+            "font_global_scale=1\n"
+            "last_rom_path=/tmp/x.sfc\n"
+            "last_project_path=/old/path.yaze\n"
+            "restore_last_session=1\n");
+  ASSERT_TRUE(RecordGlobalLastProjectPath(target_bundle, ini).ok());
+  EXPECT_EQ(ReadGlobalLastProjectPath(ini), target_bundle);
+  const std::string written = ReadFile(ini);
+  EXPECT_THAT(written, HasSubstr("# keep comment\n"));
+  EXPECT_THAT(written, HasSubstr("font_global_scale=1\n"));
+  EXPECT_THAT(written, HasSubstr("last_project_path=" + target_bundle + "\n"));
+
+  WriteFile(
+      ini, "last_project_path=" + target_bundle + "\nrestore_last_session=0\n");
+  EXPECT_TRUE(ReadGlobalLastProjectPath(ini).empty());
+}
+
+TEST(ProjectWorkspaceTest, CanonicalTargetAndEligibilityFilterWorkAsExpected) {
+  EXPECT_EQ(CanonicalProjectOpenTarget("/a/Oracle.yazeproj/project.yaze"),
+            "/a/Oracle.yazeproj");
+  EXPECT_EQ(CanonicalProjectOpenTarget("/a/Plain.yaze"), "/a/Plain.yaze");
+
+  EXPECT_TRUE(IsEligibleGlobalLastProjectPath(
+      "/Users/scawful/Zelda/Projects/Oracle-of-Secrets/"
+      "Oracle-of-Secrets.yazeproj"));
+  EXPECT_FALSE(IsEligibleGlobalLastProjectPath(""));
+  EXPECT_FALSE(IsEligibleGlobalLastProjectPath("/tmp/Temp.yazeproj"));
+  EXPECT_FALSE(IsEligibleGlobalLastProjectPath("/private/tmp/Temp.yaze"));
+  EXPECT_FALSE(IsEligibleGlobalLastProjectPath(
+      "/Users/a/.workspace/proposals/p/project.yaze"));
+  EXPECT_FALSE(IsEligibleGlobalLastProjectPath(
+      "/Users/a/.workspace/sandboxes/s/project.yaze"));
+}
+
 }  // namespace
 }  // namespace yaze::project

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -1683,6 +1684,98 @@ absl::Status EditorManager::RetireNativeSaveTransfer(
 #endif
 }
 
+void EditorManager::RecordOpenedProjectPath(const std::string& project_filepath,
+                                            bool allow_dialogs) {
+  if (!allow_dialogs || user_settings_.prefs().test_mode ||
+      std::getenv("YAZE_SKIP_GLOBAL_SETTINGS") != nullptr) {
+    return;
+  }
+  const std::string target =
+      project::CanonicalProjectOpenTarget(project_filepath);
+  if (!project::IsEligibleGlobalLastProjectPath(target)) {
+    return;
+  }
+  user_settings_.prefs().last_project_path = target;
+  (void)user_settings_.Save();
+  (void)project::RecordGlobalLastProjectPath(target);
+}
+
+void EditorManager::MaybeAdoptGraphicsSpecSha1OnOpen(
+    size_t previous_session_count) {
+  if (!current_project_.rom_metadata.adopt_hash_on_open ||
+      !core::GfxSheetSource::Selected(current_project_) ||
+      current_project_.filepath.empty()) {
+    return;
+  }
+  auto spec_info =
+      core::GfxSheetSource::InspectSpecSha1Mismatch(current_project_);
+  if (!spec_info.has_value() || !spec_info->spec_valid) {
+    return;
+  }
+  if (session_coordinator_) {
+    for (size_t i = 0; i < previous_session_count; ++i) {
+      auto* existing =
+          static_cast<RomSession*>(session_coordinator_->GetSession(i));
+      if (!existing) {
+        continue;
+      }
+      if (SessionSharesGraphicsSpec(*existing, current_project_.filepath,
+                                    spec_info->spec_path)) {
+        if (auto* gfx = static_cast<GraphicsEditor*>(
+                existing->editors.GetExistingEditor(EditorType::kGraphics));
+            gfx != nullptr && (gfx->HasPendingSourceChanges() ||
+                               gfx->HasPendingScratchChanges())) {
+          return;
+        }
+      }
+      if (existing->project_file_editor_state.initialized &&
+          existing->project_file_editor_state.modified &&
+          SessionCoordinator::PathsReferToSameBackingFile(
+              existing->project_file_editor_state.filepath,
+              current_project_.filepath)) {
+        return;
+      }
+    }
+  }
+
+  absl::Status update_status;
+  if (current_project_.format == project::ProjectFormat::kYazeNative &&
+      std::filesystem::exists(current_project_.filepath)) {
+    update_status = current_project_.UpdateDescriptorKeyOnDisk(
+        "graphics_sheets", "source_spec_sha1", spec_info->on_disk_sha1);
+    if (!update_status.ok() &&
+        absl::StrContains(update_status.message(), "not an INI project file")) {
+      current_project_.graphics_sheets.source_spec_sha1 =
+          spec_info->on_disk_sha1;
+      update_status = current_project_.Save();
+    }
+  } else {
+    current_project_.graphics_sheets.source_spec_sha1 = spec_info->on_disk_sha1;
+    update_status = current_project_.Save();
+  }
+  if (!update_status.ok()) {
+    LOG_WARN("EditorManager", "Graphics spec SHA1 adopt skipped: %s",
+             std::string(update_status.message()).c_str());
+    return;
+  }
+
+  current_project_.graphics_sheets.source_spec_sha1 = spec_info->on_disk_sha1;
+  if (session_coordinator_) {
+    if (auto* session = session_coordinator_->GetActiveRomSession();
+        session && session->project_context) {
+      session->project_context->graphics_sheets.source_spec_sha1 =
+          spec_info->on_disk_sha1;
+      session->project_context->RestoreDescriptorBaselineBytes(
+          current_project_.loaded_descriptor_bytes());
+    }
+  }
+  LOG_INFO("EditorManager", "Graphics spec SHA1 adopted on open: %s -> %s",
+           spec_info->recorded_sha1.c_str(), spec_info->on_disk_sha1.c_str());
+  toast_manager_.Show(
+      "Graphics spec changed since last open; updated SHA1 recorded.",
+      ToastType::kInfo);
+}
+
 absl::Status EditorManager::LoadProjectWithRom(bool allow_dialogs) {
   const auto replaced_project_session_id =
       pending_project_open_transition_
@@ -1988,6 +2081,7 @@ absl::Status EditorManager::LoadProjectWithRom(bool allow_dialogs) {
 
   if (auto* rom = GetCurrentRom(); rom && rom->is_loaded()) {
     MaybeAdoptRomHashOnOpen();
+    MaybeAdoptGraphicsSpecSha1OnOpen(previous_session_count);
     if (IsRomHashMismatch()) {
       toast_manager_.Show(
           "Project ROM hash mismatch detected. Check ROM Identity settings.",
@@ -2201,6 +2295,7 @@ absl::Status EditorManager::LoadProjectWithRom(bool allow_dialogs) {
   auto& manager = project::RecentFilesManager::GetInstance();
   manager.AddFile(current_project_.filepath);
   manager.Save();
+  RecordOpenedProjectPath(current_project_.filepath, allow_dialogs);
 
   // Update project management panel with loaded project
   if (project_management_panel_) {

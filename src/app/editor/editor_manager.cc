@@ -54,6 +54,7 @@
 #ifdef _WIN32
 #include <process.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -4424,8 +4425,376 @@ absl::Status EditorManager::ReloadProjectRom() {
                                             current_project_.rom_filename));
   AdmitProjectSessionPageTile16(*session, &replacement_rom);
   RETURN_IF_ERROR(rom_lifecycle_.CheckRomOpenPolicy(&replacement_rom));
-  return ReplaceActiveSessionRom(std::move(replacement_rom),
-                                 current_project_.rom_filename);
+
+  std::optional<project::YazeProject> previous_project_context;
+  std::string adopted_rom_hash;
+  std::string adopted_rom_sha1;
+  std::string adopted_spec_sha1;
+  if (current_project_.rom_metadata.adopt_hash_on_open) {
+    project::YazeProject candidate = current_project_;
+    const auto hashes = util::ComputeRomIdentityHashes(replacement_rom.data(),
+                                                       replacement_rom.size());
+    const std::string record = project::RomHashToRecordOnOpen(
+        candidate.rom_metadata.expected_hash, hashes.sha1, hashes.crc32);
+    if (!record.empty() && record != candidate.rom_metadata.expected_hash) {
+      adopted_rom_hash = record;
+      candidate.rom_metadata.expected_hash = record;
+    }
+    if (!hashes.sha1.empty()) {
+      adopted_rom_sha1 = hashes.sha1;
+    }
+    if (core::GfxSheetSource::Selected(candidate)) {
+      auto spec_info = core::GfxSheetSource::InspectSpecSha1Mismatch(candidate);
+      if (spec_info.has_value()) {
+        if (!spec_info->spec_valid) {
+          return absl::FailedPreconditionError(
+              spec_info->validation_error.empty()
+                  ? "Updated graphics spec on disk is invalid"
+                  : spec_info->validation_error);
+        }
+        adopted_spec_sha1 = spec_info->on_disk_sha1;
+        candidate.graphics_sheets.source_spec_sha1 = adopted_spec_sha1;
+      }
+    }
+    if (candidate.hack_manifest.graphics_sheet_layout().pointer_layout ||
+        core::GfxSheetSource::Selected(candidate)) {
+      RETURN_IF_ERROR(
+          core::ResolveGfxSheetLayout(replacement_rom, candidate).status());
+      if (core::GfxSheetSource::Selected(candidate)) {
+        RETURN_IF_ERROR(core::GfxSheetSource::Load(candidate).status());
+      }
+    }
+    if (!adopted_rom_hash.empty() || !adopted_spec_sha1.empty()) {
+      previous_project_context = session->project_context;
+      session->project_context = candidate;
+    }
+  }
+
+  const bool clearing_external_notice = external_rom_change_noticed_;
+  auto replace_status = ReplaceActiveSessionRom(std::move(replacement_rom),
+                                                current_project_.rom_filename);
+  if (!replace_status.ok()) {
+    if (previous_project_context.has_value()) {
+      if (auto* rollback_session =
+              session_coordinator_->GetActiveRomSession()) {
+        rollback_session->project_context = *previous_project_context;
+      }
+    }
+    return replace_status;
+  }
+
+  if (!adopted_rom_hash.empty() || !adopted_spec_sha1.empty()) {
+    if (!current_project_.filepath.empty() &&
+        !current_project_.CheckDescriptorUnchangedOnDisk().ok()) {
+      (void)current_project_.RefreshDescriptorBaselineFromDisk();
+    }
+    if (!adopted_rom_hash.empty()) {
+      if (!current_project_.filepath.empty() &&
+          current_project_.format == project::ProjectFormat::kYazeNative &&
+          std::filesystem::exists(current_project_.filepath)) {
+        auto st = current_project_.UpdateDescriptorKeyOnDisk(
+            "rom", "expected_hash", adopted_rom_hash);
+        if (st.ok()) {
+          current_project_.rom_metadata.expected_hash = adopted_rom_hash;
+        } else {
+          LOG_WARN("EditorManager",
+                   "Reload ROM expected_hash update skipped: %s",
+                   std::string(st.message()).c_str());
+        }
+      } else {
+        current_project_.rom_metadata.expected_hash = adopted_rom_hash;
+        (void)current_project_.Save();
+      }
+    }
+    if (!adopted_spec_sha1.empty()) {
+      if (!current_project_.filepath.empty() &&
+          current_project_.format == project::ProjectFormat::kYazeNative &&
+          std::filesystem::exists(current_project_.filepath)) {
+        auto st = current_project_.UpdateDescriptorKeyOnDisk(
+            "graphics_sheets", "source_spec_sha1", adopted_spec_sha1);
+        if (st.ok()) {
+          current_project_.graphics_sheets.source_spec_sha1 = adopted_spec_sha1;
+        }
+      } else {
+        current_project_.graphics_sheets.source_spec_sha1 = adopted_spec_sha1;
+        (void)current_project_.Save();
+      }
+    }
+    if (adopted_rom_sha1.size() == 40 && !current_project_.filepath.empty()) {
+      const auto bundle =
+          std::filesystem::path(current_project_.filepath).parent_path();
+      if (bundle.extension() == ".yazeproj" &&
+          std::filesystem::exists(bundle / "manifest.json")) {
+        (void)project::UpdateBundleManifestRomChecksum(bundle,
+                                                       adopted_rom_sha1);
+      }
+    }
+    if (auto* reloaded_session = session_coordinator_->GetActiveRomSession();
+        reloaded_session && reloaded_session->project_context) {
+      reloaded_session->project_context->rom_metadata.expected_hash =
+          current_project_.rom_metadata.expected_hash;
+      reloaded_session->project_context->graphics_sheets.source_spec_sha1 =
+          current_project_.graphics_sheets.source_spec_sha1;
+      reloaded_session->project_context->RestoreDescriptorBaselineBytes(
+          current_project_.loaded_descriptor_bytes());
+    }
+    CaptureActiveProjectContext();
+    RestoreCurrentRomIdentity();
+  }
+
+  if (clearing_external_notice) {
+    status_bar_.ClearNotification();
+  }
+  RefreshWatchedRomFingerprint();
+  toast_manager_.Show("Reloaded project ROM from disk", ToastType::kSuccess);
+  return absl::OkStatus();
+}
+
+void EditorManager::RefreshWatchedRomFingerprint() {
+  watched_rom_path_.clear();
+  has_watched_rom_fingerprint_ = false;
+  external_rom_change_noticed_ = false;
+  watched_rom_size_ = 0;
+
+  if (!session_coordinator_) {
+    return;
+  }
+  const auto* session = session_coordinator_->GetActiveRomSession();
+  if (!session || !session->rom.is_loaded() ||
+      session->rom.filename().empty()) {
+    return;
+  }
+  std::error_code ec;
+  const std::filesystem::path rom_path(session->rom.filename());
+  if (!std::filesystem::is_regular_file(rom_path, ec) || ec) {
+    return;
+  }
+  const auto mtime = std::filesystem::last_write_time(rom_path, ec);
+  if (ec) {
+    return;
+  }
+  const auto size = std::filesystem::file_size(rom_path, ec);
+  if (ec) {
+    return;
+  }
+  watched_rom_path_ = session->rom.filename();
+  watched_rom_mtime_ = mtime;
+  watched_rom_size_ = size;
+  has_watched_rom_fingerprint_ = true;
+}
+
+void EditorManager::PollExternalRomChangeForTest() {
+  last_rom_poll_time_ = std::chrono::steady_clock::time_point{};
+  PollExternalRomChange();
+}
+
+void EditorManager::PollExternalRomChange() {
+  if (user_settings_.prefs().test_mode || !session_coordinator_) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (last_rom_poll_time_ != std::chrono::steady_clock::time_point{} &&
+      now - last_rom_poll_time_ < std::chrono::seconds(2)) {
+    return;
+  }
+  last_rom_poll_time_ = now;
+
+  auto* session = session_coordinator_->GetActiveRomSession();
+  if (!session || !session->rom.is_loaded() ||
+      session->rom.filename().empty()) {
+    if (external_rom_change_noticed_) {
+      status_bar_.ClearNotification();
+      external_rom_change_noticed_ = false;
+    }
+    watched_rom_path_.clear();
+    has_watched_rom_fingerprint_ = false;
+    return;
+  }
+  if (!has_watched_rom_fingerprint_ ||
+      session->rom.filename() != watched_rom_path_) {
+    RefreshWatchedRomFingerprint();
+    return;
+  }
+
+  std::error_code ec;
+  const std::filesystem::path rom_path(watched_rom_path_);
+  if (!std::filesystem::is_regular_file(rom_path, ec) || ec) {
+    return;
+  }
+  const auto mtime = std::filesystem::last_write_time(rom_path, ec);
+  if (ec) {
+    return;
+  }
+  const auto size = std::filesystem::file_size(rom_path, ec);
+  if (ec) {
+    return;
+  }
+  if (mtime == watched_rom_mtime_ && size == watched_rom_size_) {
+    return;
+  }
+
+  if (session->rom_baseline && !session->rom_baseline->backing_sha256.empty()) {
+    auto disk_sha = core::ComputeSourceArtifactFileSha256(rom_path);
+    if (disk_sha.ok() && *disk_sha == session->rom_baseline->backing_sha256) {
+      watched_rom_mtime_ = mtime;
+      watched_rom_size_ = size;
+      return;
+    }
+  }
+
+  watched_rom_mtime_ = mtime;
+  watched_rom_size_ = size;
+  external_rom_change_noticed_ = true;
+
+  const bool dirty = SessionHasPendingRomWork(GetCurrentSessionIndex()) ||
+                     session->editors.HasPendingProjectDraftChanges() ||
+                     session->project_dirty;
+  if (dirty) {
+    status_bar_.SetNotification(
+        "ROM changed on disk (unsaved edits in Yaze)",
+        StatusBarSegmentOptions{.tooltip = "Save or discard your edits before "
+                                           "reloading the ROM from disk."});
+  } else {
+    status_bar_.SetNotification(
+        "ROM updated on disk \u2014 Click to Reload",
+        StatusBarSegmentOptions{
+            .on_click =
+                [this]() {
+                  QueueDeferredAction([this]() {
+                    auto st = ReloadProjectRom();
+                    if (!st.ok()) {
+                      toast_manager_.Show(std::string(st.message()),
+                                          ToastType::kError);
+                    }
+                  });
+                },
+            .tooltip = "Reload the updated ROM from disk into Yaze."});
+  }
+}
+
+void EditorManager::PollLocalUpdateChannel() {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+  if (user_settings_.prefs().test_mode) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (last_update_poll_time_ != std::chrono::steady_clock::time_point{} &&
+      now - last_update_poll_time_ < std::chrono::seconds(10)) {
+    return;
+  }
+  last_update_poll_time_ = now;
+
+  auto status_or = core::CheckLocalUpdateChannel();
+  if (!status_or.ok()) {
+    return;
+  }
+  cached_local_update_status_ = *status_or;
+  if (cached_local_update_status_.update_available && !local_update_ready_) {
+    local_update_ready_ = true;
+    if (!external_rom_change_noticed_) {
+      std::string tooltip =
+          "Install the latest staged Yaze build and reopen your project.";
+      if (!cached_local_update_status_.staged_label.empty()) {
+        tooltip = absl::StrFormat(
+            "Install the latest staged Yaze build (%s) and reopen your "
+            "project.",
+            cached_local_update_status_.staged_label);
+      }
+      status_bar_.SetNotification(
+          "Yaze update ready \u2014 Click to Update & Relaunch",
+          StatusBarSegmentOptions{.on_click =
+                                      [this]() {
+                                        QueueDeferredAction([this]() {
+                                          auto st = TriggerUpdateAndRelaunch();
+                                          if (!st.ok()) {
+                                            toast_manager_.Show(
+                                                std::string(st.message()),
+                                                ToastType::kWarning);
+                                          }
+                                        });
+                                      },
+                                  .tooltip = tooltip});
+    }
+  }
+#endif
+}
+
+bool EditorManager::CanTriggerUpdateAndRelaunch() const {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+  if (user_settings_.prefs().test_mode) {
+    return false;
+  }
+  return !cached_local_update_status_.updater_script_path.empty() ||
+         !core::DefaultLocalUpdaterScriptPath().empty();
+#else
+  return false;
+#endif
+}
+
+absl::Status EditorManager::TriggerUpdateAndRelaunch() {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+  if (HasAnySessionPendingUnsavedWork() || HasPendingRomSaveConfirmation()) {
+    return absl::FailedPreconditionError(
+        "Save or discard unsaved changes before updating Yaze");
+  }
+  ASSIGN_OR_RETURN(const auto status, core::CheckLocalUpdateChannel());
+  cached_local_update_status_ = status;
+  std::error_code ec;
+  if (status.updater_script_path.empty() ||
+      !std::filesystem::is_regular_file(status.updater_script_path, ec) || ec) {
+    return absl::NotFoundError(
+        "yaze-update helper is not installed (~/.yaze/bin/yaze-update)");
+  }
+  if (!status.update_available) {
+    toast_manager_.Show("Yaze is already on the latest staged build",
+                        ToastType::kInfo);
+    return absl::OkStatus();
+  }
+
+  std::filesystem::path log_dir;
+  if (const char* home = std::getenv("HOME");
+      home != nullptr && *home != '\0') {
+    log_dir = std::filesystem::path(home) / ".yaze" / "logs";
+    std::filesystem::create_directories(log_dir, ec);
+  }
+  const std::string script_str = status.updater_script_path.string();
+  const std::string pid_str = std::to_string(static_cast<long>(getpid()));
+  const std::string log_str =
+      log_dir.empty() ? "/dev/null" : (log_dir / "yaze-update.log").string();
+
+  const pid_t child = fork();
+  if (child < 0) {
+    return absl::InternalError("Failed to spawn yaze-update helper process");
+  }
+  if (child == 0) {
+    setsid();
+    const int dev_null = open("/dev/null", O_RDONLY);
+    if (dev_null >= 0) {
+      dup2(dev_null, STDIN_FILENO);
+      if (dev_null > STDERR_FILENO) {
+        close(dev_null);
+      }
+    }
+    const int log_fd =
+        open(log_str.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (log_fd >= 0) {
+      dup2(log_fd, STDOUT_FILENO);
+      dup2(log_fd, STDERR_FILENO);
+      if (log_fd > STDERR_FILENO) {
+        close(log_fd);
+      }
+    }
+    execl(script_str.c_str(), script_str.c_str(), "--wait-pid", pid_str.c_str(),
+          "--relaunch", static_cast<char*>(nullptr));
+    _exit(127);
+  }
+
+  Quit();
+  return absl::OkStatus();
+#else
+  return absl::UnimplementedError(
+      "Self-update & relaunch is only supported on macOS");
+#endif
 }
 
 void EditorManager::AdmitProjectSessionPageTile16(const RomSession& session,
@@ -5673,6 +6042,7 @@ void EditorManager::RestoreCurrentRomIdentity() {
   rom_lifecycle_.ActivateRomIdentity(
       session_coordinator_ ? session_coordinator_->GetActiveRomSession()
                            : nullptr);
+  RefreshWatchedRomFingerprint();
 }
 
 // IsRomHashMismatch() is now inline in editor_manager.h delegating to

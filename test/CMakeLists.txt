@@ -586,6 +586,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/project_file_passthrough_test.cc
     unit/core/project_editor_lock_test.cc
     unit/core/project_workspace_test.cc
+    unit/core/local_update_channel_test.cc
     unit/core/project_atlas_settings_test.cc
     unit/core/planning_ops_index_test.cc
     unit/core/project_plan_test.cc

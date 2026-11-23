@@ -89,6 +89,8 @@ void EditorManager::ProcessInput() {
 void EditorManager::UpdateEditorState() {
   status_ = absl::OkStatus();
   PollProjectWorkflowTasks();
+  PollExternalRomChange();
+  PollLocalUpdateChannel();
   if (ui_coordinator_) {
     ui_coordinator_->RefreshWorkflowActions();
   }
