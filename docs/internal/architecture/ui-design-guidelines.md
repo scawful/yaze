@@ -104,6 +104,8 @@ To iterate quickly without full rebuilds, worktree churn, or PR waiting:
 
 Keep a named dockable view reachable through the existing window manager. Give each row a domain ID with `PushID` and each translated table column a stable `gui::ColumnLabel` key. The Sprite Directory demonstrates the filter, full-row selection and detail inspector. Keep metadata scans behind the existing explicit action. The ImHex Bookmarks view is a reference for grouping record-specific actions with the selected record. [ImHex Bookmarks source](https://github.com/WerWolv/ImHex/blob/master/plugins/builtin/source/content/views/view_bookmarks.cpp)
 
+For dungeon art views and review sheets, take the location from an author-confirmed name or the project room labels. Use the room ID when a name is unavailable. Identify the preview kit, palette and affected rooms separately. A kit can serve several locations or only part of a dungeon. Distinguish a current render from planned art.
+
 Use the same production draw function in Lab and the editor. Lab's Room List supplies a room ID and a navigation callback to `DungeonRoomNavWidget::Draw`. It can exercise direct hexadecimal entry, neighbor buttons and disabled edges without opening a ROM. Prefer Yaze's existing icon, tooltip, ID-scope and style helpers when adding controls.
 
 For a single-widget iteration, run `build/presets/mac-editor/bin/Debug/lab --room-navigation`. To capture the same fixture without opening a desktop window, run `SDL_VIDEODRIVER=dummy build/presets/mac-editor/bin/Debug/lab --room-navigation --snapshot-bmp /tmp/room-navigation.bmp`.
