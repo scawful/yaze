@@ -305,14 +305,9 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
         case nm::MenuAction::kOpenMenuTilemap:
           m->OpenEditorAndPanelsFromFlags("Screen", "screen.menu_tilemap");
           break;
-        case nm::MenuAction::kOpenProposalWorkbench: {
-          auto& windows = m->window_manager();
-          const auto session_id = m->GetCurrentSessionId();
-          if (windows.OpenWindow(session_id, "proposal.workbench")) {
-            windows.SetWindowPinned(session_id, "proposal.workbench", true);
-          }
+        case nm::MenuAction::kOpenProposalWorkbench:
+          m->OpenProposalWorkbench();
           break;
-        }
         case nm::MenuAction::kKeyboardShortcuts:
           if (auto* ui = m->ui_coordinator()) {
             ui->ShowShortcutsBrowser();

@@ -188,6 +188,53 @@ TEST_F(ProposalWorkspaceTest, ExportRefusesChangedPacketIdentity) {
   EXPECT_FALSE(ExportProposalFeedback(*workspace, "note").ok());
 }
 
+TEST_F(ProposalWorkspaceTest, NoteDraftRoundTripsOutsideDraftProject) {
+  auto workspace = LoadProposalWorkspace(root_);
+  ASSERT_TRUE(workspace.ok());
+  auto empty = ReadProposalNoteDraft(*workspace);
+  ASSERT_TRUE(empty.ok());
+  EXPECT_EQ(*empty, "");
+  // Longer than the old fixed 4096-byte buffer.
+  const std::string note = "Move the inlet one tile\n" + std::string(5000, 'x');
+  ASSERT_TRUE(WriteProposalNoteDraft(*workspace, note).ok());
+  EXPECT_EQ(ProposalNoteDraftPath(*workspace).parent_path(), root_);
+  auto reloaded = LoadProposalWorkspace(root_);
+  ASSERT_TRUE(reloaded.ok()) << reloaded.status();
+  auto read = ReadProposalNoteDraft(*reloaded);
+  ASSERT_TRUE(read.ok());
+  EXPECT_EQ(*read, note);
+  // The note draft is not a draft-project change.
+  auto exported = ExportProposalFeedback(*reloaded, note);
+  ASSERT_TRUE(exported.ok()) << exported.status();
+  std::ifstream stream(*exported);
+  EXPECT_TRUE(json::parse(stream)["changed_files"].empty());
+  ASSERT_TRUE(WriteProposalNoteDraft(*workspace, "").ok());
+  EXPECT_FALSE(fs::exists(ProposalNoteDraftPath(*workspace)));
+}
+
+TEST_F(ProposalWorkspaceTest, NoteDraftRefusesSymlink) {
+  auto workspace = LoadProposalWorkspace(root_);
+  ASSERT_TRUE(workspace.ok());
+  fs::create_symlink(root_ / "baseline.rom", ProposalNoteDraftPath(*workspace));
+  EXPECT_FALSE(ReadProposalNoteDraft(*workspace).ok());
+  EXPECT_FALSE(WriteProposalNoteDraft(*workspace, "note").ok());
+  EXPECT_EQ(Hash("baseline.rom"),
+            packet_["baseline_rom_sha256"].get<std::string>());
+}
+
+TEST_F(ProposalWorkspaceTest, RecognizesOnlyProposalDraftProjects) {
+  EXPECT_TRUE(
+      IsProposalDraftProject((root_ / "Draft.yazeproj/project.yaze").string()));
+  EXPECT_FALSE(IsProposalDraftProject(""));
+  fs::create_directories(root_ / "Other.yazeproj");
+  Write("Other.yazeproj/project.yaze", "[files]\nrom_filename=rom\n");
+  EXPECT_FALSE(
+      IsProposalDraftProject((root_ / "Other.yazeproj/project.yaze").string()));
+  // A normal project with no proposal.json two folders up.
+  EXPECT_FALSE(IsProposalDraftProject(
+      (root_ / "baseline-files/source/project.yaze").string()));
+}
+
 }  // namespace
 }  // namespace yaze::core
 #endif

@@ -117,7 +117,8 @@ absl::StatusOr<std::vector<ProposalMarkupEntry>> ParseSidecar(
   };
   const auto root = json::parse(*bytes, nullptr, false);
   if (!root.is_object() || !root.contains("schema") ||
-      root["schema"] != kMarkupSchema || !root.contains("proposal_file") ||
+      root["schema"] != std::string(kMarkupSchema) ||
+      !root.contains("proposal_file") ||
       root["proposal_file"] != ProposalFilename(proposal_path) ||
       !root.contains("annotations") || !root["annotations"].is_array() ||
       root["annotations"].size() > kMaxMarkupEntries) {
