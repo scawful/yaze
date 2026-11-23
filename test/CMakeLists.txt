@@ -723,6 +723,8 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/project_graphics_asset_catalog_test.cc
     unit/core/project_capability_profile_test.cc
     unit/zelda3/overworld_flight_path_test.cc
+    unit/zelda3/attract_scene_edit_test.cc
+    unit/zelda3/attract_scene_test.cc
     unit/zelda3/cutscene_shot_test.cc
     unit/zelda3/gfx_group_persistence_test.cc
     unit/zelda3/gfx_sheet_inventory_test.cc
