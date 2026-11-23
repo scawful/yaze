@@ -661,6 +661,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   // existing ROM session cannot inherit a different project's targets.
   std::map<std::pair<size_t, std::string>, std::map<std::string, int>>
       project_views_;
+  struct StartupRoomTarget {
+    std::pair<size_t, std::string> owner;
+    int room;
+  };
+  std::optional<StartupRoomTarget> startup_room_target_;
   // DrawContextSensitivePanelControl removed - card control moved to sidebar
 
   // Optional loading_handle for WASM progress tracking (0 = create new)

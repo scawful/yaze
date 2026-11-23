@@ -2195,6 +2195,12 @@ void EditorManager::ProcessStartupActions(const AppConfig& config) {
 
   // Handle jump targets
   if (config.jump_to_room >= 0) {
+    if (current_project_.project_opened() &&
+        IsCurrentProjectContextOwnedBySession(GetCurrentSessionId())) {
+      startup_room_target_ =
+          StartupRoomTarget{{GetCurrentSessionId(), current_project_.filepath},
+                            config.jump_to_room};
+    }
     event_bus_.Publish(JumpToRoomRequestEvent::Create(config.jump_to_room,
                                                       GetCurrentSessionId()));
     if (config.graphics_entrance >= 0) {
@@ -4771,6 +4777,7 @@ absl::Status EditorManager::TriggerUpdateAndRelaunch() {
       log_dir.empty() ? "/dev/null" : (log_dir / "yaze-update.log").string();
 
   std::string resume_project;
+  std::string resume_room;
   if (current_project_.project_opened() &&
       IsCurrentProjectContextOwnedBySession(GetCurrentSessionId())) {
     const auto target =
@@ -4779,6 +4786,11 @@ absl::Status EditorManager::TriggerUpdateAndRelaunch() {
     if (ec) {
       return absl::FailedPreconditionError(absl::StrCat(
           "Cannot resolve the project path for relaunch: ", ec.message()));
+    }
+    if (const auto* editor = GetCurrentEditor();
+        editor && editor->type() == EditorType::kDungeon) {
+      const auto* dungeon = static_cast<const DungeonEditorV2*>(editor);
+      resume_room = std::to_string(dungeon->current_room_id());
     }
   }
 
@@ -4804,14 +4816,11 @@ absl::Status EditorManager::TriggerUpdateAndRelaunch() {
         close(log_fd);
       }
     }
-    if (resume_project.empty()) {
-      execl(script_str.c_str(), script_str.c_str(), "--wait-pid",
-            pid_str.c_str(), "--relaunch", static_cast<char*>(nullptr));
-    } else {
-      execl(script_str.c_str(), script_str.c_str(), "--wait-pid",
-            pid_str.c_str(), "--relaunch", "--project", resume_project.c_str(),
-            static_cast<char*>(nullptr));
-    }
+    // execl stops at the first null flag, including the project-only path.
+    execl(script_str.c_str(), script_str.c_str(), "--wait-pid", pid_str.c_str(),
+          "--relaunch", resume_project.empty() ? nullptr : "--project",
+          resume_project.c_str(), resume_room.empty() ? nullptr : "--room",
+          resume_room.c_str(), static_cast<char*>(nullptr));
     _exit(127);
   }
 
