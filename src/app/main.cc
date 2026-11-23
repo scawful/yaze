@@ -11,12 +11,18 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <set>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include "absl/debugging/symbolize.h"
 #include "absl/strings/ascii.h"
@@ -243,6 +249,37 @@ bool HandleHelpOrVersion(int argc, char** argv) {
   return false;
 }
 
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+void AppendPathSegmentIfMissing(std::string* path_var,
+                                const std::string& segment) {
+  if (segment.empty()) {
+    return;
+  }
+  for (absl::string_view part : absl::StrSplit(*path_var, ':')) {
+    if (part == segment) {
+      return;
+    }
+  }
+  if (path_var->empty()) {
+    *path_var = segment;
+  } else {
+    *path_var = segment + ":" + *path_var;
+  }
+}
+
+void EnsureMacGuiPath() {
+  const char* current_path = std::getenv("PATH");
+  std::string updated = current_path ? current_path : "";
+  AppendPathSegmentIfMissing(&updated, "/opt/homebrew/bin");
+  if (const char* home = std::getenv("HOME");
+      home != nullptr && *home != '\0') {
+    AppendPathSegmentIfMissing(
+        &updated, (std::filesystem::path(home) / ".local" / "bin").string());
+  }
+  setenv("PATH", updated.c_str(), /*overwrite=*/1);
+}
+#endif
+
 }  // namespace
 
 void TickFrame() {
@@ -423,6 +460,47 @@ int main(int argc, char** argv) {
 
   yaze::util::FlagParser parser(yaze::util::global_flag_registry());
   RETURN_IF_EXCEPTION(parser.Parse(argc, argv));
+
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+  EnsureMacGuiPath();
+#endif
+
+  if (FLAGS_proposal->Get().empty() && FLAGS_rom_file->Get().empty() &&
+      !FLAGS_rom_file->specified() && !FLAGS_headless->Get() &&
+      !FLAGS_server->Get() && !FLAGS_service->Get()) {
+    std::string cli_open_target;
+    for (int i = 1; i < argc; ++i) {
+      if (!argv[i] || argv[i][0] == '\0' || argv[i][0] == '-') {
+        continue;
+      }
+      const std::filesystem::path candidate(argv[i]);
+      const std::string ext =
+          absl::AsciiStrToLower(candidate.extension().string());
+      if (ext == ".yazeproj" || ext == ".yaze" || ext == ".zsproj" ||
+          ext == ".sfc" || ext == ".smc") {
+        std::error_code ec;
+        if (std::filesystem::exists(candidate, ec) && !ec) {
+          cli_open_target = candidate.string();
+          break;
+        }
+      }
+    }
+    if (!cli_open_target.empty()) {
+      FLAGS_rom_file->SetValue(cli_open_target);
+    } else if (std::getenv("YAZE_APP_DATA_DIR") == nullptr &&
+               !(FLAGS_startup_welcome->specified() &&
+                 FLAGS_startup_welcome->Get() == "show")) {
+      const std::string last_project =
+          yaze::project::ReadGlobalLastProjectPath();
+      if (!last_project.empty()) {
+        std::error_code ec;
+        const auto descriptor = yaze::project::ProjectFileForPath(last_project);
+        if (std::filesystem::exists(descriptor, ec) && !ec) {
+          FLAGS_rom_file->SetValue(last_project);
+        }
+      }
+    }
+  }
 
   // A project opened from the command line may name its own app-data,
   // proposal and sandbox roots ([workspace] in project.yaze). Apply them

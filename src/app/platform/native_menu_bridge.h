@@ -42,6 +42,7 @@ namespace native_menu {
 enum class MenuAction : int {
   // App menu
   kAbout = 0,
+  kUpdateAndRelaunch,
   kSettings,
   kHide,
   kHideOthers,
@@ -55,6 +56,7 @@ enum class MenuAction : int {
   kProjectManagement,
   kBuildProject,
   kRunProject,
+  kReloadProjectRom,
   kCloseRom,
   // Edit
   kUndo,
@@ -171,6 +173,7 @@ class NativeMenuHost {
   virtual editor::ShortcutManager* shortcut_manager() = 0;
   virtual bool HasLoadedRom() const = 0;
   virtual bool HasActiveProject() const = 0;
+  virtual bool CanUpdateAndRelaunch() const { return false; }
   virtual bool HasCurrentEditor() const = 0;
   virtual bool CanUndo() const = 0;
   virtual bool CanRedo() const = 0;

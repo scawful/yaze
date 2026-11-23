@@ -113,6 +113,11 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
     return rom != nullptr && rom->is_loaded();
   }
 
+  bool CanUpdateAndRelaunch() const override {
+    auto* manager = CurrentEditorManager();
+    return manager && manager->CanTriggerUpdateAndRelaunch();
+  }
+
   bool HasActiveProject() const override {
     auto* manager = CurrentEditorManager();
     return manager && manager->GetCurrentProject()->project_opened() &&
@@ -208,6 +213,12 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
             popups->Show(yaze::editor::PopupID::kAbout);
           }
           break;
+        case nm::MenuAction::kUpdateAndRelaunch:
+          if (const auto status = m->TriggerUpdateAndRelaunch(); !status.ok()) {
+            m->toast_manager()->Show(std::string(status.message()),
+                                     yaze::editor::ToastType::kWarning);
+          }
+          break;
         case nm::MenuAction::kSettings:
           m->SwitchToEditor(yaze::editor::EditorType::kSettings);
           break;
@@ -247,6 +258,12 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
           break;
         case nm::MenuAction::kRunProject:
           (void)m->RunCurrentProject();
+          break;
+        case nm::MenuAction::kReloadProjectRom:
+          if (const auto status = m->ReloadProjectRom(); !status.ok()) {
+            m->toast_manager()->Show(std::string(status.message()),
+                                     yaze::editor::ToastType::kError);
+          }
           break;
         case nm::MenuAction::kCloseRom:
           m->CloseCurrentSession();
@@ -705,6 +722,7 @@ void InstallNativeMainMenu() {
   // App menu (title is replaced by the process name in the menu bar).
   NSMenu* appMenu = AddTopLevelMenu(mainMenu, @"yaze");
   AddActionItem(appMenu, nm::MenuAction::kAbout);
+  AddActionItem(appMenu, nm::MenuAction::kUpdateAndRelaunch);
   [appMenu addItem:[NSMenuItem separatorItem]];
   AddActionItem(appMenu, nm::MenuAction::kSettings);
   [appMenu addItem:[NSMenuItem separatorItem]];
@@ -743,6 +761,7 @@ void InstallNativeMainMenu() {
   AddActionItem(fileMenu, nm::MenuAction::kProjectManagement);
   AddActionItem(fileMenu, nm::MenuAction::kBuildProject);
   AddActionItem(fileMenu, nm::MenuAction::kRunProject);
+  AddActionItem(fileMenu, nm::MenuAction::kReloadProjectRom);
   [fileMenu addItem:[NSMenuItem separatorItem]];
   AddActionItem(fileMenu, nm::MenuAction::kCloseRom);
 
@@ -1037,12 +1056,68 @@ void PollNativeMenuTestActions() {
 }
 #endif
 
+std::vector<std::string> g_pending_open_files;
+
+bool IsSupportedMacOpenExtension(const std::filesystem::path& path) {
+  std::string ext = path.extension().string();
+  for (char& ch : ext) {
+    if (ch >= 'A' && ch <= 'Z') {
+      ch = static_cast<char>(ch - 'A' + 'a');
+    }
+  }
+  return ext == ".yazeproj" || ext == ".yaze" || ext == ".zsproj" ||
+         ext == ".sfc" || ext == ".smc";
+}
+
+bool HandleOpenPathFromMacOS(const std::string& raw_path) {
+  if (raw_path.empty()) {
+    return false;
+  }
+  const std::filesystem::path path(raw_path);
+  if (!IsSupportedMacOpenExtension(path)) {
+    return false;
+  }
+  if (auto* m = CurrentEditorManager()) {
+    m->QueueDeferredAction([raw_path]() {
+      if (auto* em = CurrentEditorManager()) {
+        const auto st = em->OpenRomOrProject(raw_path);
+        if (!st.ok()) {
+          em->toast_manager()->Show(std::string(st.message()),
+                                    yaze::editor::ToastType::kError);
+        }
+      }
+    });
+  } else {
+    g_pending_open_files.push_back(raw_path);
+  }
+  return true;
+}
+
 }  // namespace
 
 @interface AppDelegate : NSObject <NSApplicationDelegate>
 @end
 
 @implementation AppDelegate
+
+- (BOOL)application:(NSApplication *)sender openFile:(NSString *)filename {
+  (void)sender;
+  if (!filename) {
+    return NO;
+  }
+  return HandleOpenPathFromMacOS([filename UTF8String]) ? YES : NO;
+}
+
+- (void)application:(NSApplication *)sender openFiles:(NSArray<NSString *> *)filenames {
+  bool accepted = false;
+  for (NSString* file in filenames) {
+    if (file && HandleOpenPathFromMacOS([file UTF8String])) {
+      accepted = true;
+    }
+  }
+  [sender replyToOpenOrPrint:accepted ? NSApplicationDelegateReplySuccess
+                                      : NSApplicationDelegateReplyFailure];
+}
 
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
   // The main menu is installed after SDL initializes (InstallNativeMainMenu);
@@ -1090,9 +1165,15 @@ extern "C" void yaze_initialize_cocoa() {
 extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
   yaze_initialize_cocoa();
 
+  yaze::AppConfig effective_config = config;
+  if (!g_pending_open_files.empty() && effective_config.rom_file.empty()) {
+    effective_config.rom_file = g_pending_open_files.front();
+    g_pending_open_files.erase(g_pending_open_files.begin());
+  }
+
   // Initialize the Application singleton with the provided config
   // This will create the Controller and the SDL Window
-  yaze::Application::Instance().Initialize(config);
+  yaze::Application::Instance().Initialize(effective_config);
 
   // Main loop
   // We continue to run our own loop rather than [NSApp run]
@@ -1102,9 +1183,9 @@ extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
   auto& app = yaze::Application::Instance();
 #if defined(YAZE_HTTP_API_ENABLED)
   // Native macOS returns through this loop before main's desktop setup.
-  auto api_server = yaze::app::SetupEditorHttpServer(config);
+  auto api_server = yaze::app::SetupEditorHttpServer(effective_config);
 #else
-  if (config.enable_api) {
+  if (effective_config.enable_api) {
     LOG_WARN("App", "HTTP API requested but unavailable in this build");
   }
 #endif
@@ -1112,6 +1193,14 @@ extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
   if (app.IsReady()) {
     @autoreleasepool {
       if (auto* manager = CurrentEditorManager()) {
+        for (const auto& queued_path : g_pending_open_files) {
+          manager->QueueDeferredAction([queued_path]() {
+            if (auto* em = CurrentEditorManager()) {
+              (void)em->OpenRomOrProject(queued_path);
+            }
+          });
+        }
+        g_pending_open_files.clear();
         if (auto* ui = manager->ui_coordinator()) {
           ui->SetMainWorkspaceActions(
               []() { return MainWindowOnActiveSpace() != nil; },

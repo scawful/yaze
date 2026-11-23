@@ -91,6 +91,29 @@ RomIdentityMismatchInfo InspectRomIdentityMismatch(
 std::string FormatRomIdentityMismatchFields(
     const RomIdentityMismatchInfo& info);
 
+// Resolves $HOME/.yaze/yaze_settings.ini directly without consulting
+// YAZE_APP_DATA_DIR, because project [workspace] folders redirect
+// YAZE_APP_DATA_DIR into per-project storage.
+std::filesystem::path DefaultGlobalSettingsPath();
+
+// Reads `last_project_path` from `settings_path` (or DefaultGlobalSettingsPath()
+// when empty). Returns empty string if unset or `restore_last_session=0`.
+std::string ReadGlobalLastProjectPath(
+    const std::filesystem::path& settings_path = {});
+
+// Atomically updates `last_project_path` in `settings_path` (or
+// DefaultGlobalSettingsPath() when empty), preserving comments and order.
+absl::Status RecordGlobalLastProjectPath(
+    const std::string& project_path,
+    const std::filesystem::path& settings_path = {});
+
+// Normalizes `<bundle>.yazeproj/project.yaze` to `<bundle>.yazeproj`.
+std::string CanonicalProjectOpenTarget(const std::string& project_filepath);
+
+// Filters out temp, proposal, and sandbox project paths so automation/tests
+// never overwrite the user's global auto-restore target.
+bool IsEligibleGlobalLastProjectPath(const std::string& project_path);
+
 }  // namespace yaze::project
 
 #endif  // YAZE_CORE_PROJECT_WORKSPACE_H_

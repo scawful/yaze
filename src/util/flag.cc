@@ -55,6 +55,11 @@ void FlagParser::Parse(std::vector<std::string>* tokens) {
       flag_ptr->ParseValue(value_string);
       flag_ptr->MarkSpecified();
     } else if (token.rfind("-", 0) == 0) {
+      // Ignore macOS LaunchServices process serial number flag.
+      if (token.rfind("-psn_", 0) == 0) {
+        continue;
+      }
+
       if (token == "-v" || token == "-version") {
         std::cout << "Version: " << YAZE_VERSION_MAJOR << "."
                   << YAZE_VERSION_MINOR << "." << YAZE_VERSION_PATCH << "\n";

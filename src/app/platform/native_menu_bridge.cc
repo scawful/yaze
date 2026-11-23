@@ -110,6 +110,8 @@ const std::vector<ActionSpec>& ActionSpecs() {
     // App menu
     {MenuAction::kAbout, "About yaze", "Show About", kNoChord,
      Dispatch::kShortcut, Dispatch::kHost, false},
+    {MenuAction::kUpdateAndRelaunch, "Update & Relaunch\xE2\x80\xA6", nullptr,
+     kNoChord, Dispatch::kHost, Dispatch::kHost, false},
     // Settings follows the live "switch.<kSettings>" binding: rebound, the
     // item shows the new chord (ImGui-owned); unbound, it shows none. Cmd+,
     // is only native-owned when that shortcut is not registered at all and
@@ -138,6 +140,8 @@ const std::vector<ActionSpec>& ActionSpecs() {
     {MenuAction::kBuildProject, "Build Project", nullptr, kNoChord,
      Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kRunProject, "Run Project Output", nullptr, kNoChord,
+     Dispatch::kHost, Dispatch::kHost, false},
+    {MenuAction::kReloadProjectRom, "Reload Project ROM", nullptr, kNoChord,
      Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kCloseRom, "Close ROM", "Close ROM", Cmd('w'),
      Dispatch::kShortcut, Dispatch::kHost, false},
@@ -338,6 +342,10 @@ bool IsActionEnabled(NativeMenuHost& host, MenuAction action) {
     case MenuAction::kBuildProject:
     case MenuAction::kRunProject:
       return host.HasActiveProject();
+    case MenuAction::kReloadProjectRom:
+      return host.HasActiveProject() && host.HasLoadedRom();
+    case MenuAction::kUpdateAndRelaunch:
+      return host.CanUpdateAndRelaunch();
     case MenuAction::kUndo:
       return host.HasCurrentEditor() && host.CanUndo();
     case MenuAction::kRedo:

@@ -980,5 +980,118 @@ TEST_F(ProjectOpenResilienceTest,
   manager_->CancelPendingProjectOpenAttention();
 }
 
+TEST_F(ProjectOpenResilienceTest,
+       AdoptHashOnOpenAutoAdoptsValidSpecSha1WithoutModal) {
+  const std::string stale_sha1(40, '0');
+  auto b = CreateSourceBundle("AutoAdoptSpec", /*expected_hash_override=*/"",
+                              /*adopt_hash_on_open=*/true, stale_sha1);
+  ASSERT_TRUE(project::UpdateProjectDescriptorKey(
+                  b.project_path, "rom", "expected_hash", b.rom_hashes.sha1)
+                  .ok());
+  const std::string before_yaze = ReadText(b.project_path);
+
+  ASSERT_OK(manager_->OpenRomOrProject(b.bundle_dir.string()));
+
+  EXPECT_FALSE(manager_->has_pending_project_open_attention());
+  EXPECT_FALSE(
+      manager_->popup_manager()->IsVisible(PopupID::kProjectNeedsAttention));
+  EXPECT_EQ(manager_->GetActiveSessionCount(), 1u);
+  ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kGraphics));
+  auto* gfx = manager_->GetCurrentEditorSet()->GetGraphicsEditor();
+  ASSERT_NE(gfx, nullptr);
+  EXPECT_EQ(gfx->game_data()->sheet_store.Sheet(0xFE)[0], 2);
+
+  const auto before_lines = SplitLines(before_yaze);
+  const auto after_lines = SplitLines(ReadText(b.project_path));
+  ASSERT_EQ(before_lines.size(), after_lines.size());
+  int diff_count = 0;
+  for (size_t i = 0; i < before_lines.size(); ++i) {
+    if (before_lines[i] != after_lines[i]) {
+      ++diff_count;
+      EXPECT_EQ(before_lines[i], "source_spec_sha1=" + stale_sha1);
+      EXPECT_EQ(after_lines[i], "source_spec_sha1=" + b.spec_sha1);
+    }
+  }
+  EXPECT_EQ(diff_count, 1);
+}
+
+TEST_F(ProjectOpenResilienceTest,
+       AdoptHashOnOpenStillBlocksInvalidGraphicsSpec) {
+  const std::string stale_sha1(40, '0');
+  auto b = CreateSourceBundle("AutoAdoptBadSpec", /*expected_hash_override=*/"",
+                              /*adopt_hash_on_open=*/true, stale_sha1);
+  ASSERT_TRUE(project::UpdateProjectDescriptorKey(
+                  b.project_path, "rom", "expected_hash", b.rom_hashes.sha1)
+                  .ok());
+  WriteText(b.spec_path, "{broken json");
+  const std::string before_yaze = ReadText(b.project_path);
+
+  ASSERT_OK(manager_->OpenRomOrProject(b.bundle_dir.string()));
+
+  ASSERT_TRUE(manager_->has_pending_project_open_attention());
+  const auto& att = *manager_->pending_project_open_attention();
+  EXPECT_EQ(
+      att.kind,
+      EditorManager::ProjectOpenAttention::Kind::kGraphicsSpecSha1Mismatch);
+  EXPECT_FALSE(att.spec_mismatch.spec_valid);
+  EXPECT_FALSE(att.can_adopt);
+  EXPECT_EQ(ReadText(b.project_path), before_yaze);
+  EXPECT_EQ(manager_->GetActiveSessionCount(), 0u);
+  manager_->CancelPendingProjectOpenAttention();
+}
+
+TEST_F(ProjectOpenResilienceTest,
+       ReloadProjectRomAdoptsHashAndPollDetectsExternalRomUpdate) {
+  auto fixture = test::BuildGfxSheetTestRom();
+  fixture.bytes[0x7FD9] = 1;
+  const std::string title = "RELOAD POLL SYNTH";
+  std::copy(title.begin(), title.end(), fixture.bytes.begin() + 0x7FC0);
+  const auto initial_hashes = util::ComputeRomIdentityHashes(
+      fixture.bytes.data(), fixture.bytes.size());
+
+  auto b = CreateSourceBundle("ReloadPoll", initial_hashes.sha1,
+                              /*adopt_hash_on_open=*/true);
+  WriteBytes(b.rom_path, fixture.bytes);
+  // Reset project.yaze expected_hash and manifest.json to match initial bytes.
+  ASSERT_TRUE(project::UpdateProjectDescriptorKey(
+                  b.project_path, "rom", "expected_hash", initial_hashes.sha1)
+                  .ok());
+
+  ASSERT_OK(manager_->OpenRomOrProject(b.bundle_dir.string()));
+  ASSERT_EQ(manager_->GetActiveSessionCount(), 1u);
+  EXPECT_FALSE(manager_->status_bar()->has_notification_for_test());
+
+  // Mutate a free byte externally and advance mtime cleanly.
+  std::vector<uint8_t> updated_bytes = fixture.bytes;
+  updated_bytes[0x1234] ^= 0x5A;
+  const auto updated_hashes = util::ComputeRomIdentityHashes(
+      updated_bytes.data(), updated_bytes.size());
+  ASSERT_NE(updated_hashes.sha1, initial_hashes.sha1);
+  WriteBytes(b.rom_path, updated_bytes);
+  std::error_code ec;
+  const auto bumped =
+      fs::last_write_time(b.rom_path, ec) + std::chrono::seconds(5);
+  fs::last_write_time(b.rom_path, bumped, ec);
+
+  manager_->PollExternalRomChangeForTest();
+  ASSERT_TRUE(manager_->status_bar()->has_notification_for_test());
+  EXPECT_THAT(manager_->status_bar()->notification_for_test(),
+              HasSubstr("Click to Reload"));
+
+  // Dirty ROM edits block reload.
+  ASSERT_OK(manager_->GetCurrentRom()->WriteByte(0x1235, 0x77));
+  EXPECT_EQ(manager_->ReloadProjectRom().code(),
+            absl::StatusCode::kFailedPrecondition);
+  manager_->GetCurrentRom()->ClearDirty();
+
+  ASSERT_OK(manager_->ReloadProjectRom());
+  EXPECT_FALSE(manager_->status_bar()->has_notification_for_test());
+  EXPECT_FALSE(manager_->IsRomIdentityMismatch());
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1234], updated_bytes[0x1234]);
+  EXPECT_THAT(ReadText(b.project_path),
+              HasSubstr("expected_hash=" + updated_hashes.sha1 + "\n"));
+  EXPECT_THAT(ReadText(b.manifest_path), HasSubstr(updated_hashes.sha1));
+}
+
 }  // namespace
 }  // namespace yaze::editor
