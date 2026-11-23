@@ -9,15 +9,19 @@
 #include <vector>
 #include "util/i18n/tr.h"
 
-#include "app/editor/core/content_registry.h"
+#include "app/editor/events/core_events.h"
 #include "app/editor/hack/workflow/hack_workflow_backend.h"
+#include "app/editor/oracle/oracle_progression_sync.h"
+#include "app/editor/oracle/oracle_workflow_navigation.h"
+#include "app/editor/oracle/oracle_workflow_ui.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/editor/system/editor_panel.h"
-#include "app/emu/mesen/mesen_client_registry.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/empty_state.h"
 #include "core/hack_manifest.h"
 #include "core/oracle_progression.h"
 #include "core/oracle_progression_loader.h"
@@ -37,9 +41,10 @@ namespace yaze::editor {
  */
 class ProgressionDashboardPanel : public WindowContent {
  public:
-  ~ProgressionDashboardPanel() override { DetachLiveListener(); }
+  ~ProgressionDashboardPanel() override = default;
 
   std::string GetId() const override { return "oracle.progression_dashboard"; }
+  bool show_hover_details() const { return show_hover_details_; }
   std::string GetDisplayName() const override { return "Game State Dashboard"; }
   std::string GetIcon() const override { return ICON_MD_DASHBOARD; }
   std::string GetEditorCategory() const override { return "Agent"; }
@@ -68,13 +73,11 @@ class ProgressionDashboardPanel : public WindowContent {
     (void)p_open;
 
     if (!IsEnabled()) {
-      ImGui::TextDisabled("%s", GetDisabledTooltip().c_str());
+      gui::DrawEmptyState({ICON_MD_DASHBOARD, "Game State Unavailable",
+                           GetDisabledTooltip().c_str(), nullptr, nullptr,
+                           true});
       return;
     }
-
-    RefreshLiveClientBinding();
-    EnsureLiveSubscription();
-    ProcessPendingLiveRefresh();
 
     // Lazily resolve the manifest from the project context.
     if (!manifest_) {
@@ -85,8 +88,29 @@ class ProgressionDashboardPanel : public WindowContent {
         manifest_ = &project->hack_manifest;
       }
     }
+    if (!initialized_from_manifest_ && manifest_ != nullptr) {
+      initialized_from_manifest_ = true;
+      const auto existing =
+          GetProgressionBackend()
+              ? GetProgressionBackend()->GetProgressionState(*manifest_)
+              : manifest_->oracle_progression_state();
+      if (existing.has_value()) {
+        state_ = *existing;
+        game_state_slider_ = static_cast<int>(state_.game_state);
+        has_active_state_ = true;
+      }
+    }
 
-    DrawSrmImportControls();
+    DrawWorkflowPanelStrip("oracle.progression_dashboard");
+    DrawHoverDetailsToggle(&show_hover_details_, "##ProgDashHover");
+    ImGui::Separator();
+
+    if (DrawProgressionSyncBar(sync_controller_, manifest_,
+                               GetProgressionBackend(), &state_,
+                               show_hover_details_, "prog_dash")) {
+      game_state_slider_ = static_cast<int>(state_.game_state);
+      has_active_state_ = !sync_controller_.loaded_srm_path.empty();
+    }
     ImGui::Separator();
 
     DrawCrystalTracker();
@@ -99,115 +123,12 @@ class ProgressionDashboardPanel : public WindowContent {
     ImGui::Separator();
     DrawManualControls();
 
-    PushStateToManifestIfNeeded();
+    if (has_active_state_) {
+      PushStateToManifestIfNeeded();
+    }
   }
 
  private:
-  static bool StatesEqual(const core::OracleProgressionState& a,
-                          const core::OracleProgressionState& b) {
-    return a.crystal_bitfield == b.crystal_bitfield &&
-           a.game_state == b.game_state && a.oosprog == b.oosprog &&
-           a.oosprog2 == b.oosprog2 && a.side_quest == b.side_quest &&
-           a.pendants == b.pendants;
-  }
-
-  void DrawSrmImportControls() {
-    ImGui::Text(tr("SRAM (.srm)"));
-
-    util::FileDialogOptions options;
-    options.filters = {
-        {"SRAM (.srm)", "srm"},
-        {"All Files", "*"},
-    };
-
-    if (ImGui::Button(tr("Import..."))) {
-      std::string file_path =
-          util::FileDialogWrapper::ShowOpenFileDialog(options);
-      if (!file_path.empty()) {
-        auto state_or =
-            GetProgressionBackend()
-                ? GetProgressionBackend()->LoadProgressionStateFromFile(
-                      file_path)
-                : core::LoadOracleProgressionFromSrmFile(file_path);
-        if (state_or.ok()) {
-          state_ = *state_or;
-          game_state_slider_ = static_cast<int>(state_.game_state);
-          loaded_srm_path_ = file_path;
-          last_srm_error_.clear();
-        } else {
-          last_srm_error_ = std::string(state_or.status().message());
-        }
-      }
-    }
-
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Clear"))) {
-      state_ = core::OracleProgressionState();
-      game_state_slider_ = 0;
-      loaded_srm_path_.clear();
-      last_srm_error_.clear();
-      if (manifest_) {
-        if (auto* backend = GetProgressionBackend()) {
-          backend->ClearProgressionState(*manifest_);
-        } else {
-          manifest_->ClearOracleProgressionState();
-        }
-      }
-    }
-
-    if (!loaded_srm_path_.empty()) {
-      const std::filesystem::path p(loaded_srm_path_);
-      ImGui::TextDisabled(tr("Loaded: %s"), p.filename().string().c_str());
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", loaded_srm_path_.c_str());
-      }
-    } else {
-      ImGui::TextDisabled(tr("Loaded: (none)"));
-    }
-
-    if (!last_srm_error_.empty()) {
-      ImGui::TextColored(gui::GetErrorColor(), tr("Error: %s"),
-                         last_srm_error_.c_str());
-    }
-
-    DrawLiveSyncControls();
-  }
-
-  void DrawLiveSyncControls() {
-    const bool connected = live_client_ && live_client_->IsConnected();
-
-    ImGui::Spacing();
-    ImGui::Text(tr("Live SRAM (Mesen2)"));
-    ImGui::SameLine();
-    if (connected) {
-      ImGui::TextColored(gui::GetSuccessColor(), tr("Connected"));
-    } else {
-      ImGui::TextDisabled(tr("Disconnected"));
-    }
-
-    if (ImGui::SmallButton(tr("Sync from Mesen"))) {
-      live_refresh_pending_.store(false);
-      RefreshStateFromLiveSram();
-    }
-    ImGui::SameLine();
-    ImGui::Checkbox(tr("Auto (event-driven)"), &live_sync_enabled_);
-    if (live_sync_enabled_) {
-      ImGui::SameLine();
-      ImGui::SetNextItemWidth(70.0f);
-      ImGui::SliderFloat("##LiveRefreshInterval",
-                         &live_refresh_interval_seconds_, 0.05f, 0.5f, "%.2fs");
-    }
-
-    if (!connected) {
-      ImGui::TextDisabled(tr("Use a Mesen panel to connect (shared client)."));
-    }
-
-    if (!live_sync_error_.empty()) {
-      ImGui::TextColored(gui::GetWarningColor(), tr("Live sync: %s"),
-                         live_sync_error_.c_str());
-    }
-  }
-
   void PushStateToManifestIfNeeded() {
     if (!manifest_ || !manifest_->loaded()) {
       return;
@@ -217,14 +138,16 @@ class ProgressionDashboardPanel : public WindowContent {
     if (auto* backend = GetProgressionBackend()) {
       const auto backend_existing = backend->GetProgressionState(*manifest_);
       if (backend_existing.has_value() &&
-          StatesEqual(*backend_existing, state_)) {
+          OracleProgressionSyncController::StatesEqual(*backend_existing,
+                                                       state_)) {
         return;
       }
       backend->SetProgressionState(*manifest_, state_);
       return;
     }
 
-    if (existing.has_value() && StatesEqual(*existing, state_)) {
+    if (existing.has_value() &&
+        OracleProgressionSyncController::StatesEqual(*existing, state_)) {
       return;
     }
     manifest_->SetOracleProgressionState(state_);
@@ -255,6 +178,12 @@ class ProgressionDashboardPanel : public WindowContent {
         if (ImGui::Button(label, ImVec2(item_width, 36.0f))) {
           // Toggle crystal bit for testing
           state_.crystal_bitfield ^= mask;
+          has_active_state_ = true;
+        }
+        if (ImGui::IsItemHovered() &&
+            ShouldShowHoverDetails(show_hover_details_)) {
+          ImGui::SetTooltip("Crystal D%d (mask 0x%02X): %s", d, mask,
+                            complete ? "Collected" : "Pending");
         }
       }
 
@@ -304,15 +233,19 @@ class ProgressionDashboardPanel : public WindowContent {
       draw_list->AddText(text_pos, text_col, phases[i]);
     }
 
-    ImGui::Dummy(ImVec2(0, 30));
+    ImGui::Dummy(ImVec2(bar_width, 28.0f));
+    if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
+      ImGui::SetTooltip("GameState ($7EF3C5) = %u (%s)", state_.game_state,
+                        state_.GetGameStateName().c_str());
+    }
     ImGui::Text(tr("Phase: %s"), state_.GetGameStateName().c_str());
   }
 
   void DrawDungeonGrid() {
     ImGui::Text(tr("Dungeon Completion"));
+    ImGui::SameLine();
+    ImGui::TextDisabled(tr("(click to inspect)"));
     ImGui::Spacing();
-
-    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
     struct DungeonInfo {
       const char* label;
@@ -327,6 +260,15 @@ class ProgressionDashboardPanel : public WindowContent {
         {"SOP Shrine of Power", 0}, {"SOW Shrine of Wisdom", 0},
     };
 
+    const core::StoryEventGraph* story_graph = nullptr;
+    if (manifest_ != nullptr) {
+      if (auto* planning = ContentRegistry::Context::hack_planning_backend()) {
+        story_graph = planning->GetStoryGraph(*manifest_);
+      } else {
+        story_graph = &manifest_->project_registry().story_events;
+      }
+    }
+
     if (ImGui::BeginTable("dungeon_grid", 2,
                           ImGuiTableFlags_SizingStretchSame)) {
       for (const auto& dungeon : dungeons) {
@@ -335,14 +277,41 @@ class ProgressionDashboardPanel : public WindowContent {
           complete = state_.IsDungeonComplete(dungeon.number);
         }
 
-        const ImVec4 color =
-            gui::ConvertColorToImVec4(complete ? theme.success : theme.surface);
+        const auto entrance_room = ResolveDungeonEntranceRoom(
+            dungeon.number, manifest_, dungeon.label);
+        const auto story_id = ResolveStoryEventForDungeon(
+            dungeon.number, dungeon.label, story_graph);
 
         ImGui::TableNextColumn();
         {
-          gui::StyleColorGuard header_guard(ImGuiCol_Header, color);
-          ImGui::Selectable(dungeon.label, complete,
-                            ImGuiSelectableFlags_Disabled);
+          gui::StyleColorGuard header_guard(
+              ImGuiCol_Header, complete
+                                   ? gui::GetSuccessColor()
+                                   : ImGui::GetStyleColorVec4(ImGuiCol_Header));
+          const std::string cell_label =
+              complete ? std::string(ICON_MD_CHECK " ") + dungeon.label
+                       : std::string(dungeon.label);
+          if (ImGui::Selectable(cell_label.c_str(), complete)) {
+            auto* bus = ContentRegistry::Context::event_bus();
+            if (entrance_room.has_value() && bus != nullptr) {
+              bus->Publish(JumpToRoomRequestEvent::Create(*entrance_room));
+            } else if (story_id.has_value() && bus != nullptr) {
+              bus->Publish(JumpToStoryEventRequestEvent::Create(*story_id));
+              OpenWorkflowPanel("oracle.story_event_graph");
+            } else {
+              OpenWorkflowPanel("oracle.validation");
+            }
+          }
+          if (ImGui::IsItemHovered() &&
+              ShouldShowHoverDetails(show_hover_details_)) {
+            if (entrance_room.has_value()) {
+              ImGui::SetTooltip("Open entrance room $%02X", *entrance_room);
+            } else if (story_id.has_value()) {
+              ImGui::SetTooltip("Open story node '%s'", story_id->c_str());
+            } else {
+              ImGui::SetTooltip("Open Hack Validation");
+            }
+          }
         }
       }
       ImGui::EndTable();
@@ -398,165 +367,30 @@ class ProgressionDashboardPanel : public WindowContent {
     ImGui::SliderInt(tr("Game State"), &game_state_slider_, 0, 3);
     if (game_state_slider_ != state_.game_state) {
       state_.game_state = static_cast<uint8_t>(game_state_slider_);
+      has_active_state_ = true;
     }
 
     int crystal_int = state_.crystal_bitfield;
     if (ImGui::SliderInt(tr("Crystal Bits"), &crystal_int, 0, 127)) {
       state_.crystal_bitfield = static_cast<uint8_t>(crystal_int);
+      has_active_state_ = true;
     }
 
     if (ImGui::Button(tr("Clear All"))) {
+      sync_controller_.ClearState(manifest_, GetProgressionBackend());
       state_ = core::OracleProgressionState();
       game_state_slider_ = 0;
+      has_active_state_ = false;
     }
     ImGui::SameLine();
     if (ImGui::Button(tr("Complete All"))) {
       state_.crystal_bitfield = 0x7F;
       state_.game_state = 3;
       game_state_slider_ = 3;
+      has_active_state_ = true;
     }
 
     ImGui::TreePop();
-  }
-
-  void RefreshLiveClientBinding() {
-    auto client = emu::mesen::MesenClientRegistry::GetClient();
-    if (client == live_client_) {
-      return;
-    }
-
-    DetachLiveListener();
-    live_client_ = std::move(client);
-    live_subscription_active_ = false;
-    live_sync_error_.clear();
-
-    if (live_client_ && live_client_->IsConnected()) {
-      live_refresh_pending_.store(true);
-    }
-  }
-
-  void EnsureLiveSubscription() {
-    if (!live_sync_enabled_) {
-      return;
-    }
-    if (!live_client_ || !live_client_->IsConnected()) {
-      live_subscription_active_ = false;
-      return;
-    }
-
-    if (live_listener_id_ == 0) {
-      live_listener_id_ = live_client_->AddEventListener(
-          [this](const emu::mesen::MesenEvent& event) {
-            if (event.type == "frame_complete" ||
-                event.type == "breakpoint_hit" || event.type == "all") {
-              live_refresh_pending_.store(true);
-            }
-          });
-    }
-
-    if (live_subscription_active_) {
-      return;
-    }
-
-    const double now = ImGui::GetTime();
-    if ((now - last_subscribe_attempt_time_) < 1.0) {
-      return;
-    }
-    last_subscribe_attempt_time_ = now;
-
-    auto status = live_client_->Subscribe({"frame_complete", "breakpoint_hit"});
-    if (!status.ok()) {
-      live_sync_error_ = std::string(status.message());
-      return;
-    }
-
-    live_subscription_active_ = true;
-    live_sync_error_.clear();
-    live_refresh_pending_.store(true);
-  }
-
-  void ProcessPendingLiveRefresh() {
-    if (!live_sync_enabled_) {
-      return;
-    }
-    if (!live_refresh_pending_.load()) {
-      return;
-    }
-    const double now = ImGui::GetTime();
-    if ((now - last_live_refresh_time_) < live_refresh_interval_seconds_) {
-      return;
-    }
-    if (RefreshStateFromLiveSram()) {
-      last_live_refresh_time_ = now;
-    }
-    live_refresh_pending_.store(false);
-  }
-
-  bool RefreshStateFromLiveSram() {
-    if (!live_client_ || !live_client_->IsConnected()) {
-      live_sync_error_ = "Mesen client is not connected";
-      return false;
-    }
-
-    if (auto* backend = GetProgressionBackend()) {
-      auto state_or = backend->ReadProgressionStateFromLiveSram(*live_client_);
-      if (!state_or.ok()) {
-        live_sync_error_ = std::string(state_or.status().message());
-        return false;
-      }
-      state_ = *state_or;
-      game_state_slider_ = static_cast<int>(state_.game_state);
-      loaded_srm_path_ = "Mesen2 Live";
-      last_srm_error_.clear();
-      live_sync_error_.clear();
-      return true;
-    }
-
-    constexpr uint32_t kBaseAddress = 0x7EF000;
-    constexpr uint16_t kStartOffset =
-        core::OracleProgressionState::kPendantOffset;
-    constexpr uint16_t kEndOffset =
-        core::OracleProgressionState::kSideQuestOffset;
-    constexpr size_t kReadLength = kEndOffset - kStartOffset + 1;
-    constexpr uint32_t kReadAddress = kBaseAddress + kStartOffset;
-
-    auto bytes_or = live_client_->ReadBlock(kReadAddress, kReadLength);
-    if (!bytes_or.ok()) {
-      live_sync_error_ = std::string(bytes_or.status().message());
-      return false;
-    }
-    if (bytes_or->size() < kReadLength) {
-      live_sync_error_ = "SRAM read returned truncated data";
-      return false;
-    }
-
-    const auto read_byte = [&](uint16_t offset) -> uint8_t {
-      return (*bytes_or)[offset - kStartOffset];
-    };
-
-    state_.pendants = read_byte(core::OracleProgressionState::kPendantOffset);
-    state_.crystal_bitfield =
-        read_byte(core::OracleProgressionState::kCrystalOffset);
-    state_.game_state =
-        read_byte(core::OracleProgressionState::kGameStateOffset);
-    state_.oosprog2 = read_byte(core::OracleProgressionState::kOosProg2Offset);
-    state_.oosprog = read_byte(core::OracleProgressionState::kOosProgOffset);
-    state_.side_quest =
-        read_byte(core::OracleProgressionState::kSideQuestOffset);
-    game_state_slider_ = static_cast<int>(state_.game_state);
-
-    loaded_srm_path_ = "Mesen2 Live";
-    last_srm_error_.clear();
-    live_sync_error_.clear();
-    return true;
-  }
-
-  void DetachLiveListener() {
-    if (live_client_ && live_listener_id_ != 0) {
-      live_client_->RemoveEventListener(live_listener_id_);
-    }
-    live_listener_id_ = 0;
-    live_subscription_active_ = false;
   }
 
   workflow::HackWorkflowBackend* GetWorkflowBackend() const {
@@ -569,20 +403,12 @@ class ProgressionDashboardPanel : public WindowContent {
 
   core::OracleProgressionState state_;
   int game_state_slider_ = 0;
+  bool initialized_from_manifest_ = false;
+  bool has_active_state_ = false;
+  bool show_hover_details_ = false;
 
   core::HackManifest* manifest_ = nullptr;
-  std::string loaded_srm_path_;
-  std::string last_srm_error_;
-
-  std::shared_ptr<emu::mesen::MesenSocketClient> live_client_;
-  emu::mesen::EventListenerId live_listener_id_ = 0;
-  bool live_sync_enabled_ = true;
-  bool live_subscription_active_ = false;
-  std::atomic<bool> live_refresh_pending_{false};
-  float live_refresh_interval_seconds_ = 0.10f;
-  double last_live_refresh_time_ = 0.0;
-  double last_subscribe_attempt_time_ = 0.0;
-  std::string live_sync_error_;
+  OracleProgressionSyncController sync_controller_;
 
   // Bit labels for flag grids
   static constexpr const char* oosprog_labels_[8] = {

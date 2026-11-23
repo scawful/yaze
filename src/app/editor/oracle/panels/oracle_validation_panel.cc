@@ -10,8 +10,13 @@
 #include "app/editor/core/panel_registration.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/hack/workflow/hack_workflow_backend.h"
+#include "app/editor/oracle/oracle_workflow_navigation.h"
+#include "app/editor/oracle/oracle_workflow_ui.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/empty_state.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "rom/rom.h"
@@ -19,13 +24,9 @@
 
 namespace yaze::editor {
 namespace {
-constexpr ImVec4 kGreen{0.2f, 0.75f, 0.3f, 1.0f};
-constexpr ImVec4 kRed{0.85f, 0.2f, 0.2f, 1.0f};
-constexpr ImVec4 kYellow{0.85f, 0.75f, 0.1f, 1.0f};
-constexpr ImVec4 kGrey{0.55f, 0.55f, 0.55f, 1.0f};
 
 ImVec4 BoolColor(bool flag) {
-  return flag ? kGreen : kRed;
+  return flag ? gui::GetSuccessColor() : gui::GetErrorColor();
 }
 
 const char* CheckStr(bool flag) {
@@ -34,14 +35,14 @@ const char* CheckStr(bool flag) {
 
 void DrawCheckBadge(const std::string& state) {
   if (state == "ran") {
-    ImGui::TextColored(kGreen, tr("[ran]"));
+    gui::StatusBadge("ran", gui::ButtonType::Success);
     return;
   }
   if (state == "skipped") {
-    ImGui::TextColored(kGrey, tr("[skipped]"));
+    gui::StatusBadge("skipped", gui::ButtonType::Default);
     return;
   }
-  ImGui::TextColored(kYellow, "[%s]", state.c_str());
+  gui::StatusBadge(state.c_str(), gui::ButtonType::Warning);
 }
 
 void DrawOptionalBool(const char* label, const std::optional<bool>& flag) {
@@ -51,7 +52,7 @@ void DrawOptionalBool(const char* label, const std::optional<bool>& flag) {
     ImGui::TextColored(BoolColor(*flag), "%s", CheckStr(*flag));
     return;
   }
-  ImGui::TextColored(kGrey, "-");
+  ImGui::TextColored(gui::GetDisabledColor(), "-");
 }
 
 bool LoadJsonSummaryFile(const std::string& path, Json* out) {
@@ -70,55 +71,23 @@ bool LoadJsonSummaryFile(const std::string& path, Json* out) {
   }
 }
 
-void DrawZ3dkArtifactSummary() {
-  auto* project = ContentRegistry::Context::current_project();
-  if (!project) {
-    return;
+std::string ExtractFirstLintRef(const Json& lint) {
+  if (!lint.contains("errors") || !lint["errors"].is_array() ||
+      lint["errors"].empty()) {
+    return "";
   }
-
-  Json lint;
-  Json annotations;
-  Json hooks;
-  const bool has_lint =
-      LoadJsonSummaryFile(project->GetZ3dkArtifactPath("lint.json"), &lint);
-  const bool has_annotations = LoadJsonSummaryFile(
-      project->GetZ3dkArtifactPath("annotations.json"), &annotations);
-  const bool has_hooks =
-      LoadJsonSummaryFile(project->GetZ3dkArtifactPath("hooks.json"), &hooks);
-  if (!has_lint && !has_annotations && !has_hooks) {
-    return;
+  const auto& first = lint["errors"].front();
+  if (!first.is_object()) {
+    return "";
   }
-
-  if (!ImGui::CollapsingHeader(tr("z3dk Artifacts"),
-                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    return;
+  const std::string file = first.value("file", "");
+  if (file.empty()) {
+    return "";
   }
-
-  if (has_lint) {
-    const int errors = lint.contains("errors") && lint["errors"].is_array()
-                           ? static_cast<int>(lint["errors"].size())
-                           : 0;
-    const int warnings =
-        lint.contains("warnings") && lint["warnings"].is_array()
-            ? static_cast<int>(lint["warnings"].size())
-            : 0;
-    ImGui::Text(tr("Lint diagnostics: %d error(s), %d warning(s)"), errors,
-                warnings);
-  }
-  if (has_annotations) {
-    const int count = annotations.contains("annotations") &&
-                              annotations["annotations"].is_array()
-                          ? static_cast<int>(annotations["annotations"].size())
-                          : 0;
-    ImGui::Text(tr("Annotations: %d"), count);
-  }
-  if (has_hooks) {
-    const int count = hooks.contains("hooks") && hooks["hooks"].is_array()
-                          ? static_cast<int>(hooks["hooks"].size())
-                          : 0;
-    ImGui::Text(tr("Hook/write blocks: %d"), count);
-  }
+  const int line = first.value("line", 0);
+  return line > 0 ? absl::StrFormat("%s:%d", file, line) : file;
 }
+
 }  // namespace
 
 OracleValidationPanel::~OracleValidationPanel() {
@@ -176,9 +145,13 @@ float OracleValidationPanel::GetPreferredWidth() const {
 void OracleValidationPanel::Draw(bool* p_open) {
   (void)p_open;
   if (!IsEnabled()) {
-    ImGui::TextDisabled("%s", GetDisabledTooltip().c_str());
+    gui::DrawEmptyState({ICON_MD_VERIFIED_USER, "Validation Unavailable",
+                         GetDisabledTooltip().c_str(), nullptr, nullptr, true});
     return;
   }
+  DrawWorkflowPanelStrip("oracle.validation");
+  DrawHoverDetailsToggle(&show_hover_details_, "##ValidationHover");
+  ImGui::Separator();
   PollPendingResult();
   DrawOptions();
   ImGui::Separator();
@@ -209,6 +182,7 @@ void OracleValidationPanel::PollPendingResult() {
   last_result_ = pending_.get();
   running_ = false;
   status_message_ = last_result_->command_ok ? "Completed." : "Failed.";
+  z3dk_cache_.last_poll_time = -10.0;
 }
 
 Rom* OracleValidationPanel::GetRom() const {
@@ -348,17 +322,21 @@ void OracleValidationPanel::DrawActionButtons() {
 
   if (running_) {
     ImGui::SameLine();
-    ImGui::TextColored(kYellow, "%s", status_message_.c_str());
+    ImGui::TextColored(gui::GetWarningColor(), "%s", status_message_.c_str());
   }
   if (rom_missing) {
     ImGui::SameLine();
-    ImGui::TextColored(kRed, tr("Load a ROM first"));
+    ImGui::TextColored(gui::GetErrorColor(), tr("Load a ROM first"));
   }
 }
 
 void OracleValidationPanel::DrawResults() {
   if (!last_result_.has_value()) {
-    ImGui::TextDisabled(tr("No results yet. Run a check above."));
+    gui::DrawEmptyState({ICON_MD_VERIFIED, "No Validation Results",
+                         "Run Smoke Check, Preflight, or Doctor above to audit "
+                         "ROM readiness.",
+                         nullptr, nullptr, true});
+    DrawZ3dkArtifactSummary();
     return;
   }
   const auto& result = *last_result_;
@@ -376,31 +354,41 @@ void OracleValidationPanel::DrawResults() {
           ? result.smoke->ok
           : (result.preflight.has_value() && result.preflight->ok);
 
-  ImGui::TextColored(overall_ok ? kGreen : kRed, "%s %s", CheckStr(overall_ok),
-                     mode_label);
+  gui::StatusBadge(overall_ok ? "PASS" : "FAIL", overall_ok
+                                                     ? gui::ButtonType::Success
+                                                     : gui::ButtonType::Error);
+  ImGui::SameLine();
+  ImGui::TextUnformatted(mode_label);
   ImGui::SameLine(0.0f, 16.0f);
-  ImGui::TextColored(kGrey, "%s", result.timestamp.c_str());
+  ImGui::TextColored(gui::GetDisabledColor(), "%s", result.timestamp.c_str());
 
   ImGui::SetNextItemWidth(380.0f);
   ImGui::InputText("##cli_cmd", const_cast<char*>(result.cli_command.c_str()),
                    result.cli_command.size() + 1, ImGuiInputTextFlags_ReadOnly);
   ImGui::SameLine();
-  if (ImGui::SmallButton(tr("Copy"))) {
+  if (gui::CenteredIconButton(ICON_MD_CONTENT_COPY "##CopyValidationCli",
+                              ImGui::GetFrameHeight())) {
     ImGui::SetClipboardText(result.cli_command.c_str());
+  }
+  if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
+    ImGui::SetTooltip("%s", tr("Copy CLI command"));
   }
 
   if (!result.error_message.empty()) {
-    ImGui::TextColored(kRed, ICON_MD_ERROR " %s", result.error_message.c_str());
+    ImGui::TextColored(gui::GetErrorColor(), ICON_MD_ERROR " %s",
+                       result.error_message.c_str());
     ImGui::TextDisabled(
         tr("Hint: check that the ROM is loaded and the command is available."));
     DrawRawOutput(result);
+    DrawZ3dkArtifactSummary();
     return;
   }
 
   if (result.json_parse_failed) {
-    ImGui::TextColored(kYellow,
+    ImGui::TextColored(gui::GetWarningColor(),
                        ICON_MD_WARNING " JSON parse failed - raw output:");
     DrawRawOutput(result);
+    DrawZ3dkArtifactSummary();
     return;
   }
 
@@ -418,20 +406,47 @@ void OracleValidationPanel::DrawResults() {
 
 void OracleValidationPanel::JumpToFinding(
     const oracle_validation::DoctorFinding& finding) {
-  if (!finding.jump_target.has_value()) {
-    return;
-  }
   auto* bus = ContentRegistry::Context::event_bus();
-  if (bus == nullptr) {
-    return;
+  if (finding.jump_target.has_value()) {
+    const auto& jump = *finding.jump_target;
+    if (jump.kind == "overworld" && bus != nullptr && jump.id >= 0) {
+      if (jump.x >= 0 && jump.y >= 0) {
+        bus->Publish(JumpToMapRequestEvent::CreateAt(jump.id, jump.x, jump.y));
+      } else {
+        bus->Publish(JumpToMapRequestEvent::Create(jump.id));
+      }
+      return;
+    }
+    if ((jump.kind == "dungeon" || jump.kind == "room") && bus != nullptr &&
+        jump.id >= 0) {
+      bus->Publish(JumpToRoomRequestEvent::Create(jump.id));
+      return;
+    }
+    if (jump.kind == "message" && bus != nullptr && jump.id >= 0) {
+      bus->Publish(JumpToMessageRequestEvent::Create(jump.id));
+      return;
+    }
+    if (jump.kind == "sprite" && bus != nullptr && jump.id >= 0) {
+      bus->Publish(JumpToSpriteDirectoryRequestEvent::Create(jump.id));
+      return;
+    }
+    const std::string target_ref =
+        !jump.target.empty()
+            ? jump.target
+            : (jump.id >= 0 ? std::to_string(jump.id) : finding.location);
+    if (!jump.kind.empty() && !target_ref.empty() &&
+        DispatchProjectWorkflowTargetJump(jump.kind + ":" + target_ref)
+            .dispatched) {
+      return;
+    }
   }
-  const auto& jump = *finding.jump_target;
-  if (jump.kind == "overworld") {
-    bus->Publish(JumpToMapRequestEvent::CreateAt(jump.id, jump.x, jump.y));
-  } else if (jump.kind == "dungeon") {
-    bus->Publish(JumpToRoomRequestEvent::Create(jump.id));
-  } else if (jump.kind == "message") {
-    bus->Publish(JumpToMessageRequestEvent::Create(jump.id));
+  if (!finding.location.empty()) {
+    if (ResolveWorkflowTarget(finding.location).kind !=
+        WorkflowTargetKind::kUnknown) {
+      (void)DispatchProjectWorkflowTargetJump(finding.location);
+    } else if (finding.location.find(".asm") != std::string::npos) {
+      (void)DispatchProjectWorkflowTargetJump("asm:" + finding.location);
+    }
   }
 }
 
@@ -442,10 +457,10 @@ void OracleValidationPanel::DrawDoctorResult(
     for (const auto& suite : doctor.suites) {
       const bool failed = suite.status == "fail";
       const bool skipped = suite.status == "skipped";
-      ImGui::TextColored(failed    ? kRed
-                         : skipped ? kGrey
-                                   : kGreen,
-                         "%s", suite.status.c_str());
+      gui::StatusBadge(suite.status.c_str(), failed ? gui::ButtonType::Error
+                                             : skipped
+                                                 ? gui::ButtonType::Default
+                                                 : gui::ButtonType::Success);
       ImGui::SameLine();
       ImGui::Text("%s  %d findings  %d errors  %d warnings", suite.name.c_str(),
                   suite.findings, suite.errors, suite.warnings);
@@ -456,36 +471,91 @@ void OracleValidationPanel::DrawDoctorResult(
     }
   }
 
-  const char* filters[] = {"All", "New Since Baseline"};
+  const char* scope_filters[] = {"All", "New Since Baseline"};
+  ImGui::SetNextItemWidth(160.0f);
+  ImGui::Combo(tr("Scope"), &finding_filter_, scope_filters, 2);
+  ImGui::SameLine();
+  const char* sev_filters[] = {"All Severities", "Errors", "Warnings"};
+  ImGui::SetNextItemWidth(130.0f);
+  ImGui::Combo("##SeverityFilter", &finding_severity_filter_, sev_filters, 3);
+  ImGui::SameLine();
   ImGui::SetNextItemWidth(180.0f);
-  ImGui::Combo(tr("Findings"), &finding_filter_, filters, 2);
-  const auto& rows =
+  ImGui::InputTextWithHint("##FindingSearch", "Filter findings...",
+                           &finding_search_);
+  if (finding_filter_ != 0 || finding_severity_filter_ != 0 ||
+      !finding_search_.empty()) {
+    ImGui::SameLine();
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearDoctorFilters",
+                                ImGui::GetFrameHeight())) {
+      finding_filter_ = 0;
+      finding_severity_filter_ = 0;
+      finding_search_.clear();
+    }
+  }
+
+  const auto& base_rows =
       finding_filter_ == 1 ? doctor.new_findings : doctor.findings;
+  const oracle_validation::DoctorFindingFilterOptions filter_opts{
+      finding_filter_ == 1, finding_severity_filter_, finding_search_};
+  const auto filtered =
+      oracle_validation::FilterDoctorFindings(doctor, filter_opts);
+  ImGui::SameLine();
+  ImGui::TextDisabled("%zu / %zu", filtered.size(), base_rows.size());
+
+  if (filtered.empty()) {
+    gui::DrawEmptyState(
+        {ICON_MD_FILTER_ALT_OFF, "No matching findings",
+         "No doctor findings match the current scope or filter.", nullptr,
+         nullptr, true});
+    return;
+  }
+
   if (ImGui::BeginTable("doctor_findings", 4,
                         ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
                         ImVec2(0.0f, 220.0f))) {
     ImGui::TableSetupColumn(tr("Severity"), ImGuiTableColumnFlags_WidthFixed,
-                            70.0f);
+                            78.0f);
     ImGui::TableSetupColumn(tr("Key"), ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn(tr("Message"), ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn(tr("Jump"), ImGuiTableColumnFlags_WidthFixed,
                             50.0f);
     ImGui::TableHeadersRow();
-    for (size_t i = 0; i < rows.size(); ++i) {
-      const auto& finding = rows[i];
+    for (size_t i = 0; i < filtered.size(); ++i) {
+      const auto& finding = *filtered[i];
+      const bool can_jump =
+          finding.jump_target.has_value() ||
+          (!finding.location.empty() &&
+           (ResolveWorkflowTarget(finding.location).kind !=
+                WorkflowTargetKind::kUnknown ||
+            finding.location.find(".asm") != std::string::npos));
       ImGui::TableNextRow();
       ImGui::TableSetColumnIndex(0);
-      ImGui::TextUnformatted(finding.severity.c_str());
+      const bool is_err = finding.severity == "error" ||
+                          finding.severity == "fatal" ||
+                          finding.severity == "critical";
+      const bool is_warn =
+          finding.severity == "warning" || finding.severity == "warn";
+      gui::StatusBadge(finding.severity.c_str(),
+                       is_err    ? gui::ButtonType::Error
+                       : is_warn ? gui::ButtonType::Warning
+                                 : gui::ButtonType::Default);
       ImGui::TableSetColumnIndex(1);
       ImGui::TextUnformatted(finding.finding_key.c_str());
       ImGui::TableSetColumnIndex(2);
       const std::string row_id = "##finding" + std::to_string(i);
       if (ImGui::Selectable((finding.message + row_id).c_str(), false,
                             ImGuiSelectableFlags_SpanAllColumns)) {
-        JumpToFinding(finding);
+        if (can_jump) {
+          JumpToFinding(finding);
+        }
+      }
+      if (ImGui::IsItemHovered() &&
+          ShouldShowHoverDetails(show_hover_details_) &&
+          !finding.location.empty()) {
+        ImGui::SetTooltip("Location: %s", finding.location.c_str());
       }
       ImGui::TableSetColumnIndex(3);
-      if (finding.jump_target.has_value() &&
+      if (can_jump &&
           ImGui::SmallButton((std::string(tr("Go")) + row_id).c_str())) {
         JumpToFinding(finding);
       }
@@ -506,6 +576,14 @@ void OracleValidationPanel::DrawSmokeCards(
     DrawCheckBadge(smoke.d4.required_rooms_check);
     DrawOptionalBool("  Rooms 0x25/0x27 have collision:",
                      smoke.d4.required_rooms_ok);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Room 0x25##smoke_25")) {
+      (void)DispatchProjectWorkflowTargetJump("room:0x25");
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Room 0x27##smoke_27")) {
+      (void)DispatchProjectWorkflowTargetJump("room:0x27");
+    }
   }
 
   if (ImGui::CollapsingHeader(tr("D6 Goron Mines"),
@@ -517,6 +595,10 @@ void OracleValidationPanel::DrawSmokeCards(
         smoke.d6.meets_min_track_rooms ? "(ok)" : "(below threshold)");
     ImGui::TextColored(BoolColor(smoke.d6.ok), tr("  Audit command  %s"),
                        CheckStr(smoke.d6.ok));
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Open D6##smoke_d6")) {
+      (void)DispatchProjectWorkflowTargetJump("area:D6");
+    }
   }
 
   if (ImGui::CollapsingHeader(tr("D3 Kalyxo Castle"),
@@ -525,6 +607,10 @@ void OracleValidationPanel::DrawSmokeCards(
     ImGui::SameLine();
     DrawCheckBadge(smoke.d3.readiness_check);
     DrawOptionalBool("  Room 0x32 has collision:", smoke.d3.ok);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Room 0x32##smoke_32")) {
+      (void)DispatchProjectWorkflowTargetJump("room:0x32");
+    }
   }
 }
 
@@ -556,15 +642,112 @@ void OracleValidationPanel::DrawPreflightCards(
     const std::string errors_label = absl::StrFormat(
         "Errors  (%d)###preflight_errors", preflight.error_count);
     if (ImGui::CollapsingHeader(errors_label.c_str())) {
-      for (const auto& err : preflight.errors) {
-        ImGui::TextColored(kRed, "  [%s]  %s", err.code.c_str(),
+      for (size_t i = 0; i < preflight.errors.size(); ++i) {
+        const auto& err = preflight.errors[i];
+        ImGui::TextColored(gui::GetErrorColor(), "  [%s]  %s", err.code.c_str(),
                            err.message.c_str());
         if (err.room_id.has_value()) {
           ImGui::SameLine();
-          ImGui::TextColored(kGrey, tr(" room %s"), err.room_id->c_str());
+          const auto room_num =
+              oracle_validation::ParsePreflightRoomId(*err.room_id);
+          if (room_num.has_value()) {
+            const std::string btn =
+                absl::StrFormat("Room %s##pf_err_%zu", *err.room_id, i);
+            if (ImGui::SmallButton(btn.c_str())) {
+              if (auto* bus = ContentRegistry::Context::event_bus()) {
+                bus->Publish(JumpToRoomRequestEvent::Create(*room_num));
+              }
+            }
+          } else {
+            ImGui::TextColored(gui::GetDisabledColor(), tr(" room %s"),
+                               err.room_id->c_str());
+          }
         }
       }
     }
+  }
+}
+
+void OracleValidationPanel::DrawZ3dkArtifactSummary() {
+  auto* project = ContentRegistry::Context::current_project();
+  if (!project) {
+    return;
+  }
+
+  const double now = ImGui::GetTime();
+  if (z3dk_cache_.project_key != project->filepath ||
+      (now - z3dk_cache_.last_poll_time) >= 1.5) {
+    z3dk_cache_.project_key = project->filepath;
+    z3dk_cache_.last_poll_time = now;
+
+    Json lint;
+    z3dk_cache_.has_lint =
+        LoadJsonSummaryFile(project->GetZ3dkArtifactPath("lint.json"), &lint);
+    if (z3dk_cache_.has_lint) {
+      z3dk_cache_.lint_errors =
+          lint.contains("errors") && lint["errors"].is_array()
+              ? static_cast<int>(lint["errors"].size())
+              : 0;
+      z3dk_cache_.lint_warnings =
+          lint.contains("warnings") && lint["warnings"].is_array()
+              ? static_cast<int>(lint["warnings"].size())
+              : 0;
+      z3dk_cache_.first_lint_ref = ExtractFirstLintRef(lint);
+    } else {
+      z3dk_cache_.lint_errors = 0;
+      z3dk_cache_.lint_warnings = 0;
+      z3dk_cache_.first_lint_ref.clear();
+    }
+
+    Json annotations;
+    z3dk_cache_.has_annotations = LoadJsonSummaryFile(
+        project->GetZ3dkArtifactPath("annotations.json"), &annotations);
+    z3dk_cache_.annotations_count =
+        (z3dk_cache_.has_annotations && annotations.contains("annotations") &&
+         annotations["annotations"].is_array())
+            ? static_cast<int>(annotations["annotations"].size())
+            : 0;
+
+    Json hooks;
+    z3dk_cache_.has_hooks =
+        LoadJsonSummaryFile(project->GetZ3dkArtifactPath("hooks.json"), &hooks);
+    z3dk_cache_.hooks_count =
+        (z3dk_cache_.has_hooks && hooks.contains("hooks") &&
+         hooks["hooks"].is_array())
+            ? static_cast<int>(hooks["hooks"].size())
+            : 0;
+  }
+
+  if (!z3dk_cache_.has_lint && !z3dk_cache_.has_annotations &&
+      !z3dk_cache_.has_hooks) {
+    return;
+  }
+
+  if (!ImGui::CollapsingHeader(tr("z3dk Artifacts"),
+                               ImGuiTreeNodeFlags_DefaultOpen)) {
+    return;
+  }
+
+  if (z3dk_cache_.has_lint) {
+    ImGui::Text(tr("Lint diagnostics: %d error(s), %d warning(s)"),
+                z3dk_cache_.lint_errors, z3dk_cache_.lint_warnings);
+    if (!z3dk_cache_.first_lint_ref.empty()) {
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Open ASM##z3dk_lint")) {
+        (void)DispatchProjectWorkflowTargetJump("asm:" +
+                                                z3dk_cache_.first_lint_ref);
+      }
+    }
+  }
+  if (z3dk_cache_.has_annotations) {
+    ImGui::Text(tr("Annotations: %d"), z3dk_cache_.annotations_count);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Open Notes##z3dk_ann")) {
+      OpenWorkflowPanel("oracle.annotations");
+    }
+  }
+  if (z3dk_cache_.has_hooks) {
+    ImGui::Text(tr("Hook/write blocks: %d"), z3dk_cache_.hooks_count);
   }
 }
 

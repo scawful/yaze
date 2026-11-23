@@ -14,6 +14,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "app/editor/oracle/oracle_progression_sync.h"
+#include "app/editor/oracle/oracle_workflow_navigation.h"
+#include "app/editor/oracle/panels/annotation_overlay_panel.h"
+#include "app/editor/oracle/panels/menu_inspector_panel.h"
+#include "app/editor/oracle/panels/oracle_validation_panel.h"
+#include "app/editor/oracle/panels/progression_dashboard_panel.h"
+#include "app/editor/oracle/panels/story_event_graph_panel.h"
+#include "core/hack_manifest.h"
+
 namespace yaze::editor::oracle_validation {
 namespace {
 
@@ -500,6 +509,107 @@ TEST(OracleValidationViewModelTest, BuildDoctorArgsIncludesProfileAndBaseline) {
   EXPECT_THAT(args, ::testing::Contains("--baseline=baseline.json"));
   EXPECT_EQ(BuildCliCommand("oracle-doctor", args).find("z3ed oracle-doctor"),
             0u);
+}
+
+TEST(OracleValidationViewModelTest, FiltersDoctorFindingsBySeverityAndSearch) {
+  DoctorResult doctor;
+  DoctorFinding f1;
+  f1.id = "box_line_too_wide";
+  f1.severity = "warning";
+  f1.finding_key = "msg.wide.4";
+  f1.message = "Line too wide in Zora message";
+  f1.suite = "message-doctor";
+
+  DoctorFinding f2;
+  f2.id = "oob_exit";
+  f2.severity = "error";
+  f2.finding_key = "ow.oob.78";
+  f2.message = "Exit points out of bounds";
+  f2.location = "Overworld/exits.asm:42";
+  f2.suite = "overworld";
+  f2.is_new = true;
+
+  doctor.findings = {f1, f2};
+  doctor.new_findings = {f2};
+
+  EXPECT_EQ(FilterDoctorFindings(doctor, {false, 0, ""}).size(), 2u);
+  EXPECT_EQ(FilterDoctorFindings(doctor, {true, 0, ""}).size(), 1u);
+
+  const auto errors_only = FilterDoctorFindings(doctor, {false, 1, ""});
+  ASSERT_EQ(errors_only.size(), 1u);
+  EXPECT_EQ(errors_only[0]->id, "oob_exit");
+
+  const auto warnings_only = FilterDoctorFindings(doctor, {false, 2, ""});
+  ASSERT_EQ(warnings_only.size(), 1u);
+  EXPECT_EQ(warnings_only[0]->id, "box_line_too_wide");
+
+  const auto search_zora = FilterDoctorFindings(doctor, {false, 0, "ZORA"});
+  ASSERT_EQ(search_zora.size(), 1u);
+  EXPECT_EQ(search_zora[0]->finding_key, "msg.wide.4");
+}
+
+TEST(OracleValidationViewModelTest, ParsesPreflightRoomIdHexAndDecimal) {
+  EXPECT_EQ(ParsePreflightRoomId("0x25"), 0x25);
+  EXPECT_EQ(ParsePreflightRoomId(" $27 "), 0x27);
+  EXPECT_EQ(ParsePreflightRoomId("50"), 50);
+  EXPECT_FALSE(ParsePreflightRoomId("-1").has_value());
+  EXPECT_FALSE(ParsePreflightRoomId("invalid").has_value());
+}
+
+TEST(OracleValidationViewModelTest, ParsesExtendedDoctorJumpTargetFields) {
+  const char* json = R"({
+    "ok": false,
+    "findings": [
+      {"id": "sheet_warn", "severity": "warning", "message": "check gfx",
+       "finding_key": "gfx.sheet.1", "suite": "assets",
+       "jump_target": {"kind": "custom_gfx", "target": "minish_walls", "x": -1, "y": -1}}
+    ]
+  })";
+  auto parsed = ParseDoctorOutput(json);
+  ASSERT_TRUE(parsed.ok()) << parsed.status();
+  ASSERT_EQ(parsed->findings.size(), 1u);
+  EXPECT_EQ(parsed->findings[0].suite, "assets");
+  ASSERT_TRUE(parsed->findings[0].jump_target.has_value());
+  EXPECT_EQ(parsed->findings[0].jump_target->kind, "custom_gfx");
+  EXPECT_EQ(parsed->findings[0].jump_target->target, "minish_walls");
+}
+
+TEST(OracleWorkflowHelpersTest, ResolvesDungeonEntranceRoomFromManifest) {
+  core::HackManifest manifest;
+  ASSERT_TRUE(
+      manifest
+          .LoadFromString(
+              R"({"manifest_version":1,"project_registry":{"dungeons":[{"id":"D4","name":"Zora Temple","rooms":[{"id":40,"name":"Mid"},{"id":39,"name":"Lobby","type":"entrance"}]}]}})")
+          .ok());
+  EXPECT_EQ(ResolveDungeonEntranceRoom(4, &manifest, "D4 Zora Temple"), 0x27);
+  EXPECT_FALSE(ResolveDungeonEntranceRoom(9, &manifest, "Unknown").has_value());
+}
+
+TEST(OracleWorkflowHelpersTest, SyncControllerClearAndErrorHandling) {
+  OracleProgressionSyncController sync;
+  EXPECT_FALSE(sync.ImportSrmFile("").has_value());
+  EXPECT_FALSE(
+      sync.ImportSrmFile("/nonexistent/oracle_missing.srm").has_value());
+  EXPECT_FALSE(sync.last_srm_error.empty());
+
+  sync.ClearState();
+  EXPECT_TRUE(sync.loaded_srm_path.empty());
+  EXPECT_TRUE(sync.last_srm_error.empty());
+  EXPECT_TRUE(sync.live_sync_error.empty());
+}
+
+TEST(OracleWorkflowHelpersTest, PanelsDefaultHoverDetailsToOff) {
+  OracleValidationPanel validation;
+  OracleMenuInspectorPanel menu;
+  AnnotationOverlayPanel annotations;
+  ProgressionDashboardPanel progression;
+  StoryEventGraphPanel story;
+
+  EXPECT_FALSE(validation.show_hover_details());
+  EXPECT_FALSE(menu.show_hover_details());
+  EXPECT_FALSE(annotations.show_hover_details());
+  EXPECT_FALSE(progression.show_hover_details());
+  EXPECT_FALSE(story.show_hover_details());
 }
 
 }  // namespace
