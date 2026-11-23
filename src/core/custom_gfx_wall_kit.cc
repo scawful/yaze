@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <system_error>
 
 #include "absl/status/status.h"
@@ -17,6 +18,47 @@ namespace fs = std::filesystem;
 bool HasSuffix(const std::string& text, const std::string& suffix) {
   return text.size() >= suffix.size() &&
          text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// Some registered kits keep their layout words with the Oracle wall profiles,
+// separate from their editable graphics. Only an explicit, unambiguous
+// profile binding can supply these words for a try-on.
+void LoadRegisteredWords(const CustomGfxManifest& manifest,
+                         const CustomGfxAsset& asset,
+                         WallKitPreviewSource& source) {
+  const auto path = ResolveCustomGfxAssetPath(
+      manifest.code_root, "Dungeons/Data/wall_profiles/wall_profiles.json");
+  std::error_code ec;
+  if (!path.ok() || !fs::is_regular_file(*path, ec))
+    return;
+  const auto profiles = zelda3::DungeonStyleManifest::LoadFromFile(*path);
+  if (!profiles.ok()) {
+    source.warnings.push_back(profiles.status().ToString());
+    return;
+  }
+  std::set<std::string> words;
+  for (const auto& profile : profiles->profiles()) {
+    if ((profile.kit == asset.id ||
+         (profile.kit.empty() && profile.name == asset.id)) &&
+        !profile.words_file.empty()) {
+      words.insert(profile.words_file);
+    }
+  }
+  if (words.empty())
+    return;
+  if (words.size() > 1) {
+    source.warnings.push_back("Multiple registered word files for kit " +
+                              asset.id);
+    return;
+  }
+  const auto file =
+      ResolveCustomGfxAssetPath(path->parent_path(), *words.begin());
+  if (file.ok() && fs::is_regular_file(*file, ec)) {
+    source.words_file = *file;
+  } else {
+    source.warnings.push_back("Unavailable registered word file for kit " +
+                              asset.id);
+  }
 }
 
 }  // namespace
@@ -48,9 +90,9 @@ absl::StatusOr<WallKitPreviewSource> LoadWallKitPreviewSource(
     sheet.remap_sheet = zelda3::ParseWallKitPageRemapSheet(page.label);
     source.page_labels.push_back(page.label.empty() ? page.hex : page.label);
     if (page.offset + page_bytes > bytes.size()) {
-      source.warnings.push_back(absl::StrFormat(
-          "page %zu (%s) is past the end of %s", i + 1, page.hex,
-          bin_path->filename().string()));
+      source.warnings.push_back(
+          absl::StrFormat("page %zu (%s) is past the end of %s", i + 1,
+                          page.hex, bin_path->filename().string()));
       source.pages.push_back(std::move(sheet));
       continue;
     }
@@ -78,8 +120,8 @@ absl::StatusOr<WallKitPreviewSource> LoadWallKitPreviewSource(
         source.warnings.push_back(std::string(words.status().message()));
       }
     } else {
-      source.warnings.push_back(absl::StrFormat(
-          "page %zu has no palette file", i + 1));
+      source.warnings.push_back(
+          absl::StrFormat("page %zu has no palette file", i + 1));
     }
     source.pages.push_back(std::move(sheet));
   }
@@ -117,6 +159,8 @@ absl::StatusOr<WallKitPreviewSource> LoadWallKitPreviewSource(
     source.words_file = named;
   } else if (words_candidates.size() == 1) {
     source.words_file = words_candidates.front();
+  } else if (words_candidates.empty()) {
+    LoadRegisteredWords(manifest, asset, source);
   }
   return source;
 }

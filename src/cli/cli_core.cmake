@@ -14,6 +14,22 @@ endif()
 # z3ed command. Keep this list closed over its own cli/ includes.
 set(YAZE_CLI_EDITOR_SHARED_SOURCES
   cli/flags.cc
+  cli/handlers/game/dungeon_census_commands.cc
+  cli/handlers/game/dungeon_commands.cc
+  cli/handlers/game/dungeon_edit_commands.cc
+  cli/handlers/game/dungeon_find_commands.cc
+  cli/handlers/game/dungeon_render_object_plan.cc
+  cli/handlers/game/dungeon_sprite_audits.cc
+  cli/handlers/game/oracle_doctor_commands.cc
+  cli/handlers/game/overworld_inspect.cc
+  cli/handlers/game/overworld_tile16_refs.cc
+  cli/handlers/game/overworld_tile_reference.cc
+  cli/handlers/game/progression_commands.cc
+  cli/handlers/tools/dungeon_doctor_commands.cc
+  cli/handlers/tools/message_doctor_commands.cc
+  cli/handlers/tools/overworld_connectivity.cc
+  cli/handlers/tools/overworld_doctor_commands.cc
+  cli/handlers/tools/overworld_validate_commands.cc
   cli/handlers/game/minecart_commands.cc
   cli/handlers/game/oracle_menu_commands.cc
   cli/handlers/game/oracle_smoke_check_commands.cc
@@ -70,18 +86,12 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/atlas_commands.cc
   cli/handlers/game/dialogue_commands.cc
   cli/handlers/game/dungeon_collision_commands.cc
-  cli/handlers/game/dungeon_commands.cc
-  cli/handlers/game/dungeon_edit_commands.cc
-  cli/handlers/game/dungeon_find_commands.cc
   cli/handlers/game/dungeon_room_diff_commands.cc
-  cli/handlers/game/progression_commands.cc
-  cli/handlers/game/dungeon_census_commands.cc
-  cli/handlers/game/dungeon_sprite_audits.cc
   cli/handlers/game/dungeon_graph_commands.cc
   cli/handlers/game/dungeon_group_commands.cc
   cli/handlers/game/dungeon_map_commands.cc
+  cli/handlers/game/dungeon_abyss_gbc_commands.cc
   cli/handlers/game/dungeon_render_commands.cc
-  cli/handlers/game/dungeon_render_object_plan.cc
   cli/handlers/game/dungeon_room_states_commands.cc
   cli/handlers/game/dungeon_wall_profile_commands.cc
   cli/handlers/game/dungeon_tile_type_commands.cc
@@ -96,13 +106,10 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/overworld_commands.cc
   cli/handlers/game/terrain_catalog_commands.cc
   cli/handlers/game/overworld_graph_commands.cc
-  cli/handlers/game/overworld_inspect.cc
-  cli/handlers/game/overworld_tile16_refs.cc
   cli/handlers/game/overworld_tile16_reuse_audit.cc
   cli/handlers/game/overworld_structure_audits.cc
   cli/handlers/game/overworld_tile_catalog_commands.cc
   cli/handlers/game/overworld_map_diff_commands.cc
-  cli/handlers/game/overworld_tile_reference.cc
   cli/handlers/game/overworld_render_commands.cc
   cli/handlers/game/overworld_copy_writer_commands.cc
   cli/handlers/game/overworld_walk_commands.cc
@@ -119,7 +126,6 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/rom/review_proposal_commands.cc
   cli/handlers/rom/rom_commands.cc
 
-  cli/handlers/tools/dungeon_doctor_commands.cc
   cli/handlers/tools/dungeon_object_validate_commands.cc
   cli/handlers/tools/graphics_doctor_commands.cc
   cli/handlers/graphics/gfx_sheet_inventory_commands.cc
@@ -129,14 +135,9 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/tools/gui_commands.cc
   cli/handlers/tools/hex_inspector_commands.cc
   cli/handlers/game/oracle_alloc_commands.cc
-  cli/handlers/game/oracle_doctor_commands.cc
-  cli/handlers/tools/message_doctor_commands.cc
   cli/handlers/tools/overworld_allocation_commands.cc
   cli/handlers/tools/overworld_exit_camera_audit_commands.cc
   cli/handlers/tools/overworld_grouping_preflight_commands.cc
-  cli/handlers/tools/overworld_connectivity.cc
-  cli/handlers/tools/overworld_doctor_commands.cc
-  cli/handlers/tools/overworld_validate_commands.cc
   cli/handlers/tools/resource_commands.cc
   cli/handlers/tools/rom_compare_commands.cc
   cli/handlers/tools/rom_doctor_commands.cc
@@ -210,7 +211,7 @@ if(NOT YAZE_PLATFORM_IOS)
     target_link_libraries(yaze_cli_core PUBLIC PNG::PNG)
     target_compile_definitions(yaze_cli_core PUBLIC YAZE_CLI_HAS_PNG)
   else()
-    message(WARNING "libpng not found — dungeon-render command will fail to link")
+    message(STATUS "Using bundled miniz for headless PNG encoding")
   endif()
 endif()
 

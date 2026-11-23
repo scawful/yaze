@@ -180,9 +180,9 @@ struct MainLoopIdleState {
 // Quiet time before a visible window starts to idle.
 inline constexpr std::chrono::milliseconds kMainLoopIdleAfter{1500};
 // Event wait used while a visible window idles.
-inline constexpr int kMainLoopIdleWaitMs = 100;
+inline constexpr int kMainLoopIdleWaitMs = 1000;
 // Event wait used while the window is hidden (service mode).
-inline constexpr int kMainLoopHiddenWaitMs = 250;
+inline constexpr int kMainLoopHiddenWaitMs = 2000;
 
 /**
  * @brief Returns how long the frame loop may block waiting for an event.

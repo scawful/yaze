@@ -1,17 +1,21 @@
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <set>
 #include <string>
+#include <string_view>
 
-#include "app/editor/layout/layout_manager.h"
+#include "app/editor/dungeon/widgets/dungeon_room_nav_widget.h"
 #include "app/editor/system/panel_manager.h"
 #include "app/gfx/backend/renderer_factory.h"
-#include "app/platform/iwindow.h"
-#include "app/platform/sdl_compat.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
-#include "lab/layout_designer/layout_designer_window.h"
+#include "app/platform/iwindow.h"
+#include "app/platform/sdl_compat.h"
 #include "imgui/imgui.h"
+#include "lab/layout_designer/layout_designer_window.h"
 #include "util/log.h"
+#include "util/ui_thread_queue.h"
 
 namespace {
 
@@ -56,8 +60,7 @@ constexpr LabPanelSeed kLabPanels[] = {
 
     // Dungeon
     {"dungeon.room_selector", "Room List", " Room List", ICON_MD_LIST,
-     "Dungeon", "Ctrl+Shift+R", "Load a ROM to browse dungeon rooms", 20,
-     false},
+     "Dungeon", "Ctrl+Shift+R", nullptr, 20, true},
     {"dungeon.entrance_list", "Entrance List", " Entrance List",
      ICON_MD_DOOR_FRONT, "Dungeon", "Ctrl+Shift+E",
      "Load a ROM to browse dungeon entrances", 25, false},
@@ -82,16 +85,16 @@ constexpr LabPanelSeed kLabPanels[] = {
     // Graphics
     {"graphics.sheet_browser_v2", "Sheet Browser", nullptr, ICON_MD_VIEW_LIST,
      "Graphics", nullptr, nullptr, 10, true},
-    {"graphics.pixel_editor", "Pixel Editor", nullptr, ICON_MD_DRAW,
-     "Graphics", nullptr, nullptr, 20, true},
+    {"graphics.pixel_editor", "Pixel Editor", nullptr, ICON_MD_DRAW, "Graphics",
+     nullptr, nullptr, 20, true},
     {"graphics.palette_controls", "Palette Controls", nullptr, ICON_MD_PALETTE,
      "Graphics", nullptr, nullptr, 30, false},
     {"graphics.link_sprite_editor", "Link Sprite Editor", nullptr,
      ICON_MD_PERSON, "Graphics", nullptr, nullptr, 35, false},
     {"graphics.gfx_group_editor", "Graphics Groups", nullptr,
      ICON_MD_VIEW_MODULE, "Graphics", nullptr, nullptr, 39, false},
-    {"graphics.paletteset_editor", "Palettesets", nullptr,
-     ICON_MD_COLOR_LENS, "Graphics", nullptr, nullptr, 45, false},
+    {"graphics.paletteset_editor", "Palettesets", nullptr, ICON_MD_COLOR_LENS,
+     "Graphics", nullptr, nullptr, 45, false},
 
     // Palette
     {"palette.control_panel", "Palette Controls", " Palette Controls",
@@ -102,8 +105,8 @@ constexpr LabPanelSeed kLabPanels[] = {
      ICON_MD_WATER, "Palette", "Ctrl+Alt+2", "Load a ROM first", 30, false},
     {"palette.dungeon_main", "Dungeon Main", " Dungeon Main", ICON_MD_CASTLE,
      "Palette", "Ctrl+Alt+3", "Load a ROM first", 40, false},
-    {"palette.sprites", "Global Sprite Palettes", " SNES Palette",
-     ICON_MD_PETS, "Palette", "Ctrl+Alt+4", "Load a ROM first", 50, false},
+    {"palette.sprites", "Global Sprite Palettes", " SNES Palette", ICON_MD_PETS,
+     "Palette", "Ctrl+Alt+4", "Load a ROM first", 50, false},
     {"palette.sprites_aux1", "Sprites Aux 1", " Sprites Aux 1",
      ICON_MD_FILTER_1, "Palette", "Ctrl+Alt+7", "Load a ROM first", 51, false},
     {"palette.sprites_aux2", "Sprites Aux 2", " Sprites Aux 2",
@@ -113,7 +116,8 @@ constexpr LabPanelSeed kLabPanels[] = {
     {"palette.equipment", "Equipment Palettes", " Equipment Palettes",
      ICON_MD_SHIELD, "Palette", "Ctrl+Alt+5", "Load a ROM first", 60, false},
     {"palette.quick_access", "Quick Access", " Color Harmony",
-     ICON_MD_COLOR_LENS, "Palette", "Ctrl+Alt+Q", "Load a ROM first", 70, false},
+     ICON_MD_COLOR_LENS, "Palette", "Ctrl+Alt+Q", "Load a ROM first", 70,
+     false},
     {"palette.custom", "Custom Palette", " Palette Editor", ICON_MD_BRUSH,
      "Palette", "Ctrl+Alt+C", "Load a ROM first", 80, false},
 
@@ -188,15 +192,15 @@ constexpr LabPanelSeed kLabPanels[] = {
      "Emulator", nullptr, nullptr, 70, false},
     {"emulator.keyboard_config", "Keyboard Config", " Keyboard Config",
      ICON_MD_KEYBOARD, "Emulator", nullptr, nullptr, 80, false},
-    {"emulator.virtual_controller", "Virtual Controller",
-     " Virtual Controller", ICON_MD_SPORTS_ESPORTS, "Emulator", nullptr, nullptr,
-     85, false},
+    {"emulator.virtual_controller", "Virtual Controller", " Virtual Controller",
+     ICON_MD_SPORTS_ESPORTS, "Emulator", nullptr, nullptr, 85, false},
     {"emulator.apu_debugger", "APU Debugger", " APU Debugger",
      ICON_MD_AUDIOTRACK, "Emulator", nullptr, nullptr, 90, false},
     {"emulator.audio_mixer", "Audio Mixer", " Audio Mixer", ICON_MD_AUDIO_FILE,
      "Emulator", nullptr, nullptr, 100, false},
-    {"emulator.mesen2_debug", "Mesen2 Debug", " Mesen2 Debug", ICON_MD_BUG_REPORT,
-     "Emulator", "Ctrl+Shift+M", "Connect to Mesen2-OoS for debugging", 105, false},
+    {"emulator.mesen2_debug", "Mesen2 Debug", " Mesen2 Debug",
+     ICON_MD_BUG_REPORT, "Emulator", "Ctrl+Shift+M",
+     "Connect to Mesen2-OoS for debugging", 105, false},
     {"memory.hex_editor", "Hex Editor", nullptr, ICON_MD_MEMORY, "Memory",
      nullptr, nullptr, 10, false},
 };
@@ -220,7 +224,7 @@ void RegisterLabPanels(yaze::editor::PanelManager* panel_manager) {
 
     panel_manager->RegisterPanel(kLabSessionId, descriptor);
     if (panel.visible_by_default) {
-      panel_manager->ShowPanel(kLabSessionId, panel.id);
+      panel_manager->OpenWindow(kLabSessionId, panel.id);
     }
   }
 }
@@ -252,8 +256,11 @@ void DrawDockspace() {
   ImGui::End();
 }
 
-void DrawLabPanels(const yaze::editor::PanelManager& panel_manager) {
-  const auto& descriptors = panel_manager.GetAllPanelDescriptors();
+void DrawLabPanels(const yaze::editor::PanelManager& panel_manager,
+                   int& room_id) {
+  const auto* room_selector =
+      panel_manager.GetWindowDescriptor(kLabSessionId, "dungeon.room_selector");
+  const auto& descriptors = panel_manager.GetAllWindowDescriptors();
   for (const auto& [panel_id, descriptor] : descriptors) {
     if (descriptor.visibility_flag && !*descriptor.visibility_flag) {
       continue;
@@ -264,8 +271,13 @@ void DrawLabPanels(const yaze::editor::PanelManager& panel_manager) {
     const std::string title = descriptor.GetWindowTitle();
 
     if (ImGui::Begin(title.c_str(), open_ptr)) {
-      ImGui::Text("Lab panel: %s", descriptor.display_name.c_str());
-      ImGui::Text("Panel ID: %s", panel_id.c_str());
+      if (&descriptor == room_selector) {
+        yaze::editor::DungeonRoomNavWidget::Draw(
+            "room_navigation", room_id,
+            [&](int selected) { room_id = selected; });
+      } else {
+        ImGui::TextDisabled("%s", descriptor.display_name.c_str());
+      }
     }
     ImGui::End();
   }
@@ -274,8 +286,20 @@ void DrawLabPanels(const yaze::editor::PanelManager& panel_manager) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  (void)argc;
-  (void)argv;
+  bool preview_room = false;
+  const char* snapshot = nullptr;
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view arg = argv[i];
+    if (arg == "--room-navigation") {
+      preview_room = true;
+    } else if (arg == "--snapshot-bmp" && i + 1 < argc) {
+      snapshot = argv[++i];
+    } else {
+      std::fprintf(stderr,
+                   "Usage: lab [--room-navigation] [--snapshot-bmp FILE]\n");
+      return EXIT_FAILURE;
+    }
+  }
 
   yaze::util::LogManager::instance().configure(
       yaze::util::LogLevel::INFO, "", std::set<std::string>{});
@@ -288,8 +312,9 @@ int main(int argc, char** argv) {
 
   yaze::platform::WindowConfig config;
   config.title = "Yaze Lab";
-  config.width = 1400;
-  config.height = 900;
+  config.width = preview_room ? 420 : 1400;
+  config.height = preview_room ? 150 : 900;
+  config.hidden = snapshot != nullptr;
   config.resizable = true;
   config.high_dpi = false;
 
@@ -309,21 +334,34 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
+  if (snapshot || preview_room) {
+    ImGui::GetIO().IniFilename = nullptr;
+  }
   yaze::editor::PanelManager panel_manager;
   RegisterLabPanels(&panel_manager);
 
-  yaze::editor::LayoutManager layout_manager;
-  layout_manager.SetPanelManager(&panel_manager);
-
   yaze::editor::layout_designer::LayoutDesignerWindow layout_designer;
-  layout_designer.Initialize(&panel_manager, &layout_manager, nullptr);
+  layout_designer.Initialize(&panel_manager);
   layout_designer.Open();
 
+  int room_id = 0x1F;
+  auto last_input = std::chrono::steady_clock::now();
   bool running = true;
+  int exit_code = EXIT_SUCCESS;
   yaze::platform::WindowEvent event;
 
   while (running && window_backend->IsActive()) {
+    yaze::util::MainLoopIdleState idle;
+    idle.quiet_for = std::chrono::steady_clock::now() - last_input;
+    idle.busy = ImGui::IsAnyMouseDown();
+    const int wait = yaze::util::MainLoopEventWaitMs(idle);
+    if (wait > 0) {
+      const bool editing = ImGui::GetIO().WantTextInput;
+      if (!window_backend->WaitForEvent(editing ? 100 : wait) && !editing)
+        continue;
+    }
     while (window_backend->PollEvent(event)) {
+      last_input = std::chrono::steady_clock::now();
       if (event.type == yaze::platform::WindowEventType::Quit ||
           event.type == yaze::platform::WindowEventType::Close) {
         running = false;
@@ -333,18 +371,55 @@ int main(int argc, char** argv) {
     window_backend->NewImGuiFrame();
     ImGui::NewFrame();
 
-    DrawDockspace();
-    layout_designer.Draw();
-    DrawLabPanels(panel_manager);
+    if (preview_room) {
+      const auto* viewport = ImGui::GetMainViewport();
+      ImGui::SetNextWindowPos(viewport->WorkPos);
+      ImGui::SetNextWindowSize(viewport->WorkSize);
+      if (ImGui::Begin("Room navigation", nullptr,
+                       ImGuiWindowFlags_NoDecoration)) {
+        ImGui::TextUnformatted("Room navigation");
+        yaze::editor::DungeonRoomNavWidget::Draw(
+            "room_navigation", room_id,
+            [&](int selected) { room_id = selected; });
+      }
+      ImGui::End();
+    } else {
+      DrawDockspace();
+      layout_designer.Draw();
+      DrawLabPanels(panel_manager, room_id);
+    }
 
     ImGui::Render();
     renderer->Clear();
     window_backend->RenderImGui(renderer.get());
+    if (snapshot && ImGui::GetFrameCount() >= 3) {
+      auto* sdl = static_cast<SDL_Renderer*>(renderer->GetBackendRenderer());
+      int width = 0, height = 0;
+      if (sdl)
+        yaze::platform::GetRendererOutputSize(sdl, &width, &height);
+      auto* surface =
+          width > 0 && height > 0
+              ? yaze::platform::ReadPixelsToSurface(sdl, width, height, nullptr)
+              : nullptr;
+#ifdef YAZE_USE_SDL3
+      const bool saved = surface && SDL_SaveBMP(surface, snapshot);
+#else
+      const bool saved = surface && SDL_SaveBMP(surface, snapshot) == 0;
+#endif
+      if (surface)
+        yaze::platform::DestroySurface(surface);
+      if (!saved) {
+        std::fprintf(stderr, "Could not capture Lab snapshot: %s\n",
+                     SDL_GetError());
+        exit_code = EXIT_FAILURE;
+      }
+      running = false;
+    }
     renderer->Present();
   }
 
   window_backend->ShutdownImGui();
   renderer->Shutdown();
   window_backend->Shutdown();
-  return EXIT_SUCCESS;
+  return exit_code;
 }

@@ -39,7 +39,7 @@ absl::StatusOr<ActorProposal> ParseActorProposal(std::string_view text) {
       throw std::invalid_argument("Character proposal exceeds 512 KiB");
     const auto root = Json::parse(text);
     ActorProposal p{};
-    if (root.at("schema") != kActorProposalSchema)
+    if (root.at("schema").get<std::string>() != kActorProposalSchema)
       throw std::invalid_argument("Unknown character proposal schema");
     p.id = root.at("id").get<std::string>();
     if (p.id.size() > 64 || !IsSafeCustomGfxAssetId(p.id))

@@ -125,7 +125,7 @@ std::string LayoutSerializer::ToJson(const LayoutDefinition& layout) {
   return json.str();
 }
 
-std::string LayoutSerializer::SerializeDockNode(const DockNode& node) {
+std::string LayoutSerializer::SerializeDockNode(const DesignerDockNode& node) {
   std::ostringstream json;
 
   json << "{\n";

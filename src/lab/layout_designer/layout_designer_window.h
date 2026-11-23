@@ -14,8 +14,6 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui/imgui.h"
 
-namespace yaze { namespace editor { class LayoutManager; class EditorManager; } }
-
 namespace yaze {
 namespace editor {
 namespace layout_designer {
@@ -43,19 +41,12 @@ enum class DesignMode {
 class LayoutDesignerWindow {
  public:
   LayoutDesignerWindow() = default;
-  explicit LayoutDesignerWindow(yaze::editor::LayoutManager* layout_manager,
-                                PanelManager* panel_manager,
-                                yaze::editor::EditorManager* editor_manager)
-      : layout_manager_(layout_manager),
-        editor_manager_(editor_manager),
-        panel_manager_(panel_manager) {}
-  
   /**
    * @brief Initialize the designer with manager references
    * @param panel_manager Reference to PanelManager for importing panels
    */
-  void Initialize(PanelManager* panel_manager, yaze::editor::LayoutManager* layout_manager = nullptr, yaze::editor::EditorManager* editor_manager = nullptr);
-  
+  void Initialize(PanelManager* panel_manager);
+
   /**
    * @brief Open the designer window
    */
@@ -144,8 +135,10 @@ class LayoutDesignerWindow {
   
   // Canvas interaction
   void HandleCanvasDragDrop();
-  void DrawDockNode(DockNode* node, const ImVec2& pos, const ImVec2& size);
-  void DrawDropZones(const ImVec2& pos, const ImVec2& size, DockNode* target_node);
+  void DrawDockNode(DesignerDockNode* node, const ImVec2& pos,
+                    const ImVec2& size);
+  void DrawDropZones(const ImVec2& pos, const ImVec2& size,
+                     DesignerDockNode* target_node);
   bool IsMouseOverRect(const ImVec2& rect_min, const ImVec2& rect_max) const;
   ImGuiDir GetDropZone(const ImVec2& mouse_pos, const ImVec2& rect_min, 
                        const ImVec2& rect_max) const;
@@ -155,17 +148,17 @@ class LayoutDesignerWindow {
   
   // Properties
   void DrawPanelProperties(LayoutPanel* panel);
-  void DrawNodeProperties(DockNode* node);
-  
+  void DrawNodeProperties(DesignerDockNode* node);
+
   // Code generation
   std::string GenerateDockBuilderCode() const;
   std::string GenerateLayoutPresetCode() const;
   
   // Tree View
-  void DrawDockNodeTree(DockNode* node, int& node_index);
-  
+  void DrawDockNodeTree(DesignerDockNode* node, int& node_index);
+
   // Edit operations
-  void DeleteNode(DockNode* node);
+  void DeleteNode(DesignerDockNode* node);
   void DeletePanel(LayoutPanel* panel);
   
   // Undo/Redo
@@ -204,9 +197,9 @@ class LayoutDesignerWindow {
   
   // Selection state (Panel Layout Mode)
   LayoutPanel* selected_panel_ = nullptr;
-  DockNode* selected_node_ = nullptr;
-  DockNode* last_drop_node_for_preview_ = nullptr;
-  
+  DesignerDockNode* selected_node_ = nullptr;
+  DesignerDockNode* last_drop_node_for_preview_ = nullptr;
+
   // Selection state (Widget Design Mode)
   WidgetDefinition* selected_widget_ = nullptr;
   
@@ -216,11 +209,8 @@ class LayoutDesignerWindow {
   ImVec2 drop_zone_pos_;
   ImVec2 drop_zone_size_;
   ImGuiDir drop_direction_ = ImGuiDir_None;
-  DockNode* drop_target_node_ = nullptr;
+  DesignerDockNode* drop_target_node_ = nullptr;
 
-  // Preview/application hooks
-  yaze::editor::LayoutManager* layout_manager_ = nullptr;
-  yaze::editor::EditorManager* editor_manager_ = nullptr;
   // Panel manager reference (for importing panels)
   PanelManager* panel_manager_ = nullptr;
   

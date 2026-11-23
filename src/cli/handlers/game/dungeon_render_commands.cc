@@ -13,6 +13,7 @@
 #include "absl/strings/str_format.h"
 #include "app/service/render_service.h"
 #include "cli/handlers/game/annotation_commands.h"
+#include "cli/handlers/game/dungeon_abyss_gbc_commands.h"
 #include "cli/handlers/game/dungeon_render_object_plan.h"
 #include "cli/handlers/game/dungeon_room_states_commands.h"
 #include "cli/service/resources/command_context.h"
@@ -230,6 +231,11 @@ absl::Status DungeonRenderCommandHandler::ValidateArgs(
                           parser.GetString("state-root").has_value())) {
     return absl::InvalidArgumentError(
         "--room-states and --state-root require --room-state");
+  }
+  if (parser.HasFlag("abyss-style") &&
+      (!parser.GetString("abyss-style").has_value() ||
+       parser.GetString("abyss-style")->empty())) {
+    return absl::InvalidArgumentError("--abyss-style needs a style name");
   }
   if (const auto scale = parser.GetString("scale"); scale.has_value()) {
     RETURN_IF_ERROR(app::service::ParseRenderScale(*scale).status());
@@ -497,6 +503,24 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     }
   }
 
+  // Eon Abyss view: substitute the room's GBC style sheets and palette in
+  // memory. A room with no style renders unchanged, as it does in the game.
+  const auto abyss_style = parser.GetString("abyss-style");
+  const bool abyss_view =
+      parser.HasFlag("abyss-gbc") || abyss_style.has_value();
+  std::optional<AbyssGbcRoomView> abyss_room_view;
+  if (abyss_view) {
+    ASSIGN_OR_RETURN(const auto abyss_dir,
+                     ResolveAbyssGbcDataDir(parser, project_));
+    ASSIGN_OR_RETURN(
+        abyss_room_view,
+        LoadAbyssGbcRoomView(abyss_dir, room_id, abyss_style.value_or("")));
+    if (abyss_room_view.has_value()) {
+      req.sheet_overrides = abyss_room_view->view.sheet_overrides;
+      req.dungeon_palette_override = abyss_room_view->view.palette;
+    }
+  }
+
   auto result_or = render_service.RenderDungeonRoom(req);
   if (!result_or.ok())
     return result_or.status();
@@ -588,6 +612,29 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     }
     formatter.EndArray();
     formatter.AddField("rom_file_written", false);
+    formatter.EndObject();
+  }
+  if (abyss_view) {
+    formatter.BeginObject("abyss_gbc");
+    if (abyss_room_view.has_value()) {
+      formatter.AddField("style", abyss_room_view->style_name);
+      formatter.AddField("style_id", abyss_room_view->style_id);
+      formatter.AddField("assigned", abyss_room_view->assigned);
+      formatter.AddField("voter", abyss_room_view->voter);
+      formatter.AddField("generated", abyss_room_view->generated);
+      formatter.BeginArray("sheets_overridden");
+      for (const auto& [sheet_id, pixels] :
+           abyss_room_view->view.sheet_overrides) {
+        formatter.AddArrayItem(absl::StrFormat("0x%02X", sheet_id));
+      }
+      formatter.EndArray();
+      formatter.AddField(
+          "palette_colors",
+          static_cast<int>(abyss_room_view->view.palette.size()));
+    } else {
+      formatter.AddField("style", "none");
+      formatter.AddField("unchanged", true);
+    }
     formatter.EndObject();
   }
   if (req.entrance_id.has_value()) {

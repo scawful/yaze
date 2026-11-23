@@ -193,8 +193,8 @@ class IWindowBackend {
    * Safe to call from any thread. Used by util::UiThreadQueue so a task
    * posted from a gRPC or HTTP thread runs on the next frame instead of
    * after the idle wait. SDL backends push a wake event (see
-   * PushWakeEvent()); the frame loop drops it with IsWakeEvent(). Backends
-   * that never block in WaitForEvent() (null, iOS) report SDL version 0
+   * PushWakeEvent()); the frame loop drops it with IsWakeEvent(). The null backend wakes a condition variable. Backends
+   * that never block in WaitForEvent() (iOS) report SDL version 0
    * and need no wake.
    */
   virtual void WakeEventLoop() {

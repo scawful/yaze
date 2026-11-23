@@ -213,7 +213,16 @@
       "configuration": "Debug",
       "jobs": 4,
       "name": "mac-editor",
-      "configurePreset": "mac-editor"
+      "configurePreset": "mac-editor",
+      "targets": ["yaze"]
+    },
+    {
+      "name": "mac-editor-lab",
+      "displayName": "macOS Editor Lab",
+      "inherits": "mac-editor",
+      "jobs": 2,
+      "configurePreset": "mac-editor",
+      "targets": ["yaze_lab"]
     },
     {
       "displayName": "Mac AI Dev",

@@ -127,6 +127,7 @@ class MusicEditor : public Editor {
   void SetProject(project::YazeProject* project);
 
   // Scoped editor actions (for ShortcutManager)
+  bool IsPlaying() const { return music_player_ && music_player_->IsPlaying(); }
   void TogglePlayPause();
   void StopPlayback();
   void SpeedUp(float delta = 0.1f);

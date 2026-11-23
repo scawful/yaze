@@ -604,6 +604,9 @@ void DungeonCanvasViewer::DrawRoomHeader(zelda3::Room& room, int room_id) {
       ImGui::EndTable();
     }
   }
+  if (abyss_gbc_ != nullptr && (!compact_header_mode_ || show_room_details_)) {
+    abyss_gbc_->DrawRoomControls(room, header_read_only_);
+  }
   if ((!compact_header_mode_ || show_room_details_) &&
       ImGui::CollapsingHeader("Destinations##RoomDestinations")) {
     DrawDungeonDestinationEditor(*this);

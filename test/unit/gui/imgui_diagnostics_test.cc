@@ -130,6 +130,12 @@ TEST_F(ImGuiDiagnosticsTest, ReleaseBuildRecoversUnbalancedFrameAndLogsIt) {
   EXPECT_EQ(ImGui::GetFrameCount(), 2);
 }
 
+TEST_F(ImGuiDiagnosticsTest, HeadlessWakeSurvivesArrivalBeforeWait) {
+  null_backend_.WakeEventLoop();
+  EXPECT_TRUE(null_backend_.WaitForEvent(0));
+  EXPECT_FALSE(null_backend_.WaitForEvent(0));
+}
+
 TEST_F(ImGuiDiagnosticsTest, NullBackendRunsHeadlessFramesWithImplNull) {
   platform::WindowConfig config;
   config.width = 800;

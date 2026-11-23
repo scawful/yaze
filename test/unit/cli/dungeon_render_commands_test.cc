@@ -34,6 +34,7 @@
 #include "rom/snes.h"
 #include "unit/zelda3/compiled_wall_profile_test_rom.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
+#include "util/indexed_png.h"
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
@@ -235,17 +236,6 @@ TEST(DungeonRenderCommandsValidationTest,
     EXPECT_FALSE(handler.ValidateArgs(parser).ok());
   }
 }
-
-#ifndef YAZE_CLI_HAS_PNG
-TEST(DungeonRenderServiceTest, MissingPngEncoderNeverReturnsRawRgbaAsPng) {
-  Rom rom;
-  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
-  zelda3::GameData game_data;
-  app::service::RenderService service(&rom, &game_data);
-  const auto result = service.RenderDungeonRoom({});
-  EXPECT_TRUE(absl::IsUnimplemented(result.status()));
-}
-#endif
 
 class DungeonRenderCommandsTest : public ::testing::Test {
  protected:
@@ -1550,7 +1540,6 @@ TEST(DungeonApplyObjectPlanSchemaTest, RegisteredAndDiscoverable) {
   EXPECT_EQ(schema["properties"]["write"]["type"], "boolean");
 }
 
-#ifdef YAZE_CLI_HAS_PNG
 TEST(DungeonRenderWallKitTest,
      RenderServicePopulatesWallKitMetadataAndVanillaLeavesEmpty) {
   auto bytes = zelda3::test::CompiledWallProfileRom();
@@ -1582,6 +1571,10 @@ TEST(DungeonRenderWallKitTest,
   profiled_req.room_id = 0xBD;
   auto profiled = service.RenderDungeonRoom(profiled_req);
   ASSERT_TRUE(profiled.ok()) << profiled.status();
+  const auto decoded = util::DecodePng(profiled->png_data);
+  ASSERT_TRUE(decoded.ok()) << decoded.status();
+  EXPECT_EQ(decoded->width, profiled->width);
+  EXPECT_EQ(decoded->height, profiled->height);
   ASSERT_TRUE(profiled->wall_kit_profile.has_value());
   EXPECT_EQ(profiled->wall_kit_profile->profile_id, 1);
   EXPECT_EQ(profiled->wall_kit_profile->blockset, 0x17);
@@ -2089,7 +2082,6 @@ TEST(DungeonRenderAnimatedSheetTest,
   EXPECT_EQ(override_res->resolved_animated_sheet, 0x5D);
   EXPECT_EQ(override_res->animated_frame, 2);
 }
-#endif
 
 }  // namespace
 }  // namespace yaze::cli

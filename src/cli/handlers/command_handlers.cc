@@ -5,6 +5,7 @@
 #include "cli/handlers/game/annotation_commands.h"
 #include "cli/handlers/game/atlas_commands.h"
 #include "cli/handlers/game/dialogue_commands.h"
+#include "cli/handlers/game/dungeon_abyss_gbc_commands.h"
 #include "cli/handlers/game/dungeon_census_commands.h"
 #include "cli/handlers/game/dungeon_collision_commands.h"
 #include "cli/handlers/game/dungeon_commands.h"
@@ -213,6 +214,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonRoomStatesCommandHandler>());
   handlers.push_back(std::make_unique<AnnotationListCommandHandler>());
   handlers.push_back(std::make_unique<AnnotationReplyCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonAbyssStyleCommandHandler>());
   handlers.push_back(std::make_unique<DungeonApplyObjectPlanCommandHandler>());
   handlers.push_back(std::make_unique<DungeonWallProfileCommandHandler>());
   handlers.push_back(std::make_unique<DungeonStreamPlanCommandHandler>());

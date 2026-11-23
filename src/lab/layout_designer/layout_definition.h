@@ -59,13 +59,13 @@ struct LayoutPanel {
 };
 
 /**
- * @struct DockNode
+ * @struct DesignerDockNode
  * @brief Represents a dock node in the layout tree
  * 
  * Hierarchical structure representing the docking layout.
  * Can be a split (with two children) or a leaf (containing panels).
  */
-struct DockNode {
+struct DesignerDockNode {
   DockNodeType type = DockNodeType::Leaf;
   ImGuiID node_id = 0;
   
@@ -74,9 +74,9 @@ struct DockNode {
   float split_ratio = 0.5f;             // Split ratio (0.0 to 1.0)
   
   // Children (for type == Split)
-  std::unique_ptr<DockNode> child_left;
-  std::unique_ptr<DockNode> child_right;
-  
+  std::unique_ptr<DesignerDockNode> child_left;
+  std::unique_ptr<DesignerDockNode> child_right;
+
   // Panels (for type == Leaf)
   std::vector<LayoutPanel> panels;
   
@@ -101,7 +101,7 @@ struct DockNode {
   size_t CountPanels() const;
   
   // Clone the node and its children
-  std::unique_ptr<DockNode> Clone() const;
+  std::unique_ptr<DesignerDockNode> Clone() const;
 };
 
 /**
@@ -118,7 +118,7 @@ struct LayoutDefinition {
   EditorType editor_type = EditorType::kUnknown;
   
   // Layout structure
-  std::unique_ptr<DockNode> root;
+  std::unique_ptr<DesignerDockNode> root;
   ImVec2 canvas_size = ImVec2(1920, 1080);
   
   // Metadata

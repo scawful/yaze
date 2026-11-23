@@ -38,6 +38,7 @@ set(
   zelda3/dungeon/geometry/object_geometry.cc
   zelda3/dungeon/object_dimensions.cc
   zelda3/dungeon/game_tilemap_comparison.cc
+  zelda3/dungeon/abyss_gbc_style.cc
   zelda3/dungeon/room_default_entrance.cc
   zelda3/dungeon/object_draw_code.cc
   zelda3/dungeon/game_parity_gate.cc

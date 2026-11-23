@@ -1,5 +1,7 @@
 #include "lab/layout_designer/widget_definition.h"
 
+#include <set>
+
 #include <chrono>
 
 #include "app/gui/core/icons.h"

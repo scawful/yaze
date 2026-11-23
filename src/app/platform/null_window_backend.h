@@ -5,7 +5,10 @@
 
 #include "app/platform/iwindow.h"
 
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "absl/status/status.h"
@@ -32,6 +35,8 @@ class NullWindowBackend : public IWindowBackend {
   absl::Status Shutdown() override;
   bool IsInitialized() const override { return initialized_; }
 
+  bool WaitForEvent(int timeout_ms) override;
+  void WakeEventLoop() override;
   bool PollEvent(WindowEvent& out_event) override;
   void ProcessNativeEvent(void* native_event) override;
 
@@ -62,6 +67,10 @@ class NullWindowBackend : public IWindowBackend {
   int GetSDLVersion() const override { return 0; }
 
  private:
+  std::mutex wake_mutex_;
+  std::condition_variable wake_cv_;
+  bool wake_pending_ = false;
+  std::chrono::steady_clock::time_point last_imgui_frame_{};
   bool initialized_ = false;
   bool active_ = true;
   bool imgui_initialized_ = false;

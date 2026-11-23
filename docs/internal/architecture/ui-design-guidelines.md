@@ -91,8 +91,31 @@ To keep UI components maintainable, testable in isolation, and ready for future 
 
 To iterate quickly without full rebuilds, worktree churn, or PR waiting:
 
-*   **Persistent Development Checkout:** UI development is anchored in a permanent, dedicated local checkout or persistent worktree (e.g. `ui-dev`) with an established `build/presets/mac-ai` cache. Retain this directory across tasks to preserve compiler cache hits.
-*   **Incremental Rebuild:** Touch code and recompile only the executable via `ninja -C build/presets/mac-ai yaze`. With ccache and precompiled headers, single-file UI recompile and relink finishes in approximately 7 seconds (measured ~6.6s).
+1. Keep an owned checkout and its CMake cache at the same paths. For ordinary GUI work use the `mac-editor` configure preset. Its build presets select `yaze` or `yaze_lab` in the same directory. Use `mac-ai` for agent features, automation and tests.
+2. Run `scripts/agent_build.sh --preset mac-editor --preflight yaze`, then `scripts/agent_build.sh --preset mac-editor yaze`. Substitute `yaze_lab` to build the layout designer and room-navigation fixture. The helper honors laptop build mode. The first configure in a new directory requires the helper's explicit cold-build option.
+3. Measure a real source edit. In the Ninja log, separate the changed object, intermediate archive and executable. On the November 23 warm mac-ai Debug checkout, three paired Sprite Directory label edits took 32.70 s median before extraction and 14.35 s afterwards. Both sets forced recompilation through ccache. The post-split graph linked the view's object directly and rebuilt no editor archive. Treat these as checkout measurements.
+
 *   **Visual Inspection:**
     *   *Human Developers:* Launch the built binary directly via `./scripts/dev_start_yaze.sh` or `bin/Debug/yaze.app/Contents/MacOS/yaze` for immediate visual verification and live interaction.
     *   *AI Agents:* Follow the native GUI testing policy in `docs/internal/testing/remote-native-testing.md`. Agents must register exact-app rules on a dedicated Space, preserve user applications, and cleanly terminate processes and windows upon completion.
+
+
+## 9. Lists, inspectors and Lab fixtures
+
+Keep a named dockable view reachable through the existing window manager. Give each row a domain ID with `PushID` and each translated table column a stable `gui::ColumnLabel` key. The Sprite Directory demonstrates the filter, full-row selection and detail inspector. Keep metadata scans behind the existing explicit action. The ImHex Bookmarks view is a reference for grouping record-specific actions with the selected record. [ImHex Bookmarks source](https://github.com/WerWolv/ImHex/blob/master/plugins/builtin/source/content/views/view_bookmarks.cpp)
+
+For dungeon art views and review sheets, take the location from an author-confirmed name or the project room labels. Use the room ID when a name is unavailable. Identify the preview kit, palette and affected rooms separately. A kit can serve several locations or only part of a dungeon. Distinguish a current render from planned art.
+
+Use the same production draw function in Lab and the editor. Lab's Room List supplies a room ID and a navigation callback to `DungeonRoomNavWidget::Draw`. It can exercise direct hexadecimal entry, neighbor buttons and disabled edges without opening a ROM. Prefer Yaze's existing icon, tooltip, ID-scope and style helpers when adding controls.
+
+For a single-widget iteration, run `build/presets/mac-editor/bin/Debug/lab --room-navigation`. To capture the same fixture without opening a desktop window, run `SDL_VIDEODRIVER=dummy build/presets/mac-editor/bin/Debug/lab --room-navigation --snapshot-bmp /tmp/room-navigation.bmp`.
+
+## 10. Next build boundaries
+
+| Candidate | First extraction and reason | Acceptance |
+| --- | --- | --- |
+| Overworld tile selectors | Extract the view and its selection callbacks from the editor. The chooser can use a small indexed tile fixture in Lab. | A selector edit rebuilds one view; opening and committing a selection still updates the real editor. |
+| Dungeon inspectors | Group inspectors that consume the same room model; keep ROM writes, undo and session ownership in the editor. | A field edit rebuilds that group; edit, undo, save and reopen still agree. |
+| Panel registration | Give each optional domain one explicit registration entry point, first for a single small domain. | Compare the registered IDs and factories in the app and the GUI tests on macOS and Windows before removing force-load. |
+
+Choose the next extraction using the cost of a representative edit. A static target boundary helps only when its consumers can link without repacking the parent archive. Shared-header edits need their own measurement.
