@@ -14,9 +14,9 @@ Example:
     --out-dir /absolute/proposals
 
 proposal-offer reads the live map (unsaved edits included) for each draft cell,
-writes <out-dir>/<id>/proposal.json with those values as `expected`, and offers
-it to the running editor. The draft is {id, title, author, why, map_id,
-cells: [{x, y, proposed}], attachments: [{path, caption}]}. A draft with
+keeps authored `expected` tiles, and captures missing originals on first offer.
+Re-offer in the same <out-dir> to reuse the originals in <id>/proposal.json. The draft is {id, title, author, why, map_id,
+cells: [{x, y, proposed, expected?}], attachments: [{path, caption}]}. A draft with
 `groups` or `notes` becomes a v2 packet: groups: [{id, label, color, why}],
 each cell names its `group` and may give its own `map_id` (up to 4096 cells
 over several maps, one live read per map), and notes: [{group, map_id,
@@ -47,6 +47,7 @@ import re
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -151,6 +152,9 @@ def proposal_draft(path):
             raise ValueError(f"Cell {where} is outside the 32x32 map")
         if not 0 <= cell["proposed"] <= 0xFFFF:
             raise ValueError(f"Cell {where} proposed is not a Tile16 ID")
+        if "expected" in cell and (type(cell["expected"]) is not int or
+                                   not 0 <= cell["expected"] <= 0xFFFF):
+            raise ValueError(f"Cell {where} expected is not a Tile16 ID")
         if v2 and cell.get("group") not in group_ids:
             raise ValueError(f"Cell {where} needs a group from the draft groups")
         if (map_id, cell["x"], cell["y"]) in seen:
@@ -258,13 +262,39 @@ def draft_maps(draft):
     return list(dict.fromkeys(cell["map_id"] for cell in draft["cells"]))
 
 
-def proposal_packet(draft, reads):
+def prior_originals(path, proposal_id):
+    """Load the previous offer's guards, including previously omitted cells."""
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f"Expected a regular proposal packet: {path}")
+    if not path.exists():
+        return {}
+    packet = json.loads(path.read_text())
+    if (not isinstance(packet, dict) or packet.get("id") != proposal_id or
+            packet.get("schema") not in (PROPOSAL_SCHEMA, PROPOSAL_SCHEMA_V2)):
+        raise ValueError(f"Previous packet does not match proposal {proposal_id}")
+    originals = {}
+    for field in ("cells", "retained_originals"):
+        cells = packet.get(field, [] if field == "retained_originals" else None)
+        if not isinstance(cells, list):
+            raise ValueError(f"Invalid {field} in {path}")
+        for cell in cells:
+            if not isinstance(cell, dict):
+                raise ValueError(f"Invalid original tile in {path}")
+            key = (cell.get("map_id", packet.get("map_id")), cell.get("x"), cell.get("y"))
+            value = cell.get("expected")
+            if (not all(type(v) is int for v in key) or key in originals or
+                    type(value) is not int or not 0 <= value <= 0xFFFF):
+                raise ValueError(f"Invalid original tile in {path}")
+            originals[key] = value
+    return originals
+
+
+def proposal_packet(draft, reads, originals=None):
     """Packet + expected identity from overworld.cells.read responses.
 
     `reads` holds one response per map (a single response is accepted for a
     one-map draft). Every read must report the same editor identity. Cells
-    whose live tile already equals `proposed` are dropped: accepting them would
-    change nothing. Returns (packet, expected, unchanged_cells).
+    whose original equals `proposed` have no authored change and are omitted. Returns (packet, expected, unchanged_cells).
     """
     if isinstance(reads, dict):
         reads = [reads]
@@ -283,23 +313,30 @@ def proposal_packet(draft, reads):
         for cell in read["cells"]:
             live[(read.get("map_id"), cell["x"], cell["y"])] = cell["tile16"]
     v2 = draft.get("_v2", False)
+    originals = {} if originals is None else originals
+    retained = dict(originals)
     cells, unchanged = [], []
     for cell in draft["cells"]:
         map_id = cell.get("map_id", draft.get("map_id"))
         key = (map_id, cell["x"], cell["y"])
         if key not in live:
             raise RuntimeError(f"Live map read did not return cell {key}")
-        if live[key] == cell["proposed"]:
+        original = cell.get("expected", originals.get(key, live[key]))
+        if key in originals and original != originals[key]:
+            raise ValueError(f"Revision changes the original tile at {key}")
+        if original == cell["proposed"]:
+            retained[key] = original
             unchanged.append({"map_id": map_id, "x": key[1], "y": key[2]} if v2
                              else {"x": key[1], "y": key[2]})
             continue
-        entry = {"x": key[1], "y": key[2], "expected": live[key],
+        retained.pop(key, None)
+        entry = {"x": key[1], "y": key[2], "expected": original,
                  "proposed": cell["proposed"]}
         if v2:
             entry = {"map_id": map_id, "group": cell["group"], **entry}
         cells.append(entry)
     if not cells:
-        raise RuntimeError("Every draft cell already holds its proposed tile")
+        raise RuntimeError("No draft cell changes its original tile")
     packet = {"schema": PROPOSAL_SCHEMA_V2 if v2 else PROPOSAL_SCHEMA,
               "id": draft["id"], "title": draft["title"],
               "author": draft.get("author", ""), "why": draft.get("why", "")}
@@ -309,6 +346,12 @@ def proposal_packet(draft, reads):
         packet["groups"] = [{key: group[key] for key in ("id", "label", "color", "why")
                              if key in group} for group in draft["groups"]]
     packet["cells"] = cells
+    if retained:
+        # No-op and withdrawn cells are never offered to the editor. If they
+        # return in a later draft, the original guard still belongs to this ID.
+        packet["retained_originals"] = [
+            {"map_id": m, "x": x, "y": y, "expected": value}
+            for (m, x, y), value in sorted(retained.items())]
     if v2 and draft.get("notes"):
         packet["notes"] = [{key: note[key] for key in
                             ("group", "map_id", "type", "points", "label")
@@ -327,18 +370,28 @@ def offer_proposal(port, draft, out_dir):
     """
     reads = []
     for map_id in draft_maps(draft):
-        reads.append(command(port, {
+        read = command(port, {
             "command": "overworld.cells.read", "map_id": map_id,
             "cells": [{"x": c["x"], "y": c["y"]} for c in draft["cells"]
-                      if c["map_id"] == map_id]}))
-    packet, expected, unchanged = proposal_packet(draft, reads)
+                      if c["map_id"] == map_id]})
+        if read.get("status") != "ok":
+            raise RuntimeError("Live map read failed: " + str(read.get("error", read)))
+        reads.append(read)
     folder = packet_folder(out_dir, draft["id"])
+    path = folder / "proposal.json"
+    packet, expected, unchanged = proposal_packet(
+        draft, reads, prior_originals(path, draft["id"]))
     attachments = copy_attachments(draft, folder)
     if attachments:
         packet["attachments"] = attachments
-    path = folder / "proposal.json"
     data = (json.dumps(packet, indent=2) + "\n").encode()
-    write_file_no_follow(path, data)
+    tmp = tempfile.NamedTemporaryFile(dir=folder, delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
     result = command(port, {"command": "proposal.offer", "path": str(path),
                             "proposal_sha256": hashlib.sha256(data).hexdigest(),
                             "expected": expected})

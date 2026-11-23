@@ -10,6 +10,7 @@
 #include <limits>
 #include <random>
 #include <system_error>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -863,7 +864,9 @@ absl::Status WriteLiveProposalFeedback(const LiveProposal& proposal,
   if (proposal.packet_path.empty())
     return absl::FailedPreconditionError("Proposal has no packet path");
   const std::filesystem::path target =
-      LiveProposalFeedbackPath(proposal.packet_path, proposal.id);
+      proposal.feedback_path.empty()
+          ? LiveProposalFeedbackPath(proposal.packet_path, proposal.id)
+          : proposal.feedback_path;
   std::string existing;
   std::error_code error;
   if (std::filesystem::exists(target, error)) {
@@ -1397,33 +1400,106 @@ LiveProposalCellPreview ResolveLiveProposalCellPreview(
           .tint_status = view == LiveProposalView::kDiff};
 }
 
-int LiveProposalInbox::Offer(LiveProposal proposal) {
-  selected_cell_.reset();
-  selected_group_ = 0;
-  proposal.decision = LiveProposalDecision::kPending;
-  // A re-offer starts every group over; its old Accept is a past undo step.
-  for (auto& group : proposal.groups) {
-    group.decision = LiveProposalDecision::kPending;
-    group.applied_cells.clear();
-    group.undone = false;
-    group.last_result.clear();
-    group.adjust_baseline.clear();
-    group.last_adjusted_signature.clear();
+namespace {
+
+// Group indices are local to one packet. Compare the authored tiles by place
+// and the drawn notes in drawing order, independently of those indices.
+auto GroupTiles(const LiveProposal& proposal, int group) {
+  std::vector<std::tuple<int, int, int, uint16_t, uint16_t>> tiles;
+  for (const auto& cell : proposal.cells) {
+    if (cell.group == group)
+      tiles.emplace_back(cell.map_id, cell.x, cell.y, cell.expected,
+                         cell.proposed);
   }
-  proposal.offer_serial = next_offer_serial_++;
-  for (size_t i = 0; i < proposals_.size(); ++i) {
-    if (proposals_[i].id == proposal.id) {
-      proposals_[i] = std::move(proposal);
-      selected_ = static_cast<int>(i);
-      return selected_;
+  std::sort(tiles.begin(), tiles.end());
+  return tiles;
+}
+
+auto GroupNotes(const LiveProposal& proposal, int group) {
+  std::vector<LiveProposalNote> notes;
+  for (const auto& note : proposal.notes) {
+    if (note.group != group && note.group != -1)
+      continue;
+    notes.push_back(note);
+    notes.back().group = note.group == -1 ? -1 : 0;
+  }
+  return notes;
+}
+
+}  // namespace
+
+absl::StatusOr<int> LiveProposalInbox::Offer(LiveProposal proposal) {
+  LiveProposal* previous = Find(proposal.id);
+  auto& originals = original_tiles_[proposal.id];
+  for (const auto& cell : proposal.cells) {
+    const auto it = originals.find({cell.map_id, cell.x, cell.y});
+    if (it != originals.end() && it->second != cell.expected) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Revision changes the original tile at map 0x%02X (%d,%d); "
+          "keep expected 0x%04X",
+          cell.map_id, cell.x, cell.y, it->second));
     }
   }
-  proposals_.push_back(std::move(proposal));
-  selected_ = static_cast<int>(proposals_.size()) - 1;
+
+  for (const auto& cell : proposal.cells)
+    originals.emplace(std::tuple{cell.map_id, cell.x, cell.y}, cell.expected);
+
+  selected_cell_.reset();
+  selected_group_ = 0;
+  proposal.offer_serial = next_offer_serial_++;
+  proposal.decision = LiveProposalDecision::kPending;
+  for (auto& group : proposal.groups) {
+    group = LiveProposalGroup{.id = std::move(group.id),
+                              .label = std::move(group.label),
+                              .why = std::move(group.why),
+                              .color_rgba = group.color_rgba};
+  }
+  if (!previous) {
+    proposal.feedback_path =
+        LiveProposalFeedbackPath(proposal.packet_path, proposal.id);
+    proposals_.push_back(std::move(proposal));
+    selected_ = static_cast<int>(proposals_.size()) - 1;
+    return selected_;
+  }
+
+  proposal.feedback_path = previous->feedback_path;
+  std::vector<std::string> revised;
+  for (int g = 0; g < static_cast<int>(proposal.groups.size()); ++g) {
+    auto& group = proposal.groups[g];
+    auto prior =
+        std::find_if(previous->groups.begin(), previous->groups.end(),
+                     [&](const auto& old) { return old.id == group.id; });
+    if (prior != previous->groups.end()) {
+      const int old = static_cast<int>(prior - previous->groups.begin());
+      if (prior->label == group.label && prior->why == group.why &&
+          previous->prerequisites == proposal.prerequisites &&
+          GroupTiles(*previous, old) == GroupTiles(proposal, g) &&
+          GroupNotes(*previous, old) == GroupNotes(proposal, g)) {
+        const auto color = group.color_rgba;
+        group = *prior;
+        group.color_rgba = color;
+        for (auto& cell : group.applied_cells)
+          cell.group = g;
+        continue;
+      }
+    }
+    if (revised.empty())
+      selected_group_ = g;
+    revised.push_back(group.label);
+  }
+
+  if (!revised.empty()) {
+    proposal.last_result +=
+        absl::StrFormat("  Review: %s.", absl::StrJoin(revised, ", "));
+  }
+  RefreshLiveProposalDecision(proposal);
+  selected_ = static_cast<int>(previous - proposals_.data());
+  *previous = std::move(proposal);
   return selected_;
 }
 
 void LiveProposalInbox::Clear() {
+  original_tiles_.clear();
   proposals_.clear();
   selected_ = -1;
   selected_cell_.reset();

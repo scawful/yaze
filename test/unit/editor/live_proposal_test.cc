@@ -507,29 +507,33 @@ TEST(LiveProposalTest, DecisionsReachTheFeedbackFileOnDisk) {
   EXPECT_EQ(feedback["history"][2]["decision"], "undone");
 }
 
-TEST(LiveProposalTest, InboxReofferReplacesAndResetsToPending) {
+TEST(LiveProposalTest, LegacyReofferKeepsImplicitGroupDecision) {
   LiveProposalInbox inbox;
   LiveProposal a = *Parse(ValidPacket());
   LiveProposal b = a;
   b.id = "other";
-  EXPECT_EQ(inbox.Offer(a), 0);
-  EXPECT_EQ(inbox.Offer(b), 1);
-  inbox.Find("woods-trail.a")->decision = LiveProposalDecision::kRejected;
+  ASSERT_EQ(inbox.Offer(a).value(), 0);
+  ASSERT_EQ(inbox.Offer(b).value(), 1);
+  FakeEditor editor;
+  ASSERT_TRUE(
+      RejectLiveProposalWith(*inbox.Find(a.id), "keep this", editor.Hooks())
+          .ok());
   EXPECT_EQ(inbox.PendingCount(), 1);
   a.title = "Woods trail A v2";
-  EXPECT_EQ(inbox.Offer(a), 0);
+  ASSERT_EQ(inbox.Offer(a).value(), 0);
   EXPECT_EQ(inbox.proposals().size(), 2u);
   EXPECT_EQ(inbox.Selected()->title, "Woods trail A v2");
-  EXPECT_EQ(inbox.PendingCount(), 2);
+  EXPECT_EQ(inbox.PendingCount(), 1);
+  EXPECT_EQ(inbox.Selected()->decision, LiveProposalDecision::kRejected);
   EXPECT_EQ(inbox.Find("missing"), nullptr);
 }
 
 TEST(LiveProposalTest, InboxReofferGetsANewSerialAndClearEmptiesIt) {
   LiveProposalInbox inbox;
   LiveProposal a = *Parse(ValidPacket());
-  inbox.Offer(a);
+  ASSERT_TRUE(inbox.Offer(a).ok());
   const int first = inbox.Find("woods-trail.a")->offer_serial;
-  inbox.Offer(a);
+  ASSERT_TRUE(inbox.Offer(a).ok());
   EXPECT_NE(inbox.Find("woods-trail.a")->offer_serial, first);
   inbox.Clear();
   EXPECT_TRUE(inbox.proposals().empty());
@@ -544,7 +548,7 @@ TEST(LiveProposalTest, SelectedCellBelongsToOneOffer) {
   other.id = "other";
   EXPECT_FALSE(inbox.SelectCell(0));
 
-  inbox.Offer(original);
+  ASSERT_TRUE(inbox.Offer(original).ok());
   ASSERT_TRUE(inbox.SelectCell(1));
   EXPECT_EQ(inbox.selected_cell(), 1u);
   EXPECT_FALSE(inbox.SelectCell(original.cells.size()));
@@ -552,13 +556,13 @@ TEST(LiveProposalTest, SelectedCellBelongsToOneOffer) {
   inbox.Select(0);
   EXPECT_EQ(inbox.selected_cell(), 1u);
 
-  inbox.Offer(other);
+  ASSERT_TRUE(inbox.Offer(other).ok());
   EXPECT_FALSE(inbox.selected_cell());
   ASSERT_TRUE(inbox.SelectCell(0));
   inbox.Select(0);
   EXPECT_FALSE(inbox.selected_cell());
   ASSERT_TRUE(inbox.SelectCell(1));
-  inbox.Offer(original);
+  ASSERT_TRUE(inbox.Offer(original).ok());
   EXPECT_FALSE(inbox.selected_cell());
   ASSERT_TRUE(inbox.SelectCell(0));
   inbox.Clear();
@@ -1258,20 +1262,82 @@ TEST(LiveProposalV2Test, AdjustmentsRecordChangesNearAnAcceptedGroup) {
       RecordLiveProposalAdjustmentsWith(proposal, 0, hooks, "save").ok());
 }
 
-TEST(LiveProposalV2Test, ReofferResetsEveryGroup) {
+TEST(LiveProposalV2Test, RevisionKeepsCorrectedGroupAndReopensChangedGroup) {
   FakeEditor editor = V2Editor();
+  auto hooks = editor.Hooks();
+  hooks.write_feedback = WriteLiveProposalFeedback;
+  TempDir dir;
+  auto first = *Parse(V2Packet());
+  first.packet_path = (dir.path() / "proposal.json").string();
   LiveProposalInbox inbox;
-  inbox.Offer(*Parse(V2Packet()));
-  LiveProposal* offered = inbox.Find("dream-stream.p1");
-  ASSERT_NE(offered, nullptr);
-  ASSERT_TRUE(AcceptLiveProposalWith(*offered, editor.Hooks(), 0).ok());
-  LiveProposal again = *offered;  // a stale copy still marked accepted
-  inbox.Offer(again);
-  offered = inbox.Find("dream-stream.p1");
+  ASSERT_TRUE(inbox.Offer(first).ok());
+  auto* offered = inbox.Selected();
+  ASSERT_TRUE(AcceptLiveProposalWith(*offered, hooks, 0).ok());
+  editor.tiles[{0x58, 4, 4}] = 9;  // hand-correct an accepted tile
+  ASSERT_TRUE(CommentLiveProposalWith(*offered, "keep the bank", hooks, 0,
+                                      LiveProposalCellRef{0x58, 4, 4})
+                  .ok());
+  ASSERT_EQ(*RecordLiveProposalAdjustmentsWith(*offered, 0, hooks, "save"), 1);
+  ASSERT_TRUE(RejectLiveProposalWith(*offered, "try again", hooks, 1).ok());
+
+  json packet = V2Packet();
+  std::swap(packet["groups"][0], packet["groups"][1]);
+  packet["cells"][3]["proposed"] = 8;  // revise the pond on the second map
+  std::reverse(packet["cells"].begin(), packet["cells"].end());
+  auto revision = *Parse(packet);
+  revision.packet_path = (dir.path() / "new-folder" / "proposal.json").string();
+  ASSERT_TRUE(inbox.Offer(revision).ok());
+  offered = inbox.Selected();
+  EXPECT_EQ(inbox.proposals().size(), 1u);
+  EXPECT_EQ(offered->groups[1].decision, LiveProposalDecision::kAccepted);
+  ASSERT_EQ(offered->groups[1].applied_cells.size(), 2u);
+  EXPECT_EQ(offered->groups[1].applied_cells[0].group, 1);
   EXPECT_EQ(offered->groups[0].decision, LiveProposalDecision::kPending);
-  EXPECT_TRUE(offered->groups[0].applied_cells.empty());
-  EXPECT_TRUE(offered->groups[0].adjust_baseline.empty());
+  EXPECT_EQ(offered->decision, LiveProposalDecision::kPending);
   EXPECT_EQ(inbox.selected_group(), 0);
+  EXPECT_NE(offered->last_result.find("Review: Pond"), std::string::npos);
+  EXPECT_FALSE(AcceptLiveProposalWith(*offered, hooks, 1).ok());
+  EXPECT_EQ(*RecordLiveProposalAdjustmentsWith(*offered, 1, hooks, "save"), -1);
+  auto adjusted = DiffLiveProposalAdjustments(*offered, 1, hooks);
+  ASSERT_TRUE(adjusted.ok());
+  ASSERT_EQ(adjusted->size(), 1u);
+  EXPECT_EQ(adjusted->front().before, 2);
+  EXPECT_EQ(adjusted->front().after, 9);
+  ASSERT_TRUE(AcceptLiveProposalWith(*offered, hooks, 0).ok());
+  EXPECT_EQ(editor.At(0x58, 4, 4), 9);
+  EXPECT_EQ(editor.At(0x59, 20, 20), 8);
+  auto feedback = ReadJson(dir.path() / "feedback-dream-stream.p1.json");
+  EXPECT_EQ(feedback["history"][1]["comment"], "keep the bank");
+  EXPECT_EQ(feedback["history"][1]["annotation"]["link"],
+            "proposal:dream-stream.p1#trail");
+  EXPECT_EQ(feedback["history"][2]["adjusted"][0]["after"], 9);
+  EXPECT_EQ(feedback["history"].back()["group"], "pond");
+}
+
+TEST(LiveProposalV2Test, RawReofferCannotRebaseAConflictingTile) {
+  FakeEditor editor = V2Editor();
+  editor.tiles[{0x59, 20, 20}] = 7;
+  auto packet = V2Packet();
+  LiveProposalInbox inbox;
+  ASSERT_TRUE(inbox.Offer(*Parse(packet)).ok());
+  const int serial = inbox.Selected()->offer_serial;
+  packet["cells"][3]["expected"] = 7;
+  EXPECT_FALSE(inbox.Offer(*Parse(packet)).ok());
+  EXPECT_EQ(inbox.Selected()->offer_serial, serial);
+  EXPECT_EQ(
+      ClassifyLiveProposalWith(*inbox.Selected(), editor.Hooks())->conflicts,
+      1);
+  // Withdrawing a cell for one revision does not let a later packet
+  // present the user's correction as the original.
+  auto withdrawn = V2Packet();
+  withdrawn["cells"].erase(3);
+  ASSERT_TRUE(inbox.Offer(*Parse(withdrawn)).ok());
+  EXPECT_FALSE(inbox.Offer(*Parse(packet)).ok());
+  ASSERT_TRUE(inbox.Offer(*Parse(V2Packet())).ok());
+  editor.tiles[{0x59, 20, 20}] = 1;  // user restores the expected tile
+  EXPECT_EQ(
+      ClassifyLiveProposalWith(*inbox.Selected(), editor.Hooks())->conflicts,
+      0);
 }
 
 TEST(LiveProposalV2Test, ClassifyCountsOneGroupButKeepsEveryState) {
