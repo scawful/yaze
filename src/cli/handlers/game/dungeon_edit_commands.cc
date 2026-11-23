@@ -283,13 +283,19 @@ absl::StatusOr<SpriteSavePreview> PreflightSpriteSave(
   return preview;
 }
 
+// admission_source carries the caller's explicit Lyra page-Tile16 admission
+// onto the scratch copy; the scratch ROM never saves to disk.
 absl::StatusOr<std::unique_ptr<Rom>> LoadScratchRom(
-    const std::vector<uint8_t>& image) {
+    const std::vector<uint8_t>& image, const Rom* admission_source = nullptr) {
   auto scratch_rom = std::make_unique<Rom>();
   Rom::LoadOptions options;
   options.strip_header = false;
   options.load_resource_labels = false;
   RETURN_IF_ERROR(scratch_rom->LoadFromData(image, options));
+  if (admission_source != nullptr &&
+      admission_source->experimental_page_tile16()) {
+    scratch_rom->EnableExperimentalPageTile16();
+  }
   return scratch_rom;
 }
 
@@ -337,24 +343,64 @@ absl::Status SaveNativeRoomObjects(
     formatter.AddField("preflight_error", std::string(status.message()));
     return status;
   };
-  if (room.chests_dirty()) {
-    return fail(absl::FailedPreconditionError(
-        "Native object save does not edit the chest table"));
-  }
   const auto source = zelda3::ReadDungeonObjectStream(*rom, room_id);
   if (!source.ok())
     return fail(source.status());
   const auto baseline = rom->vector();
   auto candidate = baseline;
-  const auto ranges = room.StageObjectSave(
+  const auto staged = room.StageObjectSave(
       manifest_context != nullptr ? &manifest_context->allocator_layout
                                   : nullptr,
       candidate);
-  if (!ranges.ok())
-    return fail(ranges.status());
-  auto scratch_rom = LoadScratchRom(candidate);
+  if (!staged.ok())
+    return fail(staged.status());
+  std::vector<std::pair<uint32_t, uint32_t>> ranges = *staged;
+  auto scratch_rom = LoadScratchRom(candidate, rom);
   if (!scratch_rom.ok())
     return fail(scratch_rom.status());
+  if (room.chests_dirty()) {
+    // Same chest planner as the legacy SavePlacedObject path, applied to the
+    // staged candidate so the native commit checks one image.
+    const auto lookup = [&](int id) -> const zelda3::Room* {
+      return id == room_id ? &room : nullptr;
+    };
+    const auto plan = zelda3::BuildChestSavePlan(
+        scratch_rom->get(), zelda3::ResolveRoomCount(scratch_rom->get()),
+        lookup);
+    if (!plan.ok())
+      return fail(plan.status());
+    std::vector<std::pair<uint32_t, uint32_t>> chest_ranges =
+        plan->write_ranges();
+    chest_ranges.emplace_back(
+        plan->data_pc,
+        static_cast<uint32_t>(plan->data_pc +
+                              plan->original_capacity_bytes.size()));
+    for (const auto& object_range : ranges) {
+      for (const auto& chest_range : chest_ranges) {
+        if (object_range.first < chest_range.second &&
+            chest_range.first < object_range.second) {
+          return fail(absl::FailedPreconditionError(
+              "Object and chest save ranges overlap"));
+        }
+      }
+    }
+    if (manifest_context != nullptr &&
+        !manifest_context->manifest
+             .AnalyzePcWriteRanges(plan->protection_ranges())
+             .empty()) {
+      return fail(
+          absl::PermissionDeniedError("Write conflict with Hack Manifest"));
+    }
+    if (const absl::Status applied =
+            zelda3::ApplyChestSavePlan(scratch_rom->get(), *plan, lookup);
+        !applied.ok())
+      return fail(applied);
+    candidate = (*scratch_rom)->vector();
+    const auto writes = plan->write_ranges();
+    ranges.insert(ranges.end(), writes.begin(), writes.end());
+    formatter.AddField("chest_table_records",
+                       static_cast<int>(room.GetChests().size()));
+  }
   const auto planned = zelda3::ReadDungeonObjectStream(**scratch_rom, room_id);
   if (!planned.ok())
     return fail(planned.status());
@@ -365,11 +411,14 @@ absl::Status SaveNativeRoomObjects(
   formatter.AddField("storage_strategy", planned->data_pc == source->data_pc
                                              ? "native_in_place"
                                              : "native_copy_on_write");
+  const bool check_chests = room.chests_dirty();
   return CommitNativeDungeonCandidate(
-      rom, baseline, std::move(candidate), *ranges,
+      rom, baseline, std::move(candidate), ranges,
       manifest_context != nullptr ? &manifest_context->manifest : nullptr,
       do_write, formatter, [&](const std::vector<uint8_t>& image) {
-        return CheckReopenedRoomObjects(image, room_id, room);
+        RETURN_IF_ERROR(CheckReopenedRoomObjects(image, room_id, room));
+        return check_chests ? CheckReopenedRoomChests(image, room_id, room)
+                            : absl::OkStatus();
       });
 }
 
@@ -1809,6 +1858,28 @@ absl::Status CheckReopenedRoomObjects(const std::vector<uint8_t>& image,
   return absl::OkStatus();
 }
 
+absl::Status CheckReopenedRoomChests(const std::vector<uint8_t>& image,
+                                     int room_id,
+                                     const zelda3::Room& expected) {
+  ASSIGN_OR_RETURN(auto scratch_rom, LoadScratchRom(image));
+  const zelda3::Room reopened =
+      zelda3::LoadRoomFromRom(scratch_rom.get(), room_id);
+  const auto& got = reopened.GetChests();
+  const auto& want = expected.GetChests();
+  if (got.size() != want.size()) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Chest records do not survive save/reopen: %d saved, %d reopened",
+        static_cast<int>(want.size()), static_cast<int>(got.size())));
+  }
+  for (size_t i = 0; i < want.size(); ++i) {
+    if (got[i].id != want[i].id || got[i].size != want[i].size) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Chest record %d does not survive save/reopen", static_cast<int>(i)));
+    }
+  }
+  return absl::OkStatus();
+}
+
 bool IsNativeDungeonLayout(const Rom& rom) {
   return rom::IsNativeSpecialOverworldLayout(rom.InspectLyraLayout());
 }
@@ -2792,10 +2863,12 @@ absl::Status DungeonRemoveObjectCommandHandler::Execute(
   }
 
   const auto& target = objects[object_vector_index];
-  if ((target.options() & zelda3::ObjectOption::Chest) !=
-      zelda3::ObjectOption::Nothing) {
+  const bool removes_chest = (target.options() & zelda3::ObjectOption::Chest) !=
+                             zelda3::ObjectOption::Nothing;
+  if (removes_chest && !IsNativeDungeonLayout(*rom)) {
     return absl::FailedPreconditionError(
-        "Removing chest objects requires coordinated chest-table editing");
+        "Removing chest objects on non-native layouts requires coordinated "
+        "chest-table editing");
   }
 
   if (target.id_ != expected_id || target.x() != expected_x ||
@@ -2808,6 +2881,24 @@ absl::Status DungeonRemoveObjectCommandHandler::Execute(
                         remove_index, expected_id, expected_x, expected_y,
                         expected_size, expected_layer, target.id_, target.x(),
                         target.y(), target.size_, target.GetLayerValue()));
+  }
+
+  // A removed stateful chest drops its own contents record; later chests in
+  // the room keep theirs (PlanChestObjectEdit preserves identity by source).
+  std::optional<std::vector<chest_data>> planned_chests;
+  if (removes_chest) {
+    auto candidate = objects;
+    candidate.erase(candidate.begin() + object_vector_index);
+    std::vector<std::optional<size_t>> source_indices;
+    source_indices.reserve(candidate.size());
+    for (size_t i = 0; i < objects.size(); ++i) {
+      if (static_cast<int>(i) != object_vector_index) {
+        source_indices.emplace_back(i);
+      }
+    }
+    ASSIGN_OR_RETURN(planned_chests,
+                     zelda3::PlanChestObjectEdit(objects, room.GetChests(),
+                                                 candidate, source_indices));
   }
 
   const int object_id = target.id_;
@@ -2843,6 +2934,14 @@ absl::Status DungeonRemoveObjectCommandHandler::Execute(
     formatter.AddField("remove_error", std::string(remove_status.message()));
     formatter.EndObject();
     return remove_status;
+  }
+  if (planned_chests.has_value()) {
+    formatter.AddField("chest_records_before",
+                       static_cast<int>(room.GetChests().size()));
+    room.GetChests() = std::move(*planned_chests);
+    room.MarkChestsDirty();
+    formatter.AddField("chest_records_after",
+                       static_cast<int>(room.GetChests().size()));
   }
   formatter.AddField("objects_after", stream_object_count - 1);
   const bool do_write = parser.HasFlag("write");
@@ -2881,6 +2980,202 @@ absl::Status DungeonRemoveObjectCommandHandler::Execute(
 
   formatter.EndObject();
   return absl::OkStatus();
+}
+
+// ---------------------------------------------------------------------------
+// Chest-table writers: dungeon-set-chest-item, dungeon-prune-chest-rows
+// ---------------------------------------------------------------------------
+
+namespace {
+
+int CountStatefulChestObjects(const zelda3::Room& room) {
+  const auto& objects = room.GetTileObjects();
+  int count = 0;
+  for (size_t i = 0; i < objects.size(); ++i) {
+    if (zelda3::ChestIndexForObject(objects, i).has_value()) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+// Writes chest-table edits for the given rooms without touching any object
+// stream. Native layouts commit through the staged-image path; other layouts
+// preflight on a scratch copy, then apply with a backup. Both reopen every
+// edited room and compare its chest records.
+absl::Status SaveChestTableEdits(Rom* rom,
+                                 const std::map<int, zelda3::Room>& rooms,
+                                 bool do_write,
+                                 resources::OutputFormatter& formatter) {
+  const auto fail = [&formatter](const absl::Status& status) {
+    formatter.AddField("preflight_status", "failed");
+    formatter.AddField("preflight_error", std::string(status.message()));
+    return status;
+  };
+  const auto lookup = [&rooms](int id) -> const zelda3::Room* {
+    const auto it = rooms.find(id);
+    return it == rooms.end() ? nullptr : &it->second;
+  };
+  const auto check = [&rooms](const std::vector<uint8_t>& image) {
+    for (const auto& [id, room] : rooms) {
+      RETURN_IF_ERROR(CheckReopenedRoomChests(image, id, room));
+    }
+    return absl::OkStatus();
+  };
+  if (do_write) {
+    RETURN_IF_ERROR(ValidateDungeonWriteBaseline(*rom, true));
+  }
+  const auto plan =
+      zelda3::BuildChestSavePlan(rom, zelda3::ResolveRoomCount(rom), lookup);
+  if (!plan.ok())
+    return fail(plan.status());
+  formatter.AddField("chest_table_bytes_before",
+                     static_cast<int>(plan->original_byte_length));
+  auto scratch = LoadScratchRom(rom->vector(), rom);
+  if (!scratch.ok())
+    return fail(scratch.status());
+  if (const absl::Status applied =
+          zelda3::ApplyChestSavePlan(scratch->get(), *plan, lookup);
+      !applied.ok())
+    return fail(applied);
+
+  if (IsNativeDungeonLayout(*rom)) {
+    formatter.AddField("layout", "native");
+    return CommitNativeDungeonCandidate(
+        rom, rom->vector(), (*scratch)->vector(), plan->write_ranges(), nullptr,
+        do_write, formatter, check);
+  }
+  formatter.AddField("layout", "legacy");
+  if (const absl::Status reopened = check((*scratch)->vector()); !reopened.ok())
+    return fail(reopened);
+  formatter.AddField("preflight_status", "passed");
+  if (!do_write)
+    return absl::OkStatus();
+  RETURN_IF_ERROR(MutateAndSaveRomWithBackup(rom, formatter, [&]() {
+    return zelda3::ApplyChestSavePlan(rom, *plan, lookup);
+  }));
+  return check(rom->vector());
+}
+
+}  // namespace
+
+absl::Status DungeonSetChestItemCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  int room_id = 0;
+  ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
+  RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
+  int chest_index = 0;
+  ASSIGN_OR_RETURN(chest_index, GetRequiredInt(parser, "index"));
+  int item = 0;
+  ASSIGN_OR_RETURN(item, GetRequiredHex(parser, "item"));
+  if (item < 0 || item > 0xFF) {
+    return absl::InvalidArgumentError("Chest receipt must be 0x00-0xFF");
+  }
+  RETURN_IF_ERROR(RefuseInvalidDungeonLayout(*rom));
+
+  std::map<int, zelda3::Room> rooms;
+  auto& room = rooms.emplace(room_id, zelda3::LoadRoomFromRom(rom, room_id))
+                   .first->second;
+  auto& chests = room.GetChests();
+  if (chest_index < 0 || chest_index >= static_cast<int>(chests.size())) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Chest index %d out of range (room has %d chest records)", chest_index,
+        static_cast<int>(chests.size())));
+  }
+  const int before = chests[chest_index].id;
+  if (const auto expect = parser.GetString("expect-item"); expect.has_value()) {
+    int expected = 0;
+    ASSIGN_OR_RETURN(expected, GetRequiredHex(parser, "expect-item"));
+    if (expected != before) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Chest item guard mismatch: expected 0x%02X, found 0x%02X", expected,
+          before));
+    }
+  }
+  const bool do_write = parser.HasFlag("write");
+  formatter.BeginObject("Set Chest Item");
+  formatter.AddHexField("room_id", room_id, 3);
+  formatter.AddField("chest_index", chest_index);
+  formatter.AddField("big_chest", static_cast<bool>(chests[chest_index].size));
+  formatter.AddField("chest_objects", CountStatefulChestObjects(room));
+  formatter.AddHexField("item_before", before, 2);
+  formatter.AddHexField("item_after", item, 2);
+  formatter.AddField("mode", do_write ? "write" : "dry-run");
+  if (before == item) {
+    formatter.AddField("changed_bytes", 0);
+    formatter.EndObject();
+    return absl::OkStatus();
+  }
+  chests[chest_index].id = static_cast<uint8_t>(item);
+  room.MarkChestsDirty();
+  const absl::Status status =
+      SaveChestTableEdits(rom, rooms, do_write, formatter);
+  formatter.EndObject();
+  return status;
+}
+
+absl::Status DungeonPruneChestRowsCommandHandler::Execute(
+    Rom* rom, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  const bool all = parser.HasFlag("all");
+  const auto room_arg = parser.GetString("room");
+  if (all == room_arg.has_value()) {
+    return absl::InvalidArgumentError("Pass exactly one of --room or --all");
+  }
+  RETURN_IF_ERROR(RefuseInvalidDungeonLayout(*rom));
+  std::vector<int> room_ids;
+  if (all) {
+    const int room_count = zelda3::ResolveRoomCount(rom);
+    for (int id = 0; id < room_count; ++id)
+      room_ids.push_back(id);
+  } else {
+    int room_id = 0;
+    ASSIGN_OR_RETURN(room_id, GetRequiredHex(parser, "room"));
+    RETURN_IF_ERROR(ValidateRoomId(room_id, rom));
+    room_ids.push_back(room_id);
+  }
+
+  const bool do_write = parser.HasFlag("write");
+  formatter.BeginObject("Prune Chest Rows");
+  formatter.AddField("scope", all ? "all" : "room");
+  formatter.AddField("mode", do_write ? "write" : "dry-run");
+  std::map<int, zelda3::Room> rooms;
+  int pruned = 0;
+  formatter.BeginArray("rooms");
+  for (const int id : room_ids) {
+    zelda3::Room room = zelda3::LoadRoomFromRom(rom, id);
+    const int objects = CountStatefulChestObjects(room);
+    const int records = static_cast<int>(room.GetChests().size());
+    if (records <= objects)
+      continue;
+    formatter.BeginObject();
+    formatter.AddHexField("room_id", id, 3);
+    formatter.AddField("chest_objects", objects);
+    formatter.AddField("chest_records", records);
+    formatter.BeginArray("pruned_items");
+    for (int i = objects; i < records; ++i) {
+      formatter.AddArrayItem(absl::StrFormat("0x%02X", room.GetChests()[i].id));
+    }
+    formatter.EndArray();
+    formatter.EndObject();
+    pruned += records - objects;
+    room.GetChests().resize(objects);
+    room.MarkChestsDirty();
+    rooms.emplace(id, std::move(room));
+  }
+  formatter.EndArray();
+  formatter.AddField("rooms_changed", static_cast<int>(rooms.size()));
+  formatter.AddField("records_pruned", pruned);
+  if (rooms.empty()) {
+    formatter.AddField("changed_bytes", 0);
+    formatter.EndObject();
+    return absl::OkStatus();
+  }
+  const absl::Status status =
+      SaveChestTableEdits(rom, rooms, do_write, formatter);
+  formatter.EndObject();
+  return status;
 }
 
 // ---------------------------------------------------------------------------

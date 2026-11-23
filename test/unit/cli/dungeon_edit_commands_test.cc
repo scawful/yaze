@@ -2,6 +2,7 @@
 #include "cli/handlers/game/dungeon_collision_commands.h"
 #include "cli/handlers/game/dungeon_commands.h"
 #include "cli/handlers/game/overworld_commands.h"
+#include "cli/handlers/tools/dungeon_doctor_commands.h"
 
 #include <array>
 #include <chrono>
@@ -49,6 +50,7 @@ namespace yaze::cli {
 namespace {
 
 using ::testing::HasSubstr;
+using ::testing::Not;
 
 constexpr int kObjectPointerTablePc = 0x070000;
 constexpr int kObjectDataPc = 0x060000;
@@ -2050,6 +2052,193 @@ TEST(DungeonNativeObjectRouteTest, ImportRefusesChestOrderOrKindChange) {
   EXPECT_EQ(CountBackupArtifacts(cleanup.rom_path), 0);
 }
 
+// NativeRoomWithObjectsImage plus a global chest table at kChestTableDataPc
+// holding rows of (room word, receipt) in order.
+std::vector<uint8_t> NativeRoomWithChestsImage(
+    const std::vector<zelda3::RoomObject>& objects,
+    const std::vector<std::pair<uint16_t, uint8_t>>& rows) {
+  auto bytes = NativeRoomWithObjectsImage(objects);
+  PutLong(bytes, zelda3::kChestsDataPointer1, PcToSnes(kChestTableDataPc));
+  const int length =
+      static_cast<int>(rows.size()) * zelda3::kChestTableRecordSize;
+  bytes[zelda3::kChestsLengthPointer] = length & 0xFF;
+  bytes[zelda3::kChestsLengthPointer + 1] = (length >> 8) & 0xFF;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const int record = kChestTableDataPc + static_cast<int>(i) * 3;
+    bytes[record] = rows[i].first & 0xFF;
+    bytes[record + 1] = rows[i].first >> 8;
+    bytes[record + 2] = rows[i].second;
+  }
+  return bytes;
+}
+
+// Loads image as a native ROM backed by a temp file.
+struct NativeChestRom {
+  explicit NativeChestRom(const std::vector<uint8_t>& image)
+      : cleanup(MakeUniqueTempRomPath()) {
+    EXPECT_TRUE(rom.LoadFromData(image).ok());
+    EXPECT_TRUE(handlers::IsNativeDungeonLayout(rom));
+    rom.set_filename(cleanup.rom_path.string());
+    WriteRomFile(rom, cleanup.rom_path);
+    rom.set_dirty(false);
+  }
+  Rom rom;
+  ScopedRomArtifactsCleanup cleanup;
+};
+
+std::vector<int> ChangedPcs(const std::vector<uint8_t>& before,
+                            const std::vector<uint8_t>& after) {
+  std::vector<int> changed;
+  for (size_t pc = 0; pc < before.size() && pc < after.size(); ++pc) {
+    if (before[pc] != after[pc])
+      changed.push_back(static_cast<int>(pc));
+  }
+  return changed;
+}
+
+TEST(DungeonNativeChestTest, SetChestItemWritesOnlyTheReceiptByte) {
+  const zelda3::RoomObject chest(0xF99, 4, 4, 0, 0);
+  NativeChestRom fixture(NativeRoomWithChestsImage({chest}, {{0x0000, 0x24}}));
+  const auto image = fixture.rom.vector();
+
+  handlers::DungeonSetChestItemCommandHandler handler;
+  std::string output;
+  // A stale guard refuses without touching the ROM.
+  EXPECT_EQ(handler
+                .Run({"--room=0x00", "--index=0", "--item=0x12",
+                      "--expect-item=0x33", "--write", "--format=json"},
+                     &fixture.rom, &output)
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(fixture.rom.vector(), image);
+
+  output.clear();
+  const absl::Status dry =
+      handler.Run({"--room=0x00", "--index=0", "--item=0x12",
+                   "--expect-item=0x24", "--format=json"},
+                  &fixture.rom, &output);
+  ASSERT_TRUE(dry.ok()) << dry << output;
+  EXPECT_EQ(fixture.rom.vector(), image);
+
+  output.clear();
+  const absl::Status written =
+      handler.Run({"--room=0x00", "--index=0", "--item=0x12",
+                   "--expect-item=0x24", "--write", "--format=json"},
+                  &fixture.rom, &output);
+  ASSERT_TRUE(written.ok()) << written << output;
+  EXPECT_EQ(ChangedPcs(image, fixture.rom.vector()),
+            std::vector<int>{kChestTableDataPc + 2});
+  EXPECT_EQ(fixture.rom.vector()[kChestTableDataPc + 2], 0x12);
+  EXPECT_EQ(ReadFile(fixture.cleanup.rom_path), fixture.rom.vector());
+  const auto reopened = zelda3::LoadRoomFromRom(&fixture.rom, 0);
+  ASSERT_EQ(reopened.GetChests().size(), 1u);
+  EXPECT_EQ(reopened.GetChests()[0].id, 0x12);
+
+  EXPECT_EQ(
+      handler
+          .Run({"--room=0x00", "--index=1", "--item=0x12", "--format=json"},
+               &fixture.rom, &output)
+          .code(),
+      absl::StatusCode::kOutOfRange);
+}
+
+TEST(DungeonNativeChestTest, PruneDropsRecordsNoChestCanOpen) {
+  const zelda3::RoomObject chest(0xF99, 4, 4, 0, 0);
+  // Room 0 has one chest object but two records; room 1 has no chest object.
+  NativeChestRom fixture(NativeRoomWithChestsImage(
+      {chest}, {{0x0000, 0x24}, {0x0001, 0x30}, {0x0000, 0x25}}));
+  const auto image = fixture.rom.vector();
+
+  handlers::DungeonPruneChestRowsCommandHandler handler;
+  std::string output;
+  EXPECT_EQ(handler.Run({"--format=json"}, &fixture.rom, &output).code(),
+            absl::StatusCode::kInvalidArgument);
+
+  output.clear();
+  const absl::Status dry =
+      handler.Run({"--all", "--format=json"}, &fixture.rom, &output);
+  ASSERT_TRUE(dry.ok()) << dry << output;
+  auto json = nlohmann::json::parse(output).at("Prune Chest Rows");
+  EXPECT_EQ(json.at("rooms_changed"), 2);
+  EXPECT_EQ(json.at("records_pruned"), 2);
+  EXPECT_EQ(fixture.rom.vector(), image);
+
+  // The doctor reports both rooms before the prune.
+  {
+    yaze::cli::DungeonDoctorCommandHandler doctor;
+    std::string report;
+    ASSERT_TRUE(
+        doctor.Run({"--room=0", "--format=json"}, &fixture.rom, &report).ok())
+        << report;
+    EXPECT_THAT(report, HasSubstr("chest_orphan_rows"));
+  }
+
+  output.clear();
+  const absl::Status written =
+      handler.Run({"--all", "--write", "--format=json"}, &fixture.rom, &output);
+  ASSERT_TRUE(written.ok()) << written << output;
+  const auto& after = fixture.rom.vector();
+  EXPECT_EQ(after[zelda3::kChestsLengthPointer], 3);
+  EXPECT_EQ(after[zelda3::kChestsLengthPointer + 1], 0);
+  EXPECT_EQ(after[kChestTableDataPc], 0x00);
+  EXPECT_EQ(after[kChestTableDataPc + 2], 0x24);
+  for (const int pc : ChangedPcs(image, after)) {
+    const bool in_table =
+        pc >= kChestTableDataPc &&
+        pc < kChestTableDataPc + zelda3::kChestTableCapacityBytes;
+    const bool in_length = pc >= zelda3::kChestsLengthPointer &&
+                           pc < zelda3::kChestsLengthPointer + 2;
+    EXPECT_TRUE(in_table || in_length) << absl::StrFormat("0x%06X", pc);
+  }
+  EXPECT_EQ(ReadFile(fixture.cleanup.rom_path), after);
+  EXPECT_EQ(zelda3::LoadRoomFromRom(&fixture.rom, 1).GetChests().size(), 0u);
+
+  yaze::cli::DungeonDoctorCommandHandler doctor;
+  std::string report;
+  ASSERT_TRUE(
+      doctor.Run({"--room=0", "--format=json"}, &fixture.rom, &report).ok());
+  EXPECT_THAT(report, Not(HasSubstr("chest_orphan_rows")));
+}
+
+TEST(DungeonNativeChestTest, RemoveChestObjectDropsOnlyItsRecord) {
+  const zelda3::RoomObject chest_a(0xF99, 4, 4, 0, 0);
+  const zelda3::RoomObject chest_b(0xF99, 10, 4, 0, 0);
+  NativeChestRom fixture(NativeRoomWithChestsImage(
+      {chest_a, chest_b}, {{0x0000, 0x24}, {0x0000, 0x25}}));
+
+  const auto room = zelda3::LoadRoomFromRom(&fixture.rom, 0);
+  ASSERT_EQ(room.GetTileObjects().size(), 2u);
+  const auto& target = room.GetTileObjects()[0];
+  // The fixture stream has no measured capacity, so the rewrite relocates
+  // into manifest-owned space.
+  const std::filesystem::path manifest_path =
+      fixture.cleanup.rom_path.string() + ".manifest.json";
+  ScopedFileCleanup manifest_cleanup(manifest_path);
+  WriteNativeObjectManifest(manifest_path, kNativeObjectAllocationPc,
+                            kNativeObjectDataEndPc);
+  handlers::DungeonRemoveObjectCommandHandler handler;
+  std::string output;
+  const absl::Status written = handler.Run(
+      {"--room=0x00", "--index=0", "--manifest=" + manifest_path.string(),
+       absl::StrFormat("--alloc-range=0x%06X-0x%06X",
+                       PcToSnes(kNativeObjectAllocationPc + 0x80),
+                       PcToSnes(kNativeObjectDataEndPc)),
+       absl::StrFormat("--expect-id=0x%03X", target.id_),
+       absl::StrFormat("--expect-x=%d", target.x()),
+       absl::StrFormat("--expect-y=%d", target.y()),
+       absl::StrFormat("--expect-size=%d", target.size_),
+       absl::StrFormat("--expect-layer=%d", target.GetLayerValue()), "--write",
+       "--format=json"},
+      &fixture.rom, &output);
+  ASSERT_TRUE(written.ok()) << written << output;
+  const auto reopened = zelda3::LoadRoomFromRom(&fixture.rom, 0);
+  ASSERT_EQ(reopened.GetTileObjects().size(), 1u);
+  EXPECT_EQ(reopened.GetTileObjects()[0].x(), 10);
+  ASSERT_EQ(reopened.GetChests().size(), 1u);
+  EXPECT_EQ(reopened.GetChests()[0].id, 0x25);
+  EXPECT_EQ(ReadFile(fixture.cleanup.rom_path), fixture.rom.vector());
+}
+
 TEST(DungeonNativeObjectRouteTest, ImportRefusesBigKeyLockEventSlotChange) {
   const zelda3::RoomObject small_a(0xF99, 4, 4, 0, 0);
   const zelda3::RoomObject small_b(0xF99, 10, 4, 0, 0);
@@ -2792,8 +2981,7 @@ TEST(DungeonEditCommandsTest, RemoveObjectRejectsStatefulChest) {
 
   EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
   EXPECT_THAT(std::string(status.message()),
-              HasSubstr("Removing chest objects requires coordinated "
-                        "chest-table editing"));
+              HasSubstr("requires coordinated chest-table editing"));
   const auto result = ExpectRomFailedClosed(output, rom, baseline);
   EXPECT_FALSE(result.contains("Remove Object"));
 }

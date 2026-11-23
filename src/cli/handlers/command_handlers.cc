@@ -231,6 +231,8 @@ CreateCliCommandHandlers() {
       std::make_unique<DungeonImportRoomObjectsCommandHandler>());
   handlers.push_back(std::make_unique<DungeonPlaceObjectCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRemoveObjectCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonSetChestItemCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonPruneChestRowsCommandHandler>());
   handlers.push_back(std::make_unique<DungeonGetPaletteCommandHandler>());
   handlers.push_back(std::make_unique<DungeonSetPaletteColorCommandHandler>());
   handlers.push_back(std::make_unique<DungeonSetDoorTypeCommandHandler>());
