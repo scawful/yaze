@@ -21,7 +21,7 @@
 #include "imgui/imgui.h"
 
 namespace yaze::project {
-class YazeProject;
+struct YazeProject;
 }  // namespace yaze::project
 
 namespace yaze::editor {
