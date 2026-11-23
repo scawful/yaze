@@ -6,6 +6,7 @@
 #include <optional>
 #include <utility>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -14,6 +15,9 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "app/editor/events/core_events.h"
+#include "app/editor/graphics/catalog_tile_browser.h"
+#include "app/editor/oracle/oracle_workflow_navigation.h"
+#include "app/editor/oracle/oracle_workflow_ui.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/editor_panel.h"
@@ -22,6 +26,9 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/empty_state.h"
+#include "app/platform/asset_loader.h"
 #include "core/project.h"
 #include "core/project_plan_agent.h"
 #include "imgui/imgui.h"
@@ -444,6 +451,9 @@ void PlanningEditor::DrawOverview() {
   if (!DrawPlanHeader()) {
     return;
   }
+  DrawWorkflowPanelStrip("planning.overview");
+  DrawHoverDetailsToggle(&show_hover_details_, "##PlanningOverviewHover");
+  ImGui::Separator();
   if (!plan_->title.empty()) {
     ImGui::TextUnformatted(plan_->title.c_str());
   }
@@ -575,7 +585,7 @@ void PlanningEditor::DrawRouteStrip() {
         selected_item_ = -1;
       }
     }
-    if (ImGui::IsItemHovered()) {
+    if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
       ImGui::SetTooltip("%s\n%s", step.title.c_str(), step.note.c_str());
     }
   }
@@ -666,10 +676,12 @@ void PlanningEditor::DrawReferences() {
     }
     if (!r.path.empty()) {
       ImGui::SameLine();
-      if (ImGui::SmallButton(ICON_MD_CONTENT_COPY)) {
+      if (gui::CenteredIconButton(ICON_MD_CONTENT_COPY "##CopyRefPath",
+                                  ImGui::GetFrameHeight())) {
         ImGui::SetClipboardText(r.path.c_str());
       }
-      if (ImGui::IsItemHovered()) {
+      if (ImGui::IsItemHovered() &&
+          ShouldShowHoverDetails(show_hover_details_)) {
         ImGui::SetTooltip("Copy path: %s", r.path.c_str());
       }
     }
@@ -1095,10 +1107,18 @@ void PlanningEditor::DrawTargets(const std::vector<std::string>& targets,
       ImGui::SameLine();
     }
     gui::IdScope item_id(static_cast<int>(i));
-    const core::PlanTarget target = core::PlanTarget::Parse(targets[i]);
-    if (target.NumericId() >= 0) {
+    const core::PlanTarget legacy_target = core::PlanTarget::Parse(targets[i]);
+    const ResolvedWorkflowTarget workflow_target =
+        ResolveWorkflowTarget(targets[i]);
+    const bool clickable = legacy_target.NumericId() >= 0 ||
+                           workflow_target.kind != WorkflowTargetKind::kUnknown;
+    if (clickable) {
       if (ImGui::SmallButton(targets[i].c_str())) {
         OpenTarget(targets[i]);
+      }
+      if (ImGui::IsItemHovered() &&
+          ShouldShowHoverDetails(show_hover_details_)) {
+        ImGui::SetTooltip("Open target: %s", targets[i].c_str());
       }
     } else {
       ImGui::TextDisabled("%s", targets[i].c_str());
@@ -1107,16 +1127,35 @@ void PlanningEditor::DrawTargets(const std::vector<std::string>& targets,
 }
 
 void PlanningEditor::OpenTarget(const std::string& text) {
-  const core::PlanTarget target = core::PlanTarget::Parse(text);
-  const int id = target.NumericId();
-  auto* bus = ContentRegistry::Context::event_bus();
-  if (!bus || id < 0) {
+  EnsureCustomGfxCatalogFresh();
+  const core::HackManifest* manifest =
+      (project() != nullptr && project()->hack_manifest.loaded())
+          ? &project()->hack_manifest
+          : nullptr;
+  const core::CustomGfxManifest* custom_gfx =
+      custom_gfx_cache_.has_value() ? &(*custom_gfx_cache_) : nullptr;
+  const WorkflowJumpResult result = DispatchWorkflowTargetJump(
+      text, ContentRegistry::Context::event_bus(), dependencies_.session_id,
+      manifest, custom_gfx);
+  if (!result.warning.empty() && dependencies_.toast_manager) {
+    dependencies_.toast_manager->Show(result.warning, ToastType::kWarning);
+  }
+}
+
+void PlanningEditor::EnsureCustomGfxCatalogFresh() {
+  const std::string current_project_path = project() ? project()->filepath : "";
+  if (custom_gfx_cache_attempted_ &&
+      current_project_path == custom_gfx_cache_project_) {
     return;
   }
-  if (target.kind == "room") {
-    bus->Publish(JumpToRoomRequestEvent::Create(id, dependencies_.session_id));
-  } else if (target.kind == "map") {
-    bus->Publish(JumpToMapRequestEvent::Create(id, dependencies_.session_id));
+  custom_gfx_cache_project_ = current_project_path;
+  custom_gfx_cache_attempted_ = true;
+  custom_gfx_cache_.reset();
+  if (project() != nullptr && project()->project_opened()) {
+    auto loaded = core::CustomGfxManifest::Load(*project());
+    if (loaded.ok()) {
+      custom_gfx_cache_ = std::move(*loaded);
+    }
   }
 }
 
@@ -1186,11 +1225,14 @@ void PlanningEditor::OpenAgentWindow(const std::string& window_id) {
   }
   auto* wm = dependencies_.window_manager;
   const size_t sid = wm->GetActiveSessionId();
-  if (window_id == "agent.review_boards" &&
-      wm->GetWindowContent(sid, window_id) == nullptr) {
+  if (wm->GetWindowContent(sid, window_id) == nullptr) {
     wm->RegisterRegistryWindowContentsForSession(sid);
   }
   wm->OpenWindow(sid, window_id);
+  if (const auto* desc = wm->GetWindowDescriptor(sid, window_id);
+      desc != nullptr && desc->category != wm->GetActiveCategory()) {
+    wm->SetWindowPinned(sid, window_id, true);
+  }
 }
 
 void PlanningEditor::DrawOpsLocksBanner(
@@ -1296,16 +1338,35 @@ void PlanningEditor::DrawOpsQueueTable(
     }
   }
 
-  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::SetNextItemWidth(
+      ops_queue_search_.empty()
+          ? -1.0f
+          : std::max(120.0f, ImGui::GetContentRegionAvail().x -
+                                 ImGui::GetFrameHeightWithSpacing()));
   ImGui::InputTextWithHint("##ops_queue_search",
                            ICON_MD_SEARCH
                            " Search queue ID, title, owner, target...",
                            &ops_queue_search_);
+  if (!ops_queue_search_.empty()) {
+    ImGui::SameLine();
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearOpsQueueSearch",
+                                ImGui::GetFrameHeight())) {
+      ops_queue_search_.clear();
+    }
+  }
 
   const std::vector<int> visible = FilterPlanningQueueItems(
       snapshot.queue_items, ops_queue_filter_, ops_queue_search_);
   if (visible.empty()) {
-    ImGui::TextDisabled("No queue rows match this filter.");
+    gui::DrawEmptyState(
+        {ICON_MD_FILTER_ALT_OFF, "No queue rows match this filter",
+         "Adjust status chip or clear search text to see all work items.",
+         "Reset filters",
+         [this]() {
+           ops_queue_filter_ = PlanningQueueFilter::kAll;
+           ops_queue_search_.clear();
+         },
+         true});
     return;
   }
 
@@ -1353,7 +1414,8 @@ void PlanningEditor::DrawOpsQueueTable(
       if (ImGui::SmallButton(ICON_MD_SMART_TOY " Ask")) {
         AskAgentAboutQueueItem(item);
       }
-      if (ImGui::IsItemHovered()) {
+      if (ImGui::IsItemHovered() &&
+          ShouldShowHoverDetails(show_hover_details_)) {
         ImGui::SetTooltip("Seed Agent Runner with this queue item");
       }
     }
@@ -1437,20 +1499,174 @@ void PlanningEditor::DrawOpsPlanHealth(
   }
 }
 
+void PlanningEditor::DrawOpsCatalogAndAssets() {
+  if (!ImGui::CollapsingHeader(ICON_MD_COLLECTIONS_BOOKMARK
+                               " Graphics Catalog & Custom Sheets")) {
+    return;
+  }
+  EnsureCustomGfxCatalogFresh();
+  if (!ops_catalog_loaded_) {
+    ops_catalog_loaded_ = true;
+    const auto bundled =
+        AssetLoader::FindAssetFile("graphics/catalog/minish/catalog.json");
+    if (bundled.ok()) {
+      auto sources_or = LoadCatalogSheetSources(bundled->string());
+      if (sources_or.ok()) {
+        ops_catalog_sources_ = std::move(*sources_or);
+      }
+    }
+  }
+
+  if (ImGui::SmallButton(ICON_MD_COLLECTIONS_BOOKMARK " Open Sheet Browser")) {
+    RequestCatalogTileBrowserFocus(
+        {ops_catalog_search_, "", std::nullopt, false, ""});
+    OpenWorkflowPanel("graphics.sheet_browser_v2");
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_COLLECTIONS " Open Project Assets")) {
+    OpenWorkflowPanel("graphics.project_assets");
+  }
+
+  ImGui::SetNextItemWidth(
+      ops_catalog_search_.empty()
+          ? -1.0f
+          : std::max(120.0f, ImGui::GetContentRegionAvail().x -
+                                 ImGui::GetFrameHeightWithSpacing()));
+  ImGui::InputTextWithHint("##ops_catalog_search",
+                           ICON_MD_SEARCH
+                           " Filter custom GFX assets and catalog entries...",
+                           &ops_catalog_search_);
+  if (!ops_catalog_search_.empty()) {
+    ImGui::SameLine();
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearOpsCatalogSearch",
+                                ImGui::GetFrameHeight())) {
+      ops_catalog_search_.clear();
+    }
+  }
+
+  const auto matches_query = [this](const std::string& haystack) {
+    if (ops_catalog_search_.empty()) {
+      return true;
+    }
+    return absl::StrContains(absl::AsciiStrToLower(haystack),
+                             absl::AsciiStrToLower(ops_catalog_search_));
+  };
+
+  if (custom_gfx_cache_.has_value() && !custom_gfx_cache_->assets.empty()) {
+    ImGui::TextDisabled("Custom GFX Manifest (%zu assets)",
+                        custom_gfx_cache_->assets.size());
+    int shown_custom = 0;
+    for (size_t i = 0; i < custom_gfx_cache_->assets.size(); ++i) {
+      const auto& asset = custom_gfx_cache_->assets[i];
+      if (!matches_query(asset.id + " " + asset.label + " " + asset.category)) {
+        continue;
+      }
+      ++shown_custom;
+      gui::IdScope cg_scope(static_cast<int>(i));
+      const std::string depth = std::to_string(asset.bpp) + "bpp";
+      gui::StatusBadge(depth.c_str(), gui::ButtonType::Info);
+      ImGui::SameLine();
+      ImGui::Text("%s (%s)",
+                  asset.label.empty() ? asset.id.c_str() : asset.label.c_str(),
+                  asset.id.c_str());
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Browse##cg_browse")) {
+        if (auto* bus = ContentRegistry::Context::event_bus()) {
+          bus->Publish(JumpToCustomSheetRequestEvent::Create(
+              asset.id, std::nullopt, false, dependencies_.session_id));
+        }
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Pixel Edit##cg_edit")) {
+        if (auto* bus = ContentRegistry::Context::event_bus()) {
+          bus->Publish(JumpToCustomSheetRequestEvent::Create(
+              asset.id, std::nullopt, true, dependencies_.session_id));
+        }
+      }
+    }
+    if (shown_custom == 0) {
+      gui::DrawEmptyState({ICON_MD_FILTER_ALT_OFF, "No custom GFX matches",
+                           "No manifest assets match the search text.", nullptr,
+                           nullptr, true});
+    }
+  } else {
+    gui::DrawEmptyState(
+        {ICON_MD_LAYERS, "No Custom GFX Manifest Loaded",
+         "Add Data/graphics/yaze_editable_manifest.json or link it in project "
+         "settings to edit custom sheets directly.",
+         nullptr, nullptr, true});
+  }
+
+  if (!ops_catalog_sources_.empty()) {
+    std::vector<const CatalogSheetSource*> matches;
+    for (const auto& source : ops_catalog_sources_) {
+      if (source.page != 0) {
+        continue;
+      }
+      const std::string key =
+          source.asset_id.empty() ? source.id : source.asset_id;
+      const std::string label =
+          source.name.empty() ? source.title : source.name;
+      if (matches_query(key + " " + label + " " + source.group + " " +
+                        source.category)) {
+        matches.push_back(&source);
+      }
+    }
+    ImGui::TextDisabled("Bundled Art Catalog (%zu matching)", matches.size());
+    constexpr size_t kMaxInlineCatalogRows = 25;
+    for (size_t i = 0; i < std::min(matches.size(), kMaxInlineCatalogRows);
+         ++i) {
+      const auto* source = matches[i];
+      gui::IdScope cat_scope(static_cast<int>(i));
+      const std::string& label =
+          source->name.empty() ? source->title : source->name;
+      const std::string& target_id =
+          source->asset_id.empty() ? source->id : source->asset_id;
+      gui::StatusBadge((std::to_string(source->bpp) + "bpp").c_str(),
+                       gui::ButtonType::Default);
+      ImGui::SameLine();
+      gui::StatusBadge(source->resources_bound ? "Bound" : "Unbound",
+                       source->resources_bound ? gui::ButtonType::Success
+                                               : gui::ButtonType::Warning);
+      ImGui::SameLine();
+      ImGui::Text("%s [%s]", label.c_str(), source->category.c_str());
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Catalog##open_cat_entry")) {
+        RequestCatalogTileBrowserFocus(
+            {ops_catalog_search_, target_id, source->resource_kind, false, ""});
+        OpenWorkflowPanel("graphics.sheet_browser_v2");
+      }
+    }
+    if (matches.empty()) {
+      gui::DrawEmptyState(
+          {ICON_MD_FILTER_ALT_OFF, "No catalog matches",
+           "Clear the search filter or browse in Sheet Browser.", nullptr,
+           nullptr, true});
+    }
+  }
+}
+
 void PlanningEditor::DrawOps() {
   (void)SyncWithProject();
   if (!project() || project()->filepath.empty()) {
-    ImGui::TextWrapped(
+    gui::EmptyStateOptions empty = gui::EmptyNoProject();
+    empty.detail =
         "Open a .yaze project to view its work queue, active locks, review "
-        "pulse, and plan health.");
+        "pulse, graphics catalog, and plan health.";
+    gui::DrawEmptyState(empty);
     return;
   }
 
   EnsureOpsSnapshotFresh();
 
+  DrawWorkflowPanelStrip("planning.ops");
+  DrawHoverDetailsToggle(&show_hover_details_, "##PlanningOpsHover");
+  ImGui::Separator();
+
   ImGui::TextDisabled("%s", project()->filepath.c_str());
   ImGui::SameLine();
   if (ImGui::SmallButton(ICON_MD_REFRESH " Refresh")) {
+    custom_gfx_cache_attempted_ = false;
     (void)RefreshOpsSnapshot();
   }
 
@@ -1467,6 +1683,7 @@ void PlanningEditor::DrawOps() {
   DrawOpsQueueTable(snapshot);
   DrawOpsReviewPulse(snapshot);
   DrawOpsPlanHealth(snapshot);
+  DrawOpsCatalogAndAssets();
 }
 
 }  // namespace yaze::editor

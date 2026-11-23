@@ -58,7 +58,9 @@ class Apu {
   void Reset();
 
   void RunCycles(uint64_t cycles);
-  
+  void RunApuCycles(uint64_t apu_cycles);
+  void SyncMasterCycles(uint64_t master_cycles);
+
   void SaveState(std::ostream& stream);
   void LoadState(std::istream& stream);
 
@@ -87,8 +89,12 @@ class Apu {
     dsp_.GetSamples(buffer, count, loop);
   }
   void WriteDma(uint16_t address, const uint8_t* data, int count) {
+    if (!data || count <= 0 || ram.size() < 0x10000) {
+      return;
+    }
     for (int i = 0; i < count; i++) {
-      ram[address + i] = data[i];
+      ram[(static_cast<uint32_t>(address) + static_cast<uint32_t>(i)) &
+          0xFFFF] = data[i];
     }
   }
 
@@ -118,8 +124,10 @@ class Apu {
    * @param timer_index 0, 1, or 2
    */
   const Timer& GetTimer(int timer_index) const {
-    if (timer_index < 0) timer_index = 0;
-    if (timer_index > 2) timer_index = 2;
+    if (timer_index < 0)
+      timer_index = 0;
+    if (timer_index > 2)
+      timer_index = 2;
     return timer_[timer_index];
   }
 
@@ -139,10 +147,14 @@ class Apu {
   std::vector<uint8_t> ram = std::vector<uint8_t>(0x10000, 0);
 
  private:
+  void StepOneInstruction();
+
   bool rom_readable_ = false;
 
   uint8_t dsp_adr_ = 0;
   uint64_t cycles_ = 0;
+  uint64_t target_apu_cycles_ = 0;
+  uint64_t master_cycle_remainder_ = 0;
   uint64_t last_master_cycles_ = 0;
 
   // IPL ROM transfer tracking for proper termination

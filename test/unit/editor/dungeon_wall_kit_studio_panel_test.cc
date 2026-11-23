@@ -1,11 +1,13 @@
 #include "app/editor/dungeon/ui/window/dungeon_wall_kit_studio_panel.h"
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
 
+#include "absl/cleanup/cleanup.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/system/session/background_command_task.h"
 #include "core/project.h"
@@ -14,6 +16,7 @@
 #include "rom/rom.h"
 #include "unique_temp_path.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 
 namespace yaze::editor {
 
@@ -398,6 +401,82 @@ TEST_F(DungeonWallKitStudioPanelTest,
   panel.OnClose();
   ImGui::DestroyContext(ctx);
   ImGui::SetCurrentContext(previous);
+}
+
+TEST_F(DungeonWallKitStudioPanelTest,
+       DrawWallKitTabCachesMetadataAcrossSteadyFramesAndInvalidatesOnChange) {
+  Rom rom1;
+  ASSERT_TRUE(rom1.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  Rom rom2;
+  ASSERT_TRUE(rom2.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+
+  DungeonRoomStore rooms(&rom1);
+  (void)rooms[0x001];
+
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  absl::Cleanup cleanup = [&] {
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+  };
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280.0f, 900.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  DungeonWallKitStudioPanel panel;
+  panel.SetProject(&project_);
+  panel.SetRom(&rom1);
+  panel.SetRooms(&rooms);
+  panel.SetCurrentRoomId(0x001);
+
+  auto draw_frame = [&]() {
+    ImGui::NewFrame();
+    if (ImGui::Begin("WallKitMetadataCacheTest")) {
+      panel.Draw(nullptr);
+    }
+    ImGui::End();
+    ImGui::EndFrame();
+  };
+
+  // First draw parses LoadWallKitMetadata once; steady frames hit the cache.
+  draw_frame();
+  EXPECT_EQ(panel.wall_kit_metadata_load_count_for_testing(), 1u);
+  for (int i = 0; i < 5; ++i) {
+    draw_frame();
+  }
+  EXPECT_EQ(panel.wall_kit_metadata_load_count_for_testing(), 1u);
+
+  // Calling SetRom with the same pointer keeps the cached metadata warm.
+  panel.SetRom(&rom1);
+  draw_frame();
+  EXPECT_EQ(panel.wall_kit_metadata_load_count_for_testing(), 1u);
+
+  // RebuildProfiles() invalidates metadata cache.
+  (void)panel.RebuildProfiles();
+  draw_frame();
+  EXPECT_EQ(panel.wall_kit_metadata_load_count_for_testing(), 2u);
+  draw_frame();
+  EXPECT_EQ(panel.wall_kit_metadata_load_count_for_testing(), 2u);
+
+  // Switching to another Rom* invalidates and reloads once.
+  panel.SetRom(&rom2);
+  draw_frame();
+  EXPECT_EQ(panel.wall_kit_metadata_load_count_for_testing(), 3u);
+  draw_frame();
+  EXPECT_EQ(panel.wall_kit_metadata_load_count_for_testing(), 3u);
+
+  // Mutating WKPM dispatch byte invalidates by cache key and caches result.
+  rom2.mutable_vector()[zelda3::DungeonWallKitMetadata::kDispatchPc] = 0x5C;
+  draw_frame();
+  EXPECT_EQ(panel.wall_kit_metadata_load_count_for_testing(), 4u);
+  draw_frame();
+  EXPECT_EQ(panel.wall_kit_metadata_load_count_for_testing(), 4u);
+
+  panel.OnClose();
 }
 
 }  // namespace

@@ -18,7 +18,9 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "util/macro.h"
@@ -472,12 +474,21 @@ void GfxGroupEditor::DrawPaletteControls() {
 
   SameLine();
   ImGui::Checkbox(tr("Override palette"), &ws.override_palette);
-  if (ImGui::IsItemHovered()) {
+  if (gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_details_,
+                                                      ImGui::GetIO().KeyAlt) &&
+      ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         tr("When off, each sheet renders against its slot's role-default "
            "palette (overworld main/aux/animated, sprites, hud, dungeon).\n"
            "When on, the palette picked above is forced onto every sheet."));
   }
+
+  SameLine();
+  if (gui::ToggleButton("Hover Details##GfxGroupHoverDetails",
+                        show_hover_details_)) {
+    show_hover_details_ = !show_hover_details_;
+  }
+  HOVER_HINT("Show override palette details on hover (or hold Alt to peek)");
 
   // Show current palette preview
   if (current_palette_ && !current_palette_->empty()) {
@@ -492,63 +503,63 @@ void GfxGroupEditor::UpdateCurrentPalette() {
     return;
   }
 
-  const auto& ws = Ws();
+  auto& ws = Ws();
   auto& groups = game_data()->palette_groups;
+  gfx::PaletteGroup* group = nullptr;
   switch (ws.selected_palette_category) {
     case PaletteCategory::kSword:
-      current_palette_ =
-          groups.swords.mutable_palette(ws.selected_palette_index);
+      group = &groups.swords;
       break;
     case PaletteCategory::kShield:
-      current_palette_ =
-          groups.shields.mutable_palette(ws.selected_palette_index);
+      group = &groups.shields;
       break;
     case PaletteCategory::kClothes:
-      current_palette_ =
-          groups.armors.mutable_palette(ws.selected_palette_index);
+      group = &groups.armors;
       break;
     case PaletteCategory::kWorldColors:
-      current_palette_ =
-          groups.overworld_main.mutable_palette(ws.selected_palette_index);
+      group = &groups.overworld_main;
       break;
     case PaletteCategory::kAreaColors:
-      current_palette_ =
-          groups.overworld_aux.mutable_palette(ws.selected_palette_index);
+      group = &groups.overworld_aux;
       break;
     case PaletteCategory::kGlobalSprites:
-      current_palette_ =
-          groups.global_sprites.mutable_palette(ws.selected_palette_index);
+      group = &groups.global_sprites;
       break;
     case PaletteCategory::kSpritesAux1:
-      current_palette_ =
-          groups.sprites_aux1.mutable_palette(ws.selected_palette_index);
+      group = &groups.sprites_aux1;
       break;
     case PaletteCategory::kSpritesAux2:
-      current_palette_ =
-          groups.sprites_aux2.mutable_palette(ws.selected_palette_index);
+      group = &groups.sprites_aux2;
       break;
     case PaletteCategory::kSpritesAux3:
-      current_palette_ =
-          groups.sprites_aux3.mutable_palette(ws.selected_palette_index);
+      group = &groups.sprites_aux3;
       break;
     case PaletteCategory::kDungeons:
-      current_palette_ =
-          groups.dungeon_main.mutable_palette(ws.selected_palette_index);
+      group = &groups.dungeon_main;
       break;
     case PaletteCategory::kWorldMap:
     case PaletteCategory::kDungeonMap:
-      current_palette_ =
-          groups.overworld_mini_map.mutable_palette(ws.selected_palette_index);
+      group = &groups.overworld_mini_map;
       break;
     case PaletteCategory::kTriforce:
     case PaletteCategory::kCrystal:
-      current_palette_ =
-          groups.object_3d.mutable_palette(ws.selected_palette_index);
+      group = &groups.object_3d;
       break;
     default:
-      current_palette_ = nullptr;
+      group = nullptr;
       break;
   }
+  if (group == nullptr || group->empty()) {
+    ws.selected_palette_index = 0;
+    current_palette_ = nullptr;
+    return;
+  }
+  const int max_index = static_cast<int>(group->size()) - 1;
+  const int clamped =
+      std::clamp(static_cast<int>(ws.selected_palette_index), 0, max_index);
+  ws.selected_palette_index =
+      static_cast<decltype(ws.selected_palette_index)>(clamped);
+  current_palette_ = group->mutable_palette(clamped);
 }
 
 void GfxGroupEditor::DrawGroupsMatrix() {

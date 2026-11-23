@@ -62,6 +62,9 @@ class SDL3AudioBackend : public IAudioBackend {
   void SetAudioStreamResampling(bool enable, int native_rate,
                                 int channels) override;
   bool SupportsAudioStream() const override { return true; }
+  bool IsAudioStreamEnabled() const override {
+    return resampling_enabled_ && resampling_stream_ != nullptr;
+  }
 
   // Backend identification
   std::string GetBackendName() const override { return "SDL3"; }

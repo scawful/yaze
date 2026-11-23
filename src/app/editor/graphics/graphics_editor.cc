@@ -305,6 +305,8 @@ void GraphicsEditor::Initialize() {
     }
   });
 
+  SetShowHoverDetails(show_hover_details_);
+
   sheet_browser_panel_->Initialize();
   pixel_editor_panel_->Initialize();
   link_sprite_panel_->Initialize();
@@ -2160,15 +2162,32 @@ absl::Status GraphicsEditor::DecompressSuperDonkey() {
   return absl::OkStatus();
 }
 
+void GraphicsEditor::SetShowHoverDetails(bool show) {
+  show_hover_details_ = show;
+  state_.show_pixel_info_tooltip = show;
+  if (sheet_browser_panel_) {
+    sheet_browser_panel_->set_show_hover_details(show);
+  }
+  if (pixel_editor_panel_) {
+    pixel_editor_panel_->set_show_hover_details(show);
+  }
+  if (link_sprite_panel_) {
+    link_sprite_panel_->set_show_hover_details(show);
+  }
+  if (gfx_group_panel_) {
+    gfx_group_panel_->set_show_hover_details(show);
+  }
+}
+
 void GraphicsEditor::NextSheet() {
   if (state_.current_sheet_id + 1 < zelda3::kNumGfxSheets) {
-    state_.SelectSheet(state_.current_sheet_id + 1);
+    SelectSheet(state_.current_sheet_id + 1);
   }
 }
 
 void GraphicsEditor::PrevSheet() {
   if (state_.current_sheet_id > 0) {
-    state_.SelectSheet(state_.current_sheet_id - 1);
+    SelectSheet(state_.current_sheet_id - 1);
   }
 }
 

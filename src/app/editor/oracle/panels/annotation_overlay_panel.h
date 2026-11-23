@@ -52,6 +52,7 @@ class AnnotationOverlayPanel : public WindowContent {
 
   const std::string& selected_id() const { return selected_id_; }
   void Select(std::string id) { selected_id_ = std::move(id); }
+  bool show_hover_details() const { return show_hover_details_; }
 
  private:
   void DrawFilters();
@@ -74,6 +75,8 @@ class AnnotationOverlayPanel : public WindowContent {
   int filter_status_ =
       0;  // 0 = not closed, 1 = all, then open/addressed/closed
   int filter_priority_ = 0;  // 0 = all, then note, bug, blocker
+  std::string search_filter_;
+  bool show_hover_details_ = false;
 
   int new_room_id_ = 0;
   std::string new_room_note_;

@@ -21,6 +21,7 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "util/i18n/tr.h"
@@ -339,16 +340,16 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
           interaction.entity_coordinator().SelectionMoveStepPixels());
       {
         gui::ItemFlagScope repeat_scope(ImGuiItemFlags_ButtonRepeat, true);
-        if (ImGui::Button(ICON_MD_ARROW_UPWARD "##BulkNudgeUp"))
+        if (gui::SmallIconButton(ICON_MD_ARROW_UPWARD "##BulkNudgeUp"))
           interaction.NudgeSelected(0, -1);
         ImGui::SameLine();
-        if (ImGui::Button(ICON_MD_ARROW_DOWNWARD "##BulkNudgeDown"))
+        if (gui::SmallIconButton(ICON_MD_ARROW_DOWNWARD "##BulkNudgeDown"))
           interaction.NudgeSelected(0, 1);
         ImGui::SameLine();
-        if (ImGui::Button(ICON_MD_ARROW_BACK "##BulkNudgeLeft"))
+        if (gui::SmallIconButton(ICON_MD_ARROW_BACK "##BulkNudgeLeft"))
           interaction.NudgeSelected(-1, 0);
         ImGui::SameLine();
-        if (ImGui::Button(ICON_MD_ARROW_FORWARD "##BulkNudgeRight"))
+        if (gui::SmallIconButton(ICON_MD_ARROW_FORWARD "##BulkNudgeRight"))
           interaction.NudgeSelected(1, 0);
       }
 
@@ -424,20 +425,20 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
       if (ImGui::SmallButton(ICON_MD_FLIP_TO_BACK " Back##BulkBack"))
         tile_handler.SendToBack(room_id, selection_copy);
       ImGui::SameLine();
-      if (ImGui::SmallButton(ICON_MD_KEYBOARD_ARROW_UP "##BulkFwd"))
+      if (gui::SmallIconButton(ICON_MD_KEYBOARD_ARROW_UP "##BulkFwd"))
         tile_handler.MoveForward(room_id, selection_copy);
       ImGui::SameLine();
-      if (ImGui::SmallButton(ICON_MD_KEYBOARD_ARROW_DOWN "##BulkBwd"))
+      if (gui::SmallIconButton(ICON_MD_KEYBOARD_ARROW_DOWN "##BulkBwd"))
         tile_handler.MoveBackward(room_id, selection_copy);
 
       ImGui::Spacing();
       ImGui::TextDisabled(tr("Size"));
       {
         gui::DisabledScope disabled_size(!has_editable_size);
-        if (ImGui::SmallButton(ICON_MD_REMOVE "##BulkSizeDec"))
+        if (gui::SmallIconButton(ICON_MD_REMOVE "##BulkSizeDec"))
           tile_handler.ResizeObjects(room_id, selection_copy, -1);
         ImGui::SameLine();
-        if (ImGui::SmallButton(ICON_MD_ADD "##BulkSizeInc"))
+        if (gui::SmallIconButton(ICON_MD_ADD "##BulkSizeInc"))
           tile_handler.ResizeObjects(room_id, selection_copy, 1);
       }
 
@@ -676,7 +677,7 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
     ImGui::AlignTextToFramePadding();
     ImGui::Text(ICON_MD_CASTLE " Room 0x%03X", room_id);
     ImGui::SameLine();
-    if (ImGui::SmallButton(ICON_MD_CONTENT_COPY "##CopyRoomId")) {
+    if (gui::SmallIconButton(ICON_MD_CONTENT_COPY "##CopyRoomId")) {
       char buf[16];
       snprintf(buf, sizeof(buf), "0x%03X", room_id);
       ImGui::SetClipboardText(buf);
@@ -687,7 +688,7 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
 
     if (room_label_edit_callback_ && viewer.project() != nullptr) {
       ImGui::SameLine();
-      if (ImGui::SmallButton(ICON_MD_EDIT "##RenameRoom")) {
+      if (gui::SmallIconButton(ICON_MD_EDIT "##RenameRoom")) {
         snprintf(room_rename_buffer_, sizeof(room_rename_buffer_), "%s",
                  room_label.c_str());
         room_rename_error_.clear();

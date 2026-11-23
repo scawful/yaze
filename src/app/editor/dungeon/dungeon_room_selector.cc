@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <map>
+#include <string_view>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/core/content_registry.h"
@@ -12,11 +13,15 @@
 #include "app/editor/events/core_events.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/resource/bitmap_texture_queue.h"
+#include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/tile_selector_widget.h"
+#include "core/project.h"
 #include "imgui/imgui.h"
 #include "util/hex.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
@@ -31,6 +36,65 @@ namespace yaze::editor {
 using ImGui::BeginChild;
 using ImGui::EndChild;
 using ImGui::SameLine;
+
+namespace {
+
+constexpr uint64_t kFnvOffsetBasis = 14695981039346656037ULL;
+constexpr uint64_t kFnvPrime = 1099511628211ULL;
+
+uint64_t MixHashBytes(uint64_t hash, const void* data, size_t len) {
+  const auto* bytes = static_cast<const uint8_t*>(data);
+  for (size_t i = 0; i < len; ++i) {
+    hash ^= bytes[i];
+    hash *= kFnvPrime;
+  }
+  return hash;
+}
+
+template <typename T>
+uint64_t MixHashValue(uint64_t hash, const T& value) {
+  return MixHashBytes(hash, &value, sizeof(T));
+}
+
+uint64_t MixHashString(uint64_t hash, std::string_view text) {
+  const size_t len = text.size();
+  hash = MixHashValue(hash, len);
+  if (len > 0) {
+    hash = MixHashBytes(hash, text.data(), len);
+  }
+  return hash;
+}
+
+uint64_t SplitMix64(uint64_t x) {
+  x += 0x9e3779b97f4a7c15ULL;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+}
+
+uint64_t MixLabelBucket(
+    uint64_t hash, const zelda3::ResourceLabelProvider::ProjectLabels& labels,
+    const char* type_key) {
+  const auto it = labels.find(type_key);
+  if (it == labels.end()) {
+    return MixHashValue(hash, size_t{0});
+  }
+  const auto& bucket = it->second;
+  uint64_t order_independent_sum = 0;
+  uint64_t order_independent_xor = 0;
+  for (const auto& [k, v] : bucket) {
+    uint64_t entry = MixHashString(kFnvOffsetBasis, k);
+    entry = MixHashString(entry, v);
+    const uint64_t mixed = SplitMix64(entry);
+    order_independent_sum += mixed;
+    order_independent_xor ^= SplitMix64(entry + 0x517cc1b727220a95ULL);
+  }
+  hash = MixHashValue(hash, bucket.size());
+  hash = MixHashValue(hash, order_independent_sum);
+  return MixHashValue(hash, order_independent_xor);
+}
+
+}  // namespace
 
 void DungeonRoomSelector::Draw() {
   // Legacy combined view - prefer using DrawRoomSelector() and
@@ -48,20 +112,98 @@ void DungeonRoomSelector::DrawRoomBrowser(
   DrawRoomSelectorInternal(single_click_intent, false);
 }
 
-void DungeonRoomSelector::RebuildRoomFilterCache() {
-  filtered_room_indices_.clear();
-  const int room_count =
+DungeonRoomSelector::RoomLabelCacheKey
+DungeonRoomSelector::ComputeRoomLabelCacheKey() const {
+  RoomLabelCacheKey key;
+  key.rom = rom_;
+  if (rom_ != nullptr) {
+    key.rom_revision = rom_->object_tile_revision();
+    key.rom_size = rom_->size();
+  }
+  key.project = project_;
+  key.room_count =
       rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
+  if (project_ != nullptr) {
+    key.project_opened = project_->project_opened();
+    uint64_t h = kFnvOffsetBasis;
+    h = MixLabelBucket(h, project_->resource_labels,
+                       zelda3::kRoomOverrideLabelType);
+    h = MixLabelBucket(h, project_->resource_labels, "room");
+    const bool has_registry = project_->hack_manifest.HasProjectRegistry();
+    h = MixHashValue(h, has_registry);
+    if (has_registry) {
+      const auto& dungeons =
+          project_->hack_manifest.project_registry().dungeons;
+      h = MixHashValue(h, dungeons.size());
+      for (const auto& dungeon : dungeons) {
+        h = MixHashString(h, dungeon.id);
+        h = MixHashString(h, dungeon.name);
+        h = MixHashValue(h, dungeon.rooms.size());
+        for (const auto& room : dungeon.rooms) {
+          h = MixHashValue(h, room.id);
+          h = MixHashString(h, room.name);
+        }
+      }
+    }
+    key.project_labels_hash = h;
+  }
+  return key;
+}
+
+uint64_t DungeonRoomSelector::ComputeEntityFilterSignature() const {
+  if (entity_type_filter_ == kFilterAll || !rooms_) {
+    return 0;
+  }
+  uint64_t hash = kFnvOffsetBasis;
+  const int room_count = static_cast<int>(rooms_->size());
+  hash = MixHashValue(hash, room_count);
+  for (int i = 0; i < room_count; ++i) {
+    if (PassesEntityTypeFilter(i)) {
+      hash = MixHashValue(hash, i);
+    }
+  }
+  return hash;
+}
+
+bool DungeonRoomSelector::EnsureRoomLabelCache() {
+  const RoomLabelCacheKey key = ComputeRoomLabelCacheKey();
+  if (room_label_cache_valid_ && key == room_label_cache_key_) {
+    return false;
+  }
+  cached_room_labels_.clear();
+  cached_room_labels_.reserve(std::max(0, key.room_count));
+  for (int i = 0; i < key.room_count; ++i) {
+    cached_room_labels_.push_back(
+        dungeon_project_labels::GetRoomLabel(project_, i));
+  }
+  room_label_cache_key_ = key;
+  room_label_cache_valid_ = true;
+  room_filter_cache_dirty_ = true;
+  ++room_label_cache_rebuilds_;
+  return true;
+}
+
+const std::string& DungeonRoomSelector::GetCachedRoomLabel(int room_id) const {
+  static const std::string kEmptyLabel;
+  if (room_id >= 0 && room_id < static_cast<int>(cached_room_labels_.size())) {
+    return cached_room_labels_[room_id];
+  }
+  return kEmptyLabel;
+}
+
+void DungeonRoomSelector::RebuildRoomFilterCache() {
+  EnsureRoomLabelCache();
+  filtered_room_indices_.clear();
+  const int room_count = static_cast<int>(cached_room_labels_.size());
   filtered_room_indices_.reserve(room_count);
 
   for (int i = 0; i < room_count; ++i) {
-    std::string display_name =
-        dungeon_project_labels::GetRoomLabel(project_, i);
-    if (room_filter_.PassFilter(display_name.c_str()) &&
+    if (room_filter_.PassFilter(cached_room_labels_[i].c_str()) &&
         PassesEntityTypeFilter(i)) {
       filtered_room_indices_.push_back(i);
     }
   }
+  ++room_filter_cache_rebuilds_;
 }
 
 bool DungeonRoomSelector::PassesEntityTypeFilter(int room_id) const {
@@ -115,8 +257,27 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
     ImGui::Separator();
   }
 
-  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-  room_filter_.DrawWithHint("Filter", tr("room name"));
+  const float hover_btn_size = ImGui::GetFrameHeight();
+  const float filter_spacing = ImGui::GetStyle().ItemSpacing.x;
+  ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x -
+                                             hover_btn_size - filter_spacing));
+  room_filter_.DrawWithHint("##RoomFilter", tr("Filter room name..."));
+  ImGui::SameLine();
+  if (gui::SmallIconButton(show_hover_details_
+                               ? ICON_MD_VISIBILITY "##RoomHoverDetails"
+                               : ICON_MD_VISIBILITY_OFF "##RoomHoverDetails")) {
+    show_hover_details_ = !show_hover_details_;
+  }
+  gui::AutoRegisterLastItem("button", "room_hover_details_toggle",
+                            "Toggle room hover preview (hold Alt to peek)");
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s",
+        show_hover_details_
+            ? tr("Room hover preview: ON (click to hide; hold Alt to peek)")
+            : tr("Room hover preview: OFF (click to enable, or hold Alt to "
+                 "peek)"));
+  }
 
   // View mode + entity-type filter row
   {
@@ -151,12 +312,19 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
     }
   }
 
-  // Rebuild every frame so renamed room labels appear immediately.
-  std::string current_filter(room_filter_.InputBuf);
-  if (current_filter != last_room_filter_) {
-    last_room_filter_ = current_filter;
+  const bool labels_rebuilt = EnsureRoomLabelCache();
+  const std::string_view current_filter(room_filter_.InputBuf);
+  const uint64_t entity_sig = ComputeEntityFilterSignature();
+  if (labels_rebuilt || room_filter_cache_dirty_ ||
+      current_filter != last_room_filter_ ||
+      entity_type_filter_ != last_entity_type_filter_ ||
+      entity_sig != last_entity_filter_signature_) {
+    last_room_filter_.assign(current_filter);
+    last_entity_type_filter_ = entity_type_filter_;
+    last_entity_filter_signature_ = entity_sig;
+    room_filter_cache_dirty_ = false;
+    RebuildRoomFilterCache();
   }
-  RebuildRoomFilterCache();
 
   // Increase row height on touch devices for easier tapping
   const bool is_touch = gui::LayoutHelpers::IsTouchDevice();
@@ -191,8 +359,7 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
     while (clipper.Step()) {
       for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
         int room_id = filtered_room_indices_[row];
-        std::string display_name =
-            dungeon_project_labels::GetRoomLabel(project_, room_id);
+        const std::string& display_name = GetCachedRoomLabel(room_id);
 
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
@@ -258,25 +425,7 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
 
         // Tooltip with room name and thumbnail
         if (ImGui::IsItemHovered()) {
-          ImGui::BeginTooltip();
-          ImGui::Text("%s", display_name.c_str());
-          if (rooms_) {
-            auto* loaded_room = rooms_->GetIfLoaded(room_id);
-            if (loaded_room != nullptr) {
-              ImGui::TextDisabled(tr("Blockset: %d | Palette: %d"),
-                                  loaded_room->blockset(),
-                                  loaded_room->palette());
-              auto& bmp = PrepareCanonicalRoomComposite(
-                  *loaded_room, room_tooltip_composite_);
-              gfx::EnsureCompositeBitmapTextureQueued(bmp);
-              gfx::Arena::Get().ProcessTextureQueue(nullptr);
-              if (bmp.is_active() && bmp.texture() != 0) {
-                ImGui::Image((ImTextureID)(intptr_t)bmp.texture(),
-                             ImVec2(64, 64));
-              }
-            }
-          }
-          ImGui::EndTooltip();
+          DrawRoomHoverTooltip(room_id, display_name);
         }
 
         ImGui::TableNextColumn();
@@ -638,8 +787,7 @@ void DungeonRoomSelector::DrawGroupedRoomList(
 
       if (ImGui::CollapsingHeader(header)) {
         for (int room_id : group.room_ids) {
-          std::string display_name =
-              dungeon_project_labels::GetRoomLabel(project_, room_id);
+          const std::string& display_name = GetCachedRoomLabel(room_id);
           char label[64];
           snprintf(label, sizeof(label), "%03X  %s##r%d", room_id,
                    display_name.c_str(), room_id);
@@ -675,30 +823,39 @@ void DungeonRoomSelector::DrawGroupedRoomList(
           }
 
           // Tooltip with thumbnail
-          if (ImGui::IsItemHovered() && rooms_) {
-            auto* loaded_room = rooms_->GetIfLoaded(room_id);
-            if (loaded_room != nullptr) {
-              ImGui::BeginTooltip();
-              ImGui::Text("%s", display_name.c_str());
-              ImGui::TextDisabled(tr("Blockset: %d | Palette: %d"),
-                                  loaded_room->blockset(),
-                                  loaded_room->palette());
-              auto& bmp = PrepareCanonicalRoomComposite(
-                  *loaded_room, room_tooltip_composite_);
-              gfx::EnsureCompositeBitmapTextureQueued(bmp);
-              gfx::Arena::Get().ProcessTextureQueue(nullptr);
-              if (bmp.is_active() && bmp.texture() != 0) {
-                ImGui::Image((ImTextureID)(intptr_t)bmp.texture(),
-                             ImVec2(64, 64));
-              }
-              ImGui::EndTooltip();
-            }
+          if (ImGui::IsItemHovered()) {
+            DrawRoomHoverTooltip(room_id, display_name);
           }
         }
       }
     }
   }
   ImGui::EndChild();
+}
+
+void DungeonRoomSelector::DrawRoomHoverTooltip(
+    int room_id, const std::string& display_name) {
+  if (!gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_details_,
+                                                       ImGui::GetIO().KeyAlt)) {
+    return;
+  }
+  ImGui::BeginTooltip();
+  ImGui::Text("%s", display_name.c_str());
+  if (rooms_) {
+    auto* loaded_room = rooms_->GetIfLoaded(room_id);
+    if (loaded_room != nullptr) {
+      ImGui::TextDisabled(tr("Blockset: %d | Palette: %d"),
+                          loaded_room->blockset(), loaded_room->palette());
+      auto& bmp =
+          PrepareCanonicalRoomComposite(*loaded_room, room_tooltip_composite_);
+      gfx::EnsureCompositeBitmapTextureQueued(bmp);
+      gfx::Arena::Get().ProcessTextureQueue(nullptr);
+      if (bmp.is_active() && bmp.texture() != 0) {
+        ImGui::Image((ImTextureID)(intptr_t)bmp.texture(), ImVec2(64, 64));
+      }
+    }
+  }
+  ImGui::EndTooltip();
 }
 
 }  // namespace yaze::editor

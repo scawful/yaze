@@ -29,7 +29,9 @@ class SampleEditorView {
   /**
    * @brief Set callback for when edits occur.
    */
-  void SetOnEditCallback(std::function<void()> callback) { on_edit_ = callback; }
+  void SetOnEditCallback(std::function<void()> callback) {
+    on_edit_ = callback;
+  }
 
   /**
    * @brief Set callback for sample preview.
@@ -46,7 +48,8 @@ class SampleEditorView {
 
   // State
   int selected_sample_index_ = 0;
-  
+  bool show_hover_details_ = false;
+
   // Plot data
   std::vector<float> plot_x_;
   std::vector<float> plot_y_;

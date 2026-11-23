@@ -790,6 +790,17 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   /// @brief Access the Tile16 Editor for panel integration
   Tile16Editor& tile16_editor() { return tile16_editor_; }
   const Tile16Editor& tile16_editor() const { return tile16_editor_; }
+  bool show_tile_hover_tooltips() const {
+    return canvas_renderer_ ? canvas_renderer_->show_tile_hover_tooltips()
+                            : false;
+  }
+  void SetShowTileHoverTooltips(bool show) {
+    if (canvas_renderer_) {
+      canvas_renderer_->SetShowTileHoverTooltips(show);
+    } else {
+      tile16_editor_.SetShowHoverTooltips(show);
+    }
+  }
 
   /// @brief Read-only access for integration tests that verify refresh output.
   const gfx::Tilemap& tile16_blockset() const { return tile16_blockset_; }

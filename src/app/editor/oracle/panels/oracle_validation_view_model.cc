@@ -1,8 +1,11 @@
 #include "app/editor/oracle/panels/oracle_validation_view_model.h"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <ctime>
 
+#include "app/editor/oracle/story_event_graph_navigation.h"
 #include "nlohmann/json.hpp"
 
 namespace yaze::editor::oracle_validation {
@@ -104,12 +107,23 @@ DoctorFinding ParseDoctorFinding(const json& item, bool is_new) {
   finding.severity = item.value("severity", "");
   finding.message = item.value("message", "");
   finding.location = item.value("location", "");
+  finding.suite = item.value("suite", "");
   finding.is_new = is_new;
   if (item.contains("jump_target") && item["jump_target"].is_object()) {
     const auto& jump = item["jump_target"];
-    finding.jump_target =
-        DoctorJumpTarget{jump.value("kind", ""), jump.value("id", -1),
-                         jump.value("x", -1), jump.value("y", -1)};
+    std::string target_str = jump.value("target", "");
+    if (target_str.empty()) {
+      target_str = jump.value("asset_id", "");
+    }
+    if (target_str.empty()) {
+      target_str = jump.value("symbol", "");
+    }
+    if (target_str.empty()) {
+      target_str = jump.value("event_id", "");
+    }
+    finding.jump_target = DoctorJumpTarget{
+        jump.value("kind", ""), jump.value("id", -1), jump.value("x", -1),
+        jump.value("y", -1), std::move(target_str)};
   }
   return finding;
 }
@@ -281,6 +295,52 @@ absl::StatusOr<PreflightResult> ParsePreflightOutput(
   }
 
   return r;
+}
+
+std::vector<const DoctorFinding*> FilterDoctorFindings(
+    const DoctorResult& doctor, const DoctorFindingFilterOptions& options) {
+  const auto to_lower = [](std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+      return static_cast<char>(std::tolower(c));
+    });
+    return text;
+  };
+  const std::string query = to_lower(options.search);
+  const auto& source = options.new_only ? doctor.new_findings : doctor.findings;
+  std::vector<const DoctorFinding*> out;
+  out.reserve(source.size());
+  for (const auto& finding : source) {
+    const std::string sev = to_lower(finding.severity);
+    if (options.severity_filter == 1 && sev != "error" && sev != "fatal" &&
+        sev != "critical") {
+      continue;
+    }
+    if (options.severity_filter == 2 && sev != "warning" && sev != "warn") {
+      continue;
+    }
+    if (!query.empty()) {
+      const bool match =
+          to_lower(finding.finding_key).find(query) != std::string::npos ||
+          to_lower(finding.id).find(query) != std::string::npos ||
+          sev.find(query) != std::string::npos ||
+          to_lower(finding.message).find(query) != std::string::npos ||
+          to_lower(finding.location).find(query) != std::string::npos ||
+          to_lower(finding.suite).find(query) != std::string::npos;
+      if (!match) {
+        continue;
+      }
+    }
+    out.push_back(&finding);
+  }
+  return out;
+}
+
+std::optional<int> ParsePreflightRoomId(const std::string& room_id_text) {
+  const auto parsed = ParseStoryEventIntLoose(room_id_text);
+  if (!parsed.has_value() || *parsed < 0) {
+    return std::nullopt;
+  }
+  return parsed;
 }
 
 }  // namespace yaze::editor::oracle_validation

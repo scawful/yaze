@@ -24,6 +24,7 @@
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_layer_manager.h"
@@ -555,14 +556,14 @@ class RoomMatrixContent : public WindowContent {
                              search_filter_, IM_ARRAYSIZE(search_filter_));
     if (has_filter) {
       ImGui::SameLine();
-      if (ImGui::Button(ICON_MD_CLOSE "##ClearFilter", ImVec2(button_width, 0)))
+      if (gui::SmallIconButton(ICON_MD_CLOSE "##ClearFilter", button_width))
         search_filter_[0] = '\0';
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip(tr("Clear room filter"));
     }
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_MORE_HORIZ "##MatrixOptions",
-                      ImVec2(button_width, 0)))
+    if (gui::SmallIconButton(ICON_MD_MORE_HORIZ "##MatrixOptions",
+                             button_width))
       ImGui::OpenPopup("##MatrixOptionsPopup");
     gui::AutoRegisterLastItem("button", "Room matrix options");
     if (ImGui::IsItemHovered()) {

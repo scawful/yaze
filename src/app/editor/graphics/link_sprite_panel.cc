@@ -18,6 +18,8 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "util/file_util.h"
@@ -315,9 +317,11 @@ void LinkSpritePanel::DrawToolbar() {
   };
 
   if (total_forms > 1) {
+    const float nav_size = ImGui::GetFrameHeight();
     {
       gui::DisabledScope prev_dis(selected_form_index_ <= 0);
-      if (ImGui::SmallButton(ICON_MD_CHEVRON_LEFT "##PrevForm") &&
+      if (gui::CenteredIconButton(ICON_MD_CHEVRON_LEFT "##PrevForm",
+                                  nav_size) &&
           selected_form_index_ > 0) {
         select_form(selected_form_index_ - 1);
       }
@@ -327,7 +331,8 @@ void LinkSpritePanel::DrawToolbar() {
     ImGui::SameLine();
     {
       gui::DisabledScope next_dis(selected_form_index_ + 1 >= total_forms);
-      if (ImGui::SmallButton(ICON_MD_CHEVRON_RIGHT "##NextForm") &&
+      if (gui::CenteredIconButton(ICON_MD_CHEVRON_RIGHT "##NextForm",
+                                  nav_size) &&
           selected_form_index_ + 1 < total_forms) {
         select_form(selected_form_index_ + 1);
       }
@@ -387,6 +392,15 @@ void LinkSpritePanel::DrawToolbar() {
     ImGui::SameLine();
     ImGui::TextColored(gui::GetWarningColor(), ICON_MD_EDIT " [Unsaved]");
   }
+
+  ImGui::SameLine();
+  if (gui::ToggleButton("Hover Details##LinkSpriteHoverDetails",
+                        show_hover_details_)) {
+    show_hover_details_ = !show_hover_details_;
+  }
+  HOVER_HINT(
+      "Show magnified page preview & metadata tooltips on hover (or hold Alt "
+      "to peek)");
 }
 
 void LinkSpritePanel::DrawVisualFormStrip() {
@@ -464,7 +478,7 @@ void LinkSpritePanel::DrawVisualFormStrip() {
     }
     draw->AddRect(tmin, tmax, IM_COL32(60, 64, 74, 200), 0.0f, 1.0f);
 
-    if (hovered) {
+    if (hovered && ShouldShowHoverDetails()) {
       ImGui::BeginTooltip();
       ImGui::TextUnformatted(title.c_str());
       if (preview != nullptr && preview->loaded) {
@@ -594,7 +608,7 @@ void LinkSpritePanel::DrawSheetThumbnail(int sheet_index) {
   ImGui::EndChild();
   sel_bg_guard.reset();
 
-  if (ImGui::IsItemHovered()) {
+  if (ImGui::IsItemHovered() && ShouldShowHoverDetails()) {
     ImGui::BeginTooltip();
     const auto* active_custom = ActiveCustomForm();
     if (active_custom != nullptr &&
@@ -957,6 +971,11 @@ const char* LinkSpritePanel::GetPaletteName(PaletteType type) {
     default:
       return "Unknown";
   }
+}
+
+bool LinkSpritePanel::ShouldShowHoverDetails() const {
+  return gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_details_,
+                                                         ImGui::GetIO().KeyAlt);
 }
 
 }  // namespace editor

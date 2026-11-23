@@ -2,7 +2,7 @@
 # Pre-commit validation script for yaze.
 #
 # Usage:
-#   scripts/pre-commit.sh [--all] [--skip-format] [--skip-shell] [--skip-python] [--skip-version]
+#   scripts/pre-commit.sh [--all] [--skip-format] [--skip-shell] [--skip-python] [--skip-version] [--skip-ui-lint]
 #
 # Notes:
 #   - Default mode checks staged files only.
@@ -35,6 +35,7 @@ SKIP_FORMAT=false
 SKIP_SHELL=false
 SKIP_PYTHON=false
 SKIP_VERSION=false
+SKIP_UI_LINT=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -56,6 +57,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-version)
       SKIP_VERSION=true
+      shift
+      ;;
+    --skip-ui-lint)
+      SKIP_UI_LINT=true
       shift
       ;;
     --help|-h)
@@ -173,6 +178,19 @@ print_ok "Build parallelism policy check passed"
 if [[ "$SKIP_VERSION" == false ]]; then
   print_header "release/versioning"
   scripts/dev/release-version-check.sh --staged
+fi
+
+if [[ "$SKIP_UI_LINT" == false ]]; then
+  print_header "ui/ux lint"
+  if ! command -v python3 >/dev/null 2>&1; then
+    print_err "python3 not found (required for UI/UX lint)"
+    exit 6
+  fi
+  if [[ "$CHECK_ALL" == true ]]; then
+    python3 scripts/agents/ui-ux-lint.py --all
+  else
+    python3 scripts/agents/ui-ux-lint.py --staged
+  fi
 fi
 
 print_header "summary"

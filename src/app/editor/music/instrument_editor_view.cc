@@ -3,12 +3,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <optional>
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/plots/implot_support.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "implot.h"
 
@@ -18,9 +21,9 @@ namespace music {
 
 using namespace yaze::zelda3::music;
 
-static void HelpMarker(const char* desc) {
+static void HelpMarker(const char* desc, bool show_details) {
   ImGui::TextDisabled("(?)");
-  if (ImGui::IsItemHovered()) {
+  if ((show_details || ImGui::GetIO().KeyAlt) && ImGui::IsItemHovered()) {
     ImGui::BeginTooltip();
     {
       gui::TextWrapScope wrap_scope(ImGui::GetFontSize() * 35.0f);
@@ -76,10 +79,12 @@ void InstrumentEditorView::DrawInstrumentList(MusicBank& bank) {
 void InstrumentEditorView::DrawProperties(MusicInstrument& instrument,
                                           MusicBank& bank) {
   bool changed = false;
+  const bool show_hints = show_hover_details_ || ImGui::GetIO().KeyAlt;
 
   // Name
-  char name_buf[64];
-  strncpy(name_buf, instrument.name.c_str(), sizeof(name_buf));
+  char name_buf[64] = {};
+  std::strncpy(name_buf, instrument.name.c_str(), sizeof(name_buf) - 1);
+  name_buf[sizeof(name_buf) - 1] = '\0';
   if (ImGui::InputText(tr("Name"), name_buf, sizeof(name_buf))) {
     instrument.name = name_buf;
     changed = true;
@@ -93,12 +98,26 @@ void InstrumentEditorView::DrawProperties(MusicInstrument& instrument,
     }
   }
   if (on_preview_) {
-    if (ImGui::IsItemHovered()) {
+    if (show_hints && ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
           tr("Play a C4 note with this instrument (requires ROM loaded)"));
     }
   } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip(tr("Preview not available - load a ROM first"));
+  }
+  ImGui::SameLine();
+  {
+    std::optional<gui::StyleColorGuard> hint_guard;
+    if (show_hover_details_) {
+      hint_guard.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (gui::CenteredIconButton(ICON_MD_INFO_OUTLINE "##InstHoverHints",
+                                ImGui::GetFrameHeight())) {
+      show_hover_details_ = !show_hover_details_;
+    }
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(tr("Toggle hover help details (hold Alt to peek)"));
   }
 
   // Sample Selection
@@ -120,7 +139,7 @@ void InstrumentEditorView::DrawProperties(MusicInstrument& instrument,
     ImGui::EndCombo();
   }
   ImGui::SameLine();
-  HelpMarker("The BRR sample used by this instrument.");
+  HelpMarker("The BRR sample used by this instrument.", show_hover_details_);
 
   // Pitch Multiplier (Tuning)
   int pitch = instrument.pitch_mult;
@@ -132,12 +151,14 @@ void InstrumentEditorView::DrawProperties(MusicInstrument& instrument,
   ImGui::SameLine();
   HelpMarker(
       "Base pitch adjustment. $1000 = 1.0x (Standard C). Lower values lower "
-      "the pitch.");
+      "the pitch.",
+      show_hover_details_);
 
   ImGui::Separator();
   ImGui::Text(tr("Envelope (ADSR)"));
   ImGui::SameLine();
-  HelpMarker("Attack, Decay, Sustain, Release envelope controls.");
+  HelpMarker("Attack, Decay, Sustain, Release envelope controls.",
+             show_hover_details_);
 
   // ADSR Controls
   // Attack: 0-15
@@ -146,7 +167,7 @@ void InstrumentEditorView::DrawProperties(MusicInstrument& instrument,
     instrument.attack = static_cast<uint8_t>(attack);
     changed = true;
   }
-  if (ImGui::IsItemHovered())
+  if (show_hints && ImGui::IsItemHovered())
     ImGui::SetTooltip(
         tr("How fast the volume reaches peak. 15 = Fastest (Instant), 0 = "
            "Slowest."));
@@ -157,7 +178,7 @@ void InstrumentEditorView::DrawProperties(MusicInstrument& instrument,
     instrument.decay = static_cast<uint8_t>(decay);
     changed = true;
   }
-  if (ImGui::IsItemHovered())
+  if (show_hints && ImGui::IsItemHovered())
     ImGui::SetTooltip(
         tr("How fast volume drops from peak to Sustain Level. 7 = Fastest, 0 = "
            "Slowest."));
@@ -168,7 +189,7 @@ void InstrumentEditorView::DrawProperties(MusicInstrument& instrument,
     instrument.sustain_level = static_cast<uint8_t>(sustain_level);
     changed = true;
   }
-  if (ImGui::IsItemHovered())
+  if (show_hints && ImGui::IsItemHovered())
     ImGui::SetTooltip(
         tr("The volume level (1/8ths) to sustain at. 7 = Max Volume, 0 = "
            "Silence."));
@@ -179,7 +200,7 @@ void InstrumentEditorView::DrawProperties(MusicInstrument& instrument,
     instrument.sustain_rate = static_cast<uint8_t>(sustain_rate);
     changed = true;
   }
-  if (ImGui::IsItemHovered())
+  if (show_hints && ImGui::IsItemHovered())
     ImGui::SetTooltip(tr(
         "How fast volume decays WHILE holding the key (after reaching Sustain "
         "Level). 0 = Infinite sustain, 31 = Fast fade out."));

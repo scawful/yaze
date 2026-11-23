@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_SPRITE_ZSPRITE_H
 #define YAZE_APP_EDITOR_SPRITE_ZSPRITE_H
 
+#include <array>
 #include <charconv>
 #include <cstdint>
 #include <fstream>
@@ -34,9 +35,9 @@ inline std::string ReadDotNetString(std::istream& is) {
   int shift = 0;
   do {
     is.read(reinterpret_cast<char*>(&byte), 1);
-    if (!is.good())
+    if (!is.good() || shift >= 35)
       return "";
-    length |= (byte & 0x7F) << shift;
+    length |= static_cast<uint32_t>(byte & 0x7F) << shift;
     shift += 7;
   } while (byte & 0x80);
 
@@ -271,9 +272,12 @@ struct ZSprite {
     for (const auto& frame : editor.Frames)
       if (frame.Tiles.size() > 128)
         return absl::InvalidArgumentError("ZSM frame exceeds 128 tiles");
-    for (const auto& value :
-         {property_prize.Text, property_palette.Text, property_oamnbr.Text,
-          property_hitbox.Text, property_health.Text, property_damage.Text}) {
+    const std::array<const std::string*, 6> stat_texts = {
+        &property_prize.Text,  &property_palette.Text, &property_oamnbr.Text,
+        &property_hitbox.Text, &property_health.Text,  &property_damage.Text};
+    std::array<uint8_t, 6> stat_bytes{};
+    for (size_t i = 0; i < stat_texts.size(); ++i) {
+      const auto& value = *stat_texts[i];
       if (value.empty())
         continue;
       int number = 0;
@@ -283,6 +287,7 @@ struct ZSprite {
           parsed.ptr != value.data() + value.size() || number < 0 ||
           number > 255)
         return absl::InvalidArgumentError("ZSM stats must be decimal bytes");
+      stat_bytes[i] = static_cast<uint8_t>(number);
     }
     // Validate the complete serialized snapshot before opening the destination.
     std::ostringstream fs(std::ios::binary);
@@ -311,67 +316,52 @@ struct ZSprite {
       fs.write(reinterpret_cast<const char*>(&tile_count), sizeof(int32_t));
 
       for (const auto& tile : frame.Tiles) {
+        const uint8_t mx = tile.mirror_x ? 1 : 0;
+        const uint8_t my = tile.mirror_y ? 1 : 0;
+        const uint8_t sz = tile.size ? 1 : 0;
         fs.write(reinterpret_cast<const char*>(&tile.id), sizeof(uint16_t));
         fs.write(reinterpret_cast<const char*>(&tile.palette), sizeof(uint8_t));
-        fs.write(reinterpret_cast<const char*>(&tile.mirror_x), sizeof(bool));
-        fs.write(reinterpret_cast<const char*>(&tile.mirror_y), sizeof(bool));
+        fs.write(reinterpret_cast<const char*>(&mx), sizeof(uint8_t));
+        fs.write(reinterpret_cast<const char*>(&my), sizeof(uint8_t));
         fs.write(reinterpret_cast<const char*>(&tile.priority),
                  sizeof(uint8_t));
-        fs.write(reinterpret_cast<const char*>(&tile.size), sizeof(bool));
+        fs.write(reinterpret_cast<const char*>(&sz), sizeof(uint8_t));
         fs.write(reinterpret_cast<const char*>(&tile.x), sizeof(uint8_t));
         fs.write(reinterpret_cast<const char*>(&tile.y), sizeof(uint8_t));
         fs.write(reinterpret_cast<const char*>(&tile.z), sizeof(uint8_t));
       }
     }
 
-    // Write 20 sprite boolean properties
-    fs.write(reinterpret_cast<const char*>(&property_blockable.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_canfall.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_collisionlayer.IsChecked),
-             1);
-    fs.write(reinterpret_cast<const char*>(&property_customdeath.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_damagesound.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_deflectarrows.IsChecked),
-             1);
-    fs.write(
-        reinterpret_cast<const char*>(&property_deflectprojectiles.IsChecked),
-        1);
-    fs.write(reinterpret_cast<const char*>(&property_fast.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_harmless.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_impervious.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_imperviousarrow.IsChecked),
-             1);
-    fs.write(reinterpret_cast<const char*>(&property_imperviousmelee.IsChecked),
-             1);
-    fs.write(reinterpret_cast<const char*>(&property_interaction.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_isboss.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_persist.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_shadow.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_smallshadow.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_statis.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_statue.IsChecked), 1);
-    fs.write(reinterpret_cast<const char*>(&property_watersprite.IsChecked), 1);
+    // Write 20 sprite boolean properties as canonical 0/1 bytes.
+    for (const bool checked : {
+             property_blockable.IsChecked,
+             property_canfall.IsChecked,
+             property_collisionlayer.IsChecked,
+             property_customdeath.IsChecked,
+             property_damagesound.IsChecked,
+             property_deflectarrows.IsChecked,
+             property_deflectprojectiles.IsChecked,
+             property_fast.IsChecked,
+             property_harmless.IsChecked,
+             property_impervious.IsChecked,
+             property_imperviousarrow.IsChecked,
+             property_imperviousmelee.IsChecked,
+             property_interaction.IsChecked,
+             property_isboss.IsChecked,
+             property_persist.IsChecked,
+             property_shadow.IsChecked,
+             property_smallshadow.IsChecked,
+             property_statis.IsChecked,
+             property_statue.IsChecked,
+             property_watersprite.IsChecked,
+         }) {
+      const uint8_t b = checked ? 1 : 0;
+      fs.write(reinterpret_cast<const char*>(&b), 1);
+    }
 
-    // Write 6 sprite stat bytes (parse from Text properties)
-    uint8_t prize = static_cast<uint8_t>(
-        std::stoi(property_prize.Text.empty() ? "0" : property_prize.Text));
-    uint8_t palette = static_cast<uint8_t>(
-        std::stoi(property_palette.Text.empty() ? "0" : property_palette.Text));
-    uint8_t oamnbr = static_cast<uint8_t>(
-        std::stoi(property_oamnbr.Text.empty() ? "0" : property_oamnbr.Text));
-    uint8_t hitbox = static_cast<uint8_t>(
-        std::stoi(property_hitbox.Text.empty() ? "0" : property_hitbox.Text));
-    uint8_t health = static_cast<uint8_t>(
-        std::stoi(property_health.Text.empty() ? "0" : property_health.Text));
-    uint8_t damage = static_cast<uint8_t>(
-        std::stoi(property_damage.Text.empty() ? "0" : property_damage.Text));
-
-    fs.write(reinterpret_cast<const char*>(&prize), sizeof(uint8_t));
-    fs.write(reinterpret_cast<const char*>(&palette), sizeof(uint8_t));
-    fs.write(reinterpret_cast<const char*>(&oamnbr), sizeof(uint8_t));
-    fs.write(reinterpret_cast<const char*>(&hitbox), sizeof(uint8_t));
-    fs.write(reinterpret_cast<const char*>(&health), sizeof(uint8_t));
-    fs.write(reinterpret_cast<const char*>(&damage), sizeof(uint8_t));
+    // Write 6 sprite stat bytes.
+    fs.write(reinterpret_cast<const char*>(stat_bytes.data()),
+             stat_bytes.size());
 
     // Write sprite name
     WriteDotNetString(fs, sprName);

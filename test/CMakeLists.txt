@@ -514,6 +514,7 @@ if(YAZE_BUILD_TESTS)
     unit/gui/font_picker_test.cc
     unit/gui/icon_browser_test.cc
     unit/gui/style_guard_scopes_test.cc
+    unit/gui/centered_icon_button_test.cc
     unit/gui/draw_sampling_test.cc
     unit/editor/layout/dock_tree_test.cc
     unit/editor/layout/dock_tree_json_test.cc

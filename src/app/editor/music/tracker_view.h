@@ -61,6 +61,7 @@ class TrackerView {
   int selected_col_ = 0;  // 0 = Tick column (not selectable), 1-8 = Channels
   int selection_anchor_row_ = -1;
   int selection_anchor_col_ = -1;
+  bool show_hover_details_ = false;
 
   // Input handling
   void HandleKeyboardInput(MusicSong* song);

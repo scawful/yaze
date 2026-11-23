@@ -594,6 +594,13 @@ TEST_F(TileSelectorWidgetTest, CopyTileIdMenuItemCopiesSelectedTile) {
 }
 
 TEST_F(TileSelectorWidgetTest, HoverTooltipToggleAndAltPeek) {
+  gui::TileSelectorWidget default_widget("default_hover_widget", config_);
+  EXPECT_FALSE(default_widget.show_hover_tooltip());
+  EXPECT_FALSE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      default_widget.show_hover_tooltip(), /*alt_held=*/false));
+  EXPECT_TRUE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      default_widget.show_hover_tooltip(), /*alt_held=*/true));
+
   config_.show_hover_tooltip = true;
   gui::TileSelectorWidget widget("hover_toggle_widget", config_);
   EXPECT_TRUE(widget.show_hover_tooltip());

@@ -1,5 +1,6 @@
 #include "app/emu/emulator.h"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -7,6 +8,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "util/log.h"
 
 namespace yaze::core {
@@ -120,6 +122,21 @@ int Emulator::get_interpolation_type() const {
   return static_cast<int>(snes_.apu().dsp().interpolation_type);
 }
 
+void Emulator::ConfigureCpuDebugCallbacks() {
+  snes_.cpu().on_breakpoint_hit_ = [this](uint32_t pc) -> bool {
+    return breakpoint_manager_.ShouldBreakOnExecute(
+        pc, BreakpointManager::CpuType::CPU_65816);
+  };
+
+  snes_.cpu().on_instruction_executed_ =
+      [this](uint32_t address, uint8_t opcode,
+             const std::vector<uint8_t>& operands, const std::string& mnemonic,
+             const std::string& operand_str) {
+        disassembly_viewer_.RecordInstruction(address, opcode, operands,
+                                              mnemonic, operand_str);
+      };
+}
+
 void Emulator::Initialize(gfx::IRenderer* renderer,
                           const std::vector<uint8_t>& rom_data) {
   // This method is now optional - emulator can be initialized lazily in Run()
@@ -174,20 +191,7 @@ void Emulator::Initialize(gfx::IRenderer* renderer,
     }
   }
 
-  // Set up CPU breakpoint callback
-  snes_.cpu().on_breakpoint_hit_ = [this](uint32_t pc) -> bool {
-    return breakpoint_manager_.ShouldBreakOnExecute(
-        pc, BreakpointManager::CpuType::CPU_65816);
-  };
-
-  // Set up instruction recording callback for DisassemblyViewer
-  snes_.cpu().on_instruction_executed_ =
-      [this](uint32_t address, uint8_t opcode,
-             const std::vector<uint8_t>& operands, const std::string& mnemonic,
-             const std::string& operand_str) {
-        disassembly_viewer_.RecordInstruction(address, opcode, operands,
-                                              mnemonic, operand_str);
-      };
+  ConfigureCpuDebugCallbacks();
 
   initialized_ = true;
 }
@@ -238,7 +242,11 @@ bool Emulator::EnsureInitialized(Rom* rom) {
     if (rom_data_.empty()) {
       rom_data_ = rom->vector();
     }
+    if (rom_data_.empty()) {
+      return false;
+    }
     snes_.Init(rom_data_);
+    ConfigureCpuDebugCallbacks();
 
     // Use accurate SNES frame rates for proper timing
     const double frame_rate =
@@ -249,7 +257,7 @@ bool Emulator::EnsureInitialized(Rom* rom) {
     // Calculate samples per frame based on actual frame rate for accurate timing.
     wanted_samples_ =
         static_cast<int>(std::lround(kNativeSampleRate / frame_rate));
-    snes_initialized_ = true;
+    snes_initialized_ = snes_.running();
 
     count_frequency = SDL_GetPerformanceFrequency();
     last_count = SDL_GetPerformanceCounter();
@@ -278,7 +286,8 @@ absl::Status Emulator::ReloadRuntimeRom(const std::vector<uint8_t>& rom_data) {
 
   rom_data_ = rom_data;
   snes_.Init(rom_data_);
-  snes_initialized_ = true;
+  ConfigureCpuDebugCallbacks();
+  snes_initialized_ = snes_.running();
 
   const double frame_rate =
       snes_.memory().pal_timing() ? kPalFrameRate : kNtscFrameRate;
@@ -286,19 +295,19 @@ absl::Status Emulator::ReloadRuntimeRom(const std::vector<uint8_t>& rom_data) {
   wanted_samples_ =
       static_cast<int>(std::lround(kNativeSampleRate / frame_rate));
 
-  count_frequency = SDL_GetPerformanceFrequency();
-  last_count = SDL_GetPerformanceCounter();
-  time_adder = 0.0;
+  ResetFrameTiming();
   frame_count_ = 0;
   fps_timer_ = 0.0;
   current_fps_ = 0.0;
   metric_history_head_ = 0;
   metric_history_count_ = 0;
+  was_running_before_resize_ = false;
+  spc_only_audio_mode_ = false;
 
   breakpoint_manager_.ClearAll();
   disassembly_viewer_.Clear();
 
-  running_ = true;
+  running_ = snes_initialized_;
   return absl::OkStatus();
 }
 
@@ -315,12 +324,13 @@ void Emulator::RunFrameOnly() {
 
   // Ensure audio stream resampling is configured (32040 Hz -> 48000 Hz)
   // Without this, samples are fed at wrong rate causing 1.5x speedup
-  if (audio_backend_ && audio_stream_config_dirty_) {
-    if (use_sdl_audio_stream_ && audio_backend_->SupportsAudioStream()) {
-      audio_backend_->SetAudioStreamResampling(true, kNativeSampleRate, 2);
+  auto* backend = audio_backend();
+  if (backend && audio_stream_config_dirty_) {
+    if (use_sdl_audio_stream_ && backend->SupportsAudioStream()) {
+      backend->SetAudioStreamResampling(true, kNativeSampleRate, 2);
       audio_stream_active_ = true;
     } else {
-      audio_backend_->SetAudioStreamResampling(false, kNativeSampleRate, 2);
+      backend->SetAudioStreamResampling(false, kNativeSampleRate, 2);
       audio_stream_active_ = false;
     }
     audio_stream_config_dirty_ = false;
@@ -330,7 +340,8 @@ void Emulator::RunFrameOnly() {
   uint64_t current_count = SDL_GetPerformanceCounter();
   uint64_t delta = current_count - last_count;
   last_count = current_count;
-  double seconds = delta / (double)count_frequency;
+  double seconds =
+      count_frequency > 0 ? delta / static_cast<double>(count_frequency) : 0.0;
 
   time_adder += seconds;
 
@@ -344,34 +355,31 @@ void Emulator::RunFrameOnly() {
   int frames_processed = 0;
   constexpr int kMaxFramesPerUpdate = 2;
 
-  // Local buffer for audio samples (533 stereo samples per frame)
-  static int16_t native_audio_buffer[2048];
+  // Per-call stack buffer for audio samples (stereo up to ~641 PAL frames)
+  std::array<int16_t, 2048> native_audio_buffer{};
 
   while (time_adder >= wanted_frames_ &&
          frames_processed < kMaxFramesPerUpdate) {
     time_adder -= wanted_frames_;
     frames_processed++;
 
-    // Mark frame boundary for DSP sample reading
-    // snes_.apu().dsp().NewFrame(); // Removed in favor of readOffset tracking
-
     // Run SNES frame (generates audio samples)
     snes_.RunFrame();
 
     // Queue audio samples (always resampled to backend rate)
-    if (audio_backend_) {
-      auto status = audio_backend_->GetStatus();
+    if (backend && wanted_samples_ > 0 &&
+        wanted_samples_ * 2 <= static_cast<int>(native_audio_buffer.size())) {
+      auto status = backend->GetStatus();
       const uint32_t max_buffer = static_cast<uint32_t>(wanted_samples_ * 6);
 
       if (status.queued_frames < max_buffer) {
-        snes_.SetSamples(native_audio_buffer, wanted_samples_);
-        // Try native rate resampling first (if audio stream is enabled)
-        // Falls back to direct queueing if not available
-        if (!audio_backend_->QueueSamplesNative(
-                native_audio_buffer, wanted_samples_, 2, kNativeSampleRate)) {
+        snes_.SetSamples(native_audio_buffer.data(), wanted_samples_);
+        if (!backend->QueueSamplesNative(native_audio_buffer.data(),
+                                         wanted_samples_, 2,
+                                         kNativeSampleRate)) {
           static int log_counter = 0;
           if (++log_counter % 60 == 0) {
-            int backend_rate = audio_backend_->GetConfig().sample_rate;
+            int backend_rate = backend->GetConfig().sample_rate;
             LOG_WARN("Emulator",
                      "Resampling failed (Native=%d, Backend=%d) - Dropping "
                      "audio to prevent speedup/pitch shift",
@@ -431,21 +439,32 @@ void Emulator::RunAudioFrame() {
     if (use_sdl_audio_stream_ && backend->SupportsAudioStream()) {
       backend->SetAudioStreamResampling(true, kNativeSampleRate, 2);
       audio_stream_active_ = true;
+    } else {
+      backend->SetAudioStreamResampling(false, kNativeSampleRate, 2);
+      audio_stream_active_ = false;
     }
     audio_stream_config_dirty_ = false;
   }
 
-  // Run exactly one SNES audio frame
-  // Note: NewFrame() is called inside Snes::RunCycle() at vblank start
-  snes_.RunAudioFrame();
+  // Run exactly one SNES audio frame.
+  // In Direct SPC / Preview mode, advance only APU+DSP so reset 65816 code
+  // cannot clobber $2140-$2143 or ARAM.
+  if (spc_only_audio_mode_) {
+    snes_.RunSpcAudioFrame();
+  } else {
+    snes_.RunAudioFrame();
+  }
 
   // Queue audio samples to backend
-  if (backend) {
-    static int16_t audio_buffer[2048];  // 533 stereo samples max
-    snes_.SetSamples(audio_buffer, wanted_samples_);
+  if (backend && wanted_samples_ > 0) {
+    std::array<int16_t, 2048> audio_buffer{};  // Up to ~641 stereo PAL frames
+    if (wanted_samples_ * 2 > static_cast<int>(audio_buffer.size())) {
+      return;
+    }
+    snes_.SetSamples(audio_buffer.data(), wanted_samples_);
 
-    bool queued = backend->QueueSamplesNative(audio_buffer, wanted_samples_, 2,
-                                              kNativeSampleRate);
+    bool queued = backend->QueueSamplesNative(
+        audio_buffer.data(), wanted_samples_, 2, kNativeSampleRate);
 
     // Diagnostic: Log first few calls and then periodically
     static int frame_log_count = 0;
@@ -456,14 +475,14 @@ void Emulator::RunAudioFrame() {
     }
     frame_log_count++;
 
-    if (!queued && backend->SupportsAudioStream()) {
+    if (!queued && use_sdl_audio_stream_ && backend->SupportsAudioStream()) {
       // Try to re-enable resampling and retry once
       LOG_INFO("Emulator",
                "RunAudioFrame: First queue failed, re-enabling resampling");
       backend->SetAudioStreamResampling(true, kNativeSampleRate, 2);
       audio_stream_active_ = true;
-      queued = backend->QueueSamplesNative(audio_buffer, wanted_samples_, 2,
-                                           kNativeSampleRate);
+      queued = backend->QueueSamplesNative(audio_buffer.data(), wanted_samples_,
+                                           2, kNativeSampleRate);
       LOG_INFO("Emulator", "RunAudioFrame: Retry queued=%s",
                queued ? "YES" : "NO");
     }
@@ -492,7 +511,7 @@ void Emulator::Run(Rom* rom) {
   }
 
   // Initialize audio backend if not already done (lazy initialization)
-  if (!audio_backend_) {
+  if (!audio_backend()) {
 #ifdef __EMSCRIPTEN__
     audio_backend_ = audio::AudioBackendFactory::Create(
         audio::AudioBackendFactory::BackendType::WASM);
@@ -535,7 +554,7 @@ void Emulator::Run(Rom* rom) {
 
   // Initialize SNES and create PPU texture on first run
   // This happens lazily when user opens the emulator window
-  if (!snes_initialized_ && rom->is_loaded()) {
+  if (!snes_initialized_ && rom && rom->is_loaded()) {
     if (!EnsurePpuTexture(renderer_, ppu_texture_)) {
       printf("Failed to create PPU texture: %s\n", SDL_GetError());
       return;
@@ -546,10 +565,11 @@ void Emulator::Run(Rom* rom) {
     if (rom_data_.empty()) {
       rom_data_ = rom->vector();
     }
+    if (rom_data_.empty()) {
+      return;
+    }
     snes_.Init(rom_data_);
-
-    // Note: DisassemblyViewer recording is always enabled via callback
-    // No explicit setup needed - callback is set in Initialize()
+    ConfigureCpuDebugCallbacks();
 
     // Note: PPU pixel format set to 1 (XBGR) in Init() which matches ARGB8888
     // texture
@@ -562,7 +582,7 @@ void Emulator::Run(Rom* rom) {
     // The audio backend handles resampling from 32kHz -> 48kHz
     wanted_samples_ =
         static_cast<int>(std::lround(kNativeSampleRate / frame_rate));
-    snes_initialized_ = true;
+    snes_initialized_ = snes_.running();
 
     count_frequency = SDL_GetPerformanceFrequency();
     last_count = SDL_GetPerformanceCounter();
@@ -575,7 +595,7 @@ void Emulator::Run(Rom* rom) {
 
     // Start emulator in running state by default
     // User can press Space to pause if needed
-    running_ = true;
+    running_ = snes_initialized_;
   }
   // ReloadRuntimeRom can initialize the SNES before the viewer's first frame;
   // the texture must still be created here, on the render thread.
@@ -585,17 +605,14 @@ void Emulator::Run(Rom* rom) {
 
   // Auto-pause emulator during window resize to prevent crashes
   // MODERN APPROACH: Only pause on actual window resize, not focus loss
-  static bool was_running_before_resize = false;
-
-  // Check if window is being resized (set in HandleEvents)
   if (yaze::core::g_window_is_resizing && running_) {
-    was_running_before_resize = true;
+    was_running_before_resize_ = true;
     running_ = false;
   } else if (!yaze::core::g_window_is_resizing && !running_ &&
-             was_running_before_resize) {
+             was_running_before_resize_) {
     // Auto-resume after resize completes
     running_ = true;
-    was_running_before_resize = false;
+    was_running_before_resize_ = false;
   }
 
   // REMOVED: Aggressive focus-based pausing
@@ -675,30 +692,30 @@ void Emulator::Run(Rom* rom) {
         // Queue audio for every emulated frame (not just the rendered one) to
         // avoid starving the SDL queue when we process multiple frames while
         // behind.
-        if (audio_backend_) {
+        if (auto* active_backend = audio_backend()) {
           int16_t temp_audio_buffer[2048];
           int16_t* frame_buffer =
               audio_buffer_ ? audio_buffer_ : temp_audio_buffer;
 
           if (audio_stream_config_dirty_) {
             if (use_sdl_audio_stream_ &&
-                audio_backend_->SupportsAudioStream()) {
+                active_backend->SupportsAudioStream()) {
               LOG_INFO(
                   "Emulator",
                   "Enabling audio stream resampling (32040Hz -> Device Rate)");
-              audio_backend_->SetAudioStreamResampling(true, kNativeSampleRate,
+              active_backend->SetAudioStreamResampling(true, kNativeSampleRate,
                                                        2);
               audio_stream_active_ = true;
             } else {
               LOG_INFO("Emulator", "Disabling audio stream resampling");
-              audio_backend_->SetAudioStreamResampling(false, kNativeSampleRate,
+              active_backend->SetAudioStreamResampling(false, kNativeSampleRate,
                                                        2);
               audio_stream_active_ = false;
             }
             audio_stream_config_dirty_ = false;
           }
 
-          auto audio_status = audio_backend_->GetStatus();
+          auto audio_status = active_backend->GetStatus();
           queued_frames = audio_status.queued_frames;
 
           const uint32_t samples_per_frame = wanted_samples_;
@@ -743,15 +760,15 @@ void Emulator::Run(Rom* rom) {
               effective_rate -= 60;  // subtle slow down
             }
 
-            bool queue_ok = audio_backend_->QueueSamplesNative(
+            bool queue_ok = active_backend->QueueSamplesNative(
                 frame_buffer, wanted_samples_, 2, effective_rate);
 
-            if (!queue_ok && audio_backend_->SupportsAudioStream()) {
+            if (!queue_ok && active_backend->SupportsAudioStream()) {
               // Try to re-enable resampling and retry once
-              audio_backend_->SetAudioStreamResampling(true, kNativeSampleRate,
+              active_backend->SetAudioStreamResampling(true, kNativeSampleRate,
                                                        2);
               audio_stream_active_ = true;
-              queue_ok = audio_backend_->QueueSamplesNative(
+              queue_ok = active_backend->QueueSamplesNative(
                   frame_buffer, wanted_samples_, 2, effective_rate);
             }
 
@@ -1083,11 +1100,13 @@ void Emulator::RenderModernCpuDebugger() {
     const auto& theme = theme_manager.GetCurrentTheme();
 
     // Debugger controls toolbar
-    if (ImGui::Button(ICON_MD_PLAY_ARROW)) {
+    const float icon_btn_size = ImGui::GetFrameHeight();
+    if (gui::CenteredIconButton(ICON_MD_PLAY_ARROW "##CpuPlay",
+                                icon_btn_size)) {
       running_ = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_PAUSE)) {
+    if (gui::CenteredIconButton(ICON_MD_PAUSE "##CpuPause", icon_btn_size)) {
       running_ = false;
     }
     ImGui::SameLine();
@@ -1096,7 +1115,7 @@ void Emulator::RenderModernCpuDebugger() {
         snes_.cpu().RunOpcode();
     }
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_REFRESH)) {
+    if (gui::CenteredIconButton(ICON_MD_REFRESH "##CpuReset", icon_btn_size)) {
       snes_.Reset(true);
     }
 
@@ -1133,8 +1152,9 @@ void Emulator::RenderModernCpuDebugger() {
         ImGui::SameLine();
         ImGui::TextDisabled("(hits: %d)", bp.hit_count);
         ImGui::SameLine();
-        if (ImGui::SmallButton(
-                absl::StrFormat(ICON_MD_DELETE "##%d", bp.id).c_str())) {
+        if (gui::CenteredIconButton(
+                absl::StrFormat(ICON_MD_DELETE "##%d", bp.id).c_str(),
+                ImGui::GetFrameHeight())) {
           breakpoint_manager_.RemoveBreakpoint(bp.id);
         }
       }

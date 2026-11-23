@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -125,7 +126,14 @@ class SDL2AudioBackend : public IAudioBackend {
   std::string GetBackendName() const override { return "SDL2"; }
 
  private:
- uint32_t device_id_ = 0;
+  void ShutdownLocked();
+  void ClearLocked();
+  bool QueueSamplesInt16Locked(const int16_t* samples, int num_samples);
+  void SetAudioStreamResamplingLocked(bool enable, int native_rate,
+                                      int channels);
+
+  mutable std::mutex mutex_;
+  uint32_t device_id_ = 0;
   AudioConfig config_;
   bool initialized_ = false;
   float volume_ = 1.0f;
@@ -187,6 +195,7 @@ class NullAudioBackend : public IAudioBackend {
   void ResetCounters();
 
  private:
+  mutable std::mutex mutex_;
   AudioConfig config_;
   bool initialized_ = false;
   bool playing_ = false;

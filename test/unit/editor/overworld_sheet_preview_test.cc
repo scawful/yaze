@@ -5,6 +5,7 @@
 #include "absl/types/span.h"
 #include "app/gfx/resource/arena.h"
 #include "gtest/gtest.h"
+#include "zelda3/overworld/overworld_map.h"
 
 namespace yaze::editor {
 namespace {
@@ -92,6 +93,64 @@ TEST(OverworldSheetPreviewTest, CacheReusesBitmapUntilSheetOrPaletteChanges) {
   EXPECT_EQ(cache.Sync(next_key, absl::Span<const uint8_t>(), next_palette),
             nullptr);
   gfx::Arena::Get().ClearTextureQueue();
+}
+
+TEST(OverworldSheetPreviewTest,
+     RemapsTile8AreaGraphicsToSlotPalettesAndPreservesZero) {
+  constexpr size_t kSlotBytes = 128 * 32;
+  std::vector<uint8_t> current_graphics(16 * kSlotBytes, 0);
+
+  for (int s = 0; s < 8; ++s) {
+    const size_t base = static_cast<size_t>(s) * kSlotBytes;
+    const bool high_half = zelda3::OverworldMap::SlotUsesHighPaletteHalf(s);
+    current_graphics[base + 0] = 0;
+    current_graphics[base + 1] = high_half ? 0x88 : 0x00;
+    current_graphics[base + 2] = high_half ? static_cast<uint8_t>(0x88 + 3) : 3;
+    current_graphics[base + 3] = 5;
+    current_graphics[base + 4] = 11;  // 4BPP high-half preview pixel.
+  }
+  current_graphics[8 * kSlotBytes + 1] = 2;   // Global sprite -> row 9
+  current_graphics[12 * kSlotBytes + 1] = 4;  // Area sprite pal 1 -> row 13
+  current_graphics[14 * kSlotBytes + 1] = 6;  // Area sprite pal 2 -> row 14
+
+  const auto remapped = BuildRemappedTile8AreaGraphics(current_graphics);
+  ASSERT_EQ(remapped.size(), current_graphics.size());
+
+  for (int s = 0; s < 8; ++s) {
+    const size_t base = static_cast<size_t>(s) * kSlotBytes;
+    const int row = OverworldSlotPreviewRow(s);
+    const int half = zelda3::OverworldMap::SlotUsesHighPaletteHalf(s) ? 8 : 0;
+    EXPECT_EQ(remapped[base + 0], 0);
+    EXPECT_EQ(remapped[base + 1], 0);
+    EXPECT_EQ(remapped[base + 2], static_cast<uint8_t>(row * 16 + half + 3));
+    EXPECT_EQ(remapped[base + 3], static_cast<uint8_t>(row * 16 + half + 5));
+    EXPECT_EQ(remapped[base + 4], static_cast<uint8_t>(row * 16 + 11));
+  }
+  EXPECT_EQ(remapped[8 * kSlotBytes + 1], static_cast<uint8_t>(9 * 16 + 2));
+  EXPECT_EQ(remapped[12 * kSlotBytes + 1], static_cast<uint8_t>(13 * 16 + 4));
+  EXPECT_EQ(remapped[14 * kSlotBytes + 1], static_cast<uint8_t>(14 * 16 + 6));
+  EXPECT_TRUE(BuildRemappedTile8AreaGraphics({}).empty());
+}
+
+TEST(OverworldSheetPreviewTest,
+     AreaGraphicsHashChangesWithPixelsPaletteAndRevisions) {
+  std::vector<uint8_t> pixels(128 * 32, 1);
+  auto palette = RampPalette(256);
+
+  const uint64_t baseline = HashOverworldTile8AreaGraphics(
+      pixels, palette, /*sheet_revisions_hash=*/7);
+
+  auto edited_pixels = pixels;
+  edited_pixels[17] = 5;
+  EXPECT_NE(HashOverworldTile8AreaGraphics(edited_pixels, palette, 7),
+            baseline);
+
+  auto edited_palette = palette;
+  edited_palette[3 * 16 + 9] = gfx::SnesColor(31, 0, 15);
+  EXPECT_NE(HashOverworldTile8AreaGraphics(pixels, edited_palette, 7),
+            baseline);
+
+  EXPECT_NE(HashOverworldTile8AreaGraphics(pixels, palette, 8), baseline);
 }
 
 }  // namespace

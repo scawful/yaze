@@ -24,6 +24,7 @@
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/graphics_sheet_labels.h"
 #include "core/project.h"
@@ -209,6 +210,14 @@ void SheetBrowserPanel::DrawSourceContextBanner() {
                             : "");
   }
   gui::AutoRegisterLastItem("text", "Browser active source badge");
+  ImGui::SameLine();
+  if (gui::ToggleButton("Hover Details##SheetBrowserHoverDetails",
+                        show_hover_details_)) {
+    show_hover_details_ = !show_hover_details_;
+  }
+  HOVER_HINT(
+      "Show magnified preview & inspector tooltips on hover (or hold Alt to "
+      "peek)");
 }
 
 void SheetBrowserPanel::DrawActiveCustomDetails() {
@@ -515,7 +524,7 @@ bool SheetBrowserPanel::DrawCustomPageQuickPicker(const std::string& asset_id,
     DrawCustomPageThumbnail(draw, preview, thumb_min, thumb_max);
     draw->AddRect(thumb_min, thumb_max, muted_col, 0.0f, 1.0f);
 
-    if (hovered) {
+    if (hovered && ShouldShowHoverDetails()) {
       ImGui::BeginTooltip();
       ImGui::Text("#%zu (%s) — %s", i + 1, page.hex.c_str(),
                   page.label.c_str());
@@ -860,7 +869,7 @@ void SheetBrowserPanel::DrawCustomAssetGallery(
                        muted_col, meta);
 
     // Rich magnified hover tooltip.
-    if (hovered) {
+    if (hovered && ShouldShowHoverDetails()) {
       ImGui::BeginTooltip();
       ImGui::TextUnformatted(asset.label.c_str());
       ImGui::TextDisabled(
@@ -946,7 +955,8 @@ void SheetBrowserPanel::DrawCustomAssetPageGallery(
     }
     {
       gui::DisabledScope prev_dis(!has_prev);
-      if (ImGui::SmallButton(ICON_MD_CHEVRON_LEFT "##PrevCustomAsset") &&
+      if (gui::CenteredIconButton(ICON_MD_CHEVRON_LEFT "##PrevCustomAsset",
+                                  ImGui::GetFrameHeight()) &&
           has_prev) {
         selected_custom_asset_id_ =
             manifest.assets[filtered_indices[filtered_pos - 1]].id;
@@ -960,7 +970,8 @@ void SheetBrowserPanel::DrawCustomAssetPageGallery(
     ImGui::SameLine();
     {
       gui::DisabledScope next_dis(!has_next);
-      if (ImGui::SmallButton(ICON_MD_CHEVRON_RIGHT "##NextCustomAsset") &&
+      if (gui::CenteredIconButton(ICON_MD_CHEVRON_RIGHT "##NextCustomAsset",
+                                  ImGui::GetFrameHeight()) &&
           has_next) {
         selected_custom_asset_id_ =
             manifest.assets[filtered_indices[filtered_pos + 1]].id;
@@ -1104,7 +1115,7 @@ void SheetBrowserPanel::DrawCustomAssetPageGallery(
       draw->AddRectFilled(swatch_min, swatch_max, IM_COL32(34, 37, 44, 200));
     }
 
-    if (hovered) {
+    if (hovered && ShouldShowHoverDetails()) {
       ImGui::BeginTooltip();
       ImGui::Text("#%zu (%s) — %s", page_idx + 1, page.hex.c_str(),
                   page.label.c_str());
@@ -2239,9 +2250,14 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap) {
   sel_bg_guard.reset();
 
   // Tooltip with sheet info
-  if (ImGui::IsItemHovered()) {
+  if (ImGui::IsItemHovered() && ShouldShowHoverDetails()) {
     DrawHoverInspector(sheet_id, bitmap);
   }
+}
+
+bool SheetBrowserPanel::ShouldShowHoverDetails() const {
+  return gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_details_,
+                                                         ImGui::GetIO().KeyAlt);
 }
 
 }  // namespace editor

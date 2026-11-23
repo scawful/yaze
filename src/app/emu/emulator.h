@@ -75,9 +75,10 @@ class Emulator {
 
   // Audio backend access
   audio::IAudioBackend* audio_backend() {
-    return external_audio_backend_ ? external_audio_backend_ : audio_backend_.get();
+    return external_audio_backend_ ? external_audio_backend_
+                                   : audio_backend_.get();
   }
-  void ResumeAudio(); // For WASM/WebAudio context resumption
+  void ResumeAudio();  // For WASM/WebAudio context resumption
 
   // Set an external audio backend (for sharing between emulator instances)
   // When set, this backend is used instead of the internal one
@@ -110,6 +111,10 @@ class Emulator {
   // Audio focus mode - use RunAudioFrame() for lower overhead audio playback
   bool is_audio_focus_mode() const { return audio_focus_mode_; }
   void set_audio_focus_mode(bool focus) { audio_focus_mode_ = focus; }
+  bool is_spc_only_audio_mode() const { return spc_only_audio_mode_; }
+  void set_spc_only_audio_mode(bool spc_only) {
+    spc_only_audio_mode_ = spc_only;
+  }
 
   // Audio settings
   void set_interpolation_type(int type);
@@ -151,13 +156,14 @@ class Emulator {
     uint8_t cpu_pb;
   };
   EmulatorMetrics GetMetrics() {
-    return {.fps = current_fps_,
-            .cycles = snes_.mutable_cycles(),
-            .audio_frames_queued =
-                audio_backend_ ? audio_backend_->GetStatus().queued_frames : 0,
-            .is_running = running_,
-            .cpu_pc = snes_.cpu().PC,
-            .cpu_pb = snes_.cpu().PB};
+    auto* backend = audio_backend();
+    return {
+        .fps = current_fps_,
+        .cycles = snes_.mutable_cycles(),
+        .audio_frames_queued = backend ? backend->GetStatus().queued_frames : 0,
+        .is_running = running_,
+        .cpu_pc = snes_.cpu().PC,
+        .cpu_pb = snes_.cpu().PB};
   }
 
   // Performance history (for ImPlot)
@@ -171,6 +177,7 @@ class Emulator {
   std::vector<float> RomBankFreeBytes() const;
 
  private:
+  void ConfigureCpuDebugCallbacks();
   void RenderNavBar();
   void RenderEmulatorInterface();
 
@@ -199,10 +206,12 @@ class Emulator {
   bool loading_ = false;
   bool running_ = false;
   bool turbo_mode_ = false;
-  bool audio_focus_mode_ = false;  // Skip PPU rendering for audio playback
+  bool audio_focus_mode_ = false;     // Skip PPU rendering for audio playback
+  bool spc_only_audio_mode_ = false;  // Advance APU/DSP only in RunAudioFrame
+  bool was_running_before_resize_ = false;
 
-  float wanted_frames_;
-  int wanted_samples_;
+  float wanted_frames_ = 1.0f / 60.0988f;
+  int wanted_samples_ = 533;
 
   uint8_t manual_pb_ = 0;
   uint16_t manual_pc_ = 0;
@@ -220,6 +229,7 @@ class Emulator {
   // Recent history for plotting (public for helper functions)
  public:
   static constexpr int kMetricHistorySize = 240;
+
  private:
   std::array<float, kMetricHistorySize> frame_time_history_{};
   std::array<float, kMetricHistorySize> fps_history_{};
@@ -239,7 +249,8 @@ class Emulator {
 
   // Audio backend abstraction
   std::unique_ptr<audio::IAudioBackend> audio_backend_;
-  audio::IAudioBackend* external_audio_backend_ = nullptr;  // Shared backend (not owned)
+  audio::IAudioBackend* external_audio_backend_ =
+      nullptr;  // Shared backend (not owned)
 
   Snes snes_;
   bool initialized_ = false;
@@ -247,8 +258,10 @@ class Emulator {
   bool debugging_ = false;
   gfx::IRenderer* renderer_ = nullptr;
   void* ppu_texture_ = nullptr;
-  bool use_sdl_audio_stream_ = true;  // Enable resampling by default (32kHz -> 48kHz)
-  bool audio_stream_config_dirty_ = true;  // Start dirty to ensure setup on first use
+  bool use_sdl_audio_stream_ =
+      true;  // Enable resampling by default (32kHz -> 48kHz)
+  bool audio_stream_config_dirty_ =
+      true;  // Start dirty to ensure setup on first use
   bool audio_stream_active_ = false;
   bool audio_stream_env_checked_ = false;
 

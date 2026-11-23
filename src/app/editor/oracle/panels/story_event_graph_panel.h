@@ -14,17 +14,21 @@
 #include <vector>
 #include "util/i18n/tr.h"
 
-#include "app/editor/core/content_registry.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/hack/workflow/hack_workflow_backend.h"
+#include "app/editor/oracle/oracle_progression_sync.h"
+#include "app/editor/oracle/oracle_workflow_navigation.h"
+#include "app/editor/oracle/oracle_workflow_ui.h"
 #include "app/editor/oracle/story_event_graph_navigation.h"
+#include "app/editor/registry/content_registry.h"
 #include "app/editor/system/editor_panel.h"
-#include "app/emu/mesen/mesen_client_registry.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/empty_state.h"
 #include "core/hack_manifest.h"
 #include "core/oracle_progression_loader.h"
 #include "core/project.h"
@@ -50,10 +54,7 @@ namespace yaze::editor {
 class StoryEventGraphPanel : public WindowContent {
  public:
   StoryEventGraphPanel() { EnsureJumpSubscription(); }
-  ~StoryEventGraphPanel() override {
-    DetachJumpListener();
-    DetachLiveListener();
-  }
+  ~StoryEventGraphPanel() override { DetachJumpListener(); }
 
   /**
    * @brief Subscribe explicitly to an EventBus (useful in unit tests).
@@ -132,6 +133,7 @@ class StoryEventGraphPanel : public WindowContent {
   float scroll_y() const { return scroll_y_; }
   float zoom() const { return zoom_; }
   void set_zoom(float zoom) { zoom_ = zoom; }
+  bool show_hover_details() const { return show_hover_details_; }
   void SetHideNonMatchingForTest(bool hide, std::string query = "") {
     hide_non_matching_ = hide;
     filter_query_ = std::move(query);
@@ -177,7 +179,9 @@ class StoryEventGraphPanel : public WindowContent {
     }
 
     if (!IsEnabled()) {
-      ImGui::TextDisabled("%s", GetDisabledTooltip().c_str());
+      gui::DrawEmptyState({ICON_MD_ACCOUNT_TREE, "Story Graph Unavailable",
+                           GetDisabledTooltip().c_str(), nullptr, nullptr,
+                           true});
       return;
     }
 
@@ -192,32 +196,37 @@ class StoryEventGraphPanel : public WindowContent {
     }
 
     if (!manifest_ || !manifest_->HasProjectRegistry()) {
-      ImGui::TextDisabled(tr("No hack project loaded"));
-      ImGui::TextDisabled(
-          tr("Open a project with a hack manifest to view story events."));
+      gui::DrawEmptyState(
+          {ICON_MD_ACCOUNT_TREE, "No Hack Project Loaded",
+           "Open a project with a hack manifest to view story events.", nullptr,
+           nullptr, true});
       return;
     }
 
-    RefreshLiveClientBinding();
-    EnsureLiveSubscription();
-    ProcessPendingLiveRefresh();
-
     const auto* graph = GetStoryGraph();
     if (graph == nullptr || !graph->loaded()) {
-      ImGui::TextDisabled(tr("No story events data available"));
+      gui::DrawEmptyState({ICON_MD_ACCOUNT_TREE, "No Story Event Graph Data",
+                           "Story event data is not present in the loaded "
+                           "hack manifest.",
+                           nullptr, nullptr, true});
       return;
     }
     if (!pending_focus_event_id_.empty()) {
       ApplyPendingEventFocus(*graph);
     }
 
+    DrawWorkflowPanelStrip("oracle.story_event_graph");
+    DrawHoverDetailsToggle(&show_hover_details_, "##StoryGraphHover");
+    ImGui::Separator();
+
     // Controls row
-    if (ImGui::Button(tr("Reset View"))) {
+    if (ImGui::SmallButton(tr("Reset View"))) {
       scroll_x_ = 0;
       scroll_y_ = 0;
       zoom_ = 1.0f;
     }
     ImGui::SameLine();
+    ImGui::SetNextItemWidth(110.0f);
     ImGui::SliderFloat(tr("Zoom"), &zoom_, 0.3f, 2.0f, "%.1f");
     ImGui::SameLine();
     ImGui::Text(tr("Nodes: %zu  Edges: %zu"), graph->nodes().size(),
@@ -228,35 +237,18 @@ class StoryEventGraphPanel : public WindowContent {
             ? GetProgressionBackend()->GetProgressionState(*manifest_)
             : manifest_->oracle_progression_state();
     if (prog_opt.has_value()) {
-      ImGui::TextDisabled(tr("Crystals: %d  State: %s"),
-                          prog_opt->GetCrystalCount(),
-                          prog_opt->GetGameStateName().c_str());
+      const std::string summary =
+          absl::StrFormat("%d crystals | %s", prog_opt->GetCrystalCount(),
+                          prog_opt->GetGameStateName());
+      gui::StatusBadge(summary.c_str(), gui::ButtonType::Info);
     } else {
-      ImGui::TextDisabled(tr("No SRAM loaded"));
+      gui::StatusBadge("No SRAM loaded", gui::ButtonType::Default);
     }
 
-    ImGui::SameLine();
-    if (ImGui::SmallButton(tr("Import .srm..."))) {
-      ImportOracleSramFromFileDialog();
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton(tr("Clear SRAM"))) {
-      ClearOracleSramState();
-    }
-    ImGui::SameLine();
-    DrawLiveSyncControls();
-    if (!loaded_srm_path_.empty()) {
-      const std::filesystem::path p(loaded_srm_path_);
-      ImGui::SameLine();
-      ImGui::TextDisabled(tr("SRM: %s"), p.filename().string().c_str());
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", loaded_srm_path_.c_str());
-      }
-    }
-
-    if (!last_srm_error_.empty()) {
-      ImGui::TextColored(gui::GetErrorColor(), tr("SRM error: %s"),
-                         last_srm_error_.c_str());
+    if (DrawProgressionSyncBar(sync_controller_, manifest_,
+                               GetProgressionBackend(), nullptr,
+                               show_hover_details_, "story_graph")) {
+      filter_dirty_ = true;
     }
 
     ImGui::Separator();
@@ -370,6 +362,7 @@ class StoryEventGraphPanel : public WindowContent {
 
     // Draw nodes
     ImVec2 mouse_pos = ImGui::GetIO().MousePos;
+    const core::StoryEventNode* hovered_node = nullptr;
 
     for (const auto& node : graph->nodes()) {
       if (hide_non_matching_ && !IsNodeVisible(node.id)) {
@@ -414,16 +407,36 @@ class StoryEventGraphPanel : public WindowContent {
                            title_text_color, display_name.c_str());
       }
 
-      // Click detection
-      if (is_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        if (mouse_pos.x >= node_min.x && mouse_pos.x <= node_max.x &&
-            mouse_pos.y >= node_min.y && mouse_pos.y <= node_max.y) {
+      const bool pointer_in_node = is_hovered && mouse_pos.x >= node_min.x &&
+                                   mouse_pos.x <= node_max.x &&
+                                   mouse_pos.y >= node_min.y &&
+                                   mouse_pos.y <= node_max.y;
+      if (pointer_in_node) {
+        hovered_node = &node;
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
           selected_node_ = (selected_node_ == node.id) ? "" : node.id;
         }
       }
     }
 
     draw_list->PopClipRect();
+
+    if (hovered_node != nullptr &&
+        ShouldShowHoverDetails(show_hover_details_)) {
+      ImGui::BeginTooltip();
+      ImGui::Text("%s (%s)", hovered_node->name.c_str(),
+                  hovered_node->id.c_str());
+      ImGui::TextDisabled(
+          "Locations: %zu | Flags: %zu | Texts: %zu | Scripts: %zu",
+          hovered_node->locations.size(), hovered_node->flags.size(),
+          hovered_node->text_ids.size(), hovered_node->scripts.size());
+      if (!hovered_node->notes.empty()) {
+        ImGui::PushTextWrapPos(320.0f);
+        ImGui::TextUnformatted(hovered_node->notes.c_str());
+        ImGui::PopTextWrapPos();
+      }
+      ImGui::EndTooltip();
+    }
 
     // Detail sidebar
     if (!selected_node_.empty() && sidebar_width > 0) {
@@ -466,13 +479,33 @@ class StoryEventGraphPanel : public WindowContent {
 
     ImGui::TextWrapped("%s", node->name.c_str());
     ImGui::TextDisabled("%s", node->id.c_str());
+    ImGui::SameLine();
+    switch (node->status) {
+      case core::StoryNodeStatus::kCompleted:
+        gui::StatusBadge("Completed", gui::ButtonType::Success);
+        break;
+      case core::StoryNodeStatus::kAvailable:
+        gui::StatusBadge("Available", gui::ButtonType::Warning);
+        break;
+      case core::StoryNodeStatus::kBlocked:
+        gui::StatusBadge("Blocked", gui::ButtonType::Error);
+        break;
+      case core::StoryNodeStatus::kLocked:
+      default:
+        gui::StatusBadge("Locked", gui::ButtonType::Default);
+        break;
+    }
     if (ImGui::SmallButton(ICON_MD_ADD_COMMENT " + Draft message")) {
       PublishDraftMessageForNode(*node);
     }
-    if (ImGui::IsItemHovered()) {
+    if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
       ImGui::SetTooltip(
           "%s", tr("Open the New Message form pre-filled with this story "
                    "event's name, locations, and flags."));
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_COLLECTIONS_BOOKMARK " Catalog")) {
+      (void)DispatchProjectWorkflowTargetJump("catalog:" + node->name);
     }
     ImGui::Separator();
 
@@ -492,9 +525,10 @@ class StoryEventGraphPanel : public WindowContent {
       ImGui::Text(tr("Locations:"));
       for (size_t i = 0; i < node->locations.size(); ++i) {
         const auto& loc = node->locations[i];
-        const auto room_id = ParseIntLoose(loc.room_id);
-        const auto overworld_id = ParseIntLoose(loc.overworld_id);
-        const auto special_world_id = ParseIntLoose(loc.special_world_id);
+        const auto room_id = ParseWorkflowIntLoose(loc.room_id);
+        const auto overworld_id = ParseWorkflowIntLoose(loc.overworld_id);
+        const auto special_world_id =
+            ParseWorkflowIntLoose(loc.special_world_id);
         const auto jump_map_id =
             ResolveStoryLocationMapJumpTarget(overworld_id, special_world_id);
         gui::IdScope loc_scope(static_cast<int>(i));
@@ -518,7 +552,8 @@ class StoryEventGraphPanel : public WindowContent {
             gui::DisabledScope disabled;
             ImGui::SmallButton(tr("Map"));
           }
-          if (ImGui::IsItemHovered()) {
+          if (ImGui::IsItemHovered() &&
+              ShouldShowHoverDetails(show_hover_details_)) {
             ImGui::SetTooltip(
                 tr("Map target is outside the supported overworld range."));
           }
@@ -546,12 +581,13 @@ class StoryEventGraphPanel : public WindowContent {
         ImGui::BulletText("%s", tid.c_str());
         ImGui::SameLine();
         if (ImGui::SmallButton(tr("Open"))) {
-          if (auto msg_id = ParseIntLoose(tid)) {
+          if (auto msg_id = ParseWorkflowIntLoose(tid)) {
             PublishJumpToMessage(*msg_id);
           }
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Copy"))) {
+        if (gui::CenteredIconButton(ICON_MD_CONTENT_COPY "##CopyTextId",
+                                    ImGui::GetFrameHeight())) {
           ImGui::SetClipboardText(tid.c_str());
         }
       }
@@ -569,7 +605,8 @@ class StoryEventGraphPanel : public WindowContent {
           PublishJumpToAssemblySymbol(script);
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Copy"))) {
+        if (gui::CenteredIconButton(ICON_MD_CONTENT_COPY "##CopyScript",
+                                    ImGui::GetFrameHeight())) {
           ImGui::SetClipboardText(script.c_str());
         }
       }
@@ -578,28 +615,31 @@ class StoryEventGraphPanel : public WindowContent {
     if (!node->notes.empty()) {
       ImGui::Spacing();
       ImGui::TextWrapped(tr("Notes: %s"), node->notes.c_str());
+      size_t pos = 0;
+      int link_idx = 0;
+      while (pos < node->notes.size()) {
+        const size_t next = node->notes.find_first_of(" \t\r\n,;", pos);
+        std::string tok = next == std::string::npos
+                              ? node->notes.substr(pos)
+                              : node->notes.substr(pos, next - pos);
+        while (!tok.empty() &&
+               (tok.back() == '.' || tok.back() == ')' || tok.back() == ']')) {
+          tok.pop_back();
+        }
+        if (ResolveWorkflowTarget(tok).kind != WorkflowTargetKind::kUnknown) {
+          gui::IdScope note_link_scope(link_idx++);
+          if (ImGui::SmallButton((std::string("Open ") + tok).c_str())) {
+            (void)DispatchProjectWorkflowTargetJump(tok);
+          }
+        }
+        if (next == std::string::npos) {
+          break;
+        }
+        pos = next + 1;
+      }
     }
 
     ImGui::EndChild();
-  }
-
-  static std::optional<int> ParseIntLoose(const std::string& input) {
-    // Trim whitespace.
-    size_t start = input.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos)
-      return std::nullopt;
-    size_t end = input.find_last_not_of(" \t\r\n");
-    std::string trimmed = input.substr(start, end - start + 1);
-
-    try {
-      size_t idx = 0;
-      int value = std::stoi(trimmed, &idx, /*base=*/0);
-      if (idx != trimmed.size())
-        return std::nullopt;
-      return value;
-    } catch (...) {
-      return std::nullopt;
-    }
   }
 
   void PublishJumpToRoom(int room_id) const {
@@ -678,7 +718,8 @@ class StoryEventGraphPanel : public WindowContent {
       filter_dirty_ = true;
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton(tr("Clear"))) {
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearStoryGraphFilter",
+                                ImGui::GetFrameHeight())) {
       if (!filter_query_.empty()) {
         filter_query_.clear();
         filter_dirty_ = true;
@@ -778,201 +819,6 @@ class StoryEventGraphPanel : public WindowContent {
     }
   }
 
-  void ImportOracleSramFromFileDialog() {
-    if (!manifest_)
-      return;
-
-    util::FileDialogOptions options;
-    options.filters = {
-        {"SRAM (.srm)", "srm"},
-        {"All Files", "*"},
-    };
-
-    std::string file_path =
-        util::FileDialogWrapper::ShowOpenFileDialog(options);
-    if (file_path.empty()) {
-      return;
-    }
-
-    auto state_or =
-        GetProgressionBackend()
-            ? GetProgressionBackend()->LoadProgressionStateFromFile(file_path)
-            : core::LoadOracleProgressionFromSrmFile(file_path);
-    if (!state_or.ok()) {
-      last_srm_error_ = std::string(state_or.status().message());
-      return;
-    }
-
-    if (auto* backend = GetProgressionBackend()) {
-      backend->SetProgressionState(*manifest_, *state_or);
-    } else {
-      manifest_->SetOracleProgressionState(*state_or);
-    }
-    loaded_srm_path_ = file_path;
-    last_srm_error_.clear();
-
-    // Status coloring changed; refresh filter cache visibility.
-    filter_dirty_ = true;
-  }
-
-  void ClearOracleSramState() {
-    if (!manifest_)
-      return;
-    if (auto* backend = GetProgressionBackend()) {
-      backend->ClearProgressionState(*manifest_);
-    } else {
-      manifest_->ClearOracleProgressionState();
-    }
-    loaded_srm_path_.clear();
-    last_srm_error_.clear();
-    filter_dirty_ = true;
-  }
-
-  void DrawLiveSyncControls() {
-    const bool connected = live_client_ && live_client_->IsConnected();
-    if (ImGui::SmallButton(tr("Sync Mesen"))) {
-      live_refresh_pending_.store(false);
-      RefreshStateFromLiveSram();
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(tr("Read Oracle SRAM directly from connected Mesen2"));
-    }
-
-    ImGui::SameLine();
-    ImGui::Checkbox(tr("Live"), &live_sync_enabled_);
-    if (live_sync_enabled_) {
-      ImGui::SameLine();
-      ImGui::SetNextItemWidth(70.0f);
-      ImGui::SliderFloat("##StoryGraphLiveInterval",
-                         &live_refresh_interval_seconds_, 0.05f, 0.5f, "%.2fs");
-    }
-
-    ImGui::SameLine();
-    if (connected) {
-      ImGui::TextDisabled(tr("Mesen: connected"));
-    } else {
-      ImGui::TextDisabled(tr("Mesen: disconnected"));
-    }
-
-    if (!live_sync_error_.empty()) {
-      ImGui::SameLine();
-      ImGui::TextColored(gui::GetWarningColor(), tr("Live sync error"));
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", live_sync_error_.c_str());
-      }
-    }
-  }
-
-  void RefreshLiveClientBinding() {
-    auto client = emu::mesen::MesenClientRegistry::GetClient();
-    if (client == live_client_) {
-      return;
-    }
-
-    DetachLiveListener();
-    live_client_ = std::move(client);
-    live_subscription_active_ = false;
-    live_sync_error_.clear();
-
-    if (live_client_ && live_client_->IsConnected()) {
-      live_refresh_pending_.store(true);
-    }
-  }
-
-  void EnsureLiveSubscription() {
-    if (!live_sync_enabled_) {
-      return;
-    }
-    if (!live_client_ || !live_client_->IsConnected()) {
-      live_subscription_active_ = false;
-      return;
-    }
-
-    if (live_listener_id_ == 0) {
-      live_listener_id_ = live_client_->AddEventListener(
-          [this](const emu::mesen::MesenEvent& event) {
-            if (event.type == "frame_complete" ||
-                event.type == "breakpoint_hit" || event.type == "all") {
-              live_refresh_pending_.store(true);
-            }
-          });
-    }
-
-    if (live_subscription_active_) {
-      return;
-    }
-
-    const double now = ImGui::GetTime();
-    if ((now - last_subscribe_attempt_time_) < 1.0) {
-      return;
-    }
-    last_subscribe_attempt_time_ = now;
-
-    auto status = live_client_->Subscribe({"frame_complete", "breakpoint_hit"});
-    if (!status.ok()) {
-      live_sync_error_ = std::string(status.message());
-      return;
-    }
-
-    live_subscription_active_ = true;
-    live_sync_error_.clear();
-    live_refresh_pending_.store(true);
-  }
-
-  void ProcessPendingLiveRefresh() {
-    if (!live_sync_enabled_) {
-      return;
-    }
-    if (!live_refresh_pending_.load()) {
-      return;
-    }
-    const double now = ImGui::GetTime();
-    if ((now - last_live_refresh_time_) < live_refresh_interval_seconds_) {
-      return;
-    }
-    if (RefreshStateFromLiveSram()) {
-      last_live_refresh_time_ = now;
-    }
-    live_refresh_pending_.store(false);
-  }
-
-  bool RefreshStateFromLiveSram() {
-    if (!manifest_) {
-      return false;
-    }
-    if (!live_client_ || !live_client_->IsConnected()) {
-      live_sync_error_ = "Mesen client is not connected";
-      return false;
-    }
-
-    auto* backend = GetProgressionBackend();
-    if (backend == nullptr) {
-      live_sync_error_ = "No hack workflow backend is available";
-      return false;
-    }
-
-    auto state_or = backend->ReadProgressionStateFromLiveSram(*live_client_);
-    if (!state_or.ok()) {
-      live_sync_error_ = std::string(state_or.status().message());
-      return false;
-    }
-
-    backend->SetProgressionState(*manifest_, *state_or);
-    loaded_srm_path_ = "Mesen2 Live";
-    last_srm_error_.clear();
-    live_sync_error_.clear();
-    filter_dirty_ = true;
-    return true;
-  }
-
-  void DetachLiveListener() {
-    if (live_client_ && live_listener_id_ != 0) {
-      live_client_->RemoveEventListener(live_listener_id_);
-    }
-    live_listener_id_ = 0;
-    live_subscription_active_ = false;
-  }
-
   workflow::HackWorkflowBackend* GetWorkflowBackend() const {
     return ContentRegistry::Context::hack_workflow_backend();
   }
@@ -1012,6 +858,7 @@ class StoryEventGraphPanel : public WindowContent {
   bool show_available_ = true;
   bool show_locked_ = true;
   bool show_blocked_ = true;
+  bool show_hover_details_ = false;
 
   // Filter cache (recomputed only when query/toggles change)
   bool filter_dirty_ = true;
@@ -1021,19 +868,7 @@ class StoryEventGraphPanel : public WindowContent {
   std::unordered_map<std::string, bool> node_query_match_by_id_;
   std::unordered_map<std::string, bool> node_visible_by_id_;
 
-  // SRAM import state (purely UI; the actual progression state lives in HackManifest).
-  std::string loaded_srm_path_;
-  std::string last_srm_error_;
-
-  std::shared_ptr<emu::mesen::MesenSocketClient> live_client_;
-  emu::mesen::EventListenerId live_listener_id_ = 0;
-  bool live_sync_enabled_ = true;
-  bool live_subscription_active_ = false;
-  std::atomic<bool> live_refresh_pending_{false};
-  float live_refresh_interval_seconds_ = 0.10f;
-  double last_live_refresh_time_ = 0.0;
-  double last_subscribe_attempt_time_ = 0.0;
-  std::string live_sync_error_;
+  OracleProgressionSyncController sync_controller_;
 
   uint64_t last_progress_fp_ = 0;
 };
