@@ -167,10 +167,10 @@ class GraphicsEditorState {
   ImVec2 pan_offset = {0, 0};        // Canvas pan offset
 
   // --- Overlay State (for enhanced UX) ---
-  bool show_cursor_crosshair = true;    // Crosshair at cursor position
-  bool show_brush_preview = true;       // Preview circle for brush/eraser
-  bool show_transparency_grid = true;   // Checkerboard for transparent pixels
-  bool show_pixel_info_tooltip = true;  // Tooltip with pixel info on hover
+  bool show_cursor_crosshair = true;     // Crosshair at cursor position
+  bool show_brush_preview = true;        // Preview circle for brush/eraser
+  bool show_transparency_grid = true;    // Checkerboard for transparent pixels
+  bool show_pixel_info_tooltip = false;  // Tooltip with pixel info on hover
 
   // No entry means the sheet's loaded colors. This editor state belongs to one
   // session; choices survive sheet/session navigation, not a ROM replacement.
@@ -286,6 +286,7 @@ class GraphicsEditorState {
     active_scratch_asset_id.reset();
     requested_scratch_tab.reset();
     current_sheet_id = sheet_id;
+    requested_sheet_tab = sheet_id;
     open_sheets.insert(sheet_id);
     if (on_sheet_selected) {
       on_sheet_selected(sheet_id);

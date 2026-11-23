@@ -130,6 +130,9 @@ class OverworldCanvasRenderer {
   // The map the Annotate tool draws on, or -1 before the first frame.
   int annotation_map() const { return annotation_map_; }
 
+  void SetShowTileHoverTooltips(bool show);
+  bool show_tile_hover_tooltips() const { return show_tile_hover_tooltips_; }
+
  private:
   // Annotation layer (overworld_canvas_annotations.cc). Annotations are kept
   // in the project's annotations.json and never touch map data.
@@ -228,9 +231,6 @@ class OverworldCanvasRenderer {
   /// (0 fills the panel) and shows the selected tile's collision type.
   void DrawAreaGraphicsSheet(gfx::Bitmap& sheet, float grid_height);
 
-  void SetShowTileHoverTooltips(bool show);
-  bool show_tile_hover_tooltips() const { return show_tile_hover_tooltips_; }
-
   // =========================================================================
   // Data
   // =========================================================================
@@ -263,7 +263,8 @@ class OverworldCanvasRenderer {
   int tile16_scope_area_ = 0;
   bool tile16_hide_unused_ = false;
   bool highlight_tile16_uses_ = false;
-  bool show_tile_hover_tooltips_ = true;
+  bool show_tile_hover_tooltips_ = false;
+  std::unordered_map<int, uint64_t> area_graphics_hashes_;
   bool tile16_order_dirty_ = true;
   bool tile16_grid_hovered_ = false;
   Tile16SelectorRange tile16_range_;

@@ -105,9 +105,12 @@ class GfxGroupEditor {
   }
 
   const GfxGroupWorkspaceState& workspace_state() const { return Ws(); }
+  const gfx::SnesPalette* current_palette() const { return current_palette_; }
+  bool show_hover_details() const { return show_hover_details_; }
+  void set_show_hover_details(bool show) { show_hover_details_ = show; }
+  void UpdateCurrentPalette();
 
  private:
-  void UpdateCurrentPalette();
   enum class GroupKind { kMain, kRoomset };
   absl::Status EditGraphicsSheet(GroupKind kind, int group, int slot,
                                  int sheet);
@@ -169,6 +172,7 @@ class GfxGroupEditor {
   const Rom* usage_rom_ = nullptr;
   gfx::SnesPalette* current_palette_ = nullptr;
   std::string host_surface_hint_;
+  bool show_hover_details_ = false;
 };
 
 }  // namespace editor

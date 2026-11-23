@@ -118,6 +118,8 @@ class LinkSpritePanel : public WindowContent {
   int selected_form_index() const { return selected_form_index_; }
   bool sheets_loaded() const { return sheets_loaded_; }
   const absl::Status& last_load_status() const { return load_status_; }
+  bool show_hover_details() const { return show_hover_details_; }
+  void set_show_hover_details(bool show) { show_hover_details_ = show; }
 
  private:
   /**
@@ -207,9 +209,12 @@ class LinkSpritePanel : public WindowContent {
   // UI state
   int selected_sheet_ = 0;
   PaletteType selected_palette_ = PaletteType::kGreenMail;
+  bool ShouldShowHoverDetails() const;
+
   bool has_unsaved_changes_ = false;
   std::string action_status_;
   bool action_status_is_error_ = false;
+  bool show_hover_details_ = false;
 
   // Preview canvas
   gui::Canvas preview_canvas_;

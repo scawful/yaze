@@ -5,13 +5,23 @@
 
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/sheet_role_palette_table.h"
+#include "zelda3/game_data.h"
+#include "zelda3/gfx_sheet_storage.h"
 #include "zelda3/overworld/overworld_map.h"
 
 namespace yaze::editor {
 namespace {
 
 constexpr int kSheetWidth = 128;
+constexpr size_t kSlotBytes = 0x1000;  // 128 x 32 pixels per sheet slot.
 constexpr size_t kMaxCachedPreviews = 128;
+
+uint64_t MixHash(uint64_t hash, uint64_t value) {
+  constexpr uint64_t kFnvPrime = 1099511628211ull;
+  hash ^= value;
+  hash *= kFnvPrime;
+  return hash;
+}
 
 uint64_t CacheId(const OverworldSheetPreviewKey& key) {
   return (static_cast<uint64_t>(key.sheet_id) << 32) ^ key.palette_hash;
@@ -57,6 +67,89 @@ OverworldSheetPreviewKey MakeOverworldSheetPreviewKey(
     const gfx::SnesPalette& slot_palette) {
   return OverworldSheetPreviewKey{sheet_id, revision,
                                   HashOverworldPreviewPalette(slot_palette)};
+}
+
+std::vector<uint8_t> BuildRemappedTile8AreaGraphics(
+    absl::Span<const uint8_t> current_graphics) {
+  if (current_graphics.empty()) {
+    return {};
+  }
+  std::vector<uint8_t> remapped(current_graphics.size(), 0);
+  const size_t slot_count =
+      (current_graphics.size() + kSlotBytes - 1) / kSlotBytes;
+  for (size_t s = 0; s < slot_count; ++s) {
+    const int slot = static_cast<int>(s);
+    int row = 0;
+    int half = 0;
+    if (slot < 8) {
+      row = OverworldSlotPreviewRow(slot);
+      half = zelda3::OverworldMap::SlotUsesHighPaletteHalf(slot) ? 8 : 0;
+    } else if (slot <= 11) {
+      // Global sprite sheets (0x73, 0x74, 0x79, 0x7A) map to CGRAM row 9.
+      row = 9;
+    } else if (slot <= 13) {
+      // Area sprite palette 1 (row 13).
+      row = 13;
+    } else {
+      // Area sprite palette 2 (row 14).
+      row = 14;
+    }
+    const size_t start = s * kSlotBytes;
+    const size_t end = std::min(current_graphics.size(), start + kSlotBytes);
+    for (size_t i = start; i < end; ++i) {
+      const uint8_t raw = current_graphics[i];
+      if ((raw & 0x80) != 0) {
+        // OverworldMap::ProcessGraphicsBuffer adds 0x88 to high-half slots.
+        const uint8_t px = raw & 0x07;
+        remapped[i] = px == 0 ? 0 : static_cast<uint8_t>(row * 16 + half + px);
+      } else if (raw == 0) {
+        remapped[i] = 0;
+      } else if (raw < 8) {
+        remapped[i] = static_cast<uint8_t>(row * 16 + half + raw);
+      } else if (raw < 16) {
+        // 4BPP DMA preview pixels 8..15 already target the row's high half.
+        remapped[i] = static_cast<uint8_t>(row * 16 + raw);
+      } else {
+        const uint8_t px = raw & 0x07;
+        remapped[i] = px == 0 ? 0 : static_cast<uint8_t>(row * 16 + half + px);
+      }
+    }
+  }
+  return remapped;
+}
+
+uint64_t HashOverworldTile8AreaGraphics(absl::Span<const uint8_t> pixels,
+                                        const gfx::SnesPalette& palette,
+                                        uint64_t sheet_revisions_hash) {
+  uint64_t hash = 14695981039346656037ull;
+  hash = MixHash(hash, HashOverworldPreviewPalette(palette));
+  hash = MixHash(hash, sheet_revisions_hash);
+  hash = MixHash(hash, static_cast<uint64_t>(pixels.size()));
+  for (uint8_t px : pixels) {
+    hash = MixHash(hash, px);
+  }
+  return hash;
+}
+
+uint64_t ComputeOverworldMapSheetRevisionsHash(
+    const zelda3::OverworldMap& map, const zelda3::GameData* game_data) {
+  uint64_t hash = 14695981039346656037ull;
+  const auto window_world = zelda3::WindowWorldForOverworldMap(map.index());
+  for (int slot = 0; slot < 16; ++slot) {
+    const uint16_t sheet = map.static_graphics(slot);
+    hash = MixHash(hash, sheet);
+    if (game_data != nullptr) {
+      hash =
+          MixHash(hash, game_data->GraphicsSheetRevision(sheet, window_world));
+    }
+  }
+  const uint16_t anim_sheet = map.animated_sheet();
+  hash = MixHash(hash, anim_sheet);
+  if (game_data != nullptr && anim_sheet != 0) {
+    hash = MixHash(hash,
+                   game_data->GraphicsSheetRevision(anim_sheet, window_world));
+  }
+  return hash;
 }
 
 gfx::Bitmap* OverworldSheetPreviewCache::Sync(

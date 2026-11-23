@@ -12,6 +12,7 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "zelda3/overworld/overworld_item.h"
 
@@ -229,12 +230,13 @@ void OverworldItemListPanel::Draw(bool* p_open) {
       ImGui::TableNextRow();
 
       ImGui::TableNextColumn();
-      if (ImGui::SmallButton(
+      if (gui::CenteredIconButton(
               absl::StrFormat("%s##select_item_%zu",
                               is_selected ? ICON_MD_RADIO_BUTTON_CHECKED
                                           : ICON_MD_RADIO_BUTTON_UNCHECKED,
                               index)
-                  .c_str())) {
+                  .c_str(),
+              ImGui::GetFrameHeight())) {
         ow_editor->SelectItemByIdentity(item);
         selected_item = ow_editor->GetSelectedItem();
       }

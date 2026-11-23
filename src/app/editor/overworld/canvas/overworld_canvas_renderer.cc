@@ -32,6 +32,7 @@
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
 #include "app/editor/overworld/ui/tiles/area_graphics_controls.h"
+#include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
 #include "app/editor/overworld/ui/ui_constants.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
@@ -49,6 +50,7 @@
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "cli/handlers/game/overworld_inspect.h"
 #include "core/lyra_terrain_document.h"
@@ -149,7 +151,7 @@ gui::TileSelectorWidget::Config AreaGraphicsSelectorConfig() {
   config.total_tiles =
       kColumns * static_cast<int>(kOverworldMapSize) / kTile8Size;
   config.draw_offset = ImVec2(kTile16SelectorDrawOffsetX, 0.0f);
-  config.show_hover_tooltip = true;
+  config.show_hover_tooltip = false;
   return config;
 }
 
@@ -2548,25 +2550,54 @@ absl::Status OverworldCanvasRenderer::DrawAreaGraphics() {
         editor_->overworld_, editor_->game_state_));
   }
   if (!project_graphics && editor_->overworld_.is_loaded()) {
-    // Always ensure current map graphics are loaded
-    if (!editor_->current_graphics_set_.contains(graphics_map)) {
-      auto status = editor_->overworld_.EnsureMapBuilt(graphics_map);
-      if (!status.ok()) {
-        return status;
-      }
-      const auto* map = editor_->overworld_.overworld_map(graphics_map);
-      if (!map) {
-        return absl::FailedPreconditionError(
-            "Current overworld map not loaded");
-      }
+    // Always ensure current map graphics are loaded and up to date with any
+    // sheet or palette edits.
+    auto status = editor_->overworld_.EnsureMapBuilt(graphics_map);
+    if (!status.ok()) {
+      return status;
+    }
+    auto* map = editor_->overworld_.mutable_overworld_map(graphics_map);
+    if (!map) {
+      return absl::FailedPreconditionError("Current overworld map not loaded");
+    }
+    if (map->SourceSheetsChanged()) {
+      map->LoadAreaGraphics();
+      RETURN_IF_ERROR(map->BuildTileset());
+    }
+    const uint64_t sheet_rev_hash =
+        ComputeOverworldMapSheetRevisionsHash(*map, editor_->game_data_);
+    const uint64_t current_hash = HashOverworldTile8AreaGraphics(
+        map->current_graphics(), map->current_palette(), sheet_rev_hash);
+    const auto cached_it = area_graphics_hashes_.find(graphics_map);
+    const bool needs_rebuild =
+        !editor_->current_graphics_set_.contains(graphics_map) ||
+        cached_it == area_graphics_hashes_.end() ||
+        cached_it->second != current_hash;
+    if (needs_rebuild) {
       editor_->palette_ = map->current_palette();
-      auto bmp = std::make_unique<gfx::Bitmap>();
-      bmp->Create(0x80, kOverworldMapSize, 0x08, map->current_graphics());
-      bmp->SetPalette(editor_->palette_);
-      editor_->current_graphics_set_[graphics_map] = std::move(bmp);
+      const auto remapped =
+          BuildRemappedTile8AreaGraphics(map->current_graphics());
+      const int height = std::max(1, static_cast<int>(remapped.size() / 0x80));
+      auto& bmp_slot = editor_->current_graphics_set_[graphics_map];
+      const bool needs_create =
+          !bmp_slot || !bmp_slot->is_active() || bmp_slot->width() != 0x80 ||
+          bmp_slot->height() != height || bmp_slot->depth() != 0x08;
+      if (needs_create) {
+        bmp_slot = std::make_unique<gfx::Bitmap>();
+        bmp_slot->Create(0x80, height, 0x08, remapped);
+      } else {
+        bmp_slot->set_data(remapped);
+      }
+      bmp_slot->SetPalette(editor_->palette_);
+      bmp_slot->set_modified(true);
       gfx::Arena::Get().QueueTextureCommand(
-          gfx::Arena::TextureCommandType::CREATE,
-          editor_->current_graphics_set_[graphics_map].get());
+          bmp_slot->texture() ? gfx::Arena::TextureCommandType::UPDATE
+                              : gfx::Arena::TextureCommandType::CREATE,
+          bmp_slot.get());
+      if (editor_->renderer_) {
+        gfx::Arena::Get().ProcessTextureQueue(editor_->renderer_);
+      }
+      area_graphics_hashes_[graphics_map] = current_hash;
     }
   }
 
@@ -2694,7 +2725,9 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
   ImGui::Text("Tile8 $%03X (%s)", selected,
               Tile8CollisionLabel(selected, area_tile8_types_).c_str());
   ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_BRUSH "##AreaGfxUseBrush")) {
+  const float icon_btn_size = ImGui::GetFrameHeight();
+  if (gui::CenteredIconButton(ICON_MD_BRUSH "##AreaGfxUseBrush",
+                              icon_btn_size)) {
     editor_->status_.Update(editor_->tile16_editor_.SelectTile8(selected));
   }
   if (ImGui::IsItemHovered()) {
@@ -2703,7 +2736,8 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
   ImGui::SameLine();
   {
     gui::DisabledScope edit_disabled(!tile8_source.available);
-    if (ImGui::SmallButton(ICON_MD_EDIT "##AreaGfxEditSheet")) {
+    if (gui::CenteredIconButton(ICON_MD_EDIT "##AreaGfxEditSheet",
+                                icon_btn_size)) {
       editor_->status_.Update(editor_->OpenTile8InGraphicsEditor(selected));
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
