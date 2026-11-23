@@ -3357,48 +3357,54 @@ void EditorManager::RefreshWorkflowActionsIfChanged() {
 
 absl::Status EditorManager::ExecuteAgentShowcaseAction(
     const AgentReviewActionChip& chip) {
+  nlohmann::json req = {{"command", chip.command}};
   if (chip.command == "proposal.load") {
     if (chip.proposal_path.empty()) {
       return absl::InvalidArgumentError(
           "Proposal action missing proposal_path");
     }
-    const std::string resolved =
+    std::error_code ec;
+    const auto path = std::filesystem::absolute(
         current_project_.project_opened()
             ? current_project_.GetAbsolutePath(chip.proposal_path)
-            : chip.proposal_path;
-    std::ifstream in(resolved, std::ios::binary);
-    if (!in) {
-      return absl::NotFoundError("Could not read proposal: " + resolved);
+            : chip.proposal_path,
+        ec);
+    if (ec) {
+      return absl::InvalidArgumentError("Cannot resolve proposal path");
     }
-    std::string bytes((std::istreambuf_iterator<char>(in)),
-                      std::istreambuf_iterator<char>());
-    const auto parsed = nlohmann::json::parse(bytes, nullptr, false);
-    if (parsed.is_object() &&
-        parsed.value("schema", std::string()) == "yaze.actor_proposal.v1") {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+      return absl::NotFoundError("Could not read proposal: " + path.string());
+    }
+    const std::string bytes((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+    const auto packet = nlohmann::json::parse(bytes, nullptr, false);
+    if (!packet.is_object()) {
+      return absl::InvalidArgumentError("Proposal must be a JSON object");
+    }
+    const auto schema = packet.find("schema");
+    if (schema != packet.end() && *schema == core::kActorProposalSchema) {
       return ReviewCharacterPacket(bytes);
     }
-    if (parsed.is_object() &&
-        parsed.value("schema", std::string()) == "yaze.overworld_proposal.v1") {
-      if (agent_ui_) {
-        agent_ui_->OpenLiveProposals(chip.map_id.value_or(-1));
+    req["path"] = path.string();
+    if (schema != packet.end() &&
+        (*schema == kLiveProposalSchema || *schema == kLiveProposalSchemaV2)) {
+      if (!current_project_.project_opened() || !GetCurrentRom() ||
+          !GetCurrentRom()->is_loaded()) {
+        return absl::FailedPreconditionError("Open the proposal's ROM project");
       }
-      return absl::OkStatus();
+      // Bind this click to the packet bytes and the same active project used
+      // to resolve its path. The offer loads attachments and selects the packet.
+      req["command"] = "proposal.offer";
+      req["proposal_sha256"] = core::ComputeSourceArtifactSha256(bytes);
+      req["expected"] =
+          nlohmann::json::parse(ExecuteEditorControl(R"({"command":"status"})"))
+              .at("state");
+    } else if (!packet.contains("format") ||
+               packet.at("format") != kProposalOverlayFormat) {
+      return absl::InvalidArgumentError("Unsupported proposal format");
     }
-    if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
-      return absl::FailedPreconditionError("No ROM loaded");
-    }
-    RETURN_IF_ERROR(EnsureEditorAssetsLoaded(EditorType::kDungeon));
-    auto* editor_set = GetCurrentEditorSet();
-    auto* dungeon = editor_set ? editor_set->GetDungeonEditor() : nullptr;
-    if (!dungeon) {
-      return absl::UnavailableError("Dungeon editor is unavailable");
-    }
-    SwitchToEditor(EditorType::kDungeon, true);
-    return dungeon->LoadProposalForReview(resolved);
-  }
-
-  nlohmann::json req = {{"command", chip.command}};
-  if (chip.command == "dungeon.select") {
+  } else if (chip.command == "dungeon.select") {
     if (!chip.room_id.has_value()) {
       return absl::InvalidArgumentError("dungeon.select requires room_id");
     }
@@ -3907,11 +3913,12 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                 std::any_of(views.begin(), views.end(), [](const auto& view) {
                   return view.kind == "room" && view.visible && view.detached;
                 });
-            if (!room_is_detached)
-              SwitchToEditor(EditorType::kDungeon, true);
             const auto status = dungeon->LoadProposalForReview(path);
-            if (!status.ok())
+            if (!status.ok()) {
               fail(422, std::string(status.message()));
+            } else if (!room_is_detached) {
+              SwitchToEditor(EditorType::kDungeon, true);
+            }
           }
         } else {
           fail(503, "Dungeon editor is unavailable");
