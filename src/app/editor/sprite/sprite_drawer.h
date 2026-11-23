@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_SPRITE_SPRITE_DRAWER_H
 #define YAZE_APP_EDITOR_SPRITE_SPRITE_DRAWER_H
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -28,15 +29,21 @@ class SpriteDrawer {
  public:
   /**
    * @brief Construct a SpriteDrawer with graphics buffer
-   * @param sprite_gfx_buffer Pointer to 8BPP graphics data (0x10000 bytes)
+   * @param sprite_gfx_buffer Pointer to 8BPP graphics data
+   * @param buffer_size Byte size of sprite_gfx_buffer (defaults to 0x10000)
    */
-  explicit SpriteDrawer(const uint8_t* sprite_gfx_buffer = nullptr);
+  explicit SpriteDrawer(const uint8_t* sprite_gfx_buffer = nullptr,
+                        size_t buffer_size = 0x10000);
 
   /**
    * @brief Set the graphics buffer for tile lookup
    * @param buffer Pointer to 8BPP graphics data
+   * @param buffer_size Byte size of buffer (defaults to 0x10000)
    */
-  void SetGraphicsBuffer(const uint8_t* buffer) { sprite_gfx_ = buffer; }
+  void SetGraphicsBuffer(const uint8_t* buffer, size_t buffer_size = 0x10000) {
+    sprite_gfx_ = buffer;
+    buffer_size_ = buffer ? buffer_size : 0;
+  }
 
   /**
    * @brief Set the palette group for color mapping
@@ -63,8 +70,8 @@ class SpriteDrawer {
    * @param origin_x X origin offset
    * @param origin_y Y origin offset
    */
-  void DrawFrame(gfx::Bitmap& bitmap, const zsprite::Frame& frame,
-                 int origin_x, int origin_y);
+  void DrawFrame(gfx::Bitmap& bitmap, const zsprite::Frame& frame, int origin_x,
+                 int origin_y);
 
   /**
    * @brief Clear the bitmap with transparent color
@@ -119,14 +126,15 @@ class SpriteDrawer {
   uint8_t GetTilePixel(uint16_t tile_id, int px, int py) const;
 
   const uint8_t* sprite_gfx_ = nullptr;
+  size_t buffer_size_ = 0;
   const gfx::PaletteGroup* sprite_palettes_ = nullptr;
 
   // Graphics buffer layout constants
   static constexpr int kTilesPerRow = 16;
   static constexpr int kTileSize = 8;
-  static constexpr int kRowStride = 128;   // 16 tiles * 8 pixels
-  static constexpr int kTileRowSize = 1024; // 8 scanlines * 128 bytes
-  static constexpr int kMaxTileId = 1023;  // 64 rows * 16 columns - 1
+  static constexpr int kRowStride = 128;     // 16 tiles * 8 pixels
+  static constexpr int kTileRowSize = 1024;  // 8 scanlines * 128 bytes
+  static constexpr int kMaxTileId = 1023;    // 64 rows * 16 columns - 1
 };
 
 }  // namespace editor

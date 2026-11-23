@@ -7,8 +7,9 @@
 namespace yaze {
 namespace editor {
 
-SpriteDrawer::SpriteDrawer(const uint8_t* sprite_gfx_buffer)
-    : sprite_gfx_(sprite_gfx_buffer) {}
+SpriteDrawer::SpriteDrawer(const uint8_t* sprite_gfx_buffer, size_t buffer_size)
+    : sprite_gfx_(sprite_gfx_buffer),
+      buffer_size_(sprite_gfx_buffer ? buffer_size : 0) {}
 
 void SpriteDrawer::ClearBitmap(gfx::Bitmap& bitmap) {
   if (!bitmap.is_active())
@@ -54,7 +55,7 @@ void SpriteDrawer::DrawFrame(gfx::Bitmap& bitmap, const zsprite::Frame& frame,
 }
 
 uint8_t SpriteDrawer::GetTilePixel(uint16_t tile_id, int px, int py) const {
-  if (!sprite_gfx_)
+  if (!sprite_gfx_ || buffer_size_ == 0)
     return 0;
   if (tile_id > kMaxTileId)
     return 0;
@@ -72,8 +73,7 @@ uint8_t SpriteDrawer::GetTilePixel(uint16_t tile_id, int px, int py) const {
 
   int src_index = base_y + (py * kRowStride) + base_x + px;
 
-  // Bounds check against typical buffer size (0x10000)
-  if (src_index >= 0x10000)
+  if (src_index < 0 || static_cast<size_t>(src_index) >= buffer_size_)
     return 0;
 
   return sprite_gfx_[src_index];
@@ -97,7 +97,7 @@ void SpriteDrawer::DrawTile8x8(gfx::Bitmap& bitmap, uint16_t tile_id, int x,
     for (int px = 0; px < kTileSize; px++) {
       int src_px = flip_x ? (kTileSize - 1 - px) : px;
 
-      uint8_t pixel = GetTilePixel(tile_id, src_px, src_py);
+      const uint8_t pixel = GetTilePixel(tile_id, src_px, src_py) & 0x0F;
 
       // Pixel 0 is transparent
       if (pixel != 0) {
@@ -109,8 +109,7 @@ void SpriteDrawer::DrawTile8x8(gfx::Bitmap& bitmap, uint16_t tile_id, int x,
           int dest_index = dest_y * bitmap.width() + dest_x;
           if (dest_index >= 0 &&
               dest_index < static_cast<int>(bitmap.mutable_data().size())) {
-            // Map pixel to palette: pixel value + palette offset
-            // Pixel 1 -> palette_offset, pixel 2 -> palette_offset+1, etc.
+            // Map pixel to palette: 4-bit color index + palette offset.
             bitmap.mutable_data()[dest_index] = pixel + palette_offset;
           }
         }

@@ -27,9 +27,32 @@ ActorReview& SpriteEditor::actor_review() {
   return *actor_review_;
 }
 void SpriteEditor::set_rom(Rom* rom) {
-  if (rom_ != rom)
+  if (rom_ != rom) {
     actor_review_.reset();
+    sheets_loaded_ = rom && rom->is_loaded() && game_data() != nullptr;
+    gfx_buffer_loaded_ = false;
+    vanilla_sync_.valid = false;
+    custom_sync_.valid = false;
+    vanilla_preview_needs_update_ = true;
+    preview_needs_update_ = true;
+    room_palette_cache_.reset();
+    usage_areas_.reset();
+    usage_rooms_.reset();
+    usage_rom_ = nullptr;
+    tile_check_key_.clear();
+    tile_issues_.clear();
+  }
   rom_ = rom;
+}
+void SpriteEditor::SetGameData(zelda3::GameData* game_data) {
+  Editor::SetGameData(game_data);
+  sheets_loaded_ = rom_ && rom_->is_loaded() && game_data != nullptr;
+  gfx_buffer_loaded_ = false;
+  vanilla_sync_.valid = false;
+  custom_sync_.valid = false;
+  vanilla_preview_needs_update_ = true;
+  preview_needs_update_ = true;
+  room_palette_cache_.reset();
 }
 namespace {
 using core::ActorProposal;
@@ -132,8 +155,10 @@ absl::StatusOr<ActorProposal> CurrentPlacement(const ActorReviewEntry& e,
 
 const core::CustomGfxAsset* FindArt(const core::CustomGfxManifest& m,
                                     const core::ActorFrame& f) {
+  if (f.page < 0)
+    return nullptr;
   for (const auto& asset : m.assets)
-    if (asset.id == f.asset && f.page < asset.pages.size())
+    if (asset.id == f.asset && static_cast<size_t>(f.page) < asset.pages.size())
       return &asset;
   return nullptr;
 }
@@ -199,12 +224,17 @@ std::optional<core::ActorFrame> DefaultFrame(const ActorProposal& p,
         f.tiles[index] = tile % 64;
       }
   }
-  int sheet =
-      scene.overworld
-          ? scene.overworld->overworld()
-                .overworld_map(p.target)
-                ->static_graphics(8 + slot)
-          : scene.dungeon->rooms().GetIfLoaded(p.target)->blocks()[8 + slot];
+  if (slot < 0 || slot >= 8)
+    return {};
+  const auto* map = scene.overworld
+                        ? scene.overworld->overworld().overworld_map(p.target)
+                        : nullptr;
+  const auto* room =
+      scene.dungeon ? scene.dungeon->rooms().GetIfLoaded(p.target) : nullptr;
+  if ((scene.overworld && !map) || (scene.dungeon && !room))
+    return {};
+  int sheet = scene.overworld ? map->static_graphics(8 + slot)
+                              : room->blocks()[8 + slot];
   f.native = core::ActorFrame::Native{slot, sheet, first.palette};
   return f;
 }
@@ -213,6 +243,8 @@ absl::StatusOr<GraphicsScratchAsset> ReadNativeArt(const ActorProposal& p,
                                                    EditorManager& manager) {
   ASSIGN_OR_RETURN(auto scene, ReadScene(p, manager));
   const auto n = *p.frame->native;
+  if (n.slot < 0 || n.slot >= 8 || n.palette < 0 || n.palette >= 8)
+    return absl::InvalidArgumentError("Native frame slot/palette out of range");
   auto* data = manager.GetCurrentGameData();
   if (!data)
     return absl::FailedPreconditionError("Load this character's graphics");
@@ -224,7 +256,7 @@ absl::StatusOr<GraphicsScratchAsset> ReadNativeArt(const ActorProposal& p,
   auto world = zelda3::GfxSheetWindowWorld::kDungeon;
   if (scene.overworld) {
     const auto* map = scene.overworld->overworld().overworld_map(p.target);
-    if (map->static_graphics(8 + n.slot) != n.sheet)
+    if (!map || map->static_graphics(8 + n.slot) != n.sheet)
       return absl::FailedPreconditionError(
           "Map sprite sheet assignment changed");
     const auto& colors = map->current_palette();
@@ -236,7 +268,7 @@ absl::StatusOr<GraphicsScratchAsset> ReadNativeArt(const ActorProposal& p,
         OverworldCanvasLayout::WorldForMap(p.target));
   } else {
     const auto* room = scene.dungeon->rooms().GetIfLoaded(p.target);
-    if (room->blocks()[8 + n.slot] != n.sheet)
+    if (!room || room->blocks()[8 + n.slot] != n.sheet)
       return absl::FailedPreconditionError(
           "Room sprite sheet assignment changed");
     const auto colors = zelda3::BuildDungeonSpriteRenderPalette(*room, data);
@@ -528,7 +560,11 @@ absl::Status EditArtwork(ActorReviewEntry& e, EditorManager& m,
     return absl::OkStatus();
   }
   if (!e.draft_id || !view->AssetById(e.draft_id)) {
-    auto copy = native ? *native : *view->AssetById(bound);
+    const auto* bound_asset = view->AssetById(bound);
+    if (!native && !bound_asset)
+      return absl::FailedPreconditionError(
+          "Character artwork sheet unavailable");
+    auto copy = native ? *native : *bound_asset;
     copy.name = e.offered.name + " / " + frame.label;
     e.draft_baseline = copy.pixels;
     for (const auto& p : edits) {
@@ -577,21 +613,27 @@ std::vector<std::string> SharedScenes(const ActorProposal& p,
     // One project BIN can be dispatched by ASM for only some subtypes.
     // List placed instances as possible uses, alongside the manifest's names.
     auto* set = m.GetCurrentEditorSet();
-    auto* ow = static_cast<OverworldEditor*>(
-        set->GetExistingEditor(EditorType::kOverworld));
+    auto* ow = set ? static_cast<OverworldEditor*>(
+                         set->GetExistingEditor(EditorType::kOverworld))
+                   : nullptr;
     if (ow && ow->overworld().is_loaded()) {
       std::set<int> maps;
-      for (int phase = 0; phase < 3; ++phase)
-        for (const auto& s : *ow->overworld().mutable_sprites(phase))
+      for (int phase = 0; phase < 3; ++phase) {
+        const auto* ow_sprites = ow->overworld().mutable_sprites(phase);
+        if (!ow_sprites)
+          continue;
+        for (const auto& s : *ow_sprites)
           if (!s.deleted() && s.id() == p.sprite_id)
             maps.insert(s.map_id());
+      }
       for (int map : maps)
         lines.push_back(absl::StrFormat("Map %02X %s", map,
                                         zelda3::GetOverworldMapLabel(map)));
     }
     for (const auto& [id, info] : zelda3::CollectRoomGfx(*rom)) {
-      auto* d = static_cast<DungeonEditorV2*>(
-          set->GetExistingEditor(EditorType::kDungeon));
+      auto* d = set ? static_cast<DungeonEditorV2*>(
+                          set->GetExistingEditor(EditorType::kDungeon))
+                    : nullptr;
       const auto* loaded = d ? d->rooms().GetIfLoaded(id) : nullptr;
       auto match = [&](const auto& rows) {
         return std::any_of(rows.begin(), rows.end(), [&](const auto& s) {
@@ -708,21 +750,25 @@ absl::Status ActorReview::Artwork(SpriteEditor& sprites, EditorManager& m,
   return absl::OkStatus();
 }
 bool ActorReview::Draw(SpriteEditor& sprites, EditorManager& m) {
-  if (entries_.empty())
+  auto selected_it = entries_.find(selected_);
+  if (entries_.empty() || selected_it == entries_.end())
     return false;
   ImGui::TextUnformatted("Proposed characters");
   if (ImGui::BeginCombo("Character",
-                        entries_.at(selected_).offered.name.c_str())) {
+                        selected_it->second.offered.name.c_str())) {
     sprites.RefreshCustomGfxManifestIfChanged();
     const auto& manifest = sprites.custom_gfx_manifest();
     for (auto& [id, e] : entries_) {
       ImGui::PushID(id.c_str());
       const auto& offer = e.offered;
-      const auto point =
-          offer.instance >= 0
-              ? std::array<int, 2>{offer.expected[offer.instance].x,
-                                   offer.expected[offer.instance].y}
-              : *offer.destination;
+      std::array<int, 2> point{0, 0};
+      if (offer.instance >= 0 &&
+          offer.instance < static_cast<int>(offer.expected.size())) {
+        point = {offer.expected[offer.instance].x,
+                 offer.expected[offer.instance].y};
+      } else if (offer.destination.has_value()) {
+        point = *offer.destination;
+      }
       std::string label =
           absl::StrFormat("%s — %s %02X (%d, %d)", offer.name, offer.domain,
                           offer.target, point[0], point[1]);
@@ -851,8 +897,11 @@ bool ActorReview::Draw(SpriteEditor& sprites, EditorManager& m) {
         else
           e.notice = std::string(a.status().message());
       }
-      auto* graphics = static_cast<GraphicsEditor*>(
-          m.GetCurrentEditorSet()->GetExistingEditor(EditorType::kGraphics));
+      auto* editor_set = m.GetCurrentEditorSet();
+      auto* graphics =
+          editor_set ? static_cast<GraphicsEditor*>(
+                           editor_set->GetExistingEditor(EditorType::kGraphics))
+                     : nullptr;
       auto* scratch = graphics ? graphics->character_artwork() : nullptr;
       if (e.source && (asset || native)) {
         if (scratch && e.refresh_draft) {
@@ -863,11 +912,12 @@ bool ActorReview::Draw(SpriteEditor& sprites, EditorManager& m) {
         const auto* art = native ? &*native : LiveArt(scratch, *e.source);
         const auto edits = EditedPixels(e, scratch);
         const bool after = show_after_ && e.artwork != Decision::kRejected;
+        auto* game_data = m.GetCurrentGameData();
         const uint64_t revision =
             (scratch ? scratch->revision() : 0) +
-            (native ? m.GetCurrentGameData()->sheet_store.Revision(
-                          p.frame->native->sheet)
-                    : 0);
+            (native && game_data
+                 ? game_data->sheet_store.Revision(p.frame->native->sheet)
+                 : 0);
         if (rendered_id_ != p.id || rendered_revision_ != revision ||
             rendered_after_ != after) {
           ghost_->art =

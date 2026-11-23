@@ -76,6 +76,10 @@ TEST(SpriteBehaviorTest,
   model = ExampleBehavior();
   model.actions[0].animation = 2;
   EXPECT_FALSE(sprite_behavior::Validate(model, sprite).ok());
+  model.actions[0].animation = -1;
+  EXPECT_FALSE(sprite_behavior::Validate(model, sprite).ok());
+  EXPECT_FALSE(
+      sprite_behavior::GenerateCandidate(model, sprite, "Test_NegAnim").ok());
   model = ExampleBehavior();
   sprite.editor.Frames.resize(256);
   sprite.animations[0].frame_end = 255;

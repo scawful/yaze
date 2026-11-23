@@ -1,8 +1,12 @@
 #include "app/editor/sprite/sprite_graphics_context.h"
 #include "app/editor/sprite/actor_review.h"
+#include "app/editor/sprite/sprite_drawer.h"
 
 #include "app/editor/sprite/zsprite.h"
+#include "app/gfx/core/bitmap.h"
+#include "app/gfx/resource/arena.h"
 #include "gtest/gtest.h"
+#include "imgui/imgui.h"
 #include "zelda3/game_data.h"
 
 namespace yaze::editor {
@@ -203,6 +207,115 @@ TEST(SpriteGraphicsContextTest, UncommittedStrokeAndSelectedFrameStayIsolated) {
   EXPECT_NE(selected->label.find("frame 1"), std::string::npos);
   EXPECT_EQ(selected->targets[0].tile_index, 1);
   EXPECT_EQ(selected->targets[0].palette[6].rgb().x, 54);
+}
+
+TEST(
+    SpriteGraphicsContextTest,
+    RenderFrameBufferBoundsLargeTileOnExactEightSlotSpanAndRejectsNegativeFrame) {
+  std::vector<uint8_t> exact_eight_slots(8 * 4096, 0);
+  // Tile 0x1FF is the last 8x8 tile inside the 8-slot (0x8000-byte) span.
+  // A 16x16 OAM entry at 0x1FF expands to 0x1FF, 0x200, 0x20F, 0x210;
+  // subtiles >= 512 must clip cleanly without reading past the span.
+  exact_eight_slots[0x7000 + 3 * 1024 + 15 * 8] = 4;
+  zsprite::Frame frame;
+  frame.Tiles.emplace_back(128, 112, false, false, 0x1FF, 2, true, 3);
+  auto image = sprite_graphics_context::RenderFrameBuffer(
+      frame, exact_eight_slots, TestPalettes());
+  ASSERT_TRUE(image.ok()) << image.status();
+  EXPECT_EQ(image->pixels[128 * 256 + 128], 2 * 16 + 4);
+  EXPECT_EQ(image->pixels[128 * 256 + 136], 0);
+  EXPECT_EQ(image->pixels[136 * 256 + 128], 0);
+
+  zelda3::GameData data;
+  data.graphics_buffer.assign(223 * 4096, 0);
+  std::array<uint8_t, 8> slots{0x73, 0x74, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86};
+  EXPECT_FALSE(sprite_graphics_context::Make(frame, -1, 0, slots,
+                                             TestPalettes(), &data, "Pose")
+                   .ok());
+}
+
+TEST(SpriteGraphicsContextTest,
+     SpriteDrawerHonorsExplicitBufferSizeAndMasksFourBitPixels) {
+  std::vector<uint8_t> scratch(4096, 0);
+  scratch[0] =
+      0x13;  // Low nibble 3; high bit must not bleed into next palette.
+  scratch[1] = 0x10;  // Low nibble 0 is transparent.
+  SpriteDrawer drawer(scratch.data(), scratch.size());
+  gfx::Bitmap bmp;
+  bmp.Create(16, 16, 8, std::vector<uint8_t>(256, 0));
+  zsprite::Frame frame;
+  frame.Tiles.emplace_back(128, 112, false, false, 0, 1, false, 3);
+  frame.Tiles.emplace_back(136, 112, false, false, 64, 1, false, 3);  // >= 64
+  drawer.DrawFrame(bmp, frame, 0, 0);
+  EXPECT_EQ(bmp.data()[0], 1 * 16 + 3);
+  EXPECT_EQ(bmp.data()[1], 0);
+  EXPECT_EQ(bmp.data()[8], 0);
+  gfx::Arena::Get().RetireBitmap(bmp);
+}
+
+TEST(ActorCanvasPreviewTest,
+     GuardsOversizedFramesInvalidEditsAndNullDrawInputs) {
+  GraphicsScratchAsset art;
+  art.pixels[0] = 2;
+  art.palette[2] = 0x001F;
+
+  core::ActorFrame wide;
+  wide.width = 17;  // Exceeds 16-tile (128px) scratch/OAM width.
+  wide.tiles.assign(17, 0);
+  EXPECT_TRUE(RenderActorFrame(wide, art, {}).empty());
+
+  core::ActorFrame frame;
+  frame.width = 1;
+  frame.tiles = {0};
+  frame.underlay = {64,
+                    0};  // Tile 64 is OOB for 4096-byte sheet; extra ignored.
+  auto rendered = RenderActorFrame(
+      frame, art, {{-1, 0, 0, 5}, {0, 32, 0, 5}, {0, 0, 2, 16}, {0, 0, 2, 4}});
+  ASSERT_EQ(rendered.pixels.size(), 64u);
+  EXPECT_EQ(rendered.pixels[0], 4);
+  EXPECT_EQ(rendered.pixels[1], 0);
+
+  auto* prev_ctx = ImGui::GetCurrentContext();
+  auto* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(400, 400);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  ActorCanvasPreview preview;
+  preview.frame = -1;
+  ImGui::NewFrame();
+  ImGui::Begin("ActorCanvasPreviewHost");
+  EXPECT_FALSE(preview.Visible());
+  preview.frame = ImGui::GetFrameCount();
+  EXPECT_TRUE(preview.Visible());
+
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  // Safe no-ops on null drawlist, bad scale, or short pixel buffer.
+  preview.Draw(nullptr, ImVec2(0, 0), 1.0f);
+  preview.DrawPixels(nullptr, 0.0f, 0.0f, 1.0f);
+  preview.art.width = 8;
+  preview.art.height = 8;
+  preview.art.pixels = {1, 2};  // Too short for 8x8.
+  const int vtx_before = draw->VtxBuffer.Size;
+  preview.DrawPixels(draw, 0.0f, 0.0f, 1.0f);
+  EXPECT_EQ(draw->VtxBuffer.Size, vtx_before);
+
+  // Valid opaque index-0 pixels draw when index0_transparent is false.
+  preview.art.pixels.assign(64, 0);
+  preview.art.index0_transparent = false;
+  preview.art.colors[0] = {255, 0, 0, 255};
+  preview.position = ImVec2(10, 10);
+  preview.Draw(draw, ImVec2(0, 0), 1.0f);
+  EXPECT_GT(draw->VtxBuffer.Size, vtx_before);
+
+  ImGui::End();
+  ImGui::Render();
+  ImGui::DestroyContext(ctx);
+  ImGui::SetCurrentContext(prev_ctx);
 }
 
 }  // namespace

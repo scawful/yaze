@@ -205,11 +205,14 @@ absl::Status SpriteEditor::ImportCatalogDraw(
     const std::string& catalog_key) {
   if (binding.role != "draw")
     return absl::InvalidArgumentError("Only draw bindings can be imported");
+  RefreshCatalogIfChanged();
   RETURN_IF_ERROR(OpenCatalogSource(binding));
   auto frames = sprite_authoring::ImportDrawAsset(
       catalog_source_->lines, catalog_source_->label_line, binding.adapter);
   if (!frames.ok())
     return frames.status();
+  if (frames->empty())
+    return absl::InvalidArgumentError("Imported draw asset has no frames");
   CreateNewZSprite();
   auto& asset = custom_sprite_bindings_.back();
   asset.catalog_key = catalog_key;
@@ -218,6 +221,7 @@ absl::Status SpriteEditor::ImportCatalogDraw(
   asset.source_label = binding.label;
   asset.source_sha256 =
       core::ComputeSourceArtifactSha256(catalog_source_->content);
+  ApplyCurrentSpriteBinding();
   source_check_status_ = absl::OkStatus();
   source_checked_ = true;
   auto& sprite = custom_sprites_.back();
@@ -229,8 +233,11 @@ absl::Status SpriteEditor::ImportCatalogDraw(
                                "and timing require authoring.\n");
   sprite.editor.Frames = std::move(*frames);
   sprite.animations.clear();
-  sprite.animations.emplace_back(0, sprite.editor.Frames.size() - 1, 6,
-                                 "Preview (author timing)");
+  sprite.animations.emplace_back(
+      0,
+      static_cast<uint8_t>(std::clamp<int>(
+          static_cast<int>(sprite.editor.Frames.size()) - 1, 0, 255)),
+      6, "Preview (author timing)");
   if (dependencies_.window_manager) {
     auto visible = dependencies_.window_manager->GetVisibleWindowIds(
         dependencies_.session_id);
@@ -243,6 +250,9 @@ absl::Status SpriteEditor::ImportCatalogDraw(
 
 void SpriteEditor::SetDependencies(const EditorDependencies& deps) {
   Editor::SetDependencies(deps);
+  if (deps.rom != nullptr && deps.rom != rom_) {
+    set_rom(deps.rom);
+  }
   RefreshCatalogIfChanged();
 }
 
@@ -524,6 +534,12 @@ void SpriteEditor::DrawSpriteCatalog() {
   catalog_filter_.DrawWithHint(tr("Filter families / variants"),
                                tr("name or key"));
   const auto& families = sprite_catalog_->families();
+  if (families.empty()) {
+    ImGui::TextDisabled("%s", tr("Catalog contains no sprite families."));
+    return;
+  }
+  catalog_family_index_ = std::clamp(catalog_family_index_, 0,
+                                     static_cast<int>(families.size()) - 1);
   for (size_t i = 0; i < families.size(); ++i) {
     const auto& family = families[i];
     bool visible = catalog_filter_.PassFilter(family.name.c_str()) ||
@@ -538,7 +554,9 @@ void SpriteEditor::DrawSpriteCatalog() {
     if (ImGui::Selectable(family.name.c_str(),
                           catalog_family_index_ == static_cast<int>(i))) {
       catalog_family_index_ = static_cast<int>(i);
-      catalog_raw_subtype_ = family.variants.front().authored_subtype;
+      catalog_raw_subtype_ = family.variants.empty()
+                                 ? 0
+                                 : family.variants.front().authored_subtype;
       catalog_source_.reset();
       catalog_source_status_ = absl::OkStatus();
     }
@@ -616,7 +634,7 @@ void SpriteEditor::DrawSpriteCatalog() {
                           ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_HorizontalScrollbar)) {
       if (catalog_scroll_to_label_) {
-        ImGui::SetScrollY((catalog_source_->label_line - 1) *
+        ImGui::SetScrollY(std::max(0, catalog_source_->label_line - 1) *
                           ImGui::GetTextLineHeightWithSpacing());
         catalog_scroll_to_label_ = false;
       }

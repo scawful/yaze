@@ -1,5 +1,5 @@
-#ifndef YAZE_APP_EDITOR_SPRITE_PANELS_SPRITE_EDITOR_PANELS_H_
-#define YAZE_APP_EDITOR_SPRITE_PANELS_SPRITE_EDITOR_PANELS_H_
+#ifndef YAZE_APP_EDITOR_SPRITE_UI_SPRITE_EDITOR_VIEWS_H_
+#define YAZE_APP_EDITOR_SPRITE_UI_SPRITE_EDITOR_VIEWS_H_
 
 #include <functional>
 #include <string>
@@ -131,4 +131,4 @@ class CustomSpriteEditorPanel : public WindowContent {
 }  // namespace editor
 }  // namespace yaze
 
-#endif  // YAZE_APP_EDITOR_SPRITE_PANELS_SPRITE_EDITOR_PANELS_H_
+#endif  // YAZE_APP_EDITOR_SPRITE_UI_SPRITE_EDITOR_VIEWS_H_

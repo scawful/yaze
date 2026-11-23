@@ -56,8 +56,10 @@ inline absl::StatusOr<std::vector<zsprite::Frame>> ImportDrawTables(
     }
     if (active < 0)
       continue;  // Skip instructions before the first table.
-    if (line.size() < 4 ||
-        line.substr(0, 2) != (active == 2 || active == 3 ? "dw" : "db") ||
+    const char expected_dir = (active == 2 || active == 3) ? 'w' : 'b';
+    if (line.size() < 4 || (line[0] != 'd' && line[0] != 'D') ||
+        (line[1] != expected_dir &&
+         line[1] != static_cast<char>(std::toupper(expected_dir))) ||
         (line[2] != ' ' && line[2] != '\t'))
       return invalid();
     line = trim(line.substr(3));
@@ -66,6 +68,13 @@ inline absl::StatusOr<std::vector<zsprite::Frame>> ImportDrawTables(
       auto token = trim(line.substr(0, comma));
       if (token.empty())
         return invalid();
+      bool negative = false;
+      if ((active == 2 || active == 3) && token.front() == '-') {
+        negative = true;
+        token.remove_prefix(1);
+        if (token.empty() || token.front() == '-')
+          return invalid();
+      }
       int base = 10;
       if (token.front() == '$') {
         base = 16;
@@ -74,11 +83,18 @@ inline absl::StatusOr<std::vector<zsprite::Frame>> ImportDrawTables(
         base = 2;
         token.remove_prefix(1);
       }
+      if (token.empty() || token.front() == '-')
+        return invalid();
       int value = 0;
       auto result = std::from_chars(token.data(), token.data() + token.size(),
                                     value, base);
       if (result.ec != std::errc{} || result.ptr != token.data() + token.size())
         return invalid();
+      if (negative) {
+        if (value > 32768)
+          return invalid();
+        value = -value;
+      }
       if (active == 2 || active == 3) {
         if (value < -32768 || value > 65535)
           return invalid();
@@ -168,7 +184,10 @@ inline absl::StatusOr<std::vector<zsprite::Frame>> ImportMapleDrawTables(
       break;
     if (text.front() == '.')
       reading_chr = (text == ".chr" || text == ".chr:");
-    else if (reading_chr && text.rfind("db", 0) == 0)
+    else if (reading_chr && text.size() >= 3 &&
+             (text[0] == 'd' || text[0] == 'D') &&
+             (text[1] == 'b' || text[1] == 'B') &&
+             (text[2] == ' ' || text[2] == '\t'))
       tile_count += std::count(text.begin(), text.end(), ',') + 1;
     tables.push_back(text);
   }
