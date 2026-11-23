@@ -623,6 +623,8 @@ if(YAZE_BUILD_TESTS)
     unit/cli/rom_write_commands_test.cc
     unit/cli/dungeon_room_destination_high_byte_test.cc
     unit/cli/dungeon_find_commands_test.cc
+    unit/cli/dungeon_room_diff_commands_test.cc
+    unit/cli/overworld_map_diff_commands_test.cc
     unit/cli/progression_commands_test.cc
     unit/cli/dungeon_room_census_commands_test.cc
     unit/cli/dungeon_graph_links_test.cc

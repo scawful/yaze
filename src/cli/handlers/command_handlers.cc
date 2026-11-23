@@ -13,6 +13,7 @@
 #include "cli/handlers/game/dungeon_group_commands.h"
 #include "cli/handlers/game/dungeon_map_commands.h"
 #include "cli/handlers/game/dungeon_render_commands.h"
+#include "cli/handlers/game/dungeon_room_diff_commands.h"
 #include "cli/handlers/game/dungeon_sprite_audits.h"
 #include "cli/handlers/game/dungeon_stream_plan_commands.h"
 #include "cli/handlers/game/dungeon_tile_type_commands.h"
@@ -30,6 +31,7 @@
 #include "cli/handlers/game/overworld_walk_commands.h"
 #include "cli/handlers/game/overworld_graph_commands.h"
 #include "cli/handlers/game/overworld_lyra_table_audit_commands.h"
+#include "cli/handlers/game/overworld_map_diff_commands.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
 #include "cli/handlers/game/overworld_structure_audits.h"
@@ -189,6 +191,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<DungeonSetRoomPropertyCommandHandler>());
   handlers.push_back(std::make_unique<DungeonRoomHeaderCommandHandler>());
   handlers.push_back(std::make_unique<DungeonFindCommandHandler>());
+  handlers.push_back(std::make_unique<DungeonRoomDiffCommandHandler>());
   handlers.push_back(std::make_unique<DungeonListEntrancesCommandHandler>());
   handlers.push_back(std::make_unique<DungeonKeyBalanceCommandHandler>());
   handlers.push_back(std::make_unique<ProgressionAuditCommandHandler>());
@@ -244,6 +247,7 @@ CreateCliCommandHandlers() {
       std::make_unique<OverworldApplyEndpointPlanCommandHandler>());
   handlers.push_back(std::make_unique<OverworldFindTileCommandHandler>());
   handlers.push_back(std::make_unique<OverworldDescribeMapCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldMapDiffCommandHandler>());
   handlers.push_back(std::make_unique<OverworldListWarpsCommandHandler>());
   handlers.push_back(std::make_unique<OverworldListSpritesCommandHandler>());
   handlers.push_back(std::make_unique<OverworldListItemsCommandHandler>());

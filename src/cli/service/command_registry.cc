@@ -80,6 +80,21 @@ void CommandRegistry::RegisterHandlers(
             "z3ed dungeon-describe-room --room=5 --format=json",
             "z3ed dungeon-describe-room --room=0x99 --include-relationships "
             "--rom=game.sfc --format=json"};
+      } else if (name == "dungeon-room-diff") {
+        metadata.description =
+            "Read-only comparison of dungeon rooms between a ROM and a "
+            "baseline ROM: objects, sprites and doors added, removed or "
+            "moved, header fields and custom collision cells changed; a room "
+            "with unchanged data reports shared art changes (object tile "
+            "words, graphics sheets, palette) and differing render cells; "
+            "--graphics-entrance pins both renders to one entrance";
+        metadata.examples = {
+            "z3ed dungeon-room-diff --rom=after.sfc --baseline=before.sfc "
+            "--room=0x25",
+            "z3ed dungeon-room-diff --rom=after.sfc --baseline=before.sfc "
+            "--all --format=json",
+            "z3ed dungeon-room-diff --rom=after.sfc --baseline=before.sfc "
+            "--rooms=0x25,0x26 --emit-overlay=changed.json"};
       } else if (name == "dungeon-pause-map-export") {
         metadata.description =
             "Export dungeon pause-map floor grids, Tile16 templates, boss "
@@ -297,6 +312,16 @@ void CommandRegistry::RegisterHandlers(
             "--expected-rom-sha256=<sha256> "
             "--expected-storage-sha256=<sha256> "
             "--experimental-page-tile16 --format=json"};
+      } else if (name == "overworld-map-diff") {
+        metadata.description =
+            "Read-only comparison of overworld maps between a ROM and a "
+            "baseline ROM: Tile16 cells changed, sprites per game state, "
+            "entrances, exits and items added, removed or moved";
+        metadata.examples = {
+            "z3ed overworld-map-diff --rom=after.sfc --baseline=before.sfc "
+            "--map=0x57",
+            "z3ed overworld-map-diff --rom=after.sfc --baseline=before.sfc "
+            "--all --format=json"};
       } else if (name == "overworld-find-tile") {
         metadata.examples = {
             "z3ed overworld-find-tile --tile=0x42 --format=json"};
