@@ -35,7 +35,8 @@ bool ShowEntityLabel(const gui::CanvasRuntime& rt, int x, int y, int width,
                      int height, bool selected) {
   if (selected)
     return true;
-  if (!rt.hovered || !ImGui::IsWindowHovered())
+  if (!rt.hovered ||
+      !ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))
     return false;
   const ImVec2 min(rt.canvas_p0.x + rt.scrolling.x + x * rt.scale,
                    rt.canvas_p0.y + rt.scrolling.y + y * rt.scale);

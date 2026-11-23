@@ -146,7 +146,8 @@ bool CrumbleFloorView::DrawCanvas(const gui::CanvasRuntime& rt,
   }
   const DungeonCanvasTransform transform(rt.canvas_p0, rt.scrolling, rt.scale);
   const auto [x, y] = transform.ScreenToRoomTiles(ImGui::GetMousePos(), 16);
-  if (owns_input && rehearsing_ && rt.hovered && ImGui::IsWindowHovered() &&
+  if (owns_input && rehearsing_ && rt.hovered &&
+      ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
       ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
       !ImGui::IsMouseDown(ImGuiMouseButton_Middle) &&
       !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
