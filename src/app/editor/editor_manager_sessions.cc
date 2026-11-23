@@ -29,6 +29,7 @@
 #include "util/log.h"
 #include "util/macro.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/custom_object_authoring.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 
 #ifdef YAZE_ENABLE_TESTING
@@ -72,6 +73,40 @@ void SyncObject32RuntimeSlots(zelda3::CustomObjectManager& manager,
   }
 }
 
+// Admits 0x31/0x54 subtypes that the project's own object_handler.asm
+// declares beyond the built-in lists (for example a subtype added with
+// "New custom object"). Without a readable code folder the defaults stay.
+void SyncSourceDeclaredSlots(zelda3::CustomObjectManager& manager,
+                             const project::YazeProject& project) {
+  constexpr int kSourceAdmittedIds[] = {0x31, 0x54};
+  for (int id : kSourceAdmittedIds) {
+    manager.ClearSourceDeclaredSlots(id);
+  }
+  if (project.code_folder.empty()) {
+    return;
+  }
+  const auto tables = zelda3::LoadCustomObjectHandlerSource(
+      project.GetAbsolutePath(project.code_folder));
+  if (!tables.ok()) {
+    LOG_WARN("CustomObjectManager", "object_handler.asm not admitted: %s",
+             std::string(tables.status().message()).c_str());
+    return;
+  }
+  for (int id : kSourceAdmittedIds) {
+    const auto* table = tables->Find(id);
+    if (table == nullptr) {
+      continue;
+    }
+    const auto admitted = manager.AdmitSourceDeclaredSlots(
+        id, zelda3::CustomObjectSourceFilenames(*table));
+    if (!admitted.ok()) {
+      LOG_WARN("CustomObjectManager",
+               "Source-declared 0x%02X subtypes not admitted: %s", id,
+               std::string(admitted.message()).c_str());
+    }
+  }
+}
+
 bool MatchesProjectCustomObjectShape(
     const zelda3::CustomObjectManager::State& lhs,
     const zelda3::CustomObjectManager::State& rhs) {
@@ -81,6 +116,41 @@ bool MatchesProjectCustomObjectShape(
 }
 
 }  // namespace
+
+absl::Status EditorManager::SetCurrentProjectCustomObjectFiles(
+    size_t session_id, int object_id, std::vector<std::string> filenames) {
+  if (!IsCurrentProjectContextOwnedBySession(session_id)) {
+    return absl::FailedPreconditionError(
+        "Activate this dungeon project before creating custom objects");
+  }
+  if (!current_project_.project_opened()) {
+    return absl::FailedPreconditionError(
+        "Open a project before creating custom objects");
+  }
+  current_project_.custom_object_files[object_id] = std::move(filenames);
+  MarkCurrentProjectDirty();
+  // The per-frame session switch rebuilds the runtime state from the session's
+  // own project copy, so bind the edit there before re-admitting slots.
+  CaptureActiveProjectContext();
+  RefreshCurrentProjectCustomObjectSlots();
+  return absl::OkStatus();
+}
+
+void EditorManager::RefreshCurrentProjectCustomObjectSlots() {
+  auto& manager = zelda3::CustomObjectManager::Get();
+  const auto state = BuildCustomObjectRuntimeState(current_project_);
+  const Rom* active_rom = nullptr;
+  if (session_coordinator_ != nullptr &&
+      session_coordinator_->GetActiveRomSession() != nullptr) {
+    auto* active_session = session_coordinator_->GetActiveRomSession();
+    active_rom = &active_session->rom;
+    manager.ActivateRuntimeContext(active_session->session_id(), state);
+  } else {
+    manager.RestoreState(state);
+  }
+  SyncObject32RuntimeSlots(manager, current_project_, active_rom);
+  SyncSourceDeclaredSlots(manager, current_project_);
+}
 
 void EditorManager::BindProjectContextToSession(
     RomSession* session, const project::YazeProject& project) {
@@ -131,20 +201,7 @@ void EditorManager::ApplyCurrentProjectRuntimeContext() {
 
   core::RomSettings::Get().SetAddressOverrides(
       current_project_.rom_address_overrides);
-  auto& custom_object_manager = zelda3::CustomObjectManager::Get();
-  const auto custom_object_state =
-      BuildCustomObjectRuntimeState(current_project_);
-  const Rom* active_rom = nullptr;
-  if (session_coordinator_ != nullptr &&
-      session_coordinator_->GetActiveRomSession() != nullptr) {
-    auto* active_session = session_coordinator_->GetActiveRomSession();
-    active_rom = &active_session->rom;
-    custom_object_manager.ActivateRuntimeContext(active_session->session_id(),
-                                                 custom_object_state);
-  } else {
-    custom_object_manager.RestoreState(custom_object_state);
-  }
-  SyncObject32RuntimeSlots(custom_object_manager, current_project_, active_rom);
+  RefreshCurrentProjectCustomObjectSlots();
 
   if (current_project_.project_opened()) {
     rom_lifecycle_.ApplyDefaultBackupPolicy(
@@ -282,6 +339,16 @@ void EditorManager::HandleSessionSwitched(size_t new_index, RomSession* session,
         custom_object_state.object32_runtime_count =
             existing_state->object32_runtime_count;
       }
+      // Source admission depends only on the mapping/paths, so a matching
+      // shape keeps it without re-reading object_handler.asm every frame.
+      const bool can_preserve_source_counts =
+          existing_state.has_value() &&
+          MatchesProjectCustomObjectShape(*existing_state,
+                                          custom_object_state);
+      if (can_preserve_source_counts) {
+        custom_object_state.source_declared_counts =
+            existing_state->source_declared_counts;
+      }
       custom_object_manager.ActivateRuntimeContext(session->session_id(),
                                                    custom_object_state);
       if (!can_preserve_admitted_count) {
@@ -291,6 +358,10 @@ void EditorManager::HandleSessionSwitched(size_t new_index, RomSession* session,
         } else {
           custom_object_manager.ClearObject32PrisonSlots();
         }
+      }
+      if (!can_preserve_source_counts && session->project_context.has_value()) {
+        SyncSourceDeclaredSlots(custom_object_manager,
+                                *session->project_context);
       }
     } else {
       runtime_feature_flags_session_id_.reset();

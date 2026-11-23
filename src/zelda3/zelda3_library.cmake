@@ -14,6 +14,7 @@ set(
   zelda3/dungeon/chest_edit.cc
   zelda3/dungeon/custom_collision.cc
   zelda3/dungeon/custom_object.cc
+  zelda3/dungeon/custom_object_authoring.cc
   zelda3/dungeon/dungeon_room_diagnostics.cc
   zelda3/dungeon/dungeon_tile_patterns.cc
   zelda3/dungeon/dungeon_wall_kit_gallery.cc

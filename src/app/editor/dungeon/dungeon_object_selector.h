@@ -12,6 +12,7 @@
 #include "app/editor/dungeon/ui/workbench/dungeon_browser.h"
 
 #include "absl/status/status.h"
+#include "app/editor/dungeon/custom_object_create_dialog.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/editor.h"
 #include "app/gfx/types/snes_palette.h"
@@ -134,6 +135,11 @@ class DungeonObjectSelector {
   void SetOpenMinecartEditorWindowCallback(std::function<bool()> callback) {
     open_minecart_editor_window_callback_ = std::move(callback);
   }
+  // Project operations for "New custom object". Without a host the button is
+  // disabled and says why.
+  void SetCustomObjectAuthoringHost(CustomObjectAuthoringHost host) {
+    create_dialog_.SetHost(std::move(host));
+  }
 
   // Invalidate preview and layout caches (e.g., after new custom object added)
   void InvalidatePreviewCache();
@@ -198,6 +204,7 @@ class DungeonObjectSelector {
   std::function<bool()> open_tile_editor_window_callback_;
   std::function<bool()> open_minecart_editor_window_callback_;
   std::string custom_object_action_error_;
+  CustomObjectCreateDialog create_dialog_;
 
   Rom* rom_ = nullptr;
   zelda3::GameData* game_data_ = nullptr;

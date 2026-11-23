@@ -1325,6 +1325,55 @@ absl::Status DungeonEditorV2::Load() {
                    dependencies_.window_manager->OpenWindow(
                        minecart_track_editor_panel_->GetId());
           });
+      // "New custom object": the dialog reaches the project only through
+      // these calls, which re-read dependencies_ in case they change.
+      CustomObjectAuthoringHost host;
+      host.project_paths =
+          [this]() -> absl::StatusOr<CustomObjectProjectPaths> {
+        auto* editor_manager =
+            static_cast<EditorManager*>(dependencies_.custom_data);
+        if (editor_manager == nullptr ||
+            editor_manager->GetCurrentProject() == nullptr) {
+          return absl::FailedPreconditionError(
+              "Open a project to create custom objects");
+        }
+        if (!editor_manager->IsCurrentProjectContextOwnedBySession(
+                dependencies_.session_id)) {
+          return absl::FailedPreconditionError(
+              "Activate this dungeon project before creating custom objects");
+        }
+        const project::YazeProject& project =
+            *editor_manager->GetCurrentProject();
+        if (project.custom_objects_folder.empty()) {
+          return absl::FailedPreconditionError(
+              "The project has no custom objects folder");
+        }
+        CustomObjectProjectPaths paths;
+        paths.custom_objects_folder =
+            project.GetAbsolutePath(project.custom_objects_folder);
+        if (!project.code_folder.empty()) {
+          paths.code_folder = project.GetAbsolutePath(project.code_folder);
+        }
+        return paths;
+      };
+      host.commit_mapping = [this](int object_id,
+                                   std::vector<std::string> files) {
+        auto* editor_manager =
+            static_cast<EditorManager*>(dependencies_.custom_data);
+        if (editor_manager == nullptr) {
+          return absl::FailedPreconditionError("No project is open");
+        }
+        return editor_manager->SetCurrentProjectCustomObjectFiles(
+            dependencies_.session_id, object_id, std::move(files));
+      };
+      host.refresh_slots = [this]() {
+        if (auto* editor_manager =
+                static_cast<EditorManager*>(dependencies_.custom_data)) {
+          editor_manager->RefreshCurrentProjectCustomObjectSlots();
+        }
+      };
+      object_selector_panel_->object_selector().SetCustomObjectAuthoringHost(
+          std::move(host));
     }
 
     // Overlay Manager Panel

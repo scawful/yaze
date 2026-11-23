@@ -167,6 +167,9 @@ class CustomObjectManager {
     // Object 0x32 capacity defaults to 11 unless a project/ROM admission path
     // raises it (up to kObject32MaxSlots = 16).
     int object32_runtime_count = 11;
+    // Subtype counts for 0x31/0x54 admitted from the project's
+    // object_handler.asm (see AdmitSourceDeclaredSlots). Absent = defaults.
+    std::unordered_map<int, int> source_declared_counts;
 
     bool operator==(const State&) const = default;
   };
@@ -229,6 +232,16 @@ class CustomObjectManager {
   // against the active project mapping (1..kObject32MaxSlots) and admits that
   // capacity (at least 11). On mismatch, clears any non-prison expansion.
   absl::StatusOr<int> AdmitCompiledObject32Slots(const Rom& rom);
+
+  // Source-bound admission for 0x31/0x54 subtypes beyond the built-in lists.
+  // `source_filenames` is the subtype-ordered incbin list parsed from the
+  // project's object_handler.asm. The active file list must match it on every
+  // declared index and each declared file must load from base_path. A mapping
+  // alone never raises capacity; any prior admission for the ID is cleared
+  // first, including on failure.
+  absl::Status AdmitSourceDeclaredSlots(
+      int object_id, const std::vector<std::string>& source_filenames);
+  void ClearSourceDeclaredSlots(int object_id);
 
   // Canonical Oracle object IDs backed by fixed external runtime assets.
   static const std::array<int, 3>& RuntimeObjectIds();

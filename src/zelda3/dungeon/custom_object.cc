@@ -733,6 +733,7 @@ void CustomObjectManager::InvalidateCaches() {
 void CustomObjectManager::Initialize(const std::string& custom_objects_folder) {
   ActiveContext().state.base_path = custom_objects_folder;
   ActiveContext().state.object32_runtime_count = kObject32DefaultCount;
+  ActiveContext().state.source_declared_counts.clear();
   InvalidateCaches();
 #if !defined(NDEBUG)
   LOG_INFO("CustomObjectManager", "Initialize: base_path='%s'",
@@ -934,7 +935,62 @@ int CustomObjectManager::RuntimeSubtypeCountForObject(int object_id) {
   if (object_id == 0x32) {
     return Get().ActiveContext().state.object32_runtime_count;
   }
-  return static_cast<int>(DefaultSubtypeFilenamesForObject(object_id).size());
+  const int defaults =
+      static_cast<int>(DefaultSubtypeFilenamesForObject(object_id).size());
+  const auto& admitted = Get().ActiveContext().state.source_declared_counts;
+  const auto it = admitted.find(object_id);
+  return it == admitted.end() ? defaults : std::max(defaults, it->second);
+}
+
+absl::Status CustomObjectManager::AdmitSourceDeclaredSlots(
+    int object_id, const std::vector<std::string>& source_filenames) {
+  ClearSourceDeclaredSlots(object_id);
+  if (object_id != 0x31 && object_id != 0x54) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Source admission covers objects 0x31 and 0x54, not 0x%02X",
+        object_id));
+  }
+  const int defaults =
+      static_cast<int>(DefaultSubtypeFilenamesForObject(object_id).size());
+  const int declared = static_cast<int>(source_filenames.size());
+  if (declared > kObject32MaxSlots) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "object_handler.asm declares %d subtypes for 0x%02X; at most %d fit",
+        declared, object_id, kObject32MaxSlots));
+  }
+  if (declared <= defaults) {
+    return absl::OkStatus();
+  }
+  const std::vector<std::string>* list = ResolveFileList(object_id);
+  if (list == nullptr || static_cast<int>(list->size()) < declared) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "object_handler.asm declares %d subtypes for 0x%02X but the project "
+        "maps %d",
+        declared, object_id, list ? static_cast<int>(list->size()) : 0));
+  }
+  for (int subtype = 0; subtype < declared; ++subtype) {
+    if ((*list)[subtype] != source_filenames[subtype]) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "0x%02X subtype %02X: project maps %s, object_handler.asm includes "
+          "%s",
+          object_id, subtype, (*list)[subtype], source_filenames[subtype]));
+    }
+  }
+  const auto& base_path = ActiveContext().state.base_path;
+  for (int subtype = defaults; subtype < declared; ++subtype) {
+    RETURN_IF_ERROR(
+        LoadCustomObjectAsset(base_path, source_filenames[subtype]).status());
+  }
+  ActiveContext().state.source_declared_counts[object_id] = declared;
+  InvalidateCaches();
+  return absl::OkStatus();
+}
+
+void CustomObjectManager::ClearSourceDeclaredSlots(int object_id) {
+  auto& admitted = ActiveContext().state.source_declared_counts;
+  if (admitted.erase(object_id) > 0) {
+    InvalidateCaches();
+  }
 }
 
 const std::vector<std::string>&
