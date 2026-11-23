@@ -14,6 +14,21 @@ if(NOT _yaze_use_fetched_absl)
   endif()
   
   if(absl_FOUND)
+    if(APPLE AND TARGET absl::config)
+      # Imported targets expose the Homebrew prefix as a system path. Apple
+      # Clang may search an older /usr/local/include first. Prefer the headers
+      # of this imported package only for targets consuming Abseil.
+      get_target_property(_absl_includes absl::config INTERFACE_INCLUDE_DIRECTORIES)
+      foreach(_dir IN LISTS _absl_includes)
+        if(IS_SYMLINK "${_dir}/absl" AND EXISTS "${_dir}/absl/base/config.h")
+          file(REAL_PATH "${_dir}/absl" _absl_headers)
+          get_filename_component(_absl_include "${_absl_headers}" DIRECTORY)
+          target_compile_options(absl::config INTERFACE
+            "$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-I${_absl_include}>")
+          break()
+        endif()
+      endforeach()
+    endif()
     message(STATUS "✓ Using system/vcpkg Abseil package")
   else()
     set(_yaze_use_fetched_absl TRUE)
