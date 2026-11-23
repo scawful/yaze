@@ -696,6 +696,9 @@ gfx::Bitmap* DungeonCanvasViewer::PrepareRoomCompositeWithOutput(
     return nullptr;
   }
   auto& room = *room_ptr;
+  if (abyss_gbc_ != nullptr) {
+    abyss_gbc_->ApplyToRoom(room);
+  }
   auto& layer_mgr = GetRoomLayerManager(room_id);
   auto& composite = output.Prepare(room, layer_mgr);
   if (!composite.is_active() || composite.width() <= 0) {

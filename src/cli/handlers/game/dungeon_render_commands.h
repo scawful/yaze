@@ -69,7 +69,8 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
            "[--compiled-build-receipt=<build.json>] "
            "[--object-plan=<plan.json>] [--manifest=<manifest.json>] "
            "[--room-state=<name>] [--room-states=<manifest.json>] "
-           "[--state-root=<dir>]";
+           "[--state-root=<dir>] "
+           "[--abyss-gbc|--abyss-style=<name>] [--abyss-dir=<dir>]";
   }
 
   bool AcceptsCompiledBuildReceipt() const override { return true; }
@@ -129,6 +130,16 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
          "Preview a project wall kit (custom graphics asset id) on the room: "
          "its pages, palettes and words file replace the room's wall art in "
          "RAM only; needs --project-context",
+         ""},
+        {"abyss-gbc",
+         "Draw the room as the Eon Abyss does: its styles.json GBC style's "
+         "sheets and palette, in memory only; rooms without a style are "
+         "unchanged",
+         ""},
+        {"abyss-style", "Like abyss-gbc, but force this GBC style", ""},
+        {"abyss-dir",
+         "Oracle Dungeons/Data/abyss_gbc directory; defaults to the "
+         "--project-context code folder",
          ""},
         {"compiled-build-receipt",
          "Oracle build receipt (oos168x.build.json) proving --rom is the "

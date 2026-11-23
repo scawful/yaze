@@ -80,6 +80,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/dungeon_graph_commands.cc
   cli/handlers/game/dungeon_group_commands.cc
   cli/handlers/game/dungeon_map_commands.cc
+  cli/handlers/game/dungeon_abyss_gbc_commands.cc
   cli/handlers/game/dungeon_render_commands.cc
   cli/handlers/game/dungeon_render_object_plan.cc
   cli/handlers/game/dungeon_room_states_commands.cc

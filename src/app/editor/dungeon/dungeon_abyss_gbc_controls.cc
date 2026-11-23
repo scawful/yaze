@@ -1,0 +1,311 @@
+#include "app/editor/dungeon/dungeon_abyss_gbc_controls.h"
+
+#include <algorithm>
+#include <system_error>
+
+#include "absl/strings/str_format.h"
+#include "app/gui/core/icons.h"
+#include "app/gui/core/ui_helpers.h"
+#include "core/project.h"
+#include "imgui/imgui.h"
+#include "zelda3/dungeon/room.h"
+
+namespace yaze {
+namespace editor {
+
+namespace abyss = zelda3::abyss_gbc;
+
+void DungeonAbyssGbcController::SetProject(
+    const project::YazeProject* project) {
+  project_ = project;
+  loaded_ = false;
+  config_.reset();
+  coverage_.reset();
+  views_.clear();
+  view_errors_.clear();
+  edit_room_ = -1;
+  message_.clear();
+  ++generation_;
+}
+
+bool DungeonAbyssGbcController::available() {
+  EnsureLoaded();
+  return config_.has_value();
+}
+
+void DungeonAbyssGbcController::set_gbc_view(bool enabled) {
+  if (gbc_view_ != enabled) {
+    gbc_view_ = enabled;
+    ++generation_;
+  }
+}
+
+void DungeonAbyssGbcController::EnsureLoaded() {
+  if (!loaded_) {
+    Reload();
+  }
+}
+
+void DungeonAbyssGbcController::Reload() {
+  loaded_ = true;
+  config_.reset();
+  coverage_.reset();
+  views_.clear();
+  view_errors_.clear();
+  data_dir_.clear();
+  ++generation_;
+  if (project_ == nullptr || project_->code_folder.empty()) {
+    load_status_ = absl::NotFoundError("No project code folder");
+    return;
+  }
+  data_dir_ =
+      std::filesystem::path(project_->GetAbsolutePath(project_->code_folder)) /
+      abyss::kDataDirRelative;
+  std::error_code ec;
+  if (!std::filesystem::exists(data_dir_ / abyss::kStylesFileName, ec)) {
+    load_status_ = absl::NotFoundError("No Abyss GBC styles.json");
+    return;
+  }
+  auto config =
+      abyss::StyleConfig::LoadFile(data_dir_ / abyss::kStylesFileName);
+  if (!config.ok()) {
+    load_status_ = config.status();
+    return;
+  }
+  config_ = std::move(*config);
+  auto coverage =
+      abyss::Coverage::LoadFile(data_dir_ / abyss::kCoverageFileName);
+  if (coverage.ok()) {
+    coverage_ = std::move(*coverage);
+    load_status_ = absl::OkStatus();
+  } else {
+    // styles.json alone still supports editing; the view needs coverage.
+    load_status_ = coverage.status();
+  }
+}
+
+const abyss::StyleView* DungeonAbyssGbcController::ViewForStyle(
+    const std::string& name) {
+  if (auto it = views_.find(name); it != views_.end()) {
+    return &it->second;
+  }
+  if (view_errors_.count(name) != 0 || !coverage_.has_value()) {
+    return nullptr;
+  }
+  const auto* coverage_style = coverage_->FindStyle(name);
+  if (coverage_style == nullptr) {
+    view_errors_[name] = absl::FailedPreconditionError(absl::StrFormat(
+        "coverage.json has no '%s' style yet; regenerate", name));
+    return nullptr;
+  }
+  auto view = abyss::BuildStyleView(data_dir_, *coverage_style);
+  if (!view.ok()) {
+    view_errors_[name] = view.status();
+    return nullptr;
+  }
+  return &views_.emplace(name, std::move(*view)).first->second;
+}
+
+std::string DungeonAbyssGbcController::GeneratedStyleForRoom(
+    int room_id) const {
+  if (!coverage_.has_value()) {
+    return "";
+  }
+  for (const auto& [name, style] : coverage_->styles()) {
+    if (std::find(style.rooms.begin(), style.rooms.end(), room_id) !=
+        style.rooms.end()) {
+      return name;
+    }
+  }
+  return "";
+}
+
+void DungeonAbyssGbcController::ApplyToRoom(zelda3::Room& room) {
+  auto& applied = applied_[room.id()];
+  if (applied.generation == generation_) {
+    return;
+  }
+  applied.generation = generation_;
+
+  std::string wanted;
+  const abyss::StyleView* view = nullptr;
+  if (gbc_view_) {
+    EnsureLoaded();
+    if (config_.has_value()) {
+      const auto assignment = config_->StyleForRoom(room.id());
+      if (assignment.style != nullptr) {
+        view = ViewForStyle(assignment.style->name);
+        if (view != nullptr) {
+          wanted = assignment.style->name;
+        }
+      }
+    }
+  }
+  if (wanted == applied.style) {
+    return;
+  }
+  if (view != nullptr) {
+    room.SetGraphicsSheetOverrides(view->sheet_overrides);
+    room.SetDungeonPaletteOverride(view->palette);
+  } else {
+    room.SetGraphicsSheetOverrides({});
+    room.SetDungeonPaletteOverride(std::nullopt);
+  }
+  applied.style = wanted;
+}
+
+void DungeonAbyssGbcController::DrawRoomControls(zelda3::Room& room,
+                                                 bool read_only) {
+  EnsureLoaded();
+  if (!config_.has_value()) {
+    return;  // Not an Oracle project with Abyss GBC data.
+  }
+  if (!ImGui::CollapsingHeader(ICON_MD_GAMEPAD " Eon Abyss GBC##AbyssGbc")) {
+    return;
+  }
+  const int room_id = room.id();
+  const auto assignment = config_->StyleForRoom(room_id);
+  const std::string current =
+      assignment.style != nullptr ? assignment.style->name : "";
+
+  // 1. View toggle. Global: the game picks the look from world state
+  //    ($7EF3CA == $40), not per room.
+  ImGui::TextUnformatted("View:");
+  ImGui::SameLine();
+  if (ImGui::RadioButton("Kalyxo (SNES)##AbyssView", !gbc_view_)) {
+    set_gbc_view(false);
+  }
+  ImGui::SameLine();
+  if (ImGui::RadioButton("Eon Abyss (GBC)##AbyssView", gbc_view_)) {
+    set_gbc_view(true);
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "Preview only: swaps in the room style's generated GBC sheets and "
+        "palette. Room data and the ROM are unchanged.");
+  }
+  if (gbc_view_ && !current.empty() && views_.count(current) == 0) {
+    if (auto it = view_errors_.find(current); it != view_errors_.end()) {
+      ImGui::TextColored(gui::GetWarningColor(), "%s",
+                         std::string(it->second.message()).c_str());
+    }
+  }
+  if (gbc_view_ && current.empty()) {
+    ImGui::TextDisabled("This room has no GBC style; it keeps the SNES look.");
+  }
+
+  // 2. Style assignment (styles.json).
+  if (edit_room_ != room_id) {
+    edit_room_ = room_id;
+    edit_style_index_ = 0;
+    const auto& styles = config_->styles();
+    for (size_t i = 0; i < styles.size(); ++i) {
+      if (styles[i].name == current) {
+        edit_style_index_ = static_cast<int>(i) + 1;
+      }
+    }
+    edit_voter_ = assignment.voter;
+    message_.clear();
+  }
+  const auto& styles = config_->styles();
+  auto style_label = [&](int index) -> std::string {
+    if (index <= 0) {
+      return "none (Kalyxo)";
+    }
+    const auto& style = styles[static_cast<size_t>(index - 1)];
+    return absl::StrFormat("%s (style %d)", style.name, style.style_id);
+  };
+
+  if (read_only) {
+    ImGui::BeginDisabled();
+  }
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+  if (ImGui::BeginCombo("Style##AbyssStyle",
+                        style_label(edit_style_index_).c_str())) {
+    for (int i = 0; i <= static_cast<int>(styles.size()); ++i) {
+      if (ImGui::Selectable(style_label(i).c_str(), edit_style_index_ == i)) {
+        edit_style_index_ = i;
+      }
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::SameLine();
+  ImGui::BeginDisabled(edit_style_index_ == 0);
+  ImGui::Checkbox("Voter##AbyssVoter", &edit_voter_);
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "Voter rooms ('rooms') choose the style's shared GBC palette. "
+        "Others ('more_rooms') only draw with it.");
+  }
+
+  const std::string target =
+      edit_style_index_ == 0
+          ? ""
+          : styles[static_cast<size_t>(edit_style_index_ - 1)].name;
+  const bool target_voter = !target.empty() && edit_voter_;
+  const bool unchanged =
+      target == current && (target.empty() || target_voter == assignment.voter);
+  ImGui::SameLine();
+  ImGui::BeginDisabled(unchanged);
+  if (ImGui::Button(ICON_MD_SAVE " Apply##AbyssApply")) {
+    auto result = abyss::SetRoomStyleInFile(data_dir_ / abyss::kStylesFileName,
+                                            room_id, target, target_voter);
+    if (result.ok()) {
+      message_ok_ = true;
+      message_ = absl::StrFormat("styles.json: room %s -> %s",
+                                 abyss::FormatRoomId(room_id),
+                                 target.empty() ? "none" : target);
+      Reload();
+      edit_room_ = room_id;  // Keep the message for this room.
+    } else {
+      message_ok_ = false;
+      message_ = std::string(result.status().message());
+    }
+  }
+  ImGui::EndDisabled();
+  if (read_only) {
+    ImGui::EndDisabled();
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_REFRESH "##AbyssReload")) {
+    Reload();
+    edit_room_ = -1;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Reload styles.json and coverage.json");
+  }
+
+  if (!message_.empty()) {
+    ImGui::TextColored(
+        message_ok_ ? gui::GetSuccessColor() : gui::GetErrorColor(), "%s",
+        message_.c_str());
+  }
+
+  // 3. Generated data out of date for this room.
+  const std::string generated = GeneratedStyleForRoom(room_id);
+  if (coverage_.has_value() && generated != current) {
+    ImGui::TextColored(gui::GetWarningColor(),
+                       ICON_MD_WARNING
+                       " Built data has %s; styles.json has %s. Regenerate:",
+                       generated.empty() ? "none" : generated.c_str(),
+                       current.empty() ? "none" : current.c_str());
+  } else if (!coverage_.has_value()) {
+    ImGui::TextColored(gui::GetWarningColor(),
+                       ICON_MD_WARNING " coverage.json missing (%s)",
+                       std::string(load_status_.message()).c_str());
+  }
+  if (!coverage_.has_value() || generated != current) {
+    ImGui::TextDisabled("%s", abyss::kRegenerateCommand);
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_CONTENT_COPY "##AbyssCopyRegen")) {
+      ImGui::SetClipboardText(abyss::kRegenerateCommand);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Copy; run it from the Oracle of Secrets folder");
+    }
+  }
+}
+
+}  // namespace editor
+}  // namespace yaze

@@ -308,6 +308,9 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   if (!req.sheet_overrides.empty()) {
     room.SetGraphicsSheetOverrides(req.sheet_overrides);
   }
+  if (req.dungeon_palette_override.has_value()) {
+    room.SetDungeonPaletteOverride(req.dungeon_palette_override);
+  }
   room.SetDrawItemIndicators((req.overlay_flags & RenderOverlay::kItems) != 0);
 
   // Load sprites (requires ROM, game_data not needed here).

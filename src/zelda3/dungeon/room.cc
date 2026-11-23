@@ -1702,7 +1702,10 @@ void Room::RenderRoomGraphics() {
     return;
 
   const int palette_id = ResolveRenderPaletteId();
-  auto bg1_palette = dungeon_pal_group[palette_id];
+  const bool palette_overridden = dungeon_palette_override_.has_value() &&
+                                  !dungeon_palette_override_->empty();
+  auto bg1_palette = palette_overridden ? *dungeon_palette_override_
+                                        : dungeon_pal_group[palette_id];
   ApplyBackgroundPaletteOverrides(background_palette_overrides_, &bg1_palette);
 
   object_bg1_buffer_.EnsureBitmapInitialized();
@@ -1744,8 +1747,13 @@ void Room::RenderRoomGraphics() {
     //
     // Drawing formula (see ObjectDrawer): final_color = pixel + (pal * 16).
     // Where pal is the 3-bit tile palette field (0-7) and pixel is 1-15.
+    // An override palette has no ROM address; leave the map empty.
+    if (palette_overridden)
+      rendered_palette_addresses_ = {};
     const auto render_palette = BuildDungeonRenderPalette(
-        bg1_palette, hud_palette, &rendered_palette_addresses_, palette_id);
+        bg1_palette, hud_palette,
+        palette_overridden ? nullptr : &rendered_palette_addresses_,
+        palette_id);
 
     // Retain this room's palette context. The active presentation publishes it
     // atomically with its bitmap; auxiliary room renders must not replace the
@@ -1889,7 +1897,10 @@ void Room::LoadLayoutTilesToBuffer() {
     return;
 
   const int palette_id = ResolveDungeonPaletteId();
-  auto room_palette = dungeon_pal_group[palette_id];
+  auto room_palette = dungeon_palette_override_.has_value() &&
+                              !dungeon_palette_override_->empty()
+                          ? *dungeon_palette_override_
+                          : dungeon_pal_group[palette_id];
   gfx::PaletteGroup palette_group;
   palette_group.AddPalette(room_palette);
   // Palette chunking follows direct CGRAM row mirroring: tile palette bits
@@ -1962,7 +1973,10 @@ void Room::RenderObjectsToBackground() {
     return;
 
   const int palette_id = ResolveDungeonPaletteId();
-  auto room_palette = dungeon_pal_group[palette_id];
+  auto room_palette = dungeon_palette_override_.has_value() &&
+                              !dungeon_palette_override_->empty()
+                          ? *dungeon_palette_override_
+                          : dungeon_pal_group[palette_id];
   // Dungeon palettes are 90-color palettes for 3BPP graphics (8-color strides)
   // Pass the full palette to ObjectDrawer so it can handle all palette indices
   gfx::PaletteGroup palette_group;

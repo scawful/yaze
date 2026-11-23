@@ -1298,6 +1298,18 @@ class Room {
   static void ApplyBackgroundPaletteOverrides(
       const std::map<uint8_t, uint16_t>& overrides,
       gfx::SnesPalette* dungeon_palette);
+  /// Dungeon palette (90 colors: CGRAM rows 2-7, 15 colors each) to render
+  /// instead of the ROM set the header palette selects, for example an Eon
+  /// Abyss GBC style. View only: the ROM and GameData palettes are unchanged,
+  /// and rendered_palette_addresses() is left empty so palette tools cannot
+  /// trace an override color back to a ROM address. Marks graphics dirty.
+  void SetDungeonPaletteOverride(std::optional<gfx::SnesPalette> palette) {
+    dungeon_palette_override_ = std::move(palette);
+    MarkGraphicsDirty();
+  }
+  const std::optional<gfx::SnesPalette>& dungeon_palette_override() const {
+    return dungeon_palette_override_;
+  }
 
   /// True when a sheet this room copied from GameData's sheet store has a
   /// newer store revision than the copy (an unsaved graphics edit).
@@ -1390,6 +1402,7 @@ class Room {
   std::map<uint8_t, uint16_t> background_palette_overrides_;
   bool ignore_tile_patterns_preview_ = false;
   std::map<uint32_t, uint16_t> tile_pattern_word_overrides_;
+  std::optional<gfx::SnesPalette> dungeon_palette_override_;
   // Sheet id and store revision of each store sheet in current_gfx16_.
   std::vector<std::pair<uint16_t, uint64_t>> source_sheet_revisions_;
   uint64_t graphics_revision_ = 0;

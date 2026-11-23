@@ -14,6 +14,7 @@
 #include <vector>
 #include "app/editor/sprite/actor_canvas_preview.h"
 
+#include "app/editor/dungeon/dungeon_abyss_gbc_controls.h"
 #include "app/editor/dungeon/dungeon_entrance_camera.h"
 #include "app/editor/dungeon/dungeon_proposal_markup.h"
 #include "app/editor/dungeon/dungeon_proposal_overlay.h"
@@ -522,6 +523,10 @@ class DungeonCanvasViewer {
   // The editor owns inference; standalone viewers retain their fixed context.
   void SetEntranceBlocksetResolver(std::function<uint8_t(int)> resolver) {
     entrance_blockset_resolver_ = std::move(resolver);
+  }
+  // Oracle Eon Abyss GBC view and style controls; nullptr hides them.
+  void SetAbyssGbcController(DungeonAbyssGbcController* controller) {
+    abyss_gbc_ = controller;
   }
   void SetEntranceCameraOverlay(int entrance_slot,
                                 const DungeonEntranceCameraState& state) {
@@ -1163,6 +1168,7 @@ class DungeonCanvasViewer {
   int current_entrance_id_ = -1;
   uint8_t current_entrance_blockset_ = 0xFF;
   std::function<uint8_t(int)> entrance_blockset_resolver_;
+  DungeonAbyssGbcController* abyss_gbc_ = nullptr;
   int camera_overlay_entrance_slot_ = -1;
   std::optional<DungeonEntranceCameraState> entrance_camera_overlay_;
   // Used by overworld editor for double-click entrance → open dungeon room
