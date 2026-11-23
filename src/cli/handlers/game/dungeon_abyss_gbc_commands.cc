@@ -173,13 +173,11 @@ absl::StatusOr<std::optional<AbyssGbcRoomView>> LoadAbyssGbcRoomView(
 
 absl::Status DungeonAbyssStyleCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
-  const bool list = parser.HasFlag("list");
+  // No --room lists every style. (z3ed's global parser owns --list.)
   const bool has_room = parser.GetString("room").has_value();
-  if (list == has_room) {
-    return absl::InvalidArgumentError("Pass exactly one of --list or --room");
-  }
-  if (list && (parser.GetString("set").has_value() || parser.HasFlag("set"))) {
-    return absl::InvalidArgumentError("--set needs --room, not --list");
+  if (!has_room &&
+      (parser.GetString("set").has_value() || parser.HasFlag("set"))) {
+    return absl::InvalidArgumentError("--set needs --room");
   }
   if (parser.HasFlag("set") && !parser.GetString("set").has_value()) {
     return absl::InvalidArgumentError("--set needs a style name or none");
@@ -206,7 +204,7 @@ absl::Status DungeonAbyssStyleCommandHandler::Execute(
 
   formatter.AddField("styles_path", styles_path.string());
 
-  if (parser.HasFlag("list")) {
+  if (!parser.GetString("room").has_value()) {
     formatter.BeginArray("styles");
     for (const auto& style : config.styles()) {
       formatter.BeginObject();

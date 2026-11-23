@@ -48,7 +48,7 @@ absl::StatusOr<std::optional<AbyssGbcRoomView>> LoadAbyssGbcRoomView(
 // Show or change which Abyss GBC style draws a dungeon room.
 //
 // Usage:
-//   dungeon-abyss-style --list [--abyss-dir=<dir>|--project-context=<p>]
+//   dungeon-abyss-style [--abyss-dir=<dir>|--project-context=<p>]   (lists)
 //   dungeon-abyss-style --room=<id> [--abyss-dir=<dir>|--project-context=<p>]
 //   dungeon-abyss-style --room=<id> --set=<style|none> [--voter] [--write]
 //
@@ -59,8 +59,8 @@ class DungeonAbyssStyleCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "dungeon-abyss-style"; }
   std::string GetUsage() const override {
-    return "dungeon-abyss-style (--list | --room=<id> [--set=<style|none> "
-           "[--voter] [--write]]) [--abyss-dir=<dir>] "
+    return "dungeon-abyss-style [--room=<id> [--set=<style|none> "
+           "[--voter] [--write]]] [--abyss-dir=<dir>] "
            "[--project-context=<project.yaze>]";
   }
   bool RequiresRom() const override { return false; }
@@ -70,8 +70,10 @@ class DungeonAbyssStyleCommandHandler : public resources::CommandHandler {
     descriptor.summary =
         "Show or set which Eon Abyss GBC style (styles.json) draws a room";
     descriptor.entries = {
-        {"list", "List styles, their rooms and coverage.json drift", ""},
-        {"room", "Room id (hex: 0x01F, $1F or 1F; #31 for decimal)", ""},
+        {"room",
+         "Room id (hex: 0x01F, $1F or 1F; #31 for decimal). Without it, "
+         "list styles, their rooms and coverage.json drift",
+         ""},
         {"set", "Style name, or none to keep the SNES look", ""},
         {"voter",
          "Put the room in 'rooms' (palette voter) instead of 'more_rooms'", ""},
