@@ -589,7 +589,7 @@ void MusicPlayer::PlaySongDirect(int song_id) {
   dsp.ResetSampleBuffer();
 
   const int samples_per_frame =
-      emulator_->wanted_samples() > 0 ? emulator_->wanted_samples_ : 533;
+      emulator_->wanted_samples() > 0 ? emulator_->wanted_samples() : 533;
   for (int f = 0; f < 2; ++f) {
     emulator_->snes().RunSpcAudioFrame();
     prime_buffer_.fill(0);
