@@ -3074,6 +3074,21 @@ void EditorManager::FinishPendingRomSaveAttempt(const absl::Status& status) {
 }
 
 absl::Status EditorManager::SaveCurrentSession(bool allow_dialogs) {
+  const std::filesystem::path descriptor(current_project_.filepath);
+  if (!descriptor.empty() && descriptor.filename() == "project.yaze" &&
+      SessionHasPendingUnsavedWork(GetCurrentSessionIndex())) {
+    std::error_code error;
+    const auto packet =
+        descriptor.parent_path().parent_path() / "proposal.json";
+    if (std::filesystem::exists(packet, error))
+      return SaveProposalDraftImpl(/*export_feedback=*/true);
+    if (error)
+      return absl::FailedPreconditionError(error.message());
+  }
+  return SaveCurrentSessionImpl(allow_dialogs);
+}
+
+absl::Status EditorManager::SaveCurrentSessionImpl(bool allow_dialogs) {
   // An established ROM save owns its confirmation and one-shot exemptions.
   if (rom_lifecycle_.HasPendingRomSave()) {
     if (!allow_dialogs)

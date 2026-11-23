@@ -177,6 +177,7 @@ json BuildMapDiffJson(const MapDiffResult& diff) {
   out["map"] = MapIdText(diff.map_id);
   out["changed"] = diff.HasChanges();
   out["categories"] = diff.ChangedCategories();
+  out["changes"] = MapDiffSentences(diff);
   out["presence"] = {{"before", diff.before_present},
                      {"after", diff.after_present}};
   out["parent"] = {{"before", MapIdText(diff.parent_before)},
@@ -572,6 +573,8 @@ absl::Status OverworldMapDiffCommandHandler::ValidateArgs(
   if (!parser.GetString("baseline").has_value()) {
     return absl::InvalidArgumentError("Missing required --baseline argument");
   }
+  if (parser.HasFlag("include-children") && !parser.GetString("map"))
+    return absl::InvalidArgumentError("--include-children requires --map");
   const int selectors = (parser.GetString("map").has_value() ? 1 : 0) +
                         (parser.GetString("maps").has_value() ? 1 : 0) +
                         (parser.HasFlag("all") ? 1 : 0);
@@ -624,6 +627,19 @@ absl::Status OverworldMapDiffCommandHandler::Execute(
     RETURN_IF_ERROR(ParseMapId(*parser.GetString("map"), &map_id));
     RETURN_IF_ERROR(check_range(map_id));
     map_ids.push_back(map_id);
+    if (parser.HasFlag("include-children")) {
+      const auto belongs_to_target = [map_id](LoadedOverworld& loaded, int id) {
+        const auto* screen = id < loaded.map_count
+                                 ? loaded.overworld->overworld_map(id)
+                                 : nullptr;
+        return screen && screen->parent() == map_id;
+      };
+      for (int id = 0; id < map_count; ++id) {
+        if (id != map_id && (belongs_to_target(before_world, id) ||
+                             belongs_to_target(after_world, id)))
+          map_ids.push_back(id);
+      }
+    }
   } else {
     const std::string list = parser.GetString("maps").value_or("");
     for (absl::string_view part :
@@ -660,6 +676,8 @@ absl::Status OverworldMapDiffCommandHandler::Execute(
     json report;
     report["baseline"] = baseline_path;
     report["mode"] = all ? "all" : (single ? "map" : "maps");
+    if (parser.HasFlag("include-children"))
+      report["mode"] = "area";
     report["units"] =
         "x/y are 16px cells from the top-left of the map the entry is stored "
         "on; tile16 x/y are 0-31 inside the 32x32 screen";

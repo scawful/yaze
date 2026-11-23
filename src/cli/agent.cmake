@@ -6,7 +6,6 @@ set(_YAZE_NEEDS_AGENT FALSE)
 
 set(YAZE_AGENT_CORE_SOURCES
   cli/service/ai/ai_service.cc
-  cli/service/ai/subprocess_runner.cc
   cli/service/ai/cli_harness_service.cc
   cli/service/ai/openai_compatible_client.cc
   cli/service/ai/agent_backend_registry.cc

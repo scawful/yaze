@@ -1,6 +1,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -83,9 +84,47 @@ class ProposalWorkbenchTest(unittest.TestCase):
             self.prepare()
 
     def test_symlink_cannot_alias_shared_asset(self):
-        (self.project / "alias").symlink_to(self.project / "rom")
+        (self.project / "source/alias").symlink_to(self.project / "rom")
         with self.assertRaisesRegex(ValueError, "Symlink"):
             self.prepare()
+
+    def test_shared_working_tree_and_declared_assets_get_private_bindings(self):
+        shared = self.root / "code"
+        shared.mkdir()
+        subprocess.run(["git", "init", "-q", shared], check=True)
+        entry = shared / "main.asm"
+        entry.write_text("saved version")
+        subprocess.run(["git", "-C", shared, "add", entry], check=True)
+        entry.write_text("working version")
+        (shared / "new.asm").write_text("uncommitted source")
+        (shared / ".gitignore").write_text(".cache/\n")
+        for root in (self.project / ".workspace", shared / ".cache"):
+            root.mkdir()
+            (root / "link").symlink_to(shared)
+        (self.project / "unrelated").write_text("not an input")
+        description = self.text.replace("code_folder=source", "code_folder=../code")
+        description = description.replace("[build]", f"[build]\ngit_repository={shared}\n"
+                                                     f"asm_entry_point={entry}")
+        (self.project / "project.yaze").write_text(description)
+        self.prepare()
+        _, draft = workbench.load_packet(self.out)
+        config = workbench.descriptor(draft / "project.yaze")
+        private = workbench.within(draft, config["files"]["code_folder"])
+        self.assertEqual(workbench.within(draft, config["build"]["git_repository"]), private)
+        private_entry = workbench.within(draft, config["build"]["asm_entry_point"])
+        self.assertEqual(private_entry.read_text(), "working version")
+        self.assertTrue((private / "new.asm").is_file())
+        private_entry.write_text("edited draft")
+        self.assertEqual(entry.read_text(), "working version")
+        for path in (draft / "unrelated", draft / ".workspace", private / ".cache", private / ".git"):
+            self.assertFalse(path.exists())
+
+    def test_external_asm_entry_outside_declared_source_is_rejected(self):
+        (self.project / "project.yaze").write_text(
+            self.text.replace("[build]", "[build]\nasm_entry_point=../elsewhere.asm"))
+        with self.assertRaisesRegex(ValueError, "escapes"):
+            self.prepare()
+        self.assertFalse(self.out.exists())
 
     def test_receipt_and_stale_build_preserved_outside_draft(self):
         self.prepare()

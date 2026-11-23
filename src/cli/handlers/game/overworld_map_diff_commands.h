@@ -139,7 +139,8 @@ class OverworldMapDiffCommandHandler : public resources::CommandHandler {
            "cells, sprites per game state, entrances, exits and items";
   }
   std::string GetUsage() const override {
-    return "overworld-map-diff --baseline <before.sfc> [--map <hex id>] "
+    return "overworld-map-diff --baseline <before.sfc> [--map <hex id> "
+           "[--include-children]] "
            "[--maps <hex id,...>] [--all] [--format <json|text>]";
   }
   std::string GetDefaultFormat() const override { return "text"; }

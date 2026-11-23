@@ -55,6 +55,10 @@ void EditorManager::InitializeProposalWorkspace() {
 }
 
 absl::Status EditorManager::SaveProposalDraft() {
+  return SaveProposalDraftImpl(/*export_feedback=*/false);
+}
+
+absl::Status EditorManager::SaveProposalDraftImpl(bool export_feedback) {
 #if defined(__EMSCRIPTEN__) || !defined(YAZE_WITH_JSON)
   return absl::UnimplementedError(
       "Proposal draft receipts require a native JSON-enabled editor");
@@ -83,7 +87,7 @@ absl::Status EditorManager::SaveProposalDraft() {
   // Explicit Project Save creates this owner's receipt even for a clean clone.
   // Normal session Save also flushes ROM work for projects without source sheets.
   RETURN_IF_ERROR(SaveProject());
-  RETURN_IF_ERROR(SaveCurrentSession(/*allow_dialogs=*/false));
+  RETURN_IF_ERROR(SaveCurrentSessionImpl(/*allow_dialogs=*/false));
   if (GetCurrentSessionId() != session || GetCurrentRom() != rom ||
       current_project_.filepath != workspace.project_file.string() ||
       rom_lifecycle_.HasPendingRomSave() ||
@@ -97,6 +101,12 @@ absl::Status EditorManager::SaveProposalDraft() {
       editing_rom.string());
   if (!identity.ok())
     return identity.status();
+  if (export_feedback) {
+    const auto feedback = core::ExportProposalFeedback(workspace, "");
+    if (!feedback.ok())
+      return absl::InternalError("Draft saved, but feedback export failed: " +
+                                 std::string(feedback.status().message()));
+  }
   return absl::OkStatus();
 #endif
 }

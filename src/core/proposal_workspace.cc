@@ -6,9 +6,14 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "absl/strings/str_format.h"
+#include "cli/service/ai/subprocess_runner.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
+#include "rom/rom.h"
 #include "util/macro.h"
+#include "util/platform_paths.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
 
 #if defined(YAZE_WITH_JSON)
@@ -44,6 +49,42 @@ absl::StatusOr<fs::path> ContainedPath(const fs::path& root,
       return absl::InvalidArgumentError("Proposal path contains a symlink");
   }
   return current;
+}
+
+// Compare the committed files through the same decoder and JSON contract as z3ed.
+absl::StatusOr<nlohmann::json> CompareSavedTarget(
+    const ProposalWorkspace& workspace, bool page_tile16) {
+  ASSIGN_OR_RETURN(auto executable, util::PlatformPaths::GetExecutablePath());
+  cli::SubprocessOptions process;
+  process.executable = util::FindCompanionZ3edPath(executable);
+  if (process.executable.empty())
+    return absl::NotFoundError("The companion z3ed is missing");
+  const bool dungeon = workspace.domain == "dungeon";
+  process.args = {
+      dungeon ? "dungeon-room-diff" : "overworld-map-diff",
+      "--rom=" + workspace.rom_file.string(),
+      "--baseline=" + (workspace.root / "baseline.rom").string(),
+      absl::StrFormat("--%s=0x%X", dungeon ? "room" : "map", workspace.target),
+      "--format=json"};
+  if (dungeon) {
+    process.args.push_back(absl::StrFormat("--graphics-entrance=0x%X",
+                                           workspace.graphics_entrance_slot));
+  } else {
+    process.args.push_back("--include-children");
+    if (page_tile16)
+      process.args.push_back("--experimental-page-tile16");
+  }
+  ASSIGN_OR_RETURN(auto result, cli::RunSubprocess(process));
+  if (result.exit_code != 0 || result.output_truncated)
+    return absl::FailedPreconditionError("Target comparison failed: " +
+                                         result.stderr_output);
+  auto report = nlohmann::json::parse(result.stdout_output, nullptr, false);
+  if (!report.is_object() || !report.contains(dungeon ? "rooms" : "maps"))
+    return absl::DataLossError("z3ed returned an incomplete target comparison");
+  if (!dungeon && report.value("mode", "") != "area")
+    return absl::FailedPreconditionError(
+        "The companion z3ed does not support area comparisons");
+  return report;
 }
 
 }  // namespace
@@ -132,8 +173,8 @@ absl::Status ValidateProposalProjectBindings(
   }
 }
 
-absl::StatusOr<ProposalWorkspace> LoadProposalWorkspace(
-    const fs::path& packet_root) {
+static absl::StatusOr<ProposalWorkspace> ReadProposalWorkspace(
+    const fs::path& packet_root, bool* page_tile16) {
 #if defined(YAZE_WITH_JSON)
   try {
     ProposalWorkspace result;
@@ -147,9 +188,9 @@ absl::StatusOr<ProposalWorkspace> LoadProposalWorkspace(
     if (!packet.at("target").is_number_integer())
       return absl::InvalidArgumentError("Proposal target must be an integer");
     result.target = packet.at("target").get<int>();
-    const int limit = result.domain == "dungeon" ? 296 : 192;
     if ((result.domain != "dungeon" && result.domain != "overworld") ||
-        result.target < 0 || result.target >= limit) {
+        result.target < 0 ||
+        (result.domain == "overworld" && result.target >= 192)) {
       return absl::InvalidArgumentError("Invalid proposal domain or target");
     }
     if (result.domain == "dungeon") {
@@ -177,6 +218,17 @@ absl::StatusOr<ProposalWorkspace> LoadProposalWorkspace(
         !fs::is_regular_file(result.rom_file)) {
       return absl::InvalidArgumentError(
           "Proposal draft project or ROM is missing");
+    }
+    if (result.domain == "dungeon") {
+      Rom rom;
+      Rom::LoadOptions options;
+      options.load_resource_labels = false;
+      RETURN_IF_ERROR(rom.LoadFromFile(result.rom_file.string(), options));
+      ASSIGN_OR_RETURN(auto layout,
+                       zelda3::ResolveDungeonRoomLayout(rom.vector()));
+      if (!layout.contains_room(result.target))
+        return absl::InvalidArgumentError(
+            "Proposal room is outside the loaded ROM");
     }
     ASSIGN_OR_RETURN(auto baseline_hash, ComputeSourceArtifactFileSha256(
                                              result.root / "baseline.rom"));
@@ -215,6 +267,8 @@ absl::StatusOr<ProposalWorkspace> LoadProposalWorkspace(
     RETURN_IF_ERROR(parsed.LoadDescriptorFromString(
         contents.str(), result.project_file.string()));
     RETURN_IF_ERROR(ValidateProposalProjectBindings(parsed, result));
+    if (page_tile16)
+      *page_tile16 = parsed.experimental_page_tile16;
     return result;
   } catch (const std::exception& error) {
     return absl::InvalidArgumentError(error.what());
@@ -224,10 +278,17 @@ absl::StatusOr<ProposalWorkspace> LoadProposalWorkspace(
 #endif
 }
 
+absl::StatusOr<ProposalWorkspace> LoadProposalWorkspace(
+    const fs::path& packet_root) {
+  return ReadProposalWorkspace(packet_root, nullptr);
+}
+
 absl::StatusOr<fs::path> ExportProposalFeedback(
     const ProposalWorkspace& workspace, const std::string& note) {
 #if defined(YAZE_WITH_JSON)
-  ASSIGN_OR_RETURN(auto fresh, LoadProposalWorkspace(workspace.root));
+  bool page_tile16 = false;
+  ASSIGN_OR_RETURN(auto fresh,
+                   ReadProposalWorkspace(workspace.root, &page_tile16));
   if (fresh.project_file != workspace.project_file ||
       fresh.rom_file != workspace.rom_file ||
       fresh.proposal_id != workspace.proposal_id ||
@@ -279,9 +340,18 @@ absl::StatusOr<fs::path> ExportProposalFeedback(
         {"changed_files", changed},
         {"note", note},
         {"unbound_reference_count", fresh.unbound_references},
-        {"semantic_diff",
-         "pending domain exporter; file changes do not prove room/map scope"},
         {"adoption", "never automatic"}};
+    if (edited_hash == fresh.baseline_rom_sha256) {
+      feedback["semantic_diff"] = {{"status", "rom_unchanged"}};
+    } else {
+      auto diff = CompareSavedTarget(fresh, page_tile16);
+      if (diff.ok())
+        feedback["semantic_diff"] = {{"status", "compared"}, {"report", *diff}};
+      else
+        feedback["semantic_diff"] = {
+            {"status", "unavailable"},
+            {"reason", std::string(diff.status().message())}};
+    }
     const auto stamp = std::chrono::duration_cast<std::chrono::microseconds>(
                            std::chrono::system_clock::now().time_since_epoch())
                            .count();

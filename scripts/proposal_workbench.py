@@ -8,9 +8,11 @@ import argparse
 import configparser
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 
 SCHEMA = "yaze.proposal-workbench.v1"
@@ -46,6 +48,183 @@ def within(root, value):
     return path
 
 
+BUILD_PATHS = ("output_folder", "build_target", "asm_entry_point", "git_repository")
+CACHE_DIRS = {".cache", ".workspace", ".git", "__pycache__", ".ruff_cache",
+              ".pytest_cache", "CMakeFiles", "build", "node_modules"}
+
+
+def reject_symlinks(path, root):
+    # Check the lexical path before resolve() can hide an intervening symlink.
+    for parent in (path, *path.parents):
+        if parent == root:
+            break
+        if parent.is_symlink():
+            raise ValueError(f"Symlink is not an isolated proposal asset: {parent}")
+
+
+def checked_path(root, value):
+    reject_symlinks(root / value, root)
+    return within(root, value)
+
+
+def z3ed_json(args, executable=None):
+    tool = executable or os.environ.get("OOS_Z3ED_BIN") or "z3ed"
+    result = subprocess.run([tool, *args, "--format=json"], capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or result.stdout.strip() or
+                         f"z3ed exited with {result.returncode}")
+    return json.loads(result.stdout)
+
+
+def room_count(rom, executable):
+    # Legacy images have no OOSR descriptor. For either possible copier-header
+    # offset, let the native loader strip the header and validate the split tables.
+    with rom.open("rb") as stream:
+        for offset in (0x7FE80, 0x80080):
+            stream.seek(offset)
+            if stream.read(4) == b"OOSR":
+                return z3ed_json(["oracle-alloc-status", f"--rom={rom}"],
+                                 executable)["layout"]["room_count"]
+    return 296
+
+
+def list_bindings(config, bind):
+    """Apply the same containment/relocation rule to paths embedded in lists."""
+    changes = {}
+    annotations = config.get("atlas", "annotations", fallback="")
+    if annotations:
+        changes["atlas", "annotations"] = ",".join(
+            bind(value.strip()) for value in annotations.split(",") if value.strip())
+    if config.has_section("sprite_assets"):
+        for key, value in config.items("sprite_assets"):
+            asset = json.loads(value)
+            for field in ("zsm_path", "source_path"):
+                if asset.get(field):
+                    asset[field] = bind(asset[field])
+            for row in asset.get("graphics_sources", []):
+                if row.get("path"):
+                    row["path"] = bind(row["path"])
+            if asset != json.loads(value):
+                changes["sprite_assets", key] = json.dumps(asset)
+    return changes
+
+
+def snapshot_inputs(project, config, output):
+    """Map private relative filenames to the original working-tree files."""
+    files = {}
+    changes = {}
+    private_source = Path("proposal-source")
+    code = config.get("files", "code_folder", fallback="")
+    shared = (project / code).resolve() if code else project
+    external = not shared.is_relative_to(project)
+
+    def add(path, relative):
+        previous = files.setdefault(relative.as_posix(), path)
+        if previous != path:
+            raise ValueError(f"Private snapshot path collision: {relative}")
+
+    directories = set()
+
+    def collect_tree(root, path, prefix=Path()):
+        path = checked_path(root, path)
+        relative = prefix / path.relative_to(root)
+        if path.is_file():
+            add(path, relative)
+        elif path.is_dir():
+            directories.add(relative)
+            for child in sorted(path.iterdir()):
+                if child.name not in CACHE_DIRS:
+                    collect_tree(root, child, prefix)
+        elif path.exists():
+            raise ValueError(f"Unsupported bundle entry: {path}")
+
+    def collect(value, directory_only=False):
+        path = checked_path(project, value)
+        if directory_only:
+            directories.add(path.relative_to(project))
+        else:
+            collect_tree(project, path)
+
+    if external:
+        if (output.is_relative_to(shared) or shared.is_relative_to(output)
+                or project.is_relative_to(shared) or not shared.is_dir()
+                or (project / private_source).exists()):
+            raise ValueError("Shared source and private snapshot must be distinct directories")
+        # Git's inventory excludes ignored build products and administrative
+        # worktrees. Read current files, including local edits and new sources.
+        reject_symlinks(project / code, project)
+        if (shared / ".git").exists():
+            listing = subprocess.run(
+                ["git", "-C", str(shared), "ls-files", "-z", "--cached", "--others",
+                 "--exclude-standard"], capture_output=True, check=True)
+            for name in listing.stdout.split(b"\0"):
+                relative = Path(os.fsdecode(name))
+                if name and not CACHE_DIRS.intersection(relative.parts):
+                    path = checked_path(shared, relative)
+                    if path.is_file():
+                        add(path, private_source / relative)
+        else:
+            collect_tree(shared, shared, private_source)
+        # A declared sheet may be an ignored, locally authored input.
+        spec = config.get("graphics_sheets", "source_spec", fallback="")
+        if spec:
+            spec_file = checked_path(shared, spec)
+            add(spec_file, private_source / spec_file.relative_to(shared))
+            for sheet in json.loads(spec_file.read_text())["sheets"]:
+                asset = checked_path(spec_file.parent, sheet["source"])
+                add(asset, private_source / asset.relative_to(shared))
+
+    for section, keys in (("files", config["files"]), ("build", BUILD_PATHS),
+                          ("atlas", ("symbols", "export_folder")),
+                          ("agent_settings", ("custom_system_prompt", "builder_blueprint_path"))):
+        for key in keys:
+            value = config.get(section, key, fallback="")
+            if not value or key == "additional_roms":
+                continue
+            original = (project / value).resolve()
+            if external and (section, key) in {("files", "code_folder"),
+                                               ("build", "git_repository"),
+                                               ("build", "asm_entry_point")} and original.is_relative_to(shared):
+                relative = checked_path(shared, original).relative_to(shared)
+                changes[section, key] = (private_source / relative).as_posix()
+                if original.is_file():
+                    add(original, private_source / relative)
+            else:
+                collect(value, key in {"rom_backup_folder", "output_folder", "export_folder",
+                                       "git_repository"})
+                if Path(value).is_absolute():
+                    changes[section, key] = str(output / "Draft.yazeproj" /
+                                                within(project, value).relative_to(project))
+    def bind_list_input(value):
+        collect(value)
+        return within(project, value).relative_to(project).as_posix()
+
+    changes.update(list_bindings(config, bind_list_input))
+    # Preview manifests use paths relative to the manifest's own directory.
+    preview = config.get("files", "overworld_graphics_preview", fallback="")
+    if preview:
+        preview = checked_path(project, preview)
+        if preview.is_file():
+            def collect_preview_paths(node):
+                if isinstance(node, list):
+                    for item in node:
+                        collect_preview_paths(item)
+                elif isinstance(node, dict):
+                    if isinstance(node.get("path"), str):
+                        collect(checked_path(preview.parent, node["path"]))
+                    for item in node.values():
+                        collect_preview_paths(item)
+            collect_preview_paths(json.loads(preview.read_text()))
+
+    for value in ("project.yaze", "manifest.json", "project.yaze.native-save.json"):
+        collect(value)
+    built = config.get("build", "build_target", fallback="")
+    if built:
+        collect(Path(built).with_suffix(".build.json"))
+        collect(str(built) + ".build.json")
+    return files, directories, changes
+
+
 def descriptor(path):
     config = configparser.ConfigParser(interpolation=None, strict=True)
     config.read_string(path.read_text(encoding="utf-8"))
@@ -60,11 +239,15 @@ def validate_paths(root, config):
             continue
         if key == "additional_roms":
             raise ValueError("Multiple-ROM proposals need explicit per-ROM custody")
-        within(root, value)
-    for key in ("output_folder", "build_target", "asm_entry_point", "git_repository"):
-        value = config.get("build", key, fallback="")
-        if value:
-            within(root, value)
+        checked_path(root, value)
+    for section, keys in (("build", BUILD_PATHS), ("atlas", ("symbols", "export_folder")),
+                          ("planning", ("file",)),
+                          ("agent_settings", ("custom_system_prompt", "builder_blueprint_path"))):
+        for key in keys:
+            value = config.get(section, key, fallback="")
+            if value:
+                checked_path(root, value)
+    list_bindings(config, lambda value: str(checked_path(root, value)))
     if config.get("build", "asm_sources", fallback=""):
         raise ValueError("Explicit asm_sources lists are not supported in v1")
     for key in ("build_script", "run_script"):
@@ -90,7 +273,6 @@ def replace_fields(text, changes):
     """Keep all unrelated labels, comments, ordering and settings verbatim."""
     section = ""
     out = []
-    found = set()
     for line in text.splitlines(keepends=True):
         stripped = line.strip()
         if stripped.startswith("[") and stripped.endswith("]"):
@@ -100,13 +282,12 @@ def replace_fields(text, changes):
             pair = (section, key)
             if pair in changes:
                 line = f"{key}={changes[pair]}\n"
-                found.add(pair)
         out.append(line)
     return "".join(out)
 
 
 def prepare(project, output, domain, target, proposal_id, entrance=None,
-            references=(), context_note=""):
+            references=(), context_note="", z3ed=None):
     project, output = project.resolve(), output.resolve()
     if project.suffix != ".yazeproj" or not (project / "project.yaze").is_file():
         raise ValueError("Use an existing self-contained .yazeproj directory")
@@ -116,23 +297,27 @@ def prepare(project, output, domain, target, proposal_id, entrance=None,
         raise ValueError("Domain must be overworld or dungeon")
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", proposal_id):
         raise ValueError("Proposal ID must use 1..100 letters, digits, dots, underscores or hyphens")
-    if not 0 <= target < (192 if domain == "overworld" else 296):
-        raise ValueError("Target is outside the supported map/room range")
     if domain == "dungeon" and (entrance is None or not 0 <= entrance < 140):
         raise ValueError("Dungeon proposals require an explicit graphics entrance slot (0..139)")
     if domain == "overworld" and entrance is not None:
         raise ValueError("Overworld proposals cannot select dungeon graphics entrances")
-    original = inventory(project)
-    config = descriptor(project / "project.yaze")
-    rom = validate_paths(project, config)
+    config = descriptor(checked_path(project, "project.yaze"))
+    rom = checked_path(project, config.get("files", "rom_filename"))
+    if not 0 <= target < (192 if domain == "overworld" else room_count(rom, z3ed)):
+        raise ValueError("Target is outside the supported map/room range")
+    files, directories, changes = snapshot_inputs(project, config, output)
+    original = {relative: digest(source) for relative, source in files.items()}
     refs = [(p.resolve(), digest(p.resolve())) for p in references]
-    # All source validation precedes output creation. A failed copy remains
-    # available for inspection, but no proposal.json is published on failure.
     output.mkdir(parents=True)
     draft = output / "Draft.yazeproj"
-    shutil.copytree(project, draft)
-    if inventory(draft) != original or inventory(project) != original:
-        raise ValueError("Bundle changed during copy; incomplete draft retained")
+    for directory in sorted(directories):
+        (draft / directory).mkdir(parents=True, exist_ok=True)
+    for relative, source in files.items():
+        dest = draft / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, dest)
+    if inventory(draft) != original:
+        raise ValueError("Input changed during copy; incomplete draft retained")
     history = output / "inherited-history"
     history.mkdir()
     receipt = draft / "project.yaze.native-save.json"
@@ -150,20 +335,13 @@ def prepare(project, output, domain, target, proposal_id, entrance=None,
                 old.rename(dest)
     text = (draft / "project.yaze").read_text()
     # Relocate only known path fields, not dialogue, labels or shell source.
-    changes = {}
-    for section, keys in (("files", list(config["files"])),
-                          ("build", ["output_folder", "build_target", "asm_entry_point", "git_repository"])):
-        for key in keys:
-            value = config.get(section, key, fallback="")
-            if value and Path(value).is_absolute():
-                changes[section, key] = str(draft / within(project, value).relative_to(project))
     changes["workspace", "recent_files"] = ""
     changes["planning", "file"] = ""  # Do not write the live shared plan.
     changes["project", "name"] = f"{config.get('project', 'name', fallback='Project')} — {proposal_id} draft"
     (draft / "project.yaze").write_text(replace_fields(text, changes))
     validate_paths(draft, descriptor(draft / "project.yaze"))
     baseline_rom = output / "baseline.rom"
-    shutil.copy2(rom, baseline_rom)
+    shutil.copy2(draft / rom.relative_to(project), baseline_rom)
     baseline = inventory(draft)
     write_json(output / "baseline.json", baseline)
     # Retain editable source/graphics bytes, not just their hashes. Bundled
@@ -187,7 +365,8 @@ def prepare(project, output, domain, target, proposal_id, entrance=None,
         shutil.copy2(path, dest)
         unbound.append({"path": str(dest.relative_to(output)), "sha256": sha,
                         "state": "unbound-reference-only"})
-    if inventory(project) != original:
+    final_files, final_directories, _ = snapshot_inputs(project, descriptor(project / "project.yaze"), output)
+    if final_directories != directories or {name: digest(path) for name, path in final_files.items()} != original:
         raise ValueError("Source changed during preparation; incomplete draft retained")
     packet = {"schema": SCHEMA, "proposal_id": proposal_id, "domain": domain,
               "target": target, "graphics_entrance_slot": entrance,
@@ -217,7 +396,9 @@ def load_packet(root):
         if digest(within(root / "baseline-files", relative)) != sha:
             raise ValueError(f"Proposal source baseline changed: {relative}")
     draft = within(root, data["draft_project"])
-    validate_paths(draft, descriptor(draft / "project.yaze"))
+    rom = validate_paths(draft, descriptor(checked_path(draft, "project.yaze")))
+    if checked_path(draft, data["rom"]) != rom:
+        raise ValueError("Descriptor does not bind this proposal's draft ROM")
     return data, draft
 
 
@@ -254,7 +435,7 @@ def byte_spans(before, after):
     return result
 
 
-def feedback(root):
+def feedback(root, z3ed=None):
     data, draft = load_packet(root)
     before = json.loads((root / "baseline.json").read_text())
     after = inventory(draft)
@@ -262,6 +443,28 @@ def feedback(root):
              for p in sorted(before.keys() | after.keys()) if before.get(p) != after.get(p)]
     spans = byte_spans((root / "baseline.rom").read_bytes(),
                       within(draft, data["rom"]).read_bytes())
+    semantic = {"status": "rom_unchanged"}
+    if spans:
+        dungeon = data["domain"] == "dungeon"
+        args = ["dungeon-room-diff" if dungeon else "overworld-map-diff",
+                f"--rom={within(draft, data['rom'])}", f"--baseline={root / 'baseline.rom'}",
+                f"--{'room' if dungeon else 'map'}={data['target']:#x}"]
+        if dungeon:
+            args.append(f"--graphics-entrance={data['graphics_entrance_slot']:#x}")
+        else:
+            args.append("--include-children")
+            if descriptor(draft / "project.yaze").getboolean(
+                    "feature_flags", "experimental_page_tile16", fallback=False):
+                args.append("--experimental-page-tile16")
+        try:
+            report = z3ed_json(args, z3ed)
+            if not isinstance(report.get("rooms" if dungeon else "maps"), list):
+                raise ValueError("z3ed returned an incomplete target comparison")
+            if not dungeon and report.get("mode") != "area":
+                raise ValueError("The companion z3ed does not support area comparisons")
+            semantic = {"status": "compared", "report": report}
+        except (ValueError, OSError) as error:
+            semantic = {"status": "unavailable", "reason": str(error)}
     return {"schema": "yaze.proposal-feedback.v1", "proposal_id": data["proposal_id"],
             "domain": data["domain"], "target": data["target"],
             "context_note": data.get("context_note", ""),
@@ -271,7 +474,7 @@ def feedback(root):
             "changed_files": files, "rom_changed_spans": spans,
             "rom_changed_bytes": sum(s["length"] for s in spans),
             "unbound_references": data["references"],
-            "semantic_diff": "pending domain exporter; byte changes do not prove room/map scope",
+            "semantic_diff": semantic,
             "adoption": "never automatic; review revised draft against preserved baseline"}
 
 
@@ -285,12 +488,14 @@ def main():
     prep.add_argument("--target", type=lambda x: int(x, 0), required=True)
     prep.add_argument("--proposal-id", required=True)
     prep.add_argument("--graphics-entrance", type=lambda x: int(x, 0))
+    prep.add_argument("--z3ed", type=Path, help="Matching z3ed for expanded room metadata")
     prep.add_argument("--reference", type=Path, action="append", default=[])
     prep.add_argument("--context-note", default="")
     launch = sub.add_parser("launch-plan")
     launch.add_argument("packet", type=Path)
     launch.add_argument("--yaze", type=Path, required=True)
     export = sub.add_parser("feedback")
+    export.add_argument("--z3ed", type=Path, help="Matching z3ed for saved target comparisons")
     export.add_argument("packet", type=Path)
     for command in (launch, export):
         command.add_argument("--out", type=Path)
@@ -299,11 +504,11 @@ def main():
         if args.command == "prepare":
             result = prepare(args.project, args.out, args.domain, args.target,
                              args.proposal_id, args.graphics_entrance, args.reference,
-                             args.context_note)
+                             args.context_note, args.z3ed)
         elif args.command == "launch-plan":
             result = launch_plan(args.packet, args.yaze)
         else:
-            result = feedback(args.packet)
+            result = feedback(args.packet, args.z3ed)
         if args.command != "prepare" and args.out:
             write_json(args.out, result)
         elif args.command == "prepare":
@@ -311,7 +516,7 @@ def main():
                               ("proposal_id", "domain", "target", "proof")}, indent=2))
         else:
             print(json.dumps(result, indent=2))
-    except (ValueError, OSError, configparser.Error, KeyError) as error:
+    except (ValueError, OSError, configparser.Error, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(2, f"proposal workbench: {error}\n")
 
 

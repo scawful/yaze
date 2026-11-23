@@ -26,9 +26,9 @@ class ProposalWorkspaceTest : public ::testing::Test {
     fs::create_directories(root_ / "Draft.yazeproj/source");
     root_ = fs::canonical(root_);
     Write("Draft.yazeproj/project.yaze", "[files]\nrom_filename=rom\n");
-    Write("Draft.yazeproj/rom", "original ROM");
+    Write("Draft.yazeproj/rom", std::string(0x8000, 'R'));
     Write("Draft.yazeproj/source/sheet.bin", "source-backed graphics");
-    Write("baseline.rom", "original ROM");
+    Write("baseline.rom", std::string(0x8000, 'R'));
     json baseline = {
         {"rom", Hash("Draft.yazeproj/rom")},
         {"project.yaze", Hash("Draft.yazeproj/project.yaze")},
@@ -98,6 +98,27 @@ TEST_F(ProposalWorkspaceTest, RefusesInvalidRoomAndEntrance) {
   EXPECT_FALSE(LoadProposalWorkspace(root_).ok());
 }
 
+TEST_F(ProposalWorkspaceTest, UsesExpandedCapacityFromTheEditingRom) {
+  std::string rom(0x100000, '\0');
+  // OOSR v1, 320 rooms, nonoverlapping split tables at $09:8000/$0A:8000.
+  const unsigned char metadata[] = {'O', 'O',  'S', 'R', 1, 0,    0x40, 1,
+                                    0,   0x80, 9,   0,   0, 0x80, 10,   0};
+  rom.replace(0x7fe80, sizeof(metadata),
+              reinterpret_cast<const char*>(metadata), sizeof(metadata));
+  Write("Draft.yazeproj/rom", rom);
+  packet_["target"] = 0x12B;
+  Publish();
+  EXPECT_TRUE(LoadProposalWorkspace(root_).ok());
+  packet_["target"] = 320;
+  Publish();
+  EXPECT_FALSE(LoadProposalWorkspace(root_).ok());
+  rom[0x7fe84] = 2;
+  Write("Draft.yazeproj/rom", rom);
+  packet_["target"] = 0x12B;
+  Publish();
+  EXPECT_FALSE(LoadProposalWorkspace(root_).ok());
+}
+
 TEST_F(ProposalWorkspaceTest, RefusesDraftEscape) {
   packet_["draft_project"] = "../Main.yazeproj";
   Publish();
@@ -145,7 +166,7 @@ TEST_F(ProposalWorkspaceTest,
   ASSERT_TRUE(workspace.ok());
   const auto baseline = Hash("baseline.rom");
   Write("Draft.yazeproj/source/sheet.bin", "user pixel edit");
-  Write("Draft.yazeproj/rom", "user room edit");
+  Write("Draft.yazeproj/rom", std::string(0x8000, 'E'));
   auto exported = ExportProposalFeedback(*workspace, "Move the inlet one tile");
   ASSERT_TRUE(exported.ok()) << exported.status();
   std::ifstream stream(*exported);
@@ -155,7 +176,7 @@ TEST_F(ProposalWorkspaceTest,
   EXPECT_EQ(feedback["graphics_entrance_slot"], 0x31);
   EXPECT_EQ(Hash("baseline.rom"), baseline);
   EXPECT_EQ(Hash("Draft.yazeproj/rom"),
-            ComputeSourceArtifactSha256("user room edit"));
+            ComputeSourceArtifactSha256(std::string(0x8000, 'E')));
 }
 
 TEST_F(ProposalWorkspaceTest, ExportRefusesChangedPacketIdentity) {
