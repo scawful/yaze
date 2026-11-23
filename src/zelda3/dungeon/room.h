@@ -1125,6 +1125,28 @@ class Room {
   // missing or the resolved index is out of range. See palette_structure.md
   // "Dungeon Main" section for the lookup algorithm.
   int ResolveDungeonPaletteId() const;
+  // The same lookup for any header palette-set value. A wall-kit palette
+  // override still wins, as it does in game.
+  int ResolveDungeonPaletteIdFor(uint8_t header_palette) const;
+  // True when the room's compiled wall kit replaces the header palette, so
+  // header palette edits do not change what the room shows.
+  bool HasWallKitPaletteOverride() const;
+  // Render-only preview of another header palette. It never changes palette(),
+  // the save-dirty state or the ROM; only the next render uses it. Pass
+  // std::nullopt to return to the saved palette.
+  void SetPalettePreview(std::optional<uint8_t> header_palette) {
+    if (palette_preview_ != header_palette) {
+      palette_preview_ = header_palette;
+      MarkGraphicsDirty();
+    }
+  }
+  const std::optional<uint8_t>& palette_preview() const {
+    return palette_preview_;
+  }
+  // Palette the renderer uses: the preview when set, else the saved palette.
+  int ResolveRenderPaletteId() const {
+    return ResolveDungeonPaletteIdFor(palette_preview_.value_or(palette_));
+  }
   uint8_t layout_id() const { return layout_id_; }
   // Raw header byte. Use holewarp_destination_room() for the room id.
   uint8_t holewarp() const { return holewarp_; }
@@ -1371,6 +1393,7 @@ class Room {
   uint8_t cached_blockset_ = 0xFF;
   uint8_t cached_spriteset_ = 0xFF;
   uint8_t cached_palette_ = 0xFF;
+  std::optional<uint8_t> palette_preview_;
   uint8_t cached_layout_ = 0xFF;
   uint8_t cached_floor1_graphics_ = 0xFF;
   uint8_t cached_floor2_graphics_ = 0xFF;
@@ -1392,6 +1415,8 @@ class Room {
   WallKitPreviewMode wall_kit_preview_mode_ = WallKitPreviewMode::kAuto;
   uint8_t forced_wall_kit_profile_id_ = 0;
   std::optional<CompiledWallProfile> custom_wall_profile_override_;
+  // Wall-kit palette selector that replaces the header palette, if any.
+  std::optional<uint8_t> WallKitPaletteSelector() const;
   std::optional<CompiledWallProfile> compiled_wall_profile_;
   absl::Status compiled_wall_profile_status_;
   uint8_t resolved_main_blockset_ = 0xFF;

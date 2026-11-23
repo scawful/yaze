@@ -1331,6 +1331,87 @@ void ObjectTileEditorPanel::ApplyChanges(bool confirm_shared) {
       absl::StrFormat(ICON_MD_ERROR " Apply failed: %s", status.message()));
 }
 
+absl::StatusOr<zelda3::ObjectTileLayoutCopyResult>
+ObjectTileEditorPanel::CopyLayoutFromObject(int16_t source_object_id) {
+  if (!is_open_ || current_layout_.is_custom) {
+    return absl::FailedPreconditionError(
+        "Copy layout works on an open standard object");
+  }
+  if (source_object_id == current_object_id_) {
+    return absl::InvalidArgumentError("Pick a different object to copy from");
+  }
+  if (!zelda3::ObjectTileEditor::HaveSameEditableShape(current_object_id_,
+                                                       source_object_id)) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Object 0x%03X is not the same shape as object 0x%03X",
+                        source_object_id, current_object_id_));
+  }
+  if (rooms_ == nullptr || current_room_id_ < 0 ||
+      current_room_id_ >= static_cast<int>(rooms_->size())) {
+    return absl::FailedPreconditionError("No dungeon room is open");
+  }
+  auto source_or = tile_editor_->CaptureEditableObjectLayout(
+      source_object_id, (*rooms_)[current_room_id_], current_palette_group_);
+  if (!source_or.ok()) {
+    return source_or.status();
+  }
+  auto result_or = current_layout_.CopyArrangementFrom(*source_or);
+  if (result_or.ok() && result_or->changed > 0) {
+    preview_dirty_ = true;
+  }
+  return result_or;
+}
+
+void ObjectTileEditorPanel::DrawCopyLayoutButton() {
+  const auto candidates =
+      zelda3::ObjectTileEditor::EditableObjectsWithSameShape(
+          current_object_id_);
+  {
+    gui::DisabledScope disabled(candidates.empty());
+    if (ImGui::Button(ICON_MD_CONTENT_COPY " Copy layout from...")) {
+      ImGui::OpenPopup("##CopyLayoutFrom");
+    }
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetItemTooltip(
+        "%s", candidates.empty()
+                  ? tr("No other object has this tile shape.")
+                  : tr("Copy every tile from another object of the same "
+                       "shape. Apply writes the copy; Revert discards it."));
+  }
+  if (!ImGui::BeginPopup("##CopyLayoutFrom")) {
+    return;
+  }
+  ImGui::TextDisabled(tr("Same shape (%dx%d) as object 0x%03X"),
+                      current_layout_.bounds_width,
+                      current_layout_.bounds_height, current_object_id_);
+  ImGui::Separator();
+  for (const int16_t id : candidates) {
+    const std::string label = absl::StrFormat("Object 0x%03X", id);
+    if (!ImGui::Selectable(label.c_str())) {
+      continue;
+    }
+    auto result_or = CopyLayoutFromObject(id);
+    if (!result_or.ok()) {
+      SetActionStatus(ActionStatusTone::kError,
+                      std::string(result_or.status().message()));
+    } else if (result_or->changed == 0) {
+      SetActionStatus(ActionStatusTone::kWarning,
+                      absl::StrFormat("Object 0x%03X already uses the same "
+                                      "tiles; nothing changed.",
+                                      id));
+    } else {
+      SetActionStatus(
+          ActionStatusTone::kSuccess,
+          absl::StrFormat("Copied %d tile(s) from object 0x%03X. Apply writes "
+                          "them; Revert discards them.",
+                          static_cast<int>(result_or->changed), id));
+    }
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+}
+
 void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   int modified_count = 0;
@@ -1410,6 +1491,11 @@ void ObjectTileEditorPanel::DrawActionBar(bool* p_open) {
   }
 
   ImGui::SameLine();
+
+  if (!current_layout_.is_custom) {
+    DrawCopyLayoutButton();
+    ImGui::SameLine();
+  }
 
   const char* close_label =
       has_mods ? ICON_MD_CLOSE " Discard & Close" : ICON_MD_CLOSE " Close";

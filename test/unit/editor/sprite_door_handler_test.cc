@@ -559,6 +559,69 @@ TEST_F(DoorInteractionHandlerTest,
 }
 
 TEST_F(DoorInteractionHandlerTest,
+       SetAllDoorsTypeChangesEveryDoorInOneMutation) {
+  AddDoors(3);
+  rooms_[0].ClearObjectStreamDirty();
+
+  const auto result = handler_.SetAllDoorsType(zelda3::DoorType::CurtainDoor);
+  ASSERT_TRUE(result.status.ok()) << result.status;
+  EXPECT_EQ(result.changed, 3u);
+  EXPECT_EQ(result.unchanged, 0u);
+  EXPECT_EQ(mutation_count_, 1);  // one undo step for the whole batch
+  EXPECT_TRUE(rooms_[0].object_stream_dirty());
+
+  for (const auto& door : rooms_[0].GetDoors()) {
+    EXPECT_EQ(door.type, zelda3::DoorType::CurtainDoor);
+    const auto [b1, b2] = door.EncodeBytes();
+    EXPECT_EQ(door.byte1, b1);
+    EXPECT_EQ(door.byte2, b2);
+  }
+}
+
+TEST_F(DoorInteractionHandlerTest,
+       SetDoorsTypeCountsUnchangedAndIgnoresDuplicatesAndOutOfRange) {
+  AddDoors(3);
+  ASSERT_TRUE(handler_.MutateDoorType(1, zelda3::DoorType::CurtainDoor));
+  mutation_count_ = 0;
+
+  const auto result =
+      handler_.SetDoorsType({0, 1, 0, 1, 99}, zelda3::DoorType::CurtainDoor);
+  ASSERT_TRUE(result.status.ok()) << result.status;
+  EXPECT_EQ(result.changed, 1u);
+  EXPECT_EQ(result.unchanged, 1u);
+  EXPECT_EQ(mutation_count_, 1);
+  EXPECT_EQ(rooms_[0].GetDoors()[0].type, zelda3::DoorType::CurtainDoor);
+  EXPECT_EQ(rooms_[0].GetDoors()[2].type, zelda3::DoorType::NormalDoor);
+}
+
+TEST_F(DoorInteractionHandlerTest, SetAllDoorsTypeNoOpWhenAllAlreadyMatch) {
+  AddDoors(2);
+  rooms_[0].ClearObjectStreamDirty();
+
+  const auto result = handler_.SetAllDoorsType(zelda3::DoorType::NormalDoor);
+  ASSERT_TRUE(result.status.ok()) << result.status;
+  EXPECT_EQ(result.changed, 0u);
+  EXPECT_EQ(result.unchanged, 2u);
+  EXPECT_EQ(mutation_count_, 0);
+  EXPECT_FALSE(rooms_[0].object_stream_dirty());
+}
+
+TEST_F(DoorInteractionHandlerTest, SetDoorsTypeRejectsInvalidRawType) {
+  AddDoors(2);
+  rooms_[0].ClearObjectStreamDirty();
+
+  const auto result =
+      handler_.SetAllDoorsType(static_cast<zelda3::DoorType>(0x01));
+  EXPECT_FALSE(result.status.ok());
+  EXPECT_EQ(result.changed, 0u);
+  EXPECT_EQ(mutation_count_, 0);
+  EXPECT_FALSE(rooms_[0].object_stream_dirty());
+  for (const auto& door : rooms_[0].GetDoors()) {
+    EXPECT_EQ(door.type, zelda3::DoorType::NormalDoor);
+  }
+}
+
+TEST_F(DoorInteractionHandlerTest,
        HitTestingUsesNorthCurtainDoorEditorFootprint) {
   zelda3::Room::Door door;
   door.position = 0;

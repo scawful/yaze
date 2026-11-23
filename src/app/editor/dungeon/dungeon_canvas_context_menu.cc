@@ -400,7 +400,72 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
             layer_item("Placement 1: BG2 Overlay / Lower Layer (BG2)", 1, "2"));
       }
       items.push_back(std::move(placement));
+
+      // Bulk swap: every selected object takes one new ID in one undo step.
+      const size_t count = selected.size();
+      gui::CanvasMenuItem replace_item(
+          absl::StrFormat("Replace %d with...", static_cast<int>(count)),
+          ICON_MD_FIND_REPLACE, [this, &interaction]() {
+            interaction.ArmReplaceSelection();
+            if (show_object_panel_callback_) {
+              show_object_panel_callback_();
+            }
+          });
+      replace_item.enabled_condition = [this]() {
+        return !header_read_only_ && show_object_panel_callback_ != nullptr;
+      };
+      replace_item.tooltip =
+          "Pick an object in the Object Selector; every selected object "
+          "takes its ID in one undo step. Torches and blocks are skipped.";
+      items.push_back(std::move(replace_item));
+      if (const auto* brush = interaction.GetPlacementPreview()) {
+        const int16_t brush_id = brush->id_;
+        gui::CanvasMenuItem brush_item(
+            absl::StrFormat("Replace with Brush ($%03X)", brush_id),
+            ICON_MD_BRUSH, [&interaction, brush_id]() {
+              (void)interaction.ReplaceSelectedObjectsId(brush_id);
+              interaction.CancelPlacement();
+            });
+        brush_item.enabled_condition = [this]() {
+          return !header_read_only_;
+        };
+        items.push_back(std::move(brush_item));
+      }
     }
+  }
+
+  // Select-by-type works from the object under the cursor, or a single
+  // selected object when the menu opened elsewhere.
+  std::optional<size_t> type_anchor =
+      valid_room ? GetObjectIndexUnderContextCursor(room_id) : std::nullopt;
+  if (!type_anchor && single_selection) {
+    type_anchor = selected.front();
+  }
+  if (type_anchor && valid_room &&
+      *type_anchor < (*rooms_)[room_id].GetTileObjects().size()) {
+    const auto& anchor = (*rooms_)[room_id].GetTileObjects()[*type_anchor];
+    gui::CanvasMenuItem select_type;
+    select_type.label = absl::StrFormat("Select All $%03X", anchor.id_);
+    select_type.icon = ICON_MD_SELECT_ALL;
+    select_type.subitems.emplace_back(
+        "Any Layer", ICON_MD_LAYERS, [&interaction, index = *type_anchor]() {
+          const size_t n = interaction.SelectObjectsWithSameId(index, false);
+          interaction.ReportBulkEdit(
+              absl::StrFormat("Selected %d object%s", static_cast<int>(n),
+                              n == 1 ? "" : "s"),
+              false);
+        });
+    select_type.subitems.emplace_back(
+        "Same Layer Only", ICON_MD_LAYERS,
+        [&interaction, index = *type_anchor]() {
+          const size_t n = interaction.SelectObjectsWithSameId(index, true);
+          interaction.ReportBulkEdit(
+              absl::StrFormat("Selected %d object%s on this layer",
+                              static_cast<int>(n), n == 1 ? "" : "s"),
+              false);
+        });
+    select_type.separator_after = true;
+    items.push_back(std::move(select_type));
   }
 
   if (can_edit_selected_graphics) {

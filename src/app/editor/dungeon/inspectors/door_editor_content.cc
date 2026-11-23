@@ -559,6 +559,51 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
     }
   }
 
+  // Bulk type actions use the type picked in the card grid above. Each is one
+  // undo step and reports its count through the bulk-edit toast.
+  if (HasMatchingViewer()) {
+    const std::string type_name(zelda3::GetDoorTypeName(selected_door_type_));
+    gui::DisabledScope disabled_bulk(!can_edit);
+    const std::string all_label = absl::StrFormat(
+        "%s %s##SetAllDoorsType", ICON_MD_DONE_ALL,
+        absl::StrFormat("Set all %zu to %s", doors.size(), type_name));
+    if (ImGui::Button(all_label.c_str())) {
+      canvas_viewer_->object_interaction().SetAllDoorsType(selected_door_type_);
+    }
+    gui::AutoRegisterLastItem("button", "set_all_doors_type",
+                              "Set the type of every door in the room");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", can_edit
+                                  ? tr("Give every door in this room the type "
+                                       "picked above. One undo step.")
+                                  : tr("This room is read-only."));
+    }
+    ImGui::SameLine();
+    const bool has_selected_door =
+        selected_door_index >= 0 &&
+        selected_door_index < static_cast<int>(doors.size());
+    {
+      gui::DisabledScope disabled_selected(!has_selected_door);
+      const std::string selected_label =
+          absl::StrFormat("%s##SetSelectedDoorType",
+                          absl::StrFormat("Set selected to %s", type_name));
+      if (ImGui::Button(selected_label.c_str())) {
+        canvas_viewer_->object_interaction().SetSelectedDoorsType(
+            selected_door_type_);
+      }
+      gui::AutoRegisterLastItem("button", "set_selected_doors_type",
+                                "Set the type of the selected door");
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", !can_edit ? tr("This room is read-only.")
+                              : has_selected_door
+                                  ? tr("Give the selected door the type "
+                                       "picked above. One undo step.")
+                                  : tr("Select a door on the canvas or in the "
+                                       "list below first."));
+    }
+  }
+
   ImGui::BeginChild("##DoorList", ImVec2(0, 0), ImGuiChildFlags_Borders);
   for (size_t i = 0; i < doors.size(); ++i) {
     const auto& door = doors[i];

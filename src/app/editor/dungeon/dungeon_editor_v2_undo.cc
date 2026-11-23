@@ -382,6 +382,13 @@ void DungeonEditorV2::ConfigureViewerUndoHooks(DungeonCanvasViewer* viewer) {
               ToastType::kWarning, 4.0f);
         }
       });
+  viewer->object_interaction().SetBulkEditReportCallback(
+      [this](const std::string& message, bool changed) {
+        if (dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show(
+              message, changed ? ToastType::kSuccess : ToastType::kInfo, 3.0f);
+        }
+      });
   auto& door_handler =
       viewer->object_interaction().entity_coordinator().door_handler();
   door_handler.SetDoorMutationPreflight(

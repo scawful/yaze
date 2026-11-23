@@ -658,6 +658,59 @@ TEST(DungeonWallKitMetadataTest,
 }
 
 TEST(DungeonWallKitMetadataTest,
+     PalettePreviewChangesRenderPaletteOnlyAndKitOverrideWins) {
+  auto bytes = BuildSyntheticWallKitRom();
+  PopulateDungeonPalettePointerTable(bytes);
+  PopulateMinimalRoomHeader(bytes, 0x20, /*palette_set=*/0x01,
+                            /*blockset=*/0x0B);
+  PopulateMinimalRoomHeader(bytes, 0x21, /*palette_set=*/0x01,
+                            /*blockset=*/0x0B);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  const auto rom_before = rom.vector();
+
+  auto data = std::make_unique<GameData>();
+  for (int i = 0; i < 20; ++i) {
+    gfx::SnesPalette pal;
+    for (int c = 0; c < 90; ++c) {
+      pal.AddColor(
+          gfx::SnesColor(static_cast<uint16_t>((i * 31 + c) & 0x7FFF)));
+    }
+    data->palette_groups.dungeon_main.AddPalette(pal);
+  }
+  data->paletteset_ids[0x01] = {0x02, 0, 0, 0};  // -> dungeon palette 1
+  data->paletteset_ids[0x02] = {0x06, 0, 0, 0};  // -> dungeon palette 3
+
+  Room room = LoadRoomHeaderFromRom(&rom, 0x21);
+  room.SetGameData(data.get());
+  room.ClearSaveDirtyState();
+  EXPECT_FALSE(room.HasWallKitPaletteOverride());
+  EXPECT_EQ(room.ResolveDungeonPaletteIdFor(0x02), 3);
+  EXPECT_EQ(room.ResolveRenderPaletteId(), 1);
+
+  room.SetPalettePreview(0x02);
+  EXPECT_EQ(room.ResolveRenderPaletteId(), 3);
+  EXPECT_EQ(room.palette(), 0x01);
+  EXPECT_EQ(room.ResolveDungeonPaletteId(), 1);
+  EXPECT_FALSE(room.HasUnsavedChanges());
+  EXPECT_EQ(room.CaptureMetadataSnapshot(),
+            LoadRoomHeaderFromRom(&rom, 0x21).CaptureMetadataSnapshot());
+
+  room.SetPalettePreview(std::nullopt);
+  EXPECT_EQ(room.ResolveRenderPaletteId(), 1);
+  EXPECT_FALSE(room.HasUnsavedChanges());
+  EXPECT_EQ(rom.vector(), rom_before);
+
+  // Room 0x20 has a wall-kit palette: every header value resolves to it.
+  Room profiled = LoadRoomHeaderFromRom(&rom, 0x20);
+  profiled.SetGameData(data.get());
+  EXPECT_TRUE(profiled.HasWallKitPaletteOverride());
+  EXPECT_EQ(profiled.ResolveDungeonPaletteIdFor(0x02), 19);
+  profiled.SetPalettePreview(0x02);
+  EXPECT_EQ(profiled.ResolveRenderPaletteId(), 19);
+}
+
+TEST(DungeonWallKitMetadataTest,
      ObjectDrawerSubstitutesSubtype1AndSubtype2WallWords) {
   auto bytes = BuildSyntheticWallKitRom();
 

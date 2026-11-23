@@ -909,6 +909,74 @@ void TileObjectHandler::UpdateObjectsId(int room_id,
                   IdentitySources(room->GetTileObjects().size()));
 }
 
+TileObjectHandler::ReplaceIdResult TileObjectHandler::ReplaceObjectsId(
+    int room_id, const std::vector<size_t>& indices, int16_t new_id) {
+  ReplaceIdResult result;
+  mutation_status_ = absl::OkStatus();
+  auto* room = GetRoom(room_id);
+  if (!room) {
+    result.status = absl::InvalidArgumentError("Room is unavailable");
+    mutation_status_ = result.status;
+    return result;
+  }
+  if (new_id == 0xE00) {
+    RejectMutation(absl::FailedPreconditionError(
+        "Use the pushable-block control to place pushable blocks"));
+    result.status = mutation_status_;
+    return result;
+  }
+  auto candidate = room->GetTileObjects();
+  std::vector<bool> seen(candidate.size(), false);
+  for (size_t index : indices) {
+    if (index >= candidate.size() || seen[index]) {
+      continue;
+    }
+    seen[index] = true;
+    auto& object = candidate[index];
+    if (zelda3::UsesSpecialLayerSelector(object)) {
+      ++result.skipped_special;
+      continue;
+    }
+    if (object.id_ == new_id) {
+      ++result.unchanged;
+      continue;
+    }
+    object.set_id(new_id);
+    object.set_size(zelda3::CanonicalRoomObjectSize(new_id, object.size_));
+    auto options = object.options() & ~zelda3::ObjectOption::Chest;
+    if (zelda3::IsStatefulChestObjectId(new_id)) {
+      options = options | zelda3::ObjectOption::Chest;
+    }
+    object.set_options(options);
+    ++result.changed;
+  }
+  if (result.changed == 0) {
+    return result;
+  }
+  if (!CommitCandidate(room_id, std::move(candidate),
+                       IdentitySources(room->GetTileObjects().size()))) {
+    result.changed = 0;
+    result.status = mutation_status_;
+  }
+  return result;
+}
+
+std::vector<size_t> TileObjectHandler::FindObjectsWithId(
+    const std::vector<zelda3::RoomObject>& objects, int16_t id,
+    std::optional<zelda3::RoomObject::LayerType> layer) {
+  std::vector<size_t> matches;
+  for (size_t i = 0; i < objects.size(); ++i) {
+    if (objects[i].id_ != id) {
+      continue;
+    }
+    if (layer.has_value() && objects[i].layer_ != *layer) {
+      continue;
+    }
+    matches.push_back(i);
+  }
+  return matches;
+}
+
 void TileObjectHandler::UpdateObjectsSize(int room_id,
                                           const std::vector<size_t>& indices,
                                           uint8_t new_size) {

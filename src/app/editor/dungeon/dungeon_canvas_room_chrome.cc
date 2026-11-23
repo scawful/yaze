@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <optional>
 #include <string>
@@ -19,6 +20,7 @@
 #include "app/editor/dungeon/inspectors/dungeon_chest_editor.h"
 #include "app/gui/animation/animator.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
@@ -56,6 +58,164 @@ std::string GetLayer2ModeName(int value) {
   if (value == 1)
     return "One";
   return value >= 0 && value < 8 ? zelda3::RoomEffect[value] : "Unknown";
+}
+
+// One palette popup at a time owns a room's render-only palette preview.
+// Two property panes can draw the same room; tracking the owner stops a closed
+// popup in one pane from clearing the preview another pane is showing.
+struct PalettePreviewOwner {
+  ImGuiID popup_id = 0;
+  int room_id = -1;
+};
+
+PalettePreviewOwner& ActivePalettePreview() {
+  static PalettePreviewOwner owner;
+  return owner;
+}
+
+void SetRoomPalettePreview(DungeonCanvasViewer& viewer, zelda3::Room& room,
+                           std::optional<uint8_t> header_palette) {
+  if (room.palette_preview() == header_palette)
+    return;
+  // Render-only: the header palette, save-dirty flags and ROM stay untouched.
+  room.SetPalettePreview(header_palette);
+  room.ReloadGraphics(viewer.current_entrance_blockset());
+}
+
+void ReleasePalettePreview(DungeonCanvasViewer& viewer) {
+  auto& owner = ActivePalettePreview();
+  if (auto* rooms = viewer.rooms(); rooms && owner.room_id >= 0) {
+    if (auto* room = rooms->GetIfMaterialized(owner.room_id))
+      SetRoomPalettePreview(viewer, *room, std::nullopt);
+  }
+  owner = {};
+}
+
+// Swatch button + popup grid of header palette sets 00-47. Hover previews the
+// room in that palette; click commits through the undoable metadata path;
+// leaving the grid, closing the popup or Escape restores the saved palette.
+void DrawRoomPaletteSwatchPicker(DungeonCanvasViewer& viewer,
+                                 zelda3::Room& room, int room_id,
+                                 const char* field_id,
+                                 const std::function<void(int)>& commit) {
+  constexpr int kMaxHeaderPalette = 0x47;
+  constexpr int kColumns = 4;
+  constexpr int kStripColors = 16;
+  ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+  const std::string popup_name =
+      absl::StrFormat("PaletteSwatches%s", field_id + 2);
+  const ImGuiID popup_id = ImGui::GetID(popup_name.c_str());
+  const std::string button_label =
+      absl::StrFormat("%s##Swatch%s", ICON_MD_PALETTE, field_id + 2);
+  if (ImGui::SmallButton(button_label.c_str()))
+    ImGui::OpenPopup(popup_name.c_str());
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(
+        "%s", tr("Palette swatches: hover to preview, click to apply."));
+  }
+
+  auto& owner = ActivePalettePreview();
+  if (!ImGui::BeginPopup(popup_name.c_str())) {
+    if (owner.popup_id == popup_id)
+      ReleasePalettePreview(viewer);
+    return;
+  }
+  if (owner.popup_id != popup_id || owner.room_id != room_id) {
+    if (owner.popup_id != 0)
+      ReleasePalettePreview(viewer);
+    owner = {popup_id, room_id};
+  }
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  ImGui::TextUnformatted(tr("Room palette"));
+  ImGui::SameLine();
+  ImGui::TextDisabled("%s",
+                      tr("(hover to preview, click to apply, Esc to cancel)"));
+  if (room.HasWallKitPaletteOverride()) {
+    gui::StyleColorGuard warn(ImGuiCol_Text,
+                              gui::ConvertColorToImVec4(theme.warning));
+    ImGui::TextWrapped("%s",
+                       tr("This room's wall kit sets its draw palette. A new "
+                          "header value is saved but the kit palette still "
+                          "draws."));
+  }
+
+  auto* game_data = viewer.game_data();
+  std::optional<uint8_t> hovered;
+  std::optional<int> clicked;
+  if (!game_data || game_data->palette_groups.dungeon_main.empty()) {
+    ImGui::TextDisabled("%s", tr("Dungeon palettes are not loaded."));
+  } else if (ImGui::BeginTable("##PaletteSwatchGrid", kColumns,
+                               ImGuiTableFlags_SizingFixedFit)) {
+    const auto& group = game_data->palette_groups.dungeon_main;
+    const float font = ImGui::GetFontSize();
+    const ImVec2 cell_size(font * 7.0f, font * 2.1f);
+    const float strip_height = font * 0.8f;
+    auto* draw_list = ImGui::GetWindowDrawList();
+    const ImU32 current_border =
+        ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.accent));
+    const ImU32 hover_border =
+        ImGui::GetColorU32(gui::ConvertColorToImVec4(theme.text_primary));
+    const ImU32 text_color = ImGui::GetColorU32(ImGuiCol_Text);
+    for (int value = 0; value <= kMaxHeaderPalette; ++value) {
+      ImGui::TableNextColumn();
+      ImGui::PushID(value);
+      const ImVec2 min = ImGui::GetCursorScreenPos();
+      if (ImGui::InvisibleButton("##swatch", cell_size))
+        clicked = value;
+      const bool is_hovered = ImGui::IsItemHovered();
+      if (is_hovered)
+        hovered = static_cast<uint8_t>(value);
+      const int palette_id = room.ResolveDungeonPaletteIdFor(value);
+      const ImVec2 max(min.x + cell_size.x, min.y + cell_size.y);
+      const std::string label =
+          palette_id >= 0 ? absl::StrFormat("%02X  pal %d", value, palette_id)
+                          : absl::StrFormat("%02X  --", value);
+      draw_list->AddText(ImVec2(min.x + 3.0f, min.y + 1.0f), text_color,
+                         label.c_str());
+      const float strip_top = max.y - strip_height - 3.0f;
+      if (palette_id >= 0 && palette_id < static_cast<int>(group.size())) {
+        const auto& palette = group.palette_ref(palette_id);
+        const int count = static_cast<int>(palette.size());
+        const float step = (cell_size.x - 6.0f) / kStripColors;
+        for (int i = 0; count > 0 && i < kStripColors; ++i) {
+          const int color_index = std::min(count - 1, i * count / kStripColors);
+          const float x0 = min.x + 3.0f + step * i;
+          draw_list->AddRectFilled(
+              ImVec2(x0, strip_top),
+              ImVec2(x0 + step, strip_top + strip_height),
+              ImGui::GetColorU32(
+                  gui::ConvertSnesColorToImVec4(palette[color_index])));
+        }
+      }
+      if (value == room.palette()) {
+        draw_list->AddRect(min, max, current_border, 2.0f, 2.0f);
+      } else if (is_hovered) {
+        draw_list->AddRect(min, max, hover_border, 2.0f);
+      }
+      ImGui::PopID();
+    }
+    ImGui::EndTable();
+  }
+  // Gaps between cells keep the last preview so the room does not flicker.
+  if (!hovered && ImGui::IsWindowHovered())
+    hovered = room.palette_preview();
+
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    ReleasePalettePreview(viewer);
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return;
+  }
+  if (clicked) {
+    ReleasePalettePreview(viewer);
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    commit(*clicked);
+    return;
+  }
+  SetRoomPalettePreview(viewer, room, hovered);
+  ImGui::EndPopup();
 }
 
 }  // namespace
@@ -127,6 +287,11 @@ void DrawDungeonRoomPropertyFields(
         description = "Background 2 floor pattern";
       ImGui::SetTooltip("%s (hex 00-%X). Enter or leave the field to apply.",
                         description, max_value);
+    }
+    if (field == RoomMetadataField::kPalette) {
+      DrawRoomPaletteSwatchPicker(viewer, room, room_id, id, [&](int picked) {
+        apply(RoomMetadataField::kPalette, picked);
+      });
     }
   };
   auto draw_choice = [&](const char* label, const char* id, int value,
@@ -257,14 +422,20 @@ void DrawDungeonRoomPropertyFields(
                      "Spriteset", "Message", "Pit damage"});
     const float value_width =
         ImGui::CalcTextSize("0000").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    // Only the palette value column also holds the swatch button.
+    const float swatch_width = ImGui::GetStyle().ItemInnerSpacing.x +
+                               ImGui::GetFontSize() +
+                               ImGui::GetStyle().FramePadding.x * 2.0f;
     const float pair_width =
         property_width + value_width + ImGui::GetStyle().CellPadding.x * 4.0f;
     const int field_count = 7 + (draw_pit_damage ? 1 : 0);
-    const int pairs =
-        horizontal ? std::clamp(static_cast<int>(std::floor(
-                                    available / std::max(pair_width, 1.0f))),
-                                1, field_count)
-                   : 2;
+    const int pairs = horizontal ? std::clamp(static_cast<int>(std::floor(
+                                                  (available - swatch_width) /
+                                                  std::max(pair_width, 1.0f))),
+                                              1, field_count)
+                                 : 2;
+    // Palette is the fifth field drawn (index 4).
+    const int palette_pair = 4 % pairs;
     const ImGuiTableFlags graphics_flags =
         ImGuiTableFlags_RowBg |
         (horizontal
@@ -275,10 +446,13 @@ void DrawDungeonRoomPropertyFields(
       for (int pair = 0; pair < pairs; ++pair) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed,
                                 property_width);
-        ImGui::TableSetupColumn("Value",
-                                horizontal ? ImGuiTableColumnFlags_WidthFixed
-                                           : ImGuiTableColumnFlags_WidthStretch,
-                                horizontal ? value_width : 1.0f);
+        ImGui::TableSetupColumn(
+            "Value",
+            horizontal ? ImGuiTableColumnFlags_WidthFixed
+                       : ImGuiTableColumnFlags_WidthStretch,
+            horizontal
+                ? value_width + (pair == palette_pair ? swatch_width : 0.0f)
+                : 1.0f);
       }
       draw_hex("Layout", "##RoomHeaderLayout", room.layout_id(), 0x07,
                RoomMetadataField::kLayout);

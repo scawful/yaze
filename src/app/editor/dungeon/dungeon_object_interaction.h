@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -308,6 +309,52 @@ class DungeonObjectInteraction {
   bool SetObjectSize(size_t index, uint8_t size);
   bool SetObjectLayer(size_t index, zelda3::RoomObject::LayerType layer);
 
+  // Give every selected object `id` in one undo step. Torches and pushable
+  // blocks in the selection are skipped and counted, not rejected.
+  TileObjectHandler::ReplaceIdResult ReplaceSelectedObjectsId(int16_t id);
+  // Select every object in the current room whose ID matches the object at
+  // `anchor_index`. Returns the new selection size (0 when the anchor is out
+  // of range).
+  size_t SelectObjectsWithSameId(size_t anchor_index, bool same_layer_only);
+
+  // "Replace with…" arms the object selector: the next object picked there
+  // replaces the current selection instead of starting placement.
+  void ArmReplaceSelection() {
+    replace_armed_ = selection_.HasSelection();
+    replace_armed_room_id_ = current_room_id_;
+  }
+  bool IsReplaceArmed() const {
+    return replace_armed_ && replace_armed_room_id_ == current_room_id_ &&
+           selection_.HasSelection();
+  }
+  void CancelReplaceSelection() { replace_armed_ = false; }
+
+  // Outcome line for bulk edits ("Replaced 4 objects…"). The editor routes it
+  // to a toast; `changed` is false when nothing in the room was modified.
+  using BulkEditReportCallback =
+      std::function<void(const std::string& message, bool changed)>;
+  void SetBulkEditReportCallback(BulkEditReportCallback callback) {
+    bulk_edit_report_callback_ = std::move(callback);
+  }
+  void ReportBulkEdit(const std::string& message, bool changed) const {
+    if (bulk_edit_report_callback_) {
+      bulk_edit_report_callback_(message, changed);
+    }
+  }
+  // Human-readable summary of a ReplaceObjectsId outcome.
+  static std::string DescribeReplaceResult(
+      const TileObjectHandler::ReplaceIdResult& result, int16_t id);
+
+  // Door type for every door in the room, or for the selected door(s). Each
+  // call is one undo step and reports how many doors changed.
+  DoorInteractionHandler::DoorTypeBulkResult SetAllDoorsType(
+      zelda3::DoorType type);
+  DoorInteractionHandler::DoorTypeBulkResult SetSelectedDoorsType(
+      zelda3::DoorType type);
+  static std::string DescribeDoorTypeResult(
+      const DoorInteractionHandler::DoorTypeBulkResult& result,
+      zelda3::DoorType type);
+
   // Stored placement assignment for selected objects. Stream 2 is available
   // only when every selected object belongs to the room object stream; torches
   // and pushable blocks use a two-value special-table draw selector instead.
@@ -401,6 +448,9 @@ class DungeonObjectInteraction {
   zelda3::DungeonEditorSystem* editor_system_ = nullptr;
   DungeonRoomStore* rooms_ = nullptr;
   int current_room_id_ = 0;
+  bool replace_armed_ = false;
+  int replace_armed_room_id_ = -1;
+  BulkEditReportCallback bulk_edit_report_callback_;
 
   // Unified interaction context and coordinator for entity handling
   InteractionContext interaction_context_;

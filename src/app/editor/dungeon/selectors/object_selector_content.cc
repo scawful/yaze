@@ -95,6 +95,15 @@ ObjectSelectorContent::ObjectSelectorContent(
   // Wire up object selector callback
   object_selector_.SetObjectSelectedCallback(
       [this](const zelda3::RoomObject& obj) {
+        // "Replace with..." on the canvas armed this pick: swap the selection
+        // instead of starting placement.
+        if (auto* viewer = ResolveCanvasViewer()) {
+          auto& interaction = viewer->object_interaction();
+          if (interaction.IsReplaceArmed()) {
+            (void)interaction.ReplaceSelectedObjectsId(obj.id_);
+            return;
+          }
+        }
         preview_object_ = obj;
         has_preview_object_ = true;
         if (canvas_viewer_) {
@@ -284,6 +293,19 @@ void ObjectSelectorContent::DrawInteractionSummary(
   const bool is_placing = preview != nullptr;
   if (!is_placing && has_preview_object_) {
     has_preview_object_ = false;
+  }
+
+  if (viewer && viewer->object_interaction().IsReplaceArmed()) {
+    auto& interaction = viewer->object_interaction();
+    ImGui::TextColored(theme.agent.status_warning,
+                       ICON_MD_FIND_REPLACE
+                       " Pick an object to replace %d selected",
+                       static_cast<int>(interaction.GetSelectionCount()));
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_CANCEL " Cancel##replace")) {
+      interaction.CancelReplaceSelection();
+    }
+    drew_primary_status = true;
   }
 
   if (is_placing && show_placement_summary) {

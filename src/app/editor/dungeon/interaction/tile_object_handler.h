@@ -170,6 +170,29 @@ class TileObjectHandler : public BaseEntityHandler {
   void UpdateObjectsId(int room_id, const std::vector<size_t>& indices,
                        int16_t new_id);
 
+  /// Outcome of a bulk ID replacement. `changed` objects received the new ID
+  /// in one mutation (one undo step); `unchanged` already had it; torches and
+  /// pushable blocks are `skipped_special` because they keep their own table.
+  struct ReplaceIdResult {
+    size_t changed = 0;
+    size_t unchanged = 0;
+    size_t skipped_special = 0;
+    absl::Status status;
+  };
+
+  /// Replace the ID of every listed object in one commit. Unlike
+  /// UpdateObjectsId, special-table objects in the list are skipped instead
+  /// of rejecting the whole edit, so a mixed selection still converts.
+  ReplaceIdResult ReplaceObjectsId(int room_id,
+                                   const std::vector<size_t>& indices,
+                                   int16_t new_id);
+
+  /// Indices of objects whose ID equals `id`. With `layer`, only objects
+  /// stored on that layer match.
+  static std::vector<size_t> FindObjectsWithId(
+      const std::vector<zelda3::RoomObject>& objects, int16_t id,
+      std::optional<zelda3::RoomObject::LayerType> layer = std::nullopt);
+
   void UpdateObjectsSize(int room_id, const std::vector<size_t>& indices,
                          uint8_t new_size);
 

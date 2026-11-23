@@ -94,6 +94,12 @@ class ObjectTileEditorPanel : public WindowContent {
 
   bool IsEditingCustomObject() const { return current_layout_.is_custom; }
 
+  // Seed the open standard-object layout with the tile words of another
+  // object in the same shape class. Changes stay pending until Apply; Revert
+  // discards them.
+  absl::StatusOr<zelda3::ObjectTileLayoutCopyResult> CopyLayoutFromObject(
+      int16_t source_object_id);
+
  private:
   enum class ActionStatusTone {
     kNone,
@@ -138,6 +144,7 @@ class ObjectTileEditorPanel : public WindowContent {
   void DrawSourceSheet();
   void DrawTileProperties();
   void DrawActionBar(bool* p_open);
+  void DrawCopyLayoutButton();
   void HandleKeyboardShortcuts(bool* p_open);
   void RequestSafeWindowClose(bool* p_open);
 
