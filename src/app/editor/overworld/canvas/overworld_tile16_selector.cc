@@ -1,0 +1,768 @@
+#include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
+
+#include <algorithm>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "absl/strings/ascii.h"
+#include "absl/strings/str_format.h"
+#include "app/editor/overworld/canvas/overworld_canvas_layout.h"
+#include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/overworld/ui/ui_constants.h"
+#include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gfx/resource/arena.h"
+#include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
+#include "app/gui/widgets/tile_selector_widget.h"
+#include "util/i18n/tr.h"
+#include "zelda3/resource_labels.h"
+
+namespace yaze::editor {
+
+absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
+  if (!editor_->blockset_selector_) {
+    gui::TileSelectorWidget::Config selector_config;
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    selector_config.tile_size = 16;
+    selector_config.display_scale = kTile16SelectorScale;
+    selector_config.tiles_per_row = kTile16SelectorColumns;
+    selector_config.total_tiles = zelda3::kNumTile16Individual;
+    selector_config.draw_offset = ImVec2(kTile16SelectorDrawOffsetX, 0.0f);
+    selector_config.highlight_color = theme.selection_primary;
+
+    selector_config.enable_drag = true;
+    selector_config.show_hover_tooltip = show_tile_hover_tooltips_;
+
+    editor_->blockset_selector_ = std::make_unique<gui::TileSelectorWidget>(
+        "OwBlocksetSelector", selector_config);
+    editor_->blockset_selector_->AttachCanvas(&editor_->blockset_canvas_);
+    // Only the selector's own items (Edit Tile16, Copy Tile ID) belong here;
+    // the canvas debug/scale items do not apply to a fixed tile grid.
+    editor_->blockset_canvas_.SetShowBuiltinContextMenu(false);
+    editor_->blockset_selector_->SetHoverDetailProvider(
+        [this](int tile_id) -> std::string {
+          if (tile_id < 0 ||
+              tile_id >= static_cast<int>(tile16_usage_counts_.size())) {
+            return {};
+          }
+          return absl::StrFormat("Placed %d times (%s)",
+                                 tile16_usage_counts_[tile_id],
+                                 Tile16ScopeLabel());
+        });
+  }
+
+  editor_->PrepareTile16UsageForSelector();
+  editor_->UpdateBlocksetSelectorState();
+  editor_->blockset_canvas_.ClearContextMenuItems();
+
+  auto open_tile16_editor = [this](int tile_id) {
+    editor_->RequestTile16Selection(tile_id);
+    if (editor_->dependencies_.window_manager) {
+      const size_t session_id =
+          editor_->dependencies_.window_manager->GetActiveSessionId();
+      editor_->dependencies_.window_manager->OpenWindowFloating(
+          session_id, OverworldPanelIds::kTile16Editor);
+      editor_->dependencies_.window_manager->MarkWindowRecentlyUsed(
+          OverworldPanelIds::kTile16Editor);
+    }
+  };
+
+  gui::CanvasMenuItem edit_tile_item;
+  edit_tile_item.label = "Edit Tile16";
+  edit_tile_item.icon = ICON_MD_GRID_VIEW;
+  edit_tile_item.shortcut = "Double-click";
+  edit_tile_item.enabled_condition = [this]() {
+    return editor_->blockset_selector_ &&
+           editor_->blockset_selector_->GetSelectedTileID() >= 0;
+  };
+  edit_tile_item.callback = [this, open_tile16_editor]() {
+    if (!editor_->blockset_selector_) {
+      return;
+    }
+    open_tile16_editor(editor_->blockset_selector_->GetSelectedTileID());
+  };
+  editor_->blockset_canvas_.AddContextMenuItem(edit_tile_item);
+  auto graphics_item = edit_tile_item;
+  graphics_item.label = "Edit Graphics...";
+  graphics_item.icon = ICON_MD_IMAGE;
+  graphics_item.callback = [this]() {
+    if (editor_->blockset_selector_) {
+      editor_->status_ = editor_->OpenGraphicsForTile16Quadrant(
+          editor_->blockset_selector_->GetSelectedTileID(), 0);
+    }
+  };
+  editor_->blockset_canvas_.AddContextMenuItem(std::move(graphics_item));
+  gui::CanvasMenuItem clone_item = edit_tile_item;
+  clone_item.label = tr("Clone to next unused tile");
+  clone_item.icon = ICON_MD_CONTENT_COPY;
+  clone_item.shortcut = "Ctrl+Shift+D";
+  clone_item.tooltip =
+      tr("Copies this Tile16 into the first unused slot. One Undo restores "
+         "that slot.");
+  clone_item.enabled_condition = [this]() {
+    return FindFirstUnusedTile16(editor_->tile16_usage_snapshot(),
+                                 editor_->current_tile16_id())
+        .has_value();
+  };
+  clone_item.callback = [this]() {
+    editor_->status_ = editor_->CloneTile16ToFirstUnused();
+  };
+  editor_->blockset_canvas_.AddContextMenuItem(std::move(clone_item));
+  editor_->blockset_canvas_.AddContextMenuItem(
+      editor_->blockset_selector_->CopyTileIdMenuItem());
+  AddTile16DefinitionMenuItems();
+
+  const float selector_available_width = ImGui::GetContentRegionAvail().x;
+  const int tile_rows =
+      (zelda3::kNumTile16Individual + kTile16SelectorColumns - 1) /
+      kTile16SelectorColumns;
+  const gui::AdaptiveSheetLayout selector_layout =
+      gui::ResolveAdaptiveSheetLayout(
+          selector_available_width, 16 * kTile16SelectorColumns, 16 * tile_rows,
+          tile16_scale_mode_, 0.25f, 4.0f,
+          gui::TileSelectorWidget::CurrentScrollbarSize());
+  editor_->blockset_selector_->SetDisplayScale(selector_layout.display_scale);
+  ImGui::SameLine();
+  ImGui::TextDisabled("%.2fx", selector_layout.display_scale);
+
+  // Tile lookup and filtering share the scale row; only the grid scrolls.
+  // The child fills the panel width (the panel's preferred width is grid +
+  // scrollbar), has no padding or border, and never scrolls horizontally.
+  if (editor_->blockset_selector_->DrawFilterBar()) {
+    const int id = editor_->blockset_selector_->GetSelectedTileID();
+    const auto writable = editor_->tile16_editor_.CheckWritable(id);
+    if (writable.ok()) {
+      editor_->RequestTile16Selection(id);
+    } else {
+      editor_->blockset_selector_->SetSelectedTile(editor_->current_tile16_);
+      if (editor_->dependencies_.toast_manager) {
+        editor_->dependencies_.toast_manager->Show(
+            std::string(writable.message()), ToastType::kWarning);
+      }
+    }
+  }
+  DrawTile16ViewControls();
+  RefreshTile16Order(tile16_grid_hovered_);
+  // A range exists only in Tile ID order and only around the current brush.
+  if (!IsTile16IdOrder() || tile16_range_.anchor != editor_->current_tile16_) {
+    tile16_range_ = {};
+  }
+  DrawTile16RangeStatus();
+
+  bool atlas_ready = false;
+  bool using_scope_preview = false;
+  gfx::Bitmap* atlas_ptr =
+      ResolveTile16SelectorAtlas(&atlas_ready, &using_scope_preview);
+  if (using_scope_preview) {
+    ImGui::TextDisabled(
+        tr("Graphics: %02X %s"), tile16_scope_area_,
+        zelda3::GetOverworldMapLabel(tile16_scope_area_).c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Current map##ResetTile16ScopeGfx"))) {
+      tile16_scope_ = Tile16UsageScope::kCurrentArea;
+      tile16_order_dirty_ = true;
+    }
+  }
+  if (editor_->current_tile16_ >= 0 &&
+      editor_->blockset_selector_->CellOfTile(editor_->current_tile16_) < 0) {
+    ImGui::TextDisabled(tr("Selected 0x%03X hidden by filter"),
+                        editor_->current_tile16_);
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Show##ShowHiddenTile16"))) {
+      tile16_hide_unused_ = false;
+      tile16_scope_ = Tile16UsageScope::kAllMaps;
+      editor_->SetTile16UsageFilter(Tile16UsageFilter::kAll);
+      tile16_order_dirty_ = true;
+      editor_->ScrollBlocksetCanvasToCurrentTile();
+    }
+  }
+
+  // Padding is read at BeginChild; pop it right away so the grid's tooltip
+  // and context menu keep normal popup padding.
+  bool grid_visible = false;
+  {
+    gui::StyleVarGuard padding_guard(ImGuiStyleVar_WindowPadding,
+                                     ImVec2(0.0f, 0.0f));
+    grid_visible = ImGui::BeginChild("##Tile16Grid", ImVec2(0.0f, 0.0f),
+                                     ImGuiChildFlags_None,
+                                     ImGuiWindowFlags_AlwaysVerticalScrollbar);
+  }
+  if (!grid_visible) {
+    ImGui::EndChild();
+    return absl::OkStatus();
+  }
+
+  gfx::Bitmap& atlas =
+      atlas_ptr != nullptr ? *atlas_ptr : editor_->tile16_blockset_.atlas;
+  // Adaptive tile cells can extend beyond the legacy fixed canvas bounds.
+  // Size this selector's hit area to its displayed grid, including filters.
+  const ImVec2 grid_size = editor_->blockset_selector_->GetGridContentSize();
+  const float canvas_scale = editor_->blockset_canvas_.global_scale();
+  editor_->blockset_canvas_.SetCanvasSize(
+      ImVec2(grid_size.x / canvas_scale, grid_size.y / canvas_scale));
+  auto result = editor_->blockset_selector_->Render(atlas, atlas_ready);
+  DrawTile16RangeOverlay();
+
+  bool range_only = false;
+  if (result.tile_clicked || result.tile_right_clicked) {
+    range_only =
+        HandleTile16RangeClick(result.selected_tile, result.tile_right_clicked);
+  }
+  if (result.selection_changed && !range_only) {
+    editor_->RequestTile16Selection(result.selected_tile);
+    // Note: We do NOT auto-scroll here because it breaks user interaction.
+    // The canvas should only scroll when explicitly requested (e.g., when
+    // selecting a tile from the overworld canvas via
+    // ScrollBlocksetCanvasToCurrentTile).
+  }
+
+  if (result.tile_double_clicked) {
+    open_tile16_editor(result.selected_tile);
+  }
+
+  tile16_grid_hovered_ = ImGui::IsWindowHovered();
+  if (tile16_grid_hovered_ && !ImGui::GetIO().WantTextInput) {
+    if (tile16_range_.active() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+      tile16_range_ = {};
+    }
+    if (ImGui::GetIO().KeyShift && !IsTile16IdOrder()) {
+      ImGui::SetTooltip(
+          "%s", tr("Range select works in Tile ID order. Sort by Tile ID to "
+                   "use it."));
+    }
+  }
+  ImGui::EndChild();
+  return absl::OkStatus();
+}
+
+bool OverworldCanvasRenderer::IsTile16IdOrder() const {
+  return tile16_sort_ == zelda3::Tile16SortMode::kTileId &&
+         !tile16_hide_unused_ &&
+         editor_->tile16_usage_filter() == Tile16UsageFilter::kAll;
+}
+
+bool OverworldCanvasRenderer::HandleTile16RangeClick(int tile_id,
+                                                     bool right_click) {
+  auto* selector = editor_->blockset_selector_.get();
+  if (tile_id < 0) {
+    return false;
+  }
+  if (right_click) {
+    // Right-click inside a range opens the menu for the whole range.
+    if (tile16_range_.count() > 1 && tile16_range_.Contains(tile_id)) {
+      selector->SetSelectedTile(tile16_range_.anchor);
+      return true;
+    }
+    tile16_range_ = {};
+    return false;
+  }
+  if (!ImGui::GetIO().KeyShift || !IsTile16IdOrder()) {
+    tile16_range_ = {};
+    return false;
+  }
+  const int brush = editor_->current_tile16_;
+  for (int id = std::min(brush, tile_id); id <= std::max(brush, tile_id);
+       ++id) {
+    const auto writable = editor_->tile16_editor_.CheckWritable(id);
+    if (!writable.ok()) {
+      if (editor_->dependencies_.toast_manager) {
+        editor_->dependencies_.toast_manager->Show(
+            std::string(writable.message()), ToastType::kWarning);
+      }
+      selector->SetSelectedTile(brush);
+      return true;
+    }
+  }
+  if (tile16_range_.anchor != brush) {
+    tile16_range_ = {brush, brush};
+  }
+  tile16_range_.extent = tile_id;
+  selector->SetSelectedTile(brush);
+  return true;
+}
+
+void OverworldCanvasRenderer::DrawTile16RangeStatus() {
+  if (tile16_range_.count() < 2) {
+    return;
+  }
+  ImGui::SameLine();
+  ImGui::TextDisabled("$%03X-$%03X (%d)", tile16_range_.first(),
+                      tile16_range_.last(), tile16_range_.count());
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Tile16 range for copying definitions. "
+                               "Shift+click extends it; Esc clears it."));
+  }
+}
+
+void OverworldCanvasRenderer::DrawTile16RangeOverlay() {
+  auto* selector = editor_->blockset_selector_.get();
+  ImDrawList* draw_list = editor_->blockset_canvas_.draw_list();
+  if (tile16_range_.count() < 2 || draw_list == nullptr) {
+    return;
+  }
+  const ImVec2 origin = editor_->blockset_canvas_.zero_point();
+  const ImVec2 scroll = editor_->blockset_canvas_.scrolling();
+  const float cell = selector->TileCellSize();
+  ImVec4 fill = gui::ThemeManager::Get().GetCurrentTheme().selection_primary;
+  fill.w = 0.25f;
+  const ImU32 fill_color = ImGui::GetColorU32(fill);
+  for (int id = tile16_range_.first(); id <= tile16_range_.last(); ++id) {
+    const ImVec2 tile = selector->TileOrigin(id);
+    if (tile.x < 0.0f) {
+      continue;
+    }
+    const ImVec2 p0(origin.x + scroll.x + tile.x, origin.y + scroll.y + tile.y);
+    draw_list->AddRectFilled(p0, ImVec2(p0.x + cell, p0.y + cell), fill_color);
+  }
+}
+
+void OverworldCanvasRenderer::AddTile16DefinitionMenuItems() {
+  auto* selector = editor_->blockset_selector_.get();
+  const bool project_terrain =
+      editor_->IsProjectTerrainMap(editor_->current_map_);
+  const bool ranged = tile16_range_.count() > 1;
+  const int first =
+      ranged ? tile16_range_.first() : selector->GetSelectedTileID();
+  const int count = ranged ? tile16_range_.count() : 1;
+  auto show_toast = [this](const std::string& message, ToastType type) {
+    if (editor_->dependencies_.toast_manager) {
+      editor_->dependencies_.toast_manager->Show(message, type);
+    }
+  };
+
+  gui::CanvasMenuItem copy_item;
+  copy_item.label =
+      absl::StrFormat("%s (%d)", tr("Copy Tile16 definitions"), count);
+  copy_item.icon = ICON_MD_CONTENT_COPY;
+  const bool can_copy = !project_terrain && first >= 0;
+  copy_item.enabled_condition = [can_copy]() {
+    return can_copy;
+  };
+  if (project_terrain) {
+    copy_item.tooltip =
+        tr("This map uses project terrain. Tile16 definition copy works on ROM "
+           "maps.");
+  }
+  copy_item.callback = [this, first, count, show_toast]() {
+    const auto status =
+        editor_->tile16_editor_.CopyTile16RangeToClipboard(first, count);
+    if (!status.ok()) {
+      show_toast(std::string(status.message()), ToastType::kError);
+      return;
+    }
+    show_toast(absl::StrFormat("Copied %d Tile16 definitions ($%03X-$%03X)",
+                               count, first, first + count - 1),
+               ToastType::kSuccess);
+  };
+  editor_->blockset_canvas_.AddContextMenuItem(std::move(copy_item));
+
+  const auto& clipboard = editor_->tile16_editor_.range_clipboard();
+  const int paste_count = clipboard.count();
+  std::string blocker =
+      clipboard.has_data()
+          ? Tile16RangePasteBlocker(paste_count, first, !IsTile16IdOrder(),
+                                    project_terrain)
+          : std::string(tr("Copy Tile16 definitions first."));
+  if (blocker.empty() && first >= 0) {
+    for (int id = first; id < first + paste_count; ++id) {
+      const auto writable = editor_->tile16_editor_.CheckWritable(id);
+      if (!writable.ok()) {
+        blocker = std::string(writable.message());
+        break;
+      }
+    }
+  }
+  gui::CanvasMenuItem paste_item;
+  paste_item.label =
+      clipboard.has_data()
+          ? absl::StrFormat("%s (%d, $%03X-$%03X)",
+                            tr("Paste Tile16 definitions"), paste_count, first,
+                            first + paste_count - 1)
+          : std::string(tr("Paste Tile16 definitions"));
+  paste_item.icon = ICON_MD_CONTENT_PASTE;
+  const bool can_paste = blocker.empty() && first >= 0;
+  paste_item.enabled_condition = [can_paste]() {
+    return can_paste;
+  };
+  paste_item.tooltip =
+      can_paste ? std::string(tr("Overwrites these definitions, so every "
+                                 "placement of them changes. One Undo "
+                                 "restores all of them."))
+                : blocker;
+  paste_item.callback = [this, first, paste_count, show_toast]() {
+    int placements = 0;
+    for (int id = first; id < first + paste_count; ++id) {
+      placements += tile16_usage_count(id);
+    }
+    const auto status = editor_->tile16_editor_.PasteTile16RangeAt(first);
+    if (!status.ok()) {
+      show_toast(std::string(status.message()), ToastType::kError);
+      return;
+    }
+    tile16_order_dirty_ = true;
+    show_toast(
+        absl::StrFormat("Pasted %d Tile16 over $%03X-$%03X (placed %d times "
+                        "in %s). Undo restores all %d.",
+                        paste_count, first, first + paste_count - 1, placements,
+                        Tile16ScopeLabel(), paste_count),
+        ToastType::kSuccess);
+  };
+  editor_->blockset_canvas_.AddContextMenuItem(std::move(paste_item));
+}
+
+std::string Tile16RangePasteBlocker(int count, int dest, bool has_display_order,
+                                    bool project_terrain) {
+  if (project_terrain) {
+    return tr(
+        "This map uses project terrain. Tile16 definition paste works "
+        "on ROM maps.");
+  }
+  if (has_display_order && count > 1) {
+    return tr(
+        "Paste writes consecutive Tile IDs. Sort by Tile ID and show "
+        "unused tiles to use it.");
+  }
+  if (count <= 0 || dest < 0) {
+    return tr("Select a destination Tile16.");
+  }
+  if (dest + count > zelda3::kNumTile16Individual) {
+    return absl::StrFormat("%s ($%03X)",
+                           tr("The pasted range runs past the last Tile16"),
+                           zelda3::kNumTile16Individual - 1);
+  }
+  return {};
+}
+
+std::string OverworldCanvasRenderer::Tile16ScopeLabel() const {
+  switch (tile16_scope_) {
+    case Tile16UsageScope::kAllMaps:
+      return tr("All maps");
+    case Tile16UsageScope::kCurrentWorld:
+      switch (editor_->current_world_) {
+        case 1:
+          return tr("Dark World");
+        case 2:
+          return tr("Special World");
+        default:
+          return tr("Light World");
+      }
+    case Tile16UsageScope::kCurrentArea:
+      return tr("This area");
+    case Tile16UsageScope::kArea:
+      return absl::StrFormat("%02X %s", tile16_scope_area_,
+                             zelda3::GetOverworldMapLabel(tile16_scope_area_));
+  }
+  return {};
+}
+
+std::vector<int> OverworldCanvasRenderer::Tile16ScopeMaps() const {
+  const auto& maps = editor_->overworld_.overworld_maps();
+  const int map_count = static_cast<int>(maps.size());
+  const int total_maps =
+      (editor_->lyra_canvas_.loaded() && editor_->lyra_canvas_.document())
+          ? std::max(map_count, core::LyraTerrainDocument::kFirstMap +
+                                    core::LyraTerrainDocument::kMapCount)
+          : map_count;
+  std::vector<int> map_ids;
+  map_ids.reserve(total_maps);
+  switch (tile16_scope_) {
+    case Tile16UsageScope::kAllMaps:
+      for (int id = 0; id < total_maps; ++id) {
+        map_ids.push_back(id);
+      }
+      break;
+    case Tile16UsageScope::kCurrentWorld:
+      for (int id = 0; id < total_maps; ++id) {
+        if (OverworldCanvasLayout::ClampedWorldForMap(id) ==
+            editor_->current_world_) {
+          map_ids.push_back(id);
+        }
+      }
+      break;
+    case Tile16UsageScope::kCurrentArea:
+    case Tile16UsageScope::kArea: {
+      const int anchor = tile16_scope_ == Tile16UsageScope::kArea
+                             ? tile16_scope_area_
+                             : editor_->current_map_;
+      if (anchor < 0 || anchor >= total_maps) {
+        break;
+      }
+      const int parent = anchor < map_count ? maps[anchor].parent() : anchor;
+      for (int id = 0; id < total_maps; ++id) {
+        const int id_parent = id < map_count ? maps[id].parent() : id;
+        if (id_parent == parent) {
+          map_ids.push_back(id);
+        }
+      }
+      break;
+    }
+  }
+  return map_ids;
+}
+
+void OverworldCanvasRenderer::RefreshTile16Order(bool grid_hovered) {
+  constexpr double kRecountIntervalSeconds = 0.5;
+  auto* selector = editor_->blockset_selector_.get();
+  if (selector == nullptr) {
+    return;
+  }
+  if (!editor_->overworld_.is_loaded()) {
+    ResetTile16Order();
+    return;
+  }
+
+  const auto* current_map =
+      editor_->overworld_.overworld_map(editor_->current_map_);
+  const int current_parent =
+      current_map != nullptr ? current_map->parent() : editor_->current_map_;
+  const Tile16UsageFilter usage_filter = editor_->tile16_usage_filter();
+  const uint64_t usage_gen = editor_->tile16_usage_snapshot_generation();
+  const bool inputs_changed =
+      (tile16_scope_ == Tile16UsageScope::kCurrentWorld &&
+       editor_->current_world_ != tile16_counted_world_) ||
+      (tile16_scope_ == Tile16UsageScope::kCurrentArea &&
+       (current_parent != tile16_counted_parent_ ||
+        editor_->current_map_ != tile16_counted_map_)) ||
+      usage_filter != tile16_counted_filter_ ||
+      usage_gen != tile16_counted_usage_generation_;
+  const double now = ImGui::GetTime();
+  const bool busy = grid_hovered || ImGui::IsAnyMouseDown();
+  const bool stale = now - tile16_last_count_time_ >= kRecountIntervalSeconds;
+  if (!tile16_order_dirty_ && (busy || (!inputs_changed && !stale))) {
+    return;
+  }
+
+  std::vector<int> counts(zelda3::kNumTile16Individual, 0);
+  for (const int map_id : Tile16ScopeMaps()) {
+    if (editor_->IsProjectTerrainMap(map_id) &&
+        editor_->lyra_canvas_.document() != nullptr) {
+      const int index = map_id - core::LyraTerrainDocument::kFirstMap;
+      if (index >= 0 && index < core::LyraTerrainDocument::kMapCount) {
+        for (uint16_t tile : editor_->lyra_canvas_.document()->maps()[index]) {
+          if (tile < counts.size()) {
+            counts[tile]++;
+          }
+        }
+      }
+      continue;
+    }
+    if (map_id <
+        static_cast<int>(editor_->overworld_.overworld_maps().size())) {
+      zelda3::AccumulateTile16MapUsage(
+          editor_->overworld_.GetMapTiles(
+              OverworldCanvasLayout::ClampedWorldForMap(map_id)),
+          OverworldCanvasLayout::LocalIndex(map_id), &counts);
+    }
+  }
+  tile16_last_count_time_ = now;
+  tile16_counted_world_ = editor_->current_world_;
+  tile16_counted_parent_ = current_parent;
+  tile16_counted_map_ = editor_->current_map_;
+  tile16_counted_filter_ = usage_filter;
+  tile16_counted_usage_generation_ = usage_gen;
+  const bool order_changed =
+      tile16_order_dirty_ || inputs_changed || counts != tile16_usage_counts_;
+  tile16_usage_counts_ = std::move(counts);
+  tile16_order_dirty_ = false;
+  if (!order_changed) {
+    return;
+  }
+
+  if (tile16_sort_ == zelda3::Tile16SortMode::kTileId && !tile16_hide_unused_) {
+    selector->ClearDisplayOrder();
+  } else {
+    selector->SetDisplayOrder(zelda3::BuildTile16DisplayOrder(
+        tile16_usage_counts_, tile16_sort_, tile16_hide_unused_));
+  }
+  editor_->ApplyTile16UsageFilter();
+}
+
+void OverworldCanvasRenderer::ResetTile16Order() {
+  if (editor_->blockset_selector_) {
+    editor_->blockset_selector_->ClearDisplayOrder();
+  }
+  tile16_usage_counts_.clear();
+  tile16_scope_preview_map_ = -1;
+  tile16_scope_preview_serial_ = 0;
+  tile16_order_dirty_ = true;
+}
+
+gfx::Bitmap* OverworldCanvasRenderer::ResolveTile16SelectorAtlas(
+    bool* out_ready, bool* out_using_scope_preview) {
+  if (out_using_scope_preview) {
+    *out_using_scope_preview = false;
+  }
+  const int current_map_id = editor_->current_map_;
+  const auto* active_map = editor_->overworld_.overworld_map(current_map_id);
+  const int current_parent =
+      active_map != nullptr ? active_map->parent() : current_map_id;
+
+  // When the user explicitly scopes the Tile16 selector to another area (e.g.,
+  // Red Rock Desert $36 while editing Dark World), render the grid with that
+  // area's own graphics sheets and palette so per-world/area custom tiles
+  // (like OOSG $F9) display accurately instead of blank/wrong tiles.
+  if (tile16_scope_ == Tile16UsageScope::kArea &&
+      editor_->overworld_.is_loaded()) {
+    const int target_map_id = tile16_scope_area_;
+    if (editor_->IsProjectTerrainMap(target_map_id)) {
+      gfx::Bitmap& lyra_atlas = editor_->lyra_canvas_.MapAtlas(target_map_id);
+      if (out_ready) {
+        *out_ready = lyra_atlas.is_active();
+      }
+      if (out_using_scope_preview) {
+        *out_using_scope_preview = (target_map_id != current_parent);
+      }
+      return &lyra_atlas;
+    }
+    if (target_map_id >= 0 &&
+        target_map_id <
+            static_cast<int>(editor_->overworld_.overworld_maps().size())) {
+      const auto* scoped_map = editor_->overworld_.overworld_map(target_map_id);
+      const int scoped_parent =
+          scoped_map != nullptr ? scoped_map->parent() : target_map_id;
+      if (scoped_parent != current_parent) {
+        if (scoped_map != nullptr && !scoped_map->is_built()) {
+          (void)editor_->overworld_.EnsureMapBuilt(scoped_parent);
+          scoped_map = editor_->overworld_.overworld_map(scoped_parent);
+        }
+        if (scoped_map != nullptr && scoped_map->is_built() &&
+            !scoped_map->current_tile16_blockset().empty()) {
+          const uint64_t serial = scoped_map->bitmap_serial();
+          if (tile16_scope_preview_map_ != scoped_parent ||
+              tile16_scope_preview_serial_ != serial ||
+              !tile16_scope_preview_atlas_.is_active()) {
+            const auto& blockset_data = scoped_map->current_tile16_blockset();
+            if (!tile16_scope_preview_atlas_.is_active()) {
+              tile16_scope_preview_atlas_.Create(0x80, 0x2000, 8,
+                                                 blockset_data);
+            } else {
+              tile16_scope_preview_atlas_.set_data(blockset_data);
+            }
+            tile16_scope_preview_atlas_.SetPalette(
+                scoped_map->current_palette());
+            if (tile16_scope_preview_atlas_.is_active() &&
+                tile16_scope_preview_atlas_.surface()) {
+              gfx::Arena::Get().QueueTextureCommand(
+                  tile16_scope_preview_atlas_.texture()
+                      ? gfx::Arena::TextureCommandType::UPDATE
+                      : gfx::Arena::TextureCommandType::CREATE,
+                  &tile16_scope_preview_atlas_);
+            }
+            tile16_scope_preview_map_ = scoped_parent;
+            tile16_scope_preview_serial_ = serial;
+          }
+          if (out_ready) {
+            *out_ready = tile16_scope_preview_atlas_.is_active();
+          }
+          if (out_using_scope_preview) {
+            *out_using_scope_preview = true;
+          }
+          return &tile16_scope_preview_atlas_;
+        }
+      }
+    }
+  }
+
+  const bool project_terrain = editor_->IsProjectTerrainMap(current_map_id);
+  gfx::Bitmap& atlas = project_terrain
+                           ? editor_->lyra_canvas_.MapAtlas(current_map_id)
+                           : editor_->tile16_blockset_.atlas;
+  if (out_ready) {
+    *out_ready =
+        atlas.is_active() && (project_terrain || editor_->map_blockset_loaded_);
+  }
+  return &atlas;
+}
+
+void OverworldCanvasRenderer::DrawTile16ViewControls() {
+  ImGui::SameLine();
+  if (ImGui::Button(tr("View##Tile16")))
+    ImGui::OpenPopup("Tile16UsageScope");
+  gui::AutoRegisterLastItem("button", "tile16_usage_scope");
+
+  ImGui::SetNextWindowSizeConstraints(ImVec2(250.0f, 0.0f),
+                                      ImVec2(380.0f, 480.0f));
+  if (ImGui::BeginPopup("Tile16UsageScope")) {
+    DrawSheetScaleControl("##Tile16Scale", &tile16_scale_mode_);
+    const char* sort_labels[] = {tr("Most used"), tr("Tile ID")};
+    int sort = tile16_sort_ == zelda3::Tile16SortMode::kUsage ? 0 : 1;
+    if (ImGui::Combo(tr("Sort"), &sort, sort_labels,
+                     IM_ARRAYSIZE(sort_labels))) {
+      tile16_sort_ = sort == 0 ? zelda3::Tile16SortMode::kUsage
+                               : zelda3::Tile16SortMode::kTileId;
+      tile16_order_dirty_ = true;
+    }
+    gui::AutoRegisterLastItem("combo", "tile16_sort");
+    ImGui::Checkbox(tr("Highlight placements"), &highlight_tile16_uses_);
+    gui::AutoRegisterLastItem("checkbox", "tile16_highlight_uses");
+    bool previews = show_tile_hover_tooltips_;
+    if (ImGui::Checkbox(tr("Tile hover previews"), &previews))
+      SetShowTileHoverTooltips(previews);
+    gui::AutoRegisterLastItem("checkbox", "tile16_hover_tooltips");
+    ImGui::Separator();
+    ImGui::TextDisabled("%s", tr("Count placements in"));
+    const auto scope_radio = [this](const char* label, Tile16UsageScope scope) {
+      if (ImGui::RadioButton(label, tile16_scope_ == scope)) {
+        tile16_scope_ = scope;
+        tile16_order_dirty_ = true;
+      }
+    };
+    if (ImGui::RadioButton(tr("All maps"),
+                           tile16_scope_ == Tile16UsageScope::kAllMaps)) {
+      tile16_scope_ = Tile16UsageScope::kAllMaps;
+      tile16_hide_unused_ = false;
+      tile16_order_dirty_ = true;
+    }
+    scope_radio(tr("Current world"), Tile16UsageScope::kCurrentWorld);
+    scope_radio(tr("Current area"), Tile16UsageScope::kCurrentArea);
+    if (ImGui::Checkbox(tr("Hide unused tiles"), &tile16_hide_unused_)) {
+      tile16_order_dirty_ = true;
+    }
+    ImGui::Separator();
+    DrawTile16AreaPicker();
+    ImGui::EndPopup();
+  }
+}
+
+void OverworldCanvasRenderer::DrawTile16AreaPicker() {
+  ImGui::TextDisabled("%s", tr("Area"));
+  ImGui::SetNextItemWidth(-1.0f);
+  ImGui::InputTextWithHint("##Tile16AreaSearch",
+                           tr("Search map names or IDs..."),
+                           tile16_area_search_, sizeof(tile16_area_search_));
+  const std::string needle = absl::AsciiStrToLower(tile16_area_search_);
+
+  if (ImGui::BeginChild("##Tile16AreaList",
+                        ImVec2(0.0f, gui::ScaledSize(0.0f, 200.0f).y),
+                        ImGuiChildFlags_Borders)) {
+    const auto& maps = editor_->overworld_.overworld_maps();
+    for (int id = 0; id < static_cast<int>(maps.size()); ++id) {
+      if (maps[id].parent() != id) {
+        continue;  // One row per area; large areas list only their parent.
+      }
+      const char* world_tag = id < 0x40 ? "LW" : (id < 0x80 ? "DW" : "SW");
+      const std::string row = absl::StrFormat("%s %02X  %s", world_tag, id,
+                                              zelda3::GetOverworldMapLabel(id));
+      if (!needle.empty() &&
+          absl::AsciiStrToLower(row).find(needle) == std::string::npos) {
+        continue;
+      }
+      const bool selected =
+          tile16_scope_ == Tile16UsageScope::kArea && tile16_scope_area_ == id;
+      if (ImGui::Selectable(row.c_str(), selected)) {
+        tile16_scope_ = Tile16UsageScope::kArea;
+        tile16_scope_area_ = id;
+        tile16_hide_unused_ = true;
+        tile16_order_dirty_ = true;
+        ImGui::CloseCurrentPopup();
+      }
+    }
+  }
+  ImGui::EndChild();
+}
+
+}  // namespace yaze::editor

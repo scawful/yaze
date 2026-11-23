@@ -254,7 +254,6 @@ set(
   app/editor/overworld/ui/tiles/scratch_space.cc
   app/editor/overworld/ui/tiles/shape_presets_view.cc
   app/editor/overworld/ui/tiles/tile16_editor_view.cc
-  app/editor/overworld/ui/tiles/tile16_selector_view.cc
   app/editor/overworld/ui/tiles/tile8_selector_view.cc
   app/editor/overworld/ui/window/expanded_area_inspector_panel.cc
   app/editor/overworld/ui/window/overworld_flight_path_panel.cc
@@ -433,9 +432,21 @@ add_library(yaze_sprite_directory OBJECT app/editor/sprite/sprite_directory_view
 target_link_libraries(yaze_sprite_directory PRIVATE yaze_app_core_lib yaze_zelda3 yaze_gui)
 set_target_properties(yaze_sprite_directory PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# The panel self-registers. Direct objects retain that registration on every
+# linker and allow the view to use editor services without a circular archive.
+add_library(yaze_overworld_tile16_view OBJECT
+  app/editor/overworld/canvas/overworld_tile16_selector.cc
+  app/editor/overworld/ui/tiles/tile16_selector_view.cc
+)
+target_link_libraries(yaze_overworld_tile16_view PRIVATE
+  yaze_app_core_lib yaze_tile16_selector yaze_zelda3 yaze_gui)
+set_target_properties(yaze_overworld_tile16_view PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_library(yaze_editor STATIC ${YAZE_APP_EDITOR_SRC})
 
-target_link_libraries(yaze_editor INTERFACE "$<TARGET_OBJECTS:yaze_sprite_directory>")
+target_link_libraries(yaze_editor INTERFACE
+  "$<TARGET_OBJECTS:yaze_sprite_directory>"
+  "$<TARGET_OBJECTS:yaze_overworld_tile16_view>")
 target_link_libraries(yaze_editor PUBLIC
   yaze_tile16_selector
   yaze_editor_widgets
