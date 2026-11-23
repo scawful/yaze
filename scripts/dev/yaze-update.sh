@@ -16,11 +16,13 @@ usage() {
 Usage:
   yaze-update --status
   yaze-update --arm-dungeon [ROOM] [--project PATH] [--port PORT]
-  yaze-update --stage [worktree_dir] [--stage-only] [--relaunch [--project PATH [--room ROOM]]]
+  yaze-update --stage [worktree_dir] [--bin-dir PATH] [--stage-only] [--relaunch [--project PATH [--room ROOM]]]
   yaze-update --build [worktree_dir] [--stage-only] [--relaunch [--project PATH [--room ROOM]]]
   yaze-update [--wait-pid PID] [--relaunch [--project PATH [--room ROOM]]]
 
-Manage local qualified builds and atomic updates for /Applications/yaze.app.
+--build uses the mac-main Debug preset with native windows and stages that build's yaze and z3ed.
+--stage --bin-dir accepts the exact directory containing yaze.app; relative paths start at the worktree.
+Without --bin-dir, --stage retains its mac-ai and build/bin search order.
 EOF
 }
 
@@ -33,6 +35,31 @@ file_sha256() {
 
 resolve_bin_dir() {
   local wt="$1"
+  local explicit_dir="${2:-}"
+  if [[ -n "$explicit_dir" ]]; then
+    [[ "$explicit_dir" == /* ]] || explicit_dir="$wt/$explicit_dir"
+    if [[ ! -x "$explicit_dir/yaze.app/Contents/MacOS/yaze" ]]; then
+      printf 'Error: no Yaze executable in the selected directory: %s\n' "$explicit_dir" >&2
+      return 1
+    fi
+    explicit_dir=$(cd "$explicit_dir" && pwd -P)
+    local owner cache_dir="$explicit_dir"
+    # Out-of-tree builds are valid when CMake records this checkout as owner.
+    while [[ "$cache_dir" != / && ! -f "$cache_dir/CMakeCache.txt" ]]; do
+      cache_dir=$(dirname "$cache_dir")
+    done
+    if [[ -f "$cache_dir/CMakeCache.txt" ]]; then
+      owner=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$cache_dir/CMakeCache.txt")
+    else
+      owner=$(git -C "$explicit_dir" rev-parse --show-toplevel 2>/dev/null) || owner=""
+    fi
+    if [[ -z "$owner" || ! "$owner" -ef "$wt" ]]; then
+      printf 'Error: selected build does not belong to %s: %s\n' "$wt" "$explicit_dir" >&2
+      return 1
+    fi
+    printf '%s\n' "$explicit_dir"
+    return
+  fi
   local candidates=(
     "$wt/build/presets/mac-ai/bin/Debug"
     "$wt/build/presets/mac-ai/bin/RelWithDebInfo"
@@ -137,8 +164,8 @@ stage_worktree() {
   fi
   wt=$(cd "$wt" && pwd)
   local bin_dir
-  if ! bin_dir=$(resolve_bin_dir "$wt"); then
-    printf 'Error: built yaze.app not found under %s/build\n' "$wt" >&2
+  if ! bin_dir=$(resolve_bin_dir "$wt" "${2:-}"); then
+    printf 'Error: could not stage Yaze from %s\n' "$wt" >&2
     return 1
   fi
 
@@ -188,11 +215,47 @@ stage_worktree() {
     printf 'binary_sha256=%s\n' "$bin_sha"
     printf 'staged_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'source_worktree=%s\n' "$wt"
+    printf 'source_bin_dir=%s\n' "$bin_dir"
+    [[ -z "${3:-}" ]] || printf 'build_preset=%s\n' "$3"
   } > "$qual_dir/BUILD_INFO.txt.tmp"
   mv -f "$qual_dir/BUILD_INFO.txt.tmp" "$qual_dir/BUILD_INFO.txt"
 
   ln -sfn "$qual_dir" "$LATEST_LINK"
   printf 'Staged %s (%s) -> %s\n' "$short_sha" "$bin_sha" "$LATEST_LINK"
+}
+
+verify_main_cache() {
+  local cache="$1"
+  local option
+  for option in YAZE_USE_SDL3 YAZE_USE_SDL3_GPU YAZE_BUILD_AGENT_UI YAZE_ENABLE_HTTP_API YAZE_ENABLE_JSON YAZE_ENABLE_GRPC YAZE_BUILD_TESTS; do
+    if ! grep -Eiq "^${option}:[^=]+=(ON|TRUE|YES|Y|1)$" "$cache"; then
+      printf 'Error: mac-main requires %s=ON in %s. Configure the mac-main preset before staging.\n' "$option" "$cache" >&2
+      return 1
+    fi
+  done
+}
+
+build_main_worktree() {
+  local wt
+  wt=$(cd "$1" && pwd -P)
+  local build_dir="${YAZE_BUILD_DIR:-$wt/build/presets/mac-main}"
+  [[ "$build_dir" == /* ]] || build_dir="$wt/$build_dir"
+  local cache="$build_dir/CMakeCache.txt"
+  local bin_dir="$build_dir/bin/Debug"
+  local args=(--preset mac-main)
+  if [[ -f "$cache" ]]; then
+    verify_main_cache "$cache" || return 1
+  else
+    args+=(--allow-new-build)
+  fi
+  YAZE_AGENT_BUILD_LOCAL=1 YAZE_BUILD_DIR="$build_dir" \
+    "$wt/scripts/agent_build.sh" "${args[@]}" yaze z3ed || return 1
+  verify_main_cache "$cache" || return 1
+  if [[ ! -x "$bin_dir/z3ed" ]]; then
+    printf 'Error: built z3ed not found in %s\n' "$bin_dir" >&2
+    return 1
+  fi
+  stage_worktree "$wt" "$bin_dir" mac-main
 }
 
 update_oracle_launcher() {
@@ -360,6 +423,7 @@ fi
 mode="install"
 worktree="$DEFAULT_REPO"
 stage_only=0
+bin_dir_override=""
 wait_pid=""
 project_path=""
 room=""
@@ -388,6 +452,14 @@ while [[ $# -gt 0 ]]; do
         worktree="$1"
         shift
       fi
+      ;;
+    --bin-dir)
+      if [[ -z "${2:-}" || "$2" == --* ]]; then
+        printf 'Error: --bin-dir requires the directory containing yaze.app.\n' >&2
+        exit 2
+      fi
+      bin_dir_override="$2"
+      shift 2
       ;;
     --stage-only)
       stage_only=1
@@ -445,6 +517,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -n "$bin_dir_override" && "$mode" != stage ]]; then
+  printf 'Error: --bin-dir requires --stage.\n' >&2
+  exit 2
+fi
 if [[ "$arm_requested" == 1 ]]; then
   if [[ "$mode" != install || -n "$wait_pid" || "$stage_only" == 1 || "$relaunch" == 1 ]]; then
     printf 'Error: --arm-dungeon must run separately from status, stage or install.\n' >&2
@@ -475,13 +551,7 @@ case "$mode" in
     print_status
     ;;
   build)
-    local_wt=$(cd "$worktree" && pwd)
-    build_args=(yaze z3ed)
-    if [[ ! -f "$local_wt/build/presets/mac-ai/CMakeCache.txt" ]]; then
-      build_args=(--allow-new-build "${build_args[@]}")
-    fi
-    YAZE_AGENT_BUILD_LOCAL=1 "$local_wt/scripts/agent_build.sh" "${build_args[@]}"
-    stage_worktree "$local_wt"
+    build_main_worktree "$worktree"
     if [[ "$stage_only" == "0" ]]; then
       if is_app_running && [[ -z "$wait_pid" ]]; then
         printf "Yaze is running; staged update only. Click 'Update & Relaunch' in Yaze to finish.\n"
@@ -491,7 +561,7 @@ case "$mode" in
     fi
     ;;
   stage)
-    stage_worktree "$worktree"
+    stage_worktree "$worktree" "$bin_dir_override"
     if [[ "$stage_only" == "0" ]]; then
       if is_app_running && [[ -z "$wait_pid" ]]; then
         printf "Yaze is running; staged update only. Click 'Update & Relaunch' in Yaze to finish.\n"
