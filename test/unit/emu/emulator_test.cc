@@ -252,15 +252,15 @@ TEST(EmulatorTest, DungeonObjectEmulatorPreviewReturnTrapExitsWithoutTimeout) {
   Rom rom;
   ASSERT_TRUE(rom.LoadFromData(rom_data).ok());
   gfx::NullRenderer renderer;
-  zelda3::GameData game_data(&rom);
+  auto game_data = std::make_unique<zelda3::GameData>(&rom);
   gfx::SnesPalette pal;
   for (int i = 0; i < 90; ++i) {
-    pal.AddColor(gfx::SnesColor(0));
+    pal.AddColor(gfx::SnesColor(static_cast<uint16_t>(0)));
   }
-  game_data.palette_groups.dungeon_main.AddPalette(pal);
+  game_data->palette_groups.dungeon_main.AddPalette(pal);
 
   gui::DungeonObjectEmulatorPreview preview;
-  preview.Initialize(&renderer, &rom, &game_data);
+  preview.Initialize(&renderer, &rom, game_data.get());
   preview.TriggerEmulatedRender();
 
   EXPECT_TRUE(preview.last_error().empty()) << preview.last_error();
