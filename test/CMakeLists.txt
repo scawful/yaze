@@ -569,6 +569,7 @@ if(YAZE_BUILD_TESTS)
     unit/core/story_event_graph_query_test.cc
     unit/core/rom_hash_test.cc
     unit/rom/lyra_layout_descriptor_test.cc
+    unit/rom/lyra_old_table_audit_test.cc
     unit/rom/native_overworld_authoring_metadata_test.cc
     unit/rom/native_overworld_endpoint_save_test.cc
     unit/rom/native_overworld_endpoint_session_test.cc
