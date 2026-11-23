@@ -120,10 +120,12 @@ struct LiveProposalGroup {
 // outside spills into the neighbour). Notes are never applied to the ROM:
 // no hook, Accept path or feedback entry turns one into a tile edit.
 struct LiveProposalNotePoint {
+  bool operator==(const LiveProposalNotePoint&) const = default;
   int x = 0;
   int y = 0;
 };
 struct LiveProposalNote {
+  bool operator==(const LiveProposalNote&) const = default;
   int group = -1;  // -1: proposal-wide
   int map_id = 0;
   ProposalShapeType type =
@@ -137,6 +139,7 @@ struct LiveProposalNote {
 // refuses. `defs` names the file that defines them; it is reported, never
 // applied.
 struct LiveProposalPrerequisite {
+  bool operator==(const LiveProposalPrerequisite&) const = default;
   std::string kind;  // tile16_define
   std::vector<int> tile16_ids;
   std::string defs;
@@ -160,6 +163,8 @@ struct LiveProposal {
   // it, so packets that share a folder never share a feedback file.
   std::string packet_path;
   std::string packet_sha256;
+  // Keep writing to the original review thread across same-ID offers.
+  std::string feedback_path;
   // Aggregate of the groups (RefreshLiveProposalDecision): pending while any
   // group is pending, else accepted if any group was accepted, else rejected.
   LiveProposalDecision decision = LiveProposalDecision::kPending;
@@ -381,9 +386,9 @@ absl::StatusOr<int> RecordLiveProposalAdjustmentsWith(
 // packets and feedback files in the proposal folder are the durable record.
 class LiveProposalInbox {
  public:
-  // Adds a proposal, or replaces the one with the same id (a re-offer after a
-  // comment resets it to pending). Selects it. Returns its index.
-  int Offer(LiveProposal proposal);
+  // A same-ID revision keeps originals and carries forward unchanged groups.
+  // Returns the selected index, or leaves the inbox intact on failure.
+  absl::StatusOr<int> Offer(LiveProposal proposal);
   LiveProposal* Find(std::string_view id);
   LiveProposal* Selected();
   const std::vector<LiveProposal>& proposals() const { return proposals_; }

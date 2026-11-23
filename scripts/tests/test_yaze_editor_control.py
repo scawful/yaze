@@ -166,8 +166,41 @@ class EditorControlClientTest(unittest.TestCase):
             result = json.loads(stdout.getvalue())
             self.assertEqual(result["unchanged_cells"], [{"x": 3, "y": 4}])
 
+    def test_reoffer_preserves_authored_and_captured_original_tiles(self):
+        cells = [{"x": 1, "y": 2, "expected": 5, "proposed": 10},
+                 {"x": 3, "y": 4, "proposed": 12},
+                 {"x": 5, "y": 6, "proposed": 14}]
+        with tempfile.TemporaryDirectory() as directory:
+            draft = self.write_draft(directory, cells=cells)
+            out = Path(directory) / "offers"
+            def offer(tiles):
+                read = {"status": "ok", "map_id": 0x28, "state": self.swap_receipt()["state"],
+                        "cells": [{"x": c["x"], "y": c["y"], "tile16": tile}
+                                  for c, tile in zip(cells, tiles)]}
+                with patch.object(control, "command", side_effect=[read, {"status": "ok"}]):
+                    result = control.offer_proposal(8080, control.proposal_draft(draft), out)
+                return json.loads(Path(result["packet_path"]).read_text())["cells"]
+
+            first = offer([9, 6, 14])
+            self.assertEqual([c["expected"] for c in first], [5, 6])
+            # The author omits a known guard, the user applies the second tile,
+            # and the agent now proposes a change to the former no-op.
+            del cells[0]["expected"]
+            cells[2]["proposed"] = 15
+            self.write_draft(directory, cells=cells)
+            revised = offer([9, 12, 20])
+            self.assertEqual([c["expected"] for c in revised], [5, 6, 14])
+            self.assertEqual([c["proposed"] for c in revised], [10, 12, 15])
+            cells[0]["expected"] = 9
+            self.write_draft(directory, cells=cells)
+            with self.assertRaisesRegex(ValueError, "changes the original"):
+                offer([9, 12, 20])
+            self.assertEqual(json.loads((out / "ridge-a/proposal.json").read_text())["cells"],
+                             revised)
+
     def test_offer_refuses_bad_draft_before_contacting_editor(self):
-        bad_drafts = [{"id": ".."}, {"id": "a/b"}, {"title": ""},
+        bad_drafts = [{"cells": [{"x": 0, "y": 0, "expected": True, "proposed": 1}]},
+                      {"id": ".."}, {"id": "a/b"}, {"title": ""},
                       {"cells": [{"x": 32, "y": 0, "proposed": 1}]},
                       {"cells": [{"x": 0, "y": 0, "proposed": 1},
                                  {"x": 0, "y": 0, "proposed": 2}]}]

@@ -266,7 +266,9 @@ absl::StatusOr<LiveProposalClassification> OverworldEditor::OfferLiveProposal(
           CountLabel(static_cast<int>(proposal.notes.size()), "note", "notes"));
     }
   }
-  live_proposals_.Offer(std::move(proposal));
+  auto offered = live_proposals_.Offer(std::move(proposal));
+  if (!offered.ok())
+    return offered.status();
   return classification;
 }
 

@@ -3527,7 +3527,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
               response["conflicts"] = offered->conflicts;
               response["already_applied"] = offered->already_applied;
               response["attachments"] = attachments;
-              response["feedback_path"] = LiveProposalFeedbackPath(path, id);
+              response["feedback_path"] =
+                  overworld->live_proposals().Selected()->feedback_path;
             }
           }
         }
