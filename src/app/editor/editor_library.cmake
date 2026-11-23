@@ -287,7 +287,6 @@ set(
   app/editor/sprite/sprite_editor_behavior.cc
   app/editor/sprite/sprite_editor_assets.cc
   app/editor/sprite/sprite_editor_catalog.cc
-  app/editor/sprite/sprite_directory_view.cc
   app/editor/system/session/background_command_task.cc
   app/editor/system/session/default_editor_factories.cc
   app/editor/system/session/hack_manifest_save_validation.cc
@@ -417,8 +416,16 @@ target_link_libraries(yaze_editor_system_shortcuts PUBLIC
 # Dependencies: yaze_app_core_lib, yaze_gfx, yaze_gui, yaze_zelda3, ImGui
 # ============================================================================
 
+# SpriteEditor owns the view by value. Link the object into final consumers so
+# editing its presentation never rebuilds the editor archive. Direct objects
+# also resolve calls back into the editor without a circular static library.
+add_library(yaze_sprite_directory OBJECT app/editor/sprite/sprite_directory_view.cc)
+target_link_libraries(yaze_sprite_directory PRIVATE yaze_app_core_lib yaze_zelda3 yaze_gui)
+set_target_properties(yaze_sprite_directory PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_library(yaze_editor STATIC ${YAZE_APP_EDITOR_SRC})
 
+target_link_libraries(yaze_editor INTERFACE "$<TARGET_OBJECTS:yaze_sprite_directory>")
 target_link_libraries(yaze_editor PUBLIC
   yaze_editor_system_panels
   yaze_editor_system_session
