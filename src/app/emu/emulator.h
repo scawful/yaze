@@ -217,8 +217,8 @@ class Emulator {
   uint16_t manual_pc_ = 0;
 
   // timing
-  uint64_t count_frequency;
-  uint64_t last_count;
+  uint64_t count_frequency = 0;
+  uint64_t last_count = 0;
   double time_adder = 0.0;
 
   // FPS tracking
@@ -244,8 +244,8 @@ class Emulator {
                         uint64_t dma_bytes, uint64_t vram_bytes,
                         float audio_rms_left, float audio_rms_right);
 
-  int16_t* audio_buffer_;
-  SDL_AudioDeviceID audio_device_;
+  int16_t* audio_buffer_ = nullptr;
+  SDL_AudioDeviceID audio_device_ = 0;
 
   // Audio backend abstraction
   std::unique_ptr<audio::IAudioBackend> audio_backend_;

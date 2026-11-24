@@ -5,6 +5,7 @@
 #include <filesystem>
 
 #include "absl/strings/str_format.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "zelda3/overworld/overworld.h"
@@ -215,7 +216,9 @@ void OverworldCollisionOverlay::Draw(const gui::CanvasRuntime& rt,
   }
 
   // Hover inspection tooltip for exact quadrant TileTypes and record413 status.
-  if (show_hover_tooltip_ && rt.hovered) {
+  if (gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_tooltip_,
+                                                      ImGui::GetIO().KeyAlt) &&
+      rt.hovered) {
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const ImVec2 canvas_1x((mouse.x - base_screen.x) / scale,
                            (mouse.y - base_screen.y) / scale);

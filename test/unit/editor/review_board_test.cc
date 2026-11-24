@@ -1051,7 +1051,7 @@ TEST(ReviewBoardTest, AgentReviewCardParseSerializeWriteDismissAndSafety) {
   card.map_id = 0x2A;
   card.tile_x = 12;
   card.tile_y = 14;
-  card.sheet_id = 16;
+  card.sheet_id = 224;
   card.sprite_id = 0x3B;
   card.proposal_path = ".workspace/proposals/wall.json";
   card.screenshot_paths = {"shots/preview.png"};

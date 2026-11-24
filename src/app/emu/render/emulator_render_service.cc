@@ -442,6 +442,7 @@ absl::Status EmulatorRenderService::ExecuteHandler(int handler_addr,
                                                    int data_offset,
                                                    int tilemap_pos) {
   auto& cpu = snes_->cpu();
+  cpu.ClearPendingReset();
 
   // Setup CPU state
   cpu.PB = 0x01;      // Program bank

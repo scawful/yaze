@@ -505,8 +505,12 @@ void Emulator::Run(Rom* rom) {
 
   // Lazy initialization: set renderer from Controller if not set yet
   if (!renderer_) {
-    ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
-                       "Emulator renderer not initialized");
+    if (ImGui::GetCurrentContext() != nullptr) {
+      ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
+                         "Emulator renderer not initialized");
+    } else {
+      LOG_ERROR("Emulator", "Emulator renderer not initialized");
+    }
     return;
   }
 
@@ -627,7 +631,9 @@ void Emulator::Run(Rom* rom) {
     uint64_t current_count = SDL_GetPerformanceCounter();
     uint64_t delta = current_count - last_count;
     last_count = current_count;
-    double seconds = delta / (double)count_frequency;
+    double seconds = count_frequency > 0
+                         ? delta / static_cast<double>(count_frequency)
+                         : 0.0;
     time_adder += seconds;
 
     // Cap time accumulation to prevent spiral of death and improve stability
@@ -693,7 +699,7 @@ void Emulator::Run(Rom* rom) {
         // avoid starving the SDL queue when we process multiple frames while
         // behind.
         if (auto* active_backend = audio_backend()) {
-          int16_t temp_audio_buffer[2048];
+          int16_t temp_audio_buffer[2048]{};
           int16_t* frame_buffer =
               audio_buffer_ ? audio_buffer_ : temp_audio_buffer;
 
@@ -722,7 +728,11 @@ void Emulator::Run(Rom* rom) {
           const uint32_t max_buffer = samples_per_frame * 6;
           const uint32_t optimal_buffer = 2048;  // ~40ms target
 
-          if (queued_frames < max_buffer) {
+          if (queued_frames < max_buffer && wanted_samples_ > 0 &&
+              (audio_buffer_ != nullptr ||
+               wanted_samples_ * 2 <=
+                   static_cast<int>(sizeof(temp_audio_buffer) /
+                                    sizeof(temp_audio_buffer[0])))) {
             // Generate samples for this emulated frame
             snes_.SetSamples(frame_buffer, wanted_samples_);
 
@@ -809,8 +819,10 @@ void Emulator::Run(Rom* rom) {
           {
             const uint64_t frame_end = SDL_GetPerformanceCounter();
             const double elapsed_ms =
-                1000.0 * (static_cast<double>(frame_end - frame_start) /
-                          static_cast<double>(count_frequency));
+                count_frequency > 0
+                    ? 1000.0 * (static_cast<double>(frame_end - frame_start) /
+                                static_cast<double>(count_frequency))
+                    : 0.0;
             PushFrameMetrics(static_cast<float>(elapsed_ms), queued_frames,
                              snes_.dma_bytes_frame(), snes_.vram_bytes_frame(),
                              audio_rms_left, audio_rms_right);
@@ -932,8 +944,8 @@ std::vector<float> Emulator::RomBankFreeBytes() const {
 
 void Emulator::RenderEmulatorInterface() {
   try {
-    if (!window_manager_)
-      return;  // Workspace window manager must be injected
+    if (!window_manager_ || ImGui::GetCurrentContext() == nullptr)
+      return;  // Workspace window manager and ImGui context must be active
 
     static gui::PanelWindow cpu_card("CPU Debugger", ICON_MD_BUG_REPORT);
     static gui::PanelWindow ppu_card("PPU Viewer", ICON_MD_VIDEOGAME_ASSET);
