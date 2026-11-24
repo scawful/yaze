@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -59,6 +60,8 @@ class ProposalInboxPanel : public WindowContent {
  private:
   friend struct ProposalInboxPanelTestPeer;
   void Reload();
+  void ReloadLedgerIfChanged(bool force = false);
+  void DrawShortcuts(const std::vector<const Entry*>& visible);
   void DrawRow(const Entry& row);
   void DrawDetails(const Entry& row);
   bool MatchesFilter(const Entry& row) const;
@@ -91,8 +94,15 @@ class ProposalInboxPanel : public WindowContent {
   Actions actions_;
   std::filesystem::path directory_;
   std::string project_path_;
-  std::optional<std::filesystem::file_time_type> stamp_, decision_stamp_;
+  struct LedgerVerdict {
+    std::string decision;
+    std::string comment;
+    std::string at;
+  };
+  std::optional<std::filesystem::file_time_type> stamp_, decision_stamp_,
+      ledger_stamp_;
   core::ProposalMergeDecisions decisions_;
+  std::unordered_map<std::string, LedgerVerdict> ledger_verdicts_;
   std::string decision_error_;
   std::chrono::steady_clock::time_point next_check_{};
   std::vector<Entry> rows_;

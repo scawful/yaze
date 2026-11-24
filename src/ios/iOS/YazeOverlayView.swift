@@ -283,7 +283,7 @@ struct YazeOverlayView: View {
       .presentationDragIndicator(.visible)
     }
     .sheet(isPresented: $showProposals) {
-      ProposalInboxView(
+      UnifiedReviewDeckView(
         apiClient: desktopAPIClient,
         waitingCount: $sheetBadgeCount,
         routeKind: sharedServices.autoConnector.activeRoute,

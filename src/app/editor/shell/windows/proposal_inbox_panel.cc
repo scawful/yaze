@@ -1,15 +1,18 @@
 #include "app/editor/shell/windows/proposal_inbox_panel.h"
 
 #include <algorithm>
+#include <fstream>
 #include <system_error>
 
 #include "absl/strings/match.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
+#include "nlohmann/json.hpp"
 #include "util/file_util.h"
 
 namespace yaze::editor {
@@ -100,7 +103,9 @@ void ProposalInboxPanel::Poll(const project::YazeProject* project, bool force) {
     pending_count_ = 0;
     stamp_.reset();
     decision_stamp_.reset();
+    ledger_stamp_.reset();
     decisions_.clear();
+    ledger_verdicts_.clear();
     decision_error_.clear();
     force = true;
   }
@@ -127,6 +132,98 @@ void ProposalInboxPanel::Poll(const project::YazeProject* project, bool force) {
       decisions_ = *std::move(decisions);
     else
       decisions_.clear();
+  }
+  ReloadLedgerIfChanged(force);
+}
+
+void ProposalInboxPanel::ReloadLedgerIfChanged(bool force) {
+  if (directory_.empty())
+    return;
+  const auto ledger_path = directory_ / "feedback-ledger.jsonl";
+  std::error_code ec;
+  auto current_stamp = std::filesystem::last_write_time(ledger_path, ec);
+  std::optional<std::filesystem::file_time_type> next_stamp =
+      ec ? std::nullopt : std::optional{current_stamp};
+  if (!force && next_stamp == ledger_stamp_)
+    return;
+  ledger_stamp_ = next_stamp;
+  ledger_verdicts_.clear();
+  if (!next_stamp)
+    return;
+  std::ifstream in(ledger_path);
+  if (!in.is_open())
+    return;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty())
+      continue;
+    auto parsed = nlohmann::json::parse(line, nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object())
+      continue;
+    const auto id_it = parsed.find("id");
+    const auto dec_it = parsed.find("decision");
+    if (id_it == parsed.end() || !id_it->is_string() ||
+        dec_it == parsed.end() || !dec_it->is_string()) {
+      continue;
+    }
+    LedgerVerdict verdict;
+    verdict.decision = dec_it->get<std::string>();
+    if (const auto c_it = parsed.find("comment");
+        c_it != parsed.end() && c_it->is_string()) {
+      verdict.comment = c_it->get<std::string>();
+    }
+    if (const auto a_it = parsed.find("at");
+        a_it != parsed.end() && a_it->is_string()) {
+      verdict.at = a_it->get<std::string>();
+    }
+    ledger_verdicts_[id_it->get<std::string>()] = std::move(verdict);
+  }
+}
+
+void ProposalInboxPanel::DrawShortcuts(
+    const std::vector<const Entry*>& visible) {
+  if (visible.empty() || ImGui::GetIO().WantTextInput ||
+      !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    return;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_R, false)) {
+    refresh_requested_ = true;
+    ReloadLedgerIfChanged(true);
+    return;
+  }
+  auto selected_it =
+      std::find_if(visible.begin(), visible.end(), [&](const Entry* e) {
+        return e->kind == selected_kind_ && e->id == selected_id_;
+      });
+  int idx = selected_it == visible.end()
+                ? 0
+                : static_cast<int>(selected_it - visible.begin());
+  if (ImGui::IsKeyPressed(ImGuiKey_J, false) ||
+      ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) {
+    idx = std::min(static_cast<int>(visible.size()) - 1, idx + 1);
+    selected_kind_ = visible[idx]->kind;
+    selected_id_ = visible[idx]->id;
+    reveal_selection_ = true;
+    return;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_K, false) ||
+      ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)) {
+    idx = std::max(0, idx - 1);
+    selected_kind_ = visible[idx]->kind;
+    selected_id_ = visible[idx]->id;
+    reveal_selection_ = true;
+    return;
+  }
+  const Entry& current = *visible[idx];
+  if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+      ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
+    requested_ = {current, Action::kOpen};
+  } else if (ImGui::IsKeyPressed(ImGuiKey_A, false) &&
+             !InHistory(current.state)) {
+    requested_ = {current, Action::kApprove};
+  } else if (ImGui::IsKeyPressed(ImGuiKey_L, false) &&
+             !InHistory(current.state) && current.state != State::kLater) {
+    requested_ = {current, Action::kLater};
   }
 }
 
@@ -498,22 +595,74 @@ void ProposalInboxPanel::DrawDetails(const Entry& row) {
     ImGui::TextWrapped("The offered draft ROM matches its own baseline.");
   }
   ImGui::Spacing();
+  if (const auto lv = ledger_verdicts_.find(row.id);
+      lv != ledger_verdicts_.end()) {
+    const ImVec4 verdict_color =
+        lv->second.decision == "needs_changes"
+            ? gui::GetWarningColor()
+            : (lv->second.decision == "approve" ||
+                       lv->second.decision == "canon_approval"
+                   ? gui::GetSuccessColor()
+                   : gui::GetInfoColor());
+    ImGui::TextColored(verdict_color, "Web/iOS verdict: %s",
+                       lv->second.decision.c_str());
+    if (!lv->second.comment.empty()) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("(%s)", lv->second.comment.c_str());
+    }
+    ImGui::Spacing();
+  }
   preview_.Draw(row, directory_);
   ImGui::Spacing();
-  if (!row.summary.empty() && row.summary != row.title)
-    ImGui::TextWrapped("%s", row.summary.c_str());
-  ImGui::Spacing();
-  if (!row.author.empty() || !row.branch.empty() || !row.updated_at.empty()) {
-    ImGui::Spacing();
-    if (ImGui::TreeNode("Source")) {
-      if (!row.author.empty())
-        ImGui::TextWrapped("%s", row.author.c_str());
-      if (!row.branch.empty())
-        ImGui::TextWrapped("%s", row.branch.c_str());
-      if (!row.updated_at.empty())
-        ImGui::TextWrapped("%s", row.updated_at.c_str());
-      ImGui::TreePop();
+
+  bool showed_brief = false;
+  if (!row.extra_json.empty()) {
+    auto extra = nlohmann::json::parse(row.extra_json, nullptr, false);
+    if (!extra.is_discarded() && extra.is_object()) {
+      if (const auto it = extra.find("tldr");
+          it != extra.end() && it->is_string()) {
+        const auto tldr = it->get<std::string>();
+        if (!tldr.empty()) {
+          ImGui::TextWrapped("%s", tldr.c_str());
+          showed_brief = true;
+        }
+      }
+      if (const auto it = extra.find("changes");
+          it != extra.end() && it->is_array() && !it->empty()) {
+        int shown = 0;
+        for (const auto& ch : *it) {
+          if (ch.is_string() && shown < 5) {
+            ImGui::Bullet();
+            ImGui::TextWrapped("%s", ch.get<std::string>().c_str());
+            showed_brief = true;
+            ++shown;
+          }
+        }
+      }
     }
+  }
+  if (!showed_brief && !row.summary.empty() && row.summary != row.title) {
+    ImGui::TextWrapped("%s", row.summary.c_str());
+  }
+  ImGui::Spacing();
+  if (ImGui::TreeNode("Technical details")) {
+    if (!row.summary.empty() && row.summary != row.title)
+      ImGui::TextWrapped("Summary: %s", row.summary.c_str());
+    if (!row.author.empty())
+      ImGui::TextWrapped("Author: %s", row.author.c_str());
+    if (!row.target.empty())
+      ImGui::TextWrapped("Target: %s", row.target.c_str());
+    if (!row.branch.empty())
+      ImGui::TextWrapped("Branch: %s", row.branch.c_str());
+    if (!row.baseline_sha256.empty())
+      ImGui::TextWrapped("Baseline SHA: %s", row.baseline_sha256.c_str());
+    if (!row.candidate_sha256.empty())
+      ImGui::TextWrapped("Candidate SHA: %s", row.candidate_sha256.c_str());
+    if (!row.revision_sha256.empty())
+      ImGui::TextWrapped("Revision SHA: %s", row.revision_sha256.c_str());
+    if (!row.updated_at.empty())
+      ImGui::TextWrapped("Updated: %s", row.updated_at.c_str());
+    ImGui::TreePop();
   }
   ImGui::PopID();
   ImGui::PopID();
@@ -574,8 +723,11 @@ void ProposalInboxPanel::Draw(bool*) {
   const ImVec2 avail = ImGui::GetContentRegionAvail();
   const float em = ImGui::GetFontSize();
   const bool wide = avail.x >= 42 * em;
+  const float footer_h =
+      ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
   const ImVec2 list_size =
-      wide ? ImVec2(std::clamp(avail.x * .35f, 17.0f * em, 26.0f * em), 0)
+      wide ? ImVec2(std::clamp(avail.x * .35f, 17.0f * em, 26.0f * em),
+                    -footer_h)
            : ImVec2(0, std::min(avail.y * .36f, 12.0f * em));
   if (ImGui::BeginChild("##proposal-list", list_size,
                         ImGuiChildFlags_Borders)) {
@@ -600,7 +752,7 @@ void ProposalInboxPanel::Draw(bool*) {
   {
     gui::StyleVarGuard detail_padding(ImGuiStyleVar_WindowPadding,
                                       ImVec2(em, .8f * em));
-    if (ImGui::BeginChild("##proposal-detail", ImVec2(0, 0),
+    if (ImGui::BeginChild("##proposal-detail", ImVec2(0, -footer_h),
                           ImGuiChildFlags_Borders)) {
       for (const Entry* row : visible) {
         if (row->kind == selected_kind_ && row->id == selected_id_) {
@@ -611,6 +763,9 @@ void ProposalInboxPanel::Draw(bool*) {
     }
     ImGui::EndChild();
   }
+  ImGui::TextDisabled(
+      "Keys: J/K select · Enter open · A approve · L later · R refresh");
+  DrawShortcuts(visible);
   if (requested_) {
     auto action = std::move(*requested_);
     requested_.reset();

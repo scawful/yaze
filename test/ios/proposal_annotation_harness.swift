@@ -244,6 +244,61 @@ private final class MockWireProtocol: URLProtocol {
         "verdict": {"decision": "approve", "comment": "Great", "tags": ["clean-seam"], "story_lines": ["Line 1", "Line 2", "Line 3"]}
       }
       """
+    case ("GET", "/api/v1/board/api/review-items"):
+      payload = """
+      {
+        "schema": "yaze.review_item_list.v2",
+        "items": [
+          {
+            "id": "d7-ship",
+            "kind": "combined",
+            "title": "D7 Ship Polish",
+            "author": "Antigravity-D7",
+            "priority": "high",
+            "state": "waiting",
+            "waiting": true,
+            "tldr": "Polishes ship rooms and combines 6 Kydrog beats.",
+            "ask": "Approve ship rescue flow?",
+            "changes": ["Lit Nexus", "Clean Cargo Hold"],
+            "previews": [{"url": "/reviews/media/d7-ship/hero.png", "kind": "hero", "caption": "Lit Nexus", "pixel": true}],
+            "questions": [
+              {
+                "id": "q1",
+                "prompt": "Gate timing",
+                "kind": "single",
+                "default": "fast",
+                "options": [{"id": "fast", "label": "Fast", "recommended": true}]
+              }
+            ],
+            "story_beats": [
+              {"proposal_id": "d7-story-01", "beat_id": "d7-story-01", "npc": "Kydrog", "room": "$0A4", "lines": ["Hold fast!"], "state": "queued"}
+            ],
+            "rom_diff": {"applicable": true, "baseline_sha256": "aaa", "candidate_sha256": "bbb", "same_hash": false, "stale_vs_live": false},
+            "playtest": {"available": true, "rom": "/tmp/d7.sfc", "mac_supported": true, "retroid_supported": true},
+            "open_in_yaze": {"available": true, "room_id": 164, "label": "Open Room 0xA4 in Yaze"},
+            "board_id": "d7-ship",
+            "proposal_ids": ["d7-ship", "d7-story-01"]
+          }
+        ],
+        "total": 1,
+        "waiting": 1,
+        "deferred": 0,
+        "raw_boards_waiting": 1,
+        "raw_proposals_waiting": 2
+      }
+      """
+    case ("POST", "/api/v1/board/api/review-items/d7-ship/decide"):
+      payload = """
+      {
+        "ok": true,
+        "id": "d7-ship",
+        "decision": "approve",
+        "board_synced": true,
+        "proposals_synced": ["d7-ship", "d7-story-01"],
+        "merge_decisions_synced": ["d7-ship"],
+        "summary": "D7 Ship Polish -> approve"
+      }
+      """
     case ("POST", "/api/v1/board/api/proposals/d4-water-1/playtest"):
       payload = """
       {"ok": true, "launched": true, "pid": 4242, "instance": "oos-review-play", "rom": "/tmp/test.sfc"}
@@ -548,6 +603,25 @@ struct ProposalAnnotationHarness {
     let showcase = try await api.fetchShowcase(view: "sessions")
     precondition(showcase.total == 1 && showcase.entries.first?.thumbPath == "/showcase/thumb/img1")
     precondition(showcase.entries.first?.fullPath == "/showcase/image/img1")
+
+    // 10. Unified Review Items v2 (/api/v1/board/api/review-items)
+    let unified = try await api.fetchReviewItems()
+    precondition(unified.schema == "yaze.review_item_list.v2" && unified.waiting == 1)
+    precondition(unified.items.count == 1)
+    precondition(unified.items[0].storyBeats.count == 1)
+    precondition(unified.items[0].questions.first?.defaultValue == "fast")
+    precondition(unified.items[0].openInYaze.roomId == 164)
+
+    let decideResp = try await api.decideReviewItem(
+      id: "d7-ship",
+      request: ReviewItemDecideRequest(
+        decision: "approve",
+        comment: "Ship",
+        tags: ["good-direction"]
+      )
+    )
+    precondition(decideResp.ok && decideResp.boardSynced)
+    precondition(decideResp.proposalsSynced == ["d7-ship", "d7-story-01"])
 
     print("PASS: Wire Contract v1 JSON round-trips, RDP simplification, game-unit clamping, Board models")
   }

@@ -260,6 +260,7 @@ struct ReviewBoardQuestion: Identifiable, Codable, Hashable {
   let prompt: String
   let kind: ReviewBoardQuestionKind
   let required: Bool
+  let defaultValue: String?
   let options: [ReviewBoardOption]
   let allowOther: Bool
   let placeholder: String
@@ -268,6 +269,7 @@ struct ReviewBoardQuestion: Identifiable, Codable, Hashable {
 
   enum CodingKeys: String, CodingKey {
     case id, prompt, kind, required, options, placeholder, min, max
+    case defaultValue = "default"
     case allowOther = "allow_other"
   }
 
@@ -276,6 +278,7 @@ struct ReviewBoardQuestion: Identifiable, Codable, Hashable {
     prompt: String,
     kind: ReviewBoardQuestionKind = .single,
     required: Bool = false,
+    defaultValue: String? = nil,
     options: [ReviewBoardOption] = [],
     allowOther: Bool = false,
     placeholder: String = "",
@@ -286,6 +289,7 @@ struct ReviewBoardQuestion: Identifiable, Codable, Hashable {
     self.prompt = prompt
     self.kind = kind
     self.required = required
+    self.defaultValue = defaultValue
     self.options = options
     self.allowOther = allowOther
     self.placeholder = placeholder
@@ -299,6 +303,7 @@ struct ReviewBoardQuestion: Identifiable, Codable, Hashable {
     prompt = (try? c.decodeIfPresent(String.self, forKey: .prompt)) ?? id
     kind = (try? c.decodeIfPresent(ReviewBoardQuestionKind.self, forKey: .kind)) ?? .single
     required = (try? c.decodeIfPresent(Bool.self, forKey: .required)) ?? false
+    defaultValue = try? c.decodeIfPresent(String.self, forKey: .defaultValue)
     options = (try? c.decodeIfPresent([ReviewBoardOption].self, forKey: .options)) ?? []
     allowOther = (try? c.decodeIfPresent(Bool.self, forKey: .allowOther)) ?? false
     placeholder = (try? c.decodeIfPresent(String.self, forKey: .placeholder)) ?? ""

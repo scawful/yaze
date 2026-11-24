@@ -62,7 +62,7 @@ struct CompanionTabView: View {
 
   var body: some View {
     TabView(selection: $selectedTab) {
-      ProposalInboxView(
+      UnifiedReviewDeckView(
         apiClient: apiClient,
         waitingCount: $waitingProposalsCount,
         routeKind: autoConnector.activeRoute,
@@ -74,7 +74,7 @@ struct CompanionTabView: View {
         onOpenImGui: openImGuiHandler
       )
       .tabItem {
-        Label("Proposals", systemImage: "tray.full")
+        Label("Inbox", systemImage: "tray.full.fill")
       }
       .badge(waitingProposalsCount)
       .tag(Tab.proposals)
@@ -192,12 +192,12 @@ struct CompanionTabView: View {
 
   private func refreshWaitingBadge() async {
     guard apiClient.isConnected else { return }
-    async let proposalsTask = try? apiClient.fetchProposals()
+    async let unifiedTask = try? apiClient.fetchReviewItems()
     async let reviewsTask = try? apiClient.fetchReviewBoards()
-    let (proposalsList, reviewsList) = await (proposalsTask, reviewsTask)
+    let (unifiedList, reviewsList) = await (unifiedTask, reviewsTask)
     await MainActor.run {
-      if let proposalsList {
-        waitingProposalsCount = proposalsList.waitingCount
+      if let unifiedList {
+        waitingProposalsCount = unifiedList.waiting
       }
       if let reviewsList {
         waitingReviewsCount = reviewsList.waiting

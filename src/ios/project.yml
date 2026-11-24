@@ -83,9 +83,11 @@ targets:
       - path: iOS/CanvasAnnotationModels.swift
       - path: iOS/PixelImageAnnotatorView.swift
       - path: iOS/ReviewBoardModels.swift
+      - path: iOS/ReviewItemModels.swift
       - path: iOS/BoardRemoteImageView.swift
       - path: iOS/ReviewBoardsView.swift
       - path: iOS/ReviewBoardDetailView.swift
+      - path: iOS/UnifiedReviewDeckView.swift
       - path: iOS/WorldAtlasBrowserView.swift
       - path: iOS/ShowcaseBrowserView.swift
       - path: iOS/BoardModels.swift
@@ -189,9 +191,11 @@ targets:
       - path: iOS/CanvasAnnotationModels.swift
       - path: iOS/PixelImageAnnotatorView.swift
       - path: iOS/ReviewBoardModels.swift
+      - path: iOS/ReviewItemModels.swift
       - path: iOS/BoardRemoteImageView.swift
       - path: iOS/ReviewBoardsView.swift
       - path: iOS/ReviewBoardDetailView.swift
+      - path: iOS/UnifiedReviewDeckView.swift
       - path: iOS/WorldAtlasBrowserView.swift
       - path: iOS/ShowcaseBrowserView.swift
       - path: iOS/BoardModels.swift

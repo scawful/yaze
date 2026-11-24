@@ -594,6 +594,42 @@ final class DesktopAPIClient: ObservableObject {
     try await get(path: "/api/v1/board/api/reviews/\(urlSegment(id))")
   }
 
+  func fetchReviewItems() async throws -> ReviewItemListResponse {
+    try await get(path: "/api/v1/board/api/review-items")
+  }
+
+  func fetchReviewItem(id: String) async throws -> ReviewItem {
+    try await get(path: "/api/v1/board/api/review-items/\(urlSegment(id))")
+  }
+
+  @discardableResult
+  func decideReviewItem(
+    id: String,
+    request: ReviewItemDecideRequest
+  ) async throws -> ReviewItemDecideResponse {
+    try await sendEncodable(
+      method: "POST",
+      path: "/api/v1/board/api/review-items/\(urlSegment(id))/decide",
+      encodable: request
+    )
+  }
+
+  @discardableResult
+  func launchReviewItemPlaytest(id: String, target: String = "mac") async throws -> ReviewItemPlaytestResponse {
+    try await post(
+      path: "/api/v1/board/api/review-items/\(urlSegment(id))/playtest",
+      jsonBody: ["target": target]
+    )
+  }
+
+  @discardableResult
+  func openReviewItemInYaze(id: String) async throws -> ReviewItemOpenYazeResponse {
+    try await post(
+      path: "/api/v1/board/api/review-items/\(urlSegment(id))/open-yaze",
+      jsonBody: [:]
+    )
+  }
+
   func fetchAtlasIndex() async throws -> AtlasIndexResponse {
     try await get(path: "/api/v1/board/atlas/index.json")
   }
