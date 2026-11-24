@@ -210,10 +210,22 @@ void SheetBrowserPanel::DrawSourceContextBanner() {
                             : "");
   }
   gui::AutoRegisterLastItem("text", "Browser active source badge");
-  ImGui::SameLine();
-  if (gui::ToggleButton("Hover Details##SheetBrowserHoverDetails",
-                        show_hover_details_)) {
-    show_hover_details_ = !show_hover_details_;
+  const float btn_w = ImGui::CalcTextSize("Hover Details").x +
+                      ImGui::GetStyle().FramePadding.x * 2.0f;
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + btn_w <=
+      row_right) {
+    ImGui::SameLine();
+  }
+  {
+    gui::StyleVarGuard compact_pad(
+        ImGuiStyleVar_FramePadding,
+        ImVec2(ImGui::GetStyle().FramePadding.x, 0.0f));
+    if (gui::ToggleButton("Hover Details##SheetBrowserHoverDetails",
+                          show_hover_details_)) {
+      show_hover_details_ = !show_hover_details_;
+    }
   }
   HOVER_HINT(
       "Show magnified preview & inspector tooltips on hover (or hold Alt to "
@@ -1935,6 +1947,7 @@ void SheetBrowserPanel::DrawSearchBar() {
       browser_mode_ =
           show_only_modified_ ? BrowserMode::kModified : BrowserMode::kAll;
     }
+    ImGui::Checkbox(tr("Hover details (Alt peeks)"), &show_hover_details_);
     ImGui::Separator();
     DrawBatchOperations();
     ImGui::EndPopup();
