@@ -7,6 +7,7 @@
 #include <set>
 #include <system_error>
 
+#include "absl/cleanup/cleanup.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/time/clock.h"
@@ -35,6 +36,8 @@ const char* ProposalQueueStateName(ProposalQueueState state) {
       return "later";
     case ProposalQueueState::kApplied:
       return "applied";
+    case ProposalQueueState::kLanded:
+      return "landed";
     case ProposalQueueState::kDismissed:
       return "dismissed";
   }
@@ -43,9 +46,10 @@ const char* ProposalQueueStateName(ProposalQueueState state) {
 
 absl::StatusOr<ProposalQueueState> ParseProposalQueueState(
     std::string_view name) {
-  for (auto state : {ProposalQueueState::kQueued, ProposalQueueState::kInReview,
-                     ProposalQueueState::kLater, ProposalQueueState::kApplied,
-                     ProposalQueueState::kDismissed}) {
+  for (auto state :
+       {ProposalQueueState::kQueued, ProposalQueueState::kInReview,
+        ProposalQueueState::kLater, ProposalQueueState::kApplied,
+        ProposalQueueState::kLanded, ProposalQueueState::kDismissed}) {
     if (name == ProposalQueueStateName(state))
       return state;
   }
@@ -157,6 +161,77 @@ std::string ContentRevision(const json& inputs) {
   return ComputeSourceArtifactSha256(inputs.dump());
 }
 
+bool IsCoreQueueKey(std::string_view key) {
+  static constexpr std::string_view kCoreKeys[] = {
+      "kind",
+      "id",
+      "title",
+      "summary",
+      "author",
+      "branch",
+      "target",
+      "schema",
+      "packet_path",
+      "previous_packet_paths",
+      "baseline_rom_path",
+      "candidate_rom_path",
+      "baseline_sha256",
+      "candidate_sha256",
+      "revision_sha256",
+      "offered_at",
+      "updated_at",
+      "revision",
+      "state",
+  };
+  return std::any_of(std::begin(kCoreKeys), std::end(kCoreKeys),
+                     [&](std::string_view k) { return k == key; });
+}
+
+absl::StatusOr<json> ParseExtraObjectStrict(std::string_view raw) {
+  if (raw.empty())
+    return json::object();
+  auto parsed = json::parse(raw, nullptr, false);
+  if (parsed.is_discarded() || !parsed.is_object()) {
+    return absl::InvalidArgumentError(
+        "Extension metadata must be a JSON object");
+  }
+  json cleaned = json::object();
+  for (const auto& [key, val] : parsed.items()) {
+    if (!IsCoreQueueKey(key))
+      cleaned[key] = val;
+  }
+  return cleaned;
+}
+
+json ParseExtraObjectLenient(std::string_view raw) {
+  auto parsed = ParseExtraObjectStrict(raw);
+  return parsed.ok() ? std::move(*parsed) : json::object();
+}
+
+std::string MergeExtraJson(std::string_view base_raw,
+                           std::string_view overlay_raw) {
+  json merged = ParseExtraObjectLenient(base_raw);
+  json overlay = ParseExtraObjectLenient(overlay_raw);
+  for (const auto& [key, val] : overlay.items()) {
+    merged[key] = val;
+  }
+  return merged.empty() ? std::string() : merged.dump();
+}
+
+std::string ExtractPacketExtensions(const json& doc) {
+  static constexpr const char* kExtensionKeys[] = {
+      "viewer_kind",      "variants",   "verification", "build",
+      "live_base_sha256", "depends_on", "rejected",     "review_board_id",
+      "playtest",         "story_beat", "landed",
+  };
+  json ext = json::object();
+  for (const char* key : kExtensionKeys) {
+    if (auto it = doc.find(key); it != doc.end() && !it->is_null())
+      ext[key] = *it;
+  }
+  return ext.empty() ? std::string() : ext.dump();
+}
+
 void ApplyMetadata(const ProposalQueueMetadata& metadata,
                    ProposalQueueEntry& row) {
   if (!metadata.title.empty())
@@ -167,6 +242,8 @@ void ApplyMetadata(const ProposalQueueMetadata& metadata,
     row.author = metadata.author;
   if (!metadata.branch.empty())
     row.branch = metadata.branch;
+  if (!metadata.extra_json.empty())
+    row.extra_json = MergeExtraJson(row.extra_json, metadata.extra_json);
   if (row.title.empty())
     row.title = row.id;
 }
@@ -204,7 +281,8 @@ absl::StatusOr<ProposalQueueEntry> InspectPrivateRom(
 absl::Status InspectWorkspace(const fs::path& path,
                               const fs::path& requested_project,
                               const std::string& packet_sha,
-                              ProposalQueueEntry& out) {
+                              ProposalQueueEntry& out,
+                              std::string* copy_digest) {
   ASSIGN_OR_RETURN(auto workspace, LoadProposalWorkspace(path.parent_path()));
   if (!requested_project.empty() && requested_project != workspace.project_file)
     return absl::FailedPreconditionError(
@@ -238,6 +316,8 @@ absl::Status InspectWorkspace(const fs::path& path,
   }
   if (out.candidate_sha256.empty())
     return absl::FailedPreconditionError("Draft ROM disappeared");
+  if (copy_digest)
+    *copy_digest = ContentRevision({packet_sha, inventory});
   out.revision_sha256 =
       ContentRevision({PortablePath(out.source_anchor, out.packet_path),
                        packet_sha, inventory});
@@ -246,7 +326,7 @@ absl::Status InspectWorkspace(const fs::path& path,
 
 absl::StatusOr<ProposalQueueEntry> InspectPacket(
     const fs::path& input, const ProposalQueueMetadata& metadata,
-    const fs::path& anchor) {
+    const fs::path& anchor, std::string* copy_digest = nullptr) {
   ASSIGN_OR_RETURN(auto path, SourcePath(input));
   std::error_code ec;
   fs::path requested_project;
@@ -277,13 +357,16 @@ absl::StatusOr<ProposalQueueEntry> InspectPacket(
   entry.summary = Field(doc, "summary");
   entry.branch = Field(doc, "branch");
   const auto sha = ComputeSourceArtifactSha256(text);
+  if (copy_digest)
+    *copy_digest = sha;
   entry.revision_sha256 =
       ContentRevision({PortablePath(anchor, entry.packet_path), sha});
   if (entry.schema == "yaze.proposal-workbench.v1") {
     if (path.filename() != "proposal.json")
       return absl::InvalidArgumentError(
           "Expected the Workbench packet's proposal.json");
-    RETURN_IF_ERROR(InspectWorkspace(path, requested_project, sha, entry));
+    RETURN_IF_ERROR(
+        InspectWorkspace(path, requested_project, sha, entry, copy_digest));
     entry.title = Field(doc, "title");
   } else if (entry.schema == kActorProposalSchema) {
     ASSIGN_OR_RETURN(auto actor, ParseActorProposal(text));
@@ -335,6 +418,7 @@ absl::StatusOr<ProposalQueueEntry> InspectPacket(
   if (!metadata.id.empty() && metadata.id != entry.id)
     return absl::InvalidArgumentError(
         "The offered ID differs from the packet's proposal ID");
+  entry.extra_json = ExtractPacketExtensions(doc);
   ApplyMetadata(metadata, entry);
   return entry;
 }
@@ -343,27 +427,28 @@ json Encode(const ProposalQueueEntry& e) {
   std::vector<std::string> prior;
   for (const auto& path : e.previous_packet_paths)
     prior.push_back(PortablePath(e.source_anchor, path));
-  return {
-      {"kind", e.kind},
-      {"id", e.id},
-      {"title", e.title},
-      {"summary", e.summary},
-      {"author", e.author},
-      {"branch", e.branch},
-      {"target", e.target},
-      {"schema", e.schema},
-      {"packet_path", PortablePath(e.source_anchor, e.packet_path)},
-      {"previous_packet_paths", prior},
-      {"baseline_rom_path", PortablePath(e.source_anchor, e.baseline_rom_path)},
-      {"candidate_rom_path",
-       PortablePath(e.source_anchor, e.candidate_rom_path)},
-      {"baseline_sha256", e.baseline_sha256},
-      {"candidate_sha256", e.candidate_sha256},
-      {"revision_sha256", e.revision_sha256},
-      {"offered_at", e.offered_at},
-      {"updated_at", e.updated_at},
-      {"revision", e.revision},
-      {"state", ProposalQueueStateName(e.state)}};
+  json obj = ParseExtraObjectLenient(e.extra_json);
+  obj["kind"] = e.kind;
+  obj["id"] = e.id;
+  obj["title"] = e.title;
+  obj["summary"] = e.summary;
+  obj["author"] = e.author;
+  obj["branch"] = e.branch;
+  obj["target"] = e.target;
+  obj["schema"] = e.schema;
+  obj["packet_path"] = PortablePath(e.source_anchor, e.packet_path);
+  obj["previous_packet_paths"] = prior;
+  obj["baseline_rom_path"] = PortablePath(e.source_anchor, e.baseline_rom_path);
+  obj["candidate_rom_path"] =
+      PortablePath(e.source_anchor, e.candidate_rom_path);
+  obj["baseline_sha256"] = e.baseline_sha256;
+  obj["candidate_sha256"] = e.candidate_sha256;
+  obj["revision_sha256"] = e.revision_sha256;
+  obj["offered_at"] = e.offered_at;
+  obj["updated_at"] = e.updated_at;
+  obj["revision"] = e.revision;
+  obj["state"] = ProposalQueueStateName(e.state);
+  return obj;
 }
 
 absl::StatusOr<ProposalQueueEntry> Decode(const json& j,
@@ -390,6 +475,12 @@ absl::StatusOr<ProposalQueueEntry> Decode(const json& j,
   j.at("updated_at").get_to(e.updated_at);
   ASSIGN_OR_RETURN(e.state,
                    ParseProposalQueueState(j.at("state").get<std::string>()));
+  json extra = json::object();
+  for (const auto& [key, val] : j.items()) {
+    if (!IsCoreQueueKey(key))
+      extra[key] = val;
+  }
+  e.extra_json = extra.empty() ? std::string() : extra.dump();
   for (auto* path :
        {&e.packet_path, &e.baseline_rom_path, &e.candidate_rom_path}) {
     RETURN_IF_ERROR(ResolveStoredPath(anchor, *path));
@@ -487,11 +578,11 @@ absl::StatusOr<ProposalMergeDecisions> IndexDecisions(const json& ledger) {
 // replacing the registry, so a slow older offer cannot overwrite a newer one.
 absl::StatusOr<ProposalQueueEntry> RecordOffer(
     const fs::path& dir, ProposalQueueEntry next,
-    const ProposalQueueMetadata& metadata) {
+    const ProposalQueueMetadata& metadata,
+    std::vector<ProposalQueueEntry> rows) {
   if (!ValidId(next.id))
     return absl::InvalidArgumentError("Invalid proposal ID: " + next.id);
   const auto file = ProposalQueueFile(dir);
-  ASSIGN_OR_RETURN(auto rows, LoadProposalQueue(dir));
   auto it = Find(rows, next.kind, next.id);
   if (it == rows.end()) {
     next.offered_at = next.updated_at = Now();
@@ -510,6 +601,7 @@ absl::StatusOr<ProposalQueueEntry> RecordOffer(
     next.updated_at = it->updated_at;
     next.revision = it->revision;
     next.state = it->state;
+    next.extra_json = MergeExtraJson(it->extra_json, next.extra_json);
     next.previous_packet_paths = it->previous_packet_paths;
     if (next.packet_path != it->packet_path &&
         std::find(next.previous_packet_paths.begin(),
@@ -528,6 +620,208 @@ absl::StatusOr<ProposalQueueEntry> RecordOffer(
   }
   RETURN_IF_ERROR(Write(file, rows));
   return next;
+}
+
+absl::Status CopyPacketEntryNoSymlinks(const fs::path& src,
+                                       const fs::path& dst) try {
+  std::error_code ec;
+  if (fs::is_symlink(src, ec))
+    return absl::FailedPreconditionError("Packet source contains a symlink");
+  if (ec)
+    return absl::FailedPreconditionError(ec.message());
+  if (fs::is_directory(src, ec)) {
+    fs::create_directories(dst, ec);
+    if (ec)
+      return absl::FailedPreconditionError(ec.message());
+    for (const auto& item : fs::recursive_directory_iterator(src)) {
+      if (item.is_symlink())
+        return absl::FailedPreconditionError(
+            "Packet source contains a symlink");
+      const auto rel = item.path().lexically_relative(src);
+      const auto target = dst / rel;
+      if (item.is_directory()) {
+        fs::create_directories(target, ec);
+        if (ec)
+          return absl::FailedPreconditionError(ec.message());
+      } else if (item.is_regular_file()) {
+        fs::create_directories(target.parent_path(), ec);
+        if (ec)
+          return absl::FailedPreconditionError(ec.message());
+        fs::copy_file(item.path(), target, fs::copy_options::overwrite_existing,
+                      ec);
+        if (ec)
+          return absl::FailedPreconditionError(ec.message());
+      }
+    }
+    return absl::OkStatus();
+  }
+  if (!fs::is_regular_file(src, ec))
+    return absl::FailedPreconditionError("Packet source is not a file or dir");
+  fs::create_directories(dst.parent_path(), ec);
+  if (ec)
+    return absl::FailedPreconditionError(ec.message());
+  fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+  if (ec)
+    return absl::FailedPreconditionError(ec.message());
+  return absl::OkStatus();
+} catch (const fs::filesystem_error& e) {
+  return absl::FailedPreconditionError(e.what());
+}
+
+// The queue hashes each published location as part of its revision. Compare
+// content independently before choosing a new location for a copied retry.
+std::string RomPairDigest(const ProposalQueueEntry& pair) {
+  return ContentRevision({pair.baseline_sha256, pair.candidate_sha256});
+}
+
+fs::path PublishedRevisionDirectory(const ProposalQueueEntry& entry) {
+  const fs::path packet(entry.packet_path);
+  return entry.kind == "workbench" ? packet : packet.parent_path();
+}
+
+// Return the proposal's storage root for both the original layout and the
+// kind-specific layout used when two proposal kinds share the same ID.
+fs::path CopiedPacketRoot(const ProposalQueueEntry& entry,
+                          const fs::path& packets) {
+  const auto revision_dir = PublishedRevisionDirectory(entry);
+  const auto name = revision_dir.filename().string();
+  if (name.size() < 2 || name.front() != 'r' ||
+      name.find_first_not_of("0123456789", 1) != std::string::npos)
+    return {};
+  auto root = revision_dir.parent_path();
+  if (root.filename() == entry.kind &&
+      root.parent_path().filename() == "by-kind")
+    root = root.parent_path().parent_path();
+  return root.parent_path() == packets ? root : fs::path{};
+}
+
+absl::StatusOr<ProposalQueueEntry> InspectCopy(
+    const fs::path& revision_dir, const ProposalQueueEntry& source,
+    const ProposalQueueMetadata& metadata, std::string* digest) {
+  ProposalQueueMetadata bound = metadata;
+  bound.id = source.id;
+  if (source.kind == "private_rom") {
+    ASSIGN_OR_RETURN(auto pair,
+                     InspectPrivateRom(revision_dir / "baseline.sfc",
+                                       revision_dir / "candidate.sfc", bound,
+                                       source.source_anchor));
+    *digest = RomPairDigest(pair);
+    return pair;
+  }
+  const fs::path packet(source.packet_path);
+  return InspectPacket(source.kind == "workbench"
+                           ? revision_dir
+                           : revision_dir / packet.filename(),
+                       bound, source.source_anchor, digest);
+}
+
+absl::StatusOr<ProposalQueueEntry> StoreOffer(
+    const fs::path& dir, ProposalQueueEntry source,
+    const ProposalQueueMetadata& metadata, const std::string& digest) {
+  ASSIGN_OR_RETURN(auto rows, LoadProposalQueue(dir));
+  if (!metadata.copy_packet)
+    return RecordOffer(dir, std::move(source), metadata, std::move(rows));
+  if (!ValidId(source.id))
+    return absl::InvalidArgumentError("Invalid proposal ID: " + source.id);
+  ASSIGN_OR_RETURN(const auto queue_root, SourcePath(dir));
+  const fs::path packets = queue_root / "packets";
+  const fs::path id_root = packets / source.id;
+  fs::path container = id_root;
+  auto current = Find(rows, source.kind, source.id);
+  if (current == rows.end() && metadata.id.empty()) {
+    // Older writers regenerated fallback IDs from the staged pathname.
+    // Keep that row's review history when the original source is offered again.
+    current = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
+      const auto root = CopiedPacketRoot(row, packets);
+      return row.kind == source.kind && !root.empty() &&
+             (root == id_root ||
+              (row.packet_path == source.packet_path &&
+               row.baseline_rom_path == source.baseline_rom_path));
+    });
+    if (current != rows.end())
+      source.id = current->id;
+  }
+  int revision = 1;
+  if (current != rows.end()) {
+    const auto published = PublishedRevisionDirectory(*current);
+    if (!CopiedPacketRoot(*current, packets).empty()) {
+      container = published.parent_path();
+      std::string prior_digest;
+      // Inspect the published path itself, including the original filename:
+      // a producer may re-offer an identical packet from a different folder.
+      auto retained = InspectCopy(published, *current, metadata, &prior_digest);
+      if (retained.ok() &&
+          retained->revision_sha256 == current->revision_sha256 &&
+          prior_digest == digest) {
+        return RecordOffer(dir, std::move(*retained), metadata,
+                           std::move(rows));
+      }
+    }
+    if (current->revision == std::numeric_limits<int>::max())
+      return absl::OutOfRangeError("Proposal revision exhausted");
+    revision = current->revision + 1;
+  }
+  // Rows are keyed by (kind, id); preserve an earlier kind's packet directory.
+  for (const auto& row : rows) {
+    if (container == id_root && row.kind != source.kind &&
+        PublishedRevisionDirectory(row).parent_path() == id_root) {
+      container = id_root / "by-kind" / source.kind;
+      break;
+    }
+  }
+  const fs::path final = container / ("r" + std::to_string(revision));
+  std::error_code ec;
+  if (fs::weakly_canonical(container, ec) != container || ec)
+    return absl::FailedPreconditionError("Invalid packet storage directory");
+  if (source.kind == "workbench") {
+    const auto relative = final.lexically_relative(source.packet_path);
+    if (!relative.empty() && *relative.begin() != "..")
+      return absl::FailedPreconditionError(
+          "Packet storage is inside the offered workbench");
+  }
+  if (fs::exists(final, ec) || ec)
+    return absl::AlreadyExistsError(
+        "Proposal revision directory already exists: " + final.string());
+  fs::create_directories(container, ec);
+  if (ec)
+    return absl::FailedPreconditionError(ec.message());
+  const auto temp =
+      container /
+      (".staging-" + ComputeSourceArtifactSha256(Now()).substr(0, 16));
+  if (!fs::create_directory(temp, ec))
+    return absl::FailedPreconditionError("Cannot create staging directory: " +
+                                         temp.string());
+  // Only remove the directory created by this offer. Earlier reviewed copies
+  // and pre-existing destinations are immutable, including on publication failure.
+  fs::path owned = temp;
+  absl::Cleanup rollback = [&] {
+    std::error_code ignored;
+    fs::remove_all(owned, ignored);
+  };
+  if (source.kind == "private_rom") {
+    RETURN_IF_ERROR(CopyPacketEntryNoSymlinks(source.baseline_rom_path,
+                                              temp / "baseline.sfc"));
+    RETURN_IF_ERROR(CopyPacketEntryNoSymlinks(source.candidate_rom_path,
+                                              temp / "candidate.sfc"));
+  } else {
+    const fs::path input(source.packet_path);
+    RETURN_IF_ERROR(CopyPacketEntryNoSymlinks(
+        input, source.kind == "workbench" ? temp : temp / input.filename()));
+  }
+  fs::rename(temp, final, ec);
+  if (ec)
+    return absl::FailedPreconditionError(ec.message());
+  owned = final;
+  std::string staged_digest;
+  ASSIGN_OR_RETURN(auto staged,
+                   InspectCopy(final, source, metadata, &staged_digest));
+  if (staged_digest != digest)
+    return absl::AbortedError(
+        "Proposal changed while copying; retry the offer");
+  ASSIGN_OR_RETURN(auto result, RecordOffer(dir, std::move(staged), metadata,
+                                            std::move(rows)));
+  std::move(rollback).Cancel();
+  return result;
 }
 }  // namespace
 
@@ -568,19 +862,27 @@ absl::StatusOr<std::vector<ProposalQueueEntry>> LoadProposalQueue(
 absl::StatusOr<ProposalQueueEntry> OfferProposalToQueue(
     const fs::path& dir, const fs::path& packet,
     const ProposalQueueMetadata& metadata) {
+  RETURN_IF_ERROR(ParseExtraObjectStrict(metadata.extra_json).status());
   ASSIGN_OR_RETURN(auto lock, LockQueue(ProposalQueueFile(dir)));
+  const auto anchor = SourceAnchor(dir);
+  std::string digest;
   ASSIGN_OR_RETURN(auto entry,
-                   InspectPacket(packet, metadata, SourceAnchor(dir)));
-  return RecordOffer(dir, std::move(entry), metadata);
+                   InspectPacket(packet, metadata, anchor,
+                                 metadata.copy_packet ? &digest : nullptr));
+  return StoreOffer(dir, std::move(entry), metadata, digest);
 }
 
 absl::StatusOr<ProposalQueueEntry> OfferPrivateRomToQueue(
     const fs::path& dir, const fs::path& baseline, const fs::path& candidate,
     const ProposalQueueMetadata& metadata) {
+  RETURN_IF_ERROR(ParseExtraObjectStrict(metadata.extra_json).status());
   ASSIGN_OR_RETURN(auto lock, LockQueue(ProposalQueueFile(dir)));
-  ASSIGN_OR_RETURN(auto entry, InspectPrivateRom(baseline, candidate, metadata,
-                                                 SourceAnchor(dir)));
-  return RecordOffer(dir, std::move(entry), metadata);
+  const auto anchor = SourceAnchor(dir);
+  ASSIGN_OR_RETURN(auto entry,
+                   InspectPrivateRom(baseline, candidate, metadata, anchor));
+  const auto digest =
+      metadata.copy_packet ? RomPairDigest(entry) : std::string();
+  return StoreOffer(dir, std::move(entry), metadata, digest);
 }
 
 absl::Status VerifyProposalQueueEntry(const ProposalQueueEntry& entry) {
@@ -608,9 +910,10 @@ namespace {
 absl::StatusOr<ProposalQueueEntry> UpdateQueueState(
     const fs::path& dir, std::string_view kind, std::string_view id,
     ProposalQueueState state, std::string_view expected_revision_sha256,
-    const ProposalQueueEntry* expected) {
+    const ProposalQueueEntry* expected, std::string_view extra_merge_json) {
   if (!*ProposalQueueStateName(state))
     return absl::InvalidArgumentError("Invalid proposal queue state");
+  RETURN_IF_ERROR(ParseExtraObjectStrict(extra_merge_json).status());
   const auto file = ProposalQueueFile(dir);
   ASSIGN_OR_RETURN(auto lock, LockQueue(file));
   ASSIGN_OR_RETURN(auto rows, LoadProposalQueue(dir));
@@ -623,7 +926,16 @@ absl::StatusOr<ProposalQueueEntry> UpdateQueueState(
        expected_revision_sha256 != it->revision_sha256))
     return absl::AbortedError(
         "The queued proposal changed. Refresh before updating its state.");
-  if (it->state != state) {
+  bool changed = (it->state != state);
+  if (!extra_merge_json.empty()) {
+    const std::string merged_extra =
+        MergeExtraJson(it->extra_json, extra_merge_json);
+    if (merged_extra != it->extra_json) {
+      it->extra_json = merged_extra;
+      changed = true;
+    }
+  }
+  if (changed) {
     it->state = state;
     it->updated_at = Now();
     RETURN_IF_ERROR(Write(file, rows));
@@ -635,16 +947,17 @@ absl::StatusOr<ProposalQueueEntry> UpdateQueueState(
 
 absl::StatusOr<ProposalQueueEntry> SetProposalQueueState(
     const fs::path& dir, std::string_view kind, std::string_view id,
-    ProposalQueueState state, std::string_view expected_revision_sha256) {
+    ProposalQueueState state, std::string_view expected_revision_sha256,
+    std::string_view extra_merge_json) {
   return UpdateQueueState(dir, kind, id, state, expected_revision_sha256,
-                          nullptr);
+                          nullptr, extra_merge_json);
 }
 
 absl::StatusOr<ProposalQueueEntry> SetProposalQueueStateForRevision(
     const fs::path& dir, const ProposalQueueEntry& expected,
     ProposalQueueState next) {
   return UpdateQueueState(dir, expected.kind, expected.id, next,
-                          expected.revision_sha256, &expected);
+                          expected.revision_sha256, &expected, {});
 }
 
 fs::path ProposalMergeDecisionFile(const fs::path& dir) {

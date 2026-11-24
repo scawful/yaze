@@ -20,6 +20,7 @@ enum class ProposalQueueState {
   kInReview,
   kLater,
   kApplied,
+  kLanded,
   kDismissed
 };
 const char* ProposalQueueStateName(ProposalQueueState state);
@@ -33,6 +34,10 @@ struct ProposalQueueMetadata {
   std::string summary;
   std::string author;
   std::string branch;
+  // Serialized JSON object of extension metadata keys preserved in queue rows.
+  std::string extra_json;
+  // When true, copy the offered packet into <proposals_dir>/packets/<id>/r<N>/.
+  bool copy_packet = false;
 };
 
 struct ProposalQueueEntry {
@@ -57,6 +62,8 @@ struct ProposalQueueEntry {
   std::string revision_sha256;
   std::string offered_at;
   std::string updated_at;
+  // Serialized JSON object of non-core extension fields (e.g. verification).
+  std::string extra_json;
   int revision = 1;
   ProposalQueueState state = ProposalQueueState::kQueued;
 };
@@ -82,7 +89,8 @@ absl::Status VerifyProposalQueueEntry(const ProposalQueueEntry& entry);
 absl::StatusOr<ProposalQueueEntry> SetProposalQueueState(
     const std::filesystem::path& proposals_dir, std::string_view kind,
     std::string_view id, ProposalQueueState state,
-    std::string_view expected_revision_sha256 = {});
+    std::string_view expected_revision_sha256 = {},
+    std::string_view extra_merge_json = {});
 
 }  // namespace yaze::core
 #endif  // YAZE_CORE_PROPOSAL_QUEUE_H_

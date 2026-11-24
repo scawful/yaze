@@ -54,6 +54,28 @@ class ProposalQueueTest : public ::testing::Test {
                                     {"layers", json::array()}}
                                    .dump());
   }
+  template <typename Offer>
+  void ExpectCopiedRetry(const Offer& offer, const ProposalQueueEntry& first) {
+    auto later = SetProposalQueueState(dir, first.kind, first.id,
+                                       ProposalQueueState::kLater,
+                                       first.revision_sha256);
+    ASSERT_TRUE(later.ok()) << later.status();
+    const auto queue_bytes = Read(ProposalQueueFile(dir));
+    auto retry = offer();
+    ASSERT_TRUE(retry.ok()) << retry.status();
+    EXPECT_EQ(retry->revision, 1);
+    EXPECT_EQ(retry->state, ProposalQueueState::kLater);
+    EXPECT_EQ(retry->revision_sha256, first.revision_sha256);
+    EXPECT_EQ(retry->packet_path, first.packet_path);
+    EXPECT_EQ(retry->baseline_rom_path, first.baseline_rom_path);
+    EXPECT_EQ(retry->candidate_rom_path, first.candidate_rom_path);
+    EXPECT_EQ(retry->previous_packet_paths, first.previous_packet_paths);
+    EXPECT_EQ(Read(ProposalQueueFile(dir)), queue_bytes);
+    auto rev = fs::path(first.packet_path);
+    if (fs::is_regular_file(rev))
+      rev = rev.parent_path();
+    EXPECT_FALSE(fs::exists(rev.parent_path() / "r2"));
+  }
   fs::path root;
   fs::path dir;
 };
@@ -352,6 +374,235 @@ TEST_F(ProposalQueueTest, StateUpdateEnforcesExpectedRevisionSha256) {
   ASSERT_TRUE(reloaded.ok());
   ASSERT_EQ(reloaded->size(), 1u);
   EXPECT_EQ((*reloaded)[0].state, ProposalQueueState::kInReview);
+}
+
+TEST_F(ProposalQueueTest,
+       PreservesUnknownExtensionKeysAcrossStateChangeAndReoffer) {
+  const auto packet = Overlay("ext-keys");
+  ProposalQueueMetadata metadata;
+  metadata.author = "Verifier";
+  metadata.extra_json =
+      json{
+          {"viewer_kind", "room_diff"},
+          {"live_base_sha256", "abc123"},
+          {"review_board_id", "board-ext-1"},
+          {"playtest", {{"rom", "/tmp/proto.sfc"}, {"target", "Room $036"}}},
+          {"verification",
+           {{{"kind", "unit"}, {"result", "pass"}, {"path", "tests.json"}}}},
+      }
+          .dump();
+  auto offered = OfferProposalToQueue(dir, packet, metadata);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+
+  auto in_review = SetProposalQueueState(dir, offered->kind, offered->id,
+                                         ProposalQueueState::kInReview,
+                                         offered->revision_sha256);
+  ASSERT_TRUE(in_review.ok()) << in_review.status();
+
+  const std::string landed_merge =
+      json{{"landed", {{"commit", "deadbeef"}, {"note", "merged"}}}}.dump();
+  auto landed = SetProposalQueueState(dir, in_review->kind, in_review->id,
+                                      ProposalQueueState::kLanded,
+                                      in_review->revision_sha256, landed_merge);
+  ASSERT_TRUE(landed.ok()) << landed.status();
+  EXPECT_EQ(landed->state, ProposalQueueState::kLanded);
+
+  const auto raw = json::parse(Read(ProposalQueueFile(dir)));
+  const auto& row = raw.at("entries").at(0);
+  EXPECT_EQ(row.at("state"), "landed");
+  EXPECT_EQ(row.at("viewer_kind"), "room_diff");
+  EXPECT_EQ(row.at("live_base_sha256"), "abc123");
+  EXPECT_EQ(row.at("review_board_id"), "board-ext-1");
+  EXPECT_EQ(row.at("playtest").at("target"), "Room $036");
+  EXPECT_EQ(row.at("verification").at(0).at("result"), "pass");
+  EXPECT_EQ(row.at("landed").at("commit"), "deadbeef");
+
+  // Re-offer updated packet content without passing extra_json again: prior
+  // extension keys must still survive revision 2.
+  Overlay("ext-keys", "Updated title");
+  ProposalQueueMetadata reoffer_meta;
+  reoffer_meta.author = "Verifier";
+  auto rev2 = OfferProposalToQueue(dir, packet, reoffer_meta);
+  ASSERT_TRUE(rev2.ok()) << rev2.status();
+  EXPECT_EQ(rev2->revision, 2);
+  const auto raw2 = json::parse(Read(ProposalQueueFile(dir)));
+  const auto& row2 = raw2.at("entries").at(0);
+  EXPECT_EQ(row2.at("live_base_sha256"), "abc123");
+  EXPECT_EQ(row2.at("review_board_id"), "board-ext-1");
+  EXPECT_EQ(row2.at("verification").at(0).at("result"), "pass");
+}
+
+TEST_F(ProposalQueueTest, CopiedPrivatePairRetryKeepsExplicitAndImplicitIds) {
+  const auto base = Write("sources/base.sfc", "baseline");
+  for (const bool explicit_id : {false, true}) {
+    SCOPED_TRACE(explicit_id);
+    const std::string name = explicit_id ? "named" : "inferred";
+    const auto source = "sources/" + name + ".sfc";
+    const auto candidate = Write(source, "original");
+    ProposalQueueMetadata metadata;
+    metadata.copy_packet = true;
+    if (explicit_id)
+      metadata.id = name;
+    auto offer = [&] {
+      return OfferPrivateRomToQueue(dir, base, candidate, metadata);
+    };
+    auto first = offer();
+    ASSERT_TRUE(first.ok()) << first.status();
+    EXPECT_EQ(first->revision, 1);
+    if (explicit_id)
+      EXPECT_EQ(first->id, name);
+    EXPECT_EQ(Read(first->baseline_rom_path), "baseline");
+    EXPECT_EQ(Read(first->candidate_rom_path), "original");
+    ExpectCopiedRetry(offer, *first);
+
+    Write(source, "revised");
+    auto second = offer();
+    ASSERT_TRUE(second.ok()) << second.status();
+    EXPECT_EQ(second->id, first->id);
+    EXPECT_EQ(second->revision, 2);
+    EXPECT_EQ(second->state, ProposalQueueState::kQueued);
+    EXPECT_EQ(second->previous_packet_paths,
+              std::vector<std::string>{first->packet_path});
+    EXPECT_NE(second->candidate_rom_path, first->candidate_rom_path);
+    EXPECT_EQ(Read(second->candidate_rom_path), "revised");
+    EXPECT_EQ(Read(first->candidate_rom_path), "original");
+    EXPECT_EQ(Read(first->baseline_rom_path), "baseline");
+    EXPECT_TRUE(VerifyProposalQueueEntry(*first).ok());
+    EXPECT_TRUE(VerifyProposalQueueEntry(*second).ok());
+  }
+}
+
+TEST_F(ProposalQueueTest, CopiedOverlayRetryKeepsNamedAndUnnamedSources) {
+  for (const bool explicit_id : {false, true}) {
+    SCOPED_TRACE(explicit_id);
+    const std::string name = explicit_id ? "named" : "inferred";
+    auto contents = json{{"format", "yaze-dungeon-proposal-overlay"},
+                         {"version", 1},
+                         {"title", "Review"},
+                         {"rooms", {258}},
+                         {"layers", json::array()}};
+    if (explicit_id)
+      contents["id"] = name;
+    const auto original = contents.dump();
+    const auto source = "sources/" + name + "/overlay.json";
+    const auto packet = Write(source, original);
+    ProposalQueueMetadata metadata;
+    metadata.copy_packet = true;
+    auto offer = [&] {
+      return OfferProposalToQueue(dir, packet, metadata);
+    };
+    auto first = offer();
+    ASSERT_TRUE(first.ok()) << first.status();
+    EXPECT_EQ(first->revision, 1);
+    if (explicit_id)
+      EXPECT_EQ(first->id, name);
+    EXPECT_EQ(Read(first->packet_path), original);
+    ExpectCopiedRetry(offer, *first);
+
+    contents["title"] = "Revised";
+    Write(source, contents.dump());
+    auto second = offer();
+    ASSERT_TRUE(second.ok()) << second.status();
+    EXPECT_EQ(second->id, first->id);
+    EXPECT_EQ(second->revision, 2);
+    EXPECT_EQ(second->state, ProposalQueueState::kQueued);
+    EXPECT_EQ(second->previous_packet_paths,
+              std::vector<std::string>{first->packet_path});
+    EXPECT_EQ(Read(first->packet_path), original);
+    EXPECT_EQ(Read(second->packet_path), contents.dump());
+    EXPECT_TRUE(VerifyProposalQueueEntry(*first).ok());
+    EXPECT_TRUE(VerifyProposalQueueEntry(*second).ok());
+  }
+}
+
+TEST_F(ProposalQueueTest, CorruptQueueRefusesCopiedPacketPublication) {
+  const auto packet = Overlay("damaged");
+  const auto baseline = Write("base.sfc", "baseline");
+  const auto candidate = Write("candidate.sfc", "candidate");
+  const auto queue_file = Write(ProposalQueueFile(dir), "corrupt queue");
+  ProposalQueueMetadata metadata;
+  metadata.copy_packet = true;
+  EXPECT_FALSE(OfferProposalToQueue(dir, packet, metadata).ok());
+  EXPECT_FALSE(OfferPrivateRomToQueue(dir, baseline, candidate, metadata).ok());
+  EXPECT_EQ(Read(queue_file), "corrupt queue");
+  EXPECT_FALSE(fs::exists(dir / "packets"));
+}
+
+TEST_F(ProposalQueueTest,
+       CopiedPacketsWithSameIdAndFilenameStaySeparateByKind) {
+  const auto overlay_source = Overlay("same");
+  const auto overlay_bytes = Read(overlay_source);
+  const auto overlay = Write("dungeon/packet.json", overlay_bytes);
+  const std::string actor_bytes =
+      R"({"schema":"yaze.actor_proposal.v1","id":"same","name":"Keeper","domain":"dungeon","target":287,"sprite_id":232,"instance":0,"expected":[[5,21,0,0,0]],"destination":[6,21]})";
+  const auto actor = Write("actor/packet.json", actor_bytes);
+  ProposalQueueMetadata metadata;
+  metadata.copy_packet = true;
+  auto dungeon = OfferProposalToQueue(dir, overlay, metadata);
+  ASSERT_TRUE(dungeon.ok()) << dungeon.status();
+  auto sprite = OfferProposalToQueue(dir, actor, metadata);
+  ASSERT_TRUE(sprite.ok()) << sprite.status();
+  EXPECT_EQ(dungeon->revision, 1);
+  EXPECT_EQ(sprite->revision, 1);
+  EXPECT_NE(dungeon->packet_path, sprite->packet_path);
+  EXPECT_EQ(Read(dungeon->packet_path), overlay_bytes);
+  EXPECT_EQ(Read(sprite->packet_path), actor_bytes);
+  EXPECT_TRUE(VerifyProposalQueueEntry(*dungeon).ok());
+  EXPECT_TRUE(VerifyProposalQueueEntry(*sprite).ok());
+}
+
+TEST_F(ProposalQueueTest, CopyPacketStagesIntoWorkspacePacketsDir) {
+  const auto src_dir = root / "ephemeral_scratch" / "pkt-1";
+  Write("ephemeral_scratch/pkt-1/Draft.yazeproj/project.yaze",
+        "[files]\nrom_filename=rom\n");
+  Write("ephemeral_scratch/pkt-1/Draft.yazeproj/rom", "draft bytes");
+  Write("ephemeral_scratch/pkt-1/baseline.rom", "base bytes");
+  Write("ephemeral_scratch/pkt-1/baseline-files.json", "{}");
+  Write("ephemeral_scratch/pkt-1/baseline.json", "{}");
+  json manifest = {
+      {"schema", "yaze.proposal-workbench.v1"},
+      {"proposal_id", "copied-draft"},
+      {"domain", "overworld"},
+      {"target", 18},
+      {"draft_project", "Draft.yazeproj"},
+      {"rom", "rom"},
+      {"references", json::array()},
+      {"baseline_rom_sha256", ComputeSourceArtifactSha256("base bytes")},
+      {"baseline_inventory_sha256", ComputeSourceArtifactSha256("{}")},
+      {"baseline_files_inventory_sha256", ComputeSourceArtifactSha256("{}")}};
+  Write("ephemeral_scratch/pkt-1/proposal.json", manifest.dump());
+
+  ProposalQueueMetadata metadata;
+  metadata.copy_packet = true;
+  auto offer = [&] {
+    return OfferProposalToQueue(dir, src_dir, metadata);
+  };
+  auto offered = offer();
+  ASSERT_TRUE(offered.ok()) << offered.status();
+  EXPECT_EQ(fs::path(offered->packet_path).filename(), "r1");
+  EXPECT_EQ(Read(fs::path(offered->packet_path) / "baseline.rom"),
+            "base bytes");
+  EXPECT_EQ(Read(fs::path(offered->packet_path) / "Draft.yazeproj/rom"),
+            "draft bytes");
+  ExpectCopiedRetry(offer, *offered);
+
+  Write("ephemeral_scratch/pkt-1/Draft.yazeproj/rom", "revised draft");
+  auto second = offer();
+  ASSERT_TRUE(second.ok()) << second.status();
+  EXPECT_EQ(second->revision, 2);
+  EXPECT_EQ(second->state, ProposalQueueState::kQueued);
+  EXPECT_EQ(second->previous_packet_paths,
+            std::vector<std::string>{offered->packet_path});
+  EXPECT_EQ(Read(fs::path(second->packet_path) / "Draft.yazeproj/rom"),
+            "revised draft");
+  EXPECT_EQ(Read(fs::path(offered->packet_path) / "Draft.yazeproj/rom"),
+            "draft bytes");
+
+  std::error_code ec;
+  fs::remove_all(src_dir, ec);
+  ASSERT_FALSE(fs::exists(src_dir));
+  EXPECT_TRUE(VerifyProposalQueueEntry(*offered).ok());
+  EXPECT_TRUE(VerifyProposalQueueEntry(*second).ok());
 }
 
 }  // namespace

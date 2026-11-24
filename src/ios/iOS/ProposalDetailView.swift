@@ -312,7 +312,9 @@ struct ProposalDetailView: View {
           .frame(maxWidth: .infinity)
       }
       .buttonStyle(.bordered)
-      .disabled(isSubmitting || !apiClient.isConnected || summary.state == .applied)
+      .disabled(
+          isSubmitting || !apiClient.isConnected || summary.state == .applied ||
+              summary.state == .landed)
     }
   }
 
@@ -564,6 +566,7 @@ struct ProposalDetailView: View {
       case .inReview: return .orange
       case .later: return .purple
       case .applied: return .green
+      case .landed: return .teal
       case .dismissed: return .gray
       }
     }()

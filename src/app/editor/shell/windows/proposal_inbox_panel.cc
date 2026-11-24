@@ -17,7 +17,8 @@ namespace {
 using State = core::ProposalQueueState;
 
 bool InHistory(State state) {
-  return state == State::kApplied || state == State::kDismissed;
+  return state == State::kApplied || state == State::kLanded ||
+         state == State::kDismissed;
 }
 
 const char* StateLabel(State state) {
@@ -30,6 +31,8 @@ const char* StateLabel(State state) {
       return "Later";
     case State::kApplied:
       return "Applied";
+    case State::kLanded:
+      return "Landed";
     case State::kDismissed:
       return "Dismissed";
   }

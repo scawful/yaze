@@ -158,6 +158,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<ReviewCollectCommandHandler>());
   handlers.push_back(std::make_unique<ProposalListCommandHandler>());
   handlers.push_back(std::make_unique<ProposalOfferCommandHandler>());
+  handlers.push_back(std::make_unique<ProposalStateCommandHandler>());
 
   // ROM commands
   handlers.push_back(std::make_unique<RomReadCommandHandler>());
