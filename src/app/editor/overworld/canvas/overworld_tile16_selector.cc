@@ -49,9 +49,43 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
               tile_id >= static_cast<int>(tile16_usage_counts_.size())) {
             return {};
           }
-          return absl::StrFormat("Placed %d times (%s)",
-                                 tile16_usage_counts_[tile_id],
-                                 Tile16ScopeLabel());
+          std::string detail = absl::StrFormat("Placed %d times (%s)",
+                                               tile16_usage_counts_[tile_id],
+                                               Tile16ScopeLabel());
+          if (const auto* catalog = editor_->tile16_catalog()) {
+            if (const auto* entry =
+                    catalog->Find(static_cast<uint16_t>(tile_id))) {
+              if (!entry->yaze_label.empty()) {
+                detail += " | " + entry->yaze_label;
+              }
+              if (!entry->category.empty()) {
+                detail += " [" + entry->category + "]";
+              }
+            }
+          }
+          const auto& defs =
+              editor_->overworld_.tiles16_for_world(editor_->current_world_);
+          if (tile_id < static_cast<int>(defs.size())) {
+            const auto types = editor_->overworld_.all_tiles_types();
+            bool has_64 = false;
+            bool has_65 = false;
+            const std::array<gfx::TileInfo, 4> quads = {
+                defs[tile_id].tile0_, defs[tile_id].tile1_,
+                defs[tile_id].tile2_, defs[tile_id].tile3_};
+            for (const auto& info : quads) {
+              if (info.id_ < types.size()) {
+                if (types[info.id_] == 0x64)
+                  has_64 = true;
+                if (types[info.id_] == 0x65)
+                  has_65 = true;
+              }
+            }
+            if (has_64)
+              detail += " | HAZARD:$64 Portal";
+            if (has_65)
+              detail += " | HAZARD:$65 Minish";
+          }
+          return detail;
         });
   }
 
@@ -112,6 +146,19 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     editor_->status_ = editor_->CloneTile16ToFirstUnused();
   };
   editor_->blockset_canvas_.AddContextMenuItem(std::move(clone_item));
+  gui::CanvasMenuItem swap_item = edit_tile_item;
+  swap_item.label = tr("Swap / Replace in Inventory...");
+  swap_item.icon = ICON_MD_SWAP_HORIZ;
+  swap_item.shortcut = "";
+  swap_item.tooltip = tr(
+      "Open Tile16 Inventory Manager with this tile pre-filled as Source A.");
+  swap_item.callback = [this]() {
+    if (editor_->blockset_selector_) {
+      editor_->OpenTile16InventoryManager(
+          editor_->blockset_selector_->GetSelectedTileID());
+    }
+  };
+  editor_->blockset_canvas_.AddContextMenuItem(std::move(swap_item));
   editor_->blockset_canvas_.AddContextMenuItem(
       editor_->blockset_selector_->CopyTileIdMenuItem());
   AddTile16DefinitionMenuItems();
@@ -146,6 +193,20 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     }
   }
   DrawTile16ViewControls();
+  ImGui::SameLine();
+  if (ImGui::SmallButton(tr("Inventory##OpenTile16Inventory"))) {
+    editor_->OpenTile16InventoryManager(editor_->current_tile16_id());
+  }
+  if (editor_->overworld_.HasWorld1Tile16Bank()) {
+    const std::string bank_label =
+        editor_->overworld_.Tile16BankLabelForWorld(editor_->current_world_);
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    const ImVec4 color =
+        editor_->overworld_.HasDedicatedWorldTile16(editor_->current_world_)
+            ? gui::ConvertColorToImVec4(theme.success)
+            : gui::ConvertColorToImVec4(theme.info);
+    ImGui::TextColored(color, "%s %s", ICON_MD_STORAGE, bank_label.c_str());
+  }
   RefreshTile16Order(tile16_grid_hovered_);
   // A range exists only in Tile ID order and only around the current brush.
   if (!IsTile16IdOrder() || tile16_range_.anchor != editor_->current_tile16_) {
@@ -688,12 +749,41 @@ void OverworldCanvasRenderer::DrawTile16ViewControls() {
                                       ImVec2(380.0f, 480.0f));
   if (ImGui::BeginPopup("Tile16UsageScope")) {
     DrawSheetScaleControl("##Tile16Scale", &tile16_scale_mode_);
-    const char* sort_labels[] = {tr("Most used"), tr("Tile ID")};
-    int sort = tile16_sort_ == zelda3::Tile16SortMode::kUsage ? 0 : 1;
+    const char* sort_labels[] = {tr("Freq High -> Low"), tr("Freq Low -> High"),
+                                 tr("Unused (0-ref) First"), tr("Tile ID")};
+    int sort = 0;
+    switch (tile16_sort_) {
+      case zelda3::Tile16SortMode::kUsage:
+        sort = 0;
+        break;
+      case zelda3::Tile16SortMode::kUsageAsc:
+        sort = 1;
+        break;
+      case zelda3::Tile16SortMode::kUnusedFirst:
+        sort = 2;
+        break;
+      case zelda3::Tile16SortMode::kTileId:
+      default:
+        sort = 3;
+        break;
+    }
     if (ImGui::Combo(tr("Sort"), &sort, sort_labels,
                      IM_ARRAYSIZE(sort_labels))) {
-      tile16_sort_ = sort == 0 ? zelda3::Tile16SortMode::kUsage
-                               : zelda3::Tile16SortMode::kTileId;
+      switch (sort) {
+        case 0:
+          tile16_sort_ = zelda3::Tile16SortMode::kUsage;
+          break;
+        case 1:
+          tile16_sort_ = zelda3::Tile16SortMode::kUsageAsc;
+          break;
+        case 2:
+          tile16_sort_ = zelda3::Tile16SortMode::kUnusedFirst;
+          break;
+        case 3:
+        default:
+          tile16_sort_ = zelda3::Tile16SortMode::kTileId;
+          break;
+      }
       tile16_order_dirty_ = true;
     }
     gui::AutoRegisterLastItem("combo", "tile16_sort");

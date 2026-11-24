@@ -356,7 +356,7 @@ std::string Overworld::DescribeNativeNonTerrainRefusal(
           page_tile16_.begin(), page_tile16_.end(),
           [map_id](const auto& row) { return row.map_id == map_id; });
       std::vector<gfx::Tile16> page_defs;
-      const std::vector<gfx::Tile16>* defs = &tiles16_;
+      const std::vector<gfx::Tile16>* defs = &tiles16_for_map_base(map_id);
       if (has_page_override) {
         page_defs = Tiles16ForMap(map_id);
         defs = &page_defs;

@@ -4,6 +4,7 @@
 #include "rom/native_overworld_endpoint_io.h"
 #include "rom/native_overworld_item_io.h"
 #include "rom/native_overworld_storage.h"
+#include "rom/oost_tile16_layout.h"
 #include "util/macro.h"
 
 #include <algorithm>
@@ -1105,6 +1106,16 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
   for (const auto& e : layout.entries)
     if (writable_table(e.id))
       ranges.emplace_back(e.pc_address, e.pc_address + e.count * e.stride);
+
+  ASSIGN_OR_RETURN(auto oost,
+                   zelda3::InspectOostTile16Layout(baseline, &layout));
+  if (oost) {
+    const auto world1 = oost->World1PcSpans();
+    ranges.insert(ranges.end(), world1.begin(), world1.end());
+    if (oost->world2_active())
+      ranges.emplace_back(oost->world2_pc,
+                          oost->world2_pc + oost->TableByteSize());
+  }
   for (size_t pc = 0; pc < baseline.size(); ++pc) {
     if (baseline[pc] == candidate[pc])
       continue;

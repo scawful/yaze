@@ -14,6 +14,7 @@ set(YAZE_ROM_LIB_SOURCES
   rom_diagnostics.cc
   expanded_tables_descriptor.cc
   lyra_layout_descriptor.cc
+  oost_tile16_layout.cc
   lyra_old_table_audit.cc
   page_tile16_admission.cc
   native_overworld_authoring_metadata.cc

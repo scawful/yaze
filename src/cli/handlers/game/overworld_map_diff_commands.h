@@ -78,6 +78,9 @@ struct MapDiffSnapshot {
   bool present = true;          // false: the ROM has no such map
   int parent = 0;               // the area this screen belongs to
   std::vector<uint16_t> tiles;  // 32*32, indexed y*32+x; empty when absent
+  // Active Tile16 bank tag when a dedicated per-world bank (OOST v1) is active,
+  // or empty on legacy/shared-bank ROMs.
+  std::string tile16_bank;
   // Why the Tile16 cells could not be read; empty when they were.
   std::string tile_error;
   // Sprites stored on this map ID, per game state (0 beginning, 1 first
@@ -94,6 +97,8 @@ struct MapDiffResult {
   bool after_present = true;
   int parent_before = 0;
   int parent_after = 0;
+  std::string tile16_bank_before;
+  std::string tile16_bank_after;
   std::vector<MapDiffTileChange> tiles;
   // Set when the Tile16 cells of either ROM could not be read. The cells are
   // then not compared, and the diff says so instead of reporting "no change".

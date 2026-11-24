@@ -28,20 +28,21 @@
 #include "cli/handlers/game/oracle_doctor_commands.h"
 #include "cli/handlers/game/oracle_menu_commands.h"
 #include "cli/handlers/game/oracle_smoke_check_commands.h"
+#include "cli/handlers/game/overworld_board_commands.h"
 #include "cli/handlers/game/overworld_commands.h"
 #include "cli/handlers/game/overworld_copy_writer_commands.h"
-#include "cli/handlers/game/overworld_board_commands.h"
-#include "cli/handlers/game/overworld_walk_commands.h"
 #include "cli/handlers/game/overworld_graph_commands.h"
 #include "cli/handlers/game/overworld_lyra_table_audit_commands.h"
 #include "cli/handlers/game/overworld_map_diff_commands.h"
 #include "cli/handlers/game/overworld_render_commands.h"
 #include "cli/handlers/game/overworld_sprite_edit_commands.h"
 #include "cli/handlers/game/overworld_structure_audits.h"
+#include "cli/handlers/game/overworld_tile16_inventory_commands.h"
 #include "cli/handlers/game/overworld_tile16_refs.h"
 #include "cli/handlers/game/overworld_tile16_reuse_audit.h"
 #include "cli/handlers/game/overworld_tile_catalog_commands.h"
 #include "cli/handlers/game/overworld_tile_reference.h"
+#include "cli/handlers/game/overworld_walk_commands.h"
 #include "cli/handlers/game/progression_commands.h"
 #include "cli/handlers/game/terrain_catalog_commands.h"
 #include "cli/handlers/graphics/gfx_sheet_inventory_commands.h"
@@ -263,6 +264,8 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<OverworldGetEntranceCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTileStatsCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTile16RefsCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldTile16StatsCommandHandler>());
+  handlers.push_back(std::make_unique<OverworldTile16SwapCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTileCatalogCommandHandler>());
   handlers.push_back(std::make_unique<OverworldTileConnectCommandHandler>());
   handlers.push_back(

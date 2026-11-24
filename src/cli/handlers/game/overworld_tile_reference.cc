@@ -296,7 +296,7 @@ absl::StatusOr<TileReferenceInspection> InspectTile16Reference(
                    ResolveAreaTileForMap(overworld, map_id, x, y));
   ASSIGN_OR_RETURN(const uint16_t tile, ReadAreaTile(overworld, location));
 
-  const auto& definitions = overworld.tiles16();
+  const auto& definitions = overworld.tiles16_for_map_base(location.screen_id);
   if (tile >= definitions.size()) {
     return absl::OutOfRangeError(
         absl::StrFormat("Tile16 0x%04X has no definition (this ROM has %d)",

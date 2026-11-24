@@ -1,0 +1,201 @@
+#include "cli/handlers/game/overworld_tile16_inventory_commands.h"
+
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "cli/handlers/tools/overworld_doctor_commands.h"
+#include "cli/handlers/tools/overworld_validate_commands.h"
+#include "fixtures/lyra/native_directory_fixture.h"
+#include "gtest/gtest.h"
+#include "nlohmann/json.hpp"
+#include "rom/rom.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_item.h"
+#include "zelda3/overworld/overworld_tile16_bank.h"
+#include "zelda3/overworld/tile16_metadata.h"
+
+namespace yaze::cli {
+namespace {
+
+using test::native_overworld::NativeDirectoryFixture;
+
+Rom BuildOostNativeRom() {
+  NativeDirectoryFixture fixture;
+  if (fixture.bytes.size() < 0x400000) {
+    fixture.bytes.resize(0x400000, 0x00);
+  }
+  fixture.bytes[zelda3::kMap16ExpandedFlagPos] = 0x3D;
+
+  // Set Tile32 ID 0 quadrants to (0x010, 0x695, 0x302, 0x142) and stamp Tile32
+  // 0 across map 0x40 (DW) by writing raw uncompressed/compressed tile bytes.
+  auto set_t32_0 = [&](uint16_t entry_id, uint16_t tile16) {
+    const size_t pc = fixture.Entry(entry_id).pc_address;
+    fixture.bytes[pc + 0] = static_cast<uint8_t>(tile16 & 0xFF);
+    fixture.bytes[pc + 4] = static_cast<uint8_t>((tile16 >> 4) & 0xF0);
+  };
+  set_t32_0(401, 0x010);
+  set_t32_0(402, 0x695);
+  set_t32_0(403, 0x302);
+  set_t32_0(404, 0x142);
+
+  // Collision hazards: CHR 0x01D = $64 Portal, CHR 0x097 = $65 Minish.
+  fixture.bytes[zelda3::overworldTilesType + 0x01D] = 0x64;
+  fixture.bytes[zelda3::overworldTilesType + 0x097] = 0x65;
+
+  fixture.SeedNativeSpritePrefix();
+  fixture.bytes[0x48000] = 0xFF;
+  fixture.bytes[zelda3::overworldItemsAddressBank] = 0x1B;
+  fixture.Word(0xD8000, 0xFFFF);
+  for (int map = 0; map < 192; ++map) {
+    fixture.Word(fixture.Entry(23).pc_address + map * 2, 0x8000);
+  }
+  fixture.Seal();
+
+  zelda3::OostTile16BankHeader hdr;
+  hdr.present = true;
+  hdr.flags = zelda3::kOostFlagWorld1Active | zelda3::kOostFlagWorld1Split16K;
+  hdr.world0_pc = zelda3::kOostDefaultWorld0Pc;
+  hdr.world1_pc = zelda3::kOostDefaultWorld1Pc;
+  hdr.world2_pc = zelda3::kOostDefaultWorld0Pc;
+  hdr.world1_hi_pc = zelda3::kOostDefaultWorld1HiPc;
+  auto hdr_bytes = zelda3::EncodeOostHeaderBytes(hdr);
+  EXPECT_TRUE(hdr_bytes.ok()) << hdr_bytes.status();
+  if (hdr_bytes.ok()) {
+    std::copy(hdr_bytes->begin(), hdr_bytes->end(),
+              fixture.bytes.begin() + zelda3::kOostHeaderPc);
+  }
+
+  std::vector<gfx::Tile16> w1_defs(zelda3::kNumTile16Individual);
+  auto make = [](uint16_t a, uint16_t b, uint16_t c, uint16_t d) {
+    gfx::Tile16 t(gfx::TileInfo(a, 2, false, false, false),
+                  gfx::TileInfo(b, 2, false, false, false),
+                  gfx::TileInfo(c, 2, false, false, false),
+                  gfx::TileInfo(d, 2, false, false, false));
+    zelda3::SyncTile16TilesInfo(&t);
+    return t;
+  };
+  w1_defs[0x010] = make(0x0A0, 0x0A1, 0x0A2, 0x0A3);
+  w1_defs[0x142] = make(0x01D, 0x01E, 0x02D, 0x02E);
+  w1_defs[0x302] = make(0x0A2, 0x0A3, 0x0A2, 0x0A3);
+  w1_defs[0x695] = make(0x097, 0x097, 0x097, 0x097);
+  w1_defs[0x800] = make(0x180, 0x181, 0x190, 0x191);
+  EXPECT_TRUE(
+      zelda3::WriteOostWorld1TableToBuffer(&fixture.bytes, hdr, w1_defs).ok());
+
+  Rom rom;
+  EXPECT_TRUE(rom.LoadFromData(fixture.bytes).ok());
+  return rom;
+}
+
+TEST(OverworldTile16InventoryCommandsTest, StatsReportsOostAndHazardsJson) {
+  Rom rom = BuildOostNativeRom();
+
+  handlers::OverworldTile16StatsCommandHandler stats_handler;
+  std::string output;
+  const auto status = stats_handler.Run(
+      {"--world=dw", "--hazard=hazard", "--sort=id", "--json"}, &rom, &output);
+  ASSERT_TRUE(status.ok()) << status << "\n" << output;
+
+  const auto doc = nlohmann::json::parse(output, nullptr, false);
+  ASSERT_FALSE(doc.is_discarded()) << output;
+  EXPECT_TRUE(doc["oost_present"].get<bool>());
+  EXPECT_TRUE(doc["oost_world1_active"].get<bool>());
+  EXPECT_TRUE(doc["oost_world1_split_16k"].get<bool>());
+  EXPECT_EQ(doc["active_bank_snes"].get<std::string>(), "$64C000");
+  EXPECT_EQ(doc["active_bank_hi_snes"].get<std::string>(), "$67C000");
+  EXPECT_EQ(doc["portal_64_tiles"].get<int>(), 1);
+  EXPECT_EQ(doc["minish_65_tiles"].get<int>(), 1);
+  ASSERT_EQ(doc["tiles"].size(), 2u);
+  EXPECT_EQ(doc["tiles"][0]["tile16"].get<std::string>(), "0x142");
+  EXPECT_TRUE(doc["tiles"][0]["hazard_portal_64"].get<bool>());
+  EXPECT_EQ(doc["tiles"][1]["tile16"].get<std::string>(), "0x695");
+  EXPECT_TRUE(doc["tiles"][1]["hazard_minish_65"].get<bool>());
+}
+
+TEST(OverworldTile16InventoryCommandsTest, SwapDryRunAndWriteOnWorld1Bank) {
+  Rom rom = BuildOostNativeRom();
+  const auto original = rom.vector();
+  const auto tmp_rom =
+      std::filesystem::temp_directory_path() /
+      ("oost_tile16_swap_test_" +
+       std::to_string(::testing::UnitTest::GetInstance()->random_seed()) +
+       ".sfc");
+
+  // 1. Dry-run preview does not write to disk and reports World-1 OOST bank.
+  handlers::OverworldTile16SwapCommandHandler swap_handler;
+  std::string dry_out;
+  const auto dry_status =
+      swap_handler.Run({"--tile-a=0x695", "--tile-b=0x800", "--mode=swap-defs",
+                        "--scope=world", "--world=dw", "--json"},
+                       &rom, &dry_out);
+  ASSERT_TRUE(dry_status.ok()) << dry_status << "\n" << dry_out;
+  const auto dry_doc = nlohmann::json::parse(dry_out, nullptr, false);
+  ASSERT_FALSE(dry_doc.is_discarded()) << dry_out;
+  EXPECT_TRUE(dry_doc["dry_run"].get<bool>());
+  EXPECT_FALSE(dry_doc["written"].get<bool>());
+  EXPECT_EQ(dry_doc["target_world_bank"].get<int>(), 1);
+  EXPECT_TRUE(dry_doc["tile_a_hazard_65"].get<bool>());
+
+  // 2. Write swap-defs to temporary output ROM and verify World-1 bank traded.
+  std::string write_out;
+  const auto write_status = swap_handler.Run(
+      {"--tile-a=0x695", "--tile-b=0x800", "--mode=swap-defs", "--scope=world",
+       "--world=dw", "--write", "--output=" + tmp_rom.string(), "--json"},
+      &rom, &write_out);
+  ASSERT_TRUE(write_status.ok()) << write_status << "\n" << write_out;
+  const auto write_doc = nlohmann::json::parse(write_out, nullptr, false);
+  ASSERT_FALSE(write_doc.is_discarded()) << write_out;
+  EXPECT_TRUE(write_doc["written"].get<bool>());
+
+  // Reopen the real output. Only the selected low and high definition may differ.
+  Rom reopened;
+  ASSERT_TRUE(reopened.LoadFromFile(tmp_rom.string()).ok());
+  std::filesystem::remove(tmp_rom);
+
+  constexpr size_t low = zelda3::kOostDefaultWorld1Pc + 0x695 * 8;
+  constexpr size_t high = zelda3::kOostDefaultWorld1HiPc;
+  auto expected = original;
+  std::swap_ranges(expected.begin() + low, expected.begin() + low + 8,
+                   expected.begin() + high);
+  EXPECT_EQ(reopened.vector(), expected);
+
+  auto parsed_after = zelda3::InspectOostHeader(reopened);
+  ASSERT_TRUE(parsed_after.ok() && parsed_after->has_value());
+  auto w1_after = zelda3::ReadOostWorld1Table(reopened, **parsed_after);
+  ASSERT_TRUE(w1_after.ok());
+  EXPECT_EQ((*w1_after)[0x800].tile0_.id_, 0x097);
+  EXPECT_EQ((*w1_after)[0x695].tile0_.id_, 0x180);
+}
+
+TEST(OverworldTile16InventoryCommandsTest, ValidateAndDoctorReportOost) {
+  Rom rom = BuildOostNativeRom();
+
+  OverworldValidateCommandHandler val_handler;
+  std::string val_out;
+  ASSERT_TRUE(
+      val_handler.Run({"--check-tile16", "--format=json"}, &rom, &val_out).ok())
+      << val_out;
+  const auto val_doc = nlohmann::json::parse(val_out, nullptr, false);
+  ASSERT_FALSE(val_doc.is_discarded()) << val_out;
+  EXPECT_TRUE(val_doc["oost_present"].get<bool>());
+  EXPECT_TRUE(val_doc["oost_world1_active"].get<bool>());
+  EXPECT_TRUE(val_doc["oost_world1_split_16k"].get<bool>());
+  EXPECT_EQ(val_doc["oost_world1_snes"].get<std::string>(), "$64C000");
+  EXPECT_EQ(val_doc["oost_world1_hi_snes"].get<std::string>(), "$67C000");
+
+  // Corrupt OOST version -> doctor reports oost_header_invalid error finding.
+  std::vector<uint8_t> bad_bytes = rom.vector();
+  bad_bytes[zelda3::kOostHeaderPc + 0x04] = 0x99;
+  Rom bad_rom;
+  ASSERT_TRUE(bad_rom.LoadFromData(bad_bytes).ok());
+  OverworldDoctorCommandHandler doc_handler;
+  std::string doc_out;
+  ASSERT_TRUE(doc_handler.Run({"--format=json"}, &bad_rom, &doc_out).ok())
+      << doc_out;
+  EXPECT_NE(doc_out.find("oost_header_invalid"), std::string::npos) << doc_out;
+}
+
+}  // namespace
+}  // namespace yaze::cli
