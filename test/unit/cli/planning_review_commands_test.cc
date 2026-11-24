@@ -605,15 +605,14 @@ TEST_F(PlanningReviewCommandsTest, QueuePrivateRomRequiresBothSidesOfTheDiff) {
 
 TEST_F(PlanningReviewCommandsTest,
        ProposalStateCommandMarksLandedAndPersistsCommit) {
-  const fs::path packet =
-      WriteFile(dir_ / "overlay_landed.json",
-                json{{"format", "yaze-dungeon-proposal-overlay"},
-                     {"version", 1},
-                     {"id", "room-36-fix"},
-                     {"title", "Room 36 Layout"},
-                     {"rooms", {"$036"}},
-                     {"layers", json::array()}}
-                    .dump());
+  const fs::path packet = dir_ / "overlay_landed.json";
+  WriteFile(packet, json{{"format", "yaze-dungeon-proposal-overlay"},
+                         {"version", 1},
+                         {"id", "room-36-fix"},
+                         {"title", "Room 36 Layout"},
+                         {"rooms", {"$036"}},
+                         {"layers", json::array()}}
+                        .dump());
   const std::string meta = json{{"review_board_id", "rb-36"}}.dump();
 
   handlers::ProposalOfferCommandHandler offer;
