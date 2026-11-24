@@ -19,7 +19,10 @@ class BonjourPublisher {
   ~BonjourPublisher();
 
   /// Start advertising.  Call after the HTTP server socket is bound.
-  void Publish(int port, const std::string& rom_title = "");
+  void Publish(int port, const std::string& rom_title = "",
+               const std::string& version = "1.0",
+               const std::string& capabilities =
+                   "proposals,annotations,render,board,commands");
 
   /// Stop advertising.  Safe to call multiple times.
   void Unpublish();

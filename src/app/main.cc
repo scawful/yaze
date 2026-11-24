@@ -93,6 +93,13 @@ DEFINE_FLAG(int, map, -1,
 DEFINE_FLAG(bool, enable_api, false, "Enable the AI Agent API server.");
 DEFINE_FLAG(bool, editor_control, false,
             "Enable guarded editor commands on the loopback HTTP API.");
+DEFINE_FLAG(bool, enable_remote_api, false,
+            "Expose the Bearer-authenticated remote companion HTTP API.");
+DEFINE_FLAG(
+    std::string, auth_token_file, "",
+    "Path to Bearer auth token file (default: ~/.yaze/remote-api.token).");
+DEFINE_FLAG(std::string, board_proxy_url, "http://127.0.0.1:55260",
+            "Loopback upstream URL for /api/v1/board/* reverse proxy.");
 DEFINE_FLAG(int, api_port, 8080, "Port for the AI Agent API server.");
 
 DEFINE_FLAG(bool, headless, false,
@@ -338,8 +345,11 @@ yaze::AppConfig BuildAppConfig(yaze::util::LogLevel log_level,
   config.headless = FLAGS_headless->Get() || (server_mode && !service_mode);
   config.service_mode = service_mode;
   config.editor_control = FLAGS_editor_control->Get();
+  config.enable_remote_api = FLAGS_enable_remote_api->Get();
+  config.auth_token_file = FLAGS_auth_token_file->Get();
+  config.board_proxy_url = FLAGS_board_proxy_url->Get();
   config.enable_api = FLAGS_enable_api->Get() || server_mode || service_mode ||
-                      config.editor_control;
+                      config.editor_control || config.enable_remote_api;
 
 #ifdef YAZE_WITH_GRPC
   config.enable_test_harness =

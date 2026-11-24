@@ -9,10 +9,13 @@
 #include <limits>
 #include <sstream>
 #include <system_error>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "absl/strings/str_format.h"
 #include "core/project.h"
+#include "core/source_artifact_publisher.h"
 #include "util/rom_hash.h"
 
 #if defined(YAZE_WITH_JSON)
@@ -216,6 +219,43 @@ absl::StatusOr<std::string> OptionalString(const json& object,
   return it->get<std::string>();
 }
 
+json ExtractExtraFields(const json& object,
+                        std::initializer_list<std::string_view> known_keys) {
+  json extra = json::object();
+  for (auto it = object.begin(); it != object.end(); ++it) {
+    if (std::find(known_keys.begin(), known_keys.end(), it.key()) ==
+        known_keys.end()) {
+      extra[it.key()] = it.value();
+    }
+  }
+  return extra;
+}
+
+void ApplyExtraFields(const json& extra, json* target) {
+  if (!extra.is_object())
+    return;
+  for (auto it = extra.begin(); it != extra.end(); ++it) {
+    (*target)[it.key()] = it.value();
+  }
+}
+
+json MergeExtraFields(const json& base, const json& disk, const json& ours) {
+  json merged = disk.is_object() ? disk : json::object();
+  const json base_obj = base.is_object() ? base : json::object();
+  const json ours_obj = ours.is_object() ? ours : json::object();
+  for (auto it = base_obj.begin(); it != base_obj.end(); ++it) {
+    if (!ours_obj.contains(it.key()))
+      merged.erase(it.key());
+  }
+  for (auto it = ours_obj.begin(); it != ours_obj.end(); ++it) {
+    auto base_it = base_obj.find(it.key());
+    if (base_it == base_obj.end() || *base_it != it.value()) {
+      merged[it.key()] = it.value();
+    }
+  }
+  return merged;
+}
+
 absl::StatusOr<AnnotationShape> ParseShape(const json& item) {
   if (!item.is_object())
     return absl::InvalidArgumentError("shape must be an object");
@@ -265,6 +305,8 @@ absl::StatusOr<AnnotationReply> ParseReply(const json& item) {
   reply.created_at = *created;
   reply.text = *text;
   reply.link = *link;
+  reply.extra =
+      ExtractExtraFields(item, {"author", "created_at", "text", "link"});
   return reply;
 }
 
@@ -333,6 +375,9 @@ absl::StatusOr<CanvasAnnotation> ParseAnnotation(const json& item) {
       annotation.replies.push_back(std::move(*reply));
     }
   }
+  annotation.extra = ExtractExtraFields(
+      item, {"id", "target", "status", "priority", "note", "created_at",
+             "rom_sha1", "category", "link", "shapes", "replies"});
   if (auto status = ValidateAnnotation(annotation); !status.ok())
     return status;
   return annotation;
@@ -349,6 +394,7 @@ json ShapeToJson(const AnnotationShape& shape) {
 
 json AnnotationToJson(const CanvasAnnotation& annotation) {
   json item = json::object();
+  ApplyExtraFields(annotation.extra, &item);
   item["id"] = annotation.id;
   item["target"] = AnnotationTargetToString(annotation.target);
   item["status"] = std::string(AnnotationStatusName(annotation.status));
@@ -358,8 +404,12 @@ json AnnotationToJson(const CanvasAnnotation& annotation) {
   item["rom_sha1"] = annotation.rom_sha1;
   if (!annotation.category.empty())
     item["category"] = annotation.category;
+  else
+    item.erase("category");
   if (!annotation.link.empty())
     item["link"] = annotation.link;
+  else
+    item.erase("link");
   json shapes = json::array();
   for (const auto& shape : annotation.shapes)
     shapes.push_back(ShapeToJson(shape));
@@ -367,17 +417,180 @@ json AnnotationToJson(const CanvasAnnotation& annotation) {
   json replies = json::array();
   for (const auto& reply : annotation.replies) {
     json entry = json::object();
+    ApplyExtraFields(reply.extra, &entry);
     entry["author"] = reply.author;
     entry["created_at"] = reply.created_at;
     entry["text"] = reply.text;
     if (!reply.link.empty())
       entry["link"] = reply.link;
+    else
+      entry.erase("link");
     replies.push_back(std::move(entry));
   }
   item["replies"] = std::move(replies);
   return item;
 }
 #endif  // YAZE_WITH_JSON
+
+std::vector<AnnotationReply> MergeReplies(
+    const std::vector<AnnotationReply>& disk,
+    const std::vector<AnnotationReply>& ours) {
+  std::vector<AnnotationReply> merged = disk;
+  auto same_identity = [](const AnnotationReply& a, const AnnotationReply& b) {
+    return a.author == b.author && a.created_at == b.created_at &&
+           a.text == b.text && a.link == b.link;
+  };
+  for (const auto& reply : ours) {
+    if (std::none_of(merged.begin(), merged.end(),
+                     [&](const AnnotationReply& existing) {
+                       return same_identity(existing, reply);
+                     })) {
+      merged.push_back(reply);
+    }
+  }
+  return merged;
+}
+
+CanvasAnnotation MergeSingleAnnotation(const CanvasAnnotation* base,
+                                       const CanvasAnnotation& disk,
+                                       const CanvasAnnotation& ours) {
+  if (base == nullptr) {
+    CanvasAnnotation merged = disk;
+    merged.replies = MergeReplies(disk.replies, ours.replies);
+    if (!ours.note.empty())
+      merged.note = ours.note;
+    if (!ours.shapes.empty())
+      merged.shapes = ours.shapes;
+    if (!ours.category.empty())
+      merged.category = ours.category;
+    if (!ours.link.empty())
+      merged.link = ours.link;
+    if (!ours.rom_sha1.empty())
+      merged.rom_sha1 = ours.rom_sha1;
+    if (ours.priority != AnnotationPriority::kNote)
+      merged.priority = ours.priority;
+    if (ours.status != AnnotationStatus::kOpen)
+      merged.status = ours.status;
+#if defined(YAZE_WITH_JSON)
+    merged.extra = MergeExtraFields(json::object(), disk.extra, ours.extra);
+#endif
+    return merged;
+  }
+  if (ours == *base)
+    return disk;
+  if (disk == *base)
+    return ours;
+
+  CanvasAnnotation merged = disk;
+  if (ours.target != base->target)
+    merged.target = ours.target;
+  if (ours.shapes != base->shapes)
+    merged.shapes = ours.shapes;
+  if (ours.note != base->note)
+    merged.note = ours.note;
+  if (ours.priority != base->priority)
+    merged.priority = ours.priority;
+  if (ours.status != base->status)
+    merged.status = ours.status;
+  if (ours.created_at != base->created_at)
+    merged.created_at = ours.created_at;
+  if (ours.rom_sha1 != base->rom_sha1)
+    merged.rom_sha1 = ours.rom_sha1;
+  if (ours.category != base->category)
+    merged.category = ours.category;
+  if (ours.link != base->link)
+    merged.link = ours.link;
+  merged.replies = MergeReplies(disk.replies, ours.replies);
+#if defined(YAZE_WITH_JSON)
+  merged.extra = MergeExtraFields(base->extra, disk.extra, ours.extra);
+#endif
+  return merged;
+}
+
+CanvasAnnotationDocument MergeCanvasAnnotationDocuments(
+    const CanvasAnnotationDocument& baseline,
+    const CanvasAnnotationDocument& disk,
+    const CanvasAnnotationDocument& ours) {
+  std::unordered_map<std::string, const CanvasAnnotation*> base_map;
+  for (const auto& ann : baseline.annotations)
+    base_map[ann.id] = &ann;
+  std::unordered_map<std::string, const CanvasAnnotation*> disk_map;
+  for (const auto& ann : disk.annotations)
+    disk_map[ann.id] = &ann;
+  std::unordered_map<std::string, const CanvasAnnotation*> ours_map;
+  for (const auto& ann : ours.annotations)
+    ours_map[ann.id] = &ann;
+
+  CanvasAnnotationDocument merged;
+  std::unordered_set<std::string> emitted;
+
+  for (const auto& disk_ann : disk.annotations) {
+    emitted.insert(disk_ann.id);
+    const CanvasAnnotation* base =
+        base_map.count(disk_ann.id) ? base_map[disk_ann.id] : nullptr;
+    auto ours_it = ours_map.find(disk_ann.id);
+    if (ours_it == ours_map.end()) {
+      // Deleted locally: keep deletion unless concurrently edited on disk.
+      if (base != nullptr && disk_ann == *base)
+        continue;
+      merged.annotations.push_back(disk_ann);
+    } else {
+      merged.annotations.push_back(
+          MergeSingleAnnotation(base, disk_ann, *ours_it->second));
+    }
+  }
+
+  for (const auto& ours_ann : ours.annotations) {
+    if (emitted.count(ours_ann.id) != 0)
+      continue;
+    const CanvasAnnotation* base =
+        base_map.count(ours_ann.id) ? base_map[ours_ann.id] : nullptr;
+    // Deleted on disk: keep deletion unless concurrently edited locally.
+    if (base != nullptr && ours_ann == *base)
+      continue;
+    merged.annotations.push_back(ours_ann);
+  }
+
+  std::unordered_set<std::string> seen_legacy;
+  for (const auto& id : disk.imported_legacy_ids) {
+    if (seen_legacy.insert(id).second)
+      merged.imported_legacy_ids.push_back(id);
+  }
+  for (const auto& id : ours.imported_legacy_ids) {
+    if (seen_legacy.insert(id).second)
+      merged.imported_legacy_ids.push_back(id);
+  }
+#if defined(YAZE_WITH_JSON)
+  merged.extra = MergeExtraFields(baseline.extra, disk.extra, ours.extra);
+#endif
+  return merged;
+}
+
+absl::StatusOr<std::pair<CanvasAnnotationDocument, std::string>>
+LoadDocumentAndSha256(const fs::path& path) {
+  std::error_code ec;
+  if (!fs::exists(path, ec)) {
+    if (ec) {
+      return absl::UnavailableError(
+          absl::StrFormat("Cannot check %s: %s", path.string(), ec.message()));
+    }
+    return std::make_pair(CanvasAnnotationDocument{}, std::string());
+  }
+  std::ifstream stream(path, std::ios::binary);
+  if (!stream) {
+    return absl::UnavailableError(
+        absl::StrFormat("Cannot read %s", path.string()));
+  }
+  std::ostringstream buffer;
+  buffer << stream.rdbuf();
+  const std::string raw = buffer.str();
+  auto document = ParseCanvasAnnotationDocument(raw);
+  if (!document.ok()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s: %s", path.string(), document.status().message()));
+  }
+  return std::make_pair(std::move(*document), ComputeSourceArtifactSha256(raw));
+}
 
 }  // namespace
 
@@ -528,6 +741,9 @@ absl::StatusOr<CanvasAnnotationDocument> ParseCanvasAnnotationDocument(
       document.imported_legacy_ids.push_back(item.get<std::string>());
     }
   }
+  document.extra = ExtractExtraFields(
+      root,
+      {"format", "version", "units", "annotations", "imported_legacy_ids"});
   return document;
 #else
   (void)json_text;
@@ -535,10 +751,30 @@ absl::StatusOr<CanvasAnnotationDocument> ParseCanvasAnnotationDocument(
 #endif
 }
 
-std::string SerializeCanvasAnnotationDocument(
-    const CanvasAnnotationDocument& document) {
 #if defined(YAZE_WITH_JSON)
+absl::StatusOr<AnnotationShape> ParseAnnotationShapeJson(
+    const nlohmann::json& item) {
+  return ParseShape(item);
+}
+
+absl::StatusOr<AnnotationReply> ParseAnnotationReplyJson(
+    const nlohmann::json& item) {
+  return ParseReply(item);
+}
+
+absl::StatusOr<CanvasAnnotation> ParseCanvasAnnotationJson(
+    const nlohmann::json& item) {
+  return ParseAnnotation(item);
+}
+
+nlohmann::json CanvasAnnotationToJson(const CanvasAnnotation& annotation) {
+  return AnnotationToJson(annotation);
+}
+
+nlohmann::json CanvasAnnotationDocumentToJson(
+    const CanvasAnnotationDocument& document) {
   json root = json::object();
+  ApplyExtraFields(document.extra, &root);
   root["format"] = std::string(kCanvasAnnotationFormat);
   root["version"] = kCanvasAnnotationVersion;
   root["units"] = {
@@ -549,7 +785,18 @@ std::string SerializeCanvasAnnotationDocument(
   root["annotations"] = std::move(list);
   if (!document.imported_legacy_ids.empty())
     root["imported_legacy_ids"] = document.imported_legacy_ids;
-  return root.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
+  else
+    root.erase("imported_legacy_ids");
+  return root;
+}
+#endif
+
+std::string SerializeCanvasAnnotationDocument(
+    const CanvasAnnotationDocument& document) {
+#if defined(YAZE_WITH_JSON)
+  return CanvasAnnotationDocumentToJson(document).dump(
+             2, ' ', false, json::error_handler_t::replace) +
+         "\n";
 #else
   (void)document;
   return std::string();
@@ -651,34 +898,35 @@ std::string ComputeProjectRomSha1(const project::YazeProject& project) {
 
 absl::StatusOr<CanvasAnnotationDocument> LoadCanvasAnnotationFile(
     const fs::path& path) {
-  std::error_code ec;
-  if (!fs::exists(path, ec)) {
-    if (ec) {
-      return absl::UnavailableError(
-          absl::StrFormat("Cannot check %s: %s", path.string(), ec.message()));
-    }
-    return CanvasAnnotationDocument{};
-  }
-  std::ifstream stream(path, std::ios::binary);
-  if (!stream) {
-    return absl::UnavailableError(
-        absl::StrFormat("Cannot read %s", path.string()));
-  }
-  std::ostringstream buffer;
-  buffer << stream.rdbuf();
-  auto document = ParseCanvasAnnotationDocument(buffer.str());
-  if (!document.ok()) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("%s: %s", path.string(), document.status().message()));
-  }
-  return document;
+  auto loaded = LoadDocumentAndSha256(path);
+  if (!loaded.ok())
+    return loaded.status();
+  return std::move(loaded->first);
 }
 
 absl::Status SaveCanvasAnnotationFile(
     const fs::path& path, const CanvasAnnotationDocument& document) {
 #if defined(YAZE_WITH_JSON)
+  if (path.empty()) {
+    return absl::InvalidArgumentError("Annotations path is empty");
+  }
+  const fs::path abs_path = fs::absolute(path);
+  std::error_code ec;
+  if (!abs_path.parent_path().empty()) {
+    fs::create_directories(abs_path.parent_path(), ec);
+    if (ec) {
+      return absl::UnavailableError(
+          absl::StrFormat("Cannot create %s: %s",
+                          abs_path.parent_path().string(), ec.message()));
+    }
+  }
+  auto lock = AcquireSourceArtifactPublicationLock(
+      {abs_path}, {"canvas annotations", "annotations file"});
+  if (!lock.ok()) {
+    return lock.status();
+  }
   return project::WriteProjectFileAtomically(
-      path.string(), SerializeCanvasAnnotationDocument(document),
+      abs_path.string(), SerializeCanvasAnnotationDocument(document),
       /*replace_existing=*/true);
 #else
   (void)path;
@@ -1132,16 +1380,20 @@ void CanvasAnnotationStore::RememberFileState() {
 }
 
 absl::Status CanvasAnnotationStore::Load() {
-  auto document = LoadCanvasAnnotationFile(path_);
+  auto loaded = LoadDocumentAndSha256(path_);
   RememberFileState();
   ++revision_;
-  if (!document.ok()) {
-    load_status_ = document.status();
+  if (!loaded.ok()) {
+    load_status_ = loaded.status();
     document_ = {};
+    baseline_document_ = {};
+    disk_sha256_.clear();
     return load_status_;
   }
   load_status_ = absl::OkStatus();
-  document_ = std::move(*document);
+  document_ = std::move(loaded->first);
+  baseline_document_ = document_;
+  disk_sha256_ = std::move(loaded->second);
   return absl::OkStatus();
 }
 
@@ -1193,9 +1445,48 @@ absl::Status CanvasAnnotationStore::PrepareEdit() {
 }
 
 absl::Status CanvasAnnotationStore::Save() {
-  auto status = SaveCanvasAnnotationFile(path_, document_);
+#if defined(YAZE_WITH_JSON)
+  if (path_.empty()) {
+    return absl::FailedPreconditionError("Annotations path is empty");
+  }
+  const fs::path abs_path = fs::absolute(path_);
+  std::error_code ec;
+  if (!abs_path.parent_path().empty()) {
+    fs::create_directories(abs_path.parent_path(), ec);
+    if (ec) {
+      return absl::UnavailableError(
+          absl::StrFormat("Cannot create %s: %s",
+                          abs_path.parent_path().string(), ec.message()));
+    }
+  }
+  auto lock = AcquireSourceArtifactPublicationLock(
+      {abs_path}, {"canvas annotations", "annotations file"});
+  if (!lock.ok()) {
+    return lock.status();
+  }
+  auto on_disk = LoadDocumentAndSha256(abs_path);
+  if (!on_disk.ok()) {
+    return on_disk.status();
+  }
+  if (!on_disk->second.empty() && on_disk->second != disk_sha256_) {
+    document_ = MergeCanvasAnnotationDocuments(baseline_document_,
+                                               on_disk->first, document_);
+    ++revision_;
+  }
+  const std::string serialized = SerializeCanvasAnnotationDocument(document_);
+  auto write_status = project::WriteProjectFileAtomically(
+      abs_path.string(), serialized, /*replace_existing=*/true);
+  if (!write_status.ok()) {
+    return write_status;
+  }
+  baseline_document_ = document_;
+  disk_sha256_ = ComputeSourceArtifactSha256(serialized);
+  load_status_ = absl::OkStatus();
   RememberFileState();
-  return status;
+  return absl::OkStatus();
+#else
+  return absl::UnimplementedError("Canvas annotations need JSON support");
+#endif
 }
 
 absl::Status CanvasAnnotationStore::ApplyState(

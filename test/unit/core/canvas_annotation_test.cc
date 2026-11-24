@@ -130,7 +130,7 @@ TEST(CanvasAnnotationJsonTest, RejectsFilesItCannotTrust) {
   EXPECT_FALSE(parse(R"({"format":"other","version":1})").ok());
   EXPECT_FALSE(
       parse(R"({"format":"yaze-canvas-annotations","version":2})").ok());
-  EXPECT_FALSE(parse(head + R"({"id":"a","target":"room:0x128"}]})").ok());
+  EXPECT_FALSE(parse(head + R"({"id":"a","target":"room:0x200"}]})").ok());
   EXPECT_FALSE(parse(head + R"({"id":"a","target":"door:1"}]})").ok());
   EXPECT_FALSE(parse(head + R"({"id":"","target":"room:1"}]})").ok());
   EXPECT_FALSE(parse(head + R"({"id":"a","target":"room:1"},)" +
@@ -639,6 +639,116 @@ TEST_F(CanvasAnnotationFileTest, LegacyNotesImportIntoTheProjectFile) {
   // The legacy file is read, never changed.
   EXPECT_EQ(ReadFile(legacy),
             R"({"annotations":[{"room_id":37,"text":"old note"}]})");
+}
+
+using CanvasAnnotationTest = CanvasAnnotationFileTest;
+
+TEST_F(CanvasAnnotationTest, ExpandedRoomIdsAndExtraFieldsRoundTrip) {
+  const std::string raw = R"({
+    "format": "yaze-canvas-annotations",
+    "version": 1,
+    "board_sync_epoch": 7,
+    "annotations": [
+      {
+        "id": "ann-ext-1",
+        "target": "room:0x1FF",
+        "status": "open",
+        "priority": "bug",
+        "note": "Check room 0x1FF",
+        "created_at": "2026-11-23T12:00:00Z",
+        "rom_sha1": "abc123",
+        "board_pin": {"x": 10, "y": 20},
+        "shapes": [{"type": "marker", "points": [[12, 24]]}],
+        "replies": [
+          {
+            "author": "planner",
+            "created_at": "2026-11-23T12:05:00Z",
+            "text": "Investigating",
+            "source_agent": "board"
+          }
+        ]
+      },
+      {
+        "id": "ann-ext-2",
+        "target": "room:0x128",
+        "status": "open",
+        "priority": "note",
+        "note": "Check room 0x128",
+        "created_at": "2026-11-23T12:01:00Z",
+        "rom_sha1": "abc123",
+        "shapes": [],
+        "replies": []
+      }
+    ]
+  })";
+
+  auto doc = ParseCanvasAnnotationDocument(raw);
+  ASSERT_TRUE(doc.ok()) << doc.status().message();
+  ASSERT_EQ(doc->annotations.size(), 2u);
+  EXPECT_EQ(doc->annotations[0].target.id, 0x1FF);
+  EXPECT_EQ(doc->annotations[1].target.id, 0x128);
+  EXPECT_EQ(doc->extra["board_sync_epoch"], 7);
+  EXPECT_EQ(doc->annotations[0].extra["board_pin"]["x"], 10);
+  EXPECT_EQ(doc->annotations[0].replies[0].extra["source_agent"], "board");
+
+  ASSERT_TRUE(SaveCanvasAnnotationFile(path_, *doc).ok());
+  CanvasAnnotationStore store(path_);
+  ASSERT_TRUE(store.Load().ok());
+  auto moved = store.document().annotations[0];
+  TranslateAnnotation(&moved, 2.0, 2.0);
+  ASSERT_TRUE(store.Update(moved).ok());
+
+  auto reloaded = LoadCanvasAnnotationFile(path_);
+  ASSERT_TRUE(reloaded.ok());
+  EXPECT_EQ(reloaded->extra["board_sync_epoch"], 7);
+  ASSERT_EQ(reloaded->annotations.size(), 2u);
+  EXPECT_EQ(reloaded->annotations[0].extra["board_pin"]["x"], 10);
+  EXPECT_EQ(reloaded->annotations[0].replies[0].extra["source_agent"], "board");
+  EXPECT_EQ(reloaded->annotations[0].shapes[0].points[0],
+            (AnnotationPoint{14, 26}));
+}
+
+TEST_F(CanvasAnnotationTest, ConcurrentStoresMergePerIdAndRepliesOnSave) {
+  CanvasAnnotationStore seed(path_);
+  ASSERT_TRUE(seed.Load().ok());
+  auto base_id = seed.Add(RoomAnnotation(
+      0x130, Shape(AnnotationShapeType::kMarker, {{8, 8}}), "initial note"));
+  ASSERT_TRUE(base_id.ok());
+
+  CanvasAnnotationStore store_local(path_);
+  CanvasAnnotationStore store_remote(path_);
+  ASSERT_TRUE(store_local.Load().ok());
+  ASSERT_TRUE(store_remote.Load().ok());
+
+  // External process updates disk first (adds an annotation and a reply).
+  auto remote_id = store_remote.Add(RoomAnnotation(
+      0x140, Shape(AnnotationShapeType::kMarker, {{4, 4}}), "from board"));
+  ASSERT_TRUE(remote_id.ok());
+  ASSERT_TRUE(store_remote
+                  .Reply(*base_id,
+                         AnnotationReply{"board", "2026-11-23T12:10:00Z",
+                                         "board reply", ""},
+                         AnnotationStatus::kAddressed, AnnotationActor::kAgent)
+                  .ok());
+
+  // Local store adds its own distinct annotation & reply (Save() reloads and
+  // 3-way merges under lock without dropping remote changes).
+  auto local_id = store_local.Add(RoomAnnotation(
+      0x150, Shape(AnnotationShapeType::kMarker, {{2, 2}}), "from yaze"));
+  ASSERT_TRUE(local_id.ok());
+  ASSERT_TRUE(store_local
+                  .Reply(*base_id,
+                         AnnotationReply{"scawful", "2026-11-23T12:11:00Z",
+                                         "yaze reply", ""},
+                         std::nullopt, AnnotationActor::kEditorUser)
+                  .ok());
+
+  CanvasAnnotationStore verified(path_);
+  ASSERT_TRUE(verified.Load().ok());
+  EXPECT_NE(verified.Find(*base_id), nullptr);
+  EXPECT_NE(verified.Find(*remote_id), nullptr);
+  EXPECT_NE(verified.Find(*local_id), nullptr);
+  ASSERT_EQ(verified.Find(*base_id)->replies.size(), 2u);
 }
 
 }  // namespace

@@ -39,6 +39,9 @@ class DungeonProposalMarkup {
  public:
   void Open(const std::filesystem::path& proposal_path);
   bool Add(const ProposalMarkupEntry& draft);
+  // Checks `<proposal>.feedback.json` for on-disk changes and reloads entries
+  // without disturbing `generation_` (so an in-progress stroke is preserved).
+  bool ReloadIfChanged();
 
   [[nodiscard]] bool ready() const { return ready_; }
   [[nodiscard]] uint64_t generation() const { return generation_; }
@@ -49,6 +52,7 @@ class DungeonProposalMarkup {
 
  private:
   absl::Status AddInternal(const ProposalMarkupEntry& draft);
+  void RememberSidecarState();
 
   std::filesystem::path proposal_path_;
   std::filesystem::path sidecar_path_;
@@ -57,6 +61,10 @@ class DungeonProposalMarkup {
   std::vector<ProposalMarkupEntry> entries_;
   uint64_t generation_ = 0;
   bool ready_ = false;
+  bool sidecar_known_ = false;
+  bool sidecar_exists_ = false;
+  uintmax_t sidecar_size_ = 0;
+  std::filesystem::file_time_type sidecar_time_{};
 };
 
 }  // namespace yaze::editor

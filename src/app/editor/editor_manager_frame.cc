@@ -1,12 +1,16 @@
 #include "app/editor/editor_manager.h"
 
+#include <array>
 #include <chrono>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/agent/agent_ui_controller.h"
+#include "app/editor/annotation/annotation_store_registry.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/system/emulator_runtime_policy.h"
 #include "app/editor/system/shortcut_manager.h"
@@ -90,6 +94,8 @@ void EditorManager::UpdateEditorState() {
   status_ = absl::OkStatus();
   PollProjectWorkflowTasks();
   PollExternalRomChange();
+  PollProjectRegistryChange();
+  PollCanvasAnnotationsChange();
   PollProposalInbox();
   PollLocalUpdateChannel();
   RefreshWorkflowActionsIfChanged();
@@ -673,6 +679,102 @@ void EditorManager::UpdateSystemUIs() {
   // Layout presets
   if (ui_coordinator_) {
     ui_coordinator_->DrawLayoutPresets();
+  }
+}
+
+void EditorManager::PollProjectRegistryChangeForTest() {
+  PollProjectRegistryChange(/*ignore_interval=*/true);
+}
+
+void EditorManager::PollProjectRegistryChange(bool ignore_interval) {
+  const auto now = std::chrono::steady_clock::now();
+  if (!ignore_interval &&
+      last_registry_poll_time_ != std::chrono::steady_clock::time_point{} &&
+      now - last_registry_poll_time_ < std::chrono::seconds(2)) {
+    return;
+  }
+  last_registry_poll_time_ = now;
+
+  if (!current_project_.project_opened()) {
+    watched_registry_dir_.clear();
+    watched_registry_files_ = {};
+    return;
+  }
+
+  const auto planning_dir = current_project_.ResolvePlanningDirectory();
+  if (planning_dir.empty()) {
+    watched_registry_dir_.clear();
+    watched_registry_files_ = {};
+    return;
+  }
+
+  static constexpr std::array<std::string_view, 4> kRegistryFiles = {
+      "dungeons.json",
+      "oracle_resource_labels.json",
+      "oracle_room_labels.json",
+      "story_events.json",
+  };
+  std::array<WatchedRegistryFile, 4> current_files{};
+  for (size_t i = 0; i < kRegistryFiles.size(); ++i) {
+    const auto file_path = planning_dir / kRegistryFiles[i];
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(file_path, ec);
+    if (ec || !exists) {
+      continue;
+    }
+    current_files[i].exists = true;
+    current_files[i].size = std::filesystem::file_size(file_path, ec);
+    if (ec) {
+      current_files[i].size = 0;
+    }
+    current_files[i].mtime = std::filesystem::last_write_time(file_path, ec);
+    if (ec) {
+      current_files[i].mtime = {};
+    }
+  }
+
+  const std::string dir_str = planning_dir.string();
+  if (dir_str == watched_registry_dir_ &&
+      current_files == watched_registry_files_) {
+    return;
+  }
+
+  watched_registry_dir_ = dir_str;
+  watched_registry_files_ = current_files;
+
+  if (!current_project_.ReloadProjectRegistry()) {
+    return;
+  }
+
+  if (session_coordinator_) {
+    if (auto* session = session_coordinator_->GetActiveRomSession()) {
+      if (session->project_context.has_value() &&
+          IsCurrentProjectContextOwnedBySession(session->session_id())) {
+        session->project_context->hack_manifest =
+            current_project_.hack_manifest;
+        session->project_context->resource_labels =
+            current_project_.resource_labels;
+      }
+    }
+  }
+
+  in_registry_poll_ = true;
+  RefreshResourceLabelProvider();
+  in_registry_poll_ = false;
+}
+
+void EditorManager::PollCanvasAnnotationsChange() {
+  const auto now = std::chrono::steady_clock::now();
+  if (last_annotations_poll_time_ != std::chrono::steady_clock::time_point{} &&
+      now - last_annotations_poll_time_ < std::chrono::seconds(2)) {
+    return;
+  }
+  last_annotations_poll_time_ = now;
+  if (!current_project_.project_opened()) {
+    return;
+  }
+  if (auto* store = GetAnnotationStore(&current_project_)) {
+    (void)store->ReloadIfChanged();
   }
 }
 
