@@ -170,7 +170,7 @@ TEST_F(ProposalQueueTest,
   ASSERT_TRUE(rows.ok());
   ASSERT_EQ(rows->size(), 1);
   const auto item = rows->front();
-  EXPECT_EQ(item.candidate_rom_path, (root / "Private/test.sfc").string());
+  EXPECT_EQ(fs::path(item.candidate_rom_path), root / "Private" / "test.sfc");
   EXPECT_TRUE(VerifyProposalQueueEntry(item).ok());
   Write("Private/test.sfc", "second version");
   EXPECT_FALSE(VerifyProposalQueueEntry(item).ok());
