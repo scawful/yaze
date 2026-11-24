@@ -210,7 +210,7 @@ LiveProposalHooks OverworldEditor::MakeLiveProposalHooks(bool* switched) {
   };
   hooks.pin_annotation =
       [this](const LiveProposalAnnotationDraft& draft) -> absl::Status {
-    auto* project = project_context();
+    auto* project = TerrainProject();
     if (!project || !project->project_opened()) {
       return absl::OkStatus();
     }
