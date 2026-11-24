@@ -554,6 +554,10 @@ final class DesktopAPIClient: ObservableObject {
     return "/api/v1/board/\(trimmed)"
   }
 
+  func fetchRaw(path: String) async throws -> Data {
+    try await getRaw(path: path)
+  }
+
   func fetchBoardMedia(relativePath: String) async throws -> Data {
     try await getRaw(path: Self.boardProxyPath(for: relativePath))
   }
@@ -585,6 +589,52 @@ final class DesktopAPIClient: ObservableObject {
 
   func fetchReviewBoard(id: String) async throws -> ReviewBoardRecord {
     try await get(path: "/api/v1/board/api/reviews/\(urlSegment(id))")
+  }
+
+  func fetchAtlasIndex() async throws -> AtlasIndexResponse {
+    try await get(path: "/api/v1/board/atlas/index.json")
+  }
+
+  static func showcasePath(
+    query: String? = nil,
+    agent: String? = nil,
+    collection: String? = nil,
+    view: String = "sessions",
+    page: Int = 0
+  ) -> String {
+    var components = URLComponents()
+    components.path = "/api/v1/board/api/showcase"
+    var items: [URLQueryItem] = [
+      URLQueryItem(name: "view", value: view),
+      URLQueryItem(name: "page", value: String(max(0, page))),
+    ]
+    if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      items.append(URLQueryItem(name: "q", value: query.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+    if let agent, !agent.isEmpty {
+      items.append(URLQueryItem(name: "agent", value: agent))
+    }
+    if let collection, !collection.isEmpty {
+      items.append(URLQueryItem(name: "collection", value: collection))
+    }
+    components.queryItems = items
+    return components.string ?? "/api/v1/board/api/showcase"
+  }
+
+  func fetchShowcase(
+    query: String? = nil,
+    agent: String? = nil,
+    collection: String? = nil,
+    view: String = "sessions",
+    page: Int = 0
+  ) async throws -> ShowcaseResponse {
+    try await get(path: Self.showcasePath(
+      query: query,
+      agent: agent,
+      collection: collection,
+      view: view,
+      page: page
+    ))
   }
 
   @discardableResult

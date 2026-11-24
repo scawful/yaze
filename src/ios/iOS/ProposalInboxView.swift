@@ -17,19 +17,28 @@ struct ProposalInboxView: View {
 
   @ObservedObject var apiClient: DesktopAPIClient
   @Binding var waitingCount: Int
+  var routeKind: GatewayAutoConnector.RouteKind = .offline
   var isProbing: Bool = false
   var onReconnect: (() -> Void)? = nil
   var onScanQR: (() -> Void)? = nil
   var onOpenConnect: (() -> Void)? = nil
+  var onOpenAnnotate: ((CanvasTarget) -> Void)? = nil
 
   @State private var proposals: [ProposalSummary] = []
   @State private var boardEntriesById: [String: BoardProposalEntry] = [:]
   @State private var stateFilter: StateFilter = .waiting
   @State private var selectedKind: String = "all"
+  @State private var selectedAuthor: String = "all"
+  @State private var hideSameBaseCand = false
+  @State private var onlyWithPreviews = false
   @State private var searchText = ""
   @State private var isLoading = false
   @State private var errorMessage = ""
   @State private var showTriageDeck = false
+
+  private var uniqueAuthors: [String] {
+    Array(Set(proposals.map(\.author).filter { !$0.isEmpty })).sorted()
+  }
 
   private var filteredProposals: [ProposalSummary] {
     proposals.filter { item in
@@ -47,6 +56,16 @@ struct ProposalInboxView: View {
       guard matchesState else { return false }
 
       if selectedKind != "all" && item.kind != selectedKind {
+        return false
+      }
+      if selectedAuthor != "all" && item.author != selectedAuthor {
+        return false
+      }
+      let boardEntry = boardEntriesById[item.id]
+      if hideSameBaseCand && (boardEntry?.sameBaseCand == true) {
+        return false
+      }
+      if onlyWithPreviews && max(item.previewCount, boardEntry?.previews.count ?? 0) == 0 {
         return false
       }
 
@@ -81,8 +100,9 @@ struct ProposalInboxView: View {
       .navigationBarTitleDisplayMode(.inline)
       .searchable(text: $searchText, prompt: "Search title, target, or author")
       .toolbar {
-        if apiClient.isConnected && !filteredProposals.isEmpty {
-          ToolbarItem(placement: .topBarLeading) {
+        ToolbarItemGroup(placement: .topBarLeading) {
+          ConnectionRoutePill(route: routeKind, onTap: onOpenConnect)
+          if apiClient.isConnected && !filteredProposals.isEmpty {
             Button {
               showTriageDeck = true
             } label: {
@@ -158,7 +178,8 @@ struct ProposalInboxView: View {
               ProposalDetailView(
                 apiClient: apiClient,
                 initialSummary: proposal,
-                initialBoardEntry: boardEntriesById[proposal.id]
+                initialBoardEntry: boardEntriesById[proposal.id],
+                onOpenAnnotate: onOpenAnnotate
               ) { updated in
                 applyLocalUpdate(updated)
               }
@@ -239,6 +260,36 @@ struct ProposalInboxView: View {
           }
         }
       }
+
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 6) {
+          filterChip(title: "Hide BASE==CAND", isSelected: hideSameBaseCand) {
+            hideSameBaseCand.toggle()
+          }
+          filterChip(title: "Has Previews", isSelected: onlyWithPreviews) {
+            onlyWithPreviews.toggle()
+          }
+          if uniqueAuthors.count > 1 {
+            Menu {
+              Button("All Authors") { selectedAuthor = "all" }
+              ForEach(uniqueAuthors, id: \.self) { author in
+                Button(author) { selectedAuthor = author }
+              }
+            } label: {
+              HStack(spacing: 4) {
+                Image(systemName: "person")
+                Text(selectedAuthor == "all" ? "Author: All" : selectedAuthor)
+              }
+              .font(.caption.weight(selectedAuthor == "all" ? .regular : .semibold))
+              .padding(.horizontal, 10)
+              .padding(.vertical, 5)
+              .background(selectedAuthor == "all" ? Color.secondary.opacity(0.14) : Color.accentColor)
+              .foregroundStyle(selectedAuthor == "all" ? Color.primary : Color.white)
+              .clipShape(Capsule())
+            }
+          }
+        }
+      }
     }
   }
 
@@ -258,68 +309,81 @@ struct ProposalInboxView: View {
   private func proposalRow(_ item: ProposalSummary) -> some View {
     let boardEntry = boardEntriesById[item.id]
     let mergedPreviewCount = max(item.previewCount, boardEntry?.previews.count ?? 0)
-    return VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 6) {
-        if item.state.isWaiting {
-          Circle()
-            .fill(item.state == .queued ? Color.blue : Color.orange)
-            .frame(width: 8, height: 8)
-        }
-        Label(item.proposalKind.displayName, systemImage: item.proposalKind.systemImage)
-          .font(.caption2.weight(.semibold))
-          .foregroundStyle(.secondary)
-        if !item.target.isEmpty {
-          Text(item.target)
-            .font(.caption2.monospaced())
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1)
-            .background(Color.secondary.opacity(0.14))
-            .clipShape(Capsule())
-        }
-        Spacer()
-        stateBadge(item.state)
+    return HStack(alignment: .top, spacing: 10) {
+      if let thumb = boardEntry?.previews.first {
+        BoardRemoteImageView(
+          apiClient: apiClient,
+          relativePath: thumb.displayThumbPath,
+          caption: thumb.caption,
+          pixelArt: true,
+          enableLightbox: false
+        )
+        .frame(width: 60, height: 60)
       }
 
-      Text(item.displayTitle)
-        .font(.headline)
-        .lineLimit(2)
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 6) {
+          if item.state.isWaiting {
+            Circle()
+              .fill(item.state == .queued ? Color.blue : Color.orange)
+              .frame(width: 8, height: 8)
+          }
+          Label(item.proposalKind.displayName, systemImage: item.proposalKind.systemImage)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+          if !item.target.isEmpty {
+            Text(item.target)
+              .font(.caption2.monospaced())
+              .padding(.horizontal, 6)
+              .padding(.vertical, 1)
+              .background(Color.secondary.opacity(0.14))
+              .clipShape(Capsule())
+          }
+          Spacer()
+          stateBadge(item.state)
+        }
 
-      if !item.summary.isEmpty {
-        Text(item.summary)
-          .font(.caption)
-          .foregroundStyle(.secondary)
+        Text(item.displayTitle)
+          .font(.headline)
           .lineLimit(2)
-      }
 
-      if let boardEntry {
-        ProposalV2BadgesView(entry: boardEntry)
-      }
+        if !item.summary.isEmpty {
+          Text(item.summary)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+        }
 
-      HStack(spacing: 10) {
-        if !item.author.isEmpty {
-          Text(item.author)
-            .font(.caption2)
-            .foregroundStyle(.secondary)
+        if let boardEntry {
+          ProposalV2BadgesView(entry: boardEntry)
         }
-        if mergedPreviewCount > 0 {
-          Label("\(mergedPreviewCount)", systemImage: "photo")
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-        }
-        if item.commentCount > 0 {
-          Label("\(item.commentCount)", systemImage: "bubble.right")
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-        }
-        Spacer()
-        if item.verdict != .none {
-          Text(item.verdict.displayName)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(item.verdict == .approved ? .green : .orange)
-        } else if let dec = boardEntry?.verdict?.decision, !dec.isEmpty {
-          Text(dec.replacingOccurrences(of: "_", with: " ").capitalized)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(dec == "approve" || dec == "canon_approval" ? .green : .orange)
+
+        HStack(spacing: 10) {
+          if !item.author.isEmpty {
+            Text(item.author)
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+          if mergedPreviewCount > 0 {
+            Label("\(mergedPreviewCount)", systemImage: "photo")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+          if item.commentCount > 0 {
+            Label("\(item.commentCount)", systemImage: "bubble.right")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          if item.verdict != .none {
+            Text(item.verdict.displayName)
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(item.verdict == .approved ? .green : .orange)
+          } else if let dec = boardEntry?.verdict?.decision, !dec.isEmpty {
+            Text(dec.replacingOccurrences(of: "_", with: " ").capitalized)
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(dec == "approve" || dec == "canon_approval" ? .green : .orange)
+          }
         }
       }
     }
@@ -448,6 +512,15 @@ struct ProposalStateBadge: View {
 
 /// 30-second single-card triage deck matching PROPOSAL_UX_UPGRADE_SPEC Section 1.
 private struct ProposalTriageDeckSheet: View {
+  private struct DeckGalleryPresentation: Identifiable {
+    let id = UUID()
+    let initialIndex: Int
+  }
+
+  private struct DeckBoardSheetItem: Identifiable {
+    let id: String
+  }
+
   @Environment(\.dismiss) private var dismiss
   @ObservedObject var apiClient: DesktopAPIClient
   let proposals: [ProposalSummary]
@@ -461,6 +534,10 @@ private struct ProposalTriageDeckSheet: View {
   @State private var isSubmitting = false
   @State private var quickNote = ""
   @State private var selectedTags: Set<String> = []
+  @State private var draftShapes: [CanvasShape] = []
+  @State private var showMarkupSheet = false
+  @State private var galleryPresentation: DeckGalleryPresentation?
+  @State private var activeBoardSheet: DeckBoardSheetItem?
   @State private var errorText = ""
 
   private var currentSummary: ProposalSummary? {
@@ -477,6 +554,12 @@ private struct ProposalTriageDeckSheet: View {
   private var currentBoardEntry: BoardProposalEntry? {
     guard let summary = currentSummary else { return nil }
     return boardEntriesById[summary.id]
+  }
+
+  private var resolvedReviewBoardId: String {
+    let fromBoard = currentBoardEntry?.reviewBoardId ?? ""
+    if !fromBoard.isEmpty { return fromBoard }
+    return currentSummary?.reviewBoardId ?? ""
   }
 
   private func effectivePreviews(for summary: ProposalSummary) -> [ProposalPreviewRef] {
@@ -511,6 +594,7 @@ private struct ProposalTriageDeckSheet: View {
               .foregroundStyle(.orange)
               .padding(.horizontal)
           }
+          quickUtilityBar(summary)
           ProposalQuickTagsStrip(selectedTags: $selectedTags)
             .padding(.horizontal)
           TextField("Optional 1-line note…", text: $quickNote)
@@ -548,21 +632,137 @@ private struct ProposalTriageDeckSheet: View {
           .disabled(currentIndex + 1 >= proposals.count)
         }
       }
+      .sheet(item: $galleryPresentation) { presentation in
+        if let summary = currentSummary {
+          let payload = ProposalGalleryBuilder.build(
+            summary: summary,
+            previews: effectivePreviews(for: summary),
+            images: imagesByKey[summary.compositeID] ?? [:]
+          )
+          BoardGalleryLightboxSheet(
+            apiClient: apiClient,
+            items: payload.items,
+            initialIndex: presentation.initialIndex,
+            initialPixelMode: true,
+            preloadedImagesByPath: payload.preloaded
+          )
+        }
+      }
+      .sheet(isPresented: $showMarkupSheet) {
+        if let summary = currentSummary,
+           let markupRef = markupPreviewRef(for: summary),
+           let img = (imagesByKey[summary.compositeID] ?? [:])[markupRef.index] {
+          let target = CanvasTarget(parsing: summary.target)
+          let space = CanvasCoordinateSpace.forTarget(target, imagePixelSize: img.size)
+          NavigationStack {
+            PixelImageAnnotatorView(
+              image: img,
+              coordinateSpace: space,
+              existingAnnotations: [],
+              draftShapes: $draftShapes
+            )
+            .navigationTitle("Mark Up Preview")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+              ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { showMarkupSheet = false }
+              }
+            }
+          }
+        }
+      }
+      .sheet(item: $activeBoardSheet) { item in
+        NavigationStack {
+          ReviewBoardDetailView(apiClient: apiClient, boardId: item.id)
+            .toolbar {
+              ToolbarItem(placement: .cancellationAction) {
+                Button("Close") { activeBoardSheet = nil }
+              }
+            }
+        }
+      }
       .task(id: currentSummary?.compositeID ?? "") {
         await loadCurrentCard()
       }
     }
   }
 
+  private func markupPreviewRef(for summary: ProposalSummary) -> ProposalPreviewRef? {
+    let previews = effectivePreviews(for: summary)
+    if let pair = ProposalPreviewPairDetector.defaultComparisonIndices(in: previews) {
+      return previews.first(where: { $0.index == pair.after }) ?? previews.first
+    }
+    return previews.first
+  }
+
+  @ViewBuilder
+  private func quickUtilityBar(_ summary: ProposalSummary) -> some View {
+    let previews = effectivePreviews(for: summary)
+    let imgs = imagesByKey[summary.compositeID] ?? [:]
+    let hasMarkupImage = markupPreviewRef(for: summary).flatMap { imgs[$0.index] } != nil
+    let hasBoard = !resolvedReviewBoardId.isEmpty
+    if !previews.isEmpty || hasBoard || !draftShapes.isEmpty {
+      HStack(spacing: 8) {
+        if !previews.isEmpty {
+          Button {
+            galleryPresentation = DeckGalleryPresentation(initialIndex: 0)
+          } label: {
+            Label("Zoom (\(previews.count))", systemImage: "arrow.up.left.and.arrow.down.right")
+              .font(.caption2.weight(.semibold))
+          }
+          .buttonStyle(.bordered)
+        }
+        if hasMarkupImage {
+          Button {
+            showMarkupSheet = true
+          } label: {
+            Label(draftShapes.isEmpty ? "Mark Up" : "Marks (\(draftShapes.count))",
+                  systemImage: "pencil.tip.crop.circle")
+              .font(.caption2.weight(.semibold))
+          }
+          .buttonStyle(.bordered)
+          .tint(draftShapes.isEmpty ? .accentColor : .purple)
+        }
+        if hasBoard {
+          Button {
+            activeBoardSheet = DeckBoardSheetItem(id: resolvedReviewBoardId)
+          } label: {
+            Label("Board ↗", systemImage: "checklist.checked")
+              .font(.caption2.weight(.semibold))
+          }
+          .buttonStyle(.bordered)
+          .tint(.blue)
+        }
+        Spacer()
+      }
+      .padding(.horizontal)
+    }
+  }
+
   private func headerStrip(_ summary: ProposalSummary) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack {
-        Text("\(min(currentIndex + 1, proposals.count)) / \(proposals.count)")
+        Menu {
+          ForEach(Array(proposals.enumerated()), id: \.element.compositeID) { idx, item in
+            Button {
+              jumpToCard(idx)
+            } label: {
+              let prefix = idx == currentIndex ? "✓ " : ""
+              Text("\(prefix)\(idx + 1). \(item.displayTitle)")
+            }
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Text("\(min(currentIndex + 1, proposals.count)) / \(proposals.count)")
+            Image(systemName: "chevron.down")
+              .font(.caption2)
+          }
           .font(.caption.monospacedDigit().weight(.semibold))
           .padding(.horizontal, 8)
           .padding(.vertical, 3)
           .background(Color.accentColor.opacity(0.15))
           .clipShape(Capsule())
+        }
 
         if let viewer = summary.viewerKind, !viewer.isEmpty {
           Text(viewer)
@@ -613,6 +813,10 @@ private struct ProposalTriageDeckSheet: View {
       }
       .frame(maxHeight: 340)
       .padding(.horizontal)
+      .contentShape(Rectangle())
+      .onTapGesture {
+        galleryPresentation = DeckGalleryPresentation(initialIndex: 0)
+      }
     } else if isLoadingCard {
       RoundedRectangle(cornerRadius: 12)
         .fill(Color.secondary.opacity(0.1))
@@ -667,17 +871,21 @@ private struct ProposalTriageDeckSheet: View {
     .padding(.bottom, 4)
   }
 
+  private func jumpToCard(_ next: Int) {
+    guard proposals.indices.contains(next) else { return }
+    currentIndex = next
+    errorText = ""
+    draftShapes.removeAll()
+    selectedTags = Set(boardEntriesById[proposals[next].id]?.verdict?.tags ?? [])
+  }
+
   private func stepCard(_ delta: Int) {
-    let next = currentIndex + delta
-    if proposals.indices.contains(next) {
-      currentIndex = next
-      errorText = ""
-      selectedTags = Set(boardEntriesById[proposals[next].id]?.verdict?.tags ?? [])
-    }
+    jumpToCard(currentIndex + delta)
   }
 
   private func advanceOrDismiss() {
     quickNote = ""
+    draftShapes.removeAll()
     if currentIndex + 1 < proposals.count {
       currentIndex += 1
       selectedTags = Set(boardEntriesById[proposals[currentIndex].id]?.verdict?.tags ?? [])
@@ -755,7 +963,7 @@ private struct ProposalTriageDeckSheet: View {
       errorText = ""
     }
     do {
-      if apiClient.health?.boardProxy == true {
+      if apiClient.health?.boardProxy == true && draftShapes.isEmpty {
         let commentValue = note.isEmpty && tags.isEmpty ? fallbackComment : note
         _ = try await apiClient.submitBoardProposalVerdict(
           id: summary.id,
@@ -774,7 +982,7 @@ private struct ProposalTriageDeckSheet: View {
             author: "scawful",
             comment: note.isEmpty ? fallbackComment : note,
             revisionSha256: summary.revisionSha256,
-            shapes: []
+            shapes: draftShapes
           )
         )
       }

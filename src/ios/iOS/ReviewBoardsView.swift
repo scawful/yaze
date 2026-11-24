@@ -12,6 +12,7 @@ struct ReviewBoardsView: View {
 
   @ObservedObject var apiClient: DesktopAPIClient
   @Binding var waitingCount: Int
+  var routeKind: GatewayAutoConnector.RouteKind = .offline
   var isProbing: Bool = false
   var onReconnect: (() -> Void)? = nil
   var onScanQR: (() -> Void)? = nil
@@ -65,6 +66,9 @@ struct ReviewBoardsView: View {
       .navigationBarTitleDisplayMode(.inline)
       .searchable(text: $searchText, prompt: "Search title, group, or author")
       .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          ConnectionRoutePill(route: routeKind, onTap: onOpenConnect)
+        }
         ToolbarItem(placement: .topBarTrailing) {
           Button {
             Task { await loadBoards() }
@@ -130,7 +134,11 @@ struct ReviewBoardsView: View {
         Section {
           ForEach(filteredBoards) { board in
             NavigationLink {
-              ReviewBoardDetailView(apiClient: apiClient, board: board) { updated in
+              ReviewBoardDetailView(
+                apiClient: apiClient,
+                board: board,
+                queueBoards: boards.filter(\.waiting)
+              ) { updated in
                 applyUpdate(updated)
               }
             } label: {
@@ -148,53 +156,66 @@ struct ReviewBoardsView: View {
   }
 
   private func boardRow(_ board: ReviewBoardRecord) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 6) {
-        priorityBadge(board.priority)
-        if !board.group.isEmpty {
-          Text(board.group)
-            .font(.caption2.weight(.medium))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Color.secondary.opacity(0.14))
-            .clipShape(Capsule())
-        }
-        Spacer()
-        waitingStatusPill(board)
+    HStack(alignment: .top, spacing: 10) {
+      if let thumb = board.media.first {
+        BoardRemoteImageView(
+          apiClient: apiClient,
+          relativePath: thumb.url,
+          caption: thumb.caption,
+          pixelArt: true,
+          enableLightbox: false
+        )
+        .frame(width: 60, height: 60)
       }
 
-      Text(board.title)
-        .font(.headline)
-        .lineLimit(2)
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 6) {
+          priorityBadge(board.priority)
+          if !board.group.isEmpty {
+            Text(board.group)
+              .font(.caption2.weight(.medium))
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2)
+              .background(Color.secondary.opacity(0.14))
+              .clipShape(Capsule())
+          }
+          Spacer()
+          waitingStatusPill(board)
+        }
 
-      if !board.ask.isEmpty {
-        Text(board.ask)
-          .font(.caption)
-          .foregroundStyle(.secondary)
+        Text(board.title)
+          .font(.headline)
           .lineLimit(2)
-      }
 
-      HStack(spacing: 10) {
-        if !board.author.isEmpty {
-          Text(board.author)
-            .font(.caption2)
+        if !board.ask.isEmpty {
+          Text(board.ask)
+            .font(.caption)
             .foregroundStyle(.secondary)
+            .lineLimit(2)
         }
-        if !board.media.isEmpty {
-          Label("\(board.media.count)", systemImage: "photo")
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-        }
-        if !board.questions.isEmpty {
-          Label("\(board.questions.count) Q", systemImage: "list.bullet.clipboard")
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-        }
-        Spacer()
-        if !board.feedback.decision.isEmpty {
-          Text(board.feedback.decision == "looks_good" ? "Looks Good" : "Needs Changes")
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(board.feedback.decision == "looks_good" ? .green : .orange)
+
+        HStack(spacing: 10) {
+          if !board.author.isEmpty {
+            Text(board.author)
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+          if !board.media.isEmpty {
+            Label("\(board.media.count)", systemImage: "photo")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+          if !board.questions.isEmpty {
+            Label("\(board.questions.count) Q", systemImage: "list.bullet.clipboard")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          if !board.feedback.decision.isEmpty {
+            Text(board.feedback.decision == "looks_good" ? "Looks Good" : "Needs Changes")
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(board.feedback.decision == "looks_good" ? .green : .orange)
+          }
         }
       }
     }

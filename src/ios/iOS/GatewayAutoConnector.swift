@@ -46,8 +46,10 @@ final class GatewayAutoConnector: ObservableObject {
 
   private var pathMonitor: NWPathMonitor?
   private var lastPathStatus: NWPath.Status = .requiresConnection
+  private var lastInterfaceTypes: Set<NWInterface.InterfaceType> = []
   private var debounceTask: Task<Void, Never>?
   private var probeTask: Task<Void, Never>?
+  private var verifyTask: Task<Void, Never>?
   private var pathIsSatisfied = true
 
   private static let builtinFallbacks: [DiscoveredHost] = [
@@ -145,8 +147,11 @@ final class GatewayAutoConnector: ObservableObject {
       Task { @MainActor [weak self] in
         guard let self else { return }
         let satisfied = (path.status == .satisfied)
+        let interfaces = Set(path.availableInterfaces.map(\.type))
         let changedStatus = (path.status != self.lastPathStatus)
+        let changedInterfaces = (interfaces != self.lastInterfaceTypes)
         self.lastPathStatus = path.status
+        self.lastInterfaceTypes = interfaces
         self.pathIsSatisfied = satisfied
         if !satisfied {
           if !apiClient.isConnected {
@@ -155,12 +160,18 @@ final class GatewayAutoConnector: ObservableObject {
           }
           return
         }
-        if changedStatus || !apiClient.isConnected {
+        if !apiClient.isConnected || changedStatus {
           self.scheduleReconnect(
             settingsStore: settingsStore,
             discovery: discovery,
             apiClient: apiClient,
             delaySeconds: 0.45
+          )
+        } else if changedInterfaces {
+          self.verifyOrFailover(
+            settingsStore: settingsStore,
+            discovery: discovery,
+            apiClient: apiClient
           )
         }
       }
@@ -175,6 +186,58 @@ final class GatewayAutoConnector: ObservableObject {
     debounceTask = nil
     probeTask?.cancel()
     probeTask = nil
+    verifyTask?.cancel()
+    verifyTask = nil
+  }
+
+  /// Checks that an active connection still responds on foregrounding or interface
+  /// transitions, failing over to LAN/Bonjour/Tailscale automatically when stale.
+  func verifyOrFailover(
+    settingsStore: YazeSettingsStore,
+    discovery: DesktopDiscoveryService,
+    apiClient: DesktopAPIClient
+  ) {
+    guard apiClient.isConnected, let current = apiClient.connectedHost else {
+      connectBestAvailable(
+        settingsStore: settingsStore,
+        discovery: discovery,
+        apiClient: apiClient,
+        force: false
+      )
+      return
+    }
+    verifyTask?.cancel()
+    verifyTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      let healthy = await apiClient.probeHealth(for: current, timeout: 1.8)
+      guard !Task.isCancelled else { return }
+      if let healthy {
+        self.activeRoute = Self.routeKind(for: current, connected: true, probing: false)
+        // If connected over Tailscale while Wi-Fi is available, silently prefer LAN/Bonjour.
+        if current.isTailscaleHost && self.lastInterfaceTypes.contains(.wifi) {
+          let lanCandidates = Self.prioritizedCandidates(
+            settings: settingsStore.settings,
+            discoveredHosts: discovery.discoveredHosts
+          ).filter { $0.routeKind != .tailscale }
+          if !lanCandidates.isEmpty,
+             let lanWinner = await Self.raceCandidates(lanCandidates, apiClient: apiClient),
+             !Task.isCancelled {
+            apiClient.adoptConnectedHost(lanWinner.candidate.host, health: lanWinner.health)
+            self.activeRoute = lanWinner.candidate.routeKind
+            self.lastProbeSummary = "\(lanWinner.candidate.routeKind.rawValue) (\(lanWinner.candidate.host.host):\(lanWinner.candidate.host.port))"
+            return
+          }
+        }
+        apiClient.adoptConnectedHost(current, health: healthy)
+      } else {
+        self.connectBestAvailable(
+          settingsStore: settingsStore,
+          discovery: discovery,
+          apiClient: apiClient,
+          force: true
+        )
+      }
+    }
   }
 
   func scheduleReconnect(

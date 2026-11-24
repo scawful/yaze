@@ -266,6 +266,28 @@ private final class MockWireProtocol: URLProtocol {
         }
       ]
       """
+    case ("GET", "/api/v1/board/atlas/index.json"):
+      payload = """
+      {
+        "built": "2026-11-24T05:00:00Z",
+        "rom_sha1": "2b14c1a25c876f21bd242642f84bd03455bd621e",
+        "worlds": [{"id": "kalyxo", "label": "Kalyxo", "first": "00"}],
+        "areas": [{"id": "00", "world": "kalyxo", "size": "large", "col": 0, "row": 0, "w": 2, "h": 2, "img": "ow/00.png", "sprites": 20, "entrances": 4, "holes": 1}],
+        "rooms": [{"id": "00C", "label": "Grotto Entry", "dungeon": "D1", "img": "rooms/00C.png", "img_rom": "rooms/00C.rom.png", "gfx": "sheet 1", "err": ""}]
+      }
+      """
+    case ("GET", "/api/v1/board/api/showcase"):
+      payload = """
+      {
+        "entries": [
+          {"id": "img1", "caption": "Boss test", "context": "d4", "collection": "Zora", "agent": "Antigravity", "credit": "Antigravity", "source": "handoffs", "image_count": 4, "stamp": 123456}
+        ],
+        "total": 1,
+        "image_total": 4,
+        "agents": ["Antigravity"],
+        "page": 0
+      }
+      """
     default:
       status = 404
       payload = "{\"error\":\"not found\"}"
@@ -514,6 +536,18 @@ struct ProposalAnnotationHarness {
     let boardUpdates = try await api.fetchBoardUpdates()
     precondition(boardUpdates.count == 1 && boardUpdates[0].media.count == 1)
     precondition(boardUpdates[0].mediaTotal == 3 && boardUpdates[0].reviewBoard?.id == "lens-wave2")
+
+    // 9. World Atlas + Showcase Gallery models & URL building
+    precondition(DesktopAPIClient.showcasePath(query: "zora", agent: "Antigravity", view: "images", page: 2)
+      .contains("view=images"))
+    let atlasIndex = try await api.fetchAtlasIndex()
+    precondition(atlasIndex.worlds.first?.id == "kalyxo")
+    precondition(atlasIndex.areas.first?.mapId == 0 && atlasIndex.areas.first?.imageRelativePath == "/atlas/ow/00.png")
+    precondition(atlasIndex.rooms.first?.roomId == 0x00C && atlasIndex.rooms.first?.romImageRelativePath == "/atlas/rooms/00C.rom.png")
+
+    let showcase = try await api.fetchShowcase(view: "sessions")
+    precondition(showcase.total == 1 && showcase.entries.first?.thumbPath == "/showcase/thumb/img1")
+    precondition(showcase.entries.first?.fullPath == "/showcase/image/img1")
 
     print("PASS: Wire Contract v1 JSON round-trips, RDP simplification, game-unit clamping, Board models")
   }

@@ -4,43 +4,53 @@ import SwiftUI
 /// Open Calls (`needs-you`), Updates feed, Pins, and Agents/Locks status.
 struct ProgressionDashboardView: View {
   private let externalClient: DesktopAPIClient?
+  var routeKind: GatewayAutoConnector.RouteKind = .offline
   var isProbing: Bool = false
   var onReconnect: (() -> Void)? = nil
   var onScanQR: (() -> Void)? = nil
   var onOpenConnect: (() -> Void)? = nil
+  var onOpenAnnotate: ((CanvasTarget) -> Void)? = nil
   @StateObject private var fallbackClient = DesktopAPIClient()
 
   init(
     apiClient: DesktopAPIClient? = nil,
+    routeKind: GatewayAutoConnector.RouteKind = .offline,
     isProbing: Bool = false,
     onReconnect: (() -> Void)? = nil,
     onScanQR: (() -> Void)? = nil,
-    onOpenConnect: (() -> Void)? = nil
+    onOpenConnect: (() -> Void)? = nil,
+    onOpenAnnotate: ((CanvasTarget) -> Void)? = nil
   ) {
     self.externalClient = apiClient
+    self.routeKind = routeKind
     self.isProbing = isProbing
     self.onReconnect = onReconnect
     self.onScanQR = onScanQR
     self.onOpenConnect = onOpenConnect
+    self.onOpenAnnotate = onOpenAnnotate
   }
 
   var body: some View {
     ProgressionDashboardContent(
       apiClient: externalClient ?? fallbackClient,
+      routeKind: routeKind,
       isProbing: isProbing,
       onReconnect: onReconnect,
       onScanQR: onScanQR,
-      onOpenConnect: onOpenConnect
+      onOpenConnect: onOpenConnect,
+      onOpenAnnotate: onOpenAnnotate
     )
   }
 }
 
 private struct ProgressionDashboardContent: View {
   @ObservedObject var apiClient: DesktopAPIClient
+  let routeKind: GatewayAutoConnector.RouteKind
   let isProbing: Bool
   let onReconnect: (() -> Void)?
   let onScanQR: (() -> Void)?
   let onOpenConnect: (() -> Void)?
+  let onOpenAnnotate: ((CanvasTarget) -> Void)?
 
   @State private var atlas: BoardAtlasResponse?
   @State private var updates: [BoardUpdate] = []
@@ -103,6 +113,9 @@ private struct ProgressionDashboardContent: View {
     .navigationTitle("Oracle Board")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
+      ToolbarItem(placement: .topBarLeading) {
+        ConnectionRoutePill(route: routeKind, onTap: onOpenConnect)
+      }
       ToolbarItem(placement: .topBarTrailing) {
         Button {
           showNewUpdateSheet = true
@@ -177,6 +190,7 @@ private struct ProgressionDashboardContent: View {
         }
       }
 
+      exploreSection
       agentsAndLocksSection
       openCallsSection
       focusBeatsSection
@@ -185,6 +199,44 @@ private struct ProgressionDashboardContent: View {
     }
     .refreshable {
       await refreshAll()
+    }
+  }
+
+  private var exploreSection: some View {
+    Section("Explore") {
+      NavigationLink {
+        WorldAtlasBrowserView(apiClient: apiClient, onOpenAnnotate: onOpenAnnotate)
+      } label: {
+        Label {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("World Atlas")
+              .font(.subheadline.weight(.semibold))
+            Text("Overworld areas, 320 dungeon rooms & pins")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        } icon: {
+          Image(systemName: "map.fill")
+            .foregroundStyle(.blue)
+        }
+      }
+
+      NavigationLink {
+        ShowcaseBrowserView(apiClient: apiClient)
+      } label: {
+        Label {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Showcase Gallery")
+              .font(.subheadline.weight(.semibold))
+            Text("Browse & zoom agent verification screenshots")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        } icon: {
+          Image(systemName: "photo.stack.fill")
+            .foregroundStyle(.purple)
+        }
+      }
     }
   }
 
@@ -475,15 +527,24 @@ private struct ProgressionDashboardContent: View {
   @ViewBuilder
   private func updateExtrasStrip(_ item: BoardUpdate) -> some View {
     if !item.media.isEmpty {
+      let galleryItems = item.media.prefix(6).map { media in
+        BoardGalleryItem(
+          id: media.id,
+          relativePath: media.displayFullPath,
+          caption: media.caption
+        )
+      }
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 8) {
-          ForEach(item.media.prefix(6)) { media in
+          ForEach(Array(item.media.prefix(6).enumerated()), id: \.element.id) { idx, media in
             BoardRemoteImageView(
               apiClient: apiClient,
               relativePath: media.displayThumbPath,
               caption: media.caption,
               pixelArt: true,
-              enableLightbox: true
+              enableLightbox: true,
+              galleryItems: galleryItems,
+              galleryIndex: idx
             )
             .frame(width: 78, height: 60)
           }

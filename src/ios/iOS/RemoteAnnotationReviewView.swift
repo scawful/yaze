@@ -23,6 +23,7 @@ struct RemoteAnnotationReviewView: View {
   }
 
   @ObservedObject var apiClient: DesktopAPIClient
+  var requestedTarget: Binding<CanvasTarget?>? = nil
   var isEmbeddedInNavigationStack: Bool = false
   var isProbing: Bool = false
   var onReconnect: (() -> Void)? = nil
@@ -115,10 +116,30 @@ struct RemoteAnnotationReviewView: View {
       )
     }
     .task(id: "\(apiClient.isConnected)-\(statusFilter.rawValue)") {
+      applyRequestedTargetIfNeeded()
       if apiClient.isConnected {
         await refresh()
       }
     }
+    .onAppear {
+      applyRequestedTargetIfNeeded()
+    }
+    .onChange(of: requestedTarget?.wrappedValue) { _, _ in
+      applyRequestedTargetIfNeeded()
+    }
+  }
+
+  private func applyRequestedTargetIfNeeded() {
+    guard let target = requestedTarget?.wrappedValue else { return }
+    if !customTargets.contains(target) {
+      customTargets.append(target)
+    }
+    selectedTarget = target
+    draftShapes.removeAll()
+    if apiClient.isConnected {
+      loadTargetImage(target)
+    }
+    requestedTarget?.wrappedValue = nil
   }
 
   // MARK: - Sidebar

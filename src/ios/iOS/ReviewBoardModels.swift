@@ -1071,3 +1071,263 @@ struct BoardProposalPlaytestResponse: Codable, Equatable {
     rom = (try? c.decodeIfPresent(String.self, forKey: .rom)) ?? ""
   }
 }
+
+// MARK: - World Atlas (/atlas/index.json)
+
+struct AtlasWorld: Identifiable, Codable, Hashable {
+  let id: String
+  let label: String
+  let first: String
+
+  init(id: String, label: String = "", first: String = "") {
+    self.id = id
+    self.label = label.isEmpty ? id : label
+    self.first = first
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? id
+    first = (try? c.decodeIfPresent(String.self, forKey: .first)) ?? ""
+  }
+}
+
+struct AtlasArea: Identifiable, Codable, Hashable {
+  let id: String
+  let world: String
+  let size: String
+  let col: Int
+  let row: Int
+  let w: Int
+  let h: Int
+  let img: String
+  let sprites: Int
+  let entrances: Int
+  let holes: Int
+
+  var mapId: Int? { Int(id, radix: 16) }
+  var imageRelativePath: String { img.isEmpty ? "" : "/atlas/\(img)" }
+  var displayId: String { "$\(id.uppercased())" }
+
+  init(
+    id: String,
+    world: String = "",
+    size: String = "",
+    col: Int = 0,
+    row: Int = 0,
+    w: Int = 1,
+    h: Int = 1,
+    img: String = "",
+    sprites: Int = 0,
+    entrances: Int = 0,
+    holes: Int = 0
+  ) {
+    self.id = id
+    self.world = world
+    self.size = size
+    self.col = col
+    self.row = row
+    self.w = w
+    self.h = h
+    self.img = img
+    self.sprites = sprites
+    self.entrances = entrances
+    self.holes = holes
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    world = (try? c.decodeIfPresent(String.self, forKey: .world)) ?? ""
+    size = (try? c.decodeIfPresent(String.self, forKey: .size)) ?? ""
+    col = (try? c.decodeIfPresent(Int.self, forKey: .col)) ?? 0
+    row = (try? c.decodeIfPresent(Int.self, forKey: .row)) ?? 0
+    w = (try? c.decodeIfPresent(Int.self, forKey: .w)) ?? 1
+    h = (try? c.decodeIfPresent(Int.self, forKey: .h)) ?? 1
+    img = (try? c.decodeIfPresent(String.self, forKey: .img)) ?? ""
+    sprites = (try? c.decodeIfPresent(Int.self, forKey: .sprites)) ?? 0
+    entrances = (try? c.decodeIfPresent(Int.self, forKey: .entrances)) ?? 0
+    holes = (try? c.decodeIfPresent(Int.self, forKey: .holes)) ?? 0
+  }
+}
+
+struct AtlasRoom: Identifiable, Codable, Hashable {
+  let id: String
+  let label: String
+  let dungeon: String
+  let img: String
+  let imgRom: String
+  let gfx: String
+  let err: String
+
+  var roomId: Int? { Int(id, radix: 16) }
+  var imageRelativePath: String { img.isEmpty ? "" : "/atlas/\(img)" }
+  var romImageRelativePath: String { imgRom.isEmpty ? "" : "/atlas/\(imgRom)" }
+  var displayId: String { "$\(id.uppercased())" }
+
+  enum CodingKeys: String, CodingKey {
+    case id, label, dungeon, img, gfx, err
+    case imgRom = "img_rom"
+  }
+
+  init(
+    id: String,
+    label: String = "",
+    dungeon: String = "",
+    img: String = "",
+    imgRom: String = "",
+    gfx: String = "",
+    err: String = ""
+  ) {
+    self.id = id
+    self.label = label.isEmpty ? "Room $\(id.uppercased())" : label
+    self.dungeon = dungeon
+    self.img = img
+    self.imgRom = imgRom
+    self.gfx = gfx
+    self.err = err
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    let rawLabel = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
+    label = rawLabel.isEmpty ? "Room $\(id.uppercased())" : rawLabel
+    dungeon = (try? c.decodeIfPresent(String.self, forKey: .dungeon)) ?? ""
+    img = (try? c.decodeIfPresent(String.self, forKey: .img)) ?? ""
+    imgRom = (try? c.decodeIfPresent(String.self, forKey: .imgRom)) ?? ""
+    gfx = (try? c.decodeIfPresent(String.self, forKey: .gfx)) ?? ""
+    err = (try? c.decodeIfPresent(String.self, forKey: .err)) ?? ""
+  }
+}
+
+struct AtlasIndexResponse: Codable, Equatable {
+  let built: String
+  let romSha1: String
+  let worlds: [AtlasWorld]
+  let areas: [AtlasArea]
+  let rooms: [AtlasRoom]
+
+  enum CodingKeys: String, CodingKey {
+    case built, worlds, areas, rooms
+    case romSha1 = "rom_sha1"
+  }
+
+  init(
+    built: String = "",
+    romSha1: String = "",
+    worlds: [AtlasWorld] = [],
+    areas: [AtlasArea] = [],
+    rooms: [AtlasRoom] = []
+  ) {
+    self.built = built
+    self.romSha1 = romSha1
+    self.worlds = worlds
+    self.areas = areas
+    self.rooms = rooms
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    built = (try? c.decodeIfPresent(String.self, forKey: .built)) ?? ""
+    romSha1 = (try? c.decodeIfPresent(String.self, forKey: .romSha1)) ?? ""
+    worlds = (try? c.decodeIfPresent([AtlasWorld].self, forKey: .worlds)) ?? []
+    areas = (try? c.decodeIfPresent([AtlasArea].self, forKey: .areas)) ?? []
+    rooms = (try? c.decodeIfPresent([AtlasRoom].self, forKey: .rooms)) ?? []
+  }
+}
+
+// MARK: - Showcase Gallery (/api/showcase)
+
+struct ShowcaseEntry: Identifiable, Codable, Hashable {
+  let id: String
+  let caption: String
+  let context: String
+  let collection: String
+  let agent: String
+  let credit: String
+  let source: String
+  let imageCount: Int
+  let stamp: Int64
+
+  var thumbPath: String { "/showcase/thumb/\(id)" }
+  var fullPath: String { "/showcase/image/\(id)" }
+  var displayTitle: String { caption.isEmpty ? id : caption }
+
+  enum CodingKeys: String, CodingKey {
+    case id, caption, context, collection, agent, credit, source, stamp
+    case imageCount = "image_count"
+  }
+
+  init(
+    id: String,
+    caption: String = "",
+    context: String = "",
+    collection: String = "",
+    agent: String = "",
+    credit: String = "",
+    source: String = "",
+    imageCount: Int = 1,
+    stamp: Int64 = 0
+  ) {
+    self.id = id
+    self.caption = caption
+    self.context = context
+    self.collection = collection
+    self.agent = agent
+    self.credit = credit
+    self.source = source
+    self.imageCount = imageCount
+    self.stamp = stamp
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    caption = (try? c.decodeIfPresent(String.self, forKey: .caption)) ?? ""
+    context = (try? c.decodeIfPresent(String.self, forKey: .context)) ?? ""
+    collection = (try? c.decodeIfPresent(String.self, forKey: .collection)) ?? ""
+    agent = (try? c.decodeIfPresent(String.self, forKey: .agent)) ?? ""
+    credit = (try? c.decodeIfPresent(String.self, forKey: .credit)) ?? ""
+    source = (try? c.decodeIfPresent(String.self, forKey: .source)) ?? ""
+    imageCount = (try? c.decodeIfPresent(Int.self, forKey: .imageCount)) ?? 1
+    stamp = (try? c.decodeIfPresent(Int64.self, forKey: .stamp)) ?? 0
+  }
+}
+
+struct ShowcaseResponse: Codable, Equatable {
+  let entries: [ShowcaseEntry]
+  let total: Int
+  let imageTotal: Int
+  let agents: [String]
+  let page: Int
+
+  enum CodingKeys: String, CodingKey {
+    case entries, total, agents, page
+    case imageTotal = "image_total"
+  }
+
+  init(
+    entries: [ShowcaseEntry] = [],
+    total: Int = 0,
+    imageTotal: Int = 0,
+    agents: [String] = [],
+    page: Int = 0
+  ) {
+    self.entries = entries
+    self.total = total
+    self.imageTotal = imageTotal
+    self.agents = agents
+    self.page = page
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    entries = (try? c.decodeIfPresent([ShowcaseEntry].self, forKey: .entries)) ?? []
+    total = (try? c.decodeIfPresent(Int.self, forKey: .total)) ?? entries.count
+    imageTotal = (try? c.decodeIfPresent(Int.self, forKey: .imageTotal)) ?? entries.count
+    agents = (try? c.decodeIfPresent([String].self, forKey: .agents)) ?? []
+    page = (try? c.decodeIfPresent(Int.self, forKey: .page)) ?? 0
+  }
+}

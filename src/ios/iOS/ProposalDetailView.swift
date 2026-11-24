@@ -9,9 +9,15 @@ struct ProposalDetailView: View {
     var id: String { rawValue }
   }
 
+  private struct GalleryPresentation: Identifiable {
+    let id = UUID()
+    let initialIndex: Int
+  }
+
   @ObservedObject var apiClient: DesktopAPIClient
   let initialSummary: ProposalSummary
   var initialBoardEntry: BoardProposalEntry? = nil
+  var onOpenAnnotate: ((CanvasTarget) -> Void)? = nil
   var onUpdated: ((ProposalSummary) -> Void)?
 
   @State private var detail: ProposalDetail?
@@ -38,6 +44,7 @@ struct ProposalDetailView: View {
   @State private var showMarkupSheet = false
   @State private var draftShapes: [CanvasShape] = []
   @State private var markupPreviewIndex: Int = 0
+  @State private var galleryPresentation: GalleryPresentation?
 
   private var summary: ProposalSummary {
     detail?.asSummary ?? initialSummary
@@ -117,6 +124,20 @@ struct ProposalDetailView: View {
     .sheet(isPresented: $showMarkupSheet) {
       markupSheet
     }
+    .sheet(item: $galleryPresentation) { presentation in
+      let payload = ProposalGalleryBuilder.build(
+        summary: summary,
+        previews: effectivePreviews,
+        images: previewImages
+      )
+      BoardGalleryLightboxSheet(
+        apiClient: apiClient,
+        items: payload.items,
+        initialIndex: presentation.initialIndex,
+        initialPixelMode: true,
+        preloadedImagesByPath: payload.preloaded
+      )
+    }
     .task {
       await loadDetail()
     }
@@ -193,33 +214,53 @@ struct ProposalDetailView: View {
         ProposalV2BadgesView(entry: entry, showBoardTag: false)
       }
 
-      if !resolvedReviewBoardId.isEmpty || !(activeBoardEntry?.playtest?.rom.isEmpty ?? true) {
-        HStack(spacing: 8) {
-          if !resolvedReviewBoardId.isEmpty {
-            NavigationLink {
-              ReviewBoardDetailView(apiClient: apiClient, boardId: resolvedReviewBoardId)
-            } label: {
-              Label("Open Review Board", systemImage: "checklist.checked")
-                .font(.caption.weight(.semibold))
-            }
-            .buttonStyle(.bordered)
-          }
+      if let verdict = activeBoardEntry?.verdict, !verdict.decision.isEmpty {
+        boardVerdictCard(verdict)
+      }
 
-          if let romPath = activeBoardEntry?.playtest?.rom, !romPath.isEmpty {
-            Button {
-              Task { await launchPlaytest() }
-            } label: {
-              if isLaunchingPlaytest {
-                ProgressView()
-                  .controlSize(.small)
-              } else {
-                Label("Playtest on Mac", systemImage: "play.fill")
+      let annotateTarget = CanvasTarget(parsing: summary.target)
+      if !resolvedReviewBoardId.isEmpty
+        || !(activeBoardEntry?.playtest?.rom.isEmpty ?? true)
+        || (annotateTarget != nil && onOpenAnnotate != nil) {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 8) {
+            if !resolvedReviewBoardId.isEmpty {
+              NavigationLink {
+                ReviewBoardDetailView(apiClient: apiClient, boardId: resolvedReviewBoardId)
+              } label: {
+                Label("Review Board", systemImage: "checklist.checked")
                   .font(.caption.weight(.semibold))
               }
+              .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
-            .tint(.purple)
-            .disabled(isLaunchingPlaytest || !apiClient.isConnected)
+
+            if let annotateTarget, let onOpenAnnotate {
+              Button {
+                onOpenAnnotate(annotateTarget)
+              } label: {
+                Label("Annotate", systemImage: "pencil.and.outline")
+                  .font(.caption.weight(.semibold))
+              }
+              .buttonStyle(.bordered)
+              .tint(.blue)
+            }
+
+            if let romPath = activeBoardEntry?.playtest?.rom, !romPath.isEmpty {
+              Button {
+                Task { await launchPlaytest() }
+              } label: {
+                if isLaunchingPlaytest {
+                  ProgressView()
+                    .controlSize(.small)
+                } else {
+                  Label("Playtest", systemImage: "play.fill")
+                    .font(.caption.weight(.semibold))
+                }
+              }
+              .buttonStyle(.bordered)
+              .tint(.purple)
+              .disabled(isLaunchingPlaytest || !apiClient.isConnected)
+            }
           }
         }
         .padding(.top, 2)
@@ -294,7 +335,7 @@ struct ProposalDetailView: View {
         }
       } else {
         TabView(selection: $selectedPreviewIndex) {
-          ForEach(effectivePreviews) { ref in
+          ForEach(Array(effectivePreviews.enumerated()), id: \.element.id) { offset, ref in
             VStack(spacing: 8) {
               ZStack {
                 RoundedRectangle(cornerRadius: 12)
@@ -303,6 +344,10 @@ struct ProposalDetailView: View {
                 if let image = previewImages[ref.index] {
                   NearestNeighborImageView(image: image)
                     .padding(6)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                      galleryPresentation = GalleryPresentation(initialIndex: offset)
+                    }
                 } else if let err = previewErrors[ref.index] {
                   VStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle")
@@ -329,6 +374,15 @@ struct ProposalDetailView: View {
                     .foregroundStyle(.secondary)
                 }
                 if previewImages[ref.index] != nil {
+                  Button {
+                    galleryPresentation = GalleryPresentation(initialIndex: offset)
+                  } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                      .font(.caption)
+                  }
+                  .buttonStyle(.bordered)
+                  .accessibilityLabel("Zoom preview")
+
                   Button {
                     markupPreviewIndex = ref.index
                     showMarkupSheet = true
@@ -909,6 +963,84 @@ struct ProposalDetailView: View {
       .background(color.opacity(0.15))
       .foregroundStyle(color)
       .clipShape(Capsule())
+  }
+
+  private func boardVerdictCard(_ verdict: BoardProposalVerdictRecord) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 6) {
+        Text("Board Verdict:")
+          .font(.caption2.weight(.semibold))
+          .foregroundStyle(.secondary)
+        let color: Color = (verdict.decision == "approve" || verdict.decision == "canon_approval" || verdict.decision == "landed_receipt")
+          ? .green : (verdict.decision == "needs_changes" ? .orange : .purple)
+        Text(verdict.decision.replacingOccurrences(of: "_", with: " ").capitalized)
+          .font(.caption2.weight(.bold))
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(color.opacity(0.16))
+          .foregroundStyle(color)
+          .clipShape(Capsule())
+        if let variant = verdict.selectedVariant, !variant.isEmpty {
+          Text(variant)
+            .font(.caption2.monospaced())
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        if !verdict.at.isEmpty {
+          Text(verdict.at.prefix(10))
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+        }
+      }
+
+      if !verdict.tags.isEmpty {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) {
+            ForEach(verdict.tags, id: \.self) { tag in
+              Text(tag)
+                .font(.caption2)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.accentColor.opacity(0.12))
+                .foregroundStyle(Color.accentColor)
+                .clipShape(Capsule())
+            }
+          }
+        }
+      }
+
+      if !verdict.comment.isEmpty {
+        Text(verdict.comment)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .padding(8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Color(.systemBackground).opacity(0.65))
+    .clipShape(RoundedRectangle(cornerRadius: 8))
+  }
+}
+
+enum ProposalGalleryBuilder {
+  static func build(
+    summary: ProposalSummary,
+    previews: [ProposalPreviewRef],
+    images: [Int: UIImage]
+  ) -> (items: [BoardGalleryItem], preloaded: [String: UIImage]) {
+    var items: [BoardGalleryItem] = []
+    var preloaded: [String: UIImage] = [:]
+    let kindSeg = summary.kind.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? summary.kind
+    let idSeg = summary.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? summary.id
+    for ref in previews {
+      let path = !ref.url.isEmpty ? ref.url : "/api/v1/proposals/\(kindSeg)/\(idSeg)/previews/\(ref.index)"
+      let caption = ref.label.isEmpty ? "Preview #\(ref.index + 1)" : ref.label
+      items.append(BoardGalleryItem(id: "\(summary.compositeID)#\(ref.index)", relativePath: path, caption: caption))
+      if let img = images[ref.index] {
+        preloaded[path] = img
+      }
+    }
+    return (items, preloaded)
   }
 }
 

@@ -38,8 +38,14 @@ struct CompanionTabView: View {
   @State private var selectedTab: Tab = .proposals
   @State private var waitingProposalsCount: Int = 0
   @State private var waitingReviewsCount: Int = 0
+  @State private var requestedAnnotateTarget: CanvasTarget?
   @State private var didApplyLaunchBootstrap = false
   @State private var showQRScanner = false
+
+  private func openInAnnotate(_ target: CanvasTarget) {
+    requestedAnnotateTarget = target
+    selectedTab = .annotate
+  }
 
   private func reconnectNow() {
     discovery.startBrowsing()
@@ -71,10 +77,12 @@ struct CompanionTabView: View {
       ProposalInboxView(
         apiClient: apiClient,
         waitingCount: $waitingProposalsCount,
+        routeKind: autoConnector.activeRoute,
         isProbing: autoConnector.isProbing,
         onReconnect: reconnectNow,
         onScanQR: { showQRScanner = true },
-        onOpenConnect: { selectedTab = .connect }
+        onOpenConnect: { selectedTab = .connect },
+        onOpenAnnotate: openInAnnotate
       )
       .tabItem {
         Label("Proposals", systemImage: "tray.full")
@@ -85,6 +93,7 @@ struct CompanionTabView: View {
       ReviewBoardsView(
         apiClient: apiClient,
         waitingCount: $waitingReviewsCount,
+        routeKind: autoConnector.activeRoute,
         isProbing: autoConnector.isProbing,
         onReconnect: reconnectNow,
         onScanQR: { showQRScanner = true },
@@ -98,6 +107,7 @@ struct CompanionTabView: View {
 
       RemoteAnnotationReviewView(
         apiClient: apiClient,
+        requestedTarget: $requestedAnnotateTarget,
         isProbing: autoConnector.isProbing,
         onReconnect: reconnectNow,
         onScanQR: { showQRScanner = true },
@@ -111,10 +121,12 @@ struct CompanionTabView: View {
       NavigationStack {
         ProgressionDashboardView(
           apiClient: apiClient,
+          routeKind: autoConnector.activeRoute,
           isProbing: autoConnector.isProbing,
           onReconnect: reconnectNow,
           onScanQR: { showQRScanner = true },
-          onOpenConnect: { selectedTab = .connect }
+          onOpenConnect: { selectedTab = .connect },
+          onOpenAnnotate: openInAnnotate
         )
       }
       .tabItem {
@@ -158,13 +170,15 @@ struct CompanionTabView: View {
     .onChange(of: scenePhase) { _, phase in
       guard phase == .active else { return }
       discovery.startBrowsing()
-      if !apiClient.isConnected {
-        autoConnector.connectBestAvailable(
-          settingsStore: settingsStore,
-          discovery: discovery,
-          apiClient: apiClient,
-          force: false
-        )
+      autoConnector.verifyOrFailover(
+        settingsStore: settingsStore,
+        discovery: discovery,
+        apiClient: apiClient
+      )
+      if apiClient.isConnected {
+        Task {
+          await refreshWaitingBadge()
+        }
       }
     }
     .onOpenURL { url in

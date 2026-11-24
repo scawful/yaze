@@ -261,3 +261,50 @@ struct CompanionDisconnectedView: View {
     }
   }
 }
+
+/// Compact live connection route pill (`LAN`, `Bonjour`, `TS`, `…`, `Offline`) for tab toolbars.
+struct ConnectionRoutePill: View {
+  let route: GatewayAutoConnector.RouteKind
+  var onTap: (() -> Void)? = nil
+
+  private var shortLabel: String {
+    switch route {
+    case .lan: return "LAN"
+    case .bonjour: return "Bonjour"
+    case .tailscale: return "TS"
+    case .connecting: return "Connecting…"
+    case .offline: return "Offline"
+    }
+  }
+
+  private var tint: Color {
+    switch route {
+    case .lan: return .green
+    case .bonjour: return .teal
+    case .tailscale: return .blue
+    case .connecting: return .orange
+    case .offline: return .red
+    }
+  }
+
+  var body: some View {
+    Button {
+      onTap?()
+    } label: {
+      HStack(spacing: 5) {
+        Circle()
+          .fill(tint)
+          .frame(width: 7, height: 7)
+        Text(shortLabel)
+          .font(.caption2.weight(.semibold))
+          .foregroundStyle(tint)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3)
+      .background(tint.opacity(0.14))
+      .clipShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("Connection route: \(route.rawValue)")
+  }
+}

@@ -3,9 +3,11 @@ import UIKit
 
 struct ReviewBoardDetailView: View {
   @ObservedObject var apiClient: DesktopAPIClient
-  private let boardId: String
+  private let initialQueue: [ReviewBoardRecord]
   private var onUpdated: ((ReviewBoardRecord) -> Void)?
 
+  @State private var activeQueue: [ReviewBoardRecord]
+  @State private var currentBoardId: String
   @State private var board: ReviewBoardRecord?
   @State private var singleSelections: [String: String] = [:]
   @State private var multiSelections: [String: Set<String>] = [:]
@@ -30,11 +32,14 @@ struct ReviewBoardDetailView: View {
   init(
     apiClient: DesktopAPIClient,
     board: ReviewBoardRecord,
+    queueBoards: [ReviewBoardRecord] = [],
     onUpdated: ((ReviewBoardRecord) -> Void)? = nil
   ) {
     self.apiClient = apiClient
-    self.boardId = board.id
+    self.initialQueue = queueBoards
     self.onUpdated = onUpdated
+    _activeQueue = State(initialValue: queueBoards)
+    _currentBoardId = State(initialValue: board.id)
     _board = State(initialValue: board)
   }
 
@@ -44,8 +49,29 @@ struct ReviewBoardDetailView: View {
     onUpdated: ((ReviewBoardRecord) -> Void)? = nil
   ) {
     self.apiClient = apiClient
-    self.boardId = boardId
+    self.initialQueue = []
     self.onUpdated = onUpdated
+    _activeQueue = State(initialValue: [])
+    _currentBoardId = State(initialValue: boardId)
+  }
+
+  private var nextWaitingBoard: ReviewBoardRecord? {
+    guard !activeQueue.isEmpty else { return nil }
+    let waiting = activeQueue.filter { $0.waiting && $0.id != currentBoardId }
+    if let curIdx = activeQueue.firstIndex(where: { $0.id == currentBoardId }) {
+      let after = activeQueue.suffix(from: activeQueue.index(after: curIdx))
+        .first { $0.waiting && $0.id != currentBoardId }
+      return after ?? waiting.first
+    }
+    return waiting.first
+  }
+
+  private var remainingWaitingCount: Int {
+    activeQueue.filter { $0.waiting && $0.id != currentBoardId }.count
+  }
+
+  private func galleryItems(for board: ReviewBoardRecord) -> [BoardGalleryItem] {
+    board.media.map { BoardGalleryItem(id: $0.id, relativePath: $0.url, caption: $0.caption) }
   }
 
   var body: some View {
@@ -72,6 +98,19 @@ struct ReviewBoardDetailView: View {
         }
 
         if let board {
+          if let nextBoard = nextWaitingBoard {
+            HStack(spacing: 8) {
+              Label("\(remainingWaitingCount) more waiting in queue", systemImage: "tray.full")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+              Spacer()
+              Button("Skip →") {
+                advanceToBoard(nextBoard)
+              }
+              .font(.caption.weight(.semibold))
+              .buttonStyle(.bordered)
+            }
+          }
           headerCard(board)
           if !board.media.isEmpty {
             mediaSection(board)
@@ -88,13 +127,13 @@ struct ReviewBoardDetailView: View {
           ContentUnavailableView(
             "Review Board Unavailable",
             systemImage: "checklist",
-            description: Text("Could not load details for \(boardId).")
+            description: Text("Could not load details for \(currentBoardId).")
           )
         }
       }
       .padding()
     }
-    .navigationTitle(board?.title ?? boardId)
+    .navigationTitle(board?.title ?? currentBoardId)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
@@ -110,7 +149,7 @@ struct ReviewBoardDetailView: View {
         .disabled(!apiClient.isConnected || isLoading)
       }
     }
-    .task(id: "\(boardId)|\(apiClient.isConnected)") {
+    .task(id: "\(currentBoardId)|\(apiClient.isConnected)") {
       if let board, !didSeedAnswers {
         seedAnswers(from: board)
       }
@@ -246,6 +285,7 @@ struct ReviewBoardDetailView: View {
           )
         }
       } else {
+        let items = galleryItems(for: board)
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 12) {
             ForEach(Array(board.media.enumerated()), id: \.element.id) { idx, item in
@@ -256,6 +296,8 @@ struct ReviewBoardDetailView: View {
                   caption: item.caption,
                   pixelArt: true,
                   enableLightbox: true,
+                  galleryItems: items,
+                  galleryIndex: idx,
                   onLoaded: { img in
                     cachedImagesByUrl[item.url] = img
                   }
@@ -441,12 +483,15 @@ struct ReviewBoardDetailView: View {
 
         if let mediaIdx = option.media, media.indices.contains(mediaIdx) {
           let item = media[mediaIdx]
+          let allItems = media.map { BoardGalleryItem(id: $0.id, relativePath: $0.url, caption: $0.caption) }
           BoardRemoteImageView(
             apiClient: apiClient,
             relativePath: item.url,
             caption: item.caption,
             pixelArt: true,
             enableLightbox: true,
+            galleryItems: allItems,
+            galleryIndex: mediaIdx,
             onLoaded: { img in
               cachedImagesByUrl[item.url] = img
             }
@@ -483,7 +528,7 @@ struct ReviewBoardDetailView: View {
 
       HStack(spacing: 10) {
         Button {
-          Task { await submit(decision: "needs_changes", for: board) }
+          Task { await submit(decision: "needs_changes", for: board, advanceAfter: false) }
         } label: {
           Label("Needs Changes", systemImage: "exclamationmark.bubble.fill")
             .frame(maxWidth: .infinity)
@@ -493,12 +538,24 @@ struct ReviewBoardDetailView: View {
         .disabled(isSubmitting || !apiClient.isConnected)
 
         Button {
-          Task { await submit(decision: "looks_good", for: board) }
+          Task { await submit(decision: "looks_good", for: board, advanceAfter: false) }
         } label: {
           Label("Looks Good", systemImage: "checkmark.circle.fill")
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
+        .tint(.green)
+        .disabled(isSubmitting || !apiClient.isConnected)
+      }
+
+      if nextWaitingBoard != nil {
+        Button {
+          Task { await submit(decision: "looks_good", for: board, advanceAfter: true) }
+        } label: {
+          Label("Looks Good & Next Waiting", systemImage: "forward.fill")
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
         .tint(.green)
         .disabled(isSubmitting || !apiClient.isConnected)
       }
@@ -509,13 +566,15 @@ struct ReviewBoardDetailView: View {
 
   private func reloadBoard() async {
     guard apiClient.isConnected else { return }
+    let targetId = currentBoardId
     await MainActor.run {
       isLoading = true
       errorMessage = ""
     }
     do {
-      let fetched = try await apiClient.fetchReviewBoard(id: boardId)
+      let fetched = try await apiClient.fetchReviewBoard(id: targetId)
       await MainActor.run {
+        guard currentBoardId == targetId else { return }
         board = fetched
         isLoading = false
         if !didSeedAnswers {
@@ -524,12 +583,31 @@ struct ReviewBoardDetailView: View {
       }
     } catch {
       await MainActor.run {
+        guard currentBoardId == targetId else { return }
         isLoading = false
         if board == nil {
           errorMessage = error.localizedDescription
         }
       }
     }
+  }
+
+  private func advanceToBoard(_ next: ReviewBoardRecord) {
+    singleSelections.removeAll()
+    multiSelections.removeAll()
+    yesNoSelections.removeAll()
+    numberInputs.removeAll()
+    textInputs.removeAll()
+    otherInputs.removeAll()
+    commentText = ""
+    cachedImagesByUrl.removeAll()
+    showMediaCompare = false
+    showDetails = false
+    errorMessage = ""
+    didSeedAnswers = false
+    currentBoardId = next.id
+    board = next
+    seedAnswers(from: next)
   }
 
   private func seedAnswers(from board: ReviewBoardRecord) {
@@ -616,7 +694,7 @@ struct ReviewBoardDetailView: View {
     return result
   }
 
-  private func submit(decision: String, for board: ReviewBoardRecord) async {
+  private func submit(decision: String, for board: ReviewBoardRecord, advanceAfter: Bool) async {
     let trimmedComment = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
     await MainActor.run {
       isSubmitting = true
@@ -657,9 +735,15 @@ struct ReviewBoardDetailView: View {
           decision == "looks_good" ? .success : .warning
         )
         self.board = response.board
+        if let idx = self.activeQueue.firstIndex(where: { $0.id == response.board.id }) {
+          self.activeQueue[idx] = response.board
+        }
         self.statusBanner = response.summary.isEmpty ? "Saved feedback" : response.summary
         self.isSubmitting = false
         onUpdated?(response.board)
+        if advanceAfter, let nextBoard = self.nextWaitingBoard {
+          advanceToBoard(nextBoard)
+        }
       }
     } catch {
       await MainActor.run {
