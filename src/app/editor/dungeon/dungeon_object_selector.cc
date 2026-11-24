@@ -270,6 +270,10 @@ std::string GetDungeonCustomObjectSlotName(int object_id, int subtype) {
       subtype < static_cast<int>(kObject54Names.size())) {
     return kObject54Names[subtype];
   }
+  if (object_id == 0x6E &&
+      IsDungeonCustomObjectRuntimeSlot(object_id, subtype)) {
+    return subtype == 0 ? "Prison table" : "Minish wall hole";
+  }
   return "Unknown custom runtime slot";
 }
 
@@ -478,7 +482,8 @@ void DungeonObjectSelector::DrawWorkbenchBrowser() {
       std::string name;
     };
     std::vector<Asset> assets;
-    for (int id : zelda3::CustomObjectManager::RuntimeObjectIds()) {
+    for (int id : zelda3::CustomObjectManager::RuntimeObjectIds(
+             /*include_prison=*/true)) {
       const int count =
           std::min(zelda3::CustomObjectManager::Get().GetSubtypeCount(id),
                    kPersistedCustomSubtypeSlots);
@@ -639,7 +644,8 @@ void DungeonObjectSelector::DrawObjectAssetBrowser(float minimum_grid_height) {
   SynchronizeCustomObjectGeneration();
   auto& obj_manager = zelda3::CustomObjectManager::Get();
   int custom_count = 0;
-  for (const int object_id : zelda3::CustomObjectManager::RuntimeObjectIds()) {
+  for (const int object_id :
+       zelda3::CustomObjectManager::RuntimeObjectIds(/*include_prison=*/true)) {
     custom_count += std::min(obj_manager.GetSubtypeCount(object_id),
                              kPersistedCustomSubtypeSlots);
   }
@@ -1599,7 +1605,7 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
       "Ice & Custom Props (%d)", obj_manager.GetSubtypeCount(0x32));
   const std::string object54_label = absl::StrFormat(
       "Boss Bodies + Sprite Objects (%d)", obj_manager.GetSubtypeCount(0x54));
-  const std::array<CustomAssetFamily, 3> kFamilies = {{
+  const std::array<CustomAssetFamily, 4> kFamilies = {{
       {0x31, object31_label.c_str(),
        "Minecart tile layouts, the Sword House wall object, and a small "
        "statue"},
@@ -1607,18 +1613,26 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
        "Custom object 0x32 layouts configured for the active project"},
       {0x54, object54_label.c_str(),
        "Kydreeok and Manhandla body tilemaps, then any new 0x54 objects"},
+      {0x6E, "Prison objects (2)", "Wood table and Minish wall hole"},
   }};
+  const auto families = std::span(kFamilies).first(
+      zelda3::CustomObjectManager::RuntimeObjectIds(/*include_prison=*/true)
+          .size());
   const CustomAssetFamily* selected_family = &kFamilies.front();
-  for (const auto& family : kFamilies) {
+  for (const auto& family : families) {
     if (custom_asset_family_id_ == family.object_id) {
       selected_family = &family;
       break;
     }
   }
+  if (custom_asset_family_id_ != selected_family->object_id) {
+    custom_asset_family_id_ = selected_family->object_id;
+    custom_asset_subtype_ = 0;
+  }
   ImGui::TextDisabled("%s", tr("Asset family"));
   ImGui::SetNextItemWidth(-1.0f);
   if (ImGui::BeginCombo("##CustomAssetFamily", selected_family->label)) {
-    for (const auto& family : kFamilies) {
+    for (const auto& family : families) {
       const bool selected = custom_asset_family_id_ == family.object_id;
       if (ImGui::Selectable(family.label, selected)) {
         custom_asset_family_id_ = family.object_id;
@@ -1636,13 +1650,17 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
     ImGui::SetTooltip("%s", tr(selected_family->description));
 
   {
-    gui::DisabledScope disabled(!create_dialog_.has_host());
+    gui::DisabledScope disabled(!create_dialog_.has_host() ||
+                                custom_asset_family_id_ == 0x6E);
     if (ImGui::Button(ICON_MD_ADD " New custom object...", ImVec2(-1, 0))) {
       create_dialog_.Open(custom_asset_family_id_);
     }
   }
-  if (!create_dialog_.has_host() &&
+  if (custom_asset_family_id_ == 0x6E &&
       ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tr("The prison handler has two fixed slots"));
+  } else if (!create_dialog_.has_host() &&
+             ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     ImGui::SetTooltip("%s", tr("Open a project to create custom objects"));
   } else if (create_dialog_.has_host() && ImGui::IsItemHovered()) {
     ImGui::SetTooltip("%s", tr("Create a custom object in this family"));
@@ -1665,7 +1683,8 @@ void DungeonObjectSelector::DrawCustomObjectAssetBrowser() {
         ImGuiStyleVar_ItemSpacing,
         ImVec2(item_spacing, std::max(item_spacing, style.ItemSpacing.y)));
     int custom_col = 0;
-    for (const int obj_id : zelda3::CustomObjectManager::RuntimeObjectIds()) {
+    for (const int obj_id : zelda3::CustomObjectManager::RuntimeObjectIds(
+             /*include_prison=*/true)) {
       if (obj_id != custom_asset_family_id_) {
         continue;
       }

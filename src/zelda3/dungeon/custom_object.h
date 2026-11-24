@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -243,8 +244,9 @@ class CustomObjectManager {
       int object_id, const std::vector<std::string>& source_filenames);
   void ClearSourceDeclaredSlots(int object_id);
 
-  // Canonical Oracle object IDs backed by fixed external runtime assets.
-  static const std::array<int, 3>& RuntimeObjectIds();
+  // The three extensible Oracle handlers. A bound project can also expose
+  // its fixed, two-slot prison handler for editing existing props.
+  static std::span<const int> RuntimeObjectIds(bool include_prison = false);
 
   // Reload all cached objects (useful for editor)
   void ReloadAll();

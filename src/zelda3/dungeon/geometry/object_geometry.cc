@@ -19,6 +19,15 @@ namespace {
 
 constexpr int kDummyTileCount = 512;
 
+int ObjectGeometryRoutine(const RoomObject& object) {
+  const auto& registry = DrawRoutineRegistry::Get();
+  if (object.id_ == 0x6E && registry.CustomObjectsEnabled() &&
+      object.size_ < CustomObjectManager::RuntimeSubtypeCountForObject(0x6E)) {
+    return DrawRoutineIds::kCustomObject;
+  }
+  return registry.GetRoutineIdForObject(object.id_);
+}
+
 struct AnchorPos {
   int x = 0;
   int y = 0;
@@ -262,7 +271,7 @@ absl::StatusOr<GeometryBounds> ObjectGeometry::MeasureRoutineForState(
 
 absl::StatusOr<GeometryBounds> ObjectGeometry::MeasureByObjectId(
     const RoomObject& object) const {
-  int routine_id = DrawRoutineRegistry::Get().GetRoutineIdForObject(object.id_);
+  const int routine_id = ObjectGeometryRoutine(object);
   if (routine_id < 0) {
     return absl::NotFoundError(
         absl::StrFormat("No routine mapping for object 0x%03X", object.id_));
@@ -286,8 +295,7 @@ absl::StatusOr<GeometryBounds> ObjectGeometry::MeasureByObjectId(
 
 absl::StatusOr<GeometryBounds> ObjectGeometry::MeasureByObjectIdForState(
     const RoomObject& object, const DungeonState* state) const {
-  const int routine_id =
-      DrawRoutineRegistry::Get().GetRoutineIdForObject(object.id_);
+  const int routine_id = ObjectGeometryRoutine(object);
   if (routine_id < 0) {
     return absl::NotFoundError(
         absl::StrFormat("No routine mapping for object 0x%03X", object.id_));

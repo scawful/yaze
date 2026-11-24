@@ -431,6 +431,10 @@ uint8_t ResizeRoomObjectUniformlyByDelta(int object_id, uint8_t size,
 }
 
 uint8_t DefaultRoomObjectSizeForPlacement(int object_id) {
+  if (object_id == 0x6E && core::FeatureFlags::get().kEnableCustomObjects &&
+      CustomObjectManager::RuntimeSubtypeCountForObject(object_id) > 0) {
+    return 0;  // First prison prop. The usual type-1 default (2) draws nothing.
+  }
   if (IsRoomObjectSizeEditable(object_id)) {
     return RoomObjectSizeAxisStep(object_id) != 0 ? 0x05 : 2;
   }

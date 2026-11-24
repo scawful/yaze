@@ -11,6 +11,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "absl/cleanup/cleanup.h"
 #include "core/features.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
@@ -18,6 +19,7 @@
 #include "rom/write_fence.h"
 #include "unique_temp_path.h"
 #include "zelda3/dungeon/custom_object.h"
+#include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/dungeon/geometry/object_geometry.h"
 #include "zelda3/dungeon/object_drawer.h"
 #include "zelda3/dungeon/room.h"
@@ -1550,6 +1552,62 @@ TEST(ObjectTileEditorTest, CustomObjectRoundtrip) {
   EXPECT_EQ(custom_obj->tiles[1].tile_data,
             gfx::TileInfoToWord(layout.cells[1].tile_info));
   EXPECT_FALSE(layout.custom_source_bytes.empty());
+}
+
+TEST(ObjectTileEditorTest,
+     PrisonPropsSelectMeasureEditAndReopenInBoundProject) {
+  ScopedCustomObjectDirectory directory("yaze-prison-props");
+  ASSERT_TRUE(directory.ready());
+  auto& manager = CustomObjectManager::Get();
+  auto& enabled = core::FeatureFlags::get().kEnableCustomObjects;
+  const bool previous = enabled;
+  const auto restore = absl::MakeCleanup([&] {
+    enabled = previous;
+    DrawRoutineRegistry::Get().RefreshFeatureFlagMappings();
+  });
+  enabled = true;
+  DrawRoutineRegistry::Get().RefreshFeatureFlagMappings();
+
+  Rom rom;
+  ObjectTileEditor editor(&rom);
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x6E), 0);
+  EXPECT_FALSE(editor.LoadCustomObjectLayout(0x6E, 0).ok());
+  WriteTestCustomObject(directory.path() / "prison_table.bin",
+                        {.tiles = {{0, 0, 0x2859}, {1, 0, 0x285A}}});
+  WriteTestCustomObject(directory.path() / "minish_wall_hole.bin",
+                        {.tiles = {{0, 0, 0x2123}, {0, 1, 0x2143}}});
+  manager.SetObjectFileMap(
+      {{0x6E, {"prison_table.bin", "minish_wall_hole.bin", "unused.bin"}}});
+  EXPECT_EQ(CustomObjectManager::RuntimeSubtypeCountForObject(0x6E), 2);
+  EXPECT_THAT(manager.RuntimeObjectIds(/*include_prison=*/true),
+              ::testing::Contains(0x6E));
+  EXPECT_EQ(DefaultRoomObjectSizeForPlacement(0x6E), 0);
+  EXPECT_TRUE(
+      absl::IsOutOfRange(editor.LoadCustomObjectLayout(0x6E, 2).status()));
+  const auto snapshot = manager.CaptureRenderSnapshot(true);
+  ASSERT_TRUE(snapshot.GetObject(0x6E, 1).ok());
+  EXPECT_TRUE(absl::IsOutOfRange(snapshot.GetObject(0x6E, 2).status()));
+  const auto bounds =
+      ObjectGeometry::Get().MeasureByObjectId(RoomObject(0x6E, 7, 26, 1, 1));
+  ASSERT_TRUE(bounds.ok()) << bounds.status();
+  EXPECT_EQ(bounds->width_tiles, 1);
+  EXPECT_EQ(bounds->height_tiles, 2);
+  const auto original_table =
+      ReadTestBinary(directory.path() / "prison_table.bin");
+  auto hole = editor.LoadCustomObjectLayout(0x6E, 1);
+  ASSERT_TRUE(hole.ok()) << hole.status();
+  ASSERT_EQ(hole->cells.size(), 2u);
+  hole->cells[0].tile_info = gfx::WordToTileInfo(0x2C21);
+  hole->cells[0].modified = true;
+  ASSERT_TRUE(editor.WriteBack(*hole).ok());
+  const auto reopened = editor.LoadCustomObjectLayout(0x6E, 1);
+  ASSERT_TRUE(reopened.ok()) << reopened.status();
+  EXPECT_EQ(gfx::TileInfoToWord(reopened->cells[0].tile_info), 0x2C21);
+  EXPECT_EQ(ReadTestBinary(directory.path() / "prison_table.bin"),
+            original_table);
+  manager.ClearObjectFileMap();
+  EXPECT_FALSE(editor.LoadCustomObjectLayout(0x6E, 1).ok());
+  EXPECT_TRUE(snapshot.GetObject(0x6E, 1).ok());
 }
 
 TEST(ObjectTileEditorTest, CustomSpriteBodyRoundtripKeepsRawSourceWords) {

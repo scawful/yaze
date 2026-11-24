@@ -932,6 +932,16 @@ int CustomObjectManager::GetSubtypeCount(int object_id) const {
 }
 
 int CustomObjectManager::RuntimeSubtypeCountForObject(int object_id) {
+  if (object_id == 0x6E) {
+    // This is a vanilla draw-nothing slot unless the project binds the two
+    // assets consumed by D3's CustomObjectHandler3 in this order.
+    const auto* files = Get().ResolveFileList(object_id);
+    return files != nullptr && files->size() >= 2 &&
+                   (*files)[0] == "prison_table.bin" &&
+                   (*files)[1] == "minish_wall_hole.bin"
+               ? 2
+               : 0;
+  }
   if (object_id == 0x32) {
     return Get().ActiveContext().state.object32_runtime_count;
   }
@@ -1068,9 +1078,11 @@ absl::StatusOr<int> CustomObjectManager::AdmitCompiledObject32Slots(
   return *verified;
 }
 
-const std::array<int, 3>& CustomObjectManager::RuntimeObjectIds() {
-  static constexpr std::array<int, 3> kRuntimeObjectIds = {0x31, 0x32, 0x54};
-  return kRuntimeObjectIds;
+std::span<const int> CustomObjectManager::RuntimeObjectIds(
+    bool include_prison) {
+  static constexpr int kFamilies[] = {0x31, 0x32, 0x54, 0x6E};
+  return std::span<const int>(kFamilies).first(
+      include_prison && RuntimeSubtypeCountForObject(0x6E) > 0 ? 4 : 3);
 }
 
 std::vector<std::string> CustomObjectManager::GetEffectiveFileList(
