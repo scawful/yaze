@@ -82,25 +82,6 @@ void ReadImages(const json& items, const fs::path& root, const char* path_key,
   }
 }
 
-std::vector<Page> IndexedImages(const fs::path& directory,
-                                const std::string& revision) {
-  std::vector<Page> pages;
-  if (directory.empty() || !IsDigest(revision))
-    return pages;
-  const auto index =
-      LocalFile(directory, fs::path("previews") / (revision + ".json"));
-  const auto text = Read(index, kJsonLimit);
-  if (!text)
-    return pages;
-  const auto doc = json::parse(*text, nullptr, false);
-  if (!doc.is_object() || Field(doc, "schema") != "yaze.proposal-preview.v1" ||
-      Field(doc, "revision_sha256") != revision || !doc.contains("images"))
-    return pages;
-  ReadImages(doc["images"], index.parent_path(), "file", "label",
-             "Proposal artwork", pages);
-  return pages;
-}
-
 std::array<float, 2> Tile(float x, float y, float side) {
   return {(x + .5f) / side, (y + .5f) / side};
 }
@@ -167,10 +148,30 @@ void AddRomPage(const core::ProposalQueueEntry& entry,
 }
 }  // namespace
 
+std::vector<ProposalPreviewPage> LoadIndexedProposalPreviewPages(
+    const fs::path& directory, const std::string& revision) {
+  std::vector<Page> pages;
+  if (directory.empty() || !IsDigest(revision))
+    return pages;
+  const auto index =
+      LocalFile(directory, fs::path("previews") / (revision + ".json"));
+  const auto text = Read(index, kJsonLimit);
+  if (!text)
+    return pages;
+  const auto doc = json::parse(*text, nullptr, false);
+  if (!doc.is_object() || Field(doc, "schema") != "yaze.proposal-preview.v1" ||
+      Field(doc, "revision_sha256") != revision || !doc.contains("images"))
+    return pages;
+  ReadImages(doc["images"], index.parent_path(), "file", "label",
+             "Proposal artwork", pages);
+  return pages;
+}
+
 std::vector<ProposalPreviewPage> LoadProposalPreviewPages(
     const core::ProposalQueueEntry& entry,
     const std::filesystem::path& directory) {
-  auto pages = IndexedImages(directory, entry.revision_sha256);
+  auto pages =
+      LoadIndexedProposalPreviewPages(directory, entry.revision_sha256);
   if (!pages.empty())
     return pages;
   if (entry.kind == "private_rom") {

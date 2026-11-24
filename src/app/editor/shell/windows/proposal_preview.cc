@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <list>
 
 #include "app/editor/shell/windows/proposal_preview_data.h"
 #include "imgui/imgui.h"
@@ -83,15 +84,16 @@ std::string_view PageRole(std::string_view label) {
     return "Sprite";
   return {};
 }
-}  // namespace
-
-struct ProposalPreview::State {
-  std::filesystem::path directory;
-  std::string revision;
-  std::chrono::steady_clock::time_point next_check{};
-  std::filesystem::file_time_type index_time{};
-  std::vector<Page> pages;
-  size_t current = 0;
+std::filesystem::file_time_type IndexTime(
+    const std::filesystem::path& directory, const std::string& revision) {
+  if (directory.empty() || revision.size() != 64 ||
+      revision.find_first_not_of("0123456789abcdef") != std::string::npos)
+    return std::filesystem::file_time_type::min();
+  std::error_code ec;
+  return std::filesystem::last_write_time(
+      directory / "previews" / (revision + ".json"), ec);
+}
+struct AtlasImage {
   ImGuiContext* ctx = nullptr;
   ImFontAtlas* atlas = nullptr;
   ImFontAtlasRectId rect = ImFontAtlasRectId_Invalid;
@@ -107,7 +109,7 @@ struct ProposalPreview::State {
     error.clear();
   }
 
-  void Upload(const Page& page) {
+  void Upload(const Page& page, int max_side = 640) {
     ctx = ImGui::GetCurrentContext();
     atlas = ImGui::GetIO().Fonts;
     if (!atlas->RendererHasTextures ||
@@ -120,8 +122,8 @@ struct ProposalPreview::State {
       error = std::string(png.status().message());
       return;
     }
-    const double factor =
-        std::min(1., 640. / std::max(png->width, png->height));
+    const double factor = std::min(
+        1., static_cast<double>(max_side) / std::max(png->width, png->height));
     width = std::max(1, static_cast<int>(png->width * factor));
     height = std::max(1, static_cast<int>(png->height * factor));
     ImFontAtlasRect bounds;
@@ -144,13 +146,106 @@ struct ProposalPreview::State {
       }
     }
   }
-  ~State() { Release(); }
+  bool Bounds(ImFontAtlasRect& bounds) {
+    return rect != ImFontAtlasRectId_Invalid &&
+           ImGui::GetCurrentContext() == ctx && ImGui::GetIO().Fonts == atlas &&
+           atlas->GetCustomRect(rect, &bounds);
+  }
+  ~AtlasImage() { Release(); }
+};
+}  // namespace
+
+struct ProposalPreview::State : AtlasImage {
+  std::filesystem::path directory;
+  std::string revision;
+  std::chrono::steady_clock::time_point next_check{};
+  std::filesystem::file_time_type index_time{};
+  std::vector<Page> pages;
+  size_t current = 0;
+};
+
+struct ProposalPreview::Thumbnails {
+  struct Item : AtlasImage {
+    std::string revision;
+    std::filesystem::file_time_type index_time{};
+    std::chrono::steady_clock::time_point next_check{};
+  };
+  std::filesystem::path directory;
+  std::list<Item> items;
+  int lookup_frame = -1;
 };
 
 ProposalPreview::ProposalPreview() = default;
 ProposalPreview::~ProposalPreview() = default;
 void ProposalPreview::Clear() {
   state_.reset();
+  thumbnails_.reset();
+}
+
+bool ProposalPreview::DrawThumbnail(const core::ProposalQueueEntry& row,
+                                    const std::filesystem::path& directory,
+                                    ImVec2 pos, float size) {
+  if (size <= 0 || !ImGui::IsRectVisible(pos, {pos.x + size, pos.y + size}))
+    return false;
+  if (!thumbnails_ || thumbnails_->directory != directory) {
+    thumbnails_ = std::make_unique<Thumbnails>();
+    thumbnails_->directory = directory;
+  }
+  auto& cache = *thumbnails_;
+  auto item = std::find_if(
+      cache.items.begin(), cache.items.end(),
+      [&](const auto& t) { return t.revision == row.revision_sha256; });
+  const auto frame = ImGui::GetFrameCount();
+  const bool fresh = item == cache.items.end();
+  if (fresh) {
+    if (cache.lookup_frame == frame)
+      return false;
+    if (cache.items.size() == 32)
+      cache.items.pop_back();
+    item = cache.items.emplace(cache.items.begin());
+    item->revision = row.revision_sha256;
+  } else {
+    cache.items.splice(cache.items.begin(), cache.items, item);
+  }
+  const auto now = std::chrono::steady_clock::now();
+  ImFontAtlasRect bounds;
+  const bool invalid =
+      item->rect != ImFontAtlasRectId_Invalid && !item->Bounds(bounds);
+  if ((fresh || invalid || now >= item->next_check) &&
+      cache.lookup_frame != frame) {
+    cache.lookup_frame = frame;
+    item->next_check = now + std::chrono::seconds(10);
+    const auto modified = IndexTime(directory, row.revision_sha256);
+    if (fresh || invalid || item->index_time != modified) {
+      item->Release();
+      item->index_time = modified;
+      if (modified != std::filesystem::file_time_type::min()) {
+        auto pages =
+            LoadIndexedProposalPreviewPages(directory, row.revision_sha256);
+        if (!pages.empty())
+          item->Upload(pages.front(), 80);
+      }
+    }
+  }
+  if (!item->Bounds(bounds))
+    return false;
+  auto uv0 = bounds.uv0;
+  auto uv1 = bounds.uv1;
+  if (item->width > item->height) {
+    const float trim = .5f * (uv1.x - uv0.x) *
+                       (1.f - static_cast<float>(item->height) / item->width);
+    uv0.x += trim;
+    uv1.x -= trim;
+  } else if (item->height > item->width) {
+    const float trim = .5f * (uv1.y - uv0.y) *
+                       (1.f - static_cast<float>(item->width) / item->height);
+    uv0.y += trim;
+    uv1.y -= trim;
+  }
+  ImGui::GetWindowDrawList()->AddImageRounded(
+      item->atlas->TexRef, pos, {pos.x + size, pos.y + size}, uv0, uv1,
+      IM_COL32_WHITE, ImGui::GetStyle().FrameRounding);
+  return true;
 }
 
 void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
@@ -166,13 +261,7 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
   const auto now = std::chrono::steady_clock::now();
   if (changed || now >= s.next_check) {
     s.next_check = now + std::chrono::seconds(5);
-    auto modified = std::filesystem::file_time_type::min();
-    if (!directory.empty() && s.revision.size() == 64 &&
-        s.revision.find_first_not_of("0123456789abcdef") == std::string::npos) {
-      std::error_code ec;
-      modified = std::filesystem::last_write_time(
-          directory / "previews" / (s.revision + ".json"), ec);
-    }
+    const auto modified = IndexTime(directory, s.revision);
     if (changed || s.index_time != modified) {
       s.Release();
       s.index_time = modified;
@@ -233,10 +322,7 @@ void ProposalPreview::Draw(const core::ProposalQueueEntry& entry,
     DrawDiagram(page, page.byte_map ? width : std::min(300.f, width));
   } else {
     ImFontAtlasRect bounds;
-    if (s.rect != ImFontAtlasRectId_Invalid &&
-        (ImGui::GetCurrentContext() != s.ctx ||
-         ImGui::GetIO().Fonts != s.atlas ||
-         !s.atlas->GetCustomRect(s.rect, &bounds)))
+    if (s.rect != ImFontAtlasRectId_Invalid && !s.Bounds(bounds))
       s.Release();
     if (s.rect == ImFontAtlasRectId_Invalid && s.error.empty())
       s.Upload(page);

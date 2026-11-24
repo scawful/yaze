@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <memory>
 
+struct ImVec2;
 namespace yaze::core {
 struct ProposalQueueEntry;
 }
@@ -16,11 +17,17 @@ class ProposalPreview {
   ~ProposalPreview();
   void Draw(const core::ProposalQueueEntry& entry,
             const std::filesystem::path& queue_directory);
+  // Paints inside an existing visible row; returns false for a kind icon.
+  bool DrawThumbnail(const core::ProposalQueueEntry& row,
+                     const std::filesystem::path& directory, ImVec2 pos,
+                     float size);
   void Clear();
 
  private:
   struct State;
   std::unique_ptr<State> state_;
+  struct Thumbnails;
+  std::unique_ptr<Thumbnails> thumbnails_;
 };
 }  // namespace yaze::editor
 #endif
