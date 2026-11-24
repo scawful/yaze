@@ -2516,49 +2516,51 @@ void HandleProposalFeedback(const httplib::Request& req, httplib::Response& res,
     return;
   }
 
-  auto lock = core::AcquireSourceArtifactPublicationLock(
-      {abs_ledger}, {"proposal feedback", "feedback ledger"});
-  if (!lock.ok()) {
-    RespondStatusError(res, lock.status());
-    return;
-  }
-
-  std::string existing_raw;
-  if (auto raw = ReadBoundedFile(abs_ledger, kProposalJsonLimit)) {
-    existing_raw = *raw;
-  }
-  size_t line_count = 0;
-  for (char c : existing_raw) {
-    if (c == '\n')
-      ++line_count;
-  }
-  if (!existing_raw.empty() && existing_raw.back() != '\n') {
-    existing_raw.push_back('\n');
-    ++line_count;
-  }
-
   const std::string at_utc = core::AnnotationTimestampNow();
-  std::string stamp = at_utc;
-  std::erase_if(stamp, [](char c) { return c == '-' || c == ':'; });
-  const std::string feedback_id =
-      absl::StrFormat("fb-%s-%zu", stamp, line_count + 1);
+  std::string feedback_id;
+  {
+    auto lock = core::AcquireSourceArtifactPublicationLock(
+        {abs_ledger}, {"proposal feedback", "feedback ledger"});
+    if (!lock.ok()) {
+      RespondStatusError(res, lock.status());
+      return;
+    }
 
-  json ledger_row = {
-      {"feedback_id", feedback_id}, {"kind", found->kind},
-      {"proposal_id", found->id},   {"at", at_utc},
-      {"author", author},           {"decision", decision},
-      {"comment", comment},         {"revision_sha256", effective_sha},
-  };
-  if (!shapes_json.empty()) {
-    ledger_row["shapes"] = shapes_json;
-  }
+    std::string existing_raw;
+    if (auto raw = ReadBoundedFile(abs_ledger, kProposalJsonLimit)) {
+      existing_raw = *raw;
+    }
+    size_t line_count = 0;
+    for (char c : existing_raw) {
+      if (c == '\n')
+        ++line_count;
+    }
+    if (!existing_raw.empty() && existing_raw.back() != '\n') {
+      existing_raw.push_back('\n');
+      ++line_count;
+    }
 
-  const std::string next_raw = existing_raw + ledger_row.dump() + "\n";
-  auto write_status = project::WriteProjectFileAtomically(
-      abs_ledger.string(), next_raw, /*replace_existing=*/true);
-  if (!write_status.ok()) {
-    RespondStatusError(res, write_status);
-    return;
+    std::string stamp = at_utc;
+    std::erase_if(stamp, [](char c) { return c == '-' || c == ':'; });
+    feedback_id = absl::StrFormat("fb-%s-%zu", stamp, line_count + 1);
+
+    json ledger_row = {
+        {"feedback_id", feedback_id}, {"kind", found->kind},
+        {"proposal_id", found->id},   {"at", at_utc},
+        {"author", author},           {"decision", decision},
+        {"comment", comment},         {"revision_sha256", effective_sha},
+    };
+    if (!shapes_json.empty()) {
+      ledger_row["shapes"] = shapes_json;
+    }
+
+    const std::string next_raw = existing_raw + ledger_row.dump() + "\n";
+    auto write_status = project::WriteProjectFileAtomically(
+        abs_ledger.string(), next_raw, /*replace_existing=*/true);
+    if (!write_status.ok()) {
+      RespondStatusError(res, write_status);
+      return;
+    }
   }
 
   if (found->kind == "overworld") {
