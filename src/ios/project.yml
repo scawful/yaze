@@ -70,6 +70,7 @@ targets:
       - path: iOS/DesktopAPIClient.swift
       - path: iOS/DesktopConnectionView.swift
       - path: iOS/DesktopDiscoveryService.swift
+      - path: iOS/YazeCompanionApp.swift
       - path: iOS/CompanionTabView.swift
       - path: iOS/ProposalModels.swift
       - path: iOS/ProposalInboxView.swift
@@ -153,3 +154,60 @@ targets:
       - sdk: CoreText.framework
       - sdk: CloudKit.framework
       - sdk: PencilKit.framework
+  yaze_companion_ios:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: iOS/YazeCompanionApp.swift
+      - path: iOS/CompanionTabView.swift
+      - path: iOS/DesktopAPIClient.swift
+      - path: iOS/DesktopConnectionView.swift
+      - path: iOS/DesktopDiscoveryService.swift
+      - path: iOS/KeychainStore.swift
+      - path: iOS/YazeSettingsStore.swift
+      - path: iOS/ProposalModels.swift
+      - path: iOS/ProposalInboxView.swift
+      - path: iOS/ProposalDetailView.swift
+      - path: iOS/BeforeAfterImageView.swift
+      - path: iOS/CanvasAnnotationModels.swift
+      - path: iOS/PixelImageAnnotatorView.swift
+      - path: iOS/BoardModels.swift
+      - path: iOS/AgentsStatusView.swift
+      - path: iOS/RemoteAnnotationReviewView.swift
+      - path: iOS/RemoteCommandRunnerView.swift
+      - path: iOS/RemoteRoomModels.swift
+      - path: iOS/RemoteRoomViewerView.swift
+      - path: iOS/ProgressionDashboardView.swift
+      - path: Media.xcassets
+      - path: iOS/LaunchScreen.storyboard
+    settings:
+      base:
+        INFOPLIST_FILE: iOS/Companion-Info.plist
+        PRODUCT_NAME: yaze
+        PRODUCT_BUNDLE_IDENTIFIER: "$(YAZE_IOS_BUNDLE_ID)"
+        DEVELOPMENT_TEAM: "$(YAZE_IOS_TEAM_ID)"
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: yaze
+        SWIFT_VERSION: "5.9"
+        SWIFT_OBJC_BRIDGING_HEADER: ""
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS:
+          - "$(inherited)"
+          - "YAZE_COMPANION_STANDALONE"
+        HEADER_SEARCH_PATHS: []
+        SYSTEM_HEADER_SEARCH_PATHS: []
+        LIBRARY_SEARCH_PATHS: []
+        OTHER_LDFLAGS: []
+      configs:
+        Debug:
+          ONLY_ACTIVE_ARCH: YES
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: SwiftUI.framework
+      - sdk: Security.framework
+      - sdk: Network.framework
+      - sdk: PencilKit.framework
+      - sdk: CoreGraphics.framework
+      - sdk: QuartzCore.framework

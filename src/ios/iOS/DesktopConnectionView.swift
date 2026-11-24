@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// View for discovering, pairing, and connecting to desktop yaze / z3ed instances.
 struct DesktopConnectionView: View {
@@ -74,6 +75,11 @@ private struct DesktopConnectionContent: View {
           manualUseTLS = active.useTLS
         }
         discovery.startBrowsing()
+      }
+      .onChange(of: apiClient.authToken) { _, newValue in
+        if !newValue.isEmpty {
+          bearerTokenDraft = newValue
+        }
       }
     }
   }
@@ -180,6 +186,30 @@ private struct DesktopConnectionContent: View {
             .foregroundStyle(.green)
         }
       }
+
+      Button {
+        if let raw = UIPasteboard.general.string,
+           let result = CompanionPairingBootstrap.applyURLString(
+             raw,
+             settingsStore: settingsStore,
+             apiClient: apiClient,
+             connectNow: true
+           ) {
+          bearerTokenDraft = apiClient.authToken
+          if let active = settingsStore.activeManualRemoteHost {
+            manualLabel = active.label
+            manualHost = active.host
+            manualPort = "\(active.port)"
+            manualUseTLS = active.useTLS
+          }
+          tokenStatusMessage = result
+        } else {
+          tokenStatusMessage = "Clipboard does not contain a yaze://pair?... link"
+        }
+      } label: {
+        Label("Paste Pairing Link", systemImage: "link.badge.plus")
+      }
+      .buttonStyle(.bordered)
 
       if !tokenStatusMessage.isEmpty {
         Text(tokenStatusMessage)

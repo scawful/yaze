@@ -57,6 +57,19 @@
 	<string>0.8.0</string>
 	<key>CFBundleVersion</key>
 	<string>800</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>org.halext.yaze.pairing</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>yaze</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
