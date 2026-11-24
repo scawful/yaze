@@ -267,6 +267,8 @@ set(
   app/editor/shell/windows/dashboard_panel.cc
   app/editor/shell/windows/project_management_panel.cc
   app/editor/shell/windows/proposal_inbox_panel.cc
+  app/editor/shell/windows/proposal_preview.cc
+  app/editor/shell/windows/proposal_preview_data.cc
   app/editor/shell/windows/proposal_workspace_panel.cc
   app/editor/shell/windows/selection_properties_panel.cc
   app/editor/shell/windows/settings_panel.cc
