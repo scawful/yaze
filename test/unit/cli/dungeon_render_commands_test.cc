@@ -23,6 +23,7 @@
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "absl/strings/str_format.h"
+#include "app/gfx/util/compression.h"
 #include "app/service/render_service.h"
 #include "cli/handlers/command_handlers.h"
 #include "cli/service/rom/rom_sandbox_manager.h"
@@ -167,8 +168,7 @@ TEST(DungeonRenderServiceTest, ValidScaleStillRequiresLoadedRom) {
   }
 }
 
-TEST(DungeonRenderServiceTest,
-     RejectsInvalidAnimatedFramesBeforeRoomLoading) {
+TEST(DungeonRenderServiceTest, RejectsInvalidAnimatedFramesBeforeRoomLoading) {
   app::service::RenderService service(nullptr, nullptr);
   for (int frame : {-1, 3, 99}) {
     SCOPED_TRACE(frame);
@@ -1834,6 +1834,8 @@ TEST(DungeonRenderWallKitTest,
     bytes[0x100005] = 0xFF;
     bytes[0x100006] = 0xF0;
     bytes[0x100007] = 0xFF;
+    bytes[0x100008] = 0xFF;
+    bytes[0x100009] = 0xFF;
 
     // Layout 0 empty stream terminated cleanly at $20:8100 (PC 0x100100).
     const int layout_ptr_pc = zelda3::kRoomObjectLayoutPointer;
@@ -2081,6 +2083,284 @@ TEST(DungeonRenderAnimatedSheetTest,
   ASSERT_TRUE(override_res.ok()) << override_res.status();
   EXPECT_EQ(override_res->resolved_animated_sheet, 0x5D);
   EXPECT_EQ(override_res->animated_frame, 2);
+}
+
+TEST(DungeonRenderWallKitTest, ProjectWallKitFallbackAndWsr2RenderCleanly) {
+  const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() /
+      ("yaze_proj_wallkit_cli_" + std::to_string(now));
+  std::filesystem::create_directories(dir / "Dungeons" / "Data" /
+                                      "wall_profiles");
+  std::filesystem::create_directories(dir / "Dungeons" / "Data" / "kits");
+  absl::Cleanup cleanup = [&] {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  };
+
+  auto read_file = [](const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in),
+                       std::istreambuf_iterator<char>());
+  };
+
+  auto build_base_rom = [&]() {
+    auto fixture = test::BuildOracleGfxSheetTestRom();
+    auto bytes = std::move(fixture.bytes);
+    if (bytes.size() < 0x240000) {
+      bytes.resize(0x240000, 0);
+    }
+    bytes[zelda3::kGfxGroupsPointer] = 0x73;
+    bytes[zelda3::kGfxGroupsPointer + 1] = 0xE0;
+    for (uint16_t i = 0; i < 20; ++i) {
+      const uint16_t word =
+          static_cast<uint16_t>(i * zelda3::kDungeonPaletteBytes);
+      bytes[zelda3::kDungeonPalettePointerTable + i * 2] = word & 0xFF;
+      bytes[zelda3::kDungeonPalettePointerTable + i * 2 + 1] =
+          (word >> 8) & 0xFF;
+    }
+    for (int i = 0; i < 20; ++i) {
+      for (int c = 0; c < 90; ++c) {
+        const size_t pc = zelda3::kDungeonsPalettes +
+                          static_cast<size_t>(i) * 180 +
+                          static_cast<size_t>(c) * 2;
+        const uint16_t color =
+            static_cast<uint16_t>(((i + 1) * 0x0421 + c * 0x0143) & 0x7FFF);
+        bytes[pc] = color & 0xFF;
+        bytes[pc + 1] = (color >> 8) & 0xFF;
+      }
+    }
+    bytes[zelda3::kRoomHeaderPointer] = 0x00;
+    bytes[zelda3::kRoomHeaderPointer + 1] = 0x80;
+    bytes[zelda3::kRoomHeaderPointer + 2] = 0x02;
+    bytes[zelda3::kRoomHeaderPointerBank] = 0x02;
+    bytes[0x010000 + 0x05 * 2] = 0x00;
+    bytes[0x010000 + 0x05 * 2 + 1] = 0x90;  // $02:9000
+
+    bytes[zelda3::kRoomObjectSubtype1 + 0x002 * 2] = 0xC8;
+    bytes[zelda3::kRoomObjectSubtype1 + 0x002 * 2 + 1] = 0x02;
+    bytes[zelda3::kRoomObjectSubtype1 + 0x200 + 0x002 * 2] = 0x00;
+    bytes[zelda3::kRoomObjectSubtype1 + 0x200 + 0x002 * 2 + 1] = 0x00;
+    for (int i = 0; i < 8; ++i) {
+      bytes[0x1E1A + i * 2 + 0] = 0x02;
+      bytes[0x1E1A + i * 2 + 1] = 0x0C;
+    }
+
+    bytes[zelda3::kRoomObjectPointer + 0] = 0x00;
+    bytes[zelda3::kRoomObjectPointer + 1] = 0x80;
+    bytes[zelda3::kRoomObjectPointer + 2] = 0x0E;
+    constexpr int kRoomObjTablePc = 0x070000;
+    for (int r = 0; r < zelda3::kLegacyDungeonRoomCount; ++r) {
+      bytes[kRoomObjTablePc + r * 3 + 0] = 0x00;
+      bytes[kRoomObjTablePc + r * 3 + 1] = 0x80;
+      bytes[kRoomObjTablePc + r * 3 + 2] = 0x20;
+    }
+    bytes[0x100000] = 0x00;
+    bytes[0x100001] = 0x00;
+    bytes[0x100002] = 0xFF;
+    bytes[0x100003] = 0xFF;
+    bytes[0x100004] = 0xFF;
+    bytes[0x100005] = 0xFF;
+    bytes[0x100006] = 0xF0;
+    bytes[0x100007] = 0xFF;
+    bytes[0x100008] = 0xFF;
+    bytes[0x100009] = 0xFF;
+    for (int l = 0; l < 8; ++l) {
+      bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 0] = 0x00;
+      bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 1] = 0x81;
+      bytes[zelda3::kRoomObjectLayoutPointer + l * 3 + 2] = 0x20;
+    }
+    bytes[0x100100] = 0xFF;
+    bytes[0x100101] = 0xFF;
+
+    const auto encoded =
+        zelda3::RoomObject(0x002, 4, 4, 2, 0).EncodeObjectToBytes();
+    bytes[kRoomObjTablePc + 0x05 * 3 + 0] = 0x00;
+    bytes[kRoomObjTablePc + 0x05 * 3 + 1] = 0x82;
+    bytes[kRoomObjTablePc + 0x05 * 3 + 2] = 0x20;
+    bytes[0x100200] = 0x00;
+    bytes[0x100201] = 0x00;
+    bytes[0x100202] = encoded.b1;
+    bytes[0x100203] = encoded.b2;
+    bytes[0x100204] = encoded.b3;
+    bytes[0x100205] = 0xFF;
+    bytes[0x100206] = 0xFF;
+    bytes[0x100207] = 0xFF;
+    bytes[0x100208] = 0xFF;
+    bytes[0x100209] = 0xFF;
+    bytes[0x10020A] = 0xFF;
+    return bytes;
+  };
+
+  {
+    std::ofstream out(dir / "Dungeons" / "Data" / "wall_profiles" /
+                      "wall_profiles.json");
+    out << R"({
+      "profiles": [
+        {"id": 1, "name": "test_kit", "words": "test_kit.words.json", "kit": "test_kit"}
+      ],
+      "groups": [
+        {"name": "test_group", "profile": "test_kit", "rooms": ["005"]}
+      ]
+    })";
+  }
+  {
+    std::ofstream out(dir / "Dungeons" / "Data" / "wall_profiles" /
+                      "test_kit.words.json");
+    out << R"({"profile": "test_kit", "classes": {"001": ["$0C00", "$0C00", "$0C00", "$0C00", "$0C00", "$0C00", "$0C00", "$0C00"]}})";
+  }
+  {
+    std::ofstream out(dir / "Dungeons" / "Data" / "kits" /
+                      "test_kit.slot0.txt");
+    for (int r = 0; r < 32; ++r) {
+      out << std::string(128, '5') << '\n';
+    }
+  }
+  {
+    std::ofstream out(dir / "Dungeons" / "Data" / "kits" / "test_kit.kit.json");
+    out << R"({
+      "kit": "test_kit",
+      "sync_style": "0x83",
+      "sheets": [
+        {"slot": 0, "sheet": null, "remap_from": "0x00", "copy_of": "0x00", "source": "test_kit.slot0.txt"}
+      ],
+      "expanded_palette": {
+        "copy_of": "0x00",
+        "copy_offset": "0x0000",
+        "splices": [{"first": 15, "words": ["$7C00", "$7C00", "$7C00", "$7C00", "$7C00", "$7C00", "$7C00", "$7C00", "$7C00", "$7C00", "$7C00", "$7C00", "$7C00", "$7C00", "$7C00"]}]
+      }
+    })";
+  }
+
+  project::YazeProject proj;
+  proj.filepath = (dir / "test.yaze").string();
+  proj.code_folder = dir.string();
+  ASSERT_TRUE(proj.Save().ok());
+
+  const auto base_bytes = build_base_rom();
+  const std::filesystem::path base_rom_path = dir / "base.sfc";
+  {
+    std::ofstream out(base_rom_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(base_bytes.data()),
+              static_cast<std::streamsize>(base_bytes.size()));
+    ASSERT_TRUE(out.good());
+  }
+
+  handlers::DungeonRenderCommandHandler handler;
+  const auto png_proj = dir / "proj.png";
+  const auto png_disabled = dir / "no_kit.png";
+  {
+    std::string out;
+    ASSERT_TRUE(handler
+                    .Run({"--rom=" + base_rom_path.string(),
+                          "--project-context=" + proj.filepath, "--room=0x05",
+                          "--output=" + png_proj.string(), "--format=json"},
+                         nullptr, &out)
+                    .ok())
+        << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("wall_profile_source"), "project_wall_kit");
+    EXPECT_EQ(json.at("wall_kit_profile").at("profile_name"), "test_kit");
+    EXPECT_EQ(json.at("wall_kit_profile").at("kit_name"), "test_kit");
+    EXPECT_EQ(json.at("wall_kit_profile").at("sync_style"), "0x83");
+    EXPECT_EQ(json.at("wall_kit_profile").at("sheet_overrides"), 1);
+    EXPECT_TRUE(json.at("wall_kit_profile").at("expanded_palette"));
+  }
+  {
+    std::string out;
+    ASSERT_TRUE(handler
+                    .Run({"--rom=" + base_rom_path.string(),
+                          "--project-context=" + proj.filepath, "--room=0x05",
+                          "--output=" + png_disabled.string(),
+                          "--no-project-wall-kits", "--format=json"},
+                         nullptr, &out)
+                    .ok())
+        << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("wall_profile_source"), "vanilla");
+    EXPECT_FALSE(json.contains("wall_kit_profile"));
+  }
+  EXPECT_NE(read_file(png_proj), read_file(png_disabled));
+
+  {
+    std::string out;
+    EXPECT_TRUE(absl::IsInvalidArgument(
+        handler.Run({"--rom=" + base_rom_path.string(), "--room=0x05",
+                     "--output=" + (dir / "bad.png").string(),
+                     "--no-project-wall-kits=true"},
+                    nullptr, &out)));
+  }
+
+  // Upgrade copy of base ROM with compiled WSR2 header + compressed row remap
+  // and expanded palette; verify it renders natively without --project-context.
+  auto wsr2_bytes = base_bytes;
+  auto pc = [](uint32_t snes) {
+    return ((snes >> 16) & 0x7Fu) * 0x8000u + (snes & 0x7FFFu);
+  };
+  auto put = [&](uint32_t snes, uint32_t val, int n) {
+    const uint32_t offset = pc(snes);
+    for (int i = 0; i < n; ++i) {
+      wsr2_bytes[offset + i] = static_cast<uint8_t>((val >> (8 * i)) & 0xFF);
+    }
+  };
+  const auto wkpm = zelda3::test::CompiledWallProfileRom();
+  std::copy_n(wkpm.begin() + 0x6636, 4, wsr2_bytes.begin() + 0x6636);
+  std::copy(wkpm.begin() + 0x226000, wkpm.begin() + 0x226800,
+            wsr2_bytes.begin() + 0x226000);
+  // Point room 0x05 (note: CompiledWallProfileRom binds 0xBD to profile 1;
+  // also bind room 0x05 to profile 1 and upgrade WSR1->WSR2).
+  put(0x44E005, 1, 1);
+  std::copy_n("WSR2", 4, wsr2_bytes.begin() + pc(0x44E600));
+  put(0x44E600 + 40, 1, 1);         // row_remap_count = 1
+  put(0x44E600 + 41, 0, 1);         // sync_remap_count = 0
+  put(0x44E600 + 42, 1, 1);         // expanded_palette_count = 1
+  put(0x44E600 + 43, 0x44E800, 3);  // profile_sync_style
+  put(0x44E600 + 46, 0x44E810, 3);  // row_remap_table
+  put(0x44E600 + 49, 0x44E820, 3);  // sync_remap_table
+  put(0x44E600 + 52, 0x44E830, 3);  // expanded_palette_table
+  put(0x44E800, 0x83, 1);           // Profile 1 sync_style = 0x83
+
+  std::vector<uint8_t> raw_3bpp(0x600, 0x77);
+  int packed_size = 0;
+  auto packed = gfx::HyruleMagicCompress(
+      raw_3bpp.data(), static_cast<int>(raw_3bpp.size()), &packed_size, 0);
+  ASSERT_GT(packed_size, 0);
+  std::copy(packed.begin(), packed.begin() + packed_size,
+            wsr2_bytes.begin() + pc(0x44E900));
+  put(0x44E810, 0x17, 1);      // row 0x17
+  put(0x44E811, 0x00, 1);      // remap_from 0x00
+  put(0x44E812, 0x44E900, 3);  // stream
+
+  put(0x44E830, 0x83, 1);      // sync_style 0x83
+  put(0x44E831, 0x44EA00, 3);  // 90-word palette
+  for (size_t i = 0; i < 90; ++i) {
+    put(0x44EA00 + static_cast<uint32_t>(i * 2),
+        static_cast<uint32_t>(0x3800 + i), 2);
+  }
+
+  const std::filesystem::path wsr2_rom_path = dir / "wsr2.sfc";
+  {
+    std::ofstream out(wsr2_rom_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(wsr2_bytes.data()),
+              static_cast<std::streamsize>(wsr2_bytes.size()));
+    ASSERT_TRUE(out.good());
+  }
+  const auto png_wsr2 = dir / "wsr2.png";
+  {
+    std::string out;
+    ASSERT_TRUE(handler
+                    .Run({"--rom=" + wsr2_rom_path.string(), "--room=0x05",
+                          "--output=" + png_wsr2.string(), "--format=json"},
+                         nullptr, &out)
+                    .ok())
+        << out;
+    const auto json = nlohmann::json::parse(out);
+    EXPECT_EQ(json.at("wall_profile_source"), "compiled_wall_kit");
+    EXPECT_EQ(json.at("wall_kit_profile").at("sync_style"), "0x83");
+    EXPECT_EQ(json.at("wall_kit_profile").at("sheet_overrides"), 1);
+    EXPECT_TRUE(json.at("wall_kit_profile").at("expanded_palette"));
+  }
+  EXPECT_NE(read_file(png_wsr2), read_file(png_disabled));
 }
 
 }  // namespace

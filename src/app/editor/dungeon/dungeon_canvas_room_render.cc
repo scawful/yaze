@@ -154,6 +154,9 @@ void DungeonCanvasViewer::PrepareRoomStateForCanvas(zelda3::Room& room,
   // edits. Let Room's dirty-state-aware preparation decide whether the cached
   // graphics need to be rebuilt instead of treating an allocated BG1 surface
   // as proof that the room is current.
+  if (project_wall_kits_ != nullptr) {
+    project_wall_kits_->ApplyToRoom(room);
+  }
   room.PrepareForRender(current_entrance_blockset_);
 
   if (rom_ && rom_->is_loaded()) {

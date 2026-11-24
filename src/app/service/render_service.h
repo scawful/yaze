@@ -135,6 +135,9 @@ struct RenderRequest {
   std::vector<zelda3::WallKitPageSheet> wall_kit_pages;
   // Wall words for the try-on. Empty keeps the room's own words.
   std::map<uint16_t, std::vector<uint16_t>> wall_kit_class_words;
+  // Read-only fallback profile from project files for uncompiled ROMs.
+  // Ignored when the ROM carries compiled WKPM metadata.
+  std::optional<zelda3::WallKitRoomProfile> project_wall_profile_fallback;
 };
 
 // Shared strict parser for CLI/API scale input. Rejects malformed, non-finite,
@@ -153,6 +156,7 @@ struct RenderResult {
   int animated_frame = 0;
   std::array<uint16_t, 8> graphics_sheets{};
   std::optional<zelda3::WallKitRoomProfile> wall_kit_profile;
+  bool wall_kit_from_project = false;
   // Legacy CustomObjectManager dungeon_tile_patterns state observed for this
   // render (configured before suppression, active during draw, or ignored).
   bool legacy_tile_patterns_configured = false;

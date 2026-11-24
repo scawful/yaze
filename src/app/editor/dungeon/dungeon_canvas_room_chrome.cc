@@ -563,6 +563,9 @@ absl::Status DungeonCanvasViewer::LoadAndRenderRoomGraphics(int room_id) {
   }
 
   LOG_DEBUG("[LoadAndRender]", "Calling room.RenderRoomGraphics()...");
+  if (project_wall_kits_ != nullptr) {
+    project_wall_kits_->ApplyToRoom(room);
+  }
   room.ReloadGraphics(current_entrance_blockset_);
   LOG_DEBUG("[LoadAndRender]",
             "RenderRoomGraphics() complete - room buffers self-contained");
@@ -603,6 +606,10 @@ void DungeonCanvasViewer::DrawRoomHeader(zelda3::Room& room, int room_id) {
 
       ImGui::EndTable();
     }
+  }
+  if (project_wall_kits_ != nullptr &&
+      (!compact_header_mode_ || show_room_details_)) {
+    project_wall_kits_->DrawRoomControls(room);
   }
   if (abyss_gbc_ != nullptr && (!compact_header_mode_ || show_room_details_)) {
     abyss_gbc_->DrawRoomControls(room, header_read_only_);

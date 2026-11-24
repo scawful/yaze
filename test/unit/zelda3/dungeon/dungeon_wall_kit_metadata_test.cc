@@ -4,8 +4,11 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
+#include "app/gfx/types/snes_tile.h"
+#include "app/gfx/util/compression.h"
 #include "gtest/gtest.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
@@ -925,6 +928,108 @@ TEST(DungeonWallKitMetadataTest, DecodesExpandedRoomCountWallProfile) {
   auto oob = ReadCompiledWallProfile(rom, 0x140);
   EXPECT_FALSE(oob.ok());
   EXPECT_TRUE(absl::IsOutOfRange(oob.status()));
+}
+
+TEST(DungeonWallKitMetadataTest,
+     DecodesWsr2RowRemapsWindowRemapsAndExpandedPalette) {
+  SyntheticWallKitLayout layout;
+  std::vector<uint8_t> bytes = BuildSyntheticWallKitRom(layout);
+
+  // Upgrade descriptor in place from WSR1 to WSR2 (55 bytes at $30:8600).
+  std::copy_n("WSR2", 4, bytes.begin() + LoRomPc(layout.descriptor()));
+  const uint32_t kSyncStylePtr = layout.addr(0x8900);
+  const uint32_t kRowRemapPtr = layout.addr(0x8910);
+  const uint32_t kSyncRemapPtr = layout.addr(0x8920);
+  const uint32_t kExpandedPalPtr = layout.addr(0x8930);
+  PutSnesLe(bytes, layout.descriptor() + 40, 1, 1);  // row_remap_count
+  PutSnesLe(bytes, layout.descriptor() + 41, 1, 1);  // sync_remap_count
+  PutSnesLe(bytes, layout.descriptor() + 42, 1, 1);  // expanded_palette_count
+  PutSnesLe(bytes, layout.descriptor() + 43, kSyncStylePtr, 3);
+  PutSnesLe(bytes, layout.descriptor() + 46, kRowRemapPtr, 3);
+  PutSnesLe(bytes, layout.descriptor() + 49, kSyncRemapPtr, 3);
+  PutSnesLe(bytes, layout.descriptor() + 52, kExpandedPalPtr, 3);
+
+  // Profile 1 sync_style = 0, Profile 2 sync_style = 0x83.
+  PutSnesLe(bytes, kSyncStylePtr + 0, 0x00, 1);
+  PutSnesLe(bytes, kSyncStylePtr + 1, 0x83, 1);
+
+  // Row remap for blockset row 0x19 (Profile 2's kit row), remap_from 0x02.
+  std::vector<uint8_t> sheet_3bpp(0x600);
+  for (size_t i = 0; i < sheet_3bpp.size(); ++i) {
+    sheet_3bpp[i] = static_cast<uint8_t>((i * 19 + 5) & 0xFF);
+  }
+  int packed_size = 0;
+  auto packed = gfx::HyruleMagicCompress(
+      sheet_3bpp.data(), static_cast<int>(sheet_3bpp.size()), &packed_size, 0);
+  ASSERT_GT(packed_size, 0);
+  packed.resize(static_cast<size_t>(packed_size));
+
+  const uint32_t kStreamSnes = 0x318000;
+  std::copy(packed.begin(), packed.end(), bytes.begin() + LoRomPc(kStreamSnes));
+  PutSnesLe(bytes, kRowRemapPtr + 0, layout.kit_row_base, 1);
+  PutSnesLe(bytes, kRowRemapPtr + 1, 0x02, 1);
+  PutSnesLe(bytes, kRowRemapPtr + 2, kStreamSnes, 3);
+
+  // Sync remap: sync_style 0x83, remap_from 0x01 -> sheet 0xEC world 3.
+  PutSnesLe(bytes, kSyncRemapPtr + 0, 0x83, 1);
+  PutSnesLe(bytes, kSyncRemapPtr + 1, 0x01, 1);
+  PutSnesLe(bytes, kSyncRemapPtr + 2, 0xEC, 1);
+  PutSnesLe(bytes, kSyncRemapPtr + 3, 3, 1);
+
+  // Expanded 90-word palette for sync_style 0x83 at $31:9000.
+  const uint32_t kPalDataSnes = 0x319000;
+  PutSnesLe(bytes, kExpandedPalPtr + 0, 0x83, 1);
+  PutSnesLe(bytes, kExpandedPalPtr + 1, kPalDataSnes, 3);
+  for (size_t w = 0; w < 90; ++w) {
+    PutSnesLe(bytes, kPalDataSnes + static_cast<uint32_t>(w * 2),
+              static_cast<uint32_t>(0x3000 + w), 2);
+  }
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+
+  auto meta_or = LoadWallKitMetadata(rom);
+  ASSERT_TRUE(meta_or.ok()) << meta_or.status();
+  ASSERT_TRUE(meta_or->has_value());
+  EXPECT_EQ((*meta_or)->metadata_version, 2);
+  EXPECT_EQ((*meta_or)->row_remap_count, 1);
+  EXPECT_EQ((*meta_or)->sync_remap_count, 1);
+  EXPECT_EQ((*meta_or)->expanded_palette_count, 1);
+
+  auto profile2 = (*meta_or)->ResolveRoom(rom, 0x20);
+  ASSERT_TRUE(profile2.ok()) << profile2.status();
+  ASSERT_TRUE(profile2->has_value());
+  EXPECT_EQ((*profile2)->sync_style, 0x83);
+
+  auto expected_8bpp = gfx::SnesTo8bppSheet(
+      std::span<const uint8_t>(sheet_3bpp.data(), sheet_3bpp.size()), 3);
+  expected_8bpp.resize(0x1000, 0);
+  ASSERT_EQ((*profile2)->sheet_overrides.count(0x02), 1u);
+  EXPECT_EQ((*profile2)->sheet_overrides.at(0x02), expected_8bpp);
+
+  ASSERT_EQ((*profile2)->sheet_window_remaps.count(0x01), 1u);
+  EXPECT_EQ((*profile2)->sheet_window_remaps.at(0x01).target_sheet, 0xEC);
+  EXPECT_EQ((*profile2)->sheet_window_remaps.at(0x01).world, 3);
+
+  ASSERT_EQ((*profile2)->expanded_palette_words.size(), 90u);
+  EXPECT_EQ((*profile2)->expanded_palette_words[0], 0x3000);
+  EXPECT_EQ((*profile2)->expanded_palette_words[89], 0x3059);
+
+  // Corrupt world >= 4 fails closed.
+  std::vector<uint8_t> bad_world = bytes;
+  PutSnesLe(bad_world, kSyncRemapPtr + 3, 4, 1);
+  Rom bad_rom;
+  ASSERT_TRUE(bad_rom.LoadFromData(bad_world).ok());
+  auto bad_meta = LoadWallKitMetadata(bad_rom);
+  ASSERT_TRUE(bad_meta.ok());
+  EXPECT_FALSE((*bad_meta)->ResolveRoom(bad_rom, 0x20).ok());
+
+  // Truncated WSR2 pointer out of bounds fails closed at LoadWallKitMetadata.
+  std::vector<uint8_t> bad_ptr = bytes;
+  PutSnesLe(bad_ptr, layout.descriptor() + 52, 0x7E8000, 3);
+  Rom bad_ptr_rom;
+  ASSERT_TRUE(bad_ptr_rom.LoadFromData(bad_ptr).ok());
+  EXPECT_FALSE(LoadWallKitMetadata(bad_ptr_rom).ok());
 }
 
 }  // namespace
