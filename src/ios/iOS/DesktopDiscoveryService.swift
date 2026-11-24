@@ -139,27 +139,48 @@ final class DesktopDiscoveryService: ObservableObject {
     }
   }
 
+  static func sanitizeResolvedHost(_ raw: String) -> String {
+    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let wasBracketed = trimmed.hasPrefix("[") && trimmed.hasSuffix("]")
+    if wasBracketed {
+      trimmed.removeFirst()
+      trimmed.removeLast()
+    }
+    if let scopeIdx = trimmed.firstIndex(of: "%") {
+      trimmed = String(trimmed[..<scopeIdx])
+    }
+    if trimmed.contains(":") {
+      return "[\(trimmed)]"
+    }
+    return trimmed
+  }
+
   private func resolveEndpoint(_ endpoint: NWEndpoint, hostId: String) {
     connections[hostId]?.cancel()
 
-    let connection = NWConnection(to: endpoint, using: .tcp)
+    let tcpParams = NWParameters.tcp
+    if let ipOptions = tcpParams.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
+      ipOptions.version = .v4
+    }
+    let connection = NWConnection(to: endpoint, using: tcpParams)
     connections[hostId] = connection
 
     connection.stateUpdateHandler = { [weak self] state in
       guard case .ready = state else { return }
       if let innerEndpoint = connection.currentPath?.remoteEndpoint,
          case let .hostPort(host, port) = innerEndpoint {
-        let hostStr: String
+        let rawHost: String
         switch host {
         case .ipv4(let addr):
-          hostStr = "\(addr)"
+          rawHost = "\(addr)"
         case .ipv6(let addr):
-          hostStr = "[\(addr)]"
+          rawHost = "\(addr)"
         case .name(let name, _):
-          hostStr = name
+          rawHost = name
         @unknown default:
-          hostStr = "\(host)"
+          rawHost = "\(host)"
         }
+        let hostStr = Self.sanitizeResolvedHost(rawHost)
         DispatchQueue.main.async {
           if let idx = self?.discoveredHosts.firstIndex(where: { $0.id == hostId }) {
             self?.discoveredHosts[idx].host = hostStr

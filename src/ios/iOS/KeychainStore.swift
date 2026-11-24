@@ -4,14 +4,19 @@ import Security
 final class KeychainStore {
   static func save(value: String, forKey key: String) throws {
     let data = Data(value.utf8)
-    let query: [String: Any] = [
+    let deleteQuery: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrAccount as String: key
+    ]
+    let saveQuery: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrAccount as String: key,
-      kSecValueData as String: data
+      kSecValueData as String: data,
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
     ]
 
-    SecItemDelete(query as CFDictionary)
-    let status = SecItemAdd(query as CFDictionary, nil)
+    SecItemDelete(deleteQuery as CFDictionary)
+    let status = SecItemAdd(saveQuery as CFDictionary, nil)
     guard status == errSecSuccess else {
       throw NSError(domain: "KeychainStore", code: Int(status), userInfo: nil)
     }

@@ -36,18 +36,34 @@ detect_lan_ip() {
   printf '192.168.1.216\n'
 }
 
-detect_tailscale_ip() {
-  local ip=""
+detect_tailscale_cli() {
   if command -v tailscale >/dev/null 2>&1; then
-    ip="$(tailscale ip -4 2>/dev/null | head -n 1 || true)"
+    command -v tailscale
+    return 0
   elif [[ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]]; then
-    ip="$(/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4 2>/dev/null | head -n 1 || true)"
+    printf '/Applications/Tailscale.app/Contents/MacOS/Tailscale\n'
+    return 0
   fi
-  if [[ -n "${ip}" ]]; then
-    printf '%s\n' "${ip}"
-  else
-    printf '100.115.9.3\n'
+  return 1
+}
+
+detect_tailscale_host() {
+  local ts_bin=""
+  local dns_name=""
+  local ip=""
+  if ts_bin="$(detect_tailscale_cli)"; then
+    dns_name="$("${ts_bin}" status --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("Self",{}).get("DNSName") or "").strip().rstrip("."))' 2>/dev/null || true)"
+    if [[ -n "${dns_name}" ]]; then
+      printf '%s\n' "${dns_name}"
+      return 0
+    fi
+    ip="$("${ts_bin}" ip -4 2>/dev/null | head -n 1 || true)"
+    if [[ -n "${ip}" ]]; then
+      printf '%s\n' "${ip}"
+      return 0
+    fi
   fi
+  printf '100.115.9.3\n'
 }
 
 is_loaded() {
@@ -148,16 +164,14 @@ cmd_logs() {
   tail -n 50 "${LOG_FILE}"
 }
 
-cmd_pair_copy() {
-  ensure_token
-  local lan_ip ts_ip
-  lan_ip="$(detect_lan_ip)"
-  ts_ip="$(detect_tailscale_ip)"
+build_pair_url() {
+  local lan_ip="$1"
+  local ts_host="$2"
   YAZE_PAIR_LAN="${lan_ip}" \
-  YAZE_PAIR_TS="${ts_ip}" \
+  YAZE_PAIR_TS="${ts_host}" \
   YAZE_PAIR_PORT="${YAZE_GATEWAY_PORT}" \
   YAZE_PAIR_TOKEN_FILE="${YAZE_GATEWAY_TOKEN_FILE}" \
-  python3 - <<'PY' | pbcopy
+  python3 - <<'PY'
 import os
 import urllib.parse
 
@@ -177,15 +191,157 @@ print(
     )
 )
 PY
-  echo "Copied yaze://pair link to clipboard (LAN ${lan_ip}:${YAZE_GATEWAY_PORT}, Tailscale ${ts_ip}:${YAZE_GATEWAY_PORT})."
+}
+
+cmd_pair_copy() {
+  ensure_token
+  local lan_ip ts_host
+  lan_ip="$(detect_lan_ip)"
+  ts_host="$(detect_tailscale_host)"
+  build_pair_url "${lan_ip}" "${ts_host}" | pbcopy
+  echo "Copied yaze://pair link to clipboard (LAN ${lan_ip}:${YAZE_GATEWAY_PORT}, Tailscale ${ts_host}:${YAZE_GATEWAY_PORT})."
+}
+
+cmd_pair_qr() {
+  ensure_token
+  local open_after=false
+  if [[ "${1:-}" == "--open" ]]; then
+    open_after=true
+  fi
+  local lan_ip ts_host qr_out tmp_payload
+  lan_ip="$(detect_lan_ip)"
+  ts_host="$(detect_tailscale_host)"
+  qr_out="${GATEWAY_DIR}/pair-qr.png"
+
+  build_pair_url "${lan_ip}" "${ts_host}" | pbcopy
+  echo "Copied yaze://pair link to clipboard (LAN ${lan_ip}:${YAZE_GATEWAY_PORT}, Tailscale ${ts_host}:${YAZE_GATEWAY_PORT})."
+
+  tmp_payload="$(mktemp "${TMPDIR:-/tmp}/yaze-pair.XXXXXX")"
+  chmod 600 "${tmp_payload}"
+  trap 'rm -f "${tmp_payload}"' RETURN
+  build_pair_url "${lan_ip}" "${ts_host}" > "${tmp_payload}"
+
+  (
+    umask 077
+    YAZE_QR_IN="${tmp_payload}" YAZE_QR_OUT="${qr_out}" swift - <<'SWIFT'
+import Foundation
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+
+guard let inPath = ProcessInfo.processInfo.environment["YAZE_QR_IN"],
+      let payload = try? String(contentsOfFile: inPath, encoding: .utf8)
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+      !payload.isEmpty else {
+  fputs("Error: pairing payload unavailable\n", stderr)
+  exit(1)
+}
+
+let filter = CIFilter.qrCodeGenerator()
+filter.message = Data(payload.utf8)
+filter.correctionLevel = "M"
+guard let outputImage = filter.outputImage else {
+  fputs("Error: failed to generate QR code\n", stderr)
+  exit(1)
+}
+
+let ciCtx = CIContext()
+let extent = outputImage.extent.integral
+let modW = Int(extent.width)
+let modH = Int(extent.height)
+guard modW > 0, modH > 0, let cgMod = ciCtx.createCGImage(outputImage, from: extent) else {
+  fputs("Error: failed to rasterize QR modules\n", stderr)
+  exit(1)
+}
+
+var raw = [UInt8](repeating: 255, count: modW * modH)
+let graySpace = CGColorSpaceCreateDeviceGray()
+if let modCtx = CGContext(
+  data: &raw,
+  width: modW,
+  height: modH,
+  bitsPerComponent: 8,
+  bytesPerRow: modW,
+  space: graySpace,
+  bitmapInfo: CGImageAlphaInfo.none.rawValue
+) {
+  modCtx.interpolationQuality = .none
+  modCtx.draw(cgMod, in: CGRect(x: 0, y: 0, width: modW, height: modH))
+}
+
+let pad = 2
+let totalW = modW + pad * 2
+let totalH = modH + pad * 2
+func isDark(_ x: Int, _ y: Int) -> Bool {
+  let mx = x - pad
+  let my = y - pad
+  guard mx >= 0, mx < modW, my >= 0, my < modH else { return false }
+  return raw[my * modW + mx] < 128
+}
+
+var y = 0
+while y < totalH {
+  var line = ""
+  for x in 0..<totalW {
+    let top = isDark(x, y)
+    let bot = (y + 1 < totalH) ? isDark(x, y + 1) : false
+    switch (top, bot) {
+    case (true, true): line.append(" ")
+    case (true, false): line.append("▄")
+    case (false, true): line.append("▀")
+    case (false, false): line.append("█")
+    }
+  }
+  print(line)
+  y += 2
+}
+
+let scale = 12
+let pngPad = 4
+let pxW = (modW + pngPad * 2) * scale
+let pxH = (modH + pngPad * 2) * scale
+if let pngCtx = CGContext(
+  data: nil,
+  width: pxW,
+  height: pxH,
+  bitsPerComponent: 8,
+  bytesPerRow: pxW,
+  space: graySpace,
+  bitmapInfo: CGImageAlphaInfo.none.rawValue
+) {
+  pngCtx.setFillColor(gray: 1.0, alpha: 1.0)
+  pngCtx.fill(CGRect(x: 0, y: 0, width: pxW, height: pxH))
+  pngCtx.interpolationQuality = .none
+  pngCtx.draw(
+    cgMod,
+    in: CGRect(x: pngPad * scale, y: pngPad * scale, width: modW * scale, height: modH * scale)
+  )
+  if let finalCG = pngCtx.makeImage(),
+     let outPath = ProcessInfo.processInfo.environment["YAZE_QR_OUT"] {
+    let outURL = URL(fileURLWithPath: outPath) as CFURL
+    if let dest = CGImageDestinationCreateWithURL(outURL, UTType.png.identifier as CFString, 1, nil) {
+      CGImageDestinationAddImage(dest, finalCG, nil)
+      CGImageDestinationFinalize(dest)
+    }
+  }
+}
+SWIFT
+  )
+  chmod 600 "${qr_out}"
+  echo "Saved QR PNG (chmod 600): ${qr_out}"
+  if [[ "${open_after}" == "true" ]]; then
+    open "${qr_out}"
+  fi
 }
 
 cmd_launch_phone() {
   ensure_token
   local device_id="${1:-${DEFAULT_DEVICE_ID}}"
-  local lan_ip ts_ip token
+  local lan_ip ts_host token
   lan_ip="$(detect_lan_ip)"
-  ts_ip="$(detect_tailscale_ip)"
+  ts_host="$(detect_tailscale_host)"
   token="$(tr -d '\r\n' < "${YAZE_GATEWAY_TOKEN_FILE}")"
 
   xcrun devicectl device process launch \
@@ -194,7 +350,7 @@ cmd_launch_phone() {
     org.halext.yaze-ios \
     -- \
     -YazeBootstrapHost "${lan_ip}" \
-    -YazeBootstrapTailscale "${ts_ip}" \
+    -YazeBootstrapTailscale "${ts_host}" \
     -YazeBootstrapPort "${YAZE_GATEWAY_PORT}" \
     -YazeBootstrapLabel "Oracle M5" \
     -YazeBootstrapToken "${token}"
@@ -254,6 +410,7 @@ Commands:
   restart                 Restart LaunchAgent and verify health
   logs [-f|--follow]      Show or tail ${LOG_FILE}
   pair-copy               Copy yaze://pair link (LAN + Tailscale + Bearer) to clipboard
+  pair-qr [--open]        Generate pairing QR PNG (~/.yaze/gateway/pair-qr.png), terminal QR, and copy link
   launch-phone [id]       Launch org.halext.yaze-ios on paired iPhone with bootstrap args
   upgrade <z3ed-path>     Swap ~/.yaze/gateway/z3ed (+ assets), save .prev backup, and restart
 EOF
@@ -266,6 +423,7 @@ case "${1:-}" in
   restart) cmd_restart ;;
   logs) shift; cmd_logs "$@" ;;
   pair-copy) cmd_pair_copy ;;
+  pair-qr) shift; cmd_pair_qr "$@" ;;
   launch-phone) shift; cmd_launch_phone "${1:-}" ;;
   upgrade) shift; cmd_upgrade "${1:-}" ;;
   -h|--help|"") usage ;;

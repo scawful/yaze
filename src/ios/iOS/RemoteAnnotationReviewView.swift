@@ -24,6 +24,10 @@ struct RemoteAnnotationReviewView: View {
 
   @ObservedObject var apiClient: DesktopAPIClient
   var isEmbeddedInNavigationStack: Bool = false
+  var isProbing: Bool = false
+  var onReconnect: (() -> Void)? = nil
+  var onScanQR: (() -> Void)? = nil
+  var onOpenConnect: (() -> Void)? = nil
 
   @State private var annotations: [CanvasAnnotation] = []
   @State private var statusFilter: StatusFilter = .open
@@ -148,10 +152,14 @@ struct RemoteAnnotationReviewView: View {
 
       if !apiClient.isConnected {
         Section {
-          ContentUnavailableView(
-            "Desktop Disconnected",
+          CompanionDisconnectedView(
+            title: "Desktop Disconnected",
             systemImage: "pencil.and.outline",
-            description: Text("Connect in the Connect tab to load annotations.json.")
+            subtitle: "Reconnect automatically or scan your Mac pairing QR to load annotations.json.",
+            isProbing: isProbing,
+            onReconnect: onReconnect,
+            onScanQR: onScanQR,
+            onOpenConnect: onOpenConnect
           )
         }
       } else if targetGroups.isEmpty && !isLoading {

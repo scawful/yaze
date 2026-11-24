@@ -6,25 +6,34 @@ struct DesktopConnectionView: View {
   @ObservedObject var apiClient: DesktopAPIClient
   private let externalDiscovery: DesktopDiscoveryService?
   private let externalSettingsStore: YazeSettingsStore?
+  private let externalAutoConnector: GatewayAutoConnector?
+  private let onScanQR: (() -> Void)?
 
   @StateObject private var fallbackDiscovery = DesktopDiscoveryService()
   @StateObject private var fallbackSettingsStore = YazeSettingsStore()
+  @StateObject private var fallbackAutoConnector = GatewayAutoConnector()
 
   init(
     apiClient: DesktopAPIClient,
     discovery: DesktopDiscoveryService? = nil,
-    settingsStore: YazeSettingsStore? = nil
+    settingsStore: YazeSettingsStore? = nil,
+    autoConnector: GatewayAutoConnector? = nil,
+    onScanQR: (() -> Void)? = nil
   ) {
     self.apiClient = apiClient
     self.externalDiscovery = discovery
     self.externalSettingsStore = settingsStore
+    self.externalAutoConnector = autoConnector
+    self.onScanQR = onScanQR
   }
 
   var body: some View {
     DesktopConnectionContent(
       apiClient: apiClient,
       discovery: externalDiscovery ?? fallbackDiscovery,
-      settingsStore: externalSettingsStore ?? fallbackSettingsStore
+      settingsStore: externalSettingsStore ?? fallbackSettingsStore,
+      autoConnector: externalAutoConnector ?? fallbackAutoConnector,
+      externalScanQR: onScanQR
     )
   }
 }
@@ -33,6 +42,8 @@ private struct DesktopConnectionContent: View {
   @ObservedObject var apiClient: DesktopAPIClient
   @ObservedObject var discovery: DesktopDiscoveryService
   @ObservedObject var settingsStore: YazeSettingsStore
+  @ObservedObject var autoConnector: GatewayAutoConnector
+  let externalScanQR: (() -> Void)?
 
   @State private var manualLabel = ""
   @State private var manualHost = ""
@@ -41,17 +52,27 @@ private struct DesktopConnectionContent: View {
   @State private var bearerTokenDraft = ""
   @State private var revealToken = false
   @State private var tokenStatusMessage = ""
+  @State private var showAdvancedSetup = false
+  @State private var showInternalQRScanner = false
 
   private var validPort: UInt16? {
     guard let port = UInt16(manualPort), port > 0 else { return nil }
     return port
   }
 
+  private var effectiveRoute: GatewayAutoConnector.RouteKind {
+    GatewayAutoConnector.routeKind(
+      for: apiClient.connectedHost,
+      connected: apiClient.isConnected,
+      probing: autoConnector.isProbing || apiClient.isConnecting
+    )
+  }
+
   var body: some View {
     NavigationStack {
       List {
         connectionStatusSection
-        authenticationSection
+        quickPairSection
 
         if apiClient.isConnected {
           connectedCapabilitiesSection
@@ -60,10 +81,15 @@ private struct DesktopConnectionContent: View {
 
         savedHostsSection
         discoveredHostsSection
-        manualConnectionSection
+        advancedSetupSection
       }
       .navigationTitle("Desktop Connection")
       .navigationBarTitleDisplayMode(.inline)
+      .sheet(isPresented: $showInternalQRScanner) {
+        QRPairingScannerView { code in
+          applyClipboardOrQR(code)
+        }
+      }
       .onAppear {
         if bearerTokenDraft.isEmpty {
           bearerTokenDraft = apiClient.authToken
@@ -84,19 +110,58 @@ private struct DesktopConnectionContent: View {
     }
   }
 
+  private func applyClipboardOrQR(_ raw: String) {
+    if let result = CompanionPairingBootstrap.applySmartClipboard(
+      raw,
+      settingsStore: settingsStore,
+      apiClient: apiClient,
+      connectNow: false
+    ) {
+      bearerTokenDraft = apiClient.authToken
+      if let active = settingsStore.activeManualRemoteHost {
+        manualLabel = active.label
+        manualHost = active.host
+        manualPort = "\(active.port)"
+        manualUseTLS = active.useTLS
+      }
+      tokenStatusMessage = result
+      autoConnector.connectBestAvailable(
+        settingsStore: settingsStore,
+        discovery: discovery,
+        apiClient: apiClient,
+        force: true
+      )
+    } else {
+      tokenStatusMessage = "Clipboard does not hold a yaze://pair link, URL, or Bearer token"
+    }
+  }
+
   // MARK: - Sections
 
   private var connectionStatusSection: some View {
     Section {
       HStack {
-        Image(systemName: apiClient.isConnected ? "checkmark.circle.fill" : "circle")
-          .foregroundStyle(apiClient.isConnected ? .green : .secondary)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(apiClient.isConnecting ? "Connecting…" : (apiClient.isConnected ? "Connected" : "Disconnected"))
-            .font(.headline)
+        Image(systemName: apiClient.isConnected ? "checkmark.circle.fill" : (effectiveRoute == .connecting ? "arrow.triangle.2.circlepath.circle.fill" : "circle"))
+          .foregroundStyle(apiClient.isConnected ? .green : (effectiveRoute == .connecting ? .blue : .secondary))
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(spacing: 6) {
+            Text(effectiveRoute == .connecting ? "Connecting…" : (apiClient.isConnected ? "Connected" : "Disconnected"))
+              .font(.headline)
+            Text(effectiveRoute.rawValue)
+              .font(.caption2.weight(.semibold))
+              .padding(.horizontal, 7)
+              .padding(.vertical, 2)
+              .background((apiClient.isConnected ? Color.green : Color.secondary).opacity(0.16))
+              .foregroundStyle(apiClient.isConnected ? .green : .secondary)
+              .clipShape(Capsule())
+          }
           if let host = apiClient.connectedHost {
             Text(host.baseURL)
-              .font(.caption)
+              .font(.caption.monospaced())
+              .foregroundStyle(.secondary)
+          } else if !autoConnector.lastProbeSummary.isEmpty {
+            Text(autoConnector.lastProbeSummary)
+              .font(.caption2)
               .foregroundStyle(.secondary)
           }
           if let health = apiClient.health {
@@ -117,12 +182,23 @@ private struct DesktopConnectionContent: View {
           }
         }
         Spacer()
-        if apiClient.isConnected || apiClient.isConnecting {
-          Button(apiClient.isConnecting ? "Cancel" : "Disconnect") {
+        if apiClient.isConnected || apiClient.isConnecting || autoConnector.isProbing {
+          Button(apiClient.isConnected ? "Disconnect" : "Cancel") {
             apiClient.disconnect()
           }
           .buttonStyle(.bordered)
           .tint(.red)
+        } else {
+          Button("Reconnect") {
+            discovery.startBrowsing()
+            autoConnector.connectBestAvailable(
+              settingsStore: settingsStore,
+              discovery: discovery,
+              apiClient: apiClient,
+              force: true
+            )
+          }
+          .buttonStyle(.borderedProminent)
         }
       }
 
@@ -136,80 +212,42 @@ private struct DesktopConnectionContent: View {
     }
   }
 
-  private var authenticationSection: some View {
+  private var quickPairSection: some View {
     Section {
-      HStack {
-        if revealToken {
-          TextField("Bearer token (~/.yaze/remote-api.token)", text: $bearerTokenDraft)
-            .font(.caption.monospaced())
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
-        } else {
-          SecureField("Bearer token (~/.yaze/remote-api.token)", text: $bearerTokenDraft)
-            .font(.caption.monospaced())
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
-        }
+      HStack(spacing: 10) {
         Button {
-          revealToken.toggle()
-        } label: {
-          Image(systemName: revealToken ? "eye.slash" : "eye")
-            .foregroundStyle(.secondary)
-        }
-        .buttonStyle(.plain)
-      }
-
-      HStack {
-        Button("Save Token") {
-          apiClient.setAuthToken(bearerTokenDraft, persistToKeychain: true)
-          tokenStatusMessage = apiClient.authToken.isEmpty ? "Token cleared" : "Saved to Keychain"
-          if let host = apiClient.connectedHost {
-            apiClient.connect(to: host)
+          if let externalScanQR {
+            externalScanQR()
+          } else {
+            showInternalQRScanner = true
           }
+        } label: {
+          Label("Scan Pairing QR", systemImage: "qrcode.viewfinder")
+            .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
 
-        if !apiClient.authToken.isEmpty || !bearerTokenDraft.isEmpty {
-          Button("Clear", role: .destructive) {
-            bearerTokenDraft = ""
-            apiClient.setAuthToken("", persistToKeychain: true)
-            tokenStatusMessage = "Token removed"
-          }
-          .buttonStyle(.bordered)
+        Button {
+          applyClipboardOrQR(UIPasteboard.general.string ?? "")
+        } label: {
+          Label("Paste Link", systemImage: "doc.on.clipboard")
+            .frame(maxWidth: .infinity)
         }
+        .buttonStyle(.bordered)
+      }
 
-        Spacer()
-
+      HStack {
         if !apiClient.authToken.isEmpty {
-          Label("Keychain", systemImage: "key.fill")
-            .font(.caption2)
+          Label("Bearer Token Saved in Keychain", systemImage: "key.fill")
+            .font(.caption)
             .foregroundStyle(.green)
-        }
-      }
-
-      Button {
-        if let raw = UIPasteboard.general.string,
-           let result = CompanionPairingBootstrap.applyURLString(
-             raw,
-             settingsStore: settingsStore,
-             apiClient: apiClient,
-             connectNow: true
-           ) {
-          bearerTokenDraft = apiClient.authToken
-          if let active = settingsStore.activeManualRemoteHost {
-            manualLabel = active.label
-            manualHost = active.host
-            manualPort = "\(active.port)"
-            manualUseTLS = active.useTLS
-          }
-          tokenStatusMessage = result
         } else {
-          tokenStatusMessage = "Clipboard does not contain a yaze://pair?... link"
+          Label("No Bearer token saved yet", systemImage: "key")
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
-      } label: {
-        Label("Paste Pairing Link", systemImage: "link.badge.plus")
+        Spacer()
       }
-      .buttonStyle(.bordered)
 
       if !tokenStatusMessage.isEmpty {
         Text(tokenStatusMessage)
@@ -217,9 +255,9 @@ private struct DesktopConnectionContent: View {
           .foregroundStyle(.secondary)
       }
     } header: {
-      Text("Authentication")
+      Text("Quick Pair")
     } footer: {
-      Text("Sent as Authorization: Bearer on all endpoints except /api/v1/health.")
+      Text("Run ~/.yaze/gateway/yaze-gateway pair-qr --open on your Mac and scan with the camera, or paste any yaze://pair link or token.")
     }
   }
 
@@ -397,59 +435,109 @@ private struct DesktopConnectionContent: View {
     }
   }
 
-  private var manualConnectionSection: some View {
+  private var advancedSetupSection: some View {
     Section {
-      HStack(spacing: 8) {
-        Button("oracle-m5") {
-          manualLabel = "oracle-m5 (Tailscale)"
-          manualHost = "oracle-m5"
-          manualPort = "8080"
-          manualUseTLS = false
+      DisclosureGroup("Advanced Setup", isExpanded: $showAdvancedSetup) {
+        HStack {
+          if revealToken {
+            TextField("Bearer token (~/.yaze/remote-api.token)", text: $bearerTokenDraft)
+              .font(.caption.monospaced())
+              .autocorrectionDisabled()
+              .textInputAutocapitalization(.never)
+          } else {
+            SecureField("Bearer token (~/.yaze/remote-api.token)", text: $bearerTokenDraft)
+              .font(.caption.monospaced())
+              .autocorrectionDisabled()
+              .textInputAutocapitalization(.never)
+          }
+          Button {
+            revealToken.toggle()
+          } label: {
+            Image(systemName: revealToken ? "eye.slash" : "eye")
+              .foregroundStyle(.secondary)
+          }
+          .buttonStyle(.plain)
         }
-        .buttonStyle(.bordered)
-        .font(.caption)
 
-        Button("localhost") {
-          manualLabel = "Localhost"
-          manualHost = "127.0.0.1"
-          manualPort = "8080"
-          manualUseTLS = false
+        HStack {
+          Button("Save Token") {
+            apiClient.setAuthToken(bearerTokenDraft, persistToKeychain: true)
+            tokenStatusMessage = apiClient.authToken.isEmpty ? "Token cleared" : "Saved to Keychain"
+            if let host = apiClient.connectedHost {
+              apiClient.connect(to: host)
+            }
+          }
+          .buttonStyle(.borderedProminent)
+
+          if !apiClient.authToken.isEmpty || !bearerTokenDraft.isEmpty {
+            Button("Clear", role: .destructive) {
+              bearerTokenDraft = ""
+              apiClient.setAuthToken("", persistToKeychain: true)
+              tokenStatusMessage = "Token removed"
+            }
+            .buttonStyle(.bordered)
+          }
         }
-        .buttonStyle(.bordered)
-        .font(.caption)
-      }
 
-      TextField("Label (optional, e.g. Desktop M5)", text: $manualLabel)
+        HStack(spacing: 8) {
+          Button("Oracle M5 (LAN)") {
+            manualLabel = "Oracle M5 (LAN)"
+            manualHost = "Oracle-M5.local"
+            manualPort = "8080"
+            manualUseTLS = false
+          }
+          .buttonStyle(.bordered)
+          .font(.caption)
 
-      TextField("Host (IP, oracle-m5, or *.ts.net)", text: $manualHost)
-        .textContentType(.URL)
-        .autocorrectionDisabled()
-        .textInputAutocapitalization(.never)
+          Button("Oracle M5 (Tailscale)") {
+            manualLabel = "Oracle M5 (Tailscale)"
+            manualHost = "oracle-m5.tail23ff5d.ts.net"
+            manualPort = "8080"
+            manualUseTLS = false
+          }
+          .buttonStyle(.bordered)
+          .font(.caption)
 
-      TextField("Port", text: $manualPort)
-        .keyboardType(.numberPad)
+          Button("localhost") {
+            manualLabel = "Localhost"
+            manualHost = "127.0.0.1"
+            manualPort = "8080"
+            manualUseTLS = false
+          }
+          .buttonStyle(.bordered)
+          .font(.caption)
+        }
 
-      Toggle("Use HTTPS (TLS)", isOn: $manualUseTLS)
+        TextField("Label (optional, e.g. Oracle M5)", text: $manualLabel)
 
-      Button("Connect & Save Host") {
-        guard let port = validPort else { return }
-        let trimmedHost = manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        let saved = settingsStore.saveManualRemoteHost(
-          label: manualLabel,
-          host: trimmedHost,
-          port: port,
-          useTLS: manualUseTLS
+        TextField("Host (IP, Oracle-M5.local, or *.ts.net)", text: $manualHost)
+          .textContentType(.URL)
+          .autocorrectionDisabled()
+          .textInputAutocapitalization(.never)
+
+        TextField("Port", text: $manualPort)
+          .keyboardType(.numberPad)
+
+        Toggle("Use HTTPS (TLS)", isOn: $manualUseTLS)
+
+        Button("Connect & Save Host") {
+          guard let port = validPort else { return }
+          let trimmedHost = manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
+          let saved = settingsStore.saveManualRemoteHost(
+            label: manualLabel,
+            host: trimmedHost,
+            port: port,
+            useTLS: manualUseTLS
+          )
+          apiClient.connect(to: saved.asDiscoveredHost)
+        }
+        .disabled(
+          apiClient.isConnecting || validPort == nil ||
+            manualHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         )
-        apiClient.connect(to: saved.asDiscoveredHost)
       }
-      .disabled(
-        apiClient.isConnecting || validPort == nil ||
-          manualHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      )
-    } header: {
-      Text("Manual / Tailscale Connection")
     } footer: {
-      Text("Saved hosts persist in settings.json for Tailscale (`oracle-m5` / `*.ts.net`) or direct LAN IP.")
+      Text("Manual host entry and raw Bearer token override for custom hosts.")
     }
   }
 

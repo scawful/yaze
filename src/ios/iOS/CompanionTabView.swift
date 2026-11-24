@@ -27,34 +27,79 @@ struct CompanionTabView: View {
     case connect
   }
 
+  @Environment(\.scenePhase) private var scenePhase
+
   @StateObject private var settingsStore = YazeSettingsStore()
   @StateObject private var discovery = DesktopDiscoveryService()
   @StateObject private var apiClient = DesktopAPIClient()
+  @StateObject private var autoConnector = GatewayAutoConnector()
 
   @State private var selectedTab: Tab = .proposals
   @State private var waitingProposalsCount: Int = 0
-  @State private var didAttemptAutoConnect = false
   @State private var didApplyLaunchBootstrap = false
-  @State private var fallbackHostsQueue: [YazeSettings.ManualHost] = []
-  @State private var isAutoFallbackEnabled = false
+  @State private var showQRScanner = false
+
+  private func reconnectNow() {
+    discovery.startBrowsing()
+    autoConnector.connectBestAvailable(
+      settingsStore: settingsStore,
+      discovery: discovery,
+      apiClient: apiClient,
+      force: true
+    )
+  }
+
+  private func handlePairingCode(_ raw: String) {
+    guard let result = CompanionPairingBootstrap.applySmartClipboard(
+      raw,
+      settingsStore: settingsStore,
+      apiClient: apiClient,
+      connectNow: false
+    ) else {
+      selectedTab = .connect
+      apiClient.lastError = "QR code is not a valid yaze://pair link or host URL."
+      return
+    }
+    _ = result
+    reconnectNow()
+  }
 
   var body: some View {
     TabView(selection: $selectedTab) {
-      ProposalInboxView(apiClient: apiClient, waitingCount: $waitingProposalsCount)
-        .tabItem {
-          Label("Proposals", systemImage: "tray.full")
-        }
-        .badge(waitingProposalsCount)
-        .tag(Tab.proposals)
+      ProposalInboxView(
+        apiClient: apiClient,
+        waitingCount: $waitingProposalsCount,
+        isProbing: autoConnector.isProbing,
+        onReconnect: reconnectNow,
+        onScanQR: { showQRScanner = true },
+        onOpenConnect: { selectedTab = .connect }
+      )
+      .tabItem {
+        Label("Proposals", systemImage: "tray.full")
+      }
+      .badge(waitingProposalsCount)
+      .tag(Tab.proposals)
 
-      RemoteAnnotationReviewView(apiClient: apiClient)
-        .tabItem {
-          Label("Annotate", systemImage: "pencil.and.outline")
-        }
-        .tag(Tab.annotate)
+      RemoteAnnotationReviewView(
+        apiClient: apiClient,
+        isProbing: autoConnector.isProbing,
+        onReconnect: reconnectNow,
+        onScanQR: { showQRScanner = true },
+        onOpenConnect: { selectedTab = .connect }
+      )
+      .tabItem {
+        Label("Annotate", systemImage: "pencil.and.outline")
+      }
+      .tag(Tab.annotate)
 
       NavigationStack {
-        ProgressionDashboardView(apiClient: apiClient)
+        ProgressionDashboardView(
+          apiClient: apiClient,
+          isProbing: autoConnector.isProbing,
+          onReconnect: reconnectNow,
+          onScanQR: { showQRScanner = true },
+          onOpenConnect: { selectedTab = .connect }
+        )
       }
       .tabItem {
         Label("Board", systemImage: "diamond.fill")
@@ -64,51 +109,71 @@ struct CompanionTabView: View {
       DesktopConnectionView(
         apiClient: apiClient,
         discovery: discovery,
-        settingsStore: settingsStore
+        settingsStore: settingsStore,
+        autoConnector: autoConnector,
+        onScanQR: { showQRScanner = true }
       )
       .tabItem {
         Label("Connect", systemImage: "desktopcomputer")
       }
       .tag(Tab.connect)
     }
+    .sheet(isPresented: $showQRScanner) {
+      QRPairingScannerView { code in
+        handlePairingCode(code)
+      }
+    }
     .onAppear {
       apiClient.reloadAuthTokenFromKeychain()
       applyLaunchBootstrapIfNeeded()
       discovery.startBrowsing()
-      attemptAutoConnectIfNeeded()
+      autoConnector.startMonitoring(
+        settingsStore: settingsStore,
+        discovery: discovery,
+        apiClient: apiClient
+      )
+      autoConnector.connectBestAvailable(
+        settingsStore: settingsStore,
+        discovery: discovery,
+        apiClient: apiClient,
+        force: false
+      )
+    }
+    .onChange(of: scenePhase) { _, phase in
+      guard phase == .active else { return }
+      discovery.startBrowsing()
+      if !apiClient.isConnected {
+        autoConnector.connectBestAvailable(
+          settingsStore: settingsStore,
+          discovery: discovery,
+          apiClient: apiClient,
+          force: false
+        )
+      }
     }
     .onOpenURL { url in
-      guard let payload = CompanionPairingBootstrap.parseURL(url) else { return }
-      isAutoFallbackEnabled = false
-      fallbackHostsQueue.removeAll()
-      didAttemptAutoConnect = true
-      CompanionPairingBootstrap.apply(
-        payload,
-        settingsStore: settingsStore,
-        apiClient: apiClient,
-        connectNow: true
-      )
-      queueRemainingFallbackHosts(excludingId: settingsStore.activeManualRemoteHost?.id)
-    }
-    .onChange(of: discovery.discoveredHosts) { _, _ in
-      attemptAutoConnectIfNeeded()
-    }
-    .onChange(of: apiClient.lastError) { _, errorText in
-      guard !errorText.isEmpty,
-            isAutoFallbackEnabled,
-            !apiClient.isConnected,
-            !apiClient.isConnecting,
-            !fallbackHostsQueue.isEmpty else {
-        return
+      if let payload = CompanionPairingBootstrap.parseURL(url) {
+        CompanionPairingBootstrap.apply(
+          payload,
+          settingsStore: settingsStore,
+          apiClient: apiClient,
+          connectNow: false
+        )
+        reconnectNow()
       }
-      let nextHost = fallbackHostsQueue.removeFirst()
-      settingsStore.setActiveRemoteHostId(nextHost.id)
-      apiClient.connect(to: nextHost.asDiscoveredHost)
+    }
+    .onChange(of: discovery.discoveredHosts) { _, hosts in
+      if !apiClient.isConnected && hosts.contains(where: { !$0.host.isEmpty }) {
+        autoConnector.connectBestAvailable(
+          settingsStore: settingsStore,
+          discovery: discovery,
+          apiClient: apiClient,
+          force: false
+        )
+      }
     }
     .onChange(of: apiClient.isConnected) { _, connected in
       if connected {
-        isAutoFallbackEnabled = false
-        fallbackHostsQueue.removeAll()
         Task {
           await refreshWaitingBadge()
         }
@@ -128,35 +193,6 @@ struct CompanionTabView: View {
         apiClient: apiClient,
         connectNow: false
       )
-    }
-  }
-
-  private func queueRemainingFallbackHosts(excludingId: String?) {
-    fallbackHostsQueue = settingsStore.settings.remote.manualHosts.filter {
-      $0.id != excludingId && !$0.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-    isAutoFallbackEnabled = !fallbackHostsQueue.isEmpty
-  }
-
-  private func attemptAutoConnectIfNeeded() {
-    guard !didAttemptAutoConnect,
-          settingsStore.settings.remote.autoConnect,
-          !apiClient.isConnected,
-          !apiClient.isConnecting else {
-      return
-    }
-
-    if let active = settingsStore.activeManualRemoteHost,
-       !active.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      didAttemptAutoConnect = true
-      queueRemainingFallbackHosts(excludingId: active.id)
-      apiClient.connect(to: active.asDiscoveredHost)
-      return
-    }
-
-    if let discovered = discovery.discoveredHosts.first(where: { !$0.host.isEmpty }) {
-      didAttemptAutoConnect = true
-      apiClient.connect(to: discovered)
     }
   }
 

@@ -558,22 +558,7 @@ struct ProposalDetailView: View {
   // MARK: - Badges
 
   private func statePill(_ state: ProposalQueueState) -> some View {
-    let color: Color = {
-      switch state {
-      case .queued: return .blue
-      case .inReview: return .orange
-      case .later: return .purple
-      case .applied: return .green
-      case .dismissed: return .gray
-      }
-    }()
-    return Text(state.displayName)
-      .font(.caption2.weight(.semibold))
-      .padding(.horizontal, 8)
-      .padding(.vertical, 3)
-      .background(color.opacity(0.16))
-      .foregroundStyle(color)
-      .clipShape(Capsule())
+    ProposalStateBadge(state: state, horizontalPadding: 8, verticalPadding: 3)
   }
 
   @ViewBuilder

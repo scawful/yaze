@@ -4,19 +4,43 @@ import SwiftUI
 /// Open Calls (`needs-you`), Updates feed, Pins, and Agents/Locks status.
 struct ProgressionDashboardView: View {
   private let externalClient: DesktopAPIClient?
+  var isProbing: Bool = false
+  var onReconnect: (() -> Void)? = nil
+  var onScanQR: (() -> Void)? = nil
+  var onOpenConnect: (() -> Void)? = nil
   @StateObject private var fallbackClient = DesktopAPIClient()
 
-  init(apiClient: DesktopAPIClient? = nil) {
+  init(
+    apiClient: DesktopAPIClient? = nil,
+    isProbing: Bool = false,
+    onReconnect: (() -> Void)? = nil,
+    onScanQR: (() -> Void)? = nil,
+    onOpenConnect: (() -> Void)? = nil
+  ) {
     self.externalClient = apiClient
+    self.isProbing = isProbing
+    self.onReconnect = onReconnect
+    self.onScanQR = onScanQR
+    self.onOpenConnect = onOpenConnect
   }
 
   var body: some View {
-    ProgressionDashboardContent(apiClient: externalClient ?? fallbackClient)
+    ProgressionDashboardContent(
+      apiClient: externalClient ?? fallbackClient,
+      isProbing: isProbing,
+      onReconnect: onReconnect,
+      onScanQR: onScanQR,
+      onOpenConnect: onOpenConnect
+    )
   }
 }
 
 private struct ProgressionDashboardContent: View {
   @ObservedObject var apiClient: DesktopAPIClient
+  let isProbing: Bool
+  let onReconnect: (() -> Void)?
+  let onScanQR: (() -> Void)?
+  let onOpenConnect: (() -> Void)?
 
   @State private var atlas: BoardAtlasResponse?
   @State private var updates: [BoardUpdate] = []
@@ -63,10 +87,14 @@ private struct ProgressionDashboardContent: View {
   var body: some View {
     Group {
       if !apiClient.isConnected {
-        ContentUnavailableView(
-          "Planning Board Offline",
+        CompanionDisconnectedView(
+          title: "Planning Board Offline",
           systemImage: "diamond.fill",
-          description: Text("Connect to Yaze Desktop or z3ed in the Connect tab to load live Focus beats, Open Calls, Updates, and Agents.")
+          subtitle: "Reconnect automatically or scan your Mac pairing QR to load live Focus beats, Open Calls, and Agents.",
+          isProbing: isProbing,
+          onReconnect: onReconnect,
+          onScanQR: onScanQR,
+          onOpenConnect: onOpenConnect
         )
       } else {
         boardList

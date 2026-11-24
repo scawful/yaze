@@ -73,6 +73,7 @@ enum ProposalQueueState: String, Codable, CaseIterable, Hashable {
   case later
   case applied
   case dismissed
+  case landed
 
   var displayName: String {
     switch self {
@@ -81,11 +82,18 @@ enum ProposalQueueState: String, Codable, CaseIterable, Hashable {
     case .later: return "Later"
     case .applied: return "Applied"
     case .dismissed: return "Dismissed"
+    case .landed: return "Landed"
     }
   }
 
   var isWaiting: Bool {
     self == .queued || self == .inReview
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    let raw = (try? container.decode(String.self)) ?? "queued"
+    self = ProposalQueueState(rawValue: raw) ?? .queued
   }
 }
 
@@ -134,6 +142,10 @@ struct ProposalSummary: Identifiable, Codable, Hashable {
   let previewCount: Int
   var verdict: ProposalVerdict
   var commentCount: Int
+  let viewerKind: String?
+  let reviewBoardId: String?
+  let liveBaseSha256: String?
+  let dependsOn: [String]?
 
   var compositeID: String { "\(kind):\(id)" }
   var proposalKind: ProposalKind { ProposalKind(rawValue: kind) }
@@ -146,6 +158,10 @@ struct ProposalSummary: Identifiable, Codable, Hashable {
     case updatedAt = "updated_at"
     case previewCount = "preview_count"
     case commentCount = "comment_count"
+    case viewerKind = "viewer_kind"
+    case reviewBoardId = "review_board_id"
+    case liveBaseSha256 = "live_base_sha256"
+    case dependsOn = "depends_on"
   }
 
   init(
@@ -164,7 +180,11 @@ struct ProposalSummary: Identifiable, Codable, Hashable {
     updatedAt: String = "",
     previewCount: Int = 0,
     verdict: ProposalVerdict = .none,
-    commentCount: Int = 0
+    commentCount: Int = 0,
+    viewerKind: String? = nil,
+    reviewBoardId: String? = nil,
+    liveBaseSha256: String? = nil,
+    dependsOn: [String]? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -182,6 +202,10 @@ struct ProposalSummary: Identifiable, Codable, Hashable {
     self.previewCount = previewCount
     self.verdict = verdict
     self.commentCount = commentCount
+    self.viewerKind = viewerKind
+    self.reviewBoardId = reviewBoardId
+    self.liveBaseSha256 = liveBaseSha256
+    self.dependsOn = dependsOn
   }
 
   init(from decoder: Decoder) throws {
@@ -202,6 +226,10 @@ struct ProposalSummary: Identifiable, Codable, Hashable {
     previewCount = try container.decodeIfPresent(Int.self, forKey: .previewCount) ?? 0
     verdict = try container.decodeIfPresent(ProposalVerdict.self, forKey: .verdict) ?? .none
     commentCount = try container.decodeIfPresent(Int.self, forKey: .commentCount) ?? 0
+    viewerKind = try container.decodeIfPresent(String.self, forKey: .viewerKind)
+    reviewBoardId = try container.decodeIfPresent(String.self, forKey: .reviewBoardId)
+    liveBaseSha256 = try container.decodeIfPresent(String.self, forKey: .liveBaseSha256)
+    dependsOn = try container.decodeIfPresent([String].self, forKey: .dependsOn)
   }
 }
 
@@ -327,6 +355,10 @@ struct ProposalDetail: Identifiable, Codable, Hashable {
   var commentCount: Int
   let previews: [ProposalPreviewRef]
   var feedback: [ProposalFeedbackEntry]
+  let viewerKind: String?
+  let reviewBoardId: String?
+  let liveBaseSha256: String?
+  let dependsOn: [String]?
 
   var proposalKind: ProposalKind { ProposalKind(rawValue: kind) }
   var displayTitle: String { title.isEmpty ? id : title }
@@ -348,7 +380,11 @@ struct ProposalDetail: Identifiable, Codable, Hashable {
       updatedAt: updatedAt,
       previewCount: max(previewCount, previews.count),
       verdict: verdict,
-      commentCount: max(commentCount, feedback.count)
+      commentCount: max(commentCount, feedback.count),
+      viewerKind: viewerKind,
+      reviewBoardId: reviewBoardId,
+      liveBaseSha256: liveBaseSha256,
+      dependsOn: dependsOn
     )
   }
 
@@ -360,6 +396,10 @@ struct ProposalDetail: Identifiable, Codable, Hashable {
     case previewCount = "preview_count"
     case commentCount = "comment_count"
     case previews, feedback
+    case viewerKind = "viewer_kind"
+    case reviewBoardId = "review_board_id"
+    case liveBaseSha256 = "live_base_sha256"
+    case dependsOn = "depends_on"
   }
 
   init(
@@ -380,7 +420,11 @@ struct ProposalDetail: Identifiable, Codable, Hashable {
     verdict: ProposalVerdict = .none,
     commentCount: Int = 0,
     previews: [ProposalPreviewRef] = [],
-    feedback: [ProposalFeedbackEntry] = []
+    feedback: [ProposalFeedbackEntry] = [],
+    viewerKind: String? = nil,
+    reviewBoardId: String? = nil,
+    liveBaseSha256: String? = nil,
+    dependsOn: [String]? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -400,6 +444,10 @@ struct ProposalDetail: Identifiable, Codable, Hashable {
     self.commentCount = commentCount
     self.previews = previews
     self.feedback = feedback
+    self.viewerKind = viewerKind
+    self.reviewBoardId = reviewBoardId
+    self.liveBaseSha256 = liveBaseSha256
+    self.dependsOn = dependsOn
   }
 
   init(from decoder: Decoder) throws {
@@ -422,6 +470,10 @@ struct ProposalDetail: Identifiable, Codable, Hashable {
     previewCount = try container.decodeIfPresent(Int.self, forKey: .previewCount) ?? previews.count
     verdict = try container.decodeIfPresent(ProposalVerdict.self, forKey: .verdict) ?? .none
     commentCount = try container.decodeIfPresent(Int.self, forKey: .commentCount) ?? feedback.count
+    viewerKind = try container.decodeIfPresent(String.self, forKey: .viewerKind)
+    reviewBoardId = try container.decodeIfPresent(String.self, forKey: .reviewBoardId)
+    liveBaseSha256 = try container.decodeIfPresent(String.self, forKey: .liveBaseSha256)
+    dependsOn = try container.decodeIfPresent([String].self, forKey: .dependsOn)
   }
 }
 

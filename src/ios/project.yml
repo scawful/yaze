@@ -70,6 +70,8 @@ targets:
       - path: iOS/DesktopAPIClient.swift
       - path: iOS/DesktopConnectionView.swift
       - path: iOS/DesktopDiscoveryService.swift
+      - path: iOS/GatewayAutoConnector.swift
+      - path: iOS/QRPairingScannerView.swift
       - path: iOS/YazeCompanionApp.swift
       - path: iOS/CompanionTabView.swift
       - path: iOS/ProposalModels.swift
@@ -164,6 +166,8 @@ targets:
       - path: iOS/DesktopAPIClient.swift
       - path: iOS/DesktopConnectionView.swift
       - path: iOS/DesktopDiscoveryService.swift
+      - path: iOS/GatewayAutoConnector.swift
+      - path: iOS/QRPairingScannerView.swift
       - path: iOS/KeychainStore.swift
       - path: iOS/YazeSettingsStore.swift
       - path: iOS/ProposalModels.swift
@@ -211,3 +215,4 @@ targets:
       - sdk: PencilKit.framework
       - sdk: CoreGraphics.framework
       - sdk: QuartzCore.framework
+      - sdk: AVFoundation.framework

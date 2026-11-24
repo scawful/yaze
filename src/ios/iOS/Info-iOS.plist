@@ -103,12 +103,28 @@
 				<key>NSIncludesSubdomains</key>
 				<true/>
 			</dict>
+			<key>oracle-m5</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+			</dict>
+			<key>Oracle-M5.local</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+			</dict>
 		</dict>
 	</dict>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_yaze._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>YAZE uses the camera to scan pairing QR codes from your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>YAZE needs local network access to discover desktop instances and reach AI and build/test servers.</string>
 	<key>UIFileSharingEnabled</key>

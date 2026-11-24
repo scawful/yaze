@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ProposalInboxView: View {
   enum StateFilter: String, CaseIterable, Identifiable {
@@ -7,6 +8,7 @@ struct ProposalInboxView: View {
     case queued = "Queued"
     case inReview = "In Review"
     case later = "Later"
+    case landed = "Landed"
     case applied = "Applied"
     case dismissed = "Dismissed"
 
@@ -15,6 +17,10 @@ struct ProposalInboxView: View {
 
   @ObservedObject var apiClient: DesktopAPIClient
   @Binding var waitingCount: Int
+  var isProbing: Bool = false
+  var onReconnect: (() -> Void)? = nil
+  var onScanQR: (() -> Void)? = nil
+  var onOpenConnect: (() -> Void)? = nil
 
   @State private var proposals: [ProposalSummary] = []
   @State private var stateFilter: StateFilter = .waiting
@@ -22,6 +28,7 @@ struct ProposalInboxView: View {
   @State private var searchText = ""
   @State private var isLoading = false
   @State private var errorMessage = ""
+  @State private var showTriageDeck = false
 
   private var filteredProposals: [ProposalSummary] {
     proposals.filter { item in
@@ -32,6 +39,7 @@ struct ProposalInboxView: View {
       case .queued: matchesState = item.state == .queued
       case .inReview: matchesState = item.state == .inReview
       case .later: matchesState = item.state == .later
+      case .landed: matchesState = item.state == .landed
       case .applied: matchesState = item.state == .applied
       case .dismissed: matchesState = item.state == .dismissed
       }
@@ -55,10 +63,14 @@ struct ProposalInboxView: View {
     NavigationStack {
       Group {
         if !apiClient.isConnected {
-          ContentUnavailableView(
-            "Desktop Disconnected",
+          CompanionDisconnectedView(
+            title: "Desktop Disconnected",
             systemImage: "tray.and.arrow.down",
-            description: Text("Connect to Yaze Desktop or z3ed in the Connect tab to triage proposals.")
+            subtitle: "Reconnect automatically or scan your Mac pairing QR to triage proposals.",
+            isProbing: isProbing,
+            onReconnect: onReconnect,
+            onScanQR: onScanQR,
+            onOpenConnect: onOpenConnect
           )
         } else {
           listContent
@@ -68,6 +80,15 @@ struct ProposalInboxView: View {
       .navigationBarTitleDisplayMode(.inline)
       .searchable(text: $searchText, prompt: "Search title, target, or author")
       .toolbar {
+        if apiClient.isConnected && !filteredProposals.isEmpty {
+          ToolbarItem(placement: .topBarLeading) {
+            Button {
+              showTriageDeck = true
+            } label: {
+              Label("Triage", systemImage: "rectangle.stack.fill")
+            }
+          }
+        }
         ToolbarItem(placement: .topBarTrailing) {
           Button {
             Task { await loadProposals() }
@@ -79,6 +100,14 @@ struct ProposalInboxView: View {
             }
           }
           .disabled(!apiClient.isConnected || isLoading)
+        }
+      }
+      .sheet(isPresented: $showTriageDeck) {
+        ProposalTriageDeckSheet(
+          apiClient: apiClient,
+          proposals: filteredProposals
+        ) { updated in
+          applyLocalUpdate(updated)
         }
       }
       .task(id: apiClient.isConnected) {
@@ -148,20 +177,20 @@ struct ProposalInboxView: View {
               }
             }
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
-              if proposal.state == .later || proposal.state == .dismissed {
+              if proposal.state == .queued || proposal.state == .inReview {
+                Button {
+                  Task { await quickApprove(proposal) }
+                } label: {
+                  Label("Approve", systemImage: "checkmark.circle.fill")
+                }
+                .tint(.green)
+              } else if proposal.state == .later || proposal.state == .dismissed {
                 Button {
                   Task { await transitionState(proposal, to: .queued) }
                 } label: {
                   Label("Requeue", systemImage: "arrow.uturn.left")
                 }
                 .tint(.blue)
-              } else if proposal.state == .queued {
-                Button {
-                  Task { await transitionState(proposal, to: .inReview) }
-                } label: {
-                  Label("In Review", systemImage: "eye")
-                }
-                .tint(.orange)
               }
             }
           }
@@ -280,22 +309,7 @@ struct ProposalInboxView: View {
   }
 
   private func stateBadge(_ state: ProposalQueueState) -> some View {
-    let color: Color = {
-      switch state {
-      case .queued: return .blue
-      case .inReview: return .orange
-      case .later: return .purple
-      case .applied: return .green
-      case .dismissed: return .gray
-      }
-    }()
-    return Text(state.displayName)
-      .font(.caption2.weight(.semibold))
-      .padding(.horizontal, 6)
-      .padding(.vertical, 2)
-      .background(color.opacity(0.15))
-      .foregroundStyle(color)
-      .clipShape(Capsule())
+    ProposalStateBadge(state: state)
   }
 
   // MARK: - Networking
@@ -317,6 +331,33 @@ struct ProposalInboxView: View {
       await MainActor.run {
         errorMessage = error.localizedDescription
         isLoading = false
+      }
+    }
+  }
+
+  private func quickApprove(_ proposal: ProposalSummary) async {
+    do {
+      _ = try await apiClient.submitProposalFeedback(
+        kind: proposal.kind,
+        id: proposal.id,
+        request: ProposalFeedbackRequest(
+          decision: .approve,
+          author: "scawful",
+          comment: "Approved via swipe on iPhone",
+          revisionSha256: proposal.revisionSha256,
+          shapes: []
+        )
+      )
+      await MainActor.run {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        var updated = proposal
+        updated.verdict = .approved
+        updated.commentCount += 1
+        applyLocalUpdate(updated)
+      }
+    } catch {
+      await MainActor.run {
+        errorMessage = error.localizedDescription
       }
     }
   }
@@ -346,5 +387,352 @@ struct ProposalInboxView: View {
       proposals.insert(updated, at: 0)
     }
     waitingCount = proposals.filter(\.state.isWaiting).count
+  }
+}
+
+struct ProposalStateBadge: View {
+  let state: ProposalQueueState
+  var horizontalPadding: CGFloat = 6
+  var verticalPadding: CGFloat = 2
+
+  private var color: Color {
+    switch state {
+    case .queued: return .blue
+    case .inReview: return .orange
+    case .later: return .purple
+    case .landed: return .teal
+    case .applied: return .green
+    case .dismissed: return .gray
+    }
+  }
+
+  var body: some View {
+    Text(state.displayName)
+      .font(.caption2.weight(.semibold))
+      .padding(.horizontal, horizontalPadding)
+      .padding(.vertical, verticalPadding)
+      .background(color.opacity(0.15))
+      .foregroundStyle(color)
+      .clipShape(Capsule())
+  }
+}
+
+/// 30-second single-card triage deck matching PROPOSAL_UX_UPGRADE_SPEC Section 1.
+private struct ProposalTriageDeckSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  @ObservedObject var apiClient: DesktopAPIClient
+  let proposals: [ProposalSummary]
+  let onUpdated: (ProposalSummary) -> Void
+
+  @State private var currentIndex: Int = 0
+  @State private var detailByKey: [String: ProposalDetail] = [:]
+  @State private var imagesByKey: [String: [Int: UIImage]] = [:]
+  @State private var isLoadingCard = false
+  @State private var isSubmitting = false
+  @State private var quickNote = ""
+  @State private var errorText = ""
+
+  private var currentSummary: ProposalSummary? {
+    guard !proposals.isEmpty else { return nil }
+    let clamped = max(0, min(currentIndex, proposals.count - 1))
+    return proposals[clamped]
+  }
+
+  private var currentDetail: ProposalDetail? {
+    guard let summary = currentSummary else { return nil }
+    return detailByKey[summary.compositeID]
+  }
+
+  var body: some View {
+    NavigationStack {
+      VStack(spacing: 12) {
+        if let summary = currentSummary {
+          headerStrip(summary)
+          previewArea(summary)
+          if !summary.summary.isEmpty {
+            Text(summary.summary)
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.horizontal)
+          }
+          if !errorText.isEmpty {
+            Text(errorText)
+              .font(.caption)
+              .foregroundStyle(.orange)
+              .padding(.horizontal)
+          }
+          TextField("Optional 1-line note…", text: $quickNote)
+            .textFieldStyle(.roundedBorder)
+            .padding(.horizontal)
+          bottomActionBar(summary)
+        } else {
+          ContentUnavailableView(
+            "Deck Empty",
+            systemImage: "checkmark.circle",
+            description: Text("No proposals in the current filter.")
+          )
+        }
+      }
+      .padding(.vertical, 8)
+      .navigationTitle("Triage Deck")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Done") { dismiss() }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          Button {
+            stepCard(-1)
+          } label: {
+            Image(systemName: "chevron.left")
+          }
+          .disabled(currentIndex <= 0)
+
+          Button {
+            stepCard(1)
+          } label: {
+            Image(systemName: "chevron.right")
+          }
+          .disabled(currentIndex + 1 >= proposals.count)
+        }
+      }
+      .task(id: currentSummary?.compositeID ?? "") {
+        await loadCurrentCard()
+      }
+    }
+  }
+
+  private func headerStrip(_ summary: ProposalSummary) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack {
+        Text("\(min(currentIndex + 1, proposals.count)) / \(proposals.count)")
+          .font(.caption.monospacedDigit().weight(.semibold))
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3)
+          .background(Color.accentColor.opacity(0.15))
+          .clipShape(Capsule())
+
+        if let viewer = summary.viewerKind, !viewer.isEmpty {
+          Text(viewer)
+            .font(.caption2.monospaced())
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color.secondary.opacity(0.14))
+            .clipShape(Capsule())
+        } else if !summary.target.isEmpty {
+          Text(summary.target)
+            .font(.caption2.monospaced())
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        Text(summary.author)
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+      }
+      Text(summary.displayTitle)
+        .font(.headline)
+        .lineLimit(2)
+    }
+    .padding(.horizontal)
+  }
+
+  @ViewBuilder
+  private func previewArea(_ summary: ProposalSummary) -> some View {
+    let imgs = imagesByKey[summary.compositeID] ?? [:]
+    let previews = currentDetail?.previews ?? []
+    if let pair = ProposalPreviewPairDetector.defaultComparisonIndices(in: previews) {
+      BeforeAfterImageView(
+        beforeImage: imgs[pair.before],
+        afterImage: imgs[pair.after],
+        beforeLabel: previews.first(where: { $0.index == pair.before })?.label ?? "Before",
+        afterLabel: previews.first(where: { $0.index == pair.after })?.label ?? "After"
+      )
+      .frame(maxHeight: 340)
+      .padding(.horizontal)
+    } else if let firstRef = previews.first, let img = imgs[firstRef.index] {
+      ZStack {
+        RoundedRectangle(cornerRadius: 12)
+          .fill(Color.black.opacity(0.92))
+        NearestNeighborImageView(image: img)
+          .padding(6)
+      }
+      .frame(maxHeight: 340)
+      .padding(.horizontal)
+    } else if isLoadingCard {
+      RoundedRectangle(cornerRadius: 12)
+        .fill(Color.secondary.opacity(0.1))
+        .overlay {
+          ProgressView("Loading preview…")
+        }
+        .frame(height: 240)
+        .padding(.horizontal)
+    } else {
+      ContentUnavailableView(
+        "No Preview Frame",
+        systemImage: "photo",
+        description: Text("No rendered preview attached yet for \(summary.id).")
+      )
+      .frame(height: 220)
+    }
+  }
+
+  private func bottomActionBar(_ summary: ProposalSummary) -> some View {
+    HStack(spacing: 10) {
+      Button {
+        Task { await submitDecision(.needsChanges, for: summary) }
+      } label: {
+        Label("Changes", systemImage: "exclamationmark.bubble")
+          .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(.bordered)
+      .tint(.orange)
+      .disabled(isSubmitting)
+
+      Button {
+        Task { await snoozeCard(summary) }
+      } label: {
+        Label("Later", systemImage: "clock")
+          .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(.bordered)
+      .tint(.purple)
+      .disabled(isSubmitting)
+
+      Button {
+        Task { await submitDecision(.approve, for: summary) }
+      } label: {
+        Label("Approve", systemImage: "checkmark.circle.fill")
+          .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(.green)
+      .disabled(isSubmitting)
+    }
+    .padding(.horizontal)
+    .padding(.bottom, 4)
+  }
+
+  private func stepCard(_ delta: Int) {
+    let next = currentIndex + delta
+    if proposals.indices.contains(next) {
+      currentIndex = next
+      errorText = ""
+    }
+  }
+
+  private func advanceOrDismiss() {
+    quickNote = ""
+    if currentIndex + 1 < proposals.count {
+      currentIndex += 1
+    } else {
+      dismiss()
+    }
+  }
+
+  private func loadCurrentCard() async {
+    guard let summary = currentSummary else { return }
+    let key = summary.compositeID
+    await MainActor.run {
+      isLoadingCard = true
+      errorText = ""
+    }
+    do {
+      let detail: ProposalDetail
+      if let cached = detailByKey[key] {
+        detail = cached
+      } else {
+        detail = try await apiClient.fetchProposalDetail(kind: summary.kind, id: summary.id)
+        await MainActor.run { detailByKey[key] = detail }
+      }
+      let existingImgs = imagesByKey[key] ?? [:]
+      let refsToLoad: [ProposalPreviewRef]
+      if let pair = ProposalPreviewPairDetector.defaultComparisonIndices(in: detail.previews) {
+        refsToLoad = detail.previews.filter { $0.index == pair.before || $0.index == pair.after }
+      } else if let first = detail.previews.first {
+        refsToLoad = [first]
+      } else {
+        refsToLoad = []
+      }
+      for ref in refsToLoad where existingImgs[ref.index] == nil {
+        if let data = try? await apiClient.fetchProposalPreviewImage(kind: summary.kind, id: summary.id, index: ref.index),
+           let uiImg = UIImage(data: data) {
+          await MainActor.run {
+            var dict = imagesByKey[key] ?? [:]
+            dict[ref.index] = uiImg
+            imagesByKey[key] = dict
+          }
+        }
+      }
+      await MainActor.run { isLoadingCard = false }
+    } catch {
+      await MainActor.run {
+        errorText = error.localizedDescription
+        isLoadingCard = false
+      }
+    }
+  }
+
+  private func submitDecision(_ decision: ProposalDecision, for summary: ProposalSummary) async {
+    let note = quickNote.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallbackComment = decision == .approve ? "Approved in Triage Deck" : "Needs changes (flagged in Triage Deck)"
+    await MainActor.run {
+      isSubmitting = true
+      errorText = ""
+    }
+    do {
+      _ = try await apiClient.submitProposalFeedback(
+        kind: summary.kind,
+        id: summary.id,
+        request: ProposalFeedbackRequest(
+          decision: decision,
+          author: "scawful",
+          comment: note.isEmpty ? fallbackComment : note,
+          revisionSha256: summary.revisionSha256,
+          shapes: []
+        )
+      )
+      await MainActor.run {
+        UINotificationFeedbackGenerator().notificationOccurred(decision == .approve ? .success : .warning)
+        var updated = summary
+        updated.verdict = decision == .approve ? .approved : .needsChanges
+        updated.commentCount += 1
+        onUpdated(updated)
+        isSubmitting = false
+        advanceOrDismiss()
+      }
+    } catch {
+      await MainActor.run {
+        errorText = error.localizedDescription
+        isSubmitting = false
+      }
+    }
+  }
+
+  private func snoozeCard(_ summary: ProposalSummary) async {
+    await MainActor.run {
+      isSubmitting = true
+      errorText = ""
+    }
+    do {
+      let updated = try await apiClient.updateProposalState(
+        kind: summary.kind,
+        id: summary.id,
+        state: .later,
+        expectedRevisionSha256: summary.revisionSha256
+      )
+      await MainActor.run {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        onUpdated(updated)
+        isSubmitting = false
+        advanceOrDismiss()
+      }
+    } catch {
+      await MainActor.run {
+        errorText = error.localizedDescription
+        isSubmitting = false
+      }
+    }
   }
 }

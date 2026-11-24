@@ -279,6 +279,51 @@ final class DesktopAPIClient: ObservableObject {
     lastError = ""
   }
 
+  /// Fast non-mutating health check used by parallel auto-connect probes.
+  func probeHealth(for host: DiscoveredHost, timeout: TimeInterval = 2.5) async -> HealthResponse? {
+    guard let base = URL(string: host.baseURL),
+          let healthURL = URL(string: "/api/v1/health", relativeTo: base)?.absoluteURL else {
+      return nil
+    }
+    let config = (session.configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
+    config.timeoutIntervalForRequest = timeout
+    config.timeoutIntervalForResource = timeout
+    config.waitsForConnectivity = false
+    let probeSession = URLSession(configuration: config)
+    defer { probeSession.finishTasksAndInvalidate() }
+
+    var request = URLRequest(url: healthURL)
+    request.httpMethod = "GET"
+    request.timeoutInterval = timeout
+    do {
+      let (data, response) = try await probeSession.data(for: request)
+      guard let http = response as? HTTPURLResponse,
+            (200...299).contains(http.statusCode) else {
+        return nil
+      }
+      return try decoder.decode(HealthResponse.self, from: data)
+    } catch {
+      return nil
+    }
+  }
+
+  @MainActor
+  func adoptConnectedHost(_ host: DiscoveredHost, health fetchedHealth: HealthResponse) {
+    guard let url = URL(string: host.baseURL) else {
+      lastError = "Invalid URL: \(host.baseURL)"
+      return
+    }
+    connectionTask?.cancel()
+    connectionTask = nil
+    connectionGeneration = UUID()
+    baseURL = url
+    connectedHost = host
+    health = fetchedHealth
+    isConnected = true
+    isConnecting = false
+    lastError = ""
+  }
+
   // MARK: - Render Endpoints
 
   func fetchRoomImage(roomId: Int, overlays: [String] = [], scale: Float = 1.0) async throws -> Data {

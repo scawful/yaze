@@ -326,6 +326,35 @@ struct ProposalAnnotationHarness {
     )
     precondition(prog.hasDiscrepancy && prog.discrepancyReasons.count == 3)
 
+    // 7. Forward-compatible Proposal v2 fields & states ("landed", unknown future state)
+    let v2LandedJson = """
+    {
+      "id": "d6-mines-1",
+      "kind": "dungeon",
+      "title": "Goron Stop 1",
+      "state": "landed",
+      "viewer_kind": "lookdev_ab",
+      "review_board_id": "rb-215",
+      "live_base_sha256": "deadbeef",
+      "depends_on": ["dep-1", "dep-2"]
+    }
+    """
+    let decodedV2 = try JSONDecoder().decode(ProposalSummary.self, from: Data(v2LandedJson.utf8))
+    precondition(decodedV2.state == .landed)
+    precondition(decodedV2.viewerKind == "lookdev_ab")
+    precondition(decodedV2.reviewBoardId == "rb-215")
+    precondition(decodedV2.liveBaseSha256 == "deadbeef")
+    precondition(decodedV2.dependsOn == ["dep-1", "dep-2"])
+
+    let futureStateJson = """
+    {"id": "future-1", "kind": "overworld", "title": "Future", "state": "staged_next"}
+    """
+    let decodedFuture = try JSONDecoder().decode(ProposalSummary.self, from: Data(futureStateJson.utf8))
+    precondition(decodedFuture.state == .queued)
+
+    let detailV2 = try JSONDecoder().decode(ProposalDetail.self, from: Data(v2LandedJson.utf8))
+    precondition(detailV2.state == .landed && detailV2.reviewBoardId == "rb-215")
+
     print("PASS: Wire Contract v1 JSON round-trips, RDP simplification, game-unit clamping, Board models")
   }
 }
