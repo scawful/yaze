@@ -53,15 +53,19 @@ Rom BuildOostNativeRom() {
   }
   fixture.Seal();
 
-  Rom rom;
-  EXPECT_TRUE(rom.LoadFromData(fixture.bytes).ok());
-
   zelda3::OostTile16BankHeader hdr;
   hdr.present = true;
   hdr.flags = zelda3::kOostFlagWorld1Active | zelda3::kOostFlagWorld1Split16K;
-  EXPECT_TRUE(zelda3::WriteOostHeader(&rom, hdr).ok());
-  auto parsed_hdr = zelda3::InspectOostHeader(rom);
-  EXPECT_TRUE(parsed_hdr.ok() && parsed_hdr->has_value());
+  hdr.world0_pc = zelda3::kOostDefaultWorld0Pc;
+  hdr.world1_pc = zelda3::kOostDefaultWorld1Pc;
+  hdr.world2_pc = zelda3::kOostDefaultWorld0Pc;
+  hdr.world1_hi_pc = zelda3::kOostDefaultWorld1HiPc;
+  auto hdr_bytes = zelda3::EncodeOostHeaderBytes(hdr);
+  EXPECT_TRUE(hdr_bytes.ok()) << hdr_bytes.status();
+  if (hdr_bytes.ok()) {
+    std::copy(hdr_bytes->begin(), hdr_bytes->end(),
+              fixture.bytes.begin() + zelda3::kOostHeaderPc);
+  }
 
   std::vector<gfx::Tile16> w1_defs(zelda3::kNumTile16Individual);
   auto make = [](uint16_t a, uint16_t b, uint16_t c, uint16_t d) {
@@ -77,7 +81,11 @@ Rom BuildOostNativeRom() {
   w1_defs[0x302] = make(0x0A2, 0x0A3, 0x0A2, 0x0A3);
   w1_defs[0x695] = make(0x097, 0x097, 0x097, 0x097);
   w1_defs[0x800] = make(0x180, 0x181, 0x190, 0x191);
-  EXPECT_TRUE(zelda3::WriteOostWorld1Table(&rom, **parsed_hdr, w1_defs).ok());
+  EXPECT_TRUE(
+      zelda3::WriteOostWorld1TableToBuffer(&fixture.bytes, hdr, w1_defs).ok());
+
+  Rom rom;
+  EXPECT_TRUE(rom.LoadFromData(fixture.bytes).ok());
   return rom;
 }
 
@@ -170,10 +178,13 @@ TEST(OverworldTile16InventoryCommandsTest, ValidateAndDoctorReportOost) {
   EXPECT_EQ(val_doc["oost_world1_hi_snes"].get<std::string>(), "$67C000");
 
   // Corrupt OOST version -> doctor reports oost_header_invalid error finding.
-  ASSERT_TRUE(rom.WriteByte(zelda3::kOostHeaderPc + 0x04, 0x99).ok());
+  std::vector<uint8_t> bad_bytes = rom.vector();
+  bad_bytes[zelda3::kOostHeaderPc + 0x04] = 0x99;
+  Rom bad_rom;
+  ASSERT_TRUE(bad_rom.LoadFromData(bad_bytes).ok());
   OverworldDoctorCommandHandler doc_handler;
   std::string doc_out;
-  ASSERT_TRUE(doc_handler.Run({"--format=json"}, &rom, &doc_out).ok())
+  ASSERT_TRUE(doc_handler.Run({"--format=json"}, &bad_rom, &doc_out).ok())
       << doc_out;
   EXPECT_NE(doc_out.find("oost_header_invalid"), std::string::npos) << doc_out;
 }

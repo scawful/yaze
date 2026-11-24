@@ -350,9 +350,11 @@ absl::Status OverworldTile16StatsCommandHandler::Execute(
   formatter.AddField("active_bank", report.active_bank_label);
   formatter.AddField("oost_present", report.oost_present);
   formatter.AddField("oost_world1_active", report.oost_world1_active);
+  formatter.AddField("oost_world1_split_16k",
+                     overworld.oost_header().has_value() &&
+                         overworld.oost_header()->world1_split_16k());
   if (overworld.oost_header().has_value()) {
     const auto& oost = *overworld.oost_header();
-    formatter.AddField("oost_world1_split_16k", oost.world1_split_16k());
     formatter.AddField(
         "active_bank_snes",
         absl::StrFormat("$%06X",

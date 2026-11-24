@@ -207,14 +207,8 @@ absl::StatusOr<std::optional<OostTile16BankHeader>> InspectOostHeader(
   return parsed;
 }
 
-absl::Status WriteOostHeader(Rom* rom, const OostTile16BankHeader& header) {
-  if (rom == nullptr || !rom->is_loaded()) {
-    return absl::FailedPreconditionError("ROM is not loaded");
-  }
-  if (rom->size() < kOostHeaderPc + kOostHeaderSize) {
-    return absl::OutOfRangeError(
-        "ROM is too small to store OOST header at PC 0x07FF10");
-  }
+absl::StatusOr<std::array<uint8_t, kOostHeaderSize>> EncodeOostHeaderBytes(
+    const OostTile16BankHeader& header) {
   if (header.version != kOostSupportedVersion) {
     return absl::InvalidArgumentError("Unsupported OOST version");
   }
@@ -247,10 +241,68 @@ absl::Status WriteOostHeader(Rom* rom, const OostTile16BankHeader& header) {
   write_snes24(0x14, header.world2_snes);
   write_snes24(0x18, header.world1_split_16k() ? header.world1_hi_snes : 0u);
   // +0x1C..+0x1F reserved zeros (already zero-initialized).
+  return buf;
+}
 
+absl::Status WriteOostHeader(Rom* rom, const OostTile16BankHeader& header) {
+  if (rom == nullptr || !rom->is_loaded()) {
+    return absl::FailedPreconditionError("ROM is not loaded");
+  }
+  if (rom->size() < kOostHeaderPc + kOostHeaderSize) {
+    return absl::OutOfRangeError(
+        "ROM is too small to store OOST header at PC 0x07FF10");
+  }
+  ASSIGN_OR_RETURN(const auto buf, EncodeOostHeaderBytes(header));
   for (size_t i = 0; i < buf.size(); ++i) {
     RETURN_IF_ERROR(
         rom->WriteByte(kOostHeaderPc + static_cast<int>(i), buf[i]));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status WriteOostWorld1TableToBuffer(
+    std::vector<uint8_t>* rom_bytes, const OostTile16BankHeader& header,
+    const std::vector<gfx::Tile16>& tiles) {
+  if (rom_bytes == nullptr) {
+    return absl::InvalidArgumentError("ROM buffer is null");
+  }
+  if (!header.world1_active()) {
+    return absl::FailedPreconditionError(
+        "OOST World-1 Tile16 bank is not active");
+  }
+  auto write_slice = [&](uint32_t base_pc, size_t first, size_t count) {
+    if (first + count > tiles.size()) {
+      return absl::InvalidArgumentError("Tile16 vector smaller than count");
+    }
+    const uint64_t end_pc =
+        static_cast<uint64_t>(base_pc) + static_cast<uint64_t>(count) * 8u;
+    if (end_pc > rom_bytes->size()) {
+      return absl::OutOfRangeError("World-1 Tile16 slice exceeds ROM buffer");
+    }
+    for (size_t i = 0; i < count; ++i) {
+      const auto& t = tiles[first + i];
+      const std::array<uint16_t, 4> words = {
+          gfx::TileInfoToShort(t.tile0_), gfx::TileInfoToShort(t.tile1_),
+          gfx::TileInfoToShort(t.tile2_), gfx::TileInfoToShort(t.tile3_)};
+      for (size_t q = 0; q < 4; ++q) {
+        const size_t at = base_pc + i * 8 + q * 2;
+        (*rom_bytes)[at] = static_cast<uint8_t>(words[q] & 0xFFu);
+        (*rom_bytes)[at + 1] = static_cast<uint8_t>((words[q] >> 8) & 0xFFu);
+      }
+    }
+    return absl::OkStatus();
+  };
+  if (!header.world1_split_16k()) {
+    return write_slice(header.world1_pc, 0, header.tile16_count);
+  }
+  const size_t lo_count =
+      std::min<size_t>(header.tile16_count, kOostSplitHalfCount);
+  const size_t hi_count = header.tile16_count > kOostSplitHalfCount
+                              ? header.tile16_count - kOostSplitHalfCount
+                              : 0u;
+  RETURN_IF_ERROR(write_slice(header.world1_pc, 0, lo_count));
+  if (hi_count > 0) {
+    RETURN_IF_ERROR(write_slice(header.world1_hi_pc, lo_count, hi_count));
   }
   return absl::OkStatus();
 }
