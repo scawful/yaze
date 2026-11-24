@@ -2208,6 +2208,12 @@ void EditorManager::ProcessStartupActions(const AppConfig& config) {
 
   // Handle jump targets
   if (config.jump_to_room >= 0) {
+    if (current_project_.project_opened() &&
+        IsCurrentProjectContextOwnedBySession(GetCurrentSessionId())) {
+      startup_room_target_ =
+          StartupRoomTarget{{GetCurrentSessionId(), current_project_.filepath},
+                            config.jump_to_room};
+    }
     event_bus_.Publish(JumpToRoomRequestEvent::Create(config.jump_to_room,
                                                       GetCurrentSessionId()));
     if (config.graphics_entrance >= 0) {
@@ -3351,48 +3357,58 @@ void EditorManager::RefreshWorkflowActionsIfChanged() {
 
 absl::Status EditorManager::ExecuteAgentShowcaseAction(
     const AgentReviewActionChip& chip) {
+  nlohmann::json req = {{"command", chip.command}};
   if (chip.command == "proposal.load") {
     if (chip.proposal_path.empty()) {
       return absl::InvalidArgumentError(
           "Proposal action missing proposal_path");
     }
-    const std::string resolved =
+    std::error_code ec;
+    const auto path = std::filesystem::absolute(
         current_project_.project_opened()
             ? current_project_.GetAbsolutePath(chip.proposal_path)
-            : chip.proposal_path;
-    std::ifstream in(resolved, std::ios::binary);
-    if (!in) {
-      return absl::NotFoundError("Could not read proposal: " + resolved);
+            : chip.proposal_path,
+        ec);
+    if (ec) {
+      return absl::InvalidArgumentError("Cannot resolve proposal path");
     }
-    std::string bytes((std::istreambuf_iterator<char>(in)),
-                      std::istreambuf_iterator<char>());
-    const auto parsed = nlohmann::json::parse(bytes, nullptr, false);
-    if (parsed.is_object() &&
-        parsed.value("schema", std::string()) == "yaze.actor_proposal.v1") {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+      return absl::NotFoundError("Could not read proposal: " + path.string());
+    }
+    const std::string bytes((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+    const auto packet = nlohmann::json::parse(bytes, nullptr, false);
+    if (!packet.is_object()) {
+      return absl::InvalidArgumentError("Proposal must be a JSON object");
+    }
+    const auto tag = [&](const char* key) -> std::string_view {
+      const auto it = packet.find(key);
+      return it != packet.end() && it->is_string()
+                 ? std::string_view(it->get_ref<const std::string&>())
+                 : std::string_view{};
+    };
+    const auto schema = tag("schema");
+    if (schema == core::kActorProposalSchema) {
       return ReviewCharacterPacket(bytes);
     }
-    if (parsed.is_object() &&
-        parsed.value("schema", std::string()) == "yaze.overworld_proposal.v1") {
-      if (agent_ui_) {
-        agent_ui_->OpenLiveProposals(chip.map_id.value_or(-1));
+    req["path"] = path.string();
+    if (schema == kLiveProposalSchema || schema == kLiveProposalSchemaV2) {
+      if (!current_project_.project_opened() || !GetCurrentRom() ||
+          !GetCurrentRom()->is_loaded()) {
+        return absl::FailedPreconditionError("Open the proposal's ROM project");
       }
-      return absl::OkStatus();
+      // Bind this click to the packet bytes and the same active project used
+      // to resolve its path. The offer loads attachments and selects the packet.
+      req["command"] = "proposal.offer";
+      req["proposal_sha256"] = core::ComputeSourceArtifactSha256(bytes);
+      req["expected"] =
+          nlohmann::json::parse(ExecuteEditorControl(R"({"command":"status"})"))
+              .at("state");
+    } else if (tag("format") != kProposalOverlayFormat) {
+      return absl::InvalidArgumentError("Unsupported proposal format");
     }
-    if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
-      return absl::FailedPreconditionError("No ROM loaded");
-    }
-    RETURN_IF_ERROR(EnsureEditorAssetsLoaded(EditorType::kDungeon));
-    auto* editor_set = GetCurrentEditorSet();
-    auto* dungeon = editor_set ? editor_set->GetDungeonEditor() : nullptr;
-    if (!dungeon) {
-      return absl::UnavailableError("Dungeon editor is unavailable");
-    }
-    SwitchToEditor(EditorType::kDungeon, true);
-    return dungeon->LoadProposalForReview(resolved);
-  }
-
-  nlohmann::json req = {{"command", chip.command}};
-  if (chip.command == "dungeon.select") {
+  } else if (chip.command == "dungeon.select") {
     if (!chip.room_id.has_value()) {
       return absl::InvalidArgumentError("dungeon.select requires room_id");
     }
@@ -3901,11 +3917,12 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                 std::any_of(views.begin(), views.end(), [](const auto& view) {
                   return view.kind == "room" && view.visible && view.detached;
                 });
-            if (!room_is_detached)
-              SwitchToEditor(EditorType::kDungeon, true);
             const auto status = dungeon->LoadProposalForReview(path);
-            if (!status.ok())
+            if (!status.ok()) {
               fail(422, std::string(status.message()));
+            } else if (!room_is_detached) {
+              SwitchToEditor(EditorType::kDungeon, true);
+            }
           }
         } else {
           fail(503, "Dungeon editor is unavailable");
@@ -5446,6 +5463,7 @@ absl::Status EditorManager::TriggerUpdateAndRelaunch() {
       log_dir.empty() ? "/dev/null" : (log_dir / "yaze-update.log").string();
 
   std::string resume_project;
+  std::string resume_room;
   if (current_project_.project_opened() &&
       IsCurrentProjectContextOwnedBySession(GetCurrentSessionId())) {
     const auto target =
@@ -5454,6 +5472,11 @@ absl::Status EditorManager::TriggerUpdateAndRelaunch() {
     if (ec) {
       return absl::FailedPreconditionError(absl::StrCat(
           "Cannot resolve the project path for relaunch: ", ec.message()));
+    }
+    if (const auto* editor = GetCurrentEditor();
+        editor && editor->type() == EditorType::kDungeon) {
+      const auto* dungeon = static_cast<const DungeonEditorV2*>(editor);
+      resume_room = std::to_string(dungeon->current_room_id());
     }
   }
 
@@ -5479,14 +5502,11 @@ absl::Status EditorManager::TriggerUpdateAndRelaunch() {
         close(log_fd);
       }
     }
-    if (resume_project.empty()) {
-      execl(script_str.c_str(), script_str.c_str(), "--wait-pid",
-            pid_str.c_str(), "--relaunch", static_cast<char*>(nullptr));
-    } else {
-      execl(script_str.c_str(), script_str.c_str(), "--wait-pid",
-            pid_str.c_str(), "--relaunch", "--project", resume_project.c_str(),
-            static_cast<char*>(nullptr));
-    }
+    // execl stops at the first null flag, including the project-only path.
+    execl(script_str.c_str(), script_str.c_str(), "--wait-pid", pid_str.c_str(),
+          "--relaunch", resume_project.empty() ? nullptr : "--project",
+          resume_project.c_str(), resume_room.empty() ? nullptr : "--room",
+          resume_room.c_str(), static_cast<char*>(nullptr));
     _exit(127);
   }
 

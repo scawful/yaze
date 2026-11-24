@@ -5634,6 +5634,119 @@ TEST_F(EditorControlRomSwapTest,
   ExpectUnchanged();
 }
 
+TEST_F(EditorControlRomSwapTest,
+       ShowcaseRejectsUnknownPacketWithoutNavigation) {
+  ASSERT_EQ(Execute({{"command", "editor.switch"},
+                     {"editor", "Planning"}})["http_status"],
+            200);
+  const auto* previous = manager_->GetCurrentEditor();
+  AgentReviewActionChip chip;
+  chip.command = "proposal.load";
+  chip.proposal_path = "unknown.json";
+  for (const auto* bytes : {"[]", R"({"schema":false})",
+                            R"({"schema":"yaze.overworld_proposal.v1"})"}) {
+    std::ofstream(temp_dir_.path / chip.proposal_path) << bytes;
+    const auto status = manager_->ExecuteAgentShowcaseAction(chip);
+    EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+    EXPECT_EQ(manager_->GetCurrentEditor(), previous);
+    ExpectUnchanged();
+  }
+}
+
+TEST_F(EditorControlRomSwapTest, ShowcaseOffersBothOverworldPacketVersions) {
+  const char* fixture = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!fixture || !*fixture)
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM copy";
+  std::filesystem::copy_file(fixture, rom_path_,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_OK(manager_->ReloadProjectRom());
+  // Model a visible second viewport without a display or an OS window.
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(800, 600);
+  ImGui::NewFrame();
+  const auto flags = io.ConfigFlags;
+  io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+  absl::Cleanup frame = [&] {
+    io.ConfigFlags = flags;
+    ImGui::EndFrame();
+  };
+  const auto opened = Execute({{"command", "workspace.view.open"},
+                               {"kind", "room"},
+                               {"id", 18},
+                               {"placement", "detached"},
+                               {"expected", State()}});
+  ASSERT_EQ(opened["http_status"], 200) << opened.dump();
+  const auto name = manager_->GetWindowManager()->GetWorkspaceWindowName(
+      manager_->GetCurrentSessionId(), "dungeon.workbench");
+  ImGui::Begin(name.c_str());
+  auto* room_window = ImGui::GetCurrentWindow();
+  ImGui::End();
+  ImGuiViewportP detached_viewport;
+  detached_viewport.PlatformHandle = &detached_viewport;
+  const auto original_viewport = room_window->Viewport;
+  room_window->Viewport = &detached_viewport;
+  room_window->Hidden = false;
+  absl::Cleanup restore_viewport = [&] {
+    room_window->Viewport = original_viewport;
+  };
+  const auto views = State()["workspace_views"];
+  ASSERT_EQ(views.size(), 1u);
+  ASSERT_EQ(views[0]["placement"], "detached");
+  ASSERT_TRUE(views[0]["visible"].get<bool>());
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetDungeonEditor();
+  ASSERT_NE(dungeon, nullptr);
+  ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kOverworld));
+  auto* overworld = manager_->GetCurrentEditorSet()->GetOverworldEditor();
+  ASSERT_NE(overworld, nullptr);
+  const int tile = overworld->overworld().GetMapTiles(0)[2][8];
+  const auto before = manager_->GetCurrentRom()->vector();
+  for (int version : {1, 2}) {
+    SCOPED_TRACE(version);
+    const std::string id = "showcase-" + std::to_string(version);
+    nlohmann::json packet = {
+        {"schema", "yaze.overworld_live_proposal.v" + std::to_string(version)},
+        {"id", id},
+        {"title", "Showcase packet"},
+        {"map_id", 0},
+        {"cells",
+         {{{"x", 2},
+           {"y", 8},
+           {"expected", tile},
+           {"proposed", tile == 1 ? 2 : 1}}}}};
+    if (version == 2) {
+      packet["groups"] = {{{"id", "shore"}, {"label", "Shore"}}};
+      packet["cells"][0]["group"] = "shore";
+    }
+    AgentReviewCard card;
+    card.proposal_path = id + ".json";
+    const auto path = temp_dir_.path / card.proposal_path;
+    std::ofstream(path) << packet.dump();
+    const auto chips = BuildEffectiveReviewActions(card);
+    ASSERT_EQ(chips.size(), 1u);
+    ASSERT_OK(manager_->ExecuteAgentShowcaseAction(chips.front()));
+    const auto* proposal = overworld->live_proposals().Selected();
+    ASSERT_NE(proposal, nullptr);
+    EXPECT_EQ(proposal->id, id);
+    EXPECT_EQ(proposal->schema_version, version);
+    EXPECT_EQ(proposal->packet_sha256,
+              core::ComputeSourceArtifactSha256(ReadFile(path)));
+    EXPECT_EQ(manager_->GetCurrentEditor(), overworld);
+    EXPECT_EQ(dungeon->current_room_id(), 18);
+    EXPECT_EQ(overworld->overworld().GetMapTiles(0)[2][8], tile);
+    EXPECT_EQ(manager_->GetCurrentRom()->vector(), before);
+  }
+  // A dungeon overlay opens in the existing room window without taking the
+  // main editor away from the selected overworld proposal.
+  AgentReviewActionChip overlay;
+  overlay.command = "proposal.load";
+  overlay.proposal_path = "overlay.json";
+  std::ofstream(temp_dir_.path / overlay.proposal_path)
+      << R"({"format":"yaze-dungeon-proposal-overlay","version":1,"rooms":[18],"layers":[]})";
+  ASSERT_OK(manager_->ExecuteAgentShowcaseAction(overlay));
+  EXPECT_EQ(manager_->GetCurrentEditor(), overworld);
+  EXPECT_EQ(dungeon->current_room_id(), 18);
+}
+
 TEST_F(EditorControlRomSwapTest, WorkflowActionRefreshCacheSkipsSteadyFrames) {
   manager_->RefreshWorkflowActionsIfChanged();
   const int baseline = manager_->workflow_refresh_count_for_test();

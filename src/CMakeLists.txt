@@ -219,6 +219,7 @@ if(YAZE_PLATFORM_IOS)
 	    yaze_cli_core
 	    yaze_cli_editor_shared
 	    yaze_editor
+	    yaze_dungeon_inspectors
 	    yaze_editor_system_panels
 	    yaze_editor_system_session
 	    yaze_editor_system_shortcuts
@@ -278,7 +279,9 @@ if(YAZE_PLATFORM_IOS)
   foreach(target IN LISTS YAZE_IOS_BUNDLE_TARGETS)
     if(TARGET ${target})
       get_target_property(_target_type ${target} TYPE)
-      if(NOT _target_type STREQUAL "INTERFACE_LIBRARY")
+      if(_target_type STREQUAL "OBJECT_LIBRARY")
+        list(APPEND YAZE_IOS_BUNDLE_INPUTS "$<TARGET_OBJECTS:${target}>")
+      elseif(NOT _target_type STREQUAL "INTERFACE_LIBRARY")
         list(APPEND YAZE_IOS_BUNDLE_INPUTS "$<TARGET_FILE:${target}>")
       endif()
     endif()

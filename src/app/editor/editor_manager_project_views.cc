@@ -373,6 +373,11 @@ void EditorManager::RestoreProjectViews() {
       if (std::isfinite(width))
         window_manager_.SetStoredSidePanelWidth(width, /*notify=*/false);
     }
+    std::optional<int> startup_room;
+    if (startup_room_target_ && startup_room_target_->owner == owner) {
+      startup_room = startup_room_target_->room;
+      startup_room_target_.reset();
+    }
     project_views_.try_emplace(owner);
     for (const auto& view : state.at("views")) {
       const std::string kind = view.at("kind").get<std::string>();
@@ -410,7 +415,7 @@ void EditorManager::RestoreProjectViews() {
                                          : (center ? center->ID : host));
       }
       const auto status = OpenProjectView(
-          kind, id.get<int>(),
+          kind, kind == "room" && startup_room ? *startup_room : id.get<int>(),
           detached ? ProjectViewPlacement::kDetached
                    : ProjectViewPlacement::kDocked,
           /*focus=*/!detached && version == 2 && view.value("selected", false),

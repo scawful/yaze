@@ -63,11 +63,11 @@ inline void DrawWorkflowPanelStrip(const char* current_window_id) {
     const std::string visible_text =
         std::string(entry.icon) + " " + entry.label;
     const float needed_w = ImGui::CalcTextSize(visible_text.c_str()).x +
-                           ImGui::GetStyle().FramePadding.x * 2.0f + spacing_x;
+                           ImGui::GetStyle().FramePadding.x * 2.0f;
 
     if (!first_on_row) {
       const float next_x = ImGui::GetItemRectMax().x + spacing_x + needed_w;
-      if (next_x < max_right) {
+      if (next_x <= max_right) {
         ImGui::SameLine();
       }
     }

@@ -3483,8 +3483,10 @@ TEST_F(DungeonWorkbenchResetUiTest,
   EXPECT_EQ(standalone_opened, "dungeon.wall_kit_studio");
   EXPECT_FALSE(content_.IsToolInspectorActiveForTesting());
 
-  // 4. Room tools picker opens Wall-Kit & Room Studio from inspector header.
+  // 4. The room tools picker lives in the workbench toolbar.
   show_library_ = false;
+  show_tools_toolbar_ = true;
+  width_ = 720;
   Frame();
   Click("tool_picker");
   Click("tool_dungeon.wall_kit_studio");

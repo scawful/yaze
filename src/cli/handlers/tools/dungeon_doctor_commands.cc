@@ -7,6 +7,7 @@
 #include "absl/strings/str_format.h"
 #include "cli/handlers/tools/diagnostic_types.h"
 #include "rom/rom.h"
+#include "zelda3/dungeon/chest_edit.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_validator.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
@@ -107,6 +108,50 @@ RoomDiagnostic DiagnoseRoom(Rom* rom, int room_id) {
         zelda3::IsStatefulChestObjectId(obj.id_)) {
       diag.chest_count++;
     }
+  }
+
+  // Compare stateful chest objects with chest-table records. The Nth chest
+  // object opens the room's Nth record, so extra records are unreachable and
+  // a chest object past the last record has no contents.
+  room.LoadChests();
+  const auto& objects = room.GetTileObjects();
+  int chest_objects = 0;
+  for (size_t i = 0; i < objects.size(); ++i) {
+    if (zelda3::ChestIndexForObject(objects, i).has_value()) {
+      ++chest_objects;
+    }
+  }
+  const int chest_records = static_cast<int>(room.GetChests().size());
+  if (chest_records > chest_objects) {
+    DiagnosticFinding finding;
+    finding.id = "chest_orphan_rows";
+    finding.severity = DiagnosticSeverity::kWarning;
+    finding.message = absl::StrFormat(
+        "%d chest-table record(s) with no chest object (%d records, %d "
+        "chest objects)",
+        chest_records - chest_objects, chest_records, chest_objects);
+    finding.location = absl::StrFormat("Room 0x%02X", room_id);
+    finding.suggested_action = absl::StrFormat(
+        "z3ed dungeon-prune-chest-rows --room=0x%02X --write", room_id);
+    finding.fixable = true;
+    finding.finding_key =
+        absl::StrFormat("dungeon_doctor.chest_orphan_rows.%03X", room_id);
+    diag.findings.push_back(finding);
+  } else if (chest_objects > chest_records) {
+    DiagnosticFinding finding;
+    finding.id = "chest_object_without_row";
+    finding.severity = DiagnosticSeverity::kWarning;
+    finding.message = absl::StrFormat(
+        "%d chest object(s) with no chest-table record (%d chest objects, %d "
+        "records)",
+        chest_objects - chest_records, chest_objects, chest_records);
+    finding.location = absl::StrFormat("Room 0x%02X", room_id);
+    finding.suggested_action =
+        "Remove the chest object, or re-place it with "
+        "z3ed dungeon-place-object --chest-item";
+    finding.finding_key = absl::StrFormat(
+        "dungeon_doctor.chest_object_without_row.%03X", room_id);
+    diag.findings.push_back(finding);
   }
 
   return diag;
