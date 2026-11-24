@@ -4,6 +4,7 @@
 #include "cli/handlers/game/overworld_commands.h"
 #include "cli/handlers/tools/dungeon_doctor_commands.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -34,6 +35,7 @@
 #include "util/rom_hash.h"
 #include "zelda3/dungeon/door_position.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_torch_codec.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
 #include "zelda3/dungeon/oracle_rom_safety_preflight.h"
@@ -2094,6 +2096,23 @@ std::vector<int> ChangedPcs(const std::vector<uint8_t>& before,
       changed.push_back(static_cast<int>(pc));
   }
   return changed;
+}
+
+TEST(DungeonDoctorTest, RefusesUnrecognizedLayoutBeforeReportingCoverage) {
+  auto bytes = NativeRoomWithChestsImage({}, {});
+  const auto pc = zelda3::kExpandedRoomMetadataPc;
+  std::copy(zelda3::kExpandedRoomMetadataMagic.begin(),
+            zelda3::kExpandedRoomMetadataMagic.end(), bytes.begin() + pc);
+  bytes[pc + 4] = 0xFF;
+  bytes[pc + 5] = 0xFF;
+  NativeChestRom fixture(bytes);
+  DungeonDoctorCommandHandler doctor;
+  std::string output;
+  const auto status =
+      doctor.Run({"--all", "--format=json"}, &fixture.rom, &output);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_THAT(std::string(status.message()), HasSubstr("descriptor version"));
+  EXPECT_THAT(output, Not(HasSubstr("total_rooms")));
 }
 
 TEST(DungeonNativeChestTest, SetChestItemWritesOnlyTheReceiptByte) {
