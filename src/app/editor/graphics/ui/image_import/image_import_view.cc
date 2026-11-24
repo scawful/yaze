@@ -27,7 +27,9 @@ namespace {
 
 constexpr int kSheetWidth = 128;
 constexpr int kSheetHeight = 32;
-constexpr size_t kMaxPreviewPixels = 256 * 256;
+// Bound ImGui vertex work for large pasted references; every preview spans
+// the full artwork, and normal sprite sheets fit at native resolution.
+constexpr int kPreviewSamples = 4096;
 
 ImU32 ToImU32(const std::array<uint8_t, 4>& color) {
   return IM_COL32(color[0], color[1], color[2], color[3]);
@@ -46,6 +48,60 @@ void DrawSwatch(const char* id, const ImVec4& color, const std::string& tip) {
   }
 }
 
+template <typename ReadPixel>
+std::optional<std::array<int, 2>> DrawPreview(int width, int height,
+                                              bool pick_source,
+                                              ReadPixel read) {
+  const float avail = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
+  const float scale = std::min({avail / width, 180.0f / height, 5.0f});
+  const ImVec2 size(std::max(1.0f, width * scale),
+                    std::max(1.0f, height * scale));
+  const double stride = std::max(
+      1.0, std::sqrt(static_cast<double>(width) * height / kPreviewSamples));
+  const int nx =
+      std::clamp(static_cast<int>(std::ceil(width / stride)), 1, 256);
+  const int ny =
+      std::clamp(static_cast<int>(std::ceil(height / stride)), 1, 256);
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  auto* draw = ImGui::GetWindowDrawList();
+  const float cell_x = size.x / nx;
+  const float cell_y = size.y / ny;
+  for (int y = 0; y < ny; ++y) {
+    for (int x = 0; x < nx; ++x) {
+      auto color = read(static_cast<int64_t>(x) * width / nx,
+                        static_cast<int64_t>(y) * height / ny);
+      const int background = ((x / 4 + y / 4) % 2) ? 94 : 66;
+      const int alpha = color[3];
+      if (alpha != 255) {
+        for (int c = 0; c < 3; ++c) {
+          color[c] = (color[c] * alpha + background * (255 - alpha)) / 255;
+        }
+        color[3] = 255;
+      }
+      draw->AddRectFilled(
+          {origin.x + x * cell_x, origin.y + y * cell_y},
+          {origin.x + (x + 1) * cell_x, origin.y + (y + 1) * cell_y},
+          ToImU32(color));
+    }
+  }
+  if (pick_source) {
+    if (ImGui::InvisibleButton("##PickSourceColor", size)) {
+      const auto mouse = ImGui::GetMousePos();
+      const int cell_x = std::clamp(
+          static_cast<int>((mouse.x - origin.x) / size.x * nx), 0, nx - 1);
+      const int cell_y = std::clamp(
+          static_cast<int>((mouse.y - origin.y) / size.y * ny), 0, ny - 1);
+      return std::array<int, 2>{
+          static_cast<int>(static_cast<int64_t>(cell_x) * width / nx),
+          static_cast<int>(static_cast<int64_t>(cell_y) * height / ny)};
+    }
+    HOVER_HINT("Click a source color to assign it to a result index.");
+  } else {
+    ImGui::Dummy(size);
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 void ImageImportView::SetStatus(std::string message, bool is_error) {
@@ -55,36 +111,62 @@ void ImageImportView::SetStatus(std::string message, bool is_error) {
 
 void ImageImportView::Load(absl::StatusOr<std::vector<uint8_t>> png_bytes,
                            const std::string& source) {
-  auto image = png_bytes.ok()
-                   ? ImportSheetImagePng(*png_bytes)
-                   : absl::StatusOr<ImportedSheetImage>(png_bytes.status());
-  if (!image.ok()) {
-    image_.reset();
-    source_.clear();
-    SetStatus(std::string(image.status().message()), true);
+  auto decoded = png_bytes.ok()
+                     ? DecodeSheetImagePng(*png_bytes)
+                     : absl::StatusOr<util::PngImage>(png_bytes.status());
+  if (!decoded.ok()) {
+    SetStatus(std::string(decoded.status().message()), true);
     return;
   }
-  image_ = std::move(*image);
+  original_ = std::move(*decoded);
   source_ = source;
-  SetStatus("Imported " + source + ": " + DescribeImportedSheetImage(*image_),
-            false);
+  Prepare();
+}
+
+void ImageImportView::Prepare() {
+  if (!original_)
+    return;
+  picked_x_ = picked_y_ = -1;
+  auto result = PrepareImportedSheetImage(*original_, mode_, bpp_);
+  if (!result.ok()) {
+    image_.reset();
+    SetStatus(std::string(result.status().message()), true);
+    return;
+  }
+  image_ = std::move(*result);
+  SetStatus("Loaded " + source_, false);
 }
 
 absl::Status ImageImportView::Update() {
-  ImGui::TextWrapped(
-      "Imports keep the image's palette order and pixel indices. Use an "
-      "indexed PNG, or an RGB PNG with an 8-pixel palette strip under the "
-      "art (8x8 swatches, swatch k = color k). Colors outside the strip are "
-      "an error, never a nearest match.");
+  const char* modes[] = {"Automatic", "Keep exact indices",
+                         "Reduce to SNES colors"};
+  int choice = static_cast<int>(mode_);
+  ImGui::SetNextItemWidth(172);
+  if (ImGui::Combo("Color mode", &choice, modes, IM_ARRAYSIZE(modes))) {
+    mode_ = static_cast<SheetImageColorMode>(choice);
+    Prepare();
+  }
+  HOVER_HINT(
+      "Automatic keeps indexed PNGs and exact swatch strips. Other artwork "
+      "is converted to the selected depth.");
+  ImGui::SameLine();
+  const char* depths[] = {"2bpp (4 colors)", "3bpp (8 colors)",
+                          "4bpp (16 colors)"};
+  int depth = bpp_ - 2;
+  ImGui::SetNextItemWidth(150);
+  if (ImGui::Combo("Depth", &depth, depths, IM_ARRAYSIZE(depths))) {
+    bpp_ = depth + 2;
+    // Exact source indices and manual palette changes are independent of depth.
+    if (image_ && image_->source == ImportedImageSource::kReduced)
+      Prepare();
+  }
 
   util::FileDialogOptions png_filter;
   png_filter.filters.push_back({"PNG image", "png"});
   ImGui::SetNextItemWidth(320.0f);
-  ImGui::InputTextWithHint("File##ImageImportPath", "empty: choose in a dialog",
-                           &path_);
-  HOVER_HINT(
-      "PNG path for Open and the save buttons. Leave it empty to choose the "
-      "file in a dialog.");
+  ImGui::InputTextWithHint("File##ImageImportPath",
+                           "choose a file or enter its path", &path_);
+  HOVER_HINT("PNG input path. Exports open their own save dialog.");
   if (ImGui::Button(ICON_MD_FILE_OPEN " Open PNG")) {
     const std::string path =
         path_.empty() ? util::FileDialogWrapper::ShowOpenFileDialog(png_filter)
@@ -101,11 +183,8 @@ absl::Status ImageImportView::Update() {
       Load(util::GetClipboardPng(), "clipboard");
     }
   }
-  HOVER_HINT(
-      clipboard
-          ? "Reads the clipboard image. An indexed PNG keeps its indices; a "
-            "TIFF-only image arrives as RGB and needs a palette strip."
-          : "The image clipboard is only available on macOS.");
+  HOVER_HINT(clipboard ? "Use copied artwork with the selected color mode."
+                       : "The image clipboard is only available on macOS.");
 
   if (!status_.empty()) {
     gui::TextWrapScope wrap_scope(0.0f);
@@ -130,55 +209,130 @@ absl::Status ImageImportView::Update() {
 }
 
 void ImageImportView::DrawImage() {
-  const auto& image = *image_;
-  ImGui::Text("%s", DescribeImportedSheetImage(image).c_str());
-  for (size_t i = 0; i < image.palette.size(); ++i) {
-    const auto& c = image.palette[i];
-    if (i % 16 != 0) {
-      ImGui::SameLine(0.0f, 2.0f);
+  auto& image = *image_;
+  const auto& source = *original_;
+  const int art_height = source.height - (image.strip_removed ? 8 : 0);
+  ImGui::TextUnformatted(DescribeImportedSheetImage(image).c_str());
+  ImGui::TextWrapped(
+      "Click a source pixel to reassign its index, or a result "
+      "swatch to edit its color.");
+  if (ImGui::BeginTable("##ImportComparison", 2)) {
+    ImGui::TableNextColumn();
+    ImGui::Text("Original  %d x %d", source.width, art_height);
+    auto picked =
+        DrawPreview(source.width, art_height, true, [&](int x, int y) {
+          const size_t at = static_cast<size_t>(y) * source.width + x;
+          if (source.indexed)
+            return source.palette[source.indices[at]];
+          return std::array<uint8_t, 4>{
+              source.rgba[4 * at], source.rgba[4 * at + 1],
+              source.rgba[4 * at + 2], source.rgba[4 * at + 3]};
+        });
+    if (picked) {
+      picked_x_ = (*picked)[0];
+      picked_y_ = (*picked)[1];
     }
-    DrawSwatch(absl::StrFormat("##ImportColor%zu", i).c_str(),
-               ImVec4(c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, 1.0f),
-               absl::StrFormat("%zu: #%02X%02X%02X%s", i, c[0], c[1], c[2],
-                               c[3] == 0 ? " (transparent)" : ""));
+    ImGui::TableNextColumn();
+    ImGui::Text("Result  %d x %d", image.width, image.height);
+    DrawPreview(image.width, image.height, false, [&](int x, int y) {
+      const auto index =
+          image.indices[static_cast<size_t>(y) * image.width + x];
+      auto color = image.palette[index];
+      if (index == 0)
+        color[3] = 0;
+      return color;
+    });
+    ImGui::EndTable();
+  }
+  if (image.width != source.width || image.height != art_height) {
+    ImGui::TextDisabled("Transparent padding completes the edge tiles.");
+  }
+  if (image.source == ImportedImageSource::kReduced) {
+    ImGui::TextDisabled("Alpha below 128 uses transparent index 0.");
   }
 
-  const size_t pixels = static_cast<size_t>(image.width) * image.height;
-  if (pixels > kMaxPreviewPixels) {
-    ImGui::TextDisabled("Image is too large to preview");
-    return;
-  }
-  const float avail = std::max(ImGui::GetContentRegionAvail().x, 64.0f);
-  const float scale = std::clamp(
-      std::floor(avail / static_cast<float>(image.width)), 1.0f, 3.0f);
-  const ImVec2 origin = ImGui::GetCursorScreenPos();
-  auto* draw = ImGui::GetWindowDrawList();
-  for (int y = 0; y < image.height; ++y) {
-    for (int x = 0; x < image.width; ++x) {
-      const uint8_t index =
-          image.indices[static_cast<size_t>(y) * image.width + x];
-      if (index >= image.palette.size()) {
-        continue;
+  if (picked_x_ >= 0) {
+    const size_t at = static_cast<size_t>(picked_y_) * source.width + picked_x_;
+    const auto* picked = source.indexed
+                             ? source.palette[source.indices[at]].data()
+                             : &source.rgba[4 * at];
+    const int current =
+        image.indices[static_cast<size_t>(picked_y_) * image.width + picked_x_];
+    ImGui::Text("Source #%02X%02X%02X at (%d, %d)", picked[0], picked[1],
+                picked[2], picked_x_, picked_y_);
+    if (picked[3] < 128) {
+      ImGui::TextDisabled("Pick an opaque source color to remap.");
+    } else {
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(150);
+      if (ImGui::BeginCombo("Assign to",
+                            absl::StrFormat("Index %d", current).c_str())) {
+        for (int i = 0; i < static_cast<int>(image.palette.size()); ++i) {
+          const auto& swatch = image.palette[i];
+          const auto label = absl::StrFormat("%d    #%02X%02X%02X", i,
+                                             swatch[0], swatch[1], swatch[2]);
+          if (ImGui::Selectable(label.c_str(), i == current)) {
+            const auto status =
+                RemapImportedSheetColor(image, source, picked_x_, picked_y_, i);
+            if (!status.ok())
+              SetStatus(std::string(status.message()), true);
+          }
+        }
+        ImGui::EndCombo();
       }
-      const ImVec2 a(origin.x + x * scale, origin.y + y * scale);
-      draw->AddRectFilled(a, ImVec2(a.x + scale, a.y + scale),
-                          ToImU32(image.palette[index]));
     }
   }
-  const ImVec2 size(image.width * scale, image.height * scale);
-  draw->AddRect(origin, ImVec2(origin.x + size.x, origin.y + size.y),
-                ImGui::GetColorU32(ImGuiCol_Border));
-  ImGui::Dummy(size);
+  ImGui::TextUnformatted("Result palette");
+  for (size_t i = 0; i < image.palette.size(); ++i) {
+    const auto& c = image.palette[i];
+    if (i % 16 != 0)
+      ImGui::SameLine(0.0f, 2.0f);
+    ImGui::PushID(static_cast<int>(i));
+    const ImVec4 color(c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f,
+                       c[3] / 255.0f);
+    if (ImGui::ColorButton("##Color", color, ImGuiColorEditFlags_NoTooltip,
+                           ImVec2(18.0f, 18.0f)) &&
+        i > 0) {
+      ImGui::OpenPopup("Edit color");
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Index %zu  #%02X%02X%02X%s", i, c[0], c[1], c[2],
+                        i == 0 ? " (reserved on SNES)" : " (click to edit)");
+    }
+    if (ImGui::BeginPopup("Edit color")) {
+      ImGui::Text("Index %zu", i);
+      float rgb[3] = {color.x, color.y, color.z};
+      if (ImGui::ColorPicker3("##Picker", rgb)) {
+        const auto status = SetImportedSheetColor(
+            image, static_cast<int>(i),
+            {static_cast<uint8_t>(std::lround(rgb[0] * 255)),
+             static_cast<uint8_t>(std::lround(rgb[1] * 255)),
+             static_cast<uint8_t>(std::lround(rgb[2] * 255))});
+        if (!status.ok())
+          SetStatus(std::string(status.message()), true);
+      }
+      ImGui::EndPopup();
+    }
+    ImGui::PopID();
+  }
+
+  if (use_as_donor_) {
+    gui::DisabledScope disabled(image.max_index > 15);
+    if (ImGui::Button(ICON_MD_CONTENT_COPY " Use as donor sheet")) {
+      use_as_donor_(image);
+    }
+  }
+  HOVER_HINT(image.max_index > 15
+                 ? "Choose Reduce to SNES colors to fit indices 0-15."
+                 : "Select a rectangle in the Donor Sheet. Stamping uses these "
+                   "color indices with the destination palette.");
+  if (ImGui::SmallButton("Reset result"))
+    Prepare();
+  HOVER_HINT("Restore the original color mapping and palette for this mode.");
 }
 
 void ImageImportView::DrawSaveButtons() {
   const auto& image = *image_;
-  auto save_path = [this](const std::string& default_name,
-                          const std::string& extension) {
-    return path_.empty() ? util::FileDialogWrapper::ShowSaveFileDialog(
-                               default_name, extension)
-                         : path_;
-  };
   auto save = [&](absl::StatusOr<std::vector<uint8_t>> bytes,
                   const std::string& default_name,
                   const std::string& extension) {
@@ -186,7 +340,8 @@ void ImageImportView::DrawSaveButtons() {
       SetStatus(std::string(bytes.status().message()), true);
       return;
     }
-    const std::string path = save_path(default_name, extension);
+    const std::string path =
+        util::FileDialogWrapper::ShowSaveFileDialog(default_name, extension);
     if (path.empty()) {
       return;
     }
@@ -197,20 +352,28 @@ void ImageImportView::DrawSaveButtons() {
               !status.ok());
   };
 
-  if (ImGui::Button(ICON_MD_SAVE " Save 4bpp .bin")) {
-    save(EncodeImportedSheetTiles(image, 4), "import_4bpp", "bin");
-  }
-  HOVER_HINT("SNES 4bpp tiles, 32 bytes per 8x8 tile, tiles row-major.");
-  ImGui::SameLine();
+  const bool fits = image.max_index < (1 << bpp_);
+  const bool aligned = image.width % 8 == 0 && image.height % 8 == 0;
   {
-    gui::DisabledScope disabled_3bpp(image.max_index > 7);
-    if (ImGui::Button(ICON_MD_SAVE " Save 3bpp .bin")) {
-      save(EncodeImportedSheetTiles(image, 3), "import_3bpp", "bin");
+    gui::DisabledScope disabled(!fits || !aligned);
+    if (ImGui::Button(
+            absl::StrFormat(ICON_MD_SAVE " Save %dbpp .bin", bpp_).c_str())) {
+      save(EncodeImportedSheetTiles(image, bpp_),
+           absl::StrFormat("import_%dbpp", bpp_), "bin");
     }
   }
-  HOVER_HINT(image.max_index > 7
-                 ? "The art uses indices above 7, which 3bpp cannot hold."
-                 : "SNES 3bpp tiles, 24 bytes per 8x8 tile, tiles row-major.");
+  HOVER_HINT(!fits || !aligned ? "Choose Reduce to SNES colors to fit the "
+                                 "depth and pad to 8x8 tiles."
+                               : "Save SNES planar tiles in row-major order.");
+  ImGui::SameLine();
+  {
+    gui::DisabledScope disabled(!fits);
+    if (ImGui::Button(ICON_MD_PALETTE " Save SNES .pal")) {
+      save(EncodeImportedSheetPalette(image, bpp_), "import_palette", "pal");
+    }
+  }
+  HOVER_HINT(
+      "Save the edited SNES palette row as little-endian 15-bit colors.");
   ImGui::SameLine();
   if (ImGui::Button(ICON_MD_SAVE " Save indexed PNG")) {
     save(EncodeImportedSheetPng(image), "import_indexed", "png");

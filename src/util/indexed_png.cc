@@ -233,6 +233,17 @@ absl::StatusOr<PngImage> DecodePng(const std::vector<uint8_t>& bytes) {
     image.palette[i][3] = trns[i];
   }
 
+  // RGB/grayscale tRNS stores one transparent color in big-endian 16-bit
+  // samples, even in an 8-bit file. Compare the original sample values.
+  std::array<int, 3> transparent{-1, -1, -1};
+  if (!trns.empty() && (color_type == 0 || color_type == 2)) {
+    if (trns.size() != static_cast<size_t>(2 * channels)) {
+      return absl::InvalidArgumentError("Invalid PNG transparent color");
+    }
+    for (int c = 0; c < channels; ++c) {
+      transparent[c] = (trns[2 * c] << 8) | trns[2 * c + 1];
+    }
+  }
   const size_t bits_per_pixel = static_cast<size_t>(bit_depth) * channels;
   const size_t row_bytes = (image.width * bits_per_pixel + 7) / 8;
   const size_t pixel_bytes = std::max<size_t>(1, bits_per_pixel / 8);
@@ -294,7 +305,7 @@ absl::StatusOr<PngImage> DecodePng(const std::vector<uint8_t>& bytes) {
       switch (color_type) {
         case 0:
           dst[0] = dst[1] = dst[2] = p[0];
-          dst[3] = 255;
+          dst[3] = p[0] == transparent[0] ? 0 : 255;
           break;
         case 4:
           dst[0] = dst[1] = dst[2] = p[0];
@@ -304,7 +315,10 @@ absl::StatusOr<PngImage> DecodePng(const std::vector<uint8_t>& bytes) {
           dst[0] = p[0];
           dst[1] = p[1];
           dst[2] = p[2];
-          dst[3] = 255;
+          dst[3] = (p[0] == transparent[0] && p[1] == transparent[1] &&
+                    p[2] == transparent[2])
+                       ? 0
+                       : 255;
           break;
         default:
           std::memcpy(dst, p, 4);

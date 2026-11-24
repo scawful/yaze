@@ -33,7 +33,8 @@ void PutChunk(std::vector<uint8_t>& out, const char type[4],
 std::vector<uint8_t> BuildPng(int width, int height, int bit_depth,
                               int color_type,
                               const std::vector<uint8_t>& filtered_rows,
-                              const std::vector<uint8_t>& plte = {}) {
+                              const std::vector<uint8_t>& plte = {},
+                              const std::vector<uint8_t>& trns = {}) {
   std::vector<uint8_t> out = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
   std::vector<uint8_t> header;
   PutU32(header, width);
@@ -44,6 +45,8 @@ std::vector<uint8_t> BuildPng(int width, int height, int bit_depth,
   if (!plte.empty()) {
     PutChunk(out, "PLTE", plte);
   }
+  if (!trns.empty())
+    PutChunk(out, "tRNS", trns);
   mz_ulong size = mz_compressBound(filtered_rows.size());
   std::vector<uint8_t> idat(size);
   EXPECT_EQ(mz_compress(idat.data(), &size, filtered_rows.data(),
@@ -99,6 +102,17 @@ TEST(IndexedPngTest, DecodesPacked4BitIndexedRows) {
   auto image = DecodePng(png);
   ASSERT_TRUE(image.ok()) << image.status();
   EXPECT_EQ(image->indices, (std::vector<uint8_t>{1, 2, 3}));
+}
+
+TEST(IndexedPngTest, DecodesTransparentColorKeysForRgbAndGrayArtwork) {
+  auto rgb = DecodePng(BuildPng(2, 1, 8, 2, {0, 255, 0, 255, 254, 0, 255}, {},
+                                {0, 255, 0, 0, 0, 255}));
+  ASSERT_TRUE(rgb.ok()) << rgb.status();
+  EXPECT_EQ(rgb->rgba,
+            (std::vector<uint8_t>{255, 0, 255, 0, 254, 0, 255, 255}));
+  auto gray = DecodePng(BuildPng(2, 1, 8, 0, {0, 11, 12}, {}, {0, 11}));
+  ASSERT_TRUE(gray.ok()) << gray.status();
+  EXPECT_EQ(gray->rgba, (std::vector<uint8_t>{11, 11, 11, 0, 12, 12, 12, 255}));
 }
 
 TEST(IndexedPngTest, UndoesEveryRowFilterForRgba) {

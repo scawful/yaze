@@ -17,7 +17,7 @@ namespace yaze::editor {
  * @brief Image import for the Graphics editor that keeps the image's own
  *        palette order and pixel indices.
  *
- * Two inputs are accepted, from a PNG file or the clipboard:
+ * The exact importer accepts two inputs from a PNG file or the clipboard:
  *  - Indexed (palette-mode) PNGs: the pixel indices and PLTE order are kept
  *    as they are.
  *  - RGB/RGBA PNGs with a palette strip: an 8-row strip under the art made
@@ -33,11 +33,14 @@ namespace yaze::editor {
 enum class ImportedImageSource {
   kIndexedPng,    // indices and PLTE order taken from the file
   kPaletteStrip,  // RGB pixels matched exactly against a palette strip
+  kReduced,       // native SNES palette with transparent index zero
 };
+
+enum class SheetImageColorMode { kAutomatic, kExact, kReduce };
 
 struct ImportedSheetImage {
   int width = 0;
-  int height = 0;                // art only, without the palette strip
+  int height = 0;  // art without strip, including any tile padding
   std::vector<uint8_t> indices;  // width * height, row-major
   // Index order. For a palette strip, the strip's colors; for an indexed PNG,
   // its PLTE (with tRNS alpha).
@@ -50,11 +53,36 @@ struct ImportedSheetImage {
 /// Converts a decoded PNG without re-quantizing it.
 absl::StatusOr<ImportedSheetImage> ImportSheetImage(const util::PngImage& png);
 
+/// Uses the exact indexed codec and, in libpng builds, handles interlaced and
+/// high-depth donors. Indexed files retain their palette and raw indices.
+absl::StatusOr<util::PngImage> DecodeSheetImagePng(
+    const std::vector<uint8_t>& png_bytes);
+
 /// Decodes PNG bytes (file or clipboard) and calls ImportSheetImage.
 absl::StatusOr<ImportedSheetImage> ImportSheetImagePng(
     const std::vector<uint8_t>& png_bytes);
 
-/// Packs the art into SNES planar tiles (3bpp: 24 bytes, 4bpp: 32 bytes per
+/// Automatic preserves an indexed PNG or exact strip and reduces ordinary
+/// artwork to 2/3/4bpp. Explicit reduction reserves zero for alpha below 128
+/// and transparently pads the right and bottom edges to whole 8x8 tiles.
+absl::StatusOr<ImportedSheetImage> PrepareImportedSheetImage(
+    const util::PngImage& png, SheetImageColorMode mode, int bpp);
+
+/// Sets one opaque result color at SNES precision, preserving all indices.
+absl::Status SetImportedSheetColor(ImportedSheetImage& image, int index,
+                                   const std::array<uint8_t, 3>& rgb);
+
+/// Reassign all matching opaque source pixels to a result index. Indexed
+/// source pixels match by original index, RGB source pixels by exact RGB.
+absl::Status RemapImportedSheetColor(ImportedSheetImage& image,
+                                     const util::PngImage& source, int x, int y,
+                                     int result_index);
+
+/// A little-endian SNES palette row, including zero and unused slots.
+absl::StatusOr<std::vector<uint8_t>> EncodeImportedSheetPalette(
+    const ImportedSheetImage& image, int bpp);
+
+/// Packs the art into SNES planar tiles (2bpp: 16 bytes, 3bpp: 24, 4bpp: 32 per
 /// 8x8 tile), tiles in row-major order. The image must be a multiple of 8 on
 /// both sides; indices that do not fit the depth are an error, never masked.
 absl::StatusOr<std::vector<uint8_t>> EncodeImportedSheetTiles(
