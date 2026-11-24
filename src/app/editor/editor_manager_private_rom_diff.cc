@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/system/session/pending_rom_model_changes.h"
 #include "core/proposal_queue.h"
 #include "imgui/imgui.h"
 #include "rom/private_rom_diff.h"
@@ -146,12 +147,30 @@ struct PrivateRomDiffView {
   }
 };
 
+namespace {
+absl::Status CheckComparisonSource(const EditorManager& manager) {
+  const auto* coordinator = manager.session_coordinator();
+  const auto* session =
+      coordinator ? static_cast<const RomSession*>(coordinator->GetSession(
+                        manager.GetCurrentSessionIndex()))
+                  : nullptr;
+  if (!session)
+    return absl::FailedPreconditionError(
+        "Open the project ROM to compare the proposal.");
+  if (HasPendingRomModelChanges(*session))
+    return absl::FailedPreconditionError(
+        "Save your pending editor changes, then reopen the comparison.");
+  return absl::OkStatus();
+}
+}  // namespace
+
 absl::Status EditorManager::OpenPrivateRomDiffForReview(
     const core::ProposalQueueEntry& entry) {
   const Rom* active_rom = GetCurrentRom();
   if (!active_rom || !active_rom->is_loaded())
     return absl::FailedPreconditionError(
         "Open the project ROM to compare the proposal.");
+  RETURN_IF_ERROR(CheckComparisonSource(*this));
   auto view = std::make_shared<PrivateRomDiffView>();
   ASSIGN_OR_RETURN(
       view->diff,
@@ -191,11 +210,13 @@ void EditorManager::DrawPrivateRomDiffForReview() {
           "Offsets use loaded ROM bytes. The merged copy keeps the current "
           "ROM's copier header.");
     }
-    const Rom* active_rom = GetCurrentRom();
-    const bool same_session = active_rom &&
-                              GetCurrentSessionId() == view->session_id &&
-                              current_project_.filepath == view->project_file &&
-                              active_rom->filename() == view->rom_file;
+    const auto owns_view = [this, &view]() {
+      const auto* current = GetCurrentRom();
+      return current && GetCurrentSessionId() == view->session_id &&
+             current_project_.filepath == view->project_file &&
+             current->filename() == view->rom_file;
+    };
+    const bool same_session = owns_view();
     if (!same_session)
       ImGui::TextWrapped(
           "Return to the original session to export this comparison.");
@@ -225,17 +246,29 @@ void EditorManager::DrawPrivateRomDiffForReview() {
       ImGui::BeginDisabled(!same_session || !view->selected_count);
       if (ImGui::Button("Save merged copy…")) {
         const char* ext = view->diff.current_header.empty() ? "sfc" : "smc";
-        const auto path =
-            util::FileDialogWrapper::ShowSaveFileDialog("merged", ext);
+        const auto ready = CheckComparisonSource(*this);
+        std::string path;
+        if (ready.ok()) {
+          path = util::FileDialogWrapper::ShowSaveFileDialog("merged", ext);
+        } else {
+          view->status = std::string(ready.message());
+        }
         if (!path.empty()) {
           view->exported.clear();
           std::vector<size_t> indices;
           for (size_t i = 0; i < view->selected.size(); ++i)
             if (view->selected[i])
               indices.push_back(i);
-          const auto status = rom::ExportPrivateRomMerge(
-              view->diff, indices, active_rom->vector(),
-              active_rom->copier_header(), path);
+          auto status = owns_view() ? CheckComparisonSource(*this)
+                                    : absl::FailedPreconditionError(
+                                          "Return to the original session to "
+                                          "export this comparison.");
+          if (status.ok()) {
+            const auto* current = GetCurrentRom();
+            status = rom::ExportPrivateRomMerge(view->diff, indices,
+                                                current->vector(),
+                                                current->copier_header(), path);
+          }
           view->status =
               status.ok() ? "Saved " + path : std::string(status.message());
           if (status.ok())
