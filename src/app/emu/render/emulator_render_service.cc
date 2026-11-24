@@ -516,9 +516,9 @@ void EmulatorRenderService::RenderPpuFrame() {
     ppu.vram[0x4800 + i] = lo | (hi << 8);
   }
 
-  // Render frame
+  // Render visible scanlines 1..224 (scanline 0 is blanking before active display)
   ppu.HandleFrameStart();
-  for (int line = 0; line < 224; line++) {
+  for (int line = 1; line <= 224; line++) {
     ppu.RunLine(line);
   }
   ppu.HandleVblank();
