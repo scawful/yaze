@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <set>
+#include <tuple>
 
 #include "absl/strings/str_format.h"
 #include "app/editor/core/undo_action.h"
@@ -26,7 +27,8 @@ bool SameDefinition(const gfx::Tile16& a, const gfx::Tile16& b) {
 bool ContainsTile(const std::vector<Tile16Commit>& edits,
                   const Tile16Commit& target) {
   return std::any_of(edits.begin(), edits.end(), [&target](const auto& edit) {
-    return edit.tile_id == target.tile_id && edit.map_id == target.map_id;
+    return edit.tile_id == target.tile_id && edit.map_id == target.map_id &&
+           edit.world_id == target.world_id;
   });
 }
 
@@ -159,9 +161,13 @@ absl::Status Tile16EditSession::ApplyDefinitions(
   std::vector<gfx::Bitmap> bitmaps(definitions.size());
   for (size_t i = 0; i < definitions.size(); ++i) {
     const auto& edit = definitions[i];
+    std::vector<gfx::Tile16>* target_defs = document_definitions_;
+    if (edit.world_id.has_value() && page_overworld_ != nullptr) {
+      target_defs = page_overworld_->mutable_tiles16_for_world(*edit.world_id);
+    }
     if (edit.tile_id < 0 || edit.tile_id >= editable_tile16_count_ ||
-        (document_definitions_ &&
-         edit.tile_id >= static_cast<int>(document_definitions_->size()))) {
+        (target_defs &&
+         edit.tile_id >= static_cast<int>(target_defs->size()))) {
       return absl::OutOfRangeError("Tile16 edit is outside the document");
     }
     RETURN_IF_ERROR(CheckWritable(edit.tile_id));
@@ -178,20 +184,26 @@ absl::Status Tile16EditSession::ApplyDefinitions(
   }
   for (size_t i = 0; i < definitions.size(); ++i) {
     const auto& edit = definitions[i];
-    if (document_definitions_) {
+    std::vector<gfx::Tile16>* target_defs = document_definitions_;
+    if (edit.world_id.has_value() && page_overworld_ != nullptr) {
+      target_defs = page_overworld_->mutable_tiles16_for_world(*edit.world_id);
+    }
+    if (target_defs) {
       document_edits_.erase(edit.tile_id);
       edited_tile_bitmaps_.erase(edit.tile_id);
       if (edit.map_id.has_value()) {
         RETURN_IF_ERROR(page_overworld_->SetPageTile16Definition(
             *edit.map_id, static_cast<uint16_t>(edit.tile_id), edit.tile_data));
       } else {
-        (*document_definitions_)[edit.tile_id] = edit.tile_data;
+        (*target_defs)[edit.tile_id] = edit.tile_data;
       }
     } else {
       document_edits_[edit.tile_id] = edit.tile_data;
       edited_tile_bitmaps_[edit.tile_id] = bitmaps[i];
     }
-    if (edit.map_id == ActivePageOverrideMapIdFor(edit.tile_id)) {
+    const bool matches_active_bank = (target_defs == document_definitions_);
+    if (matches_active_bank &&
+        edit.map_id == ActivePageOverrideMapIdFor(edit.tile_id)) {
       CopyTileBitmapToBlockset(edit.tile_id, bitmaps[i]);
     }
   }
@@ -221,14 +233,20 @@ absl::Status Tile16EditSession::ValidateDefinitionImport(
     return absl::FailedPreconditionError(
         "Tile16 blockset or ROM not initialized");
   }
-  std::set<std::pair<std::optional<int>, int>> destinations;
+  std::set<std::tuple<std::optional<int>, std::optional<int>, int>>
+      destinations;
   for (const auto& edit : definitions) {
+    std::vector<gfx::Tile16>* target_defs = document_definitions_;
+    if (edit.world_id.has_value() && page_overworld_ != nullptr) {
+      target_defs = page_overworld_->mutable_tiles16_for_world(*edit.world_id);
+    }
     if (edit.tile_id < 0 || edit.tile_id >= editable_tile16_count_ ||
-        (document_definitions_ &&
-         edit.tile_id >= static_cast<int>(document_definitions_->size()))) {
+        (target_defs &&
+         edit.tile_id >= static_cast<int>(target_defs->size()))) {
       return absl::OutOfRangeError("Tile16 import is outside the document");
     }
-    if (!destinations.insert({edit.map_id, edit.tile_id}).second) {
+    if (!destinations.insert({edit.world_id, edit.map_id, edit.tile_id})
+             .second) {
       return absl::InvalidArgumentError(
           "Tile16 import contains a duplicate destination");
     }
@@ -282,9 +300,20 @@ Tile16EditSession::PrepareDefinitionImport(
     ASSIGN_OR_RETURN(auto original, ReadTargetTile(edit.tile_id, edit.map_id));
     auto normalized = edit.tile_data;
     zelda3::SyncTile16TilesInfo(&normalized);
+    std::optional<int> target_world = edit.world_id;
+    if (!target_world.has_value() && page_overworld_ != nullptr &&
+        active_map_provider_) {
+      const int map_id = active_map_provider_();
+      const int world = zelda3::WorldForOverworldMap(map_id);
+      if (page_overworld_->HasDedicatedWorldTile16(world)) {
+        target_world = world;
+      }
+    }
     if (!SameDefinition(original, normalized)) {
-      before.push_back({edit.tile_id, std::move(original), edit.map_id});
-      after.push_back({edit.tile_id, std::move(normalized), edit.map_id});
+      before.push_back(
+          {edit.tile_id, std::move(original), edit.map_id, target_world});
+      after.push_back(
+          {edit.tile_id, std::move(normalized), edit.map_id, target_world});
     }
   }
   if (after.empty())
@@ -329,6 +358,13 @@ absl::Status Tile16EditSession::RunEdit(
   document_edits_ = previous;
   current_tile16_data_ = old_current;
 
+  std::optional<int> active_dedicated_world;
+  if (page_overworld_ != nullptr && active_map_provider_) {
+    const int world = zelda3::WorldForOverworldMap(active_map_provider_());
+    if (page_overworld_->HasDedicatedWorldTile16(world)) {
+      active_dedicated_world = world;
+    }
+  }
   std::vector<Tile16Commit> before, after;
   for (const auto& [id, data] : proposed) {
     const auto target_map_id = ActivePageOverrideMapIdFor(id);
@@ -338,8 +374,8 @@ absl::Status Tile16EditSession::RunEdit(
       return original.status();
     }
     if (!SameDefinition(*original, data)) {
-      before.push_back({id, *original, target_map_id});
-      after.push_back({id, data, target_map_id});
+      before.push_back({id, *original, target_map_id, active_dedicated_world});
+      after.push_back({id, data, target_map_id, active_dedicated_world});
     }
   }
   if (!result.ok()) {

@@ -56,10 +56,11 @@ std::vector<Tile16PlacementRun> FindTile16MapPlacements(
 std::vector<Tile16PlacementRun> FindTile16MapPlacements(
     const std::array<uint16_t, 32 * 32>& map_tiles, int tile16_id);
 
-enum class Tile16SortMode { kUsage, kTileId };
+enum class Tile16SortMode { kUsage, kUsageAsc, kUnusedFirst, kTileId };
 
 // Tile16 IDs in display order. kUsage puts the most placed tiles first (ties
-// by ID); kTileId keeps ID order. `hide_unused` drops tiles with no placements.
+// by ID); kUsageAsc puts least placed first; kUnusedFirst puts 0-ref tiles
+// first; kTileId keeps ID order. `hide_unused` drops tiles with no placements.
 std::vector<int> BuildTile16DisplayOrder(const std::vector<int>& counts,
                                          Tile16SortMode sort_mode,
                                          bool hide_unused);

@@ -237,6 +237,7 @@ set(
   app/editor/overworld/panels/overworld_item_list_panel.cc
   app/editor/overworld/panels/scratch_space_panel.cc
   app/editor/overworld/panels/shape_presets_panel.cc
+  app/editor/overworld/panels/tile16_inventory_panel.cc
   app/editor/overworld/panels/live_proposals_panel.cc
   app/editor/overworld/panels/usage_statistics_panel.cc
   app/editor/overworld/panels/v3_settings_panel.cc
