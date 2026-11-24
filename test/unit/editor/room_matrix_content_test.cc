@@ -405,7 +405,7 @@ TEST(RoomMatrixPreviewIsolationTest,
 }
 
 TEST_F(RoomMatrixFixedPreviewTest,
-       RoomStoreTracksExpandedRoomCountAndMatrixRenders320Rooms) {
+       ExpandedTabOpensV1RoomsAndLegacyRomRestoresOriginalRange) {
   std::vector<uint8_t> legacy_bytes(0x200000, 0);
   Rom legacy_rom;
   ASSERT_TRUE(legacy_rom.LoadFromData(legacy_bytes).ok());
@@ -428,9 +428,108 @@ TEST_F(RoomMatrixFixedPreviewTest,
   EXPECT_NE(store.TryEnsureRoom(0x13F), nullptr);
   EXPECT_EQ(store.TryEnsureRoom(0x140), nullptr);
 
+  matrix_->SetRooms(&store);
+  Frame();
+  Frame();
+  ASSERT_TRUE(Cell(0x127));
+  EXPECT_FALSE(Cell(0x128));
+  ASSERT_EQ(context_->TabBars.GetAliveCount(), 1);
+  auto* tabs = context_->TabBars.GetByIndex(0);
+  ASSERT_EQ(tabs->Tabs.Size, 2);
+  ImGui::TabBarQueueFocus(tabs, &tabs->Tabs[1]);
+  Frame();
+  Frame();
+  EXPECT_FALSE(Cell(0x127));
+  ASSERT_TRUE(Cell(0x128));
+  auto last = Cell(0x13F);
+  ASSERT_TRUE(last);
+  auto& io = ImGui::GetIO();
+  io.AddMousePosEvent((last->bounds.max_x + last->bounds.min_x) / 2,
+                      (last->bounds.max_y + last->bounds.min_y) / 2);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  Frame();
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  Frame();
+  EXPECT_EQ(clicked_, 0x13F);
+  matrix_->SetRooms(nullptr);
   store.SetRom(&legacy_rom);
   EXPECT_EQ(store.size(), 296u);
   EXPECT_EQ(store.TryEnsureRoom(0x128), nullptr);
+}
+
+void InstallSplitRoomFixture(std::vector<uint8_t>& bytes) {
+  constexpr size_t meta = zelda3::kExpandedRoomMetadataPc;
+  const uint8_t descriptor[] = {'O',  'O',  'S',  'R', 2,    0,    0x50, 1,
+                                0xBC, 0xEA, 9,    0,   0xA0, 0xFE, 15,   0,
+                                0xFF, 0,    0x40, 1,   0,    0xFE, 0x22, 0,
+                                0,    0xEC, 9,    0,   0xF0, 0xFE, 15,   0};
+  std::copy(std::begin(descriptor), std::end(descriptor), bytes.begin() + meta);
+}
+
+TEST_F(RoomMatrixFixedPreviewTest,
+       SplitMatrixListsAll40SlotsWithoutOpeningGenericRooms) {
+  std::vector<uint8_t> bytes(0x200000, 0);
+  InstallSplitRoomFixture(bytes);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  DungeonRoomStore store(&rom);
+  matrix_->SetRooms(&store);
+  Frame();
+  Frame();
+  std::vector<int> ids;
+  for (const auto& [_, widget] :
+       gui::WidgetIdRegistry::Instance().GetAllWidgets()) {
+    unsigned id = 0;
+    if (sscanf(widget.label.c_str(), "Inspect room 0x%X", &id) == 1)
+      ids.push_back(id);
+  }
+  std::sort(ids.begin(), ids.end());
+  ASSERT_EQ(ids.size(), 40u);
+  for (int i = 0; i < 40; ++i)
+    EXPECT_EQ(ids[i], 0x128 + i);
+  store.ForEachMaterialized([](int id, const auto&) { ADD_FAILURE() << id; });
+  matrix_->SetRooms(nullptr);
+}
+
+TEST(Oosr2MatrixInspectionTest, ChecksDescriptorAndBothPointerBlocks) {
+  using View = zelda3::Oosr2RoomInspection;
+  std::vector<uint8_t> bytes(0x200000, 0);
+  constexpr size_t meta = zelda3::kExpandedRoomMetadataPc;
+  InstallSplitRoomFixture(bytes);
+  auto view = View::Open(bytes);
+  ASSERT_TRUE(view.ok());
+  EXPECT_FALSE(view->Read(0x127).ok());
+  EXPECT_FALSE(view->Read(0x150).ok());
+  auto blank = view->Read(0x129);
+  ASSERT_TRUE(blank.ok());
+  EXPECT_FALSE(blank->staged);
+  auto write = [&](size_t slot, uint32_t value, int width) {
+    for (int index = 0; index < width; ++index)
+      bytes[slot + index] = static_cast<uint8_t>(value >> (index * 8));
+  };
+  for (const int id : {0x128, 0x13F, 0x140, 0x14F}) {
+    const bool high = id >= 0x140;
+    const int i = high ? id - 0x140 : id;
+    const int j = high ? i : id - 0x128;
+    write((high ? 0x117E00 : 0x110000) + i * 2, 0xB650, 2);
+    write((high ? 0x117E20 : 0x0F8000) + i * 3, 0xA7F000, 3);
+    write((high ? 0x117E50 : 0x0F83C0) + i * 3, 0xA7F006, 3);
+    write((high ? 0x04EC00 : 0x04EABC) + j * 2, 0xEAEC, 2);
+    write((high ? 0x07FEF0 : 0x07FEA0) + j * 2, id, 2);
+    std::fill_n(bytes.begin() + 0x13F002, 6, 0xFF);
+    auto room = view->Read(id);
+    ASSERT_TRUE(room.ok()) << room.status();
+    EXPECT_TRUE(room->staged);
+    EXPECT_TRUE(room->empty_objects);
+    EXPECT_EQ(room->message, id);
+    EXPECT_EQ(room->doors, 0xA7F006u);
+    EXPECT_EQ(room->sprites, 0x09EAECu);
+  }
+  bytes[0x117E20 + 2] = 0x7E;
+  EXPECT_FALSE(view->Read(0x140).ok());
+  EXPECT_FALSE(View::Open(std::span(bytes).first(0x117E7F)).ok());
+  bytes[meta + 0x1C] ^= 1;
+  EXPECT_FALSE(View::Open(bytes).ok());
 }
 
 }  // namespace
