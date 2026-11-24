@@ -361,6 +361,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/resource_labels_test.cc
     unit/zelda3/entrance_names_issue_305_test.cc
     unit/zelda3/sprite_render_preview_test.cc
+    unit/zelda3/sprite_preview_export_test.cc
     unit/zelda3/sprite_catalog_test.cc
     unit/zelda3/sprite_directory_test.cc
     unit/zelda3/dungeon/dungeon_stream_allocator_test.cc
@@ -622,6 +623,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/overworld_tile16_reuse_audit_test.cc
     unit/cli/overworld_structure_audits_test.cc
     unit/cli/dungeon_sprite_audits_test.cc
+    unit/cli/sprite_render_commands_test.cc
     unit/cli/overworld_copy_writer_commands_test.cc
     unit/cli/overworld_walk_commands_test.cc
     unit/cli/overworld_board_commands_test.cc
