@@ -21,6 +21,7 @@
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_item.h"
+#include "zelda3/overworld/tile16_inventory.h"
 
 namespace yaze {
 namespace editor {
@@ -702,6 +703,59 @@ class OverworldAreaGfxSlotAction : public UndoAction {
   uint8_t after_;
   ApplyFn apply_;
   std::string description_;
+};
+
+// Undoable atomic Tile16 swap / replace / relocate action spanning both
+// world-bank Tile16 definitions and affected map cells.
+class OverworldTile16SwapAction final : public UndoAction {
+ public:
+  using RefreshFn = std::function<void(const std::vector<int>& affected_maps,
+                                       bool definitions_changed)>;
+
+  OverworldTile16SwapAction(zelda3::Overworld* overworld,
+                            zelda3::Tile16SwapUndoRecord record,
+                            RefreshFn refresh_fn)
+      : overworld_(overworld),
+        record_(std::move(record)),
+        refresh_fn_(std::move(refresh_fn)) {}
+
+  absl::Status Undo() override {
+    if (overworld_ == nullptr) {
+      return absl::InternalError("OverworldTile16SwapAction: null overworld");
+    }
+    RETURN_IF_ERROR(zelda3::UndoTile16Swap(overworld_, record_));
+    if (refresh_fn_) {
+      refresh_fn_(record_.affected_map_ids, record_.definitions_changed);
+    }
+    return absl::OkStatus();
+  }
+
+  absl::Status Redo() override {
+    if (overworld_ == nullptr) {
+      return absl::InternalError("OverworldTile16SwapAction: null overworld");
+    }
+    RETURN_IF_ERROR(zelda3::RedoTile16Swap(overworld_, record_));
+    if (refresh_fn_) {
+      refresh_fn_(record_.affected_map_ids, record_.definitions_changed);
+    }
+    return absl::OkStatus();
+  }
+
+  std::string Description() const override { return record_.description; }
+
+  size_t MemoryUsage() const override {
+    return sizeof(*this) +
+           record_.cell_changes.size() * sizeof(zelda3::Tile16CellDelta) +
+           record_.affected_map_ids.size() * sizeof(int) +
+           record_.description.size();
+  }
+
+  bool CanMergeWith(const UndoAction& /*prev*/) const override { return false; }
+
+ private:
+  zelda3::Overworld* overworld_;
+  zelda3::Tile16SwapUndoRecord record_;
+  RefreshFn refresh_fn_;
 };
 
 }  // namespace editor

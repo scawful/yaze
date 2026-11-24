@@ -33,6 +33,7 @@
 #include "zelda3/overworld/overworld_layout.h"
 #include "zelda3/overworld/overworld_map.h"
 #include "zelda3/overworld/overworld_sprite_io.h"
+#include "zelda3/overworld/overworld_tile16_bank.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 #include "zelda3/overworld/zscream_custom_layout.h"
 #include "zelda3/sprite/sprite.h"
@@ -779,6 +780,11 @@ class Overworld {
     loaded_map_tiles_valid_ = false;
     tiles16_.clear();
     loaded_tiles16_.clear();
+    world1_tiles16_.clear();
+    loaded_world1_tiles16_.clear();
+    world2_tiles16_.clear();
+    loaded_world2_tiles16_.clear();
+    oost_header_.reset();
     page_tile16_.clear();
     loaded_page_tile16_.clear();
     native_nonterrain_baseline_ = {};
@@ -839,7 +845,57 @@ class Overworld {
   auto tiles32_unique() const { return tiles32_unique_; }
   auto mutable_tiles16() { return &tiles16_; }
 
-  // Global definitions stay authoritative on every page without an override.
+  // OOST v1 per-world Tile16 bank metadata & accessors.
+  // When OOST v1 is active for World 1 (Eon Abyss $40..$7F), World 1 uses its
+  // dedicated 32 KiB Tile16 bank (default $55:8000 / PC 0x2A8000) while Worlds
+  // 0 & 2 continue using the shared table ($3D:8000 / PC 0x1E8000). Vanilla/
+  // legacy ROMs fall back transparently to `tiles16_`.
+  const std::optional<OostTile16BankHeader>& oost_header() const {
+    return oost_header_;
+  }
+  bool HasWorld1Tile16Bank() const {
+    return oost_header_.has_value() && oost_header_->world1_active() &&
+           !world1_tiles16_.empty();
+  }
+  bool HasDedicatedWorldTile16(int world) const {
+    if (!oost_header_.has_value()) {
+      return false;
+    }
+    if (world == 1) {
+      return oost_header_->world1_active() && !world1_tiles16_.empty();
+    }
+    if (world == 2) {
+      return oost_header_->world2_active() && !world2_tiles16_.empty();
+    }
+    return false;
+  }
+  const std::vector<gfx::Tile16>& tiles16_for_world(int world) const {
+    if (world == 1 && HasDedicatedWorldTile16(1)) {
+      return world1_tiles16_;
+    }
+    if (world == 2 && HasDedicatedWorldTile16(2)) {
+      return world2_tiles16_;
+    }
+    return tiles16_;
+  }
+  std::vector<gfx::Tile16>* mutable_tiles16_for_world(int world) {
+    if (world == 1 && HasDedicatedWorldTile16(1)) {
+      return &world1_tiles16_;
+    }
+    if (world == 2 && HasDedicatedWorldTile16(2)) {
+      return &world2_tiles16_;
+    }
+    return &tiles16_;
+  }
+  const std::vector<gfx::Tile16>& tiles16_for_map_base(int map_id) const {
+    return tiles16_for_world(WorldForOverworldMap(map_id));
+  }
+  std::string Tile16BankLabelForWorld(int world) const {
+    return FormatTile16BankLabel(oost_header_, world, expanded_tile16_);
+  }
+
+  // Global/world definitions stay authoritative on every page without an
+  // override.
   std::vector<gfx::Tile16> Tiles16ForMap(int map_id) const;
   bool HasPageTile16Override(int map_id, uint16_t tile_id) const;
   std::optional<gfx::Tile16> FindPageTile16Definition(int map_id,
@@ -1104,8 +1160,10 @@ class Overworld {
   // GraphicsSheetStore revision of each sheet in an OverworldTilesetKey.
   using TilesetRevisions =
       std::array<uint64_t, std::tuple_size_v<OverworldTilesetKey>>;
-  // (sheets, explicit_zero_bg_mask, window_world_tag or 0xFF when global)
-  using TilesetCacheKey = std::tuple<OverworldTilesetKey, uint8_t, uint8_t>;
+  // (sheets, explicit_zero_bg_mask, window_world_tag or 0xFF when global,
+  //  tile16_bank_tag: 0=shared, 1=OOST World 1, 2=OOST World 2)
+  using TilesetCacheKey =
+      std::tuple<OverworldTilesetKey, uint8_t, uint8_t, uint8_t>;
   TilesetCacheKey MakeTilesetCacheKey(int map_index,
                                       const OverworldMap& map) const;
   TilesetRevisions SheetRevisionsForKey(const TilesetCacheKey& key) const;
@@ -1125,8 +1183,9 @@ class Overworld {
   static constexpr size_t kMaxCachedTilesets = 24;  // ~26MB
 #endif
 
-  uint64_t Tiles16Fingerprint() const;
+  uint64_t Tiles16Fingerprint(int world_type = 0) const;
   absl::Status BuildMapWithTilesetCache(int map_index, int world_type);
+  bool AnyTile16BankChanged() const;
 
   std::vector<OverworldMap> overworld_maps_;
   OverworldGraphicsPreview graphics_preview_;
@@ -1135,7 +1194,12 @@ class Overworld {
   std::vector<OverworldExit> all_exits_;
   std::vector<OverworldItem> all_items_;
 
+  std::optional<OostTile16BankHeader> oost_header_;
   std::vector<gfx::Tile16> tiles16_;
+  std::vector<gfx::Tile16> world1_tiles16_;
+  std::vector<gfx::Tile16> loaded_world1_tiles16_;
+  std::vector<gfx::Tile16> world2_tiles16_;
+  std::vector<gfx::Tile16> loaded_world2_tiles16_;
   std::vector<gfx::Tile32> tiles32_;
   std::vector<gfx::Tile32> tiles32_unique_;
 
