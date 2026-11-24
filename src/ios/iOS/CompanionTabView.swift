@@ -34,6 +34,9 @@ struct CompanionTabView: View {
   @State private var selectedTab: Tab = .proposals
   @State private var waitingProposalsCount: Int = 0
   @State private var didAttemptAutoConnect = false
+  @State private var didApplyLaunchBootstrap = false
+  @State private var fallbackHostsQueue: [YazeSettings.ManualHost] = []
+  @State private var isAutoFallbackEnabled = false
 
   var body: some View {
     TabView(selection: $selectedTab) {
@@ -70,14 +73,42 @@ struct CompanionTabView: View {
     }
     .onAppear {
       apiClient.reloadAuthTokenFromKeychain()
+      applyLaunchBootstrapIfNeeded()
       discovery.startBrowsing()
       attemptAutoConnectIfNeeded()
+    }
+    .onOpenURL { url in
+      guard let payload = CompanionPairingBootstrap.parseURL(url) else { return }
+      isAutoFallbackEnabled = false
+      fallbackHostsQueue.removeAll()
+      didAttemptAutoConnect = true
+      CompanionPairingBootstrap.apply(
+        payload,
+        settingsStore: settingsStore,
+        apiClient: apiClient,
+        connectNow: true
+      )
+      queueRemainingFallbackHosts(excludingId: settingsStore.activeManualRemoteHost?.id)
     }
     .onChange(of: discovery.discoveredHosts) { _, _ in
       attemptAutoConnectIfNeeded()
     }
+    .onChange(of: apiClient.lastError) { _, errorText in
+      guard !errorText.isEmpty,
+            isAutoFallbackEnabled,
+            !apiClient.isConnected,
+            !apiClient.isConnecting,
+            !fallbackHostsQueue.isEmpty else {
+        return
+      }
+      let nextHost = fallbackHostsQueue.removeFirst()
+      settingsStore.setActiveRemoteHostId(nextHost.id)
+      apiClient.connect(to: nextHost.asDiscoveredHost)
+    }
     .onChange(of: apiClient.isConnected) { _, connected in
       if connected {
+        isAutoFallbackEnabled = false
+        fallbackHostsQueue.removeAll()
         Task {
           await refreshWaitingBadge()
         }
@@ -85,6 +116,26 @@ struct CompanionTabView: View {
         waitingProposalsCount = 0
       }
     }
+  }
+
+  private func applyLaunchBootstrapIfNeeded() {
+    guard !didApplyLaunchBootstrap else { return }
+    didApplyLaunchBootstrap = true
+    if let payload = CompanionPairingBootstrap.parseArguments() {
+      CompanionPairingBootstrap.apply(
+        payload,
+        settingsStore: settingsStore,
+        apiClient: apiClient,
+        connectNow: false
+      )
+    }
+  }
+
+  private func queueRemainingFallbackHosts(excludingId: String?) {
+    fallbackHostsQueue = settingsStore.settings.remote.manualHosts.filter {
+      $0.id != excludingId && !$0.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    isAutoFallbackEnabled = !fallbackHostsQueue.isEmpty
   }
 
   private func attemptAutoConnectIfNeeded() {
@@ -98,6 +149,7 @@ struct CompanionTabView: View {
     if let active = settingsStore.activeManualRemoteHost,
        !active.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       didAttemptAutoConnect = true
+      queueRemainingFallbackHosts(excludingId: active.id)
       apiClient.connect(to: active.asDiscoveredHost)
       return
     }
