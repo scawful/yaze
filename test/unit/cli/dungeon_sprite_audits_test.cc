@@ -2,7 +2,11 @@
 
 #include <gtest/gtest.h>
 
+#include "absl/status/status.h"
+#include "absl/strings/string_view.h"
+
 #include "cli/service/command_registry.h"
+#include "rom/rom.h"
 
 namespace yaze::cli::handlers {
 namespace {
@@ -15,6 +19,41 @@ TEST(DungeonSpriteAuditTest, CommandsAreRegistered) {
   auto& registry = CommandRegistry::Instance();
   EXPECT_TRUE(registry.HasCommand("dungeon-encounter-census"));
   EXPECT_TRUE(registry.HasCommand("dungeon-sprite-load-audit"));
+}
+
+// Regression: the census walks every room in the ROM's layout. On an expanded
+// (OOSR v1, 320-room) ROM it wrote rooms 0x128-0x13F past a 296-entry buffer,
+// corrupted the heap and never returned. The buffer and the --room range now
+// follow the layout. A blank ROM cannot finish a census (no room data), so
+// this checks the range; the overflow itself is covered by running the census
+// on a real expanded ROM.
+TEST(DungeonSpriteAuditTest, EncounterCensusRoomRangeFollowsRomLayout) {
+  constexpr absl::string_view kRangeError = "--room must be a hex room ID";
+  DungeonEncounterCensusCommandHandler handler;
+  std::string out;
+
+  Rom legacy;
+  ASSERT_TRUE(legacy.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  const auto legacy_status = handler.Run(
+      {"--room=0x128", "--no-overworld", "--format=json"}, &legacy, &out);
+  EXPECT_TRUE(absl::IsInvalidArgument(legacy_status)) << legacy_status;
+  EXPECT_NE(legacy_status.message().find(kRangeError), absl::string_view::npos);
+
+  std::vector<uint8_t> data(0x200000, 0);
+  // OOSR v1, 320 rooms, split tables at $09:8000/$0A:8000.
+  const uint8_t metadata[] = {'O', 'O',  'S', 'R', 1, 0,    0x40, 1,
+                              0,   0x80, 9,   0,   0, 0x80, 10,   0};
+  std::copy(std::begin(metadata), std::end(metadata), data.begin() + 0x7FE80);
+  Rom expanded;
+  ASSERT_TRUE(expanded.LoadFromData(data).ok());
+  const auto expanded_status = handler.Run(
+      {"--room=0x13F", "--no-overworld", "--format=json"}, &expanded, &out);
+  EXPECT_EQ(expanded_status.message().find(kRangeError),
+            absl::string_view::npos)
+      << expanded_status;
+  const auto past_end = handler.Run(
+      {"--room=0x140", "--no-overworld", "--format=json"}, &expanded, &out);
+  EXPECT_TRUE(absl::IsInvalidArgument(past_end)) << past_end;
 }
 
 TEST(DungeonSpriteAuditTest, EncounterSpikesByCountAndDungeonHp) {

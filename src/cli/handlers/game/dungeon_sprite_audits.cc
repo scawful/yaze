@@ -12,6 +12,7 @@
 #include "cli/util/hex_util.h"
 #include "util/macro.h"
 #include "zelda3/common.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_census.h"
 #include "zelda3/overworld/overworld.h"
@@ -427,9 +428,14 @@ absl::Status DungeonEncounterCensusCommandHandler::Execute(
   if (rom == nullptr || !rom->is_loaded()) {
     return absl::FailedPreconditionError("ROM is not loaded");
   }
-  ASSIGN_OR_RETURN(
-      const auto only_room,
-      OptionalHex(parser, "room", zelda3::kDungeonRoomCount - 1, "room ID"));
+  // The room walker visits every room in the ROM's layout (320 on expanded
+  // Oracle ROMs), so size the per-room buffer from the same layout. A fixed
+  // 296-room buffer was written past its end and corrupted the heap.
+  ASSIGN_OR_RETURN(const auto room_layout,
+                   zelda3::ResolveDungeonRoomLayout(rom->vector()));
+  const int room_count = room_layout.room_count;
+  ASSIGN_OR_RETURN(const auto only_room,
+                   OptionalHex(parser, "room", room_count - 1, "room ID"));
   ASSIGN_OR_RETURN(
       const auto only_map,
       OptionalHex(parser, "map", zelda3::kExpandedMapCount - 1, "map ID"));
@@ -442,9 +448,11 @@ absl::Status DungeonEncounterCensusCommandHandler::Execute(
   std::array<SpriteProperty, 256> properties{};
   RETURN_IF_ERROR(ReadProperties(*rom, &properties));
 
-  std::vector<EncounterRoom> rooms(zelda3::kDungeonRoomCount);
+  std::vector<EncounterRoom> rooms(room_count);
   zelda3::RoomCensusOptions census_options;
   census_options.room_visitor = [&](int room_id, const zelda3::Room& room) {
+    if (room_id < 0 || room_id >= static_cast<int>(rooms.size()))
+      return;
     EncounterRoom& dst = rooms[room_id];
     dst.room_id = room_id;
     dst.sprites.clear();
@@ -463,7 +471,7 @@ absl::Status DungeonEncounterCensusCommandHandler::Execute(
   ASSIGN_OR_RETURN(const zelda3::RoomCensus census,
                    zelda3::ComputeRoomCensus(rom, census_options));
   for (const zelda3::RoomCensusEntry& entry : census.rooms) {
-    if (entry.room_id < 0 || entry.room_id >= zelda3::kDungeonRoomCount) {
+    if (entry.room_id < 0 || entry.room_id >= static_cast<int>(rooms.size())) {
       continue;
     }
     rooms[entry.room_id].room_id = entry.room_id;
