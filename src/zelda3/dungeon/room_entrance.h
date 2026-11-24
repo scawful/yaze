@@ -170,7 +170,8 @@ class RoomEntrance {
       return;
     }
 
-    const auto layout = ResolveEntranceLayout(rom->vector());
+    const auto layout =
+        ResolveEntranceLayout(rom->vector(), EntranceLayoutAccess::kInspect);
     if (!layout.ok() || entrance_id >= ActiveRegularEntranceCount(*layout)) {
       load_status_ = !layout.ok()
                          ? layout.status()

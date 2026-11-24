@@ -89,7 +89,8 @@ std::vector<RoomDefaultEntrance> ComputeRoomDefaultEntrances(Rom& rom) {
   if (!rom.is_loaded()) {
     return result;
   }
-  const auto layout = ResolveEntranceLayout(rom.vector());
+  const auto layout =
+      ResolveEntranceLayout(rom.vector(), EntranceLayoutAccess::kInspect);
   if (!layout.ok()) {
     // Do not infer defaults from the populated but inactive legacy tables.
     return result;

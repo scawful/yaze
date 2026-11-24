@@ -209,7 +209,17 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   if (!game_data_) {
     return absl::FailedPreconditionError("GameData not available");
   }
-  const int room_count = zelda3::ResolveRoomCount(rom_->vector());
+  const bool inspect_v2 =
+      zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector());
+  if (inspect_v2) {
+    RETURN_IF_ERROR(zelda3::Oosr2RoomInspection::Open(rom_->vector()).status());
+    if (req.room_id >= zelda3::kLegacyDungeonRoomCount) {
+      return absl::UnimplementedError(
+          "OOSR v2 dungeon rendering supports original rooms 0x000..0x127");
+    }
+  }
+  const int room_count = inspect_v2 ? zelda3::kLegacyDungeonRoomCount
+                                    : zelda3::ResolveRoomCount(rom_->vector());
   if (req.room_id < 0 || req.room_id >= room_count) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Invalid room_id 0x%02X", req.room_id));
@@ -259,8 +269,10 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
       req.entrance_id.has_value() ? req.entrance_id : req.graphics_entrance_id;
   if (context_entrance.has_value()) {
     const int entrance_id = *context_entrance;
-    ASSIGN_OR_RETURN(const auto entrance_layout,
-                     zelda3::ResolveEntranceLayout(rom_->vector()));
+    ASSIGN_OR_RETURN(
+        const auto entrance_layout,
+        zelda3::ResolveEntranceLayout(rom_->vector(),
+                                      zelda3::EntranceLayoutAccess::kInspect));
     const int entrance_count =
         zelda3::ActiveRegularEntranceCount(entrance_layout);
     if (entrance_id < 0 || entrance_id >= entrance_count) {

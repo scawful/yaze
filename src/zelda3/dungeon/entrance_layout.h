@@ -14,10 +14,13 @@
 #include "absl/strings/str_format.h"
 #include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/dungeon_spawn_point.h"
+#include "zelda3/dungeon/oosr2_room_inspection.h"
 
 namespace yaze::zelda3 {
 
 enum class EntranceLayoutKind { kLegacy, kZscreamExpanded };
+
+enum class EntranceLayoutAccess { kEditable, kInspect };
 
 enum class EntranceField : size_t {
   kRoom,
@@ -151,7 +154,8 @@ inline constexpr std::array<EntranceLoaderSite, 17> kEntranceLoaderSites = {{
 // a previous session's detection. A recognized but inconsistent expansion must
 // not fall back to the populated, stale vanilla tables.
 inline absl::StatusOr<EntranceLayout> ResolveEntranceLayout(
-    std::span<const uint8_t> data) {
+    std::span<const uint8_t> data,
+    EntranceLayoutAccess access = EntranceLayoutAccess::kEditable) {
   const auto matches = [&](size_t pc, std::initializer_list<uint8_t> bytes) {
     return pc <= data.size() && bytes.size() <= data.size() - pc &&
            std::equal(bytes.begin(), bytes.end(), data.begin() + pc);
@@ -159,6 +163,17 @@ inline absl::StatusOr<EntranceLayout> ResolveEntranceLayout(
   const bool marker = matches(0x7F000, {0x00, 0x01});
   const bool hook = matches(0x1599F, {0x22});
   const bool relocated_load = matches(0x15A74, {0xBD, 0x00, 0x96});
+  const bool inspect_v2 = access == EntranceLayoutAccess::kInspect &&
+                          Oosr2RoomInspection::HasDescriptor(data);
+  if (inspect_v2) {
+    const auto descriptor = Oosr2RoomInspection::Open(data);
+    if (!descriptor.ok())
+      return descriptor.status();
+    if (!marker) {
+      return absl::FailedPreconditionError(
+          "OOSR v2 entrance inspection requires the expanded entrance tables");
+    }
+  }
   EntranceLayout layout = kLegacyEntranceLayout;
   if (marker || hook || relocated_load) {
     const auto invalid = [](const char* reason) {
@@ -199,12 +214,21 @@ inline absl::StatusOr<EntranceLayout> ResolveEntranceLayout(
         return invalid("secondary loader table operand does not match");
       }
     }
-    const auto room_layout = ResolveDungeonRoomLayout(data);
-    if (!room_layout.ok()) {
-      return room_layout.status();
-    }
-    if (room_layout->is_expanded() && room_layout->regular_entrance_count > 0) {
-      layout.regular_entrance_count = room_layout->regular_entrance_count;
+    if (inspect_v2) {
+      // OOSR v2 preserves the original regular entrance ABI and count field.
+      // The split-table *room* writers are deliberately outside this read path.
+      const int count =
+          internal::ReadRoomLayoutLe16(data, kExpandedRoomMetadataPc + 0x10);
+      if (count > 0)
+        layout.regular_entrance_count = count;
+    } else {
+      const auto room_layout = ResolveDungeonRoomLayout(data);
+      if (!room_layout.ok())
+        return room_layout.status();
+      if (room_layout->is_expanded() &&
+          room_layout->regular_entrance_count > 0) {
+        layout.regular_entrance_count = room_layout->regular_entrance_count;
+      }
     }
   }
   const int entrance_count = ActiveRegularEntranceCount(layout);

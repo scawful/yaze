@@ -33,6 +33,7 @@
 #include "core/source_artifact_publisher.h"
 #include "fixtures/lyra/native_directory_fixture.h"
 #include "rom/snes.h"
+#include "test_utils/expanded_entrance_fixture.h"
 #include "unit/zelda3/compiled_wall_profile_test_rom.h"
 #include "unit/zelda3/gfx_sheet_test_rom.h"
 #include "util/indexed_png.h"
@@ -760,6 +761,51 @@ TEST_F(DungeonRenderCommandsTest, ServiceRejectsBothEntranceContexts) {
   EXPECT_NE(result.status().message().find("mutually exclusive"),
             absl::string_view::npos);
   EXPECT_EQ(rom_.vector(), original_bytes_);
+}
+
+TEST_F(DungeonRenderCommandsTest,
+       OriginalRoomsReadV2EntrancesWithoutEnablingSplitTableWrites) {
+  auto bytes = rom_.vector();
+  yaze::test::InstallExpandedEntranceLoader(bytes);
+  constexpr uint8_t descriptor[] = {'O',  'O',  'S',  'R', 2,    0,    0x50, 1,
+                                    0xBC, 0xEA, 9,    0,   0xA0, 0xFE, 0x0F, 0,
+                                    0xFF, 0,    0x40, 1,   0,    0xFE, 0x22, 0,
+                                    0,    0xEC, 9,    0,   0xF0, 0xFE, 0x0F, 0};
+  std::copy(std::begin(descriptor), std::end(descriptor),
+            bytes.begin() + zelda3::kExpandedRoomMetadataPc);
+  ASSERT_TRUE(rom_.LoadFromData(bytes).ok());
+  const auto read = zelda3::ResolveEntranceLayout(
+      bytes, zelda3::EntranceLayoutAccess::kInspect);
+  ASSERT_TRUE(read.ok()) << read.status();
+  EXPECT_EQ(zelda3::ActiveRegularEntranceCount(*read), 255);
+  EXPECT_FALSE(zelda3::ResolveEntranceLayout(bytes).ok());
+  EXPECT_FALSE(zelda3::RegularDungeonEntranceWriteRanges(rom_, 0xFE).ok());
+  ASSERT_TRUE(
+      rom_.WriteByte(read->address(zelda3::EntranceField::kBlockset, 0xFE),
+                     0xFF)
+          .ok());
+  const zelda3::RoomEntrance entrance(&rom_, 0xFE, false);
+  ASSERT_TRUE(entrance.load_status().ok()) << entrance.load_status();
+  EXPECT_EQ(entrance.blockset_, 0xFF);
+
+  zelda3::GameData game_data;
+  app::service::RenderService service(&rom_, &game_data);
+  app::service::RenderRequest request;
+  request.room_id = 0x64;
+  request.graphics_entrance_id = 0xFE;
+  const auto before = rom_.vector();
+  auto result = service.RenderDungeonRoom(request);
+  EXPECT_TRUE(absl::IsOutOfRange(result.status())) << result.status();
+  EXPECT_NE(result.status().message().find("main blockset"),
+            absl::string_view::npos);
+  request.room_id = 0x140;
+  result = service.RenderDungeonRoom(request);
+  EXPECT_TRUE(absl::IsUnimplemented(result.status())) << result.status();
+  EXPECT_EQ(rom_.vector(), before);
+  ASSERT_TRUE(rom_.WriteByte(zelda3::kExpandedRoomMetadataPc + 0x14, 1).ok());
+  EXPECT_FALSE(zelda3::ResolveEntranceLayout(
+                   rom_.vector(), zelda3::EntranceLayoutAccess::kInspect)
+                   .ok());
 }
 
 TEST_F(DungeonRenderCommandsTest, ServiceChecksInheritedEntranceRange) {

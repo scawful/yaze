@@ -393,7 +393,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     return absl::FailedPreconditionError("ROM not loaded");
   }
   ASSIGN_OR_RETURN(const auto entrance_layout,
-                   zelda3::ResolveEntranceLayout(rom->vector()));
+                   zelda3::ResolveEntranceLayout(
+                       rom->vector(), zelda3::EntranceLayoutAccess::kInspect));
   const int entrance_count =
       zelda3::ActiveRegularEntranceCount(entrance_layout);
   ASSIGN_OR_RETURN(const auto parsed_entrance_id,
