@@ -118,10 +118,14 @@ absl::StatusOr<ProposalDocument> ResolveProposalDocument(
   }
   ASSIGN_OR_RETURN(auto rows, core::LoadProposalQueue(
                                   core::ProposalQueueDirectory(*current)));
+  const auto& kind = doc["kind"].get_ref<const std::string&>();
+  const auto& id = doc["id"].get_ref<const std::string&>();
+  const auto& sha256 = doc["sha256"].get_ref<const std::string&>();
+  const int revision = doc["revision"].get<int>();
   for (const auto& row : rows) {
-    if (row.kind != doc["kind"] || row.id != doc["id"])
+    if (row.kind != kind || row.id != id)
       continue;
-    if (row.revision != doc["revision"] || row.revision_sha256 != doc["sha256"])
+    if (row.revision != revision || row.revision_sha256 != sha256)
       return absl::FailedPreconditionError(
           "This proposal link refers to an older or different revision.");
     RETURN_IF_ERROR(core::VerifyProposalQueueEntry(row));
