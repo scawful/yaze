@@ -1043,17 +1043,29 @@ yaze::ios::IOSHost g_ios_host;
     return;
   }
   UIWindowScene *windowScene = (UIWindowScene *)scene;
-  AppViewController *rootViewController = [[AppViewController alloc] init];
+  UIViewController *rootViewController = nil;
+  if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+    Class companionClass = NSClassFromString(@"YazeCompanionHostingController");
+    if (companionClass) {
+      rootViewController = [[companionClass alloc] init];
+    }
+  }
+  if (!rootViewController) {
+    rootViewController = [[AppViewController alloc] init];
+  }
   self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
   self.window.rootViewController = rootViewController;
   [self.window makeKeyAndVisible];
 
-  // Handle "tap to open" from Files app at launch.
-  if (@available(iOS 13.0, *)) {
-    for (UIOpenURLContext *context in connectionOptions.URLContexts) {
-      if (context.URL) {
-        [rootViewController queueOpenURL:context.URL];
-        break;
+  // Handle "tap to open" from Files app at launch (iPad / ImGui host only).
+  if ([rootViewController isKindOfClass:[AppViewController class]]) {
+    AppViewController *appRoot = (AppViewController *)rootViewController;
+    if (@available(iOS 13.0, *)) {
+      for (UIOpenURLContext *context in connectionOptions.URLContexts) {
+        if (context.URL) {
+          [appRoot queueOpenURL:context.URL];
+          break;
+        }
       }
     }
   }
