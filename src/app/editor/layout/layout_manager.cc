@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -12,18 +13,17 @@
 #include <utility>
 
 #include "absl/strings/str_cat.h"
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/layout/layout_designer/dock_tree_json.h"
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/system/session/user_settings.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/background_renderer.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/layout/viewport_layout_state.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
-#if defined(__APPLE__)
-#include <TargetConditionals.h>
-#endif
 #include "util/json.h"
 #include "util/log.h"
 #include "util/platform_paths.h"
@@ -846,9 +846,27 @@ ImGuiID LayoutManager::EnsurePinNode() {
       outer->Size[axis] - ImGui::GetStyle().DockingSeparatorSize;
   float ratio = kPinRatio;
   float size = 0.0f;
-  if (pin_size_ > 0.0f && avail > 0.0f) {
-    size = ImClamp(pin_size_, kPinMinRatio * avail, kPinMaxRatio * avail);
-    ratio = size / avail;
+  if (avail > 0.0f) {
+    if (pin_size_ratio_ > 0.0f && pin_reference_avail_ > 0.0f &&
+        std::fabs(avail - pin_reference_avail_) > 16.0f) {
+      size = ImClamp(pin_size_ratio_ * avail, kPinMinRatio * avail,
+                     kPinMaxRatio * avail);
+      ratio = size / avail;
+      pin_size_ = size;
+      pin_reference_avail_ = avail;
+    } else if (pin_size_ > 0.0f) {
+      size = ImClamp(pin_size_, kPinMinRatio * avail, kPinMaxRatio * avail);
+      ratio = size / avail;
+      if (pin_size_ratio_ <= 0.0f) {
+        pin_size_ratio_ = ImClamp(ratio, kPinMinRatio, kPinMaxRatio);
+      }
+      pin_reference_avail_ = avail;
+    } else if (pin_size_ratio_ > 0.0f) {
+      size = ImClamp(pin_size_ratio_ * avail, kPinMinRatio * avail,
+                     kPinMaxRatio * avail);
+      ratio = size / avail;
+      pin_reference_avail_ = avail;
+    }
   }
   ImGuiID central = 0;
   const ImGuiID pin =
@@ -875,6 +893,12 @@ void LayoutManager::RecordPinSpot() {
   }
   pin_dir_ = ChildSide(outer, pin);
   pin_size_ = size;
+  const float avail =
+      outer->Size[outer->SplitAxis] - ImGui::GetStyle().DockingSeparatorSize;
+  if (avail > 0.0f) {
+    pin_size_ratio_ = ImClamp(size / avail, kPinMinRatio, kPinMaxRatio);
+    pin_reference_avail_ = avail;
+  }
 }
 
 ImGuiID LayoutManager::MovePinSpot(ImGuiDir dir, float size) {
@@ -893,6 +917,8 @@ ImGuiID LayoutManager::MovePinSpot(ImGuiDir dir, float size) {
   pin_dir_ = dir;
   if (size > 0.0f) {
     pin_size_ = size;
+    pin_reference_avail_ = 0.0f;
+    pin_size_ratio_ = 0.0f;
   }
   pin = EnsurePinNode();
   if (pin != 0) {
@@ -1143,6 +1169,11 @@ void LayoutManager::ReadLayoutIniLine(const char* line) {
     layout_ini_.pin_size = pin_size;
     return;
   }
+  float pin_ratio = 0.0f;
+  if (std::sscanf(line, "PinRatio=%f", &pin_ratio) == 1) {
+    layout_ini_.pin_size_ratio = pin_ratio;
+    return;
+  }
   constexpr size_t kPinSideKeyLength = sizeof(kLayoutIniPinSideKey) - 1;
   if (std::strncmp(line, kLayoutIniPinSideKey, kPinSideKeyLength) == 0) {
     const char* side = line + kPinSideKeyLength;
@@ -1181,6 +1212,9 @@ void LayoutManager::ApplyLayoutIniSettings() {
   }
   if (layout_ini_.pin_size > 0.0f) {
     pin_size_ = layout_ini_.pin_size;
+  }
+  if (layout_ini_.pin_size_ratio > 0.0f) {
+    pin_size_ratio_ = layout_ini_.pin_size_ratio;
   }
 
   if (layout_ini_.section_seen && layout_ini_.revision == kLayoutIniRevision) {
@@ -1229,6 +1263,9 @@ void LayoutManager::WriteLayoutIniSettings(ImGuiTextBuffer* buf) const {
   if (pin_size_ > 0.0f) {
     buf->appendf("PinSize=%.0f\n", pin_size_);
   }
+  if (pin_size_ratio_ > 0.0f) {
+    buf->appendf("PinRatio=%.4f\n", pin_size_ratio_);
+  }
   buf->append("\n");
 }
 
@@ -1262,27 +1299,23 @@ void LayoutManager::BuildLayoutFromPreset(EditorType type,
       window_manager_ ? window_manager_->GetActiveSessionId() : 0;
   const auto docked_panels = CollectDockedPanels(preset);
 
-  // On compact/touch layouts, collapse all panels into center tabs instead of
-  // splitting into left/right/bottom regions. This gives each panel full
-  // screen width and makes tab-switching more natural on touch.
+  // Select 1-pane center tabs (kCompact), 2-pane split (kMedium), or full
+  // multi-split (kExpanded) using unified ChromeLayoutSolver / ViewportLayoutState.
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
   const float viewport_width = viewport ? viewport->WorkSize.x : 0.0f;
-  const bool is_compact =
-#if defined(__APPLE__) && TARGET_OS_IOS == 1
-      [&]() {
-        static bool compact_mode = true;
-        constexpr float kEnterCompactWidth = 900.0f;
-        constexpr float kExitCompactWidth = 940.0f;
-        if (viewport_width <= 0.0f) {
-          return compact_mode;
-        }
-        compact_mode = compact_mode ? (viewport_width < kExitCompactWidth)
-                                    : (viewport_width < kEnterCompactWidth);
-        return compact_mode;
-      }();
-#else
-      (viewport_width > 0.0f && viewport_width < 900.0f);
-#endif
+  const float font_size =
+      ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f
+          ? ImGui::GetFontSize()
+          : 13.0f;
+  const gui::ViewportLayoutState effective_state =
+      has_runtime_viewport_state_
+          ? runtime_viewport_state_
+          : gui::ResolveActiveViewportLayoutState(
+                viewport ? viewport->WorkSize : ImVec2(0.0f, 0.0f), font_size);
+  const ChromeLayoutMetrics chrome = ChromeLayoutSolver::SolveWorkspaceChrome(
+      ChromeLayoutInput{.viewport = effective_state});
+  const bool is_compact = chrome.single_pane_layout;
+  const bool is_medium_two_pane = chrome.two_pane_layout;
 
   DockSplitNeeds needs{};
   DockSplitConfig cfg{};
@@ -1293,9 +1326,26 @@ void LayoutManager::BuildLayoutFromPreset(EditorType type,
         ImGui::DockBuilderGetNode(dockspace_id);
     const float dockspace_width =
         dockspace_node ? dockspace_node->Size.x : 0.0f;
+    if (is_medium_two_pane) {
+      needs.top = false;
+      needs.left_top = false;
+      needs.left_bottom = false;
+      needs.right_top = false;
+      needs.right_bottom = false;
+      if (needs.right) {
+        needs.left = false;
+        needs.bottom = false;
+      } else if (needs.left) {
+        needs.bottom = false;
+      }
+      cfg.left = std::clamp(cfg.left, 0.24f, 0.36f);
+      cfg.right = std::clamp(cfg.right, 0.28f, 0.38f);
+      cfg.bottom = std::clamp(cfg.bottom, 0.20f, 0.30f);
+    }
     ApplyPreferredSplitWidths(&cfg, needs, viewport_width, dockspace_width,
                               window_manager_, docked_panels);
   }
+  morphed_size_class_ = effective_state.size_class;
   // When compact, needs is all-false → BuildDockTree produces center-only.
   DockNodeIds ids = BuildDockTree(dockspace_id, needs, cfg);
 
@@ -2589,6 +2639,226 @@ absl::StatusOr<layout_designer::DockTree> LayoutManager::CaptureDockTree(
     tree.root = layout_designer::DockNode::MakeLeaf({});
   }
   return tree;
+}
+
+void LayoutManager::CaptureExpandedSnapshot() {
+  ImGuiContext* ctx = ImGui::GetCurrentContext();
+  if (!ctx) {
+    return;
+  }
+
+  ExpandedLayoutSnapshot snapshot;
+  snapshot.valid = true;
+  snapshot.pin_dir = pin_dir_;
+  snapshot.pin_size = pin_size_;
+  snapshot.pin_size_ratio = pin_size_ratio_;
+  snapshot.pin_reference_avail = pin_reference_avail_;
+
+  for (const auto& [type, initialized] : layouts_initialized_) {
+    if (initialized) {
+      snapshot.initialized_editors.push_back(type);
+    }
+  }
+
+  if (window_manager_) {
+    snapshot.session_id = window_manager_->GetActiveSessionId();
+    snapshot.visibility =
+        window_manager_->SerializeVisibilityState(snapshot.session_id);
+    snapshot.pinned = window_manager_->SerializePinnedState();
+  }
+
+  // SaveIniSettingsToMemory clears SettingsDirtyTimer; preserve it so normal
+  // desktop imgui.ini auto-saves still fire on schedule.
+  const float prev_dirty_timer = ctx->SettingsDirtyTimer;
+  size_t ini_size = 0;
+  const char* ini_data = ImGui::SaveIniSettingsToMemory(&ini_size);
+  if (ini_data != nullptr && ini_size > 0) {
+    snapshot.ini_data.assign(ini_data, ini_size);
+  }
+  ctx->SettingsDirtyTimer = prev_dirty_timer;
+
+  expanded_snapshot_ = std::move(snapshot);
+}
+
+bool LayoutManager::RestoreExpandedSnapshot() {
+  if (!expanded_snapshot_.valid) {
+    return false;
+  }
+
+  DisableLazyDefaultDocking();
+  pin_dir_ = expanded_snapshot_.pin_dir;
+  pin_size_ = expanded_snapshot_.pin_size;
+  pin_size_ratio_ = expanded_snapshot_.pin_size_ratio;
+  pin_reference_avail_ = expanded_snapshot_.pin_reference_avail;
+  editor_host_size_ = ImVec2(0.0f, 0.0f);
+
+  if (window_manager_) {
+    window_manager_->RestoreVisibilityState(expanded_snapshot_.session_id,
+                                            expanded_snapshot_.visibility,
+                                            /*publish_events=*/false);
+    window_manager_->RestorePinnedState(expanded_snapshot_.pinned);
+  }
+
+  if (ImGui::GetCurrentContext() != nullptr &&
+      !expanded_snapshot_.ini_data.empty()) {
+    ImGui::LoadIniSettingsFromMemory(expanded_snapshot_.ini_data.data(),
+                                     expanded_snapshot_.ini_data.size());
+  }
+
+  ClearInitializationFlags();
+  for (EditorType type : expanded_snapshot_.initialized_editors) {
+    MarkLayoutInitialized(type);
+  }
+  ProtectRestoredLayoutFromDefaultInitialization();
+  return true;
+}
+
+void LayoutManager::MorphLayoutsForSizeClass(gui::SizeClass target_size_class) {
+  (void)target_size_class;
+  if (ImGui::GetCurrentContext() == nullptr || !window_manager_) {
+    return;
+  }
+
+  editor_host_size_ = ImVec2(0.0f, 0.0f);
+  std::vector<std::pair<EditorType, ImGuiID>> targets;
+  std::unordered_set<ImGuiID> seen_dockspaces;
+
+  auto collect_target = [&](EditorType type, ImGuiID dock_id) {
+    if (type == EditorType::kUnknown || dock_id == 0) {
+      return;
+    }
+    if (!seen_dockspaces.insert(dock_id).second) {
+      return;
+    }
+    if (ImGui::DockBuilderGetNode(dock_id) != nullptr) {
+      targets.emplace_back(type, dock_id);
+    }
+  };
+
+  if (current_editor_type_ != EditorType::kUnknown) {
+    const ImGuiID active_dock = last_dockspace_id_ != 0
+                                    ? last_dockspace_id_
+                                    : EditorDockspaceId(current_editor_type_);
+    collect_target(current_editor_type_, active_dock);
+  }
+  for (const auto& [type, initialized] : layouts_initialized_) {
+    if (initialized) {
+      collect_target(type, EditorDockspaceId(type));
+    }
+  }
+
+  for (const auto& [type, dock_id] : targets) {
+    pending_dock_tab_selections_.clear();
+    ImGui::DockBuilderRemoveNode(dock_id);
+    ImGui::DockBuilderAddNode(dock_id, ImGuiDockNodeFlags_DockSpace);
+    ImGui::DockBuilderSetNodeSize(dock_id, EditorDockspaceSize());
+    BuildLayoutFromPreset(type, dock_id);
+    ImGui::DockBuilderFinish(dock_id);
+  }
+}
+
+void LayoutManager::RebuildAllInitializedLayouts() {
+  MorphLayoutsForSizeClass(gui::SizeClass::kExpanded);
+}
+
+void LayoutManager::UpdateResponsiveLayout(
+    const gui::ViewportLayoutState& state) {
+  has_runtime_viewport_state_ = true;
+  runtime_viewport_state_ = state;
+
+  ImGuiContext* ctx = ImGui::GetCurrentContext();
+  if (ctx != nullptr && ctx->SettingsLoaded) {
+    if (state.ShouldSuspendIniWrites()) {
+      if (morphed_size_class_ == gui::SizeClass::kExpanded &&
+          !expanded_snapshot_.valid) {
+        CaptureExpandedSnapshot();
+      }
+      if (!ini_writes_suspended_ && ctx->IO.IniFilename != nullptr &&
+          ctx->IO.IniFilename[0] != '\0') {
+        suspended_ini_filename_ = ctx->IO.IniFilename;
+      }
+      ctx->IO.IniFilename = nullptr;
+      ctx->IO.WantSaveIniSettings = false;
+      ctx->SettingsDirtyTimer = 0.0f;
+      ini_writes_suspended_ = true;
+    } else {
+      if (ini_writes_suspended_ && !suspended_ini_filename_.empty()) {
+        ctx->IO.IniFilename = suspended_ini_filename_.c_str();
+      }
+      ini_writes_suspended_ = false;
+      if (state.resize_phase == gui::ResizePhase::kSettled) {
+        ctx->SettingsDirtyTimer = 0.0f;
+      }
+    }
+  } else {
+    ini_writes_suspended_ = state.ShouldSuspendIniWrites();
+  }
+
+  pending_responsive_morph_ = (state.size_class != morphed_size_class_);
+
+  if (pending_responsive_morph_ &&
+      (state.resize_phase == gui::ResizePhase::kSettled ||
+       state.resize_phase == gui::ResizePhase::kIdle)) {
+    if (state.size_class == gui::SizeClass::kExpanded) {
+      if (expanded_snapshot_.valid) {
+        RestoreExpandedSnapshot();
+        pending_snapshot_flush_ = true;
+        morphed_size_class_ = gui::SizeClass::kExpanded;
+        pending_responsive_morph_ = false;
+      } else if (ctx != nullptr) {
+        RebuildAllInitializedLayouts();
+        morphed_size_class_ = gui::SizeClass::kExpanded;
+        pending_responsive_morph_ = false;
+      }
+    } else {
+      if (morphed_size_class_ == gui::SizeClass::kExpanded &&
+          !expanded_snapshot_.valid) {
+        CaptureExpandedSnapshot();
+      }
+      if (ctx != nullptr) {
+        MorphLayoutsForSizeClass(state.size_class);
+        morphed_size_class_ = state.size_class;
+        pending_responsive_morph_ = false;
+      }
+    }
+  }
+
+  if (state.IsExpanded() && state.resize_phase == gui::ResizePhase::kIdle &&
+      !pending_responsive_morph_ && !ini_writes_suspended_ && ctx != nullptr &&
+      ctx->SettingsLoaded) {
+    if (pending_snapshot_flush_ && !suspended_ini_filename_.empty()) {
+      ImGui::SaveIniSettingsToDisk(suspended_ini_filename_.c_str());
+      ctx->SettingsDirtyTimer = 0.0f;
+      pending_snapshot_flush_ = false;
+    }
+    if (!expanded_snapshot_.valid || ctx->SettingsDirtyTimer > 0.0f) {
+      CaptureExpandedSnapshot();
+    }
+  }
+}
+
+void LayoutManager::PrepareForExit() {
+  ImGuiContext* ctx = ImGui::GetCurrentContext();
+  if (!ctx || !ini_writes_suspended_) {
+    return;
+  }
+  // Keep io.IniFilename cleared so ImGui::DestroyContext does not overwrite the
+  // user's desktop imgui.ini with narrow/tiled window split widths.
+  ctx->IO.IniFilename = nullptr;
+  ctx->IO.WantSaveIniSettings = false;
+  if (expanded_snapshot_.valid && !expanded_snapshot_.ini_data.empty() &&
+      !suspended_ini_filename_.empty()) {
+    std::error_code ec;
+    if (std::filesystem::exists(suspended_ini_filename_, ec)) {
+      std::ofstream out(suspended_ini_filename_,
+                        std::ios::binary | std::ios::trunc);
+      if (out.is_open()) {
+        out.write(
+            expanded_snapshot_.ini_data.data(),
+            static_cast<std::streamsize>(expanded_snapshot_.ini_data.size()));
+      }
+    }
+  }
 }
 
 }  // namespace editor

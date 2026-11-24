@@ -102,12 +102,21 @@ class MenuBuilder {
    */
   void Draw();
 
+  void SetRightExtrasReserve(float reserve_px) {
+    right_extras_reserve_px_ = reserve_px;
+  }
+
   /**
    * @brief Clear all menus
    */
   void Clear();
 
  private:
+  struct MenuItem;
+  struct Menu;
+
+  void DrawMenuTree(const Menu& menu);
+  float right_extras_reserve_px_ = 0.0f;
   struct MenuItem {
     enum class Type {
       kItem,

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
@@ -49,21 +50,21 @@ WindowBrowser::WindowBrowser(WorkspaceWindowManager& window_manager)
 
 void WindowBrowser::Draw(size_t session_id, bool* p_open) {
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
-  ImVec2 max_window_size(1600.0f, 1000.0f);
-  ImVec2 default_window_size(1080.0f, 700.0f);
+  const ImVec2 work_size =
+      viewport ? viewport->WorkSize : ImVec2(1280.0f, 720.0f);
+  const ImVec2 desired_size(
+      viewport ? std::max(720.0f, work_size.x * 0.72f) : 1080.0f,
+      viewport ? std::max(540.0f, work_size.y * 0.76f) : 700.0f);
+  const auto bounds = ChromeLayoutSolver::ConstrainModalSize(
+      desired_size, ImVec2(280.0f, 260.0f), work_size, 0.95f);
   if (viewport) {
-    max_window_size = ImVec2(std::max(760.0f, viewport->WorkSize.x * 0.95f),
-                             std::max(520.0f, viewport->WorkSize.y * 0.95f));
-    default_window_size = ImVec2(
-        std::clamp(viewport->WorkSize.x * 0.72f, 880.0f, max_window_size.x),
-        std::clamp(viewport->WorkSize.y * 0.76f, 600.0f, max_window_size.y));
     const ImVec2 center(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
                         viewport->WorkPos.y + viewport->WorkSize.y * 0.5f);
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
   }
 
-  ImGui::SetNextWindowSize(default_window_size, ImGuiCond_Appearing);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(780, 520), max_window_size);
+  ImGui::SetNextWindowSize(bounds.initial_size, ImGuiCond_Appearing);
+  ImGui::SetNextWindowSizeConstraints(bounds.min_size, bounds.max_size);
 
   if (ImGui::Begin(
           absl::StrFormat("%s Window Browser", ICON_MD_DASHBOARD).c_str(),
@@ -154,82 +155,123 @@ void WindowBrowser::Draw(size_t session_id, bool* p_open) {
 
     ImGui::Separator();
 
-    const float content_height = ImGui::GetContentRegionAvail().y;
-    const float max_sidebar_width =
-        std::max(220.0f, ImGui::GetContentRegionAvail().x * 0.50f);
-    float category_sidebar_width =
-        std::clamp(window_manager_.GetWindowBrowserCategoryWidth(), 220.0f,
-                   max_sidebar_width);
-
-    if (ImGui::BeginChild("##WindowBrowserCategories",
-                          ImVec2(category_sidebar_width, content_height),
-                          ImGuiChildFlags_Borders)) {
-      const int visible_total = count_windows("All", true);
-      const int filtered_total = count_windows("All", false);
-      std::string all_label =
-          absl::StrFormat("%s All Windows (%d/%d)", ICON_MD_DASHBOARD,
-                          visible_total, filtered_total);
-      if (ImGui::Selectable(all_label.c_str(), category_filter_ == "All")) {
-        category_filter_ = "All";
-      }
-      ImGui::Separator();
-
-      for (const auto& category : categories) {
-        const int category_total = count_windows(category, false);
-        if (category_total <= 0) {
-          continue;
+    const float avail_width = ImGui::GetContentRegionAvail().x;
+    const bool stacked_categories = avail_width < 540.0f;
+    if (stacked_categories) {
+      std::string active_label =
+          category_filter_ == "All"
+              ? absl::StrFormat("%s All Windows (%d/%d)", ICON_MD_DASHBOARD,
+                                count_windows("All", true),
+                                count_windows("All", false))
+              : absl::StrFormat("%s (%d/%d)", category_filter_.c_str(),
+                                count_windows(category_filter_, true),
+                                count_windows(category_filter_, false));
+      ImGui::SetNextItemWidth(-1.0f);
+      if (ImGui::BeginCombo("##WindowBrowserCatCombo", active_label.c_str())) {
+        std::string all_label = absl::StrFormat(
+            "%s All Windows (%d/%d)", ICON_MD_DASHBOARD,
+            count_windows("All", true), count_windows("All", false));
+        if (ImGui::Selectable(all_label.c_str(), category_filter_ == "All")) {
+          category_filter_ = "All";
         }
-        const int visible_in_category = count_windows(category, true);
-        const std::string icon =
-            WorkspaceWindowManager::GetCategoryIcon(category);
-        std::string label =
-            absl::StrFormat("%s %s (%d/%d)", icon.c_str(), category.c_str(),
-                            visible_in_category, category_total);
-        if (ImGui::Selectable(label.c_str(), category_filter_ == category)) {
-          category_filter_ = category;
+        ImGui::Separator();
+        for (const auto& category : categories) {
+          const int category_total = count_windows(category, false);
+          if (category_total <= 0) {
+            continue;
+          }
+          const int visible_in_category = count_windows(category, true);
+          const std::string icon =
+              WorkspaceWindowManager::GetCategoryIcon(category);
+          std::string label =
+              absl::StrFormat("%s %s (%d/%d)", icon.c_str(), category.c_str(),
+                              visible_in_category, category_total);
+          if (ImGui::Selectable(label.c_str(), category_filter_ == category)) {
+            category_filter_ = category;
+          }
         }
+        ImGui::EndCombo();
       }
-    }
-    ImGui::EndChild();
-
-    ImGui::SameLine(0.0f, 0.0f);
-
-    const float splitter_width = 6.0f;
-    const ImVec2 splitter_pos = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("##WindowBrowserSplitter",
-                           ImVec2(splitter_width, content_height));
-    const bool splitter_hovered = ImGui::IsItemHovered();
-    const bool splitter_active = ImGui::IsItemActive();
-    if (splitter_hovered || splitter_active) {
-      ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    }
-    if (splitter_hovered &&
-        ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-      window_manager_.SetWindowBrowserCategoryWidth(
-          WorkspaceWindowManager::GetDefaultWindowBrowserCategoryWidth());
-      category_sidebar_width =
-          std::clamp(window_manager_.GetWindowBrowserCategoryWidth(), 220.0f,
+      ImGui::Spacing();
+    } else {
+      const float content_height = ImGui::GetContentRegionAvail().y;
+      const float max_sidebar_width = std::max(160.0f, avail_width * 0.45f);
+      float category_sidebar_width =
+          std::clamp(window_manager_.GetWindowBrowserCategoryWidth(), 180.0f,
                      max_sidebar_width);
+
+      if (ImGui::BeginChild("##WindowBrowserCategories",
+                            ImVec2(category_sidebar_width, content_height),
+                            ImGuiChildFlags_Borders)) {
+        const int visible_total = count_windows("All", true);
+        const int filtered_total = count_windows("All", false);
+        std::string all_label =
+            absl::StrFormat("%s All Windows (%d/%d)", ICON_MD_DASHBOARD,
+                            visible_total, filtered_total);
+        if (ImGui::Selectable(all_label.c_str(), category_filter_ == "All")) {
+          category_filter_ = "All";
+        }
+        ImGui::Separator();
+
+        for (const auto& category : categories) {
+          const int category_total = count_windows(category, false);
+          if (category_total <= 0) {
+            continue;
+          }
+          const int visible_in_category = count_windows(category, true);
+          const std::string icon =
+              WorkspaceWindowManager::GetCategoryIcon(category);
+          std::string label =
+              absl::StrFormat("%s %s (%d/%d)", icon.c_str(), category.c_str(),
+                              visible_in_category, category_total);
+          if (ImGui::Selectable(label.c_str(), category_filter_ == category)) {
+            category_filter_ = category;
+          }
+        }
+      }
+      ImGui::EndChild();
+
+      ImGui::SameLine(0.0f, 0.0f);
+
+      const float splitter_width = 6.0f;
+      const ImVec2 splitter_pos = ImGui::GetCursorScreenPos();
+      ImGui::InvisibleButton("##WindowBrowserSplitter",
+                             ImVec2(splitter_width, content_height));
+      const bool splitter_hovered = ImGui::IsItemHovered();
+      const bool splitter_active = ImGui::IsItemActive();
+      if (splitter_hovered || splitter_active) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+      }
+      if (splitter_hovered &&
+          ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        window_manager_.SetWindowBrowserCategoryWidth(
+            WorkspaceWindowManager::GetDefaultWindowBrowserCategoryWidth());
+        category_sidebar_width =
+            std::clamp(window_manager_.GetWindowBrowserCategoryWidth(), 180.0f,
+                       max_sidebar_width);
+      }
+      if (splitter_active) {
+        category_sidebar_width =
+            std::clamp(category_sidebar_width + ImGui::GetIO().MouseDelta.x,
+                       180.0f, max_sidebar_width);
+        window_manager_.SetWindowBrowserCategoryWidth(category_sidebar_width);
+        ImGui::SetTooltip(tr("Width: %.0f px"), category_sidebar_width);
+      }
+
+      ImVec4 splitter_color = gui::GetOutlineVec4();
+      splitter_color.w =
+          splitter_active ? 0.95f : (splitter_hovered ? 0.72f : 0.35f);
+      ImGui::GetWindowDrawList()->AddLineV(
+          splitter_pos.x + splitter_width * 0.5f, splitter_pos.y,
+          splitter_pos.y + content_height, ImGui::GetColorU32(splitter_color),
+          splitter_active ? 2.0f : 1.0f);
+
+      ImGui::SameLine(0.0f, 0.0f);
     }
-    if (splitter_active) {
-      category_sidebar_width =
-          std::clamp(category_sidebar_width + ImGui::GetIO().MouseDelta.x,
-                     220.0f, max_sidebar_width);
-      window_manager_.SetWindowBrowserCategoryWidth(category_sidebar_width);
-      ImGui::SetTooltip(tr("Width: %.0f px"), category_sidebar_width);
-    }
 
-    ImVec4 splitter_color = gui::GetOutlineVec4();
-    splitter_color.w =
-        splitter_active ? 0.95f : (splitter_hovered ? 0.72f : 0.35f);
-    ImGui::GetWindowDrawList()->AddLineV(
-        splitter_pos.x + splitter_width * 0.5f, splitter_pos.y,
-        splitter_pos.y + content_height, ImGui::GetColorU32(splitter_color),
-        splitter_active ? 2.0f : 1.0f);
-
-    ImGui::SameLine(0.0f, 0.0f);
-
-    if (ImGui::BeginChild("##WindowBrowserTable", ImVec2(0, content_height),
+    const float table_height =
+        std::max(120.0f, ImGui::GetContentRegionAvail().y);
+    if (ImGui::BeginChild("##WindowBrowserTable", ImVec2(0, table_height),
                           ImGuiChildFlags_None)) {
       if (ImGui::BeginTable("##WindowTable", 5,
                             ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |

@@ -270,6 +270,7 @@ class RightDrawerManager {
   PanelSizeLimits GetDrawerSizeLimits(DrawerType type) const {
     return GetPanelSizeLimits(type);
   }
+  float GetClampedPanelWidth(PanelType type, float viewport_width) const;
 
   /** Persist one shared width and migrate legacy per-drawer width maps. */
   std::unordered_map<std::string, float> SerializeDrawerWidths() const;
@@ -356,7 +357,8 @@ class RightDrawerManager {
   void DrawShortcutRow(const std::string& action, const char* description,
                        const std::string& fallback);
   float GetConfiguredPanelWidth(PanelType type) const;
-  float GetClampedPanelWidth(PanelType type, float viewport_width) const;
+  float GetClampedPanelWidthForValue(PanelType type, float viewport_width,
+                                     float width) const;
   PanelSizeLimits GetSharedPanelSizeLimits() const;
   void NotifyPanelWidthChanged(PanelType type, float width);
   static std::string PanelTypeKey(PanelType type);

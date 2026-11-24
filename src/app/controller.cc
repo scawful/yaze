@@ -41,6 +41,10 @@
 
 namespace yaze {
 
+namespace core {
+extern bool g_window_is_resizing;
+}
+
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -418,6 +422,12 @@ void Controller::OnInput() {
         editor_manager_.HandleHostVisibilityChanged(true);
         break;
 
+      case platform::WindowEventType::Resize:
+        window_hidden_ = false;
+        pending_resize_event_ = true;
+        core::g_window_is_resizing = true;
+        break;
+
       default:
         // Other events are handled by ImGui via ProcessNativeEvent
         // which is called inside PollEvent
@@ -458,12 +468,42 @@ absl::Status Controller::OnLoad() {
   // ImGui frame functions: no frame is open yet.
   util::UiThreadQueue::Get().Drain();
 
+  // Suppress multi-viewport OS pop-outs before NewFrame when tiling WM mode
+  // is active so utility windows stay constrained inside the tiled window.
+  if (ImGui::GetCurrentContext() != nullptr) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (!captured_base_viewports_flag_) {
+      base_viewports_enabled_ =
+          (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0;
+      captured_base_viewports_flag_ = true;
+    }
+    if (viewport_layout_controller_.tiling_wm_mode()) {
+      io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+    } else if (base_viewports_enabled_) {
+      io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    }
+  }
+
   // Start new ImGui frame via backend (handles SDL2/SDL3 automatically)
   window_backend_->NewImGuiFrame();
   ImGui::NewFrame();
   // Include every application widget, including menus, in this frame.
   gui::WidgetIdRegistry::Instance().BeginFrame();
   InputDebugLogFrame();
+
+  // Compute responsive viewport layout state once per frame before any chrome,
+  // menu bar, or dockspace layout queries run. Also clear stuck resize flags
+  // once instantaneous tilers (e.g. yabai) settle.
+  const auto& viewport_state =
+      viewport_layout_controller_.UpdateFromImGui(pending_resize_event_);
+  pending_resize_event_ = false;
+  gui::SetCurrentViewportLayoutState(viewport_state);
+  core::g_window_is_resizing =
+      (viewport_state.resize_phase == gui::ResizePhase::kResizing);
+  if (auto* mgr = editor::ContentRegistry::Context::layout_manager()) {
+    mgr->UpdateResponsiveLayout(viewport_state);
+  }
+
   editor_control_queue_.ProcessOne([this](const std::string& request) {
     return editor_manager_.ExecuteEditorControl(request);
   });
@@ -496,8 +536,10 @@ absl::Status Controller::OnLoad() {
 
   dockspace_pos.x += left_offset;
   dockspace_pos.y += top_offset;
-  dockspace_size.x -= (left_offset + right_offset);
-  dockspace_size.y -= (bottom_offset + top_offset);
+  dockspace_size =
+      ImMax(ImVec2(1.0f, 1.0f),
+            ImVec2(dockspace_size.x - (left_offset + right_offset),
+                   dockspace_size.y - (bottom_offset + top_offset)));
 
   ImGui::SetNextWindowPos(dockspace_pos);
   ImGui::SetNextWindowSize(dockspace_size);
@@ -677,6 +719,9 @@ void Controller::DoRender() const {
 }
 
 void Controller::OnExit() {
+  if (auto* mgr = editor::ContentRegistry::Context::layout_manager()) {
+    mgr->PrepareForExit();
+  }
   editor_manager_.SaveProjectViewsOnExit();
 
 #if defined(YAZE_ENABLE_IMGUI_TEST_ENGINE) && YAZE_ENABLE_IMGUI_TEST_ENGINE && \

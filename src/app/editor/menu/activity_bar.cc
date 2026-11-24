@@ -1,6 +1,8 @@
 #include "app/editor/menu/activity_bar.h"
 
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/layout/layout_coordinator.h"
+#include "app/gui/layout/viewport_layout_state.h"
 #include "imgui/imgui_internal.h"
 #include "util/i18n/tr.h"
 
@@ -145,19 +147,33 @@ void ActivityBar::Render(
   if (!window_manager_.IsSidebarVisible())
     return;
 
+  const ImGuiViewport* viewport = ImGui::GetMainViewport();
+  const ImVec2 viewport_size =
+      viewport ? viewport->WorkSize : ImVec2(1280.0f, 720.0f);
+  const float font_size =
+      ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f
+          ? ImGui::GetFontSize()
+          : 13.0f;
+  const gui::ViewportLayoutState viewport_state =
+      gui::ResolveActiveViewportLayoutState(viewport_size, font_size);
+  const ChromeLayoutMetrics chrome = ChromeLayoutSolver::SolveWorkspaceChrome(
+      ChromeLayoutInput{.viewport = viewport_state});
+
   // Dashboard suppresses the panel without changing the expanded preference.
   const bool dashboard_active =
       (active_category == WorkspaceWindowManager::kDashboardCategory);
-  DrawActivityBarStrip(
-      session_id, active_category, all_categories, active_editor_categories,
-      has_rom, std::move(is_rom_dirty), std::move(pending_dungeon_rooms));
+  if (chrome.show_activity_bar) {
+    DrawActivityBarStrip(
+        session_id, active_category, all_categories, active_editor_categories,
+        has_rom, std::move(is_rom_dirty), std::move(pending_dungeon_rooms));
+  }
 
   if (window_manager_.IsSidebarExpanded() && !dashboard_active) {
-    const float viewport_width = ImGui::GetMainViewport()->WorkSize.x;
+    const float viewport_width = viewport_size.x;
     const auto* drawer = ImGui::FindWindowByName("##RightPanel");
     if (drawer && drawer->Active &&
         LayoutCoordinator::ResolveWorkspaceChromeBudget(
-            viewport_width, WorkspaceWindowManager::GetSidebarWidth(),
+            viewport_width, chrome.effective_activity_bar_width,
             window_manager_.GetActiveSidePanelWidth(viewport_width),
             drawer->SizeFull.x)
             .side_panels_overlay) {
@@ -340,216 +356,226 @@ void ActivityBar::DrawActivityBarStrip(
       }
     }
 
-    // Draw categories in effective order.
-    for (const auto& cat : effective) {
-      bool is_selected = (cat == active_category);
-      bool panel_expanded = window_manager_.IsSidebarExpanded();
-      bool has_active_editor = active_editor_categories.count(cat) > 0;
+    // Draw categories in a scrollable child region so short heights (e.g.
+    // < 730px) never overlap the pinned bottom More Actions button.
+    const float footer_reserve = 52.0f;
+    const float scroll_height = std::max(
+        1.0f, viewport_height - ImGui::GetCursorPosY() - footer_reserve);
+    if (ImGui::BeginChild(
+            "##ActivityBarCategories", ImVec2(bar_width, scroll_height),
+            ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground)) {
+      // Draw categories in effective order.
+      for (const auto& cat : effective) {
+        bool is_selected = (cat == active_category);
+        bool panel_expanded = window_manager_.IsSidebarExpanded();
+        bool has_active_editor = active_editor_categories.count(cat) > 0;
 
-      // Emulator, Agent and Planning work without a ROM.
-      bool category_enabled = rom_loaded || (cat == "Emulator") ||
-                              (cat == "Agent") || (cat == "Planning");
+        // Emulator, Agent and Planning work without a ROM.
+        bool category_enabled = rom_loaded || (cat == "Emulator") ||
+                                (cat == "Agent") || (cat == "Planning");
 
-      const EditorType editor_type =
-          EditorRegistry::GetEditorTypeFromCategory(cat);
-      const bool experiments_enabled =
-          user_settings_ && user_settings_->prefs().show_experimental_editors;
-      const bool experimental_warning =
-          EditorRegistry::ShouldWarnAboutExperimentalEditor(
-              editor_type, experiments_enabled);
+        const EditorType editor_type =
+            EditorRegistry::GetEditorTypeFromCategory(cat);
+        const bool experiments_enabled =
+            user_settings_ && user_settings_->prefs().show_experimental_editors;
+        const bool experimental_warning =
+            EditorRegistry::ShouldWarnAboutExperimentalEditor(
+                editor_type, experiments_enabled);
 
-      // Get category-specific theme colors for expressive appearance
-      auto cat_theme = WorkspaceWindowManager::GetCategoryTheme(cat);
-      ImVec4 cat_color(cat_theme.r, cat_theme.g, cat_theme.b, cat_theme.a);
-      ImVec4 glow_color(cat_theme.glow_r, cat_theme.glow_g, cat_theme.glow_b,
-                        1.0f);
+        // Get category-specific theme colors for expressive appearance
+        auto cat_theme = WorkspaceWindowManager::GetCategoryTheme(cat);
+        ImVec4 cat_color(cat_theme.r, cat_theme.g, cat_theme.b, cat_theme.a);
+        ImVec4 glow_color(cat_theme.glow_r, cat_theme.glow_g, cat_theme.glow_b,
+                          1.0f);
 
-      // Active Indicator with category-specific colors
-      if (is_selected && category_enabled && panel_expanded) {
-        ImVec2 pos = ImGui::GetCursorScreenPos();
+        // Active Indicator with category-specific colors
+        if (is_selected && category_enabled && panel_expanded) {
+          ImVec2 pos = ImGui::GetCursorScreenPos();
 
-        // Outer glow shadow (subtle, category color at 15% opacity)
-        ImVec4 outer_glow = glow_color;
-        outer_glow.w = 0.15f;
-        ImGui::GetWindowDrawList()->AddRectFilled(
-            ImVec2(pos.x - 1.0f, pos.y - 1.0f),
-            ImVec2(pos.x + 49.0f, pos.y + 41.0f),
-            ImGui::ColorConvertFloat4ToU32(outer_glow), 4.0f);
+          // Outer glow shadow (subtle, category color at 15% opacity)
+          ImVec4 outer_glow = glow_color;
+          outer_glow.w = 0.15f;
+          ImGui::GetWindowDrawList()->AddRectFilled(
+              ImVec2(pos.x - 1.0f, pos.y - 1.0f),
+              ImVec2(pos.x + 49.0f, pos.y + 41.0f),
+              ImGui::ColorConvertFloat4ToU32(outer_glow), 4.0f);
 
-        // Background highlight (category glow at 30% opacity)
-        ImVec4 highlight = glow_color;
-        highlight.w = 0.30f;
-        ImGui::GetWindowDrawList()->AddRectFilled(
-            pos, ImVec2(pos.x + 48.0f, pos.y + 40.0f),
-            ImGui::ColorConvertFloat4ToU32(highlight), 2.0f);
+          // Background highlight (category glow at 30% opacity)
+          ImVec4 highlight = glow_color;
+          highlight.w = 0.30f;
+          ImGui::GetWindowDrawList()->AddRectFilled(
+              pos, ImVec2(pos.x + 48.0f, pos.y + 40.0f),
+              ImGui::ColorConvertFloat4ToU32(highlight), 2.0f);
 
-        // Left accent border (4px wide, category-specific color)
-        ImGui::GetWindowDrawList()->AddRectFilled(
-            pos, ImVec2(pos.x + 4.0f, pos.y + 40.0f),
-            ImGui::ColorConvertFloat4ToU32(cat_color));
-      }
+          // Left accent border (4px wide, category-specific color)
+          ImGui::GetWindowDrawList()->AddRectFilled(
+              pos, ImVec2(pos.x + 4.0f, pos.y + 40.0f),
+              ImGui::ColorConvertFloat4ToU32(cat_color));
+        }
 
-      std::string icon = WorkspaceWindowManager::GetCategoryIcon(cat);
+        std::string icon = WorkspaceWindowManager::GetCategoryIcon(cat);
 
-      // Subtle indicator even when collapsed
-      if (is_selected && category_enabled && !panel_expanded) {
-        ImVec2 pos = ImGui::GetCursorScreenPos();
-        ImVec4 highlight = glow_color;
-        highlight.w = 0.15f;
-        ImGui::GetWindowDrawList()->AddRectFilled(
-            pos, ImVec2(pos.x + 48.0f, pos.y + 40.0f),
-            ImGui::ColorConvertFloat4ToU32(highlight), 2.0f);
-        ImVec4 accent = cat_color;
-        accent.w = 0.6f;
-        ImGui::GetWindowDrawList()->AddRectFilled(
-            pos, ImVec2(pos.x + 3.0f, pos.y + 40.0f),
-            ImGui::ColorConvertFloat4ToU32(accent));
-      }
+        // Subtle indicator even when collapsed
+        if (is_selected && category_enabled && !panel_expanded) {
+          ImVec2 pos = ImGui::GetCursorScreenPos();
+          ImVec4 highlight = glow_color;
+          highlight.w = 0.15f;
+          ImGui::GetWindowDrawList()->AddRectFilled(
+              pos, ImVec2(pos.x + 48.0f, pos.y + 40.0f),
+              ImGui::ColorConvertFloat4ToU32(highlight), 2.0f);
+          ImVec4 accent = cat_color;
+          accent.w = 0.6f;
+          ImGui::GetWindowDrawList()->AddRectFilled(
+              pos, ImVec2(pos.x + 3.0f, pos.y + 40.0f),
+              ImGui::ColorConvertFloat4ToU32(accent));
+        }
 
-      // Dim indicator for categories whose editor is open but not currently
-      // selected. Makes "what's open" readable at a glance without competing
-      // with the full selection glow above.
-      if (!is_selected && category_enabled && has_active_editor) {
-        ImVec2 pos = ImGui::GetCursorScreenPos();
-        ImVec4 dim_accent = cat_color;
-        dim_accent.w = 0.35f;
-        ImGui::GetWindowDrawList()->AddRectFilled(
-            ImVec2(pos.x + 45.0f, pos.y + 8.0f),
-            ImVec2(pos.x + 48.0f, pos.y + 32.0f),
-            ImGui::ColorConvertFloat4ToU32(dim_accent), 1.5f);
-      }
+        // Dim indicator for categories whose editor is open but not currently
+        // selected. Makes "what's open" readable at a glance without competing
+        // with the full selection glow above.
+        if (!is_selected && category_enabled && has_active_editor) {
+          ImVec2 pos = ImGui::GetCursorScreenPos();
+          ImVec4 dim_accent = cat_color;
+          dim_accent.w = 0.35f;
+          ImGui::GetWindowDrawList()->AddRectFilled(
+              ImVec2(pos.x + 45.0f, pos.y + 8.0f),
+              ImVec2(pos.x + 48.0f, pos.y + 32.0f),
+              ImGui::ColorConvertFloat4ToU32(dim_accent), 1.5f);
+        }
 
-      // Pinned badge — small tick in the top-left corner.
-      bool is_pinned = user_settings_ &&
-                       user_settings_->prefs().sidebar_pinned.count(cat) > 0;
+        // Pinned badge — small tick in the top-left corner.
+        bool is_pinned = user_settings_ &&
+                         user_settings_->prefs().sidebar_pinned.count(cat) > 0;
 
-      // Always pass category color so inactive icons remain visible
-      ImVec4 icon_color = cat_color;
-      {
-        gui::DisabledScope disabled(!category_enabled);
-        if (gui::TransparentIconButton(
-                icon.c_str(), gui::IconSize::ActivityBar(), nullptr,
-                is_selected, icon_color, "activity_bar", cat.c_str())) {
-          if (category_enabled) {
-            if (cat == active_category) {
-              // Explicit toggle only — selecting a category must not auto-open
-              // WindowSidebar (ActivityBar-only default).
-              window_manager_.ToggleSidebarExpanded();
-            } else {
-              window_manager_.SetActiveCategory(cat);
-              window_manager_.TriggerCategorySelected(cat);
+        // Always pass category color so inactive icons remain visible
+        ImVec4 icon_color = cat_color;
+        {
+          gui::DisabledScope disabled(!category_enabled);
+          if (gui::TransparentIconButton(
+                  icon.c_str(), gui::IconSize::ActivityBar(), nullptr,
+                  is_selected, icon_color, "activity_bar", cat.c_str())) {
+            if (category_enabled) {
+              if (cat == active_category) {
+                // Explicit toggle only — selecting a category must not auto-open
+                // WindowSidebar (ActivityBar-only default).
+                window_manager_.ToggleSidebarExpanded();
+              } else {
+                window_manager_.SetActiveCategory(cat);
+                window_manager_.TriggerCategorySelected(cat);
+              }
             }
           }
         }
-      }
 
-      // Context menu + drag-drop anchor on the icon's last-drawn rect.
-      DrawCategoryContextMenu(cat);
-      HandleReorderDragAndDrop(cat);
+        // Context menu + drag-drop anchor on the icon's last-drawn rect.
+        DrawCategoryContextMenu(cat);
+        HandleReorderDragAndDrop(cat);
 
-      if (is_pinned) {
-        ImVec2 pin_min = ImGui::GetItemRectMin();
-        ImVec4 pin_color = cat_color;
-        pin_color.w = 0.85f;
-        ImGui::GetWindowDrawList()->AddCircleFilled(
-            ImVec2(pin_min.x + 6.0f, pin_min.y + 6.0f), 2.5f,
-            ImGui::ColorConvertFloat4ToU32(pin_color));
-      }
-
-      const int pending_rooms =
-          pending_dungeon_rooms ? pending_dungeon_rooms() : 0;
-      const bool dungeon_pending = cat == "Dungeon" && pending_rooms > 0;
-
-      // Dirty-ROM dot badge on the currently selected category's icon.
-      // We draw after the button so it paints on top.
-      const bool rom_dirty = is_rom_dirty ? is_rom_dirty() : false;
-      if (is_selected && category_enabled && rom_dirty) {
-        ImVec2 last_min = ImGui::GetItemRectMin();
-        ImVec2 last_max = ImGui::GetItemRectMax();
-        ImVec2 dot_center(last_max.x - 7.0f, last_min.y + 7.0f);
-        ImVec4 dot_color = gui::ConvertColorToImVec4(theme.warning);
-        ImGui::GetWindowDrawList()->AddCircleFilled(
-            dot_center, 3.5f, ImGui::ColorConvertFloat4ToU32(dot_color));
-      }
-
-      if (category_enabled && dungeon_pending) {
-        ImVec2 last_min = ImGui::GetItemRectMin();
-        ImVec2 pending_center(last_min.x + 7.0f, last_min.y + 7.0f);
-        ImVec4 pending_color = gui::ConvertColorToImVec4(theme.warning);
-        ImGui::GetWindowDrawList()->AddCircleFilled(
-            pending_center, 3.0f,
-            ImGui::ColorConvertFloat4ToU32(pending_color));
-      }
-
-      // Tooltip with status information
-      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::BeginTooltip();
-        ImGui::Text("%s %s", icon.c_str(), cat.c_str());
-        if (!category_enabled) {
-          gui::ColoredText("Open ROM required",
-                           gui::ConvertColorToImVec4(theme.warning));
-        } else if (experimental_warning) {
-          gui::ColoredText(
-              "Experimental — available with defensive save safeguards",
-              gui::ConvertColorToImVec4(theme.warning));
-        } else if (has_active_editor) {
-          gui::ColoredText(
-              is_selected ? "Active editor" : "Editor open (click to focus)",
-              gui::ConvertColorToImVec4(theme.success));
-        } else {
-          gui::ColoredText("Click to view windows",
-                           gui::GetTextSecondaryVec4());
-        }
         if (is_pinned) {
-          gui::ColoredText("Pinned (right-click to unpin)",
-                           gui::GetTextSecondaryVec4());
-        } else if (user_settings_) {
-          gui::ColoredText("Right-click for options • drag to reorder",
-                           gui::GetTextSecondaryVec4());
+          ImVec2 pin_min = ImGui::GetItemRectMin();
+          ImVec4 pin_color = cat_color;
+          pin_color.w = 0.85f;
+          ImGui::GetWindowDrawList()->AddCircleFilled(
+              ImVec2(pin_min.x + 6.0f, pin_min.y + 6.0f), 2.5f,
+              ImGui::ColorConvertFloat4ToU32(pin_color));
         }
-        if (is_selected && rom_dirty) {
-          gui::ColoredText("ROM has unsaved changes",
-                           gui::ConvertColorToImVec4(theme.warning));
+
+        const int pending_rooms =
+            pending_dungeon_rooms ? pending_dungeon_rooms() : 0;
+        const bool dungeon_pending = cat == "Dungeon" && pending_rooms > 0;
+
+        // Dirty-ROM dot badge on the currently selected category's icon.
+        // We draw after the button so it paints on top.
+        const bool rom_dirty = is_rom_dirty ? is_rom_dirty() : false;
+        if (is_selected && category_enabled && rom_dirty) {
+          ImVec2 last_min = ImGui::GetItemRectMin();
+          ImVec2 last_max = ImGui::GetItemRectMax();
+          ImVec2 dot_center(last_max.x - 7.0f, last_min.y + 7.0f);
+          ImVec4 dot_color = gui::ConvertColorToImVec4(theme.warning);
+          ImGui::GetWindowDrawList()->AddCircleFilled(
+              dot_center, 3.5f, ImGui::ColorConvertFloat4ToU32(dot_color));
         }
-        if (dungeon_pending) {
-          gui::ColoredTextF(gui::ConvertColorToImVec4(theme.warning),
-                            "%d dungeon room%s pending apply", pending_rooms,
-                            pending_rooms == 1 ? "" : "s");
+
+        if (category_enabled && dungeon_pending) {
+          ImVec2 last_min = ImGui::GetItemRectMin();
+          ImVec2 pending_center(last_min.x + 7.0f, last_min.y + 7.0f);
+          ImVec4 pending_color = gui::ConvertColorToImVec4(theme.warning);
+          ImGui::GetWindowDrawList()->AddCircleFilled(
+              pending_center, 3.0f,
+              ImGui::ColorConvertFloat4ToU32(pending_color));
         }
-        ImGui::EndTooltip();
+
+        // Tooltip with status information
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::BeginTooltip();
+          ImGui::Text("%s %s", icon.c_str(), cat.c_str());
+          if (!category_enabled) {
+            gui::ColoredText("Open ROM required",
+                             gui::ConvertColorToImVec4(theme.warning));
+          } else if (experimental_warning) {
+            gui::ColoredText(
+                "Experimental — available with defensive save safeguards",
+                gui::ConvertColorToImVec4(theme.warning));
+          } else if (has_active_editor) {
+            gui::ColoredText(
+                is_selected ? "Active editor" : "Editor open (click to focus)",
+                gui::ConvertColorToImVec4(theme.success));
+          } else {
+            gui::ColoredText("Click to view windows",
+                             gui::GetTextSecondaryVec4());
+          }
+          if (is_pinned) {
+            gui::ColoredText("Pinned (right-click to unpin)",
+                             gui::GetTextSecondaryVec4());
+          } else if (user_settings_) {
+            gui::ColoredText("Right-click for options • drag to reorder",
+                             gui::GetTextSecondaryVec4());
+          }
+          if (is_selected && rom_dirty) {
+            gui::ColoredText("ROM has unsaved changes",
+                             gui::ConvertColorToImVec4(theme.warning));
+          }
+          if (dungeon_pending) {
+            gui::ColoredTextF(gui::ConvertColorToImVec4(theme.warning),
+                              "%d dungeon room%s pending apply", pending_rooms,
+                              pending_rooms == 1 ? "" : "s");
+          }
+          ImGui::EndTooltip();
+        }
       }
     }
-  }
+    ImGui::EndChild();
 
-  // Draw "More Actions" button at the bottom
-  ImGui::SetCursorPosY(viewport_height - 48.0f);
+    // Draw "More Actions" button pinned at the bottom inside the bar window.
+    ImGui::SetCursorPosY(std::max(0.0f, viewport_height - 48.0f));
 
-  if (gui::TransparentIconButton(ICON_MD_MORE_HORIZ, gui::IconSize::Large(),
-                                 nullptr, false, ImVec4{}, "activity_bar",
-                                 "more_actions")) {
-    ImGui::OpenPopup("ActivityBarMoreMenu");
-  }
-
-  if (ImGui::BeginPopup("ActivityBarMoreMenu")) {
-    if (actions_registry_ && !actions_registry_->empty()) {
-      actions_registry_->ForEach([](const MoreAction& action) {
-        std::string label;
-        if (action.icon != nullptr) {
-          label = absl::StrFormat("%s %s", action.icon, action.label);
-        } else {
-          label = action.label;
-        }
-        bool enabled = !action.enabled_fn || action.enabled_fn();
-        if (ImGui::MenuItem(label.c_str(), /*shortcut=*/nullptr,
-                            /*selected=*/false, enabled)) {
-          if (action.on_invoke)
-            action.on_invoke();
-        }
-      });
-    } else {
-      ImGui::TextDisabled(tr("No actions available"));
+    if (gui::TransparentIconButton(ICON_MD_MORE_HORIZ, gui::IconSize::Large(),
+                                   nullptr, false, ImVec4{}, "activity_bar",
+                                   "more_actions")) {
+      ImGui::OpenPopup("ActivityBarMoreMenu");
     }
-    ImGui::EndPopup();
+
+    if (ImGui::BeginPopup("ActivityBarMoreMenu")) {
+      if (actions_registry_ && !actions_registry_->empty()) {
+        actions_registry_->ForEach([](const MoreAction& action) {
+          std::string label;
+          if (action.icon != nullptr) {
+            label = absl::StrFormat("%s %s", action.icon, action.label);
+          } else {
+            label = action.label;
+          }
+          bool enabled = !action.enabled_fn || action.enabled_fn();
+          if (ImGui::MenuItem(label.c_str(), /*shortcut=*/nullptr,
+                              /*selected=*/false, enabled)) {
+            if (action.on_invoke)
+              action.on_invoke();
+          }
+        });
+      } else {
+        ImGui::TextDisabled(tr("No actions available"));
+      }
+      ImGui::EndPopup();
+    }
   }
   // FixedPanel destructor handles End() + PopStyleVar/PopStyleColor
 }

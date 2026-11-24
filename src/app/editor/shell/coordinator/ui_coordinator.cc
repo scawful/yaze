@@ -24,6 +24,7 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/editor.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/layout/window_delegate.h"
 #include "app/editor/menu/right_drawer_manager.h"
@@ -47,6 +48,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/layout/viewport_layout_state.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
@@ -298,19 +300,12 @@ bool UICoordinator::IsCompactLayout() const {
   if (!viewport) {
     return false;
   }
-  const float width = viewport->WorkSize.x;
-#if defined(__APPLE__) && TARGET_OS_IOS == 1
-  // Use hysteresis to avoid layout thrash while iPad windows are being
-  // interactively resized around the compact breakpoint.
-  static bool compact_mode = false;
-  constexpr float kEnterCompactWidth = 900.0f;
-  constexpr float kExitCompactWidth = 940.0f;
-  compact_mode =
-      compact_mode ? (width < kExitCompactWidth) : (width < kEnterCompactWidth);
-  return compact_mode;
-#else
-  return width < 900.0f;
-#endif
+  const float font_size =
+      ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f
+          ? ImGui::GetFontSize()
+          : 13.0f;
+  return gui::ResolveActiveViewportLayoutState(viewport->WorkSize, font_size)
+      .IsCompact();
 }
 
 // =============================================================================
@@ -381,23 +376,21 @@ void UICoordinator::DrawMenuBarExtras() {
       CalcSmallButtonWidth(ICON_MD_EXPAND_LESS) + item_spacing;
 #endif
 
-  // Calculate screen X position for panel toggles (fixed at viewport right edge)
-  float panel_screen_x = true_viewport_right - panel_region_width;
-  if (editor_manager_->right_drawer_manager() &&
-      editor_manager_->right_drawer_manager()->IsDrawerExpanded()) {
-    panel_screen_x -= editor_manager_->right_drawer_manager()->GetDrawerWidth();
-  }
-
-  // Available space for the status cluster ends where the
-  // right-sidebar toggle begins.
+  // Calculate screen X position for panel toggles (fixed at the dockspace right
+  // edge; never subtract an overlay drawer's width).
+  const float menu_items_end = ImGui::GetCursorPosX() + 12.0f;
   const float window_width = ImGui::GetWindowWidth();
   const float window_screen_x = ImGui::GetWindowPos().x;
-  const float menu_items_end = ImGui::GetCursorPosX() + 16.0f;
+  const float docked_right_offset = editor_manager_->GetRightLayoutOffset();
+  float panel_screen_x =
+      true_viewport_right - docked_right_offset - panel_region_width;
+  panel_screen_x = std::max(panel_screen_x, window_screen_x + menu_items_end);
 
   // Convert panel screen X to window-local coordinates for space calculation
   float panel_local_x = panel_screen_x - window_screen_x;
   float region_end =
-      std::min(window_width - padding, panel_local_x - item_spacing);
+      std::max(menu_items_end,
+               std::min(window_width - padding, panel_local_x - item_spacing));
 
   // Progressive show/hide when space is tight
   bool has_dirty_rom =
@@ -866,7 +859,16 @@ void UICoordinator::DrawProjectHelp() {
 }
 
 void UICoordinator::DrawWorkspacePresetDialogs() {
+  const ImVec2 viewport_size = ImGui::GetMainViewport()
+                                   ? ImGui::GetMainViewport()->WorkSize
+                                   : ImVec2(1280.0f, 720.0f);
+  const auto preset_bounds = ChromeLayoutSolver::ConstrainModalSize(
+      ImVec2(380.0f, 200.0f), ImVec2(240.0f, 140.0f), viewport_size, 0.95f);
+
   if (show_save_workspace_preset_) {
+    ImGui::SetNextWindowSize(preset_bounds.initial_size, ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(preset_bounds.min_size,
+                                        preset_bounds.max_size);
     ImGui::Begin("Save Workspace Preset", &show_save_workspace_preset_,
                  ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::InputText(tr("Name"), workspace_preset_name_,
@@ -888,6 +890,9 @@ void UICoordinator::DrawWorkspacePresetDialogs() {
   }
 
   if (show_load_workspace_preset_) {
+    ImGui::SetNextWindowSize(preset_bounds.initial_size, ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(preset_bounds.min_size,
+                                        preset_bounds.max_size);
     ImGui::Begin("Load Workspace Preset", &show_load_workspace_preset_,
                  ImGuiWindowFlags_AlwaysAutoResize);
 
@@ -1028,9 +1033,15 @@ void UICoordinator::DrawCommandPalette() {
   using namespace ImGui;
   auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
 
-  SetNextWindowPos(GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
-                   ImVec2(0.5f, 0.5f));
-  SetNextWindowSize(ImVec2(800, 600), ImGuiCond_FirstUseEver);
+  const ImGuiViewport* cp_viewport = GetMainViewport();
+  const ImVec2 cp_work_size =
+      cp_viewport ? cp_viewport->WorkSize : ImVec2(1280.0f, 720.0f);
+  const auto cp_bounds = ChromeLayoutSolver::ConstrainModalSize(
+      ImVec2(800.0f, 600.0f), ImVec2(280.0f, 240.0f), cp_work_size, 0.95f);
+  SetNextWindowPos(cp_viewport ? cp_viewport->GetCenter() : ImVec2(640, 360),
+                   ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  SetNextWindowSize(cp_bounds.initial_size, ImGuiCond_Appearing);
+  SetNextWindowSizeConstraints(cp_bounds.min_size, cp_bounds.max_size);
 
   bool show_palette = true;
   bool close_requested = false;
@@ -1331,15 +1342,15 @@ void UICoordinator::DrawPanelFinder() {
                                 viewport->WorkPos.y + viewport->WorkSize.y),
                          ImGui::GetColorU32(ImGuiCol_ModalWindowDimBg));
 
+  const auto finder_bounds = ChromeLayoutSolver::ConstrainModalSize(
+      IsCompactLayout()
+          ? ImVec2(viewport->WorkSize.x * 0.95f, viewport->WorkSize.y * 0.70f)
+          : ImVec2(600.0f, 420.0f),
+      ImVec2(280.0f, 220.0f), viewport->WorkSize, 0.95f);
   SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing,
                    ImVec2(0.5f, 0.3f));
-  if (IsCompactLayout()) {
-    SetNextWindowSize(
-        ImVec2(viewport->WorkSize.x * 0.95f, viewport->WorkSize.y * 0.70f),
-        ImGuiCond_Appearing);
-  } else {
-    SetNextWindowSize(ImVec2(600, 420), ImGuiCond_Appearing);
-  }
+  SetNextWindowSize(finder_bounds.initial_size, ImGuiCond_Appearing);
+  SetNextWindowSizeConstraints(finder_bounds.min_size, finder_bounds.max_size);
 
   const ImGuiWindowFlags finder_flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
@@ -1519,15 +1530,16 @@ void UICoordinator::DrawShortcutsBrowser() {
 
   using namespace ImGui;
   const ImGuiViewport* viewport = GetMainViewport();
+  const auto shortcut_bounds = ChromeLayoutSolver::ConstrainModalSize(
+      IsCompactLayout()
+          ? ImVec2(viewport->WorkSize.x * 0.95f, viewport->WorkSize.y * 0.80f)
+          : ImVec2(720.0f, 520.0f),
+      ImVec2(280.0f, 240.0f), viewport->WorkSize, 0.95f);
   SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing,
                    ImVec2(0.5f, 0.5f));
-  if (IsCompactLayout()) {
-    SetNextWindowSize(
-        ImVec2(viewport->WorkSize.x * 0.95f, viewport->WorkSize.y * 0.80f),
-        ImGuiCond_Appearing);
-  } else {
-    SetNextWindowSize(ImVec2(720, 520), ImGuiCond_Appearing);
-  }
+  SetNextWindowSize(shortcut_bounds.initial_size, ImGuiCond_Appearing);
+  SetNextWindowSizeConstraints(shortcut_bounds.min_size,
+                               shortcut_bounds.max_size);
 
   bool show = true;
   if (Begin(absl::StrFormat("%s Keyboard Shortcuts", ICON_MD_KEYBOARD).c_str(),
@@ -2023,9 +2035,17 @@ void UICoordinator::DrawGlobalSearch() {
   if (!show_global_search_)
     return;
 
-  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
-                          ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-  ImGui::SetNextWindowSize(ImVec2(800, 600), ImGuiCond_FirstUseEver);
+  const ImGuiViewport* search_viewport = ImGui::GetMainViewport();
+  const ImVec2 search_work_size =
+      search_viewport ? search_viewport->WorkSize : ImVec2(1280.0f, 720.0f);
+  const auto search_bounds = ChromeLayoutSolver::ConstrainModalSize(
+      ImVec2(800.0f, 600.0f), ImVec2(280.0f, 240.0f), search_work_size, 0.95f);
+  ImGui::SetNextWindowPos(
+      search_viewport ? search_viewport->GetCenter() : ImVec2(640, 360),
+      ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  ImGui::SetNextWindowSize(search_bounds.initial_size, ImGuiCond_Appearing);
+  ImGui::SetNextWindowSizeConstraints(search_bounds.min_size,
+                                      search_bounds.max_size);
 
   bool show_search = true;
   if (ImGui::Begin(
@@ -2299,13 +2319,11 @@ bool UICoordinator::ShouldShowDashboard() const {
 }
 
 bool UICoordinator::ShouldShowActivityBar() const {
-#if (defined(__APPLE__) && TARGET_OS_IOS == 1) || defined(__ANDROID__) || \
-    defined(__EMSCRIPTEN__)
-  // The compact mobile surface supplies its own editor navigation.
+  // Compact viewports (< 620pt on any platform: Slide Over, yabai 1/3 tile)
+  // hide the 48px rail and expose category/editor navigation in the menu.
   if (IsCompactLayout()) {
     return false;
   }
-#endif
 
   // Activity Bar hidden on cold start (welcome screen)
   // Only show after ROM is loaded
