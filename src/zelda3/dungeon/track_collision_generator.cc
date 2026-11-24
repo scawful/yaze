@@ -25,6 +25,7 @@ namespace zelda3 {
 namespace {
 
 constexpr int kGridSize = 64;
+constexpr int kCollisionMapTiles = kGridSize * kGridSize;
 constexpr uint16_t kCollisionSingleTileMarker = 0xF0F0;
 constexpr uint16_t kCollisionEndMarker = 0xFFFF;
 constexpr int kFallbackTrackFootprintWidthTiles = 2;
@@ -36,9 +37,16 @@ struct CollisionBlob {
   uint32_t end = 0;
 };
 
-absl::StatusOr<uint32_t> FindCollisionBlobEnd(const std::vector<uint8_t>& data,
-                                              uint32_t start, size_t safe_end,
-                                              int room_id) {
+// The same offset may occur in multiple records. Keep each payload position
+// so repainting including an explicit floor tile preserves the source layout.
+struct CollisionCellPosition {
+  size_t offset;
+  size_t pc;
+};
+
+absl::StatusOr<uint32_t> FindCollisionBlobEnd(
+    const std::vector<uint8_t>& data, uint32_t start, size_t safe_end,
+    int room_id, std::vector<CollisionCellPosition>* cells) {
   size_t cursor = start;
   bool single_mode = false;
 
@@ -57,6 +65,9 @@ absl::StatusOr<uint32_t> FindCollisionBlobEnd(const std::vector<uint8_t>& data,
       if (cursor >= safe_end) {
         break;
       }
+      if (cells != nullptr && value < kCollisionMapTiles) {
+        cells->push_back({value, cursor});
+      }
       ++cursor;
       continue;
     }
@@ -71,6 +82,16 @@ absl::StatusOr<uint32_t> FindCollisionBlobEnd(const std::vector<uint8_t>& data,
     if (payload_size > safe_end - cursor) {
       break;
     }
+    if (cells != nullptr) {
+      for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
+          const size_t offset = value + y * kGridSize + x;
+          if (offset < kCollisionMapTiles) {
+            cells->push_back({offset, cursor + y * width + x});
+          }
+        }
+      }
+    }
     cursor += payload_size;
   }
 
@@ -82,6 +103,59 @@ absl::StatusOr<uint32_t> FindCollisionBlobEnd(const std::vector<uint8_t>& data,
 
 bool BlobsOverlap(const CollisionBlob& lhs, const CollisionBlob& rhs) {
   return lhs.start < rhs.end && rhs.start < lhs.end;
+}
+
+// Rectangles can carry mixed tile values. Cover only explicit cells, so a
+// cleared cell still inherits the room floor after the ROM is reopened.
+std::vector<uint8_t> EncodeCompactCollision(const CustomCollisionMap& map) {
+  std::bitset<kCollisionMapTiles> remaining;
+  for (int i = 0; i < kCollisionMapTiles; ++i) {
+    remaining.set(i, map.HasOverride(i));
+  }
+  std::vector<uint8_t> rectangles, singles;
+  for (int i = 0; i < kCollisionMapTiles; ++i) {
+    if (!remaining[i])
+      continue;
+    const int x = i % kGridSize;
+    int width = 1;
+    while (x + width < kGridSize && remaining[i + width])
+      ++width;
+    int height = 1;
+    while (i / kGridSize + height < kGridSize) {
+      const int next = i + height * kGridSize;
+      int run = 0;
+      while (run < width && remaining[next + run])
+        ++run;
+      if (run != width)
+        break;
+      ++height;
+    }
+    // Three singles cost nine bytes; their rectangle costs seven.
+    if (width * height < 3) {
+      singles.insert(singles.end(),
+                     {static_cast<uint8_t>(i), static_cast<uint8_t>(i >> 8),
+                      map.tiles[i]});
+      remaining.reset(i);
+      continue;
+    }
+    rectangles.insert(
+        rectangles.end(),
+        {static_cast<uint8_t>(i), static_cast<uint8_t>(i >> 8),
+         static_cast<uint8_t>(width), static_cast<uint8_t>(height)});
+    for (int row = 0; row < height; ++row) {
+      const int start = i + row * kGridSize;
+      for (int col = 0; col < width; ++col) {
+        rectangles.push_back(map.tiles[start + col]);
+        remaining.reset(start + col);
+      }
+    }
+  }
+  if (!singles.empty()) {
+    rectangles.insert(rectangles.end(), {0xF0, 0xF0});
+    rectangles.insert(rectangles.end(), singles.begin(), singles.end());
+  }
+  rectangles.insert(rectangles.end(), {0xFF, 0xFF});
+  return rectangles;
 }
 
 // Map corner type to its switch equivalent for promotion.
@@ -591,6 +665,7 @@ absl::Status WriteTrackCollision(Rom* rom, int room_id,
   uint32_t max_used_pc = static_cast<uint32_t>(kCustomCollisionDataPosition);
   std::vector<CollisionBlob> blobs;
   blobs.reserve(room_count);
+  std::vector<CollisionCellPosition> current_cells;
   for (int r = 0; r < room_count; ++r) {
     int ptr_offset = kCustomCollisionRoomPointers + (r * 3);
     if (ptr_offset + 2 >= static_cast<int>(data.size()))
@@ -617,8 +692,10 @@ absl::Status WriteTrackCollision(Rom* rom, int room_id,
     if (pc >= data.size()) {
       return absl::OutOfRangeError("Custom collision pointer out of ROM range");
     }
-    ASSIGN_OR_RETURN(const uint32_t end_pc,
-                     FindCollisionBlobEnd(data, pc, safe_end, r));
+    ASSIGN_OR_RETURN(
+        const uint32_t end_pc,
+        FindCollisionBlobEnd(data, pc, safe_end, r,
+                             r == room_id ? &current_cells : nullptr));
     blobs.push_back(CollisionBlob{r, pc, end_pc});
     if (end_pc > max_used_pc) {
       max_used_pc = end_pc;
@@ -632,14 +709,38 @@ absl::Status WriteTrackCollision(Rom* rom, int room_id,
   const auto target = std::find_if(
       blobs.begin(), blobs.end(),
       [room_id](const CollisionBlob& blob) { return blob.room_id == room_id; });
-  if (target != blobs.end() && encoded.size() <= target->end - target->start) {
-    const bool overlaps_other = std::any_of(
-        blobs.begin(), blobs.end(), [&](const CollisionBlob& other) {
-          return other.room_id != room_id && BlobsOverlap(*target, other);
-        });
-    if (!overlaps_other) {
-      write_pos = target->start;
+  const bool unique =
+      target != blobs.end() &&
+      std::none_of(blobs.begin(), blobs.end(), [&](const CollisionBlob& other) {
+        return other.room_id != room_id && BlobsOverlap(*target, other);
+      });
+  const size_t target_size = unique ? target->end - target->start : 0;
+  const size_t tail_size = kCustomCollisionDataSoftEnd - max_used_pc;
+  // In a nearly full bank a shorter equivalent encoding can give away space
+  // this room will need on its next edit. Repaint the existing records when
+  // the author kept the same explicit cells.
+  if (unique && target_size > tail_size && encoded.size() != target_size) {
+    std::bitset<kCollisionMapTiles> original;
+    for (const auto& cell : current_cells)
+      original.set(cell.offset);
+    bool same_cells = true;
+    for (int i = 0; i < kCollisionMapTiles && same_cells; ++i) {
+      same_cells = original[i] == map.HasOverride(i);
     }
+    if (same_cells) {
+      encoded.assign(data.begin() + target->start, data.begin() + target->end);
+      for (const auto& cell : current_cells) {
+        encoded[cell.pc - target->start] = map.tiles[cell.offset];
+      }
+    }
+  }
+  if (encoded.size() > target_size && encoded.size() > tail_size) {
+    auto compact = EncodeCompactCollision(map);
+    if (compact.size() < encoded.size())
+      encoded = std::move(compact);
+  }
+  if (unique && encoded.size() <= target_size) {
+    write_pos = target->start;
   }
 
   // Append when there is no safe reusable span, then check available space.
@@ -656,8 +757,12 @@ absl::Status WriteTrackCollision(Rom* rom, int room_id,
                         "end=0x%06X, size=0x%06X)",
                         write_pos + encoded.size(), data.size()));
   }
-  const uint32_t snes_addr = PcToSnes(write_pos);
   const int ptr_offset = kCustomCollisionRoomPointers + (room_id * 3);
+  const uint32_t snes_addr = unique && write_pos == target->start
+                                 ? data[ptr_offset] |
+                                       data[ptr_offset + 1] << 8 |
+                                       data[ptr_offset + 2] << 16
+                                 : PcToSnes(write_pos);
   if (rom::IsNativeSpecialOverworldLayout(rom->InspectLyraLayout())) {
     const auto baseline = rom->vector();
     auto candidate = baseline;

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -630,6 +632,75 @@ TEST(TrackCollisionGeneratorTest,
   auto replacement_loaded_or = LoadCustomCollisionMap(&rom, 0x25);
   ASSERT_TRUE(replacement_loaded_or.ok()) << replacement_loaded_or.status();
   EXPECT_EQ(replacement_loaded_or->tiles, replacement.tiles);
+}
+
+TEST(TrackCollisionGeneratorTest, CompactSparseGrowthFitsOriginalBlob) {
+  Rom rom;
+  ASSERT_TRUE(
+      rom.LoadFromData(std::vector<uint8_t>(kCustomCollisionDataEnd)).ok());
+  CustomCollisionMap map;
+  for (int offset = 64; offset < 112; ++offset)
+    map.SetOverride(offset, static_cast<uint8_t>(offset % 5));
+  ASSERT_TRUE(WriteTrackCollision(&rom, 0x89, map).ok());
+  const uint32_t original = ReadCollisionPointerPc(rom, 0x89);
+  // The last room owns the end of the bank, leaving no append space.
+  SetCollisionPointer(&rom, 0x54, kCustomCollisionDataSoftEnd - 2);
+  ASSERT_TRUE(
+      rom.WriteVector(kCustomCollisionDataSoftEnd - 2, {0xFF, 0xFF}).ok());
+  const auto before = rom.vector();
+  map.SetOverride(0, 0);
+  const auto save = WriteTrackCollision(&rom, 0x89, map);
+  ASSERT_TRUE(save.ok()) << save;
+  EXPECT_EQ(ReadCollisionPointerPc(rom, 0x89), original);
+  const auto reopened = LoadCustomCollisionMap(&rom, 0x89);
+  ASSERT_TRUE(reopened.ok()) << reopened.status();
+  EXPECT_EQ(*reopened, map);
+  EXPECT_FALSE(reopened->HasOverride(1));
+  EXPECT_TRUE(std::equal(before.begin() + original + 148, before.end(),
+                         rom.vector().begin() + original + 148));
+}
+
+TEST(TrackCollisionGeneratorTest, RepaintThenClearDensePrisonFloorInFullBank) {
+  Rom rom;
+  ASSERT_TRUE(
+      rom.LoadFromData(std::vector<uint8_t>(kCustomCollisionDataEnd)).ok());
+  const uint32_t original = kCustomCollisionDataPosition;
+  std::vector<uint8_t> strips;
+  for (int y = 0; y < 64; y += 8) {
+    const int offset = y * 64;
+    strips.insert(strips.end(), {static_cast<uint8_t>(offset),
+                                 static_cast<uint8_t>(offset >> 8), 64, 8});
+    strips.insert(strips.end(), 64 * 8, 0);
+  }
+  strips.insert(strips.end(), {0xFF, 0xFF});
+  ASSERT_TRUE(rom.WriteVector(original, strips).ok());
+  SetCollisionPointer(&rom, 0x65, original);
+  SetCollisionPointer(&rom, 0x54, kCustomCollisionDataSoftEnd - 2);
+  ASSERT_TRUE(
+      rom.WriteVector(kCustomCollisionDataSoftEnd - 2, {0xFF, 0xFF}).ok());
+  const int cell = 32 * 64 + 15;
+  auto map = LoadCustomCollisionMap(&rom, 0x65);
+  ASSERT_TRUE(map.ok()) << map.status();
+  map->SetOverride(cell, 2);
+  const auto before = rom.vector();
+  auto save = WriteTrackCollision(&rom, 0x65, *map);
+  ASSERT_TRUE(save.ok()) << save;
+  EXPECT_EQ(ReadCollisionPointerPc(rom, 0x65), original);
+  EXPECT_EQ(
+      std::inner_product(before.begin(), before.end(), rom.vector().begin(), 0,
+                         std::plus<>(), std::not_equal_to<>()),
+      1);
+  auto reopened = LoadCustomCollisionMap(&rom, 0x65);
+  ASSERT_TRUE(reopened.ok()) << reopened.status();
+  EXPECT_EQ(*reopened, *map);
+  reopened->ClearOverride(cell);
+  save = WriteTrackCollision(&rom, 0x65, *reopened);
+  ASSERT_TRUE(save.ok()) << save;
+  const auto cleared = LoadCustomCollisionMap(&rom, 0x65);
+  ASSERT_TRUE(cleared.ok()) << cleared.status();
+  EXPECT_EQ(*cleared, *reopened);
+  EXPECT_TRUE(cleared->HasOverride(cell + 1));
+  EXPECT_EQ(ReadCollisionPointerPc(rom, 0x54), kCustomCollisionDataSoftEnd - 2);
 }
 
 TEST(TrackCollisionGeneratorTest, ExplicitFloorAndClearRoundTrip) {
