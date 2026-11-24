@@ -270,33 +270,6 @@ TEST(OverworldGraphicsContextRomTest,
   ASSERT_TRUE(alternate.ok());
   ASSERT_TRUE(alternate->writable_palette);
   EXPECT_EQ(alternate->writable_palette->colors[1]->palette_index, 0);
-  // Also verify ResolveOverworldPaletteTarget routes left-half (ow_main) and
-  // right-half (ow_aux) quadrants to their respective palette panels.
-  const gfx::TileInfo main_tile(64 + 32, 2, false, false, false);
-  auto main_pal = ResolveOverworldPaletteTarget(
-      map, gfx::Tile16(main_tile, main_tile, main_tile, main_tile), 0, &data);
-  ASSERT_TRUE(main_pal.ok()) << main_pal.status();
-  EXPECT_EQ(main_pal->group_name, "ow_main");
-  EXPECT_EQ(main_pal->palette_index, 1);
-  EXPECT_EQ(main_pal->color_index, 0);
-  EXPECT_EQ(main_pal->window_id, "palette.ow_main");
-
-  const gfx::TileInfo aux_tile(0 * 64 + 32, 2, false, false, false);
-  auto aux_pal = ResolveOverworldPaletteTarget(
-      map, gfx::Tile16(aux_tile, aux_tile, aux_tile, aux_tile), 0, &data);
-  ASSERT_TRUE(aux_pal.ok()) << aux_pal.status();
-  EXPECT_EQ(aux_pal->group_name, "ow_aux");
-  EXPECT_EQ(aux_pal->palette_index, 7);
-  EXPECT_EQ(aux_pal->color_index, 0);
-  EXPECT_EQ(aux_pal->window_id, "palette.ow_aux");
-
-  auto fallback_pal =
-      ResolveOverworldPaletteTarget(map, std::nullopt, 0, &data);
-  ASSERT_TRUE(fallback_pal.ok()) << fallback_pal.status();
-  EXPECT_EQ(fallback_pal->group_name, "ow_main");
-  EXPECT_EQ(fallback_pal->palette_index, map.render_main_palette());
-  EXPECT_EQ(fallback_pal->color_index, -1);
-  EXPECT_EQ(fallback_pal->window_id, "palette.ow_main");
 
   zelda3::GameData foreign;
   const gfx::TileInfo tile(64 + 32, 2, false, false, false);
@@ -337,6 +310,49 @@ TEST(OverworldGraphicsContextRomTest, SlotZeroRawZeroUsesAreaBackdrop) {
   EXPECT_EQ(result->palette[0].snes(), map.current_palette()[2 * 16].snes());
   EXPECT_EQ(result->palette[1].snes(),
             map.current_palette()[2 * 16 + 9].snes());
+}
+
+TEST(OverworldGraphicsContextRomTest,
+     ResolveOverworldPaletteTargetRoutesMainAuxAndFallback) {
+  const char* path = std::getenv("YAZE_TEST_ROM_OOS");
+  if (path == nullptr || !std::filesystem::exists(path)) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM copy";
+  }
+  Rom rom;
+  zelda3::GameData data;
+  ASSERT_TRUE(rom.LoadFromFile(path).ok());
+  ASSERT_TRUE(zelda3::LoadGameData(rom, data).ok());
+  zelda3::OverworldMap map(0, &rom, &data);
+  map.LoadAreaGraphics();
+  ASSERT_TRUE(map.LoadPalette().ok());
+
+  const gfx::TileInfo main_tile(64, 2, false, false, false);
+  auto main_pal = ResolveOverworldPaletteTarget(
+      map, gfx::Tile16(main_tile, main_tile, main_tile, main_tile), 0, &data);
+  ASSERT_TRUE(main_pal.ok()) << main_pal.status();
+  EXPECT_EQ(main_pal->group_name, "ow_main");
+  EXPECT_EQ(main_pal->palette_index, map.render_main_palette());
+  EXPECT_EQ(main_pal->color_index, 0);
+  EXPECT_EQ(main_pal->window_id, "palette.ow_main");
+
+  const gfx::TileInfo aux_tile(0, 2, false, false, false);
+  auto aux_pal = ResolveOverworldPaletteTarget(
+      map, gfx::Tile16(aux_tile, aux_tile, aux_tile, aux_tile), 0, &data);
+  ASSERT_TRUE(aux_pal.ok()) << aux_pal.status();
+  EXPECT_EQ(aux_pal->group_name, "ow_aux");
+  EXPECT_EQ(aux_pal->color_index, 0);
+  EXPECT_EQ(aux_pal->window_id, "palette.ow_aux");
+  ASSERT_TRUE(map.palette_addresses()[2 * 16 + 9].has_value());
+  EXPECT_EQ(aux_pal->palette_index,
+            map.palette_addresses()[2 * 16 + 9]->palette_index);
+
+  auto fallback_pal =
+      ResolveOverworldPaletteTarget(map, std::nullopt, 0, &data);
+  ASSERT_TRUE(fallback_pal.ok()) << fallback_pal.status();
+  EXPECT_EQ(fallback_pal->group_name, "ow_main");
+  EXPECT_EQ(fallback_pal->palette_index, map.render_main_palette());
+  EXPECT_EQ(fallback_pal->color_index, -1);
+  EXPECT_EQ(fallback_pal->window_id, "palette.ow_main");
 }
 
 TEST_F(OverworldGraphicsContextTest, ResolvesExpandedBank23SheetsInQuadrants) {
