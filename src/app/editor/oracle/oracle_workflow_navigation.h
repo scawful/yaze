@@ -168,7 +168,8 @@ inline ResolvedWorkflowTarget ResolveWorkflowTarget(
 inline std::optional<int> ResolveDungeonEntranceRoom(
     int dungeon_number, const core::HackManifest* manifest = nullptr,
     const std::string& label_hint = "") {
-  if (manifest == nullptr || !manifest->loaded()) {
+  if (manifest == nullptr ||
+      (!manifest->loaded() && !manifest->HasProjectRegistry())) {
     return std::nullopt;
   }
   const std::string wanted_id =
@@ -456,7 +457,8 @@ inline WorkflowJumpResult DispatchWorkflowTargetJump(
           return out;
         }
       }
-      if (manifest != nullptr && manifest->loaded()) {
+      if (manifest != nullptr &&
+          (manifest->loaded() || manifest->HasProjectRegistry())) {
         if (const auto story_id = ResolveStoryEventForDungeon(
                 resolved.numeric_id, resolved.normalized_id,
                 &manifest->project_registry().story_events)) {
