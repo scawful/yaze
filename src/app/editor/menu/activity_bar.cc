@@ -306,7 +306,8 @@ void ActivityBar::DrawActivityBarStrip(
        .border = gui::ConvertColorToImVec4(theme.text_disabled),
        .padding = {0.0f, 6.0f},
        .spacing = {0.0f, 4.0f},
-       .border_size = 0.0f},
+       .border_size = 0.0f,
+       .rounding = 0.0f},
       kExtraFlags);
 
   if (bar) {

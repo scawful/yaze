@@ -355,7 +355,8 @@ void StatusBar::Draw() {
                        .border = bar_border,
                        .padding = panel_padding,
                        .spacing = panel_spacing,
-                       .border_size = 1.0f},
+                       .border_size = 1.0f,
+                       .rounding = 0.0f},
                       extra_flags);
 
   if (bar) {
