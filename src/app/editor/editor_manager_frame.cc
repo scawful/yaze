@@ -749,7 +749,7 @@ void EditorManager::PollProjectRegistryChange(bool ignore_interval) {
   if (session_coordinator_) {
     if (auto* session = session_coordinator_->GetActiveRomSession()) {
       if (session->project_context.has_value() &&
-          IsCurrentProjectContextOwnedBySession(session->id)) {
+          IsCurrentProjectContextOwnedBySession(session->session_id())) {
         session->project_context->hack_manifest =
             current_project_.hack_manifest;
         session->project_context->resource_labels =
