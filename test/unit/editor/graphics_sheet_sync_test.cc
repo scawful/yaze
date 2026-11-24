@@ -3,7 +3,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -13,6 +15,8 @@
 #include "app/editor/graphics/graphics_undo_actions.h"
 #include "app/editor/graphics/palette_pixel_command.h"
 #include "app/editor/graphics/pixel_editor_panel.h"
+#include "app/editor/graphics/sheet_image_import.h"
+#include "app/editor/graphics/ui/scratch/graphics_scratch_view.h"
 #include "app/editor/registry/undo_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "zelda3/game_data.h"
@@ -32,6 +36,20 @@ class PixelEditorPanelTestPeer {
   }
 };
 
+class DonorStampTestPeer {
+ public:
+  static absl::Status Capture(PixelEditorPanel& panel, int left, int top,
+                              int right, int bottom) {
+    panel.donor_.x0 = left;
+    panel.donor_.y0 = top;
+    panel.donor_.x1 = right;
+    panel.donor_.y1 = bottom;
+    return panel.CaptureDonorStamp();
+  }
+  static void Paint(PixelEditorPanel& panel, int x, int y) {
+    panel.PaintDonorStamp(x, y);
+  }
+};
 namespace {
 
 constexpr uint16_t kSheet = 0x21;
@@ -166,6 +184,117 @@ TEST_F(SheetSyncTest, UndoKeepsOnlyChangedPixelsAndReplaysThroughTheStore) {
   EXPECT_EQ(StoreSheet(), edited);
   EXPECT_EQ(bitmap_->vector(), edited);
   EXPECT_TRUE(state_.modified_sheets.contains(kSheet));
+}
+
+TEST_F(SheetSyncTest, ImportedDonorRectanglePaintsTwoStampsInOneUndo) {
+  UndoManager undo;
+  PixelEditorPanel panel(&state_, nullptr, &undo);
+  state_.current_sheet_id = kSheet;
+  ImportedSheetImage donor;
+  donor.width = 144;
+  donor.height = 64;
+  donor.max_index = 7;
+  donor.indices.assign(donor.width * donor.height, 0);
+  std::fill_n(donor.indices.begin() + 39 * donor.width + 127, 8, 7);
+  panel.UseImportedDonor(donor);
+  ASSERT_TRUE(DonorStampTestPeer::Capture(panel, 134, 46, 127, 39).ok());
+  const auto before = StoreSheet();
+  auto expected = before;
+  for (int x : {0, 16})
+    std::fill_n(expected.begin() + 8 * 128 + x, 8, 7);
+  PixelEditorPanelTestPeer::BeginStroke(panel);
+  DonorStampTestPeer::Paint(panel, 3, 12);
+  DonorStampTestPeer::Paint(panel, 17, 13);
+  EXPECT_EQ(bitmap_->vector(), expected);
+  PixelEditorPanelTestPeer::EndStroke(panel);
+  EXPECT_EQ(StoreSheet(), expected);
+  ASSERT_EQ(undo.UndoStackSize(), 1u);
+  ASSERT_TRUE(undo.Undo().ok());
+  EXPECT_EQ(StoreSheet(), before);
+  ASSERT_TRUE(undo.Redo().ok());
+  EXPECT_EQ(StoreSheet(), expected);
+}
+
+TEST_F(SheetSyncTest, ConvertedDonorStampSavesAndReopensNativePlanarSources) {
+  const auto dir =
+      std::filesystem::temp_directory_path() /
+      ("yaze-raw-donor-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  ASSERT_TRUE(std::filesystem::create_directory(dir));
+  auto cleanup = absl::MakeCleanup([&] {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  });
+  util::PngImage source;
+  source.width = 8;
+  source.height = 48;
+  source.rgba.resize(8 * 48 * 4, 0);
+  source.rgba[4 * (8 * 48 - 1)] = 255;
+  source.rgba[4 * (8 * 48 - 1) + 3] = 255;
+  for (int bpp : {2, 3, 4}) {
+    SCOPED_TRACE(bpp);
+    auto image =
+        PrepareImportedSheetImage(source, SheetImageColorMode::kAutomatic, bpp);
+    ASSERT_TRUE(image.ok()) << image.status();
+    const uint8_t ink = (1 << bpp) - 1;
+    ASSERT_TRUE(RemapImportedSheetColor(*image, source, 7, 47, ink).ok());
+    std::vector<uint8_t> expected(8 * bpp, 0);
+    const auto file = (dir / ("asset." + std::to_string(bpp) + "bpp")).string();
+    const auto library = (dir / "library.json").string();
+    ASSERT_TRUE(util::WriteBinaryFile(file, expected).ok());
+
+    UndoManager history;
+    GraphicsScratchView view(&state_, &history, library);
+    ASSERT_TRUE(view.OpenProjectSourcePage(file, bpp, 0).ok());
+    state_.OpenScratchAssetInPixelEditor(view.selected_id());
+    PixelEditorPanel panel(&state_, nullptr, &history);
+    panel.SetScratchView(&view);
+    panel.UseImportedDonor(*image);
+    ASSERT_TRUE(DonorStampTestPeer::Capture(panel, 0, 40, 7, 47).ok());
+    PixelEditorPanelTestPeer::BeginStroke(panel);
+    DonorStampTestPeer::Paint(panel, 0, 0);
+    PixelEditorPanelTestPeer::EndStroke(panel);
+    ASSERT_TRUE(view.SaveProjectPages().ok());
+    expected[14] = expected[15] = 1;
+    if (bpp == 3)
+      expected[23] = 1;
+    if (bpp == 4)
+      expected[30] = expected[31] = 1;
+    auto bytes = util::ReadBinaryFile(file);
+    ASSERT_TRUE(bytes.ok());
+    EXPECT_EQ(*bytes, expected);
+    GraphicsScratchView fresh(&state_, &history, library);
+    ASSERT_TRUE(fresh.OpenProjectSourcePage(file, bpp, 0).ok());
+    EXPECT_EQ(fresh.AssetById(fresh.selected_id())->pixels[7 * 128 + 7], ink);
+  }
+}
+
+TEST_F(SheetSyncTest, StampPreflightsEveryIndexAndEveryCornerBeforePainting) {
+  UndoManager undo;
+  PixelEditorPanel panel(&state_, nullptr, &undo);
+  state_.current_sheet_id = kSheet;
+  ImportedSheetImage donor;
+  donor.width = 16;
+  donor.height = 8;
+  donor.max_index = 15;
+  donor.indices.assign(16 * 8, 6);
+  donor.indices.back() = 15;
+  panel.UseImportedDonor(donor);
+  ASSERT_TRUE(DonorStampTestPeer::Capture(panel, 0, 0, 15, 7).ok());
+  const auto before = StoreSheet();
+  PixelEditorPanelTestPeer::BeginStroke(panel);
+  DonorStampTestPeer::Paint(panel, 8, 8);
+  DonorStampTestPeer::Paint(panel, 120, 16);
+  PixelEditorPanelTestPeer::EndStroke(panel);
+  EXPECT_EQ(before, StoreSheet());
+  EXPECT_EQ(undo.UndoStackSize(), 0u);
+  EXPECT_FALSE(DonorStampTestPeer::Capture(panel, 0, 0, 16, 7).ok());
+  ASSERT_TRUE(DonorStampTestPeer::Capture(panel, 0, 0, 7, 7).ok());
+  PixelEditorPanelTestPeer::BeginStroke(panel);
+  DonorStampTestPeer::Paint(panel, 120, 24);
+  PixelEditorPanelTestPeer::EndStroke(panel);
+  EXPECT_EQ(StoreSheet().back(), 6);
 }
 
 TEST_F(SheetSyncTest, PencilStrokeIsOneRevisionAndOneUndoStep) {

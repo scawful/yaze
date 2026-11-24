@@ -28,6 +28,7 @@ namespace yaze {
 namespace editor {
 
 class GraphicsScratchView;
+struct ImportedSheetImage;
 
 /**
  * @brief Main pixel editing panel for graphics sheets
@@ -61,7 +62,8 @@ class PixelEditorPanel : public WindowContent {
    */
   void Initialize();
 
-  void SetRom(Rom* rom) { rom_ = rom; }
+  void SetRom(Rom* rom);
+  void UseImportedDonor(const ImportedSheetImage& image);
   // The Graphics owner supplies its existing Usage Preview; no second renderer.
   void SetSourcePreviewCallback(std::function<void()> draw) {
     draw_source_preview_ = std::move(draw);
@@ -141,6 +143,10 @@ class PixelEditorPanel : public WindowContent {
   void CopyToSystemClipboard();
   void CutToSystemClipboard();
   void PasteFromSystemClipboard();
+  void SetReviewPastedImage(
+      std::function<void(const std::vector<uint8_t>&, int)> callback) {
+    review_pasted_image_ = std::move(callback);
+  }
 
   bool HasActiveStroke() const;
   // Explicit navigation commits the current gesture before its target changes.
@@ -175,6 +181,25 @@ class PixelEditorPanel : public WindowContent {
   PaletteReorderControl::Apply apply_palette_reorder_;
   void DrawSourceContext();
   void DrawActiveContextBar();
+  void DrawDonorControls();
+  void DrawDonorPicker();
+  void AcceptDonorStamp();
+  void PaintDonorStamp(int x, int y);
+  absl::Status CaptureDonorStamp();
+  absl::Status CheckStampPlacement(const PixelSelection& stamp, int x, int y,
+                                   bool skip_zero) const;
+  struct DonorSheet {
+    int sheet = -1;
+    std::optional<uint64_t> scratch;
+    int x0 = 0, y0 = 0, x1 = 7, y1 = 7;
+    bool tile_grid = true;
+    bool skip_zero = true;
+    bool open = false;
+    bool use_image = false;
+    std::shared_ptr<const ImportedSheetImage> image;
+    PixelSelection stamp;
+    std::string feedback;
+  } donor_;
   void DrawInspectorPopupContent();
   void DrawLeftToolbox();
   void DrawIndexSwapBody();
@@ -420,6 +445,7 @@ class PixelEditorPanel : public WindowContent {
                            bool canvas_hovered);
 
   friend class PixelEditorPanelTestPeer;
+  friend class DonorStampTestPeer;
   friend class AuthoringSaveWorkflowTestPeer;
 
   GraphicsEditorState* state_;
@@ -466,6 +492,7 @@ class PixelEditorPanel : public WindowContent {
   void CancelFloatingPaste();
   void ClampFloatingPaste();
   SheetColors CurrentSheetColors() const;
+  std::function<void(const std::vector<uint8_t>&, int)> review_pasted_image_;
   std::string clipboard_status_;
   bool clipboard_status_is_error_ = false;
   bool paste_skip_color0_ = false;

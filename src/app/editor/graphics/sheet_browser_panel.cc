@@ -29,6 +29,7 @@
 #include "core/graphics_sheet_labels.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "rom/rom.h"
 #include "util/file_util.h"
@@ -2232,8 +2233,13 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap) {
     gui::EndCanvas(thumbnail_canvas_, rt, frame_opts);
   }
 
-  // Click handling
-  if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+  // Defer navigation until release. A drag needs its original destination sheet.
+  const auto& io = ImGui::GetIO();
+  const ImRect thumbnail(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+      thumbnail.Contains(io.MouseClickedPos[0]) &&
+      io.MouseDragMaxDistanceSqr[0] <
+          io.MouseDragThreshold * io.MouseDragThreshold) {
     if (ImGui::GetIO().KeyCtrl) {
       // Ctrl+click for multi-select
       if (is_multi_selected) {
@@ -2256,7 +2262,7 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap) {
     state_->open_sheets.insert(static_cast<uint16_t>(sheet_id));
   }
 
-  gui::BeginGfxSheetDragSource(static_cast<uint16_t>(sheet_id));
+  gui::BeginGfxSheetDragSource(static_cast<uint16_t>(sheet_id), game_data_);
 
   ImGui::EndChild();
 

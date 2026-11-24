@@ -2587,7 +2587,7 @@ void DungeonEditorV2::VisitGraphicsUsageRooms(
 }
 
 void DungeonEditorV2::OpenGraphicsEditorForObject(
-    int room_id, const zelda3::RoomObject& object) {
+    int room_id, const zelda3::RoomObject& object, bool stay_in_room) {
   if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
     LOG_WARN("DungeonEditorV2", "Edit Graphics ignored (invalid room id %d)",
              room_id);
@@ -2726,6 +2726,10 @@ void DungeonEditorV2::OpenGraphicsEditorForObject(
         }
         return;
       }
+      auto* workspace = dependencies_.window_manager;
+      const auto session = dependencies_.session_id;
+      const bool was_open = workspace && workspace->IsWindowOpen(
+                                             session, "graphics.pixel_editor");
       const auto status = graphics->OpenInContext(std::move(*context));
       if (!status.ok()) {
         LOG_WARN("DungeonEditorV2", "Edit Graphics: %s",
@@ -2736,7 +2740,14 @@ void DungeonEditorV2::OpenGraphicsEditorForObject(
         }
         return;
       }
-      editor_manager->SwitchToEditor(EditorType::kGraphics, true);
+      if (stay_in_room && workspace) {
+        workspace->SetWindowPinned(session, "graphics.pixel_editor", true);
+        if (!was_open)
+          workspace->OpenWindowFloating(session, "graphics.pixel_editor");
+        workspace->OpenWindow(session, "graphics.pixel_editor");
+      } else {
+        editor_manager->SwitchToEditor(EditorType::kGraphics, true);
+      }
     }
   }
 }
@@ -3039,7 +3050,7 @@ void DungeonEditorV2::WireViewerPanelCallbacks(DungeonCanvasViewer* viewer) {
   });
   viewer->SetEditGraphicsCallback(
       [this](int target_room_id, const zelda3::RoomObject& object) {
-        OpenGraphicsEditorForObject(target_room_id, object);
+        OpenGraphicsEditorForObject(target_room_id, object, true);
       });
   viewer->SetEditObjectTilesCallback(
       [this](int target_room_id, const zelda3::RoomObject& object) {

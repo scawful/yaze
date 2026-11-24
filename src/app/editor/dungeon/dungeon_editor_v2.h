@@ -484,7 +484,8 @@ class DungeonEditorV2 : public Editor {
   // Object placement callback
   void HandleObjectPlaced(const zelda3::RoomObject& obj);
   void OpenGraphicsEditorForObject(int room_id,
-                                   const zelda3::RoomObject& object);
+                                   const zelda3::RoomObject& object,
+                                   bool stay_in_room = false);
   // Supplies the detached art-candidate preview and its source revision.
   void ConfigureStagedGraphicsPreview(
       GraphicsEditContext& context, int room_id,

@@ -469,7 +469,7 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
   }
 
   if (can_edit_selected_graphics) {
-    items.emplace_back("Edit Graphics...", ICON_MD_IMAGE,
+    items.emplace_back("Edit Sheet Live...", ICON_MD_IMAGE,
                        std::move(edit_selected_graphics));
   }
   if (can_edit_selected_tiles) {

@@ -193,6 +193,7 @@ absl::Status PixelEditorPanel::Update() {
   HandleCanvasShortcuts();
 
   DrawActiveContextBar();
+  DrawDonorControls();
   if (!IsEditingScratch() && state_->source_context &&
       state_->source_context->owner == state_->game_data) {
     DrawSourceContext();
@@ -1927,6 +1928,7 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
   }
 
   ActiveCanvas().DrawOverlay();
+  AcceptDonorStamp();
 
   // While the Annotate tool is on it has the pointer and no pixel tool runs.
   // Otherwise the pixel tools read the canvas item first and the marks draw on
@@ -1957,14 +1959,16 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
     fit_to_pane_ = false;
   }
 
-  if (!IsEditingScratch()) {
+  if (!IsEditingScratch() && !is_drawing_ &&
+      state_->current_tool != PixelTool::kStamp &&
+      !state_->selection.is_floating) {
     if (state_->selection.is_active) {
       const int tile =
           (state_->selection.y / 8) * 16 + (state_->selection.x / 8);
       gui::BeginGfxTileDragSource(state_->current_sheet_id,
                                   static_cast<uint16_t>(tile));
     } else if (cursor_in_canvas_) {
-      gui::BeginGfxSheetDragSource(state_->current_sheet_id);
+      gui::BeginGfxSheetDragSource(state_->current_sheet_id, state_->game_data);
     }
   }
 
@@ -2829,7 +2833,8 @@ void PixelEditorPanel::HandleCanvasInput() {
   cursor_x_ = std::clamp(cursor_x_, 0, canvas_w - 1);
   cursor_y_ = std::clamp(cursor_y_, 0, canvas_h - 1);
 
-  if (HandlePanInput() || HandleFloatingPasteInput()) {
+  if (ImGui::GetDragDropPayload() || HandlePanInput() ||
+      HandleFloatingPasteInput()) {
     return;
   }
 
@@ -2852,6 +2857,9 @@ void PixelEditorPanel::HandleCanvasInput() {
 
     // Handle tools that need start position
     switch (state_->current_tool) {
+      case PixelTool::kStamp:
+        PaintDonorStamp(cursor_x_, cursor_y_);
+        break;
       case PixelTool::kPencil:
         ApplyPencil(cursor_x_, cursor_y_);
         break;
@@ -2884,6 +2892,9 @@ void PixelEditorPanel::HandleCanvasInput() {
         ImVec2(static_cast<float>(cursor_x_), static_cast<float>(cursor_y_));
 
     switch (state_->current_tool) {
+      case PixelTool::kStamp:
+        PaintDonorStamp(cursor_x_, cursor_y_);
+        break;
       case PixelTool::kPencil:
         ApplyPencil(cursor_x_, cursor_y_);
         break;
@@ -3537,7 +3548,7 @@ void PixelEditorPanel::DrawPaletteRowPicker() {
 }
 
 SheetColors PixelEditorPanel::CurrentSheetColors() const {
-  SheetColors colors{};
+  SheetColors colors(ActiveMaxColors());
   const auto& palette = DisplayPalette();
   for (size_t i = 0; i < colors.size(); ++i) {
     if (i < palette.size()) {
@@ -3545,7 +3556,7 @@ SheetColors PixelEditorPanel::CurrentSheetColors() const {
       colors[i] = {static_cast<uint8_t>(rgb.x), static_cast<uint8_t>(rgb.y),
                    static_cast<uint8_t>(rgb.z)};
     } else {
-      const auto gray = static_cast<uint8_t>(i * 255 / 7);
+      const auto gray = static_cast<uint8_t>(i * 255 / (colors.size() - 1));
       colors[i] = {gray, gray, gray};
     }
   }
@@ -3700,6 +3711,11 @@ void PixelEditorPanel::CutToSystemClipboard() {
 }
 
 void PixelEditorPanel::PasteFromSystemClipboard() {
+  if (state_->selection.is_floating) {
+    clipboard_status_ = "Place or cancel the floating selection first.";
+    clipboard_status_is_error_ = true;
+    return;
+  }
   if (!IsEditingScratch()) {
     const auto& sheet =
         gfx::Arena::Get().gfx_sheets()[state_->current_sheet_id];
@@ -3714,6 +3730,12 @@ void PixelEditorPanel::PasteFromSystemClipboard() {
                    ? MapClipboardPng(*png, CurrentSheetColors(),
                                      ActiveCanvasWidth(), ActiveCanvasHeight())
                    : absl::StatusOr<ClipboardPaste>(png.status());
+  if (png.ok() && review_pasted_image_ &&
+      (!paste.ok() || paste->remapped > 0 || paste->above_depth > 0)) {
+    const auto* target = ActiveScratchAsset();
+    review_pasted_image_(*png, target ? target->bpp : 3);
+    return;
+  }
   if (!paste.ok()) {
     clipboard_status_ = std::string(paste.status().message());
     clipboard_status_is_error_ = true;
@@ -3731,10 +3753,8 @@ void PixelEditorPanel::PasteFromSystemClipboard() {
   selection.is_active = true;
   selection.is_floating = true;
   ClampFloatingPaste();
-  clipboard_status_ =
-      "Paste " + DescribeClipboardPaste(*paste) +
-      (paste->above_depth > 0 ? " (colors above 7 were mapped by color)" : "") +
-      ". Drag or use arrows, Enter to commit, Esc to cancel.";
+  clipboard_status_ = "Paste " + DescribeClipboardPaste(*paste) +
+                      ". Drag or use arrows, Enter to commit, Esc to cancel.";
   clipboard_status_is_error_ = false;
 }
 
@@ -3749,6 +3769,13 @@ void PixelEditorPanel::ClampFloatingPaste() {
 void PixelEditorPanel::CommitFloatingPaste() {
   auto& selection = state_->selection;
   if (!selection.is_floating) {
+    return;
+  }
+  const auto fits = CheckStampPlacement(selection, selection.x, selection.y,
+                                        paste_skip_color0_);
+  if (!fits.ok()) {
+    clipboard_status_ = std::string(fits.message());
+    clipboard_status_is_error_ = true;
     return;
   }
   BeginStroke();

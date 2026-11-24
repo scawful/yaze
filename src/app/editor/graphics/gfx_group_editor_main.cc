@@ -7,6 +7,7 @@
 #include "app/gfx/types/sheet_role_palette_table.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/core/drag_drop.h"
 #include "app/gui/core/style_guard.h"
 #include "imgui/imgui.h"
 #include "util/macro.h"
@@ -264,6 +265,7 @@ void GfxGroupEditor::DrawAssignmentControls(GroupKind kind) {
   picker_kind_ = kind;
   const auto* entries = roomset ? game_data_->room_blockset_ids[group].data()
                                 : game_data_->main_blockset_ids[group].data();
+  ImGui::TextWrapped("Drop a sheet on a slot or choose a replacement below.");
   for (int slot = 0; slot < (roomset ? 4 : 8); ++slot) {
     const int display_slot = roomset ? slot + 3 : slot;
     const auto label = roomset && entries[slot] == 0
@@ -274,6 +276,18 @@ void GfxGroupEditor::DrawAssignmentControls(GroupKind kind) {
       if (selected != slot)
         ResetSheetPicker();
       selected = slot;
+    }
+    gui::GfxSheetDragPayload drop{};
+    if (gui::AcceptGfxSheetDrop(&drop) && game_data_ &&
+        drop.owner == game_data_ && undo_ && game_data_->gfx_groups_loaded &&
+        game_data_->sheet_store.HasSheet(drop.sheet_id) &&
+        zelda3::GetGfxSheetStorageKind(drop.sheet_id) !=
+            zelda3::GfxSheetStorageKind::kCompressed2bpp) {
+      selected = slot;
+      show_sheet_picker_ = true;
+      picker_group_ = group;
+      picker_expected_sheet_ = entries[selected];
+      pending_sheet_ = drop.sheet_id;
     }
     gui::AutoRegisterLastItem(
         "selectable",

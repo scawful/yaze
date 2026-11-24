@@ -37,6 +37,7 @@ enum class PixelTool {
   kRectangle,   // Rectangle outline/fill
   kEyedropper,  // Color picker from canvas
   kHand,        // Pan the canvas
+  kStamp,       // Paint a rectangle captured from a donor sheet
 };
 
 /**

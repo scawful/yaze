@@ -115,7 +115,10 @@ void ImageImportView::Load(absl::StatusOr<std::vector<uint8_t>> png_bytes,
                      ? DecodeSheetImagePng(*png_bytes)
                      : absl::StatusOr<util::PngImage>(png_bytes.status());
   if (!decoded.ok()) {
-    SetStatus(std::string(decoded.status().message()), true);
+    const auto previous = image_ ? " Previous artwork: " + source_ : "";
+    SetStatus(absl::StrFormat("Could not load %s. %s%s", source,
+                              decoded.status().message(), previous),
+              true);
     return;
   }
   original_ = std::move(*decoded);
@@ -213,6 +216,15 @@ void ImageImportView::DrawImage() {
   const auto& source = *original_;
   const int art_height = source.height - (image.strip_removed ? 8 : 0);
   ImGui::TextUnformatted(DescribeImportedSheetImage(image).c_str());
+  if (image.max_index >= (1 << bpp_)) {
+    ImGui::Text("Source index %d exceeds %dbpp.", image.max_index, bpp_);
+    ImGui::SameLine();
+    if (ImGui::SmallButton(absl::StrFormat("Reduce to %dbpp", bpp_).c_str())) {
+      mode_ = SheetImageColorMode::kReduce;
+      Prepare();
+      return;
+    }
+  }
   ImGui::TextWrapped(
       "Click a source pixel to reassign its index, or a result "
       "swatch to edit its color.");

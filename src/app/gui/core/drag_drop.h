@@ -61,6 +61,7 @@ struct PanelDragPayload {
 // Graphics sheet capture for Scratch / Catalog transfer.
 struct GfxSheetDragPayload {
   uint16_t sheet_id = 0;
+  const void* owner = nullptr;
 };
 
 // One 8x8 tile within a graphics sheet (tile_index = y/8*16 + x/8).
@@ -137,9 +138,9 @@ inline bool BeginPanelDragSource(const char* panel_id,
   return false;
 }
 
-inline bool BeginGfxSheetDragSource(uint16_t sheet_id) {
+inline bool BeginGfxSheetDragSource(uint16_t sheet_id, const void* owner) {
   if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
-    GfxSheetDragPayload payload{sheet_id};
+    GfxSheetDragPayload payload{sheet_id, owner};
     ImGui::SetDragDropPayload(kDragPayloadGfxSheet, &payload, sizeof(payload));
     ImGui::Text(tr("Sheet 0x%02X"), sheet_id);
     ImGui::EndDragDropSource();
@@ -232,7 +233,8 @@ inline bool AcceptPanelDropWithinTarget(PanelDragPayload* out) {
 inline bool AcceptGfxSheetDrop(GfxSheetDragPayload* out) {
   if (ImGui::BeginDragDropTarget()) {
     if (const ImGuiPayload* payload =
-            ImGui::AcceptDragDropPayload(kDragPayloadGfxSheet)) {
+            ImGui::AcceptDragDropPayload(kDragPayloadGfxSheet);
+        payload && payload->DataSize == sizeof(GfxSheetDragPayload)) {
       *out = *static_cast<const GfxSheetDragPayload*>(payload->Data);
       ImGui::EndDragDropTarget();
       return true;

@@ -18,6 +18,7 @@
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/style_guard.h"
@@ -363,6 +364,14 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
 
   if (ImGui::BeginTabBar("##OverworldAreaGraphicsTabs")) {
     if (ImGui::BeginTabItem(tr("Sheets"))) {
+      if (custom_tile_gfx && !native_descriptor)
+        ImGui::TextWrapped(
+            "Drop a sheet on a slot to change this area's graphics. Undo "
+            "restores the assignment.");
+      else if (group_editable)
+        ImGui::TextWrapped(
+            "Drop a sheet on slots 3-6 to change the shared group. Undo "
+            "restores the assignment.");
       // Config bar
       if (supports_v3 && !native_descriptor) {
         bool custom_gfx_enabled = custom_tile_gfx;
@@ -435,6 +444,21 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                 origin, ImVec2(origin.x + preview_w, origin.y + preview_h),
                 ImGui::GetColorU32(ImGuiCol_Border));
           }
+          const bool custom_slot = custom_tile_gfx && !native_descriptor;
+          const bool group_slot = group_editable && slot >= 3 && slot <= 6;
+          gui::GfxSheetDragPayload drop{};
+          if ((custom_slot || group_slot) && gui::AcceptGfxSheetDrop(&drop) &&
+              drop.owner == editor->game_data_ && editor->game_data_ &&
+              editor->game_data_->sheet_store.HasSheet(drop.sheet_id) &&
+              zelda3::GetGfxSheetStorageKind(drop.sheet_id) !=
+                  zelda3::GfxSheetStorageKind::kCompressed2bpp) {
+            if (custom_slot)
+              apply_prop(OverworldPropertyField::kCustomTileset, slot,
+                         drop.sheet_id);
+            else
+              editor->status_.Update(editor->EditVanillaAreaGfxGroupSlot(
+                  area_gfx, slot - 3, drop.sheet_id));
+          }
           if (ImGui::IsItemHovered()) {
             if (gui::TileSelectorWidget::ShouldShowHoverTooltip(
                     show_hover_details, ImGui::GetIO().KeyAlt)) {
@@ -457,8 +481,6 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
             }
           }
 
-          const bool custom_slot = custom_tile_gfx && !native_descriptor;
-          const bool group_slot = group_editable && slot >= 3 && slot <= 6;
           if (custom_slot) {
             uint8_t raw_val = map->custom_tileset(slot);
             const float input_w = std::max(

@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <array>
 #include <cstdint>
 #include <string>
@@ -14,7 +16,7 @@ namespace yaze::editor {
 namespace {
 
 SheetColors TestColors() {
-  SheetColors colors{};
+  SheetColors colors(8);
   for (int i = 0; i < 8; ++i) {
     colors[i] = {static_cast<uint8_t>(i * 30), static_cast<uint8_t>(i * 20),
                  static_cast<uint8_t>(255 - i * 30)};
@@ -38,6 +40,31 @@ TEST(PixelClipboardTest, CopyThenPasteKeepsIndices) {
   EXPECT_EQ(paste->kept, 128);
   EXPECT_EQ(paste->remapped, 0);
   EXPECT_EQ(DescribeClipboardPaste(*paste), "16x8: 128 kept");
+}
+
+TEST(PixelClipboardTest, TwoAndFourBitSheetsKeepAllTheirNativeIndices) {
+  for (const int count : {4, 16}) {
+    SheetColors colors(count);
+    std::vector<uint8_t> indices;
+    for (int i = 0; i < count; ++i) {
+      colors[i] = {static_cast<uint8_t>(i * 15), 0, 128};
+      indices.push_back(i);
+    }
+    auto image = EncodeClipboardPng(indices, count, 1, colors);
+    ASSERT_TRUE(image.ok()) << image.status();
+    auto result = MapClipboardPng(*image, colors);
+    ASSERT_TRUE(result.ok()) << result.status();
+    EXPECT_EQ(result->indices, indices);
+    EXPECT_EQ(result->above_depth, 0);
+    if (count == 16) {
+      result = MapClipboardPng(*image,
+                               SheetColors(colors.begin(), colors.begin() + 4));
+      ASSERT_TRUE(result.ok()) << result.status();
+      EXPECT_EQ(result->above_depth, 12);
+      EXPECT_EQ(
+          *std::max_element(result->indices.begin(), result->indices.end()), 3);
+    }
+  }
 }
 
 TEST(PixelClipboardTest, ForeignColorsMapExactThenNearest) {

@@ -250,6 +250,28 @@ void GraphicsEditor::Initialize() {
   palette_controls_panel_ = std::make_unique<PaletteControlsPanel>(&state_);
   image_import_view_ =
       std::make_unique<ImageImportView>(&state_, &undo_manager_);
+  pixel_editor_panel_->SetReviewPastedImage(
+      [this](const std::vector<uint8_t>& png, int bpp) {
+        image_import_view_->LoadPastedPng(png, bpp);
+        if (auto* workspace = dependencies_.window_manager) {
+          workspace->SetWindowPinned(dependencies_.session_id,
+                                     "graphics.image_import", true);
+          if (!workspace->IsWindowOpen(dependencies_.session_id,
+                                       "graphics.image_import"))
+            workspace->OpenWindowFloating(dependencies_.session_id,
+                                          "graphics.image_import");
+          workspace->OpenWindow(dependencies_.session_id,
+                                "graphics.image_import");
+        }
+      });
+  image_import_view_->SetUseAsDonorCallback(
+      [this](const ImportedSheetImage& image) {
+        pixel_editor_panel_->UseImportedDonor(image);
+        if (auto* workspace = dependencies_.window_manager) {
+          workspace->OpenWindow(dependencies_.session_id,
+                                "graphics.pixel_editor");
+        }
+      });
   link_sprite_panel_ = std::make_unique<LinkSpritePanel>(&state_, rom_);
   link_sprite_panel_->SetProjectGetter(
       [this]() -> const project::YazeProject* { return project(); });

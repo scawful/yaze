@@ -1577,7 +1577,8 @@ void GraphicsScratchView::RetireUnusedAssetBitmaps() {
 
 void GraphicsScratchView::AcceptSheetDrops() {
   gui::GfxSheetDragPayload sheet_drop{};
-  if (gui::AcceptGfxSheetDrop(&sheet_drop)) {
+  if (gui::AcceptGfxSheetDrop(&sheet_drop) &&
+      sheet_drop.owner == state_->game_data) {
     state_->SelectSheet(sheet_drop.sheet_id);
     SetStatus(CaptureSheet());
   }
