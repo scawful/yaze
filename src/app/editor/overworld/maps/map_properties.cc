@@ -599,7 +599,41 @@ void MapPropertiesSystem::SetupCanvasContextMenu(
           [this, has_tile]() {
             return bool(edit_graphics_callback_) && has_tile;
           }),
-      ICON_MD_IMAGE, !bool(save_selection_preset_callback_));
+      ICON_MD_IMAGE);
+  {
+    auto live_item = gui::CanvasMenuItem::Conditional(
+        "Edit Sheet Live...",
+        [this, target]() {
+          if (edit_graphics_live_callback_ && target.valid() &&
+              target.tile16_id >= 0) {
+            edit_graphics_live_callback_(target);
+          }
+        },
+        [this, has_tile]() {
+          return bool(edit_graphics_live_callback_) && has_tile;
+        });
+    live_item.tooltip =
+        "Edit this tile's graphics sheet beside the Overworld canvas with live "
+        "preview.";
+    add(std::move(live_item), ICON_MD_BRUSH);
+  }
+  {
+    auto palette_item = gui::CanvasMenuItem::Conditional(
+        "Edit Area Palette...",
+        [this, target]() {
+          if (edit_area_palette_callback_ && target.valid()) {
+            edit_area_palette_callback_(target);
+          }
+        },
+        [this, valid_map]() {
+          return bool(edit_area_palette_callback_) && valid_map;
+        });
+    palette_item.tooltip =
+        "Edit this area's palette beside the Overworld canvas with live "
+        "preview.";
+    add(std::move(palette_item), ICON_MD_PALETTE,
+        !bool(save_selection_preset_callback_));
+  }
   if (save_selection_preset_callback_) {
     add(gui::CanvasMenuItem::Conditional(
             "Save Selection as Preset...",

@@ -203,4 +203,45 @@ absl::StatusOr<GraphicsEditContext> MakeOverworldTile8GraphicsEditContext(
   return context;
 }
 
+absl::StatusOr<OverworldPaletteTarget> ResolveOverworldPaletteTarget(
+    const zelda3::OverworldMap& map, std::optional<gfx::Tile16> tile16,
+    int quadrant, const zelda3::GameData* owner) {
+  if (owner == nullptr || (map.game_data() && map.game_data() != owner)) {
+    return absl::FailedPreconditionError(
+        "Overworld palette session is missing or mismatched");
+  }
+  if (tile16.has_value() && quadrant >= 0 && quadrant < 4) {
+    const auto& tile = zelda3::Tile16QuadrantInfo(*tile16, quadrant);
+    if (tile.id_ < 8 * 64 && tile.palette_ < 8) {
+      const int slot = tile.id_ / 64;
+      const bool right = slot == 0 || slot == 3 || slot == 4 || slot == 5;
+      const size_t base =
+          static_cast<size_t>(tile.palette_) * 16 + (right ? 8 : 0);
+      const auto& addresses = map.palette_addresses();
+      for (int offset = 1; offset < 8; ++offset) {
+        const size_t idx = base + static_cast<size_t>(offset);
+        if (idx >= addresses.size() || !addresses[idx].has_value()) {
+          continue;
+        }
+        const std::string group =
+            zelda3::PaletteAddressGroupName(addresses[idx]->group);
+        if (group == "ow_main" || group == "ow_aux" || group == "ow_animated") {
+          return OverworldPaletteTarget{
+              .group_name = group,
+              .palette_index = addresses[idx]->palette_index,
+              .color_index = addresses[idx]->color_index,
+              .window_id = "palette." + group,
+          };
+        }
+      }
+    }
+  }
+  return OverworldPaletteTarget{
+      .group_name = "ow_main",
+      .palette_index = map.render_main_palette(),
+      .color_index = -1,
+      .window_id = "palette.ow_main",
+  };
+}
+
 }  // namespace yaze::editor

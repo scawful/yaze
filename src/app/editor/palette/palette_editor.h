@@ -121,6 +121,13 @@ class PaletteEditor : public Editor {
    */
   void JumpToPalette(const std::string& group_name, int palette_index);
 
+  /**
+   * @brief Open and pin a specific palette group panel floating beside the
+   * active editor without switching editor tabs.
+   */
+  absl::Status OpenGroupPanelFloating(const std::string& group_name,
+                                      int palette_index, int color_index = -1);
+
   absl::Status ReloadPaletteCatalog();
   const core::PaletteCatalog* palette_catalog() const {
     return palette_catalog_ ? &*palette_catalog_ : nullptr;

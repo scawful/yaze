@@ -270,6 +270,34 @@ TEST(OverworldGraphicsContextRomTest,
   ASSERT_TRUE(alternate.ok());
   ASSERT_TRUE(alternate->writable_palette);
   EXPECT_EQ(alternate->writable_palette->colors[1]->palette_index, 0);
+  // Also verify ResolveOverworldPaletteTarget routes left-half (ow_main) and
+  // right-half (ow_aux) quadrants to their respective palette panels.
+  const gfx::TileInfo main_tile(64 + 32, 2, false, false, false);
+  auto main_pal = ResolveOverworldPaletteTarget(
+      map, gfx::Tile16(main_tile, main_tile, main_tile, main_tile), 0, &data);
+  ASSERT_TRUE(main_pal.ok()) << main_pal.status();
+  EXPECT_EQ(main_pal->group_name, "ow_main");
+  EXPECT_EQ(main_pal->palette_index, 1);
+  EXPECT_EQ(main_pal->color_index, 0);
+  EXPECT_EQ(main_pal->window_id, "palette.ow_main");
+
+  const gfx::TileInfo aux_tile(0 * 64 + 32, 2, false, false, false);
+  auto aux_pal = ResolveOverworldPaletteTarget(
+      map, gfx::Tile16(aux_tile, aux_tile, aux_tile, aux_tile), 0, &data);
+  ASSERT_TRUE(aux_pal.ok()) << aux_pal.status();
+  EXPECT_EQ(aux_pal->group_name, "ow_aux");
+  EXPECT_EQ(aux_pal->palette_index, 7);
+  EXPECT_EQ(aux_pal->color_index, 0);
+  EXPECT_EQ(aux_pal->window_id, "palette.ow_aux");
+
+  auto fallback_pal =
+      ResolveOverworldPaletteTarget(map, std::nullopt, 0, &data);
+  ASSERT_TRUE(fallback_pal.ok()) << fallback_pal.status();
+  EXPECT_EQ(fallback_pal->group_name, "ow_main");
+  EXPECT_EQ(fallback_pal->palette_index, map.render_main_palette());
+  EXPECT_EQ(fallback_pal->color_index, -1);
+  EXPECT_EQ(fallback_pal->window_id, "palette.ow_main");
+
   zelda3::GameData foreign;
   const gfx::TileInfo tile(64 + 32, 2, false, false, false);
   EXPECT_EQ(ResolveOverworldQuadrantTarget(
@@ -496,6 +524,37 @@ TEST(OverworldGraphicsContextUiTest,
   // slot 5).
   ASSERT_TRUE(editor.StepFilteredTile16(-1).ok());
   EXPECT_EQ(selected_tile, 5);
+}
+
+TEST_F(OverworldGraphicsContextTest,
+       ResolveOverworldPaletteTargetFallsBackToMainAreaPalette) {
+  map_.set_main_palette(4);
+  auto target = ResolveOverworldPaletteTarget(map_, std::nullopt, 0, &data_);
+  ASSERT_TRUE(target.ok()) << target.status();
+  EXPECT_EQ(target->group_name, "ow_main");
+  EXPECT_EQ(target->palette_index, 4);
+  EXPECT_EQ(target->color_index, -1);
+  EXPECT_EQ(target->window_id, "palette.ow_main");
+
+  // Quadrant targeting a row with empty palette_addresses also falls back
+  // cleanly to ow_main / render_main_palette.
+  auto quadrant_fallback =
+      ResolveOverworldPaletteTarget(map_, Tile(64 + 4, 2), 1, &data_);
+  ASSERT_TRUE(quadrant_fallback.ok()) << quadrant_fallback.status();
+  EXPECT_EQ(quadrant_fallback->group_name, "ow_main");
+  EXPECT_EQ(quadrant_fallback->palette_index, 4);
+  EXPECT_EQ(quadrant_fallback->color_index, -1);
+
+  EXPECT_EQ(ResolveOverworldPaletteTarget(map_, std::nullopt, 0, nullptr)
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+  map_.SetGameData(&data_);
+  zelda3::GameData foreign;
+  EXPECT_EQ(ResolveOverworldPaletteTarget(map_, std::nullopt, 0, &foreign)
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
 }
 
 }  // namespace

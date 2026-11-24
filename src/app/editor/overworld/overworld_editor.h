@@ -382,11 +382,21 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   int current_tile16_id() const { return current_tile16_; }
   // Opens a Tile16's editable quadrants, focused on the requested quadrant.
   // The selected map at invocation supplies the sheet and palette context.
-  absl::Status OpenGraphicsForTile16Quadrant(int tile16_id, int quadrant);
+  absl::Status OpenGraphicsForTile16Quadrant(int tile16_id, int quadrant,
+                                             bool stay_in_overworld = false);
   // Uses the map/tile captured by the context menu, not the hovered or pinned
   // map. The clicked quadrant is focused first.
   absl::Status OpenGraphicsForContextTile16(
       const OverworldContextTarget& target);
+  // Opens the clicked Tile16's sheet in a pinned floating Pixel Editor beside
+  // the Overworld canvas so edits preview live on the map.
+  absl::Status OpenGraphicsForContextTile16Live(
+      const OverworldContextTarget& target);
+  // Opens and pins the clicked map area's (or tile quadrant's) palette panel
+  // floating beside the Overworld canvas so palette edits preview live.
+  absl::Status OpenAreaPaletteForContext(const OverworldContextTarget& target);
+  // Opens the current map's area palette floating beside the Overworld canvas.
+  absl::Status OpenCurrentAreaPalette();
   const TilePaintingManager* tile_painting() const {
     return tile_painting_.get();
   }
@@ -673,10 +683,12 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   bool PickTile16FromHoveredCanvas();
 
   /// Open the Graphics editor focused on a single sheet (`0x00..0xFE`).
-  absl::Status OpenSheetInGraphicsEditor(int sheet_id);
+  absl::Status OpenSheetInGraphicsEditor(int sheet_id,
+                                         bool stay_in_overworld = false);
   /// Sheet for one Tile8 in the current map's tileset, plus the tile inside it.
   Tile8SheetSource DescribeTile8Source(int tile8_id) const;
-  absl::Status OpenTile8InGraphicsEditor(int tile8_id);
+  absl::Status OpenTile8InGraphicsEditor(int tile8_id,
+                                         bool stay_in_overworld = false);
 
   /// Global Tile16 usage (every map, plus overlay/ASM refs when they load).
   /// Rebuilt when dirty and the mouse is up, not every frame.
@@ -971,6 +983,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   /// @brief Initialize the canvas navigation manager (called during Initialize)
   void InitCanvasNavigationManager();
+
+  absl::Status OpenGraphicsForContextTile16WithMode(
+      const OverworldContextTarget& target, bool stay_in_overworld);
 
   // Canvas navigation (delegated to CanvasNavigationManager)
   void DrawEntityPopups();

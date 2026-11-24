@@ -45,6 +45,7 @@
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/message/message_editor.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
 #include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
@@ -1568,6 +1569,101 @@ TEST_F(AuthoringSaveWorkflowTest,
   EXPECT_EQ(ow->map_bitmap(0).palette()[33].snes(), original.snes());
   gfx::Arena::Get().ClearTextureQueue();
   other.reset();
+  EXPECT_EQ(util::ComputeFileSha1Hex(fixture.rom.string()),
+            fixture.source_hash);
+}
+
+TEST_F(AuthoringSaveWorkflowTest,
+       OverworldLiveGraphicsAndAreaPaletteStayInOverworldAndRefresh) {
+  const auto fixture = CopyProject("yaze-overworld-live-side-by-side");
+  Open(fixture);
+  ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kOverworld));
+  manager_->SwitchToEditor(EditorType::kOverworld, true);
+  ASSERT_NE(manager_->GetCurrentEditor(), nullptr);
+  EXPECT_EQ(manager_->GetCurrentEditor()->type(), EditorType::kOverworld);
+
+  auto* ow = manager_->GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(
+      EditorType::kOverworld);
+  ASSERT_NE(ow, nullptr);
+  ow->SelectMapForEditing(0, false);
+  ASSERT_OK(AuthoringSaveWorkflowTestPeer::DrawOverworld(*ow));
+
+  auto& world = ow->overworld();
+  absl::Status opened = absl::NotFoundError("No editable tile on map");
+  OverworldContextTarget accepted_target;
+  int accepted_quadrant = 0;
+  for (int y = 0; y < 32 && !opened.ok(); ++y) {
+    for (int x = 0; x < 32 && !opened.ok(); ++x) {
+      const auto tile = world.GetMapTiles(0)[x][y];
+      for (int quadrant = 0; quadrant < 4 && !opened.ok(); ++quadrant) {
+        OverworldContextTarget clicked;
+        clicked.map_id = 0;
+        clicked.parent_map_id = world.overworld_map(0)->parent();
+        clicked.world = 0;
+        clicked.game_state = 0;
+        clicked.world_position =
+            ImVec2(x * 16 + (quadrant % 2) * 8, y * 16 + (quadrant / 2) * 8);
+        clicked.tile16_id = tile;
+        opened = ow->OpenGraphicsForContextTile16Live(clicked);
+        if (opened.ok()) {
+          accepted_target = clicked;
+          accepted_quadrant = quadrant;
+        }
+      }
+    }
+  }
+  ASSERT_OK(opened);
+  const auto expected_palette = ResolveOverworldPaletteTarget(
+      *world.overworld_map(0), world.tiles16()[accepted_target.tile16_id],
+      accepted_quadrant, ow->game_data());
+  ASSERT_TRUE(expected_palette.ok()) << expected_palette.status();
+  ASSERT_OK(ow->OpenAreaPaletteForContext(accepted_target));
+
+  // Both actions must keep Overworld active while pinning Pixel + Palette
+  // panels open for side-by-side editing.
+  ASSERT_NE(manager_->GetCurrentEditor(), nullptr);
+  EXPECT_EQ(manager_->GetCurrentEditor()->type(), EditorType::kOverworld);
+  const size_t session_id = manager_->GetCurrentSessionId();
+  EXPECT_TRUE(manager_->window_manager().IsWindowOpen(session_id,
+                                                      "graphics.pixel_editor"));
+  EXPECT_TRUE(manager_->window_manager().IsWindowPinned(
+      session_id, "graphics.pixel_editor"));
+  EXPECT_TRUE(manager_->window_manager().IsWindowOpen(
+      session_id, expected_palette->window_id));
+  EXPECT_TRUE(manager_->window_manager().IsWindowPinned(
+      session_id, expected_palette->window_id));
+
+  // Sheet pixel edits in the shared session store must refresh the Overworld
+  // bitmap while remaining in OverworldEditor.
+  auto* graphics = manager_->GetCurrentEditorSet()->GetGraphicsEditor();
+  ASSERT_NE(graphics, nullptr);
+  auto& gfx_state = AuthoringSaveWorkflowTestPeer::GraphicsState(*graphics);
+  ASSERT_TRUE(gfx_state.SourceTarget());
+  const auto gfx_target = *gfx_state.SourceTarget();
+  const int offset =
+      (gfx_target.tile_index / 16) * 8 * 128 + (gfx_target.tile_index % 16) * 8;
+  const uint8_t before_px =
+      gfx_state.game_data->sheet_store.Sheet(gfx_target.sheet_id)[offset];
+  const auto before_bitmap = ow->map_bitmap(0).vector();
+  AuthoringSaveWorkflowTestPeer::PaintGraphicsPixel(
+      *graphics, offset % 128, offset / 128, (before_px + 1) % 8);
+  ASSERT_OK(AuthoringSaveWorkflowTestPeer::DrawOverworld(*ow));
+  EXPECT_EQ(manager_->GetCurrentEditor()->type(), EditorType::kOverworld);
+  EXPECT_NE(ow->map_bitmap(0).vector(), before_bitmap);
+
+  // Area palette edits through PaletteManager must recolor the Overworld map
+  // without leaving OverworldEditor.
+  auto* map = world.overworld_map(0);
+  const int palette_id = map->render_main_palette();
+  auto& palettes = gfx::PaletteManager::Get();
+  const auto original_color = palettes.GetColor("ow_main", palette_id, 0);
+  const gfx::SnesColor updated_color(original_color.snes() ^ 0x7FFF);
+  ASSERT_OK(palettes.SetColor("ow_main", palette_id, 0, updated_color));
+  EXPECT_EQ(map->current_palette()[33].snes(), updated_color.snes());
+  EXPECT_EQ(ow->map_bitmap(0).palette()[33].snes(), updated_color.snes());
+  EXPECT_EQ(manager_->GetCurrentEditor()->type(), EditorType::kOverworld);
+
+  palettes.DiscardAllChanges();
   EXPECT_EQ(util::ComputeFileSha1Hex(fixture.rom.string()),
             fixture.source_hash);
 }

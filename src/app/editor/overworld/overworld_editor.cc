@@ -6,6 +6,7 @@
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/overworld_map_status.h"
 #include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
+#include "app/editor/palette/palette_editor.h"
 #include "rom/transaction.h"
 #include "util/i18n/tr.h"
 #include "util/rom_hash.h"
@@ -1062,6 +1063,14 @@ absl::Status OverworldEditor::Load() {
     map_properties_system_->SetTile16GraphicsCallback(
         [this](const OverworldContextTarget& target) {
           status_ = OpenGraphicsForContextTile16(target);
+        });
+    map_properties_system_->SetTile16GraphicsLiveCallback(
+        [this](const OverworldContextTarget& target) {
+          status_ = OpenGraphicsForContextTile16Live(target);
+        });
+    map_properties_system_->SetAreaPaletteEditCallback(
+        [this](const OverworldContextTarget& target) {
+          status_ = OpenAreaPaletteForContext(target);
         });
     map_properties_system_->SetSelectionPresetCallbacks(
         [this]() {
@@ -2930,8 +2939,33 @@ void OverworldEditor::ScrollBlocksetCanvasToCurrentTile() {
     canvas_nav_->ScrollBlocksetCanvasToCurrentTile();
 }
 
-absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(int tile16_id,
-                                                            int quadrant) {
+namespace {
+
+void PresentOverworldGraphicsTarget(WorkspaceWindowManager* window_manager,
+                                    EditorManager* manager, size_t session_id,
+                                    bool was_open, bool stay_in_overworld) {
+  if (!stay_in_overworld) {
+    manager->SwitchToEditor(EditorType::kGraphics, true);
+    return;
+  }
+  if (window_manager == nullptr) {
+    return;
+  }
+  window_manager->SetWindowPinned(session_id, "graphics.pixel_editor", true);
+  if (!was_open) {
+    if (!window_manager->OpenWindowFloating(session_id,
+                                            "graphics.pixel_editor")) {
+      window_manager->OpenWindow(session_id, "graphics.pixel_editor");
+    }
+  } else {
+    window_manager->OpenWindow(session_id, "graphics.pixel_editor");
+  }
+}
+
+}  // namespace
+
+absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
+    int tile16_id, int quadrant, bool stay_in_overworld) {
   if (rom_ == nullptr || !rom_->is_loaded() || game_data_ == nullptr ||
       !overworld_.is_loaded()) {
     return absl::FailedPreconditionError("Overworld ROM session is not loaded");
@@ -3087,14 +3121,20 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(int tile16_id,
   if (editor_set == nullptr || editor_set->GetGraphicsEditor() == nullptr) {
     return absl::FailedPreconditionError("Graphics editor is unavailable");
   }
+  const bool was_open = dependencies_.window_manager != nullptr &&
+                        dependencies_.window_manager->IsWindowOpen(
+                            dependencies_.session_id, "graphics.pixel_editor");
   RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
   RETURN_IF_ERROR(
       editor_set->GetGraphicsEditor()->OpenInContext(std::move(*context)));
-  manager->SwitchToEditor(EditorType::kGraphics, true);
+  PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
+                                 dependencies_.session_id, was_open,
+                                 stay_in_overworld);
   return absl::OkStatus();
 }
 
-absl::Status OverworldEditor::OpenSheetInGraphicsEditor(int sheet_id) {
+absl::Status OverworldEditor::OpenSheetInGraphicsEditor(
+    int sheet_id, bool stay_in_overworld) {
   if (sheet_id < 0 || sheet_id >= static_cast<int>(zelda3::kNumGfxSheets)) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Invalid graphics sheet 0x%02X", sheet_id));
@@ -3107,9 +3147,14 @@ absl::Status OverworldEditor::OpenSheetInGraphicsEditor(int sheet_id) {
   if (editor_set == nullptr || editor_set->GetGraphicsEditor() == nullptr) {
     return absl::FailedPreconditionError("Graphics editor is unavailable");
   }
+  const bool was_open = dependencies_.window_manager != nullptr &&
+                        dependencies_.window_manager->IsWindowOpen(
+                            dependencies_.session_id, "graphics.pixel_editor");
   RETURN_IF_ERROR(manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
   editor_set->GetGraphicsEditor()->SelectSheet(static_cast<uint16_t>(sheet_id));
-  manager->SwitchToEditor(EditorType::kGraphics, true);
+  PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
+                                 dependencies_.session_id, was_open,
+                                 stay_in_overworld);
   return absl::OkStatus();
 }
 
@@ -4244,7 +4289,8 @@ Tile8SheetSource OverworldEditor::DescribeTile8Source(int tile8_id) const {
   return source;
 }
 
-absl::Status OverworldEditor::OpenTile8InGraphicsEditor(int tile8_id) {
+absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
+    int tile8_id, bool stay_in_overworld) {
   const Tile8SheetSource source = DescribeTile8Source(tile8_id);
   if (!source.available) {
     return absl::FailedPreconditionError(
@@ -4393,17 +4439,24 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(int tile8_id) {
                   OverworldPanelIds::kTile16Editor);
             }
           };
+          const bool was_open =
+              dependencies_.window_manager != nullptr &&
+              dependencies_.window_manager->IsWindowOpen(
+                  dependencies_.session_id, "graphics.pixel_editor");
           RETURN_IF_ERROR(
               manager->EnsureEditorAssetsLoaded(EditorType::kGraphics));
           RETURN_IF_ERROR(graphics->OpenInContext(std::move(*context)));
-          manager->SwitchToEditor(EditorType::kGraphics, true);
+          PresentOverworldGraphicsTarget(dependencies_.window_manager, manager,
+                                         dependencies_.session_id, was_open,
+                                         stay_in_overworld);
           return absl::OkStatus();
         }
       }
     }
   }
 
-  RETURN_IF_ERROR(OpenSheetInGraphicsEditor(source.sheet_id));
+  RETURN_IF_ERROR(
+      OpenSheetInGraphicsEditor(source.sheet_id, stay_in_overworld));
   if (graphics != nullptr) {
     graphics->HighlightTile(static_cast<uint16_t>(source.sheet_id),
                             static_cast<uint16_t>(source.index_in_sheet),
