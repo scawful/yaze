@@ -15,6 +15,7 @@
 #include "rom/rom.h"
 #include "zelda3/dungeon/water_fill_zone.h"
 #include "zelda3/gfx_sheet_storage.h"
+#include "zelda3/overworld/overworld_tile16_bank.h"
 
 namespace yaze::cli {
 
@@ -618,6 +619,36 @@ absl::Status RomDoctorCommandHandler::Execute(
       }
     } else if (verbose) {
       formatter.AddField("gfx_sheet_window_present", false);
+    }
+  }
+
+  // 8. Validate OOST v1 per-world Tile16 bank metadata header ($0F:FF10).
+  {
+    auto oost_or = yaze::zelda3::InspectOostHeader(*rom);
+    if (!oost_or.ok()) {
+      formatter.AddField("oost_present", true);
+      formatter.AddField("oost_valid", false);
+      DiagnosticFinding finding;
+      finding.id = "oost_header_invalid";
+      finding.severity = DiagnosticSeverity::kError;
+      finding.message = absl::StrFormat("OOST Tile16 header parse failed: %s",
+                                        oost_or.status().message());
+      finding.location = "$0F:FF10 (0x07FF10)";
+      finding.suggested_action =
+          "Restore or re-stage the OOST v1 World-1 Tile16 header at $0F:FF10.";
+      finding.fixable = false;
+      report.AddFinding(finding);
+    } else if (oost_or->has_value()) {
+      const auto& oost = **oost_or;
+      formatter.AddField("oost_present", true);
+      formatter.AddField("oost_valid", true);
+      formatter.AddField("oost_world1_active", oost.world1_active());
+      if (verbose) {
+        formatter.AddField("oost_world1_snes",
+                           absl::StrFormat("$%06X", oost.world1_snes));
+      }
+    } else if (verbose) {
+      formatter.AddField("oost_present", false);
     }
   }
 

@@ -689,6 +689,8 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
          nullptr);
     item(ICON_MD_EDIT " Tile16 Editor", OverworldPanelIds::kTile16Editor,
          "overworld.toggle_tile16_editor");
+    item(ICON_MD_INVENTORY_2 " Tile16 Inventory",
+         OverworldPanelIds::kTile16Inventory, nullptr);
     item(ICON_MD_GRID_VIEW " Tile8", OverworldPanelIds::kTile8Selector,
          nullptr);
     item(ICON_MD_IMAGE " Graphics", OverworldPanelIds::kAreaGraphics, nullptr);

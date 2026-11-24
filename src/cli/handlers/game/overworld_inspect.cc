@@ -843,7 +843,9 @@ std::array<Tile16QuadrantDetail, 4> DecodeTile16Quadrants(
 absl::StatusOr<Tile16Details> DescribeTile16(zelda3::Overworld& overworld,
                                              uint16_t tile_id,
                                              const std::vector<int>& screens) {
-  const auto& definitions = overworld.tiles16();
+  const auto& definitions =
+      screens.empty() ? overworld.tiles16()
+                      : overworld.tiles16_for_map_base(screens.front());
   if (tile_id >= definitions.size()) {
     return absl::OutOfRangeError(
         absl::StrFormat("Tile16 0x%04X has no definition (this ROM has %d)",
