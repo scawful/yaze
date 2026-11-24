@@ -929,6 +929,8 @@ absl::Status OverworldEditor::Load() {
 
   RETURN_IF_ERROR(LoadGraphics());
   LoadTile16Protection();
+  LoadDefaultTile16Catalog();
+  tile16_bound_world_bank_ = -1;
   if (overworld_.is_lyra_preview()) {
     lyra_loaded_rom_sha1_ = util::ComputeSha1Hex(rom_->data(), rom_->size());
     all_gfx_loaded_ = true;
@@ -938,15 +940,9 @@ absl::Status OverworldEditor::Load() {
     NoteTile16GraphicsBaseline();
     return absl::OkStatus();
   }
-  // Bind the shared global table plus page-local override routing so edits to
-  // a Tile16 ID overridden by the active map update `page_tile16_` while all
-  // other IDs continue editing global `tiles16_`.
-  tile16_editor_.BindDocument(overworld_.mutable_tiles16(), &undo_manager_,
-                              [this]() {
-                                FinishScratchEdit("Edit scratch layout");
-                                lyra_canvas_.FinishStroke(undo_manager_);
-                                FinalizePaintOperation();
-                              });
+  // Bind the active world's Tile16 table (shared $3D:8000 or OOST v1 World-1
+  // $5A:8000) plus page-local override routing.
+  SyncTile16EditorWorldBinding();
   tile16_editor_.BindPageOverrides(&overworld_,
                                    [this]() { return current_map_; });
   RETURN_IF_ERROR(
@@ -1527,6 +1523,7 @@ void OverworldEditor::SelectMapForEditing(int map_id, bool respect_pin) {
   if (map != nullptr) {
     overworld_.set_current_map(current_map_);
     overworld_.set_current_world(current_world_);
+    SyncTile16EditorWorldBinding();
 
     if (all_gfx_loaded_) {
       RefreshMapsForSheetEdits();
@@ -4474,6 +4471,136 @@ absl::Status OverworldEditor::RefreshTile16PreviewAfterGraphicsEdit() {
   RETURN_IF_ERROR(map->BuildTiles16Gfx(definitions, count));
   RETURN_IF_ERROR(RefreshTile16Blockset());
   return tile16_editor_.RebuildPreviewFromCurrentGraphics();
+}
+
+void OverworldEditor::SyncTile16EditorWorldBinding() {
+  if (!overworld_.is_loaded() || overworld_.is_lyra_preview()) {
+    return;
+  }
+  const int target_bank =
+      overworld_.HasDedicatedWorldTile16(current_world_) ? current_world_ : 0;
+  if (target_bank == tile16_bound_world_bank_) {
+    return;
+  }
+  tile16_editor_.BindDocument(
+      overworld_.mutable_tiles16_for_world(current_world_), &undo_manager_,
+      [this]() {
+        FinishScratchEdit("Edit scratch layout");
+        lyra_canvas_.FinishStroke(undo_manager_);
+        FinalizePaintOperation();
+      });
+  tile16_bound_world_bank_ = target_bank;
+  tile16_usage_duplicates_dirty_ = true;
+}
+
+void OverworldEditor::LoadDefaultTile16Catalog() {
+  tile16_catalog_.reset();
+  if (!dependencies_.project || dependencies_.project->code_folder.empty()) {
+    return;
+  }
+  const auto path =
+      std::filesystem::path(dependencies_.project->GetAbsolutePath(
+          dependencies_.project->code_folder)) /
+      "Data" / "overworld" / "abyss_tile16_catalog.json";
+  std::error_code ec;
+  if (!std::filesystem::exists(path, ec) || ec) {
+    return;
+  }
+  auto loaded = zelda3::LoadTile16CatalogFromFile(path.string());
+  if (loaded.ok()) {
+    tile16_catalog_ = std::move(*loaded);
+  }
+}
+
+absl::Status OverworldEditor::LoadTile16Catalog(const std::string& path) {
+  ASSIGN_OR_RETURN(auto loaded, zelda3::LoadTile16CatalogFromFile(path));
+  tile16_catalog_ = std::move(loaded);
+  return absl::OkStatus();
+}
+
+std::map<uint16_t, std::set<std::string>>
+OverworldEditor::CollectTile16PinSources() const {
+  std::map<uint16_t, std::set<std::string>> pins;
+  for (const auto& [id, reason] : protected_tile16_) {
+    if (id >= 0 && id < zelda3::kNumTile16Individual) {
+      pins[static_cast<uint16_t>(id)].insert(reason.empty() ? "pinned"
+                                                            : reason);
+    }
+  }
+  for (const auto& [id, users] : tile16_usage_snapshot_.asm_users) {
+    if (id >= 0 && id < zelda3::kNumTile16Individual) {
+      pins[static_cast<uint16_t>(id)].insert(users.empty() ? "overlay" : users);
+    }
+  }
+  return pins;
+}
+
+void OverworldEditor::OpenTile16InventoryManager(
+    std::optional<int> prefill_tile_a) {
+  if (prefill_tile_a.has_value()) {
+    tile16_inventory_prefill_a_ = *prefill_tile_a;
+  }
+  if (dependencies_.window_manager) {
+    const size_t session_id =
+        dependencies_.window_manager->GetActiveSessionId();
+    dependencies_.window_manager->OpenWindow(
+        session_id, OverworldPanelIds::kTile16Inventory);
+    dependencies_.window_manager->MarkWindowRecentlyUsed(
+        OverworldPanelIds::kTile16Inventory);
+  }
+}
+
+std::optional<int> OverworldEditor::ConsumeTile16InventoryPrefillA() {
+  auto value = tile16_inventory_prefill_a_;
+  tile16_inventory_prefill_a_.reset();
+  return value;
+}
+
+absl::Status OverworldEditor::ApplyUndoableTile16Swap(
+    const zelda3::Tile16SwapRequest& request) {
+  if (!overworld_.is_loaded() || is_lyra_preview()) {
+    return absl::FailedPreconditionError(
+        "Tile16 swap requires a loaded editable overworld");
+  }
+  FinalizePaintOperation();
+  lyra_canvas_.FinishStroke(undo_manager_);
+
+  ASSIGN_OR_RETURN(auto undo_record,
+                   zelda3::ApplyTile16Swap(&overworld_, request));
+
+  auto refresh = [this](const std::vector<int>& affected_maps,
+                        bool defs_changed) {
+    if (defs_changed) {
+      overworld_.ClearGraphicsConfigCache();
+      ForceRefreshGraphics(-1);
+      if (all_gfx_loaded_) {
+        (void)RefreshTile16Blockset();
+        RefreshOverworldMap();
+        if (tile16_editor_.blockset_loaded()) {
+          tile16_editor_.set_tile8_usage_cache_dirty(true);
+          (void)tile16_editor_.SetCurrentTile(tile16_editor_.current_tile16());
+        }
+      }
+    } else {
+      for (int map_id : affected_maps) {
+        RefreshOverworldMapOnDemand(map_id);
+      }
+    }
+    MarkTile16UsageDirty();
+    if (rom_ != nullptr) {
+      rom_->set_dirty(true);
+    }
+  };
+
+  refresh(undo_record.affected_map_ids, undo_record.definitions_changed);
+  const std::string desc = undo_record.description;
+  undo_manager_.Push(std::make_unique<OverworldTile16SwapAction>(
+      &overworld_, std::move(undo_record), std::move(refresh)));
+  if (dependencies_.toast_manager) {
+    dependencies_.toast_manager->Show(desc + " (Cmd/Ctrl+Z to undo)",
+                                      ToastType::kSuccess);
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace yaze::editor

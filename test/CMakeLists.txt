@@ -622,6 +622,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/overworld_agent_commands_test.cc
     unit/cli/overworld_tile_commands_test.cc
     unit/cli/overworld_tile16_refs_test.cc
+    unit/cli/overworld_tile16_inventory_commands_test.cc
     unit/cli/overworld_tile16_reuse_audit_test.cc
     unit/cli/overworld_structure_audits_test.cc
     unit/cli/dungeon_sprite_audits_test.cc
@@ -759,6 +760,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/overworld_grouping_preflight_test.cc
     unit/zelda3/special_entrance_inspector_test.cc
     unit/zelda3/zelda3_version_test.cc
+    unit/zelda3/overworld_tile16_bank_and_inventory_test.cc
     unit/zelda3/tile16_metadata_test.cc
     unit/zelda3/tile16_stamp_test.cc
     unit/zelda3/tile16_renderer_test.cc

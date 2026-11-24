@@ -4,8 +4,10 @@
 #include <array>
 #include <chrono>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -692,6 +694,22 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   absl::Status SelectNextUnusedTile16();
   absl::Status CloneTile16ToSlot(int dest_id);
   absl::Status CloneTile16ToFirstUnused();
+  /// Rebinds the Tile16 editor document pointer to the active world's Tile16
+  /// bank (shared $3D:8000 vs OOST v1 World-1 $5A:8000).
+  void SyncTile16EditorWorldBinding();
+  /// Opens the Tile16 Inventory Manager panel, optionally pre-filling Source A.
+  void OpenTile16InventoryManager(
+      std::optional<int> prefill_tile_a = std::nullopt);
+  std::optional<int> ConsumeTile16InventoryPrefillA();
+  /// Applies a safe Tile16 swap/replace/relocate as one Undoable action.
+  absl::Status ApplyUndoableTile16Swap(
+      const zelda3::Tile16SwapRequest& request);
+  /// Auto-discovered or manually loaded abyss_tile16_catalog.json metadata.
+  const zelda3::Tile16Catalog* tile16_catalog() const {
+    return tile16_catalog_.has_value() ? &*tile16_catalog_ : nullptr;
+  }
+  absl::Status LoadTile16Catalog(const std::string& path);
+  std::map<uint16_t, std::set<std::string>> CollectTile16PinSources() const;
   /// No-ops until a watched graphics sheet revision changes, then rebuilds the
   /// Tile16 preview from the new pixels.
   absl::Status SyncTile16PreviewWithGraphics();
@@ -1368,6 +1386,7 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   int palette_listener_id_ = -1;
 
   void LoadTile16Protection();
+  void LoadDefaultTile16Catalog();
   void RebuildTile16UsageSnapshot();
   void NoteTile16GraphicsBaseline();
   uint64_t Tile16GraphicsRevision() const;
@@ -1376,6 +1395,9 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   Tile16UsageSnapshot tile16_usage_snapshot_;
   std::unordered_map<int, std::string> protected_tile16_;
   absl::Status tile16_protection_status_;
+  std::optional<zelda3::Tile16Catalog> tile16_catalog_;
+  std::optional<int> tile16_inventory_prefill_a_;
+  int tile16_bound_world_bank_ = -1;
   bool tile16_usage_maps_dirty_ = true;
   bool tile16_usage_asm_dirty_ = true;
   bool tile16_usage_scope_dirty_ = true;

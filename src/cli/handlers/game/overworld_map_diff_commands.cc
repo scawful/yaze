@@ -185,6 +185,14 @@ json BuildMapDiffJson(const MapDiffResult& diff) {
 
   json tile16;
   tile16["compared"] = diff.tile_note.empty();
+  if (!diff.tile16_bank_before.empty() || !diff.tile16_bank_after.empty()) {
+    tile16["bank"] = {
+        {"before", diff.tile16_bank_before.empty() ? "Shared ($3D:8000)"
+                                                   : diff.tile16_bank_before},
+        {"after", diff.tile16_bank_after.empty() ? "Shared ($3D:8000)"
+                                                 : diff.tile16_bank_after},
+    };
+  }
   tile16["changed_cells"] = diff.tiles.size();
   tile16["cells"] = json::array();
   for (const MapDiffTileChange& cell : diff.tiles) {
@@ -265,6 +273,10 @@ MapDiffSnapshot MakeMapDiffSnapshot(LoadedOverworld& loaded, int map_id) {
     return snapshot;
   }
   snapshot.parent = map->parent();
+  const int world = zelda3::WorldForOverworldMap(map_id);
+  if (ow.HasDedicatedWorldTile16(world)) {
+    snapshot.tile16_bank = ow.Tile16BankLabelForWorld(world);
+  }
 
   // Tile16 cells: locate the screen's top-left cell once, then read the
   // 32x32 block next to it.
@@ -483,6 +495,8 @@ MapDiffResult DiffMapSnapshots(const MapDiffSnapshot& before,
   diff.after_present = after.present;
   diff.parent_before = before.parent;
   diff.parent_after = after.parent;
+  diff.tile16_bank_before = before.tile16_bank;
+  diff.tile16_bank_after = after.tile16_bank;
   if (!before.present || !after.present) {
     // A map that exists in only one ROM has nothing to compare against.
     return diff;
@@ -550,6 +564,14 @@ std::vector<std::string> MapDiffSentences(const MapDiffResult& diff) {
 
 std::vector<std::string> MapDiffNotes(const MapDiffResult& diff) {
   std::vector<std::string> notes;
+  if (diff.tile16_bank_before != diff.tile16_bank_after) {
+    notes.push_back(absl::StrFormat(
+        "active tile16 bank changed from %s to %s",
+        diff.tile16_bank_before.empty() ? "Shared ($3D:8000)"
+                                        : diff.tile16_bank_before,
+        diff.tile16_bank_after.empty() ? "Shared ($3D:8000)"
+                                       : diff.tile16_bank_after));
+  }
   if (!diff.tile_note.empty()) {
     notes.push_back(
         absl::StrCat("tile16 cells were not compared: ", diff.tile_note));
