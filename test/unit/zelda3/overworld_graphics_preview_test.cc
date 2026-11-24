@@ -348,6 +348,34 @@ TEST_F(OverworldGraphicsCatalogTest,
   EXPECT_EQ(*legacy, *catalog);
 }
 
+TEST_F(OverworldGraphicsCatalogTest, ExpandedParentBoundsMatchAcrossSchemas) {
+  document["bindings"][0]["parent_maps"] = {0xA0, 0xBF};
+  auto catalog = Load();
+  ASSERT_TRUE(catalog.ok()) << catalog.status();
+  EXPECT_EQ(catalog->at(0xA0), catalog->at(0xBF));
+
+  document = {{"schema_version", 1},
+              {"areas",
+               {{{"parent_map", 0xA0},
+                 {"bg_character_base_word", 0x2000},
+                 {"transfers",
+                  {{{"path", "packed.bin"},
+                    {"format", "snes4bpp"},
+                    {"byte_count", 64},
+                    {"vram_word_address", 0x2C00}}}}}}}};
+  for (int parent : {0x9F, 0xA0, 0xBF}) {
+    document["areas"][0]["parent_map"] = parent;
+    auto legacy = Load();
+    ASSERT_TRUE(legacy.ok()) << legacy.status();
+    EXPECT_EQ(legacy->at(parent).at(0xC0)[0], 1);
+  }
+  for (auto invalid : {nlohmann::json(0xC0), nlohmann::json(-1),
+                       nlohmann::json(4294967456ULL)}) {
+    document["areas"][0]["parent_map"] = invalid;
+    EXPECT_FALSE(Load().ok()) << invalid;
+  }
+}
+
 TEST_F(OverworldGraphicsCatalogTest, ResourceIdentityAndSizesFailClosed) {
   const auto valid = document;
   auto& resource = document["resources"]["fort.characters"];
@@ -403,7 +431,7 @@ TEST_F(OverworldGraphicsCatalogTest,
   EXPECT_FALSE(Load().ok());
   for (auto parents :
        {nlohmann::json::array({0x30, 0x30}), nlohmann::json::array({0x38}),
-        nlohmann::json::array({160}), nlohmann::json::array({-1}),
+        nlohmann::json::array({192}), nlohmann::json::array({-1}),
         nlohmann::json::array({48.0}), nlohmann::json::array()}) {
     document = valid;
     document["bindings"][0]["parent_maps"] = parents;

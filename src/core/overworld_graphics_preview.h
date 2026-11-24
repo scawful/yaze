@@ -18,6 +18,7 @@
 #include "absl/status/statusor.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
+#include "zelda3/common.h"
 #include "zelda3/overworld/graphics_preview.h"
 
 namespace yaze::core {
@@ -162,7 +163,8 @@ inline absl::StatusOr<zelda3::OverworldGraphicsPreview> LoadVersion2(
       auto parent = NonnegativeInt(value, "parent_map");
       if (!parent.ok())
         return parent.status();
-      if (*parent >= 160 || !result.emplace(*parent, profile->second).second) {
+      if (*parent >= zelda3::kExpandedMapCount ||
+          !result.emplace(*parent, profile->second).second) {
         return absl::InvalidArgumentError(
             "Invalid or duplicate graphics preview parent_map");
       }
@@ -218,13 +220,16 @@ LoadOverworldGraphicsPreview(const std::string& filename) {
       return absl::InvalidArgumentError("Unsupported graphics preview schema");
     }
     for (const auto& area : document.at("areas")) {
-      const int parent = area.at("parent_map").get<int>();
-      if (parent < 0 || parent >= 160 || result.contains(parent)) {
+      const auto parent = graphics_preview_internal::NonnegativeInt(
+          area.at("parent_map"), "parent_map");
+      if (!parent.ok())
+        return parent.status();
+      if (*parent >= zelda3::kExpandedMapCount || result.contains(*parent)) {
         return absl::InvalidArgumentError(
             "Invalid or duplicate graphics preview parent_map");
       }
       const int base = area.at("bg_character_base_word").get<int>();
-      auto& tiles = result[parent];
+      auto& tiles = result[*parent];
       if (!area.at("transfers").is_array() || area.at("transfers").empty()) {
         return absl::InvalidArgumentError("Graphics preview needs transfers");
       }
