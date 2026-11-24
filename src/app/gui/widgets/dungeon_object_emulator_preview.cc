@@ -788,9 +788,9 @@ void DungeonObjectEmulatorPreview::TriggerEmulatedRender() {
   }
   printf("\n");
 
-  // 15. Force PPU to render the tilemaps
+  // 15. Force PPU to render visible scanlines 1..224 of the tilemaps
   ppu.HandleFrameStart();
-  for (int line = 0; line < 224; line++) {
+  for (int line = 1; line <= 224; line++) {
     ppu.RunLine(line);
   }
   ppu.HandleVblank();
