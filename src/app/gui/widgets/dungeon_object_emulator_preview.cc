@@ -657,6 +657,7 @@ void DungeonObjectEmulatorPreview::TriggerEmulatedRender() {
       data_table_pc, handler_table_pc, data_offset, handler_addr);
 
   // 11. Setup CPU state with correct register values
+  cpu.ClearPendingReset();
   cpu.PB = 0x01;      // Program bank (handlers in bank $01)
   cpu.DB = 0x7E;      // Data bank (WRAM for tilemap writes)
   cpu.D = 0x0000;     // Direct page at $0000
