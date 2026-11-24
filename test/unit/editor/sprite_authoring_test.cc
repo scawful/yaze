@@ -1,9 +1,11 @@
 #include "app/editor/sprite/sprite_authoring.h"
 
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
+#include <vector>
 
 #include "zelda3/sprite/sprite_catalog.h"
 
@@ -180,23 +182,62 @@ TEST(SpriteAuthoringTest,
 TEST(SpriteAuthoringTest, ZsmSaveNormalizesBoolBytesAndEmptyStatRoundTrip) {
   const auto path = std::filesystem::temp_directory_path() /
                     "yaze_zsm_bool_roundtrip_test.zsm";
+  const auto read_file_bytes = [](const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in),
+                                std::istreambuf_iterator<char>());
+  };
+
   zsprite::ZSprite sprite;
   sprite.Reset();
   sprite.editor.Frames.resize(1);
-  zsprite::OamTile tile(128, 112, true, false, 0x10, 2, true, 3);
-  // Simulate a non-canonical bool bit pattern in memory.
-  uint8_t dirty_bool = 0x42;
-  std::memcpy(&tile.mirror_y, &dirty_bool, 1);
-  sprite.editor.Frames[0].Tiles.push_back(tile);
-  sprite.property_health.Text.clear();
+  sprite.editor.Frames[0].Tiles.emplace_back(128, 112, true, false, 0x10, 2,
+                                             true, 3);
   ASSERT_TRUE(sprite.Save(path.string()).ok());
+  const std::vector<uint8_t> bytes_false = read_file_bytes(path);
+
+  sprite.editor.Frames[0].Tiles[0].mirror_y = true;
+  sprite.property_canfall.IsChecked = true;
+  ASSERT_TRUE(sprite.Save(path.string()).ok());
+  std::vector<uint8_t> bytes_dirty = read_file_bytes(path);
+  ASSERT_EQ(bytes_false.size(), bytes_dirty.size());
+
+  std::vector<size_t> changed_bool_offsets;
+  for (size_t i = 0; i < bytes_false.size(); ++i) {
+    if (bytes_false[i] != bytes_dirty[i]) {
+      EXPECT_EQ(bytes_false[i], 0x00);
+      EXPECT_EQ(bytes_dirty[i], 0x01);
+      changed_bool_offsets.push_back(i);
+      bytes_dirty[i] = 0x42;  // Non-canonical truthy byte (bit 0 == 0).
+    }
+  }
+  ASSERT_EQ(changed_bool_offsets.size(), 2u);
+  {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes_dirty.data()),
+              bytes_dirty.size());
+  }
 
   zsprite::ZSprite reloaded;
   ASSERT_TRUE(reloaded.Load(path.string()).ok());
   ASSERT_EQ(reloaded.editor.Frames.size(), 1u);
   ASSERT_EQ(reloaded.editor.Frames[0].Tiles.size(), 1u);
   EXPECT_TRUE(reloaded.editor.Frames[0].Tiles[0].mirror_y);
-  EXPECT_EQ(reloaded.property_health.Text, "0");
+  EXPECT_TRUE(reloaded.property_canfall.IsChecked);
+
+  reloaded.property_health.Text.clear();
+  ASSERT_TRUE(reloaded.Save(path.string()).ok());
+  const std::vector<uint8_t> saved_bytes = read_file_bytes(path);
+  ASSERT_EQ(saved_bytes.size(), bytes_dirty.size());
+  for (const size_t idx : changed_bool_offsets) {
+    EXPECT_EQ(saved_bytes[idx], 0x01);
+  }
+
+  zsprite::ZSprite final_reload;
+  ASSERT_TRUE(final_reload.Load(path.string()).ok());
+  EXPECT_TRUE(final_reload.editor.Frames[0].Tiles[0].mirror_y);
+  EXPECT_TRUE(final_reload.property_canfall.IsChecked);
+  EXPECT_EQ(final_reload.property_health.Text, "0");
   std::error_code ec;
   std::filesystem::remove(path, ec);
 }

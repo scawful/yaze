@@ -180,47 +180,54 @@ struct ZSprite {
       fs.read(reinterpret_cast<char*>(&tile_count), sizeof(int32_t));
 
       for (int j = 0; j < tile_count; j++) {
-        uint16_t tid;
-        uint8_t tpal, tprior, tx, ty, tz;
-        bool tmx, tmy, tsize;
+        uint16_t tid = 0;
+        uint8_t tpal = 0, tprior = 0, tx = 0, ty = 0, tz = 0;
+        uint8_t tmx_raw = 0, tmy_raw = 0, tsize_raw = 0;
 
         fs.read(reinterpret_cast<char*>(&tid), sizeof(uint16_t));
         fs.read(reinterpret_cast<char*>(&tpal), sizeof(uint8_t));
-        fs.read(reinterpret_cast<char*>(&tmx), sizeof(bool));
-        fs.read(reinterpret_cast<char*>(&tmy), sizeof(bool));
+        fs.read(reinterpret_cast<char*>(&tmx_raw), 1);
+        fs.read(reinterpret_cast<char*>(&tmy_raw), 1);
         fs.read(reinterpret_cast<char*>(&tprior), sizeof(uint8_t));
-        fs.read(reinterpret_cast<char*>(&tsize), sizeof(bool));
+        fs.read(reinterpret_cast<char*>(&tsize_raw), 1);
         fs.read(reinterpret_cast<char*>(&tx), sizeof(uint8_t));
         fs.read(reinterpret_cast<char*>(&ty), sizeof(uint8_t));
         fs.read(reinterpret_cast<char*>(&tz), sizeof(uint8_t));
 
-        OamTile tile(tx, ty, tmx, tmy, tid, tpal, tsize, tprior);
+        OamTile tile(tx, ty, tmx_raw != 0, tmy_raw != 0, tid, tpal,
+                     tsize_raw != 0, tprior);
         tile.z = tz;
         editor.Frames[i].Tiles.push_back(tile);
       }
     }
 
-    // Read 20 sprite boolean properties
-    fs.read(reinterpret_cast<char*>(&property_blockable.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_canfall.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_collisionlayer.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_customdeath.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_damagesound.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_deflectarrows.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_deflectprojectiles.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_fast.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_harmless.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_impervious.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_imperviousarrow.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_imperviousmelee.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_interaction.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_isboss.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_persist.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_shadow.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_smallshadow.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_statis.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_statue.IsChecked), 1);
-    fs.read(reinterpret_cast<char*>(&property_watersprite.IsChecked), 1);
+    // Read 20 sprite boolean properties via raw byte to tolerate non-0x01
+    // truthy values without invoking C++ bool UB.
+    auto read_bool = [&](bool& out) {
+      uint8_t raw = 0;
+      fs.read(reinterpret_cast<char*>(&raw), 1);
+      out = (raw != 0);
+    };
+    read_bool(property_blockable.IsChecked);
+    read_bool(property_canfall.IsChecked);
+    read_bool(property_collisionlayer.IsChecked);
+    read_bool(property_customdeath.IsChecked);
+    read_bool(property_damagesound.IsChecked);
+    read_bool(property_deflectarrows.IsChecked);
+    read_bool(property_deflectprojectiles.IsChecked);
+    read_bool(property_fast.IsChecked);
+    read_bool(property_harmless.IsChecked);
+    read_bool(property_impervious.IsChecked);
+    read_bool(property_imperviousarrow.IsChecked);
+    read_bool(property_imperviousmelee.IsChecked);
+    read_bool(property_interaction.IsChecked);
+    read_bool(property_isboss.IsChecked);
+    read_bool(property_persist.IsChecked);
+    read_bool(property_shadow.IsChecked);
+    read_bool(property_smallshadow.IsChecked);
+    read_bool(property_statis.IsChecked);
+    read_bool(property_statue.IsChecked);
+    read_bool(property_watersprite.IsChecked);
 
     // Read 6 sprite stat bytes
     uint8_t prize, palette, oamnbr, hitbox, health, damage;
