@@ -190,9 +190,26 @@ std::string SerializeSidecar(const std::vector<ProposalMarkupEntry>& entries,
 
 }  // namespace
 
+void DungeonProposalMarkup::RememberSidecarState() {
+  sidecar_known_ = true;
+  std::error_code ec;
+  sidecar_exists_ = !sidecar_path_.empty() && fs::exists(sidecar_path_, ec);
+  sidecar_size_ = 0;
+  sidecar_time_ = {};
+  if (sidecar_exists_ && !ec) {
+    sidecar_size_ = fs::file_size(sidecar_path_, ec);
+    if (ec)
+      sidecar_size_ = 0;
+    sidecar_time_ = fs::last_write_time(sidecar_path_, ec);
+    if (ec)
+      sidecar_time_ = {};
+  }
+}
+
 void DungeonProposalMarkup::Open(const fs::path& proposal_path) {
   ++generation_;
   ready_ = false;
+  sidecar_known_ = false;
   std::error_code error;
   const auto canonical_path = fs::canonical(proposal_path, error);
   if (error || canonical_path != proposal_path_)
@@ -224,6 +241,47 @@ void DungeonProposalMarkup::Open(const fs::path& proposal_path) {
   entries_ = std::move(*entries);
   ready_ = true;
   error_.clear();
+  RememberSidecarState();
+}
+
+bool DungeonProposalMarkup::ReloadIfChanged() {
+  if (!ready_ || sidecar_path_.empty())
+    return false;
+  std::error_code ec;
+  const bool exists = fs::exists(sidecar_path_, ec);
+  if (ec)
+    return false;
+  uintmax_t size = 0;
+  fs::file_time_type time{};
+  if (exists) {
+    size = fs::file_size(sidecar_path_, ec);
+    if (ec)
+      return false;
+    time = fs::last_write_time(sidecar_path_, ec);
+    if (ec)
+      return false;
+  }
+  if (sidecar_known_ && exists == sidecar_exists_ &&
+      (!exists || (size == sidecar_size_ && time == sidecar_time_))) {
+    return false;
+  }
+  auto feedback = ReadArtifact(sidecar_path_);
+  if (!feedback.ok()) {
+    error_ = std::string(feedback.status().message());
+    RememberSidecarState();
+    return false;
+  }
+  auto entries = ParseSidecar(*feedback, proposal_path_);
+  if (!entries.ok()) {
+    error_ = std::string(entries.status().message());
+    RememberSidecarState();
+    return false;
+  }
+  const bool changed = (entries_ != *entries);
+  entries_ = std::move(*entries);
+  error_.clear();
+  RememberSidecarState();
+  return changed || sidecar_exists_;
 }
 
 bool DungeonProposalMarkup::Add(const ProposalMarkupEntry& draft) {
@@ -274,8 +332,10 @@ absl::Status DungeonProposalMarkup::AddInternal(
       {{proposal_path_, *proposal, **proposal},
        {sidecar_path_, *feedback, std::move(bytes)}},
       proposal_sha256_);
-  if (status.ok())
+  if (status.ok()) {
     entries_ = std::move(*updated);
+    RememberSidecarState();
+  }
   return status;
 }
 

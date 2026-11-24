@@ -3296,6 +3296,84 @@ void YazeProject::ReloadHackManifest() {
   TryLoadHackManifest();
 }
 
+std::filesystem::path YazeProject::ResolvePlanningDirectory() const {
+  auto check_base =
+      [](const std::filesystem::path& base) -> std::filesystem::path {
+    if (base.empty()) {
+      return {};
+    }
+    const auto planning = base / "Docs" / "Dev" / "Planning";
+    std::error_code ec;
+    return std::filesystem::exists(planning, ec) ? planning
+                                                 : std::filesystem::path{};
+  };
+
+  if (!code_folder.empty()) {
+    if (auto dir =
+            check_base(std::filesystem::path(GetAbsolutePath(code_folder)));
+        !dir.empty()) {
+      return dir;
+    }
+  }
+  if (!hack_manifest_file.empty()) {
+    const auto manifest_path =
+        std::filesystem::path(GetAbsolutePath(hack_manifest_file));
+    if (auto dir = check_base(manifest_path.parent_path()); !dir.empty()) {
+      return dir;
+    }
+  }
+  if (!filepath.empty()) {
+    if (auto dir = check_base(std::filesystem::path(filepath).parent_path());
+        !dir.empty()) {
+      return dir;
+    }
+  }
+  return {};
+}
+
+bool YazeProject::ReloadProjectRegistry() {
+  const auto planning_dir = ResolvePlanningDirectory();
+  if (planning_dir.empty()) {
+    return false;
+  }
+  const auto base = planning_dir.parent_path().parent_path().parent_path();
+  const auto previous_labels =
+      hack_manifest.project_registry().all_resource_labels;
+  auto status = hack_manifest.LoadProjectRegistry(base.string());
+  if (!status.ok()) {
+    LOG_WARN("Project", "Failed to reload project registry from %s: %s",
+             base.string().c_str(), std::string(status.message()).c_str());
+    return false;
+  }
+
+  for (const auto& [type_key, old_labels] : previous_labels) {
+    auto type_it = resource_labels.find(type_key);
+    if (type_it == resource_labels.end()) {
+      continue;
+    }
+    for (const auto& [id_str, old_label] : old_labels) {
+      auto entry_it = type_it->second.find(id_str);
+      if (entry_it != type_it->second.end() && entry_it->second == old_label) {
+        type_it->second.erase(entry_it);
+      }
+    }
+    if (type_it->second.empty()) {
+      resource_labels.erase(type_it);
+    }
+  }
+
+  for (const auto& [type_key, new_labels] :
+       hack_manifest.project_registry().all_resource_labels) {
+    auto& type_map = resource_labels[type_key];
+    for (const auto& [id_str, new_label] : new_labels) {
+      if (!type_map.contains(id_str)) {
+        type_map[id_str] = new_label;
+      }
+    }
+  }
+  return true;
+}
+
 void YazeProject::ReloadZ3dkSettings() {
   TryLoadZ3dkConfig();
 }
@@ -3556,40 +3634,44 @@ void YazeProject::TryLoadHackManifest() {
     zelda3::GetResourceLabels().SetHackManifest(&hack_manifest);
   }
 
-  auto try_load_registry = [&](const std::filesystem::path& base) -> bool {
+  auto planning_base =
+      [&](const std::filesystem::path& base) -> std::filesystem::path {
     if (base.empty()) {
-      return false;
+      return {};
     }
     const auto planning = base / "Docs" / "Dev" / "Planning";
-    if (!std::filesystem::exists(planning)) {
-      return false;
-    }
+    std::error_code ec;
+    return std::filesystem::exists(planning, ec) ? planning
+                                                 : std::filesystem::path{};
+  };
+
+  std::filesystem::path planning_dir;
+  // Prefer configured code_folder when valid.
+  if (!code_folder.empty()) {
+    planning_dir =
+        planning_base(std::filesystem::path(GetAbsolutePath(code_folder)));
+  }
+
+  // Fallback to the manifest directory if code_folder is stale/misconfigured.
+  if (planning_dir.empty() && !loaded_manifest_path.empty()) {
+    planning_dir = planning_base(loaded_manifest_path.parent_path());
+  }
+
+  // Last fallback: project directory.
+  if (planning_dir.empty() && !filepath.empty()) {
+    planning_dir = planning_base(std::filesystem::path(filepath).parent_path());
+  }
+
+  bool registry_loaded = false;
+  if (!planning_dir.empty()) {
+    const auto base = planning_dir.parent_path().parent_path().parent_path();
     auto status = hack_manifest.LoadProjectRegistry(base.string());
     if (!status.ok()) {
       LOG_WARN("Project", "Failed to load project registry from %s: %s",
                base.string().c_str(), std::string(status.message()).c_str());
-      return false;
+    } else {
+      registry_loaded = hack_manifest.HasProjectRegistry();
     }
-    return hack_manifest.HasProjectRegistry();
-  };
-
-  bool registry_loaded = false;
-
-  // Prefer configured code_folder when valid.
-  if (!code_folder.empty()) {
-    registry_loaded =
-        try_load_registry(std::filesystem::path(GetAbsolutePath(code_folder)));
-  }
-
-  // Fallback to the manifest directory if code_folder is stale/misconfigured.
-  if (!registry_loaded && !loaded_manifest_path.empty()) {
-    registry_loaded = try_load_registry(loaded_manifest_path.parent_path());
-  }
-
-  // Last fallback: project directory.
-  if (!registry_loaded && !filepath.empty()) {
-    registry_loaded =
-        try_load_registry(std::filesystem::path(filepath).parent_path());
   }
 
   if (!registry_loaded) {

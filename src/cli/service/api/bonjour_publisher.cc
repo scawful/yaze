@@ -1,5 +1,7 @@
 #include "cli/service/api/bonjour_publisher.h"
 
+#include <algorithm>
+
 #include "util/log.h"
 
 #ifdef __APPLE__
@@ -14,24 +16,28 @@ BonjourPublisher::~BonjourPublisher() {
   Unpublish();
 }
 
-void BonjourPublisher::Publish(int port, const std::string& rom_title) {
+void BonjourPublisher::Publish(int port, const std::string& rom_title,
+                               const std::string& version,
+                               const std::string& capabilities) {
 #ifdef __APPLE__
   if (published_)
     return;
 
-  // Build TXT record: version=1, rom=<title>, capabilities=render,commands,annotations
+  // Build TXT record: version=<ver>, rom=<title>, capabilities=<caps>
   TXTRecordRef txt;
   TXTRecordCreate(&txt, 0, nullptr);
-  TXTRecordSetValue(&txt, "version", 1, "1");
+  auto set_txt = [&txt](const char* key, const std::string& val) {
+    const uint8_t len = static_cast<uint8_t>(std::min<size_t>(val.size(), 255));
+    TXTRecordSetValue(&txt, key, len, val.data());
+  };
 
-  std::string capabilities = "render,commands,annotations";
-  TXTRecordSetValue(&txt, "capabilities",
-                    static_cast<uint8_t>(capabilities.size()),
-                    capabilities.c_str());
-
+  set_txt("version", version.empty() ? std::string("1.0") : version);
+  set_txt("capabilities",
+          capabilities.empty()
+              ? std::string("proposals,annotations,render,board,commands")
+              : capabilities);
   if (!rom_title.empty()) {
-    TXTRecordSetValue(&txt, "rom", static_cast<uint8_t>(rom_title.size()),
-                      rom_title.c_str());
+    set_txt("rom", rom_title);
   }
 
   DNSServiceErrorType err =
@@ -58,6 +64,8 @@ void BonjourPublisher::Publish(int port, const std::string& rom_title) {
 #else
   (void)port;
   (void)rom_title;
+  (void)version;
+  (void)capabilities;
   LOG_INFO("BonjourPublisher",
            "Bonjour discovery not available on this platform");
 #endif

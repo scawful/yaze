@@ -3,6 +3,8 @@
 
 #include <functional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "absl/status/statusor.h"
 
@@ -38,10 +40,30 @@ class RenderService;
 namespace cli {
 namespace api {
 
+struct HealthContext {
+  const BonjourPublisher* bonjour = nullptr;
+  std::string version = "1.0";
+  std::string service = "z3ed";
+  std::string rom_sha1;
+  bool auth_required = false;
+  bool board_proxy = false;
+  std::vector<std::string> capabilities = {"proposals", "annotations", "render",
+                                           "board", "commands"};
+};
+
 // Health check endpoint.  The optional |bonjour| pointer is used to report
 // discovery availability in the response JSON.
 void HandleHealth(const httplib::Request& req, httplib::Response& res,
                   const BonjourPublisher* bonjour = nullptr);
+void HandleHealth(const httplib::Request& req, httplib::Response& res,
+                  const HealthContext& ctx);
+
+// Token helpers for remote Bearer authentication (cross-platform; default
+// token location is `~/.yaze/remote-api.token`).
+std::string DefaultRemoteApiTokenPath();
+absl::StatusOr<std::string> LoadOrCreateAuthToken(const std::string& path = "");
+bool ValidateBearerAuth(const httplib::Request& req,
+                        std::string_view expected_token);
 
 // List available models
 void HandleListModels(const httplib::Request& req, httplib::Response& res);
@@ -73,13 +95,24 @@ void ApplyCorsHeaders(httplib::Response& res);
 // Render dungeon room to PNG image.
 // GET /api/v1/render/dungeon?room=<id>[&overlays=collision,sprites,...][&scale=<f>]
 void HandleRenderDungeon(const httplib::Request& req, httplib::Response& res,
-                         yaze::app::service::RenderService* render_service);
+                         yaze::app::service::RenderService* render_service,
+                         const std::string& project_path = "");
 
 // Return JSON metadata for a dungeon room (no rendering).
 // GET /api/v1/render/dungeon/metadata?room=<id>
 void HandleRenderDungeonMetadata(
     const httplib::Request& req, httplib::Response& res,
     yaze::app::service::RenderService* render_service);
+
+// Render an overworld area to PNG image.
+// GET /api/v1/render/overworld?screen=<id>[&overlays=...][&scale=<f>][&phase=<-1|0..2>]
+void HandleRenderOverworld(const httplib::Request& req, httplib::Response& res,
+                           yaze::app::service::RenderService* render_service);
+
+// Render a 128x32 SNES GFX sheet to PNG image.
+// GET /api/v1/render/sheet?id=<id>
+void HandleRenderSheet(const httplib::Request& req, httplib::Response& res,
+                       const yaze::Rom* rom);
 
 // CORS preflight handler for OPTIONS requests.
 void HandleCorsPreflight(const httplib::Request& req, httplib::Response& res);
@@ -98,7 +131,7 @@ void HandleCommandExecuteDisabled(const httplib::Request& req,
 // GET /api/v1/command/list
 void HandleCommandList(const httplib::Request& req, httplib::Response& res);
 
-// Annotation CRUD endpoints.
+// Legacy annotation CRUD endpoints (Docs/Dev/Planning/annotations.json).
 // GET    /api/v1/annotations[?room=<id>]
 void HandleAnnotationList(const httplib::Request& req, httplib::Response& res,
                           const std::string& project_path);
@@ -114,6 +147,42 @@ void HandleAnnotationUpdate(const httplib::Request& req, httplib::Response& res,
 // DELETE /api/v1/annotations/<id>
 void HandleAnnotationDelete(const httplib::Request& req, httplib::Response& res,
                             const std::string& project_path);
+
+// Canvas annotation v1 endpoints (<project_dir>/annotations.json).
+void HandleCanvasAnnotationList(const httplib::Request& req,
+                                httplib::Response& res,
+                                const std::string& project_path);
+void HandleCanvasAnnotationCreate(const httplib::Request& req,
+                                  httplib::Response& res,
+                                  const std::string& project_path,
+                                  const std::string& default_rom_sha1 = "");
+void HandleCanvasAnnotationUpdate(const httplib::Request& req,
+                                  httplib::Response& res,
+                                  const std::string& project_path);
+void HandleCanvasAnnotationDelete(const httplib::Request& req,
+                                  httplib::Response& res,
+                                  const std::string& project_path);
+void HandleCanvasAnnotationReply(const httplib::Request& req,
+                                 httplib::Response& res,
+                                 const std::string& project_path);
+
+// Proposal queue endpoints.
+void HandleProposalList(const httplib::Request& req, httplib::Response& res,
+                        const std::string& project_path);
+void HandleProposalDetail(const httplib::Request& req, httplib::Response& res,
+                          const std::string& project_path);
+void HandleProposalPreview(const httplib::Request& req, httplib::Response& res,
+                           const std::string& project_path);
+void HandleProposalStateUpdate(const httplib::Request& req,
+                               httplib::Response& res,
+                               const std::string& project_path);
+void HandleProposalFeedback(const httplib::Request& req, httplib::Response& res,
+                            const std::string& project_path,
+                            const std::string& rom_path = "");
+
+// Loopback planning board reverse proxy.
+void HandleBoardProxy(const httplib::Request& req, httplib::Response& res,
+                      const std::string& target_base_url);
 
 }  // namespace api
 }  // namespace cli

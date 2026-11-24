@@ -474,6 +474,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool CanTriggerUpdateAndRelaunch() const;
   absl::Status TriggerUpdateAndRelaunch();
   void PollExternalRomChangeForTest();
+  void PollProjectRegistryChangeForTest();
 
   bool HasPendingUnsavedSessionAction() const;
   std::string GetPendingUnsavedSessionActionPrompt() const;
@@ -772,6 +773,8 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void PollProjectWorkflowTasks();
   void RefreshWatchedRomFingerprint();
   void PollExternalRomChange();
+  void PollProjectRegistryChange(bool ignore_interval = false);
+  void PollCanvasAnnotationsChange();
   void PollLocalUpdateChannel();
   void RecordOpenedProjectPath(const std::string& project_filepath,
                                bool allow_dialogs);
@@ -1086,6 +1089,18 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool local_update_ready_ = false;
   core::LocalUpdateStatus cached_local_update_status_;
   std::chrono::steady_clock::time_point last_update_poll_time_{};
+
+  struct WatchedRegistryFile {
+    bool exists = false;
+    uintmax_t size = 0;
+    std::filesystem::file_time_type mtime{};
+    bool operator==(const WatchedRegistryFile&) const = default;
+  };
+  std::string watched_registry_dir_;
+  std::array<WatchedRegistryFile, 4> watched_registry_files_{};
+  std::chrono::steady_clock::time_point last_registry_poll_time_{};
+  bool in_registry_poll_ = false;
+  std::chrono::steady_clock::time_point last_annotations_poll_time_{};
 
   bool was_project_editor_active_ = false;
   std::shared_ptr<PrivateRomDiffView> private_rom_diff_view_;

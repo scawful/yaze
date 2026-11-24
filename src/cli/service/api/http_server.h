@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -37,13 +38,20 @@ namespace api {
 
 class HttpServer {
  public:
+  struct RomInfo {
+    std::string title;
+    std::string sha1;
+  };
+
   using SymbolProviderSource = std::function<emu::debug::SymbolProvider*()>;
   using RenderServiceSource = std::function<app::service::RenderService*()>;
   using RomSource = std::function<Rom*()>;
+  using RomInfoSource = std::function<RomInfo()>;
   using ProjectPathSource = std::function<std::string()>;
   using WindowAction = std::function<bool()>;
   using EditorControl =
       std::function<absl::StatusOr<std::string>(const std::string&)>;
+  using UiDispatch = std::function<absl::Status(const std::function<void()>&)>;
   void SetEditorControl(EditorControl control) {
     editor_control_ = std::move(control);
   }
@@ -64,6 +72,23 @@ class HttpServer {
   // Start().
   void SetCommandExecutionEnabled(bool enabled) {
     command_execution_enabled_ = enabled;
+  }
+
+  // Gateway identity and security configuration (call before Start()).
+  void SetServiceName(std::string service_name) {
+    service_name_ = std::move(service_name);
+  }
+  void SetVersion(std::string version) { version_ = std::move(version); }
+  void SetRemoteApiEnabled(bool enabled) { remote_api_enabled_ = enabled; }
+  void SetAuthToken(std::string token) { auth_token_ = std::move(token); }
+  absl::Status LoadOrGenerateAuthToken(const std::string& token_file = "");
+  bool HasAuthToken() const { return !auth_token_.empty(); }
+  void SetBoardProxyUrl(std::string url) { board_proxy_url_ = std::move(url); }
+  void SetRomInfoSource(RomInfoSource source) {
+    rom_info_source_ = std::move(source);
+  }
+  void SetUiDispatch(UiDispatch dispatch) {
+    ui_dispatch_ = std::move(dispatch);
   }
 
   // Stop the server.
@@ -108,22 +133,31 @@ class HttpServer {
  private:
   void RunServer(int port);
   void RegisterRoutes();
+  std::vector<std::string> CapabilitiesList() const;
+  RomInfo ReadRomInfoSafe() const;
 
   std::unique_ptr<httplib::Server> server_;
   std::unique_ptr<std::thread> server_thread_;
   std::atomic<bool> is_running_{false};
   int port_ = 0;
   bool editor_control_only_ = false;
+  bool remote_api_enabled_ = false;
   std::string bind_address_ = "0.0.0.0";
   bool command_execution_enabled_ = true;
+  std::string version_ = "1.0";
+  std::string service_name_ = "z3ed";
+  std::string auth_token_;
+  std::string board_proxy_url_;
   BonjourPublisher bonjour_;
   SymbolProviderSource symbol_source_;
   RenderServiceSource render_source_;
   RomSource rom_source_;
+  RomInfoSource rom_info_source_;
   ProjectPathSource project_path_source_;
   WindowAction window_show_;
   WindowAction window_hide_;
   EditorControl editor_control_;
+  UiDispatch ui_dispatch_;
 };
 
 }  // namespace api

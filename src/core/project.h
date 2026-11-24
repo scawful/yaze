@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -660,6 +661,8 @@ struct YazeProject {
 
   // Hack manifest (ASM integration) reload hook (safe no-op if unset).
   void ReloadHackManifest();
+  std::filesystem::path ResolvePlanningDirectory() const;
+  bool ReloadProjectRegistry();
   void ReloadZ3dkSettings();
   bool HasZ3dkConfig() const { return z3dk_settings.loaded; }
   std::string GetZ3dkArtifactPath(absl::string_view artifact_name) const;
