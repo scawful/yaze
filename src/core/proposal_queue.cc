@@ -200,9 +200,13 @@ absl::StatusOr<ProposalQueueEntry> InspectPrivateRom(
 }
 
 absl::Status InspectWorkspace(const fs::path& path,
+                              const fs::path& requested_project,
                               const std::string& packet_sha,
                               ProposalQueueEntry& out) {
   ASSIGN_OR_RETURN(auto workspace, LoadProposalWorkspace(path.parent_path()));
+  if (!requested_project.empty() && requested_project != workspace.project_file)
+    return absl::FailedPreconditionError(
+        "This project is not the packet’s bound draft");
   out.kind = "workbench";
   out.id = workspace.proposal_id;
   out.packet_path = workspace.root.string();
@@ -243,12 +247,16 @@ absl::StatusOr<ProposalQueueEntry> InspectPacket(
     const fs::path& anchor) {
   ASSIGN_OR_RETURN(auto path, SourcePath(input));
   std::error_code ec;
+  fs::path requested_project;
   if (fs::is_directory(path, ec)) {
-    if (path.extension() == ".yazeproj")
+    if (path.extension() == ".yazeproj") {
+      requested_project = path / "project.yaze";
       path = path.parent_path();
+    }
     path /= "proposal.json";
   } else if (path.filename() == "project.yaze" &&
              path.parent_path().extension() == ".yazeproj") {
+    requested_project = path;
     path = path.parent_path().parent_path() / "proposal.json";
   }
   ASSIGN_OR_RETURN(auto text, ReadText(path));
@@ -258,6 +266,10 @@ absl::StatusOr<ProposalQueueEntry> InspectPacket(
   ProposalQueueEntry entry;
   entry.source_anchor = anchor;
   entry.schema = Field(doc, "schema");
+  if (!requested_project.empty() &&
+      entry.schema != "yaze.proposal-workbench.v1")
+    return absl::FailedPreconditionError(
+        "This project has no Workbench proposal manifest");
   entry.packet_path = path.string();
   entry.author = Field(doc, "author");
   entry.summary = Field(doc, "summary");
@@ -269,7 +281,7 @@ absl::StatusOr<ProposalQueueEntry> InspectPacket(
     if (path.filename() != "proposal.json")
       return absl::InvalidArgumentError(
           "Expected the Workbench packet's proposal.json");
-    RETURN_IF_ERROR(InspectWorkspace(path, sha, entry));
+    RETURN_IF_ERROR(InspectWorkspace(path, requested_project, sha, entry));
     entry.title = Field(doc, "title");
   } else if (entry.schema == kActorProposalSchema) {
     ASSIGN_OR_RETURN(auto actor, ParseActorProposal(text));

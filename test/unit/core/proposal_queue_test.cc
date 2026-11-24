@@ -222,6 +222,9 @@ TEST_F(ProposalQueueTest, WorkbenchIncludesSavedDraftAndPreservedBaseline) {
       {"baseline_inventory_sha256", ComputeSourceArtifactSha256("{}")},
       {"baseline_files_inventory_sha256", ComputeSourceArtifactSha256("{}")}};
   Write("packet/proposal.json", manifest.dump());
+  Write("packet/Unrelated.yazeproj/project.yaze",
+        "[files]\nrom_filename=rom\n");
+  EXPECT_FALSE(OfferProposalToQueue(dir, packet / "Unrelated.yazeproj").ok());
   auto row = OfferProposalToQueue(dir, packet / "Draft.yazeproj");
   ASSERT_TRUE(row.ok()) << row.status();
   EXPECT_EQ(row->packet_path, packet.string());
