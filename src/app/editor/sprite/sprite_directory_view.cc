@@ -268,7 +268,8 @@ void DrawStageDetails(const QuestStageSummary& stage,
         compare_other && compare_other->sets_flag != stage.sets_flag);
     ImGui::TextWrapped("%s", stage.sets_flag.c_str());
   }
-  if (!stage.sram_bit_const.empty()) {
+  if (!stage.sram_bit_const.empty() &&
+      !absl::StrContains(stage.sets_flag, stage.sram_bit_const)) {
     DrawFieldHeader(
         tr("SRAM bit"),
         compare_other && compare_other->sram_bit_const != stage.sram_bit_const);
