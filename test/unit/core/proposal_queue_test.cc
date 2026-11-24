@@ -423,6 +423,7 @@ TEST_F(ProposalQueueTest, CopyPacketStagesIntoWorkspacePacketsDir) {
       {"proposal_id", "copied-draft"},
       {"domain", "dungeon"},
       {"target", 54},
+      {"graphics_entrance_slot", 0},
       {"draft_project", "Draft.yazeproj"},
       {"rom", "rom"},
       {"references", json::array()},
