@@ -213,8 +213,7 @@ TEST_F(MapPropertiesContextMenuTest,
 
   // With valid map metadata but no tile16 (-1), Edit Sheet Live disables while
   // Edit Area Palette stays enabled for the map itself.
-  target_.map_id = 0x4B;
-  target_.parent_map_id = 0x42;
+  target_ = expected;
   target_.tile16_id = -1;
   Build();
   live_item = FindRootMenuItem(canvas_, "Edit Sheet Live...");
@@ -419,6 +418,8 @@ TEST_F(MapPropertiesContextMenuTest, TopLevelOrderAndCount) {
                                           "Sample Tile16",
                                           "Edit Tile16...",
                                           "Edit Graphics...",
+                                          "Edit Sheet Live...",
+                                          "Edit Area Palette...",
                                           "Select This Map",
                                           "Map Properties...",
                                           "Pin Map",

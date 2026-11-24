@@ -8018,5 +8018,25 @@ TEST_F(PaletteWorkspaceTest, FailedFileWriteRestoresBaselineAndAllowsRetry) {
   EXPECT_EQ(groups.dungeon_main.palette_ref(0)[3].snes(), 0x1234);
 }
 
+TEST_F(PaletteWorkspaceTest,
+       OpenGroupPanelFloatingPinsAndOpensWithoutSwitchingEditor) {
+  auto* const editor_before = manager->GetCurrentEditor();
+  EXPECT_FALSE(manager->window_manager().IsWindowOpen(0, "palette.ow_main"));
+  EXPECT_FALSE(manager->window_manager().IsWindowPinned(0, "palette.ow_main"));
+
+  ASSERT_OK(palette->OpenGroupPanelFloating("ow_main", 2, 3));
+  EXPECT_EQ(manager->GetCurrentEditor(), editor_before);
+  EXPECT_TRUE(manager->window_manager().IsWindowOpen(0, "palette.ow_main"));
+  EXPECT_TRUE(manager->window_manager().IsWindowPinned(0, "palette.ow_main"));
+  auto* panel = dynamic_cast<OverworldMainPalettePanel*>(
+      manager->window_manager().GetWindowContent(0, "palette.ow_main"));
+  ASSERT_NE(panel, nullptr);
+  EXPECT_EQ(panel->GetSelectedPaletteIndex(), 2);
+  EXPECT_EQ(panel->GetSelectedColorIndex(), 3);
+
+  EXPECT_EQ(palette->OpenGroupPanelFloating("nonexistent_group", 0).code(),
+            absl::StatusCode::kInvalidArgument);
+}
+
 }  // namespace
 }  // namespace yaze::editor

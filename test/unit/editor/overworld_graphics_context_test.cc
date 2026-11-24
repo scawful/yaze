@@ -545,6 +545,11 @@ TEST_F(OverworldGraphicsContextTest,
   EXPECT_EQ(quadrant_fallback->palette_index, 4);
   EXPECT_EQ(quadrant_fallback->color_index, -1);
 
+  EXPECT_EQ(ResolveOverworldPaletteTarget(map_, std::nullopt, 0, nullptr)
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+  map_.SetGameData(&data_);
   zelda3::GameData foreign;
   EXPECT_EQ(ResolveOverworldPaletteTarget(map_, std::nullopt, 0, &foreign)
                 .status()

@@ -45,6 +45,7 @@
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/message/message_editor.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
 #include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
@@ -1588,19 +1589,35 @@ TEST_F(AuthoringSaveWorkflowTest,
   ASSERT_OK(AuthoringSaveWorkflowTestPeer::DrawOverworld(*ow));
 
   auto& world = ow->overworld();
-  const gfx::TileInfo info(64, 2, false, false, false);
-  (*world.mutable_tiles16())[0] = gfx::Tile16(info, info, info, info);
-
-  OverworldContextTarget target;
-  target.map_id = 0;
-  target.parent_map_id = world.overworld_map(0)->parent();
-  target.world = 0;
-  target.game_state = 0;
-  target.world_position = ImVec2(0, 0);
-  target.tile16_id = 0;
-
-  ASSERT_OK(ow->OpenGraphicsForContextTile16Live(target));
-  ASSERT_OK(ow->OpenAreaPaletteForContext(target));
+  absl::Status opened = absl::NotFoundError("No editable tile on map");
+  OverworldContextTarget accepted_target;
+  int accepted_quadrant = 0;
+  for (int y = 0; y < 32 && !opened.ok(); ++y) {
+    for (int x = 0; x < 32 && !opened.ok(); ++x) {
+      const auto tile = world.GetMapTiles(0)[x][y];
+      for (int quadrant = 0; quadrant < 4 && !opened.ok(); ++quadrant) {
+        OverworldContextTarget clicked;
+        clicked.map_id = 0;
+        clicked.parent_map_id = world.overworld_map(0)->parent();
+        clicked.world = 0;
+        clicked.game_state = 0;
+        clicked.world_position =
+            ImVec2(x * 16 + (quadrant % 2) * 8, y * 16 + (quadrant / 2) * 8);
+        clicked.tile16_id = tile;
+        opened = ow->OpenGraphicsForContextTile16Live(clicked);
+        if (opened.ok()) {
+          accepted_target = clicked;
+          accepted_quadrant = quadrant;
+        }
+      }
+    }
+  }
+  ASSERT_OK(opened);
+  const auto expected_palette = ResolveOverworldPaletteTarget(
+      *world.overworld_map(0), world.tiles16()[accepted_target.tile16_id],
+      accepted_quadrant, ow->game_data());
+  ASSERT_TRUE(expected_palette.ok()) << expected_palette.status();
+  ASSERT_OK(ow->OpenAreaPaletteForContext(accepted_target));
 
   // Both actions must keep Overworld active while pinning Pixel + Palette
   // panels open for side-by-side editing.
@@ -1611,10 +1628,10 @@ TEST_F(AuthoringSaveWorkflowTest,
                                                       "graphics.pixel_editor"));
   EXPECT_TRUE(manager_->window_manager().IsWindowPinned(
       session_id, "graphics.pixel_editor"));
-  EXPECT_TRUE(
-      manager_->window_manager().IsWindowOpen(session_id, "palette.ow_main"));
-  EXPECT_TRUE(
-      manager_->window_manager().IsWindowPinned(session_id, "palette.ow_main"));
+  EXPECT_TRUE(manager_->window_manager().IsWindowOpen(
+      session_id, expected_palette->window_id));
+  EXPECT_TRUE(manager_->window_manager().IsWindowPinned(
+      session_id, expected_palette->window_id));
 
   // Sheet pixel edits in the shared session store must refresh the Overworld
   // bitmap while remaining in OverworldEditor.
