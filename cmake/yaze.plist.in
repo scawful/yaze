@@ -16,6 +16,48 @@
 			<key>LSItemContentTypes</key>
 			<array><string>com.scawful.yaze.proposal</string></array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Yaze Project Bundle</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array><string>org.halext.yaze.project</string></array>
+			<key>LSTypeIsPackage</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Yaze Project</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array><string>com.scawful.yaze.project-file</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>ZScream Project</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array><string>org.zscream.project</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Super Nintendo ROM</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array><string>com.retroarch.sfc</string><string>com.retroarch.smc</string><string>org.halext.sfc</string></array>
+		</dict>
 	</array>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
@@ -31,6 +73,83 @@
 				<key>public.filename-extension</key>
 				<array><string>yazeproposal</string></array>
 			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.halext.yaze.project</string>
+			<key>UTTypeDescription</key>
+			<string>Yaze Project Bundle</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>com.apple.package</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>yazeproj</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.scawful.yaze.project-file</string>
+			<key>UTTypeDescription</key>
+			<string>Yaze Project</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.text</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>yaze</string></array>
+			</dict>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.zscream.project</string>
+			<key>UTTypeDescription</key>
+			<string>ZScream Project</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>zsproj</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.retroarch.sfc</string>
+			<key>UTTypeDescription</key>
+			<string>Super Nintendo ROM</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>sfc</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.retroarch.smc</string>
+			<key>UTTypeDescription</key>
+			<string>Super Nintendo ROM</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>smc</string></array>
+			</dict>
+		</dict>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.scawful.yaze.proposal</string>
+			<key>CFBundleURLSchemes</key>
+			<array><string>yaze-proposal</string></array>
 		</dict>
 	</array>
 	<key>CFBundleExecutable</key>

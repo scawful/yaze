@@ -348,6 +348,7 @@ void StatusBar::Draw() {
       ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNavFocus |
       ImGuiWindowFlags_NoBringToFrontOnFocus;
 
+  ImGui::SetNextWindowViewport(viewport->ID);
   gui::FixedPanel bar("##StatusBar", ImVec2(viewport->WorkPos.x, bar_y),
                       ImVec2(viewport->WorkSize.x, bar_height),
                       {.bg = bar_bg,

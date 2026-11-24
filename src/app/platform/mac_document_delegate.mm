@@ -44,6 +44,17 @@ std::string Extension(const std::string& path) {
   for (NSURL* url in urls) {
     if (url.isFileURL && (url.host.length == 0 || [url.host caseInsensitiveCompare:@"localhost"] == NSOrderedSame)) {
       [self application:application openFile:url.path];
+    } else if ([url.scheme isEqualToString:@"yaze-proposal"]) {
+      // Dashboard URLs identify one published document, never a URL-supplied path.
+      NSString* digest = url.lastPathComponent;
+      if (digest.length != 64 ||
+          [digest rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location != NSNotFound ||
+          ![url.absoluteString isEqualToString:[@"yaze-proposal://open/" stringByAppendingString:digest]]) continue;
+      NSURL* cache = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory
+                                                          inDomains:NSUserDomainMask].firstObject;
+      NSURL* folder = [cache URLByAppendingPathComponent:@"com.scawful.yaze.qualified/proposals" isDirectory:YES];
+      NSString* name = [digest stringByAppendingPathExtension:@"yazeproposal"];
+      [self application:application openFile:[folder URLByAppendingPathComponent:name].path];
     }
   }
 }

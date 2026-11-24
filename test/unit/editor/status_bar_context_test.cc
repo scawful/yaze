@@ -124,6 +124,27 @@ class StatusBarContextClickTest : public ::testing::Test {
   ImGuiContext* context_ = nullptr;
 };
 
+TEST_F(StatusBarContextClickTest, StaysOnMainViewportWhenPanelsCanDetach) {
+  ImGui::NewFrame();
+  // Exercise viewport assignment without creating native test windows.
+  auto& ctx = *ImGui::GetCurrentContext();
+  const auto original_flags = ctx.ConfigFlagsCurrFrame;
+  ctx.ConfigFlagsCurrFrame |= ImGuiConfigFlags_ViewportsEnable;
+  ctx.IO.ConfigViewportsNoAutoMerge = true;
+  ImGui::Begin("Detachable editor");
+  EXPECT_NE(ImGui::GetWindowViewport()->ID, ImGui::GetMainViewport()->ID);
+  ImGui::End();
+  bar_.Draw();
+  const auto* bar = ImGui::FindWindowByName("##StatusBar");
+  EXPECT_NE(bar, nullptr);
+  if (bar) {
+    EXPECT_EQ(bar->ViewportId, ImGui::GetMainViewport()->ID);
+    EXPECT_FALSE(bar->ViewportOwned);
+  }
+  ctx.ConfigFlagsCurrFrame = original_flags;
+  ImGui::Render();
+}
+
 TEST_F(StatusBarContextClickTest, ChipsInvokeOnlyTheirCallbackOncePerClick) {
   int dirty_clicks = 0;
   int editor_clicks = 0;
