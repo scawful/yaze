@@ -149,11 +149,12 @@ struct RenderedSprite {
   std::string name;
 };
 
-// Renders previews and writes each distinct image once.
+// Renders previews. With an out_dir (batch mode) it also writes each
+// distinct image there once; single mode writes its own --out instead.
 class SpritePreviewWriter {
  public:
   SpritePreviewWriter(const project::YazeProject* project,
-                      std::filesystem::path out_dir,
+                      std::optional<std::filesystem::path> out_dir,
                       const resources::CommandInvocationContext& invocation)
       : out_dir_(std::move(out_dir)), invocation_(invocation) {
     if (project != nullptr && project->hack_manifest.loaded()) {
@@ -186,9 +187,10 @@ class SpritePreviewWriter {
           zelda3::SpritePreviewDigest(rendered.image, context.cgram);
       rendered.file =
           absl::StrFormat("sprite_%02X_%s.png", sprite.id(), digest);
-      auto& image = images_[rendered.file];
-      if (image.is_null()) {
-        RETURN_IF_ERROR(WritePng(rendered.file, rendered.image, context));
+      if (out_dir_.has_value() && !images_.contains(rendered.file)) {
+        RETURN_IF_ERROR(
+            WritePngTo(*out_dir_ / rendered.file, rendered.image, context));
+        Json& image = images_[rendered.file];
         image["file"] = rendered.file;
         image["id"] = Hex2(sprite.id());
         image["name"] = rendered.name;
@@ -199,7 +201,9 @@ class SpritePreviewWriter {
         image["offset_y"] = rendered.image.offset_y;
         image["contexts"] = Json::array();
       }
-      AddUnique(image["contexts"], context.key);
+      if (const auto it = images_.find(rendered.file); it != images_.end()) {
+        AddUnique(it->second["contexts"], context.key);
+      }
     } else {
       const auto key = std::make_pair(
           static_cast<int>(sprite.id()),
@@ -229,7 +233,6 @@ class SpritePreviewWriter {
     }
   }
 
-  // Writes one PNG to an explicit path (single mode).
   absl::Status WritePngTo(const std::filesystem::path& path,
                           const zelda3::SpritePreviewImage& image,
                           const SpriteContext& context) {
@@ -272,13 +275,7 @@ class SpritePreviewWriter {
     array.push_back(value);
   }
 
-  absl::Status WritePng(const std::string& file,
-                        const zelda3::SpritePreviewImage& image,
-                        const SpriteContext& context) {
-    return WritePngTo(out_dir_ / file, image, context);
-  }
-
-  std::filesystem::path out_dir_;
+  std::optional<std::filesystem::path> out_dir_;
   const resources::CommandInvocationContext& invocation_;
   std::string hack_name_;
   zelda3::SpritePreviewResourceCache resources_;
@@ -436,7 +433,7 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
 
     const zelda3::Sprite sprite(static_cast<uint8_t>(id), 0, 0,
                                 static_cast<uint8_t>(subtype), 0);
-    SpritePreviewWriter writer(project_, out.parent_path(), invocation_context);
+    SpritePreviewWriter writer(project_, std::nullopt, invocation_context);
     ASSIGN_OR_RETURN(const auto* rendered, writer.Render(context, sprite));
     const auto& image = rendered->image;
     if (image.status == zelda3::SpritePreviewStatus::kOk) {

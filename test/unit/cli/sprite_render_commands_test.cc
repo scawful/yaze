@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <string>
 #include <vector>
@@ -92,6 +93,10 @@ TEST_F(SpriteRenderRunTest, SingleRoomRenderReportsStatusAndAnchor) {
       json.contains("Sprite Render") ? json["Sprite Render"] : json;
   ASSERT_TRUE(result.contains("status")) << output;
   EXPECT_EQ(result["context"], "room:0x000");
+  // Single mode writes --out and nothing else.
+  const auto written = std::distance(fs::directory_iterator(directory_),
+                                     fs::directory_iterator());
+  EXPECT_EQ(written, result["status"] == "ok" ? 1 : 0);
   if (result["status"] == "ok") {
     EXPECT_TRUE(fs::exists(out));
     EXPECT_TRUE(result.contains("offset_x"));
