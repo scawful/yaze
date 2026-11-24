@@ -70,7 +70,8 @@ inline absl::Status Validate(const project::SpriteBehavior& behavior,
   if (!checked.ok())
     return checked.status();
   for (const auto& action : behavior.actions) {
-    if (action.animation >= static_cast<int>(sprite.animations.size()))
+    if (action.animation < 0 ||
+        action.animation >= static_cast<int>(sprite.animations.size()))
       return absl::FailedPreconditionError(
           "Action references a missing animation");
     const auto& animation = sprite.animations[action.animation];

@@ -44,6 +44,10 @@ struct Tile16Commit {
   int tile_id = -1;
   gfx::Tile16 tile_data;
   std::optional<int> map_id;
+  // When set and an Overworld document is bound, routes definition writes to
+  // that world's Tile16 bank (0=LW/shared, 1=DW/OOST World-1, 2=SW) so Undo
+  // and Redo never mutate the wrong bank after switching worlds.
+  std::optional<int> world_id;
 };
 
 /// Logical pixel position within a Tile16 (origin top-left, units = source

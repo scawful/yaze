@@ -1,0 +1,296 @@
+#include "app/editor/editor_manager.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "absl/strings/str_format.h"
+#include "app/editor/system/session/pending_rom_model_changes.h"
+#include "core/proposal_queue.h"
+#include "imgui/imgui.h"
+#include "rom/private_rom_diff.h"
+#include "util/file_util.h"
+#include "util/macro.h"
+
+namespace yaze::editor {
+namespace {
+using State = rom::PrivateRomRangeState;
+const char* StateName(State state) {
+  switch (state) {
+    case State::kApplicable:
+      return "Applicable";
+    case State::kAlreadyApplied:
+      return "Already in current";
+    case State::kConflict:
+      return "Conflict";
+  }
+  return "";
+}
+
+std::string HexRow(const std::vector<uint8_t>& bytes, size_t start,
+                   size_t end) {
+  if (start >= bytes.size())
+    return "—";
+  std::string row;
+  for (size_t i = start; i < std::min(end, bytes.size()); ++i) {
+    if (!row.empty())
+      row += ' ';
+    absl::StrAppendFormat(&row, "%02X", bytes[i]);
+  }
+  return row;
+}
+}  // namespace
+
+struct PrivateRomDiffView {
+  rom::PrivateRomDiff diff;
+  size_t session_id = 0;
+  std::string project_file, rom_file, title, status, exported;
+  bool focus = true;
+  std::vector<uint8_t> selected;
+  size_t selected_count = 0;
+  size_t inspect = 0;
+  int filter = 0;
+  std::vector<size_t> visible;
+
+  void Filter() {
+    visible.clear();
+    for (size_t i = 0; i < diff.ranges.size(); ++i)
+      if (!filter || static_cast<int>(diff.ranges[i].state) == filter - 1)
+        visible.push_back(i);
+    if (!visible.empty())
+      inspect = visible.front();
+  }
+
+  void DrawRanges() {
+    constexpr ImGuiTableFlags flags = ImGuiTableFlags_ScrollY |
+                                      ImGuiTableFlags_RowBg |
+                                      ImGuiTableFlags_Resizable;
+    if (!ImGui::BeginTable(
+            "##rom_ranges", 4, flags,
+            ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 9)))
+      return;
+    ImGui::TableSetupColumn("Merge", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("PC offset");
+    ImGui::TableSetupColumn("Bytes");
+    ImGui::TableSetupColumn("Status");
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableHeadersRow();
+    ImGuiListClipper clip;
+    clip.Begin(static_cast<int>(visible.size()));
+    while (clip.Step()) {
+      for (int row = clip.DisplayStart; row < clip.DisplayEnd; ++row) {
+        const size_t index = visible[row];
+        const auto& h = diff.ranges[index];
+        ImGui::PushID(static_cast<int>(index));
+        ImGui::TableNextRow(0, ImGui::GetFrameHeightWithSpacing());
+        ImGui::TableSetColumnIndex(0);
+        if (h.state == State::kApplicable) {
+          bool want = selected[index];
+          if (ImGui::Checkbox("##include", &want)) {
+            selected[index] = want;
+            if (want)
+              ++selected_count;
+            else
+              --selected_count;
+            inspect = index;
+          }
+        }
+        ImGui::TableSetColumnIndex(1);
+        const auto offset = absl::StrFormat("$%06X", h.begin);
+        if (ImGui::Selectable(offset.c_str(), inspect == index))
+          inspect = index;
+        ImGui::TableSetColumnIndex(2);
+        ImGui::Text("%zu%s", h.end - h.begin, h.resizes_rom ? " (resize)" : "");
+        ImGui::TableSetColumnIndex(3);
+        ImGui::TextUnformatted(StateName(h.state));
+        ImGui::PopID();
+      }
+    }
+    ImGui::EndTable();
+  }
+
+  void DrawBytes() const {
+    if (visible.empty())
+      return;
+    const auto& h = diff.ranges[inspect];
+    ImGui::Text("PC $%06zX–$%06zX", h.begin, h.end - 1);
+    constexpr size_t width = 8;
+    if (!ImGui::BeginTable(
+            "##range_bytes", 4,
+            ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
+                ImGuiTableFlags_Resizable,
+            ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 7)))
+      return;
+    for (const char* label : {"Offset", "Baseline", "Current", "Private"})
+      ImGui::TableSetupColumn(label);
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableHeadersRow();
+    ImGuiListClipper clip;
+    clip.Begin(static_cast<int>((h.end - h.begin + width - 1) / width));
+    while (clip.Step()) {
+      for (int row = clip.DisplayStart; row < clip.DisplayEnd; ++row) {
+        const size_t start = h.begin + row * width;
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::Text("$%06zX", start);
+        for (const auto* bytes :
+             {&diff.baseline, &diff.current, &diff.candidate}) {
+          ImGui::TableNextColumn();
+          ImGui::TextUnformatted(
+              HexRow(*bytes, start, std::min(start + width, h.end)).c_str());
+        }
+      }
+    }
+    ImGui::EndTable();
+  }
+};
+
+namespace {
+absl::Status CheckComparisonSource(const EditorManager& manager) {
+  const auto* coordinator = manager.session_coordinator();
+  const auto* session =
+      coordinator ? static_cast<const RomSession*>(coordinator->GetSession(
+                        manager.GetCurrentSessionIndex()))
+                  : nullptr;
+  if (!session)
+    return absl::FailedPreconditionError(
+        "Open the project ROM to compare the proposal.");
+  if (HasPendingRomModelChanges(*session))
+    return absl::FailedPreconditionError(
+        "Save your pending editor changes, then reopen the comparison.");
+  return absl::OkStatus();
+}
+}  // namespace
+
+absl::Status EditorManager::OpenPrivateRomDiffForReview(
+    const core::ProposalQueueEntry& entry) {
+  const Rom* active_rom = GetCurrentRom();
+  if (!active_rom || !active_rom->is_loaded())
+    return absl::FailedPreconditionError(
+        "Open the project ROM to compare the proposal.");
+  RETURN_IF_ERROR(CheckComparisonSource(*this));
+  auto view = std::make_shared<PrivateRomDiffView>();
+  ASSIGN_OR_RETURN(
+      view->diff,
+      rom::LoadPrivateRomDiff(entry.baseline_rom_path, entry.baseline_sha256,
+                              entry.candidate_rom_path, entry.candidate_sha256,
+                              active_rom->vector(), active_rom->copier_header(),
+                              active_rom->filename()));
+  view->session_id = GetCurrentSessionId();
+  view->rom_file = active_rom->filename();
+  view->project_file = current_project_.filepath;
+  view->title = entry.title;
+  view->selected.resize(view->diff.ranges.size());
+  view->Filter();
+  private_rom_diff_view_ = std::move(view);
+  return absl::OkStatus();
+}
+
+void EditorManager::DrawPrivateRomDiffForReview() {
+  auto view = private_rom_diff_view_;
+  if (!view)
+    return;
+  if (view->focus) {
+    ImGui::SetNextWindowSize(ImVec2(660, 520), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowFocus();
+    view->focus = false;
+  }
+  bool open = true;
+  if (ImGui::Begin("Private ROM comparison###PrivateRomComparison", &open)) {
+    ImGui::TextUnformatted(view->title.c_str());
+    if (ImGui::CollapsingHeader("ROM files")) {
+      ImGui::TextWrapped("Baseline  %s",
+                         view->diff.baseline_path.string().c_str());
+      ImGui::TextWrapped("Current  %s", view->rom_file.c_str());
+      ImGui::TextWrapped("Private  %s",
+                         view->diff.candidate_path.string().c_str());
+      ImGui::TextWrapped(
+          "Offsets use loaded ROM bytes. The merged copy keeps the current "
+          "ROM's copier header.");
+    }
+    const auto owns_view = [this, &view]() {
+      const auto* current = GetCurrentRom();
+      return current && GetCurrentSessionId() == view->session_id &&
+             current_project_.filepath == view->project_file &&
+             current->filename() == view->rom_file;
+    };
+    const bool same_session = owns_view();
+    if (!same_session)
+      ImGui::TextWrapped(
+          "Return to the original session to export this comparison.");
+    if (view->diff.ranges.empty()) {
+      ImGui::TextUnformatted("The private ROM matches the baseline.");
+    } else {
+      const char* labels[] = {"All changes", "Applicable", "Already in current",
+                              "Conflict"};
+      ImGui::SetNextItemWidth(155);
+      if (ImGui::Combo("##filter", &view->filter, labels, 4))
+        view->Filter();
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Select applicable")) {
+        view->selected_count = 0;
+        for (size_t i = 0; i < view->selected.size(); ++i) {
+          view->selected[i] = view->diff.ranges[i].state == State::kApplicable;
+          view->selected_count += view->selected[i];
+        }
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Clear")) {
+        std::fill(view->selected.begin(), view->selected.end(), 0);
+        view->selected_count = 0;
+      }
+      view->DrawRanges();
+      view->DrawBytes();
+      ImGui::BeginDisabled(!same_session || !view->selected_count);
+      if (ImGui::Button("Save merged copy…")) {
+        const char* ext = view->diff.current_header.empty() ? "sfc" : "smc";
+        const auto ready = CheckComparisonSource(*this);
+        std::string path;
+        if (ready.ok()) {
+          path = util::FileDialogWrapper::ShowSaveFileDialog("merged", ext);
+        } else {
+          view->status = std::string(ready.message());
+        }
+        if (!path.empty()) {
+          view->exported.clear();
+          std::vector<size_t> indices;
+          for (size_t i = 0; i < view->selected.size(); ++i)
+            if (view->selected[i])
+              indices.push_back(i);
+          auto status = owns_view() ? CheckComparisonSource(*this)
+                                    : absl::FailedPreconditionError(
+                                          "Return to the original session to "
+                                          "export this comparison.");
+          if (status.ok()) {
+            const auto* current = GetCurrentRom();
+            status = rom::ExportPrivateRomMerge(view->diff, indices,
+                                                current->vector(),
+                                                current->copier_header(), path);
+          }
+          view->status =
+              status.ok() ? "Saved " + path : std::string(status.message());
+          if (status.ok())
+            view->exported = path;
+        }
+      }
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      ImGui::Text("%zu selected", view->selected_count);
+    }
+    if (!view->status.empty())
+      ImGui::TextWrapped("%s", view->status.c_str());
+    if (!view->exported.empty() && ImGui::Button("Open merged copy")) {
+      const auto status = LoadRomFromPath(view->exported);
+      if (!status.ok())
+        view->status = std::string(status.message());
+      else
+        open = false;
+    }
+  }
+  ImGui::End();
+  if (!open)
+    private_rom_diff_view_.reset();
+}
+}  // namespace yaze::editor

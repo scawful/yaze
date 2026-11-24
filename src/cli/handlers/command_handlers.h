@@ -77,6 +77,8 @@ class OverworldListItemsCommandHandler;
 class OverworldGetEntranceCommandHandler;
 class OverworldTileStatsCommandHandler;
 class OverworldTile16RefsCommandHandler;
+class OverworldTile16StatsCommandHandler;
+class OverworldTile16SwapCommandHandler;
 class OverworldTileCatalogCommandHandler;
 class OverworldTileConnectCommandHandler;
 

@@ -476,9 +476,21 @@ absl::Status WriteProjectFileAtomicallyImpl(
   const DWORD move_flags =
       MOVEFILE_WRITE_THROUGH |
       (replace_existing ? MOVEFILE_REPLACE_EXISTING : static_cast<DWORD>(0));
-  if (!::MoveFileExW(temp_path.c_str(), target_path.c_str(), move_flags)) {
-    rename_error = std::error_code(static_cast<int>(::GetLastError()),
-                                   std::system_category());
+  // A brief reader without FILE_SHARE_DELETE prevents atomic replacement on
+  // Windows. Reuse the closed, flushed staging file until the reader releases
+  // it, then return the original Win32 error if the destination stays locked.
+  constexpr DWORD kMaxRetryDelayMs = 32;
+  for (DWORD delay_ms = 1;
+       !::MoveFileExW(temp_path.c_str(), target_path.c_str(), move_flags);
+       delay_ms *= 2) {
+    const DWORD error = ::GetLastError();
+    if (!replace_existing || delay_ms > kMaxRetryDelayMs ||
+        (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED)) {
+      rename_error =
+          std::error_code(static_cast<int>(error), std::system_category());
+      break;
+    }
+    ::Sleep(delay_ms);
   }
 #elif defined(__EMSCRIPTEN__)
   std::filesystem::rename(temp_path, target_path, rename_error);

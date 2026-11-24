@@ -16,15 +16,20 @@
 #include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/agent/review_board.h"
+#include "app/editor/agent/ui/review_boards/review_boards_view.h"
 #include "app/editor/core/content_registry.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/message/message_editor.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/shell/dialogs/rom_load_options_dialog.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/shell/windows/project_management_panel.h"
+#include "app/editor/shell/windows/proposal_inbox_panel.h"
+#include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/session/project_build_workflow.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "app/gfx/resource/arena.h"
@@ -40,6 +45,7 @@
 #include "rom/rom.h"
 #include "test_utils.h"
 #include "testing.h"
+#include "util/file_util.h"
 #include "util/i18n/tr.h"
 #include "util/indexed_png.h"
 #include "util/platform_paths.h"
@@ -52,6 +58,25 @@
 #include "nlohmann/json.hpp"
 
 namespace yaze::editor {
+
+struct ProposalInboxPanelTestPeer {
+  using Action = ProposalInboxPanel::Action;
+  static absl::Status Act(ProposalInboxPanel& panel,
+                          core::ProposalQueueEntry entry, Action action) {
+    panel.RunAction(entry, action);
+    return panel.action_error_.empty()
+               ? absl::OkStatus()
+               : absl::FailedPreconditionError(panel.action_error_);
+  }
+  static bool InHistory(const ProposalInboxPanel& panel) {
+    return panel.history_;
+  }
+  static bool Selected(const ProposalInboxPanel& panel,
+                       const core::ProposalQueueEntry& row) {
+    return panel.selected_id_ == row.id && panel.selected_kind_ == row.kind;
+  }
+  static void ExpirePoll(ProposalInboxPanel& panel) { panel.next_check_ = {}; }
+};
 namespace {
 
 #ifdef _WIN32
@@ -5014,6 +5039,191 @@ class EditorControlRomSwapTest : public ::testing::Test {
   std::vector<uint8_t> rom_before_;
 };
 
+TEST_F(EditorControlRomSwapTest,
+       PrivateRomComparisonRequiresPendingDungeonRoomSave) {
+  const auto offer = core::OfferPrivateRomToQueue(temp_dir_.path / "proposals",
+                                                  rom_path_, candidate_path_);
+  ASSERT_TRUE(offer.ok()) << offer.status();
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+  dungeon->rooms()[0].SetPalette(0x2A);
+  ASSERT_TRUE(dungeon->HasPendingDungeonChanges());
+  ASSERT_EQ(manager_->GetCurrentRom()->vector(), rom_before_);
+  const auto status = manager_->OpenPrivateRomDiffForReview(*offer);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(status.message().find("Save"), std::string_view::npos);
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_before_);
+  manager_->Quit();
+  EXPECT_TRUE(manager_->HasPendingUnsavedSessionAction());
+  manager_->CancelPendingUnsavedSessionAction();
+}
+
+TEST_F(EditorControlRomSwapTest,
+       PrivateRomExportChecksNewPaletteEditsAndKeepsBufferedRomChanges) {
+  const auto offer = core::OfferPrivateRomToQueue(temp_dir_.path / "proposals",
+                                                  rom_path_, candidate_path_);
+  ASSERT_TRUE(offer.ok()) << offer.status();
+  // Edits already represented in the ROM image are part of the copy.
+  constexpr size_t changed_pc = 0x30;
+  const auto* before = manager_->GetCurrentRom();
+  const uint8_t changed = before->vector()[changed_pc] ^ 0x7F;
+  ASSERT_OK(manager_->GetCurrentRom()->WriteByte(changed_pc, changed));
+  const auto buffered = manager_->GetCurrentRom()->vector();
+  ASSERT_OK(manager_->OpenPrivateRomDiffForReview(*offer));
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280, 900);
+  io.DeltaTime = 1.0f / 60.0f;
+  const auto draw = [&]() {
+    ImGui::NewFrame();
+    manager_->DrawPrivateRomDiffForReview();
+    ImGui::Render();
+  };
+  draw();
+  auto* view =
+      ImGui::FindWindowByName("Private ROM comparison###PrivateRomComparison");
+  ASSERT_NE(view, nullptr);
+  ImGui::ActivateItemByID(view->GetID("Select applicable"));
+  draw();
+  const auto save_copy = [&](const std::filesystem::path& path) {
+    util::ScopedSaveFileDialogResultForTesting dialog(path.string());
+    ImGui::ActivateItemByID(view->GetID("Save merged copy…"));
+    draw();
+    return dialog.consumed();
+  };
+  const auto first = temp_dir_.path / "buffered.sfc";
+  EXPECT_TRUE(save_copy(first));
+  ASSERT_TRUE(std::filesystem::exists(first));
+  ASSERT_EQ(static_cast<uint8_t>(ReadFile(first).at(changed_pc)), changed);
+
+  auto* data = manager_->GetCurrentGameData();
+  ASSERT_NE(data, nullptr);
+  auto* group = data->palette_groups.get_group("dungeon_main");
+  ASSERT_NE(group, nullptr);
+  group->clear();
+  gfx::SnesPalette palette;
+  palette.AddColor(gfx::SnesColor(0x0100));
+  group->AddPalette(palette);
+  auto& palettes = gfx::PaletteManager::Get();
+  palettes.Initialize(data);
+  absl::Cleanup reset = [&palettes]() {
+    palettes.ResetForTesting();
+  };
+  ASSERT_OK(palettes.SetColor("dungeon_main", 0, 0, gfx::SnesColor(0x1111)));
+  ASSERT_TRUE(palettes.HasUnsavedChanges(data));
+  ASSERT_EQ(manager_->GetCurrentRom()->vector(), buffered);
+
+  const auto stale_copy = temp_dir_.path / "stale.sfc";
+  EXPECT_FALSE(save_copy(stale_copy));
+  EXPECT_FALSE(std::filesystem::exists(stale_copy));
+  EXPECT_TRUE(palettes.HasUnsavedChanges(data));
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), buffered);
+}
+
+// The test inputs have four separate ranges in file order: conflict, two
+// applicable bytes, then an already-applied byte. Select just the first usable
+// row through the same ImGui checkbox the editor draws.
+void VerifySelectiveRomCopy(EditorManager& manager,
+                            const core::ProposalQueueEntry& offer,
+                            const std::filesystem::path& output,
+                            size_t selected_pc, uint8_t selected_value) {
+  const auto before = manager.GetCurrentRom()->vector();
+  ASSERT_LT(selected_pc, before.size());
+  ASSERT_NE(before[selected_pc], selected_value);
+  const auto current_path = manager.GetCurrentRom()->filename();
+  ASSERT_NE(manager.GetCurrentProject(), nullptr);
+  const auto project_path = manager.GetCurrentProject()->filepath;
+  const auto source_session = manager.GetCurrentSessionId();
+  const auto initial_sessions =
+      manager.session_coordinator()->GetTotalSessionCount();
+  ASSERT_FALSE(std::filesystem::exists(output));
+  ASSERT_OK(manager.OpenPrivateRomDiffForReview(offer));
+
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280, 900);
+  io.DeltaTime = 1.0f / 60.0f;
+  const auto draw = [&]() {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(780, 740));
+    manager.DrawPrivateRomDiffForReview();
+    ImGui::Render();
+  };
+  draw();
+  auto* view =
+      ImGui::FindWindowByName("Private ROM comparison###PrivateRomComparison");
+  ASSERT_NE(view, nullptr);
+  const auto activate = [&](ImGuiID id) {
+    ImGui::ActivateItemByID(id);
+    draw();
+  };
+  const ImGuiID range_table = view->GetID("##rom_ranges");
+  const ImGuiID second_row = ImGui::GetIDWithSeed(1, range_table);
+  activate(ImGui::GetIDWithSeed("##include", nullptr, second_row));
+  {
+    util::ScopedSaveFileDialogResultForTesting dialog(output.string());
+    activate(view->GetID("Save merged copy…"));
+    ASSERT_TRUE(dialog.consumed());
+  }
+  auto expected = before;
+  expected[selected_pc] = selected_value;
+  const auto exported = util::ReadBinaryFile(output.string());
+  ASSERT_TRUE(exported.ok()) << exported.status();
+  ASSERT_EQ(*exported, expected);
+  ASSERT_EQ(manager.GetCurrentSessionId(), source_session);
+  ASSERT_EQ(manager.GetCurrentRom()->vector(), before);
+
+  activate(view->GetID("Open merged copy"));
+  EXPECT_EQ(manager.session_coordinator()->GetTotalSessionCount(),
+            initial_sessions + 1);
+  EXPECT_NE(manager.GetCurrentSessionId(), source_session);
+  EXPECT_EQ(manager.GetCurrentRom()->filename(), output.string());
+  EXPECT_EQ(manager.GetCurrentRom()->vector(), expected);
+  const auto state = nlohmann::json::parse(
+      manager.ExecuteEditorControl(R"({"command":"status"})"))["state"];
+  const auto& sessions = state["sessions"];
+  EXPECT_TRUE(
+      std::any_of(sessions.begin(), sessions.end(), [&](const auto& item) {
+        return item["session_id"] == source_session &&
+               item["rom_path"] == current_path &&
+               item["project_path"] == project_path && item["active"] == false;
+      }));
+  ::testing::Test::RecordProperty("source_session",
+                                  static_cast<int>(source_session));
+  ::testing::Test::RecordProperty(
+      "merged_session", static_cast<int>(manager.GetCurrentSessionId()));
+}
+
+TEST_F(EditorControlRomSwapTest,
+       PrivateRomSelectedRangeReopensInSeparateSession) {
+  const auto baseline = temp_dir_.path / "baseline.sfc";
+  auto base = rom_before_;
+  base[0x10] = 1;  // Current-only edit.
+  base[0x20] = 2;  // Conflict.
+  base[0x50] = 5;  // Already in current.
+  auto candidate = base;
+  candidate[0x20] = 9;
+  candidate[0x30] = 3;
+  candidate[0x40] = 4;
+  candidate[0x50] = rom_before_[0x50];
+  ASSERT_OK(util::WriteBinaryFile(baseline.string(), base));
+  ASSERT_OK(util::WriteBinaryFile(candidate_path_.string(), candidate));
+  const auto offer = core::OfferPrivateRomToQueue(temp_dir_.path / "proposals",
+                                                  baseline, candidate_path_);
+  ASSERT_TRUE(offer.ok()) << offer.status();
+  VerifySelectiveRomCopy(*manager_, *offer, temp_dir_.path / "one-byte.sfc",
+                         0x30, candidate[0x30]);
+  const auto expect_source = [](const std::filesystem::path& path,
+                                const std::vector<uint8_t>& expected) {
+    const auto bytes = util::ReadBinaryFile(path.string());
+    ASSERT_TRUE(bytes.ok()) << bytes.status();
+    EXPECT_EQ(*bytes, expected) << path;
+  };
+  expect_source(rom_path_, rom_before_);
+  expect_source(baseline, base);
+  expect_source(candidate_path_, candidate);
+  EXPECT_EQ(ReadFile(project_path_), descriptor_before_);
+}
+
 TEST_F(EditorControlRomSwapTest, RejectsEachStaleIdentityAndMalformedArgument) {
   const auto request = Request();
   const std::vector<std::pair<std::string, nlohmann::json>> stale_fields = {
@@ -5511,6 +5721,522 @@ TEST_F(EditorControlRomSwapTest, CellsReadReportsLiveTilesWithoutWrites) {
     EXPECT_EQ(refused["status"], "error") << bad.dump();
     EXPECT_FALSE(refused.contains("cells")) << refused.dump();
   }
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_bytes_before);
+  EXPECT_EQ(ReadFile(rom_path_), rom_file_before);
+}
+
+TEST_F(EditorControlRomSwapTest,
+       CapabilitiesAndNavigationValidationRejectBadInputs) {
+  const auto status = Execute({{"command", "status"}});
+  ASSERT_EQ(status["http_status"], 200);
+  const auto& commands = status["capabilities"]["commands"];
+  for (const char* expected_cmd :
+       {"editor.switch", "panel.open", "overworld.select", "graphics.select",
+        "sprite.select", "wall_kit.preview", "review.publish", "review.list",
+        "review.dismiss"}) {
+    EXPECT_NE(std::find(commands.begin(), commands.end(), expected_cmd),
+              commands.end())
+        << expected_cmd;
+  }
+
+  // editor.switch supports Planning, Oracle, Dungeon, etc., and rejects unknown.
+  const auto sw_plan =
+      Execute({{"command", "editor.switch"}, {"editor", "Planning"}});
+  EXPECT_EQ(sw_plan["http_status"], 200) << sw_plan.dump();
+  EXPECT_EQ(sw_plan["category"], "Planning");
+
+  const auto sw_oracle =
+      Execute({{"command", "editor.switch"}, {"editor", "Oracle"}});
+  EXPECT_EQ(sw_oracle["http_status"], 200) << sw_oracle.dump();
+  EXPECT_EQ(sw_oracle["editor"], "Oracle");
+
+  EXPECT_EQ(Execute({{"command", "editor.switch"},
+                     {"editor", "Bogus"}})["http_status"],
+            400);
+
+  // panel.open opens a registered panel ID and rejects unknown / non-bool focus.
+  const auto opened = Execute({{"command", "panel.open"},
+                               {"panel", "agent.review_boards"},
+                               {"focus", true}});
+  EXPECT_EQ(opened["http_status"], 200) << opened.dump();
+  EXPECT_TRUE(opened["panel_visible"].get<bool>());
+  EXPECT_EQ(Execute({{"command", "panel.open"},
+                     {"panel", "no.such.panel"}})["http_status"],
+            404);
+  EXPECT_EQ(Execute({{"command", "panel.open"},
+                     {"panel", "agent.review_boards"},
+                     {"focus", "yes"}})["http_status"],
+            400);
+
+  // Strict validation on overworld.select, graphics.select, sprite.select,
+  // and wall_kit.preview.
+  for (const auto& bad : std::vector<nlohmann::json>{
+           {{"command", "overworld.select"}, {"map_id", 0xC0}},
+           {{"command", "overworld.select"}, {"map_id", true}},
+           {{"command", "overworld.select"}, {"map_id", 0}, {"tile_x", 5}},
+           {{"command", "graphics.select"}},
+           {{"command", "graphics.select"}, {"sheet_id", 1}, {"asset_id", "a"}},
+           {{"command", "graphics.select"}, {"sheet_id", 255}},
+           {{"command", "graphics.select"}, {"sheet_id", -1}},
+           {{"command", "graphics.select"}, {"asset_id", "a"}, {"page", -1}},
+           {{"command", "sprite.select"}},
+           {{"command", "sprite.select"}, {"sprite_id", 1}, {"actor_id", 2}},
+           {{"command", "sprite.select"}, {"sprite_id", 256}},
+           {{"command", "wall_kit.preview"}, {"room_id", 0}},
+           {{"command", "wall_kit.preview"}, {"room_id", -1}, {"clear", true}},
+           {{"command", "wall_kit.preview"},
+            {"room_id", 0},
+            {"profile_id", 256}},
+       }) {
+    const auto resp = Execute(bad);
+    EXPECT_EQ(resp["http_status"], 400) << bad.dump() << " -> " << resp.dump();
+  }
+  ExpectUnchanged();
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ReviewPublishListDismissAndShowcaseActionCallback) {
+  const auto pub = Execute({{"command", "review.publish"},
+                            {"title", "Room 0x12 Wall Kit"},
+                            {"agent", "codex"},
+                            {"summary", "Preview stone kit"},
+                            {"room_id", 0x12},
+                            {"kit_id", "stone_alt"},
+                            {"editor", "Planning"}});
+  ASSERT_EQ(pub["http_status"], 200) << pub.dump();
+  const std::string card_id = pub["card"]["id"].get<std::string>();
+  EXPECT_EQ(card_id, "room-0x12-wall-kit");
+  EXPECT_TRUE(
+      std::filesystem::exists(pub["card"]["file_path"].get<std::string>()));
+
+  const auto listed = Execute({{"command", "review.list"}});
+  ASSERT_EQ(listed["http_status"], 200);
+  ASSERT_EQ(listed["cards"].size(), 1u);
+  EXPECT_EQ(listed["cards"][0]["id"], card_id);
+
+  // Showcase chip action callback routes cleanly back through EditorManager.
+  AgentReviewActionChip chip;
+  chip.label = "Open Editor";
+  chip.command = "editor.switch";
+  chip.editor = "Planning";
+  EXPECT_TRUE(manager_->ExecuteAgentShowcaseAction(chip).ok());
+
+  // Invalid publish / dismiss inputs fail cleanly without mutating disk.
+  EXPECT_EQ(Execute({{"command", "review.publish"},
+                     {"summary", "no title"}})["http_status"],
+            400);
+  EXPECT_EQ(Execute({{"command", "review.dismiss"},
+                     {"id", "../escape"}})["http_status"],
+            400);
+
+  const auto dismissed =
+      Execute({{"command", "review.dismiss"}, {"id", card_id}});
+  ASSERT_EQ(dismissed["http_status"], 200) << dismissed.dump();
+  EXPECT_TRUE(dismissed["dismissed"].get<bool>());
+  EXPECT_EQ(
+      Execute({{"command", "review.dismiss"}, {"id", card_id}})["http_status"],
+      404);
+  EXPECT_TRUE(Execute({{"command", "review.list"}})["cards"].empty());
+  ExpectUnchanged();
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ShowcaseRejectsUnknownPacketWithoutNavigation) {
+  ASSERT_EQ(Execute({{"command", "editor.switch"},
+                     {"editor", "Planning"}})["http_status"],
+            200);
+  const auto* previous = manager_->GetCurrentEditor();
+  AgentReviewActionChip chip;
+  chip.command = "proposal.load";
+  chip.proposal_path = "unknown.json";
+  for (const auto* bytes : {"[]", R"({"schema":false})",
+                            R"({"schema":"yaze.overworld_proposal.v1"})"}) {
+    std::ofstream(temp_dir_.path / chip.proposal_path) << bytes;
+    const auto status = manager_->ExecuteAgentShowcaseAction(chip);
+    EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+    EXPECT_EQ(manager_->GetCurrentEditor(), previous);
+    ExpectUnchanged();
+  }
+}
+
+TEST_F(EditorControlRomSwapTest, ShowcaseOffersBothOverworldPacketVersions) {
+  const char* fixture = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!fixture || !*fixture)
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM copy";
+  std::filesystem::copy_file(fixture, rom_path_,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_OK(manager_->ReloadProjectRom());
+  // Model a visible second viewport without a display or an OS window.
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(800, 600);
+  ImGui::NewFrame();
+  const auto flags = io.ConfigFlags;
+  io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+  absl::Cleanup frame = [&] {
+    io.ConfigFlags = flags;
+    ImGui::EndFrame();
+  };
+  const auto opened = Execute({{"command", "workspace.view.open"},
+                               {"kind", "room"},
+                               {"id", 18},
+                               {"placement", "detached"},
+                               {"expected", State()}});
+  ASSERT_EQ(opened["http_status"], 200) << opened.dump();
+  const auto name = manager_->GetWindowManager()->GetWorkspaceWindowName(
+      manager_->GetCurrentSessionId(), "dungeon.workbench");
+  ImGui::Begin(name.c_str());
+  auto* room_window = ImGui::GetCurrentWindow();
+  ImGui::End();
+  ImGuiViewportP detached_viewport;
+  detached_viewport.PlatformHandle = &detached_viewport;
+  const auto original_viewport = room_window->Viewport;
+  room_window->Viewport = &detached_viewport;
+  room_window->Hidden = false;
+  absl::Cleanup restore_viewport = [&] {
+    room_window->Viewport = original_viewport;
+  };
+  const auto views = State()["workspace_views"];
+  ASSERT_EQ(views.size(), 1u);
+  ASSERT_EQ(views[0]["placement"], "detached");
+  ASSERT_TRUE(views[0]["visible"].get<bool>());
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetDungeonEditor();
+  ASSERT_NE(dungeon, nullptr);
+  ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kOverworld));
+  auto* overworld = manager_->GetCurrentEditorSet()->GetOverworldEditor();
+  ASSERT_NE(overworld, nullptr);
+  const int tile = overworld->overworld().GetMapTiles(0)[2][8];
+  const auto before = manager_->GetCurrentRom()->vector();
+  for (int version : {1, 2}) {
+    SCOPED_TRACE(version);
+    const std::string id = "showcase-" + std::to_string(version);
+    nlohmann::json packet = {
+        {"schema", "yaze.overworld_live_proposal.v" + std::to_string(version)},
+        {"id", id},
+        {"title", "Showcase packet"},
+        {"map_id", 0},
+        {"cells",
+         {{{"x", 2},
+           {"y", 8},
+           {"expected", tile},
+           {"proposed", tile == 1 ? 2 : 1}}}}};
+    if (version == 2) {
+      packet["groups"] = {{{"id", "shore"}, {"label", "Shore"}}};
+      packet["cells"][0]["group"] = "shore";
+    }
+    AgentReviewCard card;
+    card.proposal_path = id + ".json";
+    const auto path = temp_dir_.path / card.proposal_path;
+    std::ofstream(path) << packet.dump();
+    const auto chips = BuildEffectiveReviewActions(card);
+    ASSERT_EQ(chips.size(), 1u);
+    ASSERT_OK(manager_->ExecuteAgentShowcaseAction(chips.front()));
+    const auto* proposal = overworld->live_proposals().Selected();
+    ASSERT_NE(proposal, nullptr);
+    EXPECT_EQ(proposal->id, id);
+    EXPECT_EQ(proposal->schema_version, version);
+    EXPECT_EQ(proposal->packet_sha256,
+              core::ComputeSourceArtifactSha256(ReadFile(path)));
+    EXPECT_EQ(manager_->GetCurrentEditor(), overworld);
+    EXPECT_EQ(dungeon->current_room_id(), 18);
+    EXPECT_EQ(overworld->overworld().GetMapTiles(0)[2][8], tile);
+    EXPECT_EQ(manager_->GetCurrentRom()->vector(), before);
+  }
+  // A dungeon overlay opens in the existing room window without taking the
+  // main editor away from the selected overworld proposal.
+  AgentReviewActionChip overlay;
+  overlay.command = "proposal.load";
+  overlay.proposal_path = "overlay.json";
+  std::ofstream(temp_dir_.path / overlay.proposal_path)
+      << R"({"format":"yaze-dungeon-proposal-overlay","version":1,"rooms":[18],"layers":[]})";
+  ASSERT_OK(manager_->ExecuteAgentShowcaseAction(overlay));
+  EXPECT_EQ(manager_->GetCurrentEditor(), overworld);
+  EXPECT_EQ(dungeon->current_room_id(), 18);
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalDocumentSelectsExactRevisionWithoutApplying) {
+  const auto dir = core::ProposalQueueDirectory(*manager_->GetCurrentProject());
+  const auto packet = temp_dir_.path / "packet.json";
+  std::ofstream(packet)
+      << R"({"schema":"yaze.overworld_live_proposal.v1","id":"shore","title":"Shore","map_id":0,"cells":[{"x":2,"y":8,"expected":1,"proposed":2}]})";
+  auto row = core::OfferProposalToQueue(dir, packet);
+  ASSERT_TRUE(row.ok()) << row.status();
+  auto other = nlohmann::json::parse(ReadFile(packet));
+  other["id"] = "another";
+  const auto other_file = temp_dir_.path / "another.json";
+  std::ofstream(other_file) << other.dump();
+  ASSERT_TRUE(core::OfferProposalToQueue(dir, other_file).ok());
+  const auto link = temp_dir_.path / "Review.yazeproposal";
+  const nlohmann::json document = {{"schema", "yaze.proposal-link.v1"},
+                                   {"project", project_path_.string()},
+                                   {"id", row->id},
+                                   {"kind", row->kind},
+                                   {"revision", row->revision},
+                                   {"sha256", row->revision_sha256}};
+  std::ofstream(link) << document.dump();
+  auto* panel = dynamic_cast<ProposalInboxPanel*>(
+      manager_->GetWindowManager()->GetWindowContent(
+          manager_->GetCurrentSessionId(), "proposal.inbox"));
+  ASSERT_NE(panel, nullptr);
+  ASSERT_OK(manager_->OpenRomOrProject(link.string()));
+  EXPECT_TRUE(ProposalInboxPanelTestPeer::Selected(*panel, *row));
+  EXPECT_TRUE(manager_->GetWindowManager()->IsProjectViewWindow(
+      manager_->GetCurrentSessionId(), "proposal.inbox"));
+  ExpectUnchanged();
+  EXPECT_EQ(core::LoadProposalQueue(dir)->front().state,
+            core::ProposalQueueState::kQueued);
+  ASSERT_TRUE(core::SetProposalQueueState(dir, row->kind, row->id,
+                                          core::ProposalQueueState::kDismissed,
+                                          row->revision_sha256)
+                  .ok());
+  ASSERT_OK(manager_->OpenRomOrProject(link.string()));
+  EXPECT_TRUE(ProposalInboxPanelTestPeer::InHistory(*panel));
+  ASSERT_OK(manager_->OpenRomOrProject(other_file.string()));
+  EXPECT_FALSE(ProposalInboxPanelTestPeer::InHistory(*panel));
+  EXPECT_FALSE(ProposalInboxPanelTestPeer::Selected(*panel, *row));
+  manager_->GetCurrentRom()->WriteByte(12, 0x74).IgnoreError();
+  ASSERT_OK(manager_->OpenRomOrProject(packet.string()));
+  EXPECT_TRUE(ProposalInboxPanelTestPeer::Selected(*panel, *row));
+  EXPECT_FALSE(manager_->HasPendingUnsavedSessionAction());
+  auto stale = document;
+  stale["revision"] = 2;
+  std::ofstream(link) << stale.dump();
+  EXPECT_FALSE(manager_->OpenRomOrProject(link.string()).ok());
+  std::ofstream(packet, std::ios::app) << " ";
+  std::ofstream(link) << document.dump();
+  EXPECT_FALSE(manager_->OpenRomOrProject(link.string()).ok());
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[12], 0x74);
+  const auto unknown = temp_dir_.path / "random.json";
+  std::ofstream(unknown) << "{}";
+  EXPECT_FALSE(manager_->OpenRomOrProject(unknown.string()).ok());
+  EXPECT_EQ(manager_->GetCurrentRom()->filename(), rom_path_.string());
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalDocumentOpensOtherProjectAndReusesInactiveSession) {
+  const auto owner = temp_dir_.path / "other";
+  std::filesystem::create_directory(owner);
+  const auto descriptor = owner / "project.yaze";
+  WriteProjectFile(descriptor, "Second project", candidate_path_);
+  project::YazeProject target;
+  target.filepath = descriptor.string();
+  const auto packet = owner / "row.json";
+  std::ofstream(packet)
+      << R"({"schema":"yaze.overworld_live_proposal.v1","id":"second","title":"Second project shore","map_id":0,"cells":[{"x":2,"y":8,"expected":1,"proposed":2}]})";
+  auto row =
+      core::OfferProposalToQueue(core::ProposalQueueDirectory(target), packet);
+  ASSERT_TRUE(row.ok()) << row.status();
+  nlohmann::json doc = {{"schema", "yaze.proposal-link.v1"},
+                        {"project", descriptor.string()},
+                        {"id", row->id},
+                        {"kind", row->kind},
+                        {"revision", row->revision},
+                        {"sha256", row->revision_sha256}};
+  const auto link = temp_dir_.path / "other.yazeproposal";
+  doc["sha256"] = std::string(64, 'a');
+  std::ofstream(link) << doc.dump();
+  EXPECT_FALSE(manager_->OpenRomOrProject(link.string()).ok());
+  EXPECT_EQ(manager_->GetCurrentProject()->filepath, project_path_.string());
+  doc["sha256"] = row->revision_sha256;
+  std::ofstream(link) << doc.dump();
+  manager_.reset();
+  manager_ = std::make_unique<EditorManager>();
+  ::yaze::test::InitializeWithIsolatedSettings(*manager_, renderer_.get());
+  manager_->SetAssetLoadMode(AssetLoadMode::kLazy);
+  ASSERT_OK(manager_->OpenRomOrProject(link.string()));
+  ASSERT_EQ(manager_->GetCurrentProject()->filepath, descriptor.string());
+  const auto owner_sid = manager_->GetCurrentSessionId();
+  ASSERT_OK(manager_->OpenRomOrProject(project_path_.string()));
+  ASSERT_NE(manager_->GetCurrentSessionId(), owner_sid);
+  ASSERT_OK(manager_->OpenRomOrProject(link.string()));
+  EXPECT_EQ(manager_->GetCurrentSessionId(), owner_sid);
+  auto* panel = dynamic_cast<ProposalInboxPanel*>(
+      manager_->GetWindowManager()->GetWindowContent(owner_sid,
+                                                     "proposal.inbox"));
+  ASSERT_NE(panel, nullptr);
+  EXPECT_TRUE(ProposalInboxPanelTestPeer::Selected(*panel, *row));
+  ASSERT_OK(manager_->OpenRomOrProject(project_path_.string()));
+  manager_->GetCurrentRom()->WriteByte(12, 0x73).IgnoreError();
+  EXPECT_FALSE(manager_->OpenRomOrProject(link.string()).ok());
+  EXPECT_EQ(manager_->GetCurrentProject()->filepath, project_path_.string());
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[12], 0x73);
+  EXPECT_FALSE(manager_->HasPendingUnsavedSessionAction());
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalInboxTracksQuietOffersAndHistoryWithoutNavigation) {
+  using Action = ProposalInboxPanelTestPeer::Action;
+  const auto& project = *manager_->GetCurrentProject();
+  const auto directory = core::ProposalQueueDirectory(project);
+  auto* panel = dynamic_cast<ProposalInboxPanel*>(
+      manager_->GetWindowManager()->GetWindowContent(
+          manager_->GetCurrentSessionId(), "proposal.inbox"));
+  ASSERT_NE(panel, nullptr);
+  panel->Poll(&project, true);
+  ASSERT_EQ(panel->pending_count(), 0);
+  const auto* previous = manager_->GetCurrentEditor();
+  const auto path = temp_dir_.path / "packet.json";
+  nlohmann::json bytes = {
+      {"schema", "yaze.overworld_live_proposal.v1"},
+      {"id", "shore"},
+      {"title", "Shore"},
+      {"map_id", 0},
+      {"cells", {{{"x", 2}, {"y", 8}, {"expected", 1}, {"proposed", 2}}}}};
+  std::ofstream(path) << bytes.dump();
+  auto offered = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+  panel->Poll(&project);
+  EXPECT_EQ(panel->pending_count(), 0);  // A steady frame does no directory IO.
+  ProposalInboxPanelTestPeer::ExpirePoll(*panel);
+  panel->Poll(&project);
+  EXPECT_EQ(panel->pending_count(), 1);
+  EXPECT_EQ(manager_->GetCurrentEditor(), previous);
+  auto act = [&](Action action, core::ProposalQueueState expected) {
+    auto before = core::LoadProposalQueue(directory);
+    ASSERT_TRUE(before.ok());
+    ASSERT_EQ(before->size(), 1u);
+    ASSERT_OK(ProposalInboxPanelTestPeer::Act(*panel, before->front(), action));
+    panel->Poll(&project);
+    auto after = core::LoadProposalQueue(directory);
+    ASSERT_TRUE(after.ok());
+    EXPECT_EQ(after->front().state, expected);
+  };
+  act(Action::kLater, core::ProposalQueueState::kLater);
+  EXPECT_EQ(panel->pending_count(), 1);
+  act(Action::kDismiss, core::ProposalQueueState::kDismissed);
+  EXPECT_EQ(panel->pending_count(), 0);
+  act(Action::kRestore, core::ProposalQueueState::kQueued);
+  bytes["cells"][0]["proposed"] = 3;
+  std::ofstream(path) << bytes.dump();
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, *offered, Action::kOpen).ok());
+  auto new_revision = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(new_revision.ok());
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, *offered, Action::kDismiss).ok());
+  EXPECT_EQ(core::LoadProposalQueue(directory)->front().state,
+            core::ProposalQueueState::kQueued);
+  EXPECT_EQ(manager_->GetCurrentEditor(), previous);
+  ExpectUnchanged();
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalInboxAppliesOnlyTheReviewedOverworldRevision) {
+  using Action = ProposalInboxPanelTestPeer::Action;
+  const char* fixture = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!fixture || !*fixture)
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM copy";
+  std::filesystem::copy_file(fixture, rom_path_,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_OK(manager_->ReloadProjectRom());
+  ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kOverworld));
+  auto* world = manager_->GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(
+      EditorType::kOverworld);
+  auto& tile = world->overworld().GetMapTiles(0)[2][8];
+  const int old = tile;
+  const int next = old == 1 ? 2 : 1;
+  const auto path = temp_dir_.path / "shore.json";
+  std::ofstream(path)
+      << nlohmann::json(
+             {{"schema", "yaze.overworld_live_proposal.v1"},
+              {"id", "shore"},
+              {"title", "Shore path"},
+              {"map_id", 0},
+              {"cells",
+               {{{"x", 2}, {"y", 8}, {"expected", old}, {"proposed", next}}}}})
+             .dump();
+  const auto& project = *manager_->GetCurrentProject();
+  const auto directory = core::ProposalQueueDirectory(project);
+  auto row = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(row.ok()) << row.status();
+  manager_->OpenProposalInbox();
+  EXPECT_TRUE(manager_->GetWindowManager()->IsProjectViewWindow(
+      manager_->GetCurrentSessionId(), "proposal.inbox"));
+  EXPECT_FALSE(manager_->GetWindowManager()->IsWindowPinned(
+      manager_->GetCurrentSessionId(), "proposal.inbox"));
+  auto* panel = dynamic_cast<ProposalInboxPanel*>(
+      manager_->GetWindowManager()->GetWindowContent(
+          manager_->GetCurrentSessionId(), "proposal.inbox"));
+  ASSERT_NE(panel, nullptr);
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, *row, Action::kApply).ok());
+  ASSERT_OK(ProposalInboxPanelTestPeer::Act(*panel, *row, Action::kOpen));
+  ASSERT_EQ(tile, old);
+  auto reviewed = core::LoadProposalQueue(directory);
+  ASSERT_TRUE(reviewed.ok());
+  ASSERT_EQ(reviewed->front().state, core::ProposalQueueState::kInReview);
+  tile = old != 7 && next != 7 ? 7 : 8;
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, reviewed->front(), Action::kApply)
+          .ok());
+  EXPECT_EQ(core::LoadProposalQueue(directory)->front().state,
+            core::ProposalQueueState::kInReview);
+  tile = old;
+  ASSERT_OK(ProposalInboxPanelTestPeer::Act(*panel, reviewed->front(),
+                                            Action::kApply));
+  EXPECT_EQ(tile, next);
+  EXPECT_EQ(core::LoadProposalQueue(directory)->front().state,
+            core::ProposalQueueState::kApplied);
+  EXPECT_EQ(ReadFile(rom_path_), ReadFile(fixture));
+}
+
+TEST_F(EditorControlRomSwapTest, WorkflowActionRefreshCacheSkipsSteadyFrames) {
+  manager_->RefreshWorkflowActionsIfChanged();
+  const int baseline = manager_->workflow_refresh_count_for_test();
+  EXPECT_GT(baseline, 0);
+  for (int i = 0; i < 10; ++i) {
+    manager_->RefreshWorkflowActionsIfChanged();
+  }
+  EXPECT_EQ(manager_->workflow_refresh_count_for_test(), baseline);
+}
+
+TEST_F(EditorControlRomSwapTest,
+       LiveNavigationAndWallKitPreviewAreReadOnlyOnRom) {
+  const char* fixture = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!fixture || !*fixture) {
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM copy";
+  }
+  std::filesystem::copy_file(fixture, rom_path_,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_OK(manager_->ReloadProjectRom());
+  const auto rom_bytes_before = manager_->GetCurrentRom()->vector();
+  const std::string rom_file_before = ReadFile(rom_path_);
+
+  const auto ow_resp = Execute({{"command", "overworld.select"},
+                                {"map_id", 2},
+                                {"tile_x", 10},
+                                {"tile_y", 12}});
+  ASSERT_EQ(ow_resp["http_status"], 200) << ow_resp.dump();
+  EXPECT_EQ(ow_resp["current_map_id"], 2);
+
+  const auto gfx_resp =
+      Execute({{"command", "graphics.select"}, {"sheet_id", 10}});
+  ASSERT_EQ(gfx_resp["http_status"], 200) << gfx_resp.dump();
+  EXPECT_EQ(gfx_resp["current_sheet_id"], 10);
+
+  const auto spr_resp =
+      Execute({{"command", "sprite.select"}, {"sprite_id", 5}});
+  ASSERT_EQ(spr_resp["http_status"], 200) << spr_resp.dump();
+  EXPECT_EQ(spr_resp["selected_sprite_id"], 5);
+
+  const auto wk_prev = Execute(
+      {{"command", "wall_kit.preview"}, {"room_id", 0x12}, {"profile_id", 1}});
+  ASSERT_EQ(wk_prev["http_status"], 200) << wk_prev.dump();
+  EXPECT_TRUE(wk_prev["read_only"].get<bool>());
+  EXPECT_FALSE(wk_prev["room_dirty"].get<bool>());
+
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetDungeonEditor();
+  ASSERT_NE(dungeon, nullptr);
+  EXPECT_EQ(dungeon->rooms()[0x12].wall_kit_preview_mode(),
+            zelda3::Room::WallKitPreviewMode::kForcedProfile);
+
+  const auto wk_clear = Execute(
+      {{"command", "wall_kit.preview"}, {"room_id", 0x12}, {"clear", true}});
+  ASSERT_EQ(wk_clear["http_status"], 200) << wk_clear.dump();
+  EXPECT_EQ(dungeon->rooms()[0x12].wall_kit_preview_mode(),
+            zelda3::Room::WallKitPreviewMode::kAuto);
+  EXPECT_FALSE(wk_clear["room_dirty"].get<bool>());
+
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_bytes_before);
   EXPECT_EQ(ReadFile(rom_path_), rom_file_before);
 }

@@ -1,6 +1,7 @@
 #include "app/editor/agent/review_board.h"
 #include "app/editor/agent/ui/review_boards/review_boards_view.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include "absl/time/time.h"
+#include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
@@ -1009,6 +1011,199 @@ TEST(ReviewBoardTest, ViewerAndDownscaleBreakItEdgeCases) {
   const std::vector<uint8_t> strip_thumb =
       DownscaleReviewBoardFromMips(strip_mips, 16, 1);
   EXPECT_EQ(strip_thumb.size(), 16u * 1u * 4u);
+}
+
+TEST(ReviewBoardTest, AgentReviewCardParseSerializeWriteDismissAndSafety) {
+  TempDir temp;
+  const fs::path proj_file = temp.path() / "oracle.yaze";
+  WriteText(proj_file, "");
+  project::YazeProject proj;
+  proj.filepath = proj_file.string();
+
+  const auto reviews_dir_or = DefaultAgentReviewsDirectory(&proj);
+  ASSERT_TRUE(reviews_dir_or.ok()) << reviews_dir_or.status();
+  EXPECT_EQ(*reviews_dir_or,
+            (temp.path() / ".workspace" / "reviews").lexically_normal());
+
+  // Directory bundle projects (.yazeproj) also resolve inside the bundle root.
+  const fs::path bundle_dir = temp.path() / "oracle.yazeproj";
+  fs::create_directories(bundle_dir);
+  project::YazeProject bundle_proj;
+  bundle_proj.filepath = bundle_dir.string();
+  const auto bundle_reviews_or = DefaultAgentReviewsDirectory(&bundle_proj);
+  ASSERT_TRUE(bundle_reviews_or.ok()) << bundle_reviews_or.status();
+  EXPECT_EQ(*bundle_reviews_or,
+            (bundle_dir / ".workspace" / "reviews").lexically_normal());
+
+  // Sanitization strips unsafe characters and derives clean lowercase slugs.
+  EXPECT_EQ(SanitizeAgentReviewCardId("", "Room 0x12 / Wall Kit!"),
+            "room-0x12-wall-kit");
+  EXPECT_EQ(SanitizeAgentReviewCardId("../etc/passwd", "Fallback"),
+            "etc-passwd");
+
+  AgentReviewCard card;
+  card.title = "Glacia Wall Kit Audition";
+  card.agent = "claude";
+  card.summary = "Preview stone wall kit on room 0x12 before writing ROM.";
+  card.room_id = 0x12;
+  card.kit_id = "stone_alt";
+  card.profile_id = 2;
+  card.map_id = 0x2A;
+  card.tile_x = 12;
+  card.tile_y = 14;
+  card.sheet_id = 224;
+  card.sprite_id = 0x3B;
+  card.proposal_path = ".workspace/proposals/wall.json";
+  card.screenshot_paths = {"shots/preview.png"};
+
+  ASSERT_TRUE(WriteAgentReviewCard(*reviews_dir_or, card).ok());
+  EXPECT_EQ(card.id, "glacia-wall-kit-audition");
+  EXPECT_TRUE(fs::exists(card.file_path));
+
+  // Second card with empty id + identical title gets a non-colliding suffix.
+  AgentReviewCard second;
+  second.title = "Glacia Wall Kit Audition";
+  second.agent = "codex";
+  ASSERT_TRUE(WriteAgentReviewCard(*reviews_dir_or, second).ok());
+  EXPECT_EQ(second.id, "glacia-wall-kit-audition-2");
+
+  // Derived effective 1-click jump chips cover all populated targets cleanly.
+  const auto chips = BuildEffectiveReviewActions(card);
+  std::vector<std::string> labels;
+  for (const auto& chip : chips) {
+    labels.push_back(chip.label);
+  }
+  EXPECT_NE(std::find(labels.begin(), labels.end(), "Open Room"), labels.end());
+  EXPECT_NE(std::find(labels.begin(), labels.end(), "Try Wall Kit"),
+            labels.end());
+  EXPECT_NE(std::find(labels.begin(), labels.end(), "Jump Map"), labels.end());
+  EXPECT_NE(std::find(labels.begin(), labels.end(), "Open Sheet"),
+            labels.end());
+  EXPECT_NE(std::find(labels.begin(), labels.end(), "Select Sprite"),
+            labels.end());
+  EXPECT_NE(std::find(labels.begin(), labels.end(), "Open Proposal"),
+            labels.end());
+
+  // Round-trip serialization preserves fields and avoids duplicating explicit commands.
+  auto round_trip = ParseAgentReviewCard(SerializeAgentReviewCard(card));
+  ASSERT_TRUE(round_trip.ok()) << round_trip.status();
+  EXPECT_EQ(round_trip->room_id, 0x12);
+  EXPECT_EQ(round_trip->kit_id, "stone_alt");
+  AgentReviewActionChip custom_room;
+  custom_room.label = "Inspect Room 12";
+  custom_room.command = "dungeon.select";
+  custom_room.room_id = 0x12;
+  round_trip->actions.push_back(custom_room);
+  const auto deduped = BuildEffectiveReviewActions(*round_trip);
+  int dungeon_cmd_count = 0;
+  for (const auto& c : deduped) {
+    if (c.command == "dungeon.select")
+      ++dungeon_cmd_count;
+  }
+  EXPECT_EQ(dungeon_cmd_count, 1);
+
+  // Invalid inputs are rejected cleanly.
+  EXPECT_FALSE(ParseAgentReviewCard(R"({"id":"a","summary":"no title"})").ok());
+  EXPECT_FALSE(
+      ParseAgentReviewCard(R"({"id":"a","title":"ok","room_id":true})").ok());
+  EXPECT_FALSE(
+      ParseAgentReviewCard(R"({"id":"a","title":"ok","map_id":192})").ok());
+  EXPECT_FALSE(
+      ParseAgentReviewCard(R"({"id":"a","title":"ok","map_id":1,"tile_x":5})")
+          .ok());
+
+  EXPECT_TRUE(DismissAgentReviewCard(*reviews_dir_or, card.id).ok());
+  EXPECT_FALSE(fs::exists(card.file_path));
+  EXPECT_TRUE(
+      absl::IsNotFound(DismissAgentReviewCard(*reviews_dir_or, card.id)));
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      DismissAgentReviewCard(*reviews_dir_or, "../escape")));
+}
+
+TEST(ReviewBoardTest, AgentReviewCardIncrementalWatcherSkipsUnchangedFiles) {
+  TempDir temp;
+  const fs::path dir = temp.path() / ".workspace" / "reviews";
+
+  AgentReviewCard a;
+  a.id = "card-older";
+  a.title = "Older Card";
+  a.created_at = "2026-11-23T10:00:00Z";
+  ASSERT_TRUE(WriteAgentReviewCard(dir, a).ok());
+
+  AgentReviewCard b;
+  b.id = "card-newer";
+  b.title = "Newer Card";
+  b.created_at = "2026-11-23T12:00:00Z";
+  ASSERT_TRUE(WriteAgentReviewCard(dir, b).ok());
+
+  // Hidden temp files are ignored; invalid JSON files record non-fatal errors.
+  WriteText(dir / ".card.tmp.1", R"({"title":"ignored"})");
+  WriteText(dir / "broken.json", R"({"id":"broken","title":""})");
+
+  AgentReviewCardScan scan;
+  AgentReviewCardWatcherState state;
+  EXPECT_TRUE(RescanAgentReviewCardsIncremental(dir, scan, state));
+  ASSERT_EQ(scan.cards.size(), 2u);
+  EXPECT_EQ(scan.cards[0].id, "card-newer");
+  EXPECT_EQ(scan.cards[1].id, "card-older");
+  EXPECT_EQ(scan.errors.size(), 1u);
+
+  // Steady-state poll detects unchanged mtime+size and skips reparsing.
+  EXPECT_FALSE(RescanAgentReviewCardsIncremental(dir, scan, state));
+
+  // Deleting one card triggers incremental update.
+  ASSERT_TRUE(DismissAgentReviewCard(dir, "card-older").ok());
+  EXPECT_TRUE(RescanAgentReviewCardsIncremental(dir, scan, state));
+  ASSERT_EQ(scan.cards.size(), 1u);
+  EXPECT_EQ(scan.cards[0].id, "card-newer");
+}
+
+TEST(ReviewBoardTest, AgentReviewCardScreenshotLazyDecodeAndCleanup) {
+  TempDir temp;
+  const fs::path reviews_dir = temp.path() / ".workspace" / "reviews";
+  const fs::path shots_dir = temp.path() / ".workspace" / "shots";
+  fs::create_directories(shots_dir);
+
+  auto png = util::EncodeIndexedPng(2, 1, {0, 1},
+                                    {{10, 20, 30, 255}, {40, 50, 60, 255}});
+  ASSERT_TRUE(png.ok()) << png.status();
+  WriteBytes(shots_dir / "preview.png", *png);
+
+  AgentReviewCard card;
+  card.id = "shot-card";
+  card.title = "Screenshot Preview";
+  card.agent = "antigravity";
+  card.screenshot_paths = {".workspace/shots/preview.png"};
+  ASSERT_TRUE(WriteAgentReviewCard(reviews_dir, card).ok());
+
+  // Traversal outside project root is rejected safely.
+  AgentReviewCard bad_card = card;
+  bad_card.screenshot_paths = {"../outside.png"};
+  EXPECT_FALSE(LoadAgentReviewScreenshot(bad_card, 0, temp.path()).ok());
+
+  ReviewBoardsView view;
+  EXPECT_FALSE(view.show_hover_details());
+  view.SetReviewsDirectory(reviews_dir, temp.path());
+  view.OpenShowcase("shot-card", /*force_rescan=*/true);
+  EXPECT_EQ(view.active_tab(), ReviewBoardsView::ViewTab::kShowcase);
+  ASSERT_EQ(view.showcase_scan().cards.size(), 1u);
+  EXPECT_FALSE(view.IsShowcaseExpanded("shot-card"));
+  EXPECT_EQ(view.LoadedShowcaseTextureCount(), 0u);
+
+  // Expanding decodes thumbnails on demand; collapsing releases immediately.
+  view.SetShowcaseExpanded("shot-card", true);
+  EXPECT_TRUE(view.IsShowcaseExpanded("shot-card"));
+  EXPECT_EQ(view.LoadedShowcaseTextureCount(), 1u);
+
+  view.SetShowcaseExpanded("shot-card", false);
+  EXPECT_FALSE(view.IsShowcaseExpanded("shot-card"));
+  EXPECT_EQ(view.LoadedShowcaseTextureCount(), 0u);
+
+  // Closing the ReviewBoardsView panel also releases expanded thumbnails.
+  view.SetShowcaseExpanded("shot-card", true);
+  EXPECT_EQ(view.LoadedShowcaseTextureCount(), 1u);
+  view.OnClose();
+  EXPECT_EQ(view.LoadedShowcaseTextureCount(), 0u);
 }
 
 }  // namespace

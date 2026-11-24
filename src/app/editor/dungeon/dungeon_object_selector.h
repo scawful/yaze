@@ -64,7 +64,9 @@ std::string GetDungeonCustomObjectSlotName(int object_id, int subtype);
  */
 class DungeonObjectSelector {
  public:
-  explicit DungeonObjectSelector(Rom* rom = nullptr) : rom_(rom) {}
+  explicit DungeonObjectSelector(Rom* rom = nullptr) : rom_(rom) {
+    browser_state_.view = workbench::DungeonBrowserView::kIcons;
+  }
   ~DungeonObjectSelector();
 
   // Unified context setter (preferred)
@@ -165,6 +167,13 @@ class DungeonObjectSelector {
   std::string object_type_symbol_for_testing(int object_id) {
     return GetObjectTypeSymbol(object_id);
   }
+  // Object selection state
+  workbench::DungeonBrowserView browser_view() const {
+    return browser_state_.view;
+  }
+  void set_show_hover_details(bool show) { show_hover_details_ = show; }
+  bool show_hover_details() const { return show_hover_details_; }
+
   static bool IsRepresentableChestObjectId(int object_id);
 
  private:
@@ -250,6 +259,7 @@ class DungeonObjectSelector {
 
   // Performance: enable/disable graphical preview rendering
   bool enable_object_previews_ = true;
+  bool show_hover_details_ = false;
 
   // Preview cache for object selector grid, keyed by object/subtype and the
   // room graphics context that can change its rendered tiles.

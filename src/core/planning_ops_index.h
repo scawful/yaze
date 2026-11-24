@@ -28,6 +28,8 @@ inline constexpr std::string_view kOpsReviewBoardFeedbackSchemaV2 =
     "yaze.review_board_feedback.v2";
 inline constexpr std::string_view kOpsLiveOverworldProposalSchema =
     "yaze.overworld_live_proposal.v1";
+inline constexpr std::string_view kOpsLiveOverworldProposalSchemaV2 =
+    "yaze.overworld_live_proposal.v2";
 inline constexpr std::string_view kOpsLiveOverworldProposalFeedbackSchema =
     "yaze.overworld_live_proposal_feedback.v1";
 inline constexpr std::string_view kLandingRequestSchema =
@@ -245,7 +247,7 @@ struct ValidatedProposalPacket {
 };
 
 // Validates a packet against one of the supported proposal schemas:
-// `yaze.overworld_live_proposal.v1`, `yaze.landing_request.v1`, or
+// `yaze.overworld_live_proposal.v1/v2`, `yaze.landing_request.v1`, or
 // `yaze.plan.agent_update/1`.
 absl::StatusOr<ValidatedProposalPacket> ValidateProposalPacket(
     std::string_view json_text, std::string_view fallback_id = {});

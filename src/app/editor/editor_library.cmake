@@ -56,12 +56,6 @@ set(
   app/editor/dungeon/dungeon_room_selector.cc
   app/editor/dungeon/dungeon_toolset.cc
   app/editor/dungeon/dungeon_usage_tracker.cc
-  app/editor/dungeon/inspectors/dungeon_entity_inspector.cc
-  app/editor/dungeon/inspectors/dungeon_chest_editor.cc
-  app/editor/dungeon/inspectors/dungeon_destination_editor.cc
-  app/editor/dungeon/inspectors/dungeon_connection_editor.cc
-  app/editor/dungeon/inspectors/dungeon_room_transfer_editor.cc
-  app/editor/dungeon/inspectors/door_editor_content.cc
   app/editor/dungeon/interaction/door_interaction_handler.cc
   app/editor/dungeon/interaction/interaction_coordinator.cc
   app/editor/dungeon/interaction/interaction_mode.cc
@@ -71,7 +65,6 @@ set(
   app/editor/annotation/annotation_canvas_controller.cc
   app/editor/annotation/annotation_canvas_tool.cc
   app/editor/annotation/annotation_store_registry.cc
-  app/editor/dungeon/dungeon_proposal_overlay.cc
   app/editor/dungeon/dungeon_canvas_room_states.cc
   app/editor/dungeon/room_state_preview.cc
   app/editor/dungeon/dungeon_editor_v2_minecart.cc
@@ -96,14 +89,13 @@ set(
   app/editor/dungeon/widgets/dungeon_workbench_toolbar.cc
   app/editor/dungeon/workspace/dungeon_pit_damage_view_model.cc
   app/editor/dungeon/workspace/dungeon_workbench_content.cc
-  app/editor/dungeon/workspace/dungeon_workbench_room_inspector.cc
-  app/editor/dungeon/workspace/dungeon_workbench_inspector_helpers.cc
   app/editor/dungeon/workspace/dungeon_workbench_layout.cc
   app/editor/dungeon/workspace/room_graphics_content.cc
   app/editor/dungeon/workspace/room_matrix_census.cc
   app/editor/editor_manager.cc
   app/editor/editor_manager_frame.cc
   app/editor/editor_manager_project_io.cc
+  app/editor/editor_manager_private_rom_diff.cc
   app/editor/editor_manager_proposals.cc
   app/editor/editor_manager_project_views.cc
   app/editor/editor_manager_sessions.cc
@@ -217,7 +209,6 @@ set(
   app/editor/overworld/maps/overworld_map_metadata.cc
   app/editor/overworld/maps/overworld_property_edit.cc
   app/editor/overworld/overworld_editor.cc
-  app/editor/overworld/live_proposal.cc
   app/editor/overworld/live_proposal_editor.cc
   app/editor/overworld/project_graphics_source.cc
   app/editor/overworld/project_graphics_source_ui.cc
@@ -238,6 +229,7 @@ set(
   app/editor/overworld/panels/overworld_item_list_panel.cc
   app/editor/overworld/panels/scratch_space_panel.cc
   app/editor/overworld/panels/shape_presets_panel.cc
+  app/editor/overworld/panels/tile16_inventory_panel.cc
   app/editor/overworld/panels/live_proposals_panel.cc
   app/editor/overworld/panels/usage_statistics_panel.cc
   app/editor/overworld/panels/v3_settings_panel.cc
@@ -276,6 +268,9 @@ set(
   app/editor/shell/windows/about_panel.cc
   app/editor/shell/windows/dashboard_panel.cc
   app/editor/shell/windows/project_management_panel.cc
+  app/editor/shell/windows/proposal_inbox_panel.cc
+  app/editor/shell/windows/proposal_preview.cc
+  app/editor/shell/windows/proposal_preview_data.cc
   app/editor/shell/windows/proposal_workspace_panel.cc
   app/editor/shell/windows/selection_properties_panel.cc
   app/editor/shell/windows/settings_panel.cc
@@ -443,11 +438,26 @@ target_link_libraries(yaze_overworld_tile16_view PRIVATE
   yaze_app_core_lib yaze_tile16_selector yaze_zelda3 yaze_gui)
 set_target_properties(yaze_overworld_tile16_view PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# These views call DungeonEditorV2's edit commands. Final consumers receive
+# their objects alongside the editor archive, so a view edit skips rearchiving.
+add_library(yaze_dungeon_inspectors OBJECT
+  app/editor/dungeon/inspectors/dungeon_entity_inspector.cc
+  app/editor/dungeon/inspectors/dungeon_chest_editor.cc
+  app/editor/dungeon/inspectors/dungeon_destination_editor.cc
+  app/editor/dungeon/inspectors/dungeon_connection_editor.cc
+  app/editor/dungeon/inspectors/dungeon_room_transfer_editor.cc
+  app/editor/dungeon/inspectors/door_editor_content.cc
+  app/editor/dungeon/workspace/dungeon_workbench_room_inspector.cc
+  app/editor/dungeon/workspace/dungeon_workbench_inspector_helpers.cc
+)
+set_target_properties(yaze_dungeon_inspectors PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_library(yaze_editor STATIC ${YAZE_APP_EDITOR_SRC})
 
 target_link_libraries(yaze_editor INTERFACE
   "$<TARGET_OBJECTS:yaze_sprite_directory>"
-  "$<TARGET_OBJECTS:yaze_overworld_tile16_view>")
+  "$<TARGET_OBJECTS:yaze_overworld_tile16_view>"
+  "$<TARGET_OBJECTS:yaze_dungeon_inspectors>")
 target_link_libraries(yaze_editor PUBLIC
   yaze_tile16_selector
   yaze_editor_widgets
@@ -466,9 +476,11 @@ target_link_libraries(yaze_editor PUBLIC
   ImGui
 )
 
-target_precompile_headers(yaze_editor PRIVATE
-  "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/src/yaze_pch.h>"
-)
+foreach(target_name IN ITEMS yaze_editor yaze_dungeon_inspectors)
+  target_precompile_headers(${target_name} PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/src/yaze_pch.h>"
+  )
+endforeach()
 
 target_include_directories(yaze_editor PUBLIC
   ${CMAKE_SOURCE_DIR}/src
@@ -559,5 +571,16 @@ elseif(YAZE_PLATFORM_IOS)
 elseif(WIN32)
   target_compile_definitions(yaze_editor PRIVATE WINDOWS)
 endif()
+
+# Keep the same compile settings for shared editor headers in lean, AI,
+# test, and platform builds. Copy direct properties after the optional
+# dependencies above have been selected. Linked targets supply their own
+# transitive usage requirements without linking the inspector back to its owner.
+foreach(property IN ITEMS LINK_LIBRARIES INCLUDE_DIRECTORIES COMPILE_DEFINITIONS)
+  get_target_property(editor_property yaze_editor ${property})
+  if(editor_property)
+    set_property(TARGET yaze_dungeon_inspectors PROPERTY ${property} "${editor_property}")
+  endif()
+endforeach()
 
 message(STATUS "✓ yaze_editor library configured")

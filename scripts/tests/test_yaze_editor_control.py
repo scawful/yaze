@@ -426,6 +426,116 @@ class EditorControlClientTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "not the guarded Yaze"):
                 control.command(8080, {"command": "status"})
 
+    def test_new_navigation_and_preview_cli_commands(self):
+        cases = [
+            (["control", "editor-switch", "oracle"],
+             {"command": "editor.switch", "editor": "Oracle"}),
+            (["control", "panel-open", "agent.review_boards", "--focus"],
+             {"command": "panel.open", "panel": "agent.review_boards", "focus": True}),
+            (["control", "overworld-select", "0x2A", "--tile-x", "12", "--tile-y", "18"],
+             {"command": "overworld.select", "map_id": 0x2A, "tile_x": 12, "tile_y": 18}),
+            (["control", "graphics-select", "--sheet-id", "0xE0"],
+             {"command": "graphics.select", "sheet_id": 224}),
+            (["control", "graphics-select", "--asset-id", "wall_stone", "--page", "1"],
+             {"command": "graphics.select", "asset_id": "wall_stone", "page": 1}),
+            (["control", "sprite-select", "0x3B", "--actor"],
+             {"command": "sprite.select", "actor_id": 0x3B}),
+            (["control", "wall-kit-preview", "0x12", "--kit-id", "stone_kit", "--profile-id", "2"],
+             {"command": "wall_kit.preview", "room_id": 0x12, "kit_id": "stone_kit", "profile_id": 2}),
+            (["control", "wall-kit-preview", "5", "--clear"],
+             {"command": "wall_kit.preview", "room_id": 5, "clear": True}),
+            (["control", "review-list"],
+             {"command": "review.list"}),
+            (["control", "review-dismiss", "card-1"],
+             {"command": "review.dismiss", "id": "card-1"}),
+        ]
+        all_cmds = [
+            "editor.switch", "panel.open", "overworld.select", "graphics.select",
+            "sprite.select", "wall_kit.preview", "review.publish", "review.list",
+            "review.dismiss",
+        ]
+        ok_status = {
+            "protocol": control.PROTOCOL,
+            "status": "ok",
+            "capabilities": {"commands": all_cmds},
+        }
+        for argv, expected_payload in cases:
+            with patch.object(control.sys, "argv", argv), \
+                 patch.object(control, "connect", return_value=ok_status), \
+                 patch.object(control, "command", return_value={"status": "ok"}) as cmd, \
+                 patch.object(control.sys, "stdout", io.StringIO()):
+                self.assertEqual(control.main(), 0, argv)
+            cmd.assert_called_once_with(8080, expected_payload)
+
+    def test_review_publish_cli_inline_and_validation(self):
+        ok_status = {
+            "protocol": control.PROTOCOL,
+            "status": "ok",
+            "capabilities": {"commands": ["review.publish"]},
+        }
+        argv = [
+            "control", "review-publish",
+            "--title", "Dungeon Wall Kit Pass",
+            "--agent", "claude",
+            "--summary", "Auditioned stone kit on Room 0x12",
+            "--room-id", "0x12",
+            "--kit-id", "stone_alt",
+            "--map-id", "4",
+            "--tile-x", "10",
+            "--tile-y", "12",
+            "--screenshot", "shot1.png",
+            "--action", '{"label":"Inspect","command":"panel.open","panel":"agent.review_boards"}',
+            "--no-open",
+        ]
+        with patch.object(control.sys, "argv", argv), \
+             patch.object(control, "connect", return_value=ok_status), \
+             patch.object(control, "command", return_value={"status": "ok"}) as cmd, \
+             patch.object(control.sys, "stdout", io.StringIO()):
+            self.assertEqual(control.main(), 0)
+        sent = cmd.call_args[0][1]
+        self.assertEqual(sent["command"], "review.publish")
+        self.assertEqual(sent["room_id"], 0x12)
+        self.assertEqual(sent["kit_id"], "stone_alt")
+        self.assertEqual(sent["map_id"], 4)
+        self.assertEqual(sent["tile_x"], 10)
+        self.assertEqual(sent["tile_y"], 12)
+        self.assertEqual(sent["screenshot_paths"], ["shot1.png"])
+        self.assertEqual(sent["open_showcase"], False)
+
+    def test_new_cli_validation_rejects_bad_arguments(self):
+        bad_argvs = [
+            ["control", "editor-switch", "UnknownEd"],
+            ["control", "panel-open", "   "],
+            ["control", "overworld-select", "0xC0"],
+            ["control", "overworld-select", "5", "--tile-x", "1"],
+            ["control", "graphics-select"],
+            ["control", "graphics-select", "--sheet-id", "1", "--asset-id", "foo"],
+            ["control", "graphics-select", "--sheet-id", "255"],
+            ["control", "sprite-select", "256"],
+            ["control", "wall-kit-preview", "10"],
+            ["control", "review-publish", "--summary", "missing title"],
+            ["control", "review-dismiss", "   "],
+        ]
+        for argv in bad_argvs:
+            with patch.object(control.sys, "argv", argv), \
+                 patch.object(control, "connect") as conn, \
+                 patch.object(control.sys, "stderr", io.StringIO()):
+                self.assertEqual(control.main(), 1, argv)
+            conn.assert_not_called()
+
+    def test_new_commands_fail_gracefully_if_capability_missing(self):
+        old_status = {
+            "protocol": control.PROTOCOL,
+            "status": "ok",
+            "capabilities": {"commands": ["status"]},
+        }
+        with patch.object(control.sys, "argv", ["control", "review-list"]), \
+             patch.object(control, "connect", return_value=old_status), \
+             patch.object(control, "command") as cmd, \
+             patch.object(control.sys, "stderr", io.StringIO()):
+            self.assertEqual(control.main(), 1)
+        cmd.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -372,6 +372,8 @@ absl::Status Overworld::Load(Rom* rom) {
     private_loaded_overlays_ = PrivateOverlaySnapshot(overworld_maps_);
   }
   loaded_tiles16_ = tiles16_;
+  loaded_world1_tiles16_ = world1_tiles16_;
+  loaded_world2_tiles16_ = world2_tiles16_;
   if (native) {
     RETURN_IF_ERROR(LoadNativeAreaProfiles());
     native_nonterrain_baseline_ = {};
@@ -419,6 +421,11 @@ absl::Status Overworld::BuildLyraTerrainPreview(
   holes_merged_with_entrances_ = profile.holes_merged_with_entrances;
   has_tail_map_expansion_ = profile.has_tail_map_expansion;
   tiles16_.clear();
+  world1_tiles16_.clear();
+  loaded_world1_tiles16_.clear();
+  world2_tiles16_.clear();
+  loaded_world2_tiles16_.clear();
+  oost_header_.reset();
   page_tile16_.clear();
   loaded_page_tile16_.clear();
   staged_page_tile16_.reset();
@@ -967,14 +974,31 @@ absl::StatusOr<std::vector<gfx::Tile16>> ReadMap16Tiles(
 }
 
 absl::Status Overworld::AssembleMap16Tiles() {
+  tiles16_.clear();
+  world1_tiles16_.clear();
+  world2_tiles16_.clear();
+  oost_header_.reset();
+
+  ASSIGN_OR_RETURN(auto oost, InspectOostHeader(*rom()));
+  oost_header_ = oost;
+
   bool expanded = false;
   ASSIGN_OR_RETURN(auto tiles16,
                    ReadMap16Tiles(*rom(), layout_inspect_options_, &expanded));
   if (expanded) {
     expanded_tile16_ = true;
   }
-  for (auto& tile16 : tiles16) {
-    tiles16_.push_back(tile16);
+  tiles16_ = std::move(tiles16);
+
+  if (oost_header_.has_value() && oost_header_->world1_active()) {
+    ASSIGN_OR_RETURN(world1_tiles16_,
+                     ReadOostWorld1Table(*rom(), *oost_header_));
+  }
+  if (oost_header_.has_value() && oost_header_->world2_active()) {
+    ASSIGN_OR_RETURN(
+        world2_tiles16_,
+        ReadMap16TableAtPc(*rom(), oost_header_->world2_pc,
+                           static_cast<int>(oost_header_->tile16_count)));
   }
   return absl::OkStatus();
 }
@@ -1292,12 +1316,14 @@ absl::Status Overworld::LoadOverworldMaps() {
         if (std::any_of(page_tile16_.begin(), page_tile16_.end(),
                         [i](const auto& row) { return row.map_id == i; })) {
           auto definitions = Tiles16ForMap(i);
-          return overworld_maps_[i].BuildMap(size, game_state_, world_type,
-                                             definitions,
-                                             GetMapTiles(world_type));
+          return overworld_maps_[i].BuildMap(
+              static_cast<int>(definitions.size()), game_state_, world_type,
+              definitions, GetMapTiles(world_type));
         }
-        return overworld_maps_[i].BuildMap(size, game_state_, world_type,
-                                           tiles16_, GetMapTiles(world_type));
+        auto& world_defs = *mutable_tiles16_for_world(world_type);
+        return overworld_maps_[i].BuildMap(static_cast<int>(world_defs.size()),
+                                           game_state_, world_type, world_defs,
+                                           GetMapTiles(world_type));
       };
       futures.emplace_back(std::async(std::launch::async, task_function));
     } else {
@@ -1422,14 +1448,17 @@ absl::Status Overworld::EnsureMapBuilt(int map_index) {
   return status;
 }
 
-uint64_t Overworld::Tiles16Fingerprint() const {
+uint64_t Overworld::Tiles16Fingerprint(int world_type) const {
+  const auto& defs = tiles16_for_world(world_type);
   uint64_t hash = 0xcbf29ce484222325ULL;
   auto mix = [&hash](uint64_t value) {
     hash ^= value;
     hash *= 0x100000001b3ULL;
   };
-  mix(tiles16_.size());
-  for (const auto& tile16 : tiles16_) {
+  mix(HasDedicatedWorldTile16(world_type) ? static_cast<uint64_t>(world_type)
+                                          : 0ULL);
+  mix(defs.size());
+  for (const auto& tile16 : defs) {
     for (const auto& info : tile16.tiles_info) {
       mix(static_cast<uint64_t>(info.id_) | (uint64_t{info.palette_} << 16) |
           (uint64_t{info.vertical_mirror_} << 24) |
@@ -1438,6 +1467,12 @@ uint64_t Overworld::Tiles16Fingerprint() const {
     }
   }
   return hash;
+}
+
+bool Overworld::AnyTile16BankChanged() const {
+  return tiles16_ != loaded_tiles16_ ||
+         world1_tiles16_ != loaded_world1_tiles16_ ||
+         world2_tiles16_ != loaded_world2_tiles16_;
 }
 
 // Builds a map, reusing the 64KB tileset and 1MB tile16 blockset of any
@@ -1455,14 +1490,15 @@ absl::Status Overworld::BuildMapWithTilesetCache(int map_index,
                                  game_state_, world_type, definitions,
                                  GetMapTiles(world_type), nullptr);
   }
+  auto& world_defs = *mutable_tiles16_for_world(world_type);
   // Preview-only DMA pixels must never enter the shared ordinary-sheet cache.
   if (map.HasGraphicsPreview()) {
-    return map.BuildMapWithCache(static_cast<int>(tiles16_.size()), game_state_,
-                                 world_type, tiles16_, GetMapTiles(world_type),
-                                 nullptr);
+    return map.BuildMapWithCache(static_cast<int>(world_defs.size()),
+                                 game_state_, world_type, world_defs,
+                                 GetMapTiles(world_type), nullptr);
   }
   const TilesetCacheKey key = MakeTilesetCacheKey(map_index, map);
-  const uint64_t fingerprint = Tiles16Fingerprint();
+  const uint64_t fingerprint = Tiles16Fingerprint(world_type);
 
   const TilesetRevisions revisions = SheetRevisionsForKey(key);
 
@@ -1484,7 +1520,7 @@ absl::Status Overworld::BuildMapWithTilesetCache(int map_index,
   }
 
   RETURN_IF_ERROR(map.BuildMapWithCache(
-      static_cast<int>(tiles16_.size()), game_state_, world_type, tiles16_,
+      static_cast<int>(world_defs.size()), game_state_, world_type, world_defs,
       GetMapTiles(world_type), cached_gfx, cached_blockset));
 
   if (it == tileset_cache_.end()) {
@@ -1529,7 +1565,11 @@ Overworld::TilesetCacheKey Overworld::MakeTilesetCacheKey(
       }
     }
   }
-  return {tileset_key, map.explicit_zero_bg_mask(), window_tag};
+  const int map_world = WorldForOverworldMap(map_index);
+  const uint8_t tile16_bank_tag =
+      HasDedicatedWorldTile16(map_world) ? static_cast<uint8_t>(map_world) : 0u;
+  return {tileset_key, map.explicit_zero_bg_mask(), window_tag,
+          tile16_bank_tag};
 }
 
 Overworld::TilesetRevisions Overworld::SheetRevisionsForKey(
@@ -1975,7 +2015,7 @@ absl::Status Overworld::ValidatePrivateNativeTerrainSave() const {
   if (!rom_ || !rom_->has_lyra_private_reservation())
     return absl::OkStatus();
   RETURN_IF_ERROR(rom_->ValidateLyraPrivateReservation());
-  if (!MapTilesUnchanged() || tiles16_ != loaded_tiles16_ ||
+  if (!MapTilesUnchanged() || AnyTile16BankChanged() ||
       page_tile16_ != loaded_page_tile16_) {
     return absl::FailedPreconditionError(
         "Private Lyra producer reservation refuses changed native terrain "
@@ -2094,6 +2134,8 @@ void Overworld::CommitSavedMapTiles() {
   loaded_map_tiles_ = std::move(staged_map_tiles_);
   loaded_map_tiles_valid_ = true;
   loaded_tiles16_ = tiles16_;
+  loaded_world1_tiles16_ = world1_tiles16_;
+  loaded_world2_tiles16_ = world2_tiles16_;
   if (staged_page_tile16_) {
     loaded_page_tile16_ = std::move(*staged_page_tile16_);
     staged_page_tile16_.reset();
@@ -2288,6 +2330,16 @@ std::vector<std::pair<uint32_t, uint32_t>> Overworld::GetProjectedWriteRanges()
     map16_len = NumberOfMap16Ex * 8;
   }
   ranges.emplace_back(map16_addr, map16_addr + map16_len);
+  if (oost_header_.has_value()) {
+    for (const auto& span : oost_header_->World1PcSpans()) {
+      ranges.emplace_back(span.first, span.second);
+    }
+    if (oost_header_->world2_active()) {
+      ranges.emplace_back(
+          oost_header_->world2_pc,
+          oost_header_->world2_pc + oost_header_->TableByteSize());
+    }
+  }
 
   // 3) Overworld map compressed pointer tables + data regions.
   // SaveOverworldMaps() writes two 3-byte pointer tables for all maps, plus the
@@ -2748,7 +2800,7 @@ absl::Status Overworld::SaveLargeMapsExpanded() {
 }
 
 std::vector<gfx::Tile16> Overworld::Tiles16ForMap(int map_id) const {
-  auto definitions = tiles16_;
+  auto definitions = tiles16_for_map_base(map_id);
   for (const auto& row : page_tile16_) {
     if (row.map_id != map_id || row.tile_id >= definitions.size())
       continue;
@@ -2961,8 +3013,7 @@ absl::Status Overworld::SaveNativeTerrain() {
                                               page_tile16_};
   const auto* page_edits_ptr =
       layout.revision == 5 && flags.kSaveOverworldMaps ? &page_edits : nullptr;
-  if (!flags.kSaveOverworldMaps ||
-      (!changed_maps && tiles16_ == loaded_tiles16_)) {
+  if (!flags.kSaveOverworldMaps || (!changed_maps && !AnyTile16BankChanged())) {
     RETURN_IF_ERROR(rom_->CommitNativeTerrainImage(
         rom_->vector(), rom_->vector(), property_edits, sprite_edits,
         baseline_metadata_ptr, publish_metadata_ptr, palette_ptr,
@@ -3003,13 +3054,40 @@ absl::Status Overworld::SaveNativeTerrain() {
     candidate[pc + 1] = static_cast<uint8_t>(value >> 8);
   };
   const size_t definitions_pc = entry(400).pc_address;
-  for (size_t i = 0; i < tiles16_.size(); ++i) {
-    const auto& t = tiles16_[i];
-    const std::array<uint16_t, 4> values = {
-        gfx::TileInfoToWord(t.tile0_), gfx::TileInfoToWord(t.tile1_),
-        gfx::TileInfoToWord(t.tile2_), gfx::TileInfoToWord(t.tile3_)};
-    for (size_t q = 0; q < values.size(); ++q)
-      word(definitions_pc + i * 8 + q * 2, values[q]);
+  auto write_tile16_slice = [&](size_t base_pc,
+                                const std::vector<gfx::Tile16>& defs,
+                                size_t first, size_t count) {
+    if (base_pc + count * 8 > candidate.size() || first + count > defs.size()) {
+      return;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      const auto& t = defs[first + i];
+      const std::array<uint16_t, 4> values = {
+          gfx::TileInfoToWord(t.tile0_), gfx::TileInfoToWord(t.tile1_),
+          gfx::TileInfoToWord(t.tile2_), gfx::TileInfoToWord(t.tile3_)};
+      for (size_t q = 0; q < values.size(); ++q)
+        word(base_pc + i * 8 + q * 2, values[q]);
+    }
+  };
+  write_tile16_slice(definitions_pc, tiles16_, 0, tiles16_.size());
+  if (HasDedicatedWorldTile16(1)) {
+    if (oost_header_->world1_split_16k()) {
+      const size_t lo_count =
+          std::min<size_t>(world1_tiles16_.size(), kOostSplitHalfCount);
+      write_tile16_slice(oost_header_->world1_pc, world1_tiles16_, 0, lo_count);
+      if (world1_tiles16_.size() > kOostSplitHalfCount) {
+        write_tile16_slice(oost_header_->world1_hi_pc, world1_tiles16_,
+                           kOostSplitHalfCount,
+                           world1_tiles16_.size() - kOostSplitHalfCount);
+      }
+    } else {
+      write_tile16_slice(oost_header_->world1_pc, world1_tiles16_, 0,
+                         world1_tiles16_.size());
+    }
+  }
+  if (HasDedicatedWorldTile16(2)) {
+    write_tile16_slice(oost_header_->world2_pc, world2_tiles16_, 0,
+                       world2_tiles16_.size());
   }
   std::vector<gfx::Tile32> definitions;
   std::vector<uint16_t> indices;
@@ -3425,8 +3503,16 @@ absl::Status Overworld::SaveMap16Expanded() {
         "Expanded Tile16 save requested for a vanilla Tile16 layout");
   }
   const int map16_expanded = resolved_layout_.tile16_pc.value;
-  const auto write_pointer = [this](int address,
-                                    uint32_t target) -> absl::Status {
+  const bool oost_present = oost_header_.has_value() && oost_header_->present;
+  const auto write_pointer = [this, oost_present](
+                                 int address, uint32_t target) -> absl::Status {
+    // Do not clobber JSL hooks installed by OOST World-1 bank ASM.
+    if (oost_present && address > 0) {
+      ASSIGN_OR_RETURN(auto opcode, rom()->ReadByte(address - 1));
+      if (opcode == 0x22) {
+        return absl::OkStatus();
+      }
+    }
     ASSIGN_OR_RETURN(auto current, rom()->ReadLong(address));
     // FastROM and low-bank aliases address the same data. Retain the original
     // instruction operand when no relocation is needed.
@@ -3434,6 +3520,20 @@ absl::Status Overworld::SaveMap16Expanded() {
       return absl::OkStatus();
     }
     return rom()->WriteLong(address, target);
+  };
+  const auto write_short_operand =
+      [this, oost_present](int address, uint16_t target) -> absl::Status {
+    if (oost_present && address > 0) {
+      ASSIGN_OR_RETURN(auto opcode, rom()->ReadByte(address - 1));
+      if (opcode == 0x22) {
+        return absl::OkStatus();
+      }
+    }
+    ASSIGN_OR_RETURN(auto current, rom()->ReadWord(address));
+    if (current == target) {
+      return absl::OkStatus();
+    }
+    return rom()->WriteShort(address, target);
   };
   const auto write_bank = [this](int address, uint8_t bank) -> absl::Status {
     ASSIGN_OR_RETURN(auto current, rom()->ReadByte(address));
@@ -3489,14 +3589,14 @@ absl::Status Overworld::SaveMap16Expanded() {
   RETURN_IF_ERROR(
       write_pointer(SnesToPc(0x02F536), PcToSnes(map16_expanded + 6)));
 
-  RETURN_IF_ERROR(
-      rom()->WriteShort(SnesToPc(0x02FE1C), PcToSnes(map16_expanded)));
-  RETURN_IF_ERROR(
-      rom()->WriteShort(SnesToPc(0x02FE23), PcToSnes(map16_expanded + 4)));
-  RETURN_IF_ERROR(
-      rom()->WriteShort(SnesToPc(0x02FE2C), PcToSnes(map16_expanded + 2)));
-  RETURN_IF_ERROR(
-      rom()->WriteShort(SnesToPc(0x02FE33), PcToSnes(map16_expanded + 6)));
+  RETURN_IF_ERROR(write_short_operand(
+      SnesToPc(0x02FE1C), static_cast<uint16_t>(PcToSnes(map16_expanded))));
+  RETURN_IF_ERROR(write_short_operand(
+      SnesToPc(0x02FE23), static_cast<uint16_t>(PcToSnes(map16_expanded + 4))));
+  RETURN_IF_ERROR(write_short_operand(
+      SnesToPc(0x02FE2C), static_cast<uint16_t>(PcToSnes(map16_expanded + 2))));
+  RETURN_IF_ERROR(write_short_operand(
+      SnesToPc(0x02FE33), static_cast<uint16_t>(PcToSnes(map16_expanded + 6))));
 
   RETURN_IF_ERROR(
       write_bank(SnesToPc(0x02FD28),
@@ -3505,21 +3605,16 @@ absl::Status Overworld::SaveMap16Expanded() {
       write_bank(SnesToPc(0x02FD39),
                  static_cast<uint8_t>(PcToSnes(map16_expanded) >> 16)));
 
-  int tpos = map16_expanded;
-  for (int i = 0; i < NumberOfMap16Ex; i += 1)  // 4096
-  {
+  RETURN_IF_ERROR(WriteMap16TableAtPc(
+      rom(), static_cast<uint32_t>(map16_expanded), tiles16_, NumberOfMap16Ex));
+  if (HasDedicatedWorldTile16(1)) {
     RETURN_IF_ERROR(
-        rom()->WriteShort(tpos, TileInfoToShort(tiles16_[i].tile0_)));
-    tpos += 2;
+        WriteOostWorld1Table(rom(), *oost_header_, world1_tiles16_));
+  }
+  if (HasDedicatedWorldTile16(2)) {
     RETURN_IF_ERROR(
-        rom()->WriteShort(tpos, TileInfoToShort(tiles16_[i].tile1_)));
-    tpos += 2;
-    RETURN_IF_ERROR(
-        rom()->WriteShort(tpos, TileInfoToShort(tiles16_[i].tile2_)));
-    tpos += 2;
-    RETURN_IF_ERROR(
-        rom()->WriteShort(tpos, TileInfoToShort(tiles16_[i].tile3_)));
-    tpos += 2;
+        WriteMap16TableAtPc(rom(), oost_header_->world2_pc, world2_tiles16_,
+                            static_cast<int>(oost_header_->tile16_count)));
   }
 
   return absl::OkStatus();
@@ -3532,21 +3627,16 @@ absl::Status Overworld::SaveMap16Tiles() {
   if (rom_ && rom_->has_lyra_private_reservation())
     return absl::OkStatus();
   util::logf("Saving Map16 Tiles");
-  int tpos = kMap16Tiles;
-  // 3760
-  for (int i = 0; i < NumberOfMap16; i += 1) {
+  RETURN_IF_ERROR(WriteMap16TableAtPc(rom(), static_cast<uint32_t>(kMap16Tiles),
+                                      tiles16_, NumberOfMap16));
+  if (HasDedicatedWorldTile16(1)) {
     RETURN_IF_ERROR(
-        rom()->WriteShort(tpos, TileInfoToShort(tiles16_[i].tile0_)))
-    tpos += 2;
+        WriteOostWorld1Table(rom(), *oost_header_, world1_tiles16_));
+  }
+  if (HasDedicatedWorldTile16(2)) {
     RETURN_IF_ERROR(
-        rom()->WriteShort(tpos, TileInfoToShort(tiles16_[i].tile1_)))
-    tpos += 2;
-    RETURN_IF_ERROR(
-        rom()->WriteShort(tpos, TileInfoToShort(tiles16_[i].tile2_)))
-    tpos += 2;
-    RETURN_IF_ERROR(
-        rom()->WriteShort(tpos, TileInfoToShort(tiles16_[i].tile3_)))
-    tpos += 2;
+        WriteMap16TableAtPc(rom(), oost_header_->world2_pc, world2_tiles16_,
+                            static_cast<int>(oost_header_->tile16_count)));
   }
   return absl::OkStatus();
 }

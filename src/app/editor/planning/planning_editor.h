@@ -8,6 +8,8 @@
 
 #include "absl/status/status.h"
 #include "app/editor/editor.h"
+#include "app/editor/graphics/catalog_tile_transfer.h"
+#include "core/custom_gfx_manifest.h"
 #include "core/planning_ops_index.h"
 #include "core/project_plan.h"
 
@@ -77,6 +79,7 @@ class PlanningEditor : public Editor {
   // explicit discard. A failed or canceled open must preserve the draft.
   void DiscardProjectDraftChanges();
   const std::optional<core::ProjectPlan>& plan() const { return plan_; }
+  bool show_hover_details() const { return show_hover_details_; }
 
  private:
   // Loads the plan when the project's [planning] path changes.
@@ -99,10 +102,12 @@ class PlanningEditor : public Editor {
   void DrawTargets(const std::vector<std::string>& targets, const char* id);
   void OpenTarget(const std::string& target);
   void EnsureOpsSnapshotFresh();
+  void EnsureCustomGfxCatalogFresh();
   void DrawOpsLocksBanner(const core::PlanningOpsSnapshot& snapshot);
   void DrawOpsQueueTable(const core::PlanningOpsSnapshot& snapshot);
   void DrawOpsReviewPulse(const core::PlanningOpsSnapshot& snapshot);
   void DrawOpsPlanHealth(const core::PlanningOpsSnapshot& snapshot);
+  void DrawOpsCatalogAndAssets();
   void OpenAgentWindow(const std::string& window_id);
   void MarkDirty() { dirty_ = true; }
 
@@ -145,6 +150,13 @@ class PlanningEditor : public Editor {
   bool ops_snapshot_dirty_ = true;
   PlanningQueueFilter ops_queue_filter_ = PlanningQueueFilter::kOpen;
   std::string ops_queue_search_;
+  bool show_hover_details_ = false;
+  std::optional<core::CustomGfxManifest> custom_gfx_cache_;
+  std::string custom_gfx_cache_project_;
+  bool custom_gfx_cache_attempted_ = false;
+  std::vector<CatalogSheetSource> ops_catalog_sources_;
+  bool ops_catalog_loaded_ = false;
+  std::string ops_catalog_search_;
 };
 
 }  // namespace yaze::editor

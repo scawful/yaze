@@ -1,7 +1,11 @@
 #include "app/editor/sprite/sprite_authoring.h"
 
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
+#include <vector>
 
 #include "zelda3/sprite/sprite_catalog.h"
 
@@ -150,6 +154,90 @@ TEST(SpriteAuthoringTest, DrawTablesRoundTripPreservesEveryTileField) {
       text = "  dw !offset, 8";
   }
   EXPECT_FALSE(sprite_authoring::ImportDrawTables(lines, 0).ok());
+}
+
+TEST(SpriteAuthoringTest,
+     ImportDrawTablesAcceptsNegativeHexBinaryOffsetsAndUppercaseDirectives) {
+  const std::vector<std::string> lines = {
+      ".start_index", "  DB 0",     ".nbr_of_tiles", "  DB 0", ".x_offsets",
+      "  DW -$08",    ".y_offsets", "  DW -%10000",  ".chr",   "  DB $10",
+      ".properties",  "  DB $39",   ".sizes",        "  DB 2",
+  };
+  auto imported = sprite_authoring::ImportDrawTables(lines, 0);
+  ASSERT_TRUE(imported.ok()) << imported.status();
+  ASSERT_EQ(imported->size(), 1u);
+  ASSERT_EQ((*imported)[0].Tiles.size(), 1u);
+  EXPECT_EQ(sprite_authoring::OffsetX((*imported)[0].Tiles[0]), -8);
+  EXPECT_EQ(sprite_authoring::OffsetY((*imported)[0].Tiles[0]), -16);
+
+  auto bad_double_neg = lines;
+  bad_double_neg[5] = "  DW --8";
+  EXPECT_FALSE(sprite_authoring::ImportDrawTables(bad_double_neg, 0).ok());
+
+  auto bad_neg_byte = lines;
+  bad_neg_byte[9] = "  DB -$01";
+  EXPECT_FALSE(sprite_authoring::ImportDrawTables(bad_neg_byte, 0).ok());
+}
+
+TEST(SpriteAuthoringTest, ZsmSaveNormalizesBoolBytesAndEmptyStatRoundTrip) {
+  const auto path = std::filesystem::temp_directory_path() /
+                    "yaze_zsm_bool_roundtrip_test.zsm";
+  const auto read_file_bytes = [](const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in),
+                                std::istreambuf_iterator<char>());
+  };
+
+  zsprite::ZSprite sprite;
+  sprite.Reset();
+  sprite.editor.Frames.resize(1);
+  sprite.editor.Frames[0].Tiles.emplace_back(128, 112, true, false, 0x10, 2,
+                                             true, 3);
+  ASSERT_TRUE(sprite.Save(path.string()).ok());
+  const std::vector<uint8_t> bytes_false = read_file_bytes(path);
+
+  sprite.editor.Frames[0].Tiles[0].mirror_y = true;
+  sprite.property_canfall.IsChecked = true;
+  sprite.property_health.Text.clear();
+  ASSERT_TRUE(sprite.Save(path.string()).ok());
+  std::vector<uint8_t> bytes_true = read_file_bytes(path);
+  ASSERT_EQ(bytes_false.size(), bytes_true.size());
+
+  std::vector<size_t> changed_bool_offsets;
+  for (size_t i = 0; i < bytes_false.size(); ++i) {
+    if (bytes_false[i] != bytes_true[i]) {
+      EXPECT_EQ(bytes_false[i], 0x00);
+      EXPECT_EQ(bytes_true[i], 0x01);
+      changed_bool_offsets.push_back(i);
+    }
+  }
+  ASSERT_EQ(changed_bool_offsets.size(), 2u);
+
+  zsprite::ZSprite reloaded;
+  ASSERT_TRUE(reloaded.Load(path.string()).ok());
+  ASSERT_EQ(reloaded.editor.Frames.size(), 1u);
+  ASSERT_EQ(reloaded.editor.Frames[0].Tiles.size(), 1u);
+  EXPECT_TRUE(reloaded.editor.Frames[0].Tiles[0].mirror_y);
+  EXPECT_TRUE(reloaded.property_canfall.IsChecked);
+  EXPECT_EQ(reloaded.property_health.Text, "0");
+
+  // Non-canonical bool byte on disk must be rejected by ValidateZsmBytes.
+  bytes_true[changed_bool_offsets[0]] = 0x42;
+  {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes_true.data()),
+              bytes_true.size());
+  }
+  zsprite::ZSprite invalid_reload;
+  EXPECT_FALSE(invalid_reload.Load(path.string()).ok());
+
+  reloaded.property_health.Text = "256";
+  EXPECT_FALSE(reloaded.Save(path.string()).ok());
+  reloaded.property_health.Text = "abc";
+  EXPECT_FALSE(reloaded.Save(path.string()).ok());
+
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
 }
 
 TEST(SpriteAuthoringTest, ImportDoesNotCrossGlobalLabelBoundary) {

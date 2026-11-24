@@ -806,5 +806,21 @@ TEST_F(SpriteCatalogSessionTest,
   EXPECT_FALSE(editor.custom_gfx_manifest().has_value());
   EXPECT_FALSE(editor.JumpToCustomSheet("boss_solo").ok());
 }
+
+TEST_F(SpriteCatalogSessionTest,
+       OpenEmptyAssetPathFailsAndDependencyRomPropagates) {
+  SpriteEditor editor;
+  EXPECT_FALSE(editor.OpenSpriteAsset("").ok());
+  EXPECT_EQ(editor.rom(), nullptr);
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  EditorDependencies deps;
+  deps.rom = &rom;
+  deps.project = &project_;
+  editor.SetDependencies(deps);
+  EXPECT_EQ(editor.rom(), &rom);
+  EXPECT_TRUE(editor.sprite_catalog().has_value());
+}
 }  // namespace
 }  // namespace yaze::editor

@@ -26,6 +26,7 @@
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/themed_widgets.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "app/platform/sdl_compat.h"
 #include "core/custom_gfx_manifest.h"
 #include "imgui/imgui.h"
@@ -380,7 +381,8 @@ void PixelEditorPanel::DrawActiveContextBar() {
       place_inline(stepper_w);
       {
         gui::DisabledScope prev_dis(!can_prev);
-        if (ImGui::SmallButton(ICON_MD_CHEVRON_LEFT "##PrevCustomPage") &&
+        if (gui::CenteredIconButton(ICON_MD_CHEVRON_LEFT "##PrevCustomPage",
+                                    btn_size) &&
             can_prev) {
           const auto st =
               custom_page_stepper_(binding->asset_id, binding->page_index - 1);
@@ -411,7 +413,8 @@ void PixelEditorPanel::DrawActiveContextBar() {
       ImGui::SameLine();
       {
         gui::DisabledScope next_dis(!can_next);
-        if (ImGui::SmallButton(ICON_MD_CHEVRON_RIGHT "##NextCustomPage") &&
+        if (gui::CenteredIconButton(ICON_MD_CHEVRON_RIGHT "##NextCustomPage",
+                                    btn_size) &&
             can_next) {
           const auto st =
               custom_page_stepper_(binding->asset_id, binding->page_index + 1);
@@ -443,7 +446,7 @@ void PixelEditorPanel::DrawActiveContextBar() {
     }
     if (sync_snap.running) {
       ImGui::SameLine();
-      if (ImGui::SmallButton(ICON_MD_STOP "##CancelSync")) {
+      if (gui::CenteredIconButton(ICON_MD_STOP "##CancelSync", btn_size)) {
         scratch_view_->CancelSync();
       }
       HOVER_HINT("Cancel running sync");
@@ -553,6 +556,26 @@ void PixelEditorPanel::DrawActiveContextBar() {
   if (ImGui::BeginPopup("Pixel Inspector")) {
     DrawInspectorPopupContent();
     ImGui::EndPopup();
+  }
+
+  // Compact Hover Details toggle (pixel coordinate & swatch info; Alt peeks).
+  {
+    const float hover_w = ImGui::CalcTextSize("Hover Details").x +
+                          ImGui::GetStyle().FramePadding.x * 2.0f;
+    place_inline(hover_w);
+    const bool details_on =
+        show_pixel_tooltip_ && (!state_ || state_->show_pixel_info_tooltip);
+    if (gui::ToggleButton("Hover Details##PixelHoverDetails", details_on)) {
+      const bool next = !details_on;
+      show_pixel_tooltip_ = next;
+      if (state_) {
+        state_->show_pixel_info_tooltip = next;
+      }
+    }
+    gui::AutoRegisterLastItem("button", "Hover Details");
+    HOVER_HINT(
+        "Show pixel coordinate, focus-tile, and swatch hover tooltips "
+        "(or hold Alt to peek)");
   }
 
   // Compact + New graphic trigger.
@@ -706,16 +729,17 @@ void PixelEditorPanel::DrawTransformPopup() {
     }
     ImGui::Separator();
     ImGui::TextUnformatted(tr("Nudge 1px (wrap)"));
-    if (ImGui::SmallButton(ICON_MD_ARROW_BACK "##NudgeL"))
+    const float nudge_size = ImGui::GetFrameHeight();
+    if (gui::CenteredIconButton(ICON_MD_ARROW_BACK "##NudgeL", nudge_size))
       TransformNudge(-1, 0);
     ImGui::SameLine();
-    if (ImGui::SmallButton(ICON_MD_ARROW_UPWARD "##NudgeU"))
+    if (gui::CenteredIconButton(ICON_MD_ARROW_UPWARD "##NudgeU", nudge_size))
       TransformNudge(0, -1);
     ImGui::SameLine();
-    if (ImGui::SmallButton(ICON_MD_ARROW_DOWNWARD "##NudgeD"))
+    if (gui::CenteredIconButton(ICON_MD_ARROW_DOWNWARD "##NudgeD", nudge_size))
       TransformNudge(0, 1);
     ImGui::SameLine();
-    if (ImGui::SmallButton(ICON_MD_ARROW_FORWARD "##NudgeR"))
+    if (gui::CenteredIconButton(ICON_MD_ARROW_FORWARD "##NudgeR", nudge_size))
       TransformNudge(1, 0);
     ImGui::EndPopup();
   }
@@ -1242,7 +1266,8 @@ void PixelEditorPanel::DrawSourceContext() {
     gui::AutoRegisterLastItem("checkbox", "Show source preview");
   }
   ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_INFO_OUTLINE "##SourceDetails")) {
+  if (gui::CenteredIconButton(ICON_MD_INFO_OUTLINE "##SourceDetails",
+                              ImGui::GetFrameHeight())) {
     ImGui::OpenPopup("Source details");
   }
   gui::AutoRegisterLastItem("button", "Source details");
@@ -1349,13 +1374,13 @@ void PixelEditorPanel::DrawScratchContextBar() {
     const bool has_stepper = binding->page_count > 1 && custom_page_stepper_;
     const std::string page_btn_text = absl::StrFormat(
         "Page %zu/%zu", binding->page_index + 1, binding->page_count);
+    const float btn_size = ImGui::GetFrameHeight();
     const float stepper_w =
-        has_stepper ? (ImGui::CalcTextSize(ICON_MD_CHEVRON_LEFT).x +
-                       ImGui::CalcTextSize(ICON_MD_CHEVRON_RIGHT).x +
-                       ImGui::CalcTextSize(page_btn_text.c_str()).x +
-                       ImGui::GetStyle().FramePadding.x * 6.0f +
-                       ImGui::GetStyle().ItemSpacing.x * 3.0f + 8.0f)
-                    : 0.0f;
+        has_stepper
+            ? (btn_size * 2.0f + ImGui::CalcTextSize(page_btn_text.c_str()).x +
+               ImGui::GetStyle().FramePadding.x * 2.0f +
+               ImGui::GetStyle().ItemSpacing.x * 3.0f + 8.0f)
+            : 0.0f;
     const float avail_x = ImGui::GetContentRegionAvail().x;
     const float title_w = std::max(60.0f, avail_x - stepper_w);
     const ImVec2 title_pos = ImGui::GetCursorScreenPos();
@@ -1388,7 +1413,8 @@ void PixelEditorPanel::DrawScratchContextBar() {
           !HasActiveStroke() && (binding->page_index + 1) < binding->page_count;
       {
         gui::DisabledScope prev_dis(!can_prev);
-        if (ImGui::SmallButton(ICON_MD_CHEVRON_LEFT "##PrevCustomPage") &&
+        if (gui::CenteredIconButton(ICON_MD_CHEVRON_LEFT "##PrevCustomPage",
+                                    btn_size) &&
             can_prev) {
           const auto st =
               custom_page_stepper_(binding->asset_id, binding->page_index - 1);
@@ -1419,7 +1445,8 @@ void PixelEditorPanel::DrawScratchContextBar() {
       ImGui::SameLine();
       {
         gui::DisabledScope next_dis(!can_next);
-        if (ImGui::SmallButton(ICON_MD_CHEVRON_RIGHT "##NextCustomPage") &&
+        if (gui::CenteredIconButton(ICON_MD_CHEVRON_RIGHT "##NextCustomPage",
+                                    btn_size) &&
             can_next) {
           const auto st =
               custom_page_stepper_(binding->asset_id, binding->page_index + 1);
@@ -1732,16 +1759,18 @@ void PixelEditorPanel::DrawToolbar() {
       }
       ImGui::Separator();
       ImGui::TextUnformatted(tr("Nudge 1px (wrap)"));
-      if (ImGui::SmallButton(ICON_MD_ARROW_BACK "##NudgeL"))
+      const float nudge_size = ImGui::GetFrameHeight();
+      if (gui::CenteredIconButton(ICON_MD_ARROW_BACK "##NudgeL", nudge_size))
         TransformNudge(-1, 0);
       ImGui::SameLine();
-      if (ImGui::SmallButton(ICON_MD_ARROW_UPWARD "##NudgeU"))
+      if (gui::CenteredIconButton(ICON_MD_ARROW_UPWARD "##NudgeU", nudge_size))
         TransformNudge(0, -1);
       ImGui::SameLine();
-      if (ImGui::SmallButton(ICON_MD_ARROW_DOWNWARD "##NudgeD"))
+      if (gui::CenteredIconButton(ICON_MD_ARROW_DOWNWARD "##NudgeD",
+                                  nudge_size))
         TransformNudge(0, 1);
       ImGui::SameLine();
-      if (ImGui::SmallButton(ICON_MD_ARROW_FORWARD "##NudgeR"))
+      if (gui::CenteredIconButton(ICON_MD_ARROW_FORWARD "##NudgeR", nudge_size))
         TransformNudge(1, 0);
       ImGui::EndPopup();
     }
@@ -1908,9 +1937,8 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
     }
   }
 
-  // Show pixel info tooltip if enabled
-  if (show_pixel_tooltip_ && state_->show_pixel_info_tooltip &&
-      cursor_in_canvas_) {
+  // Show pixel info tooltip if enabled (or Alt held to peek)
+  if (ShouldShowHoverDetails() && cursor_in_canvas_) {
     DrawPixelInfoTooltip(sheet);
   }
 }
@@ -2059,14 +2087,18 @@ void PixelEditorPanel::DrawCanvas() {
         ImGui::EndPopup();
       }
       if (selected) {
-        if (state_->current_sheet_id != sheet_id ||
-            state_->active_scratch_asset_id.has_value()) {
+        const bool sheet_changed = state_->current_sheet_id != sheet_id ||
+                                   state_->active_scratch_asset_id.has_value();
+        if (sheet_changed) {
           FinishGesture();
         }
         state_->active_scratch_asset_id.reset();
         state_->current_sheet_id = sheet_id;
         if (requested) {
           state_->requested_sheet_tab.reset();
+        }
+        if (sheet_changed && state_->on_sheet_selected) {
+          state_->on_sheet_selected(sheet_id);
         }
 
         const bool is_popped =
@@ -2284,6 +2316,13 @@ void PixelEditorPanel::DrawBrushPreview() {
                                       1.0f);
 }
 
+bool PixelEditorPanel::ShouldShowHoverDetails() const {
+  const bool enabled =
+      show_pixel_tooltip_ && (!state_ || state_->show_pixel_info_tooltip);
+  return gui::TileSelectorWidget::ShouldShowHoverTooltip(enabled,
+                                                         ImGui::GetIO().KeyAlt);
+}
+
 void PixelEditorPanel::DrawPixelInfoTooltip(const gfx::Bitmap& sheet) {
   if (cursor_x_ < 0 || cursor_x_ >= sheet.width() || cursor_y_ < 0 ||
       cursor_y_ >= sheet.height()) {
@@ -2351,7 +2390,7 @@ void PixelEditorPanel::DrawTileHighlight(const gfx::Bitmap& sheet) {
   ActiveCanvas().draw_list()->AddRectFilled(min, max, fill_color);
   ActiveCanvas().draw_list()->AddRect(min, max, outline_color, 0.0f, 2.0f);
 
-  if (ImGui::IsMouseHoveringRect(min, max)) {
+  if (ShouldShowHoverDetails() && ImGui::IsMouseHoveringRect(min, max)) {
     ImGui::BeginTooltip();
     ImGui::Text(tr("Focus tile: %d (sheet %02X)"), tile_index,
                 state_->tile_highlight.sheet_id);
@@ -2421,7 +2460,7 @@ void PixelEditorPanel::DrawColorPicker() {
       if (clicked && allowed) {
         state_->current_color_index = static_cast<uint8_t>(i);
       }
-      if (ImGui::IsItemHovered()) {
+      if (ShouldShowHoverDetails() && ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         ImGui::Text(tr("Index: %d (0x%X)"), i, i);
         ImGui::Text(tr("SNES: $%04X"), c);
@@ -2495,7 +2534,7 @@ void PixelEditorPanel::DrawColorPicker() {
             ImGui::GetStyle().FrameRounding, 1.5f);
       }
 
-      if (ImGui::IsItemHovered()) {
+      if (ShouldShowHoverDetails() && ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         ImGui::Text(tr("Index: %d"), i);
         ImGui::Text(tr("SNES: $%04X"), palette[i].snes());

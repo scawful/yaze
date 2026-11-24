@@ -11,9 +11,11 @@
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_palette.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "app/platform/window.h"
 #include "zelda3/dungeon/object_drawer.h"
 #include "zelda3/dungeon/room.h"
@@ -95,13 +97,24 @@ DungeonObjectEmulatorPreview::~DungeonObjectEmulatorPreview() {
 void DungeonObjectEmulatorPreview::Initialize(
     gfx::IRenderer* renderer, Rom* rom, zelda3::GameData* game_data,
     emu::render::EmulatorRenderService* render_service) {
+  if (object_texture_ && renderer_ && renderer_ != renderer) {
+    renderer_->DestroyTexture(object_texture_);
+    object_texture_ = nullptr;
+  }
   renderer_ = renderer;
   rom_ = rom;
   game_data_ = game_data;
   render_service_ = render_service;
-  // Defer SNES initialization until EnsureInitialized() is called
-  // This avoids a ~2MB ROM copy during startup
-  // object_texture_ = renderer_->CreateTexture(256, 256);
+
+  // Invalidate cached emulator and drawer state so ROM/project reloads rebuild cleanly.
+  initialized_ = false;
+  snes_instance_.reset();
+  object_drawer_.reset();
+  static_render_dirty_ = true;
+  last_rendered_object_id_ = -1;
+  last_rendered_room_id_ = -1;
+  last_error_.clear();
+  last_cycle_count_ = 0;
 }
 
 void DungeonObjectEmulatorPreview::EnsureInitialized() {
@@ -148,6 +161,12 @@ void DungeonObjectEmulatorPreview::Render() {
 
     // Vertical layout for narrow panels
     RenderControls();
+
+    if (static_render_dirty_ && render_mode_ == RenderMode::kStatic &&
+        object_texture_ != nullptr && rom_ && rom_->is_loaded() &&
+        game_data_ != nullptr) {
+      TriggerStaticRender();
+    }
 
     yaze::gui::VerticalSpacing(8);
     ImGui::Separator();
@@ -274,9 +293,20 @@ void DungeonObjectEmulatorPreview::RenderControls() {
   AutoSliderInt("X Position", &object_x_, 0, 63);
   AutoSliderInt("Y Position", &object_y_, 0, 63);
   AutoSliderInt("Size", &object_size_, 0, 15);
+  object_id_ = std::max(0, object_id_);
+  const bool show_hints = show_hover_details_ || ImGui::GetIO().KeyAlt;
   ImGui::SameLine();
-  ImGui::TextDisabled("(?)");
-  if (ImGui::IsItemHovered()) {
+  {
+    std::optional<gui::StyleColorGuard> hint_guard;
+    if (show_hover_details_) {
+      hint_guard.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (gui::CenteredIconButton(ICON_MD_INFO_OUTLINE "##ObjPreviewHints",
+                                ImGui::GetFrameHeight())) {
+      show_hover_details_ = !show_hover_details_;
+    }
+  }
+  if (show_hints && ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         tr("Size parameter for scalable objects.\nMany objects ignore this "
            "value."));
@@ -290,10 +320,15 @@ void DungeonObjectEmulatorPreview::RenderControls() {
   ImGui::Separator();
 
   AutoInputInt("Room ID", &room_id_, 1, 10);
-  ImGui::SameLine();
-  ImGui::TextDisabled("(?)");
-  if (ImGui::IsItemHovered()) {
+  room_id_ = std::max(0, room_id_);
+  if (show_hints && ImGui::IsItemHovered()) {
     ImGui::SetTooltip(tr("Room ID for graphics and palette context"));
+  }
+
+  if (object_id_ != last_rendered_object_id_ ||
+      room_id_ != last_rendered_room_id_ || object_x_ != last_rendered_x_ ||
+      object_y_ != last_rendered_y_ || object_size_ != last_rendered_size_) {
+    static_render_dirty_ = true;
   }
 
   yaze::gui::VerticalSpacing(8);
@@ -305,9 +340,7 @@ void DungeonObjectEmulatorPreview::RenderControls() {
     render_mode_ = RenderMode::kStatic;
     static_render_dirty_ = true;
   }
-  ImGui::SameLine();
-  ImGui::TextDisabled("(?)");
-  if (ImGui::IsItemHovered()) {
+  if (show_hints && ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         tr("Uses ObjectDrawer to render objects.\n"
            "This is the reliable method that matches the main canvas."));
@@ -315,9 +348,7 @@ void DungeonObjectEmulatorPreview::RenderControls() {
   if (ImGui::RadioButton(tr("Emulator (Experimental)"), &mode, 1)) {
     render_mode_ = RenderMode::kEmulator;
   }
-  ImGui::SameLine();
-  ImGui::TextDisabled("(?)");
-  if (ImGui::IsItemHovered()) {
+  if (show_hints && ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         tr("Attempts to run game drawing handlers via CPU emulation.\n"
            "EXPERIMENTAL: Handlers require full game state to work.\n"
@@ -367,14 +398,18 @@ void DungeonObjectEmulatorPreview::TriggerEmulatedRender() {
     if (result.ok() && result->success) {
       last_cycle_count_ = result->cycles_executed;
       // Update texture with rendered pixels
-      if (!object_texture_) {
-        object_texture_ = renderer_->CreateTexture(256, 256);
-      }
-      void* pixels = nullptr;
-      int pitch = 0;
-      if (renderer_->LockTexture(object_texture_, nullptr, &pixels, &pitch)) {
-        memcpy(pixels, result->rgba_pixels.data(), result->rgba_pixels.size());
-        renderer_->UnlockTexture(object_texture_);
+      if (renderer_) {
+        if (!object_texture_) {
+          object_texture_ = renderer_->CreateTexture(256, 256);
+        }
+        void* pixels = nullptr;
+        int pitch = 0;
+        if (object_texture_ &&
+            renderer_->LockTexture(object_texture_, nullptr, &pixels, &pitch)) {
+          memcpy(pixels, result->rgba_pixels.data(),
+                 result->rgba_pixels.size());
+          renderer_->UnlockTexture(object_texture_);
+        }
       }
       printf("[SERVICE-EMU] Rendered object $%04X via EmulatorRenderService\n",
              object_id_);
@@ -414,6 +449,10 @@ void DungeonObjectEmulatorPreview::TriggerEmulatedRender() {
     return;
   }
   auto dungeon_main_pal_group = game_data_->palette_groups.dungeon_main;
+  if (dungeon_main_pal_group.empty()) {
+    last_error_ = "Dungeon main palette group is empty";
+    return;
+  }
 
   // Validate and clamp palette ID
   int palette_id = default_room.palette();
@@ -618,6 +657,7 @@ void DungeonObjectEmulatorPreview::TriggerEmulatedRender() {
       data_table_pc, handler_table_pc, data_offset, handler_addr);
 
   // 11. Setup CPU state with correct register values
+  cpu.ClearPendingReset();
   cpu.PB = 0x01;      // Program bank (handlers in bank $01)
   cpu.DB = 0x7E;      // Data bank (WRAM for tilemap writes)
   cpu.D = 0x0000;     // Direct page at $0000
@@ -630,11 +670,10 @@ void DungeonObjectEmulatorPreview::TriggerEmulatedRender() {
   // Y = tilemap buffer offset (position in tilemap)
   cpu.Y = (object_y_ * 0x80) + (object_x_ * 2);
 
-  // 12. Setup return trap with STP instruction
-  // Use STP ($DB) instead of RTL for more reliable handler completion detection
-  // Place STP at $01:FF00 (unused area in bank $01)
+  // 12. Setup return trap address for RTL detection.
+  // Bank $01 is ROM, so writes to $01:FF00 are ignored by LoROM mapping;
+  // detect handler completion directly via PB:PC == $01:trap_addr.
   const uint16_t trap_addr = 0xFF00;
-  snes_instance_->Write(0x01FF00, 0xDB);  // STP opcode - stops CPU
 
   // Push return address for RTL (3 bytes: bank, high, low-1)
   // RTL adds 1 to the address, so push trap_addr - 1
@@ -651,15 +690,19 @@ void DungeonObjectEmulatorPreview::TriggerEmulatedRender() {
          object_x_, object_y_, handler_addr);
   printf("[EMU] X=data_offset=$%04X, Y=tilemap_pos=$%04X, PB:PC=$%02X:%04X\n",
          cpu.X, cpu.Y, cpu.PB, cpu.PC);
-  printf("[EMU] STP trap at $01:%04X for return detection\n", trap_addr);
+  printf("[EMU] Return trap at $01:%04X for handler completion\n", trap_addr);
 
-  // 13. Run emulator with STP detection
-  // Check for STP opcode BEFORE executing to catch the return trap
+  // 13. Run emulator with return trap + STP detection
   int max_opcodes = 100000;
   int opcodes = 0;
   int apu_loop_count = 0;
   while (opcodes < max_opcodes) {
-    // Check for STP trap - handler has returned
+    // Check for return trap or STP instruction - handler has returned
+    if (cpu.PB == 0x01 && cpu.PC == trap_addr) {
+      printf("[EMU] Return trap hit at $01:%04X - handler completed!\n",
+             trap_addr);
+      break;
+    }
     uint32_t current_addr = (cpu.PB << 16) | cpu.PC;
     uint8_t current_opcode = snes_instance_->Read(current_addr);
     if (current_opcode == 0xDB) {
@@ -745,19 +788,25 @@ void DungeonObjectEmulatorPreview::TriggerEmulatedRender() {
   }
   printf("\n");
 
-  // 15. Force PPU to render the tilemaps
+  // 15. Force PPU to render visible scanlines 1..224 of the tilemaps
   ppu.HandleFrameStart();
-  for (int line = 0; line < 224; line++) {
+  for (int line = 1; line <= 224; line++) {
     ppu.RunLine(line);
   }
   ppu.HandleVblank();
 
   // 15. Get the rendered pixels from PPU
-  void* pixels = nullptr;
-  int pitch = 0;
-  if (renderer_->LockTexture(object_texture_, nullptr, &pixels, &pitch)) {
-    snes_instance_->SetPixels(static_cast<uint8_t*>(pixels));
-    renderer_->UnlockTexture(object_texture_);
+  if (renderer_) {
+    if (!object_texture_) {
+      object_texture_ = renderer_->CreateTexture(256, 256);
+    }
+    void* pixels = nullptr;
+    int pitch = 0;
+    if (object_texture_ &&
+        renderer_->LockTexture(object_texture_, nullptr, &pixels, &pitch)) {
+      snes_instance_->SetPixels(static_cast<uint8_t*>(pixels));
+      renderer_->UnlockTexture(object_texture_);
+    }
   }
 }
 
@@ -784,16 +833,26 @@ void DungeonObjectEmulatorPreview::TriggerStaticRender() {
     auto result = render_service_->Render(request);
     if (result.ok() && result->success) {
       // Update texture with rendered pixels
-      if (!object_texture_) {
-        object_texture_ = renderer_->CreateTexture(256, 256);
+      if (renderer_) {
+        if (!object_texture_) {
+          object_texture_ = renderer_->CreateTexture(256, 256);
+        }
+        void* pixels = nullptr;
+        int pitch = 0;
+        if (object_texture_ &&
+            renderer_->LockTexture(object_texture_, nullptr, &pixels, &pitch)) {
+          // Copy RGBA pixels to texture
+          memcpy(pixels, result->rgba_pixels.data(),
+                 result->rgba_pixels.size());
+          renderer_->UnlockTexture(object_texture_);
+        }
       }
-      void* pixels = nullptr;
-      int pitch = 0;
-      if (renderer_->LockTexture(object_texture_, nullptr, &pixels, &pitch)) {
-        // Copy RGBA pixels to texture
-        memcpy(pixels, result->rgba_pixels.data(), result->rgba_pixels.size());
-        renderer_->UnlockTexture(object_texture_);
-      }
+      last_rendered_object_id_ = object_id_;
+      last_rendered_room_id_ = room_id_;
+      last_rendered_x_ = object_x_;
+      last_rendered_y_ = object_y_;
+      last_rendered_size_ = object_size_;
+      static_render_dirty_ = false;
       printf("[SERVICE] Rendered object $%04X via EmulatorRenderService\n",
              object_id_);
       return;
@@ -816,6 +875,16 @@ void DungeonObjectEmulatorPreview::TriggerStaticRender() {
     return;
   }
   auto dungeon_main_pal_group = game_data_->palette_groups.dungeon_main;
+  if (dungeon_main_pal_group.empty()) {
+    last_error_ = "Dungeon main palette group is empty";
+    last_rendered_object_id_ = object_id_;
+    last_rendered_room_id_ = room_id_;
+    last_rendered_x_ = object_x_;
+    last_rendered_y_ = object_y_;
+    last_rendered_size_ = object_size_;
+    static_render_dirty_ = false;
+    return;
+  }
   int palette_id = room.palette();
   if (palette_id < 0 ||
       palette_id >= static_cast<int>(dungeon_main_pal_group.size())) {
@@ -889,6 +958,12 @@ void DungeonObjectEmulatorPreview::TriggerStaticRender() {
                                            preview_palette_group);
   if (!status.ok()) {
     last_error_ = std::string(status.message());
+    last_rendered_object_id_ = object_id_;
+    last_rendered_room_id_ = room_id_;
+    last_rendered_x_ = object_x_;
+    last_rendered_y_ = object_y_;
+    last_rendered_size_ = object_size_;
+    static_render_dirty_ = false;
     printf("[STATIC] DrawObject failed: %s\n", last_error_.c_str());
     return;
   }
@@ -993,6 +1068,11 @@ void DungeonObjectEmulatorPreview::TriggerStaticRender() {
     }
   }
 
+  last_rendered_object_id_ = object_id_;
+  last_rendered_room_id_ = room_id_;
+  last_rendered_x_ = object_x_;
+  last_rendered_y_ = object_y_;
+  last_rendered_size_ = object_size_;
   static_render_dirty_ = false;
   printf("[STATIC] Render complete\n");
 }

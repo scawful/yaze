@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "core/project.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -261,6 +262,121 @@ TEST(SpriteDirectoryViewTest, RendersComparedStagesAcrossDifferentNpcs) {
           << expected << " at " << width;
     }
   }
+  ImGui::DestroyContext(imgui);
+  ImGui::SetCurrentContext(previous);
+  fs::remove_all(root);
+}
+
+TEST(SpriteDirectoryViewTest,
+     HoverDetailsDefaultOffAndQuestCompareShowsDiffAndSramBitAtDefaultWidth) {
+  namespace fs = std::filesystem;
+  const fs::path root =
+      fs::temp_directory_path() /
+      ("yaze_sprite_compare_ux_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(root / "Data" / "npcs");
+  {
+    std::ofstream out(root / zelda3::kProjectNpcRosterPath, std::ios::binary);
+    out << R"json({
+      "format": "oracle_npc_roster_v1",
+      "schema_version": 1,
+      "npcs": [
+        {
+          "npc_id": "npc_a",
+          "label": "Alpha NPC",
+          "sprite_id": "$30",
+          "message_ids": ["$0001", "$0002", "$0003", "$0004", "$0005", "$0006", "$0007", "$0008"]
+        },
+        {
+          "npc_id": "npc_b",
+          "label": "Beta NPC",
+          "sprite_id": "$31"
+        }
+      ]
+    })json";
+  }
+  {
+    std::ofstream out(root / "Data" / "npcs" / "quest_tracker.json",
+                      std::ios::binary);
+    out << R"json({
+      "quests": [
+        {
+          "quest_id": "q_compare",
+          "label": "Compare Quest",
+          "stages": [
+            {
+              "stage_id": "s1",
+              "label": "Start",
+              "npc_id": "npc_a",
+              "sets_flag": {"symbol": "OOSPROG", "bit_const": "Bit_Start"},
+              "location_kind": "ow",
+              "location_id": "$10",
+              "message_ids": ["$0001"]
+            },
+            {
+              "stage_id": "s2",
+              "label": "Finish",
+              "npc_id": "npc_b",
+              "sets_flag": {"symbol": "OOSPROG", "bit_const": "Bit_Done"},
+              "location_kind": "room",
+              "location_id": "$020",
+              "message_ids": ["$0002"],
+              "grants_item": "Mirror"
+            }
+          ]
+        }
+      ]
+    })json";
+  }
+
+  SpriteDirectoryView view;
+  EXPECT_FALSE(view.show_hover_details());
+  EXPECT_FALSE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      view.show_hover_details(), /*alt_held=*/false));
+  EXPECT_TRUE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      view.show_hover_details(), /*alt_held=*/true));
+  view.set_show_hover_details(true);
+  EXPECT_TRUE(view.show_hover_details());
+
+  // Null ROM and null project render cleanly without crashing.
+  SpriteDirectoryContext empty_ctx;
+  view.ScanPlacements(empty_ctx);
+  EXPECT_TRUE(view.placements_scanned());
+
+  project::YazeProject project;
+  project.code_folder = root.string();
+  SpriteDirectoryContext ctx;
+  ctx.project = &project;
+  view.Refresh(ctx);
+  view.Select(0x30);
+
+  auto* previous = ImGui::GetCurrentContext();
+  auto* imgui = ImGui::CreateContext();
+  ImGui::SetCurrentContext(imgui);
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1000, 1200);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  ImGui::NewFrame();
+  ImGui::SetNextWindowSize(io.DisplaySize);
+  ImGui::Begin("SpriteDirectoryDefaultWidth");
+  ImGui::LogToBuffer(10);
+  view.Draw(ctx);
+  const std::string rendered = imgui->LogBuffer.c_str();
+  ImGui::LogFinish();
+  ImGui::End();
+  ImGui::Render();
+
+  EXPECT_NE(rendered.find("Hover Details"), std::string::npos);
+  EXPECT_NE(rendered.find("2 stages"), std::string::npos);
+  EXPECT_NE(rendered.find("[diff]"), std::string::npos);
+  EXPECT_NE(rendered.find("Bit_Start"), std::string::npos);
+  EXPECT_NE(rendered.find("Bit_Done"), std::string::npos);
+  EXPECT_NE(rendered.find("(this sprite)"), std::string::npos);
+  EXPECT_NE(rendered.find("Sprite $31"), std::string::npos);
+
   ImGui::DestroyContext(imgui);
   ImGui::SetCurrentContext(previous);
   fs::remove_all(root);

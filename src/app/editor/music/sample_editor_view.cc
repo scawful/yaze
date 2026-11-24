@@ -3,14 +3,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <optional>
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/plots/implot_support.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "implot.h"
+#include "zelda3/music/spc_parser.h"
 
 namespace yaze {
 namespace editor {
@@ -18,9 +22,9 @@ namespace music {
 
 using namespace yaze::zelda3::music;
 
-static void HelpMarker(const char* desc) {
+static void HelpMarker(const char* desc, bool show_details) {
   ImGui::TextDisabled("(?)");
-  if (ImGui::IsItemHovered()) {
+  if ((show_details || ImGui::GetIO().KeyAlt) && ImGui::IsItemHovered()) {
     ImGui::BeginTooltip();
     {
       gui::TextWrapScope wrap_scope(ImGui::GetFontSize() * 35.0f);
@@ -87,13 +91,29 @@ void SampleEditorView::DrawSampleList(MusicBank& bank) {
 
 void SampleEditorView::DrawProperties(MusicSample& sample) {
   bool changed = false;
+  const bool show_hints = show_hover_details_ || ImGui::GetIO().KeyAlt;
 
   ImGui::Text(tr("Sample Properties"));
+  ImGui::SameLine();
+  {
+    std::optional<gui::StyleColorGuard> hint_guard;
+    if (show_hover_details_) {
+      hint_guard.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (gui::CenteredIconButton(ICON_MD_INFO_OUTLINE "##SampleHoverHints",
+                                ImGui::GetFrameHeight())) {
+      show_hover_details_ = !show_hover_details_;
+    }
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(tr("Toggle hover help details (hold Alt to peek)"));
+  }
   ImGui::Separator();
 
   // Name
-  char name_buf[64];
-  strncpy(name_buf, sample.name.c_str(), sizeof(name_buf));
+  char name_buf[64] = {};
+  std::strncpy(name_buf, sample.name.c_str(), sizeof(name_buf) - 1);
+  name_buf[sizeof(name_buf) - 1] = '\0';
   if (ImGui::InputText(tr("Name"), name_buf, sizeof(name_buf))) {
     sample.name = name_buf;
     changed = true;
@@ -113,7 +133,8 @@ void SampleEditorView::DrawProperties(MusicSample& sample) {
   ImGui::SameLine();
   HelpMarker(
       "SNES samples can loop. The loop point is defined in BRR blocks (groups "
-      "of 16 samples).");
+      "of 16 samples).",
+      show_hover_details_);
 
   // Loop Flag
   bool loops = sample.loops;
@@ -124,8 +145,9 @@ void SampleEditorView::DrawProperties(MusicSample& sample) {
 
   // Loop Point
   // Stored as byte offset in brr_data (must be multiple of 9)
-  int loop_block = sample.loop_point / 9;
   int max_block = std::max(0, blocks - 1);
+  int loop_block =
+      std::clamp(static_cast<int>(sample.loop_point / 9), 0, max_block);
 
   {
     gui::DisabledScope disabled_loop(!loops);
@@ -150,7 +172,7 @@ void SampleEditorView::DrawProperties(MusicSample& sample) {
     }
   }
   if (on_preview_) {
-    if (ImGui::IsItemHovered()) {
+    if (show_hints && ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
           tr("Play this sample at default pitch (requires ROM loaded)"));
     }
@@ -167,34 +189,37 @@ void SampleEditorView::DrawWaveform(const MusicSample& sample) {
   // Ensure ImPlot context exists before plotting
   yaze::gui::plotting::EnsureImPlotContext();
 
-  if (sample.pcm_data.empty()) {
-    ImGui::TextDisabled(tr("Empty sample (No PCM data)"));
+  std::vector<int16_t> decoded_pcm;
+  const std::vector<int16_t>* pcm = &sample.pcm_data;
+  if (pcm->empty() && !sample.brr_data.empty()) {
+    decoded_pcm = BrrCodec::Decode(sample.brr_data);
+    pcm = &decoded_pcm;
+  }
+
+  if (pcm->empty()) {
+    ImGui::TextDisabled(tr("Empty sample (No PCM/BRR data)"));
     ImGui::TextWrapped(tr("Import a WAV file or BRR sample to view waveform."));
     return;
   }
-
-  // Decode BRR for visualization (simplified)
-  // For now, just plot raw bytes as signed values to show *something*
-  // A real BRR decoder is needed for accurate waveform
 
   plot_x_.clear();
   plot_y_.clear();
 
   // Downsample for performance if needed
   int step = 1;
-  if (sample.pcm_data.size() > 4000)
-    step = static_cast<int>(sample.pcm_data.size()) / 4000;
+  if (pcm->size() > 4000)
+    step = static_cast<int>(pcm->size()) / 4000;
   if (step < 1)
     step = 1;
 
-  for (size_t i = 0; i < sample.pcm_data.size(); i += step) {
+  for (size_t i = 0; i < pcm->size(); i += step) {
     plot_x_.push_back(static_cast<float>(i));
-    plot_y_.push_back(static_cast<float>(sample.pcm_data[i]) / 32768.0f);
+    plot_y_.push_back(static_cast<float>((*pcm)[i]) / 32768.0f);
   }
 
   if (ImPlot::BeginPlot("Waveform", ImVec2(-1, -1))) {
     ImPlot::SetupAxes("Sample", "Amplitude");
-    ImPlot::SetupAxesLimits(0, sample.pcm_data.size(), -1.1, 1.1);
+    ImPlot::SetupAxesLimits(0, pcm->size(), -1.1, 1.1);
 
     ImPlot::PlotLine("PCM", plot_x_.data(), plot_y_.data(),
                      static_cast<int>(plot_x_.size()));

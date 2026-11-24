@@ -59,6 +59,11 @@ absl::Status CheckReopenedRoomObjects(const std::vector<uint8_t>& image,
                                       int room_id,
                                       const zelda3::Room& expected);
 
+// Reopens room_id from image and refuses unless its chest-table records
+// (receipt and big-chest bit, in order) match expected.
+absl::Status CheckReopenedRoomChests(const std::vector<uint8_t>& image,
+                                     int room_id, const zelda3::Room& expected);
+
 // Applies the same guarded single-room plan as dungeon-render. Dry-run is
 // default; --write uses one normal transaction, required backup and reopen.
 class DungeonApplyObjectPlanCommandHandler : public resources::CommandHandler {
@@ -253,6 +258,48 @@ class DungeonRemoveObjectCommandHandler : public resources::CommandHandler {
   absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
     return parser.RequireArgs({"room", "index", "expect-id", "expect-x",
                                "expect-y", "expect-size", "expect-layer"});
+  }
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Changes one chest-table receipt for a room. Dry-run is default; --write
+// commits the chest table only and reopens the room to confirm the record.
+class DungeonSetChestItemCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "dungeon-set-chest-item"; }
+  std::string GetDescription() const {
+    return "Set the receipt of one chest-table record in a room";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-set-chest-item --room <hex> --index <int> --item <hex> "
+           "[--expect-item <hex>] [--write] [--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override {
+    return parser.RequireArgs({"room", "index", "item"});
+  }
+
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
+// Drops chest-table records that no stateful chest object can open (records
+// past the room's chest-object count). Dry-run is default.
+class DungeonPruneChestRowsCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "dungeon-prune-chest-rows"; }
+  std::string GetDescription() const {
+    return "Remove chest-table records with no matching chest object";
+  }
+  std::string GetUsage() const override {
+    return "dungeon-prune-chest-rows (--room <hex> | --all) [--write] "
+           "[--format <json|text>]";
+  }
+
+  absl::Status ValidateArgs(const resources::ArgumentParser&) override {
+    return absl::OkStatus();
   }
 
   absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,

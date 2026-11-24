@@ -180,6 +180,8 @@ of Secrets, `Docs/Dev/Planning/oracle_resource_labels.json`. JSON rows carry
 - `dungeon-minecart-audit [--room <hex> | --rooms <hex,hex,...> | --all] [--only-issues]`
 - `dungeon-map --room <hex> [--layer <0|1|2>]` *(overlays Oracle custom collision tiles when present)*
 - `dungeon-list-chests --room <hex>`
+- `dungeon-set-chest-item --room <hex> --index <int> --item <hex> [--expect-item <hex>] [--write]`
+- `dungeon-prune-chest-rows (--room <hex> | --all) [--write]`
 - `dungeon-get-entrance --entrance <hex> [--spawn]`
 - `entrance-info --entrance <hex> [--spawn]`
 - `dungeon-export-room --room <hex> --output <file>`
@@ -307,8 +309,19 @@ bytes.
 `dungeon-remove-object` uses the same dry-run, manifest, allocator, backup, and
 transaction path. It requires the stream index plus the expected ID,
 coordinates, size, and layer so stale automation fails before mutation.
-The command rejects table-backed objects and chest objects because removing
-those requires coordinated edits outside the ordinary room object stream.
+The command rejects table-backed objects. On native-layout ROMs, removing a
+stateful chest object also drops that chest's record from the global chest
+table in the same write, so the remaining chests keep their items. Legacy
+layouts still refuse chest removal.
+
+`dungeon-set-chest-item` changes the receipt byte of the Nth chest record of a
+room (index order = chest object order). `--expect-item` is a compare-and-swap
+guard. `dungeon-prune-chest-rows` drops records that no chest object can open
+(records beyond a room's chest-object count). Both are dry-runs unless
+`--write` is supplied, and both reopen the candidate image and compare every
+room's chest records before saving. `dungeon-doctor` reports
+`chest_orphan_rows` (records with no chest object) and
+`chest_object_without_row` (chest objects with no record).
 
 `dungeon-set-door-type` changes only the fixed-width type byte of an existing
 door selected by exact tile coordinates. It is a dry-run unless `--write` is

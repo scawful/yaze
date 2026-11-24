@@ -51,21 +51,21 @@ struct ChannelState {
  * @brief DSP buffer diagnostic status for debug UI.
  */
 struct DspDebugStatus {
-  uint16_t sample_offset = 0;      // Current write position in ring buffer (0-2047)
-  uint32_t frame_boundary = 0;     // Position of last frame boundary
-  int8_t master_vol_l = 0;         // Master volume left
-  int8_t master_vol_r = 0;         // Master volume right
-  bool mute = false;               // DSP mute flag
-  bool reset = false;              // DSP reset flag
-  bool echo_enabled = false;       // Echo writes enabled
-  uint16_t echo_delay = 0;         // Echo delay setting
+  uint16_t sample_offset = 0;  // Current write position in ring buffer (0-2047)
+  uint32_t frame_boundary = 0;  // Position of last frame boundary
+  int8_t master_vol_l = 0;      // Master volume left
+  int8_t master_vol_r = 0;      // Master volume right
+  bool mute = false;            // DSP mute flag
+  bool reset = false;           // DSP reset flag
+  bool echo_enabled = false;    // Echo writes enabled
+  uint16_t echo_delay = 0;      // Echo delay setting
 };
 
 /**
  * @brief APU timing diagnostic status for debug UI.
  */
 struct ApuDebugStatus {
-  uint64_t cycles = 0;             // Total APU cycles executed
+  uint64_t cycles = 0;  // Total APU cycles executed
   // Timer 0
   bool timer0_enabled = false;
   uint8_t timer0_counter = 0;
@@ -101,10 +101,10 @@ struct AudioQueueStatus {
  * @brief Playback mode for the music player.
  */
 enum class PlaybackMode {
-  Stopped,     // No playback
-  Playing,     // Active playback
-  Paused,      // Playback paused
-  Previewing   // Single note/segment preview
+  Stopped,    // No playback
+  Playing,    // Active playback
+  Paused,     // Playback paused
+  Previewing  // Single note/segment preview
 };
 
 /**
@@ -323,7 +323,8 @@ class MusicPlayer {
   void InitializePreviewMode();
   void PlaySongDirect(int song_id);
   void UploadSoundBankFromRom(uint32_t rom_offset);
-  void UploadSongToAram(const std::vector<uint8_t>& data, uint16_t aram_address);
+  void UploadSongToAram(const std::vector<uint8_t>& data,
+                        uint16_t aram_address);
   uint32_t GetBankRomOffset(uint8_t bank) const;
   int GetSongIndexInBank(int song_id, uint8_t bank) const;
   float CalculateTicksPerSecond(uint8_t tempo) const;
@@ -340,7 +341,7 @@ class MusicPlayer {
    * - Queues initial samples to audio backend
    * - Starts audio playback and emulator
    */
-  void PrepareAudioPlayback();
+  void PrepareAudioPlayback(bool spc_only = true);
 
   // === Dependencies ===
   zelda3::music::MusicBank* music_bank_ = nullptr;
@@ -359,6 +360,7 @@ class MusicPlayer {
   // === Internal State ===
   bool spc_initialized_ = false;
   bool preview_initialized_ = false;
+  bool sample_preview_dirty_ = false;
   uint8_t current_spc_bank_ = 0xFF;
   std::array<int16_t, 2048> prime_buffer_{};
   int update_count_ = 0;
@@ -374,7 +376,8 @@ class MusicPlayer {
 
   // === Timing ===
   std::chrono::steady_clock::time_point playback_start_time_;
-  std::chrono::steady_clock::time_point last_frame_time_;  // Frame pacing for Update()
+  std::chrono::steady_clock::time_point
+      last_frame_time_;  // Frame pacing for Update()
   uint32_t playback_start_tick_ = 0;
   float ticks_per_second_ = 0.0f;
   int playback_segment_index_ = 0;

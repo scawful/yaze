@@ -292,6 +292,8 @@ class GraphicsEditor : public Editor {
   Rom* rom() const { return rom_; }
   GraphicsEditorState& mutable_state() { return state_; }
   const GraphicsEditorState& state() const { return state_; }
+  bool show_hover_details() const { return show_hover_details_; }
+  void SetShowHoverDetails(bool show);
 
  private:
   struct PreparedGraphicsSave {
@@ -373,6 +375,7 @@ class GraphicsEditor : public Editor {
   bool open_memory_editor_ = false;
   bool gfx_loaded_ = false;
   bool is_open_ = false;
+  bool show_hover_details_ = false;
   bool super_donkey_ = false;
   bool col_file_ = false;
   bool cgx_loaded_ = false;

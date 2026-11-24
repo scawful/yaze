@@ -33,6 +33,7 @@ class DungeonEntrancesPanel;
 class DungeonRoomSelector;
 class RoomMatrixContent;
 class CustomCollisionPanel;
+class DungeonWallKitStudioPanel;
 class MinecartTrackEditorPanel;
 class RoomTagEditorPanel;
 class WaterFillPanel;
@@ -112,10 +113,10 @@ class DungeonWorkbenchContent : public WindowContent {
   std::string GetWorkflowGroup() const override { return "Core"; }
 
   void SetRom(Rom* rom);
-  void SetEmbeddedToolPanels(RoomTagEditorPanel* room_tags,
-                             CustomCollisionPanel* custom_collision,
-                             WaterFillPanel* water_fill,
-                             MinecartTrackEditorPanel* minecart_tracks);
+  void SetEmbeddedToolPanels(
+      RoomTagEditorPanel* room_tags, CustomCollisionPanel* custom_collision,
+      WaterFillPanel* water_fill, MinecartTrackEditorPanel* minecart_tracks,
+      DungeonWallKitStudioPanel* wall_kit_studio = nullptr);
   void SetObjectCoverageContent(WindowContent* object_coverage) {
     object_coverage_content_ = object_coverage;
   }
@@ -187,6 +188,7 @@ class DungeonWorkbenchContent : public WindowContent {
   void OpenWaterFillTool();
   void OpenMinecartTool();
   void OpenObjectCoverageTool();
+  void OpenWallKitStudioTool();
   bool PopOutActiveTool();
 
   void SetPrimaryCanvasDrawnCallback(
@@ -250,6 +252,7 @@ class DungeonWorkbenchContent : public WindowContent {
     WaterFill,
     MinecartTracks,
     ObjectCoverage,
+    WallKitStudio,
     ObjectSelector,
     DoorEditor,
     SpriteEditor,
@@ -395,6 +398,7 @@ class DungeonWorkbenchContent : public WindowContent {
   CustomCollisionPanel* custom_collision_panel_ = nullptr;
   WaterFillPanel* water_fill_panel_ = nullptr;
   MinecartTrackEditorPanel* minecart_track_panel_ = nullptr;
+  DungeonWallKitStudioPanel* wall_kit_studio_panel_ = nullptr;
   WindowContent* object_coverage_content_ = nullptr;
   WindowContent* object_selector_content_ = nullptr;
   WindowContent* door_editor_content_ = nullptr;

@@ -138,6 +138,16 @@ class Spc700 {
 
   void Reset(bool hard = false);
 
+  // Clear any queued reset/stop state when booting directly into driver code.
+  void ClearPendingResetAndStop() {
+    reset_wanted_ = false;
+    stopped_ = false;
+    step = 0;
+    bstep = 0;
+    extra_cycles_ = 0;
+    last_opcode_cycles_ = 0;
+  }
+
   void SaveState(std::ostream& stream);
   void LoadState(std::istream& stream);
 
@@ -218,7 +228,7 @@ class Spc700 {
   uint16_t imm();
 
   // Direct page
-  uint8_t dp();
+  uint16_t dp();
   uint16_t dpx();
 
   uint8_t get_dp_addr();

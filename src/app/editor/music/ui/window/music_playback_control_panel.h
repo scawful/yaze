@@ -17,6 +17,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "zelda3/music/music_bank.h"
 
@@ -102,29 +103,31 @@ class MusicPlaybackControlPanel : public WindowContent {
       gui::DisabledScope disabled(!can_play);
 
       // Transport controls
+      const float icon_btn_size = ImGui::GetFrameHeight();
       if (state.is_playing && !state.is_paused) {
         gui::StyleColorGuard pause_guard(ImGuiCol_Button,
                                          gui::GetSuccessButtonColors().button);
-        if (ImGui::Button(ICON_MD_PAUSE "##Pause"))
+        if (gui::CenteredIconButton(ICON_MD_PAUSE "##Pause", icon_btn_size))
           music_player_->Pause();
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip(tr("Pause (Space)"));
       } else if (state.is_paused) {
         gui::StyleColorGuard resume_guard(ImGuiCol_Button,
                                           gui::GetWarningColor());
-        if (ImGui::Button(ICON_MD_PLAY_ARROW "##Resume"))
+        if (gui::CenteredIconButton(ICON_MD_PLAY_ARROW "##Resume",
+                                    icon_btn_size))
           music_player_->Resume();
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip(tr("Resume (Space)"));
       } else {
-        if (ImGui::Button(ICON_MD_PLAY_ARROW "##Play"))
+        if (gui::CenteredIconButton(ICON_MD_PLAY_ARROW "##Play", icon_btn_size))
           music_player_->PlaySong(*current_song_index_);
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip(tr("Play (Space)"));
       }
 
       ImGui::SameLine();
-      if (ImGui::Button(ICON_MD_STOP "##Stop"))
+      if (gui::CenteredIconButton(ICON_MD_STOP "##Stop", icon_btn_size))
         music_player_->Stop();
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip(tr("Stop (Escape)"));

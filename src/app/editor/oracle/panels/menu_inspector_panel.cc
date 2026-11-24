@@ -6,7 +6,14 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/core/panel_registration.h"
+#include "app/editor/oracle/oracle_workflow_navigation.h"
+#include "app/editor/oracle/oracle_workflow_ui.h"
+#include "app/gui/core/icons.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
 
@@ -96,25 +103,55 @@ void OracleMenuInspectorPanel::DrawSummary() const {
 }
 
 void OracleMenuInspectorPanel::DrawBinsTab() {
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   ImGui::Checkbox(tr("Missing bins only"), &bins_missing_only_);
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(220.0f);
+  ImGui::InputTextWithHint("##BinsFilter", "Filter label, path, ASM...",
+                           &bins_filter_);
+  if (!bins_filter_.empty()) {
+    ImGui::SameLine();
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearBinsFilter",
+                                ImGui::GetFrameHeight())) {
+      bins_filter_.clear();
+    }
+  }
 
-  if (ImGui::BeginTable("oracle_menu_bins_table", 6,
+  std::vector<const core::OracleMenuBinEntry*> visible_bins;
+  for (const auto& entry : registry_.bins) {
+    if (bins_missing_only_ && entry.exists) {
+      continue;
+    }
+    if (!bins_filter_.empty() && !MatchesFilter(entry.label, bins_filter_) &&
+        !MatchesFilter(entry.resolved_bin_path, bins_filter_) &&
+        !MatchesFilter(entry.asm_path, bins_filter_)) {
+      continue;
+    }
+    visible_bins.push_back(&entry);
+  }
+
+  if (visible_bins.empty()) {
+    gui::DrawEmptyState({ICON_MD_FILTER_ALT_OFF, "No matching menu bins",
+                         "No bin entries match the current filter.", nullptr,
+                         nullptr, true});
+    return;
+  }
+
+  if (ImGui::BeginTable("oracle_menu_bins_table", 7,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                             ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY,
                         ImVec2(0, 320))) {
     ImGui::TableSetupColumn("Label");
     ImGui::TableSetupColumn("Bin Path");
     ImGui::TableSetupColumn("Bytes", ImGuiTableColumnFlags_WidthFixed, 70.0f);
-    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 70.0f);
+    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 78.0f);
     ImGui::TableSetupColumn("ASM");
-    ImGui::TableSetupColumn("Line", ImGuiTableColumnFlags_WidthFixed, 55.0f);
+    ImGui::TableSetupColumn("Line", ImGuiTableColumnFlags_WidthFixed, 50.0f);
+    ImGui::TableSetupColumn("Open", ImGuiTableColumnFlags_WidthFixed, 110.0f);
     ImGui::TableHeadersRow();
 
-    for (const auto& entry : registry_.bins) {
-      if (bins_missing_only_ && entry.exists) {
-        continue;
-      }
+    for (size_t i = 0; i < visible_bins.size(); ++i) {
+      const auto& entry = *visible_bins[i];
+      gui::IdScope bin_scope(static_cast<int>(i));
 
       ImGui::TableNextRow();
       ImGui::TableSetColumnIndex(0);
@@ -125,13 +162,22 @@ void OracleMenuInspectorPanel::DrawBinsTab() {
       ImGui::TableSetColumnIndex(2);
       ImGui::Text("%llu", static_cast<unsigned long long>(entry.size_bytes));
       ImGui::TableSetColumnIndex(3);
-      ImGui::TextColored(
-          entry.exists ? theme.agent.status_success : theme.agent.status_error,
-          "%s", entry.exists ? "OK" : "MISSING");
+      gui::StatusBadge(
+          entry.exists ? "OK" : "MISSING",
+          entry.exists ? gui::ButtonType::Success : gui::ButtonType::Error);
       ImGui::TableSetColumnIndex(4);
       ImGui::TextUnformatted(entry.asm_path.c_str());
       ImGui::TableSetColumnIndex(5);
       ImGui::Text("%d", entry.line);
+      ImGui::TableSetColumnIndex(6);
+      if (ImGui::SmallButton("ASM##open_bin_asm")) {
+        (void)DispatchProjectWorkflowTargetJump(
+            absl::StrFormat("asm:%s:%d", entry.asm_path, entry.line));
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Catalog##open_bin_cat")) {
+        (void)DispatchProjectWorkflowTargetJump("catalog:" + entry.label);
+      }
     }
 
     ImGui::EndTable();
@@ -139,9 +185,33 @@ void OracleMenuInspectorPanel::DrawBinsTab() {
 }
 
 void OracleMenuInspectorPanel::DrawDrawRoutinesTab() {
-  ImGui::InputText(tr("Filter"), &draw_filter_);
+  ImGui::InputTextWithHint(tr("Filter"), "Routine or ASM path...",
+                           &draw_filter_);
+  if (!draw_filter_.empty()) {
+    ImGui::SameLine();
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearDrawFilter",
+                                ImGui::GetFrameHeight())) {
+      draw_filter_.clear();
+    }
+  }
 
-  if (ImGui::BeginTable("oracle_menu_draw_table", 5,
+  std::vector<const core::OracleMenuDrawRoutine*> visible_routines;
+  for (const auto& routine : registry_.draw_routines) {
+    if (!MatchesFilter(routine.label, draw_filter_) &&
+        !MatchesFilter(routine.asm_path, draw_filter_)) {
+      continue;
+    }
+    visible_routines.push_back(&routine);
+  }
+
+  if (visible_routines.empty()) {
+    gui::DrawEmptyState({ICON_MD_FILTER_ALT_OFF, "No matching draw routines",
+                         "No menu draw routines match the current filter.",
+                         nullptr, nullptr, true});
+    return;
+  }
+
+  if (ImGui::BeginTable("oracle_menu_draw_table", 6,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                             ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY,
                         ImVec2(0, 320))) {
@@ -150,16 +220,21 @@ void OracleMenuInspectorPanel::DrawDrawRoutinesTab() {
     ImGui::TableSetupColumn("Line", ImGuiTableColumnFlags_WidthFixed, 55.0f);
     ImGui::TableSetupColumn("Refs", ImGuiTableColumnFlags_WidthFixed, 50.0f);
     ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, 60.0f);
+    ImGui::TableSetupColumn("Open", ImGuiTableColumnFlags_WidthFixed, 60.0f);
     ImGui::TableHeadersRow();
 
-    for (const auto& routine : registry_.draw_routines) {
-      if (!MatchesFilter(routine.label, draw_filter_)) {
-        continue;
-      }
+    for (size_t i = 0; i < visible_routines.size(); ++i) {
+      const auto& routine = *visible_routines[i];
+      gui::IdScope routine_scope(static_cast<int>(i));
 
       ImGui::TableNextRow();
       ImGui::TableSetColumnIndex(0);
       ImGui::TextUnformatted(routine.label.c_str());
+      if (ImGui::IsItemHovered() &&
+          ShouldShowHoverDetails(show_hover_details_)) {
+        ImGui::SetTooltip("%s:%d (%d refs)", routine.asm_path.c_str(),
+                          routine.line, routine.references);
+      }
       ImGui::TableSetColumnIndex(1);
       ImGui::TextUnformatted(routine.asm_path.c_str());
       ImGui::TableSetColumnIndex(2);
@@ -168,6 +243,11 @@ void OracleMenuInspectorPanel::DrawDrawRoutinesTab() {
       ImGui::Text("%d", routine.references);
       ImGui::TableSetColumnIndex(4);
       ImGui::TextUnformatted(routine.local ? "local" : "global");
+      ImGui::TableSetColumnIndex(5);
+      if (ImGui::SmallButton("ASM##open_routine_asm")) {
+        (void)DispatchProjectWorkflowTargetJump(
+            absl::StrFormat("asm:%s:%d", routine.asm_path, routine.line));
+      }
     }
 
     ImGui::EndTable();
@@ -175,7 +255,15 @@ void OracleMenuInspectorPanel::DrawDrawRoutinesTab() {
 }
 
 void OracleMenuInspectorPanel::DrawComponentsTab() {
-  ImGui::InputText(tr("Table Filter"), &component_table_filter_);
+  ImGui::InputTextWithHint(tr("Table Filter"), "Table label...",
+                           &component_table_filter_);
+  if (!component_table_filter_.empty()) {
+    ImGui::SameLine();
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearCompFilter",
+                                ImGui::GetFrameHeight())) {
+      component_table_filter_.clear();
+    }
+  }
 
   filtered_components_.clear();
   filtered_components_.reserve(registry_.components.size());
@@ -249,6 +337,14 @@ void OracleMenuInspectorPanel::DrawComponentsTab() {
   ImGui::Text(tr("Table: %s"), component->table_label.c_str());
   ImGui::Text(tr("Index: %d"), component->index);
   ImGui::Text(tr("ASM: %s:%d"), component->asm_path.c_str(), component->line);
+  if (ImGui::SmallButton(ICON_MD_CODE " Open ASM")) {
+    (void)DispatchProjectWorkflowTargetJump(
+        absl::StrFormat("asm:%s:%d", component->asm_path, component->line));
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_COLLECTIONS " Project Assets")) {
+    OpenWorkflowPanel("graphics.project_assets");
+  }
   if (!component->note.empty()) {
     ImGui::TextDisabled(tr("Note: %s"), component->note.c_str());
   }
@@ -298,12 +394,15 @@ void OracleMenuInspectorPanel::DrawComponentsTab() {
 }
 
 void OracleMenuInspectorPanel::Draw(bool* /*p_open*/) {
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  DrawWorkflowPanelStrip("oracle.menu_inspector");
+  DrawHoverDetailsToggle(&show_hover_details_, "##MenuInspectorHover");
+  ImGui::Separator();
+
   EnsureProjectPath();
   DrawToolbar();
 
   if (!last_error_.empty()) {
-    ImGui::TextColored(theme.agent.status_error, "%s", last_error_.c_str());
+    ImGui::TextColored(gui::GetErrorColor(), "%s", last_error_.c_str());
     return;
   }
 
@@ -313,7 +412,10 @@ void OracleMenuInspectorPanel::Draw(bool* /*p_open*/) {
   DrawSummary();
 
   if (!has_registry_) {
-    ImGui::TextDisabled(tr("No menu registry data loaded."));
+    gui::DrawEmptyState({ICON_MD_MENU_BOOK, "No Menu Registry Loaded",
+                         "Point Project Root to the hack source folder and "
+                         "click Refresh.",
+                         nullptr, nullptr, true});
     return;
   }
 

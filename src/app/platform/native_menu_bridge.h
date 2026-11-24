@@ -73,6 +73,7 @@ enum class MenuAction : int {
   kToggleRightSidebar,
   kSwitchEditor,
   kOpenProposalWorkbench,
+  kOpenProposalInbox,
   kToggleFullScreen,
   // Window
   kMinimize,

@@ -185,6 +185,24 @@ void CommandRegistry::RegisterHandlers(
             "--expect-size=0 --expect-layer=0 "
             "--manifest=hack_manifest.json --write "
             "--rom=/tmp/oos-work.sfc --format=json"};
+      } else if (name == "dungeon-set-chest-item") {
+        metadata.description =
+            "Set one chest-table receipt in a room; writes only the chest "
+            "table (dry-run by default)";
+        metadata.examples = {
+            "z3ed dungeon-set-chest-item --room=0x4B --index=0 --item=0x12 "
+            "--expect-item=0x28 --rom=/tmp/oos-work.sfc --format=json",
+            "z3ed dungeon-set-chest-item --room=0x4B --index=0 --item=0x12 "
+            "--write --rom=/tmp/oos-work.sfc --format=json"};
+      } else if (name == "dungeon-prune-chest-rows") {
+        metadata.description =
+            "Drop chest-table records past a room's chest-object count "
+            "(no chest can open them; dry-run by default)";
+        metadata.examples = {
+            "z3ed dungeon-prune-chest-rows --all --rom=/tmp/oos-work.sfc "
+            "--format=json",
+            "z3ed dungeon-prune-chest-rows --room=0x4B --write "
+            "--rom=/tmp/oos-work.sfc --format=json"};
       } else if (name == "dungeon-remove-door") {
         metadata.description =
             "Remove one existing dungeon door by exact tile coordinates with "
@@ -439,13 +457,19 @@ void CommandRegistry::RegisterHandlers(
         metadata.description =
             "Unified sorted inbox of review boards & proposals";
         metadata.examples = {
+            "z3ed proposal-list --project MyProject.yaze --queue "
+            "--waiting-only",
             "z3ed proposal-list --project MyProject.yaze --waiting-only"};
       } else if (name == "proposal-offer") {
         metadata.description =
             "Validate, atomically stage, or offer a proposal";
         metadata.examples = {
             "z3ed proposal-offer --packet proposal.json "
-            "--project MyProject.yaze --stage-only"};
+            "--project MyProject.yaze --stage-only",
+            "z3ed proposal-offer --project MyProject.yaze --queue --packet "
+            "proposal.json",
+            "z3ed proposal-offer --project MyProject.yaze --queue --base-rom "
+            "original.sfc --private-rom draft.sfc"};
       }
     } else if (name.find("rom-") == 0) {
       metadata.category = "rom";

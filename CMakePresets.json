@@ -232,6 +232,13 @@
       "configurePreset": "mac-ai"
     },
     {
+      "name": "mac-main",
+      "displayName": "macOS Main Editor (Native Windows)",
+      "inherits": "mac-ai",
+      "jobs": 4,
+      "configurePreset": "mac-main"
+    },
+    {
       "displayName": "Mac AI Dev + z3dk",
       "configuration": "Debug",
       "jobs": 4,
@@ -369,6 +376,13 @@
         "jobs": 4
       },
       "description": "Run the stable tests CI runs (label ^stable$, Debug) against the mac-ai build"
+    },
+    {
+      "name": "mac-main",
+      "displayName": "macOS Main Editor Stable Tests",
+      "inherits": "mac-ai",
+      "configurePreset": "mac-main",
+      "description": "Run the stable suite against the native-window main editor build"
     },
     {
       "displayName": "Unit Tests (macOS)",
@@ -1333,6 +1347,22 @@
         "lhs": "${hostSystemName}"
       },
       "description": "Full development build with AI features and gRPC"
+    },
+    {
+      "name": "mac-main",
+      "displayName": "macOS Main Editor (Native Windows)",
+      "inherits": "mac-ai",
+      "cacheVariables": {
+        "YAZE_MACOS_PROPOSAL_DOCUMENTS": "ON",
+        "YAZE_USE_SDL3": "ON",
+        "YAZE_USE_SDL3_GPU": "ON"
+      },
+      "condition": {
+        "type": "equals",
+        "rhs": "Darwin",
+        "lhs": "${hostSystemName}"
+      },
+      "description": "Full editor with Review, editor control, tests, and native detached windows"
     },
     {
       "inherits": "mac-ai",

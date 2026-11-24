@@ -562,6 +562,188 @@ def connect(port, launch, executable):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+VALID_EDITORS = {
+    "dungeon": "Dungeon",
+    "overworld": "Overworld",
+    "graphics": "Graphics",
+    "sprite": "Sprite",
+    "palette": "Palette",
+    "music": "Music",
+    "message": "Message",
+    "planning": "Planning",
+    "agent": "Agent",
+    "oracle": "Oracle",
+}
+
+
+def parse_int_auto(value):
+    return int(value, 0)
+
+
+def build_review_publish_payload(args):
+    payload = {}
+    if getattr(args, "card_json", None):
+        raw = json.loads(args.card_json.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("--card-json must decode to a JSON object")
+        payload.update(raw)
+    if getattr(args, "id", None):
+        payload["id"] = args.id
+    if getattr(args, "title", None):
+        payload["title"] = args.title
+    if getattr(args, "agent", None):
+        payload["agent"] = args.agent
+    if getattr(args, "summary", None) is not None:
+        payload["summary"] = args.summary
+    if getattr(args, "room_id", None) is not None:
+        if args.room_id < 0 or args.room_id > 511:
+            raise ValueError(f"room_id ({args.room_id}) must be in 0..511")
+        payload["room_id"] = args.room_id
+    if getattr(args, "map_id", None) is not None:
+        if args.map_id < 0 or args.map_id > 0xBF:
+            raise ValueError(f"map_id ({args.map_id}) must be in 0..0xBF")
+        payload["map_id"] = args.map_id
+    has_x = getattr(args, "tile_x", None) is not None
+    has_y = getattr(args, "tile_y", None) is not None
+    if has_x != has_y:
+        raise ValueError("--tile-x and --tile-y must be provided together")
+    if has_x:
+        if payload.get("map_id") is None:
+            raise ValueError("--tile-x and --tile-y require --map-id")
+        if not (0 <= args.tile_x <= 63 and 0 <= args.tile_y <= 63):
+            raise ValueError("tile_x and tile_y must be in 0..63")
+        payload["tile_x"] = args.tile_x
+        payload["tile_y"] = args.tile_y
+    if getattr(args, "kit_id", None):
+        payload["kit_id"] = args.kit_id
+    if getattr(args, "profile_id", None) is not None:
+        if not (0 <= args.profile_id <= 255):
+            raise ValueError("profile_id must be in 0..255")
+        payload["profile_id"] = args.profile_id
+    if getattr(args, "sheet_id", None) is not None:
+        if not (0 <= args.sheet_id <= 254):
+            raise ValueError("sheet_id must be in 0..254")
+        payload["sheet_id"] = args.sheet_id
+    if getattr(args, "asset_id", None):
+        payload["asset_id"] = args.asset_id
+    if getattr(args, "page", None) is not None:
+        if not (0 <= args.page <= 255):
+            raise ValueError("page must be in 0..255")
+        payload["page"] = args.page
+    if getattr(args, "sprite_id", None) is not None:
+        if not (0 <= args.sprite_id <= 255):
+            raise ValueError("sprite_id must be in 0..255")
+        payload["sprite_id"] = args.sprite_id
+    if getattr(args, "proposal_path", None):
+        payload["proposal_path"] = str(args.proposal_path)
+    if getattr(args, "editor", None):
+        payload["editor"] = args.editor
+    if getattr(args, "panel", None):
+        payload["panel"] = args.panel
+    if getattr(args, "screenshot", None):
+        existing = list(payload.get("screenshot_paths", []))
+        existing.extend(str(p) for p in args.screenshot)
+        payload["screenshot_paths"] = existing
+    if getattr(args, "action_json", None):
+        actions = list(payload.get("actions", []))
+        for item in args.action_json:
+            parsed = json.loads(item)
+            if not isinstance(parsed, dict):
+                raise ValueError("--action must decode to a JSON object")
+            actions.append(parsed)
+        payload["actions"] = actions
+    if not str(payload.get("title", "")).strip():
+        raise ValueError("review-publish requires --title (or title in --card-json)")
+    payload["command"] = "review.publish"
+    if getattr(args, "no_open", False):
+        payload["open_showcase"] = False
+    return payload
+
+
+def build_control_operation(args):
+    if args.action == "editor-switch":
+        normalized = VALID_EDITORS.get(args.editor.strip().lower())
+        if not normalized:
+            raise ValueError(
+                f"Unknown editor '{args.editor}'; expected one of: {', '.join(VALID_EDITORS.values())}"
+            )
+        return {"command": "editor.switch", "editor": normalized}
+    if args.action == "panel-open":
+        panel = args.panel.strip()
+        if not panel:
+            raise ValueError("panel-open requires a non-empty panel ID")
+        return {"command": "panel.open", "panel": panel, "focus": bool(args.focus)}
+    if args.action == "overworld-select":
+        if not (0 <= args.map_id <= 0xBF):
+            raise ValueError(f"map_id ({args.map_id}) must be in 0..0xBF")
+        has_x = args.tile_x is not None
+        has_y = args.tile_y is not None
+        if has_x != has_y:
+            raise ValueError("--tile-x and --tile-y must be provided together")
+        body = {"command": "overworld.select", "map_id": args.map_id}
+        if has_x:
+            if not (0 <= args.tile_x <= 63 and 0 <= args.tile_y <= 63):
+                raise ValueError("tile_x and tile_y must be in 0..63")
+            body["tile_x"] = args.tile_x
+            body["tile_y"] = args.tile_y
+        return body
+    if args.action == "graphics-select":
+        if args.sheet_id is not None and args.asset_id is not None:
+            raise ValueError("Specify either --sheet-id or --asset-id, not both")
+        if args.sheet_id is None and args.asset_id is None:
+            raise ValueError("graphics-select requires --sheet-id or --asset-id")
+        body = {"command": "graphics.select"}
+        if args.sheet_id is not None:
+            if not (0 <= args.sheet_id <= 254):
+                raise ValueError("sheet_id must be in 0..254")
+            body["sheet_id"] = args.sheet_id
+        else:
+            asset = args.asset_id.strip()
+            if not asset:
+                raise ValueError("--asset-id must not be empty")
+            body["asset_id"] = asset
+        if args.page is not None:
+            if not (0 <= args.page <= 255):
+                raise ValueError("page must be in 0..255")
+            body["page"] = args.page
+        return body
+    if args.action == "sprite-select":
+        if not (0 <= args.sprite_id <= 255):
+            raise ValueError("sprite_id must be in 0..255")
+        field = "actor_id" if args.actor else "sprite_id"
+        return {"command": "sprite.select", field: args.sprite_id}
+    if args.action == "wall-kit-preview":
+        if args.room_id < 0 or args.room_id > 511:
+            raise ValueError("room_id must be in 0..511")
+        if args.profile_id is not None and not (0 <= args.profile_id <= 255):
+            raise ValueError("profile_id must be in 0..255")
+        kit = args.kit_id.strip() if args.kit_id is not None else ""
+        if not args.clear and not kit and args.profile_id is None:
+            raise ValueError(
+                "wall-kit-preview requires --clear, --kit-id, or --profile-id"
+            )
+        body = {"command": "wall_kit.preview", "room_id": args.room_id}
+        if kit:
+            body["kit_id"] = kit
+        if args.profile_id is not None:
+            body["profile_id"] = args.profile_id
+        if args.clear:
+            body["clear"] = True
+        return body
+    if args.action == "review-publish":
+        return build_review_publish_payload(args)
+    if args.action == "review-list":
+        return {"command": "review.list"}
+    if args.action == "review-dismiss":
+        card_id = args.id.strip()
+        if not card_id:
+            raise ValueError("review-dismiss requires a non-empty card id")
+        return {"command": "review.dismiss", "id": card_id}
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Control a running Yaze editor")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--launch", action="store_true")
     parser.add_argument("--executable", type=Path,
@@ -570,18 +752,18 @@ def main():
     sub.add_parser("status")
     project = sub.add_parser("project-open")
     project.add_argument("path", type=Path)
-    project.add_argument("--room", type=lambda value: int(value, 0))
+    project.add_argument("--room", type=parse_int_auto)
     swap = sub.add_parser("project-rom-swap")
     swap.add_argument("path", type=Path)
     swap.add_argument("--sha256", required=True)
     swap.add_argument("--expected-state", type=Path, required=True,
                       help="Saved status JSON containing the expected editor identity")
     room = sub.add_parser("dungeon-select")
-    room.add_argument("room", type=lambda value: int(value, 0))
+    room.add_argument("room", type=parse_int_auto)
     view = sub.add_parser("workspace-view-open",
                           help="Open a map, room, or sheet in the active project")
     view.add_argument("kind", choices=("map", "room", "sheet"))
-    view.add_argument("id", type=lambda value: int(value, 0))
+    view.add_argument("id", type=parse_int_auto)
     view.add_argument("--placement", choices=("docked", "detached"), default="docked")
     view.add_argument("--focus", action="store_true",
                       help="Focus the view after opening it")
@@ -596,6 +778,70 @@ def main():
                        help="Folder that receives <id>/proposal.json and feedback-<id>.json")
     panel = sub.add_parser("panel-hide")
     panel.add_argument("panel")
+    panel_open = sub.add_parser("panel-open",
+                                help="Open a registered panel ID (and optionally focus it)")
+    panel_open.add_argument("panel")
+    panel_open.add_argument("--focus", action="store_true")
+
+    editor_sw = sub.add_parser("editor-switch",
+                               help="Switch active editor/workspace view")
+    editor_sw.add_argument("editor")
+
+    ow_sel = sub.add_parser("overworld-select",
+                            help="Jump to an overworld map (0..0xBF) or Tile16")
+    ow_sel.add_argument("map_id", type=parse_int_auto)
+    ow_sel.add_argument("--tile-x", type=parse_int_auto, default=None)
+    ow_sel.add_argument("--tile-y", type=parse_int_auto, default=None)
+
+    gfx_sel = sub.add_parser("graphics-select",
+                             help="Open a graphics sheet or custom gfx asset")
+    gfx_sel.add_argument("--sheet-id", type=parse_int_auto, default=None)
+    gfx_sel.add_argument("--asset-id", default=None)
+    gfx_sel.add_argument("--page", type=parse_int_auto, default=None)
+
+    spr_sel = sub.add_parser("sprite-select",
+                             help="Select a sprite/actor ID (0..255) in Sprite Editor")
+    spr_sel.add_argument("sprite_id", type=parse_int_auto)
+    spr_sel.add_argument("--actor", action="store_true",
+                         help="Send ID as actor_id field")
+
+    wk_prev = sub.add_parser("wall-kit-preview",
+                             help="Read-only live wall-kit auditioning on a room")
+    wk_prev.add_argument("room_id", type=parse_int_auto)
+    wk_prev.add_argument("--kit-id", default=None)
+    wk_prev.add_argument("--profile-id", type=parse_int_auto, default=None)
+    wk_prev.add_argument("--clear", action="store_true")
+
+    rev_pub = sub.add_parser("review-publish",
+                             help="Publish a live interactive review card to Yaze Showcase")
+    rev_pub.add_argument("--card-json", type=Path, default=None)
+    rev_pub.add_argument("--id", default=None)
+    rev_pub.add_argument("--title", default=None)
+    rev_pub.add_argument("--agent", default=None)
+    rev_pub.add_argument("--summary", default=None)
+    rev_pub.add_argument("--room-id", type=parse_int_auto, default=None)
+    rev_pub.add_argument("--map-id", type=parse_int_auto, default=None)
+    rev_pub.add_argument("--tile-x", type=parse_int_auto, default=None)
+    rev_pub.add_argument("--tile-y", type=parse_int_auto, default=None)
+    rev_pub.add_argument("--kit-id", default=None)
+    rev_pub.add_argument("--profile-id", type=parse_int_auto, default=None)
+    rev_pub.add_argument("--sheet-id", type=parse_int_auto, default=None)
+    rev_pub.add_argument("--asset-id", default=None)
+    rev_pub.add_argument("--page", type=parse_int_auto, default=None)
+    rev_pub.add_argument("--sprite-id", type=parse_int_auto, default=None)
+    rev_pub.add_argument("--proposal-path", type=Path, default=None)
+    rev_pub.add_argument("--editor", default=None)
+    rev_pub.add_argument("--panel", default=None)
+    rev_pub.add_argument("--screenshot", action="append", default=[])
+    rev_pub.add_argument("--action", dest="action_json", action="append", default=[])
+    rev_pub.add_argument("--no-open", action="store_true")
+
+    sub.add_parser("review-list",
+                   help="List active review cards from .workspace/reviews")
+    rev_dis = sub.add_parser("review-dismiss",
+                             help="Dismiss a review card by ID")
+    rev_dis.add_argument("id")
+
     board = sub.add_parser("board-write",
                            help="Write a review board for the Agent editor (offline)")
     board.add_argument("path", type=Path, help="Board draft JSON")
@@ -608,6 +854,7 @@ def main():
                                  args.boards_dir or default_boards_dir())
             print(json.dumps(result, indent=2))
             return 0
+        pending_control = build_control_operation(args)
         swap_body = (swap_request(args.path, args.sha256, args.expected_state)
                      if args.action == "project-rom-swap" else None)
         view_identity = (read_expected_identity(args.expected_state)
@@ -618,11 +865,11 @@ def main():
         if status.get("status") != "ok":
             print(json.dumps(status, indent=2))
             return 1
-        if swap_body and "project.rom.swap" not in status.get(
-                "capabilities", {}).get("commands", []):
+        commands = status.get("capabilities", {}).get("commands")
+        if swap_body and "project.rom.swap" not in (commands or []):
             raise RuntimeError("This editor does not support guarded project.rom.swap")
         if args.action == "workspace-view-open":
-            if "workspace.view.open" not in status.get("capabilities", {}).get("commands", []):
+            if "workspace.view.open" not in (commands or []):
                 raise RuntimeError("This editor does not support native workspace views")
             result = command(args.port, {"command": "workspace.view.open",
                                          "kind": args.kind, "id": args.id,
@@ -631,14 +878,19 @@ def main():
             print(json.dumps(result, indent=2))
             return 0 if result.get("status") == "ok" else 1
         if args.action == "proposal-offer":
-            commands = status.get("capabilities", {}).get("commands", [])
-            if not {"overworld.cells.read", "proposal.offer"} <= set(commands):
+            if not {"overworld.cells.read", "proposal.offer"} <= set(commands or []):
                 raise RuntimeError("This editor does not support live proposals")
             result = offer_proposal(args.port, draft, args.out_dir)
             print(json.dumps(result, indent=2))
             return 0 if result.get("status") == "ok" else 1
         operations = []
-        if args.action != "status":
+        if pending_control is not None:
+            if commands is not None and pending_control["command"] not in commands:
+                raise RuntimeError(
+                    f"This editor does not support {pending_control['command']}"
+                )
+            operations.append(pending_control)
+        elif args.action != "status":
             body = swap_body or {"command": args.action.replace("-", ".")}
             if hasattr(args, "path"):
                 body["path"] = str(args.path.expanduser().resolve())

@@ -74,7 +74,13 @@ namespace yaze {
 class CanvasAutomationServiceImpl;
 }
 
+namespace yaze::core {
+struct ProposalQueueEntry;
+}
+
 namespace yaze::editor {
+struct PrivateRomDiffView;
+class ProposalInboxPanel;
 class AgentEditor;
 class AgentUiController;
 namespace workflow {
@@ -89,6 +95,7 @@ struct AppConfig;
 
 namespace editor {
 
+struct AgentReviewActionChip;
 std::optional<EditorType> ParseEditorTypeFromString(absl::string_view name);
 class EditorManagerLayoutTestPeer;
 class ExpandedGraphicsLoadTestPeer;
@@ -540,6 +547,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
       LoadOptionsPrompt prompt = LoadOptionsPrompt::kAsk);
   // Main-thread semantic automation; returns JSON including actual identity.
   std::string ExecuteEditorControl(const std::string& request);
+  absl::Status ExecuteAgentShowcaseAction(const AgentReviewActionChip& chip);
+  void RefreshWorkflowActionsIfChanged();
+  int workflow_refresh_count_for_test() const {
+    return workflow_refresh_count_for_test_;
+  }
   void SaveProjectViewsOnExit();
   absl::Status CreateNewProject(
       const std::string& template_name = "Basic ROM Hack");
@@ -559,6 +571,10 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status SaveProposalDraft();
   // View > Proposal Workbench: opens the panel; pins it only on a proposal.
   void OpenProposalWorkbench();
+  void OpenProposalInbox();
+  absl::Status OpenPrivateRomDiffForReview(
+      const core::ProposalQueueEntry& entry);
+  void DrawPrivateRomDiffForReview();
   absl::Status SaveProjectAs();
   absl::Status SaveProjectAs(const std::string& filepath);
   absl::Status AutosaveActiveSession();
@@ -634,6 +650,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status SaveProposalDraftImpl(bool export_feedback);
   absl::Status DrawRomSelector() = delete;  // Moved to UICoordinator
   void InitializeProposalWorkspace();
+  absl::Status OpenProposalDraft(const std::filesystem::path& root);
+  absl::Status OpenQueuedProposal(const core::ProposalQueueEntry& entry);
+  bool CanApplyQueuedProposal(const core::ProposalQueueEntry& entry);
+  absl::Status ApplyQueuedProposal(const core::ProposalQueueEntry& entry);
+  void PollProposalInbox();
   enum class ProjectViewPlacement { kDocked, kDetached };
   struct ProjectView {
     std::string kind;
@@ -661,6 +682,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   // existing ROM session cannot inherit a different project's targets.
   std::map<std::pair<size_t, std::string>, std::map<std::string, int>>
       project_views_;
+  struct StartupRoomTarget {
+    std::pair<size_t, std::string> owner;
+    int room;
+  };
+  std::optional<StartupRoomTarget> startup_room_target_;
   // DrawContextSensitivePanelControl removed - card control moved to sidebar
 
   // Optional loading_handle for WASM progress tracking (0 = create new)
@@ -1060,6 +1086,24 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   bool local_update_ready_ = false;
   core::LocalUpdateStatus cached_local_update_status_;
   std::chrono::steady_clock::time_point last_update_poll_time_{};
+
+  bool was_project_editor_active_ = false;
+  std::shared_ptr<PrivateRomDiffView> private_rom_diff_view_;
+  ProposalInboxPanel* proposal_inbox_ = nullptr;  // Owned by window_manager_.
+  struct ReviewedOverworldPacket {
+    size_t session;
+    std::string project;
+    std::string queue_revision;
+    std::string packet_sha256;
+  };
+  std::optional<ReviewedOverworldPacket> reviewed_overworld_packet_;
+  bool workflow_refresh_cached_ = false;
+  bool workflow_project_opened_ = false;
+  std::string workflow_project_filepath_;
+  Rom* workflow_rom_ptr_ = nullptr;
+  bool workflow_rom_loaded_ = false;
+  size_t workflow_session_id_ = 0;
+  int workflow_refresh_count_for_test_ = 0;
 
 #ifdef YAZE_WITH_GRPC
   CanvasAutomationServiceImpl* canvas_automation_service_ = nullptr;

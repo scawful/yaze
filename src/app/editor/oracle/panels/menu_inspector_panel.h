@@ -33,6 +33,7 @@ class OracleMenuInspectorPanel : public WindowContent {
   float GetPreferredWidth() const override { return 520.0f; }
 
   void Draw(bool* p_open) override;
+  bool show_hover_details() const { return show_hover_details_; }
 
  private:
   void EnsureProjectPath();
@@ -52,8 +53,10 @@ class OracleMenuInspectorPanel : public WindowContent {
   std::string status_message_;
 
   bool bins_missing_only_ = false;
+  std::string bins_filter_;
   std::string draw_filter_;
   std::string component_table_filter_;
+  bool show_hover_details_ = false;
 
   std::vector<const core::OracleMenuComponent*> filtered_components_;
   int selected_component_list_index_ = -1;

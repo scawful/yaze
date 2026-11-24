@@ -109,6 +109,13 @@ class PixelEditorPanel : public WindowContent {
     return popped_out_sheets_.size() + popped_out_scratch_assets_.size();
   }
   void OpenNewGraphicModal() { open_new_graphic_modal_ = true; }
+  bool show_hover_details() const { return show_pixel_tooltip_; }
+  void set_show_hover_details(bool show) {
+    show_pixel_tooltip_ = show;
+    if (state_) {
+      state_->show_pixel_info_tooltip = show;
+    }
+  }
   // Compact canvas + tools for EmbeddedTool hosts (no sheet tabs / source split).
   void DrawEmbeddedSurface();
 
@@ -191,7 +198,8 @@ class PixelEditorPanel : public WindowContent {
   bool fit_canvas_requested_ = false;
   bool fit_to_pane_ = false;
   bool show_source_preview_ = true;
-  bool show_pixel_tooltip_ = true;
+  bool show_pixel_tooltip_ = false;
+  bool ShouldShowHoverDetails() const;
   float last_footer_height_ = 0.0f;
   float last_footer_frame_height_ = 0.0f;
   float last_footer_avail_w_ = 0.0f;

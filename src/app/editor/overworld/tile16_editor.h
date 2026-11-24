@@ -389,7 +389,7 @@ class Tile16Editor : public gfx::GfxContext {
       gui::CanvasGridSize::k32x32};
   gui::TileSelectorWidget blockset_selector_{
       "Tile16BlocksetSelector",
-      gui::TileSelectorWidget::Config{.show_hover_tooltip = true}};
+      gui::TileSelectorWidget::Config{.show_hover_tooltip = false}};
 
   gui::Canvas tile16_edit_canvas_{"Tile16EditCanvas", ImVec2(64, 64),
                                   gui::CanvasGridSize::k8x8, 8.0F};
@@ -415,7 +415,7 @@ class Tile16Editor : public gfx::GfxContext {
   // Per-instance workbench and palette UI state.
   bool show_advanced_controls_ = false;
   bool show_debug_info_ = false;
-  bool show_hover_tooltips_ = true;
+  bool show_hover_tooltips_ = false;
   bool show_stamp_hover_preview_ = true;
   bool fix_sheet_0_ = true;
   bool fix_sprite_sheets_ = true;

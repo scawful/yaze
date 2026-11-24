@@ -81,6 +81,9 @@ class SpriteEditor : public Editor {
   void ProjectSaveCommitted() { sprite_bindings_pending_ = false; }
 
   void SetDependencies(const EditorDependencies& deps) override;
+  void SetGameData(zelda3::GameData* game_data) override;
+  bool show_hover_details() const { return show_hover_details_; }
+  void set_show_hover_details(bool show) { show_hover_details_ = show; }
   project::YazeProject* project() const {
     if (dependencies_.project_context_provider) {
       if (auto* active = dependencies_.project_context_provider())
@@ -278,10 +281,14 @@ class SpriteEditor : public Editor {
   void DrawZSpriteOnCanvas();
 
   // Graphics pipeline
-  void RefreshSpritePreviewGraphics(bool use_asset_binding);
+  void RefreshSpritePreviewGraphics(bool use_asset_binding,
+                                    bool force_active_buffer = false);
   void LoadSpriteGraphicsBuffer(bool use_asset_binding = true);
   void LoadSpritePalettes(bool use_asset_binding = true);
   void RenderVanillaSprite(const zelda3::SpriteOamLayout& layout);
+  bool ShouldShowHoverDetails() const;
+  void ShowHoverHint(const char* hint) const;
+  void DrawHoverDetailsToggle(const char* id_suffix);
 
   // ============================================================
   // Undo/Redo Helpers
@@ -339,6 +346,7 @@ class SpriteEditor : public Editor {
   int selected_routine_index_ = -1;
   int selected_tile_index_ = -1;
   bool show_tile_grid_ = true;
+  bool show_hover_details_ = false;
 
   // Sprite preview bitmap (rendered from OAM tiles)
   gfx::Bitmap sprite_preview_bitmap_;
@@ -347,16 +355,25 @@ class SpriteEditor : public Editor {
   // ============================================================
   // Graphics Pipeline State
   // ============================================================
+  struct PreviewSyncState {
+    const zelda3::GameData* owner = nullptr;
+    std::array<uint8_t, 8> sheets{};
+    std::array<uint64_t, 8> revisions{};
+    uint64_t palette_revision = 0;
+    bool use_room_palette = false;
+    uint16_t room = 0;
+    bool valid = false;
+    absl::Status graphics_status;
+    absl::Status palette_status;
+  };
   SpriteDrawer sprite_drawer_;
   std::vector<uint8_t> sprite_gfx_buffer_;  // 8BPP combined sheets buffer
   gfx::PaletteGroup sprite_palettes_;       // Loaded sprite palettes
   bool gfx_buffer_loaded_ = false;
   bool preview_uses_asset_graphics_ = false;
   std::array<gfx::Bitmap, 8> external_sheet_previews_;
-  const zelda3::GameData* preview_graphics_owner_ = nullptr;
-  std::array<uint8_t, 8> loaded_preview_sheets_{};
-  std::array<uint64_t, 8> loaded_preview_revisions_{};
-  uint64_t preview_palette_revision_ = 0;
+  PreviewSyncState vanilla_sync_;
+  PreviewSyncState custom_sync_;
 
   // ============================================================
   // Spriteset-aware preview

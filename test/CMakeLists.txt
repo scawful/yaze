@@ -342,10 +342,12 @@ if(YAZE_BUILD_TESTS)
     unit/core/project_bundle_path_test.cc
     unit/core/source_artifact_publisher_test.cc
     unit/core/native_save_receipt_test.cc
+    unit/core/proposal_queue_test.cc
     unit/core/proposal_workspace_test.cc
     unit/core/canvas_annotation_test.cc
     unit/core/build_run_acceptance_admission_test.cc
     unit/editor/proposal_workspace_save_test.cc
+    unit/rom/private_rom_diff_test.cc
     unit/rom/rom_diff_test.cc
     unit/rom/write_fence_test.cc
     unit/rom/private_lyra_reservation_test.cc
@@ -421,6 +423,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/editor_manager_test.cc
     unit/editor/ui_coordinator_workflow_test.cc
     unit/editor/welcome_screen_test.cc
+    unit/editor/proposal_preview_test.cc
     unit/editor/editor_manager_project_actions_test.cc
     unit/editor/build_log_view_model_test.cc
     unit/editor/project_build_workflow_state_test.cc
@@ -514,6 +517,7 @@ if(YAZE_BUILD_TESTS)
     unit/gui/font_picker_test.cc
     unit/gui/icon_browser_test.cc
     unit/gui/style_guard_scopes_test.cc
+    unit/gui/centered_icon_button_test.cc
     unit/gui/draw_sampling_test.cc
     unit/editor/layout/dock_tree_test.cc
     unit/editor/layout/dock_tree_json_test.cc
@@ -619,6 +623,7 @@ if(YAZE_BUILD_TESTS)
     unit/cli/overworld_agent_commands_test.cc
     unit/cli/overworld_tile_commands_test.cc
     unit/cli/overworld_tile16_refs_test.cc
+    unit/cli/overworld_tile16_inventory_commands_test.cc
     unit/cli/overworld_tile16_reuse_audit_test.cc
     unit/cli/overworld_structure_audits_test.cc
     unit/cli/dungeon_sprite_audits_test.cc
@@ -756,6 +761,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/overworld_grouping_preflight_test.cc
     unit/zelda3/special_entrance_inspector_test.cc
     unit/zelda3/zelda3_version_test.cc
+    unit/zelda3/overworld_tile16_bank_and_inventory_test.cc
     unit/zelda3/tile16_metadata_test.cc
     unit/zelda3/tile16_stamp_test.cc
     unit/zelda3/tile16_renderer_test.cc
@@ -947,6 +953,13 @@ if(YAZE_BUILD_TESTS)
     ${QUICK_UNIT_EDITOR_TEST_SOURCES}
   )
   list(APPEND STABLE_INTEGRATION_TEST_SOURCES ${QUICK_INTEGRATION_TEST_SOURCES})
+
+  if(YAZE_PLATFORM_MACOS)
+    list(APPEND STABLE_UNIT_TEST_SOURCES
+      platform/mac_document_delegate_test.mm
+      ../src/app/platform/mac_document_delegate.mm
+    )
+  endif()
 
   yaze_add_test_suite(yaze_test_unit "stable;unit" OFF ${STABLE_UNIT_TEST_SOURCES})
   add_test(

@@ -15,10 +15,12 @@
 #include "app/gfx/types/snes_tile.h"
 #include "app/gfx/util/palette_manager.h"
 #include "app/gui/automation/widget_id_registry.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "core/project.h"
 #include "framework/mock_renderer.h"
 #include "gtest/gtest.h"
 #include "imgui/imgui_internal.h"
+#include "zelda3/dungeon/dungeon_rom_addresses.h"
 #include "zelda3/game_data.h"
 
 namespace yaze::editor {
@@ -52,6 +54,31 @@ struct SpriteEditorPreviewTestPeer {
         sprite_authoring::CopyVanillaLayout(
             *zelda3::SpriteOamRegistry::GetPreviewOverride(
                 0xB1, "Oracle of Secrets"));
+  }
+  static void SetRoomPalette(SpriteEditor& editor, uint16_t room,
+                             bool enabled) {
+    editor.preview_room_ = room;
+    editor.preview_use_room_palette_ = enabled;
+  }
+  static bool PreviewNeedsUpdate(const SpriteEditor& editor) {
+    return editor.preview_needs_update_;
+  }
+  static bool VanillaNeedsUpdate(const SpriteEditor& editor) {
+    return editor.vanilla_preview_needs_update_;
+  }
+  static void DrawSpritesList(SpriteEditor& editor) {
+    editor.DrawSpritesList();
+  }
+  static void DrawBehaviorPanel(SpriteEditor& editor) {
+    editor.DrawSpriteBehaviorPanel();
+  }
+  static void AddInvalidBehaviorAction(SpriteEditor& editor) {
+    editor.CreateNewZSprite();
+    auto& binding =
+        editor.custom_sprite_bindings_[editor.current_custom_sprite_index_];
+    binding.behavior.profile = "oracle_actions_v1";
+    binding.behavior.actions.emplace_back();
+    binding.behavior.actions[0].animation = -1;
   }
 };
 
@@ -474,6 +501,111 @@ TEST(SpriteFrameStepTest, ClampsToFirstFrame) {
 TEST(SpriteFrameStepTest, NoFramesLeavesIndexAlone) {
   EXPECT_EQ(internal::StepFrameIndex(0, 1, 0), 0);
   EXPECT_EQ(internal::StepFrameIndex(-1, 1, 0), -1);
+}
+
+TEST_F(RegisteredSpritePreviewTest,
+       HoverDetailsDefaultOffAndRoomPaletteChangeRefreshesBothPreviews) {
+  EXPECT_FALSE(editor_->show_hover_details());
+  EXPECT_FALSE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      editor_->show_hover_details(), /*alt_held=*/false));
+  EXPECT_TRUE(gui::TileSelectorWidget::ShouldShowHoverTooltip(
+      editor_->show_hover_details(), /*alt_held=*/true));
+
+  // Configure room 0 (palette 0 -> red) and room 1 (palette 1 -> green).
+  std::vector<uint8_t> rom_bytes = rom_.vector();
+  rom_bytes[zelda3::kRoomHeaderPointer] = 0x00;
+  rom_bytes[zelda3::kRoomHeaderPointer + 1] = 0x80;
+  rom_bytes[zelda3::kRoomHeaderPointer + 2] = 0x02;
+  rom_bytes[zelda3::kRoomHeaderPointerBank] = 0x02;
+  // Room header table at PC 0x10000 ($02:8000): room 0 -> $9000, room 1 -> $9020.
+  rom_bytes[0x10000] = 0x00;
+  rom_bytes[0x10001] = 0x90;
+  rom_bytes[0x10002] = 0x20;
+  rom_bytes[0x10003] = 0x90;
+  rom_bytes[0x11001] = 0x00;  // Room 0 palette set 0
+  rom_bytes[0x11021] = 0x01;  // Room 1 palette set 1
+  ASSERT_TRUE(rom_.LoadFromData(rom_bytes).ok());
+
+  gfx::SnesPalette red_pal, green_pal;
+  for (int i = 0; i < 16; ++i) {
+    red_pal.AddColor(gfx::SnesColor(uint16_t{0x001F}));
+    green_pal.AddColor(gfx::SnesColor(uint16_t{0x03E0}));
+  }
+  data_.palette_groups.sprites_aux1.clear();
+  data_.palette_groups.sprites_aux1.AddPalette(red_pal);
+  data_.palette_groups.sprites_aux1.AddPalette(green_pal);
+  data_.paletteset_ids[0] = {0, 0, 0, 0};
+  data_.paletteset_ids[1] = {0, 1, 0, 0};
+
+  Select(0xA7);
+  SpriteEditorPreviewTestPeer::SetRoomPalette(*editor_, 0, true);
+  Draw();
+  ASSERT_GT(
+      SpriteEditorPreviewTestPeer::VanillaBitmap(*editor_).palette().size(),
+      2u);
+  EXPECT_EQ(
+      SpriteEditorPreviewTestPeer::VanillaBitmap(*editor_).palette()[2].snes(),
+      0x001F);
+
+  // Switching room while room palette is enabled must refresh the preview
+  // palette immediately without needing any sheet edits.
+  SpriteEditorPreviewTestPeer::SetRoomPalette(*editor_, 1, true);
+  Draw();
+  EXPECT_EQ(
+      SpriteEditorPreviewTestPeer::VanillaBitmap(*editor_).palette()[2].snes(),
+      0x03E0);
+  EXPECT_FALSE(SpriteEditorPreviewTestPeer::VanillaNeedsUpdate(*editor_));
+
+  // Drawing both Vanilla and Custom in the same loop must keep both synced
+  // without infinite needs_update ping-pong.
+  SpriteEditorPreviewTestPeer::CreateOracleFrame(*editor_);
+  Draw("sprite.custom_editor");
+  EXPECT_FALSE(SpriteEditorPreviewTestPeer::PreviewNeedsUpdate(*editor_));
+  Draw("sprite.vanilla_editor");
+  EXPECT_FALSE(SpriteEditorPreviewTestPeer::VanillaNeedsUpdate(*editor_));
+  Draw("sprite.custom_editor");
+  EXPECT_FALSE(SpriteEditorPreviewTestPeer::PreviewNeedsUpdate(*editor_));
+  EXPECT_NE(log_.find("Hover Details"), std::string::npos);
+}
+
+TEST(SpriteEditorNullSafetyTest,
+     HandlesNullRomBehaviorAnimationNegOneAndExternalGraphicReset) {
+  auto* prev_ctx = ImGui::GetCurrentContext();
+  auto* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1200, 900);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.Fonts->AddFontDefault();
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  WorkspaceWindowManager windows;
+  EditorDependencies deps;
+  deps.window_manager = &windows;
+  SpriteEditor editor;  // Rom* is nullptr, GameData* is nullptr.
+  editor.SetDependencies(deps);
+  editor.Initialize();
+
+  SpriteEditorPreviewTestPeer::AddInvalidBehaviorAction(editor);
+
+  ImGui::NewFrame();
+  ImGui::SetNextWindowSize(ImVec2(1000, 800));
+  ImGui::Begin("NullSafetyHost");
+  SpriteEditorPreviewTestPeer::DrawSpritesList(editor);
+  SpriteEditorPreviewTestPeer::DrawBehaviorPanel(editor);
+  if (auto* custom_panel = windows.GetWindowContent("sprite.custom_editor")) {
+    custom_panel->Draw(nullptr);
+  }
+  if (auto* vanilla_panel = windows.GetWindowContent("sprite.vanilla_editor")) {
+    vanilla_panel->Draw(nullptr);
+  }
+  ImGui::End();
+  ImGui::Render();
+
+  EXPECT_EQ(editor.rom(), nullptr);
+  ImGui::DestroyContext(ctx);
+  ImGui::SetCurrentContext(prev_ctx);
 }
 
 }  // namespace

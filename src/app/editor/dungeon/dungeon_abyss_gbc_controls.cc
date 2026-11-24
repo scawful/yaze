@@ -6,6 +6,7 @@
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
@@ -252,7 +253,7 @@ void DungeonAbyssGbcController::DrawRoomControls(zelda3::Room& room,
     ImGui::EndDisabled();
   }
   ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_REFRESH "##AbyssReload")) {
+  if (gui::SmallIconButton(ICON_MD_REFRESH "##AbyssReload")) {
     Reload();
     edit_room_ = -1;
   }
@@ -282,7 +283,7 @@ void DungeonAbyssGbcController::DrawRoomControls(zelda3::Room& room,
   if (!coverage_.has_value() || generated != current) {
     ImGui::TextDisabled("%s", abyss::kRegenerateCommand);
     ImGui::SameLine();
-    if (ImGui::SmallButton(ICON_MD_CONTENT_COPY "##AbyssCopyRegen")) {
+    if (gui::SmallIconButton(ICON_MD_CONTENT_COPY "##AbyssCopyRegen")) {
       ImGui::SetClipboardText(abyss::kRegenerateCommand);
     }
     if (ImGui::IsItemHovered()) {

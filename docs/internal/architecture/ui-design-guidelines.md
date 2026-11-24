@@ -119,7 +119,9 @@ Run `build/presets/mac-editor/bin/Debug/lab --tile16-selector` to try the produc
 | Candidate | First extraction and reason | Acceptance |
 | --- | --- | --- |
 | Overworld tile selectors | The usage toolbar and slot model share a small target with Lab. The registered view, atlas selection, sort, scope and range actions compile in a separate object target. Next, expose the production view settings in the fixture. | Confirm a change to the shared toolbar relinks the Lab or editor without rebuilding the editor archive. |
-| Dungeon inspectors | Group inspectors that consume the same room model; keep ROM writes, undo and session ownership in the editor. | A field edit rebuilds that group; edit, undo, save and reopen still agree. |
+| Dungeon inspectors | `yaze_dungeon_inspectors` owns the six inspector implementations and the two Workbench room-inspector files. The editor owns ROM writes, undo and session state. | A label edit recompiles one inspector and links the executable. Run the room edit, selection, connection and transfer lifecycle suites to check edits across undo, save and reopen. |
 | Panel registration | Give each optional domain one explicit registration entry point, first for a single small domain. | Compare the registered IDs and factories in the app and the GUI tests on macOS and Windows before removing force-load. |
+
+On November 23, three matching `DungeonEntityInspector` label edits in a warm macOS `mac-ai` Debug build took **40.35 s median before the split and 23.40 s after**. Each run forced recompilation through ccache, used one background worker and built `yaze`. Ninja recorded a median 25.06 s to repack `libyaze_editor.a` before extraction. All three post-split edits omitted that step. Other builds shared the host during measurement.
 
 Choose the next extraction using the cost of a representative edit. A static target boundary helps only when its consumers can link without repacking the parent archive. Shared-header edits need their own measurement.

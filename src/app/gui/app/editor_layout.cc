@@ -389,44 +389,38 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
       }
     }
 
+    ImVec2 initial_position;
     switch (position_) {
       case Position::Right:
-        ImGui::SetNextWindowPos(
-            ImVec2(display_width - initial_size.x - 10.0f, 30.0f) +
-                start_offset,
-            ImGuiCond_FirstUseEver);
+        initial_position = {display_width - initial_size.x - 10.0f, 30.0f};
         break;
       case Position::Left:
-        ImGui::SetNextWindowPos(ImVec2(10.0f, 30.0f) + start_offset,
-                                ImGuiCond_FirstUseEver);
+      case Position::Top:
+        initial_position = {10.0f, 30.0f};
         break;
       case Position::Bottom:
-        ImGui::SetNextWindowPos(
-            ImVec2(10.0f, display_height - initial_size.y - 10.0f) +
-                start_offset,
-            ImGuiCond_FirstUseEver);
-        break;
-      case Position::Top:
-        ImGui::SetNextWindowPos(ImVec2(10.0f, 30.0f) + start_offset,
-                                ImGuiCond_FirstUseEver);
+        initial_position = {10.0f, display_height - initial_size.y - 10.0f};
         break;
       case Position::Center:
-        ImGui::SetNextWindowPos(
-            ImVec2(display_width * 0.5f - initial_size.x * 0.5f,
-                   display_height * 0.5f - initial_size.y * 0.5f) +
-                start_offset,
-            ImGuiCond_FirstUseEver);
+        initial_position = {display_width * 0.5f - initial_size.x * 0.5f,
+                            display_height * 0.5f - initial_size.y * 0.5f};
         break;
       case Position::Floating:
       case Position::Free:
-        ImGui::SetNextWindowPos(
-            ImVec2(display_width * 0.5f - initial_size.x * 0.5f,
-                   display_height * 0.3f) +
-                start_offset,
-            ImGuiCond_FirstUseEver);
+        initial_position = {display_width * 0.5f - initial_size.x * 0.5f,
+                            display_height * 0.3f};
         break;
     }
-
+    // An accepted SetNextWindowPos tells ImGui to undock, even when the
+    // same Begin requests a dock node. The manager recreates us each frame.
+    const auto* previous_window = ImGui::FindWindowByName(window_name_.c_str());
+    const bool requested_dock =
+        native_placement && native_placement->dock_id.value_or(0) != 0;
+    const bool already_docked = previous_window && previous_window->DockId != 0;
+    if (!requested_dock && (!already_docked || force_undock)) {
+      ImGui::SetNextWindowPos(initial_position + start_offset,
+                              ImGuiCond_FirstUseEver);
+    }
     ImGui::SetNextWindowSize(
         initial_size, force_undock ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
     first_draw_ = false;

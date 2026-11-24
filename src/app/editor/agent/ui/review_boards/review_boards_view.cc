@@ -1,4 +1,7 @@
 #include "app/editor/agent/ui/review_boards/review_boards_view.h"
+#include "app/gui/widgets/centered_icon_button.h"
+#include "app/gui/widgets/tile_selector_widget.h"
+#include "core/project.h"
 
 #include <algorithm>
 #include <cctype>
@@ -560,6 +563,12 @@ std::vector<uint8_t> DownscaleReviewBoardFromMips(
 
 ReviewBoardsView::~ReviewBoardsView() {
   ReleaseImages();
+  ReleaseShowcaseTextures();
+}
+
+void ReviewBoardsView::OnClose() {
+  ReleaseImages();
+  ReleaseShowcaseTextures();
 }
 
 void ReviewBoardsView::ReleaseImages() {
@@ -587,6 +596,7 @@ void ReviewBoardsView::NotifyToast(const std::string& message, bool is_error) {
 
 void ReviewBoardsView::ForceRefresh() {
   Rescan(/*reset_watcher=*/false);
+  RescanShowcase(/*reset_watcher=*/false);
 }
 
 void ReviewBoardsView::SetBoardsDirectory(const std::filesystem::path& dir) {
@@ -596,6 +606,281 @@ void ReviewBoardsView::SetBoardsDirectory(const std::filesystem::path& dir) {
   selected_id_.clear();
   ReleaseImages();
   Rescan(/*reset_watcher=*/true);
+}
+
+void ReviewBoardsView::SetProjectContext(const project::YazeProject* project) {
+  std::filesystem::path next_root;
+  if (project != nullptr && !project->filepath.empty()) {
+    std::error_code ec;
+    const std::filesystem::path fp(project->filepath);
+    next_root = std::filesystem::is_directory(fp, ec) ? fp : fp.parent_path();
+  }
+  const auto next_dir_or = DefaultAgentReviewsDirectory(project);
+  const std::filesystem::path next_dir =
+      next_dir_or.ok() ? *next_dir_or : std::filesystem::path();
+  SetReviewsDirectory(next_dir, next_root);
+}
+
+void ReviewBoardsView::SetReviewsDirectory(
+    const std::filesystem::path& dir,
+    const std::filesystem::path& project_root) {
+  if (dir == reviews_dir_ && project_root == project_root_) {
+    return;
+  }
+  reviews_dir_ = dir;
+  project_root_ = project_root;
+  reviews_dir_error_.clear();
+  showcase_scanned_ = false;
+  last_showcase_rescan_at_ = absl::InfinitePast();
+  showcase_scan_ = AgentReviewCardScan{};
+  showcase_watcher_ = AgentReviewCardWatcherState{};
+  selected_showcase_id_.clear();
+  expanded_showcase_cards_.clear();
+  ReleaseShowcaseTextures();
+  cached_card_ages_.clear();
+}
+
+void ReviewBoardsView::SetActionHandler(ActionHandler handler) {
+  action_handler_ = std::move(handler);
+}
+
+void ReviewBoardsView::OpenShowcase(const std::string& card_id,
+                                    bool force_rescan) {
+  active_tab_ = ViewTab::kShowcase;
+  force_select_view_tab_ = true;
+  showcase_tab_pinned_ = true;
+  if (!card_id.empty()) {
+    selected_showcase_id_ = card_id;
+  }
+  if (force_rescan || !showcase_scanned_) {
+    RescanShowcase(/*reset_watcher=*/false);
+    last_rescan_at_ = absl::Now();
+  }
+}
+
+void ReviewBoardsView::SetShowcaseExpanded(const std::string& card_id,
+                                           bool expanded) {
+  if (expanded) {
+    expanded_showcase_cards_.insert(card_id);
+    for (const auto& card : showcase_scan_.cards) {
+      if (card.id == card_id) {
+        EnsureShowcaseTexturesLoaded(card);
+        break;
+      }
+    }
+  } else {
+    expanded_showcase_cards_.erase(card_id);
+    ReleaseShowcaseCardTextures(card_id);
+  }
+}
+
+bool ReviewBoardsView::IsShowcaseExpanded(const std::string& card_id) const {
+  return expanded_showcase_cards_.count(card_id) > 0;
+}
+
+void ReviewBoardsView::RescanShowcase(bool reset_watcher) {
+  if (reviews_dir_.empty()) {
+    if (!project_root_.empty()) {
+      reviews_dir_ =
+          (project_root_ / ".workspace" / "reviews").lexically_normal();
+    } else {
+      auto default_dir = DefaultAgentReviewsDirectory(nullptr);
+      if (!default_dir.ok()) {
+        reviews_dir_error_ = std::string(default_dir.status().message());
+        showcase_scanned_ = true;
+        return;
+      }
+      reviews_dir_ = *default_dir;
+    }
+  }
+  reviews_dir_error_.clear();
+  if (reset_watcher) {
+    showcase_watcher_ = AgentReviewCardWatcherState{};
+  }
+  const bool changed = RescanAgentReviewCardsIncremental(
+      reviews_dir_, showcase_scan_, showcase_watcher_);
+  showcase_scanned_ = true;
+  last_showcase_rescan_at_ = absl::Now();
+  if (changed) {
+    cached_card_ages_.clear();
+    std::unordered_set<std::string> active_ids;
+    active_ids.reserve(showcase_scan_.cards.size());
+    for (const auto& card : showcase_scan_.cards) {
+      active_ids.insert(card.id);
+    }
+    for (auto it = expanded_showcase_cards_.begin();
+         it != expanded_showcase_cards_.end();) {
+      if (active_ids.count(*it) == 0) {
+        it = expanded_showcase_cards_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    std::vector<std::string> stale_texture_ids;
+    for (const auto& [id, entry] : showcase_textures_) {
+      if (active_ids.count(id) == 0) {
+        stale_texture_ids.push_back(id);
+      }
+    }
+    for (const auto& id : stale_texture_ids) {
+      ReleaseShowcaseCardTextures(id);
+    }
+    for (const auto& card : showcase_scan_.cards) {
+      if (IsShowcaseExpanded(card.id)) {
+        EnsureShowcaseTexturesLoaded(card);
+      }
+    }
+    if (!showcase_tab_pinned_ && scan_.boards.empty() &&
+        !showcase_scan_.cards.empty()) {
+      active_tab_ = ViewTab::kShowcase;
+      force_select_view_tab_ = true;
+    }
+  }
+}
+
+void ReviewBoardsView::EnsureShowcaseTexturesLoaded(
+    const AgentReviewCard& card) {
+  std::string key = card.created_at;
+  for (const auto& p : card.screenshot_paths) {
+    key.push_back('|');
+    key += p;
+  }
+  auto existing = showcase_textures_.find(card.id);
+  if (existing != showcase_textures_.end() &&
+      existing->second.source_key == key) {
+    return;
+  }
+  ReleaseShowcaseCardTextures(card.id);
+  if (card.screenshot_paths.empty()) {
+    return;
+  }
+  ShowcaseCardTextures bundle;
+  bundle.source_key = std::move(key);
+  bundle.textures.resize(card.screenshot_paths.size());
+  bundle.errors.resize(card.screenshot_paths.size());
+  for (size_t i = 0; i < card.screenshot_paths.size(); ++i) {
+    auto img = LoadAgentReviewScreenshot(card, i, project_root_);
+    if (img.ok() && img->rgba) {
+      auto bmp = std::make_unique<gfx::Bitmap>();
+      bmp->Create(img->width, img->height, 32, *img->rgba);
+      gfx::Arena::Get().QueueTextureCommand(
+          gfx::Arena::TextureCommandType::CREATE, bmp.get());
+      bundle.textures[i] =
+          ShowcaseTexture{img->width, img->height, std::move(bmp)};
+    } else if (!img.ok()) {
+      bundle.errors[i] = std::string(img.status().message());
+    } else {
+      bundle.errors[i] = "Screenshot decoded with empty pixel buffer";
+    }
+  }
+  showcase_textures_.emplace(card.id, std::move(bundle));
+}
+
+void ReviewBoardsView::ReleaseShowcaseCardTextures(const std::string& card_id) {
+  auto it = showcase_textures_.find(card_id);
+  if (it == showcase_textures_.end()) {
+    return;
+  }
+  for (auto& tex : it->second.textures) {
+    if (tex.bitmap) {
+      gfx::Arena::Get().RetireBitmap(*tex.bitmap);
+    }
+  }
+  showcase_textures_.erase(it);
+}
+
+void ReviewBoardsView::ReleaseShowcaseTextures() {
+  for (auto& [id, bundle] : showcase_textures_) {
+    for (auto& tex : bundle.textures) {
+      if (tex.bitmap) {
+        gfx::Arena::Get().RetireBitmap(*tex.bitmap);
+      }
+    }
+  }
+  showcase_textures_.clear();
+}
+
+void ReviewBoardsView::DismissShowcaseCard(const std::string& card_id) {
+  ReleaseShowcaseCardTextures(card_id);
+  expanded_showcase_cards_.erase(card_id);
+  const absl::Status status = DismissAgentReviewCard(reviews_dir_, card_id);
+  if (!status.ok()) {
+    showcase_status_ = std::string(status.message());
+    showcase_status_is_error_ = true;
+    NotifyToast(showcase_status_, /*is_error=*/true);
+    return;
+  }
+  showcase_status_ = absl::StrFormat("Dismissed card '%s'", card_id);
+  showcase_status_is_error_ = false;
+  RescanShowcase(/*reset_watcher=*/false);
+}
+
+void ReviewBoardsView::TriggerActionChip(const AgentReviewActionChip& chip) {
+  if (!action_handler_) {
+    showcase_status_ = "Editor action handler is not connected";
+    showcase_status_is_error_ = true;
+    NotifyToast(showcase_status_, /*is_error=*/true);
+    return;
+  }
+  const absl::Status status = action_handler_(chip);
+  if (status.ok()) {
+    showcase_status_ = absl::StrFormat("Ran %s (%s)", chip.label, chip.command);
+    showcase_status_is_error_ = false;
+  } else {
+    showcase_status_ = std::string(status.message());
+    showcase_status_is_error_ = true;
+    NotifyToast(showcase_status_, /*is_error=*/true);
+  }
+}
+
+bool ReviewBoardsView::ShouldShowHoverTooltip() const {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return show_hover_details_;
+  }
+  return gui::TileSelectorWidget::ShouldShowHoverTooltip(show_hover_details_,
+                                                         ImGui::GetIO().KeyAlt);
+}
+
+std::string ReviewBoardsView::CachedBoardAge(const ReviewBoard& board) {
+  const absl::Time now = absl::Now();
+  if (now - cached_age_at_ >= absl::Seconds(30)) {
+    cached_board_ages_.clear();
+    cached_card_ages_.clear();
+    cached_age_at_ = now;
+  }
+  const std::string key = board.id + "|" + board.created_at;
+  if (auto it = cached_board_ages_.find(key); it != cached_board_ages_.end()) {
+    return it->second;
+  }
+  std::string formatted;
+  if (board.created_at_time.has_value()) {
+    formatted = FormatReviewBoardAge(*board.created_at_time, now);
+  } else {
+    formatted = FormatReviewBoardAge(board.created_at, now);
+  }
+  cached_board_ages_.emplace(key, formatted);
+  return formatted;
+}
+
+std::string ReviewBoardsView::CachedCardAge(const AgentReviewCard& card) {
+  const absl::Time now = absl::Now();
+  if (now - cached_age_at_ >= absl::Seconds(30)) {
+    cached_board_ages_.clear();
+    cached_card_ages_.clear();
+    cached_age_at_ = now;
+  }
+  const std::string key = card.id + "|" + card.created_at;
+  if (auto it = cached_card_ages_.find(key); it != cached_card_ages_.end()) {
+    return it->second;
+  }
+  std::string formatted;
+  if (card.created_at_time.has_value()) {
+    formatted = FormatReviewBoardAge(*card.created_at_time, now);
+  } else {
+    formatted = FormatReviewBoardAge(card.created_at, now);
+  }
+  cached_card_ages_.emplace(key, formatted);
+  return formatted;
 }
 
 void ReviewBoardsView::Rescan(bool reset_watcher) {
@@ -631,9 +916,10 @@ void ReviewBoardsView::Rescan(bool reset_watcher) {
 
 void ReviewBoardsView::PollIncrementalRescan() {
   const absl::Time now = absl::Now();
-  if (now - last_rescan_at_ < absl::Seconds(3))
+  if (now - last_rescan_at_ < absl::Seconds(2))
     return;
   last_rescan_at_ = now;
+  RescanShowcase(/*reset_watcher=*/false);
   if (dir_.empty())
     return;
   if (RescanReviewBoardsIncremental(dir_, scan_, watcher_state_)) {
@@ -678,6 +964,28 @@ void ReviewBoardsView::SyncCleanDraftsAfterScan() {
 
 void ReviewBoardsView::RefreshVisible(const std::string& keep_id) {
   visible_.clear();
+  cached_filter_counts_.fill(0);
+  std::set<std::string> groups;
+  std::set<std::string> authors;
+  for (const auto& board : scan_.boards) {
+    if (!board.group.empty()) {
+      groups.insert(board.group);
+    }
+    if (!board.author.empty()) {
+      authors.insert(board.author);
+    }
+    if (MatchesReviewBoardQuery(board, search_query_, group_filter_,
+                                author_filter_)) {
+      for (int f = 0; f < 5; ++f) {
+        if (MatchesBoard(board, static_cast<ReviewBoardFilter>(f))) {
+          ++cached_filter_counts_[f];
+        }
+      }
+    }
+  }
+  cached_groups_.assign(groups.begin(), groups.end());
+  cached_authors_.assign(authors.begin(), authors.end());
+
   const std::vector<int> sorted = SortedReviewBoardIndices(scan_.boards, sort_);
   for (int idx : sorted) {
     const ReviewBoard& board = scan_.boards[idx];
@@ -1151,7 +1459,7 @@ void ReviewBoardsView::DrawImageViewerModal(const ReviewBoard& board) {
     viewer_state_ = ReviewBoardViewerState{};
     viewer_dragging_ = false;
   }
-  if (ImGui::IsItemHovered()) {
+  if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         "%s",
         tr("Fit image in viewer (double-click canvas to toggle Fit / 100%)"));
@@ -1160,7 +1468,7 @@ void ReviewBoardsView::DrawImageViewerModal(const ReviewBoard& board) {
   if (gui::ThemedButton(tr("Actual pixels"))) {
     pending_toolbar_zoom = 1.0f;
   }
-  if (ImGui::IsItemHovered()) {
+  if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
     ImGui::SetTooltip("%s", tr("1 image pixel = 1 physical pixel (100%)"));
   }
   ImGui::SameLine();
@@ -1372,8 +1680,51 @@ void ReviewBoardsView::DrawImageViewerModal(const ReviewBoard& board) {
 void ReviewBoardsView::Draw(bool* /*p_open*/) {
   if (!scanned_) {
     Rescan(/*reset_watcher=*/true);
-  } else {
+  }
+  if (!showcase_scanned_) {
+    RescanShowcase(/*reset_watcher=*/true);
+  }
+  if (scanned_ && showcase_scanned_) {
     PollIncrementalRescan();
+  }
+
+  if (gui::BeginThemedTabBar("##review_view_mode")) {
+    const std::string showcase_label = absl::StrFormat(
+        "%s %s (%zu)###review_mode_showcase", ICON_MD_AUTO_AWESOME,
+        tr("Showcase"), showcase_scan_.cards.size());
+    ImGuiTabItemFlags showcase_flags = ImGuiTabItemFlags_None;
+    if (force_select_view_tab_ && active_tab_ == ViewTab::kShowcase) {
+      showcase_flags |= ImGuiTabItemFlags_SetSelected;
+    }
+    if (ImGui::BeginTabItem(showcase_label.c_str(), nullptr, showcase_flags)) {
+      if (!force_select_view_tab_ && active_tab_ != ViewTab::kShowcase) {
+        active_tab_ = ViewTab::kShowcase;
+        showcase_tab_pinned_ = true;
+      }
+      ImGui::EndTabItem();
+    }
+
+    const std::string boards_label =
+        absl::StrFormat("%s %s (%zu)###review_mode_boards", ICON_MD_RATE_REVIEW,
+                        tr("Design Boards"), scan_.boards.size());
+    ImGuiTabItemFlags boards_flags = ImGuiTabItemFlags_None;
+    if (force_select_view_tab_ && active_tab_ == ViewTab::kBoards) {
+      boards_flags |= ImGuiTabItemFlags_SetSelected;
+    }
+    if (ImGui::BeginTabItem(boards_label.c_str(), nullptr, boards_flags)) {
+      if (!force_select_view_tab_ && active_tab_ != ViewTab::kBoards) {
+        active_tab_ = ViewTab::kBoards;
+        showcase_tab_pinned_ = true;
+      }
+      ImGui::EndTabItem();
+    }
+    force_select_view_tab_ = false;
+    gui::EndThemedTabBar();
+  }
+
+  if (active_tab_ == ViewTab::kShowcase) {
+    DrawShowcase();
+    return;
   }
 
   DrawToolbar();
@@ -1442,31 +1793,235 @@ void ReviewBoardsView::Draw(bool* /*p_open*/) {
   ImGui::EndGroup();
 }
 
-void ReviewBoardsView::DrawToolbar() {
-  int counts[5] = {};
-  std::set<std::string> groups;
-  std::set<std::string> authors;
-  for (const auto& board : scan_.boards) {
-    if (!board.group.empty())
-      groups.insert(board.group);
-    if (!board.author.empty())
-      authors.insert(board.author);
-    if (!MatchesReviewBoardQuery(board, search_query_, group_filter_,
-                                 author_filter_)) {
-      continue;
+void ReviewBoardsView::DrawShowcase() {
+  const float icon_btn_size = ImGui::GetFrameHeight();
+  if (gui::CenteredIconButton(ICON_MD_REFRESH "##showcase_refresh",
+                              icon_btn_size)) {
+    RescanShowcase(/*reset_watcher=*/false);
+    last_rescan_at_ = absl::Now();
+  }
+  if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Rescan agent showcase review cards"));
+  }
+  ImGui::SameLine();
+  {
+    std::optional<gui::StyleColorGuard> active_tint;
+    if (show_hover_details_) {
+      active_tint.emplace(ImGuiCol_Text, gui::GetAccentColor());
     }
-    for (int f = 0; f < 5; ++f) {
-      if (MatchesBoard(board, static_cast<ReviewBoardFilter>(f)))
-        ++counts[f];
+    if (gui::CenteredIconButton(ICON_MD_HELP_OUTLINE "##showcase_tips",
+                                icon_btn_size)) {
+      show_hover_details_ = !show_hover_details_;
     }
   }
+  if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s",
+                      tr("Toggle hover tooltips (hold Alt to peek anytime)"));
+  }
 
+  ImGui::SameLine();
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled(
+      "%zu %s", showcase_scan_.cards.size(),
+      showcase_scan_.cards.size() == 1 ? tr("card") : tr("cards"));
+  if (!showcase_scan_.errors.empty()) {
+    ImGui::SameLine();
+    gui::StyleColorGuard warn(ImGuiCol_Text, gui::GetWarningColor());
+    ImGui::Text("%s %zu %s", ICON_MD_WARNING, showcase_scan_.errors.size(),
+                tr("skipped"));
+    if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
+      ImGui::BeginTooltip();
+      for (size_t i = 0; i < showcase_scan_.errors.size() && i < 8; ++i) {
+        ImGui::TextUnformatted(showcase_scan_.errors[i].message.c_str());
+      }
+      ImGui::EndTooltip();
+    }
+  }
+  if (!showcase_status_.empty()) {
+    ImGui::SameLine();
+    gui::StyleColorGuard status_col(
+        ImGuiCol_Text, showcase_status_is_error_ ? gui::GetErrorColor()
+                                                 : gui::GetSuccessColor());
+    ImGui::TextUnformatted(showcase_status_.c_str());
+  }
+  ImGui::Separator();
+
+  if (!reviews_dir_error_.empty()) {
+    gui::EmptyStateOptions empty;
+    empty.icon = ICON_MD_FOLDER_OPEN;
+    empty.title = tr("Showcase directory unavailable");
+    empty.detail = reviews_dir_error_.c_str();
+    empty.action_label = tr("Retry");
+    empty.on_action = [this]() {
+      RescanShowcase(/*reset_watcher=*/true);
+    };
+    gui::DrawEmptyState(empty);
+    return;
+  }
+
+  if (showcase_scan_.cards.empty()) {
+    const std::string detail = absl::StrFormat(
+        "%s: %s",
+        tr("Agents push interactive review cards via --editor_control "
+           "review.publish or"),
+        reviews_dir_.string());
+    gui::EmptyStateOptions empty;
+    empty.icon = ICON_MD_AUTO_AWESOME;
+    empty.title = tr("No agent review cards yet");
+    empty.detail = detail.c_str();
+    empty.action_label = tr("Refresh");
+    empty.on_action = [this]() {
+      RescanShowcase(/*reset_watcher=*/true);
+    };
+    gui::DrawEmptyState(empty);
+    return;
+  }
+
+  std::string pending_dismiss;
+  if (ImGui::BeginChild("##showcase_cards", ImVec2(0, 0),
+                        ImGuiChildFlags_None)) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    for (const auto& card : showcase_scan_.cards) {
+      ImGui::PushID(card.id.c_str());
+      const bool selected =
+          !selected_showcase_id_.empty() && card.id == selected_showcase_id_;
+      {
+        gui::StyleColorGuard badge_col(
+            ImGuiCol_Text,
+            selected ? gui::GetAccentColor() : gui::GetInfoColor());
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("[%s]", card.agent.c_str());
+      }
+      ImGui::SameLine();
+      ImGui::TextUnformatted(card.title.c_str());
+
+      const std::string age = CachedCardAge(card);
+      const float right_edge_local =
+          ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+      const float right_pad =
+          icon_btn_size + (age.empty() ? 0.0f
+                                       : ImGui::CalcTextSize(age.c_str()).x +
+                                             style.ItemSpacing.x);
+      const float target_x = right_edge_local - right_pad;
+      if (target_x > ImGui::GetCursorPosX()) {
+        ImGui::SameLine(target_x);
+      } else {
+        ImGui::SameLine();
+      }
+      if (!age.empty()) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", age.c_str());
+        ImGui::SameLine();
+      }
+      if (gui::CenteredIconButton(ICON_MD_CLOSE "##dismiss", icon_btn_size)) {
+        pending_dismiss = card.id;
+      }
+      if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tr("Dismiss review card"));
+      }
+
+      if (!card.summary.empty()) {
+        ImGui::TextWrapped("%s", card.summary.c_str());
+      }
+
+      const auto actions = BuildEffectiveReviewActions(card);
+      if (!actions.empty()) {
+        const float max_screen_x =
+            ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        for (size_t i = 0; i < actions.size(); ++i) {
+          const auto& chip = actions[i];
+          ImGui::PushID(static_cast<int>(i));
+          const float est_w = ImGui::CalcTextSize(chip.label.c_str()).x +
+                              style.FramePadding.x * 2.0f + style.ItemSpacing.x;
+          if (i > 0 && ImGui::GetItemRectMax().x + est_w <= max_screen_x) {
+            ImGui::SameLine();
+          }
+          if (gui::ThemedButton(chip.label.c_str())) {
+            selected_showcase_id_ = card.id;
+            TriggerActionChip(chip);
+          }
+          if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", chip.command.c_str());
+          }
+          ImGui::PopID();
+        }
+      }
+
+      if (!card.screenshot_paths.empty()) {
+        const bool expanded = IsShowcaseExpanded(card.id);
+        const std::string toggle_label = absl::StrFormat(
+            "%s %s (%zu)##toggle_shots",
+            expanded ? ICON_MD_EXPAND_LESS : ICON_MD_EXPAND_MORE,
+            tr("Screenshots"), card.screenshot_paths.size());
+        if (gui::ThemedButton(toggle_label.c_str())) {
+          SetShowcaseExpanded(card.id, !expanded);
+        }
+        if (expanded) {
+          EnsureShowcaseTexturesLoaded(card);
+          auto tex_it = showcase_textures_.find(card.id);
+          if (tex_it != showcase_textures_.end()) {
+            const float avail_w = ImGui::GetContentRegionAvail().x;
+            float row_used = 0.0f;
+            for (size_t si = 0; si < tex_it->second.textures.size(); ++si) {
+              const auto& tex = tex_it->second.textures[si];
+              const std::string& err = si < tex_it->second.errors.size()
+                                           ? tex_it->second.errors[si]
+                                           : std::string();
+              constexpr float kMaxThumbW = 180.0f;
+              constexpr float kMaxThumbH = 120.0f;
+              ImVec2 thumb_size(kMaxThumbW, kMaxThumbH);
+              if (tex.width > 0 && tex.height > 0) {
+                const float scale =
+                    std::min(kMaxThumbW / tex.width, kMaxThumbH / tex.height);
+                thumb_size = ImVec2(std::max(16.0f, tex.width * scale),
+                                    std::max(16.0f, tex.height * scale));
+              }
+              if (si > 0 && row_used + thumb_size.x <= avail_w) {
+                ImGui::SameLine();
+              } else if (si > 0) {
+                row_used = 0.0f;
+              }
+              row_used += thumb_size.x + style.ItemSpacing.x;
+              if (tex.bitmap && tex.bitmap->texture() != nullptr) {
+                ImGui::Image((ImTextureID)(intptr_t)tex.bitmap->texture(),
+                             thumb_size);
+                if (ShouldShowHoverTooltip() && ImGui::IsItemHovered() &&
+                    si < card.screenshot_paths.size()) {
+                  ImGui::SetTooltip("%s (%dx%d)",
+                                    card.screenshot_paths[si].c_str(),
+                                    tex.width, tex.height);
+                }
+              } else if (!err.empty()) {
+                gui::StyleColorGuard err_col(ImGuiCol_Text,
+                                             gui::GetErrorColor());
+                ImGui::TextWrapped("%s", err.c_str());
+              } else {
+                ImGui::TextDisabled("%s", tr("Decoding..."));
+              }
+            }
+          }
+        }
+      }
+
+      ImGui::Spacing();
+      ImGui::Separator();
+      ImGui::PopID();
+    }
+  }
+  ImGui::EndChild();
+
+  if (!pending_dismiss.empty()) {
+    DismissShowcaseCard(pending_dismiss);
+  }
+}
+
+void ReviewBoardsView::DrawToolbar() {
   if (gui::BeginThemedTabBar("##board_filter_tabs")) {
     for (int f = 0; f < 5; ++f) {
       const auto candidate = static_cast<ReviewBoardFilter>(f);
-      const std::string tab_label =
-          absl::StrFormat("%s %s (%d)###%s", kFilterIcons[f],
-                          tr(kFilterLabels[f]), counts[f], kFilterTabIds[f]);
+      const std::string tab_label = absl::StrFormat(
+          "%s %s (%d)###%s", kFilterIcons[f], tr(kFilterLabels[f]),
+          cached_filter_counts_[f], kFilterTabIds[f]);
       ImGuiTabItemFlags flags = ImGuiTabItemFlags_None;
       if (force_select_filter_tab_ && filter_ == candidate) {
         flags |= ImGuiTabItemFlags_SetSelected;
@@ -1486,6 +2041,7 @@ void ReviewBoardsView::DrawToolbar() {
     gui::EndThemedTabBar();
   }
 
+  const float icon_btn_size = ImGui::GetFrameHeight();
   ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
   if (ImGui::InputTextWithHint("##board_search",
                                tr("Search title, ask, id, subject, group..."),
@@ -1494,9 +2050,13 @@ void ReviewBoardsView::DrawToolbar() {
   }
   if (search_query_[0] != '\0') {
     ImGui::SameLine();
-    if (gui::ThemedIconButton(ICON_MD_CLEAR, tr("Clear search"))) {
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##clear_search",
+                                icon_btn_size)) {
       search_query_[0] = '\0';
       RefreshVisible({});
+    }
+    if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", tr("Clear search"));
     }
   }
 
@@ -1514,7 +2074,7 @@ void ReviewBoardsView::DrawToolbar() {
     }
     ImGui::EndCombo();
   }
-  if (ImGui::IsItemHovered()) {
+  if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
     ImGui::SetTooltip("%s", tr("Sort order for the review board list."));
   }
 
@@ -1527,7 +2087,7 @@ void ReviewBoardsView::DrawToolbar() {
       group_filter_.clear();
       RefreshVisible({});
     }
-    for (const auto& g : groups) {
+    for (const auto& g : cached_groups_) {
       if (ImGui::Selectable(g.c_str(), group_filter_ == g)) {
         group_filter_ = g;
         RefreshVisible({});
@@ -1545,7 +2105,7 @@ void ReviewBoardsView::DrawToolbar() {
       author_filter_.clear();
       RefreshVisible({});
     }
-    for (const auto& a : authors) {
+    for (const auto& a : cached_authors_) {
       if (ImGui::Selectable(a.c_str(), author_filter_ == a)) {
         author_filter_ = a;
         RefreshVisible({});
@@ -1555,14 +2115,35 @@ void ReviewBoardsView::DrawToolbar() {
   }
 
   ImGui::SameLine();
-  if (gui::ThemedIconButton(ICON_MD_SKIP_NEXT,
-                            tr("Jump to next board waiting on you"))) {
+  if (gui::CenteredIconButton(ICON_MD_SKIP_NEXT "##next_waiting",
+                              icon_btn_size)) {
     SelectNextWaiting();
   }
+  if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Jump to next board waiting on you"));
+  }
   ImGui::SameLine();
-  if (gui::ThemedIconButton(ICON_MD_REFRESH,
-                            tr("Read the boards folder again"))) {
+  if (gui::CenteredIconButton(ICON_MD_REFRESH "##refresh_boards",
+                              icon_btn_size)) {
     ForceRefresh();
+  }
+  if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Read the boards folder again"));
+  }
+  ImGui::SameLine();
+  {
+    std::optional<gui::StyleColorGuard> active_tint;
+    if (show_hover_details_) {
+      active_tint.emplace(ImGuiCol_Text, gui::GetAccentColor());
+    }
+    if (gui::CenteredIconButton(ICON_MD_HELP_OUTLINE "##boards_tips",
+                                icon_btn_size)) {
+      show_hover_details_ = !show_hover_details_;
+    }
+  }
+  if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s",
+                      tr("Toggle hover tooltips (hold Alt to peek anytime)"));
   }
 
   if (!scan_.errors.empty()) {
@@ -1570,7 +2151,7 @@ void ReviewBoardsView::DrawToolbar() {
     gui::StyleColorGuard warn(ImGuiCol_Text, gui::GetWarningColor());
     ImGui::Text("%s %d %s", ICON_MD_WARNING,
                 static_cast<int>(scan_.errors.size()), tr("skipped"));
-    if (ImGui::IsItemHovered()) {
+    if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
       ImGui::BeginTooltip();
       for (size_t i = 0; i < scan_.errors.size() && i < 12; ++i)
         ImGui::TextUnformatted(scan_.errors[i].c_str());
@@ -1619,7 +2200,7 @@ void ReviewBoardsView::DrawList() {
       const int total_q = static_cast<int>(board.questions.size());
       const int answered_q =
           total_q > 0 ? CountAnsweredQuestions(board, *active_answers) : 0;
-      const std::string age = FormatReviewBoardAge(board.created_at, now);
+      const std::string age = CachedBoardAge(board);
 
       std::string right_meta;
       if (total_q > 0)
@@ -1638,7 +2219,7 @@ void ReviewBoardsView::DrawList() {
                             ImVec2(avail_w, row_h - style.ItemSpacing.y))) {
         Select(board.id);
       }
-      if (ImGui::IsItemHovered()) {
+      if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         ImGui::Text("%s %s  [%s]", look.icon, tr(look.label),
                     board.priority.c_str());
@@ -1760,7 +2341,7 @@ void ReviewBoardsView::DrawDetail(ReviewBoard& board) {
       NotifyToast(tr("Copied board folder path to clipboard"),
                   /*is_error=*/false);
     }
-    if (ImGui::IsItemHovered()) {
+    if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", board.folder.c_str());
     }
     ImGui::SameLine();
@@ -1911,7 +2492,7 @@ void ReviewBoardsView::DrawOptionThumbnail(const ReviewBoard& board,
   if (clicked) {
     OpenImageViewer(media_index);
   }
-  if (ImGui::IsItemHovered()) {
+  if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
     ImGui::SetTooltip("%s (%s)", tr("Click to open full image"),
                       board.media[idx].path.c_str());
   }
@@ -2114,7 +2695,7 @@ void ReviewBoardsView::DrawMedia(const ReviewBoard& board) {
     ImGui::PushID(static_cast<int>(i));
     if (media.kind != "image") {
       ImGui::TextDisabled("%s %s", ICON_MD_VIDEOCAM, media.path.c_str());
-      if (ImGui::IsItemHovered())
+      if (ShouldShowHoverTooltip() && ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", tr("Videos are listed, not played, in yaze."));
     } else if (!image_errors_[i].empty()) {
       gui::StyleColorGuard error(ImGuiCol_Text, gui::GetErrorColor());
@@ -2151,7 +2732,10 @@ void ReviewBoardsView::DrawMedia(const ReviewBoard& board) {
           ImGui::Image((ImTextureID)(intptr_t)tex, size);
         }
         if (ImGui::IsItemHovered()) {
-          ImGui::SetTooltip("%s", tr("Click to inspect in full image viewer"));
+          if (ShouldShowHoverTooltip()) {
+            ImGui::SetTooltip("%s",
+                              tr("Click to inspect in full image viewer"));
+          }
           if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             OpenImageViewer(static_cast<int>(i));
           }
@@ -2257,7 +2841,7 @@ void ReviewBoardsView::DrawReply(ReviewBoard& board) {
   ImGui::SameLine();
   ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
   ImGui::Combo("##board_kind", &draft.category, kCategories, 2);
-  if (ImGui::IsItemHovered()) {
+  if (ShouldShowHoverTooltip() && ImGui::IsItemHovered()) {
     ImGui::SetTooltip("%s", tr("Kind of feedback: general or layout."));
   }
 

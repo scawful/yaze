@@ -41,16 +41,24 @@ class DungeonObjectEmulatorPreview {
   bool is_visible() const { return show_window_; }
 
   // GameData accessor for post-initialization setting
-  void SetGameData(zelda3::GameData* game_data) { game_data_ = game_data; }
+  void SetGameData(zelda3::GameData* game_data) {
+    if (game_data_ != game_data) {
+      game_data_ = game_data;
+      static_render_dirty_ = true;
+    }
+  }
+
+  // Trigger renders programmatically and inspect execution status
+  void TriggerEmulatedRender();
+  void TriggerStaticRender();
+  int last_cycle_count() const { return last_cycle_count_; }
+  const std::string& last_error() const { return last_error_; }
+  bool static_render_dirty() const { return static_render_dirty_; }
 
  private:
   void RenderControls();
   void RenderObjectBrowser();
   void RenderStatusPanel();
-  void TriggerEmulatedRender();
-
-  // ObjectDrawer-based rendering (static, works reliably)
-  void TriggerStaticRender();
 
   // Get object name from ID
   const char* GetObjectName(int id) const;
@@ -61,7 +69,8 @@ class DungeonObjectEmulatorPreview {
   gfx::IRenderer* renderer_ = nullptr;
   Rom* rom_ = nullptr;
   zelda3::GameData* game_data_ = nullptr;
-  emu::render::EmulatorRenderService* render_service_ = nullptr;  // Shared service (optional)
+  emu::render::EmulatorRenderService* render_service_ =
+      nullptr;                                // Shared service (optional)
   std::unique_ptr<emu::Snes> snes_instance_;  // Legacy local instance
   void* object_texture_ = nullptr;
 
@@ -72,6 +81,13 @@ class DungeonObjectEmulatorPreview {
   int object_size_ = 0;  // Size parameter for rendering
   bool show_window_ = true;
   bool show_browser_ = false;  // Toggle for object browser
+  bool show_hover_details_ = false;
+
+  int last_rendered_object_id_ = -1;
+  int last_rendered_room_id_ = -1;
+  int last_rendered_x_ = -1;
+  int last_rendered_y_ = -1;
+  int last_rendered_size_ = -1;
 
   // Debug info
   int last_cycle_count_ = 0;
@@ -98,14 +114,14 @@ class DungeonObjectEmulatorPreview {
     const char* name;
   };
   static constexpr ObjectPreset kQuickPresets[] = {
-    {0x00, "Ceiling"},
-    {0x01, "Wall (top, north)"},
-    {0x60, "Wall (top, west)"},
-    {0x96, "Ceiling (large)"},
-    {0xF8, "Chest"},
-    {0xF0, "Door"},
-    {0xEE, "Pot"},
-    {0x80, "Floor 1"},
+      {0x00, "Ceiling"},
+      {0x01, "Wall (top, north)"},
+      {0x60, "Wall (top, west)"},
+      {0x96, "Ceiling (large)"},
+      {0xF8, "Chest"},
+      {0xF0, "Door"},
+      {0xEE, "Pot"},
+      {0x80, "Floor 1"},
   };
 };
 

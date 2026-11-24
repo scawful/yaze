@@ -41,6 +41,7 @@ endif()
 if (YAZE_PLATFORM_MACOS)
   list(APPEND YAZE_APP_EXECUTABLE_SRC
     app/platform/app_delegate.mm
+    app/platform/mac_document_delegate.mm
     app/platform/native_menu_bridge.cc
   )
   add_executable(yaze MACOSX_BUNDLE ${YAZE_APP_EXECUTABLE_SRC} ${YAZE_RESOURCE_FILES})
@@ -64,6 +65,13 @@ if (YAZE_PLATFORM_MACOS)
     MACOSX_BUNDLE_BUNDLE_VERSION "${YAZE_BUNDLE_BUILD_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
   )
+  option(YAZE_MACOS_PROPOSAL_DOCUMENTS
+    "Register the qualified macOS editor as the Finder proposal document handler" OFF)
+  if(YAZE_MACOS_PROPOSAL_DOCUMENTS)
+    set_target_properties(yaze PROPERTIES
+      MACOSX_BUNDLE_GUI_IDENTIFIER "com.scawful.yaze.qualified"
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/cmake/yaze.plist.in")
+  endif()
 elseif(EMSCRIPTEN)
   add_executable(yaze ${YAZE_APP_EXECUTABLE_SRC})
   # Set suffix to .html so Emscripten generates HTML output with shell template

@@ -161,6 +161,18 @@ std::vector<int> BuildTile16DisplayOrder(const std::vector<int>& counts,
   if (sort_mode == Tile16SortMode::kUsage) {
     std::stable_sort(order.begin(), order.end(),
                      [&counts](int a, int b) { return counts[a] > counts[b]; });
+  } else if (sort_mode == Tile16SortMode::kUsageAsc) {
+    std::stable_sort(order.begin(), order.end(),
+                     [&counts](int a, int b) { return counts[a] < counts[b]; });
+  } else if (sort_mode == Tile16SortMode::kUnusedFirst) {
+    std::stable_sort(order.begin(), order.end(), [&counts](int a, int b) {
+      const bool a_unused = counts[a] == 0;
+      const bool b_unused = counts[b] == 0;
+      if (a_unused != b_unused) {
+        return a_unused;
+      }
+      return counts[a] < counts[b];
+    });
   }
   return order;
 }

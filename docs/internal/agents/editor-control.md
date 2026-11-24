@@ -303,3 +303,44 @@ Native qualification should open a disposable project, select room `0x65`, load
 its proposal, hide a panel, and verify the returned identity plus project/ROM
 bytes. Dirty-project rejection and invalid-project rollback have focused unit
 coverage; native completion is a separate gate.
+
+
+### Queue work for later review
+
+Use the project inbox when the editor may be closed or the reviewer is busy.
+Queueing records a reference to a durable local packet, including its revision.
+Keep its files in place so drawings, attachments and review notes can reopen.
+
+```sh
+z3ed proposal-offer --project "$PROJECT" --queue --packet "$PACKET" --author Gemini --branch "$BRANCH"
+z3ed proposal-list --project "$PROJECT" --queue --waiting-only --format=json
+```
+
+The packet can be a prepared Workbench directory, dungeon overlay, overworld
+proposal (v1 or v2), or actor proposal. Re-offering an identical packet keeps
+its review state. Use a stable `--id` for packets without an ID.
+
+To review a separately edited ROM, supply its original baseline and the private
+copy. Use the exact ROM the agent started from as the baseline.
+
+```sh
+z3ed proposal-offer --project "$PROJECT" --queue --base-rom "$BASE_ROM" --private-rom "$PRIVATE_ROM" --title "Goron Mines draft"
+```
+
+### Attach a visual preview
+
+Workbench packets can reference PNG artwork. Overworld v2 packets can
+include captioned PNG attachments. To supply a preview for any queued
+proposal, pass its JSON offer receipt to the offline publisher. The first
+image is the default preview. Label proposed artwork and room references
+according to what each image actually shows.
+
+```sh
+z3ed proposal-offer --project "$PROJECT" --queue --packet "$PACKET" --format=json |
+  python3 scripts/agents/attach_proposal_previews.py \
+    --image "Proposed design" "$PROPOSED_PNG" --image "Room reference" "$REFERENCE_PNG"
+```
+
+The publisher attaches the complete set to that revision under the project's
+proposal directory. Retrying the same offer and image set is safe. A new
+revision can carry a new image set and the project keeps its review history.

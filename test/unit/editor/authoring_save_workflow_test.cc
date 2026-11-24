@@ -47,6 +47,7 @@
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/overworld/ui/navigation/overworld_sidebar.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
+#include "app/editor/overworld/ui/tiles/overworld_sheet_preview.h"
 #include "app/editor/shell/feedback/popup_manager.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/gfx/backend/null_renderer.h"
@@ -298,6 +299,13 @@ class AuthoringSaveWorkflowTestPeer {
 
   static absl::Status DrawAreaGraphics(OverworldEditor& editor) {
     return editor.canvas_renderer_->DrawAreaGraphics();
+  }
+
+  static const gfx::Bitmap* CurrentAreaGraphicsBitmap(
+      const OverworldEditor& editor, int map_id) {
+    const auto it = editor.current_graphics_set_.find(map_id);
+    return it != editor.current_graphics_set_.end() ? it->second.get()
+                                                    : nullptr;
   }
 
   static absl::Status DrawOverworld(OverworldEditor& editor) {
@@ -7555,8 +7563,10 @@ TEST_F(AuthoringSaveWorkflowTest,
   };
 
   // Frame 1: Banner + Tab 1 ("Sheets").
+  EXPECT_FALSE(overworld->show_tile_hover_tooltips());
   const std::string sheets_text = render_area_gfx(-1);
   EXPECT_NE(sheets_text.find("Area $00"), std::string::npos);
+  EXPECT_NE(sheets_text.find("Hover Details"), std::string::npos);
   EXPECT_NE(sheets_text.find("S0 Main"), std::string::npos);
 
   ImGuiTabBar* tab_bar = nullptr;
@@ -7581,6 +7591,13 @@ TEST_F(AuthoringSaveWorkflowTest,
   const std::string tile8_text = render_area_gfx(-1);
   EXPECT_NE(tile8_text.find("Tile8 $"), std::string::npos);
   EXPECT_NE(tile8_text.find("S0:$"), std::string::npos);
+  const gfx::Bitmap* area_gfx =
+      AuthoringSaveWorkflowTestPeer::CurrentAreaGraphicsBitmap(*overworld, 0);
+  ASSERT_NE(area_gfx, nullptr);
+  const auto* ow_map = overworld->overworld().overworld_map(0);
+  ASSERT_NE(ow_map, nullptr);
+  EXPECT_EQ(area_gfx->vector(),
+            BuildRemappedTile8AreaGraphics(ow_map->current_graphics()));
 
   // Frame 3: Switch to Tab 3 ("Palettes") and verify row-labeled swatch grid.
   render_area_gfx(2);

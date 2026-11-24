@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <optional>
 
 #include "absl/strings/str_format.h"
 #include "app/gui/core/icons.h"
@@ -11,6 +12,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "zelda3/music/song_data.h"
 
@@ -588,7 +590,8 @@ void PianoRollView::DrawRollCanvas(MusicSong* song, const RollPalette& palette,
 void PianoRollView::DrawToolbar(const MusicSong* song, const MusicBank* bank) {
   // --- Transport Group ---
   if (song) {
-    if (ImGui::Button(ICON_MD_PLAY_ARROW)) {
+    if (gui::CenteredIconButton(ICON_MD_PLAY_ARROW "##PlaySegment",
+                                ImGui::GetFrameHeight())) {
       if (on_segment_preview_) {
         on_segment_preview_(*song, active_segment_index_);
       }
@@ -626,13 +629,19 @@ void PianoRollView::DrawToolbar(const MusicSong* song, const MusicBank* bank) {
   }
 
   // --- Instrument Group ---
-  if (bank) {
+  if (song && bank && bank->GetInstrumentCount() > 0 &&
+      !song->segments.empty() && active_segment_index_ >= 0 &&
+      active_segment_index_ < static_cast<int>(song->segments.size()) &&
+      active_channel_index_ >= 0 &&
+      active_channel_index_ <
+          static_cast<int>(
+              song->segments[active_segment_index_].tracks.size())) {
     // Sync preview instrument to active channel's last SetInstrument command.
     const auto& segment = song->segments[active_segment_index_];
     int channel_inst = GetChannelInstrument(
         segment.tracks[active_channel_index_], preview_instrument_index_);
     channel_inst = std::clamp(channel_inst, 0,
-                              static_cast<int>(bank->GetInstrumentCount() - 1));
+                              static_cast<int>(bank->GetInstrumentCount()) - 1);
     if (channel_inst != preview_instrument_index_) {
       preview_instrument_index_ = channel_inst;
     }
@@ -723,6 +732,21 @@ void PianoRollView::DrawToolbar(const MusicSong* song, const MusicBank* bank) {
     snap_ticks_ = (snap_idx == 0)   ? kDurationQuarter
                   : (snap_idx == 1) ? kDurationEighth
                                     : kDurationSixteenth;
+  }
+
+  ImGui::SameLine();
+  {
+    std::optional<gui::StyleColorGuard> hint_guard;
+    if (show_hover_details_) {
+      hint_guard.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (gui::CenteredIconButton(ICON_MD_INFO_OUTLINE "##PianoRollHoverHints",
+                                ImGui::GetFrameHeight())) {
+      show_hover_details_ = !show_hover_details_;
+    }
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(tr("Toggle note hover details (hold Alt to peek)"));
   }
 }
 
@@ -1244,10 +1268,12 @@ void PianoRollView::DrawNotes(ImDrawList* draw_list, const MusicSong* song,
           hovered_event_index_ = static_cast<int>(idx);
           hovered_channel_index_ = active_channel_index_;
           hovered_segment_index_ = active_segment_index_;
-          ImGui::SetTooltip(tr("Ch %d | %s\nTick: %d | Dur: %d"),
-                            active_channel_index_ + 1,
-                            event.note.GetNoteName().c_str(), event.tick,
-                            event.note.duration);
+          if (show_hover_details_ || ImGui::GetIO().KeyAlt) {
+            ImGui::SetTooltip(tr("Ch %d | %s\nTick: %d | Dur: %d"),
+                              active_channel_index_ + 1,
+                              event.note.GetNoteName().c_str(), event.tick,
+                              event.note.duration);
+          }
         }
       }
     }

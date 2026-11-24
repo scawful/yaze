@@ -174,6 +174,8 @@ const std::vector<ActionSpec>& ActionSpecs() {
      Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kSwitchEditor, "Switch Editor\xE2\x80\xA6", "Editor Selection",
      kNoChord, Dispatch::kShortcut, Dispatch::kHost, false},
+    {MenuAction::kOpenProposalInbox, "Proposals", nullptr,
+     kNoChord, Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kOpenProposalWorkbench, "Proposal Workbench", nullptr,
      kNoChord, Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kToggleFullScreen, "Enter Full Screen", nullptr, CmdCtrl('f'),
@@ -338,6 +340,7 @@ bool IsActionEnabled(NativeMenuHost& host, MenuAction action) {
     case MenuAction::kOpenMenuTilemap:
     case MenuAction::kSwitchEditor:
       return host.HasLoadedRom();
+    case MenuAction::kOpenProposalInbox:
     case MenuAction::kProjectManagement:
     case MenuAction::kBuildProject:
     case MenuAction::kRunProject:

@@ -67,6 +67,8 @@ class SpriteDirectoryView {
     scroll_to_selection_ = true;
   }
   int selected() const { return selected_; }
+  bool show_hover_details() const { return show_hover_details_; }
+  void set_show_hover_details(bool show) { show_hover_details_ = show; }
   void ScanPlacements(const SpriteDirectoryContext& context);
   bool placements_scanned() const { return placements_scanned_; }
   const std::map<int, std::vector<SpritePlacement>>& placements() const {
@@ -107,6 +109,7 @@ class SpriteDirectoryView {
   void DraftDialogue(int sprite_id, size_t idea_index,
                      const SpriteDirectoryContext& context);
   bool Matches(const zelda3::SpriteDirectoryEntry& entry) const;
+  bool ShouldShowHoverDetails() const;
 
   std::vector<zelda3::SpriteDirectoryEntry> entries_;
   std::string directory_problem_;
@@ -129,6 +132,7 @@ class SpriteDirectoryView {
   std::string filter_;
   int status_filter_ = 0;  // 0 all, then SpriteIdStatus + 1.
   bool only_with_notes_ = false;
+  bool show_hover_details_ = false;
   std::string last_author_;
 };
 

@@ -1,4 +1,4 @@
 #ifndef YAZE_APP_EDITOR_SPRITE_PANELS_SPRITE_EDITOR_PANELS_H_
-#include "app/editor/sprite/ui/sprite_editor_views.h"
 #define YAZE_APP_EDITOR_SPRITE_PANELS_SPRITE_EDITOR_PANELS_H_
+#include "app/editor/sprite/ui/sprite_editor_views.h"
 #endif  // YAZE_APP_EDITOR_SPRITE_PANELS_SPRITE_EDITOR_PANELS_H_

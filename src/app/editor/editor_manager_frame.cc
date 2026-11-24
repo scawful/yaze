@@ -90,10 +90,9 @@ void EditorManager::UpdateEditorState() {
   status_ = absl::OkStatus();
   PollProjectWorkflowTasks();
   PollExternalRomChange();
+  PollProposalInbox();
   PollLocalUpdateChannel();
-  if (ui_coordinator_) {
-    ui_coordinator_->RefreshWorkflowActions();
-  }
+  RefreshWorkflowActionsIfChanged();
   // Check for layout rebuild requests and execute if needed (delegated to LayoutCoordinator)
   bool is_emulator_visible =
       ui_coordinator_ && ui_coordinator_->IsEmulatorVisible();
@@ -402,7 +401,9 @@ void EditorManager::DrawInterface() {
 
   // Draw sidebar
   if (ui_coordinator_ && ui_coordinator_->IsPanelSidebarVisible()) {
-    auto all_categories = EditorRegistry::GetAllEditorCategories();
+    static const std::vector<std::string> kAllCategories =
+        EditorRegistry::GetAllEditorCategories();
+    const auto& all_categories = kAllCategories;
     std::unordered_set<std::string> active_editor_categories;
 
     if (auto* current_editor_set = GetCurrentEditorSet()) {
@@ -576,6 +577,7 @@ void EditorManager::DrawMainMenuBar() {
 }
 
 void EditorManager::DrawSecondaryWindows() {
+  DrawPrivateRomDiffForReview();
 
   // ImGui debug windows
   if (ui_coordinator_) {
@@ -621,7 +623,11 @@ void EditorManager::DrawSecondaryWindows() {
 
   // Project and performance tools
   project_file_editor_.Draw();
-  CaptureActiveProjectEditingState();
+  const bool project_editor_active = project_file_editor_.is_active();
+  if (project_editor_active || was_project_editor_active_) {
+    CaptureActiveProjectEditingState();
+    was_project_editor_active_ = project_editor_active;
+  }
 
   if (ui_coordinator_ && ui_coordinator_->IsPerformanceDashboardVisible()) {
     gfx::PerformanceDashboard::Get().SetVisible(true);

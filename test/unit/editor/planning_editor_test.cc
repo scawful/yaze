@@ -12,11 +12,16 @@
 #include <vector>
 
 #include "app/editor/editor_manager.h"
+#include "app/editor/events/core_events.h"
+#include "app/editor/graphics/catalog_tile_browser.h"
+#include "app/editor/oracle/oracle_workflow_navigation.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/session_types.h"
 #include "app/editor/system/session/project_workflow_status.h"
 #include "app/gfx/backend/null_renderer.h"
 #include "app/testing/failed_run_quit.h"
+#include "core/custom_gfx_manifest.h"
+#include "core/hack_manifest.h"
 #include "core/project.h"
 #include "core/project_plan_agent.h"
 #include "core/source_artifact_publisher.h"
@@ -614,6 +619,176 @@ TEST_F(FailedRunQuitTest, NeedsTheVerifiedFixtureOwner) {
   EXPECT_EQ(test::RequestFailedRunQuit(*manager_, Owner()),
             test::FailedRunQuit::kRequested);
   EXPECT_TRUE(manager_->quit());
+}
+
+TEST_F(PlanningEditorTest, DefaultsHoverDetailsOff) {
+  EXPECT_FALSE(editor_->show_hover_details());
+}
+
+TEST(PlanningWorkflowNavigationTest, ResolvesAllSupportedTargetPrefixes) {
+  const auto room = ResolveWorkflowTarget("room:0x25");
+  EXPECT_EQ(room.kind, WorkflowTargetKind::kDungeonRoom);
+  EXPECT_EQ(room.numeric_id, 0x25);
+
+  const auto map = ResolveWorkflowTarget("map:$1E");
+  EXPECT_EQ(map.kind, WorkflowTargetKind::kOverworldMap);
+  EXPECT_EQ(map.numeric_id, 0x1E);
+
+  const auto msg = ResolveWorkflowTarget("msg:0x10B");
+  EXPECT_EQ(msg.kind, WorkflowTargetKind::kMessage);
+  EXPECT_EQ(msg.numeric_id, 0x10B);
+
+  const auto sprite = ResolveWorkflowTarget("sprite:0x42");
+  EXPECT_EQ(sprite.kind, WorkflowTargetKind::kSprite);
+  EXPECT_EQ(sprite.numeric_id, 0x42);
+
+  const auto story = ResolveWorkflowTarget("story:kydrog_1");
+  EXPECT_EQ(story.kind, WorkflowTargetKind::kStoryEvent);
+  EXPECT_EQ(story.normalized_id, "kydrog_1");
+
+  const auto asm_ref = ResolveWorkflowTarget("asm:Core/menu.asm:120");
+  EXPECT_EQ(asm_ref.kind, WorkflowTargetKind::kAssemblySymbol);
+  EXPECT_EQ(asm_ref.normalized_id, "Core/menu.asm:120");
+
+  const auto custom_gfx = ResolveWorkflowTarget("custom_gfx:minish_walls@2");
+  EXPECT_EQ(custom_gfx.kind, WorkflowTargetKind::kCustomGfxSheet);
+  EXPECT_EQ(custom_gfx.normalized_id, "minish_walls");
+  ASSERT_TRUE(custom_gfx.page.has_value());
+  EXPECT_EQ(*custom_gfx.page, 2u);
+
+  const auto catalog = ResolveWorkflowTarget("catalog:torch");
+  EXPECT_EQ(catalog.kind, WorkflowTargetKind::kGraphicsCatalog);
+  EXPECT_EQ(catalog.normalized_id, "torch");
+
+  const auto sheet = ResolveWorkflowTarget("sheet:0xE6#1");
+  EXPECT_EQ(sheet.kind, WorkflowTargetKind::kGraphicsSheet);
+  EXPECT_EQ(sheet.numeric_id, 0xE6);
+  ASSERT_TRUE(sheet.page.has_value());
+  EXPECT_EQ(*sheet.page, 1u);
+
+  const auto area = ResolveWorkflowTarget("area:D6");
+  EXPECT_EQ(area.kind, WorkflowTargetKind::kDungeonArea);
+  EXPECT_EQ(area.numeric_id, 6);
+
+  EXPECT_EQ(ResolveWorkflowTarget("unrecognized").kind,
+            WorkflowTargetKind::kUnknown);
+}
+
+TEST(PlanningWorkflowNavigationTest, DispatchesEventBusAndCatalogFallbacks) {
+  ClearCatalogTileBrowserFocusRequest();
+  EventBus bus;
+  int room_jumped = -1;
+  int map_jumped = -1;
+  int msg_jumped = -1;
+  int sprite_jumped = -1;
+  std::string story_jumped;
+  std::string asm_jumped;
+  std::string custom_sheet_id;
+  std::optional<size_t> custom_page;
+
+  bus.Subscribe<JumpToRoomRequestEvent>(
+      [&](const JumpToRoomRequestEvent& e) { room_jumped = e.room_id; });
+  bus.Subscribe<JumpToMapRequestEvent>(
+      [&](const JumpToMapRequestEvent& e) { map_jumped = e.map_id; });
+  bus.Subscribe<JumpToMessageRequestEvent>(
+      [&](const JumpToMessageRequestEvent& e) { msg_jumped = e.message_id; });
+  bus.Subscribe<JumpToSpriteDirectoryRequestEvent>(
+      [&](const JumpToSpriteDirectoryRequestEvent& e) {
+        sprite_jumped = e.sprite_id;
+      });
+  bus.Subscribe<JumpToStoryEventRequestEvent>(
+      [&](const JumpToStoryEventRequestEvent& e) {
+        story_jumped = e.event_id;
+      });
+  bus.Subscribe<JumpToAssemblySymbolRequestEvent>(
+      [&](const JumpToAssemblySymbolRequestEvent& e) {
+        asm_jumped = e.symbol;
+      });
+  bus.Subscribe<JumpToCustomSheetRequestEvent>(
+      [&](const JumpToCustomSheetRequestEvent& e) {
+        custom_sheet_id = e.asset_id;
+        custom_page = e.page_index;
+      });
+
+  EXPECT_TRUE(DispatchWorkflowTargetJump("room:0x27", &bus).dispatched);
+  EXPECT_EQ(room_jumped, 0x27);
+
+  EXPECT_TRUE(DispatchWorkflowTargetJump("map:0x05", &bus).dispatched);
+  EXPECT_EQ(map_jumped, 0x05);
+
+  EXPECT_TRUE(DispatchWorkflowTargetJump("msg:0x44", &bus).dispatched);
+  EXPECT_EQ(msg_jumped, 0x44);
+
+  EXPECT_TRUE(DispatchWorkflowTargetJump("sprite:0x18", &bus).dispatched);
+  EXPECT_EQ(sprite_jumped, 0x18);
+
+  EXPECT_TRUE(
+      DispatchWorkflowTargetJump("story:farore_intro", &bus).dispatched);
+  EXPECT_EQ(story_jumped, "farore_intro");
+
+  EXPECT_TRUE(DispatchWorkflowTargetJump("asm:Sprite_Main", &bus).dispatched);
+  EXPECT_EQ(asm_jumped, "Sprite_Main");
+
+  auto parsed_gfx = core::CustomGfxManifest::Parse(
+      R"({"schema_version":1,"assets":[{"id":"hero_mask","label":"Hero Mask","yaze_4bpp_bin":"hero.bin","compiled_4bpp":"hero.4bpp","tile_layout":{"pages":[{"offset":0,"hex":"0xE6","label":"Base"},{"offset":2048,"hex":"0xE7","label":"Walk"}]}}]})",
+      "manifest.json", ".");
+  ASSERT_TRUE(parsed_gfx.ok()) << parsed_gfx.status();
+  const core::CustomGfxManifest& custom_gfx = *parsed_gfx;
+
+  EXPECT_TRUE(DispatchWorkflowTargetJump("custom_gfx:hero_mask@1", &bus, 0,
+                                         nullptr, &custom_gfx)
+                  .dispatched);
+  EXPECT_EQ(custom_sheet_id, "hero_mask");
+  ASSERT_TRUE(custom_page.has_value());
+  EXPECT_EQ(*custom_page, 1u);
+
+  custom_sheet_id.clear();
+  const auto missing = DispatchWorkflowTargetJump(
+      "custom_gfx:missing_art", &bus, 0, nullptr, &custom_gfx);
+  EXPECT_TRUE(missing.dispatched);
+  EXPECT_FALSE(missing.warning.empty());
+  EXPECT_TRUE(custom_sheet_id.empty());
+  const auto focus = ConsumeCatalogTileBrowserFocusRequest();
+  ASSERT_TRUE(focus.has_value());
+  EXPECT_EQ(focus->search, "missing_art");
+  EXPECT_EQ(focus->asset_id_or_name, "missing_art");
+}
+
+TEST(CatalogTileBrowserFocusTest, FocusQueueAndSourceMatching) {
+  CatalogTileBrowserState state;
+  EXPECT_FALSE(state.show_hover_details_);
+
+  ClearCatalogTileBrowserFocusRequest();
+  RequestCatalogTileBrowserFocus(
+      {"torch", "minish_torch", CatalogResourceKind::kDungeonTile, false, ""});
+  const auto first = ConsumeCatalogTileBrowserFocusRequest();
+  ASSERT_TRUE(first.has_value());
+  EXPECT_EQ(first->search, "torch");
+  EXPECT_EQ(first->asset_id_or_name, "minish_torch");
+  EXPECT_EQ(first->kind, CatalogResourceKind::kDungeonTile);
+  EXPECT_FALSE(ConsumeCatalogTileBrowserFocusRequest().has_value());
+
+  EXPECT_GT(CatalogKindFilterIndexFor(CatalogResourceKind::kDungeonTile, false),
+            0);
+  EXPECT_GT(CatalogKindFilterIndexFor(std::nullopt, true), 0);
+  EXPECT_EQ(CatalogKindFilterIndexFor(std::nullopt, false), 0);
+
+  CatalogSheetSource p1;
+  p1.id = "minish_torch_p1";
+  p1.asset_id = "minish_torch";
+  p1.name = "Minish Torch Page 2";
+  p1.page = 1;
+
+  CatalogSheetSource p0;
+  p0.id = "minish_torch_p0";
+  p0.asset_id = "minish_torch";
+  p0.name = "Minish Torch";
+  p0.page = 0;
+
+  std::vector<CatalogSheetSource> sources = {p1, p0};
+  EXPECT_EQ(FindCatalogSourceMatchIndex(sources, "minish_torch"), 1);
+  EXPECT_EQ(FindCatalogSourceMatchIndex(sources, "torch"), 1);
+  EXPECT_EQ(FindCatalogSourceMatchIndex(sources, "nonexistent"), -1);
 }
 
 }  // namespace

@@ -516,6 +516,68 @@ TEST_F(PlanningReviewCommandsTest,
           .ok());
 }
 
+TEST_F(PlanningReviewCommandsTest, QueueOfferPersistsWithoutAnEditor) {
+  handlers::ProposalOfferCommandHandler offer;
+  const fs::path packet = proposals_dir_ / "ow-1" / "proposal.json";
+  const std::string original = ReadFile(packet);
+  const std::vector<std::string> args{"--project=" + project_path_.string(),
+                                      "--queue", "--packet=" + packet.string(),
+                                      "--branch=swarm/tree-trim",
+                                      "--format=json"};
+  std::string out;
+  for (int retry = 0; retry < 2; ++retry) {
+    out.clear();
+    const auto status = offer.Run(args, nullptr, &out);
+    ASSERT_TRUE(status.ok()) << status;
+    const json receipt = json::parse(out);
+    EXPECT_TRUE(receipt.at("queued"));
+    EXPECT_FALSE(receipt.at("live_offered"));
+    EXPECT_EQ(receipt.at("id"), "ow-1");
+    EXPECT_EQ(receipt.at("revision"), 1);
+  }
+  EXPECT_EQ(ReadFile(packet), original);
+
+  handlers::ProposalListCommandHandler list;
+  out.clear();
+  ASSERT_TRUE(
+      list.Run({"--dir=" + proposals_dir_.string(), "--queue", "--format=json"},
+               nullptr, &out)
+          .ok())
+      << out;
+  const auto inbox = json::parse(out);
+  ASSERT_EQ(inbox.at("proposals").size(), 1u);
+  EXPECT_EQ(inbox.at("waiting_count"), 1);
+  EXPECT_EQ(inbox.at("proposals")[0].at("branch"), "swarm/tree-trim");
+  EXPECT_EQ(inbox.at("proposals")[0].at("status"), "queued");
+
+  auto live_args = args;
+  live_args.push_back("--port=8080");
+  EXPECT_FALSE(offer.Run(live_args, nullptr, &out).ok());
+}
+
+TEST_F(PlanningReviewCommandsTest, QueuePrivateRomRequiresBothSidesOfTheDiff) {
+  handlers::ProposalOfferCommandHandler offer;
+  const fs::path base = dir_ / "base.sfc";
+  const fs::path candidate = dir_ / "candidate.sfc";
+  std::string bytes(0x10000, '\0');
+  WriteFile(base, bytes);
+  bytes[0x8080] = 0x15;
+  WriteFile(candidate, bytes);
+
+  std::vector<std::string> args{
+      "--project=" + project_path_.string(), "--queue",
+      "--private-rom=" + candidate.string(), "--id=mines-test",
+      "--title=Goron Mines draft",           "--format=json"};
+  std::string out;
+  EXPECT_FALSE(offer.Run(args, nullptr, &out).ok());
+  out.clear();
+  args.push_back("--base-rom=" + base.string());
+  const auto status = offer.Run(args, nullptr, &out);
+  ASSERT_TRUE(status.ok()) << status;
+  EXPECT_EQ(json::parse(out).at("kind"), "private_rom");
+  EXPECT_EQ(ReadFile(candidate), bytes);
+}
+
 TEST_F(PlanningReviewCommandsTest,
        CommandsRegisteredInCommandRegistryUnderProjectCategory) {
   auto& registry = CommandRegistry::Instance();

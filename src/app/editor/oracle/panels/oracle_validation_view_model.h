@@ -72,6 +72,7 @@ struct DoctorJumpTarget {
   int id = -1;
   int x = -1;
   int y = -1;
+  std::string target;
 };
 
 struct DoctorFinding {
@@ -160,6 +161,17 @@ std::vector<std::string> BuildPreflightArgs(const PreflightOptions& opts);
 std::vector<std::string> BuildDoctorArgs(const DoctorOptions& opts);
 
 absl::StatusOr<DoctorResult> ParseDoctorOutput(const std::string& json_str);
+
+struct DoctorFindingFilterOptions {
+  bool new_only = false;
+  int severity_filter = 0;  // 0 = All, 1 = Errors, 2 = Warnings
+  std::string search;
+};
+
+std::vector<const DoctorFinding*> FilterDoctorFindings(
+    const DoctorResult& doctor, const DoctorFindingFilterOptions& options);
+
+std::optional<int> ParsePreflightRoomId(const std::string& room_id_text);
 
 std::string BuildCliCommand(const std::string& command_name,
                             const std::vector<std::string>& args);

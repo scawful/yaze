@@ -4,18 +4,17 @@
 #include <cmath>
 #include <cstring>
 
-#include "app/emu/emulator.h"
 #include "app/emu/audio/audio_backend.h"
-#include "zelda3/music/spc_serializer.h"
-#include "zelda3/music/music_bank.h"
+#include "app/emu/emulator.h"
 #include "util/log.h"
+#include "zelda3/music/music_bank.h"
+#include "zelda3/music/spc_serializer.h"
 
 namespace yaze {
 namespace editor {
 namespace music {
 
 constexpr int kNativeSampleRate = 32040;  // Actual SPC700 rate
-
 
 MusicPlayer::MusicPlayer(zelda3::music::MusicBank* music_bank)
     : music_bank_(music_bank) {}
@@ -29,12 +28,22 @@ void MusicPlayer::SetEmulator(emu::Emulator* emulator) {
 }
 
 void MusicPlayer::SetRom(Rom* rom) {
+  if (rom_ != rom) {
+    if (mode_ != PlaybackMode::Stopped) {
+      Stop();
+    }
+    spc_initialized_ = false;
+    preview_initialized_ = false;
+    sample_preview_dirty_ = false;
+    current_spc_bank_ = 0xFF;
+  }
   rom_ = rom;
 }
 
 PlaybackState MusicPlayer::GetState() const {
   PlaybackState state;
-  state.is_playing = (mode_ == PlaybackMode::Playing || mode_ == PlaybackMode::Previewing);
+  state.is_playing =
+      (mode_ == PlaybackMode::Playing || mode_ == PlaybackMode::Previewing);
   state.is_paused = (mode_ == PlaybackMode::Paused);
   state.playing_song_index = playing_song_index_;
   state.current_tick = GetCurrentPlaybackTick();
@@ -45,7 +54,8 @@ PlaybackState MusicPlayer::GetState() const {
 }
 
 void MusicPlayer::TransitionTo(PlaybackMode new_mode) {
-  if (mode_ == new_mode) return;
+  if (mode_ == new_mode)
+    return;
 
   PlaybackMode old_mode = mode_;
   mode_ = new_mode;
@@ -54,8 +64,10 @@ void MusicPlayer::TransitionTo(PlaybackMode new_mode) {
   // When we start playing, request exclusive audio control
   // When we stop, release it
   if (audio_exclusivity_callback_) {
-    bool was_active = (old_mode == PlaybackMode::Playing || old_mode == PlaybackMode::Previewing);
-    bool is_active = (new_mode == PlaybackMode::Playing || new_mode == PlaybackMode::Previewing);
+    bool was_active = (old_mode == PlaybackMode::Playing ||
+                       old_mode == PlaybackMode::Previewing);
+    bool is_active = (new_mode == PlaybackMode::Playing ||
+                      new_mode == PlaybackMode::Previewing);
 
     if (is_active && !was_active) {
       LOG_INFO("MusicPlayer", "Requesting exclusive audio control");
@@ -70,7 +82,7 @@ void MusicPlayer::TransitionTo(PlaybackMode new_mode) {
             static_cast<int>(old_mode), static_cast<int>(new_mode));
 }
 
-void MusicPlayer::PrepareAudioPlayback() {
+void MusicPlayer::PrepareAudioPlayback(bool spc_only) {
   if (!emulator_) {
     LOG_ERROR("MusicPlayer", "PrepareAudioPlayback: No emulator");
     return;
@@ -84,18 +96,25 @@ void MusicPlayer::PrepareAudioPlayback() {
 
   // TRACE: Log audio pipeline state before preparation
   auto config = audio->GetConfig();
-  LOG_INFO("MusicPlayer", "PrepareAudioPlayback: backend=%s, device_rate=%dHz, "
+  LOG_INFO("MusicPlayer",
+           "PrepareAudioPlayback: backend=%s, device_rate=%dHz, "
            "resampling=%s, native_rate=%dHz",
            audio->GetBackendName().c_str(), config.sample_rate,
            audio->IsAudioStreamEnabled() ? "ENABLED" : "DISABLED",
            kNativeSampleRate);
+
+  emulator_->set_spc_only_audio_mode(spc_only);
 
   // Reset DSP sample buffer for clean start
   auto& dsp = emulator_->snes().apu().dsp();
   dsp.ResetSampleBuffer();
 
   // Run one audio frame to generate initial samples
-  emulator_->snes().RunAudioFrame();
+  if (spc_only) {
+    emulator_->snes().RunSpcAudioFrame();
+  } else {
+    emulator_->snes().RunAudioFrame();
+  }
 
   // Reset frame timing to prevent accumulated time from causing fast playback
   emulator_->ResetFrameTiming();
@@ -109,13 +128,15 @@ void MusicPlayer::PrepareAudioPlayback() {
                                           2, kNativeSampleRate);
 
   // TRACE: Log queue result and verify resampling is still active
-  LOG_INFO("MusicPlayer", "PrepareAudioPlayback: queued=%s, samples=%d, "
+  LOG_INFO("MusicPlayer",
+           "PrepareAudioPlayback: queued=%s, samples=%d, "
            "resampling_after=%s",
            queued ? "YES" : "NO", kInitialSamples,
            audio->IsAudioStreamEnabled() ? "ENABLED" : "DISABLED");
 
   if (!queued) {
-    LOG_ERROR("MusicPlayer", "PrepareAudioPlayback: CRITICAL - Failed to queue samples! "
+    LOG_ERROR("MusicPlayer",
+              "PrepareAudioPlayback: CRITICAL - Failed to queue samples! "
               "Audio will not play correctly.");
   }
 
@@ -160,46 +181,52 @@ void MusicPlayer::Update() {
   update_count_++;
 
   // Run audio frame if we're playing and have an initialized emulator
-  if (emulator_ && emulator_->is_snes_initialized() &&
-      emulator_->running()) {
+  if (emulator_ && emulator_->is_snes_initialized() && emulator_->running()) {
 
     // CRITICAL: Verify audio stream resampling is still enabled
     // If disabled, samples play at wrong speed (1.5x due to 48000/32040 mismatch)
     if (auto* audio = emulator_->audio_backend()) {
       if (!audio->IsAudioStreamEnabled()) {
-        LOG_ERROR("MusicPlayer", "AUDIO STREAM DISABLED during playback! Re-enabling...");
+        LOG_ERROR("MusicPlayer",
+                  "AUDIO STREAM DISABLED during playback! Re-enabling...");
         audio->SetAudioStreamResampling(true, kNativeSampleRate, 2);
       }
     }
 
-    // Simple frame pacing: check if enough time has passed for one frame
+    // Frame pacing with bounded catch-up so minor UI stalls don't starve audio.
     auto now = std::chrono::steady_clock::now();
-    auto elapsed = std::chrono::duration<double>(now - last_frame_time_).count();
+    auto elapsed =
+        std::chrono::duration<double>(now - last_frame_time_).count();
 
     // Use emulator's frame timing (handles NTSC/PAL correctly)
     double frame_time = emulator_->wanted_frames();
     if (frame_time <= 0.0) {
-      frame_time = 1.0 / 60.0988; // Fallback to NTSC
+      frame_time = 1.0 / 60.0988;  // Fallback to NTSC
     }
 
-    if (elapsed >= frame_time) {
-      // DIAGNOSTIC: Check for timing anomalies
-      if (++speed_log_counter_ % 60 == 0) {
-        double current_fps = 1.0 / elapsed;
-        LOG_INFO("MusicPlayer", "Playback Speed: %.2f FPS (Target: %.2f), FrameTime: %.4fms, Wanted: %.4fms",
-                 current_fps, 1.0/frame_time, elapsed*1000.0, frame_time*1000.0);
-      }
+    constexpr int kMaxCatchupFrames = 4;
+    if (elapsed > frame_time * kMaxCatchupFrames) {
+      last_frame_time_ =
+          now -
+          std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+              std::chrono::duration<double>(frame_time * kMaxCatchupFrames));
+      elapsed = frame_time * kMaxCatchupFrames;
+    }
 
-      last_frame_time_ = now;
+    int catchup_frames = 0;
+    while (elapsed >= frame_time && catchup_frames < kMaxCatchupFrames) {
+      last_frame_time_ +=
+          std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+              std::chrono::duration<double>(frame_time));
+      elapsed -= frame_time;
+      ++catchup_frames;
 
-      // DIAGNOSTIC: Log which path we're taking
       if (frame_exec_count_ < 5 || frame_exec_count_ % 300 == 0) {
         LOG_INFO("MusicPlayer", "Executing frame #%d: focus_mode=%d",
                  frame_exec_count_, emulator_->is_audio_focus_mode());
       }
       frame_exec_count_++;
 
-      // Use simplified audio frame execution (RunAudioFrame processes exactly 1 frame)
       if (emulator_->is_audio_focus_mode()) {
         emulator_->RunAudioFrame();
       } else {
@@ -214,12 +241,15 @@ void MusicPlayer::Update() {
       auto log_elapsed =
           std::chrono::duration<double>(now_log - last_log_time_).count();
 
-      uint64_t cycle_delta = apu_cycles - last_apu_cycles_;
-      double cycles_per_sec = cycle_delta / log_elapsed;
-      double rate_ratio = cycles_per_sec / 1024000.0;
+      if (apu_cycles >= last_apu_cycles_ && log_elapsed > 0.001) {
+        uint64_t cycle_delta = apu_cycles - last_apu_cycles_;
+        double cycles_per_sec = cycle_delta / log_elapsed;
+        double rate_ratio = cycles_per_sec / 1024000.0;
 
-      LOG_INFO("MusicPlayer", "APU: %llu cycles in %.2fs = %.0f/sec (%.2fx expected)",
-               cycle_delta, log_elapsed, cycles_per_sec, rate_ratio);
+        LOG_INFO("MusicPlayer",
+                 "APU: %llu cycles in %.2fs = %.0f/sec (%.2fx expected)",
+                 cycle_delta, log_elapsed, cycles_per_sec, rate_ratio);
+      }
 
       last_apu_cycles_ = apu_cycles;
       last_log_time_ = now_log;
@@ -266,12 +296,12 @@ void MusicPlayer::Update() {
 }
 
 bool MusicPlayer::IsAudioReady() const {
-  // We are ready if we have a ROM. Backend is set up lazily in EnsureAudioReady().
-  return rom_ != nullptr;
+  // We are ready if we have a loaded ROM. Backend is set up lazily in EnsureAudioReady().
+  return rom_ != nullptr && rom_->is_loaded();
 }
 
 bool MusicPlayer::EnsureAudioReady() {
-  if (!rom_) {
+  if (!rom_ || !rom_->is_loaded()) {
     LOG_WARN("MusicPlayer", "EnsureAudioReady: No ROM loaded");
     return false;
   }
@@ -297,12 +327,14 @@ bool MusicPlayer::EnsureAudioReady() {
   // Enable audio stream resampling for proper 32kHz -> 48kHz conversion
   if (auto* audio = emulator_->audio_backend()) {
     auto config = audio->GetConfig();
-    LOG_INFO("MusicPlayer", "Audio backend: %s, config=%dHz/%dch, initialized=%d",
-             audio->GetBackendName().c_str(), config.sample_rate, config.channels,
-             audio->IsInitialized());
+    LOG_INFO("MusicPlayer",
+             "Audio backend: %s, config=%dHz/%dch, initialized=%d",
+             audio->GetBackendName().c_str(), config.sample_rate,
+             config.channels, audio->IsInitialized());
 
     if (audio->SupportsAudioStream()) {
-      LOG_INFO("MusicPlayer", "Calling SetAudioStreamResampling(%d Hz -> %d Hz)",
+      LOG_INFO("MusicPlayer",
+               "Calling SetAudioStreamResampling(%d Hz -> %d Hz)",
                kNativeSampleRate, config.sample_rate);
       audio->SetAudioStreamResampling(true, kNativeSampleRate, 2);
       // Prevent RunAudioFrame() from overriding our configuration
@@ -327,48 +359,48 @@ bool MusicPlayer::EnsureAudioReady() {
 }
 
 bool MusicPlayer::EnsurePreviewReady() {
-  if (!EnsureAudioReady()) return false;
+  if (!EnsureAudioReady())
+    return false;
 
-  if (preview_initialized_) return true;
+  if (preview_initialized_)
+    return true;
 
   InitializePreviewMode();
   return preview_initialized_;
 }
 
 void MusicPlayer::InitializeDirectSpc() {
-  if (!emulator_ || !rom_) return;
+  if (!emulator_ || !rom_ || !rom_->is_loaded())
+    return;
   // Force re-initialization if requested (spc_initialized_ is false)
 
   auto& apu = emulator_->snes().apu();
   LOG_INFO("MusicPlayer", "Initializing direct SPC playback");
 
   preview_initialized_ = false;
+  sample_preview_dirty_ = false;
 
   // Reset APU
   apu.Reset();
 
   // Upload Driver (Bank 0)
   UploadSoundBankFromRom(GetBankRomOffset(0));
-  // PatchDriver removed - fixing root cause in APU emulation instead
 
-  // 4. Start Driver
+  // Start Driver
   apu.BootstrapDirect(kDriverEntryPoint);
 
-  // Initialize song pointers
-  // UploadSongToAram(song_pointers, 0xD000);
-
-  // 5. Run init cycles
-  for (int i = 0; i < kSpcResetCycles; i++) {
-    apu.Cycle();
-  }
+  // Run init cycles on the SPC700 so driver setup completes.
+  apu.RunApuCycles(kSpcResetCycles);
 
   spc_initialized_ = true;
   current_spc_bank_ = 0xFF;
 }
 
 void MusicPlayer::InitializePreviewMode() {
-  if (!emulator_ || !rom_) return;
-  if (preview_initialized_) return;
+  if (!emulator_ || !rom_ || !rom_->is_loaded())
+    return;
+  if (preview_initialized_ && !sample_preview_dirty_)
+    return;
 
   auto& apu = emulator_->snes().apu();
   LOG_INFO("MusicPlayer", "Initializing preview mode");
@@ -389,11 +421,13 @@ void MusicPlayer::InitializePreviewMode() {
     apu.Cycle();
   }
 
+  spc_initialized_ = false;
   preview_initialized_ = true;
+  sample_preview_dirty_ = false;
 }
 
 void MusicPlayer::PlaySong(int song_index) {
-  if (!rom_) {
+  if (!rom_ || !rom_->is_loaded()) {
     LOG_WARN("MusicPlayer", "No ROM loaded - cannot play song");
     return;
   }
@@ -404,19 +438,29 @@ void MusicPlayer::PlaySong(int song_index) {
   }
 
   if (use_direct_spc_) {
-    PlaySongDirect(song_index + 1); // 1-based ID for game
+    PlaySongDirect(song_index + 1);  // 1-based ID for game
+    return;
+  }
+
+  if (!music_bank_ || song_index < 0 ||
+      song_index >= static_cast<int>(music_bank_->GetSongCount())) {
+    LOG_WARN("MusicPlayer", "Invalid song index %d", song_index);
     return;
   }
 
   // Request exclusive audio control BEFORE initializing to prevent audio mixing
   if (audio_exclusivity_callback_) {
-    LOG_INFO("MusicPlayer", "Pre-requesting exclusive audio control for game-based playback");
+    LOG_INFO("MusicPlayer",
+             "Pre-requesting exclusive audio control for game-based playback");
     audio_exclusivity_callback_(true);
   }
 
   // Game-based playback logic
-  if (!EnsureAudioReady()) return;
+  if (!EnsureAudioReady())
+    return;
 
+  emulator_->set_spc_only_audio_mode(false);
+  emulator_->set_audio_focus_mode(false);
   emulator_->set_interpolation_type(interpolation_type_);
 
   if (!emulator_->running()) {
@@ -428,10 +472,10 @@ void MusicPlayer::PlaySong(int song_index) {
     // Queue ~6 frames (100ms) of silence
     constexpr int kPrimeFrames = 6;
     constexpr int kPrimeSamples = 533 * kPrimeFrames;
-    std::vector<int16_t> silence(kPrimeSamples * 2, 0); // Stereo
-    
-    constexpr int kNativeSampleRate = 32040;
-    audio->QueueSamplesNative(silence.data(), kPrimeSamples, 2, kNativeSampleRate);
+    std::vector<int16_t> silence(kPrimeSamples * 2, 0);  // Stereo
+
+    audio->QueueSamplesNative(silence.data(), kPrimeSamples, 2,
+                              kNativeSampleRate);
 
     if (!audio->GetStatus().is_playing) {
       audio->Play();
@@ -459,41 +503,45 @@ void MusicPlayer::PlaySong(int song_index) {
 }
 
 void MusicPlayer::PlaySongDirect(int song_id) {
-  if (!rom_) return;
-
-  // IMPORTANT: Initialize audio backend FIRST, then request exclusivity
-  // If we pause main emulator before our backend is ready, we get silence on first play
-  if (preview_initialized_) {
-    InitializeDirectSpc();
-  }
-
-  if (!EnsureAudioReady()) return;
-
-  // NOW request exclusive audio control - our backend is ready to take over
-  if (audio_exclusivity_callback_) {
-    LOG_INFO("MusicPlayer", "Requesting exclusive audio control (backend ready)");
-    audio_exclusivity_callback_(true);
-  }
+  if (!rom_ || !rom_->is_loaded() || !music_bank_)
+    return;
 
   int song_index = song_id - 1;
   const zelda3::music::MusicSong* song = nullptr;
 
-  if (music_bank_ && song_index >= 0 && song_index < music_bank_->GetSongCount()) {
+  if (song_index >= 0 &&
+      song_index < static_cast<int>(music_bank_->GetSongCount())) {
     song = music_bank_->GetSong(song_index);
   }
 
-  if (!song) return;
+  if (!song)
+    return;
 
   if (song->modified) {
     PreviewCustomSong(song_index);
     return;
   }
 
+  // Ensure audio backend and emulator are initialized BEFORE re-initializing Direct SPC.
+  if (!EnsureAudioReady())
+    return;
+
+  if (preview_initialized_ || !spc_initialized_) {
+    InitializeDirectSpc();
+  }
+
+  // NOW request exclusive audio control - our backend is ready to take over
+  if (audio_exclusivity_callback_) {
+    LOG_INFO("MusicPlayer",
+             "Requesting exclusive audio control (backend ready)");
+    audio_exclusivity_callback_(true);
+  }
+
   uint8_t song_bank = song->bank;
   bool is_expanded = (song_bank == 3 || song_bank == 4);
 
-  LOG_INFO("MusicPlayer", "Playing song %d (%s) from song_bank=%d",
-           song_id, song->name.c_str(), song_bank);
+  LOG_INFO("MusicPlayer", "Playing song %d (%s) from song_bank=%d", song_id,
+           song->name.c_str(), song_bank);
 
   auto& apu = emulator_->snes().apu();
 
@@ -509,9 +557,6 @@ void MusicPlayer::PlaySongDirect(int song_id) {
 
   // Ensure audio backend is ready
   emulator_->set_interpolation_type(interpolation_type_);
-  if (auto* audio = emulator_->audio_backend()) {
-    // audio_ready_ is removed
-  }
 
   // Calculate SPC song index
   uint8_t spc_song_index;
@@ -529,64 +574,37 @@ void MusicPlayer::PlaySongDirect(int song_id) {
   apu.in_ports_[0] = spc_song_index;
   apu.in_ports_[1] = direct_play_trigger_;
 
-  // Run APU cycles to let the driver start the song
-  // This also generates initial audio samples
-  for (int i = 0; i < kSpcInitCycles; i++) {
-    apu.Cycle();
-  }
+  // Execute SPC700 cycles so the driver processes the command and starts the song.
+  apu.RunApuCycles(kSpcInitCycles);
 
   // Clear any stale audio from previous playback before priming
   if (auto* audio = emulator_->audio_backend()) {
     audio->Clear();
   }
 
-  // Reset DSP sample buffer for clean start - prevents stale samples from
-  // previous playback causing timing/position issues on first play
+  // Run 2 warmup Direct-SPC frames and queue real samples to warm the audio queue
+  // without inserting trailing silence gaps.
+  emulator_->set_spc_only_audio_mode(true);
   auto& dsp = emulator_->snes().apu().dsp();
   dsp.ResetSampleBuffer();
 
-  // Run one full frame worth of audio generation to fill the buffer
-  // Note: RunAudioFrame() handles NewFrame() internally at vblank
-  emulator_->snes().RunAudioFrame();
-
-  // Now reset timing and start playback with buffer already primed
-  emulator_->ResetFrameTiming();
-
-  // Prime the audio queue with initial samples
-  constexpr int kNativeSampleRate = 32040;
-  constexpr int kInitialSamples = 533;  // ~1 frame worth
-  prime_buffer_.fill(0);
-  emulator_->snes().SetSamples(prime_buffer_.data(), kInitialSamples);
-  if (auto* audio = emulator_->audio_backend()) {
-    bool queued = audio->QueueSamplesNative(
-        prime_buffer_.data(), kInitialSamples, 2, kNativeSampleRate);
-    LOG_INFO("MusicPlayer", "Initial samples queued: %s", queued ? "YES" : "NO (RESAMPLING FAILED!)");
+  const int samples_per_frame =
+      emulator_->wanted_samples() > 0 ? emulator_->wanted_samples() : 533;
+  for (int f = 0; f < 2; ++f) {
+    emulator_->snes().RunSpcAudioFrame();
+    prime_buffer_.fill(0);
+    if (samples_per_frame * 2 <= static_cast<int>(prime_buffer_.size())) {
+      emulator_->snes().SetSamples(prime_buffer_.data(), samples_per_frame);
+      if (auto* audio = emulator_->audio_backend()) {
+        audio->QueueSamplesNative(prime_buffer_.data(), samples_per_frame, 2,
+                                  kNativeSampleRate);
+      }
+    }
   }
 
-  // Start audio playback
+  emulator_->ResetFrameTiming();
   if (auto* audio = emulator_->audio_backend()) {
-    // Prime the buffer with silence to prevent immediate underrun
-    // Queue ~6 frames (100ms) of silence
-    constexpr int kPrimeFrames = 6;
-    constexpr int kPrimeSamples = 533 * kPrimeFrames;
-    std::vector<int16_t> silence(kPrimeSamples * 2, 0); // Stereo
-
-    // Use the native rate (32040) so it gets resampled correctly if needed
-    constexpr int kNativeSampleRate2 = 32040;
-    bool silenceQueued = audio->QueueSamplesNative(silence.data(), kPrimeSamples, 2, kNativeSampleRate2);
-    LOG_INFO("MusicPlayer", "Silence buffer queued: %s", silenceQueued ? "YES" : "NO (RESAMPLING FAILED!)");
-
-    auto status = audio->GetStatus();
-    LOG_INFO("MusicPlayer", "Audio status before Play(): playing=%d, queued_frames=%u",
-             status.is_playing, status.queued_frames);
-
-    // Always call Play() to ensure audio device is ready
-    // SDL's Play() is idempotent - safe to call even if already playing
     audio->Play();
-
-    status = audio->GetStatus();
-    LOG_INFO("MusicPlayer", "Audio status after Play(): playing=%d, queued_frames=%u",
-             status.is_playing, status.queued_frames);
   }
 
   // Enable audio-focused mode for efficient playback
@@ -612,8 +630,10 @@ void MusicPlayer::PlaySongDirect(int song_id) {
 }
 
 void MusicPlayer::Pause() {
-  if (!emulator_) return;
-  if (mode_ != PlaybackMode::Playing && mode_ != PlaybackMode::Previewing) return;
+  if (!emulator_)
+    return;
+  if (mode_ != PlaybackMode::Playing && mode_ != PlaybackMode::Previewing)
+    return;
 
   // Save current position before pausing
   playback_start_tick_ = GetCurrentPlaybackTick();
@@ -629,15 +649,17 @@ void MusicPlayer::Pause() {
 }
 
 void MusicPlayer::Resume() {
-  if (!emulator_) return;
-  if (mode_ != PlaybackMode::Paused) return;
+  if (!emulator_)
+    return;
+  if (mode_ != PlaybackMode::Paused)
+    return;
 
   // Reset frame timing to prevent accumulated time from causing fast-forward
   emulator_->ResetFrameTiming();
   emulator_->set_running(true);
 
   if (auto* audio = emulator_->audio_backend()) {
-    audio->Clear(); // Clear buffer to prevent stale audio
+    audio->Clear();  // Clear buffer to prevent stale audio
     audio->Play();
   }
 
@@ -652,22 +674,23 @@ void MusicPlayer::Resume() {
 }
 
 void MusicPlayer::Stop() {
-  if (!emulator_) return;
-  if (mode_ == PlaybackMode::Stopped) return;
+  if (!emulator_)
+    return;
+  if (mode_ == PlaybackMode::Stopped)
+    return;
 
   // Send stop command to SPC700
   auto& apu = emulator_->snes().apu();
   apu.in_ports_[0] = 0x00;
   apu.in_ports_[1] = 0xFF;  // Stop command
 
-  // Run APU cycles to process the stop command
-  for (int i = 0; i < kSpcStopCycles; i++) {
-    apu.Cycle();
-  }
+  // Run SPC700 cycles to process the stop command
+  apu.RunApuCycles(kSpcStopCycles);
 
   // Stop emulator and audio
   emulator_->set_running(false);
   emulator_->set_audio_focus_mode(false);
+  emulator_->set_spc_only_audio_mode(false);
 
   if (auto* audio = emulator_->audio_backend()) {
     audio->Stop();
@@ -707,18 +730,22 @@ void MusicPlayer::SetDirectSpcMode(bool enabled) {
 }
 
 void MusicPlayer::UploadSoundBankFromRom(uint32_t rom_offset) {
-  if (!emulator_ || !rom_) return;
+  if (!emulator_ || !rom_)
+    return;
 
   auto& apu = emulator_->snes().apu();
   const uint8_t* rom_data = rom_->data();
   const size_t rom_size = rom_->size();
 
-  LOG_INFO("MusicPlayer", "Uploading sound bank from ROM offset 0x%X", rom_offset);
+  LOG_INFO("MusicPlayer", "Uploading sound bank from ROM offset 0x%X",
+           rom_offset);
 
   int block_count = 0;
   while (rom_offset + 4 < rom_size) {
-    uint16_t block_size = rom_data[rom_offset] | (rom_data[rom_offset + 1] << 8);
-    uint16_t aram_addr = rom_data[rom_offset + 2] | (rom_data[rom_offset + 3] << 8);
+    uint16_t block_size =
+        rom_data[rom_offset] | (rom_data[rom_offset + 1] << 8);
+    uint16_t aram_addr =
+        rom_data[rom_offset + 2] | (rom_data[rom_offset + 3] << 8);
 
     if (block_size == 0 || block_size > 0x10000) {
       break;
@@ -736,11 +763,16 @@ void MusicPlayer::UploadSoundBankFromRom(uint32_t rom_offset) {
   }
 }
 
-void MusicPlayer::UploadSongToAram(const std::vector<uint8_t>& data, uint16_t aram_address) {
-  if (!emulator_) return;
+void MusicPlayer::UploadSongToAram(const std::vector<uint8_t>& data,
+                                   uint16_t aram_address) {
+  if (!emulator_ || data.empty())
+    return;
   auto& apu = emulator_->snes().apu();
+  if (apu.ram.size() < 0x10000)
+    return;
   for (size_t i = 0; i < data.size(); ++i) {
-    apu.ram[aram_address + i] = data[i];
+    apu.ram[(static_cast<uint32_t>(aram_address) + static_cast<uint32_t>(i)) &
+            0xFFFF] = data[i];
   }
 }
 
@@ -753,16 +785,21 @@ uint32_t MusicPlayer::GetBankRomOffset(uint8_t bank) const {
 
 int MusicPlayer::GetSongIndexInBank(int song_id, uint8_t bank) const {
   switch (bank) {
-    case 0: return song_id - 1;
-    case 1: return song_id - 12;
-    case 2: return song_id - 32;
-    default: return 0;
+    case 0:
+      return song_id - 1;
+    case 1:
+      return song_id - 12;
+    case 2:
+      return song_id - 32;
+    default:
+      return 0;
   }
 }
 
 uint8_t MusicPlayer::GetSongTempo(const zelda3::music::MusicSong& song) const {
   constexpr uint8_t kDefaultTempo = 150;
-  if (song.segments.empty()) return kDefaultTempo;
+  if (song.segments.empty())
+    return kDefaultTempo;
 
   const auto& segment = song.segments[0];
   for (const auto& track : segment.tracks) {
@@ -783,52 +820,53 @@ float MusicPlayer::CalculateTicksPerSecond(uint8_t tempo) const {
   // When the accumulator overflows, a music tick is generated.
   // Formula: Rate = Base_Freq * (Tempo / 256)
   // Base_Freq = 8000 / Divider (16) = 500Hz
-  
+
   return 500.0f * (static_cast<float>(tempo) / 256.0f);
 }
 
 uint32_t MusicPlayer::GetCurrentPlaybackTick() const {
   // Only count ticks when actively playing (not stopped or paused)
-  bool is_active = (mode_ == PlaybackMode::Playing || mode_ == PlaybackMode::Previewing);
-  if (!is_active) return playback_start_tick_;
+  bool is_active =
+      (mode_ == PlaybackMode::Playing || mode_ == PlaybackMode::Previewing);
+  if (!is_active)
+    return playback_start_tick_;
 
   auto now = std::chrono::steady_clock::now();
-  float elapsed_seconds = std::chrono::duration<float>(now - playback_start_time_).count();
+  float elapsed_seconds =
+      std::chrono::duration<float>(now - playback_start_time_).count();
 
-  return playback_start_tick_ + static_cast<uint32_t>(elapsed_seconds * ticks_per_second_);
+  return playback_start_tick_ +
+         static_cast<uint32_t>(elapsed_seconds * ticks_per_second_);
 }
 
 // Preview methods (ported from MusicEditor)
 void MusicPlayer::PreviewNote(const zelda3::music::MusicSong& song,
                               const zelda3::music::TrackEvent& event,
                               int segment_index, int channel_index) {
-  if (event.type != zelda3::music::TrackEvent::Type::Note || !event.note.IsNote()) {
+  if (event.type != zelda3::music::TrackEvent::Type::Note ||
+      !event.note.IsNote() || !music_bank_ || channel_index < 0 ||
+      channel_index >= 8) {
     return;
   }
 
-  if (!EnsureAudioReady()) return;
+  if (sample_preview_dirty_) {
+    preview_initialized_ = false;
+  }
+  if (!EnsurePreviewReady())
+    return;
 
   auto& apu = emulator_->snes().apu();
 
   // Resolve instrument
   const zelda3::music::MusicSegment* segment = nullptr;
-  if (segment_index >= 0 && segment_index < static_cast<int>(song.segments.size())) {
+  if (segment_index >= 0 &&
+      segment_index < static_cast<int>(song.segments.size())) {
     segment = &song.segments[segment_index];
   }
 
-  // Helper to resolve instrument (duplicated logic for now, could be shared)
-  int instrument_index = -1;
-  if (segment && channel_index >= 0 && channel_index < 8) {
-    const auto& track = segment->tracks[channel_index];
-    for (const auto& evt : track.events) {
-      if (evt.tick > event.tick) break;
-      if (evt.type == zelda3::music::TrackEvent::Type::Command && evt.command.opcode == 0xE0) {
-        instrument_index = evt.command.params[0];
-      }
-    }
-  }
-
-  const auto* instrument = music_bank_->GetInstrument(instrument_index);
+  const zelda3::music::MusicInstrument* instrument =
+      segment ? ResolveInstrumentForEvent(*segment, channel_index, event.tick)
+              : nullptr;
 
   int ch_base = channel_index * 0x10;
   int inst_idx = instrument ? instrument->sample_index : 0;
@@ -836,6 +874,9 @@ void MusicPlayer::PreviewNote(const zelda3::music::MusicSong& song,
   apu.WriteToDsp(ch_base + kDspSrcn, inst_idx);
 
   uint16_t pitch = zelda3::music::LookupNSpcPitch(event.note.pitch);
+  if (instrument && instrument->pitch_mult > 0) {
+    pitch = (static_cast<uint32_t>(pitch) * instrument->pitch_mult) >> 12;
+  }
   apu.WriteToDsp(ch_base + kDspPitchLow, pitch & 0xFF);
   apu.WriteToDsp(ch_base + kDspPitchHigh, (pitch >> 8) & 0x3F);
 
@@ -845,23 +886,28 @@ void MusicPlayer::PreviewNote(const zelda3::music::MusicSong& song,
   if (instrument) {
     apu.WriteToDsp(ch_base + kDspAdsr1, instrument->GetADByte());
     apu.WriteToDsp(ch_base + kDspAdsr2, instrument->GetSRByte());
+    apu.WriteToDsp(ch_base + kDspGain, instrument->gain);
   } else {
     apu.WriteToDsp(ch_base + kDspAdsr1, 0xFF);
     apu.WriteToDsp(ch_base + kDspAdsr2, 0xE0);
+    apu.WriteToDsp(ch_base + kDspGain, 0x7F);
   }
 
+  apu.WriteToDsp(kDspKeyOff, 0x00);
   apu.WriteToDsp(kDspKeyOn, 1 << channel_index);
 
-  for (int i = 0; i < kSpcPreviewCycles; i++) apu.Cycle();
+  for (int i = 0; i < kSpcPreviewCycles; i++)
+    apu.Cycle();
 
-  PrepareAudioPlayback();
+  PrepareAudioPlayback(true);
   TransitionTo(PlaybackMode::Previewing);
 }
 
 ChannelState MusicPlayer::GetChannelState(int channel_index) const {
   ChannelState state;
-  if (!emulator_ || !emulator_->is_snes_initialized() || channel_index < 0 || channel_index >= 8) {
-    return state; // Default initialized
+  if (!emulator_ || !emulator_->is_snes_initialized() || channel_index < 0 ||
+      channel_index >= 8) {
+    return state;  // Default initialized
   }
   const auto& dsp = emulator_->snes().apu().dsp();
   const auto& ch = dsp.GetChannel(channel_index);
@@ -878,7 +924,7 @@ ChannelState MusicPlayer::GetChannelState(int channel_index) const {
 std::array<ChannelState, 8> MusicPlayer::GetChannelStates() const {
   std::array<ChannelState, 8> states;
   if (!emulator_ || !emulator_->is_snes_initialized()) {
-    return states; // Default initialized
+    return states;  // Default initialized
   }
 
   const auto& dsp = emulator_->snes().apu().dsp();
@@ -887,7 +933,8 @@ std::array<ChannelState, 8> MusicPlayer::GetChannelStates() const {
     states[i].key_on = ch.keyOn;
     states[i].sample_index = ch.srcn;
     states[i].pitch = ch.pitch;
-    states[i].volume_l = static_cast<uint8_t>(std::abs(ch.volumeL)); // Use abs for visualization
+    states[i].volume_l = static_cast<uint8_t>(
+        std::abs(ch.volumeL));  // Use abs for visualization
     states[i].volume_r = static_cast<uint8_t>(std::abs(ch.volumeR));
     states[i].gain = ch.gain;
     states[i].adsr_state = ch.adsrState;
@@ -895,9 +942,29 @@ std::array<ChannelState, 8> MusicPlayer::GetChannelStates() const {
   return states;
 }
 
-void MusicPlayer::PreviewSegment(const zelda3::music::MusicSong& song, int segment_index) {
-  if (!EnsureAudioReady()) return;
-  if (segment_index < 0 || segment_index >= static_cast<int>(song.segments.size())) return;
+void MusicPlayer::PreviewSegment(const zelda3::music::MusicSong& song,
+                                 int segment_index) {
+  if (!music_bank_ || segment_index < 0 ||
+      segment_index >= static_cast<int>(song.segments.size())) {
+    return;
+  }
+  if (!EnsureAudioReady())
+    return;
+  if (preview_initialized_ || !spc_initialized_) {
+    InitializeDirectSpc();
+  }
+
+  uint8_t song_bank = song.bank;
+  if (current_spc_bank_ != song_bank) {
+    uint8_t rom_bank = song_bank + 1;
+    if ((song_bank == 3 || song_bank == 4) &&
+        !music_bank_->HasExpandedMusicPatch()) {
+      rom_bank = 1;
+      song_bank = 0;
+    }
+    UploadSoundBankFromRom(GetBankRomOffset(rom_bank));
+    current_spc_bank_ = song_bank;
+  }
 
   zelda3::music::MusicSong temp_song;
   temp_song.name = "Preview Segment";
@@ -906,13 +973,13 @@ void MusicPlayer::PreviewSegment(const zelda3::music::MusicSong& song, int segme
   temp_song.loop_point = -1;
 
   uint16_t base_aram = zelda3::music::kSongTableAram;
-  auto result = zelda3::music::SpcSerializer::SerializeSong(temp_song, base_aram);
+  auto result =
+      zelda3::music::SpcSerializer::SerializeSong(temp_song, base_aram);
   if (!result.ok()) {
-    LOG_ERROR("MusicPlayer", "Failed to serialize segment: %s", result.status().message().data());
+    LOG_ERROR("MusicPlayer", "Failed to serialize segment: %s",
+              result.status().message().data());
     return;
   }
-
-  UploadSongToAram(result->data, result->base_address);
 
   UploadSongToAram(result->data, result->base_address);
 
@@ -921,8 +988,9 @@ void MusicPlayer::PreviewSegment(const zelda3::music::MusicSong& song, int segme
 
   apu.in_ports_[0] = 1;
   apu.in_ports_[1] = preview_segment_trigger_;
+  apu.RunApuCycles(kSpcInitCycles);
 
-  PrepareAudioPlayback();
+  PrepareAudioPlayback(true);
 
   // Calculate segment start tick for timeline positioning
   uint32_t segment_start_tick = 0;
@@ -938,14 +1006,22 @@ void MusicPlayer::PreviewSegment(const zelda3::music::MusicSong& song, int segme
   ticks_per_second_ = CalculateTicksPerSecond(tempo);
 
   TransitionTo(PlaybackMode::Previewing);
-  LOG_DEBUG("MusicPlayer", "Previewing segment %d at tick %u", segment_index, segment_start_tick);
+  LOG_DEBUG("MusicPlayer", "Previewing segment %d at tick %u", segment_index,
+            segment_start_tick);
 }
 
 void MusicPlayer::PreviewInstrument(int instrument_index) {
-  if (!EnsurePreviewReady()) return;
+  if (!music_bank_)
+    return;
+  if (sample_preview_dirty_) {
+    preview_initialized_ = false;
+  }
+  if (!EnsurePreviewReady())
+    return;
 
   auto* instrument = music_bank_->GetInstrument(instrument_index);
-  if (!instrument) return;
+  if (!instrument)
+    return;
 
   auto& apu = emulator_->snes().apu();
   int ch = 0;
@@ -957,44 +1033,59 @@ void MusicPlayer::PreviewInstrument(int instrument_index) {
   }
 
   apu.WriteToDsp(kDspKeyOff, 1 << ch);
-  for(int i=0; i<500; ++i) apu.Cycle();  // More cycles for DSP to stabilize
+  for (int i = 0; i < 500; ++i)
+    apu.Cycle();  // Settle DSP before key-on
+  apu.WriteToDsp(kDspKeyOff, 0x00);
 
   apu.WriteToDsp(ch_base + kDspSrcn, instrument->sample_index);
   apu.WriteToDsp(ch_base + kDspAdsr1, instrument->GetADByte());
   apu.WriteToDsp(ch_base + kDspAdsr2, instrument->GetSRByte());
-        apu.WriteToDsp(ch_base + kDspGain, instrument->gain);
-  
-        uint16_t pitch = zelda3::music::LookupNSpcPitch(0x80 + 36); // C4
-        pitch = (static_cast<uint32_t>(pitch) * instrument->pitch_mult) >> 12;
-  
-        apu.WriteToDsp(ch_base + kDspPitchLow, pitch & 0xFF);
-        apu.WriteToDsp(ch_base + kDspPitchHigh, (pitch >> 8) & 0x3F);
-  
+  apu.WriteToDsp(ch_base + kDspGain, instrument->gain);
+
+  uint16_t pitch = zelda3::music::LookupNSpcPitch(0x80 + 36);  // C4
+  if (instrument->pitch_mult > 0) {
+    pitch = (static_cast<uint32_t>(pitch) * instrument->pitch_mult) >> 12;
+  }
+
+  apu.WriteToDsp(ch_base + kDspPitchLow, pitch & 0xFF);
+  apu.WriteToDsp(ch_base + kDspPitchHigh, (pitch >> 8) & 0x3F);
+
   apu.WriteToDsp(ch_base + kDspVolL, 0x7F);
   apu.WriteToDsp(ch_base + kDspVolR, 0x7F);
 
   apu.WriteToDsp(kDspKeyOn, 1 << ch);
 
-  PrepareAudioPlayback();
+  PrepareAudioPlayback(true);
   TransitionTo(PlaybackMode::Previewing);
 }
 
 void MusicPlayer::PreviewSample(int sample_index) {
-  if (!EnsurePreviewReady()) return;
+  if (!music_bank_)
+    return;
+  if (!EnsurePreviewReady())
+    return;
 
   auto* sample = music_bank_->GetSample(sample_index);
-  if (!sample) return;
+  if (!sample || sample->brr_data.empty())
+    return;
 
   uint16_t temp_addr = 0x8000;
-  UploadSongToAram(sample->brr_data, temp_addr);
+  constexpr size_t kMaxPreviewBrrBytes = 0x7F00;
+  std::vector<uint8_t> brr_upload = sample->brr_data;
+  if (brr_upload.size() > kMaxPreviewBrrBytes) {
+    brr_upload.resize(kMaxPreviewBrrBytes);
+  }
+  sample_preview_dirty_ = true;
+  UploadSongToAram(brr_upload, temp_addr);
 
-  uint16_t loop_addr = temp_addr + sample->loop_point;
-  std::vector<uint8_t> dir = {
-    static_cast<uint8_t>(temp_addr & 0xFF),
-    static_cast<uint8_t>(temp_addr >> 8),
-    static_cast<uint8_t>(loop_addr & 0xFF),
-    static_cast<uint8_t>(loop_addr >> 8)
-  };
+  const uint16_t loop_offset = sample->loop_point < brr_upload.size()
+                                   ? static_cast<uint16_t>(sample->loop_point)
+                                   : 0;
+  uint16_t loop_addr = static_cast<uint16_t>(temp_addr + loop_offset);
+  std::vector<uint8_t> dir = {static_cast<uint8_t>(temp_addr & 0xFF),
+                              static_cast<uint8_t>(temp_addr >> 8),
+                              static_cast<uint8_t>(loop_addr & 0xFF),
+                              static_cast<uint8_t>(loop_addr >> 8)};
   UploadSongToAram(dir, 0x3C00);
 
   auto& apu = emulator_->snes().apu();
@@ -1007,9 +1098,11 @@ void MusicPlayer::PreviewSample(int sample_index) {
   }
 
   apu.WriteToDsp(kDspKeyOff, 1 << ch);
-  for(int i=0; i<500; ++i) apu.Cycle();  // More cycles for DSP to stabilize
+  for (int i = 0; i < 500; ++i)
+    apu.Cycle();  // Settle DSP before key-on
+  apu.WriteToDsp(kDspKeyOff, 0x00);
 
-  apu.WriteToDsp(ch_base + kDspSrcn, 0x00); // Sample 0
+  apu.WriteToDsp(ch_base + kDspSrcn, 0x00);  // Sample 0
   apu.WriteToDsp(ch_base + kDspAdsr1, 0xFF);
   apu.WriteToDsp(ch_base + kDspAdsr2, 0xE0);
   apu.WriteToDsp(ch_base + kDspGain, 0x7F);
@@ -1023,15 +1116,33 @@ void MusicPlayer::PreviewSample(int sample_index) {
 
   apu.WriteToDsp(kDspKeyOn, 1 << ch);
 
-  PrepareAudioPlayback();
+  PrepareAudioPlayback(true);
   TransitionTo(PlaybackMode::Previewing);
 }
 
 void MusicPlayer::PreviewCustomSong(int song_index) {
-  if (!EnsureAudioReady()) return;
+  if (!music_bank_ || !EnsureAudioReady())
+    return;
 
   auto* song = music_bank_->GetSong(song_index);
-  if (!song) return;
+  if (!song)
+    return;
+
+  if (preview_initialized_ || !spc_initialized_) {
+    InitializeDirectSpc();
+  }
+
+  uint8_t song_bank = song->bank;
+  if (current_spc_bank_ != song_bank) {
+    uint8_t rom_bank = song_bank + 1;
+    if ((song_bank == 3 || song_bank == 4) &&
+        !music_bank_->HasExpandedMusicPatch()) {
+      rom_bank = 1;
+      song_bank = 0;
+    }
+    UploadSoundBankFromRom(GetBankRomOffset(rom_bank));
+    current_spc_bank_ = song_bank;
+  }
 
   LOG_INFO("MusicPlayer", "Previewing custom song: %s", song->name.c_str());
 
@@ -1039,26 +1150,25 @@ void MusicPlayer::PreviewCustomSong(int song_index) {
   uint16_t base_aram = zelda3::music::kSongTableAram;
   auto result = zelda3::music::SpcSerializer::SerializeSong(*song, base_aram);
   if (!result.ok()) {
-    LOG_ERROR("MusicPlayer", "Failed to serialize song: %s", result.status().message().data());
+    LOG_ERROR("MusicPlayer", "Failed to serialize song: %s",
+              result.status().message().data());
     return;
   }
 
   // Upload serialized song data to APU RAM
   UploadSongToAram(result->data, result->base_address);
 
-  // Upload serialized song data to APU RAM
-  UploadSongToAram(result->data, result->base_address);
-
   auto& apu = emulator_->snes().apu();
 
-  // Trigger song 1 (our uploaded song is at the beginning of the table)
+  // Trigger song 1 with alternating trigger bit so consecutive previews retrigger.
+  direct_play_trigger_ ^= 0x01;
   apu.in_ports_[0] = 1;
-  apu.in_ports_[1] = 0x00;
+  apu.in_ports_[1] = direct_play_trigger_;
 
-  // Run APU cycles to start playback
-  for (int i = 0; i < kSpcInitCycles; i++) apu.Cycle();
+  // Execute SPC700 cycles to start playback
+  apu.RunApuCycles(kSpcInitCycles);
 
-  PrepareAudioPlayback();
+  PrepareAudioPlayback(true);
 
   // Update state
   playing_song_index_ = song_index;
@@ -1073,6 +1183,8 @@ void MusicPlayer::PreviewCustomSong(int song_index) {
 }
 
 void MusicPlayer::SeekToSegment(int segment_index) {
+  if (!music_bank_)
+    return;
   auto* song = music_bank_->GetSong(playing_song_index_);
   if (!song || segment_index < 0 ||
       segment_index >= static_cast<int>(song->segments.size())) {
@@ -1105,20 +1217,25 @@ void MusicPlayer::SeekToSegment(int segment_index) {
 const zelda3::music::MusicInstrument* MusicPlayer::ResolveInstrumentForEvent(
     const zelda3::music::MusicSegment& segment, int channel_index,
     uint16_t tick) const {
-  if (channel_index < 0 || channel_index >= 8) return nullptr;
+  if (!music_bank_ || channel_index < 0 || channel_index >= 8 ||
+      channel_index >= static_cast<int>(segment.tracks.size())) {
+    return nullptr;
+  }
 
   int instrument_index = -1;
   const auto& track = segment.tracks[channel_index];
 
   for (const auto& evt : track.events) {
-    if (evt.tick > tick) break;
+    if (evt.tick > tick)
+      break;
     if (evt.type == zelda3::music::TrackEvent::Type::Command &&
-        evt.command.opcode == 0xE0) { // SetInstrument
+        evt.command.opcode == 0xE0) {  // SetInstrument
       instrument_index = evt.command.params[0];
     }
   }
 
-  if (instrument_index == -1) return nullptr;
+  if (instrument_index == -1)
+    return nullptr;
   return music_bank_->GetInstrument(instrument_index);
 }
 
@@ -1202,7 +1319,8 @@ AudioQueueStatus MusicPlayer::GetAudioQueueStatus() const {
 // === Debug Actions ===
 
 void MusicPlayer::ClearAudioQueue() {
-  if (!emulator_) return;
+  if (!emulator_)
+    return;
 
   if (auto* audio = emulator_->audio_backend()) {
     audio->Clear();
@@ -1211,7 +1329,8 @@ void MusicPlayer::ClearAudioQueue() {
 }
 
 void MusicPlayer::ResetDspBuffer() {
-  if (!emulator_ || !emulator_->is_snes_initialized()) return;
+  if (!emulator_ || !emulator_->is_snes_initialized())
+    return;
 
   auto& dsp = emulator_->snes().apu().dsp();
   dsp.ResetSampleBuffer();
@@ -1219,7 +1338,8 @@ void MusicPlayer::ResetDspBuffer() {
 }
 
 void MusicPlayer::ForceNewFrame() {
-  if (!emulator_ || !emulator_->is_snes_initialized()) return;
+  if (!emulator_ || !emulator_->is_snes_initialized())
+    return;
 
   auto& dsp = emulator_->snes().apu().dsp();
   dsp.NewFrame();
@@ -1227,7 +1347,8 @@ void MusicPlayer::ForceNewFrame() {
 }
 
 void MusicPlayer::ReinitAudio() {
-  if (!emulator_) return;
+  if (!emulator_)
+    return;
 
   // Stop current playback
   Stop();
@@ -1241,6 +1362,6 @@ void MusicPlayer::ReinitAudio() {
   LOG_INFO("MusicPlayer", "Audio system marked for reinitialization");
 }
 
-} // namespace music
-} // namespace editor
-} // namespace yaze
+}  // namespace music
+}  // namespace editor
+}  // namespace yaze

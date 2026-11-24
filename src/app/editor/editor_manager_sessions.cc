@@ -1,4 +1,5 @@
 #include "app/editor/editor_manager.h"
+#include "app/editor/system/session/pending_rom_model_changes.h"
 
 #include <atomic>
 #include <cstdint>
@@ -343,8 +344,7 @@ void EditorManager::HandleSessionSwitched(size_t new_index, RomSession* session,
       // shape keeps it without re-reading object_handler.asm every frame.
       const bool can_preserve_source_counts =
           existing_state.has_value() &&
-          MatchesProjectCustomObjectShape(*existing_state,
-                                          custom_object_state);
+          MatchesProjectCustomObjectShape(*existing_state, custom_object_state);
       if (can_preserve_source_counts) {
         custom_object_state.source_declared_counts =
             existing_state->source_declared_counts;
@@ -1288,35 +1288,34 @@ bool EditorManager::SessionHasPendingUnsavedWork(size_t session_index) const {
            session->project_file_editor_state.modified));
 }
 
-bool EditorManager::SessionHasPendingRomWork(size_t session_index) const {
-  if (!session_coordinator_ ||
-      !session_coordinator_->IsValidSessionIndex(session_index)) {
-    return false;
-  }
+bool HasPendingRomModelChanges(const RomSession& session) {
+  const auto* graphics = static_cast<const GraphicsEditor*>(
+      session.editors.GetExistingEditor(EditorType::kGraphics));
+  const auto* message = static_cast<const MessageEditor*>(
+      session.editors.GetExistingEditor(EditorType::kMessage));
+  const auto* overworld = static_cast<const OverworldEditor*>(
+      session.editors.GetExistingEditor(EditorType::kOverworld));
+  const auto* dungeon = static_cast<const DungeonEditorV2*>(
+      session.editors.GetExistingEditor(EditorType::kDungeon));
+  return (graphics && graphics->HasPendingRomGraphicsChanges()) ||
+         (message && message->HasPendingMessageChanges()) ||
+         session.HasPendingGfxGroupChanges() ||
+         session.editors.HasPendingScreenChanges() ||
+         (overworld && (overworld->HasPendingNativeSpriteChanges() ||
+                        overworld->HasPendingNativeEndpointChanges() ||
+                        overworld->HasPendingNativeItemChanges())) ||
+         (dungeon && dungeon->HasPendingDungeonChanges()) ||
+         gfx::PaletteManager::Get().HasUnsavedChanges(&session.game_data);
+}
 
-  auto* session =
-      static_cast<RomSession*>(session_coordinator_->GetSession(session_index));
-  return session != nullptr &&
-         ((session->rom.is_loaded() && session->rom.dirty()) || ([&]() {
-            const auto* graphics = static_cast<GraphicsEditor*>(
-                session->editors.GetExistingEditor(EditorType::kGraphics));
-            return graphics && graphics->HasPendingRomGraphicsChanges();
-          }()) ||
-          ([&]() {
-            const auto* message = static_cast<MessageEditor*>(
-                session->editors.GetExistingEditor(EditorType::kMessage));
-            return message && message->HasPendingMessageChanges();
-          }()) ||
-          session->HasPendingGfxGroupChanges() ||
-          session->editors.HasPendingScreenChanges() || ([&]() {
-            const auto* overworld = static_cast<OverworldEditor*>(
-                session->editors.GetExistingEditor(EditorType::kOverworld));
-            return overworld && (overworld->HasPendingNativeSpriteChanges() ||
-                                 overworld->HasPendingNativeEndpointChanges() ||
-                                 overworld->HasPendingNativeItemChanges());
-          }()) ||
-          HasPendingDungeonChangesForSession(session_index) ||
-          gfx::PaletteManager::Get().HasUnsavedChanges(&session->game_data));
+bool EditorManager::SessionHasPendingRomWork(size_t session_index) const {
+  const auto* session =
+      session_coordinator_
+          ? static_cast<const RomSession*>(
+                session_coordinator_->GetSession(session_index))
+          : nullptr;
+  return session && ((session->rom.is_loaded() && session->rom.dirty()) ||
+                     HasPendingRomModelChanges(*session));
 }
 
 bool EditorManager::HasAnySessionPendingUnsavedWork() const {
