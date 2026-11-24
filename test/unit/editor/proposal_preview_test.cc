@@ -70,6 +70,9 @@ TEST_F(ProposalPreviewTest,
   std::ofstream(draft, std::ios::binary) << "abcDefG";
   const auto row = core::OfferPrivateRomToQueue(root / "queue", base, draft);
   ASSERT_TRUE(row.ok()) << row.status();
+  EXPECT_TRUE(
+      LoadIndexedProposalPreviewPages(root / "queue", row->revision_sha256)
+          .empty());
   auto pages = LoadProposalPreviewPages(*row, root / "queue");
   ASSERT_EQ(pages.size(), 1u);
   EXPECT_TRUE(pages[0].byte_map);

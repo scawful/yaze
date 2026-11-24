@@ -27,6 +27,9 @@ struct ProposalPreviewPage {
   bool byte_map = false;
 };
 
+// Reads only the revision-bound artwork index; never opens a packet or ROM.
+std::vector<ProposalPreviewPage> LoadIndexedProposalPreviewPages(
+    const std::filesystem::path& directory, const std::string& revision);
 std::vector<ProposalPreviewPage> LoadProposalPreviewPages(
     const core::ProposalQueueEntry& entry,
     const std::filesystem::path& directory);
