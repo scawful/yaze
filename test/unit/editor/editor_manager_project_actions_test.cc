@@ -45,6 +45,7 @@
 #include "rom/rom.h"
 #include "test_utils.h"
 #include "testing.h"
+#include "util/file_util.h"
 #include "util/i18n/tr.h"
 #include "util/indexed_png.h"
 #include "util/platform_paths.h"
@@ -5030,6 +5031,87 @@ class EditorControlRomSwapTest : public ::testing::Test {
   std::string descriptor_before_;
   std::vector<uint8_t> rom_before_;
 };
+
+TEST_F(EditorControlRomSwapTest,
+       PrivateRomComparisonRequiresPendingDungeonRoomSave) {
+  const auto offer = core::OfferPrivateRomToQueue(temp_dir_.path / "proposals",
+                                                  rom_path_, candidate_path_);
+  ASSERT_TRUE(offer.ok()) << offer.status();
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+  dungeon->rooms()[0].SetPalette(0x2A);
+  ASSERT_TRUE(dungeon->HasPendingDungeonChanges());
+  ASSERT_EQ(manager_->GetCurrentRom()->vector(), rom_before_);
+  const auto status = manager_->OpenPrivateRomDiffForReview(*offer);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(status.message().find("Save"), std::string_view::npos);
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_before_);
+  manager_->Quit();
+  EXPECT_TRUE(manager_->HasPendingUnsavedSessionAction());
+  manager_->CancelPendingUnsavedSessionAction();
+}
+
+TEST_F(EditorControlRomSwapTest,
+       PrivateRomExportChecksNewPaletteEditsAndKeepsBufferedRomChanges) {
+  const auto offer = core::OfferPrivateRomToQueue(temp_dir_.path / "proposals",
+                                                  rom_path_, candidate_path_);
+  ASSERT_TRUE(offer.ok()) << offer.status();
+  // Edits already represented in the ROM image are part of the copy.
+  constexpr size_t changed_pc = 0x30;
+  const auto* before = manager_->GetCurrentRom();
+  const uint8_t changed = before->vector()[changed_pc] ^ 0x7F;
+  ASSERT_OK(manager_->GetCurrentRom()->WriteByte(changed_pc, changed));
+  const auto buffered = manager_->GetCurrentRom()->vector();
+  ASSERT_OK(manager_->OpenPrivateRomDiffForReview(*offer));
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280, 900);
+  io.DeltaTime = 1.0f / 60.0f;
+  const auto draw = [&]() {
+    ImGui::NewFrame();
+    manager_->DrawPrivateRomDiffForReview();
+    ImGui::Render();
+  };
+  draw();
+  auto* view =
+      ImGui::FindWindowByName("Private ROM comparison###PrivateRomComparison");
+  ASSERT_NE(view, nullptr);
+  ImGui::ActivateItemByID(view->GetID("Select applicable"));
+  draw();
+  const auto save_copy = [&](const std::filesystem::path& path) {
+    util::ScopedSaveFileDialogResultForTesting dialog(path.string());
+    ImGui::ActivateItemByID(view->GetID("Save merged copy…"));
+    draw();
+    return dialog.consumed();
+  };
+  const auto first = temp_dir_.path / "buffered.sfc";
+  EXPECT_TRUE(save_copy(first));
+  ASSERT_TRUE(std::filesystem::exists(first));
+  ASSERT_EQ(static_cast<uint8_t>(ReadFile(first).at(changed_pc)), changed);
+
+  auto* data = manager_->GetCurrentGameData();
+  ASSERT_NE(data, nullptr);
+  auto* group = data->palette_groups.get_group("dungeon_main");
+  ASSERT_NE(group, nullptr);
+  group->clear();
+  gfx::SnesPalette palette;
+  palette.AddColor(gfx::SnesColor(0x0100));
+  group->AddPalette(palette);
+  auto& palettes = gfx::PaletteManager::Get();
+  palettes.Initialize(data);
+  absl::Cleanup reset = [&palettes]() {
+    palettes.ResetForTesting();
+  };
+  ASSERT_OK(palettes.SetColor("dungeon_main", 0, 0, gfx::SnesColor(0x1111)));
+  ASSERT_TRUE(palettes.HasUnsavedChanges(data));
+  ASSERT_EQ(manager_->GetCurrentRom()->vector(), buffered);
+
+  const auto stale_copy = temp_dir_.path / "stale.sfc";
+  EXPECT_FALSE(save_copy(stale_copy));
+  EXPECT_FALSE(std::filesystem::exists(stale_copy));
+  EXPECT_TRUE(palettes.HasUnsavedChanges(data));
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), buffered);
+}
 
 TEST_F(EditorControlRomSwapTest, RejectsEachStaleIdentityAndMalformedArgument) {
   const auto request = Request();
