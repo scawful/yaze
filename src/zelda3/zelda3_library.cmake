@@ -34,6 +34,7 @@ set(
   zelda3/dungeon/dungeon_editor_system.cc
   zelda3/dungeon/dungeon_object_editor.cc
   zelda3/dungeon/dungeon_object_registry.cc
+  zelda3/dungeon/split_room_edit.cc
   zelda3/dungeon/dungeon_stream_allocator.cc
   zelda3/dungeon/dungeon_validator.cc
   zelda3/dungeon/geometry/object_geometry.cc

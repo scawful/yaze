@@ -8,11 +8,26 @@
 
 #include "app/editor/dungeon/ui/window/object_tile_editor_panel.h"
 #include "app/editor/dungeon/ui/window/room_tag_editor_panel.h"
+#include "app/editor/system/session/hack_manifest_save_validation.h"
 #include "util/macro.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze::editor {
 namespace {
+
+class ExpandedRoomAction final : public UndoAction {
+ public:
+  ExpandedRoomAction(std::string description,
+                     std::function<absl::Status(bool)> apply)
+      : description_(std::move(description)), apply_(std::move(apply)) {}
+  absl::Status Undo() override { return apply_(true); }
+  absl::Status Redo() override { return apply_(false); }
+  std::string Description() const override { return description_; }
+
+ private:
+  std::string description_;
+  std::function<absl::Status(bool)> apply_;
+};
 
 class RoomMetadataAction final : public UndoAction {
  public:
@@ -49,6 +64,73 @@ class RoomMetadataAction final : public UndoAction {
 };
 
 }  // namespace
+
+absl::Status DungeonEditorV2::ApplyExpandedRoomPatch(
+    zelda3::SplitRoomPatch patch, std::string description) {
+  auto apply = [this, owner = rom_,
+                patch = std::move(patch)](bool undo) -> absl::Status {
+    if (!owner || owner != rom_)
+      return absl::FailedPreconditionError(
+          "Room belongs to a different ROM session");
+    if (const auto* project = dependencies_.project) {
+      if (project->rom_metadata.write_policy ==
+          project::RomWritePolicy::kReadOnly)
+        return absl::PermissionDeniedError("Project ROM is read-only");
+      if (!project->hack_manifest_file.empty() &&
+          !project->hack_manifest.loaded())
+        return absl::FailedPreconditionError(
+            "Project hack manifest is unavailable");
+      if (project->hack_manifest.loaded()) {
+        std::vector<std::pair<uint32_t, uint32_t>> ranges;
+        for (const auto& w : patch.writes)
+          ranges.emplace_back(w.pc, w.pc + w.after.size());
+        RETURN_IF_ERROR(ValidateHackManifestSaveConflicts(
+            project->hack_manifest, project->rom_metadata.write_policy, ranges,
+            "expanded dungeon rooms", "DungeonEditorV2",
+            dependencies_.toast_manager));
+      }
+    }
+    return patch.Apply(*owner, undo);
+  };
+  RETURN_IF_ERROR(apply(false));
+  undo_manager_.Push(std::make_unique<ExpandedRoomAction>(
+      std::move(description), std::move(apply)));
+  return absl::OkStatus();
+}
+
+absl::Status DungeonEditorV2::CreateExpandedRoom(int room) {
+  if (!rom_)
+    return absl::FailedPreconditionError("No ROM loaded");
+  const auto& flags = core::FeatureFlags::get().dungeon;
+  if (!flags.kSaveRoomHeaders || !flags.kSaveObjects)
+    return absl::FailedPreconditionError(
+        "Enable Save Objects and Save Room Headers to create a room");
+  if (dependencies_.project) {
+    const auto& registry =
+        dependencies_.project->hack_manifest.project_registry();
+    for (const auto& dungeon : registry.dungeons)
+      for (const auto& entry : dungeon.rooms)
+        if (entry.id == room)
+          return absl::FailedPreconditionError(
+              absl::StrCat("Room already belongs to ", dungeon.name));
+  }
+  ASSIGN_OR_RETURN(auto patch, zelda3::PlanSplitRoomCreation(*rom_, room));
+  return ApplyExpandedRoomPatch(std::move(patch),
+                                absl::StrFormat("Create room $%03X", room));
+}
+
+absl::Status DungeonEditorV2::PlaceExpandedRoomObject(
+    int room, zelda3::SplitRoomObjectPlacement object) {
+  if (!rom_)
+    return absl::FailedPreconditionError("No ROM loaded");
+  if (!core::FeatureFlags::get().dungeon.kSaveObjects)
+    return absl::FailedPreconditionError(
+        "Enable Save Objects to edit expanded room objects");
+  ASSIGN_OR_RETURN(auto patch,
+                   zelda3::PlanSplitRoomObjectPlacement(*rom_, room, object));
+  return ApplyExpandedRoomPatch(
+      std::move(patch), absl::StrFormat("Place object in room $%03X", room));
+}
 
 absl::Status DungeonEditorV2::EditRoomMetadata(int room_id,
                                                const RoomMetadataEdit& edit) {

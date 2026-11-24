@@ -2,6 +2,7 @@
 #define YAZE_ZELDA3_DUNGEON_DUNGEON_STREAM_ALLOCATOR_H_
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -166,6 +167,15 @@ absl::StatusOr<DungeonStreamRecord> ReadDungeonObjectStream(const Rom& rom,
 // object loaders. It cannot select a live water state or authorize a write.
 absl::StatusOr<DungeonStreamRecord> InspectDungeonObjectStream(const Rom& rom,
                                                                int room_id);
+
+// Decode one room stream in a caller-owned bounded slice. Other bytes may
+// follow the terminator. Both offsets are relative to the start of the slice.
+struct DungeonObjectStreamExtent {
+  uint32_t size;
+  uint32_t door_offset;
+};
+absl::StatusOr<DungeonObjectStreamExtent> InspectDungeonObjectBytes(
+    std::span<const uint8_t> bytes);
 
 // Offset from the start of an encoded object stream (header included) to the
 // first door byte, or to the final terminator of a doorless stream. The

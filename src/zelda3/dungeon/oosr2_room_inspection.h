@@ -44,6 +44,16 @@ class Oosr2RoomInspection {
     return Oosr2RoomInspection(rom);
   }
 
+  static uint32_t HeaderSlot(int room) {
+    return room < kSplit ? 0x110000 + 2 * room : 0x117E00 + 2 * (room - kSplit);
+  }
+  static uint32_t ObjectSlot(int room) {
+    return room < kSplit ? 0x0F8000 + 3 * room : 0x117E20 + 3 * (room - kSplit);
+  }
+  static uint32_t DoorSlot(int room) {
+    return room < kSplit ? 0x0F83C0 + 3 * room : 0x117E50 + 3 * (room - kSplit);
+  }
+
   struct RoomInfo {
     bool staged = false;
     bool empty_objects = false;
@@ -60,10 +70,9 @@ class Oosr2RoomInspection {
     if (room < kLegacyDungeonRoomCount || room >= kCount)
       return absl::OutOfRangeError("Room outside the expanded matrix");
     const bool high = room >= kSplit;
-    const int index = high ? room - kSplit : room;
-    const int extended = high ? index : room - kLegacyDungeonRoomCount;
-    const uint16_t header = internal::ReadRoomLayoutLe16(
-        rom_, (high ? 0x117E00 : 0x110000) + 2 * index);
+    const int extended = room - (high ? kSplit : kLegacyDungeonRoomCount);
+    const uint16_t header =
+        internal::ReadRoomLayoutLe16(rom_, HeaderSlot(room));
     RoomInfo info;
     if (header == 0)
       return info;
@@ -72,8 +81,8 @@ class Oosr2RoomInspection {
       return internal::ReadRoomLayoutLe16(rom_, offset) |
              (static_cast<uint32_t>(rom_[offset + 2]) << 16);
     };
-    info.objects = read_long((high ? 0x117E20 : 0x0F8000) + 3 * index);
-    info.doors = read_long((high ? 0x117E50 : 0x0F83C0) + 3 * index);
+    info.objects = read_long(ObjectSlot(room));
+    info.doors = read_long(DoorSlot(room));
     info.sprites =
         0x090000u | internal::ReadRoomLayoutLe16(
                         rom_, (high ? 0x04EC00 : 0x04EABC) + 2 * extended);

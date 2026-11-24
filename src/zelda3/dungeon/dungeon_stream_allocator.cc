@@ -1021,6 +1021,17 @@ absl::Status ValidatePlanAgainstInventory(
 
 }  // namespace
 
+absl::StatusOr<DungeonObjectStreamExtent> InspectDungeonObjectBytes(
+    std::span<const uint8_t> bytes) {
+  // A single LoROM stream cannot cross a 32 KiB bank.
+  if (bytes.size() > 0x8000)
+    return absl::OutOfRangeError("Dungeon object slice crosses a bank");
+  uint32_t door_offset = 0;
+  ASSIGN_OR_RETURN(uint32_t size,
+                   ParseObjectStream(bytes, 0, bytes.size(), &door_offset));
+  return DungeonObjectStreamExtent{size, door_offset};
+}
+
 absl::StatusOr<uint32_t> DungeonObjectDoorListOffset(
     const std::vector<uint8_t>& encoded_stream) {
   return ObjectDoorListOffset(encoded_stream);

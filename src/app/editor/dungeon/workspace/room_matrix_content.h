@@ -29,6 +29,7 @@
 #include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_layer_manager.h"
+#include "zelda3/dungeon/split_room_edit.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze {
@@ -86,6 +87,14 @@ class RoomMatrixContent : public WindowContent {
     on_room_intent_ = std::move(callback);
   }
 
+  void SetExpandedCreationCallback(std::function<absl::Status(int)> callback) {
+    on_expanded_creation_ = std::move(callback);
+  }
+  void SetExpandedObjectCallback(
+      std::function<absl::Status(int, zelda3::SplitRoomObjectPlacement)>
+          callback) {
+    on_expanded_object_ = std::move(callback);
+  }
   // Resolve the graphics owner without changing a shared room or selection.
   void SetPreviewEntranceBlocksetResolver(
       std::function<uint8_t(int)> resolver) {
@@ -126,6 +135,9 @@ class RoomMatrixContent : public WindowContent {
     current_room_id_ = nullptr;
     active_rooms_ = nullptr;
     on_room_selected_ = {};
+    on_expanded_object_ = {};
+    on_expanded_creation_ = {};
+    edit_error_.clear();
     on_room_swap_ = {};
     on_room_intent_ = {};
     preview_entrance_blockset_resolver_ = {};
@@ -470,7 +482,10 @@ class RoomMatrixContent : public WindowContent {
       ImGui::TextWrapped("%s", std::string(view.status().message()).c_str());
       return;
     }
-    ImGui::TextDisabled("OOSR v2   $128–$14F   Read-only");
+    const bool editable = (on_expanded_object_ || on_expanded_creation_) &&
+                          zelda3::HasStagedSplitRoomLoaders(rom);
+    ImGui::TextDisabled("%s", editable ? "OOSR v2   $128–$14F"
+                                       : "OOSR v2   $128–$14F   Read-only");
     const float cell =
         ImGui::CalcTextSize("14F").x + 2 * ImGui::GetStyle().FramePadding.x;
     const int columns =
@@ -488,8 +503,10 @@ class RoomMatrixContent : public WindowContent {
             ImGuiStyleVar_Alpha,
             ImGui::GetStyle().Alpha * ImGui::GetStyle().DisabledAlpha);
       if (ImGui::Selectable(label.c_str(), id == inspected_room_, 0,
-                            ImVec2(cell, ImGui::GetFrameHeight())))
+                            ImVec2(cell, ImGui::GetFrameHeight()))) {
         inspected_room_ = id;
+        edit_error_.clear();
+      }
       if (unstaged)
         ImGui::PopStyleVar();
       gui::AutoRegisterLastItem("button",
@@ -505,6 +522,14 @@ class RoomMatrixContent : public WindowContent {
       ImGui::TextWrapped("%s", std::string(info.status().message()).c_str());
     } else if (!info->staged) {
       ImGui::TextUnformatted(tr("Unstaged header"));
+      if (editable && on_expanded_creation_ &&
+          inspected_room_ == zelda3::kQualifiedSplitRoomCreationSlot) {
+        if (ImGui::Button(tr("Create empty room"))) {
+          edit_error_ =
+              std::string(on_expanded_creation_(inspected_room_).message());
+        }
+        gui::AutoRegisterLastItem("button", "Create expanded room");
+      }
     } else {
       ImGui::TextUnformatted(info->empty_objects ? tr("Empty object stream")
                                                  : tr("Staged room"));
@@ -513,8 +538,27 @@ class RoomMatrixContent : public WindowContent {
       ImGui::Text("Objects $%06X   Doors $%06X", info->objects, info->doors);
       ImGui::Text("Sprites $%06X   Message $%04X", info->sprites,
                   info->message);
+      if (editable && on_expanded_object_) {
+        ImGui::InputInt(tr("Object ID (hex)"), &placement_.id, 0, 0,
+                        ImGuiInputTextFlags_CharsHexadecimal);
+        ImGui::InputInt(tr("Tile X"), &placement_.x);
+        ImGui::InputInt(tr("Tile Y"), &placement_.y);
+        ImGui::InputInt(tr("Object size"), &placement_.size);
+        if (ImGui::Button(tr("Add object to primary layer"))) {
+          edit_error_ = std::string(
+              on_expanded_object_(inspected_room_, placement_).message());
+        }
+        gui::AutoRegisterLastItem("button", "Add expanded room object");
+      }
     }
+    if (!edit_error_.empty())
+      ImGui::TextWrapped("%s", edit_error_.c_str());
   }
+  std::function<absl::Status(int, zelda3::SplitRoomObjectPlacement)>
+      on_expanded_object_;
+  std::function<absl::Status(int)> on_expanded_creation_;
+  zelda3::SplitRoomObjectPlacement placement_{0xC8, 16, 16, 0};
+  std::string edit_error_;
   int inspected_room_ = zelda3::kLegacyDungeonRoomCount;
 
  public:

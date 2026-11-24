@@ -964,6 +964,12 @@ void DungeonEditorV2::Initialize() {
           SwapRoomInPanel(old_room, new_room);
         },
         &rooms_);
+    matrix_panel->SetExpandedCreationCallback(
+        [this](int id) { return CreateExpandedRoom(id); });
+    matrix_panel->SetExpandedObjectCallback(
+        [this](int id, zelda3::SplitRoomObjectPlacement object) {
+          return PlaceExpandedRoomObject(id, object);
+        });
     matrix_panel->SetRoomIntentCallback(
         [this](int room_id, RoomSelectionIntent intent) {
           OnRoomSelected(room_id, intent);

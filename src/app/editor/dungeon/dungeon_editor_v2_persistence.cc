@@ -73,6 +73,7 @@
 #include "zelda3/dungeon/dungeon_stream_allocator.h"
 #include "zelda3/dungeon/dungeon_validator.h"
 #include "zelda3/dungeon/object_dimensions.h"
+#include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/water_fill_zone.h"
 #include "zelda3/resource_labels.h"
@@ -825,6 +826,17 @@ absl::Status DungeonEditorV2::Save() {
   // A sprite/item drag can first become dirty when the gesture is released.
   // Direct Save callers need the same post-finalization check as File > Save.
   RETURN_IF_ERROR(ValidateSaveScope());
+  // Split-room commands already updated the ROM buffer. The legacy
+  // serializers cannot address both pointer blocks on this format.
+  if (zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
+    RETURN_IF_ERROR(zelda3::CheckSplitRoomAuthoringRom(*rom_));
+    if (HasPendingDungeonChanges() ||
+        gfx::PaletteManager::Get().HasUnsavedChanges(game_data_))
+      return absl::FailedPreconditionError(
+          "Split-table room Save cannot serialize pending dungeon or palette "
+          "model edits. Their drafts have been retained.");
+    return absl::OkStatus();
+  }
   const auto& flags = core::FeatureFlags::get().dungeon;
   const bool native =
       rom::IsNativeSpecialOverworldLayout(rom_->InspectLyraLayout());
