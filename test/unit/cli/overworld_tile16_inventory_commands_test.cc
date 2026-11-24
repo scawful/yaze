@@ -116,6 +116,7 @@ TEST(OverworldTile16InventoryCommandsTest, StatsReportsOostAndHazardsJson) {
 
 TEST(OverworldTile16InventoryCommandsTest, SwapDryRunAndWriteOnWorld1Bank) {
   Rom rom = BuildOostNativeRom();
+  const auto original = rom.vector();
   const auto tmp_rom =
       std::filesystem::temp_directory_path() /
       ("oost_tile16_swap_test_" +
@@ -126,7 +127,7 @@ TEST(OverworldTile16InventoryCommandsTest, SwapDryRunAndWriteOnWorld1Bank) {
   handlers::OverworldTile16SwapCommandHandler swap_handler;
   std::string dry_out;
   const auto dry_status =
-      swap_handler.Run({"--tile-a=0x695", "--tile-b=0x302", "--mode=swap-defs",
+      swap_handler.Run({"--tile-a=0x695", "--tile-b=0x800", "--mode=swap-defs",
                         "--scope=world", "--world=dw", "--json"},
                        &rom, &dry_out);
   ASSERT_TRUE(dry_status.ok()) << dry_status << "\n" << dry_out;
@@ -140,7 +141,7 @@ TEST(OverworldTile16InventoryCommandsTest, SwapDryRunAndWriteOnWorld1Bank) {
   // 2. Write swap-defs to temporary output ROM and verify World-1 bank traded.
   std::string write_out;
   const auto write_status = swap_handler.Run(
-      {"--tile-a=0x695", "--tile-b=0x302", "--mode=swap-defs", "--scope=world",
+      {"--tile-a=0x695", "--tile-b=0x800", "--mode=swap-defs", "--scope=world",
        "--world=dw", "--write", "--output=" + tmp_rom.string(), "--json"},
       &rom, &write_out);
   ASSERT_TRUE(write_status.ok()) << write_status << "\n" << write_out;
@@ -148,17 +149,24 @@ TEST(OverworldTile16InventoryCommandsTest, SwapDryRunAndWriteOnWorld1Bank) {
   ASSERT_FALSE(write_doc.is_discarded()) << write_out;
   EXPECT_TRUE(write_doc["written"].get<bool>());
 
-  // Reopen saved ROM and verify 0x302 now holds the $65 Minish bridge CHRs!
+  // Reopen the real output. Only the selected low and high definition may differ.
   Rom reopened;
   ASSERT_TRUE(reopened.LoadFromFile(tmp_rom.string()).ok());
   std::filesystem::remove(tmp_rom);
+
+  constexpr size_t low = zelda3::kOostDefaultWorld1Pc + 0x695 * 8;
+  constexpr size_t high = zelda3::kOostDefaultWorld1HiPc;
+  auto expected = original;
+  std::swap_ranges(expected.begin() + low, expected.begin() + low + 8,
+                   expected.begin() + high);
+  EXPECT_EQ(reopened.vector(), expected);
 
   auto parsed_after = zelda3::InspectOostHeader(reopened);
   ASSERT_TRUE(parsed_after.ok() && parsed_after->has_value());
   auto w1_after = zelda3::ReadOostWorld1Table(reopened, **parsed_after);
   ASSERT_TRUE(w1_after.ok());
-  EXPECT_EQ((*w1_after)[0x302].tile0_.id_, 0x097);
-  EXPECT_EQ((*w1_after)[0x695].tile0_.id_, 0x0A2);
+  EXPECT_EQ((*w1_after)[0x800].tile0_.id_, 0x097);
+  EXPECT_EQ((*w1_after)[0x695].tile0_.id_, 0x180);
 }
 
 TEST(OverworldTile16InventoryCommandsTest, ValidateAndDoctorReportOost) {
