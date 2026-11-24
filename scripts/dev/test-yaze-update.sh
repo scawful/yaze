@@ -138,6 +138,29 @@ MOCK
   grep -q 'staged z3ed is missing or its SHA-256 changed' "$fixture/install.log"
   [[ ! -e "$ROLLBACK_DIR" && ! -e "$APP_DST" ]]
 
+  # Finder should retire the exact previous qualified shortcut before
+  # registering the installed app. Keep unrelated app registrations intact.
+  cp "$main_bin/z3ed" "$LATEST_LINK/z3ed"
+  printf 'fixture' > "$LATEST_LINK/yaze.app/Contents/Info.plist"
+  function /usr/libexec/PlistBuddy { echo com.scawful.yaze.qualified; }
+  function /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister {
+    printf '%s %s\n' "$1" "$2" >> "$fixture/registrations"
+  }
+  old_app="$QUAL_ROOT/earlier/yaze.app"
+  mkdir -p "$old_app"
+  ln -s "$old_app" "$ORACLE_YAZE_LINK"
+  install_latest "" 0 "" "" > "$fixture/install.log"
+  actual_old=$(cd -P "$old_app" && pwd)
+  [[ "$(cat "$fixture/registrations")" == "$(printf '%s\n' "-u $actual_old" "-f $APP_DST")" ]]
+  : > "$fixture/registrations"
+  install_latest "" 0 "" "" > "$fixture/install.log"
+  [[ "$(cat "$fixture/registrations")" == "-f $APP_DST" ]]
+  : > "$fixture/registrations"
+  mkdir -p "$fixture/unrelated/yaze.app"
+  ln -sfn "$fixture/unrelated/yaze.app" "$ORACLE_YAZE_LINK"
+  install_latest "" 0 "" "" > "$fixture/install.log"
+  [[ "$(cat "$fixture/registrations")" == "-f $APP_DST" ]]
+
   [[ "$(resolve_bin_dir "$wt")" == "$legacy" ]]
   [[ "$(resolve_bin_dir "$wt" build/presets/mac-main/bin/Debug)" == "$main_bin" ]]
   if resolve_bin_dir "$wt" build/missing >/dev/null 2>&1; then exit 1; fi

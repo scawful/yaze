@@ -421,6 +421,14 @@ install_latest() {
   # qualified bundle by path without launching it or changing user defaults.
   if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DST/Contents/Info.plist" 2>/dev/null || true)" == "com.scawful.yaze.qualified" ]]; then
     local lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    # A shortcut-launched qualified copy may outrank the installed bundle.
+    # Retire its Finder registration when its Oracle shortcut moves forward.
+    local previous_app qualified_root
+    previous_app=$(cd -P "$ORACLE_YAZE_LINK" 2>/dev/null && pwd) || previous_app=""
+    qualified_root=$(cd -P "$QUAL_ROOT" && pwd)
+    if [[ "$previous_app" == "$qualified_root"/*/yaze.app && ! "$previous_app" -ef "$staged_app" ]]; then
+      "$lsregister" -u "$previous_app" || printf 'Warning: Finder could not retire %s.\n' "$previous_app" >&2
+    fi
     "$lsregister" -f "$APP_DST" || printf 'Warning: Finder could not register %s for proposal documents.\n' "$APP_DST" >&2
   fi
 
