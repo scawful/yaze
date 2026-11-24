@@ -55,6 +55,18 @@ class Cpu {
   void SetIrq(bool state) { irq_wanted_ = state; }
   void Nmi() { nmi_wanted_ = true; }
 
+  // Clear any pending reset/halt/interrupt latches before jumping directly
+  // into an isolated handler routine after Reset().
+  void ClearPendingReset() {
+    reset_wanted_ = false;
+    stopped_ = false;
+    waiting_ = false;
+    irq_wanted_ = false;
+    nmi_wanted_ = false;
+    int_wanted_ = false;
+    int_delay_ = false;
+  }
+
   std::vector<uint32_t> breakpoints_;
   // REMOVED: instruction_log_ - replaced by efficient DisassemblyViewer
 
