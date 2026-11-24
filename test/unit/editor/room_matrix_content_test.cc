@@ -683,6 +683,24 @@ TEST_F(RoomMatrixFixedPreviewTest,
   EXPECT_EQ(rom.vector(), expected);
 }
 
+TEST(Oosr2MatrixInspectionTest, ActivatesSplitMatrixAndClearsUndoOnReload) {
+  auto data = SplitRoomAuthoringFixture();
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  DungeonEditorV2 editor(&rom);
+  ASSERT_TRUE(editor.Load().ok());
+  ASSERT_TRUE(
+      editor.PlaceExpandedRoomObject(kSplitEditRoom, {0xC8, 16, 16, 0}).ok());
+  ASSERT_TRUE(editor.CanUndo());
+  ASSERT_TRUE(rom.LoadFromData(data).ok());
+  ASSERT_TRUE(editor.RefreshRomBackedState().ok());
+  EXPECT_FALSE(editor.CanUndo());
+  EXPECT_EQ(rom.vector(), data);
+  rom.mutable_vector()[zelda3::kExpandedRoomMetadataPc + 0x14] ^= 1;
+  EXPECT_FALSE(editor.Load().ok());
+  EXPECT_FALSE(editor.RefreshRomBackedState().ok());
+}
+
 TEST(Oosr2MatrixInspectionTest, RefusesUnsafePlacementWithoutWriting) {
   using View = zelda3::Oosr2RoomInspection;
   constexpr zelda3::SplitRoomObjectPlacement placement{0xC8, 16, 16, 0};
