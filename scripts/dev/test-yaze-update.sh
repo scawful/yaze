@@ -85,6 +85,26 @@ MOCK
   main_bin="$(cd "$wt" && pwd -P)/build/presets/mac-main/bin/Debug"
   grep -Fqx "source_bin_dir=$main_bin" "$LATEST_LINK/BUILD_INFO.txt"
 
+  grep -Fqx "cli_sha256=$(file_sha256 "$main_bin/z3ed")" "$LATEST_LINK/BUILD_INFO.txt"
+
+  # An incomplete input must preserve both members of the published pair.
+  if stage_worktree "$wt" "$legacy" >/dev/null 2>&1; then exit 1; fi
+  [[ "$(cat "$LATEST_LINK/yaze.app/Contents/MacOS/yaze")" == windowed ]]
+  [[ "$(cat "$LATEST_LINK/z3ed")" == cli ]]
+
+  # Installation must stop before touching the destination or rollback storage.
+  APP_DST="$fixture/installed.app"
+  ROLLBACK_DIR="$fixture/rollback"
+  ORACLE_LOCK_SCRIPT="$fixture/no-lock-script"
+  ORACLE_LAUNCHER="$fixture/no-launcher"
+  ORACLE_YAZE_LINK="$fixture/oracle-app"
+  LOCAL_Z3ED="$fixture/bin/z3ed"
+  function is_app_running { return 1; }
+  printf damaged > "$LATEST_LINK/z3ed"
+  if install_latest "" 0 "" "" > "$fixture/install.log" 2>&1; then exit 1; fi
+  grep -q 'staged z3ed is missing or its SHA-256 changed' "$fixture/install.log"
+  [[ ! -e "$ROLLBACK_DIR" && ! -e "$APP_DST" ]]
+
   [[ "$(resolve_bin_dir "$wt")" == "$legacy" ]]
   [[ "$(resolve_bin_dir "$wt" build/presets/mac-main/bin/Debug)" == "$main_bin" ]]
   if resolve_bin_dir "$wt" build/missing >/dev/null 2>&1; then exit 1; fi

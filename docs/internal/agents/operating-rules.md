@@ -65,18 +65,22 @@ disagrees, this page wins; fix the older page or link here.
 
 ## 4. Updating yaze and z3ed (until 1.0)
 
-1. Agents may install new builds whenever their tests pass:
-   `/Applications/yaze.app` and PATH `z3ed` through
-   `scripts/dev/local-workflow.sh sync`, Yaze Nightly through
-   `scripts/install-nightly-local.sh`. No approval needed before 1.0.
-2. Before replacing an app, check it is not running
-   (`pgrep -f '<app path>/Contents/MacOS/'`). If it is open, wait; do not quit
-   it. `sync` overwrites with `rsync --delete` and keeps no copy, so first save
-   one: `ditto /Applications/yaze.app ~/.yaze/rollback/yaze-$(date +%Y%m%d%H%M).app`
-   (keep the newest two).
-3. After installing, check `scripts/yaze --which` and `scripts/z3ed --which`
-   and note the installed commit in your coord task.
-4. Revisit this section when 1.0 is tagged.
+1. Publish the newest qualified integration to the main Mac app when its
+   checks pass. The integration owner publishes the editor and z3ed built
+   together from the same clean checkout. Swarm owners deliver their candidate
+   SHAs and evidence to that owner.
+2. Run `scripts/dev/yaze-update.sh --stage "$worktree" --bin-dir "$bin_dir"`
+   on the verified native-window pair. When Yaze is closed this updates
+   `/Applications/yaze.app`, Open Oracle, and the PATH z3ed, and leaves Yaze
+   closed. During an active session it stages **Update & Relaunch**. The
+   user's next click controls the restart. A running app needs no agent prompt
+   or background updater.
+3. Check `~/.yaze/bin/yaze-update --status` for the installed and staged builds,
+   the Oracle launcher, and the CLI link. Record the commit and focused checks
+   in the coord task. `scripts/yaze --which` and `scripts/z3ed --which`
+   separately identify the development checkout's binaries.
+4. The updater retains the two newest app rollback copies. Yaze Nightly uses
+   `scripts/install-nightly-local.sh`. Revisit this policy at 1.0.
 
 ## 5. End-user support
 
