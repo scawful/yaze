@@ -198,25 +198,20 @@ TEST(SpriteAuthoringTest, ZsmSaveNormalizesBoolBytesAndEmptyStatRoundTrip) {
 
   sprite.editor.Frames[0].Tiles[0].mirror_y = true;
   sprite.property_canfall.IsChecked = true;
+  sprite.property_health.Text.clear();
   ASSERT_TRUE(sprite.Save(path.string()).ok());
-  std::vector<uint8_t> bytes_dirty = read_file_bytes(path);
-  ASSERT_EQ(bytes_false.size(), bytes_dirty.size());
+  std::vector<uint8_t> bytes_true = read_file_bytes(path);
+  ASSERT_EQ(bytes_false.size(), bytes_true.size());
 
   std::vector<size_t> changed_bool_offsets;
   for (size_t i = 0; i < bytes_false.size(); ++i) {
-    if (bytes_false[i] != bytes_dirty[i]) {
+    if (bytes_false[i] != bytes_true[i]) {
       EXPECT_EQ(bytes_false[i], 0x00);
-      EXPECT_EQ(bytes_dirty[i], 0x01);
+      EXPECT_EQ(bytes_true[i], 0x01);
       changed_bool_offsets.push_back(i);
-      bytes_dirty[i] = 0x42;  // Non-canonical truthy byte (bit 0 == 0).
     }
   }
   ASSERT_EQ(changed_bool_offsets.size(), 2u);
-  {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out.write(reinterpret_cast<const char*>(bytes_dirty.data()),
-              bytes_dirty.size());
-  }
 
   zsprite::ZSprite reloaded;
   ASSERT_TRUE(reloaded.Load(path.string()).ok());
@@ -224,20 +219,23 @@ TEST(SpriteAuthoringTest, ZsmSaveNormalizesBoolBytesAndEmptyStatRoundTrip) {
   ASSERT_EQ(reloaded.editor.Frames[0].Tiles.size(), 1u);
   EXPECT_TRUE(reloaded.editor.Frames[0].Tiles[0].mirror_y);
   EXPECT_TRUE(reloaded.property_canfall.IsChecked);
+  EXPECT_EQ(reloaded.property_health.Text, "0");
 
-  reloaded.property_health.Text.clear();
-  ASSERT_TRUE(reloaded.Save(path.string()).ok());
-  const std::vector<uint8_t> saved_bytes = read_file_bytes(path);
-  ASSERT_EQ(saved_bytes.size(), bytes_dirty.size());
-  for (const size_t idx : changed_bool_offsets) {
-    EXPECT_EQ(saved_bytes[idx], 0x01);
+  // Non-canonical bool byte on disk must be rejected by ValidateZsmBytes.
+  bytes_true[changed_bool_offsets[0]] = 0x42;
+  {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes_true.data()),
+              bytes_true.size());
   }
+  zsprite::ZSprite invalid_reload;
+  EXPECT_FALSE(invalid_reload.Load(path.string()).ok());
 
-  zsprite::ZSprite final_reload;
-  ASSERT_TRUE(final_reload.Load(path.string()).ok());
-  EXPECT_TRUE(final_reload.editor.Frames[0].Tiles[0].mirror_y);
-  EXPECT_TRUE(final_reload.property_canfall.IsChecked);
-  EXPECT_EQ(final_reload.property_health.Text, "0");
+  reloaded.property_health.Text = "256";
+  EXPECT_FALSE(reloaded.Save(path.string()).ok());
+  reloaded.property_health.Text = "abc";
+  EXPECT_FALSE(reloaded.Save(path.string()).ok());
+
   std::error_code ec;
   std::filesystem::remove(path, ec);
 }
