@@ -421,9 +421,8 @@ TEST_F(ProposalQueueTest, CopyPacketStagesIntoWorkspacePacketsDir) {
   json manifest = {
       {"schema", "yaze.proposal-workbench.v1"},
       {"proposal_id", "copied-draft"},
-      {"domain", "dungeon"},
-      {"target", 54},
-      {"graphics_entrance_slot", 0},
+      {"domain", "overworld"},
+      {"target", 18},
       {"draft_project", "Draft.yazeproj"},
       {"rom", "rom"},
       {"references", json::array()},
