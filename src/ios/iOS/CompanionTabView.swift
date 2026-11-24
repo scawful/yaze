@@ -30,46 +30,34 @@ struct CompanionTabView: View {
 
   @Environment(\.scenePhase) private var scenePhase
 
-  @StateObject private var settingsStore = YazeSettingsStore()
-  @StateObject private var discovery = DesktopDiscoveryService()
-  @StateObject private var apiClient = DesktopAPIClient()
-  @StateObject private var autoConnector = GatewayAutoConnector()
+  @ObservedObject private var sharedServices = YazeSharedServices.shared
+  @ObservedObject private var settingsStore = YazeSharedServices.shared.settingsStore
+  @ObservedObject private var discovery = YazeSharedServices.shared.discovery
+  @ObservedObject private var apiClient = YazeSharedServices.shared.apiClient
+  @ObservedObject private var autoConnector = YazeSharedServices.shared.autoConnector
 
   @State private var selectedTab: Tab = .proposals
   @State private var waitingProposalsCount: Int = 0
   @State private var waitingReviewsCount: Int = 0
-  @State private var requestedAnnotateTarget: CanvasTarget?
-  @State private var didApplyLaunchBootstrap = false
   @State private var showQRScanner = false
 
+  private var openImGuiHandler: (() -> Void)? {
+    YazeWorkspaceSwitcher.isImGuiAvailable ? { YazeWorkspaceSwitcher.openImGui() } : nil
+  }
+
   private func openInAnnotate(_ target: CanvasTarget) {
-    requestedAnnotateTarget = target
+    sharedServices.requestedAnnotateTarget = target
     selectedTab = .annotate
   }
 
   private func reconnectNow() {
-    discovery.startBrowsing()
-    autoConnector.connectBestAvailable(
-      settingsStore: settingsStore,
-      discovery: discovery,
-      apiClient: apiClient,
-      force: true
-    )
+    sharedServices.reconnectNow()
   }
 
   private func handlePairingCode(_ raw: String) {
-    guard let result = CompanionPairingBootstrap.applySmartClipboard(
-      raw,
-      settingsStore: settingsStore,
-      apiClient: apiClient,
-      connectNow: false
-    ) else {
+    if !sharedServices.handlePairingCode(raw) {
       selectedTab = .connect
-      apiClient.lastError = "QR code is not a valid yaze://pair link or host URL."
-      return
     }
-    _ = result
-    reconnectNow()
   }
 
   var body: some View {
@@ -82,7 +70,8 @@ struct CompanionTabView: View {
         onReconnect: reconnectNow,
         onScanQR: { showQRScanner = true },
         onOpenConnect: { selectedTab = .connect },
-        onOpenAnnotate: openInAnnotate
+        onOpenAnnotate: openInAnnotate,
+        onOpenImGui: openImGuiHandler
       )
       .tabItem {
         Label("Proposals", systemImage: "tray.full")
@@ -97,7 +86,8 @@ struct CompanionTabView: View {
         isProbing: autoConnector.isProbing,
         onReconnect: reconnectNow,
         onScanQR: { showQRScanner = true },
-        onOpenConnect: { selectedTab = .connect }
+        onOpenConnect: { selectedTab = .connect },
+        onOpenImGui: openImGuiHandler
       )
       .tabItem {
         Label("Reviews", systemImage: "checklist.checked")
@@ -107,7 +97,7 @@ struct CompanionTabView: View {
 
       RemoteAnnotationReviewView(
         apiClient: apiClient,
-        requestedTarget: $requestedAnnotateTarget,
+        requestedTarget: $sharedServices.requestedAnnotateTarget,
         isProbing: autoConnector.isProbing,
         onReconnect: reconnectNow,
         onScanQR: { showQRScanner = true },
@@ -126,7 +116,8 @@ struct CompanionTabView: View {
           onReconnect: reconnectNow,
           onScanQR: { showQRScanner = true },
           onOpenConnect: { selectedTab = .connect },
-          onOpenAnnotate: openInAnnotate
+          onOpenAnnotate: openInAnnotate,
+          onOpenImGui: openImGuiHandler
         )
       }
       .tabItem {
@@ -139,7 +130,8 @@ struct CompanionTabView: View {
         discovery: discovery,
         settingsStore: settingsStore,
         autoConnector: autoConnector,
-        onScanQR: { showQRScanner = true }
+        onScanQR: { showQRScanner = true },
+        onOpenImGui: openImGuiHandler
       )
       .tabItem {
         Label("Connect", systemImage: "desktopcomputer")
@@ -152,45 +144,29 @@ struct CompanionTabView: View {
       }
     }
     .onAppear {
-      apiClient.reloadAuthTokenFromKeychain()
-      applyLaunchBootstrapIfNeeded()
-      discovery.startBrowsing()
-      autoConnector.startMonitoring(
-        settingsStore: settingsStore,
-        discovery: discovery,
-        apiClient: apiClient
-      )
-      autoConnector.connectBestAvailable(
-        settingsStore: settingsStore,
-        discovery: discovery,
-        apiClient: apiClient,
-        force: false
-      )
-    }
-    .onChange(of: scenePhase) { _, phase in
-      guard phase == .active else { return }
-      discovery.startBrowsing()
-      autoConnector.verifyOrFailover(
-        settingsStore: settingsStore,
-        discovery: discovery,
-        apiClient: apiClient
-      )
+      sharedServices.startIfNeeded()
       if apiClient.isConnected {
         Task {
           await refreshWaitingBadge()
         }
       }
     }
-    .onOpenURL { url in
-      if let payload = CompanionPairingBootstrap.parseURL(url) {
-        CompanionPairingBootstrap.apply(
-          payload,
-          settingsStore: settingsStore,
-          apiClient: apiClient,
-          connectNow: false
-        )
-        reconnectNow()
+    .onChange(of: scenePhase) { _, phase in
+      guard phase == .active else { return }
+      sharedServices.verifyOrFailover()
+      if apiClient.isConnected {
+        Task {
+          await refreshWaitingBadge()
+        }
       }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .yazePairingOpenURL)) { notification in
+      if let url = notification.userInfo?["url"] as? URL {
+        _ = sharedServices.handleIncomingURL(url)
+      }
+    }
+    .onOpenURL { url in
+      _ = sharedServices.handleIncomingURL(url)
     }
     .onChange(of: discovery.discoveredHosts) { _, hosts in
       if !apiClient.isConnected && hosts.contains(where: { !$0.host.isEmpty }) {
@@ -211,19 +187,6 @@ struct CompanionTabView: View {
         waitingProposalsCount = 0
         waitingReviewsCount = 0
       }
-    }
-  }
-
-  private func applyLaunchBootstrapIfNeeded() {
-    guard !didApplyLaunchBootstrap else { return }
-    didApplyLaunchBootstrap = true
-    if let payload = CompanionPairingBootstrap.parseArguments() {
-      CompanionPairingBootstrap.apply(
-        payload,
-        settingsStore: settingsStore,
-        apiClient: apiClient,
-        connectNow: false
-      )
     }
   }
 

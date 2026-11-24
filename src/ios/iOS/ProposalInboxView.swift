@@ -23,6 +23,7 @@ struct ProposalInboxView: View {
   var onScanQR: (() -> Void)? = nil
   var onOpenConnect: (() -> Void)? = nil
   var onOpenAnnotate: ((CanvasTarget) -> Void)? = nil
+  var onOpenImGui: (() -> Void)? = nil
 
   @State private var proposals: [ProposalSummary] = []
   @State private var boardEntriesById: [String: BoardProposalEntry] = [:]
@@ -108,6 +109,16 @@ struct ProposalInboxView: View {
             } label: {
               Label("Triage", systemImage: "rectangle.stack.fill")
             }
+          }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          if let onOpenImGui {
+            Button {
+              onOpenImGui()
+            } label: {
+              Image(systemName: "macwindow")
+            }
+            .accessibilityLabel("Open Full ImGui Editor")
           }
         }
         ToolbarItem(placement: .topBarTrailing) {

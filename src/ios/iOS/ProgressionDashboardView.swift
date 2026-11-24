@@ -10,6 +10,7 @@ struct ProgressionDashboardView: View {
   var onScanQR: (() -> Void)? = nil
   var onOpenConnect: (() -> Void)? = nil
   var onOpenAnnotate: ((CanvasTarget) -> Void)? = nil
+  var onOpenImGui: (() -> Void)? = nil
   @StateObject private var fallbackClient = DesktopAPIClient()
 
   init(
@@ -19,7 +20,8 @@ struct ProgressionDashboardView: View {
     onReconnect: (() -> Void)? = nil,
     onScanQR: (() -> Void)? = nil,
     onOpenConnect: (() -> Void)? = nil,
-    onOpenAnnotate: ((CanvasTarget) -> Void)? = nil
+    onOpenAnnotate: ((CanvasTarget) -> Void)? = nil,
+    onOpenImGui: (() -> Void)? = nil
   ) {
     self.externalClient = apiClient
     self.routeKind = routeKind
@@ -28,6 +30,7 @@ struct ProgressionDashboardView: View {
     self.onScanQR = onScanQR
     self.onOpenConnect = onOpenConnect
     self.onOpenAnnotate = onOpenAnnotate
+    self.onOpenImGui = onOpenImGui
   }
 
   var body: some View {
@@ -38,7 +41,8 @@ struct ProgressionDashboardView: View {
       onReconnect: onReconnect,
       onScanQR: onScanQR,
       onOpenConnect: onOpenConnect,
-      onOpenAnnotate: onOpenAnnotate
+      onOpenAnnotate: onOpenAnnotate,
+      onOpenImGui: onOpenImGui
     )
   }
 }
@@ -51,6 +55,7 @@ private struct ProgressionDashboardContent: View {
   let onScanQR: (() -> Void)?
   let onOpenConnect: (() -> Void)?
   let onOpenAnnotate: ((CanvasTarget) -> Void)?
+  let onOpenImGui: (() -> Void)?
 
   @State private var atlas: BoardAtlasResponse?
   @State private var updates: [BoardUpdate] = []
@@ -115,6 +120,16 @@ private struct ProgressionDashboardContent: View {
     .toolbar {
       ToolbarItem(placement: .topBarLeading) {
         ConnectionRoutePill(route: routeKind, onTap: onOpenConnect)
+      }
+      ToolbarItem(placement: .topBarTrailing) {
+        if let onOpenImGui {
+          Button {
+            onOpenImGui()
+          } label: {
+            Image(systemName: "macwindow")
+          }
+          .accessibilityLabel("Open Full ImGui Editor")
+        }
       }
       ToolbarItem(placement: .topBarTrailing) {
         Button {
@@ -203,7 +218,47 @@ private struct ProgressionDashboardContent: View {
   }
 
   private var exploreSection: some View {
-    Section("Explore") {
+    Section("Explore & ROM Surfaces") {
+      if let onOpenImGui {
+        Button {
+          onOpenImGui()
+        } label: {
+          Label {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Open Full ImGui Editor")
+                .font(.subheadline.weight(.semibold))
+              Text("Switch directly to the live SDL2 + ImGui ROM editor canvas")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          } icon: {
+            Image(systemName: "macwindow")
+              .foregroundStyle(.green)
+          }
+        }
+      }
+
+      NavigationLink {
+        RomInspectorView(
+          apiClient: apiClient,
+          onOpenAnnotate: onOpenAnnotate,
+          onOpenConnect: onOpenConnect
+        )
+      } label: {
+        Label {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Live ROM Inspector")
+              .font(.subheadline.weight(.semibold))
+            Text("Dungeon rooms, overworld maps & graphics sheets")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        } icon: {
+          Image(systemName: "square.grid.3x3.fill")
+            .foregroundStyle(.orange)
+        }
+      }
+
       NavigationLink {
         WorldAtlasBrowserView(apiClient: apiClient, onOpenAnnotate: onOpenAnnotate)
       } label: {

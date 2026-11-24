@@ -17,6 +17,7 @@ struct ReviewBoardsView: View {
   var onReconnect: (() -> Void)? = nil
   var onScanQR: (() -> Void)? = nil
   var onOpenConnect: (() -> Void)? = nil
+  var onOpenImGui: (() -> Void)? = nil
 
   @State private var boards: [ReviewBoardRecord] = []
   @State private var filterMode: FilterMode = .waiting
@@ -68,6 +69,16 @@ struct ReviewBoardsView: View {
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
           ConnectionRoutePill(route: routeKind, onTap: onOpenConnect)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          if let onOpenImGui {
+            Button {
+              onOpenImGui()
+            } label: {
+              Image(systemName: "macwindow")
+            }
+            .accessibilityLabel("Open Full ImGui Editor")
+          }
         }
         ToolbarItem(placement: .topBarTrailing) {
           Button {

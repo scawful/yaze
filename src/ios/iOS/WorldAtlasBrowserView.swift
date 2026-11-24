@@ -368,17 +368,30 @@ private struct AtlasAreaDetailSheet: View {
               .foregroundStyle(.secondary)
           }
 
-          if let mapId = area.mapId,
-             let target = CanvasTarget(parsing: String(format: "map:0x%02X", mapId)),
-             let onOpenAnnotate {
-            Button {
-              dismiss()
-              onOpenAnnotate(target)
-            } label: {
-              Label("Annotate Map \(area.displayId)", systemImage: "pencil.and.outline")
-                .frame(maxWidth: .infinity)
+          HStack(spacing: 10) {
+            if let mapId = area.mapId,
+               let target = CanvasTarget(parsing: String(format: "map:0x%02X", mapId)),
+               let onOpenAnnotate {
+              Button {
+                dismiss()
+                onOpenAnnotate(target)
+              } label: {
+                Label("Annotate", systemImage: "pencil.and.outline")
+                  .frame(maxWidth: .infinity)
+              }
+              .buttonStyle(.borderedProminent)
             }
-            .buttonStyle(.borderedProminent)
+
+            if YazeWorkspaceSwitcher.isImGuiAvailable {
+              Button {
+                dismiss()
+                YazeWorkspaceSwitcher.openImGui(editor: "Overworld")
+              } label: {
+                Label("Open in ImGui", systemImage: "macwindow")
+                  .frame(maxWidth: .infinity)
+              }
+              .buttonStyle(.bordered)
+            }
           }
 
           if !worldPins.isEmpty {
@@ -483,17 +496,30 @@ private struct AtlasRoomDetailSheet: View {
             }
           }
 
-          if let roomId = room.roomId,
-             let target = CanvasTarget(parsing: String(format: "room:0x%03X", roomId)),
-             let onOpenAnnotate {
-            Button {
-              dismiss()
-              onOpenAnnotate(target)
-            } label: {
-              Label("Annotate Room \(room.displayId)", systemImage: "pencil.and.outline")
-                .frame(maxWidth: .infinity)
+          HStack(spacing: 10) {
+            if let roomId = room.roomId,
+               let target = CanvasTarget(parsing: String(format: "room:0x%03X", roomId)),
+               let onOpenAnnotate {
+              Button {
+                dismiss()
+                onOpenAnnotate(target)
+              } label: {
+                Label("Annotate", systemImage: "pencil.and.outline")
+                  .frame(maxWidth: .infinity)
+              }
+              .buttonStyle(.borderedProminent)
             }
-            .buttonStyle(.borderedProminent)
+
+            if YazeWorkspaceSwitcher.isImGuiAvailable {
+              Button {
+                dismiss()
+                YazeWorkspaceSwitcher.openImGui(editor: "Dungeon", roomID: room.roomId)
+              } label: {
+                Label("Open in ImGui", systemImage: "macwindow")
+                  .frame(maxWidth: .infinity)
+              }
+              .buttonStyle(.bordered)
+            }
           }
         }
         .padding()

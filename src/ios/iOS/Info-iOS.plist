@@ -49,6 +49,8 @@
 	<string>$(YAZE_ICLOUD_CONTAINER_ID)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleDisplayName</key>
+	<string>yaze</string>
 	<key>CFBundleName</key>
 	<string>yaze-ios</string>
 	<key>CFBundlePackageType</key>

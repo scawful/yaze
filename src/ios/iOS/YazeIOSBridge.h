@@ -37,6 +37,10 @@ typedef struct {
 + (void)undo NS_SWIFT_NAME(undo());
 + (void)redo NS_SWIFT_NAME(redo());
 + (void)switchToEditor:(NSString *)editorName NS_SWIFT_NAME(switchToEditor(_:));
++ (void)switchToImGuiEditor:(nullable NSString *)editorName
+                       roomID:(NSInteger)roomID
+    NS_SWIFT_NAME(switchToImGui(editor:roomID:));
++ (void)switchToCompanionWorkspace NS_SWIFT_NAME(switchToCompanionWorkspace());
 + (NSArray<NSString *> *)availableEditorTypes NS_SWIFT_NAME(availableEditorTypes());
 
 // ─── Editor Status ──────────────────────────────

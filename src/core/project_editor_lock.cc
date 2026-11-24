@@ -13,12 +13,16 @@
 #include "nlohmann/json.hpp"
 
 #if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if !TARGET_OS_IPHONE
+#define YAZE_PROJECT_LOCK_MACOS 1
 #include <fcntl.h>
 #include <libproc.h>
 #include <signal.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #include <unistd.h>
+#endif
 #elif defined(__linux__)
 #include <fcntl.h>
 #include <signal.h>
@@ -30,7 +34,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(YAZE_PROJECT_LOCK_MACOS) || defined(__linux__)
 long CurrentPid() {
   return static_cast<long>(::getpid());
 }
@@ -69,7 +73,7 @@ std::string UtcNowIso() {
 }
 
 std::string CurrentExecutable() {
-#if defined(__APPLE__)
+#if defined(YAZE_PROJECT_LOCK_MACOS)
   char buffer[PROC_PIDPATHINFO_MAXSIZE];
   if (proc_pidpath(::getpid(), buffer, sizeof(buffer)) > 0) {
     return buffer;
@@ -116,7 +120,7 @@ absl::StatusOr<std::string> ProcessStartString(long pid) {
   if (pid <= 0) {
     return absl::InvalidArgumentError("pid must be positive");
   }
-#if defined(__APPLE__)
+#if defined(YAZE_PROJECT_LOCK_MACOS)
   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, static_cast<int>(pid)};
   struct kinfo_proc info{};
   size_t size = sizeof(info);
@@ -215,7 +219,12 @@ ProjectEditorLock::~ProjectEditorLock() {
 
 absl::Status ProjectEditorLock::Acquire(const fs::path& path,
                                         const std::string& owner) {
-#if !defined(__APPLE__) && !defined(__linux__)
+#if defined(YAZE_IOS) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+  (void)path;
+  (void)owner;
+  Release();
+  return absl::OkStatus();
+#elif !defined(YAZE_PROJECT_LOCK_MACOS) && !defined(__linux__)
   (void)path;
   (void)owner;
   return absl::UnimplementedError("editor lock needs macOS or Linux");

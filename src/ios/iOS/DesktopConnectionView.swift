@@ -8,6 +8,7 @@ struct DesktopConnectionView: View {
   private let externalSettingsStore: YazeSettingsStore?
   private let externalAutoConnector: GatewayAutoConnector?
   private let onScanQR: (() -> Void)?
+  private let onOpenImGui: (() -> Void)?
 
   @StateObject private var fallbackDiscovery = DesktopDiscoveryService()
   @StateObject private var fallbackSettingsStore = YazeSettingsStore()
@@ -18,13 +19,15 @@ struct DesktopConnectionView: View {
     discovery: DesktopDiscoveryService? = nil,
     settingsStore: YazeSettingsStore? = nil,
     autoConnector: GatewayAutoConnector? = nil,
-    onScanQR: (() -> Void)? = nil
+    onScanQR: (() -> Void)? = nil,
+    onOpenImGui: (() -> Void)? = nil
   ) {
     self.apiClient = apiClient
     self.externalDiscovery = discovery
     self.externalSettingsStore = settingsStore
     self.externalAutoConnector = autoConnector
     self.onScanQR = onScanQR
+    self.onOpenImGui = onOpenImGui
   }
 
   var body: some View {
@@ -33,7 +36,8 @@ struct DesktopConnectionView: View {
       discovery: externalDiscovery ?? fallbackDiscovery,
       settingsStore: externalSettingsStore ?? fallbackSettingsStore,
       autoConnector: externalAutoConnector ?? fallbackAutoConnector,
-      externalScanQR: onScanQR
+      externalScanQR: onScanQR,
+      onOpenImGui: onOpenImGui
     )
   }
 }
@@ -44,6 +48,7 @@ private struct DesktopConnectionContent: View {
   @ObservedObject var settingsStore: YazeSettingsStore
   @ObservedObject var autoConnector: GatewayAutoConnector
   let externalScanQR: (() -> Void)?
+  let onOpenImGui: (() -> Void)?
 
   @State private var manualLabel = ""
   @State private var manualHost = ""
@@ -72,6 +77,9 @@ private struct DesktopConnectionContent: View {
     NavigationStack {
       List {
         connectionStatusSection
+        if let onOpenImGui {
+          workspaceSection(onOpenImGui: onOpenImGui)
+        }
         quickPairSection
 
         if apiClient.isConnected {
@@ -541,8 +549,38 @@ private struct DesktopConnectionContent: View {
     }
   }
 
+  @ViewBuilder
+  private func workspaceSection(onOpenImGui: @escaping () -> Void) -> some View {
+    Section("Full ImGui Editor") {
+      Button {
+        onOpenImGui()
+      } label: {
+        Label("Switch to Full ImGui Editor", systemImage: "macwindow")
+          .font(.subheadline.weight(.semibold))
+      }
+
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(["Dungeon", "Overworld", "Graphics", "Palette", "Sprite", "Emulator"], id: \.self) { editor in
+            Button(editor) {
+              YazeWorkspaceSwitcher.openImGui(editor: editor)
+            }
+            .buttonStyle(.bordered)
+            .font(.caption)
+          }
+        }
+      }
+    }
+  }
+
   private var connectedActionsSection: some View {
     Section {
+      NavigationLink {
+        RomInspectorView(apiClient: apiClient)
+      } label: {
+        Label("ROM Inspector (Dungeon / Overworld / GFX)", systemImage: "square.grid.3x3.fill")
+      }
+
       NavigationLink {
         RemoteRoomViewerView(apiClient: apiClient)
       } label: {

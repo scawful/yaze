@@ -216,34 +216,40 @@ if(YAZE_PLATFORM_IOS)
 	  set(YAZE_IOS_BUNDLE_TARGETS
 	    yaze_app_core_lib
 	    yaze_agent
+	    yaze_proposal_registry
 	    yaze_cli_core
 	    yaze_cli_editor_shared
 	    yaze_editor
+	    yaze_sprite_directory
+	    yaze_overworld_tile16_view
+	    yaze_tile16_selector
+	    yaze_editor_widgets
 	    yaze_dungeon_inspectors
 	    yaze_editor_system_panels
 	    yaze_editor_system_session
 	    yaze_editor_system_shortcuts
-    yaze_emulator
-    yaze_emulator_ui
-    yaze_gui_core
-    yaze_canvas
-    yaze_gui_widgets
-    yaze_gui_automation
-    yaze_gui_app
-    yaze_net
-    yaze_gfx_types
-    yaze_gfx_backend
-    yaze_gfx_resource
-    yaze_gfx_render
-    yaze_gfx_debug
-    yaze_gfx_core
-    yaze_gfx_util
-    yaze_zelda3
-    yaze_rom
-    yaze_core_lib
-    yaze_util
-    ImGui
-  )
+	    yaze_emulator
+	    yaze_emulator_ui
+	    yaze_gui_core
+	    yaze_canvas
+	    yaze_gui_widgets
+	    yaze_gui_automation
+	    yaze_gui_app
+	    yaze_net
+	    yaze_gfx_types
+	    yaze_gfx_backend
+	    yaze_gfx_resource
+	    yaze_gfx_render
+	    yaze_gfx_debug
+	    yaze_gfx_core
+	    yaze_gfx_util
+	    yaze_zelda3
+	    yaze_rom
+	    yaze_core_lib
+	    yaze_util
+	    yaze_miniz
+	    ImGui
+	  )
 
   if(TARGET ImPlot)
     list(APPEND YAZE_IOS_BUNDLE_TARGETS ImPlot)

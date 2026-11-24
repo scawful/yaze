@@ -152,6 +152,31 @@
   }
 }
 
++ (void)switchToImGuiEditor:(nullable NSString *)editorName
+                       roomID:(NSInteger)roomID {
+  NSString *copiedEditor = [editorName copy];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSMutableDictionary *info = [NSMutableDictionary dictionaryWithObject:@"imgui" forKey:@"mode"];
+    if (copiedEditor.length > 0) {
+      info[@"editor"] = copiedEditor;
+    }
+    if (roomID >= 0) {
+      info[@"roomID"] = @(roomID);
+    }
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"yaze.workspace.switchMode"
+                                                        object:nil
+                                                      userInfo:info];
+  });
+}
+
++ (void)switchToCompanionWorkspace {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"yaze.workspace.switchMode"
+                                                        object:nil
+                                                      userInfo:@{@"mode": @"companion"}];
+  });
+}
+
 + (NSArray<NSString *> *)availableEditorTypes {
   // Return user-facing editor types (skip Unknown, Hex, Agent, Settings).
   NSMutableArray<NSString *> *result = [NSMutableArray array];
@@ -281,8 +306,8 @@
     return data;
   }
 
-  const auto &project = *controller->editor_manager()->GetCurrentProject();
-  if (!project.hack_manifest.loaded()) {
+  const auto *project = controller->editor_manager()->GetCurrentProject();
+  if (!project || !project->hack_manifest.loaded()) {
     return data;
   }
 
@@ -305,13 +330,13 @@
     return nil;
   }
 
-  const auto &project = *controller->editor_manager()->GetCurrentProject();
-  if (!project.hack_manifest.loaded() ||
-      !project.hack_manifest.HasProjectRegistry()) {
+  const auto *project = controller->editor_manager()->GetCurrentProject();
+  if (!project || !project->hack_manifest.loaded() ||
+      !project->hack_manifest.HasProjectRegistry()) {
     return nil;
   }
 
-  const auto &graph = project.hack_manifest.project_registry().story_events;
+  const auto &graph = project->hack_manifest.project_registry().story_events;
   if (!graph.loaded()) {
     return nil;
   }
@@ -383,14 +408,14 @@
     return @[];
   }
 
-  const auto &project = *controller->editor_manager()->GetCurrentProject();
-  if (!project.hack_manifest.loaded() ||
-      !project.hack_manifest.HasProjectRegistry()) {
+  const auto *project = controller->editor_manager()->GetCurrentProject();
+  if (!project || !project->hack_manifest.loaded() ||
+      !project->hack_manifest.HasProjectRegistry()) {
     return @[];
   }
 
   std::string target_id([dungeonId UTF8String]);
-  const auto &registry = project.hack_manifest.project_registry();
+  const auto &registry = project->hack_manifest.project_registry();
 
   for (const auto &dungeon : registry.dungeons) {
     if (dungeon.id == target_id) {
