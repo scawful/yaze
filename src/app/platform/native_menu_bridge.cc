@@ -174,6 +174,8 @@ const std::vector<ActionSpec>& ActionSpecs() {
      Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kSwitchEditor, "Switch Editor\xE2\x80\xA6", "Editor Selection",
      kNoChord, Dispatch::kShortcut, Dispatch::kHost, false},
+    {MenuAction::kOpenProposalInbox, "Proposals", nullptr,
+     kNoChord, Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kOpenProposalWorkbench, "Proposal Workbench", nullptr,
      kNoChord, Dispatch::kHost, Dispatch::kHost, false},
     {MenuAction::kToggleFullScreen, "Enter Full Screen", nullptr, CmdCtrl('f'),

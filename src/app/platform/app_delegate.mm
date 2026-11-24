@@ -322,6 +322,9 @@ class EditorManagerMenuHost final : public nm::NativeMenuHost {
         case nm::MenuAction::kOpenMenuTilemap:
           m->OpenEditorAndPanelsFromFlags("Screen", "screen.menu_tilemap");
           break;
+        case nm::MenuAction::kOpenProposalInbox:
+          m->OpenProposalInbox();
+          break;
         case nm::MenuAction::kOpenProposalWorkbench:
           m->OpenProposalWorkbench();
           break;
@@ -783,6 +786,7 @@ void InstallNativeMainMenu() {
   AddActionItem(viewMenu, nm::MenuAction::kToggleRightSidebar);
   [viewMenu addItem:[NSMenuItem separatorItem]];
   AddActionItem(viewMenu, nm::MenuAction::kSwitchEditor);
+  AddActionItem(viewMenu, nm::MenuAction::kOpenProposalInbox);
   AddActionItem(viewMenu, nm::MenuAction::kOpenProposalWorkbench);
   [viewMenu addItem:[NSMenuItem separatorItem]];
   AddActionItem(viewMenu, nm::MenuAction::kToggleFullScreen);

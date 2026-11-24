@@ -74,7 +74,13 @@ namespace yaze {
 class CanvasAutomationServiceImpl;
 }
 
+namespace yaze::core {
+struct ProposalQueueEntry;
+}
+
 namespace yaze::editor {
+struct PrivateRomDiffView;
+class ProposalInboxPanel;
 class AgentEditor;
 class AgentUiController;
 namespace workflow {
@@ -565,6 +571,10 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status SaveProposalDraft();
   // View > Proposal Workbench: opens the panel; pins it only on a proposal.
   void OpenProposalWorkbench();
+  void OpenProposalInbox();
+  absl::Status OpenPrivateRomDiffForReview(
+      const core::ProposalQueueEntry& entry);
+  void DrawPrivateRomDiffForReview();
   absl::Status SaveProjectAs();
   absl::Status SaveProjectAs(const std::string& filepath);
   absl::Status AutosaveActiveSession();
@@ -640,6 +650,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status SaveProposalDraftImpl(bool export_feedback);
   absl::Status DrawRomSelector() = delete;  // Moved to UICoordinator
   void InitializeProposalWorkspace();
+  absl::Status OpenProposalDraft(const std::filesystem::path& root);
+  absl::Status OpenQueuedProposal(const core::ProposalQueueEntry& entry);
+  bool CanApplyQueuedProposal(const core::ProposalQueueEntry& entry);
+  absl::Status ApplyQueuedProposal(const core::ProposalQueueEntry& entry);
+  void PollProposalInbox();
   enum class ProjectViewPlacement { kDocked, kDetached };
   struct ProjectView {
     std::string kind;
@@ -1073,6 +1088,15 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   std::chrono::steady_clock::time_point last_update_poll_time_{};
 
   bool was_project_editor_active_ = false;
+  std::shared_ptr<PrivateRomDiffView> private_rom_diff_view_;
+  ProposalInboxPanel* proposal_inbox_ = nullptr;  // Owned by window_manager_.
+  struct ReviewedOverworldPacket {
+    size_t session;
+    std::string project;
+    std::string queue_revision;
+    std::string packet_sha256;
+  };
+  std::optional<ReviewedOverworldPacket> reviewed_overworld_packet_;
   bool workflow_refresh_cached_ = false;
   bool workflow_project_opened_ = false;
   std::string workflow_project_filepath_;

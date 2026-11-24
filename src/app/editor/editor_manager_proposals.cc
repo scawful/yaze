@@ -1,7 +1,11 @@
 #include "app/editor/editor_manager.h"
 
+#include <algorithm>
 #include <filesystem>
 #include "app/editor/agent/agent_ui_controller.h"
+#include "app/editor/agent/review_board.h"
+#include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/shell/windows/proposal_inbox_panel.h"
 #include "nlohmann/json.hpp"
 
 #include "app/application.h"
@@ -9,7 +13,9 @@
 #include "app/editor/sprite/actor_review.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "core/native_save_receipt.h"
+#include "core/proposal_queue.h"
 #include "core/proposal_workspace.h"
+#include "core/source_artifact_publisher.h"
 #include "util/file_util.h"
 #include "util/macro.h"
 
@@ -42,7 +48,133 @@ absl::Status EditorManager::ReviewCharacterPacket(std::string_view bytes) {
   window_manager_.OpenWindow("proposal.workbench");
   return absl::OkStatus();
 }
+absl::Status EditorManager::OpenProposalDraft(
+    const std::filesystem::path& root) {
+  if (HasAnySessionPendingUnsavedWork() || HasPendingUnsavedSessionAction())
+    return absl::FailedPreconditionError(
+        "Save or close pending edits before opening a proposal project");
+  ASSIGN_OR_RETURN(auto draft, core::LoadProposalWorkspace(root));
+  RETURN_IF_ERROR(OpenRomOrProjectInternal(draft.project_file.string(), false));
+  ProcessStartupActions(ProposalStartup(draft));
+  return absl::OkStatus();
+}
+
+absl::Status EditorManager::OpenQueuedProposal(
+    const core::ProposalQueueEntry& entry) {
+  if (entry.kind == "workbench")
+    return OpenProposalDraft(entry.packet_path);
+  if (entry.kind == "private_rom")
+    return OpenPrivateRomDiffForReview(entry);
+  AgentReviewActionChip chip;
+  chip.command = "proposal.load";
+  chip.proposal_path = entry.packet_path;
+  RETURN_IF_ERROR(ExecuteAgentShowcaseAction(chip));
+  if (entry.kind == "overworld") {
+    auto* world = static_cast<OverworldEditor*>(
+        GetCurrentEditorSet()->GetExistingEditor(EditorType::kOverworld));
+    const auto* packet = world ? world->live_proposals().Selected() : nullptr;
+    if (packet && packet->id == entry.id) {
+      reviewed_overworld_packet_ = ReviewedOverworldPacket{
+          GetCurrentSessionId(), current_project_.filepath,
+          entry.revision_sha256, packet->packet_sha256};
+    }
+  }
+  return absl::OkStatus();
+}
+
+bool EditorManager::CanApplyQueuedProposal(
+    const core::ProposalQueueEntry& entry) {
+  if (entry.kind != "overworld" || !reviewed_overworld_packet_ ||
+      reviewed_overworld_packet_->session != GetCurrentSessionId() ||
+      reviewed_overworld_packet_->project != current_project_.filepath ||
+      reviewed_overworld_packet_->queue_revision != entry.revision_sha256)
+    return false;
+  auto* set = GetCurrentEditorSet();
+  auto* world = set ? static_cast<OverworldEditor*>(
+                          set->GetExistingEditor(EditorType::kOverworld))
+                    : nullptr;
+  const auto* packet = world ? world->live_proposals().Selected() : nullptr;
+  if (!packet || packet->id != entry.id ||
+      packet->packet_sha256 != reviewed_overworld_packet_->packet_sha256)
+    return false;
+  if (packet->groups.size() == 1 &&
+      packet->groups.front().decision == LiveProposalDecision::kPending)
+    return true;
+  // Grouped proposals are accepted individually in the Overworld editor.
+  return std::all_of(packet->groups.begin(), packet->groups.end(),
+                     [](const LiveProposalGroup& group) {
+                       return group.decision ==
+                                  LiveProposalDecision::kAccepted &&
+                              !group.undone;
+                     });
+}
+
+absl::Status EditorManager::ApplyQueuedProposal(
+    const core::ProposalQueueEntry& entry) {
+  if (!CanApplyQueuedProposal(entry))
+    return absl::FailedPreconditionError(
+        "Open this revision to review its changes first.");
+  auto* world = static_cast<OverworldEditor*>(
+      GetCurrentEditorSet()->GetExistingEditor(EditorType::kOverworld));
+  const auto& packet = *world->live_proposals().Selected();
+  if (core::ComputeSourceArtifactSha256(util::LoadFile(entry.packet_path)) !=
+      packet.packet_sha256)
+    return absl::FailedPreconditionError(
+        "The reviewed packet changed. Open its current revision first.");
+  ASSIGN_OR_RETURN(auto classification,
+                   world->ClassifyLiveProposalCells(packet));
+  if (classification.conflicts)
+    return absl::FailedPreconditionError(
+        "Review the conflicting cells in Overworld before applying.");
+  if (packet.decision == LiveProposalDecision::kAccepted) {
+    if (classification.ready)
+      return absl::FailedPreconditionError(
+          "Some accepted cells have changed. Review them in Overworld.");
+    return absl::OkStatus();
+  }
+  return world->AcceptLiveProposal(entry.id).status();
+}
+
+void EditorManager::OpenProposalInbox() {
+  if (!proposal_inbox_ || !current_project_.project_opened() ||
+      !IsCurrentProjectContextOwnedBySession(GetCurrentSessionId()))
+    return;
+  proposal_inbox_->Poll(&current_project_, true);
+  const auto session = GetCurrentSessionId();
+  window_manager_.OpenWindow(session, "proposal.inbox");
+  window_manager_.SetWindowPinned(session, "proposal.inbox", true);
+}
+
+void EditorManager::PollProposalInbox() {
+  if (!proposal_inbox_)
+    return;
+  const bool active =
+      current_project_.project_opened() &&
+      IsCurrentProjectContextOwnedBySession(GetCurrentSessionId());
+  proposal_inbox_->Poll(active ? &current_project_ : nullptr);
+  status_bar_.SetProposalInboxCount(active ? proposal_inbox_->pending_count()
+                                           : -1);
+}
+
 void EditorManager::InitializeProposalWorkspace() {
+  auto inbox = std::make_unique<ProposalInboxPanel>(ProposalInboxPanel::Actions{
+      .open = [this](const auto& entry) { return OpenQueuedProposal(entry); },
+      .diff =
+          [this](const auto& entry) {
+            return OpenPrivateRomDiffForReview(entry);
+          },
+      .can_apply =
+          [this](const auto& entry) { return CanApplyQueuedProposal(entry); },
+      .apply = [this](const auto& entry) { return ApplyQueuedProposal(entry); },
+      .baseline = [this]() -> std::string {
+        const auto* rom = GetCurrentRom();
+        return rom && rom->is_loaded() ? rom->filename() : "";
+      },
+  });
+  proposal_inbox_ = inbox.get();
+  window_manager_.RegisterWindowContent(std::move(inbox));
+  status_bar_.SetProposalInboxAction(
+      {[this] { OpenProposalInbox(); }, "Open proposal inbox"});
   if (auto* agent = GetAgentUiController())
     agent->SetCharacterProposalCallback([this](const std::string& path) {
       return ReviewCharacterPacket(util::LoadFile(path));
@@ -64,22 +196,11 @@ void EditorManager::InitializeProposalWorkspace() {
             if (packet.is_object() && packet.value("schema", std::string{}) ==
                                           core::kActorProposalSchema)
               return ReviewCharacterPacket(bytes);
-            if (HasAnySessionPendingUnsavedWork() ||
-                HasPendingUnsavedSessionAction())
-              return absl::FailedPreconditionError(
-                  "Save or close pending edits before opening a proposal "
-                  "project");
             if (std::filesystem::path(selected).filename() != "proposal.json")
               return absl::InvalidArgumentError(
                   "Select the proposal.json packet");
-            ASSIGN_OR_RETURN(
-                auto proposal,
-                core::LoadProposalWorkspace(
-                    std::filesystem::path(selected).parent_path()));
-            RETURN_IF_ERROR(OpenRomOrProjectInternal(
-                proposal.project_file.string(), false));
-            ProcessStartupActions(ProposalStartup(proposal));
-            return absl::OkStatus();
+            return OpenProposalDraft(
+                std::filesystem::path(selected).parent_path());
           },
           [this]() {
             auto* set = GetCurrentEditorSet();

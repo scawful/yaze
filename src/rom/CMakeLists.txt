@@ -9,6 +9,7 @@
 
 set(YAZE_ROM_LIB_SOURCES
   rom.cc
+  private_rom_diff.cc
   rom_diff.cc
   rom_diagnostics.cc
   expanded_tables_descriptor.cc

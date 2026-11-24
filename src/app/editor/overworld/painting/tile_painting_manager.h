@@ -17,6 +17,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/render/tilemap.h"
 #include "app/gui/canvas/canvas.h"
+#include "core/guarded_tile_cell.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 #include "zelda3/overworld/overworld.h"
@@ -68,14 +69,6 @@ struct TilePaintingCallbacks {
   /// Reports informational feedback (e.g., "No map under cursor" on Unified
   /// gutter / empty-quadrant paste or stamp).
   std::function<void(const std::string& message, ToastType type)> show_toast;
-};
-
-/// One cell of a guarded stencil, in Tile16 cells local to its map (0..31).
-struct GuardedTileCell {
-  int x = 0;
-  int y = 0;
-  uint16_t expected = 0;
-  uint16_t proposed = 0;
 };
 
 /// A guarded cell on a named ROM map, for stencils that span several maps.

@@ -28,6 +28,7 @@
 #include "app/editor/shell/dialogs/rom_load_options_dialog.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/shell/windows/project_management_panel.h"
+#include "app/editor/shell/windows/proposal_inbox_panel.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/session/project_build_workflow.h"
 #include "app/gfx/backend/null_renderer.h"
@@ -56,6 +57,18 @@
 #include "nlohmann/json.hpp"
 
 namespace yaze::editor {
+
+struct ProposalInboxPanelTestPeer {
+  using Action = ProposalInboxPanel::Action;
+  static absl::Status Act(ProposalInboxPanel& panel,
+                          core::ProposalQueueEntry entry, Action action) {
+    panel.RunAction(entry, action);
+    return panel.action_error_.empty()
+               ? absl::OkStatus()
+               : absl::FailedPreconditionError(panel.action_error_);
+  }
+  static void ExpirePoll(ProposalInboxPanel& panel) { panel.next_check_ = {}; }
+};
 namespace {
 
 #ifdef _WIN32
@@ -5744,6 +5757,119 @@ TEST_F(EditorControlRomSwapTest, ShowcaseOffersBothOverworldPacketVersions) {
   ASSERT_OK(manager_->ExecuteAgentShowcaseAction(overlay));
   EXPECT_EQ(manager_->GetCurrentEditor(), overworld);
   EXPECT_EQ(dungeon->current_room_id(), 18);
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalInboxTracksQuietOffersAndHistoryWithoutNavigation) {
+  using Action = ProposalInboxPanelTestPeer::Action;
+  const auto& project = *manager_->GetCurrentProject();
+  const auto directory = core::ProposalQueueDirectory(project);
+  auto* panel = dynamic_cast<ProposalInboxPanel*>(
+      manager_->GetWindowManager()->GetWindowContent(
+          manager_->GetCurrentSessionId(), "proposal.inbox"));
+  ASSERT_NE(panel, nullptr);
+  panel->Poll(&project, true);
+  ASSERT_EQ(panel->pending_count(), 0);
+  const auto* previous = manager_->GetCurrentEditor();
+  const auto path = temp_dir_.path / "packet.json";
+  nlohmann::json bytes = {
+      {"schema", "yaze.overworld_live_proposal.v1"},
+      {"id", "shore"},
+      {"title", "Shore"},
+      {"map_id", 0},
+      {"cells", {{{"x", 2}, {"y", 8}, {"expected", 1}, {"proposed", 2}}}}};
+  std::ofstream(path) << bytes.dump();
+  auto offered = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+  panel->Poll(&project);
+  EXPECT_EQ(panel->pending_count(), 0);  // A steady frame does no directory IO.
+  ProposalInboxPanelTestPeer::ExpirePoll(*panel);
+  panel->Poll(&project);
+  EXPECT_EQ(panel->pending_count(), 1);
+  EXPECT_EQ(manager_->GetCurrentEditor(), previous);
+  auto act = [&](Action action, core::ProposalQueueState expected) {
+    auto before = core::LoadProposalQueue(directory);
+    ASSERT_TRUE(before.ok());
+    ASSERT_EQ(before->size(), 1u);
+    ASSERT_OK(ProposalInboxPanelTestPeer::Act(*panel, before->front(), action));
+    panel->Poll(&project);
+    auto after = core::LoadProposalQueue(directory);
+    ASSERT_TRUE(after.ok());
+    EXPECT_EQ(after->front().state, expected);
+  };
+  act(Action::kLater, core::ProposalQueueState::kLater);
+  EXPECT_EQ(panel->pending_count(), 1);
+  act(Action::kDismiss, core::ProposalQueueState::kDismissed);
+  EXPECT_EQ(panel->pending_count(), 0);
+  act(Action::kRestore, core::ProposalQueueState::kQueued);
+  bytes["cells"][0]["proposed"] = 3;
+  std::ofstream(path) << bytes.dump();
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, *offered, Action::kOpen).ok());
+  auto new_revision = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(new_revision.ok());
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, *offered, Action::kDismiss).ok());
+  EXPECT_EQ(core::LoadProposalQueue(directory)->front().state,
+            core::ProposalQueueState::kQueued);
+  EXPECT_EQ(manager_->GetCurrentEditor(), previous);
+  ExpectUnchanged();
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalInboxAppliesOnlyTheReviewedOverworldRevision) {
+  using Action = ProposalInboxPanelTestPeer::Action;
+  const char* fixture = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!fixture || !*fixture)
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM copy";
+  std::filesystem::copy_file(fixture, rom_path_,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_OK(manager_->ReloadProjectRom());
+  ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kOverworld));
+  auto* world = manager_->GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(
+      EditorType::kOverworld);
+  auto& tile = world->overworld().GetMapTiles(0)[2][8];
+  const int old = tile;
+  const int next = old == 1 ? 2 : 1;
+  const auto path = temp_dir_.path / "shore.json";
+  std::ofstream(path)
+      << nlohmann::json(
+             {{"schema", "yaze.overworld_live_proposal.v1"},
+              {"id", "shore"},
+              {"title", "Shore path"},
+              {"map_id", 0},
+              {"cells",
+               {{{"x", 2}, {"y", 8}, {"expected", old}, {"proposed", next}}}}})
+             .dump();
+  const auto& project = *manager_->GetCurrentProject();
+  const auto directory = core::ProposalQueueDirectory(project);
+  auto row = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(row.ok()) << row.status();
+  manager_->OpenProposalInbox();
+  auto* panel = dynamic_cast<ProposalInboxPanel*>(
+      manager_->GetWindowManager()->GetWindowContent(
+          manager_->GetCurrentSessionId(), "proposal.inbox"));
+  ASSERT_NE(panel, nullptr);
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, *row, Action::kApply).ok());
+  ASSERT_OK(ProposalInboxPanelTestPeer::Act(*panel, *row, Action::kOpen));
+  ASSERT_EQ(tile, old);
+  auto reviewed = core::LoadProposalQueue(directory);
+  ASSERT_TRUE(reviewed.ok());
+  ASSERT_EQ(reviewed->front().state, core::ProposalQueueState::kInReview);
+  tile = old != 7 && next != 7 ? 7 : 8;
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, reviewed->front(), Action::kApply)
+          .ok());
+  EXPECT_EQ(core::LoadProposalQueue(directory)->front().state,
+            core::ProposalQueueState::kInReview);
+  tile = old;
+  ASSERT_OK(ProposalInboxPanelTestPeer::Act(*panel, reviewed->front(),
+                                            Action::kApply));
+  EXPECT_EQ(tile, next);
+  EXPECT_EQ(core::LoadProposalQueue(directory)->front().state,
+            core::ProposalQueueState::kApplied);
+  EXPECT_EQ(ReadFile(rom_path_), ReadFile(fixture));
 }
 
 TEST_F(EditorControlRomSwapTest, WorkflowActionRefreshCacheSkipsSteadyFrames) {

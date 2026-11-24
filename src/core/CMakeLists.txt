@@ -34,6 +34,9 @@ set(YAZE_CORE_LIB_SOURCES
   project_editor_lock.cc
   project_workspace.cc
   local_update_channel.cc
+  proposal_queue.cc
+  ../app/editor/dungeon/dungeon_proposal_overlay.cc
+  ../app/editor/overworld/live_proposal.cc
   proposal_workspace.cc
   canvas_annotation.cc
   build_run_acceptance_admission.cc
