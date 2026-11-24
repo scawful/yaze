@@ -340,6 +340,7 @@ void Sprite::UpdateCoordinates(int map_x, int map_y) {
 void Sprite::Draw() {
   uint8_t x = nx_;
   uint8_t y = ny_;
+  preview_placeholder_ = false;
 
   if (overlord_ == 0x07) {
     if (id_ == 0x1A) {
@@ -366,6 +367,7 @@ void Sprite::Draw() {
       DrawSpriteTile((x * 16) + 8, (y * 16), 3, 29, 8, true, true, 1,
                      1);  // tile
     } else {
+      preview_placeholder_ = true;
       DrawSpriteTile((x * 16), (y * 16), 4, 4, 5);
     }
 
@@ -1182,6 +1184,7 @@ void Sprite::Draw() {
   } else if (id_ == 0xF4) {
     DrawSpriteTile((x * 16), (y * 16), 12, 28, 5, false, false, 4, 4);
   } else {
+    preview_placeholder_ = true;
     DrawSpriteTile((x * 16), (y * 16), 4, 4, 5);
   }
 
@@ -1280,6 +1283,7 @@ void Sprite::RenderPreviewGraphics(std::span<const uint8_t> graphics,
 
 void Sprite::ClearPreviewGraphics() {
   preview_gfx_.clear();
+  preview_placeholder_ = false;
   preview_bounds_ = kDefaultPreviewBounds;
 }
 

@@ -354,5 +354,95 @@ TEST_F(ProposalQueueTest, StateUpdateEnforcesExpectedRevisionSha256) {
   EXPECT_EQ((*reloaded)[0].state, ProposalQueueState::kInReview);
 }
 
+TEST_F(ProposalQueueTest,
+       PreservesUnknownExtensionKeysAcrossStateChangeAndReoffer) {
+  const auto packet = Overlay("ext-keys");
+  ProposalQueueMetadata metadata;
+  metadata.author = "Verifier";
+  metadata.extra_json =
+      json{
+          {"viewer_kind", "room_diff"},
+          {"live_base_sha256", "abc123"},
+          {"review_board_id", "board-ext-1"},
+          {"playtest", {{"rom", "/tmp/proto.sfc"}, {"target", "Room $036"}}},
+          {"verification",
+           {{{"kind", "unit"}, {"result", "pass"}, {"path", "tests.json"}}}},
+      }
+          .dump();
+  auto offered = OfferProposalToQueue(dir, packet, metadata);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+
+  auto in_review = SetProposalQueueState(dir, offered->kind, offered->id,
+                                         ProposalQueueState::kInReview,
+                                         offered->revision_sha256);
+  ASSERT_TRUE(in_review.ok()) << in_review.status();
+
+  const std::string landed_merge =
+      json{{"landed", {{"commit", "deadbeef"}, {"note", "merged"}}}}.dump();
+  auto landed = SetProposalQueueState(dir, in_review->kind, in_review->id,
+                                      ProposalQueueState::kLanded,
+                                      in_review->revision_sha256, landed_merge);
+  ASSERT_TRUE(landed.ok()) << landed.status();
+  EXPECT_EQ(landed->state, ProposalQueueState::kLanded);
+
+  const auto raw = json::parse(Read(ProposalQueueFile(dir)));
+  const auto& row = raw.at("entries").at(0);
+  EXPECT_EQ(row.at("state"), "landed");
+  EXPECT_EQ(row.at("viewer_kind"), "room_diff");
+  EXPECT_EQ(row.at("live_base_sha256"), "abc123");
+  EXPECT_EQ(row.at("review_board_id"), "board-ext-1");
+  EXPECT_EQ(row.at("playtest").at("target"), "Room $036");
+  EXPECT_EQ(row.at("verification").at(0).at("result"), "pass");
+  EXPECT_EQ(row.at("landed").at("commit"), "deadbeef");
+
+  // Re-offer updated packet content without passing extra_json again: prior
+  // extension keys must still survive revision 2.
+  Overlay("ext-keys", "Updated title");
+  ProposalQueueMetadata reoffer_meta;
+  reoffer_meta.author = "Verifier";
+  auto rev2 = OfferProposalToQueue(dir, packet, reoffer_meta);
+  ASSERT_TRUE(rev2.ok()) << rev2.status();
+  EXPECT_EQ(rev2->revision, 2);
+  const auto raw2 = json::parse(Read(ProposalQueueFile(dir)));
+  const auto& row2 = raw2.at("entries").at(0);
+  EXPECT_EQ(row2.at("live_base_sha256"), "abc123");
+  EXPECT_EQ(row2.at("review_board_id"), "board-ext-1");
+  EXPECT_EQ(row2.at("verification").at(0).at("result"), "pass");
+}
+
+TEST_F(ProposalQueueTest, CopyPacketStagesIntoWorkspacePacketsDir) {
+  const auto src_dir = root / "ephemeral_scratch" / "pkt-1";
+  Write("ephemeral_scratch/pkt-1/Draft.yazeproj/project.yaze",
+        "[files]\nrom_filename=rom\n");
+  Write("ephemeral_scratch/pkt-1/Draft.yazeproj/rom", "draft bytes");
+  Write("ephemeral_scratch/pkt-1/baseline.rom", "base bytes");
+  Write("ephemeral_scratch/pkt-1/baseline-files.json", "{}");
+  Write("ephemeral_scratch/pkt-1/baseline.json", "{}");
+  json manifest = {
+      {"schema", "yaze.proposal-workbench.v1"},
+      {"proposal_id", "copied-draft"},
+      {"domain", "dungeon"},
+      {"target", 54},
+      {"draft_project", "Draft.yazeproj"},
+      {"rom", "rom"},
+      {"references", json::array()},
+      {"baseline_rom_sha256", ComputeSourceArtifactSha256("base bytes")},
+      {"baseline_inventory_sha256", ComputeSourceArtifactSha256("{}")},
+      {"baseline_files_inventory_sha256", ComputeSourceArtifactSha256("{}")}};
+  Write("ephemeral_scratch/pkt-1/proposal.json", manifest.dump());
+
+  ProposalQueueMetadata metadata;
+  metadata.copy_packet = true;
+  auto offered = OfferProposalToQueue(dir, src_dir, metadata);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+  EXPECT_EQ(offered->packet_path,
+            (dir / "packets" / "copied-draft" / "r1").string());
+
+  std::error_code ec;
+  fs::remove_all(src_dir, ec);
+  ASSERT_FALSE(fs::exists(src_dir));
+  EXPECT_TRUE(VerifyProposalQueueEntry(*offered).ok());
+}
+
 }  // namespace
 }  // namespace yaze::core

@@ -604,13 +604,77 @@ TEST_F(PlanningReviewCommandsTest, QueuePrivateRomRequiresBothSidesOfTheDiff) {
 }
 
 TEST_F(PlanningReviewCommandsTest,
+       ProposalStateCommandMarksLandedAndPersistsCommit) {
+  const fs::path packet = dir_ / "overlay_landed.json";
+  WriteFile(packet, json{{"format", "yaze-dungeon-proposal-overlay"},
+                         {"version", 1},
+                         {"id", "room-36-fix"},
+                         {"title", "Room 36 Layout"},
+                         {"rooms", {"$036"}},
+                         {"layers", json::array()}}
+                        .dump());
+  const std::string meta = json{{"review_board_id", "rb-36"}}.dump();
+
+  handlers::ProposalOfferCommandHandler offer;
+  std::string out;
+  ASSERT_TRUE(offer
+                  .Run({"--project=" + project_path_.string(), "--queue",
+                        "--packet=" + packet.string(), "--copy-packet",
+                        "--meta-json=" + meta, "--format=json"},
+                       nullptr, &out)
+                  .ok())
+      << out;
+  const auto offered_json = json::parse(out);
+  const std::string rev_sha = offered_json.at("sha256").get<std::string>();
+
+  handlers::ProposalStateCommandHandler state_cmd;
+  out.clear();
+  ASSERT_TRUE(state_cmd
+                  .Run({"--project=" + project_path_.string(), "--kind=dungeon",
+                        "--id=room-36-fix", "--state=landed",
+                        "--expected-sha256=" + rev_sha, "--commit=abc1234",
+                        "--note=Merged on trunk", "--format=json"},
+                       nullptr, &out)
+                  .ok())
+      << out;
+  const auto state_json = json::parse(out);
+  EXPECT_EQ(state_json.at("status"), "landed");
+  EXPECT_EQ(state_json.at("landed").at("commit"), "abc1234");
+  EXPECT_EQ(state_json.at("landed").at("note"), "Merged on trunk");
+
+  handlers::ProposalListCommandHandler list;
+  out.clear();
+  ASSERT_TRUE(list.Run({"--dir=" + proposals_dir_.string(), "--queue",
+                        "--waiting-only", "--format=json"},
+                       nullptr, &out)
+                  .ok())
+      << out;
+  const auto waiting_json = json::parse(out);
+  EXPECT_EQ(waiting_json.at("waiting_count"), 0);
+  EXPECT_EQ(waiting_json.at("returned_count"), 0);
+
+  out.clear();
+  ASSERT_TRUE(
+      list.Run({"--dir=" + proposals_dir_.string(), "--queue", "--format=json"},
+               nullptr, &out)
+          .ok())
+      << out;
+  const auto all_json = json::parse(out);
+  ASSERT_EQ(all_json.at("proposals").size(), 1u);
+  EXPECT_EQ(all_json.at("proposals")[0].at("status"), "landed");
+  EXPECT_EQ(all_json.at("proposals")[0].at("review_board_id"), "rb-36");
+  EXPECT_EQ(all_json.at("proposals")[0].at("landed").at("commit"), "abc1234");
+}
+
+TEST_F(PlanningReviewCommandsTest,
        CommandsRegisteredInCommandRegistryUnderProjectCategory) {
   auto& registry = CommandRegistry::Instance();
   const auto project_cmds = registry.GetCommandsInCategory("project");
   for (const char* cmd :
        {"plan-read", "plan-agent-apply", "plan-status", "plan-queue",
         "plan-decisions", "plan-route", "plan-validate", "review-list",
-        "review-show", "review-collect", "proposal-list", "proposal-offer"}) {
+        "review-show", "review-collect", "proposal-list", "proposal-offer",
+        "proposal-state"}) {
     EXPECT_THAT(project_cmds, Contains(std::string(cmd)));
   }
 }

@@ -312,7 +312,9 @@ struct ProposalDetailView: View {
           .frame(maxWidth: .infinity)
       }
       .buttonStyle(.bordered)
-      .disabled(isSubmitting || !apiClient.isConnected || summary.state == .applied)
+      .disabled(
+          isSubmitting || !apiClient.isConnected || summary.state == .applied ||
+              summary.state == .landed)
     }
   }
 

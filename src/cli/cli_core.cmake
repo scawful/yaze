@@ -112,6 +112,7 @@ set(YAZE_CLI_CORE_SOURCES
   cli/handlers/game/overworld_tile_catalog_commands.cc
   cli/handlers/game/overworld_map_diff_commands.cc
   cli/handlers/game/overworld_render_commands.cc
+  cli/handlers/game/sprite_render_commands.cc
   cli/handlers/game/overworld_copy_writer_commands.cc
   cli/handlers/game/overworld_walk_commands.cc
   cli/handlers/game/overworld_board_commands.cc

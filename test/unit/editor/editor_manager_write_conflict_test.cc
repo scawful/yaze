@@ -55,6 +55,17 @@ class ProjectUiTestPeer {
       ASSERT_TRUE(item->enabled) << label;
       EXPECT_EQ(item->enabled(), expected) << label;
     }
+
+    const auto view =
+        std::find_if(builder.menus_.begin(), builder.menus_.end(),
+                     [](const auto& menu) { return menu.label == "View"; });
+    ASSERT_NE(view, builder.menus_.end());
+    const auto proposals = std::find_if(
+        view->items.begin(), view->items.end(),
+        [](const auto& item) { return item.label == "Proposals"; });
+    ASSERT_NE(proposals, view->items.end()) << "View -> Proposals";
+    ASSERT_TRUE(proposals->enabled) << "View -> Proposals";
+    EXPECT_EQ(proposals->enabled(), expected) << "View -> Proposals";
   }
 
   static const project::YazeProject* PanelProject(

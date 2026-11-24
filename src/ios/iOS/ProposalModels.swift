@@ -72,8 +72,8 @@ enum ProposalQueueState: String, Codable, CaseIterable, Hashable {
   case inReview = "in_review"
   case later
   case applied
-  case dismissed
   case landed
+  case dismissed
 
   var displayName: String {
     switch self {
@@ -81,8 +81,8 @@ enum ProposalQueueState: String, Codable, CaseIterable, Hashable {
     case .inReview: return "In Review"
     case .later: return "Later"
     case .applied: return "Applied"
-    case .dismissed: return "Dismissed"
     case .landed: return "Landed"
+    case .dismissed: return "Dismissed"
     }
   }
 

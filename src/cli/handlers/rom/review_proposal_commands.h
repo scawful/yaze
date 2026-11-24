@@ -88,6 +88,24 @@ class ProposalOfferCommandHandler : public resources::CommandHandler {
                        resources::OutputFormatter& formatter) override;
 };
 
+// Transitions a queued proposal state (e.g. in_review, later, applied, landed)
+// with optional optimistic SHA-256 checking and landed commit metadata.
+class ProposalStateCommandHandler : public resources::CommandHandler {
+ public:
+  std::string GetName() const override { return "proposal-state"; }
+  std::string GetUsage() const override {
+    return "proposal-state (--project <file.yaze> | --proposals-dir <dir>) "
+           "--kind <kind> --id <id> --state <state> "
+           "[--expected-sha256 <sha>] [--commit <sha>] [--note <text>] "
+           "[--format <json|text>]";
+  }
+  bool RequiresRom() const override { return false; }
+  Descriptor Describe() const override;
+  absl::Status ValidateArgs(const resources::ArgumentParser& parser) override;
+  absl::Status Execute(Rom* rom, const resources::ArgumentParser& parser,
+                       resources::OutputFormatter& formatter) override;
+};
+
 }  // namespace yaze::cli::handlers
 
 #endif  // YAZE_SRC_CLI_HANDLERS_ROM_REVIEW_PROPOSAL_COMMANDS_H_

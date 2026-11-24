@@ -1933,12 +1933,18 @@ bool MenuOrchestrator::HasActiveRom() const {
 }
 
 bool MenuOrchestrator::HasActiveProject() const {
+  if (editor_manager_) {
+    const auto* project = editor_manager_->GetCurrentProject();
+    return project && project->project_opened() &&
+           editor_manager_->IsCurrentProjectContextOwnedBySession(
+               editor_manager_->GetCurrentSessionId());
+  }
   return project_manager_.HasActiveProject();
 }
 
 bool MenuOrchestrator::HasProjectFile() const {
-  // Check if EditorManager has a project with a valid filepath
-  // This is separate from HasActiveProject which checks ProjectManager
+  // Check if EditorManager has a project with a valid filepath (regardless of
+  // whether the current session owns the active project context).
   const auto* project =
       editor_manager_ ? editor_manager_->GetCurrentProject() : nullptr;
   return project && !project->filepath.empty();

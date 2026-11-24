@@ -10,6 +10,7 @@ struct ProposalInboxView: View {
     case later = "Later"
     case landed = "Landed"
     case applied = "Applied"
+    case landed = "Landed"
     case dismissed = "Dismissed"
 
     var id: String { rawValue }
@@ -41,6 +42,7 @@ struct ProposalInboxView: View {
       case .later: matchesState = item.state == .later
       case .landed: matchesState = item.state == .landed
       case .applied: matchesState = item.state == .applied
+      case .landed: matchesState = item.state == .landed
       case .dismissed: matchesState = item.state == .dismissed
       }
       guard matchesState else { return false }
@@ -160,14 +162,16 @@ struct ProposalInboxView: View {
               proposalRow(proposal)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-              if proposal.state != .dismissed && proposal.state != .applied {
+              if proposal.state != .dismissed && proposal.state != .applied &&
+                 proposal.state != .landed {
                 Button(role: .destructive) {
                   Task { await transitionState(proposal, to: .dismissed) }
                 } label: {
                   Label("Dismiss", systemImage: "xmark.circle")
                 }
               }
-              if proposal.state != .later && proposal.state != .applied {
+              if proposal.state != .later && proposal.state != .applied &&
+                 proposal.state != .landed {
                 Button {
                   Task { await transitionState(proposal, to: .later) }
                 } label: {

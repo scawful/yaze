@@ -470,6 +470,12 @@ void CommandRegistry::RegisterHandlers(
             "proposal.json",
             "z3ed proposal-offer --project MyProject.yaze --queue --base-rom "
             "original.sfc --private-rom draft.sfc"};
+      } else if (name == "proposal-state") {
+        metadata.description =
+            "Update queued proposal state and optional landed metadata";
+        metadata.examples = {
+            "z3ed proposal-state --project MyProject.yaze --kind workbench "
+            "--id room-36 --state landed --commit abc1234 --format=json"};
       }
     } else if (name.find("rom-") == 0) {
       metadata.category = "rom";

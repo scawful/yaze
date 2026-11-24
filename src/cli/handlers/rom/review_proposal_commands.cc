@@ -12,6 +12,8 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
+#include "absl/time/clock.h"
+#include "absl/time/time.h"
 #include "core/planning_ops_index.h"
 #include "core/project.h"
 #include "core/proposal_merge_decision.h"
@@ -80,6 +82,26 @@ absl::StatusOr<fs::path> QueueDirectory(const resources::ArgumentParser& parser,
   return core::ProposalQueueDirectory(project);
 }
 
+absl::StatusOr<std::string> ResolveMetaJsonArg(
+    const resources::ArgumentParser& parser) {
+  auto raw = parser.GetString("meta-json");
+  if (!raw.has_value() || raw->empty())
+    return std::string();
+  std::string trimmed(*raw);
+  const auto first = trimmed.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos)
+    return std::string();
+  if (trimmed[first] == '{')
+    return trimmed;
+  std::ifstream in(*raw, std::ios::binary);
+  if (!in.is_open()) {
+    return absl::NotFoundError(
+        absl::StrFormat("Cannot open --meta-json file: %s", *raw));
+  }
+  return std::string((std::istreambuf_iterator<char>(in)),
+                     std::istreambuf_iterator<char>());
+}
+
 absl::Status EnqueueProposal(const resources::ArgumentParser& parser,
                              resources::OutputFormatter& formatter) {
   ASSIGN_OR_RETURN(const auto dir, QueueDirectory(parser, "proposals-dir"));
@@ -89,6 +111,8 @@ absl::Status EnqueueProposal(const resources::ArgumentParser& parser,
   metadata.summary = parser.GetString("summary").value_or("");
   metadata.author = parser.GetString("author").value_or("");
   metadata.branch = parser.GetString("branch").value_or("");
+  metadata.copy_packet = parser.HasFlag("copy-packet");
+  ASSIGN_OR_RETURN(metadata.extra_json, ResolveMetaJsonArg(parser));
   const auto private_rom = parser.GetString("private-rom");
   auto result = private_rom ? core::OfferPrivateRomToQueue(
                                   dir, *parser.GetString("base-rom"),
@@ -105,6 +129,7 @@ absl::Status EnqueueProposal(const resources::ArgumentParser& parser,
                      std::string(core::ProposalQueueStateName(result->state)));
   formatter.AddField("revision", result->revision);
   formatter.AddField("sha256", result->revision_sha256);
+  formatter.AddField("packet_path", result->packet_path);
   formatter.AddField("proposals_dir", dir.string());
   return absl::OkStatus();
 }
@@ -119,27 +144,37 @@ absl::Status ListQueuedProposals(const resources::ArgumentParser& parser,
   int pending = 0;
   for (const auto& entry : entries) {
     const bool archived = entry.state == core::ProposalQueueState::kDismissed ||
-                          entry.state == core::ProposalQueueState::kApplied;
+                          entry.state == core::ProposalQueueState::kApplied ||
+                          entry.state == core::ProposalQueueState::kLanded;
     if (!archived)
       ++pending;
     if (archived && parser.HasFlag("waiting-only"))
       continue;
     const std::string state(core::ProposalQueueStateName(entry.state));
-    proposals.push_back({{"id", entry.id},
-                         {"kind", entry.kind},
-                         {"title", entry.title},
-                         {"summary", entry.summary},
-                         {"author", entry.author},
-                         {"branch", entry.branch},
-                         {"target", entry.target},
-                         {"status", state},
-                         {"offered_at", entry.offered_at},
-                         {"updated_at", entry.updated_at},
-                         {"revision", entry.revision},
-                         {"sha256", entry.revision_sha256},
-                         {"packet_path", entry.packet_path},
-                         {"baseline_rom_path", entry.baseline_rom_path},
-                         {"candidate_rom_path", entry.candidate_rom_path}});
+    json row = json::object();
+    if (!entry.extra_json.empty()) {
+      auto parsed_extra = json::parse(entry.extra_json, nullptr, false);
+      if (parsed_extra.is_object())
+        row = std::move(parsed_extra);
+    }
+    row["id"] = entry.id;
+    row["kind"] = entry.kind;
+    row["title"] = entry.title;
+    row["summary"] = entry.summary;
+    row["author"] = entry.author;
+    row["branch"] = entry.branch;
+    row["target"] = entry.target;
+    row["status"] = state;
+    row["offered_at"] = entry.offered_at;
+    row["updated_at"] = entry.updated_at;
+    row["revision"] = entry.revision;
+    row["sha256"] = entry.revision_sha256;
+    row["packet_path"] = entry.packet_path;
+    row["baseline_rom_path"] = entry.baseline_rom_path;
+    row["candidate_rom_path"] = entry.candidate_rom_path;
+    row["baseline_sha256"] = entry.baseline_sha256;
+    row["candidate_sha256"] = entry.candidate_sha256;
+    proposals.push_back(std::move(row));
     const auto* decision = core::FindProposalMergeDecision(decisions, entry);
     auto& field = proposals.back()["merge_decision"];
     if (decision) {
@@ -814,6 +849,11 @@ resources::CommandHandler::Descriptor ProposalOfferCommandHandler::Describe()
       {"--summary", "Short description for the reviewer", ""},
       {"--author", "Author or agent that prepared the proposal", ""},
       {"--branch", "Source branch for the proposal", ""},
+      {"--copy-packet",
+       "Copy offered packet into <proposals_dir>/packets/<id>/r<N>/", ""},
+      {"--meta-json",
+       "Extension metadata JSON object or file path to store on the queue row",
+       ""},
       {"--project", "Path to a .yaze project; uses its proposals directory",
        ""},
       {"--proposals-dir", "Target directory to stage the packet into", ""},
@@ -951,6 +991,111 @@ absl::Status ProposalOfferCommandHandler::Execute(
   return absl::UnimplementedError(
       "Live HTTP proposal offer is not available in this build");
 #endif
+}
+
+// ============================================================================
+// proposal-state
+// ============================================================================
+
+resources::CommandHandler::Descriptor ProposalStateCommandHandler::Describe()
+    const {
+  Descriptor desc;
+  desc.display_name = "Proposal State";
+  desc.summary =
+      "Transition a queued proposal state (queued, in_review, later, "
+      "applied, landed, dismissed) with optional landed commit metadata.";
+  desc.entries = {
+      {"--project", "Path to a .yaze project descriptor", ""},
+      {"--proposals-dir", "Path to proposals directory (overrides project)",
+       ""},
+      {"--kind",
+       "Proposal kind (workbench, dungeon, overworld, actor, private_rom)", ""},
+      {"--id", "Proposal ID", ""},
+      {"--state",
+       "Target state (queued, in_review, later, applied, landed, dismissed)",
+       ""},
+      {"--expected-sha256", "Expected revision SHA-256 guard", ""},
+      {"--commit", "Optional landed commit SHA to attach under landed.commit",
+       ""},
+      {"--note", "Optional transition note", ""},
+  };
+  return desc;
+}
+
+absl::Status ProposalStateCommandHandler::ValidateArgs(
+    const resources::ArgumentParser& parser) {
+  const bool has_project = parser.GetString("project").has_value() &&
+                           !parser.GetString("project")->empty();
+  const bool has_dir = parser.GetString("proposals-dir").has_value() &&
+                       !parser.GetString("proposals-dir")->empty();
+  if (has_project == has_dir) {
+    return absl::InvalidArgumentError(
+        "proposal-state: pass exactly one of --project or --proposals-dir");
+  }
+  if (!parser.GetString("kind").has_value() ||
+      parser.GetString("kind")->empty()) {
+    return absl::InvalidArgumentError("proposal-state: --kind is required");
+  }
+  if (!parser.GetString("id").has_value() || parser.GetString("id")->empty()) {
+    return absl::InvalidArgumentError("proposal-state: --id is required");
+  }
+  const auto state = parser.GetString("state");
+  if (!state.has_value() || state->empty()) {
+    return absl::InvalidArgumentError("proposal-state: --state is required");
+  }
+  return core::ParseProposalQueueState(*state).status();
+}
+
+absl::Status ProposalStateCommandHandler::Execute(
+    Rom* /*rom*/, const resources::ArgumentParser& parser,
+    resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(const auto dir, QueueDirectory(parser, "proposals-dir"));
+  const std::string kind = *parser.GetString("kind");
+  const std::string id = *parser.GetString("id");
+  ASSIGN_OR_RETURN(const auto next_state,
+                   core::ParseProposalQueueState(*parser.GetString("state")));
+  const std::string expected_sha =
+      parser.GetString("expected-sha256").value_or("");
+  const std::string commit = parser.GetString("commit").value_or("");
+  const std::string note = parser.GetString("note").value_or("");
+
+  std::string extra_merge_json;
+  if (next_state == core::ProposalQueueState::kLanded || !commit.empty() ||
+      !note.empty()) {
+    json merge = json::object();
+    if (next_state == core::ProposalQueueState::kLanded || !commit.empty()) {
+      json landed = {
+          {"at", absl::FormatTime(absl::RFC3339_full, absl::Now(),
+                                  absl::UTCTimeZone())},
+      };
+      if (!commit.empty())
+        landed["commit"] = commit;
+      if (!note.empty())
+        landed["note"] = note;
+      merge["landed"] = std::move(landed);
+    } else if (!note.empty()) {
+      merge["state_note"] = note;
+    }
+    extra_merge_json = merge.dump();
+  }
+
+  ASSIGN_OR_RETURN(const auto updated,
+                   core::SetProposalQueueState(dir, kind, id, next_state,
+                                               expected_sha, extra_merge_json));
+  formatter.AddField("id", updated.id);
+  formatter.AddField("kind", updated.kind);
+  formatter.AddField("status",
+                     std::string(core::ProposalQueueStateName(updated.state)));
+  formatter.AddField("revision", updated.revision);
+  formatter.AddField("sha256", updated.revision_sha256);
+  formatter.AddField("proposals_dir", dir.string());
+  if (!updated.extra_json.empty()) {
+    auto ext = json::parse(updated.extra_json, nullptr, false);
+    if (ext.is_object() && ext.contains("landed")) {
+      formatter.AddRawJsonField("landed", ext["landed"].dump());
+    }
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace yaze::cli::handlers

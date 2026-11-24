@@ -1938,24 +1938,29 @@ ProposalLedgerMap LoadProposalFeedbackLedger(
 json ProposalSummaryToJson(const core::ProposalQueueEntry& entry,
                            size_t preview_count,
                            const ProposalLedgerBucket* bucket) {
-  return json{
-      {"id", entry.id},
-      {"kind", entry.kind},
-      {"title", entry.title},
-      {"summary", entry.summary},
-      {"author", entry.author},
-      {"branch", entry.branch},
-      {"target", entry.target},
-      {"schema", entry.schema},
-      {"state", core::ProposalQueueStateName(entry.state)},
-      {"revision", entry.revision},
-      {"revision_sha256", entry.revision_sha256},
-      {"offered_at", entry.offered_at},
-      {"updated_at", entry.updated_at},
-      {"preview_count", static_cast<int>(preview_count)},
-      {"verdict", bucket ? bucket->verdict : std::string("none")},
-      {"comment_count", bucket ? bucket->comment_count : 0},
-  };
+  json out = json::object();
+  if (!entry.extra_json.empty()) {
+    auto extra = json::parse(entry.extra_json, nullptr, false);
+    if (extra.is_object())
+      out = std::move(extra);
+  }
+  out["id"] = entry.id;
+  out["kind"] = entry.kind;
+  out["title"] = entry.title;
+  out["summary"] = entry.summary;
+  out["author"] = entry.author;
+  out["branch"] = entry.branch;
+  out["target"] = entry.target;
+  out["schema"] = entry.schema;
+  out["state"] = core::ProposalQueueStateName(entry.state);
+  out["revision"] = entry.revision;
+  out["revision_sha256"] = entry.revision_sha256;
+  out["offered_at"] = entry.offered_at;
+  out["updated_at"] = entry.updated_at;
+  out["preview_count"] = static_cast<int>(preview_count);
+  out["verdict"] = bucket ? bucket->verdict : std::string("none");
+  out["comment_count"] = bucket ? bucket->comment_count : 0;
+  return out;
 }
 
 void WriteNativeDungeonProposalSidecar(const core::ProposalQueueEntry& entry,
@@ -2318,11 +2323,11 @@ void HandleProposalStateUpdate(const httplib::Request& req,
     return;
   }
   const std::string state_name = body["state"].get<std::string>();
-  if (state_name == "applied") {
+  if (state_name == "applied" || state_name == "landed") {
     res.status = 403;
     res.set_content(json({{"error",
-                           "Remote gateway cannot mark proposals as applied; "
-                           "use Yaze desktop"}})
+                           "Remote gateway cannot mark proposals as applied or "
+                           "landed; use Yaze desktop"}})
                         .dump(),
                     "application/json");
     return;

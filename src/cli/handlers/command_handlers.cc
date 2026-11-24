@@ -44,6 +44,7 @@
 #include "cli/handlers/game/overworld_tile_reference.h"
 #include "cli/handlers/game/overworld_walk_commands.h"
 #include "cli/handlers/game/progression_commands.h"
+#include "cli/handlers/game/sprite_render_commands.h"
 #include "cli/handlers/game/terrain_catalog_commands.h"
 #include "cli/handlers/graphics/gfx_sheet_inventory_commands.h"
 #include "cli/handlers/graphics/gfx_sheet_png_commands.h"
@@ -157,6 +158,7 @@ CreateCliCommandHandlers() {
   handlers.push_back(std::make_unique<ReviewCollectCommandHandler>());
   handlers.push_back(std::make_unique<ProposalListCommandHandler>());
   handlers.push_back(std::make_unique<ProposalOfferCommandHandler>());
+  handlers.push_back(std::make_unique<ProposalStateCommandHandler>());
 
   // ROM commands
   handlers.push_back(std::make_unique<RomReadCommandHandler>());
@@ -283,6 +285,7 @@ CreateCliCommandHandlers() {
       std::make_unique<OverworldTileReferenceInspectCommandHandler>());
   handlers.push_back(std::make_unique<OverworldExportGraphCommandHandler>());
   handlers.push_back(std::make_unique<OverworldRenderCommandHandler>());
+  handlers.push_back(std::make_unique<SpriteRenderCommandHandler>());
   handlers.push_back(
       std::make_unique<OverworldExportNativeSourceCommandHandler>());
   handlers.push_back(std::make_unique<OverworldInitPageTile16CommandHandler>());
