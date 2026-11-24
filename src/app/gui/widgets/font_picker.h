@@ -22,7 +22,8 @@ namespace gui {
 //
 // `label` is shown left of the combo per ImGui convention. Pass the empty
 // string or "##foo" to suppress the label.
-bool FontPicker(const char* label, int* index);
+// `max_fonts` >= 0 lists only the first `max_fonts` registered fonts.
+bool FontPicker(const char* label, int* index, int max_fonts = -1);
 
 namespace font_picker_internal {
 

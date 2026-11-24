@@ -23,7 +23,7 @@ info=136,192,208,255             # nord8
 # Text colors — Snow Storm
 text_primary=236,239,244,255     # nord6
 text_secondary=216,222,233,255   # nord4
-text_disabled=76,86,106,255      # nord3
+text_disabled=112,120,137,255      # nord3
 
 # Window colors
 window_bg=46,52,64,240
@@ -33,7 +33,7 @@ popup_bg=67,76,94,250            # nord2
 # Interactive elements
 button=67,76,94,255              # nord2
 button_hovered=94,129,172,220    # nord10
-button_active=129,161,193,255    # nord9
+button_active=112,139,167,255    # nord9
 frame_bg=59,66,82,220
 frame_bg_hovered=67,76,94,240
 frame_bg_active=76,86,106,255    # nord3
@@ -41,10 +41,10 @@ frame_bg_active=76,86,106,255    # nord3
 # Navigation
 header=67,76,94,255
 header_hovered=94,129,172,255
-header_active=129,161,193,255
+header_active=112,139,167,255
 tab=59,66,82,255
 tab_hovered=67,76,94,255
-tab_active=94,129,172,255
+tab_active=82,110,145,255
 menu_bar_bg=59,66,82,255
 title_bg=59,66,82,255
 title_bg_active=67,76,94,255

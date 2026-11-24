@@ -32,8 +32,8 @@ popup_bg=30,38,56,250            # Pedestal Slate
 
 # Interactive elements
 button=30,38,56,255
-button_hovered=230,195,67,200   # Triforce Gold
-button_active=78,168,222,255    # Master Sword Cyan
+button_hovered=156,135,56,255   # Triforce Gold
+button_active=68,143,189,255    # Master Sword Cyan
 frame_bg=30,38,56,220
 frame_bg_hovered=45,55,78,240
 frame_bg_active=78,168,222,180
@@ -41,10 +41,10 @@ frame_bg_active=78,168,222,180
 # Navigation
 header=30,38,56,255
 header_hovered=45,55,78,255
-header_active=230,195,67,200
+header_active=156,135,56,255
 tab=20,25,35,255
 tab_hovered=30,38,56,255
-tab_active=230,195,67,180
+tab_active=120,106,51,255
 menu_bar_bg=14,18,25,255
 title_bg=30,38,56,255
 title_bg_active=45,55,78,255

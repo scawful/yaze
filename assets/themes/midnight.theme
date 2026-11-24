@@ -32,7 +32,7 @@ popup_bg=20,25,35,250
 # Interactive elements (better visibility)
 button=50,80,120,255
 button_hovered=80,120,160,255
-button_active=110,150,190,255
+button_active=108,147,186,255
 frame_bg=30,45,65,200
 frame_bg_hovered=40,60,85,220
 frame_bg_active=60,90,130,240

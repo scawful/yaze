@@ -22,7 +22,7 @@ info=58,110,165,255
 # Text colors
 text_primary=44,38,34,255       # Deep charcoal brown
 text_secondary=107,100,92,255   # Warm muted gray
-text_disabled=168,160,150,255   # Soft cream gray
+text_disabled=159,151,141,255   # Soft cream gray
 
 # Window colors
 window_bg=247,244,237,255

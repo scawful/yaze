@@ -352,10 +352,18 @@ absl::Status LoadPreferencesFromIni(const std::filesystem::path& path,
       prefs->last_theme_name = val;
     } else if (key == "pure_black_accent_rgb") {
       prefs->pure_black_accent_rgb = to_int(val, -1);
+    } else if (key == "dark_theme_name") {
+      prefs->dark_theme_name = val;
+    } else if (key == "light_theme_name") {
+      prefs->light_theme_name = val;
     } else if (key == "language_locale") {
       prefs->language_locale = val;
     } else if (key == "font_family_index") {
       prefs->font_family_index = to_int(val, prefs->font_family_index);
+    } else if (key == "custom_font_path") {
+      prefs->custom_font_path = val;
+    } else if (key == "ui_scale") {
+      prefs->ui_scale = to_float(val, prefs->ui_scale);
     }
     // Editor Behavior
     else if (key == "backup_before_save") {
@@ -564,8 +572,12 @@ absl::Status SavePreferencesToIni(const std::filesystem::path& path,
   ss << "switch_motion_profile=" << prefs.switch_motion_profile << "\n";
   ss << "last_theme_name=" << prefs.last_theme_name << "\n";
   ss << "pure_black_accent_rgb=" << prefs.pure_black_accent_rgb << "\n";
+  ss << "dark_theme_name=" << prefs.dark_theme_name << "\n";
+  ss << "light_theme_name=" << prefs.light_theme_name << "\n";
   ss << "language_locale=" << prefs.language_locale << "\n";
   ss << "font_family_index=" << prefs.font_family_index << "\n";
+  ss << "custom_font_path=" << prefs.custom_font_path << "\n";
+  ss << "ui_scale=" << prefs.ui_scale << "\n";
 
   // Editor Behavior
   ss << "backup_before_save=" << (prefs.backup_before_save ? 1 : 0) << "\n";
@@ -997,6 +1009,13 @@ absl::Status LoadPreferencesFromJson(const std::filesystem::path& path,
         appearance.value("language_locale", prefs->language_locale);
     prefs->font_family_index =
         appearance.value("font_family_index", prefs->font_family_index);
+    prefs->dark_theme_name =
+        appearance.value("dark_theme_name", prefs->dark_theme_name);
+    prefs->light_theme_name =
+        appearance.value("light_theme_name", prefs->light_theme_name);
+    prefs->custom_font_path =
+        appearance.value("custom_font_path", prefs->custom_font_path);
+    prefs->ui_scale = appearance.value("ui_scale", prefs->ui_scale);
   }
 
   if (root.contains("editor")) {
@@ -1320,6 +1339,10 @@ absl::Status SavePreferencesToJson(const std::filesystem::path& path,
       {"pure_black_accent_rgb", prefs.pure_black_accent_rgb},
       {"language_locale", prefs.language_locale},
       {"font_family_index", prefs.font_family_index},
+      {"dark_theme_name", prefs.dark_theme_name},
+      {"light_theme_name", prefs.light_theme_name},
+      {"custom_font_path", prefs.custom_font_path},
+      {"ui_scale", prefs.ui_scale},
   };
 
   root["editor"] = {

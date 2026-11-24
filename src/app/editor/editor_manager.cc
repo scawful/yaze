@@ -1778,6 +1778,10 @@ void EditorManager::InitializeServices() {
   // std::function.
   gui::ThemeManager::Get().SetPureBlackAccentRgb(
       user_settings_.prefs().pure_black_accent_rgb);
+  gui::ThemeManager::Get().SetPreferredAppearanceThemes(
+      user_settings_.prefs().dark_theme_name,
+      user_settings_.prefs().light_theme_name);
+  gui::ThemeManager::Get().SetInterfaceScale(user_settings_.prefs().ui_scale);
   gui::ThemeManager::Get().SetOnThemeChangedCallback(
       [this](const std::string& theme_name) {
         user_settings_.prefs().last_theme_name = theme_name;
@@ -1800,6 +1804,17 @@ void EditorManager::InitializeServices() {
   // Fonts were loaded by the window backend before EditorManager init, so
   // ImGui::GetIO().Fonts->Fonts is fully populated here.
   ::yaze::SetActiveFontIndex(prefs.font_family_index);
+  if (!prefs.custom_font_path.empty()) {
+    // An installed font the user picked in Settings. If it moved or no longer
+    // parses, keep the bundled font and leave the setting for them to change.
+    auto installed = ::yaze::LoadInstalledFont(prefs.custom_font_path);
+    if (installed.ok()) {
+      ::yaze::SetActiveFontIndex(*installed);
+    } else {
+      LOG_WARN("EditorManager", "Installed font not loaded: %s",
+               std::string(installed.status().message()).c_str());
+    }
+  }
 
   prefs.switch_motion_profile = std::clamp(prefs.switch_motion_profile, 0, 2);
   gui::GetAnimator().SetMotionPreferences(
@@ -1856,7 +1871,9 @@ void EditorManager::InitializeServices() {
   const bool use_default_appearance =
       last_theme.empty() || last_theme == "Custom Accent";
   gui::ThemeManager::Get().ApplyTheme(
-      use_default_appearance ? gui::kCharcoalThemeName : last_theme);
+      use_default_appearance
+          ? gui::ThemeManager::Get().ResolveAppearanceTheme(/*light=*/false)
+          : last_theme);
 
   // Initialize WASM control and session APIs for browser/agent integration
 #ifdef __EMSCRIPTEN__

@@ -80,12 +80,21 @@ class UserSettings {
     // Theme (last applied theme persists across restart; empty = default)
     std::string last_theme_name;
     int pure_black_accent_rgb = -1;  // 0xRRGGBB, or -1 for the preset color.
+    // Themes the light/dark appearance switch uses. Empty = built-in default
+    // (gui::kDefaultDarkThemeName / kDefaultLightThemeName).
+    std::string dark_theme_name;
+    std::string light_theme_name;
 
     // UI language (locale code, e.g. "en"/"fr"; matches assets/i18n/<code>.json)
     std::string language_locale = "en";
 
     // Font (index into ImGui::GetIO().Fonts->Fonts, typically 0..4)
     int font_family_index = 0;
+    // Installed font file used for the UI instead of the bundled font.
+    // Empty = use font_family_index.
+    std::string custom_font_path;
+    // Interface scale: multiplies spacing, control sizes and text together.
+    float ui_scale = 1.0f;
 
     // Editor Behavior
     bool backup_before_save = true;

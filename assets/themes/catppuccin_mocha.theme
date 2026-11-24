@@ -33,8 +33,8 @@ popup_bg=49,50,68,250            # Surface0 (#313244)
 
 # Interactive elements
 button=49,50,68,255              # Surface0
-button_hovered=180,190,254,200   # Lavender
-button_active=203,166,247,255    # Mauve
+button_hovered=110,114,156,255   # Lavender
+button_active=129,108,162,255    # Mauve
 frame_bg=49,50,68,220
 frame_bg_hovered=69,71,90,240    # Surface1 (#45475a)
 frame_bg_active=88,91,112,255    # Surface2 (#585b70)
@@ -42,10 +42,10 @@ frame_bg_active=88,91,112,255    # Surface2 (#585b70)
 # Navigation
 header=49,50,68,255
 header_hovered=69,71,90,255
-header_active=137,180,250,200
+header_active=93,118,166,255
 tab=30,30,46,255
 tab_hovered=49,50,68,255
-tab_active=203,166,247,180
+tab_active=100,85,128,255
 menu_bar_bg=24,24,37,255
 title_bg=49,50,68,255
 title_bg_active=69,71,90,255

@@ -179,15 +179,17 @@ void Theme::ApplyToImGui() const {
 
 void Theme::ApplyDensitySizingToImGui() const {
   ImGuiStyle* style = &ImGui::GetStyle();
-  float base_spacing = 8.0f * compact_factor;
+  const float scale = ThemeManager::Get().GetInterfaceScale();
+  style->FontScaleDpi = scale;
+  float base_spacing = 8.0f * compact_factor * scale;
   style->WindowPadding = ImVec2(base_spacing * 1.25f, base_spacing * 1.25f);
   style->FramePadding = ImVec2(base_spacing * 1.0f, base_spacing * 0.625f);
   style->CellPadding = ImVec2(base_spacing * 0.75f, base_spacing * 0.5f);
   style->ItemSpacing = ImVec2(base_spacing * 1.0f, base_spacing * 0.75f);
   style->ItemInnerSpacing = ImVec2(base_spacing * 0.75f, base_spacing * 0.5f);
   style->IndentSpacing = base_spacing * 2.5f;
-  style->ScrollbarSize = 14.0f * compact_factor;
-  style->GrabMinSize = 12.0f * compact_factor;
+  style->ScrollbarSize = 14.0f * compact_factor * scale;
+  style->GrabMinSize = 12.0f * compact_factor * scale;
 }
 
 void Theme::ApplyDensityPreset(DensityPreset preset) {
@@ -245,7 +247,7 @@ void ThemeManager::InitializeBuiltInThemes() {
   }
 
   if (current_theme_name_.empty()) {
-    current_theme_ = themes_.at(kCharcoalThemeName);
+    current_theme_ = themes_.at(ResolveAppearanceTheme(/*light=*/false));
     current_theme_name_ = current_theme_.name;
 
     // Lazy initialization can first be requested during rendering.
@@ -311,12 +313,64 @@ bool ThemeManager::IsLightAppearance() const {
   return luma >= 0.55f;
 }
 
+bool ThemeManager::IsLightTheme(const std::string& name) const {
+  const Theme* theme = GetTheme(name);
+  if (theme == nullptr) {
+    return false;
+  }
+  const auto& background = theme->window_bg;
+  const float luma = 0.2126f * background.red + 0.7152f * background.green +
+                     0.0722f * background.blue;
+  return luma >= 0.55f;
+}
+
+void ThemeManager::SetPreferredAppearanceThemes(
+    const std::string& dark_theme, const std::string& light_theme) {
+  preferred_dark_theme_ =
+      dark_theme.empty() ? kDefaultDarkThemeName : dark_theme;
+  preferred_light_theme_ =
+      light_theme.empty() ? kDefaultLightThemeName : light_theme;
+}
+
+std::string ThemeManager::ResolveAppearanceTheme(bool light) const {
+  // Classic YAZE lives outside themes_, so only names themes_ holds resolve.
+  const std::string candidates[] = {
+      light ? preferred_light_theme_ : preferred_dark_theme_,
+      light ? kDefaultLightThemeName : kDefaultDarkThemeName,
+      light ? kStudioLightThemeName : kCharcoalThemeName};
+  for (const auto& name : candidates) {
+    if (themes_.count(name) != 0) {
+      return name;
+    }
+  }
+  return light ? kStudioLightThemeName : kCharcoalThemeName;
+}
+
+void ThemeManager::SetInterfaceScale(float scale) {
+  if (!(scale > 0.0f)) {
+    scale = 1.0f;
+  }
+  scale = std::clamp(scale, kMinInterfaceScale, kMaxInterfaceScale);
+  if (scale == interface_scale_) {
+    return;
+  }
+  interface_scale_ = scale;
+  if (ImGui::GetCurrentContext() != nullptr && !current_theme_name_.empty()) {
+    ReapplyTheme(current_theme_);
+  }
+}
+
 void ThemeManager::ToggleStudioAppearance() {
-  Theme next = themes_.at(IsLightAppearance() ? kCharcoalThemeName
-                                              : kStudioLightThemeName);
+  const std::string name = ResolveAppearanceTheme(!IsLightAppearance());
+  Theme next = themes_.at(name);
   const auto density = preview_active_ ? preview_original_theme_.density_preset
                                        : current_theme_.density_preset;
   next.ApplyDensityPreset(density);
+  if (name == kPureBlackThemeName) {
+    if (const auto accent = GetPureBlackAccentColor()) {
+      ApplyPureBlackAccent(next, *accent);
+    }
+  }
   preview_active_ = false;
   ApplyLoadedTheme(next);
 }
@@ -476,7 +530,8 @@ void ThemeManager::ApplyClassicYazeTheme(std::optional<DensityPreset> density) {
   // every density — including Normal, i.e. on every startup.
   classic_theme.ApplyDensityPreset(
       density.value_or(current_theme_.density_preset));
-  ScaleCurrentStyleSpacing(classic_theme.compact_factor);
+  ScaleCurrentStyleSpacing(classic_theme.compact_factor * interface_scale_);
+  ImGui::GetStyle().FontScaleDpi = interface_scale_;
   current_theme_ = classic_theme;
 
   // Mirror the bookkeeping that LoadTheme and ApplyTheme(const Theme&) do:

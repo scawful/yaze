@@ -21,9 +21,9 @@ success=133,153,0,255
 info=38,139,210,255
 
 # Text colors (dark on light)
-text_primary=101,123,131,255     # base00
+text_primary=88,108,115,255     # base00
 text_secondary=88,110,117,255    # base01
-text_disabled=147,161,161,255    # base1
+text_disabled=141,156,157,255    # base1
 
 # Window colors
 window_bg=253,246,227,250        # base3
@@ -32,22 +32,22 @@ popup_bg=253,246,227,255
 
 # Interactive elements
 button=238,232,213,255           # base2
-button_hovered=42,161,152,160    # cyan tint
-button_active=38,139,210,200     # blue
+button_hovered=190,221,205,255    # cyan tint
+button_active=198,219,223,255     # blue
 frame_bg=238,232,213,240
 frame_bg_hovered=221,215,194,240
-frame_bg_active=147,161,161,180
+frame_bg_active=216,216,204,255
 
 # Navigation
 header=238,232,213,255
 header_hovered=221,215,194,255
-header_active=38,139,210,160
+header_active=196,218,222,255
 tab=238,232,213,255
 tab_hovered=221,215,194,255
-tab_active=38,139,210,180
+tab_active=230,235,225,255
 menu_bar_bg=238,232,213,255
 title_bg=238,232,213,255
-title_bg_active=221,215,194,255
+title_bg_active=240,234,214,255
 title_bg_collapsed=238,232,213,200
 
 # Borders and separators
@@ -69,7 +69,7 @@ resize_grip_hovered=38,139,210,153
 resize_grip_active=38,139,210,230
 
 # Controls
-check_mark=181,137,0,255
+check_mark=151,132,49,255
 slider_grab=38,139,210,255
 slider_grab_active=181,137,0,255
 
@@ -101,7 +101,7 @@ tree_lines=147,161,161,153
 
 # Tab variations
 tab_dimmed=238,232,213,255
-tab_dimmed_selected=221,215,194,255
+tab_dimmed_selected=240,234,214,255
 tab_dimmed_selected_overline=181,137,0,255
 tab_selected_overline=181,137,0,255
 

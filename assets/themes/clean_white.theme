@@ -22,7 +22,7 @@ info=0,122,255,255              # System blue
 # Text colors
 text_primary=28,28,30,255       # Very dark gray/near black
 text_secondary=99,99,102,255    # Mid-gray
-text_disabled=174,174,178,255   # Light gray
+text_disabled=159,159,163,255   # Light gray
 
 # Window colors
 window_bg=255,255,255,255

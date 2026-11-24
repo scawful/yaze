@@ -27,27 +27,27 @@ text_disabled=88,110,117,255     # base01
 
 # Window colors
 window_bg=0,43,54,240            # base03
-child_bg=7,54,66,200             # base02
-popup_bg=7,54,66,250
+child_bg=2,46,57,255             # base02
+popup_bg=2,46,58,255
 
 # Interactive elements
-button=38,139,210,180            # blue
-button_hovered=42,161,152,220    # cyan
-button_active=181,137,0,255      # yellow
-frame_bg=7,54,66,220             # base02
-frame_bg_hovered=88,110,117,220  # base01
-frame_bg_active=101,123,131,240  # base00
+button=1,46,60,255            # blue
+button_hovered=12,76,82,255    # cyan
+button_active=54,71,38,255      # yellow
+frame_bg=2,46,58,255             # base02
+frame_bg_hovered=40,73,82,255  # base01
+frame_bg_active=38,73,83,255  # base00
 
 # Navigation
-header=7,54,66,255
-header_hovered=88,110,117,255
-header_active=38,139,210,255
+header=2,46,58,255
+header_hovered=40,73,82,255
+header_active=11,72,101,255
 tab=0,43,54,255
 tab_hovered=7,54,66,255
-tab_active=38,139,210,255
-menu_bar_bg=7,54,66,255
+tab_active=1,45,58,255
+menu_bar_bg=2,46,58,255
 title_bg=7,54,66,255
-title_bg_active=38,139,210,255
+title_bg_active=1,45,58,255
 title_bg_collapsed=7,54,66,200
 
 # Borders and separators
@@ -74,7 +74,7 @@ slider_grab=38,139,210,255
 slider_grab_active=181,137,0,255
 
 # Tables
-table_header_bg=7,54,66,255
+table_header_bg=2,46,58,255
 table_border_strong=88,110,117,255
 table_border_light=7,54,66,255
 table_row_bg=0,0,0,0
@@ -101,7 +101,7 @@ tree_lines=88,110,117,153
 
 # Tab variations
 tab_dimmed=0,43,54,255
-tab_dimmed_selected=7,54,66,255
+tab_dimmed_selected=2,46,58,255
 tab_dimmed_selected_overline=181,137,0,255
 tab_selected_overline=181,137,0,255
 

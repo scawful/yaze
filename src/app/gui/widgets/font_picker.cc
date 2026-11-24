@@ -1,5 +1,6 @@
 #include "app/gui/widgets/font_picker.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <optional>
@@ -49,11 +50,14 @@ int RegisteredFontCount() {
 
 }  // namespace font_picker_internal
 
-bool FontPicker(const char* label, int* index) {
+bool FontPicker(const char* label, int* index, int max_fonts) {
   if (index == nullptr)
     return false;
 
-  const int count = font_picker_internal::RegisteredFontCount();
+  int count = font_picker_internal::RegisteredFontCount();
+  if (max_fonts >= 0) {
+    count = std::min(count, max_fonts);
+  }
   if (count <= 0) {
     DisabledScope disabled;
     int dummy = 0;

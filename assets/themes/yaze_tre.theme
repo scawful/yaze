@@ -31,7 +31,7 @@ popup_bg=20,20,25,240           # Warmer popup background
 
 # Interactive elements (enhanced for better UX)
 button=85,110,85,255            # Enhanced mid-green for better visibility
-button_hovered=135,160,135,255  # Brighter hover state
+button_hovered=123,145,123,255  # Brighter hover state
 button_active=105,135,105,255   # Active state matches primary
 frame_bg=25,25,30,150           # Darker frames with transparency
 frame_bg_hovered=85,110,85,120  # Green tint on hover
@@ -43,7 +43,7 @@ header_hovered=105,135,105,255  # Primary green on hover
 header_active=85,110,85,255     # Secondary green when active
 tab=45,60,45,255                # Darker tab background
 tab_hovered=85,110,85,255       # Secondary green on hover
-tab_active=110,145,110,255      # Accent green for active tab
+tab_active=90,118,91,255      # Accent green for active tab
 menu_bar_bg=55,75,55,255        # Match header background
 title_bg=85,110,85,255          # Secondary green
 title_bg_active=55,75,55,255    # Darker when active

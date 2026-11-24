@@ -33,8 +33,8 @@ popup_bg=38,35,58,250            # Overlay (#26233a)
 
 # Interactive elements
 button=38,35,58,255
-button_hovered=235,188,186,200   # Rose
-button_active=196,167,231,255    # Iris
+button_hovered=145,117,122,255   # Rose
+button_active=136,117,163,255    # Iris
 frame_bg=38,35,58,220
 frame_bg_hovered=64,61,82,240    # Highlight Med
 frame_bg_active=82,79,103,255    # Highlight High
@@ -42,10 +42,10 @@ frame_bg_active=82,79,103,255    # Highlight High
 # Navigation
 header=38,35,58,255
 header_hovered=64,61,82,255
-header_active=156,207,216,200
+header_active=102,131,142,255
 tab=25,23,36,255
 tab_hovered=38,35,58,255
-tab_active=235,188,186,180
+tab_active=114,93,100,255
 menu_bar_bg=31,29,46,255
 title_bg=38,35,58,255
 title_bg_active=64,61,82,255
@@ -70,7 +70,7 @@ resize_grip_hovered=156,207,216,153
 resize_grip_active=156,207,216,230
 
 # Controls
-check_mark=49,116,143,255        # Pine
+check_mark=53,119,146,255        # Pine
 slider_grab=235,188,186,255
 slider_grab_active=156,207,216,255
 

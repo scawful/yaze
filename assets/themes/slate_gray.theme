@@ -32,7 +32,7 @@ popup_bg=30,30,34,255
 # Interactive elements
 button=46,46,51,255
 button_hovered=63,63,70,255
-button_active=56,189,248,200
+button_active=48,147,191,255
 frame_bg=28,28,32,255
 frame_bg_hovered=39,39,44,255
 frame_bg_active=50,50,56,255
@@ -43,7 +43,7 @@ header_hovered=63,63,70,255
 header_active=56,189,248,160
 tab=34,34,38,255
 tab_hovered=50,50,56,255
-tab_active=56,189,248,200
+tab_active=42,118,152,255
 menu_bar_bg=30,30,34,255
 title_bg=30,30,34,255
 title_bg_active=46,46,51,255

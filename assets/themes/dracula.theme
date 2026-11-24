@@ -34,7 +34,7 @@ popup_bg=68,71,90,250            # Current line / selection (#44475a)
 # Interactive elements
 button=68,71,90,255
 button_hovered=189,147,249,200   # Purple
-button_active=255,121,198,255    # Pink
+button_active=212,105,169,255    # Pink
 frame_bg=68,71,90,200
 frame_bg_hovered=98,114,164,220
 frame_bg_active=189,147,249,180
@@ -45,10 +45,10 @@ header_hovered=98,114,164,255
 header_active=189,147,249,200
 tab=40,42,54,255
 tab_hovered=68,71,90,255
-tab_active=189,147,249,180
+tab_active=124,101,164,255
 menu_bar_bg=33,34,44,255
 title_bg=68,71,90,255
-title_bg_active=98,114,164,255
+title_bg_active=95,110,158,255
 title_bg_collapsed=40,42,54,200
 
 # Borders and separators

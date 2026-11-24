@@ -32,19 +32,19 @@ popup_bg=50,48,47,250
 
 # Interactive elements
 button=80,73,69,255              # bg2
-button_hovered=131,165,152,220   # blue
-button_active=250,189,47,255     # bright yellow
+button_hovered=102,127,118,255   # blue
+button_active=151,118,41,255     # bright yellow
 frame_bg=60,56,54,220
 frame_bg_hovered=80,73,69,240
 frame_bg_active=102,92,84,255    # bg3
 
 # Navigation
 header=80,73,69,255
-header_hovered=131,165,152,220
-header_active=215,153,33,255
+header_hovered=102,127,118,255
+header_active=155,114,33,255
 tab=50,48,47,255
 tab_hovered=80,73,69,255
-tab_active=215,153,33,200
+tab_active=120,91,33,255
 menu_bar_bg=50,48,47,255
 title_bg=60,56,54,255
 title_bg_active=80,73,69,255

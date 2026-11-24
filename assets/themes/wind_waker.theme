@@ -23,7 +23,7 @@ info=55,175,210,255
 # Text colors (dark on light for readability)
 text_primary=35,30,25,255
 text_secondary=90,80,70,255
-text_disabled=170,160,150,255
+text_disabled=156,147,138,255
 
 # Window colors
 window_bg=240,232,210,250
@@ -69,7 +69,7 @@ resize_grip_hovered=55,175,210,153
 resize_grip_active=55,175,210,230
 
 # Controls
-check_mark=55,175,210,255
+check_mark=50,135,159,255
 slider_grab=30,155,190,255
 slider_grab_active=55,175,210,255
 

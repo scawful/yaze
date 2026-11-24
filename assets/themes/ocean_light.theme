@@ -22,7 +22,7 @@ info=30,120,180,255
 # Text colors (dark on light)
 text_primary=15,35,55,255
 text_secondary=70,95,125,255
-text_disabled=165,180,195,255
+text_disabled=139,155,170,255
 
 # Window colors
 window_bg=235,245,252,250

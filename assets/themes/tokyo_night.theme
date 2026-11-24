@@ -32,8 +32,8 @@ popup_bg=41,46,66,250            # bg_highlight
 
 # Interactive elements
 button=59,66,97,255              # fg_gutter
-button_hovered=122,162,247,200   # blue
-button_active=157,124,216,255    # purple
+button_hovered=84,109,165,255   # blue
+button_active=121,97,167,255    # purple
 frame_bg=41,46,66,220
 frame_bg_hovered=59,66,97,240
 frame_bg_active=65,72,104,255    # terminal_black
@@ -41,10 +41,10 @@ frame_bg_active=65,72,104,255    # terminal_black
 # Navigation
 header=41,46,66,255
 header_hovered=59,66,97,255
-header_active=122,162,247,200
+header_active=84,109,165,255
 tab=26,27,38,255
 tab_hovered=41,46,66,255
-tab_active=122,162,247,180
+tab_active=67,84,127,255
 menu_bar_bg=22,22,30,255
 title_bg=41,46,66,255
 title_bg_active=59,66,97,255

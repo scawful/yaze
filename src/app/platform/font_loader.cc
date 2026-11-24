@@ -1,8 +1,12 @@
 #include "app/platform/font_loader.h"
 
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -244,6 +248,115 @@ absl::Status LoadFontFromMemory(const std::string& name,
   // If called during a frame, changes won't appear until texture is rebuilt.
 
   return absl::OkStatus();
+}
+
+std::vector<InstalledFont> DiscoverInstalledFonts() {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> roots;
+  auto add_home = [&roots](const char* suffix) {
+    if (const char* home = std::getenv("HOME")) {
+      roots.push_back(fs::path(home) / suffix);
+    }
+  };
+#if defined(__APPLE__)
+  roots.push_back("/System/Library/Fonts");
+  roots.push_back("/System/Library/Fonts/Supplemental");
+  roots.push_back("/Library/Fonts");
+  add_home("Library/Fonts");
+#elif defined(_WIN32)
+  if (const char* windir = std::getenv("WINDIR")) {
+    roots.push_back(fs::path(windir) / "Fonts");
+  }
+  if (const char* local = std::getenv("LOCALAPPDATA")) {
+    roots.push_back(fs::path(local) / "Microsoft/Windows/Fonts");
+  }
+#else
+  roots.push_back("/usr/share/fonts");
+  roots.push_back("/usr/local/share/fonts");
+  add_home(".local/share/fonts");
+  add_home(".fonts");
+#endif
+  (void)add_home;
+
+  std::map<std::string, InstalledFont> by_path;
+  for (const auto& root : roots) {
+    std::error_code ec;
+    if (!fs::is_directory(root, ec)) {
+      continue;
+    }
+    // Linux keeps fonts in nested family folders; the macOS and Windows
+    // folders are flat, so a shallow walk is enough there.
+    fs::recursive_directory_iterator it(
+        root, fs::directory_options::skip_permission_denied, ec);
+    for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+      if (it.depth() > 2) {
+        it.disable_recursion_pending();
+      }
+      if (!it->is_regular_file(ec)) {
+        continue;
+      }
+      std::string ext = it->path().extension().string();
+      std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+      });
+      if (ext != ".ttf" && ext != ".otf" && ext != ".ttc") {
+        continue;
+      }
+      const std::string path = it->path().string();
+      by_path.emplace(path, InstalledFont{it->path().stem().string(), path});
+    }
+  }
+
+  std::vector<InstalledFont> fonts;
+  fonts.reserve(by_path.size());
+  for (auto& [path, font] : by_path) {
+    fonts.push_back(std::move(font));
+  }
+  std::sort(fonts.begin(), fonts.end(),
+            [](const InstalledFont& a, const InstalledFont& b) {
+              return a.name < b.name;
+            });
+  return fonts;
+}
+
+absl::StatusOr<int> LoadInstalledFont(const std::string& path) {
+  static std::map<std::string, int> loaded;
+  ImGuiIO& io = ImGui::GetIO();
+  if (io.Fonts == nullptr) {
+    return absl::FailedPreconditionError("No font atlas");
+  }
+  if (auto it = loaded.find(path);
+      it != loaded.end() && it->second < io.Fonts->Fonts.Size) {
+    return it->second;
+  }
+  std::error_code ec;
+  if (path.empty() || !std::filesystem::is_regular_file(path, ec)) {
+    return absl::NotFoundError(
+        absl::StrFormat("Font file %s does not exist", path));
+  }
+
+  ImFontConfig config{};
+  const std::string name = std::filesystem::path(path).stem().string();
+  std::strncpy(config.Name, name.c_str(), sizeof(config.Name) - 1);
+  config.Name[sizeof(config.Name) - 1] = 0;
+  // A file the font parser rejects (color emoji, some .ttc collections) is
+  // a recoverable error: ImGui removes the font again and returns null, but
+  // Debug builds assert on recoverable errors. Report it instead.
+  const bool assert_on_error = io.ConfigErrorRecoveryEnableAssert;
+  io.ConfigErrorRecoveryEnableAssert = false;
+  ImFont* font =
+      io.Fonts->AddFontFromFileTTF(path.c_str(), FONT_SIZE_DEFAULT, &config);
+  io.ConfigErrorRecoveryEnableAssert = assert_on_error;
+  if (font == nullptr) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("%s is not a font yaze can read", name));
+  }
+  const int index = io.Fonts->Fonts.Size - 1;
+  const FontConfig merge_config{path.c_str(), FONT_SIZE_DEFAULT, {}, {}};
+  RETURN_IF_ERROR(AddIconFont(merge_config));
+  RETURN_IF_ERROR(AddJapaneseFont(merge_config));
+  loaded[path] = index;
+  return index;
 }
 
 #ifdef __linux__

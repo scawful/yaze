@@ -33,7 +33,7 @@ popup_bg=44,30,40,250            # Crimson Twilight
 # Interactive elements
 button=44,30,40,255
 button_hovered=230,57,70,200     # Crimson
-button_active=255,117,143,255    # Malice Rose
+button_active=220,102,125,255    # Malice Rose
 frame_bg=44,30,40,220
 frame_bg_hovered=65,42,58,240
 frame_bg_active=230,57,70,180

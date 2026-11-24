@@ -13,6 +13,7 @@
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/system/session/user_settings.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/platform/font_loader.h"
 #include "core/patch/patch_manager.h"
 #include "core/project.h"
 
@@ -128,6 +129,9 @@ class SettingsPanel : public Editor {
 
   void DrawGeneralSettings();
   void DrawAppearanceSettings();
+  void DrawAppearanceModeThemes();
+  void DrawInstalledFontPicker();
+  void DrawScalingSettings();
   // Switches the active theme to `preset` density. Lives outside the combo
   // callback so it can be tested: the combo is one line, but the behaviour
   // that matters — routing through ReapplyTheme so Classic YAZE repaints via
@@ -188,6 +192,11 @@ class SettingsPanel : public Editor {
   // outcome, drawn beneath the section. Persists across frames within a
   // session; cleared on the next apply attempt.
   std::string workspace_status_message_;
+  // Installed-font picker: scanned on first open, not at startup.
+  std::vector<InstalledFont> installed_fonts_;
+  bool installed_fonts_scanned_ = false;
+  std::string installed_font_filter_;
+  std::string installed_font_error_;
   bool workspace_status_is_error_ = false;
 
   OpenMinecartTracksCallback open_minecart_tracks_callback_;

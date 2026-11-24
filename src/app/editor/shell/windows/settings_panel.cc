@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -1029,6 +1030,10 @@ void SettingsPanel::DrawAppearanceSettings() {
   }
 
   ImGui::Spacing();
+  ImGui::SeparatorText(tr("Light and Dark Mode"));
+  DrawAppearanceModeThemes();
+
+  ImGui::Spacing();
   ImGui::SeparatorText(tr("Density"));
 
   {
@@ -1087,22 +1092,22 @@ void SettingsPanel::DrawAppearanceSettings() {
   ImGui::Separator();
 
   if (user_settings_) {
-    int font_index = user_settings_->prefs().font_family_index;
-    if (gui::FontPicker("##font_family", &font_index)) {
-      user_settings_->prefs().font_family_index = font_index;
+    auto& font_prefs = user_settings_->prefs();
+    const int bundled_count = static_cast<int>(font_registry.fonts.size());
+    ImGui::TextUnformatted(tr("Bundled font"));
+    int font_index = font_prefs.font_family_index;
+    ImGui::SetNextItemWidth(-1.0f);
+    if (gui::FontPicker("##font_family", &font_index, bundled_count)) {
+      font_prefs.font_family_index = font_index;
+      font_prefs.custom_font_path.clear();
+      installed_font_error_.clear();
       ::yaze::SetActiveFontIndex(font_index);
       user_settings_->Save();
     }
 
-    ImGui::Text(tr("Global Font Scale"));
-    float scale = user_settings_->prefs().font_global_scale;
-    if (ImGui::SliderFloat("##global_font_scale", &scale, 0.5f, 2.0f, "%.2f")) {
-      user_settings_->prefs().font_global_scale = scale;
-      ImGui::GetStyle().FontScaleMain = scale;
-    }
-    if (ImGui::IsItemDeactivatedAfterEdit()) {
-      user_settings_->Save();
-    }
+    DrawInstalledFontPicker();
+
+    DrawScalingSettings();
   }
 
   ImGui::Spacing();
@@ -1138,6 +1143,219 @@ void SettingsPanel::DrawAppearanceSettings() {
     ImGui::SetTooltip(tr(
         "When off (default), hiding emulator panels pauses the SNES tick and "
         "audio. Music playback still drives its own frames."));
+  }
+}
+
+void SettingsPanel::DrawAppearanceModeThemes() {
+  if (!user_settings_) {
+    return;
+  }
+  auto& theme_manager = gui::ThemeManager::Get();
+  auto& prefs = user_settings_->prefs();
+  ImGui::TextDisabled("%s", tr("The sun/moon button in the menu bar switches "
+                               "between these two themes."));
+
+  auto pick = [&](const char* label, const char* id, bool light_list,
+                  const std::string& selected) -> std::optional<std::string> {
+    std::optional<std::string> picked;
+    ImGui::TextUnformatted(label);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo(id, selected.c_str())) {
+      for (const auto& name : theme_manager.GetAvailableThemes()) {
+        // Classic YAZE is not in the switchable set (it has no theme file).
+        if (name == "Classic YAZE" ||
+            theme_manager.IsLightTheme(name) != light_list) {
+          continue;
+        }
+        const bool is_selected = name == selected;
+        if (ImGui::Selectable(name.c_str(), is_selected)) {
+          picked = name;
+        }
+        if (is_selected) {
+          ImGui::SetItemDefaultFocus();
+        }
+      }
+      ImGui::EndCombo();
+    }
+    return picked;
+  };
+
+  const bool showing_light = theme_manager.IsLightAppearance();
+  if (auto picked = pick(tr("Dark mode theme"), "##DarkModeTheme", false,
+                         theme_manager.ResolveAppearanceTheme(false))) {
+    prefs.dark_theme_name = *picked;
+    theme_manager.SetPreferredAppearanceThemes(prefs.dark_theme_name,
+                                               prefs.light_theme_name);
+    user_settings_->Save();
+    if (!showing_light) {
+      theme_manager.ApplyTheme(*picked);
+    }
+  }
+  if (auto picked = pick(tr("Light mode theme"), "##LightModeTheme", true,
+                         theme_manager.ResolveAppearanceTheme(true))) {
+    prefs.light_theme_name = *picked;
+    theme_manager.SetPreferredAppearanceThemes(prefs.dark_theme_name,
+                                               prefs.light_theme_name);
+    user_settings_->Save();
+    if (showing_light) {
+      theme_manager.ApplyTheme(*picked);
+    }
+  }
+}
+
+void SettingsPanel::DrawInstalledFontPicker() {
+  auto& prefs = user_settings_->prefs();
+  ImGui::TextUnformatted(tr("Installed font"));
+  const std::string none_label = tr("None (use the bundled font)");
+  const std::string preview =
+      prefs.custom_font_path.empty()
+          ? none_label
+          : std::filesystem::path(prefs.custom_font_path).stem().string();
+
+  std::optional<std::string> picked_path;
+  ImGui::SetNextItemWidth(-1.0f);
+  if (ImGui::BeginCombo("##InstalledFont", preview.c_str(),
+                        ImGuiComboFlags_HeightLarge)) {
+    if (!installed_fonts_scanned_) {
+      installed_fonts_ = ::yaze::DiscoverInstalledFonts();
+      installed_fonts_scanned_ = true;
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##InstalledFontFilter", tr("Filter fonts"),
+                             &installed_font_filter_);
+    if (ImGui::Selectable(none_label.c_str(), prefs.custom_font_path.empty())) {
+      picked_path = std::string();
+    }
+    const std::string filter = absl::AsciiStrToLower(installed_font_filter_);
+    for (const auto& font : installed_fonts_) {
+      if (!filter.empty() &&
+          !absl::StrContains(absl::AsciiStrToLower(font.name), filter)) {
+        continue;
+      }
+      const bool is_selected = font.path == prefs.custom_font_path;
+      if (ImGui::Selectable(font.name.c_str(), is_selected)) {
+        picked_path = font.path;
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", font.path.c_str());
+      }
+    }
+    if (installed_fonts_.empty()) {
+      ImGui::TextDisabled("%s", tr("No installed fonts found."));
+    }
+    ImGui::EndCombo();
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Use a font installed on this computer. Icons "
+                               "and Japanese text still come from yaze."));
+  }
+
+  if (picked_path.has_value()) {
+    installed_font_error_.clear();
+    if (picked_path->empty()) {
+      prefs.custom_font_path.clear();
+      ::yaze::SetActiveFontIndex(prefs.font_family_index);
+      user_settings_->Save();
+    } else {
+      // Adding to the font atlas must happen between frames.
+      util::UiThreadQueue::Get().Post([this, path = *picked_path] {
+        auto index = ::yaze::LoadInstalledFont(path);
+        if (!index.ok()) {
+          installed_font_error_ = std::string(index.status().message());
+          return;
+        }
+        ::yaze::SetActiveFontIndex(*index);
+        user_settings_->prefs().custom_font_path = path;
+        user_settings_->Save();
+      });
+    }
+  }
+  if (!installed_font_error_.empty()) {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextColored(gui::ConvertColorToImVec4(
+                           gui::ThemeManager::Get().GetCurrentTheme().error),
+                       "%s", installed_font_error_.c_str());
+  }
+}
+
+void SettingsPanel::DrawScalingSettings() {
+  auto& prefs = user_settings_->prefs();
+  struct ScalePreset {
+    const char* label;
+    float value;
+  };
+
+  auto preset_combo = [](const char* id, float current,
+                         const ScalePreset* presets, int count, float* picked) {
+    std::string preview = absl::StrFormat(
+        "%d%%", static_cast<int>(std::lround(current * 100.0f)));
+    for (int i = 0; i < count; ++i) {
+      if (std::fabs(presets[i].value - current) < 0.005f) {
+        preview = presets[i].label;
+      }
+    }
+    bool changed = false;
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo(id, preview.c_str())) {
+      for (int i = 0; i < count; ++i) {
+        const bool is_selected = std::fabs(presets[i].value - current) < 0.005f;
+        if (ImGui::Selectable(presets[i].label, is_selected)) {
+          *picked = presets[i].value;
+          changed = true;
+        }
+        if (is_selected) {
+          ImGui::SetItemDefaultFocus();
+        }
+      }
+      ImGui::EndCombo();
+    }
+    return changed;
+  };
+
+  static const ScalePreset kInterfaceScales[] = {
+      {"75%", 0.75f},  {"90%", 0.9f},  {"100%", 1.0f},  {"110%", 1.1f},
+      {"125%", 1.25f}, {"150%", 1.5f}, {"175%", 1.75f}, {"200%", 2.0f}};
+  ImGui::TextUnformatted(tr("Interface scale"));
+  float ui_scale = gui::ThemeManager::Get().GetInterfaceScale();
+  if (preset_combo("##InterfaceScale", ui_scale, kInterfaceScales,
+                   IM_ARRAYSIZE(kInterfaceScales), &ui_scale)) {
+    prefs.ui_scale = ui_scale;
+    // Re-applying the theme rescales spacing; do it between frames.
+    util::UiThreadQueue::Get().Post(
+        [ui_scale] { gui::ThemeManager::Get().SetInterfaceScale(ui_scale); });
+    user_settings_->Save();
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Scales text, spacing and control sizes "
+                               "together."));
+  }
+
+  static const ScalePreset kTextSizes[] = {{"Small", 0.9f},
+                                           {"Default", 1.0f},
+                                           {"Large", 1.15f},
+                                           {"Larger", 1.3f},
+                                           {"Largest", 1.5f}};
+  ImGui::TextUnformatted(tr("Text size"));
+  float text_scale = prefs.font_global_scale;
+  if (preset_combo("##TextSize", text_scale, kTextSizes,
+                   IM_ARRAYSIZE(kTextSizes), &text_scale)) {
+    prefs.font_global_scale = text_scale;
+    ImGui::GetStyle().FontScaleMain = text_scale;
+    user_settings_->Save();
+  }
+  ImGui::SetNextItemWidth(-1.0f);
+  float fine_scale = prefs.font_global_scale;
+  if (ImGui::SliderFloat("##global_font_scale", &fine_scale, 0.5f, 2.0f,
+                         "%.2fx")) {
+    prefs.font_global_scale = fine_scale;
+    ImGui::GetStyle().FontScaleMain = fine_scale;
+  }
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
+    user_settings_->Save();
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", tr("Text only. Interface scale also scales "
+                               "spacing and controls."));
   }
 }
 

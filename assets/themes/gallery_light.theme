@@ -1,5 +1,5 @@
 # Gallery Light
-# Optional screenshot theme. Cool paper, flat corners, no glow.
+# Flat studio theme. Cool paper, flat corners, no glow.
 # Spacing stays on the app density preset: this format has no padding keys.
 name=Gallery Light
 description=Cool paper surfaces for screenshots, with flat corners and high-contrast text
@@ -11,8 +11,8 @@ version=1.0
 primary=24,100,170,255
 secondary=70,90,110,255
 accent=12,84,168,255
-background=244,246,248,255
-surface=232,236,239,255
+background=246,247,249,255
+surface=255,255,255,255
 
 # Status colors
 error=168,32,32,255
@@ -26,41 +26,41 @@ text_secondary=63,72,84,255
 text_disabled=108,116,126,255
 
 # Window colors
-window_bg=244,246,248,255
-child_bg=232,236,239,255
-popup_bg=250,251,252,255
+window_bg=246,247,249,255
+child_bg=255,255,255,255
+popup_bg=255,255,255,255
 
 # Interactive elements
-button=220,226,231,255
-button_hovered=208,214,220,255
-button_active=190,204,216,255
-frame_bg=232,236,239,255
-frame_bg_hovered=220,226,231,255
-frame_bg_active=208,214,220,255
+button=234,237,241,255
+button_hovered=222,228,235,255
+button_active=206,218,232,255
+frame_bg=255,255,255,255
+frame_bg_hovered=240,243,246,255
+frame_bg_active=226,233,241,255
 
 # Navigation
-header=220,226,231,255
-header_hovered=208,214,220,255
-header_active=190,204,216,255
-tab=232,236,239,255
-tab_hovered=220,226,231,255
-tab_active=250,251,252,255
-menu_bar_bg=236,239,242,255
-title_bg=232,236,239,255
-title_bg_active=220,226,231,255
-title_bg_collapsed=236,239,242,255
+header=234,237,241,255
+header_hovered=222,228,235,255
+header_active=206,218,232,255
+tab=236,239,242,255
+tab_hovered=224,229,235,255
+tab_active=255,255,255,255
+menu_bar_bg=240,242,245,255
+title_bg=240,242,245,255
+title_bg_active=232,236,240,255
+title_bg_collapsed=240,242,245,255
 
 # Borders and separators
-border=128,136,146,255
+border=200,206,214,255
 border_shadow=0,0,0,0
-separator=128,136,146,255
-separator_hovered=96,106,118,255
+separator=208,213,220,255
+separator_hovered=150,160,172,255
 separator_active=12,84,168,255
 
 # Scrollbars
-scrollbar_bg=236,239,242,255
-scrollbar_grab=176,184,192,255
-scrollbar_grab_hovered=140,148,158,255
+scrollbar_bg=246,247,249,255
+scrollbar_grab=196,202,210,255
+scrollbar_grab_hovered=160,168,178,255
 scrollbar_grab_active=12,84,168,255
 
 # Resize grips
@@ -74,9 +74,9 @@ slider_grab=12,84,168,255
 slider_grab_active=16,78,156,255
 
 # Tables
-table_header_bg=220,226,231,255
-table_border_strong=128,136,146,255
-table_border_light=196,202,208,255
+table_header_bg=240,242,245,255
+table_border_strong=200,206,214,255
+table_border_light=226,230,235,255
 table_row_bg=0,0,0,0
 table_row_bg_alt=0,0,0,12
 
@@ -94,23 +94,23 @@ drag_drop_target=12,84,168,200
 
 # Docking
 docking_preview=12,84,168,140
-docking_empty_bg=232,236,239,255
+docking_empty_bg=236,239,242,255
 
 # Tree lines
 tree_lines=140,148,158,200
 
 # Tab variations
-tab_dimmed=228,232,235,255
-tab_dimmed_selected=244,246,248,255
+tab_dimmed=240,242,245,255
+tab_dimmed_selected=250,251,252,255
 tab_dimmed_selected_overline=12,84,168,255
 tab_selected_overline=12,84,168,255
 
 [style]
-window_rounding=2.0
+window_rounding=0.0
 frame_rounding=2.0
 scrollbar_rounding=2.0
 grab_rounding=2.0
-tab_rounding=2.0
+tab_rounding=0.0
 window_border_size=1.0
 frame_border_size=1.0
 enable_animations=false

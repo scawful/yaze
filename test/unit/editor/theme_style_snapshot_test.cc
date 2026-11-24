@@ -8,12 +8,15 @@
 // GetStyle().Colors[] snapshot would be louder but needs an ImGui context
 // and regenerates on every minor theme tweak. The semantic-token pin is
 // what callers actually depend on.
+#include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 
 #include "app/gui/core/color.h"
 #include "app/gui/core/theme_manager.h"
@@ -111,6 +114,8 @@ TEST_F(ThemeStyleSnapshotTest, StudioAppearanceSwitchPersistsInBothDirections) {
   auto& mgr = ThemeManager::Get();
   ASSERT_NE(mgr.GetTheme(kCharcoalThemeName), nullptr);
   ASSERT_NE(mgr.GetTheme(kStudioLightThemeName), nullptr);
+  // This test pins the built-in pair; the defaults are file themes.
+  mgr.SetPreferredAppearanceThemes(kCharcoalThemeName, kStudioLightThemeName);
 
   mgr.ApplyClassicYazeTheme(DensityPreset::kCompact);
   std::vector<std::string> applied_names;
@@ -135,7 +140,137 @@ TEST_F(ThemeStyleSnapshotTest, StudioAppearanceSwitchPersistsInBothDirections) {
 
   EXPECT_EQ(applied_names, (std::vector<std::string>{kStudioLightThemeName,
                                                      kCharcoalThemeName}));
+  mgr.SetPreferredAppearanceThemes("", "");
   mgr.ApplyClassicYazeTheme(DensityPreset::kNormal);
+}
+
+TEST_F(ThemeStyleSnapshotTest,
+       AppearanceSwitchUsesPreferredThemesWithFallback) {
+  auto& mgr = ThemeManager::Get();
+  // Defaults: the shipped Pure Black / Gallery Light pair when their files
+  // were discovered, otherwise the built-in pair.
+  mgr.SetPreferredAppearanceThemes("", "");
+  const bool shipped = mgr.GetTheme(kDefaultDarkThemeName) != nullptr &&
+                       mgr.GetTheme(kDefaultLightThemeName) != nullptr;
+  EXPECT_EQ(mgr.ResolveAppearanceTheme(false),
+            shipped ? kDefaultDarkThemeName : kCharcoalThemeName);
+  EXPECT_EQ(mgr.ResolveAppearanceTheme(true),
+            shipped ? kDefaultLightThemeName : kStudioLightThemeName);
+
+  // Unknown names fall through to the defaults instead of failing.
+  mgr.SetPreferredAppearanceThemes("No Such Dark Theme", "No Such Light");
+  EXPECT_EQ(mgr.ResolveAppearanceTheme(false),
+            shipped ? kDefaultDarkThemeName : kCharcoalThemeName);
+
+  // A chosen pair drives the switch in both directions.
+  mgr.SetPreferredAppearanceThemes(kCharcoalThemeName, kStudioLightThemeName);
+  mgr.ApplyTheme(kCharcoalThemeName);
+  mgr.ToggleStudioAppearance();
+  EXPECT_EQ(mgr.GetCurrentThemeName(), kStudioLightThemeName);
+  EXPECT_TRUE(mgr.IsLightTheme(kStudioLightThemeName));
+  EXPECT_FALSE(mgr.IsLightTheme(kCharcoalThemeName));
+  mgr.ToggleStudioAppearance();
+  EXPECT_EQ(mgr.GetCurrentThemeName(), kCharcoalThemeName);
+
+  mgr.SetPreferredAppearanceThemes("", "");
+  mgr.ApplyClassicYazeTheme(DensityPreset::kNormal);
+}
+
+TEST_F(ThemeStyleSnapshotTest, InterfaceScaleScalesSpacingAndText) {
+  auto& mgr = ThemeManager::Get();
+  mgr.ApplyTheme(kCharcoalThemeName);
+  const float padding = ImGui::GetStyle().FramePadding.x;
+  mgr.SetInterfaceScale(1.5f);
+  EXPECT_FLOAT_EQ(mgr.GetInterfaceScale(), 1.5f);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().FramePadding.x, padding * 1.5f);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().FontScaleDpi, 1.5f);
+  // Switching themes keeps the scale.
+  mgr.ApplyTheme(kStudioLightThemeName);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().FramePadding.x, padding * 1.5f);
+  // Out-of-range values clamp.
+  mgr.SetInterfaceScale(9.0f);
+  EXPECT_FLOAT_EQ(mgr.GetInterfaceScale(), ThemeManager::kMaxInterfaceScale);
+  mgr.SetInterfaceScale(1.0f);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().FramePadding.x, padding);
+  EXPECT_FLOAT_EQ(ImGui::GetStyle().FontScaleDpi, 1.0f);
+  mgr.ApplyClassicYazeTheme(DensityPreset::kNormal);
+}
+
+// Theme convention: every shipped theme keeps its primary text readable on
+// the fills it is drawn over. Resting surfaces and selected fills need 4.5:1
+// (WCAG AA body text); hover/pressed fills, which show briefly, need 3:1.
+// Disabled text needs 2.3:1 and check marks 3:1 against the frame.
+TEST_F(ThemeStyleSnapshotTest, ShippedThemesKeepTextReadable) {
+  auto& mgr = ThemeManager::Get();
+  auto luminance = [](const Color& c) {
+    auto lin = [](float x) {
+      return x <= 0.03928f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f);
+    };
+    return 0.2126f * lin(c.red) + 0.7152f * lin(c.green) +
+           0.0722f * lin(c.blue);
+  };
+  auto ratio = [&](const Color& a, const Color& b) {
+    const float la = luminance(a);
+    const float lb = luminance(b);
+    return (std::max(la, lb) + 0.05f) / (std::min(la, lb) + 0.05f);
+  };
+  auto over = [](const Color& fg, const Color& bg) {
+    const float a = fg.alpha;
+    return Color{fg.red * a + bg.red * (1 - a),
+                 fg.green * a + bg.green * (1 - a),
+                 fg.blue * a + bg.blue * (1 - a), 1.0f};
+  };
+
+  int checked = 0;
+  for (const auto& path : mgr.DiscoverAvailableThemeFiles()) {
+    std::ifstream in(path);
+    std::string line;
+    std::string name;
+    while (std::getline(in, line)) {
+      if (line.rfind("name=", 0) == 0) {
+        name = line.substr(5);
+        break;
+      }
+    }
+    const Theme* theme = mgr.GetTheme(name);
+    if (theme == nullptr) {
+      continue;
+    }
+    ++checked;
+    const Color base = theme->window_bg.WithAlpha(1.0f);
+    const Color text = over(theme->text_primary, base);
+    const std::pair<const char*, const Color*> resting[] = {
+        {"window_bg", &theme->window_bg},
+        {"child_bg", &theme->child_bg},
+        {"popup_bg", &theme->popup_bg},
+        {"menu_bar_bg", &theme->menu_bar_bg},
+        {"button", &theme->button},
+        {"frame_bg", &theme->frame_bg},
+        {"header", &theme->header},
+        {"tab", &theme->tab},
+        {"tab_active", &theme->tab_active},
+        {"table_header_bg", &theme->table_header_bg}};
+    for (const auto& [key, fill] : resting) {
+      EXPECT_GE(ratio(text, over(*fill, base)), 4.5f)
+          << name << ": text_primary on " << key << " (" << path << ")";
+    }
+    const std::pair<const char*, const Color*> transient[] = {
+        {"button_hovered", &theme->button_hovered},
+        {"button_active", &theme->button_active},
+        {"header_hovered", &theme->header_hovered},
+        {"header_active", &theme->header_active},
+        {"tab_hovered", &theme->tab_hovered}};
+    for (const auto& [key, fill] : transient) {
+      EXPECT_GE(ratio(text, over(*fill, base)), 3.0f)
+          << name << ": text_primary on " << key << " (" << path << ")";
+    }
+    EXPECT_GE(ratio(over(theme->text_disabled, base), base), 2.3f)
+        << name << ": text_disabled on window_bg";
+    EXPECT_GE(ratio(over(theme->check_mark, base), over(theme->frame_bg, base)),
+              3.0f)
+        << name << ": check_mark on frame_bg";
+  }
+  EXPECT_GT(checked, 0) << "no shipped theme files were discovered";
 }
 
 TEST_F(ThemeStyleSnapshotTest, ClassicYazeSemanticTokens) {

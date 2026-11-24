@@ -20,6 +20,9 @@ namespace gui {
 inline constexpr char kCharcoalThemeName[] = "Yaze Charcoal";
 inline constexpr char kPureBlackThemeName[] = "Pure Black";
 inline constexpr char kStudioLightThemeName[] = "Yaze Studio Light";
+// Themes the light/dark appearance switch uses until the user picks others.
+inline constexpr char kDefaultDarkThemeName[] = "Pure Black";
+inline constexpr char kDefaultLightThemeName[] = "Gallery Light";
 
 /**
  * @enum DensityPreset
@@ -335,7 +338,33 @@ class ThemeManager {
   const Theme& GetCurrentTheme() const { return current_theme_; }
   const std::string& GetCurrentThemeName() const { return current_theme_name_; }
   bool IsLightAppearance() const;
+  // True when the named theme has a light window background. Unknown names
+  // report false.
+  bool IsLightTheme(const std::string& name) const;
+  // Switches between the preferred dark and light themes.
   void ToggleStudioAppearance();
+
+  // The theme each appearance uses (menu-bar switch, first run). Empty or
+  // unknown names fall back to kDefaultDarkThemeName / kDefaultLightThemeName,
+  // then to the built-in Charcoal / Studio Light when those files are absent.
+  void SetPreferredAppearanceThemes(const std::string& dark_theme,
+                                    const std::string& light_theme);
+  const std::string& GetPreferredDarkThemeName() const {
+    return preferred_dark_theme_;
+  }
+  const std::string& GetPreferredLightThemeName() const {
+    return preferred_light_theme_;
+  }
+  // The loaded theme name the appearance resolves to after fallbacks.
+  std::string ResolveAppearanceTheme(bool light) const;
+
+  // Interface scale: multiplies density spacing, control sizes and text
+  // (ImGuiStyle::FontScaleDpi) together. Clamped to [kMinInterfaceScale,
+  // kMaxInterfaceScale]. Re-applies the current theme's sizing.
+  static constexpr float kMinInterfaceScale = 0.75f;
+  static constexpr float kMaxInterfaceScale = 2.0f;
+  void SetInterfaceScale(float scale);
+  float GetInterfaceScale() const { return interface_scale_; }
 
   // Filesystem path the current theme was loaded from (or last saved to via
   // SaveThemeToFile). Returns empty string for Classic YAZE (no file) or when
@@ -435,6 +464,9 @@ class ThemeManager {
   Theme current_theme_;
   std::string current_theme_name_;
   int pure_black_accent_rgb_ = -1;
+  std::string preferred_dark_theme_ = kDefaultDarkThemeName;
+  std::string preferred_light_theme_ = kDefaultLightThemeName;
+  float interface_scale_ = 1.0f;
 
   // Preview state for hover preview in theme selector
   bool preview_active_ = false;

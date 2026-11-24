@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -35,6 +36,22 @@ absl::Status LoadFontFromMemory(const std::string& name,
                                 const std::string& data, float size_pixels);
 
 void LoadSystemFonts();
+
+// A font file installed on this machine (system or user font folder).
+struct InstalledFont {
+  std::string name;  // File name without extension, e.g. "SourceCodePro".
+  std::string path;
+};
+
+// Lists .ttf/.otf/.ttc files in the platform's system and user font folders,
+// sorted by name. Scans the disk on every call; callers cache the result.
+std::vector<InstalledFont> DiscoverInstalledFonts();
+
+// Adds an installed font file to the atlas (with the icon and Japanese
+// merges the bundled fonts get) and returns its index in
+// ImGui::GetIO().Fonts->Fonts. A path already loaded returns its existing
+// index. Call between frames (e.g. from util::UiThreadQueue).
+absl::StatusOr<int> LoadInstalledFont(const std::string& path);
 
 }  // namespace yaze
 
