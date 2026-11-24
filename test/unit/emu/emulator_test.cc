@@ -274,5 +274,24 @@ TEST(EmulatorTest, DungeonObjectEmulatorPreviewReturnTrapExitsWithoutTimeout) {
   EXPECT_TRUE(preview.static_render_dirty());
 }
 
+TEST(EmulatorTest, PpuOutOfBoundsScanlinesDoNotCorruptMemory) {
+  auto snes = std::make_unique<Snes>();
+  snes->Init(MakeTestRomData());
+  auto& ppu = snes->ppu();
+  ppu.HandleFrameStart();
+  ASSERT_TRUE(ppu.even_frame);
+
+  // Scanline 0 previously wrote row = -1 before pixelBuffer, corrupting bg_layers_.
+  ppu.RunLine(0);
+  ppu.RunLine(240);
+  ppu.HandlePixel(-1, 1);
+  ppu.HandlePixel(256, 1);
+  ppu.RunLine(1);
+  ppu.HandleVblank();
+
+  // Destruction exercises BackgroundLayer::~BackgroundLayer() integrity.
+  snes.reset();
+}
+
 }  // namespace
 }  // namespace yaze::emu
