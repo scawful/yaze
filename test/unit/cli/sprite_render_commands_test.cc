@@ -100,9 +100,9 @@ TEST_F(SpriteRenderRunTest, SingleRoomRenderReportsStatusAndAnchor) {
   if (result["status"] == "ok") {
     EXPECT_TRUE(fs::exists(out));
     EXPECT_TRUE(result.contains("offset_x"));
-    const auto png = util::ReadBinaryFile(out.string());
+    const auto png = ::yaze::util::ReadBinaryFile(out.string());
     ASSERT_TRUE(png.ok());
-    const auto decoded = util::DecodePng(*png);
+    const auto decoded = ::yaze::util::DecodePng(*png);
     ASSERT_TRUE(decoded.ok());
     EXPECT_TRUE(decoded->indexed);
     EXPECT_EQ(decoded->width, result["width"].get<int>());
@@ -159,9 +159,9 @@ TEST_F(SpriteRenderRunTest, OracleAllUsedManifestIsComplete) {
   for (const auto& image : manifest["images"]) {
     const fs::path path = out_dir / image["file"].get<std::string>();
     ASSERT_TRUE(fs::exists(path)) << path;
-    const auto png = util::ReadBinaryFile(path.string());
+    const auto png = ::yaze::util::ReadBinaryFile(path.string());
     ASSERT_TRUE(png.ok());
-    const auto decoded = util::DecodePng(*png);
+    const auto decoded = ::yaze::util::DecodePng(*png);
     ASSERT_TRUE(decoded.ok());
     EXPECT_EQ(decoded->width, image["width"].get<int>());
     EXPECT_EQ(decoded->height, image["height"].get<int>());
