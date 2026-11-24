@@ -329,11 +329,13 @@ absl::Status OverworldValidateCommandHandler::Execute(
 
   // OOST v1 World-1 Tile16 bank metadata validation
   ASSIGN_OR_RETURN(const auto oost_header, zelda3::InspectOostHeader(*rom));
+  formatter.AddField("oost_present", oost_header.has_value());
+  formatter.AddField("oost_world1_active",
+                     oost_header.has_value() && oost_header->world1_active());
+  formatter.AddField(
+      "oost_world1_split_16k",
+      oost_header.has_value() && oost_header->world1_split_16k());
   if (oost_header.has_value()) {
-    formatter.AddField("oost_present", true);
-    formatter.AddField("oost_world1_active", oost_header->world1_active());
-    formatter.AddField("oost_world1_split_16k",
-                       oost_header->world1_split_16k());
     formatter.AddField("oost_world1_snes",
                        absl::StrFormat("$%06X", oost_header->world1_snes));
     formatter.AddField("oost_world1_pc",

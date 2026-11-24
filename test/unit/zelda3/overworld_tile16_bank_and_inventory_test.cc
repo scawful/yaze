@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
+#include "core/features.h"
 #include "fixtures/lyra/native_directory_fixture.h"
 #include "gtest/gtest.h"
 #include "rom/rom.h"
@@ -94,9 +96,6 @@ Rom BuildTestOverworldRom(bool enable_oost_world1) {
   }
   fixture.Seal();
 
-  Rom rom;
-  EXPECT_TRUE(rom.LoadFromData(fixture.bytes).ok());
-
   if (enable_oost_world1) {
     OostTile16BankHeader hdr;
     hdr.present = true;
@@ -108,10 +107,16 @@ Rom BuildTestOverworldRom(bool enable_oost_world1) {
     hdr.world1_snes = kOostDefaultWorld1Snes;
     hdr.world2_snes = kOostDefaultWorld2Snes;
     hdr.world1_hi_snes = kOostDefaultWorld1HiSnes;
-    EXPECT_TRUE(WriteOostHeader(&rom, hdr).ok());
-
-    auto parsed_hdr = InspectOostHeader(rom);
-    EXPECT_TRUE(parsed_hdr.ok() && parsed_hdr->has_value());
+    hdr.world0_pc = kOostDefaultWorld0Pc;
+    hdr.world1_pc = kOostDefaultWorld1Pc;
+    hdr.world2_pc = kOostDefaultWorld0Pc;
+    hdr.world1_hi_pc = kOostDefaultWorld1HiPc;
+    auto hdr_bytes = EncodeOostHeaderBytes(hdr);
+    EXPECT_TRUE(hdr_bytes.ok()) << hdr_bytes.status();
+    if (hdr_bytes.ok()) {
+      std::copy(hdr_bytes->begin(), hdr_bytes->end(),
+                fixture.bytes.begin() + kOostHeaderPc);
+    }
 
     std::vector<gfx::Tile16> w1_defs(kNumTile16Individual);
     // Distinct World-1 defs across BOTH split half-banks:
@@ -131,8 +136,12 @@ Rom BuildTestOverworldRom(bool enable_oost_world1) {
     w1_defs[0x695] = MakeTile(0x097, 0x0A6, 0x097, 0x0A6, 6);
     w1_defs[0x800] = MakeTile(0x180, 0x181, 0x190, 0x191, 2);
     w1_defs[0x900] = MakeTile(0x101, 0x102, 0x103, 0x104, 4);
-    EXPECT_TRUE(WriteOostWorld1Table(&rom, **parsed_hdr, w1_defs).ok());
+    EXPECT_TRUE(
+        WriteOostWorld1TableToBuffer(&fixture.bytes, hdr, w1_defs).ok());
   }
+
+  Rom rom;
+  EXPECT_TRUE(rom.LoadFromData(fixture.bytes).ok());
   return rom;
 }
 
@@ -288,9 +297,21 @@ TEST(OostTile16BankTest, OverworldLoadsAndIsolatesWorld1BankRoundTrip) {
   (*ow.mutable_tiles16_for_world(1))[0x900] = edited_w1_hi;
 
   ASSERT_TRUE(ow.oost_header().has_value());
-  ASSERT_TRUE(
-      WriteOostWorld1Table(&rom, *ow.oost_header(), ow.tiles16_for_world(1))
-          .ok());
+  {
+    auto& flags = core::FeatureFlags::get();
+    const auto saved_flags = flags;
+    absl::Cleanup restore([&]() { flags = saved_flags; });
+    flags.overworld.kSaveOverworldMaps = true;
+    flags.overworld.kSaveOverworldProperties = false;
+    flags.overworld.kSaveOverworldSprites = false;
+    flags.overworld.kSaveOverworldEntrances = false;
+    flags.overworld.kSaveOverworldExits = false;
+    flags.overworld.kSaveOverworldItems = false;
+    flags.kSaveAllPalettes = false;
+    flags.kSaveGfxGroups = false;
+    const auto save_status = ow.SaveNativeTerrain();
+    ASSERT_TRUE(save_status.ok()) << save_status;
+  }
 
   // Reopen in fresh Overworld and confirm BOTH low & high split half-banks
   // persisted while World-0 ($3D:8000) was untouched.

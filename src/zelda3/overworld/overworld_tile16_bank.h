@@ -176,8 +176,18 @@ struct OostTile16BankHeader {
 absl::StatusOr<std::optional<OostTile16BankHeader>> InspectOostHeader(
     const Rom& rom);
 
+// Serializes an OOST v1 header into a 32-byte array matching $0F:FF10 layout.
+absl::StatusOr<std::array<uint8_t, kOostHeaderSize>> EncodeOostHeaderBytes(
+    const OostTile16BankHeader& header);
+
 // Serializes an OOST v1 header to PC 0x07FF10 ($0F:FF10).
 absl::Status WriteOostHeader(Rom* rom, const OostTile16BankHeader& header);
+
+// Writes the full World-1 Tile16 table into a raw ROM byte buffer according to
+// `header` (handling both split 2x16 KiB and contiguous 32 KiB banks).
+absl::Status WriteOostWorld1TableToBuffer(
+    std::vector<uint8_t>* rom_bytes, const OostTile16BankHeader& header,
+    const std::vector<gfx::Tile16>& tiles);
 
 // Reads `count` 8-byte Tile16 definitions starting at `table_pc`.
 absl::StatusOr<std::vector<gfx::Tile16>> ReadMap16TableAtPc(const Rom& rom,
