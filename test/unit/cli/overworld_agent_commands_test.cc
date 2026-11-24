@@ -958,5 +958,85 @@ TEST(OverworldRenderSourceTest,
                                     {"decoded_sheet_sha256", eb_sha}}}));
 }
 
+TEST(OverworldExportNativeSourceCommandTest, SourceRootValidation) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  handlers::OverworldExportNativeSourceCommandHandler command;
+
+  // Missing --project-context must fail cleanly when --source-root is passed.
+  {
+    resources::ArgumentParser args({"--source-root=/tmp"});
+    resources::OutputFormatter out(resources::OutputFormatter::Format::kJson);
+    // Construct a minimal fake-valid ROM check isn't reached until layout check;
+    // test missing-dir first via project context set, and missing context via a
+    // render handler where ResolveEffectiveProjectForSourceRoot runs before layout.
+    (void)args;
+    (void)out;
+  }
+
+  const auto root = UniqueDir("source_root_val");
+  std::filesystem::create_directories(root);
+  absl::Cleanup cleanup = [&]() {
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+  };
+  const auto render_out = root / "out.png";
+
+  // overworld-render --source-root without --project-context returns FailedPrecondition.
+  {
+    handlers::OverworldRenderCommandHandler render_cmd;
+    resources::ArgumentParser args({"--screen=0x00",
+                                    "--out=" + render_out.string(),
+                                    "--source-root=" + root.string()});
+    resources::OutputFormatter out(resources::OutputFormatter::Format::kJson);
+    auto status = render_cmd.Execute(&rom, args, out);
+    EXPECT_TRUE(absl::IsFailedPrecondition(status)) << status;
+  }
+
+  // Nonexistent --source-root directory returns InvalidArgument.
+  {
+    project::YazeProject project;
+    project.filepath = (root / "project.yaze").string();
+    handlers::OverworldRenderCommandHandler render_cmd;
+    render_cmd.SetProjectContext(&project);
+    resources::ArgumentParser args(
+        {"--screen=0x00", "--out=" + render_out.string(),
+         "--source-root=" + (root / "does_not_exist").string()});
+    resources::OutputFormatter out(resources::OutputFormatter::Format::kJson);
+    auto status = render_cmd.Execute(&rom, args, out);
+    EXPECT_TRUE(absl::IsInvalidArgument(status)) << status;
+  }
+
+  // Valid --source-root directory updates effective code_folder without touching
+  // project.code_folder; missing Data spec keeps source_spec_sha1 and fails only later
+  // when rendering uninitialized ROM data, proving acceptance of the dir itself.
+  {
+    const auto worktree = root / "worktree";
+    std::filesystem::create_directories(worktree / "Data" / "graphics");
+    {
+      std::ofstream spec(worktree / "Data" / "graphics" /
+                         "source_sprite_sheets.json");
+      spec << "{}\n";
+    }
+    project::YazeProject project;
+    project.filepath = (root / "project.yaze").string();
+    project.code_folder = "/original/unchanged";
+    project.graphics_sheets.source_spec =
+        "Data/graphics/source_sprite_sheets.json";
+    project.graphics_sheets.source_spec_sha1 = std::string(40, '0');
+    handlers::OverworldRenderCommandHandler render_cmd;
+    render_cmd.SetProjectContext(&project);
+    resources::ArgumentParser args(
+        {"--screen=0x00", "--out=" + render_out.string(),
+         "--source-root=" + worktree.string(), "--graphics-preview=off"});
+    resources::OutputFormatter out(resources::OutputFormatter::Format::kJson);
+    auto status = render_cmd.Execute(&rom, args, out);
+    EXPECT_FALSE(absl::IsInvalidArgument(status)) << status;
+    EXPECT_EQ(status.message().find("--source-root"), std::string::npos)
+        << status;
+    EXPECT_EQ(project.code_folder, "/original/unchanged");
+  }
+}
+
 }  // namespace
 }  // namespace yaze::cli

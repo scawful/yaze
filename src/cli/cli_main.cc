@@ -36,6 +36,7 @@
 
 #include "absl/strings/match.h"
 #include "absl/strings/str_replace.h"
+#include "absl/strings/str_split.h"
 #include "absl/strings/strip.h"
 #include "app/service/render_service.h"
 #include "cli/service/api/http_server.h"
@@ -57,6 +58,15 @@ ABSL_FLAG(std::string, http_host, "localhost",
 ABSL_FLAG(bool, http_allow_commands, false,
           "Serve POST /api/v1/command/execute, which runs any z3ed command, "
           "including commands that write files");
+ABSL_FLAG(bool, http_allow_safe_commands, false,
+          "Serve read-only allowlisted z3ed commands on POST "
+          "/api/v1/command/execute even when --http_allow_commands is false");
+ABSL_FLAG(std::string, http_command_allowlist,
+          "rom-info,rom-validate,dungeon-describe-room,dungeon-doctor,"
+          "overworld-describe-map,overworld-doctor,overworld-list-warps,"
+          "sprite-list,palette-get-colors",
+          "Comma-separated allowlist of read-only commands permitted by "
+          "--http_allow_safe_commands");
 ABSL_FLAG(std::string, project, "",
           "Project file (.yaze) or .yazeproj bundle for HTTP API proposals "
           "and canvas annotations");
@@ -320,10 +330,23 @@ absl::Status ExtractHttpGatewayFlags(std::vector<std::string>* args,
   return absl::OkStatus();
 }
 
+std::vector<std::string> ParseCommandAllowlist(absl::string_view csv) {
+  std::vector<std::string> out;
+  for (absl::string_view part : absl::StrSplit(csv, ',', absl::SkipEmpty())) {
+    const absl::string_view trimmed = absl::StripAsciiWhitespace(part);
+    if (!trimmed.empty()) {
+      out.emplace_back(trimmed);
+    }
+  }
+  return out;
+}
+
 // Owns the HTTP API server and the ROM-backed services its endpoints read.
 class HttpApiSession {
  public:
   absl::Status Start(int port, const std::string& host, bool allow_commands,
+                     bool allow_safe_commands,
+                     const std::vector<std::string>& command_allowlist,
                      bool remote_api, const std::string& auth_token_file,
                      const std::string& board_proxy_url) {
     if (port <= 0 || port > 65535) {
@@ -355,6 +378,8 @@ class HttpApiSession {
           [service = render_service_.get()] { return service; });
     }
     server_->SetCommandExecutionEnabled(allow_commands);
+    server_->SetSafeCommandsEnabled(allow_safe_commands);
+    server_->SetCommandAllowlist(command_allowlist);
     const bool loopback = IsLoopbackHost(host);
     if (!loopback) {
       server_->SetBindAddress(host);
@@ -518,8 +543,13 @@ int main(int argc, char* argv[]) {
       host = "0.0.0.0";
     }
     const bool allow_commands = absl::GetFlag(FLAGS_http_allow_commands);
-    absl::Status status = http_api.Start(port, host, allow_commands, remote_api,
-                                         auth_token_file, board_proxy_url);
+    const bool allow_safe_commands =
+        absl::GetFlag(FLAGS_http_allow_safe_commands);
+    const std::vector<std::string> command_allowlist =
+        ParseCommandAllowlist(absl::GetFlag(FLAGS_http_command_allowlist));
+    absl::Status status = http_api.Start(
+        port, host, allow_commands, allow_safe_commands, command_allowlist,
+        remote_api, auth_token_file, board_proxy_url);
     if (!status.ok()) {
       std::cerr << "\n"
                 << err_style.Failure() << "Warning:" << err_style.Reset()
@@ -539,11 +569,14 @@ int main(int argc, char* argv[]) {
                   << "/api/v1/health\n";
         std::cout << "  Models list:  http://" << host << ":" << port
                   << "/api/v1/models\n";
-        std::cout << "  Command execution: "
-                  << (allow_commands
-                          ? "enabled"
-                          : "disabled (pass --http-allow-commands to enable)")
-                  << "\n\n";
+        std::cout
+            << "  Command execution: "
+            << (allow_commands
+                    ? "enabled"
+                    : (allow_safe_commands
+                           ? "safe allowlist enabled"
+                           : "disabled (pass --http-allow-commands to enable)"))
+            << "\n\n";
       }
     }
 

@@ -37,6 +37,8 @@ constexpr absl::string_view kGlobalFlagNames[] = {
     "http_port",
     "http_host",
     "http_allow_commands",
+    "http_allow_safe_commands",
+    "http_command_allowlist",
 };
 
 struct ActionFlag {

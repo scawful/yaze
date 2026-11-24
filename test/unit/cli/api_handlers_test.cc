@@ -330,6 +330,52 @@ TEST(CommandExecuteHandlerTest, DisabledHandlerReturns403) {
   EXPECT_EQ(res.get_header_value("Access-Control-Allow-Origin"), "*");
 }
 
+TEST(CommandExecuteSafeHandlerTest, AllowsAllowlistedReadOnlyCommand) {
+  httplib::Request req;
+  req.body = R"({"command":"test-list","args":["--format=json"]})";
+  httplib::Response res;
+
+  HandleCommandExecuteSafe(req, res, nullptr, {"test-list"});
+
+  EXPECT_EQ(res.status, 200);
+  auto body = json::parse(res.body);
+  EXPECT_EQ(body["status"], "ok");
+  EXPECT_EQ(body["command"], "test-list");
+}
+
+TEST(CommandExecuteSafeHandlerTest, RejectsUnallowlistedCommand) {
+  httplib::Request req;
+  req.body = R"({"command":"test-status","args":[]})";
+  httplib::Response res;
+
+  HandleCommandExecuteSafe(req, res, nullptr, {"test-list"});
+
+  EXPECT_EQ(res.status, 403);
+  auto body = json::parse(res.body);
+  EXPECT_EQ(body["status"], "error");
+  EXPECT_NE(body["error"].get<std::string>().find("not permitted"),
+            std::string::npos);
+}
+
+TEST(CommandExecuteSafeHandlerTest, RejectsMutatingFlags) {
+  for (const std::string& arg :
+       {"--write", "--apply", "--save", "--in-place", "--write=true",
+        "--in_place", "-w", "--out=/tmp/x"}) {
+    httplib::Request req;
+    req.body = json({{"command", "test-list"}, {"args", {arg}}}).dump();
+    httplib::Response res;
+
+    HandleCommandExecuteSafe(req, res, nullptr, {"test-list"});
+
+    EXPECT_EQ(res.status, 403) << "arg=" << arg;
+    auto body = json::parse(res.body);
+    EXPECT_EQ(body["status"], "error") << "arg=" << arg;
+    EXPECT_NE(body["error"].get<std::string>().find("forbidden"),
+              std::string::npos)
+        << "arg=" << arg;
+  }
+}
+
 // Starts `server` on loopback and returns its port, or 0 if no port in the
 // probed range was free.
 int StartOnLoopback(HttpServer& server) {
@@ -375,6 +421,34 @@ TEST(CommandExecuteRouteTest, EnabledServerDispatchesCommands) {
 
   ASSERT_TRUE(result);
   EXPECT_EQ(result->status, 404);
+  server.Stop();
+}
+
+TEST(HealthHandlerTest, EmitsSafeCommandsFlagAndCapability) {
+  HttpServer server;
+  server.SetCommandExecutionEnabled(false);
+  server.SetSafeCommandsEnabled(true);
+  server.SetCommandAllowlist({"test-list"});
+  const int port = StartOnLoopback(server);
+  ASSERT_NE(port, 0);
+
+  httplib::Client client("127.0.0.1", port);
+  auto health = client.Get("/api/v1/health");
+  ASSERT_TRUE(health);
+  EXPECT_EQ(health->status, 200);
+  auto hjson = json::parse(health->body);
+  EXPECT_TRUE(hjson["safe_commands_enabled"].get<bool>());
+  auto caps = hjson["capabilities"].get<std::vector<std::string>>();
+  EXPECT_NE(std::find(caps.begin(), caps.end(), "safe_commands"), caps.end());
+  EXPECT_EQ(std::find(caps.begin(), caps.end(), "commands"), caps.end());
+
+  auto allowed = PostExecute(port, R"({"command":"test-list","args":[]})");
+  ASSERT_TRUE(allowed);
+  EXPECT_EQ(allowed->status, 200);
+
+  auto blocked = PostExecute(port, R"({"command":"test-status","args":[]})");
+  ASSERT_TRUE(blocked);
+  EXPECT_EQ(blocked->status, 403);
   server.Stop();
 }
 

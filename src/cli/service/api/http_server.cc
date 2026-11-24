@@ -36,6 +36,9 @@ std::vector<std::string> HttpServer::CapabilitiesList() const {
   if (command_execution_enabled_) {
     caps.emplace_back("commands");
   }
+  if (safe_commands_enabled_) {
+    caps.emplace_back("safe_commands");
+  }
   return caps;
 }
 
@@ -275,6 +278,7 @@ void HttpServer::RegisterRoutes() {
                  ctx.rom_sha1 = ReadRomInfoSafe().sha1;
                  ctx.auth_required = !auth_token_.empty();
                  ctx.board_proxy = !board_proxy_url_.empty();
+                 ctx.safe_commands_enabled = safe_commands_enabled_;
                  ctx.capabilities = CapabilitiesList();
                  HandleHealth(req, res, ctx);
                });
@@ -375,6 +379,17 @@ void HttpServer::RegisterRoutes() {
               [this, &req, &res]() {
                 Rom* rom = rom_source_ ? rom_source_() : nullptr;
                 HandleCommandExecute(req, res, rom);
+              },
+              res);
+        });
+  } else if (safe_commands_enabled_) {
+    server_->Post(
+        "/api/v1/command/execute",
+        [this, run_ui](const httplib::Request& req, httplib::Response& res) {
+          (void)run_ui(
+              [this, &req, &res]() {
+                Rom* rom = rom_source_ ? rom_source_() : nullptr;
+                HandleCommandExecuteSafe(req, res, rom, command_allowlist_);
               },
               res);
         });
