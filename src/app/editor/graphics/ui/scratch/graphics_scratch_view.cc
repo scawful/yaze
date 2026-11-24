@@ -17,6 +17,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/tile_selector_widget.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/file_util.h"
@@ -1258,7 +1259,9 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
     if (clicked && allowed) {
       color_ = i;
     }
-    if (ImGui::IsItemHovered()) {
+    if (ImGui::IsItemHovered() &&
+        gui::TileSelectorWidget::ShouldShowHoverTooltip(
+            state_ && state_->show_pixel_info_tooltip, ImGui::GetIO().KeyAlt)) {
       ImGui::BeginTooltip();
       ImGui::Text("Index %d (0x%X) | BGR555 $%04X", i, i, c);
       if (i == 0) {
@@ -1653,7 +1656,9 @@ void GraphicsScratchView::DrawAssetLibrary(bool compact_stacked) {
         draw->AddCircleFilled(ImVec2(row_max.x - 8, row_min.y + 12), 4.0f,
                               dirty_col);
       }
-      if (hovered) {
+      if (hovered && gui::TileSelectorWidget::ShouldShowHoverTooltip(
+                         state_ && state_->show_pixel_info_tooltip,
+                         ImGui::GetIO().KeyAlt)) {
         ImGui::BeginTooltip();
         ImGui::TextUnformatted(asset.name.c_str());
         if (!asset.source.empty())
