@@ -5149,7 +5149,8 @@ absl::Status EditorManager::ReloadProjectRom() {
     return absl::FailedPreconditionError("No active project ROM to reload");
   }
   if (SessionHasPendingRomWork(GetCurrentSessionIndex()) ||
-      session->editors.HasPendingProjectDraftChanges()) {
+      session->editors.HasPendingProjectDraftChanges() ||
+      session->project_dirty) {
     return absl::FailedPreconditionError(
         "Save or discard ROM or project edits before reloading from disk");
   }
@@ -5206,7 +5207,6 @@ absl::Status EditorManager::ReloadProjectRom() {
     }
   }
 
-  const bool clearing_external_notice = external_rom_change_noticed_;
   auto replace_status = ReplaceActiveSessionRom(std::move(replacement_rom),
                                                 current_project_.rom_filename);
   if (!replace_status.ok()) {
@@ -5278,45 +5278,20 @@ absl::Status EditorManager::ReloadProjectRom() {
     RestoreCurrentRomIdentity();
   }
 
-  if (clearing_external_notice) {
-    status_bar_.ClearNotification();
-  }
-  RefreshWatchedRomFingerprint();
+  ResetExternalRomWatch();
   toast_manager_.Show("Reloaded project ROM from disk", ToastType::kSuccess);
   return absl::OkStatus();
 }
 
-void EditorManager::RefreshWatchedRomFingerprint() {
+void EditorManager::ResetExternalRomWatch() {
+  if (external_rom_change_noticed_) {
+    status_bar_.ClearNotification();
+    external_rom_change_noticed_ = false;
+    // A staged app update can reclaim the notification on its next poll.
+    local_update_ready_ = false;
+  }
   watched_rom_path_.clear();
   has_watched_rom_fingerprint_ = false;
-  external_rom_change_noticed_ = false;
-  watched_rom_size_ = 0;
-
-  if (!session_coordinator_) {
-    return;
-  }
-  const auto* session = session_coordinator_->GetActiveRomSession();
-  if (!session || !session->rom.is_loaded() ||
-      session->rom.filename().empty()) {
-    return;
-  }
-  std::error_code ec;
-  const std::filesystem::path rom_path(session->rom.filename());
-  if (!std::filesystem::is_regular_file(rom_path, ec) || ec) {
-    return;
-  }
-  const auto mtime = std::filesystem::last_write_time(rom_path, ec);
-  if (ec) {
-    return;
-  }
-  const auto size = std::filesystem::file_size(rom_path, ec);
-  if (ec) {
-    return;
-  }
-  watched_rom_path_ = session->rom.filename();
-  watched_rom_mtime_ = mtime;
-  watched_rom_size_ = size;
-  has_watched_rom_fingerprint_ = true;
 }
 
 void EditorManager::PollExternalRomChangeForTest() {
@@ -5338,22 +5313,12 @@ void EditorManager::PollExternalRomChange() {
   auto* session = session_coordinator_->GetActiveRomSession();
   if (!session || !session->rom.is_loaded() ||
       session->rom.filename().empty()) {
-    if (external_rom_change_noticed_) {
-      status_bar_.ClearNotification();
-      external_rom_change_noticed_ = false;
-    }
-    watched_rom_path_.clear();
-    has_watched_rom_fingerprint_ = false;
-    return;
-  }
-  if (!has_watched_rom_fingerprint_ ||
-      session->rom.filename() != watched_rom_path_) {
-    RefreshWatchedRomFingerprint();
+    ResetExternalRomWatch();
     return;
   }
 
   std::error_code ec;
-  const std::filesystem::path rom_path(watched_rom_path_);
+  const std::filesystem::path rom_path(session->rom.filename());
   if (!std::filesystem::is_regular_file(rom_path, ec) || ec) {
     return;
   }
@@ -5365,21 +5330,33 @@ void EditorManager::PollExternalRomChange() {
   if (ec) {
     return;
   }
-  if (mtime == watched_rom_mtime_ && size == watched_rom_size_) {
+  const bool watching = has_watched_rom_fingerprint_ &&
+                        watched_rom_path_ == session->rom.filename();
+  if (watching && mtime == watched_rom_mtime_ && size == watched_rom_size_) {
     return;
   }
 
+  // A project can change while another tab is active, even if the publisher
+  // preserves its mtime. Compare with the session's loaded bytes on activation.
+  bool changed = watching;
   if (session->rom_baseline && !session->rom_baseline->backing_sha256.empty()) {
     auto disk_sha = core::ComputeSourceArtifactFileSha256(rom_path);
-    if (disk_sha.ok() && *disk_sha == session->rom_baseline->backing_sha256) {
-      watched_rom_mtime_ = mtime;
-      watched_rom_size_ = size;
+    if (!disk_sha.ok()) {
       return;
     }
+    changed = *disk_sha != session->rom_baseline->backing_sha256;
   }
 
+  if (!changed && external_rom_change_noticed_) {
+    ResetExternalRomWatch();
+  }
+  watched_rom_path_ = session->rom.filename();
+  has_watched_rom_fingerprint_ = true;
   watched_rom_mtime_ = mtime;
   watched_rom_size_ = size;
+  if (!changed) {
+    return;
+  }
   external_rom_change_noticed_ = true;
 
   const bool dirty = SessionHasPendingRomWork(GetCurrentSessionIndex()) ||
@@ -5395,8 +5372,11 @@ void EditorManager::PollExternalRomChange() {
         "ROM updated on disk \u2014 Click to Reload",
         StatusBarSegmentOptions{
             .on_click =
-                [this]() {
-                  QueueDeferredAction([this]() {
+                [this, session_id = session->session_id()]() {
+                  QueueDeferredAction([this, session_id]() {
+                    if (GetCurrentSessionId() != session_id) {
+                      return;
+                    }
                     auto st = ReloadProjectRom();
                     if (!st.ok()) {
                       toast_manager_.Show(std::string(st.message()),
@@ -6799,7 +6779,7 @@ void EditorManager::RestoreCurrentRomIdentity() {
   rom_lifecycle_.ActivateRomIdentity(
       session_coordinator_ ? session_coordinator_->GetActiveRomSession()
                            : nullptr);
-  RefreshWatchedRomFingerprint();
+  ResetExternalRomWatch();
 }
 
 // IsRomHashMismatch() is now inline in editor_manager.h delegating to

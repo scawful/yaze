@@ -1093,5 +1093,53 @@ TEST_F(ProjectOpenResilienceTest,
   EXPECT_THAT(ReadText(b.manifest_path), HasSubstr(updated_hashes.sha1));
 }
 
+TEST_F(ProjectOpenResilienceTest,
+       ReturningToProjectNoticesBackgroundRomUpdate) {
+  const auto first = CreateSourceBundle("First", "", true);
+  const auto second = CreateSourceBundle("Second", "", true);
+  ASSERT_OK(manager_->OpenRomOrProject(first.bundle_dir.string()));
+  auto incoming = manager_->GetCurrentRom()->vector();
+  const uint8_t original = incoming[0x1234];
+  ASSERT_OK(manager_->OpenRomOrProject(second.bundle_dir.string()));
+  ASSERT_EQ(manager_->GetCurrentSessionIndex(), 1u);
+
+  // The publisher can replace a same-size ROM and preserve its timestamp.
+  const auto stamp = fs::last_write_time(first.rom_path);
+  incoming[0x1234] ^= 0x5A;
+  WriteBytes(first.rom_path, incoming);
+  fs::last_write_time(first.rom_path, stamp);
+
+  manager_->SwitchToSession(0);
+  ASSERT_EQ(manager_->GetCurrentSessionIndex(), 0u);
+  manager_->PollExternalRomChangeForTest();
+  EXPECT_THAT(manager_->status_bar()->notification_for_test(),
+              HasSubstr("Click to Reload"));
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1234], original);
+
+  manager_->SwitchToSession(1);
+  manager_->PollExternalRomChangeForTest();
+  EXPECT_FALSE(manager_->status_bar()->has_notification_for_test());
+  manager_->SwitchToSession(0);
+  manager_->PollExternalRomChangeForTest();
+  EXPECT_THAT(manager_->status_bar()->notification_for_test(),
+              HasSubstr("Click to Reload"));
+  ASSERT_OK(manager_->ReloadProjectRom());
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1234], incoming[0x1234]);
+}
+
+TEST_F(ProjectOpenResilienceTest, ReloadRetainsUnsavedProjectSettings) {
+  const auto bundle = CreateSourceBundle("Settings", "", true);
+  ASSERT_OK(manager_->OpenRomOrProject(bundle.bundle_dir.string()));
+  const auto original = manager_->GetCurrentRom()->vector();
+  auto incoming = original;
+  incoming[0x1234] ^= 0x5A;
+  WriteBytes(bundle.rom_path, incoming);
+  manager_->MarkCurrentProjectDirty();
+
+  EXPECT_EQ(manager_->ReloadProjectRom().code(),
+            absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[0x1234], original[0x1234]);
+}
+
 }  // namespace
 }  // namespace yaze::editor

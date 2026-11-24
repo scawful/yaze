@@ -771,7 +771,7 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void ProcessInput();
   void UpdateEditorState();
   void PollProjectWorkflowTasks();
-  void RefreshWatchedRomFingerprint();
+  void ResetExternalRomWatch();
   void PollExternalRomChange();
   void PollProjectRegistryChange(bool ignore_interval = false);
   void PollCanvasAnnotationsChange();
