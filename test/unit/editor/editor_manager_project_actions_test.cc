@@ -5113,6 +5113,110 @@ TEST_F(EditorControlRomSwapTest,
   EXPECT_EQ(manager_->GetCurrentRom()->vector(), buffered);
 }
 
+// The test inputs have four separate ranges in file order: conflict, two
+// applicable bytes, then an already-applied byte. Select just the first usable
+// row through the same ImGui checkbox the editor draws.
+void VerifySelectiveRomCopy(EditorManager& manager,
+                            const core::ProposalQueueEntry& offer,
+                            const std::filesystem::path& output,
+                            size_t selected_pc, uint8_t selected_value) {
+  const auto before = manager.GetCurrentRom()->vector();
+  ASSERT_LT(selected_pc, before.size());
+  ASSERT_NE(before[selected_pc], selected_value);
+  const auto current_path = manager.GetCurrentRom()->filename();
+  ASSERT_NE(manager.GetCurrentProject(), nullptr);
+  const auto project_path = manager.GetCurrentProject()->filepath;
+  const auto source_session = manager.GetCurrentSessionId();
+  const auto initial_sessions =
+      manager.session_coordinator()->GetTotalSessionCount();
+  ASSERT_FALSE(std::filesystem::exists(output));
+  ASSERT_OK(manager.OpenPrivateRomDiffForReview(offer));
+
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280, 900);
+  io.DeltaTime = 1.0f / 60.0f;
+  const auto draw = [&]() {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(780, 740));
+    manager.DrawPrivateRomDiffForReview();
+    ImGui::Render();
+  };
+  draw();
+  auto* view =
+      ImGui::FindWindowByName("Private ROM comparison###PrivateRomComparison");
+  ASSERT_NE(view, nullptr);
+  const auto activate = [&](ImGuiID id) {
+    ImGui::ActivateItemByID(id);
+    draw();
+  };
+  const ImGuiID range_table = view->GetID("##rom_ranges");
+  const ImGuiID second_row = ImGui::GetIDWithSeed(1, range_table);
+  activate(ImGui::GetIDWithSeed("##include", nullptr, second_row));
+  {
+    util::ScopedSaveFileDialogResultForTesting dialog(output.string());
+    activate(view->GetID("Save merged copy…"));
+    ASSERT_TRUE(dialog.consumed());
+  }
+  auto expected = before;
+  expected[selected_pc] = selected_value;
+  const auto exported = util::ReadBinaryFile(output.string());
+  ASSERT_TRUE(exported.ok()) << exported.status();
+  ASSERT_EQ(*exported, expected);
+  ASSERT_EQ(manager.GetCurrentSessionId(), source_session);
+  ASSERT_EQ(manager.GetCurrentRom()->vector(), before);
+
+  activate(view->GetID("Open merged copy"));
+  EXPECT_EQ(manager.session_coordinator()->GetTotalSessionCount(),
+            initial_sessions + 1);
+  EXPECT_NE(manager.GetCurrentSessionId(), source_session);
+  EXPECT_EQ(manager.GetCurrentRom()->filename(), output.string());
+  EXPECT_EQ(manager.GetCurrentRom()->vector(), expected);
+  const auto state = nlohmann::json::parse(
+      manager.ExecuteEditorControl(R"({"command":"status"})"))["state"];
+  const auto& sessions = state["sessions"];
+  EXPECT_TRUE(
+      std::any_of(sessions.begin(), sessions.end(), [&](const auto& item) {
+        return item["session_id"] == source_session &&
+               item["rom_path"] == current_path &&
+               item["project_path"] == project_path && item["active"] == false;
+      }));
+  ::testing::Test::RecordProperty("source_session",
+                                  static_cast<int>(source_session));
+  ::testing::Test::RecordProperty(
+      "merged_session", static_cast<int>(manager.GetCurrentSessionId()));
+}
+
+TEST_F(EditorControlRomSwapTest,
+       PrivateRomSelectedRangeReopensInSeparateSession) {
+  const auto baseline = temp_dir_.path / "baseline.sfc";
+  auto base = rom_before_;
+  base[0x10] = 1;  // Current-only edit.
+  base[0x20] = 2;  // Conflict.
+  base[0x50] = 5;  // Already in current.
+  auto candidate = base;
+  candidate[0x20] = 9;
+  candidate[0x30] = 3;
+  candidate[0x40] = 4;
+  candidate[0x50] = rom_before_[0x50];
+  ASSERT_OK(util::WriteBinaryFile(baseline.string(), base));
+  ASSERT_OK(util::WriteBinaryFile(candidate_path_.string(), candidate));
+  const auto offer = core::OfferPrivateRomToQueue(temp_dir_.path / "proposals",
+                                                  baseline, candidate_path_);
+  ASSERT_TRUE(offer.ok()) << offer.status();
+  VerifySelectiveRomCopy(*manager_, *offer, temp_dir_.path / "one-byte.sfc",
+                         0x30, candidate[0x30]);
+  const auto expect_source = [](const std::filesystem::path& path,
+                                const std::vector<uint8_t>& expected) {
+    const auto bytes = util::ReadBinaryFile(path.string());
+    ASSERT_TRUE(bytes.ok()) << bytes.status();
+    EXPECT_EQ(*bytes, expected) << path;
+  };
+  expect_source(rom_path_, rom_before_);
+  expect_source(baseline, base);
+  expect_source(candidate_path_, candidate);
+  EXPECT_EQ(ReadFile(project_path_), descriptor_before_);
+}
+
 TEST_F(EditorControlRomSwapTest, RejectsEachStaleIdentityAndMalformedArgument) {
   const auto request = Request();
   const std::vector<std::pair<std::string, nlohmann::json>> stale_fields = {
