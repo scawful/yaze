@@ -5669,23 +5669,29 @@ TEST_F(EditorControlRomSwapTest, ShowcaseOffersBothOverworldPacketVersions) {
     io.ConfigFlags = flags;
     ImGui::EndFrame();
   };
-  ASSERT_OK(manager_->OpenProjectView(
-      "room", 18, EditorManager::ProjectViewPlacement::kDetached, false));
+  const auto opened = Execute({{"command", "workspace.view.open"},
+                               {"kind", "room"},
+                               {"id", 18},
+                               {"placement", "detached"},
+                               {"expected", State()}});
+  ASSERT_EQ(opened["http_status"], 200) << opened.dump();
   const auto name = manager_->GetWindowManager()->GetWorkspaceWindowName(
       manager_->GetCurrentSessionId(), "dungeon.workbench");
   ImGui::Begin(name.c_str());
   auto* room_window = ImGui::GetCurrentWindow();
   ImGui::End();
   ImGuiViewportP detached_viewport;
+  detached_viewport.PlatformHandle = &detached_viewport;
   const auto original_viewport = room_window->Viewport;
   room_window->Viewport = &detached_viewport;
   room_window->Hidden = false;
   absl::Cleanup restore_viewport = [&] {
     room_window->Viewport = original_viewport;
   };
-  const auto views = manager_->GetProjectViews();
+  const auto views = State()["workspace_views"];
   ASSERT_EQ(views.size(), 1u);
-  ASSERT_TRUE(views.front().visible && views.front().detached);
+  ASSERT_EQ(views[0]["placement"], "detached");
+  ASSERT_TRUE(views[0]["visible"].get<bool>());
   auto* dungeon = manager_->GetCurrentEditorSet()->GetDungeonEditor();
   ASSERT_NE(dungeon, nullptr);
   ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kOverworld));

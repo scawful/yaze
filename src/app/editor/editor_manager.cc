@@ -3382,13 +3382,18 @@ absl::Status EditorManager::ExecuteAgentShowcaseAction(
     if (!packet.is_object()) {
       return absl::InvalidArgumentError("Proposal must be a JSON object");
     }
-    const auto schema = packet.find("schema");
-    if (schema != packet.end() && *schema == core::kActorProposalSchema) {
+    const auto tag = [&](const char* key) -> std::string_view {
+      const auto it = packet.find(key);
+      return it != packet.end() && it->is_string()
+                 ? std::string_view(it->get_ref<const std::string&>())
+                 : std::string_view{};
+    };
+    const auto schema = tag("schema");
+    if (schema == core::kActorProposalSchema) {
       return ReviewCharacterPacket(bytes);
     }
     req["path"] = path.string();
-    if (schema != packet.end() &&
-        (*schema == kLiveProposalSchema || *schema == kLiveProposalSchemaV2)) {
+    if (schema == kLiveProposalSchema || schema == kLiveProposalSchemaV2) {
       if (!current_project_.project_opened() || !GetCurrentRom() ||
           !GetCurrentRom()->is_loaded()) {
         return absl::FailedPreconditionError("Open the proposal's ROM project");
@@ -3400,8 +3405,7 @@ absl::Status EditorManager::ExecuteAgentShowcaseAction(
       req["expected"] =
           nlohmann::json::parse(ExecuteEditorControl(R"({"command":"status"})"))
               .at("state");
-    } else if (!packet.contains("format") ||
-               packet.at("format") != kProposalOverlayFormat) {
+    } else if (tag("format") != kProposalOverlayFormat) {
       return absl::InvalidArgumentError("Unsupported proposal format");
     }
   } else if (chip.command == "dungeon.select") {
