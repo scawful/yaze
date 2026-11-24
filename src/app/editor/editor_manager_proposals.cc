@@ -2,10 +2,15 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <limits>
+
+#include "absl/strings/ascii.h"
 #include "app/editor/agent/agent_ui_controller.h"
 #include "app/editor/agent/review_board.h"
 #include "app/editor/layout/layout_manager.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/shell/windows/proposal_document.h"
 #include "app/editor/shell/windows/proposal_inbox_panel.h"
 #include "imgui/imgui_internal.h"
 #include "nlohmann/json.hpp"
@@ -33,7 +38,97 @@ AppConfig ProposalStartup(const core::ProposalWorkspace& proposal) {
   config.open_panels = {"proposal.workbench"};
   return config;
 }
+absl::StatusOr<std::string> ReadDocument(const std::filesystem::path& path,
+                                         std::uintmax_t limit) {
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(path, ec);
+  if (ec || !std::filesystem::is_regular_file(path, ec))
+    return absl::NotFoundError("Document is unavailable: " + path.string());
+  if (size > limit)
+    return absl::ResourceExhaustedError("Document is too large: " +
+                                        path.string());
+  std::ifstream in(path, std::ios::binary);
+  std::string bytes(static_cast<size_t>(size), '\0');
+  if (!in.read(bytes.data(), bytes.size()) || in.peek() != EOF)
+    return absl::DataLossError("Could not read document: " + path.string());
+  return bytes;
+}
+
 }  // namespace
+
+bool IsProposalDocumentPath(const std::filesystem::path& path) {
+  const auto ext = absl::AsciiStrToLower(path.extension().string());
+  return ext == ".yazeproposal" || ext == ".json";
+}
+
+absl::StatusOr<ProposalDocument> ResolveProposalDocument(
+    const std::filesystem::path& path, const project::YazeProject* current) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (absl::AsciiStrToLower(path.extension().string()) == ".json") {
+    if (current) {
+      ASSIGN_OR_RETURN(auto rows, core::LoadProposalQueue(
+                                      core::ProposalQueueDirectory(*current)));
+      for (const auto& row : rows) {
+        fs::path source = row.packet_path;
+        if (row.kind == "workbench")
+          source /= "proposal.json";
+        if (fs::equivalent(source, path, ec) && !ec) {
+          RETURN_IF_ERROR(core::VerifyProposalQueueEntry(row));
+          return ProposalDocument{current->filepath, row};
+        }
+      }
+    }
+    return absl::InvalidArgumentError(
+        "This JSON is not a queued proposal in the active project. Open its "
+        ".yazeproposal link.");
+  }
+  ASSIGN_OR_RETURN(auto bytes, ReadDocument(path, 65536));
+  const auto doc = nlohmann::json::parse(bytes, nullptr, false);
+  if (!doc.is_object() || !doc.contains("schema") ||
+      doc["schema"] != "yaze.proposal-link.v1")
+    return absl::InvalidArgumentError("Invalid Yaze proposal link.");
+  for (const auto key : {"project", "id", "kind", "sha256"}) {
+    if (!doc.contains(key) || !doc[key].is_string() ||
+        doc[key].get_ref<const std::string&>().empty() ||
+        doc[key].get_ref<const std::string&>().find('\0') != std::string::npos)
+      return absl::InvalidArgumentError("Invalid proposal link field: " +
+                                        std::string(key));
+  }
+  if (!doc.contains("revision") || !doc["revision"].is_number_integer() ||
+      doc["revision"] < 1 || doc["revision"] > std::numeric_limits<int>::max())
+    return absl::InvalidArgumentError("Invalid proposal link revision.");
+  const fs::path owner = doc["project"].get<std::string>();
+  if (!owner.is_absolute() || owner.extension() != ".yaze" ||
+      !fs::is_regular_file(owner, ec))
+    return absl::InvalidArgumentError(
+        "The proposal link needs an existing absolute .yaze project "
+        "descriptor.");
+  const auto bundle = project::YazeProject::ResolveBundleRoot(owner.string());
+  if (!bundle.empty() &&
+      !fs::equivalent(owner, fs::path(bundle) / "project.yaze", ec))
+    return absl::InvalidArgumentError(
+        "The proposal link must name its bundle’s project.yaze.");
+  project::YazeProject descriptor;
+  if (!current || !fs::equivalent(owner, current->filepath, ec)) {
+    ASSIGN_OR_RETURN(auto config, ReadDocument(owner, 8 * 1024 * 1024));
+    RETURN_IF_ERROR(
+        descriptor.LoadDescriptorFromString(config, owner.string()));
+    current = &descriptor;
+  }
+  ASSIGN_OR_RETURN(auto rows, core::LoadProposalQueue(
+                                  core::ProposalQueueDirectory(*current)));
+  for (const auto& row : rows) {
+    if (row.kind != doc["kind"] || row.id != doc["id"])
+      continue;
+    if (row.revision != doc["revision"] || row.revision_sha256 != doc["sha256"])
+      return absl::FailedPreconditionError(
+          "This proposal link refers to an older or different revision.");
+    RETURN_IF_ERROR(core::VerifyProposalQueueEntry(row));
+    return ProposalDocument{current->filepath, row};
+  }
+  return absl::NotFoundError("This proposal is not in its project queue.");
+}
 
 absl::Status EditorManager::ReviewCharacterPacket(std::string_view bytes) {
   ASSIGN_OR_RETURN(auto actor, core::ParseActorProposal(bytes));
@@ -143,14 +238,19 @@ void EditorManager::OpenProposalInbox() {
     return;
   proposal_inbox_->Poll(&current_project_, true);
   const auto session = GetCurrentSessionId();
+  const auto category = window_manager_.GetActiveCategory();
+  if (category.empty() ||
+      category == WorkspaceWindowManager::kDashboardCategory)
+    window_manager_.SetActiveCategory("Project");
   std::optional<ImGuiID> dock;
   if (layout_manager_ && ImGui::GetCurrentContext()) {
     const auto host = layout_manager_->GetMainDockspaceId();
     if (const auto* center = ImGui::DockBuilderGetCentralNode(host))
       dock = center->ID;
-    else if (host)
+    else if (ImGui::DockBuilderGetNode(host))
       dock = host;
   }
+  proposal_inbox_->SetWaitingForDock(!dock.has_value());
   window_manager_.OpenProjectViewWindow(session, "proposal.inbox", dock,
                                         /*focus=*/true, /*cascade_slot=*/0);
 }
@@ -162,6 +262,12 @@ void EditorManager::PollProposalInbox() {
       current_project_.project_opened() &&
       IsCurrentProjectContextOwnedBySession(GetCurrentSessionId());
   proposal_inbox_->Poll(active ? &current_project_ : nullptr);
+  // Cold document opens may precede the first frame that builds the dock host.
+  if (active && proposal_inbox_->waiting_for_dock() && layout_manager_ &&
+      ImGui::GetCurrentContext() &&
+      ImGui::DockBuilderGetCentralNode(layout_manager_->GetMainDockspaceId())) {
+    OpenProposalInbox();
+  }
   status_bar_.SetProposalInboxCount(active ? proposal_inbox_->pending_count()
                                            : -1);
 }

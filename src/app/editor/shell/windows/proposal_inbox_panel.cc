@@ -90,6 +90,9 @@ void ProposalInboxPanel::Poll(const project::YazeProject* project, bool force) {
     load_error_.clear();
     search_.clear();
     history_ = false;
+    requested_history_.reset();
+    reveal_selection_ = false;
+    waiting_for_dock_ = false;
     rows_.clear();
     pending_count_ = 0;
     stamp_.reset();
@@ -125,6 +128,27 @@ void ProposalInboxPanel::Reload() {
         return row.state == State::kQueued || row.state == State::kLater;
       });
   load_error_.clear();
+}
+
+absl::Status ProposalInboxPanel::SelectRevision(const Entry& entry) {
+  if (!load_error_.empty())
+    return absl::FailedPreconditionError(load_error_);
+  for (const auto& row : rows_) {
+    if (row.kind == entry.kind && row.id == entry.id &&
+        row.revision == entry.revision &&
+        row.revision_sha256 == entry.revision_sha256) {
+      selected_kind_ = row.kind;
+      selected_id_ = row.id;
+      search_.clear();
+      action_error_.clear();
+      history_ = InHistory(row.state);
+      requested_history_ = history_;
+      reveal_selection_ = true;
+      return absl::OkStatus();
+    }
+  }
+  return absl::FailedPreconditionError(
+      "The proposal changed while opening the link.");
 }
 
 void ProposalInboxPanel::ChangeState(const Entry& row, State state) {
@@ -384,13 +408,17 @@ void ProposalInboxPanel::Draw(bool*) {
     return;
   }
   if (ImGui::BeginTabBar("##proposal-queue-tabs")) {
-    if (ImGui::BeginTabItem("Inbox")) {
-      history_ = false;
-      ImGui::EndTabItem();
-    }
-    if (ImGui::BeginTabItem("History")) {
-      history_ = true;
-      ImGui::EndTabItem();
+    for (const bool history : {false, true}) {
+      const auto flags = requested_history_ == history
+                             ? ImGuiTabItemFlags_SetSelected
+                             : ImGuiTabItemFlags_None;
+      if (ImGui::BeginTabItem(history ? "History" : "Inbox", nullptr, flags)) {
+        if (!requested_history_ || *requested_history_ == history) {
+          history_ = history;
+          requested_history_.reset();
+        }
+        ImGui::EndTabItem();
+      }
     }
     ImGui::EndTabBar();
   }
@@ -436,9 +464,17 @@ void ProposalInboxPanel::Draw(bool*) {
                         ImGuiChildFlags_Borders)) {
     ImGuiListClipper clip;
     clip.Begin(static_cast<int>(visible.size()));
+    if (reveal_selection_ && selected != visible.end())
+      clip.IncludeItemByIndex(static_cast<int>(selected - visible.begin()));
     while (clip.Step()) {
-      for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i)
+      for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
         DrawRow(*visible[i]);
+        if (reveal_selection_ && selected != visible.end() &&
+            *selected == visible[i]) {
+          ImGui::SetScrollHereY(0.5f);
+          reveal_selection_ = false;
+        }
+      }
     }
   }
   ImGui::EndChild();

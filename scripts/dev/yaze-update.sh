@@ -285,6 +285,10 @@ if "oracle_app=" not in lines[6] or "oracle_actual" not in lines[13]:
     raise SystemExit("Unexpected line structure in Open Oracle.command")
 lines[3] = f"# Default: qualified Oracle editor ({short_sha} + always-on auto-restore/reload/self-update).\n"
 lines[6] = f"  oracle_app=$HOME/.yaze/qualified/{qual_sha}/yaze.app/Contents/MacOS/yaze\n"
+# Both commands print the digest first. Keep custom launcher checks intact.
+old_digest = '  oracle_actual=$(/usr/bin/shasum -a 256 "$oracle_app")\n'
+if old_digest in lines:
+    lines[lines.index(old_digest)] = '  oracle_actual=$(/usr/bin/openssl dgst -sha256 -r "$oracle_app")\n'
 lines[13] = f'  if [[ "$oracle_actual" != {bin_sha} ]]; then\n'
 tmp = launcher.with_suffix(".command.tmp")
 tmp.write_text("".join(lines), encoding="utf-8")
@@ -407,6 +411,12 @@ install_latest() {
   fi
   mv "$dst_stage" "$APP_DST"
   /usr/bin/codesign --verify --deep --strict "$APP_DST" >/dev/null
+  # Older staged builds do not own proposal links. Register the installed
+  # qualified bundle by path without launching it or changing user defaults.
+  if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DST/Contents/Info.plist" 2>/dev/null || true)" == "com.scawful.yaze.qualified" ]]; then
+    local lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    "$lsregister" -f "$APP_DST" || printf 'Warning: Finder could not register %s for proposal documents.\n' "$APP_DST" >&2
+  fi
 
   if [[ -x "$latest_dir/z3ed" ]]; then
     mkdir -p "$(dirname "$LOCAL_Z3ED")"

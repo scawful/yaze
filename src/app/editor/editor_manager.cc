@@ -1,6 +1,8 @@
 // Related header
 #include "editor_manager.h"
 #include "app/editor/music/music_editor.h"
+#include "app/editor/shell/windows/proposal_document.h"
+#include "app/editor/shell/windows/proposal_inbox_panel.h"
 #include "core/actor_proposal.h"
 
 // C system headers
@@ -252,6 +254,12 @@ void SeedOracleProjectInRecents() {
     return;
   }
 
+  // Seed a new profile once. An existing history belongs to the user.
+  auto& manager = project::RecentFilesManager::GetInstance();
+  if (!manager.GetRecentFiles().empty()) {
+    return;
+  }
+
   std::vector<fs::path> roots;
   if (const char* home = std::getenv("HOME");
       home != nullptr && std::strlen(home) > 0) {
@@ -262,12 +270,12 @@ void SeedOracleProjectInRecents() {
   std::unordered_set<std::string> seen;
   auto add_candidate = [&](const fs::path& path) {
     std::error_code ec;
-    if (!fs::exists(path, ec) || ec) {
-      return;
-    }
     std::string ext = path.extension().string();
     absl::AsciiStrToLower(&ext);
     if (ext != ".yaze" && ext != ".yazeproj") {
+      return;
+    }
+    if (!fs::exists(path, ec) || ec) {
       return;
     }
     const std::string normalized = fs::weakly_canonical(path, ec).string();
@@ -304,9 +312,8 @@ void SeedOracleProjectInRecents() {
         ec.clear();
         continue;
       }
-      if (it.depth() > 2) {
+      if (it.depth() >= 2) {
         it.disable_recursion_pending();
-        continue;
       }
       add_candidate(it->path());
     }
@@ -316,7 +323,6 @@ void SeedOracleProjectInRecents() {
     return;
   }
 
-  auto& manager = project::RecentFilesManager::GetInstance();
   // Add in reverse so the first candidate remains most recent.
   for (auto it = candidates.rbegin(); it != candidates.rend(); ++it) {
     manager.AddFile(it->string());
@@ -4540,6 +4546,8 @@ bool EditorManager::ActivateExistingSessionForOpen(
 
 absl::Status EditorManager::OpenRomOrProject(const std::string& filename,
                                              LoadOptionsPrompt prompt) {
+  if (IsProposalDocumentPath(filename))
+    return OpenRomOrProjectInternal(filename, true, prompt);
   if (ActivateExistingSessionForOpen(filename)) {
     return absl::OkStatus();
   }
@@ -4573,6 +4581,35 @@ absl::Status EditorManager::OpenRomOrProjectInternal(
   if (filename.empty()) {
     LOG_INFO("EditorManager", "Empty filename provided, skipping load.");
     return absl::OkStatus();
+  }
+  if (IsProposalDocumentPath(filename)) {
+    if (!proposal_inbox_ || pending_project_open_transition_ ||
+        project_manager_.IsPendingRomSelection() ||
+        HasPendingUnsavedSessionAction())
+      return absl::FailedPreconditionError(
+          "Finish the pending project action before opening a proposal.");
+    const bool owns =
+        IsCurrentProjectContextOwnedBySession(GetCurrentSessionId());
+    ASSIGN_OR_RETURN(
+        auto link,
+        ResolveProposalDocument(filename, owns ? &current_project_ : nullptr));
+    if (!owns || !SessionCoordinator::PathsReferToSameBackingFile(
+                     current_project_.filepath, link.project)) {
+      CaptureActiveProjectEditingState();
+      if (SessionHasPendingUnsavedWork(GetCurrentSessionIndex()))
+        return absl::FailedPreconditionError(
+            "Save your edits or switch to the proposal's project before "
+            "opening this link.");
+      RETURN_IF_ERROR(OpenRomOrProjectInternal(link.project, false,
+                                               LoadOptionsPrompt::kNoPrompt));
+    }
+    if (!IsCurrentProjectContextOwnedBySession(GetCurrentSessionId()) ||
+        !SessionCoordinator::PathsReferToSameBackingFile(
+            current_project_.filepath, link.project))
+      return absl::FailedPreconditionError(
+          "The proposal's project could not be activated.");
+    OpenProposalInbox();
+    return proposal_inbox_->SelectRevision(link.entry);
   }
   if (ActivateExistingSessionForOpen(filename)) {
     return absl::OkStatus();

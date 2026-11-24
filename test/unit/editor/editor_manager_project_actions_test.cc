@@ -68,6 +68,13 @@ struct ProposalInboxPanelTestPeer {
                ? absl::OkStatus()
                : absl::FailedPreconditionError(panel.action_error_);
   }
+  static bool InHistory(const ProposalInboxPanel& panel) {
+    return panel.history_;
+  }
+  static bool Selected(const ProposalInboxPanel& panel,
+                       const core::ProposalQueueEntry& row) {
+    return panel.selected_id_ == row.id && panel.selected_kind_ == row.kind;
+  }
   static void ExpirePoll(ProposalInboxPanel& panel) { panel.next_check_ = {}; }
 };
 namespace {
@@ -5944,6 +5951,116 @@ TEST_F(EditorControlRomSwapTest, ShowcaseOffersBothOverworldPacketVersions) {
   ASSERT_OK(manager_->ExecuteAgentShowcaseAction(overlay));
   EXPECT_EQ(manager_->GetCurrentEditor(), overworld);
   EXPECT_EQ(dungeon->current_room_id(), 18);
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalDocumentSelectsExactRevisionWithoutApplying) {
+  const auto dir = core::ProposalQueueDirectory(*manager_->GetCurrentProject());
+  const auto packet = temp_dir_.path / "packet.json";
+  std::ofstream(packet)
+      << R"({"schema":"yaze.overworld_live_proposal.v1","id":"shore","map_id":0,"cells":[{"x":2,"y":8,"expected":1,"proposed":2}]})";
+  auto row = core::OfferProposalToQueue(dir, packet);
+  ASSERT_TRUE(row.ok()) << row.status();
+  auto other = nlohmann::json::parse(ReadFile(packet));
+  other["id"] = "another";
+  const auto other_file = temp_dir_.path / "another.json";
+  std::ofstream(other_file) << other.dump();
+  ASSERT_TRUE(core::OfferProposalToQueue(dir, other_file).ok());
+  const auto link = temp_dir_.path / "Review.yazeproposal";
+  const nlohmann::json document = {{"schema", "yaze.proposal-link.v1"},
+                                   {"project", project_path_.string()},
+                                   {"id", row->id},
+                                   {"kind", row->kind},
+                                   {"revision", row->revision},
+                                   {"sha256", row->revision_sha256}};
+  std::ofstream(link) << document.dump();
+  auto* panel = dynamic_cast<ProposalInboxPanel*>(
+      manager_->GetWindowManager()->GetWindowContent(
+          manager_->GetCurrentSessionId(), "proposal.inbox"));
+  ASSERT_NE(panel, nullptr);
+  ASSERT_OK(manager_->OpenRomOrProject(link.string()));
+  EXPECT_TRUE(ProposalInboxPanelTestPeer::Selected(*panel, *row));
+  EXPECT_TRUE(manager_->GetWindowManager()->IsProjectViewWindow(
+      manager_->GetCurrentSessionId(), "proposal.inbox"));
+  ExpectUnchanged();
+  EXPECT_EQ(core::LoadProposalQueue(dir)->front().state,
+            core::ProposalQueueState::kQueued);
+  ASSERT_TRUE(core::SetProposalQueueState(dir, row->kind, row->id,
+                                          core::ProposalQueueState::kDismissed,
+                                          row->revision_sha256)
+                  .ok());
+  ASSERT_OK(manager_->OpenRomOrProject(link.string()));
+  EXPECT_TRUE(ProposalInboxPanelTestPeer::InHistory(*panel));
+  ASSERT_OK(manager_->OpenRomOrProject(other_file.string()));
+  EXPECT_FALSE(ProposalInboxPanelTestPeer::InHistory(*panel));
+  EXPECT_FALSE(ProposalInboxPanelTestPeer::Selected(*panel, *row));
+  manager_->GetCurrentRom()->WriteByte(12, 0x74).IgnoreError();
+  ASSERT_OK(manager_->OpenRomOrProject(packet.string()));
+  EXPECT_TRUE(ProposalInboxPanelTestPeer::Selected(*panel, *row));
+  EXPECT_FALSE(manager_->HasPendingUnsavedSessionAction());
+  auto stale = document;
+  stale["revision"] = 2;
+  std::ofstream(link) << stale.dump();
+  EXPECT_FALSE(manager_->OpenRomOrProject(link.string()).ok());
+  std::ofstream(packet, std::ios::app) << " ";
+  std::ofstream(link) << document.dump();
+  EXPECT_FALSE(manager_->OpenRomOrProject(link.string()).ok());
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[12], 0x74);
+  const auto unknown = temp_dir_.path / "random.json";
+  std::ofstream(unknown) << "{}";
+  EXPECT_FALSE(manager_->OpenRomOrProject(unknown.string()).ok());
+  EXPECT_EQ(manager_->GetCurrentRom()->filename(), rom_path_.string());
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalDocumentOpensOtherProjectAndReusesInactiveSession) {
+  const auto owner = temp_dir_.path / "other";
+  std::filesystem::create_directory(owner);
+  const auto descriptor = owner / "project.yaze";
+  WriteProjectFile(descriptor, "Second project", candidate_path_);
+  project::YazeProject target;
+  target.filepath = descriptor.string();
+  const auto packet = owner / "row.json";
+  std::ofstream(packet)
+      << R"({"schema":"yaze.overworld_live_proposal.v1","id":"second","map_id":0,"cells":[{"x":2,"y":8,"expected":1,"proposed":2}]})";
+  auto row =
+      core::OfferProposalToQueue(core::ProposalQueueDirectory(target), packet);
+  ASSERT_TRUE(row.ok()) << row.status();
+  nlohmann::json doc = {{"schema", "yaze.proposal-link.v1"},
+                        {"project", descriptor.string()},
+                        {"id", row->id},
+                        {"kind", row->kind},
+                        {"revision", row->revision},
+                        {"sha256", row->revision_sha256}};
+  const auto link = temp_dir_.path / "other.yazeproposal";
+  doc["sha256"] = std::string(64, 'a');
+  std::ofstream(link) << doc.dump();
+  EXPECT_FALSE(manager_->OpenRomOrProject(link.string()).ok());
+  EXPECT_EQ(manager_->GetCurrentProject()->filepath, project_path_.string());
+  doc["sha256"] = row->revision_sha256;
+  std::ofstream(link) << doc.dump();
+  manager_.reset();
+  manager_ = std::make_unique<EditorManager>();
+  ::yaze::test::InitializeWithIsolatedSettings(*manager_, renderer_.get());
+  manager_->SetAssetLoadMode(AssetLoadMode::kLazy);
+  ASSERT_OK(manager_->OpenRomOrProject(link.string()));
+  ASSERT_EQ(manager_->GetCurrentProject()->filepath, descriptor.string());
+  const auto owner_sid = manager_->GetCurrentSessionId();
+  ASSERT_OK(manager_->OpenRomOrProject(project_path_.string()));
+  ASSERT_NE(manager_->GetCurrentSessionId(), owner_sid);
+  ASSERT_OK(manager_->OpenRomOrProject(link.string()));
+  EXPECT_EQ(manager_->GetCurrentSessionId(), owner_sid);
+  auto* panel = dynamic_cast<ProposalInboxPanel*>(
+      manager_->GetWindowManager()->GetWindowContent(owner_sid,
+                                                     "proposal.inbox"));
+  ASSERT_NE(panel, nullptr);
+  EXPECT_TRUE(ProposalInboxPanelTestPeer::Selected(*panel, *row));
+  ASSERT_OK(manager_->OpenRomOrProject(project_path_.string()));
+  manager_->GetCurrentRom()->WriteByte(12, 0x73).IgnoreError();
+  EXPECT_FALSE(manager_->OpenRomOrProject(link.string()).ok());
+  EXPECT_EQ(manager_->GetCurrentProject()->filepath, project_path_.string());
+  EXPECT_EQ(manager_->GetCurrentRom()->vector()[12], 0x73);
+  EXPECT_FALSE(manager_->HasPendingUnsavedSessionAction());
 }
 
 TEST_F(EditorControlRomSwapTest,

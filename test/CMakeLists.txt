@@ -951,6 +951,13 @@ if(YAZE_BUILD_TESTS)
   )
   list(APPEND STABLE_INTEGRATION_TEST_SOURCES ${QUICK_INTEGRATION_TEST_SOURCES})
 
+  if(YAZE_PLATFORM_MACOS)
+    list(APPEND STABLE_UNIT_TEST_SOURCES
+      platform/mac_document_delegate_test.mm
+      ../src/app/platform/mac_document_delegate.mm
+    )
+  endif()
+
   yaze_add_test_suite(yaze_test_unit "stable;unit" OFF ${STABLE_UNIT_TEST_SOURCES})
   add_test(
     NAME TestRunnerDiscoveryContract

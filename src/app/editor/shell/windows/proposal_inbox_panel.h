@@ -43,9 +43,15 @@ class ProposalInboxPanel : public WindowContent {
 
   float GetPreferredWidth() const override { return 960.0f; }
   float GetPreferredHeight() const override { return 620.0f; }
-  void OnClose() override { preview_.Clear(); }
+  void OnClose() override {
+    preview_.Clear();
+    waiting_for_dock_ = false;
+  }
+  void SetWaitingForDock(bool waiting) { waiting_for_dock_ = waiting; }
+  bool waiting_for_dock() const { return waiting_for_dock_; }
 
   void Poll(const project::YazeProject* project, bool force = false);
+  absl::Status SelectRevision(const Entry& entry);
   int pending_count() const { return pending_count_; }
   void Draw(bool* open) override;
 
@@ -73,6 +79,9 @@ class ProposalInboxPanel : public WindowContent {
   std::string selected_kind_, selected_id_, search_, load_error_, action_error_;
   int pending_count_ = 0;
   bool history_ = false;
+  std::optional<bool> requested_history_;
+  bool reveal_selection_ = false;
+  bool waiting_for_dock_ = false;
   bool refresh_requested_ = false;
 };
 

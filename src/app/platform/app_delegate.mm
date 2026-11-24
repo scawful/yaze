@@ -16,6 +16,7 @@
 #import "app/editor/system/commands/shortcut_manager.h"
 #import "app/editor/system/workspace/workspace_window_manager.h"
 #import "app/platform/native_menu_bridge.h"
+#import "app/platform/mac_document_delegate.h"
 #import "core/project.h"
 #import "util/file_util.h"
 #include "util/log.h"
@@ -1060,68 +1061,12 @@ void PollNativeMenuTestActions() {
 }
 #endif
 
-std::vector<std::string> g_pending_open_files;
-
-bool IsSupportedMacOpenExtension(const std::filesystem::path& path) {
-  std::string ext = path.extension().string();
-  for (char& ch : ext) {
-    if (ch >= 'A' && ch <= 'Z') {
-      ch = static_cast<char>(ch - 'A' + 'a');
-    }
-  }
-  return ext == ".yazeproj" || ext == ".yaze" || ext == ".zsproj" ||
-         ext == ".sfc" || ext == ".smc";
-}
-
-bool HandleOpenPathFromMacOS(const std::string& raw_path) {
-  if (raw_path.empty()) {
-    return false;
-  }
-  const std::filesystem::path path(raw_path);
-  if (!IsSupportedMacOpenExtension(path)) {
-    return false;
-  }
-  if (auto* m = CurrentEditorManager()) {
-    m->QueueDeferredAction([raw_path]() {
-      if (auto* em = CurrentEditorManager()) {
-        const auto st = em->OpenRomOrProject(raw_path);
-        if (!st.ok()) {
-          em->toast_manager()->Show(std::string(st.message()),
-                                    yaze::editor::ToastType::kError);
-        }
-      }
-    });
-  } else {
-    g_pending_open_files.push_back(raw_path);
-  }
-  return true;
-}
-
 }  // namespace
 
-@interface AppDelegate : NSObject <NSApplicationDelegate>
+@interface AppDelegate : YazeDocumentDelegate
 @end
 
 @implementation AppDelegate
-
-- (BOOL)application:(NSApplication *)sender openFile:(NSString *)filename {
-  (void)sender;
-  if (!filename) {
-    return NO;
-  }
-  return HandleOpenPathFromMacOS([filename UTF8String]) ? YES : NO;
-}
-
-- (void)application:(NSApplication *)sender openFiles:(NSArray<NSString *> *)filenames {
-  bool accepted = false;
-  for (NSString* file in filenames) {
-    if (file && HandleOpenPathFromMacOS([file UTF8String])) {
-      accepted = true;
-    }
-  }
-  [sender replyToOpenOrPrint:accepted ? NSApplicationDelegateReplySuccess
-                                      : NSApplicationDelegateReplyFailure];
-}
 
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
   // The main menu is installed after SDL initializes (InstallNativeMainMenu);
@@ -1170,9 +1115,9 @@ extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
   yaze_initialize_cocoa();
 
   yaze::AppConfig effective_config = config;
-  if (!g_pending_open_files.empty() && effective_config.rom_file.empty()) {
-    effective_config.rom_file = g_pending_open_files.front();
-    g_pending_open_files.erase(g_pending_open_files.begin());
+  auto* delegate = (AppDelegate*)[NSApp delegate];
+  if (effective_config.rom_file.empty()) {
+    effective_config.rom_file = [delegate takeStartupPath];
   }
 
   // Initialize the Application singleton with the provided config
@@ -1197,14 +1142,15 @@ extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
   if (app.IsReady()) {
     @autoreleasepool {
       if (auto* manager = CurrentEditorManager()) {
-        for (const auto& queued_path : g_pending_open_files) {
-          manager->QueueDeferredAction([queued_path]() {
-            if (auto* em = CurrentEditorManager()) {
-              (void)em->OpenRomOrProject(queued_path);
+        [delegate startOpening:[manager](const std::string& path) {
+          manager->QueueDeferredAction([manager, path]() {
+            const auto status = manager->OpenRomOrProject(path);
+            if (!status.ok()) {
+              manager->toast_manager()->Show(std::string(status.message()),
+                                            yaze::editor::ToastType::kError);
             }
           });
-        }
-        g_pending_open_files.clear();
+        }];
         if (auto* ui = manager->ui_coordinator()) {
           ui->SetMainWorkspaceActions(
               []() { return MainWindowOnActiveSpace() != nil; },
