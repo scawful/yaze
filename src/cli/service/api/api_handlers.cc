@@ -132,7 +132,7 @@ void HandleHealth(const httplib::Request& req, httplib::Response& res,
 }
 
 std::string DefaultRemoteApiTokenPath() {
-  return (util::PlatformPaths::GetHomeDirectory() / ".yaze" /
+  return (::yaze::util::PlatformPaths::GetHomeDirectory() / ".yaze" /
           "remote-api.token")
       .string();
 }
@@ -1240,9 +1240,9 @@ void HandleAnnotationDelete(const httplib::Request& req, httplib::Response& res,
 
 namespace {
 
-bool OpenCanvasAnnotationStore(const std::string& project_path,
-                               core::CanvasAnnotationStore* store,
-                               httplib::Response& res) {
+bool OpenCanvasAnnotationStore(
+    const std::string& project_path,
+    std::optional<core::CanvasAnnotationStore>* store, httplib::Response& res) {
   const auto root = ResolveBundleRootFromProjectPath(project_path);
   if (root.empty()) {
     res.status = 503;
@@ -1250,8 +1250,8 @@ bool OpenCanvasAnnotationStore(const std::string& project_path,
                     "application/json");
     return false;
   }
-  store->SetPath(root / core::kCanvasAnnotationFileName);
-  auto status = store->Load();
+  store->emplace(root / core::kCanvasAnnotationFileName);
+  auto status = (*store)->Load();
   if (!status.ok()) {
     res.status = 500;
     res.set_content(json({{"error", std::string(status.message())}}).dump(),
@@ -1401,7 +1401,7 @@ void HandleCanvasAnnotationList(const httplib::Request& req,
                                 const std::string& project_path) {
   ApplyCorsHeaders(res);
 
-  core::CanvasAnnotationStore store;
+  std::optional<core::CanvasAnnotationStore> store;
   if (!OpenCanvasAnnotationStore(project_path, &store, res))
     return;
 
@@ -1443,9 +1443,9 @@ void HandleCanvasAnnotationList(const httplib::Request& req,
   }
 
   core::CanvasAnnotationDocument filtered;
-  filtered.extra = store.document().extra;
-  filtered.imported_legacy_ids = store.document().imported_legacy_ids;
-  for (const auto& ann : store.document().annotations) {
+  filtered.extra = store->document().extra;
+  filtered.imported_legacy_ids = store->document().imported_legacy_ids;
+  for (const auto& ann : store->document().annotations) {
     if (target_filter && ann.target != *target_filter)
       continue;
     if (status_filter && ann.status != *status_filter)
@@ -1474,7 +1474,7 @@ void HandleCanvasAnnotationCreate(const httplib::Request& req,
     return;
   }
 
-  core::CanvasAnnotationStore store;
+  std::optional<core::CanvasAnnotationStore> store;
   if (!OpenCanvasAnnotationStore(project_path, &store, res))
     return;
 
@@ -1500,13 +1500,13 @@ void HandleCanvasAnnotationCreate(const httplib::Request& req,
     annotation.rom_sha1 = default_rom_sha1;
   }
 
-  auto id_or = store.Add(std::move(annotation));
+  auto id_or = store->Add(std::move(annotation));
   if (!id_or.ok()) {
     RespondStatusError(res, id_or.status());
     return;
   }
 
-  const auto* created = store.Find(*id_or);
+  const auto* created = store->Find(*id_or);
   if (!created) {
     res.status = 500;
     res.set_content(json({{"error", "Created annotation missing"}}).dump(),
@@ -1539,11 +1539,11 @@ void HandleCanvasAnnotationUpdate(const httplib::Request& req,
     return;
   }
 
-  core::CanvasAnnotationStore store;
+  std::optional<core::CanvasAnnotationStore> store;
   if (!OpenCanvasAnnotationStore(project_path, &store, res))
     return;
 
-  const auto* existing = store.Find(annotation_id);
+  const auto* existing = store->Find(annotation_id);
   if (!existing) {
     res.status = 404;
     res.set_content(
@@ -1560,12 +1560,12 @@ void HandleCanvasAnnotationUpdate(const httplib::Request& req,
     return;
   }
 
-  if (auto st = store.Update(updated); !st.ok()) {
+  if (auto st = store->Update(updated); !st.ok()) {
     RespondStatusError(res, st);
     return;
   }
 
-  const auto* saved = store.Find(annotation_id);
+  const auto* saved = store->Find(annotation_id);
   res.status = 200;
   res.set_content(core::CanvasAnnotationToJson(saved ? *saved : updated).dump(),
                   "application/json");
@@ -1584,11 +1584,11 @@ void HandleCanvasAnnotationDelete(const httplib::Request& req,
   }
   const std::string annotation_id = req.matches[1].str();
 
-  core::CanvasAnnotationStore store;
+  std::optional<core::CanvasAnnotationStore> store;
   if (!OpenCanvasAnnotationStore(project_path, &store, res))
     return;
 
-  if (auto st = store.Remove(annotation_id); !st.ok()) {
+  if (auto st = store->Remove(annotation_id); !st.ok()) {
     RespondStatusError(res, st);
     return;
   }
@@ -1684,18 +1684,18 @@ void HandleCanvasAnnotationReply(const httplib::Request& req,
   CopyExtraAnnotationKeys(
       body, {"author", "created_at", "text", "link", "status"}, &reply.extra);
 
-  core::CanvasAnnotationStore store;
+  std::optional<core::CanvasAnnotationStore> store;
   if (!OpenCanvasAnnotationStore(project_path, &store, res))
     return;
 
-  auto reply_status = store.Reply(annotation_id, std::move(reply), next_status,
-                                  core::AnnotationActor::kEditorUser);
+  auto reply_status = store->Reply(annotation_id, std::move(reply), next_status,
+                                   core::AnnotationActor::kEditorUser);
   if (!reply_status.ok()) {
     RespondStatusError(res, reply_status);
     return;
   }
 
-  const auto* updated = store.Find(annotation_id);
+  const auto* updated = store->Find(annotation_id);
   if (!updated) {
     res.status = 404;
     res.set_content(json({{"error", "Annotation not found"}}).dump(),
@@ -2186,7 +2186,7 @@ void HandleProposalDetail(const httplib::Request& req, httplib::Response& res,
     if (auto raw = ReadBoundedFile(previews[i].image, kProposalImageLimit);
         raw && core::ComputeSourceArtifactSha256(*raw) == previews[i].sha256) {
       std::vector<uint8_t> bytes(raw->begin(), raw->end());
-      if (!util::ReadPngHeaderSize(bytes, width, height)) {
+      if (!::yaze::util::ReadPngHeaderSize(bytes, width, height)) {
         width = 0;
         height = 0;
       }

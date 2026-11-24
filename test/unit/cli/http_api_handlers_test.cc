@@ -609,7 +609,7 @@ TEST(HttpApiHandlersTest, ProposalsCrudPreviewsAndFeedbackLedgerRoundTrip) {
 
   // Attach a valid 4x4 PNG preview to the overworld proposal revision.
   std::vector<uint8_t> rgba(4 * 4 * 4, 0x88);
-  auto png_or = util::EncodeRgbaPng(4, 4, rgba);
+  auto png_or = ::yaze::util::EncodeRgbaPng(4, 4, rgba);
   ASSERT_TRUE(png_or.ok());
   std::string png_str(png_or->begin(), png_or->end());
   const std::string png_sha = core::ComputeSourceArtifactSha256(png_str);

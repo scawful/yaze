@@ -49,7 +49,7 @@ HttpServer::RomInfo HttpServer::ReadRomInfoSafe() const {
     if (rom_source_) {
       if (const Rom* rom = rom_source_(); rom && rom->is_loaded()) {
         info.title = rom->title();
-        info.sha1 = util::ComputeSha1Hex(rom->data(), rom->size());
+        info.sha1 = ::yaze::util::ComputeSha1Hex(rom->data(), rom->size());
       }
     }
   };
