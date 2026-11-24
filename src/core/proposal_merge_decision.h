@@ -11,6 +11,12 @@
 
 namespace yaze::core {
 struct ProposalQueueEntry;
+enum class ProposalQueueState;
+
+// The reviewed state is granted only to the revision the editor actually opened.
+absl::StatusOr<ProposalQueueEntry> SetProposalQueueStateForRevision(
+    const std::filesystem::path& dir, const ProposalQueueEntry& expected,
+    ProposalQueueState next);
 
 struct ProposalMergeDecision {
   bool approved;

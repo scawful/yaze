@@ -258,6 +258,9 @@ TEST_F(ProposalQueueTest,
   ASSERT_TRUE(reoffer.ok());
   EXPECT_EQ(reoffer->revision_sha256, review->revision_sha256);
   EXPECT_EQ(reoffer->revision, 3);
+  EXPECT_TRUE(absl::IsAborted(SetProposalQueueStateForRevision(
+                                  dir, *offered, ProposalQueueState::kInReview)
+                                  .status()));
   EXPECT_EQ(
       FindProposalMergeDecision(*LoadProposalMergeDecisions(dir), *reoffer),
       nullptr);

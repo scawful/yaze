@@ -49,7 +49,8 @@ struct PrivateRomDiffView {
   size_t session_id = 0;
   std::string project_file, rom_file, title, status, exported;
   std::string exported_sha256;
-  bool play_exported = false;
+  enum class Playtest { kNone, kPrivate, kMerged };
+  Playtest pending_playtest = Playtest::kNone;
   bool focus = true;
   std::vector<uint8_t> selected;
   size_t selected_count = 0;
@@ -282,10 +283,15 @@ void EditorManager::DrawPrivateRomDiffForReview() {
       ImGui::SameLine();
       ImGui::Text("%zu selected", view->selected_count);
     }
-    const auto play = [&]() -> absl::Status {
+    using Playtest = PrivateRomDiffView::Playtest;
+    const auto play = [&](Playtest target) -> absl::Status {
+      if (emulator_.is_audio_focus_mode()) {
+        return absl::FailedPreconditionError(
+            "Stop the music preview before starting a playtest.");
+      }
       Rom copy;
       const auto* bytes = &view->diff.candidate;
-      if (view->play_exported) {
+      if (target == Playtest::kMerged) {
         RETURN_IF_ERROR(rom_file_manager_.LoadRom(&copy, view->exported));
         if (ComputeRomFileBytesSha256(copy) != view->exported_sha256) {
           return absl::FailedPreconditionError(
@@ -299,40 +305,53 @@ void EditorManager::DrawPrivateRomDiffForReview() {
         ui_coordinator_->SetEmulatorVisible(true);
       return absl::OkStatus();
     };
-    const bool private_play = ImGui::Button("Playtest private ROM");
-    bool merged_play = false;
+    auto start = Playtest::kNone;
+    if (ImGui::Button("Playtest private ROM"))
+      start = Playtest::kPrivate;
     if (!view->exported.empty()) {
       ImGui::SameLine();
-      merged_play = ImGui::Button("Playtest merged copy");
+      if (ImGui::Button("Playtest merged copy"))
+        start = Playtest::kMerged;
     }
-    bool start_playtest = private_play || merged_play;
-    if (start_playtest) {
-      view->play_exported = merged_play;
-      if (emulator_.IsEmulatorReady()) {
-        ImGui::OpenPopup("Replace current playtest?");
-        start_playtest = false;
-      }
+    if (start != Playtest::kNone && emulator_.IsEmulatorReady()) {
+      view->pending_playtest = start;
+      start = Playtest::kNone;
+      ImGui::OpenPopup("Replace current playtest?");
     }
     if (ImGui::BeginPopupModal("Replace current playtest?", nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize)) {
-      ImGui::TextUnformatted(
-          "Restart the Yaze emulator with the selected ROM?");
-      if (ImGui::Button("Restart playtest")) {
-        start_playtest = true;
+      if (view->pending_playtest == Playtest::kNone) {
+        // A different proposal opened while this confirmation was pending.
         ImGui::CloseCurrentPopup();
+      } else {
+        ImGui::TextWrapped(
+            "Restart the Yaze emulator with %s?",
+            view->pending_playtest == Playtest::kPrivate
+                ? view->diff.candidate_path.filename().string().c_str()
+                : std::filesystem::path(view->exported)
+                      .filename()
+                      .string()
+                      .c_str());
+        if (ImGui::Button("Restart playtest")) {
+          start = view->pending_playtest;
+          view->pending_playtest = Playtest::kNone;
+          ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+          view->pending_playtest = Playtest::kNone;
+          ImGui::CloseCurrentPopup();
+        }
       }
-      ImGui::SameLine();
-      if (ImGui::Button("Cancel"))
-        ImGui::CloseCurrentPopup();
       ImGui::EndPopup();
     }
-    if (start_playtest) {
-      const auto status = play();
+    if (start != Playtest::kNone) {
+      const auto status = play(start);
+      const auto& path = start == Playtest::kMerged
+                             ? view->exported
+                             : view->diff.candidate_path.string();
       view->status =
-          status.ok() ? "Playing " + (view->play_exported
-                                          ? view->exported
-                                          : view->diff.candidate_path.string())
-                      : std::string(status.message());
+          status.ok() ? "Playing " + path : std::string(status.message());
     }
     if (!view->status.empty())
       ImGui::TextWrapped("%s", view->status.c_str());

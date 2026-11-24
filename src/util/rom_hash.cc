@@ -101,10 +101,17 @@ ScopedProjectOpenRomIdentity::~ScopedProjectOpenRomIdentity() {
   project_open_identity = previous_;
 }
 
-RomIdentityHashes ScopedProjectOpenRomIdentity::CaptureSessionBytes(
+RomIdentityHashes ScopedProjectOpenRomIdentity::ForOpenBytes(
     const uint8_t* data, size_t size) {
-  auto hashes = ComputeRomIdentityHashes(data, size);
   auto* scope = project_open_identity;
+  // Opening a project copies the admitted cartridge into its new session.
+  // Only the byte comparison authorizes reuse across that ownership transfer.
+  if (scope && scope->storage_ && data && scope->bytes_.size() == size &&
+      std::memcmp(scope->bytes_.data(), data, size) == 0) {
+    scope->storage_ = data;
+    return scope->hashes_;
+  }
+  auto hashes = ComputeRomIdentityHashes(data, size);
   // Match the file loader's ceiling; oversized in-memory images still hash normally.
   constexpr size_t kMaxSnapshotSize = 16 * 1024 * 1024;
   if (scope && !scope->storage_ && data && size > 0 &&

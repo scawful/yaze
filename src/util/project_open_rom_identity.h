@@ -7,8 +7,8 @@
 
 namespace yaze::util {
 
-// Shares a session's initial identity with synchronous graphics validation.
-// Only that exact storage and byte content qualify. Each nested project open
+// Shares one cartridge identity through project admission, the session copy
+// and synchronous graphics validation. Each nested project open
 // gets its own scope and the snapshot is freed when the open returns.
 class ScopedProjectOpenRomIdentity {
  public:
@@ -18,8 +18,7 @@ class ScopedProjectOpenRomIdentity {
   ScopedProjectOpenRomIdentity& operator=(const ScopedProjectOpenRomIdentity&) =
       delete;
 
-  static RomIdentityHashes CaptureSessionBytes(const uint8_t* data,
-                                               size_t size);
+  static RomIdentityHashes ForOpenBytes(const uint8_t* data, size_t size);
   static const RomIdentityHashes* FindExactBytes(const uint8_t* data,
                                                  size_t size);
 

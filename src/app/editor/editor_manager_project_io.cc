@@ -2011,6 +2011,9 @@ absl::Status EditorManager::LoadProjectWithRom(bool allow_dialogs) {
 #endif
   }
 
+  // Admission, session creation and graphics policy all validate this cartridge.
+  util::ScopedProjectOpenRomIdentity open_identity(
+      !current_project_.rom_metadata.expected_hash.empty());
   RomLifecycleManager::AdmitProjectPageTile16(current_project_, &temp_rom);
   auto policy_status = rom_lifecycle_.CheckRomOpenPolicy(&temp_rom);
   if (!policy_status.ok()) {
@@ -2022,9 +2025,6 @@ absl::Status EditorManager::LoadProjectWithRom(bool allow_dialogs) {
     current_project_.rom_filename = project_rom_path;
   }
 
-  // The session and graphics policy validate the same bytes during this open.
-  util::ScopedProjectOpenRomIdentity open_identity(
-      !current_project_.rom_metadata.expected_hash.empty());
   const size_t previous_session_count =
       session_coordinator_->GetTotalSessionCount();
   auto session_or = session_coordinator_->CreateSessionFromRom(

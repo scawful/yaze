@@ -604,9 +604,11 @@ absl::Status VerifyProposalQueueEntry(const ProposalQueueEntry& entry) {
   return absl::OkStatus();
 }
 
-absl::StatusOr<ProposalQueueEntry> SetProposalQueueState(
+namespace {
+absl::StatusOr<ProposalQueueEntry> UpdateQueueState(
     const fs::path& dir, std::string_view kind, std::string_view id,
-    ProposalQueueState state, std::string_view expected_revision_sha256) {
+    ProposalQueueState state, std::string_view expected_revision_sha256,
+    const ProposalQueueEntry* expected) {
   if (!*ProposalQueueStateName(state))
     return absl::InvalidArgumentError("Invalid proposal queue state");
   const auto file = ProposalQueueFile(dir);
@@ -615,8 +617,10 @@ absl::StatusOr<ProposalQueueEntry> SetProposalQueueState(
   auto it = Find(rows, kind, id);
   if (it == rows.end())
     return absl::NotFoundError("Proposal not present in this queue");
-  if (!expected_revision_sha256.empty() &&
-      expected_revision_sha256 != it->revision_sha256)
+  if ((expected &&
+       (it->revision != expected->revision || it->state != expected->state)) ||
+      (!expected_revision_sha256.empty() &&
+       expected_revision_sha256 != it->revision_sha256))
     return absl::AbortedError(
         "The queued proposal changed. Refresh before updating its state.");
   if (it->state != state) {
@@ -625,6 +629,22 @@ absl::StatusOr<ProposalQueueEntry> SetProposalQueueState(
     RETURN_IF_ERROR(Write(file, rows));
   }
   return *it;
+}
+
+}  // namespace
+
+absl::StatusOr<ProposalQueueEntry> SetProposalQueueState(
+    const fs::path& dir, std::string_view kind, std::string_view id,
+    ProposalQueueState state, std::string_view expected_revision_sha256) {
+  return UpdateQueueState(dir, kind, id, state, expected_revision_sha256,
+                          nullptr);
+}
+
+absl::StatusOr<ProposalQueueEntry> SetProposalQueueStateForRevision(
+    const fs::path& dir, const ProposalQueueEntry& expected,
+    ProposalQueueState next) {
+  return UpdateQueueState(dir, expected.kind, expected.id, next,
+                          expected.revision_sha256, &expected);
 }
 
 fs::path ProposalMergeDecisionFile(const fs::path& dir) {

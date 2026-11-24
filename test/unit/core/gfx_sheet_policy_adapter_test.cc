@@ -167,7 +167,7 @@ TEST(GfxSheetPolicyAdapterTest, ReusesOnlyExactBytesDuringThisProjectOpen) {
   {
     OpenIdentity outer(true);
     project.rom_metadata.expected_hash =
-        OpenIdentity::CaptureSessionBytes(rom.data(), rom.size()).sha1;
+        OpenIdentity::ForOpenBytes(rom.data(), rom.size()).sha1;
     ASSERT_NE(find(), nullptr);
     EXPECT_EQ(OpenIdentity::FindExactBytes(rom.data(), rom.size() - 1),
               nullptr);
@@ -178,11 +178,20 @@ TEST(GfxSheetPolicyAdapterTest, ReusesOnlyExactBytesDuringThisProjectOpen) {
     {
       OpenIdentity nested(true);
       EXPECT_EQ(find(), nullptr);
-      OpenIdentity::CaptureSessionBytes(other.data(), other.size());
+      OpenIdentity::ForOpenBytes(other.data(), other.size());
       EXPECT_NE(OpenIdentity::FindExactBytes(other.data(), other.size()),
                 nullptr);
       EXPECT_EQ(find(), nullptr);
     }
+    ASSERT_NE(find(), nullptr);
+    // The admitted image is copied into the session. The valid identity moves
+    // to the new storage only after comparing all of its bytes.
+    EXPECT_EQ(OpenIdentity::ForOpenBytes(other.data(), other.size()).sha1,
+              project.rom_metadata.expected_hash);
+    EXPECT_EQ(find(), nullptr);
+    EXPECT_NE(OpenIdentity::FindExactBytes(other.data(), other.size()),
+              nullptr);
+    OpenIdentity::ForOpenBytes(rom.data(), rom.size());
     ASSERT_NE(find(), nullptr);
     // Raw editing bypasses the dirty flag and keeps the buffer address.
     rom.mutable_data()[0x40] ^= 1;

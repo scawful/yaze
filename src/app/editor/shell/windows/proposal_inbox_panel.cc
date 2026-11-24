@@ -167,8 +167,8 @@ absl::Status ProposalInboxPanel::SelectRevision(const Entry& entry) {
 }
 
 void ProposalInboxPanel::ChangeState(const Entry& row, State state) {
-  const auto updated = core::SetProposalQueueState(directory_, row.kind, row.id,
-                                                   state, row.revision_sha256);
+  const auto updated =
+      core::SetProposalQueueStateForRevision(directory_, row, state);
   action_error_ = std::string(updated.status().message());
   refresh_requested_ = true;
 }
@@ -259,10 +259,9 @@ void ProposalInboxPanel::RunAction(const Entry& entry, Action action,
                                         : actions_.open(entry);
   }
   if (status.ok() && !InHistory(entry.state)) {
-    status = core::SetProposalQueueState(
-                 owner, entry.kind, entry.id,
-                 action == Action::kApply ? State::kApplied : State::kInReview,
-                 entry.revision_sha256)
+    status = core::SetProposalQueueStateForRevision(
+                 owner, entry,
+                 action == Action::kApply ? State::kApplied : State::kInReview)
                  .status();
   }
   action_error_ = std::string(status.message());

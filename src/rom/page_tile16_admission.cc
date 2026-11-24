@@ -7,7 +7,7 @@
 
 #include "absl/strings/strip.h"
 #include "rom/lyra_layout_descriptor.h"
-#include "util/rom_hash.h"
+#include "util/project_open_rom_identity.h"
 
 namespace yaze {
 namespace rom {
@@ -52,7 +52,7 @@ bool AdmitProjectExperimentalPageTile16(const project::YazeProject& project,
   const std::string expected(
       absl::StripAsciiWhitespace(project.rom_metadata.expected_hash));
   if (expected.empty() ||
-      util::ComputeRomIdentityHashes(rom->data(), rom->size())
+      util::ScopedProjectOpenRomIdentity::ForOpenBytes(rom->data(), rom->size())
               .Match(expected) == util::RomHashMatch::kMismatch) {
     return false;
   }

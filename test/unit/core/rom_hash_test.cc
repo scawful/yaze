@@ -74,6 +74,7 @@ TEST(RomHashTest, DisposableRealFixtureMatchesIndependentBpsCrc) {
   ASSERT_TRUE(fs::copy_file(fixture, copy));
   std::ifstream file(copy, std::ios::binary);
   const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), {});
+  file.close();
   fs::remove(copy);
   ASSERT_FALSE(bytes.empty());
   const auto identity =

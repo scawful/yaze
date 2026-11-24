@@ -592,8 +592,7 @@ void RomSession::CaptureRomIdentity(bool preserve_editing_source) {
                                          ? rom_baseline->editing_source_path
                                          : path.string();
   rom_baseline = RomBaselineIdentity{
-      util::ScopedProjectOpenRomIdentity::CaptureSessionBytes(rom.data(),
-                                                              rom.size()),
+      util::ScopedProjectOpenRomIdentity::ForOpenBytes(rom.data(), rom.size()),
       path.string(), editing_source,
       rom.dirty() ? "" : ComputeRomFileBytesSha256(rom)};
 }
