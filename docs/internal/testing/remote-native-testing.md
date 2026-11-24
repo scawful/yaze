@@ -16,54 +16,50 @@ owned test applications when finished. Leaving a test app open is not a handoff.
   the user's running Yaze instance or shared project settings for automation.
 - Prefer existing headless/focused tests when they answer the question. Native
   acceptance still requires the actual interaction and renderer being claimed.
-- Inventory windows and Spaces with `yabai -m query --windows` and
-  `yabai -m query --spaces`. Record the user's current Space UUID and focused
-  window before moving or focusing anything.
-- Reuse only a dedicated test Space whose ownership is known and whose windows
-  belong to the same test owner. Otherwise choose an empty, non-visible,
-  non-fullscreen Space, or create a new empty Space. Never commandeer an
-  occupied user Space. Do not run parallel GUI input workers in the same Space.
+- Obtain the UUID of a display dedicated to this test. Record its physical display
+  ID, the focused display UUID, the user's focused Space UUID and window ID.
+  Inventory displays, Spaces and windows with read-only `yabai -m query` before
+  choosing a Space. The test display must be connected, secondary, unmirrored
+  and different from the focused display. An unused Space on a monitoring
+  display does not provide isolation. If the display is unavailable or its
+  identity is ambiguous, continue with headless tests.
+- Use an empty, hidden, non-fullscreen Space on that exact display. A visible
+  Space may be showing monitoring tools even when another display has keyboard
+  focus. Leave every display's visible Space and the user's focused window in
+  place throughout the test.
 
-## 2. Prepare the Space before opening Yaze
+## 2. Route the test in the background
 
-Use a unique label such as `yaze-test-<task-id>`. Space indices can change;
-retain the UUID/ID and label, and resolve the live index before each operation.
+Pass `--display-uuid` to the fixture runner. It resolves the display's current
+arrangement index, reuses an unlabeled Space or creates one explicitly on that
+display, and registers an exact-app rule before launching the fixture. A custom
+runner must provide the same checks. Unqualified Space creation follows focus.
 
 ```sh
-yabai -m space --create
-# Re-query Spaces and identify the single new UUID/ID; do not assume 'last'.
-yabai -m space <verified-new-index> --label <unique-test-space-label>
+yabai -m space --create <verified-secondary-display-index>
+# Re-query, match the display UUID, and identify the new hidden Space UUID.
+yabai -m space <verified-new-space-index> --label <unique-test-space-label>
 yabai -m rule --add label=<unique-rule-label> \
-  app='^Exact Verification App Name$' manage=off space=<unique-test-space-label>
+  app='^Exact Verification App Name$' manage=off sticky=off space=<unique-test-space-label>
 ```
 
-Escape regular-expression characters in the exact app name. Rules must match
-all windows of that verification app, including detached ImGui viewports and
-transient windows. Do not limit the rule to the main window title.
-The ordinary `app=^Yaze$` rule does **not** match renamed verification bundles.
-Register the rule before launch so the app does not briefly tile on the user's
-Space. When recovering an already running owned app, apply only its rule:
-
-```sh
-yabai -m rule --apply <unique-rule-label>
-```
-
-Query the launched PID's windows and verify both the Space and `is-floating`.
-Focus the test Space only when interactive inspection requires it. Establish a
-repeatable window size and wait for the canvas viewport to settle before input
-or screenshots. Record the actual window/viewport size and UI scale.
-
-If Space creation/routing is unavailable, use Mission Control through the
-supported computer-use tool or an existing dedicated empty Space. Do not disable
-SIP, change accessibility permissions, or fall back to the user's occupied Space.
-Report the environment blocker if no isolated session can be established.
+Use a unique app identity and escape its name in the rule. Check every window
+owned by the test PID, including tooltips, status windows, sheets and detached
+panels. Before input and after every UI transition, verify their physical
+display and Space, floating status and unchanged user focus. Use background
+input only. On an accessibility or input timeout, a window on another display
+or Space, focus drift, display disconnection, or a newly visible test Space,
+stop input and run teardown immediately. Switching focus, reapplying the rule
+to recover a running test, and retrying on another display can disrupt a
+monitoring session. Record the exact unfinished interaction and use the existing
+headless controls for the remaining checks.
 
 ## 3. Operate and collect evidence
 
 - Use the supported computer-use tool for native UI actions, or the existing
   application/test API for supported operations. Use yabai for Space/window
   management. Do not fabricate mouse events with unrelated automation APIs.
-- Re-query UI state after window movement, resize, docking, Space changes,
+- Re-query UI state after verified in-Space window movement, resize, docking,
   reopen, or a stale-window error. Never replay old screenshot coordinates.
 - Check yabai state before diagnosing a suddenly resized, clipped, or misplaced
   viewport as an editor defect. Stop input if focus goes to another app.
@@ -90,11 +86,10 @@ response, a normal task handoff, or changing to a different workstream.
    its executable/PID and task ownership; attempt targeted graceful shutdown.
    Forced termination is a cleanup failure to record, not a successful quit test.
    Do not terminate user-owned or other-agent processes.
-3. Remove only this session's temporary yabai rules. Restore the original Space
-   and focused window if they still exist and the user has not moved elsewhere
-   since the session began. Do not force focus back over intervening user work.
+3. Remove only this session's temporary yabai rules. Leave display, Space and
+   window focus alone. Record any focus drift alongside the preflight state.
 4. Destroy a Space only if this session created it, its UUID/ID still matches,
-   and a fresh query confirms it contains no windows. Preserve reused Spaces and
+   and a fresh query confirms it is empty, hidden and unfocused. Preserve reused Spaces and
    restore their original label if temporarily changed. If the user or another
    agent placed a window there, leave it and report why cleanup was deferred.
 5. Re-query processes, windows, rules and Spaces. Report cleanup status and any
@@ -114,7 +109,7 @@ app open overrides this default; record that exception in the handoff.
 ## 5. Evidence record
 
 Record the task owner, commit and executable hash, app/bundle identity, launch
-PID, original Space UUID, test Space UUID/label and whether created or reused,
+PID, dedicated display UUID, original display/Space/window identity, test Space UUID/label and whether created or reused,
 exact temporary rule labels, fixture hashes, test actions/results, and teardown
 results. The minimum final cleanup statement is: owned apps closed; temporary
 rules removed; created empty Space removed (or the exact remaining blocker).
@@ -181,5 +176,5 @@ run directory and the full Git commit IDs. Python 3.12 or later is supported.
    ```sh
    python3 -B scripts/agents/run_authoring_save_receipt.py \
      --receipt "$RUN_DIR/fixture.json" --receipt-sha256 "$FIXTURE_SHA256" \
-     --owner "$OWNER"
+     --owner "$OWNER" --display-uuid "$DEDICATED_DISPLAY_UUID"
    ```

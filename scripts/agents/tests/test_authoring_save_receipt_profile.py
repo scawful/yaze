@@ -204,6 +204,120 @@ class PortableBuildScriptTest(unittest.TestCase):
                     fixture.portable_build_script(BUILD_SCRIPT + suffix)
 
 
+class DisplayIsolationTest(unittest.TestCase):
+    def setUp(self):
+        self.displays = [
+            {"id": 51, "uuid": "monitor", "index": 2, "has-focus": True},
+            {"id": 79, "uuid": "test", "index": 1, "has-focus": False},
+        ]
+        self.desktop = {"display_uuid": "test", "display_id": 79, "focused_display_uuid": "monitor",
+                        "uuid": "target", "focus": ["active"], "focused_windows": [810]}
+        self.active = self.space("active", 2, 6, **{"is-visible": True, "has-focus": True})
+        self.other = self.space("monitor-idle", 2, 8)
+        self.target = self.space("target", 1, 4)
+        self.initial = [self.active, self.other, self.target]
+        self.windows = [
+            {"id": 810, "pid": 12, "display": 2, "space": 6, "has-focus": True,
+             "is-floating": False},
+            {"id": 811, "pid": 14, "display": 1, "space": 4, "has-focus": False,
+             "is-floating": True},
+        ]
+        self.enterContext(mock.patch.object(runner, "query", return_value=self.displays))
+        self.enterContext(mock.patch.object(runner, "display_is_dedicated",
+                                            side_effect=lambda display_id: display_id == 79))
+        self.command = self.enterContext(mock.patch.object(runner, "command",
+                                         side_effect=AssertionError("Unexpected yabai mutation")))
+
+    @staticmethod
+    def space(name, display, index, **fields):
+        return {"uuid": name, "display": display, "index": index, "label": "",
+                "windows": [], "is-visible": False, "has-focus": False,
+                "is-native-fullscreen": False, **fields}
+
+    def test_reuses_only_unfocused_display_named_by_uuid(self):
+        self.assertEqual(runner.select_space(self.initial, self.desktop), (self.target, False))
+
+    def test_rejects_primary_focused_absent_or_ambiguous_target(self):
+        for invalid_uuid in ("monitor", "missing", "1"):
+            with self.subTest(invalid_uuid=invalid_uuid), self.assertRaises(ValueError):
+                runner.select_space(self.initial, dict(self.desktop, display_uuid=invalid_uuid))
+        self.displays.append(dict(self.displays[1]))
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            runner.select_space(self.initial, self.desktop)
+
+    def test_refuses_focused_secondary_and_mirrored_destination(self):
+        self.displays[0]["has-focus"] = False
+        self.displays[1]["has-focus"] = True
+        with self.assertRaisesRegex(ValueError, "unfocused display"):
+            runner.select_space(self.initial, self.desktop)
+        self.displays.reverse()
+        self.displays[0]["has-focus"] = False
+        self.displays[1]["has-focus"] = True
+        with mock.patch.object(runner, "display_is_dedicated", return_value=False):
+            with self.assertRaisesRegex(ValueError, "mirrored"):
+                runner.select_space(self.initial, self.desktop)
+
+    def test_background_observation_timeout_aborts_without_focusing_or_retrying(self):
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = mock.Mock(bundle=Path(temp), logs=Path(temp))
+            process = mock.Mock(pid=14)
+            process.lease.slot_paths.return_value = ["owned"]
+            process.lease.read_owner.return_value = {"token": "ours"}
+            with mock.patch.object(runner, "spaces", return_value=self.initial), \
+                 mock.patch.object(runner, "windows", side_effect=TimeoutError("AX timeout")) as state:
+                with self.assertRaisesRegex(TimeoutError, "AX timeout"):
+                    runner.observe_phase(fixture, "edit", self.desktop, process, "ours",
+                                         1, {}, Path(temp) / "phase.json", None)
+            state.assert_called_once()
+            self.command.assert_not_called()
+
+    def test_creates_on_explicit_other_display_only(self):
+        self.command.side_effect = None
+        with mock.patch.object(runner, "spaces", return_value=self.initial):
+            self.assertEqual(runner.select_space([self.active, self.other], self.desktop),
+                             (self.target, True))
+        self.command.assert_called_once_with("yabai", "-m", "space", "--create", "1")
+
+    def test_create_failure_aborts_with_no_fallback_on_monitor(self):
+        self.command.side_effect = TimeoutError("background operation timed out")
+        with self.assertRaises(TimeoutError):
+            runner.select_space([self.active, self.other], self.desktop)
+        self.command.assert_called_once_with("yabai", "-m", "space", "--create", "1")
+
+    def test_display_disconnect_or_rebind_aborts(self):
+        self.displays[1]["id"] = 80
+        with self.assertRaisesRegex(ValueError, "Physical display"):
+            runner.checked_route(self.desktop, self.initial, self.windows, pid=14)
+        self.displays.pop()
+        with self.assertRaisesRegex(ValueError, "absent"):
+            runner.checked_route(self.desktop, self.initial, self.windows, pid=14)
+
+    def test_focus_change_after_creation_records_owned_space_for_cleanup(self):
+        self.command.side_effect = None
+        drift = [{**self.active, "has-focus": False}, self.other, self.target]
+        with mock.patch.object(runner, "spaces", return_value=drift):
+            with self.assertRaisesRegex(ValueError, "User focus"):
+                runner.select_space([self.active, self.other], self.desktop)
+        self.assertEqual((self.desktop["uuid"], self.desktop["created"]), ("target", True))
+        self.command.assert_called_once_with("yabai", "-m", "space", "--create", "1")
+
+    def test_rejects_transient_window_on_another_display_or_space(self):
+        self.assertEqual(runner.checked_route(self.desktop, self.initial, self.windows, pid=14),
+                         (self.target, [self.windows[1]]))
+        for drift in ({"display": 2}, {"space": 6}, {"is-floating": False}):
+            with self.subTest(drift=drift), self.assertRaisesRegex(ValueError, "escaped"):
+                child = {**self.windows[1], "id": 812, **drift}
+                runner.checked_route(self.desktop, self.initial, [*self.windows, child], pid=14)
+
+    def test_aborts_on_focus_change_visible_or_migrated_space(self):
+        with self.assertRaisesRegex(ValueError, "window focus"):
+            runner.checked_route(self.desktop, self.initial, self.windows[1:], pid=14)
+        for drift in ({"display": 2}, {"is-visible": True}):
+            changed = [self.active, self.other, {**self.target, **drift}]
+            with self.subTest(drift=drift), self.assertRaisesRegex(ValueError, "dedicated display"):
+                runner.checked_route(self.desktop, changed, self.windows, pid=14)
+
+
 class SpaceCleanupTest(unittest.TestCase):
     SPACE_UUID = "fixture-space"
     SPACE_INDEX = 5
