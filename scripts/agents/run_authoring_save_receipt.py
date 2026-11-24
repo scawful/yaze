@@ -3,6 +3,8 @@
 
 import argparse
 import configparser
+import ctypes
+from functools import cache
 import hashlib
 import importlib.util
 import json
@@ -242,29 +244,87 @@ def idle_space(space):
                 or space["is-native-fullscreen"])
 
 
-def select_space(initial):
-    focused_displays = {space["display"] for space in initial if space["has-focus"]}
+@cache
+def core_graphics():
+    graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    graphics.CGMainDisplayID.restype = ctypes.c_uint32
+    graphics.CGDisplayIsInMirrorSet.argtypes = [ctypes.c_uint32]
+    graphics.CGDisplayIsInMirrorSet.restype = ctypes.c_bool
+    return graphics
+
+
+def display_is_dedicated(display_id):
+    graphics = core_graphics()
+    primary = graphics.CGMainDisplayID()
+    return bool(primary and display_id != primary and not graphics.CGDisplayIsInMirrorSet(display_id))
+
+
+def named_display(displays, display_uuid):
+    matched = [d for d in displays if d["uuid"] == display_uuid]
+    require(len(matched) == 1, "Dedicated display UUID is absent or ambiguous")
+    return matched[0]
+
+
+def dedicated_display(desktop, current_spaces):
+    displays = query("query", "--displays")
+    target = named_display(displays, desktop["display_uuid"])
+    require(target["id"] == desktop["display_id"], "Physical display identity changed")
+    # Arrangement indices can change when displays are rearranged or unplugged.
+    require(display_is_dedicated(target["id"]), "Refusing the main or a mirrored display")
+    focus = [d for d in displays if d["has-focus"]]
+    require(len(focus) == 1 and focus[0]["uuid"] != target["uuid"],
+            "Cannot isolate the test on a separate unfocused display")
+    require(focused_spaces(current_spaces) == desktop["focus"]
+            and all(s["display"] == focus[0]["index"]
+                    for s in current_spaces if s["has-focus"]),
+            "User focus or display arrangement changed")
+    require(focus[0]["uuid"] == desktop["focused_display_uuid"],
+            "The user's focused display changed")
+    return target
+
+
+def select_space(initial, desktop):
+    target = dedicated_display(desktop, initial)
     for space in initial:
-        if space["display"] in focused_displays and idle_space(space) and not space["label"]:
+        if space["display"] == target["index"] and idle_space(space) and not space["label"]:
             return space, False
     existing = {space["uuid"] for space in initial}
-    creation = subprocess.run(["yabai", "-m", "space", "--create"],
-                              capture_output=True, text=True, timeout=6)
-    current = spaces()
-    if creation.returncode == 0:
-        deadline = time.monotonic() + 1.5
-        while True:
-            created = [space for space in current if space["uuid"] not in existing]
-            require(len(created) <= 1, "Cannot identify the Space created by this run")
-            if created:
-                return created[0], True
-            require(time.monotonic() < deadline, "Created test Space did not appear")
-            time.sleep(0.1)
-            current = spaces()
-    empty = [space for space in current if space["uuid"] in existing
-             and idle_space(space) and not space["label"]]
-    require(empty, f"No empty offscreen test Space: {creation.stderr.strip()}")
-    return empty[0], False
+    # Passing the display is essential: an unqualified --create uses user focus.
+    command("yabai", "-m", "space", "--create", str(target["index"]))
+    deadline = time.monotonic() + 1.5
+    while True:
+        current = spaces()
+        target = named_display(query("query", "--displays"), desktop["display_uuid"])
+        created = [space for space in current if space["display"] == target["index"]
+                   and space["uuid"] not in existing]
+        require(len(created) <= 1, "Cannot identify the Space created on the dedicated display")
+        if created:
+            # Record the created Space before checking focus again so teardown can
+            # still release it if the user's focus changed during creation.
+            desktop.update(uuid=created[0]["uuid"], created=True, prior_label="")
+            dedicated_display(desktop, current)
+            require(idle_space(created[0]) and not created[0]["label"],
+                    "Created Space is visible, occupied, or already claimed")
+            return created[0], True
+        require(time.monotonic() < deadline, "Created Space did not appear on the dedicated display")
+        time.sleep(0.1)
+
+
+def checked_route(desktop, snapshot, all_windows, pid=None):
+    target = dedicated_display(desktop, snapshot)
+    slot = by_uuid(snapshot, desktop["uuid"])
+    require(slot["display"] == target["index"] and not slot["is-visible"]
+            and not slot["has-focus"] and not slot["is-native-fullscreen"],
+            "Test Space is visible or left the dedicated display")
+    focused = [w["id"] for w in all_windows if w["has-focus"]]
+    require(focused == desktop["focused_windows"], "User window focus changed")
+    owned = [w for w in all_windows if pid is not None and w["pid"] == pid]
+    require(not any(w["space"] == slot["index"] and w["pid"] != pid for w in all_windows),
+            "Another app entered the test Space")
+    require(all(w["space"] == slot["index"] and w["display"] == target["index"]
+                and w["is-floating"] and not w["has-focus"] for w in owned),
+            "Owned window escaped the dedicated display or background Space")
+    return slot, owned
 
 
 def by_uuid(snapshot, uuid_value):
@@ -486,8 +546,8 @@ def run_phase(fixture, phase, desktop, lease, token, timeout, previous=None):
     check_playtest_idle()
     require(not matching_pids(fixture.editor), "The fixture app is already running")
     initial = spaces()
-    slot = by_uuid(initial, desktop["uuid"])
-    require(idle_space(slot) and focused_spaces(initial) == desktop["focus"],
+    slot, _ = checked_route(desktop, initial, windows())
+    require(idle_space(slot) and slot["label"] == desktop["label"],
             "Cannot launch because the test Space or user focus changed")
     config = {**fixture.scenario, "phase": phase, "input_rom_sha256": fixture.data["rom_sha256"],
               "wait_for_window_observation": True}
@@ -548,20 +608,14 @@ def observe_phase(fixture, phase, desktop, process, token, timeout, evidence, ph
                     "Native lease changed while the fixture was running")
             next_lease_check = time.monotonic() + 1
         current = spaces()
-        slot = by_uuid(current, desktop["uuid"])
         all_windows = windows()
-        focus = focused_spaces(current)
-        owned = [window for window in all_windows if window["pid"] == process.pid]
-        if focus != desktop["focus"] or slot["is-visible"]:
-            evidence["focus_guard"] = {"expected_focus": desktop["focus"],
-                                       "observed_focus": focus, "test_space": slot}
-            raise ValueError("User focus changed or test Space became visible")
-        require(not any(window["space"] == slot["index"] and window["pid"] != process.pid
-                        for window in all_windows), "Another app entered the test Space")
+        try:
+            _, owned = checked_route(desktop, current, all_windows, process.pid)
+        except ValueError as error:
+            evidence["focus_guard"] = {"reason": str(error), "observed_focus": focused_spaces(current),
+                                       "owned": [w for w in all_windows if w["pid"] == process.pid]}
+            raise
         if owned:
-            require(all(window["space"] == slot["index"] and window["is-floating"]
-                        and not window["has-focus"] for window in owned),
-                    "Owned editor window is not routed to the offscreen test Space")
             if not evidence["observed_windows"]:
                 evidence["observed_windows"] = owned
                 journal(phase_log, evidence)
@@ -637,12 +691,12 @@ def clean_desktop(desktop, editor):
             "The fixture routing rule survived cleanup")
 
 
-def run_native(fixture, owner, wait, timeout):
+def run_native(fixture, owner, wait, timeout, display_uuid):
     require(platform.system() == "Darwin", "Native fixture execution requires macOS")
     lease = load_lease_helper(fixture.lease_helper)
     check_playtest_idle()
     token = None
-    desktop = {"label": f"yaze-save-receipt-{uuid.uuid4().hex[:12]}"}
+    desktop = {"label": f"yaze-save-receipt-{uuid.uuid4().hex[:12]}", "display_uuid": display_uuid}
     report_path = fixture.logs / "native-run.json"
     report = {"status": "FAIL", "owner": owner, "driver_pid": os.getpid(),
               "prepared": fixture.data, "desktop": desktop}
@@ -662,14 +716,20 @@ def run_native(fixture, owner, wait, timeout):
         require(not matching_pids(fixture.editor), "The fixture editor is already running")
         initial = spaces()
         desktop["focus"] = focused_spaces(initial)
-        require(desktop["focus"], "Cannot determine the user's focused desktop")
+        require(len(desktop["focus"]) == 1, "Cannot determine the user's focused Space")
+        displays = query("query", "--displays")
+        desktop["display_id"] = named_display(displays, display_uuid)["id"]
+        display_focus = [d["uuid"] for d in displays if d["has-focus"]]
+        require(len(display_focus) == 1, "Cannot determine the user's focused display")
+        desktop["focused_display_uuid"] = display_focus[0]
         desktop["focused_windows"] = [item["id"] for item in windows() if item["has-focus"]]
-        candidate, created = select_space(initial)
+        require(len(desktop["focused_windows"]) == 1, "Cannot determine the user's focused window")
+        candidate, created = select_space(initial, desktop)
         desktop.update(uuid=candidate["uuid"], created=created, prior_label=candidate["label"])
         journal(report_path, report)
         current = spaces()
-        slot = by_uuid(current, candidate["uuid"])
-        require(idle_space(slot) and not slot["label"] and focused_spaces(current) == desktop["focus"],
+        slot, _ = checked_route(desktop, current, windows())
+        require(idle_space(slot) and not slot["label"],
                 "The selected Space is occupied, visible, labeled, or changed focus")
         command("yabai", "-m", "space", str(slot["index"]), "--label", desktop["label"])
         command("yabai", "-m", "rule", "--add", "label=" + desktop["label"],
@@ -717,12 +777,13 @@ def main():
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--receipt-sha256", required=True)
     parser.add_argument("--owner", help="task owner recorded in the shared native lease")
+    parser.add_argument("--display-uuid", help="UUID of a dedicated secondary display for background tests")
     parser.add_argument("--lock-wait", type=float, default=0, help="seconds to wait for the native lease")
     parser.add_argument("--timeout", type=float, default=225, help="maximum seconds per native phase")
     parser.add_argument("--validate-only", action="store_true", help="check fixture admission without launching")
     args = parser.parse_args()
-    if not args.validate_only and not args.owner:
-        parser.error("--owner is required for native execution")
+    if not args.validate_only and not (args.owner and args.display_uuid):
+        parser.error("--owner and --display-uuid are required for native execution")
     try:
         require(0 <= args.lock_wait < float("inf") and 0 < args.timeout < float("inf"),
                 "Timeouts must be finite and nonnegative, with a positive phase timeout")
@@ -740,7 +801,7 @@ def main():
             return
         for signum in (signal.SIGINT, signal.SIGTERM):
             signal.signal(signum, handle_signal)
-        result = run_native(fixture, args.owner, args.lock_wait, args.timeout)
+        result = run_native(fixture, args.owner, args.lock_wait, args.timeout, args.display_uuid)
         print(json.dumps({"status": result["status"], "native_launched": True,
                           "report": str(fixture.logs / "native-run.json")}))
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError,
