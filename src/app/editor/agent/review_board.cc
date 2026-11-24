@@ -19,6 +19,7 @@
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
+#include "app/gfx/types/graphics_sheet_constants.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
@@ -596,7 +597,9 @@ void ValidateActionTargets(const AgentReviewActionChip& chip) {
     throw std::invalid_argument("tile_x and tile_y require map_id");
   }
   ValidateOptionalRange(chip.profile_id, 0, 255, "profile_id");
-  ValidateOptionalRange(chip.sheet_id, 0, 222, "sheet_id");
+  ValidateOptionalRange(chip.sheet_id, 0,
+                        static_cast<int>(gfx::kGraphicsSheetCapacity) - 1,
+                        "sheet_id");
   ValidateOptionalRange(chip.page, 0, 255, "page");
   ValidateOptionalRange(chip.sprite_id, 0, 255, "sprite_id");
 }

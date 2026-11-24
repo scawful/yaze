@@ -621,8 +621,8 @@ def build_review_publish_payload(args):
             raise ValueError("profile_id must be in 0..255")
         payload["profile_id"] = args.profile_id
     if getattr(args, "sheet_id", None) is not None:
-        if not (0 <= args.sheet_id <= 222):
-            raise ValueError("sheet_id must be in 0..222")
+        if not (0 <= args.sheet_id <= 254):
+            raise ValueError("sheet_id must be in 0..254")
         payload["sheet_id"] = args.sheet_id
     if getattr(args, "asset_id", None):
         payload["asset_id"] = args.asset_id
@@ -694,8 +694,8 @@ def build_control_operation(args):
             raise ValueError("graphics-select requires --sheet-id or --asset-id")
         body = {"command": "graphics.select"}
         if args.sheet_id is not None:
-            if not (0 <= args.sheet_id <= 222):
-                raise ValueError("sheet_id must be in 0..222")
+            if not (0 <= args.sheet_id <= 254):
+                raise ValueError("sheet_id must be in 0..254")
             body["sheet_id"] = args.sheet_id
         else:
             asset = args.asset_id.strip()
