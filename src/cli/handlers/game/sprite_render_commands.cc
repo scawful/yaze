@@ -22,9 +22,8 @@
 #include "util/indexed_png.h"
 #include "util/macro.h"
 #include "util/rom_hash.h"
-#include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
-#include "zelda3/dungeon/room_links.h"
 #include "zelda3/game_data.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_map.h"
@@ -301,9 +300,11 @@ Json PlacementStatus(const RenderedSprite& rendered) {
   return out;
 }
 
+// Defaults to every room the ROM's dungeon layout holds (0x000-0x127, or
+// up to 0x13F on expanded ROMs).
 absl::StatusOr<std::pair<int, int>> ParseRoomRange(
-    const resources::ArgumentParser& parser) {
-  std::pair<int, int> range{0, zelda3::kDungeonRoomCount - 1};
+    const resources::ArgumentParser& parser, int room_count) {
+  std::pair<int, int> range{0, room_count - 1};
   const auto text = parser.GetString("rooms");
   if (!text.has_value())
     return range;
@@ -312,10 +313,10 @@ absl::StatusOr<std::pair<int, int>> ParseRoomRange(
   int hi = 0;
   if (parts.size() != 2 || !absl::SimpleHexAtoi(parts[0], &lo) ||
       !absl::SimpleHexAtoi(parts[1], &hi) || lo < 0 || hi < lo ||
-      hi >= zelda3::kMaxNumberOfRooms) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("--rooms must be <lo>-<hi> in hex within 0x000-0x%03X",
-                        zelda3::kMaxNumberOfRooms - 1));
+      hi >= room_count) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--rooms must be <lo>-<hi> in hex within this ROM's rooms 0x000-0x%03X",
+        room_count - 1));
   }
   return std::make_pair(lo, hi);
 }
@@ -395,6 +396,9 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
   // source the editor binds when it opens this project.
   auto game_data = std::make_unique<zelda3::GameData>();
   RETURN_IF_ERROR(LoadNativeSourceGameData(*rom, project_, *game_data));
+  // Malformed expanded-room metadata fails closed, as the editor does.
+  ASSIGN_OR_RETURN(const auto room_layout,
+                   zelda3::ResolveDungeonRoomLayout(*rom));
 
   // ---------------------------------------------------------------- single
   if (!batch) {
@@ -413,9 +417,10 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
     std::optional<zelda3::Overworld> overworld;
     if (parser.GetString("room").has_value()) {
       ASSIGN_OR_RETURN(const int room_id, parser.GetHex("room"));
-      if (room_id < 0 || room_id >= zelda3::kMaxNumberOfRooms) {
-        return absl::OutOfRangeError(absl::StrFormat(
-            "--room must be 0x000-0x%03X", zelda3::kMaxNumberOfRooms - 1));
+      if (!room_layout.contains_room(room_id)) {
+        return absl::OutOfRangeError(
+            absl::StrFormat("--room must be 0x000-0x%03X for this ROM",
+                            room_layout.room_count - 1));
       }
       zelda3::Room room = LoadRoomSprites(rom, *game_data, room_id);
       context = LoadRoomContext(room, *game_data);
@@ -471,7 +476,8 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
                                                out_dir.string(), ec.message()));
   }
   const auto manifest_path = out_dir / "manifest.json";
-  ASSIGN_OR_RETURN(const auto room_range, ParseRoomRange(parser));
+  ASSIGN_OR_RETURN(const auto room_range,
+                   ParseRoomRange(parser, room_layout.room_count));
 
   SpritePreviewWriter writer(project_, out_dir, invocation_context);
   Json contexts = Json::array();
@@ -601,6 +607,9 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
   manifest["project"] = project_ ? project_->filepath : std::string{};
   manifest["hack"] = writer.hack_name();
   manifest["coordinates"] = kCoordinates;
+  if (!parser.HasFlag("skip-rooms")) {
+    manifest["room_range"] = {Hex3(room_range.first), Hex3(room_range.second)};
+  }
   manifest["png_format"] =
       "8-bit indexed; PLTE is the context's 256-color CGRAM, index 0 "
       "transparent; cropped to opaque pixels";
