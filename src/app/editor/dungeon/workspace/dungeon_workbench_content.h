@@ -168,6 +168,11 @@ class DungeonWorkbenchContent : public WindowContent {
   void RequestDungeonMapPopup();
   // Opens the read-only Proposal Preview window (room renders + overlay).
   void RequestProposalPreview();
+  // Draws the top-level Proposal Preview window outside Workbench's Begin/End
+  // so docking against Workbench keeps clean window parenting.
+  void DrawProposalPreviewWindow(DungeonCanvasViewer& viewer);
+  bool is_proposal_preview_open() const { return show_proposal_preview_; }
+  int proposal_selected_step() const { return proposal_selected_step_; }
   // Loads an overlay file; returns false and records the error on failure.
   bool LoadProposalOverlay(const std::string& path);
   const std::string& loaded_proposal_path() const {
@@ -309,7 +314,6 @@ class DungeonWorkbenchContent : public WindowContent {
   void DrawApplyScopeControls(int room_id);
   void DrawPitDamageControls(int room_id, bool compact = false);
   void DrawDungeonMapPopup(DungeonCanvasViewer& viewer);
-  void DrawProposalPreviewWindow(DungeonCanvasViewer& viewer);
   void DrawProposalObjectGroups(DungeonCanvasViewer& viewer,
                                 const DungeonProposalOverlay& overlay);
   DungeonMapPanel* GetEmbeddedDungeonMap(DungeonCanvasViewer& viewer);
@@ -403,6 +407,7 @@ class DungeonWorkbenchContent : public WindowContent {
   bool proposal_show_overlay_ = true;
   bool proposal_fit_to_view_ = true;
   float proposal_scale_ = 1.0f;
+  int proposal_selected_step_ = -1;
   uint16_t pit_damage_replacement_room_id_ = 0;
   uint16_t pit_damage_victim_room_id_ = 0;
   int pit_damage_chooser_room_id_ = -1;

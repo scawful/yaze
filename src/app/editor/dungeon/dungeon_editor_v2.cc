@@ -1645,6 +1645,11 @@ absl::Status DungeonEditorV2::Update() {
   if (!IsWorkbenchWorkflowEnabled() || active_rooms_.Size > 0) {
     DrawRoomPanels();
   }
+  if (workbench_panel_ && workbench_panel_->is_proposal_preview_open()) {
+    if (auto* viewer = GetWorkbenchViewer()) {
+      workbench_panel_->DrawProposalPreviewWindow(*viewer);
+    }
+  }
 
   // Process any pending room swaps after all drawing is complete
   // This prevents ImGui state corruption from modifying collections mid-frame

@@ -88,6 +88,10 @@ class DungeonWorkbenchContentTestPeer {
                                         size_t index) {
     content.DrawSelectedObjectActions(viewer, index);
   }
+  static void SetProposalSelectedStepForTesting(
+      DungeonWorkbenchContent& content, int step) {
+    content.proposal_selected_step_ = step;
+  }
 };
 
 }  // namespace yaze::editor

@@ -311,7 +311,8 @@ class DungeonCanvasViewer {
                            const std::vector<char>& layer_visible,
                            bool show_overlay, float scale,
                            DungeonProposalMarkup* markup = nullptr,
-                           bool fit_to_view = false);
+                           bool fit_to_view = false, int selected_step = -1);
+  void DrawProposalMarkupToolbarControls(DungeonProposalMarkup* markup);
   ImVec2 GetProposalPreviewContentSize(const DungeonProposalOverlay& overlay,
                                        float scale) const;
   void DrawConnectedToolbarControls(int center_room_id);
@@ -1020,6 +1021,7 @@ class DungeonCanvasViewer {
     bool show = true;
   };
   ProposalMarkupGesture proposal_markup_gesture_;
+  void SyncProposalMarkupGesture(const DungeonProposalMarkup* markup);
 
   struct ChangePingRect {
     int x = 0;

@@ -105,53 +105,6 @@ void DrawMarkup(ImDrawList* draw_list, const ProposalMarkupEntry& entry,
   }
 }
 
-// UI-only selection, scoped to the preview window and proposal title. Loading
-// an older proposal with no steps continues to show its complete overlay.
-int DrawProposalStepSelector(const DungeonProposalOverlay& overlay) {
-  if (overlay.steps.empty())
-    return -1;
-  gui::IdScope title_scope(overlay.title.c_str());
-  const ImGuiID key = ImGui::GetID("ProposalSelectedStep");
-  ImGuiStorage* storage = ImGui::GetStateStorage();
-  int selected = storage->GetInt(key, -1);
-  if (selected < -1 || static_cast<size_t>(selected) >= overlay.steps.size())
-    selected = -1;
-  ImGui::SetNextItemWidth(260.0f);
-  const char* label =
-      selected < 0 ? tr("All steps") : overlay.steps[selected].label.c_str();
-  if (ImGui::BeginCombo(tr("Preview step"), label)) {
-    if (ImGui::Selectable(tr("All steps"), selected < 0))
-      selected = -1;
-    for (size_t i = 0; i < overlay.steps.size(); ++i) {
-      const auto& step = overlay.steps[i];
-      gui::IdScope step_scope(step.id.c_str());
-      if (ImGui::Selectable(step.label.c_str(),
-                            selected == static_cast<int>(i)))
-        selected = static_cast<int>(i);
-    }
-    ImGui::EndCombo();
-  }
-  ImGui::SameLine();
-  {
-    gui::DisabledScope disabled_prev(selected <= 0);
-    if (ImGui::Button(tr("Previous")))
-      --selected;
-  }
-  ImGui::SameLine();
-  {
-    gui::DisabledScope disabled_next(selected + 1 >=
-                                     static_cast<int>(overlay.steps.size()));
-    if (ImGui::Button(tr("Next")))
-      ++selected;
-  }
-  storage->SetInt(key, selected);
-  if (selected >= 0 && !overlay.steps[selected].detail.empty())
-    ImGui::TextWrapped("%s", overlay.steps[selected].detail.c_str());
-  ImGui::TextDisabled("%s", tr("Preview only. Actor markers and object "
-                               "footprints do not change the room."));
-  return selected;
-}
-
 void DrawProposalShape(ImDrawList* draw_list, const ProposalShape& shape,
                        const ProposalLayer& layer, ImVec2 room_origin,
                        float scale) {
@@ -285,6 +238,20 @@ void DrawProposalShape(ImDrawList* draw_list, const ProposalShape& shape,
 
 }  // namespace
 
+void DungeonCanvasViewer::SyncProposalMarkupGesture(
+    const DungeonProposalMarkup* markup) {
+  auto& gesture = proposal_markup_gesture_;
+  if (gesture.session != markup) {
+    gesture = {};
+    gesture.session = markup;
+  }
+  if (markup && gesture.generation != markup->generation()) {
+    gesture.draft.reset();
+    gesture.dragging = false;
+    gesture.generation = markup->generation();
+  }
+}
+
 ImVec2 DungeonCanvasViewer::GetProposalPreviewContentSize(
     const DungeonProposalOverlay& overlay, float scale) const {
   const int count = static_cast<int>(overlay.rooms.size());
@@ -297,45 +264,57 @@ ImVec2 DungeonCanvasViewer::GetProposalPreviewContentSize(
                 kProposalLabelHeight + kDungeonRoomPixelSize * scale);
 }
 
-void DungeonCanvasViewer::DrawProposalPreview(
-    const DungeonProposalOverlay& overlay,
-    const std::vector<char>& layer_visible, bool show_overlay, float scale,
-    DungeonProposalMarkup* markup, bool fit_to_view) {
-  if (!rom_ || !rom_->is_loaded() || !rooms_) {
-    ImGui::TextDisabled("%s", tr("Load a ROM to render the proposal rooms."));
-    return;
-  }
-  if (overlay.rooms.empty()) {
-    return;
-  }
-  const int selected_step = DrawProposalStepSelector(overlay);
+void DungeonCanvasViewer::DrawProposalMarkupToolbarControls(
+    DungeonProposalMarkup* markup) {
+  SyncProposalMarkupGesture(markup);
   auto& gesture = proposal_markup_gesture_;
+  if (!markup) {
+    return;
+  }
   using Tool = ProposalMarkupGesture::Tool;
-  if (gesture.session != markup) {
-    gesture = {};
-    gesture.session = markup;
+  const char* tool_label = "Inspect";
+  switch (gesture.tool) {
+    case Tool::kInspect:
+      tool_label = "Inspect";
+      break;
+    case Tool::kPen:
+      tool_label = "Pen";
+      break;
+    case Tool::kArrow:
+      tool_label = "Arrow";
+      break;
+    case Tool::kComment:
+      tool_label = "Comment";
+      break;
   }
-  if (markup && gesture.generation != markup->generation()) {
-    gesture.draft.reset();
-    gesture.dragging = false;
-    gesture.generation = markup->generation();
+  const std::string button_label =
+      gesture.tool == Tool::kInspect
+          ? std::string(tr("Markup")) + " v##ProposalMarkupBtn"
+          : absl::StrFormat("%s: %s v##ProposalMarkupBtn", tr("Markup"),
+                            tr(tool_label));
+  if (ImGui::SmallButton(button_label.c_str())) {
+    ImGui::OpenPopup("##ProposalMarkupPopup");
   }
-  if (markup) {
+  ImGui::SetItemTooltip("%s", tr("Toggle markup visibility and drawing tools"));
+  if (ImGui::BeginPopup("##ProposalMarkupPopup")) {
     ImGui::Checkbox(tr("Show markup"), &gesture.show);
-    ImGui::BeginDisabled(!gesture.show || !markup->ready() || gesture.draft);
-    const auto tool_button = [&](const char* label, Tool tool) {
-      ImGui::SameLine();
+    ImGui::Separator();
+    const bool tools_disabled =
+        !gesture.show || !markup->ready() || gesture.draft.has_value();
+    ImGui::BeginDisabled(tools_disabled);
+    const auto tool_item = [&](const char* label, Tool tool) {
       if (ImGui::RadioButton(label, gesture.tool == tool)) {
         gesture.tool = tool;
       }
     };
-    tool_button(tr("Inspect"), Tool::kInspect);
-    tool_button(tr("Pen"), Tool::kPen);
-    tool_button(tr("Arrow"), Tool::kArrow);
-    tool_button(tr("Comment"), Tool::kComment);
+    tool_item(tr("Inspect"), Tool::kInspect);
+    tool_item(tr("Pen"), Tool::kPen);
+    tool_item(tr("Arrow"), Tool::kArrow);
+    tool_item(tr("Comment"), Tool::kComment);
     ImGui::EndDisabled();
     if (gesture.draft && !gesture.dragging &&
         gesture.draft->kind != ProposalMarkupKind::kComment) {
+      ImGui::Separator();
       if (ImGui::SmallButton(tr("Retry saving markup")) &&
           markup->Add(*gesture.draft)) {
         gesture.draft.reset();
@@ -345,9 +324,45 @@ void DungeonCanvasViewer::DrawProposalPreview(
         gesture.draft.reset();
       }
     }
-    if (!markup->error().empty())
-      ImGui::TextWrapped("%s", markup->error().c_str());
+    ImGui::EndPopup();
   }
+  if (gesture.tool != Tool::kInspect) {
+    ImGui::SameLine(0.0f, 4.0f);
+    if (ImGui::SmallButton(tr("Done"))) {
+      gesture.tool = Tool::kInspect;
+    }
+  }
+  if (gesture.draft && !gesture.dragging &&
+      gesture.draft->kind != ProposalMarkupKind::kComment) {
+    ImGui::SameLine(0.0f, 4.0f);
+    if (ImGui::SmallButton(tr("Retry")) && markup->Add(*gesture.draft)) {
+      gesture.draft.reset();
+    }
+    ImGui::SameLine(0.0f, 4.0f);
+    if (ImGui::SmallButton(tr("Discard"))) {
+      gesture.draft.reset();
+    }
+  }
+}
+
+void DungeonCanvasViewer::DrawProposalPreview(
+    const DungeonProposalOverlay& overlay,
+    const std::vector<char>& layer_visible, bool show_overlay, float scale,
+    DungeonProposalMarkup* markup, bool fit_to_view, int selected_step) {
+  if (!rom_ || !rom_->is_loaded() || !rooms_) {
+    ImGui::TextDisabled("%s", tr("Load a ROM to render the proposal rooms."));
+    return;
+  }
+  if (overlay.rooms.empty()) {
+    return;
+  }
+  if (selected_step < -1 ||
+      static_cast<size_t>(selected_step) >= overlay.steps.size()) {
+    selected_step = -1;
+  }
+  auto& gesture = proposal_markup_gesture_;
+  using Tool = ProposalMarkupGesture::Tool;
+  SyncProposalMarkupGesture(markup);
 
   // Prepare every room composite first, then upload textures once so a newly
   // opened preview draws in the same frame.
@@ -366,13 +381,18 @@ void DungeonCanvasViewer::DrawProposalPreview(
   if (fit_to_view) {
     const ImVec2 available = ImGui::GetContentRegionAvail();
     const ImVec2 natural = GetProposalPreviewContentSize(overlay, 1.0f);
-    const float width_scale = (available.x - 2.0f) / natural.x;
-    const float height_scale = (available.y - kProposalLabelHeight - 2.0f) /
-                               (natural.y - kProposalLabelHeight);
-    scale = std::clamp(std::min(width_scale, height_scale), 0.1f, 2.0f);
+    const float avail_w = std::max(1.0f, available.x - 4.0f);
+    const float avail_h =
+        std::max(1.0f, available.y - kProposalLabelHeight - 4.0f);
+    const float natural_w = std::max(1.0f, natural.x);
+    const float natural_h = std::max(1.0f, natural.y - kProposalLabelHeight);
+    scale = std::clamp(std::min(avail_w / natural_w, avail_h / natural_h), 0.1f,
+                       2.0f);
   }
   const ImVec2 content = GetProposalPreviewContentSize(overlay, scale);
-  ImGui::InvisibleButton("##DungeonProposalPreviewSurface", content);
+  ImGui::InvisibleButton(
+      "##DungeonProposalPreviewSurface",
+      ImVec2(std::max(1.0f, content.x), std::max(1.0f, content.y)));
   const bool markup_hovered = ImGui::IsItemHovered();
   const bool pointer_down = ImGui::IsItemClicked(ImGuiMouseButton_Left);
   const bool surface_hovered =

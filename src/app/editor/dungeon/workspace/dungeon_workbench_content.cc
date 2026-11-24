@@ -53,6 +53,7 @@
 #include "core/features.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "rom/rom.h"
 #include "util/file_util.h"
 #include "zelda3/dungeon/door_types.h"
@@ -432,6 +433,7 @@ bool DungeonWorkbenchContent::LoadProposalOverlay(const std::string& path) {
     proposal_layer_visible_.push_back(layer.visible ? 1 : 0);
   }
   proposal_overlay_ = std::move(*overlay);
+  proposal_selected_step_ = -1;
   loaded_proposal_path_ = path;
   proposal_error_.clear();
   proposal_group_status_.clear();
@@ -495,148 +497,309 @@ void DungeonWorkbenchContent::DrawProposalPreviewWindow(
     ImGui::SetNextWindowCollapsed(false);
     focus_proposal_preview_ = false;
   }
-  const ImGuiViewport* preview_viewport = ImGui::GetMainViewport();
-  const ImVec2 preview_work_size =
-      preview_viewport ? preview_viewport->WorkSize : ImVec2(1280.0f, 720.0f);
-  const auto preview_bounds = ChromeLayoutSolver::ConstrainModalSize(
-      ImVec2(1120.0f, 700.0f), ImVec2(280.0f, 240.0f), preview_work_size,
-      0.95f);
-  ImGui::SetNextWindowSize(preview_bounds.initial_size, ImGuiCond_Appearing);
-  ImGui::SetNextWindowSizeConstraints(preview_bounds.min_size,
-                                      preview_bounds.max_size);
-  if (!ImGui::Begin(ICON_MD_PREVIEW " Proposal Preview##DungeonProposalPreview",
-                    &show_proposal_preview_)) {
+  const char* window_name =
+      ICON_MD_PREVIEW " Proposal Preview##DungeonProposalPreview";
+  ImGuiWindow* existing_window = ImGui::FindWindowByName(window_name);
+  const bool is_docked =
+      existing_window != nullptr && existing_window->DockIsActive;
+  if (!is_docked) {
+    const ImGuiViewport* preview_viewport = ImGui::GetMainViewport();
+    const ImVec2 preview_work_size =
+        preview_viewport ? preview_viewport->WorkSize : ImVec2(1280.0f, 720.0f);
+    const auto preview_bounds = ChromeLayoutSolver::ConstrainModalSize(
+        ImVec2(1120.0f, 700.0f), ImVec2(280.0f, 240.0f), preview_work_size,
+        0.95f);
+    ImGui::SetNextWindowSize(preview_bounds.initial_size,
+                             ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(preview_bounds.min_size,
+                                        preview_bounds.max_size);
+  }
+  if (!ImGui::Begin(window_name, &show_proposal_preview_)) {
     ImGui::End();
     return;
   }
 
-  // File row.
   util::FileDialogOptions json_options;
   json_options.filters.push_back({"Proposal Overlay", "json"});
   json_options.filters.push_back({"All Files", "*"});
-  if (ImGui::Button(ICON_MD_FOLDER_OPEN " Open...")) {
-    const std::string path =
-        util::FileDialogWrapper::ShowOpenFileDialog(json_options);
-    if (!path.empty()) {
-      (void)LoadProposalOverlay(path);
+  auto draw_open_controls = [&](bool full_width_path) {
+    if (ImGui::SmallButton(ICON_MD_FOLDER_OPEN " Open...")) {
+      const std::string path =
+          util::FileDialogWrapper::ShowOpenFileDialog(json_options);
+      if (!path.empty()) {
+        (void)LoadProposalOverlay(path);
+      }
     }
-  }
-  ImGui::SameLine();
-  ImGui::BeginDisabled(proposal_path_[0] == '\0');
-  if (ImGui::Button(ICON_MD_REFRESH " Reload")) {
-    (void)LoadProposalOverlay(proposal_path_);
-  }
-  ImGui::EndDisabled();
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(-1.0f);
-  if (ImGui::InputTextWithHint("##ProposalPath", tr("overlay .json path"),
-                               proposal_path_, sizeof(proposal_path_),
-                               ImGuiInputTextFlags_EnterReturnsTrue)) {
-    (void)LoadProposalOverlay(proposal_path_);
-  }
-  if (!proposal_error_.empty()) {
-    gui::StyleColorGuard error_color(ImGuiCol_Text,
-                                     ImVec4(1.0f, 0.45f, 0.4f, 1.0f));
-    ImGui::TextWrapped("%s", proposal_error_.c_str());
-  }
+    ImGui::SameLine(0.0f, 4.0f);
+    ImGui::BeginDisabled(proposal_path_[0] == '\0');
+    if (ImGui::SmallButton(ICON_MD_REFRESH " Reload")) {
+      (void)LoadProposalOverlay(proposal_path_);
+    }
+    ImGui::EndDisabled();
+    if (full_width_path) {
+      ImGui::SameLine(0.0f, 4.0f);
+      ImGui::SetNextItemWidth(-1.0f);
+    } else {
+      ImGui::SetNextItemWidth(260.0f);
+    }
+    if (ImGui::InputTextWithHint("##ProposalPath", tr("overlay .json path"),
+                                 proposal_path_, sizeof(proposal_path_),
+                                 ImGuiInputTextFlags_EnterReturnsTrue)) {
+      (void)LoadProposalOverlay(proposal_path_);
+    }
+  };
 
   if (!proposal_overlay_.has_value()) {
+    draw_open_controls(/*full_width_path=*/true);
+    if (!proposal_error_.empty()) {
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+      gui::StyleColorGuard error_color(ImGuiCol_Text, theme.error);
+      ImGui::TextWrapped("%s", proposal_error_.c_str());
+    }
     ImGui::Spacing();
-    ImGui::TextWrapped(
+    ImGui::TextDisabled(
         "%s",
-        tr("Open a proposal overlay (.json) to render its rooms from the "
-           "loaded ROM with the proposed changes drawn on top. This window "
-           "is read-only: it never edits rooms or the ROM."));
+        tr("Open a proposal overlay (.json) to inspect rooms read-only."));
     ImGui::End();
     return;
   }
-  const DungeonProposalOverlay& overlay = *proposal_overlay_;
 
-  if (!overlay.title.empty()) {
-    ImGui::TextUnformatted(overlay.title.c_str());
-  }
+  const DungeonProposalOverlay& overlay = *proposal_overlay_;
+  const std::string& header_title = overlay.title.empty()
+                                        ? std::string(tr("Proposal Preview"))
+                                        : overlay.title;
+  ImGui::TextUnformatted(header_title.c_str());
   if (!overlay.status.empty()) {
-    ImGui::SameLine();
+    ImGui::SameLine(0.0f, 6.0f);
     ImGui::TextDisabled("(%s)", overlay.status.c_str());
   }
-  ImGui::TextDisabled("%s", tr("Preview and markup leave the room unchanged."));
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+    ImGui::SetTooltip(
+        "%s%s%s",
+        loaded_proposal_path_.empty() ? "" : loaded_proposal_path_.c_str(),
+        loaded_proposal_path_.empty() ? "" : "\n",
+        tr("Read-only preview -- leaves rooms and ROM unchanged."));
+  }
 
-  // Layer and view controls.
-  const float layer_right =
-      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  // Flow-wrapping compact toolbar.
   const auto& style = ImGui::GetStyle();
-  ImGui::Checkbox(tr("Show proposal"), &proposal_show_overlay_);
-  ImGui::BeginDisabled(!proposal_show_overlay_);
-  for (size_t i = 0; i < overlay.layers.size(); ++i) {
-    const auto& layer = overlay.layers[i];
-    const float layer_width =
-        12.0f + 4.0f + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
-        ImGui::CalcTextSize(layer.label.c_str(), nullptr, true).x;
-    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + layer_width <=
-        layer_right) {
-      ImGui::SameLine();
+  const float toolbar_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  bool first_toolbar_item = true;
+  const auto place_toolbar_item = [&](float item_width) {
+    if (first_toolbar_item) {
+      first_toolbar_item = false;
+      return;
     }
-    const uint32_t c = layer.color_rgba;
-    ImGui::ColorButton(
-        absl::StrFormat("##ProposalLayerSwatch%d", i).c_str(),
-        ImVec4(((c >> 24) & 0xFF) / 255.0f, ((c >> 16) & 0xFF) / 255.0f,
-               ((c >> 8) & 0xFF) / 255.0f, 1.0f),
-        ImGuiColorEditFlags_NoTooltip, ImVec2(12, 12));
-    ImGui::SameLine(0, 4);
-    bool visible =
-        i < proposal_layer_visible_.size() && proposal_layer_visible_[i] != 0;
-    if (ImGui::Checkbox(
-            absl::StrFormat("%s##ProposalLayer%d", layer.label, i).c_str(),
-            &visible) &&
-        i < proposal_layer_visible_.size()) {
-      proposal_layer_visible_[i] = visible ? 1 : 0;
+    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + item_width <=
+        toolbar_right) {
+      ImGui::SameLine(0.0f, style.ItemSpacing.x);
+    }
+  };
+
+  int visible_layers = 0;
+  for (size_t i = 0; i < overlay.layers.size(); ++i) {
+    if (i < proposal_layer_visible_.size() && proposal_layer_visible_[i] != 0) {
+      ++visible_layers;
     }
   }
-  ImGui::EndDisabled();
+  const std::string layers_label =
+      proposal_show_overlay_
+          ? absl::StrFormat("%s (%d/%zu) v##ProposalLayersBtn", tr("Layers"),
+                            visible_layers, overlay.layers.size())
+          : absl::StrFormat("%s (off) v##ProposalLayersBtn", tr("Layers"));
+  const float layers_w =
+      ImGui::CalcTextSize(layers_label.c_str(), nullptr, true).x +
+      style.FramePadding.x * 2.0f;
+  place_toolbar_item(layers_w);
+  if (ImGui::SmallButton(layers_label.c_str())) {
+    ImGui::OpenPopup("##ProposalLayersPopup");
+  }
+  if (ImGui::BeginPopup("##ProposalLayersPopup")) {
+    ImGui::Checkbox(tr("Show proposal"), &proposal_show_overlay_);
+    if (!overlay.layers.empty()) {
+      ImGui::Separator();
+      ImGui::BeginDisabled(!proposal_show_overlay_);
+      for (size_t i = 0; i < overlay.layers.size(); ++i) {
+        const auto& layer = overlay.layers[i];
+        const uint32_t c = layer.color_rgba;
+        ImGui::ColorButton(
+            absl::StrFormat("##ProposalLayerSwatch%zu", i).c_str(),
+            ImVec4(((c >> 24) & 0xFF) / 255.0f, ((c >> 16) & 0xFF) / 255.0f,
+                   ((c >> 8) & 0xFF) / 255.0f, 1.0f),
+            ImGuiColorEditFlags_NoTooltip, ImVec2(12, 12));
+        ImGui::SameLine(0.0f, 4.0f);
+        bool visible = i < proposal_layer_visible_.size() &&
+                       proposal_layer_visible_[i] != 0;
+        if (ImGui::Checkbox(
+                absl::StrFormat("%s##ProposalLayer%zu", layer.label, i).c_str(),
+                &visible) &&
+            i < proposal_layer_visible_.size()) {
+          proposal_layer_visible_[i] = visible ? 1 : 0;
+        }
+      }
+      ImGui::EndDisabled();
+    }
+    ImGui::EndPopup();
+  }
 
-  ImGui::Checkbox(tr("Fit Room"), &proposal_fit_to_view_);
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(160.0f);
-  ImGui::BeginDisabled(proposal_fit_to_view_);
-  ImGui::SliderFloat(tr("Zoom"), &proposal_scale_, 0.25f, 2.0f, "%.2fx");
-  ImGui::EndDisabled();
-  if (on_room_selected_) {
-    for (const auto& room : overlay.rooms) {
-      ImGui::SameLine();
-      if (ImGui::SmallButton(
-              absl::StrFormat("Open $%02X##ProposalOpenRoom", room.room_id)
-                  .c_str())) {
-        on_room_selected_(room.room_id);
+  const float markup_w =
+      ImGui::CalcTextSize(tr("Markup v")).x + style.FramePadding.x * 2.0f;
+  place_toolbar_item(markup_w);
+  viewer.DrawProposalMarkupToolbarControls(&proposal_markup_);
+
+  const float fit_w = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+                      ImGui::CalcTextSize(tr("Fit")).x;
+  place_toolbar_item(fit_w);
+  ImGui::Checkbox(tr("Fit"), &proposal_fit_to_view_);
+  if (!proposal_fit_to_view_) {
+    place_toolbar_item(90.0f);
+    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SliderFloat("##ProposalZoom", &proposal_scale_, 0.25f, 2.0f,
+                       "%.2fx");
+  }
+
+  if (!overlay.object_groups.empty()) {
+    const std::string groups_label =
+        absl::StrFormat("%s (%zu) v##ProposalGroupsBtn", tr("Groups"),
+                        overlay.object_groups.size());
+    const float groups_w =
+        ImGui::CalcTextSize(groups_label.c_str(), nullptr, true).x +
+        style.FramePadding.x * 2.0f;
+    place_toolbar_item(groups_w);
+    if (ImGui::SmallButton(groups_label.c_str())) {
+      ImGui::OpenPopup("##ProposalGroupsPopup");
+    }
+    if (ImGui::BeginPopup("##ProposalGroupsPopup")) {
+      DrawProposalObjectGroups(viewer, overlay);
+      ImGui::EndPopup();
+    }
+  }
+
+  if (!overlay.notes.empty()) {
+    const std::string notes_label = absl::StrFormat(
+        "%s (%zu) v##ProposalNotesBtn", tr("Notes"), overlay.notes.size());
+    const float notes_w =
+        ImGui::CalcTextSize(notes_label.c_str(), nullptr, true).x +
+        style.FramePadding.x * 2.0f;
+    place_toolbar_item(notes_w);
+    if (ImGui::SmallButton(notes_label.c_str())) {
+      ImGui::OpenPopup("##ProposalNotesPopup");
+    }
+    if (ImGui::BeginPopup("##ProposalNotesPopup")) {
+      const float max_note_w = 340.0f;
+      gui::TextWrapScope wrap_scope(ImGui::GetCursorPosX() + max_note_w);
+      for (const auto& note : overlay.notes) {
+        ImGui::BulletText("%s", note.c_str());
+      }
+      ImGui::EndPopup();
+    }
+  }
+
+  const float menu_w = ImGui::GetFrameHeight();
+  place_toolbar_item(menu_w);
+  if (gui::SmallIconButton(ICON_MD_MORE_HORIZ "##ProposalMenu", menu_w)) {
+    ImGui::OpenPopup("##ProposalMenuPopup");
+  }
+  ImGui::SetItemTooltip("%s", tr("File, reload & jump to rooms"));
+  if (ImGui::BeginPopup("##ProposalMenuPopup")) {
+    draw_open_controls(/*full_width_path=*/false);
+    if (on_room_selected_ && !overlay.rooms.empty()) {
+      ImGui::Separator();
+      ImGui::TextDisabled("%s", tr("Open room in Workbench"));
+      for (const auto& room : overlay.rooms) {
+        const std::string room_btn =
+            room.label.empty()
+                ? absl::StrFormat("Open $%02X##ProposalOpenRoom%d",
+                                  room.room_id, room.room_id)
+                : absl::StrFormat("Open $%02X (%s)##ProposalOpenRoom%d",
+                                  room.room_id, room.label, room.room_id);
+        if (ImGui::SmallButton(room_btn.c_str())) {
+          on_room_selected_(room.room_id);
+          ImGui::CloseCurrentPopup();
+        }
+      }
+    }
+    ImGui::EndPopup();
+  }
+
+  // Conditional compact step bar when the overlay defines steps.
+  if (!overlay.steps.empty()) {
+    if (proposal_selected_step_ < -1 ||
+        static_cast<size_t>(proposal_selected_step_) >= overlay.steps.size()) {
+      proposal_selected_step_ = -1;
+    }
+    const bool has_prev = proposal_selected_step_ > -1;
+    const bool has_next =
+        proposal_selected_step_ + 1 < static_cast<int>(overlay.steps.size());
+    {
+      gui::DisabledScope disabled_prev(!has_prev);
+      if (ImGui::SmallButton("<##ProposalStepPrev")) {
+        --proposal_selected_step_;
+      }
+    }
+    ImGui::SameLine(0.0f, 4.0f);
+    {
+      gui::DisabledScope disabled_next(!has_next);
+      if (ImGui::SmallButton(">##ProposalStepNext")) {
+        ++proposal_selected_step_;
+      }
+    }
+    ImGui::SameLine(0.0f, 4.0f);
+    const float combo_w =
+        std::clamp(ImGui::GetContentRegionAvail().x, 110.0f, 240.0f);
+    ImGui::SetNextItemWidth(combo_w);
+    const char* step_label =
+        proposal_selected_step_ < 0
+            ? tr("All steps")
+            : overlay.steps[proposal_selected_step_].label.c_str();
+    if (ImGui::BeginCombo("##ProposalStepCombo", step_label)) {
+      if (ImGui::Selectable(tr("All steps"), proposal_selected_step_ < 0)) {
+        proposal_selected_step_ = -1;
+      }
+      for (size_t i = 0; i < overlay.steps.size(); ++i) {
+        const auto& step = overlay.steps[i];
+        gui::IdScope step_scope(step.id.c_str());
+        if (ImGui::Selectable(step.label.c_str(),
+                              proposal_selected_step_ == static_cast<int>(i))) {
+          proposal_selected_step_ = static_cast<int>(i);
+        }
+      }
+      ImGui::EndCombo();
+    }
+    if (proposal_selected_step_ >= 0 &&
+        !overlay.steps[proposal_selected_step_].detail.empty()) {
+      const auto& detail = overlay.steps[proposal_selected_step_].detail;
+      ImGui::TextDisabled("%s", detail.c_str());
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+        ImGui::SetTooltip("%s", detail.c_str());
       }
     }
   }
-  DrawProposalObjectGroups(viewer, overlay);
 
-  // Rooms with the overlay. Reserve space for notes below.
-  const float notes_height =
-      overlay.notes.empty()
-          ? 0.0f
-          : std::min(140.0f, ImGui::GetTextLineHeightWithSpacing() *
-                                 (overlay.notes.size() + 1.5f));
-  if (ImGui::BeginChild("##ProposalPreviewBody", ImVec2(0.0f, -notes_height),
-                        ImGuiChildFlags_Borders,
-                        ImGuiWindowFlags_HorizontalScrollbar)) {
-    viewer.DrawProposalPreview(overlay, proposal_layer_visible_,
-                               proposal_show_overlay_, proposal_scale_,
-                               &proposal_markup_, proposal_fit_to_view_);
-  }
-  ImGui::EndChild();
-
-  if (!overlay.notes.empty() &&
-      ImGui::BeginChild("##ProposalPreviewNotes", ImVec2(0.0f, 0.0f),
-                        ImGuiChildFlags_None)) {
-    for (const auto& note : overlay.notes) {
-      ImGui::BulletText("%s", note.c_str());
+  if (!proposal_error_.empty() || !proposal_markup_.error().empty()) {
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+    gui::StyleColorGuard error_color(ImGuiCol_Text, theme.error);
+    if (!proposal_error_.empty()) {
+      ImGui::TextWrapped("%s", proposal_error_.c_str());
+    }
+    if (!proposal_markup_.error().empty()) {
+      ImGui::TextWrapped("%s", proposal_markup_.error().c_str());
     }
   }
-  if (!overlay.notes.empty()) {
-    ImGui::EndChild();
+
+  const ImGuiWindowFlags body_flags =
+      proposal_fit_to_view_
+          ? (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)
+          : ImGuiWindowFlags_HorizontalScrollbar;
+  if (ImGui::BeginChild("##ProposalPreviewBody", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_Borders, body_flags)) {
+    viewer.DrawProposalPreview(overlay, proposal_layer_visible_,
+                               proposal_show_overlay_, proposal_scale_,
+                               &proposal_markup_, proposal_fit_to_view_,
+                               proposal_selected_step_);
   }
+  ImGui::EndChild();
   ImGui::End();
 }
 
@@ -1372,11 +1535,8 @@ void DungeonWorkbenchContent::DrawCanvasPane(
     }
   }
   ImGui::EndChild();
-  // Floating, independent window; drawn here so it stays available while the
-  // navigation sidebar is collapsed.
-  if (primary_viewer) {
-    DrawProposalPreviewWindow(*primary_viewer);
-  }
+  // Proposal Preview is drawn at top level by DungeonEditorV2::Update() so
+  // docking against Workbench keeps clean window parenting.
 }
 
 void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,

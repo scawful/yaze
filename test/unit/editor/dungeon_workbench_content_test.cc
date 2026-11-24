@@ -2994,6 +2994,170 @@ TEST(DungeonWorkbenchContentTest,
   EXPECT_EQ(workbench.loaded_proposal_path(), b.string());
 }
 
+TEST(DungeonWorkbenchContentTest,
+     ProposalPreviewSelectedStepResetsOnOverlayLoad) {
+  const auto root = MakeTempProjectRoot();
+  std::filesystem::create_directories(root);
+  const auto cleanup =
+      absl::MakeCleanup([&] { std::filesystem::remove_all(root); });
+  const std::string doc_with_steps = R"({
+    "format": "yaze-dungeon-proposal-overlay",
+    "version": 1,
+    "title": "Step Reset Check",
+    "rooms": [101],
+    "layers": [
+      {"id": "a", "label": "Layer A", "color": "#FF6600",
+       "shapes": [{"room": 101, "type": "marker", "tile": [10, 10], "label": "M"}]}
+    ],
+    "steps": [{"id": "s1", "label": "Phase 1", "detail": "Initial layout",
+               "layers": ["a"]}]
+  })";
+  const auto a = root / "steps_a.json";
+  const auto b = root / "steps_b.json";
+  std::ofstream(a) << doc_with_steps;
+  std::ofstream(b) << doc_with_steps;
+
+  int room = 101;
+  const std::deque<int> recent;
+  auto workbench = MakeWorkbenchForToolStateTests(room, recent);
+  ASSERT_TRUE(workbench.LoadProposalOverlay(a.string()))
+      << workbench.proposal_error();
+  EXPECT_EQ(workbench.proposal_selected_step(), -1);
+  DungeonWorkbenchContentTestPeer::SetProposalSelectedStepForTesting(workbench,
+                                                                     0);
+  EXPECT_EQ(workbench.proposal_selected_step(), 0);
+  ASSERT_TRUE(workbench.LoadProposalOverlay(b.string()))
+      << workbench.proposal_error();
+  EXPECT_EQ(workbench.proposal_selected_step(), -1);
+}
+
+TEST(DungeonWorkbenchContentTest,
+     ProposalPreviewDocksCleanlyAtNarrowSplitAndDrawsWithoutWorkbench) {
+  auto* previous_context = ImGui::GetCurrentContext();
+  auto* context = ImGui::CreateContext();
+  absl::Cleanup ctx_cleanup = [&] {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous_context);
+  };
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(960.0f, 540.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  const auto root = MakeTempProjectRoot();
+  std::filesystem::create_directories(root);
+  const auto dir_cleanup =
+      absl::MakeCleanup([&] { std::filesystem::remove_all(root); });
+  const std::string rich_doc = R"({
+    "format": "yaze-dungeon-proposal-overlay",
+    "version": 1,
+    "title": "Valve Drainage Redesign",
+    "status": "draft",
+    "rooms": [101],
+    "layers": [
+      {"id": "l1", "label": "North Wall", "color": "#44AAFF", "visible": true,
+       "shapes": [{"room": 101, "type": "marker", "tile": [8, 8], "label": "W"}]},
+      {"id": "l2", "label": "Water Fill", "color": "#22CC88", "visible": true,
+       "shapes": [{"room": 101, "type": "rect", "tiles": [10, 10, 14, 14]}]},
+      {"id": "l3", "label": "Guards", "color": "#FF6644", "visible": false,
+       "shapes": [{"room": 101, "type": "marker", "tile": [20, 20]}]}
+    ],
+    "steps": [
+      {"id": "step1", "label": "Drain chamber", "detail": "Lower floor water level.",
+       "layers": ["l1", "l2"]},
+      {"id": "step2", "label": "Place switch", "detail": "Expose floor switch.",
+       "layers": ["l1", "l2", "l3"]}
+    ],
+    "notes": ["Check east door shutter alignment.", "Verify chest reward ID."]
+  })";
+  const auto doc_path = root / "rich.json";
+  std::ofstream(doc_path) << rich_doc;
+
+  int room = 101;
+  const std::deque<int> recent;
+  auto workbench = MakeWorkbenchForToolStateTests(room, recent);
+  DungeonCanvasViewer viewer;
+  DungeonWorkbenchContentTestPeer::SetViewer(workbench, &viewer);
+  ASSERT_TRUE(workbench.LoadProposalOverlay(doc_path.string()))
+      << workbench.proposal_error();
+  workbench.RequestProposalPreview();
+  ASSERT_TRUE(workbench.is_proposal_preview_open());
+
+  const std::string preview_name = std::string(ICON_MD_PREVIEW) +
+                                   " Proposal Preview##DungeonProposalPreview";
+  bool dock_built = false;
+
+  auto run_frame = [&](bool draw_workbench) {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::NewFrame();
+    const ImGuiID dockspace_id = ImGui::GetID("##ProposalPreviewDockTest");
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(960.0f, 540.0f), ImGuiCond_Always);
+    ImGui::Begin("##ProposalDockHost", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoSavedSettings);
+    if (!dock_built) {
+      dock_built = true;
+      ImGui::DockBuilderRemoveNode(dockspace_id);
+      ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
+      ImGui::DockBuilderSetNodeSize(dockspace_id, ImVec2(944.0f, 524.0f));
+      ImGuiID right_id = 0;
+      ImGuiID left_id = 0;
+      ImGui::DockBuilderSplitNode(dockspace_id, ImGuiDir_Right, 0.25f,
+                                  &right_id, &left_id);
+      ImGui::DockBuilderDockWindow("WorkbenchHost", left_id);
+      ImGui::DockBuilderDockWindow(preview_name.c_str(), right_id);
+      ImGui::DockBuilderFinish(dockspace_id);
+    }
+    ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f));
+    ImGui::End();
+
+    if (draw_workbench) {
+      ImGui::Begin("WorkbenchHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+      DungeonWorkbenchContentTestPeer::DrawCanvasPane(workbench, viewer, 680.0f,
+                                                      480.0f);
+      ImGui::End();
+    }
+
+    workbench.DrawProposalPreviewWindow(viewer);
+    ImGui::Render();
+  };
+
+  run_frame(/*draw_workbench=*/true);
+  run_frame(/*draw_workbench=*/true);
+
+  ImGuiWindow* preview_win = ImGui::FindWindowByName(preview_name.c_str());
+  ASSERT_NE(preview_win, nullptr);
+  EXPECT_TRUE(preview_win->Active);
+  EXPECT_TRUE(preview_win->DockIsActive);
+  // Docked pane is 25% of 960px (~240px) — floating 280px min constraint must
+  // not override the dock node width.
+  EXPECT_LE(preview_win->Size.x, 260.0f);
+
+  ImGuiWindow* body_child = nullptr;
+  for (int i = 0; i < preview_win->DC.ChildWindows.Size; ++i) {
+    ImGuiWindow* child = preview_win->DC.ChildWindows[i];
+    if (child && std::string(child->Name).find("##ProposalPreviewBody") !=
+                     std::string::npos) {
+      body_child = child;
+      break;
+    }
+  }
+  ASSERT_NE(body_child, nullptr);
+  EXPECT_GT(body_child->Size.x, 120.0f);
+  EXPECT_GT(body_child->Size.y, 80.0f);
+
+  // Hiding/closing Workbench must keep top-level Proposal Preview open & active.
+  run_frame(/*draw_workbench=*/false);
+  preview_win = ImGui::FindWindowByName(preview_name.c_str());
+  ASSERT_NE(preview_win, nullptr);
+  EXPECT_TRUE(workbench.is_proposal_preview_open());
+  EXPECT_TRUE(preview_win->Active);
+}
+
 TEST(DungeonRoomStoreCollisionTest,
      MaterializedRoomsPreserveRoomIdAndExportWithoutMaterializingAllRooms) {
   Rom rom;
