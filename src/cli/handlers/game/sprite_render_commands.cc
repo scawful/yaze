@@ -378,6 +378,15 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
   std::filesystem::path out;
   std::filesystem::path out_dir;
   if (batch) {
+    // Artifact paths resolve against an existing parent, so the output
+    // directory has to exist before its manifest path is checked.
+    std::error_code ec;
+    std::filesystem::create_directories(*parser.GetString("out-dir"), ec);
+    if (ec) {
+      return absl::InternalError(
+          absl::StrFormat("Cannot create --out-dir %s: %s",
+                          *parser.GetString("out-dir"), ec.message()));
+    }
     ASSIGN_OR_RETURN(out_dir, resources::ResolveStableArtifactPath(
                                   *parser.GetString("out-dir")));
     RETURN_IF_ERROR(resources::RejectArtifactRomAliases(
@@ -466,12 +475,6 @@ absl::Status SpriteRenderCommandHandler::ExecuteWithContext(
   }
 
   // ----------------------------------------------------------------- batch
-  std::error_code ec;
-  std::filesystem::create_directories(out_dir, ec);
-  if (ec) {
-    return absl::InternalError(absl::StrFormat("Cannot create --out-dir %s: %s",
-                                               out_dir.string(), ec.message()));
-  }
   const auto manifest_path = out_dir / "manifest.json";
   ASSIGN_OR_RETURN(const auto room_range,
                    ParseRoomRange(parser, room_layout.room_count));
