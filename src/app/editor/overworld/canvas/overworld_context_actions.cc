@@ -1,8 +1,13 @@
 #include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
 
+#include <optional>
+
+#include "app/editor/editor_manager.h"
 #include "app/editor/overworld/canvas/overworld_context_target.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/ui/navigation/overworld_toolbar.h"
+#include "app/editor/palette/palette_editor.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "util/i18n/tr.h"
@@ -117,8 +122,8 @@ bool OverworldEditor::SampleContextTile16(
   return true;
 }
 
-absl::Status OverworldEditor::OpenGraphicsForContextTile16(
-    const OverworldContextTarget& target) {
+absl::Status OverworldEditor::OpenGraphicsForContextTile16WithMode(
+    const OverworldContextTarget& target, bool stay_in_overworld) {
   if (!target.valid() || !overworld_.is_loaded() || target.tile16_id < 0 ||
       target.tile16_id >= static_cast<int>(overworld_.tiles16().size())) {
     return absl::InvalidArgumentError("The clicked Tile16 is unavailable");
@@ -135,13 +140,108 @@ absl::Status OverworldEditor::OpenGraphicsForContextTile16(
   const int quadrant =
       (static_cast<int>(target.world_position.x) % 16 >= 8 ? 1 : 0) +
       (static_cast<int>(target.world_position.y) % 16 >= 8 ? 2 : 0);
-  const auto result = OpenGraphicsForTile16Quadrant(target.tile16_id, quadrant);
+  const auto result = OpenGraphicsForTile16Quadrant(target.tile16_id, quadrant,
+                                                    stay_in_overworld);
   if (!result.ok()) {
     // A floating paste or unsupported source must not leave navigation on the
     // clicked map when the Graphics editor refused the new context.
     SelectMapForEditing(previous_map, /*respect_pin=*/false);
   }
   return result;
+}
+
+absl::Status OverworldEditor::OpenGraphicsForContextTile16(
+    const OverworldContextTarget& target) {
+  return OpenGraphicsForContextTile16WithMode(target, false);
+}
+
+absl::Status OverworldEditor::OpenGraphicsForContextTile16Live(
+    const OverworldContextTarget& target) {
+  return OpenGraphicsForContextTile16WithMode(target, true);
+}
+
+absl::Status OverworldEditor::OpenAreaPaletteForContext(
+    const OverworldContextTarget& target) {
+  if (rom_ == nullptr || !rom_->is_loaded() || game_data_ == nullptr ||
+      !overworld_.is_loaded()) {
+    return absl::FailedPreconditionError("Overworld ROM session is not loaded");
+  }
+  if (!target.valid(DisplayedMapCount())) {
+    return absl::InvalidArgumentError(
+        "The clicked overworld area is unavailable");
+  }
+  auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
+  auto* editor_set =
+      manager != nullptr ? manager->GetCurrentEditorSet() : nullptr;
+  auto* palette_editor =
+      editor_set != nullptr
+          ? editor_set->GetEditorAs<PaletteEditor>(EditorType::kPalette)
+          : nullptr;
+  if (manager == nullptr || palette_editor == nullptr) {
+    return absl::FailedPreconditionError("Palette editor is unavailable");
+  }
+  FinalizePaintOperation();
+  const int previous_map = current_map_;
+  SelectMapForEditing(target.map_id, /*respect_pin=*/false);
+  if (!status_.ok()) {
+    const auto failure = status_;
+    SelectMapForEditing(previous_map, /*respect_pin=*/false);
+    return failure;
+  }
+  auto restore_previous = [&](absl::Status failure) {
+    SelectMapForEditing(previous_map, /*respect_pin=*/false);
+    return failure;
+  };
+  if (auto built = overworld_.EnsureMapBuilt(target.map_id); !built.ok()) {
+    return restore_previous(built);
+  }
+  const auto* map = overworld_.overworld_map(target.map_id);
+  if (map == nullptr || !map->is_built()) {
+    return restore_previous(
+        absl::FailedPreconditionError("Selected overworld map is not built"));
+  }
+  std::optional<gfx::Tile16> tile16;
+  int quadrant = 0;
+  if (target.tile16_id >= 0) {
+    const auto definitions = overworld_.Tiles16ForMap(target.map_id);
+    if (target.tile16_id < static_cast<int>(definitions.size())) {
+      tile16 = definitions[target.tile16_id];
+      quadrant = (static_cast<int>(target.world_position.x) % 16 >= 8 ? 1 : 0) +
+                 (static_cast<int>(target.world_position.y) % 16 >= 8 ? 2 : 0);
+    }
+  }
+  auto resolved =
+      ResolveOverworldPaletteTarget(*map, tile16, quadrant, game_data_);
+  if (!resolved.ok()) {
+    return restore_previous(resolved.status());
+  }
+  if (auto loaded = manager->EnsureEditorAssetsLoaded(EditorType::kPalette);
+      !loaded.ok()) {
+    return restore_previous(loaded);
+  }
+  const auto opened = palette_editor->OpenGroupPanelFloating(
+      resolved->group_name, resolved->palette_index, resolved->color_index);
+  if (!opened.ok()) {
+    return restore_previous(opened);
+  }
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::OpenCurrentAreaPalette() {
+  if (!overworld_.is_loaded() || current_map_ < 0 ||
+      current_map_ >= DisplayedMapCount()) {
+    return absl::FailedPreconditionError(
+        "Current overworld map is unavailable");
+  }
+  const auto* map = overworld_.overworld_map(current_map_);
+  OverworldContextTarget target;
+  target.map_id = current_map_;
+  target.parent_map_id =
+      (map != nullptr && map->parent() != 0xFF) ? map->parent() : current_map_;
+  target.world = zelda3::WorldForOverworldMap(current_map_);
+  target.game_state = game_state_;
+  target.tile16_id = -1;
+  return OpenAreaPaletteForContext(target);
 }
 
 void OverworldEditor::RequestItemInsertPopup(

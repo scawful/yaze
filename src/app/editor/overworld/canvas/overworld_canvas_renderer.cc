@@ -1432,9 +1432,13 @@ void OverworldCanvasRenderer::DrawOverworldMapsForCanvas(
       // Ensure visible maps are materialized on demand before drawing. A map
       // whose bitmap exists only waits for its queued texture (cheap).
       auto& map_bitmap = editor_->maps_bmp_[world_index];
-      if (!map_bitmap.is_active()) {
+      if (!map_bitmap.is_active() || map_bitmap.modified()) {
         if (builds_this_frame < kMaxMapBuildsPerFrame) {
-          editor_->EnsureMapTexture(world_index);
+          if (map_bitmap.is_active() && map_bitmap.modified()) {
+            editor_->RefreshOverworldMapOnDemand(world_index);
+          } else {
+            editor_->EnsureMapTexture(world_index);
+          }
           ++builds_this_frame;
         }
       } else if (!map_bitmap.texture()) {
@@ -1916,6 +1920,37 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
           editor_->OpenTile8InGraphicsEditor(selector->GetSelectedTileID()));
     };
     editor_->current_gfx_canvas_.AddContextMenuItem(std::move(edit_gfx_item));
+  }
+  {
+    gui::CanvasMenuItem edit_live_item;
+    edit_live_item.label =
+        tile8_source.available
+            ? absl::StrFormat("Edit Sheet $%02X Live...", tile8_source.sheet_id)
+            : std::string(tr("Edit Sheet Live..."));
+    edit_live_item.icon = ICON_MD_BRUSH;
+    edit_live_item.tooltip =
+        "Edit this sheet beside the Overworld canvas with live preview.";
+    edit_live_item.enabled_condition = [tile8_source]() {
+      return tile8_source.available;
+    };
+    edit_live_item.callback = [this, selector]() {
+      editor_->status_.Update(editor_->OpenTile8InGraphicsEditor(
+          selector->GetSelectedTileID(), /*stay_in_overworld=*/true));
+    };
+    editor_->current_gfx_canvas_.AddContextMenuItem(std::move(edit_live_item));
+  }
+  {
+    gui::CanvasMenuItem edit_palette_item;
+    edit_palette_item.label = tr("Edit Area Palette...");
+    edit_palette_item.icon = ICON_MD_PALETTE;
+    edit_palette_item.tooltip =
+        "Edit this area's palette beside the Overworld canvas with live "
+        "preview.";
+    edit_palette_item.callback = [this]() {
+      editor_->status_.Update(editor_->OpenCurrentAreaPalette());
+    };
+    editor_->current_gfx_canvas_.AddContextMenuItem(
+        std::move(edit_palette_item));
   }
   {
     gui::CanvasMenuItem use_brush_item;

@@ -98,6 +98,14 @@ class MapPropertiesSystem {
       std::function<void(const OverworldContextTarget&)> callback) {
     edit_graphics_callback_ = std::move(callback);
   }
+  void SetTile16GraphicsLiveCallback(
+      std::function<void(const OverworldContextTarget&)> callback) {
+    edit_graphics_live_callback_ = std::move(callback);
+  }
+  void SetAreaPaletteEditCallback(
+      std::function<void(const OverworldContextTarget&)> callback) {
+    edit_area_palette_callback_ = std::move(callback);
+  }
   void SetSelectionPresetCallbacks(std::function<bool()> has_selection_brush,
                                    std::function<void()> save_as_preset) {
     has_selection_brush_ = std::move(has_selection_brush);
@@ -255,6 +263,10 @@ class MapPropertiesSystem {
   std::function<void(const OverworldContextTarget&)> edit_tile16_callback_;
   std::function<bool(const OverworldContextTarget&)> sample_tile16_callback_;
   std::function<void(const OverworldContextTarget&)> edit_graphics_callback_;
+  std::function<void(const OverworldContextTarget&)>
+      edit_graphics_live_callback_;
+  std::function<void(const OverworldContextTarget&)>
+      edit_area_palette_callback_;
   std::function<bool()> has_selection_brush_;
   std::function<void()> save_selection_preset_callback_;
 

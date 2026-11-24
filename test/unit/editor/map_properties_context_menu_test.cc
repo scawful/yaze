@@ -184,6 +184,56 @@ TEST_F(MapPropertiesContextMenuTest, GraphicsActionRetainsClickedMapAndTile) {
 }
 
 TEST_F(MapPropertiesContextMenuTest,
+       LiveSheetAndAreaPaletteActionsRetainClickedTarget) {
+  const auto expected = target_;
+  OverworldContextTarget live_received;
+  OverworldContextTarget palette_received;
+  system_.SetTile16GraphicsLiveCallback(
+      [&](const OverworldContextTarget& target) { live_received = target; });
+  system_.SetAreaPaletteEditCallback(
+      [&](const OverworldContextTarget& target) { palette_received = target; });
+  Build();
+
+  auto* live_item = FindRootMenuItem(canvas_, "Edit Sheet Live...");
+  ASSERT_NE(live_item, nullptr);
+  ASSERT_TRUE(live_item->enabled_condition());
+  const auto live_cb = live_item->callback;
+
+  auto* palette_item = FindRootMenuItem(canvas_, "Edit Area Palette...");
+  ASSERT_NE(palette_item, nullptr);
+  ASSERT_TRUE(palette_item->enabled_condition());
+  const auto palette_cb = palette_item->callback;
+
+  target_ = {};
+  selected_map_ = 0x07;
+  live_cb();
+  palette_cb();
+  ExpectTarget(live_received, expected);
+  ExpectTarget(palette_received, expected);
+
+  // With valid map metadata but no tile16 (-1), Edit Sheet Live disables while
+  // Edit Area Palette stays enabled for the map itself.
+  target_.map_id = 0x4B;
+  target_.parent_map_id = 0x42;
+  target_.tile16_id = -1;
+  Build();
+  live_item = FindRootMenuItem(canvas_, "Edit Sheet Live...");
+  palette_item = FindRootMenuItem(canvas_, "Edit Area Palette...");
+  ASSERT_NE(live_item, nullptr);
+  ASSERT_NE(palette_item, nullptr);
+  EXPECT_FALSE(live_item->enabled_condition());
+  EXPECT_TRUE(palette_item->enabled_condition());
+
+  // Outside valid map bounds, Edit Area Palette also disables.
+  target_.map_id = -1;
+  target_.parent_map_id = -1;
+  Build();
+  palette_item = FindRootMenuItem(canvas_, "Edit Area Palette...");
+  ASSERT_NE(palette_item, nullptr);
+  EXPECT_FALSE(palette_item->enabled_condition());
+}
+
+TEST_F(MapPropertiesContextMenuTest,
        MapPropertiesSelectsCapturedMapBeforeOpeningPanel) {
   bool selected_before_open = false;
   system_.SetMapSelectionCallback([&](int map_id, bool respect_pin) {

@@ -1284,6 +1284,36 @@ void PaletteEditor::JumpToPalette(const std::string& group_name,
   }
 }
 
+absl::Status PaletteEditor::OpenGroupPanelFloating(
+    const std::string& group_name, int palette_index, int color_index) {
+  auto* window_manager = dependencies_.window_manager;
+  if (window_manager == nullptr) {
+    return absl::FailedPreconditionError("Window manager is unavailable");
+  }
+  RefreshPanelReferences();
+  auto* panel = GetPanelForGroup(group_name);
+  if (panel == nullptr) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Unknown palette group '%s'", group_name));
+  }
+  selected_group_ = group_name;
+  panel->SetSelectedPaletteIndex(palette_index);
+  if (color_index >= 0) {
+    panel->SetSelectedColorIndex(color_index);
+  }
+  const std::string panel_id = "palette." + group_name;
+  const size_t session_id = dependencies_.session_id;
+  window_manager->SetWindowPinned(session_id, panel_id, true);
+  if (!window_manager->IsWindowOpen(session_id, panel_id)) {
+    if (!window_manager->OpenWindowFloating(session_id, panel_id)) {
+      window_manager->OpenWindow(session_id, panel_id);
+    }
+  } else {
+    window_manager->OpenWindow(session_id, panel_id);
+  }
+  return absl::OkStatus();
+}
+
 // ============================================================================
 // Category and Search UI Methods
 // ============================================================================

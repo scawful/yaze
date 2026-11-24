@@ -130,6 +130,20 @@ absl::Status OverworldCanvasRenderer::DrawTile16Selector() {
     }
   };
   editor_->blockset_canvas_.AddContextMenuItem(std::move(graphics_item));
+  auto graphics_live_item = edit_tile_item;
+  graphics_live_item.label = "Edit Sheet Live...";
+  graphics_live_item.icon = ICON_MD_BRUSH;
+  graphics_live_item.tooltip =
+      "Edit this tile's graphics sheet beside the Overworld canvas with live "
+      "preview.";
+  graphics_live_item.callback = [this]() {
+    if (editor_->blockset_selector_) {
+      editor_->status_ = editor_->OpenGraphicsForTile16Quadrant(
+          editor_->blockset_selector_->GetSelectedTileID(), 0,
+          /*stay_in_overworld=*/true);
+    }
+  };
+  editor_->blockset_canvas_.AddContextMenuItem(std::move(graphics_live_item));
   gui::CanvasMenuItem clone_item = edit_tile_item;
   clone_item.label = tr("Clone to next unused tile");
   clone_item.icon = ICON_MD_CONTENT_COPY;

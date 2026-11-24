@@ -60,7 +60,7 @@ class GraphicsPixelEditorPanel : public WindowContent {
   std::string GetIcon() const override { return ICON_MD_DRAW; }
   std::string GetEditorCategory() const override { return "Graphics"; }
   WindowPresentationPolicy GetPresentationPolicy() const override {
-    return WindowPresentationPolicy::CoreWorkspace();
+    return WindowPresentationPolicy::OptionalPopOut();
   }
   int GetPriority() const override { return 20; }
   bool IsVisibleByDefault() const override { return true; }

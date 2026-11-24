@@ -408,6 +408,11 @@ void GraphicsEditor::Initialize() {
 
   window_manager->RegisterWindowContent(
       std::make_unique<GraphicsPixelEditorPanel>([this]() {
+        // Keep Arena textures and live palette previews refreshed even when
+        // Pixel Editor is pinned alongside another active editor (e.g.
+        // OverworldEditor) where GraphicsEditor::Update() is not running.
+        SyncArenaFromStore(state_);
+        RefreshGraphicsPreviewPalettes(state_);
         if (pixel_editor_panel_) {
           status_ = pixel_editor_panel_->Update();
         }
