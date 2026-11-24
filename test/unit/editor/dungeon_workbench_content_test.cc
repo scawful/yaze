@@ -3411,6 +3411,8 @@ TEST_F(
   EXPECT_FALSE(reopened_room12->HasOverride(3 * 64 + 3));
 }
 
+}  // namespace
+
 struct DungeonRoomSelectorTestPeer {
   static void DrawHoverTooltip(DungeonRoomSelector& selector, int room_id,
                                const std::string& display_name) {
@@ -3426,6 +3428,8 @@ struct DungeonRoomSelectorTestPeer {
     return selector.filtered_room_indices_;
   }
 };
+
+namespace {
 
 TEST_F(DungeonWorkbenchResetUiTest,
        WallKitStudioSurfacesInRailQuickActionsAndPicker) {
