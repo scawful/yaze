@@ -47,6 +47,7 @@ class ProposalQueueTest : public ::testing::Test {
                    const std::string& title = "Room review") {
     return Write(id + ".json", json{{"format", "yaze-dungeon-proposal-overlay"},
                                     {"version", 1},
+                                    {"id", id},
                                     {"title", title},
                                     {"rooms", {258, "$012"}},
                                     {"layers", json::array()}}
@@ -179,6 +180,21 @@ TEST_F(ProposalQueueTest,
   EXPECT_EQ(second->id, offered->id);
   EXPECT_EQ(second->revision, 2);
   EXPECT_EQ(Read(root / "ROMs/base.sfc"), "baseline");
+}
+
+TEST_F(ProposalQueueTest, UnnamedDungeonPacketsWithSameFilenameStaySeparate) {
+  const std::string raw =
+      R"({"format":"yaze-dungeon-proposal-overlay","version":1,"rooms":[37],"layers":[]})";
+  auto first = OfferProposalToQueue(dir, Write("Agent A/proposal.json", raw));
+  auto second = OfferProposalToQueue(dir, Write("Agent B/proposal.json", raw));
+  ASSERT_TRUE(first.ok());
+  ASSERT_TRUE(second.ok());
+  EXPECT_NE(first->id, second->id);
+  auto again =
+      OfferProposalToQueue(dir, Write("Agent A/proposal.json", raw + "\n"));
+  ASSERT_TRUE(again.ok());
+  EXPECT_EQ(first->id, again->id);
+  EXPECT_EQ(again->revision, 2);
 }
 
 TEST_F(ProposalQueueTest, ConcurrentOffersPreserveEveryDistinctEntry) {

@@ -313,9 +313,14 @@ absl::StatusOr<ProposalQueueEntry> InspectPacket(
       entry.id = Field(doc, "id");
     if (entry.id.empty())
       entry.id = metadata.id;
-    if (entry.id.empty())
-      entry.id = path.stem().string();
-    entry.title = overlay.title;
+    // Overlays may have no intrinsic ID, including unrelated files both
+    // named proposal.json. The reference, not mutable bytes, is their identity.
+    if (entry.id.empty()) {
+      entry.id = "overlay-" + ComputeSourceArtifactSha256(
+                                  PortablePath(anchor, path.string()))
+                                  .substr(0, 24);
+    }
+    entry.title = overlay.title.empty() ? path.stem().string() : overlay.title;
     if (entry.summary.empty() && !overlay.notes.empty())
       entry.summary = overlay.notes.front();
     std::vector<std::string> rooms;
