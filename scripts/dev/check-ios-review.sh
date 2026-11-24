@@ -6,12 +6,27 @@ cd "$repo_root"
 check_dir="$(mktemp -d "${TMPDIR:-/tmp}/yaze-ios-review.XXXXXX")"
 trap 'rm -rf "$check_dir"' EXIT
 
+shared_foundation_sources=(
+  src/ios/iOS/KeychainStore.swift
+  src/ios/iOS/YazeSettingsStore.swift
+  src/ios/iOS/ProposalModels.swift
+  src/ios/iOS/CanvasAnnotationModels.swift
+  src/ios/iOS/BoardModels.swift
+  src/ios/iOS/DesktopAPIClient.swift
+  src/ios/iOS/DesktopDiscoveryService.swift
+)
+
 xcrun swiftc -parse-as-library \
-  src/ios/iOS/DesktopAPIClient.swift \
-  src/ios/iOS/DesktopDiscoveryService.swift \
+  "${shared_foundation_sources[@]}" \
   test/ios/desktop_api_connection_harness.swift \
   -o "$check_dir/desktop-connection-tests"
 "$check_dir/desktop-connection-tests"
+
+xcrun swiftc -parse-as-library \
+  "${shared_foundation_sources[@]}" \
+  test/ios/proposal_annotation_harness.swift \
+  -o "$check_dir/proposal-annotation-tests"
+"$check_dir/proposal-annotation-tests"
 
 sdk_path="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 swift_sources=()
