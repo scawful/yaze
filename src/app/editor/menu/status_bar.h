@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "app/editor/core/editor_context.h"
@@ -240,6 +241,10 @@ class StatusBar {
    * bottom of the viewport, outside the dockspace.
    */
   void Draw();
+  void SetProposalInboxAction(StatusBarSegmentOptions action) {
+    proposal_inbox_action_ = std::move(action);
+  }
+  void SetProposalInboxCount(int count) { proposal_inbox_count_ = count; }
 
   /**
    * @brief Get the height of the status bar
@@ -288,6 +293,8 @@ class StatusBar {
   StatusBarSegmentOptions dirty_scope_options_;
 
   // Manager-owned persistent notification (survives ClearEditorContributions)
+  int proposal_inbox_count_ = -1;
+  StatusBarSegmentOptions proposal_inbox_action_;
   bool has_notification_ = false;
   std::string notification_;
   StatusBarSegmentOptions notification_options_;

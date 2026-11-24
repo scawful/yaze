@@ -64,7 +64,6 @@ set(
   app/editor/annotation/annotation_canvas_controller.cc
   app/editor/annotation/annotation_canvas_tool.cc
   app/editor/annotation/annotation_store_registry.cc
-  app/editor/dungeon/dungeon_proposal_overlay.cc
   app/editor/dungeon/dungeon_canvas_room_states.cc
   app/editor/dungeon/room_state_preview.cc
   app/editor/dungeon/dungeon_editor_v2_minecart.cc
@@ -95,6 +94,7 @@ set(
   app/editor/editor_manager.cc
   app/editor/editor_manager_frame.cc
   app/editor/editor_manager_project_io.cc
+  app/editor/editor_manager_private_rom_diff.cc
   app/editor/editor_manager_proposals.cc
   app/editor/editor_manager_project_views.cc
   app/editor/editor_manager_sessions.cc
@@ -208,7 +208,6 @@ set(
   app/editor/overworld/maps/overworld_map_metadata.cc
   app/editor/overworld/maps/overworld_property_edit.cc
   app/editor/overworld/overworld_editor.cc
-  app/editor/overworld/live_proposal.cc
   app/editor/overworld/live_proposal_editor.cc
   app/editor/overworld/project_graphics_source.cc
   app/editor/overworld/project_graphics_source_ui.cc
@@ -267,6 +266,9 @@ set(
   app/editor/shell/windows/about_panel.cc
   app/editor/shell/windows/dashboard_panel.cc
   app/editor/shell/windows/project_management_panel.cc
+  app/editor/shell/windows/proposal_inbox_panel.cc
+  app/editor/shell/windows/proposal_preview.cc
+  app/editor/shell/windows/proposal_preview_data.cc
   app/editor/shell/windows/proposal_workspace_panel.cc
   app/editor/shell/windows/selection_properties_panel.cc
   app/editor/shell/windows/settings_panel.cc

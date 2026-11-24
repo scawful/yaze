@@ -21,10 +21,12 @@
 #include "absl/strings/str_format.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "app/editor/overworld/live_proposal.h"
 #include "core/actor_proposal.h"
 #include "core/project.h"
 #include "core/project_editor_lock.h"
 #include "core/project_plan_agent.h"
+#include "core/proposal_queue.h"
 #include "core/source_artifact_publisher.h"
 
 namespace yaze::core {
@@ -1568,6 +1570,20 @@ absl::StatusOr<ValidatedProposalPacket> ValidateProposalPacket(
     out.default_filename = "proposal.json";
     return out;
   }
+  if (schema == kOpsLiveOverworldProposalSchemaV2) {
+    auto parsed = editor::ParseLiveProposal(json_text, kMaxOverworldMapId + 1,
+                                            kMaxTile16Id + 1);
+    if (!parsed.ok())
+      return parsed.status();
+    out.kind = UnifiedProposalKind::kLiveOverworld;
+    out.id = parsed->id;
+    out.title = parsed->title;
+    out.map_id = parsed->map_id;
+    out.default_filename = "proposal.json";
+    for (const auto& attachment : parsed->attachments)
+      out.attachment_paths.push_back(attachment.path);
+    return out;
+  }
   if (schema == kOpsLiveOverworldProposalSchema) {
     out.kind = UnifiedProposalKind::kLiveOverworld;
     out.id = OptionalString(root, "id");
@@ -1755,7 +1771,8 @@ UnifiedProposalScan ScanUnifiedProposals(const fs::path& review_boards_dir,
         return;
       }
       const std::string fname = file.filename().string();
-      if (absl::StartsWith(fname, "feedback-") || fname == "board.json") {
+      if (file == ProposalQueueFile(proposals_dir) ||
+          absl::StartsWith(fname, "feedback-") || fname == "board.json") {
         return;
       }
       const bool strict =
@@ -1820,6 +1837,7 @@ UnifiedProposalScan ScanUnifiedProposals(const fs::path& review_boards_dir,
       const std::string schema = OptionalString(root, "schema");
       if (schema != kActorProposalSchema &&
           schema != kOpsLiveOverworldProposalSchema &&
+          schema != kOpsLiveOverworldProposalSchemaV2 &&
           schema != kLandingRequestSchema && schema != kPlanAgentUpdateSchema) {
         if (cand.strict_named) {
           scan.errors.push_back(

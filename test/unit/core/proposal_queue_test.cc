@@ -1,0 +1,256 @@
+#include "core/proposal_queue.h"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <string>
+#include <vector>
+
+#include "core/planning_ops_index.h"
+#include "core/project.h"
+#include "core/source_artifact_publisher.h"
+#include "gtest/gtest.h"
+#include "nlohmann/json.hpp"
+
+namespace yaze::core {
+namespace {
+namespace fs = std::filesystem;
+using nlohmann::json;
+
+class ProposalQueueTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    root = fs::temp_directory_path() /
+           ("yaze-queue-" +
+            std::to_string(
+                std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root);
+    root = fs::canonical(root);
+    dir = root / ".workspace" / "proposals";
+  }
+  void TearDown() override {
+    std::error_code ec;
+    fs::remove_all(root, ec);
+  }
+  fs::path Write(const fs::path& name, const std::string& bytes) {
+    auto file = root / name;
+    fs::create_directories(file.parent_path());
+    std::ofstream(file, std::ios::binary) << bytes;
+    return file;
+  }
+  std::string Read(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), {}};
+  }
+  fs::path Overlay(const std::string& id,
+                   const std::string& title = "Room review") {
+    return Write(id + ".json", json{{"format", "yaze-dungeon-proposal-overlay"},
+                                    {"version", 1},
+                                    {"id", id},
+                                    {"title", title},
+                                    {"rooms", {258, "$012"}},
+                                    {"layers", json::array()}}
+                                   .dump());
+  }
+  fs::path root;
+  fs::path dir;
+};
+
+TEST_F(ProposalQueueTest, MissingQueueIsReadOnlyAndUsesProjectResolver) {
+  project::YazeProject project;
+  EXPECT_TRUE(ProposalQueueDirectory(project).empty());
+  project.filepath = (root / "project.yaze").string();
+  EXPECT_EQ(ProposalQueueDirectory(project), dir);
+  project.planning.proposals_dir = (root / "custom").string();
+  EXPECT_EQ(ProposalQueueDirectory(project), root / "custom");
+  auto rows = LoadProposalQueue(dir);
+  ASSERT_TRUE(rows.ok()) << rows.status();
+  EXPECT_TRUE(rows->empty());
+  EXPECT_FALSE(fs::exists(dir));
+}
+
+TEST_F(ProposalQueueTest, RetryPreservesLaterAndNewRevisionRequiresReview) {
+  const auto packet = Overlay("temple");
+  const auto feedback = Write("temple.json.feedback.json", "artist note");
+  ProposalQueueMetadata metadata;
+  metadata.author = "Gemini";
+  metadata.branch = "gemini/rooms";
+  auto row = OfferProposalToQueue(dir, packet, metadata);
+  ASSERT_TRUE(row.ok()) << row.status();
+  EXPECT_EQ(row->target, "Room $102, Room $012");
+  auto later =
+      SetProposalQueueState(dir, "dungeon", "temple",
+                            ProposalQueueState::kLater, row->revision_sha256);
+  ASSERT_TRUE(later.ok()) << later.status();
+  auto again = OfferProposalToQueue(dir, packet);
+  ASSERT_TRUE(again.ok());
+  EXPECT_EQ(again->updated_at, later->updated_at);
+  EXPECT_EQ(again->revision, 1);
+  EXPECT_EQ(again->state, ProposalQueueState::kLater);
+  Overlay("temple", "Revised");
+  EXPECT_FALSE(VerifyProposalQueueEntry(*again).ok());
+  auto next = OfferProposalToQueue(dir, packet, metadata);
+  ASSERT_TRUE(next.ok()) << next.status();
+  EXPECT_EQ(next->revision, 2);
+  EXPECT_EQ(next->state, ProposalQueueState::kQueued);
+  EXPECT_TRUE(
+      absl::IsAborted(SetProposalQueueState(dir, "dungeon", "temple",
+                                            ProposalQueueState::kDismissed,
+                                            row->revision_sha256)
+                          .status()));
+  auto done = SetProposalQueueState(dir, "dungeon", "temple",
+                                    ProposalQueueState::kApplied,
+                                    next->revision_sha256);
+  ASSERT_TRUE(done.ok());
+  EXPECT_EQ(done->state, ProposalQueueState::kApplied);
+  EXPECT_EQ(Read(feedback), "artist note");
+  fs::remove(packet);
+  auto list = LoadProposalQueue(dir);
+  ASSERT_TRUE(list.ok());
+  ASSERT_EQ(list->size(), 1);
+  EXPECT_FALSE(VerifyProposalQueueEntry(list->front()).ok());
+}
+
+TEST_F(ProposalQueueTest, ValidatesAllPacketTypesAndSeparatesSameIdByKind) {
+  const auto dungeon = Overlay("keeper");
+  Write(
+      "actor.json",
+      R"({"schema":"yaze.actor_proposal.v1","id":"keeper","name":"Keeper","domain":"dungeon","target":287,"sprite_id":232,"instance":0,"expected":[[5,21,0,0,0]],"destination":[6,21]})");
+  auto cell = json{{"x", 0}, {"y", 0}, {"expected", 1}, {"proposed", 2}};
+  auto live = json{{"schema", "yaze.overworld_live_proposal.v1"},
+                   {"title", "Door"},
+                   {"id", "keeper"},
+                   {"map_id", 18},
+                   {"cells", {cell}}};
+  const auto ow = Write("ow.json", live.dump());
+  ASSERT_TRUE(OfferProposalToQueue(dir, dungeon).ok());
+  ASSERT_TRUE(OfferProposalToQueue(dir, root / "actor.json").ok());
+  auto v1 = OfferProposalToQueue(dir, ow);
+  ASSERT_TRUE(v1.ok()) << v1.status();
+  live["schema"] = "yaze.overworld_live_proposal.v2";
+  live["groups"] = {{{"id", "route"}, {"label", "Route"}}};
+  live["cells"][0]["group"] = "route";
+  live["cells"][0]["map_id"] = 18;
+  Write("ow.json", live.dump());
+  auto v2 = OfferProposalToQueue(dir, ow);
+  ASSERT_TRUE(v2.ok()) << v2.status();
+  EXPECT_EQ(v2->revision, 2);
+  auto indexed = ValidateProposalPacket(live.dump());
+  ASSERT_TRUE(indexed.ok()) << indexed.status();
+  EXPECT_EQ(indexed->map_id, 18);
+  Write(dir / "offered.json", live.dump());
+  auto scan = ScanUnifiedProposals({}, dir);
+  ASSERT_TRUE(scan.errors.empty());
+  ASSERT_EQ(scan.proposals.size(), 1);
+  EXPECT_EQ(scan.proposals.front().id, "keeper");
+  live["cells"][0]["group"] = "absent";
+  Write("ow.json", live.dump());
+  EXPECT_FALSE(OfferProposalToQueue(dir, ow).ok());
+  auto list = LoadProposalQueue(dir);
+  ASSERT_TRUE(list.ok());
+  EXPECT_EQ(list->size(), 3);
+}
+
+TEST_F(ProposalQueueTest,
+       PrivatePairMovesWithProjectAndBoundFilesAreRechecked) {
+  auto base = Write("ROMs/base.sfc", "baseline");
+  auto candidate = Write("Private/test.sfc", "candidate");
+  auto offered = OfferPrivateRomToQueue(dir, base, candidate);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+  EXPECT_EQ(offered->candidate_sha256,
+            ComputeSourceArtifactSha256("candidate"));
+  const auto body = Read(ProposalQueueFile(dir));
+  EXPECT_EQ(body.find(root.string()), std::string::npos);
+  auto moved = root.string() + "-relocated";
+  fs::rename(root, moved);
+  root = moved;
+  dir = root / ".workspace" / "proposals";
+  auto rows = LoadProposalQueue(dir);
+  ASSERT_TRUE(rows.ok());
+  ASSERT_EQ(rows->size(), 1);
+  const auto item = rows->front();
+  EXPECT_EQ(fs::path(item.candidate_rom_path), root / "Private" / "test.sfc");
+  EXPECT_TRUE(VerifyProposalQueueEntry(item).ok());
+  Write("Private/test.sfc", "second version");
+  EXPECT_FALSE(VerifyProposalQueueEntry(item).ok());
+  auto second = OfferPrivateRomToQueue(dir, root / "ROMs/base.sfc",
+                                       root / "Private/test.sfc");
+  ASSERT_TRUE(second.ok());
+  EXPECT_EQ(second->id, offered->id);
+  EXPECT_EQ(second->revision, 2);
+  EXPECT_EQ(Read(root / "ROMs/base.sfc"), "baseline");
+}
+
+TEST_F(ProposalQueueTest, UnnamedDungeonPacketsWithSameFilenameStaySeparate) {
+  const std::string raw =
+      R"({"format":"yaze-dungeon-proposal-overlay","version":1,"rooms":[37],"layers":[]})";
+  auto first = OfferProposalToQueue(dir, Write("Agent A/proposal.json", raw));
+  auto second = OfferProposalToQueue(dir, Write("Agent B/proposal.json", raw));
+  ASSERT_TRUE(first.ok());
+  ASSERT_TRUE(second.ok());
+  EXPECT_NE(first->id, second->id);
+  auto again =
+      OfferProposalToQueue(dir, Write("Agent A/proposal.json", raw + "\n"));
+  ASSERT_TRUE(again.ok());
+  EXPECT_EQ(first->id, again->id);
+  EXPECT_EQ(again->revision, 2);
+}
+
+TEST_F(ProposalQueueTest, ConcurrentOffersPreserveEveryDistinctEntry) {
+  std::vector<std::future<absl::Status>> futures;
+  for (int i = 0; i < 8; ++i) {
+    auto packet = Overlay("proposal-" + std::to_string(i));
+    futures.push_back(std::async(std::launch::async, [this, packet] {
+      return OfferProposalToQueue(dir, packet).status();
+    }));
+  }
+  for (auto& future : futures)
+    EXPECT_TRUE(future.get().ok());
+  auto rows = LoadProposalQueue(dir);
+  ASSERT_TRUE(rows.ok());
+  EXPECT_EQ(rows->size(), 8);
+}
+
+TEST_F(ProposalQueueTest, InvalidQueueRefusesOverwrite) {
+  auto file = Write(ProposalQueueFile(dir), "{bad");
+  auto offered = OfferProposalToQueue(dir, Overlay("keep"));
+  EXPECT_TRUE(absl::IsDataLoss(offered.status()));
+  EXPECT_EQ(Read(file), "{bad");
+}
+
+TEST_F(ProposalQueueTest, WorkbenchIncludesSavedDraftAndPreservedBaseline) {
+  const auto packet = root / "packet";
+  Write("packet/Draft.yazeproj/project.yaze", "[files]\nrom_filename=rom\n");
+  Write("packet/Draft.yazeproj/rom", "draft pixels");
+  Write("packet/baseline.rom", "original pixels");
+  Write("packet/baseline-files.json", "{}");
+  Write("packet/baseline.json", "{}");
+  json manifest = {
+      {"schema", "yaze.proposal-workbench.v1"},
+      {"proposal_id", "draft1"},
+      {"domain", "overworld"},
+      {"target", 18},
+      {"draft_project", "Draft.yazeproj"},
+      {"rom", "rom"},
+      {"references", json::array()},
+      {"baseline_rom_sha256", ComputeSourceArtifactSha256("original pixels")},
+      {"baseline_inventory_sha256", ComputeSourceArtifactSha256("{}")},
+      {"baseline_files_inventory_sha256", ComputeSourceArtifactSha256("{}")}};
+  Write("packet/proposal.json", manifest.dump());
+  Write("packet/Unrelated.yazeproj/project.yaze",
+        "[files]\nrom_filename=rom\n");
+  EXPECT_FALSE(OfferProposalToQueue(dir, packet / "Unrelated.yazeproj").ok());
+  auto row = OfferProposalToQueue(dir, packet / "Draft.yazeproj");
+  ASSERT_TRUE(row.ok()) << row.status();
+  EXPECT_EQ(row->packet_path, packet.string());
+  EXPECT_EQ(row->candidate_sha256, ComputeSourceArtifactSha256("draft pixels"));
+  Write("packet/Draft.yazeproj/notes.txt", "source change");
+  EXPECT_FALSE(VerifyProposalQueueEntry(*row).ok());
+  auto revised = OfferProposalToQueue(dir, packet / "proposal.json");
+  ASSERT_TRUE(revised.ok());
+  EXPECT_EQ(revised->revision, 2);
+}
+
+}  // namespace
+}  // namespace yaze::core

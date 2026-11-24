@@ -15,7 +15,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "app/editor/dungeon/dungeon_proposal_overlay.h"
-#include "app/editor/overworld/painting/tile_painting_manager.h"
+#include "core/guarded_tile_cell.h"
 
 namespace yaze::editor {
 

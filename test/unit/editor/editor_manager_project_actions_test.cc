@@ -28,6 +28,7 @@
 #include "app/editor/shell/dialogs/rom_load_options_dialog.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/shell/windows/project_management_panel.h"
+#include "app/editor/shell/windows/proposal_inbox_panel.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/session/project_build_workflow.h"
 #include "app/gfx/backend/null_renderer.h"
@@ -44,6 +45,7 @@
 #include "rom/rom.h"
 #include "test_utils.h"
 #include "testing.h"
+#include "util/file_util.h"
 #include "util/i18n/tr.h"
 #include "util/indexed_png.h"
 #include "util/platform_paths.h"
@@ -56,6 +58,18 @@
 #include "nlohmann/json.hpp"
 
 namespace yaze::editor {
+
+struct ProposalInboxPanelTestPeer {
+  using Action = ProposalInboxPanel::Action;
+  static absl::Status Act(ProposalInboxPanel& panel,
+                          core::ProposalQueueEntry entry, Action action) {
+    panel.RunAction(entry, action);
+    return panel.action_error_.empty()
+               ? absl::OkStatus()
+               : absl::FailedPreconditionError(panel.action_error_);
+  }
+  static void ExpirePoll(ProposalInboxPanel& panel) { panel.next_check_ = {}; }
+};
 namespace {
 
 #ifdef _WIN32
@@ -5018,6 +5032,191 @@ class EditorControlRomSwapTest : public ::testing::Test {
   std::vector<uint8_t> rom_before_;
 };
 
+TEST_F(EditorControlRomSwapTest,
+       PrivateRomComparisonRequiresPendingDungeonRoomSave) {
+  const auto offer = core::OfferPrivateRomToQueue(temp_dir_.path / "proposals",
+                                                  rom_path_, candidate_path_);
+  ASSERT_TRUE(offer.ok()) << offer.status();
+  auto* dungeon = manager_->GetCurrentEditorSet()->GetEditorAs<DungeonEditorV2>(
+      EditorType::kDungeon);
+  ASSERT_NE(dungeon, nullptr);
+  dungeon->rooms()[0].SetPalette(0x2A);
+  ASSERT_TRUE(dungeon->HasPendingDungeonChanges());
+  ASSERT_EQ(manager_->GetCurrentRom()->vector(), rom_before_);
+  const auto status = manager_->OpenPrivateRomDiffForReview(*offer);
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_NE(status.message().find("Save"), std::string_view::npos);
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), rom_before_);
+  manager_->Quit();
+  EXPECT_TRUE(manager_->HasPendingUnsavedSessionAction());
+  manager_->CancelPendingUnsavedSessionAction();
+}
+
+TEST_F(EditorControlRomSwapTest,
+       PrivateRomExportChecksNewPaletteEditsAndKeepsBufferedRomChanges) {
+  const auto offer = core::OfferPrivateRomToQueue(temp_dir_.path / "proposals",
+                                                  rom_path_, candidate_path_);
+  ASSERT_TRUE(offer.ok()) << offer.status();
+  // Edits already represented in the ROM image are part of the copy.
+  constexpr size_t changed_pc = 0x30;
+  const auto* before = manager_->GetCurrentRom();
+  const uint8_t changed = before->vector()[changed_pc] ^ 0x7F;
+  ASSERT_OK(manager_->GetCurrentRom()->WriteByte(changed_pc, changed));
+  const auto buffered = manager_->GetCurrentRom()->vector();
+  ASSERT_OK(manager_->OpenPrivateRomDiffForReview(*offer));
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280, 900);
+  io.DeltaTime = 1.0f / 60.0f;
+  const auto draw = [&]() {
+    ImGui::NewFrame();
+    manager_->DrawPrivateRomDiffForReview();
+    ImGui::Render();
+  };
+  draw();
+  auto* view =
+      ImGui::FindWindowByName("Private ROM comparison###PrivateRomComparison");
+  ASSERT_NE(view, nullptr);
+  ImGui::ActivateItemByID(view->GetID("Select applicable"));
+  draw();
+  const auto save_copy = [&](const std::filesystem::path& path) {
+    util::ScopedSaveFileDialogResultForTesting dialog(path.string());
+    ImGui::ActivateItemByID(view->GetID("Save merged copy…"));
+    draw();
+    return dialog.consumed();
+  };
+  const auto first = temp_dir_.path / "buffered.sfc";
+  EXPECT_TRUE(save_copy(first));
+  ASSERT_TRUE(std::filesystem::exists(first));
+  ASSERT_EQ(static_cast<uint8_t>(ReadFile(first).at(changed_pc)), changed);
+
+  auto* data = manager_->GetCurrentGameData();
+  ASSERT_NE(data, nullptr);
+  auto* group = data->palette_groups.get_group("dungeon_main");
+  ASSERT_NE(group, nullptr);
+  group->clear();
+  gfx::SnesPalette palette;
+  palette.AddColor(gfx::SnesColor(0x0100));
+  group->AddPalette(palette);
+  auto& palettes = gfx::PaletteManager::Get();
+  palettes.Initialize(data);
+  absl::Cleanup reset = [&palettes]() {
+    palettes.ResetForTesting();
+  };
+  ASSERT_OK(palettes.SetColor("dungeon_main", 0, 0, gfx::SnesColor(0x1111)));
+  ASSERT_TRUE(palettes.HasUnsavedChanges(data));
+  ASSERT_EQ(manager_->GetCurrentRom()->vector(), buffered);
+
+  const auto stale_copy = temp_dir_.path / "stale.sfc";
+  EXPECT_FALSE(save_copy(stale_copy));
+  EXPECT_FALSE(std::filesystem::exists(stale_copy));
+  EXPECT_TRUE(palettes.HasUnsavedChanges(data));
+  EXPECT_EQ(manager_->GetCurrentRom()->vector(), buffered);
+}
+
+// The test inputs have four separate ranges in file order: conflict, two
+// applicable bytes, then an already-applied byte. Select just the first usable
+// row through the same ImGui checkbox the editor draws.
+void VerifySelectiveRomCopy(EditorManager& manager,
+                            const core::ProposalQueueEntry& offer,
+                            const std::filesystem::path& output,
+                            size_t selected_pc, uint8_t selected_value) {
+  const auto before = manager.GetCurrentRom()->vector();
+  ASSERT_LT(selected_pc, before.size());
+  ASSERT_NE(before[selected_pc], selected_value);
+  const auto current_path = manager.GetCurrentRom()->filename();
+  ASSERT_NE(manager.GetCurrentProject(), nullptr);
+  const auto project_path = manager.GetCurrentProject()->filepath;
+  const auto source_session = manager.GetCurrentSessionId();
+  const auto initial_sessions =
+      manager.session_coordinator()->GetTotalSessionCount();
+  ASSERT_FALSE(std::filesystem::exists(output));
+  ASSERT_OK(manager.OpenPrivateRomDiffForReview(offer));
+
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280, 900);
+  io.DeltaTime = 1.0f / 60.0f;
+  const auto draw = [&]() {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(780, 740));
+    manager.DrawPrivateRomDiffForReview();
+    ImGui::Render();
+  };
+  draw();
+  auto* view =
+      ImGui::FindWindowByName("Private ROM comparison###PrivateRomComparison");
+  ASSERT_NE(view, nullptr);
+  const auto activate = [&](ImGuiID id) {
+    ImGui::ActivateItemByID(id);
+    draw();
+  };
+  const ImGuiID range_table = view->GetID("##rom_ranges");
+  const ImGuiID second_row = ImGui::GetIDWithSeed(1, range_table);
+  activate(ImGui::GetIDWithSeed("##include", nullptr, second_row));
+  {
+    util::ScopedSaveFileDialogResultForTesting dialog(output.string());
+    activate(view->GetID("Save merged copy…"));
+    ASSERT_TRUE(dialog.consumed());
+  }
+  auto expected = before;
+  expected[selected_pc] = selected_value;
+  const auto exported = util::ReadBinaryFile(output.string());
+  ASSERT_TRUE(exported.ok()) << exported.status();
+  ASSERT_EQ(*exported, expected);
+  ASSERT_EQ(manager.GetCurrentSessionId(), source_session);
+  ASSERT_EQ(manager.GetCurrentRom()->vector(), before);
+
+  activate(view->GetID("Open merged copy"));
+  EXPECT_EQ(manager.session_coordinator()->GetTotalSessionCount(),
+            initial_sessions + 1);
+  EXPECT_NE(manager.GetCurrentSessionId(), source_session);
+  EXPECT_EQ(manager.GetCurrentRom()->filename(), output.string());
+  EXPECT_EQ(manager.GetCurrentRom()->vector(), expected);
+  const auto state = nlohmann::json::parse(
+      manager.ExecuteEditorControl(R"({"command":"status"})"))["state"];
+  const auto& sessions = state["sessions"];
+  EXPECT_TRUE(
+      std::any_of(sessions.begin(), sessions.end(), [&](const auto& item) {
+        return item["session_id"] == source_session &&
+               item["rom_path"] == current_path &&
+               item["project_path"] == project_path && item["active"] == false;
+      }));
+  ::testing::Test::RecordProperty("source_session",
+                                  static_cast<int>(source_session));
+  ::testing::Test::RecordProperty(
+      "merged_session", static_cast<int>(manager.GetCurrentSessionId()));
+}
+
+TEST_F(EditorControlRomSwapTest,
+       PrivateRomSelectedRangeReopensInSeparateSession) {
+  const auto baseline = temp_dir_.path / "baseline.sfc";
+  auto base = rom_before_;
+  base[0x10] = 1;  // Current-only edit.
+  base[0x20] = 2;  // Conflict.
+  base[0x50] = 5;  // Already in current.
+  auto candidate = base;
+  candidate[0x20] = 9;
+  candidate[0x30] = 3;
+  candidate[0x40] = 4;
+  candidate[0x50] = rom_before_[0x50];
+  ASSERT_OK(util::WriteBinaryFile(baseline.string(), base));
+  ASSERT_OK(util::WriteBinaryFile(candidate_path_.string(), candidate));
+  const auto offer = core::OfferPrivateRomToQueue(temp_dir_.path / "proposals",
+                                                  baseline, candidate_path_);
+  ASSERT_TRUE(offer.ok()) << offer.status();
+  VerifySelectiveRomCopy(*manager_, *offer, temp_dir_.path / "one-byte.sfc",
+                         0x30, candidate[0x30]);
+  const auto expect_source = [](const std::filesystem::path& path,
+                                const std::vector<uint8_t>& expected) {
+    const auto bytes = util::ReadBinaryFile(path.string());
+    ASSERT_TRUE(bytes.ok()) << bytes.status();
+    EXPECT_EQ(*bytes, expected) << path;
+  };
+  expect_source(rom_path_, rom_before_);
+  expect_source(baseline, base);
+  expect_source(candidate_path_, candidate);
+  EXPECT_EQ(ReadFile(project_path_), descriptor_before_);
+}
+
 TEST_F(EditorControlRomSwapTest, RejectsEachStaleIdentityAndMalformedArgument) {
   const auto request = Request();
   const std::vector<std::pair<std::string, nlohmann::json>> stale_fields = {
@@ -5745,6 +5944,123 @@ TEST_F(EditorControlRomSwapTest, ShowcaseOffersBothOverworldPacketVersions) {
   ASSERT_OK(manager_->ExecuteAgentShowcaseAction(overlay));
   EXPECT_EQ(manager_->GetCurrentEditor(), overworld);
   EXPECT_EQ(dungeon->current_room_id(), 18);
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalInboxTracksQuietOffersAndHistoryWithoutNavigation) {
+  using Action = ProposalInboxPanelTestPeer::Action;
+  const auto& project = *manager_->GetCurrentProject();
+  const auto directory = core::ProposalQueueDirectory(project);
+  auto* panel = dynamic_cast<ProposalInboxPanel*>(
+      manager_->GetWindowManager()->GetWindowContent(
+          manager_->GetCurrentSessionId(), "proposal.inbox"));
+  ASSERT_NE(panel, nullptr);
+  panel->Poll(&project, true);
+  ASSERT_EQ(panel->pending_count(), 0);
+  const auto* previous = manager_->GetCurrentEditor();
+  const auto path = temp_dir_.path / "packet.json";
+  nlohmann::json bytes = {
+      {"schema", "yaze.overworld_live_proposal.v1"},
+      {"id", "shore"},
+      {"title", "Shore"},
+      {"map_id", 0},
+      {"cells", {{{"x", 2}, {"y", 8}, {"expected", 1}, {"proposed", 2}}}}};
+  std::ofstream(path) << bytes.dump();
+  auto offered = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+  panel->Poll(&project);
+  EXPECT_EQ(panel->pending_count(), 0);  // A steady frame does no directory IO.
+  ProposalInboxPanelTestPeer::ExpirePoll(*panel);
+  panel->Poll(&project);
+  EXPECT_EQ(panel->pending_count(), 1);
+  EXPECT_EQ(manager_->GetCurrentEditor(), previous);
+  auto act = [&](Action action, core::ProposalQueueState expected) {
+    auto before = core::LoadProposalQueue(directory);
+    ASSERT_TRUE(before.ok());
+    ASSERT_EQ(before->size(), 1u);
+    ASSERT_OK(ProposalInboxPanelTestPeer::Act(*panel, before->front(), action));
+    panel->Poll(&project);
+    auto after = core::LoadProposalQueue(directory);
+    ASSERT_TRUE(after.ok());
+    EXPECT_EQ(after->front().state, expected);
+  };
+  act(Action::kLater, core::ProposalQueueState::kLater);
+  EXPECT_EQ(panel->pending_count(), 1);
+  act(Action::kDismiss, core::ProposalQueueState::kDismissed);
+  EXPECT_EQ(panel->pending_count(), 0);
+  act(Action::kRestore, core::ProposalQueueState::kQueued);
+  bytes["cells"][0]["proposed"] = 3;
+  std::ofstream(path) << bytes.dump();
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, *offered, Action::kOpen).ok());
+  auto new_revision = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(new_revision.ok());
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, *offered, Action::kDismiss).ok());
+  EXPECT_EQ(core::LoadProposalQueue(directory)->front().state,
+            core::ProposalQueueState::kQueued);
+  EXPECT_EQ(manager_->GetCurrentEditor(), previous);
+  ExpectUnchanged();
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalInboxAppliesOnlyTheReviewedOverworldRevision) {
+  using Action = ProposalInboxPanelTestPeer::Action;
+  const char* fixture = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!fixture || !*fixture)
+    GTEST_SKIP() << "Set YAZE_TEST_ROM_OOS to an Oracle ROM copy";
+  std::filesystem::copy_file(fixture, rom_path_,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_OK(manager_->ReloadProjectRom());
+  ASSERT_OK(manager_->EnsureEditorAssetsLoaded(EditorType::kOverworld));
+  auto* world = manager_->GetCurrentEditorSet()->GetEditorAs<OverworldEditor>(
+      EditorType::kOverworld);
+  auto& tile = world->overworld().GetMapTiles(0)[2][8];
+  const int old = tile;
+  const int next = old == 1 ? 2 : 1;
+  const auto path = temp_dir_.path / "shore.json";
+  std::ofstream(path)
+      << nlohmann::json(
+             {{"schema", "yaze.overworld_live_proposal.v1"},
+              {"id", "shore"},
+              {"title", "Shore path"},
+              {"map_id", 0},
+              {"cells",
+               {{{"x", 2}, {"y", 8}, {"expected", old}, {"proposed", next}}}}})
+             .dump();
+  const auto& project = *manager_->GetCurrentProject();
+  const auto directory = core::ProposalQueueDirectory(project);
+  auto row = core::OfferProposalToQueue(directory, path);
+  ASSERT_TRUE(row.ok()) << row.status();
+  manager_->OpenProposalInbox();
+  EXPECT_TRUE(manager_->GetWindowManager()->IsProjectViewWindow(
+      manager_->GetCurrentSessionId(), "proposal.inbox"));
+  EXPECT_FALSE(manager_->GetWindowManager()->IsWindowPinned(
+      manager_->GetCurrentSessionId(), "proposal.inbox"));
+  auto* panel = dynamic_cast<ProposalInboxPanel*>(
+      manager_->GetWindowManager()->GetWindowContent(
+          manager_->GetCurrentSessionId(), "proposal.inbox"));
+  ASSERT_NE(panel, nullptr);
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, *row, Action::kApply).ok());
+  ASSERT_OK(ProposalInboxPanelTestPeer::Act(*panel, *row, Action::kOpen));
+  ASSERT_EQ(tile, old);
+  auto reviewed = core::LoadProposalQueue(directory);
+  ASSERT_TRUE(reviewed.ok());
+  ASSERT_EQ(reviewed->front().state, core::ProposalQueueState::kInReview);
+  tile = old != 7 && next != 7 ? 7 : 8;
+  EXPECT_FALSE(
+      ProposalInboxPanelTestPeer::Act(*panel, reviewed->front(), Action::kApply)
+          .ok());
+  EXPECT_EQ(core::LoadProposalQueue(directory)->front().state,
+            core::ProposalQueueState::kInReview);
+  tile = old;
+  ASSERT_OK(ProposalInboxPanelTestPeer::Act(*panel, reviewed->front(),
+                                            Action::kApply));
+  EXPECT_EQ(tile, next);
+  EXPECT_EQ(core::LoadProposalQueue(directory)->front().state,
+            core::ProposalQueueState::kApplied);
+  EXPECT_EQ(ReadFile(rom_path_), ReadFile(fixture));
 }
 
 TEST_F(EditorControlRomSwapTest, WorkflowActionRefreshCacheSkipsSteadyFrames) {

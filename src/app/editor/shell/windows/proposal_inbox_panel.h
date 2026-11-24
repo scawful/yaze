@@ -1,0 +1,80 @@
+#ifndef YAZE_APP_EDITOR_SHELL_WINDOWS_PROPOSAL_INBOX_PANEL_H_
+#define YAZE_APP_EDITOR_SHELL_WINDOWS_PROPOSAL_INBOX_PANEL_H_
+
+#include <chrono>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "app/editor/shell/windows/proposal_preview.h"
+#include "app/editor/system/editor_panel.h"
+#include "app/gui/core/icons.h"
+#include "core/proposal_queue.h"
+
+namespace yaze::editor {
+
+class ProposalInboxPanel : public WindowContent {
+ public:
+  using Entry = core::ProposalQueueEntry;
+  using State = core::ProposalQueueState;
+  struct Actions {
+    std::function<absl::Status(const Entry&)> open;
+    std::function<absl::Status(const Entry&)> diff;
+    std::function<bool(const Entry&)> can_apply;
+    std::function<absl::Status(const Entry&)> apply;
+    std::function<std::string()> baseline;
+  };
+
+  explicit ProposalInboxPanel(Actions actions) : actions_(std::move(actions)) {}
+  std::string GetId() const override { return "proposal.inbox"; }
+  std::string GetDisplayName() const override { return "Proposals"; }
+  std::string GetIcon() const override { return ICON_MD_INBOX; }
+  std::string GetEditorCategory() const override { return "Project"; }
+  WindowScope GetScope() const override { return WindowScope::kGlobal; }
+  WindowLifecycle GetWindowLifecycle() const override {
+    return WindowLifecycle::CrossEditor;
+  }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::CoreWorkspace();
+  }
+
+  float GetPreferredWidth() const override { return 960.0f; }
+  float GetPreferredHeight() const override { return 620.0f; }
+  void OnClose() override { preview_.Clear(); }
+
+  void Poll(const project::YazeProject* project, bool force = false);
+  int pending_count() const { return pending_count_; }
+  void Draw(bool* open) override;
+
+ private:
+  friend struct ProposalInboxPanelTestPeer;
+  void Reload();
+  void DrawRow(const Entry& row);
+  void DrawDetails(const Entry& row);
+  bool MatchesFilter(const Entry& row) const;
+  void DrawAddRom();
+  enum class Action { kOpen, kCompare, kApply, kLater, kDismiss, kRestore };
+  std::optional<std::pair<Entry, Action>> requested_;
+  std::string baseline_, candidate_, add_error_;
+  std::filesystem::path add_owner_;
+  void RunAction(const Entry& row, Action action);
+  void ChangeState(const Entry& row, State state);
+
+  ProposalPreview preview_;
+  Actions actions_;
+  std::filesystem::path directory_;
+  std::string project_path_;
+  std::optional<std::filesystem::file_time_type> stamp_;
+  std::chrono::steady_clock::time_point next_check_{};
+  std::vector<Entry> rows_;
+  std::string selected_kind_, selected_id_, search_, load_error_, action_error_;
+  int pending_count_ = 0;
+  bool history_ = false;
+  bool refresh_requested_ = false;
+};
+
+}  // namespace yaze::editor
+#endif

@@ -90,6 +90,7 @@ void EditorManager::UpdateEditorState() {
   status_ = absl::OkStatus();
   PollProjectWorkflowTasks();
   PollExternalRomChange();
+  PollProposalInbox();
   PollLocalUpdateChannel();
   RefreshWorkflowActionsIfChanged();
   // Check for layout rebuild requests and execute if needed (delegated to LayoutCoordinator)
@@ -576,6 +577,7 @@ void EditorManager::DrawMainMenuBar() {
 }
 
 void EditorManager::DrawSecondaryWindows() {
+  DrawPrivateRomDiffForReview();
 
   // ImGui debug windows
   if (ui_coordinator_) {

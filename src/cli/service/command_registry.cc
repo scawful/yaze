@@ -457,13 +457,19 @@ void CommandRegistry::RegisterHandlers(
         metadata.description =
             "Unified sorted inbox of review boards & proposals";
         metadata.examples = {
+            "z3ed proposal-list --project MyProject.yaze --queue "
+            "--waiting-only",
             "z3ed proposal-list --project MyProject.yaze --waiting-only"};
       } else if (name == "proposal-offer") {
         metadata.description =
             "Validate, atomically stage, or offer a proposal";
         metadata.examples = {
             "z3ed proposal-offer --packet proposal.json "
-            "--project MyProject.yaze --stage-only"};
+            "--project MyProject.yaze --stage-only",
+            "z3ed proposal-offer --project MyProject.yaze --queue --packet "
+            "proposal.json",
+            "z3ed proposal-offer --project MyProject.yaze --queue --base-rom "
+            "original.sfc --private-rom draft.sfc"};
       }
     } else if (name.find("rom-") == 0) {
       metadata.category = "rom";

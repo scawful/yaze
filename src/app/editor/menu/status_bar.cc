@@ -371,6 +371,13 @@ void StatusBar::Draw() {
       DrawSessionSegment();
     }
 
+    if (proposal_inbox_count_ >= 0 && proposal_inbox_action_.on_click) {
+      DrawSeparator();
+      gui::ColoredTextF(gui::GetTextSecondaryVec4(), "Proposals (%d)",
+                        proposal_inbox_count_);
+      ApplySegmentInteraction(proposal_inbox_action_);
+    }
+
     if (has_active_editor_) {
       DrawSeparator();
       DrawActiveEditorSegment();

@@ -171,6 +171,10 @@ stage_worktree() {
 
   local src_app="$bin_dir/yaze.app"
   local src_z3ed="$bin_dir/z3ed"
+  if [[ ! -x "$src_z3ed" ]]; then
+    printf 'Error: matching z3ed is missing from %s\n' "$bin_dir" >&2
+    return 1
+  fi
   local full_sha short_sha branch dirty
   full_sha=$(git -C "$wt" rev-parse HEAD)
   short_sha=$(git -C "$wt" rev-parse --short=9 HEAD)
@@ -192,15 +196,16 @@ stage_worktree() {
   /usr/bin/codesign --force --deep --sign - "$staging_app" >/dev/null
   /usr/bin/codesign --verify --deep --strict "$staging_app" >/dev/null
 
+  cp -f "$src_z3ed" "$qual_dir/z3ed.tmp"
+  chmod +x "$qual_dir/z3ed.tmp"
+  /usr/bin/codesign --force --sign - "$qual_dir/z3ed.tmp" >/dev/null
+  /usr/bin/codesign --verify --strict "$qual_dir/z3ed.tmp" >/dev/null
+  local cli_sha
+  cli_sha=$(file_sha256 "$qual_dir/z3ed.tmp")
+
   rm -rf "$qual_dir/yaze.app"
   mv "$staging_app" "$qual_dir/yaze.app"
-
-  if [[ -x "$src_z3ed" ]]; then
-    cp -f "$src_z3ed" "$qual_dir/z3ed.tmp"
-    chmod +x "$qual_dir/z3ed.tmp"
-    /usr/bin/codesign --force --sign - "$qual_dir/z3ed.tmp" >/dev/null
-    mv -f "$qual_dir/z3ed.tmp" "$qual_dir/z3ed"
-  fi
+  mv -f "$qual_dir/z3ed.tmp" "$qual_dir/z3ed"
 
   local bin_sha
   bin_sha=$(file_sha256 "$qual_dir/yaze.app/Contents/MacOS/yaze")
@@ -213,6 +218,7 @@ stage_worktree() {
     printf 'branch=%s\n' "$branch"
     printf 'dirty=%s\n' "$dirty"
     printf 'binary_sha256=%s\n' "$bin_sha"
+    printf 'cli_sha256=%s\n' "$cli_sha"
     printf 'staged_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'source_worktree=%s\n' "$wt"
     printf 'source_bin_dir=%s\n' "$bin_dir"
@@ -370,6 +376,17 @@ install_latest() {
     return 1
   fi
 
+  # Older qualified builds recorded only the application digest.
+  local cli_sha=""
+  if [[ -f "$latest_dir/BUILD_INFO.txt" ]]; then
+    cli_sha=$(sed -n 's/^cli_sha256=//p' "$latest_dir/BUILD_INFO.txt")
+  fi
+  if [[ -n "$cli_sha" ]] &&
+     { [[ ! -x "$latest_dir/z3ed" ]] || [[ "$(file_sha256 "$latest_dir/z3ed")" != "$cli_sha" ]]; }; then
+    printf 'Error: staged z3ed is missing or its SHA-256 changed in %s\n' "$latest_dir" >&2
+    return 1
+  fi
+
   mkdir -p "$ROLLBACK_DIR"
   if [[ -d "$APP_DST" ]]; then
     local stamp
@@ -381,7 +398,7 @@ install_latest() {
     done < <({ ls -1dt "$ROLLBACK_DIR"/yaze-*.app 2>/dev/null || true; } | tail -n +3)
   fi
 
-  local dst_stage="/Applications/.yaze.app.staging"
+  local dst_stage="$(dirname "$APP_DST")/.$(basename "$APP_DST").staging"
   rm -rf "$dst_stage"
   rsync -a --delete "$staged_app/" "$dst_stage/"
   /usr/bin/codesign --verify --deep --strict "$dst_stage" >/dev/null
