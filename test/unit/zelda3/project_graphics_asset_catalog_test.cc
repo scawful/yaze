@@ -122,16 +122,25 @@ TEST(ProjectGraphicsAssetCatalogTest, DiscoversProjectGraphicsAssets) {
     f << R"({"sheets":[{"global_sheet":"0xDF"}]})";
   }
 
+  std::filesystem::create_directories(root / "Menu" / "gfx", ec);
+  {
+    std::ofstream f(root / "Menu" / "gfx" / "action_icons.2bpp",
+                    std::ios::binary);
+    const std::string bytes(928, 0);
+    f.write(bytes.data(), bytes.size());
+  }
   const auto found = DiscoverProjectGraphicsAssets(root);
   std::filesystem::remove_all(root, ec);
 
-  ASSERT_EQ(found.size(), 3u);
+  ASSERT_EQ(found.size(), 4u);
   EXPECT_EQ(found[0].format, ProjectGraphicsAssetFormat::kRaw4bpp);
   EXPECT_EQ(found[0].tile_count, 4);
   EXPECT_EQ(found[1].format, ProjectGraphicsAssetFormat::kRaw3bpp);
   EXPECT_EQ(found[1].tile_count, 2);
-  EXPECT_EQ(found[2].format, ProjectGraphicsAssetFormat::kSheetManifestJson);
-  EXPECT_EQ(found[2].manifest_expanded_sheet_count, 1);
+  EXPECT_EQ(found[2].format, ProjectGraphicsAssetFormat::kRaw2bpp);
+  EXPECT_EQ(found[2].tile_count, 58);
+  EXPECT_EQ(found[3].format, ProjectGraphicsAssetFormat::kSheetManifestJson);
+  EXPECT_EQ(found[3].manifest_expanded_sheet_count, 1);
 }
 
 }  // namespace

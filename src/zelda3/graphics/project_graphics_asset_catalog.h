@@ -74,7 +74,7 @@ absl::Status ParseSheetManifestSummary(std::string_view json_text,
 // Discovers raw SNES graphics assets (.4bpp, .3bpp, .2bpp), graphics sheet
 // manifests (*sheet*.json), and reference PNGs (.png) under `root`.
 // Scans conventional asset subdirectories when present (Data/graphics,
-// Graphics, Dungeons/Data, Assets) and falls back to scanning `root` itself
+// Menu/gfx, Graphics, Dungeons/Data, Assets) and falls back to scanning `root` itself
 // up to depth 4 (bounded at 512 assets).
 std::vector<ProjectGraphicsAsset> DiscoverProjectGraphicsAssets(
     const std::filesystem::path& root);

@@ -53,6 +53,7 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
   gfx::SnesPalette BuildSelectedPalette() const;
   int AvailablePaletteCount() const;
   int MaxPaletteRowOffset() const;
+  int PaletteRowStride() const;
 
   void DrawHeaderControls();
   void DrawAssetList();
@@ -77,6 +78,9 @@ class ProjectGraphicsAssetsPanel : public WindowContent {
   int preview_height_ = 0;
   bool preview_is_rgba_ = false;
   std::string preview_error_;
+  std::string edit_error_;
+  int source_page_ = 1;
+  uint64_t last_source_revision_ = 0;
 
   // Preview display controls.
   PaletteSource palette_source_ = PaletteSource::kGrayscale;

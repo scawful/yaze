@@ -112,6 +112,7 @@ class TradeChainPanel : public WindowContent {
                                  const std::filesystem::path& code_root = {});
   absl::Status SaveManifest();
   absl::Status SaveAndSync();
+  void InvalidateRawIconPreviews() { raw_2bpp_cache_.clear(); }
   void NotifyCustomSheetSynced(const std::string& asset_id, size_t page_index);
 
   // Programmatic editing & action helpers (shared by UI buttons and tests)

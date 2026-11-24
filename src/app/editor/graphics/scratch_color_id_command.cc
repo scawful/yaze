@@ -23,10 +23,10 @@ auto* FindAsset(Library& library, uint64_t id) {
 
 }  // namespace
 
-std::vector<ScratchColorIdTarget> WholeScratchAssetSelection(
-    uint64_t asset_id) {
+std::vector<ScratchColorIdTarget> WholeScratchAssetSelection(uint64_t asset_id,
+                                                             int tile_count) {
   std::vector<ScratchColorIdTarget> targets;
-  for (uint16_t tile = 0; tile < 64; ++tile) {
+  for (uint16_t tile = 0; tile < std::min(tile_count, 64); ++tile) {
     targets.push_back({asset_id, tile});
   }
   return targets;
@@ -43,11 +43,12 @@ absl::StatusOr<ScratchColorIdPlan> PlanScratchColorIdPermutation(
   for (const auto& target : targets) {
     auto [range, inserted] = ranges.emplace(
         target.asset_id, static_cast<uint32_t>(plan.asset_ids.size()));
+    const auto* asset = FindAsset(library, target.asset_id);
+    if (!asset)
+      return absl::NotFoundError("Selected scratch asset is unavailable");
+    if (target.tile_index >= asset->TileCount())
+      return absl::OutOfRangeError("Selected tile is outside the source page");
     if (inserted) {
-      const auto* asset = FindAsset(library, target.asset_id);
-      if (!asset) {
-        return absl::NotFoundError("Selected scratch asset is unavailable");
-      }
       RETURN_IF_ERROR(asset->Validate());
       plan.asset_ids.push_back(asset->id);
       backings.push_back({range->second, asset->bpp, asset->pixels});

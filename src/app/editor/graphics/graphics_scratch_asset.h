@@ -29,6 +29,21 @@ struct GraphicsScratchAsset {
   std::vector<uint8_t> pixels = std::vector<uint8_t>(4096, 0);
   std::array<uint16_t, 16> palette{};
 
+  int TileCount() const {
+    return original_chunk.empty()
+               ? 64
+               : static_cast<int>(original_chunk.size() / (8 * bpp));
+  }
+  bool ContainsPixel(int x, int y) const {
+    return x >= 0 && x < 128 && y >= 0 && y < 32 &&
+           (y / 8) * 16 + (x / 8) < TileCount();
+  }
+  static bool ValidSourceSize(size_t bytes, int depth) {
+    return depth >= 2 && depth <= 4 && bytes > 0 &&
+           bytes <= static_cast<size_t>(64 * 8 * depth) &&
+           bytes % (8 * depth) == 0;
+  }
+
   absl::Status Validate() const {
     if (name.empty() || name.size() > 256 || source.size() > 4096 ||
         (bpp != 2 && bpp != 3 && bpp != 4) || pixels.size() != 4096) {
@@ -38,8 +53,7 @@ struct GraphicsScratchAsset {
     if (source_path.size() > 4096 ||
         source_path.find('\0') != std::string::npos ||
         (source_path.empty() && (source_offset || !original_chunk.empty())) ||
-        (!source_path.empty() &&
-         original_chunk.size() != static_cast<size_t>(64 * 8 * bpp)))
+        (!source_path.empty() && !ValidSourceSize(original_chunk.size(), bpp)))
       return absl::InvalidArgumentError("Invalid scratch BIN provenance");
     if (std::any_of(pixels.begin(), pixels.end(),
                     [this](uint8_t p) { return p >= (1 << bpp); }) ||
@@ -48,21 +62,38 @@ struct GraphicsScratchAsset {
       return absl::InvalidArgumentError(
           "Scratch asset colors exceed the selected depth");
     }
+    if (TileCount() < 64) {
+      for (int tile = TileCount(); tile < 64; ++tile)
+        for (int row = 0; row < 8; ++row) {
+          const auto first =
+              pixels.begin() + ((tile / 16) * 8 + row) * 128 + (tile % 16) * 8;
+          if (std::any_of(first, first + 8, [](uint8_t p) { return p != 0; }))
+            return absl::InvalidArgumentError(
+                "Artwork extends beyond the final source tile");
+        }
+    }
     return absl::OkStatus();
   }
 };
 
 inline absl::StatusOr<GraphicsScratchAsset> DecodeScratchBin(
-    const std::vector<uint8_t>& bytes, int bpp, std::string name) {
-  if ((bpp != 2 && bpp != 3 && bpp != 4) ||
-      bytes.size() != static_cast<size_t>(64 * 8 * bpp)) {
+    const std::vector<uint8_t>& bytes, int bpp, std::string name,
+    std::string source_path = {}, size_t source_offset = 0) {
+  if (!GraphicsScratchAsset::ValidSourceSize(bytes.size(), bpp) ||
+      (source_path.empty() &&
+       bytes.size() != static_cast<size_t>(64 * 8 * bpp))) {
     return absl::InvalidArgumentError(
-        "BIN must contain exactly 64 SNES tiles at the selected 2/3/4 bpp");
+        "BIN must contain 1 to 64 whole SNES tiles at the selected depth");
   }
   GraphicsScratchAsset asset;
   asset.name = std::move(name);
   asset.bpp = bpp;
-  for (int tile = 0; tile < 64; ++tile) {
+  if (!source_path.empty()) {
+    asset.source_path = std::move(source_path);
+    asset.source_offset = source_offset;
+    asset.original_chunk = bytes;
+  }
+  for (size_t tile = 0; tile < bytes.size() / (8 * bpp); ++tile) {
     const auto decoded = gfx::UnpackBppTile(bytes, tile * 8 * bpp, bpp);
     for (int y = 0; y < 8; ++y) {
       std::copy_n(
@@ -78,8 +109,8 @@ inline absl::StatusOr<std::vector<uint8_t>> EncodeScratchBin(
   if (auto status = asset.Validate(); !status.ok())
     return status;
   std::vector<uint8_t> bytes;
-  bytes.reserve(64 * 8 * asset.bpp);
-  for (int tile = 0; tile < 64; ++tile) {
+  bytes.reserve(asset.TileCount() * 8 * asset.bpp);
+  for (int tile = 0; tile < asset.TileCount(); ++tile) {
     snes_tile8 decoded{};
     for (int y = 0; y < 8; ++y) {
       std::copy_n(
@@ -161,8 +192,8 @@ struct GraphicsScratchLibrary {
           if (!source.is_object() || source.size() != 3 ||
               !source.at("offset").is_number_unsigned() ||
               !source.at("original_chunk").is_array() ||
-              source.at("original_chunk").size() !=
-                  static_cast<size_t>(64 * 8 * asset.bpp))
+              !GraphicsScratchAsset::ValidSourceSize(
+                  source.at("original_chunk").size(), asset.bpp))
             return absl::InvalidArgumentError("Invalid scratch BIN provenance");
           asset.source_path = source.at("path").get<std::string>();
           asset.source_offset = source.at("offset").get<uint64_t>();

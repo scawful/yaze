@@ -27,7 +27,8 @@ struct ScratchColorIdPlan {
   std::vector<uint64_t> asset_ids;
 };
 
-std::vector<ScratchColorIdTarget> WholeScratchAssetSelection(uint64_t asset_id);
+std::vector<ScratchColorIdTarget> WholeScratchAssetSelection(
+    uint64_t asset_id, int tile_count = 64);
 
 absl::StatusOr<ScratchColorIdPlan> PlanScratchColorIdPermutation(
     const GraphicsScratchLibrary& library,

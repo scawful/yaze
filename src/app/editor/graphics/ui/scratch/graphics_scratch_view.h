@@ -53,6 +53,7 @@ class GraphicsScratchView : public WindowContent {
   bool HasActiveStroke() const { return stroke_.has_value(); }
   uint64_t selected_id() const { return selected_id_; }
   uint64_t revision() const { return revision_; }
+  uint64_t source_revision() const { return source_revision_; }
   bool IsAssetSyncing(uint64_t asset_id) const {
     return pending_sync_.has_value() &&
            pending_sync_->scratch_asset_id == asset_id;
@@ -67,7 +68,7 @@ class GraphicsScratchView : public WindowContent {
   absl::Status Flush();
   absl::StatusOr<uint64_t> CreateCharacterDraft(GraphicsScratchAsset asset);
   absl::Status ReplaceCharacterDraft(uint64_t id, std::vector<uint8_t> pixels);
-  absl::Status SaveCharacterPages(
+  absl::Status SaveProjectPages(
       const std::function<absl::Status()>& save_project = {});
   bool HasIndependentPendingChanges() const;
   absl::Status ApplyCharacterPixels(
@@ -99,6 +100,12 @@ class GraphicsScratchView : public WindowContent {
   absl::Status RenameSelected(const std::string& new_name);
   absl::Status ImportBin(const std::string& path, int bpp, size_t offset,
                          const gfx::SnesPalette& palette = {});
+  absl::Status OpenProjectSourcePage(const std::string& path, int bpp,
+                                     size_t offset,
+                                     const gfx::SnesPalette& palette = {});
+  bool IsProjectSourcePage(uint64_t id) const {
+    return project_source_pages_.contains(id);
+  }
   // Imports (or selects) a custom manifest page, loads its companion BGR555
   // palette, applies index guardrails, and binds its repo sync command.
   absl::Status OpenCustomSheetPage(const core::CustomGfxManifest& manifest,
@@ -160,6 +167,8 @@ class GraphicsScratchView : public WindowContent {
 
  private:
   std::set<uint64_t> character_pages_;
+  std::set<uint64_t> project_source_pages_;
+  uint64_t source_revision_ = 0;
   struct CachedAssetBitmap {
     uint64_t hash = 0;
     gfx::Bitmap bitmap;

@@ -6,8 +6,10 @@
 #include <fstream>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/registry/panel_registration.h"
+#include "app/editor/registry/window_context.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/core/theme_manager.h"
 #include "core/project.h"
@@ -144,6 +146,8 @@ void ProjectGraphicsAssetsPanel::RescanDirectory(
 }
 
 void ProjectGraphicsAssetsPanel::SelectAsset(int index) {
+  source_page_ = 1;
+  edit_error_.clear();
   if (index < 0 || index >= static_cast<int>(assets_.size())) {
     selected_index_ = -1;
     preview_width_ = 0;
@@ -164,6 +168,12 @@ int ProjectGraphicsAssetsPanel::AvailablePaletteCount() const {
   return static_cast<int>(group->size());
 }
 
+int ProjectGraphicsAssetsPanel::PaletteRowStride() const {
+  if (palette_source_ == PaletteSource::kHud && decoded_planar_.bpp == 2)
+    return 4;
+  return palette_source_ == PaletteSource::kDungeonMain ? 15 : 16;
+}
+
 int ProjectGraphicsAssetsPanel::MaxPaletteRowOffset() const {
   const auto* group = PaletteGroupForSource(
       ContentRegistry::Context::game_data(), static_cast<int>(palette_source_));
@@ -173,7 +183,7 @@ int ProjectGraphicsAssetsPanel::MaxPaletteRowOffset() const {
   const int idx =
       std::clamp(palette_index_, 0, static_cast<int>(group->size()) - 1);
   const auto& full_pal = group->palette_ref(idx);
-  const int stride = (palette_source_ == PaletteSource::kDungeonMain) ? 15 : 16;
+  const int stride = PaletteRowStride();
   if (static_cast<int>(full_pal.size()) <= stride) {
     return 0;
   }
@@ -198,12 +208,12 @@ gfx::SnesPalette ProjectGraphicsAssetsPanel::BuildSelectedPalette() const {
   }
 
   gfx::SnesPalette result;
-  const int stride = (palette_source_ == PaletteSource::kDungeonMain) ? 15 : 16;
+  const int stride = PaletteRowStride();
   const size_t base = static_cast<size_t>(std::max(0, palette_row_offset_)) *
                       static_cast<size_t>(stride);
   // Index 0 acts as transparent/backdrop in SNES tiles.
   result.AddColor(gfx::SnesColor(24, 24, 30));
-  for (int i = 1; i < 16; ++i) {
+  for (int i = 1; i < color_count; ++i) {
     const size_t src_idx = (palette_source_ == PaletteSource::kDungeonMain)
                                ? (base + static_cast<size_t>(i - 1))
                                : (base + static_cast<size_t>(i));
@@ -317,6 +327,13 @@ void ProjectGraphicsAssetsPanel::RebuildPreviewBitmap(bool palette_only) {
 
 void ProjectGraphicsAssetsPanel::Draw(bool* /*p_open*/) {
   SyncProjectRoot();
+  if (auto graphics = CurrentTypedWindowContext<GraphicsEditor>("Graphics")) {
+    const auto revision = graphics->source_artwork_revision();
+    if (revision != last_source_revision_) {
+      last_source_revision_ = revision;
+      RebuildPreviewBitmap(/*palette_only=*/false);
+    }
+  }
   DrawHeaderControls();
   ImGui::Separator();
   DrawAssetList();
@@ -540,6 +557,24 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
     return;
   }
 
+  const int page_count = std::max(1, (asset.tile_count + 63) / 64);
+  if (page_count > 1) {
+    ImGui::SetNextItemWidth(115.0f);
+    ImGui::InputInt("Page", &source_page_);
+    source_page_ = std::clamp(source_page_, 1, page_count);
+    ImGui::SameLine();
+    ImGui::TextDisabled("of %d", page_count);
+  }
+  if (auto graphics = CurrentTypedWindowContext<GraphicsEditor>("Graphics")) {
+    if (ImGui::Button("Edit in Pixel Editor")) {
+      auto status = graphics->OpenProjectSourceInPixelEditor(
+          asset.path, decoded_planar_.bpp,
+          static_cast<size_t>(source_page_ - 1), active_pal);
+      edit_error_ = status.ok() ? "" : std::string(status.message());
+    }
+  }
+  if (!edit_error_.empty())
+    ImGui::TextWrapped("%s", edit_error_.c_str());
   ImGui::TextDisabled("%d tiles (%dx%d px, %dbpp)", asset.tile_count,
                       preview_width_, preview_height_, decoded_planar_.bpp);
 

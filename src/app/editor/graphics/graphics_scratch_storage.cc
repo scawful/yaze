@@ -1,5 +1,6 @@
 #include "app/editor/graphics/graphics_scratch_storage.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -136,31 +137,35 @@ absl::StatusOr<std::string> SaveLibrary(
 
 absl::StatusOr<GraphicsScratchAsset> ImportBin(const std::string& path, int bpp,
                                                size_t offset,
-                                               const std::string& name) {
+                                               const std::string& name,
+                                               bool allow_short_page) {
   if (bpp < 2 || bpp > 4)
     return absl::InvalidArgumentError("Select 2, 3 or 4 bpp");
   std::ifstream input(path, std::ios::binary | std::ios::ate);
   if (!input)
     return absl::NotFoundError("Cannot open BIN file");
   const auto size = input.tellg();
-  const size_t count = 64 * 8 * bpp;
-  if (size < 0 || offset > static_cast<uint64_t>(size) ||
-      count > static_cast<uint64_t>(size) - offset)
+  const size_t page_bytes = 64 * 8 * bpp;
+  if (size < 0 || offset >= static_cast<uint64_t>(size))
+    return absl::OutOfRangeError("BIN page starts outside the source file");
+  const auto remaining = static_cast<uint64_t>(size) - offset;
+  if (allow_short_page &&
+      (offset % page_bytes != 0 || remaining % (8 * bpp) != 0))
+    return absl::InvalidArgumentError(
+        "Raw source must contain complete tiles and start on a page boundary");
+  const size_t count = std::min<uint64_t>(remaining, page_bytes);
+  if (!allow_short_page && count != page_bytes)
     return absl::OutOfRangeError(
         "BIN range does not contain 64 complete tiles");
   input.seekg(offset);
   std::vector<uint8_t> bytes(count);
   if (!input.read(reinterpret_cast<char*>(bytes.data()), count))
     return absl::DataLossError("Cannot finish reading BIN tiles");
-  auto asset = DecodeScratchBin(bytes, bpp, name);
-  if (!asset.ok())
-    return asset.status();
-  asset->source = path + " @ " + std::to_string(offset);
   ASSIGN_OR_RETURN(const auto resolved, ResolveBinPath(path));
-  asset->source_path = resolved.string();
-  asset->source_offset = offset;
-  asset->original_chunk = bytes;
-  return std::move(*asset);
+  ASSIGN_OR_RETURN(auto asset, DecodeScratchBin(bytes, bpp, name,
+                                                resolved.string(), offset));
+  asset.source = path + " @ " + std::to_string(offset);
+  return asset;
 }
 
 absl::StatusOr<StagedBinPublication> StageCustomBinUpdate(

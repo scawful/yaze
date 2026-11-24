@@ -9,8 +9,6 @@
 // C++ standard library headers
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -60,7 +58,6 @@
 #include "util/log.h"
 #include "util/macro.h"
 #include "zelda3/gfx_sheet_storage.h"
-#include "zelda3/graphics/project_graphics_asset_catalog.h"
 
 namespace yaze {
 namespace editor {
@@ -550,12 +547,17 @@ void GraphicsEditor::Initialize() {
       });
 
   window_manager->RegisterWindowContent(
-      std::make_unique<GraphicsTradeChainPanel>([this]() {
-        if (trade_chain_panel_) {
-          bool open = true;
-          trade_chain_panel_->Draw(&open);
-        }
-      }));
+      std::make_unique<GraphicsTradeChainPanel>(
+          [this, revision = uint64_t{0}]() mutable {
+            if (trade_chain_panel_) {
+              if (revision != source_artwork_revision()) {
+                revision = source_artwork_revision();
+                trade_chain_panel_->InvalidateRawIconPreviews();
+              }
+              bool open = true;
+              trade_chain_panel_->Draw(&open);
+            }
+          }));
 }
 
 absl::Status GraphicsEditor::Load() {
@@ -828,7 +830,7 @@ absl::Status GraphicsEditor::SaveScratchAssets(
   if (!scratch_view_)
     return save_project ? save_project() : absl::OkStatus();
   scratch_view_->FinishGesture();
-  return scratch_view_->SaveCharacterPages(save_project);
+  return scratch_view_->SaveProjectPages(save_project);
 }
 
 absl::Status GraphicsEditor::OpenTradeIconInPixelEditor(
@@ -871,66 +873,31 @@ absl::Status GraphicsEditor::OpenTradeIconInPixelEditor(
   ASSIGN_OR_RETURN(const std::filesystem::path resolved,
                    core::ResolveTradeChainAssetPath(code_root, icon_source));
 
+  RETURN_IF_ERROR(OpenProjectSourceInPixelEditor(resolved, 2, page_index));
+  if (usage_preview_view_)
+    usage_preview_view_->RequestAssembledTab();
+  if (dependencies_.window_manager)
+    dependencies_.window_manager->OpenWindow("graphics.usage_preview");
+  return absl::OkStatus();
+}
+
+absl::Status GraphicsEditor::OpenProjectSourceInPixelEditor(
+    const std::filesystem::path& path, int bpp, size_t page,
+    const gfx::SnesPalette& palette) {
+  if (bpp < 2 || bpp > 4 || page > SIZE_MAX / (64 * 8 * bpp))
+    return absl::InvalidArgumentError("Invalid planar asset page or bit depth");
   FinishPixelGesture();
   if (!scratch_view_) {
     scratch_view_ =
         std::make_unique<GraphicsScratchView>(&state_, &undo_manager_);
-    if (pixel_editor_panel_) {
+    if (pixel_editor_panel_)
       pixel_editor_panel_->SetScratchView(scratch_view_.get());
-    }
   }
-
-  std::error_code ec;
-  const auto file_size = std::filesystem::file_size(resolved, ec);
-  if (ec || file_size == 0) {
-    return absl::NotFoundError("2BPP icon file not found: " +
-                               resolved.string());
-  }
-
-  if (file_size >= 64u * 8u * 2u) {
-    RETURN_IF_ERROR(scratch_view_->ImportBin(resolved.string(), /*bpp=*/2,
-                                             /*offset=*/0));
-  } else {
-    std::ifstream input(resolved, std::ios::binary);
-    std::vector<uint8_t> raw_bytes(std::istreambuf_iterator<char>(input), {});
-    const size_t tile_count = raw_bytes.size() / 16u;
-    if (tile_count == 0) {
-      return absl::InvalidArgumentError(
-          "2BPP icon file contains fewer than 16 bytes (1 tile)");
-    }
-    raw_bytes.resize(tile_count * 16u);
-    const int tiles_per_row = std::clamp(static_cast<int>(tile_count), 1, 16);
-    ASSIGN_OR_RETURN(auto decoded, zelda3::DecodePlanarSnesGraphics(
-                                       raw_bytes, /*bpp=*/2, tiles_per_row));
-    std::array<uint16_t, 16> pal{};
-    pal[0] = 0x0000;
-    pal[1] = 0x2108;
-    pal[2] = 0x4E73;
-    pal[3] = 0x7FFF;
-    RETURN_IF_ERROR(scratch_view_->CreateBlankAsset(
-        resolved.filename().string(), /*bpp=*/2, pal, resolved.string()));
-    const uint64_t created_id = scratch_view_->selected_id();
-    if (auto* created = scratch_view_->AssetById(created_id)) {
-      const int copy_w = std::min(128, decoded.width);
-      const int copy_h = std::min(32, decoded.height);
-      for (int y = 0; y < copy_h; ++y) {
-        for (int x = 0; x < copy_w; ++x) {
-          created->pixels[static_cast<size_t>(y) * 128u + x] =
-              decoded.pixels[static_cast<size_t>(y) * decoded.width + x] & 0x03;
-        }
-      }
-      scratch_view_->NotifyAssetPixelsMutated(created_id);
-      (void)scratch_view_->Flush();
-    }
-  }
-
+  RETURN_IF_ERROR(scratch_view_->OpenProjectSourcePage(
+      path.string(), bpp, page * 64 * 8 * bpp, palette));
   state_.OpenScratchAssetInPixelEditor(scratch_view_->selected_id());
-  if (usage_preview_view_) {
-    usage_preview_view_->RequestAssembledTab();
-  }
   if (dependencies_.window_manager != nullptr) {
     dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
-    dependencies_.window_manager->OpenWindow("graphics.usage_preview");
     if (ImGui::GetCurrentContext() != nullptr) {
       const std::string window_name =
           dependencies_.window_manager->GetWorkspaceWindowName(

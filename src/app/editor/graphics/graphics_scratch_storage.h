@@ -28,7 +28,8 @@ absl::StatusOr<std::string> SaveLibrary(
 
 absl::StatusOr<GraphicsScratchAsset> ImportBin(const std::string& path, int bpp,
                                                size_t offset,
-                                               const std::string& name);
+                                               const std::string& name,
+                                               bool allow_short_page = false);
 
 struct BinExportResult {
   bool same_source = false;

@@ -398,6 +398,18 @@ TEST_F(TradeChainPanelTest,
           .ok());
   EXPECT_TRUE(editor.state().active_scratch_asset_id.has_value());
   EXPECT_TRUE(wm.IsWindowOpen(0, "graphics.pixel_editor"));
+  auto* art = editor.character_artwork();
+  ASSERT_NE(art, nullptr);
+  ASSERT_TRUE(art->PaintSelectedPixel(31, 7, 2).ok());
+  ASSERT_TRUE(editor.SaveScratchAssets().ok());
+  auto expected = tiny_2bpp;
+  expected[63] = 1;
+  EXPECT_EQ(ReadFile(root_ / "Data/graphics/sample_icon.2bpp"), expected);
+  ASSERT_TRUE(editor
+                  .OpenProjectSourceInPixelEditor(
+                      root_ / "Data/graphics/sample_icon.2bpp", 2, 0)
+                  .ok());
+  EXPECT_EQ(art->AssetById(art->selected_id())->pixels[7 * 128 + 31], 2);
 
   // Trigger sprite preview and verify Usage Preview opens on Assembled tab.
   wm.CloseWindow(0, "graphics.usage_preview");

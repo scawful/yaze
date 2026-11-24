@@ -256,6 +256,74 @@ TEST_F(GraphicsScratchFileTest, ImportsSavesReopensAndUndoesDetachedAssets) {
   EXPECT_EQ(view.library().assets.size(), 1);
 }
 
+TEST_F(GraphicsScratchFileTest,
+       ProjectSourceSavesFinalTilesAndPreservesNeighborPages) {
+  for (int depth : {2, 3, 4}) {
+    const size_t page = 64 * 8 * depth;
+    const int last_tiles = depth == 2 ? 58 : 4;
+    const size_t tail = last_tiles * 8 * depth;
+    const auto file = folder_ / ("icons" + std::to_string(depth) + ".bin");
+    const std::vector<uint8_t> baseline(page + tail, 0);
+    {
+      std::ofstream out(file, std::ios::binary);
+      out.write(reinterpret_cast<const char*>(baseline.data()),
+                baseline.size());
+    }
+    GraphicsScratchView view(&state_, &history_, path_.string());
+    ASSERT_TRUE(view.OpenProjectSourcePage(file.string(), depth, page).ok());
+    const auto id = view.selected_id();
+    ASSERT_EQ(view.AssetById(id)->TileCount(), last_tiles);
+    const int x = (last_tiles - 1) % 16 * 8 + 7;
+    const int y = (last_tiles - 1) / 16 * 8 + 7;
+    EXPECT_FALSE(
+        view.PaintSelectedPixel(last_tiles % 16 * 8, last_tiles / 16 * 8, 1)
+            .ok());
+    ASSERT_TRUE(view.PaintSelectedPixel(x, y, 1).ok());
+    ASSERT_TRUE(view.OpenProjectSourcePage(file.string(), depth, page).ok());
+    EXPECT_EQ(view.selected_id(), id);
+    EXPECT_EQ(view.AssetById(id)->pixels[y * 128 + x], 1);
+    ASSERT_TRUE(view.HasPendingChanges());
+    ASSERT_TRUE(view.SaveProjectPages().ok());
+    auto expected = baseline;
+    expected[page + (last_tiles - 1) * 8 * depth + 14] = 1;
+    EXPECT_EQ(ReadBinaryFile(file), expected);
+    GraphicsScratchView reopened(&state_, &history_, path_.string());
+    ASSERT_TRUE(
+        reopened.OpenProjectSourcePage(file.string(), depth, page).ok());
+    EXPECT_FALSE(reopened.IsAssetDirty(reopened.selected_id()));
+    EXPECT_EQ(reopened.AssetById(id)->pixels[y * 128 + x], 1);
+  }
+}
+
+TEST_F(GraphicsScratchFileTest,
+       ProjectSourceKeepsDraftOnConflictAndRestoresSourceOnFailedSave) {
+  GraphicsScratchView view(&state_, &history_, path_.string());
+  ASSERT_TRUE(view.OpenProjectSourcePage(bin_.string(), 3, 0).ok());
+  const auto id = view.selected_id();
+  const auto base = ReadBinaryFile(bin_);
+  ASSERT_TRUE(view.PaintSelectedPixel(0, 0, 2).ok());
+  auto saved = view.SaveProjectPages(
+      [] { return absl::AbortedError("Project save conflict"); });
+  EXPECT_EQ(saved.code(), absl::StatusCode::kAborted);
+  EXPECT_EQ(ReadBinaryFile(bin_), base);
+  EXPECT_EQ(view.AssetById(id)->pixels[0], 2);
+  EXPECT_TRUE(view.IsAssetDirty(id));
+  {
+    std::fstream disk(bin_, std::ios::binary | std::ios::in | std::ios::out);
+    disk.put('Z');
+  }
+  const auto concurrent = ReadBinaryFile(bin_);
+  EXPECT_FALSE(view.SaveProjectPages().ok());
+  EXPECT_EQ(ReadBinaryFile(bin_), concurrent);
+  EXPECT_FALSE(view.OpenProjectSourcePage(bin_.string(), 3, 0).ok());
+  EXPECT_EQ(view.library().assets.size(), 1u);
+  EXPECT_EQ(view.AssetById(id)->pixels[0], 2);
+  EXPECT_FALSE(view.OpenProjectSourcePage(bin_.string(), 2, 1).ok());
+  EXPECT_FALSE(view.OpenProjectSourcePage(bin_.string(), 3, 1536).ok());
+  std::ofstream(bin_, std::ios::binary | std::ios::app).put('Z');
+  EXPECT_FALSE(view.OpenProjectSourcePage(bin_.string(), 3, 0).ok());
+}
+
 TEST_F(GraphicsScratchFileTest, FailedSaveRetainsPendingAsset) {
   GraphicsScratchView view(&state_, &history_,
                            (folder_ / "absent" / "library.json").string());
@@ -646,7 +714,7 @@ TEST_F(GraphicsScratchFileTest,
     const int before = view.AssetById(ids[i])->pixels[0];
     ASSERT_TRUE(view.ApplyCharacterPixels(ids[i], {{0, 0, before, 12}}).ok());
   }
-  auto saved = view.SaveCharacterPages([&] {
+  auto saved = view.SaveProjectPages([&] {
     EXPECT_NE(ReadBinaryFile(fixture.bin_path), original);
     return absl::AbortedError("Project changed during Save");
   });
@@ -656,7 +724,7 @@ TEST_F(GraphicsScratchFileTest,
     EXPECT_EQ(view.AssetById(id)->pixels[0], 12);
     EXPECT_TRUE(view.IsAssetDirty(id));
   }
-  ASSERT_TRUE(view.SaveCharacterPages().ok());
+  ASSERT_TRUE(view.SaveProjectPages().ok());
   EXPECT_NE(ReadBinaryFile(fixture.bin_path), original);
   for (auto id : ids)
     EXPECT_FALSE(view.IsAssetDirty(id));

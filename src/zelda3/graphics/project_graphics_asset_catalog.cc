@@ -426,6 +426,8 @@ std::vector<ProjectGraphicsAsset> DiscoverProjectGraphicsAssets(
 
   std::set<std::filesystem::path> seen;
   const std::vector<std::filesystem::path> preferred_dirs = {
+      root / "Menu" / "gfx",
+      root / "menu" / "gfx",
       root / "Data" / "graphics",
       root / "data" / "graphics",
       root / "Graphics",

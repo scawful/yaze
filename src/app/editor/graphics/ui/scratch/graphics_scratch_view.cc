@@ -346,7 +346,7 @@ bool GraphicsScratchView::HasIndependentPendingChanges() const {
       return true;
   return false;
 }
-absl::Status GraphicsScratchView::SaveCharacterPages(
+absl::Status GraphicsScratchView::SaveProjectPages(
     const std::function<absl::Status()>& save_project) {
   if (pending_sync_ &&
       character_pages_.contains(pending_sync_->scratch_asset_id))
@@ -355,7 +355,10 @@ absl::Status GraphicsScratchView::SaveCharacterPages(
   // converter failure restores already-published pages through the same
   // source converter, preserving the accepted pixels for a retry.
   std::vector<std::pair<uint64_t, std::vector<uint8_t>>> originals;
-  for (auto id : character_pages_) {
+  auto source_pages = character_pages_;
+  source_pages.insert(project_source_pages_.begin(),
+                      project_source_pages_.end());
+  for (auto id : source_pages) {
     if (!HasUnsyncedCustomChanges(id))
       continue;
     const auto* a = AssetById(id);
@@ -364,11 +367,15 @@ absl::Status GraphicsScratchView::SaveCharacterPages(
                                     a->original_chunk.size()));
     if (disk != a->original_chunk)
       return absl::FailedPreconditionError(
-          "Character artwork changed on disk before Save: " + a->name);
-    ASSIGN_OR_RETURN(auto original, DecodeScratchBin(disk, a->bpp, a->name));
+          "Source artwork changed on disk before Save: " + a->name);
+    ASSIGN_OR_RETURN(auto original,
+                     DecodeScratchBin(disk, a->bpp, a->name, a->source_path,
+                                      a->source_offset));
     originals.emplace_back(id, std::move(original.pixels));
   }
   auto publish = [this](uint64_t id) -> absl::Status {
+    if (IsProjectSourcePage(id))
+      return ExportAssetBin(id, AssetById(id)->source_path);
     RETURN_IF_ERROR(SaveAndSyncAsset(id));
     return WaitForSync();
   };
@@ -408,10 +415,10 @@ absl::Status GraphicsScratchView::SaveCharacterPages(
     if (!flushed.ok())
       absl::StrAppend(&rollback_error, " ", flushed.message());
     if (!rollback_error.empty())
-      return absl::AbortedError(absl::StrCat(
-          status.message(),
-          ". Could not finish restoring an earlier character page:",
-          rollback_error));
+      return absl::AbortedError(
+          absl::StrCat(status.message(),
+                       ". Could not finish restoring an earlier source page:",
+                       rollback_error));
   }
   return status;
 }
@@ -448,8 +455,8 @@ absl::Status GraphicsScratchView::PaintSelectedPixel(int x, int y,
   if (!asset) {
     return absl::FailedPreconditionError("No scratch asset selected");
   }
-  if (x < 0 || x >= 128 || y < 0 || y >= 32) {
-    return absl::OutOfRangeError("Scratch pixel coordinate out of range");
+  if (!asset->ContainsPixel(x, y)) {
+    return absl::OutOfRangeError("Pixel is outside the source tiles");
   }
   if (color_index < 0 || color_index >= (1 << asset->bpp)) {
     return absl::InvalidArgumentError("Color index exceeds asset bit depth");
@@ -559,7 +566,7 @@ void GraphicsScratchView::RefreshPublishedBaselines() {
 }
 
 bool GraphicsScratchView::HasUnsyncedCustomChanges(uint64_t asset_id) const {
-  if (custom_bindings_.find(asset_id) == custom_bindings_.end()) {
+  if (!IsProjectSourcePage(asset_id) && !BindingFor(asset_id)) {
     return false;
   }
   const auto* asset = AssetById(asset_id);
@@ -574,6 +581,9 @@ bool GraphicsScratchView::HasUnsyncedCustomChanges(uint64_t asset_id) const {
 }
 
 bool GraphicsScratchView::HasAnyUnsyncedCustomChanges() const {
+  for (auto id : project_source_pages_)
+    if (HasUnsyncedCustomChanges(id))
+      return true;
   for (const auto& [asset_id, binding] : custom_bindings_) {
     (void)binding;
     if (HasUnsyncedCustomChanges(asset_id)) {
@@ -686,6 +696,60 @@ absl::Status GraphicsScratchView::ImportBin(const std::string& path, int bpp,
   if (!status.ok())
     return status;
   selected_id_ = library_.assets.back().id;
+  SyncRenameBuffer();
+  return Record(std::move(before), selected_id_);
+}
+
+absl::Status GraphicsScratchView::OpenProjectSourcePage(
+    const std::string& path, int bpp, size_t offset,
+    const gfx::SnesPalette& palette) {
+  RETURN_IF_ERROR(PrepareCommand());
+  if (!load_ok_)
+    return absl::FailedPreconditionError("Scratch library could not be loaded");
+  ASSIGN_OR_RETURN(
+      auto imported,
+      graphics_scratch_storage::ImportBin(
+          path, bpp, offset, std::filesystem::path(path).filename().string(),
+          /*allow_short_page=*/true));
+  imported.palette = DefaultPalette(bpp);
+  for (size_t i = 0; i < std::min<size_t>(16, palette.size()); ++i)
+    imported.palette[i] = palette[i].snes();
+  // A second visit resumes the user's draft. A clean page can instead refresh
+  // its source baseline after a concurrent edit or external rebuild.
+  for (auto& existing : library_.assets) {
+    if (existing.source_path != imported.source_path ||
+        existing.source_offset != offset || existing.bpp != bpp ||
+        BindingFor(existing.id))
+      continue;
+    const bool source_changed =
+        existing.original_chunk != imported.original_chunk;
+    if (source_changed) {
+      ASSIGN_OR_RETURN(auto working, EncodeScratchBin(existing));
+      if (working != existing.original_chunk)
+        return absl::AbortedError(
+            "The source changed while this page had edits. Export the draft or "
+            "undo it before reopening.");
+    }
+    selected_id_ = existing.id;
+    project_source_pages_.insert(selected_id_);
+    SyncRenameBuffer();
+    if (!source_changed && existing.palette == imported.palette)
+      return absl::OkStatus();
+    auto before = library_;
+    if (source_changed) {
+      imported.id = existing.id;
+      existing = std::move(imported);
+      published_chunks_[{existing.source_path, existing.source_offset,
+                         existing.bpp}] = existing.original_chunk;
+    } else {
+      existing.palette = imported.palette;
+    }
+    return Record(std::move(before), selected_id_);
+  }
+  auto before = library_;
+  RETURN_IF_ERROR(library_.Add(std::move(imported)));
+  selected_id_ = library_.assets.back().id;
+  project_source_pages_.insert(selected_id_);
   SyncRenameBuffer();
   return Record(std::move(before), selected_id_);
 }
@@ -1018,12 +1082,17 @@ absl::Status GraphicsScratchView::ApplyAssetToSheet(uint64_t asset_id) {
       return status;
   }
   const auto current = store->Sheet(state_->current_sheet_id);
-  auto diff =
-      MakeSheetPixelDiff(state_->current_sheet_id, current, asset->pixels);
+  auto pixels = asset->pixels;
+  if (asset->TileCount() < 64) {
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 128; ++x)
+        if (!asset->ContainsPixel(x, y))
+          pixels[y * 128 + x] = current[y * 128 + x];
+  }
+  auto diff = MakeSheetPixelDiff(state_->current_sheet_id, current, pixels);
   if (diff.empty())
     return absl::OkStatus();
-  auto status =
-      CommitSheetPixels(*state_, state_->current_sheet_id, asset->pixels);
+  auto status = CommitSheetPixels(*state_, state_->current_sheet_id, pixels);
   if (!status.ok())
     return status;
   history_->Push(std::make_unique<GraphicsPixelEditAction>(
@@ -1044,6 +1113,7 @@ absl::Status GraphicsScratchView::ExportAssetBin(uint64_t asset_id,
   ASSIGN_OR_RETURN(auto result, graphics_scratch_storage::ExportBin(
                                     *asset, path, path_, export_validator_));
   if (result.same_source) {
+    ++source_revision_;
     published_chunks_[{asset->source_path, asset->source_offset, asset->bpp}] =
         std::move(result.published_chunk);
     RefreshPublishedBaselines();
@@ -1117,7 +1187,8 @@ void GraphicsScratchView::DrawColorIdSwap(
       for (const auto& candidate : library_.assets) {
         if (candidate.id == asset_id ||
             (swap_all_at_depth_ && candidate.bpp == bpp)) {
-          const auto whole = WholeScratchAssetSelection(candidate.id);
+          const auto whole =
+              WholeScratchAssetSelection(candidate.id, candidate.TileCount());
           targets.insert(targets.end(), whole.begin(), whole.end());
         }
       }
@@ -1342,7 +1413,7 @@ void GraphicsScratchView::DrawPixels(GraphicsScratchAsset& asset) {
     const auto mouse = ImGui::GetMousePos();
     const int x = static_cast<int>((mouse.x - origin.x) / zoom_);
     const int y = static_cast<int>((mouse.y - origin.y) / zoom_);
-    if (x >= 0 && x < 128 && y >= 0 && y < 32) {
+    if (asset.ContainsPixel(x, y)) {
       hovered_x = x;
       hovered_y = y;
       auto& pixel = asset.pixels[y * 128 + x];

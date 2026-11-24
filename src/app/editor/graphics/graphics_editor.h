@@ -132,6 +132,9 @@ class GraphicsEditor : public Editor {
                                    const std::vector<core::ActorPixel>& edits);
   void ShowCharacterDraft(uint64_t id);
   GraphicsScratchView* character_artwork() { return scratch_view_.get(); }
+  uint64_t source_artwork_revision() const {
+    return scratch_view_ ? scratch_view_->source_revision() : 0;
+  }
   bool HasIndependentPendingScratchChanges() const {
     return (scratch_view_ && scratch_view_->HasIndependentPendingChanges()) ||
            (trade_chain_panel_ && trade_chain_panel_->HasPendingChanges());
@@ -156,6 +159,9 @@ class GraphicsEditor : public Editor {
   absl::Status OpenTradeIconInPixelEditor(const std::string& asset_id,
                                           const std::string& icon_source,
                                           size_t page_index);
+  absl::Status OpenProjectSourceInPixelEditor(
+      const std::filesystem::path& path, int bpp, size_t page,
+      const gfx::SnesPalette& palette = {});
   absl::Status PreviewTradeSprite(int sprite_id, int subtype,
                                   const std::string& asset_id);
   bool HasPendingSourceChanges() const;

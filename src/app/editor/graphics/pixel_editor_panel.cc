@@ -114,7 +114,7 @@ uint8_t PixelEditorPanel::ReadActivePixel(int x, int y) const {
 
 bool PixelEditorPanel::WriteActivePixel(int x, int y, uint8_t color) {
   if (auto* scratch = ActiveScratchAsset()) {
-    if (x < 0 || x >= 128 || y < 0 || y >= 32)
+    if (!scratch->ContainsPixel(x, y))
       return false;
     if (!IsColorAllowed(color))
       return false;
@@ -471,6 +471,24 @@ void PixelEditorPanel::DrawActiveContextBar() {
     draw_context_pill(
         absl::StrFormat("[ROM 3bpp] Sheet $%02X", state_->current_sheet_id),
         gui::GetInfoColor());
+  }
+
+  if (scratch && scratch_view_->IsProjectSourcePage(scratch->id)) {
+    place_inline(ImGui::CalcTextSize(ICON_MD_SAVE " Save Source").x + 12.0f);
+    gui::DisabledScope disabled(HasActiveStroke());
+    if (ImGui::SmallButton(ICON_MD_SAVE " Save Source")) {
+      const auto st =
+          scratch_view_->ExportAssetBin(scratch->id, scratch->source_path);
+      scratch_action_status_ =
+          st.ok() ? "Source saved" : std::string(st.message());
+      scratch_action_is_error_ = !st.ok();
+    }
+    gui::AutoRegisterLastItem("button", "Save Source");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", scratch->source_path.c_str());
+    if (scratch_action_is_error_ && !scratch_action_status_.empty()) {
+      ImGui::TextWrapped("%s", scratch_action_status_.c_str());
+    }
   }
 
   // Primary 1-click Preview Assembled button.
@@ -1826,6 +1844,19 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
         ImVec2(0, 0), ImVec2(1, 1), ImGui::GetColorU32(IM_COL32_WHITE));
   }
 
+  // The final page can end part way through a row. Mark the missing tiles
+  // so the non-editable portion of the fixed scratch canvas is visible.
+  if (const auto* asset = ActiveScratchAsset();
+      asset && asset->TileCount() < 64) {
+    for (int tile = asset->TileCount(); tile < 64; ++tile) {
+      const auto lo = PixelToScreen((tile % 16) * 8, (tile / 16) * 8);
+      const auto hi = PixelToScreen((tile % 16 + 1) * 8, (tile / 16 + 1) * 8);
+      ActiveCanvas().draw_list()->AddRectFilled(
+          lo, hi, ImGui::GetColorU32(ImGuiCol_FrameBg));
+      ActiveCanvas().draw_list()->AddLine(lo, hi,
+                                          ImGui::GetColorU32(ImGuiCol_Border));
+    }
+  }
   // Draw grid if enabled
   if (state_->show_grid) {
     ActiveCanvas().DrawGrid(8.0f * state_->zoom_level);
@@ -2967,7 +2998,8 @@ void PixelEditorPanel::ApplyFill(int x, int y) {
   const int height = ActiveCanvasHeight();
   if (x < 0 || x >= width || y < 0 || y >= height)
     return;
-  if (!IsEditingScratch() && StrokeEdit() == nullptr)
+  const auto* scratch = ActiveScratchAsset();
+  if (scratch ? !scratch->ContainsPixel(x, y) : StrokeEdit() == nullptr)
     return;
 
   uint8_t target_color = ReadActivePixel(x, y);
@@ -3000,7 +3032,8 @@ void PixelEditorPanel::ApplyFill(int x, int y) {
 
       if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
         int idx = ny * width + nx;
-        if (!visited[idx] && ReadActivePixel(nx, ny) == target_color) {
+        if (!visited[idx] && (!scratch || scratch->ContainsPixel(nx, ny)) &&
+            ReadActivePixel(nx, ny) == target_color) {
           visited[idx] = true;
           queue.push({nx, ny});
         }
