@@ -457,6 +457,12 @@ absl::StatusOr<std::vector<WaterFillZoneEntry>> LoadLegacyWaterGateZones(
   const std::regex re(R"(^\s*([0-9A-Fa-f]{2}):([0-9A-Fa-f]{4})\s+(.+?)\s*$)");
   std::string line;
   while (std::getline(file, line)) {
+    // Project symbol files run to 200k+ lines and this runs on every dungeon
+    // load; std::regex on each line cost seconds in Debug builds. Only the
+    // two water-gate labels matter, so skip other lines before the regex.
+    if (line.find("Oracle_WaterGate_Room2") == std::string::npos) {
+      continue;
+    }
     std::smatch m;
     if (!std::regex_match(line, m, re)) {
       continue;
