@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/planning_ops_index.h"
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "gtest/gtest.h"
@@ -134,6 +135,14 @@ TEST_F(ProposalQueueTest, ValidatesAllPacketTypesAndSeparatesSameIdByKind) {
   auto v2 = OfferProposalToQueue(dir, ow);
   ASSERT_TRUE(v2.ok()) << v2.status();
   EXPECT_EQ(v2->revision, 2);
+  auto indexed = ValidateProposalPacket(live.dump());
+  ASSERT_TRUE(indexed.ok()) << indexed.status();
+  EXPECT_EQ(indexed->map_id, 18);
+  Write(dir / "offered.json", live.dump());
+  auto scan = ScanUnifiedProposals({}, dir);
+  ASSERT_TRUE(scan.errors.empty());
+  ASSERT_EQ(scan.proposals.size(), 1);
+  EXPECT_EQ(scan.proposals.front().id, "keeper");
   live["cells"][0]["group"] = "absent";
   Write("ow.json", live.dump());
   EXPECT_FALSE(OfferProposalToQueue(dir, ow).ok());

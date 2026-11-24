@@ -340,6 +340,7 @@ bool IsActionEnabled(NativeMenuHost& host, MenuAction action) {
     case MenuAction::kOpenMenuTilemap:
     case MenuAction::kSwitchEditor:
       return host.HasLoadedRom();
+    case MenuAction::kOpenProposalInbox:
     case MenuAction::kProjectManagement:
     case MenuAction::kBuildProject:
     case MenuAction::kRunProject:

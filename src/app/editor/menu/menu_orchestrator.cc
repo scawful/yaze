@@ -358,10 +358,13 @@ void MenuOrchestrator::BuildViewMenu() {
 }
 
 void MenuOrchestrator::AddViewMenuItems() {
-  menu_builder_.Item("Proposals", ICON_MD_INBOX, [this] {
-    if (editor_manager_)
-      editor_manager_->OpenProposalInbox();
-  });
+  menu_builder_.Item(
+      "Proposals", ICON_MD_INBOX,
+      [this] {
+        if (editor_manager_)
+          editor_manager_->OpenProposalInbox();
+      },
+      "", [this] { return HasActiveProject(); });
   menu_builder_.Separator();
   AddAppearanceMenuItems();
   menu_builder_.Separator();
