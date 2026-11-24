@@ -8,6 +8,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -1277,6 +1278,26 @@ TEST(ProjectPathsTest, AtomicWriterPublishesNewAndReplacementWithoutStage) {
     EXPECT_FALSE(std::filesystem::exists(staging_path));
   }
 }
+
+#if defined(_WIN32)
+TEST(ProjectPathsTest, AtomicWriterWaitsForBriefWindowsReader) {
+  ScopedTempDir temp(MakeUniqueTempDir("yaze_project_reader"));
+  const auto target = temp.path() / "Existing.yaze";
+  WriteTextFile(target, "original");
+  // MSVC streams allow other readers/writers, but deny deletion on the file.
+  std::ifstream reader(target);
+  ASSERT_TRUE(reader.is_open());
+  auto publish = std::async(std::launch::async, [&] {
+    return WriteProjectFileAtomically(target.string(), "replacement", true);
+  });
+  EXPECT_EQ(publish.wait_for(std::chrono::milliseconds(20)),
+            std::future_status::timeout);
+  reader.close();
+  const auto status = publish.get();
+  EXPECT_TRUE(status.ok()) << status;
+  EXPECT_EQ(ReadTextFile(target), "replacement");
+}
+#endif
 
 TEST(ProjectPathsTest, AtomicWriterNoReplaceFailureCleansOnlyOwnedStage) {
   ScopedTempDir temp(MakeUniqueTempDir("yaze_project_owned_stage_cleanup"));
