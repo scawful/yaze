@@ -205,8 +205,10 @@ TEST_F(ProposalQueueTest, ConcurrentOffersPreserveEveryDistinctEntry) {
       return OfferProposalToQueue(dir, packet).status();
     }));
   }
-  for (auto& future : futures)
-    EXPECT_TRUE(future.get().ok());
+  for (auto& future : futures) {
+    const auto status = future.get();
+    EXPECT_TRUE(status.ok()) << status;
+  }
   auto rows = LoadProposalQueue(dir);
   ASSERT_TRUE(rows.ok());
   EXPECT_EQ(rows->size(), 8);

@@ -5958,7 +5958,7 @@ TEST_F(EditorControlRomSwapTest,
   const auto dir = core::ProposalQueueDirectory(*manager_->GetCurrentProject());
   const auto packet = temp_dir_.path / "packet.json";
   std::ofstream(packet)
-      << R"({"schema":"yaze.overworld_live_proposal.v1","id":"shore","map_id":0,"cells":[{"x":2,"y":8,"expected":1,"proposed":2}]})";
+      << R"({"schema":"yaze.overworld_live_proposal.v1","id":"shore","title":"Shore","map_id":0,"cells":[{"x":2,"y":8,"expected":1,"proposed":2}]})";
   auto row = core::OfferProposalToQueue(dir, packet);
   ASSERT_TRUE(row.ok()) << row.status();
   auto other = nlohmann::json::parse(ReadFile(packet));
@@ -6022,7 +6022,7 @@ TEST_F(EditorControlRomSwapTest,
   target.filepath = descriptor.string();
   const auto packet = owner / "row.json";
   std::ofstream(packet)
-      << R"({"schema":"yaze.overworld_live_proposal.v1","id":"second","map_id":0,"cells":[{"x":2,"y":8,"expected":1,"proposed":2}]})";
+      << R"({"schema":"yaze.overworld_live_proposal.v1","id":"second","title":"Second project shore","map_id":0,"cells":[{"x":2,"y":8,"expected":1,"proposed":2}]})";
   auto row =
       core::OfferProposalToQueue(core::ProposalQueueDirectory(target), packet);
   ASSERT_TRUE(row.ok()) << row.status();
