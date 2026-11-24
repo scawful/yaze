@@ -268,6 +268,54 @@ TEST(OostTile16BankTest, RejectsMalformedVersionFlagsAndOutOfBoundsPointers) {
   EXPECT_FALSE(InspectOostHeader(rom).ok());
 }
 
+TEST(OostTile16BankTest,
+     RejectsOverlappingDedicatedBanksBeforeEditingOrSaving) {
+  const auto good = BuildTestOverworldRom(/*enable_oost_world1=*/true);
+  const auto original = InspectOostHeader(good);
+  ASSERT_TRUE(original.ok() && original->has_value());
+  const auto native = good.InspectLyraLayout();
+  ASSERT_TRUE(rom::IsNativeSpecialOverworldLayout(native));
+  const auto entry_400 =
+      std::find_if(native.entries.begin(), native.entries.end(),
+                   [](const auto& row) { return row.id == 400; });
+  ASSERT_NE(entry_400, native.entries.end());
+  const auto check = [&](const OostTile16BankHeader& header) {
+    const auto encoded = EncodeOostHeaderBytes(header);
+    ASSERT_TRUE(encoded.ok());
+    auto input = good.vector();
+    std::copy(encoded->begin(), encoded->end(), input.begin() + kOostHeaderPc);
+    Rom malformed;
+    ASSERT_TRUE(malformed.LoadFromData(input).ok());
+    EXPECT_FALSE(InspectOostHeader(malformed).ok());
+    auto candidate = input;
+    candidate[kOostDefaultWorld1Pc] ^= 1;
+    EXPECT_FALSE(
+        malformed.CommitNativeTerrainImage(input, std::move(candidate)).ok());
+    EXPECT_EQ(malformed.vector(), input);
+  };
+
+  auto header = **original;
+  header.world1_hi_snes = header.world1_snes + 8;
+  check(header);
+  header = **original;
+  header.world1_hi_snes = header.world0_snes + 8;
+  check(header);
+  header = **original;
+  header.world1_hi_snes = entry_400->snes_address + 8;
+  check(header);
+  header = **original;
+  header.world1_hi_snes = kOostHeaderSnes - 8;
+  check(header);
+  header = **original;
+  header.flags |= kOostFlagWorld2Active;
+  header.world2_snes = header.world1_hi_snes + 8;
+  check(header);
+  header = **original;
+  header.flags &= ~kOostFlagWorld1Split16K;
+  header.world1_snes = header.world0_snes + 8;
+  check(header);
+}
+
 TEST(OostTile16BankTest, OverworldLoadsAndIsolatesWorld1BankRoundTrip) {
   Rom rom = BuildTestOverworldRom(/*enable_oost_world1=*/true);
 

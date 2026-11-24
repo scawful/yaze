@@ -4,6 +4,7 @@
 #include "rom/native_overworld_endpoint_io.h"
 #include "rom/native_overworld_item_io.h"
 #include "rom/native_overworld_storage.h"
+#include "rom/oost_tile16_layout.h"
 #include "util/macro.h"
 
 #include <algorithm>
@@ -1106,77 +1107,14 @@ absl::StatusOr<std::vector<uint8_t>> SealNativeOverworldTerrain(
     if (writable_table(e.id))
       ranges.emplace_back(e.pc_address, e.pc_address + e.count * e.stride);
 
-  // If the ROM carries a valid, active OOST v1 per-world Tile16 bank header at
-  // $0F:FF10 (PC 0x07FF10), admit its validated World-1 (split 2x16 KiB or
-  // contiguous 32 KiB) and World-2 (if WORLD2_ACTIVE) Tile16 PC spans as
-  // writable terrain tables, provided they do not overlap the descriptor or
-  // any non-writable native directory entry.
-  constexpr size_t kOostPc = 0x07FF10;
-  constexpr size_t kOostSize = 32;
-  if (baseline.size() >= kOostPc + kOostSize && baseline[kOostPc + 0] == 'O' &&
-      baseline[kOostPc + 1] == 'O' && baseline[kOostPc + 2] == 'S' &&
-      baseline[kOostPc + 3] == 'T') {
-    const auto rd16 = [&](size_t off) -> uint16_t {
-      return static_cast<uint16_t>(baseline[kOostPc + off]) |
-             (static_cast<uint16_t>(baseline[kOostPc + off + 1]) << 8);
-    };
-    const auto rd24 = [&](size_t off) -> uint32_t {
-      return static_cast<uint32_t>(baseline[kOostPc + off]) |
-             (static_cast<uint32_t>(baseline[kOostPc + off + 1]) << 8) |
-             (static_cast<uint32_t>(baseline[kOostPc + off + 2]) << 16);
-    };
-    const uint16_t version = rd16(0x04);
-    const uint16_t flags = rd16(0x06);
-    const uint16_t count = rd16(0x08);
-    auto try_add_oost_span = [&](uint32_t snes, size_t byte_len) {
-      if (snes == 0 || byte_len == 0) {
-        return;
-      }
-      const uint32_t bank = (snes >> 16) & 0xFFu;
-      const uint32_t addr = snes & 0xFFFFu;
-      if (addr < 0x8000u || bank == 0x7Eu || bank == 0x7Fu) {
-        return;
-      }
-      const size_t pc =
-          static_cast<size_t>(bank & 0x7Fu) * 0x8000u + (addr - 0x8000u);
-      const size_t end = pc + byte_len;
-      if (end > baseline.size()) {
-        return;
-      }
-      if (pc < kDescriptorPc + kDescriptorSize && kDescriptorPc < end) {
-        return;
-      }
-      for (const auto& e : layout.entries) {
-        if (writable_table(e.id)) {
-          continue;
-        }
-        const size_t e_end = static_cast<size_t>(e.pc_address) +
-                             static_cast<size_t>(e.count) * e.stride;
-        if (pc < e_end && e.pc_address < end) {
-          return;
-        }
-      }
-      ranges.emplace_back(pc, end);
-    };
-    if (version == 1u && (flags & ~0x0007u) == 0u && count > 0u &&
-        count <= 0x1000u) {
-      if ((flags & 0x0001u) != 0u) {
-        const uint32_t w1_snes = rd24(0x10);
-        if ((flags & 0x0004u) != 0u) {
-          const size_t lo_count = std::min<size_t>(count, 0x0800u);
-          const size_t hi_count = count > 0x0800u ? count - 0x0800u : 0u;
-          try_add_oost_span(w1_snes, lo_count * 8u);
-          if (hi_count > 0u) {
-            try_add_oost_span(rd24(0x18), hi_count * 8u);
-          }
-        } else {
-          try_add_oost_span(w1_snes, static_cast<size_t>(count) * 8u);
-        }
-      }
-      if ((flags & 0x0002u) != 0u) {
-        try_add_oost_span(rd24(0x14), static_cast<size_t>(count) * 8u);
-      }
-    }
+  ASSIGN_OR_RETURN(auto oost,
+                   zelda3::InspectOostTile16Layout(baseline, &layout));
+  if (oost) {
+    const auto world1 = oost->World1PcSpans();
+    ranges.insert(ranges.end(), world1.begin(), world1.end());
+    if (oost->world2_active())
+      ranges.emplace_back(oost->world2_pc,
+                          oost->world2_pc + oost->TableByteSize());
   }
   for (size_t pc = 0; pc < baseline.size(); ++pc) {
     if (baseline[pc] == candidate[pc])
