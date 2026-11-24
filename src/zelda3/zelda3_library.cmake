@@ -119,6 +119,7 @@ set(
   zelda3/screen/title_screen.cc
   zelda3/sprite/sprite.cc
   zelda3/sprite/sprite_sheet_slots.cc
+  zelda3/sprite/sprite_preview_export.cc
   zelda3/sprite/sprite_builder.cc
   zelda3/sprite/sprite_catalog.cc
   zelda3/sprite/sprite_directory.cc

@@ -106,6 +106,9 @@ class Sprite : public GameEntity {
   // Pixel-buffer extent relative to the sprite's room anchor. External
   // previews may grow beyond the legacy 64x64 extent; use w as the row stride.
   SDL_Rect preview_bounds() const { return preview_bounds_; }
+  // True when the last Draw()/RenderPreviewGraphics() had no routine for this
+  // id and drew the generic placeholder tile instead of the sprite's art.
+  bool preview_is_placeholder() const { return preview_placeholder_; }
   auto id() const { return id_; }
   auto set_id(uint8_t id) { id_ = id; }
   // Optional ROM authoring identity, distinct from runtime code and UI row.
@@ -185,6 +188,7 @@ class Sprite : public GameEntity {
   static constexpr SDL_Rect kDefaultPreviewBounds = {-16, -16, 64, 64};
   SDL_Rect preview_bounds_ = kDefaultPreviewBounds;
   bool measuring_preview_bounds_ = false;
+  bool preview_placeholder_ = false;
   std::vector<uint8_t> preview_gfx_;
   std::vector<uint8_t> current_gfx_;
   const uint8_t* external_gfx_ = nullptr;
