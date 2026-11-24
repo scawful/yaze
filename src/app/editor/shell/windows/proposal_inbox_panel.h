@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/editor/shell/windows/proposal_preview.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gui/core/icons.h"
 #include "core/proposal_queue.h"
@@ -37,8 +38,12 @@ class ProposalInboxPanel : public WindowContent {
     return WindowLifecycle::CrossEditor;
   }
   WindowPresentationPolicy GetPresentationPolicy() const override {
-    return WindowPresentationPolicy::OptionalPopOut();
+    return WindowPresentationPolicy::CoreWorkspace();
   }
+
+  float GetPreferredWidth() const override { return 960.0f; }
+  float GetPreferredHeight() const override { return 620.0f; }
+  void OnClose() override { preview_.Clear(); }
 
   void Poll(const project::YazeProject* project, bool force = false);
   int pending_count() const { return pending_count_; }
@@ -48,6 +53,8 @@ class ProposalInboxPanel : public WindowContent {
   friend struct ProposalInboxPanelTestPeer;
   void Reload();
   void DrawRow(const Entry& row);
+  void DrawDetails(const Entry& row);
+  bool MatchesFilter(const Entry& row) const;
   void DrawAddRom();
   enum class Action { kOpen, kCompare, kApply, kLater, kDismiss, kRestore };
   std::optional<std::pair<Entry, Action>> requested_;
@@ -56,6 +63,7 @@ class ProposalInboxPanel : public WindowContent {
   void RunAction(const Entry& row, Action action);
   void ChangeState(const Entry& row, State state);
 
+  ProposalPreview preview_;
   Actions actions_;
   std::filesystem::path directory_;
   std::string project_path_;

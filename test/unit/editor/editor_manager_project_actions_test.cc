@@ -5929,6 +5929,10 @@ TEST_F(EditorControlRomSwapTest,
   auto row = core::OfferProposalToQueue(directory, path);
   ASSERT_TRUE(row.ok()) << row.status();
   manager_->OpenProposalInbox();
+  EXPECT_TRUE(manager_->GetWindowManager()->IsProjectViewWindow(
+      manager_->GetCurrentSessionId(), "proposal.inbox"));
+  EXPECT_FALSE(manager_->GetWindowManager()->IsWindowPinned(
+      manager_->GetCurrentSessionId(), "proposal.inbox"));
   auto* panel = dynamic_cast<ProposalInboxPanel*>(
       manager_->GetWindowManager()->GetWindowContent(
           manager_->GetCurrentSessionId(), "proposal.inbox"));

@@ -4,8 +4,10 @@
 #include <filesystem>
 #include "app/editor/agent/agent_ui_controller.h"
 #include "app/editor/agent/review_board.h"
+#include "app/editor/layout/layout_manager.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/editor/shell/windows/proposal_inbox_panel.h"
+#include "imgui/imgui_internal.h"
 #include "nlohmann/json.hpp"
 
 #include "app/application.h"
@@ -141,8 +143,16 @@ void EditorManager::OpenProposalInbox() {
     return;
   proposal_inbox_->Poll(&current_project_, true);
   const auto session = GetCurrentSessionId();
-  window_manager_.OpenWindow(session, "proposal.inbox");
-  window_manager_.SetWindowPinned(session, "proposal.inbox", true);
+  std::optional<ImGuiID> dock;
+  if (layout_manager_ && ImGui::GetCurrentContext()) {
+    const auto host = layout_manager_->GetMainDockspaceId();
+    if (const auto* center = ImGui::DockBuilderGetCentralNode(host))
+      dock = center->ID;
+    else if (host)
+      dock = host;
+  }
+  window_manager_.OpenProjectViewWindow(session, "proposal.inbox", dock,
+                                        /*focus=*/true, /*cascade_slot=*/0);
 }
 
 void EditorManager::PollProposalInbox() {

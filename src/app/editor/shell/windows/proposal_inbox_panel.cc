@@ -4,8 +4,11 @@
 #include <system_error>
 
 #include "absl/strings/match.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/widgets/themed_widgets.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/file_util.h"
 
@@ -45,13 +48,26 @@ const char* KindLabel(std::string_view kind) {
   return "Private ROM";
 }
 
-void NextAction(const char* label) {
-  const auto& style = ImGui::GetStyle();
-  const float width = ImGui::CalcTextSize(label).x + 2 * style.FramePadding.x;
-  const auto right =
-      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-  if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= right)
-    ImGui::SameLine();
+const char* KindIcon(std::string_view kind) {
+  if (kind == "workbench")
+    return ICON_MD_LAYERS;
+  if (kind == "actor")
+    return ICON_MD_PERSON;
+  if (kind == "dungeon")
+    return ICON_MD_GRID_VIEW;
+  if (kind == "overworld")
+    return ICON_MD_MAP;
+  return ICON_MD_MEMORY;
+}
+
+const char* OpenLabel(std::string_view kind) {
+  if (kind == "workbench")
+    return "Open draft";
+  if (kind == "actor")
+    return "Review actor";
+  if (kind == "private_rom")
+    return "Compare ROMs";
+  return kind == "dungeon" ? "Open room overlay" : "Review map";
 }
 }  // namespace
 
@@ -65,6 +81,7 @@ void ProposalInboxPanel::Poll(const project::YazeProject* project, bool force) {
   const auto dir = project ? core::ProposalQueueDirectory(*project)
                            : std::filesystem::path{};
   if (project_changed || directory_ != dir) {
+    preview_.Clear();
     project_path_ = project ? project->filepath : "";
     directory_ = dir;
     selected_kind_.clear();
@@ -219,65 +236,117 @@ void ProposalInboxPanel::DrawAddRom() {
   ImGui::EndPopup();
 }
 
+bool ProposalInboxPanel::MatchesFilter(const Entry& row) const {
+  return InHistory(row.state) == history_ &&
+         (search_.empty() || absl::StrContainsIgnoreCase(row.title, search_) ||
+          absl::StrContainsIgnoreCase(row.author, search_) ||
+          absl::StrContainsIgnoreCase(row.target, search_) ||
+          absl::StrContainsIgnoreCase(row.branch, search_) ||
+          absl::StrContainsIgnoreCase(row.id, search_) ||
+          absl::StrContainsIgnoreCase(row.summary, search_) ||
+          absl::StrContainsIgnoreCase(KindLabel(row.kind), search_));
+}
+
 void ProposalInboxPanel::DrawRow(const Entry& row) {
   ImGui::PushID(row.kind.c_str());
   ImGui::PushID(row.id.c_str());
+  const float line = ImGui::GetTextLineHeight();
+  const auto pos = ImGui::GetCursorScreenPos();
+  const float width = ImGui::GetContentRegionAvail().x;
   const bool selected = row.kind == selected_kind_ && row.id == selected_id_;
-  ImGui::TextDisabled("%s  ·  %s", KindLabel(row.kind), StateLabel(row.state));
-  ImGui::PushTextWrapPos(0);
-  if (ImGui::Selectable(row.title.c_str(), selected,
-                        ImGuiSelectableFlags_AllowDoubleClick)) {
+  if (ImGui::Selectable("##row", selected,
+                        ImGuiSelectableFlags_AllowDoubleClick,
+                        ImVec2(width, 3.05f * line))) {
     selected_kind_ = row.kind;
     selected_id_ = row.id;
     action_error_.clear();
     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
       requested_ = {row, Action::kOpen};
   }
-  ImGui::PopTextWrapPos();
-  if (selected) {
-    if (!row.summary.empty())
-      ImGui::TextWrapped("%s", row.summary.c_str());
-    if (!row.target.empty())
-      ImGui::TextWrapped("%s", row.target.c_str());
-    std::string source = row.author;
-    for (const auto& field : {row.branch, row.updated_at}) {
-      if (field.empty())
-        continue;
-      if (!source.empty())
-        source += "  ·  ";
-      source += field;
-    }
-    if (!source.empty())
-      ImGui::TextWrapped("%s", source.c_str());
-    if (ImGui::Button("Open"))
-      requested_ = {row, Action::kOpen};
+
+  auto* draw = ImGui::GetWindowDrawList();
+  const auto subdued = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+  const auto accent = ImGui::GetColorU32(ImGuiCol_CheckMark);
+  if (selected)
+    draw->AddRectFilled(ImVec2(pos.x, pos.y + 2),
+                        ImVec2(pos.x + 3, pos.y + 3.05f * line - 2), accent);
+  draw->AddText(ImVec2(pos.x + line * .65f, pos.y + line * .55f),
+                selected ? accent : subdued, KindIcon(row.kind));
+  const float x = pos.x + line * 2.15f;
+  const float right = pos.x + width - ImGui::GetStyle().FramePadding.x;
+  ImGui::RenderTextEllipsis(draw, ImVec2(x, pos.y + line * .38f),
+                            ImVec2(right, pos.y + line * 1.5f), right,
+                            row.title.c_str(), nullptr, nullptr);
+  std::string meta = KindLabel(row.kind);
+  if (!row.target.empty())
+    meta += "  ·  " + row.target;
+  else if (!row.author.empty())
+    meta += "  ·  " + row.author;
+  if (row.state != State::kQueued)
+    meta += std::string("  ·  ") + StateLabel(row.state);
+  gui::StyleColorGuard metadata_color(
+      ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+  ImGui::RenderTextEllipsis(draw, ImVec2(x, pos.y + line * 1.6f),
+                            ImVec2(right, pos.y + line * 2.8f), right,
+                            meta.c_str(), nullptr, nullptr);
+  ImGui::PopID();
+  ImGui::PopID();
+}
+
+void ProposalInboxPanel::DrawDetails(const Entry& row) {
+  ImGui::PushID(row.kind.c_str());
+  ImGui::PushID(row.id.c_str());
+  ImGui::TextDisabled("%s  ·  %s", KindLabel(row.kind), StateLabel(row.state));
+  {
+    gui::FontScope heading(nullptr, ImGui::GetStyle().FontSizeBase * 1.3f);
+    ImGui::TextWrapped("%s", row.title.c_str());
+  }
+  if (!row.target.empty())
+    ImGui::TextDisabled("%s", row.target.c_str());
+  ImGui::Spacing();
+  if (gui::PrimaryButton(OpenLabel(row.kind)))
+    requested_ = {row, Action::kOpen};
+  if (row.state == State::kInReview && actions_.can_apply(row)) {
+    ImGui::SameLine();
+    if (ImGui::Button("Apply"))
+      requested_ = {row, Action::kApply};
+  }
+  ImGui::SameLine();
+  if (ImGui::Button(ICON_MD_MORE_HORIZ "##actions"))
+    ImGui::OpenPopup("actions");
+  ImGui::SetItemTooltip("More actions");
+  if (ImGui::BeginPopup("actions")) {
     if (row.kind == "workbench" && !row.baseline_rom_path.empty() &&
-        !row.candidate_rom_path.empty()) {
-      NextAction("Compare ROMs");
-      if (ImGui::Button("Compare ROMs"))
-        requested_ = {row, Action::kCompare};
-    }
-    if (row.state == State::kInReview && actions_.can_apply(row)) {
-      NextAction("Apply");
-      if (ImGui::Button("Apply"))
-        requested_ = {row, Action::kApply};
-    }
+        !row.candidate_rom_path.empty() && ImGui::MenuItem("Compare ROMs"))
+      requested_ = {row, Action::kCompare};
     if (!InHistory(row.state)) {
-      if (row.state != State::kLater) {
-        NextAction("Keep for later");
-        if (ImGui::Button("Keep for later"))
-          requested_ = {row, Action::kLater};
-      }
-      NextAction("Dismiss");
-      if (ImGui::Button("Dismiss"))
+      if (row.state != State::kLater && ImGui::MenuItem("Keep for later"))
+        requested_ = {row, Action::kLater};
+      if (ImGui::MenuItem("Dismiss"))
         requested_ = {row, Action::kDismiss};
-    } else if (row.state == State::kDismissed) {
-      NextAction("Restore");
-      if (ImGui::Button("Restore"))
-        requested_ = {row, Action::kRestore};
+    } else if (row.state == State::kDismissed && ImGui::MenuItem("Restore")) {
+      requested_ = {row, Action::kRestore};
+    }
+    ImGui::EndPopup();
+  }
+  ImGui::Spacing();
+  preview_.Draw(row, directory_);
+  ImGui::Spacing();
+  if (!row.summary.empty() && row.summary != row.title)
+    ImGui::TextWrapped("%s", row.summary.c_str());
+  ImGui::Spacing();
+  if (!row.author.empty() || !row.branch.empty() || !row.updated_at.empty()) {
+    ImGui::Spacing();
+    if (ImGui::TreeNode("Source")) {
+      if (!row.author.empty())
+        ImGui::TextWrapped("%s", row.author.c_str());
+      if (!row.branch.empty())
+        ImGui::TextWrapped("%s", row.branch.c_str());
+      if (!row.updated_at.empty())
+        ImGui::TextWrapped("%s", row.updated_at.c_str());
+      ImGui::TreePop();
     }
   }
-  ImGui::Separator();
   ImGui::PopID();
   ImGui::PopID();
 }
@@ -298,35 +367,69 @@ void ProposalInboxPanel::Draw(bool*) {
     }
     ImGui::EndTabBar();
   }
-  ImGui::SetNextItemWidth(-1);
+  const float add_width = ImGui::CalcTextSize("Add private ROM…").x +
+                          ImGui::GetStyle().FramePadding.x * 2;
+  ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x -
+                                              add_width -
+                                              ImGui::GetStyle().ItemSpacing.x));
   ImGui::InputTextWithHint("##proposal-search", "Find a proposal…", &search_);
+  ImGui::SameLine();
   DrawAddRom();
   if (!load_error_.empty())
     ImGui::TextWrapped("%s", load_error_.c_str());
   if (!action_error_.empty())
     ImGui::TextWrapped("%s", action_error_.c_str());
-  ImGui::Separator();
-  size_t count = 0;
-  for (const auto& row : rows_) {
-    if (InHistory(row.state) != history_)
-      continue;
-    if (!search_.empty() && !absl::StrContainsIgnoreCase(row.title, search_) &&
-        !absl::StrContainsIgnoreCase(row.author, search_) &&
-        !absl::StrContainsIgnoreCase(row.target, search_) &&
-        !absl::StrContainsIgnoreCase(row.branch, search_) &&
-        !absl::StrContainsIgnoreCase(KindLabel(row.kind), search_))
-      continue;
-    ++count;
-    if (selected_id_.empty()) {
-      selected_kind_ = row.kind;
-      selected_id_ = row.id;
-    }
-    DrawRow(row);
-  }
-  if (!count && load_error_.empty()) {
-    ImGui::TextDisabled("%s", !search_.empty() ? "No matches."
+  ImGui::Spacing();
+
+  std::vector<const Entry*> visible;
+  for (const auto& row : rows_)
+    if (MatchesFilter(row))
+      visible.push_back(&row);
+  if (visible.empty()) {
+    ImGui::TextDisabled("%s", !search_.empty() ? "No matching proposals."
                               : history_       ? "No past proposals."
                                                : "No proposals waiting.");
+    return;
+  }
+  auto selected =
+      std::find_if(visible.begin(), visible.end(), [this](const Entry* e) {
+        return e->kind == selected_kind_ && e->id == selected_id_;
+      });
+  if (selected == visible.end()) {
+    selected_kind_ = visible.front()->kind;
+    selected_id_ = visible.front()->id;
+  }
+  const ImVec2 avail = ImGui::GetContentRegionAvail();
+  const float em = ImGui::GetFontSize();
+  const bool wide = avail.x >= 42 * em;
+  const ImVec2 list_size =
+      wide ? ImVec2(std::clamp(avail.x * .33f, 15.0f * em, 24.0f * em), 0)
+           : ImVec2(0, std::min(avail.y * .36f, 12.0f * em));
+  if (ImGui::BeginChild("##proposal-list", list_size,
+                        ImGuiChildFlags_Borders)) {
+    ImGuiListClipper clip;
+    clip.Begin(static_cast<int>(visible.size()));
+    while (clip.Step()) {
+      for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i)
+        DrawRow(*visible[i]);
+    }
+  }
+  ImGui::EndChild();
+  if (wide)
+    ImGui::SameLine();
+  {
+    gui::StyleVarGuard detail_padding(ImGuiStyleVar_WindowPadding,
+                                      ImVec2(em, .8f * em));
+    if (ImGui::BeginChild("##proposal-detail", ImVec2(0, 0),
+                          ImGuiChildFlags_Borders)) {
+      for (const Entry* row : visible) {
+        if (row->kind == selected_kind_ && row->id == selected_id_) {
+          DrawDetails(*row);
+          break;
+        }
+      }
+    }
+    ImGui::EndChild();
   }
   if (requested_) {
     auto action = std::move(*requested_);

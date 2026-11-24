@@ -326,3 +326,21 @@ copy. Use the exact ROM the agent started from as the baseline.
 ```sh
 z3ed proposal-offer --project "$PROJECT" --queue --base-rom "$BASE_ROM" --private-rom "$PRIVATE_ROM" --title "Goron Mines draft"
 ```
+
+### Attach a visual preview
+
+Workbench packets can reference PNG artwork. Overworld v2 packets can
+include captioned PNG attachments. To supply a preview for any queued
+proposal, pass its JSON offer receipt to the offline publisher. The first
+image is the default preview. Label proposed artwork and room references
+according to what each image actually shows.
+
+```sh
+z3ed proposal-offer --project "$PROJECT" --queue --packet "$PACKET" --format=json |
+  python3 scripts/agents/attach_proposal_previews.py \
+    --image "Proposed design" "$PROPOSED_PNG" --image "Room reference" "$REFERENCE_PNG"
+```
+
+The publisher attaches the complete set to that revision under the project's
+proposal directory. Retrying the same offer and image set is safe. A new
+revision can carry a new image set and the project keeps its review history.
