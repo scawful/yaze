@@ -1,8 +1,11 @@
 #include "app/editor/menu/menu_builder.h"
 
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/layout/viewport_layout_state.h"
 #include "util/i18n/tr.h"
 
 namespace yaze {
@@ -142,26 +145,93 @@ MenuBuilder& MenuBuilder::CustomItems(Callback draw_callback) {
   return *this;
 }
 
-void MenuBuilder::Draw() {
-  for (const auto& menu : menus_) {
-    // Don't add icons to top-level menus as they get cut off
-    std::string menu_label = tr(menu.label.c_str());
+void MenuBuilder::DrawMenuTree(const Menu& menu) {
+  std::string menu_label = tr(menu.label.c_str());
 
-    const bool open = ImGui::BeginMenu(menu_label.c_str());
+  const bool open = ImGui::BeginMenu(menu_label.c_str());
+  gui::WidgetIdRegistry::Instance().RegisterWidget(
+      std::string("MainMenu/menu:") + menu.label, "menu", ImGui::GetItemID());
+  if (!open)
+    return;
+  if (menu.is_custom) {
+    if (menu.custom_draw)
+      menu.custom_draw();
+  } else {
+    submenu_stack_.clear();
+    skip_depth_ = 0;
+    for (const auto& item : menu.items)
+      DrawMenuItem(item);
+  }
+  ImGui::EndMenu();
+}
+
+void MenuBuilder::Draw() {
+  if (menus_.empty()) {
+    return;
+  }
+
+  const ImGuiViewport* viewport = ImGui::GetMainViewport();
+  const ImVec2 viewport_size =
+      viewport ? viewport->WorkSize : ImVec2(1280.0f, 720.0f);
+  const float font_size =
+      ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f
+          ? ImGui::GetFontSize()
+          : 13.0f;
+  const gui::ViewportLayoutState viewport_state =
+      gui::ResolveActiveViewportLayoutState(viewport_size, font_size);
+
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float frame_pad_x = style.FramePadding.x;
+  const float item_spacing_x = style.ItemSpacing.x;
+  std::vector<float> item_widths;
+  item_widths.reserve(menus_.size());
+  for (const auto& menu : menus_) {
+    const char* translated = tr(menu.label.c_str());
+    item_widths.push_back(ImGui::CalcTextSize(translated).x +
+                          frame_pad_x * 2.0f + item_spacing_x);
+  }
+
+  const float bar_width = std::max(0.0f, ImGui::GetWindowWidth());
+  const float right_reserve = right_extras_reserve_px_ > 0.0f
+                                  ? right_extras_reserve_px_
+                                  : std::max(108.0f, 8.5f * font_size);
+  const float overflow_btn_width = ImGui::CalcTextSize(ICON_MD_MORE_HORIZ).x +
+                                   frame_pad_x * 2.0f + item_spacing_x;
+  const MenuBarLayoutPlan plan = ChromeLayoutSolver::ResolveMenuBarLayout(
+      bar_width, right_reserve, overflow_btn_width, item_widths,
+      viewport_state);
+
+  if (plan.collapse_all_to_hamburger) {
+    const std::string compact_label =
+        absl::StrFormat("%s %s###MainMenuHamburger", ICON_MD_MENU, tr("Menu"));
+    const bool open = ImGui::BeginMenu(compact_label.c_str());
     gui::WidgetIdRegistry::Instance().RegisterWidget(
-        std::string("MainMenu/menu:") + menu.label, "menu", ImGui::GetItemID());
-    if (!open)
-      continue;
-    if (menu.is_custom) {
-      if (menu.custom_draw)
-        menu.custom_draw();
-    } else {
-      submenu_stack_.clear();
-      skip_depth_ = 0;
-      for (const auto& item : menu.items)
-        DrawMenuItem(item);
+        "MainMenu/menu:CompactMenu", "menu", ImGui::GetItemID());
+    if (open) {
+      for (const auto& menu : menus_) {
+        DrawMenuTree(menu);
+      }
+      ImGui::EndMenu();
     }
-    ImGui::EndMenu();
+    return;
+  }
+
+  const size_t inline_count = std::min(plan.visible_menu_count, menus_.size());
+  for (size_t i = 0; i < inline_count; ++i) {
+    DrawMenuTree(menus_[i]);
+  }
+
+  if (plan.has_overflow_menu && inline_count < menus_.size()) {
+    const bool open = ImGui::BeginMenu(
+        absl::StrFormat("%s###MainMenuOverflow", ICON_MD_MORE_HORIZ).c_str());
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "MainMenu/menu:OverflowMenu", "menu", ImGui::GetItemID());
+    if (open) {
+      for (size_t i = inline_count; i < menus_.size(); ++i) {
+        DrawMenuTree(menus_[i]);
+      }
+      ImGui::EndMenu();
+    }
   }
 }
 

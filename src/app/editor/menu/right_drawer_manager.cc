@@ -16,6 +16,7 @@
 #include "app/editor/agent/agent_ui_controller.h"
 #include "app/editor/core/content_registry.h"
 #include "app/editor/hack/workflow/workflow_activity_widgets.h"
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/shell/windows/project_management_panel.h"
 #include "app/editor/shell/windows/selection_properties_panel.h"
@@ -32,6 +33,7 @@
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/layout/viewport_layout_state.h"
 #include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
@@ -644,15 +646,8 @@ void RightDrawerManager::SetDrawerWidth(PanelType type, float width) {
   if (viewport_width <= 0.0f && ImGui::GetCurrentContext()) {
     viewport_width = ImGui::GetIO().DisplaySize.x;
   }
-  const auto limits = GetSharedPanelSizeLimits();
-  float clamped = std::max(limits.min_width, width);
-  if (viewport_width > 0.0f) {
-    const float ratio = viewport_width < 768.0f
-                            ? std::max(0.88f, limits.max_width_ratio)
-                            : limits.max_width_ratio;
-    const float max_width = std::max(limits.min_width, viewport_width * ratio);
-    clamped = std::clamp(clamped, limits.min_width, max_width);
-  }
+  const float clamped =
+      GetClampedPanelWidthForValue(type, viewport_width, width);
 
   if (std::abs(shared_width_ - clamped) < 0.5f) {
     return;
@@ -788,18 +783,70 @@ float RightDrawerManager::GetConfiguredPanelWidth(PanelType type) const {
   return type == PanelType::kNone ? 0.0f : shared_width_;
 }
 
+float RightDrawerManager::GetClampedPanelWidthForValue(PanelType type,
+                                                       float viewport_width,
+                                                       float width) const {
+  if (width <= 0.0f || type == PanelType::kNone) {
+    return 0.0f;
+  }
+  const PanelSizeLimits limits = GetPanelSizeLimits(type);
+  const float em = (ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f)
+                       ? ImGui::GetFontSize()
+                       : 13.0f;
+  RightDrawerBoundsInput bounds_input;
+  bounds_input.em = em;
+  bounds_input.viewport_width = viewport_width;
+  bounds_input.min_px_floor = limits.min_width;
+  bounds_input.requested_width_px = width;
+  switch (type) {
+    case PanelType::kAgentChat:
+      bounds_input.min_em = 26.0f;
+      bounds_input.preferred_em = 34.0f;
+      bounds_input.max_em = 52.0f;
+      break;
+    case PanelType::kProposals:
+      bounds_input.min_em = 26.0f;
+      bounds_input.preferred_em = 32.0f;
+      bounds_input.max_em = 50.0f;
+      break;
+    case PanelType::kToolOutput:
+      bounds_input.min_em = 25.0f;
+      bounds_input.preferred_em = 32.0f;
+      bounds_input.max_em = 50.0f;
+      break;
+    case PanelType::kNotifications:
+      bounds_input.min_em = 21.0f;
+      bounds_input.preferred_em = 26.0f;
+      bounds_input.max_em = 42.0f;
+      break;
+    case PanelType::kProject:
+      bounds_input.min_em = 23.0f;
+      bounds_input.preferred_em = 28.0f;
+      bounds_input.max_em = 46.0f;
+      break;
+    case PanelType::kSettings:
+    case PanelType::kHelp:
+    case PanelType::kProperties:
+    default:
+      bounds_input.min_em = 24.0f;
+      bounds_input.preferred_em = 28.0f;
+      bounds_input.max_em = 48.0f;
+      break;
+  }
+  if (viewport_width > 0.0f) {
+    const float ratio = viewport_width < 768.0f
+                            ? std::max(0.95f, limits.max_width_ratio)
+                            : limits.max_width_ratio;
+    bounds_input.max_px_cap = viewport_width * ratio;
+  }
+  return ChromeLayoutSolver::ResolveRightDrawerBounds(bounds_input)
+      .clamped_width;
+}
+
 float RightDrawerManager::GetClampedPanelWidth(PanelType type,
                                                float viewport_width) const {
-  float width = GetConfiguredPanelWidth(type);
-  if (width <= 0.0f) {
-    return width;
-  }
-  const auto limits = GetSharedPanelSizeLimits();
-  const float ratio = viewport_width < 768.0f
-                          ? std::max(0.88f, limits.max_width_ratio)
-                          : limits.max_width_ratio;
-  const float max_width = std::max(limits.min_width, viewport_width * ratio);
-  return std::clamp(width, limits.min_width, max_width);
+  return GetClampedPanelWidthForValue(type, viewport_width,
+                                      GetConfiguredPanelWidth(type));
 }
 
 void RightDrawerManager::NotifyPanelWidthChanged(PanelType type, float width) {
@@ -927,6 +974,62 @@ void RightDrawerManager::Draw() {
           : GetClampedPanelWidth(draw_panel, viewport_width);
   const float animated_width = full_width * panel_animation_;
 
+  // Overlay scrim + tap-outside / Esc dismiss when ChromeLayoutSolver
+  // marks drawers as an overlay (compact widths or crowded desktop).
+  bool is_overlay = false;
+  if (viewport_width > 0.0f && draw_panel != PanelType::kNone) {
+    const auto* activity_bar = ImGui::FindWindowByName("##ActivityBar");
+    const auto* side_panel = ImGui::FindWindowByName("##SidePanel");
+    ChromeLayoutInput chrome_input;
+    chrome_input.viewport = gui::ResolveActiveViewportLayoutState(
+        viewport->WorkSize,
+        ImGui::GetFontSize() > 0.0f ? ImGui::GetFontSize() : 13.0f);
+    chrome_input.activity_bar_width = (activity_bar && activity_bar->Active)
+                                          ? activity_bar->SizeFull.x
+                                          : 0.0f;
+    chrome_input.left_panel_width =
+        (side_panel && side_panel->Active) ? side_panel->SizeFull.x : 0.0f;
+    chrome_input.right_drawer_width = full_width;
+    chrome_input.right_drawer_budget_width = full_width;
+    is_overlay = ChromeLayoutSolver::SolveWorkspaceChrome(chrome_input)
+                     .side_panels_overlay;
+  }
+
+  if (is_overlay && active_panel_ != PanelType::kNone && !closing_ &&
+      panel_animation_ > 0.05f) {
+    ImGui::SetNextWindowViewport(viewport->ID);
+    ImGui::SetNextWindowPos(
+        ImVec2(viewport->WorkPos.x, viewport->WorkPos.y + top_inset));
+    ImGui::SetNextWindowSize(ImVec2(viewport_width, viewport_height));
+    constexpr ImGuiWindowFlags kScrimFlags =
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+        ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBringToFrontOnFocus;
+    gui::StyleVarGuard scrim_vars({
+        {ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f)},
+        {ImGuiStyleVar_WindowBorderSize, 0.0f},
+        {ImGuiStyleVar_WindowRounding, 0.0f},
+    });
+    ImVec4 scrim_color = ImGui::GetStyleColorVec4(ImGuiCol_ModalWindowDimBg);
+    scrim_color.w = std::max(scrim_color.w, 0.42f) * panel_animation_;
+    gui::StyleColorGuard scrim_bg(ImGuiCol_WindowBg, scrim_color);
+    if (ImGui::Begin("##RightDrawerScrim", nullptr, kScrimFlags)) {
+      if (ImGui::InvisibleButton("##RightDrawerScrimDismiss",
+                                 ImVec2(viewport_width, viewport_height))) {
+        CloseDrawer();
+      }
+    }
+    ImGui::End();
+
+    if (!ImGui::GetIO().WantTextInput &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+      CloseDrawer();
+    }
+  }
+
   // Use SurfaceContainer for slightly elevated panel background
   ImVec4 panel_bg = gui::GetSurfaceContainerVec4();
   ImVec4 panel_border = gui::GetOutlineVec4();
@@ -1018,11 +1121,12 @@ void RightDrawerManager::Draw() {
         ResetDrawerWidths();
       }
       if (handle_active) {
-        const float new_width = GetConfiguredPanelWidth(active_panel_) -
-                                ImGui::GetIO().MouseDelta.x;
+        const float current_clamped =
+            GetClampedPanelWidth(active_panel_, viewport_width);
+        const float new_width = current_clamped - ImGui::GetIO().MouseDelta.x;
         SetDrawerWidth(active_panel_, new_width);
         ImGui::SetTooltip(tr("Width: %.0f px"),
-                          GetConfiguredPanelWidth(active_panel_));
+                          GetClampedPanelWidth(active_panel_, viewport_width));
       }
 
       ImVec4 handle_color = gui::GetOutlineVec4();

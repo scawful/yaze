@@ -197,12 +197,26 @@ class DungeonWorkbenchContent : public WindowContent {
   }
 
   enum class RoomInspectorSubTab : uint8_t { Mechanics, Warps, TagsAndChests };
+  enum class NarrowOverlayPane : uint8_t {
+    kNone,
+    kLeftBrowser,
+    kRightInspector,
+  };
   void SetRoomInspectorSubTab(RoomInspectorSubTab tab) {
     room_inspector_sub_tab_ = tab;
   }
   RoomInspectorSubTab room_inspector_sub_tab() const {
     return room_inspector_sub_tab_;
   }
+  NarrowOverlayPane narrow_overlay_pane() const { return narrow_overlay_pane_; }
+  const DungeonWorkbenchLayoutState& layout_state() const {
+    return layout_state_;
+  }
+  void SetLayoutStateForTesting(const DungeonWorkbenchLayoutState& state) {
+    layout_state_ = state;
+  }
+  void TriggerToolbarPaneToggleForTesting(bool toggle_left, bool toggle_right,
+                                          float available_width);
 
   // Lightweight state probes for unit tests; production rendering remains
   // driven by the Workbench inspector.
@@ -315,6 +329,8 @@ class DungeonWorkbenchContent : public WindowContent {
   int bulk_nudge_dx_ = 0;
   int bulk_nudge_dy_ = 0;
   DungeonWorkbenchLayoutState layout_state_{};
+  NarrowOverlayPane narrow_overlay_pane_ = NarrowOverlayPane::kNone;
+  bool narrow_dock_dead_end_ = false;
   std::function<void(int)> on_room_selected_;
   std::function<void(int, RoomSelectionIntent)> on_room_selected_with_intent_;
   std::function<void(int)> on_save_room_;

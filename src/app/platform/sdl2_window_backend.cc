@@ -343,7 +343,7 @@ void SDL2WindowBackend::UpdateModifierState() {
 WindowStatus SDL2WindowBackend::GetStatus() const {
   WindowStatus status;
   status.is_active = active_;
-  status.is_resizing = is_resizing_;
+  status.is_resizing = is_resizing_ && g_window_is_resizing;
 
   if (window_) {
     Uint32 flags = SDL_GetWindowFlags(window_.get());
@@ -499,6 +499,10 @@ void SDL2WindowBackend::ShutdownImGui() {
 void SDL2WindowBackend::NewImGuiFrame() {
   if (!imgui_initialized_) {
     return;
+  }
+
+  if (!g_window_is_resizing) {
+    is_resizing_ = false;
   }
 
   ImGui_ImplSDLRenderer2_NewFrame();

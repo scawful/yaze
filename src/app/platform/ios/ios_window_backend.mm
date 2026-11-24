@@ -182,6 +182,30 @@ bool IOSWindowBackend::IsInitialized() const {
 
 bool IOSWindowBackend::PollEvent(WindowEvent& out_event) {
   out_event = WindowEvent{};
+#if defined(__APPLE__) && (TARGET_OS_IPHONE == 1 || TARGET_IPHONE_SIMULATOR == 1)
+  if (metal_view_) {
+    auto* view = static_cast<MTKView*>(metal_view_);
+    const int width = static_cast<int>(view.bounds.size.width);
+    const int height = static_cast<int>(view.bounds.size.height);
+    if (width > 0 && height > 0) {
+      if (last_polled_width_ > 0 && last_polled_height_ > 0 &&
+          (width != last_polled_width_ || height != last_polled_height_)) {
+        last_polled_width_ = width;
+        last_polled_height_ = height;
+        status_.width = width;
+        status_.height = height;
+        out_event.type = WindowEventType::Resize;
+        out_event.window_width = width;
+        out_event.window_height = height;
+        return true;
+      }
+      last_polled_width_ = width;
+      last_polled_height_ = height;
+      status_.width = width;
+      status_.height = height;
+    }
+  }
+#endif
   return false;
 }
 
@@ -390,6 +414,9 @@ void IOSWindowBackend::NewImGuiFrame() {
   if (!view) {
     return;
   }
+
+  status_.width = static_cast<int>(view.bounds.size.width);
+  status_.height = static_cast<int>(view.bounds.size.height);
 
   ApplyTouchStyle(view);
 

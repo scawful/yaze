@@ -288,6 +288,7 @@ set(
 set(
   YAZE_EDITOR_SYSTEM_PANELS_SRC
   app/editor/registry/content_registry.cc
+  app/editor/layout/chrome_layout_solver.cc
   app/editor/layout/layout_coordinator.cc
   app/editor/layout/layout_designer/dock_tree.cc
   app/editor/layout/layout_designer/dock_tree_hit_test.cc

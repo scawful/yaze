@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/system/session/user_settings.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/icons.h"
@@ -16,6 +17,7 @@
 #include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/layout/viewport_layout_state.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/color.h"
 #include "imgui/imgui.h"
@@ -140,7 +142,14 @@ void WindowSidebar::DrawContextDetailsWindow(size_t session_id) {
     return;
   }
   bool open = true;
-  ImGui::SetNextWindowSize(ImVec2(520, 480), ImGuiCond_FirstUseEver);
+  const ImGuiViewport* details_viewport = ImGui::GetMainViewport();
+  const ImVec2 details_work_size =
+      details_viewport ? details_viewport->WorkSize : ImVec2(1280.0f, 720.0f);
+  const auto details_bounds = ChromeLayoutSolver::ConstrainModalSize(
+      ImVec2(520.0f, 480.0f), ImVec2(260.0f, 240.0f), details_work_size, 0.95f);
+  ImGui::SetNextWindowSize(details_bounds.initial_size, ImGuiCond_Appearing);
+  ImGui::SetNextWindowSizeConstraints(details_bounds.min_size,
+                                      details_bounds.max_size);
   const std::string title =
       context_details_category_ + " Context###EditorContextDetails";
   if (ImGui::Begin(title.c_str(), &open))
@@ -290,9 +299,21 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
                          std::function<bool()> has_rom) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
-  const float bar_width = WorkspaceWindowManager::GetSidebarWidth();
+  const float font_size =
+      ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f
+          ? ImGui::GetFontSize()
+          : 13.0f;
+  const ChromeLayoutMetrics chrome = ChromeLayoutSolver::SolveWorkspaceChrome(
+      ChromeLayoutInput{.viewport = gui::ResolveActiveViewportLayoutState(
+                            viewport->WorkSize, font_size)});
+  const float bar_width = chrome.show_activity_bar
+                              ? WorkspaceWindowManager::GetSidebarWidth()
+                              : 0.0f;
+  const float max_panel_width =
+      std::max(160.0f, viewport->WorkSize.x - bar_width - 12.0f);
   const float panel_width =
-      window_manager_.GetActiveSidePanelWidth(viewport->WorkSize.x);
+      std::min(window_manager_.GetActiveSidePanelWidth(viewport->WorkSize.x),
+               max_panel_width);
 
   const float top_inset = gui::LayoutHelpers::GetTopInset();
   const auto safe_area = gui::LayoutHelpers::GetSafeAreaInsets();
