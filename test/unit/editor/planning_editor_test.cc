@@ -730,7 +730,7 @@ TEST(PlanningWorkflowNavigationTest, DispatchesEventBusAndCatalogFallbacks) {
   EXPECT_EQ(asm_jumped, "Sprite_Main");
 
   auto parsed_gfx = core::CustomGfxManifest::Parse(
-      R"({"schema_version":1,"assets":[{"id":"hero_mask","label":"Hero Mask","compiled_4bpp":"hero.4bpp","pages":[{"offset":0,"hex":"0xE6","label":"Base"},{"offset":2048,"hex":"0xE7","label":"Walk"}]}]})",
+      R"({"schema_version":1,"assets":[{"id":"hero_mask","label":"Hero Mask","yaze_4bpp_bin":"hero.bin","compiled_4bpp":"hero.4bpp","tile_layout":{"pages":[{"offset":0,"hex":"0xE6","label":"Base"},{"offset":2048,"hex":"0xE7","label":"Walk"}]}}]})",
       "manifest.json", ".");
   ASSERT_TRUE(parsed_gfx.ok()) << parsed_gfx.status();
   const core::CustomGfxManifest& custom_gfx = *parsed_gfx;

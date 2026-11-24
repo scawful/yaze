@@ -8,7 +8,10 @@
 
 #include "app/editor/oracle/panels/oracle_validation_view_model.h"
 
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -22,6 +25,7 @@
 #include "app/editor/oracle/panels/progression_dashboard_panel.h"
 #include "app/editor/oracle/panels/story_event_graph_panel.h"
 #include "core/hack_manifest.h"
+#include "unique_temp_path.h"
 
 namespace yaze::editor::oracle_validation {
 namespace {
@@ -575,14 +579,26 @@ TEST(OracleValidationViewModelTest, ParsesExtendedDoctorJumpTargetFields) {
 }
 
 TEST(OracleWorkflowHelpersTest, ResolvesDungeonEntranceRoomFromManifest) {
+  const std::filesystem::path code_root =
+      test::UniqueTempPath("oracle_dungeon_entrance");
+  const std::filesystem::path planning_dir =
+      code_root / "Docs" / "Dev" / "Planning";
+  std::error_code ec;
+  std::filesystem::create_directories(planning_dir, ec);
+  ASSERT_FALSE(ec);
+  {
+    std::ofstream out(planning_dir / "dungeons.json");
+    ASSERT_TRUE(out.is_open());
+    out << R"({"dungeons":[{"id":"D4","name":"Zora Temple","rooms":[{"id":"0x28","name":"Mid","type":"normal"},{"id":"0x27","name":"Lobby","type":"entrance"}]}]})";
+  }
+
   core::HackManifest manifest;
-  ASSERT_TRUE(
-      manifest
-          .LoadFromString(
-              R"({"manifest_version":1,"project_registry":{"dungeons":[{"id":"D4","name":"Zora Temple","rooms":[{"id":40,"name":"Mid"},{"id":39,"name":"Lobby","type":"entrance"}]}]}})")
-          .ok());
+  ASSERT_TRUE(manifest.LoadFromString(R"({"manifest_version": 2})").ok());
+  ASSERT_TRUE(manifest.LoadProjectRegistry(code_root.string()).ok());
   EXPECT_EQ(ResolveDungeonEntranceRoom(4, &manifest, "D4 Zora Temple"), 0x27);
   EXPECT_FALSE(ResolveDungeonEntranceRoom(9, &manifest, "Unknown").has_value());
+
+  std::filesystem::remove_all(code_root, ec);
 }
 
 TEST(OracleWorkflowHelpersTest, SyncControllerClearAndErrorHandling) {
