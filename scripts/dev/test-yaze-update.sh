@@ -17,8 +17,8 @@ relaunch_app "$project_path"
    "${calls[2]}" == --args && "${calls[3]}" == "--rom_file=$project_path" ]]
 
 relaunch_app "$project_path" 258
-[[ "${#calls[@]}" == 6 && "${calls[3]}" == "--rom_file=$project_path" &&
-   "${calls[4]}" == "--editor=Dungeon" && "${calls[5]}" == "--room=258" ]]
+[[ "${#calls[@]}" == 7 && "${calls[3]}" == "--rom_file=$project_path" &&
+   "${calls[4]}" == "--editor=Dungeon" && "${calls[5]}" == "--room=258" && "${calls[6]}" == "--asset_mode=lazy" ]]
 
 relaunch_app ""
 [[ "${#calls[@]}" == 2 && "${calls[0]}" == -a && "${calls[1]}" == "$APP_DST" ]]
@@ -65,7 +65,7 @@ fi
 exec "$oracle_app" --rom_file="$oracle_bundle" --editor=Dungeon --room=216 --startup_welcome=hide --editor_control=true "$@"
 LAUNCHER
   update_oracle_launcher fixture-build fixture fixture-digest
-  grep -Fqx 'exec "$oracle_app" --rom_file="$oracle_bundle" --editor=Dungeon --startup_welcome=hide --editor_control=true "$@"' "$ORACLE_LAUNCHER"
+  grep -Fqx 'exec "$oracle_app" --rom_file="$oracle_bundle" --editor=Dungeon --startup_welcome=hide --editor_control=true --asset_mode=lazy "$@"' "$ORACLE_LAUNCHER"
   sed -i.bak 's/--editor=Dungeon --startup/--editor=Dungeon --room=18 --startup/' "$ORACLE_LAUNCHER"
   update_oracle_launcher fixture-build fixture fixture-digest
   grep -Fq -- '--room=18' "$ORACLE_LAUNCHER"

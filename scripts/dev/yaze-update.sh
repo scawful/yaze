@@ -292,8 +292,10 @@ if old_digest in lines:
 lines[13] = f'  if [[ "$oracle_actual" != {bin_sha} ]]; then\n'
 # This old default overrode the room saved by ordinary workbench navigation.
 old_start = 'exec "$oracle_app" --rom_file="$oracle_bundle" --editor=Dungeon --room=216 --startup_welcome=hide --editor_control=true "$@"\n'
-if old_start in lines:
-    lines[lines.index(old_start)] = old_start.replace(" --room=216", "")
+room_restore_start = old_start.replace(" --room=216", "")
+for default in (old_start, room_restore_start):
+    if default in lines:
+        lines[lines.index(default)] = room_restore_start.replace(' "$@"', ' --asset_mode=lazy "$@"')
 tmp = launcher.with_suffix(".command.tmp")
 tmp.write_text("".join(lines), encoding="utf-8")
 tmp.chmod(launcher.stat().st_mode)
@@ -320,7 +322,7 @@ relaunch_app() {
   local project_path="$1"
   local room="${2:-}"
   if [[ -n "$room" ]]; then
-    /usr/bin/open -a "$APP_DST" --args "--rom_file=$project_path" "--editor=Dungeon" "--room=$room"
+    /usr/bin/open -a "$APP_DST" --args "--rom_file=$project_path" "--editor=Dungeon" "--room=$room" "--asset_mode=lazy"
   elif [[ -n "$project_path" ]]; then
     /usr/bin/open -a "$APP_DST" --args "--rom_file=$project_path"
   else
