@@ -20,6 +20,7 @@ set(
   zelda3/dungeon/dungeon_wall_kit_gallery.cc
   zelda3/dungeon/dungeon_wall_kit_metadata.cc
   zelda3/dungeon/dungeon_wall_profile.cc
+  zelda3/dungeon/project_wall_kit_resolver.cc
   zelda3/dungeon/dimension_service.cc
   zelda3/dungeon/door_position.cc
   zelda3/dungeon/draw_routines/corner_routines.cc

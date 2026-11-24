@@ -1,0 +1,87 @@
+#ifndef YAZE_ZELDA3_DUNGEON_PROJECT_WALL_KIT_RESOLVER_H_
+#define YAZE_ZELDA3_DUNGEON_PROJECT_WALL_KIT_RESOLVER_H_
+
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "absl/status/statusor.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
+
+namespace yaze {
+class Rom;
+}
+
+namespace yaze::zelda3 {
+
+// Read-only project-source fallback resolver for dungeon wall-kit profiles on
+// ROMs without compiled WKPM metadata. Reads:
+//   <code_folder>/Dungeons/Data/wall_profiles/wall_profiles.json
+//   <code_folder>/Dungeons/Data/wall_profiles/<words>.words.json
+//   <code_folder>/Dungeons/Data/kits/<kit>.kit.json
+// and their referenced 3bpp sheets/palettes without modifying ROM or project
+// files. Groups tagged with `"world": "abyss"` are skipped so shared light-world
+// rooms keep their normal look outside that overlay mode.
+class ProjectWallKitResolver {
+ public:
+  static absl::StatusOr<std::optional<ProjectWallKitResolver>>
+  LoadFromCodeFolder(const std::filesystem::path& code_folder);
+
+  bool empty() const { return room_to_profile_.empty(); }
+  bool HasRoom(int room_id) const;
+  std::string ProfileNameForRoom(int room_id) const;
+  std::string KitNameForRoom(int room_id) const;
+
+  absl::StatusOr<std::optional<WallKitRoomProfile>> ResolveForRoom(
+      int room_id, const Rom& rom) const;
+
+  const std::filesystem::path& code_folder() const { return code_folder_; }
+
+ private:
+  struct ProfileSpec {
+    uint8_t id = 0;
+    std::string name;
+    std::string words;
+    std::string kit;
+  };
+
+  struct PaletteSplice {
+    size_t first = 0;
+    std::vector<uint16_t> words;
+  };
+
+  struct PaletteSpec {
+    std::optional<uint8_t> copy_of;
+    std::optional<uint16_t> copy_offset;
+    std::vector<PaletteSplice> splices;
+  };
+
+  struct CachedProfileAssets {
+    uint8_t profile_id = 0;
+    uint8_t sync_style = 0;
+    uint64_t slot6_high_palette = 0;
+    std::map<uint16_t, std::vector<uint16_t>> class_words;
+    std::map<uint16_t, std::vector<uint8_t>> sheet_overrides;
+    std::map<uint16_t, WallKitRoomProfile::SheetWindowRemap>
+        sheet_window_remaps;
+    std::optional<PaletteSpec> palette_spec;
+  };
+
+  absl::StatusOr<const CachedProfileAssets*> LoadProfileAssets(
+      const std::string& profile_name) const;
+
+  std::filesystem::path code_folder_;
+  std::filesystem::path wall_profiles_dir_;
+  std::filesystem::path kits_dir_;
+  std::unordered_map<std::string, ProfileSpec> profiles_;
+  std::unordered_map<int, std::string> room_to_profile_;
+  mutable std::unordered_map<std::string, CachedProfileAssets> cache_;
+};
+
+}  // namespace yaze::zelda3
+
+#endif  // YAZE_ZELDA3_DUNGEON_PROJECT_WALL_KIT_RESOLVER_H_

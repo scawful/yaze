@@ -1080,11 +1080,19 @@ Room::ResolveActiveWallProfile() const {
     case WallKitPreviewMode::kCustomProfile:
       return custom_wall_profile_override_;
     case WallKitPreviewMode::kAuto:
-    default:
+    default: {
       if (room_id_ < 0 || room_id_ >= ResolveRoomCount(rom_->vector())) {
         return std::optional<CompiledWallProfile>(std::nullopt);
       }
-      return ReadCompiledWallProfile(*rom_, room_id_, blockset_);
+      auto metadata = LoadWallKitMetadata(*rom_);
+      if (!metadata.ok()) {
+        return metadata.status();
+      }
+      if (metadata->has_value()) {
+        return (*metadata)->ResolveRoom(*rom_, room_id_, blockset_);
+      }
+      return project_wall_profile_fallback_;
+    }
   }
 }
 
@@ -1108,7 +1116,8 @@ absl::Status Room::ResolveWallProfileOverrideForDraw(
     }
     return absl::OkStatus();
   }
-  if (wall_kit_preview_mode_ != WallKitPreviewMode::kAuto) {
+  if (wall_kit_preview_mode_ != WallKitPreviewMode::kAuto ||
+      project_wall_profile_fallback_.has_value()) {
     auto resolved = ResolveActiveWallProfile();
     if (!resolved.ok()) {
       return resolved.status();
@@ -1158,8 +1167,55 @@ std::optional<uint8_t> Room::WallKitPaletteSelector() const {
   return std::nullopt;
 }
 
+bool Room::HasWallKitExpandedPalette() const {
+  const auto has_words = [](const std::optional<CompiledWallProfile>& profile) {
+    return profile.has_value() &&
+           profile->expanded_palette_words.size() ==
+               DungeonWallKitMetadata::kExpandedPaletteWordCount;
+  };
+  if (compiled_wall_profile_loaded_) {
+    return has_words(compiled_wall_profile_);
+  }
+  const auto compiled = ResolveActiveWallProfile();
+  return compiled.ok() && has_words(*compiled);
+}
+
 bool Room::HasWallKitPaletteOverride() const {
-  return rom_ != nullptr && WallKitPaletteSelector().has_value();
+  return rom_ != nullptr &&
+         (WallKitPaletteSelector().has_value() || HasWallKitExpandedPalette());
+}
+
+gfx::SnesPalette Room::ResolveActiveDungeonPalette() const {
+  if (dungeon_palette_override_.has_value() &&
+      !dungeon_palette_override_->empty()) {
+    gfx::SnesPalette palette = *dungeon_palette_override_;
+    ApplyBackgroundPaletteOverrides(background_palette_overrides_, &palette);
+    return palette;
+  }
+  std::optional<CompiledWallProfile> active_profile;
+  if (compiled_wall_profile_loaded_) {
+    active_profile = compiled_wall_profile_;
+  } else {
+    auto resolved = ResolveActiveWallProfile();
+    if (resolved.ok()) {
+      active_profile = std::move(*resolved);
+    }
+  }
+  if (active_profile.has_value() &&
+      active_profile->expanded_palette_words.size() ==
+          DungeonWallKitMetadata::kExpandedPaletteWordCount) {
+    gfx::SnesPalette palette;
+    for (const uint16_t word : active_profile->expanded_palette_words) {
+      palette.AddColor(gfx::SnesColor(word));
+    }
+    ApplyBackgroundPaletteOverrides(background_palette_overrides_, &palette);
+    return palette;
+  }
+  const int palette_id = ResolveRenderPaletteId();
+  gfx::SnesPalette palette =
+      game_data_->palette_groups.dungeon_main[palette_id];
+  ApplyBackgroundPaletteOverrides(background_palette_overrides_, &palette);
+  return palette;
 }
 
 int Room::ResolveDungeonPaletteIdFor(uint8_t header_palette) const {
@@ -1439,17 +1495,24 @@ void Room::CopyRoomGraphicsToBuffer() {
     const bool source_sheet = valid_sheet_id && game_data_->gfx_sheet_source &&
                               game_data_->gfx_sheet_source->sheets().count(
                                   static_cast<uint16_t>(sheet_id)) != 0;
+    const bool wall_kit_sheet =
+        valid_sheet_id && sheet_id != 0xFF && compiled_wall_profile_ &&
+        (compiled_wall_profile_->sheet_overrides.count(
+             static_cast<uint16_t>(sheet_id)) != 0 ||
+         compiled_wall_profile_->sheet_window_remaps.count(
+             static_cast<uint16_t>(sheet_id)) != 0);
 
-    // Buffer size and preview overrides do not grant undeclared rows or $FF.
+    // Buffer size and preview overrides do not grant undeclared rows or $FF,
+    // unless a resolved wall-kit profile explicitly overrides/remaps the slot.
     if (!valid_sheet_id ||
-        (static_cast<size_t>(sheet_id) >= native_sheet_count &&
-         !source_sheet)) {
+        (static_cast<size_t>(sheet_id) >= native_sheet_count && !source_sheet &&
+         !wall_kit_sheet)) {
       LOG_WARN("Room", "Invalid sheet index %d for block %d", sheet_id, block);
       continue;
     }
 
     // Each 8BPP sheet is 4096 bytes (128x32 pixels): a preview override,
-    // per-world dungeon window slot ($DF..$FE), or global ROM buffer.
+    // wall-kit stream override, per-world window remap, or ROM buffer.
     const uint8_t* src = GraphicsSheetSource(sheet_id);
     if (src == nullptr) {
       LOG_ERROR("Room", "Graphics offset out of bounds: %d (size: %zu)",
@@ -1505,22 +1568,40 @@ const uint8_t* Room::GraphicsSheetSource(int sheet_id) const {
   if (sheet_id < 0 || sheet_id > 0xFFFF) {
     return nullptr;
   }
-  const auto it =
-      graphics_sheet_overrides_.find(static_cast<uint16_t>(sheet_id));
+  const auto key = static_cast<uint16_t>(sheet_id);
+  const auto it = graphics_sheet_overrides_.find(key);
   if (it != graphics_sheet_overrides_.end() &&
       it->second.size() == kSheetBytes) {
     return it->second.data();
   }
   if (abyss_style_preview_) {
     const auto& sheets = abyss_style_preview_->sheet_overrides;
-    auto base = sheets.find(static_cast<uint16_t>(sheet_id));
+    auto base = sheets.find(key);
     if (base != sheets.end() && base->second.size() == kSheetBytes)
       return base->second.data();
   }
+  if (compiled_wall_profile_) {
+    const auto ov = compiled_wall_profile_->sheet_overrides.find(key);
+    if (ov != compiled_wall_profile_->sheet_overrides.end() &&
+        ov->second.size() == kSheetBytes) {
+      return ov->second.data();
+    }
+    if (game_data_ != nullptr) {
+      const auto remap = compiled_wall_profile_->sheet_window_remaps.find(key);
+      if (remap != compiled_wall_profile_->sheet_window_remaps.end()) {
+        const auto span = game_data_->GraphicsSheetPixels(
+            remap->second.target_sheet,
+            static_cast<GfxSheetWindowWorld>(remap->second.world));
+        if (span.size() == kSheetBytes) {
+          return span.data();
+        }
+      }
+    }
+  }
   if (game_data_ == nullptr)
     return nullptr;
-  const auto span = game_data_->GraphicsSheetPixels(
-      static_cast<uint16_t>(sheet_id), GfxSheetWindowWorld::kDungeon);
+  const auto span =
+      game_data_->GraphicsSheetPixels(key, GfxSheetWindowWorld::kDungeon);
   if (span.size() != kSheetBytes) {
     return nullptr;
   }
@@ -1528,30 +1609,52 @@ const uint8_t* Room::GraphicsSheetSource(int sheet_id) const {
 }
 
 void Room::RecordSourceSheet(int sheet_id) {
-  if (game_data_ == nullptr || sheet_id < 0 ||
-      graphics_sheet_overrides_.count(static_cast<uint16_t>(sheet_id)) != 0) {
+  if (game_data_ == nullptr || sheet_id < 0 || sheet_id > 0xFFFF) {
     return;
   }
-  const auto sheet = static_cast<uint16_t>(sheet_id);
-  const uint64_t revision =
-      game_data_->GraphicsSheetRevision(sheet, GfxSheetWindowWorld::kDungeon);
-  for (auto& [id, recorded] : source_sheet_revisions_) {
-    if (id == sheet) {
-      recorded = revision;
+  const auto orig_sheet = static_cast<uint16_t>(sheet_id);
+  if (graphics_sheet_overrides_.count(orig_sheet) != 0) {
+    return;
+  }
+  if (abyss_style_preview_ &&
+      abyss_style_preview_->sheet_overrides.count(orig_sheet) != 0) {
+    return;
+  }
+  if (compiled_wall_profile_ &&
+      compiled_wall_profile_->sheet_overrides.count(orig_sheet) != 0) {
+    return;
+  }
+  uint16_t sheet = orig_sheet;
+  GfxSheetWindowWorld world = GfxSheetWindowWorld::kDungeon;
+  if (compiled_wall_profile_) {
+    const auto remap =
+        compiled_wall_profile_->sheet_window_remaps.find(orig_sheet);
+    if (remap != compiled_wall_profile_->sheet_window_remaps.end()) {
+      sheet = remap->second.target_sheet;
+      world = static_cast<GfxSheetWindowWorld>(remap->second.world);
+    }
+  }
+  const uint64_t revision = game_data_->GraphicsSheetRevision(sheet, world);
+  for (auto& entry : source_sheet_revisions_) {
+    if (entry.sheet == sheet && entry.world == world) {
+      entry.revision = revision;
       return;
     }
   }
-  source_sheet_revisions_.emplace_back(sheet, revision);
+  source_sheet_revisions_.push_back({sheet, world, revision});
 }
 
 bool Room::SourceSheetsChanged() const {
   if (game_data_ == nullptr) {
     return false;
   }
-  for (const auto& [sheet, recorded] : source_sheet_revisions_) {
-    if (graphics_sheet_overrides_.count(sheet) == 0 &&
-        game_data_->GraphicsSheetRevision(
-            sheet, GfxSheetWindowWorld::kDungeon) != recorded) {
+  for (const auto& entry : source_sheet_revisions_) {
+    if (entry.world == GfxSheetWindowWorld::kDungeon &&
+        graphics_sheet_overrides_.count(entry.sheet) != 0) {
+      continue;
+    }
+    if (game_data_->GraphicsSheetRevision(entry.sheet, entry.world) !=
+        entry.revision) {
       return true;
     }
   }
@@ -1719,11 +1822,10 @@ void Room::RenderRoomGraphics() {
     return;
 
   const int palette_id = ResolveRenderPaletteId();
-  const bool palette_overridden = dungeon_palette_override_.has_value() &&
-                                  !dungeon_palette_override_->empty();
-  auto bg1_palette = palette_overridden ? *dungeon_palette_override_
-                                        : dungeon_pal_group[palette_id];
-  ApplyBackgroundPaletteOverrides(background_palette_overrides_, &bg1_palette);
+  const bool palette_overridden = (dungeon_palette_override_.has_value() &&
+                                   !dungeon_palette_override_->empty()) ||
+                                  HasWallKitExpandedPalette();
+  auto bg1_palette = ResolveActiveDungeonPalette();
 
   object_bg1_buffer_.EnsureBitmapInitialized();
   object_bg2_buffer_.EnsureBitmapInitialized();
@@ -1913,12 +2015,7 @@ void Room::LoadLayoutTilesToBuffer() {
   if (dungeon_pal_group.empty())
     return;
 
-  const int palette_id = ResolveRenderPaletteId();
-  auto room_palette = dungeon_palette_override_.has_value() &&
-                              !dungeon_palette_override_->empty()
-                          ? *dungeon_palette_override_
-                          : dungeon_pal_group[palette_id];
-  ApplyBackgroundPaletteOverrides(background_palette_overrides_, &room_palette);
+  auto room_palette = ResolveActiveDungeonPalette();
   gfx::PaletteGroup palette_group;
   palette_group.AddPalette(room_palette);
   // Palette chunking follows direct CGRAM row mirroring: tile palette bits
@@ -1990,12 +2087,7 @@ void Room::RenderObjectsToBackground() {
   if (dungeon_pal_group.empty())
     return;
 
-  const int palette_id = ResolveRenderPaletteId();
-  auto room_palette = dungeon_palette_override_.has_value() &&
-                              !dungeon_palette_override_->empty()
-                          ? *dungeon_palette_override_
-                          : dungeon_pal_group[palette_id];
-  ApplyBackgroundPaletteOverrides(background_palette_overrides_, &room_palette);
+  auto room_palette = ResolveActiveDungeonPalette();
   // Dungeon palettes are 90-color palettes for 3BPP graphics (8-color strides)
   // Pass the full palette to ObjectDrawer so it can handle all palette indices
   gfx::PaletteGroup palette_group;

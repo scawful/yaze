@@ -134,6 +134,7 @@ void DungeonEditorV2::SetDependencies(const EditorDependencies& deps) {
   Editor::SetDependencies(deps);
   room_selector_.SetProject(deps.project);
   abyss_gbc_.SetProject(deps.project);
+  project_wall_kits_.SetProject(deps.project);
   if (entrance_navigator_panel_)
     entrance_navigator_panel_->SetProject(deps.project);
   // Dependency rebinding is the project-reload boundary even when the project
@@ -2439,6 +2440,7 @@ void DungeonEditorV2::ConfigureViewerRenderContext(DungeonCanvasViewer* viewer,
     return ResolveSelectedEntranceBlocksetForRoom(target_room);
   });
   viewer->SetAbyssGbcController(&abyss_gbc_);
+  viewer->SetProjectWallKitController(&project_wall_kits_);
   const auto camera = GetEntranceCameraState(context.entrance_slot);
   if (camera.has_value() && camera->room_id == room_id) {
     viewer->SetEntranceCameraOverlay(context.entrance_slot, *camera);

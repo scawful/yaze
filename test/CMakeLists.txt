@@ -784,6 +784,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_gallery_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
+    unit/zelda3/dungeon/project_wall_kit_resolver_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
     unit/zelda3/dungeon/dungeon_tile_patterns_test.cc
     unit/zelda3/dungeon/room_manipulation_test.cc
@@ -1027,6 +1028,7 @@ if(YAZE_BUILD_TESTS)
     unit/zelda3/dungeon/dungeon_room_diagnostics_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_gallery_test.cc
     unit/zelda3/dungeon/dungeon_wall_kit_metadata_test.cc
+    unit/zelda3/dungeon/project_wall_kit_resolver_test.cc
     unit/core/custom_gfx_wall_kit_test.cc
     unit/zelda3/dungeon_wall_profile_test.cc
     unit/cli/dungeon_wall_profile_commands_test.cc)

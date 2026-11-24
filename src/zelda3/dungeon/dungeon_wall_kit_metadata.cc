@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <span>
 #include <vector>
 
 #include "absl/status/status.h"
+#include "app/gfx/types/snes_tile.h"
+#include "app/gfx/util/compression.h"
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
 
@@ -122,7 +125,16 @@ absl::StatusOr<std::optional<DungeonWallKitMetadata>> LoadWallKitMetadata(
   }
 
   const size_t desc_pc = metadata.descriptor.pc;
-  if (!MatchesMagic(bytes, desc_pc, "WSR1")) {
+  if (MatchesMagic(bytes, desc_pc, "WSR1")) {
+    metadata.metadata_version = 1;
+  } else if (MatchesMagic(bytes, desc_pc, "WSR2")) {
+    metadata.metadata_version = 2;
+    if (!TryResolveLoRomSpan(bytes, descriptor_snes,
+                             DungeonWallKitMetadata::kDescriptorBytesV2,
+                             &metadata.descriptor)) {
+      return MalformedDescriptorError();
+    }
+  } else {
     return MalformedDescriptorError();
   }
 
@@ -182,6 +194,34 @@ absl::StatusOr<std::optional<DungeonWallKitMetadata>> LoadWallKitMetadata(
     const uint32_t snes = ReadLe24(bytes, desc_pc + 10 + i * 3);
     if (!TryResolveLoRomSpan(bytes, snes, table_lengths[i], targets[i])) {
       return MalformedDescriptorError();
+    }
+  }
+
+  if (metadata.metadata_version >= 2) {
+    metadata.row_remap_count = bytes[desc_pc + 40];
+    metadata.sync_remap_count = bytes[desc_pc + 41];
+    metadata.expanded_palette_count = bytes[desc_pc + 42];
+
+    const std::array<size_t, 4> v2_lengths = {
+        profiles,
+        static_cast<size_t>(metadata.row_remap_count) *
+            DungeonWallKitMetadata::kRowRemapEntryBytes,
+        static_cast<size_t>(metadata.sync_remap_count) *
+            DungeonWallKitMetadata::kSyncRemapEntryBytes,
+        static_cast<size_t>(metadata.expanded_palette_count) *
+            DungeonWallKitMetadata::kExpandedPaletteEntryBytes,
+    };
+    std::array<WallKitTablePointer*, 4> v2_targets = {
+        &metadata.profile_sync_style,
+        &metadata.row_remap_table,
+        &metadata.sync_remap_table,
+        &metadata.expanded_palette_table,
+    };
+    for (size_t i = 0; i < v2_targets.size(); ++i) {
+      const uint32_t snes = ReadLe24(bytes, desc_pc + 43 + i * 3);
+      if (!TryResolveLoRomSpan(bytes, snes, v2_lengths[i], v2_targets[i])) {
+        return MalformedDescriptorError();
+      }
     }
   }
 
@@ -397,14 +437,109 @@ DungeonWallKitMetadata::ResolveProfile(
     result.slot6_high_palette = *mask_or;
   }
 
+  const auto& bytes = rom.vector();
+  if (metadata_version >= 2) {
+    if (profile_id != 0) {
+      if (!HasValidTableBounds(bytes, profile_sync_style, profile_count)) {
+        return MalformedDescriptorError();
+      }
+      result.sync_style = bytes[profile_sync_style.pc + profile_id - 1];
+    }
+
+    if (effective_blockset != kNoOverride && row_remap_count > 0) {
+      const size_t row_bytes =
+          static_cast<size_t>(row_remap_count) * kRowRemapEntryBytes;
+      if (!HasValidTableBounds(bytes, row_remap_table, row_bytes)) {
+        return MalformedDescriptorError();
+      }
+      for (size_t i = 0; i < row_remap_count; ++i) {
+        const size_t entry_pc = row_remap_table.pc + i * kRowRemapEntryBytes;
+        const uint8_t row = bytes[entry_pc];
+        const uint8_t remap_from = bytes[entry_pc + 1];
+        const uint32_t stream_snes = ReadLe24(bytes, entry_pc + 2);
+        if (row != effective_blockset) {
+          continue;
+        }
+        WallKitTablePointer stream_ptr;
+        if (!TryResolveLoRomSpan(bytes, stream_snes, 1, &stream_ptr)) {
+          return MalformedDescriptorError();
+        }
+        const size_t bank_end =
+            std::min(bytes.size(), static_cast<size_t>(stream_ptr.pc) +
+                                       (0x10000u - (stream_snes & 0xFFFFu)));
+        auto decoded = gfx::lc_lz2::DecompressExact(
+            bytes.data(), bank_end, stream_ptr.pc, kSheet8bppBytes,
+            /*big_endian_copy=*/false);
+        if (!decoded.ok() || decoded->data.size() < kSheet3bppBytes) {
+          return MalformedDescriptorError();
+        }
+        auto pixels = gfx::SnesTo8bppSheet(
+            std::span<const uint8_t>(decoded->data.data(), kSheet3bppBytes), 3);
+        pixels.resize(kSheet8bppBytes, 0);
+        result.sheet_overrides[remap_from] = std::move(pixels);
+      }
+    }
+
+    if (result.sync_style != 0 && sync_remap_count > 0) {
+      const size_t sync_bytes =
+          static_cast<size_t>(sync_remap_count) * kSyncRemapEntryBytes;
+      if (!HasValidTableBounds(bytes, sync_remap_table, sync_bytes)) {
+        return MalformedDescriptorError();
+      }
+      for (size_t i = 0; i < sync_remap_count; ++i) {
+        const size_t entry_pc = sync_remap_table.pc + i * kSyncRemapEntryBytes;
+        const uint8_t entry_sync = bytes[entry_pc];
+        if (entry_sync != result.sync_style) {
+          continue;
+        }
+        const uint8_t remap_from = bytes[entry_pc + 1];
+        const uint8_t target_sheet = bytes[entry_pc + 2];
+        const uint8_t world = bytes[entry_pc + 3];
+        if (world >= kMaxWindowWorldCount) {
+          return MalformedDescriptorError();
+        }
+        result.sheet_window_remaps[remap_from] = {target_sheet, world};
+      }
+    }
+
+    if (result.sync_style != 0 && expanded_palette_count > 0) {
+      const size_t pal_table_bytes =
+          static_cast<size_t>(expanded_palette_count) *
+          kExpandedPaletteEntryBytes;
+      if (!HasValidTableBounds(bytes, expanded_palette_table,
+                               pal_table_bytes)) {
+        return MalformedDescriptorError();
+      }
+      for (size_t i = 0; i < expanded_palette_count; ++i) {
+        const size_t entry_pc =
+            expanded_palette_table.pc + i * kExpandedPaletteEntryBytes;
+        if (bytes[entry_pc] != result.sync_style) {
+          continue;
+        }
+        const uint32_t pal_snes = ReadLe24(bytes, entry_pc + 1);
+        WallKitTablePointer pal_ptr;
+        if (!TryResolveLoRomSpan(bytes, pal_snes, kExpandedPaletteBytes,
+                                 &pal_ptr)) {
+          return MalformedDescriptorError();
+        }
+        result.expanded_palette_words.clear();
+        result.expanded_palette_words.reserve(kExpandedPaletteWordCount);
+        for (size_t w = 0; w < kExpandedPaletteWordCount; ++w) {
+          result.expanded_palette_words.push_back(
+              ReadLe16(bytes, pal_ptr.pc + w * 2));
+        }
+        break;
+      }
+    }
+  }
+
   if (profile_id == 0) {
-    if (in_kit_row_range) {
+    if (in_kit_row_range || !result.sheet_overrides.empty()) {
       return result;
     }
     return std::nullopt;
   }
 
-  const auto& bytes = rom.vector();
   const size_t profiles = profile_count;
   const size_t classes = class_count;
   if (!HasValidTableBounds(bytes, profile_base, profiles * 2)) {

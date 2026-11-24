@@ -24,29 +24,50 @@ struct WallKitTablePointer {
 };
 
 // Read-only runtime view resolved for a single dungeon room from a compiled
-// WKPM v1 / WSR1 wall-kit metadata block. Never write these resolved overrides
-// back into room headers, object caches, or source files.
+// WKPM v1 (WSR1 / WSR2) wall-kit metadata block or project wall-kit profile.
+// Never write these resolved overrides back into room headers, object caches, or
+// source files.
 struct WallKitRoomProfile {
+  struct SheetWindowRemap {
+    uint8_t target_sheet = 0;
+    uint8_t world = 0;
+
+    bool operator==(const SheetWindowRemap&) const = default;
+  };
+
   uint8_t profile_id = 0;
   uint8_t blockset = 0xFF;
   uint8_t palette = 0xFF;
+  uint8_t sync_style = 0;
   uint64_t slot6_high_palette = 0;
   std::map<uint16_t, std::vector<uint16_t>> class_words;
+  std::map<uint16_t, std::vector<uint8_t>> sheet_overrides;
+  std::map<uint16_t, SheetWindowRemap> sheet_window_remaps;
+  std::vector<uint16_t> expanded_palette_words;
 
   bool operator==(const WallKitRoomProfile&) const = default;
 };
 
-// Parsed header and validated table pointers for a compiled WKPM v1 / WSR1
-// dungeon wall-kit render metadata block embedded in a LoROM image.
+// Parsed header and validated table pointers for a compiled WKPM v1 (WSR1 or
+// WSR2) dungeon wall-kit render metadata block embedded in a LoROM image.
 struct DungeonWallKitMetadata {
   static constexpr uint8_t kSupportedVersion = 1;
   static constexpr size_t kDispatchPc = 0x6636;
-  static constexpr size_t kHeaderBytes = 10;      // BRA +8, "WKPM", ver, dl
-  static constexpr size_t kDescriptorBytes = 40;  // "WSR1", u16, 4*u8, 10*dl
+  static constexpr size_t kHeaderBytes = 10;        // BRA +8, "WKPM", ver, dl
+  static constexpr size_t kDescriptorBytes = 40;    // "WSR1", u16, 4*u8, 10*dl
+  static constexpr size_t kDescriptorBytesV2 = 55;  // WSR1 + 3*u8 + 4*dl
   static constexpr size_t kSub1ClassCount = 0xF8;
   static constexpr size_t kSub2ClassCount = 0x40;
   static constexpr size_t kKitHighMaskBytes = 64;
   static constexpr size_t kStaticSlot6TileLimit = 48;
+  static constexpr size_t kRowRemapEntryBytes = 5;
+  static constexpr size_t kSyncRemapEntryBytes = 4;
+  static constexpr size_t kExpandedPaletteEntryBytes = 4;
+  static constexpr size_t kExpandedPaletteWordCount = 90;
+  static constexpr size_t kExpandedPaletteBytes = kExpandedPaletteWordCount * 2;
+  static constexpr size_t kSheet3bppBytes = 0x600;
+  static constexpr size_t kSheet8bppBytes = 0x1000;
+  static constexpr uint8_t kMaxWindowWorldCount = 4;
   static constexpr uint8_t kNoOverride = 0xFF;
   static constexpr uint8_t kMaxPaletteOffset = 0x26;
   static constexpr uint16_t kMaxRoomCount = 0x140;
@@ -55,6 +76,7 @@ struct DungeonWallKitMetadata {
   static constexpr uint16_t kMaxWordSpanBytes = 30;  // 16-word WRAM window
 
   uint8_t version = 0;
+  uint8_t metadata_version = 1;
   WallKitTablePointer hook_entry;
   WallKitTablePointer descriptor;
 
@@ -63,6 +85,9 @@ struct DungeonWallKitMetadata {
   uint8_t profile_count = 0;
   uint8_t kit_row_base = 0;
   uint8_t routed_kits = 0;
+  uint8_t row_remap_count = 0;
+  uint8_t sync_remap_count = 0;
+  uint8_t expanded_palette_count = 0;
 
   // All 10 WSR1 24-bit LoROM -> PC table pointers.
   WallKitTablePointer room_profile;
@@ -75,6 +100,12 @@ struct DungeonWallKitMetadata {
   WallKitTablePointer profile_blockset;
   WallKitTablePointer profile_palette;
   WallKitTablePointer kit_high_palette;
+
+  // Additional WSR2 24-bit LoROM -> PC table pointers (zero in WSR1).
+  WallKitTablePointer profile_sync_style;
+  WallKitTablePointer row_remap_table;
+  WallKitTablePointer sync_remap_table;
+  WallKitTablePointer expanded_palette_table;
 
   // Returns the 1-based wall-kit profile ID for `room_id`, or 0 for vanilla.
   absl::StatusOr<uint8_t> EffectiveProfileId(const Rom& rom, int room_id) const;
@@ -119,8 +150,8 @@ struct DungeonWallKitMetadata {
 
 using WallKitRenderMetadata = DungeonWallKitMetadata;
 
-// Discovers and validates a compiled WKPM v1 / WSR1 render metadata block via
-// the palette-half dispatch hook at $00:E636.
+// Discovers and validates a compiled WKPM v1 (WSR1 or WSR2) render metadata
+// block via the palette-half dispatch hook at $00:E636.
 // - Vanilla, unpatched, empty, or undersized ROMs return std::nullopt.
 // - Hooked ROMs with unknown versions, truncated/out-of-bounds pointers, or
 //   malformed headers fail closed with FailedPreconditionError.

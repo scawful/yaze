@@ -1346,4 +1346,110 @@ TEST_F(RoomRenderLifecycleTest, RemovingLowerDoorRestoresLayoutPriority) {
   EXPECT_EQ(room_->graphics_revision(), graphics_revision);
 }
 
+TEST_F(RoomRenderLifecycleTest,
+       WallKitWsr2SheetOverridesWindowRemapsAndExpandedPalette) {
+  ASSERT_TRUE(rom_.LoadFromData(zelda3::test::CompiledWallProfileRom()).ok());
+  room_ = std::make_unique<Room>(0x05, &rom_, &game_data_);
+  room_->SetLayoutId(0);
+  room_->set_floor1(0);
+  room_->set_floor2(0);
+  room_->SetBlockset(0);
+
+  // Place distinct vanilla source pixels in blocks 0 (sheet 2) and 1 (sheet 3).
+  game_data_.main_blockset_ids[0][0] = 2;
+  game_data_.main_blockset_ids[0][1] = 3;
+  std::fill_n(game_data_.graphics_buffer.begin() + 2 * 4096, 4096,
+              static_cast<uint8_t>(1));
+  std::fill_n(game_data_.graphics_buffer.begin() + 3 * 4096, 4096,
+              static_cast<uint8_t>(1));
+
+  // Populate window buffer world 3 (kDungeon) sheet 0xEC with pixel 6.
+  GfxSheetWindowLayout window_layout;
+  window_layout.version = 1;
+  window_layout.window_base = 0xDF;
+  window_layout.window_count = 0x20;
+  window_layout.world_count = 4;
+  game_data_.gfx_sheet_window = window_layout;
+  const size_t dungeon_world =
+      static_cast<size_t>(GfxSheetWindowWorld::kDungeon);
+  game_data_.window_graphics_buffers[dungeon_world].assign(0x20 * 4096, 0);
+  std::fill_n(game_data_.window_graphics_buffers[dungeon_world].begin() +
+                  (0xEC - 0xDF) * 4096,
+              4096, static_cast<uint8_t>(6));
+
+  CompiledWallProfile fallback;
+  fallback.profile_id = 8;
+  fallback.sync_style = 0x83;
+  fallback.sheet_overrides[2] = std::vector<uint8_t>(4096, 5);
+  fallback.sheet_window_remaps[3] = {0xEC, dungeon_world};
+  fallback.expanded_palette_words.resize(90, 0x1234);
+  fallback.expanded_palette_words[0] = 0x4567;
+  room_->SetProjectWallProfileFallback(fallback);
+
+  // In kAuto, a compiled WKPM ROM (0x05 has profile 0 -> std::nullopt unless
+  // room matches compiled binding; 0xBD has compiled profile 1!) wins over
+  // project fallback. Test fallback on a vanilla/uncompiled ROM first:
+  Rom base_rom;
+  ASSERT_TRUE(base_rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  const int layout_address = SnesToPc(kRoomLayoutPointers.front());
+  ASSERT_TRUE(base_rom.WriteWord(layout_address, 0xFFFF).ok());
+  for (int i = 0; i < 8; ++i) {
+    ASSERT_TRUE(base_rom.WriteWord(kTileAddress + i * 2, 0x0001).ok());
+  }
+  auto base_room = std::make_unique<Room>(0x05, &base_rom, &game_data_);
+  base_room->SetLayoutId(0);
+  base_room->set_floor1(0);
+  base_room->set_floor2(0);
+  base_room->SetBlockset(0);
+  base_room->SetProjectWallProfileFallback(fallback);
+  base_room->PrepareForRender();
+
+  EXPECT_TRUE(base_room->HasWallKitPaletteOverride());
+  // Block 0 (sheet 2) gets wall-kit sheet_overrides (5, right-pal +8? block 0
+  // BackgroundPaletteOffset == 8 on UW groups!). Verify sheet override vs window
+  // remap vs graphics_sheet_overrides_ precedence cleanly via CopyRoomGraphics:
+  base_room->CopyRoomGraphicsToBuffer();
+  const auto& gfx = base_room->get_gfx_buffer();
+  EXPECT_EQ(gfx[0 * 4096 + 10], 5 | 0x08);
+  EXPECT_EQ(gfx[1 * 4096 + 10], 6 | 0x08);
+
+  // Explicit graphics_sheet_overrides_ beats wall-kit sheet_overrides.
+  base_room->SetGraphicsSheetOverrides({{2, std::vector<uint8_t>(4096, 4)}});
+  base_room->CopyRoomGraphicsToBuffer();
+  EXPECT_EQ(gfx[0 * 4096 + 10], 4 | 0x08);
+  base_room->SetGraphicsSheetOverrides({});
+
+  // Expanded palette word 0 (CGRAM row 2 col 1 -> SDL palette index 33) is used
+  // unless dungeon_palette_override_ is set.
+  base_room->PrepareForRender();
+  ASSERT_NE(base_room->bg1_buffer().bitmap().surface(), nullptr);
+  ASSERT_NE(base_room->bg1_buffer().bitmap().surface()->format->palette,
+            nullptr);
+  ExpectSdlColorMatches(
+      base_room->bg1_buffer().bitmap().surface()->format->palette->colors[33],
+      gfx::SnesColor(0x4567));
+
+  auto override_pal = MakeDistinctPalette(0x6000, 90);
+  base_room->SetDungeonPaletteOverride(override_pal);
+  base_room->PrepareForRender();
+  ExpectSdlColorMatches(
+      base_room->bg1_buffer().bitmap().surface()->format->palette->colors[33],
+      gfx::SnesColor(0x6000));
+
+  // kDisabled suppresses project fallback.
+  base_room->SetDungeonPaletteOverride(std::nullopt);
+  base_room->SetWallKitPreviewMode(Room::WallKitPreviewMode::kDisabled);
+  base_room->PrepareForRender();
+  EXPECT_FALSE(base_room->HasWallKitPaletteOverride());
+  EXPECT_EQ(base_room->get_gfx_buffer()[0 * 4096 + 10], 1 | 0x08);
+
+  // Compiled WKPM room (0xBD) wins over project fallback in kAuto.
+  auto compiled_room = std::make_unique<Room>(0xBD, &rom_, &game_data_);
+  compiled_room->SetProjectWallProfileFallback(fallback);
+  compiled_room->LoadRoomGraphics();
+  ASSERT_TRUE(compiled_room->compiled_wall_profile().has_value());
+  EXPECT_EQ(compiled_room->compiled_wall_profile()->profile_id, 1);
+  EXPECT_TRUE(compiled_room->compiled_wall_profile()->sheet_overrides.empty());
+}
+
 }  // namespace yaze::zelda3::test

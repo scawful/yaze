@@ -201,8 +201,7 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   }
   if (req.animated_frame < 0 || req.animated_frame >= 3) {
     return absl::InvalidArgumentError(absl::StrFormat(
-        "Invalid animated_frame %d (expected 0, 1, or 2)",
-        req.animated_frame));
+        "Invalid animated_frame %d (expected 0, 1, or 2)", req.animated_frame));
   }
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
@@ -284,7 +283,6 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
     entrance_blockset = entrance.blockset_;
   }
 
-
   // Load room data from ROM (header, objects, pots, torches, blocks, pits).
   // A room state replaces only the object stream; nothing is written.
   if (req.room_state.has_value() && req.room_state->room_id != req.room_id) {
@@ -308,6 +306,15 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   }
   if (req.dungeon_palette_override.has_value()) {
     room.SetDungeonPaletteOverride(req.dungeon_palette_override);
+  }
+  bool compiled_wall_kit_present = false;
+  if (req.project_wall_profile_fallback.has_value()) {
+    auto compiled_meta = zelda3::LoadWallKitMetadata(*rom_);
+    if (!compiled_meta.ok()) {
+      return compiled_meta.status();
+    }
+    compiled_wall_kit_present = compiled_meta->has_value();
+    room.SetProjectWallProfileFallback(req.project_wall_profile_fallback);
   }
   room.SetDrawItemIndicators((req.overlay_flags & RenderOverlay::kItems) != 0);
 
@@ -406,6 +413,10 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   }
   result.animated_frame = req.animated_frame;
   result.wall_kit_profile = room.compiled_wall_profile();
+  result.wall_kit_from_project =
+      req.project_wall_profile_fallback.has_value() &&
+      !compiled_wall_kit_present && req.wall_kit_pages.empty() &&
+      result.wall_kit_profile.has_value();
   result.legacy_tile_patterns_configured = had_legacy_tile_patterns;
   result.legacy_tile_patterns_active =
       had_legacy_tile_patterns && !req.ignore_legacy_tile_patterns;
@@ -441,7 +452,6 @@ absl::StatusOr<OverworldRenderResult> RenderService::RenderOverworldArea(
   if (req.phase < -1 || req.phase > 2) {
     return absl::InvalidArgumentError("Sprite phase must be 0, 1, or 2");
   }
-
 
   std::lock_guard<std::mutex> lock(mu_);
 

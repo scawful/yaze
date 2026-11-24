@@ -325,6 +325,21 @@ class Room {
     compiled_wall_profile_loaded_ = false;
     MarkGraphicsDirty();
   }
+  // Read-only fallback profile supplied by the active project when the ROM has
+  // no compiled WKPM metadata and preview mode is kAuto. Never overrides a
+  // compiled WKPM profile or mutates ROM headers.
+  void SetProjectWallProfileFallback(
+      std::optional<CompiledWallProfile> profile) {
+    if (project_wall_profile_fallback_ != profile) {
+      project_wall_profile_fallback_ = std::move(profile);
+      compiled_wall_profile_loaded_ = false;
+      MarkGraphicsDirty();
+    }
+  }
+  const std::optional<CompiledWallProfile>& project_wall_profile_fallback()
+      const {
+    return project_wall_profile_fallback_;
+  }
   WallKitPreviewMode wall_kit_preview_mode() const {
     return wall_kit_preview_mode_;
   }
@@ -1409,8 +1424,13 @@ class Room {
   bool ignore_tile_patterns_preview_ = false;
   std::map<uint32_t, uint16_t> tile_pattern_word_overrides_;
   std::optional<gfx::SnesPalette> dungeon_palette_override_;
-  // Sheet id and store revision of each store sheet in current_gfx16_.
-  std::vector<std::pair<uint16_t, uint64_t>> source_sheet_revisions_;
+  // Sheet id, window world, and store revision of each store sheet in current_gfx16_.
+  struct SourceSheetRevision {
+    uint16_t sheet = 0;
+    GfxSheetWindowWorld world = GfxSheetWindowWorld::kDungeon;
+    uint64_t revision = 0;
+  };
+  std::vector<SourceSheetRevision> source_sheet_revisions_;
   uint64_t graphics_revision_ = 0;
   uint64_t composite_source_revision_ = 0;
   gfx::SnesPalette rendered_dungeon_palette_;
@@ -1495,6 +1515,9 @@ class Room {
   std::optional<CompiledWallProfile> custom_wall_profile_override_;
   // Wall-kit palette selector that replaces the header palette, if any.
   std::optional<uint8_t> WallKitPaletteSelector() const;
+  bool HasWallKitExpandedPalette() const;
+  gfx::SnesPalette ResolveActiveDungeonPalette() const;
+  std::optional<CompiledWallProfile> project_wall_profile_fallback_;
   std::optional<CompiledWallProfile> compiled_wall_profile_;
   absl::Status compiled_wall_profile_status_;
   uint8_t resolved_main_blockset_ = 0xFF;

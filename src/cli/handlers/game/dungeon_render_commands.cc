@@ -28,6 +28,7 @@
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 #include "zelda3/dungeon/entrance_layout.h"
+#include "zelda3/dungeon/project_wall_kit_resolver.h"
 #include "zelda3/dungeon/room_default_entrance.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_state_manifest.h"
@@ -251,6 +252,10 @@ absl::Status DungeonRenderCommandHandler::ValidateArgs(
     return absl::InvalidArgumentError(
         "--ignore-legacy-tile-patterns does not take a value");
   }
+  if (parser.HasExplicitValue("no-project-wall-kits")) {
+    return absl::InvalidArgumentError(
+        "--no-project-wall-kits does not take a value");
+  }
   if (parser.GetString("try-wall-kit").has_value() ||
       parser.HasFlag("try-wall-kit")) {
     const auto kit = parser.GetString("try-wall-kit");
@@ -266,7 +271,8 @@ absl::Status DungeonRenderCommandHandler::ValidateArgs(
     }
   }
   RETURN_IF_ERROR(ParseOptionalEntranceId(parser).status());
-  RETURN_IF_ERROR(ParseOptionalEntranceId(parser, "graphics-entrance").status());
+  RETURN_IF_ERROR(
+      ParseOptionalEntranceId(parser, "graphics-entrance").status());
   RETURN_IF_ERROR(ParseOptionalAnimatedSheet(parser).status());
   return ParseOptionalAnimatedFrame(parser).status();
 }
@@ -478,7 +484,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
       return absl::FailedPreconditionError(
           "--try-wall-kit requires --project-context");
     }
-    ASSIGN_OR_RETURN(auto gfx_manifest, core::CustomGfxManifest::Load(*project_));
+    ASSIGN_OR_RETURN(auto gfx_manifest,
+                     core::CustomGfxManifest::Load(*project_));
     const core::CustomGfxAsset* asset = nullptr;
     for (const auto& candidate : gfx_manifest.assets) {
       if (candidate.id == *kit_id) {
@@ -494,9 +501,8 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
                      core::LoadWallKitPreviewSource(gfx_manifest, *asset));
     req.wall_kit_pages = try_kit->pages;
     if (try_kit->words_file.has_value()) {
-      ASSIGN_OR_RETURN(
-          auto words,
-          zelda3::DungeonWallWordsFile::LoadFromFile(*try_kit->words_file));
+      ASSIGN_OR_RETURN(auto words, zelda3::DungeonWallWordsFile::LoadFromFile(
+                                       *try_kit->words_file));
       if (words.loaded()) {
         req.wall_kit_class_words = words.classes();
       }
@@ -518,6 +524,28 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     if (abyss_room_view.has_value()) {
       req.sheet_overrides = abyss_room_view->view.sheet_overrides;
       req.dungeon_palette_override = abyss_room_view->view.palette;
+    }
+  }
+
+  std::string project_wall_profile_name;
+  std::string project_wall_kit_name;
+  const Rom& active_rom = preview.has_value() ? *preview->rom : *rom;
+  if (compiled == nullptr && !try_kit.has_value() && !abyss_view &&
+      !parser.HasFlag("no-project-wall-kits") && project_ != nullptr &&
+      !project_->code_folder.empty()) {
+    ASSIGN_OR_RETURN(auto compiled_meta,
+                     zelda3::LoadWallKitMetadata(active_rom));
+    if (!compiled_meta.has_value()) {
+      const auto code_folder = project_->GetAbsolutePath(project_->code_folder);
+      ASSIGN_OR_RETURN(
+          auto resolver,
+          zelda3::ProjectWallKitResolver::LoadFromCodeFolder(code_folder));
+      if (resolver.has_value() && resolver->HasRoom(room_id)) {
+        ASSIGN_OR_RETURN(req.project_wall_profile_fallback,
+                         resolver->ResolveForRoom(room_id, active_rom));
+        project_wall_profile_name = resolver->ProfileNameForRoom(room_id);
+        project_wall_kit_name = resolver->KitNameForRoom(room_id);
+      }
     }
   }
 
@@ -599,10 +627,10 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     formatter.AddField("asset_id", try_kit->asset_id);
     formatter.AddField("pages", static_cast<int>(try_kit->pages.size()));
     formatter.AddField("words_applied", !req.wall_kit_class_words.empty());
-    formatter.AddField(
-        "words_file", try_kit->words_file.has_value()
-                          ? try_kit->words_file->filename().string()
-                          : std::string("none; room keeps its own words"));
+    formatter.AddField("words_file",
+                       try_kit->words_file.has_value()
+                           ? try_kit->words_file->filename().string()
+                           : std::string("none; room keeps its own words"));
     formatter.BeginArray("notes");
     for (const auto& note : result.wall_kit_notes) {
       formatter.AddArrayItem(note);
@@ -671,16 +699,33 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
     const auto& wall_kit = *result.wall_kit_profile;
     formatter.BeginObject("wall_kit_profile");
     formatter.AddField("profile_id", static_cast<int>(wall_kit.profile_id));
+    if (!project_wall_profile_name.empty()) {
+      formatter.AddField("profile_name", project_wall_profile_name);
+    }
+    if (!project_wall_kit_name.empty()) {
+      formatter.AddField("kit_name", project_wall_kit_name);
+    }
     if (wall_kit.blockset != zelda3::DungeonWallKitMetadata::kNoOverride) {
       formatter.AddHexField("blockset_override", wall_kit.blockset, 2);
     }
     if (wall_kit.palette != zelda3::DungeonWallKitMetadata::kNoOverride) {
       formatter.AddHexField("palette_override", wall_kit.palette, 2);
     }
+    if (wall_kit.sync_style != 0) {
+      formatter.AddHexField("sync_style", wall_kit.sync_style, 2);
+    }
     formatter.AddHexField("slot6_high_palette_mask",
                           wall_kit.slot6_high_palette, 16);
     formatter.AddField("class_word_overrides",
                        static_cast<int>(wall_kit.class_words.size()));
+    formatter.AddField("sheet_overrides",
+                       static_cast<int>(wall_kit.sheet_overrides.size()));
+    formatter.AddField("sheet_window_remaps",
+                       static_cast<int>(wall_kit.sheet_window_remaps.size()));
+    formatter.AddField(
+        "expanded_palette",
+        wall_kit.expanded_palette_words.size() ==
+            zelda3::DungeonWallKitMetadata::kExpandedPaletteWordCount);
     formatter.EndObject();
   }
   const bool has_wall_kit = result.wall_kit_profile.has_value();
@@ -692,9 +737,15 @@ absl::Status DungeonRenderCommandHandler::ExecuteWithContext(
       has_wall_kit && legacy_patterns_active;
   std::string wall_profile_source = "vanilla";
   if (has_wall_kit) {
-    wall_profile_source = legacy_patterns_active
-                              ? "compiled_wall_kit_with_legacy_tile_patterns"
-                              : "compiled_wall_kit";
+    if (result.wall_kit_from_project) {
+      wall_profile_source = legacy_patterns_active
+                                ? "project_wall_kit_with_legacy_tile_patterns"
+                                : "project_wall_kit";
+    } else {
+      wall_profile_source = legacy_patterns_active
+                                ? "compiled_wall_kit_with_legacy_tile_patterns"
+                                : "compiled_wall_kit";
+    }
   } else if (legacy_patterns_active) {
     wall_profile_source = "legacy_tile_patterns";
   }

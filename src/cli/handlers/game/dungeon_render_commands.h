@@ -18,6 +18,7 @@ namespace handlers {
 //           [--animated-sheet=<hex>] [--animated-frame=<0|1|2>]
 //           [--project-context=<project.yaze>]
 //           [--ignore-legacy-tile-patterns]
+//           [--no-project-wall-kits]
 //           [--try-wall-kit=<asset id>]
 //           [--compiled-build-receipt=<build.json>]
 //           [--object-plan=<plan.json>] [--manifest=<manifest.json>]
@@ -65,6 +66,7 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
            "[--animated-sheet=<hex>] [--animated-frame=<0|1|2>] "
            "[--project-context=<project.yaze>] "
            "[--ignore-legacy-tile-patterns] "
+           "[--no-project-wall-kits] "
            "[--try-wall-kit=<asset id>] "
            "[--compiled-build-receipt=<build.json>] "
            "[--object-plan=<plan.json>] [--manifest=<manifest.json>] "
@@ -115,8 +117,7 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
          "Preview an alternate animated graphics sheet (hex byte) in VRAM "
          "tiles $1B0-$1BF without mutating the ROM",
          ""},
-        {"animated-frame",
-         "Animated tile frame index (0, 1, or 2; default 0)",
+        {"animated-frame", "Animated tile frame index (0, 1, or 2; default 0)",
          ""},
         {"project-context",
          "Project file supplying custom objects such as Oracle rails; place "
@@ -125,6 +126,10 @@ class DungeonRenderCommandHandler : public resources::CommandHandler {
         {"ignore-legacy-tile-patterns",
          "Suppress project dungeon_tile_patterns during rendering so WallSel "
          "wall profiles/kits do not fall back to legacy house wall patterns",
+         ""},
+        {"no-project-wall-kits",
+         "Disable automatic project wall-kit profile fallback when rendering "
+         "an uncompiled ROM with --project-context",
          ""},
         {"try-wall-kit",
          "Preview a project wall kit (custom graphics asset id) on the room: "

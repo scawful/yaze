@@ -696,6 +696,9 @@ gfx::Bitmap* DungeonCanvasViewer::PrepareRoomCompositeWithOutput(
     return nullptr;
   }
   auto& room = *room_ptr;
+  if (project_wall_kits_ != nullptr) {
+    project_wall_kits_->ApplyToRoom(room);
+  }
   if (abyss_gbc_ != nullptr) {
     abyss_gbc_->ApplyToRoom(room);
   }

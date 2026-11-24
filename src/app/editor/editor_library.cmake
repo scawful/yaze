@@ -11,6 +11,7 @@ set(
   app/editor/code/memory_editor.cc
   app/editor/code/project_file_editor.cc
   app/editor/dungeon/dungeon_abyss_gbc_controls.cc
+  app/editor/dungeon/dungeon_project_wall_kit_controls.cc
   app/editor/dungeon/dungeon_canvas_connected_matrix.cc
   app/editor/dungeon/dungeon_canvas_connected_view.cc
   app/editor/dungeon/dungeon_canvas_context_menu.cc

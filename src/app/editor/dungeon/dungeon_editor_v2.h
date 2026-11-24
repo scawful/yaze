@@ -17,6 +17,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_abyss_gbc_controls.h"
+#include "app/editor/dungeon/dungeon_project_wall_kit_controls.h"
 #include "app/editor/editor.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/emu/render/emulator_render_service.h"
@@ -577,6 +578,7 @@ class DungeonEditorV2 : public Editor {
   DungeonRoomLoader room_loader_;
   DungeonRoomSelector room_selector_;
   DungeonAbyssGbcController abyss_gbc_;
+  DungeonProjectWallKitController project_wall_kits_;
   static constexpr int kMaxCachedViewers = 20;
   // Shared by this editor's room panels, never by other ROM sessions.
   DungeonSelectionClipboard selection_clipboard_;
