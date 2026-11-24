@@ -5,7 +5,6 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #endif
 
-#include <SDL.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -26,9 +25,8 @@
 #include "absl/debugging/symbolize.h"
 #include "app/controller.h"
 #include "app/editor/system/session/user_settings.h"
-#include "app/gfx/backend/sdl2_renderer.h"
 #include "app/gfx/resource/arena.h"
-#include "app/platform/window.h"
+#include "app/platform/sdl_compat.h"
 #include "app/testing/test_manager.h"
 #include "e2e/canvas_selection_test.h"
 #include "e2e/dead_click_regression_test.h"
@@ -39,8 +37,6 @@
 #include "e2e/planning_roundtrip_test.h"
 #include "e2e/room_matrix_census_test.h"
 #include "e2e/settings_drawer_test.h"
-#include "imgui/backends/imgui_impl_sdl2.h"
-#include "imgui/backends/imgui_impl_sdlrenderer2.h"
 #include "imgui/imgui.h"
 #include "imgui_test_engine/imgui_te_context.h"
 #include "imgui_test_engine/imgui_te_engine.h"
@@ -687,10 +683,6 @@ int main(int argc, char* argv[]) {
 
     // Get ImGui IO for additional test-specific configuration
     ImGuiIO& io = ImGui::GetIO();
-
-    // Get SDL renderer for test engine setup
-    SDL_Renderer* sdl_renderer =
-        static_cast<SDL_Renderer*>(controller.renderer()->GetBackendRenderer());
 
     // Setup test engine. The app's TestManager engine is compiled out of
     // this target (YAZE_GUI_TEST_TARGET); if a build ever starts it, reuse
