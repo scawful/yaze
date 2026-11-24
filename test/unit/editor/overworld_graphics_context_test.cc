@@ -15,6 +15,7 @@
 #include "app/editor/graphics/pixel_editor_panel.h"
 #include "app/editor/graphics/sheet_browser_panel.h"
 #include "app/editor/overworld/canvas/overworld_canvas_renderer.h"
+#include "app/editor/overworld/canvas/overworld_collision_overlay.h"
 #include "app/editor/overworld/overworld_graphics_context.h"
 #include "app/editor/overworld/tile16_editor.h"
 #include "app/gfx/types/snes_color.h"
@@ -375,6 +376,11 @@ TEST(OverworldGraphicsContextUiTest,
   EXPECT_TRUE(renderer.show_tile_hover_tooltips());
   renderer.SetShowTileHoverTooltips(false);
   EXPECT_FALSE(renderer.show_tile_hover_tooltips());
+
+  OverworldCollisionOverlay overlay;
+  EXPECT_FALSE(overlay.show_hover_tooltip());
+  overlay.set_show_hover_tooltip(true);
+  EXPECT_TRUE(overlay.show_hover_tooltip());
 }
 
 TEST(OverworldGraphicsContextUiTest,
