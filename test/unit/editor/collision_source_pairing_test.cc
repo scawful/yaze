@@ -22,6 +22,7 @@
 #include "core/features.h"
 #include "editor_test_support.h"
 #include "imgui/imgui.h"
+#include "rom/page_tile16_admission.h"
 #include "rom/rom.h"
 #include "unique_temp_path.h"
 #include "zelda3/dungeon/custom_collision.h"
@@ -468,6 +469,8 @@ TEST(CollisionSourcePairingOracleTest, SavedPairPassesOracleValidator) {
   fs::copy_file(oracle / "Roms" / "oos168.sfc", rom_path);
   fs::copy_file(oracle / "Data" / "dungeons" / "custom_collision.json",
                 json_path);
+  const auto project_path = root / "Oracle-of-Secrets.yaze";
+  fs::copy_file(oracle / "Oracle-of-Secrets.yaze", project_path);
   const std::string validator =
       (oracle / "Scripts" / "Generate" / "validate_custom_collision_source.py")
           .string();
@@ -481,9 +484,13 @@ TEST(CollisionSourcePairingOracleTest, SavedPairPassesOracleValidator) {
 
   Rom rom;
   ASSERT_TRUE(rom.LoadFromFile(rom_path.string()).ok());
+  project::YazeProject copied_project;
+  ASSERT_TRUE(copied_project.Open(project_path.string()).ok());
+  rom::AdmitProjectExperimentalPageTile16(copied_project, &rom);
   const std::string json_before = ReadFile(json_path);
   // A no-op save keeps the tracked JSON byte-identical.
-  ASSERT_TRUE(SaveRomWithCollisionSource(&rom, json_path).ok());
+  const auto noop = SaveRomWithCollisionSource(&rom, json_path);
+  ASSERT_TRUE(noop.ok()) << noop;
   EXPECT_EQ(ReadFile(json_path), json_before);
   EXPECT_EQ(validate(), 0);
 
@@ -549,8 +556,10 @@ TEST(CollisionSourcePairingOracleTest,
         manager->OpenRomOrProject((root / "Oracle-of-Secrets.yaze").string());
     ASSERT_TRUE(open.ok()) << open;
     ASSERT_NE(manager->GetCurrentProject(), nullptr);
-    EXPECT_EQ(manager->GetCurrentProject()->custom_collision_json,
-              "Data/dungeons/custom_collision.json");
+    const auto& project = *manager->GetCurrentProject();
+    EXPECT_EQ(fs::weakly_canonical(
+                  project.GetAbsolutePath(project.custom_collision_json)),
+              fs::weakly_canonical(json_path));
 
     Rom* rom = manager->GetCurrentRom();
     ASSERT_NE(rom, nullptr);
@@ -558,13 +567,32 @@ TEST(CollisionSourcePairingOracleTest,
     auto map = zelda3::LoadCustomCollisionMap(rom, 0x89);
     ASSERT_TRUE(map.ok());
     map->tiles[0] = map->tiles[0] == 0xB0 ? 0xB1 : 0xB0;
-    ASSERT_TRUE(zelda3::WriteTrackCollision(rom, 0x89, *map).ok());
+    const auto tracks = zelda3::WriteTrackCollision(rom, 0x89, *map);
+    ASSERT_TRUE(tracks.ok()) << tracks;
+    // The installed D3 prison owns a dense 64x64 collision stream. Exercise
+    // its edit in the same normal save as an existing Goron map when present.
+    const int prison_cell = 32 * 64 + 15;
+    auto prison = zelda3::LoadCustomCollisionMap(rom, 0x65);
+    ASSERT_TRUE(prison.ok()) << prison.status();
+    const bool has_prison = zelda3::IsFullyExplicitCollisionMap(*prison);
+    if (has_prison) {
+      prison->SetOverride(prison_cell, prison->tiles[prison_cell] == 1 ? 2 : 1);
+      const auto repaint = zelda3::WriteTrackCollision(rom, 0x65, *prison);
+      ASSERT_TRUE(repaint.ok()) << repaint;
+    }
     rom->set_dirty(true);
 
     const auto save = manager->SaveRom();
     ASSERT_TRUE(save.ok()) << save;
     EXPECT_NE(ReadFile(json_path), json_before) << "JSON was not updated";
     EXPECT_EQ(validate(), 0) << "saved ROM and JSON must match";
+    if (has_prison) {
+      Rom cold;
+      ASSERT_TRUE(cold.LoadFromFile(rom_path.string()).ok());
+      const auto reopened = zelda3::LoadCustomCollisionMap(&cold, 0x65);
+      ASSERT_TRUE(reopened.ok()) << reopened.status();
+      EXPECT_EQ(*reopened, *prison);
+    }
 
     // Matching collision is necessary but does not override a manifest's
     // fixed development-ROM binding. Refuse the copy before changing state.
