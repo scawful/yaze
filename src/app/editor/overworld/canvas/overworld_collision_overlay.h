@@ -85,7 +85,7 @@ class OverworldCollisionOverlay {
   bool show_record413_markers_ = true;
   bool show_seam_mismatches_ = true;
   bool show_endpoint_pins_ = true;
-  bool show_hover_tooltip_ = true;
+  bool show_hover_tooltip_ = false;
   bool current_map_only_ = true;
   float opacity_ = 0.36f;
 

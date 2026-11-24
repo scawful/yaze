@@ -260,6 +260,15 @@ void ExpandedAreaInspectorPanel::DrawCollisionAuditSection(
   if (ImGui::SliderFloat("Opacity", &opacity, 0.10f, 0.80f, "%.2f")) {
     overlay->set_opacity(opacity);
   }
+  ImGui::SameLine();
+  bool show_hover_tip = overlay->show_hover_tooltip();
+  if (ImGui::Checkbox("Hover Details##CollisionOverlayHover",
+                      &show_hover_tip)) {
+    overlay->set_show_hover_tooltip(show_hover_tip);
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Show tile collision tooltip on hover (Alt peeks)");
+  }
 
   const auto& audit =
       overlay->GetOrComputeAudit(editor.overworld(), editor.rom(), map_id);
