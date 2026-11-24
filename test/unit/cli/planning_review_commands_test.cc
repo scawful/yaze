@@ -14,6 +14,8 @@
 #include "cli/handlers/rom/review_proposal_commands.h"
 #include "cli/service/command_registry.h"
 #include "core/planning_ops_index.h"
+#include "core/proposal_merge_decision.h"
+#include "core/proposal_queue.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 #include "unique_temp_path.h"
@@ -549,6 +551,29 @@ TEST_F(PlanningReviewCommandsTest, QueueOfferPersistsWithoutAnEditor) {
   EXPECT_EQ(inbox.at("waiting_count"), 1);
   EXPECT_EQ(inbox.at("proposals")[0].at("branch"), "swarm/tree-trim");
   EXPECT_EQ(inbox.at("proposals")[0].at("status"), "queued");
+
+  EXPECT_TRUE(inbox.at("proposals")[0].at("merge_decision").is_null());
+  const auto reviewed = core::SetProposalQueueState(
+      proposals_dir_, "overworld", "ow-1", core::ProposalQueueState::kInReview);
+  ASSERT_TRUE(reviewed.ok());
+  for (const bool approve : {true, false}) {
+    ASSERT_TRUE(
+        core::SetProposalMergeApproval(proposals_dir_, *reviewed, approve)
+            .ok());
+    out.clear();
+    ASSERT_TRUE(list.Run({"--dir=" + proposals_dir_.string(), "--queue",
+                          "--format=json"},
+                         nullptr, &out)
+                    .ok());
+    const auto entry = json::parse(out).at("proposals").at(0);
+    EXPECT_EQ(entry.at("status"), "in_review");
+    const auto& decision = entry.at("merge_decision");
+    EXPECT_EQ(decision.at("status"),
+              approve ? "approved_for_merge" : "withdrawn");
+    EXPECT_EQ(decision.at("revision"), reviewed->revision);
+    EXPECT_EQ(decision.at("sha256"), reviewed->revision_sha256);
+    EXPECT_FALSE(decision.at("decided_at").get<std::string>().empty());
+  }
 
   auto live_args = args;
   live_args.push_back("--port=8080");

@@ -40,7 +40,8 @@ absl::Status ExportPrivateRomMerge(const PrivateRomDiff& diff,
                                    const std::vector<size_t>& selected,
                                    const std::vector<uint8_t>& current,
                                    const std::vector<uint8_t>& current_header,
-                                   const std::filesystem::path& new_file);
+                                   const std::filesystem::path& new_file,
+                                   std::string* exported_sha256 = nullptr);
 
 }  // namespace yaze::rom
 #endif

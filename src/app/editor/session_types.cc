@@ -26,6 +26,7 @@
 #include "core/gfx_sheet_source.h"
 #include "core/source_artifact_publisher.h"
 #include "core/version_manager.h"
+#include "util/project_open_rom_identity.h"
 
 namespace yaze::editor {
 
@@ -591,8 +592,10 @@ void RomSession::CaptureRomIdentity(bool preserve_editing_source) {
                                          ? rom_baseline->editing_source_path
                                          : path.string();
   rom_baseline = RomBaselineIdentity{
-      util::ComputeRomIdentityHashes(rom.data(), rom.size()), path.string(),
-      editing_source, rom.dirty() ? "" : ComputeRomFileBytesSha256(rom)};
+      util::ScopedProjectOpenRomIdentity::CaptureSessionBytes(rom.data(),
+                                                              rom.size()),
+      path.string(), editing_source,
+      rom.dirty() ? "" : ComputeRomFileBytesSha256(rom)};
 }
 
 void RomSession::ReloadGraphicsDisplay() {

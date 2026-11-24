@@ -16,6 +16,7 @@
 #include "core/project.h"
 #include "core/source_artifact_publisher.h"
 #include "unique_temp_path.h"
+#include "util/project_open_rom_identity.h"
 #include "util/rom_hash.h"
 
 namespace yaze::core {
@@ -151,6 +152,49 @@ TEST(GfxSheetPolicyAdapterTest,
   ASSERT_TRUE(resolved.ok()) << resolved.status();
   EXPECT_FALSE(resolved->write_authorized());
   project.rom_metadata.expected_hash = std::string(40, '0');
+  EXPECT_FALSE(ResolveGfxSheetLayout(rom, project).ok());
+}
+
+TEST(GfxSheetPolicyAdapterTest, ReusesOnlyExactBytesDuringThisProjectOpen) {
+  using OpenIdentity = util::ScopedProjectOpenRomIdentity;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(MakeLayoutRomBytes()).ok());
+  project::YazeProject project;
+  auto find = [&] {
+    return OpenIdentity::FindExactBytes(rom.data(), rom.size());
+  };
+  ASSERT_EQ(find(), nullptr);
+  {
+    OpenIdentity outer(true);
+    project.rom_metadata.expected_hash =
+        OpenIdentity::CaptureSessionBytes(rom.data(), rom.size()).sha1;
+    ASSERT_NE(find(), nullptr);
+    EXPECT_EQ(OpenIdentity::FindExactBytes(rom.data(), rom.size() - 1),
+              nullptr);
+    ASSERT_TRUE(ResolveGfxSheetLayout(rom, project).ok());
+    const Rom other = rom;
+    EXPECT_EQ(OpenIdentity::FindExactBytes(other.data(), other.size()),
+              nullptr);
+    {
+      OpenIdentity nested(true);
+      EXPECT_EQ(find(), nullptr);
+      OpenIdentity::CaptureSessionBytes(other.data(), other.size());
+      EXPECT_NE(OpenIdentity::FindExactBytes(other.data(), other.size()),
+                nullptr);
+      EXPECT_EQ(find(), nullptr);
+    }
+    ASSERT_NE(find(), nullptr);
+    // Raw editing bypasses the dirty flag and keeps the buffer address.
+    rom.mutable_data()[0x40] ^= 1;
+    ASSERT_EQ(find(), nullptr);
+    EXPECT_EQ(ResolveGfxSheetLayout(rom, project).status().code(),
+              absl::StatusCode::kFailedPrecondition);
+    rom.mutable_data()[0x40] ^= 1;
+    ASSERT_NE(find(), nullptr);
+    ASSERT_TRUE(ResolveGfxSheetLayout(rom, project).ok());
+  }
+  EXPECT_EQ(find(), nullptr);
+  rom.mutable_data()[0x40] ^= 1;
   EXPECT_FALSE(ResolveGfxSheetLayout(rom, project).ok());
 }
 

@@ -5172,6 +5172,38 @@ void VerifySelectiveRomCopy(EditorManager& manager,
   ASSERT_EQ(manager.GetCurrentSessionId(), source_session);
   ASSERT_EQ(manager.GetCurrentRom()->vector(), before);
 
+  // The playtest consumes the exported bytes without switching editor sessions.
+  ASSERT_FALSE(manager.emulator().IsEmulatorReady());
+  auto tampered = expected;
+  tampered[selected_pc] ^= 1;
+  ASSERT_OK(util::WriteBinaryFile(output.string(), tampered));
+  activate(view->GetID("Playtest merged copy"));
+  EXPECT_FALSE(manager.emulator().IsEmulatorReady());
+  ASSERT_OK(util::WriteBinaryFile(output.string(), expected));
+  activate(view->GetID("Playtest merged copy"));
+  ASSERT_TRUE(manager.emulator().IsEmulatorReady());
+  EXPECT_EQ(manager.emulator().snes().memory().cart_read(
+                static_cast<uint8_t>(selected_pc / 0x8000),
+                static_cast<uint16_t>(0x8000 | (selected_pc & 0x7fff))),
+            selected_value);
+  EXPECT_EQ(manager.GetCurrentSessionId(), source_session);
+  EXPECT_EQ(manager.GetCurrentRom()->vector(), before);
+  activate(view->GetID("Playtest private ROM"));
+  draw();
+  auto* confirmation = ImGui::FindWindowByName("Replace current playtest?");
+  ASSERT_NE(confirmation, nullptr);
+  ASSERT_TRUE(confirmation->Active);
+  activate(confirmation->GetID("Cancel"));
+  EXPECT_EQ(LoadedLoRomSha256(manager, expected.size()),
+            core::ComputeSourceArtifactSha256(
+                std::string(expected.begin(), expected.end())));
+  activate(view->GetID("Playtest private ROM"));
+  draw();
+  activate(confirmation->GetID("Restart playtest"));
+  EXPECT_EQ(LoadedLoRomSha256(manager, expected.size()),
+            offer.candidate_sha256);
+  EXPECT_EQ(manager.GetCurrentSessionId(), source_session);
+
   activate(view->GetID("Open merged copy"));
   EXPECT_EQ(manager.session_coordinator()->GetTotalSessionCount(),
             initial_sessions + 1);
@@ -6117,6 +6149,128 @@ TEST_F(EditorControlRomSwapTest,
   EXPECT_EQ(core::LoadProposalQueue(directory)->front().state,
             core::ProposalQueueState::kQueued);
   EXPECT_EQ(manager_->GetCurrentEditor(), previous);
+  ExpectUnchanged();
+}
+
+TEST_F(EditorControlRomSwapTest,
+       ProposalInboxComparesMatchingWholeRomWithoutApplyingDraft) {
+  const auto& project = *manager_->GetCurrentProject();
+  const auto dir = core::ProposalQueueDirectory(project);
+  const auto packet = temp_dir_.path / "packet";
+  const auto draft = packet / "Draft.yazeproj";
+  std::filesystem::create_directories(draft);
+  std::ofstream(draft / "project.yaze") << "[files]\nrom_filename=room.sfc\n";
+  std::filesystem::copy_file(candidate_path_, draft / "room.sfc");
+  std::filesystem::copy_file(candidate_path_, packet / "baseline.rom");
+  std::ofstream(packet / "baseline.json") << "{}";
+  std::ofstream(packet / "baseline-files.json") << "{}";
+  const auto inventory = core::ComputeSourceArtifactSha256("{}");
+  const nlohmann::json manifest = {
+      {"schema", "yaze.proposal-workbench.v1"},
+      {"proposal_id", "treasury"},
+      {"domain", "dungeon"},
+      {"target", 54},
+      {"draft_project", "Draft.yazeproj"},
+      {"rom", "room.sfc"},
+      {"references", nlohmann::json::array()},
+      {"baseline_rom_sha256",
+       core::ComputeSourceArtifactSha256(ReadFile(candidate_path_))},
+      {"baseline_inventory_sha256", inventory},
+      {"baseline_files_inventory_sha256", inventory}};
+  std::ofstream(packet / "proposal.json") << manifest.dump();
+  const auto room = core::OfferProposalToQueue(dir, packet);
+  ASSERT_TRUE(room.ok()) << room.status();
+  const auto whole =
+      core::OfferPrivateRomToQueue(dir, rom_path_, candidate_path_);
+  ASSERT_TRUE(whole.ok()) << whole.status();
+  auto* panel = dynamic_cast<ProposalInboxPanel*>(
+      manager_->GetWindowManager()->GetWindowContent(
+          manager_->GetCurrentSessionId(), "proposal.inbox"));
+  ASSERT_NE(panel, nullptr);
+  panel->Poll(&project, true);
+  ASSERT_OK(panel->SelectRevision(*room));
+
+  auto& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1024, 768);
+  io.DeltaTime = 1.0f / 60.0f;
+  const auto draw = [&] {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(450, 680), ImGuiCond_Always);
+    ImGui::Begin("Queue test");
+    panel->Draw(nullptr);
+    ImGui::End();
+    manager_->DrawPrivateRomDiffForReview();
+    ImGui::Render();
+  };
+  draw();
+  ImGuiWindow* detail = nullptr;
+  for (auto* window : ImGui::GetCurrentContext()->Windows)
+    if (std::string_view(window->Name).find("Queue test/##proposal-detail") ==
+        0)
+      detail = window;
+  ASSERT_NE(detail, nullptr);
+  const auto row_seed = ImHashStr(room->id.c_str(), 0,
+                                  ImHashStr(room->kind.c_str(), 0, detail->ID));
+  const auto click_compare = [&] {
+    ImGui::ActivateItemByID(ImHashStr("Compare whole ROM", 0, row_seed));
+    draw();
+  };
+  constexpr char view_name[] = "Private ROM comparison###PrivateRomComparison";
+
+  // A saved file edit after the offer invalidates the shortcut.
+  std::ofstream(draft / "notes.txt") << "new room notes";
+  click_compare();
+  EXPECT_EQ(ImGui::FindWindowByName(view_name), nullptr);
+  std::filesystem::remove(draft / "notes.txt");
+
+  // A new matching offer after drawing makes the cached relationship ambiguous.
+  core::ProposalQueueMetadata other_meta;
+  other_meta.id = "second-baseline";
+  const auto other =
+      core::OfferPrivateRomToQueue(dir, rom_path_, candidate_path_, other_meta);
+  ASSERT_TRUE(other.ok()) << other.status();
+  click_compare();
+  EXPECT_EQ(ImGui::FindWindowByName(view_name), nullptr);
+  ASSERT_TRUE(core::SetProposalQueueState(dir, other->kind, other->id,
+                                          core::ProposalQueueState::kDismissed,
+                                          other->revision_sha256)
+                  .ok());
+  panel->Poll(&project, true);
+  click_compare();
+  EXPECT_NE(ImGui::FindWindowByName(view_name), nullptr);
+  const auto entries = core::LoadProposalQueue(dir);
+  ASSERT_TRUE(entries.ok());
+  for (const auto& entry : *entries) {
+    if (entry.kind == room->kind && entry.id == room->id)
+      EXPECT_EQ(entry.state, core::ProposalQueueState::kQueued);
+    if (entry.kind == whole->kind && entry.id == whole->id)
+      EXPECT_EQ(entry.state, core::ProposalQueueState::kInReview);
+  }
+  panel->Poll(&project, true);
+  ASSERT_OK(panel->SelectRevision(*whole));
+  draw();
+  const auto whole_seed = ImHashStr(
+      whole->id.c_str(), 0, ImHashStr(whole->kind.c_str(), 0, detail->ID));
+  const auto decision_file = core::ProposalMergeDecisionFile(dir);
+  EXPECT_FALSE(std::filesystem::exists(decision_file));
+  ImGui::ActivateItemByID(ImHashStr("Approve for merge", 0, whole_seed));
+  draw();
+  auto decisions = core::LoadProposalMergeDecisions(dir);
+  ASSERT_TRUE(decisions.ok());
+  const auto* granted = core::FindProposalMergeDecision(*decisions, *whole);
+  ASSERT_NE(granted, nullptr);
+  EXPECT_TRUE(granted->approved);
+  EXPECT_EQ(core::FindProposalMergeDecision(*decisions, *room), nullptr);
+  panel->OnClose();
+  panel->Poll(&project, true);
+  draw();
+  ImGui::ActivateItemByID(ImHashStr("Withdraw approval", 0, whole_seed));
+  draw();
+  decisions = core::LoadProposalMergeDecisions(dir);
+  ASSERT_TRUE(decisions.ok());
+  const auto* withdrawn = core::FindProposalMergeDecision(*decisions, *whole);
+  ASSERT_NE(withdrawn, nullptr);
+  EXPECT_FALSE(withdrawn->approved);
   ExpectUnchanged();
 }
 

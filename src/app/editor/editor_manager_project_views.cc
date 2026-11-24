@@ -281,6 +281,17 @@ void EditorManager::SaveProjectViewsOnExit() {
   auto path = WorkspaceViewPath(current_project_);
   if (!path.ok())
     return;
+  // Ordinary workbench navigation does not go through OpenProjectView.
+  // Include its current room in the same layout used by detached room views.
+  const auto* active = GetCurrentEditor();
+  if (active && active->type() == EditorType::kDungeon &&
+      window_manager_.IsWindowOpen(owner.first, "dungeon.workbench")) {
+    const auto* dungeon = static_cast<const DungeonEditorV2*>(active);
+    const int room = dungeon->current_room_id();
+    if (dungeon->rooms().GetIfLoaded(room)) {
+      project_views_.at(owner)["room"] = room;
+    }
+  }
   nlohmann::json views = nlohmann::json::array();
   for (const auto& view : GetProjectViews()) {
     if (!window_manager_.IsWindowOpen(owner.first, view.panel))

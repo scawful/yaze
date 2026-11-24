@@ -9,6 +9,7 @@
 #include "core/project_workspace.h"
 #include "rom/snes.h"
 #include "util/macro.h"
+#include "util/project_open_rom_identity.h"
 #include "util/rom_hash.h"
 
 namespace yaze::core {
@@ -66,15 +67,21 @@ absl::StatusOr<zelda3::ResolvedGfxSheetLayout> ResolveGfxSheetLayout(
   if (!rom.is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
-  if (!project.rom_metadata.expected_hash.empty() &&
-      util::ComputeRomIdentityHashes(rom.data(), rom.size())
-              .Match(project.rom_metadata.expected_hash) ==
-          util::RomHashMatch::kMismatch) {
-    const auto mismatch = project::InspectRomIdentityMismatch(
-        rom.data(), rom.size(), rom.filename(), project);
-    return absl::FailedPreconditionError(absl::StrFormat(
-        "Loaded ROM does not match the project's expected ROM identity: %s",
-        project::FormatRomIdentityMismatchFields(mismatch)));
+  const auto& expected = project.rom_metadata.expected_hash;
+  if (!expected.empty()) {
+    const auto* cached = util::ScopedProjectOpenRomIdentity::FindExactBytes(
+        rom.data(), rom.size());
+    const auto match =
+        cached ? cached->Match(expected)
+               : util::ComputeRomIdentityHashes(rom.data(), rom.size())
+                     .Match(expected);
+    if (match == util::RomHashMatch::kMismatch) {
+      const auto mismatch = project::InspectRomIdentityMismatch(
+          rom.data(), rom.size(), rom.filename(), project);
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Loaded ROM does not match the project's expected ROM identity: %s",
+          project::FormatRomIdentityMismatchFields(mismatch)));
+    }
   }
   const auto& declared =
       project.hack_manifest.graphics_sheet_layout().pointer_layout;

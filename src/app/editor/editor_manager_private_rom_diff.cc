@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/shell/coordinator/ui_coordinator.h"
 #include "app/editor/system/session/pending_rom_model_changes.h"
 #include "core/proposal_queue.h"
 #include "imgui/imgui.h"
@@ -47,6 +48,8 @@ struct PrivateRomDiffView {
   rom::PrivateRomDiff diff;
   size_t session_id = 0;
   std::string project_file, rom_file, title, status, exported;
+  std::string exported_sha256;
+  bool play_exported = false;
   bool focus = true;
   std::vector<uint8_t> selected;
   size_t selected_count = 0;
@@ -265,9 +268,9 @@ void EditorManager::DrawPrivateRomDiffForReview() {
                                           "export this comparison.");
           if (status.ok()) {
             const auto* current = GetCurrentRom();
-            status = rom::ExportPrivateRomMerge(view->diff, indices,
-                                                current->vector(),
-                                                current->copier_header(), path);
+            status = rom::ExportPrivateRomMerge(
+                view->diff, indices, current->vector(),
+                current->copier_header(), path, &view->exported_sha256);
           }
           view->status =
               status.ok() ? "Saved " + path : std::string(status.message());
@@ -278,6 +281,58 @@ void EditorManager::DrawPrivateRomDiffForReview() {
       ImGui::EndDisabled();
       ImGui::SameLine();
       ImGui::Text("%zu selected", view->selected_count);
+    }
+    const auto play = [&]() -> absl::Status {
+      Rom copy;
+      const auto* bytes = &view->diff.candidate;
+      if (view->play_exported) {
+        RETURN_IF_ERROR(rom_file_manager_.LoadRom(&copy, view->exported));
+        if (ComputeRomFileBytesSha256(copy) != view->exported_sha256) {
+          return absl::FailedPreconditionError(
+              "This copy changed after export. Save a new merged copy to "
+              "playtest.");
+        }
+        bytes = &copy.vector();
+      }
+      RETURN_IF_ERROR(emulator_.ReloadRuntimeRom(*bytes));
+      if (ui_coordinator_)
+        ui_coordinator_->SetEmulatorVisible(true);
+      return absl::OkStatus();
+    };
+    const bool private_play = ImGui::Button("Playtest private ROM");
+    bool merged_play = false;
+    if (!view->exported.empty()) {
+      ImGui::SameLine();
+      merged_play = ImGui::Button("Playtest merged copy");
+    }
+    bool start_playtest = private_play || merged_play;
+    if (start_playtest) {
+      view->play_exported = merged_play;
+      if (emulator_.IsEmulatorReady()) {
+        ImGui::OpenPopup("Replace current playtest?");
+        start_playtest = false;
+      }
+    }
+    if (ImGui::BeginPopupModal("Replace current playtest?", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+      ImGui::TextUnformatted(
+          "Restart the Yaze emulator with the selected ROM?");
+      if (ImGui::Button("Restart playtest")) {
+        start_playtest = true;
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Cancel"))
+        ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+    }
+    if (start_playtest) {
+      const auto status = play();
+      view->status =
+          status.ok() ? "Playing " + (view->play_exported
+                                          ? view->exported
+                                          : view->diff.candidate_path.string())
+                      : std::string(status.message());
     }
     if (!view->status.empty())
       ImGui::TextWrapped("%s", view->status.c_str());

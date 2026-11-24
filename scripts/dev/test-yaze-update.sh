@@ -38,6 +38,39 @@ expect_usage_error --arm-dungeon
 expect_usage_error --bin-dir /does-not-exist
 printf 'Passed project relaunch, default relaunch and invalid argument checks.\n'
 
+# Migrate the shipped room override once. Explicit user-supplied room flags
+# still pass through, and custom launch commands keep their own room.
+(
+  fixture=$(mktemp -d)
+  trap 'rm -rf "$fixture"' EXIT
+  ORACLE_LAUNCHER="$fixture/Open Oracle.command"
+  cat > "$ORACLE_LAUNCHER" <<'LAUNCHER'
+#!/bin/zsh
+set -eu
+oracle_bundle=$1
+# Default editor
+# Nightly override
+if [[ -z "${ORACLE_EDITOR:-}" ]]; then
+  oracle_app=$HOME/old/yaze
+  if [[ ! -x "$oracle_app" ]]; then
+    exit 1
+  fi
+  # Verify the executable.
+  oracle_actual=$(/usr/bin/shasum -a 256 "$oracle_app")
+  oracle_actual=${oracle_actual%% *}
+  if [[ "$oracle_actual" != old ]]; then
+    exit 1
+  fi
+fi
+exec "$oracle_app" --rom_file="$oracle_bundle" --editor=Dungeon --room=216 --startup_welcome=hide --editor_control=true "$@"
+LAUNCHER
+  update_oracle_launcher fixture-build fixture fixture-digest
+  grep -Fqx 'exec "$oracle_app" --rom_file="$oracle_bundle" --editor=Dungeon --startup_welcome=hide --editor_control=true "$@"' "$ORACLE_LAUNCHER"
+  sed -i.bak 's/--editor=Dungeon --startup/--editor=Dungeon --room=18 --startup/' "$ORACLE_LAUNCHER"
+  update_oracle_launcher fixture-build fixture fixture-digest
+  grep -Fq -- '--room=18' "$ORACLE_LAUNCHER"
+)
+
 # Exercise selection and staging in a disposable channel. The fixture's build
 # helper writes distinct artifacts in lieu of compiling the application.
 (

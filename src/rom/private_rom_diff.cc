@@ -108,7 +108,8 @@ absl::Status ExportPrivateRomMerge(const PrivateRomDiff& diff,
                                    const std::vector<size_t>& selected,
                                    const Bytes& current,
                                    const Bytes& current_header,
-                                   const std::filesystem::path& new_file) {
+                                   const std::filesystem::path& new_file,
+                                   std::string* exported_sha256) {
   if (!diff.current_path.empty()) {
     std::error_code ec;
     const auto source =
@@ -153,11 +154,16 @@ absl::Status ExportPrivateRomMerge(const PrivateRomDiff& diff,
   ASSIGN_OR_RETURN(auto lock, core::AcquireSourceArtifactPublicationLock(
                                   {new_file}, {},
                                   {diff.baseline_path, diff.candidate_path}));
-  return core::PublishSourceArtifacts(
+  const auto digest =
+      exported_sha256 ? core::ComputeSourceArtifactSha256(bytes) : "";
+  RETURN_IF_ERROR(core::PublishSourceArtifacts(
       *lock,
       {{diff.baseline_path, raw_base, raw_base},
        {diff.candidate_path, raw_private, raw_private},
        {new_file, std::nullopt, std::move(bytes)}},
-      diff.baseline_sha256);
+      diff.baseline_sha256));
+  if (exported_sha256)
+    *exported_sha256 = digest;
+  return absl::OkStatus();
 }
 }  // namespace yaze::rom

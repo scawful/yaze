@@ -96,20 +96,35 @@ void ProposalInboxPanel::Poll(const project::YazeProject* project, bool force) {
     rows_.clear();
     pending_count_ = 0;
     stamp_.reset();
+    decision_stamp_.reset();
+    decisions_.clear();
+    decision_error_.clear();
     force = true;
   }
   force |= refresh_requested_;
   refresh_requested_ = false;
   if (directory_.empty())
     return;
-  std::error_code ec;
-  const auto mtime =
-      std::filesystem::last_write_time(core::ProposalQueueFile(directory_), ec);
-  const std::optional stamp = ec ? std::nullopt : std::optional{mtime};
-  if (!force && stamp == stamp_ && load_error_.empty())
-    return;
-  stamp_ = stamp;
-  Reload();
+  const auto timestamp = [](const std::filesystem::path& file) {
+    std::error_code ec;
+    auto stamp = std::filesystem::last_write_time(file, ec);
+    return ec ? std::nullopt : std::optional{stamp};
+  };
+  auto stamp = timestamp(core::ProposalQueueFile(directory_));
+  if (force || stamp != stamp_ || !load_error_.empty()) {
+    stamp_ = stamp;
+    Reload();
+  }
+  auto decision_stamp = timestamp(core::ProposalMergeDecisionFile(directory_));
+  if (force || decision_stamp != decision_stamp_ || !decision_error_.empty()) {
+    decision_stamp_ = decision_stamp;
+    auto decisions = core::LoadProposalMergeDecisions(directory_);
+    decision_error_ = std::string(decisions.status().message());
+    if (decisions.ok())
+      decisions_ = *std::move(decisions);
+    else
+      decisions_.clear();
+  }
 }
 
 void ProposalInboxPanel::Reload() {
@@ -158,7 +173,37 @@ void ProposalInboxPanel::ChangeState(const Entry& row, State state) {
   refresh_requested_ = true;
 }
 
-void ProposalInboxPanel::RunAction(const Entry& entry, Action action) {
+const ProposalInboxPanel::Entry* ProposalInboxPanel::ComparisonForDraft(
+    const Entry& draft, const std::vector<Entry>& offers) {
+  if (draft.kind != "workbench" || draft.baseline_sha256.empty() ||
+      draft.candidate_sha256.empty())
+    return nullptr;
+  if (draft.baseline_sha256 != draft.candidate_sha256)
+    return &draft;
+
+  const Entry* match = nullptr;
+  for (const auto& offer : offers) {
+    if (offer.kind != "private_rom" || InHistory(offer.state) ||
+        offer.baseline_sha256.empty() ||
+        offer.baseline_sha256 == offer.candidate_sha256 ||
+        offer.candidate_sha256 != draft.candidate_sha256)
+      continue;
+    if (match)
+      return nullptr;
+    match = &offer;
+  }
+  return match;
+}
+
+void ProposalInboxPanel::RunAction(const Entry& entry, Action action,
+                                   const Entry* from_draft) {
+  if (action == Action::kApprove || action == Action::kWithdraw) {
+    const auto result = core::SetProposalMergeApproval(
+        directory_, entry, action == Action::kApprove);
+    action_error_ = std::string(result.message());
+    refresh_requested_ = true;
+    return;
+  }
   // Opening a Workbench draft can switch projects synchronously.
   const auto owner = directory_;
   auto latest = core::LoadProposalQueue(owner);
@@ -166,15 +211,35 @@ void ProposalInboxPanel::RunAction(const Entry& entry, Action action) {
     action_error_ = std::string(latest.status().message());
     return;
   }
-  const auto current = std::find_if(
-      latest->begin(), latest->end(),
-      [&](const Entry& e) { return e.kind == entry.kind && e.id == entry.id; });
-  if (current == latest->end() ||
-      current->revision_sha256 != entry.revision_sha256 ||
-      current->state != entry.state) {
+  const auto find_revision = [&](const Entry& wanted) {
+    return std::find_if(latest->begin(), latest->end(), [&](const Entry& row) {
+      return row.kind == wanted.kind && row.id == wanted.id &&
+             row.revision == wanted.revision &&
+             row.revision_sha256 == wanted.revision_sha256 &&
+             row.state == wanted.state;
+    });
+  };
+  auto current = find_revision(entry);
+  if (current == latest->end()) {
     action_error_ = "This proposal changed. Review the updated entry.";
     refresh_requested_ = true;
     return;
+  }
+  if (from_draft) {
+    auto draft = find_revision(*from_draft);
+    if (draft == latest->end() ||
+        ComparisonForDraft(*draft, *latest) != &*current) {
+      action_error_ =
+          "The matching ROM offer changed. Review the updated draft.";
+      refresh_requested_ = true;
+      return;
+    }
+    const auto verified = core::VerifyProposalQueueEntry(*draft);
+    if (!verified.ok()) {
+      action_error_ = std::string(verified.message());
+      refresh_requested_ = true;
+      return;
+    }
   }
   if (action == Action::kLater || action == Action::kDismiss ||
       action == Action::kRestore) {
@@ -310,7 +375,10 @@ void ProposalInboxPanel::DrawRow(const Entry& row) {
     meta += "  ·  " + row.target;
   else if (!row.author.empty())
     meta += "  ·  " + row.author;
-  if (row.state != State::kQueued)
+  const auto* decision = core::FindProposalMergeDecision(decisions_, row);
+  if (decision && decision->approved)
+    meta += "  ·  Approved for merge";
+  else if (row.state != State::kQueued)
     meta += std::string("  ·  ") + StateLabel(row.state);
   gui::StyleColorGuard metadata_color(
       ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -326,7 +394,14 @@ void ProposalInboxPanel::DrawDetails(const Entry& row) {
   ImGui::PushID(row.id.c_str());
   const bool can_apply =
       row.state == State::kInReview && actions_.can_apply(row);
+  const Entry* comparison = ComparisonForDraft(row, rows_);
+  const bool whole_rom = comparison && comparison != &row;
+  const char* compare_label =
+      whole_rom ? "Compare whole ROM" : "Compare draft ROM";
+  const float compare_width = ImGui::CalcTextSize(compare_label).x +
+                              2 * ImGui::GetStyle().FramePadding.x;
   const float action_width =
+      (comparison ? compare_width + ImGui::GetStyle().ItemSpacing.x : 0.0f) +
       (can_apply ? ImGui::CalcTextSize("Apply").x +
                        ImGui::GetStyle().FramePadding.x * 3
                  : 0.0f) +
@@ -342,9 +417,9 @@ void ProposalInboxPanel::DrawDetails(const Entry& row) {
     ImGui::TableSetColumnIndex(0);
   }
   ImGui::TextDisabled(
-      "%s  ·  %s",
+      "%s  ·  Revision %d  ·  %s",
       row.target.empty() ? KindLabel(row.kind) : row.target.c_str(),
-      StateLabel(row.state));
+      row.revision, StateLabel(row.state));
   {
     gui::FontScope heading(nullptr, ImGui::GetStyle().FontSizeBase * 1.3f);
     ImGui::TextWrapped("%s", row.title.c_str());
@@ -353,14 +428,32 @@ void ProposalInboxPanel::DrawDetails(const Entry& row) {
     ImGui::TableSetColumnIndex(1);
   else
     ImGui::Spacing();
+  const float right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const auto same_line_if_fits = [&](float width) {
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <=
+        right)
+      ImGui::SameLine();
+  };
   if (gui::PrimaryButton(OpenLabel(row.kind)))
     requested_ = {row, Action::kOpen};
+  if (comparison) {
+    same_line_if_fits(compare_width);
+    if (ImGui::Button(compare_label))
+      requested_ = Request{*comparison, Action::kCompare,
+                           whole_rom ? std::optional{row} : std::nullopt};
+    if (whole_rom)
+      ImGui::SetItemTooltip("Review all ROM changes in %s.",
+                            comparison->title.c_str());
+  }
   if (can_apply) {
-    ImGui::SameLine();
+    same_line_if_fits(ImGui::CalcTextSize("Apply").x +
+                      2 * ImGui::GetStyle().FramePadding.x);
     if (ImGui::Button("Apply"))
       requested_ = {row, Action::kApply};
   }
-  ImGui::SameLine();
+  same_line_if_fits(ImGui::CalcTextSize(ICON_MD_MORE_HORIZ).x +
+                    2 * ImGui::GetStyle().FramePadding.x);
   if (ImGui::Button(ICON_MD_MORE_HORIZ "##actions"))
     ImGui::OpenPopup("actions");
   ImGui::SetItemTooltip("More actions");
@@ -380,6 +473,28 @@ void ProposalInboxPanel::DrawDetails(const Entry& row) {
   }
   if (header_columns)
     ImGui::EndTable();
+  const auto* decision = core::FindProposalMergeDecision(decisions_, row);
+  if (!decision_error_.empty()) {
+    ImGui::TextWrapped("Cannot read merge decisions: %s",
+                       decision_error_.c_str());
+  } else if (decision && decision->approved) {
+    ImGui::TextUnformatted("Approved for merge");
+    ImGui::SetItemTooltip("Recorded %s", decision->decided_at.c_str());
+    same_line_if_fits(ImGui::CalcTextSize("Withdraw approval").x +
+                      2 * ImGui::GetStyle().FramePadding.x);
+    if (ImGui::SmallButton("Withdraw approval"))
+      requested_ = {row, Action::kWithdraw};
+  } else if (row.state == State::kInReview) {
+    if (ImGui::Button("Approve for merge"))
+      requested_ = {row, Action::kApprove};
+    ImGui::SetItemTooltip(
+        "Record approval for revision %d. Merging is a separate step.",
+        row.revision);
+  }
+  if (row.kind == "workbench" && !row.candidate_sha256.empty() &&
+      row.candidate_sha256 == row.baseline_sha256) {
+    ImGui::TextWrapped("The offered draft ROM matches its own baseline.");
+  }
   ImGui::Spacing();
   preview_.Draw(row, directory_);
   ImGui::Spacing();
@@ -497,7 +612,8 @@ void ProposalInboxPanel::Draw(bool*) {
   if (requested_) {
     auto action = std::move(*requested_);
     requested_.reset();
-    RunAction(action.first, action.second);
+    RunAction(action.entry, action.action,
+              action.from_draft ? &*action.from_draft : nullptr);
   }
 }
 }  // namespace yaze::editor

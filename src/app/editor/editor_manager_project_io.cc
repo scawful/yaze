@@ -66,6 +66,7 @@
 #include "util/log.h"
 #include "util/macro.h"
 #include "util/platform_paths.h"
+#include "util/project_open_rom_identity.h"
 #include "zelda3/dungeon/custom_object.h"
 #include "zelda3/dungeon/draw_routines/draw_routine_registry.h"
 #include "zelda3/game_data.h"
@@ -2021,6 +2022,9 @@ absl::Status EditorManager::LoadProjectWithRom(bool allow_dialogs) {
     current_project_.rom_filename = project_rom_path;
   }
 
+  // The session and graphics policy validate the same bytes during this open.
+  util::ScopedProjectOpenRomIdentity open_identity(
+      !current_project_.rom_metadata.expected_hash.empty());
   const size_t previous_session_count =
       session_coordinator_->GetTotalSessionCount();
   auto session_or = session_coordinator_->CreateSessionFromRom(

@@ -9,6 +9,7 @@
 
 #include "core/planning_ops_index.h"
 #include "core/project.h"
+#include "core/proposal_merge_decision.h"
 #include "core/source_artifact_publisher.h"
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
@@ -212,6 +213,80 @@ TEST_F(ProposalQueueTest, ConcurrentOffersPreserveEveryDistinctEntry) {
   auto rows = LoadProposalQueue(dir);
   ASSERT_TRUE(rows.ok());
   EXPECT_EQ(rows->size(), 8);
+}
+
+TEST_F(ProposalQueueTest,
+       MergeApprovalBindsReviewedRevisionAndSurvivesLegacyQueueWrites) {
+  const auto file = Overlay("temple");
+  auto offered = OfferProposalToQueue(dir, file);
+  ASSERT_TRUE(offered.ok());
+  EXPECT_FALSE(SetProposalMergeApproval(dir, *offered, true).ok());
+  EXPECT_FALSE(fs::exists(ProposalMergeDecisionFile(dir)));
+  auto review = SetProposalQueueState(dir, offered->kind, offered->id,
+                                      ProposalQueueState::kInReview,
+                                      offered->revision_sha256);
+  ASSERT_TRUE(review.ok());
+  const auto queue_bytes = Read(ProposalQueueFile(dir));
+  Overlay("temple", "Unsubmitted change");
+  EXPECT_FALSE(SetProposalMergeApproval(dir, *review, true).ok());
+  Overlay("temple");
+  ASSERT_TRUE(SetProposalMergeApproval(dir, *review, true).ok());
+  auto ledger = LoadProposalMergeDecisions(dir);
+  ASSERT_TRUE(ledger.ok());
+  const auto* approved = FindProposalMergeDecision(*ledger, *review);
+  ASSERT_NE(approved, nullptr);
+  EXPECT_TRUE(approved->approved);
+  EXPECT_FALSE(approved->decided_at.empty());
+  EXPECT_EQ(Read(ProposalQueueFile(dir)), queue_bytes);
+  Write(ProposalQueueFile(dir),
+        queue_bytes);  // A v1 writer knows only the queue.
+  ASSERT_TRUE(SetProposalMergeApproval(dir, *review, true).ok());
+  EXPECT_EQ(
+      json::parse(Read(ProposalMergeDecisionFile(dir))).at("decisions").size(),
+      1u);
+  ASSERT_TRUE(SetProposalMergeApproval(dir, *review, false).ok());
+  ledger = LoadProposalMergeDecisions(dir);
+  ASSERT_TRUE(ledger.ok());
+  ASSERT_NE(FindProposalMergeDecision(*ledger, *review), nullptr);
+  EXPECT_FALSE(FindProposalMergeDecision(*ledger, *review)->approved);
+  ASSERT_TRUE(SetProposalMergeApproval(dir, *review, true).ok());
+
+  Overlay("temple", "A new offer");
+  ASSERT_TRUE(OfferProposalToQueue(dir, file).ok());
+  Overlay("temple");  // A → B → A has the same digest and a new revision.
+  auto reoffer = OfferProposalToQueue(dir, file);
+  ASSERT_TRUE(reoffer.ok());
+  EXPECT_EQ(reoffer->revision_sha256, review->revision_sha256);
+  EXPECT_EQ(reoffer->revision, 3);
+  EXPECT_EQ(
+      FindProposalMergeDecision(*LoadProposalMergeDecisions(dir), *reoffer),
+      nullptr);
+  auto reopened = SetProposalQueueState(dir, reoffer->kind, reoffer->id,
+                                        ProposalQueueState::kInReview,
+                                        reoffer->revision_sha256);
+  ASSERT_TRUE(reopened.ok());
+  EXPECT_TRUE(absl::IsAborted(SetProposalMergeApproval(dir, *review, true)));
+  EXPECT_TRUE(absl::IsAborted(SetProposalMergeApproval(dir, *review, false)));
+  EXPECT_FALSE(SetProposalMergeApproval(dir, *reopened, false).ok());
+  ASSERT_TRUE(SetProposalMergeApproval(dir, *reopened, true).ok());
+  EXPECT_EQ(LoadProposalQueue(dir)->front().state,
+            ProposalQueueState::kInReview);
+}
+
+TEST_F(ProposalQueueTest, MalformedMergeApprovalLedgerRefusesOverwrite) {
+  auto offer = OfferProposalToQueue(dir, Overlay("temple"));
+  ASSERT_TRUE(offer.ok());
+  auto review = SetProposalQueueState(dir, offer->kind, offer->id,
+                                      ProposalQueueState::kInReview,
+                                      offer->revision_sha256);
+  ASSERT_TRUE(review.ok());
+  const auto file = ProposalMergeDecisionFile(dir);
+  const std::string broken =
+      R"({"schema":"yaze.proposal_merge_decisions.v1","decisions":[{}]})";
+  Write(file, broken);
+  EXPECT_TRUE(absl::IsDataLoss(LoadProposalMergeDecisions(dir).status()));
+  EXPECT_TRUE(absl::IsDataLoss(SetProposalMergeApproval(dir, *review, true)));
+  EXPECT_EQ(Read(file), broken);
 }
 
 TEST_F(ProposalQueueTest, InvalidQueueRefusesOverwrite) {

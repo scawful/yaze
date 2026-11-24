@@ -5,9 +5,11 @@
 #include <cstring>
 #include <fstream>
 #include <ios>
+#include <new>
 
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
+#include "util/project_open_rom_identity.h"
 
 #define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 #include "miniz/miniz.h"
@@ -16,6 +18,8 @@
 namespace yaze::util {
 
 namespace {
+
+thread_local ScopedProjectOpenRomIdentity* project_open_identity = nullptr;
 
 // Historical defective table. Preserve these exact values only for verifying
 // already-persisted project hashes; standard CRC32 uses bundled miniz below.
@@ -86,6 +90,45 @@ RomIdentityHashes ComputeRomIdentityHashes(const uint8_t* data, size_t size) {
   return {ComputeRomHash(data, size),
           absl::StrFormat("%08x", CalculateLegacyCrc32(data, size)),
           ComputeSha1Hex(data, size)};
+}
+
+ScopedProjectOpenRomIdentity::ScopedProjectOpenRomIdentity(bool enable_reuse)
+    : previous_(project_open_identity) {
+  project_open_identity = enable_reuse ? this : nullptr;
+}
+
+ScopedProjectOpenRomIdentity::~ScopedProjectOpenRomIdentity() {
+  project_open_identity = previous_;
+}
+
+RomIdentityHashes ScopedProjectOpenRomIdentity::CaptureSessionBytes(
+    const uint8_t* data, size_t size) {
+  auto hashes = ComputeRomIdentityHashes(data, size);
+  auto* scope = project_open_identity;
+  // Match the file loader's ceiling; oversized in-memory images still hash normally.
+  constexpr size_t kMaxSnapshotSize = 16 * 1024 * 1024;
+  if (scope && !scope->storage_ && data && size > 0 &&
+      size <= kMaxSnapshotSize) {
+    try {
+      scope->bytes_.assign(data, data + size);
+      scope->hashes_ = hashes;
+      scope->storage_ = data;
+    } catch (const std::bad_alloc&) {
+      // A snapshot is optional; identity verification can still compute afresh.
+    }
+  }
+  return hashes;
+}
+
+const RomIdentityHashes* ScopedProjectOpenRomIdentity::FindExactBytes(
+    const uint8_t* data, size_t size) {
+  const auto* scope = project_open_identity;
+  if (!scope || !scope->storage_ || scope->storage_ != data ||
+      scope->bytes_.size() != size ||
+      std::memcmp(scope->bytes_.data(), data, size) != 0) {
+    return nullptr;
+  }
+  return &scope->hashes_;
 }
 
 RomHashMatch RomIdentityHashes::Match(std::string_view expected) const {

@@ -290,6 +290,10 @@ old_digest = '  oracle_actual=$(/usr/bin/shasum -a 256 "$oracle_app")\n'
 if old_digest in lines:
     lines[lines.index(old_digest)] = '  oracle_actual=$(/usr/bin/openssl dgst -sha256 -r "$oracle_app")\n'
 lines[13] = f'  if [[ "$oracle_actual" != {bin_sha} ]]; then\n'
+# This old default overrode the room saved by ordinary workbench navigation.
+old_start = 'exec "$oracle_app" --rom_file="$oracle_bundle" --editor=Dungeon --room=216 --startup_welcome=hide --editor_control=true "$@"\n'
+if old_start in lines:
+    lines[lines.index(old_start)] = old_start.replace(" --room=216", "")
 tmp = launcher.with_suffix(".command.tmp")
 tmp.write_text("".join(lines), encoding="utf-8")
 tmp.chmod(launcher.stat().st_mode)

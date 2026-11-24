@@ -14,6 +14,7 @@
 #include "absl/strings/str_format.h"
 #include "core/planning_ops_index.h"
 #include "core/project.h"
+#include "core/proposal_merge_decision.h"
 #include "core/proposal_queue.h"
 #include "nlohmann/json.hpp"
 #include "util/macro.h"
@@ -112,6 +113,7 @@ absl::Status ListQueuedProposals(const resources::ArgumentParser& parser,
                                  resources::OutputFormatter& formatter) {
   ASSIGN_OR_RETURN(const auto dir, QueueDirectory(parser, "dir"));
   ASSIGN_OR_RETURN(const auto entries, core::LoadProposalQueue(dir));
+  ASSIGN_OR_RETURN(const auto decisions, core::LoadProposalMergeDecisions(dir));
   json proposals = json::array();
   std::string text;
   int pending = 0;
@@ -138,8 +140,20 @@ absl::Status ListQueuedProposals(const resources::ArgumentParser& parser,
                          {"packet_path", entry.packet_path},
                          {"baseline_rom_path", entry.baseline_rom_path},
                          {"candidate_rom_path", entry.candidate_rom_path}});
-    text += absl::StrFormat("  [%s] %s  %s  %s\n", state, entry.kind,
-                            entry.title, entry.target);
+    const auto* decision = core::FindProposalMergeDecision(decisions, entry);
+    auto& field = proposals.back()["merge_decision"];
+    if (decision) {
+      field = {
+          {"status", decision->approved ? "approved_for_merge" : "withdrawn"},
+          {"revision", entry.revision},
+          {"sha256", entry.revision_sha256},
+          {"decided_at", decision->decided_at}};
+    }
+    text += absl::StrFormat(
+        "  [%s] %s  %s  %s%s\n", state, entry.kind, entry.title, entry.target,
+        decision ? (decision->approved ? "  [approved for merge]"
+                                       : "  [approval withdrawn]")
+                 : "");
   }
   formatter.AddField("proposals_dir", dir.string());
   formatter.AddField("total_count", static_cast<int>(entries.size()));

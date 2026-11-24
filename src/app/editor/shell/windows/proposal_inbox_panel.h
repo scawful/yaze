@@ -12,6 +12,7 @@
 #include "app/editor/shell/windows/proposal_preview.h"
 #include "app/editor/system/editor_panel.h"
 #include "app/gui/core/icons.h"
+#include "core/proposal_merge_decision.h"
 #include "core/proposal_queue.h"
 
 namespace yaze::editor {
@@ -62,18 +63,37 @@ class ProposalInboxPanel : public WindowContent {
   void DrawDetails(const Entry& row);
   bool MatchesFilter(const Entry& row) const;
   void DrawAddRom();
-  enum class Action { kOpen, kCompare, kApply, kLater, kDismiss, kRestore };
-  std::optional<std::pair<Entry, Action>> requested_;
+  enum class Action {
+    kOpen,
+    kCompare,
+    kApply,
+    kApprove,
+    kWithdraw,
+    kLater,
+    kDismiss,
+    kRestore
+  };
+  struct Request {
+    Entry entry;
+    Action action;
+    std::optional<Entry> from_draft = std::nullopt;
+  };
+  std::optional<Request> requested_;
+  static const Entry* ComparisonForDraft(const Entry& draft,
+                                         const std::vector<Entry>& offers);
   std::string baseline_, candidate_, add_error_;
   std::filesystem::path add_owner_;
-  void RunAction(const Entry& row, Action action);
+  void RunAction(const Entry& row, Action action,
+                 const Entry* from_draft = nullptr);
   void ChangeState(const Entry& row, State state);
 
   ProposalPreview preview_;
   Actions actions_;
   std::filesystem::path directory_;
   std::string project_path_;
-  std::optional<std::filesystem::file_time_type> stamp_;
+  std::optional<std::filesystem::file_time_type> stamp_, decision_stamp_;
+  core::ProposalMergeDecisions decisions_;
+  std::string decision_error_;
   std::chrono::steady_clock::time_point next_check_{};
   std::vector<Entry> rows_;
   std::string selected_kind_, selected_id_, search_, load_error_, action_error_;

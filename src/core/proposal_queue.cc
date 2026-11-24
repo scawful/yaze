@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <set>
 #include <system_error>
 
@@ -14,6 +15,7 @@
 #include "app/editor/overworld/live_proposal.h"
 #include "core/actor_proposal.h"
 #include "core/project.h"
+#include "core/proposal_merge_decision.h"
 #include "core/proposal_workspace.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
@@ -437,6 +439,50 @@ auto Find(std::vector<ProposalQueueEntry>& rows, std::string_view kind,
   });
 }
 
+// The v1 queue stays unchanged. Decision writes use its publication lock so a
+// concurrent re-offer cannot slip between checking the revision and recording it.
+constexpr char kMergeDecisionSchema[] = "yaze.proposal_merge_decisions.v1";
+
+absl::StatusOr<json> ReadDecisionLedger(const fs::path& dir) {
+  if (dir.empty())
+    return absl::InvalidArgumentError("Missing proposal queue directory");
+  const auto path = ProposalMergeDecisionFile(dir);
+  std::error_code ec;
+  const bool exists = fs::exists(path, ec);
+  if (ec)
+    return absl::FailedPreconditionError(ec.message());
+  if (!exists)
+    return json{{"schema", kMergeDecisionSchema}, {"decisions", json::array()}};
+  ASSIGN_OR_RETURN(const auto text, ReadText(path));
+  auto ledger = json::parse(text, nullptr, false);
+  if (!ledger.is_object() || Field(ledger, "schema") != kMergeDecisionSchema ||
+      !ledger.contains("decisions") || !ledger["decisions"].is_array())
+    return absl::DataLossError("Invalid proposal decision ledger: " +
+                               path.string());
+  return ledger;
+}
+
+absl::StatusOr<ProposalMergeDecisions> IndexDecisions(const json& ledger) {
+  ProposalMergeDecisions result;
+  for (const auto& row : ledger.at("decisions")) {
+    const auto kind = Field(row, "kind");
+    const auto id = Field(row, "id");
+    const auto sha = Field(row, "sha256");
+    const auto at = Field(row, "decided_at");
+    const auto decision = Field(row, "decision");
+    if (!ValidId(kind) || !ValidId(id) || sha.size() != 64 ||
+        sha.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        at.empty() || !row.contains("revision") ||
+        !row["revision"].is_number_integer() || row["revision"] < 1 ||
+        row["revision"] > std::numeric_limits<int>::max() ||
+        (decision != "approved_for_merge" && decision != "withdrawn"))
+      return absl::DataLossError("Invalid proposal merge decision");
+    result[{kind, id, row["revision"].get<int>(), sha}] = {
+        decision == "approved_for_merge", at};
+  }
+  return result;
+}
+
 // Both offer entry points hold the same lock from reading the packet through
 // replacing the registry, so a slow older offer cannot overwrite a newer one.
 absl::StatusOr<ProposalQueueEntry> RecordOffer(
@@ -579,6 +625,58 @@ absl::StatusOr<ProposalQueueEntry> SetProposalQueueState(
     RETURN_IF_ERROR(Write(file, rows));
   }
   return *it;
+}
+
+fs::path ProposalMergeDecisionFile(const fs::path& dir) {
+  return dir / "proposal-merge-decisions.json";
+}
+
+absl::StatusOr<ProposalMergeDecisions> LoadProposalMergeDecisions(
+    const fs::path& dir) {
+  ASSIGN_OR_RETURN(const auto ledger, ReadDecisionLedger(dir));
+  return IndexDecisions(ledger);
+}
+
+const ProposalMergeDecision* FindProposalMergeDecision(
+    const ProposalMergeDecisions& decisions, const ProposalQueueEntry& entry) {
+  const auto it = decisions.find(
+      {entry.kind, entry.id, entry.revision, entry.revision_sha256});
+  return it == decisions.end() ? nullptr : &it->second;
+}
+
+absl::Status SetProposalMergeApproval(const fs::path& dir,
+                                      const ProposalQueueEntry& expected,
+                                      bool approve) {
+  ASSIGN_OR_RETURN(auto lock, LockQueue(ProposalQueueFile(dir)));
+  ASSIGN_OR_RETURN(auto rows, LoadProposalQueue(dir));
+  const auto row = Find(rows, expected.kind, expected.id);
+  if (row == rows.end() || row->revision != expected.revision ||
+      row->revision_sha256 != expected.revision_sha256 ||
+      row->state != expected.state)
+    return absl::AbortedError(
+        "This proposal changed. Review the updated entry.");
+  ASSIGN_OR_RETURN(auto ledger, ReadDecisionLedger(dir));
+  ASSIGN_OR_RETURN(const auto decisions, IndexDecisions(ledger));
+  const auto* previous = FindProposalMergeDecision(decisions, *row);
+  if (approve) {
+    if (row->state != ProposalQueueState::kInReview)
+      return absl::FailedPreconditionError(
+          "Open this revision for review before approving it.");
+    RETURN_IF_ERROR(VerifyProposalQueueEntry(*row));
+  } else if (!previous) {
+    return absl::FailedPreconditionError("There is no approval to withdraw.");
+  }
+  if (previous && previous->approved == approve)
+    return absl::OkStatus();
+  ledger["decisions"].push_back(
+      {{"kind", row->kind},
+       {"id", row->id},
+       {"revision", row->revision},
+       {"sha256", row->revision_sha256},
+       {"decision", approve ? "approved_for_merge" : "withdrawn"},
+       {"decided_at", Now()}});
+  return project::WriteProjectFileAtomically(
+      ProposalMergeDecisionFile(dir).string(), ledger.dump(2) + "\n", true);
 }
 
 }  // namespace yaze::core
