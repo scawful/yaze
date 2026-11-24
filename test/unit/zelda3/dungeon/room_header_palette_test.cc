@@ -1,11 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <vector>
 
 #include "rom/rom.h"
 #include "rom/snes.h"
 #include "zelda3/dungeon/dungeon_rom_addresses.h"
+#include "zelda3/dungeon/dungeon_room_layout.h"
 #include "zelda3/dungeon/room.h"
 
 namespace yaze::zelda3::test {
@@ -55,6 +58,37 @@ HeaderRomData BuildHeaderRomData(uint8_t byte0, uint8_t palette_id) {
   data.dummy_rom[data.header_pc + 2] = 0x00;
   data.dummy_rom[data.header_pc + 3] = 0x00;
   return data;
+}
+
+TEST(RoomHeaderPaletteTest,
+     V2PrisonReadsBaseTableBehindJslAndRejectsCompiledWrites) {
+  auto data = BuildHeaderRomData(0x00, 0x00);
+  auto& bytes = data.dummy_rom;
+  constexpr std::array<uint8_t, 32> descriptor{
+      'O',  'O',  'S',  'R',  2, 0,    0x50, 1,    0xBC, 0xEA, 9,
+      0,    0xA0, 0xFE, 0x0F, 0, 0xFF, 0,    0x40, 1,    0,    0xFE,
+      0x22, 0,    0,    0xEC, 9, 0,    0xF0, 0xFE, 0x0F, 0};
+  std::copy(descriptor.begin(), descriptor.end(),
+            bytes.begin() + kExpandedRoomMetadataPc);
+  constexpr std::array<uint8_t, 4> hook{0x22, 0x79, 0xA8, 0x6C};
+  std::copy(hook.begin(), hook.end(), bytes.begin() + kRoomHeaderPointer - 1);
+  bytes[kRoomHeaderPointerBank] = 0x22;
+  const size_t slot = 0x110000 + 2 * 0x65;
+  bytes[slot] = 0x06;
+  bytes[slot + 1] = 0x88;
+  constexpr std::array<uint8_t, 14> header{0x60, 1, 0x4F, 0x28, 0, 0, 0,
+                                           0,    0, 0x66, 0,    0, 0, 0};
+  std::copy(header.begin(), header.end(), bytes.begin() + 0x110806);
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(bytes).ok());
+  Room room = LoadRoomHeaderFromRom(&rom, 0x65);
+  EXPECT_EQ(room.palette(), 1);
+  EXPECT_EQ(room.blockset(), 0x4F);
+  EXPECT_EQ(room.spriteset(), 0x28);
+  EXPECT_EQ(room.holewarp(), 0x66);
+  room.SetPalette(6);
+  EXPECT_TRUE(absl::IsFailedPrecondition(room.SaveRoomHeader()));
+  EXPECT_EQ(rom.vector(), bytes);
 }
 
 TEST(RoomHeaderPaletteTest, PaletteIdIsNotTruncatedToSixBits) {

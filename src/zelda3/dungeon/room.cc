@@ -35,6 +35,7 @@
 #include "zelda3/dungeon/editor_dungeon_state.h"
 #include "zelda3/dungeon/object_drawer.h"
 #include "zelda3/dungeon/object_layer_semantics.h"
+#include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/palette_debug.h"
 #include "zelda3/dungeon/pit_damage_table.h"
 #include "zelda3/dungeon/room_layer_manager.h"
@@ -826,46 +827,39 @@ Room LoadRoomHeaderFromRom(Rom* rom, int room_id) {
     return room;
   }
 
-  // Validate kRoomHeaderPointer access
-  if (kRoomHeaderPointer < 0 ||
-      kRoomHeaderPointer + 2 >= static_cast<int>(rom->size())) {
-    return room;
-  }
-
-  // ASM: RoomHeader_RoomToPointer table lookup
-  int header_pointer = (rom->data()[kRoomHeaderPointer + 2] << 16) +
-                       (rom->data()[kRoomHeaderPointer + 1] << 8) +
-                       (rom->data()[kRoomHeaderPointer]);
-  header_pointer = SnesToPc(header_pointer);
-
-  // Validate kRoomHeaderPointerBank access
-  if (kRoomHeaderPointerBank < 0 ||
-      kRoomHeaderPointerBank >= static_cast<int>(rom->size())) {
-    return room;
-  }
-
-  // Validate header_pointer table access
-  int table_offset = (header_pointer) + (room_id * 2);
-  if (table_offset < 0 || table_offset + 1 >= static_cast<int>(rom->size())) {
-    return room;
-  }
-
-  const uint16_t header_word =
-      static_cast<uint16_t>(rom->data()[table_offset]) |
-      (static_cast<uint16_t>(rom->data()[table_offset + 1]) << 8);
-  // Expanded slots ($128..$13F) leave unpopulated header words as 0x0000, while
-  // synthetic test ROMs may store legacy headers at 0x0000 -> PC 0.
-  if (room_id >= kNumberOfRooms && header_word < 0x8000) {
-    return room;
-  }
-  int address = (rom->data()[kRoomHeaderPointerBank] << 16) + header_word;
-
-  auto header_location = SnesToPc(address);
-
-  // Validate header_location access (we read up to +13 bytes)
-  if (header_location < 0 ||
-      header_location + 13 >= static_cast<int>(rom->size())) {
-    return room;
+  int header_location;
+  const auto& bytes = rom->vector();
+  if (Oosr2RoomInspection::HasDescriptor(bytes)) {
+    const auto layout = Oosr2RoomInspection::Open(bytes);
+    if (!layout.ok())
+      return room;
+    // OOSR2_LoadHeaderPtr replaces the operand at $01:B5DC with a JSL.
+    // For the original rooms it still loads a Bank-$22 word at $22:8000,X.
+    const uint16_t word =
+        internal::ReadRoomLayoutLe16(bytes, 0x110000 + 2 * room_id);
+    uint32_t pc;
+    if (room_id >= kLegacyDungeonRoomCount ||
+        !internal::TryResolveRoomLayoutLoRomSpan(bytes, 0x220000u | word, 14,
+                                                 &pc))
+      return room;
+    header_location = pc;
+  } else {
+    if (bytes.size() <= kRoomHeaderPointerBank ||
+        bytes.size() < kRoomHeaderPointer + 3)
+      return room;
+    const uint32_t table = bytes[kRoomHeaderPointer] |
+                           (bytes[kRoomHeaderPointer + 1] << 8) |
+                           (bytes[kRoomHeaderPointer + 2] << 16);
+    const size_t slot = SnesToPc(table) + 2 * room_id;
+    if (slot + 2 > bytes.size())
+      return room;
+    const uint16_t word = internal::ReadRoomLayoutLe16(bytes, slot);
+    // Tests can place a legacy header at PC zero; unused expanded slots cannot.
+    if (room_id >= kNumberOfRooms && word < 0x8000)
+      return room;
+    header_location = SnesToPc((bytes[kRoomHeaderPointerBank] << 16) | word);
+    if (static_cast<size_t>(header_location) + 14 > bytes.size())
+      return room;
   }
 
   const uint8_t header_byte0 = rom->data()[header_location];
@@ -898,50 +892,13 @@ Room LoadRoomHeaderFromRom(Rom* rom, int room_id) {
   room.SetStaircaseRoom(2, (rom->data()[header_location + 12]));
   room.SetStaircaseRoom(3, (rom->data()[header_location + 13]));
 
-  // =====
-
-  // Validate kRoomHeaderPointer access (again, just in case)
-  if (kRoomHeaderPointer < 0 ||
-      kRoomHeaderPointer + 2 >= static_cast<int>(rom->size())) {
-    return room;
-  }
-
-  int header_pointer_2 = (rom->data()[kRoomHeaderPointer + 2] << 16) +
-                         (rom->data()[kRoomHeaderPointer + 1] << 8) +
-                         (rom->data()[kRoomHeaderPointer]);
-  header_pointer_2 = SnesToPc(header_pointer_2);
-
-  // Validate kRoomHeaderPointerBank access
-  if (kRoomHeaderPointerBank < 0 ||
-      kRoomHeaderPointerBank >= static_cast<int>(rom->size())) {
-    return room;
-  }
-
-  // Validate header_pointer_2 table access
-  int table_offset_2 = (header_pointer_2) + (room_id * 2);
-  if (table_offset_2 < 0 ||
-      table_offset_2 + 1 >= static_cast<int>(rom->size())) {
-    return room;
-  }
-
-  int address_2 = (rom->data()[kRoomHeaderPointerBank] << 16) +
-                  (rom->data()[table_offset_2 + 1] << 8) +
-                  rom->data()[table_offset_2];
-
   if (auto msg_pc = ResolveRoomMessageIdPc(rom->vector(), room_id);
       msg_pc.ok()) {
     uint16_t msg_val = (rom->data()[*msg_pc + 1] << 8) | rom->data()[*msg_pc];
     room.SetMessageId(msg_val);
   }
 
-  auto hpos = SnesToPc(address_2);
-
-  // Validate hpos access (we read sequentially)
-  // We read about 14 bytes (hpos++ calls)
-  if (hpos < 0 || hpos + 14 >= static_cast<int>(rom->size())) {
-    return room;
-  }
-
+  int hpos = header_location;
   uint8_t b = rom->data()[hpos];
 
   room.SetLayer2Mode(Layer2ModeFromHeaderByte(b));
@@ -3422,6 +3379,11 @@ absl::StatusOr<Room::StreamSavePlan> Room::PlanRoomHeaderSave() const {
   }
 
   const auto& rom_data = rom()->vector();
+  if (Oosr2RoomInspection::HasDescriptor(rom_data)) {
+    return absl::FailedPreconditionError(
+        "OOSR v2 compiled headers are read-only; edit the project's authoring "
+        "ROM");
+  }
   if (room_id_ < 0 || room_id_ >= ResolveRoomCount(rom_data)) {
     return absl::OutOfRangeError("Room ID out of range");
   }

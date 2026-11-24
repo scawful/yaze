@@ -876,6 +876,11 @@ TEST(HackManifestTest, SourceReservationsAcceptGeneratedPackingMetadata) {
         "pc_start": "0x220000", "pc_end": "0x226000", "size": 24576,
         "global_sheet_ids": "0xDF-0xFE"
       },
+      "global_spill_region": {
+        "start": "0x43A000", "end": "0x43C000", "end_exclusive": true,
+        "pc_start": "0x21A000", "pc_end": "0x21C000", "size": 8192,
+        "global_sheet_ids": "0xDF-0xFE"
+      },
       "window_region": {
         "bank": "0x5D", "start": "0x5DFC00", "end": "0x5DFD80",
         "end_exclusive": true, "pc_start": "0x2EFC00",
