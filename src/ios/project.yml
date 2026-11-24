@@ -70,6 +70,15 @@ targets:
       - path: iOS/DesktopAPIClient.swift
       - path: iOS/DesktopConnectionView.swift
       - path: iOS/DesktopDiscoveryService.swift
+      - path: iOS/CompanionTabView.swift
+      - path: iOS/ProposalModels.swift
+      - path: iOS/ProposalInboxView.swift
+      - path: iOS/ProposalDetailView.swift
+      - path: iOS/BeforeAfterImageView.swift
+      - path: iOS/CanvasAnnotationModels.swift
+      - path: iOS/PixelImageAnnotatorView.swift
+      - path: iOS/BoardModels.swift
+      - path: iOS/AgentsStatusView.swift
       - path: iOS/RemoteAnnotationReviewView.swift
       - path: iOS/RemoteCommandRunnerView.swift
       - path: iOS/RemoteRoomModels.swift

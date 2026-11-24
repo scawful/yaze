@@ -4,12 +4,14 @@ import Foundation
 /// Container organizing Oracle-specific tool views with sidebar navigation.
 struct OracleToolsTab: View {
   @ObservedObject var settingsStore: YazeSettingsStore
+  private let externalAPIClient: DesktopAPIClient?
   @StateObject private var annotationStore: AnnotationStore
   @StateObject private var annotationSyncEngine: AnnotationSyncEngine
   @State private var storyEvents: [StoryEventInfo] = []
 
-  init(settingsStore: YazeSettingsStore) {
+  init(settingsStore: YazeSettingsStore, apiClient: DesktopAPIClient? = nil) {
     self.settingsStore = settingsStore
+    self.externalAPIClient = apiClient
     let store = AnnotationStore(
       projectPath: settingsStore.settings.general.lastProjectPath
     )
@@ -31,7 +33,7 @@ struct OracleToolsTab: View {
         }
 
         NavigationLink {
-          ProgressionDashboardView()
+          ProgressionDashboardView(apiClient: externalAPIClient)
         } label: {
           Label("Progression", systemImage: "diamond.fill")
         }

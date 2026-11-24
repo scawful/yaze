@@ -207,11 +207,50 @@ struct YazeSettings: Codable {
     }
   }
 
-  struct ManualHost: Codable, Identifiable {
+  struct ManualHost: Codable, Identifiable, Hashable {
     var id: String = UUID().uuidString
     var label: String
     var host: String
     var port: Int = 8080
+    var useTLS: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+      case id, label, host, port
+      case useTLS = "use_tls"
+    }
+
+    init(id: String = UUID().uuidString, label: String, host: String, port: Int = 8080, useTLS: Bool = false) {
+      self.id = id
+      self.label = label
+      self.host = host
+      self.port = port
+      self.useTLS = useTLS
+    }
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+      label = try container.decodeIfPresent(String.self, forKey: .label) ?? ""
+      host = try container.decode(String.self, forKey: .host)
+      port = try container.decodeIfPresent(Int.self, forKey: .port) ?? 8080
+      useTLS = try container.decodeIfPresent(Bool.self, forKey: .useTLS) ?? false
+    }
+
+    var isTailscale: Bool {
+      let lower = host.lowercased()
+      return lower.hasSuffix(".ts.net") || lower == "oracle-m5" || lower.hasPrefix("100.")
+    }
+
+    var asDiscoveredHost: DiscoveredHost {
+      let safePort = UInt16(clamping: max(1, min(port, Int(UInt16.max))))
+      return DiscoveredHost(
+        id: id,
+        name: label.isEmpty ? host : label,
+        host: host,
+        port: safePort,
+        useTLS: useTLS
+      )
+    }
   }
 
   struct Remote: Codable {
@@ -258,6 +297,8 @@ struct YazeSettings: Codable {
 }
 
 final class YazeSettingsStore: ObservableObject {
+  static let remoteTokenKeychainKey = "yaze.remote.api.bearer_token"
+
   @Published var settings: YazeSettings = YazeSettings()
   @Published var statusMessage: String = ""
   @Published var loadError: String = ""
@@ -270,17 +311,23 @@ final class YazeSettingsStore: ObservableObject {
     fileURL
   }
 
-  init() {
-    let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-    let root = documents?.appendingPathComponent("Yaze", isDirectory: true)
-    fileURL = root?.appendingPathComponent("settings.json") ?? URL(fileURLWithPath: "settings.json")
+  init(fileURL: URL? = nil, observeNotifications: Bool = true) {
+    if let fileURL {
+      self.fileURL = fileURL
+    } else {
+      let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+      let root = documents?.appendingPathComponent("Yaze", isDirectory: true)
+      self.fileURL = root?.appendingPathComponent("settings.json") ?? URL(fileURLWithPath: "settings.json")
+    }
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-    NotificationCenter.default.addObserver(
-      forName: .yazeSettingsReload,
-      object: nil,
-      queue: .main
-    ) { [weak self] _ in
-      self?.load()
+    if observeNotifications {
+      NotificationCenter.default.addObserver(
+        forName: .yazeSettingsReload,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        self?.load()
+      }
     }
     load()
   }
@@ -330,6 +377,62 @@ final class YazeSettingsStore: ObservableObject {
   func updateCurrentProjectPath(_ path: String) {
     settings.general.lastProjectPath = path
     saveAndReport()
+  }
+
+  @discardableResult
+  func saveManualRemoteHost(label: String, host: String, port: UInt16, useTLS: Bool = false) -> YazeSettings.ManualHost {
+    let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    let effectiveLabel = trimmedLabel.isEmpty ? trimmedHost : trimmedLabel
+    let intPort = Int(port)
+
+    if let idx = settings.remote.manualHosts.firstIndex(where: {
+      $0.host.caseInsensitiveCompare(trimmedHost) == .orderedSame && $0.port == intPort
+    }) {
+      settings.remote.manualHosts[idx].label = effectiveLabel
+      settings.remote.manualHosts[idx].useTLS = useTLS
+      settings.remote.activeDesktopHostId = settings.remote.manualHosts[idx].id
+      saveAndReport()
+      return settings.remote.manualHosts[idx]
+    }
+
+    let entry = YazeSettings.ManualHost(
+      id: "manual-\(trimmedHost.lowercased()):\(port)",
+      label: effectiveLabel,
+      host: trimmedHost,
+      port: intPort,
+      useTLS: useTLS
+    )
+    settings.remote.manualHosts.insert(entry, at: 0)
+    settings.remote.activeDesktopHostId = entry.id
+    saveAndReport()
+    return entry
+  }
+
+  func removeManualRemoteHost(id: String) {
+    settings.remote.manualHosts.removeAll { $0.id == id }
+    if settings.remote.activeDesktopHostId == id {
+      settings.remote.activeDesktopHostId = settings.remote.manualHosts.first?.id ?? ""
+    }
+    saveAndReport()
+  }
+
+  func setActiveRemoteHostId(_ id: String) {
+    settings.remote.activeDesktopHostId = id
+    saveAndReport()
+  }
+
+  func setRemoteAutoConnect(_ enabled: Bool) {
+    settings.remote.autoConnect = enabled
+    saveAndReport()
+  }
+
+  var activeManualRemoteHost: YazeSettings.ManualHost? {
+    if !settings.remote.activeDesktopHostId.isEmpty,
+       let match = settings.remote.manualHosts.first(where: { $0.id == settings.remote.activeDesktopHostId }) {
+      return match
+    }
+    return settings.remote.manualHosts.first
   }
 
   private func normalizeSettings() {

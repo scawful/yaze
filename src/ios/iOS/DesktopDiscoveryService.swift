@@ -2,19 +2,39 @@ import Foundation
 import Network
 import Combine
 
-/// A host discovered via Bonjour `_yaze._tcp.` on the local network.
-struct DiscoveredHost: Identifiable, Hashable {
-  let id: String          // endpoint description
+/// A host discovered via Bonjour `_yaze._tcp.` or saved manually/Tailscale.
+struct DiscoveredHost: Identifiable, Hashable, Codable {
+  let id: String          // endpoint description or saved host ID
   let name: String
   var host: String = ""
   var port: UInt16 = 8080
+  var useTLS: Bool = false
   var version: String = ""
   var romTitle: String = ""
   var capabilities: String = ""
 
   var baseURL: String {
-    "http://\(host):\(port)"
+    let scheme = useTLS ? "https" : "http"
+    return "\(scheme)://\(host):\(port)"
   }
+
+  var isTailscaleHost: Bool {
+    let lower = host.lowercased()
+    return lower.hasSuffix(".ts.net") || lower == "oracle-m5" || lower.hasPrefix("100.")
+  }
+
+  var capabilityList: [String] {
+    capabilities
+      .split(separator: ",")
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+  }
+}
+
+struct BonjourTXTMetadata: Equatable {
+  var version: String = ""
+  var romTitle: String = ""
+  var capabilities: String = ""
 }
 
 /// Browses the LAN for `_yaze._tcp.` services using Network framework.
@@ -25,15 +45,45 @@ final class DesktopDiscoveryService: ObservableObject {
   private var browser: NWBrowser?
   private var connections: [String: NWConnection] = [:]
 
+  static func decodeTXTRecord(_ txtRecord: NWTXTRecord) -> BonjourTXTMetadata {
+    func stringValue(for key: String) -> String {
+      guard let entry = txtRecord.getEntry(for: key) else { return "" }
+      switch entry {
+      case .string(let value):
+        return value
+      case .data(let data):
+        return String(data: data, encoding: .utf8) ?? ""
+      case .empty, .none:
+        return ""
+      @unknown default:
+        return ""
+      }
+    }
+
+    return BonjourTXTMetadata(
+      version: stringValue(for: "version"),
+      romTitle: stringValue(for: "rom"),
+      capabilities: stringValue(for: "capabilities")
+    )
+  }
+
+  static func decodeTXTEntries(_ entries: [String: String]) -> BonjourTXTMetadata {
+    var record = NWTXTRecord()
+    for (key, value) in entries {
+      record[key] = value
+    }
+    return decodeTXTRecord(record)
+  }
+
   func startBrowsing() {
     guard browser == nil else { return }
 
     let params = NWParameters()
     params.includePeerToPeer = true
     let descriptor = NWBrowser.Descriptor.bonjour(type: "_yaze._tcp.", domain: nil)
-    let b = NWBrowser(for: descriptor, using: params)
+    let browserInstance = NWBrowser(for: descriptor, using: params)
 
-    b.stateUpdateHandler = { [weak self] state in
+    browserInstance.stateUpdateHandler = { [weak self] state in
       DispatchQueue.main.async {
         switch state {
         case .ready:
@@ -46,12 +96,12 @@ final class DesktopDiscoveryService: ObservableObject {
       }
     }
 
-    b.browseResultsChangedHandler = { [weak self] results, _ in
+    browserInstance.browseResultsChangedHandler = { [weak self] results, _ in
       self?.handleResults(results)
     }
 
-    b.start(queue: .main)
-    browser = b
+    browserInstance.start(queue: .main)
+    browser = browserInstance
     isSearching = true
   }
 
@@ -64,33 +114,32 @@ final class DesktopDiscoveryService: ObservableObject {
   }
 
   private func handleResults(_ results: Set<NWBrowser.Result>) {
+    let existingById = Dictionary(uniqueKeysWithValues: discoveredHosts.map { ($0.id, $0) })
     var hosts: [DiscoveredHost] = []
 
     for result in results {
       guard case let .service(name, _, _, _) = result.endpoint else { continue }
 
-      var host = DiscoveredHost(id: "\(result.endpoint)", name: name)
+      let hostId = "\(result.endpoint)"
+      var host = existingById[hostId] ?? DiscoveredHost(id: hostId, name: name)
 
-      // Parse TXT record metadata if available
       if case let .bonjour(txtRecord) = result.metadata {
-        host.version = txtRecord["version"] ?? ""
-        host.romTitle = txtRecord["rom"] ?? ""
-        host.capabilities = txtRecord["capabilities"] ?? ""
+        let meta = Self.decodeTXTRecord(txtRecord)
+        host.version = meta.version
+        host.romTitle = meta.romTitle
+        host.capabilities = meta.capabilities
       }
 
       hosts.append(host)
-
-      // Resolve the endpoint to get IP + port
       resolveEndpoint(result.endpoint, hostId: host.id)
     }
 
     DispatchQueue.main.async {
-      self.discoveredHosts = hosts
+      self.discoveredHosts = hosts.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
   }
 
   private func resolveEndpoint(_ endpoint: NWEndpoint, hostId: String) {
-    // Cancel any previous resolution for this host
     connections[hostId]?.cancel()
 
     let connection = NWConnection(to: endpoint, using: .tcp)
@@ -105,7 +154,7 @@ final class DesktopDiscoveryService: ObservableObject {
         case .ipv4(let addr):
           hostStr = "\(addr)"
         case .ipv6(let addr):
-          hostStr = "\(addr)"
+          hostStr = "[\(addr)]"
         case .name(let name, _):
           hostStr = name
         @unknown default:
@@ -125,28 +174,5 @@ final class DesktopDiscoveryService: ObservableObject {
     }
 
     connection.start(queue: .global(qos: .userInitiated))
-  }
-}
-
-// NWBrowser.Result.MetadataChanges convenience for TXT record access
-private extension NWTXTRecord {
-  subscript(key: String) -> String? {
-    guard let entry = getEntry(for: key) else { return nil }
-    if case let .string(value) = entry.value { return value }
-    return nil
-  }
-}
-
-private extension NWTXTRecord.Entry {
-  enum Value {
-    case string(String)
-    case data(Data)
-    case none
-  }
-
-  var value: Value {
-    // NWTXTRecord provides key-value as (key, value) tuple via iteration
-    // We access it through the public API
-    return .none
   }
 }
