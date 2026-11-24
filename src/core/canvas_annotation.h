@@ -11,6 +11,10 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 
+#if defined(YAZE_WITH_JSON)
+#include "nlohmann/json.hpp"
+#endif
+
 namespace yaze::project {
 struct YazeProject;
 }
@@ -38,7 +42,7 @@ inline constexpr int kAnnotationRoomTiles = 64;
 inline constexpr int kAnnotationRoomTilePixels = 8;
 inline constexpr int kAnnotationMapPixels = 512;
 inline constexpr int kAnnotationTile16Pixels = 16;
-inline constexpr int kAnnotationMaxRoomId = 0x127;
+inline constexpr int kAnnotationMaxRoomId = 0x1FF;
 // 0x00-0x9F are the stock maps; 0xA0-0xBF is the expanded tail range.
 inline constexpr int kAnnotationMaxMapId = 0xBF;
 inline constexpr int kAnnotationMaxSheetId = 0xFFFF;
@@ -86,6 +90,9 @@ struct AnnotationReply {
   std::string created_at;  // UTC, "2026-11-22T21:04:05Z"
   std::string text;
   std::string link;  // optional proposal path, commit or URL
+#if defined(YAZE_WITH_JSON)
+  nlohmann::json extra = nlohmann::json::object();
+#endif
   bool operator==(const AnnotationReply&) const = default;
 };
 
@@ -103,6 +110,9 @@ struct CanvasAnnotation {
   // group: "proposal:<id>#<group>". Free text; yaze stores it unchanged.
   std::string link;
   std::vector<AnnotationReply> replies;
+#if defined(YAZE_WITH_JSON)
+  nlohmann::json extra = nlohmann::json::object();
+#endif
   bool operator==(const CanvasAnnotation&) const = default;
 };
 
@@ -111,6 +121,9 @@ struct CanvasAnnotationDocument {
   // Ids of legacy room notes already imported, kept even after the imported
   // annotation is deleted so a deleted note is not imported again.
   std::vector<std::string> imported_legacy_ids;
+#if defined(YAZE_WITH_JSON)
+  nlohmann::json extra = nlohmann::json::object();
+#endif
   bool operator==(const CanvasAnnotationDocument&) const = default;
 };
 
@@ -130,6 +143,17 @@ absl::StatusOr<CanvasAnnotationDocument> ParseCanvasAnnotationDocument(
     std::string_view json_text);
 std::string SerializeCanvasAnnotationDocument(
     const CanvasAnnotationDocument& document);
+#if defined(YAZE_WITH_JSON)
+absl::StatusOr<AnnotationShape> ParseAnnotationShapeJson(
+    const nlohmann::json& item);
+absl::StatusOr<AnnotationReply> ParseAnnotationReplyJson(
+    const nlohmann::json& item);
+absl::StatusOr<CanvasAnnotation> ParseCanvasAnnotationJson(
+    const nlohmann::json& item);
+nlohmann::json CanvasAnnotationToJson(const CanvasAnnotation& annotation);
+nlohmann::json CanvasAnnotationDocumentToJson(
+    const CanvasAnnotationDocument& document);
+#endif
 
 // Imports the old text-only room notes
 // ({"annotations":[{"room_id","text","priority","category","created_at"}]})
@@ -297,6 +321,8 @@ class CanvasAnnotationStore {
 
   std::filesystem::path path_;
   CanvasAnnotationDocument document_;
+  CanvasAnnotationDocument baseline_document_;
+  std::string disk_sha256_;
   absl::Status load_status_;
   uint64_t revision_ = 0;
   bool file_known_ = false;

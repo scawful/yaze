@@ -252,5 +252,27 @@ TEST_F(ProposalQueueTest, WorkbenchIncludesSavedDraftAndPreservedBaseline) {
   EXPECT_EQ(revised->revision, 2);
 }
 
+TEST_F(ProposalQueueTest, StateUpdateEnforcesExpectedRevisionSha256) {
+  auto packet = Overlay("state-guard");
+  auto offered = OfferProposalToQueue(dir, packet);
+  ASSERT_TRUE(offered.ok()) << offered.status();
+
+  auto mismatch = SetProposalQueueState(dir, offered->kind, offered->id,
+                                        ProposalQueueState::kInReview,
+                                        std::string(64, '0'));
+  EXPECT_TRUE(absl::IsAborted(mismatch.status()));
+
+  auto updated = SetProposalQueueState(dir, offered->kind, offered->id,
+                                       ProposalQueueState::kInReview,
+                                       offered->revision_sha256);
+  ASSERT_TRUE(updated.ok()) << updated.status();
+  EXPECT_EQ(updated->state, ProposalQueueState::kInReview);
+
+  auto reloaded = LoadProposalQueue(dir);
+  ASSERT_TRUE(reloaded.ok());
+  ASSERT_EQ(reloaded->size(), 1u);
+  EXPECT_EQ((*reloaded)[0].state, ProposalQueueState::kInReview);
+}
+
 }  // namespace
 }  // namespace yaze::core

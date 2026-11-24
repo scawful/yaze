@@ -49,6 +49,9 @@ struct AppConfig {
   bool service_mode = false;  // Run with GUI backend but hidden window
   bool enable_api = false;
   bool editor_control = false;  // Semantic local editor commands, opt-in.
+  bool enable_remote_api = false;
+  std::string auth_token_file;
+  std::string board_proxy_url = "http://127.0.0.1:55260";
   int api_port = 8080;
   bool enable_test_harness = false;
   std::string test_harness_bind_address = "0.0.0.0";

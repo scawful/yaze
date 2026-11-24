@@ -11,11 +11,14 @@
 #include "absl/strings/str_format.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "app/editor/annotation/annotation_store_registry.h"
 #include "app/editor/overworld/live_proposal.h"
 #include "app/editor/overworld/overworld_editor.h"
 #include "app/gfx/types/snes_tile.h"
 #include "app/gui/core/ui_helpers.h"
+#include "core/canvas_annotation.h"
 #include "imgui/imgui.h"
+#include "util/rom_hash.h"
 
 namespace yaze::editor {
 namespace {
@@ -205,10 +208,43 @@ LiveProposalHooks OverworldEditor::MakeLiveProposalHooks(bool* switched) {
     }
     return false;
   };
-  // TODO(canvas-annotations): pin comments on the canvas once the annotation
-  // store (annotations.json, target map:<id>) lands on master. Until then a
-  // comment's annotation draft goes to the feedback file only.
-  hooks.pin_annotation = nullptr;
+  hooks.pin_annotation =
+      [this](const LiveProposalAnnotationDraft& draft) -> absl::Status {
+    auto* project = project_context();
+    if (!project || !project->project_opened()) {
+      return absl::OkStatus();
+    }
+    auto* store = GetAnnotationStore(project);
+    if (!store) {
+      return absl::OkStatus();
+    }
+    core::CanvasAnnotation annotation;
+    auto target = core::ParseAnnotationTarget(draft.target);
+    if (target.ok()) {
+      annotation.target = *target;
+    } else {
+      annotation.target = {core::AnnotationTargetKind::kMap, draft.map_id};
+    }
+    if (draft.x1 > draft.x0 && draft.y1 > draft.y0) {
+      core::AnnotationShape rect;
+      rect.type = core::AnnotationShapeType::kRect;
+      rect.points = {
+          {static_cast<double>(draft.x0), static_cast<double>(draft.y0)},
+          {static_cast<double>(draft.x1), static_cast<double>(draft.y1)},
+      };
+      core::NormalizeAnnotationShape(core::AnnotationTargetKind::kMap, &rect);
+      annotation.shapes.push_back(std::move(rect));
+    }
+    annotation.note = draft.note;
+    annotation.link = draft.link;
+    annotation.priority = core::AnnotationPriority::kNote;
+    annotation.status = core::AnnotationStatus::kOpen;
+    annotation.rom_sha1 = core::ComputeProjectRomSha1(*project);
+    if (annotation.rom_sha1.empty() && rom_ && !rom_->filename().empty()) {
+      annotation.rom_sha1 = util::ComputeFileSha1Hex(rom_->filename());
+    }
+    return store->Add(std::move(annotation)).status();
+  };
   hooks.rom_path = rom_ ? rom_->filename() : std::string();
   hooks.at_utc = NowUtc();
   return hooks;

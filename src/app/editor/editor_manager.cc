@@ -1057,7 +1057,6 @@ void EditorManager::RefreshResourceLabelProvider() {
 
   // 2) Project registry labels from the active hack manifest.
   if (current_project_.project_opened() &&
-      current_project_.hack_manifest.loaded() &&
       current_project_.hack_manifest.HasProjectRegistry()) {
     merge_labels(
         &merged_labels,

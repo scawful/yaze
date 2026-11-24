@@ -10,6 +10,7 @@
 
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
+#include "absl/flags/reflection.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
@@ -29,13 +30,19 @@
 #ifdef YAZE_HTTP_API_ENABLED
 #include <chrono>
 #include <csignal>
+#include <filesystem>
 #include <memory>
 #include <thread>
 
+#include "absl/strings/match.h"
+#include "absl/strings/str_replace.h"
+#include "absl/strings/strip.h"
 #include "app/service/render_service.h"
 #include "cli/service/api/http_server.h"
+#include "core/project.h"
 #include "rom/rom.h"
 #include "util/macro.h"
+#include "util/rom_hash.h"
 #include "zelda3/game_data.h"
 #endif
 
@@ -50,6 +57,15 @@ ABSL_FLAG(std::string, http_host, "localhost",
 ABSL_FLAG(bool, http_allow_commands, false,
           "Serve POST /api/v1/command/execute, which runs any z3ed command, "
           "including commands that write files");
+ABSL_FLAG(std::string, project, "",
+          "Project file (.yaze) or .yazeproj bundle for HTTP API proposals "
+          "and canvas annotations");
+ABSL_FLAG(bool, enable_remote_api, false,
+          "Expose the Bearer-authenticated remote companion HTTP API");
+ABSL_FLAG(std::string, auth_token_file, "",
+          "Path to Bearer auth token file (default: ~/.yaze/remote-api.token)");
+ABSL_FLAG(std::string, board_proxy_url, "http://127.0.0.1:55260",
+          "Loopback upstream URL for /api/v1/board/* reverse proxy");
 #endif
 
 namespace {
@@ -205,10 +221,111 @@ bool IsLoopbackHost(absl::string_view host) {
   return host == "localhost" || host == "127.0.0.1";
 }
 
+bool HasNonzeroHttpPortArg(const std::vector<std::string>& args) {
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::string& tok = args[i];
+    if (tok == "--")
+      break;
+    absl::string_view sv(tok);
+    if (!absl::ConsumePrefix(&sv, "--"))
+      continue;
+    const size_t eq = sv.find('=');
+    const std::string name =
+        absl::StrReplaceAll(sv.substr(0, eq), {{"-", "_"}});
+    if (name != "http_port")
+      continue;
+    std::string val;
+    if (eq != absl::string_view::npos) {
+      val = std::string(sv.substr(eq + 1));
+    } else if (i + 1 < args.size()) {
+      val = args[i + 1];
+    }
+    try {
+      size_t pos = 0;
+      const int p = std::stoi(val, &pos, 10);
+      if (pos == val.size() && p > 0)
+        return true;
+    } catch (...) {}
+  }
+  return false;
+}
+
+bool IsBoolLiteral(absl::string_view token) {
+  return token == "true" || token == "false" || token == "1" || token == "0";
+}
+
+absl::Status ExtractHttpGatewayFlags(std::vector<std::string>* args,
+                                     bool* explicit_http_host) {
+  *explicit_http_host = false;
+  if (!HasNonzeroHttpPortArg(*args)) {
+    return absl::OkStatus();
+  }
+  std::vector<std::string> remaining;
+  remaining.reserve(args->size());
+  for (size_t i = 0; i < args->size(); ++i) {
+    const std::string& tok = (*args)[i];
+    if (tok == "--") {
+      remaining.insert(remaining.end(), args->begin() + i, args->end());
+      break;
+    }
+    absl::string_view sv(tok);
+    if (!absl::ConsumePrefix(&sv, "--")) {
+      remaining.push_back(tok);
+      continue;
+    }
+    const size_t eq = sv.find('=');
+    const std::string name =
+        absl::StrReplaceAll(sv.substr(0, eq), {{"-", "_"}});
+    if (name == "http_host") {
+      *explicit_http_host = true;
+      remaining.push_back(tok);
+      continue;
+    }
+    if (name == "board_proxy") {
+      // Friendly alias for --board_proxy_url
+    } else if (name != "project" && name != "enable_remote_api" &&
+               name != "auth_token_file" && name != "board_proxy_url") {
+      remaining.push_back(tok);
+      continue;
+    }
+
+    const bool is_bool = (name == "enable_remote_api");
+    std::string value;
+    if (eq != absl::string_view::npos) {
+      value = std::string(sv.substr(eq + 1));
+    } else if (is_bool) {
+      value = "true";
+      if (i + 1 < args->size() && IsBoolLiteral((*args)[i + 1])) {
+        value = (*args)[++i];
+      }
+    } else if (i + 1 < args->size()) {
+      value = (*args)[++i];
+    } else {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("--%s flag requires a value", sv.substr(0, eq)));
+    }
+
+    const std::string target_flag =
+        (name == "board_proxy") ? "board_proxy_url" : name;
+    absl::CommandLineFlag* flag = absl::FindCommandLineFlag(target_flag);
+    if (!flag)
+      continue;
+    std::string err;
+    if (!flag->ParseFrom(value, &err)) {
+      return absl::InvalidArgumentError(
+          absl::StrFormat("Invalid value for --%s: %s", target_flag, err));
+    }
+  }
+  *args = std::move(remaining);
+  return absl::OkStatus();
+}
+
 // Owns the HTTP API server and the ROM-backed services its endpoints read.
 class HttpApiSession {
  public:
-  absl::Status Start(int port, const std::string& host, bool allow_commands) {
+  absl::Status Start(int port, const std::string& host, bool allow_commands,
+                     bool remote_api, const std::string& auth_token_file,
+                     const std::string& board_proxy_url) {
     if (port <= 0 || port > 65535) {
       return absl::InvalidArgumentError(
           absl::StrFormat("--http-port must be 1-65535, got %d", port));
@@ -217,6 +334,22 @@ class HttpApiSession {
       return absl::InvalidArgumentError("--http-host must not be empty");
     }
     server_ = std::make_unique<yaze::cli::api::HttpServer>();
+    server_->SetServiceName("z3ed");
+    server_->SetVersion(YAZE_VERSION_STRING);
+    server_->SetRemoteApiEnabled(remote_api);
+    server_->SetBoardProxyUrl(board_proxy_url);
+    if (remote_api || !auth_token_file.empty()) {
+      RETURN_IF_ERROR(server_->LoadOrGenerateAuthToken(auth_token_file));
+    }
+    if (!project_path_.empty()) {
+      server_->SetProjectPathSource([path = project_path_] { return path; });
+    }
+    if (rom_) {
+      server_->SetRomSource([rom = rom_.get()] { return rom; });
+      server_->SetRomInfoSource([title = rom_title_, sha1 = rom_sha1_] {
+        return yaze::cli::api::HttpServer::RomInfo{title, sha1};
+      });
+    }
     if (render_service_) {
       server_->SetRenderServiceSource(
           [service = render_service_.get()] { return service; });
@@ -233,12 +366,39 @@ class HttpApiSession {
     return status;
   }
 
-  // Serves headless dungeon renders for `rom_path`. Call before Start().
+  absl::Status ConfigureProject(const std::string& project_arg,
+                                std::string* rom_path_in_out) {
+    namespace fs = std::filesystem;
+    if (project_arg.empty())
+      return absl::OkStatus();
+    std::error_code ec;
+    fs::path path(project_arg);
+    if (fs::is_directory(path, ec) && !ec) {
+      const fs::path candidate = path / "project.yaze";
+      if (fs::is_regular_file(candidate, ec) && !ec) {
+        path = candidate;
+      }
+    }
+    project_path_ = fs::absolute(path).string();
+    if (rom_path_in_out && rom_path_in_out->empty() &&
+        fs::is_regular_file(path, ec) && !ec) {
+      yaze::project::YazeProject proj;
+      RETURN_IF_ERROR(proj.Open(path.string()));
+      if (!proj.rom_filename.empty()) {
+        *rom_path_in_out = proj.GetAbsolutePath(proj.rom_filename);
+      }
+    }
+    return absl::OkStatus();
+  }
+
+  // Serves headless dungeon/overworld/sheet renders for `rom_path`. Call before Start().
   absl::Status LoadRenderService(const std::string& rom_path) {
     auto rom = std::make_unique<yaze::Rom>();
     RETURN_IF_ERROR(rom->LoadFromFile(rom_path));
     auto game_data = std::make_unique<yaze::zelda3::GameData>();
     RETURN_IF_ERROR(yaze::zelda3::LoadGameData(*rom, *game_data));
+    rom_title_ = rom->title();
+    rom_sha1_ = yaze::util::ComputeSha1Hex(rom->data(), rom->size());
     rom_ = std::move(rom);
     game_data_ = std::move(game_data);
     render_service_ = std::make_unique<yaze::app::service::RenderService>(
@@ -249,6 +409,9 @@ class HttpApiSession {
   bool IsRunning() const { return server_ && server_->IsRunning(); }
 
  private:
+  std::string project_path_;
+  std::string rom_title_;
+  std::string rom_sha1_;
   std::unique_ptr<yaze::Rom> rom_;
   std::unique_ptr<yaze::zelda3::GameData> game_data_;
   std::unique_ptr<yaze::app::service::RenderService> render_service_;
@@ -268,6 +431,14 @@ int main(int argc, char* argv[]) {
   if (argc > 1) {
     args.assign(argv + 1, argv + argc);
   }
+#ifdef YAZE_HTTP_API_ENABLED
+  bool explicit_http_host = false;
+  if (absl::Status gateway_flag_status =
+          ExtractHttpGatewayFlags(&args, &explicit_http_host);
+      !gateway_flag_status.ok()) {
+    return ReportFailure(gateway_flag_status, err_style);
+  }
+#endif
   absl::StatusOr<GlobalOptions> parsed = yaze::cli::ParseGlobalFlags(args);
   if (!parsed.ok()) {
     return ReportFailure(parsed.status(), err_style);
@@ -318,7 +489,21 @@ int main(int argc, char* argv[]) {
   HttpApiSession http_api;
   if (const int port = absl::GetFlag(FLAGS_http_port); port != 0) {
     const bool quiet = absl::GetFlag(FLAGS_quiet);
-    const std::string rom_path = absl::GetFlag(FLAGS_rom);
+    std::string rom_path = absl::GetFlag(FLAGS_rom);
+    const std::string project_arg = absl::GetFlag(FLAGS_project);
+    const bool remote_api = absl::GetFlag(FLAGS_enable_remote_api);
+    const std::string auth_token_file = absl::GetFlag(FLAGS_auth_token_file);
+    const std::string board_proxy_url = absl::GetFlag(FLAGS_board_proxy_url);
+
+    if (!project_arg.empty()) {
+      absl::Status proj_status =
+          http_api.ConfigureProject(project_arg, &rom_path);
+      if (!proj_status.ok() && !quiet) {
+        std::cerr << err_style.Highlight() << "Warning:" << err_style.Reset()
+                  << " HTTP project context unavailable: "
+                  << proj_status.message() << "\n";
+      }
+    }
     if (!rom_path.empty()) {
       absl::Status status = http_api.LoadRenderService(rom_path);
       if (!status.ok() && !quiet) {
@@ -328,9 +513,13 @@ int main(int argc, char* argv[]) {
       }
     }
 
-    const std::string host = absl::GetFlag(FLAGS_http_host);
+    std::string host = absl::GetFlag(FLAGS_http_host);
+    if (remote_api && !explicit_http_host) {
+      host = "0.0.0.0";
+    }
     const bool allow_commands = absl::GetFlag(FLAGS_http_allow_commands);
-    absl::Status status = http_api.Start(port, host, allow_commands);
+    absl::Status status = http_api.Start(port, host, allow_commands, remote_api,
+                                         auth_token_file, board_proxy_url);
     if (!status.ok()) {
       std::cerr << "\n"
                 << err_style.Failure() << "Warning:" << err_style.Reset()
