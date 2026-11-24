@@ -80,6 +80,10 @@ targets:
       - path: iOS/BeforeAfterImageView.swift
       - path: iOS/CanvasAnnotationModels.swift
       - path: iOS/PixelImageAnnotatorView.swift
+      - path: iOS/ReviewBoardModels.swift
+      - path: iOS/BoardRemoteImageView.swift
+      - path: iOS/ReviewBoardsView.swift
+      - path: iOS/ReviewBoardDetailView.swift
       - path: iOS/BoardModels.swift
       - path: iOS/AgentsStatusView.swift
       - path: iOS/RemoteAnnotationReviewView.swift
@@ -176,6 +180,10 @@ targets:
       - path: iOS/BeforeAfterImageView.swift
       - path: iOS/CanvasAnnotationModels.swift
       - path: iOS/PixelImageAnnotatorView.swift
+      - path: iOS/ReviewBoardModels.swift
+      - path: iOS/BoardRemoteImageView.swift
+      - path: iOS/ReviewBoardsView.swift
+      - path: iOS/ReviewBoardDetailView.swift
       - path: iOS/BoardModels.swift
       - path: iOS/AgentsStatusView.swift
       - path: iOS/RemoteAnnotationReviewView.swift

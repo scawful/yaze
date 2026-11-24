@@ -10,7 +10,6 @@ struct ProposalInboxView: View {
     case later = "Later"
     case landed = "Landed"
     case applied = "Applied"
-    case landed = "Landed"
     case dismissed = "Dismissed"
 
     var id: String { rawValue }
@@ -24,6 +23,7 @@ struct ProposalInboxView: View {
   var onOpenConnect: (() -> Void)? = nil
 
   @State private var proposals: [ProposalSummary] = []
+  @State private var boardEntriesById: [String: BoardProposalEntry] = [:]
   @State private var stateFilter: StateFilter = .waiting
   @State private var selectedKind: String = "all"
   @State private var searchText = ""
@@ -42,7 +42,6 @@ struct ProposalInboxView: View {
       case .later: matchesState = item.state == .later
       case .landed: matchesState = item.state == .landed
       case .applied: matchesState = item.state == .applied
-      case .landed: matchesState = item.state == .landed
       case .dismissed: matchesState = item.state == .dismissed
       }
       guard matchesState else { return false }
@@ -107,7 +106,8 @@ struct ProposalInboxView: View {
       .sheet(isPresented: $showTriageDeck) {
         ProposalTriageDeckSheet(
           apiClient: apiClient,
-          proposals: filteredProposals
+          proposals: filteredProposals,
+          boardEntriesById: boardEntriesById
         ) { updated in
           applyLocalUpdate(updated)
         }
@@ -155,7 +155,11 @@ struct ProposalInboxView: View {
         Section {
           ForEach(filteredProposals, id: \.compositeID) { proposal in
             NavigationLink {
-              ProposalDetailView(apiClient: apiClient, initialSummary: proposal) { updated in
+              ProposalDetailView(
+                apiClient: apiClient,
+                initialSummary: proposal,
+                initialBoardEntry: boardEntriesById[proposal.id]
+              ) { updated in
                 applyLocalUpdate(updated)
               }
             } label: {
@@ -252,7 +256,9 @@ struct ProposalInboxView: View {
   }
 
   private func proposalRow(_ item: ProposalSummary) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
+    let boardEntry = boardEntriesById[item.id]
+    let mergedPreviewCount = max(item.previewCount, boardEntry?.previews.count ?? 0)
+    return VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
         if item.state.isWaiting {
           Circle()
@@ -285,14 +291,18 @@ struct ProposalInboxView: View {
           .lineLimit(2)
       }
 
+      if let boardEntry {
+        ProposalV2BadgesView(entry: boardEntry)
+      }
+
       HStack(spacing: 10) {
         if !item.author.isEmpty {
           Text(item.author)
             .font(.caption2)
             .foregroundStyle(.secondary)
         }
-        if item.previewCount > 0 {
-          Label("\(item.previewCount)", systemImage: "photo")
+        if mergedPreviewCount > 0 {
+          Label("\(mergedPreviewCount)", systemImage: "photo")
             .font(.caption2)
             .foregroundStyle(.secondary)
         }
@@ -306,6 +316,10 @@ struct ProposalInboxView: View {
           Text(item.verdict.displayName)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(item.verdict == .approved ? .green : .orange)
+        } else if let dec = boardEntry?.verdict?.decision, !dec.isEmpty {
+          Text(dec.replacingOccurrences(of: "_", with: " ").capitalized)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(dec == "approve" || dec == "canon_approval" ? .green : .orange)
         }
       }
     }
@@ -325,9 +339,12 @@ struct ProposalInboxView: View {
       errorMessage = ""
     }
     do {
-      let response = try await apiClient.fetchProposals()
+      async let queueTask = apiClient.fetchProposals()
+      async let boardTask = fetchBoardProposalsIfAvailable()
+      let (response, boardMap) = try await (queueTask, boardTask)
       await MainActor.run {
         proposals = response.proposals
+        boardEntriesById = boardMap
         waitingCount = response.waitingCount
         isLoading = false
       }
@@ -337,6 +354,14 @@ struct ProposalInboxView: View {
         isLoading = false
       }
     }
+  }
+
+  private func fetchBoardProposalsIfAvailable() async -> [String: BoardProposalEntry] {
+    guard apiClient.health?.boardProxy == true,
+          let boardList = try? await apiClient.fetchBoardProposals() else {
+      return [:]
+    }
+    return Dictionary(boardList.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
   }
 
   private func quickApprove(_ proposal: ProposalSummary) async {
@@ -426,6 +451,7 @@ private struct ProposalTriageDeckSheet: View {
   @Environment(\.dismiss) private var dismiss
   @ObservedObject var apiClient: DesktopAPIClient
   let proposals: [ProposalSummary]
+  var boardEntriesById: [String: BoardProposalEntry] = [:]
   let onUpdated: (ProposalSummary) -> Void
 
   @State private var currentIndex: Int = 0
@@ -434,6 +460,7 @@ private struct ProposalTriageDeckSheet: View {
   @State private var isLoadingCard = false
   @State private var isSubmitting = false
   @State private var quickNote = ""
+  @State private var selectedTags: Set<String> = []
   @State private var errorText = ""
 
   private var currentSummary: ProposalSummary? {
@@ -445,6 +472,23 @@ private struct ProposalTriageDeckSheet: View {
   private var currentDetail: ProposalDetail? {
     guard let summary = currentSummary else { return nil }
     return detailByKey[summary.compositeID]
+  }
+
+  private var currentBoardEntry: BoardProposalEntry? {
+    guard let summary = currentSummary else { return nil }
+    return boardEntriesById[summary.id]
+  }
+
+  private func effectivePreviews(for summary: ProposalSummary) -> [ProposalPreviewRef] {
+    if let loaded = detailByKey[summary.compositeID]?.previews, !loaded.isEmpty {
+      return loaded
+    }
+    if let boardPreviews = boardEntriesById[summary.id]?.previews, !boardPreviews.isEmpty {
+      return boardPreviews.enumerated().map { idx, bp in
+        ProposalPreviewRef(index: idx, label: bp.caption, url: bp.displayFullPath)
+      }
+    }
+    return []
   }
 
   var body: some View {
@@ -467,6 +511,8 @@ private struct ProposalTriageDeckSheet: View {
               .foregroundStyle(.orange)
               .padding(.horizontal)
           }
+          ProposalQuickTagsStrip(selectedTags: $selectedTags)
+            .padding(.horizontal)
           TextField("Optional 1-line note…", text: $quickNote)
             .textFieldStyle(.roundedBorder)
             .padding(.horizontal)
@@ -538,6 +584,9 @@ private struct ProposalTriageDeckSheet: View {
       Text(summary.displayTitle)
         .font(.headline)
         .lineLimit(2)
+      if let entry = currentBoardEntry {
+        ProposalV2BadgesView(entry: entry, showBoardTag: false)
+      }
     }
     .padding(.horizontal)
   }
@@ -545,7 +594,7 @@ private struct ProposalTriageDeckSheet: View {
   @ViewBuilder
   private func previewArea(_ summary: ProposalSummary) -> some View {
     let imgs = imagesByKey[summary.compositeID] ?? [:]
-    let previews = currentDetail?.previews ?? []
+    let previews = effectivePreviews(for: summary)
     if let pair = ProposalPreviewPairDetector.defaultComparisonIndices(in: previews) {
       BeforeAfterImageView(
         beforeImage: imgs[pair.before],
@@ -623,6 +672,7 @@ private struct ProposalTriageDeckSheet: View {
     if proposals.indices.contains(next) {
       currentIndex = next
       errorText = ""
+      selectedTags = Set(boardEntriesById[proposals[next].id]?.verdict?.tags ?? [])
     }
   }
 
@@ -630,7 +680,9 @@ private struct ProposalTriageDeckSheet: View {
     quickNote = ""
     if currentIndex + 1 < proposals.count {
       currentIndex += 1
+      selectedTags = Set(boardEntriesById[proposals[currentIndex].id]?.verdict?.tags ?? [])
     } else {
+      selectedTags.removeAll()
       dismiss()
     }
   }
@@ -641,6 +693,9 @@ private struct ProposalTriageDeckSheet: View {
     await MainActor.run {
       isLoadingCard = true
       errorText = ""
+      if selectedTags.isEmpty, let initialTags = boardEntriesById[summary.id]?.verdict?.tags {
+        selectedTags = Set(initialTags)
+      }
     }
     do {
       let detail: ProposalDetail
@@ -651,17 +706,30 @@ private struct ProposalTriageDeckSheet: View {
         await MainActor.run { detailByKey[key] = detail }
       }
       let existingImgs = imagesByKey[key] ?? [:]
+      let usesPacketPreviews = !detail.previews.isEmpty
+      let allRefs = usesPacketPreviews
+        ? detail.previews
+        : (boardEntriesById[summary.id]?.previews ?? []).enumerated().map { idx, bp in
+            ProposalPreviewRef(index: idx, label: bp.caption, url: bp.displayFullPath)
+          }
       let refsToLoad: [ProposalPreviewRef]
-      if let pair = ProposalPreviewPairDetector.defaultComparisonIndices(in: detail.previews) {
-        refsToLoad = detail.previews.filter { $0.index == pair.before || $0.index == pair.after }
-      } else if let first = detail.previews.first {
+      if let pair = ProposalPreviewPairDetector.defaultComparisonIndices(in: allRefs) {
+        refsToLoad = allRefs.filter { $0.index == pair.before || $0.index == pair.after }
+      } else if let first = allRefs.first {
         refsToLoad = [first]
       } else {
         refsToLoad = []
       }
       for ref in refsToLoad where existingImgs[ref.index] == nil {
-        if let data = try? await apiClient.fetchProposalPreviewImage(kind: summary.kind, id: summary.id, index: ref.index),
-           let uiImg = UIImage(data: data) {
+        let data: Data?
+        if usesPacketPreviews {
+          data = try? await apiClient.fetchProposalPreviewImage(kind: summary.kind, id: summary.id, index: ref.index)
+        } else if !ref.url.isEmpty {
+          data = try? await apiClient.fetchBoardMedia(relativePath: ref.url)
+        } else {
+          data = nil
+        }
+        if let data, let uiImg = UIImage(data: data) {
           await MainActor.run {
             var dict = imagesByKey[key] ?? [:]
             dict[ref.index] = uiImg
@@ -681,22 +749,35 @@ private struct ProposalTriageDeckSheet: View {
   private func submitDecision(_ decision: ProposalDecision, for summary: ProposalSummary) async {
     let note = quickNote.trimmingCharacters(in: .whitespacesAndNewlines)
     let fallbackComment = decision == .approve ? "Approved in Triage Deck" : "Needs changes (flagged in Triage Deck)"
+    let tags = Array(selectedTags).sorted()
     await MainActor.run {
       isSubmitting = true
       errorText = ""
     }
     do {
-      _ = try await apiClient.submitProposalFeedback(
-        kind: summary.kind,
-        id: summary.id,
-        request: ProposalFeedbackRequest(
-          decision: decision,
-          author: "scawful",
-          comment: note.isEmpty ? fallbackComment : note,
-          revisionSha256: summary.revisionSha256,
-          shapes: []
+      if apiClient.health?.boardProxy == true {
+        let commentValue = note.isEmpty && tags.isEmpty ? fallbackComment : note
+        _ = try await apiClient.submitBoardProposalVerdict(
+          id: summary.id,
+          request: BoardProposalVerdictRequest(
+            decision: decision.rawValue,
+            comment: commentValue,
+            tags: tags
+          )
         )
-      )
+      } else {
+        _ = try await apiClient.submitProposalFeedback(
+          kind: summary.kind,
+          id: summary.id,
+          request: ProposalFeedbackRequest(
+            decision: decision,
+            author: "scawful",
+            comment: note.isEmpty ? fallbackComment : note,
+            revisionSha256: summary.revisionSha256,
+            shapes: []
+          )
+        )
+      }
       await MainActor.run {
         UINotificationFeedbackGenerator().notificationOccurred(decision == .approve ? .success : .warning)
         var updated = summary

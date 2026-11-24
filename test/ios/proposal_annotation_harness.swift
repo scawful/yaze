@@ -161,6 +161,111 @@ private final class MockWireProtocol: URLProtocol {
         "locks": {"heavy": "codex: build", "project_rom": "unlocked"}
       }
       """
+    case ("GET", "/api/v1/board/api/reviews"):
+      payload = """
+      {
+        "boards": [
+          {
+            "id": "lens-wave2",
+            "title": "Lens Wave 2",
+            "ask": "Approve crypt peel wall?",
+            "why": "Dungeon progression",
+            "priority": "high",
+            "author": "Antigravity-ItemForge",
+            "group": "Items",
+            "status": "current",
+            "waiting": true,
+            "details": ["Room 0x113", {"label": "Mode", "value": "PEEL_BG1"}],
+            "media": [{"path": "shot.png", "caption": "Crypt peel", "url": "/reviews/media/lens-wave2/shot.png", "width": 256, "height": 224}],
+            "questions": [
+              {"id": "q_single", "prompt": "Accept?", "kind": "single", "required": true, "options": [{"id": "accept", "label": "Accept", "detail": "Safe", "media": 0, "recommended": true}]},
+              {"id": "q_multi", "prompt": "Tags", "kind": "multi", "options": [{"id": "a", "label": "A"}], "allow_other": true},
+              {"id": "q_bool", "prompt": "Playtested?", "kind": "yes_no"},
+              {"id": "q_num", "prompt": "Offset", "kind": "number", "min": 0, "max": 255},
+              {"id": "q_txt", "prompt": "Note", "kind": "text", "placeholder": "Optional"}
+            ],
+            "feedback": {"decision": "", "status": "", "comment": "", "answers": {}, "at": ""}
+          }
+        ],
+        "total": 1,
+        "waiting": 1,
+        "answered": 0
+      }
+      """
+    case ("POST", "/api/v1/board/api/reviews/lens-wave2/feedback"):
+      payload = """
+      {
+        "board": {
+          "id": "lens-wave2",
+          "title": "Lens Wave 2",
+          "priority": "high",
+          "status": "current",
+          "waiting": false,
+          "feedback": {"decision": "looks_good", "status": "looks_good", "comment": "Ship it", "answers": {"q_single": {"value": "accept"}, "q_multi": {"value": ["a"], "other": "extra"}, "q_bool": {"value": true}, "q_num": {"value": 16}}, "at": "2026-11-24T07:00:00Z"}
+        },
+        "summary": "Lens Wave 2 -> looks good"
+      }
+      """
+    case ("GET", "/api/v1/board/api/proposals"):
+      payload = """
+      {
+        "entries": [
+          {
+            "id": "d4-water-1",
+            "kind": "dungeon",
+            "title": "D4 Water",
+            "state": "queued",
+            "revision": 2,
+            "same_base_cand": false,
+            "stale_vs_live": true,
+            "viewer_kind": "lookdev_ab",
+            "review_board_id": "lens-wave2",
+            "variants": [{"id": "v1", "label": "Clean Pool", "caption": "Recommended"}],
+            "verification": {"passed": true, "status": "pass"},
+            "build": {"status": "ok", "commit": "abc123"},
+            "playtest": {"rom": "/tmp/test.sfc", "instance": "oos-review-play"},
+            "story_beat": {"speaker": "Farore", "message_id": "0x138", "room": "0x0B4", "lines": ["The waters", "wait below.", "Step lightly."]},
+            "previews": [{"key": "k1", "thumb": "/api/workspace/image?root=x&p=y", "full": "/api/workspace/image?root=x&p=y", "caption": "After"}],
+            "verdict": {"decision": "approve", "comment": "Nice", "tags": ["clean-seam"], "selected_variant": "v1"}
+          }
+        ],
+        "total": 1,
+        "waiting": 1,
+        "live_rom_sha256": "deadbeef",
+        "live_rom_sha1": "2b14c1a2"
+      }
+      """
+    case ("POST", "/api/v1/board/api/proposals/d4-water-1/verdict"):
+      payload = """
+      {
+        "ok": true,
+        "state": "in_review",
+        "summary": "D4 Water -> approve [clean-seam]",
+        "verdict": {"decision": "approve", "comment": "Great", "tags": ["clean-seam"], "story_lines": ["Line 1", "Line 2", "Line 3"]}
+      }
+      """
+    case ("POST", "/api/v1/board/api/proposals/d4-water-1/playtest"):
+      payload = """
+      {"ok": true, "launched": true, "pid": 4242, "instance": "oos-review-play", "rom": "/tmp/test.sfc"}
+      """
+    case ("GET", "/api/v1/board/api/updates"):
+      payload = """
+      [
+        {
+          "id": "u-1",
+          "ts": "2026-11-24T07:06:52Z",
+          "agent": "Antigravity-ItemForge",
+          "status": "done",
+          "text": "Lens Reveal v2.5 landed",
+          "ids": [],
+          "ref": "05d82d1c",
+          "board": "lens-wave2",
+          "media": [{"key": "sc:1", "showcase_id": "1", "thumb": "/showcase/thumb/1", "full": "/showcase/image/1", "caption": "Xray"}],
+          "media_total": 3,
+          "review_board": {"id": "lens-wave2", "title": "Lens Wave 2", "status": "current", "waiting": true, "url": "/reviews#board=lens-wave2", "media_count": 2, "question_count": 5}
+        }
+      ]
+      """
     default:
       status = 404
       payload = "{\"error\":\"not found\"}"
@@ -354,6 +459,61 @@ struct ProposalAnnotationHarness {
 
     let detailV2 = try JSONDecoder().decode(ProposalDetail.self, from: Data(v2LandedJson.utf8))
     precondition(detailV2.state == .landed && detailV2.reviewBoardId == "rb-215")
+
+    // 8. Review Boards v2 + Enriched Board Proposals + Visual Updates + Board Proxy Normalization
+    precondition(DesktopAPIClient.boardProxyPath(for: "/reviews/media/b/p.png") == "/api/v1/board/reviews/media/b/p.png")
+    precondition(DesktopAPIClient.boardProxyPath(for: "/api/v1/board/api/updates") == "/api/v1/board/api/updates")
+
+    let reviews = try await api.fetchReviewBoards()
+    precondition(reviews.waiting == 1 && reviews.boards.first?.details.count == 2)
+    precondition(reviews.boards.first?.details[0].value == "Room 0x113")
+    precondition(reviews.boards.first?.details[1].label == "Mode")
+    precondition(reviews.boards.first?.questions.count == 5)
+
+    let fbResp = try await api.submitReviewBoardFeedback(
+      id: "lens-wave2",
+      request: ReviewBoardFeedbackRequest(
+        decision: "looks_good",
+        comment: "Ship it",
+        answers: [
+          "q_single": ReviewBoardAnswer(stringValue: "accept"),
+          "q_multi": ReviewBoardAnswer(multiValue: ["a"], other: "extra"),
+          "q_bool": ReviewBoardAnswer(boolValue: true),
+          "q_num": ReviewBoardAnswer(numberValue: 16)
+        ]
+      )
+    )
+    precondition(fbResp.board.waiting == false && fbResp.board.feedback.decision == "looks_good")
+    let sentFbData = MockWireProtocol.lastBody["POST /api/v1/board/api/reviews/lens-wave2/feedback"]!
+    let sentFbJson = try JSONSerialization.jsonObject(with: sentFbData) as! [String: Any]
+    let sentAnswers = sentFbJson["answers"] as! [String: [String: Any]]
+    precondition((sentAnswers["q_bool"]?["value"] as? Bool) == true)
+    precondition((sentAnswers["q_multi"]?["value"] as? [String]) == ["a"])
+
+    let boardProps = try await api.fetchBoardProposals()
+    precondition(boardProps.entries.count == 1)
+    let bp = boardProps.entries[0]
+    precondition(bp.staleVsLive && !bp.sameBaseCand && bp.verification?.isPassed == true)
+    precondition(bp.storyBeat?.threeLines == ["The waters", "wait below.", "Step lightly."])
+    precondition(bp.variants.first?.id == "v1" && bp.verdict?.tags == ["clean-seam"])
+
+    let verdictResp = try await api.submitBoardProposalVerdict(
+      id: "d4-water-1",
+      request: BoardProposalVerdictRequest(
+        decision: "approve",
+        comment: "Great",
+        tags: ["clean-seam"],
+        storyLines: ["Line 1", "Line 2", "Line 3"]
+      )
+    )
+    precondition(verdictResp.ok && verdictResp.state == "in_review")
+
+    let playtestResp = try await api.launchBoardProposalPlaytest(id: "d4-water-1")
+    precondition(playtestResp.launched && playtestResp.pid == 4242)
+
+    let boardUpdates = try await api.fetchBoardUpdates()
+    precondition(boardUpdates.count == 1 && boardUpdates[0].media.count == 1)
+    precondition(boardUpdates[0].mediaTotal == 3 && boardUpdates[0].reviewBoard?.id == "lens-wave2")
 
     print("PASS: Wire Contract v1 JSON round-trips, RDP simplification, game-unit clamping, Board models")
   }

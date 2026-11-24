@@ -22,6 +22,7 @@ final class YazeCompanionFactory: NSObject {
 struct CompanionTabView: View {
   enum Tab: Hashable {
     case proposals
+    case reviews
     case annotate
     case board
     case connect
@@ -36,6 +37,7 @@ struct CompanionTabView: View {
 
   @State private var selectedTab: Tab = .proposals
   @State private var waitingProposalsCount: Int = 0
+  @State private var waitingReviewsCount: Int = 0
   @State private var didApplyLaunchBootstrap = false
   @State private var showQRScanner = false
 
@@ -79,6 +81,20 @@ struct CompanionTabView: View {
       }
       .badge(waitingProposalsCount)
       .tag(Tab.proposals)
+
+      ReviewBoardsView(
+        apiClient: apiClient,
+        waitingCount: $waitingReviewsCount,
+        isProbing: autoConnector.isProbing,
+        onReconnect: reconnectNow,
+        onScanQR: { showQRScanner = true },
+        onOpenConnect: { selectedTab = .connect }
+      )
+      .tabItem {
+        Label("Reviews", systemImage: "checklist.checked")
+      }
+      .badge(waitingReviewsCount)
+      .tag(Tab.reviews)
 
       RemoteAnnotationReviewView(
         apiClient: apiClient,
@@ -179,6 +195,7 @@ struct CompanionTabView: View {
         }
       } else {
         waitingProposalsCount = 0
+        waitingReviewsCount = 0
       }
     }
   }
@@ -198,9 +215,15 @@ struct CompanionTabView: View {
 
   private func refreshWaitingBadge() async {
     guard apiClient.isConnected else { return }
-    if let list = try? await apiClient.fetchProposals() {
-      await MainActor.run {
-        waitingProposalsCount = list.waitingCount
+    async let proposalsTask = try? apiClient.fetchProposals()
+    async let reviewsTask = try? apiClient.fetchReviewBoards()
+    let (proposalsList, reviewsList) = await (proposalsTask, reviewsTask)
+    await MainActor.run {
+      if let proposalsList {
+        waitingProposalsCount = proposalsList.waitingCount
+      }
+      if let reviewsList {
+        waitingReviewsCount = reviewsList.waiting
       }
     }
   }

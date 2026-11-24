@@ -235,6 +235,7 @@ private struct ProgressionDashboardContent: View {
             }
             Text(call.text)
               .font(.subheadline)
+            updateExtrasStrip(call)
             HStack {
               if !call.ids.isEmpty {
                 Text(call.ids.joined(separator: ", "))
@@ -390,6 +391,7 @@ private struct ProgressionDashboardContent: View {
             }
             Text(item.text)
               .font(.caption)
+            updateExtrasStrip(item)
             if !item.ids.isEmpty || !item.ref.isEmpty {
               HStack(spacing: 8) {
                 if !item.ids.isEmpty {
@@ -468,6 +470,63 @@ private struct ProgressionDashboardContent: View {
       .background((locked ? Color.orange : Color.green).opacity(0.15))
       .foregroundStyle(locked ? .orange : .green)
       .clipShape(Capsule())
+  }
+
+  @ViewBuilder
+  private func updateExtrasStrip(_ item: BoardUpdate) -> some View {
+    if !item.media.isEmpty {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(item.media.prefix(6)) { media in
+            BoardRemoteImageView(
+              apiClient: apiClient,
+              relativePath: media.displayThumbPath,
+              caption: media.caption,
+              pixelArt: true,
+              enableLightbox: true
+            )
+            .frame(width: 78, height: 60)
+          }
+          if item.mediaTotal > item.media.count {
+            Text("+\(item.mediaTotal - item.media.count)")
+              .font(.caption2.weight(.semibold))
+              .padding(.horizontal, 8)
+              .padding(.vertical, 4)
+              .background(Color.secondary.opacity(0.14))
+              .clipShape(Capsule())
+          }
+        }
+        .padding(.vertical, 2)
+      }
+    }
+
+    if let rb = item.reviewBoard, !rb.id.isEmpty {
+      NavigationLink {
+        ReviewBoardDetailView(apiClient: apiClient, boardId: rb.id)
+      } label: {
+        HStack(spacing: 6) {
+          Circle()
+            .fill(rb.waiting ? Color.orange : Color.green)
+            .frame(width: 7, height: 7)
+          Image(systemName: "checklist.checked")
+            .font(.caption2)
+          Text(rb.title.isEmpty ? rb.id : rb.title)
+            .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+          if rb.questionCount > 0 {
+            Text("· \(rb.questionCount) Q")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background((rb.waiting ? Color.orange : Color.accentColor).opacity(0.12))
+        .foregroundStyle(rb.waiting ? Color.orange : Color.accentColor)
+        .clipShape(Capsule())
+      }
+      .buttonStyle(.plain)
+    }
   }
 
   private func statusPill(_ status: String) -> some View {

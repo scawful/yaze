@@ -540,6 +540,65 @@ final class DesktopAPIClient: ObservableObject {
 
   // MARK: - Board Proxy Endpoints (/api/v1/board/api/*)
 
+  static func boardProxyPath(for relativePath: String) -> String {
+    var trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix("/api/v1/board/") {
+      return trimmed
+    }
+    if trimmed == "/api/v1/board" {
+      return "/api/v1/board/"
+    }
+    while trimmed.hasPrefix("/") {
+      trimmed.removeFirst()
+    }
+    return "/api/v1/board/\(trimmed)"
+  }
+
+  func fetchBoardMedia(relativePath: String) async throws -> Data {
+    try await getRaw(path: Self.boardProxyPath(for: relativePath))
+  }
+
+  func fetchBoardProposals() async throws -> BoardProposalListResponse {
+    try await get(path: "/api/v1/board/api/proposals")
+  }
+
+  @discardableResult
+  func submitBoardProposalVerdict(
+    id: String,
+    request: BoardProposalVerdictRequest
+  ) async throws -> BoardProposalVerdictResponse {
+    try await sendEncodable(
+      method: "POST",
+      path: "/api/v1/board/api/proposals/\(urlSegment(id))/verdict",
+      encodable: request
+    )
+  }
+
+  @discardableResult
+  func launchBoardProposalPlaytest(id: String) async throws -> BoardProposalPlaytestResponse {
+    try await post(path: "/api/v1/board/api/proposals/\(urlSegment(id))/playtest", jsonBody: [:])
+  }
+
+  func fetchReviewBoards() async throws -> ReviewBoardListResponse {
+    try await get(path: "/api/v1/board/api/reviews")
+  }
+
+  func fetchReviewBoard(id: String) async throws -> ReviewBoardRecord {
+    try await get(path: "/api/v1/board/api/reviews/\(urlSegment(id))")
+  }
+
+  @discardableResult
+  func submitReviewBoardFeedback(
+    id: String,
+    request: ReviewBoardFeedbackRequest
+  ) async throws -> ReviewBoardFeedbackResponse {
+    try await sendEncodable(
+      method: "POST",
+      path: "/api/v1/board/api/reviews/\(urlSegment(id))/feedback",
+      encodable: request
+    )
+  }
+
   func fetchBoardAtlas() async throws -> BoardAtlasResponse {
     try await get(path: "/api/v1/board/api/atlas")
   }

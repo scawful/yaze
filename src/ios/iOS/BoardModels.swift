@@ -125,12 +125,34 @@ struct BoardUpdate: Identifiable, Codable, Hashable {
   let text: String
   let ids: [String]
   let ref: String
+  let board: String
+  let media: [BoardMediaItem]
+  let mediaTotal: Int
+  let reviewBoard: BoardUpdateReviewRef?
 
   var isOpenCall: Bool {
     status == "needs-you" || status == "blocked"
   }
 
-  init(id: String, ts: String, agent: String, status: String, text: String, ids: [String] = [], ref: String = "") {
+  enum CodingKeys: String, CodingKey {
+    case id, ts, agent, status, text, ids, ref, board, media
+    case mediaTotal = "media_total"
+    case reviewBoard = "review_board"
+  }
+
+  init(
+    id: String,
+    ts: String,
+    agent: String,
+    status: String,
+    text: String,
+    ids: [String] = [],
+    ref: String = "",
+    board: String = "",
+    media: [BoardMediaItem] = [],
+    mediaTotal: Int = 0,
+    reviewBoard: BoardUpdateReviewRef? = nil
+  ) {
     self.id = id
     self.ts = ts
     self.agent = agent
@@ -138,6 +160,10 @@ struct BoardUpdate: Identifiable, Codable, Hashable {
     self.text = text
     self.ids = ids
     self.ref = ref
+    self.board = board
+    self.media = media
+    self.mediaTotal = mediaTotal
+    self.reviewBoard = reviewBoard
   }
 
   init(from decoder: Decoder) throws {
@@ -149,6 +175,10 @@ struct BoardUpdate: Identifiable, Codable, Hashable {
     text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
     ids = try container.decodeIfPresent([String].self, forKey: .ids) ?? []
     ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
+    board = (try? container.decodeIfPresent(String.self, forKey: .board)) ?? ""
+    media = (try? container.decodeIfPresent([BoardMediaItem].self, forKey: .media)) ?? []
+    mediaTotal = (try? container.decodeIfPresent(Int.self, forKey: .mediaTotal)) ?? media.count
+    reviewBoard = try? container.decodeIfPresent(BoardUpdateReviewRef.self, forKey: .reviewBoard)
   }
 }
 
