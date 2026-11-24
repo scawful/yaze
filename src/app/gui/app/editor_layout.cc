@@ -13,6 +13,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/ui_helpers.h"
+#include "app/gui/layout/viewport_layout_state.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
@@ -360,13 +361,41 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
   }
 
   const bool was_first_draw = first_draw_;
+  const ImGuiViewport* main_vp = ImGui::GetMainViewport();
+  const ImVec2 main_work_size =
+      main_vp ? main_vp->WorkSize : ImGui::GetIO().DisplaySize;
+  const float cur_font_size =
+      ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f
+          ? ImGui::GetFontSize()
+          : 13.0f;
+  const ViewportLayoutState viewport_state =
+      ResolveActiveViewportLayoutState(main_work_size, cur_font_size);
+
+  // In tiling WM mode (yabai), keep floating utility windows constrained inside
+  // the main tiled viewport rather than popping out into external OS windows.
+  if (viewport_state.tiling_wm_mode && main_vp != nullptr) {
+    ImGui::SetNextWindowViewport(main_vp->ID);
+    const auto* existing = ImGui::FindWindowByName(window_name_.c_str());
+    const bool already_docked = existing != nullptr && existing->DockId != 0;
+    const bool requesting_dock =
+        native_placement && native_placement->dock_id.value_or(0) != 0;
+    if (!already_docked && !requesting_dock) {
+      const ImVec2 max_sheet(std::max(180.0f, main_vp->WorkSize.x * 0.96f),
+                             std::max(140.0f, main_vp->WorkSize.y * 0.96f));
+      const ImVec2 min_sheet(std::min(160.0f, max_sheet.x),
+                             std::min(120.0f, max_sheet.y));
+      ImGui::SetNextWindowSizeConstraints(min_sheet, max_sheet);
+    }
+  }
+
   // Set initial position based on position enum
   if (first_draw_) {
     float display_width = ImGui::GetIO().DisplaySize.x;
     float display_height = ImGui::GetIO().DisplaySize.y;
     ImVec2 initial_size = default_size_;
     ImVec2 start_offset = start_offset_;
-    const bool touch_device = LayoutHelpers::IsTouchDevice();
+    const bool touch_device = LayoutHelpers::IsTouchDevice() ||
+                              viewport_state.ShouldPreferTouchMetrics();
 
     if (touch_device) {
       ImVec2 work_size = ImGui::GetMainViewport()

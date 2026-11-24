@@ -10,6 +10,7 @@
 #include "absl/status/statusor.h"
 #include "app/editor/editor.h"
 #include "app/editor/layout/layout_designer/dock_tree.h"
+#include "app/gui/layout/viewport_layout_state.h"
 #include "imgui/imgui.h"
 
 namespace yaze {
@@ -384,6 +385,17 @@ class LayoutManager {
   /// with. Follows the last pin node drawn; size 0 means the default share.
   ImGuiDir pin_dir() const { return pin_dir_; }
   float pin_size() const { return pin_size_; }
+  float pin_size_ratio() const { return pin_size_ratio_; }
+
+  // Updates responsive SizeClass morphing and protects imgui.ini writes while
+  // narrow (non-kExpanded) or actively resizing.
+  void UpdateResponsiveLayout(const gui::ViewportLayoutState& state);
+  void PrepareForExit();
+  bool IsIniWritesSuspended() const { return ini_writes_suspended_; }
+  bool HasExpandedSnapshot() const { return expanded_snapshot_.valid; }
+  gui::SizeClass active_responsive_size_class() const {
+    return morphed_size_class_;
+  }
 
   // ==========================================================================
   // imgui.ini persistence (B2 layout revision)
@@ -498,6 +510,10 @@ class LayoutManager {
   ImVec2 EditorDockspaceSize() const;
   void EnforcePinnedPanels(ImGuiID pin_node);
   void ProtectRestoredLayoutFromDefaultInitialization();
+  void CaptureExpandedSnapshot();
+  bool RestoreExpandedSnapshot();
+  void MorphLayoutsForSizeClass(gui::SizeClass target_size_class);
+  void RebuildAllInitializedLayouts();
 
   void LoadLayoutsFromDiskInternal(LayoutScope scope, bool merge);
   void SaveLayoutsToDisk(LayoutScope scope) const;
@@ -568,6 +584,7 @@ class LayoutManager {
     std::vector<EditorType> initialized;
     ImGuiDir pin_dir = ImGuiDir_None;
     float pin_size = 0.0f;
+    float pin_size_ratio = 0.0f;
   };
   LayoutIniState layout_ini_;
   bool layout_ini_backup_checked_ = false;
@@ -576,6 +593,31 @@ class LayoutManager {
   // when its last panel leaves, so the user's drag is kept here.
   ImGuiDir pin_dir_ = ImGuiDir_Right;
   float pin_size_ = 0.0f;
+  float pin_size_ratio_ = 0.0f;
+  float pin_reference_avail_ = 0.0f;
+
+  // Responsive layout + imgui.ini protection state.
+  bool has_runtime_viewport_state_ = false;
+  gui::ViewportLayoutState runtime_viewport_state_;
+  gui::SizeClass morphed_size_class_ = gui::SizeClass::kExpanded;
+  bool pending_responsive_morph_ = false;
+  bool ini_writes_suspended_ = false;
+  bool pending_snapshot_flush_ = false;
+  std::string suspended_ini_filename_;
+
+  struct ExpandedLayoutSnapshot {
+    bool valid = false;
+    std::string ini_data;
+    size_t session_id = 0;
+    std::unordered_map<std::string, bool> visibility;
+    std::unordered_map<std::string, bool> pinned;
+    std::vector<EditorType> initialized_editors;
+    ImGuiDir pin_dir = ImGuiDir_Right;
+    float pin_size = 0.0f;
+    float pin_size_ratio = 0.0f;
+    float pin_reference_avail = 0.0f;
+  };
+  ExpandedLayoutSnapshot expanded_snapshot_;
 
   // Window names of the panels pinned at the last EnforcePinnedPanels. Tells
   // a drag of a pinned panel apart from a panel pinned where it already sat.

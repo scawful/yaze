@@ -7,6 +7,7 @@
 #include <string>
 
 #include "app/editor/editor.h"
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/layout/layout_manager.h"
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/menu/right_drawer_manager.h"
@@ -178,9 +179,10 @@ class LayoutCoordinator {
 
   bool IsInitialized() const { return layout_manager_ != nullptr; }
 
- private:
   WorkspaceChromeBudget GetWorkspaceChromeBudget() const;
+  ChromeLayoutMetrics GetChromeLayoutMetrics() const;
 
+ private:
   // Dependencies (injected)
   LayoutManager* layout_manager_ = nullptr;
   WorkspaceWindowManager* window_manager_ = nullptr;

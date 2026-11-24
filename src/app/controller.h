@@ -12,6 +12,7 @@
 #include "absl/status/status.h"
 #include "app/editor/editor_manager.h"
 #include "app/gfx/backend/irenderer.h"
+#include "app/gui/layout/viewport_layout_state.h"
 #include "app/platform/iwindow.h"
 #include "app/service/editor_control_queue.h"
 #include "app/service/screenshot_utils.h"
@@ -87,6 +88,19 @@ class Controller {
   // Window backend accessor
   platform::IWindowBackend* window_backend() { return window_backend_.get(); }
 
+  gui::ViewportLayoutController* viewport_layout_controller() {
+    return &viewport_layout_controller_;
+  }
+  const gui::ViewportLayoutState& viewport_layout_state() const {
+    return viewport_layout_controller_.state();
+  }
+  void SetTilingWmMode(bool enabled) {
+    viewport_layout_controller_.SetTilingWmMode(enabled);
+  }
+  bool tiling_wm_mode() const {
+    return viewport_layout_controller_.tiling_wm_mode();
+  }
+
   // Dependency-injection seam for focused controller event tests.
   void SetWindowBackendForTesting(
       std::unique_ptr<platform::IWindowBackend> window_backend) {
@@ -107,6 +121,10 @@ class Controller {
   friend int ::main(int argc, char** argv);
 
   bool active_ = false;
+  bool pending_resize_event_ = false;
+  bool captured_base_viewports_flag_ = false;
+  bool base_viewports_enabled_ = false;
+  gui::ViewportLayoutController viewport_layout_controller_;
   // Idle pacing (see Controller::OnInput): time of the last window event,
   // whether the window is hidden, and the end of the previous frame.
   std::chrono::steady_clock::time_point last_event_time_ =

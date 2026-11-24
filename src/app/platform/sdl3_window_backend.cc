@@ -434,7 +434,7 @@ void SDL3WindowBackend::UpdateModifierState() {
 WindowStatus SDL3WindowBackend::GetStatus() const {
   WindowStatus status;
   status.is_active = active_;
-  status.is_resizing = is_resizing_;
+  status.is_resizing = is_resizing_ && g_window_is_resizing;
 
   if (window_) {
     SDL_WindowFlags flags = SDL_GetWindowFlags(window_.get());
@@ -620,6 +620,10 @@ void SDL3WindowBackend::ShutdownImGui() {
 void SDL3WindowBackend::NewImGuiFrame() {
   if (!imgui_initialized_) {
     return;
+  }
+
+  if (!g_window_is_resizing) {
+    is_resizing_ = false;
   }
 
 #ifdef YAZE_USE_SDL3_GPU

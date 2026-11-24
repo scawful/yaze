@@ -679,6 +679,7 @@ if(YAZE_BUILD_TESTS)
     unit/gui/canvas_zoom_anchor_test.cc
     unit/gui/window_clamp_test.cc
     unit/gui/table_helpers_test.cc
+    unit/gui/viewport_layout_state_test.cc
     unit/gui/panel_window_test.cc
     unit/gui/animator_test.cc
     unit/gui/imgui_diagnostics_test.cc
@@ -692,6 +693,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/workspace_floating_window_test.cc
     unit/editor/workflow_activity_widgets_test.cc
     unit/editor/layout_manager_persistence_test.cc
+    unit/editor/chrome_layout_solver_test.cc
     unit/editor/right_drawer_manager_test.cc
     unit/editor/status_bar_context_test.cc
     unit/editor/sprite_editor_undo_test.cc

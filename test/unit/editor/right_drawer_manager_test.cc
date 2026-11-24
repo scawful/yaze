@@ -403,15 +403,32 @@ TEST_F(RightDrawerManagerTest, AllDrawerTabsShareOnePersistedWidth) {
   EXPECT_FLOAT_EQ(serialized.at("right_sidebar.shared"), 512.0f);
 }
 
-TEST_F(RightDrawerManagerTest, SharedWidthUsesStrictestDrawerMinimum) {
+TEST_F(RightDrawerManagerTest, SharedWidthUsesActiveDrawerMinimum) {
   RightDrawerManager manager;
   manager.SetDrawerWidth(RightDrawerManager::DrawerType::kSettings, 200.0f);
+  EXPECT_FLOAT_EQ(RightDrawerManagerTestPeer::ConfiguredWidth(
+                      manager, RightDrawerManager::DrawerType::kSettings),
+                  gui::UIConfig::kPanelMinWidthSettings);
 
-  for (const DrawerCatalogEntry& entry : GetDrawerCatalog()) {
-    EXPECT_FLOAT_EQ(
-        RightDrawerManagerTestPeer::ConfiguredWidth(manager, entry.type),
-        360.0f);
-  }
+  manager.SetDrawerWidth(RightDrawerManager::DrawerType::kNotifications,
+                         200.0f);
+  EXPECT_FLOAT_EQ(RightDrawerManagerTestPeer::ConfiguredWidth(
+                      manager, RightDrawerManager::DrawerType::kNotifications),
+                  gui::UIConfig::kPanelMinWidthNotifications);
+
+  manager.SetDrawerWidth(RightDrawerManager::DrawerType::kAgentChat, 200.0f);
+  EXPECT_FLOAT_EQ(RightDrawerManagerTestPeer::ConfiguredWidth(
+                      manager, RightDrawerManager::DrawerType::kAgentChat),
+                  gui::UIConfig::kPanelMinWidthAgentChat);
+}
+
+TEST_F(RightDrawerManagerTest, ClampsDrawerTo320ptSlideOverViewport) {
+  RightDrawerManager manager;
+  manager.OpenDrawer(RightDrawerManager::DrawerType::kSettings);
+  const float slide_over_w = manager.GetClampedPanelWidth(
+      RightDrawerManager::DrawerType::kSettings, 320.0f);
+  EXPECT_LT(slide_over_w, 320.0f);
+  EXPECT_GE(slide_over_w, 280.0f);
 }
 
 TEST_F(RightDrawerManagerTest, LegacyDrawerWidthsMigrateToWidestValue) {

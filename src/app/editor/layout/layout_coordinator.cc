@@ -4,12 +4,14 @@
 #include <filesystem>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/shell/coordinator/ui_coordinator.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/editor_registry.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
+#include "app/gui/layout/viewport_layout_state.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 #include "util/log.h"
@@ -36,37 +38,53 @@ LayoutCoordinator::ResolveWorkspaceChromeBudget(
     float viewport_width, float activity_bar_width, float left_side_panel_width,
     float right_sidebar_width, float right_sidebar_budget_width,
     float min_canvas_width) {
-  const float activity = std::max(0.0f, activity_bar_width);
-  const float left_panel = std::max(0.0f, left_side_panel_width);
-  const float right_panel = std::max(0.0f, right_sidebar_width);
-  const float right_budget = right_sidebar_budget_width >= 0.0f
-                                 ? right_sidebar_budget_width
-                                 : right_panel;
-  const float desired_left = activity + left_panel;
-
-  if (viewport_width > 0.0f && viewport_width - desired_left - right_budget <
-                                   std::max(0.0f, min_canvas_width)) {
-    return {
-        .left_offset = activity,
-        .right_offset = 0.0f,
-        .side_panels_overlay = left_panel > 0.0f || right_panel > 0.0f,
-    };
+  ChromeLayoutInput input;
+  input.viewport.work_size = ImVec2(viewport_width, 720.0f);
+  input.viewport.font_size =
+      (ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f)
+          ? ImGui::GetFontSize()
+          : 13.0f;
+  if (viewport_width > 0.0f &&
+      viewport_width < gui::ViewportLayoutThresholds::kCompactEnterWidth) {
+    input.viewport.size_class = gui::SizeClass::kCompact;
+  } else if (viewport_width > 0.0f &&
+             viewport_width <
+                 gui::ViewportLayoutThresholds::kMediumEnterWidth) {
+    input.viewport.size_class = gui::SizeClass::kMedium;
+  } else {
+    input.viewport.size_class = gui::SizeClass::kExpanded;
   }
+  input.activity_bar_width = activity_bar_width;
+  input.left_panel_width = left_side_panel_width;
+  input.right_drawer_width = right_sidebar_width;
+  input.right_drawer_budget_width = right_sidebar_budget_width >= 0.0f
+                                        ? right_sidebar_budget_width
+                                        : right_sidebar_width;
+  input.min_canvas_width = min_canvas_width;
 
+  const ChromeLayoutMetrics metrics =
+      ChromeLayoutSolver::SolveWorkspaceChrome(input);
   return {
-      .left_offset = desired_left,
-      .right_offset = right_panel,
-      .side_panels_overlay = false,
+      .left_offset = metrics.left_offset,
+      .right_offset = metrics.right_offset,
+      .side_panels_overlay = metrics.side_panels_overlay,
   };
 }
 
-LayoutCoordinator::WorkspaceChromeBudget
-LayoutCoordinator::GetWorkspaceChromeBudget() const {
-  float viewport_width = 0.0f;
+ChromeLayoutMetrics LayoutCoordinator::GetChromeLayoutMetrics() const {
+  ImVec2 viewport_size(0.0f, 0.0f);
+  float font_size = 13.0f;
   if (ImGui::GetCurrentContext()) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    viewport_width = viewport ? viewport->WorkSize.x : 0.0f;
+    viewport_size = viewport ? viewport->WorkSize : ImVec2(0.0f, 0.0f);
+    if (ImGui::GetFontSize() > 0.0f) {
+      font_size = ImGui::GetFontSize();
+    }
   }
+
+  ChromeLayoutInput input;
+  input.viewport =
+      gui::ResolveActiveViewportLayoutState(viewport_size, font_size);
 
   float activity_width = 0.0f;
   float left_panel_width = 0.0f;
@@ -80,18 +98,30 @@ LayoutCoordinator::GetWorkspaceChromeBudget() const {
         window_manager_->GetActiveCategory() !=
             WorkspaceWindowManager::kDashboardCategory) {
       left_panel_width =
-          window_manager_->GetActiveSidePanelWidth(viewport_width);
+          window_manager_->GetActiveSidePanelWidth(viewport_size.x);
     }
   }
 
-  const float right_sidebar_width =
+  input.activity_bar_width = activity_width;
+  input.left_panel_width = left_panel_width;
+  input.right_drawer_width =
       right_drawer_manager_ ? right_drawer_manager_->GetDrawerWidth() : 0.0f;
-  const float right_sidebar_budget_width =
+  input.right_drawer_budget_width =
       right_drawer_manager_ ? right_drawer_manager_->GetExpandedDrawerWidth()
                             : 0.0f;
-  return ResolveWorkspaceChromeBudget(viewport_width, activity_width,
-                                      left_panel_width, right_sidebar_width,
-                                      right_sidebar_budget_width);
+  input.min_canvas_width = 0.0f;
+
+  return ChromeLayoutSolver::SolveWorkspaceChrome(input);
+}
+
+LayoutCoordinator::WorkspaceChromeBudget
+LayoutCoordinator::GetWorkspaceChromeBudget() const {
+  const ChromeLayoutMetrics metrics = GetChromeLayoutMetrics();
+  return {
+      .left_offset = metrics.left_offset,
+      .right_offset = metrics.right_offset,
+      .side_panels_overlay = metrics.side_panels_overlay,
+  };
 }
 
 float LayoutCoordinator::GetLeftLayoutOffset() const {

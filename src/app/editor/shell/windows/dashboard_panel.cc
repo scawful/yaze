@@ -8,6 +8,7 @@
 
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/layout/chrome_layout_solver.h"
 #include "app/editor/system/editor_manager_interfaces.h"
 #include "app/gui/core/color.h"
 #include "app/gui/core/icons.h"
@@ -245,13 +246,13 @@ void DashboardPanel::Draw() {
   ImGuiViewport* viewport = ImGui::GetMainViewport();
   ImVec2 center = viewport->GetCenter();
   ImVec2 view_size = viewport->WorkSize;
-  float target_width = std::clamp(view_size.x * 0.9f, 520.0f, 1000.0f);
-  float target_height = std::clamp(view_size.y * 0.88f, 420.0f, 780.0f);
+  const ImVec2 desired_size(std::min(view_size.x * 0.9f, 1000.0f),
+                            std::min(view_size.y * 0.88f, 780.0f));
+  const auto bounds = ChromeLayoutSolver::ConstrainModalSize(
+      desired_size, ImVec2(280.0f, 260.0f), view_size, 0.95f);
   ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-  ImGui::SetNextWindowSize(ImVec2(target_width, target_height),
-                           ImGuiCond_Appearing);
-  ImGui::SetNextWindowSizeConstraints(
-      ImVec2(420.0f, 360.0f), ImVec2(view_size.x * 0.98f, view_size.y * 0.95f));
+  ImGui::SetNextWindowSize(bounds.initial_size, ImGuiCond_Appearing);
+  ImGui::SetNextWindowSizeConstraints(bounds.min_size, bounds.max_size);
 
   has_rom_ = editor_switcher_ && editor_switcher_->GetCurrentRom() &&
              editor_switcher_->GetCurrentRom()->is_loaded();

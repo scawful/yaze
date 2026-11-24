@@ -52,6 +52,8 @@ class IOSWindowBackend final : public IWindowBackend {
   std::string title_;
   void* metal_view_ = nullptr;
   void* command_queue_ = nullptr;
+  int last_polled_width_ = 0;
+  int last_polled_height_ = 0;
 };
 
 }  // namespace platform
