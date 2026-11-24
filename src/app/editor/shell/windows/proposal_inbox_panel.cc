@@ -270,9 +270,13 @@ void ProposalInboxPanel::DrawRow(const Entry& row) {
   if (selected)
     draw->AddRectFilled(ImVec2(pos.x, pos.y + 2),
                         ImVec2(pos.x + 3, pos.y + 3.05f * line - 2), accent);
-  draw->AddText(ImVec2(pos.x + line * .65f, pos.y + line * .55f),
-                selected ? accent : subdued, KindIcon(row.kind));
-  const float x = pos.x + line * 2.15f;
+  const float thumb = 2.45f * line;
+  const ImVec2 cell(pos.x + .5f * line, pos.y + .3f * line);
+  if (!preview_.DrawThumbnail(row, directory_, cell, thumb)) {
+    draw->AddText(ImVec2(cell.x + .65f * line, cell.y + .65f * line),
+                  selected ? accent : subdued, KindIcon(row.kind));
+  }
+  const float x = cell.x + thumb + .65f * line;
   const float right = pos.x + width - ImGui::GetStyle().FramePadding.x;
   ImGui::RenderTextEllipsis(draw, ImVec2(x, pos.y + line * .38f),
                             ImVec2(right, pos.y + line * 1.5f), right,
@@ -296,17 +300,38 @@ void ProposalInboxPanel::DrawRow(const Entry& row) {
 void ProposalInboxPanel::DrawDetails(const Entry& row) {
   ImGui::PushID(row.kind.c_str());
   ImGui::PushID(row.id.c_str());
-  ImGui::TextDisabled("%s  ·  %s", KindLabel(row.kind), StateLabel(row.state));
+  const bool can_apply =
+      row.state == State::kInReview && actions_.can_apply(row);
+  const float action_width =
+      (can_apply ? ImGui::CalcTextSize("Apply").x +
+                       ImGui::GetStyle().FramePadding.x * 3
+                 : 0.0f) +
+      ImGui::CalcTextSize(OpenLabel(row.kind)).x + ImGui::GetFontSize() * 5;
+  const bool header_columns = ImGui::GetContentRegionAvail().x >=
+                                  action_width + 23.0f * ImGui::GetFontSize() &&
+                              ImGui::BeginTable("##detail-heading", 2);
+  if (header_columns) {
+    ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed,
+                            action_width);
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+  }
+  ImGui::TextDisabled(
+      "%s  ·  %s",
+      row.target.empty() ? KindLabel(row.kind) : row.target.c_str(),
+      StateLabel(row.state));
   {
     gui::FontScope heading(nullptr, ImGui::GetStyle().FontSizeBase * 1.3f);
     ImGui::TextWrapped("%s", row.title.c_str());
   }
-  if (!row.target.empty())
-    ImGui::TextDisabled("%s", row.target.c_str());
-  ImGui::Spacing();
+  if (header_columns)
+    ImGui::TableSetColumnIndex(1);
+  else
+    ImGui::Spacing();
   if (gui::PrimaryButton(OpenLabel(row.kind)))
     requested_ = {row, Action::kOpen};
-  if (row.state == State::kInReview && actions_.can_apply(row)) {
+  if (can_apply) {
     ImGui::SameLine();
     if (ImGui::Button("Apply"))
       requested_ = {row, Action::kApply};
@@ -329,6 +354,8 @@ void ProposalInboxPanel::DrawDetails(const Entry& row) {
     }
     ImGui::EndPopup();
   }
+  if (header_columns)
+    ImGui::EndTable();
   ImGui::Spacing();
   preview_.Draw(row, directory_);
   ImGui::Spacing();
@@ -403,7 +430,7 @@ void ProposalInboxPanel::Draw(bool*) {
   const float em = ImGui::GetFontSize();
   const bool wide = avail.x >= 42 * em;
   const ImVec2 list_size =
-      wide ? ImVec2(std::clamp(avail.x * .33f, 15.0f * em, 24.0f * em), 0)
+      wide ? ImVec2(std::clamp(avail.x * .35f, 17.0f * em, 26.0f * em), 0)
            : ImVec2(0, std::min(avail.y * .36f, 12.0f * em));
   if (ImGui::BeginChild("##proposal-list", list_size,
                         ImGuiChildFlags_Borders)) {
