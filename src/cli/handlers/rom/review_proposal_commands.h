@@ -59,7 +59,7 @@ class ProposalListCommandHandler : public resources::CommandHandler {
   std::string GetName() const override { return "proposal-list"; }
   std::string GetUsage() const override {
     return "proposal-list (--project <file.yaze> | --dir <proposals_dir> | "
-           "--review-dir <review_boards_dir>) [--waiting-only] "
+           "--review-dir <review_boards_dir>) [--queue] [--waiting-only] "
            "[--format <json|text>]";
   }
   bool RequiresRom() const override { return false; }
@@ -76,9 +76,10 @@ class ProposalOfferCommandHandler : public resources::CommandHandler {
  public:
   std::string GetName() const override { return "proposal-offer"; }
   std::string GetUsage() const override {
-    return "proposal-offer --packet <json_file> "
+    return "proposal-offer (--packet <file_or_packet_dir> | --private-rom "
+           "<rom> --base-rom <rom>) "
            "[--project <file.yaze> | --proposals-dir <dir>] "
-           "[--port <port>] [--stage-only] [--format <json|text>]";
+           "[--queue | --stage-only | --port <port>] [--format <json|text>]";
   }
   bool RequiresRom() const override { return false; }
   Descriptor Describe() const override;

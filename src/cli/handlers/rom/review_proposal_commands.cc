@@ -14,6 +14,7 @@
 #include "absl/strings/str_format.h"
 #include "core/planning_ops_index.h"
 #include "core/project.h"
+#include "core/proposal_queue.h"
 #include "nlohmann/json.hpp"
 #include "util/macro.h"
 
@@ -62,6 +63,92 @@ absl::StatusOr<fs::path> ResolveReviewBoardsDir(
         project.filepath));
   }
   return fs::path(resolved);
+}
+
+absl::StatusOr<fs::path> QueueDirectory(const resources::ArgumentParser& parser,
+                                        const char* directory_flag) {
+  if (auto dir = parser.GetString(directory_flag); dir && !dir->empty()) {
+    return fs::path(*dir);
+  }
+  const auto path = parser.GetString("project");
+  if (!path || path->empty()) {
+    return absl::InvalidArgumentError("Choose a project or proposal directory");
+  }
+  project::YazeProject project;
+  RETURN_IF_ERROR(project.Open(*path));
+  return core::ProposalQueueDirectory(project);
+}
+
+absl::Status EnqueueProposal(const resources::ArgumentParser& parser,
+                             resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(const auto dir, QueueDirectory(parser, "proposals-dir"));
+  core::ProposalQueueMetadata metadata;
+  metadata.id = parser.GetString("id").value_or("");
+  metadata.title = parser.GetString("title").value_or("");
+  metadata.summary = parser.GetString("summary").value_or("");
+  metadata.author = parser.GetString("author").value_or("");
+  metadata.branch = parser.GetString("branch").value_or("");
+  const auto private_rom = parser.GetString("private-rom");
+  auto result = private_rom ? core::OfferPrivateRomToQueue(
+                                  dir, *parser.GetString("base-rom"),
+                                  *private_rom, metadata)
+                            : core::OfferProposalToQueue(
+                                  dir, *parser.GetString("packet"), metadata);
+  RETURN_IF_ERROR(result.status());
+  formatter.AddField("queued", true);
+  formatter.AddField("live_offered", false);
+  formatter.AddField("id", result->id);
+  formatter.AddField("kind", result->kind);
+  formatter.AddField("title", result->title);
+  formatter.AddField("status",
+                     std::string(core::ProposalQueueStateName(result->state)));
+  formatter.AddField("revision", result->revision);
+  formatter.AddField("sha256", result->revision_sha256);
+  formatter.AddField("proposals_dir", dir.string());
+  return absl::OkStatus();
+}
+
+absl::Status ListQueuedProposals(const resources::ArgumentParser& parser,
+                                 resources::OutputFormatter& formatter) {
+  ASSIGN_OR_RETURN(const auto dir, QueueDirectory(parser, "dir"));
+  ASSIGN_OR_RETURN(const auto entries, core::LoadProposalQueue(dir));
+  json proposals = json::array();
+  std::string text;
+  int pending = 0;
+  for (const auto& entry : entries) {
+    const bool archived = entry.state == core::ProposalQueueState::kDismissed ||
+                          entry.state == core::ProposalQueueState::kApplied;
+    if (!archived)
+      ++pending;
+    if (archived && parser.HasFlag("waiting-only"))
+      continue;
+    const std::string state(core::ProposalQueueStateName(entry.state));
+    proposals.push_back({{"id", entry.id},
+                         {"kind", entry.kind},
+                         {"title", entry.title},
+                         {"summary", entry.summary},
+                         {"author", entry.author},
+                         {"branch", entry.branch},
+                         {"target", entry.target},
+                         {"status", state},
+                         {"offered_at", entry.offered_at},
+                         {"updated_at", entry.updated_at},
+                         {"revision", entry.revision},
+                         {"sha256", entry.revision_sha256},
+                         {"packet_path", entry.packet_path},
+                         {"baseline_rom_path", entry.baseline_rom_path},
+                         {"candidate_rom_path", entry.candidate_rom_path}});
+    text += absl::StrFormat("  [%s] %s  %s  %s\n", state, entry.kind,
+                            entry.title, entry.target);
+  }
+  formatter.AddField("proposals_dir", dir.string());
+  formatter.AddField("total_count", static_cast<int>(entries.size()));
+  formatter.AddField("waiting_count", pending);
+  formatter.AddField("returned_count", static_cast<int>(proposals.size()));
+  formatter.AddRawJsonField("proposals", proposals.dump());
+  if (!text.empty())
+    formatter.AddRawText(text);
+  return absl::OkStatus();
 }
 
 absl::StatusOr<std::string> ReadBinaryFileBytes(const fs::path& path) {
@@ -581,6 +668,7 @@ resources::CommandHandler::Descriptor ProposalListCommandHandler::Describe()
       {"--review-dir", "Path to review_boards directory (overrides project)",
        ""},
       {"--waiting-only", "Return only items currently waiting on the user", ""},
+      {"--queue", "List the persistent project proposal inbox", ""},
   };
   return desc;
 }
@@ -593,6 +681,10 @@ absl::Status ProposalListCommandHandler::ValidateArgs(
       parser.GetString("dir").has_value() && !parser.GetString("dir")->empty();
   const bool has_review_dir = parser.GetString("review-dir").has_value() &&
                               !parser.GetString("review-dir")->empty();
+  if (parser.HasFlag("queue") && (has_review_dir || has_project == has_dir)) {
+    return absl::InvalidArgumentError(
+        "proposal-list --queue takes exactly one of --project or --dir");
+  }
   if (!has_project && !has_dir && !has_review_dir) {
     return absl::InvalidArgumentError(
         "proposal-list: pass at least one of --project, --dir, or "
@@ -604,6 +696,8 @@ absl::Status ProposalListCommandHandler::ValidateArgs(
 absl::Status ProposalListCommandHandler::Execute(
     Rom* /*rom*/, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
+  if (parser.HasFlag("queue"))
+    return ListQueuedProposals(parser, formatter);
   fs::path review_dir;
   fs::path proposals_dir;
   if (auto project_path = parser.GetString("project");
@@ -696,7 +790,16 @@ resources::CommandHandler::Descriptor ProposalOfferCommandHandler::Describe()
       "or plan agent update), stage it atomically into a proposals folder, "
       "and optionally offer live proposals to a running editor over HTTP.";
   desc.entries = {
-      {"--packet", "Path to the proposal JSON packet (required)", ""},
+      {"--packet", "Path to a proposal packet or prepared Workbench directory",
+       ""},
+      {"--queue", "Add to the project inbox without contacting an editor", ""},
+      {"--private-rom", "Queue a private ROM for three-way comparison", ""},
+      {"--base-rom", "Original ROM from which the private copy was made", ""},
+      {"--id", "Queue ID for a packet without its own ID", ""},
+      {"--title", "Title to display in the inbox", ""},
+      {"--summary", "Short description for the reviewer", ""},
+      {"--author", "Author or agent that prepared the proposal", ""},
+      {"--branch", "Source branch for the proposal", ""},
       {"--project", "Path to a .yaze project; uses its proposals directory",
        ""},
       {"--proposals-dir", "Target directory to stage the packet into", ""},
@@ -709,7 +812,16 @@ resources::CommandHandler::Descriptor ProposalOfferCommandHandler::Describe()
 absl::Status ProposalOfferCommandHandler::ValidateArgs(
     const resources::ArgumentParser& parser) {
   const auto packet = parser.GetString("packet");
-  if (!packet.has_value() || packet->empty()) {
+  const bool queue = parser.HasFlag("queue");
+  const bool private_rom = parser.GetString("private-rom").has_value();
+  const bool base_rom = parser.GetString("base-rom").has_value();
+  if (private_rom || base_rom) {
+    if (!queue || packet || !private_rom || !base_rom) {
+      return absl::InvalidArgumentError(
+          "Queue a private ROM with --queue --base-rom PATH --private-rom "
+          "PATH");
+    }
+  } else if (!packet.has_value() || packet->empty()) {
     return absl::InvalidArgumentError("proposal-offer: --packet is required");
   }
   const bool has_project = parser.GetString("project").has_value() &&
@@ -718,6 +830,11 @@ absl::Status ProposalOfferCommandHandler::ValidateArgs(
                        !parser.GetString("proposals-dir")->empty();
   const bool has_port = parser.GetString("port").has_value() &&
                         !parser.GetString("port")->empty();
+  if (queue && (has_port || (!has_project && !has_dir) ||
+                parser.HasFlag("stage-only"))) {
+    return absl::InvalidArgumentError(
+        "--queue takes --project or --proposals-dir and runs offline");
+  }
   if (has_project && has_dir) {
     return absl::InvalidArgumentError(
         "proposal-offer: pass at most one of --project or --proposals-dir");
@@ -739,6 +856,8 @@ absl::Status ProposalOfferCommandHandler::ValidateArgs(
 absl::Status ProposalOfferCommandHandler::Execute(
     Rom* /*rom*/, const resources::ArgumentParser& parser,
     resources::OutputFormatter& formatter) {
+  if (parser.HasFlag("queue"))
+    return EnqueueProposal(parser, formatter);
   const fs::path source_packet(*parser.GetString("packet"));
   ASSIGN_OR_RETURN(const std::string bytes, ReadBinaryFileBytes(source_packet));
   ASSIGN_OR_RETURN(
