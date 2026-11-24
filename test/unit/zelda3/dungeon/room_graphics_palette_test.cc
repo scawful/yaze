@@ -16,6 +16,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/sheet_role_palette_table.h"
+#include "app/platform/sdl_compat.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/gfx_sheet_source.h"
 #include "core/project.h"
@@ -1422,19 +1423,20 @@ TEST_F(RoomRenderLifecycleTest,
   // Expanded palette word 0 (CGRAM row 2 col 1 -> SDL palette index 33) is used
   // unless dungeon_palette_override_ is set.
   base_room->PrepareForRender();
-  ASSERT_NE(base_room->bg1_buffer().bitmap().surface(), nullptr);
-  ASSERT_NE(base_room->bg1_buffer().bitmap().surface()->format->palette,
-            nullptr);
-  ExpectSdlColorMatches(
-      base_room->bg1_buffer().bitmap().surface()->format->palette->colors[33],
-      gfx::SnesColor(0x4567));
+  const auto* palette =
+      platform::GetSurfacePalette(base_room->bg1_buffer().bitmap().surface());
+  ASSERT_NE(palette, nullptr);
+  ASSERT_GT(palette->ncolors, 33);
+  ExpectSdlColorMatches(palette->colors[33], gfx::SnesColor(0x4567));
 
   auto override_pal = MakeDistinctPalette(0x6000, 90);
   base_room->SetDungeonPaletteOverride(override_pal);
   base_room->PrepareForRender();
-  ExpectSdlColorMatches(
-      base_room->bg1_buffer().bitmap().surface()->format->palette->colors[33],
-      gfx::SnesColor(0x6000));
+  palette =
+      platform::GetSurfacePalette(base_room->bg1_buffer().bitmap().surface());
+  ASSERT_NE(palette, nullptr);
+  ASSERT_GT(palette->ncolors, 33);
+  ExpectSdlColorMatches(palette->colors[33], gfx::SnesColor(0x6000));
 
   // kDisabled suppresses project fallback.
   base_room->SetDungeonPaletteOverride(std::nullopt);

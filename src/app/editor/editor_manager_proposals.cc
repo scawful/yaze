@@ -84,6 +84,13 @@ absl::StatusOr<ProposalDocument> ResolveProposalDocument(
         ".yazeproposal link.");
   }
   ASSIGN_OR_RETURN(auto bytes, ReadDocument(path, 65536));
+  if (path.parent_path().filename() == "proposals" &&
+      path.parent_path().parent_path().filename() ==
+          "com.scawful.yaze.qualified" &&
+      path.stem().string() != core::ComputeSourceArtifactSha256(bytes)) {
+    return absl::FailedPreconditionError(
+        "This dashboard link changed on disk. Reopen it from the ROM Library.");
+  }
   const auto doc = nlohmann::json::parse(bytes, nullptr, false);
   if (!doc.is_object() || !doc.contains("schema") ||
       doc["schema"] != "yaze.proposal-link.v1")

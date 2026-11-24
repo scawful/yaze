@@ -26,6 +26,24 @@ TEST_F(DocumentDelegateFixture, ColdFinderProposalWaitsForTheEditor) {
   }
 }
 
+TEST_F(DocumentDelegateFixture, DashboardOpensOnlyThePublishedRevision) {
+  @autoreleasepool {
+    NSString* digest = [@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    NSString* link = [@"yaze-proposal://open/" stringByAppendingString:digest];
+    [delegate application:nil openURLs:@[[NSURL URLWithString:link],
+        [NSURL URLWithString:[link stringByAppendingString:@"?file=/tmp/other"]],
+        [NSURL URLWithString:@"yaze-proposal://open/other.yazeproposal"]]];
+    EXPECT_TRUE([delegate takeStartupPath].empty());
+    StartEditor();
+    NSURL* cache = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSString* file = [[cache.path stringByAppendingPathComponent:@"com.scawful.yaze.qualified/proposals"]
+        stringByAppendingPathComponent:[digest stringByAppendingPathExtension:@"yazeproposal"]];
+    EXPECT_EQ(opened, (std::vector<std::string>{file.fileSystemRepresentation}));
+    [delegate application:nil openURLs:@[[NSURL URLWithString:link]]];
+    EXPECT_EQ(opened.size(), 2u);
+  }
+}
+
 TEST_F(DocumentDelegateFixture, PreservesColdProjectThenProposalOrder) {
   @autoreleasepool {
     [delegate application:nil openFiles:@[@"/tmp/Quest.yaze", @"/tmp/First.YAZEPROPOSAL", @"/tmp/Second.yazeproposal"]];
