@@ -68,10 +68,17 @@ class HttpServer {
     bind_address_ = std::move(address);
   }
 
-  // When disabled, POST /api/v1/command/execute responds 403. Call before
-  // Start().
+  // When disabled, POST /api/v1/command/execute responds 403 unless safe
+  // read-only command execution is enabled via SetSafeCommandsEnabled().
+  // Call before Start().
   void SetCommandExecutionEnabled(bool enabled) {
     command_execution_enabled_ = enabled;
+  }
+  void SetSafeCommandsEnabled(bool enabled) {
+    safe_commands_enabled_ = enabled;
+  }
+  void SetCommandAllowlist(std::vector<std::string> allowlist) {
+    command_allowlist_ = std::move(allowlist);
   }
 
   // Gateway identity and security configuration (call before Start()).
@@ -144,6 +151,8 @@ class HttpServer {
   bool remote_api_enabled_ = false;
   std::string bind_address_ = "0.0.0.0";
   bool command_execution_enabled_ = true;
+  bool safe_commands_enabled_ = false;
+  std::vector<std::string> command_allowlist_;
   std::string version_ = "1.0";
   std::string service_name_ = "z3ed";
   std::string auth_token_;

@@ -72,7 +72,7 @@ class OverworldExportNativeSourceCommandHandler
   }
   std::string GetUsage() const override {
     return "overworld-export-native-source --rom=<saved-native-rom> "
-           "[--include-inactive-backgrounds] "
+           "[--source-root=<dir>] [--include-inactive-backgrounds] "
            "[--allow-lyra-layout-writes|--experimental-page-tile16] "
            "--format=json";
   }
@@ -130,6 +130,7 @@ class OverworldRenderCommandHandler : public resources::CommandHandler {
   }
   std::string GetUsage() const override {
     return "overworld-render --screen=<hex> --out=<path.png> "
+           "[--source-root=<dir>] "
            "[--overlays=sprites,entrances,exits,holes,items,grid,all] "
            "[--phase=0|1|2] [--scale=<float>] [--area-overlay=on|off] "
            "[--graphics-preview=on|off|<manifest.json>]";

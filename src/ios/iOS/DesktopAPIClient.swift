@@ -579,8 +579,11 @@ final class DesktopAPIClient: ObservableObject {
   }
 
   @discardableResult
-  func launchBoardProposalPlaytest(id: String) async throws -> BoardProposalPlaytestResponse {
-    try await post(path: "/api/v1/board/api/proposals/\(urlSegment(id))/playtest", jsonBody: [:])
+  func launchBoardProposalPlaytest(id: String, target: String = "mac") async throws -> BoardProposalPlaytestResponse {
+    try await post(
+      path: "/api/v1/board/api/proposals/\(urlSegment(id))/playtest",
+      jsonBody: ["target": target]
+    )
   }
 
   func fetchReviewBoards() async throws -> ReviewBoardListResponse {

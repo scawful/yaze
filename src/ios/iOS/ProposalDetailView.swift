@@ -247,18 +247,28 @@ struct ProposalDetailView: View {
 
             if let romPath = activeBoardEntry?.playtest?.rom, !romPath.isEmpty {
               Button {
-                Task { await launchPlaytest() }
+                Task { await launchPlaytest(target: "mac") }
               } label: {
                 if isLaunchingPlaytest {
                   ProgressView()
                     .controlSize(.small)
                 } else {
-                  Label("Playtest", systemImage: "play.fill")
+                  Label("Playtest on Mac", systemImage: "play.fill")
                     .font(.caption.weight(.semibold))
                 }
               }
               .buttonStyle(.bordered)
               .tint(.purple)
+              .disabled(isLaunchingPlaytest || !apiClient.isConnected)
+
+              Button {
+                Task { await launchPlaytest(target: "retroid") }
+              } label: {
+                Label("Play on Retroid", systemImage: "gamecontroller.fill")
+                  .font(.caption.weight(.semibold))
+              }
+              .buttonStyle(.bordered)
+              .tint(.teal)
               .disabled(isLaunchingPlaytest || !apiClient.isConnected)
             }
           }
@@ -908,17 +918,23 @@ struct ProposalDetailView: View {
     }
   }
 
-  private func launchPlaytest() async {
+  private func launchPlaytest(target: String = "mac") async {
     await MainActor.run {
       isLaunchingPlaytest = true
       errorMessage = ""
       statusBanner = ""
     }
     do {
-      let res = try await apiClient.launchBoardProposalPlaytest(id: summary.id)
+      let res = try await apiClient.launchBoardProposalPlaytest(id: summary.id, target: target)
       await MainActor.run {
         isLaunchingPlaytest = false
-        statusBanner = "Launched \(res.instance)\(res.pid.map { " (PID \($0))" } ?? "")"
+        if !res.error.isEmpty {
+          errorMessage = res.error
+        } else if res.target == "retroid" || target == "retroid" {
+          statusBanner = "Launched on Retroid\(res.instance.isEmpty ? "" : " (\(res.instance))")"
+        } else {
+          statusBanner = "Launched \(res.instance)\(res.pid.map { " (PID \($0))" } ?? "")"
+        }
       }
     } catch {
       await MainActor.run {

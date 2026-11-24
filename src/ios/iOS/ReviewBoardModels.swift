@@ -446,12 +446,19 @@ struct ReviewBoardRecord: Identifiable, Codable, Hashable {
   let waiting: Bool
   let feedback: ReviewBoardFeedbackSnapshot
   let boardSha256: String
+  let revision: Int
+  let updatedAt: String
+  let needsReReview: Bool
+  let readinessTier: String
 
   enum CodingKeys: String, CodingKey {
-    case id, schema, title, ask, why, priority, author, group, status, order, details, questions, media, waiting, feedback
+    case id, schema, title, ask, why, priority, author, group, status, order, details, questions, media, waiting, feedback, revision
     case dirName = "dir_name"
     case createdAt = "created_at"
     case boardSha256 = "board_sha256"
+    case updatedAt = "updated_at"
+    case needsReReview = "needs_re_review"
+    case readinessTier = "readiness_tier"
   }
 
   init(
@@ -472,7 +479,11 @@ struct ReviewBoardRecord: Identifiable, Codable, Hashable {
     media: [ReviewBoardMedia] = [],
     waiting: Bool = true,
     feedback: ReviewBoardFeedbackSnapshot = ReviewBoardFeedbackSnapshot(),
-    boardSha256: String = ""
+    boardSha256: String = "",
+    revision: Int = 1,
+    updatedAt: String = "",
+    needsReReview: Bool = false,
+    readinessTier: String = ""
   ) {
     self.id = id
     self.dirName = dirName
@@ -492,6 +503,10 @@ struct ReviewBoardRecord: Identifiable, Codable, Hashable {
     self.waiting = waiting
     self.feedback = feedback
     self.boardSha256 = boardSha256
+    self.revision = revision
+    self.updatedAt = updatedAt
+    self.needsReReview = needsReReview
+    self.readinessTier = readinessTier
   }
 
   init(from decoder: Decoder) throws {
@@ -514,6 +529,10 @@ struct ReviewBoardRecord: Identifiable, Codable, Hashable {
     waiting = (try? c.decodeIfPresent(Bool.self, forKey: .waiting)) ?? false
     feedback = (try? c.decodeIfPresent(ReviewBoardFeedbackSnapshot.self, forKey: .feedback)) ?? ReviewBoardFeedbackSnapshot()
     boardSha256 = (try? c.decodeIfPresent(String.self, forKey: .boardSha256)) ?? ""
+    revision = (try? c.decodeIfPresent(Int.self, forKey: .revision)) ?? 1
+    updatedAt = (try? c.decodeIfPresent(String.self, forKey: .updatedAt)) ?? ""
+    needsReReview = (try? c.decodeIfPresent(Bool.self, forKey: .needsReReview)) ?? false
+    readinessTier = (try? c.decodeIfPresent(String.self, forKey: .readinessTier)) ?? ""
   }
 }
 
@@ -1047,19 +1066,25 @@ struct BoardProposalPlaytestResponse: Codable, Equatable {
   let pid: Int?
   let instance: String
   let rom: String
+  let target: String
+  let error: String
 
   init(
     ok: Bool = true,
     launched: Bool = true,
     pid: Int? = nil,
     instance: String = "",
-    rom: String = ""
+    rom: String = "",
+    target: String = "mac",
+    error: String = ""
   ) {
     self.ok = ok
     self.launched = launched
     self.pid = pid
     self.instance = instance
     self.rom = rom
+    self.target = target
+    self.error = error
   }
 
   init(from decoder: Decoder) throws {
@@ -1069,6 +1094,8 @@ struct BoardProposalPlaytestResponse: Codable, Equatable {
     pid = try? c.decodeIfPresent(Int.self, forKey: .pid)
     instance = (try? c.decodeIfPresent(String.self, forKey: .instance)) ?? ""
     rom = (try? c.decodeIfPresent(String.self, forKey: .rom)) ?? ""
+    target = (try? c.decodeIfPresent(String.self, forKey: .target)) ?? "mac"
+    error = (try? c.decodeIfPresent(String.self, forKey: .error)) ?? ""
   }
 }
 

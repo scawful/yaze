@@ -27,6 +27,7 @@
 #include "core/gfx_sheet_source.h"
 #include "core/lyra_terrain_document.h"
 #include "core/overworld_graphics_preview.h"
+#include "core/project.h"
 #include "core/rom_settings.h"
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
@@ -359,6 +360,49 @@ absl::Status AppendNativeImportPlan(Rom& rom,
   return absl::OkStatus();
 }
 
+absl::StatusOr<const project::YazeProject*>
+ResolveEffectiveProjectForSourceRoot(
+    const project::YazeProject* project,
+    const std::optional<std::string>& source_root,
+    std::optional<project::YazeProject>* owned_project) {
+  if (!source_root.has_value() || source_root->empty()) {
+    return project;
+  }
+  if (!project) {
+    return absl::FailedPreconditionError(
+        "--source-root requires --project-context");
+  }
+  std::error_code ec;
+  if (!std::filesystem::is_directory(*source_root, ec) || ec) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "--source-root is not an existing directory: %s", *source_root));
+  }
+  const auto canonical = std::filesystem::canonical(*source_root, ec);
+  if (ec) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("Cannot canonicalize --source-root '%s': %s",
+                        *source_root, ec.message()));
+  }
+  owned_project->emplace(*project);
+  (*owned_project)->code_folder = canonical.string();
+  if (!(*owned_project)->graphics_sheets.source_spec.empty()) {
+    const auto spec_path =
+        canonical / (*owned_project)->graphics_sheets.source_spec;
+    if (std::filesystem::is_regular_file(spec_path, ec) && !ec) {
+      std::ifstream spec_file(spec_path, std::ios::binary);
+      if (!spec_file) {
+        return absl::PermissionDeniedError(absl::StrFormat(
+            "Cannot read graphics source spec at --source-root: %s",
+            spec_path.string()));
+      }
+      const std::string bytes{std::istreambuf_iterator<char>(spec_file), {}};
+      (*owned_project)->graphics_sheets.source_spec_sha1 =
+          core::GfxSheetSource::SpecSha1(bytes);
+    }
+  }
+  return &(**owned_project);
+}
+
 }  // namespace
 
 nlohmann::json BuildNativeSourceGraphicsProvenance(
@@ -579,13 +623,18 @@ absl::Status OverworldExportNativeSourceCommandHandler::Execute(
   };
   const auto source_hash = hash(rom->data(), rom->size());
   ScopedRomReadOnly read_only(*rom);
-  const auto overrides = project_
-                             ? project_->rom_address_overrides
+  std::optional<project::YazeProject> owned_project;
+  ASSIGN_OR_RETURN(
+      const project::YazeProject* effective_project,
+      ResolveEffectiveProjectForSourceRoot(
+          project_, parser.GetString("source-root"), &owned_project));
+  const auto overrides = effective_project
+                             ? effective_project->rom_address_overrides
                              : core::RomSettings::Get().address_overrides();
   ScopedLyraRomAddresses addresses(overrides);
   auto game_data_owner = std::make_unique<zelda3::GameData>();
   auto& game_data = *game_data_owner;
-  RETURN_IF_ERROR(LoadNativeSourceGameData(*rom, project_, game_data));
+  RETURN_IF_ERROR(LoadNativeSourceGameData(*rom, effective_project, game_data));
   zelda3::Overworld world(rom, &game_data);
   RETURN_IF_ERROR(world.Load(rom));
   ASSIGN_OR_RETURN(const auto snapshot, world.CaptureNativeAreaSnapshot());
@@ -811,8 +860,8 @@ absl::Status OverworldExportNativeSourceCommandHandler::Execute(
     // Source rows are not in this ROM's pointer table; name what supplied them.
     const auto& source = *game_data.gfx_sheet_source;
     result["graphics_source"] = BuildNativeSourceGraphicsProvenance(
-        project_->graphics_sheets.source_spec, source);
-    RETURN_IF_ERROR(source.CheckBinding(*project_));
+        effective_project->graphics_sheets.source_spec, source);
+    RETURN_IF_ERROR(source.CheckBinding(*effective_project));
     RETURN_IF_ERROR(source.CheckDisk());
   }
   if (source_hash != hash(rom->data(), rom->size()))
@@ -1162,9 +1211,15 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
   if (auto ao = parser.GetString("area-overlay"); ao.has_value()) {
     ASSIGN_OR_RETURN(req.area_overlay, ParseAreaOverlay(*ao));
   }
-  ASSIGN_OR_RETURN(auto graphics_preview,
-                   ResolveOverworldRenderGraphicsPreview(
-                       project_, parser.GetString("graphics-preview")));
+  std::optional<project::YazeProject> owned_project;
+  ASSIGN_OR_RETURN(
+      const project::YazeProject* effective_project,
+      ResolveEffectiveProjectForSourceRoot(
+          project_, parser.GetString("source-root"), &owned_project));
+  ASSIGN_OR_RETURN(
+      auto graphics_preview,
+      ResolveOverworldRenderGraphicsPreview(
+          effective_project, parser.GetString("graphics-preview")));
   req.graphics_preview = std::move(graphics_preview.preview);
 
   if (!rom || !rom->is_loaded()) {
@@ -1176,7 +1231,7 @@ absl::Status OverworldRenderCommandHandler::ExecuteWithContext(
   // maps, so page413/per-map words resolve against real sheet pixels.
   auto game_data_owner = std::make_unique<zelda3::GameData>();
   auto& game_data = *game_data_owner;
-  RETURN_IF_ERROR(LoadNativeSourceGameData(*rom, project_, game_data));
+  RETURN_IF_ERROR(LoadNativeSourceGameData(*rom, effective_project, game_data));
 
   app::service::RenderService render_service(rom, &game_data);
   ASSIGN_OR_RETURN(auto result, render_service.RenderOverworldArea(req));

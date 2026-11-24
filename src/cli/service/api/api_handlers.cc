@@ -117,6 +117,7 @@ void HandleHealth(const httplib::Request& req, httplib::Response& res,
   j["rom_sha1"] = ctx.rom_sha1;
   j["auth_required"] = ctx.auth_required;
   j["board_proxy"] = ctx.board_proxy;
+  j["safe_commands_enabled"] = ctx.safe_commands_enabled;
   j["capabilities"] = ctx.capabilities;
 
   // Report LAN discovery mechanism availability.
@@ -936,6 +937,75 @@ void HandleCommandExecuteDisabled(const httplib::Request& req,
   j["error"] = "Command execution is disabled on this server";
   res.status = 403;
   res.set_content(j.dump(), "application/json");
+}
+
+void HandleCommandExecuteSafe(const httplib::Request& req,
+                              httplib::Response& res, yaze::Rom* rom,
+                              const std::vector<std::string>& allowlist) {
+  ApplyCorsHeaders(res);
+
+  try {
+    json body = json::parse(req.body);
+    std::string command_name = body.value("command", "");
+    if (command_name.empty()) {
+      json j;
+      j["error"] = "Missing 'command' field";
+      res.status = 400;
+      res.set_content(j.dump(), "application/json");
+      return;
+    }
+
+    if (std::find(allowlist.begin(), allowlist.end(), command_name) ==
+        allowlist.end()) {
+      json j;
+      j["status"] = "error";
+      j["command"] = command_name;
+      j["error"] = "Command '" + command_name +
+                   "' is not permitted in safe-command mode";
+      res.status = 403;
+      res.set_content(j.dump(), "application/json");
+      return;
+    }
+
+    static constexpr std::array<std::string_view, 18> kForbiddenFlags = {
+        "--write",  "--apply",  "--save",    "--in-place", "-w",
+        "--output", "--out",    "--out-rom", "--out-file", "--patch",
+        "--import", "--export", "--replace", "--delete",   "--remove",
+        "--set",    "--edit",   "--modify"};
+
+    if (body.contains("args") && body["args"].is_array()) {
+      for (const auto& arg_val : body["args"]) {
+        if (!arg_val.is_string()) {
+          continue;
+        }
+        const std::string arg = arg_val.get<std::string>();
+        const size_t eq = arg.find('=');
+        std::string flag_name = arg.substr(0, eq);
+        if (flag_name.rfind("--", 0) == 0) {
+          std::replace(flag_name.begin() + 2, flag_name.end(), '_', '-');
+        }
+        for (const auto& forbidden : kForbiddenFlags) {
+          if (flag_name == forbidden) {
+            json j;
+            j["status"] = "error";
+            j["command"] = command_name;
+            j["error"] =
+                "Mutating flag '" + arg + "' is forbidden in safe-command mode";
+            res.status = 403;
+            res.set_content(j.dump(), "application/json");
+            return;
+          }
+        }
+      }
+    }
+
+    HandleCommandExecute(req, res, rom);
+  } catch (const std::exception& e) {
+    json j;
+    j["error"] = e.what();
+    res.status = 400;
+    res.set_content(j.dump(), "application/json");
+  }
 }
 
 void HandleCommandList(const httplib::Request& req, httplib::Response& res) {

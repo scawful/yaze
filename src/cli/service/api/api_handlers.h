@@ -47,6 +47,7 @@ struct HealthContext {
   std::string rom_sha1;
   bool auth_required = false;
   bool board_proxy = false;
+  bool safe_commands_enabled = false;
   std::vector<std::string> capabilities = {"proposals", "annotations", "render",
                                            "board", "commands"};
 };
@@ -121,6 +122,11 @@ void HandleCorsPreflight(const httplib::Request& req, httplib::Response& res);
 // POST /api/v1/command/execute  Body: {"command":"name","args":["--flag=val"]}
 void HandleCommandExecute(const httplib::Request& req, httplib::Response& res,
                           yaze::Rom* rom);
+
+// Execute an allowlisted read-only z3ed CLI command with mutating flags rejected.
+void HandleCommandExecuteSafe(const httplib::Request& req,
+                              httplib::Response& res, yaze::Rom* rom,
+                              const std::vector<std::string>& allowlist);
 
 // Responds 403 to POST /api/v1/command/execute on a server that has command
 // execution turned off.

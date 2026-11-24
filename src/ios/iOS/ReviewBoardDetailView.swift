@@ -74,6 +74,24 @@ struct ReviewBoardDetailView: View {
     board.media.map { BoardGalleryItem(id: $0.id, relativePath: $0.url, caption: $0.caption) }
   }
 
+  private func defaultMediaComparePair(for media: [ReviewBoardMedia]) -> (before: Int, after: Int) {
+    guard media.count >= 2 else { return (0, 0) }
+    let beforeKeywords = ["before", "live", "baseline"]
+    let afterKeywords = ["after", "proposed", "staged"]
+    let beforeIdx = media.firstIndex { item in
+      let lower = item.caption.lowercased()
+      return beforeKeywords.contains { lower.contains($0) }
+    }
+    let afterIdx = media.enumerated().first { idx, item in
+      guard idx != beforeIdx else { return false }
+      let lower = item.caption.lowercased()
+      return afterKeywords.contains { lower.contains($0) }
+    }?.offset
+    let before = beforeIdx ?? 0
+    let after = afterIdx ?? (before == 0 ? 1 : 0)
+    return (before, after)
+  }
+
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
@@ -183,6 +201,40 @@ struct ReviewBoardDetailView: View {
 
         Spacer()
 
+        if !board.readinessTier.isEmpty {
+          let tierColor: Color = {
+            switch board.readinessTier.lowercased() {
+            case "ready": return .green
+            case "review_ready": return .blue
+            default: return .red
+            }
+          }()
+          Text(board.readinessTier.replacingOccurrences(of: "_", with: " ").uppercased())
+            .font(.caption2.weight(.bold))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(tierColor.opacity(0.16))
+            .foregroundStyle(tierColor)
+            .clipShape(Capsule())
+        }
+
+        if board.needsReReview {
+          Text("Re-Review (rev \(board.revision))")
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color.purple.opacity(0.16))
+            .foregroundStyle(.purple)
+            .clipShape(Capsule())
+        } else if board.revision > 1 {
+          Text("rev \(board.revision)")
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color.secondary.opacity(0.14))
+            .clipShape(Capsule())
+        }
+
         Text(board.waiting ? "Waiting" : "Answered")
           .font(.caption2.weight(.semibold))
           .padding(.horizontal, 7)
@@ -250,9 +302,19 @@ struct ReviewBoardDetailView: View {
           .font(.headline)
         Spacer()
         if board.media.count >= 2 {
-          Toggle("Compare", isOn: $showMediaCompare)
-            .toggleStyle(.button)
-            .font(.caption.weight(.semibold))
+          Button {
+            if !showMediaCompare {
+              let pair = defaultMediaComparePair(for: board.media)
+              beforeMediaIndex = pair.before
+              afterMediaIndex = pair.after
+            }
+            showMediaCompare.toggle()
+          } label: {
+            Label("Compare", systemImage: "square.split.2x1")
+              .font(.caption.weight(.semibold))
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(showMediaCompare ? .accentColor : .secondary)
         }
       }
 
