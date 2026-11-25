@@ -1069,13 +1069,23 @@ class DungeonEntrancesPanel : public WindowContent {
     }
 
     // Boundary presets & Snap Camera to Player.
+    const float btn_right =
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const float btn_spacing = ImGui::GetStyle().ItemSpacing.x;
+    const auto wrap_small_button = [&](const char* btn_label) {
+      const float next_w = ImGui::CalcTextSize(btn_label).x +
+                           ImGui::GetStyle().FramePadding.x * 2.0f;
+      if (ImGui::GetItemRectMax().x + btn_spacing + next_w <= btn_right) {
+        ImGui::SameLine();
+      }
+    };
     if (ImGui::SmallButton("Lock Quadrant")) {
       const uint8_t px = static_cast<uint8_t>(cam.camera_x >> 8);
       const uint8_t py = static_cast<uint8_t>(cam.camera_y >> 8);
       cam.boundaries = {py, py, py, py, px, px, px, px};
       apply_state(cam);
     }
-    ImGui::SameLine();
+    wrap_small_button("Full Room");
     if (ImGui::SmallButton("Full Room")) {
       const uint8_t qx = static_cast<uint8_t>(cam.camera_x >> 8);
       const uint8_t qy = static_cast<uint8_t>(cam.camera_y >> 8);
@@ -1087,7 +1097,7 @@ class DungeonEntrancesPanel : public WindowContent {
       };
       apply_state(cam);
     }
-    ImGui::SameLine();
+    wrap_small_button(ICON_MD_MY_LOCATION " Snap Camera to Player");
     if (ImGui::SmallButton(ICON_MD_MY_LOCATION " Snap Camera to Player")) {
       const auto repaired = BuildRepairedDungeonEntranceCamera(cam);
       apply_state(repaired);
