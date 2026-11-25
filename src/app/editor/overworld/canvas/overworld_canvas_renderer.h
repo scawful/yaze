@@ -117,6 +117,14 @@ class OverworldCanvasRenderer {
     split_entity_drag_pane_.reset();
   }
 
+  // Drops an in-flight drag when mode/tool changes away from MOUSE or the
+  // button releases outside HandleEntityDragInteraction.
+  void AbortStuckEntityDrag();
+
+  // Retires and clears cached subscreen overlay textures so the next frame
+  // rebuilds them against updated palettes or ROM map data.
+  void InvalidateOverlayLayers();
+
   void ResetSplitGestureRouting() {
     split_tile_gesture_pane_.reset();
     split_entity_drag_pane_.reset();
@@ -141,7 +149,8 @@ class OverworldCanvasRenderer {
   // Draws every displayed map's marks and, while annotating, handles the
   // pointer. Returns true while the tool owns canvas input.
   bool DrawAnnotationLayer(const gui::CanvasRuntime& canvas_rt,
-                           const OverworldCanvasLayout& layout);
+                           const OverworldCanvasLayout& layout,
+                           bool allow_input = true);
 
   // =========================================================================
   // Internal Canvas Drawing Helpers

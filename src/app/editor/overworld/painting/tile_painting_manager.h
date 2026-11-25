@@ -38,6 +38,7 @@ struct TilePaintingDependencies {
   int* current_map = nullptr;
   int* current_world = nullptr;
   EditingMode* current_mode = nullptr;
+  EntityEditMode* entity_edit_mode = nullptr;
   Rom* rom = nullptr;
 };
 
@@ -69,6 +70,12 @@ struct TilePaintingCallbacks {
   /// Reports informational feedback (e.g., "No map under cursor" on Unified
   /// gutter / empty-quadrant paste or stamp).
   std::function<void(const std::string& message, ToastType type)> show_toast;
+  /// Optional host hooks so brush/fill shortcuts go through the same mode
+  /// switch path as toolbar buttons.
+  std::function<void(EditingMode mode)> set_editing_mode;
+  std::function<void()> cancel_entity_drag;
+  std::function<void()> stop_annotations;
+  std::function<void()> sync_split_canvas_settings;
 };
 
 /// A guarded cell on a named ROM map, for stencils that span several maps.
@@ -244,6 +251,7 @@ class TilePaintingManager {
   void RenderMapTile(int map_id, TilePosition position,
                      const std::vector<uint8_t>& tile_data);
   void NotifyNoMapTarget() const;
+  void ApplyModeSwitch(EditingMode next_mode);
 
   TilePaintingDependencies deps_;
   TilePaintingCallbacks callbacks_;

@@ -220,6 +220,52 @@ TEST_F(TilePaintingManagerTest, ActivateFillRoundTrips) {
   EXPECT_EQ(current_mode_, EditingMode::DRAW_TILE);
 }
 
+TEST_F(TilePaintingManagerTest,
+       ToggleAndFillClearEntityEditModeAndInvokeHostCleanupCallbacks) {
+  EntityEditMode entity_mode = EntityEditMode::ENTRANCES;
+  int drag_cancels = 0;
+  int annotation_stops = 0;
+  int split_syncs = 0;
+  std::vector<EditingMode> delegated_modes;
+
+  deps_.entity_edit_mode = &entity_mode;
+  callbacks_.cancel_entity_drag = [&] {
+    ++drag_cancels;
+  };
+  callbacks_.stop_annotations = [&] {
+    ++annotation_stops;
+  };
+  callbacks_.sync_split_canvas_settings = [&] {
+    ++split_syncs;
+  };
+  manager_ = std::make_unique<TilePaintingManager>(deps_, callbacks_);
+
+  manager_->ToggleBrushTool();
+  EXPECT_EQ(current_mode_, EditingMode::DRAW_TILE);
+  EXPECT_EQ(entity_mode, EntityEditMode::NONE);
+  EXPECT_EQ(drag_cancels, 1);
+  EXPECT_EQ(annotation_stops, 1);
+  EXPECT_EQ(split_syncs, 1);
+
+  entity_mode = EntityEditMode::ITEMS;
+  manager_->ActivateFillTool();
+  EXPECT_EQ(current_mode_, EditingMode::FILL_TILE);
+  EXPECT_EQ(entity_mode, EntityEditMode::NONE);
+  EXPECT_EQ(drag_cancels, 2);
+  EXPECT_EQ(annotation_stops, 2);
+  EXPECT_EQ(split_syncs, 2);
+
+  // When set_editing_mode is wired, mode switches delegate there directly.
+  callbacks_.set_editing_mode = [&](EditingMode m) {
+    current_mode_ = m;
+    delegated_modes.push_back(m);
+  };
+  manager_ = std::make_unique<TilePaintingManager>(deps_, callbacks_);
+  manager_->ToggleBrushTool();
+  EXPECT_EQ(delegated_modes,
+            (std::vector<EditingMode>{EditingMode::DRAW_TILE}));
+}
+
 // Exercise real canvas input and the production mutation path with synthetic
 // world tiles. No ROM file or renderer is needed for these gesture tests.
 class TilePaintingManagerGestureTest : public ::testing::Test {
