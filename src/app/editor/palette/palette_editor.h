@@ -195,6 +195,7 @@ class PaletteEditor : public Editor {
   core::PalettePresetLibrary preset_library_;
   absl::Status preset_status_;
   std::string preset_dir_;
+  std::string preset_code_root_;
   const project::YazeProject* preset_project_ = nullptr;
   int preset_zone_index_ = 0;
   char preset_query_[256] = {};

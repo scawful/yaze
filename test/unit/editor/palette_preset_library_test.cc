@@ -110,5 +110,60 @@ TEST_F(PalettePresetLibraryTest,
   EXPECT_TRUE(editor.CanUndo());
 }
 
+TEST_F(PalettePresetLibraryTest,
+       CandidateDirectoriesMergeProjectAssetsAndCodePresets) {
+  const auto project_root = temp_dir_ / "project.yazeproj";
+  const auto code_root = temp_dir_ / "code_repo";
+
+  core::PalettePresetLibrary assets_lib;
+  ASSERT_TRUE(assets_lib
+                  .SavePreset(project_root / "assets" / "palettes" / "presets",
+                              {"shared_override",
+                               "Project Override",
+                               "Keep",
+                               "dungeon_main",
+                               "",
+                               "from project assets",
+                               {0x0010, 0x0020}})
+                  .ok());
+
+  core::PalettePresetLibrary code_lib;
+  ASSERT_TRUE(
+      code_lib
+          .SavePreset(core::PalettePresetLibrary::DefaultDirectoryForCodeFolder(
+                          code_root),
+                      {"shared_override",
+                       "Code Version",
+                       "Keep",
+                       "dungeon_main",
+                       "",
+                       "from code folder",
+                       {0x03E0, 0x07C0}})
+          .ok());
+  ASSERT_TRUE(
+      code_lib
+          .SavePreset(core::PalettePresetLibrary::DefaultDirectoryForCodeFolder(
+                          code_root),
+                      {"code_sky_preset",
+                       "Sky Islands",
+                       "Sky Islands",
+                       "ow_main",
+                       "",
+                       "shared zone preset",
+                       {0x7FFF, 0x4210}})
+          .ok());
+
+  auto candidates = core::PalettePresetLibrary::CandidateDirectoriesForProject(
+      project_root, code_root);
+  ASSERT_EQ(candidates.size(), 3u);
+  auto merged = core::PalettePresetLibrary::LoadFromDirectories(candidates);
+  ASSERT_TRUE(merged.ok()) << merged.status();
+  ASSERT_EQ(merged->entries().size(), 2u);
+  const auto* overridden = merged->FindById("shared_override");
+  ASSERT_NE(overridden, nullptr);
+  EXPECT_EQ(overridden->name, "Project Override");
+  EXPECT_NE(merged->FindById("code_sky_preset"), nullptr);
+}
+
 }  // namespace
 }  // namespace yaze::editor

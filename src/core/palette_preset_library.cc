@@ -8,6 +8,7 @@
 
 #include "absl/strings/str_format.h"
 #include "nlohmann/json.hpp"
+#include "util/macro.h"
 
 namespace yaze::core {
 namespace {
@@ -166,6 +167,62 @@ std::filesystem::path PalettePresetLibrary::DefaultDirectoryForProject(
     return {};
   }
   return project_root / "Data" / "palettes" / "presets";
+}
+
+std::filesystem::path PalettePresetLibrary::DefaultDirectoryForCodeFolder(
+    const std::filesystem::path& code_root) {
+  if (code_root.empty()) {
+    return {};
+  }
+  return code_root / "Data" / "graphics" / "palette_presets";
+}
+
+std::vector<std::filesystem::path>
+PalettePresetLibrary::CandidateDirectoriesForProject(
+    const std::filesystem::path& project_root,
+    const std::filesystem::path& code_root) {
+  std::vector<std::filesystem::path> dirs;
+  auto append_unique = [&](const fs::path& dir) {
+    if (dir.empty()) {
+      return;
+    }
+    const std::string normalized = dir.lexically_normal().generic_string();
+    for (const auto& existing : dirs) {
+      if (existing.lexically_normal().generic_string() == normalized) {
+        return;
+      }
+    }
+    dirs.push_back(dir);
+  };
+  if (!project_root.empty()) {
+    append_unique(DefaultDirectoryForProject(project_root));
+    append_unique(project_root / "assets" / "palettes" / "presets");
+  }
+  if (!code_root.empty()) {
+    append_unique(DefaultDirectoryForCodeFolder(code_root));
+  }
+  return dirs;
+}
+
+absl::StatusOr<PalettePresetLibrary> PalettePresetLibrary::LoadFromDirectories(
+    const std::vector<std::filesystem::path>& dirs) {
+  PalettePresetLibrary merged;
+  std::set<std::string> seen_ids;
+  for (const auto& dir : dirs) {
+    if (dir.empty()) {
+      continue;
+    }
+    auto loaded = LoadFromDirectory(dir);
+    if (!loaded.ok()) {
+      return loaded.status();
+    }
+    for (auto& entry : loaded->entries_) {
+      if (seen_ids.insert(entry.id).second) {
+        merged.entries_.push_back(std::move(entry));
+      }
+    }
+  }
+  return merged;
 }
 
 absl::StatusOr<PalettePresetLibrary> PalettePresetLibrary::LoadFromDirectory(

@@ -194,7 +194,11 @@ void PaletteEditor::RefreshPalettePresetsIfChanged() {
                 std::filesystem::path(owner->filepath).parent_path())
                 .string()
           : "";
-  if (owner != preset_project_ || dir != preset_dir_) {
+  const std::string code_root = (owner && !owner->code_folder.empty())
+                                    ? owner->GetAbsolutePath(owner->code_folder)
+                                    : "";
+  if (owner != preset_project_ || dir != preset_dir_ ||
+      code_root != preset_code_root_) {
     (void)ReloadPalettePresets();
   }
 }
@@ -206,16 +210,26 @@ absl::Status PaletteEditor::ReloadPalettePresets() {
   preset_zone_index_ = 0;
   preset_query_[0] = '\0';
   preset_dir_.clear();
+  preset_code_root_.clear();
   if (!preset_project_ || preset_project_->filepath.empty()) {
     preset_status_ = absl::FailedPreconditionError(
         "Open a project to manage writable palette presets.");
     return preset_status_;
   }
+  const std::filesystem::path project_root =
+      std::filesystem::path(preset_project_->filepath).parent_path();
+  const std::filesystem::path code_root =
+      !preset_project_->code_folder.empty()
+          ? std::filesystem::path(
+                preset_project_->GetAbsolutePath(preset_project_->code_folder))
+          : std::filesystem::path{};
   preset_dir_ =
-      core::PalettePresetLibrary::DefaultDirectoryForProject(
-          std::filesystem::path(preset_project_->filepath).parent_path())
+      core::PalettePresetLibrary::DefaultDirectoryForProject(project_root)
           .string();
-  auto loaded = core::PalettePresetLibrary::LoadFromDirectory(preset_dir_);
+  preset_code_root_ = code_root.string();
+  auto loaded = core::PalettePresetLibrary::LoadFromDirectories(
+      core::PalettePresetLibrary::CandidateDirectoriesForProject(project_root,
+                                                                 code_root));
   preset_status_ = loaded.status();
   if (loaded.ok()) {
     preset_library_ = std::move(*loaded);

@@ -36,14 +36,25 @@ absl::Status WriteBgr555PalFile(const std::filesystem::path& pal_path,
                                 const std::vector<uint16_t>& colors);
 
 // Manages writable palette preset libraries stored as JSON + BGR555 .pal
-// files under a project's Data/palettes/presets/ directory.
+// files under a project's Data/palettes/presets/ (or assets/palettes/presets/
+// or code_folder/Data/graphics/palette_presets/) directory.
 class PalettePresetLibrary {
  public:
   static std::filesystem::path DefaultDirectoryForProject(
       const std::filesystem::path& project_root);
 
+  static std::filesystem::path DefaultDirectoryForCodeFolder(
+      const std::filesystem::path& code_root);
+
+  static std::vector<std::filesystem::path> CandidateDirectoriesForProject(
+      const std::filesystem::path& project_root,
+      const std::filesystem::path& code_root = {});
+
   static absl::StatusOr<PalettePresetLibrary> LoadFromDirectory(
       const std::filesystem::path& dir);
+
+  static absl::StatusOr<PalettePresetLibrary> LoadFromDirectories(
+      const std::vector<std::filesystem::path>& dirs);
 
   absl::Status SaveToDirectory(const std::filesystem::path& dir) const;
 
