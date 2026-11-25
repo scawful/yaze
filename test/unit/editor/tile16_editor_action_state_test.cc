@@ -1,6 +1,22 @@
 #include "app/editor/overworld/tile16/tile16_editor_action_state.h"
 
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "absl/cleanup/cleanup.h"
+#include "app/editor/overworld/tile16_editor.h"
+#include "app/gfx/core/bitmap.h"
+#include "app/gfx/render/tilemap.h"
+#include "app/gfx/resource/arena.h"
+#include "app/gfx/types/snes_palette.h"
+#include "app/gfx/types/snes_tile.h"
+#include "app/gui/core/drag_drop.h"
 #include "gtest/gtest.h"
+#include "rom/rom.h"
+#include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/tile16_metadata.h"
 
 namespace yaze::editor {
 namespace {
@@ -94,6 +110,252 @@ TEST(Tile16EditorActionStateTest, PaletteButtonSizeStaysUsableWhenNarrow) {
   EXPECT_FLOAT_EQ(ComputeTile16PaletteButtonSize(144.0f), 32.0f);
   EXPECT_FLOAT_EQ(ComputeTile16PaletteButtonSize(80.0f), 24.0f);
   EXPECT_FLOAT_EQ(ComputeTile16PaletteButtonSize(0.0f), 24.0f);
+}
+
+TEST(Tile16EditorActionStateTest,
+     ResolveTile8DropMapsAllEightBlocksetSlotsAcrossRows) {
+  const std::array<uint8_t, 8> blockset_sheets = {
+      0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+  };
+
+  uint16_t tile8_id = 0xFFFF;
+  ASSERT_TRUE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                  0x10, 0, 0, blockset_sheets, &tile8_id)
+                  .ok());
+  EXPECT_EQ(tile8_id, 0);
+
+  // Unaligned coordinates inside tile (col=1, row=0) of slot 0 still floor to
+  // tile (1, 0).
+  ASSERT_TRUE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                  0x10, 15, 7, blockset_sheets, &tile8_id)
+                  .ok());
+  EXPECT_EQ(tile8_id, 1);
+
+  // Slot 0 row 2, col 3 -> 0 * 64 + 2 * 16 + 3 = 35.
+  ASSERT_TRUE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                  0x10, 24, 16, blockset_sheets, &tile8_id)
+                  .ok());
+  EXPECT_EQ(tile8_id, 35);
+
+  // Slot 0 bottom-right tile (col=15, row=3) -> 63.
+  ASSERT_TRUE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                  0x10, 120, 24, blockset_sheets, &tile8_id)
+                  .ok());
+  EXPECT_EQ(tile8_id, 63);
+
+  // Slot 1 row 1, col 1 -> 1 * 64 + 1 * 16 + 1 = 81.
+  ASSERT_TRUE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                  0x11, 8, 8, blockset_sheets, &tile8_id)
+                  .ok());
+  EXPECT_EQ(tile8_id, 81);
+
+  // Slot 3 row 3, col 5 -> 3 * 64 + 3 * 16 + 5 = 245.
+  ASSERT_TRUE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                  0x13, 40, 24, blockset_sheets, &tile8_id)
+                  .ok());
+  EXPECT_EQ(tile8_id, 245);
+
+  // Slot 7 top-left and bottom-right -> 448 and 511.
+  ASSERT_TRUE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                  0x17, 0, 0, blockset_sheets, &tile8_id)
+                  .ok());
+  EXPECT_EQ(tile8_id, 448);
+
+  ASSERT_TRUE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                  0x17, 127, 31, blockset_sheets, &tile8_id)
+                  .ok());
+  EXPECT_EQ(tile8_id, 511);
+}
+
+TEST(Tile16EditorActionStateTest,
+     ResolveTile8DropResolves2x2BlockOffsetsFor16x16Drop) {
+  const std::array<uint8_t, 8> blockset_sheets = {
+      0x00, 0x05, 0x2A, 0x07, 0x08, 0x09, 0x0A, 0x0B,
+  };
+  constexpr std::array<std::pair<int, int>, 4> kOffsets = {{
+      {0, 0},
+      {8, 0},
+      {0, 8},
+      {8, 8},
+  }};
+  std::array<uint16_t, 4> resolved{};
+  for (int q = 0; q < 4; ++q) {
+    ASSERT_TRUE(ResolveTile8DropForOverworldSheet(0x2A, 16 + kOffsets[q].first,
+                                                  8 + kOffsets[q].second,
+                                                  blockset_sheets, &resolved[q])
+                    .ok());
+  }
+  EXPECT_EQ(resolved[0], 2 * 64 + 1 * 16 + 2);  // 146
+  EXPECT_EQ(resolved[1], 2 * 64 + 1 * 16 + 3);  // 147
+  EXPECT_EQ(resolved[2], 2 * 64 + 2 * 16 + 2);  // 162
+  EXPECT_EQ(resolved[3], 2 * 64 + 2 * 16 + 3);  // 163
+}
+
+TEST(Tile16EditorActionStateTest,
+     ResolveTile8DropRejectsOutOfBoundsAndUnloadedSheets) {
+  const std::array<uint8_t, 8> blockset_sheets = {
+      0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0xFF,
+  };
+
+  uint16_t out = 0xBEEF;
+  EXPECT_FALSE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                   0x01, -1, 0, blockset_sheets, &out)
+                   .ok());
+  EXPECT_EQ(out, 0xBEEF);
+
+  EXPECT_FALSE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                   0x01, 128, 0, blockset_sheets, &out)
+                   .ok());
+  EXPECT_EQ(out, 0xBEEF);
+
+  EXPECT_FALSE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                   0x01, 0, -1, blockset_sheets, &out)
+                   .ok());
+  EXPECT_EQ(out, 0xBEEF);
+
+  EXPECT_FALSE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                   0x01, 0, 32, blockset_sheets, &out)
+                   .ok());
+  EXPECT_EQ(out, 0xBEEF);
+
+  // Sheet not present in the 8-slot blockset.
+  EXPECT_FALSE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                   0x42, 0, 0, blockset_sheets, &out)
+                   .ok());
+  EXPECT_EQ(out, 0xBEEF);
+
+  // Negative (scratch) or 0xFF sentinel must be rejected even if slot has 0xFF.
+  EXPECT_FALSE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                   -1, 0, 0, blockset_sheets, &out)
+                   .ok());
+  EXPECT_EQ(out, 0xBEEF);
+
+  EXPECT_FALSE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                   0xFF, 0, 0, blockset_sheets, &out)
+                   .ok());
+  EXPECT_EQ(out, 0xBEEF);
+
+  EXPECT_FALSE(Tile16Editor::ResolveTile8DropForOverworldSheet(
+                   0x01, 0, 0, blockset_sheets, nullptr)
+                   .ok());
+}
+
+TEST(Tile16EditorActionStateTest,
+     ApplyGfxSubsetDropUpdatesQuadrantsAndRecordsUndoSafely) {
+  absl::Cleanup clear_arena([] { gfx::Arena::Get().ClearTextureQueue(); });
+
+  auto rom = std::make_unique<Rom>();
+  rom->Expand(0x300000);
+  const gfx::Tile16 initial_tile(gfx::TileInfo(1, 2, false, false, false),
+                                 gfx::TileInfo(2, 3, false, true, false),
+                                 gfx::TileInfo(3, 4, true, false, false),
+                                 gfx::TileInfo(4, 5, false, false, true));
+  ASSERT_TRUE(rom->WriteTile16(0, zelda3::kTile16Ptr, initial_tile).ok());
+
+  std::vector<gfx::SnesColor> colors;
+  colors.reserve(256);
+  for (int i = 0; i < 256; ++i) {
+    colors.emplace_back(static_cast<uint8_t>(i), static_cast<uint8_t>(i),
+                        static_cast<uint8_t>(i));
+  }
+  colors[0].set_transparent(true);
+  gfx::SnesPalette palette(colors);
+
+  std::vector<uint8_t> tile16_data(128 * 32, 0);
+  auto tile16_blockset = std::make_unique<gfx::Tilemap>(
+      gfx::CreateTilemap(nullptr, tile16_data, 128, 32, 16,
+                         zelda3::kNumTile16Individual, palette));
+
+  // 128x256 holds 8 sheets x 64 Tile8s = 512 Tile8 entries.
+  gfx::Bitmap current_gfx_bmp;
+  current_gfx_bmp.Create(128, 256, 8, std::vector<uint8_t>(128 * 256, 1));
+  current_gfx_bmp.SetPalette(palette);
+
+  gfx::Bitmap tile16_blockset_bmp;
+  tile16_blockset_bmp.Create(128, 32, 8, tile16_data);
+  tile16_blockset_bmp.SetPalette(palette);
+
+  std::array<uint8_t, 0x200> collision_types{};
+  Tile16Editor editor(rom.get(), tile16_blockset.get());
+  ASSERT_TRUE(
+      editor.Initialize(tile16_blockset_bmp, current_gfx_bmp, collision_types)
+          .ok());
+  editor.set_palette(palette);
+  editor.SetSlotSheetIds({0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17});
+
+  // 1. Non-blockset / negative sheet drops fail cleanly without mutation.
+  gui::GfxSubsetDragPayload invalid_drop;
+  invalid_drop.source_sheet_id = 0x55;
+  invalid_drop.x = 0;
+  invalid_drop.y = 0;
+  invalid_drop.width = 8;
+  invalid_drop.height = 8;
+  EXPECT_FALSE(editor.ApplyGfxSubsetDrop(1, invalid_drop).ok());
+  EXPECT_TRUE(editor.drop_feedback_is_error());
+  EXPECT_FALSE(editor.drop_feedback().empty());
+  EXPECT_EQ(editor.current_tile16_data().tile1_.id_, 2);
+  EXPECT_FALSE(editor.has_pending_changes());
+
+  gui::GfxSubsetDragPayload scratch_drop = invalid_drop;
+  scratch_drop.source_sheet_id = -1;
+  EXPECT_FALSE(editor.ApplyGfxSubsetDrop(0, scratch_drop).ok());
+  EXPECT_TRUE(editor.drop_feedback_is_error());
+  EXPECT_EQ(editor.current_tile16_data().tile0_.id_, 1);
+
+  // 2. 8x8 drop updates the targeted quadrant id_ while keeping metadata and
+  //    pushes an undo step.
+  gui::GfxSubsetDragPayload tile8_drop;
+  tile8_drop.source_sheet_id = 0x11;  // slot 1
+  tile8_drop.x = 16;                  // col 2
+  tile8_drop.y = 8;                   // row 1 -> 1*64 + 1*16 + 2 = 82
+  tile8_drop.width = 8;
+  tile8_drop.height = 8;
+  ASSERT_TRUE(editor.ApplyGfxSubsetDrop(1, tile8_drop).ok());
+  EXPECT_FALSE(editor.drop_feedback_is_error());
+  EXPECT_EQ(editor.current_tile16_data().tile1_.id_, 82);
+  EXPECT_EQ(editor.current_tile16_data().tile1_.palette_, 3);
+  EXPECT_TRUE(editor.current_tile16_data().tile1_.horizontal_mirror_);
+  EXPECT_TRUE(editor.has_pending_changes());
+
+  ASSERT_TRUE(editor.Undo().ok());
+  EXPECT_EQ(editor.current_tile16_data().tile1_.id_, 2);
+
+  // 3. 16x16 drop that extends past 128px width fails before mutating.
+  gui::GfxSubsetDragPayload oob_block16;
+  oob_block16.source_sheet_id = 0x12;
+  oob_block16.x = 120;
+  oob_block16.y = 0;
+  oob_block16.width = 16;
+  oob_block16.height = 16;
+  EXPECT_FALSE(editor.ApplyGfxSubsetDrop(0, oob_block16).ok());
+  EXPECT_TRUE(editor.drop_feedback_is_error());
+  EXPECT_EQ(editor.current_tile16_data().tile0_.id_, 1);
+
+  // 4. 16x16 drop updates all 4 quadrants (TL, TR, BL, BR) and is undoable.
+  gui::GfxSubsetDragPayload block16_drop;
+  block16_drop.source_sheet_id = 0x12;  // slot 2
+  block16_drop.x = 16;                  // col 2..3
+  block16_drop.y = 16;                  // row 2..3 -> 2*64 + 2*16 + 2 = 162
+  block16_drop.width = 16;
+  block16_drop.height = 16;
+  ASSERT_TRUE(editor.ApplyGfxSubsetDrop(0, block16_drop).ok());
+  EXPECT_FALSE(editor.drop_feedback_is_error());
+  EXPECT_EQ(editor.current_tile16_data().tile0_.id_, 162);
+  EXPECT_EQ(editor.current_tile16_data().tile1_.id_, 163);
+  EXPECT_EQ(editor.current_tile16_data().tile2_.id_, 178);
+  EXPECT_EQ(editor.current_tile16_data().tile3_.id_, 179);
+
+  ASSERT_TRUE(editor.Undo().ok());
+  EXPECT_EQ(editor.current_tile16_data().tile0_.id_, 1);
+  EXPECT_EQ(editor.current_tile16_data().tile1_.id_, 2);
+  EXPECT_EQ(editor.current_tile16_data().tile2_.id_, 3);
+  EXPECT_EQ(editor.current_tile16_data().tile3_.id_, 4);
+
+  ASSERT_TRUE(editor.Redo().ok());
+  EXPECT_EQ(editor.current_tile16_data().tile0_.id_, 162);
+  EXPECT_EQ(editor.current_tile16_data().tile1_.id_, 163);
+  EXPECT_EQ(editor.current_tile16_data().tile2_.id_, 178);
+  EXPECT_EQ(editor.current_tile16_data().tile3_.id_, 179);
 }
 
 }  // namespace

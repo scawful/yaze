@@ -22,6 +22,7 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/canvas/item_context_menu.h"
+#include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
@@ -244,6 +245,7 @@ void Tile16Editor::DrawTile16Metadata() {
         ImGui::Image((ImTextureID)(intptr_t)preview.texture(),
                      ImVec2(32.0f, 32.0f), ImVec2(u, v),
                      ImVec2(u + 0.5f, v + 0.5f));
+        HandleGfxSubsetDropTarget(quadrant);
         ImGui::SameLine();
       }
       ImGui::BeginGroup();
@@ -320,6 +322,7 @@ void Tile16Editor::DrawTile16Metadata() {
                      "map palette & preview."));
       }
       ImGui::EndGroup();
+      HandleGfxSubsetDropTarget(quadrant);
       ImGui::PopID();
     }
     ImGui::EndTable();
@@ -844,6 +847,46 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
       }
     }
 
+    if (ImGui::BeginDragDropTarget()) {
+      const ImGuiIO& io = ImGui::GetIO();
+      const ImVec2 canvas_pos = tile16_edit_canvas_.zero_point();
+      const ImVec2 mouse_pos(io.MousePos.x - canvas_pos.x,
+                             io.MousePos.y - canvas_pos.y);
+      const ImVec2 tile_position =
+          Tile16PreviewDisplayPixelToTilePosition(mouse_pos);
+      const int tile_x = std::clamp(static_cast<int>(tile_position.x), 0, 15);
+      const int tile_y = std::clamp(static_cast<int>(tile_position.y), 0, 15);
+      const int hovered_quad = (tile_x >= 8 ? 1 : 0) + (tile_y >= 8 ? 2 : 0);
+
+      if (const ImGuiPayload* peek = ImGui::GetDragDropPayload();
+          peek != nullptr && peek->IsDataType(gui::kDragPayloadGfxSubset) &&
+          peek->DataSize == sizeof(gui::GfxSubsetDragPayload) &&
+          tile16_edit_rt.draw_list != nullptr) {
+        const auto* preview =
+            static_cast<const gui::GfxSubsetDragPayload*>(peek->Data);
+        const float q_px = kTile8Size * kTile8DisplayScale;
+        if (preview->width == 16 && preview->height == 16) {
+          tile16_edit_rt.draw_list->AddRect(
+              canvas_pos,
+              ImVec2(canvas_pos.x + q_px * 2.0f, canvas_pos.y + q_px * 2.0f),
+              ImGui::GetColorU32(gui::GetAccentColor()), 0.0f, ImDrawFlags_None,
+              2.0f);
+        } else if (preview->width == 8 && preview->height == 8) {
+          const ImVec2 q_min(canvas_pos.x + (hovered_quad % 2) * q_px,
+                             canvas_pos.y + (hovered_quad / 2) * q_px);
+          tile16_edit_rt.draw_list->AddRect(
+              q_min, ImVec2(q_min.x + q_px, q_min.y + q_px),
+              ImGui::GetColorU32(gui::GetAccentColor()), 0.0f, ImDrawFlags_None,
+              2.0f);
+        }
+      }
+
+      if (gui::GfxSubsetDragPayload subset; gui::AcceptGfxSubsetDrop(&subset)) {
+        (void)ApplyGfxSubsetDrop(hovered_quad, subset);
+      }
+      ImGui::EndDragDropTarget();
+    }
+
     gui::EndCanvas(tile16_edit_canvas_, tile16_edit_rt, tile16_edit_frame_opts);
   }
   ImGui::EndChild();
@@ -891,6 +934,13 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
     Checkbox(tr("Y Flip"), session_.mutable_y_flip());
     Checkbox(tr("Priority"), session_.mutable_priority_tile());
     ImGui::EndGroup();
+  }
+
+  if (!drop_feedback_.empty()) {
+    gui::StyleColorGuard feedback_col(
+        ImGuiCol_Text, drop_feedback_is_error_ ? gui::GetErrorColor()
+                                               : gui::GetSuccessColor());
+    ImGui::TextWrapped("%s", drop_feedback_.c_str());
   }
 
   draw_status.Update(DrawPrimaryActionControls());
@@ -1509,6 +1559,7 @@ absl::Status Tile16Editor::DrawBrushAndTilePaletteControls(
         ImGui::TextDisabled(tr("Keys 1..4: focus TL/TR/BL/BR"));
         ImGui::EndTooltip();
       }
+      HandleGfxSubsetDropTarget(q);
     }
 
     const gfx::TileInfo& active_info =

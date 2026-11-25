@@ -23,6 +23,9 @@
 #include "util/notify.h"
 
 namespace yaze {
+namespace gui {
+struct GfxSubsetDragPayload;
+}  // namespace gui
 namespace zelda3 {
 struct GameData;
 class Overworld;
@@ -274,6 +277,14 @@ class Tile16Editor : public gfx::GfxContext {
   uint16_t GetSlotSheetId(int slot) const {
     return session_.GetSlotSheetId(slot);
   }
+  std::array<uint8_t, 8> ActiveBlocksetSheets() const;
+  static absl::Status ResolveTile8DropForOverworldSheet(
+      int source_sheet_id, int pixel_x, int pixel_y,
+      const std::array<uint8_t, 8>& blockset_sheets, uint16_t* out_tile8_id);
+  absl::Status ApplyGfxSubsetDrop(int target_quadrant,
+                                  const gui::GfxSubsetDragPayload& subset);
+  const std::string& drop_feedback() const { return drop_feedback_; }
+  bool drop_feedback_is_error() const { return drop_feedback_is_error_; }
   int GetActualPaletteSlotForCurrentTile16() const {
     return session_.GetActualPaletteSlotForCurrentTile16();
   }
@@ -373,6 +384,7 @@ class Tile16Editor : public gfx::GfxContext {
   absl::Status DrawPrimaryActionControls();
   void DrawTile16Metadata();
   absl::Status CloneCurrentToDestination(int dest_id);
+  bool HandleGfxSubsetDropTarget(int target_quadrant);
 
   Tile16EditSession session_;
   gfx::Bitmap stamp_preview_bitmap_;
@@ -404,6 +416,8 @@ class Tile16Editor : public gfx::GfxContext {
   PaletteEditor palette_editor_;
   absl::Status status_;
   std::string last_history_message_;
+  std::string drop_feedback_;
+  bool drop_feedback_is_error_ = false;
   absl::Status graphics_open_status_;
   absl::Status graphics_refresh_status_;
   int clone_dest_id_ = 0;
@@ -424,6 +438,13 @@ class Tile16Editor : public gfx::GfxContext {
   int quick_index_ = 0;
   Tile16UsageFilter local_usage_filter_ = Tile16UsageFilter::kAll;
 };
+
+inline absl::Status ResolveTile8DropForOverworldSheet(
+    int source_sheet_id, int pixel_x, int pixel_y,
+    const std::array<uint8_t, 8>& blockset_sheets, uint16_t* out_tile8_id) {
+  return Tile16Editor::ResolveTile8DropForOverworldSheet(
+      source_sheet_id, pixel_x, pixel_y, blockset_sheets, out_tile8_id);
+}
 
 }  // namespace editor
 }  // namespace yaze

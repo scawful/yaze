@@ -36,6 +36,22 @@ class GraphicsScratchView;
 struct CatalogAssetPreview;
 struct ImportedSheetImage;
 
+/// Transforms a pixel selection/stamp in place: optional horizontal and
+/// vertical flips followed by `rotate_90_cw_steps` 90-degree clockwise
+/// rotations. Odd rotation steps swap `width` and `height`.
+void TransformPixelSelection(PixelSelection& stamp, bool flip_h, bool flip_v,
+                             int rotate_90_cw_steps);
+
+/// Remaps any non-zero pixel index >= `target_max_colors` inside `drop` to the
+/// closest opaque index in `1..target_max_colors-1` using weighted RGB555
+/// distance between `src_palette` and `dst_palette`, falling back to
+/// `1 + (idx % (target_max_colors - 1))` when palettes are empty or missing.
+/// Returns the number of remapped pixels.
+int RemapSubsetDropToTargetPalette(gui::GfxSubsetDragPayload& drop,
+                                   int target_max_colors,
+                                   const gfx::SnesPalette& src_palette,
+                                   const gfx::SnesPalette& dst_palette);
+
 /**
  * @brief Main pixel editing panel for graphics sheets
  *
@@ -124,6 +140,10 @@ class PixelEditorPanel : public WindowContent {
       state_->show_pixel_info_tooltip = show;
     }
   }
+  bool auto_remap_out_of_depth() const { return auto_remap_out_of_depth_; }
+  void set_auto_remap_out_of_depth(bool enable) {
+    auto_remap_out_of_depth_ = enable;
+  }
   // Compact canvas + tools for EmbeddedTool hosts (no sheet tabs / source split).
   void DrawEmbeddedSurface();
 
@@ -191,6 +211,7 @@ class PixelEditorPanel : public WindowContent {
   void DrawDonorPicker();
   void AcceptDonorStamp();
   void AcceptCanvasExternalDrops();
+  bool AcceptExternalDropPayloads();
   void ApplyCatalogArtDropAtCursor(const CatalogAssetPreview& asset,
                                    const gui::CatalogArtDragPayload& drop);
   absl::Status StampIndexedRectangle(const PixelSelection& stamp, int x, int y,
@@ -203,6 +224,9 @@ class PixelEditorPanel : public WindowContent {
                                      gui::GfxSubsetDragPayload* out) const;
   void DrawPopoutSubsetControls(int source_sheet_id, int bpp,
                                 const char* id_suffix);
+  gfx::SnesPalette SourcePaletteForDonor() const;
+  gfx::SnesPalette SubsetSourcePalette(int source_sheet_id) const;
+  bool ApplyPopoutTarget(const std::string& popout_key);
   void PaintDonorStamp(int x, int y);
   absl::Status CaptureDonorStamp();
   absl::Status CheckStampPlacement(const PixelSelection& stamp, int x, int y,
@@ -213,6 +237,10 @@ class PixelEditorPanel : public WindowContent {
     int x0 = 0, y0 = 0, x1 = 7, y1 = 7;
     bool tile_grid = true;
     bool skip_zero = true;
+    bool use_dest_palette = true;
+    bool flip_h = false;
+    bool flip_v = false;
+    int rotate_90_cw = 0;
     bool open = false;
     bool use_image = false;
     std::shared_ptr<const ImportedSheetImage> image;
@@ -481,14 +509,25 @@ class PixelEditorPanel : public WindowContent {
   struct PopoutViewState {
     float zoom = 4.0f;
     bool fit_requested = false;
+    bool subset_flip_h = false;
+    bool subset_flip_v = false;
+    int subset_rotate_90_cw = 0;
+  };
+  struct ScratchDisplayBitmap {
+    gfx::Bitmap bitmap;
+    uint64_t revision = 0;
   };
   std::vector<uint16_t> popped_out_sheets_;
   std::vector<uint64_t> popped_out_scratch_assets_;
   std::map<std::string, std::unique_ptr<gui::Canvas>> popout_canvases_;
   std::map<std::string, PopoutViewState> popout_view_states_;
+  std::map<uint64_t, ScratchDisplayBitmap> popout_scratch_bitmaps_;
+  PopoutViewState fallback_popout_view_state_;
   std::string active_stroke_popout_key_;
   std::string rendering_popout_key_;
   std::string focus_popout_key_;
+  bool auto_remap_out_of_depth_ = false;
+  gfx::SnesPalette last_subset_source_palette_;
   bool request_swap_colors_popup_ = false;
   AnnotationCanvasTool annotation_tool_;
   std::function<const project::YazeProject*()> project_provider_;

@@ -395,6 +395,125 @@ class TestRule4EmbeddedTools(unittest.TestCase):
             self.assertEqual([], violations)
 
 
+class TestRule5HardcodedItemWidth(unittest.TestCase):
+    def test_flags_large_raw_pixel_set_next_item_width(self):
+        code = "\n".join(
+            [
+                "void Draw(bool compact) {",
+                "  ImGui::SetNextItemWidth(80);",
+                "  ImGui::SetNextItemWidth(172);",
+                "  ImGui::SetNextItemWidth(320.0f);",
+                "  SetNextItemWidth((140.0f));",
+                "  ImGui::SetNextItemWidth(compact ? 120.0f : 220.0f);",
+                "  ImGui::SetNextItemWidth(",
+                "      200.0f);",
+                "}",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rel = "src/app/editor/graphics/widths.cc"
+            _write(root, rel, code)
+            violations = lint.lint_targets(root, {rel: (code, None)})
+            self.assertEqual([2, 3, 4, 5, 6, 7], [v.line for v in violations])
+            for v in violations:
+                self.assertEqual(lint.RULE_ITEM_WIDTH, v.rule)
+                self.assertIn("GetFontSize()", v.remediation)
+                self.assertIn("ScaledPx", v.remediation)
+
+    def test_allows_em_scaled_small_stretch_and_opt_out(self):
+        code = "\n".join(
+            [
+                "void Draw(bool compact, float avail) {",
+                "  ImGui::SetNextItemWidth(-1.0f);",
+                "  ImGui::SetNextItemWidth(-FLT_MIN);",
+                "  ImGui::SetNextItemWidth(42.0f);",
+                "  ImGui::SetNextItemWidth(79.5f);",
+                "  ImGui::SetNextItemWidth(gui::ScaledPx(160.0f));",
+                "  ImGui::SetNextItemWidth(gui::ScaledSize(90.0f, 0.0f).x);",
+                "  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);",
+                "  ImGui::SetNextItemWidth(std::min(avail, ImGui::GetFontSize() * 12.0f));",
+                "  ImGui::SetNextItemWidth(gui::LayoutHelpers::GetComboWidth());",
+                "  ImGui::SetNextItemWidth(compact ? gui::ScaledPx(90.0f) : ImGui::GetFontSize() * 12.0f);",
+                "  ImGui::SetNextItemWidth(240.0f); // yaze-lint: allow-width",
+                "  // yaze-lint: allow-width",
+                "  ImGui::SetNextItemWidth(320.0f);",
+                "  // ImGui::SetNextItemWidth(280.0f);",
+                '  const char* doc = "ImGui::SetNextItemWidth(280.0f)";',
+                "}",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rel = "src/app/editor/oracle/clean_widths.cc"
+            _write(root, rel, code)
+            violations = lint.lint_targets(root, {rel: (code, None)})
+            self.assertEqual([], violations)
+
+    def test_inline_allow_width_does_not_leak_and_staged_ignores_legacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_repo(root)
+            rel = "src/app/editor/graphics/legacy_widths.cc"
+            _write(
+                root,
+                rel,
+                "\n".join(
+                    [
+                        "void Draw() {",
+                        "  ImGui::SetNextItemWidth(160.0f);",
+                        "  ImGui::SetNextItemWidth(200.0f); // yaze-lint: allow-width",
+                        "}",
+                    ]
+                )
+                + "\n",
+            )
+            _git(root, "add", ".")
+            _git(root, "commit", "-m", "legacy width debt")
+
+            # Clean em-scaled addition on the same file must pass --staged.
+            _write(
+                root,
+                rel,
+                "\n".join(
+                    [
+                        "void Draw() {",
+                        "  ImGui::SetNextItemWidth(160.0f);",
+                        "  ImGui::SetNextItemWidth(200.0f); // yaze-lint: allow-width",
+                        "  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);",
+                        "}",
+                    ]
+                )
+                + "\n",
+            )
+            _git(root, "add", rel)
+            rc, out, err = _run_cli(["--root", str(root), "--staged"])
+            self.assertEqual(0, rc, out + err)
+
+            # Adding a raw 180px SetNextItemWidth without allow-width must fail --staged.
+            _write(
+                root,
+                rel,
+                "\n".join(
+                    [
+                        "void Draw() {",
+                        "  ImGui::SetNextItemWidth(160.0f);",
+                        "  ImGui::SetNextItemWidth(200.0f); // yaze-lint: allow-width",
+                        "  ImGui::SetNextItemWidth(180.0f);",
+                        "}",
+                    ]
+                )
+                + "\n",
+            )
+            _git(root, "add", rel)
+            rc, out, err = _run_cli(["--root", str(root), "--staged", "--json"])
+            self.assertEqual(1, rc, out + err)
+            payload = json.loads(out)
+            self.assertEqual(1, payload["total_violations"])
+            self.assertEqual(lint.RULE_ITEM_WIDTH, payload["violations"][0]["rule"])
+            self.assertEqual(4, payload["violations"][0]["line"])
+
+
 class TestDiffModesAndPreCommitIntegration(unittest.TestCase):
     def test_diff_base_and_staged_ignore_untouched_debt_and_catch_added_lines(self):
         with tempfile.TemporaryDirectory() as tmp:

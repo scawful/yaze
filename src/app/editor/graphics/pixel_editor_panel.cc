@@ -8,8 +8,10 @@
 #include <memory>
 #include <queue>
 
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/string_view.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/graphics_undo_actions.h"
@@ -47,6 +49,9 @@ void PixelEditorPanel::Initialize() {
 PixelEditorPanel::~PixelEditorPanel() {
   gfx::Arena::Get().RetireBitmap(context_sheet_);
   gfx::Arena::Get().RetireBitmap(scratch_display_bitmap_);
+  for (auto& [id, entry] : popout_scratch_bitmaps_) {
+    gfx::Arena::Get().RetireBitmap(entry.bitmap);
+  }
 }
 
 bool PixelEditorPanel::HasActiveStroke() const {
@@ -332,6 +337,11 @@ void PixelEditorPanel::ClosePoppedOutScratchCanvas(uint64_t asset_id) {
       popped_out_scratch_assets_.end());
   popout_canvases_.erase(absl::StrFormat(
       "scratch_%llu", static_cast<unsigned long long>(asset_id)));
+  if (auto it = popout_scratch_bitmaps_.find(asset_id);
+      it != popout_scratch_bitmaps_.end()) {
+    gfx::Arena::Get().RetireBitmap(it->second.bitmap);
+    popout_scratch_bitmaps_.erase(it);
+  }
 }
 
 void PixelEditorPanel::DrawActiveContextBar() {
@@ -1023,7 +1033,64 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
   }
   const uint16_t saved_sheet = state_->current_sheet_id;
   const std::optional<uint64_t> saved_scratch = state_->active_scratch_asset_id;
-  bool keep_active_sheet = false;
+  const bool saved_cursor_in = cursor_in_canvas_;
+  const int saved_cursor_x = cursor_x_;
+  const int saved_cursor_y = cursor_y_;
+
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  const ImVec2 work_pos = vp ? vp->WorkPos : ImVec2(0.0f, 0.0f);
+  int popout_window_index = 0;
+
+  auto draw_popout_canvas_child = [&](const std::string& key,
+                                      const PopoutViewState& pview,
+                                      const std::string& missing_msg) {
+    if (pview.fit_requested) {
+      ImGui::SetNextWindowScroll(ImVec2(0, 0));
+    }
+    const std::string child_id = absl::StrCat("##PopoutCanvasArea_", key);
+    if (ImGui::BeginChild(child_id.c_str(), ImVec2(0, 0), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_HorizontalScrollbar)) {
+      auto& c_ptr = popout_canvases_[key];
+      if (!c_ptr) {
+        c_ptr = std::make_unique<gui::Canvas>(
+            absl::StrCat("PopoutCanvas_", key), ImVec2(128.0f, 32.0f),
+            gui::CanvasGridSize::k8x8);
+      }
+      active_canvas_ = c_ptr.get();
+      rendering_popout_key_ = key;
+      auto& sheet = DisplaySheet();
+      if (sheet.is_active()) {
+        DrawActiveCanvasSurface(sheet);
+        // If the cursor is in the child padding outside the scaled sheet rect,
+        // still allow dropping a subset onto this popped-out sheet window.
+        if (!ImGui::IsItemHovered(
+                ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+          ImGuiWindow* child_win = ImGui::GetCurrentWindow();
+          if (child_win != nullptr &&
+              ImGui::BeginDragDropTargetCustom(
+                  child_win->InnerRect,
+                  child_win->GetID("##PopoutChildDrop"))) {
+            AcceptExternalDropPayloads();
+            ImGui::EndDragDropTarget();
+          }
+        }
+      } else if (!missing_msg.empty()) {
+        ImGui::TextDisabled("%s", missing_msg.c_str());
+      }
+      rendering_popout_key_.clear();
+      active_canvas_ = &canvas_;
+    }
+    ImGui::EndChild();
+  };
+
+  auto place_popout_inline = [](float next_w) {
+    const float row_right =
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const float sp = ImGui::GetStyle().ItemSpacing.x;
+    if (ImGui::GetItemRectMax().x + sp + next_w <= row_right) {
+      ImGui::SameLine();
+    }
+  };
 
   // Render popped-out ROM sheet canvas windows (clean canvas + minimal zoom/palette).
   std::vector<uint16_t> close_sheets;
@@ -1036,8 +1103,16 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
       ImGui::SetNextWindowFocus();
       focus_popout_key_.clear();
     }
+    const ImVec2 default_pos(
+        work_pos.x + 32.0f +
+            static_cast<float>(popout_window_index % 2) * 536.0f,
+        work_pos.y + 48.0f +
+            static_cast<float>(popout_window_index / 2) * 336.0f);
+    ImGui::SetNextWindowPos(default_pos, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(520, 320), ImGuiCond_FirstUseEver);
+    ++popout_window_index;
     if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoCollapse)) {
+      gui::IdScope popout_scope(key.c_str());
       state_->active_scratch_asset_id.reset();
       state_->current_sheet_id = sheet_id;
       auto& pview =
@@ -1045,7 +1120,6 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
               .try_emplace(key, PopoutViewState{state_->zoom_level, false})
               .first->second;
 
-      // Minimal 1-line zoom + palette strip ONLY (no stacked metadata bars).
       const float btn_sz = ImGui::GetFrameHeight();
       ImGui::TextColored(gui::GetInfoColor(), "$%02X", sheet_id);
       ImGui::SameLine();
@@ -1062,7 +1136,6 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
       if (ImGui::SmallButton("Fit##PopFit")) {
         pview.fit_requested = true;
       }
-      ImGui::SameLine();
       const auto& pal = DisplayPalette();
       constexpr auto kSwatchFlags =
           ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder;
@@ -1085,42 +1158,17 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
               ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 1.5f);
         }
       }
-      ImGui::SameLine();
       DrawPopoutSubsetControls(static_cast<int>(sheet_id),
-                               max_colors > 8 ? 4 : 3, "Pop");
-      ImGui::SameLine();
+                               max_colors > 8 ? 4 : 3, key.c_str());
+      const float dock_w =
+          ImGui::CalcTextSize("Dock").x + ImGui::GetStyle().FramePadding.x * 2;
+      place_popout_inline(dock_w);
       if (ImGui::SmallButton("Dock##PopDock")) {
         open = false;
       }
 
-      if (pview.fit_requested) {
-        ImGui::SetNextWindowScroll(ImVec2(0, 0));
-      }
-      ImGui::BeginChild("##PopoutCanvasArea", ImVec2(0, 0),
-                        ImGuiChildFlags_None,
-                        ImGuiWindowFlags_HorizontalScrollbar);
-      auto& c_ptr = popout_canvases_[key];
-      if (!c_ptr) {
-        c_ptr = std::make_unique<gui::Canvas>(
-            absl::StrCat("PopoutCanvas_", key), ImVec2(128, 32),
-            gui::CanvasGridSize::k8x8);
-      }
-      active_canvas_ = c_ptr.get();
-      rendering_popout_key_ = key;
-      auto& sheet = DisplaySheet();
-      if (sheet.is_active()) {
-        DrawActiveCanvasSurface(sheet);
-      } else {
-        ImGui::TextDisabled(tr("Sheet %02X is not active"), sheet_id);
-      }
-      rendering_popout_key_.clear();
-      active_canvas_ = &canvas_;
-      if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
-          ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows) ||
-          active_stroke_popout_key_ == key) {
-        keep_active_sheet = true;
-      }
-      ImGui::EndChild();
+      draw_popout_canvas_child(
+          key, pview, absl::StrFormat("Sheet %02X is not active", sheet_id));
     }
     ImGui::End();
     if (!open) {
@@ -1150,8 +1198,16 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
         ImGui::SetNextWindowFocus();
         focus_popout_key_.clear();
       }
+      const ImVec2 default_pos(
+          work_pos.x + 32.0f +
+              static_cast<float>(popout_window_index % 2) * 536.0f,
+          work_pos.y + 48.0f +
+              static_cast<float>(popout_window_index / 2) * 336.0f);
+      ImGui::SetNextWindowPos(default_pos, ImGuiCond_FirstUseEver);
       ImGui::SetNextWindowSize(ImVec2(520, 320), ImGuiCond_FirstUseEver);
+      ++popout_window_index;
       if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoCollapse)) {
+        gui::IdScope popout_scope(key.c_str());
         state_->active_scratch_asset_id = asset_id;
         auto& pview =
             popout_view_states_
@@ -1196,39 +1252,15 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
                 ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 1.5f);
           }
         }
-        ImGui::SameLine();
-        DrawPopoutSubsetControls(-1, asset->bpp, "PopS");
-        ImGui::SameLine();
+        DrawPopoutSubsetControls(-1, asset->bpp, key.c_str());
+        const float dock_w = ImGui::CalcTextSize("Dock").x +
+                             ImGui::GetStyle().FramePadding.x * 2;
+        place_popout_inline(dock_w);
         if (ImGui::SmallButton("Dock##PopSDock")) {
           open = false;
         }
 
-        if (pview.fit_requested) {
-          ImGui::SetNextWindowScroll(ImVec2(0, 0));
-        }
-        ImGui::BeginChild("##PopoutScratchArea", ImVec2(0, 0),
-                          ImGuiChildFlags_None,
-                          ImGuiWindowFlags_HorizontalScrollbar);
-        auto& c_ptr = popout_canvases_[key];
-        if (!c_ptr) {
-          c_ptr = std::make_unique<gui::Canvas>(
-              absl::StrCat("PopoutCanvas_", key), ImVec2(128.0f, 32.0f),
-              gui::CanvasGridSize::k8x8);
-        }
-        active_canvas_ = c_ptr.get();
-        rendering_popout_key_ = key;
-        auto& sheet = DisplaySheet();
-        if (sheet.is_active()) {
-          DrawActiveCanvasSurface(sheet);
-        }
-        rendering_popout_key_.clear();
-        active_canvas_ = &canvas_;
-        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
-            ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows) ||
-            active_stroke_popout_key_ == key) {
-          keep_active_sheet = true;
-        }
-        ImGui::EndChild();
+        draw_popout_canvas_child(key, pview, "");
       }
       ImGui::End();
       if (!open) {
@@ -1242,10 +1274,13 @@ void PixelEditorPanel::DrawPoppedOutCanvases() {
     ClosePoppedOutScratchCanvas(id);
   }
 
-  if (!keep_active_sheet) {
-    state_->current_sheet_id = saved_sheet;
-    state_->active_scratch_asset_id = saved_scratch;
-  }
+  // Always restore the main editor's active target and cursor tracking so
+  // hovering or sampling inside popped-out sheets never clobbers them.
+  state_->current_sheet_id = saved_sheet;
+  state_->active_scratch_asset_id = saved_scratch;
+  cursor_in_canvas_ = saved_cursor_in;
+  cursor_x_ = saved_cursor_x;
+  cursor_y_ = saved_cursor_y;
 }
 
 gfx::SnesPalette PixelEditorPanel::DisplayPalette() const {
@@ -1262,7 +1297,11 @@ gfx::SnesPalette PixelEditorPanel::DisplayPalette() const {
   if (const auto* target = state_->SourceTarget()) {
     return target->palette;
   }
-  const auto& sheet = gfx::Arena::Get().gfx_sheets()[state_->current_sheet_id];
+  const auto& sheets = gfx::Arena::Get().gfx_sheets();
+  if (state_->current_sheet_id >= sheets.size()) {
+    return {};
+  }
+  const auto& sheet = sheets[state_->current_sheet_id];
   const auto* palette = platform::GetSurfacePalette(sheet.surface());
   if (!palette) {
     return {};
@@ -1282,37 +1321,52 @@ gfx::SnesPalette PixelEditorPanel::DisplayPalette() const {
   return gfx::SnesPalette(colors);
 }
 
+namespace {
+void SyncScratchBitmap(gfx::Bitmap& bmp, const GraphicsScratchAsset& scratch,
+                       bool force_update) {
+  const bool needs_create = !bmp.is_active();
+  if (!needs_create && !force_update) {
+    return;
+  }
+  if (needs_create) {
+    bmp.Create(128, 32, 8, scratch.pixels);
+  } else {
+    bmp.set_data(scratch.pixels);
+  }
+  std::vector<SDL_Color> colors(16);
+  for (int i = 0; i < 16; ++i) {
+    const uint16_t c = scratch.palette[i];
+    colors[i] = {static_cast<Uint8>((c & 31) * 255 / 31),
+                 static_cast<Uint8>(((c >> 5) & 31) * 255 / 31),
+                 static_cast<Uint8>(((c >> 10) & 31) * 255 / 31),
+                 static_cast<Uint8>(i == 0 ? 0 : 255)};
+  }
+  bmp.SetPalette(colors);
+  bmp.metadata().purpose = gfx::Bitmap::BitmapPurpose::kPreview;
+  gfx::Arena::Get().QueueTextureCommand(
+      needs_create ? gfx::Arena::TextureCommandType::CREATE
+                   : gfx::Arena::TextureCommandType::UPDATE,
+      &bmp);
+}
+}  // namespace
+
 gfx::Bitmap& PixelEditorPanel::DisplaySheet() {
   if (const auto* scratch = ActiveScratchAsset()) {
     const uint64_t rev = scratch_view_->revision();
-    const bool needs_create = !scratch_display_bitmap_.is_active();
-    const bool needs_update = needs_create ||
+    if (!rendering_popout_key_.empty()) {
+      auto& entry = popout_scratch_bitmaps_[scratch->id];
+      const bool needs_update =
+          !entry.bitmap.is_active() || entry.revision != rev;
+      SyncScratchBitmap(entry.bitmap, *scratch, needs_update);
+      entry.revision = rev;
+      return entry.bitmap;
+    }
+    const bool needs_update = !scratch_display_bitmap_.is_active() ||
                               scratch_display_id_ != scratch->id ||
                               scratch_display_revision_ != rev;
-    if (needs_update) {
-      if (needs_create) {
-        scratch_display_bitmap_.Create(128, 32, 8, scratch->pixels);
-      } else {
-        scratch_display_bitmap_.set_data(scratch->pixels);
-      }
-      std::vector<SDL_Color> colors(16);
-      for (int i = 0; i < 16; ++i) {
-        const uint16_t c = scratch->palette[i];
-        colors[i] = {static_cast<Uint8>((c & 31) * 255 / 31),
-                     static_cast<Uint8>(((c >> 5) & 31) * 255 / 31),
-                     static_cast<Uint8>(((c >> 10) & 31) * 255 / 31),
-                     static_cast<Uint8>(i == 0 ? 0 : 255)};
-      }
-      scratch_display_bitmap_.SetPalette(colors);
-      scratch_display_bitmap_.metadata().purpose =
-          gfx::Bitmap::BitmapPurpose::kPreview;
-      gfx::Arena::Get().QueueTextureCommand(
-          needs_create ? gfx::Arena::TextureCommandType::CREATE
-                       : gfx::Arena::TextureCommandType::UPDATE,
-          &scratch_display_bitmap_);
-      scratch_display_id_ = scratch->id;
-      scratch_display_revision_ = rev;
-    }
+    SyncScratchBitmap(scratch_display_bitmap_, *scratch, needs_update);
+    scratch_display_id_ = scratch->id;
+    scratch_display_revision_ = rev;
     return scratch_display_bitmap_;
   }
   auto& sheet =
@@ -1893,6 +1947,8 @@ void PixelEditorPanel::DrawViewControls() {
     show_pixel_tooltip_ = tooltip_enabled;
     state_->show_pixel_info_tooltip = tooltip_enabled;
   }
+  ImGui::Checkbox(tr("Auto-remap out-of-depth colors"),
+                  &auto_remap_out_of_depth_);
   if (ImGui::CollapsingHeader(tr("Sheet overview"))) {
     DrawMiniMap();
   }
@@ -1926,6 +1982,16 @@ void PixelEditorPanel::DrawActiveCanvasSurface(gfx::Bitmap& sheet) {
 
   // Draw canvas background
   ActiveCanvas().DrawBackground(ImVec2(canvas_width, canvas_height));
+  cursor_in_canvas_ = false;
+  if (ImGui::IsItemHovered() &&
+      (IsEditingScratch() || !annotation_tool_.active())) {
+    cursor_in_canvas_ = true;
+    const ImVec2 pixel_pos = ScreenToPixel(ImGui::GetMousePos());
+    cursor_x_ = std::clamp(static_cast<int>(pixel_pos.x), 0,
+                           std::max(0, sheet.width() - 1));
+    cursor_y_ = std::clamp(static_cast<int>(pixel_pos.y), 0,
+                           std::max(0, sheet.height() - 1));
+  }
 
   // Draw transparency checkerboard background if enabled
   if (state_->show_transparency_grid) {
@@ -2204,10 +2270,7 @@ void PixelEditorPanel::ApplyCatalogArtDropAtCursor(
   clipboard_status_is_error_ = false;
 }
 
-void PixelEditorPanel::AcceptCanvasExternalDrops() {
-  if (!ImGui::BeginDragDropTarget()) {
-    return;
-  }
+bool PixelEditorPanel::AcceptExternalDropPayloads() {
   if (const ImGuiPayload* sheet_payload =
           ImGui::AcceptDragDropPayload(gui::kDragPayloadGfxSheet);
       sheet_payload &&
@@ -2220,6 +2283,7 @@ void PixelEditorPanel::AcceptCanvasExternalDrops() {
       clipboard_status_ =
           absl::StrFormat("Opened Sheet $%02X in Pixel Editor.", drop.sheet_id);
       clipboard_status_is_error_ = false;
+      return true;
     }
   } else if (const ImGuiPayload* art_payload =
                  ImGui::AcceptDragDropPayload(gui::kDragPayloadCatalogArt);
@@ -2234,10 +2298,20 @@ void PixelEditorPanel::AcceptCanvasExternalDrops() {
     } else {
       ApplyCatalogArtDropAtCursor(*asset_or, drop);
     }
+    return true;
   } else if (gui::GfxSubsetDragPayload subset_drop;
              gui::AcceptGfxSubsetDrop(&subset_drop)) {
     ApplyGfxSubsetDropAtCursor(subset_drop);
+    return true;
   }
+  return false;
+}
+
+void PixelEditorPanel::AcceptCanvasExternalDrops() {
+  if (!ImGui::BeginDragDropTarget()) {
+    return;
+  }
+  AcceptExternalDropPayloads();
   ImGui::EndDragDropTarget();
 }
 
@@ -3142,10 +3216,6 @@ void PixelEditorPanel::HandleCanvasInput() {
   }
 
   cursor_in_canvas_ = true;
-  if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-      ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-    active_stroke_popout_key_ = rendering_popout_key_;
-  }
   ImVec2 mouse_pos = ImGui::GetMousePos();
   ImVec2 pixel_pos = ScreenToPixel(mouse_pos);
 
@@ -3165,7 +3235,7 @@ void PixelEditorPanel::HandleCanvasInput() {
   }
 
   // Shift+Right-Click opens the pixel canvas context menu; ordinary Right-Click
-  // acts as an instant eyedropper.
+  // acts as an instant eyedropper without altering active_stroke_popout_key_.
   if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
     if (ImGui::GetIO().KeyShift) {
       ImGui::OpenPopup("##PixelCanvasContextMenu");
@@ -3177,6 +3247,7 @@ void PixelEditorPanel::HandleCanvasInput() {
 
   // Mouse button handling
   if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    active_stroke_popout_key_ = rendering_popout_key_;
     is_drawing_ = true;
     gesture_tool_ = state_->current_tool;
     tool_start_pixel_ =
@@ -3235,6 +3306,9 @@ void PixelEditorPanel::HandleCanvasInput() {
       case PixelTool::kEraser:
         ApplyEraser(cursor_x_, cursor_y_);
         break;
+      case PixelTool::kEyedropper:
+        ApplyEyedropper(cursor_x_, cursor_y_);
+        break;
       case PixelTool::kSelect:
         UpdateSelection(cursor_x_, cursor_y_);
         break;
@@ -3250,13 +3324,57 @@ void PixelEditorPanel::HandleCanvasInput() {
     FinishGesture();
 }
 
+bool PixelEditorPanel::ApplyPopoutTarget(const std::string& popout_key) {
+  constexpr absl::string_view kSheetPrefix = "sheet_";
+  constexpr absl::string_view kScratchPrefix = "scratch_";
+  if (popout_key.starts_with(kSheetPrefix)) {
+    uint32_t sheet_id = 0;
+    if (!absl::SimpleHexAtoi(popout_key.substr(kSheetPrefix.size()),
+                             &sheet_id)) {
+      return false;
+    }
+    state_->active_scratch_asset_id.reset();
+    state_->current_sheet_id = static_cast<uint16_t>(sheet_id);
+  } else if (popout_key.starts_with(kScratchPrefix)) {
+    uint64_t asset_id = 0;
+    if (!absl::SimpleAtoi(popout_key.substr(kScratchPrefix.size()),
+                          &asset_id) ||
+        scratch_view_ == nullptr ||
+        scratch_view_->AssetById(asset_id) == nullptr) {
+      return false;
+    }
+    state_->active_scratch_asset_id = asset_id;
+  } else {
+    return false;
+  }
+  if (auto it = popout_canvases_.find(popout_key);
+      it != popout_canvases_.end() && it->second != nullptr) {
+    active_canvas_ = it->second.get();
+  }
+  rendering_popout_key_ = popout_key;
+  return true;
+}
+
 void PixelEditorPanel::FinishReleasedGesture() {
   if (is_drawing_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     // The canvas release path already handles the current endpoint. This is
     // the outside/hidden-panel fallback, so retain the last valid drag point.
+    const uint16_t saved_sheet = state_->current_sheet_id;
+    const std::optional<uint64_t> saved_scratch =
+        state_->active_scratch_asset_id;
+    gui::Canvas* saved_canvas = active_canvas_;
+    const std::string saved_key = rendering_popout_key_;
+    const bool switched = !active_stroke_popout_key_.empty() &&
+                          ApplyPopoutTarget(active_stroke_popout_key_);
     cursor_x_ = static_cast<int>(last_mouse_pixel_.x);
     cursor_y_ = static_cast<int>(last_mouse_pixel_.y);
     FinishGesture();
+    if (switched) {
+      state_->current_sheet_id = saved_sheet;
+      state_->active_scratch_asset_id = saved_scratch;
+      active_canvas_ = saved_canvas ? saved_canvas : &canvas_;
+      rendering_popout_key_ = saved_key;
+    }
   }
 }
 
@@ -4136,14 +4254,27 @@ absl::Status PixelEditorPanel::ApplyGfxSubsetDropAt(
       drop.height > gui::GfxSubsetDragPayload::kMaxHeight) {
     return absl::InvalidArgumentError("Invalid dropped graphics subset size");
   }
+  gui::GfxSubsetDragPayload effective_drop = drop;
+  int remapped = 0;
+  if (auto_remap_out_of_depth_) {
+    remapped = RemapSubsetDropToTargetPalette(
+        effective_drop, ActiveMaxColors(),
+        SubsetSourcePalette(effective_drop.source_sheet_id), DisplayPalette());
+  }
   PixelSelection stamp;
-  stamp.width = drop.width;
-  stamp.height = drop.height;
-  const size_t count = static_cast<size_t>(drop.width) * drop.height;
-  stamp.pixel_data.assign(drop.pixels, drop.pixels + count);
-  return StampIndexedRectangle(
-      stamp, x, y, drop.skip_zero,
-      absl::StrFormat("Stamp %dx%d graphics subset", drop.width, drop.height));
+  stamp.width = effective_drop.width;
+  stamp.height = effective_drop.height;
+  const size_t count =
+      static_cast<size_t>(effective_drop.width) * effective_drop.height;
+  stamp.pixel_data.assign(effective_drop.pixels, effective_drop.pixels + count);
+  const std::string desc =
+      remapped > 0
+          ? absl::StrFormat("Stamp %dx%d subset (%d remapped)",
+                            effective_drop.width, effective_drop.height,
+                            remapped)
+          : absl::StrFormat("Stamp %dx%d graphics subset", effective_drop.width,
+                            effective_drop.height);
+  return StampIndexedRectangle(stamp, x, y, effective_drop.skip_zero, desc);
 }
 
 void PixelEditorPanel::ApplyGfxSubsetDropAtCursor(
@@ -4200,10 +4331,29 @@ bool PixelEditorPanel::CaptureSelectionSubsetPayload(
 
 void PixelEditorPanel::DrawPopoutSubsetControls(int source_sheet_id, int bpp,
                                                 const char* id_suffix) {
-  const std::string donor_btn = absl::StrFormat("Donor##%sDonor", id_suffix);
+  const std::string suffix = id_suffix != nullptr ? id_suffix : "Pop";
+  PopoutViewState& view_state = [&]() -> PopoutViewState& {
+    auto it = popout_view_states_.find(suffix);
+    return it != popout_view_states_.end() ? it->second
+                                           : fallback_popout_view_state_;
+  }();
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const float sp = ImGui::GetStyle().ItemSpacing.x;
+  const float pad_x = ImGui::GetStyle().FramePadding.x * 2.0f;
+  auto place_inline = [&](const char* visible_label) {
+    const float w = ImGui::CalcTextSize(visible_label).x + pad_x;
+    if (ImGui::GetItemRectMax().x + sp + w <= row_right) {
+      ImGui::SameLine();
+    }
+  };
+
+  place_inline("Donor");
+  const std::string donor_btn = absl::StrFormat("Donor##%sDonor", suffix);
   if (ImGui::SmallButton(donor_btn.c_str())) {
     donor_.open = true;
     donor_.use_image = false;
+    donor_.use_dest_palette = true;
     if (IsEditingScratch()) {
       donor_.scratch = state_->active_scratch_asset_id;
     } else {
@@ -4214,25 +4364,108 @@ void PixelEditorPanel::DrawPopoutSubsetControls(int source_sheet_id, int bpp,
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
     ImGui::SetTooltip("Use this canvas as the Donor Picker source");
   }
-  ImGui::SameLine();
+
+  place_inline("Drag Sel");
   gui::GfxSubsetDragPayload subset;
   const bool has_sel =
       CaptureSelectionSubsetPayload(source_sheet_id, bpp, &subset);
-  const std::string drag_btn =
-      absl::StrFormat("Drag Sel##%sDragSel", id_suffix);
+  bool rotated_fits = true;
+  if (has_sel && (view_state.subset_flip_h || view_state.subset_flip_v ||
+                  view_state.subset_rotate_90_cw != 0)) {
+    PixelSelection tmp;
+    tmp.width = subset.width;
+    tmp.height = subset.height;
+    const size_t n = static_cast<size_t>(subset.width) * subset.height;
+    tmp.pixel_data.assign(subset.pixels, subset.pixels + n);
+    TransformPixelSelection(tmp, view_state.subset_flip_h,
+                            view_state.subset_flip_v,
+                            view_state.subset_rotate_90_cw);
+    if (tmp.width <= gui::GfxSubsetDragPayload::kMaxWidth &&
+        tmp.height <= gui::GfxSubsetDragPayload::kMaxHeight) {
+      subset.width = tmp.width;
+      subset.height = tmp.height;
+      std::copy_n(tmp.pixel_data.data(), tmp.pixel_data.size(), subset.pixels);
+    } else {
+      rotated_fits = false;
+    }
+  }
+  const bool can_drag = has_sel && rotated_fits;
+  const std::string drag_btn = absl::StrFormat("Drag Sel##%sDragSel", suffix);
   {
-    gui::DisabledScope disabled(!has_sel);
+    gui::DisabledScope disabled(!can_drag);
     ImGui::SmallButton(drag_btn.c_str());
   }
-  if (has_sel && gui::BeginGfxSubsetDragSource(subset)) {
+  if (can_drag && gui::BeginGfxSubsetDragSource(subset)) {
+    last_subset_source_palette_ = DisplayPalette();
     ImGui::EndDragDropSource();
   }
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled |
                            ImGuiHoveredFlags_DelayNormal)) {
     ImGui::SetTooltip(
-        has_sel
-            ? "Drag the selected pixels onto another canvas"
-            : "Select a rectangle on this canvas with the Select tool first");
+        !has_sel
+            ? "Select a rectangle on this canvas with the Select tool first"
+        : !rotated_fits
+            ? "Rotated selection exceeds 128x32 drag payload dimensions"
+            : "Drag the selected pixels onto another canvas");
+  }
+
+  place_inline("Flip H");
+  {
+    std::optional<gui::StyleColorGuard> active;
+    if (view_state.subset_flip_h) {
+      active.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    const std::string flip_h_btn = absl::StrFormat("Flip H##%sFlipH", suffix);
+    if (ImGui::SmallButton(flip_h_btn.c_str())) {
+      view_state.subset_flip_h = !view_state.subset_flip_h;
+    }
+    HOVER_HINT("Mirror dragged selection horizontally");
+  }
+
+  place_inline("Flip V");
+  {
+    std::optional<gui::StyleColorGuard> active;
+    if (view_state.subset_flip_v) {
+      active.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    const std::string flip_v_btn = absl::StrFormat("Flip V##%sFlipV", suffix);
+    if (ImGui::SmallButton(flip_v_btn.c_str())) {
+      view_state.subset_flip_v = !view_state.subset_flip_v;
+    }
+    HOVER_HINT("Mirror dragged selection vertically");
+  }
+
+  const std::string rot_text =
+      view_state.subset_rotate_90_cw == 0
+          ? "Rot 90°"
+          : absl::StrFormat("Rot %d°", view_state.subset_rotate_90_cw * 90);
+  place_inline(rot_text.c_str());
+  {
+    std::optional<gui::StyleColorGuard> active;
+    if (view_state.subset_rotate_90_cw != 0) {
+      active.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    const std::string rot_btn =
+        absl::StrFormat("%s##%sRot90", rot_text, suffix);
+    if (ImGui::SmallButton(rot_btn.c_str())) {
+      view_state.subset_rotate_90_cw = (view_state.subset_rotate_90_cw + 1) % 4;
+    }
+    HOVER_HINT("Rotate dragged selection 90° clockwise");
+  }
+
+  place_inline("Reset");
+  {
+    const bool has_xform = view_state.subset_flip_h ||
+                           view_state.subset_flip_v ||
+                           view_state.subset_rotate_90_cw != 0;
+    gui::DisabledScope disabled(!has_xform);
+    const std::string reset_btn = absl::StrFormat("Reset##%sReset", suffix);
+    if (ImGui::SmallButton(reset_btn.c_str()) && has_xform) {
+      view_state.subset_flip_h = false;
+      view_state.subset_flip_v = false;
+      view_state.subset_rotate_90_cw = 0;
+    }
+    HOVER_HINT("Reset subset flip and rotation");
   }
 }
 
