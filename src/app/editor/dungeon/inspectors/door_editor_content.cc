@@ -751,7 +751,7 @@ void DoorEditorContent::DrawContent(bool show_room_doors) {
       if (ImGui::MenuItem(ICON_MD_DELETE " Delete", nullptr, false,
                           can_edit && HasMatchingViewer())) {
         canvas_viewer_->object_interaction().SelectEntity(EntityType::Door, i);
-        (void)canvas_viewer_->object_interaction().DeleteSelectedEntity();
+        (void)canvas_viewer_->object_interaction().HandleDeleteSelected();
       }
       ImGui::EndPopup();
     }
