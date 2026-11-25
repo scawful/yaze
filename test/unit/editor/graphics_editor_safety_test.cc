@@ -122,6 +122,19 @@ class GfxSubsetDropTestPeer {
                                gui::GfxSubsetDragPayload* out) {
     return panel.CaptureSelectionSubsetPayload(source_sheet_id, bpp, out);
   }
+  static ImVec2 PopoutCanvasZeroPoint(const PixelEditorPanel& panel,
+                                      const std::string& key) {
+    auto it = panel.popout_canvases_.find(key);
+    if (it == panel.popout_canvases_.end() || it->second == nullptr) {
+      return ImVec2(0.0f, 0.0f);
+    }
+    return it->second->zero_point();
+  }
+  static float PopoutCanvasZoom(const PixelEditorPanel& panel,
+                                const std::string& key) {
+    auto it = panel.popout_view_states_.find(key);
+    return it != panel.popout_view_states_.end() ? it->second.zoom : 1.0f;
+  }
 };
 
 namespace {
@@ -672,6 +685,335 @@ TEST_F(GraphicsEditorSafetyTest,
   ASSERT_EQ(undo.UndoStackSize(), 1u);
   ASSERT_TRUE(undo.Undo().ok());
   EXPECT_EQ(data->sheet_store.Sheet(kRomSheet)[5], 2);
+}
+
+TEST_F(GraphicsEditorSafetyTest,
+       TransformPixelSelectionHandlesFlipsAndNonSquareRotations) {
+  PixelSelection base;
+  base.width = 16;
+  base.height = 8;
+  base.pixel_data.resize(16 * 8);
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 16; ++x) {
+      base.pixel_data[static_cast<size_t>(y) * 16 + x] =
+          static_cast<uint8_t>(y * 16 + x);
+    }
+  }
+
+  // Horizontal flip preserves 16x8 dimensions and mirrors columns.
+  PixelSelection fh = base;
+  TransformPixelSelection(fh, /*flip_h=*/true, /*flip_v=*/false, 0);
+  EXPECT_EQ(fh.width, 16);
+  EXPECT_EQ(fh.height, 8);
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 16; ++x) {
+      EXPECT_EQ(fh.pixel_data[static_cast<size_t>(y) * 16 + (15 - x)],
+                base.pixel_data[static_cast<size_t>(y) * 16 + x]);
+    }
+  }
+
+  // Vertical flip preserves 16x8 dimensions and mirrors rows.
+  PixelSelection fv = base;
+  TransformPixelSelection(fv, /*flip_h=*/false, /*flip_v=*/true, 0);
+  EXPECT_EQ(fv.width, 16);
+  EXPECT_EQ(fv.height, 8);
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 16; ++x) {
+      EXPECT_EQ(fv.pixel_data[static_cast<size_t>(7 - y) * 16 + x],
+                base.pixel_data[static_cast<size_t>(y) * 16 + x]);
+    }
+  }
+
+  // Non-square 90-degree CW rotation swaps 16x8 -> 8x16 and maps corners.
+  PixelSelection rot = base;
+  TransformPixelSelection(rot, false, false, 1);
+  ASSERT_EQ(rot.width, 8);
+  ASSERT_EQ(rot.height, 16);
+  // Top-left (0,0)=0 -> top-right (7,0)
+  EXPECT_EQ(rot.pixel_data[0 * 8 + 7], 0);
+  // Top-right (15,0)=15 -> bottom-right (7,15)
+  EXPECT_EQ(rot.pixel_data[15 * 8 + 7], 15);
+  // Bottom-left (0,7)=112 -> top-left (0,0)
+  EXPECT_EQ(rot.pixel_data[0 * 8 + 0], 7 * 16);
+  // Bottom-right (15,7)=127 -> bottom-left (0,15)
+  EXPECT_EQ(rot.pixel_data[15 * 8 + 0], 7 * 16 + 15);
+
+  // 4 consecutive 90-degree CW rotations return the exact identity.
+  TransformPixelSelection(rot, false, false, 1);
+  EXPECT_EQ(rot.width, 16);
+  EXPECT_EQ(rot.height, 8);
+  TransformPixelSelection(rot, false, false, 1);
+  EXPECT_EQ(rot.width, 8);
+  EXPECT_EQ(rot.height, 16);
+  TransformPixelSelection(rot, false, false, 1);
+  EXPECT_EQ(rot.width, 16);
+  EXPECT_EQ(rot.height, 8);
+  EXPECT_EQ(rot.pixel_data, base.pixel_data);
+
+  // Direct 4-step rotation is also an exact identity.
+  PixelSelection rot4 = base;
+  TransformPixelSelection(rot4, false, false, 4);
+  EXPECT_EQ(rot4.width, 16);
+  EXPECT_EQ(rot4.height, 8);
+  EXPECT_EQ(rot4.pixel_data, base.pixel_data);
+}
+
+TEST_F(GraphicsEditorSafetyTest,
+       RemapSubsetDropToTargetPaletteRemaps4bppAndRespectsStrictDefault) {
+  // 1. Palette-guided 4bpp -> 3bpp color remapping.
+  gfx::SnesPalette src_pal;
+  for (int i = 0; i < 16; ++i) {
+    src_pal.AddColor(gfx::SnesColor(0, 0, 0));
+  }
+  src_pal[8] = gfx::SnesColor(248, 0, 0);       // Red
+  src_pal[9] = gfx::SnesColor(0, 248, 0);       // Green
+  src_pal[12] = gfx::SnesColor(0, 0, 248);      // Blue
+  src_pal[15] = gfx::SnesColor(248, 248, 248);  // White
+
+  gfx::SnesPalette dst_pal;
+  dst_pal.AddColor(gfx::SnesColor(0, 0, 0));        // 0: transparent
+  dst_pal.AddColor(gfx::SnesColor(248, 248, 248));  // 1: White
+  dst_pal.AddColor(gfx::SnesColor(64, 64, 64));     // 2: Dark gray
+  dst_pal.AddColor(gfx::SnesColor(0, 16, 240));     // 3: Blue
+  dst_pal.AddColor(gfx::SnesColor(8, 240, 8));      // 4: Green
+  dst_pal.AddColor(gfx::SnesColor(240, 8, 8));      // 5: Red
+  dst_pal.AddColor(gfx::SnesColor(240, 240, 0));    // 6: Yellow
+  dst_pal.AddColor(gfx::SnesColor(0, 240, 240));    // 7: Cyan
+
+  gui::GfxSubsetDragPayload drop;
+  drop.width = 6;
+  drop.height = 1;
+  drop.bpp = 4;
+  drop.pixels[0] = 0;
+  drop.pixels[1] = 5;
+  drop.pixels[2] = 8;
+  drop.pixels[3] = 9;
+  drop.pixels[4] = 12;
+  drop.pixels[5] = 15;
+
+  const int remapped_count =
+      RemapSubsetDropToTargetPalette(drop, 8, src_pal, dst_pal);
+  EXPECT_EQ(remapped_count, 4);
+  EXPECT_EQ(drop.pixels[0], 0);
+  EXPECT_EQ(drop.pixels[1], 5);
+  EXPECT_EQ(drop.pixels[2], 5);
+  EXPECT_EQ(drop.pixels[3], 4);
+  EXPECT_EQ(drop.pixels[4], 3);
+  EXPECT_EQ(drop.pixels[5], 1);
+
+  // 2. Empty palette fallback uses deterministic 1 + (idx % (max - 1)).
+  gui::GfxSubsetDragPayload fallback_drop;
+  fallback_drop.width = 4;
+  fallback_drop.height = 1;
+  fallback_drop.bpp = 4;
+  fallback_drop.pixels[0] = 0;
+  fallback_drop.pixels[1] = 3;
+  fallback_drop.pixels[2] = 8;
+  fallback_drop.pixels[3] = 15;
+  EXPECT_EQ(RemapSubsetDropToTargetPalette(fallback_drop, 8, gfx::SnesPalette{},
+                                           gfx::SnesPalette{}),
+            2);
+  EXPECT_EQ(fallback_drop.pixels[0], 0);
+  EXPECT_EQ(fallback_drop.pixels[1], 3);
+  EXPECT_EQ(fallback_drop.pixels[2], 1 + (8 % 7));
+  EXPECT_EQ(fallback_drop.pixels[3], 1 + (15 % 7));
+
+  // 3. Strict default guard on PixelEditorPanel vs opt-in auto-remap.
+  constexpr uint16_t kRomSheet = 0x22;
+  constexpr size_t kSheetBytes = zelda3::GraphicsSheetStore::kSheetBytes;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  auto data = MakeGameDataWithSheets(&rom, 0x02);
+  std::vector<uint8_t> rom_pixels(kSheetBytes, 2);
+  ASSERT_TRUE(data->sheet_store.WriteSheet(kRomSheet, rom_pixels).ok());
+
+  BackupArenaSheet(kRomSheet);
+  auto& arena_bmp = gfx::Arena::Get().mutable_gfx_sheets()->at(kRomSheet);
+  arena_bmp.Create(128, 32, 8, rom_pixels);
+  arena_bmp.SetPalette(dst_pal);
+  gfx::Arena::Get().set_gfx_sheets_owner(data.get());
+
+  GraphicsEditorState state;
+  AttachSheetStore(state, data.get());
+  state.current_sheet_id = kRomSheet;
+  UndoManager undo;
+  PixelEditorPanel panel(&state, &rom, &undo);
+
+  // Default must remain strict (false).
+  EXPECT_FALSE(panel.auto_remap_out_of_depth());
+
+  gui::GfxSubsetDragPayload strict_drop;
+  strict_drop.source_sheet_id = -1;
+  strict_drop.width = 3;
+  strict_drop.height = 1;
+  strict_drop.bpp = 4;
+  strict_drop.skip_zero = true;
+  strict_drop.pixels[0] = 0;
+  strict_drop.pixels[1] = 6;
+  strict_drop.pixels[2] = 15;
+
+  const absl::Status strict_res =
+      GfxSubsetDropTestPeer::ApplyDrop(panel, strict_drop, 0, 0);
+  EXPECT_EQ(strict_res.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(data->sheet_store.Sheet(kRomSheet)[2], 2);
+  EXPECT_EQ(undo.UndoStackSize(), 0u);
+
+  // Opt-in auto-remap allows the 4bpp subset to stamp cleanly onto 3bpp.
+  panel.set_auto_remap_out_of_depth(true);
+  const absl::Status remapped_res =
+      GfxSubsetDropTestPeer::ApplyDrop(panel, strict_drop, 0, 0);
+  ASSERT_TRUE(remapped_res.ok()) << remapped_res;
+  EXPECT_EQ(data->sheet_store.Sheet(kRomSheet)[0], 2);  // skip_zero preserved
+  EXPECT_EQ(data->sheet_store.Sheet(kRomSheet)[1], 6);  // in-range preserved
+  EXPECT_GE(data->sheet_store.Sheet(kRomSheet)[2], 1);
+  EXPECT_LE(data->sheet_store.Sheet(kRomSheet)[2], 7);
+  ASSERT_EQ(undo.UndoStackSize(), 1u);
+  ASSERT_TRUE(undo.Undo().ok());
+  EXPECT_EQ(data->sheet_store.Sheet(kRomSheet)[2], 2);
+}
+
+TEST_F(GraphicsEditorSafetyTest,
+       PoppedOutCanvasesEyedropperAndSideBySideSubsetDropsStayIsolated) {
+  constexpr uint16_t kMainSheet = 0x20;
+  constexpr uint16_t kPopA = 0x21;
+  constexpr uint16_t kPopB = 0x22;
+  constexpr size_t kSheetBytes = zelda3::GraphicsSheetStore::kSheetBytes;
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  auto data = MakeGameDataWithSheets(&rom, 0x01);
+
+  gfx::SnesPalette pal;
+  for (int i = 0; i < 8; ++i) {
+    pal.AddColor(gfx::SnesColor(static_cast<uint16_t>(i * 0x0842)));
+  }
+
+  std::vector<uint8_t> main_pixels(kSheetBytes, 1);
+  std::vector<uint8_t> pop_a_pixels(kSheetBytes, 2);
+  pop_a_pixels[2 * 128 + 2] = 6;  // Sample target for Eyedropper
+  std::vector<uint8_t> pop_b_pixels(kSheetBytes, 3);
+  ASSERT_TRUE(data->sheet_store.WriteSheet(kMainSheet, main_pixels).ok());
+  ASSERT_TRUE(data->sheet_store.WriteSheet(kPopA, pop_a_pixels).ok());
+  ASSERT_TRUE(data->sheet_store.WriteSheet(kPopB, pop_b_pixels).ok());
+
+  for (uint16_t id : {kMainSheet, kPopA, kPopB}) {
+    BackupArenaSheet(id);
+    auto& bmp = gfx::Arena::Get().mutable_gfx_sheets()->at(id);
+    bmp.Create(128, 32, 8,
+               std::vector<uint8_t>(data->sheet_store.Sheet(id).begin(),
+                                    data->sheet_store.Sheet(id).end()));
+    bmp.SetPalette(pal);
+  }
+  gfx::Arena::Get().set_gfx_sheets_owner(data.get());
+
+  GraphicsEditorState state;
+  AttachSheetStore(state, data.get());
+  state.open_sheets = {kMainSheet, kPopA, kPopB};
+  state.current_color_index = 4;
+
+  UndoManager undo;
+  PixelEditorPanel panel(&state, &rom, &undo);
+
+  state.current_sheet_id = kPopA;
+  panel.PopOutActiveCanvas();
+  state.current_sheet_id = kPopB;
+  panel.PopOutActiveCanvas();
+  state.current_sheet_id = kMainSheet;
+
+  gui::GfxSubsetDragPayload drag_payload;
+  drag_payload.source_sheet_id = kPopA;
+  drag_payload.width = 2;
+  drag_payload.height = 1;
+  drag_payload.bpp = 3;
+  drag_payload.skip_zero = true;
+  drag_payload.pixels[0] = 5;
+  drag_payload.pixels[1] = 7;
+  bool emit_drag_source = false;
+  ImVec2 drag_btn_center(0.0f, 0.0f);
+
+  constexpr ImGuiWindowFlags kHostFlags = ImGuiWindowFlags_NoSavedSettings |
+                                          ImGuiWindowFlags_NoMove |
+                                          ImGuiWindowFlags_NoResize;
+  auto draw_frame = [&]() {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(32, 420), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(500, 350), ImGuiCond_Always);
+    ImGui::Begin("PixelHost", nullptr, kHostFlags);
+    EXPECT_TRUE(panel.Update().ok());
+    ImGui::End();
+
+    if (emit_drag_source) {
+      ImGui::SetNextWindowPos(ImVec2(568, 420), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(240, 120), ImGuiCond_Always);
+      ImGui::Begin("DragSourceHost", nullptr, kHostFlags);
+      ImGui::Button("SubsetDragSource", ImVec2(120, 32));
+      drag_btn_center = ImVec2(
+          (ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x) * 0.5f,
+          (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f);
+      if (gui::BeginGfxSubsetDragSource(drag_payload,
+                                        ImGuiDragDropFlags_SourceAllowNullID)) {
+        ImGui::EndDragDropSource();
+      }
+      ImGui::End();
+    }
+    ImGui::Render();
+  };
+
+  // Render initial frames so side-by-side popouts establish geometry.
+  draw_frame();
+  draw_frame();
+  EXPECT_EQ(state.current_sheet_id, kMainSheet);
+  EXPECT_EQ(state.current_color_index, 4);
+
+  const ImVec2 zero_a =
+      GfxSubsetDropTestPeer::PopoutCanvasZeroPoint(panel, "sheet_21");
+  const float zoom_a =
+      GfxSubsetDropTestPeer::PopoutCanvasZoom(panel, "sheet_21");
+  const ImVec2 zero_b =
+      GfxSubsetDropTestPeer::PopoutCanvasZeroPoint(panel, "sheet_22");
+  const float zoom_b =
+      GfxSubsetDropTestPeer::PopoutCanvasZoom(panel, "sheet_22");
+
+  // Right-click Eyedropper on popped-out sheet A at (2, 2) -> color 6.
+  auto& io = ImGui::GetIO();
+  io.AddMousePosEvent(zero_a.x + 2.5f * zoom_a, zero_a.y + 2.5f * zoom_a);
+  draw_frame();
+  io.AddMouseButtonEvent(1, true);
+  draw_frame();
+  io.AddMouseButtonEvent(1, false);
+  draw_frame();
+  EXPECT_EQ(state.current_color_index, 6);
+  EXPECT_EQ(state.current_sheet_id, kMainSheet);
+
+  // Move pointer away and verify neither color index nor sheet ID clobbers.
+  io.AddMousePosEvent(10.0f, 10.0f);
+  draw_frame();
+  EXPECT_EQ(state.current_color_index, 6);
+  EXPECT_EQ(state.current_sheet_id, kMainSheet);
+
+  // Drag a YAZE_GFX_SUBSET payload onto popped-out sheet B at (8, 8).
+  emit_drag_source = true;
+  draw_frame();
+  io.AddMousePosEvent(drag_btn_center.x, drag_btn_center.y);
+  draw_frame();
+  io.AddMouseButtonEvent(0, true);
+  draw_frame();
+  io.AddMousePosEvent(drag_btn_center.x + 16.0f, drag_btn_center.y);
+  draw_frame();
+  const ImVec2 drop_b(zero_b.x + 8.5f * zoom_b, zero_b.y + 8.5f * zoom_b);
+  io.AddMousePosEvent(drop_b.x, drop_b.y);
+  draw_frame();
+  draw_frame();
+  io.AddMouseButtonEvent(0, false);
+  draw_frame();
+
+  EXPECT_EQ(data->sheet_store.Sheet(kPopB)[8 * 128 + 8], 5);
+  EXPECT_EQ(data->sheet_store.Sheet(kPopB)[8 * 128 + 9], 7);
+  EXPECT_EQ(data->sheet_store.Sheet(kPopA)[8 * 128 + 8], 2);
+  EXPECT_EQ(data->sheet_store.Sheet(kMainSheet)[8 * 128 + 8], 1);
+  EXPECT_EQ(state.current_sheet_id, kMainSheet);
+  EXPECT_EQ(state.current_color_index, 6);
+  ASSERT_EQ(undo.UndoStackSize(), 1u);
 }
 
 }  // namespace
