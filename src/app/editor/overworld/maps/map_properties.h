@@ -150,6 +150,22 @@ class MapPropertiesSystem {
     entities_toggle_ = std::move(entities);
     overlay_toggle_ = std::move(overlay_preview);
   }
+  void SetSubscreenViewToggles(ContextViewToggle bg_subscreen,
+                               ContextViewToggle fg_subscreen) {
+    bg_subscreen_toggle_ = std::move(bg_subscreen);
+    fg_subscreen_toggle_ = std::move(fg_subscreen);
+  }
+  void SetEventOverlayControls(
+      ContextViewToggle preview_toggle, ContextViewToggle edit_toggle,
+      std::function<bool(const OverworldContextTarget&)> has_tile_at,
+      std::function<absl::Status(const OverworldContextTarget&)> erase_tile_at,
+      std::function<void(int)> invalidate_overlay_cache = nullptr) {
+    event_overlay_preview_toggle_ = std::move(preview_toggle);
+    event_overlay_edit_toggle_ = std::move(edit_toggle);
+    has_event_overlay_tile_callback_ = std::move(has_tile_at);
+    erase_event_overlay_tile_callback_ = std::move(erase_tile_at);
+    invalidate_overlay_cache_ = std::move(invalidate_overlay_cache);
+  }
   void SetFlyLocationViewToggle(ContextViewToggle fly_locations) {
     fly_locations_toggle_ = std::move(fly_locations);
   }
@@ -287,6 +303,15 @@ class MapPropertiesSystem {
   ContextViewToggle entities_toggle_;
   ContextViewToggle fly_locations_toggle_;
   ContextViewToggle overlay_toggle_;
+  ContextViewToggle bg_subscreen_toggle_;
+  ContextViewToggle fg_subscreen_toggle_;
+  ContextViewToggle event_overlay_preview_toggle_;
+  ContextViewToggle event_overlay_edit_toggle_;
+  std::function<bool(const OverworldContextTarget&)>
+      has_event_overlay_tile_callback_;
+  std::function<absl::Status(const OverworldContextTarget&)>
+      erase_event_overlay_tile_callback_;
+  std::function<void(int)> invalidate_overlay_cache_;
   PropertyEditCallback property_edit_callback_;
   PropertyEditBatchCallback property_edit_batch_callback_;
   ResourceLabelEditCallback resource_label_edit_callback_;

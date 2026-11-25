@@ -19,6 +19,7 @@
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "imgui/imgui.h"
 #include "zelda3/overworld/overworld_entrance.h"
+#include "zelda3/overworld/overworld_event_overlay.h"
 #include "zelda3/overworld/overworld_exit.h"
 #include "zelda3/overworld/tile16_usage_index.h"
 
@@ -125,6 +126,9 @@ class OverworldCanvasRenderer {
   // rebuilds them against updated palettes or ROM map data.
   void InvalidateOverlayLayers();
 
+  // Retires and clears cached Tile16 event overlay textures.
+  void InvalidateEventOverlayLayers();
+
   void ResetSplitGestureRouting() {
     split_tile_gesture_pane_.reset();
     split_entity_drag_pane_.reset();
@@ -194,11 +198,22 @@ class OverworldCanvasRenderer {
   struct OverlayLayer {
     gfx::Bitmap bitmap;
     uint64_t bitmap_serial = 0;
+    uint16_t overlay_id = 0x00FF;
     bool background = false;
     bool has_overlay = false;
   };
   OverlayLayer* EnsureOverlayLayer(int map_index);
   std::unordered_map<int, OverlayLayer> overlay_layers_;
+
+  struct EventOverlayLayer {
+    gfx::Bitmap bitmap;
+    uint64_t bitmap_serial = 0;
+    std::vector<zelda3::EventOverlayTile> tiles;
+  };
+  std::unordered_map<int, EventOverlayLayer> event_overlay_layers_;
+  void DrawEventOverlayLayerForMap(gui::Canvas& canvas, int map_index,
+                                   int map_x, int map_y, float scale);
+  void DrawEventOverlayModeStrip();
   bool PrepareContextMenu(const ImVec2& screen_position);
   /// In an entity mode only that entity type responds to hover/drag/menu.
   void FilterHoveredEntityByMode();

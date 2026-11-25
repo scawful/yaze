@@ -7668,35 +7668,41 @@ TEST_F(AuthoringSaveWorkflowTest,
     return text;
   };
 
-  // Frame 1: Banner + Tab 1 ("Sheets").
+  // Frame 1: Banner + Tab 1 ("Sheets & Palettes", with combined Palettes).
   EXPECT_FALSE(overworld->show_tile_hover_tooltips());
   const std::string sheets_text = render_area_gfx(-1);
   EXPECT_NE(sheets_text.find("Area $00"), std::string::npos);
-  EXPECT_NE(sheets_text.find("Hover Details"), std::string::npos);
+  EXPECT_EQ(sheets_text.find("Hover Details"), std::string::npos);
   EXPECT_NE(sheets_text.find("S0 Main"), std::string::npos);
+  EXPECT_NE(sheets_text.find("Palettes"), std::string::npos);
+  EXPECT_NE(sheets_text.find("R0"), std::string::npos);
+  EXPECT_NE(sheets_text.find("R7"), std::string::npos);
 
   ImGuiTabBar* tab_bar = nullptr;
   for (int i = 0; i < ImGui::GetCurrentContext()->TabBars.GetMapSize(); ++i) {
     if (ImGuiTabBar* candidate =
             ImGui::GetCurrentContext()->TabBars.TryGetMapData(i)) {
-      if (candidate->Tabs.Size == 3) {
+      if (candidate->Tabs.Size == 2 &&
+          std::string(ImGui::TabBarGetTabName(
+              candidate, &candidate->Tabs[0])) == "Sheets & Palettes") {
         tab_bar = candidate;
         break;
       }
     }
   }
   ASSERT_NE(tab_bar, nullptr);
-  ASSERT_EQ(tab_bar->Tabs.Size, 3);
-  EXPECT_STREQ(ImGui::TabBarGetTabName(tab_bar, &tab_bar->Tabs[0]), "Sheets");
+  ASSERT_EQ(tab_bar->Tabs.Size, 2);
+  EXPECT_STREQ(ImGui::TabBarGetTabName(tab_bar, &tab_bar->Tabs[0]),
+               "Sheets & Palettes");
   EXPECT_STREQ(ImGui::TabBarGetTabName(tab_bar, &tab_bar->Tabs[1]),
                "Tile8 Grid");
-  EXPECT_STREQ(ImGui::TabBarGetTabName(tab_bar, &tab_bar->Tabs[2]), "Palettes");
 
   // Frame 2: Switch to Tab 2 ("Tile8 Grid") and verify action bar + slot jumps.
   render_area_gfx(1);
   const std::string tile8_text = render_area_gfx(-1);
   EXPECT_NE(tile8_text.find("Tile8 $"), std::string::npos);
   EXPECT_NE(tile8_text.find("S0:$"), std::string::npos);
+  EXPECT_EQ(tile8_text.find("Hover Details"), std::string::npos);
   const gfx::Bitmap* area_gfx =
       AuthoringSaveWorkflowTestPeer::CurrentAreaGraphicsBitmap(*overworld, 0);
   ASSERT_NE(area_gfx, nullptr);
@@ -7704,12 +7710,6 @@ TEST_F(AuthoringSaveWorkflowTest,
   ASSERT_NE(ow_map, nullptr);
   EXPECT_EQ(area_gfx->vector(),
             BuildRemappedTile8AreaGraphics(ow_map->current_graphics()));
-
-  // Frame 3: Switch to Tab 3 ("Palettes") and verify row-labeled swatch grid.
-  render_area_gfx(2);
-  const std::string pal_text = render_area_gfx(-1);
-  EXPECT_NE(pal_text.find("R0"), std::string::npos);
-  EXPECT_NE(pal_text.find("R7"), std::string::npos);
   EXPECT_EQ(util::ComputeFileSha1Hex(fixture.rom.string()),
             fixture.source_hash);
 }

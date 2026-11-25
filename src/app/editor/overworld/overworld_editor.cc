@@ -402,11 +402,29 @@ void OverworldEditor::Initialize() {
       tool.set_layer_visible(!tool.layer_visible());
     }
   };
-  toolbar_->on_toggle_overlay_preview = [this]() {
-    show_overlay_preview_ = !show_overlay_preview_;
+  toolbar_->on_toggle_bg_subscreen = [this]() {
+    ToggleBgSubscreenLayer();
   };
-  toolbar_->is_overlay_preview_enabled = [this]() {
-    return show_overlay_preview_;
+  toolbar_->is_bg_subscreen_enabled = [this]() {
+    return bg_subscreen_layer_enabled();
+  };
+  toolbar_->on_toggle_fg_subscreen = [this]() {
+    ToggleFgSubscreenLayer();
+  };
+  toolbar_->is_fg_subscreen_enabled = [this]() {
+    return fg_subscreen_layer_enabled();
+  };
+  toolbar_->on_toggle_event_overlay_preview = [this]() {
+    ToggleEventOverlayPreview();
+  };
+  toolbar_->is_event_overlay_preview_enabled = [this]() {
+    return event_overlay_preview_enabled();
+  };
+  toolbar_->on_toggle_event_overlay_edit = [this]() {
+    ToggleEventOverlayEditMode();
+  };
+  toolbar_->is_event_overlay_edit_mode = [this]() {
+    return event_overlay_edit_mode();
   };
   toolbar_->on_toggle_grid = [this]() {
     ToggleGrid();
@@ -484,12 +502,6 @@ void OverworldEditor::Initialize() {
       [this](OverworldWorldVisibility visibility) {
         SetUnifiedWorldVisibility(visibility);
       };
-  toolbar_->on_toggle_overlay_preview = [this]() {
-    show_overlay_preview_ = !show_overlay_preview_;
-  };
-  toolbar_->is_overlay_preview_enabled = [this]() {
-    return show_overlay_preview_;
-  };
   toolbar_->on_upgrade_rom_version = [this](int) {
     ImGui::OpenPopup("UpgradeROMVersion");
   };
@@ -506,8 +518,33 @@ void OverworldEditor::Initialize() {
       {[this]() { return grid_visible(); }, [this]() { ToggleGrid(); }},
       {[this]() { return entities_visible(); },
        [this]() { ToggleEntityVisibility(); }},
-      {[this]() { return show_overlay_preview_; },
-       [this]() { show_overlay_preview_ = !show_overlay_preview_; }});
+      {[this]() { return overlay_preview_enabled(); },
+       [this]() {
+         const bool next = !overlay_preview_enabled();
+         show_bg_subscreen_layer_ = next;
+         show_fg_subscreen_layer_ = next;
+       }});
+  map_properties_system_->SetSubscreenViewToggles(
+      {[this]() { return bg_subscreen_layer_enabled(); },
+       [this]() { ToggleBgSubscreenLayer(); }},
+      {[this]() { return fg_subscreen_layer_enabled(); },
+       [this]() { ToggleFgSubscreenLayer(); }});
+  map_properties_system_->SetEventOverlayControls(
+      {[this]() { return event_overlay_preview_enabled(); },
+       [this]() { ToggleEventOverlayPreview(); }},
+      {[this]() { return event_overlay_edit_mode(); },
+       [this]() { ToggleEventOverlayEditMode(); }},
+      [this](const OverworldContextTarget& target) {
+        return HasEventOverlayTileAtContext(target);
+      },
+      [this](const OverworldContextTarget& target) {
+        return EraseEventOverlayTileFromContext(target);
+      },
+      [this](int) {
+        if (canvas_renderer_) {
+          canvas_renderer_->InvalidateOverlayLayers();
+        }
+      });
   map_properties_system_->SetFlyLocationViewToggle(
       {[this]() { return fly_locations_visible(); },
        [this]() { ToggleFlyLocations(); }});
@@ -691,6 +728,28 @@ void OverworldEditor::InitTilePaintingManager() {
   };
   callbacks.sync_split_canvas_settings = [this]() {
     SyncSplitCanvasSettings();
+  };
+  callbacks.is_event_overlay_edit_mode = [this]() {
+    return event_overlay_edit_mode_;
+  };
+  callbacks.is_event_overlay_preview_enabled = [this]() {
+    return show_event_overlay_preview_;
+  };
+  callbacks.is_event_overlay_erase_tool = [this]() {
+    return event_overlay_erase_tool_;
+  };
+  callbacks.paint_event_overlay_tile = [this](int world, int x, int y,
+                                              uint16_t tile_id) {
+    return PaintEventOverlayTileAtWorld(world, x, y, tile_id);
+  };
+  callbacks.erase_event_overlay_tile = [this](int world, int x, int y) {
+    return EraseEventOverlayTileAtWorld(world, x, y);
+  };
+  callbacks.finalize_event_overlay_edit = [this]() {
+    FinalizeEventOverlayEdit();
+  };
+  callbacks.lookup_event_overlay_tile = [this](int world, int x, int y) {
+    return LookupEventOverlayTileAtWorld(world, x, y);
   };
 
   tile_painting_ = std::make_unique<TilePaintingManager>(deps, callbacks);
@@ -934,7 +993,11 @@ absl::Status OverworldEditor::Load() {
   if (canvas_renderer_) {
     canvas_renderer_->CancelEntityDrag();
     canvas_renderer_->InvalidateOverlayLayers();
+    canvas_renderer_->InvalidateEventOverlayLayers();
   }
+  pending_event_overlay_map_id_.reset();
+  event_overlay_edit_mode_ = false;
+  event_overlay_erase_tool_ = false;
   ow_map_canvas_.ClearContextMenuItems();
   split_left_canvas_.ClearContextMenuItems();
   split_right_canvas_.ClearContextMenuItems();
@@ -1295,10 +1358,10 @@ absl::Status OverworldEditor::Update() {
     ImGui::End();
   }
 
-  // Visual Effects Editor (Subscreen Overlays)
+  // Subscreen Layers Editor (Background & Foreground layers)
   if (show_overlay_editor_) {
     ImGui::SetNextWindowSize(ImVec2(500, 450), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin(ICON_MD_LAYERS " Visual Effects Editor###OverlayEditor",
+    if (ImGui::Begin(ICON_MD_LAYERS " Subscreen Layers###OverlayEditor",
                      &show_overlay_editor_)) {
       if (rom_->is_loaded() && overworld_.is_loaded() &&
           !IsProjectTerrainMap(current_map_) && map_properties_system_) {
@@ -2196,6 +2259,10 @@ absl::Status OverworldEditor::SaveRomData() {
     RETURN_IF_ERROR(overworld_.SaveMusic());
     RETURN_IF_ERROR(overworld_.SaveCustomOverworldData());
   }
+  if (saving_maps ||
+      core::FeatureFlags::get().overworld.kSaveOverworldProperties) {
+    RETURN_IF_ERROR(overworld_.SaveMapOverlays());
+  }
   if (saving_sprites) {
     RETURN_IF_ERROR(zelda3::ApplyOverworldSpriteSave(*rom_, sprite_plan));
   }
@@ -2791,7 +2858,11 @@ absl::Status OverworldEditor::LoadGraphics() {
       layout.revision < 3) {
     // The model can inspect legacy overlays, but the read-only canvas does not
     // yet qualify their final compositing for this descriptor format.
-    show_overlay_preview_ = false;
+    show_bg_subscreen_layer_ = false;
+    show_fg_subscreen_layer_ = false;
+    show_event_overlay_preview_ = false;
+    event_overlay_edit_mode_ = false;
+    event_overlay_erase_tool_ = false;
     overworld_.set_game_state(game_state_);
     RETURN_IF_ERROR(overworld_.LoadLyraTerrainPreview(rom_));
     current_map_ = 0xA0;
@@ -3297,7 +3368,11 @@ absl::Status OverworldEditor::Clear() {
   if (canvas_renderer_) {
     canvas_renderer_->CancelEntityDrag();
     canvas_renderer_->InvalidateOverlayLayers();
+    canvas_renderer_->InvalidateEventOverlayLayers();
   }
+  pending_event_overlay_map_id_.reset();
+  event_overlay_edit_mode_ = false;
+  event_overlay_erase_tool_ = false;
   RetireShapePresetThumbnails();
   shape_presets_.ClearScope(ShapePresetScope::kProject);
   shape_presets_project_path_.clear();
@@ -3324,7 +3399,8 @@ absl::Status OverworldEditor::Clear() {
   pending_tile16_selection_after_gfx_.reset();
   lyra_loaded_rom_sha1_.clear();
   if (is_lyra_preview()) {
-    show_overlay_preview_ = true;
+    show_bg_subscreen_layer_ = true;
+    show_fg_subscreen_layer_ = true;
   }
   live_proposals_.Clear();
 
@@ -4879,6 +4955,264 @@ absl::Status OverworldEditor::ApplyUndoableTile16Swap(
                                       ToastType::kSuccess);
   }
   return absl::OkStatus();
+}
+
+void OverworldEditor::SetEventOverlayEditMode(bool enabled) {
+  if (event_overlay_edit_mode_ == enabled) {
+    return;
+  }
+  FinalizePaintOperation();
+  FinalizeEventOverlayEdit();
+  event_overlay_edit_mode_ = enabled;
+  event_overlay_erase_tool_ = false;
+  if (enabled) {
+    show_event_overlay_preview_ = true;
+    if (current_mode == EditingMode::MOUSE) {
+      SetEditingMode(EditingMode::DRAW_TILE);
+    }
+  }
+}
+
+int OverworldEditor::ResolveEventOverlayOwnerMap(int map_id) const {
+  if (map_id < 0 || map_id >= zelda3::kNumOverworldMaps) {
+    return map_id;
+  }
+  const auto* map = overworld_.overworld_map(map_id);
+  if (!map) {
+    return map_id;
+  }
+  const uint8_t parent = map->parent();
+  if (parent == 0xFF || parent >= zelda3::kNumOverworldMaps ||
+      parent == map_id) {
+    return map_id;
+  }
+  if (map->area_size() == zelda3::AreaSizeEnum::SmallArea) {
+    return map_id;
+  }
+  const int dx = OverworldCanvasLayout::GridX(map_id) -
+                 OverworldCanvasLayout::GridX(parent);
+  const int dy = OverworldCanvasLayout::GridY(map_id) -
+                 OverworldCanvasLayout::GridY(parent);
+  if (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1) {
+    return parent;
+  }
+  return map_id;
+}
+
+absl::Status OverworldEditor::PaintEventOverlayTileAtWorld(int world,
+                                                           int world_x,
+                                                           int world_y,
+                                                           uint16_t tile_id) {
+  if (!overworld_.is_loaded() || is_lyra_preview()) {
+    return absl::FailedPreconditionError(
+        "Event overlay editing requires a loaded editable overworld");
+  }
+  if (world < 0 || world >= kOverworldWorldCount || world_x < 0 ||
+      world_y < 0 || world_x >= 256 || world_y >= 256) {
+    return absl::OutOfRangeError("Event overlay coordinate out of bounds");
+  }
+  const int clicked_map =
+      OverworldCanvasLayout::MapIdFromLocal(world, world_x / 32, world_y / 32);
+  if (clicked_map < 0 || clicked_map >= zelda3::kNumOverworldMaps ||
+      IsProjectTerrainMap(clicked_map)) {
+    return absl::FailedPreconditionError(
+        "Event overlays are supported on maps $00-$9F");
+  }
+  const int owner_id = ResolveEventOverlayOwnerMap(clicked_map);
+  auto* owner = overworld_.mutable_overworld_map(owner_id);
+  if (!owner) {
+    return absl::NotFoundError("Event overlay owner map not found");
+  }
+  const int ox = world_x - OverworldCanvasLayout::GridX(owner_id) * 32;
+  const int oy = world_y - OverworldCanvasLayout::GridY(owner_id) * 32;
+  if (ox < 0 || ox >= zelda3::kEventOverlayGridSize || oy < 0 ||
+      oy >= zelda3::kEventOverlayGridSize) {
+    return absl::OutOfRangeError(
+        "Event overlay local coordinate out of bounds");
+  }
+  if (pending_event_overlay_map_id_.has_value() &&
+      *pending_event_overlay_map_id_ != owner_id) {
+    FinalizeEventOverlayEdit();
+  }
+  if (!pending_event_overlay_map_id_.has_value()) {
+    pending_event_overlay_map_id_ = owner_id;
+    pending_event_overlay_before_ = owner->event_overlay();
+  }
+  if (owner->mutable_event_overlay()->SetTile(ox, oy, tile_id, true)) {
+    owner->SyncEventOverlayCompat();
+    if (rom_) {
+      rom_->set_dirty(true);
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status OverworldEditor::EraseEventOverlayTileAtWorld(int world,
+                                                           int world_x,
+                                                           int world_y) {
+  if (!overworld_.is_loaded() || is_lyra_preview()) {
+    return absl::FailedPreconditionError(
+        "Event overlay editing requires a loaded editable overworld");
+  }
+  if (world < 0 || world >= kOverworldWorldCount || world_x < 0 ||
+      world_y < 0 || world_x >= 256 || world_y >= 256) {
+    return absl::OutOfRangeError("Event overlay coordinate out of bounds");
+  }
+  const int clicked_map =
+      OverworldCanvasLayout::MapIdFromLocal(world, world_x / 32, world_y / 32);
+  if (clicked_map < 0 || clicked_map >= zelda3::kNumOverworldMaps ||
+      IsProjectTerrainMap(clicked_map)) {
+    return absl::FailedPreconditionError(
+        "Event overlays are supported on maps $00-$9F");
+  }
+  const int owner_id = ResolveEventOverlayOwnerMap(clicked_map);
+  auto* owner = overworld_.mutable_overworld_map(owner_id);
+  if (!owner) {
+    return absl::NotFoundError("Event overlay owner map not found");
+  }
+  const int ox = world_x - OverworldCanvasLayout::GridX(owner_id) * 32;
+  const int oy = world_y - OverworldCanvasLayout::GridY(owner_id) * 32;
+  if (ox < 0 || ox >= zelda3::kEventOverlayGridSize || oy < 0 ||
+      oy >= zelda3::kEventOverlayGridSize) {
+    return absl::OutOfRangeError(
+        "Event overlay local coordinate out of bounds");
+  }
+  if (pending_event_overlay_map_id_.has_value() &&
+      *pending_event_overlay_map_id_ != owner_id) {
+    FinalizeEventOverlayEdit();
+  }
+  if (!pending_event_overlay_map_id_.has_value()) {
+    pending_event_overlay_map_id_ = owner_id;
+    pending_event_overlay_before_ = owner->event_overlay();
+  }
+  if (owner->mutable_event_overlay()->EraseTile(ox, oy, true)) {
+    owner->SyncEventOverlayCompat();
+    if (rom_) {
+      rom_->set_dirty(true);
+    }
+  }
+  return absl::OkStatus();
+}
+
+void OverworldEditor::FinalizeEventOverlayEdit() {
+  if (!pending_event_overlay_map_id_.has_value()) {
+    return;
+  }
+  const int map_id = *pending_event_overlay_map_id_;
+  pending_event_overlay_map_id_.reset();
+  const auto* owner = overworld_.overworld_map(map_id);
+  if (!owner || owner->event_overlay() == pending_event_overlay_before_) {
+    return;
+  }
+  auto before = std::move(pending_event_overlay_before_);
+  auto after = owner->event_overlay();
+  auto apply_fn = [this](int id, const zelda3::MapEventOverlay& state) {
+    if (auto* map = overworld_.mutable_overworld_map(id)) {
+      map->set_event_overlay(state);
+    }
+    if (canvas_renderer_) {
+      canvas_renderer_->InvalidateEventOverlayLayers();
+    }
+    if (rom_ && state.dirty) {
+      rom_->set_dirty(true);
+    }
+  };
+  undo_manager_.Push(std::make_unique<OverworldEventOverlayAction>(
+      map_id, std::move(before), std::move(after), std::move(apply_fn)));
+}
+
+void OverworldEditor::ClearEventOverlayForMap(int map_id) {
+  if (!overworld_.is_loaded() || is_lyra_preview()) {
+    return;
+  }
+  FinalizeEventOverlayEdit();
+  const int owner_id = ResolveEventOverlayOwnerMap(map_id);
+  if (owner_id < 0 || owner_id >= zelda3::kNumOverworldMaps) {
+    return;
+  }
+  auto* owner = overworld_.mutable_overworld_map(owner_id);
+  if (!owner || owner->event_overlay().empty()) {
+    return;
+  }
+  auto before = owner->event_overlay();
+  owner->mutable_event_overlay()->Clear(true);
+  owner->SyncEventOverlayCompat();
+  if (rom_) {
+    rom_->set_dirty(true);
+  }
+  auto after = owner->event_overlay();
+  auto apply_fn = [this](int id, const zelda3::MapEventOverlay& state) {
+    if (auto* map = overworld_.mutable_overworld_map(id)) {
+      map->set_event_overlay(state);
+    }
+    if (canvas_renderer_) {
+      canvas_renderer_->InvalidateEventOverlayLayers();
+    }
+    if (rom_ && state.dirty) {
+      rom_->set_dirty(true);
+    }
+  };
+  undo_manager_.Push(std::make_unique<OverworldEventOverlayAction>(
+      owner_id, std::move(before), std::move(after), std::move(apply_fn),
+      absl::StrFormat("Clear event overlay on map $%02X", owner_id)));
+}
+
+std::optional<uint16_t> OverworldEditor::LookupEventOverlayTileAtWorld(
+    int world, int world_x, int world_y) const {
+  if (!overworld_.is_loaded() || world < 0 || world >= kOverworldWorldCount ||
+      world_x < 0 || world_y < 0 || world_x >= 256 || world_y >= 256) {
+    return std::nullopt;
+  }
+  const int clicked_map =
+      OverworldCanvasLayout::MapIdFromLocal(world, world_x / 32, world_y / 32);
+  if (clicked_map < 0 || clicked_map >= zelda3::kNumOverworldMaps) {
+    return std::nullopt;
+  }
+  const int owner_id = ResolveEventOverlayOwnerMap(clicked_map);
+  const auto* owner = overworld_.overworld_map(owner_id);
+  if (owner) {
+    const int ox = world_x - OverworldCanvasLayout::GridX(owner_id) * 32;
+    const int oy = world_y - OverworldCanvasLayout::GridY(owner_id) * 32;
+    if (const auto* found = owner->event_overlay().FindTile(ox, oy)) {
+      return found->tile_id;
+    }
+  }
+  if (owner_id != clicked_map) {
+    if (const auto* map = overworld_.overworld_map(clicked_map)) {
+      const int ox = world_x - OverworldCanvasLayout::GridX(owner_id) * 32;
+      const int oy = world_y - OverworldCanvasLayout::GridY(owner_id) * 32;
+      if (const auto* found = map->event_overlay().FindTile(ox, oy)) {
+        return found->tile_id;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+bool OverworldEditor::HasEventOverlayTileAtContext(
+    const OverworldContextTarget& target) const {
+  if (!target.valid(DisplayedMapCount()) ||
+      IsProjectTerrainMap(target.map_id)) {
+    return false;
+  }
+  const int wx = static_cast<int>(target.world_position.x) / 16;
+  const int wy = static_cast<int>(target.world_position.y) / 16;
+  return LookupEventOverlayTileAtWorld(target.world, wx, wy).has_value();
+}
+
+absl::Status OverworldEditor::EraseEventOverlayTileFromContext(
+    const OverworldContextTarget& target) {
+  if (!target.valid(DisplayedMapCount()) ||
+      IsProjectTerrainMap(target.map_id)) {
+    return absl::FailedPreconditionError("Invalid event overlay target");
+  }
+  FinalizeEventOverlayEdit();
+  const int wx = static_cast<int>(target.world_position.x) / 16;
+  const int wy = static_cast<int>(target.world_position.y) / 16;
+  const absl::Status status =
+      EraseEventOverlayTileAtWorld(target.world, wx, wy);
+  FinalizeEventOverlayEdit();
+  return status;
 }
 
 }  // namespace yaze::editor

@@ -76,6 +76,14 @@ std::vector<uint8_t> PrivateOverlaySnapshot(
     append(static_cast<uint32_t>(map.overlay_data().size()));
     bytes.insert(bytes.end(), map.overlay_data().begin(),
                  map.overlay_data().end());
+    const auto& event_ov = map.event_overlay();
+    append(event_ov.dirty ? 1 : 0);
+    append(event_ov.has_unparsed_code ? 1 : 0);
+    append(static_cast<uint32_t>(event_ov.tiles.size()));
+    for (const auto& tile : event_ov.tiles) {
+      append((static_cast<uint32_t>(tile.x) << 24) |
+             (static_cast<uint32_t>(tile.y) << 16) | tile.tile_id);
+    }
   }
   return bytes;
 }
@@ -364,11 +372,12 @@ absl::Status Overworld::Load(Rom* rom) {
     }
   }
 
+  // Eagerly resolve per-map event overlays so SaveMapOverlays preserves
+  // untouched maps even if they have never been rendered yet.
+  for (auto& map : overworld_maps_)
+    RETURN_IF_ERROR(map.LoadOverlay());
+
   if (rom_->has_lyra_private_reservation()) {
-    // Overlay caches are otherwise lazy. Resolve every native map before the
-    // snapshot so browsing an unbuilt map cannot look like an authored edit.
-    for (auto& map : overworld_maps_)
-      RETURN_IF_ERROR(map.LoadOverlay());
     private_loaded_overlays_ = PrivateOverlaySnapshot(overworld_maps_);
   }
   loaded_tiles16_ = tiles16_;
@@ -1650,7 +1659,7 @@ Overworld::BuildSubscreenOverlayLayer(int map_index) {
     return layer;
   }
   layer.overlay_screen = screen;
-  layer.background = IsBackgroundSubscreenOverlay(layer.overlay_id);
+  layer.background = map.effective_subscreen_is_background();
   RETURN_IF_ERROR(
       map.BuildSubscreenOverlayLayer(GetMapTiles(WorldForOverworldMap(screen)),
                                      screen, layer.background, &layer.pixels));
@@ -3725,10 +3734,27 @@ absl::Status Overworld::SaveMapOverlays() {
     return absl::OkStatus();
   }
 
+  const int overlay_count = std::min<int>(
+      kNumOverworldMaps, static_cast<int>(overworld_maps_.size()));
+  bool any_dirty = false;
+  for (int i = 0; i < overlay_count; ++i) {
+    if (overworld_maps_[i].event_overlay().dirty) {
+      any_dirty = true;
+      break;
+    }
+  }
+  if (!any_dirty) {
+    return absl::OkStatus();
+  }
+
+  if (!rom_ || !rom_->is_loaded()) {
+    return absl::FailedPreconditionError("No ROM loaded for map overlay save");
+  }
+
   util::logf("Saving Map Overlays");
 
-  // Generate the new overlay code that handles interactive overlays
-  std::vector<uint8_t> new_overlay_code = {
+  // Generate the custom overlay dispatch routine ($0E:F657).
+  const std::vector<uint8_t> new_overlay_code = {
       0xC2, 0x30,              // REP #$30
       0xA5, 0x8A,              // LDA $8A
       0x0A, 0x18,              // ASL : CLC
@@ -3739,58 +3765,63 @@ absl::Status Overworld::SaveMapOverlays() {
       0xBF, 0x00, 0x00, 0x00,  // LDA, X +2
       0x85, 0x02,              // STA $02
       0x4B,                    // PHK
-      0xF4, 0x00, 0x00,        // This position +3 ?
-      0xDC, 0x00, 0x00,        // JML [$00 00]
+      0xF4, 0x00, 0x00,        // PEA return - 1
+      0xDC, 0x00, 0x00,        // JML [$0000]
       0xE2, 0x30,              // SEP #$30
       0xAB,                    // PLB
       0x6B,                    // RTL
   };
 
-  // Write overlay code to ROM
   constexpr int kOverlayCodeStart = 0x077657;
+  constexpr int kExpandedOverlaySpace = 0x120000;
+  const int ptr_start = kOverlayCodeStart + 0x20;
+  if (static_cast<size_t>(ptr_start + overlay_count * 3) > rom_->size()) {
+    return absl::OutOfRangeError(
+        "ROM is too small for custom overlay dispatch table");
+  }
+
+  std::vector<std::vector<uint8_t>> streams(overlay_count);
+  std::vector<int> stream_pcs(overlay_count, kExpandedOverlaySpace);
+  int pos = kExpandedOverlaySpace;
+  for (int i = 0; i < overlay_count; ++i) {
+    streams[i] =
+        SerializeEventOverlayMapBytes(overworld_maps_[i].event_overlay());
+    if (streams[i].size() > 0x8000u) {
+      return absl::ResourceExhaustedError(absl::StrFormat(
+          "Event overlay stream for map 0x%02X exceeds single LoROM bank", i));
+    }
+    const int bank_rem = 0x8000 - (pos & 0x7FFF);
+    if (static_cast<int>(streams[i].size()) > bank_rem) {
+      pos = (pos + 0x7FFF) & ~0x7FFF;
+    }
+    stream_pcs[i] = pos;
+    pos += static_cast<int>(streams[i].size());
+  }
+  if (static_cast<size_t>(pos) > rom_->size()) {
+    return absl::OutOfRangeError(absl::StrFormat(
+        "Expanded ROM size 0x%zX too small for overlay streams ending at 0x%X",
+        rom_->size(), pos));
+  }
+
   RETURN_IF_ERROR(rom()->WriteVector(kOverlayCodeStart, new_overlay_code));
 
-  // Set up overlay pointers
-  int ptr_start = kOverlayCodeStart + 0x20;
-  int snes_ptr_start = PcToSnes(ptr_start);
-
-  // Write overlay pointer addresses in the code
+  const int snes_ptr_start = PcToSnes(ptr_start);
   RETURN_IF_ERROR(rom()->WriteLong(kOverlayCodeStart + 10, snes_ptr_start));
   RETURN_IF_ERROR(rom()->WriteLong(kOverlayCodeStart + 16, snes_ptr_start + 2));
 
-  int pea_addr = PcToSnes(kOverlayCodeStart + 27);
+  const int pea_addr = PcToSnes(kOverlayCodeStart + 27);
   RETURN_IF_ERROR(rom()->WriteShort(kOverlayCodeStart + 23, pea_addr));
 
-  // Write overlay data to expanded space
-  constexpr int kExpandedOverlaySpace = 0x120000;
-  int pos = kExpandedOverlaySpace;
-  int ptr_pos = kOverlayCodeStart + 32;
-
-  for (int i = 0; i < kNumOverworldMaps; i++) {
-    int snes_addr = PcToSnes(pos);
+  for (int i = 0; i < overlay_count; ++i) {
+    const int ptr_pos = ptr_start + i * 3;
+    const int snes_addr = PcToSnes(stream_pcs[i]);
     RETURN_IF_ERROR(rom()->WriteLong(ptr_pos, snes_addr & 0xFFFFFF));
-    ptr_pos += 3;
+    RETURN_IF_ERROR(rom()->WriteVector(stream_pcs[i], streams[i]));
 
-    // Write overlay data for each map that has overlays
-    if (overworld_maps_[i].has_overlay()) {
-      const auto& overlay_data = overworld_maps_[i].overlay_data();
-      for (size_t t = 0; t < overlay_data.size(); t += 3) {
-        if (t + 2 < overlay_data.size()) {
-          // Generate LDA/STA sequence for each overlay tile
-          RETURN_IF_ERROR(rom()->WriteByte(pos, 0xA9));  // LDA #$
-          RETURN_IF_ERROR(rom()->WriteShort(
-              pos + 1, overlay_data[t] | (overlay_data[t + 1] << 8)));
-          pos += 3;
-
-          RETURN_IF_ERROR(rom()->WriteByte(pos, 0x8D));  // STA $xxxx
-          RETURN_IF_ERROR(rom()->WriteShort(pos + 1, overlay_data[t + 2]));
-          pos += 3;
-        }
-      }
-    }
-
-    RETURN_IF_ERROR(rom()->WriteByte(pos, 0x6B));  // RTL
-    pos++;
+    auto* ev = overworld_maps_[i].mutable_event_overlay();
+    ev->raw_bytes = streams[i];
+    ev->dirty = false;
+    overworld_maps_[i].SyncEventOverlayCompat();
   }
 
   return absl::OkStatus();

@@ -20,6 +20,7 @@
 #include "app/editor/overworld/maps/overworld_property_edit.h"
 #include "util/macro.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_event_overlay.h"
 #include "zelda3/overworld/overworld_item.h"
 #include "zelda3/overworld/tile16_inventory.h"
 
@@ -756,6 +757,60 @@ class OverworldTile16SwapAction final : public UndoAction {
   zelda3::Overworld* overworld_;
   zelda3::Tile16SwapUndoRecord record_;
   RefreshFn refresh_fn_;
+};
+
+// Undoable snapshot action for per-map Tile16 event overlays.
+class OverworldEventOverlayAction final : public UndoAction {
+ public:
+  using ApplyFn =
+      std::function<void(int map_id, const zelda3::MapEventOverlay& overlay)>;
+
+  OverworldEventOverlayAction(int map_id, zelda3::MapEventOverlay before,
+                              zelda3::MapEventOverlay after, ApplyFn apply_fn,
+                              std::string description = {})
+      : map_id_(map_id),
+        before_(std::move(before)),
+        after_(std::move(after)),
+        apply_fn_(std::move(apply_fn)),
+        description_(
+            description.empty()
+                ? absl::StrFormat("Edit event overlay on map $%02X", map_id)
+                : std::move(description)) {}
+
+  absl::Status Undo() override {
+    if (!apply_fn_) {
+      return absl::InternalError("OverworldEventOverlayAction: null apply");
+    }
+    apply_fn_(map_id_, before_);
+    return absl::OkStatus();
+  }
+
+  absl::Status Redo() override {
+    if (!apply_fn_) {
+      return absl::InternalError("OverworldEventOverlayAction: null apply");
+    }
+    apply_fn_(map_id_, after_);
+    return absl::OkStatus();
+  }
+
+  std::string Description() const override { return description_; }
+
+  size_t MemoryUsage() const override {
+    return sizeof(*this) +
+           before_.tiles.size() * sizeof(zelda3::EventOverlayTile) +
+           after_.tiles.size() * sizeof(zelda3::EventOverlayTile) +
+           before_.raw_bytes.size() + after_.raw_bytes.size() +
+           description_.size();
+  }
+
+  bool CanMergeWith(const UndoAction& /*prev*/) const override { return false; }
+
+ private:
+  int map_id_;
+  zelda3::MapEventOverlay before_;
+  zelda3::MapEventOverlay after_;
+  ApplyFn apply_fn_;
+  std::string description_;
 };
 
 }  // namespace editor

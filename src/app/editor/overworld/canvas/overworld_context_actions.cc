@@ -79,15 +79,25 @@ bool OverworldCanvasRenderer::PrepareContextMenuForCanvas(
                                                  : tiles->special_world;
   const int x = static_cast<int>(target->world_position.x) / 16;
   const int y = static_cast<int>(target->world_position.y) / 16;
-  if (editor_->IsProjectTerrainMap(target->map_id) &&
-      editor_->lyra_canvas_.loaded()) {
-    auto project_tile = editor_->lyra_canvas_.document()->tile(x, y - 128);
-    if (project_tile.ok()) {
-      target->tile16_id = *project_tile;
+  if ((editor_->event_overlay_edit_mode() ||
+       editor_->event_overlay_preview_enabled()) &&
+      !editor_->IsProjectTerrainMap(target->map_id)) {
+    if (const auto ev_tile =
+            editor_->LookupEventOverlayTileAtWorld(target->world, x, y)) {
+      target->tile16_id = *ev_tile;
     }
-  } else if (x < static_cast<int>(world_tiles.size()) &&
-             y < static_cast<int>(world_tiles[x].size())) {
-    target->tile16_id = world_tiles[x][y];
+  }
+  if (target->tile16_id < 0) {
+    if (editor_->IsProjectTerrainMap(target->map_id) &&
+        editor_->lyra_canvas_.loaded()) {
+      auto project_tile = editor_->lyra_canvas_.document()->tile(x, y - 128);
+      if (project_tile.ok()) {
+        target->tile16_id = *project_tile;
+      }
+    } else if (x < static_cast<int>(world_tiles.size()) &&
+               y < static_cast<int>(world_tiles[x].size())) {
+      target->tile16_id = world_tiles[x][y];
+    }
   }
   editor_->map_properties_system_->SetupCanvasContextMenu(
       canvas, *target, editor_->current_map_lock_,

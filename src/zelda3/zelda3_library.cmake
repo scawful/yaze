@@ -92,6 +92,7 @@ set(
   zelda3/overworld/overworld.cc
   zelda3/overworld/overworld_allocation.cc
   zelda3/overworld/overworld_collision_audit.cc
+  zelda3/overworld/overworld_event_overlay.cc
   zelda3/overworld/overworld_grouping_preflight.cc
   zelda3/overworld/overworld_entrance.cc
   zelda3/overworld/overworld_exit.cc

@@ -37,7 +37,7 @@ const char* OverworldPropertyFieldName(OverworldPropertyField field) {
     case OverworldPropertyField::kAreaSpecificBgColor:
       return "Background color";
     case OverworldPropertyField::kSubscreenOverlay:
-      return "Visual effect";
+      return "Subscreen layer";
   }
   return "Overworld property";
 }
