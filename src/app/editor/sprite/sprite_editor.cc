@@ -3,16 +3,20 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 
 #include "absl/cleanup/cleanup.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/message/message_editor.h"
+#include "app/editor/sprite/actor_review.h"
 #include "app/editor/sprite/sprite_authoring.h"
 #include "app/editor/sprite/sprite_drawer.h"
 #include "app/editor/sprite/sprite_editor_internal.h"
@@ -136,20 +140,56 @@ void SpriteEditor::Initialize() {
       }));
 }
 
-absl::Status SpriteEditor::Load() {
-  gfx::ScopedTimer timer("SpriteEditor::Load");
-  sheets_loaded_ = rom_ && rom_->is_loaded() && game_data();
+void SpriteEditor::InvalidateRomBackedState() {
+  ++rom_reload_generation_;
+  sheets_loaded_ = rom_ && rom_->is_loaded() && game_data() != nullptr;
   gfx_buffer_loaded_ = false;
-  vanilla_sync_.valid = false;
-  custom_sync_.valid = false;
+  vanilla_gfx_buffer_loaded_ = false;
+  vanilla_sync_ = PreviewSyncState{};
+  custom_sync_ = PreviewSyncState{};
   vanilla_preview_needs_update_ = true;
   preview_needs_update_ = true;
+  graphics_binding_status_ = absl::OkStatus();
+  palette_binding_status_ = absl::OkStatus();
+  vanilla_graphics_binding_status_ = absl::OkStatus();
+  vanilla_palette_binding_status_ = absl::OkStatus();
+  asset_binding_status_ = absl::OkStatus();
   room_palette_cache_.reset();
+  room_palette_cache_room_ = -1;
+  actor_review_.reset();
   usage_areas_.reset();
   usage_rooms_.reset();
   usage_rom_ = nullptr;
   tile_check_key_.clear();
   tile_issues_.clear();
+  tile_check_count_ = 0;
+  for (auto& preview : external_sheet_previews_) {
+    preview = gfx::Bitmap();
+  }
+  sprite_catalog_.reset();
+  catalog_source_.reset();
+  catalog_source_status_ = absl::OkStatus();
+  catalog_project_ = nullptr;
+  catalog_path_.clear();
+  catalog_source_root_.clear();
+  catalog_file_stamp_.clear();
+  custom_gfx_manifest_.reset();
+  custom_gfx_manifest_status_ = absl::OkStatus();
+  custom_gfx_manifest_project_ = nullptr;
+  custom_gfx_manifest_key_.clear();
+  custom_gfx_manifest_stamp_.clear();
+  sprite_directory_.Refresh({rom_,
+                             game_data(),
+                             project(),
+                             std::numeric_limits<size_t>::max(),
+                             dependencies_.toast_manager,
+                             {}});
+}
+
+absl::Status SpriteEditor::RefreshRomBackedState() {
+  const SpriteMode previous_mode = active_mode_;
+  const int previous_custom_index = current_custom_sprite_index_;
+  InvalidateRomBackedState();
   if (sheets_loaded_) {
     const auto slots = zelda3::SpriteSheetSlots(
         game_data()->spriteset_ids[preview_spriteset_],
@@ -160,7 +200,59 @@ absl::Status SpriteEditor::Load() {
   }
   SelectVanillaSprite(current_sprite_id_);
   (void)ReloadSpriteCatalog();
+  RefreshCustomGfxManifestIfChanged();
   asset_load_status_ = ReloadProjectSpriteAssets();
+  if (previous_custom_index >= 0 &&
+      previous_custom_index < static_cast<int>(custom_sprites_.size())) {
+    current_custom_sprite_index_ = previous_custom_index;
+    const auto& sprite = custom_sprites_[previous_custom_index];
+    current_frame_ =
+        sprite.editor.Frames.empty()
+            ? -1
+            : std::clamp(current_frame_, 0,
+                         static_cast<int>(sprite.editor.Frames.size()) - 1);
+    current_animation_index_ =
+        sprite.animations.empty()
+            ? -1
+            : std::clamp(current_animation_index_, 0,
+                         static_cast<int>(sprite.animations.size()) - 1);
+    ApplyCurrentSpriteBinding();
+  }
+  active_mode_ = previous_mode;
+  sprite_directory_.Refresh({rom_,
+                             game_data(),
+                             project(),
+                             dependencies_.session_id,
+                             dependencies_.toast_manager,
+                             {}});
+  status_ = absl::OkStatus();
+  return absl::OkStatus();
+}
+
+absl::Status SpriteEditor::Load() {
+  gfx::ScopedTimer timer("SpriteEditor::Load");
+  const bool had_custom_sprite = current_custom_sprite() != nullptr;
+  const SpriteMode previous_mode = active_mode_;
+  InvalidateRomBackedState();
+  if (sheets_loaded_) {
+    const auto slots = zelda3::SpriteSheetSlots(
+        game_data()->spriteset_ids[preview_spriteset_],
+        zelda3::IsUnderworldSpriteset(preview_spriteset_));
+    std::copy(slots.begin(), slots.end(), vanilla_sheets_);
+    if (!current_custom_sprite())
+      std::copy(slots.begin(), slots.end(), current_sheets_);
+  }
+  SelectVanillaSprite(current_sprite_id_);
+  (void)ReloadSpriteCatalog();
+  RefreshCustomGfxManifestIfChanged();
+  asset_load_status_ = ReloadProjectSpriteAssets();
+  active_mode_ = had_custom_sprite ? previous_mode : SpriteMode::kVanilla;
+  sprite_directory_.Refresh({rom_,
+                             game_data(),
+                             project(),
+                             dependencies_.session_id,
+                             dependencies_.toast_manager,
+                             {}});
   return absl::OkStatus();
 }
 
@@ -182,7 +274,162 @@ absl::Status SpriteEditor::Update() {
   // Commit any pending undo transaction at the end of the frame
   CommitUndoTransaction();
 
-  return status_.ok() ? absl::OkStatus() : status_;
+  absl::Status frame_status = status_;
+  status_ = absl::OkStatus();
+  return frame_status;
+}
+
+EditorContextSnapshot SpriteEditor::BuildContextSnapshot() const {
+  EditorContextSnapshot snapshot;
+  snapshot.category = "Sprite";
+
+  const bool is_custom = active_mode_ == SpriteMode::kCustom;
+  const auto* custom = current_custom_sprite();
+  const auto* vanilla_layout = CurrentPreviewLayout();
+
+  if (is_custom && custom != nullptr) {
+    snapshot.semantic_owner =
+        absl::StrFormat("sprite.custom.%d", current_custom_sprite_index_);
+    snapshot.title = custom->sprName.empty() ? "Unnamed ZSM" : custom->sprName;
+    const std::string& path = GetCurrentZsmPath();
+    snapshot.subtitle = path.empty() ? "Untitled ZSM" : path;
+  } else {
+    snapshot.semantic_owner =
+        absl::StrFormat("sprite.vanilla.%02X", current_sprite_id_);
+    snapshot.title = absl::StrFormat("Sprite $%02X", current_sprite_id_);
+    if (vanilla_layout && vanilla_layout->name != nullptr) {
+      snapshot.subtitle = vanilla_layout->name;
+    } else if (current_sprite_id_ >= 0 &&
+               current_sprite_id_ <
+                   static_cast<int>(zelda3::kSpriteDefaultNames.size())) {
+      snapshot.subtitle =
+          std::string(zelda3::kSpriteDefaultNames[current_sprite_id_]);
+    }
+  }
+
+  snapshot.has_pending_changes = HasPendingSpriteChanges();
+  if (snapshot.has_pending_changes) {
+    std::vector<std::string> pending_parts;
+    if (!dirty_sprite_indices_.empty()) {
+      pending_parts.push_back(
+          absl::StrFormat("%zu dirty ZSM(s)", dirty_sprite_indices_.size()));
+    }
+    if (sprite_bindings_pending_) {
+      pending_parts.push_back("pending project bindings");
+    }
+    snapshot.pending_label = absl::StrJoin(pending_parts, ", ");
+  }
+
+  const bool use_custom_slots = is_custom && custom != nullptr;
+  const uint8_t* active_sheets =
+      use_custom_slots ? current_sheets_ : vanilla_sheets_;
+  const std::string sheet_slots = absl::StrFormat(
+      "%02X %02X %02X %02X %02X %02X %02X %02X", active_sheets[0],
+      active_sheets[1], active_sheets[2], active_sheets[3], active_sheets[4],
+      active_sheets[5], active_sheets[6], active_sheets[7]);
+
+  std::vector<std::string> custom_names;
+  custom_names.reserve(custom_sprites_.size());
+  for (size_t i = 0; i < custom_sprites_.size(); ++i) {
+    const std::string name = custom_sprites_[i].sprName.empty()
+                                 ? absl::StrFormat("ZSM #%zu", i)
+                                 : custom_sprites_[i].sprName;
+    const bool is_dirty = dirty_sprite_indices_.count(static_cast<int>(i)) > 0;
+    const std::string zsm_path =
+        i < custom_sprite_paths_.size() ? custom_sprite_paths_[i] : "";
+    custom_names.push_back(absl::StrFormat(
+        "%s%s%s", name, is_dirty ? "*" : "",
+        zsm_path.empty() ? "" : absl::StrCat(" (", zsm_path, ")")));
+  }
+
+  const int dir_selected = selected_directory_sprite();
+  const std::string& current_zsm_path = GetCurrentZsmPath();
+  const bool current_dirty =
+      current_custom_sprite_index_ >= 0 &&
+      dirty_sprite_indices_.count(current_custom_sprite_index_) > 0;
+  const int selected_sheet_tile = use_custom_slots
+                                      ? selected_sheet_tile_id_
+                                      : vanilla_selected_sheet_tile_id_;
+
+  snapshot.metadata.push_back(
+      {"sprite.active_mode", "Active mode", is_custom ? "custom" : "vanilla"});
+  snapshot.metadata.push_back({"sprite.vanilla_id", "Vanilla sprite ID",
+                               absl::StrFormat("0x%02X", current_sprite_id_)});
+  snapshot.metadata.push_back(
+      {"sprite.directory_selected", "Selected directory sprite",
+       dir_selected >= 0 ? absl::StrFormat("0x%02X", dir_selected) : "none"});
+  snapshot.metadata.push_back({"sprite.custom_index", "Custom ZSM index",
+                               std::to_string(current_custom_sprite_index_)});
+  snapshot.metadata.push_back(
+      {"sprite.custom_zsm_path", "Custom ZSM path",
+       current_zsm_path.empty() ? "(untitled)" : current_zsm_path});
+  snapshot.metadata.push_back({"sprite.custom_dirty", "Current ZSM dirty",
+                               current_dirty ? "true" : "false"});
+  snapshot.metadata.push_back(
+      {"sprite.custom_list", "Loaded custom ZSMs",
+       custom_names.empty() ? "(none)" : absl::StrJoin(custom_names, "; ")});
+  snapshot.metadata.push_back({"sprite.animation_index", "Animation index",
+                               std::to_string(current_animation_index_)});
+  snapshot.metadata.push_back({"sprite.animation_playing", "Animation playing",
+                               animation_playing_ ? "true" : "false"});
+  snapshot.metadata.push_back(
+      {"sprite.frame_index", "Frame index", std::to_string(current_frame_)});
+  snapshot.metadata.push_back(
+      {"sprite.sheet_slots", "Sheet slots", sheet_slots});
+  snapshot.metadata.push_back({"sprite.preview_spriteset", "Preview spriteset",
+                               absl::StrFormat("0x%02X", preview_spriteset_)});
+  snapshot.metadata.push_back({"sprite.preview_room", "Preview room",
+                               absl::StrFormat("0x%03X", preview_room_)});
+  snapshot.metadata.push_back({"sprite.preview_use_room_palette",
+                               "Use room palette",
+                               preview_use_room_palette_ ? "true" : "false"});
+  snapshot.metadata.push_back({"sprite.selected_sheet_tile_id",
+                               "Selected sheet tile ID",
+                               std::to_string(selected_sheet_tile)});
+  snapshot.metadata.push_back({"sprite.rom_reload_generation",
+                               "ROM reload generation",
+                               std::to_string(rom_reload_generation_)});
+
+  size_t oam_tile_count = 0;
+  if (use_custom_slots && custom != nullptr && current_frame_ >= 0 &&
+      current_frame_ < static_cast<int>(custom->editor.Frames.size())) {
+    oam_tile_count = custom->editor.Frames[current_frame_].Tiles.size();
+  } else if (!use_custom_slots && vanilla_layout != nullptr) {
+    oam_tile_count = vanilla_layout->tiles.size();
+  }
+
+  snapshot.counts.push_back({"sprite.custom_count", "Custom ZSM count",
+                             std::to_string(custom_sprites_.size())});
+  snapshot.counts.push_back({"sprite.dirty_custom_count", "Dirty ZSM count",
+                             std::to_string(dirty_sprite_indices_.size())});
+  snapshot.counts.push_back({"sprite.oam_tile_count", "OAM tile count",
+                             std::to_string(oam_tile_count)});
+  snapshot.counts.push_back(
+      {"sprite.animation_count", "Animation count",
+       std::to_string(custom ? custom->animations.size() : 0)});
+  snapshot.counts.push_back(
+      {"sprite.frame_count", "Frame count",
+       std::to_string(custom ? custom->editor.Frames.size() : 0)});
+
+  auto push_diag = [&snapshot](const char* id, const absl::Status& st) {
+    if (!st.ok()) {
+      snapshot.diagnostics.push_back(
+          {id, EditorContextDiagnosticSeverity::kError, st.ToString(), ""});
+    }
+  };
+  push_diag("sprite.status", status_);
+  push_diag("sprite.asset_load", asset_load_status_);
+  push_diag("sprite.asset_binding", asset_binding_status_);
+  push_diag("sprite.graphics_binding", use_custom_slots
+                                           ? graphics_binding_status_
+                                           : vanilla_graphics_binding_status_);
+  push_diag("sprite.palette_binding", use_custom_slots
+                                          ? palette_binding_status_
+                                          : vanilla_palette_binding_status_);
+
+  snapshot.capabilities = {"vanilla_preview", "custom_zsm", "oam_tile_picking",
+                           "live_reload"};
+  return snapshot;
 }
 
 void SpriteEditor::HandleEditorShortcuts() {
@@ -288,6 +535,7 @@ void SpriteEditor::SelectVanillaSprite(int sprite_id) {
   if (sprite_id < 0 || sprite_id >= 256)
     return;
   current_sprite_id_ = sprite_id;
+  active_mode_ = SpriteMode::kVanilla;
   vanilla_preview_needs_update_ = true;
   pending_sprite_tab_ = sprite_id;
   if (!active_sprites_.contains(sprite_id))
@@ -312,6 +560,9 @@ const zelda3::SpriteOamLayout* SpriteEditor::CurrentPreviewLayout() const {
 }
 
 void SpriteEditor::DrawVanillaSpriteEditor() {
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    active_mode_ = SpriteMode::kVanilla;
+  }
   gui::AutoWidgetScope sprite_scope("Sprite/Vanilla");
   if (ImGui::BeginTable("##SpriteCanvasTable", 3, ImGuiTableFlags_Resizable,
                         ImVec2(0, 0))) {
@@ -380,11 +631,12 @@ void SpriteEditor::DrawVanillaSpriteEditor() {
 }
 
 void SpriteEditor::DrawSpriteCanvas() {
-  if (ImGui::BeginChild(gui::GetID("##SpriteCanvas"),
+  auto pipeline = Pipeline(false);
+  if (ImGui::BeginChild(gui::GetID("##VanillaSpriteCanvas"),
                         ImGui::GetContentRegionAvail(),
                         ImGuiChildFlags_Borders)) {
-    sprite_canvas_.DrawBackground();
-    sprite_canvas_.DrawContextMenu();
+    pipeline.sprite_canvas->DrawBackground();
+    pipeline.sprite_canvas->DrawContextMenu();
 
     // Static layouts are preview references, not a complete game renderer.
     const auto* layout = CurrentPreviewLayout();
@@ -404,15 +656,16 @@ void SpriteEditor::DrawSpriteCanvas() {
           layout->graphics_resource, layout->name));
     } else {
       RenderVanillaSprite(*layout);
-      if (!graphics_binding_status_.ok() || !palette_binding_status_.ok()) {
-        const auto& error = !graphics_binding_status_.ok()
-                                ? graphics_binding_status_
-                                : palette_binding_status_;
+      if (!pipeline.graphics_status->ok() || !pipeline.palette_status->ok()) {
+        const auto& error = !pipeline.graphics_status->ok()
+                                ? *pipeline.graphics_status
+                                : *pipeline.palette_status;
         ImGui::TextWrapped("Preview unavailable: %s",
                            std::string(error.message()).c_str());
       } else {
         if (vanilla_preview_bitmap_.is_active())
-          sprite_canvas_.DrawBitmap(vanilla_preview_bitmap_, 64, 64, 2.0f);
+          pipeline.sprite_canvas->DrawBitmap(vanilla_preview_bitmap_, 64, 64,
+                                             2.0f);
         Text(tr("Sprite: %s (0x%02X)"), layout->name, layout->sprite_id);
         Text(tr("Tiles: %zu"), layout->tiles.size());
         if (std::none_of(vanilla_preview_bitmap_.vector().begin(),
@@ -438,8 +691,8 @@ void SpriteEditor::DrawSpriteCanvas() {
             : "This ID has no decoded static layout. The template starts "
               "with an empty frame for authoring; game OAM is not imported.");
 
-    sprite_canvas_.DrawGrid();
-    sprite_canvas_.DrawOverlay();
+    pipeline.sprite_canvas->DrawGrid();
+    pipeline.sprite_canvas->DrawOverlay();
   }
   ImGui::EndChild();
 }
@@ -477,25 +730,23 @@ void SpriteEditor::ApplySpritesetToSheets(int spriteset,
   const auto slots =
       zelda3::SpriteSheetSlots(game_data()->spriteset_ids[spriteset],
                                zelda3::IsUnderworldSpriteset(spriteset));
-  if (use_asset_binding && current_custom_sprite())
+  const bool owns_transaction =
+      use_asset_binding && current_custom_sprite() && !undo_snapshot_pending_;
+  if (owns_transaction)
     BeginUndoTransaction();
-  std::copy(slots.begin(), slots.end(),
-            use_asset_binding ? current_sheets_ : vanilla_sheets_);
-  gfx_buffer_loaded_ = false;
-  if (use_asset_binding) {
-    custom_sync_.valid = false;
-    preview_needs_update_ = true;
-  } else {
-    vanilla_sync_.valid = false;
-    vanilla_preview_needs_update_ = true;
-  }
+  auto pipeline = Pipeline(use_asset_binding);
+  std::copy(slots.begin(), slots.end(), pipeline.sheets);
+  *pipeline.gfx_buffer_loaded = false;
+  pipeline.sync->valid = false;
+  *pipeline.preview_needs_update = true;
   if (use_asset_binding && current_custom_sprite() &&
       current_sprite_binding() != nullptr) {
     auto& binding = custom_sprite_bindings_[current_custom_sprite_index_];
     std::copy(slots.begin(), slots.end(), binding.sheets.begin());
     MarkSpriteMutated();
   }
-  CommitUndoTransaction();
+  if (owns_transaction)
+    CommitUndoTransaction();
 }
 
 absl::Status SpriteEditor::OpenSelectedOamGraphics() {
@@ -666,6 +917,7 @@ void SpriteEditor::DrawSpritesetPicker(bool use_asset_binding) {
       preview_use_room_palette_ = true;
       room_palette_cache_.reset();
       gfx_buffer_loaded_ = false;
+      vanilla_gfx_buffer_loaded_ = false;
       vanilla_preview_needs_update_ = true;
       preview_needs_update_ = true;
     }
@@ -676,6 +928,7 @@ void SpriteEditor::DrawSpritesetPicker(bool use_asset_binding) {
                       &preview_use_room_palette_)) {
     room_palette_cache_.reset();
     gfx_buffer_loaded_ = false;
+    vanilla_gfx_buffer_loaded_ = false;
     vanilla_preview_needs_update_ = true;
     preview_needs_update_ = true;
   }
@@ -764,16 +1017,57 @@ void SpriteEditor::DrawFrameTileWarnings() {
   }
 }
 
+void SpriteEditor::SelectSheetTileFromPicker(int tile_id,
+                                             bool use_asset_binding) {
+  if (tile_id < 0 || tile_id >= 512) {
+    return;
+  }
+  auto pipeline = Pipeline(use_asset_binding);
+  *pipeline.selected_sheet_tile_id = tile_id;
+  if (!use_asset_binding) {
+    return;
+  }
+  if (current_custom_sprite_index_ < 0 ||
+      current_custom_sprite_index_ >=
+          static_cast<int>(custom_sprites_.size())) {
+    return;
+  }
+  auto& sprite = custom_sprites_[current_custom_sprite_index_];
+  if (current_frame_ < 0 ||
+      current_frame_ >= static_cast<int>(sprite.editor.Frames.size())) {
+    return;
+  }
+  auto& frame = sprite.editor.Frames[current_frame_];
+  if (selected_tile_index_ < 0 ||
+      selected_tile_index_ >= static_cast<int>(frame.Tiles.size())) {
+    return;
+  }
+  const bool owns_transaction = !undo_snapshot_pending_;
+  if (owns_transaction) {
+    BeginUndoTransaction();
+  }
+  frame.Tiles[selected_tile_index_].id = static_cast<uint16_t>(tile_id);
+  MarkSpriteMutated();
+  preview_needs_update_ = true;
+  if (owns_transaction) {
+    CommitUndoTransaction();
+  }
+}
+
 void SpriteEditor::DrawCurrentSheets(bool use_asset_binding) {
-  if (ImGui::BeginChild(gui::GetID("sheet_label"),
+  auto pipeline = Pipeline(use_asset_binding);
+  if (ImGui::BeginChild(gui::GetID(use_asset_binding ? "custom_sheet_label"
+                                                     : "vanilla_sheet_label"),
                         ImVec2(ImGui::GetContentRegionAvail().x, 0),
                         ImGuiChildFlags_Borders,
                         ImGuiWindowFlags_NoDecoration)) {
     DrawSpritesetPicker(use_asset_binding);
-    auto* sheets = use_asset_binding ? current_sheets_ : vanilla_sheets_;
+    auto* sheets = pipeline.sheets;
     // Track previous sheet values for change detection
     bool sheets_changed = false;
-    if (use_asset_binding && current_custom_sprite())
+    const bool owns_transaction =
+        use_asset_binding && current_custom_sprite() && !undo_snapshot_pending_;
+    if (owns_transaction)
       BeginUndoTransaction();
 
     for (int i = 0; i < 8; i++) {
@@ -787,14 +1081,9 @@ void SpriteEditor::DrawCurrentSheets(bool use_asset_binding) {
 
     // Reload graphics buffer if sheets changed
     if (sheets_changed) {
-      gfx_buffer_loaded_ = false;
-      if (use_asset_binding) {
-        custom_sync_.valid = false;
-        preview_needs_update_ = true;
-      } else {
-        vanilla_sync_.valid = false;
-        vanilla_preview_needs_update_ = true;
-      }
+      *pipeline.gfx_buffer_loaded = false;
+      pipeline.sync->valid = false;
+      *pipeline.preview_needs_update = true;
       if (use_asset_binding && current_custom_sprite() &&
           current_sprite_binding() != nullptr) {
         auto& binding = custom_sprite_bindings_[current_custom_sprite_index_];
@@ -802,27 +1091,49 @@ void SpriteEditor::DrawCurrentSheets(bool use_asset_binding) {
         MarkSpriteMutated();
       }
     }
-    CommitUndoTransaction();
+    if (owns_transaction)
+      CommitUndoTransaction();
 
-    graphics_sheet_canvas_.GetConfig().role = gui::CanvasRole::kSelectionSource;
-    graphics_sheet_canvas_.DrawBackground();
-    graphics_sheet_canvas_.DrawContextMenu();
-    graphics_sheet_canvas_.DrawTileSelector(32);
+    if (*pipeline.selected_sheet_tile_id >= 0) {
+      ImGui::TextDisabled("Picked tile: $%03X (%d)",
+                          *pipeline.selected_sheet_tile_id,
+                          *pipeline.selected_sheet_tile_id);
+    }
+
+    auto& sheet_canvas = *pipeline.sheet_canvas;
+    sheet_canvas.GetConfig().role = gui::CanvasRole::kSelectionSource;
+    sheet_canvas.DrawBackground();
+    sheet_canvas.DrawContextMenu();
+    sheet_canvas.DrawTileSelector(16);
+    if (sheet_canvas.IsMouseHovering() &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+      const ImVec2 origin(
+          sheet_canvas.zero_point().x + sheet_canvas.scrolling().x + 1.0f,
+          sheet_canvas.zero_point().y + sheet_canvas.scrolling().y + 1.0f);
+      const ImVec2 mouse_pos = ImGui::GetIO().MousePos;
+      const int col = std::clamp(
+          static_cast<int>(std::floor((mouse_pos.x - origin.x) / 16.0f)), 0,
+          15);
+      const int row = std::clamp(
+          static_cast<int>(std::floor((mouse_pos.y - origin.y) / 16.0f)), 0,
+          31);
+      SelectSheetTileFromPicker(row * 16 + col, use_asset_binding);
+    }
     for (int i = 0; i < 8; i++) {
       const auto* binding =
           use_asset_binding ? current_sprite_binding() : nullptr;
       if (binding && binding->graphics_sources[i].kind != "sheet") {
         RefreshSpritePreviewGraphics(true, true);
-        if (sprite_gfx_buffer_.size() < static_cast<size_t>(i + 1) * 4096)
+        if (pipeline.gfx_buffer->size() < static_cast<size_t>(i + 1) * 4096)
           continue;
         auto& sheet = external_sheet_previews_[i];
         const std::vector<uint8_t> pixels(
-            sprite_gfx_buffer_.begin() + i * 4096,
-            sprite_gfx_buffer_.begin() + (i + 1) * 4096);
+            pipeline.gfx_buffer->begin() + i * 4096,
+            pipeline.gfx_buffer->begin() + (i + 1) * 4096);
         const bool create = !sheet.is_active();
         bool palette_changed = false;
-        if (!sprite_palettes_.empty()) {
-          const auto& palette = sprite_palettes_.palette_ref(0);
+        if (!pipeline.palettes->empty()) {
+          const auto& palette = pipeline.palettes->palette_ref(0);
           palette_changed = sheet.palette().size() != palette.size();
           if (!palette_changed)
             for (size_t color = 0; color < palette.size(); ++color)
@@ -834,14 +1145,14 @@ void SpriteEditor::DrawCurrentSheets(bool use_asset_binding) {
             sheet.Create(128, 32, 8, pixels);
           else
             sheet.set_data(pixels);
-          if (!sprite_palettes_.empty())
-            sheet.SetPalette(sprite_palettes_.palette_ref(0));
+          if (!pipeline.palettes->empty())
+            sheet.SetPalette(pipeline.palettes->palette_ref(0));
           gfx::Arena::Get().QueueTextureCommand(
               create ? gfx::Arena::TextureCommandType::CREATE
                      : gfx::Arena::TextureCommandType::UPDATE,
               &sheet);
         }
-        graphics_sheet_canvas_.DrawBitmap(sheet, 1, (i * 0x40) + 1, 2);
+        sheet_canvas.DrawBitmap(sheet, 1, (i * 0x40) + 1, 2);
         continue;
       }
       if (sheets[i] >= gfx::Arena::Get().gfx_sheets().size())
@@ -849,10 +1160,19 @@ void SpriteEditor::DrawCurrentSheets(bool use_asset_binding) {
       auto& sheet = gfx::Arena::Get().gfx_sheets().at(sheets[i]);
       if (sheet.is_active() && !sheet.texture())
         sheet.CreateTexture();
-      graphics_sheet_canvas_.DrawBitmap(sheet, 1, (i * 0x40) + 1, 2);
+      sheet_canvas.DrawBitmap(sheet, 1, (i * 0x40) + 1, 2);
     }
-    graphics_sheet_canvas_.DrawGrid();
-    graphics_sheet_canvas_.DrawOverlay();
+    if (*pipeline.selected_sheet_tile_id >= 0 &&
+        *pipeline.selected_sheet_tile_id < 512) {
+      const int sel_col = *pipeline.selected_sheet_tile_id % 16;
+      const int sel_row = *pipeline.selected_sheet_tile_id / 16;
+      const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+      sheet_canvas.DrawRect(
+          1 + sel_col * 16, 1 + sel_row * 16, 16, 16,
+          gui::ConvertColorToImVec4(theme.success.WithAlpha(0.85f)));
+    }
+    sheet_canvas.DrawGrid();
+    sheet_canvas.DrawOverlay();
   }
   ImGui::EndChild();
 }
@@ -865,6 +1185,7 @@ void SpriteEditor::DrawSpritesList() {
     auto* labels = rom() ? rom()->resource_label() : nullptr;
     int i = 0;
     for (const auto each_sprite_name : zelda3::kSpriteDefaultNames) {
+      gui::IdScope sprite_scope(i);
       if (labels) {
         labels->SelectableLabelWithNameEdit(
             current_sprite_id_ == i, "Sprite Names", util::HexByte(i),
@@ -886,6 +1207,9 @@ void SpriteEditor::DrawSpritesList() {
 // ============================================================
 
 void SpriteEditor::DrawCustomSprites() {
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+    active_mode_ = SpriteMode::kCustom;
+  }
   if (BeginTable("##CustomSpritesTable", 3,
                  ImGuiTableFlags_Resizable | ImGuiTableFlags_Borders,
                  ImVec2(0, 0))) {
@@ -1075,6 +1399,7 @@ void SpriteEditor::CreateNewZSprite() {
   custom_sprite_bindings_.push_back(std::move(binding));
   source_checked_ = false;
   current_custom_sprite_index_ = static_cast<int>(custom_sprites_.size()) - 1;
+  active_mode_ = SpriteMode::kCustom;
   current_frame_ = 0;
   current_animation_index_ = 0;
   selected_tile_index_ = -1;
@@ -1106,6 +1431,7 @@ void SpriteEditor::LoadZsmFile(const std::string& path) {
     }
     custom_sprite_bindings_.push_back(std::move(binding));
     current_custom_sprite_index_ = static_cast<int>(custom_sprites_.size()) - 1;
+    active_mode_ = SpriteMode::kCustom;
     current_frame_ = custom_sprites_.back().editor.Frames.empty() ? -1 : 0;
     current_animation_index_ =
         custom_sprites_.back().animations.empty() ? -1 : 0;
@@ -1122,42 +1448,51 @@ void SpriteEditor::LoadZsmFile(const std::string& path) {
 
 void SpriteEditor::SaveZsmFile(const std::string& path) {
   CommitUndoTransaction();
-  if (current_custom_sprite_index_ >= 0 &&
-      current_custom_sprite_index_ < (int)custom_sprites_.size()) {
-    status_ = custom_sprites_[current_custom_sprite_index_].Save(path);
-    if (status_.ok()) {
-      SetCurrentZsmPath(path);
-      auto& binding = custom_sprite_bindings_[current_custom_sprite_index_];
-      binding.zsm_path = path;
-      if (project()) {
-        const auto normalized =
-            std::filesystem::absolute(path).lexically_normal().string();
-        auto& assets = project()->sprite_assets;
-        auto found =
-            std::find_if(assets.begin(), assets.end(), [&](const auto& asset) {
-              return project()->GetAbsolutePath(asset.zsm_path) == normalized;
-            });
-        if (found == assets.end())
-          assets.push_back(binding);
-        else
-          *found = binding;
-        sprite_bindings_pending_ = true;
-      }
-      dirty_sprite_indices_.erase(current_custom_sprite_index_);
-      zsm_dirty_ = !dirty_sprite_indices_.empty();
+  if (current_custom_sprite_index_ < 0 ||
+      current_custom_sprite_index_ >=
+          static_cast<int>(custom_sprites_.size())) {
+    status_ = absl::FailedPreconditionError("Select a sprite asset");
+    return;
+  }
+  status_ = custom_sprites_[current_custom_sprite_index_].Save(path);
+  if (status_.ok()) {
+    SetCurrentZsmPath(path);
+    auto& binding = custom_sprite_bindings_[current_custom_sprite_index_];
+    binding.zsm_path = path;
+    if (project()) {
+      const auto normalized =
+          std::filesystem::absolute(path).lexically_normal().string();
+      auto& assets = project()->sprite_assets;
+      auto found =
+          std::find_if(assets.begin(), assets.end(), [&](const auto& asset) {
+            return project()->GetAbsolutePath(asset.zsm_path) == normalized;
+          });
+      if (found == assets.end())
+        assets.push_back(binding);
+      else
+        *found = binding;
+      sprite_bindings_pending_ = true;
     }
+    dirty_sprite_indices_.erase(current_custom_sprite_index_);
+    zsm_dirty_ = !dirty_sprite_indices_.empty();
   }
 }
 
 void SpriteEditor::SaveZsmFileAs() {
-  if (current_custom_sprite_index_ >= 0 &&
-      current_custom_sprite_index_ < static_cast<int>(custom_sprites_.size())) {
-    std::string path =
-        util::FileDialogWrapper::ShowSaveFileDialog("sprite.zsm", "zsm");
-    if (!path.empty()) {
-      SaveZsmFile(path);
-    }
+  if (current_custom_sprite_index_ < 0 ||
+      current_custom_sprite_index_ >=
+          static_cast<int>(custom_sprites_.size())) {
+    status_ = absl::FailedPreconditionError("Select a sprite asset");
+    return;
   }
+  status_ = absl::OkStatus();
+  std::string path =
+      util::FileDialogWrapper::ShowSaveFileDialog("sprite.zsm", "zsm");
+  if (path.empty()) {
+    status_ = absl::CancelledError("Sprite Save As was cancelled");
+    return;
+  }
+  SaveZsmFile(path);
 }
 
 // ============================================================
@@ -1543,6 +1878,10 @@ void SpriteEditor::DrawFrameEditor() {
       gui::DisabledScope tile_limit_guard(frame.Tiles.size() >= 128);
       if (ImGui::Button(ICON_MD_ADD " Add Tile") && frame.Tiles.size() < 128) {
         frame.Tiles.emplace_back();
+        if (selected_sheet_tile_id_ >= 0 && selected_sheet_tile_id_ < 512) {
+          frame.Tiles.back().id =
+              static_cast<uint16_t>(selected_sheet_tile_id_);
+        }
         frame.Tiles.back().x = sprite_authoring::kOriginX;
         frame.Tiles.back().y = sprite_authoring::kOriginY;
         selected_tile_index_ = static_cast<int>(frame.Tiles.size()) - 1;
@@ -1716,6 +2055,7 @@ void SpriteEditor::DrawUserRoutinesPanel() {
   if (ImGui::BeginChild("RoutineList", ImVec2(0, 100),
                         ImGuiChildFlags_Borders)) {
     for (size_t i = 0; i < sprite.userRoutines.size(); i++) {
+      gui::IdScope routine_scope(static_cast<int>(i));
       auto& routine = sprite.userRoutines[i];
       if (Selectable(routine.name.c_str(), selected_routine_index_ == (int)i)) {
         selected_routine_index_ = static_cast<int>(i);
@@ -1765,11 +2105,40 @@ void SpriteEditor::DrawUserRoutinesPanel() {
 // Graphics Pipeline
 // ============================================================
 
+SpriteEditor::PreviewPipeline SpriteEditor::Pipeline(bool use_asset_binding) {
+  if (use_asset_binding) {
+    return {&custom_sync_,
+            &sprite_drawer_,
+            &sprite_gfx_buffer_,
+            &sprite_palettes_,
+            &sprite_canvas_,
+            &graphics_sheet_canvas_,
+            current_sheets_,
+            &gfx_buffer_loaded_,
+            &preview_needs_update_,
+            &graphics_binding_status_,
+            &palette_binding_status_,
+            &selected_sheet_tile_id_};
+  }
+  return {&vanilla_sync_,
+          &vanilla_sprite_drawer_,
+          &vanilla_gfx_buffer_,
+          &vanilla_palettes_,
+          &vanilla_sprite_canvas_,
+          &vanilla_sheet_canvas_,
+          vanilla_sheets_,
+          &vanilla_gfx_buffer_loaded_,
+          &vanilla_preview_needs_update_,
+          &vanilla_graphics_binding_status_,
+          &vanilla_palette_binding_status_,
+          &vanilla_selected_sheet_tile_id_};
+}
+
 void SpriteEditor::RefreshSpritePreviewGraphics(bool use_asset_binding,
                                                 bool force_active_buffer) {
-  auto& sync = use_asset_binding ? custom_sync_ : vanilla_sync_;
-  bool& needs_update =
-      use_asset_binding ? preview_needs_update_ : vanilla_preview_needs_update_;
+  auto pipeline = Pipeline(use_asset_binding);
+  auto& sync = *pipeline.sync;
+  bool& needs_update = *pipeline.preview_needs_update;
   const bool owner_changed = !sync.valid || sync.owner != game_data();
   const auto palette_revision =
       gfx::PaletteManager::Get().ColorRevision(game_data());
@@ -1781,7 +2150,7 @@ void SpriteEditor::RefreshSpritePreviewGraphics(bool use_asset_binding,
     room_palette_cache_.reset();
   }
   bool sheets_changed = owner_changed;
-  const auto* sheets = use_asset_binding ? current_sheets_ : vanilla_sheets_;
+  const auto* sheets = pipeline.sheets;
   for (int slot = 0; slot < 8; ++slot) {
     const auto revision =
         game_data() ? game_data()->sheet_store.Revision(sheets[slot]) : 0;
@@ -1791,19 +2160,17 @@ void SpriteEditor::RefreshSpritePreviewGraphics(bool use_asset_binding,
   if (palette_changed || sheets_changed) {
     needs_update = true;
   }
-  const bool mode_switch =
-      !gfx_buffer_loaded_ || preview_uses_asset_graphics_ != use_asset_binding;
+  const bool buffer_missing = !(*pipeline.gfx_buffer_loaded);
   if (!needs_update && !force_active_buffer && !sheets_changed &&
-      !palette_changed) {
-    graphics_binding_status_ = sync.graphics_status;
-    palette_binding_status_ = sync.palette_status;
+      !palette_changed && !buffer_missing) {
+    *pipeline.graphics_status = sync.graphics_status;
+    *pipeline.palette_status = sync.palette_status;
     return;
   }
-  if (sheets_changed || mode_switch) {
+  if (sheets_changed || buffer_missing) {
     LoadSpriteGraphicsBuffer(use_asset_binding);
-    preview_uses_asset_graphics_ = use_asset_binding;
   } else {
-    graphics_binding_status_ = sync.graphics_status;
+    *pipeline.graphics_status = sync.graphics_status;
   }
   LoadSpritePalettes(use_asset_binding);
   sync.owner = game_data();
@@ -1815,23 +2182,23 @@ void SpriteEditor::RefreshSpritePreviewGraphics(bool use_asset_binding,
     sync.revisions[slot] =
         game_data() ? game_data()->sheet_store.Revision(sheets[slot]) : 0;
   }
-  sync.graphics_status = graphics_binding_status_;
-  sync.palette_status = palette_binding_status_;
+  sync.graphics_status = *pipeline.graphics_status;
+  sync.palette_status = *pipeline.palette_status;
   sync.valid = true;
 }
 
 void SpriteEditor::LoadSpriteGraphicsBuffer(bool use_asset_binding) {
-  // Combine selected sheets (current_sheets_[0-7]) into single 8BPP buffer
-  // Layout: 16 tiles per row, 8 rows per sheet, 8 sheets total = 64 tile rows
-  // Buffer size: 0x10000 bytes (65536)
-
-  sprite_gfx_buffer_.assign(0x10000, 0);
-  graphics_binding_status_ = absl::OkStatus();
+  // Combine selected sheets (slots 0-7) into single 8BPP buffer.
+  // Layout: 16 tiles per row, 8 rows per sheet, 8 sheets total = 64 tile rows.
+  // Buffer size: 0x10000 bytes (65536).
+  auto pipeline = Pipeline(use_asset_binding);
+  pipeline.gfx_buffer->assign(0x10000, 0);
+  *pipeline.graphics_status = absl::OkStatus();
 
   // Each sheet is 128x32 pixels (128 bytes per row, 32 rows) = 4096 bytes
   // We combine 8 sheets vertically: 128x256 pixels total
   const auto* binding = use_asset_binding ? current_sprite_binding() : nullptr;
-  const auto* sheets = use_asset_binding ? current_sheets_ : vanilla_sheets_;
+  const auto* sheets = pipeline.sheets;
   const auto directory =
       project() && !project()->filepath.empty()
           ? std::filesystem::path(project()->filepath).parent_path()
@@ -1842,65 +2209,58 @@ void SpriteEditor::LoadSpriteGraphicsBuffer(bool use_asset_binding) {
     auto pixels = sprite_graphics_source::Resolve(source, sheets[sheet_idx],
                                                   game_data(), rom_, directory);
     if (!pixels.ok()) {
-      if (graphics_binding_status_.ok())
-        graphics_binding_status_ =
+      if (pipeline.graphics_status->ok())
+        *pipeline.graphics_status =
             absl::Status(pixels.status().code(),
                          absl::StrFormat("Graphics sheet/source in slot %d: %s",
                                          sheet_idx, pixels.status().message()));
       continue;
     }
     std::copy(pixels->begin(), pixels->end(),
-              sprite_gfx_buffer_.begin() + sheet_idx * 4096);
+              pipeline.gfx_buffer->begin() + sheet_idx * 4096);
   }
 
   // Update drawer with the eight-sheet 8BPP span (0x8000 bytes).
-  sprite_drawer_.SetGraphicsBuffer(sprite_gfx_buffer_.data(), 8 * 4096);
-  gfx_buffer_loaded_ = true;
+  pipeline.drawer->SetGraphicsBuffer(pipeline.gfx_buffer->data(), 8 * 4096);
+  *pipeline.gfx_buffer_loaded = true;
 }
 
 void SpriteEditor::LoadSpritePalettes(bool use_asset_binding) {
-  // Load sprite palettes from ROM palette groups
-  // ALTTP sprites use a combination of palette groups:
-  // - Rows 0-1: Global sprite palettes (shared by all sprites)
-  // - Rows 2-7: Aux palettes (vary by sprite type)
-  //
-  // For simplicity, we load global_sprites which contains the main
-  // sprite palettes. More accurate rendering would require looking up
-  // which aux palette group each sprite type uses.
+  auto pipeline = Pipeline(use_asset_binding);
 
   if (!rom_ || !rom_->is_loaded() || !game_data()) {
-    sprite_palettes_.clear();
-    palette_binding_status_ = absl::FailedPreconditionError(
+    pipeline.palettes->clear();
+    *pipeline.palette_status = absl::FailedPreconditionError(
         "Load ROM graphics and palettes before previewing sprites");
     return;
   }
 
   // Build combined sprite palette from global + aux groups
-  sprite_palettes_.clear();
+  pipeline.palettes->clear();
 
   // Add global sprite palettes (typically 2 palettes, 16 colors each)
   const auto& global = game_data()->palette_groups.global_sprites;
   const auto& aux1 = game_data()->palette_groups.sprites_aux1;
   const auto& aux2 = game_data()->palette_groups.sprites_aux2;
   const auto& aux3 = game_data()->palette_groups.sprites_aux3;
-  sprite_palettes_ =
+  *pipeline.palettes =
       internal::DefaultSpritePreviewPalettes(global, aux1, aux2, aux3);
 
-  palette_binding_status_ = absl::OkStatus();
+  *pipeline.palette_status = absl::OkStatus();
   if (global.empty() && aux1.empty() && aux2.empty() && aux3.empty() &&
       !preview_use_room_palette_) {
-    palette_binding_status_ = absl::FailedPreconditionError(
+    *pipeline.palette_status = absl::FailedPreconditionError(
         "Sprite palette colors are unavailable in this ROM session");
   }
   if (const auto* binding =
           use_asset_binding ? current_sprite_binding() : nullptr) {
     auto palettes = sprite_authoring::BindPaletteRows(
-        *binding, sprite_palettes_, global, aux1, aux2, aux3);
-    palette_binding_status_ = palettes.status();
+        *binding, *pipeline.palettes, global, aux1, aux2, aux3);
+    *pipeline.palette_status = palettes.status();
     if (palettes.ok())
-      sprite_palettes_ = std::move(*palettes);
+      *pipeline.palettes = std::move(*palettes);
     else
-      sprite_palettes_.clear();
+      pipeline.palettes->clear();
   }
   if (preview_use_room_palette_ && game_data() != nullptr) {
     if (!room_palette_cache_.has_value() ||
@@ -1912,13 +2272,14 @@ void SpriteEditor::LoadSpritePalettes(bool use_asset_binding) {
       vanilla_preview_needs_update_ = true;
       preview_needs_update_ = true;
     }
-    sprite_palettes_ = *room_palette_cache_;
-    palette_binding_status_ = absl::OkStatus();
+    *pipeline.palettes = *room_palette_cache_;
+    *pipeline.palette_status = absl::OkStatus();
   }
-  sprite_drawer_.SetPalettes(&sprite_palettes_);
+  pipeline.drawer->SetPalettes(pipeline.palettes);
 }
 
 void SpriteEditor::RenderVanillaSprite(const zelda3::SpriteOamLayout& layout) {
+  auto pipeline = Pipeline(false);
   // Ensure graphics buffer is loaded
   RefreshSpritePreviewGraphics(false);
 
@@ -1926,32 +2287,32 @@ void SpriteEditor::RenderVanillaSprite(const zelda3::SpriteOamLayout& layout) {
   // CREATE texture command so canvas_rendering doesn't silently skip the
   // draw, and stamps the bitmap as kCompositeOutput.
   internal::EnsureSpritePreviewBitmapReady(vanilla_preview_bitmap_, 128, 128, 8,
-                                           sprite_gfx_buffer_);
+                                           *pipeline.gfx_buffer);
 
-  if (!sprite_drawer_.IsReady() || !vanilla_preview_needs_update_) {
+  if (!pipeline.drawer->IsReady() || !vanilla_preview_needs_update_) {
     return;
   }
 
   // Clear and render
-  sprite_drawer_.ClearBitmap(vanilla_preview_bitmap_);
+  pipeline.drawer->ClearBitmap(vanilla_preview_bitmap_);
 
   // Origin is center of bitmap
   int origin_x = 64;
   int origin_y = 64;
 
-  if (graphics_binding_status_.ok() && palette_binding_status_.ok()) {
-    sprite_drawer_.DrawFrame(vanilla_preview_bitmap_,
-                             sprite_authoring::CopyVanillaLayout(layout),
-                             origin_x, origin_y);
+  if (pipeline.graphics_status->ok() && pipeline.palette_status->ok()) {
+    pipeline.drawer->DrawFrame(vanilla_preview_bitmap_,
+                               sprite_authoring::CopyVanillaLayout(layout),
+                               origin_x, origin_y);
   }
 
   // Build combined 128-color palette (8 sub-palettes × 16 colors)
   // and apply to bitmap for proper color rendering
-  if (sprite_palettes_.size() > 0) {
+  if (pipeline.palettes->size() > 0) {
     gfx::SnesPalette combined_palette;
-    for (size_t pal_idx = 0; pal_idx < 8 && pal_idx < sprite_palettes_.size();
+    for (size_t pal_idx = 0; pal_idx < 8 && pal_idx < pipeline.palettes->size();
          pal_idx++) {
-      const auto& sub_pal = sprite_palettes_.palette(pal_idx);
+      const auto& sub_pal = pipeline.palettes->palette(pal_idx);
       for (size_t col_idx = 0; col_idx < 16 && col_idx < sub_pal.size();
            col_idx++) {
         combined_palette.AddColor(sub_pal[col_idx]);
@@ -2071,21 +2432,22 @@ void SpriteEditor::RenderZSpriteFrame(int frame_index) {
 }
 
 void SpriteEditor::DrawZSpriteOnCanvas() {
+  auto pipeline = Pipeline(true);
   if (ImGui::BeginChild(gui::GetID("##ZSpriteCanvas"),
                         ImGui::GetContentRegionAvail(),
                         ImGuiChildFlags_Borders)) {
-    sprite_canvas_.DrawBackground();
-    sprite_canvas_.DrawContextMenu();
+    pipeline.sprite_canvas->DrawBackground();
+    pipeline.sprite_canvas->DrawContextMenu();
 
     // Render current frame if we have a sprite selected
     if (current_custom_sprite_index_ >= 0 &&
         current_custom_sprite_index_ < (int)custom_sprites_.size()) {
       RenderZSpriteFrame(current_frame_);
-      if (!graphics_binding_status_.ok() || !palette_binding_status_.ok()) {
+      if (!pipeline.graphics_status->ok() || !pipeline.palette_status->ok()) {
         ImGui::SetCursorPos(ImVec2(10, 34));
-        const auto& error = !graphics_binding_status_.ok()
-                                ? graphics_binding_status_
-                                : palette_binding_status_;
+        const auto& error = !pipeline.graphics_status->ok()
+                                ? *pipeline.graphics_status
+                                : *pipeline.palette_status;
         ImGui::TextWrapped("Preview unavailable: %s",
                            std::string(error.message()).c_str());
       }
@@ -2095,8 +2457,8 @@ void SpriteEditor::DrawZSpriteOnCanvas() {
           "Open a ZSM or import a draw copy to preview its frames.");
     }
 
-    sprite_canvas_.DrawGrid();
-    sprite_canvas_.DrawOverlay();
+    pipeline.sprite_canvas->DrawGrid();
+    pipeline.sprite_canvas->DrawOverlay();
 
     // Display current frame info
     if (current_custom_sprite_index_ >= 0 &&

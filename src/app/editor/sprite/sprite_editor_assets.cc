@@ -34,6 +34,7 @@ void SpriteEditor::ApplyCurrentSpriteBinding() {
     gfx_buffer_loaded_ = false;
     preview_needs_update_ = true;
     source_checked_ = false;
+    asset_binding_status_ = absl::OkStatus();
     palette_binding_status_ = absl::OkStatus();
     graphics_binding_status_ = absl::OkStatus();
     graphics_source_edit_status_ = absl::OkStatus();
@@ -99,12 +100,17 @@ absl::Status SpriteEditor::SetSpriteGraphicsSource(
   // Sheet bindings can be authored before a ROM is loaded.
   if (!pixels.ok() && source.kind != "sheet")
     return pixels.status();
-  BeginUndoTransaction();
+  const bool owns_transaction = !undo_snapshot_pending_;
+  if (owns_transaction) {
+    BeginUndoTransaction();
+  }
   custom_sprite_bindings_[current_custom_sprite_index_].graphics_sources[slot] =
       std::move(resolved_source);
   ApplyCurrentSpriteBinding();
   MarkSpriteMutated();
-  CommitUndoTransaction();
+  if (owns_transaction) {
+    CommitUndoTransaction();
+  }
   return absl::OkStatus();
 }
 
@@ -233,6 +239,7 @@ void SpriteEditor::DrawGraphicsSourceBindings() {
   ImGui::SameLine();
   if (ImGui::Button("Reload graphics sources")) {
     gfx_buffer_loaded_ = false;
+    custom_sync_.valid = false;
     preview_needs_update_ = true;
   }
   if (binding->graphics_sources[graphics_source_slot_].kind == "bin" &&
@@ -264,15 +271,21 @@ absl::Status SpriteEditor::SetSpriteGraphics(
       project::SpriteAssetFromJson(project::SpriteAssetToJson(validation));
   if (!parsed.ok())
     return parsed.status();
-  BeginUndoTransaction();
+  const bool owns_transaction = !undo_snapshot_pending_;
+  if (owns_transaction) {
+    BeginUndoTransaction();
+  }
   custom_sprite_bindings_[current_custom_sprite_index_] = std::move(updated);
   ApplyCurrentSpriteBinding();
   MarkSpriteMutated();
-  CommitUndoTransaction();
+  if (owns_transaction) {
+    CommitUndoTransaction();
+  }
   return absl::OkStatus();
 }
 
-absl::Status SpriteEditor::OpenSpriteAsset(const std::string& path) {
+absl::Status SpriteEditor::OpenOrReloadSpriteAsset(const std::string& path,
+                                                   bool force_reload) {
   if (path.empty())
     return absl::InvalidArgumentError("Sprite asset path is empty");
   CommitUndoTransaction();
@@ -281,8 +294,28 @@ absl::Status SpriteEditor::OpenSpriteAsset(const std::string& path) {
   auto found = std::find(custom_sprite_paths_.begin(),
                          custom_sprite_paths_.end(), absolute);
   if (found != custom_sprite_paths_.end()) {
-    current_custom_sprite_index_ =
-        std::distance(custom_sprite_paths_.begin(), found);
+    const int index =
+        static_cast<int>(std::distance(custom_sprite_paths_.begin(), found));
+    if (force_reload && !dirty_sprite_indices_.count(index) && index >= 0 &&
+        index < static_cast<int>(custom_sprites_.size())) {
+      zsprite::ZSprite reloaded;
+      status_ = reloaded.Load(absolute);
+      if (!status_.ok()) {
+        return status_;
+      }
+      custom_sprites_[index] = std::move(reloaded);
+      if (project() &&
+          index < static_cast<int>(custom_sprite_bindings_.size())) {
+        for (const auto& saved : project()->sprite_assets) {
+          if (project()->GetAbsolutePath(saved.zsm_path) == absolute) {
+            custom_sprite_bindings_[index] = saved;
+            break;
+          }
+        }
+      }
+    }
+    current_custom_sprite_index_ = index;
+    active_mode_ = SpriteMode::kCustom;
     current_frame_ =
         custom_sprites_[current_custom_sprite_index_].editor.Frames.empty() ? -1
                                                                             : 0;
@@ -293,12 +326,57 @@ absl::Status SpriteEditor::OpenSpriteAsset(const std::string& path) {
     selected_routine_index_ = -1;
     animation_playing_ = false;
     frame_timer_ = 0.0f;
+    preview_needs_update_ = true;
     ApplyCurrentSpriteBinding();
     (void)CheckCurrentSpriteSource();
     return absl::OkStatus();
   }
   LoadZsmFile(absolute);
   return status_;
+}
+
+absl::Status SpriteEditor::OpenSpriteAsset(const std::string& path) {
+  return OpenOrReloadSpriteAsset(path, /*force_reload=*/false);
+}
+
+absl::Status SpriteEditor::ReloadCleanOpenSpriteAssets() {
+  absl::Status result;
+  const int count = static_cast<int>(
+      std::min(custom_sprites_.size(), custom_sprite_paths_.size()));
+  for (int i = 0; i < count; ++i) {
+    if (custom_sprite_paths_[i].empty() || dirty_sprite_indices_.count(i)) {
+      continue;
+    }
+    zsprite::ZSprite reloaded;
+    auto load_status = reloaded.Load(custom_sprite_paths_[i]);
+    if (!load_status.ok()) {
+      if (result.ok()) {
+        result = load_status;
+      }
+      continue;
+    }
+    custom_sprites_[i] = std::move(reloaded);
+    if (i == current_custom_sprite_index_) {
+      current_frame_ =
+          custom_sprites_[i].editor.Frames.empty()
+              ? -1
+              : std::clamp(
+                    current_frame_, 0,
+                    static_cast<int>(custom_sprites_[i].editor.Frames.size()) -
+                        1);
+      current_animation_index_ =
+          custom_sprites_[i].animations.empty()
+              ? -1
+              : std::clamp(
+                    current_animation_index_, 0,
+                    static_cast<int>(custom_sprites_[i].animations.size()) - 1);
+      selected_tile_index_ = -1;
+      selected_routine_index_ = -1;
+      ApplyCurrentSpriteBinding();
+      (void)CheckCurrentSpriteSource();
+    }
+  }
+  return result;
 }
 
 absl::Status SpriteEditor::SaveSpriteAsset(const std::string& path) {
@@ -311,10 +389,11 @@ absl::Status SpriteEditor::SaveSpriteAsset(const std::string& path) {
 }
 
 absl::Status SpriteEditor::ReloadProjectSpriteAssets() {
-  absl::Status result;
+  absl::Status result = ReloadCleanOpenSpriteAssets();
   if (project()) {
     for (const auto& asset : project()->sprite_assets) {
-      auto loaded = OpenSpriteAsset(project()->GetAbsolutePath(asset.zsm_path));
+      auto loaded = OpenOrReloadSpriteAsset(
+          project()->GetAbsolutePath(asset.zsm_path), /*force_reload=*/true);
       if (!loaded.ok() && result.ok())
         result = loaded;
     }
@@ -361,6 +440,8 @@ absl::StatusOr<std::string> SpriteEditor::ExportCurrentSpriteDraw() {
 
 void SpriteEditor::DrawSpriteAssetBindings() {
   DrawGraphicsSourceBindings();
+  if (!asset_binding_status_.ok())
+    ImGui::TextWrapped("%s", asset_binding_status_.ToString().c_str());
   if (!palette_binding_status_.ok())
     ImGui::TextWrapped("%s", palette_binding_status_.ToString().c_str());
   if (!graphics_binding_status_.ok())
@@ -407,8 +488,7 @@ void SpriteEditor::DrawSpriteAssetBindings() {
     }
   }
   if (changed) {
-    (void)SetSpriteGraphics(current->sheets, rows);
-    BeginUndoTransaction();
+    asset_binding_status_ = SetSpriteGraphics(current->sheets, rows);
   }
 }
 }  // namespace yaze::editor
