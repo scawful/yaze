@@ -213,7 +213,8 @@ void MenuOrchestrator::AddFileMenuItems() {
             return editor_manager_ && editor_manager_->CanRevertRom();
           })
       .Item(
-          "Close ROM", ICON_MD_CLOSE, [this]() { OnCloseRom(); }, nullptr,
+          "Close ROM", ICON_MD_CLOSE, [this]() { OnCloseRom(); },
+          ShortcutOrNull(GetShortcutForAction("Close ROM")),
           [this]() {
             return editor_manager_ && editor_manager_->CanCloseRom();
           })
@@ -441,16 +442,16 @@ void MenuOrchestrator::AddAppearanceMenuItems() {
   AddThemeSubmenu();
   menu_builder_
       .Item(
-          "Zoom In", ICON_MD_ZOOM_IN, [this]() { OnZoomIn(); },
-          GetShortcutForAction("ui.font_scale_increase").c_str(),
+          "UI Scale: Larger", ICON_MD_ZOOM_IN, [this]() { OnZoomIn(); },
+          ShortcutOrNull(GetShortcutForAction("ui.font_scale_increase")),
           [this]() { return editor_manager_ != nullptr; })
       .Item(
-          "Zoom Out", ICON_MD_ZOOM_OUT, [this]() { OnZoomOut(); },
-          GetShortcutForAction("ui.font_scale_decrease").c_str(),
+          "UI Scale: Smaller", ICON_MD_ZOOM_OUT, [this]() { OnZoomOut(); },
+          ShortcutOrNull(GetShortcutForAction("ui.font_scale_decrease")),
           [this]() { return editor_manager_ != nullptr; })
       .Item(
-          "Reset Zoom", ICON_MD_ZOOM_OUT_MAP, [this]() { OnZoomReset(); },
-          GetShortcutForAction("ui.font_scale_reset").c_str(),
+          "UI Scale: Reset", ICON_MD_ZOOM_OUT_MAP, [this]() { OnZoomReset(); },
+          ShortcutOrNull(GetShortcutForAction("ui.font_scale_reset")),
           [this]() { return editor_manager_ != nullptr; })
       .Item(
           "Fullscreen", ICON_MD_FULLSCREEN, [this]() { OnToggleFullscreen(); },
@@ -477,13 +478,64 @@ void MenuOrchestrator::BuildEditorMenu() {
     case EditorType::kOverworld:
       menu_title = "Overworld";
       break;
+    case EditorType::kDungeon:
+      menu_title = "Dungeon";
+      break;
+    case EditorType::kGraphics:
+      menu_title = "Graphics";
+      break;
+    case EditorType::kSprite:
+      menu_title = "Sprite";
+      break;
+    case EditorType::kMusic:
+      menu_title = "Music";
+      break;
+    case EditorType::kScreen:
+      menu_title = "Screen";
+      break;
+    case EditorType::kMessage:
+      menu_title = "Message";
+      break;
+    case EditorType::kPalette:
+      menu_title = "Palette";
+      break;
+    case EditorType::kAssembly:
+      menu_title = "Assembly";
+      break;
     default:
       return;
   }
 
   if (menu_title != nullptr) {
-    menu_builder_.CustomMenu(
-        menu_title, [current_editor]() { current_editor->DrawEditorMenu(); });
+    menu_builder_.CustomMenu(menu_title, [this, current_editor, menu_title]() {
+      if (current_editor->HasEditorMenu()) {
+        current_editor->DrawEditorMenu();
+        return;
+      }
+      if (!window_manager_) {
+        return;
+      }
+      const size_t session_id = window_manager_->GetActiveSessionId();
+      const auto descriptors =
+          window_manager_->GetWindowsInCategory(session_id, menu_title);
+      for (const auto& descriptor : descriptors) {
+        if (!descriptor.IsAdmitted()) {
+          continue;
+        }
+        const bool is_open =
+            window_manager_->IsWindowOpen(session_id, descriptor.card_id);
+        const std::string label =
+            descriptor.icon.empty() ? descriptor.display_name
+                                    : absl::StrFormat("%s %s", descriptor.icon,
+                                                      descriptor.display_name);
+        const char* shortcut = descriptor.shortcut_hint.empty()
+                                   ? nullptr
+                                   : descriptor.shortcut_hint.c_str();
+        if (ImGui::MenuItem(label.c_str(), shortcut, is_open)) {
+          window_manager_->ToggleWindow(session_id, descriptor.card_id);
+        }
+      }
+    });
   }
 }
 
@@ -814,7 +866,8 @@ void MenuOrchestrator::AddSessionsSubmenu() {
     if (ImGui::MenuItem(
             absl::StrFormat("%s Duplicate Session", ICON_MD_CONTENT_COPY)
                 .c_str(),
-            nullptr, false, HasActiveRom())) {
+            ShortcutOrNull(GetShortcutForAction("Duplicate Session")), false,
+            HasActiveRom())) {
       OnDuplicateCurrentSession();
     }
     if (ImGui::MenuItem(
@@ -1598,7 +1651,7 @@ void MenuOrchestrator::OnShowHexEditor() {
   // Show hex editor window via WorkspaceWindowManager
   if (editor_manager_) {
     editor_manager_->window_manager().OpenWindow(
-        editor_manager_->GetCurrentSessionId(), "Hex Editor");
+        editor_manager_->GetCurrentSessionId(), "memory.hex_editor");
   }
 }
 

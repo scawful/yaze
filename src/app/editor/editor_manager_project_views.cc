@@ -5,11 +5,17 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
+#include <string>
 #include <string_view>
 
+#include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/overworld/overworld_editor.h"
+#include "app/editor/system/workspace/editor_panel.h"
+#include "app/gui/core/icons.h"
 #include "core/source_artifact_publisher.h"
 #include "imgui/imgui_internal.h"
 #include "util/macro.h"
@@ -96,12 +102,152 @@ bool IsDockInHost(ImGuiID dock, ImGuiID host) {
   return false;
 }
 
+class FocusedProjectViewContent final : public WindowContent {
+ public:
+  FocusedProjectViewContent(std::string panel_id, std::string display_name,
+                            std::string icon, std::string editor_category,
+                            std::function<void()> draw_callback)
+      : panel_id_(std::move(panel_id)),
+        display_name_(std::move(display_name)),
+        icon_(std::move(icon)),
+        editor_category_(std::move(editor_category)),
+        draw_callback_(std::move(draw_callback)) {}
+
+  std::string GetId() const override { return panel_id_; }
+  std::string GetDisplayName() const override { return display_name_; }
+  std::string GetIcon() const override { return icon_; }
+  std::string GetEditorCategory() const override { return editor_category_; }
+  WindowPresentationPolicy GetPresentationPolicy() const override {
+    return WindowPresentationPolicy::OptionalPopOut();
+  }
+  float GetPreferredWidth() const override { return 640.0f; }
+  float GetPreferredHeight() const override { return 520.0f; }
+
+  void Draw(bool* /*p_open*/) override {
+    if (draw_callback_) {
+      draw_callback_();
+    }
+  }
+
+ private:
+  std::string panel_id_;
+  std::string display_name_;
+  std::string icon_;
+  std::string editor_category_;
+  std::function<void()> draw_callback_;
+};
+
 }  // namespace
+
+std::string EditorManager::ProjectViewKey(std::string_view kind, int id,
+                                          ProjectViewMode mode) {
+  if (mode == ProjectViewMode::kFocused) {
+    if (kind == "room") {
+      return absl::StrFormat("dungeon.room.%d", id);
+    }
+    if (kind == "map") {
+      return absl::StrFormat("overworld.map.%d", id);
+    }
+    if (kind == "sheet") {
+      return absl::StrFormat("graphics.sheet.%d", id);
+    }
+  }
+  return std::string(kind);
+}
+
+std::string EditorManager::EnsureFocusedProjectViewPanel(size_t session_id,
+                                                         std::string_view kind,
+                                                         int id) {
+  const std::string panel_id =
+      ProjectViewKey(kind, id, ProjectViewMode::kFocused);
+  if (window_manager_.GetWindowContent(session_id, panel_id) != nullptr) {
+    return panel_id;
+  }
+
+  std::string display_name;
+  std::string icon;
+  std::string category;
+  std::function<void()> draw_fn;
+
+  if (kind == "room") {
+    display_name = absl::StrFormat("Room %03X", id);
+    icon = ICON_MD_GRID_ON;
+    category = EditorRegistry::GetEditorCategory(EditorType::kDungeon);
+    draw_fn = [this, id]() {
+      auto* editors = GetCurrentEditorSet();
+      auto* dungeon =
+          editors ? editors->GetEditorAs<DungeonEditorV2>(EditorType::kDungeon)
+                  : nullptr;
+      if (!dungeon) {
+        ImGui::TextDisabled("Dungeon editor unavailable.");
+        return;
+      }
+      dungeon->DrawFocusedRoomTab(id, [this, id]() {
+        SwitchToEditor(EditorType::kDungeon, /*force_visible=*/true);
+        if (auto* ed = GetCurrentEditorSet();
+            ed && ed->GetDungeonEditor() != nullptr) {
+          ed->GetDungeonEditor()->ToggleWorkbenchWorkflowMode(true);
+          ed->GetDungeonEditor()->SelectWorkspaceRoom(id);
+        }
+      });
+    };
+  } else if (kind == "map") {
+    display_name = absl::StrFormat("Map %02X", id);
+    icon = ICON_MD_MAP;
+    category = EditorRegistry::GetEditorCategory(EditorType::kOverworld);
+    draw_fn = [this, id]() {
+      auto* editors = GetCurrentEditorSet();
+      auto* overworld =
+          editors
+              ? editors->GetEditorAs<OverworldEditor>(EditorType::kOverworld)
+              : nullptr;
+      if (!overworld) {
+        ImGui::TextDisabled("Overworld editor unavailable.");
+        return;
+      }
+      overworld->DrawFocusedMapCanvas(id, [this, id]() {
+        SwitchToEditor(EditorType::kOverworld, /*force_visible=*/true);
+        if (auto* ed = GetCurrentEditorSet();
+            ed && ed->GetOverworldEditor() != nullptr) {
+          ed->GetOverworldEditor()->JumpToMap(id);
+        }
+      });
+    };
+  } else if (kind == "sheet") {
+    display_name = absl::StrFormat("Sheet %02X", id);
+    icon = ICON_MD_IMAGE;
+    category = EditorRegistry::GetEditorCategory(EditorType::kGraphics);
+    draw_fn = [this, id]() {
+      auto* editors = GetCurrentEditorSet();
+      auto* graphics =
+          editors ? editors->GetEditorAs<GraphicsEditor>(EditorType::kGraphics)
+                  : nullptr;
+      if (!graphics) {
+        ImGui::TextDisabled("Graphics editor unavailable.");
+        return;
+      }
+      graphics->DrawFocusedSheetCanvas(static_cast<uint16_t>(id), [this, id]() {
+        SwitchToEditor(EditorType::kGraphics, /*force_visible=*/true);
+        if (auto* ed = GetCurrentEditorSet();
+            ed && ed->GetGraphicsEditor() != nullptr) {
+          ed->GetGraphicsEditor()->SelectSheet(static_cast<uint16_t>(id));
+        }
+      });
+    };
+  }
+
+  window_manager_.RegisterWindowContent(
+      std::make_unique<FocusedProjectViewContent>(
+          panel_id, std::move(display_name), std::move(icon),
+          std::move(category), std::move(draw_fn)));
+  return panel_id;
+}
 
 absl::Status EditorManager::OpenProjectView(
     const std::string& kind, int id, ProjectViewPlacement placement, bool focus,
-    bool restore, std::optional<std::array<float, 4>> frame) {
-  if (!HasNativeViewports()) {
+    bool restore, std::optional<std::array<float, 4>> frame,
+    ProjectViewMode mode) {
+  if (placement == ProjectViewPlacement::kDetached && !HasNativeViewports()) {
     return absl::FailedPreconditionError("Native editor windows are disabled");
   }
   const auto* target = FindViewKind(kind);
@@ -149,9 +295,16 @@ absl::Status EditorManager::OpenProjectView(
       return absl::InvalidArgumentError("Unsupported workspace view");
   }
 
-  RETURN_IF_ERROR(PlaceProjectView(session_id, target->panel, target->slot,
+  const std::string panel_id =
+      (mode == ProjectViewMode::kFocused)
+          ? EnsureFocusedProjectViewPanel(session_id, kind, id)
+          : std::string(target->panel);
+  RETURN_IF_ERROR(PlaceProjectView(session_id, panel_id.c_str(), target->slot,
                                    placement, focus, restore, frame));
-  project_views_[{session_id, current_project_.filepath}][kind] = id;
+  const std::string key = ProjectViewKey(kind, id, mode);
+  project_views_[{session_id, current_project_.filepath}][key] =
+      ProjectViewRecord{
+          .kind = kind, .id = id, .panel = panel_id, .mode = mode};
   return absl::OkStatus();
 }
 
@@ -159,27 +312,32 @@ absl::Status EditorManager::PlaceProjectView(
     size_t session_id, const char* panel_id, int slot,
     ProjectViewPlacement placement, bool focus, bool restore,
     std::optional<std::array<float, 4>> frame) {
-  const auto name =
-      window_manager_.GetWorkspaceWindowName(session_id, panel_id);
-  const auto* window = ImGui::FindWindowByName(name.c_str());
   std::optional<ImGuiID> dock_id;
-  const ImGuiID host = layout_manager_->GetMainDockspaceId();
-  if (placement == ProjectViewPlacement::kDetached) {
-    const auto* saved = ImGui::FindWindowSettingsByID(ImHashStr(name.c_str()));
-    if (frame ||
-        (!restore && (!window || window->DockId != 0 ||
-                      window->Viewport == ImGui::GetMainViewport())) ||
-        (restore && (!saved || saved->DockId != 0))) {
-      dock_id = 0;
-    }
-  } else if (!window || !IsDockInHost(window->DockId, host)) {
-    const auto* saved = ImGui::FindWindowSettingsByID(ImHashStr(name.c_str()));
-    if (!restore || !saved || !IsDockInHost(saved->DockId, host)) {
-      const ImGuiID root = layout_manager_->GetMainDockspaceId();
-      const auto* center = ImGui::DockBuilderGetCentralNode(root);
-      dock_id = center ? center->ID : root;
-      if (*dock_id == 0)
-        return absl::FailedPreconditionError("Main editor dock is not ready");
+  if (ImGui::GetCurrentContext() != nullptr) {
+    const auto name =
+        window_manager_.GetWorkspaceWindowName(session_id, panel_id);
+    const auto* window = ImGui::FindWindowByName(name.c_str());
+    const ImGuiID host =
+        layout_manager_ ? layout_manager_->GetMainDockspaceId() : 0;
+    if (placement == ProjectViewPlacement::kDetached) {
+      const auto* saved =
+          ImGui::FindWindowSettingsByID(ImHashStr(name.c_str()));
+      if (frame ||
+          (!restore && (!window || window->DockId != 0 ||
+                        window->Viewport == ImGui::GetMainViewport())) ||
+          (restore && (!saved || saved->DockId != 0))) {
+        dock_id = 0;
+      }
+    } else if (host != 0 && (!window || !IsDockInHost(window->DockId, host))) {
+      const auto* saved =
+          ImGui::FindWindowSettingsByID(ImHashStr(name.c_str()));
+      if (!restore || !saved || !IsDockInHost(saved->DockId, host)) {
+        const auto* center = ImGui::DockBuilderGetCentralNode(host);
+        const ImGuiID target_dock = center ? center->ID : host;
+        if (target_dock != 0) {
+          dock_id = target_dock;
+        }
+      }
     }
   }
   if (!window_manager_.OpenProjectViewWindow(session_id, panel_id, dock_id,
@@ -194,47 +352,57 @@ std::vector<EditorManager::ProjectView> EditorManager::GetProjectViews() {
   const size_t session_id = GetCurrentSessionId();
   const auto project =
       project_views_.find({session_id, current_project_.filepath});
-  if (project == project_views_.end() || !HasNativeViewports()) {
+  if (project == project_views_.end()) {
     return views;
   }
   auto* editors = GetCurrentEditorSet();
-  for (const auto& kind : kViewKinds) {
-    const auto selected = project->second.find(std::string(kind.name));
-    if (selected == project->second.end())
+  const ImGuiID host =
+      layout_manager_ ? layout_manager_->GetMainDockspaceId() : 0;
+  for (const auto& [key, record] : project->second) {
+    const auto* kind = FindViewKind(record.kind);
+    if (!kind) {
       continue;
-    auto view = ProjectView{.kind = std::string(kind.name),
-                            .id = selected->second,
-                            .panel = kind.panel};
-    if (auto* editor = editors->GetExistingEditor(kind.editor)) {
-      switch (kind.editor) {
-        case EditorType::kOverworld:
-          view.id = static_cast<OverworldEditor*>(editor)->current_map_id();
-          break;
-        case EditorType::kDungeon:
-          view.id = static_cast<DungeonEditorV2*>(editor)->current_room_id();
-          break;
-        case EditorType::kGraphics:
-          view.id =
-              static_cast<GraphicsEditor*>(editor)->state().current_sheet_id;
-          break;
-        default:
-          break;
+    }
+    auto view = ProjectView{.kind = record.kind,
+                            .id = record.id,
+                            .key = key,
+                            .panel = record.panel,
+                            .mode = record.mode};
+    if (record.mode == ProjectViewMode::kWorkbench && editors) {
+      if (auto* editor = editors->GetExistingEditor(kind->editor)) {
+        switch (kind->editor) {
+          case EditorType::kOverworld:
+            view.id = static_cast<OverworldEditor*>(editor)->current_map_id();
+            break;
+          case EditorType::kDungeon:
+            view.id = static_cast<DungeonEditorV2*>(editor)->current_room_id();
+            break;
+          case EditorType::kGraphics:
+            view.id =
+                static_cast<GraphicsEditor*>(editor)->state().current_sheet_id;
+            break;
+          default:
+            break;
+        }
       }
     }
     const auto name =
-        window_manager_.GetWorkspaceWindowName(session_id, kind.panel);
-    const auto* window = ImGui::FindWindowByName(name.c_str());
+        window_manager_.GetWorkspaceWindowName(session_id, record.panel);
+    const auto* window = ImGui::GetCurrentContext()
+                             ? ImGui::FindWindowByName(name.c_str())
+                             : nullptr;
     view.title = name.substr(0, name.find("##"));
-    if (window_manager_.IsWindowOpen(session_id, kind.panel) && window &&
-        window->Viewport) {
+    if (window_manager_.IsWindowOpen(session_id, record.panel) && window) {
       view.dock_id = window->DockId;
-      view.detached = window->Viewport != ImGui::GetMainViewport();
-      view.visible =
-          (window->Active || window->WasActive) && !window->Hidden &&
-          (view.detached ||
-           IsDockInHost(view.dock_id, layout_manager_->GetMainDockspaceId()));
-      view.platform_window_id =
-          reinterpret_cast<uintptr_t>(window->Viewport->PlatformHandle);
+      view.detached = HasNativeViewports() && window->Viewport &&
+                      window->Viewport != ImGui::GetMainViewport();
+      view.visible = (window->Active || window->WasActive) && !window->Hidden &&
+                     (view.detached || host == 0 || view.dock_id == 0 ||
+                      IsDockInHost(view.dock_id, host));
+      if (window->Viewport) {
+        view.platform_window_id =
+            reinterpret_cast<uintptr_t>(window->Viewport->PlatformHandle);
+      }
     }
     views.push_back(std::move(view));
   }
@@ -265,7 +433,8 @@ absl::Status EditorManager::DockProjectView(uintptr_t platform_window_id) {
     return absl::NotFoundError("The detached project view is no longer open");
   }
   const auto* target = FindViewKind(view->kind);
-  return PlaceProjectView(GetCurrentSessionId(), target->panel, target->slot,
+  return PlaceProjectView(GetCurrentSessionId(), view->panel.c_str(),
+                          target ? target->slot : 0,
                           ProjectViewPlacement::kDocked, /*focus=*/true);
 }
 
@@ -273,7 +442,7 @@ void EditorManager::SaveProjectViewsOnExit() {
 #ifdef YAZE_WITH_JSON
   const auto owner =
       std::make_pair(GetCurrentSessionId(), current_project_.filepath);
-  if (!HasNativeViewports() || !current_project_.project_opened() ||
+  if (!current_project_.project_opened() ||
       !user_settings_.prefs().restore_last_session ||
       !project_views_.contains(owner)) {
     return;
@@ -289,20 +458,29 @@ void EditorManager::SaveProjectViewsOnExit() {
     const auto* dungeon = static_cast<const DungeonEditorV2*>(active);
     const int room = dungeon->current_room_id();
     if (dungeon->rooms().GetIfLoaded(room)) {
-      project_views_.at(owner)["room"] = room;
+      project_views_.at(owner)["room"] =
+          ProjectViewRecord{.kind = "room",
+                            .id = room,
+                            .panel = "dungeon.workbench",
+                            .mode = ProjectViewMode::kWorkbench};
     }
   }
   nlohmann::json views = nlohmann::json::array();
   for (const auto& view : GetProjectViews()) {
     if (!window_manager_.IsWindowOpen(owner.first, view.panel))
       continue;
-    nlohmann::json entry{{"kind", view.kind},
-                         {"id", view.id},
-                         {"detached", view.detached},
-                         {"dock", view.dock_id}};
+    nlohmann::json entry{
+        {"kind", view.kind},
+        {"id", view.id},
+        {"mode",
+         view.mode == ProjectViewMode::kFocused ? "focused" : "workbench"},
+        {"detached", view.detached},
+        {"dock", view.dock_id}};
     const auto name =
         window_manager_.GetWorkspaceWindowName(owner.first, view.panel);
-    if (const auto* window = ImGui::FindWindowByName(name.c_str())) {
+    if (const auto* window = ImGui::GetCurrentContext()
+                                 ? ImGui::FindWindowByName(name.c_str())
+                                 : nullptr) {
       if (view.detached) {
         entry["frame"] = {window->Pos.x, window->Pos.y, window->SizeFull.x,
                           window->SizeFull.y};
@@ -331,7 +509,7 @@ void EditorManager::SaveProjectViewsOnExit() {
 void EditorManager::RestoreProjectViews() {
 #ifdef YAZE_WITH_JSON
   const auto* rom = GetCurrentRom();
-  if (!HasNativeViewports() || !current_project_.project_opened() ||
+  if (!current_project_.project_opened() ||
       !user_settings_.prefs().restore_last_session || !rom ||
       !rom->is_loaded() || window_manager_.GetActiveCategory().empty() ||
       window_manager_.GetActiveCategory() ==
@@ -353,8 +531,9 @@ void EditorManager::RestoreProjectViews() {
   try {
     const auto state = nlohmann::json::parse(file);
     const int version = state.at("version").get<int>();
+    constexpr size_t kMaxRestoredViews = 64;
     if ((version != 1 && version != 2) || !state.at("views").is_array() ||
-        state.at("views").size() > kViewKinds.size()) {
+        state.at("views").size() > kMaxRestoredViews) {
       project_views_.try_emplace(owner);
       return;
     }
@@ -395,6 +574,10 @@ void EditorManager::RestoreProjectViews() {
       const auto& id = view.at("id");
       if (!id.is_number_integer() || id < 0 || id > 0xFFFF)
         continue;
+      const std::string mode_str = view.value("mode", std::string("workbench"));
+      const ProjectViewMode mode = (mode_str == "focused")
+                                       ? ProjectViewMode::kFocused
+                                       : ProjectViewMode::kWorkbench;
       std::optional<ImGuiID> dock;
       std::optional<std::array<float, 4>> frame;
       if (version == 2) {
@@ -412,25 +595,38 @@ void EditorManager::RestoreProjectViews() {
           }
         }
       }
-      const bool detached = view.at("detached").get<bool>();
+      const bool detached =
+          HasNativeViewports() && view.at("detached").get<bool>();
+      const int target_id =
+          (kind == "room" && mode == ProjectViewMode::kWorkbench &&
+           startup_room)
+              ? *startup_room
+              : id.get<int>();
       const auto* target = FindViewKind(kind);
-      if (target && version == 2 && !detached) {
+      if (target && version == 2 && !detached && layout_manager_ &&
+          ImGui::GetCurrentContext() != nullptr) {
+        const std::string panel_id = ProjectViewKey(kind, target_id, mode);
+        const std::string resolved_panel =
+            (mode == ProjectViewMode::kFocused) ? panel_id : target->panel;
         const auto name =
-            window_manager_.GetWorkspaceWindowName(owner.first, target->panel);
+            window_manager_.GetWorkspaceWindowName(owner.first, resolved_panel);
         const ImGuiID host = layout_manager_->GetMainDockspaceId();
-        const auto* center = ImGui::DockBuilderGetCentralNode(host);
+        const auto* center =
+            host != 0 ? ImGui::DockBuilderGetCentralNode(host) : nullptr;
         const ImGuiID saved_dock = dock.value_or(0);
-        ImGui::DockBuilderDockWindow(name.c_str(),
-                                     IsDockInHost(saved_dock, host)
-                                         ? saved_dock
-                                         : (center ? center->ID : host));
+        if (host != 0) {
+          ImGui::DockBuilderDockWindow(name.c_str(),
+                                       IsDockInHost(saved_dock, host)
+                                           ? saved_dock
+                                           : (center ? center->ID : host));
+        }
       }
       const auto status = OpenProjectView(
-          kind, kind == "room" && startup_room ? *startup_room : id.get<int>(),
+          kind, target_id,
           detached ? ProjectViewPlacement::kDetached
                    : ProjectViewPlacement::kDocked,
           /*focus=*/!detached && version == 2 && view.value("selected", false),
-          /*restore=*/true, detached ? frame : std::nullopt);
+          /*restore=*/true, detached ? frame : std::nullopt, mode);
       if (!status.ok()) {
         LOG_WARN("EditorManager", "Could not restore %s workspace view: %s",
                  kind.c_str(), status.ToString().c_str());

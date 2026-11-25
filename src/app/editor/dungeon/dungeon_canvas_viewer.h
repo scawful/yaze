@@ -593,6 +593,12 @@ class DungeonCanvasViewer {
   void SetShowEntranceListCallback(std::function<void()> callback) {
     show_entrance_list_callback_ = std::move(callback);
   }
+  void SetPopOutRoomCallback(std::function<void(int)> callback) {
+    pop_out_room_callback_ = std::move(callback);
+  }
+  void SetDuplicateRoomViewCallback(std::function<void(int)> callback) {
+    duplicate_room_view_callback_ = std::move(callback);
+  }
 
   void set_show_custom_collision_overlay(bool show) {
     show_custom_collision_overlay_ = show;
@@ -1242,6 +1248,8 @@ class DungeonCanvasViewer {
   std::function<void()> show_door_editor_callback_;
   std::function<void()> show_dungeon_settings_callback_;
   std::function<void(int)> save_room_callback_;
+  std::function<void(int)> pop_out_room_callback_;
+  std::function<void(int)> duplicate_room_view_callback_;
   std::function<void(int, const zelda3::RoomObject&)> edit_graphics_callback_;
   MinecartTrackEditorPanel* minecart_track_panel_ = nullptr;
   MinecartCanvasTool minecart_canvas_tool_;

@@ -397,6 +397,15 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   if (ImGui::Button(metadata.map_id_label.c_str()) && on_open_map_properties) {
     on_open_map_properties();
   }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "%s\n%s\nClick this button or double-click the canvas map for "
+        "properties.\n"
+        "%s / %s: adjacent map",
+        metadata.map_title.c_str(), metadata.area_size_label.c_str(),
+        WithHint("Previous", "overworld.map_left").c_str(),
+        WithHint("Next", "overworld.map_right").c_str());
+  }
   if (current_map >= 0xA0 && current_map < 0xC0) {
     ImGui::SameLine(0, 2);
     ImGui::TextColored(gui::GetWarningColor(), ICON_MD_INFO);
@@ -408,15 +417,6 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
           "• Entrances: Trigger table v2 in development (Phase P2)\n"
           "• Sprites: Draft state (actor compilation needed for ROM)");
     }
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        "%s\n%s\nClick this button or double-click the canvas map for "
-        "properties.\n"
-        "%s / %s: adjacent map",
-        metadata.map_title.c_str(), metadata.area_size_label.c_str(),
-        WithHint("Previous", "overworld.map_left").c_str(),
-        WithHint("Next", "overworld.map_right").c_str());
   }
   ImGui::SameLine(0, 2);
   const std::string pin_tip =
@@ -499,8 +499,10 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   };
   const float remaining = right_edge - ImGui::GetItemRectMax().x;
   const bool compact = tools_width(false) > remaining;
-  // Tiny docks also need access to the world selector through this popup.
-  const bool overflow = tiny || tools_width(true) > remaining;
+  // Tiny docks and medium docks (< 820px) need overflow access to hidden
+  // world/layout toggles so no viewport band loses Single/Unified/Split View.
+  const bool overflow =
+      tiny || !inline_layout_toggle || tools_width(true) > remaining;
   if (overflow) {
     ImGui::SameLine(0, 4);
     if (ToolButton(ICON_MD_MORE_HORIZ, "Drawing tools and map options", false,
@@ -519,6 +521,8 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
         }
       }
       ImGui::Separator();
+    }
+    if (tiny || !inline_layout_toggle) {
       if (ImGui::MenuItem("Single world", nullptr, single_layout) &&
           on_set_layout_mode) {
         on_set_layout_mode(OverworldCanvasLayoutMode::kSingleWorld);

@@ -336,6 +336,7 @@ class Editor {
 
   // Push editor-specific top menu items into the main menu bar.
   // Called when this editor is active. Runs inside an open BeginMenu scope.
+  virtual bool HasEditorMenu() const { return false; }
   virtual void DrawEditorMenu() {}
 
   // Push editor-specific items into the main Edit menu, after the shared

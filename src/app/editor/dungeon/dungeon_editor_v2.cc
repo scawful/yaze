@@ -2075,21 +2075,20 @@ void DungeonEditorV2::ReleaseRoomPanelSlotId(int room_id) {
   room_panel_slot_ids_.erase(room_id);
 }
 
-void DungeonEditorV2::DrawRoomTab(int room_id) {
+bool DungeonEditorV2::EnsureRoomPreparedForCanvas(int room_id) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
     ImGui::Text(tr("Invalid room ID: %d"), room_id);
-    return;
+    return false;
   }
 
   auto& room = rooms_[room_id];
-
   if (!room.IsLoaded()) {
     auto status = room_loader_.LoadRoom(room_id, room);
     if (!status.ok()) {
       ImGui::TextColored(theme.error, tr("Failed to load room: %s"),
                          status.message().data());
-      return;
+      return false;
     }
 
     if (dungeon_editor_system_) {
@@ -2119,6 +2118,13 @@ void DungeonEditorV2::DrawRoomTab(int room_id) {
     if (needs_render || !bg1_bitmap.is_active() || bg1_bitmap.width() == 0) {
       room.RenderRoomGraphics();
     }
+  }
+  return true;
+}
+
+void DungeonEditorV2::DrawRoomTab(int room_id) {
+  if (!EnsureRoomPreparedForCanvas(room_id)) {
+    return;
   }
 
   if (core::FeatureFlags::get().dungeon.kUseWorkbench &&
@@ -3060,6 +3066,10 @@ void DungeonEditorV2::WireViewerPanelCallbacks(DungeonCanvasViewer* viewer) {
     }
     OpenWindow("dungeon.entrance_properties");
   });
+  viewer->SetPopOutRoomCallback(
+      [this](int target_room_id) { PopOutRoomPanel(target_room_id); });
+  viewer->SetDuplicateRoomViewCallback(
+      [this](int target_room_id) { DuplicateRoomView(target_room_id); });
   viewer->SetShowRoomGraphicsCallback([this, viewer]() {
     if (viewer == workbench_viewer_.get() && workbench_panel_) {
       workbench_panel_->OpenRoomGraphicsTool();
@@ -3470,6 +3480,94 @@ void DungeonEditorV2::DuplicateRoomView(int room_id) {
   }
   ShowRoomPanel(room_id);
   FocusRoom(room_id);
+}
+
+void DungeonEditorV2::DrawFocusedRoomTab(
+    int room_id, const std::function<void()>& open_workbench) {
+  if (!EnsureRoomPreparedForCanvas(room_id)) {
+    return;
+  }
+  auto* viewer = GetStandaloneViewerForRoom(room_id);
+  if (!viewer) {
+    ImGui::TextDisabled(tr("Room %03X viewer unavailable."), room_id);
+    return;
+  }
+
+  const std::string room_label =
+      dungeon_project_labels::GetRoomLabel(dependencies_.project, room_id);
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text(ICON_MD_GRID_ON " [%03X] %s", room_id, room_label.c_str());
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_FIT_SCREEN " Fit")) {
+    if (auto* bitmap = viewer->PrepareRoomCompositeBitmap(room_id)) {
+      viewer->canvas().SetZoomToFit(*bitmap);
+    }
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_WORKSPACES " Workbench")) {
+    SelectWorkspaceRoom(room_id);
+    if (open_workbench) {
+      open_workbench();
+    }
+  }
+  ImGui::Separator();
+
+  if (ImGui::BeginChild("##FocusedRoomCanvas", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_None)) {
+    viewer->DrawDungeonCanvas(room_id);
+    ConsumeRoomCanvasDeleteShortcut(*viewer);
+  }
+  ImGui::EndChild();
+}
+
+void DungeonEditorV2::DrawEditorMenu() {
+  auto* window_manager = dependencies_.window_manager;
+  const size_t session_id =
+      window_manager ? window_manager->GetActiveSessionId() : 0;
+
+  if (ImGui::MenuItem(ICON_MD_WORKSPACES " Dungeon Workbench", nullptr,
+                      IsWorkbenchWorkflowEnabled(),
+                      rom_ && rom_->is_loaded())) {
+    ToggleWorkbenchWorkflowMode(true);
+  }
+
+  auto toggle_panel = [&](const char* label, const char* panel_id) {
+    const bool open =
+        window_manager && window_manager->IsWindowOpen(session_id, panel_id);
+    if (ImGui::MenuItem(
+            label, nullptr, open,
+            window_manager != nullptr && rom_ && rom_->is_loaded())) {
+      window_manager->ToggleWindow(session_id, panel_id);
+    }
+  };
+  toggle_panel(ICON_MD_LIST " Room List", kRoomSelectorId);
+  toggle_panel(ICON_MD_GRID_VIEW " Room Matrix", kRoomMatrixId);
+  toggle_panel(ICON_MD_DOOR_FRONT " Entrances", "dungeon.entrance_properties");
+  toggle_panel(ICON_MD_WIDGETS " Object Selector", kObjectSelectorId);
+  toggle_panel(ICON_MD_IMAGE " Room Graphics", kRoomGraphicsId);
+  toggle_panel(ICON_MD_PALETTE " Palette Editor", kPaletteEditorId);
+
+  ImGui::Separator();
+  const bool valid_room = current_room_id_ >= 0 &&
+                          current_room_id_ < static_cast<int>(rooms_.size());
+  if (ImGui::MenuItem(ICON_MD_OPEN_IN_NEW " Pop Out Current Room", nullptr,
+                      false, valid_room)) {
+    PopOutRoomPanel(current_room_id_);
+  }
+  if (ImGui::MenuItem(ICON_MD_FILTER_NONE " Duplicate Room View", nullptr,
+                      false, valid_room)) {
+    DuplicateRoomView(current_room_id_);
+  }
+
+  ImGui::Separator();
+  if (ImGui::MenuItem(ICON_MD_SAVE " Apply Room", nullptr, false,
+                      valid_room && rom_ && rom_->is_loaded())) {
+    (void)SaveRoom(current_room_id_);
+  }
+  if (ImGui::MenuItem(ICON_MD_SAVE_ALT " Apply All Loaded Rooms", nullptr,
+                      false, rom_ && rom_->is_loaded())) {
+    SaveAllRooms();
+  }
 }
 
 }  // namespace yaze::editor

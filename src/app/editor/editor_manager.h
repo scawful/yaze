@@ -657,20 +657,32 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   absl::Status ApplyQueuedProposal(const core::ProposalQueueEntry& entry);
   void PollProposalInbox();
   enum class ProjectViewPlacement { kDocked, kDetached };
+  enum class ProjectViewMode { kWorkbench, kFocused };
   struct ProjectView {
     std::string kind;
     int id = -1;
+    std::string key;
     std::string panel;
     std::string title;
+    ProjectViewMode mode = ProjectViewMode::kWorkbench;
     ImGuiID dock_id = 0;
     uintptr_t platform_window_id = 0;
     bool visible = false;
     bool detached = false;
   };
+  struct ProjectViewRecord {
+    std::string kind;
+    int id = -1;
+    std::string panel;
+    ProjectViewMode mode = ProjectViewMode::kWorkbench;
+  };
+  static std::string ProjectViewKey(std::string_view kind, int id,
+                                    ProjectViewMode mode);
   absl::Status OpenProjectView(
       const std::string& kind, int id, ProjectViewPlacement placement,
       bool focus, bool restore = false,
-      std::optional<std::array<float, 4>> frame = std::nullopt);
+      std::optional<std::array<float, 4>> frame = std::nullopt,
+      ProjectViewMode mode = ProjectViewMode::kWorkbench);
   absl::Status PlaceProjectView(
       size_t session_id, const char* panel_id, int slot,
       ProjectViewPlacement placement, bool focus, bool restore = false,
@@ -681,8 +693,11 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
   void RestoreProjectViews();
   // The descriptor is part of the key so a replacement project in an
   // existing ROM session cannot inherit a different project's targets.
-  std::map<std::pair<size_t, std::string>, std::map<std::string, int>>
+  std::map<std::pair<size_t, std::string>,
+           std::map<std::string, ProjectViewRecord>>
       project_views_;
+  std::string EnsureFocusedProjectViewPanel(size_t session_id,
+                                            std::string_view kind, int id);
   struct StartupRoomTarget {
     std::pair<size_t, std::string> owner;
     int room;

@@ -20,6 +20,7 @@
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/file_util.h"
@@ -1524,8 +1525,10 @@ void PopupManager::DrawDisplaySettingsPopup() {
 
   // Create a child window for scrollable content to avoid table conflicts
   // Use remaining space minus the close button area
-  float available_height =
-      GetContentRegionAvail().y - 60;  // Reserve space for close button
+  const float close_reserved =
+      GetFrameHeightWithSpacing() + GetStyle().ItemSpacing.y * 2.0f;
+  float available_height = std::max(gui::ScaledPx(120.0f),
+                                    GetContentRegionAvail().y - close_reserved);
   if (BeginChild("DisplaySettingsContent", ImVec2(0, available_height),
                  ImGuiChildFlags_Borders,
                  ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
@@ -1552,7 +1555,7 @@ void PopupManager::DrawDisplaySettingsPopup() {
   EndChild();
 
   Separator();
-  if (Button(tr("Close"), ::yaze::gui::kDefaultModalSize)) {
+  if (Button(tr("Close"), ImVec2(gui::ScaledPx(140.0f), 0.0f))) {
     Hide("Display Settings");
   }
 }

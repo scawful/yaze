@@ -290,8 +290,11 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   absl::Status PrepareProjectSave();
   void ProjectSaveCommitted() { lyra_canvas_.ProjectSaveCommitted(); }
   void ContributeStatus(StatusBar* status_bar) override;
+  bool HasEditorMenu() const override { return true; }
   void DrawEditorMenu() override;
   void DrawEditMenuItems() override;
+  void DrawFocusedMapCanvas(int map_id,
+                            const std::function<void()>& open_full_overworld);
   EditorContextSnapshot BuildContextSnapshot() const override;
 
   /// @brief Access the underlying Overworld data
@@ -1378,6 +1381,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   gui::Canvas properties_canvas_;
   gui::Canvas scratch_canvas_{"ScratchSpace", ImVec2(320, 480),
                               gui::CanvasGridSize::k16x16};
+  std::unordered_map<int, std::unique_ptr<gui::Canvas>> focused_map_canvases_;
+  bool focused_map_grid_ = true;
 
   // ===========================================================================
   // Panel Cards

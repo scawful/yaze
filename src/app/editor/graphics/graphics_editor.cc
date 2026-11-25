@@ -46,6 +46,7 @@
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/imgui_memory_editor.h"
 #include "app/gui/widgets/asset_browser.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "app/platform/window.h"
 #include "core/gfx_sheet_policy_adapter.h"
 #include "core/graphics_sheet_labels.h"
@@ -2352,6 +2353,89 @@ void GraphicsEditor::HighlightTile(uint16_t sheet_id, uint16_t tile_index,
     return;
   }
   state_.HighlightTile(sheet_id, tile_index, label, duration_secs);
+}
+
+void GraphicsEditor::DrawEditorMenu() {
+  auto* window_manager = dependencies_.window_manager;
+  const size_t session_id =
+      window_manager ? window_manager->GetActiveSessionId() : 0;
+  auto toggle_panel = [&](const char* label, const char* panel_id) {
+    const bool open =
+        window_manager && window_manager->IsWindowOpen(session_id, panel_id);
+    if (ImGui::MenuItem(label, nullptr, open, window_manager != nullptr)) {
+      window_manager->ToggleWindow(session_id, panel_id);
+    }
+  };
+  toggle_panel(ICON_MD_BRUSH " Pixel Editor", "graphics.pixel_editor");
+  toggle_panel(ICON_MD_GRID_VIEW " Sheet Browser", "graphics.sheet_browser");
+  toggle_panel(ICON_MD_PALETTE " Palette Controls",
+               "graphics.palette_controls");
+  toggle_panel(ICON_MD_COLLECTIONS " GFX Groups", "graphics.gfx_group_editor");
+  toggle_panel(ICON_MD_PERSON " Link Sprite", "graphics.link_sprite");
+  ImGui::Separator();
+  if (ImGui::MenuItem(ICON_MD_SKIP_PREVIOUS " Previous Sheet", "PgUp")) {
+    PrevSheet();
+  }
+  if (ImGui::MenuItem(ICON_MD_SKIP_NEXT " Next Sheet", "PgDn")) {
+    NextSheet();
+  }
+  ImGui::Separator();
+  if (ImGui::MenuItem(ICON_MD_GRID_ON " Toggle Grid", "G")) {
+    ToggleGrid();
+  }
+}
+
+void GraphicsEditor::DrawFocusedSheetCanvas(
+    uint16_t sheet_id, const std::function<void()>& open_full_graphics) {
+  SyncArenaFromStore(state_);
+  RefreshGraphicsPreviewPalettes(state_);
+  auto& sheets = gfx::Arena::Get().gfx_sheets();
+  auto it = sheets.find(sheet_id);
+  if (it == sheets.end() || !it->second.is_active()) {
+    ImGui::TextDisabled(tr("Sheet $%02X unavailable."), sheet_id);
+    return;
+  }
+
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text(ICON_MD_IMAGE " Sheet $%02X", sheet_id);
+  ImGui::SameLine();
+  if (ImGui::SmallButton(focused_sheet_grid_ ? ICON_MD_GRID_ON " Grid"
+                                             : ICON_MD_GRID_OFF " Grid")) {
+    focused_sheet_grid_ = !focused_sheet_grid_;
+  }
+  auto& canvas = focused_sheet_canvases_[sheet_id];
+  if (!canvas) {
+    canvas = std::make_unique<gui::Canvas>(
+        absl::StrFormat("FocusedGfxSheet_%u", sheet_id), ImVec2(128.0f, 32.0f),
+        gui::CanvasGridSize::k8x8);
+    canvas->SetGlobalScale(2.0f);
+  }
+  ImGui::SameLine();
+  if (gui::SmallIconButton(ICON_MD_ZOOM_OUT "##FocusedSheetZoomOut")) {
+    canvas->ZoomOut();
+  }
+  ImGui::SameLine();
+  if (gui::SmallIconButton(ICON_MD_ZOOM_IN "##FocusedSheetZoomIn")) {
+    canvas->ZoomIn();
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Full Graphics")) {
+    SelectSheet(sheet_id);
+    if (open_full_graphics) {
+      open_full_graphics();
+    }
+  }
+  ImGui::Separator();
+
+  if (ImGui::BeginChild("##FocusedSheetCanvas", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_None)) {
+    canvas->SetGridEnabled(focused_sheet_grid_);
+    canvas->Begin(ImGui::GetContentRegionAvail());
+    auto& bmp = const_cast<gfx::Bitmap&>(it->second);
+    canvas->DrawBitmap(bmp, 0, 0, canvas->global_scale());
+    canvas->End();
+  }
+  ImGui::EndChild();
 }
 
 }  // namespace editor

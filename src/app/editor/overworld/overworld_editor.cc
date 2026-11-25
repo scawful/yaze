@@ -58,6 +58,7 @@
 // AreaGraphicsPanel, DebugWindowPanel, GfxGroupsPanel, MapPropertiesPanel,
 // OverworldCanvasPanel, ScratchSpacePanel, Tile16EditorPanel, Tile16SelectorPanel,
 // Tile8SelectorPanel, UsageStatisticsPanel, V3SettingsPanel, OverworldItemListPanel
+#include "app/editor/menu/menu_shortcut_labels.h"
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/overworld/tile16_editor.h"
 #include "app/editor/overworld/ui/debug/usage_statistics_card.h"
@@ -82,6 +83,7 @@
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/imgui_memory_editor.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/empty_state.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "cli/handlers/game/overworld_tile16_refs.h"
@@ -3421,11 +3423,18 @@ void OverworldEditor::DrawEditorMenu() {
   auto* window_manager = dependencies_.window_manager;
   const size_t session_id =
       window_manager ? window_manager->GetActiveSessionId() : 0;
+  const auto shortcut = [this](const char* id) -> const char* {
+    const std::string& label =
+        ShortcutLabelForAction(dependencies_.shortcut_manager, id);
+    return label.empty() ? nullptr : label.c_str();
+  };
 
   const bool properties_open =
       window_manager && window_manager->IsWindowOpen(
                             session_id, OverworldPanelIds::kMapProperties);
-  if (ImGui::MenuItem("Map Properties...", "M", properties_open)) {
+  const char* map_props_key = shortcut("overworld.toggle_map_properties");
+  if (ImGui::MenuItem("Map Properties...", map_props_key ? map_props_key : "M",
+                      properties_open)) {
     OpenMapPropertiesWindow();
   }
 
@@ -3499,7 +3508,8 @@ void OverworldEditor::DrawEditorMenu() {
   ImGui::Separator();
 
   if (ImGui::BeginMenu("Entities")) {
-    ImGui::MenuItem("Show Entities", nullptr, &show_entities_);
+    ImGui::MenuItem("Show Entities", shortcut("overworld.toggle_entities"),
+                    &show_entities_);
     if (ImGui::MenuItem(tr("Show Fly Locations"), nullptr,
                         fly_locations_visible())) {
       ToggleFlyLocations();
@@ -3508,23 +3518,23 @@ void OverworldEditor::DrawEditorMenu() {
       ImGui::SetTooltip("%s", tr("Bird and flute destinations. Read only."));
     }
     ImGui::Separator();
-    if (ImGui::MenuItem("All Entities (Select Mode)", nullptr,
+    if (ImGui::MenuItem("All Entities (Select Mode)", "1",
                         entity_edit_mode_ == EntityEditMode::NONE)) {
       SetEntityEditMode(EntityEditMode::NONE);
     }
-    if (ImGui::MenuItem("Entrances Mode", nullptr,
+    if (ImGui::MenuItem("Entrances Mode", "3",
                         entity_edit_mode_ == EntityEditMode::ENTRANCES)) {
       SetEntityEditMode(EntityEditMode::ENTRANCES);
     }
-    if (ImGui::MenuItem("Exits Mode", nullptr,
+    if (ImGui::MenuItem("Exits Mode", "4",
                         entity_edit_mode_ == EntityEditMode::EXITS)) {
       SetEntityEditMode(EntityEditMode::EXITS);
     }
-    if (ImGui::MenuItem("Items Mode", nullptr,
+    if (ImGui::MenuItem("Items Mode", "5",
                         entity_edit_mode_ == EntityEditMode::ITEMS)) {
       SetEntityEditMode(EntityEditMode::ITEMS);
     }
-    if (ImGui::MenuItem("Sprites Mode", nullptr,
+    if (ImGui::MenuItem("Sprites Mode", "6",
                         entity_edit_mode_ == EntityEditMode::SPRITES)) {
       SetEntityEditMode(EntityEditMode::SPRITES);
     }
@@ -3532,13 +3542,15 @@ void OverworldEditor::DrawEditorMenu() {
   }
 
   if (ImGui::BeginMenu("Tiles & Graphics")) {
-    if (ImGui::MenuItem("Tile16 Editor", nullptr, false)) {
+    if (ImGui::MenuItem("Tile16 Editor",
+                        shortcut("overworld.toggle_tile16_editor"), false)) {
       ToggleTile16EditorWindow();
     }
     if (ImGui::MenuItem("Shape Presets", nullptr, false)) {
       OpenShapePresetsWindow();
     }
-    if (ImGui::MenuItem("Item List", nullptr, false)) {
+    if (ImGui::MenuItem("Item List", shortcut("overworld.toggle_item_list"),
+                        false)) {
       ToggleItemListWindow();
     }
     ImGui::EndMenu();
@@ -3564,6 +3576,70 @@ void OverworldEditor::DrawEditorMenu() {
     }
     ImGui::EndMenu();
   }
+}
+
+void OverworldEditor::DrawFocusedMapCanvas(
+    int map_id, const std::function<void()>& open_full_overworld) {
+  if (!overworld_.is_loaded()) {
+    ImGui::TextDisabled(tr("Overworld is not loaded."));
+    return;
+  }
+  const int count = DisplayedMapCount();
+  if (map_id < 0 || map_id >= count) {
+    ImGui::TextDisabled(tr("Map 0x%02X is out of range."), map_id);
+    return;
+  }
+
+  const auto metadata = BuildOverworldMapMetadata(
+      overworld_, rom_, dependencies_.project, map_id, game_state_);
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text(ICON_MD_MAP " [%02X] %s", map_id, metadata.map_title.c_str());
+  ImGui::SameLine();
+  if (ImGui::SmallButton(focused_map_grid_ ? ICON_MD_GRID_ON " Grid"
+                                           : ICON_MD_GRID_OFF " Grid")) {
+    focused_map_grid_ = !focused_map_grid_;
+  }
+  auto& canvas = focused_map_canvases_[map_id];
+  if (!canvas) {
+    canvas = std::make_unique<gui::Canvas>(
+        absl::StrFormat("FocusedOwMap_%d", map_id), ImVec2(512.0f, 512.0f),
+        gui::CanvasGridSize::k32x32);
+  }
+  ImGui::SameLine();
+  if (gui::SmallIconButton(ICON_MD_ZOOM_OUT "##FocusedOwZoomOut")) {
+    canvas->ZoomOut();
+  }
+  ImGui::SameLine();
+  if (gui::SmallIconButton(ICON_MD_ZOOM_IN "##FocusedOwZoomIn")) {
+    canvas->ZoomIn();
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Full Overworld")) {
+    JumpToMap(map_id);
+    if (open_full_overworld) {
+      open_full_overworld();
+    }
+  }
+  ImGui::Separator();
+
+  const gfx::Bitmap* bmp = AreaScreenBitmap(map_id);
+  if (!bmp) {
+    RefreshOverworldMapOnDemand(map_id);
+    bmp = AreaScreenBitmap(map_id);
+  }
+  if (!bmp || !bmp->is_active()) {
+    ImGui::TextDisabled(tr("Map 0x%02X bitmap unavailable."), map_id);
+    return;
+  }
+  if (ImGui::BeginChild("##FocusedMapCanvas", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_None)) {
+    canvas->SetGridEnabled(focused_map_grid_);
+    canvas->Begin(ImGui::GetContentRegionAvail());
+    canvas->DrawBitmap(*const_cast<gfx::Bitmap*>(bmp), 0, 0,
+                       canvas->global_scale());
+    canvas->End();
+  }
+  ImGui::EndChild();
 }
 
 void OverworldEditor::DrawEditMenuItems() {

@@ -355,19 +355,6 @@ void CanvasContextMenu::RenderBitmapOperationsMenu(gfx::Bitmap* bitmap) {
       ImGui::EndMenu();
     }
 
-    if (ImGui::BeginMenu(tr("Format Tools"))) {
-      if (ImGui::MenuItem(tr("Format Analysis..."))) {
-        // Open BPP analysis
-      }
-      if (ImGui::MenuItem(tr("Convert Format..."))) {
-        // Open BPP conversion dialog
-      }
-      if (ImGui::MenuItem(tr("Format Comparison..."))) {
-        // Open format comparison tool
-      }
-      ImGui::EndMenu();
-    }
-
     ImGui::EndMenu();
   }
 }
@@ -436,17 +423,6 @@ void CanvasContextMenu::RenderPaletteOperationsMenu(Rom* rom,
             "1-7 from palette"));
       }
 
-      ImGui::Separator();
-      ImGui::TextColored(GetSuccessColor(), tr("Documentation"));
-      if (ImGui::MenuItem(tr("Palette System Architecture"))) {
-        ImGui::SetClipboardText("yaze/docs/palette-system-architecture.md");
-        // TODO: Open file in system viewer
-      }
-      if (ImGui::MenuItem(tr("User Palette Guide"))) {
-        ImGui::SetClipboardText("yaze/docs/user-palette-guide.md");
-        // TODO: Open file in system viewer
-      }
-
       ImGui::EndMenu();
     }
 
@@ -472,9 +448,6 @@ void CanvasContextMenu::RenderPerformanceMenu() {
 
     if (ImGui::MenuItem(tr("Performance Dashboard..."))) {
       gfx::PerformanceDashboard::Get().SetVisible(true);
-    }
-    if (ImGui::MenuItem(tr("Usage Report..."))) {
-      // Open usage report
     }
 
     ImGui::EndMenu();

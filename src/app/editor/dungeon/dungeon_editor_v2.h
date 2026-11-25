@@ -186,6 +186,10 @@ class DungeonEditorV2 : public Editor {
   void RollbackSaveTransaction() override;
   void CommitSaveTransaction() override;
   void ContributeStatus(StatusBar* status_bar) override;
+  bool HasEditorMenu() const override { return true; }
+  void DrawEditorMenu() override;
+  void DrawFocusedRoomTab(int room_id,
+                          const std::function<void()>& open_workbench);
   EditorContextSnapshot BuildContextSnapshot() const override;
   absl::Status SaveRoom(int room_id);
   // Discrete room property edits share the dungeon undo history in both views.
@@ -479,6 +483,7 @@ class DungeonEditorV2 : public Editor {
   void ShowRoomPanel(int room_id);
   void PopOutRoomPanel(int room_id);
   void DuplicateRoomView(int room_id);
+  bool EnsureRoomPreparedForCanvas(int room_id);
 
   // Convenience action for Settings panel.
   void SaveAllRooms();

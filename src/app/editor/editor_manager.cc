@@ -3647,17 +3647,22 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         const auto type = body.at("kind").get<std::string>();
         const auto& id = body.at("id");
         const auto placement = body.value("placement", std::string("docked"));
+        const auto mode_str = body.value("mode", std::string("workbench"));
         if (!id.is_number_integer() || id < 0 || id > 0xFFFF ||
-            (placement != "docked" && placement != "detached")) {
+            (placement != "docked" && placement != "detached") ||
+            (mode_str != "workbench" && mode_str != "focused")) {
           throw std::invalid_argument(
-              "View needs an unsigned 16-bit ID and docked or detached "
-              "placement");
+              "View needs an unsigned 16-bit ID, docked or detached placement, "
+              "and workbench or focused mode");
         }
+        const ProjectViewMode mode = mode_str == "focused"
+                                         ? ProjectViewMode::kFocused
+                                         : ProjectViewMode::kWorkbench;
         const auto status = OpenProjectView(
             type, id.get<int>(),
             placement == "detached" ? ProjectViewPlacement::kDetached
                                     : ProjectViewPlacement::kDocked,
-            body.value("focus", false));
+            body.value("focus", false), /*restore=*/false, std::nullopt, mode);
         if (!status.ok()) {
           fail(absl::IsNotFound(status)             ? 404
                : absl::IsInvalidArgument(status)    ? 400
@@ -3666,7 +3671,11 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
                std::string(status.message()));
         } else {
           response["requested_view"] = {
-              {"kind", type}, {"id", id}, {"placement", placement}};
+              {"kind", type},
+              {"id", id},
+              {"placement", placement},
+              {"mode", mode_str},
+              {"key", ProjectViewKey(type, id.get<int>(), mode)}};
         }
       }
     } else if (command == "project.rom.swap") {
@@ -3908,6 +3917,8 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
     } else if (command == "dungeon.select" || command == "proposal.load") {
       int room = -1;
       std::string path;
+      std::string mode_str = "workbench";
+      std::string placement_str = "docked";
       if (command == "dungeon.select") {
         if (!body.at("room").is_number_integer()) {
           throw std::invalid_argument("room must be an integer from 0 to 295");
@@ -3915,6 +3926,14 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
         room = body.at("room").get<int>();
         if (room < 0 || room >= 296) {
           throw std::invalid_argument("room must be an integer from 0 to 295");
+        }
+        mode_str = body.value("mode", std::string("workbench"));
+        placement_str = body.value("placement", std::string("docked"));
+        if ((mode_str != "workbench" && mode_str != "focused") ||
+            (placement_str != "docked" && placement_str != "detached")) {
+          throw std::invalid_argument(
+              "mode must be workbench or focused and placement docked or "
+              "detached");
         }
       } else {
         path = path_argument();
@@ -3927,11 +3946,32 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           fail(422, std::string(loaded.message()));
         } else if (auto* dungeon = dungeon_editor()) {
           if (command == "dungeon.select") {
-            SwitchToEditor(EditorType::kDungeon, true);
-            dungeon->add_room(room);
-            dungeon->FocusRoom(room);
-            if (dungeon->current_room_id() != room) {
-              fail(422, "Dungeon room selection did not complete");
+            if (mode_str == "focused") {
+              const auto status = OpenProjectView(
+                  "room", room,
+                  placement_str == "detached" ? ProjectViewPlacement::kDetached
+                                              : ProjectViewPlacement::kDocked,
+                  body.value("focus", true), /*restore=*/false, std::nullopt,
+                  ProjectViewMode::kFocused);
+              if (!status.ok()) {
+                fail(absl::IsNotFound(status)             ? 404
+                     : absl::IsInvalidArgument(status)    ? 400
+                     : absl::IsFailedPrecondition(status) ? 409
+                                                          : 422,
+                     std::string(status.message()));
+              } else {
+                response["room"] = room;
+                response["mode"] = mode_str;
+                response["panel"] =
+                    ProjectViewKey("room", room, ProjectViewMode::kFocused);
+              }
+            } else {
+              SwitchToEditor(EditorType::kDungeon, true);
+              dungeon->add_room(room);
+              dungeon->FocusRoom(room);
+              if (dungeon->current_room_id() != room) {
+                fail(422, "Dungeon room selection did not complete");
+              }
             }
           } else {
             const auto views = GetProjectViews();
@@ -4034,10 +4074,18 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
       const int map_id = RequireStrictIntArg(body, "map_id");
       const auto tile_x = OptionalStrictIntArg(body, "tile_x");
       const auto tile_y = OptionalStrictIntArg(body, "tile_y");
+      const std::string mode_str = body.value("mode", std::string("workbench"));
+      const std::string placement_str =
+          body.value("placement", std::string("docked"));
       if (map_id < 0 || map_id > 0xBF) {
         fail(400, "map_id must be in 0..191 (0x00..0xBF)");
       } else if (tile_x.has_value() != tile_y.has_value()) {
         fail(400, "tile_x and tile_y must be provided together");
+      } else if ((mode_str != "workbench" && mode_str != "focused") ||
+                 (placement_str != "docked" && placement_str != "detached")) {
+        fail(400,
+             "mode must be workbench or focused and placement docked or "
+             "detached");
       } else if (!GetCurrentRom() || !GetCurrentRom()->is_loaded()) {
         fail(409, "No ROM loaded");
       } else {
@@ -4053,7 +4101,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
           fail(404, absl::StrFormat("Map ID %d exceeds displayed map count %d",
                                     map_id, overworld->DisplayedMapCount()));
         } else {
-          SwitchToEditor(EditorType::kOverworld, true);
+          if (mode_str != "focused") {
+            SwitchToEditor(EditorType::kOverworld, true);
+          }
           if (tile_x.has_value()) {
             const auto* ow_map = overworld->overworld().overworld_map(map_id);
             const int max_tile = (ow_map && ow_map->is_large_map()) ? 63 : 31;
@@ -4074,6 +4124,25 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
             }
           } else {
             overworld->JumpToMap(map_id);
+          }
+          if (response["status"] == "ok" && mode_str == "focused") {
+            const auto status = OpenProjectView(
+                "map", map_id,
+                placement_str == "detached" ? ProjectViewPlacement::kDetached
+                                            : ProjectViewPlacement::kDocked,
+                body.value("focus", true), /*restore=*/false, std::nullopt,
+                ProjectViewMode::kFocused);
+            if (!status.ok()) {
+              fail(absl::IsNotFound(status)             ? 404
+                   : absl::IsInvalidArgument(status)    ? 400
+                   : absl::IsFailedPrecondition(status) ? 409
+                                                        : 422,
+                   std::string(status.message()));
+            } else {
+              response["mode"] = mode_str;
+              response["panel"] =
+                  ProjectViewKey("map", map_id, ProjectViewMode::kFocused);
+            }
           }
           if (response["status"] == "ok") {
             response["map_id"] = map_id;
@@ -4495,6 +4564,9 @@ std::string EditorManager::ExecuteEditorControl(const std::string& request) {
     state["workspace_views"].push_back(
         {{"kind", view.kind},
          {"id", view.id},
+         {"key", view.key},
+         {"mode",
+          view.mode == ProjectViewMode::kFocused ? "focused" : "workbench"},
          {"panel", view.panel},
          {"title", view.title},
          {"visible", view.visible},

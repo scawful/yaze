@@ -472,6 +472,8 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
     items.emplace_back("Edit Sheet Live...", ICON_MD_IMAGE,
                        std::move(edit_selected_graphics));
   }
+  // Hook: Door Tile editing can integrate with Lane 4 DoorTileEditor when
+  // available.
   if (can_edit_selected_tiles) {
     items.emplace_back("Edit Object Tiles...", ICON_MD_GRID_ON,
                        std::move(edit_selected_tiles));
@@ -479,6 +481,10 @@ DungeonCanvasViewer::BuildSelectionContextMenuItems(
   if (check_selected_coverage) {
     items.emplace_back("Check in Object Coverage", ICON_MD_FACT_CHECK,
                        std::move(check_selected_coverage));
+  }
+  if (!items.empty() && (can_edit_selected_graphics ||
+                         can_edit_selected_tiles || check_selected_coverage)) {
+    items.back().separator_after = true;
   }
 
   if (!has_selection && !has_entity_selection) {
@@ -523,7 +529,21 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildRoomContextMenu(int room_id) {
           (*rooms_)[room_id].RenderRoomGraphics();
         }
       });
+  if (pop_out_room_callback_ || duplicate_room_view_callback_) {
+    room_menu.subitems.back().separator_after = true;
+    if (pop_out_room_callback_) {
+      room_menu.subitems.emplace_back(
+          "Pop Out Room to Window", ICON_MD_OPEN_IN_NEW,
+          [this, room_id]() { pop_out_room_callback_(room_id); });
+    }
+    if (duplicate_room_view_callback_) {
+      room_menu.subitems.emplace_back(
+          "Duplicate Room View", ICON_MD_FILTER_NONE,
+          [this, room_id]() { duplicate_room_view_callback_(room_id); });
+    }
+  }
   if (rooms_ && !(*rooms_)[room_id].GetTileObjects().empty()) {
+    room_menu.subitems.back().separator_after = true;
     room_menu.subitems.push_back(gui::CanvasMenuItem::Destructive(
         "Delete All Objects...", ICON_MD_DELETE_FOREVER,
         [this]() { object_interaction_.HandleDeleteAllObjects(); }));
@@ -588,13 +608,12 @@ std::optional<gui::CanvasMenuItem> DungeonCanvasViewer::BuildOpenContextMenu() {
   gui::CanvasMenuItem open_menu;
   open_menu.label = "Open";
   open_menu.icon = ICON_MD_OPEN_IN_NEW;
-  if (show_room_list_callback_) {
-    open_menu.subitems.emplace_back("Room List", ICON_MD_LIST,
-                                    [this]() { show_room_list_callback_(); });
-  }
   if (show_room_matrix_callback_) {
     open_menu.subitems.emplace_back("Room Matrix", ICON_MD_GRID_VIEW,
                                     [this]() { show_room_matrix_callback_(); });
+  } else if (show_room_list_callback_) {
+    open_menu.subitems.emplace_back("Room Explorer", ICON_MD_LIST,
+                                    [this]() { show_room_list_callback_(); });
   }
   if (show_room_graphics_callback_) {
     open_menu.subitems.emplace_back("Room Graphics", ICON_MD_IMAGE, [this]() {
@@ -883,13 +902,7 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildDebugContextMenu(int room_id) {
   object_bounds_menu.subitems.back().checked_condition = [this]() {
     return object_outline_toggles_.show_type3_objects;
   };
-
-  gui::CanvasMenuItem sep;
-  sep.label = "---";
-  sep.enabled_condition = []() {
-    return false;
-  };
-  object_bounds_menu.subitems.push_back(std::move(sep));
+  object_bounds_menu.subitems.back().separator_after = true;
 
   object_bounds_menu.subitems.push_back(
       gui::CanvasMenuItem("Primary / Upper layer (BG1)", [this]() {
@@ -924,8 +937,8 @@ gui::CanvasMenuItem DungeonCanvasViewer::BuildDebugContextMenu(int room_id) {
     return show_layer_info_;
   };
 
-  debug_menu.subitems.push_back(
-      gui::CanvasMenuItem("Force Reload", ICON_MD_REFRESH, [this, room_id]() {
+  debug_menu.subitems.push_back(gui::CanvasMenuItem(
+      "Force Reload Graphics", ICON_MD_REFRESH, [this, room_id]() {
         if (rooms_ && room_id >= 0 &&
             room_id < static_cast<int>(rooms_->size())) {
           (*rooms_)[room_id].ReloadGraphics(current_entrance_blockset_);
