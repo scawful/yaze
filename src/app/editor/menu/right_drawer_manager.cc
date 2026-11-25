@@ -35,6 +35,8 @@
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/layout/viewport_layout_state.h"
 #include "app/gui/widgets/empty_state.h"
+#include "app/gui/widgets/overlay_scrim.h"
+#include "app/gui/widgets/panel_splitter.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -362,11 +364,10 @@ void DrawWorkflowPreviewEntry(
 }  // namespace
 
 // Shared drawer catalog (persistent tabs, shortcuts, and command palette).
-const std::array<DrawerCatalogEntry, 7> kDrawerCatalog = {{
+// Dead empty Properties tab is omitted until selection producers exist.
+const std::array<DrawerCatalogEntry, 6> kDrawerCatalog = {{
     {RightDrawerManager::PanelType::kProject, "Project", ICON_MD_FOLDER_SPECIAL,
      "View: Toggle Project Panel"},
-    {RightDrawerManager::PanelType::kProperties, "Properties", ICON_MD_LIST_ALT,
-     "View: Toggle Properties Panel"},
     {RightDrawerManager::PanelType::kAgentChat, "AI Agent", ICON_MD_SMART_TOY,
      "View: Toggle AI Agent Panel"},
     {RightDrawerManager::PanelType::kProposals, "Proposals",
@@ -783,6 +784,39 @@ float RightDrawerManager::GetConfiguredPanelWidth(PanelType type) const {
   return type == PanelType::kNone ? 0.0f : shared_width_;
 }
 
+namespace {
+
+float GetDrawerHeaderHeight() {
+  return std::max(
+      gui::ScaledPx(gui::UIConfig::kPanelHeaderHeight),
+      ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.y * 2.0f);
+}
+
+RightDrawerBounds ComputeRightDrawerBounds(
+    RightDrawerManager::PanelType type,
+    const RightDrawerManager::PanelSizeLimits& active_limits,
+    const RightDrawerManager::PanelSizeLimits& shared_limits, float em,
+    float viewport_width, float requested_width_px) {
+  (void)type;
+  RightDrawerBoundsInput bounds_input;
+  bounds_input.em = em;
+  bounds_input.viewport_width = viewport_width;
+  bounds_input.min_px_floor = active_limits.min_width;
+  bounds_input.requested_width_px = requested_width_px;
+  bounds_input.min_em = 22.0f;
+  bounds_input.preferred_em = 30.0f;
+  bounds_input.max_em = 48.0f;
+  if (viewport_width > 0.0f) {
+    const float ratio = viewport_width < 768.0f
+                            ? std::max(0.95f, shared_limits.max_width_ratio)
+                            : shared_limits.max_width_ratio;
+    bounds_input.max_px_cap = viewport_width * ratio;
+  }
+  return ChromeLayoutSolver::ResolveRightDrawerBounds(bounds_input);
+}
+
+}  // namespace
+
 float RightDrawerManager::GetClampedPanelWidthForValue(PanelType type,
                                                        float viewport_width,
                                                        float width) const {
@@ -790,56 +824,12 @@ float RightDrawerManager::GetClampedPanelWidthForValue(PanelType type,
     return 0.0f;
   }
   const PanelSizeLimits limits = GetPanelSizeLimits(type);
+  const PanelSizeLimits shared_limits = GetSharedPanelSizeLimits();
   const float em = (ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f)
                        ? ImGui::GetFontSize()
                        : 13.0f;
-  RightDrawerBoundsInput bounds_input;
-  bounds_input.em = em;
-  bounds_input.viewport_width = viewport_width;
-  bounds_input.min_px_floor = limits.min_width;
-  bounds_input.requested_width_px = width;
-  switch (type) {
-    case PanelType::kAgentChat:
-      bounds_input.min_em = 26.0f;
-      bounds_input.preferred_em = 34.0f;
-      bounds_input.max_em = 52.0f;
-      break;
-    case PanelType::kProposals:
-      bounds_input.min_em = 26.0f;
-      bounds_input.preferred_em = 32.0f;
-      bounds_input.max_em = 50.0f;
-      break;
-    case PanelType::kToolOutput:
-      bounds_input.min_em = 25.0f;
-      bounds_input.preferred_em = 32.0f;
-      bounds_input.max_em = 50.0f;
-      break;
-    case PanelType::kNotifications:
-      bounds_input.min_em = 21.0f;
-      bounds_input.preferred_em = 26.0f;
-      bounds_input.max_em = 42.0f;
-      break;
-    case PanelType::kProject:
-      bounds_input.min_em = 23.0f;
-      bounds_input.preferred_em = 28.0f;
-      bounds_input.max_em = 46.0f;
-      break;
-    case PanelType::kSettings:
-    case PanelType::kHelp:
-    case PanelType::kProperties:
-    default:
-      bounds_input.min_em = 24.0f;
-      bounds_input.preferred_em = 28.0f;
-      bounds_input.max_em = 48.0f;
-      break;
-  }
-  if (viewport_width > 0.0f) {
-    const float ratio = viewport_width < 768.0f
-                            ? std::max(0.95f, limits.max_width_ratio)
-                            : limits.max_width_ratio;
-    bounds_input.max_px_cap = viewport_width * ratio;
-  }
-  return ChromeLayoutSolver::ResolveRightDrawerBounds(bounds_input)
+  return ComputeRightDrawerBounds(type, limits, shared_limits, em,
+                                  viewport_width, width)
       .clamped_width;
 }
 
@@ -900,9 +890,10 @@ void RightDrawerManager::Draw() {
     return;
   }
 
-  // Handle Escape key to close panel
-  if (active_panel_ != PanelType::kNone &&
-      ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+  // Handle Escape key to close panel when no text input or popup owns focus
+  if (active_panel_ != PanelType::kNone && !ImGui::GetIO().WantTextInput &&
+      !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+      ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     CloseDrawer();
     // Don't return — we need to start drawing the close animation this frame
     if (!closing_)
@@ -997,35 +988,15 @@ void RightDrawerManager::Draw() {
 
   if (is_overlay && active_panel_ != PanelType::kNone && !closing_ &&
       panel_animation_ > 0.05f) {
-    ImGui::SetNextWindowViewport(viewport->ID);
-    ImGui::SetNextWindowPos(
-        ImVec2(viewport->WorkPos.x, viewport->WorkPos.y + top_inset));
-    ImGui::SetNextWindowSize(ImVec2(viewport_width, viewport_height));
-    constexpr ImGuiWindowFlags kScrimFlags =
-        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-        ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse |
-        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
-        ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBringToFrontOnFocus;
-    gui::StyleVarGuard scrim_vars({
-        {ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f)},
-        {ImGuiStyleVar_WindowBorderSize, 0.0f},
-        {ImGuiStyleVar_WindowRounding, 0.0f},
-    });
-    ImVec4 scrim_color = ImGui::GetStyleColorVec4(ImGuiCol_ModalWindowDimBg);
-    scrim_color.w = std::max(scrim_color.w, 0.42f) * panel_animation_;
-    gui::StyleColorGuard scrim_bg(ImGuiCol_WindowBg, scrim_color);
-    if (ImGui::Begin("##RightDrawerScrim", nullptr, kScrimFlags)) {
-      if (ImGui::InvisibleButton("##RightDrawerScrimDismiss",
-                                 ImVec2(viewport_width, viewport_height))) {
-        CloseDrawer();
-      }
-    }
-    ImGui::End();
-
-    if (!ImGui::GetIO().WantTextInput &&
-        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
-        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    gui::OverlayScrimOptions scrim_options;
+    scrim_options.alpha_multiplier = panel_animation_;
+    scrim_options.min_alpha = 0.42f;
+    scrim_options.dismiss_on_escape = true;
+    scrim_options.viewport_id = viewport->ID;
+    if (gui::DrawOverlayScrim(
+            "##RightDrawerScrim",
+            ImVec2(viewport->WorkPos.x, viewport->WorkPos.y + top_inset),
+            ImVec2(viewport_width, viewport_height), scrim_options)) {
       CloseDrawer();
     }
   }
@@ -1035,7 +1006,8 @@ void RightDrawerManager::Draw() {
   ImVec4 panel_border = gui::GetOutlineVec4();
 
   ImGuiWindowFlags panel_flags =
-      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
+      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking |
       ImGuiWindowFlags_NoNavFocus;
 
@@ -1062,11 +1034,44 @@ void RightDrawerManager::Draw() {
     DrawPanelHeader(draw_panel, panel_title, panel_icon);
     DrawDrawerNavStrip(draw_panel);
 
+    // Place the shared splitter fully inside the left 6px edge BEFORE
+    // BeginContentChild so the child scroll region never steals drag hits.
+    const float handle_width = gui::UIConfig::kSplitterWidth;
+    if (!closing_ && active_panel_ != PanelType::kNone) {
+      const ImVec2 win_pos = ImGui::GetWindowPos();
+      const float win_height = ImGui::GetWindowHeight();
+      const float em =
+          (ImGui::GetFontSize() > 0.0f) ? ImGui::GetFontSize() : 13.0f;
+      const RightDrawerBounds width_bounds = ComputeRightDrawerBounds(
+          draw_panel, GetPanelSizeLimits(draw_panel),
+          GetSharedPanelSizeLimits(), em, viewport_width, shared_width_);
+      float splitter_width_val = width_bounds.clamped_width;
+      gui::VerticalPanelSplitterOptions splitter_opts;
+      splitter_opts.width = handle_width;
+      splitter_opts.invert_delta = true;
+      splitter_opts.draw_line_at_edge = true;
+      splitter_opts.edge_line_x_offset = 0.0f;
+      splitter_opts.restore_cursor = true;
+      const gui::PanelSplitterResult split_res =
+          gui::DrawVerticalPanelSplitterAt(
+              "##RightPanelResizeHandle", win_pos, win_height,
+              &splitter_width_val, width_bounds.min_width,
+              width_bounds.max_width, splitter_opts);
+      if (split_res.reset_requested) {
+        ResetDrawerWidths();
+      } else if (split_res.dragging) {
+        SetDrawerWidth(active_panel_, splitter_width_val);
+      }
+    }
+
+    // Reserve the 6px left resize strip so child content does not collide.
+    ImGui::SetCursorPosX(handle_width);
+
     // Content area with padding and minimum height so content never collapses
     gui::StyleVarGuard content_padding(
         ImGuiStyleVar_WindowPadding,
-        ImVec2(gui::UIConfig::kPanelPaddingLarge,
-               gui::UIConfig::kPanelPaddingMedium));
+        gui::ScaledSize(gui::UIConfig::kPanelPaddingLarge,
+                        gui::UIConfig::kPanelPaddingMedium));
     const bool panel_content_open = gui::LayoutHelpers::BeginContentChild(
         "##PanelContent", ImVec2(0.0f, gui::UIConfig::kContentMinHeightList),
         ImGuiChildFlags_AlwaysUseWindowPadding);
@@ -1101,40 +1106,6 @@ void RightDrawerManager::Draw() {
       }
     }
     gui::LayoutHelpers::EndContentChild();
-
-    // VSCode-style splitter: drag from the left edge to resize.
-    if (!closing_ && active_panel_ != PanelType::kNone) {
-      const float handle_width = gui::UIConfig::kSplitterWidth;
-      const ImVec2 win_pos = ImGui::GetWindowPos();
-      const float win_height = ImGui::GetWindowHeight();
-      ImGui::SetCursorScreenPos(
-          ImVec2(win_pos.x - handle_width * 0.5f, win_pos.y));
-      ImGui::InvisibleButton("##RightPanelResizeHandle",
-                             ImVec2(handle_width, win_height));
-      const bool handle_hovered = ImGui::IsItemHovered();
-      const bool handle_active = ImGui::IsItemActive();
-      if (handle_hovered || handle_active) {
-        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-      }
-      if (handle_hovered &&
-          ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        ResetDrawerWidths();
-      }
-      if (handle_active) {
-        const float current_clamped =
-            GetClampedPanelWidth(active_panel_, viewport_width);
-        const float new_width = current_clamped - ImGui::GetIO().MouseDelta.x;
-        SetDrawerWidth(active_panel_, new_width);
-        ImGui::SetTooltip(tr("Width: %.0f px"),
-                          GetClampedPanelWidth(active_panel_, viewport_width));
-      }
-
-      ImVec4 handle_color = gui::GetOutlineVec4();
-      handle_color.w = handle_active ? 0.95f : (handle_hovered ? 0.72f : 0.35f);
-      ImGui::GetWindowDrawList()->AddLineV(
-          win_pos.x, win_pos.y, win_pos.y + win_height,
-          ImGui::GetColorU32(handle_color), handle_active ? 2.0f : 1.0f);
-    }
   }
 }
 
@@ -1238,10 +1209,8 @@ void RightDrawerManager::DrawHeaderActions(PanelType type [[maybe_unused]]) {
 
 void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
                                          const char* icon) {
-  const float header_height =
-      gui::ScaledSize(0.0f, gui::UIConfig::kPanelHeaderHeight).y;
-  const float padding =
-      gui::ScaledSize(gui::UIConfig::kPanelPaddingLarge, 0.0f).x;
+  const float header_height = GetDrawerHeaderHeight();
+  const float padding = gui::ScaledPx(gui::UIConfig::kPanelPaddingLarge);
 
   // Keep the header on the drawer surface; the navigation divider supplies
   // separation without another outlined region around the title.
@@ -1249,7 +1218,8 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
 
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   // Match the title's text color rather than introducing a separate accent.
-  const float icon_chip_size = gui::ScaledSize(24.0f, 0.0f).x;
+  const float icon_chip_size =
+      std::max(gui::ScaledPx(24.0f), ImGui::GetFrameHeight());
   const float chip_y = header_min.y + (header_height - icon_chip_size) * 0.5f;
   ImVec2 chip_min(header_min.x + padding, chip_y);
   const ImVec2 icon_sz = ImGui::CalcTextSize(icon);
@@ -1259,8 +1229,8 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
 
   // Reserve fixed chrome width so title truncation stays stable as badges /
   // panel actions appear. Layout (right → left): close, then panel actions.
-  const ImVec2 chrome_btn_size = gui::ScaledSize(24.0f, 24.0f);
-  const float chrome_gap = gui::ScaledSize(4.0f, 0.0f).x;
+  const ImVec2 chrome_btn_size(icon_chip_size, icon_chip_size);
+  const float chrome_gap = gui::ScaledPx(4.0f);
   int chrome_button_count = 1;  // close
   if (type == PanelType::kProperties) {
     chrome_button_count += 1;
@@ -1281,12 +1251,12 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
 
   // Title: truncate into the remaining space so drawer width no longer breathes
   // when chrome buttons appear/disappear.
-  const float title_x = padding + icon_chip_size + 6.0f;
+  const float title_x = padding + icon_chip_size + gui::ScaledPx(6.0f);
   const float title_y = ImGui::GetCursorPosY() +
                         (header_height - ImGui::GetTextLineHeight()) * 0.5f;
   ImGui::SetCursorPos(ImVec2(title_x, title_y));
-  const float title_max_x =
-      std::max(title_x, ImGui::GetWindowWidth() - chrome_reserve - 8.0f);
+  const float title_max_x = std::max(
+      title_x, ImGui::GetWindowWidth() - chrome_reserve - gui::ScaledPx(8.0f));
   const float title_avail = std::max(0.0f, title_max_x - title_x);
   ImVec2 title_size = ImGui::CalcTextSize(title);
   const ImVec2 text_min = ImGui::GetCursorScreenPos();
@@ -1372,12 +1342,10 @@ void RightDrawerManager::DrawPanelHeader(PanelType type, const char* title,
 }
 
 void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
-  const float standard_height =
-      std::max(24.0f, gui::LayoutHelpers::GetStandardWidgetHeight());
-  const float padding =
-      std::clamp(gui::LayoutHelpers::GetStandardSpacing(), 4.0f, 8.0f);
-  const float gap = std::max(2.0f, padding * 0.5f);
-  const float tab_h = standard_height;
+  const float tab_h = std::max(gui::ScaledPx(24.0f), ImGui::GetFrameHeight());
+  const float padding = std::clamp(gui::LayoutHelpers::GetStandardSpacing(),
+                                   gui::ScaledPx(4.0f), gui::ScaledPx(8.0f));
+  const float gap = std::max(gui::ScaledPx(2.0f), padding * 0.5f);
   const float nav_height = tab_h + padding * 2.0f;
 
   const ImVec2 nav_min = ImGui::GetCursorScreenPos();
@@ -1461,9 +1429,10 @@ void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
     // Unread badge dot on Notifications tab
     if (entry.type == PanelType::kNotifications && toast_manager_ &&
         toast_manager_->GetUnreadCount() > 0) {
+      const float dot_r = gui::ScaledPx(3.0f);
       draw_list->AddCircleFilled(
-          ImVec2(tab_rect_max.x - 4.0f, tab_rect_min.y + 4.0f), 3.0f,
-          ImGui::GetColorU32(gui::GetPrimaryVec4()));
+          ImVec2(tab_rect_max.x - dot_r - 1.0f, tab_rect_min.y + dot_r + 1.0f),
+          dot_r, ImGui::GetColorU32(gui::GetPrimaryVec4()));
     }
 
     if (hovered) {
@@ -1480,10 +1449,8 @@ void RightDrawerManager::DrawDrawerNavStrip(PanelType current_panel) {
   }
 
   // Advance cursor past the nav strip + small gap
-  const float header_height =
-      gui::ScaledSize(0.0f, gui::UIConfig::kPanelHeaderHeight).y;
-  ImGui::SetCursorPosY(header_height + nav_height +
-                       gui::ScaledSize(0.0f, 4.0f).y);
+  const float header_height = GetDrawerHeaderHeight();
+  ImGui::SetCursorPosY(header_height + nav_height + gui::ScaledPx(4.0f));
 }
 
 // =============================================================================

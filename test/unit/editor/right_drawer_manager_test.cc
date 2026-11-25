@@ -295,15 +295,15 @@ TEST_F(RightDrawerManagerTest, CyclePanelAdvancesAndWrapsUsingHeaderOrder) {
   manager.OpenDrawer(RightDrawerManager::DrawerType::kProject);
   manager.CycleToNextDrawer();
   EXPECT_EQ(manager.GetActiveDrawer(),
-            RightDrawerManager::DrawerType::kProperties);
+            RightDrawerManager::DrawerType::kAgentChat);
 
   manager.CycleToNextDrawer();
   EXPECT_EQ(manager.GetActiveDrawer(),
-            RightDrawerManager::DrawerType::kAgentChat);
+            RightDrawerManager::DrawerType::kProposals);
 
   manager.CycleToPreviousDrawer();
   EXPECT_EQ(manager.GetActiveDrawer(),
-            RightDrawerManager::DrawerType::kProperties);
+            RightDrawerManager::DrawerType::kAgentChat);
 
   manager.OpenDrawer(RightDrawerManager::DrawerType::kSettings);
   manager.CycleToNextDrawer();
@@ -344,16 +344,16 @@ TEST_F(RightDrawerManagerTest, StoresToolOutputAndCanOpenToolDrawer) {
 
 TEST_F(RightDrawerManagerTest, DrawerCatalogMatchesHeaderCycleOrder) {
   const auto catalog = GetDrawerCatalog();
-  ASSERT_EQ(catalog.size(), 7u);
+  ASSERT_EQ(catalog.size(), 6u);
   EXPECT_EQ(catalog[0].type, RightDrawerManager::DrawerType::kProject);
-  EXPECT_EQ(catalog[1].type, RightDrawerManager::DrawerType::kProperties);
-  EXPECT_EQ(catalog[2].type, RightDrawerManager::DrawerType::kAgentChat);
-  EXPECT_EQ(catalog[3].type, RightDrawerManager::DrawerType::kProposals);
-  EXPECT_EQ(catalog[4].type, RightDrawerManager::DrawerType::kNotifications);
-  EXPECT_EQ(catalog[5].type, RightDrawerManager::DrawerType::kHelp);
-  EXPECT_EQ(catalog[6].type, RightDrawerManager::DrawerType::kSettings);
+  EXPECT_EQ(catalog[1].type, RightDrawerManager::DrawerType::kAgentChat);
+  EXPECT_EQ(catalog[2].type, RightDrawerManager::DrawerType::kProposals);
+  EXPECT_EQ(catalog[3].type, RightDrawerManager::DrawerType::kNotifications);
+  EXPECT_EQ(catalog[4].type, RightDrawerManager::DrawerType::kHelp);
+  EXPECT_EQ(catalog[5].type, RightDrawerManager::DrawerType::kSettings);
 
   for (const DrawerCatalogEntry& entry : catalog) {
+    EXPECT_NE(entry.type, RightDrawerManager::DrawerType::kProperties);
     EXPECT_STREQ(entry.name, GetDrawerTypeName(entry.type));
     EXPECT_STREQ(entry.icon, GetDrawerTypeIcon(entry.type));
     EXPECT_STREQ(entry.shortcut_action, GetDrawerShortcutAction(entry.type));
@@ -362,11 +362,11 @@ TEST_F(RightDrawerManagerTest, DrawerCatalogMatchesHeaderCycleOrder) {
 
 TEST_F(RightDrawerManagerTest, ToggleActiveDrawerClosesIt) {
   RightDrawerManager manager;
-  manager.OpenDrawer(RightDrawerManager::DrawerType::kProperties);
+  manager.OpenDrawer(RightDrawerManager::DrawerType::kAgentChat);
   EXPECT_EQ(manager.GetActiveDrawer(),
-            RightDrawerManager::DrawerType::kProperties);
+            RightDrawerManager::DrawerType::kAgentChat);
 
-  manager.ToggleDrawer(RightDrawerManager::DrawerType::kProperties);
+  manager.ToggleDrawer(RightDrawerManager::DrawerType::kAgentChat);
   EXPECT_EQ(manager.GetActiveDrawer(), RightDrawerManager::DrawerType::kNone);
 }
 
@@ -466,7 +466,7 @@ TEST_F(RightDrawerManagerTest, NavStripActiveTabKeepsDrawerOpen) {
   manager.OpenDrawer(RightDrawerManager::DrawerType::kHelp);
   ASSERT_EQ(manager.GetActiveDrawer(), RightDrawerManager::DrawerType::kHelp);
 
-  ClickNavTab(manager, 5);  // Help
+  ClickNavTab(manager, 4);  // Help
   EXPECT_EQ(manager.GetActiveDrawer(), RightDrawerManager::DrawerType::kHelp);
 }
 
@@ -476,9 +476,9 @@ TEST_F(RightDrawerManagerTest, NavStripInactiveTabLogicSwitchesDrawer) {
   ASSERT_EQ(manager.GetActiveDrawer(),
             RightDrawerManager::DrawerType::kSettings);
 
-  ClickNavTab(manager, 1);  // Properties
+  ClickNavTab(manager, 1);  // AI Agent
   EXPECT_EQ(manager.GetActiveDrawer(),
-            RightDrawerManager::DrawerType::kProperties);
+            RightDrawerManager::DrawerType::kAgentChat);
 }
 
 TEST_F(RightDrawerManagerTest, NavStripCoversCatalogEntries) {

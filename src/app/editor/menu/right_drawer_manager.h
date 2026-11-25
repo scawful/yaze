@@ -68,7 +68,7 @@ class RightDrawerManager {
     kSettings,
     kHelp,
     kNotifications,  // Full notification history panel
-    kProperties,     // Full-editing properties panel
+    kProperties,     // Legacy/on-demand properties panel (hidden from catalog)
     kProject,        // Project management panel
     kToolOutput      // Tool/query results panel
   };
