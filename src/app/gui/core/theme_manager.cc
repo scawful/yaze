@@ -166,21 +166,6 @@ void Theme::ApplyToImGui() const {
   colors[ImGuiCol_TabSelectedOverline] =
       ConvertColorToImVec4(tab_selected_overline);
 
-  // Apply style parameters. A theme file may set a border or rounding to 0;
-  // that value is the authored metric and must reach ImGui.
-  style->WindowRounding = window_rounding;
-  style->ChildRounding = window_rounding * 0.5f;
-  style->FrameRounding = frame_rounding;
-  style->PopupRounding = frame_rounding;
-  style->ScrollbarRounding = scrollbar_rounding;
-  style->GrabRounding = grab_rounding;
-  style->TabRounding = tab_rounding;
-  style->WindowBorderSize = window_border_size;
-  style->ChildBorderSize = frame_border_size;
-  style->PopupBorderSize = window_border_size;
-  style->FrameBorderSize = frame_border_size;
-  style->TabBorderSize = frame_border_size;
-
   ApplyDensitySizingToImGui();
 }
 
@@ -188,6 +173,59 @@ void Theme::ApplyDensitySizingToImGui() const {
   ImGuiStyle* style = &ImGui::GetStyle();
   const float scale = g_interface_scale;
   style->FontScaleDpi = scale;
+
+  // Authored rounding and borders, at the interface scale. A theme file may set
+  // one to 0; that value is the authored metric and must reach ImGui.
+  style->WindowRounding = window_rounding * scale;
+  style->ChildRounding = window_rounding * 0.5f * scale;
+  style->FrameRounding = frame_rounding * scale;
+  style->PopupRounding = frame_rounding * scale;
+  style->ScrollbarRounding = scrollbar_rounding * scale;
+  style->GrabRounding = grab_rounding * scale;
+  style->TabRounding = tab_rounding * scale;
+  style->WindowBorderSize = window_border_size * scale;
+  style->ChildBorderSize = frame_border_size * scale;
+  style->PopupBorderSize = window_border_size * scale;
+  style->FrameBorderSize = frame_border_size * scale;
+  style->TabBorderSize = frame_border_size * scale;
+
+  // Sizes no theme authors follow ImGui's defaults at the same scale, so none
+  // stay at 1x (tab and separator sizes, drop targets, text cursor, docking
+  // splitters). ScaleAllSizes truncates to whole pixels, which would turn the
+  // 1 px cursor and separator lines into 0 px below 1x, so these only grow.
+  // WindowMinSize, TouchExtraPadding and DisplaySafeAreaPadding are left
+  // alone: the iOS backend owns them.
+  ImGuiStyle sized;
+  sized.ScaleAllSizes(std::max(scale, 1.0f));
+  style->WindowBorderHoverPadding = sized.WindowBorderHoverPadding;
+  style->ColumnsMinSpacing = sized.ColumnsMinSpacing;
+  style->ScrollbarPadding = sized.ScrollbarPadding;
+  style->LogSliderDeadzone = sized.LogSliderDeadzone;
+  style->ImageRounding = sized.ImageRounding;
+  style->ImageBorderSize = sized.ImageBorderSize;
+  style->TabMinWidthBase = sized.TabMinWidthBase;
+  style->TabMinWidthShrink = sized.TabMinWidthShrink;
+  style->TabCloseButtonMinWidthSelected = sized.TabCloseButtonMinWidthSelected;
+  style->TabCloseButtonMinWidthUnselected =
+      sized.TabCloseButtonMinWidthUnselected;
+  style->TabBarBorderSize = sized.TabBarBorderSize;
+  style->TabBarOverlineSize = sized.TabBarOverlineSize;
+  style->TreeLinesSize = sized.TreeLinesSize;
+  style->TreeLinesRounding = sized.TreeLinesRounding;
+  style->MenuItemRounding = sized.MenuItemRounding;
+  style->SelectableRounding = sized.SelectableRounding;
+  style->DragDropTargetRounding = sized.DragDropTargetRounding;
+  style->DragDropTargetBorderSize = sized.DragDropTargetBorderSize;
+  style->DragDropTargetPadding = sized.DragDropTargetPadding;
+  style->ColorMarkerSize = sized.ColorMarkerSize;
+  style->InputTextCursorSize = sized.InputTextCursorSize;
+  style->SeparatorSize = sized.SeparatorSize;
+  style->SeparatorTextBorderSize = sized.SeparatorTextBorderSize;
+  style->SeparatorTextPadding = sized.SeparatorTextPadding;
+  style->DockingSeparatorSize = sized.DockingSeparatorSize;
+  style->DisplayWindowPadding = sized.DisplayWindowPadding;
+  style->MouseCursorScale = sized.MouseCursorScale;
+
   float base_spacing = 8.0f * compact_factor * scale;
   style->WindowPadding = ImVec2(base_spacing * 1.25f, base_spacing * 1.25f);
   style->FramePadding = ImVec2(base_spacing * 1.0f, base_spacing * 0.625f);
@@ -366,9 +404,17 @@ void ThemeManager::SetInterfaceScale(float scale) {
     return;
   }
   g_interface_scale = scale;
-  if (ImGui::GetCurrentContext() != nullptr && !current_theme_name_.empty()) {
-    ReapplyTheme(current_theme_);
+  if (ImGui::GetCurrentContext() == nullptr || current_theme_name_.empty()) {
+    return;
   }
+  // Only sizes change. ReapplyTheme() would also capture the colors and run
+  // the 250 ms color transition between identical colors.
+  if (current_theme_name_ == "Classic YAZE") {
+    ApplyClassicYazeTheme(current_theme_.density_preset);
+    return;
+  }
+  current_theme_.ApplyDensitySizingToImGui();
+  NotifyThemeChanged();
 }
 
 void ThemeManager::ToggleStudioAppearance() {

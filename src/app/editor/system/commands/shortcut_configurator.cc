@@ -25,6 +25,7 @@
 #include "app/editor/shell/coordinator/workspace_manager.h"
 #include "app/editor/shell/feedback/popup_manager.h"
 #include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/shell/feedback/ui_friction_reporter.h"
 #include "app/editor/sprite/sprite_editor.h"
 #include "app/editor/system/session/rom_file_manager.h"
 #include "app/editor/system/session/session_coordinator.h"
@@ -510,6 +511,17 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
       [ui_coordinator]() {
         if (ui_coordinator) {
           ui_coordinator->ShowShortcutsBrowser();
+        }
+      },
+      Shortcut::Scope::kGlobal);
+
+  // Ctrl/Cmd+Shift+J: flag a UI problem (screenshot + note) for agents.
+  RegisterIfValid(
+      shortcut_manager, UiFrictionReporter::kCommandName,
+      {ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiKey_J},
+      [ui_coordinator]() {
+        if (ui_coordinator) {
+          ui_coordinator->ShowUiFrictionReport();
         }
       },
       Shortcut::Scope::kGlobal);

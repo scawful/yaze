@@ -415,6 +415,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/settings_panel_test.cc
     unit/editor/shortcut_arbitration_test.cc
     unit/editor/theme_style_snapshot_test.cc
+    unit/editor/ui_snapshot_plan_test.cc
     unit/editor/theme_generator_test.cc
     unit/editor/overworld_entity_marker_color_test.cc
     unit/editor/overworld_entity_renderer_test.cc
@@ -725,6 +726,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/shortcut_configurator_test.cc
     unit/editor/window_sidebar_test.cc
     unit/editor/dungeon_issue_report_storage_test.cc
+    unit/editor/ui_friction_report_test.cc
     unit/editor/object_coverage_model_test.cc
     unit/editor/dungeon_usage_tracker_test.cc
     unit/editor/dungeon_entrance_edit_policy_test.cc

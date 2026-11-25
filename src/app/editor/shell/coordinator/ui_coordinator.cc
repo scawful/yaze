@@ -76,7 +76,33 @@ UICoordinator::UICoordinator(
       window_delegate_(window_delegate),
       toast_manager_(toast_manager),
       popup_manager_(popup_manager),
-      shortcut_manager_(shortcut_manager) {
+      shortcut_manager_(shortcut_manager),
+      ui_friction_reporter_(editor_manager, toast_manager) {
+#ifdef YAZE_WITH_GRPC
+  // Resolve the controller per capture: it owns this coordinator, so it is
+  // not registered with Application yet while this constructor runs.
+  ui_friction_reporter_.SetScreenshotRequester(
+      [](const std::string& path, UiFrictionReporter::ScreenshotCallback done) {
+        Controller* controller = Application::Instance().GetController();
+        if (controller == nullptr) {
+          done(absl::FailedPreconditionError("No main window to capture."));
+          return;
+        }
+        controller->RequestScreenshot(
+            {.preferred_path = path,
+             .format = test::ScreenshotFormat::kPng,
+             .reveal_to_user = false,
+             .callback =
+                 [done = std::move(done)](
+                     absl::StatusOr<test::ScreenshotArtifact> artifact) {
+                   if (!artifact.ok()) {
+                     done(artifact.status());
+                     return;
+                   }
+                   done(artifact->file_path);
+                 }});
+      });
+#endif
   // Initialize welcome screen with proper callbacks
   welcome_screen_ = std::make_unique<WelcomeScreen>();
 
@@ -290,6 +316,8 @@ void UICoordinator::DrawAllUI() {
     show_proposal_drawer_ = false;
   }
 #endif
+
+  ui_friction_reporter_.Draw();  // Ctrl+Shift+J (Help: Report UI Friction)
 
   // Draw popups and toasts
   DrawAllPopups();

@@ -66,6 +66,10 @@ absl::Status SDL2WindowBackend::Initialize(const WindowConfig& config) {
   // scaling. SDL reads the hint during video init.
   SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "1");
 #endif
+  if (config.hidden) {
+    // A hidden (service-mode) window must never put an icon in the Dock.
+    SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+  }
 
   // Initialize SDL2 subsystems
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER |

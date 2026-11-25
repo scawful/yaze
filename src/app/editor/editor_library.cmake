@@ -269,6 +269,8 @@ set(
   app/editor/shell/dialogs/rom_load_options_dialog.cc
   app/editor/shell/feedback/feature_hint_manager.cc
   app/editor/shell/feedback/popup_manager.cc
+  app/editor/shell/feedback/ui_friction_report.cc
+  app/editor/shell/feedback/ui_friction_reporter.cc
   app/editor/shell/windows/about_panel.cc
   app/editor/shell/windows/dashboard_panel.cc
   app/editor/shell/windows/project_management_panel.cc
@@ -458,6 +460,10 @@ add_library(yaze_dungeon_inspectors OBJECT
 set_target_properties(yaze_dungeon_inspectors PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(yaze_editor STATIC ${YAZE_APP_EDITOR_SRC})
+# ui_friction_reporter.cc includes the generated yaze_build_commit.h.
+if(TARGET yaze_build_commit)
+  add_dependencies(yaze_editor yaze_build_commit)
+endif()
 
 target_link_libraries(yaze_editor INTERFACE
   "$<TARGET_OBJECTS:yaze_sprite_directory>"

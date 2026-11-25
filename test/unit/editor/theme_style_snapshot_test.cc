@@ -197,6 +197,40 @@ TEST_F(ThemeStyleSnapshotTest, InterfaceScaleScalesSpacingAndText) {
   mgr.ApplyClassicYazeTheme(DensityPreset::kNormal);
 }
 
+// Interface scale reaches every ImGui size, not only spacing: authored
+// rounding scales, and sizes no theme sets follow ImGui's defaults (never
+// below them, so 1 px lines survive 75%). A scale change only resizes; it
+// does not start the theme color transition.
+TEST_F(ThemeStyleSnapshotTest, InterfaceScaleReachesAllSizesWithoutColorFade) {
+  auto& mgr = ThemeManager::Get();
+  mgr.ApplyTheme(kCharcoalThemeName);
+  ASSERT_FALSE(mgr.IsTransitioning());
+  const ImGuiStyle defaults;
+  const Theme& theme = mgr.GetCurrentTheme();
+
+  mgr.SetInterfaceScale(2.0f);
+  EXPECT_FALSE(mgr.IsTransitioning());
+  const ImGuiStyle& style = ImGui::GetStyle();
+  EXPECT_FLOAT_EQ(style.WindowRounding, theme.window_rounding * 2.0f);
+  EXPECT_FLOAT_EQ(style.TabRounding, theme.tab_rounding * 2.0f);
+  EXPECT_FLOAT_EQ(style.TabBarOverlineSize,
+                  std::trunc(defaults.TabBarOverlineSize * 2.0f));
+  EXPECT_FLOAT_EQ(style.SeparatorTextPadding.x,
+                  std::trunc(defaults.SeparatorTextPadding.x * 2.0f));
+  EXPECT_FLOAT_EQ(style.DockingSeparatorSize,
+                  std::trunc(defaults.DockingSeparatorSize * 2.0f));
+
+  mgr.SetInterfaceScale(0.75f);
+  EXPECT_FLOAT_EQ(style.InputTextCursorSize, defaults.InputTextCursorSize);
+  EXPECT_FLOAT_EQ(style.SeparatorSize, defaults.SeparatorSize);
+  EXPECT_FLOAT_EQ(style.FrameRounding, theme.frame_rounding * 0.75f);
+
+  mgr.SetInterfaceScale(1.0f);
+  EXPECT_FLOAT_EQ(style.WindowRounding, theme.window_rounding);
+  EXPECT_FLOAT_EQ(style.TabBarOverlineSize, defaults.TabBarOverlineSize);
+  mgr.ApplyClassicYazeTheme(DensityPreset::kNormal);
+}
+
 // Theme convention: every shipped theme keeps its primary text readable on
 // the fills it is drawn over. Resting surfaces and selected fills need 4.5:1
 // (WCAG AA body text); hover/pressed fills, which show briefly, need 3:1.

@@ -5,6 +5,32 @@ manual interaction, hidden-window GUI, and remote computer-use sessions.
 User policy, 2026-09-29: isolate testing in another Space and always shut down
 owned test applications when finished. Leaving a test app open is not a handoff.
 
+## 0. Screenshots without a window
+
+To check how the UI looks, use the hidden snapshot harness before any native
+window. It runs `yaze --service`: the window stays hidden, the app has no Dock
+icon or menu bar, and macOS never activates it. It works on a scratch copy of
+the project and never opens the live bundle.
+
+```sh
+YAZE_AGENT_BUILD_LOCAL=1 python3 scripts/agents/agent_build.py --preset mac-main --jobs 2 yaze
+python3 scripts/agents/ui_snapshot.py --out build/ui-snapshots/after
+python3 scripts/agents/ui_snapshot.py --yaze <before>/yaze.app --out build/ui-snapshots/before
+python3 scripts/agents/ui_snapshot.py --compare build/ui-snapshots/before --out build/ui-snapshots/after2
+```
+
+The default plan captures Settings > Appearance in four themes, the activity
+and status bars, and the Dungeon editor at 100% and 150% interface scale.
+`--plan steps.json` runs other surfaces; the step list is in
+`src/app/testing/ui_snapshot_plan.h`. The run shows the status bar and turns
+on Reduced Motion in memory only (so drawers never stop mid-slide) and saves no
+settings. On SDL GPU builds (mac-main) the window's Metal drawable cannot be
+read back, so captures re-render the frame's ImGui draw data into an offscreen
+texture. `receipt.json` records the frontmost app and Dock app list before,
+during and after the run; the run fails if yaze is ever frontmost, in the
+Dock, or has a visible window. The procedure below is for checks that need
+real input or a visible window.
+
 ## 1. Identify and isolate the session
 
 - Before launch, record the candidate commit, executable path/hash, bundle ID,

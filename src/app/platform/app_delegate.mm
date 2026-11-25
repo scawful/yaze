@@ -81,8 +81,11 @@ yaze::editor::EditorManager* CurrentEditorManager() {
 
 // The key window may be a detached panel. Both SDL backends provide the actual
 // main NSWindow through ImGui's main viewport. Never focus it across Spaces.
+// A service-mode window stays hidden, so menu and palette actions that would
+// bring it forward find no window.
 NSWindow* MainWindowOnActiveSpace() {
-  if (ImGui::GetCurrentContext() == nullptr) {
+  if (ImGui::GetCurrentContext() == nullptr ||
+      yaze::Application::Instance().GetConfig().service_mode) {
     return nil;
   }
   NSWindow* window =
@@ -1103,13 +1106,24 @@ void PollNativeMenuTestActions() {
 
 @end
 
+<<<<<<< HEAD
 extern "C" void yaze_initialize_cocoa() {
   if ([NSApp delegate] != nil) {
     return;
   }
+=======
+static void InitializeCocoa(bool background) {
+>>>>>>> c3281ef0e
   @autoreleasepool {
     AppDelegate *delegate = [[AppDelegate alloc] init];
     [NSApplication sharedApplication];
+    // Service mode runs with a hidden window for agents and tests. A
+    // prohibited app has no Dock icon or menu bar and macOS never activates
+    // it, so it cannot take focus from the user's apps. Set before
+    // finishLaunching. SDL skips its own policy because NSApp already exists.
+    if (background) {
+      [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    }
     [NSApp setDelegate:delegate];
     [NSApp finishLaunching];
   }
@@ -1128,8 +1142,10 @@ std::string TakeCocoaStartupPath() {
 
 }  // namespace yaze::platform
 
+extern "C" void yaze_initialize_cocoa() { InitializeCocoa(false); }
+
 extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
-  yaze_initialize_cocoa();
+  InitializeCocoa(config.service_mode);
 
   yaze::AppConfig effective_config = config;
   auto* delegate = (AppDelegate*)[NSApp delegate];

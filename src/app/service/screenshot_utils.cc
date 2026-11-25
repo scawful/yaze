@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -42,6 +43,10 @@
 #include "imgui_internal.h"
 #include "util/macro.h"
 #include "util/platform_paths.h"
+
+#ifdef YAZE_USE_SDL3_GPU
+#include "imgui/backends/imgui_impl_sdlgpu3.h"
+#endif
 
 namespace yaze::test {
 namespace {
@@ -164,6 +169,180 @@ absl::StatusOr<SurfacePtr> ReadFramebufferRegion(SDL_Renderer* renderer,
   }
   return surface;
 }
+
+#ifdef YAZE_USE_SDL3_GPU
+bool UsesGpuBackend() {
+  if (!ImGui::GetCurrentContext()) {
+    return false;
+  }
+  const char* name = ImGui::GetIO().BackendRendererName;
+  return name != nullptr && std::strcmp(name, "imgui_impl_sdlgpu3") == 0;
+}
+
+// The SDL GPU backend draws ImGui straight into the window swapchain, which
+// cannot be read back, and a hidden service-mode window may not present at
+// all. Render this frame's main-viewport draw data again into an offscreen
+// texture and download it. Valid between ImGui::Render() and the next frame.
+absl::StatusOr<SurfacePtr> ReadGpuFrame() {
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!io.BackendRendererUserData) {
+    return absl::FailedPreconditionError("SDL GPU renderer not available");
+  }
+  // The backend data begins with the InitInfo it was initialized with; the
+  // name check above guarantees the layout (same approach as the renderer
+  // backends in GetScreenshotRenderer).
+  ImGui_ImplSDLGPU3_InitInfo info;
+  std::memcpy(&info, io.BackendRendererUserData, sizeof(info));
+  SDL_GPUDevice* device = info.Device;
+  ImDrawData* draw_data = ImGui::GetDrawData();
+  if (!device || !draw_data || !draw_data->Valid) {
+    return absl::FailedPreconditionError("No rendered ImGui frame");
+  }
+  const int width = static_cast<int>(
+      draw_data->DisplaySize.x * draw_data->FramebufferScale.x + 0.5f);
+  const int height = static_cast<int>(
+      draw_data->DisplaySize.y * draw_data->FramebufferScale.y + 0.5f);
+  if (width <= 0 || height <= 0) {
+    return absl::FailedPreconditionError("Renderer has no visible framebuffer");
+  }
+  SDL_PixelFormat pixel_format = SDL_PIXELFORMAT_UNKNOWN;
+  switch (info.ColorTargetFormat) {
+    case SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM:
+    case SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB:
+      pixel_format = SDL_PIXELFORMAT_BGRA32;
+      break;
+    case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM:
+    case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB:
+      pixel_format = SDL_PIXELFORMAT_RGBA32;
+      break;
+    default:
+      return absl::UnimplementedError(
+          "Screenshot capture does not support this GPU color format");
+  }
+
+  SDL_GPUTextureCreateInfo texture_info{};
+  texture_info.type = SDL_GPU_TEXTURETYPE_2D;
+  texture_info.format = info.ColorTargetFormat;
+  texture_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+  texture_info.width = static_cast<Uint32>(width);
+  texture_info.height = static_cast<Uint32>(height);
+  texture_info.layer_count_or_depth = 1;
+  texture_info.num_levels = 1;
+  texture_info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+  std::unique_ptr<SDL_GPUTexture, std::function<void(SDL_GPUTexture*)>> texture(
+      SDL_CreateGPUTexture(device, &texture_info),
+      [device](SDL_GPUTexture* t) { SDL_ReleaseGPUTexture(device, t); });
+  const Uint32 pitch = static_cast<Uint32>(width) * 4;
+  SDL_GPUTransferBufferCreateInfo transfer_info{};
+  transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+  transfer_info.size = pitch * static_cast<Uint32>(height);
+  std::unique_ptr<SDL_GPUTransferBuffer,
+                  std::function<void(SDL_GPUTransferBuffer*)>>
+      transfer(SDL_CreateGPUTransferBuffer(device, &transfer_info),
+               [device](SDL_GPUTransferBuffer* b) {
+                 SDL_ReleaseGPUTransferBuffer(device, b);
+               });
+  if (!texture || !transfer) {
+    return absl::InternalError(absl::StrFormat(
+        "Failed to allocate GPU screenshot target: %s", SDL_GetError()));
+  }
+
+  SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device);
+  if (!commands) {
+    return absl::InternalError(absl::StrFormat(
+        "Failed to acquire GPU command buffer: %s", SDL_GetError()));
+  }
+  // Uploads cycle their buffers, so preparing the draw data a second time in
+  // a frame does not disturb the swapchain pass already submitted.
+  ImGui_ImplSDLGPU3_PrepareDrawData(draw_data, commands);
+  SDL_GPUColorTargetInfo target{};
+  target.texture = texture.get();
+  target.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+  target.load_op = SDL_GPU_LOADOP_CLEAR;
+  target.store_op = SDL_GPU_STOREOP_STORE;
+  SDL_GPURenderPass* pass =
+      SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+  if (!pass) {
+    SDL_CancelGPUCommandBuffer(commands);
+    return absl::InternalError(absl::StrFormat(
+        "Failed to begin GPU screenshot pass: %s", SDL_GetError()));
+  }
+  ImGui_ImplSDLGPU3_RenderDrawData(draw_data, commands, pass);
+  SDL_EndGPURenderPass(pass);
+  SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+  SDL_GPUTextureRegion source{};
+  source.texture = texture.get();
+  source.w = static_cast<Uint32>(width);
+  source.h = static_cast<Uint32>(height);
+  source.d = 1;
+  SDL_GPUTextureTransferInfo destination{};
+  destination.transfer_buffer = transfer.get();
+  destination.pixels_per_row = static_cast<Uint32>(width);
+  destination.rows_per_layer = static_cast<Uint32>(height);
+  SDL_DownloadFromGPUTexture(copy, &source, &destination);
+  SDL_EndGPUCopyPass(copy);
+  SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+  if (!fence) {
+    return absl::InternalError(
+        absl::StrFormat("Failed to submit GPU screenshot: %s", SDL_GetError()));
+  }
+  const bool finished = SDL_WaitForGPUFences(device, true, &fence, 1);
+  SDL_ReleaseGPUFence(device, fence);
+  if (!finished) {
+    return absl::InternalError(
+        absl::StrFormat("GPU screenshot did not finish: %s", SDL_GetError()));
+  }
+
+  SurfacePtr surface(SDL_CreateSurface(width, height, pixel_format),
+                     platform::DestroySurface);
+  const auto* pixels = static_cast<const uint8_t*>(
+      SDL_MapGPUTransferBuffer(device, transfer.get(), false));
+  if (!surface || !pixels) {
+    if (pixels) {
+      SDL_UnmapGPUTransferBuffer(device, transfer.get());
+    }
+    return absl::InternalError(absl::StrFormat(
+        "Failed to read GPU screenshot pixels: %s", SDL_GetError()));
+  }
+  for (int y = 0; y < height; ++y) {
+    auto* row = static_cast<uint8_t*>(surface->pixels) +
+                static_cast<size_t>(y) * surface->pitch;
+    std::memcpy(row, pixels + static_cast<size_t>(y) * pitch, pitch);
+    // The window shows an opaque frame; keep blended edges opaque too.
+    for (int x = 0; x < width; ++x) {
+      row[x * 4 + 3] = 0xFF;
+    }
+  }
+  SDL_UnmapGPUTransferBuffer(device, transfer.get());
+  return surface;
+}
+
+absl::StatusOr<SurfacePtr> CropSurface(SDL_Surface* frame,
+                                       const SDL_Rect& region) {
+  if (region.x == 0 && region.y == 0 && region.w == frame->w &&
+      region.h == frame->h) {
+    SurfacePtr copy(SDL_DuplicateSurface(frame), platform::DestroySurface);
+    if (!copy) {
+      return absl::InternalError("Failed to copy screenshot surface");
+    }
+    return copy;
+  }
+  SurfacePtr cropped(SDL_CreateSurface(region.w, region.h, frame->format),
+                     platform::DestroySurface);
+  if (!cropped) {
+    return absl::InternalError("Failed to allocate screenshot crop");
+  }
+  for (int y = 0; y < region.h; ++y) {
+    std::memcpy(static_cast<uint8_t*>(cropped->pixels) +
+                    static_cast<size_t>(y) * cropped->pitch,
+                static_cast<const uint8_t*>(frame->pixels) +
+                    static_cast<size_t>(region.y + y) * frame->pitch +
+                    static_cast<size_t>(region.x) * 4,
+                static_cast<size_t>(region.w) * 4);
+  }
+  return cropped;
+}
+#endif  // YAZE_USE_SDL3_GPU
 
 absl::StatusOr<CaptureRegion> WindowRegion(const ImGuiWindow& window) {
   if (!window.Active || window.Hidden || window.Collapsed) {
@@ -369,15 +548,28 @@ absl::StatusOr<ScreenshotArtifact> CaptureHarnessScreenshotRegion(
     ScreenshotFormat format) {
   ASSIGN_OR_RETURN(const auto resolved,
                    ResolveScreenshotFormat(preferred_path, format));
-  ASSIGN_OR_RETURN(SDL_Renderer * renderer, GetScreenshotRenderer());
-  int width = 0;
-  int height = 0;
-  RETURN_IF_ERROR(GetOutputSize(renderer, &width, &height));
-  ASSIGN_OR_RETURN(
-      const auto clipped,
-      ClipRegion(region.value_or(CaptureRegion{0, 0, width, height}), width,
-                 height));
-  ASSIGN_OR_RETURN(auto surface, ReadFramebufferRegion(renderer, clipped));
+  SurfacePtr surface(nullptr, platform::DestroySurface);
+  SDL_Rect clipped{};
+#ifdef YAZE_USE_SDL3_GPU
+  if (UsesGpuBackend()) {
+    ASSIGN_OR_RETURN(auto frame, ReadGpuFrame());
+    ASSIGN_OR_RETURN(
+        clipped,
+        ClipRegion(region.value_or(CaptureRegion{0, 0, frame->w, frame->h}),
+                   frame->w, frame->h));
+    ASSIGN_OR_RETURN(surface, CropSurface(frame.get(), clipped));
+  } else
+#endif
+  {
+    ASSIGN_OR_RETURN(SDL_Renderer * renderer, GetScreenshotRenderer());
+    int width = 0;
+    int height = 0;
+    RETURN_IF_ERROR(GetOutputSize(renderer, &width, &height));
+    ASSIGN_OR_RETURN(
+        clipped, ClipRegion(region.value_or(CaptureRegion{0, 0, width, height}),
+                            width, height));
+    ASSIGN_OR_RETURN(surface, ReadFramebufferRegion(renderer, clipped));
+  }
   ASSIGN_OR_RETURN(const auto output, ScreenshotPath(preferred_path, resolved));
   if (output.has_parent_path()) {
     std::error_code error;
