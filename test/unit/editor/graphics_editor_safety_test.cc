@@ -30,6 +30,7 @@
 #include "app/gui/core/drag_drop.h"
 #include "app/gui/core/style.h"
 #include "core/custom_gfx_manifest.h"
+#include "core/palette_preset_library.h"
 #include "core/project.h"
 #include "imgui.h"
 #include "imgui_internal.h"
