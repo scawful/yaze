@@ -721,6 +721,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/shortcut_configurator_test.cc
     unit/editor/window_sidebar_test.cc
     unit/editor/dungeon_issue_report_storage_test.cc
+    unit/editor/ui_friction_report_test.cc
     unit/editor/object_coverage_model_test.cc
     unit/editor/dungeon_usage_tracker_test.cc
     unit/editor/dungeon_entrance_edit_policy_test.cc

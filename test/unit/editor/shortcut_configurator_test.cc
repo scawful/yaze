@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -11,6 +12,7 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/dungeon/workspace/dungeon_workbench_content.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/shell/feedback/ui_friction_reporter.h"
 #include "app/editor/system/session/user_settings.h"
 #include "app/editor/system/shortcut_configurator.h"
 #include "app/editor/system/shortcut_manager.h"
@@ -267,6 +269,59 @@ TEST_F(ShortcutConfiguratorTest, ResetLayoutShortcutQueuesMenuReset) {
   reset->callback();
   EXPECT_EQ(editor_manager_->GetUiSyncStateSnapshot().pending_editor_actions,
             before + 1);
+}
+
+TEST_F(ShortcutConfiguratorTest, ReportUiFrictionOwnsCtrlShiftJ) {
+  const std::string name = UiFrictionReporter::kCommandName;
+  const std::vector<ImGuiKey> chord = {ImGuiMod_Ctrl, ImGuiMod_Shift,
+                                       ImGuiKey_J};
+
+  // The app's own manager also carries panel hint bindings.
+  ShortcutManager* live = editor_manager_->shortcut_manager();
+  ASSERT_NE(live->FindShortcut(name), nullptr);
+  EXPECT_EQ(live->GetShortcut(name).keys, chord);
+  EXPECT_TRUE(live->FindConflicts(name).empty());
+
+  // Worst case for dispatch: no active-editor filter, so every editor's
+  // Ctrl+J / Ctrl+Shift+J binding would compete. Nothing may outrank it.
+  ShortcutManager shortcuts;
+  ShortcutDependencies deps;
+  deps.editor_manager = editor_manager_.get();
+  deps.window_manager = editor_manager_->GetWindowManager();
+  ConfigureEditorShortcuts(deps, &shortcuts);
+  ConfigureMenuShortcuts(deps, &shortcuts);
+  int fired = 0;
+  shortcuts.RegisterShortcut(
+      name, chord, [&]() { ++fired; }, Shortcut::Scope::kGlobal);
+
+  auto frame = [](const std::function<void(ImGuiIO&)>& inject,
+                  const std::function<void()>& body) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (inject) {
+      inject(io);
+    }
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(200, 200));
+    ImGui::SetNextWindowFocus();
+    ImGui::Begin(
+        "##FrictionShortcutHost", nullptr,
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+    body();
+    ImGui::End();
+    ImGui::EndFrame();
+    ImGui::Render();
+  };
+  frame(nullptr, []() {});
+  frame(
+      [](ImGuiIO& io) {
+        io.AddKeyEvent(
+            io.ConfigMacOSXBehaviors ? ImGuiMod_Super : ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        io.AddKeyEvent(ImGuiKey_J, true);
+      },
+      [&]() { ExecuteShortcuts(shortcuts); });
+  EXPECT_EQ(fired, 1);
 }
 
 TEST_F(ShortcutConfiguratorTest, PanelHintDoesNotShadowGlobalChord) {

@@ -159,6 +159,19 @@ configure_file(
   @ONLY
 )
 
+# yaze_build_commit.h: the source commit, refreshed on every build (the file is
+# rewritten only when HEAD moves, so unchanged builds recompile nothing).
+find_package(Git QUIET)
+add_custom_target(yaze_build_commit
+  COMMAND ${CMAKE_COMMAND}
+    -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/yaze_build_commit.h
+    -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/write_build_commit.cmake
+  BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/yaze_build_commit.h
+  VERBATIM
+)
+
 # Output directories
 include(GNUInstallDirs)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR})
