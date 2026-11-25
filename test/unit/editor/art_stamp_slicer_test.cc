@@ -134,12 +134,13 @@ TEST_F(ArtStampSlicerTest, FlagsOverBudgetAndEncodesCustomObject0x6E) {
 
   auto raw_obj = util::ReadBinaryFile(obj_bin.string());
   ASSERT_TRUE(raw_obj.ok()) << raw_obj.status();
-  auto parsed = zelda3::ParseCustomObjectBinaryData(*raw_obj);
+  auto parsed = zelda3::DecodeCustomObjectBinary(*raw_obj);
   ASSERT_TRUE(parsed.ok()) << parsed.status();
-  ASSERT_EQ(parsed->size(), 4u);
-  EXPECT_EQ((*parsed)[0].tile_data & 0x03FF, 0x180);
-  EXPECT_EQ(((*parsed)[0].tile_data >> 10) & 0x07, 3);
-  EXPECT_NE((*parsed)[1].tile_data & 0x4000, 0);  // H-flipped top-right tile
+  ASSERT_EQ(parsed->tiles.size(), 4u);
+  EXPECT_EQ(parsed->tiles[0].tile_data & 0x03FF, 0x180);
+  EXPECT_EQ((parsed->tiles[0].tile_data >> 10) & 0x07, 3);
+  EXPECT_NE(parsed->tiles[1].tile_data & 0x4000,
+            0);  // H-flipped top-right tile
 }
 
 TEST_F(ArtStampSlicerTest, ExportsOverworldProjectPackV2ThatRoundTrips) {
@@ -169,10 +170,11 @@ TEST_F(ArtStampSlicerTest, ExportsOverworldProjectPackV2ThatRoundTrips) {
   auto loaded =
       LoadProjectGraphicsImport(exported->formation_json_path.string());
   ASSERT_TRUE(loaded.ok()) << loaded.status();
-  EXPECT_EQ(loaded->tile16_width, 1);
-  EXPECT_EQ(loaded->tile16_height, 1);
-  ASSERT_EQ(loaded->resources.size(), 1u);
-  EXPECT_EQ(loaded->resources[0].id, "stone_arch");
+  EXPECT_EQ(loaded->width, 1);
+  EXPECT_EQ(loaded->height, 1);
+  ASSERT_EQ(loaded->palettes.size(), 1u);
+  EXPECT_EQ(loaded->palettes[0].id, "pal_keep");
+  EXPECT_EQ(loaded->cells.size(), 1u);
 }
 
 }  // namespace
