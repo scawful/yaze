@@ -114,6 +114,10 @@ absl::Status GraphicsEditor::BeginSaveTransaction() {
   } else {
     save_transaction_unclaimed_sheets_.reset();
   }
+  save_transaction_link_dirty_ =
+      link_sprite_panel_ && link_sprite_panel_->HasUnsavedChanges();
+  save_transaction_polyhedral_dirty_ =
+      polyhedral_panel_ && polyhedral_panel_->dirty();
   save_transaction_asm_owned_warning_.clear();
   return absl::OkStatus();
 }
@@ -130,6 +134,14 @@ void GraphicsEditor::RollbackSaveTransaction() {
     }
     save_transaction_unclaimed_sheets_.reset();
   }
+  if (save_transaction_link_dirty_ && link_sprite_panel_) {
+    link_sprite_panel_->SetHasUnsavedChanges(true);
+  }
+  if (save_transaction_polyhedral_dirty_ && polyhedral_panel_) {
+    polyhedral_panel_->SetDirty(true);
+  }
+  save_transaction_link_dirty_ = false;
+  save_transaction_polyhedral_dirty_ = false;
   save_transaction_asm_owned_warning_.clear();
 }
 
@@ -141,7 +153,160 @@ void GraphicsEditor::CommitSaveTransaction() {
   }
   save_transaction_modified_sheets_.reset();
   save_transaction_unclaimed_sheets_.reset();
+  save_transaction_link_dirty_ = false;
+  save_transaction_polyhedral_dirty_ = false;
   save_transaction_asm_owned_warning_.clear();
+}
+
+void GraphicsEditor::InvalidateRomBackedState() {
+  ++rom_reload_generation_;
+  if (custom_preview_cache_) {
+    custom_preview_cache_->Clear();
+  }
+  last_custom_manifest_.reset();
+  state_.open_sheets.clear();
+  state_.selected_sheets.clear();
+  state_.requested_sheet_tab.reset();
+  state_.tile_highlight.Clear();
+  state_.ClearSourceContext();
+  state_.ClearPreviewPalettes();
+  state_.arena_revisions.fill(0);
+  if (usage_preview_view_) {
+    usage_preview_view_->Reset();
+    usage_preview_view_->SetRom(rom_);
+  }
+  if (trade_chain_panel_) {
+    trade_chain_panel_->InvalidateRawIconPreviews();
+  }
+  if (sheet_browser_panel_) {
+    sheet_browser_panel_->SetDataSources(
+        rom_, game_data_,
+        [this]() -> const project::YazeProject* { return project(); });
+  }
+  if (pixel_editor_panel_) {
+    pixel_editor_panel_->SetRom(rom_);
+  }
+  if (link_sprite_panel_) {
+    link_sprite_panel_->SetRom(rom_, rom_reload_generation_,
+                               /*force_reload=*/true);
+  }
+  if (gfx_group_panel_) {
+    gfx_group_panel_->SetRom(rom_);
+  }
+  if (paletteset_panel_) {
+    paletteset_panel_->SetRom(rom_);
+  }
+  if (polyhedral_panel_) {
+    polyhedral_panel_->SetRom(rom_);
+  }
+}
+
+absl::Status GraphicsEditor::RefreshRomBackedState() {
+  InvalidateRomBackedState();
+  AttachSheetStore(state_, game_data_ != nullptr ? game_data_ : game_data());
+  if (state_.game_data != nullptr &&
+      !state_.game_data->sheet_store.HasSheet(state_.current_sheet_id)) {
+    state_.current_sheet_id = 0;
+  }
+  if (sheet_browser_panel_) {
+    sheet_browser_panel_->RefreshInventory();
+  }
+  RETURN_IF_ERROR(Load());
+  SyncArenaFromStore(state_);
+  RefreshGraphicsPreviewPalettes(state_);
+  return absl::OkStatus();
+}
+
+void GraphicsEditor::EnsureScratchView() {
+  if (!scratch_view_) {
+    scratch_view_ =
+        std::make_unique<GraphicsScratchView>(&state_, &undo_manager_);
+    scratch_view_->SetOpenInPixelEditorCallback([this](uint64_t asset_id) {
+      FinishPixelGesture();
+      state_.OpenScratchAssetInPixelEditor(asset_id);
+      if (dependencies_.window_manager) {
+        dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
+      }
+    });
+    scratch_view_->SetCustomSheetSavedCallback(
+        [this](const std::string& asset_id, size_t page_index) {
+          if (custom_preview_cache_) {
+            custom_preview_cache_->InvalidatePage(asset_id, page_index);
+          }
+          if (sheet_browser_panel_) {
+            sheet_browser_panel_->NotifyCustomSheetSynced(asset_id, page_index);
+          }
+          if (link_sprite_panel_) {
+            link_sprite_panel_->NotifyCustomSheetSynced(asset_id, page_index);
+          }
+          if (trade_chain_panel_) {
+            trade_chain_panel_->NotifyCustomSheetSynced(asset_id, page_index);
+          }
+        });
+    scratch_view_->SetApplyValidator([this](uint16_t sheet) -> absl::Status {
+      if (const auto* current = project()) {
+        ASSIGN_OR_RETURN(auto policy, core::BuildGfxSheetWritePolicy(*current));
+        if (policy.reserved_sheets.count(sheet))
+          return absl::FailedPreconditionError(
+              "The project reserves this graphics sheet");
+      }
+      return absl::OkStatus();
+    });
+    scratch_view_->SetExportValidator([this](const std::string& path) {
+      auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
+      if (manager && manager->session_coordinator())
+        return manager->session_coordinator()->CheckBackingFileAvailable(path);
+      if (rom_ && !rom_->filename().empty() &&
+          SessionCoordinator::PathsReferToSameBackingFile(path,
+                                                          rom_->filename()))
+        return absl::FailedPreconditionError(
+            "BIN export cannot replace an open ROM");
+      return absl::OkStatus();
+    });
+  }
+  if (pixel_editor_panel_) {
+    pixel_editor_panel_->SetScratchView(scratch_view_.get());
+  }
+  if (usage_preview_view_) {
+    if (custom_preview_cache_) {
+      usage_preview_view_->SetCustomPreviewCache(custom_preview_cache_.get());
+    }
+    usage_preview_view_->SetScratchAssetProvider(
+        [this](uint64_t id) -> const GraphicsScratchAsset* {
+          return scratch_view_ ? scratch_view_->AssetById(id) : nullptr;
+        });
+    usage_preview_view_->SetActiveCustomAssetProvider(
+        [this]() -> std::optional<UsagePreviewView::ActiveCustomAssetInfo> {
+          if (!state_.active_scratch_asset_id.has_value() || !scratch_view_) {
+            return std::nullopt;
+          }
+          const auto* binding =
+              scratch_view_->BindingFor(*state_.active_scratch_asset_id);
+          if (!binding) {
+            return std::nullopt;
+          }
+          const core::CustomGfxManifest* manifest_ptr = nullptr;
+          if (sheet_browser_panel_ &&
+              sheet_browser_panel_->custom_manifest().has_value()) {
+            manifest_ptr = &(*sheet_browser_panel_->custom_manifest());
+          } else if (last_custom_manifest_.has_value()) {
+            manifest_ptr = &(*last_custom_manifest_);
+          }
+          if (!manifest_ptr) {
+            return std::nullopt;
+          }
+          for (const auto& candidate : manifest_ptr->assets) {
+            if (candidate.id == binding->asset_id) {
+              UsagePreviewView::ActiveCustomAssetInfo info;
+              info.manifest = *manifest_ptr;
+              info.asset = candidate;
+              info.page_index = binding->page_index;
+              return info;
+            }
+          }
+          return std::nullopt;
+        });
+  }
 }
 
 void GraphicsEditor::Initialize() {
@@ -330,87 +495,7 @@ void GraphicsEditor::Initialize() {
   pixel_editor_panel_->Initialize();
   link_sprite_panel_->Initialize();
 
-  if (!scratch_view_)
-    scratch_view_ =
-        std::make_unique<GraphicsScratchView>(&state_, &undo_manager_);
-  pixel_editor_panel_->SetScratchView(scratch_view_.get());
-  usage_preview_view_->SetScratchAssetProvider(
-      [this](uint64_t id) -> const GraphicsScratchAsset* {
-        return scratch_view_ ? scratch_view_->AssetById(id) : nullptr;
-      });
-  usage_preview_view_->SetCustomPreviewCache(custom_preview_cache_.get());
-  usage_preview_view_->SetActiveCustomAssetProvider(
-      [this]() -> std::optional<UsagePreviewView::ActiveCustomAssetInfo> {
-        if (!state_.active_scratch_asset_id.has_value() || !scratch_view_) {
-          return std::nullopt;
-        }
-        const auto* binding =
-            scratch_view_->BindingFor(*state_.active_scratch_asset_id);
-        if (!binding) {
-          return std::nullopt;
-        }
-        const core::CustomGfxManifest* manifest_ptr = nullptr;
-        if (sheet_browser_panel_ &&
-            sheet_browser_panel_->custom_manifest().has_value()) {
-          manifest_ptr = &(*sheet_browser_panel_->custom_manifest());
-        } else if (last_custom_manifest_.has_value()) {
-          manifest_ptr = &(*last_custom_manifest_);
-        }
-        if (!manifest_ptr) {
-          return std::nullopt;
-        }
-        for (const auto& candidate : manifest_ptr->assets) {
-          if (candidate.id == binding->asset_id) {
-            UsagePreviewView::ActiveCustomAssetInfo info;
-            info.manifest = *manifest_ptr;
-            info.asset = candidate;
-            info.page_index = binding->page_index;
-            return info;
-          }
-        }
-        return std::nullopt;
-      });
-  scratch_view_->SetOpenInPixelEditorCallback([this](uint64_t asset_id) {
-    FinishPixelGesture();
-    state_.OpenScratchAssetInPixelEditor(asset_id);
-    if (dependencies_.window_manager) {
-      dependencies_.window_manager->OpenWindow("graphics.pixel_editor");
-    }
-  });
-  scratch_view_->SetCustomSheetSavedCallback(
-      [this](const std::string& asset_id, size_t page_index) {
-        if (custom_preview_cache_) {
-          custom_preview_cache_->InvalidatePage(asset_id, page_index);
-        }
-        if (sheet_browser_panel_) {
-          sheet_browser_panel_->NotifyCustomSheetSynced(asset_id, page_index);
-        }
-        if (link_sprite_panel_) {
-          link_sprite_panel_->NotifyCustomSheetSynced(asset_id, page_index);
-        }
-        if (trade_chain_panel_) {
-          trade_chain_panel_->NotifyCustomSheetSynced(asset_id, page_index);
-        }
-      });
-  scratch_view_->SetApplyValidator([this](uint16_t sheet) -> absl::Status {
-    if (const auto* current = project()) {
-      ASSIGN_OR_RETURN(auto policy, core::BuildGfxSheetWritePolicy(*current));
-      if (policy.reserved_sheets.count(sheet))
-        return absl::FailedPreconditionError(
-            "The project reserves this graphics sheet");
-    }
-    return absl::OkStatus();
-  });
-  scratch_view_->SetExportValidator([this](const std::string& path) {
-    auto* manager = static_cast<EditorManager*>(dependencies_.custom_data);
-    if (manager && manager->session_coordinator())
-      return manager->session_coordinator()->CheckBackingFileAvailable(path);
-    if (rom_ && !rom_->filename().empty() &&
-        SessionCoordinator::PathsReferToSameBackingFile(path, rom_->filename()))
-      return absl::FailedPreconditionError(
-          "BIN export cannot replace an open ROM");
-    return absl::OkStatus();
-  });
+  EnsureScratchView();
   window_manager->RegisterWindowContent(
       std::make_unique<GraphicsScratchWindow>([this] {
         bool open = true;
@@ -591,7 +676,7 @@ absl::Status GraphicsEditor::Load() {
 
   // Initialize all graphics sheets with appropriate palettes from ROM
   // This ensures textures are created for editing
-  if (rom()->is_loaded()) {
+  if (rom_ && rom_->is_loaded()) {
     auto& sheets = gfx::Arena::Get().gfx_sheets();
 
     // Apply default palettes to all sheets based on common SNES ROM structure
@@ -714,7 +799,33 @@ EditorContextSnapshot GraphicsEditor::BuildContextSnapshot() const {
   snapshot.semantic_owner =
       absl::StrFormat("graphics.sheet.%02X", state_.current_sheet_id);
   snapshot.title = absl::StrFormat("Sheet %02X", state_.current_sheet_id);
-  snapshot.has_pending_changes = state_.HasUnsavedChanges();
+  snapshot.has_pending_changes = HasPendingGraphicsChanges();
+  if (snapshot.has_pending_changes) {
+    std::vector<std::string> pending_parts;
+    if (state_.HasUnsavedChanges()) {
+      pending_parts.push_back(
+          absl::StrFormat("%zu sheet(s)", state_.modified_sheets.size()));
+    }
+    if (state_.selection.is_floating) {
+      pending_parts.push_back("floating selection");
+    }
+    if (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke()) {
+      pending_parts.push_back("active stroke");
+    }
+    if (scratch_view_ && scratch_view_->HasPendingChanges()) {
+      pending_parts.push_back("scratch/custom sheet");
+    }
+    if (trade_chain_panel_ && trade_chain_panel_->HasPendingChanges()) {
+      pending_parts.push_back("trade chain");
+    }
+    if (link_sprite_panel_ && link_sprite_panel_->HasUnsavedChanges()) {
+      pending_parts.push_back("Link ZSPR");
+    }
+    if (polyhedral_panel_ && polyhedral_panel_->dirty()) {
+      pending_parts.push_back("polyhedral 3D");
+    }
+    snapshot.pending_label = absl::StrJoin(pending_parts, ", ");
+  }
   if (state_.source_context) {
     snapshot.subtitle = state_.source_context->label;
     AppendResolvedGraphicsContext(snapshot, state_.source_context->resolved);
@@ -739,6 +850,42 @@ EditorContextSnapshot GraphicsEditor::BuildContextSnapshot() const {
         {"gfx.current_sheet_revision", "Current sheet revision",
          std::to_string(
              state_.game_data->sheet_store.Revision(state_.current_sheet_id))});
+  }
+  snapshot.metadata.push_back(
+      {"gfx.current_tool", "Current tool", state_.GetToolName()});
+  snapshot.metadata.push_back({"gfx.current_color_index", "Current color index",
+                               std::to_string(state_.current_color_index)});
+  if (state_.selection.is_active || state_.selection.is_floating) {
+    snapshot.metadata.push_back(
+        {"gfx.selection", "Selection",
+         absl::StrFormat("%d,%d %dx%d%s", state_.selection.x,
+                         state_.selection.y, state_.selection.width,
+                         state_.selection.height,
+                         state_.selection.is_floating ? " (floating)" : "")});
+  } else {
+    snapshot.metadata.push_back({"gfx.selection", "Selection", "none"});
+  }
+  if (state_.active_scratch_asset_id.has_value()) {
+    snapshot.metadata.push_back(
+        {"gfx.active_scratch_asset_id", "Active scratch asset ID",
+         std::to_string(*state_.active_scratch_asset_id)});
+    if (scratch_view_) {
+      if (const auto* asset =
+              scratch_view_->AssetById(*state_.active_scratch_asset_id)) {
+        snapshot.metadata.push_back({"gfx.active_scratch_bpp",
+                                     "Active scratch BPP",
+                                     std::to_string(asset->bpp)});
+      }
+      if (const auto* binding =
+              scratch_view_->BindingFor(*state_.active_scratch_asset_id)) {
+        snapshot.metadata.push_back({"gfx.custom_asset_id",
+                                     "Custom manifest asset",
+                                     binding->asset_id});
+        snapshot.metadata.push_back({"gfx.custom_page_index",
+                                     "Custom asset page",
+                                     std::to_string(binding->page_index)});
+      }
+    }
   }
   return snapshot;
 }
@@ -768,6 +915,7 @@ absl::Status GraphicsEditor::EditProject(
 
 absl::StatusOr<GraphicsEditor::PreparedGraphicsSave>
 GraphicsEditor::PrepareGraphicsSave() {
+  SyncArenaFromStore(state_);
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
   }
@@ -816,7 +964,7 @@ GraphicsEditor::PrepareGraphicsSave() {
     prepared.tables = ResolveVanillaGfxPointerTables(game_data());
   }
 
-  auto& sheets = gfx::Arena::Get().gfx_sheets();
+  const auto& store = game_data()->sheet_store;
   for (uint16_t sheet_id : state_.modified_sheets) {
     if (sheet_id >= zelda3::kNumGfxSheets) {
       prepared.refusals[sheet_id] = "out of range";
@@ -829,15 +977,17 @@ GraphicsEditor::PrepareGraphicsSave() {
     } else if (zelda3::GetGfxSheetStorageKind(sheet_id) ==
                zelda3::GfxSheetStorageKind::kCompressed2bpp) {
       prepared.refusals[sheet_id] = "2bpp, read-only";
-    } else if (!sheets[sheet_id].is_active()) {
+    } else if (!store.HasSheet(sheet_id)) {
       prepared.refusals[sheet_id] = "not loaded";
-    } else if (std::any_of(sheets[sheet_id].vector().begin(),
-                           sheets[sheet_id].vector().end(),
-                           [](uint8_t index) { return index > 7; })) {
-      // 3bpp sheets store colors 0-7; packing masks higher indices silently.
-      prepared.refusals[sheet_id] = "uses colors above index 7";
     } else {
-      prepared.sheet_ids.push_back(sheet_id);
+      const auto pixels = store.Sheet(sheet_id);
+      if (std::any_of(pixels.begin(), pixels.end(),
+                      [](uint8_t index) { return index > 7; })) {
+        // 3bpp sheets store colors 0-7; packing masks higher indices silently.
+        prepared.refusals[sheet_id] = "uses colors above index 7";
+      } else {
+        prepared.sheet_ids.push_back(sheet_id);
+      }
     }
   }
 
@@ -909,12 +1059,7 @@ absl::Status GraphicsEditor::OpenProjectSourceInPixelEditor(
   if (bpp < 2 || bpp > 4 || page > SIZE_MAX / (64 * 8 * bpp))
     return absl::InvalidArgumentError("Invalid planar asset page or bit depth");
   FinishPixelGesture();
-  if (!scratch_view_) {
-    scratch_view_ =
-        std::make_unique<GraphicsScratchView>(&state_, &undo_manager_);
-    if (pixel_editor_panel_)
-      pixel_editor_panel_->SetScratchView(scratch_view_.get());
-  }
+  EnsureScratchView();
   RETURN_IF_ERROR(scratch_view_->OpenProjectSourcePage(
       path.string(), bpp, page * 64 * 8 * bpp, palette));
   state_.OpenScratchAssetInPixelEditor(scratch_view_->selected_id());
@@ -1027,12 +1172,7 @@ absl::Status GraphicsEditor::OpenCustomSheetPage(
     const core::CustomGfxManifest& manifest, const core::CustomGfxAsset& asset,
     size_t page_index) {
   FinishPixelGesture();
-  if (!scratch_view_) {
-    scratch_view_ =
-        std::make_unique<GraphicsScratchView>(&state_, &undo_manager_);
-    if (pixel_editor_panel_)
-      pixel_editor_panel_->SetScratchView(scratch_view_.get());
-  }
+  EnsureScratchView();
   last_custom_manifest_ = manifest;
   RETURN_IF_ERROR(
       scratch_view_->OpenCustomSheetPage(manifest, asset, page_index));
@@ -1057,6 +1197,9 @@ bool GraphicsEditor::HasPendingRomGraphicsChanges() const {
   if (!game_data() || !game_data()->gfx_sheet_source)
     return HasPendingGraphicsChanges();
   if (scratch_view_ && scratch_view_->HasPendingChanges())
+    return true;
+  if ((link_sprite_panel_ && link_sprite_panel_->HasUnsavedChanges()) ||
+      (polyhedral_panel_ && polyhedral_panel_->dirty()))
     return true;
   for (uint16_t id : state_.modified_sheets)
     if (!game_data()->gfx_sheet_source->sheets().contains(id))
@@ -1381,102 +1524,124 @@ absl::Status GraphicsEditor::SaveRomData() {
     return absl::FailedPreconditionError("ROM not loaded");
   }
 
-  // Only save sheets that have been modified
-  if (!state_.HasUnsavedChanges()) {
+  const bool has_sheet_changes = state_.HasUnsavedChanges();
+  const bool has_link_changes =
+      link_sprite_panel_ && link_sprite_panel_->HasUnsavedChanges();
+  const bool has_poly_changes = polyhedral_panel_ && polyhedral_panel_->dirty();
+  if (!has_sheet_changes && !has_link_changes && !has_poly_changes) {
     LOG_INFO("GraphicsEditor", "No modified sheets to save");
     return absl::OkStatus();
   }
-  if (game_data() && game_data()->gfx_sheet_source)
-    return absl::FailedPreconditionError(
-        "Source graphics use normal Save Project; ROM bytes are unchanged");
-  ASSIGN_OR_RETURN(PreparedGraphicsSave prepared, PrepareGraphicsSave());
 
-  // Refuse the whole batch before writing when any sheet cannot be saved, so
-  // a save never lands only part of the user's edits.
-  if (!prepared.refusals.empty()) {
-    std::vector<std::string> refused;
-    for (const auto& [sheet_id, reason] : prepared.refusals) {
-      refused.push_back(absl::StrFormat("0x%02X (%s)", sheet_id, reason));
-    }
-    return absl::FailedPreconditionError(absl::StrFormat(
-        "Graphics save refused for sheet(s) %s. Discard those edits to save "
-        "the rest.",
-        absl::StrJoin(refused, ", ")));
-  }
-
-  LOG_INFO("GraphicsEditor", "Saving %zu modified graphics sheets",
-           prepared.sheet_ids.size());
-  auto& sheets = gfx::Arena::Get().gfx_sheets();
-
-  // Each WriteGfxSheet call restores its own bytes on failure; this snapshot
-  // also undoes sheets written earlier in the batch.
-  const std::vector<uint8_t> rom_snapshot = rom_->vector();
-  const bool rom_was_dirty = rom_->dirty();
-  auto restore = [&]() {
-    rom_->mutable_vector() = rom_snapshot;
-    // mutable_vector() does not update Rom::size_; keep them aligned.
-    rom_->Expand(static_cast<int>(rom_snapshot.size()));
-    rom_->set_dirty(rom_was_dirty);
-  };
   std::set<uint16_t> saved_sheets;
-  for (uint16_t sheet_id : prepared.sheet_ids) {
-    const auto snes_data =
-        gfx::IndexedToSnesSheet(sheets[sheet_id].vector(), /*bpp=*/3);
-    auto result = zelda3::WriteGfxSheet(*rom_, sheet_id, snes_data,
-                                        prepared.policy, prepared.tables);
-    if (!result.ok()) {
-      restore();
-      return absl::Status(result.status().code(),
-                          absl::StrFormat("Graphics sheet 0x%02X not saved: %s",
-                                          sheet_id, result.status().message()));
+  if (has_sheet_changes) {
+    if (game_data() && game_data()->gfx_sheet_source)
+      return absl::FailedPreconditionError(
+          "Source graphics use normal Save Project; ROM bytes are unchanged");
+    ASSIGN_OR_RETURN(PreparedGraphicsSave prepared, PrepareGraphicsSave());
+
+    // Refuse the whole batch before writing when any sheet cannot be saved, so
+    // a save never lands only part of the user's edits.
+    if (!prepared.refusals.empty()) {
+      std::vector<std::string> refused;
+      for (const auto& [sheet_id, reason] : prepared.refusals) {
+        refused.push_back(absl::StrFormat("0x%02X (%s)", sheet_id, reason));
+      }
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "Graphics save refused for sheet(s) %s. Discard those edits to save "
+          "the rest.",
+          absl::StrJoin(refused, ", ")));
     }
-    // Keep the bank $23 and vanilla copies of a relocated vanilla row equal
-    // so DetectBank23TableInRomData continues to recognize the table. Never
-    // touch vanilla arrays for expanded rows $DF-$FE.
-    if (const auto& table = game_data()->gfx_sheet_table;
-        table.expanded_from_rom_data &&
-        result->placement == zelda3::GfxSheetPlacement::kRelocated &&
-        sheet_id < zelda3::kGfxSheetCount) {
-      const zelda3::GfxSheetPointerTables vanilla =
-          ResolveVanillaGfxPointerTables(game_data());
-      const bool write_to_bank23 = !game_data()->gfx_sheet_source;
-      const auto& src = write_to_bank23 ? prepared.tables : vanilla;
-      const auto& dst = write_to_bank23
-                            ? vanilla
+
+    LOG_INFO("GraphicsEditor", "Saving %zu modified graphics sheets",
+             prepared.sheet_ids.size());
+
+    // Each WriteGfxSheet call restores its own bytes on failure; this snapshot
+    // also undoes sheets written earlier in the batch.
+    const std::vector<uint8_t> rom_snapshot = rom_->vector();
+    const bool rom_was_dirty = rom_->dirty();
+    auto restore = [&]() {
+      rom_->mutable_vector() = rom_snapshot;
+      // mutable_vector() does not update Rom::size_; keep them aligned.
+      rom_->Expand(static_cast<int>(rom_snapshot.size()));
+      rom_->set_dirty(rom_was_dirty);
+    };
+    std::map<uint16_t, std::vector<uint8_t>> pixels_by_id;
+    for (uint16_t sheet_id : prepared.sheet_ids) {
+      const auto stored = game_data()->sheet_store.Sheet(sheet_id);
+      std::vector<uint8_t> pixels(stored.begin(), stored.end());
+      const auto snes_data = gfx::IndexedToSnesSheet(pixels, /*bpp=*/3);
+      auto result = zelda3::WriteGfxSheet(*rom_, sheet_id, snes_data,
+                                          prepared.policy, prepared.tables);
+      if (!result.ok()) {
+        restore();
+        return absl::Status(
+            result.status().code(),
+            absl::StrFormat("Graphics sheet 0x%02X not saved: %s", sheet_id,
+                            result.status().message()));
+      }
+      // Keep the bank $23 and vanilla copies of a relocated vanilla row equal
+      // so DetectBank23TableInRomData continues to recognize the table. Never
+      // touch vanilla arrays for expanded rows $DF-$FE.
+      if (const auto& table = game_data()->gfx_sheet_table;
+          table.expanded_from_rom_data &&
+          result->placement == zelda3::GfxSheetPlacement::kRelocated &&
+          sheet_id < zelda3::kGfxSheetCount) {
+        const zelda3::GfxSheetPointerTables vanilla =
+            ResolveVanillaGfxPointerTables(game_data());
+        const bool write_to_bank23 = !game_data()->gfx_sheet_source;
+        const auto& src = write_to_bank23 ? prepared.tables : vanilla;
+        const auto& dst =
+            write_to_bank23 ? vanilla
                             : zelda3::GfxSheetPointerTables{
                                   table.bank_pc, table.high_pc, table.low_pc,
                                   zelda3::kNumGfxSheets, zelda3::kMaxGfxSheets};
-      const std::pair<uint32_t, uint32_t> rows[] = {
-          {dst.bank, src.bank}, {dst.high, src.high}, {dst.low, src.low}};
-      if (auto status = CopyPointerRow(*rom_, rows, sheet_id,
-                                       prepared.policy.check_write);
-          !status.ok()) {
+        const std::pair<uint32_t, uint32_t> rows[] = {
+            {dst.bank, src.bank}, {dst.high, src.high}, {dst.low, src.low}};
+        if (auto status = CopyPointerRow(*rom_, rows, sheet_id,
+                                         prepared.policy.check_write);
+            !status.ok()) {
+          restore();
+          return status;
+        }
+      }
+      LOG_INFO("GraphicsEditor", "Saved sheet %02X (%zu bytes, %s) at 0x%06X",
+               sheet_id, result->new_stored_size,
+               result->placement == zelda3::GfxSheetPlacement::kRelocated
+                   ? "relocated"
+                   : "in place",
+               result->new_pc);
+      pixels_by_id.emplace(sheet_id, std::move(pixels));
+      saved_sheets.insert(sheet_id);
+    }
+
+    // Every written sheet must decode to the edited pixels, with the game's
+    // decoder and with the editor's loader, before the ROM goes to disk (the
+    // caller writes the file only when this returns OK).
+    for (uint16_t sheet_id : prepared.sheet_ids) {
+      const absl::Status verified = verify_written_sheet_(
+          *rom_, sheet_id, pixels_by_id.at(sheet_id), prepared.tables);
+      if (!verified.ok()) {
         restore();
-        return status;
+        return absl::Status(
+            verified.code(),
+            absl::StrFormat("Graphics save stopped; nothing was written: %s",
+                            verified.message()));
       }
     }
-    LOG_INFO("GraphicsEditor", "Saved sheet %02X (%zu bytes, %s) at 0x%06X",
-             sheet_id, result->new_stored_size,
-             result->placement == zelda3::GfxSheetPlacement::kRelocated
-                 ? "relocated"
-                 : "in place",
-             result->new_pc);
-    saved_sheets.insert(sheet_id);
+
+    if (has_poly_changes) {
+      if (auto poly_status = polyhedral_panel_->Save(); !poly_status.ok()) {
+        restore();
+        return poly_status;
+      }
+    }
+  } else if (has_poly_changes) {
+    RETURN_IF_ERROR(polyhedral_panel_->Save());
   }
 
-  // Every written sheet must decode to the edited pixels, with the game's
-  // decoder and with the editor's loader, before the ROM goes to disk (the
-  // caller writes the file only when this returns OK).
-  for (uint16_t sheet_id : prepared.sheet_ids) {
-    const absl::Status verified = verify_written_sheet_(
-        *rom_, sheet_id, sheets[sheet_id].vector(), prepared.tables);
-    if (!verified.ok()) {
-      restore();
-      return absl::Status(
-          verified.code(),
-          absl::StrFormat("Graphics save stopped; nothing was written: %s",
-                          verified.message()));
-    }
+  if (has_link_changes) {
+    link_sprite_panel_->ClearUnsavedChanges();
   }
 
   // Clear modified tracking after successful save
@@ -1577,11 +1742,11 @@ GraphicsEditor::PlanGraphicsSave() {
   Rom scratch;
   RETURN_IF_ERROR(scratch.LoadFromData(rom_->vector()));
   scratch.AdoptExperimentalPageTile16(*rom_);
-  auto& sheets = gfx::Arena::Get().gfx_sheets();
   for (uint16_t sheet_id : prepared.sheet_ids) {
     GraphicsSavePlanEntry entry;
     entry.sheet_id = sheet_id;
-    const auto& pixels = sheets[sheet_id].vector();
+    const auto stored = game_data()->sheet_store.Sheet(sheet_id);
+    const std::vector<uint8_t> pixels(stored.begin(), stored.end());
     auto result = zelda3::WriteGfxSheet(
         scratch, sheet_id, gfx::IndexedToSnesSheet(pixels, /*bpp=*/3),
         prepared.policy, prepared.tables);
@@ -1917,9 +2082,12 @@ absl::Status GraphicsEditor::DrawPaletteControls() {
     ImGui::SetClipboardText(col_file_path_.c_str());
   }
 
-  if (rom()->is_loaded()) {
+  if (rom_ && rom_->is_loaded()) {
     gui::TextWithSeparators("ROM Palette");
     gui::InputHex("Palette Index", &current_palette_index_);
+    current_palette_ = std::clamp(
+        current_palette_, 0,
+        static_cast<int>(IM_ARRAYSIZE(kPaletteGroupAddressesKeys)) - 1);
     ImGui::Combo(tr("Palette"), &current_palette_, kPaletteGroupAddressesKeys,
                  IM_ARRAYSIZE(kPaletteGroupAddressesKeys));
   }
@@ -2018,7 +2186,6 @@ absl::Status GraphicsEditor::DrawClipboardImport() {
     if (text) {
       const auto clipboard_data =
           std::vector<uint8_t>(text, text + strlen(text));
-      ImGui::MemFree((void*)text);
       status_ = temp_rom_.LoadFromData(clipboard_data);
       is_open_ = true;
       open_memory_editor_ = true;
@@ -2077,12 +2244,17 @@ absl::Status GraphicsEditor::DecompressImportData(int size) {
   bin_bitmap_.Create(gfx::kTilesheetWidth, 0x2000, gfx::kTilesheetDepth,
                      converted_sheet);
 
-  if (rom()->is_loaded() && game_data()) {
-    auto palette_group = game_data()->palette_groups.overworld_animated;
-    z3_rom_palette_ = palette_group[current_palette_];
-    if (col_file_) {
-      bin_bitmap_.SetPalette(col_file_palette_);
-    } else {
+  if (col_file_) {
+    bin_bitmap_.SetPalette(col_file_palette_);
+  } else if (rom_ && rom_->is_loaded() && game_data()) {
+    const auto& palette_group = game_data()->palette_groups.overworld_animated;
+    if (!palette_group.empty()) {
+      const int idx =
+          (current_palette_ >= 0 &&
+           static_cast<size_t>(current_palette_) < palette_group.size())
+              ? current_palette_
+              : 0;
+      z3_rom_palette_ = palette_group[idx];
       bin_bitmap_.SetPalette(z3_rom_palette_);
     }
   }
@@ -2095,61 +2267,74 @@ absl::Status GraphicsEditor::DecompressImportData(int size) {
 }
 
 absl::Status GraphicsEditor::DecompressSuperDonkey() {
-  int i = 0;
-  for (const auto& offset : kSuperDonkeyTiles) {
-    int offset_value =
-        std::stoi(offset, nullptr, 16);  // convert hex string to int
-    ASSIGN_OR_RETURN(auto decompressed_data,
-                     gfx::lc_lz2::DecompressV2(temp_rom_.data(), offset_value,
-                                               0x1000, 1, temp_rom_.size()));
-    auto converted_sheet = gfx::SnesTo8bppSheet(decompressed_data, 3);
-    gfx_sheets_[i] = gfx::Bitmap(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
-                                 gfx::kTilesheetDepth, converted_sheet);
-    if (col_file_) {
-      gfx_sheets_[i].SetPalette(
-          col_file_palette_group_[current_palette_index_]);
-    } else {
-      // ROM palette
-      if (!game_data()) {
-        return absl::FailedPreconditionError("GameData not available");
+  std::optional<gfx::SnesPalette> resolved_palette;
+  if (col_file_) {
+    if (!col_file_palette_group_.empty()) {
+      if (current_palette_index_ >= col_file_palette_group_.size()) {
+        return absl::OutOfRangeError(absl::StrFormat(
+            "COL palette index %llu out of range (size: %zu)",
+            static_cast<unsigned long long>(current_palette_index_),
+            col_file_palette_group_.size()));
       }
-      auto palette_group = game_data()->palette_groups.get_group(
-          kPaletteGroupAddressesKeys[current_palette_]);
-      z3_rom_palette_ = palette_group->palette(current_palette_index_);
-      gfx_sheets_[i].SetPalette(z3_rom_palette_);
+      resolved_palette =
+          col_file_palette_group_[static_cast<int>(current_palette_index_)];
     }
-
-    gfx::Arena::Get().QueueTextureCommand(
-        gfx::Arena::TextureCommandType::UPDATE, &gfx_sheets_[i]);
-    i++;
+  } else {
+    if (!rom_ || !rom_->is_loaded() || !game_data()) {
+      return absl::FailedPreconditionError(
+          "ROM and GameData must be loaded to apply ROM palettes");
+    }
+    constexpr int kNumPaletteGroups =
+        static_cast<int>(IM_ARRAYSIZE(kPaletteGroupAddressesKeys));
+    if (current_palette_ < 0 || current_palette_ >= kNumPaletteGroups) {
+      return absl::OutOfRangeError(
+          absl::StrFormat("Palette group index %d out of range [0, %d)",
+                          current_palette_, kNumPaletteGroups));
+    }
+    const auto* palette_group = game_data()->palette_groups.get_group(
+        kPaletteGroupAddressesKeys[current_palette_]);
+    if (palette_group == nullptr || palette_group->empty()) {
+      return absl::FailedPreconditionError(
+          "Selected palette group is unavailable");
+    }
+    if (current_palette_index_ >= palette_group->size()) {
+      return absl::OutOfRangeError(absl::StrFormat(
+          "Palette index %llu out of range for group %s (size: %zu)",
+          static_cast<unsigned long long>(current_palette_index_),
+          kPaletteGroupAddressesKeys[current_palette_], palette_group->size()));
+    }
+    z3_rom_palette_ =
+        palette_group->palette(static_cast<int>(current_palette_index_));
+    resolved_palette = z3_rom_palette_;
   }
 
-  for (const auto& offset : kSuperDonkeySprites) {
-    int offset_value =
-        std::stoi(offset, nullptr, 16);  // convert hex string to int
-    ASSIGN_OR_RETURN(auto decompressed_data,
-                     gfx::lc_lz2::DecompressV2(temp_rom_.data(), offset_value,
-                                               0x1000, 1, temp_rom_.size()));
-    auto converted_sheet = gfx::SnesTo8bppSheet(decompressed_data, 3);
-    gfx_sheets_[i] = gfx::Bitmap(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
-                                 gfx::kTilesheetDepth, converted_sheet);
-    if (col_file_) {
-      gfx_sheets_[i].SetPalette(
-          col_file_palette_group_[current_palette_index_]);
-    } else {
-      // ROM palette
-      if (game_data()) {
-        auto palette_group = game_data()->palette_groups.get_group(
-            kPaletteGroupAddressesKeys[current_palette_]);
-        z3_rom_palette_ = palette_group->palette(current_palette_index_);
-        gfx_sheets_[i].SetPalette(z3_rom_palette_);
+  auto decompress_offsets = [&](const auto& offsets,
+                                size_t& sheet_index) -> absl::Status {
+    for (const auto& offset : offsets) {
+      if (sheet_index >= gfx_sheets_.size()) {
+        break;
       }
+      const int offset_value = std::stoi(offset, nullptr, 16);
+      ASSIGN_OR_RETURN(auto decompressed_data,
+                       gfx::lc_lz2::DecompressV2(temp_rom_.data(), offset_value,
+                                                 0x1000, 1, temp_rom_.size()));
+      auto converted_sheet = gfx::SnesTo8bppSheet(decompressed_data, 3);
+      gfx_sheets_[sheet_index] =
+          gfx::Bitmap(gfx::kTilesheetWidth, gfx::kTilesheetHeight,
+                      gfx::kTilesheetDepth, converted_sheet);
+      if (resolved_palette.has_value()) {
+        gfx_sheets_[sheet_index].SetPalette(*resolved_palette);
+      }
+      gfx::Arena::Get().QueueTextureCommand(
+          gfx::Arena::TextureCommandType::UPDATE, &gfx_sheets_[sheet_index]);
+      ++sheet_index;
     }
+    return absl::OkStatus();
+  };
 
-    gfx::Arena::Get().QueueTextureCommand(
-        gfx::Arena::TextureCommandType::UPDATE, &gfx_sheets_[i]);
-    i++;
-  }
+  size_t i = 0;
+  RETURN_IF_ERROR(decompress_offsets(kSuperDonkeyTiles, i));
+  RETURN_IF_ERROR(decompress_offsets(kSuperDonkeySprites, i));
   super_donkey_ = true;
   num_sheets_to_load_ = i;
 

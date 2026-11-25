@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_GRAPHICS_LINK_SPRITE_PANEL_H
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -36,6 +37,8 @@ namespace editor {
  * - 1-click & double-click open in Pixel Editor with Save & Sync to Repo
  */
 class LinkSpritePanel : public WindowContent {
+  friend class GraphicsEditorUnitTestPeer;
+
  public:
   static constexpr int kNumLinkSheets = 14;
   using ProjectGetter = std::function<const project::YazeProject*()>;
@@ -74,15 +77,9 @@ class LinkSpritePanel : public WindowContent {
    */
   void Initialize();
 
-  void SetRom(Rom* rom) {
-    if (rom_ != rom) {
-      rom_ = rom;
-      if (selected_form_index_ == 0) {
-        sheets_loaded_ = false;
-        load_status_ = absl::OkStatus();
-      }
-    }
-  }
+  void SetRom(Rom* rom, uint64_t reload_generation = 0,
+              bool force_reload = false);
+  uint64_t rom_reload_generation() const { return rom_reload_generation_; }
   void SetProjectGetter(ProjectGetter getter) {
     project_getter_ = std::move(getter);
     custom_manifest_loaded_ = false;
@@ -115,6 +112,12 @@ class LinkSpritePanel : public WindowContent {
    * @brief Check if the panel has unsaved changes
    */
   bool HasUnsavedChanges() const { return has_unsaved_changes_; }
+  void ClearUnsavedChanges() {
+    has_unsaved_changes_ = false;
+    pre_import_backup_.reset();
+  }
+  void SetHasUnsavedChanges(bool dirty) { has_unsaved_changes_ = dirty; }
+  bool has_pre_import_backup() const { return pre_import_backup_.has_value(); }
   int selected_form_index() const { return selected_form_index_; }
   bool sheets_loaded() const { return sheets_loaded_; }
   const absl::Status& last_load_status() const { return load_status_; }
@@ -159,6 +162,7 @@ class LinkSpritePanel : public WindowContent {
    * @brief Handle ZSPR file import
    */
   void ImportZspr();
+  void ApplyLoadedZspr();
 
   /**
    * @brief Reset Link sheets to vanilla ROM data
@@ -212,6 +216,14 @@ class LinkSpritePanel : public WindowContent {
   bool ShouldShowHoverDetails() const;
 
   bool has_unsaved_changes_ = false;
+  struct PreImportBackup {
+    uint32_t gfx_offset = 0;
+    std::vector<uint8_t> gfx_bytes;
+    uint32_t palette_offset = 0;
+    std::vector<uint8_t> palette_bytes;
+  };
+  std::optional<PreImportBackup> pre_import_backup_;
+  uint64_t rom_reload_generation_ = 0;
   std::string action_status_;
   bool action_status_is_error_ = false;
   bool show_hover_details_ = false;

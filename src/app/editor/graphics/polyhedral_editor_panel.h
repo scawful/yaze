@@ -54,7 +54,15 @@ class PolyhedralEditorPanel : public WindowContent {
   void SetRom(Rom* rom) {
     rom_ = rom;
     data_loaded_ = false;
+    dirty_ = false;
+    shapes_.clear();
+    selected_shape_ = 0;
+    selected_vertex_ = 0;
   }
+
+  bool dirty() const { return dirty_; }
+  void SetDirty(bool dirty) { dirty_ = dirty; }
+  absl::Status Save() { return dirty_ ? SaveShapes() : absl::OkStatus(); }
 
   absl::Status Load();
 

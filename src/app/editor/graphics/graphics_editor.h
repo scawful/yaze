@@ -2,6 +2,7 @@
 #define YAZE_APP_EDITOR_GRAPHICS_EDITOR_H
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -202,7 +203,9 @@ class GraphicsEditor : public Editor {
     return state_.HasUnsavedChanges() || state_.selection.is_floating ||
            (pixel_editor_panel_ && pixel_editor_panel_->HasActiveStroke()) ||
            (scratch_view_ && scratch_view_->HasPendingChanges()) ||
-           (trade_chain_panel_ && trade_chain_panel_->HasPendingChanges());
+           (trade_chain_panel_ && trade_chain_panel_->HasPendingChanges()) ||
+           (link_sprite_panel_ && link_sprite_panel_->HasUnsavedChanges()) ||
+           (polyhedral_panel_ && polyhedral_panel_->dirty());
   }
 
   // Coordinated ROM save: Save() clears the modified-sheet set, so a failed
@@ -211,36 +214,16 @@ class GraphicsEditor : public Editor {
   void RollbackSaveTransaction() override;
   void CommitSaveTransaction() override;
 
+  // Live-reload lifecycle: invalidate cached ROM-backed state (even when the
+  // Rom* address stays identical across an in-place reload) and rebuild it.
+  void InvalidateRomBackedState();
+  absl::Status RefreshRomBackedState();
+  uint64_t rom_reload_generation() const { return rom_reload_generation_; }
+
   // Set the ROM pointer (propagates to panels that cache `Rom*`.)
   void set_rom(Rom* rom) {
-    if (rom_ != rom) {
-      state_.ClearSourceContext();
-      state_.ClearPreviewPalettes();
-    }
     rom_ = rom;
-    if (sheet_browser_panel_) {
-      sheet_browser_panel_->SetDataSources(
-          rom, game_data_,
-          [this]() -> const project::YazeProject* { return project(); });
-    }
-    if (pixel_editor_panel_) {
-      pixel_editor_panel_->SetRom(rom);
-    }
-    if (link_sprite_panel_) {
-      link_sprite_panel_->SetRom(rom);
-    }
-    if (gfx_group_panel_) {
-      gfx_group_panel_->SetRom(rom);
-    }
-    if (paletteset_panel_) {
-      paletteset_panel_->SetRom(rom);
-    }
-    if (polyhedral_panel_) {
-      polyhedral_panel_->SetRom(rom);
-    }
-    if (usage_preview_view_) {
-      usage_preview_view_->SetRom(rom);
-    }
+    InvalidateRomBackedState();
   }
 
   // Set the game data pointer
@@ -324,6 +307,9 @@ class GraphicsEditor : public Editor {
   class ProjectOpenResilienceTestPeer;
   friend class AuthoringSaveWorkflowTestPeer;
   friend class DungeonPaletteSourceTestPeer;
+  friend class GraphicsEditorUnitTestPeer;
+
+  void EnsureScratchView();
 
   // Applies `edit` to the active project (the copy that is saved) and to this
   // session's project snapshot, then marks the project dirty. Fails when no
@@ -335,7 +321,10 @@ class GraphicsEditor : public Editor {
   GraphicsEditorState state_;
   std::optional<std::set<uint16_t>> save_transaction_modified_sheets_;
   std::optional<std::set<uint16_t>> save_transaction_unclaimed_sheets_;
+  bool save_transaction_link_dirty_ = false;
+  bool save_transaction_polyhedral_dirty_ = false;
   std::string save_transaction_asm_owned_warning_;
+  uint64_t rom_reload_generation_ = 0;
   std::unique_ptr<CustomGfxPreviewCache> custom_preview_cache_;
   std::unique_ptr<SheetBrowserPanel> sheet_browser_panel_;
   std::unique_ptr<PixelEditorPanel> pixel_editor_panel_;
