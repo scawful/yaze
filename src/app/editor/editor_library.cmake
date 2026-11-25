@@ -181,13 +181,16 @@ set(
   app/editor/music/song_browser_view.cc
   app/editor/music/tracker_view.cc
   app/editor/oracle/oracle_hack_workflow_backend.cc
+  app/editor/oracle/planning_board_data.cc
   app/editor/planning/planning_editor.cc
   app/editor/oracle/panels/annotation_overlay_panel.cc
+  app/editor/oracle/panels/item_progression_panel.cc
   app/editor/oracle/panels/menu_inspector_panel.cc
   app/editor/oracle/panels/oracle_validation_panel.cc
   app/editor/oracle/panels/oracle_validation_view_model.cc
   app/editor/oracle/panels/progression_dashboard_panel.cc
   app/editor/oracle/panels/story_event_graph_panel.cc
+  app/editor/oracle/panels/world_atlas_panel.cc
   app/editor/overworld/automation.cc
   app/editor/overworld/canvas/canvas_navigation_manager.cc
   app/editor/overworld/canvas/overworld_canvas_annotations.cc
