@@ -18,6 +18,7 @@
 #include "absl/strings/str_format.h"
 #include "app/application.h"
 #include "app/controller.h"
+#include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/editor.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/menu/right_drawer_manager.h"
@@ -278,6 +279,37 @@ absl::Status RunStep(ImGuiTestContext* ctx, const UiSnapshotPlan& plan,
       Settle(ctx, manager, plan.settle_frames);
       return ctx->IsError() ? absl::InternalError("Click failed")
                             : absl::OkStatus();
+    case Kind::kPanel: {
+      const size_t session = manager->GetCurrentSessionId();
+      RETURN_IF_ERROR(OnUiThread(ctx, [manager, &step] {
+        UseReducedMotion();
+        manager->OpenEditorAndPanelsFromFlags("", step.panel);
+      }));
+      Settle(ctx, manager, plan.settle_frames);
+      (*record)["panel"] = step.panel;
+      return manager->window_manager().IsWindowOpen(session, step.panel)
+                 ? absl::OkStatus()
+                 : absl::NotFoundError("Panel \"" + step.panel +
+                                       "\" did not open");
+    }
+    case Kind::kRoom: {
+      auto* editors = manager->GetCurrentEditorSet();
+      auto* dungeon = editors ? editors->GetEditorAs<editor::DungeonEditorV2>(
+                                    editor::EditorType::kDungeon)
+                              : nullptr;
+      if (dungeon == nullptr) {
+        return absl::FailedPreconditionError(
+            "\"room\" needs the Dungeon editor; add an editor step first");
+      }
+      RETURN_IF_ERROR(
+          OnUiThread(ctx, [dungeon, &step] { dungeon->FocusRoom(step.room); }));
+      Settle(ctx, manager, plan.settle_frames);
+      (*record)["room"] = dungeon->current_room_id();
+      return dungeon->current_room_id() == step.room
+                 ? absl::OkStatus()
+                 : absl::NotFoundError(
+                       absl::StrFormat("Room 0x%03X did not open", step.room));
+    }
     case Kind::kCapture: {
 #ifdef YAZE_WITH_GRPC
       const fs::path path = plan.output_dir / (step.name + ".png");

@@ -27,6 +27,7 @@
 #include "app/editor/events/core_events.h"
 #include "app/editor/graphics/panels/graphics_editor_panels.h"
 #include "app/editor/graphics/resolved_graphics_context_view.h"
+#include "app/editor/menu/menu_shortcut_labels.h"
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
@@ -2670,20 +2671,31 @@ void GraphicsEditor::DrawEditorMenu() {
     }
   };
   toggle_panel(ICON_MD_BRUSH " Pixel Editor", "graphics.pixel_editor");
-  toggle_panel(ICON_MD_GRID_VIEW " Sheet Browser", "graphics.sheet_browser");
+  toggle_panel(ICON_MD_GRID_VIEW " Sheet Browser", "graphics.sheet_browser_v2");
   toggle_panel(ICON_MD_PALETTE " Palette Controls",
                "graphics.palette_controls");
   toggle_panel(ICON_MD_COLLECTIONS " GFX Groups", "graphics.gfx_group_editor");
-  toggle_panel(ICON_MD_PERSON " Link Sprite", "graphics.link_sprite");
+  toggle_panel(ICON_MD_PERSON " Link Sprite", "graphics.link_sprite_editor");
+  // Key hints come from the live bindings so they cannot drift.
+  const std::string prev_key = ShortcutLabelForAction(
+      dependencies_.shortcut_manager, "graphics.prev_sheet");
+  const std::string next_key = ShortcutLabelForAction(
+      dependencies_.shortcut_manager, "graphics.next_sheet");
+  const std::string grid_key = ShortcutLabelForAction(
+      dependencies_.shortcut_manager, "graphics.toggle_grid");
+  const auto key_or_null = [](const std::string& key) {
+    return key.empty() ? nullptr : key.c_str();
+  };
   ImGui::Separator();
-  if (ImGui::MenuItem(ICON_MD_SKIP_PREVIOUS " Previous Sheet", "PgUp")) {
+  if (ImGui::MenuItem(ICON_MD_SKIP_PREVIOUS " Previous Sheet",
+                      key_or_null(prev_key))) {
     PrevSheet();
   }
-  if (ImGui::MenuItem(ICON_MD_SKIP_NEXT " Next Sheet", "PgDn")) {
+  if (ImGui::MenuItem(ICON_MD_SKIP_NEXT " Next Sheet", key_or_null(next_key))) {
     NextSheet();
   }
   ImGui::Separator();
-  if (ImGui::MenuItem(ICON_MD_GRID_ON " Toggle Grid", "G")) {
+  if (ImGui::MenuItem(ICON_MD_GRID_ON " Toggle Grid", key_or_null(grid_key))) {
     ToggleGrid();
   }
 }
