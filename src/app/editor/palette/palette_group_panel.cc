@@ -248,9 +248,11 @@ void PaletteGroupPanel::DrawPaletteGrid() {
     return;
   const int columns = GetColorsPerRow();
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
-  const float cell = std::clamp(
-      (ImGui::GetContentRegionAvail().x - (columns - 1) * spacing) / columns,
-      12.0f, ImGui::GetFrameHeight() * 1.35f);
+  const float avail =
+      ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ScrollbarSize;
+  const float cell =
+      std::clamp(std::floor((avail - (columns - 1) * spacing) / columns), 12.0f,
+                 ImGui::GetFrameHeight() * 1.35f);
   for (int i = 0; i < palette->size(); ++i) {
     {
       gui::IdScope color_id(i);
@@ -388,7 +390,11 @@ void PaletteGroupPanel::DrawPaletteSelector() {
   ImGui::Text(tr("Palette:"));
   ImGui::SameLine();
 
-  ImGui::SetNextItemWidth(LayoutHelpers::GetStandardInputWidth());
+  const float trailing_w =
+      ImGui::GetFrameHeight() * 2.75f + ImGui::GetStyle().ItemSpacing.x * 3.0f;
+  ImGui::SetNextItemWidth(
+      std::min(LayoutHelpers::GetStandardInputWidth(),
+               std::max(80.0f, ImGui::GetContentRegionAvail().x - trailing_w)));
   const bool selector_open = ImGui::BeginCombo(
       "##PaletteSelect",
       absl::StrFormat("Palette %d", selected_palette_).c_str());

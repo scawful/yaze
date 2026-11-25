@@ -153,8 +153,11 @@ absl::Status SheetBrowserPanel::Update() {
       DrawSelectedSheetInfo();
       if (ImGui::CollapsingHeader(tr("Catalog"))) {
         gui::AutoRegisterLastItem("header", "Catalog");
+        ImGui::BeginChild("##CatalogTileTransfer", ImVec2(0, 220),
+                          ImGuiChildFlags_Borders);
         DrawCatalogTileBrowser(catalog_browser_, *state_, undo_manager_,
                                SheetUsageSummary(state_->current_sheet_id));
+        ImGui::EndChild();
       } else {
         gui::AutoRegisterLastItem("header", "Catalog");
       }
@@ -211,11 +214,17 @@ void SheetBrowserPanel::DrawSourceContextBanner() {
     const bool high_half =
         (preview_sel != nullptr && preview_sel->half_offset >= 8) ||
         (src_target != nullptr && src_target->IsHighHalf3bpp());
-    ImGui::TextColored(gui::GetInfoColor(), "[3BPP · 0-7 %s · Sheet $%02X]",
-                       high_half ? "Hi" : "Lo", state_->current_sheet_id);
-    if (IsSourceBackedSheet(state_->current_sheet_id)) {
-      ImGui::SameLine();
-      ImGui::TextDisabled("· Source-backed");
+    const bool is_shared_global = state_->current_sheet_id < 0xDF;
+    ImGui::TextColored(gui::GetInfoColor(), "[ROM 3bpp]");
+    ImGui::SameLine();
+    ImGui::TextDisabled(
+        "Sheet $%02X%s", state_->current_sheet_id,
+        IsSourceBackedSheet(state_->current_sheet_id) ? " · Source" : "");
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Sheet $%02X · 3BPP %s (%s)", state_->current_sheet_id,
+          high_half ? "Hi (8–15)" : "Lo (0–7)",
+          is_shared_global ? "Shared Global $00–$DE" : "Isolated OOSG $DF–$FE");
     }
   }
   gui::AutoRegisterLastItem("text", "Browser active source badge");
@@ -1410,14 +1419,18 @@ void SheetBrowserPanel::DrawSharedSheetWarning() {
   const uint16_t sheet_id = state_->current_sheet_id;
   if (!shared_sheet_query_ || !shared_sheet_query_(sheet_id))
     return;
-  ImGui::TextColored(gui::GetWarningColor(),
-                     ICON_MD_WARNING " Sheet 0x%02X is shared with other areas",
-                     sheet_id);
+  const std::string usage = SheetUsageSummary(sheet_id);
+  const bool is_shared_global = sheet_id < 0xDF;
+  ImGui::TextColored(
+      gui::GetWarningColor(),
+      is_shared_global ? ICON_MD_WARNING " Shared Global $%02X (%s)"
+                       : ICON_MD_WARNING
+          " Sheet $%02X is shared across areas (%s)",
+      sheet_id, usage.empty() ? "multiple loaders" : usage.c_str());
   HOVER_HINT(
-      "The project's graphics source does not own this vanilla sheet, so Save "
-      "Project writes it directly into the ROM (in place when it fits, or "
-      "relocated into manifest-registered free space when it grows). Every "
-      "area that loads it changes too.");
+      "The project's graphics source does not isolate this sheet into a "
+      "per-world OOSG slot ($DF–$FE). Saving writes directly to the shared ROM "
+      "sheet and affects every area/blockset loading it.");
 }
 
 void SheetBrowserPanel::DrawPendingSave() {
@@ -1887,17 +1900,9 @@ void SheetBrowserPanel::DrawHoverInspector(int sheet_id,
 void SheetBrowserPanel::DrawSearchBar() {
   if (const auto* src = state_ != nullptr ? state_->SourceTarget() : nullptr;
       src != nullptr && src->is_4bpp_preview) {
-    ImGui::TextColored(gui::GetPrimaryVec4(), "%s", src->FormatBadge().c_str());
-  } else if (state_ != nullptr) {
-    const auto* preview_sel = state_->PreviewPalette(state_->current_sheet_id);
-    const auto* src_target = state_->SourceTarget();
-    const bool high_half =
-        (preview_sel != nullptr && preview_sel->half_offset >= 8) ||
-        (src_target != nullptr && src_target->IsHighHalf3bpp());
-    ImGui::TextColored(gui::GetInfoColor(), "[3BPP · 0-7 %s · Sheet $%02X]",
-                       high_half ? "Hi" : "Lo", state_->current_sheet_id);
+    ImGui::TextColored(gui::GetPrimaryVec4(), "[4bpp]");
   } else {
-    ImGui::TextColored(gui::GetInfoColor(), "[3BPP · 0-7 Lo/Hi]");
+    ImGui::TextColored(gui::GetInfoColor(), "[ROM 3bpp]");
   }
   ImGui::SameLine();
   ImGui::SetNextItemWidth(gui::LayoutHelpers::GetHexInputWidth() + 18.0f);

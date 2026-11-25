@@ -27,6 +27,7 @@
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "core/features.h"
+#include "core/graphics_sheet_labels.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 #include "zelda3/game_data.h"
@@ -432,12 +433,43 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
           const gfx::SnesPalette slot_palette =
               OverworldSlotPreviewPalette(map_palette, slot);
 
+          const bool is_unused = (resolved == 0xFF);
+          const bool is_shared_global = !is_unused && resolved < 0xDF;
+          const std::string sheet_label =
+              (!is_unused && editor->dependencies_.project != nullptr)
+                  ? core::GetGraphicsSheetLabel(*editor->dependencies_.project,
+                                                resolved)
+                  : std::string{};
           ImGui::TextDisabled("%s", tr(kSlotHeaders[slot]));
           ImGui::SameLine();
           const bool high_half =
               slot == 0 || slot == 3 || slot == 4 || slot == 5;
-          ImGui::Text("[3BPP · 0-7 %s · Sheet $%02X]", high_half ? "Hi" : "Lo",
-                      resolved);
+          ImGui::Text("[3BPP %s] $%02X", high_half ? "Hi" : "Lo", resolved);
+          ImGui::SameLine();
+          if (is_unused) {
+            ImGui::TextDisabled("%s", tr("Empty"));
+          } else if (is_shared_global) {
+            ImGui::TextColored(gui::GetWarningColor(), "%s", tr("Shared"));
+            if (ImGui::IsItemHovered()) {
+              ImGui::SetTooltip(
+                  "Shared Global Sheet $%02X ($00–$DE)\n%s%s", resolved,
+                  sheet_label.empty() ? "" : (sheet_label + "\n").c_str(),
+                  tr("Edits change EVERY overworld area/blockset using this "
+                     "sheet. Use an isolated OOSG slot ($DF–$FE) for area-only "
+                     "art."));
+            }
+          } else {
+            ImGui::TextColored(gui::GetInfoColor(), "%s", tr("OOSG"));
+            if (ImGui::IsItemHovered()) {
+              ImGui::SetTooltip(
+                  "Isolated OOSG Sheet $%02X ($DF–$FE)\n%s%s", resolved,
+                  sheet_label.empty() ? "" : (sheet_label + "\n").c_str(),
+                  tr("Scoped to its per-world/area OOSG table."));
+            }
+          }
+          if (!sheet_label.empty()) {
+            ImGui::TextDisabled("%s", sheet_label.c_str());
+          }
 
           const float preview_w =
               std::max(128.0f, ImGui::GetContentRegionAvail().x);

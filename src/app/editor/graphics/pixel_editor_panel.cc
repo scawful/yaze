@@ -485,10 +485,21 @@ void PixelEditorPanel::DrawActiveContextBar() {
                src != nullptr && src->IsHighHalf3bpp()) {
       high_half = true;
     }
+    const bool is_shared_global = state_->current_sheet_id < 0xDF;
     draw_context_pill(
-        absl::StrFormat("[3BPP · 0-7 %s · Sheet $%02X]",
-                        high_half ? "Hi" : "Lo", state_->current_sheet_id),
-        gui::GetInfoColor());
+        absl::StrFormat("[ROM 3bpp %s] $%02X", high_half ? "Hi" : "Lo",
+                        state_->current_sheet_id),
+        is_shared_global ? gui::GetWarningColor() : gui::GetInfoColor());
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Sheet $%02X (%s — 3BPP indices 0–7 mapped to palette %s)\n%s",
+          state_->current_sheet_id,
+          is_shared_global ? "Shared Global $00–$DE" : "Isolated OOSG $DF–$FE",
+          high_half ? "high half 8–15" : "low half 0–7",
+          is_shared_global
+              ? "Edits affect every overworld area/blockset using this sheet."
+              : "Isolated to its world/area override table.");
+    }
   }
 
   if (scratch && scratch_view_->IsProjectSourcePage(scratch->id)) {
@@ -2815,12 +2826,6 @@ void PixelEditorPanel::DrawColorPicker() {
       high_half = true;
     }
 
-    ImGui::TextColored(
-        gui::GetInfoColor(), "%s",
-        absl::StrFormat("[3BPP · 0-7 %s · Sheet $%02X]",
-                        high_half ? "Hi" : "Lo", state_->current_sheet_id)
-            .c_str());
-
     // Selection is an index, not a cached RGB value. Resolve it again when the
     // sheet, palette row, or source context changes. Index zero stays
     // transparent.
@@ -2842,16 +2847,14 @@ void PixelEditorPanel::DrawColorPicker() {
     constexpr auto kSwatchFlags =
         ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder;
 
-    // Sheet editing is indexed 3bpp; render 8..15 dimmed/locked so 3bpp vs
-    // 4bpp format limits are immediately unmistakable.
+    // 3BPP ROM sheets store indices 0..7; render them on one compact row with
+    // clear lock indicators when fewer colors are mapped.
     auto* dl = ImGui::GetWindowDrawList();
-    for (int i = 0; i < 16; i++) {
-      if (i > 0 && !(i == 8 && ImGui::GetItemRectMax().x + swatch_size +
-                                       ImGui::GetStyle().ItemSpacing.x >
-                                   right)) {
+    for (int i = 0; i < 8; i++) {
+      if (i > 0) {
         ImGui::SameLine();
       }
-      const bool locked = (i >= 8 || i >= static_cast<int>(palette.size()));
+      const bool locked = (i >= static_cast<int>(palette.size()));
       std::string id = absl::StrFormat("##Color%d", i);
       const ImVec2 pos = ImGui::GetCursorScreenPos();
       const ImVec2 end(pos.x + swatch_size, pos.y + swatch_size);
@@ -2876,12 +2879,13 @@ void PixelEditorPanel::DrawColorPicker() {
       if (ShouldShowHoverDetails() && ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         if (locked) {
-          ImGui::Text(tr("Index: %d (locked in 3BPP)"), i);
+          ImGui::Text(tr("Index: %d (unavailable)"), i);
           ImGui::TextDisabled("%s",
                               tr("3BPP ROM sheets store indices 0–7; "
                                  "half-offset selects 8–15 at render time."));
         } else {
-          ImGui::Text(tr("Index: %d"), i);
+          ImGui::Text(tr("Index: %d (3BPP %s)"), i,
+                      high_half ? tr("Hi 8–15") : tr("Lo 0–7"));
           ImGui::Text(tr("SNES: $%04X"), palette[i].snes());
           ImGui::Text(tr("RGB: %d, %d, %d"),
                       static_cast<int>(palette[i].rgb().x),

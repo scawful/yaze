@@ -40,6 +40,9 @@ class OverworldEditorStateTestPeer {
     tiles.special_world.assign(256, std::vector<uint16_t>(256, 0));
     editor.InitTilePaintingManager();
   }
+  static void InitCanvasNavigationForTest(OverworldEditor& editor) {
+    editor.InitCanvasNavigationManager();
+  }
   static void AttachGameData(OverworldEditor& editor, zelda3::GameData* gd) {
     editor.game_data_ = gd;
     for (int id = 0; id < editor.overworld_.materialized_map_count(); ++id) {
@@ -1210,6 +1213,7 @@ TEST_F(OverworldRecordEditLifecycleTest,
   io.DeltaTime = 1.0f / 60.0f;
   io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
+  OverworldEditorStateTestPeer::InitCanvasNavigationForTest(*editor_);
   editor_->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kUnified);
   ASSERT_TRUE(editor_->IsUnifiedCanvas());
 
