@@ -32,6 +32,7 @@ void ItemEditorPanel::DrawInWorkbench() {
   DrawDungeonPotItemSaveNotice();
   constexpr const char* categories[] = {"All items", "Used here"};
   workbench::DrawDungeonBrowserControls(browser_state_, categories);
+  workbench::DrawDungeonBrowserViewControls(browser_state_);
   auto& room = (*rooms_)[*current_room_id_];
   std::vector<std::pair<int, std::string>> entries;
   for (int id = 0; id < static_cast<int>(kDungeonPotItemCount); ++id) {
@@ -53,21 +54,55 @@ void ItemEditorPanel::DrawInWorkbench() {
       room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
   const bool can_place = CanEditRoom();
   if (ImGui::BeginChild("##ItemLibrary", ImVec2(0, 0), ImGuiChildFlags_None)) {
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float avail_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const float min_icon_w = std::max(56.0f, ImGui::GetFontSize() * 4.2f);
+    const int cols = std::max(
+        1, static_cast<int>((avail_w + spacing) / (min_icon_w + spacing)));
+    const float icon_w = std::max(
+        1.0f, (avail_w - (cols - 1) * spacing) / static_cast<float>(cols));
+    int col = 0;
     {
       gui::DisabledScope disabled_place(!can_place);
       for (const auto& [id, name] : entries) {
         gui::IdScope item_scope(id);
-        const bool picked = workbench::DrawDungeonBrowserRow(
-            id, name, selected_item_id_ == id,
-            [&, id = id](ImVec2 pos, ImVec2 size) {
-              const auto& preview =
-                  GetOrCreateItemPreview(static_cast<uint8_t>(id), room);
-              return DungeonRenderingHelpers::DrawSpritePreview(
-                  ImGui::GetWindowDrawList(), preview.pixels, preview.bounds,
-                  pos, ImVec2(pos.x + size.x, pos.y + size.y), colors);
-            });
+        auto draw_preview = [&, id = id](ImVec2 pos, ImVec2 size) {
+          const auto& preview =
+              GetOrCreateItemPreview(static_cast<uint8_t>(id), room);
+          return DungeonRenderingHelpers::DrawSpritePreview(
+              ImGui::GetWindowDrawList(), preview.pixels, preview.bounds, pos,
+              ImVec2(pos.x + size.x, pos.y + size.y), colors);
+        };
+        bool picked = false;
+        if (browser_state_.view == workbench::DungeonBrowserView::kIcons) {
+          picked = workbench::DrawDungeonBrowserIcon(
+              id, name, selected_item_id_ == id, icon_w, draw_preview,
+              absl::StrFormat("%02X", id));
+          ++col;
+          if (col < cols) {
+            ImGui::SameLine(0.0f, spacing);
+          } else {
+            col = 0;
+          }
+        } else {
+          picked = workbench::DrawDungeonBrowserRow(
+              id, name, selected_item_id_ == id, draw_preview,
+              absl::StrFormat("%02X", id));
+        }
         gui::AutoRegisterLastItem("selectable",
                                   absl::StrFormat("place_item_%02X", id));
+        if (ImGui::BeginPopupContextItem("##ItemLibCtx")) {
+          if (ImGui::MenuItem("Place Item", nullptr, false, can_place)) {
+            selected_item_id_ = id;
+            canvas_viewer_->object_interaction().SetItemPlacementMode(
+                true, static_cast<uint8_t>(id));
+          }
+          if (ImGui::MenuItem("Copy Item ID")) {
+            const std::string hex = absl::StrFormat("0x%02X", id);
+            ImGui::SetClipboardText(hex.c_str());
+          }
+          ImGui::EndPopup();
+        }
         if (picked && can_place) {
           selected_item_id_ = id;
           canvas_viewer_->object_interaction().SetItemPlacementMode(
@@ -179,8 +214,28 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
       room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
 
   ImGui::Text(ICON_MD_INVENTORY " Select Item:");
+  constexpr const char* categories[] = {"All items", "Used here"};
+  workbench::DrawDungeonBrowserControls(browser_state_, categories);
+  workbench::DrawDungeonBrowserViewControls(browser_state_);
 
-  // Item grid with responsive sizing
+  std::vector<std::pair<int, std::string>> entries;
+  for (int id = 0; id < static_cast<int>(kDungeonPotItemCount); ++id) {
+    if (browser_state_.category == 1 &&
+        std::none_of(room.GetPotItems().begin(), room.GetPotItems().end(),
+                     [id](const auto& item) { return item.item == id; }))
+      continue;
+    const std::string name = GetDungeonPotItemName(static_cast<uint8_t>(id));
+    if (workbench::DungeonBrowserMatches(browser_state_.search, id, name))
+      entries.emplace_back(id, name);
+  }
+  if (browser_state_.sort == 1)
+    std::stable_sort(entries.begin(), entries.end(),
+                     [](const auto& a, const auto& b) {
+                       return workbench::DungeonBrowserFold(a.second) <
+                              workbench::DungeonBrowserFold(b.second);
+                     });
+
+  // Item grid/list with responsive sizing
   float available_height = ImGui::GetContentRegionAvail().y;
   float reserved_height = 120.0f;
   const float grid_height =
@@ -189,13 +244,14 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
                      std::min(400.0f, available_height - reserved_height))
           : std::max(1.0f, available_height);
 
-  // Responsive item size based on panel width
-  float panel_width = ImGui::GetContentRegionAvail().x;
-  float item_size =
-      std::max(36.0f, std::min(48.0f, (panel_width - 32.0f) / 6.0f));
-  float spacing = 4.0f;
+  float panel_width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+  float spacing = ImGui::GetStyle().ItemSpacing.x;
+  float min_item_w = std::max(44.0f, ImGui::GetFontSize() * 3.6f);
   int items_per_row = std::max(
-      1, static_cast<int>((panel_width + spacing) / (item_size + spacing)));
+      1, static_cast<int>((panel_width + spacing) / (min_item_w + spacing)));
+  float item_size =
+      std::max(1.0f, (panel_width - (items_per_row - 1) * spacing) /
+                         static_cast<float>(items_per_row));
 
   ImGui::BeginChild("##ItemGrid", ImVec2(0, grid_height),
                     ImGuiChildFlags_Borders,
@@ -205,88 +261,74 @@ void ItemEditorPanel::DrawItemSelector(bool show_room_items) {
     gui::DisabledScope disabled_edit(!can_edit);
 
     int col = 0;
-    for (size_t i = 0; i < kDungeonPotItemCount; ++i) {
-      bool is_selected = (selected_item_id_ == static_cast<int>(i));
-
-      gui::IdScope item_scope(static_cast<int>(i));
-
-      const ImVec2 p0 = ImGui::GetCursorScreenPos();
-      bool picked = false;
-      {
-        std::optional<gui::StyleColorGuard> selected_guard;
-        if (is_selected) {
-          selected_guard.emplace(ImGuiCol_Button,
-                                 theme.dungeon.selection_primary);
+    for (const auto& [id, name] : entries) {
+      bool is_selected = (selected_item_id_ == id);
+      gui::IdScope item_scope(id);
+      auto draw_preview = [&, id = id](ImVec2 pos, ImVec2 size) {
+        const auto& preview =
+            GetOrCreateItemPreview(static_cast<uint8_t>(id), room);
+        if (preview.bounds.w > 0 && preview.bounds.h > 0 &&
+            !preview.pixels.empty()) {
+          return DungeonRenderingHelpers::DrawSpritePreview(
+              draw_list, preview.pixels, preview.bounds, pos,
+              ImVec2(pos.x + size.x, pos.y + size.y), sprite_colors);
         }
-        picked = ImGui::Button("##item_btn", ImVec2(item_size, item_size));
-        gui::AutoRegisterLastItem("button",
-                                  absl::StrFormat("place_item_%02X", i));
+        const char* icon = GetItemTypeIcon(id);
+        const ImVec2 icon_size = ImGui::CalcTextSize(icon);
+        draw_list->AddText(ImVec2(pos.x + (size.x - icon_size.x) * 0.5f,
+                                  pos.y + (size.y - icon_size.y) * 0.5f),
+                           ImGui::GetColorU32(theme.text_secondary), icon);
+        return true;
+      };
+
+      bool picked = false;
+      if (browser_state_.view == workbench::DungeonBrowserView::kIcons) {
+        picked = workbench::DrawDungeonBrowserIcon(
+            id, name, is_selected, item_size, draw_preview,
+            absl::StrFormat("%02X", id), false);
+        col++;
+        if (col < items_per_row) {
+          ImGui::SameLine(0, spacing);
+        } else {
+          col = 0;
+        }
+      } else {
+        picked = workbench::DrawDungeonBrowserRow(
+            id, name, is_selected, draw_preview, absl::StrFormat("%02X", id),
+            false);
+      }
+      gui::AutoRegisterLastItem("button",
+                                absl::StrFormat("place_item_%02X", id));
+      if (ImGui::BeginPopupContextItem("##ItemLibCtx")) {
+        if (ImGui::MenuItem("Place Item", nullptr, false, can_edit)) {
+          selected_item_id_ = id;
+          placement_mode_ = true;
+          if (canvas_viewer_) {
+            canvas_viewer_->object_interaction().SetItemPlacementMode(
+                true, static_cast<uint8_t>(id));
+          }
+        }
+        if (ImGui::MenuItem("Copy Item ID")) {
+          const std::string hex = absl::StrFormat("0x%02X", id);
+          ImGui::SetClipboardText(hex.c_str());
+        }
+        ImGui::EndPopup();
       }
       if (picked && can_edit) {
-        selected_item_id_ = static_cast<int>(i);
+        selected_item_id_ = id;
         placement_mode_ = true;
         if (canvas_viewer_) {
           canvas_viewer_->object_interaction().SetItemPlacementMode(
-              true, static_cast<uint8_t>(i));
+              true, static_cast<uint8_t>(id));
         }
       }
-
-      const auto& preview =
-          GetOrCreateItemPreview(static_cast<uint8_t>(i), room);
-      const ImVec2 preview_min(p0.x + 3.0f, p0.y + 2.0f);
-      const ImVec2 preview_max(p0.x + item_size - 3.0f,
-                               p0.y + item_size - 12.0f);
-      bool drew_preview = false;
-      if (preview.bounds.w > 0 && preview.bounds.h > 0 &&
-          !preview.pixels.empty()) {
-        drew_preview = DungeonRenderingHelpers::DrawSpritePreview(
-            draw_list, preview.pixels, preview.bounds, preview_min, preview_max,
-            sprite_colors);
-      }
-      if (!drew_preview) {
-        const char* icon = GetItemTypeIcon(static_cast<int>(i));
-        const ImVec2 icon_size = ImGui::CalcTextSize(icon);
-        draw_list->AddText(
-            ImVec2(preview_min.x +
-                       (preview_max.x - preview_min.x - icon_size.x) * 0.5f,
-                   preview_min.y +
-                       (preview_max.y - preview_min.y - icon_size.y) * 0.5f),
-            ImGui::GetColorU32(theme.text_secondary), icon);
-      }
-
-      const std::string id_text = absl::StrFormat("%02X", i);
-      const ImVec2 id_size = ImGui::CalcTextSize(id_text.c_str());
-      draw_list->AddText(ImVec2(p0.x + (item_size - id_size.x) * 0.5f,
-                                p0.y + item_size - id_size.y - 1.0f),
-                         ImGui::GetColorU32(is_selected ? theme.text_primary
-                                                        : theme.text_secondary),
-                         id_text.c_str());
-
-      ImGui::LogText("%s (0x%02X)\n",
-                     GetDungeonPotItemName(static_cast<uint8_t>(i)),
-                     static_cast<int>(i));
-
-      if (ImGui::IsItemHovered()) {
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip(tr("%s (0x%02X)\nClick to select for placement"),
-                          GetDungeonPotItemName(static_cast<uint8_t>(i)),
-                          static_cast<int>(i));
-      }
-
-      if (is_selected) {
-        ImVec2 min = p0;
-        ImVec2 max = ImVec2(p0.x + item_size, p0.y + item_size);
-        ImU32 sel_color =
-            ImGui::ColorConvertFloat4ToU32(theme.dungeon.selection_primary);
-        draw_list->AddRect(min, max, sel_color, 2.0f, 2.0f);
-      }
-
-      col++;
-      if (col < items_per_row) {
-        ImGui::SameLine(0, spacing);
-      } else {
-        col = 0;
+                          name.c_str(), id);
       }
     }
+    if (entries.empty())
+      ImGui::TextDisabled("No matches");
   }
   ImGui::EndChild();
 }
@@ -352,26 +394,52 @@ void ItemEditorPanel::DrawRoomItems() {
       room, canvas_viewer_ ? canvas_viewer_->game_data() : nullptr);
   ImGui::BeginChild("##ItemList", ImVec2(0, list_height),
                     ImGuiChildFlags_Borders);
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float line_h = ImGui::GetTextLineHeight();
+  const float pad = std::max(2.0f, style.FramePadding.y * 0.5f);
+  const float row_height =
+      std::max(ImGui::GetFrameHeight() + 2.0f, line_h + pad * 2.0f + 4.0f);
+  const float preview_dim = std::max(16.0f, row_height - pad * 2.0f);
+  const bool can_edit_room = CanEditRoom();
   ImDrawList* draw_list = ImGui::GetWindowDrawList();
   for (size_t i = 0; i < items.size(); ++i) {
     const auto& item = items[i];
 
     gui::IdScope item_scope(static_cast<int>(i));
 
-    const float row_height = 24.0f;
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const bool is_selected = (selected_item_index == static_cast<int>(i));
     const bool row_selected =
         ImGui::Selectable("##row", is_selected, 0, ImVec2(0, row_height));
+    const ImVec2 row_max = ImGui::GetItemRectMax();
     gui::AutoRegisterLastItem("selectable", absl::StrFormat("item_row_%zu", i),
                               "Select a pot item in the current dungeon room");
     if (row_selected && HasMatchingViewer()) {
       canvas_viewer_->object_interaction().SelectEntity(EntityType::Item, i);
     }
+    if (ImGui::BeginPopupContextItem("##RoomItemCtx")) {
+      if (ImGui::MenuItem("Inspect", nullptr, false, HasMatchingViewer())) {
+        canvas_viewer_->object_interaction().SelectEntity(EntityType::Item, i);
+        if (open_selection_inspector_callback_) {
+          open_selection_inspector_callback_();
+        }
+      }
+      if (ImGui::MenuItem("Copy Item ID")) {
+        const std::string hex = absl::StrFormat("0x%02X", item.item);
+        ImGui::SetClipboardText(hex.c_str());
+      }
+      if (ImGui::MenuItem(ICON_MD_DELETE " Delete", nullptr, false,
+                          can_edit_room)) {
+        canvas_viewer_->object_interaction().SelectEntity(EntityType::Item, i);
+        (void)canvas_viewer_->object_interaction().DeleteSelectedEntity();
+      }
+      ImGui::EndPopup();
+    }
 
     const auto& preview = GetOrCreateItemPreview(item.item, room);
-    const ImVec2 preview_min(p0.x + 2.0f, p0.y + 1.0f);
-    const ImVec2 preview_max(p0.x + 24.0f, p0.y + 23.0f);
+    const ImVec2 preview_min(p0.x + pad, p0.y + pad);
+    const ImVec2 preview_max(preview_min.x + preview_dim,
+                             preview_min.y + preview_dim);
     bool drew_preview = false;
     if (preview.bounds.w > 0 && preview.bounds.h > 0 &&
         !preview.pixels.empty()) {
@@ -381,24 +449,38 @@ void ItemEditorPanel::DrawRoomItems() {
     }
     if (!drew_preview) {
       const char* icon = GetItemTypeIcon(item.item);
-      draw_list->AddText(ImVec2(preview_min.x + 4.0f, preview_min.y + 3.0f),
-                         ImGui::GetColorU32(theme.text_secondary), icon);
+      const ImVec2 icon_size = ImGui::CalcTextSize(icon);
+      draw_list->AddText(
+          ImVec2(preview_min.x + (preview_dim - icon_size.x) * 0.5f,
+                 preview_min.y + (preview_dim - icon_size.y) * 0.5f),
+          ImGui::GetColorU32(theme.text_secondary), icon);
     }
 
     const char* item_name = GetDungeonPotItemName(item.item);
     const std::string row_label =
         absl::StrFormat("[%zu] %s (0x%02X)", i, item_name, item.item);
-    draw_list->AddText(ImVec2(p0.x + 28.0f, p0.y + 4.0f),
-                       ImGui::GetColorU32(is_selected ? theme.text_primary
-                                                      : theme.text_secondary),
-                       row_label.c_str());
-
     const std::string coords_label =
         absl::StrFormat("@ (%d,%d)", item.GetTileX(), item.GetTileY());
     const ImVec2 coords_size = ImGui::CalcTextSize(coords_label.c_str());
-    draw_list->AddText(
-        ImVec2(ImGui::GetItemRectMax().x - coords_size.x - 4.0f, p0.y + 4.0f),
-        ImGui::GetColorU32(theme.text_secondary), coords_label.c_str());
+    const float gap = std::max(4.0f, style.ItemInnerSpacing.x);
+    const float right_margin = pad * 2.0f;
+    const float label_x = preview_max.x + gap;
+    const float coords_x = row_max.x - coords_size.x - right_margin;
+    const float avail_label_w = std::max(0.0f, coords_x - gap - label_x);
+    const std::string display_label =
+        workbench::DungeonBrowserEllipsize(row_label, avail_label_w);
+    const float text_y = p0.y + (row_height - line_h) * 0.5f;
+
+    draw_list->AddText(ImVec2(label_x, text_y),
+                       ImGui::GetColorU32(is_selected ? theme.text_primary
+                                                      : theme.text_secondary),
+                       display_label.c_str());
+
+    if (coords_x > label_x + gap) {
+      draw_list->AddText(ImVec2(coords_x, text_y),
+                         ImGui::GetColorU32(theme.text_secondary),
+                         coords_label.c_str());
+    }
   }
   ImGui::EndChild();
 }

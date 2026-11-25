@@ -35,6 +35,17 @@ void EditorActivator::Initialize(const Dependencies& deps) {
           JumpToDungeonRoom(event.room_id);
         });
 
+    deps_.event_bus->Subscribe<OpenDoorTileEditorRequestEvent>(
+        [this](const OpenDoorTileEditorRequestEvent&) {
+          if (deps_.window_manager) {
+            const size_t session_id = deps_.get_current_session_id
+                                          ? deps_.get_current_session_id()
+                                          : 0;
+            deps_.window_manager->OpenWindow(session_id,
+                                             "dungeon.object_tile_editor");
+          }
+        });
+
     deps_.event_bus->Subscribe<JumpToMapRequestEvent>(
         [this](const JumpToMapRequestEvent& event) {
           if (event.tile_x >= 0 && event.tile_y >= 0) {

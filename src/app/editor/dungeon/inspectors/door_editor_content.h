@@ -52,6 +52,7 @@ class DoorEditorContent : public WindowContent {
   bool CanEditRoom() const;
   DungeonCanvasViewer* ResolveCanvasViewer();
   void CancelPlacement();
+  void OpenDoorTileEditor(size_t door_index);
 
   struct CachedDoorPreview {
     std::vector<uint8_t> pixels;
