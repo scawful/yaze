@@ -12,14 +12,17 @@
 #include <string_view>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "zelda3/dungeon/dungeon_room_diagnostics.h"
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
+#include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 
 namespace yaze {
 class Rom;
 }  // namespace yaze
 
 namespace yaze::zelda3 {
+class Room;
 
 // Byte size of one room graphics-buffer sheet (128x32 px, one byte per px).
 inline constexpr size_t kWallKitRoomSheetBytes = 4096;
@@ -91,6 +94,38 @@ WallKitRoomPreview BuildWallKitRoomPreview(
     const std::optional<std::array<uint16_t, 16>>& primary_variant =
         std::nullopt,
     std::string_view variant_name = "");
+
+// Request payload for installing a read-only wall-kit preview onto a Room.
+struct WallKitRoomPreviewRequest {
+  std::span<const WallKitPageSheet> pages;
+  const std::optional<WallKitRoomProfile>* profile = nullptr;
+  std::map<uint16_t, std::vector<uint8_t>> base_sheet_overrides;
+  std::map<uint16_t, std::vector<uint16_t>> class_words_override;
+  std::optional<std::array<uint16_t, 16>> primary_palette_variant;
+  std::string_view variant_name;
+  bool render = true;
+};
+
+struct WallKitRoomPreviewResult {
+  std::vector<std::string> notes;
+  bool applied_words = false;
+  absl::Status graphics_status = absl::OkStatus();
+};
+
+// Applies a read-only wall-kit preview (page sheets mapped via room.blocks(),
+// optional .pal variant, optional WallKitRoomProfile / class_words, and
+// explicit sheet overrides) onto `room` and reloads room graphics.
+WallKitRoomPreviewResult ApplyWallKitPreviewToRoom(
+    Room& room, const WallKitRoomPreviewRequest& request);
+
+// Clears graphics sheet and background palette overrides installed by a
+// wall-kit preview and restores `prior_preview_mode` / `prior_forced_profile_id`
+// (or `prior_custom_profile` when prior mode was kCustomProfile).
+void ClearWallKitPreviewFromRoom(Room& room, uint8_t prior_preview_mode = 0,
+                                 uint8_t prior_forced_profile_id = 0,
+                                 const std::optional<WallKitRoomProfile>&
+                                     prior_custom_profile = std::nullopt,
+                                 bool render = true);
 
 // Which wall profile, groups and rooms use a kit in a wall-profile manifest.
 struct WallKitUsage {

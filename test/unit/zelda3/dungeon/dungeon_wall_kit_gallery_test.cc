@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "app/gfx/types/snes_palette.h"
@@ -9,6 +10,7 @@
 #include "rom/rom.h"
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
 #include "zelda3/dungeon/room.h"
+#include "zelda3/game_data.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -217,6 +219,80 @@ TEST(DungeonWallKitGalleryTest, FindsObjectsTheOverlayChanges) {
   DungeonTilePatterns empty;
   EXPECT_TRUE(FindTilePatternChangedObjects(&rom, empty, ids).empty());
   EXPECT_TRUE(FindTilePatternChangedObjects(nullptr, *patterns, ids).empty());
+}
+
+TEST(DungeonWallKitGalleryTest,
+     ApplyAndClearWallKitPreviewToRoomSetsAndRestoresCustomProfile) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+  GameData gd;
+  gd.graphics_buffer.assign(223 * 4096, 0);
+  gd.main_blockset_ids[0] = {0x71, 0x72, 0x73, 0x74, 0x75, 0x80, 0x76, 0x77};
+
+  Room room(0x00C, &rom);
+  room.SetGameData(&gd);
+  room.LoadRoomGraphics(0);
+
+  WallKitPageSheet walls;
+  walls.slot = 0;
+  walls.pixels.assign(4096, 2);
+  walls.palette_row = 5;
+  walls.has_palette = true;
+  walls.primary_palette = true;
+  walls.palette[1] = 0x1111;
+
+  WallKitPageSheet doors;
+  doors.slot = 5;
+  doors.pixels.assign(4096, 4);
+  doors.palette_row = 2;
+  doors.has_palette = true;
+  doors.palette[1] = 0x2222;
+  std::vector<WallKitPageSheet> pages = {walls, doors};
+
+  WallKitRoomProfile prior_custom;
+  prior_custom.profile_id = 7;
+  prior_custom.sync_style = 0x81;
+  prior_custom.class_words[0x001] = {0x1111};
+
+  std::optional<WallKitRoomProfile> try_profile = WallKitRoomProfile{};
+  try_profile->profile_id = 3;
+  try_profile->sync_style = 0x83;
+  try_profile->class_words[0x001] = {0x2222};
+
+  WallKitRoomPreviewRequest request;
+  request.pages = pages;
+  request.profile = &try_profile;
+  request.render = false;
+
+  const auto res = ApplyWallKitPreviewToRoom(room, request);
+  EXPECT_TRUE(res.applied_words);
+  EXPECT_EQ(room.wall_kit_preview_mode(),
+            Room::WallKitPreviewMode::kCustomProfile);
+  ASSERT_TRUE(room.compiled_wall_profile().has_value());
+  EXPECT_EQ(room.compiled_wall_profile()->sync_style, 0x83);
+  EXPECT_EQ(room.compiled_wall_profile()->class_words.at(0x001),
+            (std::vector<uint16_t>{0x2222}));
+  ASSERT_EQ(room.background_palette_overrides().count(5 * 16 + 1), 1u);
+  EXPECT_EQ(room.background_palette_overrides().at(5 * 16 + 1), 0x1111);
+  ASSERT_EQ(room.background_palette_overrides().count(2 * 16 + 1), 1u);
+  EXPECT_EQ(room.background_palette_overrides().at(2 * 16 + 1), 0x2222);
+
+  // Clearing while restoring a prior kCustomProfile puts prior custom back.
+  ClearWallKitPreviewFromRoom(
+      room, static_cast<uint8_t>(Room::WallKitPreviewMode::kCustomProfile), 7,
+      prior_custom, /*render=*/false);
+  EXPECT_EQ(room.wall_kit_preview_mode(),
+            Room::WallKitPreviewMode::kCustomProfile);
+  ASSERT_TRUE(room.compiled_wall_profile().has_value());
+  EXPECT_EQ(room.compiled_wall_profile()->sync_style, 0x81);
+  EXPECT_TRUE(room.background_palette_overrides().empty());
+
+  // Clearing back to kAuto leaves preview off cleanly.
+  ClearWallKitPreviewFromRoom(
+      room, static_cast<uint8_t>(Room::WallKitPreviewMode::kAuto), 0,
+      std::nullopt, /*render=*/false);
+  EXPECT_EQ(room.wall_kit_preview_mode(), Room::WallKitPreviewMode::kAuto);
+  EXPECT_TRUE(room.background_palette_overrides().empty());
 }
 
 }  // namespace
