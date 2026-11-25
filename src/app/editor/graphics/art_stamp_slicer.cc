@@ -450,7 +450,6 @@ absl::StatusOr<DungeonCustomObjectExportResult> ExportDungeonCustomObject(
   }
 
   zelda3::CustomObject obj;
-  obj.id = 0x6E;
   for (const auto& placement : slice.placements) {
     if (placement.is_empty || placement.unique_tile_index < 0) {
       continue;
