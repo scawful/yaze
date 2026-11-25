@@ -1206,5 +1206,29 @@ TEST(ReviewBoardTest, AgentReviewCardScreenshotLazyDecodeAndCleanup) {
   EXPECT_EQ(view.LoadedShowcaseTextureCount(), 0u);
 }
 
+TEST(ReviewBoardTest,
+     SetProjectContextBindsReviewBoardsDirAndCountWaitingBoardsWorksClosed) {
+  TempDir temp;
+  const fs::path boards_dir = temp.path() / "custom_boards";
+  const fs::path board_dir = boards_dir / "q200-001";
+  WriteText(board_dir / "board.json", ValidBoard("q200-001").dump(2));
+
+  project::YazeProject project;
+  project.name = "Proj";
+  project.filepath = (temp.path() / "project.yaze").string();
+  project.planning.review_boards_dir = "custom_boards";
+
+  ReviewBoardsView view;
+  view.SetProjectContext(&project);
+  // CountWaitingBoards must poll cleanly without requiring Draw().
+  EXPECT_EQ(view.CountWaitingBoards(), 1);
+  ASSERT_EQ(view.scan().boards.size(), 1u);
+  EXPECT_EQ(view.scan().boards[0].id, "q200-001");
+
+  // Clearing project context unbinds the project board list cleanly.
+  view.SetProjectContext(nullptr);
+  EXPECT_EQ(view.CountWaitingBoards(), 0);
+}
+
 }  // namespace
 }  // namespace yaze::editor

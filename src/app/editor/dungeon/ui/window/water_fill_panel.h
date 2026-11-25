@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_DUNGEON_PANELS_WATER_FILL_PANEL_H
 #define YAZE_APP_EDITOR_DUNGEON_PANELS_WATER_FILL_PANEL_H
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,8 @@
 #include "zelda3/dungeon/water_fill_zone.h"
 
 namespace yaze::editor {
+
+class UndoManager;
 
 class WaterFillPanel : public WindowContent {
  public:
@@ -28,6 +31,9 @@ class WaterFillPanel : public WindowContent {
   void SetCanvasViewer(DungeonCanvasViewer* viewer) { viewer_ = viewer; }
   void SetInteraction(DungeonObjectInteraction* interaction) {
     interaction_ = interaction;
+  }
+  void SetUndoManager(UndoManager* undo_manager) {
+    undo_manager_ = undo_manager;
   }
 
   void Draw(bool* p_open) override;
@@ -53,21 +59,31 @@ class WaterFillPanel : public WindowContent {
 
   template <typename Edit>
   void EditRoomWaterFill(int room_id, Edit edit) {
-    const auto* context = RoomEditContext(room_id);
-    if (!context)
+    if (interaction_ && RoomEditContext(room_id) != nullptr) {
+      (void)interaction_->EditRoomWaterFill(room_id, [&](zelda3::Room& room) {
+        edit(room);
+        return true;
+      });
+      if (viewer_ && viewer_->rom()) {
+        viewer_->rom()->set_dirty(true);
+      }
       return;
-    // A panel command is separate from any pending canvas paint stroke.
-    interaction_->HandleMouseRelease();
-    context->NotifyMutation(MutationDomain::kWaterFill);
-    edit((*viewer_->rooms())[room_id]);
-    context->NotifyInvalidateCache(MutationDomain::kWaterFill);
+    }
+    (void)ApplyRoomWaterFillMutation(room_id, [&](zelda3::Room& room) {
+      edit(room);
+      return true;
+    });
   }
+
+  bool ApplyRoomWaterFillMutation(
+      int room_id, const std::function<bool(zelda3::Room&)>& mutate);
 
   std::string last_io_status_;
   std::string last_io_error_;
 
   DungeonCanvasViewer* viewer_ = nullptr;
   DungeonObjectInteraction* interaction_ = nullptr;
+  UndoManager* undo_manager_ = nullptr;
 };
 
 }  // namespace yaze::editor

@@ -1097,35 +1097,58 @@ bool TilePaintingManager::PickTile16FromHoveredCanvas() {
   return true;
 }
 
+void TilePaintingManager::ApplyModeSwitch(EditingMode next_mode) {
+  SuspendCanvasGestures();
+  if (callbacks_.cancel_entity_drag) {
+    callbacks_.cancel_entity_drag();
+  }
+  if (callbacks_.stop_annotations) {
+    callbacks_.stop_annotations();
+  }
+  if (callbacks_.set_editing_mode) {
+    callbacks_.set_editing_mode(next_mode);
+    return;
+  }
+  if (deps_.current_mode) {
+    *deps_.current_mode = next_mode;
+  }
+  if (deps_.entity_edit_mode) {
+    *deps_.entity_edit_mode = EntityEditMode::NONE;
+  }
+  if (deps_.ow_map_canvas) {
+    deps_.ow_map_canvas->SetUsageMode(
+        next_mode == EditingMode::MOUSE ? gui::CanvasUsage::kEntityManipulation
+                                        : gui::CanvasUsage::kTilePainting);
+  }
+  if (callbacks_.sync_split_canvas_settings) {
+    callbacks_.sync_split_canvas_settings();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // ToggleBrushTool - switch between DRAW_TILE and MOUSE modes
 // ---------------------------------------------------------------------------
 void TilePaintingManager::ToggleBrushTool() {
-  if (*deps_.current_mode == EditingMode::DRAW_TILE) {
-    *deps_.current_mode = EditingMode::MOUSE;
-  } else {
-    *deps_.current_mode = EditingMode::DRAW_TILE;
+  if (!deps_.current_mode) {
+    return;
   }
-
-  if (*deps_.current_mode == EditingMode::MOUSE) {
-    deps_.ow_map_canvas->SetUsageMode(gui::CanvasUsage::kEntityManipulation);
-  } else {
-    deps_.ow_map_canvas->SetUsageMode(gui::CanvasUsage::kTilePainting);
-  }
+  const EditingMode next_mode = (*deps_.current_mode == EditingMode::DRAW_TILE)
+                                    ? EditingMode::MOUSE
+                                    : EditingMode::DRAW_TILE;
+  ApplyModeSwitch(next_mode);
 }
 
 // ---------------------------------------------------------------------------
 // ActivateFillTool - toggle FILL_TILE mode on/off
 // ---------------------------------------------------------------------------
 void TilePaintingManager::ActivateFillTool() {
-  if (*deps_.current_mode == EditingMode::FILL_TILE) {
-    *deps_.current_mode = EditingMode::DRAW_TILE;
-  } else {
-    *deps_.current_mode = EditingMode::FILL_TILE;
+  if (!deps_.current_mode) {
+    return;
   }
-
-  // Fill tool is still a tile painting interaction.
-  deps_.ow_map_canvas->SetUsageMode(gui::CanvasUsage::kTilePainting);
+  const EditingMode next_mode = (*deps_.current_mode == EditingMode::FILL_TILE)
+                                    ? EditingMode::DRAW_TILE
+                                    : EditingMode::FILL_TILE;
+  ApplyModeSwitch(next_mode);
 }
 
 }  // namespace yaze::editor

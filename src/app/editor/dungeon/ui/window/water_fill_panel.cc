@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/core/undo_manager.h"
+#include "app/editor/dungeon/dungeon_undo_actions.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
@@ -22,6 +24,101 @@
 #include "zelda3/dungeon/water_fill_zone.h"
 
 namespace yaze::editor {
+
+namespace {
+
+WaterFillSnapshot CaptureWaterFillSnapshot(const zelda3::Room& room) {
+  WaterFillSnapshot snap;
+  snap.sram_bit_mask = room.water_fill_sram_bit_mask();
+  const auto& tiles = room.water_fill_zone().tiles;
+  for (size_t i = 0; i < tiles.size(); ++i) {
+    if (tiles[i] != 0) {
+      snap.offsets.push_back(static_cast<uint16_t>(i));
+    }
+  }
+  return snap;
+}
+
+void RestoreWaterFillSnapshot(DungeonRoomStore* rooms, Rom* rom, int room_id,
+                              const WaterFillSnapshot& snap) {
+  if (!rooms || room_id < 0 || room_id >= static_cast<int>(rooms->size())) {
+    return;
+  }
+  auto& room = (*rooms)[room_id];
+  room.ClearWaterFillZone();
+  room.set_water_fill_sram_bit_mask(snap.sram_bit_mask);
+  for (uint16_t off : snap.offsets) {
+    room.SetWaterFillTile(static_cast<int>(off % 64),
+                          static_cast<int>(off / 64),
+                          /*filled=*/true);
+  }
+  room.MarkWaterFillDirty();
+  if (rom) {
+    rom->set_dirty(true);
+  }
+}
+
+}  // namespace
+
+bool WaterFillPanel::ApplyRoomWaterFillMutation(
+    int room_id, const std::function<bool(zelda3::Room&)>& mutate) {
+  if (!viewer_ || !viewer_->rooms() || room_id < 0 ||
+      room_id >= static_cast<int>(viewer_->rooms()->size()) || !mutate) {
+    return false;
+  }
+  auto* rooms = viewer_->rooms();
+  Rom* rom = viewer_->rom();
+
+  if (interaction_) {
+    const auto* ctx =
+        interaction_->entity_coordinator().tile_handler().context();
+    if (ctx && ctx->rooms == rooms && ctx->on_mutation &&
+        ctx->on_invalidate_cache) {
+      const bool changed = interaction_->EditRoomWaterFill(room_id, mutate);
+      if (changed && rom) {
+        rom->set_dirty(true);
+      }
+      return changed;
+    }
+  }
+
+  if (interaction_) {
+    interaction_->HandleMouseRelease();
+  }
+  auto& room = (*rooms)[room_id];
+  WaterFillSnapshot before;
+  if (undo_manager_) {
+    before = CaptureWaterFillSnapshot(room);
+  }
+  const bool changed = mutate(room);
+  if (!changed) {
+    return false;
+  }
+  room.MarkWaterFillDirty();
+  if (rom) {
+    rom->set_dirty(true);
+  }
+  if (undo_manager_) {
+    auto after = CaptureWaterFillSnapshot(room);
+    if (before.sram_bit_mask != after.sram_bit_mask ||
+        before.offsets != after.offsets) {
+      undo_manager_->Push(std::make_unique<DungeonWaterFillAction>(
+          room_id, std::move(before), std::move(after),
+          [rooms, rom](int rid, const WaterFillSnapshot& snap) {
+            RestoreWaterFillSnapshot(rooms, rom, rid, snap);
+          }));
+    }
+  }
+  if (interaction_) {
+    if (const auto* ctx =
+            interaction_->entity_coordinator().tile_handler().context();
+        ctx && ctx->current_room_id == room_id) {
+      ctx->NotifyMutation(MutationDomain::kWaterFill);
+      ctx->NotifyInvalidateCache(MutationDomain::kWaterFill);
+    }
+  }
+  return true;
+}
 
 void WaterFillPanel::Draw(bool* p_open) {
   (void)p_open;
@@ -63,7 +160,7 @@ void WaterFillPanel::Draw(bool* p_open) {
            "reopen it before authoring zones."));
     if (interaction_ && interaction_->mode_manager().GetMode() ==
                             InteractionMode::PaintWaterFill) {
-      interaction_->mode_manager().SetMode(InteractionMode::Select);
+      interaction_->SetPaintMode(InteractionMode::Select);
     }
     ImGui::Separator();
   }
@@ -95,12 +192,22 @@ void WaterFillPanel::Draw(bool* p_open) {
             last_io_status_.clear();
           } else {
             auto zones = std::move(zones_or.value());
+            size_t applied = 0;
             for (const auto& z : zones) {
               if (z.room_id < 0 ||
                   z.room_id >= static_cast<int>(rooms->size())) {
                 continue;
               }
-              ApplyZoneToRoom(z, &(*rooms)[z.room_id]);
+              if (ApplyRoomWaterFillMutation(z.room_id,
+                                             [&](zelda3::Room& room) {
+                                               ApplyZoneToRoom(z, &room);
+                                               return true;
+                                             })) {
+                ++applied;
+              }
+            }
+            if (applied > 0 && viewer_->rom()) {
+              viewer_->rom()->set_dirty(true);
             }
             viewer_->set_show_water_fill_overlay(true);
             last_io_status_ = absl::StrFormat("Imported %zu zone(s) from %s",
@@ -123,13 +230,26 @@ void WaterFillPanel::Draw(bool* p_open) {
       } else {
         int changed = 0;
         for (const auto& z : zones) {
-          auto& r = (*rooms)[z.room_id];
-          if (r.water_fill_sram_bit_mask() != z.sram_bit_mask) {
-            r.set_water_fill_sram_bit_mask(z.sram_bit_mask);
-            ++changed;
+          if (z.room_id < 0 || z.room_id >= static_cast<int>(rooms->size())) {
+            continue;
+          }
+          if ((*rooms)[z.room_id].water_fill_sram_bit_mask() !=
+              z.sram_bit_mask) {
+            if (ApplyRoomWaterFillMutation(z.room_id, [&](zelda3::Room& room) {
+                  if (room.water_fill_sram_bit_mask() == z.sram_bit_mask) {
+                    return false;
+                  }
+                  room.set_water_fill_sram_bit_mask(z.sram_bit_mask);
+                  return true;
+                })) {
+              ++changed;
+            }
           }
         }
         if (changed > 0) {
+          if (viewer_->rom()) {
+            viewer_->rom()->set_dirty(true);
+          }
           viewer_->set_show_water_fill_overlay(true);
         }
         last_io_status_ =
@@ -212,11 +332,10 @@ void WaterFillPanel::Draw(bool* p_open) {
         gui::DisabledScope disabled(!can_paint);
         if (ImGui::Checkbox(tr("Paint Mode"), &is_painting)) {
           if (is_painting) {
-            interaction_->mode_manager().SetMode(
-                InteractionMode::PaintWaterFill);
+            interaction_->SetPaintMode(InteractionMode::PaintWaterFill);
             viewer_->set_show_water_fill_overlay(true);
           } else {
-            interaction_->mode_manager().SetMode(InteractionMode::Select);
+            interaction_->SetPaintMode(InteractionMode::Select);
           }
         }
       }

@@ -531,7 +531,11 @@ absl::Status MapRefreshCoordinator::RefreshPaletteUsers(
       group != "sprites_aux3") {
     return absl::OkStatus();
   }
+  const bool is_sprite_group =
+      (group == "global_sprites" || group == "sprites_aux1" ||
+       group == "sprites_aux2" || group == "sprites_aux3");
   bool refreshed = false;
+  bool queued_sprite_textures = false;
   for (int id = 0; id < ctx_.overworld->materialized_map_count(); ++id) {
     auto* map = ctx_.overworld->mutable_overworld_map(id);
     if (!map || map->current_palette().empty()) {
@@ -561,7 +565,27 @@ absl::Status MapRefreshCoordinator::RefreshPaletteUsers(
     }
     refreshed = true;
   }
-  if (ctx_.renderer) {
+  if (is_sprite_group) {
+    if (ctx_.refresh_sprite_previews) {
+      RETURN_IF_ERROR(ctx_.refresh_sprite_previews());
+    } else if (ctx_.sprite_previews && ctx_.palette) {
+      for (auto& preview : *ctx_.sprite_previews) {
+        if (!preview.is_active() || !preview.surface()) {
+          continue;
+        }
+        preview.SetPalette(*ctx_.palette);
+        gfx::Arena::Get().QueueTextureCommand(
+            preview.texture() ? gfx::Arena::TextureCommandType::UPDATE
+                              : gfx::Arena::TextureCommandType::CREATE,
+            &preview);
+        queued_sprite_textures = true;
+      }
+    }
+  }
+  if (ctx_.invalidate_overlay_layers) {
+    ctx_.invalidate_overlay_layers();
+  }
+  if (ctx_.renderer && (refreshed || queued_sprite_textures)) {
     gfx::Arena::Get().ProcessTextureQueue(ctx_.renderer);
   }
   // This path updates display colors only. Do not invalidate/reload sheets or
@@ -578,6 +602,24 @@ absl::Status MapRefreshCoordinator::RefreshMapPalette(int map_id) {
   PrepareMapForRefresh(ctx_, current_map);
   RETURN_IF_ERROR(current_map->LoadPalette());
   const auto current_map_palette = current_map->current_palette();
+  bool queued_textures = false;
+  auto update_map_bitmap_palette = [&](int idx, const gfx::SnesPalette& pal) {
+    if (idx < 0 || idx >= static_cast<int>(ctx_.maps_bmp->size())) {
+      return;
+    }
+    auto& bitmap = (*ctx_.maps_bmp)[idx];
+    if (bitmap.is_active() && bitmap.surface()) {
+      bitmap.SetPalette(pal);
+      gfx::Arena::Get().QueueTextureCommand(
+          bitmap.texture() ? gfx::Arena::TextureCommandType::UPDATE
+                           : gfx::Arena::TextureCommandType::CREATE,
+          &bitmap);
+      bitmap.set_modified(false);
+      queued_textures = true;
+    } else {
+      bitmap.set_modified(true);
+    }
+  };
   // Use centralized version detection
   auto rom_version = zelda3::OverworldVersionHelper::GetVersion(*ctx_.rom);
   bool use_v3_area_sizes =
@@ -624,15 +666,15 @@ absl::Status MapRefreshCoordinator::RefreshMapPalette(int map_id) {
         }
         PrepareMapForRefresh(ctx_, sibling_map);
         RETURN_IF_ERROR(sibling_map->LoadPalette());
-        (*ctx_.maps_bmp)[sibling_index].SetPalette(
-            sibling_map->current_palette());
+        update_map_bitmap_palette(sibling_index,
+                                  sibling_map->current_palette());
         if (ctx_.current_graphics_set) {
           ctx_.current_graphics_set->erase(sibling_index);
         }
       }
     } else {
       // Small area - only update current map
-      (*ctx_.maps_bmp)[target_map].SetPalette(current_map_palette);
+      update_map_bitmap_palette(target_map, current_map_palette);
     }
   } else {
     // Legacy logic for vanilla and v2 ROMs
@@ -652,11 +694,8 @@ absl::Status MapRefreshCoordinator::RefreshMapPalette(int map_id) {
 
         // SAFETY: Only set palette if bitmap has a valid surface
         // Use sibling map's own loaded palette
-        if ((*ctx_.maps_bmp)[sibling_index].is_active() &&
-            (*ctx_.maps_bmp)[sibling_index].surface()) {
-          (*ctx_.maps_bmp)[sibling_index].SetPalette(
-              sibling_map->current_palette());
-        }
+        update_map_bitmap_palette(sibling_index,
+                                  sibling_map->current_palette());
         if (ctx_.current_graphics_set) {
           ctx_.current_graphics_set->erase(sibling_index);
         }
@@ -664,14 +703,17 @@ absl::Status MapRefreshCoordinator::RefreshMapPalette(int map_id) {
     }
 
     // SAFETY: Only set palette if bitmap has a valid surface
-    if ((*ctx_.maps_bmp)[target_map].is_active() &&
-        (*ctx_.maps_bmp)[target_map].surface()) {
-      (*ctx_.maps_bmp)[target_map].SetPalette(current_map_palette);
-    }
+    update_map_bitmap_palette(target_map, current_map_palette);
   }
 
   if (ctx_.current_graphics_set) {
     ctx_.current_graphics_set->erase(target_map);
+  }
+  if (ctx_.invalidate_overlay_layers) {
+    ctx_.invalidate_overlay_layers();
+  }
+  if (ctx_.renderer && queued_textures) {
+    gfx::Arena::Get().ProcessTextureQueue(ctx_.renderer);
   }
 
   // The area above is the edit target; the selector and Tile16 preview still

@@ -109,7 +109,9 @@ class ObjectSelectorContent : public WindowContent {
   void SetAgentOptimizedLayout(bool enabled);
 
   // Object operations
+  void ActivatePlaceTool();
   void CancelPlacement();  // Cancel current object placement
+  DungeonCanvasViewer* ResolveCanvasViewer();
 
   void SetToastManager(ToastManager* toast_manager) {
     toast_manager_ = toast_manager;
@@ -125,8 +127,6 @@ class ObjectSelectorContent : public WindowContent {
   void DetachRuntimeContext();
 
  private:
-  DungeonCanvasViewer* ResolveCanvasViewer();
-
   // Drawing methods
   void DrawObjectSelector(float minimum_grid_height = 1.0f);
   void DrawContent(bool show_placement_summary);

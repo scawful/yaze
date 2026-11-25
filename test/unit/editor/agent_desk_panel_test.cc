@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "app/editor/agent/agent_ui_controller.h"
+#include "app/editor/agent/review_board.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/menu/right_drawer_manager.h"
@@ -522,6 +523,31 @@ TEST(AgentDeskPanelTest, RenderSmokeDeskRunnerDrawerAndPlanningOps) {
 
   controller.runner_view()->Shutdown();
   ImGui::DestroyContext(ctx);
+}
+
+TEST(AgentDeskPanelTest, OpenLiveProposalsForwardsPacketPathToReviewAction) {
+  WorkspaceWindowManager wm;
+  wm.RegisterSession(0);
+  wm.SetActiveSession(0);
+  RightDrawerManager drawer;
+  AgentUiController controller;
+  controller.Initialize(nullptr, nullptr, &drawer, &wm, nullptr);
+
+  AgentReviewActionChip captured;
+  int action_calls = 0;
+  controller.SetReviewActionCallback(
+      [&](const AgentReviewActionChip& chip) -> absl::Status {
+        captured = chip;
+        ++action_calls;
+        return absl::OkStatus();
+      });
+
+  controller.OpenLiveProposals(0x12, "proposals/packet_0x12.json");
+  EXPECT_EQ(action_calls, 1);
+  EXPECT_EQ(captured.command, "proposal.load");
+  EXPECT_EQ(captured.proposal_path, "proposals/packet_0x12.json");
+  ASSERT_TRUE(captured.map_id.has_value());
+  EXPECT_EQ(*captured.map_id, 0x12);
 }
 
 #else

@@ -18,6 +18,7 @@
 #import "app/platform/native_menu_bridge.h"
 #import "app/platform/mac_document_delegate.h"
 #import "core/project.h"
+#include "core/project_workspace.h"
 #import "util/file_util.h"
 #include "util/log.h"
 #import "app/editor/editor.h"
@@ -1103,6 +1104,9 @@ void PollNativeMenuTestActions() {
 @end
 
 extern "C" void yaze_initialize_cocoa() {
+  if ([NSApp delegate] != nil) {
+    return;
+  }
   @autoreleasepool {
     AppDelegate *delegate = [[AppDelegate alloc] init];
     [NSApplication sharedApplication];
@@ -1111,13 +1115,45 @@ extern "C" void yaze_initialize_cocoa() {
   }
 }
 
+namespace yaze::platform {
+
+std::string TakeCocoaStartupPath() {
+  @autoreleasepool {
+    if (auto* delegate = (AppDelegate*)[NSApp delegate]) {
+      return [delegate takeStartupPath];
+    }
+  }
+  return {};
+}
+
+}  // namespace yaze::platform
+
 extern "C" int yaze_run_cocoa_app_delegate(const yaze::AppConfig& config) {
   yaze_initialize_cocoa();
 
   yaze::AppConfig effective_config = config;
   auto* delegate = (AppDelegate*)[NSApp delegate];
   if (effective_config.rom_file.empty()) {
-    effective_config.rom_file = [delegate takeStartupPath];
+    const std::string startup_path = [delegate takeStartupPath];
+    if (!startup_path.empty()) {
+      effective_config.rom_file = startup_path;
+      // Finder/Dock opens can arrive during Cocoa launch after main() ran
+      // project workspace & editor_control resolution. Apply both before
+      // Application::Initialize and SetupEditorHttpServer inspect them.
+      for (const auto& [name, value] :
+           yaze::project::ApplyProjectWorkspaceEnvironment(
+               effective_config.rom_file)) {
+        LOG_INFO("App", "Project workspace: %s=%s", name.c_str(),
+                 value.c_str());
+      }
+      if (!effective_config.editor_control &&
+          yaze::project::ReadProjectEditorControl(
+              yaze::project::ProjectFileForPath(effective_config.rom_file))) {
+        effective_config.editor_control = true;
+        effective_config.enable_api = true;
+        LOG_INFO("App", "Editor control on (project setting)");
+      }
+    }
   }
 
   // Initialize the Application singleton with the provided config

@@ -3,10 +3,12 @@
 #include <memory>
 #include <utility>
 
+#include "app/editor/agent/review_board.h"
 #include "app/editor/agent/ui/review_boards/review_boards_view.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/editor/registry/content_registry.h"
+#include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 
 #ifdef YAZE_HAS_AGENT_DESK_UI
@@ -72,9 +74,10 @@ void AgentUiController::Initialize(ToastManager* toast_manager,
                                                const std::string& boards_dir) {
     OpenReviewBoard(board_id, boards_dir);
   };
-  desk_callbacks.on_open_live_proposals = [this](int map_id) {
-    OpenLiveProposals(map_id);
-  };
+  desk_callbacks.on_open_live_proposals =
+      [this](int map_id, const std::string& packet_path) {
+        OpenLiveProposals(map_id, packet_path);
+      };
   desk_callbacks.on_open_character = open_character_;
   desk_callbacks.on_open_full_desk = [this]() {
     OpenFullDesk();
@@ -358,8 +361,23 @@ void AgentUiController::OpenReviewShowcase(const std::string& card_id,
   }
 }
 
-void AgentUiController::OpenLiveProposals(int map_id) {
-  if (window_manager_) {
+void AgentUiController::OpenLiveProposals(int map_id,
+                                          const std::string& packet_path) {
+  if (!packet_path.empty() && review_action_callback_) {
+    AgentReviewActionChip chip;
+    chip.command = "proposal.load";
+    chip.proposal_path = packet_path;
+    if (map_id >= 0) {
+      chip.map_id = map_id;
+    }
+    const absl::Status status = review_action_callback_(chip);
+    if (!status.ok()) {
+      if (toast_manager_) {
+        toast_manager_->Show(std::string(status.message()), ToastType::kError);
+      }
+      return;
+    }
+  } else if (window_manager_) {
     const size_t sid = window_manager_->GetActiveSessionId();
     window_manager_->OpenWindow(sid, "overworld.proposals");
   }

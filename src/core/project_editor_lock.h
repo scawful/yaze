@@ -1,9 +1,12 @@
 #ifndef YAZE_CORE_PROJECT_EDITOR_LOCK_H_
 #define YAZE_CORE_PROJECT_EDITOR_LOCK_H_
 
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -37,6 +40,18 @@ absl::StatusOr<EditorLockRecord> ParseEditorLock(const std::string& text);
 // "owner (pid N, since HH:MMZ)", as project_rom_lock.py describes a holder.
 std::string DescribeEditorLock(const EditorLockRecord& record);
 
+// Metadata persisted in `<lock_path>.lease` when the editor temporarily yields
+// project ROM write access to an external writer with a bounded TTL.
+struct EditorLockLease {
+  std::string token;
+  std::string owner;
+  long pid = 0;
+  int ttl_seconds = 0;
+  std::string granted_at;
+  std::string expires_at;
+  int64_t expires_epoch_ms = 0;
+};
+
 class ProjectEditorLock {
  public:
   ProjectEditorLock() = default;
@@ -52,6 +67,27 @@ class ProjectEditorLock {
   absl::Status Acquire(const std::filesystem::path& path,
                        const std::string& owner);
 
+  // Temporarily yield ROM write access to an external writer for up to
+  // `ttl_seconds`. Writes `<lock_path>.lease` and blocks editor saves until
+  // `ReacquireLease(token)` is called or the lease expires.
+  absl::Status YieldLease(int ttl_seconds, std::string* out_token);
+
+  // Reclaim exclusive ROM write access after an external writer finishes,
+  // validating `token` and removing `<lock_path>.lease`.
+  absl::Status ReacquireLease(std::string_view token);
+
+  // True when an unexpired cooperative lease is currently yielded.
+  bool IsLeaseActive() const;
+
+  // Returns OkStatus unless a cooperative lease is active (in which case saves
+  // must block until ReacquireLease or expiry).
+  absl::Status CheckSaveAllowed() const;
+
+  static std::filesystem::path LeaseSidecarPath(
+      const std::filesystem::path& lock_path);
+  static std::optional<EditorLockLease> ReadActiveLease(
+      const std::filesystem::path& lock_path);
+
   // Remove the lock file if this object created it and it still names this
   // process. Safe to call more than once.
   void Release();
@@ -60,9 +96,14 @@ class ProjectEditorLock {
   const std::filesystem::path& path() const { return path_; }
 
  private:
+  void ClearExpiredOrStaleLease() const;
+
   std::filesystem::path path_;
+  std::string owner_;
   long pid_ = 0;
   bool owns_file_ = false;
+  mutable std::string active_lease_token_;
+  mutable std::chrono::steady_clock::time_point active_lease_deadline_{};
 };
 
 }  // namespace yaze::core

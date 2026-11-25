@@ -52,7 +52,8 @@ void OverworldCanvasRenderer::DrawAnnotationControls() {
 }
 
 bool OverworldCanvasRenderer::DrawAnnotationLayer(
-    const gui::CanvasRuntime& canvas_rt, const OverworldCanvasLayout& layout) {
+    const gui::CanvasRuntime& canvas_rt, const OverworldCanvasLayout& layout,
+    bool allow_input) {
   SyncAnnotationTarget();
   if (canvas_rt.draw_list == nullptr || canvas_rt.scale <= 0.0f)
     return false;
@@ -64,8 +65,8 @@ bool OverworldCanvasRenderer::DrawAnnotationLayer(
 
   // A press on another map moves the tool to that map before the press is
   // handled, so a mark always lands on the map under the pointer.
-  if (annotation_tool_.active() && AnnotationToolIsIdle(annotation_tool_) &&
-      canvas_rt.hovered &&
+  if (allow_input && annotation_tool_.active() &&
+      AnnotationToolIsIdle(annotation_tool_) && canvas_rt.hovered &&
       ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
       ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
     const ImVec2 canvas_point(
@@ -131,7 +132,7 @@ bool OverworldCanvasRenderer::DrawAnnotationLayer(
                                  0.0f, 2.0f, ImDrawFlags_None);
     canvas_rt.draw_list->PopClipRect();
   }
-  return annotation_tool_.DrawCanvas(frame, /*interactive=*/true);
+  return annotation_tool_.DrawCanvas(frame, allow_input);
 }
 
 }  // namespace yaze::editor

@@ -304,9 +304,20 @@ void ProposalDrawer::DrawActionButtons() {
   bool is_pending = p.status == cli::ProposalRegistry::ProposalStatus::kPending;
 
   if (is_pending) {
-    if (ImGui::Button(ICON_MD_CHECK " Accept", ImVec2(-1, 0))) {
-      action_status_ = AcceptProposal(p.id);
+    ImGui::TextDisabled(
+        "%s", tr("Legacy proposal apply is disabled here. Review live packets "
+                 "in the Proposal Inbox."));
+    if (ImGui::Button(ICON_MD_INBOX " Open Proposal Inbox", ImVec2(-1, 0))) {
       action_feedback_.clear();
+      if (open_proposal_inbox_callback_) {
+        open_proposal_inbox_callback_();
+        action_status_ = absl::OkStatus();
+        action_feedback_ = "Opened Proposal Inbox.";
+      } else {
+        action_status_ = absl::FailedPreconditionError(
+            "Open Proposal Inbox from the Project menu (Project -> "
+            "Proposals).");
+      }
     }
 
     // Reject button (only for pending proposals)

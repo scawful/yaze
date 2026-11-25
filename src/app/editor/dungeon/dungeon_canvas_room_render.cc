@@ -195,21 +195,10 @@ void DungeonCanvasViewer::HandleRoomCanvasDropTargets(zelda3::Room& room,
     if (dungeon_coords::IsWithinBounds(room_x, room_y)) {
       const int sprite_x = room_x / dungeon_coords::kSpriteTileSize;
       const int sprite_y = room_y / dungeon_coords::kSpriteTileSize;
-      zelda3::Sprite new_sprite(static_cast<uint8_t>(sprite_drop.sprite_id),
-                                static_cast<uint8_t>(sprite_x),
-                                static_cast<uint8_t>(sprite_y), 0, 0);
-      if (auto* ctx = object_interaction_.entity_coordinator()
-                          .sprite_handler()
-                          .context()) {
-        ctx->NotifyMutation(MutationDomain::kSprites);
-      }
-      room.GetSprites().push_back(new_sprite);
-      room.MarkSpritesDirty();
-      if (auto* ctx = object_interaction_.entity_coordinator()
-                          .sprite_handler()
-                          .context()) {
-        ctx->NotifyInvalidateCache(MutationDomain::kSprites);
-      }
+      (void)object_interaction_.entity_coordinator()
+          .sprite_handler()
+          .AddSpriteAt(static_cast<uint8_t>(sprite_drop.sprite_id), sprite_x,
+                       sprite_y);
     }
   }
 }

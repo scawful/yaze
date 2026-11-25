@@ -83,7 +83,7 @@ void CustomCollisionPanel::Draw(bool* p_open) {
       if (!room.has_custom_collision() && interaction_ &&
           interaction_->mode_manager().GetMode() ==
               InteractionMode::PaintCollision) {
-        interaction_->mode_manager().SetMode(InteractionMode::Select);
+        interaction_->SetPaintMode(InteractionMode::Select);
       }
       if (interaction_) {
         interaction_->EndCustomCollisionMutation();
@@ -183,10 +183,10 @@ void CustomCollisionPanel::Draw(bool* p_open) {
       gui::DisabledScope disabled(!collision_save_supported);
       if (ImGui::Checkbox(tr("Paint Mode"), &is_painting)) {
         if (is_painting) {
-          interaction_->mode_manager().SetMode(InteractionMode::PaintCollision);
+          interaction_->SetPaintMode(InteractionMode::PaintCollision);
           viewer_->set_show_custom_collision_overlay(true);
         } else {
-          interaction_->mode_manager().SetMode(InteractionMode::Select);
+          interaction_->SetPaintMode(InteractionMode::Select);
         }
       }
       gui::AutoRegisterLastItem("checkbox", "collision_paint_mode");
@@ -287,7 +287,7 @@ void CustomCollisionPanel::Draw(bool* p_open) {
         room.MarkCustomCollisionDirty();
         if (interaction_ && interaction_->mode_manager().GetMode() ==
                                 InteractionMode::PaintCollision) {
-          interaction_->mode_manager().SetMode(InteractionMode::Select);
+          interaction_->SetPaintMode(InteractionMode::Select);
         }
         if (interaction_) {
           interaction_->EndCustomCollisionMutation();

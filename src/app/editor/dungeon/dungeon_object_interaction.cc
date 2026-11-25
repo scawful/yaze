@@ -67,11 +67,19 @@ void DungeonObjectInteraction::HandleCanvasMouseInput() {
     return;
   }
 
-  // Handle Escape key to cancel any active placement mode
-  if (ImGui::IsKeyPressed(ImGuiKey_Escape) &&
-      entity_coordinator_.IsPlacementActive()) {
-    CancelPlacement();
-    return;
+  // Handle Escape key to cancel any active placement or paint mode
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    const auto active_mode = mode_manager_.GetMode();
+    if (entity_coordinator_.IsPlacementActive() ||
+        mode_manager_.IsPlacementActive()) {
+      CancelPlacement();
+      return;
+    }
+    if (active_mode == InteractionMode::PaintCollision ||
+        active_mode == InteractionMode::PaintWaterFill) {
+      SetPaintMode(InteractionMode::Select);
+      return;
+    }
   }
 
   if (hovered) {
@@ -217,7 +225,7 @@ void DungeonObjectInteraction::UpdateCollisionPainting(
 void DungeonObjectInteraction::UpdateWaterFillPainting(
     const ImVec2& canvas_mouse_pos) {
   if (!core::FeatureFlags::get().dungeon.kSaveWaterFillZones) {
-    mode_manager_.SetMode(InteractionMode::Select);
+    SetPaintMode(InteractionMode::Select);
     return;
   }
 
@@ -875,10 +883,20 @@ DungeonObjectInteraction::SetAllDoorsType(zelda3::DoorType type) {
 DoorInteractionHandler::DoorTypeBulkResult
 DungeonObjectInteraction::SetSelectedDoorsType(zelda3::DoorType type) {
   std::vector<size_t> indices;
-  if (HasEntitySelection()) {
-    const auto entity = GetSelectedEntity();
-    if (entity.type == EntityType::Door)
+  const auto& selected_entities = entity_coordinator_.GetSelectedEntities();
+  indices.reserve(selected_entities.size());
+  for (const auto& entity : selected_entities) {
+    if (entity.type == EntityType::Door &&
+        std::find(indices.begin(), indices.end(), entity.index) ==
+            indices.end()) {
       indices.push_back(entity.index);
+    }
+  }
+  if (indices.empty() && HasEntitySelection()) {
+    const auto entity = GetSelectedEntity();
+    if (entity.type == EntityType::Door) {
+      indices.push_back(entity.index);
+    }
   }
   auto result = entity_coordinator_.door_handler().SetDoorsType(indices, type);
   if (result.status.ok())
@@ -1102,6 +1120,49 @@ void DungeonObjectInteraction::CancelPlacement() {
   if (mode_manager_.IsPlacementActive()) {
     mode_manager_.SetMode(InteractionMode::Select);
   }
+}
+
+void DungeonObjectInteraction::SetPaintMode(InteractionMode mode) {
+  const auto current_mode = mode_manager_.GetMode();
+  if (current_mode == InteractionMode::PaintCollision ||
+      current_mode == InteractionMode::PaintWaterFill) {
+    if (current_mode != mode) {
+      FinishPaintStroke();
+    }
+  }
+  if (mode == InteractionMode::PaintCollision ||
+      mode == InteractionMode::PaintWaterFill) {
+    CancelPlacement();
+    replace_armed_ = false;
+    mode_manager_.SetMode(mode);
+    return;
+  }
+  FinishPaintStroke();
+  if (mode_manager_.GetMode() != mode) {
+    mode_manager_.SetMode(mode);
+  }
+}
+
+bool DungeonObjectInteraction::EditRoomWaterFill(
+    int room_id, const std::function<bool(zelda3::Room&)>& edit) {
+  if (!rooms_ || room_id < 0 || room_id >= static_cast<int>(rooms_->size()) ||
+      !edit) {
+    return false;
+  }
+  HandleMouseRelease();
+  const int prev_room_id = interaction_context_.current_room_id;
+  interaction_context_.current_room_id = room_id;
+  interaction_context_.NotifyMutation(MutationDomain::kWaterFill);
+  const bool changed = edit((*rooms_)[room_id]);
+  if (changed) {
+    (*rooms_)[room_id].MarkWaterFillDirty();
+    if (interaction_context_.rom) {
+      interaction_context_.rom->set_dirty(true);
+    }
+  }
+  interaction_context_.NotifyInvalidateCache(MutationDomain::kWaterFill);
+  interaction_context_.current_room_id = prev_room_id;
+  return changed;
 }
 
 void DungeonObjectInteraction::DrawEntitySelectionHighlights() {

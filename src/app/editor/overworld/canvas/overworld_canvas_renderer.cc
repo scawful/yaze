@@ -457,14 +457,27 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
     }
 
     if (placing_project_entity) {
+      if (editor_->is_dragging_entity_) {
+        AbortStuckEntityDrag();
+      }
       gui::EndCanvas(editor_->ow_map_canvas_, canvas_rt, frame_opts);
       ImGui::EndChild();
       return;
     }
     // --- BEGIN ENTITY DRAG/DROP LOGIC ---
+    if (editor_->is_dragging_entity_ &&
+        (annotating || editor_->current_mode != EditingMode::MOUSE)) {
+      AbortStuckEntityDrag();
+    }
     if (!annotating && !flight_path_consumed_input) {
       (void)HandleEntityDragInteraction(
           canvas_rt, layout, editor_->current_world_, unified_layout);
+    }
+    if (editor_->is_dragging_entity_ &&
+        (!ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+         editor_->current_mode != EditingMode::MOUSE || annotating ||
+         flight_path_consumed_input)) {
+      AbortStuckEntityDrag();
     }
     // --- END ENTITY DRAG/DROP LOGIC ---
   }
@@ -479,10 +492,48 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   editor_->DrawItemInsertPopup();
 }
 
+void OverworldCanvasRenderer::AbortStuckEntityDrag() {
+  if (!editor_) {
+    CancelEntityDrag();
+    return;
+  }
+  if (editor_->dragged_entity_) {
+    if (entity_drag_entrance_ &&
+        editor_->dragged_entity_->entity_type_ ==
+            zelda3::GameEntity::EntityType::kEntrance) {
+      *static_cast<zelda3::OverworldEntrance*>(editor_->dragged_entity_) =
+          *entity_drag_entrance_;
+    } else if (entity_drag_exit_ && editor_->dragged_entity_->entity_type_ ==
+                                        zelda3::GameEntity::EntityType::kExit) {
+      *static_cast<zelda3::OverworldExit*>(editor_->dragged_entity_) =
+          *entity_drag_exit_;
+    } else if (entity_drag_origin_) {
+      editor_->dragged_entity_->set_x(static_cast<int>(entity_drag_origin_->x));
+      editor_->dragged_entity_->set_y(static_cast<int>(entity_drag_origin_->y));
+    }
+  }
+  editor_->drag_item_snapshot_.reset();
+  editor_->is_dragging_entity_ = false;
+  editor_->dragged_entity_ = nullptr;
+  editor_->dragged_entity_free_movement_ = false;
+  CancelEntityDrag();
+}
+
+void OverworldCanvasRenderer::InvalidateOverlayLayers() {
+  for (auto& [map_index, layer] : overlay_layers_) {
+    (void)map_index;
+    gfx::Arena::Get().RetireBitmap(layer.bitmap);
+  }
+  overlay_layers_.clear();
+}
+
 bool OverworldCanvasRenderer::HandleEntityDragInteraction(
     const gui::CanvasRuntime& canvas_rt, const OverworldCanvasLayout& layout,
     int active_world, bool unified_layout) {
   if (editor_->current_mode != EditingMode::MOUSE) {
+    if (editor_->is_dragging_entity_) {
+      AbortStuckEntityDrag();
+    }
     return false;
   }
   if (editor_->TryPlaceArmedItem()) {
@@ -872,11 +923,18 @@ void OverworldCanvasRenderer::DrawSplitOverworldCanvas() {
   } else {
     editor_->hovered_map_ = -1;
   }
+  if (editor_->is_dragging_entity_ &&
+      (editor_->current_mode != EditingMode::MOUSE ||
+       annotation_tool_.active() ||
+       !ImGui::IsMouseDown(ImGuiMouseButton_Left))) {
+    AbortStuckEntityDrag();
+  }
   if (!editor_->is_dragging_entity_) {
     split_entity_drag_pane_.reset();
   }
   if (editor_->tile_painting_ && !editor_->tile_painting_->HasActiveGesture() &&
-      !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      !ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+      !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
     split_tile_gesture_pane_.reset();
   }
 }
@@ -1075,6 +1133,15 @@ void OverworldCanvasRenderer::DrawSplitPane(
 
       const bool placing_project_entity =
           editor_->lyra_canvas_.entity_placement_active();
+      if (placing_project_entity) {
+        annotation_tool_.Stop();
+      }
+      const bool annotating = annotation_tool_.active();
+      if (editor_->is_dragging_entity_ &&
+          (placing_project_entity || annotating ||
+           editor_->current_mode != EditingMode::MOUSE)) {
+        AbortStuckEntityDrag();
+      }
       if (pane_state.world == 2 && editor_->lyra_canvas_.loaded()) {
         const auto assets = editor_->lyra_canvas_.PrepareMapAssets(
             editor_->overworld_, editor_->game_state_);
@@ -1085,7 +1152,7 @@ void OverworldCanvasRenderer::DrawSplitPane(
         if (editor_->show_entities_) {
           editor_->lyra_canvas_.DrawEntities(
               canvas_rt, pane_state.world, editor_->game_state_, single_layout);
-          if (canvas_rt.hovered) {
+          if (canvas_rt.hovered && !annotating) {
             editor_->lyra_canvas_.HandleEntityInput(
                 canvas_rt, pane_state.world, editor_->overworld_,
                 editor_->undo_manager_, single_layout);
@@ -1102,7 +1169,7 @@ void OverworldCanvasRenderer::DrawSplitPane(
                  editor_->show_entities_) {
         editor_->lyra_canvas_.DrawEntities(canvas_rt, pane_state.world,
                                            editor_->game_state_, single_layout);
-        if (canvas_rt.hovered) {
+        if (canvas_rt.hovered && !annotating) {
           editor_->lyra_canvas_.HandleEntityInput(
               canvas_rt, pane_state.world, editor_->overworld_,
               editor_->undo_manager_, single_layout);
@@ -1112,7 +1179,7 @@ void OverworldCanvasRenderer::DrawSplitPane(
       DrawTile16PlacementHighlightsForCanvas(pane_canvas, single_layout,
                                              pane_state.world);
 
-      const bool tile_tool = !placing_project_entity &&
+      const bool tile_tool = !placing_project_entity && !annotating &&
                              (editor_->current_mode == EditingMode::DRAW_TILE ||
                               editor_->current_mode == EditingMode::FILL_TILE);
       const bool owns_tile_pane =
@@ -1167,15 +1234,28 @@ void OverworldCanvasRenderer::DrawSplitPane(
         const bool allow_flight_drag =
             (canvas_rt.hovered ||
              editor_->flight_path_overlay_->IsCapturingPointer()) &&
-            !placing_project_entity && !editor_->is_dragging_entity_;
+            !placing_project_entity && !annotating &&
+            !editor_->is_dragging_entity_;
         flight_path_consumed_input =
             editor_->flight_path_overlay_->DrawAndInteract(
                 canvas_rt, split_layout, pane_state.world, editor_->overworld_,
                 allow_flight_drag);
       }
 
-      if (canvas_rt.hovered && pane_nav) {
+      if (canvas_rt.hovered && !annotating && pane_nav) {
         pane_nav->HandleMapInteraction();
+      }
+
+      {
+        const OverworldSplitPane other_pane = pane == OverworldSplitPane::kLeft
+                                                  ? OverworldSplitPane::kRight
+                                                  : OverworldSplitPane::kLeft;
+        const bool other_pane_hovered =
+            editor_->split_pane_canvas(other_pane).IsMouseHovering();
+        const bool annotation_input_allowed =
+            canvas_rt.hovered || (is_active && !other_pane_hovered);
+        (void)DrawAnnotationLayer(canvas_rt, single_layout,
+                                  annotation_input_allowed);
       }
 
       if (tile_tool && !flight_path_consumed_input && owns_tile_pane &&
@@ -1187,12 +1267,20 @@ void OverworldCanvasRenderer::DrawSplitPane(
         if (editor_->tile_painting_->HasActiveGesture()) {
           split_tile_gesture_pane_ = pane_index;
         } else if (split_tile_gesture_pane_ == pane_index &&
-                   !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                   !ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+                   !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
           split_tile_gesture_pane_.reset();
         }
+      } else if (split_tile_gesture_pane_ == pane_index &&
+                 (!tile_tool || !editor_->tile_painting_ ||
+                  (!editor_->tile_painting_->HasActiveGesture() &&
+                   !ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+                   !ImGui::IsMouseDown(ImGuiMouseButton_Right)))) {
+        split_tile_gesture_pane_.reset();
       }
 
-      if (!placing_project_entity && !flight_path_consumed_input &&
+      if (!placing_project_entity && !annotating &&
+          !flight_path_consumed_input &&
           ((canvas_rt.hovered && !split_entity_drag_pane_.has_value()) ||
            split_entity_drag_pane_ == pane_index)) {
         const bool was_dragging = editor_->is_dragging_entity_;
@@ -1201,6 +1289,15 @@ void OverworldCanvasRenderer::DrawSplitPane(
         if (!was_dragging && still_dragging) {
           split_entity_drag_pane_ = pane_index;
         }
+      }
+      if (editor_->is_dragging_entity_ &&
+          (!ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+           editor_->current_mode != EditingMode::MOUSE || annotating ||
+           placing_project_entity) &&
+          (!split_entity_drag_pane_.has_value() ||
+           *split_entity_drag_pane_ == pane_index ||
+           flight_path_consumed_input)) {
+        AbortStuckEntityDrag();
       }
     }
 

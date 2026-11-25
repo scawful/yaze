@@ -190,7 +190,12 @@ void SessionCoordinator::DuplicateCurrentSession() {
   NotifySessionCreated(new_session_index, sessions_.back().get());
   ActivateCreatedSession(new_session_index);
 
-  ShowSessionOperationResult("Duplicate Session", true);
+  if (toast_manager_) {
+    toast_manager_->Show(
+        "Session duplication is unavailable; opened a new blank session "
+        "instead",
+        ToastType::kWarning);
+  }
 }
 
 void SessionCoordinator::ActivateCreatedSession(size_t index) {
@@ -1071,7 +1076,7 @@ absl::Status SessionCoordinator::DiscardProvisionalSession(size_t session_id) {
 }
 
 void SessionCoordinator::CleanupClosedSessions() {
-  // Mark empty sessions as closed (except keep at least one)
+  // Remove empty sessions while keeping at least one loaded (or sole) session.
   size_t loaded_count = 0;
   for (const auto& session : sessions_) {
     if (session->rom.is_loaded()) {
@@ -1079,17 +1084,46 @@ void SessionCoordinator::CleanupClosedSessions() {
     }
   }
 
+  bool removed_any = false;
+  bool closed_active = false;
   if (loaded_count > 0) {
-    for (auto it = sessions_.begin(); it != sessions_.end();) {
-      if (!(*it)->rom.is_loaded() && sessions_.size() > 1) {
-        it = sessions_.erase(it);
+    size_t idx = 0;
+    while (idx < sessions_.size() && sessions_.size() > 1) {
+      if (!sessions_[idx]->rom.is_loaded()) {
+        const size_t session_id = sessions_[idx]->id;
+        const bool was_active = (idx == active_session_index_);
+        sessions_[idx]->editors.PrepareForSessionTeardown();
+        if (window_manager_) {
+          window_manager_->UnregisterSession(session_id);
+        }
+        NotifySessionClosed(idx);
+        sessions_.erase(sessions_.begin() + idx);
+        if (was_active) {
+          closed_active = true;
+        } else if (active_session_index_ > idx) {
+          active_session_index_--;
+        }
+        removed_any = true;
       } else {
-        ++it;
+        ++idx;
       }
     }
   }
 
   UpdateSessionCount();
+  if (removed_any && !sessions_.empty()) {
+    if (active_session_index_ >= sessions_.size()) {
+      active_session_index_ = sessions_.size() - 1;
+    }
+    if (window_manager_) {
+      window_manager_->SetActiveSession(GetActiveSessionId());
+    }
+    if (closed_active) {
+      NotifySessionSwitched(active_session_index_, active_session_index_,
+                            sessions_[active_session_index_].get(),
+                            /*transient=*/false);
+    }
+  }
   LOG_INFO("SessionCoordinator", "Cleaned up closed sessions (remaining: %zu)",
            session_count_);
 }

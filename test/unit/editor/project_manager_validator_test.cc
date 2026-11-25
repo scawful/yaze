@@ -308,4 +308,17 @@ TEST(ProjectManagerValidatorTest,
   EXPECT_FALSE(std::filesystem::exists(project_dir / "output"));
 }
 
+TEST(ProjectManagerValidatorTest,
+     ExportAndRepairReturnUnimplementedInsteadOfFakeSuccess) {
+  ScopedTempDir temp(MakeUniqueTempDir("yaze_pm_honest_stubs"));
+  const auto bundle = CreateBundle(temp.path(), "honest");
+
+  ProjectManager mgr(nullptr);
+  ASSERT_TRUE(mgr.OpenProject(bundle.string()).ok());
+  EXPECT_EQ(mgr.ExportProject((temp.path() / "out.zip").string()).code(),
+            absl::StatusCode::kUnimplemented);
+  EXPECT_EQ(mgr.RepairCurrentProject().code(),
+            absl::StatusCode::kUnimplemented);
+}
+
 }  // namespace yaze::editor

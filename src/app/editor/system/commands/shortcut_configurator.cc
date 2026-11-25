@@ -9,7 +9,9 @@
 #include "absl/strings/str_format.h"
 #include "app/editor/code/assembly_editor.h"
 #include "app/editor/code/memory_editor.h"
+#include "app/editor/dungeon/dungeon_canvas_viewer.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/dungeon/selectors/object_selector_content.h"
 #include "app/editor/editor_manager.h"
 #include "app/editor/graphics/graphics_editor.h"
 #include "app/editor/graphics/screen_editor.h"
@@ -659,9 +661,27 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
             } else if (id == "dungeon.open_palette") {
               dungeon_editor->OpenWindow(DungeonEditorV2::kPaletteEditorId);
             } else if (id == "dungeon.object.select_tool") {
-              // Unified mode: cancel placement to switch to selection.
-              if (auto* selector = dungeon_editor->object_editor_panel())
+              // Unified mode: cancel placement, paint modes, and annotations
+              // to switch cleanly back to selection.
+              if (auto* selector = dungeon_editor->object_editor_panel()) {
                 selector->CancelPlacement();
+                if (auto* viewer = selector->ResolveCanvasViewer()) {
+                  auto& interaction = viewer->object_interaction();
+                  interaction.CancelReplaceSelection();
+                  const auto mode = interaction.mode_manager().GetMode();
+                  if (mode == InteractionMode::PaintCollision ||
+                      mode == InteractionMode::PaintWaterFill) {
+                    interaction.SetPaintMode(InteractionMode::Select);
+                  } else if (mode != InteractionMode::Select) {
+                    interaction.mode_manager().SetMode(InteractionMode::Select);
+                  }
+                  viewer->annotation_tool().Stop();
+                }
+              }
+            } else if (id == "dungeon.object.place_tool") {
+              if (auto* selector = dungeon_editor->object_editor_panel()) {
+                selector->ActivatePlaceTool();
+              }
             } else if (id == "dungeon.object.next_object") {
               (void)dungeon_editor->CycleObjectSelection(1);
             } else if (id == "dungeon.object.prev_object") {

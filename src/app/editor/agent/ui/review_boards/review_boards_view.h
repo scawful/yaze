@@ -116,6 +116,7 @@ class ReviewBoardsView : public WindowContent {
   void SelectBoardById(const std::string& id);
   void SetBoardsDirectory(const std::filesystem::path& dir);
   void SetProjectContext(const project::YazeProject* project);
+  int CountWaitingBoards();
   void SetReviewsDirectory(const std::filesystem::path& dir,
                            const std::filesystem::path& project_root = {});
   void SetActionHandler(ActionHandler handler);
@@ -225,6 +226,7 @@ class ReviewBoardsView : public WindowContent {
 
   std::filesystem::path dir_;
   std::string dir_error_;
+  bool project_bound_ = false;
   bool scanned_ = false;
   absl::Time last_rescan_at_ = absl::InfinitePast();
   ReviewBoardScan scan_;

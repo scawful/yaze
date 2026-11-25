@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_SYSTEM_PROPOSAL_DRAWER_H
 #define YAZE_APP_EDITOR_SYSTEM_PROPOSAL_DRAWER_H
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,11 @@ class ProposalDrawer {
 
   // Also invalidate review state when the current ROM is replaced in place.
   void InvalidateRomContext();
+
+  // Optional route to the project Proposal Inbox view.
+  void SetOpenProposalInboxCallback(std::function<void()> callback) {
+    open_proposal_inbox_callback_ = std::move(callback);
+  }
 
   // Render the proposal drawer UI (creates own window)
   void Draw();
@@ -100,6 +106,7 @@ class ProposalDrawer {
 
   // Current review context. Applying a proposal requires a normal editor edit.
   Rom* rom_ = nullptr;
+  std::function<void()> open_proposal_inbox_callback_;
 };
 
 }  // namespace editor
