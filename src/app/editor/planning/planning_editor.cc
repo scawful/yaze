@@ -1501,8 +1501,10 @@ void PlanningEditor::DrawOpsPlanHealth(
 }
 
 void PlanningEditor::DrawOpsCatalogAndAssets() {
-  if (!ImGui::CollapsingHeader(ICON_MD_COLLECTIONS_BOOKMARK
-                               " Graphics Catalog & Custom Sheets")) {
+  const bool catalog_open = ImGui::CollapsingHeader(
+      ICON_MD_COLLECTIONS_BOOKMARK
+      " Graphics Catalog & Custom Sheets###GraphicsCatalogAndCustomSheets");
+  if (!catalog_open) {
     return;
   }
   EnsureCustomGfxCatalogFresh();

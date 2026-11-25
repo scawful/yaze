@@ -704,7 +704,6 @@ PanelLayoutPreset LayoutPresets::GetDesktopStudioPreset() {
       Panels::kPaletteQuickAccess,
       // Sprite studio
       Panels::kSpriteVanillaEditor,
-      Panels::kSpriteCatalog,
       // Screen studio
       Panels::kScreenDungeonMaps,
       // Music studio
@@ -738,8 +737,8 @@ PanelLayoutPreset LayoutPresets::GetDesktopStudioPreset() {
       Panels::kDungeonRoomSelector,      Panels::kDungeonObjectSelector,
       Panels::kGraphicsScratch,          Panels::kGraphicsImageImport,
       Panels::kGraphicsGfxGroupEditor,   Panels::kGraphicsPalettesetEditor,
-      Panels::kGraphicsPlayerAnimations, Panels::kSpriteCustomEditor,
-      Panels::kSpriteDirectory,
+      Panels::kGraphicsPlayerAnimations, Panels::kSpriteCatalog,
+      Panels::kSpriteCustomEditor,       Panels::kSpriteDirectory,
   };
   preset.panel_positions = {
       // Overworld
@@ -769,9 +768,9 @@ PanelLayoutPreset LayoutPresets::GetDesktopStudioPreset() {
       {Panels::kPaletteQuickAccess, DockPosition::Right},
       // Sprite
       {Panels::kSpriteVanillaEditor, DockPosition::Center},
-      {Panels::kSpriteCatalog, DockPosition::Right},
+      {Panels::kSpriteCatalog, DockPosition::Center},
       {Panels::kSpriteCustomEditor, DockPosition::Center},
-      {Panels::kSpriteDirectory, DockPosition::Left},
+      {Panels::kSpriteDirectory, DockPosition::Center},
       // Screen
       {Panels::kScreenDungeonMaps, DockPosition::Center},
       // Music
@@ -797,8 +796,8 @@ PanelLayoutPreset LayoutPresets::GetDesktopStudioPreset() {
       {Panels::kAgentDesk, DockPosition::Center},
       {Panels::kAgentRunner, DockPosition::Right},
       {Panels::kPlanningOverview, DockPosition::Center},
-      {Panels::kPlanningRoute, DockPosition::RightTop},
-      {Panels::kPlanningOps, DockPosition::RightBottom},
+      {Panels::kPlanningOps, DockPosition::Center},
+      {Panels::kPlanningRoute, DockPosition::Right},
   };
   return preset;
 }

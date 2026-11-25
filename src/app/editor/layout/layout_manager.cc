@@ -37,19 +37,40 @@ namespace {
 constexpr char kLegacyPanelsKey[] = "panels";
 constexpr char kWindowsKey[] = "windows";
 
-// Helper function to show default windows from LayoutPresets
-void ShowDefaultWindowsForEditor(WorkspaceWindowManager* registry,
-                                 EditorType type) {
+// Helper function to show default/preset windows from LayoutPresets
+void ShowPresetWindowsForEditor(WorkspaceWindowManager* registry,
+                                const PanelLayoutPreset& preset,
+                                EditorType type) {
   if (!registry)
     return;
 
-  auto default_windows = LayoutPresets::GetDefaultWindows(type);
-  for (const auto& window_id : default_windows) {
-    registry->OpenWindow(window_id);
+  if (preset.editor_type != EditorType::kUnknown) {
+    for (const auto& window_id : preset.default_visible_panels) {
+      registry->OpenWindow(window_id);
+    }
+    LOG_INFO("LayoutManager", "Showing %zu preset windows for editor type %d",
+             preset.default_visible_panels.size(), static_cast<int>(type));
+    return;
   }
 
-  LOG_INFO("LayoutManager", "Showing %zu default windows for editor type %d",
-           default_windows.size(), static_cast<int>(type));
+  const size_t session_id = registry->GetActiveSessionId();
+  const std::string category = EditorRegistry::GetEditorCategory(type);
+  size_t opened = 0;
+  for (const auto& window_id : preset.default_visible_panels) {
+    if (!category.empty()) {
+      const WindowDescriptor* desc =
+          registry->GetWindowDescriptor(session_id, window_id);
+      if (!desc || desc->category != category) {
+        continue;
+      }
+    }
+    if (registry->OpenWindow(window_id)) {
+      ++opened;
+    }
+  }
+
+  LOG_INFO("LayoutManager", "Showing %zu preset windows for editor type %d",
+           opened, static_cast<int>(type));
 }
 
 yaze::Json BoolMapToJson(const std::unordered_map<std::string, bool>& map) {
@@ -260,8 +281,9 @@ void LayoutManager::InitializeEditorLayout(EditorType type,
   // Build layout based on editor type using generic builder
   BuildLayoutFromPreset(type, dockspace_id);
 
-  // Show default windows from LayoutPresets (single source of truth)
-  ShowDefaultWindowsForEditor(window_manager_, type);
+  // Show default/preset cards from LayoutPresets (single source of truth)
+  ShowPresetWindowsForEditor(window_manager_, ResolvePresetForEditor(type),
+                             type);
 
   // Finalize the layout
   ImGui::DockBuilderFinish(dockspace_id);
@@ -306,10 +328,11 @@ void LayoutManager::RebuildLayout(EditorType type, ImGuiID dockspace_id) {
   // Build layout based on editor type or active preset using generic builder
   BuildLayoutFromPreset(type, dockspace_id);
 
-  // Show default cards from LayoutPresets unless an explicit workspace preset
-  // already configured panel visibility.
+  // Show default/preset cards from LayoutPresets unless an explicit workspace
+  // preset already configured panel visibility.
   if (!preserve_visibility) {
-    ShowDefaultWindowsForEditor(window_manager_, type);
+    ShowPresetWindowsForEditor(window_manager_, ResolvePresetForEditor(type),
+                               type);
   }
 
   // Finalize the layout
@@ -351,8 +374,8 @@ struct DockSplitConfig {
         cfg.vertical_split = 0.42f;
         break;
       case EditorType::kGraphics:
-        cfg.left = 0.16f;
-        cfg.right = 0.28f;
+        cfg.left = 0.22f;
+        cfg.right = 0.26f;
         cfg.bottom = 0.20f;
         cfg.vertical_split = 0.54f;
         break;

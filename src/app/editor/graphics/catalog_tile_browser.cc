@@ -930,10 +930,25 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       "Browse complete art assets or source sheets. Try an art rectangle on "
       "the "
       "selected object's existing graphics before applying pixel changes.");
-  if (ImGui::InputTextWithHint("Catalog JSON", "references.catalog.json",
+  ImGui::TextDisabled("Catalog JSON");
+  ImGui::SetNextItemWidth(-FLT_MIN);
+  if (ImGui::InputTextWithHint("##CatalogJsonPath", "references.catalog.json",
                                &browser.path))
     browser.pending.reset();
   gui::AutoRegisterLastItem("input", "Catalog JSON");
+
+  const float row_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const auto same_line_if_fits = [&](const char* label) {
+    const float button_w =
+        ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
+            button_w <=
+        row_right) {
+      ImGui::SameLine();
+    }
+  };
+
   if (gui::AutoButton("Browse catalog")) {
     util::FileDialogOptions options;
     options.filters.push_back({"Graphics catalog", "json"});
@@ -943,11 +958,11 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       browser.pending.reset();
     }
   }
-  ImGui::SameLine();
+  same_line_if_fits("Load catalog");
   if (gui::AutoButton("Load catalog"))
     (void)LoadCatalogTileBrowser(browser, browser.path);
   if (!browser.project_art_catalog_path.empty()) {
-    ImGui::SameLine();
+    same_line_if_fits("Project catalog");
     if (gui::AutoButton("Project catalog")) {
       browser.path = browser.project_art_catalog_path;
       (void)LoadCatalogTileBrowser(browser, browser.path);
@@ -955,7 +970,7 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     if (const auto bundled =
             AssetLoader::FindAssetFile("graphics/catalog/minish/catalog.json");
         bundled.ok()) {
-      ImGui::SameLine();
+      same_line_if_fits("Bundled Minish");
       if (gui::AutoButton("Bundled Minish")) {
         browser.path = bundled->string();
         (void)LoadCatalogTileBrowser(browser, browser.path);
@@ -973,7 +988,9 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     return;
   }
   ImGui::TextWrapped("Loaded source: %s", browser.loaded_path.c_str());
-  ImGui::InputTextWithHint("Filter sources", "Project or sheet name",
+  ImGui::SetNextItemWidth(-FLT_MIN);
+  ImGui::InputTextWithHint("##FilterSources",
+                           "Filter sources (project or sheet name)",
                            &browser.search);
   gui::AutoRegisterLastItem("input", "Filter sources");
   std::set<std::string> groups, categories;

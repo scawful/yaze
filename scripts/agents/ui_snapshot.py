@@ -296,6 +296,11 @@ def judge_visibility(before, during, after, pid):
     }
 
 
+def supports_test_harness_port(executable):
+    """True when the binary exposes --test_harness_port (built with gRPC)."""
+    return "--test_harness_port" in run_text([str(executable), "--help"])
+
+
 def resolve_executable(path):
     path = Path(path).expanduser().resolve()
     if path.suffix == ".app":
@@ -466,11 +471,12 @@ def run(args):
         (scratch / "documents").mkdir()
         (scratch / "appdata").mkdir()
         ports = {"api": free_port(), "test_harness": free_port()}
-        command = [str(executable), "--service", f"--api_port={ports['api']}",
-                   f"--test_harness_port={ports['test_harness']}",
-                   f"--rom_file={bundle}", "--editor=Dungeon", f"--room={args.room}",
-                   "--startup_welcome=hide", "--startup_dashboard=hide",
-                   f"--log_file={scratch / 'yaze.log'}"]
+        command = [str(executable), "--service", f"--api_port={ports['api']}"]
+        if supports_test_harness_port(executable):
+            command.append(f"--test_harness_port={ports['test_harness']}")
+        command += [f"--rom_file={bundle}", "--editor=Dungeon", f"--room={args.room}",
+                    "--startup_welcome=hide", "--startup_dashboard=hide",
+                    f"--log_file={scratch / 'yaze.log'}"]
         env = dict(os.environ,
                    YAZE_UI_SNAPSHOT_PLAN=str(out_dir / "plan.json"),
                    YAZE_USER_DOCUMENTS_DIR=str(scratch / "documents"),

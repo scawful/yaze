@@ -352,6 +352,7 @@ absl::Status RunStep(ImGuiTestContext* ctx, const UiSnapshotPlan& plan,
                                 : nullptr;
         if (dungeon != nullptr) {
           has_dungeon = true;
+          dungeon->SelectWorkspaceRoom(step.room);
           dungeon->FocusRoom(step.room);
         }
       }));

@@ -207,8 +207,21 @@ void LayoutCoordinator::ApplyLayoutPreset(const std::string& preset_name,
   // Hide all panels first
   window_manager_->HideAll();
 
-  // Show only the panels defined in the preset
+  const std::string active_category = window_manager_->GetActiveCategory();
+  const bool filter_by_active_category =
+      preset.editor_type == EditorType::kUnknown && !active_category.empty();
+
+  // Show only the panels defined in the preset (scoped to the active editor
+  // category for cross-editor presets so unrelated Emulator/Memory panels
+  // do not hijack the active workspace).
   for (const auto& panel_id : preset.default_visible_panels) {
+    if (filter_by_active_category) {
+      const WindowDescriptor* desc =
+          window_manager_->GetWindowDescriptor(session_id, panel_id);
+      if (!desc || desc->category != active_category) {
+        continue;
+      }
+    }
     window_manager_->OpenWindow(session_id, panel_id);
   }
   if (keep_dungeon_workbench) {

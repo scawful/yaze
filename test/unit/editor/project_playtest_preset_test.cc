@@ -273,12 +273,14 @@ TEST(LayoutPresetsTest,
   coordinator.Initialize(
       {.layout_manager = &layout_manager, .window_manager = &window_manager});
 
+  window_manager.SetActiveCategory("Graphics");
   coordinator.ApplyLayoutPreset("Desktop Studio", 0);
   EXPECT_TRUE(gfx_browser);
   EXPECT_TRUE(gfx_pixel);
   EXPECT_TRUE(gfx_palette);
   EXPECT_TRUE(gfx_usage);
   EXPECT_FALSE(gfx_workbench);
+  EXPECT_FALSE(ow_canvas);
 
   layout_manager.RebuildLayout(EditorType::kGraphics, dock_id);
   EXPECT_TRUE(gfx_browser);

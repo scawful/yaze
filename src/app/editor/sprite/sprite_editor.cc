@@ -564,12 +564,15 @@ void SpriteEditor::DrawVanillaSpriteEditor() {
     active_mode_ = SpriteMode::kVanilla;
   }
   gui::AutoWidgetScope sprite_scope("Sprite/Vanilla");
+  const float em = std::max(ImGui::GetFontSize(), 1.0f);
   if (ImGui::BeginTable("##SpriteCanvasTable", 3, ImGuiTableFlags_Resizable,
                         ImVec2(0, 0))) {
-    TableSetupColumn("Sprites List", ImGuiTableColumnFlags_WidthFixed, 256);
+    TableSetupColumn("Sprites List", ImGuiTableColumnFlags_WidthFixed,
+                     std::max(240.0f, em * 15.0f));
     TableSetupColumn("Canvas", ImGuiTableColumnFlags_WidthStretch,
                      ImGui::GetContentRegionAvail().x);
-    TableSetupColumn("Tile Selector", ImGuiTableColumnFlags_WidthFixed, 256);
+    TableSetupColumn("Tile Selector", ImGuiTableColumnFlags_WidthFixed,
+                     std::max(340.0f, em * 22.0f));
     TableHeadersRow();
     TableNextRow();
 
