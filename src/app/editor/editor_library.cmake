@@ -93,6 +93,7 @@ set(
   app/editor/dungeon/workspace/room_graphics_content.cc
   app/editor/dungeon/workspace/room_matrix_census.cc
   app/editor/editor_manager.cc
+  app/editor/editor_manager_control.cc
   app/editor/editor_manager_frame.cc
   app/editor/editor_manager_project_io.cc
   app/editor/editor_manager_private_rom_diff.cc
