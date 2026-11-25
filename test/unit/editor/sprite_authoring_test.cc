@@ -341,5 +341,160 @@ TEST(SpriteAuthoringOracleSourceTest,
     }
   }
 }
+
+TEST(SpriteAuthoringTest,
+     ExportZSpriteMakerAsmEmitsDefinesStatsRoutinesAndDrawTables) {
+  zsprite::ZSprite sprite;
+  sprite.sprName = "Thunder Ghost 2";
+  sprite.property_sprid.Text = "0x42";
+  sprite.property_oamnbr.Text = "3";
+  sprite.property_health.Text = "8";
+  sprite.property_damage.Text = "4";
+  sprite.property_palette.Text = "2";
+  sprite.property_hitbox.Text = "3";
+  sprite.property_prize.Text = "1";
+  sprite.property_shadow.IsChecked = true;
+  sprite.property_isboss.IsChecked = true;
+  sprite.property_imperviousarrow.IsChecked = true;
+
+  sprite.editor.Frames.resize(1);
+  sprite.editor.Frames[0].Tiles.emplace_back(120, 104, false, false, 0x00, 2,
+                                             true, 3);
+  sprite.editor.Frames[0].Tiles.emplace_back(136, 104, true, false, 0x02, 2,
+                                             false, 3);
+  sprite.animations.emplace_back(0, 0, 6, "Idle");
+  sprite.userRoutines.emplace_back("Sprite_Custom_Action", "  LDA #$01\n  RTS");
+
+  auto asm_or = sprite_authoring::ExportZSpriteMakerAsm(sprite);
+  ASSERT_TRUE(asm_or.ok()) << asm_or.status();
+  const std::string& asm_text = *asm_or;
+
+  EXPECT_NE(asm_text.find("!SPRID              = 0x42"), std::string::npos);
+  EXPECT_NE(asm_text.find("!NbrTiles           = 03"), std::string::npos);
+  EXPECT_NE(asm_text.find("!Shadow             = 01"), std::string::npos);
+  EXPECT_NE(asm_text.find("!Boss               = 01"), std::string::npos);
+  EXPECT_NE(asm_text.find("!ImperviousArrow    = 01"), std::string::npos);
+  EXPECT_NE(asm_text.find("!Harmless           = 00"), std::string::npos);
+  EXPECT_NE(asm_text.find("!Health             = $08"), std::string::npos);
+  EXPECT_NE(asm_text.find("!Damage             = $04"), std::string::npos);
+  EXPECT_NE(asm_text.find("!Palette            = $02"), std::string::npos);
+  EXPECT_NE(asm_text.find("!Hitbox             = $03"), std::string::npos);
+  EXPECT_NE(asm_text.find("!Prize              = $01"), std::string::npos);
+  EXPECT_NE(asm_text.find("%Set_Sprite_Properties(Sprite_Thunder_Ghost_2_Prep, "
+                          "Sprite_Thunder_Ghost_2_Long)"),
+            std::string::npos);
+  EXPECT_NE(asm_text.find("Sprite_Thunder_Ghost_2_Main:"), std::string::npos);
+  EXPECT_NE(asm_text.find("Sprite_Thunder_Ghost_2_Draw:"), std::string::npos);
+  EXPECT_NE(asm_text.find(".start_index"), std::string::npos);
+  EXPECT_NE(asm_text.find(".nbr_of_tiles"), std::string::npos);
+  EXPECT_NE(asm_text.find("; Routine: Sprite_Custom_Action"),
+            std::string::npos);
+  EXPECT_NE(asm_text.find("LDA #$01"), std::string::npos);
+}
+
+TEST(SpriteAuthoringTest,
+     StampFootprintAndComputeFrameBoundsProduceExpectedRects) {
+  {
+    zsprite::Frame f;
+    auto st = sprite_authoring::StampFootprint(
+        f, sprite_authoring::FootprintPreset::k16x16, 0x10, 1);
+    ASSERT_TRUE(st.ok());
+    EXPECT_EQ(*st, 1u);
+    const auto b = sprite_authoring::ComputeFrameBounds(f);
+    EXPECT_TRUE(b.valid);
+    EXPECT_EQ(b.width(), 16);
+    EXPECT_EQ(b.height(), 16);
+  }
+  {
+    zsprite::Frame f;
+    auto st = sprite_authoring::StampFootprint(
+        f, sprite_authoring::FootprintPreset::k16x24Npc, 0x20, 2);
+    ASSERT_TRUE(st.ok());
+    EXPECT_EQ(*st, 3u);
+    const auto b = sprite_authoring::ComputeFrameBounds(f);
+    EXPECT_EQ(b.width(), 16);
+    EXPECT_EQ(b.height(), 24);
+  }
+  {
+    zsprite::Frame f;
+    auto st = sprite_authoring::StampFootprint(
+        f, sprite_authoring::FootprintPreset::k16x32Tall);
+    ASSERT_TRUE(st.ok());
+    EXPECT_EQ(*st, 2u);
+    const auto b = sprite_authoring::ComputeFrameBounds(f);
+    EXPECT_EQ(b.width(), 16);
+    EXPECT_EQ(b.height(), 32);
+  }
+  {
+    zsprite::Frame f;
+    auto st = sprite_authoring::StampFootprint(
+        f, sprite_authoring::FootprintPreset::k32x32Boss);
+    ASSERT_TRUE(st.ok());
+    EXPECT_EQ(*st, 4u);
+    const auto b = sprite_authoring::ComputeFrameBounds(f);
+    EXPECT_EQ(b.width(), 32);
+    EXPECT_EQ(b.height(), 32);
+  }
+  {
+    zsprite::Frame full;
+    full.Tiles.resize(127);
+    EXPECT_FALSE(sprite_authoring::StampFootprint(
+                     full, sprite_authoring::FootprintPreset::k16x32Tall)
+                     .ok());
+  }
+}
+
+TEST(SpriteAuthoringTest,
+     HitTestOamTilePrioritizesTopmostTileAndMoveSnapsToGrid) {
+  zsprite::Frame frame;
+  // Tile 0 sits at offset (0, 0) -> bitmap (128, 128), size 16x16.
+  frame.Tiles.emplace_back(128, 112, false, false, 0, 0, true, 3);
+  // Tile 1 overlaps at offset (4, 4) -> bitmap (132, 132), size 8x8.
+  frame.Tiles.emplace_back(132, 116, false, false, 1, 0, false, 3);
+  // Tile 2 sits separated at offset (24, 0) -> bitmap (152, 128), size 8x8.
+  frame.Tiles.emplace_back(152, 112, false, false, 2, 0, false, 3);
+
+  // Overlapping point picks index 0 (topmost draw order).
+  EXPECT_EQ(sprite_authoring::HitTestOamTile(frame, 133, 133), 0);
+  // Non-overlapping corner of tile 2 hits index 2.
+  EXPECT_EQ(sprite_authoring::HitTestOamTile(frame, 155, 131), 2);
+  // Outside all tiles returns -1.
+  EXPECT_EQ(sprite_authoring::HitTestOamTile(frame, 10, 10), -1);
+
+  // Dragging without grid snap preserves exact 1px delta.
+  const auto free_move =
+      sprite_authoring::MoveOamTileWithSnap(128, 112, 3, -5, false);
+  EXPECT_EQ(free_move.first, 131);
+  EXPECT_EQ(free_move.second, 107);
+
+  // Dragging with 8px grid snap aligns relative to (kOriginX=128, kOriginY=112).
+  const auto snapped_move =
+      sprite_authoring::MoveOamTileWithSnap(128, 112, 11, -13, true);
+  EXPECT_EQ(snapped_move.first, 136);
+  EXPECT_EQ(snapped_move.second, 96);
+}
+
+TEST(SpriteAuthoringTest, ScanDirectoryForZsmFilesFiltersAndRespectsDepth) {
+  const std::filesystem::path root =
+      std::filesystem::temp_directory_path() / "yaze_zsm_scan_test";
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+  std::filesystem::create_directories(root / "sub" / "nested", ec);
+
+  {
+    std::ofstream(root / "a.zsm").put('x');
+    std::ofstream(root / "b.ZSM").put('x');
+    std::ofstream(root / "ignore.asm").put('x');
+    std::ofstream(root / "sub" / "c.zsm").put('x');
+    std::ofstream(root / "sub" / "nested" / "deep.zsm").put('x');
+  }
+
+  const auto shallow = sprite_authoring::ScanDirectoryForZsmFiles(root, 50, 1);
+  EXPECT_EQ(shallow.size(), 3u);
+  const auto all = sprite_authoring::ScanDirectoryForZsmFiles(root, 50, 4);
+  EXPECT_EQ(all.size(), 4u);
+
+  std::filesystem::remove_all(root, ec);
+}
 }  // namespace
 }  // namespace yaze::editor

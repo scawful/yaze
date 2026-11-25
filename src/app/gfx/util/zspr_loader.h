@@ -22,8 +22,8 @@ struct ZsprMetadata {
   std::string display_name;
   std::string author;
   std::string author_rom_name;
-  uint8_t version = 0;
-  uint16_t sprite_type = 0;  // 0 = Link, 1 = Other
+  uint8_t version = 1;
+  uint16_t sprite_type = 1;  // 1 = Link (canonical ALTTPR ZSPR v1)
 };
 
 /**
@@ -32,117 +32,116 @@ struct ZsprMetadata {
  * ZSPR files contain Link sprite replacement data used by the ALttP Randomizer
  * community. The format includes:
  * - 896 tiles (28672 bytes) of 4BPP sprite graphics
- * - 120 bytes of palette data (4 palettes × 15 colors × 2 bytes)
- * - 2 glove color values
+ * - 120 bytes of palette data (4 mail palettes x 15 colors x 2 bytes BGR555)
+ * - 4 bytes of glove color values (Power Glove, Titan's Mitt)
  */
 struct ZsprData {
   ZsprMetadata metadata;
-  std::vector<uint8_t> sprite_data;   // 28672 bytes (14 sheets × 2048 bytes)
-  std::vector<uint8_t> palette_data;  // 120 bytes
-  std::array<uint16_t, 2> glove_colors = {0, 0};
+  std::vector<uint8_t> sprite_data;   // 28672 bytes (14 sheets x 2048 bytes)
+  std::vector<uint8_t> palette_data;  // 120 bytes (4 x 15 x 2 LE BGR555)
+  std::array<uint16_t, 2> glove_colors = {0, 0};  // Power Glove, Titan's Mitt
 
   // Convenience accessors
-  bool is_link_sprite() const { return metadata.sprite_type == 0; }
-  size_t tile_count() const { return sprite_data.size() / 32; }  // 32 bytes per 4BPP tile
+  bool is_link_sprite() const { return metadata.sprite_type == 1; }
+  size_t tile_count() const { return sprite_data.size() / 32; }
 };
 
 /**
- * @brief Loader for ZSPR (ALttP Randomizer) sprite files
+ * @brief Loader and serializer for canonical ALTTPR ZSPR v1 sprite files
  *
- * ZSPR Format (v1):
+ * Canonical ALTTPR ZSPR v1 Format (29-byte header, 0x00..0x1C):
  * ```
  * Offset  Size  Description
  * ------  ----  -----------
  * 0x00    4     Magic: "ZSPR"
- * 0x04    1     Version (currently 1)
- * 0x05    4     Checksum (Adler-32)
- * 0x09    2     Sprite data offset (little-endian)
- * 0x0B    2     Sprite data size (little-endian)
- * 0x0D    2     Palette data offset (little-endian)
- * 0x0F    2     Palette data size (little-endian)
- * 0x11    2     Sprite type (0 = Link, 1 = Other)
- * 0x13    var   Display name (null-terminated UTF-8)
- * ...     var   Author name (null-terminated UTF-8)
- * ...     var   Author ROM name (null-terminated)
- * ...     28672 Sprite data (896 tiles × 32 bytes/tile, 4BPP)
- * ...     120   Palette data (15 colors × 4 palettes × 2 bytes)
- * ...     4     Glove colors (2 colors × 2 bytes)
+ * 0x04    1     Version (1)
+ * 0x05    4     Checksum: uint16 sum | ((sum ^ 0xFFFF) << 16) over all bytes
+ *               treating bytes [0x05..0x08] as {0x00, 0x00, 0xFF, 0xFF}
+ * 0x09    4     Pixel data offset (little-endian uint32)
+ * 0x0D    2     Pixel data length (little-endian uint16, 28672 = 0x7000)
+ * 0x0F    4     Palette data offset (little-endian uint32)
+ * 0x13    2     Palette data length (little-endian uint16, 124 or 120)
+ * 0x15    2     Sprite type (little-endian uint16, 1 = Link)
+ * 0x17    6     Reserved bytes (0)
+ * 0x1D    var   Display name (null-terminated UTF-16LE)
+ * ...     var   Author name (null-terminated UTF-16LE)
+ * ...     var   Author ROM name (null-terminated ASCII)
+ * ...     28672 Sprite pixel data (896 tiles x 32 bytes/tile, 4BPP SNES)
+ * ...     120   Palette data (4 mails x 15 colors x 2 bytes LE BGR555)
+ * ...     4     Glove colors (Power Glove, Titan's Mitt, 2 x 2 bytes LE)
  * ```
  */
 class ZsprLoader {
  public:
   static constexpr uint32_t kZsprMagic = 0x5250535A;  // "ZSPR" little-endian
-  static constexpr size_t kExpectedSpriteDataSize = 28672;  // 896 tiles × 32 bytes
-  static constexpr size_t kExpectedPaletteDataSize = 120;   // 15 × 4 × 2 bytes
-  static constexpr size_t kTilesPerSheet = 64;              // 8×8 tiles per sheet
-  static constexpr size_t kBytesPerTile = 32;               // 4BPP 8×8 tile
+  static constexpr uint8_t kCurrentVersion = 1;
+  static constexpr uint16_t kLinkSpriteType = 1;
+  static constexpr size_t kHeaderSize = 0x1D;               // 29 bytes
+  static constexpr size_t kExpectedSpriteDataSize = 28672;  // 896 tiles x 32 B
+  static constexpr size_t kExpectedPaletteDataSize = 120;   // 4 x 15 x 2 B
+  static constexpr size_t kGloveDataSize = 4;               // 2 x 2 B
+  static constexpr size_t kFullPaletteDataSize = 124;       // 120 + 4 B
+  static constexpr size_t kTilesPerSheet = 64;              // 8x8 tiles/sheet
+  static constexpr size_t kBytesPerTile = 32;               // 4BPP 8x8 tile
   static constexpr size_t kLinkSheetCount = 14;
+
+  // Canonical US ROM offsets for Link graphics, mail palettes, and gloves.
+  static constexpr uint32_t kLinkGfxBaseUS = 0x80000;
+  static constexpr uint32_t kLinkPaletteBaseUS = 0x0DD308;
+  static constexpr uint32_t kLinkGloveColorsOffsetUS = 0x0DEDF5;
 
   /**
    * @brief Load ZSPR data from a file path
-   * @param path Path to the .zspr file
-   * @return ZsprData on success, or error status
    */
   static absl::StatusOr<ZsprData> LoadFromFile(const std::string& path);
 
   /**
    * @brief Load ZSPR data from a byte buffer
-   * @param data Raw file contents
-   * @return ZsprData on success, or error status
    */
-  static absl::StatusOr<ZsprData> LoadFromData(const std::vector<uint8_t>& data);
+  static absl::StatusOr<ZsprData> LoadFromData(
+      const std::vector<uint8_t>& data);
 
   /**
-   * @brief Apply loaded ZSPR sprite data to ROM's Link graphics
-   *
-   * Writes the sprite data to the ROM at Link's graphics sheet locations.
-   * The ZSPR 4BPP data is converted to the ROM's expected format.
-   *
-   * @param rom ROM to modify
-   * @param zspr ZSPR data to apply
-   * @return Status indicating success or failure
+   * @brief Serialize ZsprData to canonical ALTTPR ZSPR v1 binary format
+   */
+  static absl::StatusOr<std::vector<uint8_t>> Serialize(const ZsprData& zspr);
+
+  /**
+   * @brief Save ZsprData to a .zspr file
+   */
+  static absl::Status SaveToFile(const std::string& path, const ZsprData& zspr);
+
+  /**
+   * @brief Extract Link sprite graphics, 4 mail palettes, and gloves from ROM
+   */
+  static absl::StatusOr<ZsprData> ExtractFromRom(const Rom& rom,
+                                                 const ZsprMetadata& meta = {});
+
+  /**
+   * @brief Apply loaded ZSPR sprite data to ROM's Link graphics (0x80000)
    */
   static absl::Status ApplyToRom(Rom& rom, const ZsprData& zspr);
 
   /**
-   * @brief Apply ZSPR palette data to ROM
-   *
-   * Writes the sprite palette data to the appropriate ROM locations.
-   *
-   * @param rom ROM to modify
-   * @param zspr ZSPR data containing palette
-   * @return Status indicating success or failure
+   * @brief Apply ZSPR mail palettes (0x0DD308) and glove colors (0x0DEDF5)
    */
   static absl::Status ApplyPaletteToRom(Rom& rom, const ZsprData& zspr);
 
+  /**
+   * @brief Calculate canonical ALTTPR ZSPR checksum for a complete file buffer
+   */
+  static uint32_t CalculateChecksum(const std::vector<uint8_t>& data);
+
+  /**
+   * @brief Validate canonical ALTTPR ZSPR checksum stored at [0x05..0x08]
+   */
+  static bool ValidateChecksum(const std::vector<uint8_t>& data);
+
  private:
-  /**
-   * @brief Validate ZSPR checksum (Adler-32)
-   */
-  static bool ValidateChecksum(const std::vector<uint8_t>& data,
-                               uint32_t expected_checksum);
-
-  /**
-   * @brief Calculate Adler-32 checksum
-   */
-  static uint32_t CalculateAdler32(const uint8_t* data, size_t length);
-
-  /**
-   * @brief Read null-terminated string from buffer
-   */
-  static std::string ReadNullTerminatedString(const uint8_t* data,
-                                              size_t max_length,
-                                              size_t& bytes_read);
-
-  /**
-   * @brief Read 16-bit little-endian value
-   */
   static uint16_t ReadU16LE(const uint8_t* data);
-
-  /**
-   * @brief Read 32-bit little-endian value
-   */
   static uint32_t ReadU32LE(const uint8_t* data);
+  static void WriteU16LE(std::vector<uint8_t>& out, uint16_t value);
+  static void WriteU32LE(std::vector<uint8_t>& out, uint32_t value);
 };
 
 }  // namespace gfx
