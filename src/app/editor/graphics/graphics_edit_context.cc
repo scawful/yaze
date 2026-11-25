@@ -407,7 +407,7 @@ absl::StatusOr<GraphicsEditContext> MakeDungeonDoorGraphicsEditContext(
                               room.get_gfx_buffer().data());
   drawer.SetRoomTag2(static_cast<int>(room.tag2()));
   drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
-  zelda3::ObjectDrawer::DoorDef def{door.position, door.type, door.direction};
+  zelda3::ObjectDrawer::DoorDef def{door.type, door.direction, door.position};
   const auto traced =
       drawer.TraceDoorTiles(def, door_index, room.GetDungeonState());
   if (traced.empty()) {
