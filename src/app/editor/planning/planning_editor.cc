@@ -625,8 +625,8 @@ void PlanningEditor::DrawMilestones() {
       const bool done = m.status == "done";
       ImGui::TableNextRow();
       if (is_now) {
-        ImGui::TableSetBgTarget(ImGuiTableBgTarget_RowBg1,
-                                ImGui::GetColorU32(ImGuiCol_Header));
+        ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1,
+                               ImGui::GetColorU32(ImGuiCol_Header));
       }
       ImGui::TableNextColumn();
       if (done) {
