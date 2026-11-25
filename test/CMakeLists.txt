@@ -733,6 +733,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/object_coverage_model_test.cc
     unit/editor/dungeon_usage_tracker_test.cc
     unit/editor/dungeon_entrance_edit_policy_test.cc
+    unit/editor/zscream_parity_test.cc
     unit/editor/crumble_floor_test.cc
     unit/editor/canvas_annotation_tool_test.cc
     unit/editor/dungeon_overlay_controls_test.cc

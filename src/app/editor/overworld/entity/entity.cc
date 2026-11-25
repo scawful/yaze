@@ -91,7 +91,9 @@ void MoveEntityOnGrid(zelda3::GameEntity* entity, ImVec2 canvas_p0,
   entity->set_y(new_y);
 }
 
-bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance) {
+bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance,
+                                bool allow_hole_toggle,
+                                const char* hole_lock_reason) {
   bool set_done = false;
 
   if (ImGui::BeginPopupModal(
@@ -111,7 +113,15 @@ bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance) {
     gui::InputHex("X Position", &entrance.x_);
     gui::InputHex("Y Position", &entrance.y_);
 
-    ImGui::Text("Kind: %s", entrance.is_hole_ ? "Hole" : "Entrance");
+    {
+      gui::DisabledScope disabled(!allow_hole_toggle);
+      ImGui::Checkbox(tr("Is hole?"), &entrance.is_hole_);
+    }
+    if (!allow_hole_toggle && hole_lock_reason != nullptr &&
+        hole_lock_reason[0] != '\0' &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", hole_lock_reason);
+    }
 
     ImGui::Separator();
 
@@ -155,19 +165,43 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
     SameLine();
     Checkbox(tr("Automatic"), &exit.is_automatic_);
 
-    gui::InputHex("X Position", &exit.x_);
-    SameLine();
-    gui::InputHex("Y Position", &exit.y_);
+    if (ImGui::BeginTable("##ExitCoordTable", 3,
+                          ImGuiTableFlags_SizingFixedFit)) {
+      ImGui::TableSetupColumn("Coord");
+      ImGui::TableSetupColumn("X");
+      ImGui::TableSetupColumn("Y");
+      ImGui::TableHeadersRow();
 
-    {
-      gui::DisabledScope disabled(exit.is_automatic_);
-      gui::InputHexWord("X Camera", &exit.x_camera_);
-      SameLine();
-      gui::InputHexWord("Y Camera", &exit.y_camera_);
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(tr("Position"));
+      ImGui::TableNextColumn();
+      gui::InputHex("##ExitPosX", &exit.x_);
+      ImGui::TableNextColumn();
+      gui::InputHex("##ExitPosY", &exit.y_);
 
-      gui::InputHexWord("X Scroll", &exit.x_scroll_);
-      SameLine();
-      gui::InputHexWord("Y Scroll", &exit.y_scroll_);
+      {
+        gui::DisabledScope disabled(exit.is_automatic_);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tr("Camera"));
+        ImGui::TableNextColumn();
+        gui::InputHexWord("##ExitCamX", &exit.x_camera_);
+        ImGui::TableNextColumn();
+        gui::InputHexWord("##ExitCamY", &exit.y_camera_);
+
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tr("Scroll"));
+        ImGui::TableNextColumn();
+        gui::InputHexWord("##ExitScrollX", &exit.x_scroll_);
+        ImGui::TableNextColumn();
+        gui::InputHexWord("##ExitScrollY", &exit.y_scroll_);
+      }
+      ImGui::EndTable();
     }
 
     ImGui::Separator();
@@ -184,29 +218,38 @@ bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
 
     gui::TextWithSeparators("Advanced Door/Exit Controls");
 
-    if (ImGui::RadioButton(tr("None"), &state->door_type, 0))
-      exit.door_type_1_ = state->door_type;
+    int selected_door_type = static_cast<int>(GetExitDoorType(exit));
+    bool door_changed = false;
+    door_changed |=
+        ImGui::RadioButton(tr("None##ExitDoorType"), &selected_door_type,
+                           static_cast<int>(ExitDoorType::kNone));
     SameLine();
-    if (ImGui::RadioButton(tr("Wooden"), &state->door_type, 1))
-      exit.door_type_1_ = state->door_type;
+    door_changed |=
+        ImGui::RadioButton(tr("Wooden##ExitDoorType"), &selected_door_type,
+                           static_cast<int>(ExitDoorType::kWooden));
     SameLine();
-    if (ImGui::RadioButton(tr("Bombable"), &state->door_type, 2))
-      exit.door_type_1_ = state->door_type;
+    door_changed |=
+        ImGui::RadioButton(tr("Bombable##ExitDoorType"), &selected_door_type,
+                           static_cast<int>(ExitDoorType::kBombable));
+    SameLine();
+    door_changed |=
+        ImGui::RadioButton(tr("Sanctuary##ExitDoorType"), &selected_door_type,
+                           static_cast<int>(ExitDoorType::kSanctuary));
+    SameLine();
+    door_changed |=
+        ImGui::RadioButton(tr("Palace##ExitDoorType"), &selected_door_type,
+                           static_cast<int>(ExitDoorType::kPalace));
+    if (door_changed) {
+      SetExitDoorType(exit, static_cast<ExitDoorType>(selected_door_type));
+    }
+    state->door_type = exit.door_type_1_;
+    state->fancy_door_type = exit.door_type_2_;
 
-    // If door type is not None, input positions
+    // If normal door type is not None, input positions
     if (state->door_type != 0) {
       gui::InputHex("Door X pos", &state->x_pos);
       gui::InputHex("Door Y pos", &state->y_pos);
     }
-
-    if (ImGui::RadioButton(tr("None##Fancy"), &state->fancy_door_type, 0))
-      exit.door_type_2_ = state->fancy_door_type;
-    SameLine();
-    if (ImGui::RadioButton(tr("Sanctuary"), &state->fancy_door_type, 1))
-      exit.door_type_2_ = state->fancy_door_type;
-    SameLine();
-    if (ImGui::RadioButton(tr("Palace"), &state->fancy_door_type, 2))
-      exit.door_type_2_ = state->fancy_door_type;
 
     // If fancy door type is not None, input positions
     if (state->fancy_door_type != 0) {

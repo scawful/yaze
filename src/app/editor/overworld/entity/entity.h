@@ -55,6 +55,54 @@ void MoveEntityOnGrid(zelda3::GameEntity* entity, ImVec2 canvas_p0,
                       ImVec2 scrolling, bool free_movement = false,
                       float scale = 1.0f);
 
+enum class ExitDoorType {
+  kNone = 0,
+  kWooden = 1,
+  kBombable = 2,
+  kSanctuary = 3,
+  kPalace = 4,
+};
+
+inline ExitDoorType GetExitDoorType(const zelda3::OverworldExit& exit) {
+  if (exit.door_type_2_ != 0) {
+    return (exit.door_type_2_ == 1) ? ExitDoorType::kSanctuary
+                                    : ExitDoorType::kPalace;
+  }
+  if (exit.door_type_1_ == 1) {
+    return ExitDoorType::kWooden;
+  }
+  if (exit.door_type_1_ != 0) {
+    return ExitDoorType::kBombable;
+  }
+  return ExitDoorType::kNone;
+}
+
+inline void SetExitDoorType(zelda3::OverworldExit& exit, ExitDoorType type) {
+  switch (type) {
+    case ExitDoorType::kWooden:
+      exit.door_type_1_ = 1;
+      exit.door_type_2_ = 0;
+      break;
+    case ExitDoorType::kBombable:
+      exit.door_type_1_ = 2;
+      exit.door_type_2_ = 0;
+      break;
+    case ExitDoorType::kSanctuary:
+      exit.door_type_1_ = 0;
+      exit.door_type_2_ = 1;
+      break;
+    case ExitDoorType::kPalace:
+      exit.door_type_1_ = 0;
+      exit.door_type_2_ = 2;
+      break;
+    case ExitDoorType::kNone:
+    default:
+      exit.door_type_1_ = 0;
+      exit.door_type_2_ = 0;
+      break;
+  }
+}
+
 struct ExitEditorPopupState {
   // Normal door: None = 0, Wooden = 1, Bombable = 2
   int door_type = 0;
@@ -106,7 +154,9 @@ struct ExitEditorPopupState {
   }
 };
 
-bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance);
+bool DrawOverworldEntrancePopup(zelda3::OverworldEntrance& entrance,
+                                bool allow_hole_toggle = true,
+                                const char* hole_lock_reason = nullptr);
 
 bool DrawExitEditorPopup(zelda3::OverworldExit& exit,
                          ExitEditorPopupState* state);

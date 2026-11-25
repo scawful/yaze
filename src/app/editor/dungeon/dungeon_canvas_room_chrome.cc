@@ -377,6 +377,74 @@ void DrawDungeonRoomPropertyFields(
   }
 
   const bool show_all = (layout == RoomPropertyLayout::kFull);
+  if (show_all) {
+    const float full_label_width =
+        label_width({"Layer 2 type", "Layer 2 mode", "Collision", "Layout",
+                     "Floor 1", "Tag 1", "Blockset", "Floor 2", "Spriteset",
+                     "Palette", "Tag 2", "Message", "Pit damage"});
+    const auto tag_name = [&](int value) {
+      return dungeon_project_labels::GetRoomTagLabel(viewer.project(), value);
+    };
+
+    choice_group("##WorkbenchRoomHeader", full_label_width, [&] {
+      draw_choice("Layer 2 type", "##RoomHeaderBg2",
+                  static_cast<int>(room.bg2()), 9, RoomMetadataField::kBg2,
+                  GetBg2ModeName);
+      draw_choice("Layer 2 mode", "##RoomHeaderEffect", room.effect(), 8,
+                  RoomMetadataField::kEffect, GetLayer2ModeName);
+      draw_choice("Collision", "##RoomHeaderCollision", room.collision(), 5,
+                  RoomMetadataField::kCollision, GetCollisionName);
+    });
+
+    if (inspector_storage->GetBool(error_id)) {
+      ImGui::TextWrapped(
+          "Edit not applied. Check that this room is editable and the value "
+          "is within the field's supported range. Hover the field for its "
+          "range.");
+    }
+
+    ImGui::SeparatorText("Room properties");
+    if (begin_properties("##WorkbenchRoomFullLayoutFloor1", full_label_width)) {
+      draw_hex("Layout", "##RoomHeaderLayout", room.layout_id(), 0x07,
+               RoomMetadataField::kLayout);
+      draw_hex("Floor 1", "##RoomHeaderFloor1", room.floor1(), 0x0F,
+               RoomMetadataField::kFloor1);
+      ImGui::EndTable();
+    }
+    choice_group("##WorkbenchRoomFullTag1", full_label_width, [&] {
+      draw_choice("Tag 1", "##RoomHeaderTag1", room.tag1(), 0x40,
+                  RoomMetadataField::kTag1, tag_name);
+    });
+    if (begin_properties("##WorkbenchRoomFullBlocksetFloor2",
+                         full_label_width)) {
+      draw_hex("Blockset", "##RoomHeaderBlockset", room.blockset(), 0x51,
+               RoomMetadataField::kBlockset);
+      draw_hex("Floor 2", "##RoomHeaderFloor2", room.floor2(), 0x0F,
+               RoomMetadataField::kFloor2);
+      ImGui::EndTable();
+    }
+    if (begin_properties("##WorkbenchRoomFullSpritesetPalette",
+                         full_label_width)) {
+      draw_hex("Spriteset", "##RoomHeaderSpriteset", room.spriteset(),
+               zelda3::kMaxDungeonSpriteset, RoomMetadataField::kSpriteset);
+      draw_hex("Palette", "##RoomHeaderPalette", room.palette(), 0x47,
+               RoomMetadataField::kPalette);
+      ImGui::EndTable();
+    }
+    choice_group("##WorkbenchRoomFullTag2", full_label_width, [&] {
+      draw_choice("Tag 2", "##RoomHeaderTag2", room.tag2(), 0x40,
+                  RoomMetadataField::kTag2, tag_name);
+    });
+    if (begin_properties("##WorkbenchRoomFullMessagePit", full_label_width)) {
+      draw_hex("Message", "##RoomHeaderMessage", room.message_id(), 0x0FFF,
+               RoomMetadataField::kMessage);
+      if (draw_pit_damage) {
+        draw_pit_damage();
+      }
+      ImGui::EndTable();
+    }
+    return;
+  }
   const bool show_core = show_all ||
                          (layout == RoomPropertyLayout::kCoreGraphics) ||
                          (layout == RoomPropertyLayout::kCoreGraphicsRow);

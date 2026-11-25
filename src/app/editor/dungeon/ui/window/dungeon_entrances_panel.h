@@ -31,6 +31,14 @@
 namespace yaze {
 namespace editor {
 
+inline std::string FormatDungeonFloorName(uint8_t floor) {
+  const int8_t signed_floor = static_cast<int8_t>(floor);
+  if (signed_floor < 0) {
+    return absl::StrFormat("B%d", -static_cast<int>(signed_floor));
+  }
+  return absl::StrFormat("F%d", static_cast<int>(signed_floor) + 1);
+}
+
 /**
  * @class DungeonEntrancesPanel
  * @brief WindowContent for displaying and editing dungeon entrances
@@ -71,6 +79,10 @@ class DungeonEntrancesPanel : public WindowContent {
       int, const zelda3::RoomEntrance&, const zelda3::RoomEntrance&)>;
   using SpawnPropertyEditCallback = std::function<void(
       int, const zelda3::DungeonSpawnPoint&, const zelda3::DungeonSpawnPoint&)>;
+
+  void SetOnEntranceOpenRoom(std::function<void(int)> callback) {
+    on_entrance_open_room_ = std::move(callback);
+  }
 
   void SetPropertyEditCallbacks(EntrancePropertyEditCallback entrance_callback,
                                 SpawnPropertyEditCallback spawn_callback) {
@@ -501,12 +513,12 @@ class DungeonEntrancesPanel : public WindowContent {
     } else {
       ImGui::TableSetupColumn("Mode", ImGuiTableColumnFlags_WidthFixed,
                               mode_width);
-      for (const auto* direction : {"North", "East", "South", "West"})
+      for (const auto* direction : {"North", "South", "West", "East"})
         ImGui::TableSetupColumn(direction);
       ImGui::TableHeadersRow();
     }
-    constexpr std::array<int, 4> kQuadrantOrder = {0, 6, 2, 4};
-    constexpr std::array<int, 4> kFullRoomOrder = {1, 7, 3, 5};
+    constexpr std::array<int, 4> kQuadrantOrder = {0, 2, 4, 6};
+    constexpr std::array<int, 4> kFullRoomOrder = {1, 3, 5, 7};
     const auto draw_row = [&changed, &boundaries, narrow, value_width, this](
                               const char* label,
                               const std::array<int, 4>& order) {
@@ -515,7 +527,7 @@ class DungeonEntrancesPanel : public WindowContent {
         ImGui::TableNextColumn();
         ImGui::TextUnformatted(label);
       }
-      constexpr const char* directions[] = {"North", "East", "South", "West"};
+      constexpr const char* directions[] = {"North", "South", "West", "East"};
       for (size_t direction = 0; direction < order.size(); ++direction) {
         const int index = order[direction];
         if (narrow) {
@@ -581,11 +593,20 @@ class DungeonEntrancesPanel : public WindowContent {
         }
 
         const bool is_selected = (*current_entrance_id_ == i);
-        if (ImGui::Selectable(label.c_str(), is_selected)) {
+        if (ImGui::Selectable(label.c_str(), is_selected,
+                              ImGuiSelectableFlags_AllowDoubleClick)) {
           *current_entrance_id_ = i;
-          if (on_entrance_selected_) {
+          if (on_entrance_open_room_) {
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+              on_entrance_open_room_(i);
+            }
+          } else if (on_entrance_selected_) {
             on_entrance_selected_(i);
           }
+        } else if (on_entrance_open_room_ && ImGui::IsItemHovered() &&
+                   ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+          *current_entrance_id_ = i;
+          on_entrance_open_room_(i);
         }
         gui::AutoRegisterLastItem("selectable",
                                   absl::StrFormat("entrance_%03X", i));
@@ -681,10 +702,32 @@ class DungeonEntrancesPanel : public WindowContent {
     changed |= DrawHexProperty("Room ID", &entrance.room_, "RegularRoomId");
     changed |= DrawHexProperty("Dungeon ID", &entrance.dungeon_id_,
                                "RegularDungeonId", true);
-    changed |=
-        DrawHexProperty("Blockset", &entrance.blockset_, "RegularBlockset");
-    changed |= DrawHexProperty("Music", &entrance.music_, "RegularMusic", true);
-    changed |= DrawHexProperty("Floor", &entrance.floor_, "RegularFloor", true);
+    changed |= DrawHexProperty("Music", &entrance.music_, "RegularMusic");
+    changed |= DrawHexProperty("Blockset", &entrance.blockset_,
+                               "RegularBlockset", true);
+    changed |= DrawHexProperty("Floor", &entrance.floor_, "RegularFloor");
+    {
+      const std::string floor_label = FormatDungeonFloorName(entrance.floor_);
+      const float avail_w = ImGui::GetContentRegionAvail().x;
+      ImGui::SetNextItemWidth(std::min(std::max(52.0f, avail_w * 0.45f),
+                                       ImGui::GetFontSize() * 5.0f));
+      if (ImGui::BeginCombo("Level##RegularFloorPreset", floor_label.c_str())) {
+        for (int level = -8; level <= 7; ++level) {
+          const uint8_t value =
+              static_cast<uint8_t>(static_cast<int8_t>(level));
+          const std::string option = FormatDungeonFloorName(value);
+          const bool selected = (entrance.floor_ == value);
+          if (ImGui::Selectable(option.c_str(), selected)) {
+            entrance.floor_ = value;
+            changed = true;
+          }
+          if (selected) {
+            ImGui::SetItemDefaultFocus();
+          }
+        }
+        ImGui::EndCombo();
+      }
+    }
 
     ImGui::Separator();
     changed |=
@@ -692,6 +735,62 @@ class DungeonEntrancesPanel : public WindowContent {
     changed |= DrawHexProperty("Player Y   ", &entrance.y_position_,
                                "RegularPlayerY", true);
     changed |= DrawHexProperty("Exit", &entrance.exit_, "RegularExit");
+
+    ImGui::Separator();
+    {
+      bool layer2 = (entrance.ladder_bg_ & 0x10) != 0;
+      if (ImGui::Checkbox(tr("Layer 2##RegularLayer2"), &layer2)) {
+        entrance.ladder_bg_ = static_cast<uint8_t>(
+            (entrance.ladder_bg_ & ~0x10u) | (layer2 ? 0x10u : 0x00u));
+        changed = true;
+      }
+
+      bool use_door = (entrance.door_ & 0x01) != 0;
+      if (ImGui::Checkbox(tr("Use door##RegularUseDoor"), &use_door)) {
+        entrance.door_ = static_cast<uint8_t>((entrance.door_ & ~0x01u) |
+                                              (use_door ? 0x01u : 0x00u));
+        changed = true;
+      }
+
+      const auto layout_kind = entrance.loaded_layout_kind();
+      const bool face_down_vanilla_locked =
+          layout_kind.has_value() &&
+          *layout_kind == zelda3::EntranceLayoutKind::kLegacy;
+      bool face_down = entrance.faces_down();
+      {
+        ImGui::BeginDisabled(face_down_vanilla_locked);
+        if (ImGui::Checkbox(tr("Face down##RegularFaceDown"), &face_down)) {
+          entrance.set_faces_down(face_down);
+          changed = true;
+        }
+        ImGui::EndDisabled();
+        if (face_down_vanilla_locked &&
+            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip("%s", tr("Requires expanded entrance table"));
+        }
+      }
+
+      bool scroll_x = (entrance.scrolling_ & 0x20) != 0;
+      if (ImGui::Checkbox(tr("Scroll X-axis##RegularScrollX"), &scroll_x)) {
+        entrance.scrolling_ = static_cast<uint8_t>(
+            (entrance.scrolling_ & ~0x20u) | (scroll_x ? 0x20u : 0x00u));
+        changed = true;
+      }
+
+      bool scroll_y = (entrance.scrolling_ & 0x02) != 0;
+      if (ImGui::Checkbox(tr("Scroll Y-axis##RegularScrollY"), &scroll_y)) {
+        entrance.scrolling_ = static_cast<uint8_t>(
+            (entrance.scrolling_ & ~0x02u) | (scroll_y ? 0x02u : 0x00u));
+        changed = true;
+      }
+
+      changed |=
+          DrawHexProperty("Layer", &entrance.ladder_bg_, "RegularLayerByte");
+      changed |=
+          DrawHexProperty("Door", &entrance.door_, "RegularDoorByte", true);
+      changed |= DrawHexProperty("Scroll", &entrance.scrolling_,
+                                 "RegularScrollByte", true);
+    }
     ImGui::EndDisabled();
 
     CommitEntrancePropertyEdit(slot_index, before, changed);
@@ -1040,6 +1139,7 @@ class DungeonEntrancesPanel : public WindowContent {
   int* current_entrance_id_ = nullptr;
   const project::YazeProject* project_ = nullptr;
   std::function<void(int)> on_entrance_selected_;
+  std::function<void(int)> on_entrance_open_room_;
   std::function<DungeonRenderContext()> preview_context_;
   std::function<bool()> preview_automatic_;
   std::function<void(int)> select_preview_;

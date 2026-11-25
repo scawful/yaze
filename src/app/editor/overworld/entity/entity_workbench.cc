@@ -361,6 +361,73 @@ absl::Status OverworldEditor::ApplySpriteEdit(zelda3::Sprite* target,
       "Edit overworld sprite", &overworld_, game_state_);
 }
 
+namespace {
+
+class OverworldEntranceKindSwapAction : public UndoAction {
+ public:
+  OverworldEntranceKindSwapAction(
+      std::vector<zelda3::OverworldEntrance>* src_records, size_t src_row,
+      zelda3::OverworldEntrance src_before, zelda3::OverworldEntrance src_after,
+      std::vector<zelda3::OverworldEntrance>* dst_records, size_t dst_row,
+      zelda3::OverworldEntrance dst_before, zelda3::OverworldEntrance dst_after,
+      std::function<void(const zelda3::OverworldEntrance&)> notify,
+      std::string description)
+      : src_records_(src_records),
+        src_row_(src_row),
+        src_before_(std::move(src_before)),
+        src_after_(std::move(src_after)),
+        dst_records_(dst_records),
+        dst_row_(dst_row),
+        dst_before_(std::move(dst_before)),
+        dst_after_(std::move(dst_after)),
+        notify_(std::move(notify)),
+        description_(std::move(description)) {}
+
+  absl::Status Undo() override {
+    if (!src_records_ || !dst_records_ || src_row_ >= src_records_->size() ||
+        dst_row_ >= dst_records_->size()) {
+      return absl::FailedPreconditionError("Entrance table row is gone");
+    }
+    (*src_records_)[src_row_] = src_before_;
+    (*dst_records_)[dst_row_] = dst_before_;
+    if (notify_) {
+      notify_(src_before_);
+    }
+    return absl::OkStatus();
+  }
+
+  absl::Status Redo() override {
+    if (!src_records_ || !dst_records_ || src_row_ >= src_records_->size() ||
+        dst_row_ >= dst_records_->size()) {
+      return absl::FailedPreconditionError("Entrance table row is gone");
+    }
+    (*src_records_)[src_row_] = src_after_;
+    (*dst_records_)[dst_row_] = dst_after_;
+    if (notify_) {
+      notify_(dst_after_);
+    }
+    return absl::OkStatus();
+  }
+
+  std::string Description() const override { return description_; }
+
+  size_t MemoryUsage() const override { return sizeof(*this); }
+
+ private:
+  std::vector<zelda3::OverworldEntrance>* src_records_;
+  size_t src_row_;
+  zelda3::OverworldEntrance src_before_;
+  zelda3::OverworldEntrance src_after_;
+  std::vector<zelda3::OverworldEntrance>* dst_records_;
+  size_t dst_row_;
+  zelda3::OverworldEntrance dst_before_;
+  zelda3::OverworldEntrance dst_after_;
+  std::function<void(const zelda3::OverworldEntrance&)> notify_;
+  std::string description_;
+};
+
+}  // namespace
+
 absl::Status OverworldEditor::ApplyEntranceEdit(
     zelda3::OverworldEntrance* target, const zelda3::OverworldEntrance& draft) {
   if (overworld_.is_lyra_preview()) {
@@ -383,6 +450,65 @@ absl::Status OverworldEditor::ApplyEntranceEdit(
   if (draft.authoring_placement_id != target->authoring_placement_id)
     return absl::InvalidArgumentError(
         "Change endpoint binding through its explicit binding action");
+  if (draft.is_hole_ != target->is_hole_) {
+    const bool holes_merged =
+        overworld_.holes_merged_with_entrances() ||
+        (rom_ &&
+         zelda3::DetectOverworldRomProfile(*rom_).holes_merged_with_entrances);
+    if (holes_merged) {
+      return absl::FailedPreconditionError(
+          "Entrance/hole kind is managed by the expanded entrance table");
+    }
+    if (target->authoring_placement_id.has_value()) {
+      return absl::FailedPreconditionError(
+          "Cannot convert a bound endpoint between entrance and hole");
+    }
+    const bool src_is_holes = (records == overworld_.mutable_holes());
+    auto* dst_records = src_is_holes ? overworld_.mutable_entrances()
+                                     : overworld_.mutable_holes();
+    if (!dst_records) {
+      return absl::FailedPreconditionError(
+          "Destination entrance table is unavailable");
+    }
+    std::optional<size_t> free_dst_row;
+    for (size_t i = 0; i < dst_records->size(); ++i) {
+      if ((*dst_records)[i].deleted) {
+        free_dst_row = i;
+        break;
+      }
+    }
+    if (!free_dst_row) {
+      return absl::ResourceExhaustedError(
+          src_is_holes ? "No free entrance slot available"
+                       : "No free hole slot available");
+    }
+    auto src_delete_draft = *target;
+    src_delete_draft.deleted = true;
+    ASSIGN_OR_RETURN(auto src_after, BuildOverworldEntranceEdit(
+                                         overworld_, *records, *row,
+                                         src_delete_draft, src_is_holes));
+    auto dst_draft = draft;
+    dst_draft.deleted = false;
+    dst_draft.is_hole_ = !src_is_holes;
+    ASSIGN_OR_RETURN(
+        auto dst_after,
+        BuildOverworldEntranceEdit(overworld_, *dst_records, *free_dst_row,
+                                   dst_draft, !src_is_holes));
+    auto action = std::make_unique<OverworldEntranceKindSwapAction>(
+        records, *row, *target, std::move(src_after), dst_records,
+        *free_dst_row, (*dst_records)[*free_dst_row], std::move(dst_after),
+        [this](const zelda3::OverworldEntrance& value) {
+          edit_entrance_ = value;
+          if (rom_) {
+            rom_->set_dirty(true);
+          }
+        },
+        dst_draft.is_hole_ ? "Convert overworld entrance to hole"
+                           : "Convert overworld hole to entrance");
+    RETURN_IF_ERROR(action->Redo());
+    undo_manager_.Push(std::move(action));
+    return absl::OkStatus();
+  }
   ASSIGN_OR_RETURN(auto after, BuildOverworldEntranceEdit(
                                    overworld_, *records, *row, draft,
                                    records == overworld_.mutable_holes()));
@@ -762,15 +888,40 @@ void OverworldEntityWorkbench::DrawPopups() {
       }
     }
   }
-  if (DrawOverworldEntrancePopup(editor->edit_entrance())) {
+  const bool holes_merged =
+      editor->overworld().holes_merged_with_entrances() ||
+      (editor->rom() && zelda3::DetectOverworldRomProfile(*editor->rom())
+                            .holes_merged_with_entrances);
+  const char* hole_lock_reason =
+      holes_merged ? "Managed by expanded entrance table" : nullptr;
+  if (DrawOverworldEntrancePopup(editor->edit_entrance(), !holes_merged,
+                                 hole_lock_reason)) {
     if (editing_entity && editing_entity->entity_type_ ==
                               zelda3::GameEntity::EntityType::kEntrance) {
-      const auto status = editor->ApplyEntranceEdit(
-          static_cast<zelda3::OverworldEntrance*>(editing_entity),
-          editor->edit_entrance());
+      auto* entrance_ptr =
+          static_cast<zelda3::OverworldEntrance*>(editing_entity);
+      const auto status =
+          editor->ApplyEntranceEdit(entrance_ptr, editor->edit_entrance());
       if (!status.ok()) {
         editor->insert_error() = std::string(status.message());
         ImGui::OpenPopup("Entity Edit Error");
+      } else if (entrance_ptr->deleted) {
+        const auto& saved = editor->edit_entrance();
+        auto* active_pool = saved.is_hole_
+                                ? editor->overworld().mutable_holes()
+                                : editor->overworld().mutable_entrances();
+        editing_entity_ = nullptr;
+        if (active_pool) {
+          for (auto& candidate : *active_pool) {
+            if (!candidate.deleted && candidate.map_id_ == saved.map_id_ &&
+                candidate.entrance_id_ == saved.entrance_id_ &&
+                candidate.x_ == saved.x_ && candidate.y_ == saved.y_ &&
+                candidate.is_hole_ == saved.is_hole_) {
+              editing_entity_ = &candidate;
+              break;
+            }
+          }
+        }
       }
     }
   }
@@ -871,6 +1022,40 @@ zelda3::GameEntity* OverworldEntityWorkbench::DrawEntityContextMenu() {
     items.emplace_back("Jump to Entrance", ICON_MD_LINK, [editor, entrance]() {
       editor->RequestJumpToEntrance(entrance->entrance_id_);
     });
+    items.emplace_back(
+        "Add Entrance", ICON_MD_ADD, [editor, entrance, &entity_to_edit]() {
+          if (auto* mutator = editor->entity_mutation_service()) {
+            auto res = mutator->InsertEntity(
+                "entrance",
+                ImVec2(static_cast<float>(entrance->x_) + 16.0f,
+                       static_cast<float>(entrance->y_)),
+                entrance->map_id_, editor->game_state());
+            if (res.ok()) {
+              editor->NotifyEntityModified(res.entity);
+              entity_to_edit = res.entity;
+            } else {
+              editor->insert_error() = !res.error_message.empty()
+                                           ? res.error_message
+                                           : std::string(res.status.message());
+            }
+          }
+        });
+    items.emplace_back(
+        "Delete Entrance", ICON_MD_DELETE, [this, editor, entrance]() {
+          if (auto* mutator = editor->entity_mutation_service()) {
+            auto res = mutator->DeleteEntrance(entrance);
+            if (!res.ok()) {
+              editor->insert_error() = !res.error_message.empty()
+                                           ? res.error_message
+                                           : std::string(res.status.message());
+            } else {
+              editor->NotifyEntityModified(entrance);
+              if (editing_entity_ == entrance) {
+                editing_entity_ = nullptr;
+              }
+            }
+          }
+        });
   }
   gui::RenderMenuItems(items);
   return entity_to_edit;
