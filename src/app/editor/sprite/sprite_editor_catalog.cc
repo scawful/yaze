@@ -38,7 +38,8 @@ std::string FileStamp(const std::filesystem::path& path) {
   if (error) {
     return "missing";
   }
-  return absl::StrCat(mtime.time_since_epoch().count(), ":", size);
+  return absl::StrCat(static_cast<int64_t>(mtime.time_since_epoch().count()),
+                      ":", size);
 }
 
 bool IsMatchStopWord(std::string_view token) {

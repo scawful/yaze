@@ -115,7 +115,8 @@ std::string FileStamp(const fs::path& path) {
   const auto size = fs::file_size(path, error);
   if (error)
     return "missing";
-  return absl::StrCat(mtime.time_since_epoch().count(), ":", size);
+  return absl::StrCat(static_cast<int64_t>(mtime.time_since_epoch().count()),
+                      ":", size);
 }
 
 void AddPlacement(std::vector<SpritePlacement>& list,
