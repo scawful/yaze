@@ -12,6 +12,7 @@
 #include "app/editor/editor.h"
 #include "app/editor/shell/coordinator/welcome_screen.h"
 #include "app/editor/shell/feedback/popup_manager.h"
+#include "app/editor/shell/feedback/ui_friction_reporter.h"
 #include "app/editor/system/command_palette.h"
 #include "app/editor/ui/new_project_dialog.h"
 #include "app/gui/core/icons.h"
@@ -138,6 +139,9 @@ class UICoordinator {
   void ShowWindowBrowser() { show_panel_browser_ = true; }
   /// Searchable shortcut map grouped by menu IA (File / View / Drawers / …).
   void ShowShortcutsBrowser() { show_shortcuts_browser_ = true; }
+  /// Help > Report UI Friction: screenshot + note into the friction queue.
+  void ShowUiFrictionReport() { ui_friction_reporter_.Begin(); }
+  UiFrictionReporter& ui_friction_reporter() { return ui_friction_reporter_; }
 
   /**
    * @brief Initialize command palette with all discoverable commands
@@ -270,6 +274,8 @@ class UICoordinator {
   ToastManager& toast_manager_;
   PopupManager& popup_manager_;
   ShortcutManager& shortcut_manager_;
+
+  UiFrictionReporter ui_friction_reporter_;
 
   // UI state flags (UICoordinator owns all UI visibility state)
   bool show_editor_selection_ = false;
