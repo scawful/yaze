@@ -25,8 +25,7 @@ TEST(GraphicsKitIndexTest, EmptySourcesYieldEmptyIndexAndVanillaRoomSummary) {
   EXPECT_TRUE(index.KitsForRoom(0x12).empty());
   EXPECT_TRUE(index.RoomsUsingSheet(0x10).empty());
 
-  Room room;
-  room.set_id(0x12);
+  Room room(0x12, nullptr);
   room.mutable_blocks()[0] = 0x20;
   room.mutable_blocks()[15] = 113;  // compressed 2bpp sheet
   const auto summary = index.SummarizeRoom(room);
