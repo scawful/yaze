@@ -223,6 +223,12 @@ absl::Status DungeonDoctorCommandHandler::Execute(
   if (deep_scan)
     all_rooms = true;
 
+  const auto layout = zelda3::ResolveDungeonRoomLayout(rom->vector());
+  if (!layout.ok()) {
+    return layout.status();
+  }
+  const int room_count = layout->room_count;
+
   OutputTextBanner(is_json);
 
   std::vector<RoomDiagnostic> diagnostics;
@@ -231,8 +237,6 @@ absl::Status DungeonDoctorCommandHandler::Execute(
   int valid_rooms = 0;
   int warning_rooms = 0;
   int error_rooms = 0;
-
-  const int room_count = zelda3::ResolveRoomCount(rom->vector());
 
   if (room_id_arg.ok()) {
     // Single room mode

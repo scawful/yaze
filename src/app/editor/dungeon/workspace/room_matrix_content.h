@@ -28,8 +28,10 @@
 #include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
+#include "zelda3/dungeon/oosr2_room_inspection.h"
 #include "zelda3/dungeon/room.h"
 #include "zelda3/dungeon/room_layer_manager.h"
+#include "zelda3/dungeon/split_room_edit.h"
 #include "zelda3/resource_labels.h"
 
 namespace yaze {
@@ -42,10 +44,10 @@ namespace editor {
 
 /**
  * @class RoomMatrixContent
- * @brief WindowContent for displaying a visual 16x19 grid of all dungeon rooms
+ * @brief Room selection and expanded-room inspection for the loaded ROM.
  *
- * This panel provides a compact overview of all 296 dungeon rooms in a matrix
- * layout. Users can click on cells to select and open rooms.
+ * Original and expanded rooms have separate views. V2 split-table rooms
+ * can be inspected independently of the legacy editor's save paths.
  *
  * Features:
  * - Responsive cell sizing based on panel width
@@ -92,6 +94,14 @@ class RoomMatrixContent : public WindowContent {
     on_room_intent_ = std::move(callback);
   }
 
+  void SetExpandedCreationCallback(std::function<absl::Status(int)> callback) {
+    on_expanded_creation_ = std::move(callback);
+  }
+  void SetExpandedObjectCallback(
+      std::function<absl::Status(int, zelda3::SplitRoomObjectPlacement)>
+          callback) {
+    on_expanded_object_ = std::move(callback);
+  }
   // Resolve the graphics owner without changing a shared room or selection.
   void SetPreviewEntranceBlocksetResolver(
       std::function<uint8_t(int)> resolver) {
@@ -133,6 +143,9 @@ class RoomMatrixContent : public WindowContent {
     current_room_id_ = nullptr;
     active_rooms_ = nullptr;
     on_room_selected_ = {};
+    on_expanded_object_ = {};
+    on_expanded_creation_ = {};
+    edit_error_.clear();
     on_room_swap_ = {};
     on_room_intent_ = {};
     preview_entrance_blockset_resolver_ = {};
@@ -157,25 +170,54 @@ class RoomMatrixContent : public WindowContent {
     navigation_shortcut_focus_ =
         ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
 
+    Rom* rom = rooms_ ? rooms_->rom() : nullptr;
+    const int count = rooms_ ? static_cast<int>(rooms_->size())
+                             : static_cast<int>(DungeonRoomStore::kRoomCount);
+    const bool v2 =
+        rom && zelda3::Oosr2RoomInspection::HasDescriptor(rom->vector());
+    constexpr int base_count = zelda3::kLegacyDungeonRoomCount;
+    if (!v2 && rom) {
+      const auto layout = zelda3::ResolveDungeonRoomLayout(rom->vector());
+      if (!layout.ok()) {
+        ImGui::TextWrapped("%s",
+                           std::string(layout.status().message()).c_str());
+        return;
+      }
+    }
+    if (count <= base_count && !v2) {
+      DrawGrid(rom, 0, count);
+      return;
+    }
+    if (ImGui::BeginTabBar("##RoomMatrixScope")) {
+      if (!v2 && ImGui::BeginTabItem(tr("Original Rooms"))) {
+        DrawGrid(rom, 0, std::min(count, base_count));
+        ImGui::EndTabItem();
+      }
+      if (ImGui::BeginTabItem(tr("Expanded Rooms"))) {
+        if (v2)
+          DrawSplitRoomMatrix(*rom);
+        else
+          DrawGrid(rom, base_count, count);
+        ImGui::EndTabItem();
+      }
+      ImGui::EndTabBar();
+    }
+  }
+
+ private:
+  void DrawGrid(Rom* census_rom, int first, int end) {
     const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-
-    // 16 columns; rows grow from 19 (296 rooms) up to 20 (320 rooms).
     constexpr int kRoomsPerRow = 16;
-    const int total_rooms =
-        rooms_ ? static_cast<int>(rooms_->size())
-               : static_cast<int>(DungeonRoomStore::kRoomCount);
-    const int kRoomsPerCol = (total_rooms + kRoomsPerRow - 1) / kRoomsPerRow;
+    const int kRoomsPerCol = (end - first + kRoomsPerRow - 1) / kRoomsPerRow;
     constexpr float kCellSpacing = 1.0f;
-
-    Rom* census_rom = rooms_ ? rooms_->rom() : nullptr;
     census_.Update(census_rom);
     DrawMatrixHeader(census_rom);
     const bool census_on = census_.enabled() && census_.census() != nullptr;
 
     float preview_height = 0.0f;
     if (fixed_preview_mode_) {
-      if (preview_room_id_ < 0)
-        preview_room_id_ = std::clamp(*current_room_id_, 0, total_rooms - 1);
+      if (preview_room_id_ < first || preview_room_id_ >= end)
+        preview_room_id_ = std::clamp(*current_room_id_, first, end - 1);
       const float height = std::max(1.0f, ImGui::GetContentRegionAvail().y);
       preview_height = std::min(
           requested_preview_height_,
@@ -221,11 +263,11 @@ class RoomMatrixContent : public WindowContent {
     canvas_pos.x += x_offset;
     canvas_pos.y += y_offset;
 
-    int room_index = 0;
+    int room_index = first;
     for (int row = 0; row < kRoomsPerCol; row++) {
       for (int col = 0; col < kRoomsPerRow; col++) {
         int room_id = room_index;
-        bool is_valid_room = (room_id < total_rooms);
+        bool is_valid_room = (room_id < end);
         const bool matches_filter =
             MatchesSearchFilter(room_id) &&
             (!census_on || census_.MatchesChips(room_id));
@@ -336,7 +378,10 @@ class RoomMatrixContent : public WindowContent {
           gui::ItemContextMenu(nullptr, [&, room_id]() {
             const bool can_swap =
                 on_room_swap_ && current_room_id_ && *current_room_id_ >= 0 &&
-                *current_room_id_ < total_rooms && *current_room_id_ != room_id;
+                *current_room_id_ <
+                    static_cast<int>(rooms_ ? rooms_->size()
+                                            : DungeonRoomStore::kRoomCount) &&
+                *current_room_id_ != room_id;
 
             std::vector<gui::MenuItemSpec> items;
             items.emplace_back(is_open ? "Focus Room" : "Open in Workbench",
@@ -447,6 +492,92 @@ class RoomMatrixContent : public WindowContent {
     }
   }
 
+  void DrawSplitRoomMatrix(Rom& rom) {
+    auto view = zelda3::Oosr2RoomInspection::Open(rom.vector());
+    if (!view.ok()) {
+      ImGui::TextWrapped("%s", std::string(view.status().message()).c_str());
+      return;
+    }
+    const bool editable = (on_expanded_object_ || on_expanded_creation_) &&
+                          zelda3::HasStagedSplitRoomLoaders(rom);
+    ImGui::TextDisabled("%s", editable ? "OOSR v2   $128–$14F"
+                                       : "OOSR v2   $128–$14F   Read-only");
+    const float cell =
+        ImGui::CalcTextSize("14F").x + 2 * ImGui::GetStyle().FramePadding.x;
+    const int columns =
+        std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x /
+                                    (cell + ImGui::GetStyle().ItemSpacing.x)),
+                   1, 8);
+    for (int id = zelda3::kLegacyDungeonRoomCount; id < view->kCount; ++id) {
+      if ((id - zelda3::kLegacyDungeonRoomCount) % columns)
+        ImGui::SameLine();
+      const auto label = absl::StrFormat("%03X", id);
+      const auto row = view->Read(id);
+      const bool unstaged = row.ok() && !row->staged;
+      if (unstaged)
+        ImGui::PushStyleVar(
+            ImGuiStyleVar_Alpha,
+            ImGui::GetStyle().Alpha * ImGui::GetStyle().DisabledAlpha);
+      if (ImGui::Selectable(label.c_str(), id == inspected_room_, 0,
+                            ImVec2(cell, ImGui::GetFrameHeight()))) {
+        inspected_room_ = id;
+        edit_error_.clear();
+      }
+      if (unstaged)
+        ImGui::PopStyleVar();
+      gui::AutoRegisterLastItem("button",
+                                absl::StrFormat("Inspect room 0x%03X", id));
+      if (ImGui::GetIO().KeyAlt && ImGui::IsItemHovered())
+        ImGui::SetTooltip("$%03X  %s", id, zelda3::GetRoomLabel(id).c_str());
+    }
+    ImGui::Separator();
+    const auto info = view->Read(inspected_room_);
+    ImGui::Text("$%03X  %s", inspected_room_,
+                zelda3::GetRoomLabel(inspected_room_).c_str());
+    if (!info.ok()) {
+      ImGui::TextWrapped("%s", std::string(info.status().message()).c_str());
+    } else if (!info->staged) {
+      ImGui::TextUnformatted(tr("Unstaged header"));
+      if (editable && on_expanded_creation_ &&
+          inspected_room_ == zelda3::kQualifiedSplitRoomCreationSlot) {
+        if (ImGui::Button(tr("Create empty room"))) {
+          edit_error_ =
+              std::string(on_expanded_creation_(inspected_room_).message());
+        }
+        gui::AutoRegisterLastItem("button", "Create expanded room");
+      }
+    } else {
+      ImGui::TextUnformatted(info->empty_objects ? tr("Empty object stream")
+                                                 : tr("Staged room"));
+      ImGui::Text("Palette $%02X   Blockset $%02X   Spriteset $%02X",
+                  info->palette, info->blockset, info->spriteset);
+      ImGui::Text("Objects $%06X   Doors $%06X", info->objects, info->doors);
+      ImGui::Text("Sprites $%06X   Message $%04X", info->sprites,
+                  info->message);
+      if (editable && on_expanded_object_) {
+        ImGui::InputInt(tr("Object ID (hex)"), &placement_.id, 0, 0,
+                        ImGuiInputTextFlags_CharsHexadecimal);
+        ImGui::InputInt(tr("Tile X"), &placement_.x);
+        ImGui::InputInt(tr("Tile Y"), &placement_.y);
+        ImGui::InputInt(tr("Object size"), &placement_.size);
+        if (ImGui::Button(tr("Add object to primary layer"))) {
+          edit_error_ = std::string(
+              on_expanded_object_(inspected_room_, placement_).message());
+        }
+        gui::AutoRegisterLastItem("button", "Add expanded room object");
+      }
+    }
+    if (!edit_error_.empty())
+      ImGui::TextWrapped("%s", edit_error_.c_str());
+  }
+  std::function<absl::Status(int, zelda3::SplitRoomObjectPlacement)>
+      on_expanded_object_;
+  std::function<absl::Status(int)> on_expanded_creation_;
+  zelda3::SplitRoomObjectPlacement placement_{0xC8, 16, 16, 0};
+  std::string edit_error_;
+  int inspected_room_ = zelda3::kLegacyDungeonRoomCount;
+
+ public:
   void SetRooms(DungeonRoomStore* rooms) {
     if (rooms_ != rooms) {
       rooms_ = rooms;

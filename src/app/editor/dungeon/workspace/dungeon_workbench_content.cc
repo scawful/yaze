@@ -1247,6 +1247,11 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
     ImGui::TextDisabled(ICON_MD_INFO " Load a ROM to edit dungeon rooms.");
     return;
   }
+  if (room_matrix_content_ &&
+      zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
+    room_matrix_content_->Draw(p_open);
+    return;
+  }
   if (!room_selector_ || !current_room_id_ || !get_viewer_) {
     ImGui::TextColored(theme.error, tr("Dungeon Workbench not wired"));
     return;

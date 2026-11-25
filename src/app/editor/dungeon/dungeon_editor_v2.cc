@@ -489,6 +489,18 @@ absl::Status DungeonEditorV2::RefreshRomBackedState() {
     return absl::FailedPreconditionError("ROM not loaded");
   }
 
+  if (zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
+    RETURN_IF_ERROR(zelda3::Oosr2RoomInspection::Open(rom_->vector()).status());
+    // The expanded matrix reads each row from the current ROM. Clear history
+    // captured against the pre-reload image, even when the Rom address is stable.
+    undo_manager_.Clear();
+    if (room_matrix_panel_)
+      room_matrix_panel_->InvalidatePreviewCache();
+    if (workbench_matrix_)
+      workbench_matrix_->InvalidatePreviewCache();
+    return absl::OkStatus();
+  }
+
   room_loader_.SetRom(rom_);
   room_loader_.SetGameData(game_data_);
 
@@ -972,6 +984,12 @@ void DungeonEditorV2::Initialize() {
           SwapRoomInPanel(old_room, new_room);
         },
         &rooms_);
+    matrix_panel->SetExpandedCreationCallback(
+        [this](int id) { return CreateExpandedRoom(id); });
+    matrix_panel->SetExpandedObjectCallback(
+        [this](int id, zelda3::SplitRoomObjectPlacement object) {
+          return PlaceExpandedRoomObject(id, object);
+        });
     matrix_panel->SetRoomIntentCallback(
         [this](int room_id, RoomSelectionIntent intent) {
           OnRoomSelected(room_id, intent);
@@ -1107,6 +1125,14 @@ void DungeonEditorV2::Initialize() {
 absl::Status DungeonEditorV2::Load() {
   if (!rom_ || !rom_->is_loaded()) {
     return absl::FailedPreconditionError("ROM not loaded");
+  }
+
+  if (zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector())) {
+    RETURN_IF_ERROR(zelda3::Oosr2RoomInspection::Open(rom_->vector()).status());
+    // Initialize() registered both matrix surfaces. The legacy entrance and
+    // room-canvas models below require contiguous tables.
+    is_loaded_ = true;
+    return absl::OkStatus();
   }
 
   // Initialize ObjectDimensionTable so DimensionService's fallback path works.
@@ -1643,6 +1669,9 @@ void DungeonEditorV2::InvalidateDungeonPaletteUsers(
 }
 
 absl::Status DungeonEditorV2::Update() {
+  if (is_loaded_ && rom_ &&
+      zelda3::Oosr2RoomInspection::HasDescriptor(rom_->vector()))
+    return absl::OkStatus();  // The window manager draws the split matrix.
   SynchronizeCustomObjectAssets();
   ProcessPendingWorkflowMode();
   ProcessPendingStandaloneToolWindow();

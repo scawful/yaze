@@ -48,6 +48,7 @@
 #include "zelda3/dungeon/room_census.h"
 #include "zelda3/dungeon/room_entrance.h"
 #include "zelda3/dungeon/room_object.h"
+#include "zelda3/dungeon/split_room_edit.h"
 #include "zelda3/dungeon/track_collision_generator.h"
 #include "zelda3/game_data.h"
 
@@ -164,6 +165,9 @@ class DungeonEditorV2 : public Editor {
     }
   }
 
+  absl::Status CreateExpandedRoom(int room);
+  absl::Status PlaceExpandedRoomObject(int room,
+                                       zelda3::SplitRoomObjectPlacement object);
   // Editor interface
   void SetDependencies(const EditorDependencies& deps) override;
   void Initialize() override;
@@ -756,6 +760,8 @@ class DungeonEditorV2 : public Editor {
 
   // Two-phase undo capture: BeginUndoSnapshot saves state before mutation,
   // FinalizeUndoAction captures state after mutation and pushes the action.
+  absl::Status ApplyExpandedRoomPatch(zelda3::SplitRoomPatch patch,
+                                      std::string description);
   void BeginUndoSnapshot(int room_id);
   void FinalizeUndoAction(int room_id);
   absl::Status RestoreRoomObjects(
