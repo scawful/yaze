@@ -531,6 +531,8 @@ Sprite_Herald_Main:
   ASSERT_NE(cooldown, nullptr);
 
   EXPECT_EQ(idle->label, ".Idle");
+  EXPECT_NE(idle->asm_snippet.find(".done_idle"), std::string::npos);
+  EXPECT_EQ(idle->asm_snippet.find(".Speak"), std::string::npos);
   ASSERT_EQ(idle->message_ids.size(), 1u);
   EXPECT_EQ(idle->message_ids[0], 0x0042);
   ASSERT_EQ(idle->animations.size(), 1u);

@@ -158,6 +158,20 @@ std::pair<std::string, std::string_view> SplitInstruction(
   return {mnemonic, Trim(stmt.substr(std::min(pos, stmt.size())))};
 }
 
+bool IsStandaloneAsmDirective(std::string_view token) {
+  const std::string lower = Lower(token);
+  static constexpr std::string_view kDirectives[] = {
+      "pushpc",   "pullpc",   "else",      "endif",     "cleartable",
+      "freecode", "freedata", "freespace", "namespace", "warnpc",
+  };
+  for (std::string_view dir : kDirectives) {
+    if (lower == dir) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::optional<std::string> ParseLabelDecl(std::string_view stmt) {
   stmt = Trim(stmt);
   if (stmt.empty() || stmt.front() == '%' || stmt.front() == '!' ||
@@ -172,6 +186,16 @@ std::optional<std::string> ParseLabelDecl(std::string_view stmt) {
       return std::string(name);
     }
     return std::nullopt;
+  }
+  // Bare single-token Asar label (with or without following `{`).
+  if (stmt.find(' ') == std::string_view::npos &&
+      stmt.find('\t') == std::string_view::npos &&
+      std::all_of(stmt.begin(), stmt.end(), IsIdentChar) &&
+      !IsStandaloneAsmDirective(stmt)) {
+    const auto [mnem, _op] = SplitInstruction(stmt);
+    if (mnem.empty()) {
+      return std::string(stmt);
+    }
   }
   return std::nullopt;
 }
@@ -232,37 +256,16 @@ ParsedAsmDoc ParseAsmDoc(const SpriteAsmSource& src) {
       }
     }
 
-    // Detect single-statement label or bare label before `{`.
+    // Detect single-statement label (colon or bare Asar label).
     if (pl.statements.size() == 1) {
       if (auto lbl = ParseLabelDecl(pl.statements[0])) {
         if (lbl->front() != '.') {
           current_top_label = *lbl;
-          doc.label_lines.try_emplace(*lbl, doc.lines.size());
         } else if (!current_top_label.empty()) {
           doc.qualified_label_lines.try_emplace(current_top_label + *lbl,
                                                 doc.lines.size());
         }
         doc.label_lines.try_emplace(*lbl, doc.lines.size());
-      } else {
-        const std::string_view token = pl.statements[0];
-        if (!token.empty() && token != "{" && token != "}" &&
-            token.find(' ') == std::string_view::npos &&
-            token.find('\t') == std::string_view::npos &&
-            token.front() != '%' && token.front() != '!' &&
-            std::all_of(token.begin(), token.end(), IsIdentChar)) {
-          // Bare identifier line (e.g., Asar label without `:` above `{`).
-          const auto [mnem, _op] = SplitInstruction(token);
-          if (mnem.empty()) {
-            if (token.front() != '.') {
-              current_top_label = std::string(token);
-              doc.label_lines.try_emplace(current_top_label, doc.lines.size());
-            } else if (!current_top_label.empty()) {
-              doc.qualified_label_lines.try_emplace(
-                  current_top_label + std::string(token), doc.lines.size());
-            }
-            doc.label_lines.try_emplace(std::string(token), doc.lines.size());
-          }
-        }
       }
     }
 
