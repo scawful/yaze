@@ -23,6 +23,7 @@
 #include "app/gfx/types/snes_tile.h"
 #include "rom/rom.h"
 #include "zelda3/game_data.h"
+#include "zelda3/overworld/graphics_preview.h"
 #include "zelda3/overworld/overworld.h"
 #include "zelda3/overworld/overworld_map.h"
 
@@ -571,6 +572,66 @@ TEST_F(OverworldGraphicsContextTest,
                 .status()
                 .code(),
             absl::StatusCode::kFailedPrecondition);
+}
+
+// Sea Zora ($90/$98/$A0) and Lyra catalog maps carry HasGraphicsPreview().
+// Live sheet edit must open those overrides as 4bpp preview targets instead of
+// refusing with "need an explicit editable source map".
+TEST_F(OverworldGraphicsContextTest,
+       CatalogGraphicsPreviewMapsOpenLive4bppEditTargets) {
+  map_.SetParent(0x90);  // Sea Zora-style special-world parent area.
+  zelda3::PreviewTile8 pixels{};
+  for (int i = 0; i < 64; ++i) {
+    pixels[i] = static_cast<uint8_t>(i % 16);
+  }
+  constexpr uint16_t kPreviewChar = 0x12;  // tile8 id inside slot 0
+  map_.SetGraphicsPreview({{kPreviewChar, pixels}});
+  ASSERT_TRUE(map_.HasGraphicsPreview());
+
+  const auto tile = Tile(kPreviewChar, 3);
+  auto target = ResolveOverworldQuadrantTarget(map_, tile, /*tile16_id=*/0x2A0,
+                                               0, &data_);
+  ASSERT_TRUE(target.ok()) << target.status();
+  EXPECT_TRUE(target->is_4bpp_preview);
+  EXPECT_EQ(target->preview_character_id, kPreviewChar);
+  EXPECT_EQ(target->preview_pixels, pixels);
+  EXPECT_EQ(target->palette.size(), 16u);
+  EXPECT_NE(target->label.find("4bpp preview"), std::string::npos);
+  EXPECT_NE(target->palette_address_limitation.find("4bpp"), std::string::npos);
+
+  auto context = MakeOverworldGraphicsEditContext(map_, tile, 0x2A0, 0, &data_);
+  ASSERT_TRUE(context.ok()) << context.status();
+  ASSERT_FALSE(context->targets.empty());
+  EXPECT_TRUE(context->targets.front().is_4bpp_preview);
+  EXPECT_NE(context->limitation.find("4BPP"), std::string::npos);
+  EXPECT_EQ(context->limitation.find("explicit editable source map"),
+            std::string::npos);
+
+  // Neighbor Tile8s that are not in the preview map still resolve as 3bpp
+  // sheet edits on the same catalog map (no hard refuse for HasGraphicsPreview).
+  auto sheet_target =
+      ResolveOverworldQuadrantTarget(map_, Tile(64 + 5, 2), 0x2A1, 1, &data_);
+  ASSERT_TRUE(sheet_target.ok()) << sheet_target.status();
+  EXPECT_FALSE(sheet_target->is_4bpp_preview);
+  EXPECT_EQ(sheet_target->sheet_id, 0x11);
+}
+
+TEST_F(OverworldGraphicsContextTest, LyraStylePreviewCharUsesFull16ColorRow) {
+  map_.SetParent(0xA0);  // Lyra / East Kalyxo-style catalog parent.
+  zelda3::PreviewTile8 pixels{};
+  pixels[0] = 0;
+  pixels[1] = 15;
+  map_.SetGraphicsPreview({{0x0040, pixels}});  // slot 1, tile index 0
+  ASSERT_TRUE(map_.HasGraphicsPreview());
+
+  auto target = ResolveOverworldTile8Target(map_, /*tile8_id=*/0x40,
+                                            /*palette_row=*/5, &data_);
+  ASSERT_TRUE(target.ok()) << target.status();
+  EXPECT_TRUE(target->is_4bpp_preview);
+  EXPECT_EQ(target->preview_character_id, 0x40);
+  EXPECT_EQ(target->palette.size(), 16u);
+  EXPECT_EQ(target->preview_pixels[1], 15);
+  EXPECT_TRUE(target->palette[0].is_transparent());
 }
 
 }  // namespace
