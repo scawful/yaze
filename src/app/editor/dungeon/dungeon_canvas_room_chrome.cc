@@ -439,6 +439,7 @@ void DrawDungeonRoomPropertyFields(
       draw_hex("Message", "##RoomHeaderMessage", room.message_id(), 0x0FFF,
                RoomMetadataField::kMessage);
       if (draw_pit_damage) {
+        property_row("Pit damage");
         draw_pit_damage();
       }
       ImGui::EndTable();

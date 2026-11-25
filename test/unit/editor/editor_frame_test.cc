@@ -132,8 +132,11 @@ TEST(EditorFrameTest, UserSettingsRoundTripsEditorFrames) {
     frame.right_width_em = 26.0f;
     frame.show_left = false;
     frame.show_right = true;
-    frame.views["rooms"] = {
-        .side = 1, .open = false, .visible = true, .preferred_em = 14.5f};
+    frame.views["rooms"] = {.side = 1,
+                            .open = false,
+                            .visible = true,
+                            .preferred_em = 14.5f,
+                            .order = 2};
     settings.prefs().editor_frames["dungeon"] = frame;
     ASSERT_TRUE(settings.Save().ok());
   }
@@ -153,6 +156,141 @@ TEST(EditorFrameTest, UserSettingsRoundTripsEditorFrames) {
     EXPECT_FALSE(frame.views.at("rooms").open);
     EXPECT_TRUE(frame.views.at("rooms").visible);
     EXPECT_FLOAT_EQ(frame.views.at("rooms").preferred_em, 14.5f);
+    EXPECT_EQ(frame.views.at("rooms").order, 2);
+  }
+
+  std::filesystem::remove(path, ec);
+}
+
+TEST(EditorFrameTest, MoveViewUpAndDownReorderWithinSide) {
+  std::vector<EditorViewSpec> views = {
+      {.id = "matrix",
+       .title = "Matrix",
+       .default_side = EditorFrameSide::kLeft},
+      {.id = "dungeons",
+       .title = "Dungeons",
+       .default_side = EditorFrameSide::kLeft},
+      {.id = "entrances",
+       .title = "Entrances",
+       .default_side = EditorFrameSide::kLeft},
+  };
+  EditorFrameState state;
+  state.EnsureViewsInitialized(views);
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kLeft),
+            (std::vector<std::string>{"matrix", "dungeons", "entrances"}));
+
+  EXPECT_FALSE(state.MoveViewUp("matrix"));
+  EXPECT_FALSE(state.MoveViewDown("entrances"));
+
+  EXPECT_TRUE(state.MoveViewDown("matrix"));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kLeft),
+            (std::vector<std::string>{"dungeons", "matrix", "entrances"}));
+
+  EXPECT_TRUE(state.MoveViewUp("entrances"));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kLeft),
+            (std::vector<std::string>{"dungeons", "entrances", "matrix"}));
+
+  // Hidden intermediate view is skipped by one-step visible moves.
+  EXPECT_TRUE(state.SetViewVisible("entrances", false));
+  EXPECT_TRUE(state.MoveViewUp("matrix"));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kLeft, true),
+            (std::vector<std::string>{"matrix", "dungeons"}));
+}
+
+TEST(EditorFrameTest, MoveViewBeforeReordersWithinAndAcrossSides) {
+  std::vector<EditorViewSpec> views = {
+      {.id = "matrix",
+       .title = "Matrix",
+       .default_side = EditorFrameSide::kLeft},
+      {.id = "dungeons",
+       .title = "Dungeons",
+       .default_side = EditorFrameSide::kLeft},
+      {.id = "room_props",
+       .title = "Room properties",
+       .default_side = EditorFrameSide::kRight},
+      {.id = "place",
+       .title = "Place",
+       .default_side = EditorFrameSide::kRight},
+  };
+  EditorFrameState state;
+  state.EnsureViewsInitialized(views);
+
+  // Same-side before first view.
+  EXPECT_TRUE(
+      state.MoveViewBefore("dungeons", EditorFrameSide::kLeft, "matrix"));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kLeft),
+            (std::vector<std::string>{"dungeons", "matrix"}));
+  // No-op when already immediately before target.
+  EXPECT_FALSE(
+      state.MoveViewBefore("dungeons", EditorFrameSide::kLeft, "matrix"));
+
+  // Cross-side before specific view.
+  EXPECT_TRUE(
+      state.MoveViewBefore("room_props", EditorFrameSide::kLeft, "matrix"));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kLeft),
+            (std::vector<std::string>{"dungeons", "room_props", "matrix"}));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kRight),
+            (std::vector<std::string>{"place"}));
+
+  // Append to tail when target is empty.
+  EXPECT_TRUE(state.MoveViewBefore("dungeons", EditorFrameSide::kRight, ""));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kRight),
+            (std::vector<std::string>{"place", "dungeons"}));
+  EXPECT_EQ(state.OrderedViewIds(EditorFrameSide::kLeft),
+            (std::vector<std::string>{"room_props", "matrix"}));
+}
+
+TEST(EditorFrameTest, SettingsHelpersRoundTripOrderAndLayout) {
+  const auto path = test::UniqueTempPath("editor_frames_helpers", ".json");
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+
+  std::vector<EditorViewSpec> views = {
+      {.id = "matrix",
+       .title = "Matrix",
+       .default_side = EditorFrameSide::kLeft,
+       .preferred_em = 16.0f},
+      {.id = "dungeons",
+       .title = "Dungeons",
+       .default_side = EditorFrameSide::kLeft,
+       .preferred_em = 14.0f},
+      {.id = "room_props",
+       .title = "Room properties",
+       .default_side = EditorFrameSide::kRight,
+       .preferred_em = 15.0f},
+  };
+
+  {
+    UserSettings settings;
+    settings.SetSettingsFilePathForTesting(path.string());
+    EditorFrameState state;
+    EXPECT_FALSE(
+        LoadEditorFrameStateFromSettings(settings, "dungeon", views, &state));
+    state.left_width_em = 20.5f;
+    state.right_width_em = 24.5f;
+    state.show_right = false;
+    state.MoveViewBefore("room_props", EditorFrameSide::kLeft, "matrix");
+    state.views["dungeons"].open = false;
+    state.views["dungeons"].preferred_em = 11.25f;
+    SaveEditorFrameStateToSettings(&settings, "dungeon", state);
+    ASSERT_TRUE(settings.Save().ok());
+  }
+
+  {
+    UserSettings reloaded;
+    reloaded.SetSettingsFilePathForTesting(path.string());
+    ASSERT_TRUE(reloaded.Load().ok());
+    EditorFrameState loaded;
+    EXPECT_TRUE(
+        LoadEditorFrameStateFromSettings(reloaded, "dungeon", views, &loaded));
+    EXPECT_FLOAT_EQ(loaded.left_width_em, 20.5f);
+    EXPECT_FLOAT_EQ(loaded.right_width_em, 24.5f);
+    EXPECT_TRUE(loaded.show_left);
+    EXPECT_FALSE(loaded.show_right);
+    EXPECT_EQ(loaded.OrderedViewIds(EditorFrameSide::kLeft),
+              (std::vector<std::string>{"room_props", "matrix", "dungeons"}));
+    EXPECT_FALSE(loaded.views.at("dungeons").open);
+    EXPECT_FLOAT_EQ(loaded.views.at("dungeons").preferred_em, 11.25f);
   }
 
   std::filesystem::remove(path, ec);

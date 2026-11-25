@@ -888,4 +888,74 @@ void DungeonWorkbenchContent::DrawInspectorShelfRoom(
   }
 }
 
+void DungeonWorkbenchContent::DrawRoomPropertiesViewBody(
+    DungeonCanvasViewer* viewer) {
+  if (!viewer) {
+    ImGui::TextDisabled(tr("No active room"));
+    return;
+  }
+
+  const ImVec4 active_col = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
+  const ImVec4 idle_col = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled(tr("Order:"));
+  ImGui::SameLine();
+  {
+    gui::StyleColorGuard guard(
+        ImGuiCol_Button, use_zscream_room_props_order_ ? active_col : idle_col);
+    if (ImGui::SmallButton(tr("ZScream##RoomPropsOrder"))) {
+      use_zscream_room_props_order_ = true;
+    }
+  }
+  ImGui::SameLine();
+  {
+    gui::StyleColorGuard guard(ImGuiCol_Button, !use_zscream_room_props_order_
+                                                    ? active_col
+                                                    : idle_col);
+    if (ImGui::SmallButton(tr("Current##RoomPropsOrder"))) {
+      use_zscream_room_props_order_ = false;
+    }
+  }
+  ImGui::Separator();
+
+  if (!use_zscream_room_props_order_) {
+    DrawInspectorShelfRoom(*viewer);
+    return;
+  }
+
+  int room_id = viewer->current_room_id();
+  if (room_id < 0 && current_room_id_) {
+    room_id = *current_room_id_;
+  }
+  if (!layout_state_.show_room_context_row) {
+    DrawRoomContextHeader(*viewer);
+  }
+
+  if (auto* rooms = viewer->rooms();
+      rooms && room_id >= 0 && room_id < static_cast<int>(rooms->size())) {
+    auto& room = (*rooms)[room_id];
+    ImGui::Spacing();
+    DrawDungeonRoomPropertyFields(
+        *viewer, room, room_id, RoomPropertyLayout::kFull,
+        [this, room_id]() { DrawPitDamageControls(room_id, true); });
+    ImGui::Spacing();
+    workbench::DrawInspectorSectionHeader(tr("Warps & stairs"));
+    DrawDungeonDestinationEditor(*viewer);
+    if (viewer->current_room_id() != room_id) {
+      return;
+    }
+  } else {
+    ImGui::TextDisabled(tr("Room properties unavailable"));
+  }
+
+  if (workbench::BeginInspectorSection(
+          ICON_MD_CONTENT_COPY " Clone / Import Room", false)) {
+    if (viewer->room_transfer_state().popup_open) {
+      ImGui::TextWrapped(tr("Room transfer is open in the canvas dialog."));
+    } else {
+      DrawDungeonRoomTransferEditor(*viewer);
+    }
+  }
+}
+
 }  // namespace yaze::editor

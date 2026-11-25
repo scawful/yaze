@@ -39,6 +39,7 @@
 #include "app/editor/dungeon/workspace/dungeon_workbench_layout.h"
 #include "app/editor/dungeon/workspace/room_matrix_content.h"
 #include "app/editor/layout/chrome_layout_solver.h"
+#include "app/editor/system/session/user_settings.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
@@ -276,9 +277,251 @@ DungeonWorkbenchContent::DungeonWorkbenchContent(
       get_recent_rooms_(std::move(get_recent_rooms)),
       forget_recent_room_(std::move(forget_recent_room)),
       set_workflow_mode_(std::move(set_workflow_mode)),
-      rom_(rom) {}
+      rom_(rom) {
+  EnsureFrameStateLoaded(BuildFrameViews(nullptr));
+}
 
 DungeonWorkbenchContent::~DungeonWorkbenchContent() = default;
+
+void DungeonWorkbenchContent::SetUserSettings(UserSettings* settings) {
+  user_settings_ = settings;
+  frame_state_loaded_ = false;
+  EnsureFrameStateLoaded(BuildFrameViews(nullptr));
+}
+
+std::vector<EditorViewSpec> DungeonWorkbenchContent::BuildFrameViews(
+    DungeonCanvasViewer* viewer) {
+  std::vector<EditorViewSpec> views;
+  views.push_back({
+      .id = "matrix",
+      .title = "Matrix",
+      .default_side = EditorFrameSide::kLeft,
+      .open = true,
+      .fill = true,
+      .preferred_em = 16.0f,
+      .min_em = 7.0f,
+      .body_flags =
+          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse,
+      .draw_body = [this](float) { DrawMatrixViewBody(); },
+  });
+  views.push_back({
+      .id = "dungeons",
+      .title = "Dungeons",
+      .default_side = EditorFrameSide::kLeft,
+      .open = true,
+      .fill = false,
+      .preferred_em = 14.0f,
+      .min_em = 6.0f,
+      .body_flags = ImGuiWindowFlags_None,
+      .draw_body = [this](float) { DrawDungeonsViewBody(); },
+  });
+  views.push_back({
+      .id = "entrances",
+      .title = "Entrances",
+      .default_side = EditorFrameSide::kLeft,
+      .open = false,
+      .fill = false,
+      .preferred_em = 13.0f,
+      .min_em = 6.0f,
+      .body_flags =
+          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse,
+      .draw_body = [this](float) { DrawEntrancesViewBody(); },
+  });
+  views.push_back({
+      .id = "room_props",
+      .title = "Room properties",
+      .default_side = EditorFrameSide::kRight,
+      .open = true,
+      .fill = false,
+      .preferred_em = 15.0f,
+      .min_em = 6.0f,
+      .body_flags = ImGuiWindowFlags_None,
+      .draw_body = [this,
+                    viewer](float) { DrawRoomPropertiesViewBody(viewer); },
+  });
+  views.push_back({
+      .id = "place",
+      .title = "Place",
+      .default_side = EditorFrameSide::kRight,
+      .open = true,
+      .fill = true,
+      .preferred_em = 16.0f,
+      .min_em = 7.0f,
+      .body_flags = ImGuiWindowFlags_None,
+      .draw_body = [this, viewer](float) { DrawPlaceViewBody(viewer); },
+  });
+  views.push_back({
+      .id = "selected",
+      .title = "Selected",
+      .default_side = EditorFrameSide::kRight,
+      .open = true,
+      .fill = false,
+      .preferred_em = 11.0f,
+      .min_em = 5.0f,
+      .body_flags = ImGuiWindowFlags_None,
+      .draw_body = [this, viewer](float) { DrawSelectedViewBody(viewer); },
+  });
+  return views;
+}
+
+void DungeonWorkbenchContent::EnsureFrameStateLoaded(
+    const std::vector<EditorViewSpec>& views) {
+  if (frame_state_loaded_) {
+    frame_state_.EnsureViewsInitialized(views);
+    return;
+  }
+  frame_state_.left_width_em = 19.0f;
+  frame_state_.right_width_em = 23.0f;
+  frame_state_.show_left = layout_state_.show_left_sidebar;
+  frame_state_.show_right = layout_state_.show_right_inspector;
+  if (user_settings_) {
+    (void)LoadEditorFrameStateFromSettings(*user_settings_, "dungeon", views,
+                                           &frame_state_);
+  } else {
+    frame_state_.EnsureViewsInitialized(views);
+  }
+  layout_state_.show_left_sidebar = frame_state_.show_left;
+  layout_state_.show_right_inspector = frame_state_.show_right;
+  frame_state_loaded_ = true;
+}
+
+void DungeonWorkbenchContent::PersistFrameState() {
+  if (!user_settings_) {
+    return;
+  }
+  SaveEditorFrameStateToSettings(user_settings_, "dungeon", frame_state_);
+  user_settings_->Save().IgnoreError();
+}
+
+void DungeonWorkbenchContent::RevealFrameView(const std::string& view_id) {
+  EnsureFrameStateLoaded(BuildFrameViews(nullptr));
+  auto it = frame_state_.views.find(view_id);
+  if (it == frame_state_.views.end()) {
+    return;
+  }
+  it->second.visible = true;
+  it->second.open = true;
+  if (it->second.side == EditorFrameSide::kLeft) {
+    frame_state_.show_left = true;
+    layout_state_.show_left_sidebar = true;
+  } else {
+    frame_state_.show_right = true;
+    layout_state_.show_right_inspector = true;
+  }
+}
+
+void DungeonWorkbenchContent::DrawMatrixViewBody() {
+  if (!room_matrix_content_) {
+    ImGui::TextDisabled(tr("Room Matrix unavailable"));
+  } else if (is_standalone_tool_open_ &&
+             is_standalone_tool_open_("dungeon.room_matrix")) {
+    if (ImGui::Button(tr("Focus Matrix Window")) &&
+        open_and_focus_standalone_tool_) {
+      open_and_focus_standalone_tool_("dungeon.room_matrix");
+    }
+  } else {
+    gui::AutoWidgetScope scope("Dungeon/Workbench/Matrix");
+    const float avail_h =
+        std::max(gui::ScaledPx(120.0f), ImGui::GetContentRegionAvail().y);
+    room_matrix_content_->DrawInWorkbench(
+        std::min(gui::ScaledPx(144.0f), avail_h * 0.25f));
+  }
+}
+
+void DungeonWorkbenchContent::DrawDungeonsViewBody() {
+  if (room_selector_) {
+    room_selector_->DrawRoomBrowser(RoomSelectionIntent::kFocusInWorkbench);
+  } else {
+    ImGui::TextDisabled(tr("Room browser unavailable"));
+  }
+}
+
+void DungeonWorkbenchContent::DrawEntrancesViewBody() {
+  if (!entrance_navigator_content_) {
+    ImGui::TextDisabled(tr("Entrance list unavailable"));
+  } else if (is_standalone_tool_open_ &&
+             is_standalone_tool_open_(entrance_navigator_content_->GetId())) {
+    if (ImGui::Button(tr("Focus Entrance Window")) &&
+        open_and_focus_standalone_tool_) {
+      open_and_focus_standalone_tool_(entrance_navigator_content_->GetId());
+    }
+  } else {
+    entrance_navigator_content_->DrawGraphicsContext(
+        ImGui::GetContentRegionAvail().x);
+    ImGui::Separator();
+    entrance_navigator_content_->DrawInWorkbench();
+  }
+}
+
+void DungeonWorkbenchContent::DrawPlaceViewBody(DungeonCanvasViewer* viewer) {
+  if (!viewer) {
+    ImGui::TextDisabled(tr("No active room"));
+    return;
+  }
+  if (inspector_mode_ == InspectorMode::Tools) {
+    DrawInspectorToolPanel(*viewer);
+    return;
+  }
+
+  const ImVec4 active_col = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
+  const ImVec4 idle_col = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+  struct ModeChoice {
+    const char* id;
+    const char* label;
+    WorkbenchTool tool;
+    SidebarMode mode;
+  };
+  constexpr ModeChoice kChoices[] = {
+      {"objects", "Objects", WorkbenchTool::ObjectSelector,
+       SidebarMode::Objects},
+      {"sprites", "Sprites", WorkbenchTool::SpriteEditor, SidebarMode::Sprites},
+      {"doors", "Doors", WorkbenchTool::DoorEditor, SidebarMode::Doors},
+      {"items", "Items", WorkbenchTool::ItemEditor, SidebarMode::Items},
+  };
+  const float max_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
+  const SidebarMode effective_mode = (sidebar_mode_ == SidebarMode::Sprites ||
+                                      sidebar_mode_ == SidebarMode::Doors ||
+                                      sidebar_mode_ == SidebarMode::Items)
+                                         ? sidebar_mode_
+                                         : SidebarMode::Objects;
+
+  for (size_t idx = 0; idx < std::size(kChoices); ++idx) {
+    const auto& choice = kChoices[idx];
+    const float btn_w = ImGui::CalcTextSize(choice.label).x +
+                        ImGui::GetStyle().FramePadding.x * 2.0f;
+    if (idx > 0 && ImGui::GetItemRectMax().x + spacing_x + btn_w <= max_right) {
+      ImGui::SameLine();
+    }
+    gui::StyleColorGuard guard(
+        ImGuiCol_Button, effective_mode == choice.mode ? active_col : idle_col);
+    if (ImGui::SmallButton(choice.label)) {
+      OpenTool(choice.tool);
+    }
+    gui::AutoWidgetScope scope("Dungeon/Workbench/Place");
+    gui::AutoRegisterLastItem("button", choice.id, choice.label);
+  }
+  ImGui::Separator();
+
+  const SidebarMode saved_mode = sidebar_mode_;
+  sidebar_mode_ = effective_mode;
+  if (ImGui::BeginChild("##PlaceViewContent", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_None)) {
+    DrawAuthoringContent(viewer);
+  }
+  ImGui::EndChild();
+  sidebar_mode_ = saved_mode;
+}
+
+void DungeonWorkbenchContent::DrawSelectedViewBody(
+    DungeonCanvasViewer* viewer) {
+  if (!viewer) {
+    ImGui::TextDisabled(tr("No active room"));
+    return;
+  }
+  DrawInspector(*viewer, false);
+}
 
 std::string DungeonWorkbenchContent::GetId() const {
   return "dungeon.workbench";
@@ -338,6 +581,7 @@ void DungeonWorkbenchContent::FocusRoomInspector() {
   sidebar_mode_ = SidebarMode::Room;
   right_tab_ = RightInspectorTab::Authoring;
   pending_right_tab_ = RightInspectorTab::Authoring;
+  RevealFrameView("room_props");
 }
 
 void DungeonWorkbenchContent::FocusSelectionInspector() {
@@ -348,6 +592,7 @@ void DungeonWorkbenchContent::FocusSelectionInspector() {
   }
   right_tab_ = RightInspectorTab::Selection;
   pending_right_tab_ = RightInspectorTab::Selection;
+  RevealFrameView("selected");
 }
 
 void DungeonWorkbenchContent::FocusRoomMatrix() {
@@ -359,6 +604,7 @@ void DungeonWorkbenchContent::FocusRoomMatrix() {
   show_room_matrix_ = true;
   explorer_tab_ = ExplorerTab::Matrix;
   pending_explorer_tab_ = ExplorerTab::Matrix;
+  RevealFrameView("matrix");
 }
 
 void DungeonWorkbenchContent::FocusEntranceBrowser() {
@@ -369,6 +615,7 @@ void DungeonWorkbenchContent::FocusEntranceBrowser() {
   }
   explorer_tab_ = ExplorerTab::Entrances;
   pending_explorer_tab_ = ExplorerTab::Entrances;
+  RevealFrameView("entrances");
 }
 
 void DungeonWorkbenchContent::TriggerToolbarPaneToggleForTesting(
@@ -1008,39 +1255,18 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
   DungeonCanvasViewer* primary_viewer = get_viewer_ ? get_viewer_() : nullptr;
   DungeonCanvasViewer* compare_viewer =
       get_compare_viewer_ ? get_compare_viewer_(compare_room_id_) : nullptr;
-  const float ui_scale = gui::GetEffectiveUiScale();
-  const float splitter_w = gui::ScaledPx(gui::UIConfig::kSplitterWidth);
-  const float min_sidebar_w = std::max(
-      gui::UIConfig::kContentMinWidthSidebar * ui_scale, gui::ScaledPx(260.0f));
-  const float min_canvas_w =
-      std::max(gui::ScaledPx(420.0f), min_sidebar_w + gui::ScaledPx(96.0f));
-  const float total_w = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
-  const bool can_fit_left_dock =
-      ResolveDungeonWorkbenchPaneLayout(total_w, min_canvas_w, min_sidebar_w,
-                                        splitter_w, layout_state_.left_width,
-                                        layout_state_.right_width, true, false)
-          .responsive.show_left;
-  const bool can_fit_right_dock =
-      ResolveDungeonWorkbenchPaneLayout(total_w, min_canvas_w, min_sidebar_w,
-                                        splitter_w, layout_state_.left_width,
-                                        layout_state_.right_width, false, true)
-          .responsive.show_right;
-  const bool can_fit_any_docked = can_fit_left_dock || can_fit_right_dock;
-  narrow_dock_dead_end_ = !can_fit_any_docked;
-  if (can_fit_any_docked) {
-    narrow_overlay_pane_ = NarrowOverlayPane::kNone;
+
+  auto views = BuildFrameViews(primary_viewer);
+  EnsureFrameStateLoaded(views);
+  if (pending_reset_frame_layout_) {
+    frame_state_.ResetLayout(views, 19.0f, 23.0f);
+    pending_reset_frame_layout_ = false;
+    PersistFrameState();
   }
+  layout_state_.show_left_sidebar = frame_state_.show_left;
+  layout_state_.show_right_inspector = frame_state_.show_right;
 
   DungeonWorkbenchLayoutState toolbar_layout = layout_state_;
-  if (!can_fit_any_docked) {
-    toolbar_layout.show_left_sidebar =
-        (narrow_overlay_pane_ == NarrowOverlayPane::kLeftBrowser);
-    toolbar_layout.show_right_inspector =
-        (narrow_overlay_pane_ == NarrowOverlayPane::kRightInspector);
-  }
-  const bool toolbar_prev_left = toolbar_layout.show_left_sidebar;
-  const bool toolbar_prev_right = toolbar_layout.show_right_inspector;
-
   if (current_room_id_) {
     DungeonWorkbenchToolbarParams params;
     params.layout = &toolbar_layout;
@@ -1076,28 +1302,19 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
     params.compare_search_buf = compare_search_buf_;
     params.compare_search_buf_size = sizeof(compare_search_buf_);
     params.draw_entrance_context = [this](float width) {
-      if (entrance_navigator_content_)
+      if (entrance_navigator_content_) {
         entrance_navigator_content_->DrawGraphicsContext(width);
+      }
     };
     const bool request_panel_workflow = DungeonWorkbenchToolbar::Draw(params);
-    if (can_fit_any_docked) {
-      layout_state_ = toolbar_layout;
-    } else {
-      layout_state_.show_room_context_row =
-          toolbar_layout.show_room_context_row;
-      layout_state_.show_nearby_rooms = toolbar_layout.show_nearby_rooms;
-      layout_state_.nearby_rooms_height = toolbar_layout.nearby_rooms_height;
-      layout_state_.show_connected_canvas_view =
-          toolbar_layout.show_connected_canvas_view;
-      if (toolbar_layout.show_left_sidebar != toolbar_prev_left) {
-        narrow_overlay_pane_ = toolbar_layout.show_left_sidebar
-                                   ? NarrowOverlayPane::kLeftBrowser
-                                   : NarrowOverlayPane::kNone;
-      } else if (toolbar_layout.show_right_inspector != toolbar_prev_right) {
-        narrow_overlay_pane_ = toolbar_layout.show_right_inspector
-                                   ? NarrowOverlayPane::kRightInspector
-                                   : NarrowOverlayPane::kNone;
-      }
+    const bool toolbar_changed_sidebars =
+        (toolbar_layout.show_left_sidebar != frame_state_.show_left) ||
+        (toolbar_layout.show_right_inspector != frame_state_.show_right);
+    layout_state_ = toolbar_layout;
+    frame_state_.show_left = layout_state_.show_left_sidebar;
+    frame_state_.show_right = layout_state_.show_right_inspector;
+    if (toolbar_changed_sidebars) {
+      PersistFrameState();
     }
     if (request_panel_workflow && set_workflow_mode_) {
       // Defer panel visibility mutation until toolbar child/table scopes closed.
@@ -1110,142 +1327,30 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
     DrawRoomContextRow(*primary_viewer);
   }
 
-  // Display controls can change widths or visibility in this frame.
-  const DungeonWorkbenchPaneLayout pane_layout =
-      ResolveDungeonWorkbenchPaneLayout(
-          total_w, min_canvas_w, min_sidebar_w, splitter_w,
-          layout_state_.left_width, layout_state_.right_width,
-          layout_state_.show_left_sidebar, layout_state_.show_right_inspector,
-          custom_left_in_compact_, custom_right_in_compact_);
-  const bool show_left = pane_layout.responsive.show_left;
-  const bool show_right = pane_layout.responsive.show_right;
-  if (!pane_layout.responsive.compact_left) {
-    custom_left_in_compact_ = false;
-  }
-  if (!pane_layout.responsive.compact_right) {
-    custom_right_in_compact_ = false;
+  EditorFrameConfig frame_config;
+  frame_config.editor_id = "dungeon";
+  frame_config.automation_prefix = "Dungeon/Workbench";
+  frame_config.show_top_bar = false;
+  frame_config.default_left_width_em = 19.0f;
+  frame_config.default_right_width_em = 23.0f;
+  frame_config.min_sidebar_width_em = 14.0f;
+  frame_config.max_sidebar_width_em = 36.0f;
+  frame_config.center_flags =
+      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+  frame_config.draw_center = [this, primary_viewer]() {
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    DrawCanvasPane(std::max(1.0f, avail.x), std::max(1.0f, avail.y),
+                   primary_viewer);
+  };
+
+  const EditorFrameDrawResult frame_res =
+      DrawEditorFrame(frame_config, views, frame_state_);
+  layout_state_.show_left_sidebar = frame_state_.show_left;
+  layout_state_.show_right_inspector = frame_state_.show_right;
+  if (frame_res.layout_dirty_on_release) {
+    PersistFrameState();
   }
 
-  const float btn = gui::LayoutHelpers::GetTouchSafeWidgetHeight();
-  const float total_h = std::max(ImGui::GetContentRegionAvail().y, 1.0f);
-  const float left_w = pane_layout.left_width;
-  const float right_w = pane_layout.right_width;
-  const float center_w = pane_layout.center_width;
-
-  const ImGuiViewport* main_vp = ImGui::GetMainViewport();
-  const float font_size =
-      ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f
-          ? ImGui::GetFontSize()
-          : 13.0f;
-  const gui::ViewportLayoutState vp_state =
-      gui::ResolveActiveViewportLayoutState(
-          main_vp ? main_vp->WorkSize : ImVec2(total_w, total_h), font_size);
-  const bool can_persist_desktop_widths =
-      vp_state.IsExpanded() &&
-      total_w >= (min_canvas_w + min_sidebar_w * 2.0f + splitter_w * 2.0f);
-  if (can_persist_desktop_widths && show_left &&
-      !pane_layout.responsive.compact_left) {
-    layout_state_.left_width = left_w;
-  }
-  if (can_persist_desktop_widths && show_right &&
-      !pane_layout.responsive.compact_right) {
-    layout_state_.right_width = right_w;
-  }
-
-  const float splitters_overhead =
-      (show_left ? splitter_w : 0.0f) + (show_right ? splitter_w : 0.0f);
-  const ImVec2 workspace_origin = ImGui::GetCursorScreenPos();
-  if (show_left) {
-    DrawSidebarPane(left_w, total_h, btn, pane_layout.responsive.compact_left);
-    ImGui::SameLine(0, 0);
-    const float prev_left = layout_state_.left_width;
-    if (pane_layout.responsive.compact_left && !custom_left_in_compact_) {
-      layout_state_.left_width = left_w;
-    }
-    const float max_left_w =
-        total_w - right_w - min_canvas_w - splitters_overhead;
-    if (DrawDungeonWorkbenchVerticalSplitter("##DungeonWorkbenchLeftSplitter",
-                                             total_h, &layout_state_.left_width,
-                                             pane_layout.min_left_width,
-                                             max_left_w, false)) {
-      layout_state_.show_left_sidebar = false;
-    } else if (layout_state_.left_width != prev_left &&
-               pane_layout.responsive.compact_left) {
-      custom_left_in_compact_ = true;
-    }
-    ImGui::SameLine(0, 0);
-  }
-  DrawCanvasPane(center_w, total_h, primary_viewer);
-  if (show_right) {
-    ImGui::SameLine(0, 0);
-    const float prev_right = layout_state_.right_width;
-    if (pane_layout.responsive.compact_right && !custom_right_in_compact_) {
-      layout_state_.right_width = right_w;
-    }
-    const float max_right_w =
-        total_w - left_w - min_canvas_w - splitters_overhead;
-    if (DrawDungeonWorkbenchVerticalSplitter(
-            "##DungeonWorkbenchRightSplitter", total_h,
-            &layout_state_.right_width, pane_layout.min_right_width,
-            max_right_w, true)) {
-      layout_state_.show_right_inspector = false;
-    } else if (layout_state_.right_width != prev_right &&
-               pane_layout.responsive.compact_right) {
-      custom_right_in_compact_ = true;
-    }
-    ImGui::SameLine(0, 0);
-    DrawInspectorPane(right_w, total_h, btn,
-                      pane_layout.responsive.compact_right, primary_viewer);
-  }
-  if (!can_fit_any_docked && narrow_overlay_pane_ != NarrowOverlayPane::kNone) {
-    const bool is_left_overlay =
-        (narrow_overlay_pane_ == NarrowOverlayPane::kLeftBrowser);
-    const float min_drawer_bound = gui::ScaledPx(180.0f);
-    const float max_drawer_w =
-        std::max(min_drawer_bound, total_w - gui::ScaledPx(28.0f));
-    const float desired_w =
-        is_left_overlay ? layout_state_.left_width : layout_state_.right_width;
-    const float drawer_w = std::clamp(
-        desired_w, std::min(gui::ScaledPx(224.0f), max_drawer_w), max_drawer_w);
-    const ImGuiID host_viewport_id = main_vp ? main_vp->ID : 0;
-
-    if (gui::DrawOverlayScrim(
-            "##DungeonWorkbenchOverlayScrim", workspace_origin,
-            ImVec2(total_w, total_h),
-            gui::OverlayScrimOptions{.viewport_id = host_viewport_id})) {
-      narrow_overlay_pane_ = NarrowOverlayPane::kNone;
-    }
-
-    if (narrow_overlay_pane_ != NarrowOverlayPane::kNone) {
-      const float drawer_x = is_left_overlay
-                                 ? workspace_origin.x
-                                 : workspace_origin.x + total_w - drawer_w;
-      if (host_viewport_id != 0) {
-        ImGui::SetNextWindowViewport(host_viewport_id);
-      }
-      ImGui::SetNextWindowPos(ImVec2(drawer_x, workspace_origin.y));
-      ImGui::SetNextWindowSize(ImVec2(drawer_w, total_h));
-      constexpr ImGuiWindowFlags kDrawerFlags =
-          ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
-          ImGuiWindowFlags_NoNavFocus;
-      gui::StyleVarGuard drawer_vars({
-          {ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f)},
-          {ImGuiStyleVar_WindowRounding, 0.0f},
-      });
-      if (ImGui::Begin("##DungeonWorkbenchOverlayDrawer", nullptr,
-                       kDrawerFlags)) {
-        if (is_left_overlay) {
-          DrawSidebarPane(drawer_w, total_h, btn, /*compact=*/true);
-        } else {
-          DrawInspectorPane(drawer_w, total_h, btn, /*compact=*/true,
-                            primary_viewer);
-        }
-      }
-      ImGui::End();
-    }
-  }
   if (primary_viewer) {
     DrawDungeonMapPopup(*primary_viewer);
     primary_viewer->DrawChestEditorPopup();
@@ -1253,27 +1358,70 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
 }
 
 void DungeonWorkbenchContent::DrawLayoutOptions() {
+  EnsureFrameStateLoaded(BuildFrameViews(nullptr));
   gui::AutoWidgetScope automation_scope("Dungeon/WorkbenchLayout");
-  ImGui::TextUnformatted(tr("Workbench layout"));
+  ImGui::TextUnformatted(tr("Sidebars & Views"));
+  if (ImGui::Checkbox(tr("Left sidebar"), &frame_state_.show_left)) {
+    layout_state_.show_left_sidebar = frame_state_.show_left;
+    PersistFrameState();
+  }
+  ImGui::SameLine();
+  if (ImGui::Checkbox(tr("Right sidebar"), &frame_state_.show_right)) {
+    layout_state_.show_right_inspector = frame_state_.show_right;
+    PersistFrameState();
+  }
+
+  struct ViewToggle {
+    const char* id;
+    const char* label;
+  };
+  constexpr ViewToggle kViewToggles[] = {
+      {"matrix", "Matrix"},       {"dungeons", "Dungeons"},
+      {"entrances", "Entrances"}, {"room_props", "Room properties"},
+      {"place", "Place"},         {"selected", "Selected"},
+  };
+  for (const auto& toggle : kViewToggles) {
+    auto it = frame_state_.views.find(toggle.id);
+    if (it == frame_state_.views.end()) {
+      continue;
+    }
+    if (ImGui::Checkbox(tr(toggle.label), &it->second.visible)) {
+      if (it->second.visible) {
+        if (it->second.side == EditorFrameSide::kLeft) {
+          frame_state_.show_left = true;
+          layout_state_.show_left_sidebar = true;
+        } else {
+          frame_state_.show_right = true;
+          layout_state_.show_right_inspector = true;
+        }
+      }
+      PersistFrameState();
+    }
+  }
+
+  ImGui::Separator();
+  ImGui::Checkbox(tr("ZScream room property order"),
+                  &use_zscream_room_props_order_);
   ImGui::Checkbox(tr("Room properties above panes"),
                   &layout_state_.show_room_context_row);
   ImGui::Checkbox(tr("Nearby rooms in spare canvas space"),
                   &layout_state_.show_nearby_rooms);
-  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16.0f);
-  if (ImGui::SliderFloat(tr("Explorer width"), &layout_state_.left_width,
-                         gui::ScaledPx(224.0f), gui::ScaledPx(600.0f),
-                         "%.0f px")) {
-    custom_left_in_compact_ = true;
+
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
+  if (ImGui::SliderFloat(tr("Left width (em)"), &frame_state_.left_width_em,
+                         14.0f, 36.0f, "%.1f em")) {
+    PersistFrameState();
   }
   gui::AutoRegisterLastItem("slider", "Browser width");
-  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16.0f);
-  if (ImGui::SliderFloat(tr("Inspector width"), &layout_state_.right_width,
-                         gui::ScaledPx(260.0f), gui::ScaledPx(600.0f),
-                         "%.0f px")) {
-    custom_right_in_compact_ = true;
+
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
+  if (ImGui::SliderFloat(tr("Right width (em)"), &frame_state_.right_width_em,
+                         14.0f, 36.0f, "%.1f em")) {
+    PersistFrameState();
   }
   gui::AutoRegisterLastItem("slider", "Inspector width");
-  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16.0f);
+
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
   ImGui::SliderFloat(tr("Nearby preview height"),
                      &layout_state_.nearby_rooms_height, gui::ScaledPx(80.0f),
                      gui::ScaledPx(180.0f), "%.0f px");
@@ -1282,8 +1430,12 @@ void DungeonWorkbenchContent::DrawLayoutOptions() {
     navigator_tools_fraction_ = 0.30f;
     custom_left_in_compact_ = false;
     custom_right_in_compact_ = false;
+    pending_reset_frame_layout_ = false;
+    frame_state_.ResetLayout(BuildFrameViews(nullptr), 19.0f, 23.0f);
+    PersistFrameState();
   }
-  ImGui::TextDisabled(tr("Layout changes apply immediately for this session."));
+  ImGui::TextDisabled(
+      tr("Drag view headers or right-click to reorder and move sides."));
 }
 
 void DungeonWorkbenchContent::DrawRoomDocumentTabs(
@@ -2304,6 +2456,7 @@ void DungeonWorkbenchContent::OpenTool(WorkbenchTool tool) {
     }
     right_tab_ = RightInspectorTab::Authoring;
     pending_right_tab_ = RightInspectorTab::Authoring;
+    RevealFrameView("place");
     return;
   }
 
@@ -2316,6 +2469,7 @@ void DungeonWorkbenchContent::OpenTool(WorkbenchTool tool) {
   }
   right_tab_ = RightInspectorTab::Authoring;
   pending_right_tab_ = RightInspectorTab::Authoring;
+  RevealFrameView("place");
 }
 
 WindowContent* DungeonWorkbenchContent::GetWorkbenchToolContent(

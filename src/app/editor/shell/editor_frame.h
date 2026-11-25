@@ -11,6 +11,8 @@
 
 namespace yaze::editor {
 
+class UserSettings;
+
 enum class EditorFrameSide {
   kLeft = 0,
   kRight = 1,
@@ -52,6 +54,7 @@ struct EditorViewRuntimeState {
   bool open = true;
   bool visible = true;
   float preferred_em = 8.0f;
+  int order = -1;
 };
 
 struct EditorFrameState {
@@ -62,11 +65,21 @@ struct EditorFrameState {
   std::map<std::string, EditorViewRuntimeState> views;
 
   // Populates missing view entries from `specs` without overwriting existing
-  // persisted values.
+  // persisted values, and normalizes per-side `order` indices.
   void EnsureViewsInitialized(const std::vector<struct EditorViewSpec>& specs);
   void ResetLayout(const std::vector<struct EditorViewSpec>& specs,
                    float default_left_width_em = 18.0f,
                    float default_right_width_em = 22.0f);
+  std::vector<std::string> OrderedViewIds(EditorFrameSide side,
+                                          bool visible_only = false) const;
+  void NormalizeViewOrder(const std::vector<struct EditorViewSpec>& specs);
+  // Swaps `id` with the preceding or following visible view on the same side.
+  bool MoveViewUp(const std::string& id);
+  bool MoveViewDown(const std::string& id);
+  // Moves `drag_id` onto `target_side` immediately before `before_id` (or at
+  // the end when `before_id` is empty or absent), renumbering per-side order.
+  bool MoveViewBefore(const std::string& drag_id, EditorFrameSide target_side,
+                      const std::string& before_id);
   bool SetViewSide(const std::string& id, EditorFrameSide side);
   bool SetViewVisible(const std::string& id, bool visible);
 };
@@ -103,6 +116,8 @@ struct EditorFrameConfig {
   float min_sidebar_width_em = 14.0f;
   float max_sidebar_width_em = 36.0f;
   float max_preferred_em = 60.0f;
+  bool show_top_bar = true;
+  ImGuiWindowFlags center_flags = ImGuiWindowFlags_None;
 };
 
 struct EditorFrameSidebarWidthsPx {
@@ -142,6 +157,19 @@ EditorFrameDrawResult DrawEditorViewStack(
 EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
                                       std::vector<EditorViewSpec>& views,
                                       EditorFrameState& state);
+
+// Loads persisted frame geometry and view order from `settings` into `state`
+// and ensures all `specs` are initialized. Returns false when no saved entry
+// existed for `editor_id`.
+bool LoadEditorFrameStateFromSettings(const UserSettings& settings,
+                                      const std::string& editor_id,
+                                      const std::vector<EditorViewSpec>& specs,
+                                      EditorFrameState* state);
+
+// Saves `state` geometry, visibility, and per-view ordering into `settings`.
+void SaveEditorFrameStateToSettings(UserSettings* settings,
+                                    const std::string& editor_id,
+                                    const EditorFrameState& state);
 
 }  // namespace yaze::editor
 

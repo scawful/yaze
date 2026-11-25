@@ -3755,5 +3755,181 @@ TEST_F(DungeonWorkbenchResetUiTest,
   EXPECT_NE(log_text.find("Atrium Entry"), std::string::npos);
 }
 
+class DungeonWorkbenchEditorFrameTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    previous_context_ = ImGui::GetCurrentContext();
+    context_ = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context_);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1440.0f, 900.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.Fonts->AddFontDefault();
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+    temp_root_ = MakeTempProjectRoot();
+    std::filesystem::create_directories(temp_root_);
+    settings_path_ = temp_root_ / "user_settings.json";
+  }
+
+  void TearDown() override {
+    gui::WidgetIdRegistry::Instance().Clear();
+    if (context_) {
+      ImGui::DestroyContext(context_);
+      context_ = nullptr;
+    }
+    ImGui::SetCurrentContext(previous_context_);
+    std::error_code ec;
+    std::filesystem::remove_all(temp_root_, ec);
+  }
+
+  void DrawWorkbenchFrame(DungeonWorkbenchContent& content) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(1440.0f, 900.0f), ImGuiCond_Always);
+    ImGui::Begin(
+        "WorkbenchFrameHost", nullptr,
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDecoration);
+    content.Draw(nullptr);
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  ImGuiContext* previous_context_ = nullptr;
+  ImGuiContext* context_ = nullptr;
+  std::filesystem::path temp_root_;
+  std::filesystem::path settings_path_;
+};
+
+TEST_F(DungeonWorkbenchEditorFrameTest,
+       DefaultsToLayoutAAndPersistsReorderAcrossReload) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  DungeonRoomSelector selector(&rom);
+  DungeonRoomStore rooms(&rom);
+  rooms[0].SetLoaded(true);
+  DungeonCanvasViewer viewer(&rom);
+  viewer.SetRooms(&rooms);
+
+  int room_id = 0;
+  const std::deque<int> recent;
+
+  {
+    UserSettings settings;
+    settings.SetSettingsFilePathForTesting(settings_path_.string());
+
+    DungeonWorkbenchContent content(
+        &selector, &room_id, [](int) {}, [](int, RoomSelectionIntent) {},
+        [](int) {}, []() {}, [&viewer]() { return &viewer; },
+        [](int) -> DungeonCanvasViewer* { return nullptr; },
+        [&recent]() -> const std::deque<int>& { return recent; }, [](int) {},
+        [](bool) {}, &rom);
+    content.SetUserSettings(&settings);
+
+    const auto& initial = content.frame_state();
+    EXPECT_EQ(initial.OrderedViewIds(EditorFrameSide::kLeft),
+              (std::vector<std::string>{"matrix", "dungeons", "entrances"}));
+    EXPECT_EQ(initial.OrderedViewIds(EditorFrameSide::kRight),
+              (std::vector<std::string>{"room_props", "place", "selected"}));
+    EXPECT_TRUE(initial.views.at("matrix").open);
+    EXPECT_TRUE(initial.views.at("dungeons").open);
+    EXPECT_FALSE(initial.views.at("entrances").open);
+    EXPECT_TRUE(initial.views.at("room_props").open);
+    EXPECT_TRUE(initial.views.at("place").open);
+    EXPECT_TRUE(initial.views.at("selected").open);
+
+    DrawWorkbenchFrame(content);
+
+    auto& state = content.mutable_frame_state_for_testing();
+    EXPECT_TRUE(state.MoveViewDown("matrix"));
+    EXPECT_TRUE(
+        state.MoveViewBefore("room_props", EditorFrameSide::kLeft, "matrix"));
+    EXPECT_TRUE(state.MoveViewUp("selected"));
+    state.views["dungeons"].open = false;
+    state.views["entrances"].visible = false;
+    state.left_width_em = 21.0f;
+    SaveEditorFrameStateToSettings(&settings, "dungeon", state);
+    ASSERT_TRUE(settings.Save().ok());
+  }
+
+  {
+    UserSettings reloaded;
+    reloaded.SetSettingsFilePathForTesting(settings_path_.string());
+    ASSERT_TRUE(reloaded.Load().ok());
+
+    DungeonWorkbenchContent content(
+        &selector, &room_id, [](int) {}, [](int, RoomSelectionIntent) {},
+        [](int) {}, []() {}, [&viewer]() { return &viewer; },
+        [](int) -> DungeonCanvasViewer* { return nullptr; },
+        [&recent]() -> const std::deque<int>& { return recent; }, [](int) {},
+        [](bool) {}, &rom);
+    content.SetUserSettings(&reloaded);
+
+    const auto& restored = content.frame_state();
+    EXPECT_FLOAT_EQ(restored.left_width_em, 21.0f);
+    EXPECT_EQ(restored.OrderedViewIds(EditorFrameSide::kLeft),
+              (std::vector<std::string>{"dungeons", "room_props", "matrix",
+                                        "entrances"}));
+    EXPECT_EQ(restored.OrderedViewIds(EditorFrameSide::kRight),
+              (std::vector<std::string>{"selected", "place"}));
+    EXPECT_FALSE(restored.views.at("dungeons").open);
+    EXPECT_FALSE(restored.views.at("entrances").visible);
+
+    DrawWorkbenchFrame(content);
+  }
+}
+
+TEST_F(DungeonWorkbenchEditorFrameTest, FocusHelpersRevealMovedHiddenViews) {
+  int room_id = 0;
+  const std::deque<int> recent;
+  auto content = MakeWorkbenchForToolStateTests(room_id, recent);
+
+  auto& state = content.mutable_frame_state_for_testing();
+  ASSERT_TRUE(
+      state.MoveViewBefore("room_props", EditorFrameSide::kLeft, "matrix"));
+  ASSERT_TRUE(state.SetViewVisible("room_props", false));
+  state.views["room_props"].open = false;
+  state.show_left = false;
+
+  content.FocusRoomInspector();
+  EXPECT_TRUE(content.frame_state().show_left);
+  EXPECT_TRUE(content.frame_state().views.at("room_props").visible);
+  EXPECT_TRUE(content.frame_state().views.at("room_props").open);
+}
+
+TEST_F(DungeonWorkbenchEditorFrameTest,
+       RoomPropertiesOrderToggleRendersBothZscreamAndCurrent) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  DungeonRoomSelector selector(&rom);
+  DungeonRoomStore rooms(&rom);
+  rooms[0].SetLoaded(true);
+  DungeonCanvasViewer viewer(&rom);
+  viewer.SetRooms(&rooms);
+
+  int room_id = 0;
+  const std::deque<int> recent;
+  DungeonWorkbenchContent content(
+      &selector, &room_id, [](int) {}, [](int, RoomSelectionIntent) {},
+      [](int) {}, []() {}, [&viewer]() { return &viewer; },
+      [](int) -> DungeonCanvasViewer* { return nullptr; },
+      [&recent]() -> const std::deque<int>& { return recent; }, [](int) {},
+      [](bool) {}, &rom);
+
+  const int style_before = context_->StyleVarStack.Size;
+  const int color_before = context_->ColorStack.Size;
+
+  content.set_use_zscream_room_props_order(true);
+  DrawWorkbenchFrame(content);
+  EXPECT_EQ(context_->StyleVarStack.Size, style_before);
+  EXPECT_EQ(context_->ColorStack.Size, color_before);
+
+  content.set_use_zscream_room_props_order(false);
+  DrawWorkbenchFrame(content);
+  EXPECT_EQ(context_->StyleVarStack.Size, style_before);
+  EXPECT_EQ(context_->ColorStack.Size, color_before);
+}
+
 }  // namespace
 }  // namespace yaze::editor

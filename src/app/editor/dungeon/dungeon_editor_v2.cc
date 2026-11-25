@@ -1026,6 +1026,7 @@ void DungeonEditorV2::Initialize() {
         },
         [this](bool enabled) { QueueWorkbenchWorkflowMode(enabled); }, rom_);
     workbench_panel_ = workbench.get();
+    workbench_panel_->SetUserSettings(dependencies_.user_settings);
     workbench_panel_->SetFocusedCallback([this] {
       if (focused_standalone_room_) {
         focused_standalone_room_.reset();

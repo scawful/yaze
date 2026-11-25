@@ -230,6 +230,7 @@ class UserSettings {
       bool open = true;
       bool visible = true;
       float preferred_em = 8.0f;
+      int order = -1;
     };
 
     struct EditorFrameSavedState {

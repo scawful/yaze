@@ -1300,6 +1300,7 @@ absl::Status LoadPreferencesFromJson(const std::filesystem::path& path,
           if (!std::isfinite(view.preferred_em) || view.preferred_em <= 0.0f) {
             view.preferred_em = 8.0f;
           }
+          view.order = view_json.value("order", -1);
           saved.views[view_id] = std::move(view);
         }
       }
@@ -1533,10 +1534,9 @@ absl::Status SavePreferencesToJson(const std::filesystem::path& path,
       nlohmann::json views_json = nlohmann::json::object();
       for (const auto& [view_id, view] : saved.views) {
         views_json[view_id] = {
-            {"side", view.side},
-            {"open", view.open},
-            {"visible", view.visible},
-            {"preferred_em", view.preferred_em},
+            {"side", view.side},       {"open", view.open},
+            {"visible", view.visible}, {"preferred_em", view.preferred_em},
+            {"order", view.order},
         };
       }
       frames_json[editor_id] = {

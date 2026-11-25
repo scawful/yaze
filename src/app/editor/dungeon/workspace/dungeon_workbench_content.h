@@ -15,6 +15,7 @@
 #include "app/editor/dungeon/dungeon_proposal_markup.h"
 #include "app/editor/dungeon/dungeon_proposal_overlay.h"
 #include "app/editor/dungeon/dungeon_workbench_state.h"
+#include "app/editor/shell/editor_frame.h"
 #include "app/editor/system/editor_panel.h"
 
 namespace yaze {
@@ -27,6 +28,7 @@ class PitDamageTable;
 
 namespace yaze::editor {
 
+class UserSettings;
 class DungeonCanvasViewer;
 class DungeonMapPanel;
 class DungeonEntrancesPanel;
@@ -134,6 +136,15 @@ class DungeonWorkbenchContent : public WindowContent {
                            DungeonEntrancesPanel* entrances) {
     room_matrix_content_ = room_matrix;
     entrance_navigator_content_ = entrances;
+  }
+  void SetUserSettings(UserSettings* settings);
+  const EditorFrameState& frame_state() const { return frame_state_; }
+  EditorFrameState& mutable_frame_state_for_testing() { return frame_state_; }
+  bool use_zscream_room_props_order() const {
+    return use_zscream_room_props_order_;
+  }
+  void set_use_zscream_room_props_order(bool value) {
+    use_zscream_room_props_order_ = value;
   }
   void SetRoomRenderContextCallback(std::function<void(int)> callback) {
     prepare_room_render_context_ = std::move(callback);
@@ -340,6 +351,17 @@ class DungeonWorkbenchContent : public WindowContent {
   // room badge can show accurate group context for custom Oracle dungeons.
   void BuildRoomDungeonCache();
 
+  std::vector<EditorViewSpec> BuildFrameViews(DungeonCanvasViewer* viewer);
+  void EnsureFrameStateLoaded(const std::vector<EditorViewSpec>& views);
+  void PersistFrameState();
+  void RevealFrameView(const std::string& view_id);
+  void DrawMatrixViewBody();
+  void DrawDungeonsViewBody();
+  void DrawEntrancesViewBody();
+  void DrawRoomPropertiesViewBody(DungeonCanvasViewer* viewer);
+  void DrawPlaceViewBody(DungeonCanvasViewer* viewer);
+  void DrawSelectedViewBody(DungeonCanvasViewer* viewer);
+
   DungeonRoomSelector* room_selector_ = nullptr;
   int* current_room_id_ = nullptr;
 
@@ -457,6 +479,11 @@ class DungeonWorkbenchContent : public WindowContent {
   std::function<void()> on_focused_;
   RoomMatrixContent* room_matrix_content_ = nullptr;
   DungeonEntrancesPanel* entrance_navigator_content_ = nullptr;
+  UserSettings* user_settings_ = nullptr;
+  EditorFrameState frame_state_{};
+  bool frame_state_loaded_ = false;
+  bool use_zscream_room_props_order_ = true;
+  bool pending_reset_frame_layout_ = false;
 };
 
 }  // namespace yaze::editor

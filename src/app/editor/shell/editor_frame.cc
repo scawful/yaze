@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <optional>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/system/session/user_settings.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
@@ -203,6 +205,19 @@ bool ApplyEditorStackSplitterDrag(std::vector<EditorViewStackInput>& specs,
 
 void EditorFrameState::EnsureViewsInitialized(
     const std::vector<EditorViewSpec>& specs) {
+  int next_left = 0;
+  int next_right = 0;
+  for (const auto& [id, runtime] : views) {
+    (void)id;
+    if (runtime.order < 0) {
+      continue;
+    }
+    if (runtime.side == EditorFrameSide::kLeft) {
+      next_left = std::max(next_left, runtime.order + 1);
+    } else {
+      next_right = std::max(next_right, runtime.order + 1);
+    }
+  }
   for (const auto& spec : specs) {
     if (spec.id.empty()) {
       continue;
@@ -213,8 +228,16 @@ void EditorFrameState::EnsureViewsInitialized(
       it->second.open = spec.open;
       it->second.visible = true;
       it->second.preferred_em = std::max(spec.preferred_em, spec.min_em);
+      it->second.order = (spec.default_side == EditorFrameSide::kLeft)
+                             ? next_left++
+                             : next_right++;
+    } else if (it->second.order < 0) {
+      it->second.order = (it->second.side == EditorFrameSide::kLeft)
+                             ? next_left++
+                             : next_right++;
     }
   }
+  NormalizeViewOrder(specs);
 }
 
 void EditorFrameState::ResetLayout(const std::vector<EditorViewSpec>& specs,
@@ -226,6 +249,161 @@ void EditorFrameState::ResetLayout(const std::vector<EditorViewSpec>& specs,
   show_right = true;
   views.clear();
   EnsureViewsInitialized(specs);
+}
+
+std::vector<std::string> EditorFrameState::OrderedViewIds(
+    EditorFrameSide side, bool visible_only) const {
+  struct Entry {
+    int order = std::numeric_limits<int>::max();
+    std::string id;
+  };
+  std::vector<Entry> entries;
+  for (const auto& [id, runtime] : views) {
+    if (runtime.side != side) {
+      continue;
+    }
+    if (visible_only && !runtime.visible) {
+      continue;
+    }
+    entries.push_back({.order = runtime.order >= 0
+                                    ? runtime.order
+                                    : std::numeric_limits<int>::max(),
+                       .id = id});
+  }
+  std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+    if (a.order != b.order) {
+      return a.order < b.order;
+    }
+    return a.id < b.id;
+  });
+  std::vector<std::string> ordered;
+  ordered.reserve(entries.size());
+  for (auto& entry : entries) {
+    ordered.push_back(std::move(entry.id));
+  }
+  return ordered;
+}
+
+void EditorFrameState::NormalizeViewOrder(
+    const std::vector<EditorViewSpec>& specs) {
+  std::map<std::string, size_t> spec_index;
+  for (size_t i = 0; i < specs.size(); ++i) {
+    if (!specs[i].id.empty()) {
+      spec_index.try_emplace(specs[i].id, i);
+    }
+  }
+  for (EditorFrameSide side :
+       {EditorFrameSide::kLeft, EditorFrameSide::kRight}) {
+    struct Entry {
+      int order = std::numeric_limits<int>::max();
+      size_t spec_idx = std::numeric_limits<size_t>::max();
+      std::string id;
+    };
+    std::vector<Entry> entries;
+    for (const auto& [id, runtime] : views) {
+      if (runtime.side != side) {
+        continue;
+      }
+      const auto idx_it = spec_index.find(id);
+      entries.push_back({.order = runtime.order >= 0
+                                      ? runtime.order
+                                      : std::numeric_limits<int>::max(),
+                         .spec_idx = idx_it != spec_index.end()
+                                         ? idx_it->second
+                                         : std::numeric_limits<size_t>::max(),
+                         .id = id});
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const Entry& a, const Entry& b) {
+                if (a.order != b.order) {
+                  return a.order < b.order;
+                }
+                if (a.spec_idx != b.spec_idx) {
+                  return a.spec_idx < b.spec_idx;
+                }
+                return a.id < b.id;
+              });
+    for (int idx = 0; idx < static_cast<int>(entries.size()); ++idx) {
+      views[entries[idx].id].order = idx;
+    }
+  }
+}
+
+bool EditorFrameState::MoveViewUp(const std::string& id) {
+  const auto it = views.find(id);
+  if (it == views.end()) {
+    return false;
+  }
+  const EditorFrameSide side = it->second.side;
+  const std::vector<std::string> visible_ids = OrderedViewIds(side, true);
+  const auto vis_pos = std::find(visible_ids.begin(), visible_ids.end(), id);
+  if (vis_pos == visible_ids.end() || vis_pos == visible_ids.begin()) {
+    return false;
+  }
+  const std::string& neighbor_id = *(vis_pos - 1);
+  return MoveViewBefore(id, side, neighbor_id);
+}
+
+bool EditorFrameState::MoveViewDown(const std::string& id) {
+  const auto it = views.find(id);
+  if (it == views.end()) {
+    return false;
+  }
+  const EditorFrameSide side = it->second.side;
+  const std::vector<std::string> visible_ids = OrderedViewIds(side, true);
+  const auto vis_pos = std::find(visible_ids.begin(), visible_ids.end(), id);
+  if (vis_pos == visible_ids.end() || (vis_pos + 1) == visible_ids.end()) {
+    return false;
+  }
+  const std::string& neighbor_id = *(vis_pos + 1);
+  // Find the entry immediately after `neighbor_id` in all-views order.
+  std::vector<std::string> all_ids = OrderedViewIds(side, false);
+  const auto neighbor_pos =
+      std::find(all_ids.begin(), all_ids.end(), neighbor_id);
+  if (neighbor_pos == all_ids.end()) {
+    return false;
+  }
+  const std::string after_neighbor =
+      (neighbor_pos + 1) != all_ids.end() ? *(neighbor_pos + 1) : std::string();
+  return MoveViewBefore(id, side, after_neighbor);
+}
+
+bool EditorFrameState::MoveViewBefore(const std::string& drag_id,
+                                      EditorFrameSide target_side,
+                                      const std::string& before_id) {
+  const auto drag_it = views.find(drag_id);
+  if (drag_it == views.end() || drag_id == before_id) {
+    return false;
+  }
+  const EditorFrameSide old_side = drag_it->second.side;
+  const std::vector<std::string> before_target =
+      OrderedViewIds(target_side, false);
+
+  std::vector<std::string> target_order = before_target;
+  target_order.erase(
+      std::remove(target_order.begin(), target_order.end(), drag_id),
+      target_order.end());
+  auto insert_pos = target_order.end();
+  if (!before_id.empty()) {
+    insert_pos = std::find(target_order.begin(), target_order.end(), before_id);
+  }
+  target_order.insert(insert_pos, drag_id);
+
+  if (old_side == target_side && target_order == before_target) {
+    return false;
+  }
+
+  drag_it->second.side = target_side;
+  for (int idx = 0; idx < static_cast<int>(target_order.size()); ++idx) {
+    views[target_order[idx]].order = idx;
+  }
+  if (old_side != target_side) {
+    const std::vector<std::string> old_order = OrderedViewIds(old_side, false);
+    for (int idx = 0; idx < static_cast<int>(old_order.size()); ++idx) {
+      views[old_order[idx]].order = idx;
+    }
+  }
+  return true;
 }
 
 EditorFrameSidebarWidthsPx ResolveEditorFrameSidebarWidthsPx(
@@ -281,8 +459,7 @@ bool EditorFrameState::SetViewSide(const std::string& id,
   if (it == views.end() || it->second.side == side) {
     return false;
   }
-  it->second.side = side;
-  return true;
+  return MoveViewBefore(id, side, "");
 }
 
 bool EditorFrameState::SetViewVisible(const std::string& id, bool visible) {
@@ -352,6 +529,8 @@ EditorFrameDrawResult DrawEditorViewStack(
     ImGui::SetNextItemOpen(inputs[i].open, ImGuiCond_Always);
     const bool open_next = ImGui::CollapsingHeader(
         header_label.c_str(), ImGuiTreeNodeFlags_AllowOverlap);
+    const ImVec2 header_min = ImGui::GetItemRectMin();
+    const ImVec2 header_max = ImGui::GetItemRectMax();
     {
       gui::AutoWidgetScope scope(auto_prefix + stack_id);
       gui::AutoRegisterLastItem("section", spec->id, spec->title);
@@ -369,7 +548,47 @@ EditorFrameDrawResult DrawEditorViewStack(
       ImGui::EndDragDropSource();
     }
 
+    if (ImGui::BeginDragDropTarget()) {
+      if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(
+              kDragPayloadViewMove, ImGuiDragDropFlags_AcceptPeekOnly)) {
+        if (payload->Data && payload->DataSize > 1) {
+          const std::string dropped_id(static_cast<const char*>(payload->Data));
+          if (dropped_id != spec->id) {
+            ImGui::GetWindowDrawList()->AddLine(
+                ImVec2(header_min.x, header_min.y),
+                ImVec2(header_max.x, header_min.y),
+                ImGui::GetColorU32(ImGuiCol_DragDropTarget), 2.0f);
+            if (payload->IsDelivery() &&
+                state.MoveViewBefore(dropped_id, runtime.side, spec->id)) {
+              if (runtime.side == EditorFrameSide::kLeft) {
+                state.show_left = true;
+              } else {
+                state.show_right = true;
+              }
+              result.layout_changed = true;
+              result.layout_dirty_on_release = true;
+            }
+          }
+        }
+      }
+      ImGui::EndDragDropTarget();
+    }
+
     if (ImGui::BeginPopupContextItem("##HeaderCtx")) {
+      if (ImGui::MenuItem(tr("Move up"), nullptr, false, i > 0)) {
+        if (state.MoveViewUp(spec->id)) {
+          result.layout_changed = true;
+          result.layout_dirty_on_release = true;
+        }
+      }
+      if (ImGui::MenuItem(tr("Move down"), nullptr, false,
+                          (i + 1) < static_cast<int>(side_specs.size()))) {
+        if (state.MoveViewDown(spec->id)) {
+          result.layout_changed = true;
+          result.layout_dirty_on_release = true;
+        }
+      }
+      ImGui::Separator();
       const EditorFrameSide other_side = runtime.side == EditorFrameSide::kLeft
                                              ? EditorFrameSide::kRight
                                              : EditorFrameSide::kLeft;
@@ -485,109 +704,111 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
   ImGui::PushID(config.editor_id.c_str());
 
   // 1. Unified Top Bar
-  const float top_bar_h =
-      ImGui::GetFrameHeight() + style.WindowPadding.y * 1.2f;
-  if (ImGui::BeginChild(
-          "##EditorFrameTopBar", ImVec2(0.0f, top_bar_h),
-          ImGuiChildFlags_Borders,
-          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-    if (!config.document_title.empty()) {
-      ImGui::AlignTextToFramePadding();
-      ImGui::TextUnformatted(config.document_title.c_str());
-    }
-    if (!config.document_subtitle.empty()) {
-      ImGui::SameLine();
-      ImGui::AlignTextToFramePadding();
-      ImGui::TextDisabled("%s", config.document_subtitle.c_str());
-    }
-    if (config.draw_context) {
-      ImGui::SameLine();
-      config.draw_context();
-    }
+  if (config.show_top_bar) {
+    const float top_bar_h =
+        ImGui::GetFrameHeight() + style.WindowPadding.y * 1.2f;
+    if (ImGui::BeginChild("##EditorFrameTopBar", ImVec2(0.0f, top_bar_h),
+                          ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_NoScrollbar |
+                              ImGuiWindowFlags_NoScrollWithMouse)) {
+      if (!config.document_title.empty()) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(config.document_title.c_str());
+      }
+      if (!config.document_subtitle.empty()) {
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", config.document_subtitle.c_str());
+      }
+      if (config.draw_context) {
+        ImGui::SameLine();
+        config.draw_context();
+      }
 
-    if (config.draw_tools_menu) {
-      ImGui::SameLine();
-      if (ImGui::Button(ICON_MD_BUILD " Tools")) {
-        ImGui::OpenPopup("##EditorFrameToolsPopup");
-      }
-      if (ImGui::BeginPopup("##EditorFrameToolsPopup")) {
-        config.draw_tools_menu();
-        ImGui::EndPopup();
-      }
-    }
-
-    ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_TUNE " View")) {
-      ImGui::OpenPopup("##EditorFrameViewPopup");
-    }
-    if (ImGui::BeginPopup("##EditorFrameViewPopup")) {
-      if (ImGui::MenuItem(tr("Left sidebar"), nullptr, state.show_left)) {
-        state.show_left = !state.show_left;
-        result.layout_changed = true;
-        result.layout_dirty_on_release = true;
-      }
-      if (ImGui::MenuItem(tr("Right sidebar"), nullptr, state.show_right)) {
-        state.show_right = !state.show_right;
-        result.layout_changed = true;
-        result.layout_dirty_on_release = true;
-      }
-      if (!views.empty()) {
-        ImGui::Separator();
-        ImGui::TextDisabled("%s", tr("Views"));
-        for (const auto& spec : views) {
-          auto& runtime = state.views[spec.id];
-          if (ImGui::MenuItem(spec.title.c_str(), nullptr, runtime.visible)) {
-            runtime.visible = !runtime.visible;
-            if (runtime.visible) {
-              if (runtime.side == EditorFrameSide::kLeft) {
-                state.show_left = true;
-              } else {
-                state.show_right = true;
-              }
-            }
-            result.layout_changed = true;
-            result.layout_dirty_on_release = true;
-          }
+      if (config.draw_tools_menu) {
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_MD_BUILD " Tools")) {
+          ImGui::OpenPopup("##EditorFrameToolsPopup");
+        }
+        if (ImGui::BeginPopup("##EditorFrameToolsPopup")) {
+          config.draw_tools_menu();
+          ImGui::EndPopup();
         }
       }
-      if (config.draw_view_menu) {
-        ImGui::Separator();
-        config.draw_view_menu();
-      }
-      ImGui::Separator();
-      if (ImGui::MenuItem(tr("Reset frame layout"))) {
-        reset_cb();
-        result.reset_requested = true;
-        result.layout_changed = true;
-        result.layout_dirty_on_release = true;
-      }
-      ImGui::EndPopup();
-    }
 
-    if (config.on_save) {
-      const char* save_label = config.has_unsaved_changes
-                                   ? ICON_MD_SAVE " Save*"
-                                   : ICON_MD_SAVE " Save";
-      const float save_w =
-          ImGui::CalcTextSize(save_label).x + style.FramePadding.x * 2.0f;
       ImGui::SameLine();
-      const float right_x = ImGui::GetCursorScreenPos().x +
-                            ImGui::GetContentRegionAvail().x - save_w;
-      if (right_x > ImGui::GetCursorScreenPos().x) {
-        ImGui::SetCursorScreenPos(
-            ImVec2(right_x, ImGui::GetCursorScreenPos().y));
+      if (ImGui::Button(ICON_MD_TUNE " View")) {
+        ImGui::OpenPopup("##EditorFrameViewPopup");
       }
-      gui::DisabledScope disabled(!config.can_save);
-      if (ImGui::Button(save_label)) {
-        config.on_save();
+      if (ImGui::BeginPopup("##EditorFrameViewPopup")) {
+        if (ImGui::MenuItem(tr("Left sidebar"), nullptr, state.show_left)) {
+          state.show_left = !state.show_left;
+          result.layout_changed = true;
+          result.layout_dirty_on_release = true;
+        }
+        if (ImGui::MenuItem(tr("Right sidebar"), nullptr, state.show_right)) {
+          state.show_right = !state.show_right;
+          result.layout_changed = true;
+          result.layout_dirty_on_release = true;
+        }
+        if (!views.empty()) {
+          ImGui::Separator();
+          ImGui::TextDisabled("%s", tr("Views"));
+          for (const auto& spec : views) {
+            auto& runtime = state.views[spec.id];
+            if (ImGui::MenuItem(spec.title.c_str(), nullptr, runtime.visible)) {
+              runtime.visible = !runtime.visible;
+              if (runtime.visible) {
+                if (runtime.side == EditorFrameSide::kLeft) {
+                  state.show_left = true;
+                } else {
+                  state.show_right = true;
+                }
+              }
+              result.layout_changed = true;
+              result.layout_dirty_on_release = true;
+            }
+          }
+        }
+        if (config.draw_view_menu) {
+          ImGui::Separator();
+          config.draw_view_menu();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Reset frame layout"))) {
+          reset_cb();
+          result.reset_requested = true;
+          result.layout_changed = true;
+          result.layout_dirty_on_release = true;
+        }
+        ImGui::EndPopup();
       }
-      if (!config.save_tooltip.empty() &&
-          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("%s", config.save_tooltip.c_str());
+
+      if (config.on_save) {
+        const char* save_label = config.has_unsaved_changes
+                                     ? ICON_MD_SAVE " Save*"
+                                     : ICON_MD_SAVE " Save";
+        const float save_w =
+            ImGui::CalcTextSize(save_label).x + style.FramePadding.x * 2.0f;
+        ImGui::SameLine();
+        const float right_x = ImGui::GetCursorScreenPos().x +
+                              ImGui::GetContentRegionAvail().x - save_w;
+        if (right_x > ImGui::GetCursorScreenPos().x) {
+          ImGui::SetCursorScreenPos(
+              ImVec2(right_x, ImGui::GetCursorScreenPos().y));
+        }
+        gui::DisabledScope disabled(!config.can_save);
+        if (ImGui::Button(save_label)) {
+          config.on_save();
+        }
+        if (!config.save_tooltip.empty() &&
+            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip("%s", config.save_tooltip.c_str());
+        }
       }
     }
+    ImGui::EndChild();
   }
-  ImGui::EndChild();
 
   std::vector<EditorViewSpec*> left_views;
   std::vector<EditorViewSpec*> right_views;
@@ -602,6 +823,16 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
       right_views.push_back(&spec);
     }
   }
+  auto by_order = [&state](const EditorViewSpec* a, const EditorViewSpec* b) {
+    const int order_a = state.views[a->id].order;
+    const int order_b = state.views[b->id].order;
+    if (order_a != order_b) {
+      return order_a < order_b;
+    }
+    return a->id < b->id;
+  };
+  std::stable_sort(left_views.begin(), left_views.end(), by_order);
+  std::stable_sort(right_views.begin(), right_views.end(), by_order);
 
   const bool render_left = state.show_left && !left_views.empty();
   const bool render_right = state.show_right && !right_views.empty();
@@ -628,7 +859,7 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
               ImGui::AcceptDragDropPayload(kDragPayloadViewMove)) {
         if (payload->Data && payload->DataSize > 1) {
           const std::string dropped_id(static_cast<const char*>(payload->Data));
-          if (state.SetViewSide(dropped_id, target_side)) {
+          if (state.MoveViewBefore(dropped_id, target_side, "")) {
             if (target_side == EditorFrameSide::kLeft) {
               state.show_left = true;
             } else {
@@ -687,7 +918,7 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
 
   // 3. Center Document Area
   if (ImGui::BeginChild("##EditorFrameCenter", ImVec2(center_w, body_h),
-                        ImGuiChildFlags_None, ImGuiWindowFlags_None)) {
+                        ImGuiChildFlags_None, config.center_flags)) {
     if (config.draw_center) {
       config.draw_center();
     }
@@ -750,6 +981,69 @@ EditorFrameDrawResult DrawEditorFrame(const EditorFrameConfig& config,
 
   ImGui::PopID();
   return result;
+}
+
+bool LoadEditorFrameStateFromSettings(const UserSettings& settings,
+                                      const std::string& editor_id,
+                                      const std::vector<EditorViewSpec>& specs,
+                                      EditorFrameState* state) {
+  if (!state) {
+    return false;
+  }
+  const auto& frames = settings.prefs().editor_frames;
+  const auto it = frames.find(editor_id);
+  if (it == frames.end()) {
+    state->EnsureViewsInitialized(specs);
+    return false;
+  }
+  const auto& saved = it->second;
+  if (std::isfinite(saved.left_width_em) && saved.left_width_em > 0.0f) {
+    state->left_width_em = saved.left_width_em;
+  }
+  if (std::isfinite(saved.right_width_em) && saved.right_width_em > 0.0f) {
+    state->right_width_em = saved.right_width_em;
+  }
+  state->show_left = saved.show_left;
+  state->show_right = saved.show_right;
+  state->views.clear();
+  for (const auto& [view_id, saved_view] : saved.views) {
+    EditorViewRuntimeState runtime;
+    runtime.side =
+        saved_view.side == 1 ? EditorFrameSide::kRight : EditorFrameSide::kLeft;
+    runtime.open = saved_view.open;
+    runtime.visible = saved_view.visible;
+    runtime.preferred_em = (std::isfinite(saved_view.preferred_em) &&
+                            saved_view.preferred_em > 0.0f)
+                               ? saved_view.preferred_em
+                               : 8.0f;
+    runtime.order = saved_view.order;
+    state->views[view_id] = runtime;
+  }
+  state->EnsureViewsInitialized(specs);
+  return true;
+}
+
+void SaveEditorFrameStateToSettings(UserSettings* settings,
+                                    const std::string& editor_id,
+                                    const EditorFrameState& state) {
+  if (!settings || editor_id.empty()) {
+    return;
+  }
+  UserSettings::Preferences::EditorFrameSavedState saved;
+  saved.left_width_em = state.left_width_em;
+  saved.right_width_em = state.right_width_em;
+  saved.show_left = state.show_left;
+  saved.show_right = state.show_right;
+  for (const auto& [view_id, runtime] : state.views) {
+    saved.views[view_id] = UserSettings::Preferences::EditorFrameSavedView{
+        .side = runtime.side == EditorFrameSide::kRight ? 1 : 0,
+        .open = runtime.open,
+        .visible = runtime.visible,
+        .preferred_em = runtime.preferred_em,
+        .order = runtime.order,
+    };
+  }
+  settings->prefs().editor_frames[editor_id] = std::move(saved);
 }
 
 }  // namespace yaze::editor
