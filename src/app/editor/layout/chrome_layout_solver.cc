@@ -136,9 +136,7 @@ RightDrawerBounds ChromeLayoutSolver::ResolveRightDrawerBounds(
   const float raw_min =
       std::max(160.0f, std::max(input.min_em * em, input.min_px_floor));
   const float sane_min_cap =
-      viewport_width >= gui::ViewportLayoutThresholds::kCompactEnterWidth
-          ? std::max(160.0f, viewport_width * 0.40f)
-          : max_w;
+      viewport_width > 0.0f ? std::max(160.0f, viewport_width * 0.40f) : max_w;
 
   RightDrawerBounds bounds;
   bounds.max_width = max_w;

@@ -129,6 +129,19 @@ class GraphicsEditorSafetyTest : public ::testing::Test {
     io.DeltaTime = 1.0f / 60.0f;
     io.Fonts->AddFontDefault();
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    clipboard_text_.clear();
+    auto& platform_io = ImGui::GetPlatformIO();
+    platform_io.Platform_ClipboardUserData = &clipboard_text_;
+    platform_io.Platform_GetClipboardTextFn = [](ImGuiContext* ctx) {
+      return static_cast<std::string*>(
+                 ctx->PlatformIO.Platform_ClipboardUserData)
+          ->c_str();
+    };
+    platform_io.Platform_SetClipboardTextFn = [](ImGuiContext* ctx,
+                                                 const char* text) {
+      *static_cast<std::string*>(ctx->PlatformIO.Platform_ClipboardUserData) =
+          text != nullptr ? text : "";
+    };
   }
 
   void TearDown() override {
@@ -180,6 +193,7 @@ class GraphicsEditorSafetyTest : public ::testing::Test {
 
   ImGuiContext* prev_imgui_ = nullptr;
   ImGuiContext* imgui_ = nullptr;
+  std::string clipboard_text_;
   const void* saved_owner_ = nullptr;
   std::map<uint16_t, gfx::Bitmap> saved_sheets_;
   std::vector<zelda3::GameData*> registered_game_data_;

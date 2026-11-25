@@ -876,10 +876,12 @@ void RightDrawerManager::RestoreDrawerWidths(
       migrated = std::max(migrated, saved->second);
     }
   }
-  if (const auto tool_output =
-          widths.find(PanelTypeKey(PanelType::kToolOutput));
-      tool_output != widths.end()) {
-    migrated = std::max(migrated, tool_output->second);
+  for (const PanelType legacy_type :
+       {PanelType::kProperties, PanelType::kToolOutput}) {
+    if (const auto saved = widths.find(PanelTypeKey(legacy_type));
+        saved != widths.end()) {
+      migrated = std::max(migrated, saved->second);
+    }
   }
   SetDrawerWidth(PanelType::kProject, migrated);
 }

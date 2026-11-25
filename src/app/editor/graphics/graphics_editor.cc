@@ -1556,6 +1556,10 @@ absl::Status GraphicsEditor::SaveRomData() {
 
     LOG_INFO("GraphicsEditor", "Saving %zu modified graphics sheets",
              prepared.sheet_ids.size());
+    SyncArenaFromStore(state_);
+    for (uint16_t sheet_id : prepared.sheet_ids) {
+      RefreshArenaSheet(state_, sheet_id);
+    }
 
     // Each WriteGfxSheet call restores its own bytes on failure; this snapshot
     // also undoes sheets written earlier in the batch.
@@ -1678,6 +1682,10 @@ absl::Status GraphicsEditor::SaveRomData() {
 
 absl::StatusOr<std::vector<GraphicsSavePlanEntry>>
 GraphicsEditor::PlanGraphicsSave() {
+  SyncArenaFromStore(state_);
+  for (uint16_t id : state_.modified_sheets) {
+    RefreshArenaSheet(state_, id);
+  }
   if (game_data() && game_data()->gfx_sheet_source) {
     ASSIGN_OR_RETURN(auto plan, PrepareSourceProjectSave());
     std::optional<PreparedGraphicsSave> rom_prepared;

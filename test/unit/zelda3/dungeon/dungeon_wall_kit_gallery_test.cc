@@ -91,7 +91,9 @@ TEST(DungeonWallKitGalleryTest, BuildPreviewTargetsRoomBlocksAndVariant) {
 
   WallKitPageSheet unlabeled;  // slot -1
   std::vector<WallKitPageSheet> pages = {walls, doors, unlabeled};
-  auto half = [](int slot) { return slot <= 3 ? 8 : 0; };
+  auto half = [](int slot) {
+    return slot <= 3 ? 8 : 0;
+  };
 
   auto preview = BuildWallKitRoomPreview(pages, blocks, half);
   ASSERT_EQ(preview.sheet_overrides.size(), 2u);
@@ -111,8 +113,7 @@ TEST(DungeonWallKitGalleryTest, BuildPreviewTargetsRoomBlocksAndVariant) {
 }
 
 TEST(DungeonWallKitGalleryTest, ParsesRemapSheetFromPageLabel) {
-  EXPECT_EQ(ParseWallKitPageRemapSheet("Slot 3 ($0B remap): wall cells"),
-            0x0B);
+  EXPECT_EQ(ParseWallKitPageRemapSheet("Slot 3 ($0B remap): wall cells"), 0x0B);
   EXPECT_EQ(ParseWallKitPageRemapSheet("slot 1 ($03 REMAP)"), 0x03);
   EXPECT_EQ(ParseWallKitPageRemapSheet("Slot 5 ($29 remap): doors"), 0x29);
   EXPECT_FALSE(ParseWallKitPageRemapSheet("Slot 3 walls").has_value());
@@ -272,8 +273,11 @@ TEST(DungeonWallKitGalleryTest,
   EXPECT_EQ(room.compiled_wall_profile()->sync_style, 0x83);
   EXPECT_EQ(room.compiled_wall_profile()->class_words.at(0x001),
             (std::vector<uint16_t>{0x2222}));
-  ASSERT_EQ(room.background_palette_overrides().count(5 * 16 + 1), 1u);
-  EXPECT_EQ(room.background_palette_overrides().at(5 * 16 + 1), 0x1111);
+  // Underworld main blockset 0 maps destination slot 0 to runtime slot 7 (right
+  // palette half, +8) and destination slot 5 to runtime slot 2 (left half, +0).
+  EXPECT_EQ(room.background_palette_overrides().count(5 * 16 + 1), 0u);
+  ASSERT_EQ(room.background_palette_overrides().count(5 * 16 + 8 + 1), 1u);
+  EXPECT_EQ(room.background_palette_overrides().at(5 * 16 + 8 + 1), 0x1111);
   ASSERT_EQ(room.background_palette_overrides().count(2 * 16 + 1), 1u);
   EXPECT_EQ(room.background_palette_overrides().at(2 * 16 + 1), 0x2222);
 

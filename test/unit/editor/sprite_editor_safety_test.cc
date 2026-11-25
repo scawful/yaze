@@ -397,6 +397,8 @@ TEST_F(SpriteEditorSafetyTest,
   SpriteEditorUnitTestPeer::BeginUndo(editor);
   project::SpriteBehavior behavior;
   behavior.profile = "oracle_actions_v1";
+  behavior.source_sha256 = {std::string(64, 'a'), std::string(64, 'b'),
+                            std::string(64, 'c')};
   behavior.actions.emplace_back();
   behavior.actions[0].name = "Idle";
   ASSERT_TRUE(editor.SetSpriteBehavior(behavior).ok());
@@ -434,17 +436,28 @@ TEST_F(SpriteEditorSafetyTest,
   {
     std::ofstream out(root / "Data" / "sprite_catalog.json", std::ios::binary);
     out << R"json({
-      "format": "oracle_sprite_catalog_v1",
+      "schema_version": 1,
+      "profile": "oracle",
       "families": [
         {
           "key": "multi_bind",
           "name": "Multi Bind Sprite",
-          "main_id": "0x73",
+          "main_id": 115,
+          "selector": {"kind": "exact_with_fallback", "fallback_variant": "v1"},
           "sources": [
             {"role": "action", "path": "a.asm", "label": "ActA"},
-            {"role": "action", "path": "b.asm", "label": "ActB"},
-            {"role": "draw", "path": "d1.asm", "label": "Draw1", "adapter": "literal_v1"},
-            {"role": "draw", "path": "d2.asm", "label": "Draw2", "adapter": "literal_v1"}
+            {"role": "draw", "path": "d1.asm", "label": "Draw1", "adapter": "literal_v1"}
+          ],
+          "variants": [
+            {
+              "key": "v1",
+              "name": "Variant One",
+              "authored_subtype": 0,
+              "sources": [
+                {"role": "action", "path": "b.asm", "label": "ActB"},
+                {"role": "draw", "path": "d2.asm", "label": "Draw2", "adapter": "literal_v1"}
+              ]
+            }
           ]
         }
       ]
@@ -537,7 +550,7 @@ TEST_F(SpriteEditorSafetyTest,
   {
     std::ofstream out(root / zelda3::kProjectSpriteCatalogPath,
                       std::ios::binary);
-    out << R"json({"format":"oracle_sprite_catalog_v1","families":[{"key":"f1","name":"V1","main_id":"0x73"}]})json";
+    out << R"json({"schema_version":1,"profile":"oracle","families":[{"key":"f1","name":"V1","main_id":115,"selector":{"kind":"exact_with_fallback","fallback_variant":"v1"},"sources":[{"role":"action","path":"a.asm","label":"ActV1"}],"variants":[{"key":"v1","name":"Var1","authored_subtype":0,"sources":[{"role":"draw","path":"d.asm","label":"DrawV1","adapter":"literal_v1"}]}]}]})json";
   }
   {
     std::ofstream out(root / zelda3::kProjectNpcRosterPath, std::ios::binary);
@@ -602,7 +615,7 @@ TEST_F(SpriteEditorSafetyTest,
   {
     std::ofstream out(root / zelda3::kProjectSpriteCatalogPath,
                       std::ios::binary | std::ios::trunc);
-    out << R"json({"format":"oracle_sprite_catalog_v1","families":[{"key":"f1","name":"V2Updated","main_id":"0x73"}]})json";
+    out << R"json({"schema_version":1,"profile":"oracle","families":[{"key":"f1","name":"V2Updated","main_id":115,"selector":{"kind":"exact_with_fallback","fallback_variant":"v1"},"sources":[{"role":"action","path":"a.asm","label":"ActV2"}],"variants":[{"key":"v1","name":"Var1","authored_subtype":0,"sources":[{"role":"draw","path":"d.asm","label":"DrawV2","adapter":"literal_v1"}]}]}]})json";
   }
   {
     std::ofstream out(root / zelda3::kProjectNpcRosterPath,

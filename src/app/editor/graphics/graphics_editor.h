@@ -232,6 +232,7 @@ class GraphicsEditor : public Editor {
 
   // Set the game data pointer
   void SetGameData(zelda3::GameData* game_data) override {
+    Editor::SetGameData(game_data);
     game_data_ = game_data;
     AttachSheetStore(state_, game_data);
     if (sheet_browser_panel_) {
