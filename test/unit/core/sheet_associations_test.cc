@@ -197,8 +197,8 @@ TEST_F(SheetAssociationsTest, AutoDiscoversAndRespectsExplicitProjectFile) {
             std::string::npos);
 
   project::YazeProject reloaded;
-  reloaded.filepath = proj.filepath;
-  ASSERT_TRUE(reloaded.ParseFromString(*serialized).ok());
+  ASSERT_TRUE(
+      reloaded.LoadDescriptorFromString(*serialized, proj.filepath).ok());
   EXPECT_EQ(reloaded.graphics_sheets.sheet_associations_file,
             "Data/graphics/custom_assoc.json");
 }
