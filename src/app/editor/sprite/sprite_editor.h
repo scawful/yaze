@@ -299,6 +299,17 @@ class SpriteEditor : public Editor {
   void DrawZSpriteOnCanvas();
 
   // Graphics pipeline
+  struct PreviewSyncState {
+    const zelda3::GameData* owner = nullptr;
+    std::array<uint8_t, 8> sheets{};
+    std::array<uint64_t, 8> revisions{};
+    uint64_t palette_revision = 0;
+    bool use_room_palette = false;
+    uint16_t room = 0;
+    bool valid = false;
+    absl::Status graphics_status;
+    absl::Status palette_status;
+  };
   struct PreviewPipeline {
     PreviewSyncState* sync = nullptr;
     SpriteDrawer* drawer = nullptr;
@@ -389,17 +400,6 @@ class SpriteEditor : public Editor {
   // ============================================================
   // Graphics Pipeline State
   // ============================================================
-  struct PreviewSyncState {
-    const zelda3::GameData* owner = nullptr;
-    std::array<uint8_t, 8> sheets{};
-    std::array<uint64_t, 8> revisions{};
-    uint64_t palette_revision = 0;
-    bool use_room_palette = false;
-    uint16_t room = 0;
-    bool valid = false;
-    absl::Status graphics_status;
-    absl::Status palette_status;
-  };
   SpriteDrawer sprite_drawer_;
   std::vector<uint8_t> sprite_gfx_buffer_;  // 8BPP combined sheets buffer
   gfx::PaletteGroup sprite_palettes_;       // Loaded sprite palettes

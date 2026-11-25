@@ -1090,7 +1090,7 @@ void SessionCoordinator::CleanupClosedSessions() {
     size_t idx = 0;
     while (idx < sessions_.size() && sessions_.size() > 1) {
       if (!sessions_[idx]->rom.is_loaded()) {
-        const size_t session_id = sessions_[idx]->id;
+        const size_t session_id = sessions_[idx]->session_id();
         const bool was_active = (idx == active_session_index_);
         sessions_[idx]->editors.PrepareForSessionTeardown();
         if (window_manager_) {
