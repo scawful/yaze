@@ -301,7 +301,7 @@ EditorContextSnapshot SpriteEditor::BuildContextSnapshot() const {
       snapshot.subtitle = vanilla_layout->name;
     } else if (current_sprite_id_ >= 0 &&
                current_sprite_id_ <
-                   static_cast<int>(zelda3::kSpriteDefaultNames.size())) {
+                   static_cast<int>(std::size(zelda3::kSpriteDefaultNames))) {
       snapshot.subtitle =
           std::string(zelda3::kSpriteDefaultNames[current_sprite_id_]);
     }
