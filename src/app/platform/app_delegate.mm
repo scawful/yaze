@@ -1106,14 +1106,10 @@ void PollNativeMenuTestActions() {
 
 @end
 
-<<<<<<< HEAD
-extern "C" void yaze_initialize_cocoa() {
+static void InitializeCocoa(bool background) {
   if ([NSApp delegate] != nil) {
     return;
   }
-=======
-static void InitializeCocoa(bool background) {
->>>>>>> c3281ef0e
   @autoreleasepool {
     AppDelegate *delegate = [[AppDelegate alloc] init];
     [NSApplication sharedApplication];
