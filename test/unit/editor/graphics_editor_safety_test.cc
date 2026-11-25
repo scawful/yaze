@@ -1093,8 +1093,8 @@ TEST(LinkSpriteStudioTest,
           "red": "Data/graphics/custom/wardrobe_red.pal",
           "bunny": "Data/graphics/custom/wardrobe_bunny.pal"
         },
-        "max_bytes": 28672,
-        "tile_layout": {"pages": []}
+        "guardrails": {"max_bytes": 28672},
+        "tile_layout": {"sheet_width": 128, "sheet_height": 448, "pages": []}
       },
       {
         "id": "player_c",
@@ -1102,8 +1102,8 @@ TEST(LinkSpriteStudioTest,
         "category": "player",
         "bpp": 4,
         "yaze_4bpp_bin": "Data/graphics/custom/player_c.bin",
-        "max_bytes": 28672,
-        "tile_layout": {"pages": []}
+        "guardrails": {"max_bytes": 28672},
+        "tile_layout": {"sheet_width": 128, "sheet_height": 448, "pages": []}
       },
       {
         "id": "layout14_d",
@@ -1111,8 +1111,8 @@ TEST(LinkSpriteStudioTest,
         "category": "dungeon",
         "bpp": 4,
         "yaze_4bpp_bin": "Data/graphics/custom/layout14_d.bin",
-        "max_bytes": 28672,
-        "tile_layout": {"pages": []}
+        "guardrails": {"max_bytes": 28672},
+        "tile_layout": {"sheet_width": 128, "sheet_height": 448, "pages": []}
       },
       {
         "id": "nonform_e",
