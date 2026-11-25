@@ -76,7 +76,7 @@ class AgentUiController {
   using ReviewActionCallback =
       std::function<absl::Status(const AgentReviewActionChip&)>;
   void SetReviewActionCallback(ReviewActionCallback callback);
-  void OpenLiveProposals(int map_id = -1);
+  void OpenLiveProposals(int map_id = -1, const std::string& packet_path = "");
   void OpenFullDesk();
 
   AgentDeskView* desk_view() const { return desk_view_.get(); }

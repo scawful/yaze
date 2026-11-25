@@ -610,15 +610,53 @@ void ReviewBoardsView::SetBoardsDirectory(const std::filesystem::path& dir) {
 
 void ReviewBoardsView::SetProjectContext(const project::YazeProject* project) {
   std::filesystem::path next_root;
-  if (project != nullptr && !project->filepath.empty()) {
-    std::error_code ec;
-    const std::filesystem::path fp(project->filepath);
-    next_root = std::filesystem::is_directory(fp, ec) ? fp : fp.parent_path();
+  std::filesystem::path next_boards_dir;
+  const bool next_project_bound = (project != nullptr);
+  if (project != nullptr) {
+    if (!project->filepath.empty()) {
+      std::error_code ec;
+      const std::filesystem::path fp(project->filepath);
+      next_root = std::filesystem::is_directory(fp, ec) ? fp : fp.parent_path();
+    }
+    next_boards_dir = project->ReviewBoardsDirectoryPath();
+  }
+  project_bound_ = next_project_bound;
+  if (next_project_bound) {
+    if (next_boards_dir != dir_ || (!scanned_ && !dir_.empty())) {
+      SetBoardsDirectory(next_boards_dir);
+    }
+  } else if (!dir_.empty()) {
+    dir_.clear();
+    dir_error_.clear();
+    scanned_ = false;
+    scan_ = {};
+    watcher_state_ = {};
+    visible_.clear();
+    drafts_.clear();
+    selected_id_.clear();
+    ReleaseImages();
   }
   const auto next_dir_or = DefaultAgentReviewsDirectory(project);
   const std::filesystem::path next_dir =
       next_dir_or.ok() ? *next_dir_or : std::filesystem::path();
   SetReviewsDirectory(next_dir, next_root);
+}
+
+int ReviewBoardsView::CountWaitingBoards() {
+  if (!dir_.empty()) {
+    if (!scanned_) {
+      Rescan(/*reset_watcher=*/true);
+    } else {
+      PollIncrementalRescan();
+    }
+  }
+  int count = 0;
+  for (const auto& board : scan_.boards) {
+    if (ReviewBoardWaitingOnUser(board)) {
+      ++count;
+    }
+  }
+  return count;
 }
 
 void ReviewBoardsView::SetReviewsDirectory(
@@ -888,6 +926,12 @@ void ReviewBoardsView::Rescan(bool reset_watcher) {
   last_rescan_at_ = absl::Now();
   dir_error_.clear();
   if (dir_.empty()) {
+    if (project_bound_) {
+      scan_ = {};
+      SyncCleanDraftsAfterScan();
+      RefreshVisible(selected_id_);
+      return;
+    }
     auto dir = DefaultReviewBoardsDirectory();
     if (!dir.ok()) {
       dir_error_ = std::string(dir.status().message());

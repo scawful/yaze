@@ -661,7 +661,8 @@ void AgentDeskView::DrawInboxList(const std::vector<int>& visible_indices,
                    callbacks_.on_open_live_proposals) {
           const auto target = core::PlanTarget::Parse(entry.target);
           callbacks_.on_open_live_proposals(
-              target.kind == "map" ? target.NumericId() : -1);
+              target.kind == "map" ? target.NumericId() : -1,
+              entry.packet_path);
         }
       }
     }
@@ -768,7 +769,7 @@ void AgentDeskView::DrawLiveProposalDetail(
           : std::string(ICON_MD_MAP " Open Live Proposals");
   if (ImGui::Button(btn_label.c_str())) {
     if (callbacks_.on_open_live_proposals) {
-      callbacks_.on_open_live_proposals(map_id);
+      callbacks_.on_open_live_proposals(map_id, entry.packet_path);
     }
   }
   ImGui::SameLine();

@@ -154,15 +154,13 @@ absl::Status ProjectManager::ExportProject(const std::string& export_path) {
     return absl::InvalidArgumentError("No export path provided");
   }
 
-  // TODO: Implement project export logic
-  // This would typically create a package with all project files
-
   if (toast_manager_) {
-    toast_manager_->Show(absl::StrFormat("Project exported: %s", export_path),
-                         ToastType::kSuccess);
+    toast_manager_->Show("Project export packaging is not yet implemented",
+                         ToastType::kWarning);
   }
 
-  return absl::OkStatus();
+  return absl::UnimplementedError(
+      "Project export packaging is not yet implemented");
 }
 
 absl::Status ProjectManager::RepairCurrentProject() {
@@ -170,14 +168,13 @@ absl::Status ProjectManager::RepairCurrentProject() {
     return absl::FailedPreconditionError("No active project to repair");
   }
 
-  // TODO: Implement project repair logic
-  // This would check for missing files, broken references, etc.
-
   if (toast_manager_) {
-    toast_manager_->Show("Project repair completed", ToastType::kSuccess);
+    toast_manager_->Show("Automatic project repair is not yet implemented",
+                         ToastType::kWarning);
   }
 
-  return absl::OkStatus();
+  return absl::UnimplementedError(
+      "Automatic project repair is not yet implemented");
 }
 
 absl::Status ProjectManager::ValidateProject() {
