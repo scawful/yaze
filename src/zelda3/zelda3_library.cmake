@@ -123,8 +123,12 @@ set(
   zelda3/sprite/sprite_preview_export.cc
   zelda3/sprite/sprite_builder.cc
   zelda3/sprite/sprite_catalog.cc
+  zelda3/sprite/sprite_capabilities.cc
   zelda3/sprite/sprite_directory.cc
+  zelda3/sprite/sprite_oam_reslicer.cc
   zelda3/sprite/sprite_oam_tables.cc
+  zelda3/sprite/sprite_rom_properties.cc
+  zelda3/sprite/sprite_state_graph.cc
   zelda3/zelda3_labels.cc
   zelda3/zelda3_version.cc
   # Draw routine modules (Phase 2 modularization)
