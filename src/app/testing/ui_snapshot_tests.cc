@@ -21,6 +21,8 @@
 #include "app/editor/dungeon/dungeon_editor_v2.h"
 #include "app/editor/editor.h"
 #include "app/editor/editor_manager.h"
+#include "app/editor/graphics/graphics_editor.h"
+#include "app/editor/layout/layout_presets.h"
 #include "app/editor/menu/right_drawer_manager.h"
 #include "app/gui/animation/animator.h"
 #include "app/gui/core/theme_manager.h"
@@ -292,6 +294,54 @@ absl::Status RunStep(ImGuiTestContext* ctx, const UiSnapshotPlan& plan,
       return is_open ? absl::OkStatus()
                      : absl::NotFoundError("Panel \"" + step.panel +
                                            "\" did not open");
+    }
+    case Kind::kLayoutPreset: {
+      editor::PanelLayoutPreset preset;
+      if (!editor::LayoutPresets::TryGetNamedPreset(step.name, &preset)) {
+        return absl::NotFoundError("Unknown layout preset \"" + step.name +
+                                   "\"");
+      }
+      RETURN_IF_ERROR(OnUiThread(ctx, [manager, &step] {
+        UseReducedMotion();
+        manager->ApplyLayoutPreset(step.name);
+      }));
+      Settle(ctx, manager, plan.settle_frames);
+      (*record)["layout_preset"] = step.name;
+      (*record)["editor"] = EditorName(manager);
+      return absl::OkStatus();
+    }
+    case Kind::kSheet: {
+      bool has_graphics = false;
+      RETURN_IF_ERROR(OnUiThread(ctx, [manager, &step, &has_graphics] {
+        auto* editors = manager->GetCurrentEditorSet();
+        auto* graphics = editors ? editors->GetEditorAs<editor::GraphicsEditor>(
+                                       editor::EditorType::kGraphics)
+                                 : nullptr;
+        if (graphics != nullptr) {
+          has_graphics = true;
+          graphics->SelectSheet(static_cast<uint16_t>(step.sheet));
+        }
+      }));
+      if (!has_graphics) {
+        return absl::FailedPreconditionError(
+            "\"sheet\" needs the Graphics editor; add an editor step first");
+      }
+      Settle(ctx, manager, plan.settle_frames);
+      int current_sheet = -1;
+      RETURN_IF_ERROR(OnUiThread(ctx, [manager, &current_sheet] {
+        auto* editors = manager->GetCurrentEditorSet();
+        auto* graphics = editors ? editors->GetEditorAs<editor::GraphicsEditor>(
+                                       editor::EditorType::kGraphics)
+                                 : nullptr;
+        if (graphics != nullptr) {
+          current_sheet = graphics->state().current_sheet_id;
+        }
+      }));
+      (*record)["sheet"] = current_sheet;
+      return current_sheet == step.sheet
+                 ? absl::OkStatus()
+                 : absl::NotFoundError(absl::StrFormat(
+                       "Sheet 0x%02X did not select", step.sheet));
     }
     case Kind::kRoom: {
       bool has_dungeon = false;

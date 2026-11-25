@@ -7,6 +7,8 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -117,6 +119,36 @@ absl::StatusOr<std::map<std::string, std::string>>
 BuildProjectCommandEnvironment(const project::YazeProject& project,
                                const std::string& editing_source_path,
                                const std::string& project_output_path = {});
+
+enum class EmulatorLauncherPresetKind {
+  kBuiltIn = 0,
+  kMesenCli,
+  kBsnesCli,
+  kSnes9xCli,
+  kRetroArchLibretro,
+  kCustom,
+};
+
+struct EmulatorLauncherPreset {
+  EmulatorLauncherPresetKind kind = EmulatorLauncherPresetKind::kCustom;
+  std::string id;
+  std::string label;
+  std::string command_template;
+  std::string description;
+};
+
+// Portable external/built-in emulator launcher presets referencing generic
+// $YAZE_* project environment variables.
+const std::vector<EmulatorLauncherPreset>& GetEmulatorLauncherPresets();
+
+// Returns the preset matching `run_command` (or kCustom if unrecognized).
+EmulatorLauncherPresetKind MatchEmulatorLauncherPreset(
+    std::string_view run_command);
+
+// Returns the command string when applying `kind` (`kCustom` preserves
+// `current_run_command` unchanged).
+std::string ApplyEmulatorLauncherPreset(EmulatorLauncherPresetKind kind,
+                                        std::string_view current_run_command);
 
 absl::StatusOr<std::string> ResolveConfiguredProjectRunCommand(
     const project::YazeProject& project);

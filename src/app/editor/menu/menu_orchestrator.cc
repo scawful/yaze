@@ -1024,6 +1024,23 @@ void MenuOrchestrator::AddLayoutSubmenu() {
       }
       ImGui::Separator();
       if (ImGui::MenuItem(
+              absl::StrFormat("%s Desktop Studio", ICON_MD_DESKTOP_WINDOWS)
+                  .c_str(),
+              nullptr, false, layout_enabled)) {
+        apply_preset("Desktop Studio");
+      }
+      if (ImGui::MenuItem(
+              absl::StrFormat("%s Laptop Compact", ICON_MD_LAPTOP_MAC).c_str(),
+              nullptr, false, layout_enabled)) {
+        apply_preset("Laptop Compact");
+      }
+      if (ImGui::MenuItem(
+              absl::StrFormat("%s Art & Pixel Focus", ICON_MD_BRUSH).c_str(),
+              nullptr, false, layout_enabled)) {
+        apply_preset("Art & Pixel Focus");
+      }
+      ImGui::Separator();
+      if (ImGui::MenuItem(
               absl::StrFormat("%s Minimal", ICON_MD_VIEW_COMPACT).c_str(),
               nullptr, false, layout_enabled)) {
         apply_preset("Minimal");

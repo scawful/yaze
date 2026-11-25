@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 
 #include "app/editor/system/session/session_coordinator.h"
@@ -59,6 +60,7 @@ BuildProjectCommandEnvironment(const project::YazeProject& project,
   }
 #endif
   auto environment = std::map<std::string, std::string>{
+      {"YAZE_PROJECT_DIR", project_file.parent_path().string()},
       {"YAZE_PROJECT_FILE", project_file.string()},
       {"YAZE_PROJECT_CODE_FOLDER", absolute(project.code_folder)},
       {"YAZE_PROJECT_ROM", absolute(project.rom_filename)},
@@ -73,16 +75,87 @@ BuildProjectCommandEnvironment(const project::YazeProject& project,
   }
   // A GUI launch has no shell PATH, so give build scripts the z3ed that
   // shipped with this yaze unless the caller already chose one.
-  const char* inherited_z3ed = std::getenv("OOS_Z3ED_BIN");
-  if (inherited_z3ed == nullptr || *inherited_z3ed == '\0') {
+  const char* inherited_yaze_z3ed = std::getenv("YAZE_Z3ED_BIN");
+  const char* inherited_oos_z3ed = std::getenv("OOS_Z3ED_BIN");
+  const bool has_yaze_z3ed =
+      inherited_yaze_z3ed != nullptr && *inherited_yaze_z3ed != '\0';
+  const bool has_oos_z3ed =
+      inherited_oos_z3ed != nullptr && *inherited_oos_z3ed != '\0';
+  if (!has_yaze_z3ed || !has_oos_z3ed) {
+    std::string companion_z3ed;
     const auto executable = util::PlatformPaths::GetExecutablePath();
     if (executable.ok()) {
-      if (auto z3ed = FindCompanionZ3edPath(*executable); !z3ed.empty()) {
-        environment["OOS_Z3ED_BIN"] = std::move(z3ed);
+      companion_z3ed = FindCompanionZ3edPath(*executable);
+    }
+    if (!has_yaze_z3ed) {
+      if (has_oos_z3ed) {
+        environment["YAZE_Z3ED_BIN"] = inherited_oos_z3ed;
+      } else if (!companion_z3ed.empty()) {
+        environment["YAZE_Z3ED_BIN"] = companion_z3ed;
+      }
+    }
+    if (!has_oos_z3ed) {
+      if (has_yaze_z3ed) {
+        environment["OOS_Z3ED_BIN"] = inherited_yaze_z3ed;
+      } else if (!companion_z3ed.empty()) {
+        environment["OOS_Z3ED_BIN"] = std::move(companion_z3ed);
       }
     }
   }
   return environment;
+}
+
+const std::vector<EmulatorLauncherPreset>& GetEmulatorLauncherPresets() {
+  static const auto* kPresets = new std::vector<EmulatorLauncherPreset>{
+      {EmulatorLauncherPresetKind::kBuiltIn, "builtin", "Built-in Emulator", "",
+       "Leave empty to reload and run inside the built-in SNES emulator."},
+      {EmulatorLauncherPresetKind::kMesenCli, "mesen", "Mesen (CLI)",
+       "mesen \"$YAZE_PROJECT_OUTPUT\"",
+       "Launch Mesen from PATH with the built output ROM."},
+      {EmulatorLauncherPresetKind::kBsnesCli, "bsnes", "bsnes (CLI)",
+       "bsnes \"$YAZE_PROJECT_OUTPUT\"",
+       "Launch bsnes from PATH with the built output ROM."},
+      {EmulatorLauncherPresetKind::kSnes9xCli, "snes9x", "Snes9x (CLI)",
+       "snes9x \"$YAZE_PROJECT_OUTPUT\"",
+       "Launch Snes9x from PATH with the built output ROM."},
+      {EmulatorLauncherPresetKind::kRetroArchLibretro, "retroarch",
+       "RetroArch (Libretro)", "retroarch -L <core> \"$YAZE_PROJECT_OUTPUT\"",
+       "Launch RetroArch with a libretro core (<core>) and output ROM."},
+      {EmulatorLauncherPresetKind::kCustom, "custom", "Custom Command", "",
+       "Edit the Run Command freely using portable $YAZE_* env vars."},
+  };
+  return *kPresets;
+}
+
+EmulatorLauncherPresetKind MatchEmulatorLauncherPreset(
+    std::string_view run_command) {
+  const std::string_view trimmed = absl::StripAsciiWhitespace(run_command);
+  if (trimmed.empty()) {
+    return EmulatorLauncherPresetKind::kBuiltIn;
+  }
+  for (const auto& preset : GetEmulatorLauncherPresets()) {
+    if (preset.kind == EmulatorLauncherPresetKind::kBuiltIn ||
+        preset.kind == EmulatorLauncherPresetKind::kCustom) {
+      continue;
+    }
+    if (trimmed == preset.command_template) {
+      return preset.kind;
+    }
+  }
+  return EmulatorLauncherPresetKind::kCustom;
+}
+
+std::string ApplyEmulatorLauncherPreset(EmulatorLauncherPresetKind kind,
+                                        std::string_view current_run_command) {
+  if (kind == EmulatorLauncherPresetKind::kCustom) {
+    return std::string(current_run_command);
+  }
+  for (const auto& preset : GetEmulatorLauncherPresets()) {
+    if (preset.kind == kind) {
+      return preset.command_template;
+    }
+  }
+  return std::string(current_run_command);
 }
 
 absl::StatusOr<std::string> ResolveConfiguredProjectRunCommand(

@@ -274,4 +274,23 @@ TEST_F(LayoutManagerPersistenceTest, NamedPresetDoesNotOpenClosedWorkbench) {
 
   EXPECT_FALSE(dungeon_workbench_visible_);
 }
+
+TEST_F(LayoutManagerPersistenceTest,
+       NamedPresetSavesAndRestoresImGuiIniLayout) {
+  layout_manager_.SetProjectLayoutKey(project_key_);
+  window_manager_.OpenWindow(0, "test.demo");
+  layout_manager_.SaveCurrentLayout("Desktop Custom");
+
+  window_manager_.CloseWindow(0, "test.demo");
+  EXPECT_FALSE(visible_);
+
+  LayoutManager reopened;
+  reopened.SetWindowManager(&window_manager_);
+  reopened.SetProjectLayoutKey(project_key_);
+  ASSERT_TRUE(reopened.HasLayout("Desktop Custom"));
+  reopened.LoadLayout("Desktop Custom");
+  EXPECT_TRUE(visible_);
+  EXPECT_TRUE(reopened.DeleteLayout("Desktop Custom"));
+  EXPECT_FALSE(reopened.HasLayout("Desktop Custom"));
+}
 }  // namespace yaze::editor

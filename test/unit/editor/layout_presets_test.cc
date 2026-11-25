@@ -301,5 +301,71 @@ TEST(LayoutPresetsTest, WriterContainsOnlyFivePositionedMessageWindows) {
       DockPosition::RightBottom);
 }
 
+TEST(LayoutPresetsTest, TryGetNamedPresetResolvesDesktopLaptopAndArtFocus) {
+  PanelLayoutPreset desktop;
+  ASSERT_TRUE(LayoutPresets::TryGetNamedPreset("Desktop Studio", &desktop));
+  EXPECT_EQ(desktop.name, "Desktop Studio");
+  EXPECT_EQ(desktop.editor_type, EditorType::kUnknown);
+  EXPECT_TRUE(desktop.dock_only_default_visible_panels);
+  EXPECT_TRUE(ContainsPanel(desktop.default_visible_panels,
+                            LayoutPresets::Panels::kOverworldCanvas));
+  EXPECT_TRUE(ContainsPanel(desktop.default_visible_panels,
+                            LayoutPresets::Panels::kOverworldTile16Selector));
+  EXPECT_TRUE(ContainsPanel(desktop.default_visible_panels,
+                            LayoutPresets::Panels::kDungeonWorkbench));
+  EXPECT_TRUE(ContainsPanel(desktop.default_visible_panels,
+                            LayoutPresets::Panels::kGraphicsSheetBrowser));
+  EXPECT_TRUE(ContainsPanel(desktop.default_visible_panels,
+                            LayoutPresets::Panels::kGraphicsSheetEditor));
+  EXPECT_TRUE(ContainsPanel(desktop.default_visible_panels,
+                            LayoutPresets::Panels::kGraphicsPaletteControls));
+  EXPECT_TRUE(ContainsPanel(desktop.default_visible_panels,
+                            LayoutPresets::Panels::kGraphicsUsagePreview));
+  EXPECT_TRUE(ContainsPanel(desktop.default_visible_panels,
+                            LayoutPresets::Panels::kPlanningOps));
+  EXPECT_EQ(desktop.panel_positions.at(
+                LayoutPresets::Panels::kOverworldTile16Selector),
+            DockPosition::Left);
+  EXPECT_EQ(
+      desktop.panel_positions.at(LayoutPresets::Panels::kGraphicsSheetBrowser),
+      DockPosition::Left);
+  EXPECT_EQ(desktop.panel_positions.at(
+                LayoutPresets::Panels::kGraphicsPaletteControls),
+            DockPosition::RightTop);
+  EXPECT_EQ(
+      desktop.panel_positions.at(LayoutPresets::Panels::kGraphicsUsagePreview),
+      DockPosition::RightBottom);
+
+  PanelLayoutPreset laptop;
+  ASSERT_TRUE(LayoutPresets::TryGetNamedPreset("Laptop Compact", &laptop));
+  EXPECT_EQ(laptop.name, "Laptop Compact");
+  EXPECT_EQ(laptop.editor_type, EditorType::kUnknown);
+  EXPECT_TRUE(laptop.dock_only_default_visible_panels);
+  EXPECT_FALSE(laptop.default_visible_panels.empty());
+  for (const auto& [panel_id, pos] : laptop.panel_positions) {
+    EXPECT_EQ(pos, DockPosition::Center)
+        << "Expected single-column Center dock for " << panel_id;
+  }
+
+  PanelLayoutPreset art;
+  ASSERT_TRUE(LayoutPresets::TryGetNamedPreset("Art & Pixel Focus", &art));
+  EXPECT_EQ(art.name, "Art & Pixel Focus");
+  EXPECT_EQ(art.editor_type, EditorType::kGraphics);
+  EXPECT_TRUE(art.dock_only_default_visible_panels);
+  EXPECT_EQ(
+      art.default_visible_panels,
+      (std::vector<std::string>{LayoutPresets::Panels::kGraphicsWorkbench}));
+  EXPECT_EQ(art.panel_positions.at(LayoutPresets::Panels::kGraphicsWorkbench),
+            DockPosition::Center);
+  EXPECT_TRUE(ContainsPanel(art.optional_panels,
+                            LayoutPresets::Panels::kGraphicsSheetBrowser));
+  EXPECT_TRUE(ContainsPanel(art.optional_panels,
+                            LayoutPresets::Panels::kGraphicsSheetEditor));
+  EXPECT_TRUE(ContainsPanel(art.optional_panels,
+                            LayoutPresets::Panels::kGraphicsPaletteControls));
+  EXPECT_TRUE(ContainsPanel(art.optional_panels,
+                            LayoutPresets::Panels::kGraphicsUsagePreview));
+}
+
 }  // namespace
 }  // namespace yaze::editor

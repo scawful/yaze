@@ -50,6 +50,7 @@ class WorkspaceManager {
   // Preset management
   void SaveWorkspacePreset(const std::string& name);
   void LoadWorkspacePreset(const std::string& name);
+  bool DeleteWorkspacePreset(const std::string& name);
   void RefreshPresets();
   void LoadDeveloperLayout();
   void LoadDesignerLayout();

@@ -1358,6 +1358,13 @@ void PopupManager::DrawLayoutPresetsPopup() {
   };
 
   PresetInfo presets[] = {
+      {"Desktop Studio", ICON_MD_DESKTOP_WINDOWS,
+       "Spacious external-monitor studio with selectors, canvas, and "
+       "inspector"},
+      {"Laptop Compact", ICON_MD_LAPTOP_MAC,
+       "Single-column tabbed workspace maximizing canvas area"},
+      {"Art & Pixel Focus", ICON_MD_BRUSH,
+       "Graphics workbench with sheet browser, catalog, pixel editor, palette"},
       {"Minimal", ICON_MD_CROP_FREE,
        "Essential cards only - maximum editing space"},
       {"Developer", ICON_MD_BUG_REPORT,
@@ -1378,12 +1385,17 @@ void PopupManager::DrawLayoutPresetsPopup() {
 
   constexpr int kPresetCount = IM_ARRAYSIZE(presets);
 
-  // Draw preset buttons in a grid
-  float button_width = 200.0f;
-  float button_height = 50.0f;
+  // Draw preset buttons in a responsive em-scaled grid
+  const float em = std::max(GetFontSize(), 1.0f);
+  const float avail_width = std::max(GetContentRegionAvail().x, em * 14.0f);
+  const int columns = avail_width >= em * 26.0f ? 2 : 1;
+  const float spacing_x = GetStyle().ItemSpacing.x;
+  const float button_width =
+      columns == 2 ? (avail_width - spacing_x) * 0.5f : avail_width;
+  const float button_height = em * 3.1f;
 
   for (int i = 0; i < kPresetCount; i++) {
-    if (i % 2 != 0)
+    if (columns == 2 && i % 2 != 0)
       SameLine();
 
     {
@@ -1401,6 +1413,49 @@ void PopupManager::DrawLayoutPresetsPopup() {
       BeginTooltip();
       TextUnformatted(presets[i].description);
       EndTooltip();
+    }
+  }
+
+  Spacing();
+  Separator();
+  Spacing();
+
+  // Custom saved layouts (project/global persisted)
+  editor_manager_->RefreshWorkspacePresets();
+  TextColored(gui::GetTextSecondaryVec4(), tr("Saved Custom Layouts"));
+  static std::string custom_layout_name;
+  const float save_btn_w = em * 5.5f;
+  SetNextItemWidth(std::max(em * 8.0f, GetContentRegionAvail().x - save_btn_w -
+                                           GetStyle().ItemSpacing.x));
+  InputTextWithHint("##save_custom_layout_name", tr("New layout preset name"),
+                    &custom_layout_name);
+  SameLine();
+  if (Button(absl::StrFormat("%s Save", ICON_MD_SAVE).c_str(),
+             ImVec2(save_btn_w, 0))) {
+    if (!custom_layout_name.empty()) {
+      editor_manager_->SaveWorkspacePreset(custom_layout_name);
+      custom_layout_name.clear();
+    }
+  }
+
+  const auto custom_presets = editor_manager_->GetWorkspacePresets();
+  if (custom_presets.empty()) {
+    TextDisabled(tr("No saved custom layouts yet."));
+  } else {
+    for (const auto& saved_name : custom_presets) {
+      gui::IdScope saved_scope(saved_name.c_str());
+      const float actions_w = em * 9.5f;
+      if (Button(
+              absl::StrFormat("%s %s", ICON_MD_VIEW_QUILT, saved_name).c_str(),
+              ImVec2(std::max(em * 8.0f, GetContentRegionAvail().x - actions_w),
+                     0))) {
+        editor_manager_->LoadWorkspacePreset(saved_name);
+        Hide(PopupID::kLayoutPresets);
+      }
+      SameLine();
+      if (SmallButton(tr("Delete"))) {
+        editor_manager_->DeleteWorkspacePreset(saved_name);
+      }
     }
   }
 

@@ -526,6 +526,12 @@ bool LayoutPresets::TryGetNamedPreset(const std::string& name,
     *preset_out = GetLogicDebuggerPreset();
   } else if (name == "Audio") {
     *preset_out = GetAudioEngineerPreset();
+  } else if (name == "Desktop Studio") {
+    *preset_out = GetDesktopStudioPreset();
+  } else if (name == "Laptop Compact") {
+    *preset_out = GetLaptopCompactPreset();
+  } else if (name == "Art & Pixel Focus") {
+    *preset_out = GetArtPixelFocusPreset();
   } else {
     return false;
   }
@@ -667,6 +673,199 @@ PanelLayoutPreset LayoutPresets::GetAudioEngineerPreset() {
       {Panels::kMusicAssembly, DockPosition::Bottom},
       {Panels::kEmulatorApuDebugger, DockPosition::LeftBottom},
       {Panels::kEmulatorAudioMixer, DockPosition::RightTop},
+  };
+  return preset;
+}
+
+PanelLayoutPreset LayoutPresets::GetDesktopStudioPreset() {
+  PanelLayoutPreset preset;
+  preset.name = "Desktop Studio";
+  preset.description =
+      "Spacious external-monitor studio with left selectors, central canvas, "
+      "and right inspector/palette";
+  preset.editor_type = EditorType::kUnknown;  // Applies across editors
+  preset.dock_only_default_visible_panels = true;
+  preset.default_visible_panels = {
+      // Overworld studio
+      Panels::kOverworldCanvas,
+      Panels::kOverworldTile16Selector,
+      Panels::kOverworldTile16Editor,
+      Panels::kOverworldAreaGraphics,
+      Panels::kOverworldMapProperties,
+      // Dungeon workbench
+      Panels::kDungeonWorkbench,
+      // Graphics studio (browser left, pixel center, palette/usage right)
+      Panels::kGraphicsSheetBrowser,
+      Panels::kGraphicsSheetEditor,
+      Panels::kGraphicsPaletteControls,
+      Panels::kGraphicsUsagePreview,
+      // Palette studio
+      Panels::kPaletteControlPanel,
+      Panels::kPaletteQuickAccess,
+      // Sprite studio
+      Panels::kSpriteVanillaEditor,
+      Panels::kSpriteCatalog,
+      // Screen studio
+      Panels::kScreenDungeonMaps,
+      // Music studio
+      Panels::kMusicSongBrowser,
+      Panels::kMusicPlaybackControl,
+      Panels::kMusicPianoRoll,
+      Panels::kMusicInstrumentEditor,
+      // Message studio
+      Panels::kMessageList,
+      Panels::kMessageEditor,
+      Panels::kMessagePreview,
+      Panels::kMessageDictionary,
+      // Assembly studio
+      Panels::kAssemblyFileBrowser,
+      Panels::kAssemblyEditor,
+      Panels::kAssemblySymbols,
+      Panels::kAssemblyDisassembly,
+      // Emulator / Hex / Agent / Planning studios
+      Panels::kEmulatorPpuViewer,
+      Panels::kEmulatorCpuDebugger,
+      Panels::kEmulatorMemoryViewer,
+      Panels::kMemoryHexEditor,
+      Panels::kAgentDesk,
+      Panels::kAgentRunner,
+      Panels::kPlanningOverview,
+      Panels::kPlanningRoute,
+      Panels::kPlanningOps,
+  };
+  preset.optional_panels = {
+      Panels::kOverworldScratch,         Panels::kOverworldTile8Selector,
+      Panels::kDungeonRoomSelector,      Panels::kDungeonObjectSelector,
+      Panels::kGraphicsScratch,          Panels::kGraphicsImageImport,
+      Panels::kGraphicsGfxGroupEditor,   Panels::kGraphicsPalettesetEditor,
+      Panels::kGraphicsPlayerAnimations, Panels::kSpriteCustomEditor,
+      Panels::kSpriteDirectory,
+  };
+  preset.panel_positions = {
+      // Overworld
+      {Panels::kOverworldTile16Selector, DockPosition::Left},
+      {Panels::kOverworldScratch, DockPosition::LeftBottom},
+      {Panels::kOverworldTile8Selector, DockPosition::LeftBottom},
+      {Panels::kOverworldCanvas, DockPosition::Center},
+      {Panels::kOverworldTile16Editor, DockPosition::RightTop},
+      {Panels::kOverworldAreaGraphics, DockPosition::RightBottom},
+      {Panels::kOverworldMapProperties, DockPosition::RightBottom},
+      // Dungeon
+      {Panels::kDungeonWorkbench, DockPosition::Center},
+      {Panels::kDungeonRoomSelector, DockPosition::LeftTop},
+      {Panels::kDungeonObjectSelector, DockPosition::RightTop},
+      // Graphics
+      {Panels::kGraphicsSheetBrowser, DockPosition::Left},
+      {Panels::kGraphicsSheetEditor, DockPosition::Center},
+      {Panels::kGraphicsPaletteControls, DockPosition::RightTop},
+      {Panels::kGraphicsUsagePreview, DockPosition::RightBottom},
+      {Panels::kGraphicsScratch, DockPosition::RightBottom},
+      {Panels::kGraphicsImageImport, DockPosition::RightBottom},
+      {Panels::kGraphicsGfxGroupEditor, DockPosition::RightTop},
+      {Panels::kGraphicsPalettesetEditor, DockPosition::RightBottom},
+      {Panels::kGraphicsPlayerAnimations, DockPosition::Bottom},
+      // Palette
+      {Panels::kPaletteControlPanel, DockPosition::Center},
+      {Panels::kPaletteQuickAccess, DockPosition::Right},
+      // Sprite
+      {Panels::kSpriteVanillaEditor, DockPosition::Center},
+      {Panels::kSpriteCatalog, DockPosition::Right},
+      {Panels::kSpriteCustomEditor, DockPosition::Center},
+      {Panels::kSpriteDirectory, DockPosition::Left},
+      // Screen
+      {Panels::kScreenDungeonMaps, DockPosition::Center},
+      // Music
+      {Panels::kMusicSongBrowser, DockPosition::Left},
+      {Panels::kMusicPlaybackControl, DockPosition::Top},
+      {Panels::kMusicPianoRoll, DockPosition::Center},
+      {Panels::kMusicInstrumentEditor, DockPosition::Right},
+      // Message
+      {Panels::kMessageList, DockPosition::Left},
+      {Panels::kMessageEditor, DockPosition::Center},
+      {Panels::kMessagePreview, DockPosition::RightTop},
+      {Panels::kMessageDictionary, DockPosition::RightBottom},
+      // Assembly
+      {Panels::kAssemblyFileBrowser, DockPosition::Left},
+      {Panels::kAssemblyEditor, DockPosition::Center},
+      {Panels::kAssemblySymbols, DockPosition::RightTop},
+      {Panels::kAssemblyDisassembly, DockPosition::RightBottom},
+      // Emulator / Hex / Agent / Planning
+      {Panels::kEmulatorPpuViewer, DockPosition::Center},
+      {Panels::kEmulatorCpuDebugger, DockPosition::RightTop},
+      {Panels::kEmulatorMemoryViewer, DockPosition::RightBottom},
+      {Panels::kMemoryHexEditor, DockPosition::Center},
+      {Panels::kAgentDesk, DockPosition::Center},
+      {Panels::kAgentRunner, DockPosition::Right},
+      {Panels::kPlanningOverview, DockPosition::Center},
+      {Panels::kPlanningRoute, DockPosition::RightTop},
+      {Panels::kPlanningOps, DockPosition::RightBottom},
+  };
+  return preset;
+}
+
+PanelLayoutPreset LayoutPresets::GetLaptopCompactPreset() {
+  PanelLayoutPreset preset;
+  preset.name = "Laptop Compact";
+  preset.description =
+      "Single-column tabbed workspace maximizing canvas space on compact "
+      "screens";
+  preset.editor_type = EditorType::kUnknown;  // Applies across editors
+  preset.dock_only_default_visible_panels = true;
+  preset.default_visible_panels = {
+      Panels::kOverworldCanvas,     Panels::kOverworldTile16Selector,
+      Panels::kDungeonWorkbench,    Panels::kGraphicsWorkbench,
+      Panels::kPaletteControlPanel, Panels::kSpriteVanillaEditor,
+      Panels::kScreenDungeonMaps,   Panels::kMusicPianoRoll,
+      Panels::kMusicSongBrowser,    Panels::kMessageEditor,
+      Panels::kMessageList,         Panels::kAssemblyEditor,
+      Panels::kEmulatorPpuViewer,   Panels::kMemoryHexEditor,
+      Panels::kAgentDesk,           Panels::kPlanningOverview,
+  };
+  preset.optional_panels = {
+      Panels::kGraphicsSheetBrowser,
+      Panels::kGraphicsSheetEditor,
+      Panels::kGraphicsPaletteControls,
+      Panels::kPlanningOps,
+  };
+  for (const auto& panel_id : preset.default_visible_panels) {
+    preset.panel_positions[panel_id] = DockPosition::Center;
+  }
+  for (const auto& panel_id : preset.optional_panels) {
+    preset.panel_positions[panel_id] = DockPosition::Center;
+  }
+  return preset;
+}
+
+PanelLayoutPreset LayoutPresets::GetArtPixelFocusPreset() {
+  PanelLayoutPreset preset;
+  preset.name = "Art & Pixel Focus";
+  preset.description =
+      "Graphics workbench with sheet browser, art catalog, pixel editor, "
+      "palette, and usage preview";
+  preset.editor_type = EditorType::kGraphics;
+  preset.dock_only_default_visible_panels = true;
+  preset.default_visible_panels = {
+      Panels::kGraphicsWorkbench,
+  };
+  preset.optional_panels = {
+      Panels::kGraphicsSheetBrowser,     Panels::kGraphicsSheetEditor,
+      Panels::kGraphicsPaletteControls,  Panels::kGraphicsUsagePreview,
+      Panels::kGraphicsScratch,          Panels::kGraphicsImageImport,
+      Panels::kGraphicsGfxGroupEditor,   Panels::kGraphicsPalettesetEditor,
+      Panels::kGraphicsPlayerAnimations, Panels::kGraphicsTradeChains,
+  };
+  preset.panel_positions = {
+      {Panels::kGraphicsWorkbench, DockPosition::Center},
+      {Panels::kGraphicsSheetBrowser, DockPosition::Left},
+      {Panels::kGraphicsSheetEditor, DockPosition::Center},
+      {Panels::kGraphicsPaletteControls, DockPosition::RightTop},
+      {Panels::kGraphicsUsagePreview, DockPosition::RightBottom},
+      {Panels::kGraphicsScratch, DockPosition::RightBottom},
+      {Panels::kGraphicsImageImport, DockPosition::RightBottom},
+      {Panels::kGraphicsGfxGroupEditor, DockPosition::RightTop},
+      {Panels::kGraphicsPalettesetEditor, DockPosition::RightBottom},
+      {Panels::kGraphicsPlayerAnimations, DockPosition::Bottom},
+      {Panels::kGraphicsTradeChains, DockPosition::Bottom},
   };
   return preset;
 }

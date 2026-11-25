@@ -371,12 +371,10 @@ class EditorManager : public ISessionConfigurator, public IEditorSwitcher {
 
   // Workspace management (delegates to WorkspaceManager)
   void RefreshWorkspacePresets() { workspace_manager_.RefreshPresets(); }
-  void SaveWorkspacePreset(const std::string& name) {
-    workspace_manager_.SaveWorkspacePreset(name);
-  }
-  void LoadWorkspacePreset(const std::string& name) {
-    workspace_manager_.LoadWorkspacePreset(name);
-  }
+  void SaveWorkspacePreset(const std::string& name);
+  void LoadWorkspacePreset(const std::string& name);
+  bool DeleteWorkspacePreset(const std::string& name);
+  std::vector<std::string> GetWorkspacePresets() const;
 
   // Jump-to functionality for cross-editor navigation
   void SwitchToEditor(EditorType editor_type, bool force_visible = false,

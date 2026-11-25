@@ -363,21 +363,87 @@ void EditorManager::ResetWorkspaceLayout() {
   layout_coordinator_.ResetWorkspaceLayout();
 }
 
-void EditorManager::ApplyLayoutPreset(const std::string& preset_name) {
-  // Writer's windows belong to the Message editor. Activate it first and apply
-  // the preset after the switch, or its windows would open in a hidden
-  // category.
-  if (preset_name == "Writer" &&
-      window_manager_.GetActiveCategory() != "Message") {
-    SwitchToEditor(EditorType::kMessage, /*force_visible=*/true);
-    QueueDeferredAction(
-        [this, preset_name, session_id = GetCurrentSessionId()] {
-          if (GetCurrentSessionId() == session_id &&
-              window_manager_.GetActiveCategory() == "Message") {
-            layout_coordinator_.ApplyLayoutPreset(preset_name, session_id);
-          }
-        });
+void EditorManager::SaveWorkspacePreset(const std::string& name) {
+  if (name.empty()) {
     return;
+  }
+  workspace_manager_.SaveWorkspacePreset(name);
+  if (current_project_.project_opened()) {
+    auto& saved = current_project_.workspace_settings.saved_layouts;
+    if (std::find(saved.begin(), saved.end(), name) == saved.end()) {
+      saved.push_back(name);
+    }
+    current_project_.workspace_settings.last_layout_preset = name;
+    MarkCurrentProjectDirty();
+  }
+}
+
+void EditorManager::LoadWorkspacePreset(const std::string& name) {
+  if (name.empty()) {
+    return;
+  }
+  workspace_manager_.LoadWorkspacePreset(name);
+  if (current_project_.project_opened()) {
+    current_project_.workspace_settings.last_layout_preset = name;
+    MarkCurrentProjectDirty();
+  }
+}
+
+bool EditorManager::DeleteWorkspacePreset(const std::string& name) {
+  if (name.empty()) {
+    return false;
+  }
+  const bool deleted = workspace_manager_.DeleteWorkspacePreset(name);
+  if (deleted && current_project_.project_opened()) {
+    auto& saved = current_project_.workspace_settings.saved_layouts;
+    saved.erase(std::remove(saved.begin(), saved.end(), name), saved.end());
+    if (current_project_.workspace_settings.last_layout_preset == name) {
+      current_project_.workspace_settings.last_layout_preset.clear();
+    }
+    MarkCurrentProjectDirty();
+  }
+  return deleted;
+}
+
+std::vector<std::string> EditorManager::GetWorkspacePresets() const {
+  std::vector<std::string> names = workspace_manager_.workspace_presets();
+  if (layout_manager_) {
+    for (const auto& saved_name : layout_manager_->GetSavedLayoutNames()) {
+      if (std::find(names.begin(), names.end(), saved_name) == names.end()) {
+        names.push_back(saved_name);
+      }
+    }
+  }
+  for (const auto& project_saved :
+       current_project_.workspace_settings.saved_layouts) {
+    if (!project_saved.empty() &&
+        std::find(names.begin(), names.end(), project_saved) == names.end()) {
+      names.push_back(project_saved);
+    }
+  }
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+void EditorManager::ApplyLayoutPreset(const std::string& preset_name) {
+  PanelLayoutPreset preset;
+  if (LayoutPresets::TryGetNamedPreset(preset_name, &preset) &&
+      preset.editor_type != EditorType::kUnknown) {
+    const std::string target_category =
+        EditorRegistry::GetEditorCategory(preset.editor_type);
+    if (!target_category.empty() &&
+        window_manager_.GetActiveCategory() != target_category) {
+      const EditorType target_editor = preset.editor_type;
+      SwitchToEditor(target_editor, /*force_visible=*/true);
+      QueueDeferredAction([this, preset_name, target_category,
+                           session_id = GetCurrentSessionId()] {
+        if (GetCurrentSessionId() == session_id &&
+            window_manager_.GetActiveCategory() == target_category) {
+          layout_coordinator_.ApplyLayoutPreset(preset_name, session_id);
+        }
+      });
+      return;
+    }
   }
   layout_coordinator_.ApplyLayoutPreset(preset_name, GetCurrentSessionId());
 }

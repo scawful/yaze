@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_LAYOUT_LAYOUT_MANAGER_H_
 #define YAZE_APP_EDITOR_LAYOUT_LAYOUT_MANAGER_H_
 
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -10,6 +11,7 @@
 #include "absl/status/statusor.h"
 #include "app/editor/editor.h"
 #include "app/editor/layout/layout_designer/dock_tree.h"
+#include "app/editor/layout/layout_presets.h"
 #include "app/gui/layout/viewport_layout_state.h"
 #include "imgui/imgui.h"
 
@@ -274,6 +276,25 @@ class LayoutManager {
   void RequestRebuild() { rebuild_requested_ = true; }
 
   /**
+   * @brief Request a layout rebuild using an explicit workspace preset
+   */
+  void RequestPresetRebuild(const PanelLayoutPreset& preset) {
+    pending_preset_override_ = preset;
+    active_preset_override_ = preset;
+    preserve_visibility_on_rebuild_ = true;
+    rebuild_requested_ = true;
+  }
+
+  /**
+   * @brief Clear any active workspace preset override
+   */
+  void ClearPresetOverride() {
+    pending_preset_override_.reset();
+    active_preset_override_.reset();
+    preserve_visibility_on_rebuild_ = false;
+  }
+
+  /**
    * @brief Check if rebuild was requested
    */
   bool IsRebuildRequested() const { return rebuild_requested_; }
@@ -281,7 +302,11 @@ class LayoutManager {
   /**
    * @brief Clear rebuild request flag
    */
-  void ClearRebuildRequest() { rebuild_requested_ = false; }
+  void ClearRebuildRequest() {
+    rebuild_requested_ = false;
+    pending_preset_override_.reset();
+    preserve_visibility_on_rebuild_ = false;
+  }
 
   /**
    * @brief Get window title for a card ID from registry
@@ -491,6 +516,7 @@ class LayoutManager {
 
  private:
   // DockBuilder layout implementations for each editor type
+  PanelLayoutPreset ResolvePresetForEditor(EditorType type) const;
   void BuildLayoutFromPreset(EditorType type, ImGuiID dockspace_id);
   void DisableLazyDefaultDocking();
   void RefreshLazyDefaultDockingContext(EditorType type, ImGuiID dockspace_id);
@@ -543,6 +569,9 @@ class LayoutManager {
 
   // Rebuild flag
   bool rebuild_requested_ = false;
+  bool preserve_visibility_on_rebuild_ = false;
+  std::optional<PanelLayoutPreset> pending_preset_override_;
+  std::optional<PanelLayoutPreset> active_preset_override_;
 
   // Last used dockspace ID (for rebuild operations)
   ImGuiID last_dockspace_id_ = 0;

@@ -36,6 +36,8 @@ TEST(UiSnapshotPlanTest, ParsesEveryAction) {
       {{"do", "status_bar"}, {"show", true}},
       {{"do", "click"}, {"ref", "##MainMenuBar/File"}},
       {{"do", "panel"}, {"id", "graphics.sheet_browser_v2"}},
+      {{"do", "layout_preset"}, {"name", "Desktop Studio"}},
+      {{"do", "sheet"}, {"id", 224}},
       {{"do", "room"}, {"id", 152}},
       {{"do", "wait_frames"}, {"frames", 30}},
       {{"do", "capture"},
@@ -48,7 +50,7 @@ TEST(UiSnapshotPlanTest, ParsesEveryAction) {
   ASSERT_TRUE(plan.ok()) << plan.status();
   EXPECT_EQ(plan->output_dir, std::filesystem::path(AbsoluteOutput()));
   EXPECT_EQ(plan->settle_frames, 4);
-  ASSERT_EQ(plan->steps.size(), 12u);
+  ASSERT_EQ(plan->steps.size(), 14u);
   EXPECT_EQ(plan->steps[0].kind, Kind::kWaitReady);
   EXPECT_EQ(plan->steps[0].timeout_ms, 5000);
   EXPECT_EQ(plan->steps[1].width, 1600);
@@ -62,15 +64,19 @@ TEST(UiSnapshotPlanTest, ParsesEveryAction) {
   EXPECT_EQ(plan->steps[7].ref, "##MainMenuBar/File");
   EXPECT_EQ(plan->steps[8].kind, Kind::kPanel);
   EXPECT_EQ(plan->steps[8].panel, "graphics.sheet_browser_v2");
-  EXPECT_EQ(plan->steps[9].kind, Kind::kRoom);
-  EXPECT_EQ(plan->steps[9].room, 152);
-  EXPECT_EQ(plan->steps[10].frames, 30);
-  EXPECT_EQ(plan->steps[11].kind, Kind::kCapture);
-  EXPECT_EQ(plan->steps[11].action, "capture");
-  EXPECT_EQ(plan->steps[11].window, "##RightPanel");
+  EXPECT_EQ(plan->steps[9].kind, Kind::kLayoutPreset);
+  EXPECT_EQ(plan->steps[9].name, "Desktop Studio");
+  EXPECT_EQ(plan->steps[10].kind, Kind::kSheet);
+  EXPECT_EQ(plan->steps[10].sheet, 224);
+  EXPECT_EQ(plan->steps[11].kind, Kind::kRoom);
+  EXPECT_EQ(plan->steps[11].room, 152);
+  EXPECT_EQ(plan->steps[12].frames, 30);
+  EXPECT_EQ(plan->steps[13].kind, Kind::kCapture);
+  EXPECT_EQ(plan->steps[13].action, "capture");
+  EXPECT_EQ(plan->steps[13].window, "##RightPanel");
 }
 
-TEST(UiSnapshotPlanTest, RejectsBadPanelAndRoomSteps) {
+TEST(UiSnapshotPlanTest, RejectsBadPanelLayoutPresetSheetAndRoomSteps) {
   const auto capture = json{{"do", "capture"}, {"name", "full"}};
   EXPECT_FALSE(
       ParseUiSnapshotPlan(PlanWith(json::array({{{"do", "panel"}}, capture})))
@@ -78,6 +84,21 @@ TEST(UiSnapshotPlanTest, RejectsBadPanelAndRoomSteps) {
   EXPECT_FALSE(
       ParseUiSnapshotPlan(
           PlanWith(json::array({{{"do", "panel"}, {"id", ""}}, capture})))
+          .ok());
+  EXPECT_FALSE(ParseUiSnapshotPlan(
+                   PlanWith(json::array({{{"do", "layout_preset"}}, capture})))
+                   .ok());
+  EXPECT_FALSE(ParseUiSnapshotPlan(
+                   PlanWith(json::array(
+                       {{{"do", "layout_preset"}, {"name", ""}}, capture})))
+                   .ok());
+  EXPECT_FALSE(
+      ParseUiSnapshotPlan(
+          PlanWith(json::array({{{"do", "sheet"}, {"id", 256}}, capture})))
+          .ok());
+  EXPECT_FALSE(
+      ParseUiSnapshotPlan(
+          PlanWith(json::array({{{"do", "sheet"}, {"id", -1}}, capture})))
           .ok());
   EXPECT_FALSE(
       ParseUiSnapshotPlan(

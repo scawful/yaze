@@ -1005,6 +1005,24 @@ void ConfigureEditorShortcuts(const ShortcutDependencies& deps,
       });
 
   shortcut_manager->RegisterCommand(
+      "Layout: Apply Desktop Studio Preset", [editor_manager]() {
+        if (editor_manager) {
+          editor_manager->ApplyLayoutPreset("Desktop Studio");
+        }
+      });
+  shortcut_manager->RegisterCommand(
+      "Layout: Apply Laptop Compact Preset", [editor_manager]() {
+        if (editor_manager) {
+          editor_manager->ApplyLayoutPreset("Laptop Compact");
+        }
+      });
+  shortcut_manager->RegisterCommand(
+      "Layout: Apply Art & Pixel Focus Preset", [editor_manager]() {
+        if (editor_manager) {
+          editor_manager->ApplyLayoutPreset("Art & Pixel Focus");
+        }
+      });
+  shortcut_manager->RegisterCommand(
       "Layout: Apply Minimal Preset", [editor_manager]() {
         if (editor_manager) {
           editor_manager->ApplyLayoutPreset("Minimal");

@@ -157,6 +157,21 @@ class LayoutPresets {
    */
   static PanelLayoutPreset GetAudioEngineerPreset();
 
+  /**
+   * @brief Get the "Desktop Studio" workspace preset (external-monitor studio)
+   */
+  static PanelLayoutPreset GetDesktopStudioPreset();
+
+  /**
+   * @brief Get the "Laptop Compact" workspace preset (single-column tabbed)
+   */
+  static PanelLayoutPreset GetLaptopCompactPreset();
+
+  /**
+   * @brief Get the "Art & Pixel Focus" preset (Graphics Workbench studio)
+   */
+  static PanelLayoutPreset GetArtPixelFocusPreset();
+
   // ============================================================================
   // Panel ID Constants - synced with actual editor registrations
   // ============================================================================
@@ -197,6 +212,7 @@ class LayoutPresets {
         "dungeon.palette_editor";
 
     // Graphics cards (graphics_editor.cc)
+    static constexpr const char* kGraphicsWorkbench = "graphics.workbench";
     static constexpr const char* kGraphicsSheetEditor = "graphics.pixel_editor";
     static constexpr const char* kGraphicsSheetBrowser =
         "graphics.sheet_browser_v2";

@@ -16,6 +16,8 @@
 //              {"do": "status_bar", "show": true},
 //              {"do": "click", "ref": "##MainMenuBar/File"},
 //              {"do": "panel", "id": "graphics.sheet_browser_v2"},
+//              {"do": "layout_preset", "name": "Desktop Studio"},
+//              {"do": "sheet", "id": 224},
 //              {"do": "room", "id": 152},
 //              {"do": "wait_frames", "frames": 30},
 //              {"do": "capture", "name": "settings-pure-black",
@@ -24,8 +26,10 @@
 // Captures write <output_dir>/<name>.png; "window" crops to that ImGui
 // window. "status_bar" shows or hides the global status bar for this run
 // only (never saved). "panel" opens a registered window by id in the current
-// session; "room" focuses a dungeon room (0-0x3FF) in the Dungeon editor.
-// The runner writes <output_dir>/result.json and quits.
+// session; "layout_preset" applies a named layout preset; "sheet" selects a
+// graphics sheet (0-0xFF) in the Graphics editor; "room" focuses a dungeon
+// room (0-0x3FF) in the Dungeon editor. The runner writes
+// <output_dir>/result.json and quits.
 
 #include <filesystem>
 #include <string>
@@ -47,6 +51,8 @@ struct UiSnapshotStep {
     kStatusBar,
     kClick,
     kPanel,
+    kLayoutPreset,
+    kSheet,
     kRoom,
     kCapture,
   };
@@ -58,9 +64,10 @@ struct UiSnapshotStep {
   int height = 0;
   float value = 0.0f;
   bool show = false;   // Status bar: shown or hidden.
-  std::string name;    // Theme, editor, drawer or capture name.
+  std::string name;    // Theme, editor, drawer, preset or capture name.
   std::string ref;     // Click: ImGui test engine reference.
   std::string panel;   // Panel: window id, e.g. "dungeon.workbench".
+  int sheet = -1;      // Sheet: graphics sheet id (0-0xFF).
   int room = -1;       // Room: dungeon room id.
   std::string window;  // Capture: optional ImGui window to crop to.
 };

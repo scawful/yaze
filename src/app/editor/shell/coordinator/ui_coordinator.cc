@@ -928,16 +928,22 @@ void UICoordinator::DrawWorkspacePresetDialogs() {
     // Lazy load workspace presets when UI is accessed
     editor_manager_->RefreshWorkspacePresets();
 
-    if (auto* workspace_manager = editor_manager_->workspace_manager()) {
-      for (const auto& name : workspace_manager->workspace_presets()) {
-        if (ImGui::Selectable(name.c_str())) {
+    const auto preset_names = editor_manager_->GetWorkspacePresets();
+    if (preset_names.empty()) {
+      ImGui::Text(tr("No presets found"));
+    } else {
+      for (const auto& name : preset_names) {
+        gui::IdScope preset_scope(name.c_str());
+        if (ImGui::Selectable(name.c_str(), false,
+                              ImGuiSelectableFlags_AllowOverlap)) {
           editor_manager_->LoadWorkspacePreset(name);
-          toast_manager_.Show("Preset loaded", editor::ToastType::kSuccess);
           show_load_workspace_preset_ = false;
         }
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Delete"))) {
+          editor_manager_->DeleteWorkspacePreset(name);
+        }
       }
-      if (workspace_manager->workspace_presets().empty())
-        ImGui::Text(tr("No presets found"));
     }
     ImGui::End();
   }

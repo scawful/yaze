@@ -814,6 +814,14 @@ void CommandPalette::RegisterLayoutCommands(
   };
 
   static const PresetInfo presets[] = {
+      {"Desktop Studio",
+       "Spacious external-monitor studio with selectors, canvas, and "
+       "inspector"},
+      {"Laptop Compact",
+       "Single-column tabbed workspace maximizing canvas space"},
+      {"Art & Pixel Focus",
+       "Graphics workbench with sheet browser, catalog, pixel editor, and "
+       "palette"},
       {"Minimal", "Minimal workspace with essential panels only"},
       {"Developer", "Debug-focused layout with emulator and memory tools"},
       {"Designer", "Visual-focused layout for graphics and palette editing"},

@@ -17,6 +17,7 @@
 #include "app/editor/layout/layout_designer/dock_tree_json.h"
 #include "app/editor/layout/layout_presets.h"
 #include "app/editor/system/session/user_settings.h"
+#include "app/editor/system/workspace/editor_registry.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gui/core/background_renderer.h"
 #include "app/gui/core/style_guard.h"
@@ -137,7 +138,7 @@ void LayoutManager::DisableLazyDefaultDocking() {
 
 void LayoutManager::RefreshLazyDefaultDockingContext(EditorType type,
                                                      ImGuiID dockspace_id) {
-  const PanelLayoutPreset preset = LayoutPresets::GetDefaultPreset(type);
+  const PanelLayoutPreset preset = ResolvePresetForEditor(type);
   // Each editor owns its dockspace, so resume that editor's stashed geometry
   // instead of treating another editor's state as stale.
   const bool restored = RestoreLazyDefaultDockState(type, dockspace_id);
@@ -170,9 +171,21 @@ void LayoutManager::DockOpenPresetPanels(EditorType type) {
   }
 
   const size_t session_id = window_manager_->GetActiveSessionId();
-  const PanelLayoutPreset preset = LayoutPresets::GetDefaultPreset(type);
+  const PanelLayoutPreset preset = ResolvePresetForEditor(type);
+  const std::string target_category =
+      type != EditorType::kUnknown ? EditorRegistry::GetEditorCategory(type)
+                                   : std::string();
+  const auto belongs_to_editor = [&](const std::string& panel_id) {
+    if (preset.editor_type != EditorType::kUnknown || target_category.empty()) {
+      return true;
+    }
+    const WindowDescriptor* desc =
+        window_manager_->GetWindowDescriptor(session_id, panel_id);
+    return desc != nullptr && desc->category == target_category;
+  };
   const auto dock_if_open = [&](const std::string& panel_id) {
-    if (window_manager_->IsWindowOpen(session_id, panel_id)) {
+    if (belongs_to_editor(panel_id) &&
+        window_manager_->IsWindowOpen(session_id, panel_id)) {
       DockPresetPositionOnFirstOpen(session_id, panel_id,
                                     /*include_default_visible=*/true);
     }
@@ -263,6 +276,9 @@ void LayoutManager::InitializeEditorLayout(EditorType type,
 
 void LayoutManager::RebuildLayout(EditorType type, ImGuiID dockspace_id) {
   pending_dock_tab_selections_.clear();
+  const bool preserve_visibility = preserve_visibility_on_rebuild_;
+  preserve_visibility_on_rebuild_ = false;
+
   // Validate dockspace exists
   ImGuiDockNode* node = ImGui::DockBuilderGetNode(dockspace_id);
   if (!node) {
@@ -287,11 +303,14 @@ void LayoutManager::RebuildLayout(EditorType type, ImGuiID dockspace_id) {
   ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
   ImGui::DockBuilderSetNodeSize(dockspace_id, EditorDockspaceSize());
 
-  // Build layout based on editor type using generic builder
+  // Build layout based on editor type or active preset using generic builder
   BuildLayoutFromPreset(type, dockspace_id);
 
-  // Show default cards from LayoutPresets (single source of truth)
-  ShowDefaultWindowsForEditor(window_manager_, type);
+  // Show default cards from LayoutPresets unless an explicit workspace preset
+  // already configured panel visibility.
+  if (!preserve_visibility) {
+    ShowDefaultWindowsForEditor(window_manager_, type);
+  }
 
   // Finalize the layout
   ImGui::DockBuilderFinish(dockspace_id);
@@ -403,18 +422,30 @@ struct DockSplitNeeds {
   bool right_bottom = false;
 };
 
-bool ShouldDockPanelInDefaultLayout(const PanelLayoutPreset& preset,
-                                    const std::string& panel_id) {
-  if (!preset.dock_only_default_visible_panels) {
+bool ShouldDockPanelInDefaultLayout(
+    const PanelLayoutPreset& preset,
+    const WorkspaceWindowManager* window_manager, size_t session_id,
+    EditorType type, const std::string& panel_id) {
+  if (preset.dock_only_default_visible_panels &&
+      std::find(preset.default_visible_panels.begin(),
+                preset.default_visible_panels.end(),
+                panel_id) == preset.default_visible_panels.end()) {
+    return false;
+  }
+  if (preset.editor_type != EditorType::kUnknown || !window_manager ||
+      type == EditorType::kUnknown) {
     return true;
   }
-  return std::find(preset.default_visible_panels.begin(),
-                   preset.default_visible_panels.end(),
-                   panel_id) != preset.default_visible_panels.end();
+  const WindowDescriptor* desc =
+      window_manager->GetWindowDescriptor(session_id, panel_id);
+  return desc != nullptr &&
+         desc->category == EditorRegistry::GetEditorCategory(type);
 }
 
 std::vector<std::pair<std::string, DockPosition>> CollectDockedPanels(
-    const PanelLayoutPreset& preset) {
+    const PanelLayoutPreset& preset,
+    const WorkspaceWindowManager* window_manager, size_t session_id,
+    EditorType type) {
   std::vector<std::pair<std::string, DockPosition>> docked_panels;
   docked_panels.reserve(preset.panel_positions.size());
 
@@ -424,7 +455,8 @@ std::vector<std::pair<std::string, DockPosition>> CollectDockedPanels(
   auto append_ordered = [&](const std::vector<std::string>& ordered_ids) {
     for (const auto& panel_id : ordered_ids) {
       if (seen_panels.contains(panel_id) ||
-          !ShouldDockPanelInDefaultLayout(preset, panel_id)) {
+          !ShouldDockPanelInDefaultLayout(preset, window_manager, session_id,
+                                          type, panel_id)) {
         continue;
       }
       auto it = preset.panel_positions.find(panel_id);
@@ -443,7 +475,8 @@ std::vector<std::pair<std::string, DockPosition>> CollectDockedPanels(
   remaining_panels.reserve(preset.panel_positions.size());
   for (const auto& [panel_id, position] : preset.panel_positions) {
     if (seen_panels.contains(panel_id) ||
-        !ShouldDockPanelInDefaultLayout(preset, panel_id)) {
+        !ShouldDockPanelInDefaultLayout(preset, window_manager, session_id,
+                                        type, panel_id)) {
       continue;
     }
     remaining_panels.emplace_back(panel_id, position);
@@ -1269,6 +1302,20 @@ void LayoutManager::WriteLayoutIniSettings(ImGuiTextBuffer* buf) const {
   buf->append("\n");
 }
 
+PanelLayoutPreset LayoutManager::ResolvePresetForEditor(EditorType type) const {
+  if (pending_preset_override_.has_value() &&
+      (pending_preset_override_->editor_type == type ||
+       pending_preset_override_->editor_type == EditorType::kUnknown)) {
+    return *pending_preset_override_;
+  }
+  if (active_preset_override_.has_value() &&
+      (active_preset_override_->editor_type == type ||
+       active_preset_override_->editor_type == EditorType::kUnknown)) {
+    return *active_preset_override_;
+  }
+  return LayoutPresets::GetDefaultPreset(type);
+}
+
 void LayoutManager::BuildLayoutFromPreset(EditorType type,
                                           ImGuiID dockspace_id) {
   // Keep the outgoing editor's geometry; its dockspace is untouched by this
@@ -1285,7 +1332,8 @@ void LayoutManager::BuildLayoutFromPreset(EditorType type,
   } else {
     lazy_default_dock_attempts_.clear();
   }
-  auto preset = LayoutPresets::GetDefaultPreset(type);
+  const PanelLayoutPreset preset = ResolvePresetForEditor(type);
+  pending_preset_override_.reset();
 
   if (!window_manager_) {
     LOG_WARN("LayoutManager",
@@ -1297,7 +1345,8 @@ void LayoutManager::BuildLayoutFromPreset(EditorType type,
 
   const size_t session_id =
       window_manager_ ? window_manager_->GetActiveSessionId() : 0;
-  const auto docked_panels = CollectDockedPanels(preset);
+  const auto docked_panels =
+      CollectDockedPanels(preset, window_manager_, session_id, type);
 
   // Select 1-pane center tabs (kCompact), 2-pane split (kMedium), or full
   // multi-split (kExpanded) using unified ChromeLayoutSolver / ViewportLayoutState.
@@ -1517,8 +1566,7 @@ bool LayoutManager::DockPresetPositionOnFirstOpen(size_t session_id,
     }
   }
 
-  const PanelLayoutPreset preset =
-      LayoutPresets::GetDefaultPreset(state.editor_type);
+  const PanelLayoutPreset preset = ResolvePresetForEditor(state.editor_type);
   const bool is_default_visible =
       std::find(preset.default_visible_panels.begin(),
                 preset.default_visible_panels.end(),
@@ -1739,6 +1787,7 @@ void LayoutManager::LoadLayout(const std::string& name) {
   // Only a saved ImGui layout owns placement. Legacy visibility-only layouts
   // must leave the current lazy-default context intact.
   if (has_imgui_layout) {
+    ClearPresetOverride();
     DisableLazyDefaultDocking();
   }
 
@@ -2009,7 +2058,10 @@ bool LayoutManager::ApplyBuiltInProfile(const std::string& profile_id,
     window_manager_->OpenWindow(session_id, panel_id);
   }
 
-  RequestRebuild();
+  if (preset.editor_type == EditorType::kUnknown) {
+    ClearInitializationFlags();
+  }
+  RequestPresetRebuild(preset);
 
   if (out_profile) {
     *out_profile = matched_profile;
@@ -2184,6 +2236,7 @@ void LayoutManager::SaveLayoutsToDisk(LayoutScope scope) const {
 }
 
 void LayoutManager::ResetToDefaultLayout(EditorType type) {
+  ClearPresetOverride();
   DisableLazyDefaultDocking();
   layouts_initialized_[type] = false;
   LOG_INFO("LayoutManager", "Reset layout for editor type %d",

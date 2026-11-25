@@ -160,6 +160,7 @@ void LayoutCoordinator::ResetWorkspaceLayout() {
     }
   }
 
+  layout_manager_->ClearPresetOverride();
   layout_manager_->ClearInitializationFlags();
   layout_manager_->RequestRebuild();
 
@@ -217,7 +218,10 @@ void LayoutCoordinator::ApplyLayoutPreset(const std::string& preset_name,
 
   // Request a dock rebuild so the preset positions are applied
   if (layout_manager_) {
-    layout_manager_->RequestRebuild();
+    if (preset.editor_type == EditorType::kUnknown) {
+      layout_manager_->ClearInitializationFlags();
+    }
+    layout_manager_->RequestPresetRebuild(preset);
   }
 
   LOG_INFO("LayoutCoordinator", "Applied layout preset: %s",
@@ -273,6 +277,7 @@ void LayoutCoordinator::ResetCurrentEditorLayout(EditorType editor_type,
 
   // Rebuild dock layout for this editor on next frame
   if (layout_manager_) {
+    layout_manager_->ClearPresetOverride();
     layout_manager_->ResetToDefaultLayout(editor_type);
     layout_manager_->RequestRebuild();
   }

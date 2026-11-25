@@ -5,6 +5,7 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/shell/feedback/toast_manager.h"
+#include "app/editor/system/session/project_build_workflow.h"
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
@@ -95,6 +96,7 @@ void ProjectManagementPanel::ReloadProjectBuffers() {
     build_buffer_.clear();
     script_buffer_.clear();
     run_buffer_.clear();
+    custom_run_preset_selected_ = false;
     return;
   }
 
@@ -106,6 +108,9 @@ void ProjectManagementPanel::ReloadProjectBuffers() {
   build_buffer_ = project_->build_target;
   script_buffer_ = project_->build_script;
   run_buffer_ = project_->run_script;
+  custom_run_preset_selected_ =
+      (!run_buffer_.empty() && MatchEmulatorLauncherPreset(run_buffer_) ==
+                                   EmulatorLauncherPresetKind::kCustom);
 }
 
 absl::Status ProjectManagementPanel::SaveProjectEdits() {
@@ -688,19 +693,76 @@ void ProjectManagementPanel::DrawQuickActions() {
     project_dirty_ = true;
   }
 
+  const float em = std::max(ImGui::GetFontSize(), 1.0f);
+  const auto& launcher_presets = GetEmulatorLauncherPresets();
+  EmulatorLauncherPresetKind active_preset_kind =
+      MatchEmulatorLauncherPreset(run_buffer_);
+  if (custom_run_preset_selected_ && run_buffer_.empty()) {
+    active_preset_kind = EmulatorLauncherPresetKind::kCustom;
+  }
+  const EmulatorLauncherPreset* active_preset = &launcher_presets.front();
+  for (const auto& preset : launcher_presets) {
+    if (preset.kind == active_preset_kind) {
+      active_preset = &preset;
+      break;
+    }
+  }
+
+  ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Emulator Preset:"));
+  ImGui::SetNextItemWidth(
+      std::min(ImGui::GetContentRegionAvail().x, em * 22.0f));
+  if (ImGui::BeginCombo("##emulator_preset", active_preset->label.c_str())) {
+    for (const auto& preset : launcher_presets) {
+      const bool selected = (preset.kind == active_preset_kind);
+      if (ImGui::Selectable(preset.label.c_str(), selected)) {
+        if (preset.kind == EmulatorLauncherPresetKind::kCustom) {
+          custom_run_preset_selected_ = true;
+        } else {
+          custom_run_preset_selected_ = false;
+          run_buffer_ = ApplyEmulatorLauncherPreset(preset.kind, run_buffer_);
+          if (project_->run_script != run_buffer_) {
+            project_->run_script = run_buffer_;
+            project_dirty_ = true;
+          }
+        }
+      }
+      if (ImGui::IsItemHovered() && !preset.description.empty()) {
+        ImGui::SetTooltip("%s", preset.description.c_str());
+      }
+      if (selected) {
+        ImGui::SetItemDefaultFocus();
+      }
+    }
+    ImGui::EndCombo();
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        tr("Select a portable launcher preset or choose Custom Command. "
+           "Available variables: $YAZE_PROJECT_OUTPUT, $YAZE_PROJECT_ROM, "
+           "$YAZE_PROJECT_DIR, $YAZE_PROJECT_CODE_FOLDER, $YAZE_Z3ED_BIN."));
+  }
+
   ImGui::TextColored(gui::GetTextSecondaryVec4(), tr("Run Command:"));
   ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
   if (ImGui::InputText("##run_script", &run_buffer_)) {
     project_->run_script = run_buffer_;
     project_dirty_ = true;
+    custom_run_preset_selected_ = (MatchEmulatorLauncherPreset(run_buffer_) ==
+                                   EmulatorLauncherPresetKind::kCustom);
   }
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
         tr("Optional launcher command run from the project root after a "
-           "successful build. The selected project output ROM path is passed "
-           "in YAZE_PROJECT_OUTPUT (quote it in the script). Leave empty to "
-           "reload the built-in emulator."));
+           "successful build. Leave empty to reload the built-in emulator.\n"
+           "Env vars: $YAZE_PROJECT_OUTPUT, $YAZE_PROJECT_ROM, "
+           "$YAZE_PROJECT_DIR, $YAZE_PROJECT_CODE_FOLDER, $YAZE_Z3ED_BIN."));
   }
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextDisabled(
+      "%s",
+      tr("Env: $YAZE_PROJECT_OUTPUT, $YAZE_PROJECT_ROM, $YAZE_PROJECT_DIR, "
+         "$YAZE_PROJECT_CODE_FOLDER, $YAZE_Z3ED_BIN"));
+  ImGui::PopTextWrapPos();
 }
 
 }  // namespace editor

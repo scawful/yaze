@@ -65,13 +65,14 @@ void WorkspaceManager::SaveWorkspacePreset(const std::string& name) {
   }
 
   if (!workspace_presets_loaded_) {
-    // RefreshWorkspacePresets(); // This will be implemented next
+    RefreshPresets();
   }
 
   if (std::find(workspace_presets_.begin(), workspace_presets_.end(), name) ==
       workspace_presets_.end()) {
     workspace_presets_.emplace_back(name);
     try {
+      (void)util::PlatformPaths::EnsureDirectoryExists(workspace_dir);
       std::ostringstream ss;
       for (const auto& n : workspace_presets_)
         ss << n << "\n";
@@ -112,12 +113,70 @@ void WorkspaceManager::LoadWorkspacePreset(const std::string& name) {
   }
   std::filesystem::path ini_path =
       workspace_dir / absl::StrFormat("workspace_%s.ini", name.c_str());
-  ImGui::LoadIniSettingsFromDisk(ini_path.string().c_str());
-  last_workspace_preset_ = name;
-  if (toast_manager_) {
-    toast_manager_->Show(absl::StrFormat("Preset '%s' loaded", name),
-                         ToastType::kSuccess);
+  if (std::filesystem::exists(ini_path)) {
+    ImGui::LoadIniSettingsFromDisk(ini_path.string().c_str());
+    last_workspace_preset_ = name;
+    if (toast_manager_) {
+      toast_manager_->Show(absl::StrFormat("Preset '%s' loaded", name),
+                           ToastType::kSuccess);
+    }
+  } else if (toast_manager_) {
+    toast_manager_->Show(absl::StrFormat("Preset '%s' not found", name),
+                         ToastType::kWarning);
   }
+}
+
+bool WorkspaceManager::DeleteWorkspacePreset(const std::string& name) {
+  if (name.empty()) {
+    return false;
+  }
+  if (!workspace_presets_loaded_) {
+    RefreshPresets();
+  }
+
+  bool removed = false;
+  if (layout_manager_ && layout_manager_->HasLayout(name)) {
+    removed = layout_manager_->DeleteLayout(name) || removed;
+  }
+
+  auto it =
+      std::find(workspace_presets_.begin(), workspace_presets_.end(), name);
+  if (it != workspace_presets_.end()) {
+    workspace_presets_.erase(it);
+    removed = true;
+  }
+
+  auto workspace_dir_status =
+      util::PlatformPaths::GetAppDataSubdirectory("workspaces");
+  if (workspace_dir_status.ok()) {
+    std::error_code ec;
+    const std::filesystem::path ini_path =
+        *workspace_dir_status /
+        absl::StrFormat("workspace_%s.ini", name.c_str());
+    if (std::filesystem::remove(ini_path, ec)) {
+      removed = true;
+    }
+    try {
+      std::ostringstream ss;
+      for (const auto& n : workspace_presets_) {
+        ss << n << "\n";
+      }
+      std::filesystem::path presets_path =
+          *workspace_dir_status / "workspace_presets.txt";
+      util::SaveFile(presets_path.string(), ss.str());
+    } catch (const std::exception& e) {
+      // Best-effort preset index cleanup.
+    }
+  }
+
+  if (last_workspace_preset_ == name) {
+    last_workspace_preset_.clear();
+  }
+  if (removed && toast_manager_) {
+    toast_manager_->Show(absl::StrFormat("Preset '%s' deleted", name),
+                         ToastType::kInfo);
+  }
+  return removed;
 }
 
 void WorkspaceManager::RefreshPresets() {

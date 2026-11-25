@@ -122,6 +122,7 @@ class ProjectManagementPanel {
 
   // Project edit state
   bool project_dirty_ = false;
+  bool custom_run_preset_selected_ = false;
   std::array<char, 256> name_buffer_{};
   std::array<char, 256> author_buffer_{};
   std::array<char, 1024> description_buffer_{};
