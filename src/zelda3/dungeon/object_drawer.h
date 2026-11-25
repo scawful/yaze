@@ -145,6 +145,11 @@ class ObjectDrawer {
                 gfx::BackgroundBuffer* layout_bg1 = nullptr,
                 gfx::BackgroundBuffer* layout_bg2 = nullptr);
 
+  // Traces all Tile8 cells drawn by `door` (relative room tile coords, tile ID,
+  // palette, and H/V flip flags) without modifying any background buffers.
+  std::vector<TileTrace> TraceDoorTiles(const DoorDef& door, int door_index = 0,
+                                        const DungeonState* state = nullptr);
+
   /**
    * @brief Draw a pot item visualization
    * @param item_id Item ID

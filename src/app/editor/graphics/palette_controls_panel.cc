@@ -288,7 +288,8 @@ void PaletteControlsPanel::DrawPresets() {
 }
 
 void PaletteControlsPanel::DrawPaletteGroupSelector() {
-  DrawGraphicsPreviewPaletteSelector(*state_);
+  DrawGraphicsPreviewPaletteSelector(
+      *state_, GraphicsPaletteSelectorLayout::kStacked, rail_scope_);
 }
 
 void PaletteControlsPanel::DrawPaletteDisplay() {
@@ -313,8 +314,10 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
     ImGui::TextDisabled(tr("Half: %s (3bpp index 0 stays transparent)"),
                         choice.half_offset == 8 ? "HIGH" : "LOW");
   }
+  const int display_wrap_cols =
+      layout.colors_per_row >= 15 ? 8 : layout.colors_per_row;
   for (size_t i = 0; i < palette.size(); ++i) {
-    if (i % layout.colors_per_row != 0)
+    if (i % display_wrap_cols != 0)
       ImGui::SameLine();
     gui::IdScope color_scope(static_cast<int>(i));
     if (ImGui::ColorButton("##PaletteColor",
@@ -322,7 +325,7 @@ void PaletteControlsPanel::DrawPaletteDisplay() {
                            ImGuiColorEditFlags_NoTooltip, ImVec2(18, 18))) {
       choice.row = static_cast<int>(i) / layout.colors_per_row;
       if (layout.colors_per_row >= 15) {
-        const int slot = static_cast<int>(i) % 16;
+        const int slot = static_cast<int>(i) % layout.colors_per_row;
         choice.half_offset = slot >= 8 ? 8 : 0;
       }
       Choose(*state_, choice, rail_scope_);

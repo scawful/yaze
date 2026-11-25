@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,6 +14,10 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
+#include "app/editor/graphics/graphics_edit_context.h"
+#include "app/editor/graphics/graphics_editor_state.h"
+#include "app/editor/registry/event_bus.h"
+#include "app/editor/registry/undo_manager.h"
 #include "app/editor/system/workspace/editor_panel.h"
 #include "app/gfx/backend/irenderer.h"
 #include "app/gfx/core/bitmap.h"
@@ -72,11 +77,69 @@ class ObjectTileEditorPanel : public WindowContent {
   absl::Status OpenForCustomObject(int16_t object_id, int subtype, int room_id,
                                    DungeonRoomStore* rooms,
                                    const gfx::PaletteGroup& palette_group);
+  absl::Status OpenForDoor(int room_id, size_t door_index,
+                           const zelda3::Room& room);
+  absl::Status OpenForDoor(int room_id, size_t door_index,
+                           DungeonRoomStore* rooms);
   void Close();
   bool IsOpen() const { return is_open_; }
+  bool is_door_session() const { return is_door_session_; }
   int current_room_id() const { return current_room_id_; }
   bool HasUnappliedChanges() const {
     return current_layout_.HasModifications();
+  }
+
+  enum class EditMode {
+    kTileComposition = 0,
+    kCompositePixelPaint = 1,
+  };
+
+  enum class CompositePaintTool {
+    kPencil = 0,
+    kEraser = 1,
+    kEyedropper = 2,
+    kFill = 3,
+  };
+
+  struct CompositePixelMapping {
+    size_t cell_index = 0;
+    size_t target_index = 0;
+    uint16_t sheet_id = 0;
+    uint16_t tile_index = 0;
+    int cell_x = 0;
+    int cell_y = 0;
+    int src_x = 0;
+    int src_y = 0;
+    uint16_t sheet_offset = 0;
+    bool hflip = false;
+    bool vflip = false;
+  };
+
+  // Pure coordinate resolver: maps composite canvas pixel (px, py) through any
+  // matching pattern cell (handling H/V flips) to its physical sheet offset.
+  static std::optional<CompositePixelMapping> ResolveCompositePixel(
+      const GraphicsEditContext& context, int px, int py);
+
+  EditMode edit_mode() const { return edit_mode_; }
+  void SetEditMode(EditMode mode) { edit_mode_ = mode; }
+  CompositePaintTool composite_tool() const { return composite_tool_; }
+  void SetCompositeTool(CompositePaintTool tool) { composite_tool_ = tool; }
+  int paint_bpp() const { return paint_bpp_; }
+  void SetPaintBpp(int bpp) {
+    paint_bpp_ = (bpp == 4) ? 4 : 3;
+    const uint8_t max_idx = paint_bpp_ == 4 ? 15 : 7;
+    if (paint_color_index_ > max_idx) {
+      paint_color_index_ = max_idx;
+    }
+  }
+  uint8_t paint_color_index() const { return paint_color_index_; }
+  void SetPaintColorIndex(uint8_t color_index) {
+    const uint8_t max_idx = paint_bpp_ == 4 ? 15 : 7;
+    paint_color_index_ = std::min(color_index, max_idx);
+  }
+  UndoManager& paint_undo_manager() { return paint_undo_manager_; }
+  const std::optional<GraphicsEditContext>& composite_context() const {
+    return composite_context_;
   }
 
   void SetCurrentPaletteGroup(const gfx::PaletteGroup& group);
@@ -113,6 +176,28 @@ class ObjectTileEditorPanel : public WindowContent {
   void SetActionStatus(ActionStatusTone tone, std::string message);
   void ResetTransientState();
   std::string BuildWindowTitle() const;
+  const zelda3::Room* GetActiveRoom() const;
+  zelda3::Room* GetMutableActiveRoom();
+  bool EnsureCompositeContext();
+  void DrawCompositePixelPaint();
+  void DrawCompositePaletteStrip(const GraphicsEditContext& ctx);
+  void DrawCompositeCanvas(const GraphicsEditContext& ctx);
+  void RenderCompositePaintBitmap(const GraphicsEditContext& ctx);
+  absl::Status CommitCompositePixelEdit(
+      const std::vector<PixelIndexTarget>& targets,
+      const std::map<uint16_t, std::vector<uint8_t>>& after_sheets,
+      std::string description);
+  absl::Status ApplyCompositeFloodFill(const GraphicsEditContext& ctx,
+                                       int start_px, int start_py,
+                                       uint8_t replacement_color);
+  void SyncPaintStateWithRoom(const zelda3::Room& room);
+  void RefreshLoadedRoomsAfterSheetMutation();
+  void HandleCompositeDragDrops(const GraphicsEditContext& ctx);
+  void HandleTileGridSheetDrop();
+  void BeginCompositeStroke(const GraphicsEditContext& ctx);
+  void PaintCompositeStrokePixel(const GraphicsEditContext& ctx, int px, int py,
+                                 uint8_t color);
+  void EndCompositeStroke();
   void SelectFirstCellIfAvailable();
   absl::Status AddFirstTileToEmptyCustomLayout();
   absl::Status AddCustomTileAt(int rel_x, int rel_y);
@@ -190,9 +275,32 @@ class ObjectTileEditorPanel : public WindowContent {
   // Bitmaps
   gfx::Bitmap object_preview_bmp_;
   gfx::Bitmap tile8_atlas_bmp_;
+  gfx::Bitmap composite_paint_bmp_;
   bool preview_dirty_ = true;
   bool atlas_dirty_ = true;
+  bool composite_dirty_ = true;
   uint64_t room_graphics_revision_ = 0;
+
+  // Door & Composite Pixel Paint state
+  bool is_door_session_ = false;
+  size_t current_door_index_ = 0;
+  std::optional<zelda3::Room::Door> current_door_;
+  const zelda3::Room* active_door_room_ = nullptr;
+  EditMode edit_mode_ = EditMode::kTileComposition;
+  CompositePaintTool composite_tool_ = CompositePaintTool::kPencil;
+  float composite_zoom_ = 8.0f;
+  int paint_bpp_ = 3;
+  uint8_t paint_color_index_ = 1;
+  size_t active_paint_target_ = 0;
+  std::optional<GraphicsEditContext> composite_context_;
+  GraphicsEditorState paint_gfx_state_;
+  UndoManager paint_undo_manager_;
+  bool stroke_active_ = false;
+  std::pair<int, int> last_paint_pixel_{-1, -1};
+  std::map<std::pair<uint16_t, uint16_t>, uint64_t> stroke_masks_;
+  std::map<uint16_t, std::vector<uint8_t>> stroke_working_sheets_;
+  std::map<uint16_t, std::vector<uint8_t>> pre_stroke_room_overrides_;
+  EventBus::HandlerId door_event_sub_id_ = 0;
 
   // Shared tile data confirmation
   bool show_shared_confirm_ = false;

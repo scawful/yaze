@@ -12,11 +12,10 @@
 #include "absl/status/statusor.h"
 #include "app/editor/graphics/graphics_preview_image.h"
 #include "app/gfx/types/snes_palette.h"
+#include "zelda3/dungeon/room.h"
 #include "zelda3/graphics/resolved_graphics_context.h"
 
 namespace yaze::zelda3 {
-class Room;
-class RoomObject;
 struct GameData;
 }  // namespace yaze::zelda3
 
@@ -113,6 +112,12 @@ absl::Status UpdateGraphicsContextPalettes(GraphicsEditContext& context,
 absl::StatusOr<GraphicsEditContext> MakeDungeonGraphicsEditContext(
     const zelda3::Room& room, const zelda3::RoomObject& object,
     const zelda3::GameData* owner);
+
+// Same contract for dungeon doors: uses ObjectDrawer door tracing to populate
+// every rendered door Tile8 cell into `targets` and `pattern_cells`.
+absl::StatusOr<GraphicsEditContext> MakeDungeonDoorGraphicsEditContext(
+    const zelda3::Room& room, const zelda3::Room::Door& door,
+    const void* owner);
 
 }  // namespace yaze::editor
 

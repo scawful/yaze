@@ -46,10 +46,14 @@ uint64_t PhysicalMask(const PixelIndexTarget& target) {
   return PhysicalPixelMask(target.pixel_mask, target.hflip, target.vflip);
 }
 
-bool IsRaw3bpp(absl::Span<const uint8_t> pixels) {
+bool IsValidMaxColorIndex(uint8_t max_index) {
+  return max_index == 7 || max_index == 15;
+}
+
+bool IsRawIndexedPixels(absl::Span<const uint8_t> pixels, uint8_t max_index) {
   return pixels.size() == zelda3::GraphicsSheetStore::kSheetBytes &&
          std::all_of(pixels.begin(), pixels.end(),
-                     [](uint8_t value) { return value <= 7; });
+                     [max_index](uint8_t value) { return value <= max_index; });
 }
 
 void RefreshSelectionPixels(GraphicsEditorState& state) {
@@ -75,7 +79,8 @@ void RefreshSelectionPixels(GraphicsEditorState& state) {
 
 absl::StatusOr<PixelOffsets> SelectionOffsets(const PixelIndexPlan& plan) {
   if (plan.targets.empty() || plan.sheet_revisions.empty() ||
-      plan.sheet_revisions.size() != plan.before_sheets.size()) {
+      plan.sheet_revisions.size() != plan.before_sheets.size() ||
+      !IsValidMaxColorIndex(plan.max_color_index)) {
     return absl::InvalidArgumentError("Pixel edit plan has no valid selection");
   }
   std::set<TileKey> target_keys;
@@ -86,7 +91,8 @@ absl::StatusOr<PixelOffsets> SelectionOffsets(const PixelIndexPlan& plan) {
         target.tile_index >= kTilesPerSheet || target.pixel_mask == 0 ||
         target.hflip || target.vflip ||
         !plan.sheet_revisions.contains(target.sheet_id) ||
-        snapshot == plan.before_sheets.end() || !IsRaw3bpp(snapshot->second) ||
+        snapshot == plan.before_sheets.end() ||
+        !IsRawIndexedPixels(snapshot->second, plan.max_color_index) ||
         !target_keys.emplace(target.sheet_id, target.tile_index).second ||
         zelda3::GetGfxSheetStorageKind(target.sheet_id) ==
             zelda3::GfxSheetStorageKind::kCompressed2bpp) {
@@ -262,11 +268,14 @@ absl::StatusOr<std::vector<PixelIndexTarget>> MakePixelIndexRectangleSelection(
   return targets;
 }
 
-absl::StatusOr<PixelIndexPlan> PlanPixelIndexPermutation(
+absl::StatusOr<PixelIndexPlan> InitReplacementOrPermutationPlan(
     const GraphicsEditorState& state,
-    const std::vector<PixelIndexTarget>& targets,
-    const PixelIndexPermutation& permutation) {
-  RETURN_IF_ERROR(ValidatePermutation(permutation));
+    const std::vector<PixelIndexTarget>& targets, uint8_t max_color_index,
+    std::map<uint16_t, std::vector<uint8_t>>* next_out) {
+  if (!IsValidMaxColorIndex(max_color_index)) {
+    return absl::InvalidArgumentError(
+        "Max color index must be 7 (3bpp) or 15 (4bpp)");
+  }
   const auto* store = ActiveSheetStore(state);
   if (!store || state.selection.is_floating) {
     return absl::FailedPreconditionError(
@@ -278,6 +287,7 @@ absl::StatusOr<PixelIndexPlan> PlanPixelIndexPermutation(
 
   PixelIndexPlan plan;
   plan.owner = state.game_data;
+  plan.max_color_index = max_color_index;
   plan.source_context_revision = state.source_context_revision;
   std::map<TileKey, uint64_t> masks;
   for (const auto& target : targets) {
@@ -288,7 +298,7 @@ absl::StatusOr<PixelIndexPlan> PlanPixelIndexPermutation(
     if (zelda3::GetGfxSheetStorageKind(target.sheet_id) ==
         zelda3::GfxSheetStorageKind::kCompressed2bpp) {
       return absl::UnimplementedError(
-          "Pixel index permutations require a 3bpp graphics sheet");
+          "Pixel index edits require a 3bpp/4bpp graphics sheet");
     }
     const uint64_t mask = PhysicalMask(target);
     if (mask != 0) {
@@ -299,35 +309,51 @@ absl::StatusOr<PixelIndexPlan> PlanPixelIndexPermutation(
     return absl::InvalidArgumentError("Select at least one tile pixel");
   }
 
-  std::map<uint16_t, std::vector<uint8_t>> next;
   for (const auto& [key, mask] : masks) {
     const auto [sheet, tile] = key;
     if (!plan.before_sheets.contains(sheet)) {
       const auto pixels = store->Sheet(sheet);
-      if (!IsRaw3bpp(pixels)) {
+      if (!IsRawIndexedPixels(pixels, max_color_index)) {
         return absl::FailedPreconditionError(
-            "Selected graphics sheet is not loaded as raw 3bpp indices");
+            max_color_index <= 7
+                ? "Selected graphics sheet is not loaded as raw 3bpp indices"
+                : "Selected graphics sheet is not loaded as raw 4bpp indices");
       }
       plan.sheet_revisions[sheet] = store->Revision(sheet);
       plan.before_sheets[sheet] =
           std::vector<uint8_t>(pixels.begin(), pixels.end());
-      next[sheet] = plan.before_sheets[sheet];
+      if (next_out != nullptr) {
+        (*next_out)[sheet] = plan.before_sheets[sheet];
+      }
     }
     plan.targets.push_back({sheet, tile, mask});
-    const int start =
-        (tile / kTilesPerRow) * 8 * kSheetWidth + (tile % kTilesPerRow) * 8;
+  }
+  plan.physical_tiles = masks.size();
+  RETURN_IF_ERROR(CaptureSourceGuard(state, plan));
+  return plan;
+}
+
+absl::StatusOr<PixelIndexPlan> PlanPixelIndexPermutation(
+    const GraphicsEditorState& state,
+    const std::vector<PixelIndexTarget>& targets,
+    const PixelIndexPermutation& permutation) {
+  RETURN_IF_ERROR(ValidatePermutation(permutation));
+  std::map<uint16_t, std::vector<uint8_t>> next;
+  ASSIGN_OR_RETURN(auto plan,
+                   InitReplacementOrPermutationPlan(state, targets, 7, &next));
+  for (const auto& target : plan.targets) {
+    const int start = (target.tile_index / kTilesPerRow) * 8 * kSheetWidth +
+                      (target.tile_index % kTilesPerRow) * 8;
     for (int y = 0; y < 8; ++y) {
       for (int x = 0; x < 8; ++x) {
-        if ((mask & (uint64_t{1} << (y * 8 + x))) != 0) {
-          auto& pixel = next[sheet][start + y * kSheetWidth + x];
+        if ((target.pixel_mask & (uint64_t{1} << (y * 8 + x))) != 0) {
+          auto& pixel = next[target.sheet_id][start + y * kSheetWidth + x];
           pixel = permutation[pixel];
           ++plan.selected_pixels;
         }
       }
     }
   }
-  plan.physical_tiles = masks.size();
-  RETURN_IF_ERROR(CaptureSourceGuard(state, plan));
   for (const auto& [sheet, pixels] : next) {
     auto diff = MakeSheetPixelDiff(sheet, plan.before_sheets.at(sheet), pixels);
     if (!diff.empty()) {
@@ -341,10 +367,18 @@ absl::StatusOr<PixelIndexPlan> PlanPixelIndexReplacement(
     const GraphicsEditorState& state,
     const std::vector<PixelIndexTarget>& targets,
     const std::map<uint16_t, std::vector<uint8_t>>& after_sheets,
-    std::string description) {
-  constexpr PixelIndexPermutation identity{0, 1, 2, 3, 4, 5, 6, 7};
-  ASSIGN_OR_RETURN(auto plan,
-                   PlanPixelIndexPermutation(state, targets, identity));
+    std::string description, uint8_t max_color_index) {
+  ASSIGN_OR_RETURN(auto plan, InitReplacementOrPermutationPlan(
+                                  state, targets, max_color_index, nullptr));
+  for (const auto& target : plan.targets) {
+    for (int y = 0; y < 8; ++y) {
+      for (int x = 0; x < 8; ++x) {
+        if ((target.pixel_mask & (uint64_t{1} << (y * 8 + x))) != 0) {
+          ++plan.selected_pixels;
+        }
+      }
+    }
+  }
   if (after_sheets.size() != plan.before_sheets.size()) {
     return absl::InvalidArgumentError(
         "Artwork replacement needs exactly the selected graphics sheets");
@@ -352,9 +386,13 @@ absl::StatusOr<PixelIndexPlan> PlanPixelIndexReplacement(
   ASSIGN_OR_RETURN(const auto selected_offsets, SelectionOffsets(plan));
   for (const auto& [sheet, before] : plan.before_sheets) {
     const auto after = after_sheets.find(sheet);
-    if (after == after_sheets.end() || !IsRaw3bpp(after->second)) {
+    if (after == after_sheets.end() ||
+        !IsRawIndexedPixels(after->second, max_color_index)) {
       return absl::InvalidArgumentError(
-          "Artwork replacement needs full 4096-byte sheets with indices 0..7");
+          max_color_index <= 7 ? "Artwork replacement needs full 4096-byte "
+                                 "sheets with indices 0..7"
+                               : "Artwork replacement needs full 4096-byte "
+                                 "sheets with indices 0..15");
     }
     auto diff = MakeSheetPixelDiff(sheet, before, after->second);
     for (const auto offset : diff.offsets) {
@@ -383,7 +421,8 @@ absl::Status ExecutePixelIndexPlan(
     const std::function<absl::Status(size_t)>& after_sheet_write) {
   auto* store = ActiveSheetStore(state);
   if (!store || !plan.owner || state.game_data != plan.owner ||
-      state.selection.is_floating) {
+      state.selection.is_floating ||
+      !IsValidMaxColorIndex(plan.max_color_index)) {
     return absl::FailedPreconditionError(
         "Pixel edit session changed or a floating paste is pending");
   }
@@ -409,7 +448,7 @@ absl::Status ExecutePixelIndexPlan(
       const auto snapshot = plan.before_sheets.find(sheet);
       const auto pixels = store->Sheet(sheet);
       if (snapshot == plan.before_sheets.end() ||
-          !IsRaw3bpp(snapshot->second)) {
+          !IsRawIndexedPixels(snapshot->second, plan.max_color_index)) {
         return absl::InvalidArgumentError("Invalid pixel edit sheet snapshot");
       }
       if (!store->HasSheet(sheet) || store->Revision(sheet) != revision ||
@@ -432,9 +471,11 @@ absl::Status ExecutePixelIndexPlan(
       return absl::InvalidArgumentError("Invalid pixel edit sheet diff");
     }
     const auto current = store->Sheet(diff.sheet);
-    if (!IsRaw3bpp(current)) {
+    if (!IsRawIndexedPixels(current, plan.max_color_index)) {
       return absl::FailedPreconditionError(
-          "Graphics sheet no longer contains raw 3bpp indices");
+          plan.max_color_index <= 7
+              ? "Graphics sheet no longer contains raw 3bpp indices"
+              : "Graphics sheet no longer contains raw 4bpp indices");
     }
     auto& pixels = next[diff.sheet];
     pixels.assign(current.begin(), current.end());
@@ -444,7 +485,8 @@ absl::Status ExecutePixelIndexPlan(
       if (offset >= pixels.size() || !offsets.insert(offset).second ||
           !selected_offsets.contains(diff.sheet) ||
           !selected_offsets.at(diff.sheet).contains(offset) ||
-          diff.before[i] > 7 || diff.after[i] > 7 ||
+          diff.before[i] > plan.max_color_index ||
+          diff.after[i] > plan.max_color_index ||
           diff.before[i] == diff.after[i] ||
           (plan.keep_transparency &&
            (diff.before[i] == 0 || diff.after[i] == 0)) ||
@@ -462,7 +504,7 @@ absl::Status ExecutePixelIndexPlan(
   const auto before = *store;
   size_t written = 0;
   for (const auto& [sheet, pixels] : next) {
-    auto status = store->WriteSheet(sheet, pixels, 7);
+    auto status = store->WriteSheet(sheet, pixels, plan.max_color_index);
     if (status.ok() && after_sheet_write) {
       status = after_sheet_write(++written);
     }
