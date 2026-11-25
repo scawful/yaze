@@ -2486,7 +2486,7 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap,
       rt.draw_list->AddRect(rect_min,
                             ImVec2(rect_min.x + cell_w, rect_min.y + cell_h),
                             ImGui::GetColorU32(gui::GetAccentColor()), 0.0f,
-                            ImDrawFlags_None, 2.0f);
+                            2.0f, ImDrawFlags_None);
     }
     gui::EndCanvas(thumbnail_canvas_, rt, frame_opts);
   }

@@ -869,15 +869,15 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
           tile16_edit_rt.draw_list->AddRect(
               canvas_pos,
               ImVec2(canvas_pos.x + q_px * 2.0f, canvas_pos.y + q_px * 2.0f),
-              ImGui::GetColorU32(gui::GetAccentColor()), 0.0f, ImDrawFlags_None,
-              2.0f);
+              ImGui::GetColorU32(gui::GetAccentColor()), 0.0f, 2.0f,
+              ImDrawFlags_None);
         } else if (preview->width == 8 && preview->height == 8) {
           const ImVec2 q_min(canvas_pos.x + (hovered_quad % 2) * q_px,
                              canvas_pos.y + (hovered_quad / 2) * q_px);
           tile16_edit_rt.draw_list->AddRect(
               q_min, ImVec2(q_min.x + q_px, q_min.y + q_px),
-              ImGui::GetColorU32(gui::GetAccentColor()), 0.0f, ImDrawFlags_None,
-              2.0f);
+              ImGui::GetColorU32(gui::GetAccentColor()), 0.0f, 2.0f,
+              ImDrawFlags_None);
         }
       }
 
