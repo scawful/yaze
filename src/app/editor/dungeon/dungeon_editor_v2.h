@@ -367,6 +367,13 @@ class DungeonEditorV2 : public Editor {
    */
   const std::deque<int>& GetRecentRooms() const { return recent_rooms_; }
 
+  void OpenSheetInGraphicsEditor(int sheet_id, bool open_browser = false);
+  const zelda3::GraphicsKitIndex* GetGraphicsKitIndex();
+  std::vector<std::string> ListGraphicsKits();
+  absl::Status ApplyGraphicsKitPreview(int room_id, std::string_view kit_id);
+  void ClearGraphicsKitPreview(int room_id);
+  void InvalidateGraphicsKitIndex() { graphics_kit_index_.reset(); }
+
  private:
   friend class DungeonCanvasViewerTestPeer;
   friend class DungeonEditorPaletteRefreshTestPeer;
@@ -497,12 +504,6 @@ class DungeonEditorV2 : public Editor {
   void OpenGraphicsEditorForObject(int room_id,
                                    const zelda3::RoomObject& object,
                                    bool stay_in_room = false);
-  void OpenSheetInGraphicsEditor(int sheet_id, bool open_browser = false);
-  const zelda3::GraphicsKitIndex* GetGraphicsKitIndex();
-  std::vector<std::string> ListGraphicsKits();
-  absl::Status ApplyGraphicsKitPreview(int room_id, std::string_view kit_id);
-  void ClearGraphicsKitPreview(int room_id);
-  void InvalidateGraphicsKitIndex() { graphics_kit_index_.reset(); }
   // Supplies the detached art-candidate preview and its source revision.
   void ConfigureStagedGraphicsPreview(
       GraphicsEditContext& context, int room_id,

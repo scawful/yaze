@@ -203,7 +203,7 @@ void RoomGraphicsContent::DrawAssignmentControls(
   }
   if (!catalog_drop_status_.empty()) {
     if (catalog_drop_error_) {
-      ImGui::TextColored(gui::GetErrorColor(), "%s",
+      ImGui::TextColored(gui::GetErrorVec4(), "%s",
                          catalog_drop_status_.c_str());
     } else {
       ImGui::TextWrapped("%s", catalog_drop_status_.c_str());
@@ -714,7 +714,7 @@ void RoomGraphicsContent::Draw(bool* p_open) {
       gui::AutoRegisterLastItem("combo", "Try Kit");
       if (!preview_kit_status_.empty()) {
         if (preview_kit_error_) {
-          ImGui::TextColored(gui::GetErrorColor(), "%s",
+          ImGui::TextColored(gui::GetErrorVec4(), "%s",
                              preview_kit_status_.c_str());
         } else {
           ImGui::TextDisabled("%s", preview_kit_status_.c_str());
@@ -803,7 +803,7 @@ void RoomGraphicsContent::Draw(bool* p_open) {
       gui::AutoRegisterLastItem("button", absl::StrFormat("Slot %02d", i));
       if (i < 8 && ImGui::BeginDragDropTarget()) {
         draw_list->AddRect(start, end,
-                           ImGui::GetColorU32(gui::GetSuccessColor()), 0.0f, 0,
+                           ImGui::GetColorU32(gui::GetSuccessVec4()), 0.0f, 0,
                            2.0f);
         if (const ImGuiPayload* payload =
                 ImGui::AcceptDragDropPayload(gui::kDragPayloadCatalogArt);
