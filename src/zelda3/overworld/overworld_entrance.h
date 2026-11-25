@@ -183,18 +183,67 @@ absl::Status SaveEntrances(Rom* rom,
                            const core::RomAddressOverrides& addresses);
 absl::Status SaveHoles(Rom* rom, const std::vector<OverworldEntrance>& holes);
 
+inline std::optional<size_t> FindFirstAvailableEntranceSlot(
+    const std::vector<OverworldEntrance>& entries) {
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (entries[i].deleted) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
 inline absl::StatusOr<OverworldEntranceTileTypes> LoadEntranceTileTypes(
-    Rom* rom) {
-  OverworldEntranceTileTypes tiletypes;
-  for (int i = 0; i < kNumEntranceTileTypes; i++) {
+    const Rom* rom) {
+  if (!rom || !rom->is_loaded()) {
+    return absl::InvalidArgumentError(
+        "ROM must be loaded to read entrance tile types");
+  }
+  constexpr size_t kTableBytes =
+      static_cast<size_t>(kNumEntranceTileTypes) * sizeof(uint16_t);
+  if (static_cast<size_t>(kEntranceTileTypePtrLow) + kTableBytes >
+          rom->size() ||
+      static_cast<size_t>(kEntranceTileTypePtrHigh) + kTableBytes >
+          rom->size()) {
+    return absl::OutOfRangeError(
+        "ROM is too small for ValidDoorTypes entrance tile type tables");
+  }
+
+  OverworldEntranceTileTypes tiletypes{};
+  for (int i = 0; i < kNumEntranceTileTypes; ++i) {
     ASSIGN_OR_RETURN(auto value_low,
-                     rom->ReadWord(kEntranceTileTypePtrLow + i));
+                     rom->ReadWord(kEntranceTileTypePtrLow + (i * 2)));
     tiletypes.low[i] = value_low;
     ASSIGN_OR_RETURN(auto value_high,
-                     rom->ReadWord(kEntranceTileTypePtrHigh + i));
+                     rom->ReadWord(kEntranceTileTypePtrHigh + (i * 2)));
     tiletypes.high[i] = value_high;
   }
   return tiletypes;
+}
+
+inline absl::Status SaveEntranceTileTypes(
+    Rom* rom, const OverworldEntranceTileTypes& tiletypes) {
+  if (!rom || !rom->is_loaded()) {
+    return absl::InvalidArgumentError(
+        "ROM must be loaded to write entrance tile types");
+  }
+  constexpr size_t kTableBytes =
+      static_cast<size_t>(kNumEntranceTileTypes) * sizeof(uint16_t);
+  if (static_cast<size_t>(kEntranceTileTypePtrLow) + kTableBytes >
+          rom->size() ||
+      static_cast<size_t>(kEntranceTileTypePtrHigh) + kTableBytes >
+          rom->size()) {
+    return absl::OutOfRangeError(
+        "ROM is too small for ValidDoorTypes entrance tile type tables");
+  }
+
+  for (int i = 0; i < kNumEntranceTileTypes; ++i) {
+    RETURN_IF_ERROR(
+        rom->WriteShort(kEntranceTileTypePtrLow + (i * 2), tiletypes.low[i]));
+    RETURN_IF_ERROR(
+        rom->WriteShort(kEntranceTileTypePtrHigh + (i * 2), tiletypes.high[i]));
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace yaze::zelda3

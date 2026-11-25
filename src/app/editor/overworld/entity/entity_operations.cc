@@ -334,6 +334,7 @@ absl::StatusOr<zelda3::OverworldEntrance*> InsertEntrance(
       if (holes[i].deleted) {
         // Reuse deleted slot
         holes[i].deleted = false;
+        holes[i].entity_id_ = static_cast<int>(i);
         holes[i].map_id_ = map_id;
         holes[i].x_ = static_cast<int>(snapped_pos.x);
         holes[i].y_ = static_cast<int>(snapped_pos.y);
@@ -361,6 +362,7 @@ absl::StatusOr<zelda3::OverworldEntrance*> InsertEntrance(
         // Reuse deleted slot
         entrances->at(i).authoring_placement_id.reset();
         entrances->at(i).deleted = false;
+        entrances->at(i).entity_id_ = static_cast<int>(i);
         entrances->at(i).map_id_ = map_id;
         entrances->at(i).x_ = static_cast<int>(snapped_pos.x);
         entrances->at(i).y_ = static_cast<int>(snapped_pos.y);
@@ -403,6 +405,7 @@ absl::StatusOr<zelda3::OverworldExit*> InsertExit(zelda3::Overworld* overworld,
       // Reuse deleted slot
       exits[i].authoring_placement_id.reset();
       exits[i].deleted_ = false;
+      exits[i].entity_id_ = static_cast<int>(i);
       exits[i].map_id_ = map_id;
       exits[i].x_ = static_cast<int>(snapped_pos.x);
       exits[i].y_ = static_cast<int>(snapped_pos.y);

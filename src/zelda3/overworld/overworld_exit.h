@@ -160,6 +160,57 @@ class OverworldExit : public GameEntity {
   void UpdateMapProperties(uint16_t map_id, const void* context) override;
 };
 
+enum class ExitDoorOverlayStyle {
+  kNone = 0,
+  kWooden = 1,
+  kBombable = 2,
+  kSanctuary = 3,
+  kPalace = 4,
+};
+
+struct ExitDoorOverlayGeometry {
+  ExitDoorOverlayStyle style = ExitDoorOverlayStyle::kNone;
+  int parent_map_id = 0;
+  int local_tile_x = 0;
+  int local_tile_y = 0;
+  int world_x = 0;
+  int world_y = 0;
+  int width_px = 32;
+  int height_px = 16;
+
+  bool has_door() const { return style != ExitDoorOverlayStyle::kNone; }
+};
+
+const char* ExitDoorOverlayStyleLabel(ExitDoorOverlayStyle style);
+
+int ResolveExitParentMapId(const OverworldExit& exit,
+                           const Overworld* overworld = nullptr);
+
+void GetExitAreaTileBounds(int parent_map_id, const Overworld* overworld,
+                           int* max_tile_x, int* max_tile_y);
+
+bool DecodeExitDoorWord(uint16_t raw_word, int* out_local_tile_x,
+                        int* out_local_tile_y, bool* out_high_flag);
+
+uint16_t EncodeExitDoorWord(int local_tile_x, int local_tile_y, bool high_flag);
+
+ExitDoorOverlayGeometry DecodeExitDoorOverlay(
+    const OverworldExit& exit, const Overworld* overworld = nullptr);
+
+void EncodeExitDoorOverlay(ExitDoorOverlayStyle style, int local_tile_x,
+                           int local_tile_y, uint16_t* out_door_type_1,
+                           uint16_t* out_door_type_2);
+
+void SetExitDoorOverlayFromWorldPos(OverworldExit* exit,
+                                    ExitDoorOverlayStyle style, int world_x,
+                                    int world_y,
+                                    const Overworld* overworld = nullptr);
+
+void SnapExitDoorOverlayToExit(
+    OverworldExit* exit,
+    ExitDoorOverlayStyle style_if_none = ExitDoorOverlayStyle::kWooden,
+    const Overworld* overworld = nullptr);
+
 absl::StatusOr<std::vector<OverworldExit>> LoadExits(Rom* rom);
 absl::Status SaveExits(Rom* rom, const std::vector<OverworldExit>& exits);
 

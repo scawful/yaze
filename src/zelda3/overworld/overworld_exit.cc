@@ -388,4 +388,222 @@ absl::Status SaveExits(Rom* rom, const std::vector<OverworldExit>& exits) {
   return absl::OkStatus();
 }
 
+const char* ExitDoorOverlayStyleLabel(ExitDoorOverlayStyle style) {
+  switch (style) {
+    case ExitDoorOverlayStyle::kNone:
+      return "None";
+    case ExitDoorOverlayStyle::kWooden:
+      return "Wooden Door";
+    case ExitDoorOverlayStyle::kBombable:
+      return "Bombable Door";
+    case ExitDoorOverlayStyle::kSanctuary:
+      return "Sanctuary Door";
+    case ExitDoorOverlayStyle::kPalace:
+      return "Castle / Palace Door";
+  }
+  return "None";
+}
+
+int ResolveExitParentMapId(const OverworldExit& exit,
+                           const Overworld* overworld) {
+  int parent_map_id = static_cast<int>(exit.map_id_);
+  if (overworld != nullptr && parent_map_id >= 0 &&
+      parent_map_id < overworld->materialized_map_count()) {
+    if (const auto* map = overworld->overworld_map(parent_map_id)) {
+      const int map_parent = map->parent();
+      if (map_parent >= 0 && map_parent != 0xFF) {
+        parent_map_id = map_parent;
+      }
+    }
+  }
+  return parent_map_id;
+}
+
+void GetExitAreaTileBounds(int parent_map_id, const Overworld* overworld,
+                           int* max_tile_x, int* max_tile_y) {
+  int max_x = 63;
+  int max_y = 63;
+  if (overworld != nullptr && parent_map_id >= 0 &&
+      parent_map_id < overworld->materialized_map_count()) {
+    if (const auto* map = overworld->overworld_map(parent_map_id)) {
+      switch (map->area_size()) {
+        case AreaSizeEnum::SmallArea:
+          max_x = 31;
+          max_y = 31;
+          break;
+        case AreaSizeEnum::WideArea:
+          max_x = 63;
+          max_y = 31;
+          break;
+        case AreaSizeEnum::TallArea:
+          max_x = 31;
+          max_y = 63;
+          break;
+        case AreaSizeEnum::LargeArea:
+          max_x = 63;
+          max_y = 63;
+          break;
+      }
+    }
+  }
+  if (max_tile_x != nullptr) {
+    *max_tile_x = max_x;
+  }
+  if (max_tile_y != nullptr) {
+    *max_tile_y = max_y;
+  }
+}
+
+bool DecodeExitDoorWord(uint16_t raw_word, int* out_local_tile_x,
+                        int* out_local_tile_y, bool* out_high_flag) {
+  if (raw_word == 0x0000 || raw_word == 0xFFFF) {
+    return false;
+  }
+  const uint16_t vram_word_offset = raw_word & 0x1FFF;
+  const uint16_t tile_index = vram_word_offset >> 1;
+  if (out_local_tile_x != nullptr) {
+    *out_local_tile_x = static_cast<int>(tile_index & 0x3F);
+  }
+  if (out_local_tile_y != nullptr) {
+    *out_local_tile_y = static_cast<int>((tile_index >> 6) & 0x3F);
+  }
+  if (out_high_flag != nullptr) {
+    *out_high_flag = (raw_word & 0x8000) != 0;
+  }
+  return true;
+}
+
+uint16_t EncodeExitDoorWord(int local_tile_x, int local_tile_y,
+                            bool high_flag) {
+  const int clamped_x = std::clamp(local_tile_x, 0, 63);
+  const int clamped_y = std::clamp(local_tile_y, 0, 63);
+  const uint16_t tile_index =
+      static_cast<uint16_t>(((clamped_y & 0x3F) << 6) | (clamped_x & 0x3F));
+  return static_cast<uint16_t>((tile_index << 1) | (high_flag ? 0x8000 : 0));
+}
+
+ExitDoorOverlayGeometry DecodeExitDoorOverlay(const OverworldExit& exit,
+                                              const Overworld* overworld) {
+  ExitDoorOverlayGeometry geom;
+  geom.parent_map_id = ResolveExitParentMapId(exit, overworld);
+  const int local_map = (geom.parent_map_id >= 0x80)
+                            ? (geom.parent_map_id - 0x80)
+                            : (geom.parent_map_id % 64);
+  const int origin_x = (local_map % 8) * 512;
+  const int origin_y = (local_map / 8) * 512;
+
+  bool high_flag = false;
+  if (DecodeExitDoorWord(exit.door_type_2_, &geom.local_tile_x,
+                         &geom.local_tile_y, &high_flag)) {
+    geom.style = high_flag ? ExitDoorOverlayStyle::kPalace
+                           : ExitDoorOverlayStyle::kSanctuary;
+    geom.width_px = 32;
+    geom.height_px = 32;
+  } else if (DecodeExitDoorWord(exit.door_type_1_, &geom.local_tile_x,
+                                &geom.local_tile_y, &high_flag)) {
+    geom.style = high_flag ? ExitDoorOverlayStyle::kBombable
+                           : ExitDoorOverlayStyle::kWooden;
+    geom.width_px = 32;
+    geom.height_px = 16;
+  } else {
+    geom.style = ExitDoorOverlayStyle::kNone;
+    geom.local_tile_x = 0;
+    geom.local_tile_y = 0;
+  }
+
+  if (geom.has_door()) {
+    geom.world_x = origin_x + (geom.local_tile_x * 16);
+    geom.world_y = origin_y + (geom.local_tile_y * 16);
+  }
+  return geom;
+}
+
+void EncodeExitDoorOverlay(ExitDoorOverlayStyle style, int local_tile_x,
+                           int local_tile_y, uint16_t* out_door_type_1,
+                           uint16_t* out_door_type_2) {
+  uint16_t door1 = 0;
+  uint16_t door2 = 0;
+  int clamped_x = std::clamp(local_tile_x, 0, 63);
+  int clamped_y = std::clamp(local_tile_y, 0, 63);
+
+  switch (style) {
+    case ExitDoorOverlayStyle::kNone:
+      break;
+    case ExitDoorOverlayStyle::kWooden:
+      if (clamped_x == 0 && clamped_y == 0) {
+        // 0x0000 means disabled in ALTTP; avoid an invisible/no-op encode.
+        clamped_x = 1;
+      }
+      door1 = EncodeExitDoorWord(clamped_x, clamped_y, /*high_flag=*/false);
+      break;
+    case ExitDoorOverlayStyle::kBombable:
+      door1 = EncodeExitDoorWord(clamped_x, clamped_y, /*high_flag=*/true);
+      break;
+    case ExitDoorOverlayStyle::kSanctuary:
+      if (clamped_x == 0 && clamped_y == 0) {
+        clamped_x = 1;
+      }
+      door2 = EncodeExitDoorWord(clamped_x, clamped_y, /*high_flag=*/false);
+      break;
+    case ExitDoorOverlayStyle::kPalace:
+      door2 = EncodeExitDoorWord(clamped_x, clamped_y, /*high_flag=*/true);
+      break;
+  }
+
+  if (out_door_type_1 != nullptr) {
+    *out_door_type_1 = door1;
+  }
+  if (out_door_type_2 != nullptr) {
+    *out_door_type_2 = door2;
+  }
+}
+
+void SetExitDoorOverlayFromWorldPos(OverworldExit* exit,
+                                    ExitDoorOverlayStyle style, int world_x,
+                                    int world_y, const Overworld* overworld) {
+  if (exit == nullptr) {
+    return;
+  }
+  if (style == ExitDoorOverlayStyle::kNone) {
+    exit->door_type_1_ = 0;
+    exit->door_type_2_ = 0;
+    return;
+  }
+  const int parent_map_id = ResolveExitParentMapId(*exit, overworld);
+  const int local_map =
+      (parent_map_id >= 0x80) ? (parent_map_id - 0x80) : (parent_map_id % 64);
+  const int origin_x = (local_map % 8) * 512;
+  const int origin_y = (local_map / 8) * 512;
+
+  int max_tile_x = 63;
+  int max_tile_y = 63;
+  GetExitAreaTileBounds(parent_map_id, overworld, &max_tile_x, &max_tile_y);
+
+  const int snapped_x = ((world_x + 8) / 16) * 16;
+  const int snapped_y = ((world_y + 8) / 16) * 16;
+  const int local_tile_x =
+      std::clamp((snapped_x - origin_x) / 16, 0, max_tile_x);
+  const int local_tile_y =
+      std::clamp((snapped_y - origin_y) / 16, 0, max_tile_y);
+
+  EncodeExitDoorOverlay(style, local_tile_x, local_tile_y, &exit->door_type_1_,
+                        &exit->door_type_2_);
+}
+
+void SnapExitDoorOverlayToExit(OverworldExit* exit,
+                               ExitDoorOverlayStyle style_if_none,
+                               const Overworld* overworld) {
+  if (exit == nullptr) {
+    return;
+  }
+  const auto current = DecodeExitDoorOverlay(*exit, overworld);
+  const ExitDoorOverlayStyle style =
+      current.has_door() ? current.style
+                         : (style_if_none == ExitDoorOverlayStyle::kNone
+                                ? ExitDoorOverlayStyle::kWooden
+                                : style_if_none);
+  SetExitDoorOverlayFromWorldPos(exit, style, static_cast<int>(exit->x_),
+                                 static_cast<int>(exit->y_), overworld);
+}
+
 }  // namespace yaze::zelda3

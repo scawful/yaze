@@ -840,6 +840,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/tile_object_handler_test.cc
     unit/editor/sprite_door_handler_test.cc
     unit/editor/interaction_coordinator_test.cc
+    unit/zelda3/overworld_entrance_door_test.cc
     # Platform Tests
     platform/sdl3_audio_backend_test.cc
     platform/window_backend_test.cc

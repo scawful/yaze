@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_OVERWORLD_OVERWORLD_ENTITY_RENDERER_H
 #define YAZE_APP_EDITOR_OVERWORLD_OVERWORLD_ENTITY_RENDERER_H
 
+#include <cstddef>
 #include <memory>
 #include <vector>
 #include "app/editor/sprite/actor_canvas_preview.h"
@@ -13,6 +14,7 @@
 #include "zelda3/common.h"
 #include "zelda3/overworld/fly_locations.h"
 #include "zelda3/overworld/overworld.h"
+#include "zelda3/overworld/overworld_exit.h"
 
 namespace yaze {
 class Rom;
@@ -114,6 +116,14 @@ class OverworldEntityRenderer {
   bool show_fly_locations() const { return show_fly_locations_; }
   void set_show_fly_locations(bool show) { show_fly_locations_ = show; }
 
+  // Door Overlay canvas hover/drag proxy for Exit door_type_1_ / door_type_2_.
+  zelda3::OverworldExit* door_overlay_proxy() { return &door_overlay_proxy_; }
+  const zelda3::OverworldExit* door_overlay_proxy() const {
+    return &door_overlay_proxy_;
+  }
+  size_t door_overlay_exit_index() const { return door_overlay_exit_index_; }
+  void ClearDoorOverlayDrag() { door_overlay_drag_candidate_ = false; }
+
  private:
   void DrawExitsForWorld(const gui::CanvasRuntime& rt, int world);
   void DrawEntrancesForWorld(const gui::CanvasRuntime& rt, int world);
@@ -132,6 +142,10 @@ class OverworldEntityRenderer {
   bool logged_missing_expanded_fly_symbols_ = false;
   bool logged_fly_load_error_ = false;
   std::vector<zelda3::FlyLocation> fly_locations_;
+  zelda3::OverworldExit door_overlay_proxy_{};
+  size_t door_overlay_exit_index_ = 0;
+  ImVec2 door_overlay_start_pos_{0.0f, 0.0f};
+  bool door_overlay_drag_candidate_ = false;
 };
 
 }  // namespace editor

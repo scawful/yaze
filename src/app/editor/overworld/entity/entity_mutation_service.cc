@@ -48,27 +48,128 @@ EntityMutationService::MutationResult EntityMutationService::InsertEntity(
   MutationResult result;
 
   if (type == "entrance") {
+    auto* records = overworld_.mutable_entrances();
+    std::optional<size_t> free_row;
+    std::optional<zelda3::OverworldEntrance> before_snapshot;
+    if (records) {
+      for (size_t i = 0; i < records->size(); ++i) {
+        if (records->at(i).deleted) {
+          free_row = i;
+          before_snapshot = records->at(i);
+          break;
+        }
+      }
+    }
     auto res = editor::InsertEntrance(&overworld_, pos, map_id, false);
     if (res.ok()) {
       result.entity = *res;
+      if (history_ && records && free_row && before_snapshot &&
+          *free_row < records->size() && &records->at(*free_row) == *res) {
+        const size_t row = *free_row;
+        const zelda3::OverworldEntrance after = **res;
+        auto restore =
+            [records,
+             row](const zelda3::OverworldEntrance& value) -> absl::Status {
+          if (!records || row >= records->size()) {
+            return absl::FailedPreconditionError(
+                "The inserted entrance row is gone");
+          }
+          records->at(row) = value;
+          return absl::OkStatus();
+        };
+        history_->Push(std::make_unique<
+                       OverworldRecordEditAction<zelda3::OverworldEntrance>>(
+            *before_snapshot, after, std::move(restore),
+            "Insert overworld entrance"));
+      }
+      if (overworld_.rom()) {
+        overworld_.rom()->set_dirty(true);
+      }
     } else {
       result.status = res.status();
       result.error_message =
           "Cannot insert entrance: " + std::string(res.status().message());
     }
   } else if (type == "hole") {
+    auto* records = overworld_.mutable_holes();
+    std::optional<size_t> free_row;
+    std::optional<zelda3::OverworldEntrance> before_snapshot;
+    if (records) {
+      for (size_t i = 0; i < records->size(); ++i) {
+        if (records->at(i).deleted) {
+          free_row = i;
+          before_snapshot = records->at(i);
+          break;
+        }
+      }
+    }
     auto res = editor::InsertEntrance(&overworld_, pos, map_id, true);
     if (res.ok()) {
       result.entity = *res;
+      if (history_ && records && free_row && before_snapshot &&
+          *free_row < records->size() && &records->at(*free_row) == *res) {
+        const size_t row = *free_row;
+        const zelda3::OverworldEntrance after = **res;
+        auto restore =
+            [records,
+             row](const zelda3::OverworldEntrance& value) -> absl::Status {
+          if (!records || row >= records->size()) {
+            return absl::FailedPreconditionError(
+                "The inserted hole row is gone");
+          }
+          records->at(row) = value;
+          return absl::OkStatus();
+        };
+        history_->Push(std::make_unique<
+                       OverworldRecordEditAction<zelda3::OverworldEntrance>>(
+            *before_snapshot, after, std::move(restore),
+            "Insert overworld hole"));
+      }
+      if (overworld_.rom()) {
+        overworld_.rom()->set_dirty(true);
+      }
     } else {
       result.status = res.status();
       result.error_message =
           "Cannot insert hole: " + std::string(res.status().message());
     }
   } else if (type == "exit") {
+    auto* records = overworld_.mutable_exits();
+    std::optional<size_t> free_row;
+    std::optional<zelda3::OverworldExit> before_snapshot;
+    if (records) {
+      for (size_t i = 0; i < records->size(); ++i) {
+        if (records->at(i).deleted_) {
+          free_row = i;
+          before_snapshot = records->at(i);
+          break;
+        }
+      }
+    }
     auto res = editor::InsertExit(&overworld_, pos, map_id);
     if (res.ok()) {
       result.entity = *res;
+      if (history_ && records && free_row && before_snapshot &&
+          *free_row < records->size() && &records->at(*free_row) == *res) {
+        const size_t row = *free_row;
+        const zelda3::OverworldExit after = **res;
+        auto restore =
+            [records, row](const zelda3::OverworldExit& value) -> absl::Status {
+          if (!records || row >= records->size()) {
+            return absl::FailedPreconditionError(
+                "The inserted exit row is gone");
+          }
+          records->at(row) = value;
+          return absl::OkStatus();
+        };
+        history_->Push(
+            std::make_unique<OverworldRecordEditAction<zelda3::OverworldExit>>(
+                *before_snapshot, after, std::move(restore),
+                "Insert overworld exit"));
+      }
+      if (overworld_.rom()) {
+        overworld_.rom()->set_dirty(true);
+      }
     } else {
       result.status = res.status();
       result.error_message =
@@ -307,6 +408,35 @@ EntityMutationService::MutationResult EntityMutationService::DeleteExit(
 zelda3::OverworldItem* EntityMutationService::ResolveNextSelection(
     const zelda3::OverworldItem& anchor_identity) {
   return editor::FindNearestItemForSelection(&overworld_, anchor_identity);
+}
+
+absl::Status EntityMutationService::CommitDoorCatalogEdit(
+    const zelda3::OverworldDoorCatalog& before,
+    const zelda3::OverworldDoorCatalog& after,
+    zelda3::OverworldDoorCatalog* live_catalog,
+    const std::string& description) {
+  Rom* rom = overworld_.mutable_rom();
+  if (!rom || !rom->is_loaded()) {
+    return absl::FailedPreconditionError(
+        "ROM must be loaded to edit overworld door tables");
+  }
+  auto apply_catalog =
+      [rom, live_catalog](
+          const zelda3::OverworldDoorCatalog& value) -> absl::Status {
+    RETURN_IF_ERROR(zelda3::SaveOverworldDoorCatalog(rom, value));
+    if (live_catalog != nullptr) {
+      *live_catalog = value;
+    }
+    rom->set_dirty(true);
+    return absl::OkStatus();
+  };
+  RETURN_IF_ERROR(apply_catalog(after));
+  if (history_ != nullptr) {
+    history_->Push(std::make_unique<
+                   OverworldRecordEditAction<zelda3::OverworldDoorCatalog>>(
+        before, after, std::move(apply_catalog), description));
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace editor
