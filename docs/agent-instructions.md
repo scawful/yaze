@@ -3,7 +3,6 @@
 
 Active instruction files (kept short for model compliance):
 - AGENTS.md (canonical router; Claude/Codex/Cursor read this)
-- GEMINI.md (Gemini-specific overlay)
 
 Detailed guidance:
 - ../.context/knowledge/agent-reference.md
