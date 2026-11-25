@@ -24,10 +24,15 @@
 #include "zelda3/gfx_sheet_inventory.h"
 #include "zelda3/graphics_sheet_store.h"
 
+namespace yaze::gui {
+struct CatalogArtDragPayload;
+}
+
 namespace yaze {
 namespace editor {
 
 class GraphicsScratchView;
+struct CatalogAssetPreview;
 struct ImportedSheetImage;
 
 /**
@@ -184,6 +189,9 @@ class PixelEditorPanel : public WindowContent {
   void DrawDonorControls();
   void DrawDonorPicker();
   void AcceptDonorStamp();
+  void AcceptCanvasExternalDrops();
+  void ApplyCatalogArtDropAtCursor(const CatalogAssetPreview& asset,
+                                   const gui::CatalogArtDragPayload& drop);
   void PaintDonorStamp(int x, int y);
   absl::Status CaptureDonorStamp();
   absl::Status CheckStampPlacement(const PixelSelection& stamp, int x, int y,
@@ -204,9 +212,13 @@ class PixelEditorPanel : public WindowContent {
   void DrawLeftToolbox();
   void DrawIndexSwapBody();
   void DrawSwapColorsPopup();
+  void DrawCanvasContextMenu();
   void DrawSymmetryPopup();
   void DrawTransformPopup();
   void DrawPoppedOutCanvases();
+  float ActiveZoom() const;
+  void SetActiveZoom(float zoom);
+  void RequestActiveFit();
   gui::Canvas& ActiveCanvas() {
     return active_canvas_ ? *active_canvas_ : canvas_;
   }
@@ -454,12 +466,18 @@ class PixelEditorPanel : public WindowContent {
   gui::Canvas canvas_{"PixelEditorCanvas", ImVec2(128, 32),
                       gui::CanvasGridSize::k8x8};
   gui::Canvas* active_canvas_ = &canvas_;
+  struct PopoutViewState {
+    float zoom = 4.0f;
+    bool fit_requested = false;
+  };
   std::vector<uint16_t> popped_out_sheets_;
   std::vector<uint64_t> popped_out_scratch_assets_;
   std::map<std::string, std::unique_ptr<gui::Canvas>> popout_canvases_;
+  std::map<std::string, PopoutViewState> popout_view_states_;
   std::string active_stroke_popout_key_;
   std::string rendering_popout_key_;
   std::string focus_popout_key_;
+  bool request_swap_colors_popup_ = false;
   AnnotationCanvasTool annotation_tool_;
   std::function<const project::YazeProject*()> project_provider_;
 

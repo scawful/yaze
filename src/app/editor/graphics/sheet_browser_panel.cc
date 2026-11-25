@@ -153,11 +153,8 @@ absl::Status SheetBrowserPanel::Update() {
       DrawSelectedSheetInfo();
       if (ImGui::CollapsingHeader(tr("Catalog"))) {
         gui::AutoRegisterLastItem("header", "Catalog");
-        ImGui::BeginChild("##CatalogTileTransfer", ImVec2(0, 220),
-                          ImGuiChildFlags_Borders);
         DrawCatalogTileBrowser(catalog_browser_, *state_, undo_manager_,
                                SheetUsageSummary(state_->current_sheet_id));
-        ImGui::EndChild();
       } else {
         gui::AutoRegisterLastItem("header", "Catalog");
       }
@@ -1633,22 +1630,7 @@ void SheetBrowserPanel::DrawPngTransfer(uint16_t sheet_id) {
   };
 
   if (ImGui::Button(ICON_MD_FILE_DOWNLOAD " Export sheet PNG")) {
-    auto palette = PngPalette(sheet_id);
-    auto png = palette.ok()
-                   ? ExportSheetPixelsPng(sheet_id, pixels, *palette)
-                   : absl::StatusOr<std::vector<uint8_t>>(palette.status());
-    if (!png.ok()) {
-      SetPngStatus(std::string(png.status().message()), true);
-    } else {
-      const std::string path =
-          save_path(absl::StrFormat("sheet_%02X", sheet_id));
-      if (!path.empty()) {
-        const absl::Status status = util::WriteBinaryFile(path, *png);
-        SetPngStatus(
-            status.ok() ? "Exported " + path : std::string(status.message()),
-            !status.ok());
-      }
-    }
+    ExportSheetPngWithDialog(sheet_id);
   }
   ImGui::SameLine();
   if (ImGui::Button(ICON_MD_FILE_UPLOAD " Import into sheet")) {
@@ -2102,6 +2084,31 @@ void SheetBrowserPanel::DrawSheetGrid() {
   ImGui::EndChild();
 }
 
+void SheetBrowserPanel::ExportSheetPngWithDialog(uint16_t sheet_id) {
+  const auto& sheets = gfx::Arena::Get().gfx_sheets();
+  const std::vector<uint8_t> pixels = sheet_id < sheets.size()
+                                          ? sheets[sheet_id].vector()
+                                          : std::vector<uint8_t>{};
+  auto palette = PngPalette(sheet_id);
+  auto png = palette.ok()
+                 ? ExportSheetPixelsPng(sheet_id, pixels, *palette)
+                 : absl::StatusOr<std::vector<uint8_t>>(palette.status());
+  if (!png.ok()) {
+    SetPngStatus(std::string(png.status().message()), true);
+    return;
+  }
+  const std::string path =
+      png_path_.empty() ? util::FileDialogWrapper::ShowSaveFileDialog(
+                              absl::StrFormat("sheet_%02X", sheet_id), "png")
+                        : png_path_;
+  if (!path.empty()) {
+    const absl::Status status = util::WriteBinaryFile(path, *png);
+    SetPngStatus(
+        status.ok() ? "Exported " + path : std::string(status.message()),
+        !status.ok());
+  }
+}
+
 void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap) {
   const float fit_scale =
       std::min(thumbnail_scale_,
@@ -2263,6 +2270,28 @@ void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap) {
   }
 
   gui::BeginGfxSheetDragSource(static_cast<uint16_t>(sheet_id), game_data_);
+
+  if (ImGui::BeginPopupContextWindow("##SheetThumbCtx",
+                                     ImGuiPopupFlags_MouseButtonRight)) {
+    const uint16_t sid = static_cast<uint16_t>(sheet_id);
+    if (ImGui::MenuItem(ICON_MD_TAB " Open in New Tab")) {
+      state_->SelectSheet(sid);
+      ApplyUsageDefaultPaletteIfNeeded(*state_, sid, inventory_).IgnoreError();
+    }
+    if (ImGui::MenuItem(ICON_MD_OPEN_IN_NEW " Pop Out Canvas")) {
+      state_->SelectSheet(sid);
+      ApplyUsageDefaultPaletteIfNeeded(*state_, sid, inventory_).IgnoreError();
+      state_->requested_popout_sheet = sid;
+    }
+    if (ImGui::MenuItem(ICON_MD_CONTENT_COPY " Copy Sheet ID")) {
+      const std::string hex = absl::StrFormat("0x%02X", sid);
+      ImGui::SetClipboardText(hex.c_str());
+    }
+    if (ImGui::MenuItem(ICON_MD_FILE_DOWNLOAD " Export PNG")) {
+      ExportSheetPngWithDialog(sid);
+    }
+    ImGui::EndPopup();
+  }
 
   ImGui::EndChild();
 

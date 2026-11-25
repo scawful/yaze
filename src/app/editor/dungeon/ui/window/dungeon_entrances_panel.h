@@ -20,6 +20,8 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
+#include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "imgui/imgui.h"
 #include "util/i18n/tr.h"
 #include "zelda3/common.h"
@@ -537,8 +539,10 @@ class DungeonEntrancesPanel : public WindowContent {
   }
 
   void DrawEntranceList() {
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-    entrance_filter_.Draw(ICON_MD_SEARCH " Filter");
+    ImGui::SetNextItemWidth(-1.0f);
+    entrance_filter_.DrawWithHint(
+        "##EntranceFilter", ICON_MD_SEARCH " Filter entrances or room ID...");
+    gui::AutoRegisterLastItem("input_text", "entrance_filter");
     constexpr int kNumSpawnPoints = zelda3::kNumDungeonSpawnPoints;
     // Infer active capacity from a loaded regular entrance's layout kind.
     int active_entrances = zelda3::kNumRegularDungeonEntrances;
@@ -626,6 +630,7 @@ class DungeonEntrancesPanel : public WindowContent {
 
     CommitSpawnPropertyEdit(slot_index, before, changed);
     DrawCameraSafety(slot_index);
+    DrawVisualCameraControls(slot_index);
 
     const auto camera_before = spawn;
     changed = false;
@@ -691,6 +696,7 @@ class DungeonEntrancesPanel : public WindowContent {
 
     CommitEntrancePropertyEdit(slot_index, before, changed);
     DrawCameraSafety(slot_index);
+    DrawVisualCameraControls(slot_index);
 
     const auto camera_before = entrance;
     changed = false;
@@ -722,6 +728,274 @@ class DungeonEntrancesPanel : public WindowContent {
     }
 
     CommitEntrancePropertyEdit(slot_index, camera_before, changed);
+  }
+
+  void DrawVisualCameraControls(int slot_index) {
+    if (!entrances_ || !spawn_points_) {
+      return;
+    }
+    const bool is_spawn = slot_index < zelda3::kNumDungeonSpawnPoints;
+    const auto capture = [&]() -> DungeonEntranceCameraState {
+      return is_spawn ? CaptureDungeonSpawnCamera((*spawn_points_)[slot_index])
+                      : CaptureDungeonEntranceCamera((*entrances_)[slot_index]);
+    };
+    const auto apply_state = [&](const DungeonEntranceCameraState& next) {
+      if (is_spawn) {
+        const auto before = (*spawn_points_)[slot_index];
+        ApplyDungeonSpawnCameraState(next, &(*spawn_points_)[slot_index]);
+        CommitSpawnPropertyEdit(slot_index, before, true);
+      } else {
+        const auto before = (*entrances_)[slot_index];
+        ApplyDungeonEntranceCameraState(next, &(*entrances_)[slot_index]);
+        CommitEntrancePropertyEdit(slot_index, before, true);
+      }
+    };
+
+    const bool properties_editable =
+        is_spawn
+            ? CanEditDungeonSpawnPoint(slot_index, (*spawn_points_)[slot_index])
+            : CanEditDungeonEntrance(slot_index, (*entrances_)[slot_index]);
+
+    DungeonEntranceCameraState cam = capture();
+    if (cam.room_id < 0 || cam.room_id >= zelda3::kRoomCensusRoomCount) {
+      return;
+    }
+    const int room_base_x = (cam.room_id & 0x0F) * 0x200;
+    const int room_base_y = (cam.room_id >> 4) * 0x200;
+    const int base_page_x = room_base_x >> 8;
+    const int base_page_y = room_base_y >> 8;
+    const auto validation = ValidateDungeonEntranceCamera(cam);
+
+    ImGui::SeparatorText(tr("Visual Camera"));
+    ImGui::BeginDisabled(!properties_editable);
+
+    const float side =
+        std::clamp(ImGui::GetContentRegionAvail().x, 148.0f, 240.0f);
+    const float scale = side / 512.0f;
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+
+    ImGui::InvisibleButton("##EntranceCameraMinimap", ImVec2(side, side),
+                           ImGuiButtonFlags_MouseButtonLeft);
+    gui::AutoRegisterLastItem("canvas", "EntranceCameraMinimap");
+
+    // Backdrop & active quadrant highlight.
+    dl->AddRectFilled(origin, ImVec2(origin.x + side, origin.y + side),
+                      ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                          theme.surface.Darker(0.18f))),
+                      3.0f);
+    const int active_qx = (cam.quadrant & 0x10) != 0 ? 1 : 0;
+    const int active_qy = (cam.quadrant & 0x02) != 0 ? 1 : 0;
+    const ImVec2 q_min(origin.x + active_qx * 256.0f * scale,
+                       origin.y + active_qy * 256.0f * scale);
+    const ImVec2 q_max(q_min.x + 256.0f * scale, q_min.y + 256.0f * scale);
+    dl->AddRectFilled(q_min, q_max,
+                      ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                          theme.primary.WithAlpha(0.28f))));
+
+    // 2x2 quadrant grid lines and quadrant labels.
+    const float mid_x = origin.x + side * 0.5f;
+    const float mid_y = origin.y + side * 0.5f;
+    const ImU32 grid_col = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.border.WithAlpha(0.5f)));
+    dl->AddLine(ImVec2(mid_x, origin.y), ImVec2(mid_x, origin.y + side),
+                grid_col, 1.0f);
+    dl->AddLine(ImVec2(origin.x, mid_y), ImVec2(origin.x + side, mid_y),
+                grid_col, 1.0f);
+    const char* q_labels[4] = {"TL", "TR", "BL", "BR"};
+    const ImU32 q_active_col = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.90f)));
+    const ImU32 q_idle_col = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.text_disabled.WithAlpha(0.65f)));
+    for (int qi = 0; qi < 4; ++qi) {
+      const float qx = origin.x + (qi & 1 ? 256.0f : 0.0f) * scale + 4.0f;
+      const float qy = origin.y + (qi & 2 ? 256.0f : 0.0f) * scale + 2.0f;
+      dl->AddText(ImVec2(qx, qy),
+                  ((qi & 1) == active_qx && ((qi >> 1) & 1) == active_qy)
+                      ? q_active_col
+                      : q_idle_col,
+                  q_labels[qi]);
+    }
+
+    // N/E/S/W camera boundary clamp status (green when valid & matches player,
+    // red when mismatched or out-of-range).
+    const auto& exp_b = validation.expected.boundaries;
+    const bool n_ok = cam.boundaries[0] == exp_b[0] &&
+                      cam.boundaries[1] == exp_b[1] &&
+                      cam.boundaries[0] <= 0x25 && cam.boundaries[1] <= 0x25;
+    const bool s_ok = cam.boundaries[2] == exp_b[2] &&
+                      cam.boundaries[3] == exp_b[3] &&
+                      cam.boundaries[2] <= 0x25 && cam.boundaries[3] <= 0x25;
+    const bool w_ok = cam.boundaries[4] == exp_b[4] &&
+                      cam.boundaries[5] == exp_b[5] &&
+                      cam.boundaries[4] <= 0x1F && cam.boundaries[5] <= 0x1F;
+    const bool e_ok = cam.boundaries[6] == exp_b[6] &&
+                      cam.boundaries[7] == exp_b[7] &&
+                      cam.boundaries[6] <= 0x1F && cam.boundaries[7] <= 0x1F;
+    const ImU32 green_col = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.success.WithAlpha(0.92f)));
+    const ImU32 red_col = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.error.WithAlpha(0.92f)));
+    dl->AddLine(ImVec2(origin.x, origin.y + 1),
+                ImVec2(origin.x + side, origin.y + 1),
+                n_ok ? green_col : red_col, 2.5f);
+    dl->AddLine(ImVec2(origin.x + side - 1, origin.y),
+                ImVec2(origin.x + side - 1, origin.y + side),
+                e_ok ? green_col : red_col, 2.5f);
+    dl->AddLine(ImVec2(origin.x, origin.y + side - 1),
+                ImVec2(origin.x + side, origin.y + side - 1),
+                s_ok ? green_col : red_col, 2.5f);
+    dl->AddLine(ImVec2(origin.x + 1, origin.y),
+                ImVec2(origin.x + 1, origin.y + side),
+                w_ok ? green_col : red_col, 2.5f);
+
+    // 256x224 SNES camera viewport rectangle.
+    const float cam_lx = std::clamp(
+        static_cast<float>(static_cast<int>(cam.camera_x) - room_base_x), 0.0f,
+        256.0f);
+    const float cam_ly = std::clamp(
+        static_cast<float>(static_cast<int>(cam.camera_y) - room_base_y), 0.0f,
+        288.0f);
+    const ImVec2 vp_min(origin.x + cam_lx * scale, origin.y + cam_ly * scale);
+    const ImVec2 vp_max(vp_min.x + 256.0f * scale, vp_min.y + 224.0f * scale);
+    dl->AddRectFilled(vp_min, vp_max,
+                      ImGui::GetColorU32(gui::ConvertColorToImVec4(
+                          theme.accent.WithAlpha(0.14f))));
+    dl->AddRect(vp_min, vp_max,
+                ImGui::GetColorU32(
+                    gui::ConvertColorToImVec4(theme.accent.WithAlpha(0.88f))),
+                0.0f, 0, 1.5f);
+
+    // Camera trigger crosshair.
+    const float trig_lx =
+        std::clamp(static_cast<float>(cam.trigger_x), 0.0f, 511.0f);
+    const float trig_ly =
+        std::clamp(static_cast<float>(cam.trigger_y), 0.0f, 511.0f);
+    const ImVec2 trig_pos(origin.x + trig_lx * scale,
+                          origin.y + trig_ly * scale);
+    const float ch = 6.0f;
+    const ImU32 trig_col = ImGui::GetColorU32(
+        gui::ConvertColorToImVec4(theme.warning.WithAlpha(0.90f)));
+    dl->AddLine(ImVec2(trig_pos.x - ch, trig_pos.y),
+                ImVec2(trig_pos.x + ch, trig_pos.y), trig_col, 1.5f);
+    dl->AddLine(ImVec2(trig_pos.x, trig_pos.y - ch),
+                ImVec2(trig_pos.x, trig_pos.y + ch), trig_col, 1.5f);
+
+    // Clickable / draggable Player spawn pin.
+    const float player_lx = std::clamp(
+        static_cast<float>(static_cast<int>(cam.player_x) - room_base_x), 0.0f,
+        511.0f);
+    const float player_ly = std::clamp(
+        static_cast<float>(static_cast<int>(cam.player_y) - room_base_y), 0.0f,
+        511.0f);
+    const ImVec2 pin_pos(origin.x + player_lx * scale,
+                         origin.y + player_ly * scale);
+    dl->AddCircleFilled(pin_pos, 5.0f, green_col);
+    dl->AddCircle(pin_pos, 5.5f,
+                  ImGui::GetColorU32(
+                      gui::ConvertColorToImVec4(theme.surface.Darker(0.3f))),
+                  0, 1.5f);
+
+    if (properties_editable && ImGui::IsItemActive() &&
+        ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      const ImVec2 mouse = ImGui::GetMousePos();
+      const int nx =
+          std::clamp(static_cast<int>((mouse.x - origin.x) / scale), 0, 0x1FF);
+      const int ny =
+          std::clamp(static_cast<int>((mouse.y - origin.y) / scale), 0, 0x1FF);
+      const uint16_t target_px = static_cast<uint16_t>(room_base_x + nx);
+      const uint16_t target_py = static_cast<uint16_t>(room_base_y + ny);
+      if (target_px != cam.player_x || target_py != cam.player_y) {
+        cam.player_x = target_px;
+        cam.player_y = target_py;
+        apply_state(cam);
+      }
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Room $%03X (512x512)\nPlayer (%04X, %04X) | Camera (%04X, %04X) | "
+          "Trigger (%04X, %04X)\nClick or drag to move Player spawn pin.",
+          cam.room_id, cam.player_x, cam.player_y, cam.camera_x, cam.camera_y,
+          cam.trigger_x, cam.trigger_y);
+    }
+
+    // N/E/S/W clamp indicator pills.
+    const ImVec4 ok_vec = gui::ConvertColorToImVec4(theme.success);
+    const ImVec4 err_vec = gui::ConvertColorToImVec4(theme.error);
+    auto draw_clamp_pill = [&](const char* dir, bool ok) {
+      ImGui::TextColored(ok ? ok_vec : err_vec, "%s:%s", dir, ok ? "OK" : "!");
+    };
+    draw_clamp_pill("N", n_ok);
+    ImGui::SameLine();
+    draw_clamp_pill("E", e_ok);
+    ImGui::SameLine();
+    draw_clamp_pill("S", s_ok);
+    ImGui::SameLine();
+    draw_clamp_pill("W", w_ok);
+
+    // Quadrant quick-buttons (TL / TR / BL / BR).
+    struct QuadBtn {
+      const char* label;
+      uint8_t quad_val;
+      int cam_dx;
+      int cam_dy;
+    };
+    constexpr std::array<QuadBtn, 4> kQuadBtns = {{
+        {"TL", 0x00, 0x000, 0x010},
+        {"TR", 0x10, 0x100, 0x010},
+        {"BL", 0x02, 0x000, 0x110},
+        {"BR", 0x12, 0x100, 0x110},
+    }};
+    for (size_t qi = 0; qi < kQuadBtns.size(); ++qi) {
+      if (qi > 0) {
+        ImGui::SameLine();
+      }
+      const auto& qb = kQuadBtns[qi];
+      const bool cur_q = (cam.quadrant & 0x12) == qb.quad_val;
+      std::optional<gui::StyleColorGuard> btn_guard;
+      if (cur_q) {
+        btn_guard.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+      }
+      if (ImGui::SmallButton(qb.label)) {
+        cam.quadrant = qb.quad_val;
+        cam.camera_x = static_cast<uint16_t>(room_base_x + qb.cam_dx);
+        cam.camera_y = static_cast<uint16_t>(room_base_y + qb.cam_dy);
+        cam.trigger_x =
+            static_cast<uint16_t>((cam.camera_x - room_base_x) + 0x7F);
+        cam.trigger_y =
+            static_cast<uint16_t>((cam.camera_y - room_base_y) + 0x77);
+        apply_state(cam);
+      }
+    }
+
+    // Boundary presets & Snap Camera to Player.
+    if (ImGui::SmallButton("Lock Quadrant")) {
+      const uint8_t px = static_cast<uint8_t>(cam.camera_x >> 8);
+      const uint8_t py = static_cast<uint8_t>(cam.camera_y >> 8);
+      cam.boundaries = {py, py, py, py, px, px, px, px};
+      apply_state(cam);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Full Room")) {
+      const uint8_t qx = static_cast<uint8_t>(cam.camera_x >> 8);
+      const uint8_t qy = static_cast<uint8_t>(cam.camera_y >> 8);
+      cam.boundaries = {
+          qy, static_cast<uint8_t>(base_page_y),
+          qy, static_cast<uint8_t>(base_page_y + 1),
+          qx, static_cast<uint8_t>(base_page_x),
+          qx, static_cast<uint8_t>(base_page_x + 1),
+      };
+      apply_state(cam);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_MY_LOCATION " Snap Camera to Player")) {
+      const auto repaired = BuildRepairedDungeonEntranceCamera(cam);
+      apply_state(repaired);
+    }
+    gui::AutoRegisterLastItem("button", "SnapCameraToPlayer");
+
+    ImGui::EndDisabled();
   }
 
   void CommitEntrancePropertyEdit(int slot_index,

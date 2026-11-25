@@ -1,5 +1,8 @@
 #include "app/editor/graphics/gfx_group_editor.h"
 
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <utility>
 
 #include "absl/strings/str_format.h"
@@ -8,7 +11,9 @@
 #include "app/gui/automation/widget_auto_register.h"
 #include "app/gui/automation/widget_id_registry.h"
 #include "app/gui/core/drag_drop.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
+#include "core/graphics_sheet_labels.h"
 #include "imgui/imgui.h"
 #include "util/macro.h"
 #include "zelda3/gfx_sheet_storage.h"
@@ -113,6 +118,11 @@ absl::Status GfxGroupEditor::EditRoomsetGraphicsSheet(int group, int entry,
   return EditGraphicsSheet(GroupKind::kRoomset, group, entry, sheet);
 }
 
+absl::Status GfxGroupEditor::EditSpritesetGraphicsSheet(int group, int slot,
+                                                        int sheet) {
+  return EditGraphicsSheet(GroupKind::kSpriteset, group, slot, sheet);
+}
+
 absl::Status GfxGroupEditor::EditGraphicsSheet(GroupKind kind, int group,
                                                int slot, int sheet) {
   if (!rom_ || !rom_->is_loaded() || !game_data_ ||
@@ -120,28 +130,38 @@ absl::Status GfxGroupEditor::EditGraphicsSheet(GroupKind kind, int group,
     return absl::FailedPreconditionError("No editable graphics session");
   }
   const bool roomset = kind == GroupKind::kRoomset;
-  const int groups = roomset ? game_data_->room_blockset_ids.size()
-                             : game_data_->main_blockset_ids.size();
-  if (group < 0 || group >= groups || slot < 0 || slot >= (roomset ? 4 : 8) ||
-      sheet < 0 || sheet >= zelda3::GraphicsSheetStore::kSheetCount) {
+  const bool spriteset = kind == GroupKind::kSpriteset;
+  const int groups =
+      roomset     ? static_cast<int>(game_data_->room_blockset_ids.size())
+      : spriteset ? static_cast<int>(game_data_->spriteset_ids.size())
+                  : static_cast<int>(game_data_->main_blockset_ids.size());
+  if (group < 0 || group >= groups || slot < 0 ||
+      slot >= (roomset || spriteset ? 4 : 8) || sheet < 0 ||
+      sheet >= zelda3::GraphicsSheetStore::kSheetCount) {
     return absl::InvalidArgumentError(
         "Choose a valid graphics group, slot and sheet");
+  }
+  if (spriteset && sheet < 115) {
+    return absl::InvalidArgumentError(
+        "Spriteset slots require sheet $73 (115) or higher");
   }
   if (!(roomset && sheet == 0) &&
       (!game_data_->sheet_store.HasSheet(sheet) ||
        zelda3::GetGfxSheetStorageKind(sheet) ==
            zelda3::GfxSheetStorageKind::kCompressed2bpp)) {
     return absl::InvalidArgumentError(
-        "Backgrounds require a loaded 3bpp sheet");
+        "Group slots require a loaded 3bpp sheet");
   }
   const uint8_t before = roomset ? game_data_->room_blockset_ids[group][slot]
-                                 : game_data_->main_blockset_ids[group][slot];
-  const auto after = static_cast<uint8_t>(sheet);
+                         : spriteset
+                             ? game_data_->spriteset_ids[group][slot]
+                             : game_data_->main_blockset_ids[group][slot];
+  const uint8_t after = static_cast<uint8_t>(spriteset ? (sheet - 115) : sheet);
   if (before == after)
     return absl::OkStatus();
   const std::weak_ptr<AssignmentSession> weak = assignment_session_;
   auto apply = [weak, generation = assignment_session_->generation, group, slot,
-                roomset](uint8_t expected, uint8_t value) -> absl::Status {
+                kind](uint8_t expected, uint8_t value) -> absl::Status {
     const auto session = weak.lock();
     if (!session || session->generation != generation || !session->rom ||
         !session->rom->is_loaded() || !session->data ||
@@ -149,23 +169,29 @@ absl::Status GfxGroupEditor::EditGraphicsSheet(GroupKind kind, int group,
       return absl::FailedPreconditionError(
           "Graphics assignment belongs to another session");
     }
-    auto& assigned = roomset ? session->data->room_blockset_ids[group][slot]
-                             : session->data->main_blockset_ids[group][slot];
+    auto& assigned =
+        kind == GroupKind::kRoomset
+            ? session->data->room_blockset_ids[group][slot]
+            : (kind == GroupKind::kSpriteset
+                   ? session->data->spriteset_ids[group][slot]
+                   : session->data->main_blockset_ids[group][slot]);
     if (assigned != expected) {
       return absl::FailedPreconditionError(
           "Graphics assignment changed elsewhere; Undo was not applied");
     }
     assigned = value;
     session->rom->set_dirty(true);
-    if (session->changed) {
-      session->changed(roomset, group);
+    if (session->changed && kind != GroupKind::kSpriteset) {
+      session->changed(kind == GroupKind::kRoomset, group);
     }
     return absl::OkStatus();
   };
   RETURN_IF_ERROR(apply(before, after));
+  const char* kind_label =
+      roomset ? "Roomset" : (spriteset ? "Spriteset" : "Main");
   undo_->Push(std::make_unique<GraphicsSheetAssignmentAction>(
-      roomset ? "Roomset" : "Main", group, roomset ? slot + 3 : slot, before,
-      after, std::move(apply)));
+      kind_label, group, roomset ? slot + 3 : slot, before, after,
+      std::move(apply)));
   return absl::OkStatus();
 }
 
@@ -395,7 +421,140 @@ void GfxGroupEditor::DrawSheetPicker() {
       }
     }
   }
+  if (ImGui::EndChild()) {}
   ImGui::EndChild();
+}
+
+void GfxGroupEditor::AcceptSlotSheetDrop(GroupKind kind, int group, int slot) {
+  gui::GfxSheetDragPayload drop{};
+  if (!gui::AcceptGfxSheetDrop(&drop) || !game_data_) {
+    return;
+  }
+  if (drop.owner != nullptr && drop.owner != game_data_) {
+    return;
+  }
+  const absl::Status st =
+      EditGraphicsSheet(kind, group, slot, static_cast<int>(drop.sheet_id));
+  assignment_error_ = st.ok() ? "" : std::string(st.message());
+}
+
+void GfxGroupEditor::DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
+                                          int current_sheet,
+                                          gfx::SheetRole role,
+                                          int preview_slot) {
+  if (!game_data_ || !rom_ || !rom_->is_loaded()) {
+    return;
+  }
+  const bool roomset = kind == GroupKind::kRoomset;
+  const bool spriteset = kind == GroupKind::kSpriteset;
+  const int min_sheet = spriteset ? 115 : (roomset ? 1 : 0);
+
+  const std::string preview_str = (roomset && current_sheet == 0)
+                                      ? "Inherit"
+                                      : absl::StrFormat("$%02X", current_sheet);
+  const float combo_w = std::max(
+      68.0f, ImGui::CalcTextSize("Inherit  ").x + ImGui::GetFrameHeight());
+  ImGui::SetNextItemWidth(combo_w);
+  const std::string combo_id =
+      absl::StrFormat("##SwapSlot_%d_%d", static_cast<int>(kind), slot);
+  if (ImGui::BeginCombo(combo_id.c_str(), preview_str.c_str(),
+                        ImGuiComboFlags_HeightLarge)) {
+    if (ImGui::IsWindowAppearing()) {
+      swap_search_buf_[0] = '\0';
+      ImGui::SetKeyboardFocusHere();
+    }
+    ImGui::SetNextItemWidth(220.0f);
+    ImGui::InputTextWithHint("##SwapFilter", "Hex ($2A) or label...",
+                             swap_search_buf_, sizeof(swap_search_buf_));
+
+    std::string filter = swap_search_buf_;
+    std::transform(
+        filter.begin(), filter.end(), filter.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (filter.rfind("0x", 0) == 0) {
+      filter.erase(0, 2);
+    } else if (!filter.empty() && filter[0] == '$') {
+      filter.erase(0, 1);
+    }
+
+    if (roomset && (filter.empty() ||
+                    std::string("inherit").find(filter) != std::string::npos ||
+                    filter == "0" || filter == "00")) {
+      if (ImGui::Selectable("00  Inherit (from main group)",
+                            current_sheet == 0)) {
+        const auto st = EditGraphicsSheet(kind, group, slot, 0);
+        assignment_error_ = st.ok() ? "" : std::string(st.message());
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::Separator();
+    }
+
+    std::vector<int> candidates;
+    for (int id = min_sheet; id < zelda3::GraphicsSheetStore::kSheetCount;
+         ++id) {
+      if (!game_data_->sheet_store.HasSheet(id) ||
+          zelda3::GetGfxSheetStorageKind(id) ==
+              zelda3::GfxSheetStorageKind::kCompressed2bpp) {
+        continue;
+      }
+      if (!filter.empty()) {
+        std::string hex = absl::StrFormat("%02x", id);
+        std::string label;
+        if (rom_->resource_label()) {
+          label = rom_->resource_label()->GetLabel("graphics_sheet",
+                                                   std::to_string(id));
+        }
+        std::string label_low = label;
+        std::transform(
+            label_low.begin(), label_low.end(), label_low.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (hex.find(filter) == std::string::npos &&
+            label_low.find(filter) == std::string::npos) {
+          continue;
+        }
+      }
+      candidates.push_back(id);
+    }
+
+    if (ImGui::BeginChild("##SwapSheetList", ImVec2(280.0f, 220.0f),
+                          ImGuiChildFlags_Borders)) {
+      ImGuiListClipper clipper;
+      clipper.Begin(static_cast<int>(candidates.size()), 36.0f);
+      while (clipper.Step()) {
+        for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+          const int id = candidates[row];
+          gui::IdScope row_scope(id);
+          auto* preview =
+              PrepareSheetPreview(id, role, picker_previews_[id], preview_slot);
+          const ImVec2 pos = ImGui::GetCursorScreenPos();
+          std::string lbl;
+          if (rom_->resource_label()) {
+            lbl = rom_->resource_label()->GetLabel("graphics_sheet",
+                                                   std::to_string(id));
+          }
+          const std::string item_text =
+              lbl.empty()
+                  ? absl::StrFormat("$%02X##SwapCand", id)
+                  : absl::StrFormat("$%02X  %s##SwapCand", id, lbl.c_str());
+          if (ImGui::Selectable(item_text.c_str(), id == current_sheet, 0,
+                                ImVec2(0, 32.0f))) {
+            const auto st = EditGraphicsSheet(kind, group, slot, id);
+            assignment_error_ = st.ok() ? "" : std::string(st.message());
+            ImGui::CloseCurrentPopup();
+          }
+          if (preview && preview->texture()) {
+            ImGui::GetWindowDrawList()->AddImage(
+                (ImTextureID)(intptr_t)preview->texture(),
+                ImVec2(pos.x + 148.0f, pos.y + 4.0f),
+                ImVec2(pos.x + 244.0f, pos.y + 28.0f), ImVec2(0, 0),
+                ImVec2(1, 1), IM_COL32_WHITE);
+          }
+        }
+      }
+    }
+    ImGui::EndChild();
+    ImGui::EndCombo();
+  }
 }
 
 }  // namespace yaze::editor

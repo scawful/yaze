@@ -13,6 +13,7 @@ class Rom;
 
 namespace editor {
 
+class DungeonRoomStore;
 class RomSession;
 
 // =============================================================================
@@ -279,6 +280,27 @@ struct JumpToRoomRequestEvent : public Event {
   static JumpToRoomRequestEvent Create(int room, size_t session = 0) {
     JumpToRoomRequestEvent e;
     e.room_id = room;
+    e.session_id = session;
+    return e;
+  }
+};
+
+/**
+ * @brief Request to open the Object Tile Editor on a specific dungeon door.
+ */
+struct OpenDoorTileEditorRequestEvent : public Event {
+  int room_id = -1;
+  size_t door_index = 0;
+  DungeonRoomStore* rooms = nullptr;
+  size_t session_id = 0;
+
+  static OpenDoorTileEditorRequestEvent Create(int room, size_t door,
+                                               DungeonRoomStore* store,
+                                               size_t session = 0) {
+    OpenDoorTileEditorRequestEvent e;
+    e.room_id = room;
+    e.door_index = door;
+    e.rooms = store;
     e.session_id = session;
     return e;
   }

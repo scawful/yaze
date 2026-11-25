@@ -825,5 +825,37 @@ TEST_F(PixelIndexCommandTest,
   EXPECT_EQ(history_.UndoStackSize(), 0u);
 }
 
+TEST_F(PixelIndexCommandTest,
+       ReplacementPlanSupportsFourBppIndicesThroughFifteenAndRejectsUnder3bpp) {
+  auto after = Pattern();
+  after[0] = 8;
+  after[1] = 12;
+  after[2] = 15;
+  const uint64_t mask =
+      (uint64_t{1} << 0) | (uint64_t{1} << 1) | (uint64_t{1} << 2);
+
+  // Default 3bpp cap (max_color_index = 7) rejects indices > 7.
+  auto rejected = PlanPixelIndexReplacement(state_, {{kFirstSheet, 0, mask}},
+                                            {{kFirstSheet, after}},
+                                            "Reject 4bpp indices under 3bpp");
+  EXPECT_EQ(rejected.status().code(), absl::StatusCode::kInvalidArgument);
+
+  // Explicit 4bpp cap (max_color_index = 15) accepts 8..15 cleanly with Undo.
+  auto plan = PlanPixelIndexReplacement(
+      state_, {{kFirstSheet, 0, mask}}, {{kFirstSheet, after}},
+      "4bpp art stamp", /*max_color_index=*/15);
+  ASSERT_TRUE(plan.ok()) << plan.status();
+  EXPECT_EQ(plan->max_color_index, 15u);
+  ASSERT_TRUE(ApplyPixelIndexPlan(state_, history_, *plan).ok());
+  EXPECT_EQ(Pixels(kFirstSheet)[0], 8);
+  EXPECT_EQ(Pixels(kFirstSheet)[1], 12);
+  EXPECT_EQ(Pixels(kFirstSheet)[2], 15);
+  ASSERT_TRUE(history_.Undo().ok());
+  EXPECT_EQ(Pixels(kFirstSheet), Pattern());
+  ASSERT_TRUE(history_.Redo().ok());
+  EXPECT_EQ(Pixels(kFirstSheet)[0], 8);
+  EXPECT_EQ(Pixels(kFirstSheet)[2], 15);
+}
+
 }  // namespace
 }  // namespace yaze::editor

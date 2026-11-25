@@ -13,6 +13,8 @@
 
 #include "absl/strings/str_format.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
+#include "app/editor/dungeon/ui/workbench/dungeon_browser.h"
+#include "app/editor/graphics/graphics_edit_context.h"
 #include "app/editor/system/session/hack_manifest_save_validation.h"
 #include "app/editor/system/workspace/workspace_window_manager.h"
 #include "app/gfx/resource/arena.h"
@@ -4163,6 +4165,129 @@ TEST(ObjectTileEditorPanelTest, StandardObjectSessionRefusesMoveTile) {
     EXPECT_EQ(ObjectTileEditorPanelTestAccess::SelectedCellIndex(panel), 0);
     EXPECT_FALSE(panel.HasUnappliedChanges());
   }
+}
+
+TEST(ObjectTileEditorPanelTest,
+     CompositePixelUnflipResolvesFlippedCellsAndBppClamping) {
+  GraphicsEditContext ctx;
+  ctx.pattern_width = 16;
+  ctx.pattern_height = 16;
+  ctx.targets.push_back(GraphicsEditTarget{
+      .sheet_id = 0x20,
+      .tile_index = 0x11,  // (tx=1, ty=1) => sheet pixel origin (8, 8)
+      .label = "Tile 011",
+  });
+  ctx.pattern_cells = {
+      {0, 0, 0, false, false},
+      {1, 0, 0, true, false},
+      {0, 1, 0, false, true},
+      {1, 1, 0, true, true},
+  };
+
+  // Unflipped top-left cell (0,0), pixel (2, 3) -> src (2, 3).
+  auto p00 = ObjectTileEditorPanel::ResolveCompositePixel(ctx, 2, 3);
+  ASSERT_TRUE(p00.has_value());
+  EXPECT_EQ(p00->sheet_id, 0x20);
+  EXPECT_EQ(p00->tile_index, 0x11);
+  EXPECT_EQ(p00->src_x, 2);
+  EXPECT_EQ(p00->src_y, 3);
+  EXPECT_EQ(p00->sheet_offset, static_cast<uint16_t>((8 + 3) * 128 + (8 + 2)));
+  EXPECT_FALSE(p00->hflip);
+  EXPECT_FALSE(p00->vflip);
+
+  // H-flipped top-right cell (1,0), local (1, 2) -> px (9, 2) -> src (6, 2).
+  auto p10 = ObjectTileEditorPanel::ResolveCompositePixel(ctx, 9, 2);
+  ASSERT_TRUE(p10.has_value());
+  EXPECT_EQ(p10->src_x, 6);
+  EXPECT_EQ(p10->src_y, 2);
+  EXPECT_TRUE(p10->hflip);
+  EXPECT_FALSE(p10->vflip);
+
+  // V-flipped bottom-left cell (0,1), local (4, 1) -> px (4, 9) -> src (4, 6).
+  auto p01 = ObjectTileEditorPanel::ResolveCompositePixel(ctx, 4, 9);
+  ASSERT_TRUE(p01.has_value());
+  EXPECT_EQ(p01->src_x, 4);
+  EXPECT_EQ(p01->src_y, 6);
+  EXPECT_FALSE(p01->hflip);
+  EXPECT_TRUE(p01->vflip);
+
+  // H+V-flipped bottom-right cell (1,1), local (0, 7) -> px (8, 15) -> src (7, 0).
+  auto p11 = ObjectTileEditorPanel::ResolveCompositePixel(ctx, 8, 15);
+  ASSERT_TRUE(p11.has_value());
+  EXPECT_EQ(p11->src_x, 7);
+  EXPECT_EQ(p11->src_y, 0);
+  EXPECT_TRUE(p11->hflip);
+  EXPECT_TRUE(p11->vflip);
+
+  // Out-of-bounds pixels return nullopt cleanly.
+  EXPECT_FALSE(
+      ObjectTileEditorPanel::ResolveCompositePixel(ctx, -1, 0).has_value());
+  EXPECT_FALSE(
+      ObjectTileEditorPanel::ResolveCompositePixel(ctx, 16, 0).has_value());
+
+  // BPP clamping switches between 3bpp (0..7) and 4bpp (0..15).
+  Rom rom;
+  ObjectTileEditorPanel panel(nullptr, &rom);
+  EXPECT_EQ(panel.paint_bpp(), 3);
+  panel.SetPaintColorIndex(14);
+  EXPECT_EQ(panel.paint_color_index(), 7);
+  panel.SetPaintBpp(4);
+  EXPECT_EQ(panel.paint_bpp(), 4);
+  panel.SetPaintColorIndex(14);
+  EXPECT_EQ(panel.paint_color_index(), 14);
+  panel.SetPaintBpp(3);
+  EXPECT_EQ(panel.paint_bpp(), 3);
+  EXPECT_EQ(panel.paint_color_index(), 7);
+}
+
+TEST(ObjectTileEditorPanelTest,
+     MakeDungeonDoorGraphicsEditContextAndOpenForDoorSession) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(MakeEditableStandardObjectRomData()).ok());
+  ASSERT_TRUE(rom.WriteWord(zelda3::kDungeonPalettePointerTable + 2,
+                            3 * zelda3::kDungeonPaletteBytes)
+                  .ok());
+  zelda3::GameData gd(&rom);
+  ConfigureCoordinatorGameData(&gd);
+  std::fill(gd.graphics_buffer.begin(), gd.graphics_buffer.end(), 1);
+
+  DungeonRoomStore rooms(&rom);
+  auto& room = rooms[0];
+  room = zelda3::Room(0, &rom, &gd);
+  room.SetLoaded(true);
+  room.SetTileObjects({});
+  room.SetPalette(5);
+  zelda3::Room::Door door{};
+  door.position = 4;
+  door.type = zelda3::DoorType::NormalDoor;
+  door.direction = zelda3::DoorDirection::North;
+  room.AddDoor(door);
+  room.PrepareForRender();
+
+  auto ctx_or =
+      MakeDungeonDoorGraphicsEditContext(room, room.GetDoors()[0], &gd);
+  ASSERT_TRUE(ctx_or.ok()) << ctx_or.status();
+  EXPECT_FALSE(ctx_or->targets.empty());
+  EXPECT_FALSE(ctx_or->pattern_cells.empty());
+  EXPECT_GT(ctx_or->pattern_width, 0);
+  EXPECT_GT(ctx_or->pattern_height, 0);
+
+  ObjectTileEditorPanel panel(nullptr, &rom);
+  ASSERT_TRUE(panel.OpenForDoor(/*room_id=*/0, /*door_index=*/0, &rooms).ok());
+  EXPECT_TRUE(panel.IsOpen());
+  EXPECT_EQ(panel.edit_mode(),
+            ObjectTileEditorPanel::EditMode::kCompositePixelPaint);
+  ASSERT_TRUE(panel.composite_context().has_value());
+  EXPECT_EQ(panel.composite_context()->pattern_cells.size(),
+            ctx_or->pattern_cells.size());
+}
+
+TEST(ObjectTileEditorPanelTest, DungeonBrowserMatchesHexSubstringAndFolds) {
+  EXPECT_TRUE(workbench::DungeonBrowserMatches("10", 0x105, "Normal Door"));
+  EXPECT_TRUE(workbench::DungeonBrowserMatches("0x10", 0x105, "Normal Door"));
+  EXPECT_TRUE(workbench::DungeonBrowserMatches("$105", 0x105, "Normal Door"));
+  EXPECT_TRUE(workbench::DungeonBrowserMatches("door", 0x105, "Normal Door"));
+  EXPECT_FALSE(workbench::DungeonBrowserMatches("99", 0x105, "Normal Door"));
 }
 
 }  // namespace

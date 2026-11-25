@@ -5,10 +5,13 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
 
@@ -31,13 +34,25 @@ class ProjectWallKitResolver {
   static absl::StatusOr<std::optional<ProjectWallKitResolver>>
   LoadFromCodeFolder(const std::filesystem::path& code_folder);
 
-  bool empty() const { return room_to_profile_.empty(); }
+  bool empty() const {
+    return room_to_profile_.empty() && profiles_.empty() && kit_ids_.empty();
+  }
   bool HasRoom(int room_id) const;
+  bool HasProfile(std::string_view profile_name) const;
+  bool HasKit(std::string_view kit_id) const;
   std::string ProfileNameForRoom(int room_id) const;
   std::string KitNameForRoom(int room_id) const;
+  std::string KitNameForProfile(std::string_view profile_name) const;
+  std::string ProfileNameForKit(std::string_view kit_id) const;
+  std::vector<std::string> ListProfiles() const;
+  std::vector<std::string> ListKits() const;
 
   absl::StatusOr<std::optional<WallKitRoomProfile>> ResolveForRoom(
       int room_id, const Rom& rom) const;
+  absl::StatusOr<std::optional<WallKitRoomProfile>> ResolveForProfile(
+      std::string_view profile_name, const Rom& rom) const;
+  absl::StatusOr<std::optional<WallKitRoomProfile>> ResolveForKit(
+      std::string_view kit_id, const Rom& rom) const;
 
   const std::filesystem::path& code_folder() const { return code_folder_; }
 
@@ -73,13 +88,21 @@ class ProjectWallKitResolver {
 
   absl::StatusOr<const CachedProfileAssets*> LoadProfileAssets(
       const std::string& profile_name) const;
+  absl::StatusOr<const CachedProfileAssets*> LoadKitAssets(
+      const std::string& kit_id) const;
+  absl::Status ApplyKitFileToAssets(const std::string& kit_id,
+                                    CachedProfileAssets* assets) const;
+  absl::StatusOr<WallKitRoomProfile> BuildWallKitRoomProfile(
+      const CachedProfileAssets& assets, const Rom& rom) const;
 
   std::filesystem::path code_folder_;
   std::filesystem::path wall_profiles_dir_;
   std::filesystem::path kits_dir_;
   std::unordered_map<std::string, ProfileSpec> profiles_;
+  std::set<std::string> kit_ids_;
   std::unordered_map<int, std::string> room_to_profile_;
   mutable std::unordered_map<std::string, CachedProfileAssets> cache_;
+  mutable std::unordered_map<std::string, CachedProfileAssets> kit_cache_;
 };
 
 }  // namespace yaze::zelda3

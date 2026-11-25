@@ -209,7 +209,7 @@ absl::Status UpdateGraphicsContextPalettes(GraphicsEditContext& context,
     if (old.sheet_id != next.sheet_id || old.tile_index != next.tile_index ||
         old.label != next.label ||
         old.source_orientation_mask != next.source_orientation_mask ||
-        next.palette.size() != 8) {
+        (next.palette.size() != 8 && next.palette.size() != 16)) {
       return absl::FailedPreconditionError(
           "Graphics source changed; reopen Edit Graphics from the source.");
     }
@@ -230,6 +230,96 @@ absl::Status UpdateGraphicsContextPalettes(GraphicsEditContext& context,
   context.resolved = std::move(refreshed.resolved);
   return absl::OkStatus();
 }
+
+namespace {
+
+absl::Status PopulateDungeonTargetsAndCells(
+    GraphicsEditContext& context, const zelda3::Room& room,
+    const zelda3::GameData* owner, std::span<const gfx::TileInfo> tiles,
+    const std::vector<zelda3::ObjectDrawer::TileTrace>* traced) {
+  const auto& colors = room.rendered_palette();
+  const auto blocks = room.blocks();
+  std::map<std::pair<uint16_t, uint8_t>, size_t> target_indices;
+  for (const auto& tile : tiles) {
+    if (tile.id_ >= 512 || tile.palette_ >= 8 ||
+        (tile.id_ >= 0x1B0 && tile.id_ < 0x1D0)) {
+      if (!context.limitation.empty()) {
+        context.limitation += " ";
+      }
+      context.limitation +=
+          "Animated or unmapped tiles are omitted from pixel editing.";
+      continue;
+    }
+    const uint8_t orientation =
+        (tile.horizontal_mirror_ ? 1 : 0) | (tile.vertical_mirror_ ? 2 : 0);
+    const uint8_t orientation_bit = 1 << orientation;
+    const auto [entry, inserted] = target_indices.emplace(
+        std::make_pair(tile.id_, tile.palette_), context.targets.size());
+    if (!inserted) {
+      context.targets[entry->second].source_orientation_mask |= orientation_bit;
+      continue;
+    }
+    const int slot = tile.id_ / 64;
+    const int offset = tile.palette_ * 16;
+    if (colors.size() < static_cast<size_t>(offset + 16)) {
+      return absl::FailedPreconditionError("Room palette is not rendered");
+    }
+    const int half = room.BackgroundPaletteOffset(slot);
+    std::vector<gfx::SnesColor> palette;
+    for (int index = 0; index < 8; ++index) {
+      const auto& color = colors[offset + (index == 0 ? 0 : half + index)];
+      palette.emplace_back(color.r, color.g, color.b);
+    }
+    context.targets.push_back({
+        .sheet_id = blocks[slot],
+        .tile_index = static_cast<uint16_t>(tile.id_ % 64),
+        .label = absl::StrFormat("Tile %03X / slot %d / sheet %02X / row %d %s",
+                                 tile.id_, slot, blocks[slot], tile.palette_,
+                                 half == 8 ? "right" : "left"),
+        .palette = gfx::SnesPalette(palette),
+        .source_orientation_mask = orientation_bit,
+    });
+    ResolveGraphicsPaletteAddressing(context.targets.back(), owner,
+                                     room.rendered_palette_addresses(),
+                                     tile.palette_, half);
+  }
+  if (context.targets.empty()) {
+    return absl::UnimplementedError(
+        "This object's tiles do not yet have an editable graphics source");
+  }
+  if (traced != nullptr && !traced->empty()) {
+    int min_x = std::numeric_limits<int>::max();
+    int min_y = min_x;
+    int max_x = std::numeric_limits<int>::min();
+    int max_y = max_x;
+    for (const auto& cell : *traced) {
+      min_x = std::min(min_x, static_cast<int>(cell.x_tile));
+      min_y = std::min(min_y, static_cast<int>(cell.y_tile));
+      max_x = std::max(max_x, static_cast<int>(cell.x_tile));
+      max_y = std::max(max_y, static_cast<int>(cell.y_tile));
+    }
+    context.pattern_width = (max_x - min_x + 1) * 8;
+    context.pattern_height = (max_y - min_y + 1) * 8;
+    std::set<std::tuple<int, int, size_t, bool, bool>> seen;
+    for (const auto& cell : *traced) {
+      const uint8_t palette = (cell.flags >> 3) & 7;
+      const auto target = target_indices.find({cell.tile_id, palette});
+      if (target == target_indices.end()) {
+        continue;
+      }
+      const int x = cell.x_tile - min_x;
+      const int y = cell.y_tile - min_y;
+      const bool h = (cell.flags & 1) != 0;
+      const bool v = (cell.flags & 2) != 0;
+      if (seen.emplace(x, y, target->second, h, v).second) {
+        context.pattern_cells.push_back({x, y, target->second, h, v});
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
 
 absl::StatusOr<GraphicsEditContext> MakeDungeonGraphicsEditContext(
     const zelda3::Room& room, const zelda3::RoomObject& object,
@@ -281,83 +371,74 @@ absl::StatusOr<GraphicsEditContext> MakeDungeonGraphicsEditContext(
     }
     tiles = std::span<const gfx::TileInfo>(drawn_tiles);
   }
-  const auto& colors = room.rendered_palette();
-  const auto blocks = room.blocks();
-  std::map<std::pair<uint16_t, uint8_t>, size_t> target_indices;
-  for (const auto& tile : *tiles) {
-    if (tile.id_ >= 512 || tile.palette_ >= 8 ||
-        (tile.id_ >= 0x1B0 && tile.id_ < 0x1D0)) {
-      if (!context.limitation.empty()) {
-        context.limitation += " ";
-      }
-      context.limitation +=
-          "Animated or unmapped tiles are omitted from pixel editing.";
-      continue;
-    }
-    const uint8_t orientation =
-        (tile.horizontal_mirror_ ? 1 : 0) | (tile.vertical_mirror_ ? 2 : 0);
-    const uint8_t orientation_bit = 1 << orientation;
-    const auto [entry, inserted] = target_indices.emplace(
-        std::make_pair(tile.id_, tile.palette_), context.targets.size());
-    if (!inserted) {
-      context.targets[entry->second].source_orientation_mask |= orientation_bit;
-      continue;
-    }
-    const int slot = tile.id_ / 64;
-    const int offset = tile.palette_ * 16;
-    if (colors.size() < static_cast<size_t>(offset + 16)) {
-      return absl::FailedPreconditionError("Room palette is not rendered");
-    }
-    const int half = room.BackgroundPaletteOffset(slot);
-    std::vector<gfx::SnesColor> palette;
-    for (int index = 0; index < 8; ++index) {
-      const auto& color = colors[offset + (index == 0 ? 0 : half + index)];
-      palette.emplace_back(color.r, color.g, color.b);
-    }
-    context.targets.push_back({
-        .sheet_id = blocks[slot],
-        .tile_index = static_cast<uint16_t>(tile.id_ % 64),
-        .label = absl::StrFormat("Tile %03X / slot %d / sheet %02X / row %d %s",
-                                 tile.id_, slot, blocks[slot], tile.palette_,
-                                 half == 8 ? "right" : "left"),
-        .palette = gfx::SnesPalette(palette),
-        .source_orientation_mask = orientation_bit,
-    });
-    ResolveGraphicsPaletteAddressing(context.targets.back(), owner,
-                                     room.rendered_palette_addresses(),
-                                     tile.palette_, half);
+  const std::vector<zelda3::ObjectDrawer::TileTrace>* trace_ptr =
+      traced.ok() ? &(*traced) : nullptr;
+  auto status =
+      PopulateDungeonTargetsAndCells(context, room, owner, *tiles, trace_ptr);
+  if (!status.ok()) {
+    return status;
   }
-  if (context.targets.empty()) {
+  return context;
+}
+
+absl::StatusOr<GraphicsEditContext> MakeDungeonDoorGraphicsEditContext(
+    const zelda3::Room& room, const zelda3::Room::Door& door,
+    const void* owner) {
+  const auto* gd = static_cast<const zelda3::GameData*>(owner);
+  if (!gd || room.game_data() != gd) {
+    return absl::FailedPreconditionError("Dungeon graphics session mismatch");
+  }
+  if (!room.rom() || !room.rom()->is_loaded()) {
+    return absl::FailedPreconditionError(
+        "ROM must be loaded to resolve dungeon door tiles");
+  }
+
+  int door_index = 0;
+  const auto& doors = room.GetDoors();
+  for (size_t i = 0; i < doors.size(); ++i) {
+    if (doors[i].position == door.position && doors[i].type == door.type &&
+        doors[i].direction == door.direction) {
+      door_index = static_cast<int>(i);
+      break;
+    }
+  }
+
+  zelda3::ObjectDrawer drawer(room.rom(), room.id(),
+                              room.get_gfx_buffer().data());
+  drawer.SetRoomTag2(static_cast<int>(room.tag2()));
+  drawer.SetRoomFloorGraphics(room.floor1(), room.floor2());
+  zelda3::ObjectDrawer::DoorDef def{door.position, door.type, door.direction};
+  const auto traced =
+      drawer.TraceDoorTiles(def, door_index, room.GetDungeonState());
+  if (traced.empty()) {
     return absl::UnimplementedError(
-        "This object's tiles do not yet have an editable graphics source");
+        "This door does not yet have an editable graphics source");
   }
-  if (traced.ok() && !traced->empty()) {
-    int min_x = std::numeric_limits<int>::max();
-    int min_y = min_x;
-    int max_x = std::numeric_limits<int>::min();
-    int max_y = max_x;
-    for (const auto& cell : *traced) {
-      min_x = std::min(min_x, static_cast<int>(cell.x_tile));
-      min_y = std::min(min_y, static_cast<int>(cell.y_tile));
-      max_x = std::max(max_x, static_cast<int>(cell.x_tile));
-      max_y = std::max(max_y, static_cast<int>(cell.y_tile));
-    }
-    context.pattern_width = (max_x - min_x + 1) * 8;
-    context.pattern_height = (max_y - min_y + 1) * 8;
-    std::set<std::tuple<int, int, size_t, bool, bool>> seen;
-    for (const auto& cell : *traced) {
-      const uint8_t palette = (cell.flags >> 3) & 7;
-      const auto target = target_indices.find({cell.tile_id, palette});
-      if (target == target_indices.end())
-        continue;
-      const int x = cell.x_tile - min_x;
-      const int y = cell.y_tile - min_y;
-      const bool h = (cell.flags & 1) != 0;
-      const bool v = (cell.flags & 2) != 0;
-      if (seen.emplace(x, y, target->second, h, v).second) {
-        context.pattern_cells.push_back({x, y, target->second, h, v});
-      }
-    }
+
+  std::vector<gfx::TileInfo> drawn_tiles;
+  drawn_tiles.reserve(traced.size());
+  for (const auto& cell : traced) {
+    gfx::TileInfo tile;
+    tile.id_ = cell.tile_id;
+    tile.palette_ = (cell.flags >> 3) & 7;
+    tile.horizontal_mirror_ = (cell.flags & 1) != 0;
+    tile.vertical_mirror_ = (cell.flags & 2) != 0;
+    tile.over_ = (cell.flags & 4) != 0;
+    drawn_tiles.push_back(tile);
+  }
+
+  GraphicsEditContext context;
+  context.owner = gd;
+  context.label = absl::StrFormat(
+      "Room %03X / Door %s (%s) / Main %02X", room.id(), door.GetTypeName(),
+      door.GetDirectionName(), room.resolved_main_blockset());
+  context.resolved = zelda3::DescribeDungeonGraphicsContext(room);
+  context.drawing_description = absl::StrFormat(
+      "%s Door (%s)", door.GetDirectionName(), door.GetTypeName());
+  auto status =
+      PopulateDungeonTargetsAndCells(context, room, gd, drawn_tiles, &traced);
+  if (!status.ok()) {
+    return status;
   }
   return context;
 }

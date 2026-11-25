@@ -12,6 +12,7 @@
 #include "app/editor/graphics/pixel_index_command.h"
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas.h"
+#include "app/gui/core/drag_drop.h"
 
 namespace yaze::editor {
 class GraphicsEditorState;
@@ -95,5 +96,9 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
                             GraphicsEditorState& destination,
                             UndoManager* undo_manager,
                             const std::string& destination_usage);
+
+// Resolves a YAZE_CATALOG_ART drag payload into its assembled indexed pixels.
+absl::StatusOr<CatalogAssetPreview> ResolveCatalogArtPayload(
+    const gui::CatalogArtDragPayload& payload);
 }  // namespace yaze::editor
 #endif

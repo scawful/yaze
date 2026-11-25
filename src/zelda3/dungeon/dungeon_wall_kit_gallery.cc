@@ -7,6 +7,7 @@
 #include "absl/strings/str_join.h"
 #include "rom/rom.h"
 #include "zelda3/dungeon/object_parser.h"
+#include "zelda3/dungeon/room.h"
 
 namespace yaze::zelda3 {
 namespace {
@@ -170,6 +171,86 @@ WallKitRoomPreview BuildWallKitRoomPreview(
   }
   preview.palette_overrides = WallKitPaletteRowPatchesToCgram(preview.patches);
   return preview;
+}
+
+WallKitRoomPreviewResult ApplyWallKitPreviewToRoom(
+    Room& room, const WallKitRoomPreviewRequest& request) {
+  WallKitRoomPreviewResult result;
+  std::map<uint16_t, std::vector<uint8_t>> merged_sheets =
+      request.base_sheet_overrides;
+  std::map<uint8_t, uint16_t> palette_overrides;
+
+  if (!request.pages.empty()) {
+    const auto blocks = room.blocks();
+    WallKitRoomPreview preview = BuildWallKitRoomPreview(
+        request.pages, std::span<const uint8_t>(blocks.data(), blocks.size()),
+        [&room](int slot) { return room.BackgroundPaletteOffset(slot); },
+        request.primary_palette_variant, request.variant_name);
+    result.notes = std::move(preview.notes);
+    palette_overrides = std::move(preview.palette_overrides);
+    for (auto& [sheet_id, pixels] : preview.sheet_overrides) {
+      merged_sheets[sheet_id] = std::move(pixels);
+    }
+  } else if (request.primary_palette_variant.has_value()) {
+    // Allow .pal variant recoloring on profile/kit previews that supply words
+    // and kit sheets via ProjectWallKitResolver without manifest pages.
+    WallKitPaletteRowPatch patch;
+    patch.row = ParseWallKitPaletteRow(request.variant_name).value_or(5);
+    patch.half_offset = room.BackgroundPaletteOffset(3);
+    std::copy_n(request.primary_palette_variant->begin(), patch.colors.size(),
+                patch.colors.begin());
+    palette_overrides = WallKitPaletteRowPatchesToCgram(
+        std::span<const WallKitPaletteRowPatch>(&patch, 1));
+  }
+
+  room.SetGraphicsSheetOverrides(std::move(merged_sheets));
+  room.SetBackgroundPaletteOverrides(std::move(palette_overrides));
+
+  const bool has_profile =
+      request.profile != nullptr && request.profile->has_value();
+  if (has_profile || !request.class_words_override.empty()) {
+    WallKitRoomProfile compiled;
+    if (has_profile) {
+      compiled = **request.profile;
+    } else if (const auto& active = room.compiled_wall_profile();
+               active.has_value()) {
+      compiled = *active;
+    }
+    if (!request.class_words_override.empty()) {
+      compiled.class_words = request.class_words_override;
+    }
+    result.applied_words = !compiled.class_words.empty();
+    room.SetCustomWallProfilePreview(std::move(compiled));
+  }
+
+  room.LoadRoomGraphics();
+  result.graphics_status = room.compiled_wall_profile_status();
+  if (request.render && result.graphics_status.ok()) {
+    room.RenderRoomGraphics();
+  }
+  return result;
+}
+
+void ClearWallKitPreviewFromRoom(
+    Room& room, uint8_t prior_preview_mode, uint8_t prior_forced_profile_id,
+    const std::optional<WallKitRoomProfile>& prior_custom_profile,
+    bool render) {
+  room.SetGraphicsSheetOverrides({});
+  room.SetBackgroundPaletteOverrides({});
+  const auto mode = static_cast<Room::WallKitPreviewMode>(prior_preview_mode);
+  if (mode == Room::WallKitPreviewMode::kCustomProfile &&
+      prior_custom_profile.has_value()) {
+    room.SetCustomWallProfilePreview(*prior_custom_profile);
+  } else {
+    room.SetWallKitPreviewMode(mode == Room::WallKitPreviewMode::kCustomProfile
+                                   ? Room::WallKitPreviewMode::kAuto
+                                   : mode,
+                               prior_forced_profile_id);
+  }
+  room.LoadRoomGraphics();
+  if (render) {
+    room.RenderRoomGraphics();
+  }
 }
 
 bool WallKitIdMatchesProfile(std::string_view kit_id,

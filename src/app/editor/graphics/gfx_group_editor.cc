@@ -14,6 +14,7 @@
 #include "app/gfx/types/snes_tile.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/color.h"
+#include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
@@ -72,9 +73,12 @@ float SlotInputsColumnWidth() {
          4 * style.ItemInnerSpacing.x + 2 * style.CellPadding.x;
 }
 
-// Draw a single sheet with proper scaling and unique ID
+// Draw a single sheet with proper scaling and unique ID, invoking `on_canvas_item`
+// while the canvas's background InvisibleButton is ImGui's LastItem (so drag-drop
+// targets attach cleanly to the canvas rectangle).
+template <typename Callback>
 void DrawScaledSheet(gui::Canvas& canvas, gfx::Bitmap& sheet, int unique_id,
-                     float scale = kDefaultScale) {
+                     float scale, Callback&& on_canvas_item) {
   gui::IdScope sheet_scope(unique_id);
 
   // Each sheet viewer is read-only; declare it so future canvas surfaces
@@ -88,6 +92,7 @@ void DrawScaledSheet(gui::Canvas& canvas, gfx::Bitmap& sheet, int unique_id,
 
   // Draw canvas background
   canvas.DrawBackground(ImVec2(display_width + 1, display_height + 1));
+  on_canvas_item();
   canvas.DrawContextMenu();
 
   // Draw bitmap with proper scale
@@ -96,6 +101,11 @@ void DrawScaledSheet(gui::Canvas& canvas, gfx::Bitmap& sheet, int unique_id,
   // Draw grid at scaled tile size
   canvas.DrawGrid(static_cast<int>(8 * scale));
   canvas.DrawOverlay();
+}
+
+void DrawScaledSheet(gui::Canvas& canvas, gfx::Bitmap& sheet, int unique_id,
+                     float scale = kDefaultScale) {
+  DrawScaledSheet(canvas, sheet, unique_id, scale, []() {});
 }
 
 }  // namespace
@@ -269,12 +279,23 @@ void GfxGroupEditor::DrawBlocksetViewer(bool sheet_only) {
       gui::IdScope slot_scope(idx);
       int sheet_id = game_data()->main_blockset_ids[ws.selected_blockset][idx];
       Text("Slot %d", idx);
+      if (!sheet_only) {
+        SameLine();
+        DrawSlotSheetSwapper(GroupKind::kMain, ws.selected_blockset, idx,
+                             sheet_id, gfx::RoleForBlocksetSlot(idx), idx);
+      }
       auto* sheet = PrepareSheetPreview(sheet_id, gfx::RoleForBlocksetSlot(idx),
                                         blockset_previews_[idx], idx);
       if (sheet) {
         const float scale = std::clamp(cell / gfx::kTilesheetWidth, 0.5f, 2.0f);
         int unique_id = (ws.selected_blockset << 16) | (idx << 8) | sheet_id;
-        DrawScaledSheet(blockset_canvases_[idx], *sheet, unique_id, scale);
+        DrawScaledSheet(blockset_canvases_[idx], *sheet, unique_id, scale,
+                        [&]() {
+                          if (!sheet_only) {
+                            AcceptSlotSheetDrop(GroupKind::kMain,
+                                                ws.selected_blockset, idx);
+                          }
+                        });
       }
     }
     EndTable();
@@ -313,19 +334,30 @@ void GfxGroupEditor::DrawRoomsetViewer() {
       int sheet_id = game_data()->room_blockset_ids[ws.selected_roomset][idx];
       const int display_slot = idx + 3;
       if (sheet_id == 0) {
-        Text("Slot %d: Inherit", display_slot);
+        Text("Slot %d:", display_slot);
+        SameLine();
+        DrawSlotSheetSwapper(GroupKind::kRoomset, ws.selected_roomset, idx,
+                             sheet_id, gfx::RoleForRoomsetSlot(idx),
+                             display_slot);
         ImGui::Dummy(ImVec2(cell, preview_h));
+        AcceptSlotSheetDrop(GroupKind::kRoomset, ws.selected_roomset, idx);
         continue;
       }
-      Text("Slot %d / %02X", display_slot, sheet_id);
+      Text("Slot %d:", display_slot);
+      SameLine();
+      DrawSlotSheetSwapper(GroupKind::kRoomset, ws.selected_roomset, idx,
+                           sheet_id, gfx::RoleForRoomsetSlot(idx),
+                           display_slot);
       auto* sheet = PrepareSheetPreview(sheet_id, gfx::RoleForRoomsetSlot(idx),
                                         roomset_previews_[idx], display_slot);
       if (sheet && sheet->texture()) {
         ImGui::Image((ImTextureID)(intptr_t)sheet->texture(),
                      ImVec2(cell, preview_h));
+        AcceptSlotSheetDrop(GroupKind::kRoomset, ws.selected_roomset, idx);
       } else {
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         ImGui::Dummy(ImVec2(cell, preview_h));
+        AcceptSlotSheetDrop(GroupKind::kRoomset, ws.selected_roomset, idx);
         ImGui::GetWindowDrawList()->AddRect(
             origin, ImVec2(origin.x + cell, origin.y + preview_h),
             ImGui::GetColorU32(ImGuiCol_Border));
@@ -377,10 +409,17 @@ void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
       BeginGroup();
       Text(tr("Sprite sheet IDs (base 115+):"));
       for (int idx = 0; idx < 4; idx++) {
+        gui::IdScope input_scope(idx);
         SetNextItemWidth(gui::LayoutHelpers::GetSliderWidth());
         gui::InputHexByte(
             ("Slot " + std::to_string(idx)).c_str(),
             &game_data()->spriteset_ids[ws.selected_spriteset][idx]);
+        AcceptSlotSheetDrop(GroupKind::kSpriteset, ws.selected_spriteset, idx);
+        SameLine();
+        DrawSlotSheetSwapper(
+            GroupKind::kSpriteset, ws.selected_spriteset, idx,
+            115 + game_data()->spriteset_ids[ws.selected_spriteset][idx],
+            gfx::RoleForSpritesetSlot(idx), idx);
       }
       EndGroup();
     }
@@ -399,7 +438,12 @@ void GfxGroupEditor::DrawSpritesetViewer(bool sheet_only) {
       int unique_id =
           (0x2000) | (ws.selected_spriteset << 8) | (idx << 4) | sheet_offset;
       DrawScaledSheet(spriteset_canvases_[idx], *sheet, unique_id,
-                      ws.view_scale);
+                      ws.view_scale, [&]() {
+                        if (!sheet_only) {
+                          AcceptSlotSheetDrop(GroupKind::kSpriteset,
+                                              ws.selected_spriteset, idx);
+                        }
+                      });
     }
     EndGroup();
     EndTable();

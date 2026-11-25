@@ -272,6 +272,7 @@ class SheetBrowserPanel : public WindowContent {
   // applied to the Arena as one undo step per sheet; saving the ROM writes
   // them through GraphicsEditor::Save.
   void DrawPngTransfer(uint16_t sheet_id);
+  void ExportSheetPngWithDialog(uint16_t sheet_id);
   absl::StatusOr<zelda3::SheetPalette> PngPalette(int sheet_id = -1);
   void SetPngStatus(std::string message, bool is_error);
   CatalogTileBrowserState catalog_browser_;

@@ -47,6 +47,7 @@ enum class PixelIndexOperation { kPermutation, kArtReplacement };
 struct PixelIndexPlan {
   PixelIndexOperation operation = PixelIndexOperation::kPermutation;
   bool keep_transparency = true;
+  uint8_t max_color_index = 7;  // 7 for 3bpp (0..7), 15 for 4bpp (0..15)
   std::string description = "Remap selected pixel indices";
   const zelda3::GameData* owner = nullptr;
   uint64_t source_context_revision = 0;
@@ -71,11 +72,13 @@ absl::StatusOr<PixelIndexPlan> PlanPixelIndexPermutation(
 // Stages new artwork through the same pixel transaction. Each selected sheet
 // needs one full 4096-byte result; any change outside the target masks is
 // refused. Explicit artwork replacement can change zero to/from nonzero.
+// Pass max_color_index = 15 for 4bpp pixel writes (default 7 for 3bpp).
 absl::StatusOr<PixelIndexPlan> PlanPixelIndexReplacement(
     const GraphicsEditorState& state,
     const std::vector<PixelIndexTarget>& targets,
     const std::map<uint16_t, std::vector<uint8_t>>& after_sheets,
-    std::string description = "Apply art to object source");
+    std::string description = "Apply art to object source",
+    uint8_t max_color_index = 7);
 
 enum class PixelIndexExecution { kApply, kUndo, kRedo };
 

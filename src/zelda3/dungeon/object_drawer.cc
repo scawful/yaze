@@ -1788,10 +1788,22 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
   }
 
   auto& bitmap = bg1.bitmap();
-  if (!bitmap.is_active() || bitmap.width() == 0) {
+  if (!trace_only_ && (!bitmap.is_active() || bitmap.width() == 0)) {
     LOG_DEBUG("ObjectDrawer",
               "DrawDoor: SKIPPED - bitmap not active or zero width");
     return;
+  }
+
+  struct TraceContextGuard {
+    TraceContext& target;
+    TraceContext saved;
+    ~TraceContextGuard() { target = saved; }
+  };
+  TraceContextGuard trace_guard{trace_context_, trace_context_};
+  if (trace_collector_ != nullptr) {
+    trace_context_.object_id = static_cast<uint16_t>(door.type);
+    trace_context_.size = door.position;
+    trace_context_.layer = static_cast<uint8_t>(door.direction);
   }
 
   // DungeonState intentionally exposes the editor's logical door index. The
@@ -1860,11 +1872,15 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
 
   auto draw_tile_word = [&](gfx::BackgroundBuffer& target, int tile_x,
                             int tile_y, uint16_t tile_word) {
+    const auto tile_info = gfx::WordToTileInfo(tile_word);
+    PushTrace(tile_x, tile_y, tile_info);
+    if (trace_only_) {
+      return;
+    }
     auto& bitmap = target.bitmap();
     auto& priority_buffer = target.mutable_priority_data();
     auto& coverage_buffer = target.mutable_coverage_data();
     const int bitmap_width = bitmap.width();
-    const auto tile_info = gfx::WordToTileInfo(tile_word);
     const int pixel_x = tile_x * 8;
     const int pixel_y = tile_y * 8;
 
@@ -1950,6 +1966,10 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
 
     for (int dx = 0; dx < width; dx++) {
       for (int dy = 0; dy < height; dy++) {
+        PushTrace(start_tile_x + dx, start_tile_y + dy, tile_info);
+        if (trace_only_) {
+          continue;
+        }
         const int pixel_x = (start_tile_x + dx) * 8;
         const int pixel_y = (start_tile_y + dy) * 8;
 
@@ -2031,6 +2051,9 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
       [&](gfx::BackgroundBuffer& object_buffer,
           gfx::BackgroundBuffer* layout_buffer, int start_tile_x,
           int start_tile_y, int width_tiles, int height_tiles) {
+        if (trace_only_) {
+          return;
+        }
         auto promote_target = [&](gfx::BackgroundBuffer& target) {
           for (int tile_y = start_tile_y; tile_y < start_tile_y + height_tiles;
                ++tile_y) {
@@ -2674,9 +2697,26 @@ void ObjectDrawer::DrawDoor(const DoorDef& door, int door_index,
             door.position, tile_x, tile_y, door_width, door_height);
 }
 
+std::vector<ObjectDrawer::TileTrace> ObjectDrawer::TraceDoorTiles(
+    const DoorDef& door, int door_index, const DungeonState* state) {
+  std::vector<TileTrace> traced;
+  gfx::BackgroundBuffer bg1(512, 512);
+  gfx::BackgroundBuffer bg2(512, 512);
+  auto* prev_collector = trace_collector_;
+  const bool prev_trace_only = trace_only_;
+  SetTraceCollector(&traced, /*trace_only=*/true);
+  DrawDoor(door, door_index, bg1, bg2, state);
+  trace_collector_ = prev_collector;
+  trace_only_ = prev_trace_only;
+  return traced;
+}
+
 void ObjectDrawer::DrawDoorIndicator(gfx::BackgroundBuffer& bg, int tile_x,
                                      int tile_y, int width, int height,
                                      DoorType type, DoorDirection direction) {
+  if (trace_only_) {
+    return;
+  }
   // Draw a simple colored rectangle as door indicator when graphics unavailable
   // Different colors for different door types using DoorType enum
 

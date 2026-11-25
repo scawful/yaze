@@ -1,5 +1,6 @@
 #include "zelda3/dungeon/project_wall_kit_resolver.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -229,6 +230,70 @@ TEST(ProjectWallKitResolverTest,
   auto abyss_room = resolver.ResolveForRoom(0x102, rom);
   ASSERT_TRUE(abyss_room.ok()) << abyss_room.status();
   EXPECT_FALSE(abyss_room->has_value());
+
+  EXPECT_TRUE(resolver.HasProfile("sample_timber"));
+  EXPECT_TRUE(resolver.HasProfile("sample_abyss_only"));
+  EXPECT_FALSE(resolver.HasProfile("missing_profile"));
+  EXPECT_TRUE(resolver.HasKit("sample_timber"));
+  EXPECT_TRUE(resolver.HasKit("sample_marble"));
+  EXPECT_TRUE(resolver.HasKit("sample_high"));
+  EXPECT_FALSE(resolver.HasKit("missing_kit"));
+
+  EXPECT_EQ(resolver.KitNameForProfile("sample_timber"), "sample_timber");
+  EXPECT_EQ(resolver.ProfileNameForKit("sample_high"), "sample_high");
+
+  const auto profiles = resolver.ListProfiles();
+  EXPECT_GE(profiles.size(), 4u);
+  const auto kits = resolver.ListKits();
+  EXPECT_GE(kits.size(), 3u);
+
+  auto by_profile = resolver.ResolveForProfile("sample_marble", rom);
+  ASSERT_TRUE(by_profile.ok()) << by_profile.status();
+  ASSERT_TRUE(by_profile->has_value());
+  EXPECT_EQ((*by_profile)->sync_style, 0x88);
+  ASSERT_EQ((*by_profile)->sheet_overrides.count(0x01), 1u);
+
+  auto by_kit = resolver.ResolveForKit("sample_high", rom);
+  ASSERT_TRUE(by_kit.ok()) << by_kit.status();
+  ASSERT_TRUE(by_kit->has_value());
+  EXPECT_EQ((*by_kit)->sheet_overrides.count(0xF4), 1u);
+  EXPECT_EQ(
+      (*by_kit)->slot6_high_palette,
+      (uint64_t{1} << (0x184 - 0x180)) | (uint64_t{1} << (0x1AF - 0x180)));
+
+  auto missing_kit = resolver.ResolveForKit("missing_kit", rom);
+  ASSERT_TRUE(missing_kit.ok()) << missing_kit.status();
+  EXPECT_FALSE(missing_kit->has_value());
+}
+
+TEST(ProjectWallKitResolverTest, ScansStandaloneKitJsonWithoutManifest) {
+  TempCodeFolder folder;
+  folder.WriteFile("Dungeons/Data/kits/standalone.slot3.txt",
+                   MakeUniformTextGrid('4'));
+  folder.WriteFile("Dungeons/Data/kits/standalone.kit.json", R"({
+    "kit": "standalone",
+    "sync_style": "0x85",
+    "sheets": [
+      {"slot": 3, "sheet": "0xE1", "source": "standalone.slot3.txt"}
+    ]
+  })");
+
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x200000, 0)).ok());
+
+  auto resolver_or = ProjectWallKitResolver::LoadFromCodeFolder(folder.path());
+  ASSERT_TRUE(resolver_or.ok()) << resolver_or.status();
+  ASSERT_TRUE(resolver_or->has_value());
+  EXPECT_TRUE((*resolver_or)->HasKit("standalone"));
+  const auto kits = (*resolver_or)->ListKits();
+  EXPECT_NE(std::find(kits.begin(), kits.end(), "standalone"), kits.end());
+
+  auto resolved = (*resolver_or)->ResolveForKit("standalone", rom);
+  ASSERT_TRUE(resolved.ok()) << resolved.status();
+  ASSERT_TRUE(resolved->has_value());
+  EXPECT_EQ((*resolved)->sync_style, 0x85);
+  ASSERT_EQ((*resolved)->sheet_overrides.count(0xE1), 1u);
+  EXPECT_EQ((*resolved)->sheet_overrides.at(0xE1)[0], 4);
 }
 
 }  // namespace

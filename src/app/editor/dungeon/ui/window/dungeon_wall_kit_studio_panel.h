@@ -18,6 +18,7 @@
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/system/session/background_command_task.h"
 #include "app/editor/system/workspace/editor_panel.h"
+#include "app/gfx/core/bitmap.h"
 #include "app/gui/core/icons.h"
 #include "core/custom_gfx_manifest.h"
 #include "core/custom_gfx_wall_kit.h"
@@ -27,6 +28,7 @@
 #include "zelda3/dungeon/dungeon_tile_patterns.h"
 #include "zelda3/dungeon/dungeon_wall_kit_gallery.h"
 #include "zelda3/dungeon/dungeon_wall_kit_metadata.h"
+#include "zelda3/dungeon/project_wall_kit_resolver.h"
 
 namespace yaze {
 class Rom;
@@ -81,6 +83,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
       header_fallback_cache_.clear();
       audit_dirty_ = true;
       InvalidateWallKitMetadataCache();
+      InvalidateKitProfileCache();
     }
   }
   void SetProject(project::YazeProject* project) {
@@ -156,7 +159,10 @@ class DungeonWallKitStudioPanel : public WindowContent {
   void LoadWordsFilePath(const std::filesystem::path& path);
   std::vector<std::string> BuildStageTemplateIds() const;
   bool HasRebuildScript() const;
-  std::string WordsFileStemForAsset(size_t asset_index) const;
+  std::string WordsFileStemForItem(size_t item_index) const;
+  void BuildGalleryItems();
+  void InvalidateKitProfileCache();
+  void RetireGalleryBitmaps();
   absl::Status AssignKitOrProfileToRoom(int room_id, std::string_view kit_id,
                                         std::string_view profile_name,
                                         std::string_view words_file_rel = "");
@@ -188,18 +194,40 @@ class DungeonWallKitStudioPanel : public WindowContent {
       zelda3::Room& room, uint16_t current_word,
       const std::function<void(uint16_t next_word)>& on_pick);
 
-  // Kit gallery (Stage Kit tab): cards with thumbnails, usage and try-on.
+  // Kit gallery (Wall-Kit tab): unified cards from yaze_editable_manifest.json
+  // and ProjectWallKitResolver (.kit.json / wall_profiles.json) with composite
+  // wall-corner previews, thumbnails, usage, and read-only room try-on.
+  struct GalleryKitItem {
+    std::string id;
+    std::string label;
+    std::string kit_name;
+    std::string profile_name;
+    std::optional<size_t> asset_index;
+    bool from_resolver = false;
+  };
   struct KitGalleryEntry {
     std::optional<core::WallKitPreviewSource> source;
     std::string load_error;
+    bool profile_attempted = false;
+    std::optional<zelda3::WallKitRoomProfile> resolved_profile;
+    std::string profile_load_error;
+    gfx::Bitmap corner_bitmap;
+    int corner_room_id = -1;
+    uint64_t corner_gfx_rev = 0;
+    int corner_variant = -2;
+    bool corner_has_words = false;
+    std::vector<gfx::Bitmap> sheet_bitmaps;
+    bool sheet_bitmaps_built = false;
   };
-  KitGalleryEntry& GalleryEntry(size_t asset_index);
+  KitGalleryEntry& GalleryEntry(size_t item_index);
+  void EnsureCornerPreviewBitmap(const zelda3::Room& room, size_t item_index,
+                                 KitGalleryEntry& entry);
   void ClearKitGallery();
   void DrawKitGallery(zelda3::Room& room);
-  void DrawKitCard(zelda3::Room& room, size_t asset_index, float width);
+  void DrawKitCard(zelda3::Room& room, size_t item_index, float width);
   void DrawKitTryOnBanner(zelda3::Room& room);
   void DrawOverlayBadge(zelda3::Room& room);
-  void StartKitTryOn(zelda3::Room& room, size_t asset_index);
+  void StartKitTryOn(zelda3::Room& room, size_t item_index);
   void ApplyKitTryOn(zelda3::Room& room);
   void StopKitTryOn(zelda3::Room& room);
   void RefreshOverlayInfo(const zelda3::Room& room);
@@ -251,7 +279,9 @@ class DungeonWallKitStudioPanel : public WindowContent {
 
   // Stage New Wall GFX Type state (CustomGfxManifest dungeon_kits + stager).
   std::optional<core::CustomGfxManifest> custom_gfx_manifest_;
+  std::optional<zelda3::ProjectWallKitResolver> project_wall_kit_resolver_;
   std::vector<size_t> dungeon_kit_asset_indices_;
+  std::vector<GalleryKitItem> gallery_items_;
   std::array<char, 64> kit_filter_buf_{};
   KitGalleryFilter kit_gallery_filter_ = KitGalleryFilter::kAll;
   std::array<char, 64> stage_new_id_buf_{};
@@ -266,7 +296,7 @@ class DungeonWallKitStudioPanel : public WindowContent {
   // overrides on the Room; it never writes the ROM or marks the room dirty.
   std::map<size_t, KitGalleryEntry> kit_gallery_;
   std::unique_ptr<CustomGfxPreviewCache> kit_thumb_cache_;
-  std::optional<size_t> try_on_asset_;
+  std::optional<size_t> try_on_item_;
   int try_on_room_id_ = -1;
   int try_on_variant_ = -1;  // -1 = kit's own palettes
   bool try_on_words_applied_ = false;
@@ -274,6 +304,8 @@ class DungeonWallKitStudioPanel : public WindowContent {
   zelda3::Room::WallKitPreviewMode try_on_prior_mode_ =
       zelda3::Room::WallKitPreviewMode::kAuto;
   uint8_t try_on_prior_forced_id_ = 0;
+  std::optional<zelda3::WallKitRoomProfile> try_on_prior_custom_profile_;
+  std::optional<zelda3::WallKitRoomProfile> try_on_prior_fallback_;
 
   // Project dungeon_tile_patterns overlay badge for the open room.
   int overlay_room_id_ = -1;

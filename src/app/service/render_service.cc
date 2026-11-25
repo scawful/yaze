@@ -340,29 +340,15 @@ absl::StatusOr<RenderResult> RenderService::RenderDungeonRoom(
   if (!req.wall_kit_pages.empty()) {
     // Same mapping as the dungeon editor's "Try on this room": the loaded
     // blocks say which sheet each kit page replaces.
-    const auto blocks = room.blocks();
-    zelda3::WallKitRoomPreview kit = zelda3::BuildWallKitRoomPreview(
-        req.wall_kit_pages,
-        std::span<const uint8_t>(blocks.data(), blocks.size()),
-        [&room](int slot) { return room.BackgroundPaletteOffset(slot); });
-    auto sheets = req.sheet_overrides;
-    for (auto& [sheet, pixels] : kit.sheet_overrides) {
-      sheets[sheet] = std::move(pixels);
-    }
-    room.SetGraphicsSheetOverrides(std::move(sheets));
-    room.SetBackgroundPaletteOverrides(std::move(kit.palette_overrides));
-    if (!req.wall_kit_class_words.empty()) {
-      zelda3::CompiledWallProfile profile;
-      if (const auto& active = room.compiled_wall_profile();
-          active.has_value()) {
-        profile = *active;
-      }
-      profile.class_words = req.wall_kit_class_words;
-      room.SetCustomWallProfilePreview(std::move(profile));
-    }
-    wall_kit_notes = std::move(kit.notes);
-    room.LoadRoomGraphics();
-    RETURN_IF_ERROR(room.compiled_wall_profile_status());
+    auto preview_res = zelda3::ApplyWallKitPreviewToRoom(
+        room, zelda3::WallKitRoomPreviewRequest{
+                  .pages = req.wall_kit_pages,
+                  .base_sheet_overrides = req.sheet_overrides,
+                  .class_words_override = req.wall_kit_class_words,
+                  .render = false,
+              });
+    wall_kit_notes = std::move(preview_res.notes);
+    RETURN_IF_ERROR(preview_res.graphics_status);
   }
   room.RenderRoomGraphics();
 

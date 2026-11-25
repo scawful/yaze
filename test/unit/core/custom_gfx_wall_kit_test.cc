@@ -162,5 +162,58 @@ TEST_F(CustomGfxWallKitTest, MissingBinIsAnError) {
   EXPECT_FALSE(source.ok());
 }
 
+TEST_F(CustomGfxWallKitTest, InfersMissingSlotLabelsAndPaletteRows) {
+  WriteBytes(kit_ / "kit_yaze_4bpp.bin", std::string(2 * 2048, '\0'));
+  WriteBytes(kit_ / "custom_walls.pal", PaletteBytes(0x1111));
+  WriteBytes(kit_ / "custom_doors.pal", PaletteBytes(0x2222));
+
+  // Manifest omits "Slot N" from page labels and omits "rowN" from .pal names.
+  const std::string doc = R"json({
+    "schema_version": 1,
+    "assets": [{
+      "id": "mc_redrock",
+      "label": "Red rock",
+      "compiled_4bpp": "Data/graphics/editable/mc_kits/redrock/kit.4bpp",
+      "editable_png": "Data/graphics/editable/mc_kits/redrock/editable.png",
+      "yaze_4bpp_bin": "Data/graphics/editable/mc_kits/redrock/kit_yaze_4bpp.bin",
+      "yaze_pal": "Data/graphics/editable/mc_kits/redrock/custom_walls.pal",
+      "companion_pals": {
+        "doors": "Data/graphics/editable/mc_kits/redrock/custom_doors.pal"
+      },
+      "tile_layout": {"sheet_width": 128, "sheet_height": 64,
+                      "pages": [
+                        {"offset": 0, "hex": "0x0", "label": "Walls"},
+                        {"offset": 2048, "hex": "0x1", "palette": "doors", "label": "Doors"}
+                      ]}
+    }]
+  })json";
+  auto manifest = CustomGfxManifest::Parse(
+      doc, root_ / "Data/graphics/yaze_editable_manifest.json", root_);
+  ASSERT_TRUE(manifest.ok()) << manifest.status();
+
+  // Without matching .kit.json: fallback slot order starts at 3, 6, ...
+  auto source = LoadWallKitPreviewSource(*manifest, manifest->assets[0]);
+  ASSERT_TRUE(source.ok()) << source.status();
+  ASSERT_EQ(source->pages.size(), 2u);
+  EXPECT_EQ(source->pages[0].slot, 3);
+  EXPECT_EQ(source->pages[0].palette_row, 5);
+  EXPECT_EQ(source->pages[1].slot, 6);
+  EXPECT_EQ(source->pages[1].palette_row, 2);
+
+  // With matching .kit.json specifying slots 0 and 5, slots match kit.json.
+  WriteBytes(root_ / "Dungeons/Data/kits/redrock.kit.json", R"({
+    "kit": "redrock",
+    "sheets": [
+      {"slot": 0},
+      {"slot": 5}
+    ]
+  })");
+  auto hinted = LoadWallKitPreviewSource(*manifest, manifest->assets[0]);
+  ASSERT_TRUE(hinted.ok()) << hinted.status();
+  ASSERT_EQ(hinted->pages.size(), 2u);
+  EXPECT_EQ(hinted->pages[0].slot, 0);
+  EXPECT_EQ(hinted->pages[1].slot, 5);
+}
+
 }  // namespace
 }  // namespace yaze::core
