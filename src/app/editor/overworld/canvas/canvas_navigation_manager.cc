@@ -269,6 +269,33 @@ std::optional<int> CanvasNavigationManager::TrackMapAtCanvasPosition(
   return hovered_map;
 }
 
+void CanvasNavigationManager::DrawSelectedMapOutline(
+    const OverworldCanvasLayout& layout) const {
+  if (!ctx_.ow_map_canvas || !ctx_.ow_map_canvas->draw_list() ||
+      !ctx_.overworld || !ctx_.current_map || !ctx_.current_world) {
+    return;
+  }
+  const int current_map = *ctx_.current_map;
+  if (current_map < 0 || current_map >= DisplayedMapCount(ctx_, callbacks_)) {
+    return;
+  }
+  const int map_world = OverworldCanvasLayout::WorldForMap(current_map);
+  const bool visible = layout.IsUnified() ? layout.IsWorldVisible(map_world)
+                                          : (map_world == *ctx_.current_world);
+  if (!visible) {
+    return;
+  }
+  const bool project_terrain = IsProjectTerrainMap(callbacks_, current_map);
+  if (!project_terrain && !ctx_.overworld->overworld_map(current_map)) {
+    return;
+  }
+  const AreaFootprint selected_footprint =
+      ResolveAreaFootprint(ctx_, callbacks_, layout, current_map);
+  ctx_.ow_map_canvas->DrawOutline(selected_footprint.x, selected_footprint.y,
+                                  selected_footprint.width,
+                                  selected_footprint.height);
+}
+
 absl::Status CanvasNavigationManager::CheckForCurrentMap() {
   if (!ctx_.ow_map_canvas || !ctx_.overworld || !ctx_.rom ||
       !ctx_.current_map || !ctx_.current_world || !ctx_.current_parent ||
@@ -276,11 +303,14 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
     return absl::OkStatus();
   }
 
-  // Leave / no-hover must clear preview state so status falls back to selection.
-  // hover_mouse_pos() can retain the last in-canvas point after the cursor
-  // exits, so do not trust MapFromCanvasPosition unless we are still hovering.
+  const OverworldCanvasLayout layout = LayoutFor(callbacks_);
+
+  // Leave / no-hover must clear preview state so status falls back to selection,
+  // while keeping the selected map outline visible across inactive split panes,
+  // Unified gutters, and pointer exits onto sidebars or toolbars.
   if (!ctx_.ow_map_canvas->IsMouseHovering()) {
     SetHoveredMap(ctx_, -1);
+    DrawSelectedMapOutline(layout);
     return absl::OkStatus();
   }
 
@@ -288,11 +318,11 @@ absl::Status CanvasNavigationManager::CheckForCurrentMap() {
       TrackMapAtCanvasPosition(ctx_.ow_map_canvas->hover_mouse_pos());
   if (!hovered_map.has_value()) {
     SetHoveredMap(ctx_, -1);
+    DrawSelectedMapOutline(layout);
     return absl::OkStatus();
   }
   SetHoveredMap(ctx_, *hovered_map);
 
-  const OverworldCanvasLayout layout = LayoutFor(callbacks_);
   const AreaFootprint selected_footprint =
       (ctx_.current_map && *ctx_.current_map >= 0)
           ? ResolveAreaFootprint(ctx_, callbacks_, layout, *ctx_.current_map)
@@ -562,6 +592,7 @@ void CanvasNavigationManager::SetScaleAboutAnchor(float new_scale,
                                                   ImVec2 anchor) {
   if (!ctx_.ow_map_canvas)
     return;
+  pending_zoom_to_fit_ = false;
   const float old_scale = ctx_.ow_map_canvas->global_scale();
   const int world = ctx_.current_world ? *ctx_.current_world : 0;
   const float min_zoom =
@@ -735,6 +766,11 @@ void CanvasNavigationManager::EndCanvasViewport(bool canvas_item_hovered) {
     }
     ScrollToWorldBlock(world);
   }
+  if (viewport_known_ && pending_zoom_to_fit_) {
+    const bool keep_pending = !size_stable;
+    ZoomToFit();
+    pending_zoom_to_fit_ = keep_pending;
+  }
 }
 
 void CanvasNavigationManager::SuspendHoverFollowUntilMouseMoves() {
@@ -753,9 +789,17 @@ void CanvasNavigationManager::ZoomOut() {
 }
 
 void CanvasNavigationManager::ZoomToFit() {
-  if (!ctx_.ow_map_canvas || !viewport_known_) {
+  if (!ctx_.ow_map_canvas) {
     return;
   }
+  pending_center_map_.reset();
+  pending_center_world_tile_.reset();
+  pending_scroll_world_.reset();
+  if (!viewport_known_) {
+    pending_zoom_to_fit_ = true;
+    return;
+  }
+  pending_zoom_to_fit_ = false;
   const int world = ctx_.current_world ? *ctx_.current_world : 0;
   const float scale =
       LayoutFor(callbacks_)
@@ -769,6 +813,7 @@ void CanvasNavigationManager::SetZoomScale(float new_scale) {
   if (!ctx_.ow_map_canvas || !std::isfinite(new_scale) || new_scale <= 0.0f) {
     return;
   }
+  pending_zoom_to_fit_ = false;
   if (viewport_known_) {
     SetScaleAboutAnchor(
         new_scale, ImVec2(viewport_size_.x * 0.5f, viewport_size_.y * 0.5f));
@@ -787,6 +832,7 @@ void CanvasNavigationManager::ResetOverworldView() {
   pending_center_map_.reset();
   pending_center_world_tile_.reset();
   pending_scroll_world_.reset();
+  pending_zoom_to_fit_ = false;
   if (ctx_.ow_map_canvas) {
     ctx_.ow_map_canvas->set_global_scale(1.0f);
   }
@@ -806,6 +852,7 @@ void CanvasNavigationManager::CenterOnMap(int map_id) {
   }
   pending_center_world_tile_.reset();
   pending_scroll_world_.reset();
+  pending_zoom_to_fit_ = false;
   // Startup jumps arrive before the canvas child has a measured viewport.
   // Wait for that size rather than placing the map's center at the top-left.
   if (!viewport_known_) {
@@ -828,6 +875,7 @@ void CanvasNavigationManager::CenterOnWorldTile(int world_x, int world_y) {
   }
   pending_center_map_.reset();
   pending_scroll_world_.reset();
+  pending_zoom_to_fit_ = false;
   if (!viewport_known_ || pending_center_world_tile_) {
     pending_center_world_tile_ = {world_x, world_y};
   }
@@ -848,6 +896,7 @@ void CanvasNavigationManager::ScrollToWorldBlock(int world) {
   }
   pending_center_map_.reset();
   pending_center_world_tile_.reset();
+  pending_zoom_to_fit_ = false;
   if (!viewport_known_) {
     pending_scroll_world_ = world;
     return;

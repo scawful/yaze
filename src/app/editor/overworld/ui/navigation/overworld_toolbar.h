@@ -89,10 +89,11 @@ class OverworldToolbar {
   // Canvas layout mode (Single world, Unified overview, or Split View)
   std::function<OverworldCanvasLayoutMode()> get_layout_mode;
   std::function<void(OverworldCanvasLayoutMode)> on_set_layout_mode;
-  // Unified-mode world chips. The set is a user preference, not project data.
+  // Unified-mode world visibility toggles. The set is a user preference, not
+  // project data.
   std::function<OverworldWorldVisibility()> get_unified_worlds;
   std::function<void(OverworldWorldVisibility)> on_set_unified_worlds;
-  // Split View presets & zoom linking (shown in View menu while in Split View).
+  // Split View presets & zoom linking (inline in Split View & in View menu).
   std::function<void()> on_split_preset_lw_sw;
   std::function<void()> on_split_preset_dw_sw;
   std::function<bool()> is_split_lw_sw;

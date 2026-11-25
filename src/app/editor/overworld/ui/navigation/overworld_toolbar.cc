@@ -60,10 +60,13 @@ constexpr const char* kSplitLayoutTip =
     "independent pan and zoom.\nIncludes quick LW | SW and DW | SW presets "
     "and optional zoom linking.";
 
-constexpr const char* kUnifiedWorldLabels[] = {"LW", "Abyss", "SW"};
+constexpr const char* kUnifiedWorldLabels[] = {"LW", "DW", "SW"};
 constexpr const char* kUnifiedWorldTips[] = {
-    "Light World", "Dark World (Eon Abyss)",
-    "Special World, including the Lyra tail"};
+    "Light World\nLeft-click: show/hide • Right-click: scroll to world",
+    "Dark World (Eon Abyss)\nLeft-click: show/hide • Right-click: scroll to "
+    "world",
+    "Special World, including the Lyra tail\nLeft-click: show/hide • "
+    "Right-click: scroll to world"};
 
 }  // namespace
 
@@ -78,12 +81,6 @@ void OverworldToolbar::DrawUnifiedWorldVisibility(bool in_menu) {
   const OverworldWorldVisibility visibility =
       get_unified_worlds ? get_unified_worlds()
                          : OverworldWorldVisibility::All();
-  if (!in_menu) {
-    ImGui::SameLine(0, 6);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%s", tr("Show"));
-    ImGui::SameLine(0, 4);
-  }
   for (int world = 0; world < kOverworldWorldCount; ++world) {
     const bool on = visibility.IsVisible(world);
     std::string tip = tr(kUnifiedWorldTips[world]);
@@ -103,12 +100,16 @@ void OverworldToolbar::DrawUnifiedWorldVisibility(bool in_menu) {
     if (world > 0) {
       ImGui::SameLine(0, 2);
     }
-    if (gui::ToggleButton(kUnifiedWorldLabels[world], on)) {
+    if (gui::ToggleButton(kUnifiedWorldLabels[world], on,
+                          ImVec2(30.0f, 0.0f))) {
       on_set_unified_worlds(visibility.WithWorld(world, !on));
     }
     gui::WidgetIdRegistry::Instance().RegisterWidget(
         absl::StrFormat("OverworldToolbar/unified-world:%d", world), "button",
         ImGui::GetItemID());
+    if (on_world_changed && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+      on_world_changed(world);
+    }
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s", tip.c_str());
     }
@@ -337,56 +338,94 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   static constexpr const char* kWorldShortcuts[] = {"overworld.world_light",
                                                     "overworld.world_dark",
                                                     "overworld.world_special"};
-  for (int world_index = 0; !tiny && world_index < 3; ++world_index) {
-    if (world_index > 0) {
+  if (!tiny) {
+    if (unified_layout && on_set_unified_worlds) {
+      DrawUnifiedWorldVisibility(/*in_menu=*/false);
+    } else if (split_layout) {
+      const bool lw_sw = is_split_lw_sw && is_split_lw_sw();
+      if (ToolButton("LW|SW", "Set Left = Light World, Right = Special World",
+                     lw_sw) &&
+          on_split_preset_lw_sw) {
+        on_split_preset_lw_sw();
+      }
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          "OverworldSplitView/button:PresetLwSw", "button", ImGui::GetItemID());
+
       ImGui::SameLine(0, 2);
-    }
-    if (gui::ToggleButton(kWorldButtons[world_index],
-                          current_world == world_index, ImVec2(30.0f, 0.0f)) &&
-        on_world_changed) {
-      on_world_changed(world_index);
-    }
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        absl::StrFormat("OverworldToolbar/world:%d", world_index), "button",
-        ImGui::GetItemID());
-    if (ImGui::IsItemHovered()) {
-      const char* base_name = kWorldNames[world_index];
-      const std::string tip =
-          unified_layout
-              ? WithHint(absl::StrFormat("Scroll to %s", base_name).c_str(),
-                         kWorldShortcuts[world_index])
-              : (split_layout
-                     ? WithHint(absl::StrFormat("Active pane: %s", base_name)
-                                    .c_str(),
-                                kWorldShortcuts[world_index])
-                     : WithHint(base_name, kWorldShortcuts[world_index]));
-      ImGui::SetTooltip("%s", tip.c_str());
+      const bool dw_sw = is_split_dw_sw && is_split_dw_sw();
+      if (ToolButton("DW|SW", "Set Left = Dark World, Right = Special World",
+                     dw_sw) &&
+          on_split_preset_dw_sw) {
+        on_split_preset_dw_sw();
+      }
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          "OverworldSplitView/button:PresetDwSw", "button", ImGui::GetItemID());
+
+      ImGui::SameLine(0, 2);
+      const bool link_zoom = is_split_link_zoom && is_split_link_zoom();
+      if (ToolButton(ICON_MD_LINK, "Link Zoom: synchronize Left and Right zoom",
+                     link_zoom) &&
+          on_toggle_split_link_zoom) {
+        on_toggle_split_link_zoom();
+      }
+      gui::WidgetIdRegistry::Instance().RegisterWidget(
+          "OverworldSplitView/toggle:LinkZoom", "button", ImGui::GetItemID());
+    } else {
+      for (int world_index = 0; world_index < 3; ++world_index) {
+        if (world_index > 0) {
+          ImGui::SameLine(0, 2);
+        }
+        if (gui::ToggleButton(kWorldButtons[world_index],
+                              current_world == world_index,
+                              ImVec2(30.0f, 0.0f)) &&
+            on_world_changed) {
+          on_world_changed(world_index);
+        }
+        gui::WidgetIdRegistry::Instance().RegisterWidget(
+            absl::StrFormat("OverworldToolbar/world:%d", world_index), "button",
+            ImGui::GetItemID());
+        if (ImGui::IsItemHovered()) {
+          const std::string tip =
+              WithHint(kWorldNames[world_index], kWorldShortcuts[world_index]);
+          ImGui::SetTooltip("%s", tip.c_str());
+        }
+      }
     }
   }
   const bool inline_layout_toggle = avail >= 820.0f;
-  if (inline_layout_toggle) {
+  if (inline_layout_toggle && on_set_layout_mode) {
     ImGui::SameLine(0, 6);
-    if (ToolButton("Single world",
-                   "Show one overworld block at a time (full editing)",
-                   single_layout, "SingleWorld") &&
-        on_set_layout_mode) {
-      on_set_layout_mode(OverworldCanvasLayoutMode::kSingleWorld);
+    static constexpr const char* kLayoutShortLabels[] = {"Single", "Unified",
+                                                         "Split"};
+    const int layout_idx = std::clamp(static_cast<int>(layout_mode), 0, 2);
+    ImGui::SetNextItemWidth(82.0f);
+    if (ImGui::BeginCombo("##LayoutMode", kLayoutShortLabels[layout_idx])) {
+      if (ImGui::MenuItem("Single world", nullptr, single_layout)) {
+        on_set_layout_mode(OverworldCanvasLayoutMode::kSingleWorld);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Show one overworld block at a time (full editing)");
+      }
+      if (ImGui::MenuItem("Unified", nullptr, unified_layout)) {
+        on_set_layout_mode(OverworldCanvasLayoutMode::kUnified);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tr(kUnifiedLayoutTip));
+      }
+      if (ImGui::MenuItem("Split View", nullptr, split_layout)) {
+        on_set_layout_mode(OverworldCanvasLayoutMode::kSplitView);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tr(kSplitLayoutTip));
+      }
+      ImGui::EndCombo();
     }
-    ImGui::SameLine(0, 2);
-    if (ToolButton("Unified", tr(kUnifiedLayoutTip), unified_layout,
-                   "Unified") &&
-        on_set_layout_mode) {
-      on_set_layout_mode(OverworldCanvasLayoutMode::kUnified);
+    gui::WidgetIdRegistry::Instance().RegisterWidget(
+        "OverworldToolbar/combo:LayoutMode", "combobox", ImGui::GetItemID());
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Canvas layout: Single world, Unified overview, or Split View");
     }
-    ImGui::SameLine(0, 2);
-    if (ToolButton("Split View", tr(kSplitLayoutTip), split_layout,
-                   "SplitView") &&
-        on_set_layout_mode) {
-      on_set_layout_mode(OverworldCanvasLayoutMode::kSplitView);
-    }
-  }
-  if (unified_layout && !tiny) {
-    DrawUnifiedWorldVisibility(/*in_menu=*/false);
   }
 
   // --- Map -------------------------------------------------------------------
@@ -499,10 +538,10 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   };
   const float remaining = right_edge - ImGui::GetItemRectMax().x;
   const bool compact = tools_width(false) > remaining;
-  // Tiny docks and medium docks (< 820px) need overflow access to hidden
-  // world/layout toggles so no viewport band loses Single/Unified/Split View.
-  const bool overflow =
-      tiny || !inline_layout_toggle || tools_width(true) > remaining;
+  // Tiny docks (< 38em) or truly tight tool rows move secondary actions into
+  // ToolsOverflow. Medium docks (>= 680px) keep View inline with Single/Unified/
+  // Split access without forcing tools into overflow.
+  const bool overflow = tiny || tools_width(true) > remaining;
   if (overflow) {
     ImGui::SameLine(0, 4);
     if (ToolButton(ICON_MD_MORE_HORIZ, "Drawing tools and map options", false,

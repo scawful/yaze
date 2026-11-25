@@ -164,7 +164,7 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
     ImGui::Separator();
   }
 
-  ImGui::BeginChild("##AreaGfxSheetPickerList", ImVec2(340.0f, 270.0f),
+  ImGui::BeginChild("##AreaGfxSheetPickerList", ImVec2(540.0f, 360.0f),
                     ImGuiChildFlags_None);
   if (ImGui::BeginTable("##AreaGfxSheetPickerTable", 2,
                         ImGuiTableFlags_SizingStretchSame |
@@ -195,7 +195,7 @@ void DrawSheetPickerPopup(const char* popup_id, uint8_t current_value,
       if (auto* preview = SyncSlotSheetPreview(data, static_cast<uint16_t>(id),
                                                slot_palette)) {
         if (auto* tex = preview->texture()) {
-          ImGui::Image((ImTextureID)(intptr_t)tex, ImVec2(64.0f, 16.0f));
+          ImGui::Image((ImTextureID)(intptr_t)tex, ImVec2(160.0f, 40.0f));
           ImGui::SameLine();
         }
       }
@@ -416,7 +416,8 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
       ImGui::Spacing();
 
       const float grid_width = ImGui::GetContentRegionAvail().x;
-      const int columns = grid_width < 520.0f ? 2 : 4;
+      const int columns =
+          std::clamp(static_cast<int>(grid_width / 280.0f), 1, 4);
       if (ImGui::BeginTable("##OwSheetSlotGrid", columns,
                             ImGuiTableFlags_SizingStretchSame |
                                 ImGuiTableFlags_BordersInnerV |
@@ -439,7 +440,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                       resolved);
 
           const float preview_w =
-              std::max(48.0f, ImGui::GetContentRegionAvail().x);
+              std::max(128.0f, ImGui::GetContentRegionAvail().x);
           const float preview_h = preview_w * (32.0f / 128.0f);
           auto* preview =
               SyncSlotSheetPreview(editor->game_data_, resolved, slot_palette);

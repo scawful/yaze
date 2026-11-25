@@ -222,8 +222,9 @@ class SheetBrowserPanel : public WindowContent {
    * @brief Draw a single sheet thumbnail
    * @param sheet_id Loaded sheet index (00-FE; FF is reserved)
    * @param bitmap The bitmap to display
+   * @param fit_scale Display scale factor computed for the grid row
    */
-  void DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap);
+  void DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap, float fit_scale);
 
   /**
    * @brief Draw batch operation buttons
@@ -257,7 +258,7 @@ class SheetBrowserPanel : public WindowContent {
   void DrawHoverInspector(int sheet_id, const gfx::Bitmap& bitmap);
 
   // Grid layout
-  float thumbnail_scale_ = 2.0f;
+  float thumbnail_scale_ = 3.0f;
   int columns_ = 2;
 
   // Inventory (free blocks, reserved, used by), built from the ROM buffer.

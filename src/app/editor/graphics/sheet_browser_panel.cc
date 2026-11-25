@@ -104,7 +104,7 @@ CustomGfxPreviewCache& SheetBrowserPanel::PreviewCache() {
 
 void SheetBrowserPanel::Initialize() {
   // Initialize with sensible defaults
-  thumbnail_scale_ = 2.0f;
+  thumbnail_scale_ = 3.0f;
   columns_ = 2;
 }
 
@@ -782,7 +782,7 @@ void SheetBrowserPanel::DrawCustomAssetGallery(
   const float avail_w = std::max(160.0f, ImGui::GetContentRegionAvail().x);
   const float pad = 6.0f;
   const float thumb_w = std::max(128.0f, avail_w - pad * 2.0f);
-  const float thumb_h = std::clamp(thumb_w * 0.25f, 32.0f, 68.0f);
+  const float thumb_h = std::clamp(thumb_w * 0.25f, 48.0f, 128.0f);
   const float swatch_h = 5.0f;
   const float card_h =
       pad + line_h + 4.0f + thumb_h + 3.0f + swatch_h + 4.0f + line_h + pad;
@@ -1056,7 +1056,7 @@ void SheetBrowserPanel::DrawCustomAssetPageGallery(
   const float avail_w = std::max(160.0f, ImGui::GetContentRegionAvail().x);
   const float pad = 6.0f;
   const float thumb_w = std::max(128.0f, avail_w - pad * 2.0f);
-  const float thumb_h = std::clamp(thumb_w * 0.25f, 32.0f, 68.0f);
+  const float thumb_h = std::clamp(thumb_w * 0.25f, 48.0f, 128.0f);
   const float swatch_h = 4.0f;
   const float card_h = pad + line_h + 4.0f + thumb_h + 3.0f + swatch_h + pad;
 
@@ -2029,7 +2029,7 @@ void SheetBrowserPanel::DrawBatchOperations() {
   // Thumbnail size slider
   ImGui::SameLine();
   ImGui::SetNextItemWidth(gui::LayoutHelpers::GetSliderWidth());
-  ImGui::SliderFloat("##Scale", &thumbnail_scale_, 1.0f, 4.0f, "%.1fx");
+  ImGui::SliderFloat("##Scale", &thumbnail_scale_, 1.0f, 5.0f, "%.1fx");
 }
 
 void SheetBrowserPanel::DrawSheetGrid() {
@@ -2038,18 +2038,20 @@ void SheetBrowserPanel::DrawSheetGrid() {
 
   auto& sheets = gfx::Arena::Get().gfx_sheets();
 
-  // Calculate thumbnail size
-  const float fit_scale =
-      std::min(thumbnail_scale_,
-               std::max(0.25f, (ImGui::GetContentRegionAvail().x - 12) / 128));
-  const float thumb_width = 128 * fit_scale;
-  const float thumb_height = 32 * fit_scale;
-  const float padding = 4.0f;
-
-  // Calculate columns based on available width
-  float available_width = ImGui::GetContentRegionAvail().x;
-  columns_ = std::max(
-      1, static_cast<int>(available_width / (thumb_width + padding * 2)));
+  // Calculate thumbnail size and responsive columns accounting for card borders
+  // and spacing so thumbnails never clip against the right edge.
+  const float available_width = ImGui::GetContentRegionAvail().x;
+  constexpr float kCardChromeW = 8.0f;
+  const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
+  const float fit_scale = std::min(
+      thumbnail_scale_,
+      std::max(0.25f, (available_width - kCardChromeW - 4.0f) / 128.0f));
+  const float thumb_width = 128.0f * fit_scale;
+  const float thumb_height = 32.0f * fit_scale;
+  const float card_width = thumb_width + kCardChromeW;
+  const float stride = card_width + spacing_x;
+  columns_ =
+      std::max(1, static_cast<int>((available_width + spacing_x) / stride));
 
   std::vector<int> visible_sheets;
   visible_sheets.reserve(zelda3::kNumGfxSheets);
@@ -2099,7 +2101,7 @@ void SheetBrowserPanel::DrawSheetGrid() {
           }
           const int sheet_id = visible_sheets[idx];
           gui::IdScope id_scope(sheet_id);
-          DrawSheetThumbnail(sheet_id, sheets[sheet_id]);
+          DrawSheetThumbnail(sheet_id, sheets[sheet_id], fit_scale);
         }
       }
     }
@@ -2133,12 +2135,10 @@ void SheetBrowserPanel::ExportSheetPngWithDialog(uint16_t sheet_id) {
   }
 }
 
-void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap) {
-  const float fit_scale =
-      std::min(thumbnail_scale_,
-               std::max(0.25f, (ImGui::GetContentRegionAvail().x - 12) / 128));
-  const float thumb_width = 128 * fit_scale;
-  const float thumb_height = 32 * fit_scale;
+void SheetBrowserPanel::DrawSheetThumbnail(int sheet_id, gfx::Bitmap& bitmap,
+                                           float fit_scale) {
+  const float thumb_width = 128.0f * fit_scale;
+  const float thumb_height = 32.0f * fit_scale;
 
   bool is_selected =
       state_->current_sheet_id == static_cast<uint16_t>(sheet_id);

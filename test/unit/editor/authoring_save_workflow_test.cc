@@ -5678,38 +5678,48 @@ TEST_F(AuthoringSaveWorkflowTest,
   ASSERT_EQ(overworld->current_map_id(), 0);
   ASSERT_EQ(overworld->current_world_id(), 0);
   ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-  for (float dock_width : {320.0f, 480.0f, 680.0f, 980.0f}) {
-    SCOPED_TRACE(dock_width);
-    gui::WidgetIdRegistry::Instance().Clear();
-    gui::WidgetIdRegistry::Instance().BeginFrame();
-    ImGui::NewFrame();
-    ImGui::SetNextWindowPos(ImVec2(0, 0));
-    ImGui::SetNextWindowSize(ImVec2(dock_width, 600));
-    ImGui::Begin("ToolbarLaptopHost", nullptr,
-                 ImGuiWindowFlags_NoSavedSettings);
-    const auto start = ImGui::GetCursorScreenPos();
-    const float right = start.x + ImGui::GetContentRegionAvail().x;
-    AuthoringSaveWorkflowTestPeer::DrawToolbar(*overworld);
-    const auto* window = ImGui::GetCurrentWindow();
-    EXPECT_LE(window->DC.CursorMaxPos.x, right);
-    EXPECT_LE(window->DC.CursorMaxPos.y - start.y, ImGui::GetFontSize() + 6.0f);
-    if (dock_width >= 680.0f) {
-      for (const char* tool : {"Select", "Paint", "Fill", "Insert Item",
-                               "Annotate", "Entities", "View", "Windows"}) {
-        const auto info = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
-            std::string("OverworldToolbar/button:") + tool);
-        ASSERT_TRUE(info.has_value()) << tool;
-        EXPECT_TRUE(info->bounds.valid) << tool;
-        EXPECT_LE(info->bounds.max_x, right) << tool;
+  for (OverworldCanvasLayoutMode mode :
+       {OverworldCanvasLayoutMode::kSingleWorld,
+        OverworldCanvasLayoutMode::kUnified,
+        OverworldCanvasLayoutMode::kSplitView}) {
+    SCOPED_TRACE(static_cast<int>(mode));
+    overworld->SetCanvasLayoutMode(mode);
+    overworld->SelectMapForEditing(0, false);
+    for (float dock_width : {320.0f, 480.0f, 680.0f, 980.0f}) {
+      SCOPED_TRACE(dock_width);
+      gui::WidgetIdRegistry::Instance().Clear();
+      gui::WidgetIdRegistry::Instance().BeginFrame();
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos(ImVec2(0, 0));
+      ImGui::SetNextWindowSize(ImVec2(dock_width, 600));
+      ImGui::Begin("ToolbarLaptopHost", nullptr,
+                   ImGuiWindowFlags_NoSavedSettings);
+      const auto start = ImGui::GetCursorScreenPos();
+      const float right = start.x + ImGui::GetContentRegionAvail().x;
+      AuthoringSaveWorkflowTestPeer::DrawToolbar(*overworld);
+      const auto* window = ImGui::GetCurrentWindow();
+      EXPECT_LE(window->DC.CursorMaxPos.x, right);
+      EXPECT_LE(window->DC.CursorMaxPos.y - start.y,
+                ImGui::GetFontSize() + 6.0f);
+      if (dock_width >= 680.0f) {
+        for (const char* tool : {"Select", "Paint", "Fill", "Insert Item",
+                                 "Annotate", "Entities", "View", "Windows"}) {
+          const auto info = gui::WidgetIdRegistry::Instance().GetWidgetInfo(
+              std::string("OverworldToolbar/button:") + tool);
+          ASSERT_TRUE(info.has_value()) << tool;
+          EXPECT_TRUE(info->bounds.valid) << tool;
+          EXPECT_LE(info->bounds.max_x, right) << tool;
+        }
+        EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
+                         .GetWidgetInfo("OverworldToolbar/button:Tools")
+                         .has_value());
       }
-      EXPECT_FALSE(gui::WidgetIdRegistry::Instance()
-                       .GetWidgetInfo("OverworldToolbar/button:Tools")
-                       .has_value());
+      ImGui::End();
+      ImGui::Render();
+      gui::WidgetIdRegistry::Instance().EndFrame();
     }
-    ImGui::End();
-    ImGui::Render();
-    gui::WidgetIdRegistry::Instance().EndFrame();
   }
+  overworld->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kSingleWorld);
   EXPECT_EQ(util::ComputeFileSha1Hex(fixture.rom.string()),
             fixture.source_hash);
 }

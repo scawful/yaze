@@ -691,6 +691,17 @@ TEST_F(GraphicsWorkspaceLayoutTest,
   Click("Sheets", frame);
   Click("Sheet filters", frame);
   EXPECT_TRUE(ImGui::IsPopupOpen("Sheet filters", ImGuiPopupFlags_AnyPopupId));
+
+  // On wider docks, ROM sheets display comfortably at 3.0x default scale (>= 384px).
+  const auto wide_frame = [&] {
+    Frame([&] { EXPECT_TRUE(browser.Update().ok()); }, 760);
+  };
+  wide_frame();
+  wide_frame();
+  auto* wide_thumb = ActiveChild("/##Sheet00");
+  ASSERT_NE(wide_thumb, nullptr);
+  EXPECT_GE(wide_thumb->Size.x, 384.0f);
+  EXPECT_GE(wide_thumb->Size.y, 100.0f);
 }
 
 TEST_F(GraphicsWorkspaceLayoutTest,

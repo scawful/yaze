@@ -396,15 +396,37 @@ void OverworldEditor::SetUnifiedWorldVisibility(
   if (visibility == unified_world_visibility_) {
     return;
   }
+  const OverworldCanvasLayout old_layout = GetCanvasLayout();
+  const int active_world =
+      OverworldCanvasLayout::ClampedWorldForMap(current_map_);
   if (IsUnifiedCanvas()) {
     SuspendCanvasInteraction();
   }
   unified_world_visibility_ = visibility;
   PersistUnifiedWorldVisibility();
-  if (IsUnifiedCanvas() &&
-      !visibility.IsVisible(
-          OverworldCanvasLayout::ClampedWorldForMap(current_map_))) {
+  if (!IsUnifiedCanvas()) {
+    return;
+  }
+  const OverworldCanvasLayout new_layout = GetCanvasLayout();
+  if (!visibility.IsVisible(active_world)) {
     SwitchToWorldUnified(visibility.FirstVisible());
+    if (canvas_nav_) {
+      canvas_nav_->ZoomToFit();
+    }
+  } else if (canvas_nav_) {
+    const ImVec2 old_origin = old_layout.BlockOrigin(active_world);
+    const ImVec2 new_origin = new_layout.BlockOrigin(active_world);
+    const bool layout_changed =
+        old_layout.CanvasSize().x != new_layout.CanvasSize().x ||
+        old_layout.CanvasSize().y != new_layout.CanvasSize().y ||
+        old_origin.x != new_origin.x || old_origin.y != new_origin.y;
+    if (layout_changed) {
+      if (ow_map_canvas_.global_scale() <= kOverworldMinZoom + 0.05f) {
+        canvas_nav_->ZoomToFit();
+      } else {
+        canvas_nav_->CenterOnMap(current_map_);
+      }
+    }
   }
 }
 

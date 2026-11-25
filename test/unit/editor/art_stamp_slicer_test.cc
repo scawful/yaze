@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "app/editor/graphics/project_graphics_import.h"
+#include "app/editor/overworld/project_graphics_import.h"
 #include "nlohmann/json.hpp"
 #include "util/file_util.h"
 #include "zelda3/dungeon/custom_object.h"

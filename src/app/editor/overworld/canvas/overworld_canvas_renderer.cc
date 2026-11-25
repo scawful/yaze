@@ -369,15 +369,6 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
         editor_->status_ = assets;
       editor_->lyra_canvas_.DrawSpecialWorld(canvas_rt,
                                              layout.LyraTailOrigin());
-      if (editor_->show_entities_) {
-        editor_->lyra_canvas_.DrawEntities(canvas_rt, editor_->current_world_,
-                                           editor_->game_state_, layout);
-        if (!annotating) {
-          editor_->lyra_canvas_.HandleEntityInput(
-              canvas_rt, editor_->current_world_, editor_->overworld_,
-              editor_->undo_manager_, layout);
-        }
-      }
       if (editor_->IsProjectTerrainMap(editor_->current_map_)) {
         const ImVec2 outline_origin = layout.MapOrigin(editor_->current_map_);
         editor_->ow_map_canvas_.DrawOutline(static_cast<int>(outline_origin.x),
@@ -398,8 +389,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
     // Live proposal ghost: drawn under entities, only while the inbox is open.
     editor_->DrawLiveProposalGhost();
 
-    if (!unified_layout && editor_->current_world_ != 2 &&
-        editor_->lyra_canvas_.loaded() && editor_->show_entities_) {
+    if (editor_->lyra_canvas_.loaded() && editor_->show_entities_) {
       editor_->lyra_canvas_.DrawEntities(canvas_rt, editor_->current_world_,
                                          editor_->game_state_, layout);
       if (!annotating) {
@@ -760,71 +750,6 @@ void OverworldCanvasRenderer::DrawSplitOverworldCanvas() {
   editor_->SyncSplitCanvasSettings();
 
   const auto& split_view = editor_->split_view();
-  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
-  const ImVec4 active_col = theme.agent.status_active;
-
-  // Top split-view preset & zoom-link bar.
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 3.0f));
-  {
-    const bool lw_sw = split_view.IsLightSpecialPreset();
-    if (lw_sw) {
-      ImGui::PushStyleColor(ImGuiCol_Button, active_col);
-    }
-    if (ImGui::Button("LW | SW")) {
-      editor_->ApplySplitPresetLightSpecial();
-    }
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "OverworldSplitView/button:PresetLwSw", "button", ImGui::GetItemID());
-    if (lw_sw) {
-      ImGui::PopStyleColor();
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Set Left = Light World, Right = Special World");
-    }
-
-    ImGui::SameLine();
-    const bool dw_sw = split_view.IsDarkSpecialPreset();
-    if (dw_sw) {
-      ImGui::PushStyleColor(ImGuiCol_Button, active_col);
-    }
-    if (ImGui::Button("DW | SW")) {
-      editor_->ApplySplitPresetDarkSpecial();
-    }
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "OverworldSplitView/button:PresetDwSw", "button", ImGui::GetItemID());
-    if (dw_sw) {
-      ImGui::PopStyleColor();
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Set Left = Dark World, Right = Special World");
-    }
-
-    ImGui::SameLine();
-    bool link_zoom = split_view.link_zoom();
-    if (ImGui::Checkbox("Link Zoom", &link_zoom)) {
-      editor_->SetSplitLinkZoom(link_zoom);
-    }
-    gui::WidgetIdRegistry::Instance().RegisterWidget(
-        "OverworldSplitView/toggle:LinkZoom", "checkbox", ImGui::GetItemID());
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "Keep Left and Right zoom percentages synchronized while zooming");
-    }
-
-    static constexpr const char* kWorldShortNames[3] = {"LW", "DW", "SW"};
-    const auto active = split_view.active_pane();
-    const auto& active_state = split_view.pane(active);
-    const char* pane_name =
-        active == OverworldSplitPane::kLeft ? "Left" : "Right";
-    const int world_idx = std::clamp(active_state.world, 0, 2);
-    ImGui::SameLine();
-    ImGui::TextDisabled("|");
-    ImGui::SameLine();
-    ImGui::TextColored(active_col, "Active: %s (%s $%02X)", pane_name,
-                       kWorldShortNames[world_idx], active_state.map_id);
-  }
-  ImGui::PopStyleVar();
-
   const ImVec2 avail = ImGui::GetContentRegionAvail();
   constexpr float kSplitterWidth = 6.0f;
   constexpr float kMinPaneWidth = 180.0f;
@@ -973,87 +898,88 @@ void OverworldCanvasRenderer::DrawSplitPane(
   if (ImGui::BeginChild(
           child_id, pane_size, ImGuiChildFlags_Borders,
           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-    // Compact 1-line per-pane header (focus badge + LW/DW/SW + zoom controls).
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5.0f, 2.0f));
+    // Minimal 1-line pane title strip (active dot + world selector + map + zoom).
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 2.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f));
 
+    ImGui::AlignTextToFramePadding();
     if (is_active) {
-      ImGui::TextColored(
-          active_col, "%s",
-          pane == OverworldSplitPane::kLeft ? "[Left]" : "[Right]");
+      ImGui::TextColored(active_col, "%s", ICON_MD_RADIO_BUTTON_CHECKED);
     } else {
-      ImGui::TextDisabled("%s",
-                          pane == OverworldSplitPane::kLeft ? "Left" : "Right");
+      ImGui::TextDisabled("%s", ICON_MD_RADIO_BUTTON_UNCHECKED);
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", is_active ? "Active split pane"
+                                        : "Click to focus this split pane");
     }
     if (ImGui::IsItemHovered() &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
       editor_->ActivateSplitPane(pane);
     }
 
-    static constexpr const char* kWorldShort[3] = {"LW", "DW", "SW"};
-    static constexpr const char* kWorldFull[3] = {
+    static constexpr const char* kWorldDisplayNames[3] = {
+        "Light World",
+        "Dark World",
+        "Special World",
+    };
+    static constexpr const char* kWorldMenuFull[3] = {
         "Light World ($00-$3F)",
         "Dark World ($40-$7F)",
         "Special World ($80+)",
     };
     const int displayed_count = editor_->DisplayedMapCount();
-    for (int w = 0; w < kOverworldWorldCount; ++w) {
-      ImGui::SameLine();
-      const bool available =
-          OverworldCanvasLayout::WorldStartMap(w) < displayed_count;
-      const bool selected = pane_state.world == w;
-      ImGui::BeginDisabled(!available);
-      if (selected) {
-        ImGui::PushStyleColor(ImGuiCol_Button, active_col);
+    const int cur_world =
+        std::clamp(pane_state.world, 0, kOverworldWorldCount - 1);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(104.0f);
+    if (ImGui::BeginCombo("##PaneWorld", kWorldDisplayNames[cur_world])) {
+      for (int w = 0; w < kOverworldWorldCount; ++w) {
+        const bool available =
+            OverworldCanvasLayout::WorldStartMap(w) < displayed_count;
+        ImGui::BeginDisabled(!available);
+        if (ImGui::Selectable(kWorldMenuFull[w], pane_state.world == w)) {
+          editor_->ActivateSplitPane(pane);
+          editor_->SwitchSplitPaneWorld(pane, w, /*center=*/true);
+        }
+        ImGui::EndDisabled();
       }
-      if (ImGui::Button(kWorldShort[w])) {
-        editor_->ActivateSplitPane(pane);
-        editor_->SwitchSplitPaneWorld(pane, w, /*center=*/true);
-      }
-      if (selected) {
-        ImGui::PopStyleColor();
-      }
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", kWorldFull[w]);
-      }
-      ImGui::EndDisabled();
+      ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s", kWorldMenuFull[cur_world]);
     }
 
     ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("$%02X", pane_state.map_id);
 
-    ImGui::SameLine();
-    ImGui::TextDisabled("|");
-    ImGui::SameLine();
-    if (ImGui::Button("-")) {
-      editor_->ActivateSplitPane(pane);
-      editor_->ZoomOutSplitPane(pane);
-    }
-    ImGui::SameLine();
     const int zoom_pct =
         static_cast<int>(std::round(pane_canvas.global_scale() * 100.0f));
     const std::string zoom_label = absl::StrFormat("%d%%", zoom_pct);
-    if (ImGui::Button(zoom_label.c_str())) {
-      editor_->ActivateSplitPane(pane);
-      editor_->ResetSplitPaneView(pane);
+    const float zoom_btn_w = ImGui::CalcTextSize(zoom_label.c_str()).x +
+                             ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float right_pos_x =
+        ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - zoom_btn_w;
+    const float last_end_x = ImGui::GetItemRectMax().x -
+                             ImGui::GetWindowPos().x + ImGui::GetScrollX();
+    if (right_pos_x > last_end_x + 4.0f) {
+      ImGui::SameLine();
+      ImGui::SetCursorPosX(right_pos_x);
+    } else {
+      ImGui::SameLine();
     }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Reset pane zoom to 100%%");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("+")) {
-      editor_->ActivateSplitPane(pane);
-      editor_->ZoomInSplitPane(pane);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Fit")) {
-      editor_->ActivateSplitPane(pane);
-      editor_->ZoomFitSplitPane(pane);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Center")) {
-      editor_->ActivateSplitPane(pane);
-      editor_->CenterSplitPane(pane);
+    {
+      gui::StyleColorGuard flat_btn(ImGuiCol_Button,
+                                    ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+      if (ImGui::Button(absl::StrFormat("%s##PaneZoom", zoom_label).c_str())) {
+        editor_->ActivateSplitPane(pane);
+        editor_->ResetSplitPaneView(pane);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Click to reset zoom to 100%%\n"
+            "Toolbar buttons and Cmd/Ctrl+wheel control zoom");
+      }
     }
 
     ImGui::PopStyleVar(2);
@@ -1199,7 +1125,9 @@ void OverworldCanvasRenderer::DrawSplitPane(
           !split_tile_gesture_pane_.has_value()) {
         editor_->tile_painting_->SuspendCanvasGestures();
       }
-      editor_->DrawLiveProposalGhost();
+      if (is_active) {
+        editor_->DrawLiveProposalGhost();
+      }
 
       if (editor_->entity_renderer_ && editor_->show_entities_) {
         editor_->entity_renderer_->SetCanvas(&pane_canvas);
@@ -1326,18 +1254,22 @@ void OverworldCanvasRenderer::DrawUnifiedBlockChrome(
   const ImVec2 origin(canvas_rt.canvas_p0.x + canvas_rt.scrolling.x,
                       canvas_rt.canvas_p0.y + canvas_rt.scrolling.y);
   const float block_extent = static_cast<float>(kOverworldWorldBlockPx) * scale;
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   const ImU32 border_col = ImGui::GetColorU32(ImGuiCol_Border);
-  const ImU32 badge_bg = ImGui::GetColorU32(ImGuiCol_PopupBg);
+  ImVec4 badge_bg_v4 = gui::ConvertColorToImVec4(theme.surface);
+  badge_bg_v4.w = 0.80f;
+  const ImU32 badge_bg = ImGui::GetColorU32(badge_bg_v4);
   const ImU32 text_col = ImGui::GetColorU32(ImGuiCol_Text);
   const bool draw_grid = editor_->grid_visible();
-  const bool has_tail =
-      editor_->overworld_.inspected_map_count() > zelda3::kNumOverworldMaps ||
-      editor_->lyra_canvas_.loaded();
-  const char* kBlockLabels[kOverworldWorldCount] = {
-      "Light World ($00-$3F)",
-      "Dark World ($40-$7F)",
-      has_tail ? "Special Overworld ($80-$9F, tail $A0-$BF)"
-               : "Special Overworld ($80-$9F)",
+  static constexpr const char* kBlockLabels[kOverworldWorldCount] = {
+      "Light World",
+      "Dark World",
+      "Special World",
+  };
+  static constexpr const char* kBlockShortLabels[kOverworldWorldCount] = {
+      "LW",
+      "DW",
+      "SW",
   };
 
   for (int world = 0; world < kOverworldWorldCount; ++world) {
@@ -1350,22 +1282,38 @@ void OverworldCanvasRenderer::DrawUnifiedBlockChrome(
     const ImVec2 p1(p0.x + block_extent, p0.y + block_extent);
     if (draw_grid) {
       canvas_rt.draw_list->PushClipRect(p0, p1, true);
-      gui::CanvasUtils::DrawCanvasGridLines(canvas_rt.draw_list, p0, p1,
-                                            ImVec2(0.0f, 0.0f), 64.0f, scale);
+      const float tile_screen_step = 64.0f * scale;
+      const float map_screen_step =
+          static_cast<float>(kOverworldMapSizePx) * scale;
+      if (tile_screen_step >= 12.0f) {
+        gui::CanvasUtils::DrawCanvasGridLines(canvas_rt.draw_list, p0, p1,
+                                              ImVec2(0.0f, 0.0f), 64.0f, scale);
+      } else if (map_screen_step >= 16.0f) {
+        gui::CanvasUtils::DrawCanvasGridLines(
+            canvas_rt.draw_list, p0, p1, ImVec2(0.0f, 0.0f),
+            static_cast<float>(kOverworldMapSizePx), scale);
+      }
       canvas_rt.draw_list->PopClipRect();
     }
-    canvas_rt.draw_list->AddRect(p0, p1, border_col, 0.0f, 1.5f);
+    canvas_rt.draw_list->AddRect(p0, p1, border_col, 0.0f, ImDrawFlags_None,
+                                 1.5f);
 
     const char* label = kBlockLabels[world];
-    const ImVec2 text_sz = ImGui::CalcTextSize(label);
+    ImVec2 text_sz = ImGui::CalcTextSize(label);
+    if (block_extent < text_sz.x + 24.0f) {
+      label = kBlockShortLabels[world];
+      text_sz = ImGui::CalcTextSize(label);
+    }
     const ImVec2 pad(6.0f, 3.0f);
     const ImVec2 badge_min(p0.x + 6.0f, p0.y + 6.0f);
     const ImVec2 badge_max(badge_min.x + text_sz.x + pad.x * 2.0f,
                            badge_min.y + text_sz.y + pad.y * 2.0f);
+    canvas_rt.draw_list->PushClipRect(p0, p1, true);
     canvas_rt.draw_list->AddRectFilled(badge_min, badge_max, badge_bg, 3.0f);
     canvas_rt.draw_list->AddRect(badge_min, badge_max, border_col, 3.0f);
     canvas_rt.draw_list->AddText(
         ImVec2(badge_min.x + pad.x, badge_min.y + pad.y), text_col, label);
+    canvas_rt.draw_list->PopClipRect();
   }
 }
 
@@ -1564,7 +1512,8 @@ void OverworldCanvasRenderer::DrawOverworldMapsForCanvas(
         const ImVec2 spinner_pos(placeholder_pos.x + placeholder_size.x / 2,
                                  placeholder_pos.y + placeholder_size.y / 2);
 
-        const float spinner_radius = 8.0f * scale;
+        const float spinner_radius = std::clamp(8.0f * scale, 4.0f, 16.0f);
+        const float spinner_thickness = std::clamp(2.5f * scale, 1.5f, 3.0f);
         const float rotation = static_cast<float>(ImGui::GetTime()) * 3.0f;
         const float start_angle = rotation;
         const float end_angle = rotation + IM_PI * 1.5f;
@@ -1572,7 +1521,7 @@ void OverworldCanvasRenderer::DrawOverworldMapsForCanvas(
         draw_list->PathArcTo(spinner_pos, spinner_radius, start_angle,
                              end_angle, 12);
         draw_list->PathStroke(ImGui::GetColorU32(theme.agent.status_active),
-                              2.5f * scale);
+                              ImDrawFlags_None, spinner_thickness);
       }
     }
   }

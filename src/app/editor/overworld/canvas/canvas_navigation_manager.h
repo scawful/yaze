@@ -303,6 +303,7 @@ class CanvasNavigationManager {
 
   // Map under the cursor: the hover-tracked map, else the canvas position.
   std::optional<int> MapUnderCursor() const;
+  void DrawSelectedMapOutline(const OverworldCanvasLayout& layout) const;
 
   // Left press owned by this canvas (see MapClickInput::left_press_owned):
   // ImGuiIO::MouseClickedTime of that press and the map it landed on.
@@ -342,6 +343,7 @@ class CanvasNavigationManager {
   std::optional<int> pending_center_map_;
   std::optional<std::pair<int, int>> pending_center_world_tile_;
   std::optional<int> pending_scroll_world_;
+  bool pending_zoom_to_fit_ = false;
 
   // Wheel state
   StickyWheelPan wheel_pan_;

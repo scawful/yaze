@@ -857,5 +857,150 @@ TEST(CanvasNavigationSetZoomScaleTest,
   EXPECT_LE(canvas.global_scale(), kOverworldMinZoom);
 }
 
+TEST_F(CanvasMapTrackingTest,
+       CheckForCurrentMapKeepsOutlineWhenUnhoveredOrOnUnifiedGutter) {
+  ImGuiContext* context = ImGui::CreateContext();
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(900, 700);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  auto bitmaps =
+      std::make_unique<std::array<gfx::Bitmap, zelda3::kExpandedMapCount>>();
+  ctx_.maps_bmp = bitmaps.get();
+  ctx_.rom = &rom_;
+  const OverworldCanvasLayout unified(OverworldCanvasLayoutMode::kUnified);
+  callbacks_.canvas_layout = [&]() {
+    return unified;
+  };
+  manager_.Initialize(ctx_, callbacks_);
+  canvas_.SetCanvasSize(unified.CanvasSize());
+  canvas_.set_global_scale(1.0f);
+
+  // Move pointer off the canvas window -> !IsMouseHovering().
+  hovered_map_ = 1;
+  io.MousePos = ImVec2(850, 650);
+  for (int i = 0; i < 2; ++i) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(400, 400));
+    ImGui::Begin("UnifiedOutlineHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    canvas_.DrawBackground(unified.CanvasSize());
+    const int vtx_before = canvas_.draw_list()->VtxBuffer.Size;
+    EXPECT_TRUE(manager_.CheckForCurrentMap().ok());
+    EXPECT_GT(canvas_.draw_list()->VtxBuffer.Size, vtx_before);
+    EXPECT_EQ(hovered_map_, -1);
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  // Now hover the 32px gutter between Light World and Special World at x=4100.
+  canvas_.set_scrolling(ImVec2(-4000.0f, 0.0f));
+  hovered_map_ = 1;
+  io.MousePos = ImVec2(100.0f + 16.0f, 50.0f);  // -> canvas x ~ 4100
+  for (int i = 0; i < 2; ++i) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(400, 400));
+    ImGui::Begin("UnifiedOutlineHost", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings);
+    canvas_.DrawBackground(unified.CanvasSize());
+    if (i == 1) {
+      ASSERT_TRUE(canvas_.IsMouseHovering());
+      const int vtx_before = canvas_.draw_list()->VtxBuffer.Size;
+      EXPECT_TRUE(manager_.CheckForCurrentMap().ok());
+      EXPECT_GT(canvas_.draw_list()->VtxBuffer.Size, vtx_before);
+      EXPECT_EQ(hovered_map_, -1);
+    }
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  ImGui::DestroyContext(context);
+}
+
+TEST(CanvasNavigationZoomToFitTest,
+     QueuesPendingFitUntilViewportMeasuredThenFits) {
+  ImGuiContext* context = ImGui::CreateContext();
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(900, 700);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  gui::Canvas canvas("QueuedFitCanvas", ImVec2(8224.0f, 8224.0f),
+                     gui::CanvasGridSize::k64x64);
+  canvas.set_global_scale(1.0f);
+  int current_map = 0;
+  int current_world = 0;
+  int current_parent = 0;
+  int current_tile16 = 0;
+  int hovered_map = -1;
+  EditingMode mode = EditingMode::MOUSE;
+  bool map_lock = false;
+  bool dragging_entity = false;
+
+  CanvasNavigationContext ctx;
+  ctx.ow_map_canvas = &canvas;
+  ctx.current_map = &current_map;
+  ctx.current_world = &current_world;
+  ctx.current_parent = &current_parent;
+  ctx.current_tile16 = &current_tile16;
+  ctx.hovered_map = &hovered_map;
+  ctx.current_mode = &mode;
+  ctx.current_map_lock = &map_lock;
+  ctx.is_dragging_entity = &dragging_entity;
+
+  CanvasNavigationCallbacks callbacks;
+  callbacks.displayed_map_count = []() {
+    return zelda3::kExpandedMapCount;
+  };
+  callbacks.canvas_layout = []() {
+    return OverworldCanvasLayout(OverworldCanvasLayoutMode::kUnified);
+  };
+
+  CanvasNavigationManager nav;
+  nav.Initialize(ctx, callbacks);
+  ASSERT_FALSE(nav.viewport_known());
+  nav.ZoomToFit();
+  EXPECT_FLOAT_EQ(canvas.global_scale(), 1.0f);
+
+  for (int f = 0; f < 3; ++f) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(900, 700), ImGuiCond_Always);
+    ImGui::Begin("QueuedFitHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    nav.BeginCanvasViewport();
+    ImGui::BeginChild("QueuedFitChild", ImGui::GetContentRegionAvail(),
+                      ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_AlwaysVerticalScrollbar |
+                          ImGuiWindowFlags_AlwaysHorizontalScrollbar |
+                          ImGuiWindowFlags_NoScrollWithMouse);
+    canvas.set_scrolling(ImVec2(0, 0));
+    auto rt =
+        gui::BeginCanvas(canvas, gui::CanvasFrameOptions{
+                                     .canvas_size = ImVec2(8224.0f, 8224.0f),
+                                     .draw_grid = false,
+                                     .draw_context_menu = false,
+                                     .draw_overlay = false,
+                                     .render_popups = false,
+                                     .use_child_window = false,
+                                 });
+    nav.EndCanvasViewport(rt.hovered);
+    gui::EndCanvas(canvas, rt, gui::CanvasFrameOptions{});
+    ImGui::EndChild();
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  EXPECT_TRUE(nav.viewport_known());
+  EXPECT_LT(canvas.global_scale(), kOverworldMinZoom);
+  EXPECT_GE(canvas.global_scale(), kUnifiedOverworldMinZoomFloor);
+  ImGui::DestroyContext(context);
+}
+
 }  // namespace
 }  // namespace yaze::editor

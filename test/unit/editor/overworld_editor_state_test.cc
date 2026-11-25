@@ -1200,5 +1200,102 @@ TEST_F(OverworldRecordEditLifecycleTest,
   EXPECT_EQ(editor_->split_view().PaneWorld(OverworldSplitPane::kRight), 2);
 }
 
+TEST_F(OverworldRecordEditLifecycleTest,
+       UnifiedVisibilityChangeRefitsOrRecentersUnifiedCanvas) {
+  ImGuiContext* context = ImGui::CreateContext();
+  ImGui::SetCurrentContext(context);
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(900, 700);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  editor_->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kUnified);
+  ASSERT_TRUE(editor_->IsUnifiedCanvas());
+
+  auto pump_canvas = [&](int frames) {
+    auto* nav = editor_->ActiveCanvasNav();
+    ASSERT_NE(nav, nullptr);
+    const auto layout = editor_->GetCanvasLayout();
+    for (int i = 0; i < frames; ++i) {
+      ImGui::NewFrame();
+      ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(900, 700), ImGuiCond_Always);
+      ImGui::Begin("UnifiedVisHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+      nav->BeginCanvasViewport();
+      ImGui::BeginChild("UnifiedVisChild", ImGui::GetContentRegionAvail(),
+                        ImGuiChildFlags_Borders,
+                        ImGuiWindowFlags_AlwaysVerticalScrollbar |
+                            ImGuiWindowFlags_AlwaysHorizontalScrollbar |
+                            ImGuiWindowFlags_NoScrollWithMouse);
+      editor_->ow_map_canvas().set_scrolling(ImVec2(0, 0));
+      auto rt = gui::BeginCanvas(editor_->ow_map_canvas(),
+                                 gui::CanvasFrameOptions{
+                                     .canvas_size = layout.CanvasSize(),
+                                     .draw_grid = false,
+                                     .draw_context_menu = false,
+                                     .draw_overlay = false,
+                                     .render_popups = false,
+                                     .use_child_window = false,
+                                 });
+      nav->EndCanvasViewport(rt.hovered);
+      gui::EndCanvas(editor_->ow_map_canvas(), rt, gui::CanvasFrameOptions{});
+      ImGui::EndChild();
+      ImGui::End();
+      ImGui::Render();
+    }
+  };
+
+  // Pump frames so viewport is measured and initial Unified overview fit runs.
+  pump_canvas(3);
+  const float scale_three_worlds = editor_->ow_map_canvas().global_scale();
+  EXPECT_LT(scale_three_worlds, kOverworldMinZoom);
+
+  // Hiding Dark World at overview scale shrinks vertical extent (8224 -> 4096)
+  // while width stays 8224, so overview fit stays valid; hiding Special World
+  // too shrinks to 1 world (4096x4096) and automatically refits larger.
+  editor_->SetUnifiedWorldVisibility(
+      OverworldWorldVisibility::FromMask(OverworldWorldVisibility::kLightBit));
+  pump_canvas(2);
+  const float scale_one_world = editor_->ow_map_canvas().global_scale();
+  EXPECT_GT(scale_one_world, scale_three_worlds);
+
+  // At 1.0x zoomed onto Special World $80 in (LW + SW), hiding LW shifts
+  // Special World's block origin from x=4128 to x=0 and recenters onto $80
+  // instead of stranding the viewport at x >= 4128.
+  editor_->SetUnifiedWorldVisibility(OverworldWorldVisibility::FromMask(
+      OverworldWorldVisibility::kLightBit |
+      OverworldWorldVisibility::kSpecialBit));
+  editor_->SelectMapForEditing(0x80, /*respect_pin=*/false);
+  editor_->ow_map_canvas().set_global_scale(1.0f);
+  editor_->CenterOverworldView();
+  pump_canvas(2);
+  auto find_child_win = []() -> ImGuiWindow* {
+    for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) {
+      if (std::string(w->Name).find("UnifiedVisChild") != std::string::npos) {
+        return w;
+      }
+    }
+    return nullptr;
+  };
+  ImGuiWindow* two_world_win = find_child_win();
+  ASSERT_NE(two_world_win, nullptr);
+  EXPECT_GT(two_world_win->Scroll.x, 3000.0f);
+  EXPECT_EQ(editor_->current_map_id(), 0x80);
+
+  editor_->SetUnifiedWorldVisibility(OverworldWorldVisibility::FromMask(
+      OverworldWorldVisibility::kSpecialBit));
+  pump_canvas(3);
+  EXPECT_FLOAT_EQ(editor_->ow_map_canvas().global_scale(), 1.0f);
+  EXPECT_EQ(editor_->current_map_id(), 0x80);
+  ImGuiWindow* child_win = find_child_win();
+  ASSERT_NE(child_win, nullptr);
+  EXPECT_LT(child_win->Scroll.x, 512.0f);
+
+  editor_->SetUnifiedWorldVisibility(OverworldWorldVisibility::All());
+  editor_->SetCanvasLayoutMode(OverworldCanvasLayoutMode::kSingleWorld);
+  ImGui::DestroyContext(context);
+}
+
 }  // namespace
 }  // namespace yaze::editor
