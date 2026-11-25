@@ -421,7 +421,7 @@ void GfxGroupEditor::DrawSheetPicker() {
       }
     }
   }
-  if (ImGui::EndChild()) {}
+  ImGui::EndChild();
   ImGui::EndChild();
 }
 

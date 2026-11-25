@@ -2575,8 +2575,7 @@ void GraphicsEditor::DrawFocusedSheetCanvas(
   SyncArenaFromStore(state_);
   RefreshGraphicsPreviewPalettes(state_);
   auto& sheets = gfx::Arena::Get().gfx_sheets();
-  auto it = sheets.find(sheet_id);
-  if (it == sheets.end() || !it->second.is_active()) {
+  if (sheet_id >= sheets.size() || !sheets[sheet_id].is_active()) {
     ImGui::TextDisabled(tr("Sheet $%02X unavailable."), sheet_id);
     return;
   }
@@ -2616,7 +2615,7 @@ void GraphicsEditor::DrawFocusedSheetCanvas(
                         ImGuiChildFlags_None)) {
     canvas->SetGridEnabled(focused_sheet_grid_);
     canvas->Begin(ImGui::GetContentRegionAvail());
-    auto& bmp = const_cast<gfx::Bitmap&>(it->second);
+    auto& bmp = const_cast<gfx::Bitmap&>(sheets[sheet_id]);
     canvas->DrawBitmap(bmp, 0, 0, canvas->global_scale());
     canvas->End();
   }
