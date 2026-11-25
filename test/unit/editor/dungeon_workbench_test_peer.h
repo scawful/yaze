@@ -38,6 +38,24 @@ class DungeonWorkbenchContentTestPeer {
                             float height) {
     content.DrawSidebarPane(width, height, 22, false);
   }
+  static void DrawAuthoringPane(DungeonWorkbenchContent& content,
+                                DungeonCanvasViewer& viewer, float width,
+                                float height, bool compact = false) {
+    content.right_tab_ = DungeonWorkbenchContent::RightInspectorTab::Authoring;
+    content.pending_right_tab_.reset();
+    content.DrawInspectorPane(width, height, 22, compact, &viewer);
+  }
+  static void SetExplorerTab(DungeonWorkbenchContent& content,
+                             DungeonWorkbenchContent::ExplorerTab tab) {
+    content.explorer_tab_ = tab;
+    content.pending_explorer_tab_ = tab;
+  }
+  static void SetRightInspectorTab(
+      DungeonWorkbenchContent& content,
+      DungeonWorkbenchContent::RightInspectorTab tab) {
+    content.right_tab_ = tab;
+    content.pending_right_tab_ = tab;
+  }
   static void SetViewer(DungeonWorkbenchContent& content,
                         DungeonCanvasViewer* viewer) {
     content.get_viewer_ = [viewer]() {

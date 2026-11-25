@@ -39,7 +39,8 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
   // Reserve a fixed-height bar at the bottom, respecting UIConfig minimum
   const float font_bar =
       ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.y * 2.0f;
-  const float bar_height = std::max(font_bar, gui::UIConfig::kStatusBarHeight);
+  const float bar_height =
+      std::max(font_bar, gui::ScaledPx(gui::UIConfig::kStatusBarHeight));
 
   gui::StyleColorGuard bar_colors({
       {ImGuiCol_ChildBg, gui::ConvertColorToImVec4(theme.frame_bg)},
@@ -50,11 +51,12 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
+  const float tight_gap = gui::ScaledPx(4.0f);
 
   // Tool mode indicator
   ImGui::AlignTextToFramePadding();
   ImGui::TextDisabled(ICON_MD_BUILD);
-  ImGui::SameLine(0, 4);
+  ImGui::SameLine(0, tight_gap);
   ImGui::Text("%s", state.tool_mode);
   if (state.workflow_mode != nullptr && state.workflow_mode[0] != '\0') {
     ImGui::SameLine(0, spacing);
@@ -75,7 +77,7 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
   // Undo/Redo buttons with depth indicator
   {
     const float button_height =
-        std::max(gui::UIConfig::kIconButtonSmall + 4.0f, bar_height - 4.0f);
+        std::max(gui::IconSize::Small().y + tight_gap, bar_height - tight_gap);
     const ImVec2 undo_size(
         CalcStatusIconButtonWidth(ICON_MD_UNDO, button_height), button_height);
     const ImVec2 redo_size(
@@ -94,7 +96,7 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
           state.on_undo();
       }
     }
-    ImGui::SameLine(0, 4);
+    ImGui::SameLine(0, tight_gap);
 
     {
       gui::DisabledScope disabled(!state.can_redo);
@@ -111,7 +113,7 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
     }
 
     if (state.undo_depth > 0) {
-      ImGui::SameLine(0, 4);
+      ImGui::SameLine(0, tight_gap);
       ImGui::TextDisabled("(%d)", state.undo_depth);
     }
   }
@@ -124,7 +126,7 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
   // Selection summary
   if (state.selection_count > 0) {
     ImGui::TextDisabled(ICON_MD_SELECT_ALL);
-    ImGui::SameLine(0, 4);
+    ImGui::SameLine(0, tight_gap);
     ImGui::Text("%s", state.selection_summary.c_str());
   } else {
     ImGui::TextDisabled("%s", state.selection_summary.c_str());
@@ -146,7 +148,7 @@ void DungeonStatusBar::Draw(const DungeonStatusBarState& state) {
 
   // Zoom level
   ImGui::TextDisabled(ICON_MD_ZOOM_IN);
-  ImGui::SameLine(0, 4);
+  ImGui::SameLine(0, tight_gap);
   ImGui::Text("%d%%", state.zoom_percent);
   // Right-aligned section: dirty indicator + room ID
   {

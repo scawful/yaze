@@ -363,13 +363,19 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   content.SetEmbeddedEditorPanels(&objects, &doors, &sprites, &items, nullptr,
                                   nullptr);
   float host_width = 280;
+  bool draw_explorer = false;
   const auto frame = [&]() {
     gui::WidgetIdRegistry::Instance().Clear();
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(host_width + 20, 640), ImGuiCond_Always);
     ImGui::Begin("NavigatorHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
-    DungeonWorkbenchContentTestPeer::DrawNavigator(content, host_width, 600);
+    if (draw_explorer) {
+      DungeonWorkbenchContentTestPeer::DrawNavigator(content, host_width, 600);
+    } else {
+      DungeonWorkbenchContentTestPeer::DrawAuthoringPane(content, viewer,
+                                                         host_width, 600);
+    }
     ImGui::End();
     ImGui::Render();
   };
@@ -439,9 +445,12 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   click("sprites");
   EXPECT_EQ(focused, 1);
   EXPECT_EQ(sprites.draw_count, sprite_draws);
+  EXPECT_STREQ(content.GetRightInspectorTabIdForTesting(), "authoring");
   content.FocusEntranceBrowser();
-  EXPECT_STREQ(content.GetInspectorModeIdForTesting(), "inspect");
-  EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "entrance");
+  EXPECT_EQ(content.IsToolInspectorActiveForTesting(), false);
+  EXPECT_STREQ(content.GetExplorerTabIdForTesting(), "entrances");
+  draw_explorer = true;
+  frame();
   frame();
   EXPECT_TRUE(widget("Graphics entrance").has_value());
 }
@@ -499,16 +508,15 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   content.SetEmbeddedEditorPanels(&objects, nullptr, nullptr, nullptr, nullptr,
                                   nullptr);
   const std::pair<const char*, const char*> controls[] = {
-      {"room", ICON_MD_TUNE},
       {"objects", ICON_MD_WIDGETS},
       {"sprites", ICON_MD_PEST_CONTROL},
       {"doors", ICON_MD_DOOR_FRONT},
       {"items", ICON_MD_INVENTORY_2},
-      {"entrance", ICON_MD_LOGIN},
+      {"room", ICON_MD_TUNE},
+      {"wall_kit", ICON_MD_AUTO_FIX_HIGH},
       {"palette", ICON_MD_PALETTE},
       {"minecart", ICON_MD_TRAIN},
       {"custom_collision", ICON_MD_GRID_ON},
-      {"wall_kit", ICON_MD_AUTO_FIX_HIGH},
   };
   const auto widget =
       [](const char* id) -> std::optional<gui::WidgetIdRegistry::WidgetInfo> {
@@ -527,7 +535,8 @@ TEST(DungeonWorkbenchNavigatorUiTest,
     ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(host_width + 20, 880), ImGuiCond_Always);
     ImGui::Begin("RailGlyphHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
-    DungeonWorkbenchContentTestPeer::DrawNavigator(content, host_width, 840);
+    DungeonWorkbenchContentTestPeer::DrawAuthoringPane(content, viewer,
+                                                       host_width, 840);
     rendered_font = ImGui::GetFontBaked();
     ImGui::End();
     ImGui::Render();
@@ -614,8 +623,8 @@ TEST(DungeonWorkbenchNavigatorUiTest,
       }
       EXPECT_FLOAT_EQ(ImGui::GetStyle().ButtonTextAlign.x, 0);
       EXPECT_FLOAT_EQ(ImGui::GetStyle().ButtonTextAlign.y, 1);
-      ASSERT_NO_FATAL_FAILURE(click("entrance"));
-      EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "entrance");
+      ASSERT_NO_FATAL_FAILURE(click("room"));
+      EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "room");
       ASSERT_NO_FATAL_FAILURE(click("wall_kit"));
       EXPECT_STREQ(content.GetSidebarModeIdForTesting(),
                    "dungeon.wall_kit_studio");
@@ -671,13 +680,16 @@ TEST(DungeonWorkbenchNavigatorUiTest,
     gui::WidgetIdRegistry::Instance().Clear();
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(320, 720), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(620, 720), ImGuiCond_Always);
     ImGui::Begin("CollapsedMatrixHost", nullptr,
                  ImGuiWindowFlags_NoSavedSettings);
+    DungeonWorkbenchContentTestPeer::DrawNavigator(content, 280,
+                                                   inspector_height);
+    ImGui::SameLine();
     DungeonWorkbenchContentTestPeer::DrawInspectorPane(content, viewer, 280,
                                                        inspector_height);
     ImGui::End();
-    ImGui::SetNextWindowPos(ImVec2(360, 20), ImGuiCond_Always);
+    ImGui::SetNextWindowPos(ImVec2(660, 20), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(320, 720), ImGuiCond_Always);
     ImGui::Begin("FloatingMatrixHost", nullptr,
                  ImGuiWindowFlags_NoSavedSettings);
@@ -714,44 +726,6 @@ TEST(DungeonWorkbenchNavigatorUiTest,
   ASSERT_EQ(first_cell_ids.size(), 2u);
   EXPECT_NE(first_cell_ids[0], first_cell_ids[1]);
 
-  for (float spacing : {4.0f, 6.0f, 8.0f, 12.0f}) {
-    SCOPED_TRACE(spacing);
-    ImGui::GetStyle().ItemSpacing.y = spacing;
-    content.FocusRoomMatrix();
-    settle();
-    auto* sidebar = active_child("##DungeonWorkbenchInspector");
-    auto* tools = active_child("##WorkbenchSelection");
-    ASSERT_NE(sidebar, nullptr);
-    ASSERT_NE(tools, nullptr);
-    ASSERT_NE(active_child("##NavigatorMatrix"), nullptr);
-    ASSERT_NE(active_child("##NavigatorEntrances"), nullptr);
-    ASSERT_NE(active_child("##EntrancesList"), nullptr);
-    EXPECT_LT(tools->Size.y, sidebar->Size.y * .25f);
-    EXPECT_EQ(sidebar->ScrollMax.y, 0.0f);
-    EXPECT_FALSE(sidebar->ScrollbarY);
-    const float expanded_tools_height = tools->Size.y;
-
-    DungeonWorkbenchContentTestPeer::SetRoomMatrixVisible(content, false);
-    settle();
-    sidebar = active_child("##DungeonWorkbenchInspector");
-    tools = active_child("##WorkbenchSelection");
-    ASSERT_NE(sidebar, nullptr);
-    ASSERT_NE(tools, nullptr);
-    EXPECT_EQ(active_child("##NavigatorMatrix"), nullptr);
-    EXPECT_NEAR(tools->Size.y, expanded_tools_height, 1.0f);
-    ASSERT_NE(active_child("##EntrancesList"), nullptr);
-    EXPECT_EQ(sidebar->ScrollMax.y, 0.0f);
-    EXPECT_FALSE(sidebar->ScrollbarY);
-
-    content.FocusRoomMatrix();
-    settle();
-    sidebar = active_child("##DungeonWorkbenchInspector");
-    ASSERT_NE(sidebar, nullptr);
-    EXPECT_NE(active_child("##NavigatorMatrix"), nullptr);
-    EXPECT_EQ(sidebar->ScrollMax.y, 0.0f);
-    EXPECT_FALSE(sidebar->ScrollbarY);
-  }
-
   const auto find_widget = [](const char* label)
       -> std::optional<gui::WidgetIdRegistry::WidgetInfo> {
     const auto widgets = gui::WidgetIdRegistry::Instance().GetAllWidgets();
@@ -774,16 +748,40 @@ TEST(DungeonWorkbenchNavigatorUiTest,
     frame();
     settle();
   };
+
+  for (float spacing : {4.0f, 6.0f, 8.0f, 12.0f}) {
+    SCOPED_TRACE(spacing);
+    ImGui::GetStyle().ItemSpacing.y = spacing;
+    content.FocusRoomMatrix();
+    content.FocusSelectionInspector();
+    settle();
+    auto* explorer = active_child("##DungeonWorkbenchSidebar");
+    auto* inspector = active_child("##DungeonWorkbenchInspector");
+    auto* selection = active_child("##WorkbenchSelection");
+    ASSERT_NE(explorer, nullptr);
+    ASSERT_NE(inspector, nullptr);
+    ASSERT_NE(selection, nullptr);
+    ASSERT_NE(active_child("##NavigatorMatrix"), nullptr);
+    EXPECT_EQ(explorer->ScrollMax.y, 0.0f);
+    EXPECT_FALSE(explorer->ScrollbarY);
+    EXPECT_EQ(inspector->ScrollMax.y, 0.0f);
+    EXPECT_FALSE(inspector->ScrollbarY);
+    EXPECT_EQ(selection->ScrollMax.y, 0.0f);
+  }
+
+  content.FocusEntranceBrowser();
+  settle();
+  ASSERT_NE(active_child("##NavigatorEntrances"), nullptr);
+  ASSERT_NE(active_child("##EntrancesList"), nullptr);
+
   // The embedded list must use the maintained selection callback, not a
   // second navigation model. The second spawn entry is visible without scroll.
   ASSERT_NO_FATAL_FAILURE(click("entrance_001"));
   EXPECT_EQ(selected_entrance, 1);
   EXPECT_EQ(navigated_entrance, 1);
 
-  // Both reopen controls must remain reachable even with a long selection in
-  // a short pane. The outer pane cannot scroll to recover clipped controls.
-  ASSERT_NO_FATAL_FAILURE(click("entrance_list_toggle"));
-  DungeonWorkbenchContentTestPeer::SetRoomMatrixVisible(content, false);
+  // Long selections scroll inside Selection without overflowing the outer
+  // inspector pane or displacing the Explorer tabs.
   rooms[0].SetLoaded(true);
   for (int index = 0; index < 10; ++index)
     rooms[0].GetTileObjects().emplace_back(0x001, index + 4, 8, 3, 0);
@@ -793,22 +791,26 @@ TEST(DungeonWorkbenchNavigatorUiTest,
       {0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
   inspector_height = 240;
   settle();
-  auto* sidebar = active_child("##DungeonWorkbenchInspector");
+  auto* inspector = active_child("##DungeonWorkbenchInspector");
+  auto* explorer = active_child("##DungeonWorkbenchSidebar");
   auto* selection = active_child("##WorkbenchSelection");
-  ASSERT_NE(sidebar, nullptr);
+  ASSERT_NE(inspector, nullptr);
+  ASSERT_NE(explorer, nullptr);
   ASSERT_NE(selection, nullptr);
   EXPECT_GT(selection->ScrollMax.y, 0);
-  EXPECT_EQ(sidebar->ScrollMax.y, 0);
-  EXPECT_FALSE(sidebar->ScrollbarY);
-  for (const char* label : {"room_matrix_toggle", "entrance_list_toggle"}) {
+  EXPECT_EQ(inspector->ScrollMax.y, 0);
+  EXPECT_FALSE(inspector->ScrollbarY);
+  for (const char* label : {"explorer_rooms_tab", "explorer_matrix_tab",
+                            "explorer_entrances_tab"}) {
     const auto widget = find_widget(label);
     ASSERT_TRUE(widget.has_value()) << label;
     EXPECT_TRUE(widget->visible) << label;
-    EXPECT_GE(widget->bounds.min_y, sidebar->InnerClipRect.Min.y) << label;
-    EXPECT_LE(widget->bounds.max_y, sidebar->InnerClipRect.Max.y) << label;
+    EXPECT_GE(widget->bounds.min_y, explorer->InnerClipRect.Min.y) << label;
+    EXPECT_LE(widget->bounds.max_y, explorer->InnerClipRect.Max.y) << label;
   }
-  ASSERT_NO_FATAL_FAILURE(click("room_matrix_toggle"));
-  EXPECT_TRUE(DungeonWorkbenchContentTestPeer::IsRoomMatrixVisible(content));
+  content.FocusRoomMatrix();
+  settle();
+  EXPECT_NE(active_child("##NavigatorMatrix"), nullptr);
 }
 
 // Exercise the real matrix drawing and its registered input rectangles. This
@@ -1064,15 +1066,28 @@ TEST(DungeonWorkbenchContentLayoutTest,
   const std::deque<int> recent_rooms;
   auto content = MakeWorkbenchForToolStateTests(current_room_id, recent_rooms);
 
+  EXPECT_STREQ(content.GetExplorerTabIdForTesting(), "rooms");
+  EXPECT_STREQ(content.GetRightInspectorTabIdForTesting(), "selection");
   EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "room");
+
   content.FocusEntranceBrowser();
-  EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "entrance");
+  EXPECT_STREQ(content.GetExplorerTabIdForTesting(), "entrances");
+  EXPECT_TRUE(
+      DungeonWorkbenchContentTestPeer::LayoutState(content).show_left_sidebar);
+
   content.FocusRoomMatrix();
-  EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "entrance");
+  EXPECT_STREQ(content.GetExplorerTabIdForTesting(), "matrix");
+  EXPECT_TRUE(
+      DungeonWorkbenchContentTestPeer::LayoutState(content).show_left_sidebar);
+
+  content.FocusRoomInspector();
+  EXPECT_STREQ(content.GetRightInspectorTabIdForTesting(), "authoring");
+  EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "room");
   EXPECT_TRUE(DungeonWorkbenchContentTestPeer::LayoutState(content)
                   .show_right_inspector);
-  content.FocusRoomInspector();
-  EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "room");
+
+  content.FocusSelectionInspector();
+  EXPECT_STREQ(content.GetRightInspectorTabIdForTesting(), "selection");
 }
 
 TEST(DungeonWorkbenchContentLayoutTest, FocusRoomMatrixExpandsCollapsedMatrix) {
@@ -1271,7 +1286,12 @@ class DungeonWorkbenchResetUiTest : public DungeonWorkbenchObjectSizeUiTest {
     gui::WidgetIdRegistry::Instance().Clear();
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(width_ + 20, 640), ImGuiCond_Always);
+    const float host_w =
+        (show_explorer_ &&
+         (show_library_ || content_.IsToolInspectorActiveForTesting()))
+            ? (width_ * 2.0f + 40.0f)
+            : (width_ + 20.0f);
+    ImGui::SetNextWindowSize(ImVec2(host_w, 640), ImGuiCond_Always);
     ImGui::Begin("ResetHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
     ImGui::LogToBuffer();
     ImGui::GetCurrentContext()->LogDepthToExpand = 0;
@@ -1281,11 +1301,18 @@ class DungeonWorkbenchResetUiTest : public DungeonWorkbenchObjectSizeUiTest {
       standalone_content_->Draw(nullptr);
     else if (show_standalone_sprites_)
       sprites_.Draw(nullptr);
-    else if (show_library_ || content_.IsToolInspectorActiveForTesting())
-      DungeonWorkbenchContentTestPeer::DrawNavigator(content_, width_, 600);
-    else {
+    else if (show_library_ || content_.IsToolInspectorActiveForTesting()) {
+      if (show_explorer_) {
+        DungeonWorkbenchContentTestPeer::DrawNavigator(content_, width_, 600);
+        ImGui::SameLine();
+      }
+      DungeonWorkbenchContentTestPeer::DrawAuthoringPane(content_, viewer_,
+                                                         width_, 600);
+    } else {
       if (show_room_context_row_)
         DungeonWorkbenchContentTestPeer::DrawRoomContextRow(content_, viewer_);
+      DungeonWorkbenchContentTestPeer::SetRightInspectorTab(
+          content_, DungeonWorkbenchContent::RightInspectorTab::Selection);
       DungeonWorkbenchContentTestPeer::DrawInspectorPane(content_, viewer_,
                                                          width_, 600, true);
     }
@@ -1346,6 +1373,7 @@ class DungeonWorkbenchResetUiTest : public DungeonWorkbenchObjectSizeUiTest {
   float width_ = 260;
   zelda3::PitDamageTable pit_damage_table_;
   bool show_library_ = false;
+  bool show_explorer_ = false;
   bool show_standalone_sprites_ = false;
   bool show_room_context_row_ = false;
   std::string text_;
@@ -3457,7 +3485,8 @@ TEST_F(DungeonWorkbenchResetUiTest,
   content_.SetEmbeddedToolPanels(nullptr, nullptr, nullptr, &tracks_,
                                  &wall_kit);
 
-  // 1. Left-rail button opens Wall-Kit & Room Studio.
+  // 1. Authoring rail button opens Wall-Kit & Room Studio.
+  show_explorer_ = true;
   show_library_ = true;
   Frame();
   Click("wall_kit");
@@ -3472,7 +3501,7 @@ TEST_F(DungeonWorkbenchResetUiTest,
   EXPECT_FALSE(content_.IsToolInspectorActiveForTesting());
   EXPECT_STREQ(content_.GetSidebarModeIdForTesting(), "room");
 
-  // 2. Sidebar quick-actions menu exposes Wall-Kit & Room Studio.
+  // 2. Explorer quick-actions menu exposes Wall-Kit & Room Studio.
   Click("sidebar_quick_actions");
   Click("sidebar_wall_kit_studio");
   EXPECT_TRUE(content_.IsToolInspectorActiveForTesting());
@@ -3484,6 +3513,7 @@ TEST_F(DungeonWorkbenchResetUiTest,
   EXPECT_FALSE(content_.IsToolInspectorActiveForTesting());
 
   // 4. The room tools picker lives in the workbench toolbar.
+  show_explorer_ = false;
   show_library_ = false;
   show_tools_toolbar_ = true;
   width_ = 720;
@@ -3610,6 +3640,119 @@ TEST_F(DungeonWorkbenchResetUiTest,
   draw_selector();
   EXPECT_TRUE(selector.show_hover_details());
   EXPECT_TRUE(tooltip_active());
+}
+
+TEST(DungeonWorkbenchContentLayoutTest,
+     CompactRightFloorRemainsBoundedBelowSidebarMinimum) {
+  const auto layout = ResolveDungeonWorkbenchPaneLayout(
+      950.0f, 420.0f, 260.0f, 6.0f, 260.0f, 260.0f, true, true);
+  EXPECT_TRUE(layout.responsive.show_left);
+  EXPECT_TRUE(layout.responsive.show_right);
+  EXPECT_TRUE(layout.responsive.compact_left);
+  EXPECT_TRUE(layout.responsive.compact_right);
+  EXPECT_LE(layout.min_left_width, 260.0f);
+  EXPECT_LE(layout.min_right_width, 260.0f);
+  EXPECT_FLOAT_EQ(layout.right_width, 221.0f);
+  EXPECT_GE(layout.center_width, 420.0f);
+}
+
+TEST(DungeonWorkbenchContentLayoutTest,
+     CompactModeHonorsExplicitSplitterWidthWhileProtectingCanvas) {
+  const auto dragged = ResolveDungeonWorkbenchPaneLayout(
+      1020.0f, 420.0f, 320.0f, 8.0f, 290.0f, 300.0f, true, true, true, true);
+  EXPECT_TRUE(dragged.responsive.compact_left);
+  EXPECT_TRUE(dragged.responsive.compact_right);
+  EXPECT_FLOAT_EQ(dragged.left_width, 290.0f);
+  EXPECT_FLOAT_EQ(dragged.right_width, 294.0f);
+  EXPECT_GE(dragged.center_width, 420.0f);
+}
+
+TEST(DungeonWorkbenchContentLayoutTest,
+     RoomDocumentTabsTrackOpenCloseAndNeighbors) {
+  int current_room_id = 0x010;
+  const std::deque<int> recent;
+  int last_selected = -1;
+  DungeonWorkbenchContent content(
+      nullptr, &current_room_id, [&](int id) { last_selected = id; },
+      [](int, RoomSelectionIntent) {}, [](int) {}, []() {},
+      []() -> DungeonCanvasViewer* { return nullptr; },
+      [](int) -> DungeonCanvasViewer* { return nullptr; },
+      [&recent]() -> const std::deque<int>& { return recent; }, [](int) {},
+      [](bool) {});
+
+  content.EnsureRoomTabOpen(0x010);
+  content.EnsureRoomTabOpen(0x011);
+  content.EnsureRoomTabOpen(0x011);
+  content.EnsureRoomTabOpen(0x012);
+  EXPECT_EQ(content.open_room_tabs_for_testing(),
+            (std::vector<int>{0x010, 0x011, 0x012}));
+
+  EXPECT_TRUE(content.CloseRoomTab(0x011));
+  EXPECT_EQ(content.open_room_tabs_for_testing(),
+            (std::vector<int>{0x010, 0x012}));
+
+  current_room_id = 0x012;
+  EXPECT_TRUE(content.CloseRoomTab(0x012));
+  EXPECT_EQ(current_room_id, 0x010);
+  EXPECT_EQ(last_selected, 0x010);
+  EXPECT_FALSE(content.CloseRoomTab(0x010));
+
+  content.EnsureRoomTabOpen(0x020);
+  content.EnsureRoomTabOpen(0x021);
+  content.CloseOtherRoomTabs(0x020);
+  EXPECT_EQ(content.open_room_tabs_for_testing(), (std::vector<int>{0x020}));
+  EXPECT_EQ(current_room_id, 0x020);
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       EmptySelectionOmitsDuplicateHeaderAndDemotesIndexJump) {
+  show_library_ = false;
+  show_room_context_row_ = false;
+  viewer_.object_interaction().ClearEntitySelection();
+  viewer_.object_interaction().ClearSelection();
+  Frame();
+  Frame();
+
+  EXPECT_NE(text_.find("Click an object, sprite, door, or item"),
+            std::string::npos);
+  EXPECT_EQ(text_.find("Jump to object"), std::string::npos);
+  EXPECT_FALSE(Find("object_index").has_value());
+}
+
+TEST_F(DungeonWorkbenchResetUiTest,
+       ExplorerRoomsTabRendersRoomBrowserWithProjectLabels) {
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x100000, 0)).ok());
+  project_.name = "ExplorerRoomsTest";
+  project_.filepath = "/tmp/explorer_rooms_test.yaze";
+  dungeon_project_labels::SetRoomLabel(&project_, 0x00, "Atrium Entry");
+
+  DungeonRoomSelector selector(&rom);
+  selector.SetProject(&project_);
+  int active_room = 0;
+  const std::deque<int> recent;
+  DungeonWorkbenchContent explorer_content(
+      &selector, &active_room, [](int) {}, [](int, RoomSelectionIntent) {},
+      [](int) {}, []() {}, []() -> DungeonCanvasViewer* { return nullptr; },
+      [](int) -> DungeonCanvasViewer* { return nullptr; },
+      [&recent]() -> const std::deque<int>& { return recent; }, [](int) {},
+      [](bool) {});
+
+  gui::WidgetIdRegistry::Instance().Clear();
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(320, 480), ImGuiCond_Always);
+  ImGui::Begin("ExplorerRoomsHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+  ImGui::LogToBuffer();
+  ImGui::GetCurrentContext()->LogDepthToExpand = 0;
+  DungeonWorkbenchContentTestPeer::DrawNavigator(explorer_content, 280, 440);
+  const std::string log_text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+  ImGui::LogFinish();
+  ImGui::End();
+  ImGui::Render();
+
+  EXPECT_STREQ(explorer_content.GetExplorerTabIdForTesting(), "rooms");
+  EXPECT_NE(log_text.find("Atrium Entry"), std::string::npos);
 }
 
 }  // namespace

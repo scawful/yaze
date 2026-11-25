@@ -7122,6 +7122,7 @@ void EditorManager::ConfigureEditorDependencies(EditorSet* editor_set, Rom* rom,
   deps.status_bar = &status_bar_;
   deps.renderer = renderer_;
   deps.emulator = &emulator_;
+  deps.layout_manager = layout_manager_.get();
   deps.custom_data = this;
   deps.project_context_provider = [this,
                                    session_id]() -> project::YazeProject* {

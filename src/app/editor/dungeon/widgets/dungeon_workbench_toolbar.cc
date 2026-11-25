@@ -35,15 +35,21 @@ namespace yaze::editor {
 
 namespace {
 
-constexpr float kEntranceWidth = 220.0f;
-constexpr float kMaxComparePickerWidth = 420.0f;
-constexpr float kCompareSearchListHeight = 220.0f;
-// Within-cluster gap: tighter for buttons that share a purpose (pane toggles,
-// room write actions, right-cluster trio).
-constexpr float kToolbarActionGap = 6.0f;
-// Between-cluster gap: clear breathing room at conceptual boundaries
-// (toggles → nav, room actions → canvas modes, canvas modes → compare).
-constexpr float kToolbarClusterGap = 12.0f;
+float EntranceWidth() {
+  return gui::ScaledPx(220.0f);
+}
+float MaxComparePickerWidth() {
+  return gui::ScaledPx(420.0f);
+}
+float CompareSearchListHeight() {
+  return gui::ScaledPx(220.0f);
+}
+float ToolbarActionGap() {
+  return gui::ScaledPx(6.0f);
+}
+float ToolbarClusterGap() {
+  return gui::ScaledPx(12.0f);
+}
 
 constexpr char kToolbarPopupIdViewOptions[] = "##WorkbenchViewOptions";
 constexpr char kToolbarPopupIdSaveContent[] = "##WorkbenchSaveContent";
@@ -94,9 +100,9 @@ ToolbarLayout ResolveToolbarLayout(float toolbar_width) {
   ToolbarLayout layout;
   layout.width = toolbar_width;
   layout.spacing = ImGui::GetStyle().ItemSpacing.x;
-  layout.button_size =
-      std::max(gui::UIConfig::kIconButtonSmall,
-               gui::LayoutHelpers::GetStandardWidgetHeight() + 1.0f);
+  layout.button_size = std::max(
+      gui::IconSize::Small().x,
+      gui::LayoutHelpers::GetStandardWidgetHeight() + gui::ScaledPx(1.0f));
   return layout;
 }
 
@@ -204,7 +210,7 @@ void DrawSaveContentButton(const DungeonWorkbenchToolbarParams& p,
 float CanvasModeSelectorWidth(const ToolbarLayout& layout) {
   return workbench::CalcIconButtonWidth(kToolbarModeRoomLabel,
                                         layout.button_size) +
-         kToolbarActionGap +
+         ToolbarActionGap() +
          workbench::CalcIconButtonWidth(kToolbarModeConnectedLabel,
                                         layout.button_size);
 }
@@ -221,7 +227,7 @@ void DrawCanvasModeSelector(const DungeonWorkbenchToolbarParams& p,
     p.layout->show_connected_canvas_view = false;
     *p.split_view_enabled = false;
   }
-  ImGui::SameLine(0.0f, kToolbarActionGap);
+  ImGui::SameLine(0.0f, ToolbarActionGap());
   if (DrawToolbarActionButton(
           "CanvasModeConnected", kToolbarModeConnectedLabel,
           ImVec2(workbench::CalcIconButtonWidth(kToolbarModeConnectedLabel,
@@ -307,7 +313,7 @@ void DrawCompareContents(const DungeonWorkbenchToolbarParams& p) {
   std::transform(filter.begin(), filter.end(), filter.begin(),
                  [](unsigned char c) { return std::tolower(c); });
   ImGui::BeginChild(kToolbarPopupIdCompareSearchList,
-                    ImVec2(0, kCompareSearchListHeight), ImGuiChildFlags_None);
+                    ImVec2(0, CompareSearchListHeight()), ImGuiChildFlags_None);
   for (int id = 0; id < room_count; ++id) {
     if (id == *p.current_room_id)
       continue;
@@ -333,7 +339,7 @@ void DrawCompareContents(const DungeonWorkbenchToolbarParams& p) {
 }
 
 void DrawComparePopup(const DungeonWorkbenchToolbarParams& p) {
-  ImGui::SetNextWindowSize(ImVec2(kMaxComparePickerWidth, 0),
+  ImGui::SetNextWindowSize(ImVec2(MaxComparePickerWidth(), 0),
                            ImGuiCond_Appearing);
   if (ImGui::BeginPopup(kToolbarPopupIdCompareMenu)) {
     DrawCompareContents(p);
@@ -470,9 +476,10 @@ float ToolbarRightActionsWidth(const DungeonWorkbenchToolbarParams& p,
                                const ToolbarLayout& layout,
                                const ToolbarVisibility& visibility) {
   float width = 0.0f;
+  const float action_gap = ToolbarActionGap();
   auto append = [&](float item_width) {
     if (width > 0.0f) {
-      width += kToolbarActionGap;
+      width += action_gap;
     }
     width += item_width;
   };
@@ -510,51 +517,54 @@ float ToolbarEstimatedWidth(const DungeonWorkbenchToolbarParams& p,
     left_width += item_width;
   };
 
+  const float action_gap = ToolbarActionGap();
+  const float cluster_gap = ToolbarClusterGap();
+  const float entrance_width = EntranceWidth();
+
   if (visibility.pane_toggles) {
     append_left(workbench::CalcIconToggleButtonWidth(ICON_MD_LIST, ICON_MD_LIST,
                                                      layout.button_size),
                 0.0f);
     append_left(workbench::CalcIconToggleButtonWidth(ICON_MD_TUNE, ICON_MD_TUNE,
                                                      layout.button_size),
-                kToolbarActionGap);
+                action_gap);
   }
 
   const float navigation_width =
       4.0f * ImGui::GetFrameHeight() + 4.0f * ImGui::GetStyle().ItemSpacing.x +
       ImGui::CalcTextSize("00000").x + ImGui::GetStyle().FramePadding.x * 2.0f;
-  append_left(navigation_width, kToolbarClusterGap);
+  append_left(navigation_width, cluster_gap);
   if (visibility.stitched_rooms) {
-    append_left(CanvasModeSelectorWidth(layout), kToolbarClusterGap);
+    append_left(CanvasModeSelectorWidth(layout), cluster_gap);
   }
 
   if (visibility.entrance)
-    append_left(kEntranceWidth, kToolbarClusterGap);
+    append_left(entrance_width, cluster_gap);
   if (visibility.layers)
-    append_left(DungeonLayerControlsWidth(), kToolbarClusterGap);
+    append_left(DungeonLayerControlsWidth(), cluster_gap);
 
   if (visibility.recent_rooms) {
     append_left(workbench::CalcIconButtonWidth(kToolbarRecentRoomsLabel,
                                                layout.button_size),
-                kToolbarActionGap);
+                action_gap);
   }
   if (visibility.apply_room) {
     append_left(
         workbench::CalcIconButtonWidth(ICON_MD_SAVE, layout.button_size),
-        kToolbarActionGap);
+        action_gap);
   }
   if (visibility.dungeon_map) {
     append_left(workbench::CalcIconButtonWidth(ICON_MD_MAP, layout.button_size),
-                kToolbarActionGap);
+                action_gap);
   }
   if (visibility.compare) {
     append_left(workbench::CalcIconButtonWidth(kToolbarStartCompareLabel,
                                                layout.button_size),
-                kToolbarClusterGap);
+                cluster_gap);
   }
 
   const float right_width = ToolbarRightActionsWidth(p, layout, visibility);
-  return left_width +
-         (right_width > 0.0f ? kToolbarActionGap + right_width : 0.0f);
+  return left_width + (right_width > 0.0f ? action_gap + right_width : 0.0f);
 }
 
 ToolbarVisibility ResolveToolbarVisibility(
@@ -634,7 +644,7 @@ bool DrawToolbarOverflowMenu(const DungeonWorkbenchToolbarParams& p,
   }
 
   if (!visibility.entrance && p.draw_entrance_context) {
-    p.draw_entrance_context(kEntranceWidth);
+    p.draw_entrance_context(EntranceWidth());
     ImGui::Separator();
   }
   if (!visibility.layers && p.primary_viewer) {
@@ -644,7 +654,7 @@ bool DrawToolbarOverflowMenu(const DungeonWorkbenchToolbarParams& p,
   }
 
   if (!visibility.pane_toggles) {
-    if (ImGui::MenuItem(ICON_MD_LIST " Room Browser", nullptr,
+    if (ImGui::MenuItem(ICON_MD_LIST " Explorer", nullptr,
                         p.layout->show_left_sidebar)) {
       p.layout->show_left_sidebar = !p.layout->show_left_sidebar;
     }
@@ -769,16 +779,20 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
     p.primary_viewer->SetConnectedControlsInline(false);
   }
 
+  const float action_gap = ToolbarActionGap();
+  const float cluster_gap = ToolbarClusterGap();
+  const float entrance_width = EntranceWidth();
+
   // ── Render row ───────────────────────────────────────────────────
   if (visibility.pane_toggles) {
     (void)IconToggleButton("RoomsToggle", ICON_MD_LIST, ICON_MD_LIST,
                            &p.layout->show_left_sidebar, layout.button_size,
-                           "Hide room browser", "Show room browser");
-    ImGui::SameLine(0.0f, kToolbarActionGap);
+                           "Hide explorer", "Show explorer");
+    ImGui::SameLine(0.0f, action_gap);
     (void)IconToggleButton("InspectorToggle", ICON_MD_TUNE, ICON_MD_TUNE,
                            &p.layout->show_right_inspector, layout.button_size,
                            "Hide inspector", "Show inspector");
-    ImGui::SameLine(0.0f, kToolbarClusterGap);
+    ImGui::SameLine(0.0f, cluster_gap);
   }
   const int nav_room_count =
       (p.primary_viewer && p.primary_viewer->rooms())
@@ -787,27 +801,27 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
   DungeonRoomNavWidget::Draw("WorkbenchNav", *p.current_room_id,
                              p.on_room_selected, nav_room_count);
   if (visibility.stitched_rooms) {
-    ImGui::SameLine(0.0f, kToolbarClusterGap);
+    ImGui::SameLine(0.0f, cluster_gap);
     DrawCanvasModeSelector(p, layout);
   }
 
   if (visibility.entrance) {
-    ImGui::SameLine(0.0f, kToolbarClusterGap);
-    p.draw_entrance_context(kEntranceWidth);
+    ImGui::SameLine(0.0f, cluster_gap);
+    p.draw_entrance_context(entrance_width);
   }
   if (visibility.layers) {
-    ImGui::SameLine(0.0f, kToolbarClusterGap);
+    ImGui::SameLine(0.0f, cluster_gap);
     DrawDungeonLayerControls(*p.primary_viewer, *p.current_room_id,
                              layout.button_size);
   }
 
   if (visibility.recent_rooms) {
-    ImGui::SameLine(0.0f, kToolbarActionGap);
+    ImGui::SameLine(0.0f, action_gap);
     DrawRecentRoomsMenu(p, layout);
   }
 
   if (visibility.apply_room) {
-    ImGui::SameLine(0.0f, kToolbarActionGap);
+    ImGui::SameLine(0.0f, action_gap);
     if (workbench::DrawHeaderIconAction(
             "ApplyRoomToolbar", ICON_MD_SAVE, layout.button_size,
             "Apply this room into the loaded ROM buffer "
@@ -816,7 +830,7 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
     }
   }
   if (visibility.dungeon_map) {
-    ImGui::SameLine(0.0f, kToolbarActionGap);
+    ImGui::SameLine(0.0f, action_gap);
     if (workbench::DrawHeaderIconAction("DungeonMapToolbar", ICON_MD_MAP,
                                         layout.button_size,
                                         "Open the Dungeon Map popup")) {
@@ -825,7 +839,7 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
   }
 
   if (visibility.compare) {
-    ImGui::SameLine(0.0f, kToolbarClusterGap);
+    ImGui::SameLine(0.0f, cluster_gap);
     DrawCompareMenu(p, layout);
   }
 
@@ -835,7 +849,7 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
     const float content_right =
         (ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x) -
         ImGui::GetWindowPos().x;
-    const float right_start = std::max(last_left_edge + kToolbarActionGap,
+    const float right_start = std::max(last_left_edge + action_gap,
                                        content_right - right_actions_width);
     ImGui::SameLine(right_start, 0.0f);
 
@@ -846,21 +860,21 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
     }
     if (visibility.tools) {
       if (drew_right_action) {
-        ImGui::SameLine(0.0f, kToolbarActionGap);
+        ImGui::SameLine(0.0f, action_gap);
       }
       p.draw_tools();
       drew_right_action = true;
     }
     if (visibility.save_content) {
       if (drew_right_action) {
-        ImGui::SameLine(0.0f, kToolbarActionGap);
+        ImGui::SameLine(0.0f, action_gap);
       }
       DrawSaveContentButton(p, layout);
       drew_right_action = true;
     }
     if (visibility.panel_mode) {
       if (drew_right_action) {
-        ImGui::SameLine(0.0f, kToolbarActionGap);
+        ImGui::SameLine(0.0f, action_gap);
       }
       if (workbench::DrawHeaderIconAction("PanelMode", ICON_MD_VIEW_QUILT,
                                           layout.button_size,
@@ -871,7 +885,7 @@ bool DungeonWorkbenchToolbar::Draw(const DungeonWorkbenchToolbarParams& p) {
     }
     if (visibility.overflow) {
       if (drew_right_action) {
-        ImGui::SameLine(0.0f, kToolbarActionGap);
+        ImGui::SameLine(0.0f, action_gap);
       }
       request_panel_mode |= DrawToolbarOverflowMenu(p, layout, visibility);
     }

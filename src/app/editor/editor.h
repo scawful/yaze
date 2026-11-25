@@ -48,6 +48,7 @@ namespace editor {
 // Forward declarations
 struct GfxGroupWorkspaceState;
 class GlobalEditorContext;
+class LayoutManager;
 class WorkspaceWindowManager;
 class ToastManager;
 class UserSettings;
@@ -191,6 +192,7 @@ struct EditorDependencies {
   // --- Specialized dependencies ---
   gfx::IRenderer* renderer = nullptr;
   emu::Emulator* emulator = nullptr;
+  LayoutManager* layout_manager = nullptr;
   void* custom_data = nullptr;
   // Resolve the descriptor that normal Project Save actually writes. Editors
   // with detached assets must not mutate only the session's captured snapshot.

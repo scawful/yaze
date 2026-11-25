@@ -21,6 +21,7 @@
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
@@ -86,7 +87,7 @@ void DrawObjectIndexJump(DungeonCanvasViewer& viewer) {
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted(tr("Jump to object"));
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(74.0f);
+  ImGui::SetNextItemWidth(gui::ScaledPx(74.0f));
   bool object_index_changed = false;
   {
     gui::AutoWidgetScope automation_scope("Dungeon/Workbench");
@@ -153,7 +154,7 @@ bool DungeonWorkbenchContent::DrawObjectPlacementInspector(
                                      ImGuiTableFlags_NoPadOuterX;
   if (ImGui::BeginTable("Properties", 2, kFlags)) {
     ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed,
-                            64.0f);
+                            gui::ScaledPx(64.0f));
     ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
     uint8_t requested_size = object.size_;
     if (workbench::DrawObjectSizeControls(object, &requested_size)) {
@@ -283,10 +284,8 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
   const bool has_entity = interaction.HasEntitySelection();
 
   if (!has_entity && obj_count == 0) {
-    workbench::DrawInspectorSectionHeader(ICON_MD_INFO " Selection");
-    ImGui::TextDisabled(tr("Click an object or entity to inspect"));
-    ImGui::Spacing();
-    DrawObjectIndexJump(viewer);
+    ImGui::TextWrapped(
+        tr("Click an object, sprite, door, or item on the canvas to inspect."));
     return;
   }
 
@@ -553,15 +552,15 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
                 ImGuiTableFlags_NoPadOuterX;
             if (ImGui::BeginTable("##SelObjProps", 2, kPropsFlags)) {
               ImGui::TableSetupColumn("Prop", ImGuiTableColumnFlags_WidthFixed,
-                                      56.0f);
+                                      gui::ScaledPx(56.0f));
               ImGui::TableSetupColumn("Val",
                                       ImGuiTableColumnFlags_WidthStretch);
 
               // ID
               gui::LayoutHelpers::PropertyRow("ID", [&]() {
                 uint16_t obj_id = static_cast<uint16_t>(obj.id_ & 0x0FFF);
-                if (auto res =
-                        gui::InputHexWordEx("##SelObjId", &obj_id, 80.0f, true);
+                if (auto res = gui::InputHexWordEx("##SelObjId", &obj_id,
+                                                   gui::ScaledPx(80.0f), true);
                     res.ShouldApply()) {
                   obj_id &= 0x0FFF;
                   interaction.SetObjectId(idx, static_cast<int16_t>(obj_id));
@@ -572,7 +571,7 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
               gui::LayoutHelpers::PropertyRow("Pos", [&]() {
                 int pos_x = obj.x_;
                 int pos_y = obj.y_;
-                ImGui::SetNextItemWidth(60);
+                ImGui::SetNextItemWidth(gui::ScaledPx(60.0f));
                 bool x_changed =
                     ImGui::DragInt("##SelObjX", &pos_x, 0.1f, 0, 63, "X:%d");
                 {
@@ -582,7 +581,7 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
                       "Selected room object X coordinate");
                 }
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(60);
+                ImGui::SetNextItemWidth(gui::ScaledPx(60.0f));
                 bool y_changed =
                     ImGui::DragInt("##SelObjY", &pos_y, 0.1f, 0, 63, "Y:%d");
                 {
@@ -636,9 +635,13 @@ void DungeonWorkbenchContent::DrawInspectorShelfSelection(
               DrawSelectedObjectActions(viewer, current_indices.front());
             }
           }
-          if (chest_index ||
-              ImGui::CollapsingHeader("Details##SelectionDetails"))
-            DrawObjectIndexJump(viewer);
+          if (ImGui::CollapsingHeader("Details##SelectionDetails")) {
+            if (ImGui::TreeNodeEx(tr("Debug / Index Jump"),
+                                  ImGuiTreeNodeFlags_SpanAvailWidth)) {
+              DrawObjectIndexJump(viewer);
+              ImGui::TreePop();
+            }
+          }
         }
       }
     }
@@ -718,7 +721,7 @@ void DungeonWorkbenchContent::DrawRoomContextHeader(
       ImGui::Spacing();
 
       ImGui::TextDisabled(tr("Project Room Name:"));
-      ImGui::SetNextItemWidth(260.0f);
+      ImGui::SetNextItemWidth(gui::ScaledPx(260.0f));
       const bool enter_pressed = ImGui::InputText(
           "##RoomNameInput", room_rename_buffer_, sizeof(room_rename_buffer_),
           ImGuiInputTextFlags_EnterReturnsTrue);

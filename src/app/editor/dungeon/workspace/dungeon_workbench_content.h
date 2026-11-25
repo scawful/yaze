@@ -80,7 +80,8 @@ DungeonWorkbenchResponsiveLayout ResolveDungeonWorkbenchResponsiveLayout(
 DungeonWorkbenchPaneLayout ResolveDungeonWorkbenchPaneLayout(
     float total_width, float min_canvas_width, float min_sidebar_width,
     float splitter_width, float stored_left_width, float stored_right_width,
-    bool want_left, bool want_right);
+    bool want_left, bool want_right, bool honor_left_in_compact = false,
+    bool honor_right_in_compact = false);
 
 // An already-open standalone tool owns its WindowContent for that frame. Route
 // repeated Workbench requests back to that window instead of drawing the same
@@ -195,7 +196,15 @@ class DungeonWorkbenchContent : public WindowContent {
       std::function<void(DungeonCanvasViewer&)> cb) {
     on_primary_canvas_drawn_ = std::move(cb);
   }
+  void SetRoomWindowActionCallbacks(
+      std::function<void(int)> on_pop_out_room,
+      std::function<void(int)> on_duplicate_room_view) {
+    on_pop_out_room_ = std::move(on_pop_out_room);
+    on_duplicate_room_view_ = std::move(on_duplicate_room_view);
+  }
 
+  enum class ExplorerTab : uint8_t { Rooms, Matrix, Entrances };
+  enum class RightInspectorTab : uint8_t { Selection, Authoring };
   enum class RoomInspectorSubTab : uint8_t { Mechanics, Warps, TagsAndChests };
   enum class NarrowOverlayPane : uint8_t {
     kNone,
@@ -224,6 +233,14 @@ class DungeonWorkbenchContent : public WindowContent {
   const char* GetInspectorModeIdForTesting() const;
   const char* GetActiveToolIdForTesting() const;
   const char* GetSidebarModeIdForTesting() const;
+  const char* GetExplorerTabIdForTesting() const;
+  const char* GetRightInspectorTabIdForTesting() const;
+  const std::vector<int>& open_room_tabs_for_testing() const {
+    return open_room_tabs_;
+  }
+  void EnsureRoomTabOpen(int room_id);
+  bool CloseRoomTab(int room_id);
+  void CloseOtherRoomTabs(int keep_room_id);
   void DrawPitDamageControlsForTesting(int room_id) {
     DrawPitDamageControls(room_id);
   }
@@ -278,14 +295,18 @@ class DungeonWorkbenchContent : public WindowContent {
   void DrawSidebarPane(float width, float height, float button_size,
                        bool compact);
   void DrawSidebarHeader(float button_size, bool compact);
-  void DrawSidebarModeTabs();
-  void DrawSidebarContent();
+  void DrawExplorerTabBar();
+  void DrawExplorerTabContent();
   void DrawCanvasPane(float width, float height,
                       DungeonCanvasViewer* primary_viewer);
+  void DrawRoomDocumentTabs(DungeonCanvasViewer* primary_viewer);
   void DrawSplitView(DungeonCanvasViewer& primary_viewer);
   void DrawInspectorPane(float width, float height, float button_size,
                          bool compact, DungeonCanvasViewer* viewer);
   void DrawInspectorHeader(float button_size, bool compact);
+  void DrawRightInspectorTabBar();
+  void DrawAuthoringRail();
+  void DrawAuthoringContent(DungeonCanvasViewer* viewer);
   void DrawInspector(DungeonCanvasViewer& viewer, bool compact);
   void DrawInspectorShelf(DungeonCanvasViewer& viewer, bool compact);
   void DrawInspectorShelfRoom(DungeonCanvasViewer& viewer);
@@ -344,6 +365,8 @@ class DungeonWorkbenchContent : public WindowContent {
   std::function<bool(const std::string&)> open_and_focus_standalone_tool_;
   std::function<void()> open_keyboard_shortcuts_;
   std::function<void(DungeonCanvasViewer&)> on_primary_canvas_drawn_;
+  std::function<void(int)> on_pop_out_room_;
+  std::function<void(int)> on_duplicate_room_view_;
   std::function<void(int)> prepare_room_render_context_;
   RoomLabelEditCallback room_label_edit_callback_;
   char room_rename_buffer_[128] = {};
@@ -362,6 +385,15 @@ class DungeonWorkbenchContent : public WindowContent {
     Tools
   };
   SidebarMode sidebar_mode_ = SidebarMode::Room;
+  ExplorerTab explorer_tab_ = ExplorerTab::Rooms;
+  std::optional<ExplorerTab> pending_explorer_tab_;
+  RightInspectorTab right_tab_ = RightInspectorTab::Selection;
+  std::optional<RightInspectorTab> pending_right_tab_;
+  std::vector<int> open_room_tabs_;
+  int last_observed_room_id_ = -1;
+  int pending_select_tab_room_id_ = -1;
+  bool custom_left_in_compact_ = false;
+  bool custom_right_in_compact_ = false;
   float navigator_tools_fraction_ = 0.30f;
   float navigator_matrix_fraction_ = 0.80f;
   bool show_room_matrix_ = true;
