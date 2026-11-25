@@ -21,6 +21,7 @@
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
+#include "app/editor/agent/agent_ui_controller.h"
 #include "app/editor/agent/review_board.h"
 #include "app/editor/agent/ui/review_boards/review_boards_view.h"
 #include "app/editor/dungeon/dungeon_editor_v2.h"
