@@ -73,18 +73,21 @@ TEST(GraphicsKitIndexTest, MergesWallKitsAndAlternateStylesBidirectionally) {
   ASSERT_TRUE(wall_kits->has_value());
 
   auto style_cfg = abyss_gbc::StyleConfig::Parse(R"json({
+    "schema_version": 1,
     "styles": [
-      {"name": "moss_crypt", "rooms": ["0x010"], "more_rooms": ["0x022"]}
+      {"name": "moss_crypt", "rooms": ["010"], "more_rooms": ["022"]}
     ]
   })json");
   ASSERT_TRUE(style_cfg.ok()) << style_cfg.status();
 
   auto coverage = abyss_gbc::Coverage::Parse(R"json({
-    "moss_crypt": {
-      "rooms": ["0x010", "0x022"],
-      "sheets": [
-        {"sheet_id": 24, "slot": 3, "remapped": true, "stream": "moss_crypt.24"}
-      ]
+    "styles": {
+      "moss_crypt": {
+        "rooms": ["010", "022"],
+        "sheets": {
+          "18": {"slot": 3, "remapped": true, "stream": "moss_crypt.24"}
+        }
+      }
     }
   })json");
   ASSERT_TRUE(coverage.ok()) << coverage.status();

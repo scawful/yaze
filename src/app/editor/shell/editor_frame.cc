@@ -239,26 +239,39 @@ EditorFrameSidebarWidthsPx ResolveEditorFrameSidebarWidthsPx(
       std::max(1.0f, config.min_sidebar_width_em) * safe_em;
   const float max_side_cfg_px =
       std::max(min_side_px, config.max_sidebar_width_em * safe_em);
+  const float safe_splitter = std::max(0.0f, splitter_reserve_px);
   const float min_center_w = std::max(safe_em * 16.0f, safe_total * 0.25f);
-  const float max_side_budget =
-      std::max(min_side_px,
-               safe_total - min_center_w - std::max(0.0f, splitter_reserve_px));
+  const float avail_for_sides =
+      std::max(0.0f, safe_total - min_center_w - safe_splitter);
+  const int active_sides = (render_left ? 1 : 0) + (render_right ? 1 : 0);
+  const float effective_min_side =
+      active_sides > 0
+          ? std::min(min_side_px,
+                     avail_for_sides / static_cast<float>(active_sides))
+          : min_side_px;
 
-  out.min_side_px = min_side_px;
+  out.min_side_px = effective_min_side;
+  const float right_reserve = render_right ? effective_min_side : 0.0f;
   out.max_left_px =
-      std::max(min_side_px, std::min(max_side_cfg_px, max_side_budget));
+      render_left
+          ? std::max(effective_min_side,
+                     std::min(max_side_cfg_px,
+                              std::max(0.0f, avail_for_sides - right_reserve)))
+          : 0.0f;
   out.left_px = render_left ? std::clamp(state.left_width_em * safe_em,
-                                         min_side_px, out.max_left_px)
+                                         effective_min_side, out.max_left_px)
                             : 0.0f;
   out.max_right_px =
-      std::max(min_side_px,
-               std::min(max_side_cfg_px,
-                        std::max(min_side_px, max_side_budget - out.left_px)));
+      render_right
+          ? std::max(effective_min_side,
+                     std::min(max_side_cfg_px,
+                              std::max(0.0f, avail_for_sides - out.left_px)))
+          : 0.0f;
   out.right_px = render_right ? std::clamp(state.right_width_em * safe_em,
-                                           min_side_px, out.max_right_px)
+                                           effective_min_side, out.max_right_px)
                               : 0.0f;
-  out.center_px = std::max(1.0f, safe_total - out.left_px - out.right_px -
-                                     std::max(0.0f, splitter_reserve_px));
+  out.center_px =
+      std::max(1.0f, safe_total - out.left_px - out.right_px - safe_splitter);
   return out;
 }
 
