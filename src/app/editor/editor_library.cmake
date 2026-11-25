@@ -434,7 +434,10 @@ set_target_properties(yaze_editor_widgets PROPERTIES POSITION_INDEPENDENT_CODE O
 # SpriteEditor owns the view by value. Link the object into final consumers so
 # editing its presentation never rebuilds the editor archive. Direct objects
 # also resolve calls back into the editor without a circular static library.
-add_library(yaze_sprite_directory OBJECT app/editor/sprite/sprite_directory_view.cc)
+add_library(yaze_sprite_directory OBJECT
+  app/editor/sprite/sprite_directory_view.cc
+  app/editor/sprite/sprite_talk_npc_wizard.cc
+)
 target_link_libraries(yaze_sprite_directory PRIVATE yaze_app_core_lib yaze_zelda3 yaze_gui)
 set_target_properties(yaze_sprite_directory PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

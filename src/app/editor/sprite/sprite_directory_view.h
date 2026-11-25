@@ -11,7 +11,12 @@
 #include <vector>
 
 #include "app/editor/message/message_context_index.h"
+#include "app/editor/sprite/sprite_talk_npc_wizard.h"
+#include "zelda3/sprite/sprite_capabilities.h"
 #include "zelda3/sprite/sprite_directory.h"
+#include "zelda3/sprite/sprite_oam_reslicer.h"
+#include "zelda3/sprite/sprite_rom_properties.h"
+#include "zelda3/sprite/sprite_state_graph.h"
 
 namespace yaze {
 class Rom;
@@ -55,7 +60,9 @@ struct SpriteMessageLink {
 
 // Every sprite ID $00-$FF in one list: vanilla, overridden and new, with
 // project variants, where each ID is placed, which messages its code shows,
-// and shared notes and dialogue ideas (sprite_notes.json).
+// and shared notes and dialogue ideas (sprite_notes.json), plus inspector,
+// schedule scrubber, ROM properties, OAM re-slicer, Talk-NPC wizard, and
+// read-only ASM state graph tabs.
 class SpriteDirectoryView {
  public:
   SpriteDirectoryView();
@@ -97,9 +104,15 @@ class SpriteDirectoryView {
  private:
   void ScanMessageLinks();
   void SaveNotes(const SpriteDirectoryContext& context);
+  void EnsureCapabilitiesCached(const zelda3::SpriteDirectoryEntry& entry);
+  void EnsureStateGraphCached(const zelda3::SpriteDirectoryEntry& entry);
+  void EnsureRomPropsLoaded(int sprite_id,
+                            const SpriteDirectoryContext& context);
+
   void DrawToolbar(const SpriteDirectoryContext& context);
   void DrawTable();
   void DrawDetail(const SpriteDirectoryContext& context);
+  void DrawCapabilitiesAndSubtypes(const zelda3::SpriteDirectoryEntry& entry);
   void DrawNpcRosterSection(int sprite_id,
                             const SpriteDirectoryContext& context);
   void DrawLinkedQuestsSection(int sprite_id,
@@ -108,6 +121,14 @@ class SpriteDirectoryView {
   void DrawIdeas(int sprite_id, const SpriteDirectoryContext& context);
   void DraftDialogue(int sprite_id, size_t idea_index,
                      const SpriteDirectoryContext& context);
+  void DrawScheduleScrubberTab(int sprite_id,
+                               const SpriteDirectoryContext& context);
+  void DrawRomPropertiesTab(int sprite_id,
+                            const SpriteDirectoryContext& context);
+  void DrawOamReslicerTab(const zelda3::SpriteDirectoryEntry& entry);
+  void DrawStateGraphTab(const zelda3::SpriteDirectoryEntry& entry,
+                         const SpriteDirectoryContext& context);
+
   bool Matches(const zelda3::SpriteDirectoryEntry& entry) const;
   bool ShouldShowHoverDetails() const;
 
@@ -117,6 +138,7 @@ class SpriteDirectoryView {
   std::string roster_problem_;
   MessageContextIndex quest_context_;
   std::string code_root_;
+  std::string asm_source_root_;
   std::string source_key_;
 
   std::shared_ptr<NotesState> notes_;
@@ -130,10 +152,44 @@ class SpriteDirectoryView {
   int selected_ = -1;
   bool scroll_to_selection_ = false;
   std::string filter_;
+  std::string subtype_filter_;
   int status_filter_ = 0;  // 0 all, then SpriteIdStatus + 1.
   bool only_with_notes_ = false;
   bool show_hover_details_ = false;
   std::string last_author_;
+
+  // Tier 1 caches and 24-hour schedule scrubber state.
+  int cached_cap_sprite_id_ = -1;
+  std::string cached_cap_key_;
+  zelda3::SpriteCapabilityReport cached_capabilities_;
+  int schedule_hour_ = 12;
+  bool schedule_filter_selected_ = false;
+
+  // Tier 2: Vanilla ROM properties editor state.
+  int rom_props_sprite_id_ = -1;
+  std::string rom_props_key_;
+  bool rom_props_loaded_ok_ = false;
+  std::string rom_props_error_;
+  zelda3::SpriteRomProperties rom_props_loaded_;
+  zelda3::SpriteRomProperties rom_props_edit_;
+  std::string rom_props_status_msg_;
+  bool rom_props_status_error_ = false;
+
+  // Tier 2: OAM Re-Slicer + Talk NPC Wizard state.
+  zelda3::OamSliceSpec oam_spec_;
+  zelda3::OamFootprintPlan oam_plan_;
+  int selected_oam_entry_ = -1;
+  bool oam_plan_initialized_ = false;
+  SpriteTalkNpcWizard talk_npc_wizard_;
+
+  // Tier 3A: Read-Only ASM State Graph state.
+  int cached_graph_sprite_id_ = -1;
+  std::string cached_graph_key_;
+  zelda3::SpriteStateGraph cached_state_graph_;
+  int selected_graph_state_ = -1;
+  float state_graph_scroll_x_ = 0.0f;
+  float state_graph_scroll_y_ = 0.0f;
+  float state_graph_zoom_ = 1.0f;
 };
 
 }  // namespace editor
