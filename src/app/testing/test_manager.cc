@@ -40,6 +40,7 @@ class EditorManager;
 #include "app/testing/dungeon_ui_tests.h"
 #include "app/testing/graphics_ui_tests.h"
 #include "app/testing/overworld_ui_tests.h"
+#include "app/testing/ui_snapshot_tests.h"
 #if __has_include("imgui_test_engine/imgui_te_engine.h")
 #include "imgui_test_engine/imgui_te_engine.h"
 #include "imgui_test_engine/imgui_te_ui.h"
@@ -200,6 +201,7 @@ void TestManager::InitializeUITesting() {
       RegisterDungeonUITests(ui_test_engine_);
       RegisterOverworldUITests(ui_test_engine_);
       RegisterGraphicsSourceUITests(ui_test_engine_);
+      RegisterUiSnapshotTest(ui_test_engine_);
 
       LOG_INFO("TestManager",
                "ImGuiTestEngine initialized with dungeon + overworld UI tests");
