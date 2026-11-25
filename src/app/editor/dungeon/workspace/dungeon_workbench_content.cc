@@ -824,11 +824,6 @@ void DungeonWorkbenchContent::DrawSidebarPane(float width, float height,
       "##DungeonWorkbenchSidebar", ImVec2(width, height), ImGuiChildFlags_None,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   if (open) {
-    if (layout_state_.show_room_context_row && get_viewer_) {
-      if (DungeonCanvasViewer* viewer = get_viewer_()) {
-        DrawRoomContextSidebarBlock(*viewer);
-      }
-    }
     DrawSidebarHeader(button_size, compact);
     DrawExplorerTabBar();
     DrawExplorerTabContent();
@@ -1111,6 +1106,10 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
     }
   }
 
+  if (primary_viewer && layout_state_.show_room_context_row) {
+    DrawRoomContextRow(*primary_viewer);
+  }
+
   // Display controls can change widths or visibility in this frame.
   const DungeonWorkbenchPaneLayout pane_layout =
       ResolveDungeonWorkbenchPaneLayout(
@@ -1120,12 +1119,6 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
           custom_left_in_compact_, custom_right_in_compact_);
   const bool show_left = pane_layout.responsive.show_left;
   const bool show_right = pane_layout.responsive.show_right;
-
-  // Room properties live at the top of the left column. Only when that
-  // column is hidden do they fall back to a full-width row above the panes.
-  if (primary_viewer && layout_state_.show_room_context_row && !show_left) {
-    DrawRoomContextRow(*primary_viewer);
-  }
   if (!pane_layout.responsive.compact_left) {
     custom_left_in_compact_ = false;
   }
@@ -1262,7 +1255,7 @@ void DungeonWorkbenchContent::Draw(bool* p_open) {
 void DungeonWorkbenchContent::DrawLayoutOptions() {
   gui::AutoWidgetScope automation_scope("Dungeon/WorkbenchLayout");
   ImGui::TextUnformatted(tr("Workbench layout"));
-  ImGui::Checkbox(tr("Room properties in the Explorer column"),
+  ImGui::Checkbox(tr("Room properties above panes"),
                   &layout_state_.show_room_context_row);
   ImGui::Checkbox(tr("Nearby rooms in spare canvas space"),
                   &layout_state_.show_nearby_rooms);
@@ -1581,14 +1574,7 @@ void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   if (open) {
     DrawInspectorHeader(button_size, compact);
-    // pending_right_tab_ was only consumed by the removed tab bar.
-    pending_right_tab_.reset();
-    if (ImGui::BeginChild("##WorkbenchRail", ImVec2(0.0f, 0.0f),
-                          ImGuiChildFlags_AutoResizeY)) {
-      DrawAuthoringRail();
-    }
-    ImGui::EndChild();
-    ImGui::Separator();
+    DrawRightInspectorTabBar();
     if (right_tab_ == RightInspectorTab::Selection) {
       if (ImGui::BeginChild("##WorkbenchSelection", ImVec2(0.0f, 0.0f),
                             ImGuiChildFlags_None)) {
@@ -1600,6 +1586,13 @@ void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,
       }
       ImGui::EndChild();
     } else {
+      const float rail_width = ImGui::GetFrameHeight() + gui::ScaledPx(8.0f);
+      if (ImGui::BeginChild("##WorkbenchRail", ImVec2(rail_width, 0.0f),
+                            ImGuiChildFlags_None)) {
+        DrawAuthoringRail();
+      }
+      ImGui::EndChild();
+      ImGui::SameLine();
       if (ImGui::BeginChild("##NavigatorTools", ImVec2(0.0f, 0.0f),
                             ImGuiChildFlags_None)) {
         DrawAuthoringContent(viewer);
@@ -1610,45 +1603,60 @@ void DungeonWorkbenchContent::DrawInspectorPane(float width, float height,
   ImGui::EndChild();
 }
 
+void DungeonWorkbenchContent::DrawRightInspectorTabBar() {
+  if (!ImGui::BeginTabBar("##WorkbenchRightTabs",
+                          ImGuiTabBarFlags_FittingPolicyMixed)) {
+    return;
+  }
+  const auto draw_tab = [&](const char* label, RightInspectorTab tab,
+                            const char* test_id) {
+    ImGuiTabItemFlags flags = ImGuiTabItemFlags_None;
+    if (pending_right_tab_ == tab) {
+      flags |= ImGuiTabItemFlags_SetSelected;
+    }
+    if (ImGui::BeginTabItem(label, nullptr, flags)) {
+      if (pending_right_tab_ != tab) {
+        right_tab_ = tab;
+      }
+      ImGui::EndTabItem();
+    }
+    {
+      gui::AutoWidgetScope scope("Dungeon/Workbench");
+      gui::AutoRegisterLastItem("tab_item", test_id);
+    }
+  };
+  draw_tab("Selection", RightInspectorTab::Selection, "right_selection_tab");
+  draw_tab("Authoring", RightInspectorTab::Authoring, "right_authoring_tab");
+  pending_right_tab_.reset();
+  ImGui::EndTabBar();
+}
+
 void DungeonWorkbenchContent::DrawAuthoringRail() {
   gui::AutoWidgetScope scope("Dungeon/WorkbenchRail");
-  const ImGuiStyle& style = ImGui::GetStyle();
-  const float right_edge =
-      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-  bool row_start = true;
-  // Labeled buttons flow left to right and wrap to the pane width, so every
-  // mode is visible and named without hovering.
+  const float size = ImGui::GetFrameHeight() + gui::ScaledPx(4.0f);
   const auto draw = [&](const char* id, const char* icon, const char* label,
                         bool selected, auto action) {
-    const std::string text = absl::StrFormat("%s %s##%s", icon, label, id);
-    const float width = ImGui::CalcTextSize(text.c_str(), nullptr, true).x +
-                        style.FramePadding.x * 2.0f;
-    if (!row_start &&
-        ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= right_edge) {
-      ImGui::SameLine();
-    }
-    row_start = false;
-    bool clicked = false;
-    {
-      std::optional<gui::StyleColorGuard> color;
-      if (selected) {
-        color.emplace(ImGuiCol_Button,
-                      ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-      }
-      clicked = ImGui::Button(text.c_str());
-    }
+    gui::StyleColorGuard color(
+        ImGuiCol_Button,
+        ImGui::GetStyleColorVec4(selected ? ImGuiCol_ButtonActive
+                                          : ImGuiCol_Button));
+    ImGui::PushID(id);
+    ImGui::SetCursorPosX(
+        ImGui::GetCursorPosX() +
+        std::max(0.0f, (ImGui::GetContentRegionAvail().x - size) * 0.5f));
+    if (gui::CenteredIconButton(icon, size))
+      action();
     gui::AutoRegisterLastItem("button", id, label);
     if (selected) {
-      const ImVec2 min = ImGui::GetItemRectMin();
-      const ImVec2 max = ImGui::GetItemRectMax();
+      const ImVec2 p = ImGui::GetItemRectMin();
       ImGui::GetWindowDrawList()->AddLine(
-          ImVec2(min.x, max.y - 1.0f), ImVec2(max.x, max.y - 1.0f),
-          ImGui::GetColorU32(ImGuiCol_CheckMark), 2.0f);
+          p, ImVec2(p.x, p.y + size), ImGui::GetColorU32(ImGuiCol_CheckMark),
+          2.0f);
     }
-    if (clicked)
-      action();
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", label);
+    ImGui::PopID();
   };
-  const bool authoring = right_tab_ == RightInspectorTab::Authoring;
   struct Choice {
     const char* id;
     const char* icon;
@@ -1667,16 +1675,11 @@ void DungeonWorkbenchContent::DrawAuthoringRail() {
        SidebarMode::Items},
   };
   for (const auto& choice : choices)
-    draw(choice.id, choice.icon, choice.label,
-         authoring && sidebar_mode_ == choice.mode,
+    draw(choice.id, choice.icon, choice.label, sidebar_mode_ == choice.mode,
          [this, &choice]() { OpenTool(choice.tool); });
-  draw("room", ICON_MD_TUNE, "Room",
-       authoring && sidebar_mode_ == SidebarMode::Room,
+  draw("room", ICON_MD_TUNE, "Room Props", sidebar_mode_ == SidebarMode::Room,
        [this]() { FocusRoomInspector(); });
-  draw("selection", ICON_MD_HIGHLIGHT_ALT, "Selection", !authoring,
-       [this]() { FocusSelectionInspector(); });
-  // Room tools start their own row so they read as a separate group.
-  row_start = true;
+  ImGui::Separator();
   constexpr Choice tools[] = {
       {"wall_kit", ICON_MD_AUTO_FIX_HIGH, "Walls", WorkbenchTool::WallKitStudio,
        SidebarMode::Tools},
@@ -1689,8 +1692,7 @@ void DungeonWorkbenchContent::DrawAuthoringRail() {
   };
   for (const auto& choice : tools)
     draw(choice.id, choice.icon, choice.label,
-         authoring && sidebar_mode_ == SidebarMode::Tools &&
-             active_tool_ == choice.tool,
+         sidebar_mode_ == SidebarMode::Tools && active_tool_ == choice.tool,
          [this, &choice]() { OpenTool(choice.tool); });
 }
 

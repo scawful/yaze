@@ -456,7 +456,7 @@ TEST(DungeonWorkbenchNavigatorUiTest,
 }
 
 TEST(DungeonWorkbenchNavigatorUiTest,
-     AuthoringModeBarLabelsWrapInsidePaneAtFontScales) {
+     RailCentersCompleteMaterialGlyphsAtFontScales) {
   auto* previous_context = ImGui::GetCurrentContext();
   auto* context = ImGui::CreateContext();
   absl::Cleanup cleanup = [&] {
@@ -513,7 +513,6 @@ TEST(DungeonWorkbenchNavigatorUiTest,
       {"doors", ICON_MD_DOOR_FRONT},
       {"items", ICON_MD_INVENTORY_2},
       {"room", ICON_MD_TUNE},
-      {"selection", ICON_MD_HIGHLIGHT_ALT},
       {"wall_kit", ICON_MD_AUTO_FIX_HIGH},
       {"palette", ICON_MD_PALETTE},
       {"minecart", ICON_MD_TRAIN},
@@ -560,7 +559,8 @@ TEST(DungeonWorkbenchNavigatorUiTest,
     ImGui::GetStyle() = original_style;
     ImGui::GetStyle().FontScaleMain = scale;
     ImGui::GetStyle().ScaleAllSizes(scale);
-    // A host text-button alignment must not push labels out of the pane.
+    // Test the rendered result despite a text-button alignment inherited from
+    // the host. A style-only assertion cannot detect the Material baseline.
     ImGui::GetStyle().ButtonTextAlign = ImVec2(0, 1);
     for (const float width : {260.0f, 320.0f}) {
       SCOPED_TRACE(absl::StrFormat("width %.0f scale %.2f", width, scale));
@@ -577,25 +577,52 @@ TEST(DungeonWorkbenchNavigatorUiTest,
       }
       ASSERT_NE(rail, nullptr);
       ASSERT_NE(rendered_font, nullptr);
-      // Every mode is a labeled button (wider than an icon-only square) that
-      // wraps inside the pane instead of clipping past its right edge.
+      const auto& vertices = rail->DrawList->VtxBuffer;
       for (const auto& [id, icon] : controls) {
         SCOPED_TRACE(id);
         const auto button = widget(id);
         ASSERT_TRUE(button);
         ASSERT_TRUE(button->visible);
         const auto& bounds = button->bounds;
-        EXPECT_GT(bounds.max_x - bounds.min_x, ImGui::GetFrameHeight() * 1.5f);
-        EXPECT_GE(bounds.min_x, rail->WorkRect.Min.x - 0.5f);
-        EXPECT_LE(bounds.max_x, rail->WorkRect.Max.x + 0.5f);
+        EXPECT_NEAR(rail->WorkRect.GetWidth() - (bounds.max_x - bounds.min_x),
+                    4.0f, 0.5f);
+        EXPECT_NEAR((bounds.min_x + bounds.max_x) * 0.5f,
+                    rail->WorkRect.GetCenter().x, 0.5f);
         unsigned int codepoint = 0;
         ImTextCharFromUtf8(&codepoint, icon, nullptr);
         const auto* glyph = rendered_font->FindGlyphNoFallback(codepoint);
         ASSERT_NE(glyph, nullptr);
-        EXPECT_TRUE(glyph->Visible);
+        ASSERT_TRUE(glyph->Visible);
+        int complete_glyphs = 0;
+        for (int i = 0; i + 3 < vertices.Size; ++i) {
+          const auto& a = vertices[i];
+          const auto& b = vertices[i + 1];
+          const auto& c = vertices[i + 2];
+          const auto& d = vertices[i + 3];
+          if (a.uv.x != glyph->U0 || a.uv.y != glyph->V0 ||
+              b.uv.x != glyph->U1 || b.uv.y != glyph->V0 ||
+              c.uv.x != glyph->U1 || c.uv.y != glyph->V1 ||
+              d.uv.x != glyph->U0 || d.uv.y != glyph->V1 ||
+              (a.col & IM_COL32_A_MASK) == 0)
+            continue;
+          ++complete_glyphs;
+          EXPECT_NEAR((a.pos.x + c.pos.x) * 0.5f,
+                      (bounds.min_x + bounds.max_x) * 0.5f, 0.5f);
+          EXPECT_NEAR((a.pos.y + c.pos.y) * 0.5f,
+                      (bounds.min_y + bounds.max_y) * 0.5f, 0.5f);
+          EXPECT_GE(a.pos.x, bounds.min_x + scale);
+          EXPECT_GE(a.pos.y, bounds.min_y + scale);
+          EXPECT_LE(c.pos.x, bounds.max_x - scale);
+          EXPECT_LE(c.pos.y, bounds.max_y - scale);
+          EXPECT_GE(a.pos.x, rail->InnerClipRect.Min.x);
+          EXPECT_GE(a.pos.y, rail->InnerClipRect.Min.y);
+          EXPECT_LE(c.pos.x, rail->InnerClipRect.Max.x);
+          EXPECT_LE(c.pos.y, rail->InnerClipRect.Max.y);
+        }
+        EXPECT_EQ(complete_glyphs, 1);
       }
-      ASSERT_NO_FATAL_FAILURE(click("selection"));
-      EXPECT_STREQ(content.GetRightInspectorTabIdForTesting(), "selection");
+      EXPECT_FLOAT_EQ(ImGui::GetStyle().ButtonTextAlign.x, 0);
+      EXPECT_FLOAT_EQ(ImGui::GetStyle().ButtonTextAlign.y, 1);
       ASSERT_NO_FATAL_FAILURE(click("room"));
       EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "room");
       ASSERT_NO_FATAL_FAILURE(click("wall_kit"));
@@ -1039,10 +1066,9 @@ TEST(DungeonWorkbenchContentLayoutTest,
   const std::deque<int> recent_rooms;
   auto content = MakeWorkbenchForToolStateTests(current_room_id, recent_rooms);
 
-  // The inspector opens on the object palette, not on an empty Selection.
   EXPECT_STREQ(content.GetExplorerTabIdForTesting(), "rooms");
-  EXPECT_STREQ(content.GetRightInspectorTabIdForTesting(), "authoring");
-  EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "objects");
+  EXPECT_STREQ(content.GetRightInspectorTabIdForTesting(), "selection");
+  EXPECT_STREQ(content.GetSidebarModeIdForTesting(), "room");
 
   content.FocusEntranceBrowser();
   EXPECT_STREQ(content.GetExplorerTabIdForTesting(), "entrances");

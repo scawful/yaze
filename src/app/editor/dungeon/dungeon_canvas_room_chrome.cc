@@ -466,7 +466,7 @@ void DrawDungeonRoomPropertyFields(
                RoomMetadataField::kPalette);
       draw_hex("Spriteset", "##RoomHeaderSpriteset", room.spriteset(),
                zelda3::kMaxDungeonSpriteset, RoomMetadataField::kSpriteset);
-      if (horizontal || layout == RoomPropertyLayout::kCoreGraphics) {
+      if (horizontal) {
         draw_hex("Message", "##RoomHeaderMessage", room.message_id(), 0x0FFF,
                  RoomMetadataField::kMessage);
         if (draw_pit_damage) {

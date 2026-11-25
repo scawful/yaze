@@ -304,9 +304,7 @@ class DungeonWorkbenchContent : public WindowContent {
   void DrawInspectorPane(float width, float height, float button_size,
                          bool compact, DungeonCanvasViewer* viewer);
   void DrawInspectorHeader(float button_size, bool compact);
-  // One wrapping row of labeled mode buttons (Objects ... Selection ...
-  // Collision) at the top of the inspector. Replaces the old Selection /
-  // Authoring tab pair and the unlabeled icon rail.
+  void DrawRightInspectorTabBar();
   void DrawAuthoringRail();
   void DrawAuthoringContent(DungeonCanvasViewer* viewer);
   void DrawInspector(DungeonCanvasViewer& viewer, bool compact);
@@ -314,9 +312,6 @@ class DungeonWorkbenchContent : public WindowContent {
   void DrawInspectorShelfRoom(DungeonCanvasViewer& viewer);
   void DrawRoomContextHeader(DungeonCanvasViewer& viewer);
   void DrawRoomContextRow(DungeonCanvasViewer& viewer);
-  // Room name and core properties as a compact block at the top of the left
-  // column, above the Explorer.
-  void DrawRoomContextSidebarBlock(DungeonCanvasViewer& viewer);
   void DrawLayoutOptions();
   void DrawInspectorShelfSelection(DungeonCanvasViewer& viewer);
   bool DrawObjectPlacementInspector(DungeonCanvasViewer& viewer);
@@ -389,12 +384,10 @@ class DungeonWorkbenchContent : public WindowContent {
     Entrance,
     Tools
   };
-  // The inspector opens on the object palette: placing objects is the most
-  // common dungeon task, and Selection is one click away in the mode bar.
-  SidebarMode sidebar_mode_ = SidebarMode::Objects;
+  SidebarMode sidebar_mode_ = SidebarMode::Room;
   ExplorerTab explorer_tab_ = ExplorerTab::Rooms;
   std::optional<ExplorerTab> pending_explorer_tab_;
-  RightInspectorTab right_tab_ = RightInspectorTab::Authoring;
+  RightInspectorTab right_tab_ = RightInspectorTab::Selection;
   std::optional<RightInspectorTab> pending_right_tab_;
   std::vector<int> open_room_tabs_;
   int last_observed_room_id_ = -1;
