@@ -802,9 +802,8 @@ void RoomGraphicsContent::Draw(bool* p_open) {
       }
       gui::AutoRegisterLastItem("button", absl::StrFormat("Slot %02d", i));
       if (i < 8 && ImGui::BeginDragDropTarget()) {
-        draw_list->AddRect(start, end,
-                           ImGui::GetColorU32(gui::GetSuccessVec4()), 0.0f, 0,
-                           2.0f);
+        draw_list->AddRect(
+            start, end, ImGui::GetColorU32(gui::GetSuccessVec4()), 0.0f, 2.0f);
         if (const ImGuiPayload* payload =
                 ImGui::AcceptDragDropPayload(gui::kDragPayloadCatalogArt);
             payload &&
