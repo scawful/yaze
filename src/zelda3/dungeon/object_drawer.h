@@ -145,6 +145,16 @@ class ObjectDrawer {
                 gfx::BackgroundBuffer* layout_bg1 = nullptr,
                 gfx::BackgroundBuffer* layout_bg2 = nullptr);
 
+  struct TileTrace {
+    uint16_t object_id = 0;
+    uint8_t size = 0;
+    uint8_t layer = 0;
+    int16_t x_tile = 0;
+    int16_t y_tile = 0;
+    uint16_t tile_id = 0;
+    uint8_t flags = 0;
+  };
+
   // Traces all Tile8 cells drawn by `door` (relative room tile coords, tile ID,
   // palette, and H/V flip flags) without modifying any background buffers.
   std::vector<TileTrace> TraceDoorTiles(const DoorDef& door, int door_index = 0,
@@ -241,16 +251,6 @@ class ObjectDrawer {
    * @return Pair of (width, height) in pixels
    */
   std::pair<int, int> CalculateObjectDimensions(const RoomObject& object);
-
-  struct TileTrace {
-    uint16_t object_id = 0;
-    uint8_t size = 0;
-    uint8_t layer = 0;
-    int16_t x_tile = 0;
-    int16_t y_tile = 0;
-    uint16_t tile_id = 0;
-    uint8_t flags = 0;
-  };
 
   void SetTraceCollector(std::vector<TileTrace>* collector,
                          bool trace_only = false);
