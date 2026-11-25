@@ -165,7 +165,7 @@ void OverworldSidebar::Draw(int& current_world, int& current_map,
     if (ImGui::CollapsingHeader(tr("Music"))) {
       DrawMusicSection(property_map);
     }
-    if (ImGui::CollapsingHeader(tr("Effects"))) {
+    if (ImGui::CollapsingHeader(tr("Subscreen Layers"))) {
       DrawEffectsSection(appearance_map, show_overlay_editor);
     }
     NotifyTile16ReferenceMapContext(current_world);
@@ -1139,7 +1139,7 @@ void OverworldSidebar::DrawEffectsSection(int property_map,
   }
   const auto rom_version = zelda3::OverworldVersionHelper::GetVersion(*rom_);
   if (rom_version != zelda3::OverworldVersion::kVanilla) {
-    if (ImGui::Button(ICON_MD_LAYERS " Visual effects...",
+    if (ImGui::Button(ICON_MD_LAYERS " Subscreen Layers...",
                       ImVec2(-FLT_MIN, 0))) {
       show_overlay_editor = true;
     }

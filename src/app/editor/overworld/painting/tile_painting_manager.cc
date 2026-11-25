@@ -219,16 +219,25 @@ void TilePaintingManager::FinalizePendingPaint() {
     callbacks_.finalize_project_paint();
   }
   project_paint_pending_ = false;
+  if (event_overlay_paint_pending_ && callbacks_.finalize_event_overlay_edit) {
+    callbacks_.finalize_event_overlay_edit();
+  }
+  event_overlay_paint_pending_ = false;
 }
 
 void TilePaintingManager::SuspendCanvasGestures() {
   FinalizePendingPaint();
   paint_gesture_owned_ = false;
+  erase_gesture_owned_ = false;
   selection_gesture_owned_ = false;
 }
 
 void TilePaintingManager::CheckForOverworldEdits() {
-  CheckForSelectRectangle();
+  const bool event_overlay_edit = callbacks_.is_event_overlay_edit_mode &&
+                                  callbacks_.is_event_overlay_edit_mode();
+  if (!event_overlay_edit) {
+    CheckForSelectRectangle();
+  }
   auto& canvas = *deps_.ow_map_canvas;
   const OverworldCanvasLayout layout = Layout();
   const bool unified = layout.IsUnified();
@@ -239,7 +248,8 @@ void TilePaintingManager::CheckForOverworldEdits() {
                                                     : TilePosition{-256, -256})
                                   : HoveredTile();
 
-  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+      !(event_overlay_edit && ImGui::IsMouseDown(ImGuiMouseButton_Right))) {
     FinalizePendingPaint();
   }
   if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -261,6 +271,20 @@ void TilePaintingManager::CheckForOverworldEdits() {
     }
   } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     paint_gesture_owned_ = false;
+  }
+
+  if (event_overlay_edit) {
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
+        !ImGui::GetIO().KeyShift && canvas.IsMouseHovering() &&
+        ImGui::IsItemActive()) {
+      erase_gesture_owned_ = !unified || unified_target.has_value();
+      gesture_world_ = unified && unified_target ? unified_target->world
+                                                 : *deps_.current_world;
+    } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+      erase_gesture_owned_ = false;
+    }
+  } else {
+    erase_gesture_owned_ = false;
   }
 
   if (paint_gesture_owned_) {
@@ -287,15 +311,86 @@ void TilePaintingManager::CheckForOverworldEdits() {
 
   const bool can_paint =
       paint_gesture_owned_ && canvas.IsMouseHovering() && ImGui::IsItemActive();
+  const bool can_erase =
+      erase_gesture_owned_ && canvas.IsMouseHovering() && ImGui::IsItemActive();
   const int target_world =
-      unified ? (can_paint ? gesture_world_
-                           : (unified_target ? unified_target->world
-                                             : *deps_.current_world))
-              : *deps_.current_world;
+      unified
+          ? (can_paint || can_erase ? gesture_world_
+                                    : (unified_target ? unified_target->world
+                                                      : *deps_.current_world))
+          : *deps_.current_world;
   const bool valid_hover =
       unified ? unified_target.has_value() : IsValidTile(anchor);
   const auto* selected = selection_brush();
   const TileBrush single{1, 1, {*deps_.current_tile16}};
+
+  if (event_overlay_edit) {
+    const bool erase_tool = callbacks_.is_event_overlay_erase_tool &&
+                            callbacks_.is_event_overlay_erase_tool();
+    if (can_erase && valid_hover &&
+        (ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+         ImGui::IsMouseDragging(ImGuiMouseButton_Right))) {
+      (void)EraseEventOverlayPatternForWorld(target_world, anchor, 1, 1, false);
+      return;
+    }
+    if (erase_tool) {
+      if (can_paint && valid_hover &&
+          (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+           ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
+        (void)EraseEventOverlayPatternForWorld(target_world, anchor, 1, 1,
+                                               false);
+      }
+      return;
+    }
+    if (*deps_.current_mode == EditingMode::FILL_TILE) {
+      if (can_paint && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+          valid_hover) {
+        const TilePosition screen{anchor.x / kTilesPerMap * kTilesPerMap,
+                                  anchor.y / kTilesPerMap * kTilesPerMap};
+        (void)PaintEventOverlayPatternForWorld(
+            target_world, selected ? *selected : single, screen, kTilesPerMap,
+            kTilesPerMap, true);
+      }
+      return;
+    }
+    if (*deps_.current_mode != EditingMode::DRAW_TILE) {
+      return;
+    }
+    if (selected) {
+      if (canvas.IsMouseHovering() && valid_hover) {
+        DrawBrushPreview(*selected, anchor, /*mark_selection=*/false, 180,
+                         target_world, layout.BlockOrigin(target_world));
+      }
+      if (can_paint && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+                        ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
+        (void)PaintEventOverlayPatternForWorld(target_world, *selected, anchor,
+                                               selected->width,
+                                               selected->height, false);
+      }
+    } else if (single.valid()) {
+      auto* points = canvas.mutable_points();
+      points->clear();
+      if (canvas.IsMouseHovering() && valid_hover) {
+        const float scale =
+            canvas.global_scale() > 0 ? canvas.global_scale() : 1.0f;
+        const float size = kTile16Size * scale;
+        const ImVec2 block_origin = layout.BlockOrigin(target_world);
+        const float ox = block_origin.x * scale;
+        const float oy = block_origin.y * scale;
+        points->push_back(ImVec2(ox + anchor.x * size, oy + anchor.y * size));
+        points->push_back(
+            ImVec2(ox + (anchor.x + 1) * size, oy + (anchor.y + 1) * size));
+        DrawBrushPreview(single, anchor, /*mark_selection=*/false, 255,
+                         target_world, block_origin);
+      }
+      if (can_paint && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+                        ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
+        (void)PaintEventOverlayPatternForWorld(target_world, single, anchor, 1,
+                                               1, false);
+      }
+    }
+    return;
+  }
 
   if (*deps_.current_mode == EditingMode::FILL_TILE) {
     if (can_paint && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
@@ -345,6 +440,97 @@ void TilePaintingManager::NotifyNoMapTarget() const {
   if (callbacks_.show_toast) {
     callbacks_.show_toast("No map under cursor", ToastType::kInfo);
   }
+}
+
+absl::Status TilePaintingManager::PaintEventOverlayPatternForWorld(
+    int world, const TileBrush& brush, TilePosition anchor, int width,
+    int height, bool finalize) {
+  if (!brush.valid() || !callbacks_.paint_event_overlay_tile) {
+    return absl::InvalidArgumentError("Event overlay brush unavailable");
+  }
+  bool painted_any = false;
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      const int tile_id = brush.at(x % brush.width, y % brush.height);
+      if (TileBrush::IsTransparent(tile_id)) {
+        continue;
+      }
+      const TilePosition pos{anchor.x + x, anchor.y + y};
+      if (!IsValidTileForWorld(world, pos) ||
+          IsProjectTileForWorld(world, pos)) {
+        continue;
+      }
+      if (callbacks_
+              .paint_event_overlay_tile(world, pos.x, pos.y,
+                                        static_cast<uint16_t>(tile_id))
+              .ok()) {
+        painted_any = true;
+      }
+    }
+  }
+  if (!painted_any) {
+    return absl::OkStatus();
+  }
+  deps_.rom->set_dirty(true);
+  if (finalize) {
+    if (callbacks_.finalize_event_overlay_edit) {
+      callbacks_.finalize_event_overlay_edit();
+    }
+    event_overlay_paint_pending_ = false;
+  } else {
+    event_overlay_paint_pending_ = true;
+  }
+  if (IsValidTileForWorld(world, anchor)) {
+    const int anchor_map = MapIndexForGridPosition(
+        world, anchor.x / kTilesPerMap, anchor.y / kTilesPerMap);
+    if (callbacks_.select_map_for_editing) {
+      callbacks_.select_map_for_editing(anchor_map);
+    } else {
+      *deps_.current_map = anchor_map;
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status TilePaintingManager::EraseEventOverlayPatternForWorld(
+    int world, TilePosition anchor, int width, int height, bool finalize) {
+  if (!callbacks_.erase_event_overlay_tile) {
+    return absl::InvalidArgumentError("Event overlay erase unavailable");
+  }
+  bool erased_any = false;
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      const TilePosition pos{anchor.x + x, anchor.y + y};
+      if (!IsValidTileForWorld(world, pos) ||
+          IsProjectTileForWorld(world, pos)) {
+        continue;
+      }
+      if (callbacks_.erase_event_overlay_tile(world, pos.x, pos.y).ok()) {
+        erased_any = true;
+      }
+    }
+  }
+  if (!erased_any) {
+    return absl::OkStatus();
+  }
+  if (finalize) {
+    if (callbacks_.finalize_event_overlay_edit) {
+      callbacks_.finalize_event_overlay_edit();
+    }
+    event_overlay_paint_pending_ = false;
+  } else {
+    event_overlay_paint_pending_ = true;
+  }
+  if (IsValidTileForWorld(world, anchor)) {
+    const int anchor_map = MapIndexForGridPosition(
+        world, anchor.x / kTilesPerMap, anchor.y / kTilesPerMap);
+    if (callbacks_.select_map_for_editing) {
+      callbacks_.select_map_for_editing(anchor_map);
+    } else {
+      *deps_.current_map = anchor_map;
+    }
+  }
+  return absl::OkStatus();
 }
 
 absl::Status TilePaintingManager::PasteBrush(const TileBrush& brush) {
@@ -1074,13 +1260,32 @@ bool TilePaintingManager::PickTile16FromHoveredCanvas() {
     return false;
   }
 
-  absl::StatusOr<uint16_t> tile = absl::OutOfRangeError("Outside world");
+  int target_world = *deps_.current_world;
+  TilePosition target_pos = HoveredTile();
   if (Layout().IsUnified()) {
-    if (const auto resolved = ResolveHoveredCanvasTile()) {
-      tile = ReadWorldTile(resolved->world, resolved->position);
+    const auto resolved = ResolveHoveredCanvasTile();
+    if (!resolved) {
+      return false;
     }
-  } else {
-    tile = ReadTile(HoveredTile());
+    target_world = resolved->world;
+    target_pos = resolved->position;
+  }
+
+  absl::StatusOr<uint16_t> tile = absl::OutOfRangeError("Outside world");
+  const bool check_event_overlay =
+      ((callbacks_.is_event_overlay_edit_mode &&
+        callbacks_.is_event_overlay_edit_mode()) ||
+       (callbacks_.is_event_overlay_preview_enabled &&
+        callbacks_.is_event_overlay_preview_enabled())) &&
+      callbacks_.lookup_event_overlay_tile;
+  if (check_event_overlay) {
+    if (const auto ev_tile = callbacks_.lookup_event_overlay_tile(
+            target_world, target_pos.x, target_pos.y)) {
+      tile = *ev_tile;
+    }
+  }
+  if (!tile.ok()) {
+    tile = ReadWorldTile(target_world, target_pos);
   }
   if (!tile.ok()) {
     return false;

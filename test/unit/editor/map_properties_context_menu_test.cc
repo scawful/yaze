@@ -370,7 +370,7 @@ TEST_F(MapPropertiesContextMenuTest, ViewSubmenuHoldsZoomAndToolbarToggles) {
   auto* view = FindRootMenuItem(canvas_, "View");
   ASSERT_NE(view, nullptr);
   for (const auto* label :
-       {"Zoom In", "Zoom Out", "Grid", "Entities", "Overlay Preview"}) {
+       {"Zoom In", "Zoom Out", "Grid", "Entities", "Subscreen Layers"}) {
     EXPECT_EQ(FindRootMenuItem(canvas_, label), nullptr) << label;
     EXPECT_NE(FindMenuItem(view->subitems, label), nullptr) << label;
   }
@@ -394,8 +394,70 @@ TEST_F(MapPropertiesContextMenuTest, ViewSubmenuHoldsZoomAndToolbarToggles) {
   EXPECT_FALSE(grid_item->checked_condition());
   Invoke("Entities");
   EXPECT_TRUE(entities);
-  Invoke("Overlay Preview");
+  Invoke("Subscreen Layers");
   EXPECT_FALSE(overlay);
+}
+
+TEST_F(MapPropertiesContextMenuTest,
+       ViewSubmenuExposesSplitSubscreenAndEventOverlayToggles) {
+  bool grid = false;
+  bool entities = false;
+  bool overlay = false;
+  bool bg_subscreen = true;
+  bool fg_subscreen = false;
+  bool event_preview = true;
+  bool event_edit = false;
+  bool has_overlay_tile = true;
+  int erase_calls = 0;
+  using Toggle = MapPropertiesSystem::ContextViewToggle;
+  system_.SetContextViewToggles(
+      Toggle{[&] { return grid; }, [&] { grid = !grid; }},
+      Toggle{[&] { return entities; }, [&] { entities = !entities; }},
+      Toggle{[&] { return overlay; }, [&] { overlay = !overlay; }});
+  system_.SetSubscreenViewToggles(
+      Toggle{[&] { return bg_subscreen; },
+             [&] { bg_subscreen = !bg_subscreen; }},
+      Toggle{[&] { return fg_subscreen; },
+             [&] { fg_subscreen = !fg_subscreen; }});
+  system_.SetEventOverlayControls(
+      Toggle{[&] { return event_preview; },
+             [&] { event_preview = !event_preview; }},
+      Toggle{[&] { return event_edit; }, [&] { event_edit = !event_edit; }},
+      [&](const OverworldContextTarget&) { return has_overlay_tile; },
+      [&](const OverworldContextTarget&) {
+        ++erase_calls;
+        return absl::OkStatus();
+      });
+  Build();
+
+  auto* view = FindRootMenuItem(canvas_, "View");
+  ASSERT_NE(view, nullptr);
+  EXPECT_EQ(FindMenuItem(view->subitems, "Subscreen Layers"), nullptr);
+  for (const auto* label : {"Preview Event Overlays", "Edit Event Overlay",
+                            "Background Subscreen", "Foreground Subscreen"}) {
+    EXPECT_NE(FindMenuItem(view->subitems, label), nullptr) << label;
+  }
+  Invoke("Preview Event Overlays");
+  EXPECT_FALSE(event_preview);
+  Invoke("Edit Event Overlay");
+  EXPECT_TRUE(event_edit);
+  Invoke("Background Subscreen");
+  EXPECT_FALSE(bg_subscreen);
+  Invoke("Foreground Subscreen");
+  EXPECT_TRUE(fg_subscreen);
+
+  auto* erase_item = FindRootMenuItem(canvas_, "Erase Overlay Tile");
+  ASSERT_NE(erase_item, nullptr);
+  EXPECT_TRUE(erase_item->enabled_condition());
+  EXPECT_TRUE(erase_item->visible_condition());
+  Invoke("Erase Overlay Tile");
+  EXPECT_EQ(erase_calls, 1);
+  has_overlay_tile = false;
+  Build();
+  erase_item = FindRootMenuItem(canvas_, "Erase Overlay Tile");
+  ASSERT_NE(erase_item, nullptr);
+  EXPECT_FALSE(erase_item->enabled_condition());
+  EXPECT_FALSE(erase_item->visible_condition());
 }
 
 TEST_F(MapPropertiesContextMenuTest, TopLevelOrderAndCount) {

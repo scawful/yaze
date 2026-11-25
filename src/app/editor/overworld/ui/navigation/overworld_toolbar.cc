@@ -265,8 +265,25 @@ void OverworldToolbar::DrawViewControls(bool in_menu) {
   toggle(ICON_MD_FLIGHT_TAKEOFF,
          tr("Fly locations\nShow bird and flute destinations"), nullptr,
          are_fly_locations_visible, on_toggle_fly_locations);
-  toggle(ICON_MD_VISIBILITY, "Overlay preview\nDraw this map's overlay",
-         nullptr, is_overlay_preview_enabled, on_toggle_overlay_preview);
+  if (in_menu) {
+    ImGui::SeparatorText(tr("Event Overlays"));
+  }
+  toggle(ICON_MD_AUTO_FIX_NORMAL,
+         tr("Preview Event Overlays\nDraw per-map Tile16 event changes"),
+         nullptr, is_event_overlay_preview_enabled,
+         on_toggle_event_overlay_preview);
+  toggle(ICON_MD_EDIT,
+         tr("Edit Event Overlay\nPaint or erase Tile16 event changes"), nullptr,
+         is_event_overlay_edit_mode, on_toggle_event_overlay_edit);
+  if (in_menu) {
+    ImGui::SeparatorText(tr("Subscreen Layers"));
+  }
+  toggle(ICON_MD_FLIP_TO_BACK,
+         tr("Background Subscreen\nDraw subscreen layers behind the map"),
+         nullptr, is_bg_subscreen_enabled, on_toggle_bg_subscreen);
+  toggle(ICON_MD_FLIP_TO_FRONT,
+         tr("Foreground Subscreen\nDraw subscreen layers over the map"),
+         nullptr, is_fg_subscreen_enabled, on_toggle_fg_subscreen);
   if (on_toggle_annotation_notes) {
     toggle(ICON_MD_COMMENT,
            "Annotation notes\nShow or hide map review marks and notes", nullptr,
@@ -698,7 +715,7 @@ void OverworldToolbar::Draw(int& current_world, int& current_map,
   GroupSeparator();
   const size_t session_id = window_manager->GetActiveSessionId();
   if (ToolButton(compact ? ICON_MD_VISIBILITY : "View",
-                 "Grid, entities, overlay and zoom", false, "View")) {
+                 "Grid, entities, layers, and zoom", false, "View")) {
     ImGui::OpenPopup("OverworldViewMenu");
   }
   if (ImGui::BeginPopup("OverworldViewMenu")) {

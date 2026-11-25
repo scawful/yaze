@@ -272,45 +272,25 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
       shared_group && area_gfx < editor->game_data_->room_blockset_ids.size();
   const gfx::SnesPalette& map_palette = map->current_palette();
 
-  // 1-line Area banner with right-aligned quick actions.
+  // Crisp 1-line header with compact '...' overflow actions menu.
   const std::string mode_badge =
-      custom_tile_gfx ? std::string(tr("Per-Map Custom"))
+      custom_tile_gfx ? std::string(tr("Custom"))
       : roomset_source == zelda3::OverworldRoomsetSource::kSharedSessionGroup
           ? absl::StrFormat("%s $%02X", tr("Group"), area_gfx)
           : std::string(tr("Native"));
-  const std::string format_badge =
-      map->HasGraphicsPreview()
-          ? absl::StrFormat("[4BPP · 0-15 · Project Preview (%zu)]",
-                            map->graphics_preview().size())
-          : std::string("[3BPP · 0-7 Lo/Hi]");
   const std::string banner_text =
       selected_map != property_map
-          ? absl::StrFormat("Area $%02X (Map $%02X) · %s · %s", property_map,
-                            selected_map, mode_badge, format_badge)
-          : absl::StrFormat("Area $%02X · %s · %s", property_map, mode_badge,
-                            format_badge);
+          ? absl::StrFormat("Area $%02X (Map $%02X) · %s", property_map,
+                            selected_map, mode_badge)
+          : absl::StrFormat("Area $%02X · %s", property_map, mode_badge);
 
   const bool show_enable_gfx_save =
       group_editable && !core::FeatureFlags::get().kSaveGfxGroups;
   const bool has_win_mgr = editor->dependencies_.window_manager != nullptr;
+  const bool has_project = editor->dependencies_.project != nullptr;
   const bool show_hover_details = editor->show_tile_hover_tooltips();
   const auto& style = ImGui::GetStyle();
   const float icon_btn_size = ImGui::GetFrameHeight();
-  auto btn_w = [&](const char* label) {
-    return ImGui::CalcTextSize(label, nullptr, true).x +
-           style.FramePadding.x * 2.0f;
-  };
-  const char* hover_toggle_label =
-      ICON_MD_INFO_OUTLINE " Hover Details##AreaGfxHoverDetails";
-  float actions_w =
-      btn_w(hover_toggle_label) + style.ItemSpacing.x + icon_btn_size;
-  if (has_win_mgr) {
-    actions_w += style.ItemSpacing.x + icon_btn_size;
-  }
-  const char* enable_save_label = ICON_MD_WARNING " Enable Gfx Save";
-  if (show_enable_gfx_save) {
-    actions_w += style.ItemSpacing.x + btn_w(enable_save_label);
-  }
 
   const float banner_right =
       ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
@@ -318,71 +298,50 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
   ImGui::TextDisabled("%s", banner_text.c_str());
   const float text_end_x =
       ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetScrollX();
-  if (text_end_x + style.ItemSpacing.x + actions_w <= banner_right) {
+  if (text_end_x + style.ItemSpacing.x + icon_btn_size <= banner_right) {
     ImGui::SameLine();
-    ImGui::SetCursorPosX(banner_right - actions_w);
+    ImGui::SetCursorPosX(banner_right - icon_btn_size);
   }
-  if (gui::ToggleButton(hover_toggle_label, show_hover_details)) {
-    editor->SetShowTileHoverTooltips(!show_hover_details);
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", show_hover_details
-                                ? tr("Hover details: ON (click to hide)")
-                                : tr("Hover details: OFF (hold Alt to peek)"));
-  }
-  ImGui::SameLine();
-  if (gui::CenteredIconButton(ICON_MD_PALETTE "##AreaGfxBannerPalette",
+  if (gui::CenteredIconButton(ICON_MD_MORE_HORIZ "##AreaGfxActions",
                               icon_btn_size)) {
-    if (auto* mgr =
-            static_cast<EditorManager*>(editor->dependencies_.custom_data)) {
-      (void)mgr->EnsureEditorAssetsLoaded(EditorType::kPalette);
-      mgr->SwitchToEditor(EditorType::kPalette, true);
-    }
+    ImGui::OpenPopup("##AreaGfxOverflowMenu");
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", tr("Open Palette Editor"));
+    ImGui::SetTooltip("%s", tr("Area graphics actions"));
   }
-  if (has_win_mgr) {
-    ImGui::SameLine();
-    if (gui::CenteredIconButton(ICON_MD_LAYERS "##AreaGfxBannerGroups",
-                                icon_btn_size)) {
+  if (ImGui::BeginPopup("##AreaGfxOverflowMenu")) {
+    if (ImGui::MenuItem(ICON_MD_PALETTE " Open Palette Editor")) {
+      if (auto* mgr =
+              static_cast<EditorManager*>(editor->dependencies_.custom_data)) {
+        (void)mgr->EnsureEditorAssetsLoaded(EditorType::kPalette);
+        mgr->SwitchToEditor(EditorType::kPalette, true);
+      }
+    }
+    if (has_win_mgr && ImGui::MenuItem(ICON_MD_LAYERS " Open GFX Groups")) {
       editor->dependencies_.window_manager->OpenWindow(
           OverworldPanelIds::kGfxGroups);
     }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s", tr("Open GFX Groups"));
+    if (has_project &&
+        ImGui::MenuItem(ICON_MD_IMAGE " Import Project Graphics...")) {
+      editor->status_.Update(editor->OpenProjectGraphicsSource());
     }
-  }
-  if (show_enable_gfx_save) {
-    ImGui::SameLine();
-    gui::StyleColorGuard warn_text(ImGuiCol_Text, gui::GetWarningColor());
-    if (ImGui::SmallButton(enable_save_label)) {
-      core::FeatureFlags::get().kSaveGfxGroups = true;
+    if (show_enable_gfx_save) {
+      ImGui::Separator();
+      if (ImGui::MenuItem(ICON_MD_WARNING " Enable Gfx Save")) {
+        core::FeatureFlags::get().kSaveGfxGroups = true;
+      }
     }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "%s",
-          tr("Save Gfx Groups is off; group edits won't save to ROM yet.\n"
-             "Click to enable Save Gfx Groups."));
-    }
+    ImGui::EndPopup();
   }
 
   ImGui::Separator();
 
   if (ImGui::BeginTabBar("##OverworldAreaGraphicsTabs")) {
-    if (ImGui::BeginTabItem(tr("Sheets"))) {
-      if (custom_tile_gfx && !native_descriptor)
-        ImGui::TextWrapped(
-            "Drop a sheet on a slot to change this area's graphics. Undo "
-            "restores the assignment.");
-      else if (group_editable)
-        ImGui::TextWrapped(
-            "Drop a sheet on slots 3-6 to change the shared group. Undo "
-            "restores the assignment.");
+    if (ImGui::BeginTabItem(tr("Sheets & Palettes"))) {
       // Config bar
       if (supports_v3 && !native_descriptor) {
         bool custom_gfx_enabled = custom_tile_gfx;
-        if (ImGui::Checkbox(tr("Per-Map Custom GFX"), &custom_gfx_enabled)) {
+        if (ImGui::Checkbox(tr("Custom GFX"), &custom_gfx_enabled)) {
           editor->status_.Update(
               editor->SetZSCustomTileGfxGroupsEnabled(custom_gfx_enabled));
         }
@@ -442,9 +401,7 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
                   : std::string{};
           ImGui::TextDisabled("%s", tr(kSlotHeaders[slot]));
           ImGui::SameLine();
-          const bool high_half =
-              slot == 0 || slot == 3 || slot == 4 || slot == 5;
-          ImGui::Text("[3BPP %s] $%02X", high_half ? "Hi" : "Lo", resolved);
+          ImGui::Text("$%02X", resolved);
           ImGui::SameLine();
           if (is_unused) {
             ImGui::TextDisabled("%s", tr("Empty"));
@@ -616,6 +573,73 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
       if (editor->renderer_) {
         gfx::Arena::Get().ProcessTextureQueue(editor->renderer_);
       }
+
+      ImGui::Separator();
+      if (ImGui::CollapsingHeader(tr("Palettes"),
+                                  ImGuiTreeNodeFlags_DefaultOpen)) {
+        const int pal_cols =
+            ImGui::GetContentRegionAvail().x >= gui::ScaledPx(280.0f) ? 2 : 1;
+        if (ImGui::BeginTable("##OwAreaPaletteTable", pal_cols,
+                              ImGuiTableFlags_SizingStretchSame)) {
+          ImGui::TableNextRow();
+          ImGui::TableNextColumn();
+          uint8_t area_pal = map->area_palette();
+          const bool can_area_pal =
+              can_edit(OverworldPropertyField::kAreaPalette);
+          {
+            gui::DisabledScope disabled(!can_area_pal);
+            if (gui::InputHexByte(tr("Area Pal"), &area_pal, 0xFF, 52.0f)) {
+              apply_prop(OverworldPropertyField::kAreaPalette, 0, area_pal);
+            }
+          }
+
+          uint8_t main_pal = map->render_main_palette();
+          const bool can_main_pal =
+              custom_main_pal && can_edit(OverworldPropertyField::kMainPalette);
+          {
+            gui::DisabledScope disabled(!can_main_pal);
+            if (gui::InputHexByte(tr("Main Pal"), &main_pal, 0xFF, 52.0f)) {
+              apply_prop(OverworldPropertyField::kMainPalette, 0, main_pal);
+            }
+          }
+          if (!can_main_pal && supports_v2 && !custom_main_pal &&
+              ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(
+                tr("Enable Custom Main to edit per-area main palette"));
+          }
+
+          if (pal_cols == 2) {
+            ImGui::TableNextColumn();
+          } else {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+          }
+          const int phase = std::clamp(editor->game_state_, 0, 2);
+          uint8_t spr_pal = map->sprite_palette(phase);
+          const bool can_spr_pal =
+              can_edit(OverworldPropertyField::kSpritePalette, phase);
+          {
+            gui::DisabledScope disabled(!can_spr_pal);
+            if (gui::InputHexByte(
+                    absl::StrFormat("%s P%d", tr("Spr Pal"), phase).c_str(),
+                    &spr_pal, 0xFF, 52.0f)) {
+              apply_prop(OverworldPropertyField::kSpritePalette, phase,
+                         spr_pal);
+            }
+          }
+
+          if (supports_v2) {
+            bool mp_enabled = custom_main_pal;
+            if (ImGui::Checkbox(tr("Custom Main"), &mp_enabled)) {
+              editor->status_.Update(
+                  editor->SetZSCustomMainPaletteEnabled(mp_enabled));
+            }
+          }
+          ImGui::EndTable();
+        }
+        ImGui::Spacing();
+        DrawPaletteStrip(map->current_palette(), show_hover_details);
+      }
       ImGui::EndTabItem();
     }
 
@@ -625,73 +649,6 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
       } else {
         ImGui::TextDisabled("%s", tr("Tile8 grid unavailable."));
       }
-      ImGui::EndTabItem();
-    }
-
-    if (ImGui::BeginTabItem(tr("Palettes"))) {
-      if (ImGui::BeginTable("##OwAreaPaletteTable", 2,
-                            ImGuiTableFlags_SizingStretchSame)) {
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        uint8_t area_pal = map->area_palette();
-        const bool can_area_pal =
-            can_edit(OverworldPropertyField::kAreaPalette);
-        {
-          gui::DisabledScope disabled(!can_area_pal);
-          if (gui::InputHexByte(tr("Area Pal"), &area_pal, 0xFF, 52.0f)) {
-            apply_prop(OverworldPropertyField::kAreaPalette, 0, area_pal);
-          }
-        }
-
-        uint8_t main_pal = map->render_main_palette();
-        const bool can_main_pal =
-            custom_main_pal && can_edit(OverworldPropertyField::kMainPalette);
-        {
-          gui::DisabledScope disabled(!can_main_pal);
-          if (gui::InputHexByte(tr("Main Pal"), &main_pal, 0xFF, 52.0f)) {
-            apply_prop(OverworldPropertyField::kMainPalette, 0, main_pal);
-          }
-        }
-        if (!can_main_pal && supports_v2 && !custom_main_pal &&
-            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-          ImGui::SetTooltip(
-              tr("Enable Custom Main Palette to edit per-area main palette"));
-        }
-
-        ImGui::TableNextColumn();
-        const int phase = std::clamp(editor->game_state_, 0, 2);
-        uint8_t spr_pal = map->sprite_palette(phase);
-        const bool can_spr_pal =
-            can_edit(OverworldPropertyField::kSpritePalette, phase);
-        {
-          gui::DisabledScope disabled(!can_spr_pal);
-          if (gui::InputHexByte(
-                  absl::StrFormat("%s P%d", tr("Spr Pal"), phase).c_str(),
-                  &spr_pal, 0xFF, 52.0f)) {
-            apply_prop(OverworldPropertyField::kSpritePalette, phase, spr_pal);
-          }
-        }
-
-        if (supports_v2) {
-          bool mp_enabled = custom_main_pal;
-          if (ImGui::Checkbox(tr("Custom Main##AreaGfxCustomMainPal"),
-                              &mp_enabled)) {
-            editor->status_.Update(
-                editor->SetZSCustomMainPaletteEnabled(mp_enabled));
-          }
-          ImGui::SameLine();
-        }
-        if (ImGui::SmallButton(tr("Palette Editor"))) {
-          if (auto* mgr = static_cast<EditorManager*>(
-                  editor->dependencies_.custom_data)) {
-            (void)mgr->EnsureEditorAssetsLoaded(EditorType::kPalette);
-            mgr->SwitchToEditor(EditorType::kPalette, true);
-          }
-        }
-        ImGui::EndTable();
-      }
-      ImGui::Separator();
-      DrawPaletteStrip(map->current_palette(), show_hover_details);
       ImGui::EndTabItem();
     }
 

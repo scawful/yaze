@@ -76,6 +76,17 @@ struct TilePaintingCallbacks {
   std::function<void()> cancel_entity_drag;
   std::function<void()> stop_annotations;
   std::function<void()> sync_split_canvas_settings;
+
+  // Separate Tile16 Event Overlay editing/eyedropper hooks.
+  std::function<bool()> is_event_overlay_edit_mode;
+  std::function<bool()> is_event_overlay_preview_enabled;
+  std::function<bool()> is_event_overlay_erase_tool;
+  std::function<absl::Status(int world, int x, int y, uint16_t tile_id)>
+      paint_event_overlay_tile;
+  std::function<absl::Status(int world, int x, int y)> erase_event_overlay_tile;
+  std::function<void()> finalize_event_overlay_edit;
+  std::function<std::optional<uint16_t>(int world, int x, int y)>
+      lookup_event_overlay_tile;
 };
 
 /// A guarded cell on a named ROM map, for stencils that span several maps.
@@ -122,7 +133,8 @@ class TilePaintingManager {
                         int* current_map, bool transfer_selection = true);
 
   bool HasActiveGesture() const {
-    return paint_gesture_owned_ || selection_gesture_owned_;
+    return paint_gesture_owned_ || erase_gesture_owned_ ||
+           selection_gesture_owned_;
   }
   gui::Canvas* active_canvas() const { return deps_.ow_map_canvas; }
 
@@ -250,14 +262,23 @@ class TilePaintingManager {
   void RefreshChangedMaps(const ChangedMaps& changed_maps);
   void RenderMapTile(int map_id, TilePosition position,
                      const std::vector<uint8_t>& tile_data);
+  absl::Status PaintEventOverlayPatternForWorld(int world,
+                                                const TileBrush& brush,
+                                                TilePosition anchor, int width,
+                                                int height, bool finalize);
+  absl::Status EraseEventOverlayPatternForWorld(int world, TilePosition anchor,
+                                                int width, int height,
+                                                bool finalize);
   void NotifyNoMapTarget() const;
   void ApplyModeSwitch(EditingMode next_mode);
 
   TilePaintingDependencies deps_;
   TilePaintingCallbacks callbacks_;
   bool paint_gesture_owned_ = false;
+  bool erase_gesture_owned_ = false;
   bool single_paint_pending_ = false;
   bool project_paint_pending_ = false;
+  bool event_overlay_paint_pending_ = false;
   bool gesture_project_ = false;
   int gesture_world_ = 0;
   EditingMode gesture_mode_ = EditingMode::DRAW_TILE;

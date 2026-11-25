@@ -443,7 +443,9 @@ absl::Status OverworldMap::BuildMapWithCache(
     RETURN_IF_ERROR(BuildTiles16Gfx(tiles16, count))
   }
   RETURN_IF_ERROR(LoadPalette());
-  RETURN_IF_ERROR(LoadOverlay());
+  if (!event_overlay_loaded_) {
+    RETURN_IF_ERROR(LoadOverlay());
+  }
   RETURN_IF_ERROR(BuildBitmap(world_blockset))
   built_ = true;
   return absl::OkStatus();
@@ -1706,140 +1708,22 @@ absl::Status OverworldMap::LoadPalette() {
 }
 
 absl::Status OverworldMap::LoadOverlay() {
-  // Load overlays based on ROM version
-  if (OverworldVersionHelper::GetVersion(*rom_) == OverworldVersion::kVanilla) {
-    // Vanilla ROM - load overlay from overlay pointers
-    return LoadVanillaOverlayData();
-  }
-
-  // Custom overworld ROM - use the area's subscreen overlay (parent's entry
-  // for child screens, like the game)
-  overlay_id_ = area_render_properties().subscreen_overlay;
-  has_overlay_ = (overlay_id_ != 0x00FF);
-  overlay_data_.clear();
-  return absl::OkStatus();
+  // Always load interactive Tile16 event overlays across all ROM versions
+  // (Vanilla, v1, v2, v3). Subscreen overlays remain tracked separately via
+  // subscreen_overlay_.
+  return LoadVanillaOverlayData();
 }
 
 absl::Status OverworldMap::LoadVanillaOverlayData() {
-  // Load vanilla overlay for this map (interactive overlays for revealing
-  // holes/changing elements)
-  int address = (kOverlayPointersBank << 16) +
-                ((*rom_)[kOverlayPointers + (index_ * 2) + 1] << 8) +
-                (*rom_)[kOverlayPointers + (index_ * 2)];
-
-  // Convert SNES address to PC address
-  address = ((address & 0x7F0000) >> 1) | (address & 0x7FFF);
-
-  // Check if custom overlay code is present
-  if ((*rom_)[kOverlayData1] == 0x6B) {
-    // Use custom overlay data pointer
-    address = ((*rom_)[kOverlayData2 + 2 + (index_ * 3)] << 16) +
-              ((*rom_)[kOverlayData2 + 1 + (index_ * 3)] << 8) +
-              (*rom_)[kOverlayData2 + (index_ * 3)];
-    address = ((address & 0x7F0000) >> 1) | (address & 0x7FFF);
-  }
-
-  // Validate address
-  if (address >= rom_->size()) {
-    has_overlay_ = false;
-    overlay_id_ = 0;
-    overlay_data_.clear();
+  if (rom_ == nullptr || !rom_->is_loaded()) {
+    event_overlay_ = {};
+    event_overlay_loaded_ = true;
+    SyncEventOverlayCompat();
     return absl::OkStatus();
   }
-
-  // Parse overlay data (interactive overlays)
-  overlay_data_.clear();
-  uint8_t b = (*rom_)[address];
-
-  // Parse overlay commands until we hit END (0x60)
-  while (b != 0x60 && address < rom_->size()) {
-    overlay_data_.push_back(b);
-
-    // Handle different overlay commands
-    switch (b) {
-      case 0xA9:  // LDA #$
-        if (address + 2 < rom_->size()) {
-          overlay_data_.push_back((*rom_)[address + 1]);
-          overlay_data_.push_back((*rom_)[address + 2]);
-          address += 3;
-        } else {
-          address++;
-        }
-        break;
-      case 0xA2:  // LDX #$
-        if (address + 2 < rom_->size()) {
-          overlay_data_.push_back((*rom_)[address + 1]);
-          overlay_data_.push_back((*rom_)[address + 2]);
-          address += 3;
-        } else {
-          address++;
-        }
-        break;
-      case 0x8D:  // STA $xxxx
-        if (address + 3 < rom_->size()) {
-          overlay_data_.push_back((*rom_)[address + 1]);
-          overlay_data_.push_back((*rom_)[address + 2]);
-          overlay_data_.push_back((*rom_)[address + 3]);
-          address += 4;
-        } else {
-          address++;
-        }
-        break;
-      case 0x9D:  // STA $xxxx,x
-        if (address + 3 < rom_->size()) {
-          overlay_data_.push_back((*rom_)[address + 1]);
-          overlay_data_.push_back((*rom_)[address + 2]);
-          overlay_data_.push_back((*rom_)[address + 3]);
-          address += 4;
-        } else {
-          address++;
-        }
-        break;
-      case 0x8F:  // STA $xxxxxx
-        if (address + 4 < rom_->size()) {
-          overlay_data_.push_back((*rom_)[address + 1]);
-          overlay_data_.push_back((*rom_)[address + 2]);
-          overlay_data_.push_back((*rom_)[address + 3]);
-          overlay_data_.push_back((*rom_)[address + 4]);
-          address += 5;
-        } else {
-          address++;
-        }
-        break;
-      case 0x1A:  // INC A
-        address++;
-        break;
-      case 0x4C:  // JMP
-        if (address + 3 < rom_->size()) {
-          overlay_data_.push_back((*rom_)[address + 1]);
-          overlay_data_.push_back((*rom_)[address + 2]);
-          overlay_data_.push_back((*rom_)[address + 3]);
-          address += 4;
-        } else {
-          address++;
-        }
-        break;
-      default:
-        address++;
-        break;
-    }
-
-    if (address < rom_->size()) {
-      b = (*rom_)[address];
-    } else {
-      break;
-    }
-  }
-
-  // Add the END command if we found it
-  if (b == 0x60) {
-    overlay_data_.push_back(0x60);
-  }
-
-  // Set overlay ID based on map index (simplified)
-  overlay_id_ = index_;
-  has_overlay_ = !overlay_data_.empty();
-
+  event_overlay_ = DecodeEventOverlayStream(*rom_, index_);
+  event_overlay_loaded_ = true;
+  SyncEventOverlayCompat();
   return absl::OkStatus();
 }
 

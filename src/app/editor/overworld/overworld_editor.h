@@ -352,7 +352,45 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
   // A Lyra preview retains pointers and caches derived from one ROM image.
   // Session replacement must be checked before the manager mutates the ROM.
   absl::Status CheckRomReplacement(const Rom& replacement) const;
-  bool overlay_preview_enabled() const { return show_overlay_preview_; }
+  bool bg_subscreen_layer_enabled() const { return show_bg_subscreen_layer_; }
+  bool fg_subscreen_layer_enabled() const { return show_fg_subscreen_layer_; }
+  void ToggleBgSubscreenLayer() {
+    show_bg_subscreen_layer_ = !show_bg_subscreen_layer_;
+  }
+  void ToggleFgSubscreenLayer() {
+    show_fg_subscreen_layer_ = !show_fg_subscreen_layer_;
+  }
+  bool event_overlay_preview_enabled() const {
+    return show_event_overlay_preview_;
+  }
+  void ToggleEventOverlayPreview() {
+    show_event_overlay_preview_ = !show_event_overlay_preview_;
+  }
+  bool event_overlay_edit_mode() const { return event_overlay_edit_mode_; }
+  void SetEventOverlayEditMode(bool enabled);
+  void ToggleEventOverlayEditMode() {
+    SetEventOverlayEditMode(!event_overlay_edit_mode_);
+  }
+  bool event_overlay_erase_tool() const { return event_overlay_erase_tool_; }
+  void set_event_overlay_erase_tool(bool erase) {
+    event_overlay_erase_tool_ = erase;
+  }
+  bool overlay_preview_enabled() const {
+    return show_bg_subscreen_layer_ || show_fg_subscreen_layer_;
+  }
+
+  int ResolveEventOverlayOwnerMap(int map_id) const;
+  absl::Status PaintEventOverlayTileAtWorld(int world, int world_x, int world_y,
+                                            uint16_t tile_id);
+  absl::Status EraseEventOverlayTileAtWorld(int world, int world_x,
+                                            int world_y);
+  void FinalizeEventOverlayEdit();
+  void ClearEventOverlayForMap(int map_id);
+  std::optional<uint16_t> LookupEventOverlayTileAtWorld(int world, int world_x,
+                                                        int world_y) const;
+  bool HasEventOverlayTileAtContext(const OverworldContextTarget& target) const;
+  absl::Status EraseEventOverlayTileFromContext(
+      const OverworldContextTarget& target);
 
   /// @brief Clamp a possibly stale world/map selection back into a valid
   /// overworld range.
@@ -752,8 +790,6 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
       return absl::OkStatus();
     }
     NormalizeCurrentSelectionState();
-    if (ImGui::Button("Edit / Import Project Graphics"))
-      status_.Update(OpenProjectGraphicsSource());
     if (!canvas_renderer_)
       return absl::FailedPreconditionError("Renderer not initialized");
     return canvas_renderer_->DrawAreaGraphics();
@@ -1184,9 +1220,15 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
 
   bool show_custom_bg_color_editor_ = false;
   bool show_overlay_editor_ = false;
-  // Area subscreen overlays (sky, fog, lava, canopy, rain) are shown by
-  // default, like the game; the toolbar toggle hides them.
-  bool show_overlay_preview_ = true;
+  // Area subscreen layers (background behind map vs foreground over map) are
+  // shown by default, like the game; toolbar/view toggles hide them.
+  bool show_bg_subscreen_layer_ = true;
+  bool show_fg_subscreen_layer_ = true;
+  bool show_event_overlay_preview_ = false;
+  bool event_overlay_edit_mode_ = false;
+  bool event_overlay_erase_tool_ = false;
+  std::optional<int> pending_event_overlay_map_id_;
+  zelda3::MapEventOverlay pending_event_overlay_before_;
   bool show_entities_ = true;
 
   // ===========================================================================

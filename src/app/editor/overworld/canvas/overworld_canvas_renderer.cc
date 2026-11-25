@@ -293,6 +293,7 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
   // Wrap in child window for scrollbars. The navigation manager owns all
   // scrolling (wheel, drag pan, zoom anchoring), so ImGui's own wheel scroll
   // is disabled on this child.
+  DrawEventOverlayModeStrip();
   gui::BeginNoPadding();
   if (editor_->canvas_nav_) {
     editor_->canvas_nav_->BeginCanvasViewport();
@@ -430,8 +431,8 @@ void OverworldCanvasRenderer::DrawOverworldCanvas() {
               allow_flight_drag);
     }
 
-    // Area subscreen overlays are composited per map in DrawOverworldMaps()
-    // (toggle: show_overlay_preview_).
+    // Area subscreen layers and event overlays are composited per map in
+    // DrawOverworldMaps().
 
     // Always refresh hover preview: when the canvas is not hovered this clears
     // hovered_map_ so the status bar falls back to the selected map.
@@ -515,6 +516,53 @@ void OverworldCanvasRenderer::InvalidateOverlayLayers() {
     gfx::Arena::Get().RetireBitmap(layer.bitmap);
   }
   overlay_layers_.clear();
+}
+
+void OverworldCanvasRenderer::InvalidateEventOverlayLayers() {
+  for (auto& [map_index, layer] : event_overlay_layers_) {
+    (void)map_index;
+    gfx::Arena::Get().RetireBitmap(layer.bitmap);
+  }
+  event_overlay_layers_.clear();
+}
+
+void OverworldCanvasRenderer::DrawEventOverlayModeStrip() {
+  if (!editor_ || !editor_->event_overlay_edit_mode_) {
+    return;
+  }
+  const int owner_id =
+      editor_->ResolveEventOverlayOwnerMap(editor_->current_map_);
+  const auto* owner_map =
+      (owner_id >= 0 && owner_id < zelda3::kNumOverworldMaps)
+          ? editor_->overworld_.overworld_map(owner_id)
+          : nullptr;
+  const size_t tile_count = owner_map ? owner_map->event_overlay().size() : 0;
+
+  gui::IdScope strip_scope("EventOverlayModeStrip");
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(gui::GetInfoColor(), "Event Overlay · Map $%02X · %zu %s",
+                     owner_id, tile_count, tile_count == 1 ? "tile" : "tiles");
+  ImGui::SameLine();
+  if (gui::ToggleButton(tr("Draw##EvOvDraw"),
+                        !editor_->event_overlay_erase_tool_)) {
+    editor_->set_event_overlay_erase_tool(false);
+  }
+  ImGui::SameLine();
+  if (gui::ToggleButton(tr("Erase##EvOvErase"),
+                        editor_->event_overlay_erase_tool_)) {
+    editor_->set_event_overlay_erase_tool(true);
+  }
+  ImGui::SameLine();
+  {
+    gui::DisabledScope empty_guard(tile_count == 0);
+    if (ImGui::SmallButton(tr("Clear##EvOvClear"))) {
+      editor_->ClearEventOverlayForMap(owner_id);
+    }
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(tr("Done##EvOvDone"))) {
+    editor_->SetEventOverlayEditMode(false);
+  }
 }
 
 bool OverworldCanvasRenderer::HandleEntityDragInteraction(
@@ -748,6 +796,7 @@ void OverworldCanvasRenderer::DrawSplitOverworldCanvas() {
     return;
   }
   editor_->SyncSplitCanvasSettings();
+  DrawEventOverlayModeStrip();
 
   const auto& split_view = editor_->split_view();
   const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -1338,46 +1387,210 @@ void OverworldCanvasRenderer::DrawMapWithAreaLayersOnCanvas(
   const ImVec2 origin(canvas.zero_point().x + canvas.scrolling().x + map_x,
                       canvas.zero_point().y + canvas.scrolling().y + map_y);
 
+  // 1. Area backdrop color.
   if (!bitmap.palette().empty()) {
     const ImVec4 rgb = bitmap.palette()[0].rgb();
     ImGui::GetWindowDrawList()->AddRectFilled(
         origin, ImVec2(origin.x + size, origin.y + size),
         IM_COL32(static_cast<int>(rgb.x), static_cast<int>(rgb.y),
-                 static_cast<int>(rgb.z), 255));
+                 static_cast<int>(rgb.z), 255));  // yaze-lint: allow-color
   }
 
+  // 2. Base terrain + Background Subscreen Layer (masked to backdrop pixels).
   canvas.DrawBitmap(bitmap, map_x, map_y, scale);
 
-  if (!editor_->show_overlay_preview_) {
+  OverlayLayer* layer = nullptr;
+  if (editor_->show_bg_subscreen_layer_ || editor_->show_fg_subscreen_layer_) {
+    layer = EnsureOverlayLayer(map_index);
+  }
+  if (editor_->show_bg_subscreen_layer_ && layer && layer->background &&
+      layer->bitmap.is_active() && layer->bitmap.texture()) {
+    canvas.DrawBitmap(layer->bitmap, map_x, map_y, scale, 255);
+  }
+
+  // 3. Per-map Tile16 Event Overlay + ZScream-style perimeter border.
+  if (editor_->show_event_overlay_preview_ ||
+      editor_->event_overlay_edit_mode_) {
+    DrawEventOverlayLayerForMap(canvas, map_index, map_x, map_y, scale);
+  }
+
+  // 4. Foreground Subscreen Layer (semi-transparent over terrain and events).
+  if (editor_->show_fg_subscreen_layer_ && layer && !layer->background &&
+      layer->bitmap.is_active() && layer->bitmap.texture()) {
+    canvas.DrawBitmap(layer->bitmap, map_x, map_y, scale, 128);
+  }
+}
+
+void OverworldCanvasRenderer::DrawEventOverlayLayerForMap(gui::Canvas& canvas,
+                                                          int map_index,
+                                                          int map_x, int map_y,
+                                                          float scale) {
+  if (!editor_ || map_index < 0 || map_index >= zelda3::kNumOverworldMaps) {
     return;
   }
-  auto* layer = EnsureOverlayLayer(map_index);
-  if (layer && layer->bitmap.is_active() && layer->bitmap.texture()) {
-    canvas.DrawBitmap(layer->bitmap, map_x, map_y, scale,
-                      layer->background ? 255 : 128);
+  const auto* map = editor_->overworld_.overworld_map(map_index);
+  if (!map) {
+    return;
+  }
+  const int owner_id = editor_->ResolveEventOverlayOwnerMap(map_index);
+  const auto* owner = editor_->overworld_.overworld_map(owner_id);
+  const int dx = (OverworldCanvasLayout::GridX(map_index) -
+                  OverworldCanvasLayout::GridX(owner_id)) *
+                 32;
+  const int dy = (OverworldCanvasLayout::GridY(map_index) -
+                  OverworldCanvasLayout::GridY(owner_id)) *
+                 32;
+
+  auto collect_quad = [](const zelda3::MapEventOverlay& ov, int qdx, int qdy) {
+    std::vector<zelda3::EventOverlayTile> matched;
+    for (const auto& t : ov.tiles) {
+      if (t.x >= qdx && t.x < qdx + 32 && t.y >= qdy && t.y < qdy + 32) {
+        matched.push_back(t);
+      }
+    }
+    return matched;
+  };
+
+  const zelda3::MapEventOverlay* source = nullptr;
+  std::vector<zelda3::EventOverlayTile> quad_tiles;
+  if (owner && !owner->event_overlay().empty()) {
+    quad_tiles = collect_quad(owner->event_overlay(), dx, dy);
+    if (!quad_tiles.empty()) {
+      source = &owner->event_overlay();
+    }
+  }
+  if (!source && owner_id != map_index && !map->event_overlay().empty()) {
+    quad_tiles = collect_quad(map->event_overlay(), dx, dy);
+    if (!quad_tiles.empty()) {
+      source = &map->event_overlay();
+    }
+  }
+  if (!source || quad_tiles.empty()) {
+    return;
+  }
+
+  if (!map->is_built() || map->current_tile16_blockset().empty()) {
+    (void)editor_->overworld_.EnsureMapBuilt(map_index);
+    map = editor_->overworld_.overworld_map(map_index);
+    if (!map) {
+      return;
+    }
+  }
+  const auto& blockset = map->current_tile16_blockset();
+  if (!blockset.empty()) {
+    auto& entry = event_overlay_layers_[map_index];
+    const bool stale = !entry.bitmap.is_active() ||
+                       entry.bitmap_serial != map->bitmap_serial() ||
+                       entry.tiles != quad_tiles;
+    if (stale) {
+      constexpr int kMapPx = kOverworldMapSize;
+      constexpr int kBlocksetTileBytes = 16 * 16;
+      std::vector<uint8_t> pixels(static_cast<size_t>(kMapPx) * kMapPx, 0);
+      const size_t max_tiles = blockset.size() / kBlocksetTileBytes;
+      for (const auto& tile : quad_tiles) {
+        if (tile.tile_id < max_tiles) {
+          const int lx = tile.x - dx;
+          const int ly = tile.y - dy;
+          gfx::CopyTile8bpp16(lx * 16, ly * 16, tile.tile_id, pixels, blockset);
+        }
+      }
+      if (!entry.bitmap.is_active()) {
+        entry.bitmap.Create(kMapPx, kMapPx, 8, pixels);
+      } else {
+        entry.bitmap.set_data(pixels);
+      }
+      entry.bitmap.SetPalette(map->current_palette());
+      entry.bitmap_serial = map->bitmap_serial();
+      entry.tiles = quad_tiles;
+      gfx::Arena::Get().QueueTextureCommand(
+          entry.bitmap.texture() ? gfx::Arena::TextureCommandType::UPDATE
+                                 : gfx::Arena::TextureCommandType::CREATE,
+          &entry.bitmap);
+      if (editor_->renderer_) {
+        gfx::Arena::Get().ProcessTextureQueue(editor_->renderer_);
+      }
+    }
+
+    auto* draw_list = canvas.draw_list();
+    const float tile_px = 16.0f * scale;
+    const ImVec2 origin(canvas.zero_point().x + canvas.scrolling().x + map_x,
+                        canvas.zero_point().y + canvas.scrolling().y + map_y);
+    if (draw_list && !map->current_palette().empty()) {
+      const ImVec4 bg = map->current_palette()[0].rgb();
+      const ImU32 backdrop_col = IM_COL32(  // yaze-lint: allow-color
+          static_cast<int>(bg.x), static_cast<int>(bg.y),
+          static_cast<int>(bg.z), 255);
+      for (const auto& tile : quad_tiles) {
+        const float lx = static_cast<float>(tile.x - dx);
+        const float ly = static_cast<float>(tile.y - dy);
+        const ImVec2 p0(origin.x + lx * tile_px, origin.y + ly * tile_px);
+        draw_list->AddRectFilled(p0, ImVec2(p0.x + tile_px, p0.y + tile_px),
+                                 backdrop_col);
+      }
+    }
+    if (entry.bitmap.is_active() && entry.bitmap.texture()) {
+      canvas.DrawBitmap(entry.bitmap, map_x, map_y, scale);
+    }
+  }
+
+  auto* draw_list = canvas.draw_list();
+  if (!draw_list) {
+    return;
+  }
+  const float tile_px = 16.0f * scale;
+  const ImVec2 origin(canvas.zero_point().x + canvas.scrolling().x + map_x,
+                      canvas.zero_point().y + canvas.scrolling().y + map_y);
+  // ZScream-style crisp white perimeter border around exposed overlay edges.
+  // yaze-lint: allow-color
+  const ImU32 border_col = IM_COL32(255, 255, 255, 240);
+  // yaze-lint: allow-color
+  const ImU32 edit_grid_col = IM_COL32(255, 255, 255, 64);
+  for (const auto& tile : quad_tiles) {
+    const float lx = static_cast<float>(tile.x - dx);
+    const float ly = static_cast<float>(tile.y - dy);
+    const ImVec2 p0(origin.x + lx * tile_px, origin.y + ly * tile_px);
+    const ImVec2 p1(p0.x + tile_px, p0.y + tile_px);
+    if (editor_->event_overlay_edit_mode_) {
+      draw_list->AddRect(p0, p1, edit_grid_col, 0.0f, 1.0f);
+    }
+    if (!source->FindTile(tile.x - 1, tile.y)) {
+      draw_list->AddLine(p0, ImVec2(p0.x, p1.y), border_col, 2.0f);
+    }
+    if (!source->FindTile(tile.x + 1, tile.y)) {
+      draw_list->AddLine(ImVec2(p1.x, p0.y), p1, border_col, 2.0f);
+    }
+    if (!source->FindTile(tile.x, tile.y - 1)) {
+      draw_list->AddLine(p0, ImVec2(p1.x, p0.y), border_col, 2.0f);
+    }
+    if (!source->FindTile(tile.x, tile.y + 1)) {
+      draw_list->AddLine(ImVec2(p0.x, p1.y), p1, border_col, 2.0f);
+    }
   }
 }
 
 // Returns the cached overlay layer for a map. The layer is built once per
 // map (building the map if the build cache evicted it) and rebuilt when the
-// map's pixels change while it is built, so an evicted map keeps its last
-// layer instead of being rebuilt every frame.
+// map's pixels or subscreen placement change while it is built.
 OverworldCanvasRenderer::OverlayLayer*
 OverworldCanvasRenderer::EnsureOverlayLayer(int map_index) {
   const auto* map = editor_->overworld_.overworld_map(map_index);
   if (!map) {
     return nullptr;
   }
-  const bool has_overlay =
-      zelda3::SubscreenOverlayScreen(map->render_subscreen_overlay()) >= 0;
+  const uint16_t overlay_id = map->render_subscreen_overlay();
+  const bool want_background = map->effective_subscreen_is_background();
+  const bool has_overlay = zelda3::SubscreenOverlayScreen(overlay_id) >= 0;
   auto it = overlay_layers_.find(map_index);
   const bool missing =
-      it == overlay_layers_.end() || it->second.has_overlay != has_overlay;
+      it == overlay_layers_.end() || it->second.has_overlay != has_overlay ||
+      (has_overlay && (it->second.overlay_id != overlay_id ||
+                       it->second.background != want_background));
   const bool stale = !missing && map->is_built() &&
                      it->second.bitmap_serial != map->bitmap_serial();
   if (missing || stale) {
     auto& entry = overlay_layers_[map_index];
     entry.has_overlay = has_overlay;
+    entry.overlay_id = overlay_id;
     entry.bitmap_serial = map->bitmap_serial();
     if (has_overlay) {
       auto layer = editor_->overworld_.BuildSubscreenOverlayLayer(map_index);
@@ -1387,6 +1600,7 @@ OverworldCanvasRenderer::EnsureOverlayLayer(int map_index) {
       }
       map = editor_->overworld_.overworld_map(map_index);
       entry.bitmap_serial = map->bitmap_serial();
+      entry.overlay_id = layer->overlay_id;
       entry.background = layer->background;
       if (!entry.bitmap.is_active()) {
         entry.bitmap.Create(kOverworldMapSize, kOverworldMapSize, 8,
@@ -2020,13 +2234,19 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
           2.0f * config.draw_offset.x);
   selector->SetDisplayScale(layout.display_scale);
 
-  DrawSheetScaleControl("##AreaGraphicsScale", &area_graphics_scale_mode_);
-  ImGui::SameLine();
-  ImGui::AlignTextToFramePadding();
-  ImGui::Text("Tile8 $%03X (%s)", selected,
-              Tile8CollisionLabel(selected, area_tile8_types_).c_str());
-  ImGui::SameLine();
+  const auto& style = ImGui::GetStyle();
+  const float row_max_x =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
   const float icon_btn_size = ImGui::GetFrameHeight();
+  const auto wrap_same_line = [&](float next_w, float spacing) {
+    if (ImGui::GetItemRectMax().x + spacing + next_w <= row_max_x) {
+      ImGui::SameLine(0.0f, spacing);
+    }
+  };
+
+  // Row 1: Scale control + wrapping Brush / Edit Sheet buttons.
+  DrawSheetScaleControl("##AreaGraphicsScale", &area_graphics_scale_mode_);
+  wrap_same_line(icon_btn_size, style.ItemSpacing.x);
   if (gui::CenteredIconButton(ICON_MD_BRUSH "##AreaGfxUseBrush",
                               icon_btn_size)) {
     editor_->status_.Update(editor_->tile16_editor_.SelectTile8(selected));
@@ -2034,7 +2254,7 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("%s", tr("Use as Tile16 Brush"));
   }
-  ImGui::SameLine();
+  wrap_same_line(icon_btn_size, style.ItemSpacing.x);
   {
     gui::DisabledScope edit_disabled(!tile8_source.available);
     if (gui::CenteredIconButton(ICON_MD_EDIT "##AreaGfxEditSheet",
@@ -2052,25 +2272,16 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
       }
     }
   }
-  ImGui::SameLine();
-  if (gui::ToggleButton(ICON_MD_INFO_OUTLINE "##AreaGfxHoverTooltips",
-                        show_tile_hover_tooltips_)) {
-    SetShowTileHoverTooltips(!show_tile_hover_tooltips_);
-  }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        "%s", show_tile_hover_tooltips_
-                  ? tr("Tile hover preview tooltips: ON (click to disable)")
-                  : tr("Tile hover preview tooltips: OFF (hold Alt to peek)"));
-  }
+
+  // Row 2: Concise Tile8 status + wrapping S0-S7 slot chips.
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text("Tile8 $%03X · %s", selected,
+              Tile8CollisionLabel(selected, area_tile8_types_).c_str());
 
   if (!editor_->IsProjectTerrainMap(editor_->current_map_)) {
     if (const auto* map =
             editor_->overworld_.overworld_map(editor_->current_map_)) {
       const int active_slot = std::clamp(selected / 64, 0, 7);
-      const auto& style = ImGui::GetStyle();
-      const float max_x =
-          ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
       for (int s = 0; s < 8; ++s) {
         gui::IdScope slot_jump_id(s);
         const uint16_t slot_sheet = map->static_graphics(s);
@@ -2078,9 +2289,8 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
             absl::StrFormat("S%d:$%02X", s, slot_sheet);
         const float btn_w = ImGui::CalcTextSize(btn_label.c_str()).x +
                             style.FramePadding.x * 2.0f;
-        if (s > 0 &&
-            ImGui::GetItemRectMax().x + style.ItemSpacing.x + btn_w <= max_x) {
-          ImGui::SameLine(0, 2);
+        if (s > 0) {
+          wrap_same_line(btn_w, 2.0f);
         }
         std::optional<gui::StyleColorGuard> active_guard;
         if (s == active_slot) {
@@ -2291,7 +2501,7 @@ void OverworldCanvasRenderer::DrawMapProperties() {
       editor_->show_entities_ = true;
     return;
   }
-  // The Background Color and Visual Effects buttons open the same floating
+  // The Background Color and Subscreen Layers buttons open the same floating
   // editors the canvas context menu uses (drawn in OverworldEditor::Update).
   if (editor_->sidebar_) {
     // Update live hover only while the canvas owns the cursor. Leaving the

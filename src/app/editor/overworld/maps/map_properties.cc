@@ -200,7 +200,7 @@ absl::Status CheckFieldSupported(const Rom* rom,
     case OverworldPropertyField::kSubscreenOverlay:
       if (version == zelda3::OverworldVersion::kVanilla) {
         return absl::FailedPreconditionError(
-            "Visual effect editing requires ZSCustomOverworld v1+");
+            "Subscreen layer editing requires ZSCustomOverworld v1+");
       }
       return absl::OkStatus();
     default:
@@ -401,40 +401,31 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
 
   auto rom_version = zelda3::OverworldVersionHelper::GetVersion(*rom_);
 
-  ImGui::TextColored(gui::GetInfoColor(),
-                     ICON_MD_LAYERS " Visual Effects Configuration");
+  ImGui::TextColored(gui::GetInfoColor(), ICON_MD_LAYERS " Subscreen Layers");
   ImGui::Text(tr("Map: 0x%02X"), current_map);
   Separator();
 
   if (rom_version == zelda3::OverworldVersion::kVanilla) {
     ImGui::TextColored(
         gui::GetWarningColor(), ICON_MD_INFO
-        " Enhanced overlay editing requires ZSCustomOverworld v1+");
+        " Enhanced subscreen layer editing requires ZSCustomOverworld v1+");
     ImGui::Separator();
-    ImGui::TextWrapped(tr(
-        "Subscreen overlays are a vanilla feature used for atmospheric effects "
-        "like fog, rain, and forest canopy. ZSCustomOverworld expands this by "
-        "allowing per-area overlay configuration and additional "
-        "customization."));
+    ImGui::TextWrapped(
+        tr("Subscreen layers are a vanilla feature used for atmospheric layers "
+           "behind the map (sky, lava, pyramid) or in front of the map (fog, "
+           "rain, canopy). ZSCustomOverworld expands this with per-area "
+           "configuration."));
     return;
   }
 
   // Help section
-  if (ImGui::CollapsingHeader(ICON_MD_HELP_OUTLINE " What are Visual Effects?",
-                              ImGuiTreeNodeFlags_DefaultOpen)) {
+  if (ImGui::CollapsingHeader(ICON_MD_HELP_OUTLINE
+                              " What are Subscreen Layers?")) {
     ImGui::Indent();
-    ImGui::TextWrapped(tr(
-        "Visual effects (subscreen overlays) are semi-transparent layers drawn "
-        "on top of or behind your map. They reference special area maps "
-        "(0x80-0x9F) "
-        "for their tile16 graphics data."));
-    ImGui::Spacing();
-    ImGui::Text(tr("Common uses:"));
-    ImGui::BulletText(tr("Fog effects (Lost Woods, Skull Woods)"));
-    ImGui::BulletText(tr("Rain (Misery Mire)"));
-    ImGui::BulletText(tr("Forest canopy (Lost Woods)"));
-    ImGui::BulletText(tr("Sky backgrounds (Death Mountain)"));
-    ImGui::BulletText(tr("Under bridge views"));
+    ImGui::TextWrapped(
+        tr("Subscreen layers composite special area maps (0x80-0x9F) either "
+           "behind map backdrop pixels (Background) or semi-transparently over "
+           "the terrain (Foreground)."));
     ImGui::Unindent();
     ImGui::Separator();
   }
@@ -447,9 +438,8 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
   {
     gui::DisabledScope disabled(native_overlay_layout);
     if (ImGui::Checkbox(ICON_MD_VISIBILITY
-                        " Enable Visual Effect for This Area",
+                        " Enable Subscreen Layer for This Area",
                         &use_subscreen_overlay)) {
-      // Update ROM data when checkbox is toggled
       if (!native_overlay_layout)
         (*rom_)[zelda3::OverworldCustomSubscreenOverlayEnabled] =
             use_subscreen_overlay ? 0x01 : 0x00;
@@ -463,23 +453,57 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
            "fixed."));
   } else if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
-        tr("Enable/disable visual effect overlay for this map area"));
+        tr("Enable/disable subscreen layer rendering for this area"));
   }
 
   if (use_subscreen_overlay) {
+    auto* map = overworld_->mutable_overworld_map(current_map);
+    if (!map) {
+      return;
+    }
     ImGui::Spacing();
-    uint16_t current_overlay =
-        overworld_->overworld_map(current_map)->subscreen_overlay();
-    if (gui::InputHexWord(ICON_MD_PHOTO " Visual Effect Map ID",
+    uint16_t current_overlay = map->subscreen_overlay();
+    if (gui::InputHexWord(ICON_MD_PHOTO " Subscreen Layer Map ID",
                           &current_overlay, kInputFieldSize + 30)) {
       ApplyPropertyEdit({current_map, OverworldPropertyField::kSubscreenOverlay,
                          0, current_overlay});
+      if (invalidate_overlay_cache_) {
+        invalidate_overlay_cache_(current_map);
+      }
     }
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
-          tr("ID of the special area map (0x80-0x9F) to use for\n"
-             "visual effects. That map's tile16 data will be drawn\n"
-             "as a semi-transparent layer on this area."));
+          tr("ID of the special area map (0x80-0x9F) used as this area's\n"
+             "Background or Foreground subscreen layer (0x00FF disables)."));
+    }
+
+    // Placement: Auto / Background / Foreground
+    using Placement = zelda3::SubscreenLayerPlacement;
+    const Placement cur_placement = map->subscreen_layer_placement();
+    const bool auto_bg =
+        zelda3::IsBackgroundSubscreenOverlay(map->render_subscreen_overlay());
+    ImGui::Spacing();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(tr("Placement"));
+    ImGui::SameLine();
+    const auto placement_btn = [&](const char* label, Placement value) {
+      const bool selected = (cur_placement == value);
+      if (gui::ToggleButton(label, selected)) {
+        map->set_subscreen_layer_placement(value);
+        if (invalidate_overlay_cache_) {
+          invalidate_overlay_cache_(current_map);
+        }
+      }
+    };
+    placement_btn(tr("Auto##SubscreenPlaceAuto"), Placement::kAuto);
+    ImGui::SameLine();
+    placement_btn(tr("Background##SubscreenPlaceBg"), Placement::kBackground);
+    ImGui::SameLine();
+    placement_btn(tr("Foreground##SubscreenPlaceFg"), Placement::kForeground);
+    if (cur_placement == Placement::kAuto) {
+      ImGui::SameLine();
+      ImGui::TextDisabled(tr("(%s)"),
+                          auto_bg ? tr("Background") : tr("Foreground"));
     }
 
     // Show description
@@ -488,25 +512,42 @@ void MapPropertiesSystem::DrawOverlayEditor(int current_map,
                        overlay_desc.c_str());
 
     ImGui::Separator();
-    if (ImGui::CollapsingHeader(ICON_MD_LIGHTBULB
-                                " Common Visual Effect IDs")) {
+    const auto apply_preset = [&](uint16_t preset_id, const char* label) {
+      const bool active = (current_overlay == preset_id);
+      if (ImGui::Selectable(label, active)) {
+        map->set_subscreen_layer_placement(Placement::kAuto);
+        ApplyPropertyEdit({current_map,
+                           OverworldPropertyField::kSubscreenOverlay, 0,
+                           preset_id});
+        if (invalidate_overlay_cache_) {
+          invalidate_overlay_cache_(current_map);
+        }
+      }
+    };
+    if (ImGui::CollapsingHeader(ICON_MD_FLIP_TO_BACK " Background Presets",
+                                ImGuiTreeNodeFlags_DefaultOpen)) {
       ImGui::Indent();
-      ImGui::BulletText(tr("0x0093 - Triforce Room Curtain"));
-      ImGui::BulletText(tr("0x0094 - Under the Bridge"));
-      ImGui::BulletText(tr("0x0095 - Sky Background (LW Death Mountain)"));
-      ImGui::BulletText(tr("0x0096 - Pyramid Background"));
-      ImGui::BulletText(tr("0x0097 - Fog Overlay (Master Sword Area)"));
-      ImGui::BulletText(tr("0x009C - Lava Background (DW Death Mountain)"));
-      ImGui::BulletText(tr("0x009D - Fog Overlay (Lost/Skull Woods)"));
-      ImGui::BulletText(tr("0x009E - Tree Canopy (Forest)"));
-      ImGui::BulletText(tr("0x009F - Rain Effect (Misery Mire)"));
-      ImGui::BulletText(tr("0x00FF - No Overlay (Disabled)"));
+      apply_preset(0x0094, tr("0x0094 - Under the Bridge"));
+      apply_preset(0x0095, tr("0x0095 - Sky Background (LW Death Mountain)"));
+      apply_preset(0x0096, tr("0x0096 - Pyramid Background"));
+      apply_preset(0x009C, tr("0x009C - Lava Background (DW Death Mountain)"));
+      ImGui::Unindent();
+    }
+    if (ImGui::CollapsingHeader(ICON_MD_FLIP_TO_FRONT " Foreground Presets",
+                                ImGuiTreeNodeFlags_DefaultOpen)) {
+      ImGui::Indent();
+      apply_preset(0x0093, tr("0x0093 - Triforce Room Curtain"));
+      apply_preset(0x0097, tr("0x0097 - Fog Layer (Master Sword Area)"));
+      apply_preset(0x009D, tr("0x009D - Fog Layer (Lost/Skull Woods)"));
+      apply_preset(0x009E, tr("0x009E - Tree Canopy (Forest)"));
+      apply_preset(0x009F, tr("0x009F - Rain Layer (Misery Mire)"));
+      apply_preset(0x00FF, tr("0x00FF - Disabled (No Layer)"));
       ImGui::Unindent();
     }
   } else {
     ImGui::Spacing();
     ImGui::TextColored(gui::GetDisabledColor(), ICON_MD_BLOCK
-                       " No visual effects enabled for this area");
+                       " No subscreen layers enabled for this area");
   }
 }
 
@@ -577,6 +618,23 @@ void MapPropertiesSystem::SetupCanvasContextMenu(
   // I samples the hovered tile; in Brush/Fill a plain right-click does too.
   sample_item.shortcut = "I";
   add(std::move(sample_item), ICON_MD_COLORIZE);
+  if (erase_event_overlay_tile_callback_) {
+    const bool has_overlay_tile = valid_map &&
+                                  has_event_overlay_tile_callback_ &&
+                                  has_event_overlay_tile_callback_(target);
+    auto erase_item = gui::CanvasMenuItem::Conditional(
+        "Erase Overlay Tile",
+        [this, target]() {
+          if (erase_event_overlay_tile_callback_ && target.valid()) {
+            (void)erase_event_overlay_tile_callback_(target);
+          }
+        },
+        [has_overlay_tile]() { return has_overlay_tile; });
+    erase_item.visible_condition = [has_overlay_tile]() {
+      return has_overlay_tile;
+    };
+    add(std::move(erase_item), ICON_MD_CLEAR);
+  }
   add(gui::CanvasMenuItem::Conditional(
           "Edit Tile16...",
           [this, target]() {
@@ -849,7 +907,20 @@ void MapPropertiesSystem::SetupCanvasContextMenu(
              "overworld.toggle_entities");
   add_toggle(ICON_MD_FLIGHT_TAKEOFF, tr("Fly Locations"), fly_locations_toggle_,
              nullptr);
-  add_toggle(ICON_MD_LAYERS, "Overlay Preview", overlay_toggle_, nullptr);
+  if (event_overlay_preview_toggle_.is_on || event_overlay_edit_toggle_.is_on) {
+    add_toggle(ICON_MD_AUTO_FIX_NORMAL, tr("Preview Event Overlays"),
+               event_overlay_preview_toggle_, nullptr);
+    add_toggle(ICON_MD_EDIT, tr("Edit Event Overlay"),
+               event_overlay_edit_toggle_, nullptr);
+  }
+  if (bg_subscreen_toggle_.is_on || fg_subscreen_toggle_.is_on) {
+    add_toggle(ICON_MD_FLIP_TO_BACK, tr("Background Subscreen"),
+               bg_subscreen_toggle_, nullptr);
+    add_toggle(ICON_MD_FLIP_TO_FRONT, tr("Foreground Subscreen"),
+               fg_subscreen_toggle_, nullptr);
+  } else {
+    add_toggle(ICON_MD_LAYERS, "Subscreen Layers", overlay_toggle_, nullptr);
+  }
   if (!view_menu.subitems.empty()) {
     view_menu.subitems.back().separator_after = true;
   }
@@ -1356,8 +1427,9 @@ void MapPropertiesSystem::DrawOverlayPreviewOnMap(int current_map,
   int map_x = current_map_x * kOverworldMapSize * scale;
   int map_y = current_map_y * kOverworldMapSize * scale;
 
-  // Determine if this is a background or foreground subscreen overlay
-  bool is_background_overlay = zelda3::IsBackgroundSubscreenOverlay(overlay_id);
+  // Determine if this is a background or foreground subscreen layer
+  const bool is_background_overlay = overworld_->overworld_map(current_map)
+                                         ->effective_subscreen_is_background();
 
   // Set alpha for semi-transparent preview
   ImU32 overlay_color =

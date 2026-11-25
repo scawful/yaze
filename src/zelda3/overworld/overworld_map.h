@@ -19,6 +19,7 @@
 #include "zelda3/game_data.h"
 #include "zelda3/graphics/resolved_graphics_context.h"
 #include "zelda3/overworld/graphics_preview.h"
+#include "zelda3/overworld/overworld_event_overlay.h"
 #include "zelda3/overworld/overworld_version_helper.h"
 
 namespace yaze {
@@ -219,11 +220,29 @@ inline int SubscreenOverlayScreen(uint16_t overlay_id) {
 /// True for overlays the game places behind the area (sky, pyramid, lava):
 /// they show only through backdrop (color 0) pixels. Other overlays (fog,
 /// curtains, canopy, rain) sit in front of the area.
-/// Includes 0x0094 for Oracle's Sky clouds backdrop, which draws behind BG2
-/// via TM=$16, TS=$01, CGWSEL=$82, CGADSUB=$60.
+/// Includes 0x0094 for behind-terrain cloud backdrops drawn on BG2's backdrop.
 inline bool IsBackgroundSubscreenOverlay(uint16_t overlay_id) {
   return overlay_id == 0x0094 || overlay_id == 0x0095 || overlay_id == 0x0096 ||
          overlay_id == 0x009C;
+}
+
+enum class SubscreenLayerPlacement {
+  kAuto = 0,
+  kBackground,
+  kForeground,
+};
+
+inline bool ResolveSubscreenLayerIsBackground(
+    uint16_t overlay_id, SubscreenLayerPlacement placement) {
+  switch (placement) {
+    case SubscreenLayerPlacement::kBackground:
+      return true;
+    case SubscreenLayerPlacement::kForeground:
+      return false;
+    case SubscreenLayerPlacement::kAuto:
+    default:
+      return IsBackgroundSubscreenOverlay(overlay_id);
+  }
 }
 
 /// True when an overworld bitmap pixel shows the backdrop (area BG color).
@@ -482,10 +501,33 @@ class OverworldMap : public gfx::GfxContext {
   /// BG slots explicitly selecting real sheet zero rather than an empty slot.
   uint8_t explicit_zero_bg_mask() const;
 
-  // Overlay accessors (interactive overlays)
+  // Overlay accessors (interactive Tile16 event overlays)
   auto overlay_id() const { return overlay_id_; }
   auto has_overlay() const { return has_overlay_; }
   const auto& overlay_data() const { return overlay_data_; }
+  const MapEventOverlay& event_overlay() const { return event_overlay_; }
+  MapEventOverlay* mutable_event_overlay() { return &event_overlay_; }
+  void set_event_overlay(MapEventOverlay overlay) {
+    event_overlay_ = std::move(overlay);
+    event_overlay_loaded_ = true;
+    SyncEventOverlayCompat();
+  }
+  void SyncEventOverlayCompat() {
+    overlay_data_ = event_overlay_.raw_bytes;
+    has_overlay_ = !event_overlay_.empty() || event_overlay_.has_unparsed_code;
+    overlay_id_ = has_overlay_ ? static_cast<uint16_t>(index_) : 0;
+  }
+
+  SubscreenLayerPlacement subscreen_layer_placement() const {
+    return subscreen_layer_placement_;
+  }
+  void set_subscreen_layer_placement(SubscreenLayerPlacement placement) {
+    subscreen_layer_placement_ = placement;
+  }
+  bool effective_subscreen_is_background() const {
+    return ResolveSubscreenLayerIsBackground(render_subscreen_overlay(),
+                                             subscreen_layer_placement_);
+  }
 
   // Mosaic expanded accessors
   const std::array<bool, 4>& mosaic_expanded() const {
@@ -682,10 +724,14 @@ class OverworldMap : public gfx::GfxContext {
 
   std::array<bool, 4> mosaic_expanded_;
 
-  // Overlay support (interactive overlays that reveal holes/change elements)
+  // Overlay support (interactive Tile16 event overlays)
   uint16_t overlay_id_ = 0;
   bool has_overlay_ = false;
+  bool event_overlay_loaded_ = false;
   std::vector<uint8_t> overlay_data_;
+  MapEventOverlay event_overlay_;
+  SubscreenLayerPlacement subscreen_layer_placement_ =
+      SubscreenLayerPlacement::kAuto;
 
   std::vector<uint8_t> current_blockset_;
   std::vector<uint8_t> current_gfx_;

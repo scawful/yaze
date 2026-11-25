@@ -70,8 +70,14 @@ class OverworldToolbar {
   std::function<void()> on_toggle_annotation_notes;
 
   // View
-  std::function<void()> on_toggle_overlay_preview;
-  std::function<bool()> is_overlay_preview_enabled;
+  std::function<void()> on_toggle_bg_subscreen;
+  std::function<bool()> is_bg_subscreen_enabled;
+  std::function<void()> on_toggle_fg_subscreen;
+  std::function<bool()> is_fg_subscreen_enabled;
+  std::function<void()> on_toggle_event_overlay_preview;
+  std::function<bool()> is_event_overlay_preview_enabled;
+  std::function<void()> on_toggle_event_overlay_edit;
+  std::function<bool()> is_event_overlay_edit_mode;
   std::function<void()> on_toggle_grid;
   std::function<bool()> is_grid_visible;
   std::function<void()> on_toggle_entities;
