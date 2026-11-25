@@ -465,6 +465,7 @@ if(YAZE_BUILD_TESTS)
     unit/editor/play_session_test.cc
     unit/editor/play_catalog_test.cc
     unit/editor/review_board_test.cc
+    unit/editor/oracle_planning_board_test.cc
     unit/zelda3/overworld_graphics_preview_test.cc
     unit/editor/project_graphics_source_test.cc
     unit/editor/project_graphics_import_test.cc
