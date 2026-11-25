@@ -33,6 +33,10 @@ namespace editor {
 namespace {
 
 constexpr size_t kArmorPaletteBytes = 30;  // 15 BGR555 words after index 0.
+constexpr uint32_t kLinkGfxBaseUS = 0x80000;
+constexpr uint32_t kLinkPaletteBase = 0x0DD308;
+constexpr size_t kLinkPaletteTotalBytes =
+    120;  // 4 palettes * 15 colors * 2 bytes.
 
 gfx::SnesPalette ReadRomArmorPalette(const Rom* rom, int armor_index) {
   gfx::SnesPalette pal;
@@ -140,6 +144,30 @@ CustomGfxPreviewCache& LinkSpritePanel::PreviewCache() {
 void LinkSpritePanel::Initialize() {
   preview_canvas_.SetCanvasSize(
       ImVec2(128 * preview_zoom_, 32 * preview_zoom_));
+}
+
+void LinkSpritePanel::SetRom(Rom* rom, uint64_t reload_generation,
+                             bool force_reload) {
+  const bool rom_changed = (rom_ != rom);
+  const bool generation_changed =
+      reload_generation != 0 && reload_generation != rom_reload_generation_;
+  if (reload_generation != 0) {
+    rom_reload_generation_ = reload_generation;
+  }
+  rom_ = rom;
+  if (rom_changed || generation_changed || force_reload) {
+    RetireLoadedSheets();
+    sheets_loaded_ = false;
+    load_status_ = absl::OkStatus();
+    custom_manifest_loaded_ = false;
+    custom_manifest_key_.clear();
+    loaded_zspr_.reset();
+    pre_import_backup_.reset();
+    has_unsaved_changes_ = false;
+    action_status_.clear();
+    action_status_is_error_ = false;
+    PreviewCache().Clear();
+  }
 }
 
 void LinkSpritePanel::RefreshCustomForms() {
@@ -351,12 +379,17 @@ void LinkSpritePanel::DrawToolbar() {
   }
 
   ImGui::SameLine();
-  if (ImGui::SmallButton(ICON_MD_REFRESH " Reload")) {
+  const char* reload_label = selected_form_index_ == 0
+                                 ? ICON_MD_REFRESH " Reload from ROM"
+                                 : ICON_MD_REFRESH " Reload";
+  if (ImGui::SmallButton(reload_label)) {
     PreviewCache().Clear();
     RefreshCustomForms();
     sheets_loaded_ = false;
     load_status_ = absl::OkStatus();
-    action_status_ = "Reloaded forms from manifest/ROM.";
+    action_status_ = selected_form_index_ == 0
+                         ? "Reloaded Link sheets from current ROM."
+                         : "Reloaded forms from manifest.";
     action_status_is_error_ = false;
   }
 
@@ -368,8 +401,14 @@ void LinkSpritePanel::DrawToolbar() {
     HOVER_HINT("Import a .zspr Link sprite file into ROM");
 
     ImGui::SameLine();
-    if (ImGui::Button(ICON_MD_RESTORE " Reset")) {
-      ResetToVanilla();
+    {
+      gui::DisabledScope reset_dis(!pre_import_backup_.has_value());
+      if (ImGui::Button(ICON_MD_RESTORE " Reset to Pre-Import") &&
+          pre_import_backup_.has_value()) {
+        ResetToVanilla();
+      }
+      HOVER_HINT(
+          "Restore ROM Link graphics and palette bytes to pre-import state");
     }
   } else {
     ImGui::SameLine();
@@ -773,27 +812,118 @@ void LinkSpritePanel::ImportZspr() {
     return;
   }
 
-  if (rom_ && rom_->is_loaded()) {
-    auto status = gfx::ZsprLoader::ApplyToRom(*rom_, *loaded_zspr_);
-    if (!status.ok()) {
-      action_status_ =
-          "Failed to apply ZSPR to ROM: " + std::string(status.message());
-      action_status_is_error_ = true;
-      return;
-    }
+  ApplyLoadedZspr();
+}
 
-    (void)gfx::ZsprLoader::ApplyPaletteToRom(*rom_, *loaded_zspr_);
-    sheets_loaded_ = false;
-    has_unsaved_changes_ = true;
+void LinkSpritePanel::ApplyLoadedZspr() {
+  if (!loaded_zspr_.has_value()) {
+    action_status_ = "No ZSPR data loaded.";
+    action_status_is_error_ = true;
+    return;
+  }
+  if (!loaded_zspr_->is_link_sprite()) {
+    action_status_ = "ZSPR is not a Link sprite";
+    action_status_is_error_ = true;
+    loaded_zspr_.reset();
+    return;
+  }
+  if (!rom_ || !rom_->is_loaded()) {
+    action_status_ = "Load a ROM before importing a ZSPR file.";
+    action_status_is_error_ = true;
+    loaded_zspr_.reset();
+    return;
+  }
+
+  // Capture pre-import ROM bytes once per dirty cycle so Reset to Pre-Import
+  // can restore the original ROM bytes even after multiple ZSPR imports.
+  std::optional<PreImportBackup> captured_backup;
+  if (!pre_import_backup_.has_value()) {
+    PreImportBackup backup;
+    if (kLinkGfxBaseUS < rom_->size()) {
+      const uint32_t gfx_len = static_cast<uint32_t>(
+          std::min<size_t>(gfx::ZsprLoader::kExpectedSpriteDataSize,
+                           rom_->size() - kLinkGfxBaseUS));
+      auto gfx_bytes = rom_->ReadByteVector(kLinkGfxBaseUS, gfx_len);
+      if (gfx_bytes.ok()) {
+        backup.gfx_offset = kLinkGfxBaseUS;
+        backup.gfx_bytes = std::move(*gfx_bytes);
+      }
+    }
+    if (kLinkPaletteBase < rom_->size()) {
+      const uint32_t pal_len = static_cast<uint32_t>(std::min<size_t>(
+          kLinkPaletteTotalBytes, rom_->size() - kLinkPaletteBase));
+      auto pal_bytes = rom_->ReadByteVector(kLinkPaletteBase, pal_len);
+      if (pal_bytes.ok()) {
+        backup.palette_offset = kLinkPaletteBase;
+        backup.palette_bytes = std::move(*pal_bytes);
+      }
+    }
+    captured_backup = std::move(backup);
+  }
+
+  auto status = gfx::ZsprLoader::ApplyToRom(*rom_, *loaded_zspr_);
+  if (!status.ok()) {
+    action_status_ =
+        "Failed to apply ZSPR to ROM: " + std::string(status.message());
+    action_status_is_error_ = true;
+    return;
+  }
+
+  if (captured_backup.has_value()) {
+    pre_import_backup_ = std::move(captured_backup);
+  }
+
+  const auto pal_status =
+      gfx::ZsprLoader::ApplyPaletteToRom(*rom_, *loaded_zspr_);
+  sheets_loaded_ = false;
+  has_unsaved_changes_ = true;
+  if (!pal_status.ok()) {
+    action_status_ = absl::StrFormat(
+        "Imported ZSPR '%s' graphics to ROM (palette skipped: %s)",
+        loaded_zspr_->metadata.display_name, pal_status.message());
+  } else {
     action_status_ = absl::StrFormat("Imported ZSPR '%s' to ROM",
                                      loaded_zspr_->metadata.display_name);
-    action_status_is_error_ = false;
   }
+  action_status_is_error_ = false;
 }
 
 void LinkSpritePanel::ResetToVanilla() {
+  if (pre_import_backup_.has_value() && rom_ && rom_->is_loaded()) {
+    if (!pre_import_backup_->gfx_bytes.empty()) {
+      auto gfx_status =
+          rom_->WriteVector(static_cast<int>(pre_import_backup_->gfx_offset),
+                            pre_import_backup_->gfx_bytes);
+      if (!gfx_status.ok()) {
+        action_status_ = "Failed to restore Link graphics: " +
+                         std::string(gfx_status.message());
+        action_status_is_error_ = true;
+        return;
+      }
+    }
+    if (!pre_import_backup_->palette_bytes.empty()) {
+      auto pal_status = rom_->WriteVector(
+          static_cast<int>(pre_import_backup_->palette_offset),
+          pre_import_backup_->palette_bytes);
+      if (!pal_status.ok()) {
+        action_status_ = "Failed to restore Link palettes: " +
+                         std::string(pal_status.message());
+        action_status_is_error_ = true;
+        return;
+      }
+    }
+    pre_import_backup_.reset();
+    loaded_zspr_.reset();
+    has_unsaved_changes_ = false;
+    sheets_loaded_ = false;
+    load_status_ = absl::OkStatus();
+    action_status_ = "Restored Link sheets to pre-import ROM state.";
+    action_status_is_error_ = false;
+    return;
+  }
   loaded_zspr_.reset();
   sheets_loaded_ = false;
+  load_status_ = absl::OkStatus();
   action_status_ = "Reloaded Link sheets from current ROM.";
   action_status_is_error_ = false;
 }

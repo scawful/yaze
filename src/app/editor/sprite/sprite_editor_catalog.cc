@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <filesystem>
 #include <set>
 #include <string_view>
+#include <system_error>
 
 #include "absl/strings/str_cat.h"
+#include "app/editor/editor_manager.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/registry/editor_context.h"
@@ -21,6 +24,22 @@
 namespace yaze::editor {
 
 namespace {
+
+std::string FileStamp(const std::filesystem::path& path) {
+  if (path.empty()) {
+    return {};
+  }
+  std::error_code error;
+  const auto mtime = std::filesystem::last_write_time(path, error);
+  if (error) {
+    return "missing";
+  }
+  const auto size = std::filesystem::file_size(path, error);
+  if (error) {
+    return "missing";
+  }
+  return absl::StrCat(mtime.time_since_epoch().count(), ":", size);
+}
 
 bool IsMatchStopWord(std::string_view token) {
   static constexpr std::string_view kStopWords[] = {
@@ -266,8 +285,9 @@ void SpriteEditor::RefreshCatalogIfChanged() {
       owner && !owner->sprite_source_root.empty()
           ? owner->GetAbsolutePath(owner->sprite_source_root)
           : "";
+  const std::string file_stamp = path.empty() ? std::string() : FileStamp(path);
   if (owner != catalog_project_ || path != catalog_path_ ||
-      root != catalog_source_root_ ||
+      root != catalog_source_root_ || file_stamp != catalog_file_stamp_ ||
       dependencies_.session_id != catalog_session_id_) {
     (void)ReloadSpriteCatalog();
   }
@@ -280,8 +300,18 @@ void SpriteEditor::RefreshCustomGfxManifestIfChanged() {
       owner ? absl::StrCat(owner->filepath, "|", owner->code_folder, "|",
                            owner->graphics_sheets.custom_gfx_manifest)
             : "";
+  std::string manifest_stamp;
+  if (owner != nullptr) {
+    if (auto resolved = core::CustomGfxManifest::ResolveManifestPath(*owner);
+        resolved.ok()) {
+      manifest_stamp = FileStamp(*resolved);
+    } else {
+      manifest_stamp = "unresolved";
+    }
+  }
   if (owner == custom_gfx_manifest_project_ &&
       key == custom_gfx_manifest_key_ &&
+      manifest_stamp == custom_gfx_manifest_stamp_ &&
       dependencies_.session_id == custom_gfx_manifest_session_id_) {
     return;
   }
@@ -289,6 +319,7 @@ void SpriteEditor::RefreshCustomGfxManifestIfChanged() {
   custom_gfx_manifest_.reset();
   custom_gfx_manifest_project_ = owner;
   custom_gfx_manifest_key_ = key;
+  custom_gfx_manifest_stamp_ = manifest_stamp;
   custom_gfx_manifest_session_id_ = dependencies_.session_id;
 
   if (!owner) {
@@ -422,10 +453,12 @@ void SpriteEditor::DrawCustomGfxAssetJumpList(
   }
   absl::Status* status_target = out_status ? out_status : &status_;
   ImGui::TextDisabled("%s", tr("Custom Graphics Sheets:"));
-  for (const auto* asset : matches) {
+  for (size_t i = 0; i < matches.size(); ++i) {
+    const auto* asset = matches[i];
     if (!asset) {
       continue;
     }
+    gui::IdScope index_scope(static_cast<int>(i));
     gui::IdScope asset_scope(asset->id.c_str());
     ImGui::BulletText("%s (%s, %zu pg)", asset->id.c_str(),
                       asset->category.c_str(), asset->pages.size());
@@ -468,6 +501,8 @@ absl::Status SpriteEditor::ReloadSpriteCatalog() {
       project() && !project()->sprite_source_root.empty()
           ? project()->GetAbsolutePath(project()->sprite_source_root)
           : "";
+  catalog_file_stamp_ =
+      catalog_path_.empty() ? std::string() : FileStamp(catalog_path_);
   if (catalog_path_.empty()) {
     catalog_status_ = absl::FailedPreconditionError(
         "Choose a sprite catalog for this project.");
@@ -500,11 +535,31 @@ void SpriteEditor::DrawSpriteCatalog() {
         tr("Open a Yaze project to browse its custom sprite catalog."));
     return;
   }
+  auto update_project_catalog_path =
+      [this](const std::function<void(project::YazeProject&)>& edit) {
+        if (project() != nullptr) {
+          edit(*project());
+        }
+        auto* editor_manager =
+            static_cast<EditorManager*>(dependencies_.custom_data);
+        if (editor_manager != nullptr &&
+            editor_manager->IsCurrentProjectContextOwnedBySession(
+                dependencies_.session_id)) {
+          if (auto* active = editor_manager->GetCurrentProject();
+              active != nullptr && active != project()) {
+            edit(*active);
+          }
+          editor_manager->MarkCurrentProjectDirty();
+        }
+        sprite_bindings_pending_ = true;
+      };
   if (ImGui::Button(tr("Choose catalog..."))) {
     const auto path = util::FileDialogWrapper::ShowOpenFileDialog(
         {{{"Sprite catalog", "json"}}});
     if (!path.empty()) {
-      project()->sprite_catalog_file = path;
+      update_project_catalog_path([&path](project::YazeProject& target) {
+        target.sprite_catalog_file = path;
+      });
       (void)ReloadSpriteCatalog();
     }
   }
@@ -512,7 +567,9 @@ void SpriteEditor::DrawSpriteCatalog() {
   if (ImGui::Button(tr("Choose source root..."))) {
     const auto path = util::FileDialogWrapper::ShowOpenFolderDialog();
     if (!path.empty()) {
-      project()->sprite_source_root = path;
+      update_project_catalog_path([&path](project::YazeProject& target) {
+        target.sprite_source_root = path;
+      });
       (void)ReloadSpriteCatalog();
     }
   }
@@ -550,6 +607,7 @@ void SpriteEditor::DrawSpriteCatalog() {
     }
     if (!visible)
       continue;
+    gui::IdScope index_scope(static_cast<int>(i));
     gui::IdScope family_scope(family.key.c_str());
     if (ImGui::Selectable(family.name.c_str(),
                           catalog_family_index_ == static_cast<int>(i))) {
@@ -566,7 +624,9 @@ void SpriteEditor::DrawSpriteCatalog() {
   const auto& family = families[catalog_family_index_];
   ImGui::Separator();
   ImGui::Text("%s ($%02X)", family.name.c_str(), family.main_id);
-  for (const auto& variant : family.variants) {
+  for (size_t v = 0; v < family.variants.size(); ++v) {
+    const auto& variant = family.variants[v];
+    gui::IdScope variant_index_scope(static_cast<int>(v));
     gui::IdScope variant_scope(variant.key.c_str());
     if (ImGui::Selectable(variant.name.c_str(),
                           catalog_raw_subtype_ == variant.authored_subtype)) {
@@ -600,7 +660,9 @@ void SpriteEditor::DrawSpriteCatalog() {
 
   auto draw_bindings =
       [this, &result](const std::vector<zelda3::SpriteSourceBinding>& sources) {
-        for (const auto& binding : sources) {
+        for (size_t i = 0; i < sources.size(); ++i) {
+          const auto& binding = sources[i];
+          gui::IdScope index_scope(static_cast<int>(i));
           gui::IdScope binding_scope(binding.role.c_str());
           if (ImGui::SmallButton(tr("View source")))
             (void)OpenCatalogSource(binding);

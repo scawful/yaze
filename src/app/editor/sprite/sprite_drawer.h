@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_SPRITE_SPRITE_DRAWER_H
 #define YAZE_APP_EDITOR_SPRITE_SPRITE_DRAWER_H
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -110,11 +111,18 @@ class SpriteDrawer {
    * @param palette Palette index (0-7)
    *
    * 16x16 tile layout (unmirrored):
-   *   [tile_id + 0]  [tile_id + 1]
-   *   [tile_id + 16] [tile_id + 17]
+   *   [tl] [tr]
+   *   [bl] [br]
+   * with SNES 16-tile row wrap and 256-tile bank preservation.
    */
   void DrawTile16x16(gfx::Bitmap& bitmap, uint16_t tile_id, int x, int y,
                      bool flip_x, bool flip_y, uint8_t palette);
+
+  /**
+   * @brief Resolve the 4 8x8 subtile IDs {tl, tr, bl, br} for a 16x16 OAM tile
+   *        using SNES 16-tile row wrapping and bank preservation.
+   */
+  static std::array<uint16_t, 4> ResolveTile16x16Subtiles(uint16_t tile_id);
 
   /**
    * @brief Get pixel value from graphics buffer

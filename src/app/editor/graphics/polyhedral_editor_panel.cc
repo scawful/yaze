@@ -136,6 +136,9 @@ absl::Status PolyhedralEditorPanel::LoadShapes() {
 }
 
 absl::Status PolyhedralEditorPanel::SaveShapes() {
+  if (!rom_ || !rom_->is_loaded()) {
+    return absl::FailedPreconditionError("ROM is not loaded");
+  }
   for (auto& shape : shapes_) {
     shape.vertex_count = static_cast<uint8_t>(shape.vertices.size());
     shape.face_count = static_cast<uint8_t>(shape.faces.size());

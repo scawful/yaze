@@ -118,29 +118,32 @@ void SpriteDrawer::DrawTile8x8(gfx::Bitmap& bitmap, uint16_t tile_id, int x,
   }
 }
 
+std::array<uint16_t, 4> SpriteDrawer::ResolveTile16x16Subtiles(
+    uint16_t tile_id) {
+  const int row_base = tile_id & ~0x0F;
+  const int col = tile_id & 0x0F;
+  const int next_col = (col + 1) & 0x0F;
+  const uint16_t bank_bits = static_cast<uint16_t>(tile_id & 0xF00);
+  const uint16_t next_row = static_cast<uint16_t>((row_base + 16) & 0xFF);
+  const uint16_t tl = tile_id;
+  const uint16_t tr = static_cast<uint16_t>(row_base | next_col);
+  const uint16_t bl = static_cast<uint16_t>(next_row | bank_bits | col);
+  const uint16_t br = static_cast<uint16_t>(next_row | bank_bits | next_col);
+  return {tl, tr, bl, br};
+}
+
 void SpriteDrawer::DrawTile16x16(gfx::Bitmap& bitmap, uint16_t tile_id, int x,
                                  int y, bool flip_x, bool flip_y,
                                  uint8_t palette) {
-  // 16x16 tile is composed of 4 8x8 tiles in a 2x2 grid:
-  //   [base + 0]  [base + 1]
-  //   [base + 16] [base + 17]
-  //
-  // When mirrored horizontally:
-  //   [base + 1]  [base + 0]
-  //   [base + 17] [base + 16]
-  //
-  // When mirrored vertically:
-  //   [base + 16] [base + 17]
-  //   [base + 0]  [base + 1]
-  //
-  // When mirrored both:
-  //   [base + 17] [base + 16]
-  //   [base + 1]  [base + 0]
-
-  uint16_t tl = tile_id;       // Top-left
-  uint16_t tr = tile_id + 1;   // Top-right
-  uint16_t bl = tile_id + 16;  // Bottom-left
-  uint16_t br = tile_id + 17;  // Bottom-right
+  // 16x16 tile is composed of 4 8x8 tiles in a 2x2 grid with SNES 16-tile
+  // row wrapping and bank-bit preservation:
+  //   [tl] [tr]
+  //   [bl] [br]
+  const auto subtiles = ResolveTile16x16Subtiles(tile_id);
+  uint16_t tl = subtiles[0];  // Top-left
+  uint16_t tr = subtiles[1];  // Top-right
+  uint16_t bl = subtiles[2];  // Bottom-left
+  uint16_t br = subtiles[3];  // Bottom-right
 
   // Swap tiles based on mirroring
   if (flip_x) {

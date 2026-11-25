@@ -56,8 +56,10 @@ class ActorReview;
 class SpriteEditor : public Editor {
   friend class AuthoringSaveWorkflowTestPeer;
   friend struct SpriteEditorPreviewTestPeer;
+  friend class SpriteEditorUnitTestPeer;
 
  public:
+  enum class SpriteMode { kVanilla, kCustom };
   explicit SpriteEditor(Rom* rom = nullptr);
   ~SpriteEditor() override;
 
@@ -82,6 +84,14 @@ class SpriteEditor : public Editor {
 
   void SetDependencies(const EditorDependencies& deps) override;
   void SetGameData(zelda3::GameData* game_data) override;
+  EditorContextSnapshot BuildContextSnapshot() const override;
+  void InvalidateRomBackedState();
+  absl::Status RefreshRomBackedState();
+  uint64_t rom_reload_generation() const { return rom_reload_generation_; }
+  SpriteMode active_mode() const { return active_mode_; }
+  int selected_sheet_tile_id(bool custom = true) const {
+    return custom ? selected_sheet_tile_id_ : vanilla_selected_sheet_tile_id_;
+  }
   bool show_hover_details() const { return show_hover_details_; }
   void set_show_hover_details(bool show) { show_hover_details_ = show; }
   project::YazeProject* project() const {
@@ -104,6 +114,8 @@ class SpriteEditor : public Editor {
   absl::Status ImportCatalogDraw(const zelda3::SpriteSourceBinding& binding,
                                  const std::string& catalog_key = "");
   absl::Status OpenSpriteAsset(const std::string& path);
+  absl::Status OpenOrReloadSpriteAsset(const std::string& path,
+                                       bool force_reload);
 
   using JumpToCustomSheetCallback = std::function<void(
       const std::string& asset_id, std::optional<size_t> page_index,
@@ -142,6 +154,7 @@ class SpriteEditor : public Editor {
   }
   absl::Status SaveSpriteAsset(const std::string& path);
   absl::Status ReloadProjectSpriteAssets();
+  absl::Status ReloadCleanOpenSpriteAssets();
   absl::Status CheckCurrentSpriteSource();
   absl::StatusOr<std::string> ExportCurrentSpriteDraw();
   absl::Status SetSpriteBehavior(const project::SpriteBehavior& behavior);
@@ -186,8 +199,11 @@ class SpriteEditor : public Editor {
   void ApplyCurrentSpriteBinding();
   std::vector<project::SpriteAssetBinding> custom_sprite_bindings_;
   absl::Status asset_load_status_;
+  absl::Status asset_binding_status_;
   absl::Status palette_binding_status_;
   absl::Status graphics_binding_status_;
+  absl::Status vanilla_palette_binding_status_;
+  absl::Status vanilla_graphics_binding_status_;
   absl::Status graphics_source_edit_status_;
   absl::Status source_check_status_;
   bool source_checked_ = false;
@@ -220,6 +236,8 @@ class SpriteEditor : public Editor {
   JumpToCustomSheetCallback jump_to_custom_sheet_callback_;
   std::string catalog_path_;
   std::string catalog_source_root_;
+  std::string catalog_file_stamp_;
+  std::string custom_gfx_manifest_stamp_;
   int catalog_family_index_ = 0;
   int catalog_raw_subtype_ = 0;
   ImGuiTextFilter catalog_filter_;
@@ -281,6 +299,22 @@ class SpriteEditor : public Editor {
   void DrawZSpriteOnCanvas();
 
   // Graphics pipeline
+  struct PreviewPipeline {
+    PreviewSyncState* sync = nullptr;
+    SpriteDrawer* drawer = nullptr;
+    std::vector<uint8_t>* gfx_buffer = nullptr;
+    gfx::PaletteGroup* palettes = nullptr;
+    gui::Canvas* sprite_canvas = nullptr;
+    gui::Canvas* sheet_canvas = nullptr;
+    uint8_t* sheets = nullptr;
+    bool* gfx_buffer_loaded = nullptr;
+    bool* preview_needs_update = nullptr;
+    absl::Status* graphics_status = nullptr;
+    absl::Status* palette_status = nullptr;
+    int* selected_sheet_tile_id = nullptr;
+  };
+  PreviewPipeline Pipeline(bool use_asset_binding);
+  void SelectSheetTileFromPicker(int tile_id, bool use_asset_binding);
   void RefreshSpritePreviewGraphics(bool use_asset_binding,
                                     bool force_active_buffer = false);
   void LoadSpriteGraphicsBuffer(bool use_asset_binding = true);
@@ -370,10 +404,17 @@ class SpriteEditor : public Editor {
   std::vector<uint8_t> sprite_gfx_buffer_;  // 8BPP combined sheets buffer
   gfx::PaletteGroup sprite_palettes_;       // Loaded sprite palettes
   bool gfx_buffer_loaded_ = false;
-  bool preview_uses_asset_graphics_ = false;
+  SpriteDrawer vanilla_sprite_drawer_;
+  std::vector<uint8_t> vanilla_gfx_buffer_;
+  gfx::PaletteGroup vanilla_palettes_;
+  bool vanilla_gfx_buffer_loaded_ = false;
   std::array<gfx::Bitmap, 8> external_sheet_previews_;
   PreviewSyncState vanilla_sync_;
   PreviewSyncState custom_sync_;
+  int selected_sheet_tile_id_ = -1;
+  int vanilla_selected_sheet_tile_id_ = -1;
+  SpriteMode active_mode_ = SpriteMode::kVanilla;
+  uint64_t rom_reload_generation_ = 0;
 
   // ============================================================
   // Spriteset-aware preview
@@ -407,6 +448,13 @@ class SpriteEditor : public Editor {
   gui::Canvas graphics_sheet_canvas_{"GraphicsSheetCanvas",
                                      ImVec2(0x80 * 2 + 2, 0x40 * 8 + 2),
                                      gui::CanvasGridSize::k16x16};
+
+  gui::Canvas vanilla_sprite_canvas_{
+      "VanillaSpriteCanvas", ImVec2(0x200, 0x200), gui::CanvasGridSize::k32x32};
+
+  gui::Canvas vanilla_sheet_canvas_{"VanillaGraphicsSheetCanvas",
+                                    ImVec2(0x80 * 2 + 2, 0x40 * 8 + 2),
+                                    gui::CanvasGridSize::k16x16};
 
   // ============================================================
   // Undo State

@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <system_error>
 #include <utility>
 
@@ -101,6 +103,19 @@ fs::path NotesPathFor(const project::YazeProject* project) {
     }
   }
   return root / zelda3::kSpriteNotesFileName;
+}
+
+std::string FileStamp(const fs::path& path) {
+  if (path.empty())
+    return {};
+  std::error_code error;
+  const auto mtime = fs::last_write_time(path, error);
+  if (error)
+    return "missing";
+  const auto size = fs::file_size(path, error);
+  if (error)
+    return "missing";
+  return absl::StrCat(mtime.time_since_epoch().count(), ":", size);
 }
 
 void AddPlacement(std::vector<SpritePlacement>& list,
@@ -328,10 +343,41 @@ SpriteDirectoryView::SpriteDirectoryView()
     : notes_(std::make_shared<NotesState>()) {}
 
 void SpriteDirectoryView::Refresh(const SpriteDirectoryContext& context) {
+  if (context.session_id == std::numeric_limits<size_t>::max()) {
+    source_key_.clear();
+    entries_.clear();
+    directory_problem_.clear();
+    npc_roster_ = {};
+    roster_problem_.clear();
+    quest_context_.Clear();
+    notes_ = std::make_shared<NotesState>();
+    placements_scanned_ = false;
+    placements_.clear();
+    placement_problem_.clear();
+    messages_scanned_ = false;
+    message_links_.clear();
+    return;
+  }
+
   const fs::path code_root = CodeRootFor(context.project);
   const fs::path notes_path = NotesPathFor(context.project);
-  const std::string key =
-      absl::StrCat(code_root.string(), "|", notes_path.string());
+  const std::string catalog_stamp =
+      code_root.empty()
+          ? ""
+          : FileStamp(code_root / zelda3::kProjectSpriteCatalogPath);
+  const std::string roster_stamp =
+      code_root.empty() ? ""
+                        : FileStamp(code_root / zelda3::kProjectNpcRosterPath);
+  const std::string quest_stamp =
+      code_root.empty()
+          ? ""
+          : FileStamp(code_root / "Data" / "npcs" / "quest_tracker.json");
+  const std::string key = absl::StrCat(
+      code_root.string(), "|", notes_path.string(), "|", catalog_stamp, "|",
+      roster_stamp, "|", quest_stamp, "|",
+      reinterpret_cast<uintptr_t>(context.rom), ":",
+      (context.rom && context.rom->is_loaded()) ? context.rom->size() : 0, ":",
+      context.session_id);
   if (!entries_.empty() && key == source_key_)
     return;
   source_key_ = key;
