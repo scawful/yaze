@@ -858,7 +858,7 @@ absl::StatusOr<uint64_t> GraphicsScratchView::OpenPreviewTargetAsset(
     const std::string& name, uint16_t tile_index,
     const std::array<uint8_t, 64>& tile_pixels,
     const gfx::SnesPalette& palette) {
-  if (!loaded_) {
+  if (!load_ok_) {
     PrepareCommand().IgnoreError();
   }
   // Preview bridge buffers operate in-memory even if no scratch JSON exists.
