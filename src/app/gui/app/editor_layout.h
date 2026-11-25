@@ -174,7 +174,31 @@ class PanelWindow {
                        std::function<void()> callback);
 
   /** Next Begin() clears docking so the window opens floating. */
-  void RequestForceUndock() { force_undock_ = true; }
+  void RequestForceUndock() {
+    force_undock_ = true;
+    force_dock_ = false;
+  }
+
+  /** Next Begin() docks the window back into target_dock_id (or main dock). */
+  void RequestForceDock(ImGuiID target_dock_id = 0) {
+    force_dock_ = true;
+    force_dock_target_id_ = target_dock_id;
+    force_undock_ = false;
+  }
+
+  // Pop-out / dock-back toggle button in panel header
+  void SetPopoutToggleable(bool toggleable) { popout_toggleable_ = toggleable; }
+  bool IsPopoutToggleable() const { return popout_toggleable_; }
+  void SetPopoutToggleCallback(std::function<void(bool pop_out)> callback) {
+    on_popout_toggled_ = std::move(callback);
+  }
+  bool IsPoppedOut() const { return is_popped_out_; }
+  ImGuiID last_dock_id() const { return last_dock_id_; }
+  void SetLastDockId(ImGuiID dock_id) {
+    if (dock_id != 0) {
+      last_dock_id_ = dock_id;
+    }
+  }
 
   struct NativePlacement {
     std::optional<ImGuiID> dock_id;
@@ -241,6 +265,12 @@ class PanelWindow {
   bool save_settings_ =
       true;  // If false, uses ImGuiWindowFlags_NoSavedSettings
   bool force_undock_ = false;
+  bool force_dock_ = false;
+  ImGuiID force_dock_target_id_ = 0;
+  ImGuiID last_dock_id_ = 0;
+  bool is_popped_out_ = false;
+  bool popout_toggleable_ = false;
+  std::function<void(bool)> on_popout_toggled_;
 
   // Header buttons
   struct HeaderButton {

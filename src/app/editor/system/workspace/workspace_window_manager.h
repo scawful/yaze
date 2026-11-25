@@ -320,11 +320,19 @@ class WorkspaceWindowManager {
     return OpenWindowImpl(session_id, base_window_id);
   }
   bool OpenWindowFloating(size_t session_id, const std::string& base_window_id);
-  bool OpenProjectViewWindow(size_t session_id, const std::string& panel_id,
-                             std::optional<uint32_t> dock_id, bool focus,
-                             int cascade_slot,
-                             std::optional<std::array<float, 4>> frame =
-                                 std::nullopt);
+  bool PopOutWindow(size_t session_id, const std::string& base_window_id);
+  bool DockWindowToMain(size_t session_id, const std::string& base_window_id);
+  bool IsWindowPoppedOut(size_t session_id,
+                         const std::string& base_window_id) const;
+  int PopOutEditorCategory(size_t session_id, const std::string& category);
+  int DockCategoryToMain(size_t session_id, const std::string& category);
+  int DockAllPoppedToMain(size_t session_id);
+  void DrawWindowBrowser(size_t session_id,
+                         const std::string& category_filter = "");
+  bool OpenProjectViewWindow(
+      size_t session_id, const std::string& panel_id,
+      std::optional<uint32_t> dock_id, bool focus, int cascade_slot,
+      std::optional<std::array<float, 4>> frame = std::nullopt);
   bool IsProjectViewWindow(size_t session_id,
                            const std::string& panel_id) const;
   bool CloseWindow(size_t session_id, const std::string& base_window_id) {
@@ -796,6 +804,22 @@ class WorkspaceWindowManager {
   bool OpenWindowFloating(const std::string& base_window_id) {
     return OpenWindowFloating(active_session_, base_window_id);
   }
+  bool PopOutWindow(const std::string& base_window_id) {
+    return PopOutWindow(active_session_, base_window_id);
+  }
+  bool DockWindowToMain(const std::string& base_window_id) {
+    return DockWindowToMain(active_session_, base_window_id);
+  }
+  bool IsWindowPoppedOut(const std::string& base_window_id) const {
+    return IsWindowPoppedOut(active_session_, base_window_id);
+  }
+  int PopOutEditorCategory(const std::string& category) {
+    return PopOutEditorCategory(active_session_, category);
+  }
+  int DockCategoryToMain(const std::string& category) {
+    return DockCategoryToMain(active_session_, category);
+  }
+  int DockAllPoppedToMain() { return DockAllPoppedToMain(active_session_); }
   bool CloseWindow(const std::string& base_window_id) {
     return CloseWindowImpl(active_session_, base_window_id);
   }
@@ -1039,6 +1063,9 @@ class WorkspaceWindowManager {
     // when the user never actually opened the panel in the prior session.
     std::unordered_map<std::string, bool> pending_pinned_base_ids;
     std::unordered_set<std::string> pending_float_window_ids;
+    std::unordered_set<std::string> popped_out_window_ids;
+    std::unordered_map<std::string, uint32_t> pending_dock_window_ids;
+    std::unordered_map<std::string, uint32_t> last_dock_ids;
     struct ProjectViewWindow {
       std::optional<uint32_t> pending_dock;
       std::optional<std::array<float, 4>> pending_frame;

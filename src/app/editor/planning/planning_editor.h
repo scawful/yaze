@@ -13,7 +13,13 @@
 #include "core/planning_ops_index.h"
 #include "core/project_plan.h"
 
+namespace yaze::core {
+struct HackManifest;
+}  // namespace yaze::core
+
 namespace yaze::editor {
+
+struct PlanningBoardSnapshot;
 
 enum class PlanningQueueFilter {
   kOpen = 0,
@@ -22,6 +28,47 @@ enum class PlanningQueueFilter {
   kHeld,
   kAll,
 };
+
+enum class PendingDesignKind {
+  kOverworldMap = 0,
+  kDungeonRoom,
+};
+
+enum class PendingDesignCategory {
+  kBugOrTodo = 0,
+  kOpenDesign,
+  kPlanStepOrItem,
+};
+
+enum class PendingDesignFilter {
+  kAll = 0,
+  kRooms,
+  kMaps,
+  kBugsOrTodo,
+  kOpenDesign,
+};
+
+struct PendingDesignTarget {
+  PendingDesignKind kind = PendingDesignKind::kOverworldMap;
+  int numeric_id = -1;
+  std::string hex_label;
+  std::string target;
+  std::string title;
+  std::string detail;
+  std::string source;
+  PendingDesignCategory category = PendingDesignCategory::kPlanStepOrItem;
+  std::string atlas_pin_id;
+  int priority = 100;
+};
+
+std::vector<PendingDesignTarget> CollectPendingMapsAndRooms(
+    const PlanningBoardSnapshot* board, const core::ProjectPlan* plan,
+    const core::PlanningOpsSnapshot* ops = nullptr,
+    const core::HackManifest* manifest = nullptr);
+
+std::vector<PendingDesignTarget> FilterPendingMapsAndRooms(
+    const std::vector<PendingDesignTarget>& targets, PendingDesignFilter filter,
+    std::string_view query = {});
 
 // Pure queue filter helper (unit-tested directly without an ImGui frame).
 std::vector<int> FilterPlanningQueueItems(
@@ -102,13 +149,16 @@ class PlanningEditor : public Editor {
   void DrawTargets(const std::vector<std::string>& targets, const char* id);
   void OpenTarget(const std::string& target);
   void EnsureOpsSnapshotFresh();
+  void EnsureBoardSnapshotFresh();
   void EnsureCustomGfxCatalogFresh();
+  void DrawPendingMapsAndRoomsHub();
   void DrawOpsLocksBanner(const core::PlanningOpsSnapshot& snapshot);
   void DrawOpsQueueTable(const core::PlanningOpsSnapshot& snapshot);
   void DrawOpsReviewPulse(const core::PlanningOpsSnapshot& snapshot);
   void DrawOpsPlanHealth(const core::PlanningOpsSnapshot& snapshot);
   void DrawOpsCatalogAndAssets();
   void OpenAgentWindow(const std::string& window_id);
+  void OpenOrPopOutBoardWindow(std::string_view display_name, bool pop_out);
   void MarkDirty() { dirty_ = true; }
 
   enum class RemovalKind { kNone, kStep, kItem };
@@ -160,6 +210,12 @@ class PlanningEditor : public Editor {
   std::string ops_catalog_loaded_path_;
   bool ops_catalog_is_project_ = false;
   std::string ops_catalog_search_;
+
+  std::shared_ptr<PlanningBoardSnapshot> board_snapshot_;
+  std::string board_snapshot_project_path_;
+  bool board_snapshot_dirty_ = true;
+  PendingDesignFilter pending_design_filter_ = PendingDesignFilter::kAll;
+  std::string pending_design_search_;
 };
 
 }  // namespace yaze::editor

@@ -9,6 +9,7 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_join.h"
 #include "app/editor/core/panel_registration.h"
 #include "app/editor/hack/workflow/hack_workflow_backend.h"
 #include "app/editor/oracle/oracle_atlas_bridge.h"
@@ -389,6 +390,15 @@ void ItemProgressionPanel::Draw(bool* /*p_open*/) {
       case ViewTab::kQuestsAndTrading:
         DrawQuestsAndTradingView();
         break;
+      case ViewTab::kUses:
+        DrawUsesView();
+        break;
+      case ViewTab::kFocus:
+        DrawFocusView();
+        break;
+      case ViewTab::kUpdates:
+        DrawUpdatesView();
+        break;
     }
   }
   ImGui::EndChild();
@@ -419,6 +429,9 @@ void ItemProgressionPanel::DrawToolbar() {
       {ViewTab::kStoryGraph, "Story Graph"},
       {ViewTab::kTable, "Table"},
       {ViewTab::kQuestsAndTrading, "Quests & Trading"},
+      {ViewTab::kUses, "Uses"},
+      {ViewTab::kFocus, "Focus"},
+      {ViewTab::kUpdates, "Updates"},
   };
   for (size_t i = 0; i < std::size(kTabs); ++i) {
     if (i > 0)
@@ -433,14 +446,19 @@ void ItemProgressionPanel::DrawToolbar() {
                     accent_col, gui::ConvertColorToImVec4(theme.text_primary),
                     gui::ConvertColorToImVec4(theme.background))
               : gui::ConvertColorToImVec4(theme.text_primary)}});
-    if (ImGui::SmallButton(kTabs[i].label)) {
+    std::string label = kTabs[i].label;
+    if (kTabs[i].tab == ViewTab::kUpdates && !snapshot_.updates.empty()) {
+      label = absl::StrFormat("Updates (%zu)", snapshot_.updates.size());
+    }
+    if (ImGui::SmallButton(label.c_str())) {
       active_view_ = kTabs[i].tab;
     }
   }
 
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(210.0f);
-  ImGui::InputTextWithHint("##prog_q", "Search items, rooms, SRAM...",
+  ImGui::SetNextItemWidth(
+      std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 14.0f));
+  ImGui::InputTextWithHint("##prog_q", "Search items, rooms, updates...",
                            &search_query_);
   if (!search_query_.empty()) {
     ImGui::SameLine();
@@ -1933,6 +1951,716 @@ void ItemProgressionPanel::DrawDetailInspector() {
       }
     }
   }
+}
+
+ItemProgressionPanel::ItemUsageSummary
+ItemProgressionPanel::BuildItemUsageSummary(
+    const std::string& item_id, const core::ProjectPlan* plan) const {
+  ItemUsageSummary summary;
+  summary.entry = snapshot_.FindEntry(item_id);
+  if (summary.entry == nullptr) {
+    return summary;
+  }
+  const TrackerEntry& e = *summary.entry;
+  summary.pickup_beat = snapshot_.FindBeat(e.beat);
+
+  std::unordered_set<std::string> seen_targets;
+  auto push_targets = [&](const std::vector<NavigationTarget>& list) {
+    for (const auto& t : list) {
+      if (seen_targets.insert(t.target).second) {
+        summary.targets.push_back(t);
+      }
+    }
+  };
+
+  push_targets(ExtractNavigationTargetsForEntry(e, manifest_));
+
+  auto matches_entry = [&](std::string_view text) {
+    if (text.empty()) {
+      return false;
+    }
+    return ContainsFold(text, e.id) || ContainsFold(text, e.name) ||
+           (!e.short_name.empty() && e.short_name.size() >= 3 &&
+            ContainsFold(text, e.short_name));
+  };
+
+  for (const auto& b : snapshot_.beats) {
+    if (b.id != e.beat &&
+        (matches_entry(b.needs) || matches_entry(b.subtitle) ||
+         matches_entry(b.label))) {
+      summary.dependent_beats.push_back(&b);
+    }
+  }
+
+  std::unordered_set<std::string> seen_peers;
+  for (const auto& grp : snapshot_.upgrade_groups) {
+    if (std::find(grp.ids.begin(), grp.ids.end(), e.id) == grp.ids.end()) {
+      continue;
+    }
+    for (const auto& peer_id : grp.ids) {
+      if (peer_id == e.id || !seen_peers.insert(peer_id).second) {
+        continue;
+      }
+      if (const TrackerEntry* peer = snapshot_.FindEntry(peer_id)) {
+        summary.upgrade_peers.push_back(peer);
+      }
+    }
+  }
+
+  for (const auto& q : snapshot_.quests) {
+    bool hit = matches_entry(q.label) || matches_entry(q.notes) ||
+               matches_entry(q.quest_id);
+    for (const auto& st : q.stages) {
+      if (hit) {
+        break;
+      }
+      if (matches_entry(st.label) || matches_entry(st.map_label)) {
+        hit = true;
+      }
+    }
+    if (hit) {
+      summary.quests.push_back(&q);
+      push_targets(ExtractNavigationTargetsForQuest(q, manifest_));
+    }
+  }
+
+  for (const auto& call : snapshot_.open_calls) {
+    if (std::find(call.ids.begin(), call.ids.end(), e.id) != call.ids.end() ||
+        matches_entry(call.text)) {
+      summary.open_calls.push_back(&call);
+      push_targets(ExtractNavigationTargets(call.text, manifest_));
+    }
+  }
+
+  if (plan != nullptr) {
+    for (const auto& pi : plan->route_items) {
+      const bool direct_match =
+          absl::EqualsIgnoreCase(pi.id, e.id) || matches_entry(pi.name);
+      const bool needs_match = std::any_of(
+          pi.needs.begin(), pi.needs.end(), [&](const core::PlanNeed& need) {
+            return matches_entry(need.what) || matches_entry(need.step);
+          });
+      if (direct_match) {
+        for (const auto& need : pi.needs) {
+          summary.plan_needs.push_back(
+              absl::StrCat(pi.name, " requires ", need.what,
+                           need.step.empty() ? "" : " (" + need.step + ")"));
+        }
+        push_targets(ExtractNavigationTargets(
+            absl::StrCat(pi.where, " ", pi.note), manifest_, pi.step));
+      } else if (needs_match) {
+        summary.plan_needs.push_back("Used by plan item: " + pi.name);
+        push_targets(ExtractNavigationTargets(
+            absl::StrCat(pi.where, " ", pi.note), manifest_, pi.step));
+      }
+    }
+    for (const auto& rs : plan->route_steps) {
+      if (matches_entry(rs.title) || matches_entry(rs.note)) {
+        summary.plan_needs.push_back("Route step " + rs.id + ": " + rs.title);
+        for (const auto& t : rs.targets) {
+          push_targets(ExtractNavigationTargets(t, manifest_, rs.id));
+        }
+      }
+    }
+  }
+
+  return summary;
+}
+
+bool ItemProgressionPanel::MatchesUpdateFilter(
+    const PlanningBoardUpdate& update) const {
+  switch (update_status_filter_) {
+    case UpdateStatusFilter::kAll:
+      break;
+    case UpdateStatusFilter::kNeedsYou:
+      if (update.status != "needs-you") {
+        return false;
+      }
+      break;
+    case UpdateStatusFilter::kBlocked:
+      if (update.status != "blocked") {
+        return false;
+      }
+      break;
+    case UpdateStatusFilter::kWorking:
+      if (update.status != "working") {
+        return false;
+      }
+      break;
+    case UpdateStatusFilter::kDone:
+      if (update.status != "done") {
+        return false;
+      }
+      break;
+    case UpdateStatusFilter::kNote:
+      if (update.status != "note") {
+        return false;
+      }
+      break;
+  }
+  if (!search_query_.empty()) {
+    bool hit = ContainsFold(update.agent, search_query_) ||
+               ContainsFold(update.status, search_query_) ||
+               ContainsFold(update.text, search_query_) ||
+               ContainsFold(update.ref, search_query_) ||
+               ContainsFold(update.board, search_query_) ||
+               ContainsFold(update.folder, search_query_);
+    for (const auto& id : update.ids) {
+      if (hit) {
+        break;
+      }
+      if (ContainsFold(id, search_query_)) {
+        hit = true;
+      } else if (const auto* entry = snapshot_.FindEntry(id)) {
+        hit = ContainsFold(entry->name, search_query_);
+      }
+    }
+    if (!hit) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::vector<const PlanningBoardUpdate*> ItemProgressionPanel::FilteredUpdates()
+    const {
+  std::vector<const PlanningBoardUpdate*> result;
+  for (const auto& u : snapshot_.updates) {
+    if (MatchesUpdateFilter(u)) {
+      result.push_back(&u);
+    }
+  }
+  return result;
+}
+
+void ItemProgressionPanel::DrawUsesView() {
+  if (snapshot_.entries.empty()) {
+    ImGui::TextDisabled("No progression entries loaded.");
+    return;
+  }
+
+  // Resolve cached project plan if available for dependency enrichment.
+  const core::ProjectPlan* active_plan = nullptr;
+  if (auto* project = ContentRegistry::Context::current_project()) {
+    const std::string ppath = project->PlanningFilePath();
+    if (!ppath.empty()) {
+      if (!cached_plan_attempted_ || cached_plan_path_ != ppath) {
+        cached_plan_path_ = ppath;
+        cached_plan_attempted_ = true;
+        cached_project_plan_.reset();
+        auto loaded = core::ProjectPlan::LoadFromFile(ppath);
+        if (loaded.ok()) {
+          cached_project_plan_ = std::move(*loaded);
+        }
+      }
+      if (cached_project_plan_.has_value()) {
+        active_plan = &(*cached_project_plan_);
+      }
+    }
+  }
+
+  if (selection_kind_ == SelectionKind::kItem && !selected_id_.empty()) {
+    uses_item_id_ = selected_id_;
+  }
+  if (uses_item_id_.empty() || snapshot_.FindEntry(uses_item_id_) == nullptr) {
+    uses_item_id_ = snapshot_.entries.front().id;
+  }
+
+  const float list_w = std::min(ImGui::GetContentRegionAvail().x * 0.30f,
+                                ImGui::GetFontSize() * 18.0f);
+  if (ImGui::BeginChild("##uses_item_list",
+                        ImVec2(std::max(150.0f, list_w), 0.0f),
+                        ImGuiChildFlags_Borders)) {
+    ImGui::TextDisabled("Items");
+    ImGui::Separator();
+    for (const auto& e : snapshot_.entries) {
+      if (!MatchesFilter(e)) {
+        continue;
+      }
+      const bool is_cur = e.id == uses_item_id_;
+      gui::IdScope row_id(e.id.c_str());
+      DrawInlineIcon(e.icon, 16.0f);
+      ImGui::SameLine();
+      if (ImGui::Selectable(e.name.c_str(), is_cur)) {
+        uses_item_id_ = e.id;
+        SelectItem(e.id);
+      }
+    }
+  }
+  ImGui::EndChild();
+
+  ImGui::SameLine();
+  if (ImGui::BeginChild("##uses_detail", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_Borders)) {
+    const ItemUsageSummary summary =
+        BuildItemUsageSummary(uses_item_id_, active_plan);
+    if (summary.entry == nullptr) {
+      ImGui::TextDisabled(
+          "Select an item to inspect its dependencies and uses.");
+    } else {
+      const TrackerEntry& e = *summary.entry;
+      DrawInlineIcon(e.icon, 26.0f);
+      ImGui::SameLine();
+      ImGui::Text("%s", e.name.c_str());
+      ImGui::SameLine();
+      gui::StatusBadge(KindDisplayLabel(e.kind).c_str(), gui::ButtonType::Info);
+      if (e.is_open) {
+        ImGui::SameLine();
+        gui::StatusBadge("OPEN", gui::ButtonType::Warning);
+      } else if (e.is_landed) {
+        ImGui::SameLine();
+        gui::StatusBadge("LANDED", gui::ButtonType::Success);
+      }
+
+      ImGui::TextDisabled("Pickup Beat: %s  |  Receipt: %s  |  SRAM: %s",
+                          summary.pickup_beat
+                              ? (summary.pickup_beat->short_label + " · " +
+                                 summary.pickup_beat->label)
+                                    .c_str()
+                              : e.beat.c_str(),
+                          e.receipt.empty() ? "-" : e.receipt.c_str(),
+                          e.sram.empty() ? "-" : e.sram.c_str());
+      ImGui::TextWrapped("Location: %s", e.location.c_str());
+      if (!e.note.empty()) {
+        ImGui::TextWrapped("Notes: %s", e.note.c_str());
+      }
+
+      ImGui::SeparatorText("Maps & Rooms (1-Click Jump)");
+      if (summary.targets.empty()) {
+        ImGui::TextDisabled("No explicit room/map targets extracted.");
+      } else {
+        for (size_t i = 0; i < summary.targets.size(); ++i) {
+          if (i > 0) {
+            ImGui::SameLine();
+          }
+          const auto& t = summary.targets[i];
+          gui::IdScope tid(static_cast<int>(i));
+          const char* icon =
+              t.kind == NavigationTarget::Kind::kDungeonRoom
+                  ? ICON_MD_VIEW_MODULE
+                  : (t.kind == NavigationTarget::Kind::kOverworldMap
+                         ? ICON_MD_MAP
+                         : ICON_MD_PUBLIC);
+          const std::string btn = absl::StrFormat("%s %s", icon, t.label);
+          if (ImGui::SmallButton(btn.c_str())) {
+            (void)DispatchProjectWorkflowTargetJump(t.target);
+          }
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton(ICON_MD_PUBLIC " World Atlas##uses_atlas")) {
+          const auto& first = summary.targets.front();
+          if (first.kind == NavigationTarget::Kind::kDungeonRoom &&
+              first.numeric_id >= 0) {
+            OracleAtlasBridge::Get().FocusDungeonRoom(first.numeric_id, e.name,
+                                                      e.beat);
+          } else if (first.kind == NavigationTarget::Kind::kOverworldMap &&
+                     first.numeric_id >= 0) {
+            OracleAtlasBridge::Get().FocusOverworldMap(first.numeric_id, e.name,
+                                                       e.beat);
+          } else {
+            OracleAtlasBridge::Get().FocusBeat(e.beat);
+          }
+          OpenWorkflowPanel("oracle.world_atlas");
+        }
+      }
+
+      ImGui::SeparatorText("Beat Dependencies & Route Needs");
+      if (summary.dependent_beats.empty() && summary.plan_needs.empty()) {
+        ImGui::TextDisabled(
+            "No downstream beat gates or plan dependencies recorded.");
+      } else {
+        for (const auto* b : summary.dependent_beats) {
+          gui::IdScope bid(b->id.c_str());
+          if (ImGui::SmallButton(b->short_label.c_str())) {
+            focus_beat_id_ = b->id;
+            active_view_ = ViewTab::kFocus;
+            SelectBeat(b->id);
+          }
+          ImGui::SameLine();
+          ImGui::TextWrapped("%s — Needs: %s", b->label.c_str(),
+                             b->needs.c_str());
+        }
+        for (const auto& need_line : summary.plan_needs) {
+          ImGui::BulletText("%s", need_line.c_str());
+        }
+      }
+
+      if (!summary.upgrade_peers.empty()) {
+        ImGui::SeparatorText("Upgrade Chain");
+        for (size_t i = 0; i < summary.upgrade_peers.size(); ++i) {
+          if (i > 0) {
+            ImGui::SameLine();
+          }
+          const auto* peer = summary.upgrade_peers[i];
+          gui::IdScope pid(peer->id.c_str());
+          if (ImGui::SmallButton(peer->name.c_str())) {
+            uses_item_id_ = peer->id;
+            SelectItem(peer->id);
+          }
+        }
+      }
+
+      if (!summary.quests.empty()) {
+        ImGui::SeparatorText("Quests");
+        for (const auto* q : summary.quests) {
+          gui::IdScope qid(q->quest_id.c_str());
+          if (ImGui::SmallButton(q->label.c_str())) {
+            selection_kind_ = SelectionKind::kQuest;
+            selected_id_ = q->quest_id;
+          }
+          if (!q->notes.empty()) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", q->notes.c_str());
+          }
+        }
+      }
+
+      if (!summary.open_calls.empty()) {
+        ImGui::SeparatorText("Open Calls");
+        for (const auto* c : summary.open_calls) {
+          ImGui::BulletText("[%s] %s", c->key.c_str(), c->text.c_str());
+        }
+      }
+    }
+  }
+  ImGui::EndChild();
+}
+
+void ItemProgressionPanel::DrawFocusView() {
+  if (snapshot_.beats.empty()) {
+    ImGui::TextDisabled("No story beats loaded.");
+    return;
+  }
+
+  if (selection_kind_ == SelectionKind::kBeat && !selected_id_.empty()) {
+    focus_beat_id_ = selected_id_;
+  }
+  int beat_idx = 0;
+  if (!focus_beat_id_.empty()) {
+    if (auto it = snapshot_.beat_index_by_id.find(focus_beat_id_);
+        it != snapshot_.beat_index_by_id.end()) {
+      beat_idx = it->second;
+    }
+  }
+  beat_idx =
+      std::clamp(beat_idx, 0, static_cast<int>(snapshot_.beats.size()) - 1);
+  focus_beat_id_ = snapshot_.beats[static_cast<size_t>(beat_idx)].id;
+  const TrackerBeat& beat = snapshot_.beats[static_cast<size_t>(beat_idx)];
+
+  // Top Beat Navigation Bar
+  {
+    gui::DisabledScope prev_dis(beat_idx <= 0);
+    if (ImGui::SmallButton(ICON_MD_CHEVRON_LEFT " Prev Beat")) {
+      focus_beat_id_ = snapshot_.beats[static_cast<size_t>(beat_idx - 1)].id;
+      SelectBeat(focus_beat_id_);
+    }
+  }
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x * 0.45f,
+                                   ImGui::GetFontSize() * 18.0f));
+  const std::string preview = absl::StrFormat("Act %d · %s (%s)", beat.act,
+                                              beat.short_label, beat.label);
+  if (ImGui::BeginCombo("##focus_beat_combo", preview.c_str())) {
+    for (const auto& b : snapshot_.beats) {
+      const bool sel = b.id == beat.id;
+      const std::string opt =
+          absl::StrFormat("Act %d · %s — %s", b.act, b.short_label, b.label);
+      if (ImGui::Selectable(opt.c_str(), sel)) {
+        focus_beat_id_ = b.id;
+        SelectBeat(b.id);
+      }
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::SameLine();
+  {
+    gui::DisabledScope next_dis(beat_idx + 1 >=
+                                static_cast<int>(snapshot_.beats.size()));
+    if (ImGui::SmallButton("Next Beat " ICON_MD_CHEVRON_RIGHT)) {
+      focus_beat_id_ = snapshot_.beats[static_cast<size_t>(beat_idx + 1)].id;
+      SelectBeat(focus_beat_id_);
+    }
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_PUBLIC " Highlight Beat in Atlas")) {
+    OracleAtlasBridge::Get().FocusBeat(beat.id);
+    OpenWorkflowPanel("oracle.world_atlas");
+  }
+
+  // Beat Header + Needs Prerequisite Banner
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 banner_bg = gui::ConvertColorToImVec4(theme.surface);
+  {
+    gui::StyleColorGuard bg_guard({{ImGuiCol_ChildBg, banner_bg}});
+    if (ImGui::BeginChild(
+            "##focus_needs_banner", ImVec2(0.0f, 0.0f),
+            ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
+      gui::StatusBadge(
+          absl::StrFormat("ACT %d · %s", beat.act, beat.short_label).c_str(),
+          gui::ButtonType::Info);
+      ImGui::SameLine();
+      ImGui::Text("%s", beat.label.c_str());
+      if (!beat.subtitle.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%s)", beat.subtitle.c_str());
+      }
+      gui::StatusBadge("NEEDS", gui::ButtonType::Warning);
+      ImGui::SameLine();
+      ImGui::TextWrapped("%s", beat.needs.empty() ? "No prerequisites recorded"
+                                                  : beat.needs.c_str());
+      const auto beat_targets =
+          ExtractNavigationTargetsForBeat(beat, snapshot_.entries, manifest_);
+      DrawNavigationButtons(beat_targets, beat.id, beat.label);
+    }
+    ImGui::EndChild();
+  }
+
+  ImGui::Spacing();
+  if (ImGui::BeginChild("##focus_items_scroll", ImVec2(0.0f, 0.0f), false)) {
+    std::vector<const TrackerEntry*> planned_here;
+    std::vector<const TrackerEntry*> early_here;
+    std::vector<const TrackerEntry*> open_here;
+    for (const auto& e : snapshot_.entries) {
+      if (!MatchesFilter(e)) {
+        continue;
+      }
+      if (e.beat == beat.id) {
+        planned_here.push_back(&e);
+        if (e.is_open) {
+          open_here.push_back(&e);
+        }
+      } else if (e.earliest_index <= beat.index && beat.index < e.beat_index) {
+        early_here.push_back(&e);
+      }
+    }
+
+    auto draw_entry_card = [&](const TrackerEntry* ep, const char* tag) {
+      const TrackerEntry& e = *ep;
+      gui::IdScope card_id(absl::StrCat(tag, "_", e.id).c_str());
+      if (ImGui::BeginChild(
+              "##card", ImVec2(0.0f, 0.0f),
+              ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
+        DrawInlineIcon(e.icon, 20.0f);
+        ImGui::SameLine();
+        if (ImGui::SmallButton(e.name.c_str())) {
+          SelectItem(e.id);
+        }
+        ImGui::SameLine();
+        gui::StatusBadge(KindDisplayLabel(e.kind).c_str(),
+                         gui::ButtonType::Info);
+        if (e.is_open) {
+          ImGui::SameLine();
+          gui::StatusBadge("OPEN", gui::ButtonType::Warning);
+        } else if (e.is_landed) {
+          ImGui::SameLine();
+          gui::StatusBadge("LANDED", gui::ButtonType::Success);
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Uses")) {
+          uses_item_id_ = e.id;
+          active_view_ = ViewTab::kUses;
+          SelectItem(e.id);
+        }
+        if (!e.location.empty()) {
+          ImGui::TextWrapped("%s", e.location.c_str());
+        }
+        const auto targets = ExtractNavigationTargetsForEntry(e, manifest_);
+        for (size_t i = 0; i < targets.size(); ++i) {
+          if (i > 0) {
+            ImGui::SameLine();
+          }
+          gui::IdScope tid(static_cast<int>(i));
+          const std::string jump_label = absl::StrFormat(
+              "%s Open %s",
+              targets[i].kind == NavigationTarget::Kind::kDungeonRoom
+                  ? ICON_MD_VIEW_MODULE
+                  : ICON_MD_MAP,
+              targets[i].label);
+          if (ImGui::SmallButton(jump_label.c_str())) {
+            (void)DispatchProjectWorkflowTargetJump(targets[i].target);
+          }
+        }
+      }
+      ImGui::EndChild();
+    };
+
+    ImGui::SeparatorText(absl::StrFormat("Planned at %s (%zu)",
+                                         beat.short_label, planned_here.size())
+                             .c_str());
+    if (planned_here.empty()) {
+      ImGui::TextDisabled("No items matching filter at this beat.");
+    } else {
+      for (const auto* ep : planned_here) {
+        draw_entry_card(ep, "planned");
+      }
+    }
+
+    if (!early_here.empty()) {
+      ImGui::SeparatorText(
+          absl::StrFormat("Reachable Early Here (%zu)", early_here.size())
+              .c_str());
+      for (const auto* ep : early_here) {
+        draw_entry_card(ep, "early");
+      }
+    }
+
+    if (!open_here.empty()) {
+      ImGui::SeparatorText(
+          absl::StrFormat("Open / Needs Design Here (%zu)", open_here.size())
+              .c_str());
+      for (const auto* ep : open_here) {
+        draw_entry_card(ep, "open");
+      }
+    }
+  }
+  ImGui::EndChild();
+}
+
+void ItemProgressionPanel::DrawUpdatesView() {
+  struct StatusPillDef {
+    UpdateStatusFilter filter;
+    const char* status_key;
+    const char* label;
+    gui::ButtonType badge_type;
+  };
+  static constexpr StatusPillDef kPills[] = {
+      {UpdateStatusFilter::kAll, "", "All", gui::ButtonType::Default},
+      {UpdateStatusFilter::kNeedsYou, "needs-you", "Needs You",
+       gui::ButtonType::Error},
+      {UpdateStatusFilter::kBlocked, "blocked", "Blocked",
+       gui::ButtonType::Error},
+      {UpdateStatusFilter::kWorking, "working", "Working",
+       gui::ButtonType::Info},
+      {UpdateStatusFilter::kDone, "done", "Done", gui::ButtonType::Success},
+      {UpdateStatusFilter::kNote, "note", "Note", gui::ButtonType::Default},
+  };
+
+  auto count_status = [&](const char* key) {
+    if (key[0] == '\0') {
+      return static_cast<int>(snapshot_.updates.size());
+    }
+    int n = 0;
+    for (const auto& u : snapshot_.updates) {
+      if (u.status == key) {
+        ++n;
+      }
+    }
+    return n;
+  };
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
+  const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
+  const ImVec4 text_col = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 bg_col = gui::ConvertColorToImVec4(theme.background);
+
+  for (size_t i = 0; i < std::size(kPills); ++i) {
+    if (i > 0) {
+      ImGui::SameLine();
+    }
+    const bool active = update_status_filter_ == kPills[i].filter;
+    gui::StyleColorGuard g(
+        {{ImGuiCol_Button, active ? accent_col : surface_col},
+         {ImGuiCol_Text,
+          active ? gui::TextColorForFill(accent_col, text_col, bg_col)
+                 : text_col}});
+    const std::string pill_lbl = absl::StrFormat(
+        "%s (%d)", kPills[i].label, count_status(kPills[i].status_key));
+    if (ImGui::SmallButton(pill_lbl.c_str())) {
+      update_status_filter_ = kPills[i].filter;
+    }
+  }
+
+  ImGui::Separator();
+  const auto visible = FilteredUpdates();
+  if (visible.empty()) {
+    ImGui::TextDisabled(snapshot_.updates_loaded
+                            ? "No updates match the active filter."
+                            : "No updates.jsonl found in planning_board.");
+    return;
+  }
+
+  if (ImGui::BeginChild("##updates_feed_scroll", ImVec2(0.0f, 0.0f), false)) {
+    for (size_t idx = 0; idx < visible.size(); ++idx) {
+      const auto& u = *visible[idx];
+      gui::IdScope uid(static_cast<int>(idx));
+      if (ImGui::BeginChild(
+              "##upd_card", ImVec2(0.0f, 0.0f),
+              ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
+        gui::ButtonType btype = gui::ButtonType::Default;
+        if (u.status == "needs-you") {
+          btype = gui::ButtonType::Warning;
+        } else if (u.status == "blocked") {
+          btype = gui::ButtonType::Error;
+        } else if (u.status == "working") {
+          btype = gui::ButtonType::Info;
+        } else if (u.status == "done") {
+          btype = gui::ButtonType::Success;
+        }
+        gui::StatusBadge(u.status.empty() ? "note" : u.status.c_str(), btype);
+        ImGui::SameLine();
+        ImGui::Text("%s", u.agent.empty() ? "agent" : u.agent.c_str());
+        if (!u.ts.empty()) {
+          ImGui::SameLine();
+          ImGui::TextDisabled("· %s", u.ts.c_str());
+        }
+        if (!u.board.empty()) {
+          ImGui::SameLine();
+          gui::StatusBadge(("board:" + u.board).c_str(), gui::ButtonType::Info);
+        }
+        ImGui::TextWrapped("%s", u.text.c_str());
+
+        if (!u.ids.empty()) {
+          for (size_t j = 0; j < u.ids.size(); ++j) {
+            if (j > 0) {
+              ImGui::SameLine();
+            }
+            const std::string& item_id = u.ids[j];
+            gui::IdScope iid(item_id.c_str());
+            if (const auto* entry = snapshot_.FindEntry(item_id)) {
+              if (ImGui::SmallButton(entry->short_name.c_str())) {
+                SelectItem(entry->id);
+                uses_item_id_ = entry->id;
+              }
+            } else if (const auto* beat = snapshot_.FindBeat(item_id)) {
+              if (ImGui::SmallButton(beat->short_label.c_str())) {
+                SelectBeat(beat->id);
+                focus_beat_id_ = beat->id;
+              }
+            } else {
+              if (ImGui::SmallButton(item_id.c_str())) {
+                SelectItem(item_id);
+              }
+            }
+          }
+        }
+
+        const auto targets = ExtractNavigationTargets(u.text, manifest_);
+        for (size_t j = 0; j < targets.size(); ++j) {
+          if (j > 0) {
+            ImGui::SameLine();
+          }
+          gui::IdScope tid(static_cast<int>(j));
+          if (ImGui::SmallButton(
+                  absl::StrCat(ICON_MD_OPEN_IN_NEW " ", targets[j].label)
+                      .c_str())) {
+            (void)DispatchProjectWorkflowTargetJump(targets[j].target);
+          }
+        }
+
+        if (!u.ref.empty()) {
+          ImGui::TextDisabled("Ref: %s", u.ref.c_str());
+          ImGui::SameLine();
+          if (gui::CenteredIconButton(ICON_MD_CONTENT_COPY "##copy_upd_ref",
+                                      ImGui::GetFrameHeight())) {
+            ImGui::SetClipboardText(u.ref.c_str());
+          }
+        }
+      }
+      ImGui::EndChild();
+    }
+  }
+  ImGui::EndChild();
 }
 
 REGISTER_PANEL(ItemProgressionPanel);

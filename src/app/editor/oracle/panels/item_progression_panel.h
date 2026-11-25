@@ -13,6 +13,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/core/icons.h"
 #include "core/hack_manifest.h"
+#include "core/project_plan.h"
 #include "imgui/imgui.h"
 
 namespace yaze::editor {
@@ -32,6 +33,18 @@ class ItemProgressionPanel : public WindowContent {
     kStoryGraph,
     kTable,
     kQuestsAndTrading,
+    kUses,
+    kFocus,
+    kUpdates,
+  };
+
+  enum class UpdateStatusFilter {
+    kAll = 0,
+    kNeedsYou,
+    kBlocked,
+    kWorking,
+    kDone,
+    kNote,
   };
 
   enum class QuestSubTab {
@@ -86,12 +99,41 @@ class ItemProgressionPanel : public WindowContent {
   void Draw(bool* p_open) override;
   void OnClose() override;
 
+  struct ItemUsageSummary {
+    const TrackerEntry* entry = nullptr;
+    const TrackerBeat* pickup_beat = nullptr;
+    std::vector<const TrackerBeat*> dependent_beats;
+    std::vector<const TrackerEntry*> upgrade_peers;
+    std::vector<const WorldQuest*> quests;
+    std::vector<const OpenCall*> open_calls;
+    std::vector<std::string> plan_needs;
+    std::vector<NavigationTarget> targets;
+  };
+
   // Helpers exposed for unit testing / external control
   void LoadFromDirectory(const std::filesystem::path& dir);
   const PlanningBoardSnapshot& snapshot() const { return snapshot_; }
   void SelectBeat(const std::string& beat_id);
   void SelectItem(const std::string& item_id);
+  void SetViewTab(ViewTab tab) { active_view_ = tab; }
   ViewTab active_view() const { return active_view_; }
+  void SetUsesItemId(const std::string& item_id) { uses_item_id_ = item_id; }
+  const std::string& uses_item_id() const { return uses_item_id_; }
+  void SetFocusBeatId(const std::string& beat_id) { focus_beat_id_ = beat_id; }
+  const std::string& focus_beat_id() const { return focus_beat_id_; }
+  void SetUpdateStatusFilter(UpdateStatusFilter filter) {
+    update_status_filter_ = filter;
+  }
+  UpdateStatusFilter update_status_filter() const {
+    return update_status_filter_;
+  }
+  void SetSearchQuery(const std::string& query) { search_query_ = query; }
+  const std::string& search_query() const { return search_query_; }
+  ItemUsageSummary BuildItemUsageSummary(
+      const std::string& item_id,
+      const core::ProjectPlan* plan = nullptr) const;
+  bool MatchesUpdateFilter(const PlanningBoardUpdate& update) const;
+  std::vector<const PlanningBoardUpdate*> FilteredUpdates() const;
   SelectionKind selection_kind() const { return selection_kind_; }
   const std::string& selected_id() const { return selected_id_; }
 
@@ -116,6 +158,9 @@ class ItemProgressionPanel : public WindowContent {
   void DrawStoryGraphView();
   void DrawTableView();
   void DrawQuestsAndTradingView();
+  void DrawUsesView();
+  void DrawFocusView();
+  void DrawUpdatesView();
   void DrawQuestsSubTab();
   void DrawTradingChainSubTab();
   void DrawSchedulesSubTab();
@@ -162,6 +207,14 @@ class ItemProgressionPanel : public WindowContent {
   std::string quest_category_filter_ = "all";
   bool quest_scheduled_only_ = false;
   bool day_night_diffs_only_ = true;
+
+  // Uses / Focus / Updates state
+  std::string uses_item_id_;
+  std::string focus_beat_id_;
+  UpdateStatusFilter update_status_filter_ = UpdateStatusFilter::kAll;
+  std::optional<core::ProjectPlan> cached_project_plan_;
+  std::string cached_plan_path_;
+  bool cached_plan_attempted_ = false;
 
   // Current selection
   SelectionKind selection_kind_ = SelectionKind::kNone;
