@@ -10,12 +10,14 @@
 #include <string>
 #include <utility>
 
+#include "absl/strings/str_format.h"
 #include "app/editor/graphics/graphics_editor_state.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
 #include "app/editor/graphics/graphics_sheet_sync.h"
 #include "app/editor/graphics/palette_controls_panel.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/drag_drop.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
@@ -268,7 +270,8 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
       ImGui::SetTooltip("Tile (%d, %d) | Pixel (%d, %d) | Index %u", px / 8,
                         py / 8, px, py, idx);
     }
-    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (!ImGui::GetIO().KeyAlt &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
       const auto mouse = ImGui::GetMousePos();
       browser.art_drag_x = std::clamp(int((mouse.x - origin.x) / (8 * scale)),
                                       0, image.width / 8 - 1);
@@ -276,7 +279,17 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
                                       0, image.height / 8 - 1);
     }
   }
-  if (browser.art_drag_x >= 0 && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+  const auto& selected = browser.art_selection;
+  if (const auto* src = SelectedSource(browser)) {
+    const std::string source_key =
+        src->asset_id.empty() ? src->id : src->asset_id;
+    gui::BeginCatalogArtDragSource(browser.loaded_path.c_str(),
+                                   source_key.c_str(), selected.x, selected.y,
+                                   selected.width, selected.height, image.bpp,
+                                   &browser, src->title.c_str());
+  }
+  if (!ImGui::GetIO().KeyAlt && browser.art_drag_x >= 0 &&
+      ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     const auto mouse = ImGui::GetMousePos();
     const int x = std::clamp(int((mouse.x - origin.x) / (8 * scale)), 0,
                              image.width / 8 - 1);
@@ -293,7 +306,6 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
   }
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
     browser.art_drag_x = browser.art_drag_y = -1;
-  const auto& selected = browser.art_selection;
   draw->AddRect(
       ImVec2(origin.x + selected.x * scale, origin.y + selected.y * scale),
       ImVec2(origin.x + (selected.x + selected.width) * scale,
@@ -301,6 +313,21 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
       ImGui::GetColorU32(gui::GetSelectedColor()), 0.0f, 2.0f,
       ImDrawFlags_None);
   ImGui::EndChild();
+  if (const auto* src = SelectedSource(browser)) {
+    const std::string source_key =
+        src->asset_id.empty() ? src->id : src->asset_id;
+    const std::string drag_label = absl::StrFormat(
+        ICON_MD_DRAG_INDICATOR " Drag %dx%d Crop (%dbpp)##CatalogCropDrag",
+        selected.width, selected.height, image.bpp);
+    ImGui::Button(drag_label.c_str());
+    gui::BeginCatalogArtDragSource(browser.loaded_path.c_str(),
+                                   source_key.c_str(), selected.x, selected.y,
+                                   selected.width, selected.height, image.bpp,
+                                   &browser, src->title.c_str());
+    HOVER_HINT(
+        "Drag onto Pixel Editor or Object Composite canvas (or Alt+Drag on "
+        "preview)");
+  }
   int crop_x = selected.x / 8, crop_y = selected.y / 8;
   int crop_width = selected.width / 8, crop_height = selected.height / 8;
   const auto edit_crop = [](const char* label, int& value) {
@@ -1134,6 +1161,26 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
     browser.selected.clear();
     browser.pending.reset();
   }
+  if (!browser.selected.empty() && source.page_count == 1) {
+    int min_tx = 15, min_ty = 3, max_tx = 0, max_ty = 0;
+    for (int tile : browser.selected) {
+      min_tx = std::min(min_tx, tile % 16);
+      max_tx = std::max(max_tx, tile % 16);
+      min_ty = std::min(min_ty, tile / 16);
+      max_ty = std::max(max_ty, tile / 16);
+    }
+    const int drag_w = (max_tx - min_tx + 1) * 8;
+    const int drag_h = (max_ty - min_ty + 1) * 8;
+    const std::string source_key =
+        source.asset_id.empty() ? source.id : source.asset_id;
+    ImGui::SameLine();
+    ImGui::Button(absl::StrFormat(ICON_MD_DRAG_INDICATOR " Drag %dx%d Tiles",
+                                  drag_w, drag_h)
+                      .c_str());
+    gui::BeginCatalogArtDragSource(
+        browser.loaded_path.c_str(), source_key.c_str(), min_tx * 8, min_ty * 8,
+        drag_w, drag_h, source.bpp, &browser, source.title.c_str());
+  }
   if (gui::AutoInputInt("First destination tile",
                         &browser.first_destination_tile)) {
     browser.first_destination_tile =
@@ -1233,4 +1280,35 @@ void DrawCatalogTileBrowser(CatalogTileBrowserState& browser,
       browser.pending.reset();
   }
 }
+
+absl::StatusOr<CatalogAssetPreview> ResolveCatalogArtPayload(
+    const gui::CatalogArtDragPayload& payload) {
+  if (payload.source_id[0] == '\0') {
+    return absl::InvalidArgumentError("Catalog art payload missing source ID");
+  }
+  if (payload.catalog_path[0] == '\0') {
+    return absl::FailedPreconditionError(
+        "Load a catalog JSON file before dragging catalog art");
+  }
+
+  static auto* cache_mutex = new std::mutex();
+  static std::string cached_path;
+  static std::vector<CatalogSheetSource> cached_sources;
+
+  std::vector<CatalogSheetSource> sources;
+  {
+    std::lock_guard<std::mutex> lock(*cache_mutex);
+    if (cached_path == payload.catalog_path && !cached_sources.empty()) {
+      sources = cached_sources;
+    }
+  }
+  if (sources.empty()) {
+    ASSIGN_OR_RETURN(sources, LoadCatalogSheetSources(payload.catalog_path));
+    std::lock_guard<std::mutex> lock(*cache_mutex);
+    cached_path = payload.catalog_path;
+    cached_sources = sources;
+  }
+  return AssembleCatalogAsset(sources, payload.source_id);
+}
+
 }  // namespace yaze::editor

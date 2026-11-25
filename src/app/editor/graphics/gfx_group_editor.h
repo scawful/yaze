@@ -67,6 +67,8 @@ class GfxGroupEditor {
   absl::Status EditMainGraphicsSheet(int group, int slot, int sheet);
   // Roomset entries 0-3 override background slots 3-6. Sheet zero inherits.
   absl::Status EditRoomsetGraphicsSheet(int group, int entry, int sheet);
+  // Spriteset entries 0-3 store sheet_id - 115 (base sprite sheet 115+).
+  absl::Status EditSpritesetGraphicsSheet(int group, int slot, int sheet);
   using RoomsetUsageCallback =
       std::function<absl::StatusOr<zelda3::RoomsetUsageReport>(int)>;
   void SetRoomsetUsageCallback(RoomsetUsageCallback callback) {
@@ -111,10 +113,14 @@ class GfxGroupEditor {
   void UpdateCurrentPalette();
 
  private:
-  enum class GroupKind { kMain, kRoomset };
+  enum class GroupKind { kMain, kRoomset, kSpriteset };
   absl::Status EditGraphicsSheet(GroupKind kind, int group, int slot,
                                  int sheet);
   void DrawAssignmentControls(GroupKind kind);
+  void DrawSlotSheetSwapper(GroupKind kind, int group, int slot,
+                            int current_sheet, gfx::SheetRole role,
+                            int preview_slot);
+  void AcceptSlotSheetDrop(GroupKind kind, int group, int slot);
   void DrawRoomsetUsage();
   void DrawMainUsage();
   void DrawSheetPicker();
@@ -138,6 +144,7 @@ class GfxGroupEditor {
   uint8_t picker_expected_sheet_ = 0;
   bool show_sheet_picker_ = false;
   std::string assignment_error_;
+  char swap_search_buf_[32] = {};
   std::map<int, gfx::Bitmap> picker_previews_;
   gfx::Bitmap* PrepareSheetPreview(int sheet_id, gfx::SheetRole role,
                                    gfx::Bitmap& preview, int slot = -1);

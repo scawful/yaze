@@ -1,7 +1,9 @@
 #ifndef YAZE_APP_GUI_CORE_DRAG_DROP_H_
 #define YAZE_APP_GUI_CORE_DRAG_DROP_H_
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include "util/i18n/tr.h"
 
@@ -22,6 +24,7 @@ constexpr const char* kDragPayloadRoomObject = "YAZE_ROOM_OBJ";
 constexpr const char* kDragPayloadPanel = "YAZE_PANEL";
 constexpr const char* kDragPayloadGfxSheet = "YAZE_GFX_SHEET";
 constexpr const char* kDragPayloadGfxTile = "YAZE_GFX_TILE";
+constexpr const char* kDragPayloadCatalogArt = "YAZE_CATALOG_ART";
 
 // ============================================================================
 // Payload structs
@@ -68,6 +71,18 @@ struct GfxSheetDragPayload {
 struct GfxTileDragPayload {
   uint16_t sheet_id = 0;
   uint16_t tile_index = 0;
+};
+
+// Logical art crop or sheet rectangle dragged from CatalogTileBrowser.
+struct CatalogArtDragPayload {
+  char catalog_path[256] = {};
+  char source_id[128] = {};
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+  int bpp = 3;
+  const void* browser_state = nullptr;
 };
 
 // ============================================================================
@@ -249,6 +264,56 @@ inline bool AcceptGfxTileDrop(GfxTileDragPayload* out) {
     if (const ImGuiPayload* payload =
             ImGui::AcceptDragDropPayload(kDragPayloadGfxTile)) {
       *out = *static_cast<const GfxTileDragPayload*>(payload->Data);
+      ImGui::EndDragDropTarget();
+      return true;
+    }
+    ImGui::EndDragDropTarget();
+  }
+  return false;
+}
+
+inline bool BeginCatalogArtDragSource(const char* catalog_path,
+                                      const char* source_id, int x, int y,
+                                      int width, int height, int bpp,
+                                      const void* browser_state,
+                                      const char* preview_label = nullptr) {
+  if (!source_id || source_id[0] == '\0' || width <= 0 || height <= 0) {
+    return false;
+  }
+  if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+    CatalogArtDragPayload payload{};
+    if (catalog_path) {
+      std::snprintf(payload.catalog_path, sizeof(payload.catalog_path), "%s",
+                    catalog_path);
+    }
+    std::snprintf(payload.source_id, sizeof(payload.source_id), "%s",
+                  source_id);
+    payload.x = x;
+    payload.y = y;
+    payload.width = width;
+    payload.height = height;
+    payload.bpp = bpp;
+    payload.browser_state = browser_state;
+    ImGui::SetDragDropPayload(kDragPayloadCatalogArt, &payload,
+                              sizeof(payload));
+    if (preview_label && preview_label[0] != '\0') {
+      ImGui::Text("%s (%dx%d, %dbpp)", preview_label, width, height, bpp);
+    } else {
+      ImGui::Text(tr("Catalog Art: %s (%dx%d, %dbpp)"), payload.source_id,
+                  width, height, bpp);
+    }
+    ImGui::EndDragDropSource();
+    return true;
+  }
+  return false;
+}
+
+inline bool AcceptCatalogArtDrop(CatalogArtDragPayload* out) {
+  if (ImGui::BeginDragDropTarget()) {
+    if (const ImGuiPayload* payload =
+            ImGui::AcceptDragDropPayload(kDragPayloadCatalogArt);
+        payload && payload->DataSize == sizeof(CatalogArtDragPayload)) {
+      *out = *static_cast<const CatalogArtDragPayload*>(payload->Data);
       ImGui::EndDragDropTarget();
       return true;
     }

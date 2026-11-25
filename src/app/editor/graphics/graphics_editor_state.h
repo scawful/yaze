@@ -208,6 +208,8 @@ class GraphicsEditorState {
   uint64_t source_context_revision = 0;
   // Set once when navigating to an existing pixel-editor tab.
   std::optional<uint16_t> requested_sheet_tab;
+  // Set once when requesting a floating pop-out canvas window for a sheet.
+  std::optional<uint16_t> requested_popout_sheet;
 
   const GraphicsEditTarget* SourceTarget() const {
     if (!source_context || source_context->owner != game_data ||
