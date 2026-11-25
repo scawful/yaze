@@ -312,7 +312,7 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
   ImGui::TextWrapped(ICON_MD_MAP " %s", metadata.map_title.c_str());
 
   const float line_right =
-      ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
   const auto same_line_if_fits = [&](float item_w, float spacing) {
     if (ImGui::GetItemRectMax().x + spacing + item_w <= line_right) {
       ImGui::SameLine(0, spacing);
