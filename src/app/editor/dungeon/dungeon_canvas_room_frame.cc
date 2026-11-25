@@ -90,12 +90,16 @@ void DungeonCanvasViewer::HandleRoomCanvasNavigation(
     gui::CanvasRuntime& canvas_rt) {
   auto& io = ImGui::GetIO();
   if (canvas_rt.hovered && (io.MouseWheel != 0 || io.MouseWheelH != 0)) {
-    const bool tool_active = crumble_floor_view_.rehearsing() ||
-                             IsPreviewingRoomState(current_room_id_) ||
-                             (minecart_track_panel_ &&
-                              (minecart_track_panel_->canvas_editing() ||
-                               minecart_track_panel_->collision_stamping() ||
-                               minecart_track_panel_->placement_brush()));
+    const auto interaction_mode = object_interaction_.mode_manager().GetMode();
+    const bool tool_active =
+        crumble_floor_view_.rehearsing() ||
+        IsPreviewingRoomState(current_room_id_) || annotation_tool_.active() ||
+        interaction_mode == InteractionMode::PaintCollision ||
+        interaction_mode == InteractionMode::PaintWaterFill ||
+        (minecart_track_panel_ &&
+         (minecart_track_panel_->canvas_editing() ||
+          minecart_track_panel_->collision_stamping() ||
+          minecart_track_panel_->placement_brush()));
     const bool resize_object =
         object_interaction_enabled_ && !tool_active &&
         (!object_interaction_.GetSelectedObjectIndices().empty() ||

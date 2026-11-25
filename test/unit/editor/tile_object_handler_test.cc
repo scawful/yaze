@@ -1,6 +1,7 @@
 #include "app/editor/dungeon/interaction/tile_object_handler.h"
 #include "app/editor/dungeon/dungeon_canvas_transform.h"
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
+#include "app/editor/dungeon/dungeon_object_interaction.h"
 #include "app/editor/dungeon/object_selection.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gui/canvas/canvas.h"
@@ -3348,6 +3349,77 @@ TEST_F(TileObjectHandlerTest, ChestIdChangeRejectsPushableBlockSentinel) {
   EXPECT_EQ(rooms_[0].GetChests()[0].id, 0x34);
   EXPECT_EQ(mutation_count_, 0);
   EXPECT_EQ(invalidate_count_, 0);
+}
+
+TEST_F(TileObjectHandlerTest,
+       CancelPlacementTypedWrappersClearHandlerBooleansAndSetPaintModeCancels) {
+  DungeonObjectInteraction interaction(canvas_.get());
+  interaction.SetContext(ctx_);
+
+  interaction.SetDoorPlacementMode(true, zelda3::DoorType::NormalDoor);
+  EXPECT_TRUE(interaction.IsDoorPlacementActive());
+  EXPECT_TRUE(
+      interaction.entity_coordinator().door_handler().IsPlacementActive());
+  interaction.CancelDoorPlacement();
+  EXPECT_FALSE(interaction.IsDoorPlacementActive());
+  EXPECT_FALSE(
+      interaction.entity_coordinator().door_handler().IsPlacementActive());
+
+  interaction.SetSpritePlacementMode(true, 0x42);
+  EXPECT_TRUE(interaction.IsSpritePlacementActive());
+  EXPECT_TRUE(
+      interaction.entity_coordinator().sprite_handler().IsPlacementActive());
+  interaction.CancelSpritePlacement();
+  EXPECT_FALSE(interaction.IsSpritePlacementActive());
+  EXPECT_FALSE(
+      interaction.entity_coordinator().sprite_handler().IsPlacementActive());
+
+  interaction.SetItemPlacementMode(true, 0x10);
+  EXPECT_TRUE(interaction.IsItemPlacementActive());
+  EXPECT_TRUE(
+      interaction.entity_coordinator().item_handler().IsPlacementActive());
+  interaction.CancelItemPlacement();
+  EXPECT_FALSE(interaction.IsItemPlacementActive());
+  EXPECT_FALSE(
+      interaction.entity_coordinator().item_handler().IsPlacementActive());
+
+  // SetPaintMode must cancel any active placement mode + handler boolean.
+  interaction.SetSpritePlacementMode(true, 0x42);
+  interaction.SetPaintMode(InteractionMode::PaintCollision);
+  EXPECT_EQ(interaction.mode_manager().GetMode(),
+            InteractionMode::PaintCollision);
+  EXPECT_FALSE(interaction.IsSpritePlacementActive());
+  EXPECT_FALSE(
+      interaction.entity_coordinator().sprite_handler().IsPlacementActive());
+
+  interaction.SetPaintMode(InteractionMode::Select);
+  EXPECT_EQ(interaction.mode_manager().GetMode(), InteractionMode::Select);
+}
+
+TEST_F(TileObjectHandlerTest,
+       SetSelectedDoorsTypeMutatesAllSelectedDoorsInCoordinator) {
+  for (int i = 0; i < 3; ++i) {
+    zelda3::Room::Door door;
+    door.position = static_cast<uint8_t>(0x08 + i * 2);
+    door.type = zelda3::DoorType::NormalDoor;
+    door.direction = zelda3::DoorDirection::North;
+    rooms_[0].AddDoor(door);
+  }
+
+  DungeonObjectInteraction interaction(canvas_.get());
+  interaction.SetContext(ctx_);
+  interaction.entity_coordinator().SetSelectedEntities({
+      {EntityType::Door, 0},
+      {EntityType::Door, 2},
+  });
+
+  const auto result =
+      interaction.SetSelectedDoorsType(zelda3::DoorType::CurtainDoor);
+  ASSERT_TRUE(result.status.ok()) << result.status;
+  EXPECT_EQ(result.changed, 2u);
+  EXPECT_EQ(rooms_[0].GetDoors()[0].type, zelda3::DoorType::CurtainDoor);
+  EXPECT_EQ(rooms_[0].GetDoors()[1].type, zelda3::DoorType::NormalDoor);
+  EXPECT_EQ(rooms_[0].GetDoors()[2].type, zelda3::DoorType::CurtainDoor);
 }
 
 }  // namespace

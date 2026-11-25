@@ -190,6 +190,10 @@ class DungeonObjectInteraction {
   }
 
   void CancelPlacement();
+  void SetPaintMode(InteractionMode mode);
+  // Runs a discrete water-fill edit on `room_id` through mutation/undo hooks.
+  bool EditRoomWaterFill(int room_id,
+                         const std::function<bool(zelda3::Room&)>& edit);
   // Finish the active drag or paint stroke before a discrete editor command.
   void HandleMouseRelease();
 
@@ -208,7 +212,9 @@ class DungeonObjectInteraction {
   }
   void CancelDoorPlacement() {
     if (mode_manager_.GetMode() == InteractionMode::PlaceDoor) {
-      mode_manager_.CancelCurrentMode();
+      CancelPlacement();
+    } else {
+      entity_coordinator_.door_handler().CancelPlacement();
     }
   }
 
@@ -225,7 +231,9 @@ class DungeonObjectInteraction {
   }
   void CancelSpritePlacement() {
     if (mode_manager_.GetMode() == InteractionMode::PlaceSprite) {
-      mode_manager_.CancelCurrentMode();
+      CancelPlacement();
+    } else {
+      entity_coordinator_.sprite_handler().CancelPlacement();
     }
   }
 
@@ -242,7 +250,9 @@ class DungeonObjectInteraction {
   }
   void CancelItemPlacement() {
     if (mode_manager_.GetMode() == InteractionMode::PlaceItem) {
-      mode_manager_.CancelCurrentMode();
+      CancelPlacement();
+    } else {
+      entity_coordinator_.item_handler().CancelPlacement();
     }
   }
 

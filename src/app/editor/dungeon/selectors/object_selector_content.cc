@@ -444,6 +444,44 @@ void ObjectSelectorContent::DrawInteractionSummary(
   }
 }
 
+void ObjectSelectorContent::ActivatePlaceTool() {
+  auto* viewer = ResolveCanvasViewer();
+  if (!viewer) {
+    return;
+  }
+  auto& interaction = viewer->object_interaction();
+  const auto mode = interaction.mode_manager().GetMode();
+  if (mode == InteractionMode::PaintCollision ||
+      mode == InteractionMode::PaintWaterFill) {
+    interaction.SetPaintMode(InteractionMode::Select);
+  }
+  interaction.CancelReplaceSelection();
+  viewer->annotation_tool().Stop();
+
+  if (interaction.IsObjectLoaded()) {
+    return;
+  }
+  if (interaction.BeginPlacementFromSelection()) {
+    return;
+  }
+  if (has_preview_object_ && preview_object_.id_ >= 0) {
+    viewer->SetPreviewObject(preview_object_);
+    viewer->SetObjectInteractionEnabled(true);
+    return;
+  }
+  if (object_selector_.IsObjectLoaded()) {
+    preview_object_ = object_selector_.GetPreviewObject();
+    has_preview_object_ = true;
+    viewer->SetPreviewObject(preview_object_);
+    viewer->SetObjectInteractionEnabled(true);
+    return;
+  }
+  const int selected_id = object_selector_.selected_object_id_for_testing();
+  if (selected_id >= 0) {
+    object_selector_.SelectObject(selected_id);
+  }
+}
+
 void ObjectSelectorContent::CancelPlacement() {
   has_preview_object_ = false;
   if (canvas_viewer_) {
