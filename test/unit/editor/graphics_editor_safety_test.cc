@@ -345,9 +345,7 @@ TEST_F(GraphicsEditorSafetyTest,
   ASSERT_TRUE(GraphicsEditorUnitTestPeer::SaveRomData(editor).ok());
   EXPECT_EQ(arena_sheet.vector()[0], 0x05);
 
-  const auto tables = zelda3::ReadGfxSheetPointerTables(rom);
-  ASSERT_TRUE(tables.ok()) << tables.status();
-  const auto rom_sheet = zelda3::ReadGfxSheetData(rom, kSheetId, *tables);
+  const auto rom_sheet = zelda3::ReadGfxSheetData(rom, kSheetId);
   ASSERT_TRUE(rom_sheet.ok()) << rom_sheet.status();
   const auto decoded = gfx::SnesTo8bppSheet(*rom_sheet, /*bpp=*/3);
   ASSERT_FALSE(decoded.empty());

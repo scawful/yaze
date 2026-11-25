@@ -81,26 +81,6 @@ class SpriteDrawer {
   void ClearBitmap(gfx::Bitmap& bitmap);
 
   /**
-   * @brief Check if drawer is ready to render
-   * @return true if graphics buffer and palettes are set
-   */
-  bool IsReady() const { return sprite_gfx_ != nullptr; }
-
- private:
-  /**
-   * @brief Draw an 8x8 tile to bitmap
-   * @param bitmap Target bitmap
-   * @param tile_id Tile ID in graphics buffer (0-1023)
-   * @param x Destination X coordinate in bitmap
-   * @param y Destination Y coordinate in bitmap
-   * @param flip_x Horizontal mirror flag
-   * @param flip_y Vertical mirror flag
-   * @param palette Palette index (0-7)
-   */
-  void DrawTile8x8(gfx::Bitmap& bitmap, uint16_t tile_id, int x, int y,
-                   bool flip_x, bool flip_y, uint8_t palette);
-
-  /**
    * @brief Draw a 16x16 tile (4 8x8 tiles) to bitmap
    * @param bitmap Target bitmap
    * @param tile_id Base tile ID (top-left of 2x2 grid)
@@ -123,6 +103,26 @@ class SpriteDrawer {
    *        using SNES 16-tile row wrapping and bank preservation.
    */
   static std::array<uint16_t, 4> ResolveTile16x16Subtiles(uint16_t tile_id);
+
+  /**
+   * @brief Check if drawer is ready to render
+   * @return true if graphics buffer and palettes are set
+   */
+  bool IsReady() const { return sprite_gfx_ != nullptr; }
+
+ private:
+  /**
+   * @brief Draw an 8x8 tile to bitmap
+   * @param bitmap Target bitmap
+   * @param tile_id Tile ID in graphics buffer (0-1023)
+   * @param x Destination X coordinate in bitmap
+   * @param y Destination Y coordinate in bitmap
+   * @param flip_x Horizontal mirror flag
+   * @param flip_y Vertical mirror flag
+   * @param palette Palette index (0-7)
+   */
+  void DrawTile8x8(gfx::Bitmap& bitmap, uint16_t tile_id, int x, int y,
+                   bool flip_x, bool flip_y, uint8_t palette);
 
   /**
    * @brief Get pixel value from graphics buffer
