@@ -40,6 +40,53 @@ constexpr int kSheetHeight = 32;
 // the full artwork, and normal sprite sheets fit at native resolution.
 constexpr int kPreviewSamples = 4096;
 
+float EmSize() {
+  return std::max(ImGui::GetFontSize(), 1.0f);
+}
+
+float VisibleLabelReserve(const char* label) {
+  const float label_w = ImGui::CalcTextSize(label, nullptr, true).x;
+  return label_w > 0.0f ? ImGui::GetStyle().ItemInnerSpacing.x + label_w : 0.0f;
+}
+
+float ResponsiveLabeledItemWidth(const char* label, float width_em) {
+  const float avail = std::max(
+      1.0f, ImGui::GetContentRegionAvail().x - VisibleLabelReserve(label));
+  return std::min(avail, EmSize() * width_em);
+}
+
+float LabeledControlWidth(const char* label, float box_w) {
+  return box_w + VisibleLabelReserve(label);
+}
+
+float ButtonWidth(const char* label) {
+  return ImGui::CalcTextSize(label, nullptr, true).x +
+         ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+
+float CheckboxWidth(const char* label) {
+  return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x +
+         ImGui::CalcTextSize(label, nullptr, true).x;
+}
+
+bool CanFitSameLine(float next_width, float spacing = -1.0f) {
+  const float sp = spacing >= 0.0f ? spacing : ImGui::GetStyle().ItemSpacing.x;
+  const float line_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  return ImGui::GetItemRectMax().x + sp + next_width <= line_right;
+}
+
+void SameLineIfFits(float next_width, float spacing = -1.0f) {
+  if (!CanFitSameLine(next_width, spacing)) {
+    return;
+  }
+  if (spacing >= 0.0f) {
+    ImGui::SameLine(0.0f, spacing);
+  } else {
+    ImGui::SameLine();
+  }
+}
+
 ImU32 ToImU32(const std::array<uint8_t, 4>& color) {
   return IM_COL32(color[0], color[1], color[2], color[3]);
 }
@@ -256,10 +303,11 @@ void ImageImportView::Prepare() {
 }
 
 absl::Status ImageImportView::Update() {
+  const float em = EmSize();
   const char* modes[] = {"Automatic", "Keep exact indices",
                          "Reduce to SNES colors", "Match Active Palette"};
   int choice = static_cast<int>(mode_);
-  ImGui::SetNextItemWidth(172);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Color mode", 10.5f));
   if (ImGui::Combo("Color mode", &choice, modes, IM_ARRAYSIZE(modes))) {
     mode_ = static_cast<SheetImageColorMode>(choice);
     Prepare();
@@ -268,11 +316,11 @@ absl::Status ImageImportView::Update() {
       "Automatic keeps indexed PNGs and exact swatch strips. Reduce builds an "
       "SNES palette; Match Active Palette quantizes directly to the active "
       "preview palette row.");
-  ImGui::SameLine();
+  SameLineIfFits(LabeledControlWidth("Depth", em * 9.0f));
   const char* depths[] = {"2bpp (4 colors)", "3bpp (8 colors)",
                           "4bpp (16 colors)"};
   int depth = bpp_ - 2;
-  ImGui::SetNextItemWidth(150);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Depth", 9.0f));
   if (ImGui::Combo("Depth", &depth, depths, IM_ARRAYSIZE(depths))) {
     bpp_ = depth + 2;
     if (mode_ == SheetImageColorMode::kTargetPalette ||
@@ -285,7 +333,7 @@ absl::Status ImageImportView::Update() {
       mode_ == SheetImageColorMode::kTargetPalette) {
     const char* dithers[] = {"None", "Ordered Bayer 4x4", "Floyd-Steinberg"};
     int dither_choice = static_cast<int>(reduce_options_.dither);
-    ImGui::SetNextItemWidth(172);
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Dithering", 10.5f));
     if (ImGui::Combo("Dithering", &dither_choice, dithers,
                      IM_ARRAYSIZE(dithers))) {
       reduce_options_.dither = static_cast<SheetImageDither>(dither_choice);
@@ -294,9 +342,11 @@ absl::Status ImageImportView::Update() {
     HOVER_HINT(
         "Dithering trades smooth gradients across limited SNES palette slots.");
     if (reduce_options_.dither != SheetImageDither::kNone) {
-      ImGui::SameLine();
+      SameLineIfFits(
+          LabeledControlWidth("Strength##DitherStrength", em * 7.5f));
       float strength_pct = reduce_options_.dither_strength * 100.0f;
-      ImGui::SetNextItemWidth(120);
+      ImGui::SetNextItemWidth(
+          ResponsiveLabeledItemWidth("Strength##DitherStrength", 7.5f));
       if (ImGui::SliderFloat("Strength##DitherStrength", &strength_pct, 0.0f,
                              100.0f, "%.0f%%")) {
         reduce_options_.dither_strength =
@@ -304,9 +354,10 @@ absl::Status ImageImportView::Update() {
         Prepare();
       }
     }
-    ImGui::SameLine();
+    SameLineIfFits(LabeledControlWidth("Alpha##AlphaCutoff", em * 7.0f));
     int alpha_cutoff = reduce_options_.alpha_threshold;
-    ImGui::SetNextItemWidth(110);
+    ImGui::SetNextItemWidth(
+        ResponsiveLabeledItemWidth("Alpha##AlphaCutoff", 7.0f));
     if (ImGui::SliderInt("Alpha##AlphaCutoff", &alpha_cutoff, 1, 255)) {
       reduce_options_.alpha_threshold =
           static_cast<uint8_t>(std::clamp(alpha_cutoff, 1, 255));
@@ -325,26 +376,32 @@ absl::Status ImageImportView::Update() {
       Prepare();
     }
     if (reduce_options_.target_palette_bgr555.empty()) {
+      gui::TextWrapScope wrap_scope(0.0f);
       ImGui::TextColored(
           gui::GetWarningColor(),
           "Pick a preview palette in Palette Controls or open Edit Graphics.");
     } else {
-      ImGui::TextDisabled("Target: %s", active_palette_label_.c_str());
-      ImGui::SameLine();
+      {
+        gui::TextWrapScope wrap_scope(0.0f);
+        ImGui::TextDisabled("Target: %s", active_palette_label_.c_str());
+      }
+      SameLineIfFits(ButtonWidth("Sync Active"));
       if (ImGui::SmallButton("Sync Active")) {
         Prepare();
       }
       if (reduce_options_.excluded_slot_mask != 0) {
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Unlock all##TargetSlots"));
         if (ImGui::SmallButton("Unlock all##TargetSlots")) {
           reduce_options_.excluded_slot_mask = 0;
           Prepare();
         }
       }
+      const float swatch_px = std::max(16.0f, em * 1.15f);
       for (size_t i = 0; i < reduce_options_.target_palette_bgr555.size();
            ++i) {
-        if (i > 0)
-          ImGui::SameLine(0.0f, 2.0f);
+        if (i > 0) {
+          SameLineIfFits(swatch_px, 2.0f);
+        }
         const auto c =
             gfx::ConvertSnesToRgb(reduce_options_.target_palette_bgr555[i]);
         const ImVec4 col(c.red / 255.0f, c.green / 255.0f, c.blue / 255.0f,
@@ -355,7 +412,7 @@ absl::Status ImageImportView::Update() {
         if (ImGui::ColorButton(
                 "##TargetPal", col,
                 ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker,
-                ImVec2(16.0f, 16.0f)) &&
+                ImVec2(swatch_px, swatch_px)) &&
             i > 0) {
           reduce_options_.excluded_slot_mask ^= static_cast<uint16_t>(1u << i);
           Prepare();
@@ -382,7 +439,8 @@ absl::Status ImageImportView::Update() {
 
   util::FileDialogOptions png_filter;
   png_filter.filters.push_back({"PNG image", "png"});
-  ImGui::SetNextItemWidth(320.0f);
+  ImGui::SetNextItemWidth(
+      ResponsiveLabeledItemWidth("File##ImageImportPath", 20.0f));
   ImGui::InputTextWithHint("File##ImageImportPath",
                            "choose a file or enter its path", &path_);
   HOVER_HINT("PNG input path. Exports open their own save dialog.");
@@ -394,7 +452,7 @@ absl::Status ImageImportView::Update() {
       Load(util::ReadBinaryFile(path), path);
     }
   }
-  ImGui::SameLine();
+  SameLineIfFits(ButtonWidth(ICON_MD_CONTENT_PASTE " Paste from clipboard"));
   const bool clipboard = util::ImageClipboardSupported();
   {
     gui::DisabledScope disabled_paste(!clipboard);
@@ -428,14 +486,22 @@ absl::Status ImageImportView::Update() {
 }
 
 void ImageImportView::DrawImage() {
+  const float em = EmSize();
   auto& image = *image_;
   const auto& source = *original_;
   const int art_height = source.height - (image.strip_removed ? 8 : 0);
-  ImGui::TextUnformatted(DescribeImportedSheetImage(image).c_str());
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextUnformatted(DescribeImportedSheetImage(image).c_str());
+  }
   if (image.max_index >= (1 << bpp_)) {
-    ImGui::Text("Source index %d exceeds %dbpp.", image.max_index, bpp_);
-    ImGui::SameLine();
-    if (ImGui::SmallButton(absl::StrFormat("Reduce to %dbpp", bpp_).c_str())) {
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::Text("Source index %d exceeds %dbpp.", image.max_index, bpp_);
+    }
+    const std::string reduce_label = absl::StrFormat("Reduce to %dbpp", bpp_);
+    SameLineIfFits(ButtonWidth(reduce_label.c_str()));
+    if (ImGui::SmallButton(reduce_label.c_str())) {
       mode_ = SheetImageColorMode::kReduce;
       Prepare();
       return;
@@ -457,21 +523,25 @@ void ImageImportView::DrawImage() {
   }
   if (reduce_options_.transparent_color_key.has_value()) {
     const auto& key = *reduce_options_.transparent_color_key;
-    ImGui::SameLine();
+    const float key_swatch_px = std::max(16.0f, em * 1.15f);
+    SameLineIfFits(key_swatch_px);
     ImGui::ColorButton(
         "##ColorKeySwatch",
         ImVec4(key[0] / 255.0f, key[1] / 255.0f, key[2] / 255.0f, 1.0f),
-        ImGuiColorEditFlags_NoTooltip, ImVec2(16.0f, 16.0f));
-    ImGui::SameLine();
-    ImGui::TextDisabled("#%02X%02X%02X", key[0], key[1], key[2]);
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(110.0f);
+        ImGuiColorEditFlags_NoTooltip, ImVec2(key_swatch_px, key_swatch_px));
+    const std::string key_hex =
+        absl::StrFormat("#%02X%02X%02X", key[0], key[1], key[2]);
+    SameLineIfFits(ImGui::CalcTextSize(key_hex.c_str()).x);
+    ImGui::TextDisabled("%s", key_hex.c_str());
+    SameLineIfFits(LabeledControlWidth("Tolerance##ColorKeyTol", em * 7.0f));
+    ImGui::SetNextItemWidth(
+        ResponsiveLabeledItemWidth("Tolerance##ColorKeyTol", 7.0f));
     if (ImGui::SliderInt("Tolerance##ColorKeyTol",
                          &reduce_options_.color_key_tolerance, 0, 64)) {
       Prepare();
       return;
     }
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth("Clear Key"));
     if (ImGui::SmallButton("Clear Key")) {
       reduce_options_.transparent_color_key.reset();
       picking_color_key_ = false;
@@ -479,9 +549,13 @@ void ImageImportView::DrawImage() {
       return;
     }
   }
-  if (ImGui::BeginTable("##ImportComparison", 2)) {
+  if (ImGui::BeginTable("##ImportComparison", 2,
+                        ImGuiTableFlags_SizingStretchSame)) {
     ImGui::TableNextColumn();
-    ImGui::Text("Original  %d x %d", source.width, art_height);
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::Text("Original  %d x %d", source.width, art_height);
+    }
     auto picked =
         DrawPreview(source.width, art_height, true, [&](int x, int y) {
           const size_t at = static_cast<size_t>(y) * source.width + x;
@@ -509,7 +583,10 @@ void ImageImportView::DrawImage() {
       picked_y_ = (*picked)[1];
     }
     ImGui::TableNextColumn();
-    ImGui::Text("Result  %d x %d", image.width, image.height);
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::Text("Result  %d x %d", image.width, image.height);
+    }
     DrawPreview(image.width, image.height, false, [&](int x, int y) {
       const auto index =
           image.indices[static_cast<size_t>(y) * image.width + x];
@@ -521,16 +598,21 @@ void ImageImportView::DrawImage() {
     ImGui::EndTable();
   }
   if (image.width != source.width || image.height != art_height) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("Transparent padding completes the edge tiles.");
   }
   if (image.source == ImportedImageSource::kReduced) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("Alpha below 128 uses transparent index 0.");
   }
-  ImGui::TextDisabled(
-      "Mapped %zu opaque (%zu approximated/clipped), %zu transparent · %zu/%d "
-      "indices",
-      image.mapped_opaque_pixels, image.clipped_color_pixels,
-      image.transparent_pixels, image.unique_target_indices_used, 1 << bpp_);
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled(
+        "Mapped %zu opaque (%zu approximated/clipped), %zu transparent · "
+        "%zu/%d indices",
+        image.mapped_opaque_pixels, image.clipped_color_pixels,
+        image.transparent_pixels, image.unique_target_indices_used, 1 << bpp_);
+  }
 
   if (picked_x_ >= 0) {
     const size_t at = static_cast<size_t>(picked_y_) * source.width + picked_x_;
@@ -539,13 +621,17 @@ void ImageImportView::DrawImage() {
                              : &source.rgba[4 * at];
     const int current =
         image.indices[static_cast<size_t>(picked_y_) * image.width + picked_x_];
-    ImGui::Text("Source #%02X%02X%02X at (%d, %d)", picked[0], picked[1],
-                picked[2], picked_x_, picked_y_);
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::Text("Source #%02X%02X%02X at (%d, %d)", picked[0], picked[1],
+                  picked[2], picked_x_, picked_y_);
+    }
     if (picked[3] < 128) {
+      gui::TextWrapScope wrap_scope(0.0f);
       ImGui::TextDisabled("Pick an opaque source color to remap.");
     } else {
-      ImGui::SameLine();
-      ImGui::SetNextItemWidth(150);
+      SameLineIfFits(LabeledControlWidth("Assign to", em * 9.0f));
+      ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Assign to", 9.0f));
       if (ImGui::BeginCombo("Assign to",
                             absl::StrFormat("Index %d", current).c_str())) {
         for (int i = 0; i < static_cast<int>(image.palette.size()); ++i) {
@@ -564,15 +650,17 @@ void ImageImportView::DrawImage() {
     }
   }
   ImGui::TextUnformatted("Result palette");
+  const float swatch_px = std::max(18.0f, em * 1.25f);
   for (size_t i = 0; i < image.palette.size(); ++i) {
     const auto& c = image.palette[i];
-    if (i % 16 != 0)
+    if (i % 16 != 0 && CanFitSameLine(swatch_px, 2.0f)) {
       ImGui::SameLine(0.0f, 2.0f);
+    }
     ImGui::PushID(static_cast<int>(i));
     const ImVec4 color(c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f,
                        c[3] / 255.0f);
     if (ImGui::ColorButton("##Color", color, ImGuiColorEditFlags_NoTooltip,
-                           ImVec2(18.0f, 18.0f)) &&
+                           ImVec2(swatch_px, swatch_px)) &&
         i > 0) {
       ImGui::OpenPopup("Edit color");
     }
@@ -635,10 +723,11 @@ void ImageImportView::DrawSaveButtons() {
 
   const bool fits = image.max_index < (1 << bpp_);
   const bool aligned = image.width % 8 == 0 && image.height % 8 == 0;
+  const std::string bin_label =
+      absl::StrFormat(ICON_MD_SAVE " Save %dbpp .bin", bpp_);
   {
     gui::DisabledScope disabled(!fits || !aligned);
-    if (ImGui::Button(
-            absl::StrFormat(ICON_MD_SAVE " Save %dbpp .bin", bpp_).c_str())) {
+    if (ImGui::Button(bin_label.c_str())) {
       save(EncodeImportedSheetTiles(image, bpp_),
            absl::StrFormat("import_%dbpp", bpp_), "bin");
     }
@@ -646,7 +735,7 @@ void ImageImportView::DrawSaveButtons() {
   HOVER_HINT(!fits || !aligned ? "Choose Reduce to SNES colors to fit the "
                                  "depth and pad to 8x8 tiles."
                                : "Save SNES planar tiles in row-major order.");
-  ImGui::SameLine();
+  SameLineIfFits(ButtonWidth(ICON_MD_PALETTE " Save SNES .pal"));
   {
     gui::DisabledScope disabled(!fits);
     if (ImGui::Button(ICON_MD_PALETTE " Save SNES .pal")) {
@@ -655,15 +744,20 @@ void ImageImportView::DrawSaveButtons() {
   }
   HOVER_HINT(
       "Save the edited SNES palette row as little-endian 15-bit colors.");
-  ImGui::SameLine();
+  SameLineIfFits(ButtonWidth(ICON_MD_SAVE " Save indexed PNG"));
   if (ImGui::Button(ICON_MD_SAVE " Save indexed PNG")) {
     save(EncodeImportedSheetPng(image), "import_indexed", "png");
   }
   HOVER_HINT("The art without the strip, as an indexed PNG in index order.");
-  ImGui::SameLine();
+  const char* slice_full = ICON_MD_GRID_ON " Slice to Stamp / Object...";
+  const char* slice_label =
+      ButtonWidth(slice_full) <= ImGui::GetContentRegionAvail().x
+          ? slice_full
+          : ICON_MD_GRID_ON " Slice to Stamp...###SliceToStampBtn";
+  SameLineIfFits(ButtonWidth(slice_label));
   {
     gui::DisabledScope disabled(!fits || !aligned);
-    if (ImGui::Button(ICON_MD_GRID_ON " Slice to Stamp / Object...")) {
+    if (ImGui::Button(slice_label)) {
       slicer_options_.bpp = bpp_;
       const std::string stem =
           !source_.empty() && source_ != "clipboard"
@@ -712,15 +806,17 @@ void ImageImportView::DrawStampSlicerModal() {
                               ImGuiWindowFlags_AlwaysAutoResize)) {
     return;
   }
+  const float em = EmSize();
   slicer_options_.bpp = bpp_;
   ImGui::Checkbox("H-Flip##SliceH", &slicer_options_.allow_h_flip);
-  ImGui::SameLine();
+  SameLineIfFits(CheckboxWidth("V-Flip##SliceV"));
   ImGui::Checkbox("V-Flip##SliceV", &slicer_options_.allow_v_flip);
-  ImGui::SameLine();
+  SameLineIfFits(CheckboxWidth("HV-Flip##SliceHV"));
   ImGui::Checkbox("HV-Flip##SliceHV", &slicer_options_.allow_hv_flip);
-  ImGui::SameLine();
+  SameLineIfFits(CheckboxWidth("Skip Empty##SliceEmpty"));
   ImGui::Checkbox("Skip Empty##SliceEmpty", &slicer_options_.skip_empty_tiles);
-  ImGui::SetNextItemWidth(140.0f);
+  ImGui::SetNextItemWidth(
+      ResponsiveLabeledItemWidth("Tile Budget##SliceBudget", 9.0f));
   if (ImGui::InputInt("Tile Budget##SliceBudget",
                       &slicer_options_.max_tile_budget)) {
     slicer_options_.max_tile_budget =
@@ -743,15 +839,21 @@ void ImageImportView::DrawStampSlicerModal() {
 
   ImGui::Separator();
   ImGui::RadioButton("Overworld V2 Pack", &slicer_export_mode_, 0);
-  ImGui::SameLine();
+  SameLineIfFits(CheckboxWidth("Dungeon Object 0x6E (.bin)"));
   ImGui::RadioButton("Dungeon Object 0x6E (.bin)", &slicer_export_mode_, 1);
 
   if (slicer_export_mode_ == 0) {
+    ImGui::SetNextItemWidth(
+        ResponsiveLabeledItemWidth("Resource ID##OwResId", 16.0f));
     ImGui::InputText("Resource ID##OwResId", &slicer_options_.resource_id);
+    ImGui::SetNextItemWidth(
+        ResponsiveLabeledItemWidth("Logical Palette##OwPalName", 16.0f));
     ImGui::InputText("Logical Palette##OwPalName",
                      &slicer_options_.logical_palette_name);
+    ImGui::SetNextItemWidth(
+        ResponsiveLabeledItemWidth("Output Folder##OwOutDir", 16.0f));
     ImGui::InputText("Output Folder##OwOutDir", &slicer_output_dir_);
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth("Browse...##OwDirBrowse"));
     if (ImGui::SmallButton("Browse...##OwDirBrowse")) {
       const auto dir = util::FileDialogWrapper::ShowOpenFolderDialog();
       if (!dir.empty()) {
@@ -776,21 +878,26 @@ void ImageImportView::DrawStampSlicerModal() {
       }
     }
   } else {
-    ImGui::SetNextItemWidth(120.0f);
+    ImGui::SetNextItemWidth(
+        ResponsiveLabeledItemWidth("Base Tile8 (dec)##DunBaseTile", 7.5f));
     if (ImGui::InputInt("Base Tile8 (dec)##DunBaseTile",
                         &slicer_options_.base_tile_id)) {
       slicer_options_.base_tile_id =
           std::clamp(slicer_options_.base_tile_id, 0, 1023);
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(120.0f);
+    SameLineIfFits(
+        LabeledControlWidth("Palette Row (0-7)##DunPalRow", em * 7.5f));
+    ImGui::SetNextItemWidth(
+        ResponsiveLabeledItemWidth("Palette Row (0-7)##DunPalRow", 7.5f));
     if (ImGui::InputInt("Palette Row (0-7)##DunPalRow",
                         &slicer_options_.palette_row)) {
       slicer_options_.palette_row =
           std::clamp(slicer_options_.palette_row, 0, 7);
     }
+    ImGui::SetNextItemWidth(
+        ResponsiveLabeledItemWidth("Object .bin##DunObjBin", 16.0f));
     ImGui::InputText("Object .bin##DunObjBin", &slicer_object_bin_path_);
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth("Save As...##DunObjBrowse"));
     if (ImGui::SmallButton("Save As...##DunObjBrowse")) {
       const auto p =
           util::FileDialogWrapper::ShowSaveFileDialog("custom_object", "bin");
@@ -798,8 +905,10 @@ void ImageImportView::DrawStampSlicerModal() {
         slicer_object_bin_path_ = p;
       }
     }
+    ImGui::SetNextItemWidth(
+        ResponsiveLabeledItemWidth("Sheet .bin##DunSheetBin", 16.0f));
     ImGui::InputText("Sheet .bin##DunSheetBin", &slicer_sheet_bin_path_);
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth("Save As...##DunSheetBrowse"));
     if (ImGui::SmallButton("Save As...##DunSheetBrowse")) {
       const auto p =
           util::FileDialogWrapper::ShowSaveFileDialog("custom_sheet", "bin");
@@ -889,13 +998,15 @@ void ImageImportView::DrawWriteIntoSheet() {
     }
   }
 
-  ImGui::TextDisabled("Target: %s", target_label.c_str());
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled("Target: %s", target_label.c_str());
+  }
   if (image.max_index >= (1 << target_bpp)) {
-    ImGui::SameLine();
-    if (ImGui::SmallButton(
-            absl::StrFormat("Match target (%dbpp)##MatchTargetDepth",
-                            target_bpp)
-                .c_str())) {
+    const std::string match_label =
+        absl::StrFormat("Match target (%dbpp)##MatchTargetDepth", target_bpp);
+    SameLineIfFits(ButtonWidth(match_label.c_str()));
+    if (ImGui::SmallButton(match_label.c_str())) {
       bpp_ = target_bpp;
       RefreshActiveTargetPalette();
       mode_ = !reduce_options_.target_palette_bgr555.empty()
@@ -907,29 +1018,30 @@ void ImageImportView::DrawWriteIntoSheet() {
   }
 
   ImGui::Checkbox("Snap 8x8 tiles##WriteSnapTile8", &write_snap_tile8_);
-  ImGui::SameLine();
+  SameLineIfFits(CheckboxWidth("Skip transparent (0)##WriteSkipZero"));
   ImGui::Checkbox("Skip transparent (0)##WriteSkipZero",
                   &write_skip_transparent_);
 
+  const float em = EmSize();
   if (write_snap_tile8_) {
     int tile_x = write_dst_tile_x_ / 8;
     int tile_y = write_dst_tile_y_ / 8;
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Dst tile X", 5.5f));
     if (ImGui::InputInt("Dst tile X", &tile_x)) {
       write_dst_tile_x_ = std::clamp(tile_x, 0, 15) * 8;
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(90.0f);
+    SameLineIfFits(LabeledControlWidth("Dst tile Y", em * 5.5f));
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Dst tile Y", 5.5f));
     if (ImGui::InputInt("Dst tile Y", &tile_y)) {
       write_dst_tile_y_ = std::clamp(tile_y, 0, 3) * 8;
     }
   } else {
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Dst X", 5.5f));
     if (ImGui::InputInt("Dst X", &write_dst_tile_x_)) {
       write_dst_tile_x_ = std::clamp(write_dst_tile_x_, 0, kSheetWidth - 1);
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(90.0f);
+    SameLineIfFits(LabeledControlWidth("Dst Y", em * 5.5f));
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Dst Y", 5.5f));
     if (ImGui::InputInt("Dst Y", &write_dst_tile_y_)) {
       write_dst_tile_y_ = std::clamp(write_dst_tile_y_, 0, kSheetHeight - 1);
     }
@@ -940,22 +1052,22 @@ void ImageImportView::DrawWriteIntoSheet() {
   if (image.width != kSheetWidth || image.height != kSheetHeight ||
       write_src_x_ != 0 || write_src_y_ != 0 || write_crop_w_ != 0 ||
       write_crop_h_ != 0) {
-    ImGui::SetNextItemWidth(72.0f);
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Src X", 4.5f));
     if (ImGui::InputInt("Src X", &write_src_x_)) {
       write_src_x_ = std::clamp(write_src_x_, 0, std::max(0, image.width - 1));
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(72.0f);
+    SameLineIfFits(LabeledControlWidth("Src Y", em * 4.5f));
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Src Y", 4.5f));
     if (ImGui::InputInt("Src Y", &write_src_y_)) {
       write_src_y_ = std::clamp(write_src_y_, 0, std::max(0, image.height - 1));
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(72.0f);
+    SameLineIfFits(LabeledControlWidth("W (0=fit)", em * 4.5f));
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("W (0=fit)", 4.5f));
     if (ImGui::InputInt("W (0=fit)", &write_crop_w_)) {
       write_crop_w_ = std::clamp(write_crop_w_, 0, kSheetWidth);
     }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(72.0f);
+    SameLineIfFits(LabeledControlWidth("H (0=fit)", em * 4.5f));
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("H (0=fit)", 4.5f));
     if (ImGui::InputInt("H (0=fit)", &write_crop_h_)) {
       write_crop_h_ = std::clamp(write_crop_h_, 0, kSheetHeight);
     }
@@ -985,7 +1097,7 @@ void ImageImportView::DrawWriteIntoSheet() {
 
   {
     gui::DisabledScope disabled_write(!preview_write.has_value());
-    const std::string label =
+    std::string label =
         active_asset != nullptr
             ? absl::StrFormat(ICON_MD_FILE_UPLOAD
                               " Write into asset \"%s\"###ImageImportWrite",
@@ -993,6 +1105,14 @@ void ImageImportView::DrawWriteIntoSheet() {
             : absl::StrFormat(ICON_MD_FILE_UPLOAD
                               " Write into sheet 0x%02X###ImageImportWrite",
                               sheet_id);
+    if (ButtonWidth(label.c_str()) > ImGui::GetContentRegionAvail().x) {
+      label = active_asset != nullptr
+                  ? std::string(ICON_MD_FILE_UPLOAD
+                                " Write into asset###ImageImportWrite")
+                  : absl::StrFormat(ICON_MD_FILE_UPLOAD
+                                    " Write sheet 0x%02X###ImageImportWrite",
+                                    sheet_id);
+    }
     if (ImGui::Button(label.c_str()) && preview_write.has_value()) {
       if (active_asset != nullptr) {
         absl::Status status =
@@ -1027,6 +1147,7 @@ void ImageImportView::DrawWriteIntoSheet() {
     }
   }
   if (!unavailable_reason.empty()) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetWarningColor(), "%s",
                        unavailable_reason.c_str());
   } else if (preview_write.has_value()) {
@@ -1038,6 +1159,7 @@ void ImageImportView::DrawWriteIntoSheet() {
                           ? write_crop_h_
                           : std::min(image.height - write_src_y_,
                                      kSheetHeight - write_dst_tile_y_);
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled(
         "Region: %dx%d px at (%d, %d) · updates %zu tile(s), %d px. Palette "
         "unchanged.",
@@ -1057,6 +1179,7 @@ void ImageImportView::DrawPaletteImport() {
           : nullptr;
   if (selection == nullptr || group == nullptr || selection->palette < 0 ||
       selection->palette >= static_cast<int>(group->size())) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled(
         "To import the image's colors too, pick a preview palette for sheet "
         "0x%02X in Palette Controls. Colors are never imported "
@@ -1072,11 +1195,15 @@ void ImageImportView::DrawPaletteImport() {
       std::min<int>(7, static_cast<int>(image.palette.size()) - 1);
   auto slots =
       PreviewPaletteSlots(chosen.group, target.size(), chosen.row, count);
-  const std::string label =
+  std::string label =
       absl::StrFormat(ICON_MD_PALETTE
                       " Import colors 1-%d into %s palette %d row "
                       "%d...###ImageImportPalette",
                       count, chosen.group, chosen.palette, chosen.row);
+  if (ButtonWidth(label.c_str()) > ImGui::GetContentRegionAvail().x) {
+    label = absl::StrFormat(
+        ICON_MD_PALETTE " Import colors 1-%d...###ImageImportPalette", count);
+  }
   {
     gui::DisabledScope disabled_import(!slots.ok() || count < 1);
     if (ImGui::Button(label.c_str())) {
@@ -1084,6 +1211,7 @@ void ImageImportView::DrawPaletteImport() {
     }
   }
   if (!slots.ok()) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetWarningColor(), "%s",
                        std::string(slots.status().message()).c_str());
     return;

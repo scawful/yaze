@@ -1,6 +1,7 @@
 #include "app/editor/oracle/panels/oracle_validation_panel.h"
 #include "util/i18n/tr.h"
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <string>
@@ -25,6 +26,69 @@
 namespace yaze::editor {
 namespace {
 
+float EmSize() {
+  return std::max(ImGui::GetFontSize(), 1.0f);
+}
+
+float VisibleLabelReserve(const char* label) {
+  const float label_w = ImGui::CalcTextSize(label, nullptr, true).x;
+  return label_w > 0.0f ? ImGui::GetStyle().ItemInnerSpacing.x + label_w : 0.0f;
+}
+
+float ResponsiveLabeledItemWidth(const char* label, float width_em) {
+  const float avail = std::max(
+      1.0f, ImGui::GetContentRegionAvail().x - VisibleLabelReserve(label));
+  return std::min(avail, EmSize() * width_em);
+}
+
+float LabeledControlWidth(const char* label, float box_w) {
+  return box_w + VisibleLabelReserve(label);
+}
+
+float ButtonWidth(const char* label) {
+  return ImGui::CalcTextSize(label, nullptr, true).x +
+         ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+
+bool CanFitSameLine(float next_width, float spacing = -1.0f) {
+  const float sp = spacing >= 0.0f ? spacing : ImGui::GetStyle().ItemSpacing.x;
+  const float line_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  return ImGui::GetItemRectMax().x + sp + next_width <= line_right;
+}
+
+void SameLineIfFits(float next_width, float spacing = -1.0f) {
+  if (!CanFitSameLine(next_width, spacing)) {
+    return;
+  }
+  if (spacing >= 0.0f) {
+    ImGui::SameLine(0.0f, spacing);
+  } else {
+    ImGui::SameLine();
+  }
+}
+
+bool DrawResponsiveInputInt(const char* label, const char* fallback_id, int* v,
+                            float width_em) {
+  const float em = EmSize();
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float step_min =
+      (ImGui::GetFrameHeight() + style.ItemInnerSpacing.x) * 2.0f + em * 2.5f;
+  const float label_reserve = VisibleLabelReserve(label);
+  const float avail = ImGui::GetContentRegionAvail().x;
+  if (avail >= step_min + label_reserve) {
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(label, width_em));
+    return ImGui::InputInt(label, v);
+  }
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextUnformatted(label);
+  }
+  ImGui::SetNextItemWidth(
+      std::min(std::max(step_min, avail), std::max(step_min, em * width_em)));
+  return ImGui::InputInt(fallback_id, v);
+}
+
 ImVec4 BoolColor(bool flag) {
   return flag ? gui::GetSuccessColor() : gui::GetErrorColor();
 }
@@ -46,13 +110,17 @@ void DrawCheckBadge(const std::string& state) {
 }
 
 void DrawOptionalBool(const char* label, const std::optional<bool>& flag) {
-  ImGui::Text("  %s", label);
-  ImGui::SameLine();
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::Text("  %s", label);
+  }
+  const char* val_str = flag.has_value() ? CheckStr(*flag) : "-";
+  SameLineIfFits(ImGui::CalcTextSize(val_str).x);
   if (flag.has_value()) {
-    ImGui::TextColored(BoolColor(*flag), "%s", CheckStr(*flag));
+    ImGui::TextColored(BoolColor(*flag), "%s", val_str);
     return;
   }
-  ImGui::TextColored(gui::GetDisabledColor(), "-");
+  ImGui::TextColored(gui::GetDisabledColor(), "%s", val_str);
 }
 
 bool LoadJsonSummaryFile(const std::string& path, Json* out) {
@@ -250,49 +318,70 @@ void OracleValidationPanel::LaunchRun(oracle_validation::RunMode mode) {
 }
 
 void OracleValidationPanel::DrawOptions() {
+  const float em = EmSize();
+  const ImGuiStyle& style = ImGui::GetStyle();
   ImGui::SeparatorText(tr("Options"));
 
-  ImGui::SetNextItemWidth(320.0f);
-  ImGui::InputText(tr("ROM Path"), &rom_path_);
-  ImGui::SameLine();
-  if (ImGui::SmallButton(tr("From ROM"))) {
+  const char* rom_label = tr("ROM Path");
+  const char* from_rom_label = tr("From ROM");
+  const float from_rom_w = ButtonWidth(from_rom_label);
+  const float avail_x = ImGui::GetContentRegionAvail().x;
+  const bool rom_same_line = avail_x - VisibleLabelReserve(rom_label) -
+                                 style.ItemSpacing.x - from_rom_w >=
+                             em * 8.0f;
+  if (rom_same_line) {
+    const float max_rom_w =
+        std::max(1.0f, avail_x - VisibleLabelReserve(rom_label) -
+                           style.ItemSpacing.x - from_rom_w);
+    ImGui::SetNextItemWidth(std::min(max_rom_w, em * 20.0f));
+  } else {
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(rom_label, 20.0f));
+  }
+  ImGui::InputText(rom_label, &rom_path_);
+  if (rom_same_line) {
+    ImGui::SameLine();
+  }
+  if (ImGui::SmallButton(from_rom_label)) {
     rom_path_ = DefaultRomPath();
   }
 
-  ImGui::SetNextItemWidth(80.0f);
-  ImGui::InputInt(tr("Min D6 track rooms"), &min_d6_track_rooms_);
+  DrawResponsiveInputInt(tr("Min D6 track rooms"), "##MinD6TrackRooms",
+                         &min_d6_track_rooms_, 6.0f);
   if (min_d6_track_rooms_ < 0) {
     min_d6_track_rooms_ = 0;
   }
 
   ImGui::SeparatorText(tr("Preflight options"));
-  ImGui::SetNextItemWidth(200.0f);
+  ImGui::SetNextItemWidth(
+      ResponsiveLabeledItemWidth(tr("Required rooms"), 13.0f));
   ImGui::InputText(tr("Required rooms"), &required_collision_rooms_);
-  ImGui::SameLine();
-  ImGui::TextDisabled(tr("(e.g. 0x25,0x27)"));
+  const char* rooms_hint = tr("(e.g. 0x25,0x27)");
+  SameLineIfFits(ImGui::CalcTextSize(rooms_hint).x);
+  ImGui::TextDisabled("%s", rooms_hint);
 
   ImGui::SeparatorText(tr("Doctor"));
   const char* profiles[] = {"fast", "beta", "full"};
   int profile_index = doctor_profile_ == "full"   ? 2
                       : doctor_profile_ == "beta" ? 1
                                                   : 0;
-  ImGui::SetNextItemWidth(120.0f);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Profile"), 7.5f));
   if (ImGui::Combo(tr("Profile"), &profile_index, profiles, 3)) {
     doctor_profile_ = profiles[profile_index];
   }
-  ImGui::SameLine();
   const char* modes[] = {"auto", "base", "built"};
   int mode_index = doctor_mode_ == "built" ? 2 : doctor_mode_ == "base" ? 1 : 0;
-  ImGui::SetNextItemWidth(120.0f);
+  SameLineIfFits(LabeledControlWidth(tr("Mode"), em * 7.5f));
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Mode"), 7.5f));
   if (ImGui::Combo(tr("Mode"), &mode_index, modes, 3)) {
     doctor_mode_ = modes[mode_index];
   }
-  ImGui::SetNextItemWidth(280.0f);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Baseline"), 18.0f));
   ImGui::InputText(tr("Baseline"), &baseline_path_);
 
   ImGui::Checkbox(tr("Write report file"), &write_report_);
   if (write_report_) {
-    ImGui::SetNextItemWidth(280.0f);
+    ImGui::SetNextItemWidth(
+        ResponsiveLabeledItemWidth(tr("Report path"), 18.0f));
     ImGui::InputText(tr("Report path"), &report_path_);
   }
 }
@@ -306,27 +395,28 @@ void OracleValidationPanel::DrawActionButtons() {
     if (ImGui::Button(tr("Run Structural Smoke"))) {
       LaunchRun(oracle_validation::RunMode::kStructural);
     }
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth(tr("Run Strict Readiness")));
     if (ImGui::Button(tr("Run Strict Readiness"))) {
       LaunchRun(oracle_validation::RunMode::kStrictReadiness);
     }
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth(tr("Run Oracle Preflight")));
     if (ImGui::Button(tr("Run Oracle Preflight"))) {
       LaunchRun(oracle_validation::RunMode::kPreflight);
     }
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth(tr("Run Doctor")));
     if (ImGui::Button(tr("Run Doctor"))) {
       LaunchRun(oracle_validation::RunMode::kDoctor);
     }
   }
 
   if (running_) {
-    ImGui::SameLine();
+    SameLineIfFits(ImGui::CalcTextSize(status_message_.c_str()).x);
     ImGui::TextColored(gui::GetWarningColor(), "%s", status_message_.c_str());
   }
   if (rom_missing) {
-    ImGui::SameLine();
-    ImGui::TextColored(gui::GetErrorColor(), tr("Load a ROM first"));
+    const char* missing_msg = tr("Load a ROM first");
+    SameLineIfFits(ImGui::CalcTextSize(missing_msg).x);
+    ImGui::TextColored(gui::GetErrorColor(), "%s", missing_msg);
   }
 }
 
@@ -357,17 +447,21 @@ void OracleValidationPanel::DrawResults() {
   gui::StatusBadge(overall_ok ? "PASS" : "FAIL", overall_ok
                                                      ? gui::ButtonType::Success
                                                      : gui::ButtonType::Error);
-  ImGui::SameLine();
+  SameLineIfFits(ImGui::CalcTextSize(mode_label).x);
   ImGui::TextUnformatted(mode_label);
-  ImGui::SameLine(0.0f, 16.0f);
+  const float ts_spacing = ImGui::GetStyle().ItemSpacing.x * 2.0f;
+  SameLineIfFits(ImGui::CalcTextSize(result.timestamp.c_str()).x, ts_spacing);
   ImGui::TextColored(gui::GetDisabledColor(), "%s", result.timestamp.c_str());
 
-  ImGui::SetNextItemWidth(380.0f);
+  const float copy_w = ImGui::GetFrameHeight();
+  const float cli_avail = ImGui::GetContentRegionAvail().x;
+  const float sp = ImGui::GetStyle().ItemSpacing.x;
+  ImGui::SetNextItemWidth(std::max(1.0f, cli_avail - copy_w - sp));
   ImGui::InputText("##cli_cmd", const_cast<char*>(result.cli_command.c_str()),
                    result.cli_command.size() + 1, ImGuiInputTextFlags_ReadOnly);
   ImGui::SameLine();
   if (gui::CenteredIconButton(ICON_MD_CONTENT_COPY "##CopyValidationCli",
-                              ImGui::GetFrameHeight())) {
+                              copy_w)) {
     ImGui::SetClipboardText(result.cli_command.c_str());
   }
   if (ImGui::IsItemHovered() && ShouldShowHoverDetails(show_hover_details_)) {
@@ -375,18 +469,24 @@ void OracleValidationPanel::DrawResults() {
   }
 
   if (!result.error_message.empty()) {
-    ImGui::TextColored(gui::GetErrorColor(), ICON_MD_ERROR " %s",
-                       result.error_message.c_str());
-    ImGui::TextDisabled(
-        tr("Hint: check that the ROM is loaded and the command is available."));
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::TextColored(gui::GetErrorColor(), ICON_MD_ERROR " %s",
+                         result.error_message.c_str());
+      ImGui::TextDisabled("%s", tr("Hint: check that the ROM is loaded and the "
+                                   "command is available."));
+    }
     DrawRawOutput(result);
     DrawZ3dkArtifactSummary();
     return;
   }
 
   if (result.json_parse_failed) {
-    ImGui::TextColored(gui::GetWarningColor(),
-                       ICON_MD_WARNING " JSON parse failed - raw output:");
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::TextColored(gui::GetWarningColor(),
+                         ICON_MD_WARNING " JSON parse failed - raw output:");
+    }
     DrawRawOutput(result);
     DrawZ3dkArtifactSummary();
     return;
@@ -452,6 +552,7 @@ void OracleValidationPanel::JumpToFinding(
 
 void OracleValidationPanel::DrawDoctorResult(
     const oracle_validation::DoctorResult& doctor) {
+  const float em = EmSize();
   if (ImGui::CollapsingHeader(tr("Doctor Suites"),
                               ImGuiTreeNodeFlags_DefaultOpen)) {
     for (const auto& suite : doctor.suites) {
@@ -461,32 +562,41 @@ void OracleValidationPanel::DrawDoctorResult(
                                              : skipped
                                                  ? gui::ButtonType::Default
                                                  : gui::ButtonType::Success);
-      ImGui::SameLine();
-      ImGui::Text("%s  %d findings  %d errors  %d warnings", suite.name.c_str(),
-                  suite.findings, suite.errors, suite.warnings);
+      const std::string stats =
+          absl::StrFormat("%s  %d findings  %d errors  %d warnings", suite.name,
+                          suite.findings, suite.errors, suite.warnings);
+      SameLineIfFits(ImGui::CalcTextSize(stats.c_str()).x);
+      {
+        gui::TextWrapScope wrap_scope(0.0f);
+        ImGui::TextUnformatted(stats.c_str());
+      }
       if (!suite.note.empty()) {
-        ImGui::SameLine();
+        SameLineIfFits(ImGui::CalcTextSize(suite.note.c_str()).x);
+        gui::TextWrapScope wrap_scope(0.0f);
         ImGui::TextDisabled("%s", suite.note.c_str());
       }
     }
   }
 
   const char* scope_filters[] = {"All", "New Since Baseline"};
-  ImGui::SetNextItemWidth(160.0f);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Scope"), 10.0f));
   ImGui::Combo(tr("Scope"), &finding_filter_, scope_filters, 2);
-  ImGui::SameLine();
+  const float sev_w = em * 8.5f;
+  SameLineIfFits(sev_w);
   const char* sev_filters[] = {"All Severities", "Errors", "Warnings"};
-  ImGui::SetNextItemWidth(130.0f);
+  ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, sev_w));
   ImGui::Combo("##SeverityFilter", &finding_severity_filter_, sev_filters, 3);
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(180.0f);
+  const float search_w = em * 11.5f;
+  SameLineIfFits(search_w);
+  ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, search_w));
   ImGui::InputTextWithHint("##FindingSearch", "Filter findings...",
                            &finding_search_);
   if (finding_filter_ != 0 || finding_severity_filter_ != 0 ||
       !finding_search_.empty()) {
-    ImGui::SameLine();
+    const float clear_w = ImGui::GetFrameHeight();
+    SameLineIfFits(clear_w);
     if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearDoctorFilters",
-                                ImGui::GetFrameHeight())) {
+                                clear_w)) {
       finding_filter_ = 0;
       finding_severity_filter_ = 0;
       finding_search_.clear();
@@ -499,8 +609,10 @@ void OracleValidationPanel::DrawDoctorResult(
       finding_filter_ == 1, finding_severity_filter_, finding_search_};
   const auto filtered =
       oracle_validation::FilterDoctorFindings(doctor, filter_opts);
-  ImGui::SameLine();
-  ImGui::TextDisabled("%zu / %zu", filtered.size(), base_rows.size());
+  const std::string count_str =
+      absl::StrFormat("%zu / %zu", filtered.size(), base_rows.size());
+  SameLineIfFits(ImGui::CalcTextSize(count_str.c_str()).x);
+  ImGui::TextDisabled("%s", count_str.c_str());
 
   if (filtered.empty()) {
     gui::DrawEmptyState(
@@ -510,15 +622,16 @@ void OracleValidationPanel::DrawDoctorResult(
     return;
   }
 
+  const float table_avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
   if (ImGui::BeginTable("doctor_findings", 4,
                         ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
-                        ImVec2(0.0f, 220.0f))) {
+                        ImVec2(0.0f, em * 14.0f))) {
     ImGui::TableSetupColumn(tr("Severity"), ImGuiTableColumnFlags_WidthFixed,
-                            78.0f);
+                            std::min(table_avail * 0.25f, em * 5.5f));
     ImGui::TableSetupColumn(tr("Key"), ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn(tr("Message"), ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn(tr("Jump"), ImGuiTableColumnFlags_WidthFixed,
-                            50.0f);
+                            std::min(table_avail * 0.20f, em * 3.5f));
     ImGui::TableHeadersRow();
     for (size_t i = 0; i < filtered.size(); ++i) {
       const auto& finding = *filtered[i];
@@ -568,19 +681,22 @@ void OracleValidationPanel::DrawSmokeCards(
     const oracle_validation::SmokeResult& smoke) {
   if (ImGui::CollapsingHeader(tr("D4 Zora Temple"),
                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::TextColored(BoolColor(smoke.d4.structural_ok),
-                       tr("  Structural  %s"),
-                       CheckStr(smoke.d4.structural_ok));
-    ImGui::Text(tr("  Required rooms check:"));
-    ImGui::SameLine();
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::TextColored(BoolColor(smoke.d4.structural_ok),
+                         tr("  Structural  %s"),
+                         CheckStr(smoke.d4.structural_ok));
+    }
+    ImGui::TextUnformatted(tr("  Required rooms check:"));
+    SameLineIfFits(ButtonWidth(smoke.d4.required_rooms_check.c_str()));
     DrawCheckBadge(smoke.d4.required_rooms_check);
     DrawOptionalBool("  Rooms 0x25/0x27 have collision:",
                      smoke.d4.required_rooms_ok);
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth("Room 0x25##smoke_25"));
     if (ImGui::SmallButton("Room 0x25##smoke_25")) {
       (void)DispatchProjectWorkflowTargetJump("room:0x25");
     }
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth("Room 0x27##smoke_27"));
     if (ImGui::SmallButton("Room 0x27##smoke_27")) {
       (void)DispatchProjectWorkflowTargetJump("room:0x27");
     }
@@ -588,14 +704,17 @@ void OracleValidationPanel::DrawSmokeCards(
 
   if (ImGui::CollapsingHeader(tr("D6 Goron Mines"),
                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::TextColored(
-        BoolColor(smoke.d6.meets_min_track_rooms),
-        tr("  Track rooms  %d / %d  %s"), smoke.d6.track_rooms_found,
-        smoke.d6.min_track_rooms,
-        smoke.d6.meets_min_track_rooms ? "(ok)" : "(below threshold)");
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::TextColored(
+          BoolColor(smoke.d6.meets_min_track_rooms),
+          tr("  Track rooms  %d / %d  %s"), smoke.d6.track_rooms_found,
+          smoke.d6.min_track_rooms,
+          smoke.d6.meets_min_track_rooms ? "(ok)" : "(below threshold)");
+    }
     ImGui::TextColored(BoolColor(smoke.d6.ok), tr("  Audit command  %s"),
                        CheckStr(smoke.d6.ok));
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth("Open D6##smoke_d6"));
     if (ImGui::SmallButton("Open D6##smoke_d6")) {
       (void)DispatchProjectWorkflowTargetJump("area:D6");
     }
@@ -603,11 +722,11 @@ void OracleValidationPanel::DrawSmokeCards(
 
   if (ImGui::CollapsingHeader(tr("D3 Kalyxo Castle"),
                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::Text(tr("  Readiness check:"));
-    ImGui::SameLine();
+    ImGui::TextUnformatted(tr("  Readiness check:"));
+    SameLineIfFits(ButtonWidth(smoke.d3.readiness_check.c_str()));
     DrawCheckBadge(smoke.d3.readiness_check);
     DrawOptionalBool("  Room 0x32 has collision:", smoke.d3.ok);
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth("Room 0x32##smoke_32"));
     if (ImGui::SmallButton("Room 0x32##smoke_32")) {
       (void)DispatchProjectWorkflowTargetJump("room:0x32");
     }
@@ -618,6 +737,7 @@ void OracleValidationPanel::DrawPreflightCards(
     const oracle_validation::PreflightResult& preflight) {
   if (ImGui::CollapsingHeader(tr("Water Fill"),
                               ImGuiTreeNodeFlags_DefaultOpen)) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(BoolColor(preflight.water_fill_region_ok),
                        tr("  Region present  %s"),
                        CheckStr(preflight.water_fill_region_ok));
@@ -628,11 +748,14 @@ void OracleValidationPanel::DrawPreflightCards(
 
   if (ImGui::CollapsingHeader(tr("Custom Collision"),
                               ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::TextColored(BoolColor(preflight.custom_collision_maps_ok),
-                       tr("  Maps valid  %s"),
-                       CheckStr(preflight.custom_collision_maps_ok));
-    ImGui::Text(tr("  Required rooms check:"));
-    ImGui::SameLine();
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::TextColored(BoolColor(preflight.custom_collision_maps_ok),
+                         tr("  Maps valid  %s"),
+                         CheckStr(preflight.custom_collision_maps_ok));
+    }
+    ImGui::TextUnformatted(tr("  Required rooms check:"));
+    SameLineIfFits(ButtonWidth(preflight.required_rooms_check.c_str()));
     DrawCheckBadge(preflight.required_rooms_check);
     DrawOptionalBool("  Required rooms have data:",
                      preflight.required_rooms_ok);
@@ -644,21 +767,27 @@ void OracleValidationPanel::DrawPreflightCards(
     if (ImGui::CollapsingHeader(errors_label.c_str())) {
       for (size_t i = 0; i < preflight.errors.size(); ++i) {
         const auto& err = preflight.errors[i];
-        ImGui::TextColored(gui::GetErrorColor(), "  [%s]  %s", err.code.c_str(),
-                           err.message.c_str());
+        {
+          gui::TextWrapScope wrap_scope(0.0f);
+          ImGui::TextColored(gui::GetErrorColor(), "  [%s]  %s",
+                             err.code.c_str(), err.message.c_str());
+        }
         if (err.room_id.has_value()) {
-          ImGui::SameLine();
           const auto room_num =
               oracle_validation::ParsePreflightRoomId(*err.room_id);
           if (room_num.has_value()) {
             const std::string btn =
                 absl::StrFormat("Room %s##pf_err_%zu", *err.room_id, i);
+            SameLineIfFits(ButtonWidth(btn.c_str()));
             if (ImGui::SmallButton(btn.c_str())) {
               if (auto* bus = ContentRegistry::Context::event_bus()) {
                 bus->Publish(JumpToRoomRequestEvent::Create(*room_num));
               }
             }
           } else {
+            const std::string room_est =
+                absl::StrFormat(" room %s", err.room_id->c_str());
+            SameLineIfFits(ImGui::CalcTextSize(room_est.c_str()).x);
             ImGui::TextColored(gui::GetDisabledColor(), tr(" room %s"),
                                err.room_id->c_str());
           }
@@ -729,10 +858,13 @@ void OracleValidationPanel::DrawZ3dkArtifactSummary() {
   }
 
   if (z3dk_cache_.has_lint) {
-    ImGui::Text(tr("Lint diagnostics: %d error(s), %d warning(s)"),
-                z3dk_cache_.lint_errors, z3dk_cache_.lint_warnings);
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::Text(tr("Lint diagnostics: %d error(s), %d warning(s)"),
+                  z3dk_cache_.lint_errors, z3dk_cache_.lint_warnings);
+    }
     if (!z3dk_cache_.first_lint_ref.empty()) {
-      ImGui::SameLine();
+      SameLineIfFits(ButtonWidth("Open ASM##z3dk_lint"));
       if (ImGui::SmallButton("Open ASM##z3dk_lint")) {
         (void)DispatchProjectWorkflowTargetJump("asm:" +
                                                 z3dk_cache_.first_lint_ref);
@@ -741,7 +873,7 @@ void OracleValidationPanel::DrawZ3dkArtifactSummary() {
   }
   if (z3dk_cache_.has_annotations) {
     ImGui::Text(tr("Annotations: %d"), z3dk_cache_.annotations_count);
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth("Open Notes##z3dk_ann"));
     if (ImGui::SmallButton("Open Notes##z3dk_ann")) {
       OpenWorkflowPanel("oracle.annotations");
     }

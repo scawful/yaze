@@ -29,6 +29,53 @@ namespace {
 constexpr uint64_t kFnvOffset = 1469598103934665603ULL;
 constexpr uint64_t kFnvPrime = 1099511628211ULL;
 
+float EmSize() {
+  return std::max(ImGui::GetFontSize(), 1.0f);
+}
+
+float VisibleLabelReserve(const char* label) {
+  const float label_w = ImGui::CalcTextSize(label, nullptr, true).x;
+  return label_w > 0.0f ? ImGui::GetStyle().ItemInnerSpacing.x + label_w : 0.0f;
+}
+
+float ResponsiveLabeledItemWidth(const char* label, float width_em) {
+  const float avail = std::max(
+      1.0f, ImGui::GetContentRegionAvail().x - VisibleLabelReserve(label));
+  return std::min(avail, EmSize() * width_em);
+}
+
+float LabeledControlWidth(const char* label, float box_w) {
+  return box_w + VisibleLabelReserve(label);
+}
+
+float ButtonWidth(const char* label) {
+  return ImGui::CalcTextSize(label, nullptr, true).x +
+         ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+
+float CheckboxWidth(const char* label) {
+  return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x +
+         ImGui::CalcTextSize(label, nullptr, true).x;
+}
+
+bool CanFitSameLine(float next_width, float spacing = -1.0f) {
+  const float sp = spacing >= 0.0f ? spacing : ImGui::GetStyle().ItemSpacing.x;
+  const float line_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  return ImGui::GetItemRectMax().x + sp + next_width <= line_right;
+}
+
+void SameLineIfFits(float next_width, float spacing = -1.0f) {
+  if (!CanFitSameLine(next_width, spacing)) {
+    return;
+  }
+  if (spacing >= 0.0f) {
+    ImGui::SameLine(0.0f, spacing);
+  } else {
+    ImGui::SameLine();
+  }
+}
+
 uint64_t HashBytes(uint64_t hash, const std::vector<uint8_t>& bytes) {
   for (const uint8_t b : bytes) {
     hash = (hash ^ b) * kFnvPrime;
@@ -276,10 +323,10 @@ void UsagePreviewView::DrawSourcePreview(bool show_controls) {
   auto& source = *state_->source_context;
   if (show_controls) {
     ImGui::TextUnformatted(tr("Source preview"));
-    ImGui::SameLine();
+    SameLineIfFits(CheckboxWidth(tr("Live")));
     ImGui::Checkbox(tr("Live"), &live_);
     gui::AutoRegisterLastItem("checkbox", "Live source preview");
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth(ICON_MD_REFRESH "##SourceRefresh"));
     if (ImGui::SmallButton(ICON_MD_REFRESH "##SourceRefresh")) {
       source_dirty_ = true;
       source_render_time_ = -1.0;
@@ -469,10 +516,13 @@ void UsagePreviewView::DrawSharedUses() {
     unknown += room.unknown_objects;
     failed += !room.error.empty();
   }
-  ImGui::Text(tr("%zu objects / %zu loaded rooms"), matches,
-              shared_uses_.size());
-  ImGui::Text(tr("%zu unknown objects; %zu rooms unavailable"), unknown,
-              failed);
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::Text(tr("%zu objects / %zu loaded rooms"), matches,
+                shared_uses_.size());
+    ImGui::Text(tr("%zu unknown objects; %zu rooms unavailable"), unknown,
+                failed);
+  }
   ImGui::TextWrapped("%s", tr("Pixels = same sheet and tile. Palette = shared "
                               "source color addresses; unmapped colors are "
                               "not counted."));
@@ -576,6 +626,7 @@ void UsagePreviewView::Draw() {
   }
 
   if (!has_rom && !has_scratch) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("%s",
                         tr("Load a ROM or open a custom sheet to preview."));
     return;
@@ -635,12 +686,12 @@ void UsagePreviewView::Draw() {
     }
 
     ImGui::Text(tr("Sheet 0x%02X"), sheet);
-    ImGui::SameLine();
+    SameLineIfFits(CheckboxWidth(tr("Live")));
     ImGui::Checkbox(tr("Live"), &live_);
     HOVER_HINT(
         "Re-render while you draw (at most 10 times a second, and when the "
         "stroke ends). Unsaved edits only; the ROM is not written.");
-    ImGui::SameLine();
+    SameLineIfFits(CheckboxWidth(tr("Pin")));
     if (ImGui::Checkbox(tr("Pin"), &pin_target_)) {
       if (pin_target_) {
         pinned_room_choice_ = room_choice_;
@@ -650,7 +701,7 @@ void UsagePreviewView::Draw() {
     }
     HOVER_HINT(
         "Keep the current room / spriteset / Tile16 area when changing sheets");
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth(ICON_MD_REFRESH));
     if (ImGui::SmallButton(ICON_MD_REFRESH)) {
       dirty_ = true;
       last_render_time_ = -1.0;
@@ -756,6 +807,7 @@ void UsagePreviewView::Draw() {
     ImGui::EndTabBar();
   }
   if (!status_.empty()) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetWarningColor(), "%s", status_.c_str());
   }
 }
@@ -771,13 +823,14 @@ void UsagePreviewView::DrawCompact() {
 
 void UsagePreviewView::DrawRoomContext(bool render_now) {
   if (rooms_for_sheet_.empty()) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("%s", tr("No dungeon room loads this sheet."));
     return;
   }
   room_choice_ = std::clamp(room_choice_, 0,
                             static_cast<int>(rooms_for_sheet_.size()) - 1);
   const int room_id = rooms_for_sheet_[room_choice_];
-  ImGui::SetNextItemWidth(160.0f);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Room"), 10.0f));
   if (ImGui::BeginCombo(tr("Room"),
                         absl::StrFormat("0x%03X", room_id).c_str())) {
     for (int i = 0; i < static_cast<int>(rooms_for_sheet_.size()); ++i) {
@@ -791,14 +844,22 @@ void UsagePreviewView::DrawRoomContext(bool render_now) {
     }
     ImGui::EndCombo();
   }
-  ImGui::SameLine();
+  const std::string room_count_est =
+      absl::StrFormat("%zu rooms", rooms_for_sheet_.size());
+  SameLineIfFits(std::max(ImGui::CalcTextSize(room_count_est.c_str()).x,
+                          ImGui::CalcTextSize(tr("%zu rooms")).x));
   ImGui::TextDisabled(tr("%zu rooms"), rooms_for_sheet_.size());
   if (ImGui::Checkbox(tr("Objects only"), &objects_only_)) {
     dirty_ = true;
   }
   HOVER_HINT("Hide the floor and layout layers; show object layers only.");
-  ImGui::SameLine();
-  ImGui::Checkbox(tr("Outline objects using this sheet"), &outline_objects_);
+  const char* outline_full = tr("Outline objects using this sheet");
+  const char* outline_label =
+      CheckboxWidth(outline_full) <= ImGui::GetContentRegionAvail().x
+          ? outline_full
+          : tr("Outline objects");
+  SameLineIfFits(CheckboxWidth(outline_label));
+  ImGui::Checkbox(outline_label, &outline_objects_);
 
   if (render_now || room_preview_.room_id() != room_id) {
     const auto live = live_rooms_.find(room_id);
@@ -821,8 +882,12 @@ void UsagePreviewView::DrawRoomContext(bool render_now) {
   const auto blocks = room_preview_.blocks();
   const bool loads_sheet = std::find(blocks.begin(), blocks.end(),
                                      state_->current_sheet_id) != blocks.end();
-  ImGui::TextDisabled("%s%s", usage_preview::RoomContextLabel(context).c_str(),
-                      loads_sheet ? "" : " · Sheet not loaded");
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled("%s%s",
+                        usage_preview::RoomContextLabel(context).c_str(),
+                        loads_sheet ? "" : " · Sheet not loaded");
+  }
   if (ImGui::IsItemHovered()) {
     ImGui::BeginTooltip();
     ImGui::TextUnformatted(
@@ -865,6 +930,7 @@ void UsagePreviewView::DrawRoomContext(bool render_now) {
 
 void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
   if (spritesets_for_sheet_.empty()) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("%s",
                         tr("No spriteset loads this sheet in slots 4-7."));
     return;
@@ -877,7 +943,7 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
   spriteset_choice_ = std::clamp(
       spriteset_choice_, 0, static_cast<int>(spritesets_for_sheet_.size()) - 1);
   const int spriteset = spritesets_for_sheet_[spriteset_choice_];
-  ImGui::SetNextItemWidth(160.0f);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Spriteset"), 10.0f));
   if (ImGui::BeginCombo(tr("Spriteset"),
                         absl::StrFormat("0x%02X", spriteset).c_str())) {
     for (int i = 0; i < static_cast<int>(spritesets_for_sheet_.size()); ++i) {
@@ -918,7 +984,8 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
     render_now = true;
   }
 
-  ImGui::SetNextItemWidth(120.0f);
+  ImGui::SetNextItemWidth(
+      ResponsiveLabeledItemWidth(tr("Vanilla sprite"), 7.5f));
   uint8_t sprite_id = static_cast<uint8_t>(vanilla_sprite_id_);
   constexpr uint8_t kStep = 1;
   if (ImGui::InputScalar(tr("Vanilla sprite"), ImGuiDataType_U8, &sprite_id,
@@ -930,14 +997,28 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
     sprite_preview_.SetVanillaSprite(static_cast<uint8_t>(vanilla_sprite_id_));
     render_now = true;
   }
-  ImGui::SameLine();
-  ImGui::TextDisabled("%s", zelda3::ResolveSpriteName(
-                                static_cast<uint16_t>(vanilla_sprite_id_)));
+  const std::string sprite_name =
+      zelda3::ResolveSpriteName(static_cast<uint16_t>(vanilla_sprite_id_));
+  SameLineIfFits(ImGui::CalcTextSize(sprite_name.c_str()).x);
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled("%s", sprite_name.c_str());
+  }
 
-  ImGui::SetNextItemWidth(-80.0f);
+  const float em = EmSize();
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float load_w = ButtonWidth(tr("Load"));
+  const float avail_x = ImGui::GetContentRegionAvail().x;
+  const bool load_same_line =
+      avail_x - load_w - style.ItemSpacing.x >= em * 5.0f;
+  ImGui::SetNextItemWidth(
+      load_same_line ? std::max(1.0f, avail_x - load_w - style.ItemSpacing.x)
+                     : -1.0f);
   ImGui::InputTextWithHint("##ZsmPath", tr(".zsm path"), zsm_path_,
                            sizeof(zsm_path_));
-  ImGui::SameLine();
+  if (load_same_line) {
+    ImGui::SameLine();
+  }
   if (ImGui::Button(tr("Load"))) {
     zsprite::ZSprite zsm;
     const auto status = zsm.Load(zsm_path_);
@@ -955,7 +1036,7 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
   if (zsm_.has_value() && !zsm_->animations.empty()) {
     zsm_animation_ = std::clamp(zsm_animation_, 0,
                                 static_cast<int>(zsm_->animations.size()) - 1);
-    ImGui::SetNextItemWidth(200.0f);
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Animation"), 12.0f));
     if (ImGui::BeginCombo(
             tr("Animation"),
             zsm_->animations[zsm_animation_].frame_name.c_str())) {
@@ -972,19 +1053,23 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
     if (ImGui::SmallButton(playing_ ? ICON_MD_PAUSE : ICON_MD_PLAY_ARROW)) {
       playing_ = !playing_;
     }
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth(ICON_MD_SKIP_PREVIOUS));
     if (ImGui::SmallButton(ICON_MD_SKIP_PREVIOUS)) {
       playing_ = false;
       sprite_preview_.SetFrame(sprite_preview_.frame() - 1);
       render_now = true;
     }
-    ImGui::SameLine();
+    SameLineIfFits(ButtonWidth(ICON_MD_SKIP_NEXT));
     if (ImGui::SmallButton(ICON_MD_SKIP_NEXT)) {
       playing_ = false;
       sprite_preview_.SetFrame(sprite_preview_.frame() + 1);
       render_now = true;
     }
-    ImGui::SameLine();
+    const std::string frame_est =
+        absl::StrFormat("Frame %d / %d", sprite_preview_.frame(),
+                        sprite_preview_.frame_count());
+    SameLineIfFits(std::max(ImGui::CalcTextSize(frame_est.c_str()).x,
+                            ImGui::CalcTextSize(tr("Frame %d / %d")).x));
     ImGui::Text(tr("Frame %d / %d"), sprite_preview_.frame(),
                 sprite_preview_.frame_count());
     // Game speed: frame_speed ticks at 60 per second. Frame changes render
@@ -1004,9 +1089,12 @@ void UsagePreviewView::DrawSpriteContext(bool render_now, float delta) {
     ShowImage(sprite_bitmap_, sprite_preview_.RenderFrame(Snapshot()));
   }
   const auto& slots = sprite_preview_.slots();
-  ImGui::TextDisabled(
-      tr("OAM slots: %02X %02X %02X %02X | %02X %02X %02X %02X"), slots[0],
-      slots[1], slots[2], slots[3], slots[4], slots[5], slots[6], slots[7]);
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled(
+        tr("OAM slots: %02X %02X %02X %02X | %02X %02X %02X %02X"), slots[0],
+        slots[1], slots[2], slots[3], slots[4], slots[5], slots[6], slots[7]);
+  }
   DrawBitmapFit(sprite_bitmap_, {}, 4.0f);
 }
 
@@ -1033,8 +1121,11 @@ void UsagePreviewView::DrawTile16Context(bool render_now) {
       std::rotate(choices.begin(), preferred, preferred + 1);
   }
   if (!areas_.has_value() && choices.empty()) {
-    ImGui::TextDisabled(
-        "%s", tr("Open an overworld area or load ROM area assignments."));
+    {
+      gui::TextWrapScope wrap_scope(0.0f);
+      ImGui::TextDisabled(
+          "%s", tr("Open an overworld area or load ROM area assignments."));
+    }
     if (ImGui::Button(tr("Load overworld areas"))) {
       areas_ = zelda3::CollectOverworldAreaGfx(*rom_, game_data_);
       last_sheet_ = 0xFFFF;
@@ -1070,13 +1161,14 @@ void UsagePreviewView::DrawTile16Context(bool render_now) {
     render_now = true;
   }
   if (areas_for_sheet_.empty()) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("%s", tr("No overworld area loads this sheet."));
     return;
   }
   area_choice_ = std::clamp(area_choice_, 0,
                             static_cast<int>(areas_for_sheet_.size()) - 1);
   const int area = areas_for_sheet_[area_choice_];
-  ImGui::SetNextItemWidth(160.0f);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("Area"), 10.0f));
   if (ImGui::BeginCombo(tr("Area"), absl::StrFormat("0x%02X", area).c_str())) {
     for (int i = 0; i < static_cast<int>(areas_for_sheet_.size()); ++i) {
       if (ImGui::Selectable(
@@ -1091,8 +1183,9 @@ void UsagePreviewView::DrawTile16Context(bool render_now) {
   ImGui::Checkbox(tr("Follow selection"), &follow_selection_);
   HOVER_HINT("Use the 8x8 tile at the pixel editor's selection origin.");
   if (!follow_selection_ || !state_->selection.is_active) {
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(100.0f);
+    const float em = EmSize();
+    SameLineIfFits(LabeledControlWidth(tr("8x8 tile"), em * 6.5f));
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth(tr("8x8 tile"), 6.5f));
     if (ImGui::InputInt(tr("8x8 tile"), &tile_index_)) {
       tile_index_ = std::clamp(tile_index_, 0, 63);
       render_now = true;
@@ -1130,6 +1223,7 @@ void UsagePreviewView::DrawTile16Context(bool render_now) {
       live_tile16_hash_ = hash;
       render_now = true;
     }
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("%s", tr("Live overworld: unsaved Tile16 definitions"));
   } else {
     if (tile16_uses_live_source_ || tile16_preview_.area() != area) {
@@ -1140,6 +1234,7 @@ void UsagePreviewView::DrawTile16Context(bool render_now) {
       tile16_uses_live_source_ = false;
       render_now = true;
     }
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("%s",
                         tr("ROM definitions: open this area for live edits"));
   }
@@ -1482,6 +1577,7 @@ void UsagePreviewView::DrawMetatileAssembler() {
   SyncAssembledFromContext(custom_asset);
 
   if (custom_asset.has_value()) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("Live %dx%d from Custom: %s · Page %zu/%zu (%dbpp)",
                         assembled_cols_ * 8, assembled_rows_ * 8,
                         custom_asset->asset.label.c_str(),
@@ -1489,10 +1585,12 @@ void UsagePreviewView::DrawMetatileAssembler() {
                         std::max<size_t>(1, custom_asset->asset.pages.size()),
                         custom_asset->asset.bpp);
   } else if (scratch != nullptr) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("Live %dx%d from %dbpp Scratch: %s",
                         assembled_cols_ * 8, assembled_rows_ * 8, scratch->bpp,
                         scratch->name.c_str());
   } else if (state_ != nullptr) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("Live %dx%d from ROM Sheet 0x%02X", assembled_cols_ * 8,
                         assembled_rows_ * 8, state_->current_sheet_id);
   }
@@ -1508,7 +1606,8 @@ void UsagePreviewView::DrawMetatileAssembler() {
         active_pose_index_ >= 0
             ? poses[static_cast<size_t>(active_pose_index_)].name.c_str()
             : tr("Manual Grid");
-    ImGui::SetNextItemWidth(140.0f);
+    ImGui::SetNextItemWidth(
+        ResponsiveLabeledItemWidth("##AssembledPose", 9.0f));
     if (ImGui::BeginCombo("##AssembledPose", current_pose_label)) {
       if (ImGui::Selectable(tr("Manual Grid"), active_pose_index_ < 0)) {
         active_pose_index_ = -1;
@@ -1529,28 +1628,31 @@ void UsagePreviewView::DrawMetatileAssembler() {
     if (active_pose_index_ >= 0) {
       const auto& pose = poses[static_cast<size_t>(active_pose_index_)];
       AdvancePosePlayback(pose, ImGui::GetIO().DeltaTime * 1000.0f);
-      ImGui::SameLine();
-      if (ImGui::SmallButton(pose_playing_ ? ICON_MD_PAUSE " Pause"
-                                           : ICON_MD_PLAY_ARROW " Play")) {
+      const char* play_label =
+          pose_playing_ ? ICON_MD_PAUSE " Pause" : ICON_MD_PLAY_ARROW " Play";
+      SameLineIfFits(ButtonWidth(play_label));
+      if (ImGui::SmallButton(play_label)) {
         pose_playing_ = !pose_playing_;
       }
       gui::AutoRegisterLastItem("button", "Pose play pause");
-      ImGui::SameLine();
+      SameLineIfFits(ButtonWidth(ICON_MD_SKIP_PREVIOUS "##PrevPoseFrame"));
       if (ImGui::SmallButton(ICON_MD_SKIP_PREVIOUS "##PrevPoseFrame")) {
         pose_playing_ = false;
         StepPoseFrame(pose, -1);
       }
       gui::AutoRegisterLastItem("button", "Previous pose frame");
-      ImGui::SameLine();
+      SameLineIfFits(ButtonWidth(ICON_MD_SKIP_NEXT "##NextPoseFrame"));
       if (ImGui::SmallButton(ICON_MD_SKIP_NEXT "##NextPoseFrame")) {
         pose_playing_ = false;
         StepPoseFrame(pose, +1);
       }
       gui::AutoRegisterLastItem("button", "Next pose frame");
-      ImGui::SameLine();
       const size_t fidx =
           pose.frames.empty() ? 0 : (active_pose_frame_ % pose.frames.size());
-      ImGui::TextDisabled("F%zu/%zu", fidx + 1, pose.frames.size());
+      const std::string frame_lbl =
+          absl::StrFormat("F%zu/%zu", fidx + 1, pose.frames.size());
+      SameLineIfFits(ImGui::CalcTextSize(frame_lbl.c_str()).x);
+      ImGui::TextDisabled("%s", frame_lbl.c_str());
     }
   }
 
@@ -1568,10 +1670,10 @@ void UsagePreviewView::DrawMetatileAssembler() {
       {"32x32", "Assembled preset 4x4", 4, 4},
   };
   for (size_t i = 0; i < std::size(presets); ++i) {
-    if (i > 0) {
-      ImGui::SameLine();
-    }
     const auto& p = presets[i];
+    if (i > 0) {
+      SameLineIfFits(ButtonWidth(p.label));
+    }
     const bool active_preset = active_pose_index_ < 0 &&
                                assembled_cols_ == p.cols &&
                                assembled_rows_ == p.rows;
@@ -1596,7 +1698,7 @@ void UsagePreviewView::DrawMetatileAssembler() {
   }
   gui::AutoRegisterLastItem("button", "Grab assembled block");
   HOVER_HINT("Populate grid from the selected tile");
-  ImGui::SameLine();
+  SameLineIfFits(CheckboxWidth("Follow"));
   if (ImGui::Checkbox("Follow", &auto_follow_selection_)) {
     if (auto_follow_selection_) {
       active_pose_index_ = -1;
@@ -1605,21 +1707,26 @@ void UsagePreviewView::DrawMetatileAssembler() {
     }
   }
   HOVER_HINT("Automatically update grid when selecting tiles on the canvas");
-  ImGui::SameLine();
+  SameLineIfFits(ButtonWidth("Mirror X"));
   if (ImGui::SmallButton("Mirror X")) {
     MirrorAssembledX();
   }
   gui::AutoRegisterLastItem("button", "Mirror assembled X");
   HOVER_HINT("Mirror left columns horizontally onto right columns");
-  ImGui::SameLine();
+  SameLineIfFits(CheckboxWidth("Seams"));
   ImGui::Checkbox("Seams", &metatile_show_seams_);
 
-  ImGui::SetNextItemWidth(120.0f);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Zoom##Assembled", 7.5f));
   ImGui::SliderFloat("Zoom##Assembled", &metatile_zoom_, 3.0f, 12.0f, "%.0fx");
 
   const int cols = std::clamp(assembled_cols_, 1, 8);
   const int rows = std::clamp(assembled_rows_, 1, 8);
   if (ImGui::CollapsingHeader(tr("Tile Slots"))) {
+    const float em = EmSize();
+    const float slot_input_w =
+        std::min(ImGui::GetContentRegionAvail().x, em * 3.0f);
+    const float slot_w =
+        slot_input_w + CheckboxWidth("H") + CheckboxWidth("V") + 4.0f;
     for (int r = 0; r < rows; ++r) {
       for (int c = 0; c < cols; ++c) {
         const int idx = r * cols + c;
@@ -1628,10 +1735,10 @@ void UsagePreviewView::DrawMetatileAssembler() {
         }
         gui::IdScope slot_scope(idx);
         if (c > 0) {
-          ImGui::SameLine();
+          SameLineIfFits(slot_w);
         }
         ImGui::BeginGroup();
-        ImGui::SetNextItemWidth(42.0f);
+        ImGui::SetNextItemWidth(slot_input_w);
         if (ImGui::InputInt("##T", &metatile_slots_[idx].tile, 0, 0)) {
           metatile_slots_[idx].tile =
               std::clamp(metatile_slots_[idx].tile, -1, 63);
@@ -1656,6 +1763,7 @@ void UsagePreviewView::DrawMetatileAssembler() {
   uint64_t hash = 0;
   const auto img = BuildAssembledPreviewImage(scratch, custom_asset, &hash);
   if (img.empty()) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextDisabled("Select an active sheet to preview assembled tiles.");
     return;
   }
@@ -1669,8 +1777,12 @@ void UsagePreviewView::DrawMetatileAssembler() {
     return;
   }
 
-  const float draw_w = static_cast<float>(img.width) * metatile_zoom_;
-  const float draw_h = static_cast<float>(img.height) * metatile_zoom_;
+  const float max_draw_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+  const float effective_zoom = std::min(
+      metatile_zoom_,
+      std::max(1.0f, max_draw_w / static_cast<float>(std::max(1, img.width))));
+  const float draw_w = static_cast<float>(img.width) * effective_zoom;
+  const float draw_h = static_cast<float>(img.height) * effective_zoom;
   const ImVec2 origin = ImGui::GetCursorScreenPos();
   auto* dl = ImGui::GetWindowDrawList();
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
@@ -1685,7 +1797,7 @@ void UsagePreviewView::DrawMetatileAssembler() {
   const ImU32 seam_col = ImGui::ColorConvertFloat4ToU32(seam_vec);
 
   // Checkerboard backdrop for transparent index 0.
-  const float cell = std::max(4.0f, metatile_zoom_);
+  const float cell = std::max(4.0f, effective_zoom);
   for (float y = 0; y < draw_h; y += cell) {
     for (float x = 0; x < draw_w; x += cell) {
       const bool light =
@@ -1702,7 +1814,7 @@ void UsagePreviewView::DrawMetatileAssembler() {
                  ImVec2(1, 1));
   }
   if (metatile_show_seams_) {
-    const float tile_px = 8.0f * metatile_zoom_;
+    const float tile_px = 8.0f * effective_zoom;
     for (int c = 1; c < cols; ++c) {
       const float sx = origin.x + static_cast<float>(c) * tile_px;
       dl->AddLine(ImVec2(sx, origin.y), ImVec2(sx, origin.y + draw_h), seam_col,

@@ -1,12 +1,35 @@
 #include "app/editor/shell/editor_frame.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
 #include <system_error>
 #include <vector>
 
+#include "absl/cleanup/cleanup.h"
+#include "absl/strings/str_format.h"
+#include "app/editor/graphics/graphics_editor_state.h"
+#include "app/editor/graphics/graphics_scratch_asset.h"
+#include "app/editor/graphics/palette_controls_panel.h"
+#include "app/editor/graphics/project_graphics_assets_panel.h"
+#include "app/editor/graphics/ui/image_import/image_import_view.h"
+#include "app/editor/graphics/ui/usage/usage_preview_view.h"
+#include "app/editor/hack/workflow/hack_workflow_backend.h"
+#include "app/editor/oracle/panels/oracle_validation_panel.h"
+#include "app/editor/registry/content_registry.h"
+#include "app/editor/registry/undo_manager.h"
 #include "app/editor/system/session/user_settings.h"
+#include "app/gfx/resource/arena.h"
+#include "app/gui/automation/widget_id_registry.h"
+#include "core/project.h"
 #include "gtest/gtest.h"
+#include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "unique_temp_path.h"
+#include "util/indexed_png.h"
 
 namespace yaze::editor {
 namespace {
@@ -294,6 +317,386 @@ TEST(EditorFrameTest, SettingsHelpersRoundTripOrderAndLayout) {
   }
 
   std::filesystem::remove(path, ec);
+}
+
+struct GeometryAuditPoint {
+  const char* label;
+  float pane_width_px;
+  float ui_scale;
+};
+
+class MockValidationBackend final : public workflow::HackWorkflowBackend,
+                                    public workflow::ValidationCapability {
+ public:
+  std::string GetBackendId() const override { return "oracle"; }
+
+  core::HackManifest* ResolveManifest(
+      project::YazeProject* /*project*/) const override {
+    return nullptr;
+  }
+
+  oracle_validation::OracleRunResult RunValidation(
+      oracle_validation::RunMode mode,
+      const oracle_validation::SmokeOptions& /*smoke_options*/,
+      const oracle_validation::PreflightOptions& /*preflight_options*/,
+      Rom* /*rom_context*/) const override {
+    oracle_validation::OracleRunResult result;
+    result.mode = mode;
+    return result;
+  }
+};
+
+util::PngImage MakeMatrixStripPng() {
+  constexpr int kWidth = 128;
+  constexpr int kArtHeight = 16;
+  constexpr uint8_t kColors[8][4] = {
+      {255, 255, 255, 255}, {248, 248, 248, 255}, {176, 184, 48, 255},
+      {176, 96, 40, 255},   {240, 160, 104, 255}, {40, 40, 40, 255},
+      {240, 120, 128, 255}, {184, 64, 72, 255},
+  };
+  util::PngImage png;
+  png.width = kWidth;
+  png.height = kArtHeight + 8;
+  png.indexed = false;
+  png.rgba.assign(static_cast<size_t>(png.width) * png.height * 4, 0);
+  auto put = [&](int x, int y, int idx) {
+    const size_t at = (static_cast<size_t>(y) * png.width + x) * 4;
+    for (int c = 0; c < 4; ++c) {
+      png.rgba[at + c] = kColors[idx][c];
+    }
+  };
+  for (int y = 0; y < kArtHeight; ++y) {
+    for (int x = 0; x < kWidth; ++x) {
+      put(x, y, (x + y) % 8);
+    }
+  }
+  for (int y = kArtHeight; y < png.height; ++y) {
+    for (int x = 0; x < kWidth; ++x) {
+      put(x, y, (x / 8) % 8);
+    }
+  }
+  return png;
+}
+
+void AcknowledgeImGuiTextures() {
+  ImDrawData* draw_data = ImGui::GetDrawData();
+  if (draw_data == nullptr || draw_data->Textures == nullptr) {
+    return;
+  }
+  for (ImTextureData* tex : *draw_data->Textures) {
+    if (tex->Status == ImTextureStatus_WantCreate) {
+      tex->SetTexID(static_cast<ImTextureID>(0x4321));
+      tex->SetStatus(ImTextureStatus_OK);
+    } else if (tex->Status == ImTextureStatus_WantUpdates) {
+      tex->SetStatus(ImTextureStatus_OK);
+    }
+  }
+}
+
+void AuditGeometryCase(const std::string& label, ImGuiContext* ctx,
+                       float host_width_px, float host_height_px,
+                       float ui_scale, bool enforce_no_horizontal_scroll,
+                       bool check_body_children,
+                       const std::function<void()>& draw_fn) {
+  SCOPED_TRACE(label);
+  ASSERT_NE(ctx, nullptr);
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(std::max(1280.0f, host_width_px + 64.0f),
+                          std::max(900.0f, host_height_px + 64.0f));
+  io.DeltaTime = 1.0f / 60.0f;
+
+  // Render two frames so ImGui tables, tabs, and child bounds settle and
+  // host->ScrollMax.x reflects the current frame's EndChild() measurement.
+  for (int frame = 0; frame < 2; ++frame) {
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::GetStyle() = ImGuiStyle();
+    ImGui::GetStyle().FontScaleMain = ui_scale;
+    ImGui::GetStyle().ScaleAllSizes(ui_scale);
+
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(8.0f, 8.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(
+        ImVec2(host_width_px + 32.0f, host_height_px + 32.0f),
+        ImGuiCond_Always);
+    ASSERT_TRUE(ImGui::Begin(
+        "GeometryAuditOuter", nullptr,
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar |
+            ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove));
+
+    const bool child_visible = ImGui::BeginChild(
+        "GeometryAuditHost", ImVec2(host_width_px, host_height_px),
+        ImGuiChildFlags_None, ImGuiWindowFlags_None);
+    ImGuiWindow* host = ImGui::GetCurrentWindow();
+    ASSERT_NE(host, nullptr);
+    EXPECT_EQ(host->Flags & ImGuiWindowFlags_AlwaysAutoResize, 0);
+
+    const int style_vars_before = ctx->StyleVarStack.Size;
+    const int colors_before = ctx->ColorStack.Size;
+    const int windows_before = ctx->CurrentWindowStack.Size;
+    const int popups_before = ctx->BeginPopupStack.Size;
+
+    if (child_visible) {
+      draw_fn();
+    }
+
+    EXPECT_EQ(ctx->StyleVarStack.Size, style_vars_before) << "StyleVar leak";
+    EXPECT_EQ(ctx->ColorStack.Size, colors_before) << "ColorStack leak";
+    EXPECT_EQ(ctx->CurrentWindowStack.Size, windows_before)
+        << "WindowStack leak";
+    EXPECT_EQ(ctx->BeginPopupStack.Size, popups_before) << "PopupStack leak";
+
+    ImGui::EndChild();
+    ImGui::End();
+    ImGui::Render();
+    AcknowledgeImGuiTextures();
+
+    if (frame == 1 && enforce_no_horizontal_scroll) {
+      EXPECT_LE(host->ScrollMax.x, 1.0f)
+          << label << " ContentSize.x=" << host->ContentSize.x
+          << " InnerRect.Width=" << host->InnerRect.GetWidth();
+    }
+    if (frame == 1 && check_body_children) {
+      for (ImGuiWindow* w : ctx->Windows) {
+        if (w == nullptr || !w->Active) {
+          continue;
+        }
+        if (std::string(w->Name).find("/##body") != std::string::npos) {
+          EXPECT_LE(w->ScrollMax.x, 1.0f)
+              << label << " child=" << w->Name
+              << " ContentSize.x=" << w->ContentSize.x
+              << " InnerRect.Width=" << w->InnerRect.GetWidth();
+        }
+      }
+    }
+  }
+}
+
+TEST(EditorFrameTest, WindowGeometryAuditMatrixNoOverflowAndBalancedStacks) {
+  ImGuiContext* previous_ctx = ImGui::GetCurrentContext();
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ASSERT_NE(ctx, nullptr);
+  ImGui::SetCurrentContext(ctx);
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(2048.0f, 1024.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.ConfigInputTrickleEventQueue = false;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset |
+                     ImGuiBackendFlags_RendererHasTextures;
+
+  auto* previous_project = ContentRegistry::Context::current_project();
+  auto* previous_backend = ContentRegistry::Context::hack_workflow_backend();
+
+  const auto temp_dir =
+      test::UniqueTempPath("editor_frame_geometry_matrix", "");
+  std::error_code ec;
+  std::filesystem::create_directories(temp_dir, ec);
+  ASSERT_FALSE(ec);
+  {
+    std::ofstream bin(temp_dir / "matrix_sheet.4bpp", std::ios::binary);
+    std::vector<char> zeros(4096, 0);
+    bin.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+    ASSERT_TRUE(bin.good());
+  }
+
+  absl::Cleanup cleanup = [&] {
+    ContentRegistry::Context::SetCurrentProject(previous_project);
+    ContentRegistry::Context::SetHackWorkflowBackend(previous_backend);
+    gfx::Arena::Get().ClearTextureQueue();
+    gui::WidgetIdRegistry::Instance().Clear();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous_ctx);
+    std::error_code rm_ec;
+    std::filesystem::remove_all(temp_dir, rm_ec);
+  };
+
+  GraphicsEditorState state;
+  UndoManager undo_manager;
+  ImageImportView empty_import_view(&state, &undo_manager);
+  ImageImportView loaded_import_view(&state, &undo_manager);
+  loaded_import_view.LoadFromPngImage(MakeMatrixStripPng(), "matrix_donor.png",
+                                      3);
+
+  GraphicsScratchAsset scratch;
+  scratch.id = 42;
+  scratch.name = "MatrixScratch";
+  scratch.source = "geometry_matrix";
+  scratch.bpp = 4;
+  scratch.pixels.assign(4096, 1);
+
+  UsagePreviewView empty_usage_view(&state);
+  UsagePreviewView assembled_usage_view(&state);
+  assembled_usage_view.SetScratchAssetProvider(
+      [&](uint64_t id) -> const GraphicsScratchAsset* {
+        return id == scratch.id ? &scratch : nullptr;
+      });
+
+  PaletteControlsPanel palette_panel(&state);
+  OracleValidationPanel oracle_panel;
+  ProjectGraphicsAssetsPanel assets_panel;
+
+  project::YazeProject project;
+  project.name = "OracleGeometryMatrix";
+  project.filepath = (temp_dir / "matrix.yaze").string();
+  MockValidationBackend mock_backend;
+
+  constexpr GeometryAuditPoint kMatrix[] = {
+      {"260px@1.0x", 260.0f, 1.0f},
+      {"260px@1.5x", 260.0f, 1.5f},
+      {"320px@1.5x", 320.0f, 1.5f},
+      {"420px@2.0x", 420.0f, 2.0f},
+  };
+
+  for (const auto& pt : kMatrix) {
+    ContentRegistry::Context::SetCurrentProject(nullptr);
+    ContentRegistry::Context::SetHackWorkflowBackend(nullptr);
+
+    AuditGeometryCase(absl::StrFormat("ImageImportView/empty/%s", pt.label),
+                      ctx, pt.pane_width_px, 600.0f, pt.ui_scale, true, false,
+                      [&] { EXPECT_TRUE(empty_import_view.Update().ok()); });
+
+    AuditGeometryCase(absl::StrFormat("ImageImportView/loaded/%s", pt.label),
+                      ctx, pt.pane_width_px, 600.0f, pt.ui_scale, true, false,
+                      [&] { EXPECT_TRUE(loaded_import_view.Update().ok()); });
+
+    state.active_scratch_asset_id.reset();
+    AuditGeometryCase(absl::StrFormat("UsagePreviewView/empty/%s", pt.label),
+                      ctx, pt.pane_width_px, 600.0f, pt.ui_scale, true, false,
+                      [&] { empty_usage_view.Draw(); });
+
+    state.active_scratch_asset_id = scratch.id;
+    assembled_usage_view.RequestAssembledTab();
+    AuditGeometryCase(
+        absl::StrFormat("UsagePreviewView/assembled/%s", pt.label), ctx,
+        pt.pane_width_px, 600.0f, pt.ui_scale, true, false,
+        [&] { assembled_usage_view.Draw(); });
+    state.active_scratch_asset_id.reset();
+
+    AuditGeometryCase(
+        absl::StrFormat("OracleValidationPanel/disabled/%s", pt.label), ctx,
+        pt.pane_width_px, 600.0f, pt.ui_scale, true, false, [&] {
+          bool open = true;
+          oracle_panel.Draw(&open);
+        });
+
+    ContentRegistry::Context::SetCurrentProject(&project);
+    ContentRegistry::Context::SetHackWorkflowBackend(&mock_backend);
+
+    AuditGeometryCase(
+        absl::StrFormat("OracleValidationPanel/enabled/%s", pt.label), ctx,
+        pt.pane_width_px, 600.0f, pt.ui_scale, true, false, [&] {
+          bool open = true;
+          oracle_panel.Draw(&open);
+        });
+
+    AuditGeometryCase(
+        absl::StrFormat("ProjectGraphicsAssetsPanel/%s", pt.label), ctx,
+        pt.pane_width_px, 600.0f, pt.ui_scale, true, false, [&] {
+          bool open = true;
+          assets_panel.Draw(&open);
+        });
+
+    // PaletteControlsPanel stays on stack-balance monitoring until Wave 2
+    // adapts its unwrapped status text and fixed preset button strip.
+    AuditGeometryCase(
+        absl::StrFormat("PaletteControlsPanel/stack/%s", pt.label), ctx,
+        pt.pane_width_px, 600.0f, pt.ui_scale, false, false, [&] {
+          bool open = true;
+          palette_panel.Draw(&open);
+        });
+
+    // Narrow center-only DrawEditorFrame at exact matrix pane width.
+    AuditGeometryCase(absl::StrFormat("DrawEditorFrame/center/%s", pt.label),
+                      ctx, pt.pane_width_px, 600.0f, pt.ui_scale, true, true,
+                      [&] {
+                        EditorFrameConfig config;
+                        config.editor_id = "matrix_center";
+                        config.automation_prefix = "MatrixCenter";
+                        config.show_top_bar = false;
+                        config.draw_center = [&] {
+                          bool open = true;
+                          oracle_panel.Draw(&open);
+                        };
+                        std::vector<EditorViewSpec> views;
+                        EditorFrameState frame_state;
+                        frame_state.show_left = false;
+                        frame_state.show_right = false;
+                        DrawEditorFrame(config, views, frame_state);
+                      });
+
+    // Full DrawEditorFrame with both sidebars sized to `pt.pane_width_px`.
+    const float em_px = 13.0f * pt.ui_scale;
+    const float side_em = pt.pane_width_px / std::max(em_px, 1.0f);
+    const float center_reserve = std::max(em_px * 18.0f, 520.0f);
+    const float workspace_w = pt.pane_width_px * 2.0f + center_reserve + 32.0f;
+    AuditGeometryCase(
+        absl::StrFormat("DrawEditorFrame/sidebars/%s", pt.label), ctx,
+        workspace_w, 720.0f, pt.ui_scale, true, true, [&] {
+          std::vector<EditorViewSpec> views = {
+              {.id = "import",
+               .title = "Image Import",
+               .default_side = EditorFrameSide::kLeft,
+               .open = true,
+               .fill = true,
+               .preferred_em = 18.0f,
+               .min_em = 6.0f,
+               .draw_body =
+                   [&](float /*h*/) {
+                     EXPECT_TRUE(loaded_import_view.Update().ok());
+                   }},
+              {.id = "assets",
+               .title = "Project Graphics Assets",
+               .default_side = EditorFrameSide::kLeft,
+               .open = true,
+               .fill = false,
+               .preferred_em = 14.0f,
+               .min_em = 5.0f,
+               .draw_body =
+                   [&](float /*h*/) {
+                     bool open = true;
+                     assets_panel.Draw(&open);
+                   }},
+              {.id = "usage",
+               .title = "Usage Preview",
+               .default_side = EditorFrameSide::kRight,
+               .open = true,
+               .fill = true,
+               .preferred_em = 18.0f,
+               .min_em = 6.0f,
+               .draw_body = [&](float /*h*/) { empty_usage_view.Draw(); }},
+              {.id = "validation",
+               .title = "Oracle Validation",
+               .default_side = EditorFrameSide::kRight,
+               .open = true,
+               .fill = false,
+               .preferred_em = 14.0f,
+               .min_em = 5.0f,
+               .draw_body =
+                   [&](float /*h*/) {
+                     bool open = true;
+                     oracle_panel.Draw(&open);
+                   }},
+          };
+          EditorFrameConfig config;
+          config.editor_id = "matrix_sidebars";
+          config.automation_prefix = "MatrixSidebars";
+          config.document_title = "Matrix Workspace";
+          config.min_sidebar_width_em = std::min(14.0f, side_em);
+          config.max_sidebar_width_em = std::max(36.0f, side_em + 4.0f);
+          config.draw_center = [] {
+            ImGui::TextDisabled("Canvas");
+          };
+          EditorFrameState frame_state;
+          frame_state.left_width_em = side_em;
+          frame_state.right_width_em = side_em;
+          frame_state.show_left = true;
+          frame_state.show_right = true;
+          frame_state.EnsureViewsInitialized(views);
+          DrawEditorFrame(config, views, frame_state);
+        });
+  }
 }
 
 }  // namespace

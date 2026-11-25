@@ -22,6 +22,9 @@ Rules enforced under src/app/editor/:
      registrations whose panel ID or class name is not referenced outside its
      own definition in a host/rail/menu/toolbar file under src/app/
      (honors // yaze-lint: allow-embedded).
+  5. hardcoded-item-width:
+     SetNextItemWidth(<num >= 80>) with raw pixel literals >= 80 not wrapped in
+     ScaledPx / ScaledSize / GetFontSize() * ... (honors // yaze-lint: allow-width).
 
 Usage:
   python3 scripts/agents/ui-ux-lint.py --staged [--json]
@@ -46,12 +49,14 @@ RULE_CLIPPED_ICON = "clipped-icon-button"
 RULE_COLOR_LITERAL = "hardcoded-color-literal"
 RULE_HOVER_TOOLTIP = "unguarded-hover-tooltip"
 RULE_UNWIRED_EMBEDDED = "unwired-embedded-tool"
+RULE_ITEM_WIDTH = "hardcoded-item-width"
 
 ALL_RULES = (
     RULE_CLIPPED_ICON,
     RULE_COLOR_LITERAL,
     RULE_HOVER_TOOLTIP,
     RULE_UNWIRED_EMBEDDED,
+    RULE_ITEM_WIDTH,
 )
 
 EDITOR_PREFIX = "src/app/editor/"
@@ -74,8 +79,10 @@ HOVER_GUARD_TOKENS = (
 )
 HOVER_LOOKBACK_LINES = 15
 
+HARDCODED_ITEM_WIDTH_MIN_PX = 80.0
+
 ALLOW_DIRECTIVE_RE = re.compile(
-    r"\byaze-lint\s*:\s*allow-(color|tooltip|embedded)\b"
+    r"\byaze-lint\s*:\s*allow-(color|tooltip|embedded|width)\b"
 )
 CPP_LEX_RE = re.compile(
     r"//[^\n]*"
@@ -95,6 +102,7 @@ PUSH_STYLE_COLOR_RE = re.compile(r"(?<![.\w:])(?:ImGui::)?PushStyleColor\s*\(")
 IMVEC4_RE = re.compile(r"(?<![.\w:])ImVec4(?:\s+\w+)?\s*([({])")
 BEGIN_TOOLTIP_RE = re.compile(r"(?<![.\w:])(?:ImGui::)?BeginTooltip\s*\(")
 END_TOOLTIP_RE = re.compile(r"(?<![.\w:])(?:ImGui::)?EndTooltip\s*\(")
+SET_NEXT_ITEM_WIDTH_RE = re.compile(r"(?<![.\w:])(?:ImGui::)?SetNextItemWidth\s*\(")
 
 REGISTER_WINDOW_CONTENT_RE = re.compile(r"\bRegisterWindowContent\s*\(")
 REGISTER_PANEL_RE = re.compile(r"\bRegisterPanel\s*\(")
@@ -666,6 +674,69 @@ def check_color_literals(
                 "Hardcoded ImVec4() color literal in editor UI.",
             )
 
+    return violations
+
+
+def eval_hardcoded_item_width_arg(expr: str) -> float | None:
+    """Return max raw-pixel width >= 0 if SetNextItemWidth arg is a constant literal."""
+    s = strip_outer_parens(expr)
+    if not s:
+        return None
+    ternary = find_top_level_ternary(s)
+    if ternary is not None:
+        _, lhs, rhs = ternary
+        candidates = [
+            v
+            for v in (
+                eval_hardcoded_item_width_arg(lhs),
+                eval_hardcoded_item_width_arg(rhs),
+            )
+            if v is not None
+        ]
+        if not candidates:
+            return None
+        return max(candidates)
+    return eval_const_numeric(s)
+
+
+def check_hardcoded_item_widths(
+    path: str, masks: SourceMasks, target_lines: set[int] | None
+) -> list[Violation]:
+    violations: list[Violation] = []
+    for match in SET_NEXT_ITEM_WIDTH_RE.finditer(masks.code_only):
+        open_idx = match.end() - 1
+        close_idx = find_matching_delim(masks.code_only, open_idx, "(", ")")
+        if close_idx is None:
+            continue
+        start_line = line_at(masks.code_only, match.start())
+        end_line = line_at(masks.code_only, close_idx)
+        if target_lines is not None and not any(
+            ln in target_lines for ln in range(start_line, end_line + 1)
+        ):
+            continue
+        if has_allow_for_span(masks, start_line, end_line, "width"):
+            continue
+        arg_expr = masks.code_only[open_idx + 1 : close_idx]
+        width_val = eval_hardcoded_item_width_arg(arg_expr)
+        if width_val is None or width_val < HARDCODED_ITEM_WIDTH_MIN_PX:
+            continue
+        violations.append(
+            Violation(
+                rule=RULE_ITEM_WIDTH,
+                path=path,
+                line=start_line,
+                message=(
+                    f"Hardcoded pixel ImGui::SetNextItemWidth({width_val:g}) "
+                    "overflows narrow or scaled panes."
+                ),
+                remediation=(
+                    "Scale width dynamically via std::min(ImGui::GetContentRegionAvail().x, "
+                    "ImGui::GetFontSize() * N.0f), -1.0f stretch, gui::ScaledPx(), or "
+                    "LayoutHelpers (add // yaze-lint: allow-width only if fixed)."
+                ),
+                snippet=snippet_at(masks, start_line),
+            )
+        )
     return violations
 
 
@@ -1323,6 +1394,7 @@ def lint_targets(
             and "BeginTooltip" not in raw_text
             and "EmbeddedTool" not in raw_text
             and "WorkbenchTool" not in raw_text
+            and "SetNextItemWidth" not in raw_text
         ):
             continue
         masks = build_source_masks(raw_text)
@@ -1332,6 +1404,7 @@ def lint_targets(
         violations.extend(
             check_embedded_tools(rel_path, masks, target_lines, load_app_context)
         )
+        violations.extend(check_hardcoded_item_widths(rel_path, masks, target_lines))
 
     violations.sort(key=lambda v: (v.path, v.line, v.rule))
     return violations

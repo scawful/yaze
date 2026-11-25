@@ -11,6 +11,7 @@
 #include "app/editor/registry/panel_registration.h"
 #include "app/editor/registry/window_context.h"
 #include "app/gfx/resource/arena.h"
+#include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
 #include "core/project.h"
 #include "imgui/imgui.h"
@@ -30,6 +31,48 @@ constexpr const char* kPaletteSourceLabels[] = {
     "Grayscale", "Dungeon Main", "Overworld Main", "Global Sprites", "HUD"};
 constexpr const char* kZoomLabels[] = {"1x", "2x", "3x", "4x"};
 constexpr float kZoomScales[] = {1.0f, 2.0f, 3.0f, 4.0f};
+
+float EmSize() {
+  return std::max(ImGui::GetFontSize(), 1.0f);
+}
+
+float VisibleLabelReserve(const char* label) {
+  const float label_w = ImGui::CalcTextSize(label, nullptr, true).x;
+  return label_w > 0.0f ? ImGui::GetStyle().ItemInnerSpacing.x + label_w : 0.0f;
+}
+
+float ResponsiveLabeledItemWidth(const char* label, float width_em) {
+  const float avail = std::max(
+      1.0f, ImGui::GetContentRegionAvail().x - VisibleLabelReserve(label));
+  return std::min(avail, EmSize() * width_em);
+}
+
+float LabeledControlWidth(const char* label, float box_w) {
+  return box_w + VisibleLabelReserve(label);
+}
+
+float ButtonWidth(const char* label) {
+  return ImGui::CalcTextSize(label, nullptr, true).x +
+         ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+
+bool CanFitSameLine(float next_width, float spacing = -1.0f) {
+  const float sp = spacing >= 0.0f ? spacing : ImGui::GetStyle().ItemSpacing.x;
+  const float line_right =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  return ImGui::GetItemRectMax().x + sp + next_width <= line_right;
+}
+
+void SameLineIfFits(float next_width, float spacing = -1.0f) {
+  if (!CanFitSameLine(next_width, spacing)) {
+    return;
+  }
+  if (spacing >= 0.0f) {
+    ImGui::SameLine(0.0f, spacing);
+  } else {
+    ImGui::SameLine();
+  }
+}
 
 std::string ToLowerStr(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
@@ -345,24 +388,37 @@ void ProjectGraphicsAssetsPanel::Draw(bool* /*p_open*/) {
 }
 
 void ProjectGraphicsAssetsPanel::DrawHeaderControls() {
-  ImGui::TextDisabled(
-      "Browse project .4bpp/.3bpp/.2bpp assets, sheet manifests, and PNGs.");
+  const float em = EmSize();
+  const ImGuiStyle& style = ImGui::GetStyle();
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled(
+        "Browse project .4bpp/.3bpp/.2bpp assets, sheet manifests, and PNGs.");
+  }
 
-  const float button_w = 78.0f;
+  const float button_w = ButtonWidth(ICON_MD_REFRESH " Scan");
+  const float avail_x = ImGui::GetContentRegionAvail().x;
+  const bool scan_same_line =
+      avail_x - button_w - style.ItemSpacing.x >= em * 6.0f;
   ImGui::SetNextItemWidth(
-      std::max(120.0f, ImGui::GetContentRegionAvail().x - button_w - 8.0f));
+      scan_same_line ? std::max(1.0f, avail_x - button_w - style.ItemSpacing.x)
+                     : -1.0f);
   if (ImGui::InputTextWithHint("##gfx_asset_root",
                                "Project folder or graphics directory...",
                                root_path_buf_.data(), root_path_buf_.size(),
                                ImGuiInputTextFlags_EnterReturnsTrue)) {
     RescanDirectory(std::string(root_path_buf_.data()));
   }
-  ImGui::SameLine();
+  if (scan_same_line) {
+    ImGui::SameLine();
+  }
   if (ImGui::Button(ICON_MD_REFRESH " Scan", ImVec2(button_w, 0))) {
     RescanDirectory(std::string(root_path_buf_.data()));
   }
 
-  ImGui::SetNextItemWidth(115.0f);
+  const float fmt_w =
+      std::min(ImGui::GetContentRegionAvail().x * 0.42f, em * 7.5f);
+  ImGui::SetNextItemWidth(std::max(1.0f, fmt_w));
   ImGui::Combo("##fmt_filter", &format_filter_, kFormatFilterLabels,
                IM_ARRAYSIZE(kFormatFilterLabels));
   ImGui::SameLine();
@@ -395,20 +451,27 @@ void ProjectGraphicsAssetsPanel::DrawHeaderControls() {
     }
   }
 
-  ImGui::Text("%zu assets  |  4bpp:%d  3bpp:%d  2bpp:%d  JSON:%d",
-              assets_.size(), count_4bpp, count_3bpp, count_2bpp,
-              count_manifest);
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::Text("%zu assets  |  4bpp:%d  3bpp:%d  2bpp:%d  JSON:%d",
+                assets_.size(), count_4bpp, count_3bpp, count_2bpp,
+                count_manifest);
+  }
   if (count_expanded_slots > 0) {
-    ImGui::SameLine();
-    ImGui::TextColored(gui::GetSuccessVec4(), "  |  %d expanded (>=$DF)",
-                       count_expanded_slots);
+    const std::string exp_text =
+        absl::StrFormat("  |  %d expanded (>=$DF)", count_expanded_slots);
+    SameLineIfFits(ImGui::CalcTextSize(exp_text.c_str()).x);
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextColored(gui::GetSuccessVec4(), "%s", exp_text.c_str());
   }
 }
 
 void ProjectGraphicsAssetsPanel::DrawAssetList() {
+  const float em = EmSize();
   const std::string query = ToLowerStr(std::string(search_buf_.data()));
-  const float list_height =
-      std::clamp(ImGui::GetContentRegionAvail().y * 0.38f, 110.0f, 230.0f);
+  const float avail_x = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+  const float list_height = std::clamp(ImGui::GetContentRegionAvail().y * 0.38f,
+                                       em * 7.0f, em * 15.0f);
 
   if (ImGui::BeginTable("##project_gfx_assets_table", 3,
                         ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
@@ -416,9 +479,11 @@ void ProjectGraphicsAssetsPanel::DrawAssetList() {
                             ImGuiTableFlags_SizingStretchProp,
                         ImVec2(0.0f, list_height))) {
     ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("Fmt", ImGuiTableColumnFlags_WidthFixed, 68.0f);
+    ImGui::TableSetupColumn("Fmt", ImGuiTableColumnFlags_WidthFixed,
+                            std::min(avail_x * 0.22f, em * 4.5f));
     ImGui::TableSetupColumn("Asset Path", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("Info", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+    ImGui::TableSetupColumn("Info", ImGuiTableColumnFlags_WidthFixed,
+                            std::min(avail_x * 0.35f, em * 7.5f));
     ImGui::TableHeadersRow();
 
     for (int i = 0; i < static_cast<int>(assets_.size()); ++i) {
@@ -461,11 +526,18 @@ void ProjectGraphicsAssetsPanel::DrawAssetList() {
 
 void ProjectGraphicsAssetsPanel::DrawAssetInspector(
     const zelda3::ProjectGraphicsAsset& asset) {
-  ImGui::Text("%s %s", ICON_MD_IMAGE, asset.name.c_str());
-  ImGui::SameLine();
-  ImGui::TextDisabled("(%s, %zu bytes)",
-                      zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
-                      asset.file_size);
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::Text("%s %s", ICON_MD_IMAGE, asset.name.c_str());
+  }
+  const std::string meta_text = absl::StrFormat(
+      "(%s, %zu bytes)", zelda3::ProjectGraphicsAssetFormatLabel(asset.format),
+      asset.file_size);
+  SameLineIfFits(ImGui::CalcTextSize(meta_text.c_str()).x);
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled("%s", meta_text.c_str());
+  }
 
   if (zelda3::BitsPerPixelForFormat(asset.format) > 0) {
     DrawPlanarPreview(asset);
@@ -479,11 +551,12 @@ void ProjectGraphicsAssetsPanel::DrawAssetInspector(
 
 void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
     const zelda3::ProjectGraphicsAsset& asset) {
+  const float em = EmSize();
   bool geometry_changed = false;
   bool palette_changed = false;
 
   int src_idx = static_cast<int>(palette_source_);
-  ImGui::SetNextItemWidth(130.0f);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Palette", 8.5f));
   if (ImGui::Combo("Palette", &src_idx, kPaletteSourceLabels,
                    IM_ARRAYSIZE(kPaletteSourceLabels))) {
     palette_source_ = static_cast<PaletteSource>(src_idx);
@@ -494,8 +567,8 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
 
   const int pal_count = AvailablePaletteCount();
   if (palette_source_ != PaletteSource::kGrayscale && pal_count > 0) {
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(76.0f);
+    SameLineIfFits(LabeledControlWidth("Idx", em * 5.5f));
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Idx", 5.5f));
     if (ImGui::InputInt("Idx", &palette_index_)) {
       palette_index_ = std::clamp(palette_index_, 0, pal_count - 1);
       palette_row_offset_ =
@@ -504,27 +577,29 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
     }
     const int max_row = MaxPaletteRowOffset();
     if (max_row > 0) {
-      ImGui::SameLine();
-      ImGui::SetNextItemWidth(76.0f);
+      SameLineIfFits(LabeledControlWidth("Row", em * 5.5f));
+      ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Row", 5.5f));
       if (ImGui::InputInt("Row", &palette_row_offset_)) {
         palette_row_offset_ = std::clamp(palette_row_offset_, 0, max_row);
         palette_changed = true;
       }
     }
   } else if (palette_source_ != PaletteSource::kGrayscale) {
-    ImGui::SameLine();
-    ImGui::TextDisabled("(load ROM for ROM palettes)");
+    const char* rom_pal_msg = "(load ROM for ROM palettes)";
+    SameLineIfFits(ImGui::CalcTextSize(rom_pal_msg).x);
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled("%s", rom_pal_msg);
   }
 
-  ImGui::SetNextItemWidth(82.0f);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Zoom", 5.5f));
   if (ImGui::Combo("Zoom", &zoom_index_, kZoomLabels,
                    IM_ARRAYSIZE(kZoomLabels))) {
     zoom_index_ = std::clamp(zoom_index_, 0, 3);
   }
-  ImGui::SameLine();
   int cols_choice = (tiles_per_row_ == 8) ? 0 : (tiles_per_row_ == 32 ? 2 : 1);
   constexpr const char* kColLabels[] = {"8 tiles", "16 tiles", "32 tiles"};
-  ImGui::SetNextItemWidth(92.0f);
+  SameLineIfFits(LabeledControlWidth("Width", em * 6.5f));
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Width", 6.5f));
   if (ImGui::Combo("Width", &cols_choice, kColLabels,
                    IM_ARRAYSIZE(kColLabels))) {
     tiles_per_row_ = (cols_choice == 0) ? 8 : (cols_choice == 2 ? 32 : 16);
@@ -539,9 +614,10 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
 
   // Inline 16-color swatch bar for the active preview palette.
   const auto active_pal = BuildSelectedPalette();
+  const float swatch_px = std::max(12.0f, em * 0.9f);
   for (size_t i = 0; i < std::min<size_t>(active_pal.size(), 16u); ++i) {
     if (i > 0) {
-      ImGui::SameLine(0.0f, 2.0f);
+      SameLineIfFits(swatch_px, 2.0f);
     }
     const ImVec4 rgb = active_pal[i].rgb();
     const ImVec4 col(rgb.x / 255.0f, rgb.y / 255.0f, rgb.z / 255.0f, 1.0f);
@@ -549,21 +625,23 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
     ImGui::ColorButton(
         swatch_id.c_str(), col,
         ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop,
-        ImVec2(12.0f, 12.0f));
+        ImVec2(swatch_px, swatch_px));
   }
 
   if (!preview_error_.empty()) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetErrorVec4(), "%s", preview_error_.c_str());
     return;
   }
 
   const int page_count = std::max(1, (asset.tile_count + 63) / 64);
   if (page_count > 1) {
-    ImGui::SetNextItemWidth(115.0f);
+    ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Page", 7.0f));
     ImGui::InputInt("Page", &source_page_);
     source_page_ = std::clamp(source_page_, 1, page_count);
-    ImGui::SameLine();
-    ImGui::TextDisabled("of %d", page_count);
+    const std::string page_total = absl::StrFormat("of %d", page_count);
+    SameLineIfFits(ImGui::CalcTextSize(page_total.c_str()).x);
+    ImGui::TextDisabled("%s", page_total.c_str());
   }
   if (auto graphics = CurrentTypedWindowContext<GraphicsEditor>("Graphics")) {
     if (ImGui::Button("Edit in Pixel Editor")) {
@@ -575,8 +653,11 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
   }
   if (!edit_error_.empty())
     ImGui::TextWrapped("%s", edit_error_.c_str());
-  ImGui::TextDisabled("%d tiles (%dx%d px, %dbpp)", asset.tile_count,
-                      preview_width_, preview_height_, decoded_planar_.bpp);
+  {
+    gui::TextWrapScope wrap_scope(0.0f);
+    ImGui::TextDisabled("%d tiles (%dx%d px, %dbpp)", asset.tile_count,
+                        preview_width_, preview_height_, decoded_planar_.bpp);
+  }
 
   if (ImGui::BeginChild("##planar_preview_scroll", ImVec2(0.0f, 0.0f), true,
                         ImGuiWindowFlags_HorizontalScrollbar)) {
@@ -600,16 +681,19 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
 
 void ProjectGraphicsAssetsPanel::DrawPngPreview(
     const zelda3::ProjectGraphicsAsset& /*asset*/) {
-  ImGui::SetNextItemWidth(82.0f);
+  ImGui::SetNextItemWidth(ResponsiveLabeledItemWidth("Zoom", 5.5f));
   if (ImGui::Combo("Zoom", &zoom_index_, kZoomLabels,
                    IM_ARRAYSIZE(kZoomLabels))) {
     zoom_index_ = std::clamp(zoom_index_, 0, 3);
   }
-  ImGui::SameLine();
-  ImGui::TextDisabled("%dx%d px (%s)", preview_width_, preview_height_,
+  const std::string dims =
+      absl::StrFormat("%dx%d px (%s)", preview_width_, preview_height_,
                       preview_is_rgba_ ? "RGBA" : "Indexed");
+  SameLineIfFits(ImGui::CalcTextSize(dims.c_str()).x);
+  ImGui::TextDisabled("%s", dims.c_str());
 
   if (!preview_error_.empty()) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(gui::GetErrorVec4(), "%s", preview_error_.c_str());
     return;
   }
@@ -634,6 +718,7 @@ void ProjectGraphicsAssetsPanel::DrawManifestInspector(
     const zelda3::ProjectGraphicsAsset& asset) {
   ImGui::TextWrapped("Summary: %s", asset.manifest_summary.c_str());
   if (asset.manifest_expanded_sheet_count > 0) {
+    gui::TextWrapScope wrap_scope(0.0f);
     ImGui::TextColored(
         gui::GetSuccessVec4(),
         "Uses %d expanded graphics sheet slot(s) beyond legacy $DE (223).",
@@ -648,20 +733,26 @@ void ProjectGraphicsAssetsPanel::DrawManifestInspector(
                           id >= 223 ? " [Expanded]" : "");
       }
     } else {
+      gui::TextWrapScope wrap_scope(0.0f);
       ImGui::TextDisabled("No sheet entries parsed from this manifest.");
     }
     return;
   }
 
+  const float em = EmSize();
+  const float avail_x = std::max(1.0f, ImGui::GetContentRegionAvail().x);
   if (ImGui::BeginTable("##sheet_manifest_entries", 4,
                         ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
                             ImGuiTableFlags_ScrollY |
                             ImGuiTableFlags_SizingStretchProp,
                         ImVec2(0.0f, 0.0f))) {
     ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("Sheet", ImGuiTableColumnFlags_WidthFixed, 64.0f);
-    ImGui::TableSetupColumn("Slot", ImGuiTableColumnFlags_WidthFixed, 92.0f);
-    ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 130.0f);
+    ImGui::TableSetupColumn("Sheet", ImGuiTableColumnFlags_WidthFixed,
+                            std::min(avail_x * 0.18f, em * 4.0f));
+    ImGui::TableSetupColumn("Slot", ImGuiTableColumnFlags_WidthFixed,
+                            std::min(avail_x * 0.25f, em * 5.8f));
+    ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed,
+                            std::min(avail_x * 0.30f, em * 8.0f));
     ImGui::TableSetupColumn("Notes", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableHeadersRow();
 
