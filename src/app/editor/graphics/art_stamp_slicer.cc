@@ -13,6 +13,7 @@
 #include "core/source_artifact_publisher.h"
 #include "nlohmann/json.hpp"
 #include "util/file_util.h"
+#include "util/macro.h"
 #include "zelda3/dungeon/custom_object.h"
 
 namespace yaze::editor {

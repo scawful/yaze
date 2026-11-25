@@ -339,9 +339,9 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
         for (int py = 0; py < selected.height; ++py) {
           for (int px = 0; px < selected.width; ++px) {
             crop_png.indices[static_cast<size_t>(py) * selected.width + px] =
-                image.indices[static_cast<size_t>(selected.y + py) *
-                                  image.width +
-                              selected.x + px];
+                image.indexed_pixels[static_cast<size_t>(selected.y + py) *
+                                         image.width +
+                                     selected.x + px];
           }
         }
         const size_t pal_count = static_cast<size_t>(1 << image.bpp);
