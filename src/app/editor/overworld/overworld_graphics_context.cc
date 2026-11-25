@@ -188,8 +188,7 @@ absl::StatusOr<GraphicsEditContext> MakeOverworldGraphicsEditContext(
       "Map assignments are captured on entry; reopen from the overworld "
       "after changing assignments." +
       Tile8FormatNote(map, *target);
-  context.resolved = zelda3::DescribeOverworldGraphicsContext(map) + " · " +
-                     target->FormatBadge();
+  context.resolved = zelda3::DescribeOverworldGraphicsContext(map);
   context.targets.push_back(std::move(*target));
   // Focus the requested quadrant, but keep the rest of this Tile16 available
   // without another trip through the source editor. Each quadrant retains its
@@ -290,8 +289,7 @@ absl::StatusOr<GraphicsEditContext> MakeOverworldTile8GraphicsEditContext(
       "Map assignments are captured on entry; reopen from the overworld "
       "after changing assignments." +
       Tile8FormatNote(map, *target);
-  context.resolved = zelda3::DescribeOverworldGraphicsContext(map) + " · " +
-                     target->FormatBadge();
+  context.resolved = zelda3::DescribeOverworldGraphicsContext(map);
   context.targets.push_back(std::move(*target));
   return context;
 }
