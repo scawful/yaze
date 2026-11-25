@@ -271,6 +271,9 @@ void GraphicsEditor::EnsureScratchView() {
   if (pixel_editor_panel_) {
     pixel_editor_panel_->SetScratchView(scratch_view_.get());
   }
+  if (image_import_view_) {
+    image_import_view_->SetScratchView(scratch_view_.get());
+  }
   if (usage_preview_view_) {
     if (custom_preview_cache_) {
       usage_preview_view_->SetCustomPreviewCache(custom_preview_cache_.get());
@@ -484,6 +487,7 @@ void GraphicsEditor::Initialize() {
   palette_controls_panel_ = std::make_unique<PaletteControlsPanel>(&state_);
   image_import_view_ =
       std::make_unique<ImageImportView>(&state_, &undo_manager_);
+  image_import_view_->SetScratchView(scratch_view_.get());
   image_import_view_->SetProjectProvider(
       [this]() -> const project::YazeProject* { return project(); });
   sheet_browser_panel_->SetOpenInImageImportCallbacks(

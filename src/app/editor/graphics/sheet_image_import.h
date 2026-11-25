@@ -51,8 +51,32 @@ enum class SheetImageDither {
 
 struct SheetImageReduceOptions {
   SheetImageDither dither = SheetImageDither::kNone;
+  float dither_strength = 1.0f;  // 0.0 (off) .. 1.0 (full)
+  uint8_t alpha_threshold = 128;
+  int color_key_tolerance = 0;      // 0 .. 64 per-channel abs tolerance
+  uint16_t excluded_slot_mask = 0;  // bit k locks/skips target slot k (1..15)
   std::optional<std::array<uint8_t, 3>> transparent_color_key;
   std::vector<uint16_t> target_palette_bgr555;
+};
+
+struct SheetPartialWriteOptions {
+  int dst_x = 0;
+  int dst_y = 0;
+  int src_x = 0;
+  int src_y = 0;
+  int width = 0;   // 0 = auto-fit remaining source & destination width
+  int height = 0;  // 0 = auto-fit remaining source & destination height
+  int max_bpp = 3;
+  bool skip_transparent = false;
+  int max_tile_count = 64;
+  uint16_t allowed_index_mask = 0xFFFF;
+};
+
+struct SheetPartialWriteResult {
+  std::vector<uint8_t> pixels;  // 128 * 32 resulting indexed pixels
+  int written_pixels = 0;
+  int changed_pixels = 0;
+  std::vector<int> changed_tiles;
 };
 
 struct ImportedSheetImage {
@@ -93,6 +117,13 @@ absl::StatusOr<ImportedSheetImage> PrepareImportedSheetImage(
 absl::StatusOr<ImportedSheetImage> PrepareImportedSheetImage(
     const util::PngImage& png, SheetImageColorMode mode, int bpp,
     const SheetImageReduceOptions& options);
+
+/// Copies a sub-rectangle or full imported sheet into a 128x32 destination
+/// sheet buffer without mutating the destination palette. Validates bpp limits,
+/// allowed slot bitmask, and destination tile budget without clamping indices.
+absl::StatusOr<SheetPartialWriteResult> ApplyImportedSheetRegion(
+    const std::vector<uint8_t>& base_sheet_pixels,
+    const ImportedSheetImage& image, const SheetPartialWriteOptions& options);
 
 /// Sets one opaque result color at SNES precision, preserving all indices.
 absl::Status SetImportedSheetColor(ImportedSheetImage& image, int index,

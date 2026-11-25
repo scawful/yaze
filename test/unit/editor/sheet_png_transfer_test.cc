@@ -240,5 +240,25 @@ TEST(SheetPngTransferTest, ExpandedSheetRoundTripsThroughPngImport) {
   gfx::Arena::Get().set_gfx_sheets_owner(original_owner);
 }
 
+TEST(SheetPngTransferTest, ApplyImportedPixelsToRomSheetCommitsAndUndoes) {
+  const auto pixels = PatternSheet();
+  ScopedArenaSheet arena_sheet(pixels);
+
+  GraphicsEditorState state;
+  AttachSheetStore(state, arena_sheet.data.get());
+  UndoManager undo;
+
+  auto next = pixels;
+  next[128 * 8 + 16] = 4;
+  ASSERT_TRUE(ApplyImportedPixelsToRomSheet(kSheet, next, state, &undo,
+                                            "Partial region import")
+                  .ok());
+  EXPECT_EQ(arena_sheet.sheet->vector()[128 * 8 + 16], 4);
+  EXPECT_EQ(state.modified_sheets.count(kSheet), 1u);
+  ASSERT_TRUE(undo.CanUndo());
+  ASSERT_TRUE(undo.Undo().ok());
+  EXPECT_EQ(arena_sheet.sheet->vector(), pixels);
+}
+
 }  // namespace
 }  // namespace yaze::editor

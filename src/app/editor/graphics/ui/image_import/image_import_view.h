@@ -19,6 +19,7 @@ struct YazeProject;
 
 namespace yaze::editor {
 
+class GraphicsScratchView;
 class UndoManager;
 
 /**
@@ -55,6 +56,9 @@ class ImageImportView {
       std::function<const project::YazeProject*()> provider) {
     project_provider_ = std::move(provider);
   }
+  void SetScratchView(GraphicsScratchView* scratch_view) {
+    scratch_view_ = scratch_view;
+  }
 
  private:
   void Load(absl::StatusOr<std::vector<uint8_t>> png_bytes,
@@ -70,13 +74,23 @@ class ImageImportView {
 
   GraphicsEditorState* state_ = nullptr;
   UndoManager* undo_manager_ = nullptr;
+  GraphicsScratchView* scratch_view_ = nullptr;
 
   std::function<void(const ImportedSheetImage&)> use_as_donor_;
   std::function<const project::YazeProject*()> project_provider_;
   SheetImageColorMode mode_ = SheetImageColorMode::kAutomatic;
   SheetImageReduceOptions reduce_options_;
+  std::vector<uint16_t> last_prepared_target_palette_;
   std::string active_palette_label_;
   bool picking_color_key_ = false;
+  int write_dst_tile_x_ = 0;
+  int write_dst_tile_y_ = 0;
+  int write_src_x_ = 0;
+  int write_src_y_ = 0;
+  int write_crop_w_ = 0;
+  int write_crop_h_ = 0;
+  bool write_skip_transparent_ = false;
+  bool write_snap_tile8_ = true;
   bool open_slicer_modal_ = false;
   ArtStampSliceOptions slicer_options_;
   int slicer_export_mode_ = 0;  // 0 = Overworld V2 pack, 1 = Dungeon 0x6E

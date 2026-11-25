@@ -103,6 +103,29 @@ absl::StatusOr<std::vector<SheetPngImportPreview>> PreviewRoomPngImport(
   return previews;
 }
 
+namespace {
+
+absl::Status CommitDiffAndUndo(uint16_t sheet_id,
+                               const zelda3::GraphicsSheetStore* store,
+                               const std::vector<uint8_t>& next_pixels,
+                               GraphicsEditorState& state,
+                               UndoManager* undo_manager,
+                               std::string description) {
+  SheetPixelDiff diff =
+      MakeSheetPixelDiff(sheet_id, store->Sheet(sheet_id), next_pixels);
+  if (diff.empty()) {
+    return absl::OkStatus();
+  }
+  RETURN_IF_ERROR(CommitSheetPixels(state, sheet_id, next_pixels));
+  if (undo_manager != nullptr) {
+    undo_manager->Push(std::make_unique<GraphicsPixelEditAction>(
+        &state, std::move(diff), std::move(description)));
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
+
 absl::Status ApplySheetPngImport(const SheetPngImportPreview& preview,
                                  GraphicsEditorState& state,
                                  UndoManager* undo_manager) {
@@ -113,19 +136,26 @@ absl::Status ApplySheetPngImport(const SheetPngImportPreview& preview,
         "Sheet 0x%02X is not in this ROM's loaded graphics; import it again",
         preview.sheet_id));
   }
-  SheetPixelDiff diff = MakeSheetPixelDiff(
-      preview.sheet_id, store->Sheet(preview.sheet_id), preview.indexed_pixels);
-  if (diff.empty()) {
-    return absl::OkStatus();
+  return CommitDiffAndUndo(
+      preview.sheet_id, store, preview.indexed_pixels, state, undo_manager,
+      absl::StrFormat("Import PNG into sheet 0x%02X", preview.sheet_id));
+}
+
+absl::Status ApplyImportedPixelsToRomSheet(
+    uint16_t sheet_id, const std::vector<uint8_t>& next_pixels,
+    GraphicsEditorState& state, UndoManager* undo_manager,
+    std::string description) {
+  RETURN_IF_ERROR(CheckSheetPixels(sheet_id, next_pixels));
+  const auto* store = ActiveSheetStore(state);
+  if (store == nullptr || !store->HasSheet(sheet_id)) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "Sheet 0x%02X is not in this ROM's loaded graphics", sheet_id));
   }
-  RETURN_IF_ERROR(
-      CommitSheetPixels(state, preview.sheet_id, preview.indexed_pixels));
-  if (undo_manager != nullptr) {
-    undo_manager->Push(std::make_unique<GraphicsPixelEditAction>(
-        &state, std::move(diff),
-        absl::StrFormat("Import PNG into sheet 0x%02X", preview.sheet_id)));
-  }
-  return absl::OkStatus();
+  return CommitDiffAndUndo(
+      sheet_id, store, next_pixels, state, undo_manager,
+      description.empty()
+          ? absl::StrFormat("Import PNG into sheet 0x%02X", sheet_id)
+          : std::move(description));
 }
 
 std::string DescribeSheetPngImport(const SheetPngImportPreview& preview) {

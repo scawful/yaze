@@ -65,6 +65,13 @@ absl::Status ApplySheetPngImport(const SheetPngImportPreview& preview,
                                  GraphicsEditorState& state,
                                  UndoManager* undo_manager);
 
+/// Validates and writes a full 128x32 pixel buffer into a 3bpp ROM sheet
+/// through GraphicsSheetStore as one undoable step.
+absl::Status ApplyImportedPixelsToRomSheet(
+    uint16_t sheet_id, const std::vector<uint8_t>& next_pixels,
+    GraphicsEditorState& state, UndoManager* undo_manager,
+    std::string description);
+
 /// "Sheet 0x20: blocks 0, 3 (5 tiles)" for the preview list.
 std::string DescribeSheetPngImport(const SheetPngImportPreview& preview);
 

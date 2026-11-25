@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <optional>
 #include <set>
@@ -357,21 +358,27 @@ int WeightedRgbDistance(int dr, int dg, int db) {
 
 bool IsTransparentPixel(const Rgba& pixel,
                         const SheetImageReduceOptions& options) {
-  if (pixel[3] < 128) {
+  if (pixel[3] < options.alpha_threshold) {
     return true;
   }
   if (options.transparent_color_key.has_value()) {
     const auto& key = *options.transparent_color_key;
-    return pixel[0] == key[0] && pixel[1] == key[1] && pixel[2] == key[2];
+    const int tol = std::clamp(options.color_key_tolerance, 0, 64);
+    return std::abs(static_cast<int>(pixel[0]) - key[0]) <= tol &&
+           std::abs(static_cast<int>(pixel[1]) - key[1]) <= tol &&
+           std::abs(static_cast<int>(pixel[2]) - key[2]) <= tol;
   }
   return false;
 }
 
-int NearestPaletteSlotRgb(int r8, int g8, int b8,
-                          const std::vector<std::array<int, 3>>& slots) {
-  int best = 1;
-  int best_dist = std::numeric_limits<int>::max();
-  for (int i = 1; i < static_cast<int>(slots.size()); ++i) {
+int NearestCandidateSlotRgb(int r8, int g8, int b8,
+                            const std::vector<int>& candidate_slots,
+                            const std::vector<std::array<int, 3>>& slots) {
+  int best = candidate_slots[0];
+  int best_dist = WeightedRgbDistance(r8 - slots[best][0], g8 - slots[best][1],
+                                      b8 - slots[best][2]);
+  for (size_t k = 1; k < candidate_slots.size(); ++k) {
+    const int i = candidate_slots[k];
     const int d = WeightedRgbDistance(r8 - slots[i][0], g8 - slots[i][1],
                                       b8 - slots[i][2]);
     if (d < best_dist) {
@@ -442,15 +449,24 @@ absl::StatusOr<ImportedSheetImage> QuantizeWithPalette(
 
   std::vector<uint16_t> active_words(active_slots, 0);
   std::vector<std::array<int, 3>> slot_rgb(active_slots);
-  std::vector<uint16_t> opaque_centers;
-  opaque_centers.reserve(active_slots - 1);
+  std::vector<int> candidate_slots;
+  std::vector<uint16_t> candidate_words;
+  candidate_slots.reserve(active_slots - 1);
+  candidate_words.reserve(active_slots - 1);
   for (size_t i = 1; i < active_slots; ++i) {
     const uint16_t word = static_cast<uint16_t>(palette_words[i] & 0x7FFF);
     active_words[i] = word;
-    opaque_centers.push_back(word);
     const auto rgba = OpaqueSnesColor(word);
     image.palette.push_back(rgba);
     slot_rgb[i] = {Channel8(word, 0), Channel8(word, 1), Channel8(word, 2)};
+    if ((options.excluded_slot_mask & (1u << i)) == 0) {
+      candidate_slots.push_back(static_cast<int>(i));
+      candidate_words.push_back(word);
+    }
+  }
+  if (candidate_slots.empty()) {
+    return absl::InvalidArgumentError(
+        "At least one opaque target palette slot must remain unlocked");
   }
   // Include unused inks so a source swatch can be reassigned to any slot.
   image.palette.resize(max_slots, Rgba{0, 0, 0, 255});
@@ -462,7 +478,8 @@ absl::StatusOr<ImportedSheetImage> QuantizeWithPalette(
     return PixelAt(png, x, y);
   };
 
-  if (options.dither == SheetImageDither::kNone) {
+  const float dither_strength = std::clamp(options.dither_strength, 0.0f, 1.0f);
+  if (options.dither == SheetImageDither::kNone || dither_strength <= 1e-4f) {
     for (int y = 0; y < art_height; ++y) {
       for (int x = 0; x < png.width; ++x) {
         const Rgba pixel = read(x, y);
@@ -470,7 +487,7 @@ absl::StatusOr<ImportedSheetImage> QuantizeWithPalette(
           continue;
         }
         const uint8_t idx = static_cast<uint8_t>(
-            1 + NearestColor(SnesWord(pixel), opaque_centers));
+            candidate_slots[NearestColor(SnesWord(pixel), candidate_words)]);
         image.indices[static_cast<size_t>(y) * image.width + x] = idx;
       }
     }
@@ -481,6 +498,7 @@ absl::StatusOr<ImportedSheetImage> QuantizeWithPalette(
         {3, 11, 1, 9},
         {15, 7, 13, 5},
     };
+    const float bias_scale = 40.0f * dither_strength;
     for (int y = 0; y < art_height; ++y) {
       for (int x = 0; x < png.width; ++x) {
         const Rgba pixel = read(x, y);
@@ -490,14 +508,15 @@ absl::StatusOr<ImportedSheetImage> QuantizeWithPalette(
         const float bias =
             ((static_cast<float>(kBayer4[y & 3][x & 3]) + 0.5f) / 16.0f -
              0.5f) *
-            40.0f;
+            bias_scale;
         const int r8 =
             std::clamp(static_cast<int>(std::lround(pixel[0] + bias)), 0, 255);
         const int g8 =
             std::clamp(static_cast<int>(std::lround(pixel[1] + bias)), 0, 255);
         const int b8 =
             std::clamp(static_cast<int>(std::lround(pixel[2] + bias)), 0, 255);
-        const int idx = NearestPaletteSlotRgb(r8, g8, b8, slot_rgb);
+        const int idx =
+            NearestCandidateSlotRgb(r8, g8, b8, candidate_slots, slot_rgb);
         image.indices[static_cast<size_t>(y) * image.width + x] =
             static_cast<uint8_t>(idx);
       }
@@ -547,15 +566,19 @@ absl::StatusOr<ImportedSheetImage> QuantizeWithPalette(
             std::clamp(static_cast<int>(std::lround(work_g[pos])), 0, 255);
         const int b8 =
             std::clamp(static_cast<int>(std::lround(work_b[pos])), 0, 255);
-        const int idx = NearestPaletteSlotRgb(r8, g8, b8, slot_rgb);
+        const int idx =
+            NearestCandidateSlotRgb(r8, g8, b8, candidate_slots, slot_rgb);
         image.indices[static_cast<size_t>(y) * image.width + x] =
             static_cast<uint8_t>(idx);
         const float er = std::clamp(static_cast<float>(r8 - slot_rgb[idx][0]),
-                                    -64.0f, 64.0f);
+                                    -64.0f, 64.0f) *
+                         dither_strength;
         const float eg = std::clamp(static_cast<float>(g8 - slot_rgb[idx][1]),
-                                    -64.0f, 64.0f);
+                                    -64.0f, 64.0f) *
+                         dither_strength;
         const float eb = std::clamp(static_cast<float>(b8 - slot_rgb[idx][2]),
-                                    -64.0f, 64.0f);
+                                    -64.0f, 64.0f) *
+                         dither_strength;
         distribute(x + 1, y, er, eg, eb, 7.0f / 16.0f);
         distribute(x - 1, y + 1, er, eg, eb, 3.0f / 16.0f);
         distribute(x, y + 1, er, eg, eb, 5.0f / 16.0f);
@@ -683,6 +706,95 @@ absl::StatusOr<ImportedSheetImage> PrepareImportedSheetImage(
   }
 
   return ReduceImage(png, art_height, bpp, options, strip_removed);
+}
+
+absl::StatusOr<SheetPartialWriteResult> ApplyImportedSheetRegion(
+    const std::vector<uint8_t>& base_sheet_pixels,
+    const ImportedSheetImage& image, const SheetPartialWriteOptions& options) {
+  constexpr int kSheetWidth = 128;
+  constexpr int kSheetHeight = 32;
+  if (base_sheet_pixels.size() !=
+      static_cast<size_t>(kSheetWidth * kSheetHeight)) {
+    return absl::InvalidArgumentError(
+        "Destination sheet must be 128x32 pixels");
+  }
+  if (options.max_bpp < 2 || options.max_bpp > 4) {
+    return absl::InvalidArgumentError(
+        "Destination bit depth must be 2, 3, or 4 bpp");
+  }
+  if (options.max_tile_count < 1 || options.max_tile_count > 64) {
+    return absl::InvalidArgumentError(
+        "Destination tile capacity must be 1..64");
+  }
+  if (image.width <= 0 || image.height <= 0 ||
+      image.indices.size() != static_cast<size_t>(image.width) * image.height) {
+    return absl::InvalidArgumentError("Invalid imported image buffer");
+  }
+  if (options.src_x < 0 || options.src_y < 0 || options.dst_x < 0 ||
+      options.dst_y < 0 || options.width < 0 || options.height < 0) {
+    return absl::InvalidArgumentError(
+        "Region offsets and size must be non-negative");
+  }
+  const int w = options.width > 0 ? options.width
+                                  : std::min(image.width - options.src_x,
+                                             kSheetWidth - options.dst_x);
+  const int h = options.height > 0 ? options.height
+                                   : std::min(image.height - options.src_y,
+                                              kSheetHeight - options.dst_y);
+  if (w <= 0 || h <= 0 || options.src_x + w > image.width ||
+      options.src_y + h > image.height || options.dst_x + w > kSheetWidth ||
+      options.dst_y + h > kSheetHeight) {
+    return absl::OutOfRangeError(
+        "Selected region extends outside the source image or 128x32 sheet");
+  }
+
+  SheetPartialWriteResult result;
+  result.pixels = base_sheet_pixels;
+  std::array<bool, 64> tile_changed{};
+  const int max_color = (1 << options.max_bpp) - 1;
+  for (int dy = 0; dy < h; ++dy) {
+    for (int dx = 0; dx < w; ++dx) {
+      const uint8_t idx =
+          image.indices[static_cast<size_t>(options.src_y + dy) * image.width +
+                        (options.src_x + dx)];
+      if (options.skip_transparent && idx == 0) {
+        continue;
+      }
+      if (idx > max_color) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Color index %d exceeds %dbpp destination limit (0-%d)", idx,
+            options.max_bpp, max_color));
+      }
+      if (((options.allowed_index_mask >> idx) & 1u) == 0) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Color index %d is locked/disallowed by the destination sheet",
+            idx));
+      }
+      const int tx = (options.dst_x + dx) / 8;
+      const int ty = (options.dst_y + dy) / 8;
+      const int tile_id = ty * 16 + tx;
+      if (tile_id >= options.max_tile_count) {
+        return absl::OutOfRangeError(absl::StrFormat(
+            "Destination pixel (%d, %d) exceeds asset capacity (%d tiles)",
+            options.dst_x + dx, options.dst_y + dy, options.max_tile_count));
+      }
+      const size_t dst_idx =
+          static_cast<size_t>(options.dst_y + dy) * kSheetWidth +
+          (options.dst_x + dx);
+      ++result.written_pixels;
+      if (result.pixels[dst_idx] != idx) {
+        result.pixels[dst_idx] = idx;
+        ++result.changed_pixels;
+        tile_changed[tile_id] = true;
+      }
+    }
+  }
+  for (int t = 0; t < 64; ++t) {
+    if (tile_changed[t]) {
+      result.changed_tiles.push_back(t);
+    }
+  }
+  return result;
 }
 
 absl::Status SetImportedSheetColor(ImportedSheetImage& image, int index,

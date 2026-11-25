@@ -479,5 +479,148 @@ TEST(SheetImageImport, TargetPaletteColorKeyAndDitherRespectTargetSlots) {
   EXPECT_EQ(imported->mapped_opaque_pixels, 63u);
 }
 
+TEST(SheetImageImport, TargetPaletteColorKeyToleranceAndAlphaThreshold) {
+  util::PngImage png;
+  png.width = 4;
+  png.height = 1;
+  // (0) near-magenta within tol=8, (1) magenta outside tol=8,
+  // (2) low alpha below threshold=200, (3) alpha=220 opaque bright green.
+  png.rgba = {
+      249, 6,   250, 255,  // near key (255, 0, 255)
+      220, 0,   255, 255,  // far from key
+      0,   200, 0,   180,  // below alpha_threshold=200
+      0,   248, 0,   220,  // opaque green
+  };
+
+  SheetImageReduceOptions opts;
+  opts.transparent_color_key = std::array<uint8_t, 3>{255, 0, 255};
+  opts.color_key_tolerance = 8;
+  opts.alpha_threshold = 200;
+  // Slot 1 = green, Slot 2 = dark purple
+  opts.target_palette_bgr555 = {0x0000, 0x03E0, 0x7C10};
+
+  auto imported = PrepareImportedSheetImage(
+      png, SheetImageColorMode::kTargetPalette, 3, opts);
+  ASSERT_TRUE(imported.ok()) << imported.status();
+  EXPECT_EQ(imported->indices[0], 0);
+  EXPECT_EQ(imported->indices[1], 2);
+  EXPECT_EQ(imported->indices[2], 0);
+  EXPECT_EQ(imported->indices[3], 1);
+}
+
+TEST(SheetImageImport, TargetPaletteExcludedSlotMaskSkipsLockedSlots) {
+  util::PngImage png;
+  png.width = 2;
+  png.height = 1;
+  png.rgba = {248, 0, 0, 255, 0, 248, 0, 255};
+
+  SheetImageReduceOptions opts;
+  // Exact match would choose slot 1 (red) and slot 2 (green). Lock slot 1 so
+  // everything falls back to slot 2 (or slot 3).
+  opts.target_palette_bgr555 = {0x0000, 0x001F, 0x03E0};
+  opts.excluded_slot_mask = (1u << 1);
+
+  auto imported = PrepareImportedSheetImage(
+      png, SheetImageColorMode::kTargetPalette, 3, opts);
+  ASSERT_TRUE(imported.ok()) << imported.status();
+  EXPECT_EQ(imported->indices[0], 2);
+  EXPECT_EQ(imported->indices[1], 2);
+
+  // Locking every opaque slot fails cleanly.
+  opts.excluded_slot_mask = 0xFFFF;
+  EXPECT_FALSE(PrepareImportedSheetImage(
+                   png, SheetImageColorMode::kTargetPalette, 3, opts)
+                   .ok());
+}
+
+TEST(SheetImageImport, DitherStrengthZeroMatchesNoDither) {
+  util::PngImage png;
+  png.width = 8;
+  png.height = 8;
+  png.rgba.assign(8 * 8 * 4, 255);
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) {
+      SetRgba(png, x, y,
+              {static_cast<uint8_t>(x * 32), static_cast<uint8_t>(y * 32), 96,
+               255});
+    }
+  }
+  SheetImageReduceOptions none_opts;
+  none_opts.target_palette_bgr555 = {0x0000, 0x0008, 0x7FFF, 0x03E0};
+  none_opts.dither = SheetImageDither::kNone;
+
+  SheetImageReduceOptions zero_fs = none_opts;
+  zero_fs.dither = SheetImageDither::kFloydSteinberg;
+  zero_fs.dither_strength = 0.0f;
+
+  auto a = PrepareImportedSheetImage(png, SheetImageColorMode::kTargetPalette,
+                                     3, none_opts);
+  auto b = PrepareImportedSheetImage(png, SheetImageColorMode::kTargetPalette,
+                                     3, zero_fs);
+  ASSERT_TRUE(a.ok());
+  ASSERT_TRUE(b.ok());
+  EXPECT_EQ(a->indices, b->indices);
+}
+
+TEST(SheetImageImport, ApplyImportedSheetRegionPartial3bppAndSkipTransparent) {
+  std::vector<uint8_t> base(128 * 32, 5);
+  ImportedSheetImage patch;
+  patch.width = 16;
+  patch.height = 16;
+  patch.indices.assign(16 * 16, 0);
+  // Paint index 2 inside 8..15, 8..15; leave 0 elsewhere.
+  for (int y = 8; y < 16; ++y) {
+    for (int x = 8; x < 16; ++x) {
+      patch.indices[y * 16 + x] = 2;
+    }
+  }
+
+  SheetPartialWriteOptions opts;
+  opts.dst_x = 16;
+  opts.dst_y = 8;
+  opts.src_x = 8;
+  opts.src_y = 0;
+  opts.width = 8;
+  opts.height = 16;
+  opts.max_bpp = 3;
+  opts.skip_transparent = true;
+
+  auto res = ApplyImportedSheetRegion(base, patch, opts);
+  ASSERT_TRUE(res.ok()) << res.status();
+  // Source x=8..15, y=0..7 was 0 -> skipped -> dst (16..23, 8..15) stays 5.
+  EXPECT_EQ(res->pixels[8 * 128 + 16], 5);
+  // Source x=8..15, y=8..15 was 2 -> written to dst (16..23, 16..23).
+  EXPECT_EQ(res->pixels[16 * 128 + 16], 2);
+  EXPECT_EQ(res->written_pixels, 64);
+  EXPECT_EQ(res->changed_pixels, 64);
+  EXPECT_EQ(res->changed_tiles, (std::vector<int>{2 * 16 + 2}));
+}
+
+TEST(SheetImageImport, ApplyImportedSheetRegion4bppEnforcesDepthAndMask) {
+  std::vector<uint8_t> base(128 * 32, 0);
+  ImportedSheetImage patch;
+  patch.width = 8;
+  patch.height = 8;
+  patch.indices.assign(64, 14);
+
+  SheetPartialWriteOptions opts;
+  opts.dst_x = 8;
+  opts.dst_y = 0;
+  opts.max_bpp = 4;
+  auto ok4 = ApplyImportedSheetRegion(base, patch, opts);
+  ASSERT_TRUE(ok4.ok()) << ok4.status();
+  EXPECT_EQ(ok4->pixels[8], 14);
+  EXPECT_EQ(ok4->changed_tiles, (std::vector<int>{1}));
+
+  // 3bpp rejects index 14 without masking.
+  opts.max_bpp = 3;
+  EXPECT_FALSE(ApplyImportedSheetRegion(base, patch, opts).ok());
+
+  // 4bpp with locked index 14 also fails cleanly.
+  opts.max_bpp = 4;
+  opts.allowed_index_mask = static_cast<uint16_t>(~(1u << 14));
+  EXPECT_FALSE(ApplyImportedSheetRegion(base, patch, opts).ok());
+}
+
 }  // namespace
 }  // namespace yaze::editor
