@@ -8,6 +8,7 @@
 
 #include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
@@ -17,8 +18,10 @@
 #include "app/editor/events/core_events.h"
 #include "app/editor/graphics/catalog_tile_browser.h"
 #include "app/editor/graphics/graphics_association_links.h"
+#include "app/editor/oracle/oracle_atlas_bridge.h"
 #include "app/editor/oracle/oracle_workflow_navigation.h"
 #include "app/editor/oracle/oracle_workflow_ui.h"
+#include "app/editor/oracle/planning_board_data.h"
 #include "app/editor/registry/content_registry.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/workspace/editor_panel.h"
@@ -26,6 +29,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/empty_state.h"
@@ -400,6 +404,8 @@ void PlanningEditor::DrawNoPlan() {
 
 bool PlanningEditor::DrawPlanHeader() {
   (void)SyncWithProject();
+  EnsureBoardSnapshotFresh();
+  EnsureOpsSnapshotFresh();
   if (!plan_) {
     DrawNoPlan();
     return false;
@@ -422,6 +428,8 @@ bool PlanningEditor::DrawPlanHeader() {
     if (dirty_) {
       ImGui::OpenPopup("Discard plan edits?");
     } else {
+      board_snapshot_dirty_ = true;
+      ops_snapshot_dirty_ = true;
       (void)Reload();
     }
   }
@@ -429,6 +437,8 @@ bool PlanningEditor::DrawPlanHeader() {
                              ImGuiWindowFlags_AlwaysAutoResize)) {
     ImGui::TextUnformatted("Reload discards the unsaved plan edits.");
     if (ImGui::Button("Discard and reload")) {
+      board_snapshot_dirty_ = true;
+      ops_snapshot_dirty_ = true;
       (void)Reload(true);
       ImGui::CloseCurrentPopup();
     }
@@ -445,6 +455,63 @@ bool PlanningEditor::DrawPlanHeader() {
   if (!save_error_.empty()) {
     gui::ColoredTextF(gui::GetErrorColor(), "%s", save_error_.c_str());
   }
+
+  // Quick board actions + summary counters
+  if (ImGui::SmallButton(ICON_MD_TIMELINE " Item Progression")) {
+    OpenOrPopOutBoardWindow("Item Progression", false);
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Pop Out Progression")) {
+    OpenOrPopOutBoardWindow("Item Progression", true);
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_PUBLIC " World Atlas")) {
+    OpenOrPopOutBoardWindow("World Atlas", false);
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Pop Out Atlas")) {
+    OpenOrPopOutBoardWindow("World Atlas", true);
+  }
+
+  int open_items_count = 0;
+  for (const auto& item : plan_->route_items) {
+    const std::string st = absl::AsciiStrToLower(item.status);
+    if (st != "implemented" && st != "done" && st != "dropped") {
+      ++open_items_count;
+    }
+  }
+  int open_calls_count = 0;
+  if (board_snapshot_) {
+    for (const auto& e : board_snapshot_->entries) {
+      if (e.is_open) {
+        ++open_items_count;
+      }
+    }
+    open_calls_count = static_cast<int>(board_snapshot_->open_calls.size());
+  }
+  const core::HackManifest* manifest =
+      (project() != nullptr && project()->hack_manifest.loaded())
+          ? &project()->hack_manifest
+          : nullptr;
+  const auto pending_targets = CollectPendingMapsAndRooms(
+      board_snapshot_.get(), plan_ ? &(*plan_) : nullptr,
+      ops_snapshot_ ? &(*ops_snapshot_) : nullptr, manifest);
+
+  ImGui::SameLine();
+  gui::StatusBadge(absl::StrFormat("Open Items: %d", open_items_count).c_str(),
+                   open_items_count > 0 ? gui::ButtonType::Warning
+                                        : gui::ButtonType::Success);
+  ImGui::SameLine();
+  gui::StatusBadge(
+      absl::StrFormat("Open Calls: %d", open_calls_count).c_str(),
+      open_calls_count > 0 ? gui::ButtonType::Info : gui::ButtonType::Default);
+  ImGui::SameLine();
+  gui::StatusBadge(
+      absl::StrFormat("Pending Maps/Rooms: %zu", pending_targets.size())
+          .c_str(),
+      pending_targets.empty() ? gui::ButtonType::Success
+                              : gui::ButtonType::Warning);
+
   return plan_.has_value();
 }
 
@@ -462,6 +529,7 @@ void PlanningEditor::DrawOverview() {
     ImGui::TextWrapped("%s", plan_->about.c_str());
   }
   ImGui::Separator();
+  DrawPendingMapsAndRoomsHub();
   DrawGoal();
   DrawMilestones();
   DrawRouteStrip();
@@ -1234,6 +1302,512 @@ void PlanningEditor::OpenAgentWindow(const std::string& window_id) {
       desc != nullptr && desc->category != wm->GetActiveCategory()) {
     wm->SetWindowPinned(sid, window_id, true);
   }
+}
+
+void PlanningEditor::OpenOrPopOutBoardWindow(std::string_view display_name,
+                                             bool pop_out) {
+  auto* wm = dependencies_.window_manager;
+  if (wm == nullptr) {
+    return;
+  }
+  const size_t sid = wm->GetActiveSessionId();
+  wm->RegisterRegistryWindowContentsForSession(sid);
+  std::string found_id;
+  for (const auto& id : wm->GetWindowsInSession(sid)) {
+    const auto* desc = wm->GetWindowDescriptor(sid, id);
+    if (desc != nullptr && desc->display_name == display_name) {
+      found_id = id;
+      break;
+    }
+  }
+  if (found_id.empty()) {
+    for (const auto& [id, desc] : wm->GetAllWindowDescriptors()) {
+      if (desc.display_name == display_name) {
+        found_id = id;
+        break;
+      }
+    }
+  }
+  if (found_id.empty()) {
+    return;
+  }
+  if (pop_out) {
+    wm->PopOutWindow(sid, found_id);
+  } else {
+    OpenAgentWindow(found_id);
+  }
+}
+
+void PlanningEditor::EnsureBoardSnapshotFresh() {
+  const std::string current_project_path = project() ? project()->filepath : "";
+  if (!board_snapshot_dirty_ && board_snapshot_ != nullptr &&
+      current_project_path == board_snapshot_project_path_) {
+    return;
+  }
+  board_snapshot_dirty_ = false;
+  board_snapshot_project_path_ = current_project_path;
+  const std::filesystem::path board_dir = ResolvePlanningBoardDir(project());
+  if (board_dir.empty()) {
+    board_snapshot_.reset();
+    return;
+  }
+  auto snap = std::make_shared<PlanningBoardSnapshot>();
+  if (LoadPlanningBoardSnapshot(board_dir, snap.get()).ok()) {
+    board_snapshot_ = std::move(snap);
+  } else {
+    board_snapshot_.reset();
+  }
+}
+
+std::vector<PendingDesignTarget> CollectPendingMapsAndRooms(
+    const PlanningBoardSnapshot* board, const core::ProjectPlan* plan,
+    const core::PlanningOpsSnapshot* ops, const core::HackManifest* manifest) {
+  std::vector<PendingDesignTarget> out;
+  std::unordered_map<std::string, size_t> index_by_key;
+
+  auto merge_target = [&](PendingDesignTarget cand) {
+    if (cand.numeric_id < 0) {
+      return;
+    }
+    const std::string key =
+        absl::StrFormat("%d:%d", static_cast<int>(cand.kind), cand.numeric_id);
+    auto it = index_by_key.find(key);
+    if (it == index_by_key.end()) {
+      index_by_key[key] = out.size();
+      out.push_back(std::move(cand));
+      return;
+    }
+    PendingDesignTarget& existing = out[it->second];
+    if (cand.priority < existing.priority) {
+      existing.priority = cand.priority;
+      existing.category = cand.category;
+      if (!cand.title.empty()) {
+        existing.title = cand.title;
+      }
+      if (!cand.source.empty()) {
+        existing.source = cand.source;
+      }
+    }
+    if (existing.atlas_pin_id.empty() && !cand.atlas_pin_id.empty()) {
+      existing.atlas_pin_id = cand.atlas_pin_id;
+    }
+    if (!cand.detail.empty() &&
+        !absl::StrContains(existing.detail, cand.detail)) {
+      if (!existing.detail.empty()) {
+        existing.detail += "  |  ";
+      }
+      existing.detail += cand.detail;
+    }
+  };
+
+  auto emit_nav_target =
+      [&](const NavigationTarget& t, const std::string& title,
+          const std::string& detail, const std::string& source,
+          PendingDesignCategory cat, int priority,
+          const std::string& pin_id = "") {
+        if (t.numeric_id < 0) {
+          return;
+        }
+        if (t.kind != NavigationTarget::Kind::kOverworldMap &&
+            t.kind != NavigationTarget::Kind::kDungeonRoom) {
+          return;
+        }
+        PendingDesignTarget item;
+        item.kind = t.kind == NavigationTarget::Kind::kDungeonRoom
+                        ? PendingDesignKind::kDungeonRoom
+                        : PendingDesignKind::kOverworldMap;
+        item.numeric_id = t.numeric_id;
+        item.hex_label = item.kind == PendingDesignKind::kDungeonRoom
+                             ? absl::StrFormat("$%03X", t.numeric_id)
+                             : absl::StrFormat("$%02X", t.numeric_id);
+        item.target = item.kind == PendingDesignKind::kDungeonRoom
+                          ? absl::StrFormat("room:0x%03X", t.numeric_id)
+                          : absl::StrFormat("ow:0x%02X", t.numeric_id);
+        item.title = title.empty() ? t.label : title;
+        item.detail = detail;
+        item.source = source;
+        item.category = cat;
+        item.atlas_pin_id = pin_id;
+        item.priority = priority;
+        merge_target(std::move(item));
+      };
+
+  if (board != nullptr) {
+    for (const auto& pin : board->pins) {
+      if (pin.done) {
+        continue;
+      }
+      const bool is_bug_todo = (pin.kind == "bug" || pin.kind == "todo");
+      const PendingDesignCategory cat =
+          is_bug_todo ? PendingDesignCategory::kBugOrTodo
+                      : PendingDesignCategory::kOpenDesign;
+      const int prio = is_bug_todo ? 10 : 20;
+      const std::string src = "pin:" + (pin.kind.empty() ? "note" : pin.kind);
+
+      if (pin.world == "dungeons") {
+        if (auto rid = RoomNumericIdFromDungeonPixel(pin.x, pin.y)) {
+          NavigationTarget nt;
+          nt.kind = NavigationTarget::Kind::kDungeonRoom;
+          nt.numeric_id = *rid;
+          nt.label = absl::StrFormat("Room $%03X", *rid);
+          emit_nav_target(nt, pin.text.empty() ? nt.label : pin.text,
+                          "Atlas pin (" + pin.world + ")", src, cat, prio,
+                          pin.id);
+        }
+      } else {
+        std::optional<int> map_id =
+            OverworldMapIdFromWorldPixel(*board, pin.world, pin.x, pin.y);
+        if (!map_id.has_value()) {
+          if (const AtlasArea* area =
+                  FindAreaAtWorldPixel(*board, pin.world, pin.x, pin.y)) {
+            int parsed = -1;
+            if (absl::SimpleHexAtoi(area->id, &parsed)) {
+              map_id = parsed;
+            }
+          }
+        }
+        if (map_id.has_value()) {
+          NavigationTarget nt;
+          nt.kind = NavigationTarget::Kind::kOverworldMap;
+          nt.numeric_id = *map_id;
+          nt.label = absl::StrFormat("OW $%02X", *map_id);
+          emit_nav_target(nt, pin.text.empty() ? nt.label : pin.text,
+                          "Atlas pin (" + pin.world + ")", src, cat, prio,
+                          pin.id);
+        }
+      }
+
+      for (const auto& nt : ExtractNavigationTargets(pin.text, manifest)) {
+        emit_nav_target(nt, pin.text, "Referenced in pin", src, cat, prio + 5,
+                        pin.id);
+      }
+    }
+
+    for (const auto& call : board->open_calls) {
+      for (const auto& nt : ExtractNavigationTargets(call.text, manifest)) {
+        emit_nav_target(nt, call.key, call.text, "open_call",
+                        PendingDesignCategory::kOpenDesign, 35);
+      }
+    }
+
+    for (const auto& entry : board->entries) {
+      if (!entry.is_open) {
+        continue;
+      }
+      for (const auto& nt : ExtractNavigationTargetsForEntry(entry, manifest)) {
+        emit_nav_target(nt, entry.name,
+                        entry.location.empty() ? entry.note : entry.location,
+                        "tracker", PendingDesignCategory::kOpenDesign, 40);
+      }
+    }
+  }
+
+  auto emit_raw_target = [&](const std::string& raw, const std::string& title,
+                             const std::string& detail,
+                             const std::string& source,
+                             PendingDesignCategory cat, int priority) {
+    const core::PlanTarget pt = core::PlanTarget::Parse(raw);
+    const int pt_id = pt.NumericId();
+    if (pt_id >= 0 && (pt.kind == "map" || pt.kind == "room")) {
+      NavigationTarget nt;
+      nt.kind = pt.kind == "room" ? NavigationTarget::Kind::kDungeonRoom
+                                  : NavigationTarget::Kind::kOverworldMap;
+      nt.numeric_id = pt_id;
+      nt.label = pt.kind == "room" ? absl::StrFormat("Room $%03X", pt_id)
+                                   : absl::StrFormat("OW $%02X", pt_id);
+      emit_nav_target(nt, title, detail, source, cat, priority);
+      return;
+    }
+    for (const auto& nt : ExtractNavigationTargets(raw, manifest)) {
+      emit_nav_target(nt, title, detail, source, cat, priority);
+    }
+  };
+
+  if (plan != nullptr) {
+    for (const auto& d : plan->decisions) {
+      const std::string st = absl::AsciiStrToLower(d.status);
+      if (!st.empty() && st != "open") {
+        continue;
+      }
+      for (const auto& raw : d.targets) {
+        emit_raw_target(raw, d.title, d.recommendation, "plan:decision",
+                        PendingDesignCategory::kOpenDesign, 45);
+      }
+    }
+    auto is_item_finished = [](const std::string& status) {
+      const std::string st = absl::AsciiStrToLower(status);
+      return st == "implemented" || st == "done" || st == "dropped";
+    };
+    for (const auto& step : plan->route_steps) {
+      std::string step_status;
+      if (step.extra.is_object() && step.extra.contains("status") &&
+          step.extra["status"].is_string()) {
+        step_status =
+            absl::AsciiStrToLower(step.extra["status"].get<std::string>());
+      }
+      if (step_status == "done" || step_status == "complete" ||
+          step_status == "completed" || step_status == "implemented" ||
+          step_status == "skipped") {
+        continue;
+      }
+      const auto step_items = plan->ItemsAtStep(step.id);
+      if (!step_items.empty() &&
+          std::all_of(step_items.begin(), step_items.end(),
+                      [&](const core::PlanRouteItem* it) {
+                        return it != nullptr && is_item_finished(it->status);
+                      })) {
+        continue;
+      }
+      for (const auto& raw : step.targets) {
+        emit_raw_target(raw, step.title, step.note, "plan:step",
+                        PendingDesignCategory::kPlanStepOrItem, 50);
+      }
+    }
+    for (const auto& item : plan->route_items) {
+      if (is_item_finished(item.status)) {
+        continue;
+      }
+      emit_raw_target(absl::StrCat(item.where, " ", item.note), item.name,
+                      item.where.empty() ? item.note : item.where, "plan:item",
+                      PendingDesignCategory::kPlanStepOrItem, 55);
+    }
+  }
+
+  if (ops != nullptr) {
+    for (const auto& qitem : ops->queue_items) {
+      const std::string st = absl::AsciiStrToLower(qitem.normalized_status);
+      if (st == "done" || st == "complete" || st == "completed" ||
+          st == "closed") {
+        continue;
+      }
+      for (const auto& raw : qitem.targets) {
+        emit_raw_target(raw, qitem.title, qitem.status, "ops",
+                        PendingDesignCategory::kPlanStepOrItem, 60);
+      }
+    }
+  }
+
+  std::sort(out.begin(), out.end(),
+            [](const PendingDesignTarget& a, const PendingDesignTarget& b) {
+              if (a.priority != b.priority) {
+                return a.priority < b.priority;
+              }
+              if (a.kind != b.kind) {
+                return a.kind < b.kind;
+              }
+              return a.numeric_id < b.numeric_id;
+            });
+  return out;
+}
+
+std::vector<PendingDesignTarget> FilterPendingMapsAndRooms(
+    const std::vector<PendingDesignTarget>& targets, PendingDesignFilter filter,
+    std::string_view query) {
+  std::vector<PendingDesignTarget> result;
+  const std::string lower_q = absl::AsciiStrToLower(query);
+  for (const auto& t : targets) {
+    switch (filter) {
+      case PendingDesignFilter::kAll:
+        break;
+      case PendingDesignFilter::kRooms:
+        if (t.kind != PendingDesignKind::kDungeonRoom) {
+          continue;
+        }
+        break;
+      case PendingDesignFilter::kMaps:
+        if (t.kind != PendingDesignKind::kOverworldMap) {
+          continue;
+        }
+        break;
+      case PendingDesignFilter::kBugsOrTodo:
+        if (t.category != PendingDesignCategory::kBugOrTodo) {
+          continue;
+        }
+        break;
+      case PendingDesignFilter::kOpenDesign:
+        if (t.category != PendingDesignCategory::kOpenDesign) {
+          continue;
+        }
+        break;
+    }
+    if (!lower_q.empty()) {
+      const bool hit =
+          absl::StrContains(absl::AsciiStrToLower(t.hex_label), lower_q) ||
+          absl::StrContains(absl::AsciiStrToLower(t.target), lower_q) ||
+          absl::StrContains(absl::AsciiStrToLower(t.title), lower_q) ||
+          absl::StrContains(absl::AsciiStrToLower(t.detail), lower_q) ||
+          absl::StrContains(absl::AsciiStrToLower(t.source), lower_q);
+      if (!hit) {
+        continue;
+      }
+    }
+    result.push_back(t);
+  }
+  return result;
+}
+
+void PlanningEditor::DrawPendingMapsAndRoomsHub() {
+  const core::HackManifest* manifest =
+      (project() != nullptr && project()->hack_manifest.loaded())
+          ? &project()->hack_manifest
+          : nullptr;
+  const auto all_targets = CollectPendingMapsAndRooms(
+      board_snapshot_.get(), plan_ ? &(*plan_) : nullptr,
+      ops_snapshot_ ? &(*ops_snapshot_) : nullptr, manifest);
+
+  ImGui::SeparatorText(
+      absl::StrFormat(ICON_MD_MAP " Pending Design & Tasks: Maps & Rooms (%zu)",
+                      all_targets.size())
+          .c_str());
+  if (all_targets.empty()) {
+    ImGui::TextDisabled(
+        "No unresolved overworld maps or dungeon rooms detected across pins, "
+        "open design calls, plan items, or queue.");
+    return;
+  }
+
+  int room_count = 0;
+  int map_count = 0;
+  int bug_todo_count = 0;
+  int open_design_count = 0;
+  for (const auto& t : all_targets) {
+    if (t.kind == PendingDesignKind::kDungeonRoom) {
+      ++room_count;
+    } else {
+      ++map_count;
+    }
+    if (t.category == PendingDesignCategory::kBugOrTodo) {
+      ++bug_todo_count;
+    } else if (t.category == PendingDesignCategory::kOpenDesign) {
+      ++open_design_count;
+    }
+  }
+
+  struct HubPill {
+    PendingDesignFilter filter;
+    const char* label;
+    int count;
+  };
+  const HubPill pills[] = {
+      {PendingDesignFilter::kAll, "All", static_cast<int>(all_targets.size())},
+      {PendingDesignFilter::kRooms, "Rooms", room_count},
+      {PendingDesignFilter::kMaps, "Maps", map_count},
+      {PendingDesignFilter::kBugsOrTodo, "Bugs / TODO", bug_todo_count},
+      {PendingDesignFilter::kOpenDesign, "Open Design", open_design_count},
+  };
+
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
+  const ImVec4 surface_col = gui::ConvertColorToImVec4(theme.surface);
+  const ImVec4 text_col = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 bg_col = gui::ConvertColorToImVec4(theme.background);
+
+  for (size_t i = 0; i < std::size(pills); ++i) {
+    if (i > 0) {
+      ImGui::SameLine();
+    }
+    const bool active = pending_design_filter_ == pills[i].filter;
+    gui::StyleColorGuard g(
+        {{ImGuiCol_Button, active ? accent_col : surface_col},
+         {ImGuiCol_Text,
+          active ? gui::TextColorForFill(accent_col, text_col, bg_col)
+                 : text_col}});
+    const std::string lbl =
+        absl::StrFormat("%s (%d)", pills[i].label, pills[i].count);
+    if (ImGui::SmallButton(lbl.c_str())) {
+      pending_design_filter_ = pills[i].filter;
+    }
+  }
+
+  ImGui::SetNextItemWidth(
+      pending_design_search_.empty()
+          ? -1.0f
+          : std::max(ImGui::GetFontSize() * 10.0f,
+                     ImGui::GetContentRegionAvail().x -
+                         ImGui::GetFrameHeightWithSpacing()));
+  ImGui::InputTextWithHint("##pending_maps_rooms_search",
+                           ICON_MD_SEARCH
+                           " Filter by $hex, room, map, task, source...",
+                           &pending_design_search_);
+  if (!pending_design_search_.empty()) {
+    ImGui::SameLine();
+    if (gui::CenteredIconButton(ICON_MD_CLEAR "##ClearPendingDesignSearch",
+                                ImGui::GetFrameHeight())) {
+      pending_design_search_.clear();
+    }
+  }
+
+  const auto filtered = FilterPendingMapsAndRooms(
+      all_targets, pending_design_filter_, pending_design_search_);
+  if (filtered.empty()) {
+    ImGui::TextDisabled("No pending maps or rooms match the current filter.");
+    return;
+  }
+
+  const float max_list_h = std::clamp(
+      static_cast<float>(filtered.size()) * 58.0f + 12.0f, 110.0f, 260.0f);
+  if (ImGui::BeginChild("##pending_maps_rooms_list", ImVec2(0.0f, max_list_h),
+                        ImGuiChildFlags_Borders)) {
+    auto* bus = ContentRegistry::Context::event_bus();
+    for (size_t i = 0; i < filtered.size(); ++i) {
+      const auto& t = filtered[i];
+      gui::IdScope row_id(static_cast<int>(i));
+      const bool is_room = t.kind == PendingDesignKind::kDungeonRoom;
+      gui::StatusBadge(
+          absl::StrFormat("%s %s", is_room ? "Room" : "Map", t.hex_label)
+              .c_str(),
+          is_room ? gui::ButtonType::Info : gui::ButtonType::Success);
+      ImGui::SameLine();
+      gui::StatusBadge(t.category == PendingDesignCategory::kBugOrTodo
+                           ? "Bug/TODO"
+                           : (t.category == PendingDesignCategory::kOpenDesign
+                                  ? "Open Design"
+                                  : "Plan/Ops"),
+                       t.category == PendingDesignCategory::kBugOrTodo
+                           ? gui::ButtonType::Error
+                           : (t.category == PendingDesignCategory::kOpenDesign
+                                  ? gui::ButtonType::Warning
+                                  : gui::ButtonType::Default));
+      ImGui::SameLine();
+      ImGui::TextWrapped("%s", t.title.c_str());
+
+      if (!t.detail.empty()) {
+        ImGui::TextDisabled("  %s", t.detail.c_str());
+      }
+
+      const std::string jump_label = absl::StrFormat(
+          "%s Open %s %s", is_room ? ICON_MD_VIEW_MODULE : ICON_MD_MAP,
+          is_room ? "Room" : "Map", t.hex_label);
+      if (ImGui::SmallButton(jump_label.c_str())) {
+        if (bus != nullptr && t.numeric_id >= 0) {
+          if (is_room) {
+            bus->Publish(JumpToRoomRequestEvent::Create(
+                t.numeric_id, dependencies_.session_id));
+          } else {
+            bus->Publish(JumpToMapRequestEvent::Create(
+                t.numeric_id, dependencies_.session_id));
+          }
+        } else {
+          OpenTarget(t.target);
+        }
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton(ICON_MD_PUBLIC " Show on Atlas")) {
+        if (!t.atlas_pin_id.empty()) {
+          OracleAtlasBridge::Get().FocusPin(t.atlas_pin_id);
+        } else if (is_room) {
+          OracleAtlasBridge::Get().FocusDungeonRoom(t.numeric_id, t.title);
+        } else {
+          OracleAtlasBridge::Get().FocusOverworldMap(t.numeric_id, t.title);
+        }
+        OpenOrPopOutBoardWindow("World Atlas", false);
+      }
+      if (i + 1 < filtered.size()) {
+        ImGui::Separator();
+      }
+    }
+  }
+  ImGui::EndChild();
 }
 
 void PlanningEditor::DrawOpsLocksBanner(

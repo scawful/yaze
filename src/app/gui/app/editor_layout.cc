@@ -12,13 +12,76 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
+#include "app/gui/core/theme_manager.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/layout/viewport_layout_state.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
 
 namespace yaze {
 namespace gui {
+
+namespace {
+
+bool IsUsableDockTarget(ImGuiID dock_id) {
+  if (dock_id == 0 || ImGui::GetCurrentContext() == nullptr) {
+    return false;
+  }
+  ImGuiDockNode* node = ImGui::DockBuilderGetNode(dock_id);
+  if (node == nullptr) {
+    return false;
+  }
+  const int current_frame = ImGui::GetFrameCount();
+  const bool alive =
+      node->LastFrameAlive == 0 || node->LastFrameAlive >= current_frame - 2;
+  return alive && (!node->IsFloatingNode() || node->IsDockSpace());
+}
+
+ImGuiID FindFallbackMainDockId() {
+  ImGuiContext* ctx = ImGui::GetCurrentContext();
+  if (ctx == nullptr) {
+    return 0;
+  }
+  const int current_frame = ctx->FrameCount;
+  ImGuiID central_candidate = 0;
+  ImGuiID dockspace_candidate = 0;
+  ImGuiID leaf_candidate = 0;
+  for (const ImGuiStoragePair& entry : ctx->DockContext.Nodes.Data) {
+    auto* node = static_cast<ImGuiDockNode*>(entry.val_p);
+    if (node == nullptr) {
+      continue;
+    }
+    const bool alive =
+        node->LastFrameAlive == 0 || node->LastFrameAlive >= current_frame - 2;
+    if (!alive || node->IsFloatingNode()) {
+      continue;
+    }
+    if (node->IsDockSpace() && node->IsRootNode()) {
+      if (ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(node->ID)) {
+        return central->ID;
+      }
+      if (dockspace_candidate == 0) {
+        dockspace_candidate = node->ID;
+      }
+    }
+    if (central_candidate == 0 && node->IsCentralNode()) {
+      central_candidate = node->ID;
+    }
+    if (leaf_candidate == 0 && node->IsLeafNode()) {
+      leaf_candidate = node->ID;
+    }
+  }
+  if (central_candidate != 0) {
+    return central_candidate;
+  }
+  if (dockspace_candidate != 0) {
+    return dockspace_candidate;
+  }
+  return leaf_candidate;
+}
+
+}  // namespace
 
 ImGuiWindowFlags NativeDetachedTitleBarFlags(const char* window_name) {
 #if defined(__APPLE__) && defined(YAZE_USE_SDL3_GPU)
@@ -330,11 +393,52 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
     return false;
   }
 
+  const ImGuiViewport* main_vp = ImGui::GetMainViewport();
+  const ImVec2 main_work_size =
+      main_vp ? main_vp->WorkSize : ImGui::GetIO().DisplaySize;
+  const float cur_font_size =
+      ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f
+          ? ImGui::GetFontSize()
+          : 13.0f;
+  const ViewportLayoutState viewport_state =
+      ResolveActiveViewportLayoutState(main_work_size, cur_font_size);
+
+  const auto* existing_before_begin =
+      ImGui::FindWindowByName(window_name_.c_str());
+  if (existing_before_begin != nullptr && existing_before_begin->DockId != 0 &&
+      existing_before_begin->DockNode != nullptr) {
+    last_dock_id_ = existing_before_begin->DockId;
+  }
+
   const bool force_undock = force_undock_;
   force_undock_ = false;
+  const bool force_dock = force_dock_ && !force_undock;
+  const ImGuiID force_dock_target = force_dock_target_id_;
+  force_dock_ = false;
+  force_dock_target_id_ = 0;
+
   if (force_undock) {
     ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
     ImGui::SetNextWindowFocus();
+    if (!native_placement && !viewport_state.tiling_wm_mode &&
+        (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)) {
+      ImGuiWindowClass popout_class;
+      popout_class.ViewportFlagsOverrideSet = ImGuiViewportFlags_NoAutoMerge;
+      ImGui::SetNextWindowClass(&popout_class);
+    }
+  } else if (force_dock) {
+    ImGuiID target_dock =
+        force_dock_target != 0 ? force_dock_target : last_dock_id_;
+    if (!IsUsableDockTarget(target_dock)) {
+      target_dock = FindFallbackMainDockId();
+    }
+    if (target_dock != 0) {
+      if (!viewport_state.tiling_wm_mode && main_vp != nullptr) {
+        ImGui::SetNextWindowViewport(main_vp->ID);
+      }
+      ImGui::SetNextWindowDockID(target_dock, ImGuiCond_Always);
+      ImGui::SetNextWindowFocus();
+    }
   }
 
   ImGuiWindowFlags flags = ImGuiWindowFlags_None;
@@ -346,7 +450,10 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
   }
 
   // Restore the ImGui title on the first redock frame.
-  if (native_placement && native_placement->dock_id.value_or(0) == 0) {
+  if (!force_dock &&
+      ((native_placement && native_placement->dock_id.value_or(0) == 0) ||
+       (existing_before_begin && existing_before_begin->DockId == 0 &&
+        existing_before_begin->ViewportOwned))) {
     flags |= NativeDetachedTitleBarFlags(window_name_.c_str());
   }
 
@@ -361,15 +468,6 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
   }
 
   const bool was_first_draw = first_draw_;
-  const ImGuiViewport* main_vp = ImGui::GetMainViewport();
-  const ImVec2 main_work_size =
-      main_vp ? main_vp->WorkSize : ImGui::GetIO().DisplaySize;
-  const float cur_font_size =
-      ImGui::GetCurrentContext() && ImGui::GetFontSize() > 0.0f
-          ? ImGui::GetFontSize()
-          : 13.0f;
-  const ViewportLayoutState viewport_state =
-      ResolveActiveViewportLayoutState(main_work_size, cur_font_size);
 
   // In tiling WM mode (yabai), keep floating utility windows constrained inside
   // the main tiled viewport rather than popping out into external OS windows.
@@ -378,7 +476,8 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
     const auto* existing = ImGui::FindWindowByName(window_name_.c_str());
     const bool already_docked = existing != nullptr && existing->DockId != 0;
     const bool requesting_dock =
-        native_placement && native_placement->dock_id.value_or(0) != 0;
+        force_dock ||
+        (native_placement && native_placement->dock_id.value_or(0) != 0);
     if (!already_docked && !requesting_dock) {
       const ImVec2 max_sheet(std::max(180.0f, main_vp->WorkSize.x * 0.96f),
                              std::max(140.0f, main_vp->WorkSize.y * 0.96f));
@@ -444,7 +543,8 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
     // same Begin requests a dock node. The manager recreates us each frame.
     const auto* previous_window = ImGui::FindWindowByName(window_name_.c_str());
     const bool requested_dock =
-        native_placement && native_placement->dock_id.value_or(0) != 0;
+        force_dock ||
+        (native_placement && native_placement->dock_id.value_or(0) != 0);
     const bool already_docked = previous_window && previous_window->DockId != 0;
     if (!requested_dock && (!already_docked || force_undock)) {
       ImGui::SetNextWindowPos(initial_position + start_offset,
@@ -455,9 +555,17 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
     first_draw_ = false;
   }
 
-  if (force_undock && !was_first_draw && default_size_set_) {
-    // Explicit edit requests restore a usable workbench size after narrow docking.
-    ImGui::SetNextWindowSize(default_size_, ImGuiCond_Always);
+  if (force_undock && !was_first_draw) {
+    // Explicit undock requests restore a usable floating workbench size.
+    if (default_size_set_) {
+      ImGui::SetNextWindowSize(default_size_, ImGuiCond_Always);
+    } else if (existing_before_begin != nullptr &&
+               existing_before_begin->DockId != 0) {
+      const ImVec2 restored(
+          std::clamp(main_work_size.x * 0.60f, 480.0f, 900.0f),
+          std::clamp(main_work_size.y * 0.68f, 360.0f, 680.0f));
+      ImGui::SetNextWindowSize(restored, ImGuiCond_Always);
+    }
   }
 
   if (native_placement) {
@@ -511,6 +619,17 @@ bool PanelWindow::Begin(bool* p_open, const NativePlacement* native_placement) {
 
   // Mark that ImGui::Begin() was called - End() must always be called now
   imgui_begun_ = true;
+
+  // Update dock / pop-out state even if this tab is not currently selected so
+  // background docked tabs preserve their remembered DockId.
+  if (ImGuiWindow* current_window = ImGui::GetCurrentWindow()) {
+    if (current_window->DockNode != nullptr && current_window->DockId != 0) {
+      last_dock_id_ = current_window->DockId;
+      is_popped_out_ = false;
+    } else {
+      is_popped_out_ = (current_window->DockId == 0);
+    }
+  }
 
   // Draw custom header buttons if visible
   if (visible) {
@@ -597,17 +716,164 @@ void PanelWindow::DrawFloatingIconButton() {
 }
 
 void PanelWindow::DrawHeaderButtons() {
-  // Note: Drawing buttons in docked window title bars is problematic with ImGui's
-  // docking system. The pin functionality is better managed through the Activity Bar
-  // sidebar where each panel entry can have a pin toggle. This avoids layout issues
-  // with docked windows and provides a cleaner UI.
-  //
-  // For now, pin state is tracked internally but the button is not rendered.
-  // Right-click context menu in Activity Bar can be used for pinning.
+  if (headless_ ||
+      (!popout_toggleable_ && !pinnable_ && header_buttons_.empty())) {
+    return;
+  }
+  ImGuiWindow* window = ImGui::GetCurrentWindow();
+  if (window == nullptr || window->SkipItems) {
+    return;
+  }
 
-  // Skip drawing header buttons in content area - they interfere with docking
-  // and take up vertical space. The pin state is still tracked and used by
-  // WorkspaceWindowManager for category filtering.
+  struct HeaderAction {
+    std::string id;
+    std::string icon;
+    std::string tooltip;
+    bool active = false;
+    std::function<void()> on_click;
+  };
+  std::vector<HeaderAction> actions;
+  actions.reserve(header_buttons_.size() + 2);
+
+  for (size_t i = 0; i < header_buttons_.size(); ++i) {
+    actions.push_back({absl::StrFormat("##hdr_custom_%zu", i),
+                       header_buttons_[i].icon, header_buttons_[i].tooltip,
+                       false, header_buttons_[i].callback});
+  }
+  if (pinnable_) {
+    actions.push_back({"##hdr_pin", ICON_MD_PUSH_PIN,
+                       pinned_ ? "Unpin panel" : "Pin across editors", pinned_,
+                       [this]() {
+                         pinned_ = !pinned_;
+                         if (on_pin_changed_) {
+                           on_pin_changed_(pinned_);
+                         }
+                       }});
+  }
+  if (popout_toggleable_) {
+    actions.push_back(
+        {"##hdr_popout",
+         is_popped_out_ ? ICON_MD_CALL_MERGE : ICON_MD_OPEN_IN_NEW,
+         is_popped_out_ ? "Dock back into main window"
+                        : "Pop out into separate window",
+         is_popped_out_, [this]() {
+           if (on_popout_toggled_) {
+             on_popout_toggled_(!is_popped_out_);
+           } else if (is_popped_out_) {
+             RequestForceDock(last_dock_id_);
+           } else {
+             RequestForceUndock();
+           }
+         }});
+  }
+
+  if (actions.empty()) {
+    return;
+  }
+
+  const bool has_imgui_title_bar =
+      window->DockNode == nullptr &&
+      (window->Flags & ImGuiWindowFlags_NoTitleBar) == 0 &&
+      window->TitleBarHeight > 0.0f;
+
+  if (has_imgui_title_bar) {
+    // Draw buttons directly inside the floating ImGui title bar (left of Close).
+    const ImRect title_rect = window->TitleBarRect();
+    const float btn_size = std::max(14.0f, window->TitleBarHeight - 4.0f);
+    const float spacing = 2.0f;
+    const float right_inset = (closable_ && p_open_ != nullptr)
+                                  ? (window->TitleBarHeight + 2.0f)
+                                  : 4.0f;
+    const float min_left = title_rect.Min.x + window->TitleBarHeight * 2.0f;
+    const float btn_y =
+        title_rect.Min.y + (title_rect.GetHeight() - btn_size) * 0.5f;
+
+    float right_edge = title_rect.Max.x - right_inset;
+    ImGui::PushClipRect(title_rect.Min, title_rect.Max, false);
+    const auto& theme = ThemeManager::Get().GetCurrentTheme();
+    const ImVec4 active_fill = GetAccentColor();
+    const ImVec4 hover_fill = ConvertColorToImVec4(theme.button_hovered);
+    const ImVec4 text_col = ConvertColorToImVec4(theme.text_primary);
+    const ImVec4 bg_col = ConvertColorToImVec4(theme.background);
+
+    for (auto it = actions.rbegin(); it != actions.rend(); ++it) {
+      const float x0 = right_edge - btn_size;
+      if (x0 < min_left) {
+        break;
+      }
+      const ImRect bb(ImVec2(x0, btn_y),
+                      ImVec2(x0 + btn_size, btn_y + btn_size));
+      const ImGuiID id = window->GetID(it->id.c_str());
+      if (ImGui::ItemAdd(bb, id)) {
+        bool hovered = false;
+        bool held = false;
+        const bool pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
+        if (it->active || hovered) {
+          const ImVec4 fill = it->active ? active_fill : hover_fill;
+          window->DrawList->AddRectFilled(bb.Min, bb.Max,
+                                          ImGui::GetColorU32(fill), 4.0f);
+        }
+        const ImVec2 glyph_size = ImGui::CalcTextSize(it->icon.c_str());
+        const ImVec2 glyph_pos(bb.Min.x + (btn_size - glyph_size.x) * 0.5f,
+                               bb.Min.y + (btn_size - glyph_size.y) * 0.5f);
+        const ImVec4 fg = it->active
+                              ? TextColorForFill(active_fill, text_col, bg_col)
+                              : text_col;
+        window->DrawList->AddText(glyph_pos, ImGui::GetColorU32(fg),
+                                  it->icon.c_str());
+        if (hovered && !it->tooltip.empty()) {
+          ImGui::SetTooltip("%s", it->tooltip.c_str());
+        }
+        if (pressed && it->on_click) {
+          it->on_click();
+        }
+      }
+      right_edge = x0 - spacing;
+    }
+    ImGui::PopClipRect();
+    return;
+  }
+
+  // Docked tabs, auto-hidden tab bars, and decorated native OS viewports render
+  // an unobtrusive top-right action strip so Pin / Pop Out / Dock Back are
+  // always one click away without obscuring panel content.
+  const float btn_size = ImGui::GetFrameHeight();
+  const float spacing = ImGui::GetStyle().ItemSpacing.x;
+  const float total_w =
+      actions.size() * btn_size +
+      (actions.size() > 1 ? (actions.size() - 1) * spacing : 0.0f);
+  const float avail_x = ImGui::GetContentRegionAvail().x;
+  if (avail_x > total_w) {
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail_x - total_w);
+  }
+
+  const auto& theme = ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 active_col = GetAccentColor();
+  const ImVec4 surface_col = ConvertColorToImVec4(theme.surface);
+  const ImVec4 text_col = ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 bg_col = ConvertColorToImVec4(theme.background);
+
+  for (size_t i = 0; i < actions.size(); ++i) {
+    if (i > 0) {
+      ImGui::SameLine();
+    }
+    const auto& action = actions[i];
+    const ImVec4 fill = action.active ? active_col : surface_col;
+    StyleColorGuard guard(
+        {{ImGuiCol_Button, fill},
+         {ImGuiCol_Text, action.active
+                             ? TextColorForFill(active_col, text_col, bg_col)
+                             : text_col}});
+    const std::string btn_label = action.icon + action.id;
+    if (CenteredIconButton(btn_label.c_str(), btn_size) && action.on_click) {
+      action.on_click();
+    }
+    if (!action.tooltip.empty() &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+      ImGui::SetTooltip("%s", action.tooltip.c_str());
+    }
+  }
+  ImGui::Separator();
 }
 
 void PanelWindow::UpdateWindowName() {

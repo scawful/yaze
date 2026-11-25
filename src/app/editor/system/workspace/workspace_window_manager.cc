@@ -19,6 +19,9 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_helpers.h"
+#include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"  // For ImGuiWindow and FindWindowByName
 #include "util/json.h"
@@ -386,6 +389,10 @@ void WorkspaceWindowManager::RegisterPanel(size_t session_id,
   }
 
   if (!already_registered) {
+    session_state_.popped_out_window_ids.erase(panel_id);
+    session_state_.pending_dock_window_ids.erase(panel_id);
+    session_state_.last_dock_ids.erase(panel_id);
+
     // Create new WindowDescriptor with final ID
     WindowDescriptor panel_info = canonical_info;
     panel_info.card_id = panel_id;
@@ -448,6 +455,9 @@ void WorkspaceWindowManager::UnregisterPanel(size_t session_id,
   }
 
   pending_float_window_ids_.erase(prefixed_id);
+  session_state_.popped_out_window_ids.erase(prefixed_id);
+  session_state_.pending_dock_window_ids.erase(prefixed_id);
+  session_state_.last_dock_ids.erase(prefixed_id);
 
   auto it = cards_.find(prefixed_id);
   if (it != cards_.end()) {
@@ -522,6 +532,9 @@ void WorkspaceWindowManager::UnregisterPanelsWithPrefix(
     }
     UntrackResourceWindow(info.prefixed_id);
     pending_float_window_ids_.erase(info.prefixed_id);
+    session_state_.popped_out_window_ids.erase(info.prefixed_id);
+    session_state_.pending_dock_window_ids.erase(info.prefixed_id);
+    session_state_.last_dock_ids.erase(info.prefixed_id);
     cards_.erase(info.prefixed_id);
     centralized_visibility_.erase(info.prefixed_id);
     pinned_panels_.erase(info.prefixed_id);
@@ -966,7 +979,11 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
           descriptor.category == browser_state_.active_category) {
         should_draw = true;
       } else if (IsWindowPinnedImpl(active_session_, base_panel_id) ||
-                 session_state_.project_views.contains(prefixed_panel_id)) {
+                 session_state_.project_views.contains(prefixed_panel_id) ||
+                 session_state_.popped_out_window_ids.contains(
+                     prefixed_panel_id) ||
+                 session_state_.pending_dock_window_ids.contains(
+                     prefixed_panel_id)) {
         should_draw = true;
       }
     }
@@ -1033,7 +1050,7 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
           preferred_height > 0.0f ? preferred_height : 300.0f);
     }
 
-    // Enable pin functionality for cross-editor persistence
+    // Enable pin & pop-out / dock-back controls for every workspace panel
     window.SetPinnable(true);
     window.SetPinned(IsWindowPinnedImpl(active_session_, base_panel_id));
 
@@ -1041,6 +1058,30 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
     window.SetPinChangedCallback([this, base_panel_id](bool pinned) {
       SetWindowPinnedImpl(base_panel_id, pinned);
     });
+
+    window.SetPopoutToggleable(descriptor.IsAdmitted());
+    if (auto last_it = session_state_.last_dock_ids.find(prefixed_panel_id);
+        last_it != session_state_.last_dock_ids.end()) {
+      window.SetLastDockId(last_it->second);
+    }
+    if (!force_float) {
+      if (auto dock_it =
+              session_state_.pending_dock_window_ids.find(prefixed_panel_id);
+          dock_it != session_state_.pending_dock_window_ids.end()) {
+        const ImGuiID target_dock = dock_it->second;
+        session_state_.pending_dock_window_ids.erase(dock_it);
+        window.RequestForceDock(target_dock);
+      }
+    }
+    const size_t sid_for_toggle = active_session_;
+    window.SetPopoutToggleCallback(
+        [this, sid_for_toggle, base_panel_id](bool pop_out) {
+          if (pop_out) {
+            PopOutWindow(sid_for_toggle, base_panel_id);
+          } else {
+            DockWindowToMain(sid_for_toggle, base_panel_id);
+          }
+        });
 
     // Apply fade alpha for smooth transitions
     std::optional<gui::StyleVarGuard> alpha_guard;
@@ -1075,11 +1116,22 @@ void WorkspaceWindowManager::DrawAllVisiblePanels() {
 
     alpha_guard.reset();
 
+    if (window.last_dock_id() != 0) {
+      session_state_.last_dock_ids[prefixed_panel_id] = window.last_dock_id();
+    }
+    if (window.IsPoppedOut()) {
+      session_state_.popped_out_window_ids.insert(prefixed_panel_id);
+    } else if (!force_float) {
+      session_state_.popped_out_window_ids.erase(prefixed_panel_id);
+    }
+
     // ImGui's title-bar X and content close actions change the flag directly.
     // Persist that transition just like CloseWindowImpl, once rather than on
     // every remaining fade-out frame, so a session switch cannot reopen it.
     if (is_visible && visibility_flag && !*visibility_flag) {
       pending_float_window_ids_.erase(prefixed_panel_id);
+      session_state_.popped_out_window_ids.erase(prefixed_panel_id);
+      session_state_.pending_dock_window_ids.erase(prefixed_panel_id);
       if (descriptor.on_hide) {
         descriptor.on_hide();
       }
@@ -1152,6 +1204,255 @@ bool WorkspaceWindowManager::OpenWindowFloating(
   return true;
 }
 
+bool WorkspaceWindowManager::PopOutWindow(size_t session_id,
+                                          const std::string& base_window_id) {
+  const auto* descriptor = GetWindowDescriptorImpl(session_id, base_window_id);
+  if (descriptor == nullptr || !descriptor->IsAdmitted()) {
+    return false;
+  }
+  if (!OpenWindowImpl(session_id, base_window_id)) {
+    return false;
+  }
+  const std::string prefixed_id =
+      GetPrefixedWindowId(session_id, ResolveBaseWindowId(base_window_id));
+  session_state_.pending_dock_window_ids.erase(prefixed_id);
+  pending_float_window_ids_.insert(prefixed_id);
+  session_state_.popped_out_window_ids.insert(prefixed_id);
+  return true;
+}
+
+bool WorkspaceWindowManager::DockWindowToMain(
+    size_t session_id, const std::string& base_window_id) {
+  const std::string canonical_base_id = ResolveBaseWindowId(base_window_id);
+  const std::string prefixed_id =
+      GetPrefixedWindowId(session_id, canonical_base_id);
+  if (prefixed_id.empty()) {
+    return false;
+  }
+  const auto* descriptor = FindDescriptorByPrefixedId(prefixed_id);
+  if (descriptor == nullptr || !descriptor->IsAdmitted()) {
+    return false;
+  }
+  pending_float_window_ids_.erase(prefixed_id);
+  session_state_.popped_out_window_ids.erase(prefixed_id);
+  if (descriptor->visibility_flag && !*descriptor->visibility_flag) {
+    if (!OpenWindowImpl(session_id, canonical_base_id)) {
+      return false;
+    }
+  }
+  uint32_t target_dock = 0;
+  if (auto last_it = session_state_.last_dock_ids.find(prefixed_id);
+      last_it != session_state_.last_dock_ids.end()) {
+    target_dock = last_it->second;
+  }
+  session_state_.pending_dock_window_ids[prefixed_id] = target_dock;
+  return true;
+}
+
+bool WorkspaceWindowManager::IsWindowPoppedOut(
+    size_t session_id, const std::string& base_window_id) const {
+  const std::string canonical_base_id = ResolveBaseWindowId(base_window_id);
+  const std::string prefixed_id =
+      GetPrefixedWindowId(session_id, canonical_base_id);
+  if (prefixed_id.empty()) {
+    return false;
+  }
+  const auto* descriptor = FindDescriptorByPrefixedId(prefixed_id);
+  if (descriptor == nullptr || !descriptor->visibility_flag ||
+      !*descriptor->visibility_flag) {
+    return false;
+  }
+  return session_state_.popped_out_window_ids.contains(prefixed_id);
+}
+
+int WorkspaceWindowManager::PopOutEditorCategory(size_t session_id,
+                                                 const std::string& category) {
+  const auto* session_windows = FindSessionWindowIds(session_id);
+  if (session_windows == nullptr) {
+    return 0;
+  }
+  std::vector<std::string> targets;
+  for (const auto& prefixed_id : *session_windows) {
+    const auto* descriptor = FindDescriptorByPrefixedId(prefixed_id);
+    if (descriptor == nullptr || !descriptor->IsAdmitted() ||
+        !descriptor->visibility_flag || !*descriptor->visibility_flag) {
+      continue;
+    }
+    const std::string base_id = GetBaseIdForPrefixedId(session_id, prefixed_id);
+    const std::string resolved_base = base_id.empty() ? prefixed_id : base_id;
+    const WindowContent* panel = FindPanelInstance(prefixed_id, resolved_base);
+    const bool matches_category =
+        descriptor->category == category ||
+        (panel != nullptr && panel->GetEditorCategory() == category);
+    if (matches_category) {
+      targets.push_back(resolved_base);
+    }
+  }
+  int count = 0;
+  for (const auto& base_id : targets) {
+    if (PopOutWindow(session_id, base_id)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+int WorkspaceWindowManager::DockCategoryToMain(size_t session_id,
+                                               const std::string& category) {
+  const auto* session_windows = FindSessionWindowIds(session_id);
+  if (session_windows == nullptr) {
+    return 0;
+  }
+  std::vector<std::string> targets;
+  for (const auto& prefixed_id : *session_windows) {
+    const auto* descriptor = FindDescriptorByPrefixedId(prefixed_id);
+    if (descriptor == nullptr) {
+      continue;
+    }
+    const std::string base_id = GetBaseIdForPrefixedId(session_id, prefixed_id);
+    const std::string resolved_base = base_id.empty() ? prefixed_id : base_id;
+    if (!IsWindowPoppedOut(session_id, resolved_base)) {
+      continue;
+    }
+    const WindowContent* panel = FindPanelInstance(prefixed_id, resolved_base);
+    const bool matches_category =
+        descriptor->category == category ||
+        (panel != nullptr && panel->GetEditorCategory() == category);
+    if (matches_category) {
+      targets.push_back(resolved_base);
+    }
+  }
+  int count = 0;
+  for (const auto& base_id : targets) {
+    if (DockWindowToMain(session_id, base_id)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+int WorkspaceWindowManager::DockAllPoppedToMain(size_t session_id) {
+  const auto* session_windows = FindSessionWindowIds(session_id);
+  if (session_windows == nullptr) {
+    return 0;
+  }
+  std::vector<std::string> targets;
+  for (const auto& prefixed_id : *session_windows) {
+    const std::string base_id = GetBaseIdForPrefixedId(session_id, prefixed_id);
+    const std::string resolved_base = base_id.empty() ? prefixed_id : base_id;
+    if (IsWindowPoppedOut(session_id, resolved_base)) {
+      targets.push_back(resolved_base);
+    }
+  }
+  int count = 0;
+  for (const auto& base_id : targets) {
+    if (DockWindowToMain(session_id, base_id)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+void WorkspaceWindowManager::DrawWindowBrowser(
+    size_t session_id, const std::string& category_filter) {
+  const auto* session_windows = FindSessionWindowIds(session_id);
+  if (session_windows == nullptr) {
+    ImGui::TextDisabled("No workspace windows registered.");
+    return;
+  }
+
+  const std::string effective_category = category_filter.empty()
+                                             ? browser_state_.active_category
+                                             : category_filter;
+  int total_popped = 0;
+  for (const auto& prefixed_id : *session_windows) {
+    const std::string base_id = GetBaseIdForPrefixedId(session_id, prefixed_id);
+    const std::string resolved_base = base_id.empty() ? prefixed_id : base_id;
+    if (IsWindowPoppedOut(session_id, resolved_base)) {
+      ++total_popped;
+    }
+  }
+
+  if (!effective_category.empty()) {
+    if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Pop Out Category")) {
+      PopOutEditorCategory(session_id, effective_category);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MD_CALL_MERGE " Dock Category")) {
+      DockCategoryToMain(session_id, effective_category);
+    }
+    ImGui::SameLine();
+  }
+  {
+    gui::DisabledScope no_popped_guard(total_popped == 0);
+    const std::string dock_all_label = absl::StrFormat(
+        "%s Dock All Popped Windows (%d)", ICON_MD_CALL_MERGE, total_popped);
+    if (ImGui::SmallButton(dock_all_label.c_str())) {
+      DockAllPoppedToMain(session_id);
+    }
+  }
+
+  ImGui::Separator();
+  const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
+  const ImVec4 accent_col = gui::ConvertColorToImVec4(theme.accent);
+  const ImVec4 text_col = gui::ConvertColorToImVec4(theme.text_primary);
+  const ImVec4 bg_col = gui::ConvertColorToImVec4(theme.background);
+
+  for (const auto& prefixed_id : *session_windows) {
+    const auto* descriptor = FindDescriptorByPrefixedId(prefixed_id);
+    if (descriptor == nullptr || !descriptor->IsListedInWindowBrowser()) {
+      continue;
+    }
+    if (!effective_category.empty() &&
+        descriptor->category != effective_category) {
+      continue;
+    }
+    const std::string base_id = GetBaseIdForPrefixedId(session_id, prefixed_id);
+    const std::string resolved_base = base_id.empty() ? prefixed_id : base_id;
+    const bool visible =
+        descriptor->visibility_flag && *descriptor->visibility_flag;
+    const bool popped = IsWindowPoppedOut(session_id, resolved_base);
+    const bool pinned = IsWindowPinnedImpl(session_id, resolved_base);
+
+    ImGui::PushID(prefixed_id.c_str());
+    bool checked = visible;
+    if (ImGui::Checkbox("##vis", &checked)) {
+      if (checked) {
+        OpenWindowImpl(session_id, resolved_base);
+      } else {
+        CloseWindowImpl(session_id, resolved_base);
+      }
+    }
+    ImGui::SameLine();
+    ImGui::Text("%s %s", descriptor->icon.c_str(),
+                descriptor->display_name.c_str());
+    ImGui::SameLine();
+    {
+      gui::StyleColorGuard pin_guard(
+          {{ImGuiCol_Button,
+            pinned ? accent_col : gui::ConvertColorToImVec4(theme.surface)},
+           {ImGuiCol_Text,
+            pinned ? gui::TextColorForFill(accent_col, text_col, bg_col)
+                   : text_col}});
+      if (ImGui::SmallButton(pinned ? ICON_MD_PUSH_PIN " Pinned"
+                                    : ICON_MD_PUSH_PIN " Pin")) {
+        SetWindowPinnedImpl(session_id, resolved_base, !pinned);
+      }
+    }
+    ImGui::SameLine();
+    if (popped) {
+      if (ImGui::SmallButton(ICON_MD_CALL_MERGE " Dock Back")) {
+        DockWindowToMain(session_id, resolved_base);
+      }
+    } else {
+      if (ImGui::SmallButton(ICON_MD_OPEN_IN_NEW " Pop Out")) {
+        PopOutWindow(session_id, resolved_base);
+      }
+    }
+    ImGui::PopID();
+  }
+}
+
 bool WorkspaceWindowManager::OpenProjectViewWindow(
     size_t session_id, const std::string& panel_id,
     std::optional<uint32_t> dock_id, bool focus, int cascade_slot,
@@ -1218,6 +1519,8 @@ bool WorkspaceWindowManager::CloseWindowImpl(size_t session_id,
   }
 
   pending_float_window_ids_.erase(prefixed_id);
+  session_state_.popped_out_window_ids.erase(prefixed_id);
+  session_state_.pending_dock_window_ids.erase(prefixed_id);
 
   auto* descriptor = FindDescriptorByPrefixedId(prefixed_id);
   if (descriptor) {
@@ -1255,8 +1558,14 @@ bool WorkspaceWindowManager::ToggleWindowImpl(size_t session_id,
   if (descriptor && descriptor->visibility_flag) {
     bool new_state = !(*descriptor->visibility_flag);
     *descriptor->visibility_flag = new_state;
-    if (!new_state)
+    if (!new_state) {
       pending_float_window_ids_.erase(prefixed_id);
+      session_state_.popped_out_window_ids.erase(prefixed_id);
+      session_state_.pending_dock_window_ids.erase(prefixed_id);
+    }
+    session_state_.popped_out_window_ids.erase(prefixed_id);
+    session_state_.pending_dock_window_ids.erase(prefixed_id);
+    session_state_.last_dock_ids.erase(prefixed_id);
 
     if (new_state && descriptor->on_show) {
       descriptor->on_show();
@@ -1337,6 +1646,8 @@ void WorkspaceWindowManager::HideAllWindowsInSession(size_t session_id) {
       if (auto* descriptor = FindDescriptorByPrefixedId(prefixed_card_id)) {
         if (descriptor->visibility_flag) {
           pending_float_window_ids_.erase(prefixed_card_id);
+          session_state_.popped_out_window_ids.erase(prefixed_card_id);
+          session_state_.pending_dock_window_ids.erase(prefixed_card_id);
           *descriptor->visibility_flag = false;
         }
         if (descriptor->on_hide) {
@@ -1379,6 +1690,8 @@ void WorkspaceWindowManager::HideAllWindowsInCategory(
         }
         if (descriptor->visibility_flag) {
           pending_float_window_ids_.erase(prefixed_card_id);
+          session_state_.popped_out_window_ids.erase(prefixed_card_id);
+          session_state_.pending_dock_window_ids.erase(prefixed_card_id);
           *descriptor->visibility_flag = false;
         }
         if (descriptor->on_hide) {
@@ -1557,6 +1870,8 @@ bool WorkspaceWindowManager::LoadPreset(const std::string& name) {
   for (auto& [card_id, card_info] : cards_) {
     if (card_info.visibility_flag) {
       pending_float_window_ids_.erase(card_id);
+      session_state_.popped_out_window_ids.erase(card_id);
+      session_state_.pending_dock_window_ids.erase(card_id);
       *card_info.visibility_flag = false;
     }
   }

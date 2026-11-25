@@ -23,6 +23,7 @@
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/empty_state.h"
 #include "core/project.h"
+#include "core/project_plan.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 
 namespace yaze::editor {
@@ -116,6 +117,7 @@ void WorldAtlasPanel::LoadFromDirectory(const std::filesystem::path& dir) {
   (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
   RebuildDungeonLayout();
   RebuildBeatHighlightSets();
+  RebuildPendingWorkSets();
   fit_pending_ = true;
 }
 
@@ -134,6 +136,7 @@ void WorldAtlasPanel::EnsureInitialized() {
     (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
     RebuildDungeonLayout();
     RebuildBeatHighlightSets();
+    RebuildPendingWorkSets();
     fit_pending_ = true;
   }
 }
@@ -147,6 +150,7 @@ void WorldAtlasPanel::RefreshFromBoard() {
   (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
   RebuildDungeonLayout();
   RebuildBeatHighlightSets();
+  RebuildPendingWorkSets();
   status_message_ = absl::StrFormat(
       "Loaded %zu areas, %zu rooms, %zu pins", snapshot_.areas.size(),
       snapshot_.rooms.size(), snapshot_.pins.size());
@@ -198,6 +202,125 @@ void WorldAtlasPanel::RebuildBeatHighlightSets() {
             if (r.id >= 0) {
               beat_highlight_rooms_.insert(FormatRoomHexId(r.id));
             }
+          }
+        }
+      }
+    }
+  }
+}
+
+size_t WorldAtlasPanel::pending_pin_count() const {
+  size_t count = 0;
+  for (const auto& p : snapshot_.pins) {
+    if (!p.done) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+void WorldAtlasPanel::RebuildPendingWorkSets() {
+  pending_maps_.clear();
+  pending_rooms_.clear();
+
+  auto add_target = [&](const NavigationTarget& t) {
+    if (t.kind == NavigationTarget::Kind::kOverworldMap && t.numeric_id >= 0) {
+      pending_maps_.insert(t.numeric_id);
+      if (const AtlasArea* area =
+              FindAreaForOverworldMap(snapshot_, t.numeric_id)) {
+        if (auto base_id = ParseStoryEventIntLoose("0x" + area->id)) {
+          pending_maps_.insert(*base_id);
+        }
+      }
+    } else if (t.kind == NavigationTarget::Kind::kDungeonRoom &&
+               t.numeric_id >= 0) {
+      pending_rooms_.insert(FormatRoomHexId(t.numeric_id));
+    }
+  };
+
+  for (const auto& pin : snapshot_.pins) {
+    if (pin.done) {
+      continue;
+    }
+    if (pin.world == "dungeons") {
+      if (auto rid = RoomNumericIdFromDungeonPixel(pin.x, pin.y)) {
+        pending_rooms_.insert(FormatRoomHexId(*rid));
+      }
+    } else {
+      if (auto mid = OverworldMapIdFromWorldPixel(snapshot_, pin.world, pin.x,
+                                                  pin.y)) {
+        pending_maps_.insert(*mid);
+      }
+      if (const AtlasArea* area =
+              FindAreaAtWorldPixel(snapshot_, pin.world, pin.x, pin.y)) {
+        if (auto base_id = ParseStoryEventIntLoose("0x" + area->id)) {
+          pending_maps_.insert(*base_id);
+        }
+      }
+    }
+    for (const auto& t : ExtractNavigationTargets(pin.text, manifest_)) {
+      add_target(t);
+    }
+  }
+
+  for (const auto& entry : snapshot_.entries) {
+    if (!entry.is_open) {
+      continue;
+    }
+    for (const auto& t : ExtractNavigationTargetsForEntry(entry, manifest_)) {
+      add_target(t);
+    }
+  }
+
+  for (const auto& call : snapshot_.open_calls) {
+    for (const auto& t : ExtractNavigationTargets(call.text, manifest_)) {
+      add_target(t);
+    }
+  }
+
+  if (auto* project = ContentRegistry::Context::current_project()) {
+    const std::string plan_path = project->PlanningFilePath();
+    if (!plan_path.empty()) {
+      if (auto plan_or = core::ProjectPlan::LoadFromFile(plan_path);
+          plan_or.ok()) {
+        auto is_item_finished = [](const std::string& status) {
+          const std::string st = absl::AsciiStrToLower(status);
+          return st == "implemented" || st == "done" || st == "dropped";
+        };
+        for (const auto& step : plan_or->route_steps) {
+          std::string step_status;
+          if (step.extra.is_object() && step.extra.contains("status") &&
+              step.extra["status"].is_string()) {
+            step_status =
+                absl::AsciiStrToLower(step.extra["status"].get<std::string>());
+          }
+          if (step_status == "done" || step_status == "complete" ||
+              step_status == "completed" || step_status == "implemented" ||
+              step_status == "skipped") {
+            continue;
+          }
+          const auto step_items = plan_or->ItemsAtStep(step.id);
+          if (!step_items.empty() &&
+              std::all_of(step_items.begin(), step_items.end(),
+                          [&](const core::PlanRouteItem* it) {
+                            return it != nullptr &&
+                                   is_item_finished(it->status);
+                          })) {
+            continue;
+          }
+          for (const auto& raw : step.targets) {
+            for (const auto& t : ExtractNavigationTargets(raw, manifest_)) {
+              add_target(t);
+            }
+          }
+        }
+        for (const auto& item : plan_or->route_items) {
+          if (is_item_finished(item.status)) {
+            continue;
+          }
+          for (const auto& t : ExtractNavigationTargets(
+                   absl::StrCat(item.where, " ", item.note), manifest_)) {
+            add_target(t);
           }
         }
       }
@@ -821,6 +944,23 @@ void WorldAtlasPanel::DrawLayerBar() {
       *toggles[i].flag = !*toggles[i].flag;
     }
   }
+  ImGui::SameLine();
+  {
+    const ImVec4 warn_col = gui::ConvertColorToImVec4(theme.warning);
+    gui::StyleColorGuard pending_guard(
+        {{ImGuiCol_Button, pending_work_only_ ? WithAlpha(warn_col, 0.85f)
+                                              : WithAlpha(warn_col, 0.16f)},
+         {ImGuiCol_Border, WithAlpha(warn_col, 0.72f)},
+         {ImGuiCol_Text, pending_work_only_
+                             ? gui::TextColorForFill(warn_col, text_col, bg_col)
+                             : text_col}});
+    const std::string pending_lbl =
+        absl::StrFormat(ICON_MD_TASK_ALT " Pending Work Only (%zu)",
+                        pending_maps_.size() + pending_rooms_.size());
+    if (ImGui::SmallButton(pending_lbl.c_str())) {
+      SetPendingWorkOnly(!pending_work_only_);
+    }
+  }
   if (!status_message_.empty()) {
     ImGui::SameLine();
     gui::ColoredText(status_message_.c_str(), status_is_error_
@@ -910,6 +1050,7 @@ void WorldAtlasPanel::DrawCanvas() {
 
   int decodes_remaining = 8;
   const bool beat_active = !beat_filter_id_.empty();
+  const bool filter_active = beat_active || pending_work_only_;
   const ImU32 dim_overlay = ToU32(WithAlpha(bg_col, 0.68f));
   const ImU32 hl_border = ToU32(gui::ConvertColorToImVec4(theme.accent));
   const ImU32 sel_border =
@@ -975,8 +1116,12 @@ void WorldAtlasPanel::DrawCanvas() {
         draw_tile_placeholder(p0, p1, ("$" + r.id).c_str());
       }
 
-      const bool is_hl = beat_active && beat_highlight_rooms_.contains(r.id);
-      if (beat_active && !is_hl) {
+      const bool matches_beat =
+          !beat_active || beat_highlight_rooms_.contains(r.id);
+      const bool matches_pending =
+          !pending_work_only_ || pending_rooms_.contains(r.id);
+      const bool is_hl = filter_active && matches_beat && matches_pending;
+      if (filter_active && !is_hl) {
         draw->AddRectFilled(p0, p1, dim_overlay);
       }
 
@@ -1060,17 +1205,23 @@ void WorldAtlasPanel::DrawCanvas() {
 
       const int base_map_id =
           ParseStoryEventIntLoose("0x" + area.id).value_or(-1);
-      bool is_hl = false;
-      if (beat_active && base_map_id >= 0) {
-        for (int dy = 0; dy < area.h && !is_hl; ++dy) {
-          for (int dx = 0; dx < area.w && !is_hl; ++dx) {
-            if (beat_highlight_maps_.contains(base_map_id + dy * 8 + dx)) {
-              is_hl = true;
+      bool matches_beat = !beat_active;
+      bool matches_pending = !pending_work_only_;
+      if (filter_active && base_map_id >= 0) {
+        for (int dy = 0; dy < area.h; ++dy) {
+          for (int dx = 0; dx < area.w; ++dx) {
+            const int mid = base_map_id + dy * 8 + dx;
+            if (!matches_beat && beat_highlight_maps_.contains(mid)) {
+              matches_beat = true;
+            }
+            if (!matches_pending && pending_maps_.contains(mid)) {
+              matches_pending = true;
             }
           }
         }
       }
-      if (beat_active && !is_hl) {
+      const bool is_hl = filter_active && matches_beat && matches_pending;
+      if (filter_active && !is_hl) {
         draw->AddRectFilled(p0, p1, dim_overlay);
       }
 
@@ -1165,6 +1316,9 @@ void WorldAtlasPanel::DrawCanvas() {
   // Planning Pins (in both Overworld and Dungeons views)
   if (layers_.pins) {
     for (const auto& p : snapshot_.pins) {
+      if (pending_work_only_ && p.done) {
+        continue;
+      }
       float sx = 0.0f;
       float sy = 0.0f;
       if (!WorldToStagePixel(p.world, p.x, p.y, &sx, &sy))
@@ -1270,7 +1424,7 @@ void WorldAtlasPanel::DrawInspector() {
                   area->entrances, area->holes, area->sprites);
     }
     if (map_id >= 0) {
-      if (ImGui::SmallButton(ICON_MD_MAP " Open in Overworld Editor")) {
+      if (ImGui::SmallButton(ICON_MD_MAP " Open in Editor")) {
         (void)DispatchProjectWorkflowTargetJump(
             absl::StrFormat("ow:0x%02X", map_id));
       }
@@ -1305,7 +1459,7 @@ void WorldAtlasPanel::DrawInspector() {
     if (!room->gfx.empty()) {
       ImGui::TextDisabled("GFX: %s", room->gfx.c_str());
     }
-    if (ImGui::SmallButton(ICON_MD_VIEW_MODULE " Open in Dungeon Workbench")) {
+    if (ImGui::SmallButton(ICON_MD_VIEW_MODULE " Open in Editor")) {
       (void)DispatchProjectWorkflowTargetJump("room:0x" + room->id);
     }
     if (!beat_filter_id_.empty()) {
@@ -1357,9 +1511,20 @@ void WorldAtlasPanel::DrawInspector() {
     if (!m.detail.empty()) {
       ImGui::TextWrapped("%s", m.detail.c_str());
     }
+    if (!m.map.empty()) {
+      if (auto mid = ParseStoryEventIntLoose("0x" + m.map)) {
+        if (ImGui::SmallButton(
+                absl::StrFormat(ICON_MD_MAP " Open in Editor ($%02X)", *mid)
+                    .c_str())) {
+          (void)DispatchProjectWorkflowTargetJump(
+              absl::StrFormat("ow:0x%02X", *mid));
+        }
+      }
+    }
     if (!m.room.empty()) {
       if (ImGui::SmallButton(
-              absl::StrFormat("Open Dest Room $%s", m.room).c_str())) {
+              absl::StrFormat(ICON_MD_VIEW_MODULE " Open Dest Room $%s", m.room)
+                  .c_str())) {
         (void)DispatchProjectWorkflowTargetJump("room:0x" + m.room);
       }
     }
@@ -1406,6 +1571,7 @@ void WorldAtlasPanel::DrawInspector() {
       auto st = ToggleAtlasPinDone(board_dir_, pin->id, &new_done);
       if (st.ok()) {
         (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
+        RebuildPendingWorkSets();
         status_message_ = new_done ? "Marked pin done." : "Reopened pin.";
         status_is_error_ = false;
       } else {
@@ -1422,12 +1588,24 @@ void WorldAtlasPanel::DrawInspector() {
 
     if (pin->world == "dungeons") {
       const std::string rid = RoomIdFromDungeonPixel(pin->x, pin->y);
-      if (ImGui::SmallButton(("Open Room $" + rid).c_str())) {
+      if (ImGui::SmallButton(
+              (ICON_MD_VIEW_MODULE " Open in Editor (Room $" + rid + ")")
+                  .c_str())) {
         (void)DispatchProjectWorkflowTargetJump("room:0x" + rid);
+      }
+    } else if (auto mid = OverworldMapIdFromWorldPixel(snapshot_, pin->world,
+                                                       pin->x, pin->y)) {
+      if (ImGui::SmallButton(
+              absl::StrFormat(ICON_MD_MAP " Open in Editor (OW $%02X)", *mid)
+                  .c_str())) {
+        (void)DispatchProjectWorkflowTargetJump(
+            absl::StrFormat("ow:0x%02X", *mid));
       }
     } else if (const AtlasArea* area = FindAreaAtWorldPixel(
                    snapshot_, pin->world, pin->x, pin->y)) {
-      if (ImGui::SmallButton(("Open Area $" + area->id).c_str())) {
+      if (ImGui::SmallButton(
+              (ICON_MD_MAP " Open in Editor (Area $" + area->id + ")")
+                  .c_str())) {
         (void)DispatchProjectWorkflowTargetJump("ow:0x" + area->id);
       }
     }
@@ -1467,6 +1645,7 @@ void WorldAtlasPanel::DrawPinComposerModal() {
       auto st = SaveAtlasPin(board_dir_, draft_pin_, &saved);
       if (st.ok()) {
         (void)LoadPlanningBoardSnapshot(board_dir_, &snapshot_);
+        RebuildPendingWorkSets();
         selection_kind_ = SelectionKind::kPin;
         selected_id_ = saved.id;
         status_message_ = "Saved pin " + saved.id;

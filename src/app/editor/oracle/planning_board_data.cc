@@ -504,13 +504,57 @@ absl::StatusOr<DecodedRgbaImage> LoadPngFileToRgba(const fs::path& path) {
 // Directory Resolution & Snapshot Loaders
 // ============================================================================
 
+namespace {
+
+std::string NormalizeProjectSlug(std::string_view raw) {
+  std::string out;
+  out.reserve(raw.size());
+  bool prev_dash = false;
+  for (unsigned char ch : raw) {
+    if (std::isalnum(ch)) {
+      out.push_back(static_cast<char>(std::tolower(ch)));
+      prev_dash = false;
+    } else if (!out.empty() && !prev_dash &&
+               (ch == ' ' || ch == '-' || ch == '_' || ch == '.')) {
+      out.push_back('-');
+      prev_dash = true;
+    }
+  }
+  while (!out.empty() && out.back() == '-') {
+    out.pop_back();
+  }
+  return out;
+}
+
+std::string NormalizeUpdateStatus(std::string_view raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (unsigned char ch :
+       absl::AsciiStrToLower(absl::StripAsciiWhitespace(raw))) {
+    if (ch == '_' || ch == ' ') {
+      out.push_back('-');
+    } else {
+      out.push_back(static_cast<char>(ch));
+    }
+  }
+  if (out.empty()) {
+    return "note";
+  }
+  return out;
+}
+
+}  // namespace
+
 fs::path ResolvePlanningBoardDir(const project::YazeProject* project) {
   std::error_code ec;
-  if (const char* env_dir = std::getenv("ORACLE_PLANNING_BOARD_DIR");
-      env_dir != nullptr && env_dir[0] != '\0') {
-    fs::path p(env_dir);
-    if (fs::is_directory(p, ec) && !ec) {
-      return fs::weakly_canonical(p, ec);
+  for (const char* env_var :
+       {"YAZE_PLANNING_BOARD_DIR", "ORACLE_PLANNING_BOARD_DIR"}) {
+    if (const char* env_dir = std::getenv(env_var);
+        env_dir != nullptr && env_dir[0] != '\0') {
+      fs::path p(env_dir);
+      if (fs::is_directory(p, ec) && !ec) {
+        return fs::weakly_canonical(p, ec);
+      }
     }
   }
 
@@ -521,14 +565,58 @@ fs::path ResolvePlanningBoardDir(const project::YazeProject* project) {
     }
     candidates.push_back(base);
     candidates.push_back(base / "planning_board");
+    candidates.push_back(base / "scratchpad" / "planning_board");
     candidates.push_back(base.parent_path());
     candidates.push_back(base.parent_path() / "planning_board");
     candidates.push_back(base.parent_path() / "scratchpad" / "planning_board");
+    candidates.push_back(base.parent_path().parent_path() / "planning_board");
     candidates.push_back(base.parent_path().parent_path() / "scratchpad" /
                          "planning_board");
   };
 
   if (project != nullptr) {
+    std::vector<std::string> slugs;
+    auto push_slug = [&slugs](std::string_view label) {
+      std::string s = NormalizeProjectSlug(label);
+      if (!s.empty() &&
+          std::find(slugs.begin(), slugs.end(), s) == slugs.end()) {
+        slugs.push_back(std::move(s));
+      }
+    };
+    if (!project->name.empty()) {
+      push_slug(project->name);
+    }
+    if (!project->filepath.empty()) {
+      fs::path fp(project->filepath);
+      push_slug(fp.stem().string());
+      if (!fp.parent_path().empty()) {
+        push_slug(fp.parent_path().filename().string());
+      }
+    }
+    if (!project->code_folder.empty()) {
+      fs::path cf(project->GetAbsolutePath(project->code_folder));
+      if (!cf.filename().empty()) {
+        push_slug(cf.filename().string());
+      }
+    }
+
+    if (const std::string plan_path = project->PlanningFilePath();
+        !plan_path.empty()) {
+      push_dir_variants(fs::path(plan_path).parent_path());
+    }
+    for (const std::string& rel :
+         {project->planning.file, project->planning.queue_file,
+          project->planning.locks_file, project->planning.checkpoints_file,
+          project->planning.expectations_file}) {
+      if (!rel.empty()) {
+        push_dir_variants(
+            fs::path(project->GetAbsolutePath(rel)).parent_path());
+      }
+    }
+    if (!project->planning.proposals_dir.empty()) {
+      push_dir_variants(
+          fs::path(project->GetAbsolutePath(project->planning.proposals_dir)));
+    }
     if (!project->planning.review_boards_dir.empty()) {
       push_dir_variants(fs::path(
           project->GetAbsolutePath(project->planning.review_boards_dir)));
@@ -538,13 +626,17 @@ fs::path ResolvePlanningBoardDir(const project::YazeProject* project) {
       push_dir_variants(fs::path(resolved_boards));
     }
 
-    auto push_ancestors = [&candidates](fs::path start) {
-      for (int depth = 0; depth < 5 && !start.empty(); ++depth) {
+    auto push_ancestors = [&candidates, &slugs](fs::path start) {
+      for (int depth = 0; depth < 6 && !start.empty(); ++depth) {
         candidates.push_back(start / "planning_board");
         candidates.push_back(start / "scratchpad" / "planning_board");
-        candidates.push_back(start / ".context" / "projects" /
-                             "oracle-of-secrets" / "scratchpad" /
+        candidates.push_back(start / ".context" / "planning_board");
+        candidates.push_back(start / ".context" / "scratchpad" /
                              "planning_board");
+        for (const auto& slug : slugs) {
+          candidates.push_back(start / ".context" / "projects" / slug /
+                               "scratchpad" / "planning_board");
+        }
         fs::path next = start.parent_path();
         if (next == start) {
           break;
@@ -558,12 +650,14 @@ fs::path ResolvePlanningBoardDir(const project::YazeProject* project) {
     if (!project->code_folder.empty()) {
       push_ancestors(fs::path(project->GetAbsolutePath(project->code_folder)));
     }
-  }
 
-  const fs::path home = util::PlatformPaths::GetHomeDirectory();
-  if (!home.empty()) {
-    candidates.push_back(home / ".context" / "projects" / "oracle-of-secrets" /
-                         "scratchpad" / "planning_board");
+    const fs::path home = util::PlatformPaths::GetHomeDirectory();
+    if (!home.empty()) {
+      for (const auto& slug : slugs) {
+        candidates.push_back(home / ".context" / "projects" / slug /
+                             "scratchpad" / "planning_board");
+      }
+    }
   }
 
   for (const auto& cand : candidates) {
@@ -1237,6 +1331,60 @@ absl::Status LoadPlanningBoardSnapshot(const fs::path& board_dir,
     out->warnings.push_back(std::string(j_or.status().message()));
   }
 
+  // 6. updates.jsonl (agent update feed, newest first)
+  {
+    const fs::path updates_path = board_dir / "updates.jsonl";
+    std::error_code updates_ec;
+    if (fs::exists(updates_path, updates_ec) && !updates_ec) {
+      std::ifstream in(updates_path, std::ios::binary);
+      if (!in.is_open()) {
+        out->warnings.push_back("Cannot open updates.jsonl: " +
+                                updates_path.string());
+      } else {
+        std::string line;
+        while (std::getline(in, line)) {
+          const std::string_view trimmed = absl::StripAsciiWhitespace(line);
+          if (trimmed.empty()) {
+            continue;
+          }
+          json ju = json::parse(trimmed, nullptr, /*allow_exceptions=*/false);
+          if (ju.is_discarded() || !ju.is_object()) {
+            out->warnings.push_back("Malformed line in updates.jsonl skipped");
+            continue;
+          }
+          PlanningBoardUpdate u;
+          u.id = JsonString(ju, "id");
+          u.ts = JsonString(ju, "ts");
+          u.agent = JsonString(ju, "agent");
+          u.status = NormalizeUpdateStatus(JsonString(ju, "status", "note"));
+          u.text = JsonString(ju, "text");
+          u.ids = JsonStringArray(ju, "ids");
+          u.ref = JsonString(ju, "ref");
+          u.board = JsonString(ju, "board");
+          if (u.board.empty() && ju.contains("review_board") &&
+              ju.at("review_board").is_object()) {
+            const auto& rb = ju.at("review_board");
+            u.board = JsonString(rb, "id");
+            if (u.board.empty()) {
+              u.board = JsonString(rb, "board");
+            }
+          }
+          u.folder = JsonString(ju, "folder");
+          out->updates.push_back(std::move(u));
+        }
+        // Reverse file order before stable_sort so equal/empty timestamps stay
+        // newest-first as appended to the ledger.
+        std::reverse(out->updates.begin(), out->updates.end());
+        std::stable_sort(
+            out->updates.begin(), out->updates.end(),
+            [](const PlanningBoardUpdate& a, const PlanningBoardUpdate& b) {
+              return a.ts > b.ts;
+            });
+        out->updates_loaded = true;
+      }
+    }
+  }
+
   return absl::OkStatus();
 }
 
@@ -1790,6 +1938,51 @@ const AtlasArea* FindAreaAtWorldPixel(const PlanningBoardSnapshot& snapshot,
     }
   }
   return nullptr;
+}
+
+std::optional<int> OverworldMapIdFromWorldPixel(
+    const PlanningBoardSnapshot& snapshot, const std::string& world, float x,
+    float y) {
+  if (world == "dungeon" || x < 0.0f || y < 0.0f) {
+    return std::nullopt;
+  }
+  const float s = static_cast<float>(std::max(1, snapshot.screen_size));
+  const int col = static_cast<int>(std::floor(x / s));
+  const int row = static_cast<int>(std::floor(y / s));
+  if (col < 0 || col >= 8 || row < 0 || row >= 8) {
+    return std::nullopt;
+  }
+  int first_int = -1;
+  for (const auto& w : snapshot.worlds) {
+    if (w.id == world) {
+      first_int = w.first_int;
+      break;
+    }
+  }
+  if (first_int < 0) {
+    const std::string lower = absl::AsciiStrToLower(world);
+    if (lower == "kalyxo" || lower == "light" || lower == "lw") {
+      first_int = 0x00;
+    } else if (lower == "abyss" || lower == "dark" || lower == "dw") {
+      first_int = 0x40;
+    } else if (lower == "special" || lower == "sw") {
+      first_int = 0x80;
+    } else {
+      return std::nullopt;
+    }
+  }
+  return first_int + row * 8 + col;
+}
+
+std::optional<int> RoomNumericIdFromDungeonPixel(float x, float y) {
+  if (x < 0.0f || y < 0.0f) {
+    return std::nullopt;
+  }
+  constexpr float kRoomSize = 512.0f;
+  const int col =
+      std::max(0, std::min(15, static_cast<int>(std::floor(x / kRoomSize))));
+  const int row = std::max(0, static_cast<int>(std::floor(y / kRoomSize)));
+  return row * 16 + col;
 }
 
 std::string RoomIdFromDungeonPixel(float x, float y) {

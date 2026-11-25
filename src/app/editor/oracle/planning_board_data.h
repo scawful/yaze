@@ -312,6 +312,18 @@ struct WorldLifeMapDiff {
   std::vector<NightDiffEntry> removed;
 };
 
+struct PlanningBoardUpdate {
+  std::string id;
+  std::string ts;
+  std::string agent;
+  std::string status;  // needs-you | blocked | working | done | note
+  std::string text;
+  std::vector<std::string> ids;
+  std::string ref;
+  std::string board;
+  std::string folder;
+};
+
 struct PlanningBoardSnapshot {
   std::filesystem::path board_dir;
   bool board_dir_exists = false;
@@ -320,6 +332,7 @@ struct PlanningBoardSnapshot {
   bool pins_loaded = false;
   bool regions_loaded = false;
   bool world_life_loaded = false;
+  bool updates_loaded = false;
 
   std::string tracker_updated;
   std::string tracker_description;
@@ -349,6 +362,7 @@ struct PlanningBoardSnapshot {
   std::vector<std::string> scheduled_npc_ids;
   std::vector<std::string> areas_with_day_night_diff;
   std::vector<WorldLifeMapDiff> world_life_maps;
+  std::vector<PlanningBoardUpdate> updates;
 
   std::unordered_map<std::string, int> beat_index_by_id;
   std::unordered_map<std::string, size_t> entry_index_by_id;
@@ -449,6 +463,10 @@ const AtlasArea* FindAreaForOverworldMap(const PlanningBoardSnapshot& snapshot,
 const AtlasArea* FindAreaAtWorldPixel(const PlanningBoardSnapshot& snapshot,
                                       const std::string& world, float x,
                                       float y);
+std::optional<int> OverworldMapIdFromWorldPixel(
+    const PlanningBoardSnapshot& snapshot, const std::string& world, float x,
+    float y);
+std::optional<int> RoomNumericIdFromDungeonPixel(float x, float y);
 std::string RoomIdFromDungeonPixel(float x, float y);
 
 // ============================================================================

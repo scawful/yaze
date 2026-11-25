@@ -74,6 +74,20 @@ class WorldAtlasPanel : public WindowContent {
   ImVec2 pan() const { return pan_; }
   size_t cached_texture_count() const { return tile_cache_.size(); }
   const std::string& active_beat_filter() const { return beat_filter_id_; }
+  bool pending_work_only() const { return pending_work_only_; }
+  void SetPendingWorkOnly(bool enabled) {
+    pending_work_only_ = enabled;
+    if (initialized_) {
+      RebuildPendingWorkSets();
+    }
+  }
+  bool IsOverworldMapPending(int map_id) const {
+    return pending_maps_.contains(map_id);
+  }
+  bool IsDungeonRoomPending(const std::string& room_hex) const {
+    return pending_rooms_.contains(room_hex);
+  }
+  size_t pending_pin_count() const;
 
  private:
   struct CachedTile {
@@ -103,6 +117,7 @@ class WorldAtlasPanel : public WindowContent {
   void ConsumeBridgeRequests();
   void RebuildDungeonLayout();
   void RebuildBeatHighlightSets();
+  void RebuildPendingWorkSets();
 
   gfx::TextureHandle AcquireTileTexture(const std::string& rel_path,
                                         int* decodes_remaining);
@@ -146,6 +161,9 @@ class WorldAtlasPanel : public WindowContent {
   std::string beat_filter_id_;
   std::unordered_set<int> beat_highlight_maps_;
   std::unordered_set<std::string> beat_highlight_rooms_;
+  bool pending_work_only_ = false;
+  std::unordered_set<int> pending_maps_;
+  std::unordered_set<std::string> pending_rooms_;
   std::string search_query_;
 
   float zoom_ = 0.16f;
