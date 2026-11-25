@@ -358,8 +358,19 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
         }
         return crop_png;
       };
+      const auto same_line_if_fits = [](const char* btn_label) {
+        const float btn_w = ImGui::CalcTextSize(btn_label).x +
+                            ImGui::GetStyle().FramePadding.x * 2.0f;
+        const float right =
+            ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x +
+                btn_w <=
+            right) {
+          ImGui::SameLine();
+        }
+      };
       if (browser.open_png_in_image_import) {
-        ImGui::SameLine();
+        same_line_if_fits("Quantize / Slice...");
         if (gui::AutoButton("Quantize / Slice...")) {
           browser.open_png_in_image_import(build_crop_png(), src->title,
                                            image.bpp);
@@ -369,7 +380,7 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
             "palette or slice into an Overworld V2 pack / Dungeon 0x6E "
             "object.");
       }
-      ImGui::SameLine();
+      same_line_if_fits("Convert to 3bpp (Image Import)");
       if (gui::AutoButton("Convert to 3bpp (Image Import)")) {
         if (browser.open_png_in_image_import) {
           browser.open_png_in_image_import(build_crop_png(),

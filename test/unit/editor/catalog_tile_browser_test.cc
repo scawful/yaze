@@ -486,6 +486,7 @@ TEST_F(CatalogTileBrowserTest,
   BindObjectArt();
   auto& src = browser_.sources[0];
   src.bpp = 4;
+  src.palette.resize(16);
   src.status = "approved";
   src.linked_maps.push_back({0x2A, "0x2A", "Coastal Village"});
   src.linked_rooms.push_back({0x10B, "0x10B", "Sanctuary"});
