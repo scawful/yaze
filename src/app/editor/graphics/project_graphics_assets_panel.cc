@@ -644,7 +644,13 @@ void ProjectGraphicsAssetsPanel::DrawPlanarPreview(
     ImGui::TextDisabled("%s", page_total.c_str());
   }
   if (auto graphics = CurrentTypedWindowContext<GraphicsEditor>("Graphics")) {
-    if (ImGui::Button("Edit in Pixel Editor")) {
+    const char* edit_full = "Edit in Pixel Editor###EditInPixelEditor";
+    const char* edit_label =
+        (ImGui::GetContentRegionAvail().x > 1.0f &&
+         ButtonWidth(edit_full) > ImGui::GetContentRegionAvail().x)
+            ? "Edit Pixels###EditInPixelEditor"
+            : edit_full;
+    if (ImGui::Button(edit_label)) {
       auto status = graphics->OpenProjectSourceInPixelEditor(
           asset.path, decoded_planar_.bpp,
           static_cast<size_t>(source_page_ - 1), active_pal);

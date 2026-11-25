@@ -28,7 +28,14 @@ inline bool DrawHoverDetailsToggle(bool* show_hover_details,
   if (show_hover_details == nullptr) {
     return false;
   }
-  const std::string label = std::string("Hover details (Alt)") + id_suffix;
+  const float avail = ImGui::GetContentRegionAvail().x;
+  const float full_w = ImGui::GetFrameHeight() +
+                       ImGui::GetStyle().ItemInnerSpacing.x +
+                       ImGui::CalcTextSize("Hover details (Alt)").x;
+  const char* text = (avail > 1.0f && full_w > avail) ? "Hover details"
+                                                      : "Hover details (Alt)";
+  const std::string label =
+      std::string(text) + "###" + (id_suffix ? id_suffix : "HoverDetails");
   return ImGui::Checkbox(label.c_str(), show_hover_details);
 }
 

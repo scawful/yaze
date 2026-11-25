@@ -69,6 +69,11 @@ float CheckboxWidth(const char* label) {
          ImGui::CalcTextSize(label, nullptr, true).x;
 }
 
+const char* ResponsiveButtonLabel(const char* full, const char* compact) {
+  const float avail = ImGui::GetContentRegionAvail().x;
+  return (avail > 1.0f && ButtonWidth(full) > avail) ? compact : full;
+}
+
 bool CanFitSameLine(float next_width, float spacing = -1.0f) {
   const float sp = spacing >= 0.0f ? spacing : ImGui::GetStyle().ItemSpacing.x;
   const float line_right =
@@ -452,11 +457,14 @@ absl::Status ImageImportView::Update() {
       Load(util::ReadBinaryFile(path), path);
     }
   }
-  SameLineIfFits(ButtonWidth(ICON_MD_CONTENT_PASTE " Paste from clipboard"));
+  const char* paste_label = ResponsiveButtonLabel(
+      ICON_MD_CONTENT_PASTE " Paste from clipboard###PasteClipboardBtn",
+      ICON_MD_CONTENT_PASTE " Paste clipboard###PasteClipboardBtn");
+  SameLineIfFits(ButtonWidth(paste_label));
   const bool clipboard = util::ImageClipboardSupported();
   {
     gui::DisabledScope disabled_paste(!clipboard);
-    if (ImGui::Button(ICON_MD_CONTENT_PASTE " Paste from clipboard")) {
+    if (ImGui::Button(paste_label)) {
       Load(util::GetClipboardPng(), "clipboard");
     }
   }
@@ -515,9 +523,15 @@ void ImageImportView::DrawImage() {
     if (picking_color_key_) {
       active_pick.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
     }
-    if (ImGui::SmallButton(picking_color_key_
-                               ? ICON_MD_COLORIZE " Click source pixel..."
-                               : ICON_MD_COLORIZE " Pick Color Key -> 0")) {
+    const char* pick_label =
+        picking_color_key_
+            ? ResponsiveButtonLabel(
+                  ICON_MD_COLORIZE " Click source pixel...###PickColorKeyBtn",
+                  ICON_MD_COLORIZE " Click pixel...###PickColorKeyBtn")
+            : ResponsiveButtonLabel(
+                  ICON_MD_COLORIZE " Pick Color Key -> 0###PickColorKeyBtn",
+                  ICON_MD_COLORIZE " Pick Key -> 0###PickColorKeyBtn");
+    if (ImGui::SmallButton(pick_label)) {
       picking_color_key_ = !picking_color_key_;
     }
   }
@@ -687,7 +701,10 @@ void ImageImportView::DrawImage() {
 
   if (use_as_donor_) {
     gui::DisabledScope disabled(image.max_index > 15);
-    if (ImGui::Button(ICON_MD_CONTENT_COPY " Use as donor sheet")) {
+    const char* donor_label = ResponsiveButtonLabel(
+        ICON_MD_CONTENT_COPY " Use as donor sheet###UseAsDonorSheet",
+        ICON_MD_CONTENT_COPY " Use as donor###UseAsDonorSheet");
+    if (ImGui::Button(donor_label)) {
       use_as_donor_(image);
     }
   }
@@ -744,16 +761,24 @@ void ImageImportView::DrawSaveButtons() {
   }
   HOVER_HINT(
       "Save the edited SNES palette row as little-endian 15-bit colors.");
-  SameLineIfFits(ButtonWidth(ICON_MD_SAVE " Save indexed PNG"));
-  if (ImGui::Button(ICON_MD_SAVE " Save indexed PNG")) {
+  const char* png_label = ResponsiveButtonLabel(
+      ICON_MD_SAVE " Save indexed PNG###SaveIndexedPngBtn",
+      ICON_MD_SAVE " Save PNG###SaveIndexedPngBtn");
+  SameLineIfFits(ButtonWidth(png_label));
+  if (ImGui::Button(png_label)) {
     save(EncodeImportedSheetPng(image), "import_indexed", "png");
   }
   HOVER_HINT("The art without the strip, as an indexed PNG in index order.");
   const char* slice_full = ICON_MD_GRID_ON " Slice to Stamp / Object...";
+  const char* slice_mid =
+      ICON_MD_GRID_ON " Slice to Stamp...###SliceToStampBtn";
+  const char* slice_compact = ICON_MD_GRID_ON " Slice...###SliceToStampBtn";
   const char* slice_label =
       ButtonWidth(slice_full) <= ImGui::GetContentRegionAvail().x
           ? slice_full
-          : ICON_MD_GRID_ON " Slice to Stamp...###SliceToStampBtn";
+          : (ButtonWidth(slice_mid) <= ImGui::GetContentRegionAvail().x
+                 ? slice_mid
+                 : slice_compact);
   SameLineIfFits(ButtonWidth(slice_label));
   {
     gui::DisabledScope disabled(!fits || !aligned);
@@ -1018,9 +1043,14 @@ void ImageImportView::DrawWriteIntoSheet() {
   }
 
   ImGui::Checkbox("Snap 8x8 tiles##WriteSnapTile8", &write_snap_tile8_);
-  SameLineIfFits(CheckboxWidth("Skip transparent (0)##WriteSkipZero"));
-  ImGui::Checkbox("Skip transparent (0)##WriteSkipZero",
-                  &write_skip_transparent_);
+  const char* skip_label =
+      (ImGui::GetContentRegionAvail().x > 1.0f &&
+       CheckboxWidth("Skip transparent (0)###WriteSkipZero") >
+           ImGui::GetContentRegionAvail().x)
+          ? "Skip index 0###WriteSkipZero"
+          : "Skip transparent (0)###WriteSkipZero";
+  SameLineIfFits(CheckboxWidth(skip_label));
+  ImGui::Checkbox(skip_label, &write_skip_transparent_);
 
   const float em = EmSize();
   if (write_snap_tile8_) {
@@ -1112,6 +1142,14 @@ void ImageImportView::DrawWriteIntoSheet() {
                   : absl::StrFormat(ICON_MD_FILE_UPLOAD
                                     " Write sheet 0x%02X###ImageImportWrite",
                                     sheet_id);
+      if (ButtonWidth(label.c_str()) > ImGui::GetContentRegionAvail().x) {
+        label = active_asset != nullptr
+                    ? std::string(ICON_MD_FILE_UPLOAD
+                                  " Write asset###ImageImportWrite")
+                    : absl::StrFormat(ICON_MD_FILE_UPLOAD
+                                      " Write 0x%02X###ImageImportWrite",
+                                      sheet_id);
+      }
     }
     if (ImGui::Button(label.c_str()) && preview_write.has_value()) {
       if (active_asset != nullptr) {
@@ -1201,8 +1239,7 @@ void ImageImportView::DrawPaletteImport() {
                       "%d...###ImageImportPalette",
                       count, chosen.group, chosen.palette, chosen.row);
   if (ButtonWidth(label.c_str()) > ImGui::GetContentRegionAvail().x) {
-    label = absl::StrFormat(
-        ICON_MD_PALETTE " Import colors 1-%d...###ImageImportPalette", count);
+    label = std::string(ICON_MD_PALETTE " Import colors###ImageImportPalette");
   }
   {
     gui::DisabledScope disabled_import(!slots.ok() || count < 1);
