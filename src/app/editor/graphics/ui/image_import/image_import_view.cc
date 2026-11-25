@@ -1,11 +1,15 @@
 #include "app/editor/graphics/ui/image_import/image_import_view.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <filesystem>
 #include <utility>
 
 #include "absl/strings/str_format.h"
+#include "app/editor/graphics/art_stamp_slicer.h"
 #include "app/editor/graphics/graphics_palette_preview.h"
+#include "app/editor/graphics/palette_controls_panel_internal.h"
 #include "app/editor/graphics/sheet_png_transfer.h"
 #include "app/gfx/resource/arena.h"
 #include "app/gfx/types/snes_color.h"
@@ -13,6 +17,7 @@
 #include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/ui_helpers.h"
+#include "core/project.h"
 #include "imgui/imgui.h"
 #include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/file_util.h"
@@ -109,6 +114,81 @@ void ImageImportView::SetStatus(std::string message, bool is_error) {
   status_is_error_ = is_error;
 }
 
+void ImageImportView::LoadFromFile(const std::string& path) {
+  path_ = path;
+  Load(util::ReadBinaryFile(path), path);
+}
+
+void ImageImportView::LoadFromPngImage(util::PngImage png,
+                                       const std::string& source,
+                                       int target_bpp) {
+  mode_ = SheetImageColorMode::kAutomatic;
+  bpp_ = (target_bpp >= 2 && target_bpp <= 4) ? target_bpp : 3;
+  original_ = std::move(png);
+  source_ = source;
+  Prepare();
+}
+
+std::string ImageImportView::RefreshActiveTargetPalette() {
+  reduce_options_.target_palette_bgr555.clear();
+  active_palette_label_.clear();
+  if (!state_) {
+    return {};
+  }
+  if (const auto* src = state_->SourceTarget();
+      src != nullptr && !src->palette.empty()) {
+    const size_t limit =
+        std::min(src->palette.size(), static_cast<size_t>(1 << bpp_));
+    reduce_options_.target_palette_bgr555.reserve(limit);
+    for (size_t i = 0; i < limit; ++i) {
+      reduce_options_.target_palette_bgr555.push_back(
+          i == 0 ? 0 : static_cast<uint16_t>(src->palette[i].snes() & 0x7FFF));
+    }
+    active_palette_label_ = src->FormatBadge();
+    return active_palette_label_;
+  }
+  const GraphicsPaletteSelection* sel =
+      state_->PreviewPalette(state_->current_sheet_id);
+  if (sel != nullptr && state_->game_data != nullptr) {
+    if (bpp_ == 4) {
+      if (const auto* group =
+              state_->game_data->palette_groups.get_group(sel->group);
+          group != nullptr && sel->palette >= 0 &&
+          sel->palette < static_cast<int>(group->size())) {
+        const auto& pal = group->palette_ref(sel->palette);
+        const size_t base = static_cast<size_t>(std::max(0, sel->row)) * 16;
+        if (pal.size() >= base + 16) {
+          reduce_options_.target_palette_bgr555.reserve(16);
+          for (size_t i = 0; i < 16; ++i) {
+            reduce_options_.target_palette_bgr555.push_back(
+                i == 0 ? 0
+                       : static_cast<uint16_t>(pal[base + i].snes() & 0x7FFF));
+          }
+          active_palette_label_ = absl::StrFormat(
+              "%s[%d] row %d (16 colors)", sel->group, sel->palette, sel->row);
+          return active_palette_label_;
+        }
+      }
+    }
+    auto resolved = ResolveGraphicsPreviewPalette(*state_->game_data, *sel);
+    if (resolved.ok() && !resolved->colors.empty()) {
+      const size_t limit =
+          std::min(resolved->colors.size(), static_cast<size_t>(1 << bpp_));
+      reduce_options_.target_palette_bgr555.reserve(limit);
+      for (size_t i = 0; i < limit; ++i) {
+        reduce_options_.target_palette_bgr555.push_back(
+            i == 0
+                ? 0
+                : static_cast<uint16_t>(resolved->colors[i].snes() & 0x7FFF));
+      }
+      active_palette_label_ =
+          absl::StrFormat("%s[%d] row %d", sel->group, sel->palette, sel->row);
+      return active_palette_label_;
+    }
+  }
+  return {};
+}
+
 void ImageImportView::Load(absl::StatusOr<std::vector<uint8_t>> png_bytes,
                            const std::string& source) {
   auto decoded = png_bytes.ok()
@@ -130,7 +210,11 @@ void ImageImportView::Prepare() {
   if (!original_)
     return;
   picked_x_ = picked_y_ = -1;
-  auto result = PrepareImportedSheetImage(*original_, mode_, bpp_);
+  if (mode_ == SheetImageColorMode::kTargetPalette) {
+    RefreshActiveTargetPalette();
+  }
+  auto result =
+      PrepareImportedSheetImage(*original_, mode_, bpp_, reduce_options_);
   if (!result.ok()) {
     image_.reset();
     SetStatus(std::string(result.status().message()), true);
@@ -142,7 +226,7 @@ void ImageImportView::Prepare() {
 
 absl::Status ImageImportView::Update() {
   const char* modes[] = {"Automatic", "Keep exact indices",
-                         "Reduce to SNES colors"};
+                         "Reduce to SNES colors", "Match Active Palette"};
   int choice = static_cast<int>(mode_);
   ImGui::SetNextItemWidth(172);
   if (ImGui::Combo("Color mode", &choice, modes, IM_ARRAYSIZE(modes))) {
@@ -150,8 +234,9 @@ absl::Status ImageImportView::Update() {
     Prepare();
   }
   HOVER_HINT(
-      "Automatic keeps indexed PNGs and exact swatch strips. Other artwork "
-      "is converted to the selected depth.");
+      "Automatic keeps indexed PNGs and exact swatch strips. Reduce builds an "
+      "SNES palette; Match Active Palette quantizes directly to the active "
+      "preview palette row.");
   ImGui::SameLine();
   const char* depths[] = {"2bpp (4 colors)", "3bpp (8 colors)",
                           "4bpp (16 colors)"};
@@ -159,9 +244,54 @@ absl::Status ImageImportView::Update() {
   ImGui::SetNextItemWidth(150);
   if (ImGui::Combo("Depth", &depth, depths, IM_ARRAYSIZE(depths))) {
     bpp_ = depth + 2;
-    // Exact source indices and manual palette changes are independent of depth.
-    if (image_ && image_->source == ImportedImageSource::kReduced)
+    if (mode_ == SheetImageColorMode::kTargetPalette ||
+        (image_ && image_->source == ImportedImageSource::kReduced)) {
       Prepare();
+    }
+  }
+
+  if (mode_ == SheetImageColorMode::kReduce ||
+      mode_ == SheetImageColorMode::kTargetPalette) {
+    const char* dithers[] = {"None", "Ordered Bayer 4x4", "Floyd-Steinberg"};
+    int dither_choice = static_cast<int>(reduce_options_.dither);
+    ImGui::SetNextItemWidth(172);
+    if (ImGui::Combo("Dithering", &dither_choice, dithers,
+                     IM_ARRAYSIZE(dithers))) {
+      reduce_options_.dither = static_cast<SheetImageDither>(dither_choice);
+      Prepare();
+    }
+    HOVER_HINT(
+        "Dithering trades smooth gradients across limited SNES palette slots.");
+  }
+
+  if (mode_ == SheetImageColorMode::kTargetPalette) {
+    RefreshActiveTargetPalette();
+    if (reduce_options_.target_palette_bgr555.empty()) {
+      ImGui::TextColored(
+          gui::GetWarningColor(),
+          "Pick a preview palette in Palette Controls or open Edit Graphics.");
+    } else {
+      ImGui::TextDisabled("Target: %s", active_palette_label_.c_str());
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Sync Active")) {
+        Prepare();
+      }
+      for (size_t i = 0; i < reduce_options_.target_palette_bgr555.size();
+           ++i) {
+        if (i > 0)
+          ImGui::SameLine(0.0f, 2.0f);
+        const auto c =
+            gfx::ConvertSnesToRgb(reduce_options_.target_palette_bgr555[i]);
+        const ImVec4 col(c.red / 255.0f, c.green / 255.0f, c.blue / 255.0f,
+                         i == 0 ? 0.25f : 1.0f);
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::ColorButton(
+            "##TargetPal", col,
+            ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker,
+            ImVec2(14.0f, 14.0f));
+        ImGui::PopID();
+      }
+    }
   }
 
   util::FileDialogOptions png_filter;
@@ -226,8 +356,36 @@ void ImageImportView::DrawImage() {
     }
   }
   ImGui::TextWrapped(
-      "Click a source pixel to reassign its index, or a result "
-      "swatch to edit its color.");
+      "Click a source pixel to reassign its index, or use Pick Color Key to "
+      "map a background color to transparent index 0.");
+  {
+    std::optional<gui::StyleColorGuard> active_pick;
+    if (picking_color_key_) {
+      active_pick.emplace(ImGuiCol_Button, gui::GetPrimaryVec4());
+    }
+    if (ImGui::SmallButton(picking_color_key_
+                               ? ICON_MD_COLORIZE " Click source pixel..."
+                               : ICON_MD_COLORIZE " Pick Color Key -> 0")) {
+      picking_color_key_ = !picking_color_key_;
+    }
+  }
+  if (reduce_options_.transparent_color_key.has_value()) {
+    const auto& key = *reduce_options_.transparent_color_key;
+    ImGui::SameLine();
+    ImGui::ColorButton(
+        "##ColorKeySwatch",
+        ImVec4(key[0] / 255.0f, key[1] / 255.0f, key[2] / 255.0f, 1.0f),
+        ImGuiColorEditFlags_NoTooltip, ImVec2(16.0f, 16.0f));
+    ImGui::SameLine();
+    ImGui::TextDisabled("#%02X%02X%02X", key[0], key[1], key[2]);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear Key")) {
+      reduce_options_.transparent_color_key.reset();
+      picking_color_key_ = false;
+      Prepare();
+      return;
+    }
+  }
   if (ImGui::BeginTable("##ImportComparison", 2)) {
     ImGui::TableNextColumn();
     ImGui::Text("Original  %d x %d", source.width, art_height);
@@ -241,6 +399,19 @@ void ImageImportView::DrawImage() {
               source.rgba[4 * at + 2], source.rgba[4 * at + 3]};
         });
     if (picked) {
+      if (picking_color_key_) {
+        const size_t at =
+            static_cast<size_t>((*picked)[1]) * source.width + (*picked)[0];
+        const auto* px = source.indexed
+                             ? source.palette[source.indices[at]].data()
+                             : &source.rgba[4 * at];
+        reduce_options_.transparent_color_key =
+            std::array<uint8_t, 3>{px[0], px[1], px[2]};
+        picking_color_key_ = false;
+        ImGui::EndTable();
+        Prepare();
+        return;
+      }
       picked_x_ = (*picked)[0];
       picked_y_ = (*picked)[1];
     }
@@ -262,6 +433,11 @@ void ImageImportView::DrawImage() {
   if (image.source == ImportedImageSource::kReduced) {
     ImGui::TextDisabled("Alpha below 128 uses transparent index 0.");
   }
+  ImGui::TextDisabled(
+      "Mapped %zu opaque (%zu approximated/clipped), %zu transparent · %zu/%d "
+      "indices",
+      image.mapped_opaque_pixels, image.clipped_color_pixels,
+      image.transparent_pixels, image.unique_target_indices_used, 1 << bpp_);
 
   if (picked_x_ >= 0) {
     const size_t at = static_cast<size_t>(picked_y_) * source.width + picked_x_;
@@ -391,6 +567,185 @@ void ImageImportView::DrawSaveButtons() {
     save(EncodeImportedSheetPng(image), "import_indexed", "png");
   }
   HOVER_HINT("The art without the strip, as an indexed PNG in index order.");
+  ImGui::SameLine();
+  {
+    gui::DisabledScope disabled(!fits || !aligned);
+    if (ImGui::Button(ICON_MD_GRID_ON " Slice to Stamp / Object...")) {
+      slicer_options_.bpp = bpp_;
+      const std::string stem =
+          !source_.empty() && source_ != "clipboard"
+              ? std::filesystem::path(source_).stem().string()
+              : "custom_stamp";
+      if (!stem.empty()) {
+        slicer_options_.resource_id = stem;
+      }
+      if (const auto* proj = project_provider_ ? project_provider_() : nullptr;
+          proj != nullptr && !proj->filepath.empty()) {
+        const auto root = std::filesystem::path(proj->filepath).parent_path();
+        if (slicer_output_dir_.empty()) {
+          slicer_output_dir_ =
+              (root / "Data" / "graphics" / slicer_options_.resource_id)
+                  .string();
+        }
+        if (slicer_object_bin_path_.empty()) {
+          slicer_object_bin_path_ =
+              (root / "Dungeons" / "Objects" / "Data" / (stem + ".bin"))
+                  .string();
+        }
+        if (slicer_sheet_bin_path_.empty()) {
+          slicer_sheet_bin_path_ =
+              (root / "Data" / "graphics" / (stem + "_sheet.bin")).string();
+        }
+      }
+      slicer_status_.clear();
+      slicer_status_is_error_ = false;
+      open_slicer_modal_ = true;
+      ImGui::OpenPopup("Slice to Stamp / Object##ArtStampSlicerModal");
+    }
+  }
+  HOVER_HINT(
+      "Deduplicate 8x8 tiles (H/V/HV flips) and export as an Overworld V2 "
+      "formation pack or Dungeon Custom Object 0x6E (.bin + sheet).");
+
+  DrawStampSlicerModal();
+}
+
+void ImageImportView::DrawStampSlicerModal() {
+  if (!image_) {
+    return;
+  }
+  if (!ImGui::BeginPopupModal("Slice to Stamp / Object##ArtStampSlicerModal",
+                              &open_slicer_modal_,
+                              ImGuiWindowFlags_AlwaysAutoResize)) {
+    return;
+  }
+  slicer_options_.bpp = bpp_;
+  ImGui::Checkbox("H-Flip##SliceH", &slicer_options_.allow_h_flip);
+  ImGui::SameLine();
+  ImGui::Checkbox("V-Flip##SliceV", &slicer_options_.allow_v_flip);
+  ImGui::SameLine();
+  ImGui::Checkbox("HV-Flip##SliceHV", &slicer_options_.allow_hv_flip);
+  ImGui::SameLine();
+  ImGui::Checkbox("Skip Empty##SliceEmpty", &slicer_options_.skip_empty_tiles);
+  ImGui::SetNextItemWidth(140.0f);
+  if (ImGui::InputInt("Tile Budget##SliceBudget",
+                      &slicer_options_.max_tile_budget)) {
+    slicer_options_.max_tile_budget =
+        std::clamp(slicer_options_.max_tile_budget, 1, 1024);
+  }
+
+  const auto slice = SliceImportedSheet(*image_, slicer_options_);
+  if (!slice.ok()) {
+    ImGui::TextColored(gui::GetErrorColor(), "%s",
+                       std::string(slice.status().message()).c_str());
+  } else {
+    ImGui::TextColored(
+        slice->exceeds_budget ? gui::GetWarningColor() : gui::GetSuccessColor(),
+        "Unique Tile8: %d / %d budget  (%d duplicates saved, %d empty skipped)",
+        slice->unique_tile_count, slicer_options_.max_tile_budget,
+        slice->duplicates_eliminated, slice->empty_tile_count);
+    ImGui::TextDisabled("Grid: %dx%d Tile8 (%dx%d px)", slice->tile_width,
+                        slice->tile_height, image_->width, image_->height);
+  }
+
+  ImGui::Separator();
+  ImGui::RadioButton("Overworld V2 Pack", &slicer_export_mode_, 0);
+  ImGui::SameLine();
+  ImGui::RadioButton("Dungeon Object 0x6E (.bin)", &slicer_export_mode_, 1);
+
+  if (slicer_export_mode_ == 0) {
+    ImGui::InputText("Resource ID##OwResId", &slicer_options_.resource_id);
+    ImGui::InputText("Logical Palette##OwPalName",
+                     &slicer_options_.logical_palette_name);
+    ImGui::InputText("Output Folder##OwOutDir", &slicer_output_dir_);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Browse...##OwDirBrowse")) {
+      const auto dir = util::FileDialogWrapper::ShowOpenFolderDialog();
+      if (!dir.empty()) {
+        slicer_output_dir_ = dir;
+      }
+    }
+    const bool can_export =
+        slice.ok() && !slice->exceeds_budget && !slicer_output_dir_.empty();
+    gui::DisabledScope disabled_ow(!can_export);
+    if (ImGui::Button(ICON_MD_DOWNLOAD " Export Overworld V2 Pack")) {
+      auto res = ExportOverworldProjectPack(*image_, slicer_output_dir_,
+                                            slicer_options_);
+      if (!res.ok()) {
+        slicer_status_ = std::string(res.status().message());
+        slicer_status_is_error_ = true;
+      } else {
+        slicer_status_ = absl::StrFormat(
+            "Exported %d Tile8 (%dx%d Tile16) to %s", res->unique_tile_count,
+            res->tile16_width, res->tile16_height,
+            res->formation_json_path.string());
+        slicer_status_is_error_ = false;
+      }
+    }
+  } else {
+    ImGui::SetNextItemWidth(120.0f);
+    if (ImGui::InputInt("Base Tile8 (dec)##DunBaseTile",
+                        &slicer_options_.base_tile_id)) {
+      slicer_options_.base_tile_id =
+          std::clamp(slicer_options_.base_tile_id, 0, 1023);
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120.0f);
+    if (ImGui::InputInt("Palette Row (0-7)##DunPalRow",
+                        &slicer_options_.palette_row)) {
+      slicer_options_.palette_row =
+          std::clamp(slicer_options_.palette_row, 0, 7);
+    }
+    ImGui::InputText("Object .bin##DunObjBin", &slicer_object_bin_path_);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Save As...##DunObjBrowse")) {
+      const auto p =
+          util::FileDialogWrapper::ShowSaveFileDialog("custom_object", "bin");
+      if (!p.empty()) {
+        slicer_object_bin_path_ = p;
+      }
+    }
+    ImGui::InputText("Sheet .bin##DunSheetBin", &slicer_sheet_bin_path_);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Save As...##DunSheetBrowse")) {
+      const auto p =
+          util::FileDialogWrapper::ShowSaveFileDialog("custom_sheet", "bin");
+      if (!p.empty()) {
+        slicer_sheet_bin_path_ = p;
+      }
+    }
+    const bool can_export = slice.ok() && !slice->exceeds_budget &&
+                            !slicer_object_bin_path_.empty() &&
+                            !slicer_sheet_bin_path_.empty();
+    gui::DisabledScope disabled_dun(!can_export);
+    if (ImGui::Button(ICON_MD_DOWNLOAD " Export Object 0x6E (.bin + sheet)")) {
+      auto res =
+          ExportDungeonCustomObject(*image_, slicer_object_bin_path_,
+                                    slicer_sheet_bin_path_, slicer_options_);
+      if (!res.ok()) {
+        slicer_status_ = std::string(res.status().message());
+        slicer_status_is_error_ = true;
+      } else {
+        slicer_status_ = absl::StrFormat(
+            "Exported %d entries (%zuB .bin) + %d Tile8 (%zuB sheet)",
+            res->tile_entry_count, res->object_bytes, res->unique_tile_count,
+            res->sheet_bytes);
+        slicer_status_is_error_ = false;
+      }
+    }
+  }
+
+  if (!slicer_status_.empty()) {
+    ImGui::TextColored(
+        slicer_status_is_error_ ? gui::GetErrorColor() : gui::GetSuccessColor(),
+        "%s", slicer_status_.c_str());
+  }
+  ImGui::Separator();
+  if (ImGui::Button("Close##CloseSlicerModal")) {
+    open_slicer_modal_ = false;
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
 }
 
 void ImageImportView::DrawWriteIntoSheet() {

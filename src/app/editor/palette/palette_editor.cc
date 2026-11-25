@@ -416,9 +416,14 @@ class CustomPalettePanel : public WindowContent {
   std::function<void()> draw_callback_;
 };
 
+PaletteEditor::~PaletteEditor() {
+  EndPresetAudition();
+}
+
 void PaletteEditor::SetDependencies(const EditorDependencies& deps) {
   Editor::SetDependencies(deps);
   RefreshPaletteCatalogIfChanged();
+  RefreshPalettePresetsIfChanged();
   ApplyPanelDependencies();
 }
 
@@ -997,6 +1002,7 @@ void PaletteEditor::DrawControlPanel() {
   }
   RefreshPanelReferences();
   RefreshPaletteCatalogIfChanged();
+  RefreshPalettePresetsIfChanged();
   const size_t modified_count = manager.GetModifiedColorCount();
   const bool pending = manager.HasUnsavedChanges() || (rom_ && rom_->dirty());
   {
@@ -1071,13 +1077,20 @@ void PaletteEditor::DrawControlPanel() {
                                 : tr("No pending palette edits"));
   ImGui::Separator();
 
-  if (ImGui::RadioButton(tr("Palettes"), !show_catalog_))
-    show_catalog_ = false;
+  if (ImGui::RadioButton(tr("Palettes"), control_tab_ == 0))
+    control_tab_ = 0;
   ImGui::SameLine();
-  if (ImGui::RadioButton(tr("Catalog"), show_catalog_))
-    show_catalog_ = true;
+  if (ImGui::RadioButton(tr("Presets"), control_tab_ == 1))
+    control_tab_ = 1;
+  ImGui::SameLine();
+  if (ImGui::RadioButton(tr("Catalog"), control_tab_ == 2))
+    control_tab_ = 2;
   ImGui::Separator();
-  if (show_catalog_) {
+  if (control_tab_ == 1) {
+    DrawPalettePresets();
+    return;
+  }
+  if (control_tab_ == 2) {
     DrawPaletteCatalog();
     return;
   }

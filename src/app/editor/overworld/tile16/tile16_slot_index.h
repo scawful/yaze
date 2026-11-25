@@ -91,6 +91,7 @@ struct Tile8SheetSource {
   int sheet_id = -1;
   int index_in_sheet = -1;
   bool animated_sheet = false;
+  bool is_4bpp_preview = false;
   bool available = false;
 };
 

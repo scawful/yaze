@@ -1,12 +1,82 @@
 #include "app/editor/palette/palette_editor.h"
 
-#include "app/editor/system/workspace/workspace_window_manager.h"
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "absl/strings/str_format.h"
+#include "app/editor/palette/palette_category.h"
+#include "app/editor/shell/feedback/toast_manager.h"
+#include "app/gfx/resource/arena.h"
+#include "app/gfx/util/palette_manager.h"
 #include "app/gui/automation/widget_auto_register.h"
+#include "app/gui/core/color.h"
+#include "app/gui/core/icons.h"
 #include "app/gui/core/style_guard.h"
 #include "core/project.h"
+#include "imgui/misc/cpp/imgui_stdlib.h"
 #include "util/i18n/tr.h"
+#include "zelda3/game_data.h"
+#include "zelda3/palette_constants.h"
 
 namespace yaze::editor {
+namespace {
+
+struct PresetTargetSpan {
+  int palette_offset = 0;
+  int target_count = 0;
+  size_t preset_offset = 0;
+};
+
+int RowWidthForGroup(const std::string& group_name, int palette_size) {
+  if (const auto* meta = zelda3::GetPaletteGroupMetadata(group_name.c_str())) {
+    if (meta->colors_per_row > 0 && meta->colors_per_row <= palette_size) {
+      return meta->colors_per_row;
+    }
+  }
+  return std::max(0, palette_size);
+}
+
+bool GroupHasExplicitTransparent(const std::string& group_name) {
+  return group_name == "hud" || group_name == "ow_mini_map";
+}
+
+PresetTargetSpan ComputePresetTargetSpan(const std::string& group_name,
+                                         int palette_size, int selected_color,
+                                         size_t preset_color_count) {
+  PresetTargetSpan span;
+  if (palette_size <= 0 || preset_color_count == 0) {
+    return span;
+  }
+  const int row_width = RowWidthForGroup(group_name, palette_size);
+  if (static_cast<int>(preset_color_count) > row_width + 1) {
+    span.palette_offset = 0;
+    span.target_count =
+        std::min(palette_size, static_cast<int>(preset_color_count));
+    span.preset_offset = 0;
+    return span;
+  }
+  const int row_index =
+      (selected_color >= 0 && selected_color < palette_size && row_width > 0)
+          ? (selected_color / row_width)
+          : 0;
+  span.palette_offset = std::min(row_index * row_width, palette_size - 1);
+  const bool skip_leading_transparent =
+      !GroupHasExplicitTransparent(group_name) &&
+      (row_width == 7 || row_width == 15) &&
+      static_cast<int>(preset_color_count) == row_width + 1;
+  span.preset_offset = skip_leading_transparent ? 1 : 0;
+  const int available_palette = palette_size - span.palette_offset;
+  const int available_preset =
+      static_cast<int>(preset_color_count - span.preset_offset);
+  span.target_count =
+      std::min({row_width, available_palette, available_preset});
+  return span;
+}
+
+}  // namespace
 
 void PaletteEditor::RefreshPaletteCatalogIfChanged() {
   const auto* owner = project();
@@ -105,7 +175,7 @@ void PaletteEditor::DrawPaletteCatalog() {
                                     !dependencies_.window_manager);
         if (ImGui::Button(tr("Open palette"))) {
           JumpToPalette(entry->group, entry->index);
-          show_catalog_ = false;
+          control_tab_ = 0;
         }
         gui::AutoRegisterLastItem("button", "Open catalog palette");
       }
@@ -115,4 +185,419 @@ void PaletteEditor::DrawPaletteCatalog() {
   }
   ImGui::EndChild();
 }
+
+void PaletteEditor::RefreshPalettePresetsIfChanged() {
+  const auto* owner = project();
+  const std::string dir =
+      (owner && !owner->filepath.empty())
+          ? core::PalettePresetLibrary::DefaultDirectoryForProject(
+                std::filesystem::path(owner->filepath).parent_path())
+                .string()
+          : "";
+  if (owner != preset_project_ || dir != preset_dir_) {
+    (void)ReloadPalettePresets();
+  }
+}
+
+absl::Status PaletteEditor::ReloadPalettePresets() {
+  EndPresetAudition();
+  preset_library_ = core::PalettePresetLibrary{};
+  preset_project_ = project();
+  preset_zone_index_ = 0;
+  preset_query_[0] = '\0';
+  preset_dir_.clear();
+  if (!preset_project_ || preset_project_->filepath.empty()) {
+    preset_status_ = absl::FailedPreconditionError(
+        "Open a project to manage writable palette presets.");
+    return preset_status_;
+  }
+  preset_dir_ =
+      core::PalettePresetLibrary::DefaultDirectoryForProject(
+          std::filesystem::path(preset_project_->filepath).parent_path())
+          .string();
+  auto loaded = core::PalettePresetLibrary::LoadFromDirectory(preset_dir_);
+  preset_status_ = loaded.status();
+  if (loaded.ok()) {
+    preset_library_ = std::move(*loaded);
+  }
+  return preset_status_;
+}
+
+std::pair<std::string, int> PaletteEditor::ActivePresetTarget() const {
+  if (!game_data()) {
+    return {"", -1};
+  }
+  const std::string group =
+      selected_group_.empty() ? "dungeon_main" : selected_group_;
+  auto* self = const_cast<PaletteEditor*>(this);
+  self->RefreshPanelReferences();
+  int index = 0;
+  if (const auto* panel = self->GetPanelForGroup(group)) {
+    index = std::max(0, panel->GetSelectedPaletteIndex());
+  }
+  const auto* pal_group = game_data()->palette_groups.get_group(group);
+  if (!pal_group || pal_group->size() == 0) {
+    return {"", -1};
+  }
+  index = std::clamp(index, 0, static_cast<int>(pal_group->size()) - 1);
+  return {group, index};
+}
+
+absl::Status PaletteEditor::BeginOrUpdatePresetAudition(
+    const core::PalettePresetEntry& preset) {
+  if (preset.bgr555_colors.empty()) {
+    return absl::InvalidArgumentError("Preset contains no colors to audition");
+  }
+  const auto target = ActivePresetTarget();
+  if (target.first.empty() || target.second < 0 || !game_data()) {
+    return absl::FailedPreconditionError(
+        "No active ROM palette target selected for audition");
+  }
+  if (audition_.active && (audition_.group_name != target.first ||
+                           audition_.palette_index != target.second)) {
+    EndPresetAudition();
+  }
+  auto* group = game_data()->palette_groups.get_group(target.first);
+  if (!group || target.second >= static_cast<int>(group->size())) {
+    return absl::NotFoundError("Active palette target is unavailable");
+  }
+  auto* palette = group->mutable_palette(target.second);
+  if (!palette) {
+    return absl::NotFoundError("Active palette row is unavailable");
+  }
+
+  if (!audition_.active) {
+    audition_.active = true;
+    audition_.group_name = target.first;
+    audition_.palette_index = target.second;
+    audition_.original_snes_colors.resize(palette->size());
+    audition_.original_modified_flags.resize(palette->size());
+    for (size_t i = 0; i < palette->size(); ++i) {
+      audition_.original_snes_colors[i] = (*palette)[i].snes();
+      audition_.original_modified_flags[i] = (*palette)[i].is_modified();
+    }
+  } else {
+    for (size_t i = 0;
+         i < palette->size() && i < audition_.original_snes_colors.size();
+         ++i) {
+      (*palette)[i] = gfx::SnesColor(audition_.original_snes_colors[i]);
+      (*palette)[i].set_modified(audition_.original_modified_flags[i]);
+    }
+  }
+
+  RefreshPanelReferences();
+  int selected_color = 0;
+  if (const auto* panel = GetPanelForGroup(target.first)) {
+    selected_color = panel->GetSelectedColorIndex();
+  }
+  const PresetTargetSpan span =
+      ComputePresetTargetSpan(target.first, static_cast<int>(palette->size()),
+                              selected_color, preset.bgr555_colors.size());
+  for (int i = 0; i < span.target_count; ++i) {
+    const int pal_idx = span.palette_offset + i;
+    const size_t src_idx = span.preset_offset + static_cast<size_t>(i);
+    (*palette)[pal_idx] = gfx::SnesColor(preset.bgr555_colors[src_idx]);
+    if (static_cast<size_t>(pal_idx) <
+        audition_.original_modified_flags.size()) {
+      (*palette)[pal_idx].set_modified(
+          audition_.original_modified_flags[pal_idx]);
+    }
+  }
+  audition_.preset_id = preset.id;
+  gfx::Arena::Get().NotifyPaletteModified(audition_.group_name,
+                                          audition_.palette_index);
+  return absl::OkStatus();
+}
+
+void PaletteEditor::EndPresetAudition() {
+  if (!audition_.active) {
+    return;
+  }
+  if (game_data()) {
+    if (auto* group =
+            game_data()->palette_groups.get_group(audition_.group_name);
+        group && audition_.palette_index >= 0 &&
+        audition_.palette_index < static_cast<int>(group->size())) {
+      if (auto* palette = group->mutable_palette(audition_.palette_index)) {
+        const size_t limit =
+            std::min(palette->size(), audition_.original_snes_colors.size());
+        for (size_t i = 0; i < limit; ++i) {
+          (*palette)[i] = gfx::SnesColor(audition_.original_snes_colors[i]);
+          if (i < audition_.original_modified_flags.size()) {
+            (*palette)[i].set_modified(audition_.original_modified_flags[i]);
+          }
+        }
+        gfx::Arena::Get().NotifyPaletteModified(audition_.group_name,
+                                                audition_.palette_index);
+      }
+    }
+  }
+  audition_ = PaletteAuditionState{};
+}
+
+absl::Status PaletteEditor::ApplyPresetToActiveRow(
+    const core::PalettePresetEntry& preset) {
+  if (preset.bgr555_colors.empty()) {
+    return absl::InvalidArgumentError("Preset contains no colors to apply");
+  }
+  EndPresetAudition();
+  const auto target = ActivePresetTarget();
+  if (target.first.empty() || target.second < 0 || !game_data()) {
+    return absl::FailedPreconditionError(
+        "No active ROM palette target selected");
+  }
+  auto& manager = gfx::PaletteManager::Get();
+  if (!manager.IsManaging(game_data())) {
+    return absl::FailedPreconditionError(
+        "PaletteManager is not managing active ROM session");
+  }
+  const auto* group = game_data()->palette_groups.get_group(target.first);
+  if (!group || target.second >= static_cast<int>(group->size())) {
+    return absl::NotFoundError("Active palette target is unavailable");
+  }
+  const auto& palette = group->palette_ref(target.second);
+  RefreshPanelReferences();
+  int selected_color = 0;
+  if (const auto* panel = GetPanelForGroup(target.first)) {
+    selected_color = panel->GetSelectedColorIndex();
+  }
+  const PresetTargetSpan span =
+      ComputePresetTargetSpan(target.first, static_cast<int>(palette.size()),
+                              selected_color, preset.bgr555_colors.size());
+  if (span.target_count <= 0) {
+    return absl::InvalidArgumentError(
+        "Preset has no overlapping slots for target palette");
+  }
+
+  manager.BeginBatch();
+  absl::Status status = absl::OkStatus();
+  for (int i = 0; i < span.target_count; ++i) {
+    status.Update(manager.SetColor(
+        target.first, target.second, span.palette_offset + i,
+        gfx::SnesColor(preset.bgr555_colors[span.preset_offset +
+                                            static_cast<size_t>(i)])));
+  }
+  manager.EndBatch();
+  if (!status.ok()) {
+    return status;
+  }
+  return manager.ApplyPreviewChanges();
+}
+
+absl::Status PaletteEditor::SaveActiveRowAsPreset(const std::string& name,
+                                                  const std::string& zone,
+                                                  const std::string& notes) {
+  if (preset_dir_.empty()) {
+    return absl::FailedPreconditionError(
+        "Open a project before saving palette presets");
+  }
+  if (name.empty()) {
+    return absl::InvalidArgumentError("Preset name is required");
+  }
+  const auto target = ActivePresetTarget();
+  if (target.first.empty() || target.second < 0 || !game_data()) {
+    return absl::FailedPreconditionError(
+        "No active ROM palette target selected");
+  }
+  const auto* group = game_data()->palette_groups.get_group(target.first);
+  if (!group || target.second >= static_cast<int>(group->size())) {
+    return absl::NotFoundError("Active palette target is unavailable");
+  }
+  const auto& palette = group->palette_ref(target.second);
+  if (palette.size() == 0) {
+    return absl::FailedPreconditionError("Active palette is empty");
+  }
+
+  RefreshPanelReferences();
+  int selected_color = 0;
+  if (const auto* panel = GetPanelForGroup(target.first)) {
+    selected_color = panel->GetSelectedColorIndex();
+  }
+  const int row_width =
+      RowWidthForGroup(target.first, static_cast<int>(palette.size()));
+  const int row_index =
+      (selected_color >= 0 &&
+       selected_color < static_cast<int>(palette.size()) && row_width > 0)
+          ? (selected_color / row_width)
+          : 0;
+  const int row_start =
+      std::min(row_index * row_width, static_cast<int>(palette.size()) - 1);
+  const int row_end =
+      std::min(row_start + row_width, static_cast<int>(palette.size()));
+
+  core::PalettePresetEntry entry;
+  entry.name = name;
+  entry.zone = zone.empty() ? "Custom" : zone;
+  entry.group = target.first;
+  entry.notes = notes;
+  entry.bgr555_colors.reserve(static_cast<size_t>(row_end - row_start));
+  for (int i = row_start; i < row_end; ++i) {
+    entry.bgr555_colors.push_back(palette[i].snes());
+  }
+  return preset_library_.SavePreset(preset_dir_, std::move(entry));
+}
+
+void PaletteEditor::DrawPalettePresets() {
+  if (ImGui::Button(tr("Reload presets"))) {
+    (void)ReloadPalettePresets();
+  }
+  gui::AutoRegisterLastItem("button", "Reload palette presets");
+  ImGui::SameLine();
+  const auto target = ActivePresetTarget();
+  if (!target.first.empty()) {
+    ImGui::TextDisabled("Target: %s[%d]", target.first.c_str(), target.second);
+  } else {
+    ImGui::TextDisabled("No active ROM target");
+  }
+
+  if (!preset_status_.ok() && preset_dir_.empty()) {
+    ImGui::TextWrapped("%s", std::string(preset_status_.message()).c_str());
+    return;
+  }
+
+  if (audition_.active) {
+    ImGui::TextColored(gui::GetWarningColor(),
+                       "Live Audition Active: %s on %s[%d]",
+                       audition_.preset_id.c_str(),
+                       audition_.group_name.c_str(), audition_.palette_index);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Stop Audition")) {
+      live_audition_enabled_ = false;
+      EndPresetAudition();
+    }
+  }
+
+  if (ImGui::Checkbox("Live Audition (non-destructive hover/click)",
+                      &live_audition_enabled_) &&
+      !live_audition_enabled_) {
+    EndPresetAudition();
+  }
+
+  ImGui::SetNextItemWidth(-1);
+  ImGui::InputTextWithHint("##PalettePresetSearch",
+                           tr("Search presets by name, zone, or notes"),
+                           preset_query_, sizeof(preset_query_));
+
+  std::vector<std::string> zones = {"All"};
+  for (const auto& z : preset_library_.Zones(true)) {
+    zones.push_back(z);
+  }
+  if (preset_zone_index_ < 0 ||
+      preset_zone_index_ >= static_cast<int>(zones.size())) {
+    preset_zone_index_ = 0;
+  }
+  const std::string selected_zone =
+      preset_zone_index_ == 0 ? "" : zones[preset_zone_index_];
+  if (ImGui::BeginCombo("Zone##PresetFilterZone",
+                        zones[preset_zone_index_].c_str())) {
+    for (int i = 0; i < static_cast<int>(zones.size()); ++i) {
+      if (ImGui::Selectable(zones[i].c_str(), i == preset_zone_index_)) {
+        preset_zone_index_ = i;
+      }
+    }
+    ImGui::EndCombo();
+  }
+
+  if (ImGui::CollapsingHeader("Save Active Palette Row as Preset")) {
+    ImGui::InputText("Name##NewPresetName", new_preset_name_,
+                     sizeof(new_preset_name_));
+    static constexpr const char* kZoneItems[] = {
+        "Prison", "Keep", "Basement", "Spire", "Overworld", "Custom"};
+    ImGui::Combo("Zone##NewPresetZone", &new_preset_zone_idx_, kZoneItems,
+                 IM_ARRAYSIZE(kZoneItems));
+    if (new_preset_zone_idx_ == 5) {
+      ImGui::InputText("Custom Zone##NewPresetCustomZone",
+                       new_preset_custom_zone_,
+                       sizeof(new_preset_custom_zone_));
+    }
+    ImGui::InputText("Notes##NewPresetNotes", new_preset_notes_,
+                     sizeof(new_preset_notes_));
+    if (ImGui::Button(ICON_MD_SAVE " Save Preset")) {
+      const std::string chosen_zone =
+          new_preset_zone_idx_ == 5 && new_preset_custom_zone_[0] != '\0'
+              ? std::string(new_preset_custom_zone_)
+              : std::string(kZoneItems[std::clamp(new_preset_zone_idx_, 0, 5)]);
+      const auto save_status = SaveActiveRowAsPreset(
+          new_preset_name_, chosen_zone, new_preset_notes_);
+      if (!save_status.ok()) {
+        if (dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show(std::string(save_status.message()),
+                                            ToastType::kError);
+        }
+      } else {
+        if (dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show("Saved palette preset.",
+                                            ToastType::kSuccess);
+        }
+        new_preset_name_[0] = '\0';
+        new_preset_notes_[0] = '\0';
+      }
+    }
+  }
+
+  const auto entries = preset_library_.Filter(selected_zone, preset_query_);
+  ImGui::TextDisabled("%zu preset(s)", entries.size());
+  ImGui::BeginChild("PalettePresetEntries");
+  for (const auto* entry : entries) {
+    gui::IdScope entry_scope(entry->id.c_str());
+    const bool is_auditioning =
+        audition_.active && audition_.preset_id == entry->id;
+    ImGui::Text("%s  [%s] (%zu colors)", entry->name.c_str(),
+                entry->zone.c_str(), entry->bgr555_colors.size());
+    if (!entry->notes.empty()) {
+      ImGui::TextDisabled("%s", entry->notes.c_str());
+    }
+    for (size_t c = 0; c < entry->bgr555_colors.size(); ++c) {
+      if (c > 0 && (c % 16) != 0) {
+        ImGui::SameLine(0.0f, 2.0f);
+      }
+      ImGui::PushID(static_cast<int>(c));
+      const ImVec4 swatch = gui::ConvertSnesColorToImVec4(
+          gfx::SnesColor(entry->bgr555_colors[c]));
+      ImGui::ColorButton("##PresetSwatch", swatch,
+                         ImGuiColorEditFlags_NoAlpha |
+                             ImGuiColorEditFlags_NoPicker |
+                             ImGuiColorEditFlags_NoTooltip,
+                         ImVec2(14.0f, 14.0f));
+      ImGui::PopID();
+    }
+    if (ImGui::SmallButton(is_auditioning ? "Stop Audition" : "Audition")) {
+      if (is_auditioning) {
+        EndPresetAudition();
+      } else {
+        const auto st = BeginOrUpdatePresetAudition(*entry);
+        if (!st.ok() && dependencies_.toast_manager) {
+          dependencies_.toast_manager->Show(std::string(st.message()),
+                                            ToastType::kError);
+        }
+      }
+    }
+    if (live_audition_enabled_ && ImGui::IsItemHovered() && !is_auditioning) {
+      (void)BeginOrUpdatePresetAudition(*entry);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Apply")) {
+      const auto st = ApplyPresetToActiveRow(*entry);
+      if (!st.ok() && dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(std::string(st.message()),
+                                          ToastType::kError);
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Delete")) {
+      if (audition_.active && audition_.preset_id == entry->id) {
+        EndPresetAudition();
+      }
+      const auto st = preset_library_.RemovePreset(preset_dir_, entry->id);
+      if (!st.ok() && dependencies_.toast_manager) {
+        dependencies_.toast_manager->Show(std::string(st.message()),
+                                          ToastType::kError);
+      }
+      break;
+    }
+    ImGui::Separator();
+  }
+  ImGui::EndChild();
+}
+
 }  // namespace yaze::editor

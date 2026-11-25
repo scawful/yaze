@@ -1,6 +1,7 @@
 #ifndef YAZE_APP_EDITOR_GRAPHICS_CATALOG_TILE_BROWSER_H_
 #define YAZE_APP_EDITOR_GRAPHICS_CATALOG_TILE_BROWSER_H_
 
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -13,6 +14,7 @@
 #include "app/gfx/core/bitmap.h"
 #include "app/gui/canvas/canvas.h"
 #include "app/gui/core/drag_drop.h"
+#include "util/indexed_png.h"
 
 namespace yaze::editor {
 class GraphicsEditorState;
@@ -57,6 +59,10 @@ struct CatalogTileBrowserState {
   gfx::Bitmap staged_bitmap;
   gui::Canvas staged_canvas{"CatalogStagedPreview", ImVec2(256, 256),
                             gui::CanvasGridSize::k8x8};
+  std::function<void(const std::string& file_path, const std::string& label)>
+      open_file_in_image_import;
+  std::function<void(util::PngImage png, const std::string& label, int bpp)>
+      open_png_in_image_import;
 };
 
 // Transactional browser commands shared with automated UI tests. A failed

@@ -1,8 +1,12 @@
 #include "app/editor/graphics/sheet_image_import.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <limits>
 #include <optional>
+#include <set>
+#include <vector>
 
 #ifdef YAZE_WITH_LIBPNG
 #include <png.h>
@@ -342,15 +346,233 @@ std::vector<uint16_t> ReducePalette(std::vector<ColorBin>& bins, int capacity) {
   return centers;
 }
 
-ImportedSheetImage ReduceImage(const util::PngImage& png, int art_height,
-                               int bpp) {
+int Channel8(uint16_t word, int channel) {
+  const int v = Channel(word, channel);
+  return (v << 3) | (v >> 2);
+}
+
+int WeightedRgbDistance(int dr, int dg, int db) {
+  return 2 * dr * dr + 4 * dg * dg + db * db;
+}
+
+bool IsTransparentPixel(const Rgba& pixel,
+                        const SheetImageReduceOptions& options) {
+  if (pixel[3] < 128) {
+    return true;
+  }
+  if (options.transparent_color_key.has_value()) {
+    const auto& key = *options.transparent_color_key;
+    return pixel[0] == key[0] && pixel[1] == key[1] && pixel[2] == key[2];
+  }
+  return false;
+}
+
+int NearestPaletteSlotRgb(int r8, int g8, int b8,
+                          const std::vector<std::array<int, 3>>& slots) {
+  int best = 1;
+  int best_dist = std::numeric_limits<int>::max();
+  for (int i = 1; i < static_cast<int>(slots.size()); ++i) {
+    const int d = WeightedRgbDistance(r8 - slots[i][0], g8 - slots[i][1],
+                                      b8 - slots[i][2]);
+    if (d < best_dist) {
+      best_dist = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+void PopulateImageMetrics(ImportedSheetImage& image, int source_width,
+                          int art_height,
+                          const std::vector<uint16_t>& slot_words,
+                          const util::PngImage& png,
+                          const SheetImageReduceOptions& options) {
+  auto read = [&](int x, int y) -> Rgba {
+    if (png.indexed) {
+      return png.palette[png.indices[static_cast<size_t>(y) * png.width + x]];
+    }
+    return PixelAt(png, x, y);
+  };
+  size_t mapped_opaque = 0;
+  size_t clipped = 0;
+  size_t transparent = 0;
+  std::set<uint8_t> used_indices;
+  for (int y = 0; y < art_height; ++y) {
+    for (int x = 0; x < source_width; ++x) {
+      const uint8_t idx =
+          image.indices[static_cast<size_t>(y) * image.width + x];
+      used_indices.insert(idx);
+      const Rgba pixel = read(x, y);
+      if (IsTransparentPixel(pixel, options) || idx == 0) {
+        ++transparent;
+      } else {
+        ++mapped_opaque;
+        if (idx < slot_words.size() &&
+            SnesWord(pixel) != (slot_words[idx] & 0x7FFF)) {
+          ++clipped;
+        }
+      }
+    }
+  }
+  image.mapped_opaque_pixels = mapped_opaque;
+  image.clipped_color_pixels = clipped;
+  image.transparent_pixels = transparent;
+  image.unique_target_indices_used = used_indices.size();
+}
+
+absl::StatusOr<ImportedSheetImage> QuantizeWithPalette(
+    const util::PngImage& png, int art_height, int bpp,
+    const std::vector<uint16_t>& palette_words,
+    const SheetImageReduceOptions& options, bool strip_removed) {
+  const size_t max_slots = size_t{1} << bpp;
+  const size_t active_slots = std::min(palette_words.size(), max_slots);
+  if (active_slots < 2) {
+    return absl::InvalidArgumentError(
+        "Target palette requires transparent index 0 and at least one opaque "
+        "color");
+  }
+
   ImportedSheetImage image;
   image.source = ImportedImageSource::kReduced;
-  image.strip_removed = art_height != png.height;
+  image.strip_removed = strip_removed;
   image.width = (png.width + 7) / 8 * 8;
   image.height = (art_height + 7) / 8 * 8;
   image.indices.assign(static_cast<size_t>(image.width) * image.height, 0);
   image.palette.push_back({0, 0, 0, 0});
+
+  std::vector<uint16_t> active_words(active_slots, 0);
+  std::vector<std::array<int, 3>> slot_rgb(active_slots);
+  std::vector<uint16_t> opaque_centers;
+  opaque_centers.reserve(active_slots - 1);
+  for (size_t i = 1; i < active_slots; ++i) {
+    const uint16_t word = static_cast<uint16_t>(palette_words[i] & 0x7FFF);
+    active_words[i] = word;
+    opaque_centers.push_back(word);
+    const auto rgba = OpaqueSnesColor(word);
+    image.palette.push_back(rgba);
+    slot_rgb[i] = {Channel8(word, 0), Channel8(word, 1), Channel8(word, 2)};
+  }
+  // Include unused inks so a source swatch can be reassigned to any slot.
+  image.palette.resize(max_slots, Rgba{0, 0, 0, 255});
+
+  auto read = [&](int x, int y) -> Rgba {
+    if (png.indexed) {
+      return png.palette[png.indices[static_cast<size_t>(y) * png.width + x]];
+    }
+    return PixelAt(png, x, y);
+  };
+
+  if (options.dither == SheetImageDither::kNone) {
+    for (int y = 0; y < art_height; ++y) {
+      for (int x = 0; x < png.width; ++x) {
+        const Rgba pixel = read(x, y);
+        if (IsTransparentPixel(pixel, options)) {
+          continue;
+        }
+        const uint8_t idx = static_cast<uint8_t>(
+            1 + NearestColor(SnesWord(pixel), opaque_centers));
+        image.indices[static_cast<size_t>(y) * image.width + x] = idx;
+      }
+    }
+  } else if (options.dither == SheetImageDither::kBayer4x4) {
+    static constexpr int kBayer4[4][4] = {
+        {0, 8, 2, 10},
+        {12, 4, 14, 6},
+        {3, 11, 1, 9},
+        {15, 7, 13, 5},
+    };
+    for (int y = 0; y < art_height; ++y) {
+      for (int x = 0; x < png.width; ++x) {
+        const Rgba pixel = read(x, y);
+        if (IsTransparentPixel(pixel, options)) {
+          continue;
+        }
+        const float bias =
+            ((static_cast<float>(kBayer4[y & 3][x & 3]) + 0.5f) / 16.0f -
+             0.5f) *
+            40.0f;
+        const int r8 =
+            std::clamp(static_cast<int>(std::lround(pixel[0] + bias)), 0, 255);
+        const int g8 =
+            std::clamp(static_cast<int>(std::lround(pixel[1] + bias)), 0, 255);
+        const int b8 =
+            std::clamp(static_cast<int>(std::lround(pixel[2] + bias)), 0, 255);
+        const int idx = NearestPaletteSlotRgb(r8, g8, b8, slot_rgb);
+        image.indices[static_cast<size_t>(y) * image.width + x] =
+            static_cast<uint8_t>(idx);
+      }
+    }
+  } else {
+    // Floyd-Steinberg error diffusion restricted to opaque pixels so transparent
+    // background areas never absorb or leak quantization error.
+    const size_t src_count = static_cast<size_t>(png.width) * art_height;
+    std::vector<float> work_r(src_count, 0.0f);
+    std::vector<float> work_g(src_count, 0.0f);
+    std::vector<float> work_b(src_count, 0.0f);
+    std::vector<uint8_t> opaque_mask(src_count, 0);
+    for (int y = 0; y < art_height; ++y) {
+      for (int x = 0; x < png.width; ++x) {
+        const size_t pos = static_cast<size_t>(y) * png.width + x;
+        const Rgba pixel = read(x, y);
+        if (!IsTransparentPixel(pixel, options)) {
+          opaque_mask[pos] = 1;
+          work_r[pos] = static_cast<float>(pixel[0]);
+          work_g[pos] = static_cast<float>(pixel[1]);
+          work_b[pos] = static_cast<float>(pixel[2]);
+        }
+      }
+    }
+    auto distribute = [&](int nx, int ny, float er, float eg, float eb,
+                          float weight) {
+      if (nx < 0 || nx >= png.width || ny < 0 || ny >= art_height) {
+        return;
+      }
+      const size_t npos = static_cast<size_t>(ny) * png.width + nx;
+      if (!opaque_mask[npos]) {
+        return;
+      }
+      work_r[npos] = std::clamp(work_r[npos] + er * weight, 0.0f, 255.0f);
+      work_g[npos] = std::clamp(work_g[npos] + eg * weight, 0.0f, 255.0f);
+      work_b[npos] = std::clamp(work_b[npos] + eb * weight, 0.0f, 255.0f);
+    };
+    for (int y = 0; y < art_height; ++y) {
+      for (int x = 0; x < png.width; ++x) {
+        const size_t pos = static_cast<size_t>(y) * png.width + x;
+        if (!opaque_mask[pos]) {
+          continue;
+        }
+        const int r8 =
+            std::clamp(static_cast<int>(std::lround(work_r[pos])), 0, 255);
+        const int g8 =
+            std::clamp(static_cast<int>(std::lround(work_g[pos])), 0, 255);
+        const int b8 =
+            std::clamp(static_cast<int>(std::lround(work_b[pos])), 0, 255);
+        const int idx = NearestPaletteSlotRgb(r8, g8, b8, slot_rgb);
+        image.indices[static_cast<size_t>(y) * image.width + x] =
+            static_cast<uint8_t>(idx);
+        const float er = std::clamp(static_cast<float>(r8 - slot_rgb[idx][0]),
+                                    -64.0f, 64.0f);
+        const float eg = std::clamp(static_cast<float>(g8 - slot_rgb[idx][1]),
+                                    -64.0f, 64.0f);
+        const float eb = std::clamp(static_cast<float>(b8 - slot_rgb[idx][2]),
+                                    -64.0f, 64.0f);
+        distribute(x + 1, y, er, eg, eb, 7.0f / 16.0f);
+        distribute(x - 1, y + 1, er, eg, eb, 3.0f / 16.0f);
+        distribute(x, y + 1, er, eg, eb, 5.0f / 16.0f);
+        distribute(x + 1, y + 1, er, eg, eb, 1.0f / 16.0f);
+      }
+    }
+  }
+
+  image.max_index = MaxIndex(image.indices);
+  PopulateImageMetrics(image, png.width, art_height, active_words, png,
+                       options);
+  return image;
+}
+
+absl::StatusOr<ImportedSheetImage> ReduceImage(
+    const util::PngImage& png, int art_height, int bpp,
+    const SheetImageReduceOptions& options, bool strip_removed) {
   auto read = [&](int x, int y) -> Rgba {
     if (png.indexed) {
       return png.palette[png.indices[static_cast<size_t>(y) * png.width + x]];
@@ -362,7 +584,7 @@ ImportedSheetImage ReduceImage(const util::PngImage& png, int art_height,
   for (int y = 0; y < art_height; ++y) {
     for (int x = 0; x < png.width; ++x) {
       const auto pixel = read(x, y);
-      if (pixel[3] >= 128)
+      if (!IsTransparentPixel(pixel, options))
         ++histogram[SnesWord(pixel)];
     }
   }
@@ -374,24 +596,26 @@ ImportedSheetImage ReduceImage(const util::PngImage& png, int art_height,
   auto centers = ReducePalette(bins, (1 << bpp) - 1);
   std::sort(centers.begin(), centers.end());
   centers.erase(std::unique(centers.begin(), centers.end()), centers.end());
-  for (const auto word : centers)
-    image.palette.push_back(OpaqueSnesColor(word));
-  // Include unused inks so a source swatch can be reassigned to any slot.
-  image.palette.resize(1 << bpp, Rgba{0, 0, 0, 255});
-  std::vector<uint8_t> lookup(histogram.size());
-  for (const auto& bin : bins)
-    lookup[bin.word] = 1 + NearestColor(bin.word, centers);
-  for (int y = 0; y < art_height; ++y) {
-    for (int x = 0; x < png.width; ++x) {
-      const auto pixel = read(x, y);
-      if (pixel[3] >= 128) {
-        image.indices[static_cast<size_t>(y) * image.width + x] =
-            lookup[SnesWord(pixel)];
-      }
-    }
+  std::vector<uint16_t> palette_words;
+  palette_words.reserve(1 + centers.size());
+  palette_words.push_back(0);
+  palette_words.insert(palette_words.end(), centers.begin(), centers.end());
+  if (palette_words.size() < 2) {
+    // Fully transparent input: still return a valid transparent reduced image.
+    ImportedSheetImage empty;
+    empty.source = ImportedImageSource::kReduced;
+    empty.strip_removed = strip_removed;
+    empty.width = (png.width + 7) / 8 * 8;
+    empty.height = (art_height + 7) / 8 * 8;
+    empty.indices.assign(static_cast<size_t>(empty.width) * empty.height, 0);
+    empty.palette.assign(size_t{1} << bpp, Rgba{0, 0, 0, 255});
+    empty.palette[0] = {0, 0, 0, 0};
+    empty.transparent_pixels = static_cast<size_t>(png.width) * art_height;
+    empty.unique_target_indices_used = 1;
+    return empty;
   }
-  image.max_index = MaxIndex(image.indices);
-  return image;
+  return QuantizeWithPalette(png, art_height, bpp, palette_words, options,
+                             strip_removed);
 }
 
 }  // namespace
@@ -405,6 +629,12 @@ absl::StatusOr<ImportedSheetImage> ImportSheetImage(const util::PngImage& png) {
 
 absl::StatusOr<ImportedSheetImage> PrepareImportedSheetImage(
     const util::PngImage& png, SheetImageColorMode mode, int bpp) {
+  return PrepareImportedSheetImage(png, mode, bpp, SheetImageReduceOptions{});
+}
+
+absl::StatusOr<ImportedSheetImage> PrepareImportedSheetImage(
+    const util::PngImage& png, SheetImageColorMode mode, int bpp,
+    const SheetImageReduceOptions& options) {
   if (bpp < 2 || bpp > 4) {
     return absl::InvalidArgumentError("Choose 2, 3 or 4 bits per pixel");
   }
@@ -412,11 +642,47 @@ absl::StatusOr<ImportedSheetImage> PrepareImportedSheetImage(
   if (!valid.ok())
     return valid;
   auto exact = png.indexed ? ImportIndexed(png) : ImportPaletteStrip(png);
+  const bool strip_removed = exact.ok() && exact->strip_removed;
+  const int art_height = strip_removed ? png.height - kSwatchSize : png.height;
+
   if (mode == SheetImageColorMode::kExact ||
       (mode == SheetImageColorMode::kAutomatic && exact.ok())) {
-    return exact;
+    if (!exact.ok()) {
+      return exact.status();
+    }
+    auto image = std::move(*exact);
+    auto read = [&](int x, int y) -> Rgba {
+      if (png.indexed) {
+        return png.palette[png.indices[static_cast<size_t>(y) * png.width + x]];
+      }
+      return PixelAt(png, x, y);
+    };
+    if (options.transparent_color_key.has_value()) {
+      for (int y = 0; y < art_height; ++y) {
+        for (int x = 0; x < png.width; ++x) {
+          if (IsTransparentPixel(read(x, y), options)) {
+            image.indices[static_cast<size_t>(y) * image.width + x] = 0;
+          }
+        }
+      }
+      image.max_index = MaxIndex(image.indices);
+    }
+    std::vector<uint16_t> words;
+    words.reserve(image.palette.size());
+    for (const auto& c : image.palette) {
+      words.push_back(SnesWord(c));
+    }
+    PopulateImageMetrics(image, png.width, art_height, words, png, options);
+    return image;
   }
-  return ReduceImage(png, exact.ok() ? exact->height : png.height, bpp);
+
+  if (mode == SheetImageColorMode::kTargetPalette) {
+    return QuantizeWithPalette(png, art_height, bpp,
+                               options.target_palette_bgr555, options,
+                               strip_removed);
+  }
+
+  return ReduceImage(png, art_height, bpp, options, strip_removed);
 }
 
 absl::Status SetImportedSheetColor(ImportedSheetImage& image, int index,

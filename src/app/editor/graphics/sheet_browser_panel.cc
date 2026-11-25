@@ -195,17 +195,28 @@ void SheetBrowserPanel::DrawSourceContextBanner() {
     ImGui::SameLine();
     ImGui::TextDisabled("%s · Pg %zu/%zu", label.c_str(),
                         active_custom->second + 1, total_pages);
+  } else if (const auto* src =
+                 state_ != nullptr ? state_->SourceTarget() : nullptr;
+             src != nullptr && src->is_4bpp_preview) {
+    ImGui::TextColored(gui::GetPrimaryVec4(), "%s", src->FormatBadge().c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", src->label.c_str());
   } else if (state_ != nullptr && state_->active_scratch_asset_id.has_value()) {
     ImGui::TextColored(gui::GetInfoColor(), "[Scratch]");
     ImGui::SameLine();
     ImGui::TextDisabled(tr("Editing detached scratch asset"));
   } else if (state_ != nullptr) {
-    ImGui::TextColored(gui::GetInfoColor(), "[ROM 3bpp]");
-    ImGui::SameLine();
-    ImGui::TextDisabled("Sheet $%02X%s", state_->current_sheet_id,
-                        IsSourceBackedSheet(state_->current_sheet_id)
-                            ? " · Source-backed"
-                            : "");
+    const auto* preview_sel = state_->PreviewPalette(state_->current_sheet_id);
+    const auto* src_target = state_->SourceTarget();
+    const bool high_half =
+        (preview_sel != nullptr && preview_sel->half_offset >= 8) ||
+        (src_target != nullptr && src_target->IsHighHalf3bpp());
+    ImGui::TextColored(gui::GetInfoColor(), "[3BPP · 0-7 %s · Sheet $%02X]",
+                       high_half ? "Hi" : "Lo", state_->current_sheet_id);
+    if (IsSourceBackedSheet(state_->current_sheet_id)) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("· Source-backed");
+    }
   }
   gui::AutoRegisterLastItem("text", "Browser active source badge");
   const float btn_w = ImGui::CalcTextSize("Hover Details").x +
@@ -1874,7 +1885,20 @@ void SheetBrowserPanel::DrawHoverInspector(int sheet_id,
 }
 
 void SheetBrowserPanel::DrawSearchBar() {
-  ImGui::TextColored(gui::GetInfoColor(), "[ROM 3bpp]");
+  if (const auto* src = state_ != nullptr ? state_->SourceTarget() : nullptr;
+      src != nullptr && src->is_4bpp_preview) {
+    ImGui::TextColored(gui::GetPrimaryVec4(), "%s", src->FormatBadge().c_str());
+  } else if (state_ != nullptr) {
+    const auto* preview_sel = state_->PreviewPalette(state_->current_sheet_id);
+    const auto* src_target = state_->SourceTarget();
+    const bool high_half =
+        (preview_sel != nullptr && preview_sel->half_offset >= 8) ||
+        (src_target != nullptr && src_target->IsHighHalf3bpp());
+    ImGui::TextColored(gui::GetInfoColor(), "[3BPP · 0-7 %s · Sheet $%02X]",
+                       high_half ? "Hi" : "Lo", state_->current_sheet_id);
+  } else {
+    ImGui::TextColored(gui::GetInfoColor(), "[3BPP · 0-7 Lo/Hi]");
+  }
   ImGui::SameLine();
   ImGui::SetNextItemWidth(gui::LayoutHelpers::GetHexInputWidth() + 18.0f);
   if (ImGui::InputTextWithHint("##SheetSearch", tr("Hex 00-FE"), search_buffer_,

@@ -277,11 +277,17 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
       : roomset_source == zelda3::OverworldRoomsetSource::kSharedSessionGroup
           ? absl::StrFormat("%s $%02X", tr("Group"), area_gfx)
           : std::string(tr("Native"));
+  const std::string format_badge =
+      map->HasGraphicsPreview()
+          ? absl::StrFormat("[4BPP · 0-15 · Project Preview (%zu)]",
+                            map->graphics_preview().size())
+          : std::string("[3BPP · 0-7 Lo/Hi]");
   const std::string banner_text =
       selected_map != property_map
-          ? absl::StrFormat("Area $%02X (Map $%02X) · %s", property_map,
-                            selected_map, mode_badge)
-          : absl::StrFormat("Area $%02X · %s", property_map, mode_badge);
+          ? absl::StrFormat("Area $%02X (Map $%02X) · %s · %s", property_map,
+                            selected_map, mode_badge, format_badge)
+          : absl::StrFormat("Area $%02X · %s · %s", property_map, mode_badge,
+                            format_badge);
 
   const bool show_enable_gfx_save =
       group_editable && !core::FeatureFlags::get().kSaveGfxGroups;
@@ -427,7 +433,10 @@ void DrawAreaGraphicsControls(OverworldEditor* editor,
 
           ImGui::TextDisabled("%s", tr(kSlotHeaders[slot]));
           ImGui::SameLine();
-          ImGui::Text("$%02X", resolved);
+          const bool high_half =
+              slot == 0 || slot == 3 || slot == 4 || slot == 5;
+          ImGui::Text("[3BPP · 0-7 %s · Sheet $%02X]", high_half ? "Hi" : "Lo",
+                      resolved);
 
           const float preview_w =
               std::max(48.0f, ImGui::GetContentRegionAvail().x);

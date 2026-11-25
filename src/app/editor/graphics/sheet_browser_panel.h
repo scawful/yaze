@@ -110,6 +110,16 @@ class SheetBrowserPanel : public WindowContent {
     label_importer_ = std::move(importer);
   }
 
+  void SetOpenInImageImportCallbacks(
+      std::function<void(const std::string& file_path,
+                         const std::string& label)>
+          open_file,
+      std::function<void(util::PngImage png, const std::string& label, int bpp)>
+          open_png) {
+    catalog_browser_.open_file_in_image_import = std::move(open_file);
+    catalog_browser_.open_png_in_image_import = std::move(open_png);
+  }
+
   /**
    * @brief Where PNG imports push their undo steps. Unset means no undo.
    */

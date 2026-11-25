@@ -229,9 +229,17 @@ class GraphicsEditorState {
       on_before_sheet_selected();
     source_context->selected_target = index;
     const auto& target = source_context->targets[index];
+    current_color_index = 0;
+    if (target.is_4bpp_preview) {
+      if (on_preview_target_selected) {
+        on_preview_target_selected(index);
+      }
+      return;
+    }
+    active_scratch_asset_id.reset();
+    requested_scratch_tab.reset();
     SelectSheet(target.sheet_id);
     requested_sheet_tab = target.sheet_id;
-    current_color_index = 0;
     HighlightTile(target.sheet_id, target.tile_index, target.label, 8.0);
   }
 
@@ -245,6 +253,7 @@ class GraphicsEditorState {
   // --- Callbacks for cross-panel communication ---
   std::function<void()> on_before_sheet_selected;
   std::function<void(uint16_t)> on_sheet_selected;
+  std::function<void(size_t)> on_preview_target_selected;
   std::function<void()> on_tool_changed;
   std::function<void(uint16_t)> on_sheet_modified;
 

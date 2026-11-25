@@ -4,6 +4,7 @@
 #include <deque>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -13,6 +14,7 @@
 #include "app/gfx/types/snes_color.h"
 #include "app/gfx/types/snes_palette.h"
 #include "core/palette_catalog.h"
+#include "core/palette_preset_library.h"
 #include "imgui/imgui.h"
 #include "rom/rom.h"
 
@@ -84,6 +86,7 @@ class PaletteEditor : public Editor {
     type_ = EditorType::kPalette;
     custom_palette_.push_back(gfx::SnesColor(0x7FFF));
   }
+  ~PaletteEditor() override;
 
   void SetDependencies(const EditorDependencies& deps) override;
   void Initialize() override;
@@ -120,6 +123,9 @@ class PaletteEditor : public Editor {
    * @param palette_index The palette index within the group
    */
   void JumpToPalette(const std::string& group_name, int palette_index);
+  void SetSelectedGroup(const std::string& group_name) {
+    selected_group_ = group_name;
+  }
 
   /**
    * @brief Open and pin a specific palette group panel floating beside the
@@ -134,10 +140,35 @@ class PaletteEditor : public Editor {
   }
   const absl::Status& palette_catalog_status() const { return catalog_status_; }
 
+  struct PaletteAuditionState {
+    bool active = false;
+    std::string preset_id;
+    std::string group_name;
+    int palette_index = -1;
+    std::vector<uint16_t> original_snes_colors;
+    std::vector<bool> original_modified_flags;
+  };
+
+  absl::Status ReloadPalettePresets();
+  const core::PalettePresetLibrary& palette_presets() const {
+    return preset_library_;
+  }
+  const PaletteAuditionState& audition_state() const { return audition_; }
+  std::pair<std::string, int> ActivePresetTarget() const;
+  absl::Status BeginOrUpdatePresetAudition(
+      const core::PalettePresetEntry& preset);
+  void EndPresetAudition();
+  absl::Status ApplyPresetToActiveRow(const core::PalettePresetEntry& preset);
+  absl::Status SaveActiveRowAsPreset(const std::string& name,
+                                     const std::string& zone,
+                                     const std::string& notes);
+
  private:
   void DrawControlPanel();
   void DrawPaletteCatalog();
+  void DrawPalettePresets();
   void RefreshPaletteCatalogIfChanged();
+  void RefreshPalettePresetsIfChanged();
   void DrawQuickAccessPanel();
   void DrawCustomPalettePanel();
   void RefreshPanelReferences();
@@ -159,7 +190,20 @@ class PaletteEditor : public Editor {
   char catalog_query_[256] = {};
   int catalog_world_ = 0;
   int catalog_use_ = 0;
-  bool show_catalog_ = false;
+  int control_tab_ = 0;  // 0 = Palettes, 1 = Presets, 2 = Catalog
+
+  core::PalettePresetLibrary preset_library_;
+  absl::Status preset_status_;
+  std::string preset_dir_;
+  const project::YazeProject* preset_project_ = nullptr;
+  int preset_zone_index_ = 0;
+  char preset_query_[256] = {};
+  char new_preset_name_[128] = {};
+  int new_preset_zone_idx_ = 0;
+  char new_preset_custom_zone_[64] = {};
+  char new_preset_notes_[256] = {};
+  bool live_audition_enabled_ = false;
+  PaletteAuditionState audition_;
 
   // Legacy methods (for backward compatibility if needed)
   void DrawQuickAccessTab();

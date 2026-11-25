@@ -424,6 +424,8 @@ class OverworldEditor : public Editor, public gfx::GfxContext {
    */
   absl::Status LoadGraphics();
   absl::Status SyncProjectGraphicsPreview(bool force = false);
+  absl::Status CommitGraphicsPreviewTile(int parent_map_id, uint16_t char_id,
+                                         const std::array<uint8_t, 64>& pixels);
 
   // ===========================================================================
   // Entity Interaction API

@@ -263,8 +263,14 @@ void Tile16Editor::DrawTile16Metadata() {
               sheet.sheet_id < static_cast<int>(zelda3::kNumGfxSheets);
         }
       }
-      if (sheet.available) {
-        ImGui::TextDisabled("%s %d  %s 0x%02X  #%d", tr("Slot"), sheet.slot,
+      if (sheet.is_4bpp_preview) {
+        ImGui::TextColored(gui::GetPrimaryVec4(),
+                           "[4BPP · 0-15 · Project Preview]");
+      } else if (sheet.available) {
+        const bool high_half = sheet.slot == 0 || sheet.slot == 3 ||
+                               sheet.slot == 4 || sheet.slot == 5;
+        ImGui::TextDisabled("%s %d  [3BPP · 0-7 %s · %s $%02X] #%d", tr("Slot"),
+                            sheet.slot, high_half ? "Hi" : "Lo",
                             sheet.animated_sheet ? tr("Anim") : tr("Sheet"),
                             sheet.sheet_id, sheet.index_in_sheet);
       } else {
@@ -281,7 +287,7 @@ void Tile16Editor::DrawTile16Metadata() {
       }
       {
         const bool can_open =
-            (sheet.available &&
+            ((sheet.available || sheet.is_4bpp_preview) &&
              (open_graphics_for_quadrant_ || services_.open_tile8_sheet));
         gui::DisabledScope sheet_disabled(!can_open);
         if (ImGui::SmallButton(tr("Edit Graphics"))) {
@@ -297,7 +303,7 @@ void Tile16Editor::DrawTile16Metadata() {
           status_ = open_status;
         }
       }
-      if (!sheet.available ||
+      if ((!sheet.available && !sheet.is_4bpp_preview) ||
           (!open_graphics_for_quadrant_ && !services_.open_tile8_sheet)) {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
           ImGui::SetTooltip("%s",
@@ -306,8 +312,11 @@ void Tile16Editor::DrawTile16Metadata() {
       } else if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip(
             "%s",
-            tr("Open this quadrant's sheet in Graphics Editor with live map "
-               "palette & preview."));
+            sheet.is_4bpp_preview
+                ? tr("Open this 4bpp project preview tile in Graphics Editor "
+                     "with full 0-15 colors.")
+                : tr("Open this quadrant's sheet in Graphics Editor with live "
+                     "map palette & preview."));
       }
       ImGui::EndGroup();
       ImGui::PopID();
@@ -900,15 +909,31 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
       ImGui::Image((ImTextureID)(intptr_t)tile8_texture, ImVec2(24, 24));
     }
 
+    Tile8SheetSource described;
+    if (services_.describe_tile8) {
+      described = services_.describe_tile8(session_.current_tile8());
+    }
     const int sheet_idx = GetSheetIndexForTile8(session_.current_tile8());
     const uint16_t resolved_sheet = GetSlotSheetId(sheet_idx);
     ImGui::SameLine();
-    if (sheet_idx >= 0 && sheet_idx < 8 &&
-        resolved_sheet < zelda3::kNumGfxSheets) {
+    if (described.is_4bpp_preview && services_.open_tile8_sheet) {
+      if (ImGui::SmallButton(
+              ICON_MD_EDIT " [4BPP · 0-15 · Project Preview]##EditPreviewT8")) {
+        draw_status.Update(
+            services_.open_tile8_sheet(session_.current_tile8()));
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "%s", tr("Edit this 4bpp project preview tile in Graphics Editor"));
+      }
+    } else if (sheet_idx >= 0 && sheet_idx < 8 &&
+               resolved_sheet < zelda3::kNumGfxSheets) {
+      const bool high_half =
+          sheet_idx == 0 || sheet_idx == 3 || sheet_idx == 4 || sheet_idx == 5;
       if (services_.open_tile8_sheet) {
-        const std::string sheet_btn =
-            absl::StrFormat("%s Sheet $%02X (S%d)##EditCurrentTile8Sheet",
-                            ICON_MD_EDIT, resolved_sheet, sheet_idx);
+        const std::string sheet_btn = absl::StrFormat(
+            "%s [3BPP · 0-7 %s · Sheet $%02X]##EditCurrentTile8Sheet",
+            ICON_MD_EDIT, high_half ? "Hi" : "Lo", resolved_sheet);
         if (ImGui::SmallButton(sheet_btn.c_str())) {
           draw_status.Update(
               services_.open_tile8_sheet(session_.current_tile8()));
@@ -920,7 +945,8 @@ absl::Status Tile16Editor::DrawTile16EditorWorkbenchColumn(
               resolved_sheet, sheet_idx);
         }
       } else {
-        ImGui::TextDisabled("Slot %d ($%02X)", sheet_idx, resolved_sheet);
+        ImGui::TextDisabled("[3BPP · 0-7 %s · Sheet $%02X]",
+                            high_half ? "Hi" : "Lo", resolved_sheet);
       }
     } else {
       ImGui::TextDisabled(tr("G%d"), sheet_idx);

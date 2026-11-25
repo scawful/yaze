@@ -111,6 +111,19 @@ class GraphicsScratchView : public WindowContent {
   absl::Status OpenCustomSheetPage(const core::CustomGfxManifest& manifest,
                                    const core::CustomGfxAsset& asset,
                                    size_t page_index);
+  // Opens or updates an in-memory 4bpp scratch buffer representing a project
+  // preview tile (for example, Overworld HasGraphicsPreview overrides) so
+  // PixelEditorPanel can inspect and edit all 16 colors live.
+  absl::StatusOr<uint64_t> OpenPreviewTargetAsset(
+      const std::string& name, uint16_t tile_index,
+      const std::array<uint8_t, 64>& tile_pixels,
+      const gfx::SnesPalette& palette);
+  bool IsPreviewBridgeAsset(uint64_t id) const {
+    return preview_bridge_assets_.contains(id);
+  }
+  void SetAssetMutatedCallback(std::function<void(uint64_t)> callback) {
+    on_asset_mutated_ = std::move(callback);
+  }
   // Stages the bound page into its `.bin` container with rollback protection
   // and runs the asset's sync command asynchronously via BackgroundCommandTask.
   // Published baselines, dirty state, and preview cache callbacks advance only
@@ -253,6 +266,8 @@ class GraphicsScratchView : public WindowContent {
   std::string sync_error_;
   std::function<void(uint64_t)> open_in_pixel_editor_;
   std::function<void(const std::string&, size_t)> on_custom_sheet_saved_;
+  std::function<void(uint64_t)> on_asset_mutated_;
+  std::set<uint64_t> preview_bridge_assets_;
   std::function<absl::Status(uint16_t)> apply_validator_;
   std::function<absl::Status(const std::string&)> export_validator_;
   ScratchPreviewCallback preview_callback_;

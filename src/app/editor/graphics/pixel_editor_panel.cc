@@ -466,12 +466,28 @@ void PixelEditorPanel::DrawActiveContextBar() {
       }
     }
   } else if (scratch != nullptr) {
-    draw_context_pill(
-        absl::StrFormat("[Scratch %dbpp] %s", scratch->bpp, scratch->name),
-        gui::GetInfoColor());
+    const auto* src = state_->SourceTarget();
+    if (src != nullptr && src->is_4bpp_preview && scratch_view_ != nullptr &&
+        scratch_view_->IsPreviewBridgeAsset(scratch->id)) {
+      draw_context_pill(src->FormatBadge(), gui::GetPrimaryVec4());
+    } else {
+      draw_context_pill(
+          absl::StrFormat("[Scratch %dbpp] %s", scratch->bpp, scratch->name),
+          gui::GetInfoColor());
+    }
   } else {
+    bool high_half = false;
+    if (const auto* preview_sel =
+            state_->PreviewPalette(state_->current_sheet_id);
+        preview_sel != nullptr && preview_sel->half_offset >= 8) {
+      high_half = true;
+    } else if (const auto* src = state_->SourceTarget();
+               src != nullptr && src->IsHighHalf3bpp()) {
+      high_half = true;
+    }
     draw_context_pill(
-        absl::StrFormat("[ROM 3bpp] Sheet $%02X", state_->current_sheet_id),
+        absl::StrFormat("[3BPP · 0-7 %s · Sheet $%02X]",
+                        high_half ? "Hi" : "Lo", state_->current_sheet_id),
         gui::GetInfoColor());
   }
 
@@ -2675,10 +2691,16 @@ void PixelEditorPanel::DrawColorPicker() {
         scratch_view_ ? scratch_view_->BindingFor(scratch->id) : nullptr;
     const uint16_t depth_mask = core::CustomGfxFullIndexMask(scratch->bpp);
 
-    const char* fmt_badge = scratch->bpp == 4 ? "[4BPP · 0–15 · Full 16-Color]"
-                            : scratch->bpp == 3
-                                ? "[3BPP · 0–7 · Low Half (0–7)]"
-                                : "[2BPP · 0–3 · 4-Color]";
+    const auto* src = state_->SourceTarget();
+    const bool is_4bpp_preview =
+        (src != nullptr && src->is_4bpp_preview) ||
+        (scratch_view_ != nullptr &&
+         scratch_view_->IsPreviewBridgeAsset(scratch->id));
+    const char* fmt_badge =
+        is_4bpp_preview     ? "[4BPP · 0-15 · Project Preview]"
+        : scratch->bpp == 4 ? "[4BPP · 0–15 · Full 16-Color]"
+        : scratch->bpp == 3 ? "[3BPP · 0–7 · Low Half (0–7)]"
+                            : "[2BPP · 0–3 · 4-Color]";
     ImGui::TextColored(
         scratch->bpp == 4 ? gui::GetInfoColor() : gui::GetWarningColor(), "%s",
         fmt_badge);
@@ -2793,9 +2815,11 @@ void PixelEditorPanel::DrawColorPicker() {
       high_half = true;
     }
 
-    ImGui::TextColored(gui::GetInfoColor(), "%s",
-                       high_half ? "[3BPP · 0–7 · High Half (8–15)]"
-                                 : "[3BPP · 0–7 · Low Half (0–7)]");
+    ImGui::TextColored(
+        gui::GetInfoColor(), "%s",
+        absl::StrFormat("[3BPP · 0-7 %s · Sheet $%02X]",
+                        high_half ? "Hi" : "Lo", state_->current_sheet_id)
+            .c_str());
 
     // Selection is an index, not a cached RGB value. Resolve it again when the
     // sheet, palette row, or source context changes. Index zero stays
@@ -3077,9 +3101,13 @@ void PixelEditorPanel::DrawStatusBar() {
     if (state_->modified_sheets.contains(state_->current_sheet_id)) {
       status += tr(" | Modified");
     }
-  } else if (scratch_view_ && state_->active_scratch_asset_id.has_value() &&
-             scratch_view_->IsAssetDirty(*state_->active_scratch_asset_id)) {
-    status += tr(" | Modified");
+  } else if (scratch_view_ && state_->active_scratch_asset_id.has_value()) {
+    if (const auto* src = state_->SourceTarget(); src != nullptr) {
+      absl::StrAppend(&status, " | ", src->FormatBadge());
+    }
+    if (scratch_view_->IsAssetDirty(*state_->active_scratch_asset_id)) {
+      status += tr(" | Modified");
+    }
   }
   if (!history_error_.empty())
     status += " | " + history_error_;

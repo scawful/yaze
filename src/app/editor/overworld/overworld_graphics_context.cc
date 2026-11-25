@@ -15,6 +15,83 @@
 #include "zelda3/overworld/tile16_metadata.h"
 
 namespace yaze::editor {
+namespace {
+
+std::string Tile8FormatNote(const zelda3::OverworldMap& map,
+                            const GraphicsEditTarget& target) {
+  if (target.is_4bpp_preview) {
+    return " Edits update the live 4bpp project preview buffer [0-15].";
+  }
+  if (map.HasGraphicsPreview()) {
+    return " Preview-overridden tiles on this map use [4BPP · 0-15 · Project "
+           "Preview].";
+  }
+  return {};
+}
+
+absl::StatusOr<GraphicsEditTarget> MakeOverworldPreviewTarget(
+    const zelda3::OverworldMap& map, int tile8_id, int palette_row,
+    std::optional<int> quadrant, std::optional<int> tile16_id,
+    uint8_t orientation_mask, const zelda3::GameData* owner) {
+  if (tile8_id < 0) {
+    return absl::UnimplementedError(
+        "This Tile8 does not address an overworld preview tile");
+  }
+  const uint16_t char_id = static_cast<uint16_t>(tile8_id);
+  const auto preview_it = map.graphics_preview().find(char_id);
+  if (preview_it == map.graphics_preview().end()) {
+    return absl::NotFoundError("Tile8 is not in map graphics preview");
+  }
+  if (palette_row < 0 || palette_row >= 8) {
+    return absl::FailedPreconditionError(
+        "Selected map palette row is out of range");
+  }
+  const size_t base = static_cast<size_t>(palette_row) * 16;
+  const auto& colors = map.current_palette();
+  if (colors.size() < base + 16) {
+    return absl::FailedPreconditionError(
+        "Selected map palette is not resolved for 4bpp preview");
+  }
+  std::vector<gfx::SnesColor> display_colors;
+  display_colors.reserve(16);
+  for (int i = 0; i < 16; ++i) {
+    display_colors.push_back(colors[base + i]);
+  }
+  display_colors[0].set_transparent(true);
+
+  const int slot = tile8_id / 64;
+  uint16_t sheet_id = 0;
+  if (slot >= 0 && slot < 8 && map.GraphicsSlotHasSource(slot) &&
+      map.static_graphics(slot) < zelda3::kNumGfxSheets) {
+    sheet_id = map.static_graphics(slot);
+  }
+  std::string label;
+  if (tile16_id.has_value() && quadrant.has_value()) {
+    label = absl::StrFormat(
+        "Tile16 %03X / quadrant %d / tile %03X / 4bpp preview / row %d [0-15]",
+        *tile16_id, *quadrant + 1, tile8_id, palette_row);
+  } else {
+    label = absl::StrFormat("Tile8 %03X / 4bpp preview / row %d [0-15]",
+                            tile8_id, palette_row);
+  }
+  GraphicsEditTarget target{
+      .sheet_id = sheet_id,
+      .tile_index = static_cast<uint16_t>(tile8_id % 64),
+      .label = std::move(label),
+      .palette = gfx::SnesPalette(display_colors),
+      .source_orientation_mask = orientation_mask,
+      .palette_address_limitation =
+          "4bpp project preview uses full 16-color row [0-15]; edit palette "
+          "colors via Area Palette.",
+      .is_4bpp_preview = true,
+      .preview_character_id = char_id,
+      .preview_pixels = preview_it->second,
+  };
+  (void)owner;
+  return target;
+}
+
+}  // namespace
 
 // Resolve the raw sheet pixel source of one Tile16 quadrant. The map must be
 // the selected, built screen: its static slots and palette already include
@@ -32,6 +109,13 @@ absl::StatusOr<GraphicsEditTarget> ResolveOverworldQuadrantTarget(
     return absl::InvalidArgumentError("Invalid Tile16 quadrant");
   }
   const auto& tile = zelda3::Tile16QuadrantInfo(tile16, quadrant);
+  const uint8_t orientation_mask =
+      static_cast<uint8_t>(1 << ((tile.horizontal_mirror_ ? 1 : 0) |
+                                 (tile.vertical_mirror_ ? 2 : 0)));
+  if (map.graphics_preview().contains(static_cast<uint16_t>(tile.id_))) {
+    return MakeOverworldPreviewTarget(map, tile.id_, tile.palette_, quadrant,
+                                      tile16_id, orientation_mask, owner);
+  }
   if (tile.id_ >= 8 * 64) {
     return absl::UnimplementedError(
         "This Tile16 quadrant does not address an overworld background sheet");
@@ -102,8 +186,10 @@ absl::StatusOr<GraphicsEditContext> MakeOverworldGraphicsEditContext(
       map.render_main_palette());
   context.limitation =
       "Map assignments are captured on entry; reopen from the overworld "
-      "after changing assignments.";
-  context.resolved = zelda3::DescribeOverworldGraphicsContext(map);
+      "after changing assignments." +
+      Tile8FormatNote(map, *target);
+  context.resolved = zelda3::DescribeOverworldGraphicsContext(map) + " · " +
+                     target->FormatBadge();
   context.targets.push_back(std::move(*target));
   // Focus the requested quadrant, but keep the rest of this Tile16 available
   // without another trip through the source editor. Each quadrant retains its
@@ -135,11 +221,16 @@ absl::StatusOr<GraphicsEditTarget> ResolveOverworldTile8Target(
     return absl::FailedPreconditionError(
         "Overworld graphics session is missing or mismatched");
   }
+  const int clamped_row = std::clamp(palette_row, 0, 7);
+  if (tile8_id >= 0 &&
+      map.graphics_preview().contains(static_cast<uint16_t>(tile8_id))) {
+    return MakeOverworldPreviewTarget(map, tile8_id, clamped_row, std::nullopt,
+                                      std::nullopt, 1, owner);
+  }
   if (tile8_id < 0 || tile8_id >= 8 * 64) {
     return absl::UnimplementedError(
         "This Tile8 does not address an overworld background sheet");
   }
-  const int clamped_row = std::clamp(palette_row, 0, 7);
   const int slot = tile8_id / 64;
   const int tile_index = tile8_id % 64;
   if (slot == 7 && tile_index < 32) {
@@ -197,8 +288,10 @@ absl::StatusOr<GraphicsEditContext> MakeOverworldTile8GraphicsEditContext(
       map.render_main_palette());
   context.limitation =
       "Map assignments are captured on entry; reopen from the overworld "
-      "after changing assignments.";
-  context.resolved = zelda3::DescribeOverworldGraphicsContext(map);
+      "after changing assignments." +
+      Tile8FormatNote(map, *target);
+  context.resolved = zelda3::DescribeOverworldGraphicsContext(map) + " · " +
+                     target->FormatBadge();
   context.targets.push_back(std::move(*target));
   return context;
 }

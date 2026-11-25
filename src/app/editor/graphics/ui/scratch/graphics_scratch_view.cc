@@ -118,6 +118,9 @@ class GraphicsScratchView::LibraryEdit : public UndoAction {
       owner_->dirty_asset_ids_.insert(modified_asset_id_);
     ++owner_->revision_;
     owner_->rename_asset_id_ = 0;
+    if (modified_asset_id_ != 0 && owner_->on_asset_mutated_) {
+      owner_->on_asset_mutated_(modified_asset_id_);
+    }
     return absl::OkStatus();
   }
   GraphicsScratchView* owner_;
@@ -498,6 +501,9 @@ absl::Status GraphicsScratchView::BeginExternalStroke(uint64_t asset_id) {
 void GraphicsScratchView::NotifyAssetPixelsMutated(uint64_t asset_id) {
   dirty_asset_ids_.insert(asset_id);
   ++revision_;
+  if (on_asset_mutated_) {
+    on_asset_mutated_(asset_id);
+  }
 }
 
 void GraphicsScratchView::EndExternalStroke() {
@@ -524,12 +530,23 @@ void GraphicsScratchView::EndExternalStroke() {
 
 absl::Status GraphicsScratchView::Record(GraphicsScratchLibrary before,
                                          uint64_t modified_asset_id) {
-  dirty_ = true;
+  const bool transient_preview =
+      modified_asset_id != 0 &&
+      preview_bridge_assets_.contains(modified_asset_id);
+  if (!transient_preview) {
+    dirty_ = true;
+  }
   if (modified_asset_id != 0)
     dirty_asset_ids_.insert(modified_asset_id);
   ++revision_;
   history_->Push(std::make_unique<LibraryEdit>(this, std::move(before),
                                                library_, modified_asset_id));
+  if (modified_asset_id != 0 && on_asset_mutated_) {
+    on_asset_mutated_(modified_asset_id);
+  }
+  if (transient_preview) {
+    return absl::OkStatus();
+  }
   const auto status = Flush();
   SetStatus(status);
   return status;
@@ -835,6 +852,63 @@ absl::Status GraphicsScratchView::OpenCustomSheetPage(
   custom_bindings_[selected_id_] = std::move(binding);
   EnsureSelectedColorAllowed(library_.assets.back());
   return Record(std::move(before), selected_id_);
+}
+
+absl::StatusOr<uint64_t> GraphicsScratchView::OpenPreviewTargetAsset(
+    const std::string& name, uint16_t tile_index,
+    const std::array<uint8_t, 64>& tile_pixels,
+    const gfx::SnesPalette& palette) {
+  if (!loaded_) {
+    PrepareCommand().IgnoreError();
+  }
+  // Preview bridge buffers operate in-memory even if no scratch JSON exists.
+  load_ok_ = true;
+  const uint16_t clamped_tile = static_cast<uint16_t>(tile_index % 64);
+  const int tile_x = (clamped_tile % 16) * 8;
+  const int tile_y = (clamped_tile / 16) * 8;
+
+  std::array<uint16_t, 16> words = DefaultPalette(4);
+  for (size_t i = 0; i < palette.size() && i < 16; ++i) {
+    words[i] = palette[i].snes();
+  }
+
+  auto write_tile = [&](GraphicsScratchAsset& asset) {
+    asset.bpp = 4;
+    asset.palette = words;
+    if (asset.pixels.size() != 128 * 32) {
+      asset.pixels.assign(128 * 32, 0);
+    }
+    for (int py = 0; py < 8; ++py) {
+      for (int px = 0; px < 8; ++px) {
+        asset.pixels[static_cast<size_t>(tile_y + py) * 128 + tile_x + px] =
+            static_cast<uint8_t>(tile_pixels[static_cast<size_t>(py) * 8 + px] &
+                                 0x0F);
+      }
+    }
+  };
+
+  for (auto& existing : library_.assets) {
+    if (preview_bridge_assets_.contains(existing.id) && existing.name == name) {
+      write_tile(existing);
+      selected_id_ = existing.id;
+      SyncRenameBuffer();
+      ++revision_;
+      return existing.id;
+    }
+  }
+
+  GraphicsScratchAsset asset;
+  asset.name = name.empty() ? "4bpp Preview" : name;
+  asset.bpp = 4;
+  asset.source = "Project Graphics Preview";
+  write_tile(asset);
+  RETURN_IF_ERROR(library_.Add(std::move(asset)));
+  const uint64_t new_id = library_.assets.back().id;
+  preview_bridge_assets_.insert(new_id);
+  selected_id_ = new_id;
+  SyncRenameBuffer();
+  ++revision_;
+  return new_id;
 }
 
 absl::Status GraphicsScratchView::SaveAndSyncSelected() {

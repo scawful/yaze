@@ -264,6 +264,8 @@ void GraphicsEditor::EnsureScratchView() {
             "BIN export cannot replace an open ROM");
       return absl::OkStatus();
     });
+    scratch_view_->SetAssetMutatedCallback(
+        [this](uint64_t asset_id) { HandleScratchAssetMutated(asset_id); });
   }
   if (pixel_editor_panel_) {
     pixel_editor_panel_->SetScratchView(scratch_view_.get());
@@ -307,6 +309,71 @@ void GraphicsEditor::EnsureScratchView() {
           }
           return std::nullopt;
         });
+  }
+}
+
+void GraphicsEditor::SyncPreviewTargetToScratch(size_t target_index) {
+  if (!state_.source_context ||
+      target_index >= state_.source_context->targets.size()) {
+    return;
+  }
+  const auto& target = state_.source_context->targets[target_index];
+  if (!target.is_4bpp_preview) {
+    return;
+  }
+  EnsureScratchView();
+  if (!scratch_view_) {
+    return;
+  }
+  const std::string asset_name =
+      absl::StrFormat("4bpp Preview $%03X", target.preview_character_id);
+  auto id_or = scratch_view_->OpenPreviewTargetAsset(
+      asset_name, target.tile_index, target.preview_pixels, target.palette);
+  if (!id_or.ok()) {
+    return;
+  }
+  state_.OpenScratchAssetInPixelEditor(*id_or);
+  state_.HighlightTile(target.sheet_id, target.tile_index % 64, target.label,
+                       8.0);
+}
+
+void GraphicsEditor::HandleScratchAssetMutated(uint64_t asset_id) {
+  if (!scratch_view_ || !state_.source_context ||
+      state_.active_scratch_asset_id != asset_id) {
+    return;
+  }
+  const size_t idx = state_.source_context->selected_target;
+  if (idx >= state_.source_context->targets.size()) {
+    return;
+  }
+  auto& target = state_.source_context->targets[idx];
+  if (!target.is_4bpp_preview) {
+    return;
+  }
+  const auto* asset = scratch_view_->AssetById(asset_id);
+  if (!asset || asset->pixels.size() != 128 * 32) {
+    return;
+  }
+  const uint16_t clamped_tile = static_cast<uint16_t>(target.tile_index % 64);
+  const int tile_x = (clamped_tile % 16) * 8;
+  const int tile_y = (clamped_tile / 16) * 8;
+  std::array<uint8_t, 64> updated{};
+  for (int py = 0; py < 8; ++py) {
+    for (int px = 0; px < 8; ++px) {
+      updated[static_cast<size_t>(py) * 8 + px] = static_cast<uint8_t>(
+          asset->pixels[static_cast<size_t>(tile_y + py) * 128 + tile_x + px] &
+          0x0F);
+    }
+  }
+  if (updated == target.preview_pixels) {
+    return;
+  }
+  target.preview_pixels = updated;
+  if (target.commit_preview_pixels) {
+    const auto status = target.commit_preview_pixels(updated);
+    if (!status.ok()) {
+      status_ = status;
+    }
   }
 }
 
@@ -416,6 +483,34 @@ void GraphicsEditor::Initialize() {
   palette_controls_panel_ = std::make_unique<PaletteControlsPanel>(&state_);
   image_import_view_ =
       std::make_unique<ImageImportView>(&state_, &undo_manager_);
+  image_import_view_->SetProjectProvider(
+      [this]() -> const project::YazeProject* { return project(); });
+  sheet_browser_panel_->SetOpenInImageImportCallbacks(
+      [this](const std::string& file_path, const std::string& label) {
+        if (!image_import_view_) {
+          return;
+        }
+        image_import_view_->LoadFromFile(file_path);
+        (void)label;
+        if (auto* workspace = dependencies_.window_manager) {
+          workspace->SetWindowPinned(dependencies_.session_id,
+                                     "graphics.image_import", true);
+          workspace->OpenWindow(dependencies_.session_id,
+                                "graphics.image_import");
+        }
+      },
+      [this](util::PngImage png, const std::string& label, int bpp) {
+        if (!image_import_view_) {
+          return;
+        }
+        image_import_view_->LoadFromPngImage(std::move(png), label, bpp);
+        if (auto* workspace = dependencies_.window_manager) {
+          workspace->SetWindowPinned(dependencies_.session_id,
+                                     "graphics.image_import", true);
+          workspace->OpenWindow(dependencies_.session_id,
+                                "graphics.image_import");
+        }
+      });
   pixel_editor_panel_->SetReviewPastedImage(
       [this](const std::vector<uint8_t>& png, int bpp) {
         image_import_view_->LoadPastedPng(png, bpp);
@@ -495,6 +590,9 @@ void GraphicsEditor::Initialize() {
   sheet_browser_panel_->Initialize();
   pixel_editor_panel_->Initialize();
   link_sprite_panel_->Initialize();
+  state_.on_preview_target_selected = [this](size_t index) {
+    SyncPreviewTargetToScratch(index);
+  };
 
   EnsureScratchView();
   window_manager->RegisterWindowContent(
@@ -2500,6 +2598,13 @@ absl::Status GraphicsEditor::OpenInContext(GraphicsEditContext context) {
     return absl::InvalidArgumentError("Graphics context has no editable tiles");
   }
   for (const auto& target : context.targets) {
+    if (target.is_4bpp_preview) {
+      if (target.palette.size() != 16) {
+        return absl::InvalidArgumentError(
+            "4bpp preview graphics context needs sixteen indexed colors");
+      }
+      continue;
+    }
     if (target.sheet_id >= zelda3::kNumGfxSheets || target.tile_index >= 64 ||
         target.palette.size() != 8 ||
         zelda3::GetGfxSheetStorageKind(target.sheet_id) ==
@@ -2517,6 +2622,11 @@ absl::Status GraphicsEditor::OpenInContext(GraphicsEditContext context) {
   state_.selection.Clear();
   state_.source_context = std::move(context);
   ++state_.source_context_revision;
+  if (!state_.on_preview_target_selected) {
+    state_.on_preview_target_selected = [this](size_t index) {
+      SyncPreviewTargetToScratch(index);
+    };
+  }
   state_.SelectSourceTarget(0);
   if (pixel_editor_panel_)
     pixel_editor_panel_->ShowSourcePreview();

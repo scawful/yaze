@@ -315,6 +315,8 @@ class GraphicsEditor : public Editor {
   friend class GraphicsEditorUnitTestPeer;
 
   void EnsureScratchView();
+  void SyncPreviewTargetToScratch(size_t target_index);
+  void HandleScratchAssetMutated(uint64_t asset_id);
 
   // Applies `edit` to the active project (the copy that is saved) and to this
   // session's project snapshot, then marks the project dirty. Fails when no

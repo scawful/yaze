@@ -487,6 +487,8 @@ if(YAZE_BUILD_TESTS)
     unit/editor/gfx_group_editor_render_test.cc
     unit/editor/sheet_png_transfer_test.cc
     unit/editor/sheet_image_import_test.cc
+    unit/editor/art_stamp_slicer_test.cc
+    unit/editor/palette_preset_library_test.cc
     unit/editor/pixel_clipboard_test.cc
     unit/editor/graphics_sheet_sync_test.cc
     unit/editor/catalog_tile_transfer_test.cc

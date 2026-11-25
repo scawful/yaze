@@ -3006,6 +3006,43 @@ void PresentOverworldGraphicsTarget(WorkspaceWindowManager* window_manager,
 
 }  // namespace
 
+absl::Status OverworldEditor::CommitGraphicsPreviewTile(
+    int parent_map_id, uint16_t char_id,
+    const std::array<uint8_t, 64>& pixels) {
+  if (!overworld_.is_loaded()) {
+    return absl::FailedPreconditionError("Overworld is not loaded");
+  }
+  graphics_preview_baseline_[parent_map_id][char_id] = pixels;
+  auto preview = graphics_preview_baseline_;
+  if (graphics_source_) {
+    const auto* owner = TerrainProject();
+    if (graphics_source_project_ == owner && owner &&
+        graphics_source_->portable_catalog() == ProjectGraphicsPath() &&
+        graphics_source_->source_root() ==
+            owner->GetAbsolutePath(owner->git_repository)) {
+      ASSIGN_OR_RETURN(const auto pending,
+                       graphics_source_->PendingGraphicsPreview());
+      for (const auto& [parent, characters] : pending) {
+        for (const auto& [id, pending_pixels] : characters) {
+          preview[parent][id] = pending_pixels;
+        }
+      }
+    }
+  }
+  overworld_.SetGraphicsPreview(std::move(preview));
+  current_graphics_set_.clear();
+  for (int i = 0; i < zelda3::kNumOverworldMaps; ++i) {
+    const auto* map = overworld_.overworld_map(i);
+    if (map != nullptr && map->parent() == parent_map_id) {
+      ForceRefreshGraphics(i);
+      maps_bmp_[i].set_modified(true);
+    }
+  }
+  RETURN_IF_ERROR(RefreshTile16Blockset());
+  RefreshOverworldMapOnDemand(current_map_);
+  return absl::OkStatus();
+}
+
 absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     int tile16_id, int quadrant, bool stay_in_overworld) {
   if (rom_ == nullptr || !rom_->is_loaded() || game_data_ == nullptr ||
@@ -3028,10 +3065,6 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
   if (map == nullptr || !map->is_built()) {
     return absl::FailedPreconditionError("Selected overworld map is not built");
   }
-  if (map->HasGraphicsPreview()) {
-    return absl::UnimplementedError(
-        "Project graphics overrides need an explicit editable source map");
-  }
   const auto source_definitions = overworld_.Tiles16ForMap(source_map_id);
   if (tile16_id >= static_cast<int>(source_definitions.size())) {
     return absl::OutOfRangeError("Tile16 id is outside the map definitions");
@@ -3041,13 +3074,33 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
   if (!context.ok()) {
     return context.status();
   }
+  const auto* owner = game_data_;
+  const auto attach_preview_commits = [this, owner](GraphicsEditContext& ctx,
+                                                    int parent_map_id) {
+    for (auto& target : ctx.targets) {
+      if (!target.is_4bpp_preview) {
+        continue;
+      }
+      const uint16_t char_id = target.preview_character_id;
+      target.commit_preview_pixels =
+          [this, owner, parent_map_id,
+           char_id](const std::array<uint8_t, 64>& pixels) {
+            if (game_data_ != owner || !overworld_.is_loaded()) {
+              return absl::FailedPreconditionError(
+                  "Overworld source session changed");
+            }
+            return CommitGraphicsPreviewTile(parent_map_id, char_id, pixels);
+          };
+    }
+  };
+  attach_preview_commits(*context, map->parent());
   // Keep the source map's resolved assignments, palette, parent, and special
   // area state. The copied renderer reads live tile/map definitions and every
   // watched sheet from this ROM session on each preview refresh.
   auto preview_map = std::make_shared<zelda3::OverworldMap>(*map);
-  const auto* owner = game_data_;
   context->resolve_live_source = [this, owner, source_map_id, tile16_id,
-                                  quadrant](GraphicsEditContext& fresh) {
+                                  quadrant, attach_preview_commits](
+                                     GraphicsEditContext& fresh) {
     if (game_data_ != owner || !overworld_.is_loaded()) {
       return absl::FailedPreconditionError("Overworld source session changed");
     }
@@ -3058,9 +3111,8 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     RETURN_IF_ERROR(SyncProjectGraphicsPreview());
     overworld_.SyncAreaProperties(source_map_id);
     auto* live = overworld_.mutable_overworld_map(source_map_id);
-    if (!live || live->HasGraphicsPreview()) {
-      return absl::UnimplementedError(
-          "Project graphics overrides have no writable source");
+    if (!live) {
+      return absl::FailedPreconditionError("Overworld map is not loaded");
     }
     live->LoadAreaGraphics();
     RETURN_IF_ERROR(live->LoadPalette());
@@ -3068,6 +3120,7 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
         *live, live_definitions[tile16_id], tile16_id, quadrant, owner);
     if (!resolved.ok())
       return resolved.status();
+    attach_preview_commits(*resolved, live->parent());
     fresh = std::move(*resolved);
     return absl::OkStatus();
   };
@@ -3130,6 +3183,9 @@ absl::Status OverworldEditor::OpenGraphicsForTile16Quadrant(
     ids.insert(preview_map->animated_sheet());
     preview_map->SetGraphicsSheetOverrides(
         usage_preview::SnapshotSessionSheets(ids, owner));
+    if (const auto* live_map = overworld_.overworld_map(source_map_id)) {
+      preview_map->SetGraphicsPreview(live_map->graphics_preview());
+    }
     RETURN_IF_ERROR(preview_map->BuildTileset());
     auto definitions = overworld_.Tiles16ForMap(source_map_id);
     RETURN_IF_ERROR(preview_map->BuildTiles16Gfx(
@@ -4400,6 +4456,16 @@ Tile8SheetSource OverworldEditor::DescribeTile8Source(int tile8_id) const {
     }
     return source;
   }
+  if (tile8_id >= 0 &&
+      map->graphics_preview().contains(static_cast<uint16_t>(tile8_id))) {
+    source.is_4bpp_preview = true;
+    if (source.slot >= 0 && source.slot < 8 &&
+        map->GraphicsSlotHasSource(source.slot)) {
+      source.sheet_id = map->static_graphics(source.slot);
+    }
+    source.available = true;
+    return source;
+  }
   if (source.slot == 7 && source.index_in_sheet < 32 &&
       map->animated_sheet() != 0) {
     accept(map->animated_sheet(), true);
@@ -4425,7 +4491,8 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
       editor_set != nullptr ? editor_set->GetGraphicsEditor() : nullptr;
 
   // Prefer live source-context editing (map palette + live Overworld preview +
-  // Return to source) whenever this Tile8 resolves to an editable 3bpp sheet.
+  // Return to source) whenever this Tile8 resolves to an editable 3bpp sheet
+  // or a 4bpp project preview override.
   if (rom_ != nullptr && rom_->is_loaded() && game_data_ != nullptr &&
       overworld_.is_loaded() && manager != nullptr && graphics != nullptr) {
     FinalizePaintOperation();
@@ -4434,15 +4501,35 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
     RefreshMapsForSheetEdits();
     if (overworld_.EnsureMapBuilt(source_map_id).ok()) {
       const auto* map = overworld_.overworld_map(source_map_id);
-      if (map != nullptr && map->is_built() && !map->HasGraphicsPreview()) {
+      if (map != nullptr && map->is_built()) {
         auto context = MakeOverworldTile8GraphicsEditContext(
             *map, tile8_id, palette_row, game_data_);
         if (context.ok()) {
           auto preview_map = std::make_shared<zelda3::OverworldMap>(*map);
           const auto* owner = game_data_;
+          const auto attach_preview_commits =
+              [this, owner](GraphicsEditContext& ctx, int parent_map_id) {
+                for (auto& target : ctx.targets) {
+                  if (!target.is_4bpp_preview) {
+                    continue;
+                  }
+                  const uint16_t char_id = target.preview_character_id;
+                  target.commit_preview_pixels =
+                      [this, owner, parent_map_id,
+                       char_id](const std::array<uint8_t, 64>& pixels) {
+                        if (game_data_ != owner || !overworld_.is_loaded()) {
+                          return absl::FailedPreconditionError(
+                              "Overworld source session changed");
+                        }
+                        return CommitGraphicsPreviewTile(parent_map_id, char_id,
+                                                         pixels);
+                      };
+                }
+              };
+          attach_preview_commits(*context, map->parent());
           context->resolve_live_source =
-              [this, owner, source_map_id, tile8_id,
-               palette_row](GraphicsEditContext& fresh) {
+              [this, owner, source_map_id, tile8_id, palette_row,
+               attach_preview_commits](GraphicsEditContext& fresh) {
                 if (game_data_ != owner || !overworld_.is_loaded()) {
                   return absl::FailedPreconditionError(
                       "Overworld source session changed");
@@ -4450,9 +4537,9 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
                 RETURN_IF_ERROR(SyncProjectGraphicsPreview());
                 overworld_.SyncAreaProperties(source_map_id);
                 auto* live = overworld_.mutable_overworld_map(source_map_id);
-                if (!live || live->HasGraphicsPreview()) {
-                  return absl::UnimplementedError(
-                      "Project graphics overrides have no writable source");
+                if (!live) {
+                  return absl::FailedPreconditionError(
+                      "Overworld map is not loaded");
                 }
                 live->LoadAreaGraphics();
                 RETURN_IF_ERROR(live->LoadPalette());
@@ -4461,6 +4548,7 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
                 if (!resolved.ok()) {
                   return resolved.status();
                 }
+                attach_preview_commits(*resolved, live->parent());
                 fresh = std::move(*resolved);
                 return absl::OkStatus();
               };
@@ -4529,6 +4617,10 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
             ids.insert(preview_map->animated_sheet());
             preview_map->SetGraphicsSheetOverrides(
                 usage_preview::SnapshotSessionSheets(ids, owner));
+            if (const auto* live_map =
+                    overworld_.overworld_map(source_map_id)) {
+              preview_map->SetGraphicsPreview(live_map->graphics_preview());
+            }
             RETURN_IF_ERROR(preview_map->BuildTileset());
             auto definitions = overworld_.Tiles16ForMap(source_map_id);
             RETURN_IF_ERROR(preview_map->BuildTiles16Gfx(
@@ -4577,6 +4669,10 @@ absl::Status OverworldEditor::OpenTile8InGraphicsEditor(
     }
   }
 
+  if (source.is_4bpp_preview) {
+    return absl::FailedPreconditionError(
+        "4bpp project preview Tile8 requires Graphics Editor context");
+  }
   RETURN_IF_ERROR(
       OpenSheetInGraphicsEditor(source.sheet_id, stay_in_overworld));
   if (graphics != nullptr) {

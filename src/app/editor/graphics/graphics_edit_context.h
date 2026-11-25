@@ -43,8 +43,21 @@ struct GraphicsEditTarget {
   std::optional<GraphicsPaletteAddressing> writable_palette;
   std::string palette_address_limitation =
       "No loader-owned palette address mapping.";
+  // True when editing a 4bpp project preview override rather than a 3bpp ROM
+  // sheet. preview_pixels holds the 8x8 pixel indices (0..15) and
+  // commit_preview_pixels pushes live updates back to the source editor.
+  bool is_4bpp_preview = false;
+  uint16_t preview_character_id = 0;
+  std::array<uint8_t, 64> preview_pixels{};
+  std::function<absl::Status(const std::array<uint8_t, 64>&)>
+      commit_preview_pixels;
 
   std::string SourceOrientationLabel() const;
+  bool IsHighHalf3bpp() const {
+    return !is_4bpp_preview && writable_palette.has_value() &&
+           writable_palette->half_offset >= 8;
+  }
+  std::string FormatBadge() const;
 };
 
 // A rendered object cell points at its actual physical source target. Cell

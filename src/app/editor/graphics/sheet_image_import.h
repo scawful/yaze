@@ -36,7 +36,24 @@ enum class ImportedImageSource {
   kReduced,       // native SNES palette with transparent index zero
 };
 
-enum class SheetImageColorMode { kAutomatic, kExact, kReduce };
+enum class SheetImageColorMode {
+  kAutomatic,
+  kExact,
+  kReduce,
+  kTargetPalette,
+};
+
+enum class SheetImageDither {
+  kNone,
+  kBayer4x4,
+  kFloydSteinberg,
+};
+
+struct SheetImageReduceOptions {
+  SheetImageDither dither = SheetImageDither::kNone;
+  std::optional<std::array<uint8_t, 3>> transparent_color_key;
+  std::vector<uint16_t> target_palette_bgr555;
+};
 
 struct ImportedSheetImage {
   int width = 0;
@@ -48,6 +65,10 @@ struct ImportedSheetImage {
   ImportedImageSource source = ImportedImageSource::kIndexedPng;
   bool strip_removed = false;
   int max_index = 0;  // highest index the art uses
+  size_t mapped_opaque_pixels = 0;
+  size_t clipped_color_pixels = 0;
+  size_t transparent_pixels = 0;
+  size_t unique_target_indices_used = 0;
 };
 
 /// Converts a decoded PNG without re-quantizing it.
@@ -64,9 +85,14 @@ absl::StatusOr<ImportedSheetImage> ImportSheetImagePng(
 
 /// Automatic preserves an indexed PNG or exact strip and reduces ordinary
 /// artwork to 2/3/4bpp. Explicit reduction reserves zero for alpha below 128
-/// and transparently pads the right and bottom edges to whole 8x8 tiles.
+/// (and any transparent_color_key) and transparently pads the right and bottom
+/// edges to whole 8x8 tiles.
 absl::StatusOr<ImportedSheetImage> PrepareImportedSheetImage(
     const util::PngImage& png, SheetImageColorMode mode, int bpp);
+
+absl::StatusOr<ImportedSheetImage> PrepareImportedSheetImage(
+    const util::PngImage& png, SheetImageColorMode mode, int bpp,
+    const SheetImageReduceOptions& options);
 
 /// Sets one opaque result color at SNES precision, preserving all indices.
 absl::Status SetImportedSheetColor(ImportedSheetImage& image, int index,

@@ -127,6 +127,7 @@ set(
   app/editor/graphics/color_id_permutation.cc
   app/editor/graphics/scratch_color_id_command.cc
   app/editor/graphics/sheet_image_import.cc
+  app/editor/graphics/art_stamp_slicer.cc
   app/editor/graphics/ui/image_import/image_import_view.cc
   app/editor/graphics/pixel_clipboard.cc
   app/editor/graphics/graphics_save_plan.cc

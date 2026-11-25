@@ -121,6 +121,14 @@ absl::StatusOr<std::vector<zelda3::ObjectDrawer::TileTrace>> TraceObjectPattern(
 
 }  // namespace
 
+std::string GraphicsEditTarget::FormatBadge() const {
+  if (is_4bpp_preview) {
+    return "[4BPP · 0-15 · Project Preview]";
+  }
+  return absl::StrFormat("[3BPP · 0-7 %s · Sheet $%02X]",
+                         IsHighHalf3bpp() ? "Hi" : "Lo", sheet_id);
+}
+
 std::string GraphicsEditTarget::SourceOrientationLabel() const {
   constexpr const char* kLabels[] = {"Unflipped", "Horizontal", "Vertical",
                                      "Horizontal + vertical"};
@@ -208,6 +216,8 @@ absl::Status UpdateGraphicsContextPalettes(GraphicsEditContext& context,
     const auto& next = refreshed.targets[i];
     if (old.sheet_id != next.sheet_id || old.tile_index != next.tile_index ||
         old.label != next.label ||
+        old.is_4bpp_preview != next.is_4bpp_preview ||
+        old.preview_character_id != next.preview_character_id ||
         old.source_orientation_mask != next.source_orientation_mask ||
         (next.palette.size() != 8 && next.palette.size() != 16)) {
       return absl::FailedPreconditionError(

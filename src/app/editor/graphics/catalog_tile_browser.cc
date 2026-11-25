@@ -327,6 +327,52 @@ void DrawLogicalAsset(CatalogTileBrowserState& browser, const Colors& colors) {
     HOVER_HINT(
         "Drag onto Pixel Editor or Object Composite canvas (or Alt+Drag on "
         "preview)");
+    if (browser.open_png_in_image_import) {
+      ImGui::SameLine();
+      if (gui::AutoButton("Quantize / Slice...")) {
+        util::PngImage crop_png;
+        crop_png.width = selected.width;
+        crop_png.height = selected.height;
+        crop_png.indexed = true;
+        crop_png.indices.resize(static_cast<size_t>(selected.width) *
+                                selected.height);
+        for (int py = 0; py < selected.height; ++py) {
+          for (int px = 0; px < selected.width; ++px) {
+            crop_png.indices[static_cast<size_t>(py) * selected.width + px] =
+                image.indices[static_cast<size_t>(selected.y + py) *
+                                  image.width +
+                              selected.x + px];
+          }
+        }
+        const size_t pal_count = static_cast<size_t>(1 << image.bpp);
+        crop_png.palette.resize(pal_count, {0, 0, 0, 255});
+        if (!crop_png.palette.empty()) {
+          crop_png.palette[0] = {0, 0, 0, 0};
+        }
+        for (size_t i = 0; i < pal_count && i < image.palette.size(); ++i) {
+          const auto c = gfx::ConvertSnesToRgb(image.palette[i]);
+          crop_png.palette[i] = {static_cast<uint8_t>(c.red),
+                                 static_cast<uint8_t>(c.green),
+                                 static_cast<uint8_t>(c.blue),
+                                 static_cast<uint8_t>(i == 0 ? 0 : 255)};
+        }
+        browser.open_png_in_image_import(std::move(crop_png), src->title,
+                                         image.bpp);
+      }
+      HOVER_HINT(
+          "Open this catalog crop in Image Import to quantize to an active "
+          "palette or slice into an Overworld V2 pack / Dungeon 0x6E object.");
+    }
+    if (browser.open_file_in_image_import && !src->source_path.empty()) {
+      const std::string lower_path = ToLowerAscii(src->source_path);
+      if (lower_path.size() >= 4 &&
+          lower_path.compare(lower_path.size() - 4, 4, ".png") == 0) {
+        ImGui::SameLine();
+        if (gui::AutoButton("Open Source PNG")) {
+          browser.open_file_in_image_import(src->source_path, src->title);
+        }
+      }
+    }
   }
   int crop_x = selected.x / 8, crop_y = selected.y / 8;
   int crop_width = selected.width / 8, crop_height = selected.height / 8;

@@ -449,5 +449,35 @@ TEST(SheetImageImport, OctogfxFixtureMatchesOctobossBin) {
   EXPECT_EQ(*tiles, *expected);
 }
 
+TEST(SheetImageImport, TargetPaletteColorKeyAndDitherRespectTargetSlots) {
+  util::PngImage png;
+  png.width = 8;
+  png.height = 8;
+  png.rgba.assign(8 * 8 * 4, 255);
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) {
+      if (x == 0 && y == 0) {
+        SetRgba(png, x, y, {255, 0, 255, 255});  // Color key -> index 0
+      } else {
+        const uint8_t shade = static_cast<uint8_t>(24 + x * 28);
+        SetRgba(png, x, y, {shade, shade, 200, 255});
+      }
+    }
+  }
+
+  SheetImageReduceOptions opts;
+  opts.dither = SheetImageDither::kBayer4x4;
+  opts.transparent_color_key = std::array<uint8_t, 3>{255, 0, 255};
+  opts.target_palette_bgr555 = {0x0000, 0x4C63, 0x618C, 0x7FFF};
+
+  auto imported = PrepareImportedSheetImage(
+      png, SheetImageColorMode::kTargetPalette, 3, opts);
+  ASSERT_TRUE(imported.ok()) << imported.status();
+  EXPECT_EQ(imported->indices[0], 0);
+  EXPECT_EQ(imported->transparent_pixels, 1u);
+  EXPECT_LE(imported->max_index, 3);
+  EXPECT_EQ(imported->mapped_opaque_pixels, 63u);
+}
+
 }  // namespace
 }  // namespace yaze::editor
