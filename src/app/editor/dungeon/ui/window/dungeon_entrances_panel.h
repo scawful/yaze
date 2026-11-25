@@ -1020,18 +1020,25 @@ class DungeonEntrancesPanel : public WindowContent {
     }
 
     // N/E/S/W clamp indicator pills.
+    const float vc_right =
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const float vc_spacing = ImGui::GetStyle().ItemSpacing.x;
     const ImVec4 ok_vec = gui::ConvertColorToImVec4(theme.success);
     const ImVec4 err_vec = gui::ConvertColorToImVec4(theme.error);
-    auto draw_clamp_pill = [&](const char* dir, bool ok) {
-      ImGui::TextColored(ok ? ok_vec : err_vec, "%s:%s", dir, ok ? "OK" : "!");
+    auto draw_clamp_pill = [&](const char* dir, bool ok, bool same_line) {
+      std::string text = absl::StrFormat("%s:%s", dir, ok ? "OK" : "!");
+      if (same_line) {
+        const float next_w = ImGui::CalcTextSize(text.c_str()).x;
+        if (ImGui::GetItemRectMax().x + vc_spacing + next_w <= vc_right) {
+          ImGui::SameLine();
+        }
+      }
+      ImGui::TextColored(ok ? ok_vec : err_vec, "%s", text.c_str());
     };
-    draw_clamp_pill("N", n_ok);
-    ImGui::SameLine();
-    draw_clamp_pill("E", e_ok);
-    ImGui::SameLine();
-    draw_clamp_pill("S", s_ok);
-    ImGui::SameLine();
-    draw_clamp_pill("W", w_ok);
+    draw_clamp_pill("N", n_ok, false);
+    draw_clamp_pill("E", e_ok, true);
+    draw_clamp_pill("S", s_ok, true);
+    draw_clamp_pill("W", w_ok, true);
 
     // Quadrant quick-buttons (TL / TR / BL / BR).
     struct QuadBtn {
@@ -1046,11 +1053,18 @@ class DungeonEntrancesPanel : public WindowContent {
         {"BL", 0x02, 0x000, 0x110},
         {"BR", 0x12, 0x100, 0x110},
     }};
-    for (size_t qi = 0; qi < kQuadBtns.size(); ++qi) {
-      if (qi > 0) {
+    const auto wrap_small_button = [&](const char* btn_label) {
+      const float next_w = ImGui::CalcTextSize(btn_label, nullptr, true).x +
+                           ImGui::GetStyle().FramePadding.x * 2.0f;
+      if (ImGui::GetItemRectMax().x + vc_spacing + next_w <= vc_right) {
         ImGui::SameLine();
       }
+    };
+    for (size_t qi = 0; qi < kQuadBtns.size(); ++qi) {
       const auto& qb = kQuadBtns[qi];
+      if (qi > 0) {
+        wrap_small_button(qb.label);
+      }
       const bool cur_q = (cam.quadrant & 0x12) == qb.quad_val;
       std::optional<gui::StyleColorGuard> btn_guard;
       if (cur_q) {
@@ -1069,16 +1083,6 @@ class DungeonEntrancesPanel : public WindowContent {
     }
 
     // Boundary presets & Snap Camera to Player.
-    const float btn_right =
-        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-    const float btn_spacing = ImGui::GetStyle().ItemSpacing.x;
-    const auto wrap_small_button = [&](const char* btn_label) {
-      const float next_w = ImGui::CalcTextSize(btn_label).x +
-                           ImGui::GetStyle().FramePadding.x * 2.0f;
-      if (ImGui::GetItemRectMax().x + btn_spacing + next_w <= btn_right) {
-        ImGui::SameLine();
-      }
-    };
     if (ImGui::SmallButton("Lock Quadrant")) {
       const uint8_t px = static_cast<uint8_t>(cam.camera_x >> 8);
       const uint8_t py = static_cast<uint8_t>(cam.camera_y >> 8);
@@ -1097,8 +1101,12 @@ class DungeonEntrancesPanel : public WindowContent {
       };
       apply_state(cam);
     }
-    wrap_small_button(ICON_MD_MY_LOCATION " Snap Camera to Player");
-    if (ImGui::SmallButton(ICON_MD_MY_LOCATION " Snap Camera to Player")) {
+    const char* snap_btn_label =
+        ImGui::GetContentRegionAvail().x < 280.0f
+            ? ICON_MD_MY_LOCATION " Snap to Player##SnapCameraToPlayer"
+            : ICON_MD_MY_LOCATION " Snap Camera to Player";
+    wrap_small_button(snap_btn_label);
+    if (ImGui::SmallButton(snap_btn_label)) {
       const auto repaired = BuildRepairedDungeonEntranceCamera(cam);
       apply_state(repaired);
     }
