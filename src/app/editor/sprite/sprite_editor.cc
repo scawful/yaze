@@ -2513,7 +2513,7 @@ void SpriteEditor::RenderZSpriteFrame(int frame_index) {
   // Optional vanilla ALTTP hitbox overlay ($06:F72F) relative to origin.
   if (show_hitbox_overlay_) {
     const int hitbox_idx =
-        std::clamp(ParseIntOrDefault(sprite.hitbox, 0), 0, 31);
+        std::clamp(ParseIntOrDefault(sprite.property_hitbox.Text, 0), 0, 31);
     const auto& hb = sprite_authoring::VanillaSpriteHitboxes()[hitbox_idx];
     const int hb_x = 128 + static_cast<int>(hb.offset_x);
     const int hb_y = 128 + static_cast<int>(hb.offset_y);
@@ -2630,7 +2630,7 @@ void SpriteEditor::DrawCustomCanvasToolbar() {
           selected_tile_index_ = static_cast<int>(first_added);
           MarkSpriteMutated();
         } else if (!st.ok()) {
-          status_ = st;
+          status_ = st.status();
         }
         CommitUndoTransaction();
       }

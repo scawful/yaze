@@ -527,7 +527,7 @@ void SpriteEditor::DrawProjectZsmBrowser() {
         std::error_code ec;
         auto rel =
             std::filesystem::path(full_path).lexically_relative(base_dir);
-        if (!rel.empty() && rel.native().find("..") != 0) {
+        if (!rel.empty() && rel.string().find("..") != 0) {
           label = rel.string();
         }
       }
