@@ -15,18 +15,25 @@ float SafeEm(float em) {
 
 float ChromeLayoutSolver::DefaultMinCanvasWidth(
     const gui::ViewportLayoutState& viewport, float em) {
-  const float unit = SafeEm(em);
+  (void)em;
+  const float viewport_width = viewport.work_size.x;
   switch (viewport.size_class) {
     case gui::SizeClass::kCompact:
-      return std::clamp(16.0f * unit, 200.0f, 280.0f);
+      return viewport_width > 0.0f
+                 ? std::min(260.0f, std::max(180.0f, viewport_width * 0.85f))
+                 : 260.0f;
     case gui::SizeClass::kMedium:
-      // Half-tile desktop (e.g. 720px) can dock 1 narrow sidebar when ~312px
+      // Half-tile desktop (e.g. 720px) can dock 1 narrow sidebar when ~340px
       // canvas remains, and moves to overlay when two sidebars collide.
-      return std::clamp(24.0f * unit, 300.0f, 420.0f);
+      return viewport_width > 0.0f ? std::min(340.0f, viewport_width * 0.48f)
+                                   : 340.0f;
     case gui::SizeClass::kExpanded:
-      return std::max(640.0f, 42.0f * unit);
+      // Decouple from raw em scaling so 150-200% UI scales do not push every
+      // expanded desktop viewport into overlay mode.
+      return viewport_width > 0.0f ? std::min(520.0f, viewport_width * 0.48f)
+                                   : 520.0f;
   }
-  return 640.0f;
+  return 520.0f;
 }
 
 float ChromeLayoutSolver::OverlayMargin(float viewport_width, float em) {
@@ -117,16 +124,25 @@ RightDrawerBounds ChromeLayoutSolver::ResolveRightDrawerBounds(
                                  ? std::max(160.0f, viewport_width - margin)
                                  : 960.0f;
 
-  float base_min =
-      std::max(160.0f, std::max(input.min_em * em, input.min_px_floor));
-  float base_max = std::max(base_min, input.max_em * em);
-  if (input.max_px_cap > 0.0f) {
-    base_max = std::max(base_min, std::min(base_max, input.max_px_cap));
+  float max_w = viewport_cap;
+  if (input.max_em > 0.0f) {
+    max_w = std::min(max_w, std::max(160.0f, input.max_em * em));
   }
+  if (input.max_px_cap > 0.0f) {
+    max_w = std::min(max_w, std::max(160.0f, input.max_px_cap));
+  }
+  max_w = std::max(160.0f, std::min(max_w, viewport_cap));
+
+  const float raw_min =
+      std::max(160.0f, std::max(input.min_em * em, input.min_px_floor));
+  const float sane_min_cap =
+      viewport_width >= gui::ViewportLayoutThresholds::kCompactEnterWidth
+          ? std::max(160.0f, viewport_width * 0.40f)
+          : max_w;
 
   RightDrawerBounds bounds;
-  bounds.max_width = std::max(160.0f, std::min(base_max, viewport_cap));
-  bounds.min_width = std::min(base_min, bounds.max_width);
+  bounds.max_width = max_w;
+  bounds.min_width = std::min({raw_min, sane_min_cap, max_w});
   const float preferred_raw =
       std::max(bounds.min_width, input.preferred_em * em);
   bounds.preferred_width =

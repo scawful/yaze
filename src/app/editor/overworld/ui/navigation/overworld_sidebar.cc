@@ -19,6 +19,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "cli/handlers/game/overworld_tile_reference.h"
@@ -310,6 +311,14 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
   // Title on its own line (map names can be long); actions below it.
   ImGui::TextWrapped(ICON_MD_MAP " %s", metadata.map_title.c_str());
 
+  const float line_right =
+      ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+  const auto same_line_if_fits = [&](float item_w, float spacing) {
+    if (ImGui::GetItemRectMax().x + spacing + item_w <= line_right) {
+      ImGui::SameLine(0, spacing);
+    }
+  };
+
   ImGui::AlignTextToFramePadding();
   ImGui::Text("%s 0x%02X", tr("Editing map"), property_map);
   if (ImGui::IsItemHovered()) {
@@ -318,7 +327,9 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
                  "Hover on the canvas only highlights a map.\n"
                  "Click a map, or use the keyboard, to edit a different one."));
   }
-  ImGui::SameLine(0, 6);
+  const float btn_w =
+      ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x;
+  same_line_if_fits(btn_w, 6.0f);
   if (gui::ToolbarIconButton(
           ICON_MD_PUSH_PIN,
           current_map_lock
@@ -330,10 +341,11 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
           current_map_lock)) {
     current_map_lock = !current_map_lock;
   }
-  ImGui::SameLine(0, 4);
+  const char* lock_text = current_map_lock ? tr("Pinned") : tr("Unlocked");
+  same_line_if_fits(ImGui::CalcTextSize(lock_text).x, 4.0f);
   ImGui::AlignTextToFramePadding();
-  ImGui::TextDisabled("%s", current_map_lock ? tr("Pinned") : tr("Unlocked"));
-  ImGui::SameLine(0, 6);
+  ImGui::TextDisabled("%s", lock_text);
+  same_line_if_fits(btn_w, 6.0f);
   {
     gui::DisabledScope disabled(project_ == nullptr);
     if (gui::ToolbarIconButton(ICON_MD_EDIT,
@@ -343,7 +355,8 @@ void OverworldSidebar::DrawHeader(int current_world, int current_map,
       open_label_popup_ = true;
     }
   }
-  ImGui::SameLine();
+  same_line_if_fits(ImGui::CalcTextSize(metadata.area_size_label.c_str()).x,
+                    ImGui::GetStyle().ItemSpacing.x);
   ImGui::AlignTextToFramePadding();
   ImGui::TextDisabled("%s", metadata.area_size_label.c_str());
 
@@ -367,8 +380,12 @@ bool OverworldSidebar::BeginFieldTable(const char* id) {
   if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingFixedFit)) {
     return false;
   }
+  const float avail = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
+  const float label_width =
+      std::min(gui::ScaledPx(kFieldLabelWidth),
+               std::max(gui::ScaledPx(72.0f), avail * 0.44f));
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Label"), "label").c_str(),
-                          ImGuiTableColumnFlags_WidthFixed, kFieldLabelWidth);
+                          ImGuiTableColumnFlags_WidthFixed, label_width);
   ImGui::TableSetupColumn(gui::ColumnLabel(tr("Value"), "value").c_str(),
                           ImGuiTableColumnFlags_WidthStretch);
   return true;
@@ -688,6 +705,15 @@ void OverworldSidebar::DrawTile16ReferenceSection() {
                                   : tr("(last selection)"));
   }
 
+  const char* reload_label = tr("Reload");
+  const float reload_w = ImGui::CalcTextSize(reload_label).x +
+                         ImGui::GetStyle().FramePadding.x * 2.0f;
+  const float policy_label_w = ImGui::CalcTextSize(tr("Policy JSON")).x +
+                               ImGui::GetStyle().ItemInnerSpacing.x;
+  const float avail_w = ImGui::GetContentRegionAvail().x;
+  ImGui::SetNextItemWidth(std::max(
+      gui::ScaledPx(64.0f),
+      avail_w - reload_w - policy_label_w - ImGui::GetStyle().ItemSpacing.x));
   const bool enter =
       ImGui::InputText(tr("Policy JSON"), tile16_reference_policy_path_.data(),
                        tile16_reference_policy_path_.size(),
@@ -700,7 +726,7 @@ void OverworldSidebar::DrawTile16ReferenceSection() {
   if (enter || ImGui::IsItemDeactivatedAfterEdit())
     CommitTile16ReferencePolicyPath(false);
   ImGui::SameLine();
-  if (ImGui::Button(tr("Reload")))
+  if (ImGui::Button(reload_label))
     CommitTile16ReferencePolicyPath(true);
 
   if (!tile16_reference_has_selection_) {

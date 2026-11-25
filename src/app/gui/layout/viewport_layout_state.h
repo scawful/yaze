@@ -52,6 +52,7 @@ struct ViewportLayoutInput {
   ImVec2 work_size = ImVec2(0.0f, 0.0f);
   ImVec2 work_pos = ImVec2(0.0f, 0.0f);
   float font_size = 13.0f;
+  float ui_scale = 1.0f;
   bool resize_event_pending = false;
   ImGuiMouseSource mouse_source = ImGuiMouseSource_Mouse;
   bool pointer_active = false;
@@ -72,8 +73,19 @@ struct ViewportLayoutState {
   ImVec2 work_size = ImVec2(1280.0f, 720.0f);
   ImVec2 work_pos = ImVec2(0.0f, 0.0f);
   float font_size = 13.0f;
+  float ui_scale = 1.0f;
   bool size_class_changed = false;
   bool tiling_wm_mode = false;
+
+  [[nodiscard]] float EffectiveScale() const {
+    return ui_scale > 0.01f ? ui_scale : 1.0f;
+  }
+  [[nodiscard]] float LogicalWidth() const {
+    return work_size.x / EffectiveScale();
+  }
+  [[nodiscard]] float LogicalHeight() const {
+    return work_size.y / EffectiveScale();
+  }
 
   [[nodiscard]] bool IsCompact() const {
     return size_class == SizeClass::kCompact;

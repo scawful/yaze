@@ -12,6 +12,7 @@
 #include "util/i18n/tr.h"
 
 #include "absl/strings/str_format.h"
+#include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_room_composite.h"
 #include "app/editor/dungeon/dungeon_room_selector.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
@@ -24,6 +25,7 @@
 #include "app/gui/canvas/item_context_menu.h"
 #include "app/gui/core/icons.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "imgui/imgui.h"
 #include "zelda3/dungeon/room.h"
@@ -31,6 +33,11 @@
 #include "zelda3/resource_labels.h"
 
 namespace yaze {
+
+namespace project {
+struct YazeProject;
+}  // namespace project
+
 namespace editor {
 
 /**
@@ -90,6 +97,7 @@ class RoomMatrixContent : public WindowContent {
       std::function<uint8_t(int)> resolver) {
     preview_entrance_blockset_resolver_ = std::move(resolver);
   }
+  void SetProject(const project::YazeProject* project) { project_ = project; }
 
   // The parent owns this region's size. Short regions scroll the matrix while
   // the retained hover preview stays in a separate, bounded child below it.
@@ -190,10 +198,15 @@ class RoomMatrixContent : public WindowContent {
         (panel_width - kCellSpacing * (kRoomsPerRow - 1)) / kRoomsPerRow;
     const float cell_size_by_height =
         (panel_height - kCellSpacing * (kRoomsPerCol - 1)) / kRoomsPerCol;
+    const float max_cell = gui::ScaledPx(24.0f);
     const float cell_size =
-        std::max(fixed_preview_mode_ ? 8.0f : 1.0f,
-                 std::floor(std::min({cell_size_by_width, cell_size_by_height,
-                                      24.0f * ImGui::GetFontSize() / 13.0f})));
+        fixed_preview_mode_
+            ? std::clamp(std::floor(cell_size_by_width),
+                         std::max(10.0f, gui::ScaledPx(10.0f)),
+                         gui::ScaledPx(28.0f))
+            : std::max(1.0f,
+                       std::floor(std::min({cell_size_by_width,
+                                            cell_size_by_height, max_cell})));
 
     const float grid_width =
         kRoomsPerRow * cell_size + kCellSpacing * (kRoomsPerRow - 1);
@@ -350,7 +363,8 @@ class RoomMatrixContent : public WindowContent {
             items.push_back(gui::CopyToClipboardItem(
                 tr("Copy Room ID"), absl::StrFormat("0x%03X", room_id)));
             items.push_back(gui::CopyToClipboardItem(
-                tr("Copy Room Name"), zelda3::GetRoomLabel(room_id)));
+                tr("Copy Room Name"),
+                dungeon_project_labels::GetRoomLabel(project_, room_id)));
             items.back().separator_after = true;
 
             items.push_back(gui::MenuItemSpec::Conditional(
@@ -366,9 +380,11 @@ class RoomMatrixContent : public WindowContent {
           // Tooltip with room info and thumbnail preview
           if (cell_hovered && !fixed_preview_mode_) {
             ImGui::BeginTooltip();
-            // Use unified ResourceLabelProvider for room names
-            ImGui::Text("%s", zelda3::GetRoomLabel(room_id).c_str());
-            ImGui::TextDisabled(tr("Room 0x%02X"), room_id);
+            // Use project-aware room label when available.
+            ImGui::Text("%s",
+                        dungeon_project_labels::GetRoomLabel(project_, room_id)
+                            .c_str());
+            ImGui::TextDisabled(tr("Room 0x%03X"), room_id);
             if (census_on) {
               ImGui::Separator();
               census_.DrawTooltip(room_id);
@@ -401,7 +417,7 @@ class RoomMatrixContent : public WindowContent {
                 if (preview_bitmap.is_active() &&
                     preview_bitmap.texture() != 0) {
                   ImGui::Separator();
-                  constexpr float kThumbnailSize = 144.0f;
+                  const float kThumbnailSize = gui::ScaledPx(144.0f);
                   ImGui::Image((ImTextureID)(intptr_t)preview_bitmap.texture(),
                                ImVec2(kThumbnailSize, kThumbnailSize));
                 }
@@ -450,7 +466,8 @@ class RoomMatrixContent : public WindowContent {
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (open) {
       const std::string caption = absl::StrFormat(
-          "%03X  %s", preview_room_id_, zelda3::GetRoomLabel(preview_room_id_));
+          "%03X  %s", preview_room_id_,
+          dungeon_project_labels::GetRoomLabel(project_, preview_room_id_));
       const ImVec2 position = ImGui::GetCursorScreenPos();
       const ImVec2 label_size(ImGui::GetContentRegionAvail().x,
                               ImGui::GetTextLineHeight());
@@ -539,6 +556,7 @@ class RoomMatrixContent : public WindowContent {
     return hover_preview_room_.get();
   }
 
+  const project::YazeProject* project_ = nullptr;
   std::function<uint8_t(int)> preview_entrance_blockset_resolver_;
   std::unique_ptr<zelda3::Room> hover_preview_room_;
   std::optional<DungeonRoomDocument> hover_preview_document_;
@@ -636,17 +654,21 @@ class RoomMatrixContent : public WindowContent {
 
     const std::string filter = NormalizeForSearch(search_filter_);
     char id_buf[16];
-    snprintf(id_buf, sizeof(id_buf), "%02X", room_id);
+    snprintf(id_buf, sizeof(id_buf), "%03X", room_id);
     char hex_buf[16];
-    snprintf(hex_buf, sizeof(hex_buf), "0x%02X", room_id);
+    snprintf(hex_buf, sizeof(hex_buf), "0x%03X", room_id);
+    char compact_hex_buf[16];
+    snprintf(compact_hex_buf, sizeof(compact_hex_buf), "0x%X", room_id);
 
-    const std::string room_label =
-        NormalizeForSearch(zelda3::GetRoomLabel(room_id));
+    const std::string room_label = NormalizeForSearch(
+        dungeon_project_labels::GetRoomLabel(project_, room_id));
     const std::string id_text = NormalizeForSearch(id_buf);
     const std::string hex_text = NormalizeForSearch(hex_buf);
+    const std::string compact_hex_text = NormalizeForSearch(compact_hex_buf);
     return room_label.find(filter) != std::string::npos ||
            id_text.find(filter) != std::string::npos ||
-           hex_text.find(filter) != std::string::npos;
+           hex_text.find(filter) != std::string::npos ||
+           compact_hex_text.find(filter) != std::string::npos;
   }
 
   static std::string NormalizeForSearch(const std::string& value) {

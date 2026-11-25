@@ -505,8 +505,12 @@ bool PaletteColorButton(const char* id, const gfx::SnesColor& color,
 void PanelHeader(const char* title, const char* icon, bool* p_open,
                  const char* panel_id) {
   const auto& theme = ThemeManager::Get().GetCurrentTheme();
-  const float header_height = UIConfig::kPanelHeaderHeight;
-  const float padding = 12.0f;
+  const float ui_scale = gui::GetEffectiveUiScale();
+  const float start_y = ImGui::GetCursorPosY();
+  const float header_height = std::max(
+      UIConfig::kPanelHeaderHeight * ui_scale,
+      ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.y * 2.0f);
+  const float padding = 12.0f * ui_scale;
 
   // Header background
   ImVec2 header_min = ImGui::GetCursorScreenPos();
@@ -524,7 +528,7 @@ void PanelHeader(const char* title, const char* icon, bool* p_open,
 
   // Content positioning
   ImGui::SetCursorPosX(padding);
-  ImGui::SetCursorPosY(ImGui::GetCursorPosY() +
+  ImGui::SetCursorPosY(start_y +
                        (header_height - ImGui::GetTextLineHeight()) * 0.5f);
 
   // Icon
@@ -546,9 +550,10 @@ void PanelHeader(const char* title, const char* icon, bool* p_open,
 
   // Close button
   if (p_open) {
-    const float button_size = UIConfig::kIconButtonToolbar;
+    const float button_size =
+        std::max(IconSize::Toolbar().x, ImGui::GetFrameHeight());
     ImGui::SameLine(ImGui::GetWindowWidth() - button_size - padding);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - 4.0f);
+    ImGui::SetCursorPosY(start_y + (header_height - button_size) * 0.5f);
 
     if (TransparentIconButton(ICON_MD_CLOSE, ImVec2(button_size, button_size),
                               "Close", false, ImVec4(0, 0, 0, 0), panel_id,
@@ -558,7 +563,7 @@ void PanelHeader(const char* title, const char* icon, bool* p_open,
   }
 
   // Move cursor past header
-  ImGui::SetCursorPosY(header_height + 8.0f);
+  ImGui::SetCursorPosY(start_y + header_height + 8.0f * ui_scale);
 }
 
 bool BeginThemedTabBar(const char* id, ImGuiTabBarFlags flags) {

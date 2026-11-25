@@ -1911,7 +1911,6 @@ void OverworldCanvasRenderer::DrawAreaGraphicsSheet(gfx::Bitmap& sheet,
                               tile8_source.sheet_id)
             : std::string(tr("Edit Graphics..."));
     edit_gfx_item.icon = ICON_MD_IMAGE;
-    edit_gfx_item.shortcut = "Double-click";
     edit_gfx_item.enabled_condition = [tile8_source]() {
       return tile8_source.available;
     };

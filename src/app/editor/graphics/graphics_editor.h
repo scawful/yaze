@@ -196,6 +196,10 @@ class GraphicsEditor : public Editor {
   absl::Status Redo() override;
   absl::Status Find() override { return absl::UnimplementedError("Find"); }
   void ContributeStatus(StatusBar* status_bar) override;
+  bool HasEditorMenu() const override { return true; }
+  void DrawEditorMenu() override;
+  void DrawFocusedSheetCanvas(uint16_t sheet_id,
+                              const std::function<void()>& open_full_graphics);
   EditorContextSnapshot BuildContextSnapshot() const override;
 
   bool HasPendingGraphicsChanges() const {
@@ -419,6 +423,8 @@ class GraphicsEditor : public Editor {
   gui::Canvas import_canvas_;
   gui::Canvas scr_canvas_;
   gui::Canvas super_donkey_canvas_;
+  std::map<uint16_t, std::unique_ptr<gui::Canvas>> focused_sheet_canvases_;
+  bool focused_sheet_grid_ = true;
   gui::MemoryEditorWidget memory_editor_widget_;
 
   // Last prototype import error (shown inside the Prototype Research panel).

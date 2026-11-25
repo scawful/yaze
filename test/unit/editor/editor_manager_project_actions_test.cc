@@ -6396,6 +6396,109 @@ TEST_F(EditorControlRomSwapTest,
   EXPECT_EQ(ReadFile(rom_path_), rom_file_before);
 }
 
+TEST_F(EditorControlRomSwapTest, FocusedViewAndDockedPlacementContracts) {
+  EXPECT_EQ(EditorManager::ProjectViewKey(
+                "room", 18, EditorManager::ProjectViewMode::kFocused),
+            "dungeon.room.18");
+  EXPECT_EQ(EditorManager::ProjectViewKey(
+                "map", 2, EditorManager::ProjectViewMode::kFocused),
+            "overworld.map.2");
+  EXPECT_EQ(EditorManager::ProjectViewKey(
+                "sheet", 10, EditorManager::ProjectViewMode::kFocused),
+            "graphics.sheet.10");
+  EXPECT_EQ(EditorManager::ProjectViewKey(
+                "room", 18, EditorManager::ProjectViewMode::kWorkbench),
+            "room");
+
+  for (const auto& bad : std::vector<nlohmann::json>{
+           {{"command", "workspace.view.open"},
+            {"kind", "room"},
+            {"id", 18},
+            {"mode", "bogus"},
+            {"expected", State()}},
+           {{"command", "dungeon.select"}, {"room", 18}, {"mode", "bogus"}},
+           {{"command", "dungeon.select"},
+            {"room", 18},
+            {"placement", "floating"}},
+           {{"command", "overworld.select"}, {"map_id", 2}, {"mode", "bogus"}},
+           {{"command", "overworld.select"},
+            {"map_id", 2},
+            {"placement", "floating"}},
+       }) {
+    const auto resp = Execute(bad);
+    EXPECT_EQ(resp["http_status"], 400) << bad.dump() << " -> " << resp.dump();
+  }
+
+  ASSERT_EQ(ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable, 0);
+  const auto detached_blocked = Execute({{"command", "workspace.view.open"},
+                                         {"kind", "room"},
+                                         {"id", 18},
+                                         {"placement", "detached"},
+                                         {"expected", State()}});
+  EXPECT_EQ(detached_blocked["http_status"], 409);
+
+  const auto docked_attempt = Execute({{"command", "workspace.view.open"},
+                                       {"kind", "room"},
+                                       {"id", 18},
+                                       {"placement", "docked"},
+                                       {"mode", "focused"},
+                                       {"expected", State()}});
+  EXPECT_NE(docked_attempt["error"], "Native editor windows are disabled");
+
+  const char* fixture = std::getenv("YAZE_TEST_ROM_OOS");
+  if (!fixture || !*fixture) {
+    return;
+  }
+
+  std::filesystem::copy_file(fixture, rom_path_,
+                             std::filesystem::copy_options::overwrite_existing);
+  ASSERT_OK(manager_->ReloadProjectRom());
+
+  const auto room18 = Execute({{"command", "dungeon.select"},
+                               {"room", 18},
+                               {"mode", "focused"},
+                               {"placement", "docked"}});
+  ASSERT_EQ(room18["http_status"], 200) << room18.dump();
+  EXPECT_EQ(room18["panel"], "dungeon.room.18");
+  EXPECT_FALSE(manager_->GetWindowManager()->IsWindowOpen(
+      manager_->GetCurrentSessionId(), "dungeon.workbench"));
+  EXPECT_TRUE(manager_->GetWindowManager()->IsWindowOpen(
+      manager_->GetCurrentSessionId(), "dungeon.room.18"));
+
+  const auto room20 = Execute({{"command", "dungeon.select"},
+                               {"room", 20},
+                               {"mode", "focused"},
+                               {"placement", "docked"}});
+  ASSERT_EQ(room20["http_status"], 200) << room20.dump();
+  EXPECT_EQ(room20["panel"], "dungeon.room.20");
+  EXPECT_TRUE(manager_->GetWindowManager()->IsWindowOpen(
+      manager_->GetCurrentSessionId(), "dungeon.room.18"));
+  EXPECT_TRUE(manager_->GetWindowManager()->IsWindowOpen(
+      manager_->GetCurrentSessionId(), "dungeon.room.20"));
+
+  const auto map2 = Execute({{"command", "overworld.select"},
+                             {"map_id", 2},
+                             {"mode", "focused"},
+                             {"placement", "docked"}});
+  ASSERT_EQ(map2["http_status"], 200) << map2.dump();
+  EXPECT_EQ(map2["panel"], "overworld.map.2");
+  EXPECT_FALSE(manager_->GetWindowManager()->IsWindowOpen(
+      manager_->GetCurrentSessionId(), "overworld.canvas"));
+  EXPECT_TRUE(manager_->GetWindowManager()->IsWindowOpen(
+      manager_->GetCurrentSessionId(), "overworld.map.2"));
+
+  const auto sheet10 = Execute({{"command", "workspace.view.open"},
+                                {"kind", "sheet"},
+                                {"id", 10},
+                                {"mode", "focused"},
+                                {"placement", "docked"},
+                                {"expected", State()}});
+  ASSERT_EQ(sheet10["http_status"], 200) << sheet10.dump();
+
+  const auto views = State()["workspace_views"];
+  EXPECT_GE(views.size(), 4u);
+}
+
 }  // namespace
 
 class EditorManagerOpenPathTestPeer {

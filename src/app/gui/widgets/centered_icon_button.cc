@@ -87,8 +87,11 @@ bool DrawCenteredButtonGlyph(const char* label, ImU32 color) {
   const float height = (glyph->Y1 - glyph->Y0) * font_scale;
   const ImVec2 min = ImGui::GetItemRectMin();
   const ImVec2 max = ImGui::GetItemRectMax();
-  // Keep the existing compact frame size; fit oversized glyphs inside it.
-  const float inset = ImGui::GetFontSize() / 8.0f;
+  // Keep the existing compact frame size; fit oversized glyphs inside it while
+  // bounding inset so tight custom boxes at large scales stay legible.
+  const float min_dim = std::min(max.x - min.x, max.y - min.y);
+  const float inset =
+      std::min(ImGui::GetFontSize() / 8.0f, std::max(1.0f, min_dim * 0.125f));
   const CenteredGlyphBounds bounds = ComputeCenteredGlyphBounds(
       min.x, min.y, max.x, max.y, width, height, inset);
   if (!bounds.valid) {

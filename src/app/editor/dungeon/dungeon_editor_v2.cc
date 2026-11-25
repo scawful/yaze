@@ -22,9 +22,11 @@
 #include "absl/strings/str_format.h"
 #include "absl/types/span.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 
 // Project headers
 #include "app/editor/dungeon/dungeon_canvas_viewer.h"
+#include "app/editor/dungeon/dungeon_project_labels.h"
 #include "app/editor/dungeon/dungeon_room_store.h"
 #include "app/editor/dungeon/dungeon_room_transfer.h"
 #include "app/editor/dungeon/inspectors/door_editor_content.h"
@@ -49,6 +51,7 @@
 #include "app/editor/editor_manager.h"
 #include "app/editor/events/core_events.h"
 #include "app/editor/graphics/graphics_editor.h"
+#include "app/editor/layout/layout_manager.h"
 #include "app/editor/menu/status_bar.h"
 #include "app/editor/shell/feedback/toast_manager.h"
 #include "app/editor/system/commands/shortcut_manager.h"
@@ -137,6 +140,10 @@ void DungeonEditorV2::SetDependencies(const EditorDependencies& deps) {
   project_wall_kits_.SetProject(deps.project);
   if (entrance_navigator_panel_)
     entrance_navigator_panel_->SetProject(deps.project);
+  if (room_matrix_panel_)
+    room_matrix_panel_->SetProject(deps.project);
+  if (workbench_matrix_)
+    workbench_matrix_->SetProject(deps.project);
   // Dependency rebinding is the project-reload boundary even when the project
   // object is reused in place with a newly loaded manifest.
   InvalidateDungeonRenderContextCensus();
@@ -976,6 +983,7 @@ void DungeonEditorV2::Initialize() {
     matrix_panel->SetPreviewEntranceBlocksetResolver([this](int room_id) {
       return ResolveSelectedEntranceBlocksetForRoom(room_id);
     });
+    matrix_panel->SetProject(dependencies_.project);
     return matrix_panel;
   };
   auto matrix_panel = make_matrix();
@@ -1056,6 +1064,9 @@ void DungeonEditorV2::Initialize() {
           return game_data_ ? &game_data_->pit_damage_table : nullptr;
         },
         [this]() { InvalidateConnectedRoomGraphs(); });
+    workbench_panel_->SetRoomWindowActionCallbacks(
+        [this](int room_id) { PopOutRoomPanel(room_id); },
+        [this](int room_id) { DuplicateRoomView(room_id); });
     window_manager->RegisterWindowContent(std::move(workbench));
   }
 
@@ -1992,10 +2003,33 @@ void DungeonEditorV2::DrawRoomPanels() {
     bool open = true;
 
     ImGui::SetNextWindowClass(&room_window_class_);
-    if (room_dock_id_ == 0) {
-      room_dock_id_ = ImGui::GetID("DungeonRoomDock");
+    auto popout_it = std::find(pending_popout_room_ids_.begin(),
+                               pending_popout_room_ids_.end(), room_id);
+    if (popout_it != pending_popout_room_ids_.end()) {
+      pending_popout_room_ids_.erase(popout_it);
+      ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
+    } else {
+      if (room_dock_id_ == 0) {
+        ImGuiID host_dock_id = 0;
+        if (dependencies_.layout_manager) {
+          host_dock_id = dependencies_.layout_manager->GetMainDockspaceId();
+        }
+        if (host_dock_id == 0 && ImGui::GetCurrentContext() != nullptr) {
+          host_dock_id = ImGui::GetID("yaze.EditorDock/Dungeon");
+        }
+        if (host_dock_id != 0 && ImGui::GetCurrentContext() != nullptr) {
+          if (ImGuiDockNode* central =
+                  ImGui::DockBuilderGetCentralNode(host_dock_id)) {
+            room_dock_id_ = central->ID;
+          } else {
+            room_dock_id_ = host_dock_id;
+          }
+        }
+      }
+      if (room_dock_id_ != 0) {
+        ImGui::SetNextWindowDockID(room_dock_id_, ImGuiCond_FirstUseEver);
+      }
     }
-    ImGui::SetNextWindowDockID(room_dock_id_, ImGuiCond_FirstUseEver);
 
     if (room_card->Begin(&open)) {
       if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
@@ -2041,21 +2075,20 @@ void DungeonEditorV2::ReleaseRoomPanelSlotId(int room_id) {
   room_panel_slot_ids_.erase(room_id);
 }
 
-void DungeonEditorV2::DrawRoomTab(int room_id) {
+bool DungeonEditorV2::EnsureRoomPreparedForCanvas(int room_id) {
   const auto& theme = gui::ThemeManager::Get().GetCurrentTheme();
   if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
     ImGui::Text(tr("Invalid room ID: %d"), room_id);
-    return;
+    return false;
   }
 
   auto& room = rooms_[room_id];
-
   if (!room.IsLoaded()) {
     auto status = room_loader_.LoadRoom(room_id, room);
     if (!status.ok()) {
       ImGui::TextColored(theme.error, tr("Failed to load room: %s"),
                          status.message().data());
-      return;
+      return false;
     }
 
     if (dungeon_editor_system_) {
@@ -2085,6 +2118,13 @@ void DungeonEditorV2::DrawRoomTab(int room_id) {
     if (needs_render || !bg1_bitmap.is_active() || bg1_bitmap.width() == 0) {
       room.RenderRoomGraphics();
     }
+  }
+  return true;
+}
+
+void DungeonEditorV2::DrawRoomTab(int room_id) {
+  if (!EnsureRoomPreparedForCanvas(room_id)) {
+    return;
   }
 
   if (core::FeatureFlags::get().dungeon.kUseWorkbench &&
@@ -2349,16 +2389,18 @@ void DungeonEditorV2::OnRoomSelected(int room_id, bool request_focus) {
   room_selector_.set_active_rooms(active_rooms_);
 
   if (dependencies_.window_manager) {
-    // Use unified ResourceLabelProvider for room names
-    std::string room_name = absl::StrFormat(
-        "[%03X] %s", room_id, zelda3::GetRoomLabel(room_id).c_str());
+    // Use unified project/resource labels for room names
+    const std::string room_label =
+        dungeon_project_labels::GetRoomLabel(dependencies_.project, room_id);
+    const std::string room_title =
+        MakePanelTitle(absl::StrFormat("[%03X] %s", room_id, room_label));
 
     std::string base_card_id = absl::StrFormat("dungeon.room_%d", room_id);
 
     dependencies_.window_manager->RegisterWindow(
         {.card_id = base_card_id,
-         .display_name = room_name,
-         .window_title = ICON_MD_GRID_ON " " + room_name,
+         .display_name = room_title,
+         .window_title = ICON_MD_GRID_ON " " + room_title,
          .icon = ICON_MD_GRID_ON,
          .category = "Dungeon",
          .workflow_group = "Rooms",
@@ -2887,17 +2929,18 @@ void DungeonEditorV2::ProcessPendingSwap() {
         dependencies_.window_manager->IsWindowPinned(old_card_id);
     dependencies_.window_manager->UnregisterWindow(old_card_id);
 
-    // Register new panel
-    // Use unified ResourceLabelProvider for room names
-    std::string new_room_name = absl::StrFormat(
-        "[%03X] %s", new_room_id, zelda3::GetRoomLabel(new_room_id).c_str());
+    // Register new panel using unified project/resource labels
+    const std::string room_label = dungeon_project_labels::GetRoomLabel(
+        dependencies_.project, new_room_id);
+    std::string new_room_title =
+        MakePanelTitle(absl::StrFormat("[%03X] %s", new_room_id, room_label));
 
     std::string new_card_id = absl::StrFormat("dungeon.room_%d", new_room_id);
 
     dependencies_.window_manager->RegisterWindow(
         {.card_id = new_card_id,
-         .display_name = new_room_name,
-         .window_title = ICON_MD_GRID_ON " " + new_room_name,
+         .display_name = new_room_title,
+         .window_title = ICON_MD_GRID_ON " " + new_room_title,
          .icon = ICON_MD_GRID_ON,
          .category = "Dungeon",
          .workflow_group = "Rooms",
@@ -2912,8 +2955,9 @@ void DungeonEditorV2::ProcessPendingSwap() {
     dependencies_.window_manager->OpenWindow(new_card_id);
   }
 
-  // Clean up old room's card and viewer
+  // Clean up old room's card and viewer; ShowRoomPanel creates aligned PanelWindow
   room_cards_.erase(old_room_id);
+  ShowRoomPanel(new_room_id);
 
   // The panel keeps its focus and viewer when it changes rooms.
   if (focused_standalone_room_ == old_room_id) {
@@ -3022,6 +3066,10 @@ void DungeonEditorV2::WireViewerPanelCallbacks(DungeonCanvasViewer* viewer) {
     }
     OpenWindow("dungeon.entrance_properties");
   });
+  viewer->SetPopOutRoomCallback(
+      [this](int target_room_id) { PopOutRoomPanel(target_room_id); });
+  viewer->SetDuplicateRoomViewCallback(
+      [this](int target_room_id) { DuplicateRoomView(target_room_id); });
   viewer->SetShowRoomGraphicsCallback([this, viewer]() {
     if (viewer == workbench_viewer_.get() && workbench_panel_) {
       workbench_panel_->OpenRoomGraphicsTool();
@@ -3363,16 +3411,19 @@ void DungeonEditorV2::ShowRoomPanel(int room_id) {
   }
 
   std::string card_id = absl::StrFormat("dungeon.room_%d", room_id);
+  const std::string room_label =
+      dungeon_project_labels::GetRoomLabel(dependencies_.project, room_id);
+  const std::string room_title =
+      MakePanelTitle(absl::StrFormat("[%03X] %s", room_id, room_label));
+  std::string stable_id = MakeWindowId(card_id);
 
   if (dependencies_.window_manager) {
     if (!dependencies_.window_manager->GetWindowDescriptor(
             dependencies_.window_manager->GetActiveSessionId(), card_id)) {
-      std::string room_name = absl::StrFormat(
-          "[%03X] %s", room_id, zelda3::GetRoomLabel(room_id).c_str());
       dependencies_.window_manager->RegisterWindow(
           {.card_id = card_id,
-           .display_name = room_name,
-           .window_title = ICON_MD_GRID_ON " " + room_name,
+           .display_name = room_title,
+           .window_title = ICON_MD_GRID_ON " " + room_title,
            .icon = ICON_MD_GRID_ON,
            .category = "Dungeon",
            .workflow_group = "Rooms",
@@ -3381,21 +3432,141 @@ void DungeonEditorV2::ShowRoomPanel(int room_id) {
            .visibility_flag = nullptr,
            .priority = 200 + room_id});
     }
+    if (const auto* descriptor =
+            dependencies_.window_manager->GetWindowDescriptor(
+                dependencies_.window_manager->GetActiveSessionId(), card_id)) {
+      stable_id = descriptor->card_id;
+    }
     dependencies_.window_manager->OpenWindow(card_id);
   }
 
-  // Create or update the PanelWindow for this room
+  // Create or update the PanelWindow for this room with matching
+  // WindowDescriptor identity so DockBuilder, Undo/Redo, and Focus align.
   if (room_cards_.find(room_id) == room_cards_.end()) {
-    std::string base_name = absl::StrFormat(
-        "[%03X] %s", room_id, zelda3::GetRoomLabel(room_id).c_str());
-    const int slot_id = GetOrCreateRoomPanelSlotId(room_id);
-    std::string card_name_str = absl::StrFormat(
-        "%s###RoomPanelSlot%d", MakePanelTitle(base_name).c_str(), slot_id);
-
-    auto card = std::make_shared<gui::PanelWindow>(card_name_str.c_str(),
-                                                   ICON_MD_GRID_ON);
+    (void)GetOrCreateRoomPanelSlotId(room_id);
+    auto card =
+        std::make_shared<gui::PanelWindow>(room_title.c_str(), ICON_MD_GRID_ON);
+    card->SetStableId(stable_id);
     card->SetDefaultSize(620, 700);
     room_cards_[room_id] = card;
+  }
+}
+
+void DungeonEditorV2::PopOutRoomPanel(int room_id) {
+  if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
+    return;
+  }
+  ShowRoomPanel(room_id);
+  if (std::find(pending_popout_room_ids_.begin(),
+                pending_popout_room_ids_.end(),
+                room_id) == pending_popout_room_ids_.end()) {
+    pending_popout_room_ids_.push_back(room_id);
+  }
+  if (auto it = room_cards_.find(room_id);
+      it != room_cards_.end() && it->second) {
+    it->second->RequestForceUndock();
+    it->second->Focus();
+  }
+  if (dependencies_.window_manager) {
+    dependencies_.window_manager->OpenWindowFloating(
+        dependencies_.window_manager->GetActiveSessionId(),
+        absl::StrFormat("dungeon.room_%d", room_id));
+  }
+}
+
+void DungeonEditorV2::DuplicateRoomView(int room_id) {
+  if (room_id < 0 || room_id >= static_cast<int>(rooms_.size())) {
+    return;
+  }
+  ShowRoomPanel(room_id);
+  FocusRoom(room_id);
+}
+
+void DungeonEditorV2::DrawFocusedRoomTab(
+    int room_id, const std::function<void()>& open_workbench) {
+  if (!EnsureRoomPreparedForCanvas(room_id)) {
+    return;
+  }
+  auto* viewer = GetStandaloneViewerForRoom(room_id);
+  if (!viewer) {
+    ImGui::TextDisabled(tr("Room %03X viewer unavailable."), room_id);
+    return;
+  }
+
+  const std::string room_label =
+      dungeon_project_labels::GetRoomLabel(dependencies_.project, room_id);
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text(ICON_MD_GRID_ON " [%03X] %s", room_id, room_label.c_str());
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_FIT_SCREEN " Fit")) {
+    if (auto* bitmap = viewer->PrepareRoomCompositeBitmap(room_id)) {
+      viewer->canvas().SetZoomToFit(*bitmap);
+    }
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(ICON_MD_WORKSPACES " Workbench")) {
+    SelectWorkspaceRoom(room_id);
+    if (open_workbench) {
+      open_workbench();
+    }
+  }
+  ImGui::Separator();
+
+  if (ImGui::BeginChild("##FocusedRoomCanvas", ImVec2(0.0f, 0.0f),
+                        ImGuiChildFlags_None)) {
+    viewer->DrawDungeonCanvas(room_id);
+    ConsumeRoomCanvasDeleteShortcut(*viewer);
+  }
+  ImGui::EndChild();
+}
+
+void DungeonEditorV2::DrawEditorMenu() {
+  auto* window_manager = dependencies_.window_manager;
+  const size_t session_id =
+      window_manager ? window_manager->GetActiveSessionId() : 0;
+
+  if (ImGui::MenuItem(ICON_MD_WORKSPACES " Dungeon Workbench", nullptr,
+                      IsWorkbenchWorkflowEnabled(),
+                      rom_ && rom_->is_loaded())) {
+    ToggleWorkbenchWorkflowMode(true);
+  }
+
+  auto toggle_panel = [&](const char* label, const char* panel_id) {
+    const bool open =
+        window_manager && window_manager->IsWindowOpen(session_id, panel_id);
+    if (ImGui::MenuItem(
+            label, nullptr, open,
+            window_manager != nullptr && rom_ && rom_->is_loaded())) {
+      window_manager->ToggleWindow(session_id, panel_id);
+    }
+  };
+  toggle_panel(ICON_MD_LIST " Room List", kRoomSelectorId);
+  toggle_panel(ICON_MD_GRID_VIEW " Room Matrix", kRoomMatrixId);
+  toggle_panel(ICON_MD_DOOR_FRONT " Entrances", "dungeon.entrance_properties");
+  toggle_panel(ICON_MD_WIDGETS " Object Selector", kObjectSelectorId);
+  toggle_panel(ICON_MD_IMAGE " Room Graphics", kRoomGraphicsId);
+  toggle_panel(ICON_MD_PALETTE " Palette Editor", kPaletteEditorId);
+
+  ImGui::Separator();
+  const bool valid_room = current_room_id_ >= 0 &&
+                          current_room_id_ < static_cast<int>(rooms_.size());
+  if (ImGui::MenuItem(ICON_MD_OPEN_IN_NEW " Pop Out Current Room", nullptr,
+                      false, valid_room)) {
+    PopOutRoomPanel(current_room_id_);
+  }
+  if (ImGui::MenuItem(ICON_MD_FILTER_NONE " Duplicate Room View", nullptr,
+                      false, valid_room)) {
+    DuplicateRoomView(current_room_id_);
+  }
+
+  ImGui::Separator();
+  if (ImGui::MenuItem(ICON_MD_SAVE " Apply Room", nullptr, false,
+                      valid_room && rom_ && rom_->is_loaded())) {
+    (void)SaveRoom(current_room_id_);
+  }
+  if (ImGui::MenuItem(ICON_MD_SAVE_ALT " Apply All Loaded Rooms", nullptr,
+                      false, rom_ && rom_->is_loaded())) {
+    SaveAllRooms();
   }
 }
 

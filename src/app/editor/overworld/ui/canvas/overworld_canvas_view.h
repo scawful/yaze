@@ -27,7 +27,7 @@ class OverworldCanvasView : public WindowContent {
   WindowPresentationPolicy GetPresentationPolicy() const override {
     return WindowPresentationPolicy::CoreWorkspace();
   }
-  std::string GetShortcutHint() const override { return "Ctrl+Shift+O"; }
+  std::string GetShortcutHint() const override { return ""; }
   int GetPriority() const override { return 5; }
   std::string GetWorkflowGroup() const override {
     return "Core";

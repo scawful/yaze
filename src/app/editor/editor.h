@@ -48,6 +48,7 @@ namespace editor {
 // Forward declarations
 struct GfxGroupWorkspaceState;
 class GlobalEditorContext;
+class LayoutManager;
 class WorkspaceWindowManager;
 class ToastManager;
 class UserSettings;
@@ -191,6 +192,7 @@ struct EditorDependencies {
   // --- Specialized dependencies ---
   gfx::IRenderer* renderer = nullptr;
   emu::Emulator* emulator = nullptr;
+  LayoutManager* layout_manager = nullptr;
   void* custom_data = nullptr;
   // Resolve the descriptor that normal Project Save actually writes. Editors
   // with detached assets must not mutate only the session's captured snapshot.
@@ -334,6 +336,7 @@ class Editor {
 
   // Push editor-specific top menu items into the main menu bar.
   // Called when this editor is active. Runs inside an open BeginMenu scope.
+  virtual bool HasEditorMenu() const { return false; }
   virtual void DrawEditorMenu() {}
 
   // Push editor-specific items into the main Edit menu, after the shared

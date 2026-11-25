@@ -19,6 +19,7 @@
 #include "app/gui/core/input.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/widgets/centered_icon_button.h"
 #include "app/gui/widgets/tile_selector_widget.h"
 #include "core/project.h"
@@ -238,7 +239,8 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
   if (show_room_id_input) {
     const int room_count =
         rooms_ ? static_cast<int>(rooms_->size()) : zelda3::kNumberOfRooms;
-    if (gui::InputHexWord("Room ID", &current_room_id_, 50.f, true)) {
+    if (gui::InputHexWord("Room ID", &current_room_id_, gui::ScaledPx(50.f),
+                          true)) {
       if (current_room_id_ >= room_count) {
         current_room_id_ = static_cast<uint16_t>(room_count - 1);
       }
@@ -291,7 +293,7 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
       ImGui::SetTooltip(
           tr("Toggle between flat list and dungeon-grouped view"));
     }
-    ImGui::SameLine(0, 12);
+    ImGui::SameLine(0, gui::ScaledPx(12.0f));
 
     // Entity-type filter chips (compact, touch-friendly)
     const char* labels[] = {"All", "Sprites", "Items", "Objects"};
@@ -348,7 +350,10 @@ void DungeonRoomSelector::DrawRoomSelectorInternal(
                         ImGuiTableFlags_ScrollY | ImGuiTableFlags_Borders |
                             ImGuiTableFlags_RowBg |
                             ImGuiTableFlags_Resizable)) {
-    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 40.0f);
+    const float id_col_w = std::max(
+        gui::ScaledPx(44.0f),
+        ImGui::CalcTextSize("0000").x + ImGui::GetStyle().CellPadding.x * 2.0f);
+    ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, id_col_w);
     ImGui::TableSetupColumn("Name");
     ImGui::TableHeadersRow();
 
@@ -851,7 +856,8 @@ void DungeonRoomSelector::DrawRoomHoverTooltip(
       gfx::EnsureCompositeBitmapTextureQueued(bmp);
       gfx::Arena::Get().ProcessTextureQueue(nullptr);
       if (bmp.is_active() && bmp.texture() != 0) {
-        ImGui::Image((ImTextureID)(intptr_t)bmp.texture(), ImVec2(64, 64));
+        ImGui::Image((ImTextureID)(intptr_t)bmp.texture(),
+                     gui::ScaledSize(64.0f, 64.0f));
       }
     }
   }

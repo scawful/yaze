@@ -47,6 +47,7 @@
 #include "app/gui/core/style.h"
 #include "app/gui/core/style_guard.h"
 #include "app/gui/core/theme_manager.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/layout/viewport_layout_state.h"
 #include "app/gui/widgets/themed_widgets.h"
@@ -346,8 +347,8 @@ void UICoordinator::DrawMenuBarExtras() {
   // dockspace resizes due to sidebar open/close.
   auto* current_rom = editor_manager_->GetCurrentRom();
 
-  const float item_spacing = 6.0f;
-  const float padding = 8.0f;
+  const float item_spacing = gui::ScaledPx(6.0f);
+  const float padding = gui::ScaledPx(8.0f);
 
   auto CalcSmallButtonWidth = [](const char* label) -> float {
     // SmallButton width = text width + frame padding * 2
@@ -378,7 +379,7 @@ void UICoordinator::DrawMenuBarExtras() {
 
   // Calculate screen X position for panel toggles (fixed at the dockspace right
   // edge; never subtract an overlay drawer's width).
-  const float menu_items_end = ImGui::GetCursorPosX() + 12.0f;
+  const float menu_items_end = ImGui::GetCursorPosX() + gui::ScaledPx(12.0f);
   const float window_width = ImGui::GetWindowWidth();
   const float window_screen_x = ImGui::GetWindowPos().x;
   const float docked_right_offset = editor_manager_->GetRightLayoutOffset();

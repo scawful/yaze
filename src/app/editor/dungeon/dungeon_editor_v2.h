@@ -186,6 +186,10 @@ class DungeonEditorV2 : public Editor {
   void RollbackSaveTransaction() override;
   void CommitSaveTransaction() override;
   void ContributeStatus(StatusBar* status_bar) override;
+  bool HasEditorMenu() const override { return true; }
+  void DrawEditorMenu() override;
+  void DrawFocusedRoomTab(int room_id,
+                          const std::function<void()>& open_workbench);
   EditorContextSnapshot BuildContextSnapshot() const override;
   absl::Status SaveRoom(int room_id);
   // Discrete room property edits share the dungeon undo history in both views.
@@ -477,6 +481,9 @@ class DungeonEditorV2 : public Editor {
 
   // Show or create a standalone room panel
   void ShowRoomPanel(int room_id);
+  void PopOutRoomPanel(int room_id);
+  void DuplicateRoomView(int room_id);
+  bool EnsureRoomPreparedForCanvas(int room_id);
 
   // Convenience action for Settings panel.
   void SaveAllRooms();
@@ -634,6 +641,7 @@ class DungeonEditorV2 : public Editor {
 
   // Dynamic room cards - created per open room
   std::unordered_map<int, std::shared_ptr<gui::PanelWindow>> room_cards_;
+  std::vector<int> pending_popout_room_ids_;
 
   // Stable window slot mapping: room_id -> slot_id.
   // Slot IDs are used in the "###" part of the window title so ImGui treats the

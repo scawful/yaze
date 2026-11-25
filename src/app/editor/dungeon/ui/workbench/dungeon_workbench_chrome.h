@@ -9,6 +9,7 @@
 #include "app/gui/core/color.h"
 #include "app/gui/core/layout_helpers.h"
 #include "app/gui/core/style_guard.h"
+#include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "imgui/imgui.h"
@@ -27,9 +28,10 @@ inline float CalcIconButtonWidth(const char* icon, float button_height) {
 
   const ImGuiStyle& style = ImGui::GetStyle();
   const float text_width = ImGui::CalcTextSize(icon).x;
-  // Pane headers use at least four pixels of horizontal frame padding.
-  const float frame_padding = std::max(4.0f, style.FramePadding.x);
-  const float padding = std::max(2.0f, frame_padding);
+  // Pane headers use scaled minimum horizontal frame padding.
+  const float frame_padding =
+      std::max(gui::ScaledPx(4.0f), style.FramePadding.x);
+  const float padding = std::max(gui::ScaledPx(2.0f), frame_padding);
   const float needed_width =
       std::ceil(text_width + (frame_padding * 2.0f) + padding);
   return std::max(button_height, needed_width);
@@ -113,12 +115,13 @@ inline void DrawPaneHeader(const char* table_id, const char* icon,
   // ItemSpacing.x below the theme default.
   gui::StyleVarGuard frame_padding_guard(
       ImGuiStyleVar_FramePadding,
-      ImVec2(std::max(4.0f, ImGui::GetStyle().FramePadding.x),
-             std::max(3.0f, ImGui::GetStyle().FramePadding.y)));
+      ImVec2(std::max(gui::ScaledPx(4.0f), ImGui::GetStyle().FramePadding.x),
+             std::max(gui::ScaledPx(3.0f), ImGui::GetStyle().FramePadding.y)));
   gui::StyleVarGuard item_spacing_guard(
       ImGuiStyleVar_ItemSpacing,
-      ImVec2(std::max(ImGui::GetStyle().ItemSpacing.x, 4.0f),
-             std::max(3.0f, ImGui::GetStyle().ItemSpacing.y - 1.0f)));
+      ImVec2(std::max(ImGui::GetStyle().ItemSpacing.x, gui::ScaledPx(4.0f)),
+             std::max(gui::ScaledPx(3.0f),
+                      ImGui::GetStyle().ItemSpacing.y - gui::ScaledPx(1.0f))));
 
   constexpr ImGuiTableFlags kPaneHeaderTableFlags =
       ImGuiTableFlags_NoBordersInBody | ImGuiTableFlags_NoPadInnerX |
@@ -130,7 +133,7 @@ inline void DrawPaneHeader(const char* table_id, const char* icon,
 
   ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_WidthStretch);
   ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed,
-                          action_width + 4.0f);
+                          action_width + gui::ScaledPx(4.0f));
   ImGui::TableNextRow();
 
   ImGui::TableNextColumn();

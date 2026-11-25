@@ -2,6 +2,7 @@
 
 #include <chrono>
 
+#include "app/gui/core/ui_config.h"
 #include "gtest/gtest.h"
 
 namespace yaze::gui {
@@ -199,6 +200,44 @@ TEST(ViewportLayoutStateTest, TilingWmModeAndScopedOverrideRestoreState) {
   EXPECT_EQ(GetCurrentViewportLayoutState().size_class, SizeClass::kExpanded);
   EXPECT_TRUE(GetCurrentViewportLayoutState().tiling_wm_mode);
   ResetCurrentViewportLayoutState();
+}
+
+TEST(ViewportLayoutStateTest, UiScaleHelpersCombineFontScaleMainAndDpi) {
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  ImGuiStyle& style = ImGui::GetStyle();
+  style.FontScaleMain = 1.25f;
+  style.FontScaleDpi = 1.5f;
+
+  EXPECT_FLOAT_EQ(GetEffectiveUiScale(), 1.875f);
+  EXPECT_FLOAT_EQ(ScaledPx(16.0f), 30.0f);
+  const ImVec2 scaled = ScaledSize(32.0f, 40.0f);
+  EXPECT_FLOAT_EQ(scaled.x, 60.0f);
+  EXPECT_FLOAT_EQ(scaled.y, 75.0f);
+
+  ImGui::DestroyContext(ctx);
+}
+
+TEST(ViewportLayoutStateTest, LogicalBreakpointsEvaluateAgainstUiScale) {
+  ViewportLayoutController controller;
+  const auto t0 = std::chrono::steady_clock::now();
+
+  ViewportLayoutInput scaled_medium;
+  scaled_medium.work_size = ImVec2(1440.0f, 900.0f);
+  scaled_medium.ui_scale = 2.0f;
+  const auto medium_state = controller.Update(scaled_medium, t0);
+  EXPECT_FLOAT_EQ(medium_state.EffectiveScale(), 2.0f);
+  EXPECT_FLOAT_EQ(medium_state.LogicalWidth(), 720.0f);
+  EXPECT_FLOAT_EQ(medium_state.LogicalHeight(), 450.0f);
+  EXPECT_EQ(medium_state.size_class, SizeClass::kMedium);
+  EXPECT_EQ(medium_state.height_class, HeightClass::kShort);
+
+  controller.Reset();
+  ViewportLayoutInput scaled_expanded;
+  scaled_expanded.work_size = ImVec2(1600.0f, 960.0f);
+  scaled_expanded.ui_scale = 1.5f;
+  const auto expanded_state = controller.Update(scaled_expanded, t0);
+  EXPECT_EQ(expanded_state.size_class, SizeClass::kExpanded);
 }
 
 }  // namespace

@@ -18,6 +18,7 @@
 #include "app/gui/core/ui_config.h"
 #include "app/gui/core/ui_helpers.h"
 #include "app/gui/layout/viewport_layout_state.h"
+#include "app/gui/widgets/panel_splitter.h"
 #include "app/gui/widgets/themed_widgets.h"
 #include "core/color.h"
 #include "imgui/imgui.h"
@@ -330,7 +331,7 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
       ImVec2(viewport->WorkPos.x + bar_width, viewport->WorkPos.y + top_inset),
       ImVec2(panel_width, panel_height),
       {.bg = gui::ConvertColorToImVec4(theme.surface),
-       .padding = {10.0f, 10.0f},
+       .padding = gui::ScaledSize(10.0f, 10.0f),
        .border_size = 1.0f,
        .rounding = 0.0f},
       ImGuiWindowFlags_NoFocusOnAppearing);
@@ -340,10 +341,10 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
   }
 
   {
-    const auto& fonts = ImGui::GetIO().Fonts->Fonts;
-    ImFont* header_font = !fonts.empty() ? fonts[0] : ImGui::GetFont();
-    gui::FontScope header_scope(header_font,
-                                header_font ? header_font->LegacySize : 0.0f);
+    const float header_size = ImGui::GetStyle().FontSizeBase > 0.0f
+                                  ? ImGui::GetStyle().FontSizeBase * 1.15f
+                                  : 0.0f;
+    gui::FontScope header_scope(ImGui::GetFont(), header_size);
     ImGui::Text("%s", category.c_str());
   }
 
@@ -800,35 +801,27 @@ void WindowSidebar::Draw(size_t session_id, const std::string& category,
     DrawEditorContext(session_id, category, context_snapshot);
   ImGui::EndChild();
 
-  const float handle_width = 6.0f;
+  const float handle_width = gui::UIConfig::kSplitterWidth;
   const ImVec2 panel_pos = ImGui::GetWindowPos();
   const float panel_draw_height = ImGui::GetWindowHeight();
-  ImGui::SetCursorScreenPos(
-      ImVec2(panel_pos.x + panel_width - handle_width * 0.5f, panel_pos.y));
-  ImGui::InvisibleButton("##SidePanelResizeHandle",
-                         ImVec2(handle_width, panel_draw_height));
-  const bool handle_hovered = ImGui::IsItemHovered();
-  const bool handle_active = ImGui::IsItemActive();
-  if (handle_hovered || handle_active) {
-    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-  }
-  if (handle_hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+  float splitter_width_val = panel_width;
+  gui::VerticalPanelSplitterOptions splitter_opts;
+  splitter_opts.width = handle_width;
+  splitter_opts.invert_delta = false;
+  splitter_opts.draw_line_at_edge = true;
+  splitter_opts.edge_line_x_offset = handle_width - 1.0f;
+  splitter_opts.restore_cursor = false;
+  const gui::PanelSplitterResult split_res = gui::DrawVerticalPanelSplitterAt(
+      "##SidePanelResizeHandle",
+      ImVec2(panel_pos.x + panel_width - handle_width, panel_pos.y),
+      panel_draw_height, &splitter_width_val, 160.0f,
+      std::max(160.0f, viewport->WorkSize.x * 0.5f), splitter_opts);
+  if (split_res.reset_requested) {
     window_manager_.ResetSidePanelWidth();
+  } else if (split_res.dragging) {
+    window_manager_.SetActiveSidePanelWidth(splitter_width_val,
+                                            viewport->WorkSize.x);
   }
-  if (handle_active) {
-    const float new_width = panel_width + ImGui::GetIO().MouseDelta.x;
-    window_manager_.SetActiveSidePanelWidth(new_width, viewport->WorkSize.x);
-    ImGui::SetTooltip(
-        tr("Width: %.0f px"),
-        window_manager_.GetActiveSidePanelWidth(viewport->WorkSize.x));
-  }
-
-  ImVec4 handle_color = gui::GetOutlineVec4();
-  handle_color.w = handle_active ? 0.95f : (handle_hovered ? 0.72f : 0.35f);
-  ImGui::GetWindowDrawList()->AddLineV(
-      panel_pos.x + panel_width - 1.0f, panel_pos.y,
-      panel_pos.y + panel_draw_height, ImGui::GetColorU32(handle_color),
-      handle_active ? 2.0f : 1.0f);
 }
 
 }  // namespace editor

@@ -2,6 +2,7 @@
 #define YAZE_APP_GUI_CORE_UI_CONFIG_H_
 
 #include <algorithm>
+#include <cmath>
 
 #include "imgui/imgui.h"
 
@@ -138,15 +139,37 @@ inline SizeConstraints ConstrainToViewport(ImVec2 min_size,
 }
 
 /**
+ * @brief Returns the effective ImGui UI scale multiplier.
+ *
+ * Combines FontScaleMain (user font scale) and FontScaleDpi (interface scale
+ * managed by ThemeManager) so widget boxes and icon buttons scale uniformly
+ * with rendered glyphs.
+ */
+inline float GetEffectiveUiScale() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return 1.0f;
+  }
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float scale = style.FontScaleMain * style.FontScaleDpi;
+  return (scale > 0.01f && std::isfinite(scale)) ? scale : 1.0f;
+}
+
+/**
+ * @brief Scales a logical pixel scalar by GetEffectiveUiScale().
+ */
+inline float ScaledPx(float base_px) {
+  return base_px * GetEffectiveUiScale();
+}
+
+/**
  * @brief Returns a DPI-scaled version of a fixed pixel size.
  *
- * Multiplies the base dimensions by ImGui's FontScaleMain, which serves
- * as the application-wide scale factor in yaze (set via user preferences).
- * Use this when you have a known pixel size that should grow with the UI
- * scale (e.g., canvas sizes, icon grids).
+ * Multiplies the base dimensions by GetEffectiveUiScale() (FontScaleMain *
+ * FontScaleDpi) so canvas sizes, icon buttons, and toolbars grow proportionally
+ * with the active interface and font scale.
  */
 inline ImVec2 ScaledSize(float base_width, float base_height) {
-  const float scale = ImGui::GetStyle().FontScaleMain;
+  const float scale = GetEffectiveUiScale();
   return ImVec2(base_width * scale, base_height * scale);
 }
 

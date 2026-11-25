@@ -385,5 +385,40 @@ TEST(ChromeLayoutSolverTest,
   EXPECT_FALSE(workbench.layout_state().show_left_sidebar);
 }
 
+TEST(ChromeLayoutSolverTest,
+     ExpandedDesktopDecouplesMinCanvasWidthFromHighUiScale) {
+  ChromeLayoutInput input;
+  input.viewport =
+      MakeViewportState(1600.0f, 900.0f, gui::ResizePhase::kIdle, 26.0f);
+  input.left_panel_width = 256.0f;
+  input.right_drawer_width = 380.0f;
+
+  EXPECT_FLOAT_EQ(
+      ChromeLayoutSolver::DefaultMinCanvasWidth(input.viewport, 26.0f), 520.0f);
+
+  const ChromeLayoutMetrics metrics =
+      ChromeLayoutSolver::SolveWorkspaceChrome(input);
+  EXPECT_FALSE(metrics.side_panels_overlay);
+  EXPECT_GE(metrics.min_canvas_width, 520.0f);
+}
+
+TEST(ChromeLayoutSolverTest,
+     RightDrawerBoundsCapsMinWidthToSaneViewportFraction) {
+  const RightDrawerBounds narrow =
+      ChromeLayoutSolver::ResolveRightDrawerBounds(RightDrawerBoundsInput{
+          .em = 20.0f,
+          .viewport_width = 400.0f,
+          .min_em = 30.0f,
+          .preferred_em = 35.0f,
+          .max_em = 50.0f,
+          .min_px_floor = 480.0f,
+          .max_px_cap = 320.0f,
+          .requested_width_px = 450.0f,
+      });
+  EXPECT_LE(narrow.min_width, narrow.max_width);
+  EXPECT_LE(narrow.clamped_width, narrow.max_width);
+  EXPECT_LE(narrow.min_width, 400.0f * 0.45f);
+}
+
 }  // namespace
 }  // namespace yaze::editor
