@@ -1295,8 +1295,7 @@ void OverworldCanvasRenderer::DrawUnifiedBlockChrome(
       }
       canvas_rt.draw_list->PopClipRect();
     }
-    canvas_rt.draw_list->AddRect(p0, p1, border_col, 0.0f, ImDrawFlags_None,
-                                 1.5f);
+    canvas_rt.draw_list->AddRect(p0, p1, border_col, 0.0f, 1.5f);
 
     const char* label = kBlockLabels[world];
     ImVec2 text_sz = ImGui::CalcTextSize(label);
@@ -1521,7 +1520,7 @@ void OverworldCanvasRenderer::DrawOverworldMapsForCanvas(
         draw_list->PathArcTo(spinner_pos, spinner_radius, start_angle,
                              end_angle, 12);
         draw_list->PathStroke(ImGui::GetColorU32(theme.agent.status_active),
-                              ImDrawFlags_None, spinner_thickness);
+                              spinner_thickness);
       }
     }
   }
