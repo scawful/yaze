@@ -59,6 +59,9 @@ class GraphicsEditorUnitTestPeer {
   static const Rom& TempRom(const GraphicsEditor& editor) {
     return editor.temp_rom_;
   }
+  static const absl::Status& Status(const GraphicsEditor& editor) {
+    return editor.status_;
+  }
   static void SetColPalette(GraphicsEditor& editor,
                             const gfx::PaletteGroup& group) {
     editor.col_file_ = true;
@@ -204,20 +207,23 @@ TEST_F(GraphicsEditorSafetyTest,
        ClipboardImportPasteUsesNonOwningImGuiStringSafely) {
   GraphicsEditor editor;
   ImGui::SetClipboardText("ABCD1234");
+  ASSERT_STREQ(ImGui::GetClipboardText(), "ABCD1234");
 
+  constexpr ImGuiWindowFlags kHostFlags = ImGuiWindowFlags_NoSavedSettings |
+                                          ImGuiWindowFlags_NoMove |
+                                          ImGuiWindowFlags_NoResize;
   auto probe = [&]() {
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_Always);
-    ImGui::Begin("ClipboardProbe", nullptr, ImGuiWindowFlags_NoSavedSettings);
-    const ImVec2 win_pos = ImGui::GetWindowPos();
-    const float x = win_pos.x + ImGui::GetStyle().WindowPadding.x + 16.0f;
+    ImGui::Begin("ClipboardHost", nullptr, kHostFlags);
     gui::TextWithSeparators("Clipboard Import");
-    const float y =
-        ImGui::GetCursorScreenPos().y + ImGui::GetFrameHeight() * 0.5f;
+    ImGui::Button("Paste From Clipboard");
+    const ImVec2 min = ImGui::GetItemRectMin();
+    const ImVec2 max = ImGui::GetItemRectMax();
     ImGui::End();
     ImGui::Render();
-    return ImVec2(x, y);
+    return ImVec2((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f);
   };
   const ImVec2 click_pos = probe();
 
@@ -225,13 +231,14 @@ TEST_F(GraphicsEditorSafetyTest,
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_Always);
-    ImGui::Begin("ClipboardHost", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    ImGui::Begin("ClipboardHost", nullptr, kHostFlags);
     EXPECT_TRUE(GraphicsEditorUnitTestPeer::DrawClipboardImport(editor).ok());
     ImGui::End();
     ImGui::Render();
   };
 
   auto& io = ImGui::GetIO();
+  draw_host();
   io.AddMousePosEvent(click_pos.x, click_pos.y);
   draw_host();
   io.AddMouseButtonEvent(0, true);
@@ -239,7 +246,8 @@ TEST_F(GraphicsEditorSafetyTest,
   io.AddMouseButtonEvent(0, false);
   draw_host();
 
-  ASSERT_TRUE(GraphicsEditorUnitTestPeer::TempRom(editor).is_loaded());
+  ASSERT_TRUE(GraphicsEditorUnitTestPeer::TempRom(editor).is_loaded())
+      << "status=" << GraphicsEditorUnitTestPeer::Status(editor);
   EXPECT_EQ(GraphicsEditorUnitTestPeer::TempRom(editor).size(), 8u);
 }
 

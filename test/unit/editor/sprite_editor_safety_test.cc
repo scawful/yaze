@@ -369,7 +369,9 @@ TEST_F(SpriteEditorSafetyTest,
 
 TEST_F(SpriteEditorSafetyTest,
        NestedBehaviorAndGraphicsMutationsAvoidFracturedUndoAndSurfaceErrors) {
-  SpriteEditor editor;
+  Rom rom;
+  ASSERT_TRUE(rom.LoadFromData(std::vector<uint8_t>(0x4000, 0)).ok());
+  SpriteEditor editor(&rom);
   SpriteEditorUnitTestPeer::CreateCustomSprite(editor);
 
   // Invalid palette binding error is captured and rendered in DrawSpriteAssetBindings.
@@ -401,12 +403,14 @@ TEST_F(SpriteEditorSafetyTest,
                             std::string(64, 'c')};
   behavior.actions.emplace_back();
   behavior.actions[0].name = "Idle";
-  ASSERT_TRUE(editor.SetSpriteBehavior(behavior).ok());
+  const auto behavior_status = editor.SetSpriteBehavior(behavior);
+  ASSERT_TRUE(behavior_status.ok()) << behavior_status;
   project::SpriteGraphicsSource src;
   src.kind = "raw_rom";
   src.offset = 0x1000;
   src.bpp = 3;
-  ASSERT_TRUE(editor.SetSpriteGraphicsSource(0, src).ok());
+  const auto src_status = editor.SetSpriteGraphicsSource(0, src);
+  ASSERT_TRUE(src_status.ok()) << src_status;
   EXPECT_EQ(SpriteEditorUnitTestPeer::UndoCount(editor), before_undo);
   SpriteEditorUnitTestPeer::CommitUndo(editor);
   EXPECT_EQ(SpriteEditorUnitTestPeer::UndoCount(editor), before_undo + 1);
