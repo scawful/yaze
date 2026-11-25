@@ -821,7 +821,6 @@ void PixelEditorPanel::DrawLeftToolbox() {
        "Eyedropper (I) — Sample pixel color (also Right-Click)"},
   };
 
-  ImGui::TextDisabled(tr("Draw"));
   for (size_t i = 0; i < std::size(tools); ++i) {
     if (i % 2 == 1) {
       ImGui::SameLine();
@@ -860,7 +859,6 @@ void PixelEditorPanel::DrawLeftToolbox() {
   }
 
   ImGui::Separator();
-  ImGui::TextDisabled(tr("Edit"));
   {
     gui::DisabledScope undo_disabled(HasActiveStroke() || !undo_manager_ ||
                                      !undo_manager_->CanUndo());
@@ -905,7 +903,6 @@ void PixelEditorPanel::DrawLeftToolbox() {
   DrawSwapColorsPopup();
 
   ImGui::Separator();
-  ImGui::TextDisabled(tr("Xform"));
   if (gui::CenteredIconButton(ICON_MD_FLIP "##ToolboxFlipH", btn_size)) {
     TransformFlipHorizontal();
   }
@@ -960,7 +957,6 @@ void PixelEditorPanel::DrawLeftToolbox() {
   }
 
   ImGui::Separator();
-  ImGui::TextDisabled(tr("View"));
   {
     const bool tooltip_active =
         show_pixel_tooltip_ && state_->show_pixel_info_tooltip;

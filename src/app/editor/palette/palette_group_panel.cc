@@ -248,8 +248,7 @@ void PaletteGroupPanel::DrawPaletteGrid() {
     return;
   const int columns = GetColorsPerRow();
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
-  const float avail =
-      ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ScrollbarSize;
+  const float avail = ImGui::GetContentRegionAvail().x;
   const float cell =
       std::clamp(std::floor((avail - (columns - 1) * spacing) / columns), 12.0f,
                  ImGui::GetFrameHeight() * 1.35f);

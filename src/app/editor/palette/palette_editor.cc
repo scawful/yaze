@@ -1102,7 +1102,8 @@ void PaletteEditor::DrawControlPanel() {
   DrawCategorizedPaletteList();
   ImGui::EndChild();
   ImGui::SameLine();
-  ImGui::BeginChild("PaletteSelection", ImVec2(0, 0));
+  ImGui::BeginChild("PaletteSelection", ImVec2(0, 0), ImGuiChildFlags_None,
+                    ImGuiWindowFlags_AlwaysVerticalScrollbar);
   if (auto* panel = GetPanelForGroup(selected_group_)) {
     ImGui::TextUnformatted(GetGroupDisplayName(selected_group_).c_str());
     ImGui::SameLine();
