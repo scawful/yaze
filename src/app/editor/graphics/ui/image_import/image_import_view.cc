@@ -854,7 +854,7 @@ void ImageImportView::DrawWriteIntoSheet() {
   uint16_t allowed_mask = 0x00FF;
   std::string target_label;
   std::string unavailable_reason;
-  const std::vector<uint8_t>* base_pixels = nullptr;
+  absl::Span<const uint8_t> base_pixels;
   const auto* rom_store = ActiveSheetStore(*state_);
 
   if (active_asset != nullptr) {
@@ -868,7 +868,7 @@ void ImageImportView::DrawWriteIntoSheet() {
     target_label =
         absl::StrFormat("asset \"%s\" (%dbpp, %d tiles)", active_asset->name,
                         target_bpp, max_tile_count);
-    base_pixels = &active_asset->pixels;
+    base_pixels = active_asset->pixels;
   } else {
     target_label = absl::StrFormat("sheet 0x%02X (3bpp)", sheet_id);
     const bool arena_is_ours =
@@ -885,7 +885,7 @@ void ImageImportView::DrawWriteIntoSheet() {
           "custom asset.",
           sheet_id);
     } else {
-      base_pixels = &rom_store->Sheet(sheet_id);
+      base_pixels = rom_store->Sheet(sheet_id);
     }
   }
 
@@ -974,8 +974,8 @@ void ImageImportView::DrawWriteIntoSheet() {
   write_opts.allowed_index_mask = allowed_mask;
 
   std::optional<SheetPartialWriteResult> preview_write;
-  if (unavailable_reason.empty() && base_pixels != nullptr) {
-    auto planned = ApplyImportedSheetRegion(*base_pixels, image, write_opts);
+  if (unavailable_reason.empty() && !base_pixels.empty()) {
+    auto planned = ApplyImportedSheetRegion(base_pixels, image, write_opts);
     if (!planned.ok()) {
       unavailable_reason = std::string(planned.status().message());
     } else {

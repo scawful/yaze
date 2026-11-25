@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "absl/status/statusor.h"
+#include "absl/types/span.h"
 #include "util/indexed_png.h"
 
 namespace yaze::editor {
@@ -122,7 +123,7 @@ absl::StatusOr<ImportedSheetImage> PrepareImportedSheetImage(
 /// sheet buffer without mutating the destination palette. Validates bpp limits,
 /// allowed slot bitmask, and destination tile budget without clamping indices.
 absl::StatusOr<SheetPartialWriteResult> ApplyImportedSheetRegion(
-    const std::vector<uint8_t>& base_sheet_pixels,
+    absl::Span<const uint8_t> base_sheet_pixels,
     const ImportedSheetImage& image, const SheetPartialWriteOptions& options);
 
 /// Sets one opaque result color at SNES precision, preserving all indices.

@@ -709,7 +709,7 @@ absl::StatusOr<ImportedSheetImage> PrepareImportedSheetImage(
 }
 
 absl::StatusOr<SheetPartialWriteResult> ApplyImportedSheetRegion(
-    const std::vector<uint8_t>& base_sheet_pixels,
+    absl::Span<const uint8_t> base_sheet_pixels,
     const ImportedSheetImage& image, const SheetPartialWriteOptions& options) {
   constexpr int kSheetWidth = 128;
   constexpr int kSheetHeight = 32;
@@ -749,7 +749,7 @@ absl::StatusOr<SheetPartialWriteResult> ApplyImportedSheetRegion(
   }
 
   SheetPartialWriteResult result;
-  result.pixels = base_sheet_pixels;
+  result.pixels.assign(base_sheet_pixels.begin(), base_sheet_pixels.end());
   std::array<bool, 64> tile_changed{};
   const int max_color = (1 << options.max_bpp) - 1;
   for (int dy = 0; dy < h; ++dy) {
